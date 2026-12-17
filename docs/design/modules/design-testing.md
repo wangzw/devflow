@@ -306,7 +306,9 @@ flowchart TB
 |---|---|---|
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
 | 替身与沙箱仓库 | 已实现 | `internal/testkit`、`internal/testkit/fakegithub`、`internal/testkit/sandbox`、`internal/testkit/dbtest` |
-| 随机组合与故障注入 | 未实现 | — |
+| 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
 | 评测与验收 | 未实现 | — |
+
+REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，Dashboard 接入服务之前这两条需求保持未实现，由 #15 接入真实 reconcile 后由 Dashboard 数据接口测试覆盖。
