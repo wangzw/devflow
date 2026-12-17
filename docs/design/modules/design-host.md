@@ -39,7 +39,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `devflow project add <路径>` | `--target <分支>`、`--config` | 登记或更新一个项目，输出项目名和目标分支 |
 | `devflow version` | 无 | 输出版本号 |
 
-`--config` 缺省为 `~/.config/devflow/config.yaml`。退出码 0 表示成功，1 表示运行失败，2 表示参数或配置不合法，130 表示停止途中又收到停止信号而立即退出。失败的原因写到标准错误。
+`--config` 缺省为 `~/.config/devflow/config.yaml`。退出码 0 表示成功，1 表示运行失败，2 表示参数或配置不合法，130 表示停止途中又收到停止信号而立即退出。失败的原因写到标准错误。服务以 `invalid-argument` 拒绝 `project add` 时，退出码也是 2。
 
 `--target` 不写时，新项目用 GitHub 的默认分支，已登记的项目保留原来的目标分支（REQ-operations-025、REQ-operations-026）。
 
