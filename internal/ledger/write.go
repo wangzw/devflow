@@ -508,7 +508,8 @@ func (w *writer) note(c Change) error {
 			}
 		}
 		ws.changed[c.Item] = cause{Event: data.Event}
-		if data.Event == EventBoarded {
+		switch data.Event {
+		case EventBoarded, EventSubmitted, EventLanded:
 			ws.wakeLanding = true
 		}
 	case ChangeEventDeleted:

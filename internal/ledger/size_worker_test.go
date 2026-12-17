@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -603,6 +605,65 @@ func TestSizeComputeSkipsSoftDeletedEvent(t *testing.T) {
 	sizeAssertPending(t, e.requireRow(eventID), eventID)
 	if got := len(e.changeRows(ChangeEventSized)); got != 0 {
 		t.Errorf("event-sized changes = %d, want 0", got)
+	}
+}
+
+// TestSizeComputeWarnsEachFailedRound checks repeated transient failures in consecutive landing runs each write one warning and a later success writes none.
+func TestSizeComputeWarnsEachFailedRound(t *testing.T) {
+	t.Parallel()
+	e := newSizeLandingEnv(t)
+	unit := e.item(KindUnit, "unit")
+	eventID := e.submitted(unit, sizeC1, sizeC2)
+	want := external.Size{Base: sizeC2, Commits: []string{sizeC1}, Rules: 1}
+	calls := 0
+	e.setSizeCalculator(func(context.Context, external.ProjectID, string, string) (external.Size, error) {
+		calls++
+		if calls <= 2 {
+			return external.Size{}, apperr.New(apperr.ExternalUnavailable, "clones cannot be read")
+		}
+		return want, nil
+	})
+	h := &landingCheckLog{}
+	ctx := landingCheckContext(t.Context(), h)
+	warnCount := func() int {
+		n := 0
+		for _, rec := range h.snapshot() {
+			if rec.level != slog.LevelWarn {
+				continue
+			}
+			if rec.message != "ledger: leaving change size for the next run" {
+				t.Errorf("warning message = %q, want leaving change size", rec.message)
+			}
+			if got := landingCheckAttr(rec, "project"); got != "example/app" {
+				t.Errorf("warning project = %q, want example/app", got)
+			}
+			n++
+		}
+		return n
+	}
+	for round := 1; round <= 2; round++ {
+		sizeMust(t, e.f.svc.landing.run(ctx), fmt.Sprintf("landing run %d", round))
+		if got := warnCount(); got != round {
+			t.Fatalf("warnings after failed round %d = %d, want %d", round, got, round)
+		}
+		sizeAssertPending(t, e.requireRow(eventID), eventID)
+	}
+	if got := len(e.changeRows(ChangeEventSized)); got != 0 {
+		t.Errorf("event-sized changes after failed rounds = %d, want 0", got)
+	}
+
+	sizeMust(t, e.f.svc.landing.run(ctx), "landing run after failures")
+	if calls != 3 {
+		t.Errorf("size calculator calls = %d, want 3", calls)
+	}
+	if got := warnCount(); got != 2 {
+		t.Errorf("warnings after success = %d, want 2", got)
+	}
+	if got := e.sizeOf(eventID); got != sizeFromExternal(want, 0) {
+		t.Errorf("size after success = %+v, want %+v", got, sizeFromExternal(want, 0))
+	}
+	if got := sizeEventSizedEvents(t, e); !slices.Equal(got, []EventID{eventID}) {
+		t.Errorf("event-sized events after success = %v, want [%d]", got, eventID)
 	}
 }
 
@@ -1271,6 +1332,161 @@ func TestSizeComputeRecheckStateAndIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSizeComputeTerminalRecheck checks a terminal write rechecks the row and event after a calculation or immediate decision becomes stale.
+func TestSizeComputeTerminalRecheck(t *testing.T) {
+	t.Parallel()
+
+	t.Run("invalid argument after base correction", func(t *testing.T) {
+		t.Parallel()
+		e := newSizeLandingEnv(t)
+		unit := e.item(KindUnit, "unit")
+		eventID := e.submitted(unit, sizeC1, sizeC2)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		e.setSizeCalculator(func(ctx context.Context, _ external.ProjectID, _, _ string) (external.Size, error) {
+			close(entered)
+			select {
+			case <-release:
+				return external.Size{}, apperr.New(apperr.InvalidArgument, "base %s does not exist", sizeC2)
+			case <-ctx.Done():
+				return external.Size{}, ctx.Err()
+			}
+		})
+		done := make(chan error, 1)
+		go func() { done <- e.runFillSizes(t.Context()) }()
+		landingLoopWaitSignal(t, "blocked size calculation", entered)
+		sizeCorrectEvent(t, e, map[string]any{
+			"event": int64(eventID), "why": "base corrected while calculation blocked", "base": sizeC3,
+		})
+		if row := sizeLandingEventRow(t, e, eventID); row.Base != sizeC3 {
+			t.Fatalf("event base after correction = %q, want %q", row.Base, sizeC3)
+		}
+		close(release)
+		select {
+		case err := <-done:
+			sizeMust(t, err, "fillSizes")
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for fillSizes")
+		}
+		sizeAssertPending(t, e.requireRow(eventID), eventID)
+		if got := e.sizeOf(eventID); got != (Size{State: SizePending}) {
+			t.Errorf("size after stale unavailable result = %+v, want state pending only", got)
+		}
+		if got := len(e.changeRows(ChangeEventSized)); got != 0 {
+			t.Errorf("event-sized changes after stale unavailable result = %d, want 0", got)
+		}
+	})
+
+	t.Run("invalid argument after event deletion", func(t *testing.T) {
+		t.Parallel()
+		e := newSizeLandingEnv(t)
+		unit := e.item(KindUnit, "unit")
+		eventID := e.submitted(unit, sizeC1, sizeC2)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		e.setSizeCalculator(func(ctx context.Context, _ external.ProjectID, _, _ string) (external.Size, error) {
+			close(entered)
+			select {
+			case <-release:
+				return external.Size{}, apperr.New(apperr.InvalidArgument, "base %s does not exist", sizeC2)
+			case <-ctx.Done():
+				return external.Size{}, ctx.Err()
+			}
+		})
+		done := make(chan error, 1)
+		go func() { done <- e.runFillSizes(t.Context()) }()
+		landingLoopWaitSignal(t, "blocked size calculation", entered)
+		e.delete("architect-a", eventID, "recorded by mistake")
+		close(release)
+		select {
+		case err := <-done:
+			sizeMust(t, err, "fillSizes")
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for fillSizes")
+		}
+		if rows := e.rows(eventID); len(rows) != 0 {
+			t.Errorf("size rows after deletion during calculation = %+v, want none", rows)
+		}
+		if got := e.sizeOf(eventID); got != (Size{}) {
+			t.Errorf("size after deletion during calculation = %+v, want zero", got)
+		}
+		if got := len(e.changeRows(ChangeEventSized)); got != 0 {
+			t.Errorf("event-sized changes after deletion = %d, want 0", got)
+		}
+	})
+
+	t.Run("immediate terminal after base correction", func(t *testing.T) {
+		t.Parallel()
+		e := newSizeLandingEnv(t)
+		unit := e.item(KindUnit, "unit")
+		eventID := e.event("architect-a", newEvent{Item: unit, Event: EventLanded, Commit: sizeC1})
+		jobs, err := e.f.svc.landing.loadSizeJobs(t.Context())
+		sizeMust(t, err, "loading size jobs")
+		var job sizeJob
+		found := false
+		for _, candidate := range jobs {
+			if candidate.eventID == eventID {
+				job, found = candidate, true
+			}
+		}
+		if !found {
+			t.Fatalf("size job for event %d not loaded, jobs = %+v", eventID, jobs)
+		}
+		state, immediate := immediateSizeState(job)
+		if !immediate || state != SizeUnavailable {
+			t.Fatalf("immediate terminal state = (%q, %t), want unavailable", state, immediate)
+		}
+		sizeCorrectEvent(t, e, map[string]any{
+			"event": int64(eventID), "why": "adding base while terminal write pending", "base": sizeC2,
+		})
+		sizeAssertPending(t, e.requireRow(eventID), eventID)
+		wrote, err := e.f.svc.landing.recordTerminalSize(t.Context(), job, state)
+		sizeMust(t, err, "recording terminal size")
+		if wrote {
+			t.Error("recordTerminalSize wrote after the base changed")
+		}
+		sizeAssertPending(t, e.requireRow(eventID), eventID)
+		if got := len(e.changeRows(ChangeEventSized)); got != 0 {
+			t.Errorf("event-sized changes after immediate terminal recheck = %d, want 0", got)
+		}
+	})
+
+	t.Run("immediate terminal after event deletion", func(t *testing.T) {
+		t.Parallel()
+		e := newSizeLandingEnv(t)
+		unit := e.item(KindUnit, "unit")
+		eventID := e.event("architect-a", newEvent{Item: unit, Event: EventLanded, Commit: sizeC1})
+		jobs, err := e.f.svc.landing.loadSizeJobs(t.Context())
+		sizeMust(t, err, "loading size jobs")
+		var job sizeJob
+		found := false
+		for _, candidate := range jobs {
+			if candidate.eventID == eventID {
+				job, found = candidate, true
+			}
+		}
+		if !found {
+			t.Fatalf("size job for event %d not loaded, jobs = %+v", eventID, jobs)
+		}
+		state, immediate := immediateSizeState(job)
+		if !immediate || state != SizeUnavailable {
+			t.Fatalf("immediate terminal state = (%q, %t), want unavailable", state, immediate)
+		}
+		e.delete("architect-a", eventID, "recorded by mistake")
+		wrote, err := e.f.svc.landing.recordTerminalSize(t.Context(), job, state)
+		sizeMust(t, err, "recording terminal size")
+		if wrote {
+			t.Error("recordTerminalSize wrote after the event was deleted")
+		}
+		if rows := e.rows(eventID); len(rows) != 0 {
+			t.Errorf("size rows after deletion during immediate terminal = %+v, want none", rows)
+		}
+		if got := len(e.changeRows(ChangeEventSized)); got != 0 {
+			t.Errorf("event-sized changes after immediate deletion = %d, want 0", got)
+		}
+	})
 }
 
 // TestSizeComputeCancel checks cancellation during or after an external call stops the run and leaves the row pending.

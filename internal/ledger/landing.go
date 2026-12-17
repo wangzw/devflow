@@ -89,7 +89,8 @@ func (l *landing) run(ctx context.Context) error {
 	l.mu.Unlock()
 	boardErr := l.checkBoarded(ctx)
 	segmentErr := l.fillSegments(ctx)
-	return errors.Join(readErr, boardErr, segmentErr)
+	sizeErr := l.fillSizes(ctx)
+	return errors.Join(readErr, boardErr, segmentErr, sizeErr)
 }
 
 func (l *landing) idle() bool {

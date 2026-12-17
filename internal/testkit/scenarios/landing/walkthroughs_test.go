@@ -67,8 +67,8 @@ func TestLandingCrashBetweenLandingAndNotify(t *testing.T) {
 	}
 
 	changes := changesAfter(t, h, beforeLanding)
-	if len(changes) != 2 {
-		t.Fatalf("ledger changes after landing = %d (%+v), want 2", len(changes), changes)
+	if len(changes) != 3 {
+		t.Fatalf("ledger changes after landing = %d (%+v), want 3", len(changes), changes)
 	}
 	landedItem := parseItemID(t, u12.ID)
 	waiterItem := parseItemID(t, u15.ID)
@@ -92,10 +92,13 @@ func TestLandingCrashBetweenLandingAndNotify(t *testing.T) {
 	if dependencyData.Step != ledger.StepBoard || dependencyData.CausedByItem != landedItem || dependencyData.CausedByEvent != ledger.EventLanded {
 		t.Fatalf("dependency change data = %+v, want board met from unit %s landed", dependencyData, u12.ID)
 	}
+	if changes[2].Kind != ledger.ChangeEventSized || changes[2].Item != landedItem || changes[2].Ref != int64(landed.ID) {
+		t.Fatalf("third change = %+v, want event-sized change of landed event %d", changes[2], landed.ID)
+	}
 
-	// Notify was not assembled above, so the two ledger changes remained
-	// pending. Restarting with every module must save one transaction per
-	// notification, both to engineer-1 and numbered from one.
+	// Notify was not assembled above, so the ledger changes remained pending.
+	// Restarting with every module must save one transaction per notification;
+	// notify ignores event-sized changes, leaving both to engineer-1 and numbered from one.
 	h.Kill()
 	h.Restart(testkit.UpTo(""))
 	h.Settle()
@@ -429,6 +432,7 @@ func TestLandingWalkthroughLedger(t *testing.T) {
 	if backfill.Records[0].Duplicate {
 		t.Fatalf("backfilled submitted event was reported as duplicate")
 	}
+	h.Settle()
 	events = eventsOf(t, h, u12.ID)
 	if len(events) != 8 {
 		t.Fatalf("unit %s events after backfill = %d, want 8", u12.ID, len(events))
@@ -448,16 +452,31 @@ func TestLandingWalkthroughLedger(t *testing.T) {
 		t.Fatalf("unit status after backfill = %s, want approved", item.Status)
 	}
 	backfillChanges := changesAfter(t, h, seqBeforeBackfill)
-	if len(backfillChanges) != 1 || backfillChanges[0].Item != parseItemID(t, u12.ID) ||
-		backfillChanges[0].Kind != ledger.ChangeEvent {
-		t.Fatalf("changes after backfill = %+v, want one event change of unit %s", backfillChanges, u12.ID)
+	backfillChange, ok := findItemEventChange(t, backfillChanges, u12.ID, ledger.EventSubmitted)
+	if !ok {
+		t.Fatalf("changes after backfill = %+v, want submitted event change of unit %s", backfillChanges, u12.ID)
+	}
+	if backfillChange.Item != parseItemID(t, u12.ID) || backfillChange.Kind != ledger.ChangeEvent {
+		t.Fatalf("backfill event change = %+v, want event change of unit %s", backfillChange, u12.ID)
 	}
 	var eventData ledger.EventData
-	if err := json.Unmarshal(backfillChanges[0].Data, &eventData); err != nil {
+	if err := json.Unmarshal(backfillChange.Data, &eventData); err != nil {
 		t.Fatalf("decoding backfill change data: %v", err)
 	}
 	if eventData.Event != ledger.EventSubmitted || !eventData.Backfilled {
 		t.Fatalf("backfill change data = %+v, want submitted with backfilled true", eventData)
+	}
+	var sizedChanges []ledger.Change
+	for _, change := range backfillChanges {
+		if change.Kind == ledger.ChangeEventSized {
+			sizedChanges = append(sizedChanges, change)
+		}
+	}
+	if len(sizedChanges) != 1 {
+		t.Fatalf("event-sized changes after backfill = %+v, want exactly one", sizedChanges)
+	}
+	if sizedChanges[0].Item != parseItemID(t, u12.ID) || sizedChanges[0].Ref != backfill.Records[0].EventID {
+		t.Fatalf("event-sized change = %+v, want unit %s event %d", sizedChanges[0], u12.ID, backfill.Records[0].EventID)
 	}
 	if metricsAfter := metricsOf(t, h, u12.ID); !metricSnapshotsEqual(metricsBefore, metricsAfter) {
 		t.Fatalf("backfill changed metrics: before %+v, after %+v", metricsBefore, metricsAfter)

@@ -771,6 +771,11 @@ func (w *writer) applyEventCorrectionChanges(
 			return err
 		}
 	}
+	if changes.changeBase {
+		if err := w.s.resetSizeForBaseChange(w.tx, row.ID); err != nil {
+			return err
+		}
+	}
 	if changes.changeCauses {
 		if err := w.tx.Where("event_id = ?", row.ID).Delete(&eventCauseRow{}).Error; err != nil {
 			return err

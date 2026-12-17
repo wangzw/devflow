@@ -363,7 +363,7 @@ func TestLandingLoopProcessesOnMinuteTickWhenSignalLost(t *testing.T) {
 	landingLoopWaitIdle(t, r.f.svc)
 }
 
-// TestLandingLoopChecksLandingWhenReadChangesFails checks a failed external-change write still runs landing checks and segment backfill and is logged as an error.
+// TestLandingLoopChecksLandingWhenReadChangesFails checks a failed external-change write still runs landing checks and segment backfill, is logged as an error, and the wake from the landed event retries the read.
 func TestLandingLoopChecksLandingWhenReadChangesFails(t *testing.T) {
 	t.Parallel()
 	r := newLandingLoopRig(t)
@@ -412,8 +412,8 @@ func TestLandingLoopChecksLandingWhenReadChangesFails(t *testing.T) {
 	if segments == 0 {
 		t.Fatal("fillSegments did not run after readChanges failed")
 	}
-	if pos, ok := lcPosition(t, r.f); ok {
-		t.Fatalf("position after failed readChanges = (%d, true), want absent", pos)
+	if pos, ok := lcPosition(t, r.f); !ok || pos != 1 {
+		t.Fatalf("position after landing wake retried readChanges = (%d, %v), want (1, true)", pos, ok)
 	}
 }
 
