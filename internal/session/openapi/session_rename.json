@@ -1,0 +1,226 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "sessionResponse": {
+        "properties": {
+          "directory": {
+            "description": "会话登记时所在的目录，没有时为 null",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "name": {
+            "description": "会话现在的名字",
+            "type": "string"
+          },
+          "project": {
+            "description": "会话的默认项目全名，没有时为 null",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "project",
+          "directory"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/session/rename": {
+      "post": {
+        "description": "把会话的名字改为 to。会话退出之后换了名字再启动时写 from，改名的同时完成登记；由 from 完成登记时 directory 和 project 要一起写，会话不在 git 仓库里时两个都不写，没有写 from 时不能写 directory、project 或 takeover。takeover 只在确认同名的是同一个会话时写 true。",
+        "operationId": "session.rename",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "directory": {
+                    "description": "会话所在目录的绝对路径，可以是仓库的子目录或 worktree；写 from 时才能写，和 project 一起写；不在 git 仓库里时两个都不写",
+                    "type": "string"
+                  },
+                  "from": {
+                    "description": "上次登记的名字；会话退出之后换了名字再启动时写，改名的同时完成登记",
+                    "type": "string"
+                  },
+                  "project": {
+                    "description": "目录所属的项目，写成 owner/repo；写 from 时才能写，和 directory 一起写；不在 git 仓库里时两个都不写",
+                    "type": "string"
+                  },
+                  "takeover": {
+                    "description": "只在确认同名的会话是同一个会话时写 true；写了 from 且名为 from 的会话仍在线时用来接替",
+                    "type": "boolean"
+                  },
+                  "to": {
+                    "description": "新名字，不能为空",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "to"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "description": "改名参数",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/sessionResponse"
+                }
+              }
+            },
+            "description": "改名成功"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求参数或写法无效"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求缺少会话标识或标识未登记"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "查询的对象不存在"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求与当前状态冲突"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "提交不存在"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务内部出错"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "外部系统不可用"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务正在停止"
+          }
+        },
+        "security": [],
+        "summary": "把会话的名字改为新名字",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

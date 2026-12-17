@@ -11,6 +11,7 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/log"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 )
@@ -26,6 +27,27 @@ type Options struct {
 
 //go:embed migrations
 var migrationFiles embed.FS
+
+//go:embed openapi/session_register.json
+var sessionRegisterDocument []byte
+
+//go:embed openapi/session_rename.json
+var sessionRenameDocument []byte
+
+var (
+	sessionRegisterSpec = speedhttp.Spec{
+		Endpoint: "api",
+		Prefix:   "api",
+		Version:  "v1",
+		Document: sessionRegisterDocument,
+	}
+	sessionRenameSpec = speedhttp.Spec{
+		Endpoint: "api",
+		Prefix:   "api",
+		Version:  "v1",
+		Document: sessionRenameDocument,
+	}
+)
 
 // Module returns the session module descriptor. It requires the database,
 // router and external service, with an optional logger, and provides Service.
@@ -43,6 +65,9 @@ func Module(o Options) core.Module {
 		},
 		Resources: []any{
 			db.Migrations{FS: sessionMigrations()},
+			speedhttp.Operations{sessionRegisterOperation, sessionRenameOperation},
+			sessionRegisterSpec,
+			sessionRenameSpec,
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			database, err := core.Resolve[db.Database](reg)
@@ -76,6 +101,16 @@ func Module(o Options) core.Module {
 				logger = log.Default()
 			}
 			endpoint.Use(svc.middleware(logger))
+			endpoint.Route(
+				sessionRegisterOperation.Method,
+				sessionRegisterSpec.ResolvePath(sessionRegisterOperation.Path),
+				sessionRegisterOperation.Handle(apperr.Handler(svc.handleRegister)),
+			)
+			endpoint.Route(
+				sessionRenameOperation.Method,
+				sessionRenameSpec.ResolvePath(sessionRenameOperation.Path),
+				sessionRenameOperation.Handle(apperr.Handler(svc.handleRename)),
+			)
 			return nil
 		},
 	}

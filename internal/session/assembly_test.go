@@ -31,8 +31,10 @@ import (
 	"github.com/vislake/speed/pkg/mcp"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -781,6 +783,100 @@ func (e *assemblyEnv) problemType(text string) (string, int) {
 	return doc.Type, doc.Status
 }
 
+type problemDocument struct {
+	Type   string `json:"type"`
+	Status int    `json:"status"`
+	Detail string `json:"detail"`
+}
+
+func (e *assemblyEnv) problem(text string) problemDocument {
+	e.t.Helper()
+	var doc problemDocument
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		e.check(false, "problem body %q is not JSON: %v", text, err)
+	}
+	return doc
+}
+
+func (e *assemblyEnv) requireProblem(text string, isError bool, wantType string, wantStatus int) problemDocument {
+	e.t.Helper()
+	e.check(isError, "tool call isError = false, want true: %s", text)
+	doc := e.problem(text)
+	e.check(doc.Type == wantType && doc.Status == wantStatus,
+		"problem = (%q, %d), want (%q, %d) (detail %q)", doc.Type, doc.Status, wantType, wantStatus, doc.Detail)
+	return doc
+}
+
+func (e *assemblyEnv) checkContains(text string, parts ...string) {
+	e.t.Helper()
+	for _, part := range parts {
+		e.check(strings.Contains(text, part), "%q does not contain %q", text, part)
+	}
+}
+
+type sessionToolOut struct {
+	Name      string  `json:"name"`
+	Project   *string `json:"project"`
+	Directory *string `json:"directory"`
+}
+
+func (e *assemblyEnv) decodeSessionOut(text string) (sessionToolOut, map[string]json.RawMessage) {
+	e.t.Helper()
+	var out sessionToolOut
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		e.check(false, "session output %q is not JSON: %v", text, err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		e.check(false, "session output %q is not a JSON object: %v", text, err)
+	}
+	return out, raw
+}
+
+func (e *assemblyEnv) checkNullField(raw map[string]json.RawMessage, field string) {
+	e.t.Helper()
+	value, ok := raw[field]
+	e.check(ok, "response is missing field %q: %v", field, raw)
+	e.check(string(value) == "null", "response field %q = %s, want null", field, value)
+}
+
+func (e *assemblyEnv) setLocate(clone, project string) {
+	e.ext.mu.Lock()
+	e.ext.locateClone = clone
+	e.ext.locateName = project
+	e.ext.locateErr = nil
+	e.ext.locateFn = nil
+	e.ext.mu.Unlock()
+}
+
+func (e *assemblyEnv) locateCalls() []fakeLocateCall {
+	e.ext.mu.Lock()
+	defer e.ext.mu.Unlock()
+	return append([]fakeLocateCall(nil), e.ext.locates...)
+}
+
+func (e *assemblyEnv) addCloneCalls() []fakeAddCloneCall {
+	e.ext.mu.Lock()
+	defer e.ext.mu.Unlock()
+	return append([]fakeAddCloneCall(nil), e.ext.addClones...)
+}
+
+func localTime(at time.Time) string {
+	return clock.Local(at).Format(time.RFC3339)
+}
+
+func (e *assemblyEnv) requireNameInUse(text string, isError bool, name string, at time.Time) problemDocument {
+	e.t.Helper()
+	doc := e.requireProblem(text, isError, "urn:devflow:name-in-use", 409)
+	e.checkContains(doc.Detail, name, "takeover", localTime(at))
+	return doc
+}
+
+func (e *assemblyEnv) dump() string {
+	e.t.Helper()
+	return dbtest.Dump(e.t, e.db)
+}
+
 func (e *assemblyEnv) decodeToolOut(text string) testToolOut {
 	e.t.Helper()
 	var out testToolOut
@@ -1029,5 +1125,390 @@ func TestAssemblyPlaceholderHeader(t *testing.T) {
 		records := env.toolCalls()
 		env.check(len(records) == 1, "tool call logs = %d, want 1", len(records))
 		env.checkToolLog(records[0], "没有登记", "", "testtool.require", "401", "no-session-key", false)
+	})
+}
+
+func schemaRequires(schema map[string]any, name string) bool {
+	values, ok := schema["required"].([]any)
+	if !ok {
+		return false
+	}
+	for _, value := range values {
+		if text, ok := value.(string); ok && text == name {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAssemblySessionToolsList checks that both session tools appear in the MCP
+// tool list with their parameters in the body object.
+func TestAssemblySessionToolsList(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		listRaw, err := env.rpc("tools/list", map[string]any{}, "")
+		env.noErr(err, "tools/list")
+		var list struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		}
+		env.noErr(json.Unmarshal(listRaw, &list), "decode tools/list")
+		byName := make(map[string]map[string]any, len(list.Tools))
+		for _, tool := range list.Tools {
+			byName[tool.Name] = tool.InputSchema
+		}
+		cases := []struct {
+			tool     string
+			fields   []string
+			required []string
+		}{
+			{"session.register", []string{"name", "directory", "project", "takeover"}, []string{"name"}},
+			{"session.rename", []string{"to", "from", "directory", "project", "takeover"}, []string{"to"}},
+		}
+		for _, tc := range cases {
+			schema, ok := byName[tc.tool]
+			env.check(ok, "tools/list is missing %q", tc.tool)
+			props, ok := schema["properties"].(map[string]any)
+			env.check(ok, "%s input schema has no properties: %v", tc.tool, schema)
+			env.check(len(props) == 1, "%s top-level properties = %v, want only body", tc.tool, props)
+			env.check(schemaRequires(schema, "body"), "%s top-level required = %v, want body", tc.tool, schema["required"])
+			body, ok := props["body"].(map[string]any)
+			env.check(ok, "%s has no body property: %v", tc.tool, props)
+			bodyProps, ok := body["properties"].(map[string]any)
+			env.check(ok, "%s body schema has no properties: %v", tc.tool, body)
+			for _, field := range tc.fields {
+				_, present := bodyProps[field]
+				env.check(present, "%s body is missing field %q: %v", tc.tool, field, bodyProps)
+			}
+			for _, field := range tc.required {
+				env.check(schemaRequires(body, field), "%s body required = %v, want %q", tc.tool, body["required"], field)
+			}
+		}
+	})
+}
+
+// TestAssemblySessionToolsRegistration checks registration, takeover, renamed
+// calls, subdirectory registration and registration without a project through MCP.
+func TestAssemblySessionToolsRegistration(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		key1 := "key-engineer-1-start"
+		key2 := "key-engineer-1-resume"
+
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1"}), key1)
+		env.check(!isError, "register engineer-1 failed: %s", text)
+		out, raw := env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-1", "registered name = %q, want engineer-1", out.Name)
+		env.checkNullField(raw, "project")
+		env.checkNullField(raw, "directory")
+
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		env.check(!isError, "require after register failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-1", "require session = %q, want engineer-1", env.decodeToolOut(text).Session)
+
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1", "takeover": true}), key2)
+		env.check(!isError, "takeover register failed: %s", text)
+		out, raw = env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-1", "takeover name = %q, want engineer-1", out.Name)
+		env.checkNullField(raw, "project")
+		env.checkNullField(raw, "directory")
+
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		env.checkContains(doc.Detail, "engineer-1")
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
+		env.check(!isError, "require after takeover failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-1", "takeover session = %q, want engineer-1", env.decodeToolOut(text).Session)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9"}), key2)
+		env.check(!isError, "rename failed: %s", text)
+		out, raw = env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-9", "renamed name = %q, want engineer-9", out.Name)
+		env.checkNullField(raw, "project")
+		env.checkNullField(raw, "directory")
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
+		env.check(!isError, "require after rename failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-9", "session after rename = %q, want engineer-9", env.decodeToolOut(text).Session)
+
+		project := env.project("Acme/App")
+		env.setLocate("/clones/app", "acme/app")
+		key3 := "key-engineer-2"
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{
+			"name": "engineer-2", "directory": "/repos/app/sub", "project": "ACME/APP",
+		}), key3)
+		env.check(!isError, "subdirectory register failed: %s", text)
+		out, _ = env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-2", "subdirectory name = %q, want engineer-2", out.Name)
+		env.check(out.Project != nil && *out.Project == "Acme/App", "subdirectory project = %v, want Acme/App", out.Project)
+		env.check(out.Directory != nil && *out.Directory == "/repos/app/sub", "subdirectory directory = %v, want /repos/app/sub", out.Directory)
+		clones := env.addCloneCalls()
+		env.check(len(clones) == 1 && clones[0].ID == project.ID && clones[0].Clone == "/clones/app",
+			"AddClone calls = %+v, want project %d clone /clones/app", clones, project.ID)
+
+		text, isError = env.callTool("testtool.project", bodyArgs(nil), key3)
+		env.check(!isError, "project tool failed: %s", text)
+		toolOut := env.decodeToolOut(text)
+		env.check(toolOut.Session == "engineer-2" && toolOut.Project == "Acme/App",
+			"project tool output = %+v, want engineer-2 Acme/App", toolOut)
+
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "solo"}), "key-solo")
+		env.check(!isError, "register without project failed: %s", text)
+		out, raw = env.decodeSessionOut(text)
+		env.check(out.Name == "solo", "no-project name = %q, want solo", out.Name)
+		env.checkNullField(raw, "project")
+		env.checkNullField(raw, "directory")
+	})
+}
+
+// TestAssemblySessionOnlineRules checks name-in-use timing, the 30-minute
+// boundary, takeover and registration after the online window through MCP.
+func TestAssemblySessionOnlineRules(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		start := env.clock.Now()
+		key1 := "key-online-1"
+		key2 := "key-online-2"
+
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1"}), key1)
+		env.check(!isError, "register engineer-1 failed: %s", text)
+
+		env.clock.Advance(10 * time.Minute)
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1"}), key2)
+		env.requireNameInUse(text, isError, "engineer-1", start)
+
+		env.clock.Advance(10 * time.Minute)
+		refreshedAt := env.clock.Now()
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		env.check(!isError, "refresh call failed: %s", text)
+
+		env.clock.Advance(20 * time.Minute)
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1"}), key2)
+		detail := env.requireNameInUse(text, isError, "engineer-1", refreshedAt)
+		env.check(!strings.Contains(detail.Detail, localTime(start)),
+			"name-in-use detail uses the registration time %q instead of the refreshed call time: %q", localTime(start), detail.Detail)
+
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1", "takeover": true}), key2)
+		env.check(!isError, "takeover register failed: %s", text)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
+		env.check(!isError, "require after takeover failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-1", "takeover session = %q, want engineer-1", env.decodeToolOut(text).Session)
+
+		key3 := "key-online-3"
+		key4 := "key-online-4"
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-2"}), key3)
+		env.check(!isError, "register engineer-2 failed: %s", text)
+		env.clock.Advance(30 * time.Minute)
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-2"}), key4)
+		env.check(!isError, "register after 30 minutes without takeover failed: %s", text)
+		out, _ := env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-2", "reclaimed name = %q, want engineer-2", out.Name)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key3)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key4)
+		env.check(!isError, "require after offline reclaim failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-2", "reclaimed session = %q, want engineer-2", env.decodeToolOut(text).Session)
+	})
+}
+
+// TestAssemblySessionRenameFromOnlineRules checks the same online rules for
+// session.rename carrying from.
+func TestAssemblySessionRenameFromOnlineRules(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		start := env.clock.Now()
+		key1 := "key-rename-1"
+		key2 := "key-rename-2"
+
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1"}), key1)
+		env.check(!isError, "register engineer-1 failed: %s", text)
+
+		env.clock.Advance(10 * time.Minute)
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9", "from": "engineer-1"}), key2)
+		env.requireNameInUse(text, isError, "engineer-1", start)
+
+		env.clock.Advance(10 * time.Minute)
+		refreshedAt := env.clock.Now()
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		env.check(!isError, "refresh call failed: %s", text)
+
+		env.clock.Advance(20 * time.Minute)
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9", "from": "engineer-1"}), key2)
+		detail := env.requireNameInUse(text, isError, "engineer-1", refreshedAt)
+		env.check(!strings.Contains(detail.Detail, localTime(start)),
+			"rename name-in-use detail uses the registration time %q instead of the refreshed call time: %q", localTime(start), detail.Detail)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9", "from": "engineer-1", "takeover": true}), key2)
+		env.check(!isError, "rename takeover failed: %s", text)
+		out, _ := env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-9", "renamed name = %q, want engineer-9", out.Name)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
+		env.check(!isError, "require after rename takeover failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-9", "session after rename takeover = %q, want engineer-9", env.decodeToolOut(text).Session)
+
+		key3 := "key-rename-3"
+		key4 := "key-rename-4"
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-old"}), key3)
+		env.check(!isError, "register engineer-old failed: %s", text)
+		env.clock.Advance(30 * time.Minute)
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-new", "from": "engineer-old"}), key4)
+		env.check(!isError, "rename after 30 minutes without takeover failed: %s", text)
+		out, _ = env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-new", "reclaimed rename name = %q, want engineer-new", out.Name)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key3)
+		env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key4)
+		env.check(!isError, "require after offline rename reclaim failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-new", "reclaimed renamed session = %q, want engineer-new", env.decodeToolOut(text).Session)
+	})
+}
+
+// TestAssemblySessionTakeoverFalse checks that explicit takeover false through
+// MCP rejects an online name for both tools and still allows rename without from.
+func TestAssemblySessionTakeoverFalse(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		start := env.clock.Now()
+		key1 := "key-false-1"
+		key2 := "key-false-2"
+
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1"}), key1)
+		env.check(!isError, "register engineer-1 failed: %s", text)
+
+		env.clock.Advance(10 * time.Minute)
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{
+			"name": "engineer-1", "takeover": false,
+		}), key2)
+		env.requireNameInUse(text, isError, "engineer-1", start)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{
+			"to": "engineer-9", "from": "engineer-1", "takeover": false,
+		}), key2)
+		env.requireNameInUse(text, isError, "engineer-1", start)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{
+			"to": "engineer-9", "takeover": false,
+		}), key1)
+		env.check(!isError, "rename without from with takeover false failed: %s", text)
+		out, _ := env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-9", "renamed name = %q, want engineer-9", out.Name)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		env.check(!isError, "require after rename failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-9", "session after rename = %q, want engineer-9", env.decodeToolOut(text).Session)
+	})
+}
+
+// TestAssemblySessionTakenOverDetail checks the taken-over detail through a
+// test tool and rename without from, including the displacer's new name and recovery.
+func TestAssemblySessionTakenOverDetail(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		key1 := "key-taken-1"
+		key2 := "key-taken-2"
+
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1"}), key1)
+		env.check(!isError, "register engineer-1 failed: %s", text)
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "engineer-1", "takeover": true}), key2)
+		env.check(!isError, "takeover register failed: %s", text)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "whatever"}), key1)
+		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		env.checkContains(doc.Detail, "engineer-1", "先关掉对方，不要给它改名", "写明接替", "takeover 为 true",
+			"重新登记", "带 from 和 takeover 的 session.rename", "from 写这个名字")
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9"}), key2)
+		env.check(!isError, "displacer rename failed: %s", text)
+
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		doc = env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
+		env.checkContains(doc.Detail, "engineer-9", "先关掉对方，不要给它改名", "写明接替", "takeover 为 true",
+			"重新登记", "带 from 和 takeover 的 session.rename", "from 写这个名字")
+		env.check(!strings.Contains(doc.Detail, "engineer-1"),
+			"taken-over detail still has the displaced name engineer-1: %q", doc.Detail)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{
+			"to": "engineer-1", "from": "engineer-9", "takeover": true,
+		}), key1)
+		env.check(!isError, "recovery rename failed: %s", text)
+		out, _ := env.decodeSessionOut(text)
+		env.check(out.Name == "engineer-1", "recovered name = %q, want engineer-1", out.Name)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
+		env.check(!isError, "require after recovery failed: %s", text)
+		env.check(env.decodeToolOut(text).Session == "engineer-1", "recovered session = %q, want engineer-1", env.decodeToolOut(text).Session)
+		text, isError = env.callTool("testtool.require", bodyArgs(nil), key2)
+		env.checkContains(env.requireProblem(text, isError, "urn:devflow:taken-over", 409).Detail, "engineer-1")
+	})
+}
+
+// TestAssemblySessionToolLogs checks the tool call log for successful and failed
+// session tools, including the renamed name and the unregistered label.
+func TestAssemblySessionToolLogs(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		env.project("acme/app")
+		env.setLocate("/clones/app", "acme/app")
+		key1 := "key-log-1"
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{
+			"name": "engineer-1", "directory": "/repos/app", "project": "acme/app",
+		}), key1)
+		env.check(!isError, "register with project failed: %s", text)
+		env.checkToolLog(env.lastToolCall(), "engineer-1", "acme/app", "session.register", "200", "", false)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9"}), key1)
+		env.check(!isError, "rename failed: %s", text)
+		env.checkToolLog(env.lastToolCall(), "engineer-9", "acme/app", "session.rename", "200", "", false)
+
+		key2 := "key-log-2"
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "solo"}), key2)
+		env.check(!isError, "register solo failed: %s", text)
+		env.checkToolLog(env.lastToolCall(), "solo", "", "session.register", "200", "", false)
+
+		text, isError = env.callTool("session.register", bodyArgs(nil), key2)
+		doc := env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
+		env.checkContains(doc.Detail, "name")
+		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.register", "400", "invalid-argument", false)
+
+		text, isError = env.callTool("session.rename", bodyArgs(nil), key2)
+		doc = env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
+		env.checkContains(doc.Detail, "to 不能为空")
+		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.rename", "400", "invalid-argument", false)
+
+		key3 := "key-log-3"
+		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "solo"}), key3)
+		env.requireProblem(text, isError, "urn:devflow:name-in-use", 409)
+		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.register", "409", "name-in-use", false)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "x", "from": "missing"}), key3)
+		env.requireProblem(text, isError, "urn:devflow:unknown-session", 404)
+		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.rename", "404", "unknown-session", false)
+	})
+}
+
+// TestAssemblySessionBadTakeoverType checks that a non-boolean takeover is
+// refused with 400 by the request binding before the handler or Locate runs.
+func TestAssemblySessionBadTakeoverType(t *testing.T) {
+	t.Parallel()
+	runAssembly(t, func(env *assemblyEnv) {
+		env.project("acme/app")
+		env.setLocate("/clones/app", "acme/app")
+		before := env.dump()
+
+		text, isError := env.callTool("session.register", bodyArgs(map[string]any{
+			"name": "engineer-1", "directory": "/repos/app", "project": "acme/app", "takeover": "yes",
+		}), "key-bad-1")
+		env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
+
+		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{
+			"to": "new", "from": "old", "directory": "/repos/app", "project": "acme/app", "takeover": "yes",
+		}), "key-bad-2")
+		env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
+
+		env.check(len(env.locateCalls()) == 0, "Locate calls = %d, want 0 for rejected bodies", len(env.locateCalls()))
+		env.check(env.dump() == before, "database changed after rejected takeover bodies")
 	})
 }
