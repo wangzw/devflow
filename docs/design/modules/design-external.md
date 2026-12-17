@@ -226,8 +226,8 @@ func Subscribe() <-chan struct{}
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET |
-| GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里 |
+| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
+| GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
 | 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系 | 不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
 | `internal/clock` | 观察的间隔和时间 | 测试时替换 |
@@ -406,12 +406,14 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 ### GitHub 的配额
 
-- 每个 GET 都带上次得到的 `ETag`，没有变化时 GitHub 返回 304，不消耗配额。起点不变时请求的地址也不变，空闲的项目因此几乎不消耗配额。
-- 缓存只在内存里，重启之后第一轮消耗正常的配额。
+- 每个 GET 都带上次得到的 `ETag`，没有变化时 GitHub 返回 304，不消耗配额。起点不变时请求的地址也不变，空闲的项目因此几乎不消耗配额。304 带 `Link` 头时下一页取自它，不带时沿用上一次保存的。
+- 缓存只在内存里，总量有上限，重启之后第一轮消耗正常的配额。
 - 剩余配额低于总量的 20% 时，`github` 的间隔拉长到 5 倍，直到配额重置；`remote` 和 `clone` 的间隔不变。拉长间隔不算读失败。
 - 配额用完或被限流时，在 GitHub 给出的时刻之前不再发请求。时刻先看应答的 `retry-after`，没有时看配额用完之后的重置时间（[REF-github-rate-limits](../../references.md)）。
 - 被限流而两者都没有给出的，至少等 1 分钟；再请求仍被限流的，等待的时间逐次加倍，最长 1 小时，请求成功之后重新从 1 分钟算起。
 - 等待期间对全部项目都不发请求，因为配额和限流按账号计算，不按仓库。其间的各轮算读失败。
+- 单次暂停最长 65 分钟，到了就放一个请求试探；现在的时刻早于暂停开始的时刻时同样放一个请求试探。
+- 401 不改变配额和暂停，因为被拒绝的请求带的不是这个账号的配额。收到 401 之后不再发请求，直到重新登录取得不同的凭据，或者过了 10 分钟放一个请求试探；重新登录取得不同的凭据时清除暂停、配额和 401 的记录。
 
 ## 错误与失败语义
 
@@ -427,7 +429,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 `Outages` 的 `detail` 是最近一次失败的原因，用中文写明读不到什么，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
 
-后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。读取 GitHub 的单个请求最长 20 秒。
+后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。读取 GitHub 的单个请求最长 20 秒。这些时限都用注入的时钟计时。
 
 全部读取都可以重复。
 
