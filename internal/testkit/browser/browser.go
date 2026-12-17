@@ -1,4 +1,4 @@
-// Package browser runs headless Chrome for page tests, one browser process per test.
+// Package browser runs headless Chrome for page tests and shares one browser process among the tests of a process.
 package browser
 
 import (
@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,26 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-const timerKey = "devflow.testkit.browser.timers"
+const (
+	timerKey = "devflow.testkit.browser.timers"
+
+	defaultStartupTimeout = 30 * time.Second
+	startupAttempts       = 2
+	closeTimeout          = 10 * time.Second
+	outputLimit           = 64 << 10
+	removeDirAttempts     = 20
+	removeDirDelay        = 25 * time.Millisecond
+)
+
+// startupTimeoutNanos sets the browser start timeout in nanoseconds; zero uses defaultStartupTimeout.
+var startupTimeoutNanos atomic.Int64
+
+func startupTimeout() time.Duration {
+	if n := startupTimeoutNanos.Load(); n > 0 {
+		return time.Duration(n)
+	}
+	return defaultStartupTimeout
+}
 
 // timerScript replaces the page's timers with a virtual clock that only Advance moves forward;
 // it runs on every new document before the page's own scripts.
@@ -161,11 +181,43 @@ type state struct {
 	manual   bool
 	allowCSP bool
 	closed   atomic.Bool
+
+	mu       sync.Mutex
+	finished bool
 }
 
 type contextKey struct{}
 
-// New starts a headless browser process with a user data directory of its own for t and returns a chromedp context whose browser is closed with chromedp.Cancel when the test ends.
+type browserProc struct {
+	rootCtx      context.Context
+	rootCancel   context.CancelFunc
+	parentCancel context.CancelFunc
+	output       *outputBuffer
+	userDataDir  string
+	lost         <-chan struct{}
+	closing      atomic.Bool
+	dead         atomic.Bool
+	watchOnce    sync.Once
+
+	mu    sync.Mutex
+	users map[*state]struct{}
+}
+
+type startAttempt struct {
+	done chan struct{}
+	err  error
+}
+
+var sharedBrowser struct {
+	mu       sync.Mutex
+	current  *browserProc
+	starting *startAttempt
+}
+
+// New returns a chromedp context for t on the headless browser process shared by this test process and closes its page when t ends.
+// The first live New starts the shared browser in a private user data directory; the last live context closes the browser and removes that directory, and a later New starts a new process.
+// Each New gets a separate browser context and page, so storage, cookies, cache, exception and Content Security Policy listeners, and manual timers belong only to that test.
+// A failed or timed-out start is retried once; failure names both attempts and includes the browser output. If the browser exits while t uses it, t fails with the reason and a later New starts a new process.
 // It uses PUPPETEER_EXECUTABLE_PATH when set and otherwise lets chromedp find a browser, failing t with a message that names the variable when no browser starts and names the sandbox when the sandbox cannot start.
 // An uncaught page exception always fails t; a Content Security Policy violation fails t unless AllowCSPViolations is given.
 func New(t testing.TB, opts ...Option) context.Context {
@@ -176,9 +228,151 @@ func New(t testing.TB, opts ...Option) context.Context {
 	}
 	st := &state{tb: t, manual: cfg.manualTimers, allowCSP: cfg.allowCSPViolations}
 
-	userDataDir := t.TempDir()
+	proc, err := acquireShared(st)
+	if err != nil {
+		st.markFinished()
+		fatalStartFailure(t, err)
+		return nil
+	}
+	childCtx, _ := chromedp.NewContext(
+		proc.rootCtx,
+		chromedp.WithNewBrowserContext(),
+		chromedp.WithListener(st.handleEvent),
+	)
+	steps := []chromedp.Action[chromedp.Void]{enableLog()}
+	if cfg.manualTimers {
+		steps = append(steps, installManualTimers())
+	}
+	if err := chromedp.Do(childCtx, steps...); err != nil {
+		st.markFinished()
+		_ = chromedp.Cancel(childCtx)
+		if releaseErr := releaseShared(proc, st); releaseErr != nil {
+			err = fmt.Errorf("%w；关闭共享浏览器失败：%w", err, releaseErr)
+		}
+		if proc.failed() {
+			t.Fatalf("浏览器进程中途退出：%v", err)
+		}
+		t.Fatalf("创建测试页面失败：%v", err)
+		return nil
+	}
+
+	t.Cleanup(func() {
+		// One round trip lets page exceptions and log entries already produced arrive before closed discards them.
+		drainCtx, cancel := context.WithTimeout(childCtx, 2*time.Second)
+		_, _ = chromedp.Run(drainCtx, chromedp.Evaluate[int]("1"))
+		cancel()
+		st.markFinished()
+		closeErr := chromedp.Cancel(childCtx)
+		if closeErr != nil && !proc.failed() {
+			t.Errorf("关闭测试页面失败：%v", closeErr)
+		}
+		if err := releaseShared(proc, st); err != nil {
+			t.Errorf("关闭浏览器失败：%v", err)
+		}
+	})
+	return context.WithValue(childCtx, contextKey{}, st)
+}
+
+func fatalStartFailure(t testing.TB, err error) {
+	if strings.Contains(err.Error(), "No usable sandbox") {
+		t.Fatalf("%v；浏览器沙箱无法启动，可以设置环境变量 CI=true 让测试装置传入 --no-sandbox，或允许非特权用户创建用户命名空间", err)
+		return
+	}
+	t.Fatalf("%v；请设置环境变量 PUPPETEER_EXECUTABLE_PATH 指向 Chrome 或 Chromium 可执行文件的路径", err)
+}
+
+func acquireShared(st *state) (*browserProc, error) {
+	for {
+		sharedBrowser.mu.Lock()
+		if proc := sharedBrowser.current; proc != nil {
+			if proc.alive() {
+				proc.addUser(st)
+				proc.watch()
+				sharedBrowser.mu.Unlock()
+				return proc, nil
+			}
+			sharedBrowser.current = nil
+		}
+		if pending := sharedBrowser.starting; pending != nil {
+			sharedBrowser.mu.Unlock()
+			<-pending.done
+			if pending.err != nil {
+				return nil, pending.err
+			}
+			continue
+		}
+		pending := &startAttempt{done: make(chan struct{})}
+		sharedBrowser.starting = pending
+		sharedBrowser.mu.Unlock()
+
+		proc, err := startSharedBrowser()
+
+		sharedBrowser.mu.Lock()
+		sharedBrowser.starting = nil
+		if err == nil {
+			sharedBrowser.current = proc
+			proc.addUser(st)
+			proc.watch()
+		}
+		pending.err = err
+		close(pending.done)
+		sharedBrowser.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return proc, nil
+	}
+}
+
+func releaseShared(proc *browserProc, st *state) error {
+	sharedBrowser.mu.Lock()
+	proc.mu.Lock()
+	delete(proc.users, st)
+	remaining := len(proc.users)
+	if remaining == 0 && sharedBrowser.current == proc {
+		sharedBrowser.current = nil
+	}
+	proc.mu.Unlock()
+	sharedBrowser.mu.Unlock()
+	if remaining > 0 {
+		return nil
+	}
+	return proc.shutdown()
+}
+
+func startSharedBrowser() (*browserProc, error) {
+	var failures []error
+	for range startupAttempts {
+		proc, err := startBrowserAttempt()
+		if err == nil {
+			return proc, nil
+		}
+		failures = append(failures, err)
+	}
+	if len(failures) == startupAttempts && failures[0].Error() == failures[1].Error() {
+		return nil, fmt.Errorf("启动浏览器失败（试了两次）：%w", failures[0])
+	}
+	parts := make([]string, len(failures))
+	for i, err := range failures {
+		parts[i] = err.Error()
+	}
+	return nil, fmt.Errorf("启动浏览器失败（试了两次）：第一次：%s；第二次：%s", parts[0], parts[len(parts)-1])
+}
+
+func startBrowserAttempt() (*browserProc, error) {
+	timeout := startupTimeout()
+	userDataDir, err := os.MkdirTemp("", "devflow-test-browser-")
+	if err != nil {
+		return nil, fmt.Errorf("创建浏览器用户数据目录失败：%w", err)
+	}
+	output := &outputBuffer{}
 	allocOpts := []chromedp.ExecAllocatorOption{
 		chromedp.UserDataDir(userDataDir),
+		chromedp.CombinedOutput(output),
+		// Skips setting up a GPU process for a headless browser that never draws, which shortens startup and avoids GPU-driver failures in containers.
+		chromedp.Flag("disable-gpu", true),
+		// Keeps shared memory files in the temporary directory because /dev/shm is small in many containers and can fill up under parallel tests.
+		chromedp.Flag("disable-dev-shm-usage", true),
 	}
 	if ciEnabled() {
 		// GitHub's Ubuntu runners restrict user namespaces, so Chrome's sandbox cannot start there.
@@ -188,37 +382,243 @@ func New(t testing.TB, opts ...Option) context.Context {
 		allocOpts = append(allocOpts, chromedp.ExecPath(path))
 	}
 
-	chromedpCtx, _ := chromedp.NewContext(
-		context.Background(),
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	rootCtx, rootCancel := chromedp.NewContext(
+		parentCtx,
 		chromedp.WithAllocatorOptions(allocOpts...),
-		chromedp.WithListener(st.handleEvent),
 	)
-	steps := []chromedp.Action[chromedp.Void]{enableLog()}
-	if cfg.manualTimers {
-		steps = append(steps, installManualTimers())
-	}
-	if err := chromedp.Do(chromedpCtx, steps...); err != nil {
-		st.closed.Store(true)
-		_ = chromedp.Cancel(chromedpCtx)
-		if strings.Contains(err.Error(), "No usable sandbox") {
-			t.Fatalf("启动浏览器失败：%v；浏览器沙箱无法启动，可以设置环境变量 CI=true 让测试装置传入 --no-sandbox，或允许非特权用户创建用户命名空间", err)
+	var (
+		finishMu sync.Mutex
+		finished bool
+		timedOut atomic.Bool
+	)
+	timer := time.AfterFunc(timeout, func() {
+		finishMu.Lock()
+		defer finishMu.Unlock()
+		if finished {
+			return
 		}
-		t.Fatalf("启动浏览器失败：%v；请设置环境变量 PUPPETEER_EXECUTABLE_PATH 指向 Chrome 或 Chromium 可执行文件的路径", err)
-		return nil
+		timedOut.Store(true)
+		parentCancel()
+	})
+	runErr := chromedp.Do(rootCtx)
+	finishMu.Lock()
+	finished = true
+	expired := timedOut.Load()
+	finishMu.Unlock()
+	timer.Stop()
+
+	if runErr != nil || expired {
+		parentCancel()
+		rootCancel()
+		removeErr := removeUserDataDir(userDataDir)
+		if expired {
+			msg := fmt.Sprintf("启动超时（%v）", timeout)
+			if out := strings.TrimSpace(output.String()); out != "" {
+				msg += "；浏览器输出：" + out
+			} else if runErr != nil {
+				msg += "：" + runErr.Error()
+			}
+			if removeErr != nil {
+				msg += fmt.Sprintf("；删除用户数据目录失败：%v", removeErr)
+			}
+			return nil, errors.New(msg)
+		}
+		if runErr == nil {
+			runErr = errors.New("浏览器启动后立即停止")
+		}
+		if out := strings.TrimSpace(output.String()); out != "" && !strings.Contains(runErr.Error(), out) {
+			runErr = fmt.Errorf("%w；浏览器输出：%s", runErr, out)
+		}
+		if removeErr != nil {
+			runErr = fmt.Errorf("%w；删除用户数据目录失败：%w", runErr, removeErr)
+		}
+		return nil, runErr
 	}
 
-	// Cleanup registered after TempDir runs first, so chromedp.Cancel stops the browser before its user data directory is removed.
-	t.Cleanup(func() {
-		// One round trip lets page exceptions and log entries already produced arrive before closed discards them.
-		drainCtx, cancel := context.WithTimeout(chromedpCtx, 2*time.Second)
-		_, _ = chromedp.Run(drainCtx, chromedp.Evaluate[int]("1"))
-		cancel()
-		st.closed.Store(true)
-		if err := chromedp.Cancel(chromedpCtx); err != nil {
-			t.Errorf("关闭浏览器失败：%v", err)
-		}
+	browser := chromedp.FromContext(rootCtx).Browser
+	if browser == nil {
+		parentCancel()
+		rootCancel()
+		_ = removeUserDataDir(userDataDir)
+		return nil, errors.New("浏览器启动后没有可用的浏览器进程")
+	}
+	return &browserProc{
+		rootCtx:      rootCtx,
+		rootCancel:   rootCancel,
+		parentCancel: parentCancel,
+		output:       output,
+		userDataDir:  userDataDir,
+		lost:         browser.LostConnection,
+		users:        make(map[*state]struct{}),
+	}, nil
+}
+
+func (p *browserProc) addUser(st *state) {
+	p.mu.Lock()
+	p.users[st] = struct{}{}
+	p.mu.Unlock()
+}
+
+func (p *browserProc) alive() bool {
+	if p.dead.Load() || p.closing.Load() {
+		return false
+	}
+	select {
+	case <-p.lost:
+		return false
+	default:
+		return true
+	}
+}
+
+func (p *browserProc) failed() bool {
+	if p.dead.Load() {
+		return true
+	}
+	select {
+	case <-p.lost:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *browserProc) watch() {
+	p.watchOnce.Do(func() {
+		go func() {
+			<-p.lost
+			if p.closing.Load() {
+				return
+			}
+			p.handleUnexpectedExit()
+		}()
 	})
-	return context.WithValue(chromedpCtx, contextKey{}, st)
+}
+
+func (p *browserProc) handleUnexpectedExit() {
+	p.dead.Store(true)
+	reason := p.exitReason()
+	sharedBrowser.mu.Lock()
+	if sharedBrowser.current == p {
+		sharedBrowser.current = nil
+	}
+	p.mu.Lock()
+	users := make([]*state, 0, len(p.users))
+	for st := range p.users {
+		users = append(users, st)
+	}
+	p.mu.Unlock()
+	sharedBrowser.mu.Unlock()
+	for _, st := range users {
+		st.reportExit(reason)
+	}
+}
+
+func (p *browserProc) exitReason() string {
+	select {
+	case <-p.rootCtx.Done():
+	case <-time.After(time.Second):
+	}
+	reason := ""
+	if _, err := chromedp.Run(p.rootCtx, chromedp.Evaluate[int]("1")); err != nil {
+		reason = err.Error()
+	}
+	if reason == "" {
+		reason = "与浏览器的连接中断"
+	}
+	if out := strings.TrimSpace(p.output.String()); out != "" {
+		reason += "；浏览器输出：" + out
+	}
+	return reason
+}
+
+func (p *browserProc) shutdown() error {
+	p.closing.Store(true)
+	var closeErr error
+	if !p.dead.Load() {
+		done := make(chan error, 1)
+		go func() {
+			done <- chromedp.Cancel(p.rootCtx)
+		}()
+		select {
+		case closeErr = <-done:
+		case <-time.After(closeTimeout):
+			closeErr = fmt.Errorf("关闭浏览器超时（%v）", closeTimeout)
+			p.rootCancel()
+			closeErr = errors.Join(closeErr, <-done)
+		}
+	}
+	p.rootCancel()
+	p.parentCancel()
+	removeErr := removeUserDataDir(p.userDataDir)
+	if closeErr != nil && !p.failed() {
+		if removeErr != nil {
+			return fmt.Errorf("%w；删除用户数据目录失败：%w", closeErr, removeErr)
+		}
+		return closeErr
+	}
+	return removeErr
+}
+
+func (s *state) markFinished() {
+	s.closed.Store(true)
+	s.mu.Lock()
+	s.finished = true
+	s.mu.Unlock()
+}
+
+func (s *state) reportExit(reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.finished {
+		return
+	}
+	s.tb.Errorf("浏览器进程中途退出：%s", reason)
+}
+
+type outputBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *outputBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(p) >= outputLimit {
+		b.buf = append(b.buf[:0], p[len(p)-outputLimit:]...)
+		return len(p), nil
+	}
+	if over := len(b.buf) + len(p) - outputLimit; over > 0 {
+		copy(b.buf, b.buf[over:])
+		b.buf = b.buf[:len(b.buf)-over]
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *outputBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
+func removeUserDataDir(dir string) error {
+	var lastErr error
+	for range removeDirAttempts {
+		if err := os.RemoveAll(dir); err != nil {
+			lastErr = err
+		} else if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			lastErr = err
+		}
+		time.Sleep(removeDirDelay)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("用户数据目录仍然存在：%s", dir)
+	}
+	return lastErr
 }
 
 // Advance triggers the page's timers that are due within d, in due order, without waiting for real time, yielding to microtasks after each callback.

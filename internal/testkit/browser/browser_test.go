@@ -2,15 +2,19 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -214,6 +218,8 @@ func TestAsyncTimerExceptionReportedBeforeCleanup(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
+	// Keep the shared browser process alive while each iteration closes its own page.
+	_ = New(t)
 	lost := 0
 	for i := 0; i < 20; i++ {
 		rt := newRecordingTB(t)
@@ -343,6 +349,11 @@ func TestNoSandboxOnlyInCI(t *testing.T) {
 			if got := slices.Contains(args, "--no-sandbox"); got != tc.want {
 				t.Errorf("CI=%q 时参数里含 --no-sandbox 为 %v，应为 %v：%v", tc.value, got, tc.want, args)
 			}
+			for _, flag := range []string{"--disable-gpu", "--disable-dev-shm-usage"} {
+				if !slices.Contains(args, flag) {
+					t.Errorf("启动参数里缺少 %s：%v", flag, args)
+				}
+			}
 		})
 	}
 }
@@ -388,34 +399,110 @@ func TestSandboxFailureSuggestsWorkaround(t *testing.T) {
 	}
 }
 
-// TestParallelBrowsersAreIsolated checks that two browsers alive at the same time are separate processes with separate storage, pages and timers.
-func TestParallelBrowsersAreIsolated(t *testing.T) {
+// TestParallelTestsAreIsolated checks that two tests sharing the browser process cannot see each other's storage, cookies, page exceptions or timers.
+func TestParallelTestsAreIsolated(t *testing.T) {
+	var cacheLoads atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title>`, r.URL.Query().Get("name"))
+		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><script src="/cached.js"></script>`, r.URL.Query().Get("name"))
+	})
+	mux.HandleFunc("/cached.js", func(w http.ResponseWriter, r *http.Request) {
+		cacheLoads.Add(1)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		fmt.Fprint(w, `window.cached = (window.cached || 0) + 1;`)
+	})
+	mux.HandleFunc("/boom", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><script>throw new Error(%q)</script>`, r.URL.Query().Get("message"))
+	})
+	mux.HandleFunc("/csp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		fmt.Fprint(w, `<!doctype html><meta charset="utf-8"><script>window.inlineRan = true;</script>`)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	first := New(t, WithManualTimers())
-	second := New(t, WithManualTimers())
+	firstTB := newRecordingTB(t)
+	secondTB := newRecordingTB(t)
+	defer firstTB.runCleanups()
+	defer secondTB.runCleanups()
+
+	first := New(firstTB, WithManualTimers())
+	second := New(secondTB, WithManualTimers())
 	firstPID := browserProcess(t, first).Pid
 	secondPID := browserProcess(t, second).Pid
-	if firstPID == secondPID {
-		t.Errorf("两个 New 共用了浏览器进程 %d", firstPID)
+	if firstPID != secondPID {
+		t.Errorf("两个同时运行的测试应共用一个浏览器进程：%d != %d", firstPID, secondPID)
 	}
 
 	verifyParallelBrowser(t, first, "first", srv.URL+"/?name=first")
 	verifyParallelBrowser(t, second, "second", srv.URL+"/?name=second")
+	if got := cacheLoads.Load(); got != 2 {
+		t.Errorf("两个测试共用了 HTTP 缓存：/cached.js 只被请求了 %d 次，应为 2 次", got)
+	}
+
 	if _, err := chromedp.Run(first, chromedp.Evaluate[chromedp.Void](`localStorage.setItem("owner", "first")`)); err != nil {
 		t.Fatalf("写入 localStorage：%v", err)
 	}
 	if got := evaluate[string](t, second, `localStorage.getItem("owner") || ""`); got != "" {
-		t.Errorf("另一个浏览器读到了 localStorage 值 %q", got)
+		t.Errorf("另一个测试读到了 localStorage 值 %q", got)
 	}
 	if got := evaluate[string](t, first, `localStorage.getItem("owner") || ""`); got != "first" {
 		t.Errorf("写入的 localStorage 值 = %q，应为 first", got)
+	}
+
+	if _, err := chromedp.Run(first, chromedp.Evaluate[chromedp.Void](`document.cookie = "owner=first; path=/"`)); err != nil {
+		t.Fatalf("写入 Cookie：%v", err)
+	}
+	if got := evaluate[string](t, second, `document.cookie`); got != "" {
+		t.Errorf("另一个测试读到了 Cookie %q", got)
+	}
+	if got := evaluate[string](t, first, `document.cookie`); !strings.Contains(got, "owner=first") {
+		t.Errorf("写入的 Cookie = %q，应包含 owner=first", got)
+	}
+
+	navigate(t, first, srv.URL+"/csp")
+	firstTB.waitErrorContaining(t, "Content Security Policy")
+	_ = evaluate[int](t, second, "1")
+	for _, msg := range secondTB.errorsSnapshot() {
+		if strings.Contains(msg, "Content Security Policy") {
+			t.Errorf("另一个测试收到了第一个页面的 CSP 违规：%s", msg)
+		}
+	}
+
+	navigate(t, first, srv.URL+"/boom?message=first+page+boom")
+	firstTB.waitErrorContaining(t, "first page boom")
+	_ = evaluate[int](t, second, "1")
+	for _, msg := range secondTB.errorsSnapshot() {
+		if strings.Contains(msg, "first page boom") {
+			t.Errorf("另一个测试收到了第一个页面的异常：%s", msg)
+		}
+	}
+
+	navigate(t, second, srv.URL+"/boom?message=second+page+boom")
+	secondTB.waitErrorContaining(t, "second page boom")
+	_ = evaluate[int](t, first, "1")
+
+	firstTB.runCleanups()
+	secondTB.runCleanups()
+	for _, msg := range firstTB.errorsSnapshot() {
+		if !strings.Contains(msg, "first page boom") && !strings.Contains(msg, "Content Security Policy") {
+			t.Errorf("第一个测试记录到意外的错误：%s", msg)
+		}
+	}
+	for _, msg := range secondTB.errorsSnapshot() {
+		if !strings.Contains(msg, "second page boom") {
+			t.Errorf("第二个测试记录到意外的错误：%s", msg)
+		}
+	}
+	for _, msg := range firstTB.fatalsSnapshot() {
+		t.Errorf("第一个测试记录到意外的 Fatal：%s", msg)
+	}
+	for _, msg := range secondTB.fatalsSnapshot() {
+		t.Errorf("第二个测试记录到意外的 Fatal：%s", msg)
 	}
 }
 
@@ -423,7 +510,7 @@ func browserProcess(t *testing.T, ctx context.Context) *os.Process {
 	t.Helper()
 	c := chromedp.FromContext(ctx)
 	if c == nil || c.Browser == nil || c.Browser.Process() == nil {
-		t.Fatal("New 返回的 context 没有自己的浏览器进程")
+		t.Fatal("New 返回的 context 没有浏览器进程")
 	}
 	return c.Browser.Process()
 }
@@ -591,4 +678,293 @@ func (r *recordingTB) fatalsSnapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.fatals)
+}
+
+// TestConcurrentNewStartsOneBrowser checks that concurrent calls to New share one browser process.
+func TestConcurrentNewStartsOneBrowser(t *testing.T) {
+	const count = 8
+	type result struct {
+		tb  *recordingTB
+		ctx context.Context
+	}
+	results := make([]result, count)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < count; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			rt := newRecordingTB(t)
+			results[i] = result{tb: rt, ctx: New(rt)}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	defer func() {
+		for _, r := range results {
+			if r.tb != nil {
+				r.tb.runCleanups()
+			}
+		}
+	}()
+
+	pid := 0
+	for i, r := range results {
+		if r.ctx == nil {
+			t.Fatalf("第 %d 个 New 没有返回 context", i)
+		}
+		got := browserProcess(t, r.ctx).Pid
+		if i == 0 {
+			pid = got
+			continue
+		}
+		if got != pid {
+			t.Errorf("第 %d 个 New 启动了另一个浏览器进程 %d，前面是 %d", i, got, pid)
+		}
+	}
+	for i, r := range results {
+		if got := evaluate[int](t, r.ctx, fmt.Sprintf("%d+1", i)); got != i+1 {
+			t.Errorf("第 %d 个 context 计算 %d+1 = %d", i, i, got)
+		}
+	}
+}
+
+// TestSharedBrowserStopsAfterLastTest checks that the shared process and its user data directory are gone after the last cleanup and that a later New starts a new process.
+func TestSharedBrowserStopsAfterLastTest(t *testing.T) {
+	firstTB := newRecordingTB(t)
+	secondTB := newRecordingTB(t)
+	defer firstTB.runCleanups()
+	defer secondTB.runCleanups()
+
+	first := New(firstTB)
+	_ = New(secondTB)
+	proc := browserProcess(t, first)
+	pid := proc.Pid
+	dir := currentSharedUserDataDir(t)
+	if !processAlive(pid) {
+		t.Fatalf("共享浏览器进程 %d 没有在运行", pid)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("共享浏览器的用户数据目录不可用：%v", err)
+	}
+
+	firstTB.runCleanups()
+	if !processAlive(pid) {
+		t.Error("还有测试在用浏览器，进程却已退出")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("还有测试在用浏览器，用户数据目录已不存在：%v", err)
+	}
+
+	secondTB.runCleanups()
+	if processAlive(pid) {
+		t.Errorf("全部测试结束后浏览器进程 %d 仍在运行", pid)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("全部测试结束后用户数据目录 %q 仍存在：%v", dir, err)
+	}
+	sharedBrowser.mu.Lock()
+	current := sharedBrowser.current
+	sharedBrowser.mu.Unlock()
+	if current != nil {
+		t.Error("全部测试结束后仍记录着共享浏览器")
+	}
+
+	thirdTB := newRecordingTB(t)
+	defer thirdTB.runCleanups()
+	third := New(thirdTB)
+	thirdProc := browserProcess(t, third)
+	thirdDir := currentSharedUserDataDir(t)
+	if thirdDir == dir {
+		t.Errorf("再次 New 复用了已删除的用户数据目录 %q", dir)
+	}
+	if !processAlive(thirdProc.Pid) {
+		t.Fatal("再次 New 没有启动新的浏览器进程")
+	}
+	if got := evaluate[int](t, third, "2+2"); got != 4 {
+		t.Errorf("再次启动的浏览器计算 2+2 = %d", got)
+	}
+	thirdTB.runCleanups()
+	if processAlive(thirdProc.Pid) {
+		t.Errorf("再次启动的浏览器进程 %d 在清理后仍在运行", thirdProc.Pid)
+	}
+	if _, err := os.Stat(thirdDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("再次启动的用户数据目录 %q 在清理后仍存在：%v", thirdDir, err)
+	}
+}
+
+// TestBrowserStartRetriesAfterFailure checks that a browser failing once is started again and the retry succeeds.
+func TestBrowserStartRetriesAfterFailure(t *testing.T) {
+	realBrowser := realBrowserPath(t)
+	attempts := filepath.Join(t.TempDir(), "attempts")
+	marker := filepath.Join(t.TempDir(), "marker")
+	script := writeScript(t, "flaky-browser", `#!/bin/sh
+printf 'start\n' >> "$ATTEMPTS"
+if [ ! -e "$MARKER" ]; then
+  : > "$MARKER"
+  echo "stub browser fails its first start" >&2
+  exit 1
+fi
+exec "$REAL_BROWSER" "$@"
+`)
+	t.Setenv("ATTEMPTS", attempts)
+	t.Setenv("MARKER", marker)
+	t.Setenv("REAL_BROWSER", realBrowser)
+	t.Setenv("PUPPETEER_EXECUTABLE_PATH", script)
+
+	rt := newRecordingTB(t)
+	defer rt.runCleanups()
+	ctx := New(rt)
+	data, err := os.ReadFile(attempts)
+	if err != nil {
+		t.Fatalf("读取启动记录失败：%v", err)
+	}
+	if got := strings.Count(string(data), "start\n"); got != 2 {
+		t.Errorf("替身浏览器被启动了 %d 次，应为 2 次", got)
+	}
+	if got := evaluate[int](t, ctx, "1+1"); got != 2 {
+		t.Errorf("重试成功后计算 1+1 = %d", got)
+	}
+	for _, msg := range rt.errorsSnapshot() {
+		t.Errorf("记录到意外的测试错误：%s", msg)
+	}
+	for _, msg := range rt.fatalsSnapshot() {
+		t.Errorf("记录到意外的 Fatal：%s", msg)
+	}
+}
+
+// TestBrowserStartTimeoutReportsTwoAttempts checks that a browser hanging at startup is killed, tried twice, and reported with its output.
+func TestBrowserStartTimeoutReportsTwoAttempts(t *testing.T) {
+	setStartupTimeout(t, 500*time.Millisecond)
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	script := writeScript(t, "hanging-browser", `#!/bin/sh
+echo "$$" >> "$PIDS"
+echo "stub browser hangs during startup" >&2
+exec sleep 60
+`)
+	t.Setenv("PIDS", pidFile)
+	t.Setenv("PUPPETEER_EXECUTABLE_PATH", script)
+
+	stopped := callNewExpectingFatal(t)
+	for _, want := range []string{"试了两次", "启动超时", "stub browser hangs during startup"} {
+		if !strings.Contains(stopped.message, want) {
+			t.Errorf("错误信息缺少 %q：%s", want, stopped.message)
+		}
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("读取浏览器进程号失败：%v", err)
+	}
+	pids := strings.Fields(string(data))
+	if len(pids) != 2 {
+		t.Errorf("替身浏览器被启动了 %d 次，应为 2 次：%v", len(pids), pids)
+	}
+	for _, text := range pids {
+		pid, err := strconv.Atoi(text)
+		if err != nil {
+			t.Errorf("进程号 %q 无效：%v", text, err)
+			continue
+		}
+		if processAlive(pid) {
+			t.Errorf("启动超时的浏览器进程 %d 没有被关掉", pid)
+		}
+	}
+}
+
+// TestBrowserExitFailsCurrentTestsAndNextNewRestarts checks that a browser exiting mid-test fails current tests with the reason and a later New starts a new process.
+func TestBrowserExitFailsCurrentTestsAndNextNewRestarts(t *testing.T) {
+	firstTB := newRecordingTB(t)
+	secondTB := newRecordingTB(t)
+	defer firstTB.runCleanups()
+	defer secondTB.runCleanups()
+
+	first := New(firstTB)
+	second := New(secondTB)
+	oldProc := browserProcess(t, first)
+	oldPID := oldProc.Pid
+	if got := browserProcess(t, second).Pid; got != oldPID {
+		t.Fatalf("两个测试应共用浏览器进程：%d != %d", got, oldPID)
+	}
+	if err := oldProc.Kill(); err != nil {
+		t.Fatalf("结束浏览器进程失败：%v", err)
+	}
+
+	firstTB.waitErrorContaining(t, "浏览器进程中途退出")
+	secondTB.waitErrorContaining(t, "浏览器进程中途退出")
+	for _, msg := range append(firstTB.errorsSnapshot(), secondTB.errorsSnapshot()...) {
+		if !strings.Contains(msg, "浏览器进程中途退出") || !strings.Contains(msg, "killed") {
+			t.Errorf("错误信息没有写明退出原因：%s", msg)
+		}
+	}
+
+	thirdTB := newRecordingTB(t)
+	defer thirdTB.runCleanups()
+	third := New(thirdTB)
+	thirdProc := browserProcess(t, third)
+	if thirdProc.Pid == oldPID {
+		t.Errorf("浏览器退出后再次 New 仍使用旧进程 %d", oldPID)
+	}
+	if got := evaluate[int](t, third, "1+1"); got != 2 {
+		t.Errorf("新浏览器计算 1+1 = %d", got)
+	}
+
+	firstTB.runCleanups()
+	secondTB.runCleanups()
+	if got := evaluate[int](t, third, "2+2"); got != 4 {
+		t.Errorf("清理旧测试影响了新浏览器，2+2 = %d", got)
+	}
+	for _, msg := range thirdTB.errorsSnapshot() {
+		t.Errorf("新测试记录到意外的错误：%s", msg)
+	}
+	for _, msg := range thirdTB.fatalsSnapshot() {
+		t.Errorf("新测试记录到意外的 Fatal：%s", msg)
+	}
+}
+
+func setStartupTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := startupTimeoutNanos.Swap(int64(d))
+	t.Cleanup(func() {
+		startupTimeoutNanos.Store(old)
+	})
+}
+
+func realBrowserPath(t testing.TB) string {
+	t.Helper()
+	if path := os.Getenv("PUPPETEER_EXECUTABLE_PATH"); path != "" {
+		return path
+	}
+	for _, candidate := range []string{
+		"headless_shell",
+		"headless-shell",
+		"chromium",
+		"chromium-browser",
+		"google-chrome",
+		"google-chrome-stable",
+		"chrome",
+		"/usr/bin/google-chrome",
+		"/snap/bin/chromium",
+	} {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path
+		}
+	}
+	t.Fatal("找不到浏览器，请设置环境变量 PUPPETEER_EXECUTABLE_PATH")
+	return ""
+}
+
+func currentSharedUserDataDir(t testing.TB) string {
+	t.Helper()
+	sharedBrowser.mu.Lock()
+	defer sharedBrowser.mu.Unlock()
+	if sharedBrowser.current == nil {
+		t.Fatal("共享浏览器没有运行")
+	}
+	return sharedBrowser.current.userDataDir
+}
+
+func processAlive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
