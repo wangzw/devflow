@@ -249,13 +249,16 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 	}
 	for id, row := range rows {
 		b.Items[id] = bookItem{
-			ID:         row.ID,
-			Parent:     loadItemIDValue(row.Parent),
-			Project:    row.ProjectID,
-			Kind:       row.Kind,
-			Owner:      loadSessionIDValue(row.Owner),
-			Events:     events[id],
-			UnmetSince: unmetSince[id],
+			ID:                 row.ID,
+			Parent:             loadItemIDValue(row.Parent),
+			Project:            row.ProjectID,
+			Kind:               row.Kind,
+			Owner:              loadSessionIDValue(row.Owner),
+			Events:             events[id],
+			UnmetSince:         unmetSince[id],
+			EndedStartMet:      row.EndedStartMet,
+			EndedBoardMet:      row.EndedBoardMet,
+			EndedChildrenEnded: row.EndedChildrenEnded,
 		}
 	}
 	for _, dep := range depRows {

@@ -86,6 +86,42 @@ func (w *writer) compareAfter(tx *gorm.DB, ws *writeState) error {
 			return err
 		}
 	}
+	return w.writeEndedResults(tx, ws, after, ids)
+}
+
+func (w *writer) writeEndedResults(tx *gorm.DB, ws *writeState, after book, ids []ItemID) error {
+	for _, id := range ids {
+		_, hadBefore := ws.before.Items[id]
+		afterItem, ok := after.Items[id]
+		if !hadBefore || !ok {
+			continue
+		}
+		beforeEnded := derive(ws.before, id).Ended
+		afterEnded := derive(after, id).Ended
+		switch {
+		case !beforeEnded && afterEnded:
+			values := map[string]any{
+				"ended_start_met": stepMet(ws.before, id, StepStart),
+				"ended_board_met": stepMet(ws.before, id, StepBoard),
+			}
+			if afterItem.Kind == KindTask {
+				values["ended_children_ended"] = derive(ws.before, id).ChildrenEnded
+			} else {
+				values["ended_children_ended"] = nil
+			}
+			if err := tx.Model(&itemRow{}).Where("id = ?", id).Updates(values).Error; err != nil {
+				return err
+			}
+		case beforeEnded && !afterEnded:
+			if err := tx.Model(&itemRow{}).Where("id = ?", id).Updates(map[string]any{
+				"ended_start_met":      nil,
+				"ended_board_met":      nil,
+				"ended_children_ended": nil,
+			}).Error; err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

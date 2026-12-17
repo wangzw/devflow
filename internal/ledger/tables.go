@@ -10,15 +10,18 @@ import (
 )
 
 type itemRow struct {
-	ID        ItemID             `gorm:"column:id;primaryKey;autoIncrement"`
-	ProjectID external.ProjectID `gorm:"column:project_id"`
-	Kind      Kind               `gorm:"column:kind"`
-	Parent    *ItemID            `gorm:"column:parent"`
-	Title     string             `gorm:"column:title"`
-	Issue     *int               `gorm:"column:issue"`
-	Branch    string             `gorm:"column:branch"`
-	Owner     *session.SessionID `gorm:"column:owner"`
-	Assignee  *session.SessionID `gorm:"column:assignee"`
+	ID                 ItemID             `gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID          external.ProjectID `gorm:"column:project_id"`
+	Kind               Kind               `gorm:"column:kind"`
+	Parent             *ItemID            `gorm:"column:parent"`
+	Title              string             `gorm:"column:title"`
+	Issue              *int               `gorm:"column:issue"`
+	Branch             string             `gorm:"column:branch"`
+	Owner              *session.SessionID `gorm:"column:owner"`
+	Assignee           *session.SessionID `gorm:"column:assignee"`
+	EndedStartMet      *bool              `gorm:"column:ended_start_met"`
+	EndedBoardMet      *bool              `gorm:"column:ended_board_met"`
+	EndedChildrenEnded *bool              `gorm:"column:ended_children_ended"`
 }
 
 func (itemRow) TableName() string { return "items" }

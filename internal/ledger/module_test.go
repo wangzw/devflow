@@ -115,6 +115,7 @@ func TestTablesBuilt(t *testing.T) {
 	columns := map[string][]string{
 		"items": {
 			"id", "project_id", "kind", "parent", "title", "issue", "branch", "owner", "assignee",
+			"ended_start_met", "ended_board_met", "ended_children_ended",
 		},
 		"dependencies": {
 			"item_id", "depends_on", "until", "blocks", "reason",

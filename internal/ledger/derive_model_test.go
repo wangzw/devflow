@@ -27,6 +27,12 @@ func modelDefaultRules() modelRules {
 	return modelRules{}
 }
 
+type modelEndedResult struct {
+	StartMet      bool
+	BoardMet      bool
+	ChildrenEnded bool
+}
+
 func modelDerive(b book, id ItemID) derived {
 	return modelDeriveWithRules(b, id, modelDefaultRules())
 }
@@ -431,6 +437,10 @@ func modelDiff(before, after book, changed map[ItemID]cause) []Change {
 }
 
 func modelDiffWithRules(before, after book, changed map[ItemID]cause, rules modelRules) []Change {
+	return modelDiffWithRecorded(before, after, changed, rules, nil)
+}
+
+func modelDiffWithRecorded(before, after book, changed map[ItemID]cause, rules modelRules, recorded map[ItemID]modelEndedResult) []Change {
 	affected := modelAffected(before, after, changed)
 	var depChanges, childChanges []Change
 	for _, id := range affected {
@@ -452,18 +462,34 @@ func modelDiffWithRules(before, after book, changed map[ItemID]cause, rules mode
 		if hadBefore {
 			beforeD = modelDeriveWithRules(before, id, rules)
 		}
+		reopened := hasCause && causeEntry.Event == EventReopened && !causeEntry.Deleted
+		restored := hadBefore && beforeD.Ended && !afterD.Ended && !reopened
+		var restoredResults modelEndedResult
+		hasRestored := restored && recorded != nil
+		if hasRestored {
+			restoredResults, hasRestored = recorded[id]
+		}
 		if !afterD.Ended || rules.keepEndedDependencyChanges {
 			for _, step := range []Step{StepStart, StepBoard} {
 				beforeMet := true
 				if hadBefore {
 					beforeMet = modelStepMetWithRules(before, id, step, rules)
 				}
+				usedRestored := false
+				if hasRestored {
+					if step == StepStart {
+						beforeMet = restoredResults.StartMet
+					} else {
+						beforeMet = restoredResults.BoardMet
+					}
+					usedRestored = true
+				}
 				afterMet := modelStepMetWithRules(after, id, step, rules)
 				if beforeMet == afterMet {
 					continue
 				}
 				causeID := id
-				if hadBefore && modelDepSetSame(before, after, id, step) {
+				if !usedRestored && hadBefore && modelDepSetSame(before, after, id, step) {
 					causeID = modelTransitionCause(before, after, id, step, rules)
 				}
 				kind := ChangeDependencyMet
@@ -493,7 +519,11 @@ func modelDiffWithRules(before, after book, changed map[ItemID]cause, rules mode
 			}
 		}
 		if beforeItem.Kind == KindTask && afterItem.Kind == KindTask && !rules.dropAllChildChanges {
-			child := !beforeD.ChildrenEnded && afterD.ChildrenEnded
+			beforeChildrenEnded := beforeD.ChildrenEnded
+			if hasRestored {
+				beforeChildrenEnded = restoredResults.ChildrenEnded
+			}
+			child := !beforeChildrenEnded && afterD.ChildrenEnded
 			if rules.dropChildBeforeRequirement {
 				child = afterD.ChildrenEnded
 			}

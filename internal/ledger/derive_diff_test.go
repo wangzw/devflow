@@ -248,6 +248,26 @@ func TestDeriveDiffSkipEndedAndCreated(t *testing.T) {
 		diffTestCheckDepChange(t, got[0], ChangeDependencyMet, 2, 1, StepStart, EventApproved, false)
 	})
 
+	t.Run("reopened ignores recorded ended results", func(t *testing.T) {
+		recorded := false
+		waiterEnded := diffTestItem(2, KindUnit,
+			diffTestEvent(20, 0, EventCreated),
+			diffTestEvent(21, 2, EventCompleted),
+		)
+		waiterEnded.EndedStartMet = &recorded
+		beforeEnded := diffTestBookWithDeps(diffTestBook(onApproved, waiterEnded), dep)
+		waiterReopened := diffTestItem(2, KindUnit,
+			diffTestEvent(20, 0, EventCreated),
+			diffTestEvent(21, 2, EventCompleted),
+			diffTestEvent(22, 3, EventReopened),
+		)
+		after := diffTestBookWithDeps(diffTestBook(onApproved, waiterReopened), dep)
+		got := diff(beforeEnded, after, map[ItemID]cause{2: {Event: EventReopened}}, []ItemID{2})
+		if len(got) != 0 {
+			t.Errorf("reopened item changes = %+v, want none", got)
+		}
+	})
+
 	t.Run("created in this call", func(t *testing.T) {
 		newWaiter := diffTestItem(2, KindUnit, diffTestEvent(20, 0, EventCreated))
 		beforeNew := diffTestBook(onApproved)

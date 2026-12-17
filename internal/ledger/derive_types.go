@@ -24,6 +24,10 @@ type bookItem struct {
 	Owner      session.SessionID
 	Events     []bookEvent
 	UnmetSince map[Step]time.Time
+
+	EndedStartMet      *bool
+	EndedBoardMet      *bool
+	EndedChildrenEnded *bool
 }
 
 type bookDep struct {

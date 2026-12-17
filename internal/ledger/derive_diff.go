@@ -27,7 +27,8 @@ func diff(before, after book, changed map[ItemID]cause, affected []ItemID) []Cha
 		if !ok {
 			panic(fmt.Sprintf("ledger: derive: missing item %d", id))
 		}
-		created := changed[id].Event == EventCreated
+		causeEntry, hasCause := changed[id]
+		created := causeEntry.Event == EventCreated
 		beforeItem, hadBefore := before.Items[id]
 		if !hadBefore && !created {
 			panic(fmt.Sprintf("ledger: derive: missing item %d", id))
@@ -40,15 +41,34 @@ func diff(before, after book, changed map[ItemID]cause, affected []ItemID) []Cha
 		if created {
 			continue
 		}
+		reopened := hasCause && causeEntry.Event == EventReopened && !causeEntry.Deleted
+		restored := hadBefore && beforeD.Ended && !afterD.Ended && !reopened
 		if !afterD.Ended {
 			for _, step := range []Step{StepStart, StepBoard} {
+				if restored {
+					if beforeMet, ok := endedStepMet(beforeItem, step); ok {
+						afterMet := stepMet(after, id, step)
+						if beforeMet == afterMet {
+							continue
+						}
+						depChanges = append(depChanges, restoredDependencyChange(
+							afterItem.Project, id, step, afterMet, changed[id]))
+						continue
+					}
+				}
 				if c, ok := diffStep(before, after, changed, id, step, afterItem.Project); ok {
 					depChanges = append(depChanges, c)
 				}
 			}
 		}
+		beforeChildrenEnded := beforeD.ChildrenEnded
+		if restored {
+			if ended, ok := endedChildrenEnded(beforeItem); ok {
+				beforeChildrenEnded = ended
+			}
+		}
 		if beforeItem.Kind == KindTask && afterItem.Kind == KindTask &&
-			!afterD.Ended && !beforeD.ChildrenEnded && afterD.ChildrenEnded &&
+			!afterD.Ended && !beforeChildrenEnded && afterD.ChildrenEnded &&
 			taskUnitCount(after, id) > 0 {
 			childChanges = append(childChanges, Change{
 				Project: afterItem.Project,
@@ -61,6 +81,49 @@ func diff(before, after book, changed map[ItemID]cause, affected []ItemID) []Cha
 		return childChanges
 	}
 	return append(depChanges, childChanges...)
+}
+
+func endedStepMet(item bookItem, step Step) (bool, bool) {
+	switch step {
+	case StepStart:
+		if item.EndedStartMet != nil {
+			return *item.EndedStartMet, true
+		}
+	case StepBoard:
+		if item.EndedBoardMet != nil {
+			return *item.EndedBoardMet, true
+		}
+	}
+	return false, false
+}
+
+func endedChildrenEnded(item bookItem) (bool, bool) {
+	if item.EndedChildrenEnded != nil {
+		return *item.EndedChildrenEnded, true
+	}
+	return false, false
+}
+
+func restoredDependencyChange(project external.ProjectID, id ItemID, step Step, met bool, cause cause) Change {
+	kind := ChangeDependencyMet
+	if !met {
+		kind = ChangeDependencyUnmet
+	}
+	data, err := json.Marshal(DependencyData{
+		Step:          step,
+		CausedByItem:  id,
+		CausedByEvent: cause.Event,
+		Deleted:       cause.Deleted,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return Change{
+		Project: project,
+		Item:    id,
+		Kind:    kind,
+		Data:    data,
+	}
 }
 
 type diffDepKey struct {

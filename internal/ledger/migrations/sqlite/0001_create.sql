@@ -1,13 +1,16 @@
 CREATE TABLE items (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    kind       TEXT NOT NULL,
-    parent     INTEGER REFERENCES items (id),
-    title      TEXT NOT NULL,
-    issue      INTEGER,
-    branch     TEXT NOT NULL DEFAULT '',
-    owner      INTEGER,
-    assignee   INTEGER
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id           INTEGER NOT NULL,
+    kind                 TEXT NOT NULL,
+    parent               INTEGER REFERENCES items (id),
+    title                TEXT NOT NULL,
+    issue                INTEGER,
+    branch               TEXT NOT NULL DEFAULT '',
+    owner                INTEGER,
+    assignee             INTEGER,
+    ended_start_met      BOOLEAN,
+    ended_board_met      BOOLEAN,
+    ended_children_ended BOOLEAN
 );
 
 CREATE UNIQUE INDEX idx_items_project_issue ON items (project_id, issue) WHERE issue IS NOT NULL;
