@@ -147,8 +147,8 @@ func judgeOrderEventCandidates(in judgeInput, x *judgeIndex, it ledger.Item, e, 
 			for i, pe := range r.Previous {
 				allowed[i] = judgeEventMoment(pe)
 			}
-			text := fmt.Sprintf("%s：这件事是%s，前一件事是%s，规则允许的前一件事是%s",
-				desc, judgeEventMoment(e.Event), judgeEventMoment(prev.Event), strings.Join(allowed, "、"))
+			text := fmt.Sprintf("%s: this event is %s, the previous event is %s, and the rule allows the previous event to be %s",
+				desc, judgeEventMoment(e.Event), judgeEventMoment(prev.Event), strings.Join(allowed, ", "))
 			found = append(found, newCandidate(KindPreviousMismatch, text))
 		}
 	}
@@ -186,13 +186,13 @@ func judgeOrderShortCommit(commit string) string {
 func judgeOrderCommitMismatchText(desc string, e, prev ledger.EventRecord) string {
 	switch {
 	case e.Commit == "":
-		return fmt.Sprintf("%s：提交不同，这件事是%s，没有写提交；前一件事是%s，提交是 %s",
+		return fmt.Sprintf("%s: different commit; this event is %s with no commit, the previous event is %s with commit %s",
 			desc, judgeEventMoment(e.Event), judgeEventMoment(prev.Event), judgeOrderShortCommit(prev.Commit))
 	case prev.Commit == "":
-		return fmt.Sprintf("%s：提交不同，这件事是%s，提交是 %s；前一件事是%s，没有写提交",
+		return fmt.Sprintf("%s: different commit; this event is %s with commit %s, the previous event is %s with no commit",
 			desc, judgeEventMoment(e.Event), judgeOrderShortCommit(e.Commit), judgeEventMoment(prev.Event))
 	default:
-		return fmt.Sprintf("%s：提交不同，这件事是%s，提交是 %s；前一件事是%s，提交是 %s",
+		return fmt.Sprintf("%s: different commit; this event is %s with commit %s, the previous event is %s with commit %s",
 			desc, judgeEventMoment(e.Event), judgeOrderShortCommit(e.Commit), judgeEventMoment(prev.Event), judgeOrderShortCommit(prev.Commit))
 	}
 }
@@ -202,10 +202,10 @@ func judgeOrderConditionUnmetText(in judgeInput, x *judgeIndex, it ledger.Item, 
 	switch require {
 	case rules.DependenciesMet, rules.BoardDependenciesMet:
 		step := ledger.StepStart
-		phrase := "限制开工的依赖没有满足"
+		phrase := "dependencies blocking start are not all satisfied"
 		if require == rules.BoardDependenciesMet {
 			step = ledger.StepBoard
-			phrase = "限制上车的依赖没有满足"
+			phrase = "dependencies blocking boarding are not all satisfied"
 		}
 		unmet := judgeOrderUnmetDependencies(in.Deps[it.ID], step)
 		if len(unmet) == 0 {
@@ -213,10 +213,10 @@ func judgeOrderConditionUnmetText(in judgeInput, x *judgeIndex, it ledger.Item, 
 		}
 		parts := make([]string, len(unmet))
 		for i, d := range unmet {
-			parts[i] = fmt.Sprintf("%s的%s", x.describe(d.On), judgeEventMoment(d.Until))
+			parts[i] = fmt.Sprintf("%s: %s", x.describe(d.On), judgeEventMoment(d.Until))
 		}
-		return fmt.Sprintf("%s：%s时条件 %s 不成立，%s：%s",
-			desc, judgeEventMoment(e.Event), require, phrase, strings.Join(parts, "、")), true
+		return fmt.Sprintf("%s: at %s the condition %s is not met; %s: %s",
+			desc, judgeEventMoment(e.Event), require, phrase, strings.Join(parts, ", ")), true
 	case rules.ChildrenEnded:
 		var unfinished []string
 		for _, c := range x.children(it.ID) {
@@ -227,8 +227,8 @@ func judgeOrderConditionUnmetText(in judgeInput, x *judgeIndex, it ledger.Item, 
 		if len(unfinished) == 0 {
 			return "", false
 		}
-		return fmt.Sprintf("%s：%s时条件 %s 不成立，任务的单元没有全部结束：%s",
-			desc, judgeEventMoment(e.Event), require, strings.Join(unfinished, "、")), true
+		return fmt.Sprintf("%s: at %s the condition %s is not met; not all units of the task have ended: %s",
+			desc, judgeEventMoment(e.Event), require, strings.Join(unfinished, ", ")), true
 	default:
 		return "", false
 	}

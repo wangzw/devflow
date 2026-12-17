@@ -892,7 +892,7 @@ func jfMakeInjection(base judgeInput, kind Kind, rng *rand.Rand) (*jfInjection, 
 		var submittedEvent ledger.EventID
 		inj.apply = func(in *judgeInput) {
 			nextItem, nextEvent := jfNextIDs(*in)
-			itemID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "注入次序单元")
+			itemID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "Injected order unit")
 			saved = *jfItemPtr(in, itemID)
 			submittedEvent = jfManualEvent(in, &nextEvent, itemID, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111"})
 			inj.target = candidateKey{Kind: KindPreviousMismatch, Key: fmt.Sprintf("event/%d", submittedEvent)}
@@ -920,7 +920,7 @@ func jfMakeInjection(base judgeInput, kind Kind, rng *rand.Rand) (*jfInjection, 
 		const commit2 = "2222222222222222222222222222222222222222"
 		inj.apply = func(in *judgeInput) {
 			nextItem, nextEvent := jfNextIDs(*in)
-			itemID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "注入提交单元")
+			itemID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "Injected commit unit")
 			jfManualEvent(in, &nextEvent, itemID, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 			jfManualEvent(in, &nextEvent, itemID, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(true)})
 			jfManualEvent(in, &nextEvent, itemID, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: commit1})
@@ -943,15 +943,15 @@ func jfMakeInjection(base judgeInput, kind Kind, rng *rand.Rand) (*jfInjection, 
 		var startedEvent ledger.EventID
 		inj.apply = func(in *judgeInput) {
 			nextItem, nextEvent := jfNextIDs(*in)
-			targetID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "注入依赖单元")
-			waiterID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "注入条件单元")
+			targetID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "Injected dependency unit")
+			waiterID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "Injected condition unit")
 			jfManualEvent(in, &nextEvent, waiterID, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 			startedEvent = jfManualEvent(in, &nextEvent, waiterID, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(false)})
 			in.Deps[waiterID] = append(in.Deps[waiterID], ledger.Dependency{
 				On:     targetID,
 				Until:  ledger.EventLanded,
 				Blocks: ledger.StepStart,
-				Reason: "注入依赖",
+				Reason: "injected dependency",
 				Met:    false,
 			})
 			inj.target = candidateKey{Kind: KindConditionUnmet, Key: fmt.Sprintf("event/%d", startedEvent)}
@@ -970,14 +970,14 @@ func jfMakeInjection(base judgeInput, kind Kind, rng *rand.Rand) (*jfInjection, 
 		var waiterID, targetID ledger.ItemID
 		inj.apply = func(in *judgeInput) {
 			nextItem, nextEvent := jfNextIDs(*in)
-			targetID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "注入撤回单元")
-			jfManualEvent(in, &nextEvent, targetID, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "注入"})
-			waiterID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "注入等待单元")
+			targetID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "Injected withdrawn unit")
+			jfManualEvent(in, &nextEvent, targetID, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "injected"})
+			waiterID = jfManualAddItem(in, &nextItem, &nextEvent, ledger.KindUnit, 0, "Injected waiting unit")
 			in.Deps[waiterID] = append(in.Deps[waiterID], ledger.Dependency{
 				On:       targetID,
 				Until:    ledger.EventLanded,
 				Blocks:   ledger.StepStart,
-				Reason:   "注入依赖",
+				Reason:   "injected dependency",
 				Met:      false,
 				NeverMet: true,
 			})
@@ -1152,7 +1152,7 @@ func jfUnitTemplatePick(rng *rand.Rand) jfUnitTpl {
 }
 
 func jfRandomWorld(rng *rand.Rand) judgeInput {
-	titles := []string{"整理配置", "实现校验", "补充测试", "调整接口", "修复解析", "同步文档"}
+	titles := []string{"Clean up config", "Implement validation", "Add tests", "Adjust interfaces", "Fix parsing", "Sync docs"}
 	nextTitle := func() string { return titles[rng.Intn(len(titles))] }
 	nextIssue := func() int {
 		if rng.Intn(5) == 0 {
@@ -1234,13 +1234,13 @@ func jfRandomWorld(rng *rand.Rand) judgeInput {
 		lastCommit := ""
 		for _, ev := range jfUnitTemplateEvents(tpl) {
 			if rng.Intn(6) == 0 {
-				emit(ledger.EventRecord{Event: ledger.EventReplanned, Note: "计划变更"})
+				emit(ledger.EventRecord{Event: ledger.EventReplanned, Note: "plan changed"})
 			}
 			switch ev {
 			case ledger.EventDispatched:
 				emit(ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 				if rng.Intn(3) == 0 {
-					emit(ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7, Note: "再次派发"})
+					emit(ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7, Note: "dispatch again"})
 				}
 			case ledger.EventStarted:
 				rec := ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/" + jfRandomHex(rng, 8)}
@@ -1280,17 +1280,17 @@ func jfRandomWorld(rng *rand.Rand) judgeInput {
 				}
 				emit(rec)
 			case ledger.EventReturned:
-				emit(ledger.EventRecord{Event: ledger.EventReturned, Note: "返工"})
+				emit(ledger.EventRecord{Event: ledger.EventReturned, Note: "rework"})
 			case ledger.EventUnboarded:
-				emit(ledger.EventRecord{Event: ledger.EventUnboarded, Note: "下车"})
+				emit(ledger.EventRecord{Event: ledger.EventUnboarded, Note: "unboard"})
 			case ledger.EventLanded:
 				emit(ledger.EventRecord{Event: ledger.EventLanded, Commit: jfRandomHex(rng, 40)})
 			case ledger.EventCompleted:
-				emit(ledger.EventRecord{Event: ledger.EventCompleted, Note: "完成"})
+				emit(ledger.EventRecord{Event: ledger.EventCompleted, Note: "complete"})
 			case ledger.EventWithdrawn:
-				emit(ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "撤回"})
+				emit(ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "withdraw"})
 			case ledger.EventReopened:
-				emit(ledger.EventRecord{Event: ledger.EventReopened, Note: "继续"})
+				emit(ledger.EventRecord{Event: ledger.EventReopened, Note: "continue"})
 			default:
 				emit(ledger.EventRecord{Event: ev})
 			}
@@ -1493,7 +1493,7 @@ func jfRandomWorld(rng *rand.Rand) judgeInput {
 			On:     target,
 			Until:  jfUntilFor(tk.Kind, rng),
 			Blocks: jfStepPick(rng),
-			Reason: "依赖",
+			Reason: "dependency",
 			Met:    true,
 		})
 	}
@@ -1531,7 +1531,7 @@ func jfRandomWorld(rng *rand.Rand) judgeInput {
 							On:     target,
 							Until:  jfUntilFor(tk.Kind, rng),
 							Blocks: step,
-							Reason: "挡住",
+							Reason: "blocks",
 							Met:    false,
 						}
 						deps = append(deps, d)

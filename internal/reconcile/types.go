@@ -34,7 +34,7 @@ const (
 	// KindCommitsAfterSubmit is a submitted or approved unit whose working
 	// branch has commits after submission or approval.
 	KindCommitsAfterSubmit Kind = "commits-after-submit"
-	// KindBranchMissing is a working branch recorded by an unfinished item that
+	// KindBranchMissing is a work branch recorded by an unfinished item that
 	// is absent from the remote and all clones.
 	KindBranchMissing Kind = "branch-missing"
 	// KindLandedCommitMissing is a landed unit's recorded commit absent from the

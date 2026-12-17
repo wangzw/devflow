@@ -71,16 +71,16 @@ func flowDependencyText(x *judgeIndex, waiter ledger.Item, d ledger.Dependency) 
 	waiterDesc := x.describe(waiter.ID)
 	onDesc := x.describe(d.On)
 	if onDesc == "" {
-		onDesc = fmt.Sprintf("条目 %d", d.On)
+		onDesc = fmt.Sprintf("item %d", d.On)
 	}
-	return fmt.Sprintf("%s等待%s变为%s：%s",
+	return fmt.Sprintf("%s waits for %s to become %s: %s",
 		waiterDesc, onDesc, judgeEventMoment(d.Until), flowDependencyReason(x, d))
 }
 
 func flowDependencyReason(x *judgeIndex, d ledger.Dependency) string {
 	on, ok := x.item(d.On)
 	if !ok {
-		return fmt.Sprintf("对方已经结束，没有经过%s", judgeEventMoment(d.Until))
+		return fmt.Sprintf("the dependency target has ended without reaching %s", judgeEventMoment(d.Until))
 	}
 	until, undo, undone := flowDependencyUndo(x, d.On, d.Until)
 	if on.Kind == ledger.KindWorkItem && !on.Ended && x.ended(on.ID) {
@@ -89,51 +89,51 @@ func flowDependencyReason(x *judgeIndex, d ledger.Dependency) string {
 		}
 		unit, unitOK := x.item(on.Parent)
 		if !unitOK {
-			return fmt.Sprintf("工作项没有登记%s，所属单元已经结束", judgeEventMoment(d.Until))
+			return fmt.Sprintf("the work item never recorded %s and its unit has ended", judgeEventMoment(d.Until))
 		}
 		unitDesc := x.describe(unit.ID)
 		if unit.Status != "" {
-			return fmt.Sprintf("工作项没有登记%s，所属%s已经结束，状态是%s",
+			return fmt.Sprintf("the work item never recorded %s and its %s has ended with status %s",
 				judgeEventMoment(d.Until), unitDesc, unit.Status.Label())
 		}
-		return fmt.Sprintf("工作项没有登记%s，所属%s已经结束", judgeEventMoment(d.Until), unitDesc)
+		return fmt.Sprintf("the work item never recorded %s and its %s has ended", judgeEventMoment(d.Until), unitDesc)
 	}
 	if on.Ended {
 		if undone {
 			if on.Status != "" {
-				return fmt.Sprintf("对方%s过，后来被%s取消了，状态是%s",
+				return fmt.Sprintf("the dependency target reached %s, then was undone by %s; status is %s",
 					judgeEventMoment(until.Event), flowUndoLabel(undo.Event), on.Status.Label())
 			}
-			return fmt.Sprintf("对方%s过，后来被%s取消了",
+			return fmt.Sprintf("the dependency target reached %s, then was undone by %s",
 				judgeEventMoment(until.Event), flowUndoLabel(undo.Event))
 		}
 		if on.Status == ledger.EventWithdrawn {
-			return "对方已撤回"
+			return "the dependency target was withdrawn"
 		}
 		if on.Status != "" {
-			return fmt.Sprintf("对方没有经过%s就结束了，状态是%s", judgeEventMoment(d.Until), on.Status.Label())
+			return fmt.Sprintf("the dependency target ended without reaching %s; status is %s", judgeEventMoment(d.Until), on.Status.Label())
 		}
-		return fmt.Sprintf("对方没有经过%s就结束了", judgeEventMoment(d.Until))
+		return fmt.Sprintf("the dependency target ended without reaching %s", judgeEventMoment(d.Until))
 	}
 	if undone {
-		return fmt.Sprintf("对方%s过，后来被%s取消了",
+		return fmt.Sprintf("the dependency target reached %s, then was undone by %s",
 			judgeEventMoment(until.Event), flowUndoLabel(undo.Event))
 	}
-	return fmt.Sprintf("对方已经结束，没有经过%s", judgeEventMoment(d.Until))
+	return fmt.Sprintf("the dependency target has ended without reaching %s", judgeEventMoment(d.Until))
 }
 
 func flowWorkItemUndoText(x *judgeIndex, on ledger.Item, until, undo ledger.EventRecord) string {
-	reason := fmt.Sprintf("工作项%s过，后来被%s取消了",
+	reason := fmt.Sprintf("the work item reached %s, then was undone by %s",
 		judgeEventMoment(until.Event), flowUndoLabel(undo.Event))
 	unit, unitOK := x.item(on.Parent)
 	if !unitOK {
-		return reason + "，所属单元已经结束"
+		return reason + ", and its unit has ended"
 	}
 	unitDesc := x.describe(unit.ID)
 	if unit.Status != "" {
-		return fmt.Sprintf("%s，所属%s已经结束，状态是%s", reason, unitDesc, unit.Status.Label())
+		return fmt.Sprintf("%s; its %s has ended with status %s", reason, unitDesc, unit.Status.Label())
 	}
-	return fmt.Sprintf("%s，所属%s已经结束", reason, unitDesc)
+	return fmt.Sprintf("%s; its %s has ended", reason, unitDesc)
 }
 
 func flowDependencyUndo(x *judgeIndex, on ledger.ItemID, until ledger.Event) (ledger.EventRecord, ledger.EventRecord, bool) {
@@ -160,13 +160,13 @@ func flowDependencyUndo(x *judgeIndex, on ledger.ItemID, until ledger.Event) (le
 func flowUndoLabel(e ledger.Event) string {
 	switch e {
 	case ledger.EventReturned:
-		return "退回"
+		return "return"
 	case ledger.EventStarted:
-		return "再次开工"
+		return "restart"
 	case ledger.EventWithdrawn:
-		return "撤回"
+		return "withdrawal"
 	case ledger.EventReopened:
-		return "重新开始"
+		return "reopen"
 	default:
 		return judgeEventMoment(e)
 	}

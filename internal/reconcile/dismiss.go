@@ -41,7 +41,7 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 		missing = append(missing, "reason")
 	}
 	if len(missing) > 0 {
-		return nil, nil, apperr.New(apperr.InvalidArgument, "缺少 %s", strings.Join(missing, "、"))
+		return nil, nil, apperr.New(apperr.InvalidArgument, "missing %s", strings.Join(missing, ", "))
 	}
 
 	rawIDs := make([]int64, len(unique))
@@ -65,7 +65,7 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 		}
 	}
 	if len(notFound) > 0 {
-		return nil, nil, apperr.New(apperr.NotFound, "不存在的异常编号：%s", strings.Join(notFound, "、"))
+		return nil, nil, apperr.New(apperr.NotFound, "unknown anomaly IDs: %s", strings.Join(notFound, ", "))
 	}
 
 	var notDismissible []string
@@ -76,7 +76,7 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 		}
 	}
 	if len(notDismissible) > 0 {
-		return nil, nil, apperr.New(apperr.NotDismissible, "不能说明原因的异常编号：%s；恢复之后自动消失", strings.Join(notDismissible, "、"))
+		return nil, nil, apperr.New(apperr.NotDismissible, "anomaly IDs that cannot be dismissed with a reason: %s; they disappear automatically after recovery", strings.Join(notDismissible, ", "))
 	}
 
 	dismissed = make([]AnomalyID, 0, len(unique))
@@ -123,10 +123,10 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 			Project:  key.project,
 			Item:     key.item,
 			Question: strings.Join(lines, "\n"),
-			Options:  []string{"处理", "不处理"},
-			Choice:   "不处理",
+			Options:  []string{"Handle", "Do not handle"},
+			Choice:   "Do not handle",
 			Reason:   reason,
-			Undo:     "改正之后不需要撤销",
+			Undo:     "No undo is needed after correcting it",
 			By:       by,
 			At:       now,
 		}

@@ -47,7 +47,7 @@ func jctMakeUnit(f *judgeFixture, branch string, issue int, title string, at tim
 }
 
 func jctMakeLanded(f *judgeFixture, branch, commit string, at time.Time) ledger.ItemID {
-	id := f.item(ledger.KindUnit, 0, 45, "已落地单元")
+	id := f.item(ledger.KindUnit, 0, 45, "Landed unit")
 	f.record(id, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7, At: at})
 	f.record(id, ledger.EventRecord{Event: ledger.EventStarted, Branch: branch, At: at})
 	f.record(id, ledger.EventRecord{Event: ledger.EventLanded, Commit: commit, At: at.Add(time.Minute)})
@@ -123,7 +123,7 @@ func TestJudgeCommitsAfterSubmitBasic(t *testing.T) {
 	f := newJudgeFixture(now)
 	f.in.Facts.TargetHead = jctTarget
 	at := now.Add(time.Minute)
-	unit := jctMakeUnit(f, "feature/x", 44, "校验新增的配置项", at)
+	unit := jctMakeUnit(f, "feature/x", 44, "Validate new config item", at)
 	subAt := now.Add(2 * time.Minute)
 	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 	jctSetBranch(f, "feature/x", jctRemote(jctC2, subAt.Add(time.Minute)))
@@ -164,7 +164,7 @@ func TestJudgeCommitsAfterSubmitBasic(t *testing.T) {
 	if !c.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	wantText := "单元 1（example/app#44 校验新增的配置项）送审的提交 1111111 之后有新提交：远端 2222222"
+	wantText := "Unit 1 (example/app#44 Validate new config item): new commits after the submitted commit 1111111: remote 2222222"
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -180,7 +180,7 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "标题", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Title", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		jctSetBranch(f, "feature/x",
@@ -204,7 +204,7 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "标题", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Title", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		jctSetBranch(f, "feature/x", jctRemote(jctC2, subAt.Add(time.Minute)))
@@ -222,7 +222,7 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "标题", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Title", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		jctSetBranch(f, "feature/x", jctClone("/src/app", jctC2, subAt.Add(time.Minute)))
@@ -240,7 +240,7 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "标题", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Title", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		jctSetBranch(f, "feature/x", jctRemote(jctC2, subAt))
@@ -260,7 +260,7 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "标题", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Title", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		jctSetBranch(f, "feature/x", jctRemote(jctC2, subAt.Add(-time.Second)))
@@ -280,7 +280,7 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "标题", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Title", at)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: at.Add(time.Minute)})
 		if got := neededReach(f.in); len(got) != 0 {
 			t.Errorf("neededReach = %+v, want none", got)
@@ -298,8 +298,8 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "标题", at)
-		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Note: "只改了配置", At: at.Add(time.Minute)})
+		unit := jctMakeUnit(f, "feature/x", 44, "Title", at)
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Note: "only changed config", At: at.Add(time.Minute)})
 		jctSetBranch(f, "feature/x", jctRemote(jctC2, at.Add(2*time.Minute)))
 		if got := neededReach(f.in); len(got) != 0 {
 			t.Errorf("neededReach = %+v, want none for submitted without commit", got)
@@ -312,8 +312,8 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 
 		f2 := newJudgeFixture(now)
 		f2.in.Facts.TargetHead = jctTarget
-		u2 := jctMakeUnit(f2, "feature/y", 45, "标题2", at)
-		f2.record(u2, ledger.EventRecord{Event: ledger.EventSubmitted, Note: "没有提交", At: at.Add(time.Minute)})
+		u2 := jctMakeUnit(f2, "feature/y", 45, "Title 2", at)
+		f2.record(u2, ledger.EventRecord{Event: ledger.EventSubmitted, Note: "no commit", At: at.Add(time.Minute)})
 		f2.record(u2, ledger.EventRecord{Event: ledger.EventApproved, At: at.Add(2 * time.Minute)})
 		jctSetBranch(f2, "feature/y", jctRemote(jctC2, at.Add(3*time.Minute)))
 		if got := neededReach(f2.in); len(got) != 0 {
@@ -331,7 +331,7 @@ func TestJudgeCommitsAfterSubmitNotNew(t *testing.T) {
 		now := jctNow()
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
-		unit := f.item(ledger.KindUnit, 0, 44, "标题")
+		unit := f.item(ledger.KindUnit, 0, 44, "Title")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1})
@@ -354,7 +354,7 @@ func TestJudgeCommitsAfterSubmitPlaces(t *testing.T) {
 	f := newJudgeFixture(now)
 	f.in.Facts.TargetHead = jctTarget
 	at := now.Add(time.Minute)
-	unit := jctMakeUnit(f, "feature/x", 44, "多处分支", at)
+	unit := jctMakeUnit(f, "feature/x", 44, "Multiple branches", at)
 	subAt := now.Add(2 * time.Minute)
 	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 	jctSetBranch(f, "feature/x",
@@ -383,16 +383,16 @@ func TestJudgeCommitsAfterSubmitPlaces(t *testing.T) {
 		t.Errorf("Tips = %v, want sorted deduplicated [%s %s]", c.Tips, jctC2, jctC4)
 	}
 	for _, part := range []string{
-		"克隆 /src/a 4444444",
-		"克隆 /src/b 2222222",
-		"远端 4444444",
-		"送审的提交 1111111",
+		"clone /src/a 4444444",
+		"clone /src/b 2222222",
+		"remote 4444444",
+		"the submitted commit 1111111",
 	} {
 		if !strings.Contains(c.Text, part) {
 			t.Errorf("Text %q lacks %q", c.Text, part)
 		}
 	}
-	if strings.Contains(c.Text, "3333333") || strings.Contains(c.Text, "克隆 /src/c") || strings.Contains(c.Text, "克隆 /src/d") {
+	if strings.Contains(c.Text, "3333333") || strings.Contains(c.Text, "clone /src/c") || strings.Contains(c.Text, "clone /src/d") {
 		t.Errorf("Text %q includes filtered place", c.Text)
 	}
 }
@@ -407,7 +407,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "批准过的单元", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Approved unit", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC2, At: now.Add(3 * time.Minute)})
@@ -427,7 +427,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		if !ok {
 			t.Fatalf("candidate not found: %+v", j.Found)
 		}
-		if !strings.Contains(c.Text, "批准的提交 2222222") {
+		if !strings.Contains(c.Text, "the approved commit 2222222") {
 			t.Errorf("Text = %q, want approved commit", c.Text)
 		}
 		if !reflect.DeepEqual(c.Tips, []string{jctC3}) {
@@ -441,7 +441,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "批准过的单元", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "Approved unit", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC2, At: now.Add(3 * time.Minute)})
@@ -462,7 +462,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		unit := jctMakeUnit(f, "feature/x", 44, "批准没写提交", at)
+		unit := jctMakeUnit(f, "feature/x", 44, "approval without commit", at)
 		subAt := now.Add(2 * time.Minute)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, At: now.Add(3 * time.Minute)})
@@ -481,7 +481,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		if !ok {
 			t.Fatalf("candidate not found: %+v", j.Found)
 		}
-		if !strings.Contains(c.Text, "送审的提交 1111111") {
+		if !strings.Contains(c.Text, "the submitted commit 1111111") {
 			t.Errorf("Text = %q, want submitted commit", c.Text)
 		}
 	})
@@ -494,7 +494,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		equal := newJudgeFixture(now)
 		equal.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		u := jctMakeUnit(equal, "feature/x", 44, "直接批准", at)
+		u := jctMakeUnit(equal, "feature/x", 44, "direct approval", at)
 		equal.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC2, At: appAt})
 		jctSetBranch(equal, "feature/x", jctRemote(jctC3, appAt))
 		if got := neededReach(equal.in); len(got) != 0 {
@@ -508,7 +508,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 
 		later := newJudgeFixture(now)
 		later.in.Facts.TargetHead = jctTarget
-		u2 := jctMakeUnit(later, "feature/x", 44, "直接批准", at)
+		u2 := jctMakeUnit(later, "feature/x", 44, "direct approval", at)
 		later.record(u2, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC2, At: appAt})
 		jctSetBranch(later, "feature/x", jctRemote(jctC3, appAt.Add(time.Second)))
 		queries := jctReachAll(t, later, func(from, commit string) bool { return false })
@@ -523,7 +523,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		jctRequireNoFrozen(t, jl)
 		if c, ok := jctFind(jl, KindCommitsAfterSubmit, "item/1"); !ok {
 			t.Fatalf("candidate not found: %+v", jl.Found)
-		} else if !strings.Contains(c.Text, "批准的提交 2222222") {
+		} else if !strings.Contains(c.Text, "the approved commit 2222222") {
 			t.Errorf("Text = %q, want approved commit", c.Text)
 		}
 	})
@@ -534,7 +534,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		u := jctMakeUnit(f, "feature/x", 44, "补登的批准", at)
+		u := jctMakeUnit(f, "feature/x", 44, "backfilled approval", at)
 		f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC2, Backfilled: true, At: now.Add(2 * time.Minute)})
 		jctSetBranch(f, "feature/x", jctRemote(jctC3, now.Add(-time.Hour)))
 		jctReachAll(t, f, func(from, commit string) bool { return false })
@@ -542,7 +542,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		jctRequireNoFrozen(t, j)
 		if c, ok := jctFind(j, KindCommitsAfterSubmit, "item/1"); !ok {
 			t.Fatalf("candidate not found: %+v", j.Found)
-		} else if !strings.Contains(c.Text, "批准的提交 2222222") {
+		} else if !strings.Contains(c.Text, "the approved commit 2222222") {
 			t.Errorf("Text = %q, want approved commit", c.Text)
 		}
 	})
@@ -553,7 +553,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		u := jctMakeUnit(f, "feature/x", 44, "补登的送审", at)
+		u := jctMakeUnit(f, "feature/x", 44, "backfilled submission", at)
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, Backfilled: true, At: now.Add(2 * time.Minute)})
 		jctSetBranch(f, "feature/x", jctRemote(jctC2, now.Add(-time.Hour)))
 		jctReachAll(t, f, func(from, commit string) bool { return false })
@@ -570,7 +570,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		u := jctMakeUnit(f, "feature/x", 44, "补登送审后批准", at)
+		u := jctMakeUnit(f, "feature/x", 44, "approval after backfilled submission", at)
 		approvedAt := now.Add(2 * time.Minute)
 		submittedAt := now.Add(4 * time.Minute)
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, Backfilled: true, At: submittedAt})
@@ -590,7 +590,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		if !ok {
 			t.Fatalf("candidate not found: %+v", j.Found)
 		}
-		if !strings.Contains(c.Text, "批准的提交 1111111") {
+		if !strings.Contains(c.Text, "the approved commit 1111111") {
 			t.Errorf("Text = %q, want approved commit", c.Text)
 		}
 	})
@@ -601,11 +601,11 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		u := jctMakeUnit(f, "feature/x", 44, "重新开始", at)
+		u := jctMakeUnit(f, "feature/x", 44, "reopen", at)
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: now.Add(2 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC2, At: now.Add(3 * time.Minute)})
-		f.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "重做", At: now.Add(4 * time.Minute)})
-		f.record(u, ledger.EventRecord{Event: ledger.EventReopened, Note: "重新开始", At: now.Add(5 * time.Minute)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "redo", At: now.Add(4 * time.Minute)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventReopened, Note: "reopen", At: now.Add(5 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7, At: now.Add(6 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x", At: now.Add(7 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC3, At: now.Add(8 * time.Minute)})
@@ -625,7 +625,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		if !ok {
 			t.Fatalf("candidate not found: %+v", j.Found)
 		}
-		if !strings.Contains(c.Text, "送审的提交 3333333") {
+		if !strings.Contains(c.Text, "the submitted commit 3333333") {
 			t.Errorf("Text = %q, want reopened submission commit", c.Text)
 		}
 	})
@@ -637,10 +637,10 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		u := jctMakeUnit(f, "feature/x", 44, "重开后批准", at)
+		u := jctMakeUnit(f, "feature/x", 44, "approval after reopen", at)
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: now.Add(2 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC2, At: now.Add(3 * time.Minute)})
-		f.record(u, ledger.EventRecord{Event: ledger.EventReopened, Note: "重新开始", At: now.Add(4 * time.Minute)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventReopened, Note: "reopen", At: now.Add(4 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7, At: now.Add(5 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x", At: now.Add(5 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: jctC3, At: appAt})
@@ -658,7 +658,7 @@ func TestJudgeCommitsAfterSubmitStates(t *testing.T) {
 		jctRequireNoFrozen(t, j)
 		if c, ok := jctFind(j, KindCommitsAfterSubmit, "item/1"); !ok {
 			t.Fatalf("candidate not found: %+v", j.Found)
-		} else if !strings.Contains(c.Text, "批准的提交 3333333") {
+		} else if !strings.Contains(c.Text, "the approved commit 3333333") {
 			t.Errorf("Text = %q, want reopened approval commit", c.Text)
 		}
 	})
@@ -671,10 +671,10 @@ func TestJudgeCommitsAfterSubmitBasisAndText(t *testing.T) {
 	f := newJudgeFixture(now)
 	f.in.Facts.TargetHead = jctTarget
 	at := now.Add(time.Minute)
-	u := jctMakeUnit(f, "feature/x", 0, "没有 issue 的单元", at)
+	u := jctMakeUnit(f, "feature/x", 0, "Unit without issue", at)
 	subAt := now.Add(2 * time.Minute)
 	f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
-	replanID := f.record(u, ledger.EventRecord{Event: ledger.EventReplanned, Note: "改计划", At: subAt.Add(time.Minute)})
+	replanID := f.record(u, ledger.EventRecord{Event: ledger.EventReplanned, Note: "change plan", At: subAt.Add(time.Minute)})
 	jctSetBranch(f, "feature/x", jctClone("/src/work", jctC2, subAt.Add(2*time.Minute)))
 
 	jctReachAll(t, f, func(from, commit string) bool { return false })
@@ -687,7 +687,7 @@ func TestJudgeCommitsAfterSubmitBasisAndText(t *testing.T) {
 	if want := fmt.Sprintf("event:%d", replanID); c.Basis != want {
 		t.Errorf("Basis = %q, want %q", c.Basis, want)
 	}
-	wantText := "单元 1（没有 issue 的单元）送审的提交 1111111 之后有新提交：克隆 /src/work 2222222"
+	wantText := "Unit 1 (Unit without issue): new commits after the submitted commit 1111111: clone /src/work 2222222"
 	if c.Text != wantText {
 		t.Errorf("Text = %q, want %q", c.Text, wantText)
 	}
@@ -741,7 +741,7 @@ func TestJudgeCommitsLandedMissing(t *testing.T) {
 		if len(c.Tips) != 0 {
 			t.Errorf("Tips = %v, want none", c.Tips)
 		}
-		wantText := "单元 1（example/app#45 已落地单元）登记的提交 1111111 不在目标分支上"
+		wantText := "Unit 1 (example/app#45 Landed unit): recorded commit 1111111 is not on the target branch"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -799,10 +799,10 @@ func TestJudgeCommitsLandedMissing(t *testing.T) {
 		at := now.Add(time.Minute)
 
 		reopened := jctMakeLanded(f, "feature/r", jctC1, at)
-		f.record(reopened, ledger.EventRecord{Event: ledger.EventReopened, Note: "返工", At: at.Add(2 * time.Minute)})
+		f.record(reopened, ledger.EventRecord{Event: ledger.EventReopened, Note: "rework", At: at.Add(2 * time.Minute)})
 
 		again := jctMakeLanded(f, "feature/a", jctC1, at)
-		f.record(again, ledger.EventRecord{Event: ledger.EventReopened, Note: "返工", At: at.Add(2 * time.Minute)})
+		f.record(again, ledger.EventRecord{Event: ledger.EventReopened, Note: "rework", At: at.Add(2 * time.Minute)})
 		f.record(again, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7, At: at.Add(3 * time.Minute)})
 		f.record(again, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/a", At: at.Add(3 * time.Minute)})
 		f.record(again, ledger.EventRecord{Event: ledger.EventLanded, Commit: jctC5, At: at.Add(4 * time.Minute)})
@@ -852,10 +852,10 @@ func TestJudgeCommitsTargetUnrecorded(t *testing.T) {
 	f := newJudgeFixture(now)
 	f.in.Facts.TargetHead = jctTarget
 	f.in.Target = []external.TargetCommit{
-		{Commit: jctC1, Subject: "修复配置读取", Author: "engineer-1", SeenAt: now},
-		{Commit: jctC2, Subject: "直接推送", Author: "architect-a", SeenAt: now.Add(time.Minute)},
-		{Commit: jctC3, Subject: "登记过的改动", Author: "engineer-2", SeenAt: now.Add(2 * time.Minute)},
-		{Commit: jctC1, Subject: "重复的一条", Author: "engineer-1", SeenAt: now},
+		{Commit: jctC1, Subject: "Fix config reading", Author: "engineer-1", SeenAt: now},
+		{Commit: jctC2, Subject: "push directly", Author: "architect-a", SeenAt: now.Add(time.Minute)},
+		{Commit: jctC3, Subject: "recorded change", Author: "engineer-2", SeenAt: now.Add(2 * time.Minute)},
+		{Commit: jctC1, Subject: "duplicate one", Author: "engineer-1", SeenAt: now},
 	}
 	f.in.UnitOf = map[string]ledger.ItemID{jctC3: 15}
 	f.in.Facts.Branches = nil
@@ -884,7 +884,7 @@ func TestJudgeCommitsTargetUnrecorded(t *testing.T) {
 	if !c1.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	wantText := "目标分支上的提交 1111111（修复配置读取，engineer-1）不属于任何登记的合并段"
+	wantText := "commit 1111111 on the target branch (Fix config reading, engineer-1) does not belong to any registered segment"
 	if c1.Text != wantText {
 		t.Errorf("Text = %q, want %q", c1.Text, wantText)
 	}
@@ -892,14 +892,14 @@ func TestJudgeCommitsTargetUnrecorded(t *testing.T) {
 	if !ok {
 		t.Fatalf("candidate for %s not found", jctC2)
 	}
-	if !strings.Contains(c2.Text, "2222222") || !strings.Contains(c2.Text, "直接推送") || !strings.Contains(c2.Text, "architect-a") {
+	if !strings.Contains(c2.Text, "2222222") || !strings.Contains(c2.Text, "push directly") || !strings.Contains(c2.Text, "architect-a") {
 		t.Errorf("Text = %q, want short commit, subject, and author", c2.Text)
 	}
 	jctRequireNoCandidate(t, j, KindTargetCommitUnrecorded, "commit/"+jctC3)
 
 	f2 := newJudgeFixture(now)
 	f2.in.Facts.TargetHead = jctTarget
-	f2.in.Target = []external.TargetCommit{{Commit: jctC4, Subject: "零号单元", Author: "someone", SeenAt: now}}
+	f2.in.Target = []external.TargetCommit{{Commit: jctC4, Subject: "Unit zero", Author: "someone", SeenAt: now}}
 	f2.in.UnitOf = map[string]ledger.ItemID{jctC4: 0}
 	j2 := jctJudge(f2)
 	jctRequireNoFrozen(t, j2)
@@ -922,13 +922,13 @@ func TestJudgeCommitsFixedCases(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		at := now.Add(time.Minute)
-		u := jctMakeUnit(f, "feature/x", 44, "改写历史", at)
+		u := jctMakeUnit(f, "feature/x", 44, "rewrite history", at)
 		firstAt := now.Add(2 * time.Minute)
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: firstAt})
 		jctSetBranch(f, "feature/x", jctRemote(jctC1, firstAt))
 
 		rewriteAt := now.Add(5 * time.Minute)
-		f.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "改写历史", At: now.Add(3 * time.Minute)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "rewrite history", At: now.Add(3 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x", At: now.Add(4 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC2, At: rewriteAt})
 		f.in.Facts.Branches = nil
@@ -992,9 +992,9 @@ func TestJudgeCommitsFixedCases(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Facts.TargetHead = jctTarget
 		f.in.Target = []external.TargetCommit{
-			{Commit: jctC1, Subject: "前一个合并段一", Author: "engineer-1", SeenAt: now},
-			{Commit: jctC2, Subject: "前一个合并段二", Author: "engineer-1", SeenAt: now},
-			{Commit: jctC3, Subject: "后一个合并段", Author: "engineer-2", SeenAt: now.Add(time.Minute)},
+			{Commit: jctC1, Subject: "previous segment 1", Author: "engineer-1", SeenAt: now},
+			{Commit: jctC2, Subject: "previous segment 2", Author: "engineer-1", SeenAt: now},
+			{Commit: jctC3, Subject: "next segment", Author: "engineer-2", SeenAt: now.Add(time.Minute)},
 		}
 		f.in.UnitOf = map[string]ledger.ItemID{jctC3: 14}
 		j := jctJudge(f)
@@ -1021,18 +1021,18 @@ func TestJudgeCommitsReachQueries(t *testing.T) {
 	at := now.Add(time.Minute)
 	subAt := now.Add(2 * time.Minute)
 
-	uA := jctMakeUnit(f, "feature/a", 41, "单元甲", at)
+	uA := jctMakeUnit(f, "feature/a", 41, "Unit A", at)
 	f.record(uA, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: subAt})
 	jctSetBranch(f, "feature/a", jctRemote(jctC3, subAt.Add(time.Minute)))
 
-	uB := jctMakeUnit(f, "feature/b", 42, "单元乙", at)
+	uB := jctMakeUnit(f, "feature/b", 42, "Unit B", at)
 	f.record(uB, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC2, At: subAt})
 	jctSetBranch(f, "feature/b", jctClone("/src/b", jctC4, subAt.Add(time.Minute)))
 
 	jctMakeLanded(f, "feature/c", jctC5, at)
 	jctMakeLanded(f, "feature/d", jctC6, at)
 	f.in.Target = []external.TargetCommit{
-		{Commit: jctC7, Subject: "直接推送", Author: "someone", SeenAt: now},
+		{Commit: jctC7, Subject: "push directly", Author: "someone", SeenAt: now},
 	}
 
 	queries := jctReachAll(t, f, func(from, commit string) bool { return false })
@@ -1093,12 +1093,12 @@ func jctAllKindsFixture() (*judgeFixture, time.Time) {
 	f := newJudgeFixture(now)
 	f.in.Facts.TargetHead = jctTarget
 	at := now.Add(time.Minute)
-	u := jctMakeUnit(f, "feature/sub", 44, "送审单元", at)
+	u := jctMakeUnit(f, "feature/sub", 44, "Submitted unit", at)
 	f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: jctC1, At: at.Add(time.Minute)})
 	jctSetBranch(f, "feature/sub", jctRemote(jctC3, at.Add(2*time.Minute)))
 	jctMakeLanded(f, "feature/land", jctC5, at)
 	f.in.Target = []external.TargetCommit{
-		{Commit: jctC7, Subject: "直接推送", Author: "someone", SeenAt: now},
+		{Commit: jctC7, Subject: "push directly", Author: "someone", SeenAt: now},
 	}
 	return f, now
 }

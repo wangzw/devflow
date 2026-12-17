@@ -25,10 +25,10 @@ func TestFreezeServiceFaults(t *testing.T) {
 	fromRemote := time.Date(2026, 1, 2, 15, 21, 0, 0, time.UTC)
 	fromZone := fromGitHub.In(time.FixedZone("CST", 8*60*60))
 	closed := external.Outage{Source: external.SourceGitHub, From: fromGitHub.Add(-time.Hour), To: fromGitHub.Add(-30 * time.Minute), Detail: "old"}
-	openGitHub := external.Outage{Source: external.SourceGitHub, From: fromGitHub, Detail: "GitHub 登录失效"}
-	openRemote := external.Outage{Source: external.SourceRemote, From: fromRemote, Detail: "远端抓取失败"}
+	openGitHub := external.Outage{Source: external.SourceGitHub, From: fromGitHub, Detail: "GitHub login expired"}
+	openRemote := external.Outage{Source: external.SourceRemote, From: fromRemote, Detail: "remote fetch failed"}
 	openClone := external.Outage{Source: external.SourceClone, From: fromRemote.Add(time.Minute)}
-	const rulesProblem = "rules.yaml 第 3 行：缺少 within"
+	const rulesProblem = "rules.yaml line 3: missing within"
 
 	t.Run("no faults", func(t *testing.T) {
 		t.Parallel()
@@ -54,17 +54,17 @@ func TestFreezeServiceFaults(t *testing.T) {
 			{
 				kind: KindExternalUnreadable,
 				key:  "github/2026-01-02T15:20:00.5Z",
-				text: fmt.Sprintf("读不到 GitHub：从 %s 起，GitHub 登录失效", clock.Local(fromGitHub).Format(time.RFC3339)),
+				text: fmt.Sprintf("cannot read GitHub since %s, GitHub login expired", clock.Local(fromGitHub).Format(time.RFC3339)),
 			},
 			{
 				kind: KindExternalUnreadable,
 				key:  "remote/2026-01-02T15:21:00Z",
-				text: fmt.Sprintf("读不到 远端仓库：从 %s 起，远端抓取失败", clock.Local(fromRemote).Format(time.RFC3339)),
+				text: fmt.Sprintf("cannot read remote repository since %s, remote fetch failed", clock.Local(fromRemote).Format(time.RFC3339)),
 			},
 			{
 				kind: KindExternalUnreadable,
 				key:  "clone/2026-01-02T15:22:00Z",
-				text: fmt.Sprintf("读不到 本机克隆：从 %s 起", clock.Local(fromRemote.Add(time.Minute)).Format(time.RFC3339)),
+				text: fmt.Sprintf("cannot read local clone since %s", clock.Local(fromRemote.Add(time.Minute)).Format(time.RFC3339)),
 			},
 			{
 				kind: KindRulesInvalid,

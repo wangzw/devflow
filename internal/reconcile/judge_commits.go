@@ -125,8 +125,8 @@ func judgeSubmitCheck(in judgeInput, x *judgeIndex, c commitSubmitCheck) (bool, 
 	for _, p := range newPlaces {
 		parts = append(parts, commitPlaceLabel(p)+" "+commitShort(p.Commit))
 	}
-	text := fmt.Sprintf("%s%s的提交 %s 之后有新提交：%s",
-		x.describe(c.unit.ID), c.label, commitShort(c.base), strings.Join(parts, "、"))
+	text := fmt.Sprintf("%s: new commits after the %s commit %s: %s",
+		x.describe(c.unit.ID), c.label, commitShort(c.base), strings.Join(parts, ", "))
 
 	cand := candidate{
 		candidateKey: candidateKey{
@@ -157,7 +157,7 @@ func judgeLandedCheck(in judgeInput, x *judgeIndex, c commitLandedCheck) (bool, 
 	if reachable {
 		return false, candidate{}, false
 	}
-	text := fmt.Sprintf("%s登记的提交 %s 不在目标分支上", x.describe(c.unit.ID), commitShort(c.commit))
+	text := fmt.Sprintf("%s: recorded commit %s is not on the target branch", x.describe(c.unit.ID), commitShort(c.commit))
 	cand := candidate{
 		candidateKey: candidateKey{
 			Kind: KindLandedCommitMissing,
@@ -188,7 +188,7 @@ func judgeTargetCommits(in judgeInput) []candidate {
 		if unit, ok := in.UnitOf[tc.Commit]; ok && unit != 0 {
 			continue
 		}
-		text := fmt.Sprintf("目标分支上的提交 %s（%s，%s）不属于任何登记的合并段",
+		text := fmt.Sprintf("commit %s on the target branch (%s, %s) does not belong to any registered segment",
 			commitShort(tc.Commit), tc.Subject, tc.Author)
 		out = append(out, candidate{
 			candidateKey: candidateKey{
@@ -281,14 +281,14 @@ func commitSubmitStateOf(events []ledger.EventRecord, status ledger.Event) (comm
 			commit:    sub.Commit,
 			at:        sub.At,
 			checkTime: !sub.Backfilled,
-			label:     "送审",
+			label:     "submitted",
 		}, true
 	case ledger.EventApproved:
 		base := ""
-		label := "送审"
+		label := "submitted"
 		if app != nil && app.Commit != "" {
 			base = app.Commit
-			label = "批准"
+			label = "approved"
 		} else if sub != nil {
 			base = sub.Commit
 		}
@@ -395,12 +395,12 @@ func neededReach(in judgeInput) []reachQuery {
 
 func commitPlaceLabel(p external.Place) string {
 	if p.Remote {
-		return "远端"
+		return "remote"
 	}
 	if p.Clone != "" {
-		return "克隆 " + p.Clone
+		return "clone " + p.Clone
 	}
-	return "未知位置"
+	return "unknown location"
 }
 
 func commitShort(commit string) string {

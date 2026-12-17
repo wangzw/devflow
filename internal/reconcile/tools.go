@@ -47,41 +47,41 @@ const (
 )
 
 type reconcileListInput struct {
-	Item    string `query:"item" description:"条目，写条目引用（如 12、#41、example/app#41）；写了就只返回属于这个条目的异常，不含它下面的条目"`
-	Project string `query:"project" description:"项目全名；不写时指会话的默认项目"`
+	Item    string `query:"item" description:"Item, written as an item reference (such as 12, #41 or example/app#41); when given, returns only anomalies belonging to this item, excluding items under it"`
+	Project string `query:"project" description:"Project full name; defaults to the session's default project"`
 }
 
 type reconcileListOutput struct {
-	Anomalies []reconcileAnomaly `json:"anomalies" description:"当前的异常，按 since 从早到晚"`
+	Anomalies []reconcileAnomaly `json:"anomalies" description:"Current anomalies, ordered by since from earliest to latest"`
 }
 
 type reconcileAnomaly struct {
-	ID         int64          `json:"id" description:"异常编号"`
-	Since      time.Time      `json:"since" description:"异常开始被观察的时刻"`
-	Kind       string         `json:"kind" description:"异常的种类"`
-	Item       *reconcileItem `json:"item" nullable:"true" description:"异常所属的条目；没有时为 null"`
-	Text       string         `json:"text" description:"对不上的是什么，只有事实，不含会话名"`
-	Recipients []string       `json:"recipients" description:"接收者的会话名，没有时为 []"`
+	ID         int64          `json:"id" description:"Anomaly ID"`
+	Since      time.Time      `json:"since" description:"Time the anomaly began to be observed"`
+	Kind       string         `json:"kind" description:"Anomaly kind"`
+	Item       *reconcileItem `json:"item" nullable:"true" description:"Item the anomaly belongs to; null when none"`
+	Text       string         `json:"text" description:"What does not match, facts only and no session names"`
+	Recipients []string       `json:"recipients" description:"Session names of recipients; [] when none"`
 }
 
 type reconcileItem struct {
-	ID     int64   `json:"id" description:"条目编号"`
-	Kind   string  `json:"kind" description:"条目种类"`
-	Title  string  `json:"title" description:"标题"`
-	Issue  *string `json:"issue" nullable:"true" description:"所属项目的 issue，写成 owner/repo#编号；没有时为 null"`
-	Status string  `json:"status" description:"状态的显示名"`
+	ID     int64   `json:"id" description:"Item ID"`
+	Kind   string  `json:"kind" description:"Item kind"`
+	Title  string  `json:"title" description:"Title"`
+	Issue  *string `json:"issue" nullable:"true" description:"Issue in the project, written as owner/repo#number; null when none"`
+	Status string  `json:"status" description:"Display name of the status"`
 }
 
 var reconcileListOperation = speedhttp.NewOperation[reconcileListInput, reconcileListOutput](
 	"reconcile.list",
 	http.MethodGet,
 	reconcileListPath,
-	"查看当前的异常",
-	"查看当前的异常，按 since 从早到晚。写了 item 时只返回属于这个条目的异常，不含它下面的条目。project 不写时指会话的默认项目。结果截至最近一次核对。",
+	"View current anomalies",
+	"View each current anomaly ordered by since from earliest to latest. When item is given, returns only anomalies belonging to that item, excluding items under it. When project is omitted, uses the session's default project. Results are as of the latest reconciliation.",
 	nil,
 	speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 		Status:      http.StatusOK,
-		Description: "当前的异常，按 since 从早到晚；没有异常时是空列表。",
+		Description: "Current anomalies, ordered by since from earliest to latest; an empty list when there are none.",
 		Body:        &speedhttp.Body{MediaType: "application/json"},
 	}),
 	speedhttp.Public(),
@@ -89,30 +89,30 @@ var reconcileListOperation = speedhttp.NewOperation[reconcileListInput, reconcil
 )
 
 type reconcileDismissInput struct {
-	IDs    []int64 `json:"ids" required:"true" description:"异常的编号，可以属于不同的项目"`
-	Reason string  `json:"reason" required:"true" description:"为什么不处理，不能为空"`
+	IDs    []int64 `json:"ids" required:"true" description:"Anomaly IDs; they may belong to different projects"`
+	Reason string  `json:"reason" required:"true" description:"Why they are not handled; cannot be empty"`
 }
 
 type reconcileDismissOutput struct {
-	Dismissed []int64 `json:"dismissed" description:"这次说明的异常编号；已经说明过的编号也在其中"`
-	Gone      []int64 `json:"gone" description:"调用之前已经自动消失的异常编号，不需要说明"`
+	Dismissed []int64 `json:"dismissed" description:"Anomaly IDs dismissed by this call; already dismissed IDs are included"`
+	Gone      []int64 `json:"gone" description:"Anomaly IDs that disappeared automatically before the call and need no dismissal"`
 }
 
 var reconcileDismissOperation = speedhttp.NewOperation[reconcileDismissInput, reconcileDismissOutput](
 	"reconcile.dismiss",
 	http.MethodPost,
 	reconcileDismissPath,
-	"说明不处理异常的原因",
-	"按 ids 说明不处理这些异常的原因 reason，原因作为决策记入账。返回这次说明的编号 dismissed 和调用之前已经自动消失的编号 gone。有一个编号不存在或者不能说明的，整批都不生效。已经说明过的编号再次说明仍列在 dismissed 里，不改变原来的原因。",
+	"Dismiss anomalies with a reason",
+	"Dismiss the anomalies in ids with the given reason and record the reason as a decision in the ledger. Returns the IDs dismissed by this call in dismissed and the IDs that disappeared automatically before the call in gone. If any ID does not exist or cannot be dismissed, the whole batch has no effect. Repeating a dismissal for an already dismissed ID still lists it in dismissed without changing the original reason.",
 	&speedhttp.RequestBody{
 		MediaType:   "application/json",
-		Description: "异常编号和不处理的原因。",
+		Description: "Anomaly IDs and reasons for not handling them.",
 		Required:    true,
 		Name:        "reconcileDismissBody",
 	},
 	speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 		Status:      http.StatusOK,
-		Description: "这次说明的异常编号和调用之前已经自动消失的异常编号。",
+		Description: "Anomaly IDs dismissed by this call and anomaly IDs that disappeared automatically before the call.",
 		Body:        &speedhttp.Body{MediaType: "application/json"},
 	}),
 	speedhttp.Public(),

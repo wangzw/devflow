@@ -80,7 +80,7 @@ func Parse(data []byte) (*Rules, error) {
 	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
 			p := &parser{}
-			p.add(1, "内容为空，必须有 status-labels、within、previous、issue-state 四个顶层键")
+			p.add(1, "content is empty; it must have the four top-level keys status-labels, within, previous and issue-state")
 			return nil, p.err()
 		}
 		return nil, err
@@ -90,7 +90,7 @@ func Parse(data []byte) (*Rules, error) {
 	switch err := dec.Decode(&extra); {
 	case errors.Is(err, io.EOF):
 	case err == nil:
-		p.add(extra.Line, "出现了第二个 YAML 文档，规则文件只能有一个")
+		p.add(extra.Line, "a second YAML document appeared; the rules file can contain only one")
 	default:
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func Parse(data []byte) (*Rules, error) {
 	if parsed != nil {
 		dupRules, dupLines := comparedRules(parsed, lines, valid)
 		for _, d := range findDuplicates(dupRules, dupLines) {
-			p.add(d.Line, "%s，前一条在第 %d 行", d.Message, d.Earlier)
+			p.add(d.Line, "%s; the previous one is on line %d", d.Message, d.Earlier)
 		}
 	}
 	if len(p.problems) > 0 {
@@ -215,17 +215,17 @@ func (p *parser) scanForbidden(n *yaml.Node) {
 		return
 	}
 	if n.Anchor != "" {
-		p.add(n.Line, "使用了锚点 &%s，规则文件不能用锚点、别名和合并键", n.Anchor)
+		p.add(n.Line, "anchor &%s used; the rules file cannot use anchors, aliases or merge keys", n.Anchor)
 	}
 	if n.Kind == yaml.AliasNode {
-		p.add(n.Line, "使用了别名 *%s，规则文件不能用锚点、别名和合并键", n.Value)
+		p.add(n.Line, "alias *%s used; the rules file cannot use anchors, aliases or merge keys", n.Value)
 		return
 	}
 	if n.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k := n.Content[i]
 			if k.Tag == "!!merge" {
-				p.add(k.Line, "使用了合并键 <<，规则文件不能用锚点、别名和合并键")
+				p.add(k.Line, "merge key << used; the rules file cannot use anchors, aliases or merge keys")
 			}
 		}
 	}
@@ -243,11 +243,11 @@ func (p *parser) scanDuplicateKeys(n *yaml.Node) {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k := n.Content[i]
 			if k.Kind != yaml.ScalarNode || (k.Tag != "!!str" && k.Tag != "!!merge") {
-				p.add(k.Line, "映射的键必须是字符串，现在的键是%s", describeKey(k))
+				p.add(k.Line, "mapping keys must be strings, but this key is %s", describeKey(k))
 				continue
 			}
 			if prev, ok := seen[k.Value]; ok {
-				p.add(k.Line, "键 “%s” 重复，前一次在第 %d 行", k.Value, prev)
+				p.add(k.Line, "key '%s' is duplicated; the previous one is on line %d", k.Value, prev)
 			}
 			seen[k.Value] = k.Line
 		}
@@ -276,7 +276,7 @@ func (p *parser) collectFields(m *yaml.Node, allowed []string) (map[string]field
 			continue
 		}
 		if !slices.Contains(allowed, k.Value) {
-			p.add(k.Line, "不认识的键 “%s”，只允许 %s", k.Value, strings.Join(allowed, "、"))
+			p.add(k.Line, "unknown key '%s'; only %s are allowed", k.Value, strings.Join(allowed, ", "))
 			continue
 		}
 		if _, ok := fields[k.Value]; ok {
@@ -296,48 +296,48 @@ func nodeLine(n *yaml.Node) int {
 
 func describeKey(n *yaml.Node) string {
 	if n == nil {
-		return "空值"
+		return "null value"
 	}
 	switch n.Kind {
 	case yaml.ScalarNode:
 		if n.Tag == "!!null" && n.Value == "" {
-			return "空值"
+			return "null value"
 		}
-		return fmt.Sprintf("“%s”", n.Value)
+		return fmt.Sprintf("'%s'", n.Value)
 	case yaml.SequenceNode:
-		return "列表"
+		return "list"
 	case yaml.MappingNode:
-		return "映射"
+		return "mapping"
 	case yaml.AliasNode:
-		return "别名"
+		return "alias"
 	default:
-		return "未知值"
+		return "unknown value"
 	}
 }
 
 func describeValue(n *yaml.Node) string {
 	if n == nil {
-		return "空值"
+		return "null value"
 	}
 	switch n.Kind {
 	case yaml.ScalarNode:
 		if n.Tag == "!!null" && n.Value == "" {
-			return "空值"
+			return "null value"
 		}
-		return fmt.Sprintf("“%s”", n.Value)
+		return fmt.Sprintf("'%s'", n.Value)
 	case yaml.SequenceNode:
-		return "列表"
+		return "list"
 	case yaml.MappingNode:
-		return "映射"
+		return "mapping"
 	case yaml.DocumentNode:
-		return "文档"
+		return "document"
 	default:
-		return "未知值"
+		return "unknown value"
 	}
 }
 
 func (p *parser) stringScalar(n *yaml.Node, key string) (string, bool) {
-	return p.stringValue(n, key, "应为字符串")
+	return p.stringValue(n, key, "must be a string")
 }
 
 func (p *parser) stringValue(n *yaml.Node, key, requirement string) (string, bool) {
@@ -345,7 +345,7 @@ func (p *parser) stringValue(n *yaml.Node, key, requirement string) (string, boo
 		return "", false
 	}
 	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!str" {
-		p.add(nodeLine(n), "键 “%s” %s，现在的值是%s", key, requirement, describeValue(n))
+		p.add(nodeLine(n), "key '%s' %s, but the current value is %s", key, requirement, describeValue(n))
 		return "", false
 	}
 	return n.Value, true
@@ -356,7 +356,7 @@ func (p *parser) stringItem(n *yaml.Node, key string) (string, bool) {
 		return "", false
 	}
 	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!str" {
-		p.add(nodeLine(n), "键 “%s” 的列表项应为字符串，现在的值是%s", key, describeValue(n))
+		p.add(nodeLine(n), "list items of key '%s' must be strings, but the current value is %s", key, describeValue(n))
 		return "", false
 	}
 	return n.Value, true
@@ -367,7 +367,7 @@ func (p *parser) sequenceItems(n *yaml.Node, key string) ([]*yaml.Node, bool) {
 		return nil, false
 	}
 	if n == nil || n.Kind != yaml.SequenceNode {
-		p.add(nodeLine(n), "键 “%s” 应为列表，现在的值是%s", key, describeValue(n))
+		p.add(nodeLine(n), "key '%s' must be a list, but the current value is %s", key, describeValue(n))
 		return nil, false
 	}
 	return n.Content, true
@@ -379,7 +379,7 @@ func (p *parser) nonEmptySequence(n *yaml.Node, key string) ([]*yaml.Node, bool)
 		return nil, false
 	}
 	if len(items) == 0 {
-		p.add(nodeLine(n), "键 “%s” 不能是空列表", key)
+		p.add(nodeLine(n), "key '%s' cannot be an empty list", key)
 		return nil, false
 	}
 	return items, true
@@ -401,7 +401,7 @@ func (p *parser) roleList(n *yaml.Node, key string) ([]Role, bool) {
 		}
 		line := nodeLine(item)
 		if prev, dup := first[s]; dup {
-			p.add(line, "键 “%s” 的列表里 “%s” 重复，前一次在第 %d 行", key, s, prev)
+			p.add(line, "key '%s' list: '%s' is duplicated; the previous one is on line %d", key, s, prev)
 			valid = false
 		} else {
 			first[s] = line
@@ -410,7 +410,7 @@ func (p *parser) roleList(n *yaml.Node, key string) ([]Role, bool) {
 		case RoleOwner, RoleAssignee:
 			roles = append(roles, Role(s))
 		default:
-			p.add(line, "键 “%s” 的取值 “%s” 不认识，必须是 owner 或 assignee", key, s)
+			p.add(line, "key '%s' value '%s' is unknown; it must be owner or assignee", key, s)
 			valid = false
 		}
 	}
@@ -462,7 +462,7 @@ func joinKinds(kinds []ledger.Kind) string {
 	for i, k := range kinds {
 		parts[i] = string(k)
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, ", ")
 }
 
 func (p *parser) checkExpectApplicability(item *yaml.Node, value string, ruleKinds, itemKinds []ledger.Kind, kindWritten bool) bool {
@@ -471,9 +471,9 @@ func (p *parser) checkExpectApplicability(item *yaml.Node, value string, ruleKin
 	}
 	for _, k := range ruleKinds {
 		if !slices.Contains(itemKinds, k) {
-			format := "键 “expect” 的取值 “%s” 不用于 %s，它只适用于 %s"
+			format := "key 'expect' value '%s' does not apply to %s; it only applies to %s"
 			if !kindWritten {
-				format += "；规则没有写 kind，覆盖 after 适用的全部条目种类，写 kind 可以缩小范围"
+				format += "; the rule has no kind and covers all item kinds that after applies to; setting kind narrows the scope"
 			}
 			p.add(nodeLine(item), format, value, string(k), joinKinds(itemKinds))
 			return false
@@ -494,7 +494,7 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 	root := doc
 	if doc.Kind == yaml.DocumentNode {
 		if len(doc.Content) == 0 {
-			p.add(1, "内容为空，必须有 status-labels、within、previous、issue-state 四个顶层键")
+			p.add(1, "content is empty; it must have the four top-level keys status-labels, within, previous and issue-state")
 			return nil, ruleLines{}, ruleValidity{}
 		}
 		root = doc.Content[0]
@@ -503,18 +503,18 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 		return nil, ruleLines{}, ruleValidity{}
 	}
 	if root != nil && root.Kind == yaml.ScalarNode && root.Tag == "!!null" && root.Value == "" {
-		p.add(1, "内容为空，必须有 status-labels、within、previous、issue-state 四个顶层键")
+		p.add(1, "content is empty; it must have the four top-level keys status-labels, within, previous and issue-state")
 		return nil, ruleLines{}, ruleValidity{}
 	}
 	if root == nil || root.Kind != yaml.MappingNode {
-		p.add(nodeLine(root), "顶层必须是映射，包含 status-labels、within、previous、issue-state 四个顶层键")
+		p.add(nodeLine(root), "the top level must be a mapping containing the four top-level keys status-labels, within, previous and issue-state")
 		return nil, ruleLines{}, ruleValidity{}
 	}
 	fields, hasMerge := p.collectFields(root, topLevelKeys)
 	if !hasMerge {
 		for _, key := range topLevelKeys {
 			if _, ok := fields[key]; !ok {
-				p.add(root.Line, "缺少顶层键 “%s”", key)
+				p.add(root.Line, "missing top-level key '%s'", key)
 			}
 		}
 	}
@@ -540,7 +540,7 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 				}
 				m := item
 				if m == nil || m.Kind != yaml.MappingNode {
-					p.add(nodeLine(item), "键 “%s” 的列表项必须是映射，现在的值是%s", withinKey, describeValue(item))
+					p.add(nodeLine(item), "list items of key '%s' must be mappings, but the current value is %s", withinKey, describeValue(item))
 					continue
 				}
 				w, ok := p.parseWithinRule(m)
@@ -558,7 +558,7 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 				}
 				m := item
 				if m == nil || m.Kind != yaml.MappingNode {
-					p.add(nodeLine(item), "键 “%s” 的列表项必须是映射，现在的值是%s", previousKey, describeValue(item))
+					p.add(nodeLine(item), "list items of key '%s' must be mappings, but the current value is %s", previousKey, describeValue(item))
 					continue
 				}
 				pr, ok := p.parsePreviousRule(m)
@@ -576,7 +576,7 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 				}
 				m := item
 				if m == nil || m.Kind != yaml.MappingNode {
-					p.add(nodeLine(item), "键 “%s” 的列表项必须是映射，现在的值是%s", issueStateKey, describeValue(item))
+					p.add(nodeLine(item), "list items of key '%s' must be mappings, but the current value is %s", issueStateKey, describeValue(item))
 					continue
 				}
 				st, ok := p.parseIssueStateRule(m, labelSet, labelsUsable)
@@ -609,15 +609,15 @@ func (p *parser) parseStatusLabels(n *yaml.Node) ([]string, bool) {
 		}
 		line := nodeLine(item)
 		if prev, dup := first[s]; dup {
-			p.add(line, "键 “%s” 的列表里 “%s” 重复，前一次在第 %d 行", statusLabelsKey, s, prev)
+			p.add(line, "key '%s' list: '%s' is duplicated; the previous one is on line %d", statusLabelsKey, s, prev)
 		} else {
 			first[s] = line
 		}
 		if s == "" {
-			p.add(line, "键 “%s” 里的值不能是空字符串", statusLabelsKey)
+			p.add(line, "values in key '%s' cannot be empty strings", statusLabelsKey)
 		}
 		if s == StateNone {
-			p.add(line, "键 “%s” 里的值不能是 “%s”", statusLabelsKey, StateNone)
+			p.add(line, "values in key '%s' cannot be '%s'", statusLabelsKey, StateNone)
 		}
 		labels = append(labels, s)
 	}
@@ -628,7 +628,7 @@ func (p *parser) validateWithinAfter(n *yaml.Node, s string) bool {
 	if _, ok := eventSet[s]; ok {
 		switch ledger.Event(s) {
 		case ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn, ledger.EventReplanned:
-			p.add(nodeLine(n), "键 “after” 的取值 “%s” 不能用，after 不能是使条目结束的事（landed、completed、withdrawn）或 replanned", s)
+			p.add(nodeLine(n), "key 'after' value '%s' cannot be used; after cannot be an event that ends an item (landed, completed, withdrawn) or replanned", s)
 			return false
 		}
 		return true
@@ -637,13 +637,13 @@ func (p *parser) validateWithinAfter(n *yaml.Node, s string) bool {
 	case DependencyWaiting, ChildrenEnded, TargetCIStarted, TargetCIFailed:
 		return true
 	case TargetCIFinished, TargetCIRecovered:
-		p.add(nodeLine(n), "键 “after” 的取值 “%s” 不能用于 after，起点只能是事件名、dependency-waiting、children-ended、target-ci-started 或 target-ci-failed", s)
+		p.add(nodeLine(n), "key 'after' value '%s' cannot be used for after; the starting point must be an event name, dependency-waiting, children-ended, target-ci-started or target-ci-failed", s)
 		return false
 	default:
 		if _, ok := derivedSet[s]; ok {
-			p.add(nodeLine(n), "键 “after” 的取值 “%s” 不能用于 after，起点只能是事件名、dependency-waiting、children-ended、target-ci-started 或 target-ci-failed", s)
+			p.add(nodeLine(n), "key 'after' value '%s' cannot be used for after; the starting point must be an event name, dependency-waiting, children-ended, target-ci-started or target-ci-failed", s)
 		} else {
-			p.add(nodeLine(n), "键 “after” 的取值 “%s” 不认识，起点只能是事件名、dependency-waiting、children-ended、target-ci-started 或 target-ci-failed", s)
+			p.add(nodeLine(n), "key 'after' value '%s' is unknown; the starting point must be an event name, dependency-waiting, children-ended, target-ci-started or target-ci-failed", s)
 		}
 		return false
 	}
@@ -657,23 +657,23 @@ func (p *parser) parseLimit(n *yaml.Node, s string) (Limit, bool, bool) {
 			if err == nil && v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) {
 				return Limit{Times: v}, true, true
 			}
-			p.add(nodeLine(n), "键 “limit” 的取值 “%s” 必须大于零，例如 3x 或 1.5x", s)
+			p.add(nodeLine(n), "key 'limit' value '%s' must be greater than zero, for example 3x or 1.5x", s)
 			return Limit{}, true, false
 		}
 		if strings.ContainsAny(num, "eE") {
-			p.add(nodeLine(n), "键 “limit” 的取值 “%s” 不接受指数写法，倍数要写成 3x 或 1.5x", s)
+			p.add(nodeLine(n), "key 'limit' value '%s' does not accept exponent notation; write multiples as 3x or 1.5x", s)
 		} else {
-			p.add(nodeLine(n), "键 “limit” 的取值 “%s” 不是合法的倍数，倍数必须是正数加 x，例如 3x 或 1.5x", s)
+			p.add(nodeLine(n), "key 'limit' value '%s' is not a valid multiple; a multiple must be a positive number followed by x, for example 3x or 1.5x", s)
 		}
 		return Limit{}, true, false
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		p.add(nodeLine(n), "键 “limit” 的取值 “%s” 不是合法的 Go 时长，例如 30m、24h，或是正数倍数加 x", s)
+		p.add(nodeLine(n), "key 'limit' value '%s' is not a valid Go duration (for example 30m or 24h) or positive multiple followed by x", s)
 		return Limit{}, false, false
 	}
 	if d <= 0 {
-		p.add(nodeLine(n), "键 “limit” 的取值 “%s” 必须大于零", s)
+		p.add(nodeLine(n), "key 'limit' value '%s' must be greater than zero", s)
 		return Limit{}, false, false
 	}
 	return Limit{Fixed: d}, false, true
@@ -686,7 +686,7 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 	if !hasMerge {
 		for _, key := range []string{"after", "expect", "limit", "tell"} {
 			if _, ok := fields[key]; !ok {
-				p.add(m.Line, "缺少键 “%s”", key)
+				p.add(m.Line, "missing key '%s'", key)
 				if key != "limit" {
 					compareOK = false
 				}
@@ -725,7 +725,7 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 				kindVal = ledger.Kind(s)
 				w.Kind = kindVal
 			default:
-				p.add(nodeLine(f.value), "键 “kind” 的取值 “%s” 不认识，必须是 task、unit 或 work-item", s)
+				p.add(nodeLine(f.value), "key 'kind' value '%s' is unknown; it must be task, unit or work-item", s)
 				compareOK = false
 			}
 		} else {
@@ -734,12 +734,12 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 	}
 	if kindEnumValid && afterValid {
 		if w.After == TargetCIStarted || w.After == TargetCIFailed {
-			p.add(nodeLine(fields["kind"].value), "键 “kind” 的取值 “%s” 不能写在 after 是 “%s” 的规则里，target-ci-* 不属于任何条目", string(kindVal), w.After)
+			p.add(nodeLine(fields["kind"].value), "key 'kind' value '%s' cannot be written in a rule whose after is '%s'; target-ci-* does not belong to any item", string(kindVal), w.After)
 			compareOK = false
 		} else {
 			allowed := kindsOfName(w.After)
 			if !slices.Contains(allowed, kindVal) {
-				p.add(nodeLine(fields["kind"].value), "键 “kind” 的取值 “%s” 不能用于 after “%s”，它只适用于 %s", string(kindVal), w.After, joinKinds(allowed))
+				p.add(nodeLine(fields["kind"].value), "key 'kind' value '%s' cannot be used with after '%s'; it only applies to %s", string(kindVal), w.After, joinKinds(allowed))
 				compareOK = false
 			}
 		}
@@ -773,7 +773,7 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 				}
 				line := nodeLine(item)
 				if prev, dup := first[s]; dup {
-					p.add(line, "键 “expect” 的列表里 “%s” 重复，前一次在第 %d 行", s, prev)
+					p.add(line, "key 'expect' list: '%s' is duplicated; the previous one is on line %d", s, prev)
 					compareOK = false
 				} else {
 					first[s] = line
@@ -782,10 +782,10 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 					switch {
 					case isEventName(s), s == DependenciesMet, s == BoardDependenciesMet, s == TargetCIFinished, s == TargetCIRecovered:
 					case isKnownName(s):
-						p.add(line, "键 “expect” 的取值 “%s” 是推导名，不能用于 expect，只能是事件名或与 after 搭配的 dependencies-met、board-dependencies-met、target-ci-finished、target-ci-recovered", s)
+						p.add(line, "key 'expect' value '%s' is a derived name and cannot be used for expect; it must be an event name or, paired with after, dependencies-met, board-dependencies-met, target-ci-finished or target-ci-recovered", s)
 						compareOK = false
 					default:
-						p.add(line, "键 “expect” 的取值 “%s” 不认识，必须是事件名或推导名", s)
+						p.add(line, "key 'expect' value '%s' is unknown; it must be an event name or derived name", s)
 						compareOK = false
 					}
 					w.Expect = append(w.Expect, s)
@@ -795,9 +795,9 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 				case DependencyWaiting:
 					if s != DependenciesMet && s != BoardDependenciesMet {
 						if isKnownName(s) {
-							p.add(line, "键 “expect” 的取值 “%s” 不能用于 after “dependency-waiting”，只能是 dependencies-met、board-dependencies-met", s)
+							p.add(line, "key 'expect' value '%s' cannot be used with after 'dependency-waiting'; only dependencies-met or board-dependencies-met is allowed", s)
 						} else {
-							p.add(line, "键 “expect” 的取值 “%s” 不认识，after 是 “dependency-waiting” 时只能是 dependencies-met、board-dependencies-met", s)
+							p.add(line, "key 'expect' value '%s' is unknown; when after is 'dependency-waiting', only dependencies-met or board-dependencies-met is allowed", s)
 						}
 						compareOK = false
 					} else if !p.checkExpectApplicability(item, s, ruleKinds, derivedKinds(s), kindPresent) {
@@ -806,18 +806,18 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 				case TargetCIStarted:
 					if s != TargetCIFinished {
 						if isKnownName(s) {
-							p.add(line, "键 “expect” 的取值 “%s” 不能用于 after “target-ci-started”，只能是 target-ci-finished", s)
+							p.add(line, "key 'expect' value '%s' cannot be used with after 'target-ci-started'; only target-ci-finished is allowed", s)
 						} else {
-							p.add(line, "键 “expect” 的取值 “%s” 不认识，after 是 “target-ci-started” 时只能是 target-ci-finished", s)
+							p.add(line, "key 'expect' value '%s' is unknown; when after is 'target-ci-started', only target-ci-finished is allowed", s)
 						}
 						compareOK = false
 					}
 				case TargetCIFailed:
 					if s != TargetCIRecovered {
 						if isKnownName(s) {
-							p.add(line, "键 “expect” 的取值 “%s” 不能用于 after “target-ci-failed”，只能是 target-ci-recovered", s)
+							p.add(line, "key 'expect' value '%s' cannot be used with after 'target-ci-failed'; only target-ci-recovered is allowed", s)
 						} else {
-							p.add(line, "键 “expect” 的取值 “%s” 不认识，after 是 “target-ci-failed” 时只能是 target-ci-recovered", s)
+							p.add(line, "key 'expect' value '%s' is unknown; when after is 'target-ci-failed', only target-ci-recovered is allowed", s)
 						}
 						compareOK = false
 					}
@@ -827,10 +827,10 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 							compareOK = false
 						}
 					} else if isKnownName(s) {
-						p.add(line, "键 “expect” 的取值 “%s” 是推导名，不能用于 after “%s”，after 不是 dependency-waiting、target-ci-started 或 target-ci-failed 时不能写推导名", s, w.After)
+						p.add(line, "key 'expect' value '%s' is a derived name and cannot be used with after '%s'; derived names cannot be used unless after is dependency-waiting, target-ci-started or target-ci-failed", s, w.After)
 						compareOK = false
 					} else {
-						p.add(line, "键 “expect” 的取值 “%s” 不认识，必须是事件名；after 不是 dependency-waiting、target-ci-started 或 target-ci-failed 时不能写推导名", s)
+						p.add(line, "key 'expect' value '%s' is unknown; it must be an event name, and derived names cannot be used unless after is dependency-waiting, target-ci-started or target-ci-failed", s)
 						compareOK = false
 					}
 				}
@@ -847,7 +847,7 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 	if f, ok := fields["limit"]; ok {
 		limitPresent = true
 		if !isAliasNode(f.value) {
-			if s, ok := p.stringValue(f.value, "limit", "应为字符串，写 Go 时长（例如 30m、24h）或正数倍数加 x（例如 3x）"); ok {
+			if s, ok := p.stringValue(f.value, "limit", "must be a string: a Go duration (for example 30m or 24h) or a positive multiple followed by x (for example 3x)"); ok {
 				limitValue = s
 				limitMultipleSyntax = strings.HasSuffix(s, "x")
 				lim, multiple, valid := p.parseLimit(f.value, s)
@@ -864,29 +864,29 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 	if f, ok := fields["at-least"]; ok {
 		atLeastPresent = true
 		if !isAliasNode(f.value) {
-			if s, ok := p.stringValue(f.value, "at-least", "应为字符串，写 Go 时长（例如 30m 或 1h）"); ok {
+			if s, ok := p.stringValue(f.value, "at-least", "must be a string: a Go duration (for example 30m or 1h)"); ok {
 				if strings.HasSuffix(s, "x") {
-					p.add(nodeLine(f.value), "键 “at-least” 的取值 “%s” 不能是倍数，必须是大于零的 Go 时长，例如 1h", s)
+					p.add(nodeLine(f.value), "key 'at-least' value '%s' cannot be a multiple; it must be a positive Go duration, for example 1h", s)
 				} else if d, err := time.ParseDuration(s); err != nil {
-					p.add(nodeLine(f.value), "键 “at-least” 的取值 “%s” 不是合法的 Go 时长，例如 1h", s)
+					p.add(nodeLine(f.value), "key 'at-least' value '%s' is not a valid Go duration, for example 1h", s)
 				} else if d <= 0 {
-					p.add(nodeLine(f.value), "键 “at-least” 的取值 “%s” 必须大于零", s)
+					p.add(nodeLine(f.value), "key 'at-least' value '%s' must be greater than zero", s)
 				} else {
 					w.Limit.AtLeast = d
 				}
 				if limitPresent && limitOK && !limitMultiple {
-					p.add(nodeLine(f.value), "键 “at-least” 的取值 “%s” 不能写，limit 的取值 “%s” 不是倍数", s, limitValue)
+					p.add(nodeLine(f.value), "key 'at-least' value '%s' cannot be set when limit value '%s' is not a multiple", s, limitValue)
 				}
 			}
 		}
 	}
 	if limitPresent && limitMultipleSyntax && !atLeastPresent && !hasMerge {
-		p.add(m.Line, "缺少键 “at-least”，limit 的取值 “%s” 是倍数时必须写", limitValue)
+		p.add(m.Line, "missing key 'at-least'; it is required when limit value '%s' is a multiple", limitValue)
 	}
 	if limitPresent && limitOK && limitMultiple {
 		if afterValid {
 			if _, isEvent := eventSet[w.After]; !isEvent && w.After != TargetCIStarted {
-				p.add(nodeLine(fields["limit"].value), "键 “limit” 的取值 “%s” 写成倍数，after “%s” 没有平时用时，倍数只能用于事件或 target-ci-started", limitValue, w.After)
+				p.add(nodeLine(fields["limit"].value), "key 'limit' value '%s' is a multiple; after '%s' has no usual duration, so a multiple can only be used for an event or target-ci-started", limitValue, w.After)
 			}
 		}
 	}
@@ -902,7 +902,7 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 			}
 			if afterValid && (w.After == TargetCIStarted || w.After == TargetCIFailed) && rolesValid {
 				if len(roles) != 1 || roles[0] != RoleOwner {
-					p.add(nodeLine(f.value), "键 “tell” 的取值 [%s] 不合要求，after 是 “%s” 时只能是 [owner]", joinRoles(roles), w.After)
+					p.add(nodeLine(f.value), "key 'tell' value [%s] does not meet the requirement; when after is '%s', only [owner] is allowed", joinRoles(roles), w.After)
 					compareOK = false
 				}
 			}
@@ -918,7 +918,7 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 	if !hasMerge {
 		for _, key := range []string{"event", "tell"} {
 			if _, ok := fields[key]; !ok {
-				p.add(m.Line, "缺少键 “%s”", key)
+				p.add(m.Line, "missing key '%s'", key)
 				if key == "event" {
 					compareOK = false
 				}
@@ -928,7 +928,7 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 	_, prevPresent := fields["previous"]
 	_, reqPresent := fields["require"]
 	if !hasMerge && !prevPresent && !reqPresent {
-		p.add(m.Line, "键 “previous” 和 “require” 至少要写一个")
+		p.add(m.Line, "at least one of keys 'previous' and 'require' must be set")
 	}
 
 	eventValid := false
@@ -938,17 +938,17 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 		} else if s, ok := p.stringScalar(f.value, "event"); ok {
 			if e, ok := eventSet[s]; ok {
 				if e == ledger.EventCreated || e == ledger.EventReplanned {
-					p.add(nodeLine(f.value), "键 “event” 的取值 “%s” 不能用，previous.event 不能是 created 或 replanned", s)
+					p.add(nodeLine(f.value), "key 'event' value '%s' cannot be used; previous.event cannot be created or replanned", s)
 					compareOK = false
 				} else {
 					eventValid = true
 					pr.Event = e
 				}
 			} else if _, derived := derivedSet[s]; derived {
-				p.add(nodeLine(f.value), "键 “event” 的取值 “%s” 是推导名，不是事件名，previous.event 只能是事件", s)
+				p.add(nodeLine(f.value), "key 'event' value '%s' is a derived name, not an event name; previous.event must be an event", s)
 				compareOK = false
 			} else {
-				p.add(nodeLine(f.value), "键 “event” 的取值 “%s” 不认识，必须是事件名", s)
+				p.add(nodeLine(f.value), "key 'event' value '%s' is unknown; it must be an event name", s)
 				compareOK = false
 			}
 		} else {
@@ -971,7 +971,7 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 				kindVal = ledger.Kind(s)
 				pr.Kind = kindVal
 			default:
-				p.add(nodeLine(f.value), "键 “kind” 的取值 “%s” 不认识，必须是 task、unit 或 work-item", s)
+				p.add(nodeLine(f.value), "key 'kind' value '%s' is unknown; it must be task, unit or work-item", s)
 				compareOK = false
 			}
 		} else {
@@ -979,7 +979,7 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 		}
 	}
 	if kindEnumValid && eventValid && !pr.Event.AppliesTo(kindVal) {
-		p.add(nodeLine(fields["kind"].value), "键 “kind” 的取值 “%s” 不能用于 event “%s”，它只适用于 %s", string(kindVal), pr.Event, joinKinds(eventKinds(pr.Event)))
+		p.add(nodeLine(fields["kind"].value), "key 'kind' value '%s' cannot be used with event '%s'; it only applies to %s", string(kindVal), pr.Event, joinKinds(eventKinds(pr.Event)))
 		compareOK = false
 	}
 
@@ -996,16 +996,16 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 				}
 				line := nodeLine(item)
 				if prev, dup := first[s]; dup {
-					p.add(line, "键 “previous” 的列表里 “%s” 重复，前一次在第 %d 行", s, prev)
+					p.add(line, "key 'previous' list: '%s' is duplicated; the previous one is on line %d", s, prev)
 				} else {
 					first[s] = line
 				}
 				if e, ok := eventSet[s]; ok {
 					pr.Previous = append(pr.Previous, e)
 				} else if _, derived := derivedSet[s]; derived {
-					p.add(line, "键 “previous” 的取值 “%s” 是推导名，不是事件名，只能是事件", s)
+					p.add(line, "key 'previous' value '%s' is a derived name, not an event name; it must be an event", s)
 				} else {
-					p.add(line, "键 “previous” 的取值 “%s” 不认识，必须是事件名", s)
+					p.add(line, "key 'previous' value '%s' is unknown; it must be an event name", s)
 				}
 			}
 		}
@@ -1016,28 +1016,28 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 			switch s {
 			case DependenciesMet:
 				if eventValid && pr.Event != ledger.EventStarted {
-					p.add(nodeLine(f.value), "键 “require” 的取值 “%s” 只能写在 event 是 started 的规则里，现在的 event 是 “%s”", s, pr.Event)
+					p.add(nodeLine(f.value), "key 'require' value '%s' can only be written in a rule whose event is started, but the current event is '%s'", s, pr.Event)
 				}
 			case BoardDependenciesMet:
 				if eventValid && pr.Event != ledger.EventBoarded {
-					p.add(nodeLine(f.value), "键 “require” 的取值 “%s” 只能写在 event 是 boarded 的规则里，现在的 event 是 “%s”", s, pr.Event)
+					p.add(nodeLine(f.value), "key 'require' value '%s' can only be written in a rule whose event is boarded, but the current event is '%s'", s, pr.Event)
 				}
 			case ChildrenEnded:
 				if eventValid {
 					switch {
 					case pr.Event != ledger.EventCompleted:
-						p.add(nodeLine(f.value), "键 “require” 的取值 “%s” 只能写在 event 是 completed 且 kind 是 task 的规则里，现在的 event 是 “%s”", s, pr.Event)
+						p.add(nodeLine(f.value), "key 'require' value '%s' can only be written in a rule whose event is completed and kind is task, but the current event is '%s'", s, pr.Event)
 					case !kindPresent:
-						p.add(nodeLine(f.value), "键 “require” 的取值 “%s” 只能写在 event 是 completed 且 kind 是 task 的规则里，必须写 kind: task", s)
+						p.add(nodeLine(f.value), "key 'require' value '%s' can only be written in a rule whose event is completed and kind is task; kind: task is required", s)
 					case kindEnumValid && kindVal != ledger.KindTask:
-						p.add(nodeLine(f.value), "键 “require” 的取值 “%s” 只能写在 event 是 completed 且 kind 是 task 的规则里，现在的 kind 是 “%s”", s, kindVal)
+						p.add(nodeLine(f.value), "key 'require' value '%s' can only be written in a rule whose event is completed and kind is task, but the current kind is '%s'", s, kindVal)
 					}
 				}
 			default:
 				if _, derived := derivedSet[s]; derived {
-					p.add(nodeLine(f.value), "键 “require” 的取值 “%s” 不能用于 require，只能是 dependencies-met、board-dependencies-met 或 children-ended，且位置要符合 event", s)
+					p.add(nodeLine(f.value), "key 'require' value '%s' cannot be used for require; it must be dependencies-met, board-dependencies-met or children-ended, in the position required by the event", s)
 				} else {
-					p.add(nodeLine(f.value), "键 “require” 的取值 “%s” 不认识，只能是 dependencies-met、board-dependencies-met 或 children-ended", s)
+					p.add(nodeLine(f.value), "key 'require' value '%s' is unknown; it must be dependencies-met, board-dependencies-met or children-ended", s)
 				}
 			}
 			pr.Require = s
@@ -1048,17 +1048,17 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 		if !isAliasNode(f.value) {
 			r := f.value
 			if r == nil || r.Kind != yaml.ScalarNode || r.Tag != "!!bool" {
-				p.add(nodeLine(f.value), "键 “same-commit” 应为布尔值 true 或 false，现在的值是%s", describeValue(f.value))
+				p.add(nodeLine(f.value), "key 'same-commit' must be boolean true or false, but the current value is %s", describeValue(f.value))
 			} else {
 				var b bool
 				if err := r.Decode(&b); err != nil {
-					p.add(nodeLine(f.value), "键 “same-commit” 应为布尔值 true 或 false，现在的值是%s", describeValue(f.value))
+					p.add(nodeLine(f.value), "key 'same-commit' must be boolean true or false, but the current value is %s", describeValue(f.value))
 				} else {
 					pr.SameCommit = b
 				}
 			}
 			if !prevPresent && !hasMerge {
-				p.add(nodeLine(f.value), "键 “same-commit” 写了就必须同时有 previous，现在的值是%s", describeValue(f.value))
+				p.add(nodeLine(f.value), "key 'same-commit' cannot be set without previous, but the current value is %s", describeValue(f.value))
 			}
 		}
 	}
@@ -1077,7 +1077,7 @@ func (p *parser) parseIssueStateRule(m *yaml.Node, statusLabels map[string]bool,
 	if !hasMerge {
 		for _, key := range []string{"event", "state", "by"} {
 			if _, ok := fields[key]; !ok {
-				p.add(m.Line, "缺少键 “%s”", key)
+				p.add(m.Line, "missing key '%s'", key)
 				if key == "event" {
 					compareOK = false
 				}
@@ -1094,10 +1094,10 @@ func (p *parser) parseIssueStateRule(m *yaml.Node, statusLabels map[string]bool,
 				eventValid = true
 				st.Event = s
 			} else if _, derived := derivedSet[s]; derived {
-				p.add(nodeLine(f.value), "键 “event” 的取值 “%s” 不能用于 issue-state，只能是事件名或 unit-dispatched", s)
+				p.add(nodeLine(f.value), "key 'event' value '%s' cannot be used for issue-state; it must be an event name or unit-dispatched", s)
 				compareOK = false
 			} else {
-				p.add(nodeLine(f.value), "键 “event” 的取值 “%s” 不认识，必须是事件名或 unit-dispatched", s)
+				p.add(nodeLine(f.value), "key 'event' value '%s' is unknown; it must be an event name or unit-dispatched", s)
 				compareOK = false
 			}
 		} else {
@@ -1119,7 +1119,7 @@ func (p *parser) parseIssueStateRule(m *yaml.Node, statusLabels map[string]bool,
 				kindVal = ledger.Kind(s)
 				st.Kind = kindVal
 			default:
-				p.add(nodeLine(f.value), "键 “kind” 的取值 “%s” 不认识，必须是 task、unit 或 work-item", s)
+				p.add(nodeLine(f.value), "key 'kind' value '%s' is unknown; it must be task, unit or work-item", s)
 				compareOK = false
 			}
 		} else {
@@ -1129,7 +1129,7 @@ func (p *parser) parseIssueStateRule(m *yaml.Node, statusLabels map[string]bool,
 	if kindEnumValid && eventValid {
 		allowed := kindsOfName(st.Event)
 		if !slices.Contains(allowed, kindVal) {
-			p.add(nodeLine(fields["kind"].value), "键 “kind” 的取值 “%s” 不能用于 event “%s”，它只适用于 %s", string(kindVal), st.Event, joinKinds(allowed))
+			p.add(nodeLine(fields["kind"].value), "key 'kind' value '%s' cannot be used with event '%s'; it only applies to %s", string(kindVal), st.Event, joinKinds(allowed))
 			compareOK = false
 		}
 	}
@@ -1147,18 +1147,18 @@ func (p *parser) parseIssueStateRule(m *yaml.Node, statusLabels map[string]bool,
 				}
 				line := nodeLine(item)
 				if prev, dup := first[s]; dup {
-					p.add(line, "键 “state” 的列表里 “%s” 重复，前一次在第 %d 行", s, prev)
+					p.add(line, "key 'state' list: '%s' is duplicated; the previous one is on line %d", s, prev)
 				} else {
 					first[s] = line
 				}
 				switch {
 				case s == "":
-					p.add(line, "键 “state” 的取值不能是空字符串，必须是 status-labels 里的标签或 none")
+					p.add(line, "key 'state' value cannot be an empty string; it must be a label in status-labels or none")
 				case s == StateNone:
 				case !statusLabelsUsable:
 				case statusLabels[s]:
 				default:
-					p.add(line, "键 “state” 的取值 “%s” 不在 status-labels 里，也不是 none", s)
+					p.add(line, "key 'state' value '%s' is not in status-labels and is not none", s)
 				}
 				st.States = append(st.States, s)
 			}
@@ -1173,7 +1173,7 @@ func (p *parser) parseIssueStateRule(m *yaml.Node, statusLabels map[string]bool,
 				case RoleOwner, RoleAssignee:
 					st.By = role
 				default:
-					p.add(nodeLine(f.value), "键 “by” 的取值 “%s” 不认识，必须是 owner 或 assignee", s)
+					p.add(nodeLine(f.value), "key 'by' value '%s' is unknown; it must be owner or assignee", s)
 				}
 			}
 		}

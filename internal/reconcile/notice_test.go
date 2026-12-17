@@ -142,13 +142,13 @@ func TestNoticeMergesAndSplits(t *testing.T) {
 
 	now := time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC)
 	anomalies := []Anomaly{
-		{ID: 5, Project: 1, Kind: KindOverdue, Item: noticeTestItem(10), Text: "甲", Recipients: []session.SessionID{3, 1}},
-		{ID: 9, Project: 1, Kind: KindOverdue, Item: noticeTestItem(10), Text: "乙", Recipients: []session.SessionID{1, 3}},
-		{ID: 12, Project: 1, Kind: KindOverdue, Item: noticeTestItem(11), Text: "丙", Recipients: []session.SessionID{2}},
-		{ID: 15, Project: 1, Kind: KindOverdue, Text: "丁", Recipients: []session.SessionID{1, 3}},
-		{ID: 20, Project: 1, Kind: KindRefLeftBehind, Item: noticeTestItem(12), Text: "戊", Recipients: []session.SessionID{1, 3}},
-		{ID: 30, Project: 1, Kind: KindOverdue, Text: "空", Recipients: nil},
-		{ID: 31, Project: 1, Kind: KindOverdue, Text: "零", Recipients: []session.SessionID{0}},
+		{ID: 5, Project: 1, Kind: KindOverdue, Item: noticeTestItem(10), Text: "A", Recipients: []session.SessionID{3, 1}},
+		{ID: 9, Project: 1, Kind: KindOverdue, Item: noticeTestItem(10), Text: "B", Recipients: []session.SessionID{1, 3}},
+		{ID: 12, Project: 1, Kind: KindOverdue, Item: noticeTestItem(11), Text: "C", Recipients: []session.SessionID{2}},
+		{ID: 15, Project: 1, Kind: KindOverdue, Text: "D", Recipients: []session.SessionID{1, 3}},
+		{ID: 20, Project: 1, Kind: KindRefLeftBehind, Item: noticeTestItem(12), Text: "E", Recipients: []session.SessionID{1, 3}},
+		{ID: 30, Project: 1, Kind: KindOverdue, Text: "empty", Recipients: nil},
+		{ID: 31, Project: 1, Kind: KindOverdue, Text: "zero", Recipients: []session.SessionID{0}},
 	}
 
 	notices, err := prepareNotices(now, anomalies)
@@ -166,7 +166,7 @@ func TestNoticeMergesAndSplits(t *testing.T) {
 	if first.Notice.Event != notify.EventAnomaly {
 		t.Errorf("first notice event = %q, want %q", first.Notice.Event, notify.EventAnomaly)
 	}
-	if got, want := first.Notice.Text, "5  甲\n9  乙\n15  丁"; got != want {
+	if got, want := first.Notice.Text, "5  A\n9  B\n15  D"; got != want {
 		t.Errorf("first notice text = %q, want %q", got, want)
 	}
 	if got, want := string(first.Notice.Data), `{"anomalies":[5,9,15]}`; got != want {
@@ -186,7 +186,7 @@ func TestNoticeMergesAndSplits(t *testing.T) {
 	if second.Notice.Item != 11 || !slices.Equal(second.IDs, []AnomalyID{12}) {
 		t.Errorf("second notice item=%d IDs=%v, want 11 and [12]", second.Notice.Item, second.IDs)
 	}
-	if got, want := second.Notice.Text, "12  丙"; got != want {
+	if got, want := second.Notice.Text, "12  C"; got != want {
 		t.Errorf("second notice text = %q, want %q", got, want)
 	}
 	if !slices.Equal(second.Notice.Recipients, []session.SessionID{2}) {
@@ -291,7 +291,7 @@ func TestNoticeDataKeepsAllIDsWithLongText(t *testing.T) {
 	ids := make([]int64, 0, 40)
 	lines := make([]string, 0, 40)
 	for i := 1; i <= 40; i++ {
-		text := fmt.Sprintf("异常%d %s", i, strings.Repeat("长说明", 500))
+		text := fmt.Sprintf("anomaly %d %s", i, strings.Repeat("long text", 500))
 		anomalies = append(anomalies, Anomaly{
 			ID:         AnomalyID(i),
 			Project:    1,

@@ -1730,13 +1730,13 @@ func TestListWalkthrough(t *testing.T) {
 	}
 
 	issueLeftOpen := func() candidate {
-		return listTestCand(KindIssueLeftOpen, "item/12", 12, "单元 12 的 issue 开着", "last/50", true,
+		return listTestCand(KindIssueLeftOpen, "item/12", 12, "Unit 12 issue is open", "last/50", true,
 			[]rules.Role{rules.RoleAssignee}, nil, external.SourceGitHub)
 	}
-	refLeftBehind := listTestCand(KindRefLeftBehind, "item/12/branch", 12, "单元 12 的分支还在", "last/50;branch", true,
+	refLeftBehind := listTestCand(KindRefLeftBehind, "item/12/branch", 12, "Unit 12 branch still exists", "last/50;branch", true,
 		[]rules.Role{rules.RoleAssignee}, nil, external.SourceGitHub, external.SourceRemote, external.SourceClone)
 	reopened := func(reopenedAt string) candidate {
-		return listTestCand(KindIssueReopened, "item/12/reopened", 12, "单元 12 结束后 issue 被重开",
+		return listTestCand(KindIssueReopened, "item/12/reopened", 12, "issue reopened after Unit 12 ended",
 			"last/50;reopened:"+reopenedAt, true, []rules.Role{rules.RoleOwner}, nil, external.SourceGitHub)
 	}
 
@@ -1787,7 +1787,7 @@ func TestListWalkthrough(t *testing.T) {
 	}
 
 	// 15:32: GitHub unreadable since 15:30; external-unreadable is added and issue-left-open is frozen.
-	outages := []external.Outage{{Source: external.SourceGitHub, From: at(30), Detail: "GitHub 登录失效"}}
+	outages := []external.Outage{{Source: external.SourceGitHub, From: at(30), Detail: "GitHub login expired"}}
 	faults := serviceFaults(1, outages, "")
 	toNotify = listTestApply(t, db, svc, checked{
 		Project: 1, Now: at(32),
@@ -1807,7 +1807,7 @@ func TestListWalkthrough(t *testing.T) {
 	if rows[0].RaisedAt == nil || rows[0].NotifiedAt == nil || !rows[0].RaisedAt.Equal(at(21)) || rows[0].Text != issueLeftOpen().Text {
 		t.Errorf("15:32 frozen row = %+v, want unchanged current row 1", rows[0])
 	}
-	if rows[1].Key != "github/2026-01-02T15:30:00Z" || rows[1].ItemID != nil || rows[1].RaisedAt == nil || !rows[1].RaisedAt.Equal(at(32)) || !strings.Contains(rows[1].Text, "GitHub") || !strings.Contains(rows[1].Text, "GitHub 登录失效") {
+	if rows[1].Key != "github/2026-01-02T15:30:00Z" || rows[1].ItemID != nil || rows[1].RaisedAt == nil || !rows[1].RaisedAt.Equal(at(32)) || !strings.Contains(rows[1].Text, "GitHub") || !strings.Contains(rows[1].Text, "GitHub login expired") {
 		t.Errorf("15:32 external-unreadable row = %+v, want open outage row", rows[1])
 	}
 
@@ -1871,7 +1871,7 @@ func TestListWalkthrough(t *testing.T) {
 	row4 := listTestRowByID(t, rows, 4)
 	dismissedAt := atAfter(17, 0)
 	by := session.SessionID(7)
-	reason := "已知问题，暂不处理"
+	reason := "known issue, do not handle for now"
 	err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
 		dismissed, gone, dismissErr := svc.dismiss(tx, by, []AnomalyID{4}, reason, dismissedAt)
 		if dismissErr != nil {
@@ -1916,7 +1916,7 @@ func TestListWalkthrough(t *testing.T) {
 
 	// 18:01: reopening time changed; row 4 disappears and row 5 starts watching.
 	reopened18 := reopened("2026-01-02T18:00:00Z")
-	reopened18.Text = "重新打开"
+	reopened18.Text = "reopen"
 	toNotify = listTestApply(t, db, svc, checked{
 		Project: 1, Now: atAfter(18, 1),
 		Result: judgement{Found: []candidate{reopened18}},
@@ -1985,7 +1985,7 @@ func TestListDismissedAfterApplyUpdate(t *testing.T) {
 
 	dismissedAt := start.Add(12 * time.Minute)
 	by := session.SessionID(9)
-	reason := "已经处理"
+	reason := "already handled"
 	err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
 		dismissed, gone, dismissErr := svc.dismiss(tx, by, []AnomalyID{id}, reason, dismissedAt)
 		if dismissErr != nil {

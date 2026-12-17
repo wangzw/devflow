@@ -86,7 +86,7 @@ func judgeIssuesWithdrawnUnit(f *judgeFixture, parent ledger.ItemID, issue int, 
 
 func judgeIssuesCompletedTask(f *judgeFixture, issue int, title string) (ledger.ItemID, time.Time) {
 	task := f.item(ledger.KindTask, 0, issue, title)
-	u := f.item(ledger.KindUnit, task, 0, "任务下的单元")
+	u := f.item(ledger.KindUnit, task, 0, "Unit under task")
 	judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventDispatched})
 	judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 	judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
@@ -201,12 +201,12 @@ func TestJudgeIssuesUnrecorded(t *testing.T) {
 	now := judgeIssuesNow()
 	f := newJudgeFixture(now)
 	f.in.Rules = &rules.Rules{StatusLabels: []string{"in-progress"}}
-	f.item(ledger.KindUnit, 0, 44, "已登记的单元")
+	f.item(ledger.KindUnit, 0, 44, "Recorded unit")
 	reopenAt := time.Date(2026, 1, 2, 11, 4, 5, 123000000, time.FixedZone("CST", 8*3600))
-	judgeIssuesAddIssue(f, external.Issue{Number: 44, Title: "已登记的单元", Open: true})
-	judgeIssuesAddIssue(f, external.Issue{Number: 45, Title: "用户新开的 issue", Open: true})
-	judgeIssuesAddIssue(f, external.Issue{Number: 46, Title: "重开过的 issue", Open: true, ReopenedAt: reopenAt})
-	judgeIssuesAddIssue(f, external.Issue{Number: 47, Title: "已关闭的 issue", Open: false})
+	judgeIssuesAddIssue(f, external.Issue{Number: 44, Title: "Recorded unit", Open: true})
+	judgeIssuesAddIssue(f, external.Issue{Number: 45, Title: "newly opened issue", Open: true})
+	judgeIssuesAddIssue(f, external.Issue{Number: 46, Title: "reopened issue", Open: true, ReopenedAt: reopenAt})
+	judgeIssuesAddIssue(f, external.Issue{Number: 47, Title: "closed issue", Open: false})
 
 	j := judgeIssuesRun(f)
 	if len(j.Found) != 2 {
@@ -218,11 +218,11 @@ func TestJudgeIssuesUnrecorded(t *testing.T) {
 
 	c45 := judgeIssuesRequire(t, j, KindIssueUnrecorded, "issue/45")
 	judgeIssuesCheckCommon(t, c45, f.in.Project.ID, 0, []rules.Role{rules.RoleOwner}, "reopened:-")
-	judgeIssuesContains(t, c45, "example/app#45", "用户新开的 issue", "开着")
+	judgeIssuesContains(t, c45, "example/app#45", "newly opened issue", "is open")
 
 	c46 := judgeIssuesRequire(t, j, KindIssueUnrecorded, "issue/46")
 	judgeIssuesCheckCommon(t, c46, f.in.Project.ID, 0, []rules.Role{rules.RoleOwner}, "reopened:2026-01-02T03:04:05.123Z")
-	judgeIssuesContains(t, c46, "example/app#46", "重开过的 issue", "开着")
+	judgeIssuesContains(t, c46, "example/app#46", "reopened issue", "is open")
 	judgeIssuesAbsent(t, j, KindIssueUnrecorded, "issue/44")
 	judgeIssuesAbsent(t, j, KindIssueUnrecorded, "issue/47")
 }
@@ -234,17 +234,17 @@ func TestJudgeIssuesClosedEarly(t *testing.T) {
 	f.in.Rules = &rules.Rules{}
 	reopenAt := f.in.Now.Add(-time.Hour)
 
-	uOpen := f.item(ledger.KindUnit, 0, 50, "开着 issue 的单元")
-	uClosed := f.item(ledger.KindUnit, 0, 51, "关闭了 issue 的单元")
+	uOpen := f.item(ledger.KindUnit, 0, 50, "Unit with open issue")
+	uClosed := f.item(ledger.KindUnit, 0, 51, "Unit with closed issue")
 	judgeIssuesStep(f, uClosed, ledger.EventRecord{Event: ledger.EventDispatched})
 	judgeIssuesStep(f, uClosed, ledger.EventRecord{Event: ledger.EventReplanned})
-	uEnded, _ := judgeIssuesLandedUnit(f, 0, 52, "已落地的单元")
-	uMissing := f.item(ledger.KindUnit, 0, 53, "issue 不在快照里的单元")
+	uEnded, _ := judgeIssuesLandedUnit(f, 0, 52, "Landed unit")
+	uMissing := f.item(ledger.KindUnit, 0, 53, "Unit with issue outside snapshot")
 	judgeIssuesStep(f, uMissing, ledger.EventRecord{Event: ledger.EventDispatched})
 
-	judgeIssuesAddIssue(f, external.Issue{Number: 50, Title: "开着", Open: true})
-	judgeIssuesAddIssue(f, external.Issue{Number: 51, Title: "关闭了", Open: false, ReopenedAt: reopenAt})
-	judgeIssuesAddIssue(f, external.Issue{Number: 52, Title: "已落地", Open: false})
+	judgeIssuesAddIssue(f, external.Issue{Number: 50, Title: "open", Open: true})
+	judgeIssuesAddIssue(f, external.Issue{Number: 51, Title: "closed", Open: false, ReopenedAt: reopenAt})
+	judgeIssuesAddIssue(f, external.Issue{Number: 52, Title: "Landed", Open: false})
 
 	j := judgeIssuesRun(f)
 	if len(j.Found) != 1 {
@@ -257,7 +257,7 @@ func TestJudgeIssuesClosedEarly(t *testing.T) {
 	judgeIssuesCheckCommon(t, c, f.in.Project.ID, uClosed, []rules.Role{rules.RoleOwner},
 		judgeIssuesItemBasis(f, uClosed, reopenAt))
 	desc := newJudgeIndex(f.in).describe(uClosed)
-	judgeIssuesContains(t, c, desc, "已派发", "issue 已关闭")
+	judgeIssuesContains(t, c, desc, "Dispatched", "its issue is closed")
 	judgeIssuesAbsent(t, j, KindIssueClosedEarly, fmt.Sprintf("item/%d", uOpen))
 	judgeIssuesAbsent(t, j, KindIssueClosedEarly, fmt.Sprintf("item/%d", uEnded))
 	judgeIssuesAbsent(t, j, KindIssueClosedEarly, fmt.Sprintf("item/%d", uMissing))
@@ -269,16 +269,16 @@ func TestJudgeIssuesLeftOpenAndReopened(t *testing.T) {
 	f := newJudgeFixture(judgeIssuesNow())
 	f.in.Rules = &rules.Rules{}
 
-	landed, _ := judgeIssuesLandedUnit(f, 0, 60, "落地的单元")
-	completed, _ := judgeIssuesCompletedUnit(f, 0, 61, "完成的单元")
-	withdrawn, _ := judgeIssuesWithdrawnUnit(f, 0, 62, "撤回的单元")
-	task, _ := judgeIssuesCompletedTask(f, 63, "完成的任务")
-	reopenedCompleted, completedPrev := judgeIssuesCompletedUnit(f, 0, 64, "重开的完成单元")
+	landed, _ := judgeIssuesLandedUnit(f, 0, 60, "Landed unit")
+	completed, _ := judgeIssuesCompletedUnit(f, 0, 61, "Completed unit")
+	withdrawn, _ := judgeIssuesWithdrawnUnit(f, 0, 62, "Withdrawn unit")
+	task, _ := judgeIssuesCompletedTask(f, 63, "Completed task")
+	reopenedCompleted, completedPrev := judgeIssuesCompletedUnit(f, 0, 64, "Reopened completed unit")
 	reopenedCompletedAt := completedPrev.Add(time.Second)
-	reopenedLanded, landedPrev := judgeIssuesLandedUnit(f, 0, 65, "重开的落地单元")
+	reopenedLanded, landedPrev := judgeIssuesLandedUnit(f, 0, 65, "Reopened landed unit")
 	reopenedLandedAt := landedPrev.Add(time.Second)
-	closedEnded, _ := judgeIssuesLandedUnit(f, 0, 66, "落地且关闭")
-	unended := f.item(ledger.KindUnit, 0, 67, "未结束的单元")
+	closedEnded, _ := judgeIssuesLandedUnit(f, 0, 66, "Landed and closed")
+	unended := f.item(ledger.KindUnit, 0, 67, "Unfinished unit")
 
 	for _, n := range []int{60, 61, 62, 63} {
 		judgeIssuesAddIssue(f, external.Issue{Number: n, Title: fmt.Sprintf("issue %d", n), Open: true})
@@ -299,10 +299,10 @@ func TestJudgeIssuesLeftOpenAndReopened(t *testing.T) {
 		status string
 		parts  []string
 	}{
-		{landed, []rules.Role{rules.RoleAssignee}, "已落地", []string{"仍开着"}},
-		{completed, []rules.Role{rules.RoleAssignee}, "已完成", []string{"仍开着"}},
-		{withdrawn, []rules.Role{rules.RoleOwner}, "已撤回", []string{"仍开着"}},
-		{task, []rules.Role{rules.RoleOwner}, "已完成", []string{"仍开着"}},
+		{landed, []rules.Role{rules.RoleAssignee}, "Landed", []string{"is still open"}},
+		{completed, []rules.Role{rules.RoleAssignee}, "Completed", []string{"is still open"}},
+		{withdrawn, []rules.Role{rules.RoleOwner}, "Withdrawn", []string{"is still open"}},
+		{task, []rules.Role{rules.RoleOwner}, "Completed", []string{"is still open"}},
 	}
 	for _, tc := range cases {
 		c := judgeIssuesRequire(t, j, KindIssueLeftOpen, fmt.Sprintf("item/%d", tc.id))
@@ -317,14 +317,14 @@ func TestJudgeIssuesLeftOpenAndReopened(t *testing.T) {
 		reopenedAt time.Time
 		status     string
 	}{
-		{reopenedCompleted, reopenedCompletedAt, "已完成"},
-		{reopenedLanded, reopenedLandedAt, "已落地"},
+		{reopenedCompleted, reopenedCompletedAt, "Completed"},
+		{reopenedLanded, reopenedLandedAt, "Landed"},
 	} {
 		c := judgeIssuesRequire(t, j, KindIssueReopened, fmt.Sprintf("item/%d", tc.id))
 		judgeIssuesCheckCommon(t, c, f.in.Project.ID, tc.id, []rules.Role{rules.RoleOwner},
 			judgeIssuesItemBasis(f, tc.id, tc.reopenedAt))
 		desc := newJudgeIndex(f.in).describe(tc.id)
-		judgeIssuesContains(t, c, desc, tc.status, "已关闭后又被打开", clock.Local(tc.reopenedAt).Format(time.RFC3339))
+		judgeIssuesContains(t, c, desc, tc.status, "was closed and reopened", clock.Local(tc.reopenedAt).Format(time.RFC3339))
 		judgeIssuesAbsent(t, j, KindIssueLeftOpen, fmt.Sprintf("item/%d", tc.id))
 	}
 
@@ -344,15 +344,15 @@ func TestJudgeIssuesReopenedTextLocalTime(t *testing.T) {
 
 	now := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	f := newJudgeFixture(now)
-	unit, _ := judgeIssuesLandedUnit(f, 0, 50, "时区单元")
+	unit, _ := judgeIssuesLandedUnit(f, 0, 50, "Timezone unit")
 	reopened := time.Date(2026, 2, 3, 8, 30, 0, 123456789, time.UTC)
-	judgeIssuesAddIssue(f, external.Issue{Number: 50, Title: "时区单元", Open: true, ReopenedAt: reopened})
+	judgeIssuesAddIssue(f, external.Issue{Number: 50, Title: "Timezone unit", Open: true, ReopenedAt: reopened})
 	j := judgeIssuesRun(f)
 	c := judgeIssuesRequire(t, j, KindIssueReopened, fmt.Sprintf("item/%d", unit))
 	if want := fmt.Sprintf("event:%d;reopened:2026-02-03T08:30:00.123456789Z", lastEventID(f, unit)); c.Basis != want {
 		t.Errorf("Basis = %q, want %q", c.Basis, want)
 	}
-	if want := "最近一次重开在 2026-02-03T16:30:00+08:00"; !strings.Contains(c.Text, want) {
+	if want := "most recently reopened at 2026-02-03T16:30:00+08:00"; !strings.Contains(c.Text, want) {
 		t.Errorf("Text = %q, want %q", c.Text, want)
 	}
 	if strings.Contains(c.Text, "2026-02-03T08:30:00") || strings.Contains(c.Text, ".123456789") {
@@ -372,7 +372,7 @@ func TestJudgeIssuesReopenedReference(t *testing.T) {
 	t.Run("landed unit", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		u, prev := judgeIssuesLandedUnit(f, 0, 70, "落地的单元")
+		u, prev := judgeIssuesLandedUnit(f, 0, 70, "Landed unit")
 		judgeIssuesAddIssue(f, external.Issue{Number: 70, Title: "issue", Open: true})
 
 		judgeIssuesSetIssueReopened(f, 70, prev)
@@ -389,7 +389,7 @@ func TestJudgeIssuesReopenedReference(t *testing.T) {
 	t.Run("completed unit", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		u, prev := judgeIssuesCompletedUnit(f, 0, 71, "完成的单元")
+		u, prev := judgeIssuesCompletedUnit(f, 0, 71, "Completed unit")
 		judgeIssuesAddIssue(f, external.Issue{Number: 71, Title: "issue", Open: true})
 		it, _ := newJudgeIndex(f.in).item(u)
 		reopenAt := prev.Add(time.Second)
@@ -406,7 +406,7 @@ func TestJudgeIssuesReopenedReference(t *testing.T) {
 	t.Run("withdrawn unit", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		u := f.item(ledger.KindUnit, 0, 72, "撤回的单元")
+		u := f.item(ledger.KindUnit, 0, 72, "Withdrawn unit")
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventDispatched})
 		startAt := judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 		withdrawAt := judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventWithdrawn})
@@ -426,7 +426,7 @@ func TestJudgeIssuesReopenedReference(t *testing.T) {
 	t.Run("completed task with units", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		task, unitEnd := judgeIssuesCompletedTask(f, 73, "完成的任务")
+		task, unitEnd := judgeIssuesCompletedTask(f, 73, "Completed task")
 		judgeIssuesAddIssue(f, external.Issue{Number: 73, Title: "issue", Open: true})
 
 		judgeIssuesSetIssueReopened(f, 73, unitEnd)
@@ -443,7 +443,7 @@ func TestJudgeIssuesReopenedReference(t *testing.T) {
 	t.Run("completed task without units uses latest start", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		task := f.item(ledger.KindTask, 0, 74, "没有单元的任务")
+		task := f.item(ledger.KindTask, 0, 74, "Task without units")
 		reopenAt := judgeIssuesStep(f, task, ledger.EventRecord{Event: ledger.EventReopened})
 		judgeIssuesStep(f, task, ledger.EventRecord{Event: ledger.EventCompleted})
 		judgeIssuesAddIssue(f, external.Issue{Number: 74, Title: "issue", Open: true})
@@ -463,9 +463,9 @@ func TestJudgeIssuesReopenedReference(t *testing.T) {
 		now := judgeIssuesNow()
 		f := newJudgeFixture(now)
 		f.in.Rules = &rules.Rules{}
-		task := f.item(ledger.KindTask, 0, 75, "结束早于单元的任务")
+		task := f.item(ledger.KindTask, 0, 75, "Task ended before its unit")
 		taskEnd := now.Add(5 * time.Minute)
-		u := f.item(ledger.KindUnit, task, 0, "单元")
+		u := f.item(ledger.KindUnit, task, 0, "Unit")
 		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, At: now.Add(time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, At: now.Add(2 * time.Minute)})
 		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, At: now.Add(3 * time.Minute)})
@@ -492,7 +492,7 @@ func TestJudgeIssuesBackfilledPreviousEvent(t *testing.T) {
 	t.Parallel()
 	f := newJudgeFixture(judgeIssuesNow())
 	f.in.Rules = &rules.Rules{}
-	u := f.item(ledger.KindUnit, 0, 80, "补登的单元")
+	u := f.item(ledger.KindUnit, 0, 80, "Backfilled unit")
 	judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventDispatched})
 	judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 	submittedAt := judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
@@ -528,38 +528,38 @@ func TestJudgeIssuesStateMismatch(t *testing.T) {
 		},
 	}
 
-	uNoLabels := judgeIssuesStartedUnit(f, 0, 90, "没有标签")
-	judgeIssuesAddIssue(f, external.Issue{Number: 90, Title: "没有标签", Open: true})
+	uNoLabels := judgeIssuesStartedUnit(f, 0, 90, "No labels")
+	judgeIssuesAddIssue(f, external.Issue{Number: 90, Title: "No labels", Open: true})
 
-	uCase := judgeIssuesStartedUnit(f, 0, 91, "大小写不同")
-	judgeIssuesAddIssue(f, external.Issue{Number: 91, Title: "大小写不同", Open: true, StateLabels: []string{"In-Progress"}})
+	uCase := judgeIssuesStartedUnit(f, 0, 91, "Different case")
+	judgeIssuesAddIssue(f, external.Issue{Number: 91, Title: "Different case", Open: true, StateLabels: []string{"In-Progress"}})
 
-	uExtra := judgeIssuesStartedUnit(f, 0, 92, "多余标签")
-	judgeIssuesAddIssue(f, external.Issue{Number: 92, Title: "多余标签", Open: true, StateLabels: []string{"in-progress", "bug"}})
+	uExtra := judgeIssuesStartedUnit(f, 0, 92, "Extra label")
+	judgeIssuesAddIssue(f, external.Issue{Number: 92, Title: "Extra label", Open: true, StateLabels: []string{"in-progress", "bug"}})
 
-	uWrong := judgeIssuesStartedUnit(f, 0, 93, "标签不符")
-	judgeIssuesAddIssue(f, external.Issue{Number: 93, Title: "标签不符", Open: true, StateLabels: []string{"needs-info"}})
+	uWrong := judgeIssuesStartedUnit(f, 0, 93, "Mismatched label")
+	judgeIssuesAddIssue(f, external.Issue{Number: 93, Title: "Mismatched label", Open: true, StateLabels: []string{"needs-info"}})
 
-	uTwo := judgeIssuesStartedUnit(f, 0, 94, "两个状态标签")
-	judgeIssuesAddIssue(f, external.Issue{Number: 94, Title: "两个状态标签", Open: true, StateLabels: []string{"needs-info", "in-progress"}})
+	uTwo := judgeIssuesStartedUnit(f, 0, 94, "Two state labels")
+	judgeIssuesAddIssue(f, external.Issue{Number: 94, Title: "Two state labels", Open: true, StateLabels: []string{"needs-info", "in-progress"}})
 
-	uNoRule := f.item(ledger.KindUnit, 0, 95, "规则没有这个状态")
+	uNoRule := f.item(ledger.KindUnit, 0, 95, "No rule for this status")
 	judgeIssuesStep(f, uNoRule, ledger.EventRecord{Event: ledger.EventDispatched})
 	judgeIssuesStep(f, uNoRule, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 	judgeIssuesStep(f, uNoRule, ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"})
-	judgeIssuesAddIssue(f, external.Issue{Number: 95, Title: "规则没有这个状态", Open: true, StateLabels: []string{"needs-info"}})
+	judgeIssuesAddIssue(f, external.Issue{Number: 95, Title: "No rule for this status", Open: true, StateLabels: []string{"needs-info"}})
 
-	uClosed := judgeIssuesStartedUnit(f, 0, 96, "关闭 issue 的单元")
-	judgeIssuesAddIssue(f, external.Issue{Number: 96, Title: "关闭 issue 的单元", Open: false, StateLabels: []string{"needs-info"}})
+	uClosed := judgeIssuesStartedUnit(f, 0, 96, "Unit with closed issue")
+	judgeIssuesAddIssue(f, external.Issue{Number: 96, Title: "Unit with closed issue", Open: false, StateLabels: []string{"needs-info"}})
 
-	uEnded, _ := judgeIssuesCompletedUnit(f, 0, 97, "已结束的单元")
-	judgeIssuesAddIssue(f, external.Issue{Number: 97, Title: "已结束的单元", Open: true, StateLabels: []string{"needs-info"}})
+	uEnded, _ := judgeIssuesCompletedUnit(f, 0, 97, "Ended unit")
+	judgeIssuesAddIssue(f, external.Issue{Number: 97, Title: "Ended unit", Open: true, StateLabels: []string{"needs-info"}})
 
-	uNoneOK := f.item(ledger.KindUnit, 0, 98, "没有标签且规则允许")
-	judgeIssuesAddIssue(f, external.Issue{Number: 98, Title: "没有标签且规则允许", Open: true})
+	uNoneOK := f.item(ledger.KindUnit, 0, 98, "No labels and allowed by rule")
+	judgeIssuesAddIssue(f, external.Issue{Number: 98, Title: "No labels and allowed by rule", Open: true})
 
-	uNoneBad := f.item(ledger.KindUnit, 0, 99, "规则允许 none 但有标签")
-	judgeIssuesAddIssue(f, external.Issue{Number: 99, Title: "规则允许 none 但有标签", Open: true, StateLabels: []string{"in-progress"}})
+	uNoneBad := f.item(ledger.KindUnit, 0, 99, "Rule allows none but has a label")
+	judgeIssuesAddIssue(f, external.Issue{Number: 99, Title: "Rule allows none but has a label", Open: true, StateLabels: []string{"in-progress"}})
 
 	j := judgeIssuesRun(f)
 	if got := judgeIssuesCountKind(j, KindIssueStateMismatch); got != 4 {
@@ -572,18 +572,18 @@ func TestJudgeIssuesStateMismatch(t *testing.T) {
 	cNoLabels := judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/started", uNoLabels))
 	judgeIssuesCheckCommon(t, cNoLabels, f.in.Project.ID, uNoLabels, []rules.Role{rules.RoleAssignee},
 		judgeIssuesItemBasis(f, uNoLabels, time.Time{}))
-	judgeIssuesContains(t, cNoLabels, newJudgeIndex(f.in).describe(uNoLabels), "进行中", "issue 没有状态标签", "规则允许 in-progress")
+	judgeIssuesContains(t, cNoLabels, newJudgeIndex(f.in).describe(uNoLabels), "In progress", "the issue has no state labels", "rules allow in-progress")
 
 	cWrong := judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/started", uWrong))
-	judgeIssuesContains(t, cWrong, "needs-info", "规则允许 in-progress")
+	judgeIssuesContains(t, cWrong, "needs-info", "rules allow in-progress")
 
 	cTwo := judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/started", uTwo))
-	judgeIssuesContains(t, cTwo, "in-progress、needs-info", "规则允许 in-progress")
+	judgeIssuesContains(t, cTwo, "in-progress, needs-info", "rules allow in-progress")
 
 	cNoneBad := judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/created", uNoneBad))
 	judgeIssuesCheckCommon(t, cNoneBad, f.in.Project.ID, uNoneBad, []rules.Role{rules.RoleOwner},
 		judgeIssuesItemBasis(f, uNoneBad, time.Time{}))
-	judgeIssuesContains(t, cNoneBad, "已建立", "issue 的状态标签是 in-progress", "规则允许 无状态标签")
+	judgeIssuesContains(t, cNoneBad, "Created", "issue state labels are in-progress", "rules allow no state labels")
 
 	judgeIssuesAbsent(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/started", uCase))
 	judgeIssuesAbsent(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/started", uExtra))
@@ -612,14 +612,14 @@ func TestJudgeIssuesUnitDispatched(t *testing.T) {
 	t.Run("task from created to dispatched to reopened", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = newRules()
-		task := f.item(ledger.KindTask, 0, 110, "任务")
-		judgeIssuesAddIssue(f, external.Issue{Number: 110, Title: "任务", Open: true, StateLabels: []string{"needs-info"}})
+		task := f.item(ledger.KindTask, 0, 110, "Task")
+		judgeIssuesAddIssue(f, external.Issue{Number: 110, Title: "Task", Open: true, StateLabels: []string{"needs-info"}})
 
 		j := judgeIssuesRun(f)
 		c := judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/created", task))
-		judgeIssuesContains(t, c, "已建立", "规则允许 无状态标签")
+		judgeIssuesContains(t, c, "Created", "rules allow no state labels")
 
-		unit := f.item(ledger.KindUnit, task, 0, "第一个单元")
+		unit := f.item(ledger.KindUnit, task, 0, "First unit")
 		j = judgeIssuesRun(f)
 		judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/created", task))
 
@@ -627,22 +627,22 @@ func TestJudgeIssuesUnitDispatched(t *testing.T) {
 		j = judgeIssuesRun(f)
 		c = judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/%s", task, rules.UnitDispatched))
 		judgeIssuesAbsent(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/created", task))
-		judgeIssuesContains(t, c, "已建立", "规则允许 in-progress、needs-acceptance")
+		judgeIssuesContains(t, c, "Created", "rules allow in-progress, needs-acceptance")
 
 		judgeIssuesStep(f, task, ledger.EventRecord{Event: ledger.EventReopened})
 		j = judgeIssuesRun(f)
 		c = judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/reopened", task))
 		judgeIssuesAbsent(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/%s", task, rules.UnitDispatched))
-		judgeIssuesContains(t, c, "已重新开始", "规则允许 无状态标签")
+		judgeIssuesContains(t, c, "Reopened", "rules allow no state labels")
 	})
 
 	t.Run("backfilled dispatch counts", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = newRules()
-		task := f.item(ledger.KindTask, 0, 111, "补登的任务")
-		unit := f.item(ledger.KindUnit, task, 0, "单元")
+		task := f.item(ledger.KindTask, 0, 111, "Backfilled task")
+		unit := f.item(ledger.KindUnit, task, 0, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Backfilled: true})
-		judgeIssuesAddIssue(f, external.Issue{Number: 111, Title: "补登的任务", Open: true, StateLabels: []string{"needs-info"}})
+		judgeIssuesAddIssue(f, external.Issue{Number: 111, Title: "Backfilled task", Open: true, StateLabels: []string{"needs-info"}})
 
 		j := judgeIssuesRun(f)
 		judgeIssuesRequire(t, j, KindIssueStateMismatch, fmt.Sprintf("item/%d/%s", task, rules.UnitDispatched))
@@ -732,8 +732,8 @@ func TestJudgeIssuesMissingIssueAndFreeze(t *testing.T) {
 				{Event: "created", Kind: ledger.KindUnit, States: []string{rules.StateNone}, By: rules.RoleOwner},
 			},
 		}
-		f.item(ledger.KindUnit, 0, 120, "不在快照里的 issue")
-		judgeIssuesAddIssue(f, external.Issue{Number: 121, Title: "已关闭", Open: false})
+		f.item(ledger.KindUnit, 0, 120, "issue not in snapshot")
+		judgeIssuesAddIssue(f, external.Issue{Number: 121, Title: "Closed", Open: false})
 
 		j := judgeIssuesRun(f)
 		if len(j.Found) != 0 || len(j.Frozen) != 0 {
@@ -744,14 +744,14 @@ func TestJudgeIssuesMissingIssueAndFreeze(t *testing.T) {
 	t.Run("nil rules freeze only state mismatch", func(t *testing.T) {
 		now := judgeIssuesNow()
 		f := newJudgeFixture(now)
-		f.item(ledger.KindUnit, 0, 130, "未结束")
-		closedUnit := f.item(ledger.KindUnit, 0, 131, "关闭 issue")
+		f.item(ledger.KindUnit, 0, 130, "Unfinished")
+		closedUnit := f.item(ledger.KindUnit, 0, 131, "Closed issue")
 		judgeIssuesStep(f, closedUnit, ledger.EventRecord{Event: ledger.EventDispatched})
-		ended, _ := judgeIssuesLandedUnit(f, 0, 132, "落地")
-		judgeIssuesAddIssue(f, external.Issue{Number: 130, Title: "未结束", Open: true, StateLabels: []string{"in-progress"}})
-		judgeIssuesAddIssue(f, external.Issue{Number: 131, Title: "关闭 issue", Open: false})
-		judgeIssuesAddIssue(f, external.Issue{Number: 132, Title: "落地", Open: true})
-		judgeIssuesAddIssue(f, external.Issue{Number: 133, Title: "未登记", Open: true})
+		ended, _ := judgeIssuesLandedUnit(f, 0, 132, "Landed")
+		judgeIssuesAddIssue(f, external.Issue{Number: 130, Title: "Unfinished", Open: true, StateLabels: []string{"in-progress"}})
+		judgeIssuesAddIssue(f, external.Issue{Number: 131, Title: "Closed issue", Open: false})
+		judgeIssuesAddIssue(f, external.Issue{Number: 132, Title: "Landed", Open: true})
+		judgeIssuesAddIssue(f, external.Issue{Number: 133, Title: "Unregistered", Open: true})
 
 		j := judgeIssuesRun(f)
 		if len(j.Frozen) != 1 || j.Frozen[0] != (candidateKey{Kind: KindIssueStateMismatch}) {
@@ -771,8 +771,8 @@ func TestJudgeIssuesMissingIssueAndFreeze(t *testing.T) {
 	t.Run("empty non-nil rules do not freeze", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		f.item(ledger.KindUnit, 0, 140, "没有规则")
-		judgeIssuesAddIssue(f, external.Issue{Number: 140, Title: "没有规则", Open: true, StateLabels: []string{"in-progress"}})
+		f.item(ledger.KindUnit, 0, 140, "No rule")
+		judgeIssuesAddIssue(f, external.Issue{Number: 140, Title: "No rule", Open: true, StateLabels: []string{"in-progress"}})
 
 		j := judgeIssuesRun(f)
 		if len(j.Found) != 0 || len(j.Frozen) != 0 {
@@ -801,9 +801,9 @@ func TestJudgeIssuesMissingIssueAndFreeze(t *testing.T) {
 				now := judgeIssuesNow()
 				f := newJudgeFixture(now)
 				f.in.Rules = &rules.Rules{StatusLabels: []string{"in-progress"}}
-				f.item(ledger.KindUnit, 0, 150, "快照里的单元")
-				judgeIssuesAddIssue(f, external.Issue{Number: 150, Title: "快照里的单元", Open: true, StateLabels: []string{"needs-info"}})
-				judgeIssuesAddIssue(f, external.Issue{Number: 151, Title: "未登记", Open: true})
+				f.item(ledger.KindUnit, 0, 150, "Unit in snapshot")
+				judgeIssuesAddIssue(f, external.Issue{Number: 150, Title: "Unit in snapshot", Open: true, StateLabels: []string{"needs-info"}})
+				judgeIssuesAddIssue(f, external.Issue{Number: 151, Title: "Unregistered", Open: true})
 				tc.unread(f, now)
 
 				j := judgeIssuesRun(f)
@@ -827,7 +827,7 @@ func TestJudgeIssuesMissingIssueAndFreeze(t *testing.T) {
 		f := newJudgeFixture(now)
 		f.in.Rules = &rules.Rules{}
 		f.in.Outages = []external.Outage{{Source: external.SourceRemote, From: now.Add(-time.Minute)}}
-		judgeIssuesAddIssue(f, external.Issue{Number: 152, Title: "未登记", Open: true})
+		judgeIssuesAddIssue(f, external.Issue{Number: 152, Title: "Unregistered", Open: true})
 
 		j := judgeIssuesRun(f)
 		judgeIssuesRequire(t, j, KindIssueUnrecorded, "issue/152")
@@ -844,14 +844,14 @@ func TestJudgeIssuesFixedCases(t *testing.T) {
 	t.Run("approved unit without commit reopened during gap then completed", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		u := f.item(ledger.KindUnit, 0, 160, "没有提交的单元")
+		u := f.item(ledger.KindUnit, 0, 160, "Unit without commit")
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventDispatched})
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventSubmitted})
 		approvedAt := judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventApproved})
 		f.in.Gaps = []ledger.Span{{From: approvedAt.Add(time.Minute), To: approvedAt.Add(2 * time.Hour)}}
 		reopenAt := approvedAt.Add(time.Hour)
-		judgeIssuesAddIssue(f, external.Issue{Number: 160, Title: "没有提交的单元", Open: true, ReopenedAt: reopenAt})
+		judgeIssuesAddIssue(f, external.Issue{Number: 160, Title: "Unit without commit", Open: true, ReopenedAt: reopenAt})
 		f.in.Now = approvedAt.Add(2 * time.Hour)
 		f.in.Facts.ReadAt[external.SourceGitHub] = f.in.Now
 		completedAt := judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventCompleted})
@@ -866,7 +866,7 @@ func TestJudgeIssuesFixedCases(t *testing.T) {
 		if gt := c.Basis; gt != fmt.Sprintf("event:%d;reopened:%s", newJudgeIndex(f.in).lastEvent(u), judgeExpectedBasisTime(reopenAt)) {
 			t.Errorf("Basis = %q", gt)
 		}
-		judgeIssuesContains(t, c, "已完成", "已关闭后又被打开")
+		judgeIssuesContains(t, c, "Completed", "was closed and reopened")
 		if !completedAt.After(approvedAt) {
 			t.Fatalf("test setup: completion time %v not after approval %v", completedAt, approvedAt)
 		}
@@ -876,8 +876,8 @@ func TestJudgeIssuesFixedCases(t *testing.T) {
 	t.Run("task issue reopened during gap then completed", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		task := f.item(ledger.KindTask, 0, 161, "任务")
-		u := f.item(ledger.KindUnit, task, 0, "单元")
+		task := f.item(ledger.KindTask, 0, 161, "Task")
+		u := f.item(ledger.KindUnit, task, 0, "Unit")
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventDispatched})
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
@@ -885,7 +885,7 @@ func TestJudgeIssuesFixedCases(t *testing.T) {
 		unitEnd := judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventCompleted, Commit: "aaaaaaa"})
 		f.in.Gaps = []ledger.Span{{From: unitEnd.Add(time.Minute), To: unitEnd.Add(2 * time.Hour)}}
 		reopenAt := unitEnd.Add(time.Hour)
-		judgeIssuesAddIssue(f, external.Issue{Number: 161, Title: "任务", Open: true, ReopenedAt: reopenAt})
+		judgeIssuesAddIssue(f, external.Issue{Number: 161, Title: "Task", Open: true, ReopenedAt: reopenAt})
 		f.in.Now = unitEnd.Add(2 * time.Hour)
 		f.in.Facts.ReadAt[external.SourceGitHub] = f.in.Now
 		judgeIssuesStep(f, task, ledger.EventRecord{Event: ledger.EventCompleted})
@@ -897,15 +897,15 @@ func TestJudgeIssuesFixedCases(t *testing.T) {
 		c := judgeIssuesRequire(t, j, KindIssueReopened, fmt.Sprintf("item/%d", task))
 		judgeIssuesCheckCommon(t, c, f.in.Project.ID, task, []rules.Role{rules.RoleOwner},
 			judgeIssuesItemBasis(f, task, reopenAt))
-		judgeIssuesContains(t, c, "已完成", "已关闭后又被打开")
+		judgeIssuesContains(t, c, "Completed", "was closed and reopened")
 		judgeIssuesAbsent(t, j, KindIssueLeftOpen, fmt.Sprintf("item/%d", task))
 	})
 
 	t.Run("task reopened unit ends again then completed with issue open", func(t *testing.T) {
 		f := newJudgeFixture(judgeIssuesNow())
 		f.in.Rules = &rules.Rules{}
-		task := f.item(ledger.KindTask, 0, 162, "重新开始的任务")
-		u := f.item(ledger.KindUnit, task, 0, "单元")
+		task := f.item(ledger.KindTask, 0, 162, "Reopened task")
+		u := f.item(ledger.KindUnit, task, 0, "Unit")
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventDispatched})
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
@@ -921,7 +921,7 @@ func TestJudgeIssuesFixedCases(t *testing.T) {
 		judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventApproved, Commit: "bbbbbbb"})
 		unitReendAt := judgeIssuesStep(f, u, ledger.EventRecord{Event: ledger.EventCompleted, Commit: "bbbbbbb"})
 		judgeIssuesStep(f, task, ledger.EventRecord{Event: ledger.EventCompleted})
-		judgeIssuesAddIssue(f, external.Issue{Number: 162, Title: "重新开始的任务", Open: true, ReopenedAt: taskReopenAt})
+		judgeIssuesAddIssue(f, external.Issue{Number: 162, Title: "Reopened task", Open: true, ReopenedAt: taskReopenAt})
 		if !unitReendAt.After(taskReopenAt) {
 			t.Fatalf("test setup: unit end %v not after task reopen %v", unitReendAt, taskReopenAt)
 		}
@@ -933,7 +933,7 @@ func TestJudgeIssuesFixedCases(t *testing.T) {
 		c := judgeIssuesRequire(t, j, KindIssueLeftOpen, fmt.Sprintf("item/%d", task))
 		judgeIssuesCheckCommon(t, c, f.in.Project.ID, task, []rules.Role{rules.RoleOwner},
 			judgeIssuesItemBasis(f, task, taskReopenAt))
-		judgeIssuesContains(t, c, "已完成", "仍开着")
+		judgeIssuesContains(t, c, "Completed", "is still open")
 		judgeIssuesAbsent(t, j, KindIssueReopened, fmt.Sprintf("item/%d", task))
 	})
 }

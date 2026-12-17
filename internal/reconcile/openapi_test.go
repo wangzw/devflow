@@ -220,7 +220,7 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 		t.Errorf("list operationId = %v, want reconcile.list", get["operationId"])
 	}
 	listDescription, _ := get["description"].(string)
-	for _, want := range []string{"item", "project", "since", "异常"} {
+	for _, want := range []string{"item", "project", "since", "anomaly"} {
 		if !strings.Contains(listDescription, want) {
 			t.Errorf("list description %q does not mention %q", listDescription, want)
 		}
@@ -328,6 +328,9 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 			t.Errorf("dismiss description %q does not mention %q", dismissDescription, want)
 		}
 	}
+	if strings.Contains(dismissDescription, "reason reason") {
+		t.Errorf("dismiss description %q repeats reason", dismissDescription)
+	}
 	reconcileOpenAPIAssertTool(t, post, "devflow")
 	reconcileOpenAPIAssertNoNextStepText(t, dismissDocument)
 
@@ -420,8 +423,8 @@ func reconcileOpenAPIAssertNoNextStepText(t *testing.T, document map[string]any)
 	var texts []string
 	reconcileOpenAPIStrings(t, document, &texts)
 	for _, text := range texts {
-		for _, forbidden := range []string{"下一步", "应该", "建议", "重试", "应当", "请先", "请用", "请调用", "请确认", "请检查", "请执行", "请等待"} {
-			if strings.Contains(text, forbidden) {
+		for _, forbidden := range []string{"next step", "should", "suggest", "retry", "ought", "please first", "please use", "please call", "please confirm", "please check", "please execute", "please wait"} {
+			if strings.Contains(strings.ToLower(text), forbidden) {
 				t.Errorf("generated document text %q contains next-step wording %q", text, forbidden)
 			}
 		}

@@ -85,7 +85,7 @@ func TestCurrentStates(t *testing.T) {
 		Kind:      KindOverdue,
 		Key:       "project-wide-current",
 		Since:     base.Add(-time.Minute),
-		Text:      "项目当前异常",
+		Text:      "current project anomaly",
 		Tell:      `["owner"]`,
 		RaisedAt:  &raised,
 	})
@@ -95,7 +95,7 @@ func TestCurrentStates(t *testing.T) {
 		Key:       "item-current",
 		ItemID:    itemIDPointer(10),
 		Since:     base.Add(time.Minute),
-		Text:      "条目当前异常",
+		Text:      "current item anomaly",
 		Tell:      `["owner","assignee"]`,
 		RaisedAt:  &raised,
 	})
@@ -105,7 +105,7 @@ func TestCurrentStates(t *testing.T) {
 		Kind:      KindIssueLeftOpen,
 		Key:       "watching",
 		Since:     base.Add(2 * time.Minute),
-		Text:      "观察中",
+		Text:      "watching",
 		Tell:      `["owner"]`,
 	})
 	currentInsertRow(t, db, anomalyRow{
@@ -113,7 +113,7 @@ func TestCurrentStates(t *testing.T) {
 		Kind:        KindRefLeftBehind,
 		Key:         "dismissed",
 		Since:       base.Add(3 * time.Minute),
-		Text:        "已说明",
+		Text:        "dismissed",
 		Tell:        `["owner"]`,
 		RaisedAt:    &raised,
 		DismissedAt: &dismissed,
@@ -123,7 +123,7 @@ func TestCurrentStates(t *testing.T) {
 		Kind:      KindBranchMissing,
 		Key:       "cleared",
 		Since:     base.Add(4 * time.Minute),
-		Text:      "已消失",
+		Text:      "gone",
 		Tell:      `["owner"]`,
 		RaisedAt:  &raised,
 		ClearedAt: &cleared,
@@ -133,7 +133,7 @@ func TestCurrentStates(t *testing.T) {
 		Kind:        KindIssueReopened,
 		Key:         "dismissed-and-cleared",
 		Since:       base.Add(5 * time.Minute),
-		Text:        "已说明且已消失",
+		Text:        "dismissed and gone",
 		Tell:        `["owner"]`,
 		RaisedAt:    &raised,
 		DismissedAt: &dismissed,
@@ -144,7 +144,7 @@ func TestCurrentStates(t *testing.T) {
 		Kind:        KindExternalUnreadable,
 		Key:         "watching-dismissed",
 		Since:       base.Add(6 * time.Minute),
-		Text:        "没有提出已说明",
+		Text:        "did not raise dismissed",
 		Tell:        `["owner"]`,
 		DismissedAt: &dismissed,
 	})
@@ -158,7 +158,7 @@ func TestCurrentStates(t *testing.T) {
 			ID:         projectWide.ID,
 			Project:    1,
 			Kind:       KindOverdue,
-			Text:       "项目当前异常",
+			Text:       "current project anomaly",
 			Since:      base.Add(-time.Minute),
 			Recipients: []session.SessionID{1},
 		},
@@ -167,7 +167,7 @@ func TestCurrentStates(t *testing.T) {
 			Project:    1,
 			Kind:       KindIssueClosedEarly,
 			Item:       currentItemPtr(10),
-			Text:       "条目当前异常",
+			Text:       "current item anomaly",
 			Since:      base.Add(time.Minute),
 			Recipients: []session.SessionID{1, 2},
 		},
@@ -195,32 +195,32 @@ func TestCurrentProjectsRecipientsOrder(t *testing.T) {
 
 	item10First := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindRefLeftBehind, Key: "item-10-both",
-		ItemID: itemIDPointer(10), Since: base.Add(2 * time.Minute), Text: "条目 10 两者",
+		ItemID: itemIDPointer(10), Since: base.Add(2 * time.Minute), Text: "item 10 both",
 		Tell: `["owner","assignee"]`, RaisedAt: &raised,
 	})
 	item11 := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindCommitsAfterSubmit, Key: "item-11-assignee",
-		ItemID: itemIDPointer(11), Since: base.Add(time.Minute), Text: "条目 11 assignee",
+		ItemID: itemIDPointer(11), Since: base.Add(time.Minute), Text: "item 11 assignee",
 		Tell: `["assignee"]`, RaisedAt: &raised,
 	})
 	project1Wide := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindIssueUnrecorded, Key: "p1-wide",
-		Since: base.Add(3 * time.Minute), Text: "项目 1 全部",
+		Since: base.Add(3 * time.Minute), Text: "project 1 all",
 		Tell: `["owner"]`, RaisedAt: &raised,
 	})
 	item10Second := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindLandedCommitMissing, Key: "item-10-owner",
-		ItemID: itemIDPointer(10), Since: base.Add(time.Minute), Text: "条目 10 owner",
+		ItemID: itemIDPointer(10), Since: base.Add(time.Minute), Text: "item 10 owner",
 		Tell: `["owner"]`, RaisedAt: &raised,
 	})
 	item20 := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 2, Kind: KindOverdue, Key: "item-20-both",
-		ItemID: itemIDPointer(20), Since: base, Text: "条目 20 两者",
+		ItemID: itemIDPointer(20), Since: base, Text: "item 20 both",
 		Tell: `["owner","assignee"]`, RaisedAt: &raised,
 	})
 	project2Wide := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 2, Kind: KindTargetCommitUnrecorded, Key: "p2-wide",
-		Since: base.Add(3 * time.Minute), Text: "项目 2 全部",
+		Since: base.Add(3 * time.Minute), Text: "project 2 all",
 		Tell: `["owner"]`, RaisedAt: &raised,
 	})
 
@@ -229,12 +229,12 @@ func TestCurrentProjectsRecipientsOrder(t *testing.T) {
 		t.Fatalf("Current both projects: %v", err)
 	}
 	allWant := []Anomaly{
-		{ID: item20.ID, Project: 2, Kind: KindOverdue, Item: currentItemPtr(20), Text: "条目 20 两者", Since: base, Recipients: []session.SessionID{7, 8}},
-		{ID: item11.ID, Project: 1, Kind: KindCommitsAfterSubmit, Item: currentItemPtr(11), Text: "条目 11 assignee", Since: base.Add(time.Minute), Recipients: []session.SessionID{9}},
-		{ID: item10Second.ID, Project: 1, Kind: KindLandedCommitMissing, Item: currentItemPtr(10), Text: "条目 10 owner", Since: base.Add(time.Minute), Recipients: []session.SessionID{5}},
-		{ID: item10First.ID, Project: 1, Kind: KindRefLeftBehind, Item: currentItemPtr(10), Text: "条目 10 两者", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{5, 8}},
-		{ID: project1Wide.ID, Project: 1, Kind: KindIssueUnrecorded, Text: "项目 1 全部", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{2, 5, 9}},
-		{ID: project2Wide.ID, Project: 2, Kind: KindTargetCommitUnrecorded, Text: "项目 2 全部", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{4}},
+		{ID: item20.ID, Project: 2, Kind: KindOverdue, Item: currentItemPtr(20), Text: "item 20 both", Since: base, Recipients: []session.SessionID{7, 8}},
+		{ID: item11.ID, Project: 1, Kind: KindCommitsAfterSubmit, Item: currentItemPtr(11), Text: "item 11 assignee", Since: base.Add(time.Minute), Recipients: []session.SessionID{9}},
+		{ID: item10Second.ID, Project: 1, Kind: KindLandedCommitMissing, Item: currentItemPtr(10), Text: "item 10 owner", Since: base.Add(time.Minute), Recipients: []session.SessionID{5}},
+		{ID: item10First.ID, Project: 1, Kind: KindRefLeftBehind, Item: currentItemPtr(10), Text: "item 10 both", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{5, 8}},
+		{ID: project1Wide.ID, Project: 1, Kind: KindIssueUnrecorded, Text: "project 1 all", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{2, 5, 9}},
+		{ID: project2Wide.ID, Project: 2, Kind: KindTargetCommitUnrecorded, Text: "project 2 all", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{4}},
 	}
 	currentAssert(t, allGot, allWant)
 
@@ -265,10 +265,10 @@ func TestCurrentProjectsRecipientsOrder(t *testing.T) {
 		t.Fatalf("Current after assignee change: %v", err)
 	}
 	afterChangeWant := []Anomaly{
-		{ID: item11.ID, Project: 1, Kind: KindCommitsAfterSubmit, Item: currentItemPtr(11), Text: "条目 11 assignee", Since: base.Add(time.Minute), Recipients: []session.SessionID{9}},
-		{ID: item10Second.ID, Project: 1, Kind: KindLandedCommitMissing, Item: currentItemPtr(10), Text: "条目 10 owner", Since: base.Add(time.Minute), Recipients: []session.SessionID{5}},
-		{ID: item10First.ID, Project: 1, Kind: KindRefLeftBehind, Item: currentItemPtr(10), Text: "条目 10 两者", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{5, 12}},
-		{ID: project1Wide.ID, Project: 1, Kind: KindIssueUnrecorded, Text: "项目 1 全部", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{3}},
+		{ID: item11.ID, Project: 1, Kind: KindCommitsAfterSubmit, Item: currentItemPtr(11), Text: "item 11 assignee", Since: base.Add(time.Minute), Recipients: []session.SessionID{9}},
+		{ID: item10Second.ID, Project: 1, Kind: KindLandedCommitMissing, Item: currentItemPtr(10), Text: "item 10 owner", Since: base.Add(time.Minute), Recipients: []session.SessionID{5}},
+		{ID: item10First.ID, Project: 1, Kind: KindRefLeftBehind, Item: currentItemPtr(10), Text: "item 10 both", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{5, 12}},
+		{ID: project1Wide.ID, Project: 1, Kind: KindIssueUnrecorded, Text: "project 1 all", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{3}},
 	}
 	currentAssert(t, afterChangeGot, afterChangeWant)
 }
@@ -293,27 +293,27 @@ func TestCurrentItemQuery(t *testing.T) {
 
 	item100Later := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindOverdue, Key: "item-100-later",
-		ItemID: itemIDPointer(100), Since: base.Add(2 * time.Minute), Text: "单元 100 超时",
+		ItemID: itemIDPointer(100), Since: base.Add(2 * time.Minute), Text: "Unit 100 overdue",
 		Tell: `["owner","assignee"]`, RaisedAt: &raised,
 	})
 	item100Earlier := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindPreviousMismatch, Key: "item-100-earlier",
-		ItemID: itemIDPointer(100), Since: base, Text: "单元 100 次序",
+		ItemID: itemIDPointer(100), Since: base, Text: "Unit 100 order",
 		Tell: `["owner","assignee"]`, RaisedAt: &raised,
 	})
 	item101Child := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindCommitMismatch, Key: "item-101-child",
-		ItemID: itemIDPointer(101), Since: base.Add(time.Minute), Text: "工作项 101",
+		ItemID: itemIDPointer(101), Since: base.Add(time.Minute), Text: "Work item 101",
 		Tell: `["owner","assignee"]`, RaisedAt: &raised,
 	})
 	item200 := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 2, Kind: KindIssueLeftOpen, Key: "item-200",
-		ItemID: itemIDPointer(200), Since: base.Add(3 * time.Minute), Text: "任务 200",
+		ItemID: itemIDPointer(200), Since: base.Add(3 * time.Minute), Text: "Task 200",
 		Tell: `["owner"]`, RaisedAt: &raised,
 	})
 	project1Wide := currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindIssueUnrecorded, Key: "p1-wide",
-		Since: base.Add(4 * time.Minute), Text: "项目 1 全部",
+		Since: base.Add(4 * time.Minute), Text: "project 1 all",
 		Tell: `["owner"]`, RaisedAt: &raised,
 	})
 
@@ -322,8 +322,8 @@ func TestCurrentItemQuery(t *testing.T) {
 		t.Fatalf("Current item 100 with nil projects: %v", err)
 	}
 	currentAssert(t, item100Got, []Anomaly{
-		{ID: item100Earlier.ID, Project: 1, Kind: KindPreviousMismatch, Item: currentItemPtr(100), Text: "单元 100 次序", Since: base, Recipients: []session.SessionID{1, 2}},
-		{ID: item100Later.ID, Project: 1, Kind: KindOverdue, Item: currentItemPtr(100), Text: "单元 100 超时", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{1, 2}},
+		{ID: item100Earlier.ID, Project: 1, Kind: KindPreviousMismatch, Item: currentItemPtr(100), Text: "Unit 100 order", Since: base, Recipients: []session.SessionID{1, 2}},
+		{ID: item100Later.ID, Project: 1, Kind: KindOverdue, Item: currentItemPtr(100), Text: "Unit 100 overdue", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{1, 2}},
 	})
 
 	otherProjectGot, err := s.Current(db, []external.ProjectID{2}, currentItemPtr(100))
@@ -331,8 +331,8 @@ func TestCurrentItemQuery(t *testing.T) {
 		t.Fatalf("Current item 100 ignoring projects: %v", err)
 	}
 	currentAssert(t, otherProjectGot, []Anomaly{
-		{ID: item100Earlier.ID, Project: 1, Kind: KindPreviousMismatch, Item: currentItemPtr(100), Text: "单元 100 次序", Since: base, Recipients: []session.SessionID{1, 2}},
-		{ID: item100Later.ID, Project: 1, Kind: KindOverdue, Item: currentItemPtr(100), Text: "单元 100 超时", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{1, 2}},
+		{ID: item100Earlier.ID, Project: 1, Kind: KindPreviousMismatch, Item: currentItemPtr(100), Text: "Unit 100 order", Since: base, Recipients: []session.SessionID{1, 2}},
+		{ID: item100Later.ID, Project: 1, Kind: KindOverdue, Item: currentItemPtr(100), Text: "Unit 100 overdue", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{1, 2}},
 	})
 
 	childGot, err := s.Current(db, nil, currentItemPtr(101))
@@ -340,7 +340,7 @@ func TestCurrentItemQuery(t *testing.T) {
 		t.Fatalf("Current item 101: %v", err)
 	}
 	currentAssert(t, childGot, []Anomaly{
-		{ID: item101Child.ID, Project: 1, Kind: KindCommitMismatch, Item: currentItemPtr(101), Text: "工作项 101", Since: base.Add(time.Minute), Recipients: []session.SessionID{1, 3}},
+		{ID: item101Child.ID, Project: 1, Kind: KindCommitMismatch, Item: currentItemPtr(101), Text: "Work item 101", Since: base.Add(time.Minute), Recipients: []session.SessionID{1, 3}},
 	})
 
 	projectGot, err := s.Current(db, []external.ProjectID{1}, nil)
@@ -348,10 +348,10 @@ func TestCurrentItemQuery(t *testing.T) {
 		t.Fatalf("Current project 1: %v", err)
 	}
 	currentAssert(t, projectGot, []Anomaly{
-		{ID: item100Earlier.ID, Project: 1, Kind: KindPreviousMismatch, Item: currentItemPtr(100), Text: "单元 100 次序", Since: base, Recipients: []session.SessionID{1, 2}},
-		{ID: item101Child.ID, Project: 1, Kind: KindCommitMismatch, Item: currentItemPtr(101), Text: "工作项 101", Since: base.Add(time.Minute), Recipients: []session.SessionID{1, 3}},
-		{ID: item100Later.ID, Project: 1, Kind: KindOverdue, Item: currentItemPtr(100), Text: "单元 100 超时", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{1, 2}},
-		{ID: project1Wide.ID, Project: 1, Kind: KindIssueUnrecorded, Text: "项目 1 全部", Since: base.Add(4 * time.Minute), Recipients: []session.SessionID{1}},
+		{ID: item100Earlier.ID, Project: 1, Kind: KindPreviousMismatch, Item: currentItemPtr(100), Text: "Unit 100 order", Since: base, Recipients: []session.SessionID{1, 2}},
+		{ID: item101Child.ID, Project: 1, Kind: KindCommitMismatch, Item: currentItemPtr(101), Text: "Work item 101", Since: base.Add(time.Minute), Recipients: []session.SessionID{1, 3}},
+		{ID: item100Later.ID, Project: 1, Kind: KindOverdue, Item: currentItemPtr(100), Text: "Unit 100 overdue", Since: base.Add(2 * time.Minute), Recipients: []session.SessionID{1, 2}},
+		{ID: project1Wide.ID, Project: 1, Kind: KindIssueUnrecorded, Text: "project 1 all", Since: base.Add(4 * time.Minute), Recipients: []session.SessionID{1}},
 	})
 
 	for _, tc := range []struct {
@@ -379,7 +379,7 @@ func TestCurrentItemQuery(t *testing.T) {
 		t.Fatalf("Current item 200: %v", err)
 	}
 	currentAssert(t, item200Got, []Anomaly{
-		{ID: item200.ID, Project: 2, Kind: KindIssueLeftOpen, Item: currentItemPtr(200), Text: "任务 200", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{4}},
+		{ID: item200.ID, Project: 2, Kind: KindIssueLeftOpen, Item: currentItemPtr(200), Text: "Task 200", Since: base.Add(3 * time.Minute), Recipients: []session.SessionID{4}},
 	})
 }
 
@@ -399,12 +399,12 @@ func TestCurrentQueryCount(t *testing.T) {
 	cleared := base.Add(time.Hour)
 	currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindOverdue, Key: "current-item",
-		ItemID: itemIDPointer(10), Since: base, Text: "当前条目",
+		ItemID: itemIDPointer(10), Since: base, Text: "current item",
 		Tell: `["owner","assignee"]`, RaisedAt: &raised,
 	})
 	currentInsertRow(t, db, anomalyRow{
 		ProjectID: 1, Kind: KindRulesInvalid, Key: "current-project",
-		Since: base.Add(time.Minute), Text: "当前项目",
+		Since: base.Add(time.Minute), Text: "current project",
 		Tell: `["owner"]`, RaisedAt: &raised,
 	})
 
@@ -446,7 +446,7 @@ func TestCurrentQueryCount(t *testing.T) {
 	for i := range 40 {
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindOverdue, Key: fmt.Sprintf("cleared-%d", i),
-			ItemID: itemIDPointer(10), Since: base.Add(time.Duration(i-20) * time.Minute), Text: "已消失",
+			ItemID: itemIDPointer(10), Since: base.Add(time.Duration(i-20) * time.Minute), Text: "gone",
 			Tell: `["owner","assignee"]`, RaisedAt: &raised, ClearedAt: &cleared,
 		})
 	}
@@ -481,7 +481,7 @@ func TestCurrentCallerTransaction(t *testing.T) {
 	err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
 		row := anomalyRow{
 			ProjectID: 1, Kind: KindOverdue, Key: "uncommitted-current", ItemID: itemIDPointer(10),
-			Since: base, Text: "事务里的当前异常", Tell: `["owner","assignee"]`, Basis: `{"basis":"","tips":[]}`, RaisedAt: &raised,
+			Since: base, Text: "current anomaly in transaction", Tell: `["owner","assignee"]`, Basis: `{"basis":"","tips":[]}`, RaisedAt: &raised,
 		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
@@ -499,7 +499,7 @@ func TestCurrentCallerTransaction(t *testing.T) {
 	}
 	currentAssert(t, got, []Anomaly{{
 		ID: insertedID, Project: 1, Kind: KindOverdue, Item: currentItemPtr(10),
-		Text: "事务里的当前异常", Since: base, Recipients: []session.SessionID{5, 8},
+		Text: "current anomaly in transaction", Since: base, Recipients: []session.SessionID{5, 8},
 	}})
 }
 
@@ -522,7 +522,7 @@ func TestCurrentErrors(t *testing.T) {
 		s := newService(db, newFakeExternal(), led, Options{})
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindOverdue, Key: "item-error",
-			ItemID: itemIDPointer(10), Since: base, Text: "条目查询失败",
+			ItemID: itemIDPointer(10), Since: base, Text: "item query failed",
 			Tell: `["owner"]`, RaisedAt: &raised,
 		})
 		got, err := s.Current(db, []external.ProjectID{1}, nil)
@@ -545,7 +545,7 @@ func TestCurrentErrors(t *testing.T) {
 		s := newService(db, newFakeExternal(), led, Options{})
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindRulesInvalid, Key: "owners-error",
-			Since: base, Text: "项目查询失败",
+			Since: base, Text: "project query failed",
 			Tell: `["owner"]`, RaisedAt: &raised,
 		})
 		got, err := s.Current(db, []external.ProjectID{1}, nil)
@@ -563,7 +563,7 @@ func TestCurrentErrors(t *testing.T) {
 		s := newService(db, newFakeExternal(), newFakeLedger(), Options{})
 		currentInsertRow(t, db, anomalyRow{
 			ProjectID: 1, Kind: KindIssueLeftOpen, Key: "bad-tell",
-			Since: base, Text: "tell 不是 JSON",
+			Since: base, Text: "tell is not JSON",
 			Tell: `not-json`, RaisedAt: &raised,
 		})
 		if _, err := s.Current(db, []external.ProjectID{1}, nil); err == nil {

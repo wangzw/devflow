@@ -101,13 +101,13 @@ func outageFaultText(outage external.Outage) string {
 	case external.SourceGitHub:
 		label = "GitHub"
 	case external.SourceRemote:
-		label = "远端仓库"
+		label = "remote repository"
 	case external.SourceClone:
-		label = "本机克隆"
+		label = "local clone"
 	}
 	at := clock.Local(outage.From).Format(time.RFC3339)
 	if outage.Detail == "" {
-		return fmt.Sprintf("读不到 %s：从 %s 起", label, at)
+		return fmt.Sprintf("cannot read %s since %s", label, at)
 	}
-	return fmt.Sprintf("读不到 %s：从 %s 起，%s", label, at, outage.Detail)
+	return fmt.Sprintf("cannot read %s since %s, %s", label, at, outage.Detail)
 }

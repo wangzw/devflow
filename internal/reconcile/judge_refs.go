@@ -187,7 +187,7 @@ func judgeRefsUnrecorded(s *refState) []candidate {
 			Project:      s.in.Project.ID,
 			Tell:         []rules.Role{rules.RoleOwner},
 			Basis:        refAppearedPart(detached[path]),
-			Text:         fmt.Sprintf("worktree %s 没有检出分支", path),
+			Text:         fmt.Sprintf("worktree %s has no checked-out branch", path),
 			Sources:      refAllSources(),
 			Grace:        true,
 		})
@@ -363,13 +363,13 @@ func (s *refState) openUnitLeftBehind(unit ledger.ItemID) []candidate {
 		if info.segment {
 			basisEvent = info.leaveEvent
 			if info.leave == ledger.EventUnboarded || info.leave == ledger.EventBoarded {
-				text = refLeftBehindTextWithReason(desc, "合并段已下车", "分支 ", name, hasBranch, branch.Places, wts, prs)
+				text = refLeftBehindTextWithReason(desc, "segment unboarded", "branch ", name, hasBranch, branch.Places, wts, prs)
 			} else {
-				text = refLeftBehindTextWithReason(desc, "单元"+status.Label(), "合并段的分支 ", name, hasBranch, branch.Places, wts, prs)
+				text = refLeftBehindTextWithReason(desc, "unit "+status.Label(), "segment branch ", name, hasBranch, branch.Places, wts, prs)
 			}
 		} else {
 			basisEvent = refWorkBasis(events)
-			label := "以前的工作分支 "
+			label := "previous work branch "
 			if len(info.workItems) > 0 {
 				ids := make([]ledger.ItemID, 0, len(info.workItems))
 				for id := range info.workItems {
@@ -380,9 +380,9 @@ func (s *refState) openUnitLeftBehind(unit ledger.ItemID) []candidate {
 				for i, id := range ids {
 					parts[i] = fmt.Sprintf("%d", id)
 				}
-				label = "工作项 " + strings.Join(parts, "、") + " 的分支 "
+				label = "work item " + strings.Join(parts, ", ") + " branch "
 			}
-			text = refLeftBehindTextWithReason(desc, "单元"+status.Label(), label, name, hasBranch, branch.Places, wts, prs)
+			text = refLeftBehindTextWithReason(desc, "unit "+status.Label(), label, name, hasBranch, branch.Places, wts, prs)
 		}
 		out = append(out, candidate{
 			candidateKey: candidateKey{
@@ -533,7 +533,7 @@ func judgeRefsMissingBranches(s *refState) []candidate {
 			Item:         it.ID,
 			Tell:         []rules.Role{rules.RoleAssignee},
 			Basis:        refEventPart(s.x.lastEvent(it.ID)),
-			Text:         fmt.Sprintf("%s，分支 %s 不在远端和克隆里", s.x.describe(it.ID), start.Branch),
+			Text:         fmt.Sprintf("%s, branch %s is not on the remote or in any clone", s.x.describe(it.ID), start.Branch),
 			Sources:      []external.Source{external.SourceRemote, external.SourceClone},
 			Grace:        true,
 		})
@@ -629,27 +629,27 @@ func refUnrecordedBranchText(name string, hasBranch bool, places []external.Plac
 	location := refWhereText(places)
 	switch {
 	case hasBranch && location != "":
-		parts = append(parts, "分支 "+name+" 在"+location)
+		parts = append(parts, "branch "+name+" is on "+location)
 	case hasBranch:
-		parts = append(parts, "分支 "+name)
+		parts = append(parts, "branch "+name)
 	default:
-		parts = append(parts, "分支 "+name+" 不在远端和克隆里")
+		parts = append(parts, "branch "+name+" is not on the remote or in any clone")
 	}
 	if paths := refWorktreePaths(wts); len(paths) > 0 {
-		parts = append(parts, "worktree "+strings.Join(paths, "、"))
+		parts = append(parts, "worktree "+strings.Join(paths, ", "))
 	}
 	if numbers := refPRNumbers(prs); len(numbers) > 0 {
-		parts = append(parts, "PR "+strings.Join(numbers, "、"))
+		parts = append(parts, "PR "+strings.Join(numbers, ", "))
 	}
-	return strings.Join(parts, "；")
+	return strings.Join(parts, "; ")
 }
 
 func refLeftBehindText(desc, name string, hasBranch bool, places []external.Place, wts []external.Worktree, prs []external.PullRequest) string {
-	return desc + "，" + strings.Join(refLeftBehindBranchParts("分支 ", name, hasBranch, places, wts, prs), "；")
+	return desc + ", " + strings.Join(refLeftBehindBranchParts("branch ", name, hasBranch, places, wts, prs), "; ")
 }
 
 func refLeftBehindTextWithReason(desc, reason, branchLabel, name string, hasBranch bool, places []external.Place, wts []external.Worktree, prs []external.PullRequest) string {
-	return desc + "，" + reason + "，" + strings.Join(refLeftBehindBranchParts(branchLabel, name, hasBranch, places, wts, prs), "；")
+	return desc + ", " + reason + ", " + strings.Join(refLeftBehindBranchParts(branchLabel, name, hasBranch, places, wts, prs), "; ")
 }
 
 func refLeftBehindBranchParts(branchLabel, name string, hasBranch bool, places []external.Place, wts []external.Worktree, prs []external.PullRequest) []string {
@@ -657,18 +657,18 @@ func refLeftBehindBranchParts(branchLabel, name string, hasBranch bool, places [
 	if hasBranch {
 		location := refWhereText(places)
 		if location != "" {
-			parts = append(parts, branchLabel+name+" 还在"+location)
+			parts = append(parts, branchLabel+name+" is still on "+location)
 		} else {
-			parts = append(parts, branchLabel+name+" 还在")
+			parts = append(parts, branchLabel+name+" is still present")
 		}
 	} else {
-		parts = append(parts, branchLabel+name+" 不在远端和克隆里")
+		parts = append(parts, branchLabel+name+" is not on the remote or in any clone")
 	}
 	if paths := refWorktreePaths(wts); len(paths) > 0 {
-		parts = append(parts, "worktree "+strings.Join(paths, "、"))
+		parts = append(parts, "worktree "+strings.Join(paths, ", "))
 	}
 	if numbers := refPRNumbers(prs); len(numbers) > 0 {
-		parts = append(parts, "PR "+strings.Join(numbers, "、"))
+		parts = append(parts, "PR "+strings.Join(numbers, ", "))
 	}
 	return parts
 }
@@ -690,11 +690,11 @@ func refWhereText(places []external.Place) string {
 	sort.Strings(clones)
 	switch {
 	case remote && len(clones) > 0:
-		return "远端、克隆 " + strings.Join(clones, "、")
+		return "remote and clone " + strings.Join(clones, ", ")
 	case remote:
-		return "远端"
+		return "remote"
 	case len(clones) > 0:
-		return "克隆 " + strings.Join(clones, "、")
+		return "clone " + strings.Join(clones, ", ")
 	default:
 		return ""
 	}
@@ -732,7 +732,7 @@ func refPRNumbers(prs []external.PullRequest) []string {
 
 func refStandalonePRText(pr external.PullRequest) string {
 	if pr.Branch == "" {
-		return fmt.Sprintf("PR #%d 没有分支", pr.Number)
+		return fmt.Sprintf("PR #%d has no branch", pr.Number)
 	}
-	return fmt.Sprintf("PR #%d 的分支 %s 不在本仓库里", pr.Number, pr.Branch)
+	return fmt.Sprintf("PR #%d branch %s is not in this repository", pr.Number, pr.Branch)
 }

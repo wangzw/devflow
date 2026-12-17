@@ -35,7 +35,7 @@
         "additionalProperties": false,
         "properties": {
           "ids": {
-            "description": "异常的编号，可以属于不同的项目",
+            "description": "Anomaly IDs; they may belong to different projects",
             "items": {
               "format": "int64",
               "type": "integer"
@@ -43,7 +43,7 @@
             "type": "array"
           },
           "reason": {
-            "description": "为什么不处理，不能为空",
+            "description": "Why they are not handled; cannot be empty",
             "type": "string"
           }
         },
@@ -56,7 +56,7 @@
       "reconcileDismissOutput": {
         "properties": {
           "dismissed": {
-            "description": "这次说明的异常编号；已经说明过的编号也在其中",
+            "description": "Anomaly IDs dismissed by this call; already dismissed IDs are included",
             "items": {
               "format": "int64",
               "type": "integer"
@@ -64,7 +64,7 @@
             "type": "array"
           },
           "gone": {
-            "description": "调用之前已经自动消失的异常编号，不需要说明",
+            "description": "Anomaly IDs that disappeared automatically before the call and need no dismissal",
             "items": {
               "format": "int64",
               "type": "integer"
@@ -84,7 +84,7 @@
   "paths": {
     "/reconcile/dismiss": {
       "post": {
-        "description": "按 ids 说明不处理这些异常的原因 reason，原因作为决策记入账。返回这次说明的编号 dismissed 和调用之前已经自动消失的编号 gone。有一个编号不存在或者不能说明的，整批都不生效。已经说明过的编号再次说明仍列在 dismissed 里，不改变原来的原因。",
+        "description": "Dismiss the anomalies in ids with the given reason and record the reason as a decision in the ledger. Returns the IDs dismissed by this call in dismissed and the IDs that disappeared automatically before the call in gone. If any ID does not exist or cannot be dismissed, the whole batch has no effect. Repeating a dismissal for an already dismissed ID still lists it in dismissed without changing the original reason.",
         "operationId": "reconcile.dismiss",
         "requestBody": {
           "content": {
@@ -94,7 +94,7 @@
               }
             }
           },
-          "description": "异常编号和不处理的原因。",
+          "description": "Anomaly IDs and reasons for not handling them.",
           "required": true
         },
         "responses": {
@@ -106,7 +106,7 @@
                 }
               }
             },
-            "description": "这次说明的异常编号和调用之前已经自动消失的异常编号。"
+            "description": "Anomaly IDs dismissed by this call and anomaly IDs that disappeared automatically before the call."
           },
           "400": {
             "content": {
@@ -116,7 +116,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -126,7 +126,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -136,7 +136,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -146,7 +146,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "413": {
             "content": {
@@ -166,7 +166,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -176,7 +176,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -186,7 +186,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -196,11 +196,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "说明不处理异常的原因",
+        "summary": "Dismiss anomalies with a reason",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

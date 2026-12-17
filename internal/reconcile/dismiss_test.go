@@ -33,13 +33,13 @@ func TestDismissGroups(t *testing.T) {
 	s := newService(db, newFakeExternal(), led, Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(9)
-	reason := "已知问题，暂不处理"
+	reason := "known issue, do not handle for now"
 
-	r1 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:10:overdue", 10, "超时 A", "依据五分钟", "c1"))
-	r2 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindPreviousMismatch, "item:10:previous", 10, "次序 B", "依据 B", "c2"))
-	r3 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindIssueUnrecorded, "issue:#1", 0, "issue 没有登记", "依据 C"))
-	r4 := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindTargetCommitUnrecorded, "target:c4", 0, "目标分支新提交", "依据 D"))
-	r5 := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindOverdue, "item:20:overdue", 20, "超时 C", "依据 E"))
+	r1 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:10:overdue", 10, "overdue A", "basis five minutes", "c1"))
+	r2 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindPreviousMismatch, "item:10:previous", 10, "order B", "basis B", "c2"))
+	r3 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindIssueUnrecorded, "issue:#1", 0, "issue is not recorded", "basis C"))
+	r4 := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindTargetCommitUnrecorded, "target:c4", 0, "new commit on target branch", "basis D"))
+	r5 := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindOverdue, "item:20:overdue", 20, "overdue C", "basis E"))
 	original := []anomalyRow{r1, r2, r3, r4, r5}
 
 	ids := []AnomalyID{r5.ID, r1.ID, r3.ID, r2.ID, r4.ID, r2.ID}
@@ -108,9 +108,9 @@ func TestDismissIdempotent(t *testing.T) {
 	now2 := dismissTestBaseTime.Add(2 * time.Hour)
 	now3 := dismissTestBaseTime.Add(3 * time.Hour)
 
-	r1 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindCommitMismatch, "unit:10:commits", 10, "送审后有新提交", "末端 c1", "c1"))
+	r1 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindCommitMismatch, "unit:10:commits", 10, "new commits after submission", "tip c1", "c1"))
 
-	dismissed, gone, err := runDismissTest(t, db, s, by, []AnomalyID{r1.ID}, "原因一", now1)
+	dismissed, gone, err := runDismissTest(t, db, s, by, []AnomalyID{r1.ID}, "reason one", now1)
 	if err != nil {
 		t.Fatalf("first dismiss: %v", err)
 	}
@@ -121,14 +121,14 @@ func TestDismissIdempotent(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions after first dismiss, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "原因一", by, now1)
+	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "reason one", by, now1)
 
 	loaded := loadDismissTestRows(t, db, r1.ID)[r1.ID]
 	if loaded.DismissedAt == nil || !loaded.DismissedAt.Equal(now1) || loaded.DismissedBasis == nil || *loaded.DismissedBasis != r1.Basis {
 		t.Fatalf("after first dismiss: dismissed_at=%v dismissed_basis=%v", loaded.DismissedAt, loaded.DismissedBasis)
 	}
 
-	dismissed, gone, err = runDismissTest(t, db, s, by, []AnomalyID{r1.ID}, "原因二", now2)
+	dismissed, gone, err = runDismissTest(t, db, s, by, []AnomalyID{r1.ID}, "reason two", now2)
 	if err != nil {
 		t.Fatalf("second dismiss: %v", err)
 	}
@@ -139,14 +139,14 @@ func TestDismissIdempotent(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions after second dismiss, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "原因一", by, now1)
+	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "reason one", by, now1)
 	loaded = loadDismissTestRows(t, db, r1.ID)[r1.ID]
 	if loaded.DismissedAt == nil || !loaded.DismissedAt.Equal(now1) || loaded.DismissedBasis == nil || *loaded.DismissedBasis != r1.Basis {
 		t.Errorf("second dismiss changed the row: dismissed_at=%v dismissed_basis=%v", loaded.DismissedAt, loaded.DismissedBasis)
 	}
 
-	r2 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindConditionUnmet, "unit:10:condition", 10, "条件不成立", "条件依据", "c2"))
-	dismissed, gone, err = runDismissTest(t, db, s, by, []AnomalyID{r1.ID, r2.ID}, "原因三", now3)
+	r2 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindConditionUnmet, "unit:10:condition", 10, "condition not met", "condition basis", "c2"))
+	dismissed, gone, err = runDismissTest(t, db, s, by, []AnomalyID{r1.ID, r2.ID}, "reason three", now3)
 	if err != nil {
 		t.Fatalf("mixed dismiss: %v", err)
 	}
@@ -157,8 +157,8 @@ func TestDismissIdempotent(t *testing.T) {
 	if len(decisions) != 2 {
 		t.Fatalf("got %d decisions after mixed dismiss, want 2", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "原因一", by, now1)
-	assertDismissTestDecision(t, decisions[1], 1, 10, fmt.Sprintf("%d %s", r2.ID, r2.Text), "原因三", by, now3)
+	assertDismissTestDecision(t, decisions[0], 1, 10, fmt.Sprintf("%d %s", r1.ID, r1.Text), "reason one", by, now1)
+	assertDismissTestDecision(t, decisions[1], 1, 10, fmt.Sprintf("%d %s", r2.ID, r2.Text), "reason three", by, now3)
 	rows := loadDismissTestRows(t, db, r1.ID, r2.ID)
 	if rows[r1.ID].DismissedAt == nil || !rows[r1.ID].DismissedAt.Equal(now1) {
 		t.Errorf("r1 dismissed_at = %v, want %v", rows[r1.ID].DismissedAt, now1)
@@ -171,7 +171,7 @@ func TestDismissIdempotent(t *testing.T) {
 	if updateErr := db.Exec("UPDATE anomalies SET cleared_at = ? WHERE id = ?", clearedAt, r1.ID).Error; updateErr != nil {
 		t.Fatalf("clear dismissed anomaly: %v", updateErr)
 	}
-	dismissed, gone, err = runDismissTest(t, db, s, by, []AnomalyID{r1.ID}, "原因四", now3.Add(2*time.Minute))
+	dismissed, gone, err = runDismissTest(t, db, s, by, []AnomalyID{r1.ID}, "reason four", now3.Add(2*time.Minute))
 	if err != nil {
 		t.Fatalf("dismiss cleared and dismissed anomaly: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestDismissInvalidArguments(t *testing.T) {
 	db := dbtest.Open(t, Module(Options{}), standInDecisionTableModule(t))
 	led := newFakeLedger()
 	s := newService(db, newFakeExternal(), led, Options{})
-	r := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "超时", "依据"))
+	r := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "overdue", "basis"))
 	now := dismissTestBaseTime.Add(time.Hour)
 
 	cases := []struct {
@@ -204,10 +204,10 @@ func TestDismissInvalidArguments(t *testing.T) {
 		reason     string
 		wantDetail string
 	}{
-		{name: "missing ids", ids: nil, reason: "原因", wantDetail: "缺少 ids"},
-		{name: "missing ids empty slice", ids: []AnomalyID{}, reason: "原因", wantDetail: "缺少 ids"},
-		{name: "blank reason", ids: []AnomalyID{r.ID}, reason: " \t\n", wantDetail: "缺少 reason"},
-		{name: "missing both", ids: nil, reason: "  ", wantDetail: "缺少 ids、reason"},
+		{name: "missing ids", ids: nil, reason: "reason", wantDetail: "missing ids"},
+		{name: "missing ids empty slice", ids: []AnomalyID{}, reason: "reason", wantDetail: "missing ids"},
+		{name: "blank reason", ids: []AnomalyID{r.ID}, reason: " \t\n", wantDetail: "missing reason"},
+		{name: "missing both", ids: nil, reason: "  ", wantDetail: "missing ids, reason"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -242,30 +242,30 @@ func TestDismissNotFound(t *testing.T) {
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(2)
 
-	valid := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "超时", "依据"))
-	other := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:2:overdue", 2, "超时二", "依据"))
-	watchingRow := dismissTestRow(t, 1, KindExternalUnreadable, "outage:watching", 0, "读不到来源", "依据")
+	valid := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "overdue", "basis"))
+	other := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:2:overdue", 2, "overdue two", "basis"))
+	watchingRow := dismissTestRow(t, 1, KindExternalUnreadable, "outage:watching", 0, "cannot read source", "basis")
 	watchingRow.RaisedAt = nil
 	watching := insertDismissTestRow(t, db, watchingRow)
-	fault := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindExternalUnreadable, "outage:github", 0, "读不到 github", "依据"))
+	fault := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindExternalUnreadable, "outage:github", 0, "cannot read github", "basis"))
 
 	ids := []AnomalyID{valid.ID, watching.ID, 999, other.ID, 999}
-	_, _, err := runDismissTest(t, db, s, by, ids, "原因", now)
+	_, _, err := runDismissTest(t, db, s, by, ids, "reason", now)
 	e := requireDismissTestCode(t, err, apperr.NotFound)
-	wantDetail := fmt.Sprintf("不存在的异常编号：%d、999", watching.ID)
+	wantDetail := fmt.Sprintf("unknown anomaly IDs: %d, 999", watching.ID)
 	if e.Detail != wantDetail {
 		t.Errorf("detail = %q, want %q", e.Detail, wantDetail)
 	}
 
-	_, _, err = runDismissTest(t, db, s, by, []AnomalyID{watching.ID}, "原因", now)
+	_, _, err = runDismissTest(t, db, s, by, []AnomalyID{watching.ID}, "reason", now)
 	e = requireDismissTestCode(t, err, apperr.NotFound)
-	if want := fmt.Sprintf("不存在的异常编号：%d", watching.ID); e.Detail != want {
+	if want := fmt.Sprintf("unknown anomaly IDs: %d", watching.ID); e.Detail != want {
 		t.Errorf("watching only detail = %q, want %q", e.Detail, want)
 	}
 
-	_, _, err = runDismissTest(t, db, s, by, []AnomalyID{fault.ID, 888}, "原因", now)
+	_, _, err = runDismissTest(t, db, s, by, []AnomalyID{fault.ID, 888}, "reason", now)
 	e = requireDismissTestCode(t, err, apperr.NotFound)
-	if want := "不存在的异常编号：888"; e.Detail != want {
+	if want := "unknown anomaly IDs: 888"; e.Detail != want {
 		t.Errorf("missing and not-dismissible detail = %q, want %q", e.Detail, want)
 	}
 
@@ -291,14 +291,14 @@ func TestDismissNotDismissible(t *testing.T) {
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(3)
 
-	unreadable := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindExternalUnreadable, "outage:github", 0, "读不到 github", "依据"))
-	rulesInvalid := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindRulesInvalid, "file", 0, "规则文件无效", "依据"))
-	valid := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "超时", "依据"))
+	unreadable := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindExternalUnreadable, "outage:github", 0, "cannot read github", "basis"))
+	rulesInvalid := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindRulesInvalid, "file", 0, "invalid rules file", "basis"))
+	valid := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "overdue", "basis"))
 
 	ids := []AnomalyID{valid.ID, unreadable.ID, rulesInvalid.ID, unreadable.ID}
-	dismissed, gone, err := runDismissTest(t, db, s, by, ids, "原因", now)
+	dismissed, gone, err := runDismissTest(t, db, s, by, ids, "reason", now)
 	e := requireDismissTestCode(t, err, apperr.NotDismissible)
-	wantDetail := fmt.Sprintf("不能说明原因的异常编号：%d、%d；恢复之后自动消失", unreadable.ID, rulesInvalid.ID)
+	wantDetail := fmt.Sprintf("anomaly IDs that cannot be dismissed with a reason: %d, %d; they disappear automatically after recovery", unreadable.ID, rulesInvalid.ID)
 	if e.Detail != wantDetail {
 		t.Errorf("detail = %q, want %q", e.Detail, wantDetail)
 	}
@@ -329,34 +329,34 @@ func TestDismissGoneAndWatching(t *testing.T) {
 	by := session.SessionID(5)
 	earlierDismissedAt := dismissTestBaseTime.Add(5 * time.Minute)
 	clearedAt := dismissTestBaseTime.Add(10 * time.Minute)
-	oldBasis, err := encodeBasis("旧依据", []string{"tip"})
+	oldBasis, err := encodeBasis("old basis", []string{"tip"})
 	if err != nil {
 		t.Fatalf("encodeBasis: %v", err)
 	}
 
-	goneRow := dismissTestRow(t, 1, KindOverdue, "gone", 1, "已消失", "依据")
+	goneRow := dismissTestRow(t, 1, KindOverdue, "gone", 1, "gone", "basis")
 	goneRow.ClearedAt = &clearedAt
 	gone := insertDismissTestRow(t, db, goneRow)
 
-	goneDismissedRow := dismissTestRow(t, 1, KindOverdue, "gone-dismissed", 2, "说明过又消失", "依据")
+	goneDismissedRow := dismissTestRow(t, 1, KindOverdue, "gone-dismissed", 2, "dismissed then gone", "basis")
 	goneDismissedRow.DismissedAt = &earlierDismissedAt
 	goneDismissedRow.DismissedBasis = &oldBasis
 	goneDismissedRow.ClearedAt = &clearedAt
 	goneDismissed := insertDismissTestRow(t, db, goneDismissedRow)
 
-	alreadyRow := dismissTestRow(t, 1, KindOverdue, "already", 3, "已经说明", "依据")
+	alreadyRow := dismissTestRow(t, 1, KindOverdue, "already", 3, "already dismissed", "basis")
 	alreadyRow.DismissedAt = &earlierDismissedAt
 	alreadyRow.DismissedBasis = &oldBasis
 	already := insertDismissTestRow(t, db, alreadyRow)
 
-	live := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "live", 3, "当前异常", "依据"))
+	live := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "live", 3, "current anomaly", "basis"))
 
-	watchingRow := dismissTestRow(t, 1, KindOverdue, "watching", 4, "观察中", "依据")
+	watchingRow := dismissTestRow(t, 1, KindOverdue, "watching", 4, "watching", "basis")
 	watchingRow.RaisedAt = nil
 	watching := insertDismissTestRow(t, db, watchingRow)
 
 	ids := []AnomalyID{gone.ID, live.ID, already.ID, goneDismissed.ID, gone.ID}
-	dismissed, goneList, err := runDismissTest(t, db, s, by, ids, "原因", now)
+	dismissed, goneList, err := runDismissTest(t, db, s, by, ids, "reason", now)
 	if err != nil {
 		t.Fatalf("dismiss: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestDismissGoneAndWatching(t *testing.T) {
 	if len(decisions) != 1 {
 		t.Fatalf("got %d decisions, want 1", len(decisions))
 	}
-	assertDismissTestDecision(t, decisions[0], 1, 3, fmt.Sprintf("%d %s", live.ID, live.Text), "原因", by, now)
+	assertDismissTestDecision(t, decisions[0], 1, 3, fmt.Sprintf("%d %s", live.ID, live.Text), "reason", by, now)
 
 	rows := loadDismissTestRows(t, db, gone.ID, goneDismissed.ID, already.ID, live.ID, watching.ID)
 	if row := rows[live.ID]; row.DismissedAt == nil || !row.DismissedAt.Equal(now) || row.DismissedBasis == nil || *row.DismissedBasis != live.Basis {
@@ -387,11 +387,11 @@ func TestDismissGoneAndWatching(t *testing.T) {
 		t.Errorf("gone dismissed row changed: dismissed_at=%v dismissed_basis=%v", row.DismissedAt, row.DismissedBasis)
 	}
 
-	moreGoneRow := dismissTestRow(t, 2, KindOverdue, "more-gone", 5, "另一个已消失", "依据")
+	moreGoneRow := dismissTestRow(t, 2, KindOverdue, "more-gone", 5, "another gone", "basis")
 	moreGoneRow.ClearedAt = &clearedAt
 	moreGone := insertDismissTestRow(t, db, moreGoneRow)
 
-	dismissed, goneList, err = runDismissTest(t, db, s, by, []AnomalyID{gone.ID, moreGone.ID}, "原因二", now)
+	dismissed, goneList, err = runDismissTest(t, db, s, by, []AnomalyID{gone.ID, moreGone.ID}, "reason two", now)
 	if err != nil {
 		t.Fatalf("dismiss all gone: %v", err)
 	}
@@ -405,7 +405,7 @@ func TestDismissGoneAndWatching(t *testing.T) {
 		t.Errorf("got %d decisions after all-gone dismiss, want 1", got)
 	}
 
-	dismissed, goneList, err = runDismissTest(t, db, s, by, []AnomalyID{already.ID}, "原因三", now)
+	dismissed, goneList, err = runDismissTest(t, db, s, by, []AnomalyID{already.ID}, "reason three", now)
 	if err != nil {
 		t.Fatalf("dismiss already dismissed: %v", err)
 	}
@@ -416,9 +416,9 @@ func TestDismissGoneAndWatching(t *testing.T) {
 		t.Errorf("got %d decisions after already-dismissed dismiss, want 1", got)
 	}
 
-	_, _, err = runDismissTest(t, db, s, by, []AnomalyID{watching.ID}, "原因", now)
+	_, _, err = runDismissTest(t, db, s, by, []AnomalyID{watching.ID}, "reason", now)
 	e := requireDismissTestCode(t, err, apperr.NotFound)
-	if want := fmt.Sprintf("不存在的异常编号：%d", watching.ID); e.Detail != want {
+	if want := fmt.Sprintf("unknown anomaly IDs: %d", watching.ID); e.Detail != want {
 		t.Errorf("watching detail = %q, want %q", e.Detail, want)
 	}
 }
@@ -438,11 +438,11 @@ func TestDismissFailEachWrite(t *testing.T) {
 	s := newService(db, newFakeExternal(), led, Options{})
 	by := session.SessionID(11)
 	now := dismissTestBaseTime.Add(time.Hour)
-	reason := "已知问题"
+	reason := "known issue"
 
-	r1 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "超时一", "依据一"))
-	r2 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindPreviousMismatch, "item:1:previous", 1, "次序二", "依据二"))
-	r3 := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindTargetCommitUnrecorded, "target:c3", 0, "目标分支新提交", "依据三"))
+	r1 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:1:overdue", 1, "overdue one", "basis one"))
+	r2 := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindPreviousMismatch, "item:1:previous", 1, "order two", "basis two"))
+	r3 := insertDismissTestRow(t, db, dismissTestRow(t, 2, KindTargetCommitUnrecorded, "target:c3", 0, "new commit on target branch", "basis three"))
 	ids := []AnomalyID{r2.ID, r1.ID, r3.ID}
 
 	do := func() error {
@@ -483,7 +483,7 @@ func TestDismissCallerTransaction(t *testing.T) {
 	s := newService(db, newFakeExternal(), led, Options{})
 	now := dismissTestBaseTime.Add(time.Hour)
 	by := session.SessionID(6)
-	row := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:10:overdue", 10, "超时", "依据"))
+	row := insertDismissTestRow(t, db, dismissTestRow(t, 1, KindOverdue, "item:10:overdue", 10, "overdue", "basis"))
 
 	var dismissed, gone []AnomalyID
 	err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
@@ -491,7 +491,7 @@ func TestDismissCallerTransaction(t *testing.T) {
 			return err
 		}
 		var dismissErr error
-		dismissed, gone, dismissErr = s.dismiss(tx, by, []AnomalyID{row.ID}, "原因", now)
+		dismissed, gone, dismissErr = s.dismiss(tx, by, []AnomalyID{row.ID}, "reason", now)
 		return dismissErr
 	})
 	if err != nil {
@@ -620,17 +620,17 @@ func assertDismissTestDecision(t *testing.T, got ledger.Decision, project extern
 	if got.Question != question {
 		t.Errorf("decision question = %q, want %q", got.Question, question)
 	}
-	if !slices.Equal(got.Options, []string{"处理", "不处理"}) {
-		t.Errorf("decision options = %q, want [处理 不处理]", got.Options)
+	if !slices.Equal(got.Options, []string{"Handle", "Do not handle"}) {
+		t.Errorf("decision options = %q, want [Handle Do not handle]", got.Options)
 	}
-	if got.Choice != "不处理" {
-		t.Errorf("decision choice = %q, want 不处理", got.Choice)
+	if got.Choice != "Do not handle" {
+		t.Errorf("decision choice = %q, want Do not handle", got.Choice)
 	}
 	if got.Reason != reason {
 		t.Errorf("decision reason = %q, want %q", got.Reason, reason)
 	}
-	if got.Undo != "改正之后不需要撤销" {
-		t.Errorf("decision undo = %q, want 改正之后不需要撤销", got.Undo)
+	if got.Undo != "No undo is needed after correcting it" {
+		t.Errorf("decision undo = %q, want No undo is needed after correcting it", got.Undo)
 	}
 	if got.By != by || !got.At.Equal(at) {
 		t.Errorf("decision by/at = %d/%v, want %d/%v", got.By, got.At, by, at)

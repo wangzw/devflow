@@ -267,7 +267,7 @@ func TestModuleLiveKeyUniqueness(t *testing.T) {
 			Kind:      kind,
 			Key:       key,
 			Since:     now,
-			Text:      "对不上",
+			Text:      "mismatch",
 			Tell:      tell,
 			Basis:     basis,
 		}
@@ -444,7 +444,7 @@ func TestModuleRows(t *testing.T) {
 	if got, reasonErr := encodeBasis("reason", nil); reasonErr != nil || got != `{"basis":"reason","tips":[]}` {
 		t.Errorf("encodeBasis(reason, nil) = %q, %v; want %q", got, reasonErr, `{"basis":"reason","tips":[]}`)
 	}
-	basis, err := encodeBasis("条目变了", []string{"abc", "def"})
+	basis, err := encodeBasis("item changed", []string{"abc", "def"})
 	if err != nil {
 		t.Fatalf("encodeBasis: %v", err)
 	}
@@ -459,7 +459,7 @@ func TestModuleRows(t *testing.T) {
 		t.Errorf("basis JSON %q has no tips field", basis)
 	}
 	decodedBasis, err := decodeBasis(basis)
-	if err != nil || decodedBasis.Basis != "条目变了" || !slices.Equal(decodedBasis.Tips, []string{"abc", "def"}) {
+	if err != nil || decodedBasis.Basis != "item changed" || !slices.Equal(decodedBasis.Tips, []string{"abc", "def"}) {
 		t.Errorf("decodeBasis(%q) = %+v, %v", basis, decodedBasis, err)
 	}
 	if nullTips, nullErr := decodeBasis(`{"basis":"x","tips":null}`); nullErr != nil || nullTips.Tips == nil || len(nullTips.Tips) != 0 {
@@ -479,7 +479,7 @@ func TestModuleRows(t *testing.T) {
 		Kind:       KindIssueClosedEarly,
 		Key:        "item:15",
 		Since:      base,
-		Text:       "issue 提前关闭",
+		Text:       "issue closed early",
 		Tell:       tell,
 		Basis:      basis,
 		RaisedAt:   &raisedAt,
@@ -532,7 +532,7 @@ func TestModuleRows(t *testing.T) {
 	}
 
 	dismissedAt := base.Add(3 * time.Minute)
-	dismissedBasis, err := encodeBasis("已知问题", []string{"tip1", "tip2"})
+	dismissedBasis, err := encodeBasis("known issue", []string{"tip1", "tip2"})
 	if err != nil {
 		t.Fatalf("encodeBasis dismissed: %v", err)
 	}
@@ -542,7 +542,7 @@ func TestModuleRows(t *testing.T) {
 		Key:            "rule:overdue:15",
 		ItemID:         itemIDPointer(42),
 		Since:          base.Add(4 * time.Minute),
-		Text:           "超时",
+		Text:           "overdue",
 		Tell:           tell,
 		Basis:          basis,
 		DismissedAt:    &dismissedAt,
@@ -578,8 +578,8 @@ func TestModuleRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeBasis dismissed: %v", err)
 	}
-	if loadedDismissedBasis.Basis != "已知问题" || !slices.Equal(loadedDismissedBasis.Tips, []string{"tip1", "tip2"}) {
-		t.Errorf("stored dismissed basis = %+v, want 已知问题 with tip1 and tip2", loadedDismissedBasis)
+	if loadedDismissedBasis.Basis != "known issue" || !slices.Equal(loadedDismissedBasis.Tips, []string{"tip1", "tip2"}) {
+		t.Errorf("stored dismissed basis = %+v, want known issue with tip1 and tip2", loadedDismissedBasis)
 	}
 
 	from := base
@@ -642,11 +642,11 @@ func TestModuleStandInDecision(t *testing.T) {
 	decision := ledger.Decision{
 		Project:  1,
 		Item:     5,
-		Question: "异常 7：对不上",
-		Options:  []string{"处理", "不处理"},
-		Choice:   "不处理",
-		Reason:   "已知问题",
-		Undo:     "改正之后不需要撤销",
+		Question: "anomaly 7: mismatch",
+		Options:  []string{"Handle", "Do not handle"},
+		Choice:   "Do not handle",
+		Reason:   "known issue",
+		Undo:     "No undo is needed after correcting it",
 		By:       9,
 		At:       now,
 	}

@@ -398,26 +398,26 @@ func timingLimit(in judgeInput, r rules.Within, kind ledger.Kind) time.Duration 
 func timingText(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.Item, elapsed, limit time.Duration) string {
 	elapsedText := timingFormatDuration(elapsed)
 	limitText := timingFormatDuration(limit)
-	expectText := timingNameList(r.Expect, timingExpectLabel)
+	expectText := timingExpectText(r.Expect)
 
 	if timingIsProjectRule(r) {
-		project := "项目"
+		project := "project"
 		if in.Project.Name != "" {
-			project = "项目 " + in.Project.Name + " "
+			project = "project " + in.Project.Name
 		}
-		return fmt.Sprintf("%s在%s之后已过 %s，没有等到%s，时限 %s",
-			project, timingAfterLabel(r.After), elapsedText, expectText, limitText)
+		return fmt.Sprintf("%s: %s passed since %s without %s; limit %s",
+			project, elapsedText, timingAfterLabel(r.After), expectText, limitText)
 	}
 
 	desc := x.describe(it.ID)
 	if r.After == rules.DependencyWaiting {
 		wait := timingWaitTargets(x, in.Blocking[it.ID])
 		expectText = timingWaitCondition(in.Blocking[it.ID], expectText)
-		return fmt.Sprintf("%s在等待%s，已过 %s，没有等到%s，时限 %s",
+		return fmt.Sprintf("%s is waiting for %s; %s passed without %s; limit %s",
 			desc, wait, elapsedText, expectText, limitText)
 	}
-	return fmt.Sprintf("%s在%s之后已过 %s，没有等到%s，时限 %s",
-		desc, timingAfterLabel(r.After), elapsedText, expectText, limitText)
+	return fmt.Sprintf("%s: %s passed since %s without %s; limit %s",
+		desc, elapsedText, timingAfterLabel(r.After), expectText, limitText)
 }
 
 func timingWaitCondition(b *ledger.Blocking, fallback string) string {
@@ -437,13 +437,13 @@ func timingWaitCondition(b *ledger.Blocking, fallback string) string {
 func timingAfterLabel(name string) string {
 	switch name {
 	case rules.DependencyWaiting:
-		return "当前这一步开始被依赖挡住"
+		return "the current step became blocked by dependencies"
 	case rules.ChildrenEnded:
-		return "单元全部结束"
+		return "all units ended"
 	case rules.TargetCIStarted:
-		return "目标分支最新一轮 CI 开始"
+		return "the latest CI run on the target branch started"
 	case rules.TargetCIFailed:
-		return "目标分支的 CI 失败"
+		return "CI on the target branch failed"
 	default:
 		return judgeEventMoment(ledger.Event(name))
 	}
@@ -452,29 +452,41 @@ func timingAfterLabel(name string) string {
 func timingExpectLabel(name string) string {
 	switch name {
 	case rules.DependenciesMet:
-		return "限制开工的依赖全部满足"
+		return "all dependencies blocking start being satisfied"
 	case rules.BoardDependenciesMet:
-		return "限制上车的依赖全部满足"
+		return "all dependencies blocking boarding being satisfied"
 	case rules.ChildrenEnded:
-		return "任务的单元全部结束"
+		return "all units of the task having ended"
 	case rules.UnitDispatched:
-		return "有单元派发过"
+		return "a unit having been dispatched"
 	case rules.TargetCIStarted:
-		return "目标分支最新一轮 CI 开始"
+		return "the latest CI run on the target branch starting"
 	case rules.TargetCIFinished:
-		return "目标分支最新一轮 CI 结束"
+		return "the latest CI run on the target branch finishing"
 	case rules.TargetCIFailed:
-		return "目标分支的 CI 失败"
+		return "CI on the target branch failing"
 	case rules.TargetCIRecovered:
-		return "目标分支的 CI 恢复"
+		return "CI on the target branch recovering"
 	default:
 		return judgeEventMoment(ledger.Event(name))
 	}
 }
 
+func timingExpectText(names []string) string {
+	text := timingNameList(names, timingExpectLabel)
+	for _, name := range names {
+		switch name {
+		case rules.DependenciesMet, rules.BoardDependenciesMet, rules.ChildrenEnded, rules.UnitDispatched,
+			rules.TargetCIStarted, rules.TargetCIFinished, rules.TargetCIFailed, rules.TargetCIRecovered:
+			return text
+		}
+	}
+	return "reaching " + text
+}
+
 func judgeEventMoment(e ledger.Event) string {
 	if e == ledger.EventStarted {
-		return "开工"
+		return "start"
 	}
 	return e.Label()
 }
@@ -484,22 +496,29 @@ func timingNameList(names []string, label func(string) string) string {
 	for i, name := range names {
 		parts[i] = label(name)
 	}
-	return strings.Join(parts, "或")
+	return strings.Join(parts, " or ")
 }
 
 func timingWaitTargets(x *judgeIndex, b *ledger.Blocking) string {
 	if b == nil || len(b.Dependencies) == 0 {
-		return "依赖"
+		return "dependencies"
 	}
 	parts := make([]string, len(b.Dependencies))
 	for i, d := range b.Dependencies {
 		desc := x.describe(d.On)
 		if desc == "" {
-			desc = fmt.Sprintf("条目 %d", d.On)
+			desc = fmt.Sprintf("item %d", d.On)
 		}
-		parts[i] = fmt.Sprintf("%s变为%s", desc, judgeEventMoment(d.Until))
+		parts[i] = fmt.Sprintf("%s to become %s", desc, judgeEventMoment(d.Until))
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, ", ")
+}
+
+func timingUnit(count int64, unit string) string {
+	if count == 1 {
+		return unit
+	}
+	return unit + "s"
 }
 
 func timingFormatDuration(d time.Duration) string {
@@ -510,10 +529,10 @@ func timingFormatDuration(d time.Duration) string {
 	hours := minutes / 60
 	rest := minutes % 60
 	if hours == 0 {
-		return fmt.Sprintf("%d 分钟", rest)
+		return fmt.Sprintf("%d %s", rest, timingUnit(rest, "minute"))
 	}
 	if rest == 0 {
-		return fmt.Sprintf("%d 小时", hours)
+		return fmt.Sprintf("%d %s", hours, timingUnit(hours, "hour"))
 	}
-	return fmt.Sprintf("%d 小时 %d 分", hours, rest)
+	return fmt.Sprintf("%d %s %d %s", hours, timingUnit(hours, "hour"), rest, timingUnit(rest, "minute"))
 }

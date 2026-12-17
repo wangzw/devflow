@@ -71,7 +71,7 @@ func judgeIssues(in judgeInput, x *judgeIndex) judgement {
 			Project:      in.Project.ID,
 			Tell:         []rules.Role{rules.RoleOwner},
 			Basis:        "reopened:" + judgeBasisTime(issue.ReopenedAt),
-			Text:         fmt.Sprintf("issue %s#%d（%s）开着，账上没有对应的条目", in.Project.Name, n, issue.Title),
+			Text:         fmt.Sprintf("issue %s#%d (%s) is open and has no recorded item", in.Project.Name, n, issue.Title),
 			Sources:      []external.Source{external.SourceGitHub},
 			Grace:        true,
 		})
@@ -108,7 +108,7 @@ func issueJudgeItemCandidates(in judgeInput, x *judgeIndex, it ledger.Item, issu
 				KindIssueClosedEarly,
 				fmt.Sprintf("item/%d", it.ID),
 				[]rules.Role{rules.RoleOwner},
-				fmt.Sprintf("%s的当前状态是%s，issue 已关闭", describe, status),
+				fmt.Sprintf("%s has current status %s and its issue is closed", describe, status),
 			)}
 		}
 		if in.Rules == nil {
@@ -126,7 +126,7 @@ func issueJudgeItemCandidates(in judgeInput, x *judgeIndex, it ledger.Item, issu
 			KindIssueStateMismatch,
 			fmt.Sprintf("item/%d/%s", it.ID, rule.Event),
 			[]rules.Role{rule.By},
-			fmt.Sprintf("%s的当前状态是%s，%s，规则允许 %s",
+			fmt.Sprintf("%s has current status %s, %s; rules allow %s",
 				describe, status, issueJudgeStatusText(labels), issueJudgeAllowedStatesText(rule.States)),
 		)}
 	}
@@ -140,7 +140,7 @@ func issueJudgeItemCandidates(in judgeInput, x *judgeIndex, it ledger.Item, issu
 			KindIssueReopened,
 			fmt.Sprintf("item/%d", it.ID),
 			[]rules.Role{rules.RoleOwner},
-			fmt.Sprintf("%s的当前状态是%s，issue 已关闭后又被打开，最近一次重开在 %s",
+			fmt.Sprintf("%s has current status %s; its issue was closed and reopened, most recently reopened at %s",
 				describe, status, clock.Local(issue.ReopenedAt).Format(time.RFC3339)),
 		)}
 	}
@@ -148,7 +148,7 @@ func issueJudgeItemCandidates(in judgeInput, x *judgeIndex, it ledger.Item, issu
 		KindIssueLeftOpen,
 		fmt.Sprintf("item/%d", it.ID),
 		issueJudgeLeftOpenTell(it),
-		fmt.Sprintf("%s的当前状态是%s，issue 仍开着", describe, status),
+		fmt.Sprintf("%s has current status %s and its issue is still open", describe, status),
 	)}
 }
 
@@ -330,19 +330,19 @@ func issueJudgeStatesAllowed(labels, states []string) bool {
 
 func issueJudgeStatusText(labels []string) string {
 	if len(labels) == 0 {
-		return "issue 没有状态标签"
+		return "the issue has no state labels"
 	}
-	return "issue 的状态标签是 " + strings.Join(labels, "、")
+	return "issue state labels are " + strings.Join(labels, ", ")
 }
 
 func issueJudgeAllowedStatesText(states []string) string {
 	parts := make([]string, len(states))
 	for i, s := range states {
 		if strings.EqualFold(s, rules.StateNone) {
-			parts[i] = "无状态标签"
+			parts[i] = "no state labels"
 		} else {
 			parts[i] = s
 		}
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, ", ")
 }

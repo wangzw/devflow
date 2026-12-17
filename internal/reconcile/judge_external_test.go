@@ -350,7 +350,7 @@ func (g *jetGen) leftSegmentScenario() (ledger.ItemID, string) {
 	g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: g.nextBranch(), Assignee: 7})
 	left := g.nextBranch()
 	g.record(u, ledger.EventRecord{Event: ledger.EventBoarded, Branch: left})
-	g.record(u, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "合并段作废"})
+	g.record(u, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "segment invalidated"})
 	g.record(u, ledger.EventRecord{Event: ledger.EventBoarded, Branch: g.nextBranch()})
 	g.cov.leftSegmentScenario++
 	return u, left
@@ -365,7 +365,7 @@ func (g *jetGen) openWorkScenario() (ledger.ItemID, ledger.ItemID, string, strin
 	wiBranch := g.nextBranch()
 	g.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: wiBranch, Assignee: 7})
 	g.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
-	g.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "返工换分支"})
+	g.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "rework on another branch"})
 	cur := g.nextBranch()
 	g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: cur, Assignee: 7})
 	g.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: g.nextCommit(), Branch: cur})
@@ -379,7 +379,7 @@ func (g *jetGen) sharedOpenAwayScenario() (ledger.ItemID, ledger.ItemID, string)
 		u := g.item(ledger.KindUnit, 0, g.nextIssue(), g.title())
 		g.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: assignee})
 		g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: shared, Assignee: assignee})
-		g.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "返工换分支"})
+		g.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "rework on another branch"})
 		g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: g.nextBranch(), Assignee: assignee})
 		g.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: g.nextCommit()})
 		return u
@@ -400,7 +400,7 @@ func (g *jetGen) past() time.Time {
 }
 
 func (g *jetGen) title() string {
-	titles := []string{"校验新增的配置项", "整理接口", "修复重试", "调整日志格式", "补充测试", "清理旧逻辑"}
+	titles := []string{"Validate new config item", "Clean up interfaces", "Fix retries", "Adjust log format", "Add tests", "Remove old logic"}
 	return titles[g.rng.Intn(len(titles))]
 }
 
@@ -774,13 +774,13 @@ func jetModelSubmitState(events []ledger.EventRecord, status ledger.Event) (jetS
 		if sub == nil || sub.Commit == "" {
 			return jetSubmitState{}, false
 		}
-		return jetSubmitState{commit: sub.Commit, at: sub.At, checkTime: !sub.Backfilled, label: "送审"}, true
+		return jetSubmitState{commit: sub.Commit, at: sub.At, checkTime: !sub.Backfilled, label: "submitted"}, true
 	case ledger.EventApproved:
 		base := ""
-		label := "送审"
+		label := "submitted"
 		if app != nil && app.Commit != "" {
 			base = app.Commit
-			label = "批准"
+			label = "approved"
 		} else if sub != nil {
 			base = sub.Commit
 		}
@@ -982,7 +982,7 @@ func jetBuildFacts(scene *jetScene) {
 		maxIssue++
 		in.Facts.Issues = append(in.Facts.Issues, external.Issue{
 			Number:      maxIssue,
-			Title:       "已关闭的旧 issue",
+			Title:       "closed old issue",
 			StateLabels: []string{"status/done"},
 			ClosedAt:    g.past(),
 		})
@@ -1034,7 +1034,7 @@ func jetBuildFacts(scene *jetScene) {
 		}
 		in.Target = append(in.Target, external.TargetCommit{
 			Commit:  commit,
-			Subject: "提交 " + commit[:7],
+			Subject: "commit " + commit[:7],
 			Author:  "someone",
 			SeenAt:  g.past(),
 		})
@@ -1354,7 +1354,7 @@ func jetPlans(scene *jetScene) ([]jetPlan, error) {
 		apply: func(in *judgeInput) {
 			in.Facts.Issues = append(in.Facts.Issues, external.Issue{
 				Number:      unrecordedNumber,
-				Title:       "新发现的 issue",
+				Title:       "newly found issue",
 				Open:        true,
 				StateLabels: []string{"status/doing"},
 			})
@@ -1555,7 +1555,7 @@ func jetPlans(scene *jetScene) ([]jetPlan, error) {
 			apply: func(in *judgeInput) {
 				in.Facts.PullRequests = append(in.Facts.PullRequests, external.PullRequest{
 					Number:     number,
-					Title:      "其他仓库的 PR",
+					Title:      "PR in another repository",
 					Branch:     "fork:mutation",
 					Commit:     jetMutationCommit(scene.seed, 0),
 					AppearedAt: in.Now.Add(-time.Minute),
@@ -1766,7 +1766,7 @@ func jetPlans(scene *jetScene) ([]jetPlan, error) {
 		apply: func(in *judgeInput) {
 			in.Target = append(in.Target, external.TargetCommit{
 				Commit:  newTargetCommit,
-				Subject: "直接推送到目标分支",
+				Subject: "push directly to target branch",
 				Author:  "someone",
 				SeenAt:  in.Now.Add(-time.Minute),
 			})
@@ -1833,7 +1833,7 @@ func jetMakeUnavailable(in *judgeInput, src external.Source, variant int) {
 	case 1:
 		in.Facts.ReadAt[src] = time.Time{}
 	case 2:
-		in.Outages = append(in.Outages, external.Outage{Source: src, From: in.Now.Add(-time.Minute), Detail: "注入的故障"})
+		in.Outages = append(in.Outages, external.Outage{Source: src, From: in.Now.Add(-time.Minute), Detail: "injected fault"})
 	default:
 		in.Facts.ReadAt[src] = in.Now.Add(-2 * time.Minute)
 		in.Gaps = append(in.Gaps, ledger.Span{From: in.Now.Add(-3 * time.Minute), To: in.Now.Add(-time.Minute)})

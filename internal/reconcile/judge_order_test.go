@@ -80,7 +80,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 
 	t.Run("mismatch", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved})
 		f.in.Rules = joRules(rules.Previous{
 			Event:    ledger.EventApproved,
@@ -105,7 +105,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 		if c.Basis != "" || c.Tips != nil || c.Sources != nil || c.Grace {
 			t.Errorf("candidate fields = %+v, want empty basis, tips and sources, no grace", c)
 		}
-		wantText := "单元 1（example/app#45 实现配置校验）：这件事是已批准，前一件事是已建立，规则允许的前一件事是已送审"
+		wantText := "Unit 1 (example/app#45 Implement config validation): this event is Approved, the previous event is Created, and the rule allows the previous event to be Submitted"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -113,7 +113,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 
 	t.Run("mismatch names started as a moment", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		started := f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(true)})
 		f.in.Rules = joRules(rules.Previous{
 			Event:    ledger.EventStarted,
@@ -123,7 +123,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 		})
 		j := judgeOrder(f.in, newJudgeIndex(f.in))
 		c := joFindCandidate(t, j, KindPreviousMismatch, joEventKey(started))
-		wantText := "单元 1（example/app#45 实现配置校验）：这件事是开工，前一件事是已建立，规则允许的前一件事是已派发"
+		wantText := "Unit 1 (example/app#45 Implement config validation): this event is start, the previous event is Created, and the rule allows the previous event to be Dispatched"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -131,7 +131,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 
 	t.Run("allowed", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "1111111"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "1111111"})
 		f.in.Rules = joRules(rules.Previous{
@@ -146,7 +146,7 @@ func TestJudgeOrderPreviousMismatch(t *testing.T) {
 
 	t.Run("mismatch suppresses commit mismatch", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "3333333333333333333333333333333333333333"})
 		f.in.Rules = joRules(rules.Previous{
 			Event:      ledger.EventApproved,
@@ -175,7 +175,7 @@ func TestJudgeOrderCommitMismatch(t *testing.T) {
 		full3 = "3333333333333333333333333333333333333333"
 	)
 	tell := []rules.Role{rules.RoleOwner, rules.RoleAssignee}
-	desc := "单元 1（example/app#45 实现配置校验）"
+	desc := "Unit 1 (example/app#45 Implement config validation)"
 	cases := []struct {
 		name      string
 		submitted string
@@ -188,7 +188,7 @@ func TestJudgeOrderCommitMismatch(t *testing.T) {
 			submitted: full2,
 			approved:  full3,
 			want:      true,
-			text:      desc + "：提交不同，这件事是已批准，提交是 3333333；前一件事是已送审，提交是 2222222",
+			text:      desc + ": different commit; this event is Approved with commit 3333333, the previous event is Submitted with commit 2222222",
 		},
 		{
 			name:      "approved abbreviates submitted",
@@ -210,14 +210,14 @@ func TestJudgeOrderCommitMismatch(t *testing.T) {
 			submitted: "",
 			approved:  "3333333",
 			want:      true,
-			text:      desc + "：提交不同，这件事是已批准，提交是 3333333；前一件事是已送审，没有写提交",
+			text:      desc + ": different commit; this event is Approved with commit 3333333, the previous event is Submitted with no commit",
 		},
 		{
 			name:      "only submitted records a commit",
 			submitted: "2222222",
 			approved:  "",
 			want:      true,
-			text:      desc + "：提交不同，这件事是已批准，没有写提交；前一件事是已送审，提交是 2222222",
+			text:      desc + ": different commit; this event is Approved with no commit, the previous event is Submitted with commit 2222222",
 		},
 		{
 			name:      "neither records a commit",
@@ -228,7 +228,7 @@ func TestJudgeOrderCommitMismatch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newJudgeFixture(now)
-			unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+			unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 			f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: tc.submitted})
 			approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: tc.approved})
 			f.in.Rules = joRules(rules.Previous{
@@ -261,7 +261,7 @@ func TestJudgeOrderCommitMismatch(t *testing.T) {
 
 	t.Run("difference without same-commit rule", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: full2})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: full3})
 		f.in.Rules = joRules(rules.Previous{
@@ -275,7 +275,7 @@ func TestJudgeOrderCommitMismatch(t *testing.T) {
 
 	t.Run("same commit with empty commits", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved})
 		f.in.Rules = joRules(rules.Previous{
@@ -304,9 +304,9 @@ func TestJudgeOrderSkipsNonStatusChanging(t *testing.T) {
 
 	t.Run("replanned", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: commit})
-		replan := f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "调整计划"})
+		replan := f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "adjust plan"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: commit})
 		if joEvent(t, f, unit, replan).ChangesStatus {
 			t.Fatalf("setup: replanned changes status")
@@ -317,8 +317,8 @@ func TestJudgeOrderSkipsNonStatusChanging(t *testing.T) {
 
 	t.Run("replanned before any status event", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
-		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "调整计划"})
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "adjust plan"})
 		approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: commit})
 		f.in.Rules = joRules(rules.Previous{
 			Event:    ledger.EventApproved,
@@ -334,14 +334,14 @@ func TestJudgeOrderSkipsNonStatusChanging(t *testing.T) {
 		if c.Kind != KindPreviousMismatch || c.Key != joEventKey(approved) {
 			t.Errorf("candidate = %s %q, want previous-mismatch %q", c.Kind, c.Key, joEventKey(approved))
 		}
-		if !strings.Contains(c.Text, "前一件事是已建立") {
-			t.Errorf("Text = %q, want previous event 已建立", c.Text)
+		if !strings.Contains(c.Text, "the previous event is Created") {
+			t.Errorf("Text = %q, want previous event Created", c.Text)
 		}
 	})
 
 	t.Run("dispatched again", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/x"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: commit})
@@ -359,7 +359,7 @@ func TestJudgeOrderSkipsNonStatusChanging(t *testing.T) {
 func TestJudgeOrderBackfillFixesOrder(t *testing.T) {
 	t.Parallel()
 	f := newJudgeFixture(judgeSharedNow())
-	unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+	unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 	approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved})
 	f.in.Rules = joRules(rules.Previous{
 		Event:    ledger.EventApproved,
@@ -396,8 +396,8 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 
 	t.Run("unmet then met and step filtering", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
-		dep := f.item(ledger.KindUnit, 0, 46, "提供配置")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+		dep := f.item(ledger.KindUnit, 0, 46, "Provide config")
 		started := f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(false)})
 		f.in.Rules = joRules(rule)
 		joWantNoFound(t, judgeOrder(f.in, newJudgeIndex(f.in)))
@@ -414,7 +414,7 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 		if c.Item != unit || !slices.Equal(c.Tell, tell) || c.Basis != "" || c.Grace || c.Sources != nil {
 			t.Errorf("candidate fields = %+v", c)
 		}
-		wantText := "单元 1（example/app#45 实现配置校验）：开工时条件 dependencies-met 不成立，限制开工的依赖没有满足：单元 2（example/app#46 提供配置）的已落地"
+		wantText := "Unit 1 (example/app#45 Implement config validation): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit 2 (example/app#46 Provide config): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -428,8 +428,8 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 
 	t.Run("held when recorded even if unmet now", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
-		dep := f.item(ledger.KindUnit, 0, 46, "提供配置")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+		dep := f.item(ledger.KindUnit, 0, 46, "Provide config")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(true)})
 		f.in.Deps[unit] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: false}}
 		f.in.Rules = joRules(rule)
@@ -438,9 +438,9 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 
 	t.Run("lists unmet dependencies in order and omits met ones", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
-		dep1 := f.item(ledger.KindUnit, 0, 46, "依赖一")
-		dep2 := f.item(ledger.KindUnit, 0, 47, "依赖二")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+		dep1 := f.item(ledger.KindUnit, 0, 46, "Dependency one")
+		dep2 := f.item(ledger.KindUnit, 0, 47, "Dependency two")
 		started := f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(false)})
 		f.in.Rules = joRules(rule)
 		f.in.Deps[unit] = []ledger.Dependency{
@@ -453,7 +453,7 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 			t.Fatalf("Found = %+v, want one condition-unmet", j.Found)
 		}
 		c := joFindCandidate(t, j, KindConditionUnmet, joEventKey(started))
-		wantText := "单元 1（example/app#45 实现配置校验）：开工时条件 dependencies-met 不成立，限制开工的依赖没有满足：单元 2（example/app#46 依赖一）的已批准、单元 3（example/app#47 依赖二）的已落地"
+		wantText := "Unit 1 (example/app#45 Implement config validation): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit 2 (example/app#46 Dependency one): Approved, Unit 3 (example/app#47 Dependency two): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -461,15 +461,15 @@ func TestJudgeOrderStartCondition(t *testing.T) {
 
 	t.Run("dependency in another project", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		started := f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(false)})
-		f.in.Others[100] = ledger.Item{ID: 100, Project: 2, Kind: ledger.KindUnit, Issue: 7, Title: "外部单元"}
+		f.in.Others[100] = ledger.Item{ID: 100, Project: 2, Kind: ledger.KindUnit, Issue: 7, Title: "External unit"}
 		f.in.Names[2] = "example/lib"
 		f.in.Deps[unit] = []ledger.Dependency{{On: 100, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: false}}
 		f.in.Rules = joRules(rule)
 		j := judgeOrder(f.in, newJudgeIndex(f.in))
 		c := joFindCandidate(t, j, KindConditionUnmet, joEventKey(started))
-		if !strings.Contains(c.Text, "单元 100（example/lib#7 外部单元）的已落地") {
+		if !strings.Contains(c.Text, "Unit 100 (example/lib#7 External unit): Landed") {
 			t.Errorf("Text = %q, want other project item", c.Text)
 		}
 	})
@@ -489,8 +489,8 @@ func TestJudgeOrderBoardCondition(t *testing.T) {
 
 	t.Run("unmet then unboarded and boarded again", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
-		dep := f.item(ledger.KindUnit, 0, 46, "提供配置")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+		dep := f.item(ledger.KindUnit, 0, 46, "Provide config")
 		boarded := f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, BoardMet: joBool(false), Commit: "aaaaaaaa"})
 		f.in.Deps[unit] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepBoard, Met: false}}
 		f.in.Rules = joRules(rule)
@@ -503,7 +503,7 @@ func TestJudgeOrderBoardCondition(t *testing.T) {
 		if c.Kind != KindConditionUnmet || c.Key != joEventKey(boarded) {
 			t.Errorf("candidate = %s %q, want condition-unmet %q", c.Kind, c.Key, joEventKey(boarded))
 		}
-		wantText := "单元 1（example/app#45 实现配置校验）：已上车时条件 board-dependencies-met 不成立，限制上车的依赖没有满足：单元 2（example/app#46 提供配置）的已落地"
+		wantText := "Unit 1 (example/app#45 Implement config validation): at Boarded the condition board-dependencies-met is not met; dependencies blocking boarding are not all satisfied: Unit 2 (example/app#46 Provide config): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -512,7 +512,7 @@ func TestJudgeOrderBoardCondition(t *testing.T) {
 		joWantNoFound(t, judgeOrder(f.in, newJudgeIndex(f.in)))
 
 		f.in.Deps[unit] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepBoard, Met: false}}
-		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "等依赖"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "wait for dependencies"})
 		joWantNoFound(t, judgeOrder(f.in, newJudgeIndex(f.in)))
 
 		boardedAgain := f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, BoardMet: joBool(false), Commit: "bbbbbbbb"})
@@ -525,13 +525,13 @@ func TestJudgeOrderBoardCondition(t *testing.T) {
 			t.Errorf("candidate = %s %q, want condition-unmet %q", c.Kind, c.Key, joEventKey(boardedAgain))
 		}
 
-		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "再次下车"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "unboard again"})
 		joWantNoFound(t, judgeOrder(f.in, newJudgeIndex(f.in)))
 	})
 
 	t.Run("held when recorded and currently met", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, BoardMet: joBool(true)})
 		f.in.Rules = joRules(rule)
 		joWantNoFound(t, judgeOrder(f.in, newJudgeIndex(f.in)))
@@ -555,9 +555,9 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 
 	t.Run("unfinished units then all ended", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		task := f.item(ledger.KindTask, 0, 44, "任务标题")
-		u1 := f.item(ledger.KindUnit, task, 45, "实现一")
-		u2 := f.item(ledger.KindUnit, task, 46, "实现二")
+		task := f.item(ledger.KindTask, 0, 44, "Task title")
+		u1 := f.item(ledger.KindUnit, task, 45, "Implement one")
+		u2 := f.item(ledger.KindUnit, task, 46, "Implement two")
 		completed := f.record(task, ledger.EventRecord{Event: ledger.EventCompleted, ChildrenEnded: joBool(false)})
 		f.in.Recheck[task] = true
 		f.in.Rules = joRules(rule)
@@ -573,7 +573,7 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 		if !slices.Equal(c.Tell, tell) {
 			t.Errorf("Tell = %+v, want %+v", c.Tell, tell)
 		}
-		wantText := "任务 1（example/app#44 任务标题）：已完成时条件 children-ended 不成立，任务的单元没有全部结束：单元 2（example/app#45 实现一）、单元 3（example/app#46 实现二）"
+		wantText := "Task 1 (example/app#44 Task title): at Completed the condition children-ended is not met; not all units of the task have ended: Unit 2 (example/app#45 Implement one), Unit 3 (example/app#46 Implement two)"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -583,7 +583,7 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 		if len(j.Found) != 1 {
 			t.Fatalf("after one unit ended Found = %+v, want one condition-unmet", j.Found)
 		}
-		wantText = "任务 1（example/app#44 任务标题）：已完成时条件 children-ended 不成立，任务的单元没有全部结束：单元 3（example/app#46 实现二）"
+		wantText = "Task 1 (example/app#44 Task title): at Completed the condition children-ended is not met; not all units of the task have ended: Unit 3 (example/app#46 Implement two)"
 		if got := j.Found[0].Text; got != wantText {
 			t.Errorf("Text = %q, want %q", got, wantText)
 		}
@@ -594,10 +594,10 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 
 	t.Run("reopened task is corrected", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		task := f.item(ledger.KindTask, 0, 44, "任务标题")
-		f.item(ledger.KindUnit, task, 45, "实现一")
+		task := f.item(ledger.KindTask, 0, 44, "Task title")
+		f.item(ledger.KindUnit, task, 45, "Implement one")
 		f.record(task, ledger.EventRecord{Event: ledger.EventCompleted, ChildrenEnded: joBool(false)})
-		f.record(task, ledger.EventRecord{Event: ledger.EventReopened, Note: "继续做"})
+		f.record(task, ledger.EventRecord{Event: ledger.EventReopened, Note: "continue"})
 		f.in.Rules = joRules(rule)
 		joWantNoFound(t, judgeOrder(f.in, newJudgeIndex(f.in)))
 
@@ -608,13 +608,13 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 			t.Fatalf("Found = %+v, want condition-unmet on event %d", j.Found, again)
 		}
 
-		f.record(task, ledger.EventRecord{Event: ledger.EventReopened, Note: "再次继续"})
+		f.record(task, ledger.EventRecord{Event: ledger.EventReopened, Note: "continue again"})
 		joWantNoFound(t, judgeOrder(f.in, newJudgeIndex(f.in)))
 	})
 
 	t.Run("task without units is satisfied", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		task := f.item(ledger.KindTask, 0, 44, "任务标题")
+		task := f.item(ledger.KindTask, 0, 44, "Task title")
 		f.record(task, ledger.EventRecord{Event: ledger.EventCompleted, ChildrenEnded: joBool(false)})
 		f.in.Recheck[task] = true
 		f.in.Rules = joRules(rule)
@@ -623,10 +623,10 @@ func TestJudgeOrderChildrenCondition(t *testing.T) {
 
 	t.Run("backfilled completion has no recorded condition", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		task := f.item(ledger.KindTask, 0, 44, "任务标题")
-		f.item(ledger.KindUnit, task, 45, "实现一")
+		task := f.item(ledger.KindTask, 0, 44, "Task title")
+		f.item(ledger.KindUnit, task, 45, "Implement one")
 		f.record(task, ledger.EventRecord{Event: ledger.EventCompleted, ChildrenEnded: joBool(false)})
-		f.record(task, ledger.EventRecord{Event: ledger.EventReopened, Note: "继续做"})
+		f.record(task, ledger.EventRecord{Event: ledger.EventReopened, Note: "continue"})
 		f.record(task, ledger.EventRecord{Event: ledger.EventCompleted, Backfilled: true})
 		f.in.Recheck[task] = true
 		f.in.Rules = joRules(rule)
@@ -653,8 +653,8 @@ func TestJudgeOrderConditionOnlyLatest(t *testing.T) {
 
 	setup := func() (*judgeFixture, ledger.ItemID, ledger.ItemID) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
-		dep := f.item(ledger.KindUnit, 0, 46, "提供配置")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+		dep := f.item(ledger.KindUnit, 0, 46, "Provide config")
 		f.in.Deps[unit] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: false}}
 		return f, unit, dep
 	}
@@ -702,8 +702,8 @@ func TestJudgeOrderConditionOnlyLatest(t *testing.T) {
 
 	t.Run("backfilled boarded after unboarding", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
-		dep := f.item(ledger.KindUnit, 0, 46, "提供配置")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
+		dep := f.item(ledger.KindUnit, 0, 46, "Provide config")
 		f.in.Deps[unit] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepBoard, Met: false}}
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, BoardMet: joBool(false)})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
@@ -720,7 +720,7 @@ func TestJudgeOrderScope(t *testing.T) {
 
 	t.Run("ended item only with Recheck", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved})
 		f.in.Rules = joRules(rules.Previous{
 			Event:    ledger.EventApproved,
@@ -748,9 +748,9 @@ func TestJudgeOrderScope(t *testing.T) {
 
 	t.Run("work item uses its own Ended", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "单元")
-		wi := f.item(ledger.KindWorkItem, unit, 0, "工作项标题")
-		dep := f.item(ledger.KindUnit, 0, 46, "依赖")
+		unit := f.item(ledger.KindUnit, 0, 45, "Unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "Work item title")
+		dep := f.item(ledger.KindUnit, 0, 46, "Dependency")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: "aaaaaaaa"})
 		started := f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, StartMet: joBool(false)})
 		f.in.Deps[wi] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: false}}
@@ -776,7 +776,7 @@ func TestJudgeOrderScope(t *testing.T) {
 		if c.Kind != KindConditionUnmet || c.Key != joEventKey(started) || c.Item != wi {
 			t.Errorf("candidate = %+v, want condition-unmet on work item event %d", c, started)
 		}
-		wantText := "工作项 2（工作项标题）：开工时条件 dependencies-met 不成立，限制开工的依赖没有满足：单元 3（example/app#46 依赖）的已落地"
+		wantText := "Work item 2 (Work item title): at start the condition dependencies-met is not met; dependencies blocking start are not all satisfied: Unit 3 (example/app#46 Dependency): Landed"
 		if c.Text != wantText {
 			t.Errorf("Text = %q, want %q", c.Text, wantText)
 		}
@@ -798,22 +798,22 @@ func TestJudgeOrderFixedCase(t *testing.T) {
 		rules.Previous{Event: ledger.EventLanded, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventBoarded}, Tell: tell},
 	)
 
-	withdrawn := f.item(ledger.KindUnit, 0, 45, "撤回的单元")
+	withdrawn := f.item(ledger.KindUnit, 0, 45, "Withdrawn unit")
 	f.record(withdrawn, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 	f.record(withdrawn, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/a"})
 	f.record(withdrawn, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: commit})
 	f.record(withdrawn, ledger.EventRecord{Event: ledger.EventApproved, Commit: commit})
 	f.record(withdrawn, ledger.EventRecord{Event: ledger.EventBoarded, Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
-	f.record(withdrawn, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "不做了"})
+	f.record(withdrawn, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "not doing it"})
 	withdrawnLanded := f.record(withdrawn, ledger.EventRecord{Event: ledger.EventLanded, Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 
-	returned := f.item(ledger.KindUnit, 0, 46, "退回的单元")
+	returned := f.item(ledger.KindUnit, 0, 46, "Returned unit")
 	f.record(returned, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 	f.record(returned, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/b"})
 	f.record(returned, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: commit})
 	f.record(returned, ledger.EventRecord{Event: ledger.EventApproved, Commit: commit})
 	f.record(returned, ledger.EventRecord{Event: ledger.EventBoarded, Commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
-	returnedReturned := f.record(returned, ledger.EventRecord{Event: ledger.EventReturned, Note: "返工"})
+	returnedReturned := f.record(returned, ledger.EventRecord{Event: ledger.EventReturned, Note: "rework"})
 	returnedLanded := f.record(returned, ledger.EventRecord{Event: ledger.EventLanded, Commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
 
 	f.in.Recheck[withdrawn] = true
@@ -838,7 +838,7 @@ func TestJudgeOrderFixedCase(t *testing.T) {
 		t.Errorf("missing candidate keys %v", wantKeys)
 	}
 
-	descA := "单元 1（example/app#45 撤回的单元）"
+	descA := "Unit 1 (example/app#45 Withdrawn unit)"
 	c := joFindCandidate(t, j, KindPreviousMismatch, joEventKey(withdrawnLanded))
 	if c.Item != withdrawn {
 		t.Errorf("withdrawn landed item = %d, want %d", c.Item, withdrawn)
@@ -846,18 +846,18 @@ func TestJudgeOrderFixedCase(t *testing.T) {
 	if !slices.Equal(c.Tell, tell) {
 		t.Errorf("withdrawn unit Tell = %+v, want %+v", c.Tell, tell)
 	}
-	for _, want := range []string{descA, "已落地", "已撤回", "已上车"} {
+	for _, want := range []string{descA, "Landed", "Withdrawn", "Boarded"} {
 		if !strings.Contains(c.Text, want) {
 			t.Errorf("withdrawn unit text %q does not contain %q", c.Text, want)
 		}
 	}
 
-	descB := "单元 2（example/app#46 退回的单元）"
+	descB := "Unit 2 (example/app#46 Returned unit)"
 	c = joFindCandidate(t, j, KindPreviousMismatch, joEventKey(returnedReturned))
 	if c.Item != returned {
 		t.Errorf("returned item = %d, want %d", c.Item, returned)
 	}
-	for _, want := range []string{descB, "已退回", "已上车", "已送审", "已批准", "已下车"} {
+	for _, want := range []string{descB, "Returned", "Boarded", "Submitted", "Approved", "Unboarded"} {
 		if !strings.Contains(c.Text, want) {
 			t.Errorf("returned event text %q does not contain %q", c.Text, want)
 		}
@@ -866,7 +866,7 @@ func TestJudgeOrderFixedCase(t *testing.T) {
 	if c.Item != returned {
 		t.Errorf("returned landed item = %d, want %d", c.Item, returned)
 	}
-	for _, want := range []string{descB, "已落地", "已退回", "已上车"} {
+	for _, want := range []string{descB, "Landed", "Returned", "Boarded"} {
 		if !strings.Contains(c.Text, want) {
 			t.Errorf("landed event text %q does not contain %q", c.Text, want)
 		}
@@ -877,7 +877,7 @@ func TestJudgeOrderFixedCase(t *testing.T) {
 func TestJudgeOrderRulesNilFreezes(t *testing.T) {
 	t.Parallel()
 	f := newJudgeFixture(judgeSharedNow())
-	task := f.item(ledger.KindTask, 0, 44, "任务标题")
+	task := f.item(ledger.KindTask, 0, 44, "Task title")
 	f.record(task, ledger.EventRecord{Event: ledger.EventCompleted})
 	f.in.Recheck[task] = true
 	f.in.Rules = nil
@@ -906,7 +906,7 @@ func TestJudgeOrderRuleKind(t *testing.T) {
 
 	t.Run("explicit unit kind ignores task", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		task := f.item(ledger.KindTask, 0, 44, "任务标题")
+		task := f.item(ledger.KindTask, 0, 44, "Task title")
 		f.record(task, ledger.EventRecord{Event: ledger.EventCompleted})
 		f.in.Recheck[task] = true
 		f.in.Rules = joRules(rules.Previous{
@@ -920,7 +920,7 @@ func TestJudgeOrderRuleKind(t *testing.T) {
 
 	t.Run("explicit unit kind applies to unit", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 45, "实现配置校验")
+		unit := f.item(ledger.KindUnit, 0, 45, "Implement config validation")
 		completed := f.record(unit, ledger.EventRecord{Event: ledger.EventCompleted})
 		f.in.Recheck[unit] = true
 		f.in.Rules = joRules(rules.Previous{
@@ -941,7 +941,7 @@ func TestJudgeOrderRuleKind(t *testing.T) {
 
 	t.Run("omitted kind applies to applicable task event", func(t *testing.T) {
 		f := newJudgeFixture(now)
-		task := f.item(ledger.KindTask, 0, 44, "任务标题")
+		task := f.item(ledger.KindTask, 0, 44, "Task title")
 		completed := f.record(task, ledger.EventRecord{Event: ledger.EventCompleted})
 		f.in.Recheck[task] = true
 		f.in.Rules = joRules(rules.Previous{

@@ -139,7 +139,7 @@ func TestJudgeRefsUnrecorded(t *testing.T) {
 	if !c.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	for _, part := range []string{"feature/new", "远端", "/c1", "/c2", "/w/new", "#12"} {
+	for _, part := range []string{"feature/new", "remote", "/c1", "/c2", "/w/new", "#12"} {
 		if !strings.Contains(c.Text, part) {
 			t.Errorf("Text = %q, missing %q", c.Text, part)
 		}
@@ -233,7 +233,7 @@ func TestJudgeRefsUnrecordedStandalone(t *testing.T) {
 	if detached.Basis != "appeared:-" {
 		t.Errorf("detached Basis = %q, want appeared:-", detached.Basis)
 	}
-	if !strings.Contains(detached.Text, "/w/detached") || !strings.Contains(detached.Text, "没有检出分支") {
+	if !strings.Contains(detached.Text, "/w/detached") || !strings.Contains(detached.Text, "has no checked-out branch") {
 		t.Errorf("detached Text = %q", detached.Text)
 	}
 	judgeRefsSameRoles(t, detached.Tell, []rules.Role{rules.RoleOwner})
@@ -246,7 +246,7 @@ func TestJudgeRefsUnrecordedStandalone(t *testing.T) {
 		t.Errorf("pr/7 Basis = %q, want %q", pr.Basis, want)
 	}
 	emptyBranchPR := judgeRefsWant(t, j, KindRefUnrecorded, "pr/9")
-	if !strings.Contains(emptyBranchPR.Text, "#9") || !strings.Contains(emptyBranchPR.Text, "没有分支") {
+	if !strings.Contains(emptyBranchPR.Text, "#9") || !strings.Contains(emptyBranchPR.Text, "has no branch") {
 		t.Errorf("pr/9 Text = %q", emptyBranchPR.Text)
 	}
 
@@ -328,7 +328,7 @@ func TestJudgeRefsLeftBehind(t *testing.T) {
 	if !u.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	for _, part := range []string{fmt.Sprintf("单元 %d", unit), "example/app#45", "feature/u", "远端", "/c1", "/c2", "/w/u", "#20"} {
+	for _, part := range []string{fmt.Sprintf("Unit %d", unit), "example/app#45", "feature/u", "remote", "/c1", "/c2", "/w/u", "#20"} {
 		if !strings.Contains(u.Text, part) {
 			t.Errorf("Text = %q, missing %q", u.Text, part)
 		}
@@ -509,7 +509,7 @@ func TestJudgeRefsLeftBehindFallback(t *testing.T) {
 	}
 }
 
-// TestJudgeRefsBranchMissing checks missing working branches, the latest
+// TestJudgeRefsBranchMissing checks missing work branches, the latest
 // started branch, ended items and units, and restarts without a new start.
 func TestJudgeRefsBranchMissing(t *testing.T) {
 	t.Parallel()
@@ -539,7 +539,7 @@ func TestJudgeRefsBranchMissing(t *testing.T) {
 	if !u.Grace {
 		t.Errorf("Grace = false, want true")
 	}
-	for _, part := range []string{fmt.Sprintf("单元 %d", unit), "example/app#45", "feature/unit-missing"} {
+	for _, part := range []string{fmt.Sprintf("Unit %d", unit), "example/app#45", "feature/unit-missing"} {
 		if !strings.Contains(u.Text, part) {
 			t.Errorf("unit Text = %q, missing %q", u.Text, part)
 		}
@@ -548,7 +548,7 @@ func TestJudgeRefsBranchMissing(t *testing.T) {
 	if want := fmt.Sprintf("event:%d", wiLast); w.Basis != want {
 		t.Errorf("wi Basis = %q, want %q", w.Basis, want)
 	}
-	if !strings.Contains(w.Text, fmt.Sprintf("工作项 %d", wi)) || !strings.Contains(w.Text, "feature/wi-missing") {
+	if !strings.Contains(w.Text, fmt.Sprintf("Work item %d", wi)) || !strings.Contains(w.Text, "feature/wi-missing") {
 		t.Errorf("wi Text = %q", w.Text)
 	}
 
@@ -948,7 +948,7 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
-		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "合并段作废"})
+		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "segment invalidated"})
 		appeared := now.Add(-4 * time.Hour)
 		f.in.Facts.Branches = []external.Branch{
 			judgeRefsRemoteBranch("feature/unit-w", now),
@@ -972,7 +972,7 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
 		}
 		for _, part := range []string{
-			fmt.Sprintf("单元 %d", unit), "合并段已下车", "分支 merge/seg-1 还在远端",
+			fmt.Sprintf("Unit %d", unit), "segment unboarded", "branch merge/seg-1 is still on remote",
 		} {
 			if !strings.Contains(c.Text, part) {
 				t.Errorf("Text = %q, missing %q", c.Text, part)
@@ -1132,7 +1132,7 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 		if want := fmt.Sprintf("event:%d;appeared:%s", ended, judgeExpectedBasisTime(appeared)); c.Basis != want {
 			t.Errorf("Basis = %q, want %q", c.Basis, want)
 		}
-		if strings.Contains(c.Text, "合并段已下车") {
+		if strings.Contains(c.Text, "segment unboarded") {
 			t.Errorf("Text = %q, ended unit text should keep the old explanation", c.Text)
 		}
 		judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/unit-w", unit))
@@ -1145,7 +1145,7 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
-		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "调整计划"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "adjust plan"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
 		reboard := f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-2"})
 		appeared := now.Add(-4 * time.Hour)
@@ -1171,9 +1171,9 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
-		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "第一次下车"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "first unboard"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
-		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "第二次下车"})
+		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "second unboard"})
 		appeared := now.Add(-4 * time.Hour)
 		f.in.Facts.Branches = []external.Branch{
 			judgeRefsRemoteBranch("feature/unit-w", now),
@@ -1197,7 +1197,7 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
 		landed := f.record(unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: "c1"})
-		f.record(unit, ledger.EventRecord{Event: ledger.EventReopened, Note: "重新开始"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReopened, Note: "reopen"})
 		appeared := now.Add(-4 * time.Hour)
 		f.in.Facts.Branches = []external.Branch{
 			judgeRefsRemoteBranch("feature/unit-w", now),
@@ -1211,24 +1211,24 @@ func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
 		if want := fmt.Sprintf("event:%d;appeared:%s", landed, judgeExpectedBasisTime(appeared)); c.Basis != want {
 			t.Errorf("Basis = %q, want %q", c.Basis, want)
 		}
-		for _, part := range []string{"单元已重新开始", "合并段的分支 merge/seg-1 还在远端"} {
+		for _, part := range []string{"unit Reopened", "segment branch merge/seg-1 is still on remote"} {
 			if !strings.Contains(c.Text, part) {
 				t.Errorf("Text = %q, missing %q", c.Text, part)
 			}
 		}
-		if strings.Contains(c.Text, "合并段已下车") {
-			t.Errorf("Text = %q, want no 合并段已下车", c.Text)
+		if strings.Contains(c.Text, "segment unboarded") {
+			t.Errorf("Text = %q, want no segment unboarded", c.Text)
 		}
 	})
 }
 
-// TestJudgeRefsLeftBehindOpenWorkBranches checks old working branches and
+// TestJudgeRefsLeftBehindOpenWorkBranches checks old work branches and
 // finished work item branches left behind while the unit has not ended.
 func TestJudgeRefsLeftBehindOpenWorkBranches(t *testing.T) {
 	t.Parallel()
 	now := judgeRefsNow()
 
-	t.Run("old working branch after submit", func(t *testing.T) {
+	t.Run("old work branch after submit", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
 		unit := f.item(ledger.KindUnit, 0, 45, "unit")
@@ -1252,7 +1252,7 @@ func TestJudgeRefsLeftBehindOpenWorkBranches(t *testing.T) {
 			t.Errorf("Basis = %q, want %q", c.Basis, want)
 		}
 		for _, part := range []string{
-			fmt.Sprintf("单元 %d", unit), "单元已送审", "以前的工作分支 feature/old 还在远端",
+			fmt.Sprintf("Unit %d", unit), "unit Submitted", "previous work branch feature/old is still on remote",
 		} {
 			if !strings.Contains(c.Text, part) {
 				t.Errorf("Text = %q, missing %q", c.Text, part)
@@ -1300,7 +1300,7 @@ func TestJudgeRefsLeftBehindOpenWorkBranches(t *testing.T) {
 			t.Errorf("wi1 Basis = %q, want %q", c1.Basis, want)
 		}
 		for _, part := range []string{
-			"单元已送审", fmt.Sprintf("工作项 %d 的分支 feature/wi1 还在远端", w1), "worktree /w/wi1",
+			"unit Submitted", fmt.Sprintf("work item %d branch feature/wi1 is still on remote", w1), "worktree /w/wi1",
 		} {
 			if !strings.Contains(c1.Text, part) {
 				t.Errorf("wi1 Text = %q, missing %q", c1.Text, part)
@@ -1311,7 +1311,7 @@ func TestJudgeRefsLeftBehindOpenWorkBranches(t *testing.T) {
 			t.Errorf("wi2 Basis = %q, want %q", c2.Basis, want)
 		}
 		for _, part := range []string{
-			"单元已送审", fmt.Sprintf("工作项 %d 的分支 feature/wi2 不在远端和克隆里", w2), "PR #30",
+			"unit Submitted", fmt.Sprintf("work item %d branch feature/wi2 is not on the remote or in any clone", w2), "PR #30",
 		} {
 			if !strings.Contains(c2.Text, part) {
 				t.Errorf("wi2 Text = %q, missing %q", c2.Text, part)
@@ -1345,13 +1345,13 @@ func TestJudgeRefsLeftBehindOpenWorkBranches(t *testing.T) {
 				t.Errorf("%s Text = %q, missing %q", step, c.Text, statusText)
 			}
 		}
-		check("submitted", "单元已送审")
+		check("submitted", "unit Submitted")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c1"})
-		check("approved", "单元已批准")
+		check("approved", "unit Approved")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-45"})
-		check("boarded", "单元已上车")
+		check("boarded", "unit Boarded")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
-		check("unboarded", "单元已下车")
+		check("unboarded", "unit Unboarded")
 	})
 
 	t.Run("current branch shared with finished work item", func(t *testing.T) {
@@ -1803,7 +1803,7 @@ func TestJudgeRefsLeftBehindContinuityAndDismissal(t *testing.T) {
 				t.Errorf("%s actions = %+v, want one keep", step, actions)
 			}
 		}
-		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "调整计划"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "adjust plan"})
 		checkKept("replanned")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-45"})
 		checkKept("boarded")
@@ -1836,10 +1836,10 @@ func TestJudgeRefsLeftBehindFailedSegmentWorktrees(t *testing.T) {
 	t.Parallel()
 	now := judgeRefsNow()
 	f := newJudgeFixture(now)
-	unit := f.item(ledger.KindUnit, 0, 105, "对账遗留分支")
-	w1 := f.item(ledger.KindWorkItem, unit, 0, "判断合并段遗留")
-	w2 := f.item(ledger.KindWorkItem, unit, 0, "判断送审后的遗留")
-	w3 := f.item(ledger.KindWorkItem, unit, 0, "补测试")
+	unit := f.item(ledger.KindUnit, 0, 105, "Reconciliation leftover branch")
+	w1 := f.item(ledger.KindWorkItem, unit, 0, "Judge segment leftovers")
+	w2 := f.item(ledger.KindWorkItem, unit, 0, "Judge leftovers after submission")
+	w3 := f.item(ledger.KindWorkItem, unit, 0, "Add tests")
 	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/105-reconcile-leftovers"})
 	for i, wi := range []ledger.ItemID{w1, w2, w3} {
@@ -1850,7 +1850,7 @@ func TestJudgeRefsLeftBehindFailedSegmentWorktrees(t *testing.T) {
 	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
 	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c1"})
 	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-105-1"})
-	unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "合并段检查失败"})
+	unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "segment check failed"})
 	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/105-reconcile-leftovers"})
 	resubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
 
@@ -1890,8 +1890,8 @@ func TestJudgeRefsLeftBehindFailedSegmentWorktrees(t *testing.T) {
 		if want := fmt.Sprintf("event:%d;appeared:", unboard); !strings.HasPrefix(seg.Basis, want) {
 			t.Errorf("%s segment Basis = %q, want prefix %q", step, seg.Basis, want)
 		}
-		if !strings.Contains(seg.Text, "合并段已下车") {
-			t.Errorf("%s segment Text = %q, missing 合并段已下车", step, seg.Text)
+		if !strings.Contains(seg.Text, "segment unboarded") {
+			t.Errorf("%s segment Text = %q, missing segment unboarded", step, seg.Text)
 		}
 		for i, wi := range []ledger.ItemID{w1, w2, w3} {
 			c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/wi-105-%d", unit, i+1))
@@ -1899,7 +1899,7 @@ func TestJudgeRefsLeftBehindFailedSegmentWorktrees(t *testing.T) {
 				t.Errorf("%s work item %d Basis = %q, want prefix %q", step, wi, c.Basis, want)
 			}
 			for _, part := range []string{
-				fmt.Sprintf("工作项 %d 的分支", wi),
+				fmt.Sprintf("work item %d branch", wi),
 				fmt.Sprintf("worktree /w/wi-105-%d", i+1),
 			} {
 				if !strings.Contains(c.Text, part) {

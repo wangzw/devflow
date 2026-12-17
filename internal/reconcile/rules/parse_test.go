@@ -187,29 +187,29 @@ issue-state:
 // parses to every field in file order.
 func TestParseDesignExample(t *testing.T) {
 	t.Parallel()
-	const data = `# issue 上表示状态的标签
+	const data = `# labels representing states on issues
 status-labels: [in-progress, needs-info, needs-acceptance]
 
-# 写法一：一件事之后，多久之内应当有另一件事
+# Form one: how soon another event must follow an event
 within:
   - after: returned
     expect: [started]
     limit: 30m
     tell: [assignee]
 
-  - after: returned            # 时限加倍，发给另一方
+  - after: returned            # double the limit and notify the other side
     expect: [started]
     limit: 1h
     tell: [owner]
 
   - after: boarded
     expect: [landed, unboarded]
-    limit: 3x                  # 平时用时的 3 倍
-    at-least: 1h               # 保底时长
+    limit: 3x                  # 3 times the usual duration
+    at-least: 1h               # minimum duration
     tell: [assignee]
 
   - after: dependency-waiting
-    kind: unit                 # 上车只用于单元
+    kind: unit                 # boarding applies only to units
     expect: [dependencies-met, board-dependencies-met]
     limit: 24h
     tell: [owner, assignee]
@@ -220,7 +220,7 @@ within:
     at-least: 30m
     tell: [owner]
 
-# 写法二：一件事发生时，前一件事应当是什么，什么条件应当成立
+# Form two: when an event occurs, what the previous event should be and what conditions must hold
 previous:
   - event: started
     kind: unit
@@ -230,7 +230,7 @@ previous:
 
   - event: approved
     previous: [submitted]
-    same-commit: true          # 与前一件事是同一个提交
+    same-commit: true          # same commit as the previous event
     tell: [owner, assignee]
 
   - event: completed
@@ -238,10 +238,10 @@ previous:
     require: children-ended
     tell: [owner, assignee]
 
-# 写法三：最近发生的是某件事时，issue 应当是什么状态，由谁改
+# Form three: when the latest event is an event, what state the issue should have and who changes it
 issue-state:
   - event: approved
-    state: [none]              # 没有状态标签
+    state: [none]              # no state labels
     by: owner
 
   - event: unit-dispatched
@@ -485,7 +485,7 @@ func TestParseInvalid(t *testing.T) {
 			old:      old,
 			new:      "",
 			wantLine: 1,
-			want:     []string{"缺少顶层键", "“" + key + "”"},
+			want:     []string{"missing top-level key", "'" + key + "'"},
 		})
 	}
 	add(invalidCase{
@@ -494,7 +494,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\nextra: []\n",
 		wantLineMarker: "extra: []",
-		want:           []string{"不认识的键 “extra”", "status-labels、within、previous、issue-state"},
+		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state"},
 	})
 	for _, tc := range []struct {
 		key string
@@ -506,7 +506,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            tc.old,
 			new:            tc.key + ": {}",
 			wantLineMarker: tc.key + ": {}",
-			want:           []string{"键 “" + tc.key + "” 应为列表", "映射"},
+			want:           []string{"key '" + tc.key + "' must be a list", "mapping"},
 		})
 	}
 	add(invalidCase{
@@ -515,7 +515,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "status-labels: []",
 		new:            `status-labels: [""]`,
 		wantLineMarker: `status-labels: [""]`,
-		want:           []string{"键 “status-labels”", "空字符串"},
+		want:           []string{"key 'status-labels'", "empty string"},
 	})
 	add(invalidCase{
 		name:           "status label duplicate",
@@ -523,7 +523,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "status-labels: []",
 		new:            "status-labels: [in-progress, in-progress]",
 		wantLineMarker: "status-labels: [in-progress, in-progress]",
-		want:           []string{"键 “status-labels”", "“in-progress” 重复", "前一次在第 1 行"},
+		want:           []string{"key 'status-labels'", "'in-progress' is duplicated", "the previous one is on line 1"},
 	})
 	add(invalidCase{
 		name:           "status label none",
@@ -531,7 +531,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "status-labels: []",
 		new:            "status-labels: [in-progress, none]",
 		wantLineMarker: "status-labels: [in-progress, none]",
-		want:           []string{"键 “status-labels”", "“none”"},
+		want:           []string{"key 'status-labels'", "'none'"},
 	})
 	add(invalidCase{
 		name:           "status label not string",
@@ -539,7 +539,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "status-labels: []",
 		new:            "status-labels: [1]",
 		wantLineMarker: "status-labels: [1]",
-		want:           []string{"键 “status-labels” 的列表项应为字符串", "“1”"},
+		want:           []string{"list items of key 'status-labels' must be strings", "'1'"},
 	})
 	add(invalidCase{
 		name:           "duplicate top-level key",
@@ -548,7 +548,7 @@ func TestParseInvalid(t *testing.T) {
 		new:            "within: []\nwithin: []\n",
 		wantLineMarker: "within: []",
 		wantLineOcc:    2,
-		want:           []string{"键 “within” 重复", "前一次在第 2 行"},
+		want:           []string{"key 'within' is duplicated", "the previous one is on line 2"},
 	})
 	add(invalidCase{
 		name:           "non-string key top level",
@@ -556,7 +556,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\n123: []\n",
 		wantLineMarker: "123: []",
-		want:           []string{"映射的键必须是字符串", "123"},
+		want:           []string{"mapping keys must be strings", "123"},
 	})
 	for _, tc := range []struct {
 		name string
@@ -574,7 +574,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            tc.old,
 			new:            tc.new,
 			wantLineMarker: tc.new,
-			want:           []string{"键 “" + tc.key + "” 的列表项必须是映射", "“a”"},
+			want:           []string{"list items of key '" + tc.key + "' must be mappings", "'a'"},
 		})
 	}
 
@@ -595,7 +595,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            tc.old,
 			new:            "",
 			wantLineMarker: "  - {",
-			want:           []string{"缺少键 “" + tc.key + "”"},
+			want:           []string{"missing key '" + tc.key + "'"},
 		})
 	}
 	add(invalidCase{
@@ -604,7 +604,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [assignee]}",
 		new:            "tell: [assignee], bogus: 1}",
 		wantLineMarker: "bogus: 1",
-		want:           []string{"不认识的键 “bogus”", "after、kind、expect、limit、at-least、tell"},
+		want:           []string{"unknown key 'bogus'", "after, kind, expect, limit, at-least, tell"},
 	})
 	add(invalidCase{
 		name:           "within after wrong type",
@@ -612,7 +612,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "after: returned",
 		new:            "after: 123",
 		wantLineMarker: "after: 123",
-		want:           []string{"键 “after” 应为字符串", "“123”"},
+		want:           []string{"key 'after' must be a string", "'123'"},
 	})
 	for _, value := range []string{"landed", "completed", "withdrawn", "replanned"} {
 		add(invalidCase{
@@ -621,7 +621,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "after: returned",
 			new:            "after: " + value,
 			wantLineMarker: "after: " + value,
-			want:           []string{"键 “after”", "“" + value + "”", "不能用"},
+			want:           []string{"key 'after'", "'" + value + "'", "cannot be used"},
 		})
 	}
 	for _, value := range []string{DependenciesMet, BoardDependenciesMet, UnitDispatched, TargetCIFinished, TargetCIRecovered} {
@@ -631,7 +631,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "after: returned",
 			new:            "after: " + value,
 			wantLineMarker: "after: " + value,
-			want:           []string{"键 “after”", "“" + value + "”", "不能用于 after"},
+			want:           []string{"key 'after'", "'" + value + "'", "cannot be used for after"},
 		})
 	}
 	add(invalidCase{
@@ -640,7 +640,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "after: returned",
 		new:            "after: foo",
 		wantLineMarker: "after: foo",
-		want:           []string{"键 “after”", "“foo”", "不认识"},
+		want:           []string{"key 'after'", "'foo'", "unknown"},
 	})
 
 	// Within kind.
@@ -650,7 +650,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: unit",
 		new:            "kind: module",
 		wantLineMarker: "kind: module",
-		want:           []string{"键 “kind”", "“module”", "不认识"},
+		want:           []string{"key 'kind'", "'module'", "unknown"},
 	})
 	for _, kind := range []string{"task", "work-item"} {
 		add(invalidCase{
@@ -659,7 +659,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "kind: unit",
 			new:            "kind: " + kind,
 			wantLineMarker: "kind: " + kind,
-			want:           []string{"键 “kind”", "“" + kind + "”", "不能用于 after “returned”", "只适用于 unit"},
+			want:           []string{"key 'kind'", "'" + kind + "'", "cannot be used with after 'returned'", "it only applies to unit"},
 		})
 	}
 	add(invalidCase{
@@ -668,7 +668,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: unit",
 		new:            "kind: task",
 		wantLineMarker: "kind: task",
-		want:           []string{"键 “kind”", "“task”", "不能用于 after “dependency-waiting”", "只适用于 unit、work-item"},
+		want:           []string{"key 'kind'", "'task'", "cannot be used with after 'dependency-waiting'", "it only applies to unit, work-item"},
 	})
 	add(invalidCase{
 		name:           "within children-ended kind unit",
@@ -676,7 +676,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: task",
 		new:            "kind: unit",
 		wantLineMarker: "kind: unit",
-		want:           []string{"键 “kind”", "“unit”", "不能用于 after “children-ended”", "只适用于 task"},
+		want:           []string{"key 'kind'", "'unit'", "cannot be used with after 'children-ended'", "it only applies to task"},
 	})
 	add(invalidCase{
 		name:           "within target-ci-started kind forbidden",
@@ -684,7 +684,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    expect: [target-ci-finished]\n",
 		new:            "    kind: unit\n    expect: [target-ci-finished]\n",
 		wantLineMarker: "kind: unit",
-		want:           []string{"键 “kind”", "“unit”", "不能写在 after 是 “target-ci-started” 的规则里", "target-ci-* 不属于任何条目"},
+		want:           []string{"key 'kind'", "'unit'", "cannot be written in a rule whose after is 'target-ci-started'", "target-ci-* does not belong to any item"},
 	})
 	add(invalidCase{
 		name:           "within target-ci-failed kind forbidden",
@@ -692,7 +692,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    expect: [target-ci-recovered]\n",
 		new:            "    kind: task\n    expect: [target-ci-recovered]\n",
 		wantLineMarker: "kind: task",
-		want:           []string{"键 “kind”", "“task”", "不能写在 after 是 “target-ci-failed” 的规则里"},
+		want:           []string{"key 'kind'", "'task'", "cannot be written in a rule whose after is 'target-ci-failed'"},
 	})
 
 	// Within expect.
@@ -702,7 +702,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "expect: [started]",
 		new:            "expect: []",
 		wantLineMarker: "expect: []",
-		want:           []string{"键 “expect” 不能是空列表"},
+		want:           []string{"key 'expect' cannot be an empty list"},
 	})
 	add(invalidCase{
 		name:           "within expect duplicate",
@@ -710,7 +710,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "expect: [started]",
 		new:            "expect: [started, started]",
 		wantLineMarker: "expect: [started, started]",
-		want:           []string{"键 “expect”", "“started” 重复", "前一次在第 5 行"},
+		want:           []string{"key 'expect'", "'started' is duplicated", "the previous one is on line 5"},
 	})
 	add(invalidCase{
 		name:           "within expect unknown",
@@ -718,7 +718,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "expect: [started]",
 		new:            "expect: [bogus]",
 		wantLineMarker: "expect: [bogus]",
-		want:           []string{"键 “expect”", "“bogus”", "不认识"},
+		want:           []string{"key 'expect'", "'bogus'", "unknown"},
 	})
 	add(invalidCase{
 		name:           "within expect item not string",
@@ -726,7 +726,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "expect: [started]",
 		new:            "expect: [true]",
 		wantLineMarker: "expect: [true]",
-		want:           []string{"键 “expect” 的列表项应为字符串", "“true”"},
+		want:           []string{"list items of key 'expect' must be strings", "'true'"},
 	})
 	add(invalidCase{
 		name:           "within non-string key in rule",
@@ -734,7 +734,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [assignee]}",
 		new:            "tell: [assignee], 123: 1}",
 		wantLineMarker: "123: 1",
-		want:           []string{"映射的键必须是字符串", "123"},
+		want:           []string{"mapping keys must be strings", "123"},
 	})
 	for _, name := range derivedNames() {
 		add(invalidCase{
@@ -743,7 +743,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "expect: [started]",
 			new:            "expect: [" + name + "]",
 			wantLineMarker: "expect: [" + name + "]",
-			want:           []string{"键 “expect”", "“" + name + "”", "推导名", "不能用于 after “returned”"},
+			want:           []string{"key 'expect'", "'" + name + "'", "is a derived name", "cannot be used with after 'returned'"},
 		})
 	}
 	add(invalidCase{
@@ -752,7 +752,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "expect: [completed]",
 		new:            "expect: [submitted]",
 		wantLineMarker: "expect: [submitted]",
-		want:           []string{"键 “expect”", "“submitted”", "不用于 work-item", "只适用于 unit", "没有写 kind", "覆盖 after 适用的全部条目种类", "写 kind 可以缩小范围"},
+		want:           []string{"key 'expect'", "'submitted'", "does not apply to work-item", "it only applies to unit", "has no kind", "covers all item kinds that after applies to", "setting kind narrows the scope"},
 	})
 	add(invalidCase{
 		name:           "within expect not applicable to task kind",
@@ -760,7 +760,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "expect: [completed]",
 		new:            "expect: [submitted]",
 		wantLineMarker: "expect: [submitted]",
-		want:           []string{"键 “expect”", "“submitted”", "不用于 task", "只适用于 unit"},
+		want:           []string{"key 'expect'", "'submitted'", "does not apply to task", "it only applies to unit"},
 	})
 	add(invalidCase{
 		name:           "within dependency-waiting board expect needs kind unit",
@@ -768,7 +768,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    kind: unit\n",
 		new:            "",
 		wantLineMarker: "expect: [dependencies-met, board-dependencies-met]",
-		want:           []string{"键 “expect”", "“board-dependencies-met”", "不用于 work-item", "只适用于 unit", "没有写 kind", "写 kind 可以缩小范围"},
+		want:           []string{"key 'expect'", "'board-dependencies-met'", "does not apply to work-item", "it only applies to unit", "has no kind", "setting kind narrows the scope"},
 	})
 	add(invalidCase{
 		name:           "within dependency-waiting kind work-item board expect",
@@ -776,7 +776,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: unit",
 		new:            "kind: work-item",
 		wantLineMarker: "expect: [dependencies-met, board-dependencies-met]",
-		want:           []string{"键 “expect”", "“board-dependencies-met”", "不用于 work-item", "只适用于 unit"},
+		want:           []string{"key 'expect'", "'board-dependencies-met'", "does not apply to work-item", "it only applies to unit"},
 	})
 	add(invalidCase{
 		name:           "within dependency-waiting expect event",
@@ -784,17 +784,17 @@ func TestParseInvalid(t *testing.T) {
 		old:            "after: returned",
 		new:            "after: dependency-waiting",
 		wantLineMarker: "expect: [started]",
-		want:           []string{"键 “expect”", "“started”", "dependency-waiting", "只能是 dependencies-met、board-dependencies-met"},
+		want:           []string{"key 'expect'", "'started'", "dependency-waiting", "only dependencies-met or board-dependencies-met is allowed"},
 	})
 	for _, name := range append([]string{"started", "completed", "bogus"}, derivedNames()...) {
 		if name == DependenciesMet || name == BoardDependenciesMet {
 			continue
 		}
-		want := []string{"键 “expect”", "“" + name + "”"}
+		want := []string{"key 'expect'", "'" + name + "'"}
 		if name == "bogus" {
-			want = append(want, "不认识", "只能是 dependencies-met、board-dependencies-met")
+			want = append(want, "unknown", "only dependencies-met or board-dependencies-met is allowed")
 		} else {
-			want = append(want, "不能用于 after “dependency-waiting”", "只能是 dependencies-met、board-dependencies-met")
+			want = append(want, "cannot be used with after 'dependency-waiting'", "only dependencies-met or board-dependencies-met is allowed")
 		}
 		add(invalidCase{
 			name:           "within dependency-waiting expect disallowed " + name,
@@ -809,11 +809,11 @@ func TestParseInvalid(t *testing.T) {
 		if name == TargetCIFinished {
 			continue
 		}
-		want := []string{"键 “expect”", "“" + name + "”"}
+		want := []string{"key 'expect'", "'" + name + "'"}
 		if name == "bogus" {
-			want = append(want, "不认识", "只能是 target-ci-finished")
+			want = append(want, "unknown", "only target-ci-finished is allowed")
 		} else {
-			want = append(want, "不能用于 after “target-ci-started”", "只能是 target-ci-finished")
+			want = append(want, "cannot be used with after 'target-ci-started'", "only target-ci-finished is allowed")
 		}
 		add(invalidCase{
 			name:           "within target-ci-started expect disallowed " + name,
@@ -828,11 +828,11 @@ func TestParseInvalid(t *testing.T) {
 		if name == TargetCIRecovered {
 			continue
 		}
-		want := []string{"键 “expect”", "“" + name + "”"}
+		want := []string{"key 'expect'", "'" + name + "'"}
 		if name == "bogus" {
-			want = append(want, "不认识", "只能是 target-ci-recovered")
+			want = append(want, "unknown", "only target-ci-recovered is allowed")
 		} else {
-			want = append(want, "不能用于 after “target-ci-failed”", "只能是 target-ci-recovered")
+			want = append(want, "cannot be used with after 'target-ci-failed'", "only target-ci-recovered is allowed")
 		}
 		add(invalidCase{
 			name:           "within target-ci-failed expect disallowed " + name,
@@ -849,11 +849,11 @@ func TestParseInvalid(t *testing.T) {
 		value string
 		want  []string
 	}{
-		{`"30"`, []string{"键 “limit”", "“30”", "不是合法的 Go 时长"}},
-		{"1d", []string{"键 “limit”", "“1d”", "不是合法的 Go 时长"}},
-		{"abc", []string{"键 “limit”", "“abc”", "不是合法的 Go 时长"}},
-		{"0s", []string{"键 “limit”", "“0s”", "必须大于零"}},
-		{"-1h", []string{"键 “limit”", "“-1h”", "必须大于零"}},
+		{`"30"`, []string{"key 'limit'", "'30'", "not a valid Go duration"}},
+		{"1d", []string{"key 'limit'", "'1d'", "not a valid Go duration"}},
+		{"abc", []string{"key 'limit'", "'abc'", "not a valid Go duration"}},
+		{"0s", []string{"key 'limit'", "'0s'", "must be greater than zero"}},
+		{"-1h", []string{"key 'limit'", "'-1h'", "must be greater than zero"}},
 	} {
 		add(invalidCase{
 			name:           "within limit malformed " + tc.value,
@@ -870,7 +870,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "limit: 30m",
 		new:            "limit: 30",
 		wantLineMarker: "limit: 30",
-		want:           []string{"键 “limit” 应为字符串", "Go 时长", "30m", "24h", "3x", "现在的值是“30”"},
+		want:           []string{"key 'limit' must be a string", "Go duration", "30m", "24h", "3x", "but the current value is '30'"},
 	})
 	add(invalidCase{
 		name:           "within at-least not string",
@@ -878,17 +878,17 @@ func TestParseInvalid(t *testing.T) {
 		old:            "at-least: 30m",
 		new:            "at-least: 60",
 		wantLineMarker: "at-least: 60",
-		want:           []string{"键 “at-least” 应为字符串", "Go 时长", "30m", "1h", "现在的值是“60”"},
+		want:           []string{"key 'at-least' must be a string", "Go duration", "30m", "1h", "but the current value is '60'"},
 	})
 	for _, tc := range []struct {
 		value string
 		want  string
 	}{
-		{"1e2x", "不接受指数写法"},
-		{"0x", "必须大于零"},
-		{"-1x", "不是合法的倍数"},
-		{"1.5.2x", "不是合法的倍数"},
-		{"x", "不是合法的倍数"},
+		{"1e2x", "does not accept exponent notation"},
+		{"0x", "must be greater than zero"},
+		{"-1x", "is not a valid multiple"},
+		{"1.5.2x", "is not a valid multiple"},
+		{"x", "is not a valid multiple"},
 	} {
 		add(invalidCase{
 			name:           "within limit multiple malformed " + tc.value,
@@ -896,7 +896,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "limit: 3x",
 			new:            "limit: " + tc.value,
 			wantLineMarker: "limit: " + tc.value,
-			want:           []string{"键 “limit”", "“" + tc.value + "”", tc.want},
+			want:           []string{"key 'limit'", "'" + tc.value + "'", tc.want},
 		})
 	}
 	for _, tc := range []struct {
@@ -917,7 +917,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            tc.old,
 			new:            tc.new,
 			wantLineMarker: tc.marker,
-			want:           []string{"键 “limit”", "“3x”", "after “" + tc.after + "”", "倍数只能用于事件或 target-ci-started"},
+			want:           []string{"key 'limit'", "'3x'", "after '" + tc.after + "'", "a multiple can only be used for an event or target-ci-started"},
 		})
 	}
 	add(invalidCase{
@@ -926,7 +926,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "limit: 30m",
 		new:            "limit: 3x",
 		wantLineMarker: "- after: returned",
-		want:           []string{"缺少键 “at-least”", "“3x”", "倍数时必须写"},
+		want:           []string{"missing key 'at-least'", "'3x'", "it is required when limit value"},
 	})
 	add(invalidCase{
 		name:           "within at-least forbidden for fixed",
@@ -934,7 +934,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    tell: [assignee]\n",
 		new:            "    at-least: 1h\n    tell: [assignee]\n",
 		wantLineMarker: "at-least: 1h",
-		want:           []string{"键 “at-least” 的取值 “1h” 不能写", "limit 的取值 “30m” 不是倍数"},
+		want:           []string{"key 'at-least' value '1h' cannot be set", "limit value '30m' is not a multiple"},
 	})
 	for _, value := range []string{"0s", "-1h", `"30"`} {
 		add(invalidCase{
@@ -943,7 +943,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "at-least: 30m",
 			new:            "at-least: " + value,
 			wantLineMarker: "at-least: " + value,
-			want:           []string{"键 “at-least”", "“" + strings.Trim(value, `"`) + "”"},
+			want:           []string{"key 'at-least'", "'" + strings.Trim(value, `"`) + "'"},
 		})
 	}
 	add(invalidCase{
@@ -952,7 +952,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "at-least: 30m",
 		new:            "at-least: 3x",
 		wantLineMarker: "at-least: 3x",
-		want:           []string{"键 “at-least”", "“3x”", "不能是倍数"},
+		want:           []string{"key 'at-least'", "'3x'", "cannot be a multiple"},
 	})
 
 	// Within tell.
@@ -962,7 +962,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [assignee]",
 		new:            "tell: []",
 		wantLineMarker: "tell: []",
-		want:           []string{"键 “tell” 不能是空列表"},
+		want:           []string{"key 'tell' cannot be an empty list"},
 	})
 	add(invalidCase{
 		name:           "within tell duplicate",
@@ -970,7 +970,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [assignee]",
 		new:            "tell: [assignee, assignee]",
 		wantLineMarker: "tell: [assignee, assignee]",
-		want:           []string{"键 “tell”", "“assignee” 重复", "前一次在第 7 行"},
+		want:           []string{"key 'tell'", "'assignee' is duplicated", "the previous one is on line 7"},
 	})
 	add(invalidCase{
 		name:           "within tell unknown role",
@@ -978,7 +978,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [assignee]",
 		new:            "tell: [bot]",
 		wantLineMarker: "tell: [bot]",
-		want:           []string{"键 “tell”", "“bot” 不认识", "owner 或 assignee"},
+		want:           []string{"key 'tell'", "'bot' is unknown", "must be owner or assignee"},
 	})
 	add(invalidCase{
 		name:           "within tell item not string",
@@ -986,7 +986,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [assignee]",
 		new:            "tell: [true]",
 		wantLineMarker: "tell: [true]",
-		want:           []string{"键 “tell” 的列表项应为字符串", "“true”"},
+		want:           []string{"list items of key 'tell' must be strings", "'true'"},
 	})
 	add(invalidCase{
 		name:           "within tell not a list",
@@ -994,7 +994,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [assignee]",
 		new:            "tell: assignee",
 		wantLineMarker: "tell: assignee",
-		want:           []string{"键 “tell” 应为列表", "“assignee”"},
+		want:           []string{"key 'tell' must be a list", "'assignee'"},
 	})
 	for _, tc := range []struct {
 		base  string
@@ -1012,7 +1012,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            tc.old,
 			new:            tc.new,
 			wantLineMarker: tc.new,
-			want:           []string{"键 “tell”", tc.new[len("tell: "):], "只能是 [owner]", tc.after},
+			want:           []string{"key 'tell'", tc.new[len("tell: "):], "only [owner] is allowed", tc.after},
 		})
 	}
 
@@ -1031,7 +1031,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            tc.old,
 			new:            "",
 			wantLineMarker: "  - {",
-			want:           []string{"缺少键 “" + tc.key + "”"},
+			want:           []string{"missing key '" + tc.key + "'"},
 		})
 	}
 	add(invalidCase{
@@ -1040,7 +1040,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [owner, assignee]}",
 		new:            "tell: [owner, assignee], bogus: 1}",
 		wantLineMarker: "bogus: 1",
-		want:           []string{"不认识的键 “bogus”", "event、kind、previous、same-commit、require、tell"},
+		want:           []string{"unknown key 'bogus'", "event, kind, previous, same-commit, require, tell"},
 	})
 	add(invalidCase{
 		name:           "previous missing both previous and require",
@@ -1048,7 +1048,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    previous: [started]\n",
 		new:            "",
 		wantLineMarker: "- event: submitted",
-		want:           []string{"键 “previous” 和 “require” 至少要写一个"},
+		want:           []string{"at least one of keys 'previous' and 'require' must be set"},
 	})
 
 	// Previous event and kind.
@@ -1059,7 +1059,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "event: started",
 			new:            "event: " + value,
 			wantLineMarker: "event: " + value,
-			want:           []string{"键 “event”", "“" + value + "”", "不能是 created 或 replanned"},
+			want:           []string{"key 'event'", "'" + value + "'", "cannot be created or replanned"},
 		})
 	}
 	for _, name := range derivedNames() {
@@ -1069,7 +1069,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "event: started",
 			new:            "event: " + name,
 			wantLineMarker: "event: " + name,
-			want:           []string{"键 “event”", "“" + name + "”", "推导名", "只能是事件"},
+			want:           []string{"key 'event'", "'" + name + "'", "is a derived name", "must be an event"},
 		})
 	}
 	add(invalidCase{
@@ -1078,7 +1078,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "event: started",
 		new:            "event: foo",
 		wantLineMarker: "event: foo",
-		want:           []string{"键 “event”", "“foo” 不认识", "必须是事件名"},
+		want:           []string{"key 'event'", "'foo' is unknown", "it must be an event name"},
 	})
 	add(invalidCase{
 		name:           "previous kind unknown",
@@ -1086,7 +1086,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: unit",
 		new:            "kind: module",
 		wantLineMarker: "kind: module",
-		want:           []string{"键 “kind”", "“module” 不认识"},
+		want:           []string{"key 'kind'", "'module' is unknown"},
 	})
 	add(invalidCase{
 		name:           "previous kind not applicable",
@@ -1094,7 +1094,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: unit",
 		new:            "kind: task",
 		wantLineMarker: "kind: task",
-		want:           []string{"键 “kind”", "“task”", "不能用于 event “started”", "只适用于 unit、work-item"},
+		want:           []string{"key 'kind'", "'task'", "cannot be used with event 'started'", "it only applies to unit, work-item"},
 	})
 
 	// Previous previous list.
@@ -1104,7 +1104,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "previous: [dispatched, returned]",
 		new:            "previous: []",
 		wantLineMarker: "previous: []",
-		want:           []string{"键 “previous” 不能是空列表"},
+		want:           []string{"key 'previous' cannot be an empty list"},
 	})
 	add(invalidCase{
 		name:           "previous list duplicate",
@@ -1112,7 +1112,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "previous: [dispatched, returned]",
 		new:            "previous: [dispatched, dispatched]",
 		wantLineMarker: "previous: [dispatched, dispatched]",
-		want:           []string{"键 “previous”", "“dispatched” 重复", "前一次在第 6 行"},
+		want:           []string{"key 'previous'", "'dispatched' is duplicated", "the previous one is on line 6"},
 	})
 	for _, name := range derivedNames() {
 		add(invalidCase{
@@ -1121,7 +1121,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "previous: [dispatched, returned]",
 			new:            "previous: [" + name + "]",
 			wantLineMarker: "previous: [" + name + "]",
-			want:           []string{"键 “previous”", "“" + name + "”", "推导名", "只能是事件"},
+			want:           []string{"key 'previous'", "'" + name + "'", "is a derived name", "must be an event"},
 		})
 	}
 	add(invalidCase{
@@ -1130,7 +1130,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "previous: [dispatched, returned]",
 		new:            "previous: [foo]",
 		wantLineMarker: "previous: [foo]",
-		want:           []string{"键 “previous”", "“foo” 不认识", "必须是事件名"},
+		want:           []string{"key 'previous'", "'foo' is unknown", "it must be an event name"},
 	})
 	add(invalidCase{
 		name:           "previous list item not string",
@@ -1138,7 +1138,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "previous: [dispatched, returned]",
 		new:            "previous: [1]",
 		wantLineMarker: "previous: [1]",
-		want:           []string{"键 “previous” 的列表项应为字符串", "“1”"},
+		want:           []string{"list items of key 'previous' must be strings", "'1'"},
 	})
 
 	// Previous same-commit.
@@ -1149,7 +1149,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "same-commit: true",
 			new:            "same-commit: " + value,
 			wantLineMarker: "same-commit: " + value,
-			want:           []string{"键 “same-commit” 应为布尔值 true 或 false"},
+			want:           []string{"key 'same-commit' must be boolean true or false"},
 		})
 	}
 	add(invalidCase{
@@ -1158,7 +1158,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    require: dependencies-met\n",
 		new:            "    require: dependencies-met\n    same-commit: true\n",
 		wantLineMarker: "same-commit: true",
-		want:           []string{"键 “same-commit”", "必须同时有 previous", "“true”"},
+		want:           []string{"key 'same-commit'", "cannot be set without previous", "'true'"},
 	})
 	add(invalidCase{
 		name:           "same-commit false without previous",
@@ -1166,7 +1166,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    require: dependencies-met\n",
 		new:            "    require: dependencies-met\n    same-commit: false\n",
 		wantLineMarker: "same-commit: false",
-		want:           []string{"键 “same-commit”", "必须同时有 previous", "“false”"},
+		want:           []string{"key 'same-commit'", "cannot be set without previous", "'false'"},
 	})
 
 	// Previous require positions.
@@ -1176,7 +1176,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "event: started",
 		new:            "event: submitted",
 		wantLineMarker: "require: dependencies-met",
-		want:           []string{"键 “require”", "“dependencies-met”", "只能写在 event 是 started 的规则里", "“submitted”"},
+		want:           []string{"key 'require'", "'dependencies-met'", "can only be written in a rule whose event is started", "'submitted'"},
 	})
 	add(invalidCase{
 		name:           "require board-dependencies-met wrong event",
@@ -1184,7 +1184,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "require: dependencies-met",
 		new:            "require: board-dependencies-met",
 		wantLineMarker: "require: board-dependencies-met",
-		want:           []string{"键 “require”", "“board-dependencies-met”", "只能写在 event 是 boarded 的规则里"},
+		want:           []string{"key 'require'", "'board-dependencies-met'", "can only be written in a rule whose event is boarded"},
 	})
 	add(invalidCase{
 		name:           "require children-ended missing kind",
@@ -1192,7 +1192,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "    kind: task\n",
 		new:            "",
 		wantLineMarker: "require: children-ended",
-		want:           []string{"键 “require”", "“children-ended”", "必须写 kind: task"},
+		want:           []string{"key 'require'", "'children-ended'", "kind: task is required"},
 	})
 	add(invalidCase{
 		name:           "require children-ended kind unit",
@@ -1200,7 +1200,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: task",
 		new:            "kind: unit",
 		wantLineMarker: "require: children-ended",
-		want:           []string{"键 “require”", "“children-ended”", "现在的 kind 是 “unit”"},
+		want:           []string{"key 'require'", "'children-ended'", "the current kind is 'unit'"},
 	})
 	add(invalidCase{
 		name:           "require children-ended wrong event",
@@ -1208,14 +1208,14 @@ func TestParseInvalid(t *testing.T) {
 		old:            "event: completed",
 		new:            "event: withdrawn",
 		wantLineMarker: "require: children-ended",
-		want:           []string{"键 “require”", "“children-ended”", "现在的 event 是 “withdrawn”"},
+		want:           []string{"key 'require'", "'children-ended'", "the current event is 'withdrawn'"},
 	})
 	for _, name := range []string{DependencyWaiting, UnitDispatched, TargetCIStarted, TargetCIFinished, TargetCIFailed, TargetCIRecovered, "foo"} {
-		want := []string{"键 “require”", "“" + name + "”"}
+		want := []string{"key 'require'", "'" + name + "'"}
 		if name == "foo" {
-			want = append(want, "不认识", "只能是 dependencies-met、board-dependencies-met 或 children-ended")
+			want = append(want, "unknown", "it must be dependencies-met, board-dependencies-met or children-ended")
 		} else {
-			want = append(want, "不能用于 require", "dependencies-met、board-dependencies-met 或 children-ended")
+			want = append(want, "cannot be used for require", "dependencies-met, board-dependencies-met or children-ended")
 		}
 		add(invalidCase{
 			name:           "require disallowed value " + name,
@@ -1243,7 +1243,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            tc.old,
 			new:            "",
 			wantLineMarker: "  - {",
-			want:           []string{"缺少键 “" + tc.key + "”"},
+			want:           []string{"missing key '" + tc.key + "'"},
 		})
 	}
 	add(invalidCase{
@@ -1252,7 +1252,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "by: assignee}",
 		new:            "by: assignee, bogus: 1}",
 		wantLineMarker: "bogus: 1",
-		want:           []string{"不认识的键 “bogus”", "event、kind、state、by"},
+		want:           []string{"unknown key 'bogus'", "event, kind, state, by"},
 	})
 
 	// Issue-state event, kind, state, by.
@@ -1266,7 +1266,7 @@ func TestParseInvalid(t *testing.T) {
 			old:            "event: submitted",
 			new:            "event: " + name,
 			wantLineMarker: "event: " + name,
-			want:           []string{"键 “event”", "“" + name + "”", "不能用于 issue-state", "只能是事件名或 unit-dispatched"},
+			want:           []string{"key 'event'", "'" + name + "'", "cannot be used for issue-state", "it must be an event name or unit-dispatched"},
 		})
 	}
 	add(invalidCase{
@@ -1275,7 +1275,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "event: submitted",
 		new:            "event: foo",
 		wantLineMarker: "event: foo",
-		want:           []string{"键 “event”", "“foo” 不认识", "必须是事件名或 unit-dispatched"},
+		want:           []string{"key 'event'", "'foo' is unknown", "it must be an event name or unit-dispatched"},
 	})
 	add(invalidCase{
 		name:           "issue-state kind unknown",
@@ -1283,7 +1283,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: unit",
 		new:            "kind: module",
 		wantLineMarker: "kind: module",
-		want:           []string{"键 “kind”", "“module” 不认识"},
+		want:           []string{"key 'kind'", "'module' is unknown"},
 	})
 	add(invalidCase{
 		name:           "issue-state kind not applicable",
@@ -1291,7 +1291,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: unit",
 		new:            "kind: task",
 		wantLineMarker: "kind: task",
-		want:           []string{"键 “kind”", "“task”", "不能用于 event “submitted”", "只适用于 unit"},
+		want:           []string{"key 'kind'", "'task'", "cannot be used with event 'submitted'", "it only applies to unit"},
 	})
 	add(invalidCase{
 		name:           "issue-state unit-dispatched kind not task",
@@ -1299,7 +1299,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "kind: task",
 		new:            "kind: unit",
 		wantLineMarker: "kind: unit",
-		want:           []string{"键 “kind”", "“unit”", "不能用于 event “unit-dispatched”", "只适用于 task"},
+		want:           []string{"key 'kind'", "'unit'", "cannot be used with event 'unit-dispatched'", "it only applies to task"},
 	})
 	add(invalidCase{
 		name:           "issue-state state empty list",
@@ -1307,7 +1307,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "state: [needs-acceptance]",
 		new:            "state: []",
 		wantLineMarker: "state: []",
-		want:           []string{"键 “state” 不能是空列表"},
+		want:           []string{"key 'state' cannot be an empty list"},
 	})
 	add(invalidCase{
 		name:           "issue-state state duplicate",
@@ -1315,7 +1315,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "state: [needs-acceptance]",
 		new:            "state: [needs-acceptance, needs-acceptance]",
 		wantLineMarker: "state: [needs-acceptance, needs-acceptance]",
-		want:           []string{"键 “state”", "“needs-acceptance” 重复", "前一次在第 7 行"},
+		want:           []string{"key 'state'", "'needs-acceptance' is duplicated", "the previous one is on line 7"},
 	})
 	add(invalidCase{
 		name:           "issue-state state unknown label",
@@ -1323,7 +1323,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "state: [needs-acceptance]",
 		new:            "state: [unknown]",
 		wantLineMarker: "state: [unknown]",
-		want:           []string{"键 “state”", "“unknown” 不在 status-labels 里，也不是 none"},
+		want:           []string{"key 'state'", "'unknown' is not in status-labels and is not none"},
 	})
 	add(invalidCase{
 		name:           "issue-state state item not string",
@@ -1331,7 +1331,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "state: [needs-acceptance]",
 		new:            "state: [1]",
 		wantLineMarker: "state: [1]",
-		want:           []string{"键 “state” 的列表项应为字符串", "“1”"},
+		want:           []string{"list items of key 'state' must be strings", "'1'"},
 	})
 	add(invalidCase{
 		name:           "issue-state state empty string",
@@ -1339,7 +1339,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "state: [needs-acceptance]",
 		new:            `state: [""]`,
 		wantLineMarker: `state: [""]`,
-		want:           []string{"键 “state”", "不能是空字符串", "status-labels", "none"},
+		want:           []string{"key 'state'", "cannot be an empty string", "status-labels", "none"},
 	})
 	add(invalidCase{
 		name:           "issue-state by unknown role",
@@ -1347,7 +1347,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "by: assignee",
 		new:            "by: bot",
 		wantLineMarker: "by: bot",
-		want:           []string{"键 “by”", "“bot” 不认识", "owner 或 assignee"},
+		want:           []string{"key 'by'", "'bot' is unknown", "must be owner or assignee"},
 	})
 	add(invalidCase{
 		name:           "issue-state by wrong type",
@@ -1355,7 +1355,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "by: assignee",
 		new:            "by: 123",
 		wantLineMarker: "by: 123",
-		want:           []string{"键 “by” 应为字符串", "“123”"},
+		want:           []string{"key 'by' must be a string", "'123'"},
 	})
 
 	// Issue-state without usable status-labels.
@@ -1365,7 +1365,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "status-labels: [in-progress, needs-info, needs-acceptance]\n",
 		new:            "",
 		wantLineMarker: "within: []",
-		want:           []string{"缺少顶层键", "“status-labels”"},
+		want:           []string{"missing top-level key", "'status-labels'"},
 	})
 	add(invalidCase{
 		name:           "issue-state with status-labels not a list",
@@ -1373,7 +1373,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "status-labels: [in-progress, needs-info, needs-acceptance]",
 		new:            "status-labels: in-progress",
 		wantLineMarker: "status-labels: in-progress",
-		want:           []string{"键 “status-labels” 应为列表", "“in-progress”"},
+		want:           []string{"key 'status-labels' must be a list", "'in-progress'"},
 	})
 
 	// Duplicate rules.
@@ -1384,7 +1384,7 @@ func TestParseInvalid(t *testing.T) {
 		new:            "  - after: returned\n    kind: unit\n    expect: [started]\n    limit: 1h\n    tell: [assignee]\nprevious: []\n",
 		wantLineMarker: "  - after: returned",
 		wantLineOcc:    2,
-		want:           []string{"within 规则重复", "前一条在第 3 行"},
+		want:           []string{"duplicate within rule", "the previous one is on line 3"},
 	})
 	add(invalidCase{
 		name:           "issue-state misspelled kind is not duplicate",
@@ -1392,7 +1392,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state:\n  - event: started\n    kind: unti\n    state: [none]\n    by: owner\n  - event: started\n    kind: work-item\n    state: [none]\n    by: assignee\n",
 		wantLineMarker: "kind: unti",
-		want:           []string{"键 “kind”", "“unti” 不认识"},
+		want:           []string{"key 'kind'", "'unti' is unknown"},
 	})
 	add(invalidCase{
 		name:           "previous misspelled kind is not duplicate",
@@ -1400,7 +1400,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "previous: []\n",
 		new:            "previous:\n  - event: completed\n    kind: unti\n    previous: [withdrawn]\n    tell: [owner]\n  - event: completed\n    kind: task\n    previous: [withdrawn]\n    tell: [owner]\n",
 		wantLineMarker: "kind: unti",
-		want:           []string{"键 “kind”", "“unti” 不认识"},
+		want:           []string{"key 'kind'", "'unti' is unknown"},
 	})
 	add(invalidCase{
 		name:           "within misspelled tell role is not duplicate",
@@ -1408,7 +1408,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "within: []\n",
 		new:            "within:\n  - {after: returned, expect: [started], limit: 30m, tell: [owner]}\n  - {after: returned, expect: [started], limit: 30m, tell: [owner, asignee]}\n",
 		wantLineMarker: "asignee",
-		want:           []string{"键 “tell”", "“asignee” 不认识", "owner 或 assignee"},
+		want:           []string{"key 'tell'", "'asignee' is unknown", "must be owner or assignee"},
 	})
 	add(invalidCase{
 		name:           "previous duplicate through parse",
@@ -1417,7 +1417,7 @@ func TestParseInvalid(t *testing.T) {
 		new:            "previous:\n  - event: completed\n    previous: [withdrawn]\n    tell: [owner]\n  - event: completed\n    kind: task\n    previous: [withdrawn]\n    tell: [assignee]\n",
 		wantLineMarker: "- event: completed",
 		wantLineOcc:    2,
-		want:           []string{"previous 规则重复", "前一条在第 4 行"},
+		want:           []string{"duplicate previous rule", "the previous one is on line 4"},
 	})
 	add(invalidCase{
 		name:           "issue-state duplicate through parse",
@@ -1426,7 +1426,7 @@ func TestParseInvalid(t *testing.T) {
 		new:            "issue-state:\n  - event: started\n    state: [none]\n    by: owner\n  - event: started\n    kind: work-item\n    state: [none]\n    by: assignee\n",
 		wantLineMarker: "- event: started",
 		wantLineOcc:    2,
-		want:           []string{"issue-state 规则重复", "前一条在第 5 行"},
+		want:           []string{"duplicate issue-state rule", "the previous one is on line 5"},
 	})
 
 	runInvalidCases(t, cases)
@@ -1682,7 +1682,7 @@ func TestParseYAMLErrors(t *testing.T) {
 			if got != nil {
 				t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 			}
-			want := "1: 内容为空，必须有 status-labels、within、previous、issue-state 四个顶层键"
+			want := "1: content is empty; it must have the four top-level keys status-labels, within, previous and issue-state"
 			if err.Error() != want {
 				t.Fatalf("error = %q, want %q", err.Error(), want)
 			}
@@ -1720,7 +1720,7 @@ func TestParseYAMLErrors(t *testing.T) {
 			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 		}
 		lines := errorLines(t, err)
-		if len(lines) != 1 || !strings.HasPrefix(lines[0], "5: ") || !strings.Contains(lines[0], "第二个 YAML 文档") {
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], "5: ") || !strings.Contains(lines[0], "a second YAML document") {
 			t.Fatalf("error = %q, want second document problem on line 5", err)
 		}
 	})
@@ -1747,10 +1747,10 @@ issue-state:
 		if len(lines) != 2 {
 			t.Fatalf("got %d problems, want 2:\n%s", len(lines), err)
 		}
-		if !strings.HasPrefix(lines[0], "1: ") || !strings.Contains(lines[0], "锚点 &labels") {
+		if !strings.HasPrefix(lines[0], "1: ") || !strings.Contains(lines[0], "anchor &labels") {
 			t.Errorf("first problem = %q", lines[0])
 		}
-		if !strings.HasPrefix(lines[1], "7: ") || !strings.Contains(lines[1], "别名 *labels") {
+		if !strings.HasPrefix(lines[1], "7: ") || !strings.Contains(lines[1], "alias *labels") {
 			t.Errorf("second problem = %q", lines[1])
 		}
 	})
@@ -1766,7 +1766,7 @@ issue-state:
 			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 		}
 		lines := errorLines(t, err)
-		if len(lines) != 1 || !strings.Contains(lines[0], "锚点 &t") {
+		if len(lines) != 1 || !strings.Contains(lines[0], "anchor &t") {
 			t.Fatalf("error = %q, want one anchor problem", err)
 		}
 	})
@@ -1797,12 +1797,12 @@ issue-state: []
 			t.Fatalf("got %d problems, want 3:\n%s", len(lines), err)
 		}
 		joined := err.Error()
-		for _, want := range []string{"锚点 &base", "合并键 <<", "别名 *base"} {
+		for _, want := range []string{"anchor &base", "merge key <<", "alias *base"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("error %q does not contain %q", joined, want)
 			}
 		}
-		if strings.Contains(joined, "缺少键") {
+		if strings.Contains(joined, "missing key") {
 			t.Errorf("merge key produced missing-key problems:\n%s", err)
 		}
 		for i := 0; i < len(lines)-1; i++ {
@@ -1833,7 +1833,7 @@ issue-state: []
 			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 		}
 		lines := errorLines(t, err)
-		want := "7: 键 “limit” 重复，前一次在第 6 行"
+		want := "7: key 'limit' is duplicated; the previous one is on line 6"
 		if len(lines) != 1 || lines[0] != want {
 			t.Fatalf("error = %q, want %q", err, want)
 		}
@@ -1848,7 +1848,7 @@ issue-state: []
 		if got != nil {
 			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 		}
-		if !strings.HasPrefix(err.Error(), "1: ") || !strings.Contains(err.Error(), "顶层必须是映射") {
+		if !strings.HasPrefix(err.Error(), "1: ") || !strings.Contains(err.Error(), "the top level must be a mapping") {
 			t.Fatalf("error = %q", err)
 		}
 	})
@@ -1873,16 +1873,16 @@ issue-state: []
 		if len(lines) != 3 {
 			t.Fatalf("got %d problems, want 3:\n%s", len(lines), err)
 		}
-		if !strings.HasPrefix(lines[0], "3: ") || !strings.Contains(lines[0], "锚点 &a") {
+		if !strings.HasPrefix(lines[0], "3: ") || !strings.Contains(lines[0], "anchor &a") {
 			t.Errorf("first problem = %q", lines[0])
 		}
-		if !strings.HasPrefix(lines[1], "3: ") || !strings.Contains(lines[1], "键 “after”") || !strings.Contains(lines[1], "“foo”") {
+		if !strings.HasPrefix(lines[1], "3: ") || !strings.Contains(lines[1], "key 'after'") || !strings.Contains(lines[1], "'foo'") {
 			t.Errorf("second problem = %q", lines[1])
 		}
-		if !strings.HasPrefix(lines[2], "4: ") || !strings.Contains(lines[2], "别名 *a") {
+		if !strings.HasPrefix(lines[2], "4: ") || !strings.Contains(lines[2], "alias *a") {
 			t.Errorf("third problem = %q", lines[2])
 		}
-		if n := strings.Count(err.Error(), "“foo”"); n != 1 {
+		if n := strings.Count(err.Error(), "'foo'"); n != 1 {
 			t.Errorf("unknown after echoed %d times, want 1:\n%s", n, err)
 		}
 	})
@@ -1907,10 +1907,10 @@ issue-state: []
 		if len(lines) != 2 {
 			t.Fatalf("got %d problems, want 2:\n%s", len(lines), err)
 		}
-		if !strings.Contains(lines[0], "锚点 &v") || !strings.Contains(lines[1], "别名 *v") {
+		if !strings.Contains(lines[0], "anchor &v") || !strings.Contains(lines[1], "alias *v") {
 			t.Fatalf("problems = %q, want anchor and alias", err)
 		}
-		if strings.Contains(err.Error(), "规则重复") || strings.Contains(err.Error(), "应为字符串") {
+		if strings.Contains(err.Error(), "is duplicated") || strings.Contains(err.Error(), "must be a string") {
 			t.Fatalf("alias item caused further problems:\n%s", err)
 		}
 	})
@@ -1936,12 +1936,12 @@ issue-state: []
 			t.Fatalf("got %d problems, want 3:\n%s", len(lines), err)
 		}
 		joined := err.Error()
-		for _, want := range []string{"锚点 &a", "合并键 <<", "别名 *a"} {
+		for _, want := range []string{"anchor &a", "merge key <<", "alias *a"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("error %q does not contain %q", joined, want)
 			}
 		}
-		if strings.Contains(joined, "same-commit") || strings.Contains(joined, "必须同时有 previous") {
+		if strings.Contains(joined, "same-commit") || strings.Contains(joined, "cannot be set without previous") {
 			t.Errorf("merge key produced same-commit problem:\n%s", err)
 		}
 	})
@@ -1968,12 +1968,12 @@ issue-state: []
 			t.Fatalf("got %d problems, want 3:\n%s", len(lines), err)
 		}
 		joined := err.Error()
-		for _, want := range []string{"锚点 &t", "别名 *t", "“bogus” 不认识"} {
+		for _, want := range []string{"anchor &t", "alias *t", "'bogus' is unknown"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("error %q does not contain %q", joined, want)
 			}
 		}
-		if strings.Contains(joined, "规则重复") {
+		if strings.Contains(joined, "is duplicated") {
 			t.Errorf("alias rule reported as duplicate:\n%s", err)
 		}
 	})
@@ -1998,7 +1998,7 @@ issue-state: []
 			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 		}
 		lines := errorLines(t, err)
-		if len(lines) != 1 || !strings.Contains(lines[0], `returned\n`) || !strings.Contains(lines[0], "“after”") {
+		if len(lines) != 1 || !strings.Contains(lines[0], `returned\n`) || !strings.Contains(lines[0], "'after'") {
 			t.Fatalf("error = %q, want one escaped problem", err)
 		}
 	})
@@ -2007,7 +2007,7 @@ issue-state: []
 		t.Parallel()
 		const data = `status-labels: []
 within:
-  - after: "foo\n1: 假问题"
+  - after: "foo\n1: fake problem"
     expect: [started]
     limit: 30m
     tell: [owner]
@@ -2021,7 +2021,7 @@ issue-state: []
 		if got != nil {
 			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 		}
-		if strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "“foo\\n1: 假问题”") {
+		if strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "'foo\\n1: fake problem'") {
 			t.Fatalf("error = %q, want escaped value on one line", err)
 		}
 	})
@@ -2041,7 +2041,7 @@ issue-state: []
 		if got != nil {
 			t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 		}
-		if strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "“fo\\no”") {
+		if strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "'fo\\no'") {
 			t.Fatalf("error = %q, want escaped key on one line", err)
 		}
 	})
@@ -2080,10 +2080,10 @@ issue-state:
 		line  string
 		token []string
 	}{
-		{"3: ", []string{"缺少键 “limit”"}},
-		{"7: ", []string{"不认识的键 “bogus”"}},
-		{"9: ", []string{"键 “event”", "“created”"}},
-		{"16: ", []string{"键 “state”", "“unknown”"}},
+		{"3: ", []string{"missing key 'limit'"}},
+		{"7: ", []string{"unknown key 'bogus'"}},
+		{"9: ", []string{"key 'event'", "'created'"}},
+		{"16: ", []string{"key 'state'", "'unknown'"}},
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("got %d problems, want %d:\n%s", len(lines), len(want), err)
@@ -2137,34 +2137,34 @@ func TestParseReportsAllProblemsInOneRule(t *testing.T) {
 			name: "invalid after with unknown expect and malformed multiple",
 			rule: "{after: foo, expect: [bar, target-ci-started], limit: 3x, tell: [owner]}",
 			want: []wantProblem{
-				{3, []string{"键 “after”", "“foo”", "不认识"}},
-				{3, []string{"键 “expect”", "“bar”", "不认识"}},
-				{3, []string{"键 “expect”", "“target-ci-started”", "推导名", "不能用于 expect"}},
-				{3, []string{"缺少键 “at-least”", "“3x”"}},
+				{3, []string{"key 'after'", "'foo'", "unknown"}},
+				{3, []string{"key 'expect'", "'bar'", "unknown"}},
+				{3, []string{"key 'expect'", "'target-ci-started'", "is a derived name", "cannot be used for expect"}},
+				{3, []string{"missing key 'at-least'", "'3x'"}},
 			},
 		},
 		{
 			name: "missing after with unknown expect",
 			rule: "{expect: [bar], limit: 30m, tell: [owner]}",
 			want: []wantProblem{
-				{3, []string{"缺少键 “after”"}},
-				{3, []string{"键 “expect”", "“bar”", "不认识"}},
+				{3, []string{"missing key 'after'"}},
+				{3, []string{"key 'expect'", "'bar'", "unknown"}},
 			},
 		},
 		{
 			name: "malformed multiple without at-least",
 			rule: "{after: returned, expect: [started], limit: 0x, tell: [owner]}",
 			want: []wantProblem{
-				{3, []string{"键 “limit”", "“0x”", "必须大于零"}},
-				{3, []string{"缺少键 “at-least”", "“0x”"}},
+				{3, []string{"key 'limit'", "'0x'", "must be greater than zero"}},
+				{3, []string{"missing key 'at-least'", "'0x'"}},
 			},
 		},
 		{
 			name: "wrong-type after with unknown expect",
 			rule: "{after: 123, expect: [bar], limit: 30m, tell: [owner]}",
 			want: []wantProblem{
-				{3, []string{"键 “after” 应为字符串", "“123”"}},
-				{3, []string{"键 “expect”", "“bar”", "不认识"}},
+				{3, []string{"key 'after' must be a string", "'123'"}},
+				{3, []string{"key 'expect'", "'bar'", "unknown"}},
 			},
 		},
 	}
@@ -2202,9 +2202,9 @@ func TestParseExpectDerivedNamesWithoutValidAfter(t *testing.T) {
 		field string
 		want  []string
 	}{
-		{"missing after", "", []string{"缺少键 “after”"}},
-		{"invalid after", "after: foo, ", []string{"键 “after”", "“foo”", "不认识"}},
-		{"wrong-type after", "after: 123, ", []string{"键 “after” 应为字符串", "“123”"}},
+		{"missing after", "", []string{"missing key 'after'"}},
+		{"invalid after", "after: foo, ", []string{"key 'after'", "'foo'", "unknown"}},
+		{"wrong-type after", "after: 123, ", []string{"key 'after' must be a string", "'123'"}},
 	}
 	for _, after := range afters {
 		after := after
@@ -2222,7 +2222,7 @@ func TestParseExpectDerivedNamesWithoutValidAfter(t *testing.T) {
 				}
 				checkProblems(t, err, []wantProblem{
 					{3, after.want},
-					{3, []string{"键 “expect”", "“" + name + "”", "推导名", "不能用于 expect"}},
+					{3, []string{"key 'expect'", "'" + name + "'", "is a derived name", "cannot be used for expect"}},
 				})
 			})
 		}
@@ -2248,10 +2248,10 @@ previous: []
 issue-state: []
 `,
 			want: []wantProblem{
-				{3, []string{"键 “after”", "“retruned”", "不认识"}},
-				{4, []string{"键 “after”", "“submited”", "不认识"}},
+				{3, []string{"key 'after'", "'retruned'", "unknown"}},
+				{4, []string{"key 'after'", "'submited'", "unknown"}},
 			},
-			forbid: []string{"规则重复"},
+			forbid: []string{"is duplicated"},
 		},
 		{
 			name: "one typo and one real duplicate both reported",
@@ -2264,8 +2264,8 @@ previous: []
 issue-state: []
 `,
 			want: []wantProblem{
-				{4, []string{"within 规则重复", "前一条在第 3 行"}},
-				{5, []string{"键 “after”", "“retruned”", "不认识"}},
+				{4, []string{"duplicate within rule", "the previous one is on line 3"}},
+				{5, []string{"key 'after'", "'retruned'", "unknown"}},
 			},
 		},
 		{
@@ -2278,8 +2278,8 @@ previous: []
 issue-state: []
 `,
 			want: []wantProblem{
-				{4, []string{"键 “limit”", "“bad”", "不是合法的 Go 时长"}},
-				{4, []string{"within 规则重复", "前一条在第 3 行"}},
+				{4, []string{"key 'limit'", "'bad'", "not a valid Go duration"}},
+				{4, []string{"duplicate within rule", "the previous one is on line 3"}},
 			},
 		},
 	}
@@ -2336,13 +2336,13 @@ issue-state:
 		t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 	}
 	checkProblems(t, err, []wantProblem{
-		{1, []string{"键 “status-labels”", "应为列表", "“in-progress”"}},
-		{7, []string{"键 “state” 不能是空列表"}},
-		{11, []string{"键 “state”", "“none” 重复", "前一次在第 11 行"}},
-		{15, []string{"键 “state” 的列表项应为字符串", "“1”"}},
-		{19, []string{"键 “state” 的取值不能是空字符串"}},
+		{1, []string{"key 'status-labels'", "must be a list", "'in-progress'"}},
+		{7, []string{"key 'state' cannot be an empty list"}},
+		{11, []string{"key 'state'", "'none' is duplicated", "the previous one is on line 11"}},
+		{15, []string{"list items of key 'state' must be strings", "'1'"}},
+		{19, []string{"key 'state' value cannot be an empty string"}},
 	})
-	if strings.Contains(err.Error(), "不在 status-labels 里") {
+	if strings.Contains(err.Error(), "is not in status-labels") {
 		t.Fatalf("unusable status-labels produced membership problems:\n%s", err)
 	}
 
@@ -2363,10 +2363,10 @@ issue-state:
 		t.Fatalf("Parse returned Rules %#v with error, want nil", got)
 	}
 	checkProblems(t, err, []wantProblem{
-		{2, []string{"锚点 &l"}},
-		{3, []string{"别名 *l"}},
+		{2, []string{"anchor &l"}},
+		{3, []string{"alias *l"}},
 	})
-	if strings.Contains(err.Error(), "不在 status-labels 里") {
+	if strings.Contains(err.Error(), "is not in status-labels") {
 		t.Fatalf("alias status-labels produced membership problems:\n%s", err)
 	}
 }

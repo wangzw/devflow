@@ -16,7 +16,7 @@ type ruleLines struct {
 type duplicate struct {
 	Line    int    // line of the later rule
 	Earlier int    // line of the earlier rule
-	Message string // Chinese description of the duplication, without line numbers
+	Message string // English description of the duplication, without line numbers
 }
 
 func findDuplicates(r *Rules, lines ruleLines) []duplicate {
@@ -38,7 +38,7 @@ func findWithinDuplicates(rs []Within, lines []int) []duplicate {
 				duplicates = append(duplicates, duplicate{
 					Line:    lines[i],
 					Earlier: lines[j],
-					Message: "within 规则重复：after、kind、expect 和 tell 都相同",
+					Message: "duplicate within rule: after, kind, expect and tell are all the same",
 				})
 				break
 			}
@@ -77,7 +77,7 @@ func findPreviousDuplicates(rs []Previous, lines []int) []duplicate {
 				duplicates = append(duplicates, duplicate{
 					Line:    lines[i],
 					Earlier: lines[j],
-					Message: "previous 规则重复：两条规则用于同一种条目的同一件事",
+					Message: "duplicate previous rule: both rules apply to the same event for the same kind of item",
 				})
 				break
 			}
@@ -98,7 +98,7 @@ func findIssueStateDuplicates(rs []IssueState, lines []int) []duplicate {
 				duplicates = append(duplicates, duplicate{
 					Line:    lines[i],
 					Earlier: lines[j],
-					Message: "issue-state 规则重复：两条规则用于同一种条目的同一件事",
+					Message: "duplicate issue-state rule: both rules apply to the same event for the same kind of item",
 				})
 				break
 			}

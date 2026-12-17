@@ -193,9 +193,9 @@ func (x *judgeIndex) describe(id ledger.ItemID) string {
 	label := it.Kind.Label()
 	if it.Issue == 0 {
 		if !own && name != "" {
-			return fmt.Sprintf("%s %d（%s %s）", label, it.ID, name, it.Title)
+			return fmt.Sprintf("%s %d (%s %s)", label, it.ID, name, it.Title)
 		}
-		return fmt.Sprintf("%s %d（%s）", label, it.ID, it.Title)
+		return fmt.Sprintf("%s %d (%s)", label, it.ID, it.Title)
 	}
-	return fmt.Sprintf("%s %d（%s#%d %s）", label, it.ID, name, it.Issue, it.Title)
+	return fmt.Sprintf("%s %d (%s#%d %s)", label, it.ID, name, it.Issue, it.Title)
 }

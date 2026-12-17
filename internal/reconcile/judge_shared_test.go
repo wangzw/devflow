@@ -531,12 +531,12 @@ func TestJudgeSharedReadable(t *testing.T) {
 func TestJudgeSharedDescribe(t *testing.T) {
 	t.Parallel()
 	f := newJudgeFixture(judgeSharedNow())
-	task := f.item(ledger.KindTask, 0, 44, "任务标题")
-	unit := f.item(ledger.KindUnit, task, 45, "校验新增的配置项")
-	noIssue := f.item(ledger.KindUnit, task, 0, "无 issue 的单元")
-	f.in.Others[100] = ledger.Item{ID: 100, Project: 2, Kind: ledger.KindUnit, Issue: 7, Title: "外部单元"}
-	f.in.Others[101] = ledger.Item{ID: 101, Project: 2, Kind: ledger.KindTask, Title: "外部任务"}
-	f.in.Others[13] = ledger.Item{ID: 13, Project: 3, Kind: ledger.KindWorkItem, Title: "整理接口"}
+	task := f.item(ledger.KindTask, 0, 44, "Task title")
+	unit := f.item(ledger.KindUnit, task, 45, "Validate new config item")
+	noIssue := f.item(ledger.KindUnit, task, 0, "Unit without issue")
+	f.in.Others[100] = ledger.Item{ID: 100, Project: 2, Kind: ledger.KindUnit, Issue: 7, Title: "External unit"}
+	f.in.Others[101] = ledger.Item{ID: 101, Project: 2, Kind: ledger.KindTask, Title: "External task"}
+	f.in.Others[13] = ledger.Item{ID: 13, Project: 3, Kind: ledger.KindWorkItem, Title: "Clean up interfaces"}
 	f.in.Names[2] = "other/repo"
 	f.in.Names[3] = "example/lib"
 	x := newJudgeIndex(f.in)
@@ -545,12 +545,12 @@ func TestJudgeSharedDescribe(t *testing.T) {
 		id   ledger.ItemID
 		want string
 	}{
-		{task, fmt.Sprintf("任务 %d（example/app#44 任务标题）", task)},
-		{unit, fmt.Sprintf("单元 %d（example/app#45 校验新增的配置项）", unit)},
-		{noIssue, fmt.Sprintf("单元 %d（无 issue 的单元）", noIssue)},
-		{100, "单元 100（other/repo#7 外部单元）"},
-		{101, "任务 101（other/repo 外部任务）"},
-		{13, "工作项 13（example/lib 整理接口）"},
+		{task, fmt.Sprintf("Task %d (example/app#44 Task title)", task)},
+		{unit, fmt.Sprintf("Unit %d (example/app#45 Validate new config item)", unit)},
+		{noIssue, fmt.Sprintf("Unit %d (Unit without issue)", noIssue)},
+		{100, "Unit 100 (other/repo#7 External unit)"},
+		{101, "Task 101 (other/repo External task)"},
+		{13, "Work item 13 (example/lib Clean up interfaces)"},
 		{999, ""},
 	}
 	for _, tc := range cases {
@@ -580,13 +580,13 @@ func TestJudgeSharedFixture(t *testing.T) {
 		}
 	}
 
-	task := f.item(ledger.KindTask, 0, 44, "校验新增的配置项")
+	task := f.item(ledger.KindTask, 0, 44, "Validate new config item")
 	if task != 1 {
 		t.Errorf("first item ID = %d, want 1", task)
 	}
 	ti := judgeSharedItem(t, newJudgeIndex(f.in), task)
 	if ti.Kind != ledger.KindTask || ti.Parent != 0 || ti.Project != f.in.Project.ID ||
-		ti.Issue != 44 || ti.Title != "校验新增的配置项" {
+		ti.Issue != 44 || ti.Title != "Validate new config item" {
 		t.Errorf("task item = %+v", ti)
 	}
 	if ti.Status != ledger.EventCreated || !ti.StatusAt.Equal(now) || !ti.StepStartedAt.Equal(now) ||
@@ -605,7 +605,7 @@ func TestJudgeSharedFixture(t *testing.T) {
 			t.Errorf("ReadAt[%s] after advance = %v, want %v", s, got, f.in.Now)
 		}
 	}
-	unit := f.item(ledger.KindUnit, task, 45, "实现配置校验")
+	unit := f.item(ledger.KindUnit, task, 45, "Implement config validation")
 	if unit != 2 {
 		t.Errorf("second item ID = %d, want 2", unit)
 	}

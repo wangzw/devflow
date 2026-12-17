@@ -14,9 +14,9 @@ func TestDuplicates(t *testing.T) {
 	t.Parallel()
 
 	const (
-		withinMessage     = "within 规则重复：after、kind、expect 和 tell 都相同"
-		previousMessage   = "previous 规则重复：两条规则用于同一种条目的同一件事"
-		issueStateMessage = "issue-state 规则重复：两条规则用于同一种条目的同一件事"
+		withinMessage     = "duplicate within rule: after, kind, expect and tell are all the same"
+		previousMessage   = "duplicate previous rule: both rules apply to the same event for the same kind of item"
+		issueStateMessage = "duplicate issue-state rule: both rules apply to the same event for the same kind of item"
 	)
 
 	tests := []struct {

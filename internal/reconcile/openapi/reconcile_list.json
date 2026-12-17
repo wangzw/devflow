@@ -34,7 +34,7 @@
       "reconcileAnomaly": {
         "properties": {
           "id": {
-            "description": "异常编号",
+            "description": "Anomaly ID",
             "format": "int64",
             "type": "integer"
           },
@@ -47,26 +47,26 @@
                 "$ref": "#/components/schemas/reconcileItem"
               }
             ],
-            "description": "异常所属的条目；没有时为 null"
+            "description": "Item the anomaly belongs to; null when none"
           },
           "kind": {
-            "description": "异常的种类",
+            "description": "Anomaly kind",
             "type": "string"
           },
           "recipients": {
-            "description": "接收者的会话名，没有时为 []",
+            "description": "Session names of recipients; [] when none",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "since": {
-            "description": "异常开始被观察的时刻",
+            "description": "Time the anomaly began to be observed",
             "format": "date-time",
             "type": "string"
           },
           "text": {
-            "description": "对不上的是什么，只有事实，不含会话名",
+            "description": "What does not match, facts only and no session names",
             "type": "string"
           }
         },
@@ -75,27 +75,27 @@
       "reconcileItem": {
         "properties": {
           "id": {
-            "description": "条目编号",
+            "description": "Item ID",
             "format": "int64",
             "type": "integer"
           },
           "issue": {
-            "description": "所属项目的 issue，写成 owner/repo#编号；没有时为 null",
+            "description": "Issue in the project, written as owner/repo#number; null when none",
             "type": [
               "null",
               "string"
             ]
           },
           "kind": {
-            "description": "条目种类",
+            "description": "Item kind",
             "type": "string"
           },
           "status": {
-            "description": "状态的显示名",
+            "description": "Display name of the status",
             "type": "string"
           },
           "title": {
-            "description": "标题",
+            "description": "Title",
             "type": "string"
           }
         },
@@ -104,7 +104,7 @@
       "reconcileListOutput": {
         "properties": {
           "anomalies": {
-            "description": "当前的异常，按 since 从早到晚",
+            "description": "Current anomalies, ordered by since from earliest to latest",
             "items": {
               "$ref": "#/components/schemas/reconcileAnomaly"
             },
@@ -123,11 +123,11 @@
   "paths": {
     "/reconcile/list": {
       "get": {
-        "description": "查看当前的异常，按 since 从早到晚。写了 item 时只返回属于这个条目的异常，不含它下面的条目。project 不写时指会话的默认项目。结果截至最近一次核对。",
+        "description": "View each current anomaly ordered by since from earliest to latest. When item is given, returns only anomalies belonging to that item, excluding items under it. When project is omitted, uses the session's default project. Results are as of the latest reconciliation.",
         "operationId": "reconcile.list",
         "parameters": [
           {
-            "description": "条目，写条目引用（如 12、#41、example/app#41）；写了就只返回属于这个条目的异常，不含它下面的条目",
+            "description": "Item, written as an item reference (such as 12, #41 or example/app#41); when given, returns only anomalies belonging to this item, excluding items under it",
             "in": "query",
             "name": "item",
             "schema": {
@@ -135,7 +135,7 @@
             }
           },
           {
-            "description": "项目全名；不写时指会话的默认项目",
+            "description": "Project full name; defaults to the session's default project",
             "in": "query",
             "name": "project",
             "schema": {
@@ -152,7 +152,7 @@
                 }
               }
             },
-            "description": "当前的异常，按 since 从早到晚；没有异常时是空列表。"
+            "description": "Current anomalies, ordered by since from earliest to latest; an empty list when there are none."
           },
           "400": {
             "content": {
@@ -162,7 +162,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -172,7 +172,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -182,7 +182,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -192,7 +192,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "422": {
             "content": {
@@ -202,7 +202,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -212,7 +212,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -222,7 +222,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -232,11 +232,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "查看当前的异常",
+        "summary": "View current anomalies",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": true,

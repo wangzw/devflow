@@ -115,7 +115,7 @@ func TestJudgeTimingEventAfterBoundaries(t *testing.T) {
 	t.Parallel()
 	now := timingTestNow()
 	f := newJudgeFixture(now)
-	unit := f.item(ledger.KindUnit, 0, 7, "校验新增的配置项")
+	unit := f.item(ledger.KindUnit, 0, 7, "Validate new config item")
 	f.advance(5 * time.Minute)
 	dispatchAt := f.in.Now
 	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
@@ -139,7 +139,7 @@ func TestJudgeTimingEventAfterBoundaries(t *testing.T) {
 		Item:         unit,
 		Tell:         []rules.Role{rules.RoleOwner, rules.RoleAssignee},
 		Basis:        "from:" + dispatchAt.UTC().Format(time.RFC3339Nano),
-		Text:         "单元 1（example/app#7 校验新增的配置项）在已派发之后已过 31 分钟，没有等到开工，时限 30 分钟",
+		Text:         "Unit 1 (example/app#7 Validate new config item): 31 minutes passed since Dispatched without reaching start; limit 30 minutes",
 		Sources:      nil,
 		Grace:        false,
 	}
@@ -173,7 +173,7 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.DependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/dependencies-met/assignee,owner/item/2",
-			wantText:  "单元 2（example/app#10 等待单元）在等待单元 1（example/app#9 依赖单元）变为已落地，已过 24 小时 1 分，没有等到限制开工的依赖全部满足，时限 24 小时",
+			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking start being satisfied; limit 24 hours",
 		},
 		{
 			name:      "start only at board step",
@@ -187,7 +187,7 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.BoardDependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/board-dependencies-met/assignee,owner/item/2",
-			wantText:  "单元 2（example/app#10 等待单元）在等待单元 1（example/app#9 依赖单元）变为已落地，已过 24 小时 1 分，没有等到限制上车的依赖全部满足，时限 24 小时",
+			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking boarding being satisfied; limit 24 hours",
 		},
 		{
 			name:      "board only at start step",
@@ -201,7 +201,7 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.DependenciesMet, rules.BoardDependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/board-dependencies-met,dependencies-met/assignee,owner/item/2",
-			wantText:  "单元 2（example/app#10 等待单元）在等待单元 1（example/app#9 依赖单元）变为已落地，已过 24 小时 1 分，没有等到限制开工的依赖全部满足，时限 24 小时",
+			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking start being satisfied; limit 24 hours",
 		},
 		{
 			name:      "both at board step",
@@ -209,15 +209,15 @@ func TestJudgeTimingDependencyWaitingBoundaries(t *testing.T) {
 			expect:    []string{rules.DependenciesMet, rules.BoardDependenciesMet},
 			wantFound: true,
 			wantKey:   "dependency-waiting/unit/board-dependencies-met,dependencies-met/assignee,owner/item/2",
-			wantText:  "单元 2（example/app#10 等待单元）在等待单元 1（example/app#9 依赖单元）变为已落地，已过 24 小时 1 分，没有等到限制上车的依赖全部满足，时限 24 小时",
+			wantText:  "Unit 2 (example/app#10 Waiting unit) is waiting for Unit 1 (example/app#9 Dependency unit) to become Landed; 24 hours 1 minute passed without all dependencies blocking boarding being satisfied; limit 24 hours",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newJudgeFixture(timingTestNow())
-			dep := f.item(ledger.KindUnit, 0, 9, "依赖单元")
-			unit := f.item(ledger.KindUnit, 0, 10, "等待单元")
+			dep := f.item(ledger.KindUnit, 0, 9, "Dependency unit")
+			unit := f.item(ledger.KindUnit, 0, 10, "Waiting unit")
 			f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
 			blockedAt := f.in.Now
 			f.in.Blocking[unit] = &ledger.Blocking{
@@ -275,7 +275,7 @@ func TestJudgeTimingChildrenEndedBoundaries(t *testing.T) {
 	t.Parallel()
 	now := timingTestNow()
 	f := newJudgeFixture(now)
-	task := f.item(ledger.KindTask, 0, 1, "任务一")
+	task := f.item(ledger.KindTask, 0, 1, "Task 1")
 	u1 := f.item(ledger.KindUnit, task, 2, "u1")
 	u2 := f.item(ledger.KindUnit, task, 3, "u2")
 	f.advance(5 * time.Minute)
@@ -304,7 +304,7 @@ func TestJudgeTimingChildrenEndedBoundaries(t *testing.T) {
 	if c.Basis != "from:"+endedAt.UTC().Format(time.RFC3339Nano) {
 		t.Errorf("Basis = %q, want %v", c.Basis, endedAt)
 	}
-	wantText := "任务 1（example/app#1 任务一）在单元全部结束之后已过 1 小时 1 分，没有等到已完成，时限 1 小时"
+	wantText := "Task 1 (example/app#1 Task 1): 1 hour 1 minute passed since all units ended without reaching Completed; limit 1 hour"
 	if c.Text != wantText {
 		t.Errorf("Text = %q\nwant %q", c.Text, wantText)
 	}
@@ -322,14 +322,14 @@ func TestJudgeTimingChildrenEndedBoundaries(t *testing.T) {
 	}
 
 	noUnits := newJudgeFixture(now)
-	noUnitsTask := noUnits.item(ledger.KindTask, 0, 4, "无单元")
+	noUnitsTask := noUnits.item(ledger.KindTask, 0, 4, "No units")
 	noUnits.advance(5 * time.Hour)
 	if got := timingTestRun(noUnits, rule); len(got.Found) != 0 {
 		t.Errorf("task with no units: got %+v, want none (task %d)", got, noUnitsTask)
 	}
 
 	unfinished := newJudgeFixture(now)
-	ut := unfinished.item(ledger.KindTask, 0, 5, "未完成")
+	ut := unfinished.item(ledger.KindTask, 0, 5, "Unfinished")
 	unfinished.item(ledger.KindUnit, ut, 6, "u")
 	unfinished.advance(5 * time.Hour)
 	if got := timingTestRun(unfinished, rule); len(got.Found) != 0 {
@@ -373,7 +373,7 @@ func TestJudgeTimingTargetCIBoundaries(t *testing.T) {
 		if c.Basis != "from:"+now.UTC().Format(time.RFC3339Nano) {
 			t.Errorf("Basis = %q", c.Basis)
 		}
-		wantText := "项目 example/app 在目标分支最新一轮 CI 开始之后已过 31 分钟，没有等到目标分支最新一轮 CI 结束，时限 30 分钟"
+		wantText := "project example/app: 31 minutes passed since the latest CI run on the target branch started without the latest CI run on the target branch finishing; limit 30 minutes"
 		if c.Text != wantText {
 			t.Errorf("Text = %q\nwant %q", c.Text, wantText)
 		}
@@ -406,7 +406,7 @@ func TestJudgeTimingTargetCIBoundaries(t *testing.T) {
 		if c.Key != "target-ci-failed/-/target-ci-recovered/owner/project" {
 			t.Errorf("Key = %q", c.Key)
 		}
-		wantText := "项目 example/app 在目标分支的 CI 失败之后已过 2 小时 1 分，没有等到目标分支的 CI 恢复，时限 2 小时"
+		wantText := "project example/app: 2 hours 1 minute passed since CI on the target branch failed without CI on the target branch recovering; limit 2 hours"
 		if c.Text != wantText {
 			t.Errorf("Text = %q\nwant %q", c.Text, wantText)
 		}
@@ -566,7 +566,7 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 			atJustNo:  2*time.Hour + 14*time.Minute,
 			atExact:   2*time.Hour + 15*time.Minute,
 			atOverdue: 2*time.Hour + 16*time.Minute,
-			wantText:  "时限 2 小时 15 分",
+			wantText:  "limit 2 hours 15 minutes",
 		},
 		{
 			name:      "45m four records gives 1h floor",
@@ -576,7 +576,7 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 			atJustNo:  59 * time.Minute,
 			atExact:   time.Hour,
 			atOverdue: time.Hour + time.Minute,
-			wantText:  "时限 1 小时",
+			wantText:  "limit 1 hour",
 		},
 		{
 			name:      "10m five records gives 1h floor",
@@ -586,7 +586,7 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 			atJustNo:  59 * time.Minute,
 			atExact:   time.Hour,
 			atOverdue: time.Hour + time.Minute,
-			wantText:  "时限 1 小时",
+			wantText:  "limit 1 hour",
 		},
 		{
 			name:      "10m four records gives 1h floor",
@@ -596,7 +596,7 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 			atJustNo:  59 * time.Minute,
 			atExact:   time.Hour,
 			atOverdue: time.Hour + time.Minute,
-			wantText:  "时限 1 小时",
+			wantText:  "limit 1 hour",
 		},
 		{
 			name:      "missing usual entry uses floor",
@@ -604,14 +604,14 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 			atJustNo:  59 * time.Minute,
 			atExact:   time.Hour,
 			atOverdue: time.Hour + time.Minute,
-			wantText:  "时限 1 小时",
+			wantText:  "limit 1 hour",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newJudgeFixture(timingTestNow())
-			unit := f.item(ledger.KindUnit, 0, 7, "单元")
+			unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 			f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 			if tc.hasUsual {
 				f.in.Usual[usualKey{Kind: ledger.KindUnit, From: ledger.EventDispatched, To: timingTestName(ledger.EventStarted)}] = usual{Median: tc.median, Count: tc.count}
@@ -646,7 +646,7 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 		}
 		f.advance(time.Minute)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		if !strings.Contains(c.Text, "时限 2 小时 15 分") {
+		if !strings.Contains(c.Text, "limit 2 hours 15 minutes") {
 			t.Errorf("Text = %q, want 2h15m limit", c.Text)
 		}
 
@@ -658,7 +658,7 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 		}
 		f.advance(time.Minute)
 		c = timingTestSingle(t, timingTestRun(f, rule))
-		if !strings.Contains(c.Text, "时限 30 分钟") {
+		if !strings.Contains(c.Text, "limit 30 minutes") {
 			t.Errorf("Text = %q, want 30m floor", c.Text)
 		}
 
@@ -670,7 +670,7 @@ func TestJudgeTimingLimitMultiples(t *testing.T) {
 		}
 		f.advance(time.Minute)
 		c = timingTestSingle(t, timingTestRun(f, rule))
-		if !strings.Contains(c.Text, "时限 30 分钟") {
+		if !strings.Contains(c.Text, "limit 30 minutes") {
 			t.Errorf("Text = %q, want 30m limit", c.Text)
 		}
 	})
@@ -682,8 +682,8 @@ func TestJudgeTimingKindApplicability(t *testing.T) {
 	t.Parallel()
 	now := timingTestNow()
 	f := newJudgeFixture(now)
-	unit := f.item(ledger.KindUnit, 0, 1, "单元")
-	wi := f.item(ledger.KindWorkItem, unit, 0, "工作项")
+	unit := f.item(ledger.KindUnit, 0, 1, "Unit")
+	wi := f.item(ledger.KindWorkItem, unit, 0, "Work item")
 	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted})
 	f.record(wi, ledger.EventRecord{Event: ledger.EventStarted})
 	f.in.Usual[usualKey{Kind: ledger.KindUnit, From: ledger.EventStarted, To: timingTestName(ledger.EventSubmitted)}] = usual{Median: 45 * time.Minute, Count: 5}
@@ -703,8 +703,8 @@ func TestJudgeTimingKindApplicability(t *testing.T) {
 	}
 
 	g := newJudgeFixture(now)
-	gUnit := g.item(ledger.KindUnit, 0, 1, "单元")
-	gWI := g.item(ledger.KindWorkItem, gUnit, 0, "工作项")
+	gUnit := g.item(ledger.KindUnit, 0, 1, "Unit")
+	gWI := g.item(ledger.KindWorkItem, gUnit, 0, "Work item")
 	g.record(gUnit, ledger.EventRecord{Event: ledger.EventStarted})
 	g.record(gWI, ledger.EventRecord{Event: ledger.EventStarted})
 	unitRule := timingTestFixed(ledger.EventStarted, ledger.KindUnit, timingTestNames(ledger.EventSubmitted), 2*time.Hour, rules.RoleAssignee)
@@ -720,7 +720,7 @@ func TestJudgeTimingKindApplicability(t *testing.T) {
 func TestJudgeTimingUsualOrderAndTell(t *testing.T) {
 	t.Parallel()
 	f := newJudgeFixture(timingTestNow())
-	unit := f.item(ledger.KindUnit, 0, 7, "单元")
+	unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
 	f.in.Usual[usualKey{
 		Kind: ledger.KindUnit,
@@ -741,7 +741,7 @@ func TestJudgeTimingUsualOrderAndTell(t *testing.T) {
 	if !reflect.DeepEqual(c.Tell, []rules.Role{rules.RoleOwner, rules.RoleAssignee}) {
 		t.Errorf("Tell = %v, want rule order [owner assignee]", c.Tell)
 	}
-	wantText := "单元 1（example/app#7 单元）在已送审之后已过 2 小时 16 分，没有等到已退回或已批准，时限 2 小时 15 分"
+	wantText := "Unit 1 (example/app#7 Unit): 2 hours 16 minutes passed since Submitted without reaching Returned or Approved; limit 2 hours 15 minutes"
 	if c.Text != wantText {
 		t.Errorf("Text = %q\nwant %q", c.Text, wantText)
 	}
@@ -756,7 +756,7 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 	t.Run("single span boundaries", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(10 * time.Minute), To: now.Add(20 * time.Minute)}}
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
@@ -771,7 +771,7 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 	t.Run("before start ignored", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(-10 * time.Minute), To: now.Add(-5 * time.Minute)}}
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
@@ -782,7 +782,7 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 	t.Run("ongoing and resolved", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(10 * time.Minute)}}
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
@@ -792,7 +792,7 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 		}
 		f.in.Pendings[unit][0].To = now.Add(20 * time.Minute)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		if !strings.Contains(c.Text, "已过 2 小时 50 分") {
+		if !strings.Contains(c.Text, "2 hours 50 minutes passed") {
 			t.Errorf("resolved pending text = %q, want elapsed 2h50m", c.Text)
 		}
 	})
@@ -800,7 +800,7 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 	t.Run("crossing now", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(20 * time.Minute), To: now.Add(60 * time.Minute)}}
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
@@ -815,8 +815,8 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 	t.Run("work item merges unit pendings", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 1, "单元")
-		wi := f.item(ledger.KindWorkItem, unit, 0, "工作项")
+		unit := f.item(ledger.KindUnit, 0, 1, "Unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "Work item")
 		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted})
 		f.in.Pendings[wi] = []ledger.Span{{From: now.Add(10 * time.Minute), To: now.Add(30 * time.Minute)}}
 		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(20 * time.Minute), To: now.Add(40 * time.Minute)}}
@@ -832,7 +832,7 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 	t.Run("dependency waiting and children ended deduct pending", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Blocking[unit] = &ledger.Blocking{Step: ledger.StepStart, Since: now}
 		f.in.Pendings[unit] = []ledger.Span{{From: now.Add(2 * time.Hour), To: now.Add(4 * time.Hour)}}
@@ -845,7 +845,7 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 		timingTestSingle(t, timingTestRun(f, rule))
 
 		g := newJudgeFixture(now)
-		task := g.item(ledger.KindTask, 0, 8, "任务")
+		task := g.item(ledger.KindTask, 0, 8, "Task")
 		u := g.item(ledger.KindUnit, task, 9, "u")
 		g.advance(time.Minute)
 		g.record(u, ledger.EventRecord{Event: ledger.EventCompleted})
@@ -899,7 +899,7 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newJudgeFixture(now)
-			unit := f.item(ledger.KindUnit, 0, 7, "单元")
+			unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 			if tc.status != ledger.EventCreated {
 				f.record(unit, ledger.EventRecord{Event: tc.status})
 			}
@@ -931,7 +931,7 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 	t.Run("ongoing before start and crossing now", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
 
@@ -940,7 +940,7 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 		timingTestSingle(t, timingTestRun(f, rule))
 
 		f2 := newJudgeFixture(now)
-		u2 := f2.item(ledger.KindUnit, 0, 7, "单元")
+		u2 := f2.item(ledger.KindUnit, 0, 7, "Unit")
 		f2.record(u2, ledger.EventRecord{Event: ledger.EventDispatched})
 		f2.in.Blocked[u2] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: now.Add(10 * time.Minute)}}}
 		f2.advance(3 * time.Hour)
@@ -949,7 +949,7 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 		}
 
 		f3 := newJudgeFixture(now)
-		u3 := f3.item(ledger.KindUnit, 0, 7, "单元")
+		u3 := f3.item(ledger.KindUnit, 0, 7, "Unit")
 		f3.record(u3, ledger.EventRecord{Event: ledger.EventDispatched})
 		f3.in.Blocked[u3] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: now.Add(20 * time.Minute), To: now.Add(60 * time.Minute)}}}
 		f3.advance(45 * time.Minute)
@@ -967,7 +967,7 @@ func TestJudgeTimingUntimedOverlapAllFour(t *testing.T) {
 	t.Parallel()
 	now := timingTestNow()
 	f := newJudgeFixture(now)
-	unit := f.item(ledger.KindUnit, 0, 7, "单元")
+	unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved})
 	f.in.Interval = 5 * time.Minute
 	f.in.Pendings[unit] = []ledger.Span{{From: now.Add(10 * time.Minute), To: now.Add(40 * time.Minute)}}
@@ -1001,7 +1001,7 @@ func TestJudgeTimingOutageExtension(t *testing.T) {
 	t.Run("relevant source extended by interval", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded})
 		f.in.Interval = 5 * time.Minute
 		f.in.Outages = []external.Outage{
@@ -1024,7 +1024,7 @@ func TestJudgeTimingOutageExtension(t *testing.T) {
 	t.Run("outage before start ignored", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded})
 		f.in.Interval = 5 * time.Minute
 		f.in.Outages = []external.Outage{{Source: external.SourceRemote, From: now.Add(-30 * time.Minute), To: now.Add(-10 * time.Minute)}}
@@ -1036,7 +1036,7 @@ func TestJudgeTimingOutageExtension(t *testing.T) {
 	t.Run("ongoing outage freezes", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded})
 		f.in.Outages = []external.Outage{{Source: external.SourceRemote, From: now.Add(5 * time.Minute)}}
 		rule := timingTestFixed(ledger.EventBoarded, ledger.KindUnit, timingTestNames(ledger.EventLanded), time.Hour, rules.RoleOwner)
@@ -1054,7 +1054,7 @@ func TestJudgeTimingOutageExtension(t *testing.T) {
 	t.Run("ends before start with interval reaching past start", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = 5 * time.Minute
 		f.in.Outages = []external.Outage{{Source: external.SourceRemote, From: now.Add(-10 * time.Minute), To: now.Add(-2 * time.Minute)}}
@@ -1077,7 +1077,7 @@ func TestJudgeTimingGapExtension(t *testing.T) {
 	t.Run("extended and future gap ignored", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = 5 * time.Minute
 		f.in.Gaps = []ledger.Span{
@@ -1096,7 +1096,7 @@ func TestJudgeTimingGapExtension(t *testing.T) {
 	t.Run("before start ignored", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = 5 * time.Minute
 		f.in.Gaps = []ledger.Span{{From: now.Add(-30 * time.Minute), To: now.Add(-10 * time.Minute)}}
@@ -1108,7 +1108,7 @@ func TestJudgeTimingGapExtension(t *testing.T) {
 	t.Run("ongoing gap", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = 5 * time.Minute
 		f.in.Gaps = []ledger.Span{{From: now.Add(10 * time.Minute)}}
@@ -1124,7 +1124,7 @@ func TestJudgeTimingGapExtension(t *testing.T) {
 	t.Run("crossing now", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = 5 * time.Minute
 		f.in.Gaps = []ledger.Span{{From: now.Add(20 * time.Minute), To: now.Add(60 * time.Minute)}}
@@ -1140,7 +1140,7 @@ func TestJudgeTimingGapExtension(t *testing.T) {
 	t.Run("ends before start with interval reaching past start", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = 5 * time.Minute
 		f.in.Gaps = []ledger.Span{{From: now.Add(-10 * time.Minute), To: now.Add(-2 * time.Minute)}}
@@ -1163,12 +1163,12 @@ func TestJudgeTimingSourceFreeze(t *testing.T) {
 	t.Run("only matching source dependent key freezes", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		u1 := f.item(ledger.KindUnit, 0, 1, "等待上车")
+		u1 := f.item(ledger.KindUnit, 0, 1, "Waiting to board")
 		f.record(u1, ledger.EventRecord{Event: ledger.EventBoarded})
-		u2 := f.item(ledger.KindUnit, 0, 2, "已下车")
+		u2 := f.item(ledger.KindUnit, 0, 2, "Unboarded")
 		f.record(u2, ledger.EventRecord{Event: ledger.EventBoarded})
 		f.record(u2, ledger.EventRecord{Event: ledger.EventUnboarded})
-		u3 := f.item(ledger.KindUnit, 0, 3, "已撤回")
+		u3 := f.item(ledger.KindUnit, 0, 3, "Withdrawn")
 		f.record(u3, ledger.EventRecord{Event: ledger.EventBoarded})
 		f.record(u3, ledger.EventRecord{Event: ledger.EventWithdrawn})
 		f.advance(31 * time.Minute)
@@ -1189,7 +1189,7 @@ func TestJudgeTimingSourceFreeze(t *testing.T) {
 	t.Run("rule without source dependency still fires", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted})
 		f.advance(31 * time.Minute)
 		delete(f.in.Facts.ReadAt, external.SourceGitHub)
@@ -1252,7 +1252,7 @@ func TestJudgeTimingEngineerChange(t *testing.T) {
 	t.Run("re-dispatch restarts step", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 10})
 		f.advance(20 * time.Minute)
 		redispatchAt := f.in.Now
@@ -1276,7 +1276,7 @@ func TestJudgeTimingEngineerChange(t *testing.T) {
 	t.Run("eight hour sleep", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = time.Minute
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
@@ -1311,9 +1311,9 @@ func TestJudgeTimingWithdrawnUnit(t *testing.T) {
 	t.Run("work item under withdrawn and restarted unit", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		task := f.item(ledger.KindTask, 0, 1, "任务")
-		unit := f.item(ledger.KindUnit, task, 2, "单元")
-		wi := f.item(ledger.KindWorkItem, unit, 0, "工作项")
+		task := f.item(ledger.KindTask, 0, 1, "Task")
+		unit := f.item(ledger.KindUnit, task, 2, "Unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "Work item")
 		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted})
 		rule := timingTestFixed(ledger.EventStarted, ledger.KindWorkItem, timingTestNames(ledger.EventCompleted), 2*time.Hour, rules.RoleAssignee)
 		f.advance(2*time.Hour + time.Minute)
@@ -1347,7 +1347,7 @@ func TestJudgeTimingWithdrawnUnit(t *testing.T) {
 	t.Run("unit itself", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 2, "单元")
+		unit := f.item(ledger.KindUnit, 0, 2, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleOwner)
 		f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn})
@@ -1372,7 +1372,7 @@ func TestJudgeTimingDismissalRestarts(t *testing.T) {
 	t.Parallel()
 	now := timingTestNow()
 	f := newJudgeFixture(now)
-	unit := f.item(ledger.KindUnit, 0, 7, "单元")
+	unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 	rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleOwner, rules.RoleAssignee)
 	key := "dispatched/unit/started/assignee,owner/item/1"
@@ -1403,7 +1403,7 @@ func TestJudgeTimingDismissalRestarts(t *testing.T) {
 	}
 
 	g := newJudgeFixture(now)
-	u := g.item(ledger.KindUnit, 0, 8, "单元")
+	u := g.item(ledger.KindUnit, 0, 8, "Unit")
 	g.advance(10 * time.Minute)
 	start := g.in.Now
 	g.record(u, ledger.EventRecord{Event: ledger.EventDispatched})
@@ -1421,7 +1421,7 @@ func TestJudgeTimingTwoRulesSameState(t *testing.T) {
 	t.Parallel()
 	now := timingTestNow()
 	f := newJudgeFixture(now)
-	unit := f.item(ledger.KindUnit, 0, 7, "单元")
+	unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 	shortRule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
 	longRule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), time.Hour, rules.RoleOwner)
@@ -1477,7 +1477,7 @@ func TestJudgeTimingKeyAndBasisFormat(t *testing.T) {
 	t.Run("key ordering and suffix", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(timingTestNow())
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded})
 		rule := timingTestFixed(ledger.EventBoarded, "", timingTestNames(ledger.EventUnboarded, ledger.EventLanded), 30*time.Minute, rules.RoleOwner, rules.RoleAssignee)
 		f.advance(31 * time.Minute)
@@ -1493,7 +1493,7 @@ func TestJudgeTimingKeyAndBasisFormat(t *testing.T) {
 		loc := time.FixedZone("CST", 8*60*60)
 		start := time.Date(2026, 3, 4, 18, 0, 0, 123456000, loc)
 		f := newJudgeFixture(start)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, At: start})
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleOwner)
 		f.advance(31 * time.Minute)
@@ -1505,7 +1505,7 @@ func TestJudgeTimingKeyAndBasisFormat(t *testing.T) {
 	})
 }
 
-// TestJudgeTimingTextAndDurations checks Chinese text facts, event labels,
+// TestJudgeTimingTextAndDurations checks English text facts, event labels,
 // duration truncation to minutes, and absence of session names or next steps.
 func TestJudgeTimingTextAndDurations(t *testing.T) {
 	t.Parallel()
@@ -1514,12 +1514,12 @@ func TestJudgeTimingTextAndDurations(t *testing.T) {
 	t.Run("event duration and limit formatting", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "校验新增的配置项")
+		unit := f.item(ledger.KindUnit, 0, 7, "Validate new config item")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleOwner, rules.RoleAssignee)
 		f.in.Now = now.Add(42*time.Minute + 45*time.Second)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "单元 1（example/app#7 校验新增的配置项）在已派发之后已过 42 分钟，没有等到开工，时限 30 分钟"
+		want := "Unit 1 (example/app#7 Validate new config item): 42 minutes passed since Dispatched without reaching start; limit 30 minutes"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}
@@ -1531,12 +1531,12 @@ func TestJudgeTimingTextAndDurations(t *testing.T) {
 	t.Run("multi hour duration", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 2*time.Hour, rules.RoleOwner)
 		f.in.Now = now.Add(2*time.Hour + 15*time.Minute + 59*time.Second)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "单元 1（example/app#7 单元）在已派发之后已过 2 小时 15 分，没有等到开工，时限 2 小时"
+		want := "Unit 1 (example/app#7 Unit): 2 hours 15 minutes passed since Dispatched without reaching start; limit 2 hours"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}
@@ -1545,12 +1545,12 @@ func TestJudgeTimingTextAndDurations(t *testing.T) {
 	t.Run("multiple expect labels", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
 		rule := timingTestFixed(ledger.EventReturned, ledger.KindUnit, timingTestNames(ledger.EventSubmitted, ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
 		f.advance(31 * time.Minute)
 		c := timingTestSingle(t, timingTestRun(f, rule))
-		want := "单元 1（example/app#7 单元）在已退回之后已过 31 分钟，没有等到已送审或开工，时限 30 分钟"
+		want := "Unit 1 (example/app#7 Unit): 31 minutes passed since Returned without reaching Submitted or start; limit 30 minutes"
 		if c.Text != want {
 			t.Errorf("Text = %q\nwant %q", c.Text, want)
 		}
@@ -1600,7 +1600,7 @@ func TestJudgeTimingTestingFixedCases(t *testing.T) {
 	t.Run("gaps later than now and next check subtracts them", func(t *testing.T) {
 		t.Parallel()
 		f := newJudgeFixture(now)
-		unit := f.item(ledger.KindUnit, 0, 7, "单元")
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
 		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
 		f.in.Interval = time.Minute
 		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)

@@ -93,7 +93,7 @@ type issueStateWant struct {
 	by     rules.Role
 }
 
-// issueStateTable holds the open issue states of REQ-workflow-015 and REQ-workflow-016 using the label mapping in skills/devflow-workflow/SKILL.md, section "事件与 issue 状态"; REQ-workflow-037 requires the rules file to match them.
+// issueStateTable holds the open issue states of REQ-workflow-015 and REQ-workflow-016 using the label mapping in skills/devflow-workflow/SKILL.md in the event and issue state section; REQ-workflow-037 requires the rules file to match them.
 var issueStateTable = []issueStateWant{
 	{string(ledger.EventCreated), []ledger.Kind{ledger.KindUnit}, []string{rules.StateNone}, rules.RoleOwner},
 	{string(ledger.EventDispatched), []ledger.Kind{ledger.KindUnit}, []string{rules.StateNone}, rules.RoleOwner},

@@ -67,7 +67,7 @@ func (l *toolsLedger) ResolveItem(ctx context.Context, tx *gorm.DB, ref, project
 	if fn != nil {
 		return fn(ctx, tx, ref, project)
 	}
-	return ledger.Item{}, apperr.New(apperr.NotFound, "条目引用 %s 不存在", ref)
+	return ledger.Item{}, apperr.New(apperr.NotFound, "item reference %s does not exist", ref)
 }
 
 func (l *toolsLedger) AddDecision(tx *gorm.DB, d ledger.Decision) (ledger.DecisionID, error) {
@@ -166,7 +166,7 @@ func (e *toolsExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Projec
 		return fn(tx, id)
 	}
 	if !ok {
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 	}
 	return project, nil
 }
@@ -544,7 +544,7 @@ func TestToolsListEmptyAndDefaultProject(t *testing.T) {
 	f.ext.putProject(external.Project{ID: 2, Name: "other/repo"})
 
 	raised := f.clock.Now()
-	row2 := listTestInsert(t, f.db, toolsRow(t, 2, KindTargetCommitUnrecorded, "commit/abc", 0, "其他项目的异常", raised, &raised))
+	row2 := listTestInsert(t, f.db, toolsRow(t, 2, KindTargetCommitUnrecorded, "commit/abc", 0, "other project anomaly", raised, &raised))
 	f.resetAnomalyQueries()
 
 	rec := f.list(nil)
@@ -567,7 +567,7 @@ func TestToolsListEmptyAndDefaultProject(t *testing.T) {
 		if explicit == "other/repo" {
 			return external.Project{ID: 2, Name: "other/repo"}, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", explicit)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", explicit)
 	})
 	rec = f.list(url.Values{"project": {"other/repo"}})
 	out := decodeToolsList(t, rec)
@@ -596,11 +596,11 @@ func TestToolsListAnomaliesAndItems(t *testing.T) {
 		7: "architect-a",
 	})
 	f.led.putItem(ledger.Item{
-		ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "校验新增的配置项",
+		ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "Validate new config item",
 		Issue: 41, Status: ledger.EventStarted, Owner: 7, Assignee: 3,
 	})
 	f.led.putItem(ledger.Item{
-		ID: 13, Project: 1, Kind: ledger.KindWorkItem, Title: "没有 issue 的工作项",
+		ID: 13, Project: 1, Kind: ledger.KindWorkItem, Title: "Work item without issue",
 		Status: ledger.EventCreated,
 	})
 	f.led.putOwners(1, 7)
@@ -608,10 +608,10 @@ func TestToolsListAnomaliesAndItems(t *testing.T) {
 	f.ext.putProject(external.Project{ID: 1, Name: "example/app"})
 	f.ext.putProject(external.Project{ID: 2, Name: "other/repo"})
 
-	rowA := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "单元 12 的 issue 开着", base.Add(2*time.Minute), &raised, rules.RoleOwner, rules.RoleAssignee))
-	rowB := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueUnrecorded, "issue/#51", 0, "issue 没有登记：example/app#51", base.Add(time.Minute), &raised, rules.RoleOwner))
-	rowC := listTestInsert(t, f.db, toolsRow(t, 1, KindBranchMissing, "branch/12", 13, "分支缺失", base, &raised))
-	listTestInsert(t, f.db, toolsRow(t, 2, KindTargetCommitUnrecorded, "commit/abc", 0, "其他项目的异常", base, &raised, rules.RoleOwner))
+	rowA := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "Unit 12 issue is open", base.Add(2*time.Minute), &raised, rules.RoleOwner, rules.RoleAssignee))
+	rowB := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueUnrecorded, "issue/#51", 0, "issue is not recorded: example/app#51", base.Add(time.Minute), &raised, rules.RoleOwner))
+	rowC := listTestInsert(t, f.db, toolsRow(t, 1, KindBranchMissing, "branch/12", 13, "branch missing", base, &raised))
+	listTestInsert(t, f.db, toolsRow(t, 2, KindTargetCommitUnrecorded, "commit/abc", 0, "other project anomaly", base, &raised, rules.RoleOwner))
 
 	f.sess.resetCalls()
 	f.led.resetCalls()
@@ -626,10 +626,10 @@ func TestToolsListAnomaliesAndItems(t *testing.T) {
 	}
 
 	first := out.Anomalies[0]
-	if first.Kind != string(KindBranchMissing) || first.Text != "分支缺失" || !first.Since.Equal(base) {
+	if first.Kind != string(KindBranchMissing) || first.Text != "branch missing" || !first.Since.Equal(base) {
 		t.Errorf("first anomaly = %+v, want branch-missing at 15:00", first)
 	}
-	if first.Item == nil || first.Item.ID != 13 || first.Item.Kind != string(ledger.KindWorkItem) || first.Item.Title != "没有 issue 的工作项" || first.Item.Issue != nil || first.Item.Status != ledger.EventCreated.Label() {
+	if first.Item == nil || first.Item.ID != 13 || first.Item.Kind != string(ledger.KindWorkItem) || first.Item.Title != "Work item without issue" || first.Item.Issue != nil || first.Item.Status != ledger.EventCreated.Label() {
 		t.Errorf("first item = %+v, want item 13 without issue", first.Item)
 	}
 	if first.Recipients == nil || len(first.Recipients) != 0 {
@@ -645,8 +645,8 @@ func TestToolsListAnomaliesAndItems(t *testing.T) {
 	if third.Kind != string(KindIssueLeftOpen) || third.Item == nil {
 		t.Fatalf("third anomaly = %+v, want issue-left-open with item", third)
 	}
-	if third.Item.ID != 12 || third.Item.Kind != string(ledger.KindUnit) || third.Item.Title != "校验新增的配置项" || third.Item.Issue == nil || *third.Item.Issue != "example/app#41" || third.Item.Status != ledger.EventStarted.Label() {
-		t.Errorf("third item = %+v, want item 12 with issue example/app#41 and status 进行中", third.Item)
+	if third.Item.ID != 12 || third.Item.Kind != string(ledger.KindUnit) || third.Item.Title != "Validate new config item" || third.Item.Issue == nil || *third.Item.Issue != "example/app#41" || third.Item.Status != ledger.EventStarted.Label() {
+		t.Errorf("third item = %+v, want item 12 with issue example/app#41 and status In progress", third.Item)
 	}
 	if !slices.Equal(third.Recipients, []string{"engineer-1", "architect-a"}) {
 		t.Errorf("third recipients = %v, want [engineer-1 architect-a]", third.Recipients)
@@ -713,24 +713,24 @@ func TestToolsListItemQueryForms(t *testing.T) {
 	f.setCaller(9, "engineer-1")
 	f.sess.setProject(external.Project{ID: 1, Name: "example/app"})
 	f.sess.setProjectFn(func(context.Context, *gorm.DB, string) (external.Project, error) {
-		return external.Project{}, apperr.New(apperr.InvalidArgument, "会话没有默认项目")
+		return external.Project{}, apperr.New(apperr.InvalidArgument, "session has no default project")
 	})
-	f.led.putItem(ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "单元 12", Issue: 41, Status: ledger.EventStarted})
-	f.led.putItem(ledger.Item{ID: 13, Project: 1, Kind: ledger.KindWorkItem, Title: "单元 12 的工作项", Status: ledger.EventCreated})
+	f.led.putItem(ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "Unit 12", Issue: 41, Status: ledger.EventStarted})
+	f.led.putItem(ledger.Item{ID: 13, Project: 1, Kind: ledger.KindWorkItem, Title: "Work item of Unit 12", Status: ledger.EventCreated})
 	f.ext.putProject(external.Project{ID: 1, Name: "example/app"})
 	base := time.Date(2026, 1, 2, 15, 0, 0, 0, time.UTC)
 	raised := base.Add(30 * time.Minute)
-	row12 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "单元 12 的异常", base, &raised))
-	listTestInsert(t, f.db, toolsRow(t, 1, KindOverdue, "item/13", 13, "下级条目的异常", base.Add(time.Minute), &raised))
+	row12 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "Unit 12 anomaly", base, &raised))
+	listTestInsert(t, f.db, toolsRow(t, 1, KindOverdue, "item/13", 13, "child item anomaly", base.Add(time.Minute), &raised))
 	f.led.setResolveFn(func(_ context.Context, _ *gorm.DB, ref, project string) (ledger.Item, error) {
 		switch ref {
 		case "12", "#41", "example/app#41":
 			if ref == "12" && project != "" && project != "example/other" {
-				return ledger.Item{}, apperr.New(apperr.InvalidArgument, "条目 12 不属于项目 %s", project)
+				return ledger.Item{}, apperr.New(apperr.InvalidArgument, "item 12 does not belong to project %s", project)
 			}
 			return ledger.Item{ID: 12, Project: 1}, nil
 		default:
-			return ledger.Item{}, apperr.New(apperr.NotFound, "条目引用 %s 不存在", ref)
+			return ledger.Item{}, apperr.New(apperr.NotFound, "item reference %s does not exist", ref)
 		}
 	})
 
@@ -799,8 +799,8 @@ func TestToolsListConflictingProjectError(t *testing.T) {
 	f.sess.setProject(external.Project{ID: 1, Name: "example/app"})
 	base := time.Date(2026, 1, 2, 15, 0, 0, 0, time.UTC)
 	raised := base.Add(time.Minute)
-	listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "异常", base, &raised))
-	detail := "条目 12 不属于项目 example/other"
+	listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "anomaly", base, &raised))
+	detail := "item 12 does not belong to project example/other"
 	f.led.setResolveFn(func(context.Context, *gorm.DB, string, string) (ledger.Item, error) {
 		return ledger.Item{}, apperr.New(apperr.InvalidArgument, "%s", detail)
 	})
@@ -833,36 +833,36 @@ func TestToolsListErrors(t *testing.T) {
 	f.sess.setProject(external.Project{ID: 1, Name: "example/app"})
 	base := time.Date(2026, 1, 2, 15, 0, 0, 0, time.UTC)
 	raised := base.Add(time.Minute)
-	listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "异常", base, &raised))
+	listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12", 12, "anomaly", base, &raised))
 
 	t.Run("no session key", func(t *testing.T) {
 		f.sess.resetCalls()
-		f.sess.setRequireErr(apperr.New(apperr.NoSessionKey, "会话没有带标识"))
+		f.sess.setRequireErr(apperr.New(apperr.NoSessionKey, "session has no identifier"))
 		f.led.resetCalls()
 		f.ext.resetCalls()
 		f.resetAnomalyQueries()
 		rec := f.list(nil)
-		requireToolsProblem(t, rec, http.StatusUnauthorized, apperr.NoSessionKey, "会话没有带标识")
+		requireToolsProblem(t, rec, http.StatusUnauthorized, apperr.NoSessionKey, "session has no identifier")
 		f.toolsAssertNoListReads(t)
 	})
 	t.Run("not registered", func(t *testing.T) {
 		f.sess.resetCalls()
-		f.sess.setRequireErr(apperr.New(apperr.NotRegistered, "请先登记"))
+		f.sess.setRequireErr(apperr.New(apperr.NotRegistered, "register first"))
 		f.led.resetCalls()
 		f.ext.resetCalls()
 		f.resetAnomalyQueries()
 		rec := f.list(nil)
-		requireToolsProblem(t, rec, http.StatusUnauthorized, apperr.NotRegistered, "请先登记")
+		requireToolsProblem(t, rec, http.StatusUnauthorized, apperr.NotRegistered, "register first")
 		f.toolsAssertNoListReads(t)
 	})
 	t.Run("taken over", func(t *testing.T) {
 		f.sess.resetCalls()
-		f.sess.setRequireErr(apperr.New(apperr.TakenOver, "名字已被别的会话登记"))
+		f.sess.setRequireErr(apperr.New(apperr.TakenOver, "the name was registered by another session"))
 		f.led.resetCalls()
 		f.ext.resetCalls()
 		f.resetAnomalyQueries()
 		rec := f.list(nil)
-		requireToolsProblem(t, rec, http.StatusConflict, apperr.TakenOver, "名字已被别的会话登记")
+		requireToolsProblem(t, rec, http.StatusConflict, apperr.TakenOver, "the name was registered by another session")
 		f.toolsAssertNoListReads(t)
 	})
 
@@ -875,11 +875,11 @@ func TestToolsListErrors(t *testing.T) {
 		ref     string
 		project string
 	}{
-		{"item not found", apperr.NotFound, http.StatusNotFound, "条目 99 不存在", "99", ""},
-		{"issue not recorded", apperr.NotRecorded, http.StatusNotFound, "issue 没有登记：example/app#99", "#99", ""},
-		{"unknown project in item", apperr.UnknownProject, http.StatusNotFound, "项目 example/missing 没有登记", "example/missing#41", ""},
-		{"invalid item reference", apperr.InvalidArgument, http.StatusBadRequest, "条目引用 bad 的写法不对", "bad", ""},
-		{"item project mismatch", apperr.InvalidArgument, http.StatusBadRequest, "条目 12 不属于项目 example/other", "12", "example/other"},
+		{"item not found", apperr.NotFound, http.StatusNotFound, "item 99 does not exist", "99", ""},
+		{"issue not recorded", apperr.NotRecorded, http.StatusNotFound, "issue example/app#99 is not recorded", "#99", ""},
+		{"unknown project in item", apperr.UnknownProject, http.StatusNotFound, "project example/missing is not registered", "example/missing#41", ""},
+		{"invalid item reference", apperr.InvalidArgument, http.StatusBadRequest, "item reference \"bad\" is malformed", "bad", ""},
+		{"item project mismatch", apperr.InvalidArgument, http.StatusBadRequest, "item 12 does not belong to project example/other", "12", "example/other"},
 	}
 	for _, tc := range resolveCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -918,8 +918,8 @@ func TestToolsListErrors(t *testing.T) {
 		detail   string
 		explicit string
 	}{
-		{"unknown project", apperr.UnknownProject, http.StatusNotFound, "项目 example/missing 没有登记", "example/missing"},
-		{"no default project", apperr.InvalidArgument, http.StatusBadRequest, "会话登记时没有项目，这次调用要写明 project", ""},
+		{"unknown project", apperr.UnknownProject, http.StatusNotFound, "project example/missing is not registered", "example/missing"},
+		{"no default project", apperr.InvalidArgument, http.StatusBadRequest, "session was registered without a project; this call must specify project", ""},
 	}
 	for _, tc := range projectCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -962,7 +962,7 @@ func TestToolsListErrors(t *testing.T) {
 		f.led.fakeLedger.mu.Lock()
 		previous := f.led.getFn
 		f.led.getFn = func(*gorm.DB, ledger.ItemID) (ledger.Item, error) {
-			return ledger.Item{}, apperr.New(apperr.NotFound, "条目 12 不存在")
+			return ledger.Item{}, apperr.New(apperr.NotFound, "item 12 does not exist")
 		}
 		f.led.fakeLedger.mu.Unlock()
 		t.Cleanup(func() {
@@ -971,7 +971,7 @@ func TestToolsListErrors(t *testing.T) {
 			f.led.fakeLedger.mu.Unlock()
 		})
 		rec := f.list(url.Values{"item": {"12"}})
-		requireToolsProblem(t, rec, http.StatusNotFound, apperr.NotFound, "条目 12 不存在")
+		requireToolsProblem(t, rec, http.StatusNotFound, apperr.NotFound, "item 12 does not exist")
 	})
 
 	t.Run("project lookup error", func(t *testing.T) {
@@ -983,14 +983,14 @@ func TestToolsListErrors(t *testing.T) {
 			return ledger.Item{ID: 12, Project: 1}, nil
 		})
 		f.led.fakeLedger.mu.Lock()
-		f.led.items[12] = ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "单元 12", Issue: 41}
+		f.led.items[12] = ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "Unit 12", Issue: 41}
 		f.led.fakeLedger.mu.Unlock()
 		f.ext.setGetFn(func(*gorm.DB, external.ProjectID) (external.Project, error) {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 1 没有登记")
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project 1 is not registered")
 		})
 		t.Cleanup(func() { f.ext.setGetFn(nil) })
 		rec := f.list(url.Values{"item": {"12"}})
-		requireToolsProblem(t, rec, http.StatusNotFound, apperr.UnknownProject, "项目 1 没有登记")
+		requireToolsProblem(t, rec, http.StatusNotFound, apperr.UnknownProject, "project 1 is not registered")
 	})
 
 	t.Run("names lookup error", func(t *testing.T) {
@@ -999,11 +999,11 @@ func TestToolsListErrors(t *testing.T) {
 		f.ext.resetCalls()
 		f.resetAnomalyQueries()
 		f.led.putOwners(1, 7)
-		listTestInsert(t, f.db, toolsRow(t, 1, KindIssueUnrecorded, "issue/#99", 0, "项目异常", base.Add(time.Minute), &raised, rules.RoleOwner))
-		f.sess.setNamesErr(apperr.New(apperr.Internal, "读取会话名失败"))
+		listTestInsert(t, f.db, toolsRow(t, 1, KindIssueUnrecorded, "issue/#99", 0, "project anomaly", base.Add(time.Minute), &raised, rules.RoleOwner))
+		f.sess.setNamesErr(apperr.New(apperr.Internal, "failed to read session names"))
 		t.Cleanup(func() { f.sess.setNamesErr(nil) })
 		rec := f.list(nil)
-		requireToolsProblem(t, rec, http.StatusInternalServerError, apperr.Internal, "读取会话名失败")
+		requireToolsProblem(t, rec, http.StatusInternalServerError, apperr.Internal, "failed to read session names")
 	})
 }
 
@@ -1031,21 +1031,21 @@ func TestToolsDismiss(t *testing.T) {
 	raised := base.Add(2 * time.Minute)
 	f.sess.setProject(external.Project{ID: 1, Name: "example/app"})
 	f.sess.setNames(map[session.SessionID]string{7: "architect-a"})
-	f.led.putItem(ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "单元 12", Issue: 41, Status: ledger.EventStarted, Owner: 7, Assignee: 3})
+	f.led.putItem(ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "Unit 12", Issue: 41, Status: ledger.EventStarted, Owner: 7, Assignee: 3})
 	f.led.putOwners(1, 7)
 	f.ext.putProject(external.Project{ID: 1, Name: "example/app"})
 
-	live1 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/a", 12, "问题一", base, &raised, rules.RoleOwner))
-	live2 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/b", 12, "问题二", base.Add(time.Minute), &raised, rules.RoleOwner))
-	cleared := toolsRow(t, 1, KindIssueLeftOpen, "item/12/c", 12, "问题三", base.Add(2*time.Minute), &raised, rules.RoleOwner)
+	live1 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/a", 12, "problem one", base, &raised, rules.RoleOwner))
+	live2 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/b", 12, "problem two", base.Add(time.Minute), &raised, rules.RoleOwner))
+	cleared := toolsRow(t, 1, KindIssueLeftOpen, "item/12/c", 12, "problem three", base.Add(2*time.Minute), &raised, rules.RoleOwner)
 	clearedClearedAt := base.Add(3 * time.Minute)
 	cleared.ClearedAt = &clearedClearedAt
 	cleared = listTestInsert(t, f.db, cleared)
 	dismissedAt := base.Add(4 * time.Minute)
-	already := toolsRow(t, 1, KindIssueLeftOpen, "item/12/d", 12, "问题四", base.Add(3*time.Minute), &raised, rules.RoleOwner)
+	already := toolsRow(t, 1, KindIssueLeftOpen, "item/12/d", 12, "problem four", base.Add(3*time.Minute), &raised, rules.RoleOwner)
 	already.DismissedAt = &dismissedAt
 	already = listTestInsert(t, f.db, already)
-	remaining := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/e", 12, "未说明", base.Add(4*time.Minute), &raised, rules.RoleOwner))
+	remaining := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/e", 12, "not dismissed", base.Add(4*time.Minute), &raised, rules.RoleOwner))
 
 	f.clock.Advance(5 * time.Minute)
 	now := f.clock.Now()
@@ -1053,7 +1053,7 @@ func TestToolsDismiss(t *testing.T) {
 	f.led.resetCalls()
 	f.resetAnomalyQueries()
 
-	reason := "已知问题，暂不处理"
+	reason := "known issue, do not handle for now"
 	rec := f.dismiss(map[string]any{
 		"ids":    []int64{int64(live1.ID), int64(live2.ID), int64(cleared.ID), int64(already.ID)},
 		"reason": reason,
@@ -1101,10 +1101,10 @@ func TestToolsDismiss(t *testing.T) {
 		t.Fatalf("AddDecision calls = %d, want 1", len(decisionCalls))
 	}
 	decision := decisionCalls[0].decision
-	wantQuestion := fmt.Sprintf("%d 问题一\n%d 问题二", live1.ID, live2.ID)
+	wantQuestion := fmt.Sprintf("%d problem one\n%d problem two", live1.ID, live2.ID)
 	if decision.Project != 1 || decision.Item != 12 || decision.Question != wantQuestion ||
-		!slices.Equal(decision.Options, []string{"处理", "不处理"}) || decision.Choice != "不处理" ||
-		decision.Reason != reason || decision.Undo != "改正之后不需要撤销" || decision.By != 7 || !decision.At.Equal(now) {
+		!slices.Equal(decision.Options, []string{"Handle", "Do not handle"}) || decision.Choice != "Do not handle" ||
+		decision.Reason != reason || decision.Undo != "No undo is needed after correcting it" || decision.By != 7 || !decision.At.Equal(now) {
 		t.Errorf("decision = %+v, want project 1 item 12 question %q reason %q by 7 at %v", decision, wantQuestion, reason, now)
 	}
 	requireHandle, _, _ := f.sess.handles()
@@ -1120,7 +1120,7 @@ func TestToolsDismiss(t *testing.T) {
 	f.sess.resetCalls()
 	f.led.resetCalls()
 	f.resetAnomalyQueries()
-	rec = f.dismiss(map[string]any{"ids": []int64{int64(already.ID)}, "reason": "再说一次"})
+	rec = f.dismiss(map[string]any{"ids": []int64{int64(already.ID)}, "reason": "state it again"})
 	out = decodeToolsDismiss(t, rec)
 	if !slices.Equal(out.Dismissed, []int64{int64(already.ID)}) || out.Gone == nil || len(out.Gone) != 0 {
 		t.Errorf("repeat dismiss = %+v, want dismissed [%d] and empty gone", out, already.ID)
@@ -1137,7 +1137,7 @@ func TestToolsDismiss(t *testing.T) {
 	}
 
 	f.led.resetCalls()
-	rec = f.dismiss(map[string]any{"ids": []int64{int64(cleared.ID)}, "reason": "已知问题"})
+	rec = f.dismiss(map[string]any{"ids": []int64{int64(cleared.ID)}, "reason": "known issue"})
 	out = decodeToolsDismiss(t, rec)
 	if out.Dismissed == nil || len(out.Dismissed) != 0 || !slices.Equal(out.Gone, []int64{int64(cleared.ID)}) {
 		t.Errorf("gone-only dismiss = %+v, want empty dismissed and gone [%d]", out, cleared.ID)
@@ -1171,10 +1171,10 @@ func TestToolsDismissErrors(t *testing.T) {
 	f.setCaller(7, "architect-a")
 	base := time.Date(2026, 1, 2, 15, 0, 0, 0, time.UTC)
 	raised := base.Add(time.Minute)
-	normal := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/a", 12, "可说明", base, &raised, rules.RoleOwner))
-	unreadable := listTestInsert(t, f.db, toolsRow(t, 1, KindExternalUnreadable, "github/outage", 0, "读不到 GitHub", base, &raised, rules.RoleOwner))
-	invalidRules := listTestInsert(t, f.db, toolsRow(t, 1, KindRulesInvalid, "rules", 0, "规则无效", base, &raised, rules.RoleOwner))
-	normal2 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/b", 12, "也可说明", base, &raised, rules.RoleOwner))
+	normal := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/a", 12, "dismissible", base, &raised, rules.RoleOwner))
+	unreadable := listTestInsert(t, f.db, toolsRow(t, 1, KindExternalUnreadable, "github/outage", 0, "cannot read GitHub", base, &raised, rules.RoleOwner))
+	invalidRules := listTestInsert(t, f.db, toolsRow(t, 1, KindRulesInvalid, "rules", 0, "invalid rules", base, &raised, rules.RoleOwner))
+	normal2 := listTestInsert(t, f.db, toolsRow(t, 1, KindIssueLeftOpen, "item/12/b", 12, "also dismissible", base, &raised, rules.RoleOwner))
 
 	t.Run("require errors", func(t *testing.T) {
 		cases := []struct {
@@ -1182,16 +1182,16 @@ func TestToolsDismissErrors(t *testing.T) {
 			status int
 			detail string
 		}{
-			{apperr.NoSessionKey, http.StatusUnauthorized, "会话没有带标识"},
-			{apperr.NotRegistered, http.StatusUnauthorized, "请先登记"},
-			{apperr.TakenOver, http.StatusConflict, "名字已被别的会话登记"},
+			{apperr.NoSessionKey, http.StatusUnauthorized, "session has no identifier"},
+			{apperr.NotRegistered, http.StatusUnauthorized, "register first"},
+			{apperr.TakenOver, http.StatusConflict, "the name was registered by another session"},
 		}
 		for _, tc := range cases {
 			f.sess.resetCalls()
 			f.led.resetCalls()
 			f.resetAnomalyQueries()
 			f.sess.setRequireErr(apperr.New(tc.code, "%s", tc.detail))
-			rec := f.dismiss(map[string]any{"ids": []int64{int64(normal.ID)}, "reason": "已知问题"})
+			rec := f.dismiss(map[string]any{"ids": []int64{int64(normal.ID)}, "reason": "known issue"})
 			requireToolsProblem(t, rec, tc.status, tc.code, tc.detail)
 			requireCalls, projectCalls, namesCalls := f.sess.counts()
 			if requireCalls != 1 || projectCalls != 0 || namesCalls != 0 {
@@ -1210,8 +1210,8 @@ func TestToolsDismissErrors(t *testing.T) {
 			body       any
 			detailPart []string
 		}{
-			{"missing ids", map[string]any{"reason": "已知问题"}, []string{"ids"}},
-			{"empty ids", map[string]any{"ids": []int64{}, "reason": "已知问题"}, []string{"ids"}},
+			{"missing ids", map[string]any{"reason": "known issue"}, []string{"ids"}},
+			{"empty ids", map[string]any{"ids": []int64{}, "reason": "known issue"}, []string{"ids"}},
 			{"missing reason", map[string]any{"ids": []int64{int64(normal.ID)}}, []string{"reason"}},
 			{"blank reason", map[string]any{"ids": []int64{int64(normal.ID)}, "reason": "   "}, []string{"reason"}},
 			{"missing both", map[string]any{}, []string{"ids", "reason"}},
@@ -1244,10 +1244,10 @@ func TestToolsDismissErrors(t *testing.T) {
 		f.sess.resetCalls()
 		f.led.resetCalls()
 		f.resetAnomalyQueries()
-		f.sess.setRequireErr(apperr.New(apperr.NoSessionKey, "会话没有带标识"))
+		f.sess.setRequireErr(apperr.New(apperr.NoSessionKey, "session has no identifier"))
 		t.Cleanup(func() { f.sess.setRequireErr(nil) })
 		rec := f.dismiss(map[string]any{})
-		requireToolsProblem(t, rec, http.StatusUnauthorized, apperr.NoSessionKey, "会话没有带标识")
+		requireToolsProblem(t, rec, http.StatusUnauthorized, apperr.NoSessionKey, "session has no identifier")
 		if f.anomalyQueryCount() != 0 || len(f.led.decisionCallsSnapshot()) != 0 {
 			t.Errorf("require error before validation anomaly queries/decisions = %d/%d, want 0/0",
 				f.anomalyQueryCount(), len(f.led.decisionCallsSnapshot()))
@@ -1259,8 +1259,8 @@ func TestToolsDismissErrors(t *testing.T) {
 		f.sess.resetCalls()
 		f.led.resetCalls()
 		f.resetAnomalyQueries()
-		rec := f.dismiss(map[string]any{"ids": []int64{int64(normal.ID), 999}, "reason": "已知问题"})
-		requireToolsProblem(t, rec, http.StatusNotFound, apperr.NotFound, "不存在的异常编号：999")
+		rec := f.dismiss(map[string]any{"ids": []int64{int64(normal.ID), 999}, "reason": "known issue"})
+		requireToolsProblem(t, rec, http.StatusNotFound, apperr.NotFound, "unknown anomaly IDs: 999")
 		if len(f.led.decisionCallsSnapshot()) != 0 {
 			t.Errorf("not-found batch recorded %d decisions, want 0", len(f.led.decisionCallsSnapshot()))
 		}
@@ -1285,9 +1285,9 @@ func TestToolsDismissErrors(t *testing.T) {
 				f.resetAnomalyQueries()
 				rec := f.dismiss(map[string]any{
 					"ids":    []int64{int64(tc.row.ID), int64(normal2.ID)},
-					"reason": "已知问题",
+					"reason": "known issue",
 				})
-				wantDetail := fmt.Sprintf("不能说明原因的异常编号：%d；恢复之后自动消失", tc.row.ID)
+				wantDetail := fmt.Sprintf("anomaly IDs that cannot be dismissed with a reason: %d; they disappear automatically after recovery", tc.row.ID)
 				requireToolsProblem(t, rec, http.StatusConflict, apperr.NotDismissible, wantDetail)
 				if len(f.led.decisionCallsSnapshot()) != 0 {
 					t.Errorf("not-dismissible batch recorded %d decisions, want 0", len(f.led.decisionCallsSnapshot()))
@@ -1304,7 +1304,7 @@ func TestToolsDismissErrors(t *testing.T) {
 		f.sess.resetCalls()
 		f.led.resetCalls()
 		f.resetAnomalyQueries()
-		rec := f.dismissRaw(`{"ids":"not-a-list","reason":"已知问题"}`)
+		rec := f.dismissRaw(`{"ids":"not-a-list","reason":"known issue"}`)
 		requireToolsProblem(t, rec, http.StatusBadRequest, apperr.InvalidArgument, "")
 		if f.anomalyQueryCount() != 0 || len(f.led.decisionCallsSnapshot()) != 0 {
 			t.Errorf("invalid json anomaly queries/decisions = %d/%d, want 0/0",

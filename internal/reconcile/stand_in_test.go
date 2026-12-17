@@ -152,7 +152,7 @@ func (f *fakeLedger) Get(tx *gorm.DB, id ledger.ItemID) (ledger.Item, error) {
 		return fn(tx, id)
 	}
 	if !ok {
-		return ledger.Item{}, apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+		return ledger.Item{}, apperr.New(apperr.NotFound, "item %d does not exist", id)
 	}
 	return it, nil
 }
@@ -885,7 +885,7 @@ func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project
 	}
 	project, ok := f.projects[id]
 	if !ok {
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 	}
 	return project, nil
 }
