@@ -341,5 +341,5 @@ flowchart LR
 | [ledger](modules/design-ledger.md) | 未实现 |
 | [session](modules/design-session.md) | 未实现 |
 | [external](modules/design-external.md) | 未实现 |
-| [skill](modules/design-skill.md) | 部分实现 |
+| [skill](modules/design-skill.md) | 已实现 |
 | [testing](modules/design-testing.md) | 未实现 |

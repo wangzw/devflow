@@ -24,7 +24,7 @@ devflow 是在本机一直运行的一个服务，为几个 Claude Code 会话�
 | 通知 | 等的依赖满足了、单元落地了、issue 有新评论、目标分支的 CI 失败时，告诉负责的会话 | `notify.watch` |
 | 对账 | 拿 GitHub、git 和流程的预期与账比对，对不上的和停住太久的，作为异常告诉负责的会话 | `reconcile` 开头的工具 |
 
-会话先用 `session.register` 登记自己的名字，才能使用这些工具。用户另有一个只读的网页 Dashboard，看等自己决定的事、进展和异常。
+会话先用 `session.register` 登记自己的名字，才能使用这些工具。工具在这里写成带点的名字；在 Claude Code 里显示的名字是 `mcp__devflow__` 加工具名，其中的点换成下划线，例如 `mcp__devflow__ledger_record`，调用时用它。`train` 开头的工具由 merge-train 提供，显示名的前缀是它的 MCP 服务名，例如 `train.status` 显示为 `mcp__merge-train__train_status`。用户另有一个只读的网页 Dashboard，看等自己决定的事、进展和异常。
 
 账上的一项任务、单元或工作项叫条目，条目上登记的一件事叫事件。条目的当前状态就是最近发生的那件事，例如最近登记的是送审，它就是“已送审”。只有两种事不改变状态：计划变更，以及中途换 engineer 时的再次派发。
 
@@ -114,7 +114,7 @@ sequenceDiagram
 新会话和恢复的会话都按这个次序做：
 
 1. 查到自己在 Claude Code 里的会话名。
-2. 用这个名字调用 `session.register`，`directory` 写会话所在目录的绝对路径，`project` 写这个仓库的 `owner/repo`，从 `origin` 的地址看；不在 git 仓库里的两个都不写。服务会核对它们，所以照实际情况写，不凭记忆。恢复的会话如果换过名字，改用 `session.rename`，`to` 写现在的名字，`from` 写上次登记的名字，目录和项目照样写。出错的按下表处理。
+2. 用这个名字调用 `session.register`，`directory` 写会话所在目录的绝对路径，`project` 写这个仓库的 `owner/repo`，从 `origin` 的地址看；不在 git 仓库里的两个都不写，这样的会话没有默认项目，之后每次查询和登记都要写明 `project` 或者带项目的 issue，第 4、5 步不写项目会返回 `invalid-argument`。服务会核对它们，所以照实际情况写，不凭记忆。恢复的会话如果换过名字，改用 `session.rename`，`to` 写现在的名字，`from` 写上次登记的名字，目录和项目照样写。出错的按下表处理。
 3. 新会话按[预授权](#预授权)与用户确认，恢复的会话跳过这一步。
 4. 调用 `ledger.show`，找出自己负责的未结束条目，确认各自停在哪里。最近一件事是自己登记的，确认改 issue 和发消息这两步已经做完，不能确定的补做。返回的 `other_projects` 不为空时，对其中每个项目各查一次，`project` 写项目名。
 5. 调用 `reconcile.list`，处理发给自己的异常。`other_projects` 里的每个项目也各查一次，包括已经没有未结束条目的。
@@ -132,11 +132,15 @@ sequenceDiagram
 | `not-registered` | 还没有登记 | 登记名字 |
 | `name-in-use` | 另一个会话正在用这个名字，或者要改成的名字已经有人用过 | 停下来告诉用户，不自己换个名字登记 |
 | `taken-over` | 名字已被别的会话登记 | 停下来告诉用户，不自己重新登记，见下文 |
+| `already-registered` | 这个会话已经登记了另一个名字，或者写 `from` 时没有接回原来的会话 | 只是要改名的用 `session.rename`。恢复时先用新名字登记、因而没有接回原来条目的，先用不带 `from` 的 `session.rename` 把误建的会话改成别的名字，让出这个名字，再请用户退出并用启动脚本恢复，重新启动之后用带 `from` 的 `session.rename` 接回原来的条目，`to` 写现在的名字，`from` 写原来条目所在的那个名字，不是刚改的临时名字。退出和重新启动请用户做 |
 | `no-session-key`，或者根本没有 devflow 的工具 | 会话不是用启动脚本启动的 | 请用户退出，用启动脚本恢复 |
 | `project-mismatch` | 目录、项目和名字互相对不上 | 重新查看目录和 `origin`，写错的改正之后再登记。两项都没有写错，是名字属于另一个项目的会话，停下来告诉用户 |
 | `unknown-project` | 项目没有登记，或者仓库改名之后本机的 `origin` 还是旧地址 | 请用户登记项目或更新 `origin`，再恢复会话 |
+| `unknown-session` | `from` 写的名字没有登记过 | 按 `detail` 列出的名字核对；名单里确实没有自己以前的名字的，用现在的名字调用 `session.register` |
 
-收到 `taken-over` 而名字应当属于自己的，请用户先关掉误用名字的会话，不要给它改名，然后用原来的名字重新登记。错误里写明的名字与自己原来的不同，说明对方已经改了名：同样先关掉它，再调用 `session.rename`，`to` 写自己原来的名字，`from` 写错误里的那个名字。
+其他错误按 `detail` 写明的原因改正参数再调用。
+
+收到 `taken-over` 而名字应当属于自己的，请用户先关掉误用名字的会话，不要给它改名，然后用原来的名字重新登记。错误里写明的名字与自己原来的不同，说明对方已经改了名：同样先关掉它，再调用 `session.rename`，`to` 写自己原来的名字，`from` 写错误里的那个名字。登记或改名成功之后，照[会话启动和恢复](#会话启动和恢复)的第 4 步到第 7 步做，包括重新打开 `notify.watch`。
 
 `/clear` 或压缩上下文之后，登记仍然有效，不用重做。重读这份文件和自己的角色文件，再做第 4 步到第 7 步。`notify.watch` 一律重新打开：它可能刚好返回过，而会话已经不记得。
 
@@ -148,7 +152,7 @@ sequenceDiagram
 
    | 角色 | 预计要用的授权，项目用不到的不列 |
    |---|---|
-   | architect | 开、改、评论、加标签、关闭和重开自己条目的 issue，给出验收结论；补上项目缺少的标签和 issue 类型 |
+   | architect | 开、改、评论、加标签、关闭和重开自己条目的 issue，给出验收结论；补上项目缺少的标签和 issue 类型；没有 engineer 可换时用 `train.cancel` 取消合并段 |
    | engineer | 推送合并段的分支，调用 merge-train 的 `train.submit`、`train.retry`、`train.accept` 和 `train.cancel`；删除自己推送过的远端分支；改派给自己的 issue 的标签、写评论、关闭；部署 |
    | 两者 | 项目的 `CLAUDE.md` 或记忆里写明要用户同意的事 |
 
@@ -163,7 +167,7 @@ sequenceDiagram
 
 一个动作做完，按固定的次序告诉外界：
 
-1. 登记账：`ledger.record`。
+1. 登记账：`ledger.record`。`note` 用来写原因和改动的内容，`replanned`、`returned`、`unboarded`、`withdrawn`、`reopened` 必须写。
 2. 改 issue 状态，按下一节的对应表。
 3. 需要对方接手时，发消息给对方，写明条目和这一步的关键信息，例如提交、计划路径或原因。对方的会话名就是条目上的 `owner` 或 `assignee`。
 
@@ -210,7 +214,9 @@ issue 的状态、标签和关闭原因由 develop-convention 规定，Agent 在
 |---|---|
 | `notifications` | 按下面的步骤处理 |
 | `replaced` | 新的等待已经开着，不处理，也不重新打开 |
-| 出错，或者到了时限 | 带上最后收到的编号重新打开。服务连不上的，见[devflow 服务连不上时](#devflow-服务连不上时) |
+| [会话启动和恢复](#会话启动和恢复)的错误表里的错误码 | 按那张表处理，问题解决之前不重新打开；登记或改名成功之后，做[会话启动和恢复](#会话启动和恢复)的第 4 步到第 7 步，包括重新打开 `notify.watch` |
+| `stopping` | 按服务连不上处理，隔一段时间再打开。见[devflow 服务连不上时](#devflow-服务连不上时) |
+| 其他出错，或者到了时限 | 带上最后收到的编号重新打开。服务连不上的，见[devflow 服务连不上时](#devflow-服务连不上时) |
 
 收到通知之后：
 
@@ -224,19 +230,20 @@ issue 的状态、标签和关闭原因由 develop-convention 规定，Agent 在
 异常从通知里来，也可以用 `reconcile.list` 查看。每条异常先查清实际情况，再决定：
 
 - 确实漏了或做错了的，补上或改正。登记错的用 `ledger.delete` 删掉。漏登记的事用 `ledger.record` 补登，`before` 写明它发生在哪件事之前，填事件编号。两边对上之后，异常在下一次核对时自动消失。
-- 情况合理、不需要处理的，调用 `reconcile.dismiss` 说明原因。超过时限的异常，说明之后重新计时，到期还没有进展会再提出。
+- 情况合理、不需要处理的，调用 `reconcile.dismiss` 说明原因，`ids` 写通知里 `anomalies` 或 `reconcile.list` 里 `id` 的编号，`reason` 写原因。混进一条不能说明的，整批都不生效，返回 `not-dismissible`，去掉它再调用。超过时限的异常，说明之后重新计时，到期还没有进展会再提出。
 - 停住是因为在等对方答复的，先把消息重发一次，再说明原因。
 
 服务读不到外部系统和规则文件无效这两种异常不能说明原因，恢复之后自动消失，由 architect 告诉用户。
 
-名单上有几个会话的，按角色文件里的分工处理；分不清由谁处理时，先发消息商量。已经提出的异常不会重新通知后来接手的会话，接手的一方自己查询。
+异常的种类写在 `reconcile.list` 返回的 `kind` 里，处理办法见角色文件；收到异常通知时，用通知里 `anomalies` 的编号到 `reconcile.list` 里对应。名单上有几个会话的，按角色文件里的分工处理；分不清由谁处理时，先发消息商量。已经提出的异常不会重新通知后来接手的会话，接手的一方自己查询。
 
 ## 待定事项和决策
 
 | 情况 | 做什么 |
 |---|---|
-| 需要用户决定，或只有用户能解决，例如外部系统故障、缺少授权 | `ledger.raise`，写明背景、选项和建议，然后继续做不受影响的工作 |
+| 需要用户决定，或只有用户能解决，例如外部系统故障、缺少授权 | `ledger.raise`，`kind` 必填：要用户决定的写 `decision`，只有用户能解决的写 `blocker`。写明背景、选项和建议，然后继续做不受影响的工作 |
 | 用户给出了答复 | 听到答复的会话调用 `ledger.resolve`，写用户的答复。条目的 `owner` 和 `assignee` 收到通知，继续原来的工作 |
+| `ledger.resolve` 返回 `already-resolved` | 先看已有的结果。与刚听到的答复不一致的，告诉用户，由用户确认以哪个为准。用户确认以新的答复为准的，另用 `ledger.raise` 提一条，写明更正了哪一条待定事项，再用 `ledger.resolve` 登记新的答复，条目的 `owner` 和 `assignee` 由此收到通知 |
 | 没等用户答复，事情已经解决，例如外部故障自己恢复 | 提出它的会话调用 `ledger.resolve` 写明已解决；它不在时，由发现的会话登记。一直不结掉，条目就一直不计时 |
 | 规则和已有的结论没有规定，由 Agent 自己选了一种做法 | `ledger.decide`，写明选项、理由和怎样撤销 |
 
@@ -245,6 +252,17 @@ issue 的状态、标签和关闭原因由 develop-convention 规定，Agent 在
 待定事项和决策都要让没有参与的人看得懂：先写背景和遇到的问题，再写选项，最后写建议或选择。照规则该做的事不算决策，例如清理分支、为目标分支的失败开修复的单元。
 
 engineer 遇到要决定的事，先问条目的 `owner`。architect 能定的自己定，定不了的由 architect 提出待定事项。
+
+## 查找单元的合并段
+
+查找一个单元的合并段，按这个次序：
+
+1. 还在车上的合并段用 `train.status` 查。`segments` 里 `tag` 等于该单元 issue 号（`#41` 这种格式）的就是，按提交给 `train.submit` 的原字符串逐字相等比较，不截断也不转换；`branch`、`base`、`head` 和状态都在这里。
+2. 那里没有的，用 `train.report` 查。不写 `since`，用缺省的 30 天窗口；先用 `ledger.show` 查这个单元，在 `events[]` 里（跳过已删除的）取最近一次 `reopened` 的 `at`。在返回的 `landed` 和 `voided` 里，取 `tag` 与提交时的字符串逐字相等的项；`tag` 是提交时的原值，未提供或记录已清理的为空字符串，不会与 issue 号相等；单元重新开始过的，排除 `landed_at` 或 `voided_at` 不晚于最近一次 `reopened` 的项。剩下的项里按 `landed_at` 或 `voided_at` 取最晚的一条：在 `landed` 里就是已经落地，在 `voided` 里照它的 `reason` 处理。判为已经落地的，补登 `boarded` 时缺的 `branch` 用 `train.events` 按这一项的 `segment_id` 找 `segment_accepted` 取，读法见第 4 步。`has_more.landed` 或 `has_more.voided` 为真的，先增大 `limit`（最大 1000）重查；仍被截断的，不得按没有提交过处理。
+3. 两处都没有的，才算这一轮没有提交过。单元重新开始过的，最近一次 `reopened` 之后两处都没有的，按这一轮没有提交过处理。
+4. 只有区分作废的 `timeout` 是自己失败还是受连累、读它的失败证据，以及补登已经落地的 `boarded` 时取 `branch`，才用 `train.events` 按 `segment_id` 从头读；事件多时交给后台 agent 查。读法是 `since` 写 0，返回 `cursor-expired` 的改用它给出的 `oldest_supported_cursor`，`has_more` 为真时用 `next_cursor` 接着读。区分 `timeout` 看同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是不是 `segment_failed`；读失败证据取同一 `segment_id` 的 `segment_failed` 的 `failure`；`branch` 取同一 `segment_id` 的 `segment_accepted` 的 `branch`。
+
+`train.status`、`train.report` 或第 4 步的 `train.events` 返回 `not-found` 的，是目标分支不存在或没有登记，不按“没有提交过”处理。
 
 ## devflow 服务连不上时
 
@@ -260,7 +278,7 @@ engineer 遇到要决定的事，先问条目的 `owner`。architect 能定的�
 
 1. 重新登记名字，打开 `notify.watch`，不写 `after`，因为通知的编号从头开始。
 2. architect 用 `reconcile.list` 找出没有登记的 issue 和分支。账上还没有条目时，异常没有接收者，不会通知，要自己查。
-3. architect 把自己没有结束的工作用 `ledger.create` 重新登记，再按现状用 `ledger.record` 登记派发；engineer 登记开工和之后发生过的事。已经结束的工作不重建。
+3. architect 把自己没有结束的工作用 `ledger.create` 重新登记，再按现状用 `ledger.record` 登记派发；登记派发返回 `unknown-session` 的，说明对方还没有重新登记，发消息请它登记之后再派发。engineer 登记开工和之后发生过的事。已经结束的工作不重建。
 4. 条目编号也从头开始，会话之间提到条目时写 issue 号。
 
 ## 一个会话管几个仓库

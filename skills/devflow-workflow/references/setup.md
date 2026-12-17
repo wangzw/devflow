@@ -24,7 +24,7 @@
 | 登记项目 | 用户 | 会话的调用被拒绝，错误列出已登记的项目 |
 | 忽略工作目录 | architect | 工作分支上有没提交的文件，不能送审 |
 | issue 类型和标签 | architect，得到用户授权之后 | 改不了 issue 的状态，出现状态对不上的异常 |
-| merge-train | 用户 | 单元批准之后上不了车 |
+| merge-train 0.2.0+dev-1f495bb 或更新，它的 MCP 配置在两种会话启动的目录里都有效 | 用户 | 单元批准之后上不了车，architect 也无法确认合并列车是否恢复接收 |
 | 对外命令要不要询问 | 用户 | 没有人看着的会话停在授权提示上 |
 
 ### 登记项目
@@ -41,7 +41,7 @@ develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、�
 
 ### merge-train
 
-为目标分支安装并启动 merge-train，它的 MCP 配置在 engineer 启动的目录里有效。合并段要通过哪些检查、怎样设定，见 merge-train 的文档。
+为目标分支安装并启动 merge-train，需要 0.2.0+dev-1f495bb 或更新的版本，它的 MCP 配置在两种会话启动的目录里都有效。`train.report` 的 `landed` 和 `voided` 每一项都带提交时的 `tag` 是这里需要的能力，这个版本起提供，以前落地的合并段也有。architect 也要用它的工具：确认合并列车恢复接收，以及在没有 engineer 可换时取消合并段。合并段要通过哪些检查、怎样设定，见 merge-train 的文档。
 
 ### 对外命令
 
@@ -49,5 +49,5 @@ develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、�
 
 | 角色 | 命令，项目用不到的不算 |
 |---|---|
-| architect | `gh issue create`、`gh issue edit`、`gh issue comment`、`gh issue close`、`gh issue reopen`；用 `gh api` 设定 issue 类型和子 issue；`gh label create` |
+| architect | `gh issue create`、`gh issue edit`、`gh issue comment`、`gh issue close`、`gh issue reopen`；用 `gh api` 设定 issue 类型和子 issue；`gh label create`；merge-train 的 `train.status`、`train.events`、`train.report` 和 `train.cancel` |
 | engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；merge-train 的 `train.status`、`train.events`、`train.report`、`train.submit`、`train.retry`、`train.accept` 和 `train.cancel`；部署命令 |
