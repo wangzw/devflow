@@ -1,8 +1,11 @@
 package reconcile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -86,6 +89,7 @@ type fakeLedger struct {
 	changes      []ledger.Change
 	failures     map[string]error
 	calls        []ledgerStandInCall
+	subscribers  []chan struct{}
 }
 
 type ledgerStandInCall struct {
@@ -514,6 +518,42 @@ func (f *fakeLedger) Changes(tx *gorm.DB, after int64, limit int) ([]ledger.Chan
 	return out, nil
 }
 
+func (f *fakeLedger) LastSeq(tx *gorm.DB) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "LastSeq", Tx: tx})
+	if err := f.failure("LastSeq"); err != nil {
+		return 0, err
+	}
+	var maxSeq int64
+	for _, change := range f.changes {
+		if change.Seq > maxSeq {
+			maxSeq = change.Seq
+		}
+	}
+	return maxSeq, nil
+}
+
+func (f *fakeLedger) Subscribe() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := make(chan struct{}, 1)
+	f.subscribers = append(f.subscribers, ch)
+	return ch
+}
+
+func (f *fakeLedger) signalChanges() {
+	f.mu.Lock()
+	channels := append([]chan struct{}(nil), f.subscribers...)
+	f.mu.Unlock()
+	for _, ch := range channels {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func loadStandInDecisions(tx *gorm.DB) ([]ledger.Decision, error) {
 	var rows []standInDecisionRow
 	if err := tx.Table(standInDecisionTable).Order("id").Find(&rows).Error; err != nil {
@@ -556,12 +596,15 @@ type fakeExternal struct {
 	outageCalls []outageCall
 
 	facts          map[external.ProjectID]external.Facts
+	factsFn        func(tx *gorm.DB, project external.ProjectID) (external.Facts, error)
 	targets        map[external.ProjectID][]external.TargetCommit
 	projects       map[external.ProjectID]external.Project
 	failures       map[string]error
 	calls          []externalStandInCall
 	reachCalls     []reachStandInCall
 	notReachableFn func(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error)
+	listFn         func(tx *gorm.DB) ([]external.Project, error)
+	refreshFn      func(ctx context.Context, id external.ProjectID) error
 }
 
 type reachStandInCall struct {
@@ -627,6 +670,34 @@ func newFakeExternal() *fakeExternal {
 	return &fakeExternal{outages: make(map[external.ProjectID][]external.Outage)}
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func newTestLogger() (*syncBuffer, *slog.Logger) {
+	buf := &syncBuffer{}
+	return buf, slog.New(slog.NewTextHandler(buf, nil))
+}
+
 func (f *fakeExternal) putOutages(project external.ProjectID, outages ...external.Outage) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -655,13 +726,17 @@ func (f *fakeExternal) Outages(tx *gorm.DB, project external.ProjectID, since ti
 	return overlapping, nil
 }
 
-func (f *fakeExternal) Facts(tx *gorm.DB, project external.ProjectID) (external.Facts, error) {
+func (f *fakeExternal) putFactsFn(fn func(tx *gorm.DB, project external.ProjectID) (external.Facts, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.factsFn = fn
+}
+
+func (f *fakeExternal) Facts(tx *gorm.DB, project external.ProjectID) (external.Facts, error) {
+	f.mu.Lock()
 	f.calls = append(f.calls, externalStandInCall{Method: "Facts", Tx: tx, Project: project})
-	if err := f.failure("Facts"); err != nil {
-		return external.Facts{}, err
-	}
+	failure := f.failure("Facts")
+	fn := f.factsFn
 	facts := f.facts[project]
 	if facts.ReadAt != nil {
 		readAt := make(map[external.Source]time.Time, len(facts.ReadAt))
@@ -669,6 +744,13 @@ func (f *fakeExternal) Facts(tx *gorm.DB, project external.ProjectID) (external.
 			readAt[source] = at
 		}
 		facts.ReadAt = readAt
+	}
+	f.mu.Unlock()
+	if failure != nil {
+		return external.Facts{}, failure
+	}
+	if fn != nil {
+		return fn(tx, project)
 	}
 	return facts, nil
 }
@@ -694,14 +776,104 @@ func (f *fakeExternal) NotReachable(ctx context.Context, id external.ProjectID, 
 	f.calls = append(f.calls, externalStandInCall{Method: "NotReachable", Project: id})
 	f.reachCalls = append(f.reachCalls, reachStandInCall{Project: id, From: from, Commits: slices.Clone(commits)})
 	fn := f.notReachableFn
+	failure := f.failure("NotReachable")
 	f.mu.Unlock()
-	if err := f.failure("NotReachable"); err != nil {
-		return nil, err
+	if failure != nil {
+		return nil, failure
 	}
 	if fn != nil {
 		return fn(ctx, id, from, commits)
 	}
 	return nil, nil
+}
+
+func (f *fakeExternal) putList(fn func(tx *gorm.DB) ([]external.Project, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listFn = fn
+}
+
+func (f *fakeExternal) putRefresh(fn func(ctx context.Context, id external.ProjectID) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshFn = fn
+}
+
+func (f *fakeExternal) List(tx *gorm.DB) ([]external.Project, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, externalStandInCall{Method: "List", Tx: tx})
+	fn := f.listFn
+	failure := f.failure("List")
+	projects := make([]external.Project, 0, len(f.projects))
+	for _, project := range f.projects {
+		projects = append(projects, project)
+	}
+	f.mu.Unlock()
+	if failure != nil {
+		return nil, failure
+	}
+	if fn != nil {
+		return fn(tx)
+	}
+	slices.SortFunc(projects, func(a, b external.Project) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	return projects, nil
+}
+
+func (f *fakeExternal) Refresh(ctx context.Context, id external.ProjectID) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, externalStandInCall{Method: "Refresh", Project: id})
+	fn := f.refreshFn
+	failure := f.failure("Refresh")
+	f.mu.Unlock()
+	if failure != nil {
+		return failure
+	}
+	if fn != nil {
+		return fn(ctx, id)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// TestFakeExternalGetUnknownProject checks the fake reports an unregistered project as unknown-project.
+func TestFakeExternalGetUnknownProject(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeExternal()
+	_, err := f.Get(nil, 7)
+	code, ok := apperr.CodeOf(err)
+	if !ok || code != apperr.UnknownProject {
+		t.Fatalf("fakeExternal.Get unknown project error = %v, want unknown-project", err)
+	}
+}
+
+// TestFakeExternalNotReachableFailureReadUnderLock checks the fake reads the NotReachable failure under its lock.
+func TestFakeExternalNotReachableFailureReadUnderLock(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeExternal()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			f.failOn("NotReachable", errors.New("unavailable"))
+			f.failOn("NotReachable", nil)
+		}
+	}()
+	for range 200 {
+		_, _ = f.NotReachable(context.Background(), 1, "from", []string{"commit"})
+	}
+	<-done
 }
 
 func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project, error) {
@@ -713,7 +885,7 @@ func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project
 	}
 	project, ok := f.projects[id]
 	if !ok {
-		return external.Project{}, apperr.New(apperr.NotFound, "项目 %d 不存在", id)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
 	}
 	return project, nil
 }

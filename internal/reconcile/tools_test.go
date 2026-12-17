@@ -20,6 +20,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	speedlog "github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -1369,6 +1370,7 @@ func TestToolsModuleDeclarationAndInit(t *testing.T) {
 		(*session.Service)(nil),
 		(*ledger.Service)(nil),
 		(*notify.Service)(nil),
+		(*speedlog.Logger)(nil),
 	}
 	var gotTokens []any
 	for _, requirement := range mod.Requires {

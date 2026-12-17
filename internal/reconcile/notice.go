@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -35,33 +34,11 @@ type noticeGroup struct {
 	anomalies  []Anomaly
 }
 
-var notifiers sync.Map // *service -> notify.Service
-
-// setNotifier attaches the notify service used by check to publish notices.
-// The module wiring calls it after resolving notify.Service.
-func (s *service) setNotifier(n notify.Service) {
-	if n == nil {
-		notifiers.Delete(s)
-		return
-	}
-	notifiers.Store(s, n)
-}
-
-func (s *service) notifier() notify.Service {
-	n, ok := notifiers.Load(s)
-	if !ok {
-		return nil
-	}
-	svc, _ := n.(notify.Service)
-	return svc
-}
-
 func (s *service) publishNotice(tx *gorm.DB, n notify.Notice) error {
-	svc := s.notifier()
-	if svc == nil {
+	if s.notifier == nil {
 		return errors.New("reconcile: no notify service is attached")
 	}
-	_, err := svc.Publish(tx, n)
+	_, err := s.notifier.Publish(tx, n)
 	return err
 }
 

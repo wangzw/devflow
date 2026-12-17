@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	speedlog "github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
@@ -23,6 +27,7 @@ import (
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
 // TestModuleDeclaration checks the module's name, declared dependencies,
@@ -41,11 +46,15 @@ func TestModuleDeclaration(t *testing.T) {
 		{Token: (*session.Service)(nil)},
 		{Token: (*ledger.Service)(nil)},
 		{Token: (*notify.Service)(nil)},
+		{Token: (*speedlog.Logger)(nil), Optional: true},
 	}
 	if !reflect.DeepEqual(m.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", m.Requires, wantRequires)
 	}
-	wantProvides := []core.Provision{{Token: (*Service)(nil)}}
+	wantProvides := []core.Provision{
+		{Token: (*Service)(nil)},
+		{Token: (*worker.Idler)(nil)},
+	}
 	if !reflect.DeepEqual(m.Provides, wantProvides) {
 		t.Errorf("Provides = %#v, want %#v", m.Provides, wantProvides)
 	}
@@ -120,6 +129,7 @@ func TestModuleNew(t *testing.T) {
 	handle := dbtest.Open(t, Module(Options{}))
 	ext := newFakeExternal()
 	led := newFakeLedger()
+	notifier := &fakeNotifier{}
 	clk := &moduleTestClock{now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 	o := Options{Clock: clk, Rules: "/etc/devflow/rules.yaml", Interval: 2 * time.Minute, Grace: 10 * time.Minute}
 
@@ -136,9 +146,14 @@ func TestModuleNew(t *testing.T) {
 		Name:     "test-module-ledger",
 		Provides: []core.Provision{{Token: (*ledger.Service)(nil)}},
 	})
+	reg.Register(core.Module{
+		Name:     "test-module-notify",
+		Provides: []core.Provision{{Token: (*notify.Service)(nil)}},
+	})
 	reg.Supply(moduleTestDatabase{handle: handle}, "test-module-db")
 	reg.Supply(ext, "test-module-external")
 	reg.Supply(led, "test-module-ledger")
+	reg.Supply(notifier, "test-module-notify")
 
 	result, err := Module(o).New(t.Context(), reg)
 	if err != nil {
@@ -162,6 +177,9 @@ func TestModuleNew(t *testing.T) {
 	}
 	if s.ledger != led {
 		t.Errorf("constructed ledger = %v, want %v", s.ledger, led)
+	}
+	if s.notifier != notifier {
+		t.Errorf("constructed notifier = %v, want %v", s.notifier, notifier)
 	}
 	if s.rules != o.Rules || s.interval != o.Interval || s.grace != o.Grace {
 		t.Errorf("constructed rules/interval/grace = %q/%v/%v, want %q/%v/%v",
@@ -706,4 +724,178 @@ func moduleColumns(t *testing.T, db *gorm.DB, table string) []string {
 		t.Fatalf("read columns of %s: %v", table, err)
 	}
 	return names
+}
+
+type moduleTestLogProvider struct {
+	mu     sync.Mutex
+	named  []string
+	logger *slog.Logger
+}
+
+func (p *moduleTestLogProvider) Named(name string) *slog.Logger {
+	p.mu.Lock()
+	p.named = append(p.named, name)
+	p.mu.Unlock()
+	return p.logger.With(speedlog.ModuleAttrKey, name)
+}
+
+func (p *moduleTestLogProvider) Redaction() speedlog.Redaction {
+	return moduleTestRedaction{}
+}
+
+func (p *moduleTestLogProvider) names() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.named)
+}
+
+type moduleTestRedaction struct{}
+
+func (moduleTestRedaction) AddKeys(...string) {}
+
+func (moduleTestRedaction) AddPattern(string, speedlog.Matcher) {}
+
+func moduleTestRegistry(t *testing.T, handle *gorm.DB, ext external.Service, led ledger.Service, notifier notify.Service, logger speedlog.Logger) *core.Registry {
+	t.Helper()
+	reg := core.New()
+	reg.Register(core.Module{
+		Name:     "test-module-db",
+		Provides: []core.Provision{{Token: (*speeddb.Database)(nil)}},
+	})
+	reg.Register(core.Module{
+		Name:     "test-module-external",
+		Provides: []core.Provision{{Token: (*external.Service)(nil)}},
+	})
+	reg.Register(core.Module{
+		Name:     "test-module-ledger",
+		Provides: []core.Provision{{Token: (*ledger.Service)(nil)}},
+	})
+	reg.Register(core.Module{
+		Name:     "test-module-notify",
+		Provides: []core.Provision{{Token: (*notify.Service)(nil)}},
+	})
+	reg.Supply(moduleTestDatabase{handle: handle}, "test-module-db")
+	reg.Supply(ext, "test-module-external")
+	reg.Supply(led, "test-module-ledger")
+	reg.Supply(notifier, "test-module-notify")
+	if logger != nil {
+		reg.Register(core.Module{
+			Name:     "test-module-log",
+			Provides: []core.Provision{{Token: (*speedlog.Logger)(nil)}},
+		})
+		reg.Supply(logger, "test-module-log")
+	}
+	return reg
+}
+
+// TestModuleLogsScheduledAndImmediateFailures checks the optional module logger receives scheduled and immediate check failure records carrying the module name.
+func TestModuleLogsScheduledAndImmediateFailures(t *testing.T) {
+	t.Parallel()
+
+	handle := dbtest.Open(t, Module(Options{}), runnerTablesModule(t))
+	ext := newFakeExternal()
+	led := newFakeLedger()
+	notifier := &fakeNotifier{}
+	ext.putProject(external.Project{ID: 1, Name: "example/app", Target: "main", RegisteredAt: checkBase.Add(-48 * time.Hour)})
+	ext.putList(func(*gorm.DB) ([]external.Project, error) {
+		return nil, errors.New("list failed")
+	})
+	ext.putFactsFn(func(*gorm.DB, external.ProjectID) (external.Facts, error) {
+		return external.Facts{}, errors.New("facts failed")
+	})
+	led.putItem(ledger.Item{
+		ID: 10, Project: 1, Kind: ledger.KindTask, Title: "task ten",
+		Status: ledger.EventCompleted, Ended: true, EndedAt: checkBase, Owner: 101,
+	})
+	buf, logger := newTestLogger()
+	provider := &moduleTestLogProvider{logger: logger}
+	reg := moduleTestRegistry(t, handle, ext, led, notifier, provider)
+	clk := newRunnerClock(checkBase)
+	rulesPath := filepath.Join(t.TempDir(), "rules.yaml")
+	writeRules(t, rulesPath, checkEmptyRulesYAML)
+	mod := Module(Options{Clock: clk, Rules: rulesPath, Interval: time.Hour, Grace: time.Hour})
+
+	result, err := mod.New(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("Module.New: %v", err)
+	}
+	if err := mod.Start(t.Context(), reg, result); err != nil {
+		t.Fatalf("Module.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mod.Stop(t.Context(), reg, result) })
+	waitRunnerIdle(t, result.(*service))
+
+	led.putChanges(runnerChange(t, 1, 1, 10, ledger.EventCompleted, checkBase))
+	led.signalChanges()
+	waitForRunner(t, "five-second wait registration", func() bool {
+		return clk.hasWaiterAt(checkBase.Add(immediateWait))
+	})
+	clk.Advance(immediateWait)
+	waitForRunner(t, "module failure logs", func() bool {
+		text := buf.String()
+		return strings.Contains(text, "worker: run failed") && strings.Contains(text, "immediate check failed")
+	})
+	waitRunnerIdle(t, result.(*service))
+
+	if names := provider.names(); !slices.Contains(names, ModuleName) {
+		t.Errorf("log provider named calls = %v, want module name %q", names, ModuleName)
+	}
+	errorLines := 0
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if !strings.Contains(line, "level=ERROR") {
+			continue
+		}
+		errorLines++
+		if !strings.Contains(line, "module="+ModuleName) {
+			t.Errorf("error log line = %q, want module %s", line, ModuleName)
+		}
+	}
+	if errorLines != 2 {
+		t.Fatalf("error log lines = %d, want 2:\n%s", errorLines, buf.String())
+	}
+	logText := buf.String()
+	if !strings.Contains(logText, "worker: run failed") || !strings.Contains(logText, "reconcile: immediate check failed") {
+		t.Errorf("log = %q, want scheduled and immediate failure records", logText)
+	}
+}
+
+// TestModuleMissingNotifyReturnsError checks Module.New fails when the registry has no notify service.
+func TestModuleMissingNotifyReturnsError(t *testing.T) {
+	t.Parallel()
+
+	handle := dbtest.Open(t, Module(Options{}))
+	reg := core.New()
+	reg.Register(core.Module{Name: "test-module-db", Provides: []core.Provision{{Token: (*speeddb.Database)(nil)}}})
+	reg.Register(core.Module{Name: "test-module-external", Provides: []core.Provision{{Token: (*external.Service)(nil)}}})
+	reg.Register(core.Module{Name: "test-module-ledger", Provides: []core.Provision{{Token: (*ledger.Service)(nil)}}})
+	reg.Supply(moduleTestDatabase{handle: handle}, "test-module-db")
+	reg.Supply(newFakeExternal(), "test-module-external")
+	reg.Supply(newFakeLedger(), "test-module-ledger")
+	if _, err := Module(Options{}).New(t.Context(), reg); err == nil {
+		t.Fatal("Module.New succeeded without notify.Service")
+	}
+}
+
+// TestModuleStartsWithoutLogger checks the module starts when the optional logger is not registered.
+func TestModuleStartsWithoutLogger(t *testing.T) {
+	t.Parallel()
+
+	handle := dbtest.Open(t, Module(Options{}))
+	ext := newFakeExternal()
+	led := newFakeLedger()
+	notifier := &fakeNotifier{}
+	reg := moduleTestRegistry(t, handle, ext, led, notifier, nil)
+	clk := newRunnerClock(checkBase)
+	rulesPath := filepath.Join(t.TempDir(), "rules.yaml")
+	writeRules(t, rulesPath, checkEmptyRulesYAML)
+	mod := Module(Options{Clock: clk, Rules: rulesPath, Interval: time.Hour, Grace: time.Hour})
+	result, err := mod.New(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("Module.New without logger: %v", err)
+	}
+	if err := mod.Start(t.Context(), reg, result); err != nil {
+		t.Fatalf("Module.Start without logger: %v", err)
+	}
+	t.Cleanup(func() { _ = mod.Stop(t.Context(), reg, result) })
+	waitForRunner(t, "module without logger idle", result.(*service).Idle)
 }

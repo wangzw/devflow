@@ -1,7 +1,10 @@
 package reconcile
 
 import (
+	"context"
+	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -9,31 +12,61 @@ import (
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
-var _ Service = (*service)(nil)
+var (
+	_ Service      = (*service)(nil)
+	_ worker.Idler = (*service)(nil)
+)
 
 type service struct {
-	db       *gorm.DB
-	clock    clock.Clock
-	rules    string
-	interval time.Duration
-	grace    time.Duration
-	external external.Service
-	ledger   ledger.Service
+	db        *gorm.DB
+	clock     clock.Clock
+	rules     string
+	rulesFile *rulesFile
+	interval  time.Duration
+	grace     time.Duration
+	external  external.Service
+	ledger    ledger.Service
+	notifier  notify.Service
+
+	checkMu sync.Mutex
+
+	mu            sync.Mutex
+	startCalled   bool
+	started       bool
+	stopped       bool
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	logger        *slog.Logger
+	beatLoop      *worker.Loop
+	scheduledLoop *worker.Loop
+
+	immMu             sync.Mutex
+	immSeq            int64
+	immReadFailed     bool
+	immFailedSeq      int64
+	immFailedSeqKnown bool
+	immNextReadAt     time.Time
+	immTasks          map[ledger.ItemID]*immediateTask
 }
 
 func newService(db *gorm.DB, ext external.Service, led ledger.Service, o Options) *service {
 	return &service{
-		db:       db,
-		clock:    o.Clock,
-		rules:    o.Rules,
-		interval: o.Interval,
-		grace:    o.Grace,
-		external: ext,
-		ledger:   led,
+		db:        db,
+		clock:     o.Clock,
+		rules:     o.Rules,
+		rulesFile: newRulesFile(o.Rules),
+		interval:  o.Interval,
+		grace:     o.Grace,
+		external:  ext,
+		ledger:    led,
+		logger:    slog.Default().With("module", ModuleName),
+		immTasks:  make(map[ledger.ItemID]*immediateTask),
 	}
 }
 

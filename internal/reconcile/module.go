@@ -3,12 +3,15 @@ package reconcile
 import (
 	"context"
 	"embed"
+	"errors"
 	"io/fs"
+	"log/slog"
 	"time"
 
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
@@ -16,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
 // ModuleName is the reconcile module's registered name.
@@ -47,9 +51,11 @@ func Module(o Options) core.Module {
 			{Token: (*session.Service)(nil)},
 			{Token: (*ledger.Service)(nil)},
 			{Token: (*notify.Service)(nil)},
+			{Token: (*speedlog.Logger)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
 			{Token: (*Service)(nil)},
+			{Token: (*worker.Idler)(nil)},
 		},
 		Resources: []any{
 			db.Migrations{FS: migrations},
@@ -70,7 +76,20 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return nil, err
 			}
-			return newService(database.DB(), ext, led, o), nil
+			logger := slog.Default().With("module", ModuleName)
+			if named, loggerErr := speedlog.NamedFor(reg, ModuleName); loggerErr == nil {
+				logger = named
+			} else if !errors.Is(loggerErr, core.ErrMissingProvider) {
+				return nil, loggerErr
+			}
+			notifier, err := core.Resolve[notify.Service](reg)
+			if err != nil {
+				return nil, err
+			}
+			svc := newService(database.DB(), ext, led, o)
+			svc.logger = logger
+			svc.notifier = notifier
+			return svc, nil
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {
 			svc, ok := instance.(*service)
@@ -100,6 +119,19 @@ func Module(o Options) core.Module {
 				reconcileDismissSpec.ResolvePath(reconcileDismissOperation.Path),
 				reconcileDismissOperation.Handle(apperr.Handler(tools.dismiss)),
 			)
+			return nil
+		},
+		Start: func(ctx context.Context, _ *core.Registry, instance any) error {
+			svc, ok := instance.(*service)
+			if !ok || svc == nil {
+				return nil
+			}
+			return svc.Start(ctx)
+		},
+		Stop: func(_ context.Context, _ *core.Registry, instance any) error {
+			if svc, ok := instance.(*service); ok && svc != nil {
+				svc.Stop()
+			}
 			return nil
 		},
 	}

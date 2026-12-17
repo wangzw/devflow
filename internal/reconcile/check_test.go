@@ -64,8 +64,7 @@ func newCheckFixtureOnDB(t *testing.T, db *gorm.DB, now time.Time, opts Options)
 	}
 	svc := newService(db, ext, led, opts)
 	notifier := &fakeNotifier{}
-	svc.setNotifier(notifier)
-	t.Cleanup(func() { svc.setNotifier(nil) })
+	svc.notifier = notifier
 	return &checkFixture{
 		db:       db,
 		led:      led,

@@ -35,7 +35,6 @@ type gatherOutcome struct {
 	input judgeInput
 	seq   int64
 	scope map[ledger.ItemID]bool
-	alive aliveMark
 }
 
 type aliveMark struct {
@@ -59,23 +58,10 @@ func readAliveMark(tx *gorm.DB) (aliveMark, error) {
 	return mark, nil
 }
 
-func aliveMarkChanged(initial, current aliveMark) bool {
-	if initial.present != current.present {
-		return true
-	}
-	if !initial.present {
-		return false
-	}
-	return !initial.at.Equal(current.at)
-}
-
-func checkRolledBack(tx *gorm.DB, initial aliveMark, now time.Time) (bool, error) {
+func checkRolledBack(tx *gorm.DB, now time.Time) (bool, error) {
 	current, err := readAliveMark(tx)
 	if err != nil {
 		return false, err
-	}
-	if !aliveMarkChanged(initial, current) {
-		return false, nil
 	}
 	return current.present && !current.at.IsZero() && now.After(current.at), nil
 }
@@ -105,13 +91,13 @@ func (s *service) check(ctx context.Context, r checkRequest) error {
 		result.Found = append(result.Found, serviceFaults(r.Project, second.input.Outages, r.RulesProblem)...)
 	}
 
-	return s.saveCheck(ctx, r, first.alive, second, result)
+	return s.saveCheck(ctx, r, second, result)
 }
 
-func (s *service) saveCheck(ctx context.Context, r checkRequest, firstAlive aliveMark, second gatherOutcome, result judgement) error {
+func (s *service) saveCheck(ctx context.Context, r checkRequest, second gatherOutcome, result judgement) error {
 	rollbackErr := errors.New("reconcile: check discarded after clock rollback")
 	writeErr := dbtx.Write(ctx, s.db, func(tx *gorm.DB) error {
-		rolledBack, checkErr := checkRolledBack(tx, firstAlive, r.Now)
+		rolledBack, checkErr := checkRolledBack(tx, r.Now)
 		if checkErr != nil {
 			return checkErr
 		}
@@ -158,10 +144,6 @@ func (s *service) prepareCheck(ctx context.Context, r checkRequest, skipTarget b
 	var out gatherOutcome
 	proceed := false
 	err := dbtx.Read(ctx, s.db, func(tx *gorm.DB) error {
-		alive, err := readAliveMark(tx)
-		if err != nil {
-			return err
-		}
 		inputs, ok, err := s.checkInputs(tx, r)
 		if err != nil {
 			return err
@@ -181,7 +163,7 @@ func (s *service) prepareCheck(ctx context.Context, r checkRequest, skipTarget b
 			return err
 		}
 		proceed = true
-		out = gatherOutcome{input: in, seq: seq, scope: inputs.scope, alive: alive}
+		out = gatherOutcome{input: in, seq: seq, scope: inputs.scope}
 		return nil
 	})
 	return out, proceed, err
