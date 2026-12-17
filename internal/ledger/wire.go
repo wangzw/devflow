@@ -1,0 +1,187 @@
+package ledger
+
+import (
+	"fmt"
+	"sort"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+type ledgerItem struct {
+	ID     ItemID  `json:"id"`
+	Kind   Kind    `json:"kind"`
+	Title  string  `json:"title"`
+	Issue  *string `json:"issue" nullable:"true"`
+	Status string  `json:"status"`
+}
+
+type ledgerBlocked struct {
+	Step  Step      `json:"step"`
+	Since time.Time `json:"since"`
+}
+
+type ledgerListItem struct {
+	ID       ItemID         `json:"id"`
+	Kind     Kind           `json:"kind"`
+	Title    string         `json:"title"`
+	Issue    *string        `json:"issue" nullable:"true"`
+	Status   string         `json:"status"`
+	Parent   *ItemID        `json:"parent" nullable:"true"`
+	Owner    *string        `json:"owner" nullable:"true"`
+	Assignee *string        `json:"assignee" nullable:"true"`
+	Branch   *string        `json:"branch" nullable:"true"`
+	StatusAt time.Time      `json:"status_at"`
+	Blocked  *ledgerBlocked `json:"blocked" nullable:"true"`
+}
+
+func (s *service) wireItems(tx *gorm.DB, items []Item) ([]ledgerItem, error) {
+	out := make([]ledgerItem, 0, len(items))
+	if len(items) == 0 {
+		return out, nil
+	}
+	projects := make(map[external.ProjectID]string)
+	for _, it := range items {
+		issue, err := s.wireIssue(tx, projects, it)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ledgerItem{
+			ID:     it.ID,
+			Kind:   it.Kind,
+			Title:  it.Title,
+			Issue:  issue,
+			Status: it.Status.Label(),
+		})
+	}
+	return out, nil
+}
+
+func (s *service) wireListItems(tx *gorm.DB, items []Item) ([]ledgerListItem, error) {
+	out := make([]ledgerListItem, 0, len(items))
+	if len(items) == 0 {
+		return out, nil
+	}
+
+	ids := make([]ItemID, 0, len(items))
+	seenID := make(map[ItemID]bool, len(items))
+	sessionSet := make(map[session.SessionID]bool)
+	for _, it := range items {
+		if !seenID[it.ID] {
+			seenID[it.ID] = true
+			ids = append(ids, it.ID)
+		}
+		if it.Owner != 0 {
+			sessionSet[it.Owner] = true
+		}
+		if it.Assignee != 0 {
+			sessionSet[it.Assignee] = true
+		}
+	}
+
+	names := make(map[session.SessionID]string)
+	if len(sessionSet) > 0 {
+		sessionIDs := make([]session.SessionID, 0, len(sessionSet))
+		for id := range sessionSet {
+			sessionIDs = append(sessionIDs, id)
+		}
+		sort.Slice(sessionIDs, func(i, j int) bool { return sessionIDs[i] < sessionIDs[j] })
+		var err error
+		names, err = s.sessions.Names(tx, sessionIDs)
+		if err != nil {
+			return nil, fmt.Errorf("ledger: resolving session names: %w", err)
+		}
+	}
+
+	b, err := s.loadBook(tx, ids...)
+	if err != nil {
+		return nil, err
+	}
+
+	projects := make(map[external.ProjectID]string)
+	for _, it := range items {
+		issue, err := s.wireIssue(tx, projects, it)
+		if err != nil {
+			return nil, err
+		}
+		owner, err := wireSessionName(names, it.Owner)
+		if err != nil {
+			return nil, err
+		}
+		assignee, err := wireSessionName(names, it.Assignee)
+		if err != nil {
+			return nil, err
+		}
+		var parent *ItemID
+		if it.Parent != 0 {
+			p := it.Parent
+			parent = &p
+		}
+		var branch *string
+		if it.Branch != "" {
+			value := it.Branch
+			branch = &value
+		}
+		var blocked *ledgerBlocked
+		if d := derive(b, it.ID); d.Blocked != nil {
+			blocked = &ledgerBlocked{Step: d.Blocked.Step, Since: clock.Local(d.Blocked.Since)}
+		}
+		out = append(out, ledgerListItem{
+			ID:       it.ID,
+			Kind:     it.Kind,
+			Title:    it.Title,
+			Issue:    issue,
+			Status:   it.Status.Label(),
+			Parent:   parent,
+			Owner:    owner,
+			Assignee: assignee,
+			Branch:   branch,
+			StatusAt: clock.Local(it.StatusAt),
+			Blocked:  blocked,
+		})
+	}
+	return out, nil
+}
+
+func (s *service) wireIssue(tx *gorm.DB, projects map[external.ProjectID]string, it Item) (*string, error) {
+	if it.Issue == 0 {
+		return nil, nil
+	}
+	name, ok := projects[it.Project]
+	if !ok {
+		project, err := s.external.Get(tx, it.Project)
+		if err != nil {
+			return nil, fmt.Errorf("ledger: loading project %d: %w", it.Project, err)
+		}
+		if project.Name == "" {
+			return nil, fmt.Errorf("ledger: project %d has no name", it.Project)
+		}
+		name = project.Name
+		projects[it.Project] = name
+	}
+	issue := fmt.Sprintf("%s#%d", name, it.Issue)
+	return &issue, nil
+}
+
+func wireSessionName(names map[session.SessionID]string, id session.SessionID) (*string, error) {
+	if id == 0 {
+		return nil, nil
+	}
+	name, ok := names[id]
+	if !ok {
+		return nil, fmt.Errorf("ledger: session %d has no name", id)
+	}
+	return &name, nil
+}
+
+// recorderName returns the session name for a recorder ID, or "服务" for zero.
+func recorderName(names map[session.SessionID]string, id session.SessionID) string {
+	if id == 0 {
+		return "服务"
+	}
+	return names[id]
+}
