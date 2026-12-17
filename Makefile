@@ -1,4 +1,4 @@
-.PHONY: check check-skill check-docs check-repo check-go perf check-commits \
+.PHONY: check check-skill check-docs check-repo check-go perf check-commits release-binaries \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
 
@@ -26,6 +26,8 @@ check-docs:
 
 check-repo:
 	shellcheck skills/devflow-workflow/scripts/cr.sh skills/devflow-workflow/scripts/tests/run.sh tools/*.sh
+	tools/build-release-test.sh
+	tools/release-test.sh
 	actionlint -ignore 'label "ubuntu-26.04" is unknown'
 	@tracked="$$(git ls-files --cached -- .mcp.json .merge-train)" || exit 1; \
 	if [ -n "$$tracked" ]; then \
@@ -68,6 +70,9 @@ check-commits:
 	  exit 2; \
 	fi
 	tools/check-commits.sh '$(BASE)'
+
+release-binaries:
+	tools/build-release.sh '$(VERSION)' '$(OUT)'
 
 mermaid-cli-version:
 	@printf '%s\n' '$(MERMAID_CLI_VERSION)'

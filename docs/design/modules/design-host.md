@@ -39,6 +39,8 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `devflow project add <路径>` | `--target <分支>`、`--config` | 登记或更新一个项目，输出项目名和目标分支 |
 | `devflow version` | 无 | 输出版本号 |
 
+发布的程序在构建时写入版本号，与标签去掉开头的 `v` 相同。自己从源码构建的，版本取自 Go 的构建信息。
+
 `--config` 缺省为 `~/.config/devflow/config.yaml`。退出码 0 表示成功，1 表示运行失败，2 表示参数或配置不合法，130 表示停止途中又收到停止信号而立即退出。失败的原因写到标准错误。服务以 `invalid-argument` 拒绝 `project add` 时，退出码也是 2。
 
 `--target` 不写时，新项目用 GitHub 的默认分支，已登记的项目保留原来的目标分支（REQ-operations-025、REQ-operations-026）。
@@ -226,6 +228,8 @@ sequenceDiagram
 | 记录里有程序不认识的迁移 | 数据由更新的版本写入，拒绝启动 |
 
 升级之后不能退回旧版本，旧版本的程序不认识新的迁移。规则文件用到新的写法时，先升级服务，再更新 skill；次序反了会出现 `rules-invalid` 异常，升级服务之后自动消失。
+
+程序和 skill 在同一次发布里一起给出，版本相同。安装、托管和升级的步骤写在仓库的 `README.md` 里。
 
 ### 数据库损坏
 
