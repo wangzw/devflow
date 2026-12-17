@@ -1,0 +1,563 @@
+package ledger
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+type writeState struct {
+	before       book
+	affected     map[ItemID]bool
+	changed      map[ItemID]cause
+	changedAny   bool
+	wakeLanding  bool
+	afterChanges func(tx *gorm.DB) error
+}
+
+func newWriteState() *writeState {
+	return &writeState{
+		before:   book{Items: make(map[ItemID]bookItem)},
+		affected: make(map[ItemID]bool),
+		changed:  make(map[ItemID]cause),
+	}
+}
+
+func (w *writer) st() *writeState {
+	if ws, ok := w.state.(*writeState); ok && ws != nil {
+		return ws
+	}
+	ws := newWriteState()
+	w.state = ws
+	return ws
+}
+
+func (s *service) write(ctx context.Context, at time.Time, fn func(w *writer) error) error {
+	var ws *writeState
+	err := dbtx.Write(ctx, s.db, func(tx *gorm.DB) error {
+		ws = newWriteState()
+		w := &writer{s: s, tx: tx, at: at, state: ws}
+		if err := fn(w); err != nil {
+			return err
+		}
+		if err := w.compareAfter(tx, ws); err != nil {
+			return err
+		}
+		if ws.afterChanges != nil {
+			return ws.afterChanges(tx)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if ws != nil && ws.changedAny {
+		s.wakeSubscribers()
+		if ws.wakeLanding && s.landing != nil {
+			s.landing.wake()
+		}
+	}
+	return nil
+}
+
+func (w *writer) compareAfter(tx *gorm.DB, ws *writeState) error {
+	if !ws.changedAny || len(ws.affected) == 0 {
+		return nil
+	}
+	ids := make([]ItemID, 0, len(ws.affected))
+	for id := range ws.affected {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	after, err := w.s.loadBook(tx, ids...)
+	if err != nil {
+		return err
+	}
+	for _, change := range diff(ws.before, after, ws.changed, ids) {
+		if _, err := w.appendChange(change); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *writer) require(ctx context.Context) error {
+	caller, err := w.s.sessions.Require(ctx, w.tx)
+	if err != nil {
+		return err
+	}
+	w.by = caller.Session.ID
+	return nil
+}
+
+// afterChanges registers fn to run in the same write transaction after derived
+// changes are appended and before commit.
+func (w *writer) afterChanges(fn func(tx *gorm.DB) error) {
+	w.st().afterChanges = fn
+}
+
+// touch must run before the change it compares, so it records the derived
+// state from before the write.
+func (w *writer) touch(ids ...ItemID) error {
+	ws := w.st()
+	base := writeUniqueIDs(ids...)
+	if len(base) == 0 {
+		return nil
+	}
+	var rows []itemRow
+	if err := w.tx.Where("id IN ?", writeIDValues(base)).Find(&rows).Error; err != nil {
+		return err
+	}
+	found := make(map[ItemID]bool, len(rows))
+	affected := make(map[ItemID]bool, len(rows))
+	for _, row := range rows {
+		found[row.ID] = true
+		affected[row.ID] = true
+		if row.Parent != nil && *row.Parent != 0 {
+			affected[*row.Parent] = true
+		}
+	}
+	for _, id := range base {
+		if !found[id] {
+			return apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+		}
+	}
+	var waiters []dependencyRow
+	if err := w.tx.Model(&dependencyRow{}).Select("item_id").
+		Where("depends_on IN ?", writeIDValues(base)).Find(&waiters).Error; err != nil {
+		return err
+	}
+	for _, dep := range waiters {
+		if dep.ItemID != 0 {
+			affected[dep.ItemID] = true
+		}
+	}
+	newIDs := make([]ItemID, 0, len(affected))
+	for id := range affected {
+		if !ws.affected[id] {
+			newIDs = append(newIDs, id)
+		}
+	}
+	if len(newIDs) == 0 {
+		return nil
+	}
+	sort.Slice(newIDs, func(i, j int) bool { return newIDs[i] < newIDs[j] })
+	loaded, err := w.s.loadBook(w.tx, newIDs...)
+	if err != nil {
+		return err
+	}
+	newSet := make(map[ItemID]bool, len(newIDs))
+	for _, id := range newIDs {
+		ws.affected[id] = true
+		newSet[id] = true
+	}
+	writeMergeBook(&ws.before, loaded, newSet)
+	return nil
+}
+
+func (w *writer) addEvent(e newEvent) (EventID, error) {
+	ws := w.st()
+	if e.Item == 0 {
+		return 0, apperr.New(apperr.NotFound, "条目 0 不存在")
+	}
+	item, found, itemErr := w.fetchWriterItem(e.Item)
+	if itemErr != nil {
+		return 0, itemErr
+	}
+	if !found {
+		return 0, apperr.New(apperr.NotFound, "条目 %d 不存在", e.Item)
+	}
+
+	backfilled := e.Before != 0
+	var beforeRow eventRow
+	if backfilled {
+		rows, eventErr := w.fetchEventRows(e.Before)
+		if eventErr != nil {
+			return 0, eventErr
+		}
+		if len(rows) == 0 || rows[0].ItemID != e.Item {
+			return 0, apperr.New(apperr.NotFound, "事件 %d 不属于条目 %d", e.Before, e.Item)
+		}
+		if rows[0].DeletedAt != nil {
+			return 0, apperr.New(apperr.NotFound, "事件 %d 已删除", e.Before)
+		}
+		if rows[0].Event == EventCreated {
+			return 0, apperr.New(apperr.InvalidArgument, "不能把事件补登在建立之前")
+		}
+		beforeRow = rows[0]
+	}
+
+	if err := w.touch(e.Item); err != nil {
+		return 0, err
+	}
+
+	var startMet, boardMet, childrenEnded *bool
+	if !backfilled {
+		before := ws.before
+		switch e.Event {
+		case EventStarted:
+			if _, ok := before.Items[e.Item]; !ok {
+				return 0, fmt.Errorf("ledger: before book is missing item %d", e.Item)
+			}
+			met := stepMet(before, e.Item, StepStart)
+			startMet = &met
+		case EventBoarded:
+			if _, ok := before.Items[e.Item]; !ok {
+				return 0, fmt.Errorf("ledger: before book is missing item %d", e.Item)
+			}
+			met := stepMet(before, e.Item, StepBoard)
+			boardMet = &met
+		case EventCompleted:
+			if item.Kind == KindTask {
+				if _, ok := before.Items[e.Item]; !ok {
+					return 0, fmt.Errorf("ledger: before book is missing item %d", e.Item)
+				}
+				ended := derive(before, e.Item).ChildrenEnded
+				childrenEnded = &ended
+			}
+		}
+	}
+
+	position := 1
+	if backfilled {
+		position = beforeRow.Position
+		// SQLite checks the (item_id, position) unique constraint row by row,
+		// so shifting positions up goes through negative values first.
+		if err := w.tx.Model(&eventRow{}).
+			Where("item_id = ? AND position >= ?", e.Item, position).
+			Update("position", gorm.Expr("-position")).Error; err != nil {
+			return 0, err
+		}
+		if err := w.tx.Model(&eventRow{}).
+			Where("item_id = ? AND position < 0", e.Item).
+			Update("position", gorm.Expr("-position + 1")).Error; err != nil {
+			return 0, err
+		}
+	} else {
+		rows, err := w.fetchLastPosition(e.Item)
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) > 0 {
+			position = rows[0].Position + 1
+		}
+	}
+
+	row := eventRow{
+		ItemID:        e.Item,
+		Position:      position,
+		At:            w.at,
+		By:            writeSessionPtr(w.by),
+		Event:         e.Event,
+		Commit:        e.Commit,
+		Base:          e.Base,
+		Branch:        e.Branch,
+		Note:          e.Note,
+		Assignee:      writeSessionPtr(e.Assignee),
+		Backfilled:    backfilled,
+		StartMet:      startMet,
+		BoardMet:      boardMet,
+		ChildrenEnded: childrenEnded,
+	}
+	if err := w.tx.Create(&row).Error; err != nil {
+		return 0, err
+	}
+
+	if err := w.refreshCopies(e.Item); err != nil {
+		return 0, err
+	}
+	if !backfilled {
+		if err := w.writeDuration(item, row.ID, row.At); err != nil {
+			return 0, err
+		}
+	}
+	if err := w.writeSegmentCommits(row.ID, e.Commits); err != nil {
+		return 0, err
+	}
+
+	data, err := json.Marshal(EventData{Event: e.Event, Backfilled: backfilled})
+	if err != nil {
+		return 0, fmt.Errorf("ledger: encoding event change data: %w", err)
+	}
+	if err := w.note(Change{
+		Project: item.ProjectID,
+		Item:    e.Item,
+		Kind:    ChangeEvent,
+		Ref:     int64(row.ID),
+		Data:    data,
+	}); err != nil {
+		return 0, err
+	}
+	return row.ID, nil
+}
+
+func (w *writer) refreshCopies(id ItemID) error {
+	var rows []eventRow
+	if err := w.tx.Where("item_id = ? AND deleted_at IS NULL", id).
+		Order("position ASC").Find(&rows).Error; err != nil {
+		return err
+	}
+	var branch string
+	var assignee session.SessionID
+	for _, row := range rows {
+		switch row.Event {
+		case EventDispatched:
+			assignee = writeSessionValue(row.Assignee)
+		case EventStarted:
+			if row.Branch != "" {
+				branch = row.Branch
+			}
+		}
+	}
+	values := map[string]any{"branch": branch}
+	if assignee != 0 {
+		values["assignee"] = assignee
+	} else {
+		values["assignee"] = nil
+	}
+	return w.tx.Model(&itemRow{}).Where("id = ?", id).Updates(values).Error
+}
+
+func (w *writer) writeDuration(item itemRow, eventID EventID, at time.Time) error {
+	rows, err := w.fetchItemEvents(item.ID)
+	if err != nil {
+		return err
+	}
+	events := make([]bookEvent, len(rows))
+	index := -1
+	for i, row := range rows {
+		events[i] = row.bookEvent()
+		if row.ID == eventID {
+			index = i
+		}
+	}
+	if index < 0 {
+		return fmt.Errorf("ledger: event %d is missing after insert", eventID)
+	}
+	flags := statusEvents(events)
+	if !flags[index] || events[index].Backfilled {
+		return nil
+	}
+	prev := -1
+	for i := index - 1; i >= 0; i-- {
+		if flags[i] {
+			prev = i
+			break
+		}
+	}
+	if prev < 0 {
+		return nil
+	}
+	name, d, ok := duration(events[prev], events[index])
+	if !ok {
+		return nil
+	}
+	itemID := item.ID
+	return w.tx.Create(&metricRow{
+		ProjectID: item.ProjectID,
+		ItemID:    &itemID,
+		Name:      name,
+		Value:     d.Seconds(),
+		At:        at,
+	}).Error
+}
+
+func (w *writer) writeSegmentCommits(eventID EventID, commits []string) error {
+	if len(commits) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(commits))
+	rows := make([]segmentCommitRow, 0, len(commits))
+	for _, commit := range commits {
+		if commit == "" || seen[commit] {
+			continue
+		}
+		seen[commit] = true
+		rows = append(rows, segmentCommitRow{EventID: eventID, Commit: commit})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	const batchSize = 500
+	for start := 0; start < len(rows); start += batchSize {
+		end := start + batchSize
+		if end > len(rows) {
+			end = len(rows)
+		}
+		batchRows := rows[start:end]
+		if err := w.tx.Create(&batchRows).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *writer) note(c Change) error {
+	ws := w.st()
+	switch c.Kind {
+	case ChangeEvent:
+		var data EventData
+		if len(c.Data) > 0 {
+			if err := json.Unmarshal(c.Data, &data); err != nil {
+				return fmt.Errorf("ledger: decoding event change data: %w", err)
+			}
+		}
+		ws.changed[c.Item] = cause{Event: data.Event}
+		if data.Event == EventBoarded {
+			ws.wakeLanding = true
+		}
+	case ChangeEventDeleted:
+		var data EventDeletedData
+		if len(c.Data) > 0 {
+			if err := json.Unmarshal(c.Data, &data); err != nil {
+				return fmt.Errorf("ledger: decoding event-deleted change data: %w", err)
+			}
+		}
+		ws.changed[c.Item] = cause{Event: data.Event, Deleted: true}
+		ws.wakeLanding = true
+	case ChangeItemUpdated:
+		ws.changed[c.Item] = cause{}
+	}
+	if _, err := w.appendChange(c); err != nil {
+		return err
+	}
+	ws.changedAny = true
+	return nil
+}
+
+func (w *writer) appendChange(c Change) (int64, error) {
+	row := changeRow{
+		ProjectID: c.Project,
+		Kind:      c.Kind,
+		At:        w.at,
+		Data:      string(c.Data),
+	}
+	if c.Item != 0 {
+		item := c.Item
+		row.ItemID = &item
+	}
+	if c.Ref != 0 {
+		ref := c.Ref
+		row.Ref = &ref
+	}
+	if w.by != 0 {
+		by := w.by
+		row.By = &by
+	}
+	if err := w.tx.Create(&row).Error; err != nil {
+		return 0, err
+	}
+	return row.Seq, nil
+}
+
+func (w *writer) fetchWriterItem(id ItemID) (itemRow, bool, error) {
+	var rows []itemRow
+	if err := w.tx.Where("id = ?", id).Limit(1).Find(&rows).Error; err != nil {
+		return itemRow{}, false, err
+	}
+	if len(rows) == 0 {
+		return itemRow{}, false, nil
+	}
+	return rows[0], true, nil
+}
+
+func (w *writer) fetchEventRows(id EventID) ([]eventRow, error) {
+	var rows []eventRow
+	if err := w.tx.Where("id = ?", id).Limit(1).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (w *writer) fetchLastPosition(item ItemID) ([]eventRow, error) {
+	var rows []eventRow
+	if err := w.tx.Select("position").Where("item_id = ?", item).
+		Order("position DESC").Limit(1).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (w *writer) fetchItemEvents(item ItemID) ([]eventRow, error) {
+	var rows []eventRow
+	if err := w.tx.Where("item_id = ?", item).Order("position ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func writeMergeBook(dst *book, src book, waiters map[ItemID]bool) {
+	if dst.Items == nil {
+		dst.Items = make(map[ItemID]bookItem)
+	}
+	for id, item := range src.Items {
+		if _, ok := dst.Items[id]; !ok {
+			dst.Items[id] = item
+		}
+	}
+	type depKey struct {
+		waiter, on ItemID
+		until      Event
+		blocks     Step
+	}
+	seen := make(map[depKey]bool, len(dst.Deps))
+	for _, dep := range dst.Deps {
+		seen[depKey{waiter: dep.Waiter, on: dep.On, until: dep.Until, blocks: dep.Blocks}] = true
+	}
+	for _, dep := range src.Deps {
+		if !waiters[dep.Waiter] {
+			continue
+		}
+		key := depKey{waiter: dep.Waiter, on: dep.On, until: dep.Until, blocks: dep.Blocks}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		dst.Deps = append(dst.Deps, dep)
+	}
+}
+
+func writeUniqueIDs(ids ...ItemID) []ItemID {
+	seen := make(map[ItemID]bool, len(ids))
+	out := make([]ItemID, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func writeIDValues(ids []ItemID) []int64 {
+	out := make([]int64, len(ids))
+	for i, id := range ids {
+		out[i] = int64(id)
+	}
+	return out
+}
+
+func writeSessionPtr(id session.SessionID) *session.SessionID {
+	if id == 0 {
+		return nil
+	}
+	value := id
+	return &value
+}
+
+func writeSessionValue(id *session.SessionID) session.SessionID {
+	if id == nil {
+		return 0
+	}
+	return *id
+}
