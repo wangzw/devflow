@@ -1,6 +1,7 @@
 package session
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -320,6 +321,81 @@ func TestSessionContract(t *testing.T) {
 		problem := callProblem(t, old, "ledger.show", nil, 409, "taken-over")
 		requireDetailContains(t, problem, "engineer-1-restart", "registered by another session")
 	})
+}
+
+// TestSessionShowPendingItems checks strict ledger.show decoding of pending items with and without an owning item.
+func TestSessionShowPendingItems(t *testing.T) {
+	h := startSessionHarness(t, project)
+	architect := h.Connect("pending-key")
+	registerGood(t, architect, "architect-pending", project, repoDir(h, project), false)
+	itemID := createUnit(t, architect, "unit with pending")
+
+	r := callOK(t, architect, "ledger.raise", map[string]any{
+		"item":           strconv.FormatInt(itemID, 10),
+		"kind":           "decision",
+		"question":       "Which path for the pending unit?",
+		"context":        "Two options",
+		"options":        []string{"one", "two"},
+		"recommendation": "one",
+	})
+	var attached struct {
+		ID int64 `json:"id"`
+	}
+	decodeStrict(t, r.Body, &attached)
+	if attached.ID == 0 {
+		t.Fatal("ledger.raise for item returned zero ID")
+	}
+
+	r = callOK(t, architect, "ledger.raise", map[string]any{
+		"kind":     "blocker",
+		"question": "Which key should the project use?",
+		"context":  "Pending belongs to the project only",
+	})
+	var projectOnly struct {
+		ID int64 `json:"id"`
+	}
+	decodeStrict(t, r.Body, &projectOnly)
+	if projectOnly.ID == 0 {
+		t.Fatal("ledger.raise for project returned zero ID")
+	}
+
+	show := showProject(t, architect)
+	if len(show.Pendings) != 2 {
+		t.Fatalf("ledger.show pendings = %+v, want 2", show.Pendings)
+	}
+	byID := map[int64]pendingWire{}
+	for _, pending := range show.Pendings {
+		byID[pending.ID] = pending
+	}
+	pending, ok := byID[attached.ID]
+	if !ok {
+		t.Fatalf("ledger.show pendings = %+v, want pending %d", show.Pendings, attached.ID)
+	}
+	if pending.Item == nil || pending.Item.ID != itemID ||
+		pending.Item.Kind != "unit" || pending.Item.Title != "unit with pending" ||
+		pending.Item.Status != "Created" || pending.Item.Issue != nil {
+		t.Fatalf("ledger.show pending item = %+v, want item %d", pending.Item, itemID)
+	}
+	if pending.Kind != "decision" || pending.Question != "Which path for the pending unit?" ||
+		pending.Context != "Two options" || len(pending.Options) != 2 ||
+		pending.Options[0] != "one" || pending.Options[1] != "two" ||
+		pending.Recommendation != "one" || pending.By != "architect-pending" ||
+		pending.Resolution != nil || pending.ResolvedBy != nil || pending.ResolvedAt != nil {
+		t.Fatalf("ledger.show pending = %+v, want decision raised by architect-pending", pending)
+	}
+	projectPending, ok := byID[projectOnly.ID]
+	if !ok {
+		t.Fatalf("ledger.show pendings = %+v, want pending %d", show.Pendings, projectOnly.ID)
+	}
+	if projectPending.Item != nil || projectPending.Kind != "blocker" {
+		t.Fatalf("ledger.show project pending = %+v, want blocker without item", projectPending)
+	}
+
+	itemShow := showItem(t, architect, itemID)
+	if len(itemShow.Pendings) != 1 || itemShow.Pendings[0].ID != attached.ID ||
+		itemShow.Pendings[0].Item == nil || itemShow.Pendings[0].Item.ID != itemID {
+		t.Fatalf("ledger.show item pendings = %+v, want pending %d attached to item %d", itemShow.Pendings, attached.ID, itemID)
+	}
 }
 
 func hasItem(items []listItemWire, id int64) bool {

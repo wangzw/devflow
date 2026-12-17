@@ -102,7 +102,7 @@ type eventWire struct {
 
 type pendingWire struct {
 	ID             int64      `json:"id"`
-	Item           *int64     `json:"item"`
+	Item           *itemWire  `json:"item"`
 	Kind           string     `json:"kind"`
 	Question       string     `json:"question"`
 	Context        string     `json:"context"`
