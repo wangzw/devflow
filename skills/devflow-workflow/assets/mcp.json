@@ -3,7 +3,7 @@
     "devflow": {
       "type": "http",
       "url": "${DEVFLOW_URL}/mcp",
-      "timeout": 86400000,
+      "timeout": 300000,
       "headers": {
         "Devflow-Session": "${DEVFLOW_SESSION}"
       }

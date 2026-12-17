@@ -43,6 +43,7 @@ esac
 name=
 named=0
 resumed=0
+forked=0
 expect_name=0
 for arg in "$@"; do
   if [ "$expect_name" -eq 1 ]; then
@@ -61,6 +62,7 @@ for arg in "$@"; do
       name=${arg#--name=}
       ;;
     -r | --resume | --resume=*) resumed=1 ;;
+    --fork-session) forked=1 ;;
     -c | --continue) die "不支持 ${arg}，它不分角色；用 --resume 恢复指定的会话" ;;
   esac
 done
@@ -83,16 +85,16 @@ done
 DEVFLOW_SESSION=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 DEVFLOW_URL=${DEVFLOW_URL:-http://127.0.0.1:40700}
 DEVFLOW_URL=${DEVFLOW_URL%/}
-CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=3000
-export DEVFLOW_SESSION DEVFLOW_URL CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS
+export DEVFLOW_SESSION DEVFLOW_URL
 
 if ! curl --silent --fail --noproxy '*' --max-time 5 --output /dev/null "$DEVFLOW_URL/health"; then
   die "devflow 服务没有应答（${DEVFLOW_URL}）。先启动服务，再执行一次" 1
 fi
 
-prompt="你是这个项目的 ${role}，按 devflow-workflow skill 工作。每次启动、恢复、清空和压缩上下文之后，先从头读完 $skill_dir/SKILL.md 和 $skill_dir/references/$role.md，再做别的事。后台等待的 notify.watch 返回时，按 SKILL.md 的“收到通知”处理。"
+prompt="你是这个项目的 ${role}，按 devflow-workflow skill 工作。每次启动、恢复、清空和压缩上下文之后，先从头读完 $skill_dir/SKILL.md 和 $skill_dir/references/$role.md，再做别的事。收到定时查询通知的提示时，按 SKILL.md 的“查询通知”处理。"
 
-if [ "$resumed" -eq 1 ]; then
+if [ "$resumed" -eq 1 ] && [ "$forked" -eq 0 ]; then
+  prompt="${prompt}这个会话是恢复的，启动之后第一次登记会话名时，takeover 写 true。"
   opening="这是恢复的会话。按 SKILL.md 的“会话启动和恢复”做，然后继续轮到你处理的工作。"
 else
   opening="这是新会话。按 SKILL.md 的“会话启动和恢复”做。"

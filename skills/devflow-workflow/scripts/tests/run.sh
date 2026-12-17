@@ -10,11 +10,11 @@ work=$(CDPATH='' cd -- "$work" && pwd -P)
 passed=0
 failed=0
 
-# 替身：把 DEVFLOW_ 开头的和另一个环境变量、每个参数各写一行，参数里的换行不会出现
+# 替身：把 DEVFLOW_ 开头的环境变量、每个参数各写一行，参数里的换行不会出现
 cat >"$work/claude" <<'EOF'
 #!/usr/bin/env bash
 {
-  env | grep -E '^(DEVFLOW_[A-Z]+|CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS)='
+  env | grep -E '^DEVFLOW_[A-Z]+='
   for arg in "$@"; do printf 'arg:%s\n' "$arg"; done
 } >"$CR_TEST_OUT"
 EOF
@@ -86,7 +86,6 @@ if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "有空格和中文�
 dir=$work/plain
 mkdir -p "$dir"
 run "$dir" architect --name architect-a --model opus
-env_is "新启动" CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS 3000
 env_is "新启动" DEVFLOW_URL "$url"
 names=$(grep -o '^DEVFLOW_[A-Z]*' "$out" | sort | tr '\n' ' ')
 if [ "$names" = "DEVFLOW_SESSION DEVFLOW_URL " ]; then ok; else bad "脚本设定的变量：$names"; fi
@@ -109,7 +108,12 @@ esac
 # 只放行 devflow 的工具，不改会话的其他设置
 settings=$(grep -A1 -Fx 'arg:--settings' "$out" | tail -1 | sed 's/^arg://')
 if python3 -I -c 'import json,sys; sys.exit(json.loads(sys.argv[1]) != {"permissions": {"allow": ["mcp__devflow"]}})' "$settings"; then ok; else bad "--settings 的内容：$settings"; fi
-if grep -A1 -Fx 'arg:--append-system-prompt' "$out" | tail -1 | grep -q 'architect-a'; then bad "角色说明里写了会话名"; else ok; fi
+role_text() {
+  grep -A1 -Fx 'arg:--append-system-prompt' "$out" 2>/dev/null | tail -1
+}
+if role_text | grep -q 'architect-a'; then bad "角色说明里写了会话名"; else ok; fi
+# 只有恢复的会话直接接替原来的名字
+if role_text | grep -q 'takeover'; then bad "新启动的角色说明里写了接替"; else ok; fi
 
 # 会话名不限写法，原样交给 claude
 for name in architect-a Engineer_1 "我的 会话" 后端; do
@@ -130,6 +134,7 @@ opus
   *) bad "恢复的参数：$args" ;;
 esac
 if [ "$(grep '^DEVFLOW_SESSION=' "$out")" != "$first" ]; then ok; else bad "恢复时标识没有换"; fi
+if role_text | grep -q 'takeover 写 true'; then ok; else bad "恢复的角色说明里没有写接替：$(role_text)"; fi
 run "$dir" engineer --resume
 args=$(sed -n 's/^arg://p' "$out")
 case $args in
@@ -140,6 +145,18 @@ case $args in
 esac
 run "$dir" engineer --resume engineer-1 --name engineer-9
 if grep -q '这是恢复的会话' "$out" 2>/dev/null; then ok; else bad "恢复时改名：$err"; fi
+# 恢复时用 --fork-session 另建的会话是新会话，不接替原来的名字
+run "$dir" engineer --resume engineer-1 --fork-session
+args=$(sed -n 's/^arg://p' "$out")
+case $args in
+  *"--resume
+engineer-1
+--fork-session
+--
+这是新会话"*) ok ;;
+  *) bad "--fork-session 的参数：$args" ;;
+esac
+if role_text | grep -q 'takeover'; then bad "--fork-session 的角色说明里写了接替"; else ok; fi
 
 # 经符号链接执行
 ln -s "$here/../cr.sh" "$work/link.sh"
