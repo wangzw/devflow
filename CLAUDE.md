@@ -28,5 +28,5 @@ Supplements the `commit-convention` skill.
 - `skill`: `skills/devflow-workflow`, except its scripts
 - `scripts`: `skills/devflow-workflow/scripts`
 - `docs`: `docs/`
-- `project`: repository-level configuration and guidance (`CLAUDE.md`, `.gitignore`)
+- `project`: repository-level configuration and guidance (`CLAUDE.md`, `.gitignore`, `Makefile`, `.github/`, `tools/`)
 - `deps`: dependency updates
