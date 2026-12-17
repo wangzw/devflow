@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/wangzw/devflow/internal/host"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -85,9 +83,9 @@ func cliTestAssertError(t *testing.T, result cliResult, code int, wants ...strin
 	if result.stderr == "" {
 		t.Error("stderr is empty, want an error message")
 	}
-	first, _ := utf8.DecodeRuneInString(result.stderr)
-	if !unicode.Is(unicode.Han, first) {
-		t.Errorf("stderr %q does not start with Chinese", result.stderr)
+	first := result.stderr[0]
+	if first < 0x20 || first > 0x7e {
+		t.Errorf("stderr %q does not start with ASCII text", result.stderr)
 	}
 	if strings.HasPrefix(result.stderr, "Error:") || strings.Contains(result.stderr, "\nError:") {
 		t.Errorf("stderr %q carries a raw program error prefix", result.stderr)
@@ -121,8 +119,8 @@ func TestCLIServe(t *testing.T) {
 	valid := cliTestValidConfig(t)
 	t.Run("valid configuration still cannot start the service", func(t *testing.T) {
 		result := cliRun("serve", "--config", valid)
-		cliTestAssertError(t, result, 1, "这个版本还不能启动服务")
-		if got := strings.Count(result.stderr, "这个版本还不能启动服务"); got != 1 {
+		cliTestAssertError(t, result, 1, "this version cannot start the service yet")
+		if got := strings.Count(result.stderr, "this version cannot start the service yet"); got != 1 {
 			t.Errorf("error line appears %d times in stderr %q, want once", got, result.stderr)
 		}
 	})
@@ -130,8 +128,8 @@ func TestCLIServe(t *testing.T) {
 	t.Run("invalid listener address", func(t *testing.T) {
 		bad := cliTestInvalidListenerConfig(t)
 		result := cliRun("serve", "--config", bad)
-		cliTestAssertError(t, result, 2, "http.listeners.main.address", "127.0.0.1:0", "端口必须是 1 至 65535 的整数")
-		if got := strings.Count(result.stderr, "配置文件"); got != 1 {
+		cliTestAssertError(t, result, 2, "http.listeners.main.address", "127.0.0.1:0", "port must be an integer from 1 to 65535")
+		if got := strings.Count(result.stderr, "configuration file"); got != 1 {
 			t.Errorf("configuration error appears %d times in stderr %q, want once", got, result.stderr)
 		}
 	})
@@ -139,7 +137,7 @@ func TestCLIServe(t *testing.T) {
 	t.Run("missing configuration file", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing.yaml")
 		result := cliRun("serve", "--config", missing)
-		cliTestAssertError(t, result, 2, "配置文件", missing, "不存在")
+		cliTestAssertError(t, result, 2, "configuration file", missing, "does not exist")
 	})
 
 	t.Run("empty config flag", func(t *testing.T) {
@@ -148,7 +146,7 @@ func TestCLIServe(t *testing.T) {
 			{"serve", "--config", ""},
 		} {
 			result := cliRun(args...)
-			cliTestAssertError(t, result, 2, "--config", "不能为空")
+			cliTestAssertError(t, result, 2, "--config", "must not be empty")
 		}
 	})
 
@@ -161,7 +159,7 @@ func TestCLIServe(t *testing.T) {
 
 	t.Run("extra positional argument", func(t *testing.T) {
 		result := cliRun("serve", "--config", valid, "extra")
-		cliTestAssertError(t, result, 2, "命令行参数不合法")
+		cliTestAssertError(t, result, 2, "invalid command-line arguments")
 		if strings.Contains(result.stderr, "Usage:") {
 			t.Errorf("stderr %q prints full usage for a command-line error", result.stderr)
 		}
@@ -169,7 +167,7 @@ func TestCLIServe(t *testing.T) {
 
 	t.Run("unknown flag", func(t *testing.T) {
 		result := cliRun("serve", "--nonesuch")
-		cliTestAssertError(t, result, 2, "命令行参数不合法", "--nonesuch")
+		cliTestAssertError(t, result, 2, "invalid command-line arguments", "--nonesuch")
 		if strings.Contains(result.stderr, "Usage:") {
 			t.Errorf("stderr %q prints full usage for a command-line error", result.stderr)
 		}
@@ -230,7 +228,7 @@ func TestCLIProjectAddSuccess(t *testing.T) {
 		if result.code != 0 {
 			t.Fatalf("exit code = %d, want 0; stdout %q; stderr %q", result.code, result.stdout, result.stderr)
 		}
-		if result.stdout != "已登记项目 owner/repo，目标分支 release\n" {
+		if result.stdout != "Registered project owner/repo with target branch release\n" {
 			t.Errorf("stdout = %q, want one line with the project name and target branch", result.stdout)
 		}
 		if result.stderr != "" {
@@ -274,7 +272,7 @@ func TestCLIProjectAddSuccess(t *testing.T) {
 		if result.code != 0 {
 			t.Fatalf("exit code = %d, want 0; stdout %q; stderr %q", result.code, result.stdout, result.stderr)
 		}
-		if result.stdout != "已登记项目 owner/repo，目标分支 trunk\n" {
+		if result.stdout != "Registered project owner/repo with target branch trunk\n" {
 			t.Errorf("stdout = %q, want the project name and target branch", result.stdout)
 		}
 		if result.stderr != "" {
@@ -305,36 +303,36 @@ func TestCLIProjectAddFailures(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Run("service rejects invalid argument with exit code 2", func(t *testing.T) {
 		address := cliTestProjectServer(t, http.StatusBadRequest, "application/problem+json",
-			`{"type":"urn:devflow:invalid-argument","title":"Bad Request","status":400,"detail":"路径不是 git 仓库"}`, nil)
+			`{"type":"urn:devflow:invalid-argument","title":"Bad Request","status":400,"detail":"path is not a git repository"}`, nil)
 		configPath := cliTestConfigForAddress(t, address)
 		result := cliRun("project", "add", "/work/example", "--config", configPath)
-		cliTestAssertError(t, result, 2, "路径不是 git 仓库")
-		if got := strings.Count(result.stderr, "路径不是 git 仓库"); got != 1 {
+		cliTestAssertError(t, result, 2, "path is not a git repository")
+		if got := strings.Count(result.stderr, "path is not a git repository"); got != 1 {
 			t.Errorf("detail appears %d times in stderr %q, want once", got, result.stderr)
 		}
 	})
 
 	t.Run("other coded problem document exits 1", func(t *testing.T) {
 		address := cliTestProjectServer(t, http.StatusBadGateway, "application/problem+json",
-			`{"type":"urn:devflow:external-unavailable","title":"Bad Gateway","status":502,"detail":"GitHub 读不到"}`, nil)
+			`{"type":"urn:devflow:external-unavailable","title":"Bad Gateway","status":502,"detail":"cannot read GitHub"}`, nil)
 		configPath := cliTestConfigForAddress(t, address)
 		result := cliRun("project", "add", "/work/example", "--config", configPath)
-		cliTestAssertError(t, result, 1, "GitHub 读不到")
+		cliTestAssertError(t, result, 1, "cannot read GitHub")
 	})
 
 	t.Run("ordinary 403 problem document exits 1", func(t *testing.T) {
 		address := cliTestProjectServer(t, http.StatusForbidden, "application/problem+json",
-			`{"type":"about:blank","title":"Forbidden","status":403,"detail":"请求带有 Origin 头"}`, nil)
+			`{"type":"about:blank","title":"Forbidden","status":403,"detail":"request has an Origin header"}`, nil)
 		configPath := cliTestConfigForAddress(t, address)
 		result := cliRun("project", "add", "/work/example", "--config", configPath)
-		cliTestAssertError(t, result, 1, "请求带有 Origin 头")
+		cliTestAssertError(t, result, 1, "request has an Origin header")
 	})
 
 	t.Run("non-devflow reply exits 1", func(t *testing.T) {
 		address := cliTestProjectServer(t, http.StatusBadGateway, "text/html", "<html>bad gateway</html>", nil)
 		configPath := cliTestConfigForAddress(t, address)
 		result := cliRun("project", "add", "/work/example", "--config", configPath)
-		cliTestAssertError(t, result, 1, address, "不是 devflow 服务")
+		cliTestAssertError(t, result, 1, address, "is not the devflow service")
 	})
 
 	t.Run("service not running exits 1", func(t *testing.T) {
@@ -342,17 +340,17 @@ func TestCLIProjectAddFailures(t *testing.T) {
 		address := "127.0.0.1:" + strconv.Itoa(port)
 		configPath := cliTestConfigForAddress(t, address)
 		result := cliRun("project", "add", "/work/example", "--config", configPath)
-		cliTestAssertError(t, result, 1, address, "服务没有运行")
+		cliTestAssertError(t, result, 1, address, "is not running")
 	})
 
 	t.Run("missing path", func(t *testing.T) {
 		result := cliRun("project", "add")
-		cliTestAssertError(t, result, 2, "缺少项目路径")
+		cliTestAssertError(t, result, 2, "missing project path")
 	})
 
 	t.Run("empty path", func(t *testing.T) {
 		result := cliRun("project", "add", "")
-		cliTestAssertError(t, result, 2, "项目路径不能为空")
+		cliTestAssertError(t, result, 2, "project path must not be empty")
 	})
 
 	t.Run("empty target", func(t *testing.T) {
@@ -361,19 +359,19 @@ func TestCLIProjectAddFailures(t *testing.T) {
 			{"project", "add", "/work/example", "--target", ""},
 		} {
 			result := cliRun(args...)
-			cliTestAssertError(t, result, 2, "--target", "不能为空")
+			cliTestAssertError(t, result, 2, "--target", "must not be empty")
 		}
 	})
 
 	t.Run("empty config", func(t *testing.T) {
 		result := cliRun("project", "add", "/work/example", "--config=")
-		cliTestAssertError(t, result, 2, "--config", "不能为空")
+		cliTestAssertError(t, result, 2, "--config", "must not be empty")
 	})
 
 	t.Run("missing config file", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing.yaml")
 		result := cliRun("project", "add", "/work/example", "--config", missing)
-		cliTestAssertError(t, result, 2, missing, "不存在")
+		cliTestAssertError(t, result, 2, missing, "does not exist")
 	})
 
 	t.Run("invalid config file", func(t *testing.T) {
@@ -381,8 +379,8 @@ func TestCLIProjectAddFailures(t *testing.T) {
 		configPath := cliTestWriteFile(t, filepath.Join(dir, "config.yaml"),
 			fmt.Sprintf("host:\n  data-dir: %s\n", strconv.Quote(filepath.Join(dir, "data"))))
 		result := cliRun("project", "add", "/work/example", "--config", configPath)
-		cliTestAssertError(t, result, 2, "reconcile.rules", "缺少这个键")
-		if got := strings.Count(result.stderr, "配置文件"); got != 1 {
+		cliTestAssertError(t, result, 2, "reconcile.rules", "missing key")
+		if got := strings.Count(result.stderr, "configuration file"); got != 1 {
 			t.Errorf("configuration error appears %d times in stderr %q, want once", got, result.stderr)
 		}
 	})
@@ -390,7 +388,7 @@ func TestCLIProjectAddFailures(t *testing.T) {
 	t.Run("extra positional argument", func(t *testing.T) {
 		configPath := cliTestValidConfig(t)
 		result := cliRun("project", "add", "/work/example", "extra", "--config", configPath)
-		cliTestAssertError(t, result, 2, "命令行参数不合法")
+		cliTestAssertError(t, result, 2, "invalid command-line arguments")
 		if strings.Contains(result.stderr, "Usage:") {
 			t.Errorf("stderr %q prints full usage for a command-line error", result.stderr)
 		}
@@ -399,7 +397,7 @@ func TestCLIProjectAddFailures(t *testing.T) {
 	t.Run("unknown flag", func(t *testing.T) {
 		configPath := cliTestValidConfig(t)
 		result := cliRun("project", "add", "/work/example", "--nonesuch", "--config", configPath)
-		cliTestAssertError(t, result, 2, "命令行参数不合法", "--nonesuch")
+		cliTestAssertError(t, result, 2, "invalid command-line arguments", "--nonesuch")
 		if strings.Contains(result.stderr, "Usage:") {
 			t.Errorf("stderr %q prints full usage for a command-line error", result.stderr)
 		}
@@ -411,7 +409,7 @@ func TestCLIProjectAddFailures(t *testing.T) {
 			{"project", "add", "/work/example", "--config"},
 		} {
 			result := cliRun(args...)
-			cliTestAssertError(t, result, 2, "命令行参数不合法")
+			cliTestAssertError(t, result, 2, "invalid command-line arguments")
 			if strings.Contains(result.stderr, "Usage:") {
 				t.Errorf("%v stderr %q prints full usage for a command-line error", args, result.stderr)
 			}
@@ -475,8 +473,8 @@ func TestCLIConfigFlagOnCommandsWithoutLoading(t *testing.T) {
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			result := cliRun(args...)
-			cliTestAssertError(t, result, 2, "命令行参数不合法", "--config")
-			if strings.Contains(result.stderr, "没有写出子命令") {
+			cliTestAssertError(t, result, 2, "invalid command-line arguments", "--config")
+			if strings.Contains(result.stderr, "No subcommand was given") {
 				t.Errorf("stderr %q treats the command as missing instead of rejecting --config", result.stderr)
 			}
 		})
@@ -514,8 +512,8 @@ func TestCLIUsageAndHelp(t *testing.T) {
 		if result.stdout != "" {
 			t.Errorf("stdout = %q, want empty", result.stdout)
 		}
-		if !strings.HasPrefix(result.stderr, "没有写出子命令") {
-			t.Errorf("stderr = %q, want a Chinese message about the missing subcommand", result.stderr)
+		if !strings.HasPrefix(result.stderr, "No subcommand was given") {
+			t.Errorf("stderr = %q, want an error message about the missing subcommand", result.stderr)
 		}
 		for _, want := range []string{"Usage:", "serve", "project", "version"} {
 			if !strings.Contains(result.stderr, want) {
@@ -532,8 +530,8 @@ func TestCLIUsageAndHelp(t *testing.T) {
 		if result.stdout != "" {
 			t.Errorf("stdout = %q, want empty", result.stdout)
 		}
-		if !strings.HasPrefix(result.stderr, "没有写出子命令") {
-			t.Errorf("stderr = %q, want a Chinese message about the missing subcommand", result.stderr)
+		if !strings.HasPrefix(result.stderr, "No subcommand was given") {
+			t.Errorf("stderr = %q, want an error message about the missing subcommand", result.stderr)
 		}
 		if !strings.Contains(result.stderr, "add") {
 			t.Errorf("stderr %q does not print the project usage naming add", result.stderr)
@@ -594,7 +592,7 @@ func TestCLIUsageAndHelp(t *testing.T) {
 			{"project", "nonesuch"},
 		} {
 			result := cliRun(args...)
-			cliTestAssertError(t, result, 2, "命令行参数不合法", "nonesuch")
+			cliTestAssertError(t, result, 2, "invalid command-line arguments", "nonesuch")
 			if strings.Contains(result.stderr, "Usage:") {
 				t.Errorf("stderr %q prints full usage for an unknown subcommand", result.stderr)
 			}
@@ -603,7 +601,7 @@ func TestCLIUsageAndHelp(t *testing.T) {
 
 	t.Run("unknown root flag", func(t *testing.T) {
 		result := cliRun("--nonesuch")
-		cliTestAssertError(t, result, 2, "命令行参数不合法", "--nonesuch")
+		cliTestAssertError(t, result, 2, "invalid command-line arguments", "--nonesuch")
 		if strings.Contains(result.stderr, "Usage:") {
 			t.Errorf("stderr %q prints full usage for an unknown flag", result.stderr)
 		}

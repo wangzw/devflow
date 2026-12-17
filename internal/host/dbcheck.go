@@ -47,7 +47,7 @@ var (
 
 func init() {
 	if err := gosqlite.RegisterScalarFunction(integrityCaptureFunc, 2, captureIntegrityRow); err != nil {
-		panic(fmt.Sprintf("注册完整性检查函数 %s 失败：%v", integrityCaptureFunc, err))
+		panic(fmt.Sprintf("failed to register integrity check function %s: %v", integrityCaptureFunc, err))
 	}
 }
 
@@ -95,7 +95,7 @@ type corruptError struct {
 }
 
 func (e *corruptError) Error() string {
-	return fmt.Sprintf("数据库文件 %s 已损坏，完整性检查没有通过：%s。文件没有改动。请把 state.db、state.db-wal、state.db-shm 一起移到别处，再重新启动，就会从空的账开始。", e.Path, e.Reason)
+	return fmt.Sprintf("database file %s is corrupt and failed the integrity check: %s. The files were not changed. Move state.db, state.db-wal and state.db-shm elsewhere and restart to begin with an empty ledger.", e.Path, e.Reason)
 }
 
 type unknownMigrationError struct {
@@ -106,9 +106,9 @@ type unknownMigrationError struct {
 func (e *unknownMigrationError) Error() string {
 	listed := make([]string, len(e.Unknown))
 	for i, id := range e.Unknown {
-		listed[i] = fmt.Sprintf("模块 %q 的迁移文件 %q", id.Module, id.File)
+		listed[i] = fmt.Sprintf("module %q migration file %q", id.Module, id.File)
 	}
-	return fmt.Sprintf("数据库 %s 中有这个程序不认识的迁移记录：%s。没有改动数据库；数据由更新的版本写入，请用新版本的程序启动。", e.Path, strings.Join(listed, "；"))
+	return fmt.Sprintf("database %s contains migration records this program does not know: %s. The database was not changed; it was written by a newer version, so start it with the newer version of the program.", e.Path, strings.Join(listed, "; "))
 }
 
 func declaredMigrations(modules []core.Module) ([]migrationID, error) {
@@ -143,27 +143,27 @@ func sqliteMigrationFiles(module string, sets []db.Migrations) ([]string, error)
 		}
 		dir, err := fs.Sub(set.FS, "sqlite")
 		if err != nil {
-			return nil, fmt.Errorf("读取模块 %q 的 sqlite 迁移目录：%w", module, err)
+			return nil, fmt.Errorf("read the sqlite migration directory of module %q: %w", module, err)
 		}
 		entries, err := fs.ReadDir(dir, ".")
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return nil, fmt.Errorf("读取模块 %q 的 sqlite 迁移目录：%w", module, err)
+			return nil, fmt.Errorf("read the sqlite migration directory of module %q: %w", module, err)
 		}
 		for _, entry := range entries {
 			name := entry.Name()
 			switch {
 			case entry.IsDir():
-				return nil, fmt.Errorf("模块 %q 的 sqlite 迁移目录里有子目录 %q", module, name)
+				return nil, fmt.Errorf("module %q has a subdirectory %q in its sqlite migration directory", module, name)
 			case !entry.Type().IsRegular():
-				return nil, fmt.Errorf("模块 %q 的 sqlite 迁移目录里的 %q 不是普通文件", module, name)
+				return nil, fmt.Errorf("module %q has a non-regular file %q in its sqlite migration directory", module, name)
 			case path.Ext(name) != ".sql":
-				return nil, fmt.Errorf("模块 %q 的 sqlite 迁移目录里的 %q 不是 .sql 文件", module, name)
+				return nil, fmt.Errorf("module %q has %q in its sqlite migration directory that is not a .sql file", module, name)
 			}
 			if _, duplicate := seen[name]; duplicate {
-				return nil, fmt.Errorf("模块 %q 重复声明了迁移文件 %q", module, name)
+				return nil, fmt.Errorf("module %q declares migration file %q more than once", module, name)
 			}
 			seen[name] = struct{}{}
 			files = append(files, name)
@@ -201,14 +201,14 @@ func readDatabaseFile(ctx context.Context, path string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("读取数据库文件 %s 失败：%w", path, err)
+		return fmt.Errorf("read database file %s: %w", path, err)
 	}
 	buf := make([]byte, readChunkSize)
 	var offset int64
 	for {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			_ = f.Close()
-			return fmt.Errorf("读取数据库文件 %s 被取消：%w", path, ctxErr)
+			return fmt.Errorf("read database file %s canceled: %w", path, ctxErr)
 		}
 		n, readErr := f.ReadAt(buf, offset)
 		offset += int64(n)
@@ -217,18 +217,18 @@ func readDatabaseFile(ctx context.Context, path string) error {
 				break
 			}
 			_ = f.Close()
-			return fmt.Errorf("读取数据库文件 %s 失败：%w", path, readErr)
+			return fmt.Errorf("read database file %s: %w", path, readErr)
 		}
 	}
 	if closeErr := f.Close(); closeErr != nil {
-		return fmt.Errorf("读取数据库文件 %s 失败：%w", path, closeErr)
+		return fmt.Errorf("read database file %s: %w", path, closeErr)
 	}
 	return nil
 }
 
 func checkDatabaseOnce(ctx context.Context, path string, known []migrationID) (err error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("检查数据库 %s：%w", path, ctxErr)
+		return fmt.Errorf("check database %s: %w", path, ctxErr)
 	}
 	//nolint:gosec // G703: the database path comes from the configured data directory.
 	info, err := os.Stat(path)
@@ -236,10 +236,10 @@ func checkDatabaseOnce(ctx context.Context, path string, known []migrationID) (e
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("读取数据库文件 %s 的属性：%w", path, err)
+		return fmt.Errorf("read attributes of database file %s: %w", path, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("数据库路径 %s 是一个目录", path)
+		return fmt.Errorf("database path %s is a directory", path)
 	}
 	if info.Size() == 0 {
 		return checkEmptyDatabase(path)
@@ -248,7 +248,7 @@ func checkDatabaseOnce(ctx context.Context, path string, known []migrationID) (e
 		return journalErr
 	}
 	if info.Size() < minSQLiteFileSize {
-		return &corruptError{Path: path, Reason: fmt.Sprintf("数据库文件只有 %d 字节，不足一个 SQLite 文件头", info.Size())}
+		return &corruptError{Path: path, Reason: fmt.Sprintf("database file is only %d bytes, smaller than a SQLite file header", info.Size())}
 	}
 	if accessErr := checkDatabaseAccess(path); accessErr != nil {
 		return accessErr
@@ -258,23 +258,23 @@ func checkDatabaseOnce(ctx context.Context, path string, known []migrationID) (e
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
-		return dbCheckError(path, "打开数据库失败", err)
+		return dbCheckError(path, "failed to open database", err)
 	}
 	pool, err := handle.DB()
 	if err != nil {
-		return fmt.Errorf("取得数据库 %s 的连接池：%w", path, err)
+		return fmt.Errorf("get connection pool for database %s: %w", path, err)
 	}
 	conn, err := pool.Conn(ctx)
 	if err != nil {
 		_ = pool.Close()
-		return dbCheckError(path, "取得数据库连接失败", err)
+		return dbCheckError(path, "failed to get a database connection", err)
 	}
 	defer func() {
 		if closeErr := conn.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("关闭数据库 %s 的连接：%w", path, closeErr)
+			err = fmt.Errorf("close connection to database %s: %w", path, closeErr)
 		}
 		if closeErr := pool.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("关闭数据库 %s：%w", path, closeErr)
+			err = fmt.Errorf("close database %s: %w", path, closeErr)
 		}
 	}()
 
@@ -292,15 +292,15 @@ func checkHotJournal(path string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("读取数据库回滚日志 %s 的属性：%w", journalPath, err)
+		return fmt.Errorf("read attributes of database rollback journal %s: %w", journalPath, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("数据库回滚日志 %s 是一个目录", journalPath)
+		return fmt.Errorf("database rollback journal %s is a directory", journalPath)
 	}
 	if info.Size() == 0 {
 		return nil
 	}
-	return fmt.Errorf("数据库 %s 旁边有未回滚的回滚日志 %s：它是上次首次启动中断时留下的。请把 %s 和 %s 一起移走，再重新启动，就会从空的账开始。", path, journalPath, path, journalPath)
+	return fmt.Errorf("database %s has an unrolled-back journal %s beside it, left by an interrupted first startup. Move %s and %s elsewhere and restart to begin with an empty ledger", path, journalPath, path, journalPath)
 }
 
 func checkEmptyDatabase(path string) error {
@@ -311,29 +311,29 @@ func checkEmptyDatabase(path string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("读取数据库 WAL 文件 %s 的属性：%w", walPath, err)
+		return fmt.Errorf("read attributes of database WAL file %s: %w", walPath, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("数据库 WAL 文件 %s 是一个目录", walPath)
+		return fmt.Errorf("database WAL file %s is a directory", walPath)
 	}
 	if info.Size() == 0 {
 		return nil
 	}
-	return &corruptError{Path: path, Reason: "数据库文件长度为 0，但旁边的 WAL 还有内容"}
+	return &corruptError{Path: path, Reason: "database file is empty but the WAL beside it still has content"}
 }
 
 func checkDatabaseAccess(path string) error {
 	dir := filepath.Dir(path)
 	if err := syscall.Access(dir, accessWOK); err != nil {
-		return fmt.Errorf("数据目录 %s 不可写：%w", dir, &fs.PathError{Op: "access", Path: dir, Err: err})
+		return fmt.Errorf("data directory %s is not writable: %w", dir, &fs.PathError{Op: "access", Path: dir, Err: err})
 	}
 	files := []struct {
 		suffix string
 		name   string
 	}{
-		{suffix: "", name: "数据库文件"},
-		{suffix: "-wal", name: "数据库 WAL 文件"},
-		{suffix: "-shm", name: "数据库共享内存文件"},
+		{suffix: "", name: "database file"},
+		{suffix: "-wal", name: "database WAL file"},
+		{suffix: "-shm", name: "database shared-memory file"},
 	}
 	for _, file := range files {
 		filePath := path + file.suffix
@@ -343,18 +343,18 @@ func checkDatabaseAccess(path string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("读取%s %s 的属性：%w", file.name, filePath, err)
+			return fmt.Errorf("read attributes of %s %s: %w", file.name, filePath, err)
 		}
 		if info.IsDir() {
-			return fmt.Errorf("%s %s 是一个目录", file.name, filePath)
+			return fmt.Errorf("%s %s is a directory", file.name, filePath)
 		}
 		//nolint:gosec // G304: the sidecar path is derived from the configured database path.
 		f, err := os.Open(filePath)
 		if err != nil {
-			return fmt.Errorf("读取%s %s：%w", file.name, filePath, err)
+			return fmt.Errorf("read %s %s: %w", file.name, filePath, err)
 		}
 		if closeErr := f.Close(); closeErr != nil {
-			return fmt.Errorf("读取%s %s：%w", file.name, filePath, closeErr)
+			return fmt.Errorf("read %s %s: %w", file.name, filePath, closeErr)
 		}
 	}
 	return nil
@@ -366,22 +366,22 @@ func readOnlyDatabaseDSN(path string) string {
 
 func checkIntegrity(ctx context.Context, conn *sql.Conn, path string) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("完整性检查（数据库 %s）被取消：%w", path, err)
+		return fmt.Errorf("integrity check (database %s) canceled: %w", path, err)
 	}
 	id := beginIntegrityCapture()
 	_, execErr := conn.ExecContext(ctx, integrityCaptureSQL, id)
 	rows := takeIntegrityRows(id)
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("完整性检查（数据库 %s）被取消：%w", path, err)
+		return fmt.Errorf("integrity check (database %s) canceled: %w", path, err)
 	}
 	if reason, corrupt := firstIntegrityFailure(rows); corrupt {
 		return &corruptError{Path: path, Reason: reason}
 	}
 	if execErr != nil {
-		return dbCheckError(path, "完整性检查失败", execErr)
+		return dbCheckError(path, "integrity check failed", execErr)
 	}
 	if len(rows) == 0 {
-		return &corruptError{Path: path, Reason: "完整性检查没有返回结果"}
+		return &corruptError{Path: path, Reason: "integrity check returned no result"}
 	}
 	return nil
 }
@@ -417,7 +417,7 @@ func checkMigrations(ctx context.Context, conn *sql.Conn, path string, known []m
 		"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'db_migrations'",
 	).Scan(&tableCount)
 	if err != nil {
-		return dbCheckError(path, "查询迁移记录表失败", err)
+		return dbCheckError(path, "failed to query migration table", err)
 	}
 	if tableCount == 0 {
 		return nil
@@ -425,7 +425,7 @@ func checkMigrations(ctx context.Context, conn *sql.Conn, path string, known []m
 
 	rows, err := conn.QueryContext(ctx, "SELECT module, file FROM db_migrations")
 	if err != nil {
-		return dbCheckError(path, "读取迁移记录失败", err)
+		return dbCheckError(path, "failed to read migration records", err)
 	}
 	defer func() {
 		_ = rows.Close()
@@ -435,12 +435,12 @@ func checkMigrations(ctx context.Context, conn *sql.Conn, path string, known []m
 	for rows.Next() {
 		var id migrationID
 		if err := rows.Scan(&id.Module, &id.File); err != nil {
-			return dbCheckError(path, "读取迁移记录失败", err)
+			return dbCheckError(path, "failed to read migration records", err)
 		}
 		recorded = append(recorded, id)
 	}
 	if err := rows.Err(); err != nil {
-		return dbCheckError(path, "读取迁移记录失败", err)
+		return dbCheckError(path, "failed to read migration records", err)
 	}
 
 	knownSet := make(map[migrationID]struct{}, len(known))
@@ -471,14 +471,14 @@ func dbCheckError(path, what string, err error) error {
 	}
 	sanitized := sanitizedError(err)
 	if isSQLiteIOError(err) {
-		return fmt.Errorf("读取数据库文件 %s 失败：%w", path, sanitized)
+		return fmt.Errorf("read database file %s: %w", path, sanitized)
 	}
-	return fmt.Errorf("%s（数据库 %s）：%w", what, path, sanitized)
+	return fmt.Errorf("%s (database %s): %w", what, path, sanitized)
 }
 
 func sanitizedError(err error) error {
 	cleaned := strings.ReplaceAll(err.Error(), ": out of memory", "")
-	cleaned = strings.ReplaceAll(cleaned, "out of memory", "内存不足")
+	cleaned = strings.ReplaceAll(cleaned, "out of memory", "insufficient memory")
 	if cleaned == err.Error() {
 		return err
 	}

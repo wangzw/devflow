@@ -233,20 +233,20 @@ func guardAssertRefusal(t *testing.T, response guardResponse, rawHost string, wi
 		t.Errorf("problem title is %q, want %q", problem.Title, http.StatusText(http.StatusForbidden))
 	}
 	wants := []string{
-		"收到的 Host " + strconv.Quote(rawHost),
-		"IP 地址",
+		"Host " + strconv.Quote(rawHost),
+		"IP addresses",
 		"localhost",
 	}
 	if withHostname {
-		wants = append(wants, "本机主机名")
+		wants = append(wants, "local hostname")
 	}
 	for _, want := range wants {
 		if !strings.Contains(problem.Detail, want) {
 			t.Errorf("detail %q does not mention %q", problem.Detail, want)
 		}
 	}
-	if !withHostname && strings.Contains(problem.Detail, "本机主机名") {
-		t.Errorf("detail %q mentions 本机主机名 although no hostname is available", problem.Detail)
+	if !withHostname && strings.Contains(problem.Detail, "local hostname") {
+		t.Errorf("detail %q mentions local hostname although no hostname is available", problem.Detail)
 	}
 }
 

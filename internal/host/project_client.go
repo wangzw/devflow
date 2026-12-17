@@ -54,12 +54,12 @@ func addProjectWithTimeouts(ctx context.Context, address, path, target string, c
 	}
 	payload, err := json.Marshal(addProjectRequest{Path: path, Target: target})
 	if err != nil {
-		return "", "", fmt.Errorf("编码登记项目请求失败：%w", err)
+		return "", "", fmt.Errorf("encode project registration request: %w", err)
 	}
 	endpoint := url.URL{Scheme: "http", Host: dialAddr, Path: "/api/v1/projects"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(payload))
 	if err != nil {
-		return "", "", fmt.Errorf("构造登记项目请求失败：%w", err)
+		return "", "", fmt.Errorf("build project registration request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -68,33 +68,33 @@ func addProjectWithTimeouts(ctx context.Context, address, path, target string, c
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", "", fmt.Errorf("等待 devflow 服务应答时取消：%w", ctxErr)
+			return "", "", fmt.Errorf("canceled while waiting for the devflow service response: %w", ctxErr)
 		}
 		var netErr *net.OpError
 		if errors.As(err, &netErr) && netErr.Op == "dial" {
-			return "", "", fmt.Errorf("无法连接 %s：devflow 服务没有运行（%w）", dialAddr, err)
+			return "", "", fmt.Errorf("cannot connect to %s: the devflow service is not running (%w)", dialAddr, err)
 		}
 		if projectTimeoutError(err) {
-			return "", "", fmt.Errorf("等待 %s 的应答超时（%s）：%w", dialAddr, requestTimeout, err)
+			return "", "", fmt.Errorf("timed out waiting for a response from %s (%s): %w", dialAddr, requestTimeout, err)
 		}
 		if projectDisconnected(err) {
-			return "", "", fmt.Errorf("连接 %s 后在收到 devflow 应答之前断开，登记结果不确定（%w）", dialAddr, err)
+			return "", "", fmt.Errorf("disconnected from %s before receiving a devflow response; the registration result is unknown (%w)", dialAddr, err)
 		}
-		return "", "", fmt.Errorf("地址 %s 上不是 devflow 服务（%w）", dialAddr, err)
+		return "", "", fmt.Errorf("%s is not the devflow service (%w)", dialAddr, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", "", fmt.Errorf("等待 devflow 服务应答时取消：%w", ctxErr)
+			return "", "", fmt.Errorf("canceled while waiting for the devflow service response: %w", ctxErr)
 		}
 		if projectTimeoutError(err) {
-			return "", "", fmt.Errorf("读取 %s 的应答超时（%s）：%w", dialAddr, requestTimeout, err)
+			return "", "", fmt.Errorf("timed out reading the response from %s (%s): %w", dialAddr, requestTimeout, err)
 		}
 		if projectDisconnected(err) {
-			return "", "", fmt.Errorf("连接 %s 后在收到 devflow 应答之前断开，登记结果不确定（%w）", dialAddr, err)
+			return "", "", fmt.Errorf("disconnected from %s before receiving a devflow response; the registration result is unknown (%w)", dialAddr, err)
 		}
-		return "", "", fmt.Errorf("读取 %s 的应答失败：%w", dialAddr, err)
+		return "", "", fmt.Errorf("read the response from %s: %w", dialAddr, err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		var reply addProjectReply
@@ -122,14 +122,14 @@ func projectProblemError(address string, status int, problem problemDocument) er
 	}
 	if (status == http.StatusNotFound || status == http.StatusMethodNotAllowed) && !strings.HasPrefix(problem.Type, "urn:devflow:") {
 		if summary != "" {
-			return fmt.Errorf("地址 %s 返回 %d，这个地址上可能不是 devflow 服务：%s", address, status, summary)
+			return fmt.Errorf("%s returned %d; it may not be the devflow service: %s", address, status, summary)
 		}
-		return fmt.Errorf("地址 %s 返回 %d，这个地址上可能不是 devflow 服务", address, status)
+		return fmt.Errorf("%s returned %d; it may not be the devflow service", address, status)
 	}
 	if summary != "" {
-		return fmt.Errorf("地址 %s 返回 %d：%s", address, status, summary)
+		return fmt.Errorf("%s returned %d: %s", address, status, summary)
 	}
-	return fmt.Errorf("地址 %s 返回 %d", address, status)
+	return fmt.Errorf("%s returned %d", address, status)
 }
 
 func projectTimeoutError(err error) bool {
@@ -152,7 +152,7 @@ func projectDisconnected(err error) bool {
 func normalizeProjectAddress(address string) (string, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return "", fmt.Errorf("监听地址 %q 无效：%w", address, err)
+		return "", fmt.Errorf("invalid listen address %q: %w", address, err)
 	}
 	switch host {
 	case "0.0.0.0":
@@ -189,5 +189,5 @@ func problemPresent(problem problemDocument) bool {
 }
 
 func notDevflowError(address string) error {
-	return fmt.Errorf("地址 %s 上不是 devflow 服务", address)
+	return fmt.Errorf("%s is not the devflow service", address)
 }

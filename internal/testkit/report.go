@@ -25,7 +25,7 @@ const (
 	reportLimit         = 64 << 10
 	reportLogTailLines  = 200
 	reportNoticeSpace   = 128
-	reportRedacted      = "[已隐藏]"
+	reportRedacted      = "[masked]"
 	reportDatabasePath  = "state.db"
 	reportServiceLogRel = "logs/devflow.log"
 )

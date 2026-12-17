@@ -373,17 +373,17 @@ func TestProjectsRegisterErrors(t *testing.T) {
 	}{
 		{
 			name:        "invalid argument",
-			err:         apperr.New(apperr.InvalidArgument, "目录不在仓库里"),
+			err:         apperr.New(apperr.InvalidArgument, "directory is not in the repository"),
 			status:      http.StatusBadRequest,
 			problemType: "urn:devflow:invalid-argument",
-			detail:      "目录不在仓库里",
+			detail:      "directory is not in the repository",
 		},
 		{
 			name:        "external unavailable",
-			err:         apperr.New(apperr.ExternalUnavailable, "读不到 GitHub"),
+			err:         apperr.New(apperr.ExternalUnavailable, "cannot read GitHub"),
 			status:      http.StatusBadGateway,
 			problemType: "urn:devflow:external-unavailable",
-			detail:      "读不到 GitHub",
+			detail:      "cannot read GitHub",
 		},
 		{
 			name:        "ordinary error",
@@ -461,11 +461,11 @@ func TestProjectsInvalidPath(t *testing.T) {
 		body       string
 		wantDetail string
 	}{
-		{"relative path", `{"path":"relative/repo"}`, `path 必须是绝对路径，收到的是 "relative/repo"`},
-		{"dot relative path", `{"path":"./repo"}`, `path 必须是绝对路径，收到的是 "./repo"`},
-		{"missing path", `{"target":"main"}`, "没有提供 path"},
-		{"empty path", `{"path":""}`, "没有提供 path"},
-		{"missing all fields", `{}`, "没有提供 path"},
+		{"relative path", `{"path":"relative/repo"}`, `path must be an absolute path; got "relative/repo"`},
+		{"dot relative path", `{"path":"./repo"}`, `path must be an absolute path; got "./repo"`},
+		{"missing path", `{"target":"main"}`, "path was not provided"},
+		{"empty path", `{"path":""}`, "path was not provided"},
+		{"missing all fields", `{}`, "path was not provided"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := len(fake.registerCalls())
@@ -572,17 +572,17 @@ func TestStartProjectRegistrationReturnsStoppingWhenDraining(t *testing.T) {
 		body, readErr := io.ReadAll(resp.Body)
 		responses <- result{status: resp.StatusCode, header: resp.Header, body: body, err: readErr}
 	}()
-	startTestWait(t, fake.entered, "Register 被调用")
+	startTestWait(t, fake.entered, "Register called")
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- inst.Stop(context.Background()) }()
-	startTestWait(t, fake.canceled, "排空取消登记上下文")
-	res := startTestWait(t, responses, "排空开始后的登记请求返回")
+	startTestWait(t, fake.canceled, "draining cancels registration context")
+	res := startTestWait(t, responses, "registration request returns after drain starts")
 	if res.err != nil {
 		t.Fatalf("POST %s: %v", projectRoutePath, res.err)
 	}
 	projectsAssertProblem(t, projectsResponse{status: res.status, header: res.header, body: res.body},
-		http.StatusServiceUnavailable, "urn:devflow:"+string(apperr.Stopping), "服务正在停止")
-	if err := startTestWait(t, stopDone, "Stop 返回"); err != nil {
+		http.StatusServiceUnavailable, "urn:devflow:"+string(apperr.Stopping), "the service is stopping")
+	if err := startTestWait(t, stopDone, "Stop returns"); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 }
@@ -592,7 +592,7 @@ func TestStartProjectRegistrationReturnsStoppingWhenDraining(t *testing.T) {
 // cancellation becomes stopping.
 func TestProjectsRegistrationResultWhileDraining(t *testing.T) {
 	t.Parallel()
-	invalid := apperr.New(apperr.InvalidArgument, "目录不在仓库里")
+	invalid := apperr.New(apperr.InvalidArgument, "directory is not in the repository")
 	cases := []struct {
 		name       string
 		draining   bool
@@ -673,7 +673,7 @@ func TestProjectsRegistrationResultWhileDraining(t *testing.T) {
 			_, err := awaitRegistration(context.Background(), signal, func() { canceled = true }, done)
 			result <- err
 		}()
-		err := startTestWait(t, result, "无结果时 awaitRegistration 返回")
+		err := startTestWait(t, result, "awaitRegistration returns with no result")
 		var appErr *apperr.Error
 		if !errors.As(err, &appErr) || appErr.Code != apperr.Stopping {
 			t.Errorf("err = %v, want apperr code %q", err, apperr.Stopping)
@@ -692,7 +692,7 @@ func TestProjectsRegistrationResultWhileDraining(t *testing.T) {
 			result <- err
 		}()
 		cancelRequest()
-		err := startTestWait(t, result, "请求上下文取消时 awaitRegistration 返回")
+		err := startTestWait(t, result, "awaitRegistration returns when request context is canceled")
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want context.Canceled", err)
 		}
@@ -737,9 +737,9 @@ func TestProjectsHandlerStopsWhenRequestContextCanceled(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		result <- assembly.dispatcher.Dispatch(ctx, endpointAPIName, recorder, req)
 	}()
-	startTestWait(t, fake.entered, "Register 被调用")
+	startTestWait(t, fake.entered, "Register called")
 	cancel()
-	startTestWait(t, result, "取消请求上下文后处理函数返回")
+	startTestWait(t, result, "handler returns after request context is canceled")
 }
 
 type panickingProjectsExternal struct {
@@ -800,7 +800,7 @@ func TestProjectsRegisterPanicAnswersInternalAndStaysAlive(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("日志里没有登记 panic 的调用栈：%+v", startTestLogRecords(t, dir))
+		t.Errorf("log has no stack trace for registration panic: %+v", startTestLogRecords(t, dir))
 	}
 }
 
@@ -861,15 +861,15 @@ func TestProjectsRegisterPanicAfterHandlerLeftIsLogged(t *testing.T) {
 		_, err := registerProject(fake)(ctx, registerProjectInput{Path: "/tmp/late-panic"})
 		result <- err
 	}()
-	startTestWait(t, fake.entered, "Register 被调用")
+	startTestWait(t, fake.entered, "Register called")
 	cancel()
-	if err := startTestWait(t, result, "取消请求上下文后处理函数返回"); !errors.Is(err, context.Canceled) {
+	if err := startTestWait(t, result, "handler returns after request context is canceled"); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 	releaseOnce.Do(func() { close(fake.release) })
-	record := startTestWait(t, records, "登记 panic 日志")
+	record := startTestWait(t, records, "registration panic log")
 	stack, _ := record["stack"].(string)
 	if !strings.Contains(stack, "delayedPanicProjectsExternal") {
-		t.Errorf("stack = %q，没有包含发生 panic 的协程", stack)
+		t.Errorf("stack = %q, does not include the goroutine where the panic occurred", stack)
 	}
 }

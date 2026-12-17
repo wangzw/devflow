@@ -18,7 +18,7 @@ import (
 const (
 	dataRecentWindow  = 7 * 24 * time.Hour
 	dataMinUsualCount = 5
-	dataServiceName   = "服务"
+	dataServiceName   = "service"
 )
 
 type reader struct {
@@ -391,25 +391,25 @@ func (d *dataRead) readBlocked(unit ledger.Item) (wireSlice[blockedEntry], error
 func (d *dataRead) dependencyText(fromProject external.ProjectID, dep ledger.Dependency, target ledger.Item) string {
 	until := dataUntilLabel(dep.Until)
 	if target.Project != fromProject {
-		return fmt.Sprintf("等 %s 的%s %d %s", d.projectNames[target.Project], target.Kind.Label(), target.ID, until)
+		return fmt.Sprintf("waiting for %s %d in %s to %s", target.Kind.Label(), target.ID, d.projectNames[target.Project], until)
 	}
-	return fmt.Sprintf("等%s %d %s", target.Kind.Label(), target.ID, until)
+	return fmt.Sprintf("waiting for %s %d to %s", target.Kind.Label(), target.ID, until)
 }
 
 func dataUntilLabel(event ledger.Event) string {
 	switch event {
 	case ledger.EventStarted:
-		return "开工"
+		return "start"
 	case ledger.EventSubmitted:
-		return "送审"
+		return "be submitted"
 	case ledger.EventApproved:
-		return "批准"
+		return "be approved"
 	case ledger.EventBoarded:
-		return "上车"
+		return "board"
 	case ledger.EventLanded:
-		return "落地"
+		return "land"
 	case ledger.EventCompleted:
-		return "完成"
+		return "complete"
 	default:
 		return event.Label()
 	}
@@ -418,11 +418,11 @@ func dataUntilLabel(event ledger.Event) string {
 func dataPendingBlockedText(pending ledger.Pending) string {
 	switch pending.Kind {
 	case ledger.PendingDecision:
-		return "等人决定：" + pending.Question
+		return "Waiting for a decision: " + pending.Question
 	case ledger.PendingBlocker:
-		return "等人解决：" + pending.Question
+		return "Waiting for someone to resolve: " + pending.Question
 	default:
-		return pending.Kind + "：" + pending.Question
+		return pending.Kind + ": " + pending.Question
 	}
 }
 

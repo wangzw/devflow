@@ -38,13 +38,13 @@ const (
 	configSourceLocator = "devflow:config"
 )
 
-var errConfigPathNotAbsolute = errors.New("必须是绝对路径或以 ~/ 开头")
+var errConfigPathNotAbsolute = errors.New("must be an absolute path or start with ~/")
 
 var configLocalHostname = os.Hostname
 
 var configDurationSyntax = regexp.MustCompile(`^[+-]?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$`)
 
-const configDurationRequirement = "时长要用 Go 的写法并带单位，例如 5m 或 720h，不支持天"
+const configDurationRequirement = "durations use Go syntax with a unit, for example 5m or 720h; days are not supported"
 
 // Config is the validated configuration loaded from one YAML file. Paths are
 // absolute; a value written with a leading ~/ is expanded before it is stored.
@@ -70,7 +70,7 @@ type Config struct {
 }
 
 // LoadConfig reads and validates the configuration file at path, filling
-// defaults and resolving paths to absolute form. Errors are in Chinese and
+// defaults and resolving paths to absolute form. Errors are in English and
 // name the file; validation errors of host keys list each offending key on its
 // own line with its value and the requirement. LoadConfig writes no files and
 // creates no directories.
@@ -86,14 +86,14 @@ func LoadConfig(path string) (Config, error) {
 	}
 	tree, err := parseConfigYAML(data)
 	if err != nil {
-		return Config{}, fmt.Errorf("配置文件 %s 不合法：%w", filePath, err)
+		return Config{}, fmt.Errorf("invalid configuration file %s: %w", filePath, err)
 	}
 	normalized := normalizeConfigTree(tree)
 	payload := data
 	if normalized.modified {
 		payload, err = json.Marshal(normalized.tree)
 		if err != nil {
-			return Config{}, fmt.Errorf("配置文件 %s 不合法：%w", filePath, err)
+			return Config{}, fmt.Errorf("invalid configuration file %s: %w", filePath, err)
 		}
 	}
 
@@ -132,7 +132,7 @@ func DataDirOf(path string) (string, error) {
 	}
 	tree, err := parseConfigYAML(data)
 	if err != nil {
-		return "", fmt.Errorf("配置文件 %s 不合法：%w", filePath, err)
+		return "", fmt.Errorf("invalid configuration file %s: %w", filePath, err)
 	}
 	value, found := tree["host.data-dir"]
 	if !found {
@@ -147,17 +147,17 @@ func DataDirOf(path string) (string, error) {
 	if !found || value == nil {
 		resolved, expandErr := configExpandPath(configDefaultDataDir)
 		if expandErr != nil {
-			return "", configInvalidError(filePath, fmt.Sprintf("host.data-dir：值 %q 不合法，%v", configDefaultDataDir, expandErr))
+			return "", configInvalidError(filePath, fmt.Sprintf("host.data-dir: invalid value %q: %v", configDefaultDataDir, expandErr))
 		}
 		return resolved, nil
 	}
 	text, ok := value.(string)
 	if !ok {
-		return "", configInvalidError(filePath, fmt.Sprintf("host.data-dir：值 %s 不合法，必须是路径字符串", configValueText(value)))
+		return "", configInvalidError(filePath, fmt.Sprintf("host.data-dir: invalid value %s, must be a path string", configValueText(value)))
 	}
 	resolved, err := configExpandPath(text)
 	if err != nil {
-		return "", configInvalidError(filePath, fmt.Sprintf("host.data-dir：值 %q 不合法，%v", text, err))
+		return "", configInvalidError(filePath, fmt.Sprintf("host.data-dir: invalid value %q: %v", text, err))
 	}
 	return resolved, nil
 }
@@ -243,17 +243,17 @@ func parseConfigYAML(data []byte) (map[string]any, error) {
 			return format.Unmarshal(data)
 		}
 	}
-	return nil, errors.New("speed 的 YAML 格式没有提供解析器")
+	return nil, errors.New("the speed YAML format provides no parser")
 }
 
 func configAbsolutePath(path string) (string, error) {
 	expanded, err := configExpandHome(path)
 	if err != nil {
-		return "", fmt.Errorf("配置文件路径 %q 不合法：%w", path, err)
+		return "", fmt.Errorf("invalid configuration file path %q: %w", path, err)
 	}
 	absolute, err := filepath.Abs(expanded)
 	if err != nil {
-		return "", fmt.Errorf("无法确定配置文件 %q 的绝对路径：%w", path, err)
+		return "", fmt.Errorf("cannot determine the absolute path of configuration file %q: %w", path, err)
 	}
 	return filepath.Clean(absolute), nil
 }
@@ -264,7 +264,7 @@ func configExpandHome(path string) (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("无法取得主目录：%w", err)
+		return "", fmt.Errorf("cannot determine home directory: %w", err)
 	}
 	return filepath.Join(home, path[2:]), nil
 }
@@ -274,7 +274,7 @@ func configExpandPath(value string) (string, error) {
 	if strings.HasPrefix(value, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("无法取得主目录：%w", err)
+			return "", fmt.Errorf("cannot determine home directory: %w", err)
 		}
 		expanded = filepath.Join(home, value[2:])
 	}
@@ -286,13 +286,13 @@ func configExpandPath(value string) (string, error) {
 
 func configReadError(filePath string, err error) error {
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("配置文件 %s 不存在：%w", filePath, err)
+		return fmt.Errorf("configuration file %s does not exist: %w", filePath, err)
 	}
-	return fmt.Errorf("读取配置文件 %s 失败：%w", filePath, err)
+	return fmt.Errorf("cannot read configuration file %s: %w", filePath, err)
 }
 
 func configInvalidError(filePath, line string) error {
-	return fmt.Errorf("配置文件 %s 不合法：\n%s", filePath, line)
+	return fmt.Errorf("invalid configuration file %s:\n%s", filePath, line)
 }
 
 var configSections = []string{"host", "external", "reconcile", "notify", "http", "log"}
@@ -359,7 +359,7 @@ func normalizeConfigListenerDotted(tree map[string]any) (bool, []string) {
 
 	var duplicates []string
 	addDuplicate := func(key string) {
-		duplicates = append(duplicates, fmt.Sprintf("%s：同一个键写了两次，只能写一次", key))
+		duplicates = append(duplicates, fmt.Sprintf("%s: key written twice; write it only once", key))
 	}
 
 	listeners := map[string]any{}
@@ -496,7 +496,7 @@ func normalizeConfigListenerDotted(tree map[string]any) (bool, []string) {
 }
 
 func configSectionMappingProblem(section string, value any) string {
-	return fmt.Sprintf("%s：值 %s 不合法，必须是映射", section, configValueText(value))
+	return fmt.Sprintf("%s: invalid value %s, must be a mapping", section, configValueText(value))
 }
 
 func configLoadError(filePath string, tree map[string]any, err error) error {
@@ -508,9 +508,9 @@ func configLoadError(filePath string, tree map[string]any, err error) error {
 		detail = configTypeMismatchDetail(tree)
 	}
 	if detail != "" {
-		return fmt.Errorf("配置文件 %s 不合法：%s；%w", filePath, detail, err)
+		return fmt.Errorf("invalid configuration file %s: %s; %w", filePath, detail, err)
 	}
-	return fmt.Errorf("配置文件 %s 不合法：%w", filePath, err)
+	return fmt.Errorf("invalid configuration file %s: %w", filePath, err)
 }
 
 func configTypeMismatchDetail(tree map[string]any) string {
@@ -539,7 +539,7 @@ func configTypeMismatchDetail(tree map[string]any) string {
 		switch item.kind {
 		case expectString:
 			if _, ok := value.(string); !ok {
-				return fmt.Sprintf("键 %q 的值 %s 类型不合法", item.path, configValueText(value))
+				return fmt.Sprintf("key %q: value %s has the wrong type", item.path, configValueText(value))
 			}
 		case expectDuration:
 			if detail := configDurationMismatchDetail(item.path, value); detail != "" {
@@ -550,7 +550,7 @@ func configTypeMismatchDetail(tree map[string]any) string {
 	if listenersRaw, found := configLookupRaw(tree, "http.listeners"); found && listenersRaw != nil {
 		listeners, ok := listenersRaw.(map[string]any)
 		if !ok {
-			return fmt.Sprintf("键 %q 的值 %s 类型不合法", "http.listeners", configValueText(listenersRaw))
+			return fmt.Sprintf("key %q: value %s has the wrong type", "http.listeners", configValueText(listenersRaw))
 		}
 		names := make([]string, 0, len(listeners))
 		for name := range listeners {
@@ -560,11 +560,11 @@ func configTypeMismatchDetail(tree map[string]any) string {
 		if mainRaw, hasMain := listeners["main"]; hasMain && mainRaw != nil {
 			mainMap, isMap := mainRaw.(map[string]any)
 			if !isMap {
-				return fmt.Sprintf("键 %q 的值 %s 类型不合法", "http.listeners.main", configValueText(mainRaw))
+				return fmt.Sprintf("key %q: value %s has the wrong type", "http.listeners.main", configValueText(mainRaw))
 			}
 			if value, ok := mainMap["address"]; ok && value != nil {
 				if _, isString := value.(string); !isString {
-					return fmt.Sprintf("键 %q 的值 %s 类型不合法", "http.listeners.main.address", configValueText(value))
+					return fmt.Sprintf("key %q: value %s has the wrong type", "http.listeners.main.address", configValueText(value))
 				}
 			}
 			for _, key := range []string{"write-timeout", "drain-timeout"} {
@@ -586,11 +586,11 @@ func configTypeMismatchDetail(tree map[string]any) string {
 			}
 			listenerMap, isMap := value.(map[string]any)
 			if !isMap {
-				return fmt.Sprintf("键 %q 的值 %s 类型不合法", "http.listeners."+name, configValueText(value))
+				return fmt.Sprintf("key %q: value %s has the wrong type", "http.listeners."+name, configValueText(value))
 			}
 			if address, ok := listenerMap["address"]; ok && address != nil {
 				if _, isString := address.(string); !isString {
-					return fmt.Sprintf("键 %q 的值 %s 类型不合法", "http.listeners."+name+".address", configValueText(address))
+					return fmt.Sprintf("key %q: value %s has the wrong type", "http.listeners."+name+".address", configValueText(address))
 				}
 			}
 			for _, key := range []string{"write-timeout", "drain-timeout"} {
@@ -604,24 +604,24 @@ func configTypeMismatchDetail(tree map[string]any) string {
 	}
 	if logRaw, found := configLookupRaw(tree, "log.level"); found && logRaw != nil {
 		if _, ok := logRaw.(string); !ok {
-			return fmt.Sprintf("键 %q 的值 %s 类型不合法", "log.level", configValueText(logRaw))
+			return fmt.Sprintf("key %q: value %s has the wrong type", "log.level", configValueText(logRaw))
 		}
 	}
-	return "配置中某个值的类型不合法"
+	return "a value in the configuration has the wrong type"
 }
 
 func configDurationMismatchDetail(path string, value any) string {
 	text, isString := value.(string)
 	if !isString {
-		return fmt.Sprintf("键 %q 的值 %s 写法不合法，%s", path, configValueText(value), configDurationRequirement)
+		return fmt.Sprintf("key %q: value %s has invalid syntax; %s", path, configValueText(value), configDurationRequirement)
 	}
 	if _, err := time.ParseDuration(text); err == nil {
 		return ""
 	}
 	if configDurationSyntax.MatchString(text) {
-		return fmt.Sprintf("键 %q 的值 %s 超出时长可表示的范围，%s", path, configValueText(value), configDurationRequirement)
+		return fmt.Sprintf("key %q: value %s is outside the representable duration range; %s", path, configValueText(value), configDurationRequirement)
 	}
-	return fmt.Sprintf("键 %q 的值 %s 写法不合法，%s", path, configValueText(value), configDurationRequirement)
+	return fmt.Sprintf("key %q: value %s has invalid syntax; %s", path, configValueText(value), configDurationRequirement)
 }
 
 func configUnknownKeyDetail(tree map[string]any, err error) string {
@@ -643,9 +643,9 @@ func configUnknownKeyDetail(tree map[string]any, err error) string {
 	}
 	value, found := configLookupRaw(tree, key)
 	if !found {
-		return fmt.Sprintf("不认识的键 %q", key)
+		return fmt.Sprintf("unknown key %q", key)
 	}
-	return fmt.Sprintf("不认识的键 %q，值 %s", key, configValueText(value))
+	return fmt.Sprintf("unknown key %q with value %s", key, configValueText(value))
 }
 
 func configValueText(value any) string {
@@ -705,7 +705,7 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 
 	if !normalized.invalid["host"] {
 		if resolved, err := configExpandPath(c.Host.DataDir); err != nil {
-			add("host.data-dir：值 %q 不合法，%v", c.Host.DataDir, err)
+			add("host.data-dir: invalid value %q: %v", c.Host.DataDir, err)
 		} else {
 			out.DataDir = resolved
 		}
@@ -713,11 +713,11 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 
 	if !normalized.invalid["external"] {
 		if c.External.PollInterval <= 0 {
-			add("external.poll-interval：值 %s 不合法，必须大于零", configRawOr(tree, "external.poll-interval", c.External.PollInterval.String()))
+			add("external.poll-interval: invalid value %s, must be greater than zero", configRawOr(tree, "external.poll-interval", c.External.PollInterval.String()))
 		}
 		redacted := configRedactedURL(c.External.GitHubAPI)
 		if err := validateConfigGitHubAPI(c.External.GitHubAPI); err != nil {
-			add("external.github-api：值 %q 不合法，%v", redacted, err)
+			add("external.github-api: invalid value %q: %v", redacted, err)
 		}
 	}
 
@@ -725,41 +725,41 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 		rulesRaw, rulesFound := configLookupRaw(tree, "reconcile.rules")
 		switch {
 		case !rulesFound || rulesRaw == nil:
-			add("reconcile.rules：缺少这个键，必须给出规则文件的路径")
+			add("reconcile.rules: missing key, must give the path of the rules file")
 		default:
 			rules, ok := rulesRaw.(string)
 			if !ok {
-				add("reconcile.rules：值 %s 不合法，必须给出规则文件的路径", configValueText(rulesRaw))
+				add("reconcile.rules: invalid value %s, must give the path of the rules file", configValueText(rulesRaw))
 				break
 			}
 			resolved, err := configExpandPath(rules)
 			if err != nil {
-				add("reconcile.rules：值 %q 不合法，%v", rules, err)
+				add("reconcile.rules: invalid value %q: %v", rules, err)
 				break
 			}
 			if err := checkConfigRulesFile(resolved); err != nil {
-				add("reconcile.rules：值 %q 不合法，%v", rules, err)
+				add("reconcile.rules: invalid value %q: %v", rules, err)
 				break
 			}
 			out.Reconcile.Rules = resolved
 		}
 
 		if c.Reconcile.Interval <= 0 {
-			add("reconcile.interval：值 %s 不合法，必须大于零", configRawOr(tree, "reconcile.interval", c.Reconcile.Interval.String()))
+			add("reconcile.interval: invalid value %s, must be greater than zero", configRawOr(tree, "reconcile.interval", c.Reconcile.Interval.String()))
 		}
 		if c.Reconcile.Grace <= 0 {
-			add("reconcile.grace：值 %s 不合法，必须大于零", configRawOr(tree, "reconcile.grace", c.Reconcile.Grace.String()))
+			add("reconcile.grace: invalid value %s, must be greater than zero", configRawOr(tree, "reconcile.grace", c.Reconcile.Grace.String()))
 		}
 	}
 	if !normalized.invalid["notify"] && c.Notify.Retention <= 0 {
-		add("notify.retention：值 %s 不合法，必须大于零", configRawOr(tree, "notify.retention", c.Notify.Retention.String()))
+		add("notify.retention: invalid value %s, must be greater than zero", configRawOr(tree, "notify.retention", c.Notify.Retention.String()))
 	}
 
 	if !normalized.invalid["log"] {
 		switch c.Log.Level {
 		case "debug", "info", "warn", "error":
 		default:
-			add("log.level：值 %q 不合法，必须是 debug、info、warn、error 之一", c.Log.Level)
+			add("log.level: invalid value %q, must be one of debug, info, warn, error", c.Log.Level)
 		}
 	}
 
@@ -783,7 +783,7 @@ func validateConfigListeners(tree map[string]any, c configCarrier, out *Config, 
 	}
 	rawMap, ok := listenersRaw.(map[string]any)
 	if !ok {
-		add("http.listeners：值 %s 不合法，必须是一个映射，只能写 main", configValueText(listenersRaw))
+		add("http.listeners: invalid value %s, must be a mapping that only contains main", configValueText(listenersRaw))
 		return
 	}
 
@@ -795,13 +795,13 @@ func validateConfigListeners(tree map[string]any, c configCarrier, out *Config, 
 	}
 	sort.Strings(unknownListeners)
 	for _, name := range unknownListeners {
-		add("http.listeners.%s：值 %s 不合法，不认识的监听，只接受 main", name, configValueText(rawMap[name]))
+		add("http.listeners.%s: invalid value %s, unknown listener; only main is accepted", name, configValueText(rawMap[name]))
 	}
 
 	mainRaw, hasMain := rawMap["main"]
 	mainMap, mainIsMap := mainRaw.(map[string]any)
 	if hasMain && mainRaw != nil && !mainIsMap {
-		add("http.listeners.main：值 %s 不合法，必须是一个映射，包含 address、write-timeout、drain-timeout", configValueText(mainRaw))
+		add("http.listeners.main: invalid value %s, must be a mapping with address, write-timeout, drain-timeout", configValueText(mainRaw))
 	}
 	typedMain := c.HTTP.Listeners["main"]
 
@@ -812,7 +812,7 @@ func validateConfigListeners(tree map[string]any, c configCarrier, out *Config, 
 		}
 		sort.Strings(unknownKeys)
 		for _, key := range unknownKeys {
-			add("http.listeners.main.%s：值 %s 不合法，不认识的键，只接受 address、write-timeout、drain-timeout", key, configValueText(typedMain.Remain[key]))
+			add("http.listeners.main.%s: invalid value %s, unknown key; only address, write-timeout, drain-timeout are accepted", key, configValueText(typedMain.Remain[key]))
 		}
 	}
 
@@ -823,28 +823,28 @@ func validateConfigListeners(tree map[string]any, c configCarrier, out *Config, 
 		value, ok := mainMap[key]
 		return ok && value != nil
 	}
-	const missing = "缺少这一项，写了 http.listeners 时 main 下的 address、write-timeout、drain-timeout 都要写出"
+	const missing = "missing; when http.listeners is written, address, write-timeout and drain-timeout under main are all required"
 
 	if !present("address") {
-		add("http.listeners.main.address：%s", missing)
+		add("http.listeners.main.address: %s", missing)
 	} else if err := validateConfigAddress(typedMain.Address, configMachineHostname()); err != nil {
-		add("http.listeners.main.address：值 %q 不合法，%v", typedMain.Address, err)
+		add("http.listeners.main.address: invalid value %q: %v", typedMain.Address, err)
 	} else {
 		out.Address = typedMain.Address
 	}
 
 	if !present("write-timeout") {
-		add("http.listeners.main.write-timeout：%s", missing)
+		add("http.listeners.main.write-timeout: %s", missing)
 	} else if typedMain.WriteTimeout <= 0 {
-		add("http.listeners.main.write-timeout：值 %s 不合法，必须大于零", configRawOr(tree, "http.listeners.main.write-timeout", typedMain.WriteTimeout.String()))
+		add("http.listeners.main.write-timeout: invalid value %s, must be greater than zero", configRawOr(tree, "http.listeners.main.write-timeout", typedMain.WriteTimeout.String()))
 	} else {
 		out.WriteTimeout = typedMain.WriteTimeout
 	}
 
 	if !present("drain-timeout") {
-		add("http.listeners.main.drain-timeout：%s", missing)
+		add("http.listeners.main.drain-timeout: %s", missing)
 	} else if typedMain.DrainTimeout <= 0 {
-		add("http.listeners.main.drain-timeout：值 %s 不合法，必须大于零", configRawOr(tree, "http.listeners.main.drain-timeout", typedMain.DrainTimeout.String()))
+		add("http.listeners.main.drain-timeout: invalid value %s, must be greater than zero", configRawOr(tree, "http.listeners.main.drain-timeout", typedMain.DrainTimeout.String()))
 	} else {
 		out.Drain = typedMain.DrainTimeout
 	}
@@ -855,12 +855,12 @@ func checkConfigRulesFile(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errors.New("文件不存在")
+			return errors.New("file does not exist")
 		}
-		return fmt.Errorf("无法读取：%w", err)
+		return fmt.Errorf("cannot read: %w", err)
 	}
 	if info.IsDir() {
-		return errors.New("不能是目录，必须是一个文件")
+		return errors.New("must be a file, not a directory")
 	}
 	return nil
 }
@@ -889,29 +889,29 @@ func configRedactedURL(raw string) string {
 	return raw[:start] + "xxxxx" + authority[at:] + raw[end:]
 }
 
-const configGitHubAPIRequirement = "只接受 https://api.github.com，或主机是本机回环地址（127.0.0.0/8、::1、localhost）的 http 或 https 地址"
+const configGitHubAPIRequirement = "only https://api.github.com, or an http or https address whose host is a loopback address (127.0.0.0/8, ::1, localhost)"
 
 func validateConfigGitHubAPI(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
-		return errors.New("必须是 http 或 https 的地址")
+		return errors.New("must be an http or https URL")
 	}
 	if parsed.User != nil {
-		return errors.New("不能包含用户信息")
+		return errors.New("must not contain user information")
 	}
 	if parsed.RawQuery != "" || parsed.ForceQuery {
-		return errors.New("不能包含查询参数")
+		return errors.New("must not contain a query")
 	}
 	if parsed.Fragment != "" {
-		return errors.New("不能包含片段")
+		return errors.New("must not contain a fragment")
 	}
 	if portText := parsed.Port(); portText != "" {
 		if !configAllASCIIDigits(portText) {
-			return errors.New("端口必须是 1 至 65535 的整数")
+			return errors.New("port must be an integer from 1 to 65535")
 		}
 		port, err := strconv.Atoi(portText)
 		if err != nil || port < 1 || port > 65535 {
-			return errors.New("端口必须是 1 至 65535 的整数")
+			return errors.New("port must be an integer from 1 to 65535")
 		}
 	}
 	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
@@ -943,25 +943,25 @@ func configMachineHostname() string {
 	return name
 }
 
-const configHostRequirement = "主机部分必须是 IP 地址、localhost 或本机主机名"
+const configHostRequirement = "the host must be an IP address, localhost, or the local hostname"
 
 func validateConfigAddress(address, localHostname string) error {
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
-		return errors.New("必须是 主机:端口 形式的监听地址")
+		return errors.New("must be a listen address in host:port form")
 	}
 	if host == "" {
-		return errors.New("主机部分不能为空，必须是 IP 地址、localhost 或本机主机名")
+		return errors.New("host must not be empty; it must be an IP address, localhost, or the local hostname")
 	}
 	if !validConfigHost(host, localHostname) {
 		return errors.New(configHostRequirement)
 	}
 	if !configAllASCIIDigits(portText) {
-		return errors.New("端口必须是 1 至 65535 的整数")
+		return errors.New("port must be an integer from 1 to 65535")
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {
-		return errors.New("端口必须是 1 至 65535 的整数")
+		return errors.New("port must be an integer from 1 to 65535")
 	}
 	return nil
 }

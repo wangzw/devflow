@@ -56,9 +56,9 @@ func (f *moduleExternal) Find(tx *gorm.DB, name string) (external.Project, error
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		return external.Project{}, apperr.New(apperr.UnknownProject, "还没有登记项目")
+		return external.Project{}, apperr.New(apperr.UnknownProject, "no projects registered")
 	}
-	return external.Project{}, apperr.New(apperr.UnknownProject, "可选项目：%s", strings.Join(names, "、"))
+	return external.Project{}, apperr.New(apperr.UnknownProject, "available projects: %s", strings.Join(names, ", "))
 }
 
 type moduleCountingClock struct {
@@ -519,8 +519,8 @@ func TestModuleRequestAllProjects(t *testing.T) {
 		t.Errorf("unit101 usual = %v/%d, want 2700/7", unit101.UsualSeconds, unit101.UsualCount)
 	}
 	dataAssertBlocked(t, "unit101 blocked", unit101.Blocked, []blockedEntry{
-		{Kind: blockedKindDependency, Text: "等 owner/other 的单元 201 落地"},
-		{Kind: blockedKindPending, Text: "等人决定：app question"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 201 in owner/other to land"},
+		{Kind: blockedKindPending, Text: "Waiting for a decision: app question"},
 	})
 	unit201 := dataFindUnit(t, resp.Active, 201)
 	if unit201.Project != "owner/other" || unit201.SessionRole != sessionRoleAssignee {
@@ -533,7 +533,7 @@ func TestModuleRequestAllProjects(t *testing.T) {
 		t.Errorf("unit201 usual = %v/%d, want nil/0", unit201.UsualSeconds, unit201.UsualCount)
 	}
 	dataAssertBlocked(t, "unit201 blocked", unit201.Blocked, []blockedEntry{
-		{Kind: blockedKindPending, Text: "等人解决：other blocker"},
+		{Kind: blockedKindPending, Text: "Waiting for someone to resolve: other blocker"},
 	})
 
 	if len(resp.Anomalies) != 2 {
@@ -557,7 +557,7 @@ func TestModuleRequestAllProjects(t *testing.T) {
 		t.Fatalf("app phases len = %d, want 1", len(appStats.Phases))
 	}
 	phase := appStats.Phases[0]
-	if phase.Kind != ledger.KindUnit || phase.From != ledger.EventStarted || phase.FromLabel != "进行中" ||
+	if phase.Kind != ledger.KindUnit || phase.From != ledger.EventStarted || phase.FromLabel != "In progress" ||
 		phase.MedianSeconds != 3600 || phase.Count != 1 {
 		t.Errorf("app phase = %+v", phase)
 	}
@@ -760,7 +760,7 @@ func TestModuleUnknownProject(t *testing.T) {
 	if problem.Type != "urn:devflow:unknown-project" || problem.Status != http.StatusNotFound {
 		t.Errorf("problem = %+v, want urn:devflow:unknown-project with status 404", problem)
 	}
-	const wantDetail = "可选项目：example/app、owner/other"
+	const wantDetail = "available projects: example/app, owner/other"
 	if problem.Detail != wantDetail {
 		t.Errorf("detail = %q, want %q", problem.Detail, wantDetail)
 	}

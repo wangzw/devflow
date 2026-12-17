@@ -1,30 +1,30 @@
 import { trend, trendDetails } from "/trend.js";
 
 const KIND_NAMES = {
-  task: "任务",
-  unit: "单元",
-  "work-item": "工作项",
+  task: "Task",
+  unit: "Unit",
+  "work-item": "Work item",
 };
 
 const ANOMALY_KIND_NAMES = {
-  "issue-unrecorded": "issue 没有登记",
-  "issue-closed-early": "issue 提前关闭",
-  "issue-left-open": "issue 没有关闭",
-  "issue-reopened": "issue 重新打开",
-  "issue-state-mismatch": "issue 状态不符",
-  "ref-unrecorded": "分支或 PR 没有登记",
-  "ref-left-behind": "分支或 PR 还在",
-  "commits-after-submit": "送审后有新提交",
-  "branch-missing": "分支不见了",
-  "landed-commit-missing": "落地的提交不在目标分支",
-  "target-commit-unrecorded": "目标分支有未登记的提交",
-  "dependency-never-met": "依赖无法满足",
-  overdue: "超时",
-  "previous-mismatch": "前一件事不符",
-  "commit-mismatch": "提交不符",
-  "condition-unmet": "条件不满足",
-  "external-unreadable": "读不到外部系统",
-  "rules-invalid": "规则文件无效",
+  "issue-unrecorded": "issue not recorded",
+  "issue-closed-early": "issue closed early",
+  "issue-left-open": "issue left open",
+  "issue-reopened": "issue reopened",
+  "issue-state-mismatch": "issue state mismatch",
+  "ref-unrecorded": "branch or PR not recorded",
+  "ref-left-behind": "branch or PR still exists",
+  "commits-after-submit": "new commits after submission",
+  "branch-missing": "branch missing",
+  "landed-commit-missing": "landed commit not on target branch",
+  "target-commit-unrecorded": "unrecorded commit on target branch",
+  "dependency-never-met": "dependency can never be met",
+  overdue: "overdue",
+  "previous-mismatch": "previous event mismatch",
+  "commit-mismatch": "commit mismatch",
+  "condition-unmet": "condition not met",
+  "external-unreadable": "cannot read external system",
+  "rules-invalid": "invalid rules file",
 };
 
 const SECTOR_QUERY = "main section";
@@ -125,7 +125,7 @@ function setData(node, key, value) {
 }
 
 function projectSpan(project) {
-  return makeElement("span", "project multiline", fallbackText(project, "未指定项目"));
+  return makeElement("span", "project multiline", fallbackText(project, "No project"));
 }
 
 function itemNode(item) {
@@ -136,10 +136,10 @@ function itemNode(item) {
 
 function appendItem(container, item) {
   if (item === null || item === undefined || typeof item !== "object") {
-    container.append(makeElement("span", "item-missing", "无所属条目"));
+    container.append(makeElement("span", "item-missing", "No item"));
     return;
   }
-  const kind = KIND_NAMES[item.kind] || fallbackText(item.kind, "条目");
+  const kind = KIND_NAMES[item.kind] || fallbackText(item.kind, "Item");
   const id = attrValue(item.id, "?");
   const wrap = makeElement("span", "item");
   wrap.append(makeElement("span", "item-kind", `${kind} ${id}`));
@@ -154,7 +154,7 @@ function appendItem(container, item) {
   container.append(wrap);
 }
 
-function appendFieldText(dl, label, value, className, fallback = "暂无") {
+function appendFieldText(dl, label, value, className, fallback = "None") {
   const row = makeElement("div", "field");
   row.append(
     makeElement("dt", "", label),
@@ -175,17 +175,17 @@ function appendFieldNode(dl, label, node, className) {
 function optionsNode(options) {
   const list = asArray(options);
   if (list.length === 0) {
-    return makeElement("span", "no-options", "没有选项");
+    return makeElement("span", "no-options", "No options");
   }
   const ol = makeElement("ol", "options");
   for (const option of list) {
-    ol.append(makeElement("li", "option multiline", fallbackText(option, "暂无")));
+    ol.append(makeElement("li", "option multiline", fallbackText(option, "None")));
   }
   return ol;
 }
 
 function appendEmpty(parent) {
-  const empty = makeElement("p", "empty", "没有");
+  const empty = makeElement("p", "empty", "None");
   empty.dataset.empty = "";
   parent.append(empty);
 }
@@ -303,7 +303,7 @@ function parseRfc3339(value) {
   };
 }
 
-function formatTime(value, fallback = "时间未知") {
+function formatTime(value, fallback = "Time unknown") {
   const parsed = parseRfc3339(value);
   return parsed ? parsed.literal : fallback;
 }
@@ -319,22 +319,31 @@ function elapsedSeconds(nowParsed, value) {
 function formatDuration(value) {
   const seconds = Number(value);
   if (!Number.isFinite(seconds)) {
-    return "暂无";
+    return "None";
   }
   if (seconds < 60) {
-    return "不到 1 分钟";
+    return "under 1 minute";
   }
   if (seconds < 3600) {
-    return `${Math.floor(seconds / 60)} 分钟`;
+    const minutes = Math.floor(seconds / 60);
+    return `${minutes} ${plural(minutes, "minute")}`;
   }
   if (seconds < 86400) {
     const hours = Math.floor(seconds / 3600);
     const minutes = Math.floor((seconds % 3600) / 60);
-    return minutes === 0 ? `${hours} 小时` : `${hours} 小时 ${minutes} 分`;
+    return minutes === 0
+      ? `${hours} ${plural(hours, "hour")}`
+      : `${hours} ${plural(hours, "hour")} ${minutes} ${plural(minutes, "minute")}`;
   }
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
-  return hours === 0 ? `${days} 天` : `${days} 天 ${hours} 小时`;
+  return hours === 0
+    ? `${days} ${plural(days, "day")}`
+    : `${days} ${plural(days, "day")} ${hours} ${plural(hours, "hour")}`;
+}
+
+function plural(count, unit) {
+  return count === 1 ? unit : `${unit}s`;
 }
 
 function renderWaiting(body, entries, nowParsed) {
@@ -350,19 +359,23 @@ function renderWaiting(body, entries, nowParsed) {
     const meta = makeElement("div", "meta");
     meta.append(projectSpan(entry.project));
     const kindLabel =
-      entry.kind === "decision" ? "要决定" : entry.kind === "blocker" ? "要解决" : fallbackText(entry.kind, "待定事项");
+      entry.kind === "decision"
+        ? "Decision needed"
+        : entry.kind === "blocker"
+          ? "Resolution needed"
+          : fallbackText(entry.kind, "Pending item");
     meta.append(makeElement("span", "kind-tag multiline", kindLabel));
     article.append(meta);
-    article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "没有写明")));
+    article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "Not specified")));
     const fields = makeElement("dl", "fields");
-    appendFieldText(fields, "背景", entry.context, "context multiline", "暂无");
-    appendFieldNode(fields, "选项", optionsNode(entry.options), "options-wrap");
-    appendFieldText(fields, "建议", entry.recommendation, "recommendation multiline", "暂无");
-    appendFieldText(fields, "提出的会话", entry.raised_by, "raised-by multiline", "未指定会话");
-    appendFieldNode(fields, "所属条目", itemNode(entry.item), "item-field");
+    appendFieldText(fields, "Context", entry.context, "context multiline", "None");
+    appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
+    appendFieldText(fields, "Recommendation", entry.recommendation, "recommendation multiline", "None");
+    appendFieldText(fields, "Raised by", entry.raised_by, "raised-by multiline", "No session");
+    appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
     const elapsed = elapsedSeconds(nowParsed, entry.raised_at);
-    const waited = elapsed === null ? "暂无" : `已等 ${formatDuration(elapsed)}`;
-    appendFieldText(fields, "等待", waited, "waited", "暂无");
+    const waited = elapsed === null ? "None" : formatDuration(elapsed);
+    appendFieldText(fields, "Waiting", waited, "waited", "None");
     article.append(fields);
     body.append(article);
   }
@@ -391,8 +404,8 @@ function renderTask(task, nowParsed) {
   meta.append(projectSpan(task.project));
   appendItem(meta, task.item);
   article.append(meta);
-  article.append(makeElement("p", "owner multiline", `owner：${fallbackText(task.owner, "未指定")}`));
-  article.append(makeElement("p", "summary multiline", fallbackText(task.summary, "暂无")));
+  article.append(makeElement("p", "owner multiline", `owner: ${fallbackText(task.owner, "Unspecified")}`));
+  article.append(makeElement("p", "summary multiline", fallbackText(task.summary, "None")));
   const units = validItems(task.units);
   if (units.length > 0) {
     const box = makeElement("div", "units");
@@ -418,21 +431,21 @@ function renderUnit(unit, fallbackProject, nowParsed) {
 }
 
 function unitLine(unit, nowParsed) {
-  const status = fallbackText(unit.item && unit.item.status, "状态未知");
-  const session = fallbackText(unit.session, "未指定会话");
+  const status = fallbackText(unit.item && unit.item.status, "Status unknown");
+  const session = fallbackText(unit.session, "No session");
   const parts = [status, session];
   const blocked = validItems(unit.blocked)
     .map((item) => textOf(item.text))
     .filter((text) => text !== "");
   if (blocked.length > 0) {
     parts.push(...blocked);
-    return parts.join("，");
+    return parts.join(", ");
   }
   const elapsed = elapsedSeconds(nowParsed, unit.status_at);
-  parts.push(elapsed === null ? "暂无" : formatDuration(elapsed));
+  parts.push(elapsed === null ? "None" : formatDuration(elapsed));
   const usualSeconds = numericOrNull(unit.usual_seconds);
-  parts.push(usualSeconds === null ? "平时暂无" : `平时 ${formatDuration(usualSeconds)}`);
-  return parts.join("，");
+  parts.push(usualSeconds === null ? "no usual duration" : `usual ${formatDuration(usualSeconds)}`);
+  return parts.join(", ");
 }
 
 function renderAnomalies(body, entries, nowParsed) {
@@ -447,20 +460,20 @@ function renderAnomalies(body, entries, nowParsed) {
     setData(article, "project", entry.project);
     const meta = makeElement("div", "meta");
     meta.append(projectSpan(entry.project));
-    const kind = ANOMALY_KIND_NAMES[entry.kind] || fallbackText(entry.kind, "异常");
-    meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `异常：${kind}`));
+    const kind = ANOMALY_KIND_NAMES[entry.kind] || fallbackText(entry.kind, "Anomaly");
+    meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${kind}`));
     article.append(meta);
-    article.append(makeElement("p", "text multiline", fallbackText(entry.text, "没有说明")));
+    article.append(makeElement("p", "text multiline", fallbackText(entry.text, "No description")));
     const fields = makeElement("dl", "fields");
-    appendFieldNode(fields, "所属条目", itemNode(entry.item), "item-field");
+    appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
     const recipients = asArray(entry.recipients)
       .map((recipient) => textOf(recipient))
       .filter((text) => text !== "")
-      .join("，");
-    appendFieldText(fields, "接收者", recipients, "recipients multiline", "没有");
+      .join(", ");
+    appendFieldText(fields, "Recipients", recipients, "recipients multiline", "None");
     const elapsed = elapsedSeconds(nowParsed, entry.since);
-    const since = elapsed === null ? "发现时间未知" : `${formatDuration(elapsed)}前发现`;
-    appendFieldText(fields, "发现", since, "since", since);
+    const since = elapsed === null ? "Discovery time unknown" : `discovered ${formatDuration(elapsed)} ago`;
+    appendFieldText(fields, "Discovered", since, "since", since);
     article.append(fields);
     body.append(article);
   }
@@ -476,13 +489,13 @@ function renderStats(body, entries) {
     const projectKey = attrValue(entry.project, "");
     const article = makeElement("article", "item stats");
     setData(article, "project", entry.project);
-    article.append(makeElement("h3", "stats-project multiline", fallbackText(entry.project, "未指定项目")));
+    article.append(makeElement("h3", "stats-project multiline", fallbackText(entry.project, "No project")));
 
     const phasesGroup = makeElement("div", "stat-group");
-    phasesGroup.append(makeElement("h4", "", "各阶段用时"));
+    phasesGroup.append(makeElement("h4", "", "Time per phase"));
     const phases = validItems(entry.phases);
     if (phases.length === 0) {
-      phasesGroup.append(makeElement("p", "stat-none", "没有"));
+      phasesGroup.append(makeElement("p", "stat-none", "None"));
     } else {
       const list = makeElement("div", "phases");
       phases.forEach((phase, index) => {
@@ -493,13 +506,13 @@ function renderStats(body, entries) {
         const count = numericOrNull(phase.count);
         const value =
           median === null || count === null || count === 0
-            ? "暂无"
-            : `中位数 ${formatDuration(median)}，${count} 次`;
+            ? "None"
+            : `median ${formatDuration(median)}, ${count} ${plural(count, "time")}`;
         row.append(makeElement("span", "phase-value", value));
         addChart(
           row,
           mapTrend(phase.trend, "median_seconds"),
-          `${label}的用时`,
+          `Time for ${label}`,
           formatDuration,
           `chart:${projectKey}:phase:${phase.kind}:${phase.from}:${index}`,
         );
@@ -511,15 +524,19 @@ function renderStats(body, entries) {
 
     const returned = entry.returned && typeof entry.returned === "object" ? entry.returned : {};
     const returnedGroup = makeElement("div", "stat-group");
-    returnedGroup.append(makeElement("h4", "", "退回次数"));
+    returnedGroup.append(makeElement("h4", "", "Returns"));
     const returnedCount = numericOrNull(returned.count);
     returnedGroup.append(
-      makeElement("p", "stat-value", returnedCount === null ? "暂无" : `${returnedCount} 次`),
+      makeElement(
+        "p",
+        "stat-value",
+        returnedCount === null ? "None" : `${returnedCount} ${plural(returnedCount, "time")}`,
+      ),
     );
     addChart(
       returnedGroup,
       mapTrend(returned.trend, "count"),
-      "退回次数",
+      "Returns",
       undefined,
       `chart:${projectKey}:returned`,
     );
@@ -527,7 +544,7 @@ function renderStats(body, entries) {
 
     const ci = entry.ci && typeof entry.ci === "object" ? entry.ci : {};
     const ciGroup = makeElement("div", "stat-group");
-    ciGroup.append(makeElement("h4", "", "CI 耗时"));
+    ciGroup.append(makeElement("h4", "", "CI duration"));
     const ciMedian = numericOrNull(ci.median_seconds);
     const ciCount = numericOrNull(ci.count);
     ciGroup.append(
@@ -535,14 +552,14 @@ function renderStats(body, entries) {
         "p",
         "stat-value",
         ciMedian === null || ciCount === null || ciCount === 0
-          ? "暂无"
-          : `中位数 ${formatDuration(ciMedian)}，${ciCount} 次`,
+          ? "None"
+          : `median ${formatDuration(ciMedian)}, ${ciCount} ${plural(ciCount, "time")}`,
       ),
     );
     addChart(
       ciGroup,
       mapTrend(ci.trend, "median_seconds"),
-      "CI 耗时",
+      "CI duration",
       formatDuration,
       `chart:${projectKey}:ci`,
     );
@@ -550,13 +567,13 @@ function renderStats(body, entries) {
 
     const tokens = entry.tokens && typeof entry.tokens === "object" ? entry.tokens : {};
     const tokensGroup = makeElement("div", "stat-group");
-    tokensGroup.append(makeElement("h4", "", "token 用量"));
+    tokensGroup.append(makeElement("h4", "", "Token usage"));
     const tokenSum = numericOrNull(tokens.sum);
-    tokensGroup.append(makeElement("p", "stat-value", tokenSum === null ? "暂无" : String(tokenSum)));
+    tokensGroup.append(makeElement("p", "stat-value", tokenSum === null ? "None" : String(tokenSum)));
     addChart(
       tokensGroup,
       mapTrend(tokens.trend, "sum"),
-      "token 用量",
+      "Token usage",
       undefined,
       `chart:${projectKey}:tokens`,
     );
@@ -567,9 +584,9 @@ function renderStats(body, entries) {
 }
 
 function phaseLabel(phase) {
-  const kind = KIND_NAMES[phase.kind] || fallbackText(phase.kind, "阶段");
+  const kind = KIND_NAMES[phase.kind] || fallbackText(phase.kind, "Phase");
   const from = fallbackText(phase.from_label, textOf(phase.from));
-  return from === "" ? kind : `${kind}，${from}`;
+  return from === "" ? kind : `${kind} (${from})`;
 }
 
 function mapTrend(list, field) {
@@ -618,15 +635,15 @@ function renderFinished(body, entries, nowParsed) {
     article.append(meta);
     const line = makeElement("p", "ended");
     line.append(
-      document.createTextNode("结束于 "),
-      makeElement("span", "time", formatTime(entry.ended_at, "时间未知")),
+      document.createTextNode("Ended at "),
+      makeElement("span", "time", formatTime(entry.ended_at, "Time unknown")),
     );
     const elapsed = elapsedSeconds(nowParsed, entry.ended_at);
     if (elapsed !== null) {
       line.append(
-        document.createTextNode("（"),
-        makeElement("span", "elapsed", `${formatDuration(elapsed)}前`),
-        document.createTextNode("）"),
+        document.createTextNode(" ("),
+        makeElement("span", "elapsed", `${formatDuration(elapsed)} ago`),
+        document.createTextNode(")"),
       );
     }
     article.append(line);
@@ -647,15 +664,15 @@ function renderDecisions(body, entries, nowParsed) {
     const meta = makeElement("div", "meta");
     meta.append(projectSpan(entry.project));
     article.append(meta);
-    article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "没有写明")));
+    article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "Not specified")));
     const fields = makeElement("dl", "fields");
-    appendFieldNode(fields, "选项", optionsNode(entry.options), "options-wrap");
-    appendFieldText(fields, "选择", entry.choice, "choice multiline", "暂无");
-    appendFieldText(fields, "理由", entry.reason, "reason multiline", "暂无");
-    appendFieldText(fields, "撤销的办法", entry.undo, "undo multiline", "暂无");
-    appendFieldText(fields, "登记的会话", entry.by, "by multiline", "未指定会话");
-    appendFieldText(fields, "时间", formatTime(entry.at, "时间未知"), "at", "时间未知");
-    appendFieldNode(fields, "所属条目", itemNode(entry.item), "item-field");
+    appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
+    appendFieldText(fields, "Choice", entry.choice, "choice multiline", "None");
+    appendFieldText(fields, "Reason", entry.reason, "reason multiline", "None");
+    appendFieldText(fields, "How to undo", entry.undo, "undo multiline", "None");
+    appendFieldText(fields, "Recorded by", entry.by, "by multiline", "No session");
+    appendFieldText(fields, "Time", formatTime(entry.at, "Time unknown"), "at", "Time unknown");
+    appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
     article.append(fields);
     body.append(article);
   }
@@ -670,26 +687,26 @@ function renderSessions(body, entries, nowParsed) {
   for (const session of items) {
     const article = makeElement("article", "item session");
     setData(article, "name", session.name);
-    article.append(makeElement("h3", "session-name multiline", fallbackText(session.name, "未命名会话")));
+    article.append(makeElement("h3", "session-name multiline", fallbackText(session.name, "Unnamed session")));
     const fields = makeElement("dl", "fields");
     const lastRecorded =
       session.last_recorded === null || session.last_recorded === undefined || session.last_recorded === ""
-        ? "还没有"
-        : formatTime(session.last_recorded, "还没有");
-    appendFieldText(fields, "最近一次登记", lastRecorded, "last-recorded", "还没有");
+        ? "Never"
+        : formatTime(session.last_recorded, "Never");
+    appendFieldText(fields, "Last recorded", lastRecorded, "last-recorded", "Never");
     appendFieldText(
       fields,
-      "登记名字的时间",
-      formatTime(session.registered_at, "时间未知"),
+      "Name registered",
+      formatTime(session.registered_at, "Time unknown"),
       "registered",
-      "时间未知",
+      "Time unknown",
     );
     article.append(fields);
     article.append(
-      unitGroup("owner", "作为 owner 负责的单元", session.owner_units, session.name),
+      unitGroup("owner", "Units as owner", session.owner_units, session.name),
     );
     article.append(
-      unitGroup("assignee", "作为 assignee 负责的单元", session.assignee_units, session.name),
+      unitGroup("assignee", "Units as assignee", session.assignee_units, session.name),
     );
     body.append(article);
   }
@@ -700,11 +717,11 @@ function unitGroup(role, title, unitsValue, sessionName) {
   const key = `session:${attrValue(sessionName, "")}:${role}`;
   const details = makeElement("details", "unit-group");
   details.dataset.key = key;
-  const summary = makeElement("summary", "multiline", `${title}（${units.length}）`);
+  const summary = makeElement("summary", "multiline", `${title} (${units.length})`);
   summary.dataset.focusKey = key;
   details.append(summary);
   if (units.length === 0) {
-    details.append(makeElement("p", "units-none", "没有"));
+    details.append(makeElement("p", "units-none", "None"));
     return details;
   }
   const list = makeElement("ul", "units");

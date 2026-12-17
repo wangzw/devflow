@@ -52,7 +52,7 @@ func runUntilStopped(start func(context.Context, StartOptions) (stopper, error),
 				return startFailureExitCode(res.err)
 			}
 			if res.instance == nil {
-				writeFailure(o.Stderr, "启动服务失败：启动函数没有返回实例")
+				writeFailure(o.Stderr, "failed to start the service: the start function returned no instance")
 				return 1
 			}
 			cancelStart()
@@ -148,7 +148,7 @@ func stopExitCode(err error, stderr io.Writer) int {
 	if onlyDrainTimeout(err) {
 		return 0
 	}
-	writeFailure(stderr, "停止服务失败："+err.Error())
+	writeFailure(stderr, "failed to stop the service: "+err.Error())
 	return 1
 }
 

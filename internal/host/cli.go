@@ -44,7 +44,7 @@ type cliProjectAddParams struct {
 type cliVersionParams struct{}
 
 func addCommands(root *config.Command, state *cliState, stdout io.Writer, args []string) {
-	root.Describe("本机的 devflow 服务", "为 Claude Code 会话记账、通知和对账的本机服务。")
+	root.Describe("The devflow service on this machine", "The local service that records, notifies and reconciles for Claude Code sessions.")
 	addServeCommand(root, state)
 	addProjectCommand(root, state, stdout, args)
 	addVersionCommand(root, state, stdout)
@@ -53,53 +53,53 @@ func addCommands(root *config.Command, state *cliState, stdout io.Writer, args [
 func addServeCommand(root *config.Command, state *cliState) {
 	serve := root.Sub("serve")
 	serve.Client(config.ClientSpec{
-		Short:  "读取并校验配置（还不会启动服务）",
-		Long:   "读取并校验配置文件。这个版本通过校验后以退出码 1 结束，还不启动服务。",
+		Short:  "Read and validate the configuration (does not start the service yet)",
+		Long:   "Read and validate the configuration file. In this version it exits with code 1 after passing validation; it does not start the service yet.",
 		Params: &cliServeParams{Config: cliDefaultConfigPath},
 		Items: map[string]config.Item{
 			"config": {
 				Origins:     config.OriginFlag,
 				FlagName:    "config",
 				Placeholder: "FILE",
-				Description: "配置文件路径",
+				Description: "Path of the configuration file",
 			},
 		},
 	}, func(_ context.Context, in config.Invocation) error {
 		state.acted = true
 		var opts cliServeParams
 		if err := in.Decode(&opts); err != nil {
-			return &cliError{code: cliExitUsage, message: "命令行参数不合法：" + err.Error()}
+			return &cliError{code: cliExitUsage, message: "invalid command-line arguments: " + err.Error()}
 		}
 		if opts.Config == "" {
-			return &cliError{code: cliExitUsage, message: "参数 --config 不能为空"}
+			return &cliError{code: cliExitUsage, message: "--config must not be empty"}
 		}
 		if _, err := LoadConfig(opts.Config); err != nil {
 			return &cliError{code: cliExitUsage, message: err.Error()}
 		}
-		return &cliError{code: cliExitRuntime, message: "这个版本还不能启动服务"}
+		return &cliError{code: cliExitRuntime, message: "this version cannot start the service yet"}
 	})
 }
 
 func addProjectCommand(root *config.Command, state *cliState, stdout io.Writer, args []string) {
 	project := root.Sub("project")
-	project.Describe("管理登记的项目", "登记和管理 devflow 服务里的项目。")
+	project.Describe("Manage registered projects", "Register and manage projects in the devflow service.")
 	add := project.Sub("add")
 	add.Client(config.ClientSpec{
-		Short:  "登记或更新一个项目",
-		Long:   "登记或更新一个项目，输出项目名和目标分支。",
+		Short:  "Register or update a project",
+		Long:   "Register or update a project and print its name and target branch.",
 		Params: &cliProjectAddParams{Config: cliDefaultConfigPath},
 		Items: map[string]config.Item{
 			"target": {
 				Origins:     config.OriginFlag,
 				FlagName:    "target",
 				Placeholder: "BRANCH",
-				Description: "目标分支",
+				Description: "Target branch",
 			},
 			"config": {
 				Origins:     config.OriginFlag,
 				FlagName:    "config",
 				Placeholder: "FILE",
-				Description: "配置文件路径",
+				Description: "Path of the configuration file",
 			},
 		},
 		Args: []config.Arg{{Path: "path", Name: "PATH", Required: true}},
@@ -108,22 +108,22 @@ func addProjectCommand(root *config.Command, state *cliState, stdout io.Writer, 
 		var opts cliProjectAddParams
 		if err := in.Decode(&opts); err != nil {
 			if errors.Is(err, config.ErrMissingRequired) {
-				return &cliError{code: cliExitUsage, message: "缺少项目路径：" + err.Error()}
+				return &cliError{code: cliExitUsage, message: "missing project path: " + err.Error()}
 			}
-			return &cliError{code: cliExitUsage, message: "命令行参数不合法：" + err.Error()}
+			return &cliError{code: cliExitUsage, message: "invalid command-line arguments: " + err.Error()}
 		}
 		if opts.Path == "" {
-			return &cliError{code: cliExitUsage, message: "项目路径不能为空"}
+			return &cliError{code: cliExitUsage, message: "project path must not be empty"}
 		}
 		if flagGivenEmpty(args, "target") {
-			return &cliError{code: cliExitUsage, message: "参数 --target 不能为空"}
+			return &cliError{code: cliExitUsage, message: "--target must not be empty"}
 		}
 		if opts.Config == "" {
-			return &cliError{code: cliExitUsage, message: "参数 --config 不能为空"}
+			return &cliError{code: cliExitUsage, message: "--config must not be empty"}
 		}
 		absolute, err := filepath.Abs(opts.Path)
 		if err != nil {
-			return &cliError{code: cliExitRuntime, message: fmt.Sprintf("无法把项目路径 %q 变成绝对路径：%v", opts.Path, err)}
+			return &cliError{code: cliExitRuntime, message: fmt.Sprintf("cannot make project path %q absolute: %v", opts.Path, err)}
 		}
 		cfg, err := LoadConfig(opts.Config)
 		if err != nil {
@@ -133,8 +133,8 @@ func addProjectCommand(root *config.Command, state *cliState, stdout io.Writer, 
 		if err != nil {
 			return projectAddFailure(err)
 		}
-		if _, err := fmt.Fprintf(stdout, "已登记项目 %s，目标分支 %s\n", name, target); err != nil {
-			return &cliError{code: cliExitRuntime, message: fmt.Sprintf("写出登记结果失败：%v", err)}
+		if _, err := fmt.Fprintf(stdout, "Registered project %s with target branch %s\n", name, target); err != nil {
+			return &cliError{code: cliExitRuntime, message: fmt.Sprintf("cannot write registration result: %v", err)}
 		}
 		return nil
 	})
@@ -143,13 +143,13 @@ func addProjectCommand(root *config.Command, state *cliState, stdout io.Writer, 
 func addVersionCommand(root *config.Command, state *cliState, stdout io.Writer) {
 	command := root.Sub("version")
 	command.Client(config.ClientSpec{
-		Short:  "输出版本号",
-		Long:   "输出版本号，恰好一行，不带别的文字。",
+		Short:  "Print the version number",
+		Long:   "Print the version number on a single line with no other text.",
 		Params: &cliVersionParams{},
 	}, func(_ context.Context, _ config.Invocation) error {
 		state.acted = true
 		if _, err := fmt.Fprintln(stdout, versionString()); err != nil {
-			return &cliError{code: cliExitRuntime, message: fmt.Sprintf("写出程序版本失败：%v", err)}
+			return &cliError{code: cliExitRuntime, message: fmt.Sprintf("cannot write program version: %v", err)}
 		}
 		return nil
 	})
@@ -165,7 +165,7 @@ func cliHiddenCompletionError(args []string) *cliError {
 	}
 	switch words[0] {
 	case "completion", "__complete", "__completeNoDesc":
-		return &cliError{code: cliExitUsage, message: fmt.Sprintf("命令行参数不合法：不认识的命令 %q", words[0])}
+		return &cliError{code: cliExitUsage, message: fmt.Sprintf("invalid command-line arguments: unknown command %q", words[0])}
 	}
 	return nil
 }
@@ -175,7 +175,7 @@ func cliFailure(err error) (int, string) {
 	if errors.As(err, &cliErr) {
 		return cliErr.code, cliErr.message
 	}
-	return cliExitUsage, "命令行参数不合法：" + err.Error()
+	return cliExitUsage, "invalid command-line arguments: " + err.Error()
 }
 
 func projectAddFailure(err error) error {
@@ -190,9 +190,9 @@ func cliErrorMessage(err error) string {
 	var appErr *apperr.Error
 	if errors.As(err, &appErr) {
 		if appErr.Detail != "" {
-			return "服务返回了错误：" + appErr.Detail
+			return "the service returned an error: " + appErr.Detail
 		}
-		return fmt.Sprintf("服务返回了错误：%s", appErr.Code)
+		return fmt.Sprintf("the service returned an error: %s", appErr.Code)
 	}
 	return err.Error()
 }
@@ -275,5 +275,5 @@ func cliHelpTargetError(args []string) (string, bool) {
 	case "", "help", "serve", "project", "project add", "version":
 		return "", false
 	}
-	return fmt.Sprintf("命令行参数不合法：help 后面是不认识的命令 %q", strings.Join(target, " ")), true
+	return fmt.Sprintf("invalid command-line arguments: unknown command %q after help", strings.Join(target, " ")), true
 }

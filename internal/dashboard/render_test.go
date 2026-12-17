@@ -25,7 +25,7 @@ func openRenderPage(t *testing.T) context.Context {
 	}))
 	ctx := browser.New(t, browser.WithManualTimers())
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
-		t.Fatalf("打开页面失败：%v", err)
+		t.Fatalf("failed to open page: %v", err)
 	}
 	const load = `(async () => { window.__render = (await import("/render.js")).render; return true; })()`
 	loadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -34,7 +34,7 @@ func openRenderPage(t *testing.T) context.Context {
 		_, err := chromedp.Run(ctx, chromedp.Evaluate[bool](load, chromedp.EvalAwaitPromise))
 		return err
 	}); err != nil {
-		t.Fatalf("加载 render.js 失败：%v", err)
+		t.Fatalf("failed to load render.js: %v", err)
 	}
 	return ctx
 }
@@ -43,18 +43,18 @@ func renderJSON(t *testing.T, ctx context.Context, data []byte, project string) 
 	t.Helper()
 	dataLiteral, err := json.Marshal(string(data))
 	if err != nil {
-		t.Fatalf("编码 JSON 失败：%v", err)
+		t.Fatalf("failed to encode JSON: %v", err)
 	}
 	projectLiteral, err := json.Marshal(project)
 	if err != nil {
-		t.Fatalf("编码 project 失败：%v", err)
+		t.Fatalf("failed to encode project: %v", err)
 	}
 	expr := fmt.Sprintf(
 		`(async () => { await window.__render(JSON.parse(%s), %s); return true; })()`,
 		dataLiteral, projectLiteral,
 	)
 	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](expr, chromedp.EvalAwaitPromise)); err != nil {
-		t.Fatalf("调用 render 失败：%v", err)
+		t.Fatalf("render call failed: %v", err)
 	}
 }
 
@@ -62,7 +62,7 @@ func renderValue(t *testing.T, ctx context.Context, value any, project string) {
 	t.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {
-		t.Fatalf("编码测试数据失败：%v", err)
+		t.Fatalf("failed to encode test data: %v", err)
 	}
 	renderJSON(t, ctx, data, project)
 }
@@ -86,7 +86,7 @@ func evalValue[T any](t *testing.T, ctx context.Context, expr string) T {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("求值 %s 失败：%v", expr, err)
+		t.Fatalf("failed to evaluate %s: %v", expr, err)
 	}
 	return value
 }
@@ -107,7 +107,7 @@ func queryText(t *testing.T, ctx context.Context, selector string) string {
 	)
 	value := evalValue[*string](t, ctx, expr)
 	if value == nil {
-		t.Fatalf("找不到元素 %s", selector)
+		t.Fatalf("cannot find element %s", selector)
 	}
 	return *value
 }
@@ -129,14 +129,14 @@ func countNodes(t *testing.T, ctx context.Context, selector string) int {
 func assertContains(t *testing.T, text, want, context string) {
 	t.Helper()
 	if !strings.Contains(text, want) {
-		t.Errorf("%s 应包含 %q，实际为 %q", context, want, text)
+		t.Errorf("%s should contain %q, actual %q", context, want, text)
 	}
 }
 
 func assertNotContains(t *testing.T, text, unwanted, context string) {
 	t.Helper()
-	if strings.Contains(text, unwanted) {
-		t.Errorf("%s 不应包含 %q，实际为 %q", context, unwanted, text)
+	if strings.Contains(strings.ToLower(text), strings.ToLower(unwanted)) {
+		t.Errorf("%s should not contain %q, actual %q", context, unwanted, text)
 	}
 }
 
@@ -146,7 +146,7 @@ func assertNoNullish(t *testing.T, ctx context.Context) {
 	t.Helper()
 	text := queryText(t, ctx, "body")
 	if match := nullishRE.FindString(text); match != "" {
-		t.Errorf("页面上出现了 %q：%q", match, text)
+		t.Errorf("page contains %q: %q", match, text)
 	}
 }
 
@@ -159,97 +159,97 @@ func TestRenderWalkthrough(t *testing.T) {
 
 	waiting := queryText(t, ctx, `#waiting [data-id="1"]`)
 	for _, want := range []string{
-		"example/app", "要决定", "是否部署到测试环境",
-		"单元 19 已经通过本地核对", "部署到测试环境", "只在本地核对",
-		"单元 19", "已等 3 小时",
+		"example/app", "Decision needed", "Deploy to the test environment?",
+		"Unit 19 has passed local checks", "Deploy to the test environment", "Check locally only",
+		"Unit 19", "3 hours",
 	} {
-		assertContains(t, waiting, want, "等人处理")
+		assertContains(t, waiting, want, "Waiting for someone")
 	}
 	contextText := queryText(t, ctx, `#waiting [data-id="1"] .context`)
-	assertContains(t, contextText, "还剩测试环境。\n部署要占用测试环境", "背景")
+	assertContains(t, contextText, "only the test environment is left.\nDeploying occupies the test environment", "Context")
 	if whiteSpace := evalValue[string](t, ctx, `getComputedStyle(document.querySelector('#waiting .context')).whiteSpace`); whiteSpace != "pre-wrap" {
-		t.Errorf("多行文字的 white-space = %q，应为 pre-wrap", whiteSpace)
+		t.Errorf("multi-line text white-space = %q, want pre-wrap", whiteSpace)
 	}
 
 	task := queryText(t, ctx, `#active [data-id="9"]`)
 	for _, want := range []string{
-		"任务 9", "交付 Dashboard 网页", "example/app#9",
-		"owner：architect", "6 个单元，2 个已落地",
+		"Task 9", "Deliver the Dashboard web page", "example/app#9",
+		"owner: architect", "6 units, 2 landed",
 	} {
-		assertContains(t, task, want, "任务 9")
+		assertContains(t, task, want, "Task 9")
 	}
 
 	unitLines := map[string]string{
-		"12": "已上车，engineer-1，40 分钟，平时 45 分钟",
-		"17": "进行中，engineer-2，1 小时 20 分，平时暂无",
-		"18": "已派发，engineer-2，等单元 17 落地",
-		"19": "已派发，engineer-1，等人决定：是否部署到测试环境",
+		"12": "Boarded, engineer-1, 40 minutes, usual 45 minutes",
+		"17": "In progress, engineer-2, 1 hour 20 minutes, no usual duration",
+		"18": "Dispatched, engineer-2, waiting for Unit 17 to land",
+		"19": "Dispatched, engineer-1, Waiting for a decision: Deploy to the test environment?",
 	}
 	for id, want := range unitLines {
 		got := queryText(t, ctx, fmt.Sprintf(`#active [data-id="9"] [data-id="%s"] .line`, id))
 		if got != want {
-			t.Errorf("单元 %s 的一行 = %q，应为 %q", id, got, want)
+			t.Errorf("unit %s line = %q, want %q", id, got, want)
 		}
 	}
 	unit18 := queryText(t, ctx, `#active [data-id="9"] [data-id="18"]`)
-	assertNotContains(t, unit18, "平时", "单元 18")
-	assertNotContains(t, unit18, "分钟", "单元 18")
-	assertNotContains(t, unit18, "小时", "单元 18")
+	assertNotContains(t, unit18, "usual", "Unit 18")
+	assertNotContains(t, unit18, "minute", "Unit 18")
+	assertNotContains(t, unit18, "hour", "Unit 18")
 
 	unit21 := queryText(t, ctx, `#active [data-id="21"]`)
-	assertContains(t, unit21, "进行中，engineer-1，2 小时，平时 1 小时", "单元 21")
+	assertContains(t, unit21, "In progress, engineer-1, 2 hours, usual 1 hour", "Unit 21")
 	afterTasks := evalValue[bool](t, ctx, `(() => {
 		const task = document.querySelector('#active [data-id="9"]');
 		const unit = document.querySelector('#active [data-id="21"]');
 		return Boolean(task && unit && !task.contains(unit) && (task.compareDocumentPosition(unit) & Node.DOCUMENT_POSITION_FOLLOWING));
 	})()`)
 	if !afterTasks {
-		t.Error("没有上级的单元 21 应排在任务 9 之后")
+		t.Error("top-level Unit 21 should come after Task 9")
 	}
 
 	anomaly := queryText(t, ctx, `#anomalies [data-id="3"]`)
-	for _, want := range []string{"issue #57 没有登记", "1 小时前发现", "异常：issue 没有登记"} {
-		assertContains(t, anomaly, want, "异常")
+	for _, want := range []string{"issue example/app#57 (Add CSV export) is open and has no recorded item", "discovered 1 hour ago", "Anomaly: issue not recorded"} {
+		assertContains(t, anomaly, want, "Anomalies")
 	}
 
 	stats := queryText(t, ctx, `#stats [data-project="example/app"]`)
 	for _, want := range []string{
-		"example/app", "各阶段用时", "单元，进行中", "中位数 1 小时，12 次",
-		"退回次数", "3 次", "CI 耗时", "中位数 10 分钟，20 次",
-		"token 用量", "120000",
+		"example/app", "Time per phase", "Unit (In progress)", "median 1 hour, 12 times",
+		"Returns", "3 times", "CI duration", "median 10 minutes, 20 times",
+		"Token usage", "120000",
 	} {
-		assertContains(t, stats, want, "统计")
+		assertContains(t, stats, want, "Statistics")
 	}
-	assertNotContains(t, stats, "进行中之后", "统计")
+	assertNotContains(t, stats, "after In progress", "Statistics")
 
 	finished := queryText(t, ctx, `#finished [data-id="13"]`)
 	for _, want := range []string{
-		"单元 13", "浏览器测试装置", "已落地",
-		"结束于 2026-12-16 15:45:00", "18 小时 15 分前",
+		"Unit 13", "Browser test harness", "Landed",
+		"Ended at 2026-12-16 15:45:00", "18 hours 15 minutes ago",
 	} {
-		assertContains(t, finished, want, "最近完成")
+		assertContains(t, finished, want, "Recently finished")
 	}
 
 	decision := queryText(t, ctx, `#decisions [data-id="9"]`)
 	for _, want := range []string{
-		"统计的走势图用什么画？", "用 SVG 内联生成", "用 Canvas 绘制",
-		"理由", "也不需要额外的依赖", "撤销的办法", "改回 Canvas 绘制，重写 trend.js。",
-		"architect", "2026-12-17 08:00:00", "单元 17",
+		"What should the statistics trend chart be drawn with?", "Inline SVG", "Canvas",
+		"Reason", "It also needs no extra dependencies.", "How to undo", "Switch back to Canvas and rewrite trend.js.",
+		"architect", "2026-12-17 08:00:00", "Unit 17",
 	} {
-		assertContains(t, decision, want, "最近决策")
+		assertContains(t, decision, want, "Recent decisions")
 	}
 	serviceDecision := queryText(t, ctx, `#decisions [data-id="8"]`)
-	for _, want := range []string{"服务", "无所属条目"} {
-		assertContains(t, serviceDecision, want, "最近决策 8")
+	for _, want := range []string{"service", "No item"} {
+		assertContains(t, serviceDecision, want, "decisions 8")
 	}
 
 	session := queryText(t, ctx, `#sessions [data-name="engineer-1"]`)
 	for _, want := range []string{
 		"engineer-1", "2026-12-17 09:55:00", "2026-12-16 09:00:00",
-		"作为 owner 负责的单元（0）", "作为 assignee 负责的单元（3）",
-		"单元 12", "单元 19", "单元 21",
+		"Units as owner (0)", "Units as assignee (3)",
+		"Unit 12", "Unit 19", "Unit 21",
 	} {
-		assertContains(t, session, want, "会话 engineer-1")
+		assertContains(t, session, want, "session engineer-1")
 	}
 
 	assertNoNullish(t, ctx)
@@ -263,13 +263,13 @@ func TestRenderBoardedUnit(t *testing.T) {
 	renderSample(t, ctx, "walkthrough", "example/app")
 
 	line := queryText(t, ctx, `#active [data-id="12"] .line`)
-	const want = "已上车，engineer-1，40 分钟，平时 45 分钟"
+	const want = "Boarded, engineer-1, 40 minutes, usual 45 minutes"
 	if line != want {
-		t.Errorf("已上车单元的一行 = %q，应为 %q", line, want)
+		t.Errorf("boarded unit line = %q, want %q", line, want)
 	}
 	unit := queryText(t, ctx, `#active [data-id="12"]`)
-	for _, forbidden := range []string{"合并列车", "排队", "检查结果", "merge-train"} {
-		assertNotContains(t, unit, forbidden, "已上车单元")
+	for _, forbidden := range []string{"merge train", "queue", "check result", "merge-train"} {
+		assertNotContains(t, unit, forbidden, "boarded unit")
 	}
 }
 
@@ -281,23 +281,23 @@ func TestRenderEmptyBlocks(t *testing.T) {
 	renderSample(t, ctx, "empty", "")
 
 	sections := map[string]string{
-		"waiting":   "等人处理",
-		"active":    "正在进行",
-		"anomalies": "异常",
-		"stats":     "统计",
-		"finished":  "最近完成",
-		"decisions": "最近决策",
-		"sessions":  "会话",
+		"waiting":   "Waiting for someone",
+		"active":    "In progress",
+		"anomalies": "Anomalies",
+		"stats":     "Statistics",
+		"finished":  "Recently finished",
+		"decisions": "Recent decisions",
+		"sessions":  "Sessions",
 	}
 	for id, title := range sections {
 		text := queryText(t, ctx, "#"+id)
-		assertContains(t, text, title, "区块 "+id)
+		assertContains(t, text, title, "section "+id)
 		empties := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id))
-		if !slices.Equal(empties, []string{"没有"}) {
-			t.Errorf("区块 %s 的空标记 = %v，应为 [没有]", id, empties)
+		if !slices.Equal(empties, []string{"None"}) {
+			t.Errorf("section %s empty markers = %v, want [None]", id, empties)
 		}
 		if n := countNodes(t, ctx, fmt.Sprintf("#%s [data-id], #%s [data-name], #%s [data-project]", id, id, id)); n != 0 {
-			t.Errorf("区块 %s 不该有内容项，实际 %d 个", id, n)
+			t.Errorf("section %s should have no items, actual %d", id, n)
 		}
 	}
 	assertNoNullish(t, ctx)
@@ -322,18 +322,18 @@ func TestRenderNullFields(t *testing.T) {
 		"projects": ["example/app"],
 		"waiting": [{
 			"project": "example/app", "id": 1, "kind": "blocker",
-			"question": "需要决定", "context": "", "options": [],
+			"question": "Need a decision", "context": "", "options": [],
 			"recommendation": null, "raised_by": null,
 			"raised_at": "2026-12-17T09:00:00+08:00", "item": null
 		}],
 		"active": {
 			"tasks": [{
 				"project": "example/app",
-				"item": {"id": 5, "kind": "task", "title": "没有 owner 的任务", "issue": null, "status": "进行中"},
+				"item": {"id": 5, "kind": "task", "title": "Task with no owner", "issue": null, "status": "In progress"},
 				"owner": null, "summary": null,
 				"units": [{
 					"project": "example/app",
-					"item": {"id": 6, "kind": "unit", "title": "没有会话的单元", "issue": null, "status": "已派发"},
+					"item": {"id": 6, "kind": "unit", "title": "Unit with no session", "issue": null, "status": "Dispatched"},
 					"session": null, "session_role": null,
 					"status_at": "2026-12-17T09:00:00+08:00",
 					"usual_seconds": null, "usual_count": 0, "blocked": []
@@ -343,12 +343,12 @@ func TestRenderNullFields(t *testing.T) {
 		},
 		"anomalies": [{
 			"project": "example/app", "id": 1, "kind": "overdue", "item": null,
-			"text": "有一条异常", "since": "2026-12-17T09:00:00+08:00", "recipients": []
+			"text": "There is an anomaly", "since": "2026-12-17T09:00:00+08:00", "recipients": []
 		}],
 		"stats": [],
 		"finished": [],
 		"decisions": [{
-			"project": "example/app", "id": 2, "question": "问题",
+			"project": "example/app", "id": 2, "question": "Question",
 			"options": [], "choice": "", "reason": "", "undo": "",
 			"by": null, "at": "2026-12-17T09:30:00+08:00", "item": null
 		}],
@@ -360,32 +360,32 @@ func TestRenderNullFields(t *testing.T) {
 	renderJSON(t, ctx, []byte(data), "example/app")
 
 	waiting := queryText(t, ctx, `#waiting [data-id="1"]`)
-	for _, want := range []string{"要解决", "无所属条目", "没有选项", "暂无", "未指定会话", "已等 1 小时"} {
-		assertContains(t, waiting, want, "等人处理")
+	for _, want := range []string{"Resolution needed", "No item", "No options", "None", "No session", "1 hour"} {
+		assertContains(t, waiting, want, "Waiting for someone")
 	}
 	task := queryText(t, ctx, `#active [data-id="5"]`)
-	for _, want := range []string{"owner：未指定", "暂无"} {
-		assertContains(t, task, want, "任务 5")
+	for _, want := range []string{"owner: Unspecified", "None"} {
+		assertContains(t, task, want, "task 5")
 	}
 	unitLine := queryText(t, ctx, `#active [data-id="6"] .line`)
-	const wantLine = "已派发，未指定会话，1 小时，平时暂无"
+	const wantLine = "Dispatched, No session, 1 hour, no usual duration"
 	if unitLine != wantLine {
-		t.Errorf("单元 6 的一行 = %q，应为 %q", unitLine, wantLine)
+		t.Errorf("unit 6 line = %q, want %q", unitLine, wantLine)
 	}
 	anomaly := queryText(t, ctx, `#anomalies [data-id="1"]`)
-	for _, want := range []string{"无所属条目", "接收者", "没有", "1 小时前发现"} {
-		assertContains(t, anomaly, want, "异常")
+	for _, want := range []string{"No item", "Recipients", "None", "discovered 1 hour ago"} {
+		assertContains(t, anomaly, want, "Anomalies")
 	}
 	decision := queryText(t, ctx, `#decisions [data-id="2"]`)
-	for _, want := range []string{"没有选项", "未指定会话", "无所属条目", "2026-12-17 09:30:00"} {
-		assertContains(t, decision, want, "最近决策")
+	for _, want := range []string{"No options", "No session", "No item", "2026-12-17 09:30:00"} {
+		assertContains(t, decision, want, "Recent decisions")
 	}
 	session := queryText(t, ctx, `#sessions [data-name="engineer-new"]`)
-	for _, want := range []string{"最近一次登记", "还没有", "登记名字的时间", "2026-12-17 09:00:00"} {
-		assertContains(t, session, want, "会话")
+	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-17 09:00:00"} {
+		assertContains(t, session, want, "Sessions")
 	}
-	if got := attrTexts(t, ctx, `#sessions [data-name="engineer-new"] dt`); !slices.Equal(got, []string{"最近一次登记", "登记名字的时间"}) {
-		t.Errorf("会话的字段标签 = %v，应为 [最近一次登记 登记名字的时间]", got)
+	if got := attrTexts(t, ctx, `#sessions [data-name="engineer-new"] dt`); !slices.Equal(got, []string{"Last recorded", "Name registered"}) {
+		t.Errorf("session field labels = %v, want [Last recorded Name registered]", got)
 	}
 	assertNoNullish(t, ctx)
 }
@@ -398,17 +398,17 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	const (
 		evilScript = `<script>window.__xss = "script"</script>`
 		evilImg    = `<img src=x onerror="window.__xss = 'img'">`
-		quoted     = `引号 "双引号" 和 '单引号' <b>粗体</b>`
+		quoted     = `quotes "double" and 'single' <b>bold</b>`
 	)
 	unitItem := func(id int, title string) map[string]any {
-		return map[string]any{"id": id, "kind": "unit", "title": title, "issue": evilImg, "status": "进行中"}
+		return map[string]any{"id": id, "kind": "unit", "title": title, "issue": evilImg, "status": "In progress"}
 	}
 	data := map[string]any{
 		"now":      "2026-12-17T10:00:00+08:00",
 		"projects": []any{"example/app"},
 		"waiting": []any{map[string]any{
 			"project": "example/app", "id": 1, "kind": "decision",
-			"question": evilScript, "context": evilImg + "\n第二行",
+			"question": evilScript, "context": evilImg + "\nsecond line",
 			"options": []any{evilScript, quoted}, "recommendation": evilImg,
 			"raised_by": evilScript, "raised_at": "2026-12-17T09:00:00+08:00",
 			"item": unitItem(19, evilScript),
@@ -416,7 +416,7 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 		"active": map[string]any{
 			"tasks": []any{map[string]any{
 				"project": "example/app",
-				"item":    map[string]any{"id": 9, "kind": "task", "title": evilImg, "issue": "example/app#9", "status": "进行中"},
+				"item":    map[string]any{"id": 9, "kind": "task", "title": evilImg, "issue": "example/app#9", "status": "In progress"},
 				"owner":   evilScript, "summary": quoted,
 				"units": []any{map[string]any{
 					"project": "example/app", "item": unitItem(12, evilScript),
@@ -450,20 +450,20 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	renderValue(t, ctx, data, "example/app")
 
 	if executed := evalValue[bool](t, ctx, `typeof window.__xss !== "undefined"`); executed {
-		t.Error("数据中的脚本被执行了")
+		t.Error("script in data was executed")
 	}
 	if n := countNodes(t, ctx, "main script, main img, main b"); n != 0 {
-		t.Errorf("数据中的 HTML 被插入成了元素，共 %d 个", n)
+		t.Errorf("HTML in data was inserted as %d elements", n)
 	}
 	text := queryText(t, ctx, "main")
-	for _, want := range []string{evilScript, evilImg, quoted, "第二行"} {
-		assertContains(t, text, want, "页面文字")
+	for _, want := range []string{evilScript, evilImg, quoted, "second line"} {
+		assertContains(t, text, want, "page text")
 	}
 	if got := queryText(t, ctx, "#waiting .question"); got != evilScript {
-		t.Errorf("问题原样显示 = %q，应为 %q", got, evilScript)
+		t.Errorf("question displayed literally = %q, want %q", got, evilScript)
 	}
-	if got := queryText(t, ctx, "#waiting .context"); got != evilImg+"\n第二行" {
-		t.Errorf("背景原样显示 = %q，应为 %q", got, evilImg+"\n第二行")
+	if got := queryText(t, ctx, "#waiting .context"); got != evilImg+"\nsecond line" {
+		t.Errorf("context displayed literally = %q, want %q", got, evilImg+"\nsecond line")
 	}
 }
 
@@ -479,7 +479,7 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(600, 250)); err != nil {
-		t.Fatalf("设置视口失败：%v", err)
+		t.Fatalf("failed to set viewport: %v", err)
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
 
@@ -498,22 +498,22 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 		};
 	})()`)
 	if !before.Open {
-		t.Fatal("没有展开会话下的单元列表")
+		t.Fatal("unit list under session was not expanded")
 	}
 	if before.Focus != "session:engineer-1:assignee" {
-		t.Fatalf("焦点 = %q，应为 %q", before.Focus, "session:engineer-1:assignee")
+		t.Fatalf("focus = %q, want %q", before.Focus, "session:engineer-1:assignee")
 	}
 	if before.ScrollY <= 0 {
-		t.Fatalf("页面没有滚动，scrollY = %v", before.ScrollY)
+		t.Fatalf("page did not scroll, scrollY = %v", before.ScrollY)
 	}
 
 	var data map[string]any
 	if err := json.Unmarshal(sample(t, "walkthrough"), &data); err != nil {
-		t.Fatalf("解析走查样本失败：%v", err)
+		t.Fatalf("failed to parse walkthrough sample: %v", err)
 	}
 	active := data["active"].(map[string]any)
 	tasks := active["tasks"].([]any)
-	tasks[0].(map[string]any)["summary"] = "7 个单元，2 个已落地"
+	tasks[0].(map[string]any)["summary"] = "7 units, 2 landed"
 	renderValue(t, ctx, data, "example/app")
 
 	after := evalValue[detailState](t, ctx, `(() => {
@@ -526,16 +526,16 @@ func TestRenderPreservesOpenDetailsFocusAndScroll(t *testing.T) {
 		};
 	})()`)
 	if !after.Open {
-		t.Error("重新渲染后展开的内容折叠了")
+		t.Error("expanded content collapsed after re-render")
 	}
 	if after.Focus != before.Focus {
-		t.Errorf("重新渲染后焦点 = %q，应为 %q", after.Focus, before.Focus)
+		t.Errorf("focus after re-render = %q, want %q", after.Focus, before.Focus)
 	}
 	if after.ScrollY != before.ScrollY {
-		t.Errorf("重新渲染后 scrollY = %v，应为 %v", after.ScrollY, before.ScrollY)
+		t.Errorf("scrollY after re-render = %v, want %v", after.ScrollY, before.ScrollY)
 	}
-	if summary := queryText(t, ctx, `#active [data-id="9"] .summary`); summary != "7 个单元，2 个已落地" {
-		t.Errorf("重新渲染后的汇总 = %q，应为新数据", summary)
+	if summary := queryText(t, ctx, `#active [data-id="9"] .summary`); summary != "7 units, 2 landed" {
+		t.Errorf("summary after re-render = %q, want new data", summary)
 	}
 }
 
@@ -547,30 +547,30 @@ func TestRenderDurationTiers(t *testing.T) {
 	const nowText = "2026-12-17T10:00:00+08:00"
 	now, err := time.Parse(time.RFC3339, nowText)
 	if err != nil {
-		t.Fatalf("解析 now 失败：%v", err)
+		t.Fatalf("failed to parse now: %v", err)
 	}
 	cases := []struct {
 		seconds int64
 		want    string
 	}{
-		{0, "不到 1 分钟"},
-		{59, "不到 1 分钟"},
-		{60, "1 分钟"},
-		{61, "1 分钟"},
-		{119, "1 分钟"},
-		{3599, "59 分钟"},
-		{3600, "1 小时"},
-		{3601, "1 小时"},
-		{3659, "1 小时"},
-		{3660, "1 小时 1 分"},
-		{5400, "1 小时 30 分"},
-		{86399, "23 小时 59 分"},
-		{86400, "1 天"},
-		{86460, "1 天"},
-		{90000, "1 天 1 小时"},
-		{172800, "2 天"},
-		{190800, "2 天 5 小时"},
-		{259199, "2 天 23 小时"},
+		{0, "under 1 minute"},
+		{59, "under 1 minute"},
+		{60, "1 minute"},
+		{61, "1 minute"},
+		{119, "1 minute"},
+		{3599, "59 minutes"},
+		{3600, "1 hour"},
+		{3601, "1 hour"},
+		{3659, "1 hour"},
+		{3660, "1 hour 1 minute"},
+		{5400, "1 hour 30 minutes"},
+		{86399, "23 hours 59 minutes"},
+		{86400, "1 day"},
+		{86460, "1 day"},
+		{90000, "1 day 1 hour"},
+		{172800, "2 days"},
+		{190800, "2 days 5 hours"},
+		{259199, "2 days 23 hours"},
 	}
 	anomalies := make([]any, 0, len(cases)+2)
 	for i, tc := range cases {
@@ -585,8 +585,8 @@ func TestRenderDurationTiers(t *testing.T) {
 		since string
 		want  string
 	}{
-		{"2026-12-16T21:00:00-05:00", "不到 1 分钟前发现"},
-		{"2026-12-16T20:00:00-05:00", "1 小时前发现"},
+		{"2026-12-16T21:00:00-05:00", "discovered under 1 minute ago"},
+		{"2026-12-16T20:00:00-05:00", "discovered 1 hour ago"},
 	}
 	for i, tc := range offsetCases {
 		anomalies = append(anomalies, map[string]any{
@@ -605,14 +605,14 @@ func TestRenderDurationTiers(t *testing.T) {
 	for i, tc := range cases {
 		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .since`, i+1)
 		got := queryText(t, ctx, selector)
-		if want := tc.want + "前发现"; got != want {
-			t.Errorf("时长 %d 秒：显示 %q，应为 %q", tc.seconds, got, want)
+		if want := "discovered " + tc.want + " ago"; got != want {
+			t.Errorf("duration %d seconds: displayed %q, want %q", tc.seconds, got, want)
 		}
 	}
 	for i, tc := range offsetCases {
 		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .since`, len(cases)+i+1)
 		if got := queryText(t, ctx, selector); got != tc.want {
-			t.Errorf("异时区时刻 %s：显示 %q，应为 %q", tc.since, got, tc.want)
+			t.Errorf("time with different offset %s: displayed %q, want %q", tc.since, got, tc.want)
 		}
 	}
 }
@@ -631,12 +631,12 @@ func TestRenderLiteralTimes(t *testing.T) {
 		"stats":     []any{},
 		"finished": []any{map[string]any{
 			"project":  "example/app",
-			"item":     map[string]any{"id": 13, "kind": "unit", "title": "单元", "issue": nil, "status": "已落地"},
+			"item":     map[string]any{"id": 13, "kind": "unit", "title": "Unit", "issue": nil, "status": "Landed"},
 			"ended_at": "2026-12-16T15:45:00+08:00",
 		}},
 		"decisions": []any{map[string]any{
-			"project": "example/app", "id": 9, "question": "时间", "options": []any{},
-			"choice": "选择", "reason": "理由", "undo": "撤销", "by": "architect",
+			"project": "example/app", "id": 9, "question": "Time", "options": []any{},
+			"choice": "Choice", "reason": "Reason", "undo": "Undo", "by": "architect",
 			"at": "2026-12-17T08:00:00-05:00", "item": nil,
 		}},
 		"sessions": []any{map[string]any{
@@ -648,19 +648,19 @@ func TestRenderLiteralTimes(t *testing.T) {
 	renderValue(t, ctx, data, "example/app")
 
 	if got := queryText(t, ctx, `#decisions [data-id="9"] .at`); got != "2026-12-17 08:00:00" {
-		t.Errorf("决策时间 = %q，应为字面日期和时间", got)
+		t.Errorf("decision time = %q, want literal date and time", got)
 	}
 	if got := queryText(t, ctx, `#finished [data-id="13"] .time`); got != "2026-12-16 15:45:00" {
-		t.Errorf("结束时间 = %q，应为字面日期和时间", got)
+		t.Errorf("end time = %q, want literal date and time", got)
 	}
-	if got := queryText(t, ctx, `#finished [data-id="13"] .elapsed`); got != "18 小时 15 分前" {
-		t.Errorf("结束多久 = %q", got)
+	if got := queryText(t, ctx, `#finished [data-id="13"] .elapsed`); got != "18 hours 15 minutes ago" {
+		t.Errorf("ended ago = %q", got)
 	}
 	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .last-recorded`); got != "2026-12-17 09:55:00" {
-		t.Errorf("最近一次登记 = %q", got)
+		t.Errorf("last recorded = %q", got)
 	}
 	if got := queryText(t, ctx, `#sessions [data-name="engineer-1"] .registered`); got != "2026-12-16 09:00:00" {
-		t.Errorf("登记名字时间 = %q", got)
+		t.Errorf("name registered time = %q", got)
 	}
 }
 
@@ -676,12 +676,12 @@ func TestRenderLongTextAt360(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 800)); err != nil {
-		t.Fatalf("设置视口失败：%v", err)
+		t.Fatalf("failed to set viewport: %v", err)
 	}
 	long := strings.Repeat("a", 400)
 	longURL := "https://example.com/" + strings.Repeat("b", 300)
 	unitItem := func(id int, title string) map[string]any {
-		return map[string]any{"id": id, "kind": "unit", "title": title, "issue": longURL, "status": "进行中"}
+		return map[string]any{"id": id, "kind": "unit", "title": title, "issue": longURL, "status": "In progress"}
 	}
 	data := map[string]any{
 		"now":      "2026-12-17T10:00:00+08:00",
@@ -696,7 +696,7 @@ func TestRenderLongTextAt360(t *testing.T) {
 		"active": map[string]any{
 			"tasks": []any{map[string]any{
 				"project": "example/app",
-				"item":    map[string]any{"id": 9, "kind": "task", "title": long, "issue": longURL, "status": "进行中"},
+				"item":    map[string]any{"id": 9, "kind": "task", "title": long, "issue": longURL, "status": "In progress"},
 				"owner":   long, "summary": longURL,
 				"units": []any{map[string]any{
 					"project": "example/app", "item": unitItem(12, long),
@@ -741,16 +741,16 @@ func TestRenderLongTextAt360(t *testing.T) {
 		innerWidth: window.innerWidth,
 	}))()`)
 	if metrics.InnerWidth != 360 {
-		t.Errorf("视口宽 = %d，应为 360", metrics.InnerWidth)
+		t.Errorf("viewport width = %d, want 360", metrics.InnerWidth)
 	}
 	if metrics.ScrollWidth > metrics.InnerWidth {
-		t.Errorf("页面 scrollWidth = %d，大于视口宽 %d", metrics.ScrollWidth, metrics.InnerWidth)
+		t.Errorf("page scrollWidth = %d, greater than viewport width %d", metrics.ScrollWidth, metrics.InnerWidth)
 	}
 	if metrics.BodyScrollWidth > metrics.InnerWidth {
-		t.Errorf("body scrollWidth = %d，大于视口宽 %d", metrics.BodyScrollWidth, metrics.InnerWidth)
+		t.Errorf("body scrollWidth = %d, greater than viewport width %d", metrics.BodyScrollWidth, metrics.InnerWidth)
 	}
 	if got := queryText(t, ctx, "#waiting .question"); got != long {
-		t.Errorf("长标题没有原样显示")
+		t.Errorf("long title was not displayed literally")
 	}
 }
 
@@ -770,14 +770,14 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	task := func(id int) map[string]any {
 		return map[string]any{
 			"project": "example/app",
-			"item":    map[string]any{"id": id, "kind": "task", "title": "任务", "issue": nil, "status": "进行中"},
+			"item":    map[string]any{"id": id, "kind": "task", "title": "Task", "issue": nil, "status": "In progress"},
 			"owner":   "architect", "summary": "", "units": []any{},
 		}
 	}
 	unit := func(id int) map[string]any {
 		return map[string]any{
 			"project": "example/app",
-			"item":    map[string]any{"id": id, "kind": "unit", "title": "单元", "issue": nil, "status": "进行中"},
+			"item":    map[string]any{"id": id, "kind": "unit", "title": "Unit", "issue": nil, "status": "In progress"},
 			"session": "engineer-1", "session_role": "assignee",
 			"status_at": "2026-12-17T09:00:00+08:00", "usual_seconds": 3600,
 			"usual_count": 5, "blocked": []any{},
@@ -795,13 +795,13 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	finished := func(id int) map[string]any {
 		return map[string]any{
 			"project":  "example/app",
-			"item":     map[string]any{"id": id, "kind": "unit", "title": "单元", "issue": nil, "status": "已落地"},
+			"item":     map[string]any{"id": id, "kind": "unit", "title": "Unit", "issue": nil, "status": "Landed"},
 			"ended_at": "2026-12-16T09:00:00+08:00",
 		}
 	}
 	decision := func(id int) map[string]any {
 		return map[string]any{
-			"project": "example/app", "id": id, "question": "问题",
+			"project": "example/app", "id": id, "question": "Question",
 			"options": []any{}, "choice": "", "reason": "", "undo": "",
 			"by": "architect", "at": "2026-12-17T09:00:00+08:00", "item": nil,
 		}
@@ -828,21 +828,21 @@ func TestRenderKeepsJSONOrder(t *testing.T) {
 	check := func(name, selector, attr string, want []string) {
 		t.Helper()
 		if got := attrValues(t, ctx, selector, attr); !slices.Equal(got, want) {
-			t.Errorf("%s 顺序 = %v，应为 %v", name, got, want)
+			t.Errorf("%s order = %v, want %v", name, got, want)
 		}
 	}
-	check("等人处理", "#waiting [data-id]", "id", []string{"5", "2", "9"})
-	check("正在进行", "#active [data-id]", "id", []string{"8", "3", "7", "1"})
-	check("异常", "#anomalies [data-id]", "id", []string{"9", "4", "6"})
-	check("统计", "#stats [data-project]", "project", []string{"z/proj", "a/proj"})
-	check("最近完成", "#finished [data-id]", "id", []string{"10", "2", "5"})
-	check("最近决策", "#decisions [data-id]", "id", []string{"4", "1"})
-	check("会话", "#sessions [data-name]", "name", []string{"zeta", "alpha", "mike"})
+	check("Waiting for someone", "#waiting [data-id]", "id", []string{"5", "2", "9"})
+	check("In progress", "#active [data-id]", "id", []string{"8", "3", "7", "1"})
+	check("Anomalies", "#anomalies [data-id]", "id", []string{"9", "4", "6"})
+	check("Statistics", "#stats [data-project]", "project", []string{"z/proj", "a/proj"})
+	check("Recently finished", "#finished [data-id]", "id", []string{"10", "2", "5"})
+	check("Recent decisions", "#decisions [data-id]", "id", []string{"4", "1"})
+	check("Sessions", "#sessions [data-name]", "name", []string{"zeta", "alpha", "mike"})
 
 	gotSections := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("main section")).map(el => el.id)`)
 	wantSections := []string{"waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"}
 	if !slices.Equal(gotSections, wantSections) {
-		t.Errorf("区块次序 = %v，应为 %v", gotSections, wantSections)
+		t.Errorf("section order = %v, want %v", gotSections, wantSections)
 	}
 }
 
@@ -854,19 +854,19 @@ type projectItemText struct {
 func assertOwnProject(t *testing.T, context string, items []projectItemText) {
 	t.Helper()
 	if len(items) == 0 {
-		t.Fatalf("%s：没有找到任何区块项", context)
+		t.Fatalf("%s: found no section items", context)
 	}
 	for _, item := range items {
 		if item.Project == "" {
-			t.Errorf("%s：有一项没有 data-project", context)
+			t.Errorf("%s: an item has no data-project", context)
 			continue
 		}
 		if item.Text == nil {
-			t.Errorf("%s：项目 %q 的项没有自己的 .project 元素", context, item.Project)
+			t.Errorf("%s: item of project %q has no .project element", context, item.Project)
 			continue
 		}
 		if *item.Text != item.Project {
-			t.Errorf("%s：自身的 .project 文字 = %q，应为 %q", context, *item.Text, item.Project)
+			t.Errorf("%s: own .project text = %q, want %q", context, *item.Text, item.Project)
 		}
 	}
 }
@@ -884,19 +884,19 @@ func TestRenderWritesProjectOnEveryItem(t *testing.T) {
 		const project = el.querySelector(':scope > .meta > .project');
 		return { project: el.dataset.project || '', text: project ? project.textContent : null };
 	})`)
-	assertOwnProject(t, "各区块项", items)
+	assertOwnProject(t, "section items", items)
 
 	stats := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll('#stats [data-project]')).map(el => {
 		const project = el.querySelector('.stats-project');
 		return { project: el.dataset.project || '', text: project ? project.textContent : null };
 	})`)
-	assertOwnProject(t, "统计", stats)
+	assertOwnProject(t, "Statistics", stats)
 
 	refs := evalValue[[]projectItemText](t, ctx, `Array.from(document.querySelectorAll('#sessions .unit-ref')).map(el => {
 		const project = el.querySelector(':scope > .project');
 		return { project: el.dataset.project || '', text: project ? project.textContent : null };
 	})`)
-	assertOwnProject(t, "会话下的单元", refs)
+	assertOwnProject(t, "units under sessions", refs)
 }
 
 // TestRenderWaitingAndDecisionsShowRequiredFields checks that the fields
@@ -914,58 +914,58 @@ func TestRenderWaitingAndDecisionsShowRequiredFields(t *testing.T) {
 		return { hidden: hidden, details: details };
 	})()`)
 	if fold["hidden"] != 0 {
-		t.Errorf("%d 个等人处理或决策的条目不可见", fold["hidden"])
+		t.Errorf("%d waiting or decision items are invisible", fold["hidden"])
 	}
 	if fold["details"] != 0 {
-		t.Errorf("等人处理或决策里有 %d 个折叠元素", fold["details"])
+		t.Errorf("waiting or decision has %d collapsed elements", fold["details"])
 	}
 
 	waitingLabels := attrTexts(t, ctx, `#waiting [data-id="1"] dt`)
-	wantWaitingLabels := []string{"背景", "选项", "建议", "提出的会话", "所属条目", "等待"}
+	wantWaitingLabels := []string{"Context", "Options", "Recommendation", "Raised by", "Item", "Waiting"}
 	if !slices.Equal(waitingLabels, wantWaitingLabels) {
-		t.Errorf("等人处理的字段标签 = %v，应为 %v", waitingLabels, wantWaitingLabels)
+		t.Errorf("waiting field labels = %v, want %v", waitingLabels, wantWaitingLabels)
 	}
 	waitingFields := map[string]string{
-		".context":        "单元 19 已经通过本地核对，还剩测试环境。\n部署要占用测试环境约 10 分钟，之后由工程师再核对一次接口。",
-		".recommendation": "部署到测试环境",
+		".context":        "Unit 19 has passed local checks; only the test environment is left.\nDeploying occupies the test environment for about 10 minutes, after which the engineer verifies the API once more.",
+		".recommendation": "Deploy to the test environment",
 		".raised-by":      "architect",
-		".waited":         "已等 3 小时",
+		".waited":         "3 hours",
 	}
 	for selector, want := range waitingFields {
 		if got := queryText(t, ctx, `#waiting [data-id="1"] `+selector); got != want {
-			t.Errorf("等人处理 %s = %q，应为 %q", selector, got, want)
+			t.Errorf("waiting %s = %q, want %q", selector, got, want)
 		}
 	}
-	if got := attrTexts(t, ctx, `#waiting [data-id="1"] .options li`); !slices.Equal(got, []string{"部署到测试环境", "只在本地核对"}) {
-		t.Errorf("等人处理的选项 = %v，应为 [部署到测试环境 只在本地核对]", got)
+	if got := attrTexts(t, ctx, `#waiting [data-id="1"] .options li`); !slices.Equal(got, []string{"Deploy to the test environment", "Check locally only"}) {
+		t.Errorf("waiting options = %v, want [Deploy to the test environment Check locally only]", got)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"] .item-field`), "单元 19", "等人处理的所属条目")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"] .item-field`), "Unit 19", "waiting item")
 
 	decisionLabels := attrTexts(t, ctx, `#decisions [data-id="9"] dt`)
-	wantDecisionLabels := []string{"选项", "选择", "理由", "撤销的办法", "登记的会话", "时间", "所属条目"}
+	wantDecisionLabels := []string{"Options", "Choice", "Reason", "How to undo", "Recorded by", "Time", "Item"}
 	if !slices.Equal(decisionLabels, wantDecisionLabels) {
-		t.Errorf("最近决策的字段标签 = %v，应为 %v", decisionLabels, wantDecisionLabels)
+		t.Errorf("decision field labels = %v, want %v", decisionLabels, wantDecisionLabels)
 	}
 	decisionFields := map[string]string{
-		".choice": "用 SVG 内联生成",
-		".reason": "走势点少，SVG 便于加文字替代和跟随深浅色。\n也不需要额外的依赖。",
-		".undo":   "改回 Canvas 绘制，重写 trend.js。",
+		".choice": "Inline SVG",
+		".reason": "There are few trend points; SVG makes text alternatives and light/dark theme support easy.\nIt also needs no extra dependencies.",
+		".undo":   "Switch back to Canvas and rewrite trend.js.",
 		".by":     "architect",
 		".at":     "2026-12-17 08:00:00",
 	}
 	for selector, want := range decisionFields {
 		if got := queryText(t, ctx, `#decisions [data-id="9"] `+selector); got != want {
-			t.Errorf("最近决策 %s = %q，应为 %q", selector, got, want)
+			t.Errorf("decision %s = %q, want %q", selector, got, want)
 		}
 	}
-	if got := attrTexts(t, ctx, `#decisions [data-id="9"] .options li`); !slices.Equal(got, []string{"用 SVG 内联生成", "用 Canvas 绘制"}) {
-		t.Errorf("最近决策的选项 = %v，应为 [用 SVG 内联生成 用 Canvas 绘制]", got)
+	if got := attrTexts(t, ctx, `#decisions [data-id="9"] .options li`); !slices.Equal(got, []string{"Inline SVG", "Canvas"}) {
+		t.Errorf("decision options = %v, want [Inline SVG Canvas]", got)
 	}
-	assertContains(t, queryText(t, ctx, `#decisions [data-id="9"] .item-field`), "单元 17", "最近决策的所属条目")
+	assertContains(t, queryText(t, ctx, `#decisions [data-id="9"] .item-field`), "Unit 17", "decision item")
 
 	recipients := queryText(t, ctx, `#anomalies [data-id="3"] .recipients`)
 	if recipients != "architect" {
-		t.Errorf("异常的接收者 = %q，应为 %q", recipients, "architect")
+		t.Errorf("anomaly recipients = %q, want %q", recipients, "architect")
 	}
 }
 
@@ -1002,11 +1002,11 @@ func TestRenderSectionHeadingsAndNotes(t *testing.T) {
 			.map((section) => section.querySelector(":scope > h2"));
 		return true;
 	})()`) {
-		t.Fatal("无法记录标题元素")
+		t.Fatal("cannot record heading elements")
 	}
 	wantHeadings := indexHeadings(t)
 	if len(wantHeadings) != 7 {
-		t.Fatalf("index.html 里有 %d 个标题，应为 7", len(wantHeadings))
+		t.Fatalf("index.html has %d headings, want 7", len(wantHeadings))
 	}
 	check := func(sampleName string) {
 		t.Helper()
@@ -1025,33 +1025,33 @@ func TestRenderSectionHeadingsAndNotes(t *testing.T) {
 			};
 		})`)
 		if len(states) != 7 {
-			t.Errorf("%s：区块数 = %d，应为 7", sampleName, len(states))
+			t.Errorf("%s: section count = %d, want 7", sampleName, len(states))
 		}
 		for _, state := range states {
 			want, ok := wantHeadings[state.Labelled]
 			if !ok {
-				t.Errorf("%s：区块 %s 的 aria-labelledby = %q 在 index.html 中没有对应标题", sampleName, state.Section, state.Labelled)
+				t.Errorf("%s: section %s aria-labelledby = %q has no matching heading in index.html", sampleName, state.Section, state.Labelled)
 				continue
 			}
 			if !state.Found {
-				t.Errorf("%s：区块 %s 的 aria-labelledby 指向的 %s 找不到", sampleName, state.Section, state.Labelled)
+				t.Errorf("%s: section %s aria-labelledby target %s not found", sampleName, state.Section, state.Labelled)
 			}
 			if !state.Direct || state.Tag != "H2" {
-				t.Errorf("%s：区块 %s 的标题不是本区块内的 h2（direct=%v tag=%q）", sampleName, state.Section, state.Direct, state.Tag)
+				t.Errorf("%s: section %s heading is not an h2 inside the section (direct=%v tag=%q)", sampleName, state.Section, state.Direct, state.Tag)
 			}
 			if !state.Same {
-				t.Errorf("%s：区块 %s 的 h2 被替换了", sampleName, state.Section)
+				t.Errorf("%s: section %s h2 was replaced", sampleName, state.Section)
 			}
 			if state.Text != want {
-				t.Errorf("%s：区块 %s 标题 = %q，应为 index.html 的 %q", sampleName, state.Section, state.Text, want)
+				t.Errorf("%s: section %s heading = %q, want index.html %q", sampleName, state.Section, state.Text, want)
 			}
 			switch state.Section {
 			case "stats":
-				assertContains(t, state.Content, "近 30 天", sampleName+" 统计")
+				assertContains(t, state.Content, "Last 30 days", sampleName+" Statistics")
 			case "finished":
-				assertContains(t, state.Content, "7 天以内", sampleName+" 最近完成")
+				assertContains(t, state.Content, "Within 7 days", sampleName+" Recently finished")
 			case "decisions":
-				assertContains(t, state.Content, "7 天以内", sampleName+" 最近决策")
+				assertContains(t, state.Content, "Within 7 days", sampleName+" Recent decisions")
 			}
 		}
 	}
@@ -1076,7 +1076,7 @@ func TestRenderPreservesScrollWhenRefreshingBelowStats(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(tc.width, tc.height)); err != nil {
-			t.Fatalf("设置视口 %dx%d 失败：%v", tc.width, tc.height, err)
+			t.Fatalf("failed to set viewport %dx%d: %v", tc.width, tc.height, err)
 		}
 		renderSample(t, ctx, "walkthrough", "example/app")
 		for _, id := range tc.sections {
@@ -1088,7 +1088,7 @@ func TestRenderPreservesScrollWhenRefreshingBelowStats(t *testing.T) {
 				return window.scrollY;
 			})()`, jsLiteral(id)))
 			if before < 0 {
-				t.Fatalf("找不到区块 %s", id)
+				t.Fatalf("cannot find section %s", id)
 			}
 			renderSample(t, ctx, "walkthrough", "example/app")
 			after := evalValue[float64](t, ctx, `(async () => {
@@ -1096,7 +1096,7 @@ func TestRenderPreservesScrollWhenRefreshingBelowStats(t *testing.T) {
 				return window.scrollY;
 			})()`)
 			if math.Abs(after-before) > 1 {
-				t.Errorf("视口 %dx%d 区块 %s：刷新后 scrollY 从 %v 变成 %v", tc.width, tc.height, id, before, after)
+				t.Errorf("viewport %dx%d section %s: scrollY changed from %v to %v after refresh", tc.width, tc.height, id, before, after)
 			}
 		}
 	}
@@ -1131,12 +1131,12 @@ func TestRenderPreservesSelectionWhenContentUnchanged(t *testing.T) {
 		return { selected: selection.toString() };
 	})()`)
 	if before.Selected == "" {
-		t.Fatal("没有选中任何文字")
+		t.Fatal("no text was selected")
 	}
 
 	var data map[string]any
 	if err := json.Unmarshal(sample(t, "walkthrough"), &data); err != nil {
-		t.Fatalf("解析走查样本失败：%v", err)
+		t.Fatalf("failed to parse walkthrough sample: %v", err)
 	}
 	data["now"] = "2026-12-17T10:00:01+08:00"
 	renderValue(t, ctx, data, "example/app")
@@ -1154,16 +1154,16 @@ func TestRenderPreservesSelectionWhenContentUnchanged(t *testing.T) {
 		};
 	})()`)
 	if after.Selected != before.Selected {
-		t.Errorf("刷新后选中的文字 = %q，应为 %q", after.Selected, before.Selected)
+		t.Errorf("selected text after refresh = %q, want %q", after.Selected, before.Selected)
 	}
 	if !after.SameContext {
-		t.Error("内容没变时 #waiting .context 元素被替换了")
+		t.Error("#waiting .context element was replaced when content did not change")
 	}
 	if !after.SameBodies {
-		t.Error("内容没变时区块容器被替换了")
+		t.Error("section container was replaced when content did not change")
 	}
 	if !after.SameFirstNodes {
-		t.Error("内容没变时区块里的元素被替换了")
+		t.Error("element in section was replaced when content did not change")
 	}
 }
 
@@ -1218,26 +1218,32 @@ type expectedChart struct {
 }
 
 func formatPageDuration(seconds int64) string {
+	plural := func(count int64, unit string) string {
+		if count == 1 {
+			return fmt.Sprintf("%d %s", count, unit)
+		}
+		return fmt.Sprintf("%d %ss", count, unit)
+	}
 	if seconds < 60 {
-		return "不到 1 分钟"
+		return "under 1 minute"
 	}
 	if seconds < 3600 {
-		return fmt.Sprintf("%d 分钟", seconds/60)
+		return plural(seconds/60, "minute")
 	}
 	if seconds < 86400 {
 		hours := seconds / 3600
 		minutes := (seconds % 3600) / 60
 		if minutes == 0 {
-			return fmt.Sprintf("%d 小时", hours)
+			return plural(hours, "hour")
 		}
-		return fmt.Sprintf("%d 小时 %d 分", hours, minutes)
+		return plural(hours, "hour") + " " + plural(minutes, "minute")
 	}
 	days := seconds / 86400
 	hours := (seconds % 86400) / 3600
 	if hours == 0 {
-		return fmt.Sprintf("%d 天", days)
+		return plural(days, "day")
 	}
-	return fmt.Sprintf("%d 天 %d 小时", days, hours)
+	return plural(days, "day") + " " + plural(hours, "hour")
 }
 
 func rawNumber(value float64) string {
@@ -1253,17 +1259,17 @@ func TestRenderStatsTrends(t *testing.T) {
 
 	var sampleData walkthroughStats
 	if err := json.Unmarshal(sample(t, "walkthrough"), &sampleData); err != nil {
-		t.Fatalf("解析走查样本失败：%v", err)
+		t.Fatalf("failed to parse walkthrough sample: %v", err)
 	}
 	if len(sampleData.Stats) != 1 {
-		t.Fatalf("走查样本有 %d 组统计，应为 1", len(sampleData.Stats))
+		t.Fatalf("walkthrough sample has %d statistics groups, want 1", len(sampleData.Stats))
 	}
 	stat := sampleData.Stats[0]
-	kindNames := map[string]string{"task": "任务", "unit": "单元", "work-item": "工作项"}
+	kindNames := map[string]string{"task": "Task", "unit": "Unit", "work-item": "Work item"}
 	var expected []expectedChart
 	for _, phase := range stat.Phases {
-		label := fmt.Sprintf("%s，%s", kindNames[phase.Kind], phase.FromLabel)
-		chart := expectedChart{label: label + "的用时", duration: true}
+		label := fmt.Sprintf("%s (%s)", kindNames[phase.Kind], phase.FromLabel)
+		chart := expectedChart{label: "Time for " + label, duration: true}
 		for _, point := range phase.Trend {
 			chart.dates = append(chart.dates, point.Date)
 			chart.raw = append(chart.raw, point.MedianSeconds)
@@ -1271,21 +1277,21 @@ func TestRenderStatsTrends(t *testing.T) {
 		}
 		expected = append(expected, chart)
 	}
-	returned := expectedChart{label: "退回次数"}
+	returned := expectedChart{label: "Returns"}
 	for _, point := range stat.Returned.Trend {
 		returned.dates = append(returned.dates, point.Date)
 		returned.raw = append(returned.raw, point.Count)
 		returned.display = append(returned.display, rawNumber(point.Count))
 	}
 	expected = append(expected, returned)
-	ci := expectedChart{label: "CI 耗时", duration: true}
+	ci := expectedChart{label: "CI duration", duration: true}
 	for _, point := range stat.CI.Trend {
 		ci.dates = append(ci.dates, point.Date)
 		ci.raw = append(ci.raw, point.MedianSeconds)
 		ci.display = append(ci.display, formatPageDuration(int64(point.MedianSeconds)))
 	}
 	expected = append(expected, ci)
-	tokens := expectedChart{label: "token 用量"}
+	tokens := expectedChart{label: "Token usage"}
 	for _, point := range stat.Tokens.Trend {
 		tokens.dates = append(tokens.dates, point.Date)
 		tokens.raw = append(tokens.raw, point.Sum)
@@ -1306,39 +1312,39 @@ func TestRenderStatsTrends(t *testing.T) {
 		};
 	})`)
 	if len(charts) != len(expected) {
-		t.Fatalf("统计里有 %d 张图，应为 %d", len(charts), len(expected))
+		t.Fatalf("statistics has %d charts, want %d", len(charts), len(expected))
 	}
 	for i, want := range expected {
 		got := charts[i]
 		if !strings.Contains(got.Aria, want.label) {
-			t.Errorf("第 %d 张图的 aria-label = %q，应包含 %q", i, got.Aria, want.label)
+			t.Errorf("chart %d aria-label = %q, want it to contain %q", i, got.Aria, want.label)
 		}
-		if strings.Contains(got.Aria, "进行中之后") {
-			t.Errorf("第 %d 张图的 aria-label 含有“进行中之后”：%q", i, got.Aria)
+		if strings.Contains(got.Aria, "after In progress") {
+			t.Errorf("chart %d aria-label contains \"after In progress\": %q", i, got.Aria)
 		}
-		if strings.Count(got.Aria, "：") != 1 {
-			t.Errorf("第 %d 张图的 aria-label 有 %d 个冒号：%q", i, strings.Count(got.Aria, "："), got.Aria)
+		if strings.Count(got.Aria, ":") != 1 {
+			t.Errorf("chart %d aria-label has %d colons: %q", i, strings.Count(got.Aria, ":"), got.Aria)
 		}
 		if !slices.Equal(got.Dates, want.dates) {
-			t.Errorf("第 %d 张图（%s）的日期 = %v，应为 %v", i, want.label, got.Dates, want.dates)
+			t.Errorf("chart %d (%s) dates = %v, want %v", i, want.label, got.Dates, want.dates)
 		}
 		wantRaw := make([]string, len(want.raw))
 		for j, value := range want.raw {
 			wantRaw[j] = rawNumber(value)
 		}
 		if !slices.Equal(got.Values, wantRaw) {
-			t.Errorf("第 %d 张图（%s）的数据值 = %v，应为 %v", i, want.label, got.Values, wantRaw)
+			t.Errorf("chart %d (%s) data values = %v, want %v", i, want.label, got.Values, wantRaw)
 		}
 		wantTitles := make([]string, len(want.dates))
 		for j := range want.dates {
-			wantTitles[j] = want.dates[j] + "：" + want.display[j]
+			wantTitles[j] = want.dates[j] + ": " + want.display[j]
 		}
 		if !slices.Equal(got.Titles, wantTitles) {
-			t.Errorf("第 %d 张图（%s）的点提示 = %v，应为 %v", i, want.label, got.Titles, wantTitles)
+			t.Errorf("chart %d (%s) point titles = %v, want %v", i, want.label, got.Titles, wantTitles)
 		}
 		if len(want.dates) == 0 {
-			if !strings.Contains(got.Aria, "暂无数据") {
-				t.Errorf("第 %d 张图（%s）空数据的 aria-label = %q，应写明暂无数据", i, want.label, got.Aria)
+			if !strings.Contains(got.Aria, "No data") {
+				t.Errorf("chart %d (%s) empty data aria-label = %q, should say No data", i, want.label, got.Aria)
 			}
 			continue
 		}
@@ -1353,17 +1359,17 @@ func TestRenderStatsTrends(t *testing.T) {
 			wantMax = formatPageDuration(int64(maxValue))
 		}
 		if got.Max != wantMax {
-			t.Errorf("第 %d 张图（%s）的最大值 = %q，应为 %q", i, want.label, got.Max, wantMax)
+			t.Errorf("chart %d (%s) max value = %q, want %q", i, want.label, got.Max, wantMax)
 		}
 		last := want.display[len(want.display)-1]
-		if !strings.Contains(got.Aria, "最近一个值 "+last) {
-			t.Errorf("第 %d 张图（%s）的 aria-label = %q，应写明最近一个值 %q", i, want.label, got.Aria, last)
+		if !strings.Contains(got.Aria, "latest value "+last) {
+			t.Errorf("chart %d (%s) aria-label = %q, should say latest value %q", i, want.label, got.Aria, last)
 		}
 		if want.duration {
 			for _, raw := range wantRaw {
 				for _, text := range append(append([]string{}, got.Titles...), got.Max, got.Aria) {
 					if strings.Contains(text, raw) {
-						t.Errorf("第 %d 张图（%s）的显示文字 %q 出现裸秒数 %q", i, want.label, text, raw)
+						t.Errorf("chart %d (%s) displayed text %q contains raw seconds %q", i, want.label, text, raw)
 					}
 				}
 			}
@@ -1371,7 +1377,7 @@ func TestRenderStatsTrends(t *testing.T) {
 	}
 }
 
-// TestRenderStatsWithoutCI checks that a missing CI median shows 暂无.
+// TestRenderStatsWithoutCI checks that a missing CI median shows None.
 func TestRenderStatsWithoutCI(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
@@ -1395,20 +1401,20 @@ func TestRenderStatsWithoutCI(t *testing.T) {
 	renderValue(t, ctx, data, "example/app")
 	ciValue := evalValue[string](t, ctx, `(() => {
 		const group = Array.from(document.querySelectorAll('#stats .stat-group'))
-			.find((el) => el.querySelector('h4')?.textContent === 'CI 耗时');
+			.find((el) => el.querySelector('h4')?.textContent === 'CI duration');
 		const value = group ? group.querySelector('.stat-value') : null;
 		return value ? value.textContent : '';
 	})()`)
-	if ciValue != "暂无" {
-		t.Errorf("没有记录时 CI 的数值 = %q，应为 暂无", ciValue)
+	if ciValue != "None" {
+		t.Errorf("CI value with no records = %q, want None", ciValue)
 	}
 	aria := evalValue[string](t, ctx, `(() => {
 		const svg = Array.from(document.querySelectorAll('#stats .chart svg'))
-			.find((node) => (node.getAttribute('aria-label') || '').includes('CI 耗时'));
+			.find((node) => (node.getAttribute('aria-label') || '').includes('CI duration'));
 		return svg ? (svg.getAttribute('aria-label') || '') : '';
 	})()`)
-	if !strings.Contains(aria, "CI 耗时") || !strings.Contains(aria, "暂无数据") {
-		t.Errorf("没有记录时 CI 图的 aria-label = %q，应写明 CI 耗时和暂无数据", aria)
+	if !strings.Contains(aria, "CI duration") || !strings.Contains(aria, "No data") {
+		t.Errorf("CI chart aria-label with no records = %q, should say CI duration and No data", aria)
 	}
 }
 
@@ -1446,22 +1452,22 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 		};
 	})()`)
 	if !before.Present {
-		t.Fatal("统计图下没有可展开的明细")
+		t.Fatal("no expandable details under statistics charts")
 	}
 	if !before.Open {
-		t.Error("展开明细后 details.open 为 false")
+		t.Error("details.open is false after expanding details")
 	}
 	if before.FocusKey == "" {
-		t.Error("明细的摘要没有 data-focus-key，刷新后无法恢复焦点")
+		t.Error("details summary has no data-focus-key; focus cannot be restored after refresh")
 	}
-	wantRows := [][]string{{"2026-12-15", "55 分钟"}, {"2026-12-16", "1 小时"}}
+	wantRows := [][]string{{"2026-12-15", "55 minutes"}, {"2026-12-16", "1 hour"}}
 	if !slices.EqualFunc(before.Rows, wantRows, slices.Equal) {
-		t.Errorf("明细行 = %v，应为 %v", before.Rows, wantRows)
+		t.Errorf("details rows = %v, want %v", before.Rows, wantRows)
 	}
 
 	var data map[string]any
 	if err := json.Unmarshal(sample(t, "walkthrough"), &data); err != nil {
-		t.Fatalf("解析走查样本失败：%v", err)
+		t.Fatalf("failed to parse walkthrough sample: %v", err)
 	}
 	stats := data["stats"].([]any)
 	entry := stats[0].(map[string]any)
@@ -1473,7 +1479,7 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 		const current = document.querySelector('#stats .chart details');
 		const summary = current ? current.querySelector('summary') : null;
 		const group = Array.from(document.querySelectorAll('#stats .stat-group'))
-			.find((el) => el.querySelector('h4')?.textContent === 'token 用量');
+			.find((el) => el.querySelector('h4')?.textContent === 'Token usage');
 		const value = group ? group.querySelector('.stat-value') : null;
 		return {
 			present: Boolean(current),
@@ -1485,19 +1491,19 @@ func TestRenderChartDetailsAccessibleAndPreserved(t *testing.T) {
 		};
 	})()`)
 	if !after.Present {
-		t.Fatal("刷新后找不到统计图的明细")
+		t.Fatal("cannot find statistics chart details after refresh")
 	}
 	if after.TokenSum != "120001" {
-		t.Errorf("刷新后 token 用量 = %q，应为 120001", after.TokenSum)
+		t.Errorf("token usage after refresh = %q, want 120001", after.TokenSum)
 	}
 	if !after.Replaced {
-		t.Error("统计内容变化后明细元素没有重建，测试没有验证恢复")
+		t.Error("details element was not rebuilt after statistics changed; test did not verify restoration")
 	}
 	if !after.Open {
-		t.Error("刷新后展开的明细折叠了")
+		t.Error("expanded details collapsed after refresh")
 	}
 	if after.FocusKey != before.FocusKey {
-		t.Errorf("刷新后焦点在 %q，应为 %q", after.FocusKey, before.FocusKey)
+		t.Errorf("focus after refresh is %q, want %q", after.FocusKey, before.FocusKey)
 	}
 }
 
@@ -1525,7 +1531,7 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(1280, 800)); err != nil {
-		t.Fatalf("设置视口失败：%v", err)
+		t.Fatalf("failed to set viewport: %v", err)
 	}
 	renderSample(t, ctx, "walkthrough", "example/app")
 	styles := evalValue[cardStyleState](t, ctx, `(() => {
@@ -1577,23 +1583,23 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 		};
 	})()`)
 	if styles.WaitingBorder != "4px" {
-		t.Errorf("等人处理卡片的左边线 = %q，应为 4px", styles.WaitingBorder)
+		t.Errorf("waiting card left border = %q, want 4px", styles.WaitingBorder)
 	}
 	if styles.AnomalyBorder != "4px" {
-		t.Errorf("异常卡片的左边线 = %q，应为 4px", styles.AnomalyBorder)
+		t.Errorf("anomaly card left border = %q, want 4px", styles.AnomalyBorder)
 	}
 	if styles.AnomalyBg == styles.FinishedBg {
-		t.Errorf("异常卡片的背景 = %q，与最近完成卡片相同", styles.AnomalyBg)
+		t.Errorf("anomaly card background = %q, same as finished card", styles.AnomalyBg)
 	}
 	if !styles.NavDistinct {
-		t.Error("aria-current=page 的链接与其他链接外观相同")
+		t.Error("aria-current=page link looks the same as other links")
 	}
 	if len(styles.ChartHeights) == 0 {
-		t.Fatal("统计里没有图表")
+		t.Fatal("statistics has no charts")
 	}
 	for i, height := range styles.ChartHeights {
 		if height > 120 {
-			t.Errorf("1280 宽时第 %d 张走势图高 %.1fpx，应不大于 120px", i, height)
+			t.Errorf("at 1280 width, trend chart %d height is %.1fpx, should be at most 120px", i, height)
 		}
 	}
 	maxChartRow := 0
@@ -1609,13 +1615,13 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 		}
 	}
 	if maxChartRow < 2 {
-		t.Errorf("1280 宽时每行最多 %d 张走势图，应至少两张：tops=%v", maxChartRow, styles.ChartTops)
+		t.Errorf("at 1280 width, at most %d trend charts per row, should be at least two: tops=%v", maxChartRow, styles.ChartTops)
 	}
 	if !styles.StatsTitleSpans {
-		t.Error("1280 宽时统计的项目标题没有占满整行")
+		t.Error("at 1280 width, statistics project heading does not span the full row")
 	}
 	if !styles.StatsFirstGroupRow {
-		t.Error("1280 宽时统计的第一组（各阶段用时）没有占满整行")
+		t.Error("at 1280 width, first statistics group (Time per phase) does not span the full row")
 	}
 	for _, group := range styles.FieldGroups {
 		if len(group.Lefts) < 2 {
@@ -1627,12 +1633,12 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 			maxLeft = math.Max(maxLeft, left)
 		}
 		if maxLeft-minLeft > 0.5 {
-			t.Errorf("%s 区块同一组字段的内容左边位置不一致：%v", group.Section, group.Lefts)
+			t.Errorf("section %s: field contents in one group have different left positions: %v", group.Section, group.Lefts)
 		}
 	}
 
 	if _, err := chromedp.Run(ctx, chromedp.EmulateViewport(360, 800)); err != nil {
-		t.Fatalf("设置视口失败：%v", err)
+		t.Fatalf("failed to set viewport: %v", err)
 	}
 	narrow := evalValue[struct {
 		ScrollWidth int  `json:"scrollWidth"`
@@ -1651,10 +1657,10 @@ func TestRenderCardStylesAndFieldAlignment(t *testing.T) {
 		};
 	})()`)
 	if narrow.ScrollWidth > narrow.InnerWidth {
-		t.Errorf("360 宽时 scrollWidth = %d，大于视口 %d", narrow.ScrollWidth, narrow.InnerWidth)
+		t.Errorf("at 360 width, scrollWidth = %d, greater than viewport %d", narrow.ScrollWidth, narrow.InnerWidth)
 	}
 	if !narrow.Stacked || !narrow.SameLeft {
-		t.Errorf("360 宽时字段没有排成单列：stacked=%v sameLeft=%v", narrow.Stacked, narrow.SameLeft)
+		t.Errorf("at 360 width, fields are not in a single column: stacked=%v sameLeft=%v", narrow.Stacked, narrow.SameLeft)
 	}
 }
 
@@ -1677,9 +1683,9 @@ func TestRenderStatusTimeOutsideLiveRegion(t *testing.T) {
 		};
 	})()`)
 	if got.Role != "status" {
-		t.Errorf("#status role = %q，应为 status", got.Role)
+		t.Errorf("#status role = %q, want status", got.Role)
 	}
 	if !got.HasTime || !got.Sibling {
-		t.Errorf("#status-time 应是 #status 之外的同级元素：hasTime=%v sibling=%v", got.HasTime, got.Sibling)
+		t.Errorf("#status-time should be a sibling outside #status: hasTime=%v sibling=%v", got.HasTime, got.Sibling)
 	}
 }

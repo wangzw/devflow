@@ -76,51 +76,51 @@ func TestManualTimers(t *testing.T) {
 	ctx := New(t, WithManualTimers())
 	navigate(t, ctx, srv.URL)
 	if loaded := evaluate[bool](t, ctx, "window.loaded"); !loaded {
-		t.Fatal("页面脚本没有执行")
+		t.Fatal("page script did not run")
 	}
 	assertLog := func(want ...string) {
 		t.Helper()
 		got := evaluate[[]string](t, ctx, "window.log")
 		if !slices.Equal(got, want) {
-			t.Fatalf("log = %v，应为 %v", got, want)
+			t.Fatalf("log = %v, want %v", got, want)
 		}
 	}
 	assertLog()
 	if err := Advance(ctx, -time.Millisecond); err == nil {
-		t.Error("Advance 对负时长应当返回错误")
+		t.Error("Advance should return an error for negative duration")
 	}
 
 	if err := Advance(ctx, 20*time.Millisecond); err != nil {
-		t.Fatalf("Advance(20ms)：%v", err)
+		t.Fatalf("Advance(20ms): %v", err)
 	}
 	assertLog("a", "nested", "tick")
 
 	if err := Advance(ctx, 10*time.Millisecond); err != nil {
-		t.Fatalf("Advance(10ms)：%v", err)
+		t.Fatalf("Advance(10ms): %v", err)
 	}
 	assertLog("a", "nested", "tick", "b")
 
 	if err := Advance(ctx, 50*time.Millisecond); err != nil {
-		t.Fatalf("Advance(50ms)：%v", err)
+		t.Fatalf("Advance(50ms): %v", err)
 	}
 	assertLog("a", "nested", "tick", "b", "tick", "tick", "stop")
 
 	if err := Advance(ctx, 10*time.Millisecond); err != nil {
-		t.Fatalf("Advance(10ms)：%v", err)
+		t.Fatalf("Advance(10ms): %v", err)
 	}
 	assertLog("a", "nested", "tick", "b", "tick", "tick", "stop")
 
 	navigate(t, ctx, srv.URL+"/csp")
 	assertLog()
 	if err := Advance(ctx, 10*time.Millisecond); err != nil {
-		t.Fatalf("Advance(10ms)：%v", err)
+		t.Fatalf("Advance(10ms): %v", err)
 	}
 	assertLog("csp")
 
 	navigate(t, ctx, srv.URL+"/microtasks")
 	assertLog()
 	if err := Advance(ctx, 100*time.Millisecond); err != nil {
-		t.Fatalf("Advance(100ms)：%v", err)
+		t.Fatalf("Advance(100ms): %v", err)
 	}
 	assertLog("a", "after-await", "b", "nested")
 }
@@ -129,21 +129,21 @@ func TestManualTimers(t *testing.T) {
 func TestAdvanceWithoutManualTimers(t *testing.T) {
 	t.Parallel()
 	if err := Advance(context.Background(), time.Second); err == nil {
-		t.Error("Advance 对不是 browser.New 返回的 context 应当返回错误")
+		t.Error("Advance should return an error for a context not returned by browser.New")
 	}
 	ctx := New(t)
 	if err := Advance(ctx, time.Second); err == nil {
-		t.Error("Advance 在未启用 WithManualTimers 时应当返回错误")
+		t.Error("Advance should return an error without WithManualTimers")
 	}
 	fired, err := chromedp.Run(ctx, chromedp.Evaluate[bool](
 		`new Promise(resolve => setTimeout(() => resolve(true), 10))`,
 		chromedp.EvalAwaitPromise,
 	))
 	if err != nil {
-		t.Fatalf("页面原生 setTimeout：%v", err)
+		t.Fatalf("native page setTimeout: %v", err)
 	}
 	if !fired {
-		t.Error("页面原生 setTimeout 没有触发")
+		t.Error("native page setTimeout did not fire")
 	}
 }
 
@@ -167,11 +167,11 @@ func TestUncaughtExceptionFailsTest(t *testing.T) {
 	rt.runCleanups()
 	for _, msg := range rt.errorsSnapshot() {
 		if !strings.Contains(msg, "direct boom") {
-			t.Errorf("记录到意外的测试错误：%s", msg)
+			t.Errorf("unexpected test error recorded: %s", msg)
 		}
 	}
 	for _, msg := range rt.fatalsSnapshot() {
-		t.Errorf("记录到意外的 Fatal：%s", msg)
+		t.Errorf("unexpected Fatal recorded: %s", msg)
 	}
 }
 
@@ -193,18 +193,18 @@ func TestTimerCallbackExceptionReturnedByAdvance(t *testing.T) {
 	err := Advance(ctx, 10*time.Millisecond)
 	rt.runCleanups()
 	if err == nil {
-		t.Fatal("Advance 应当返回计时器回调抛出的异常")
+		t.Fatal("Advance should return the error thrown by the timer callback")
 	}
 	if !strings.Contains(err.Error(), "timer boom") {
-		t.Errorf("Advance 返回 %q，应包含 timer boom", err)
+		t.Errorf("Advance returned %q, want it to contain timer boom", err)
 	}
 	for _, msg := range rt.errorsSnapshot() {
 		if !strings.Contains(msg, "timer boom") {
-			t.Errorf("记录到意外的测试错误：%s", msg)
+			t.Errorf("unexpected test error recorded: %s", msg)
 		}
 	}
 	for _, msg := range rt.fatalsSnapshot() {
-		t.Errorf("记录到意外的 Fatal：%s", msg)
+		t.Errorf("unexpected Fatal recorded: %s", msg)
 	}
 }
 
@@ -232,18 +232,18 @@ func TestAsyncTimerExceptionReportedBeforeCleanup(t *testing.T) {
 			if strings.Contains(msg, "async boom") {
 				reported = true
 			} else {
-				t.Errorf("第 %d 次记录到意外的测试错误：%s", i+1, msg)
+				t.Errorf("unexpected test error recorded at attempt %d: %s", i+1, msg)
 			}
 		}
 		for _, msg := range rt.fatalsSnapshot() {
-			t.Errorf("第 %d 次记录到意外的 Fatal：%s", i+1, msg)
+			t.Errorf("unexpected Fatal recorded at attempt %d: %s", i+1, msg)
 		}
 		if !reported {
 			lost++
 		}
 	}
 	if lost > 0 {
-		t.Errorf("%d of 20 次 async 回调异常没有报告（err 和清理后的错误均没有 async boom）", lost)
+		t.Errorf("%d of 20 async callback errors were not reported (neither err nor cleanup error contains async boom)", lost)
 	}
 }
 
@@ -257,16 +257,16 @@ func TestCSPViolationFailsTest(t *testing.T) {
 
 	rt.waitErrorContaining(t, "Content Security Policy")
 	if ran := evaluate[bool](t, ctx, "window.inlineRan === true"); ran {
-		t.Error("内联脚本不应执行")
+		t.Error("inline script should not execute")
 	}
 	rt.runCleanups()
 	for _, msg := range rt.errorsSnapshot() {
 		if !strings.Contains(msg, "Content Security Policy") {
-			t.Errorf("记录到意外的测试错误：%s", msg)
+			t.Errorf("unexpected test error recorded: %s", msg)
 		}
 	}
 	for _, msg := range rt.fatalsSnapshot() {
-		t.Errorf("记录到意外的 Fatal：%s", msg)
+		t.Errorf("unexpected Fatal recorded: %s", msg)
 	}
 }
 
@@ -279,17 +279,17 @@ func TestAllowCSPViolations(t *testing.T) {
 	navigate(t, ctx, url)
 
 	if violations := evaluate[float64](t, ctx, "window.cspViolations"); violations == 0 {
-		t.Fatal("页面没有触发内容安全策略违规")
+		t.Fatal("page did not trigger a Content Security Policy violation")
 	}
 	if ran := evaluate[bool](t, ctx, "window.inlineRan === true"); ran {
-		t.Error("内联脚本不应执行")
+		t.Error("inline script should not execute")
 	}
 	rt.runCleanups()
 	for _, msg := range rt.errorsSnapshot() {
-		t.Errorf("AllowCSPViolations 下不应记录错误：%s", msg)
+		t.Errorf("no error should be recorded with AllowCSPViolations: %s", msg)
 	}
 	for _, msg := range rt.fatalsSnapshot() {
-		t.Errorf("记录到意外的 Fatal：%s", msg)
+		t.Errorf("unexpected Fatal recorded: %s", msg)
 	}
 }
 
@@ -331,7 +331,7 @@ func TestNoSandboxOnlyInCI(t *testing.T) {
 				t.Errorf("ciEnabled() with CI=%q = %v, want %v", tc.value, got, tc.want)
 			}
 			if os.Getuid() == 0 && !tc.want {
-				t.Skip("以 root 运行时 chromedp 自己会加 --no-sandbox")
+				t.Skip("when running as root, chromedp adds --no-sandbox itself")
 			}
 			argsPath := filepath.Join(t.TempDir(), "args.txt")
 			t.Setenv("DEVFLOW_TEST_BROWSER_ARGS", argsPath)
@@ -340,18 +340,18 @@ func TestNoSandboxOnlyInCI(t *testing.T) {
 			callNewExpectingFatal(t)
 			data, err := os.ReadFile(argsPath)
 			if err != nil {
-				t.Fatalf("读取浏览器参数失败：%v", err)
+				t.Fatalf("failed to read browser arguments: %v", err)
 			}
 			args := strings.Split(strings.TrimSpace(string(data)), "\n")
 			if len(args) == 0 || args[0] == "" {
-				t.Fatal("浏览器没有收到任何参数")
+				t.Fatal("browser received no arguments")
 			}
 			if got := slices.Contains(args, "--no-sandbox"); got != tc.want {
-				t.Errorf("CI=%q 时参数里含 --no-sandbox 为 %v，应为 %v：%v", tc.value, got, tc.want, args)
+				t.Errorf("with CI=%q, --no-sandbox in arguments = %v, want %v: %v", tc.value, got, tc.want, args)
 			}
 			for _, flag := range []string{"--disable-gpu", "--disable-dev-shm-usage"} {
 				if !slices.Contains(args, flag) {
-					t.Errorf("启动参数里缺少 %s：%v", flag, args)
+					t.Errorf("startup arguments are missing %s: %v", flag, args)
 				}
 			}
 		})
@@ -373,10 +373,10 @@ func TestMissingBrowserNamesEnvVar(t *testing.T) {
 	}()
 	stopped, ok := recovered.(fatalStop)
 	if !ok {
-		t.Fatalf("New 应当以 Fatal 失败，实际为 %v", recovered)
+		t.Fatalf("New should fail with Fatal, actual %v", recovered)
 	}
 	if !strings.Contains(stopped.message, "PUPPETEER_EXECUTABLE_PATH") {
-		t.Errorf("错误信息里没有 PUPPETEER_EXECUTABLE_PATH：%s", stopped.message)
+		t.Errorf("error message has no PUPPETEER_EXECUTABLE_PATH: %s", stopped.message)
 	}
 }
 
@@ -386,16 +386,16 @@ func TestSandboxFailureSuggestsWorkaround(t *testing.T) {
 	t.Setenv("PUPPETEER_EXECUTABLE_PATH", script)
 	stopped := callNewExpectingFatal(t)
 	if !strings.Contains(stopped.message, "No usable sandbox") {
-		t.Errorf("错误信息应保留启动错误：%s", stopped.message)
+		t.Errorf("error message should keep the startup error: %s", stopped.message)
 	}
-	if !strings.Contains(stopped.message, "沙箱") {
-		t.Errorf("错误信息应说明沙箱起不来：%s", stopped.message)
+	if !strings.Contains(stopped.message, "sandbox") {
+		t.Errorf("error message should explain that the sandbox cannot start: %s", stopped.message)
 	}
 	if !strings.Contains(stopped.message, "CI=true") && !strings.Contains(stopped.message, "--no-sandbox") {
-		t.Errorf("错误信息应给出可行的办法：%s", stopped.message)
+		t.Errorf("error message should give an actionable remedy: %s", stopped.message)
 	}
 	if strings.Contains(stopped.message, "PUPPETEER_EXECUTABLE_PATH") {
-		t.Errorf("沙箱失败不应让人去设置 PUPPETEER_EXECUTABLE_PATH：%s", stopped.message)
+		t.Errorf("sandbox failure should not tell users to set PUPPETEER_EXECUTABLE_PATH: %s", stopped.message)
 	}
 }
 
@@ -435,33 +435,33 @@ func TestParallelTestsAreIsolated(t *testing.T) {
 	firstPID := browserProcess(t, first).Pid
 	secondPID := browserProcess(t, second).Pid
 	if firstPID != secondPID {
-		t.Errorf("两个同时运行的测试应共用一个浏览器进程：%d != %d", firstPID, secondPID)
+		t.Errorf("two concurrently running tests should share one browser process: %d != %d", firstPID, secondPID)
 	}
 
 	verifyParallelBrowser(t, first, "first", srv.URL+"/?name=first")
 	verifyParallelBrowser(t, second, "second", srv.URL+"/?name=second")
 	if got := cacheLoads.Load(); got != 2 {
-		t.Errorf("两个测试共用了 HTTP 缓存：/cached.js 只被请求了 %d 次，应为 2 次", got)
+		t.Errorf("two tests shared the HTTP cache: /cached.js was requested %d times, want 2", got)
 	}
 
 	if _, err := chromedp.Run(first, chromedp.Evaluate[chromedp.Void](`localStorage.setItem("owner", "first")`)); err != nil {
-		t.Fatalf("写入 localStorage：%v", err)
+		t.Fatalf("write localStorage: %v", err)
 	}
 	if got := evaluate[string](t, second, `localStorage.getItem("owner") || ""`); got != "" {
-		t.Errorf("另一个测试读到了 localStorage 值 %q", got)
+		t.Errorf("another test read localStorage value %q", got)
 	}
 	if got := evaluate[string](t, first, `localStorage.getItem("owner") || ""`); got != "first" {
-		t.Errorf("写入的 localStorage 值 = %q，应为 first", got)
+		t.Errorf("written localStorage value = %q, want first", got)
 	}
 
 	if _, err := chromedp.Run(first, chromedp.Evaluate[chromedp.Void](`document.cookie = "owner=first; path=/"`)); err != nil {
-		t.Fatalf("写入 Cookie：%v", err)
+		t.Fatalf("write Cookie: %v", err)
 	}
 	if got := evaluate[string](t, second, `document.cookie`); got != "" {
-		t.Errorf("另一个测试读到了 Cookie %q", got)
+		t.Errorf("another test read Cookie %q", got)
 	}
 	if got := evaluate[string](t, first, `document.cookie`); !strings.Contains(got, "owner=first") {
-		t.Errorf("写入的 Cookie = %q，应包含 owner=first", got)
+		t.Errorf("written Cookie = %q, want it to contain owner=first", got)
 	}
 
 	navigate(t, first, srv.URL+"/csp")
@@ -469,7 +469,7 @@ func TestParallelTestsAreIsolated(t *testing.T) {
 	_ = evaluate[int](t, second, "1")
 	for _, msg := range secondTB.errorsSnapshot() {
 		if strings.Contains(msg, "Content Security Policy") {
-			t.Errorf("另一个测试收到了第一个页面的 CSP 违规：%s", msg)
+			t.Errorf("another test received CSP violation from the first page: %s", msg)
 		}
 	}
 
@@ -478,7 +478,7 @@ func TestParallelTestsAreIsolated(t *testing.T) {
 	_ = evaluate[int](t, second, "1")
 	for _, msg := range secondTB.errorsSnapshot() {
 		if strings.Contains(msg, "first page boom") {
-			t.Errorf("另一个测试收到了第一个页面的异常：%s", msg)
+			t.Errorf("another test received exception from the first page: %s", msg)
 		}
 	}
 
@@ -490,19 +490,19 @@ func TestParallelTestsAreIsolated(t *testing.T) {
 	secondTB.runCleanups()
 	for _, msg := range firstTB.errorsSnapshot() {
 		if !strings.Contains(msg, "first page boom") && !strings.Contains(msg, "Content Security Policy") {
-			t.Errorf("第一个测试记录到意外的错误：%s", msg)
+			t.Errorf("first test recorded unexpected error: %s", msg)
 		}
 	}
 	for _, msg := range secondTB.errorsSnapshot() {
 		if !strings.Contains(msg, "second page boom") {
-			t.Errorf("第二个测试记录到意外的错误：%s", msg)
+			t.Errorf("second test recorded unexpected error: %s", msg)
 		}
 	}
 	for _, msg := range firstTB.fatalsSnapshot() {
-		t.Errorf("第一个测试记录到意外的 Fatal：%s", msg)
+		t.Errorf("first test recorded unexpected Fatal: %s", msg)
 	}
 	for _, msg := range secondTB.fatalsSnapshot() {
-		t.Errorf("第二个测试记录到意外的 Fatal：%s", msg)
+		t.Errorf("second test recorded unexpected Fatal: %s", msg)
 	}
 }
 
@@ -510,7 +510,7 @@ func browserProcess(t *testing.T, ctx context.Context) *os.Process {
 	t.Helper()
 	c := chromedp.FromContext(ctx)
 	if c == nil || c.Browser == nil || c.Browser.Process() == nil {
-		t.Fatal("New 返回的 context 没有浏览器进程")
+		t.Fatal("context returned by New has no browser process")
 	}
 	return c.Browser.Process()
 }
@@ -520,22 +520,22 @@ func verifyParallelBrowser(t *testing.T, ctx context.Context, name, url string) 
 	navigate(t, ctx, url)
 	script := fmt.Sprintf(`window.fired = []; setTimeout(() => window.fired.push(%s), 100)`, strconv.Quote(name))
 	if _, err := chromedp.Run(ctx, chromedp.Evaluate[chromedp.Void](script)); err != nil {
-		t.Fatalf("Evaluate：%v", err)
+		t.Fatalf("Evaluate: %v", err)
 	}
 	if title := evaluate[string](t, ctx, "document.title"); title != name {
-		t.Fatalf("title = %q，应为 %q", title, name)
+		t.Fatalf("title = %q, want %q", title, name)
 	}
 	if err := Advance(ctx, 50*time.Millisecond); err != nil {
-		t.Fatalf("Advance(50ms)：%v", err)
+		t.Fatalf("Advance(50ms): %v", err)
 	}
 	if fired := evaluate[[]string](t, ctx, "window.fired"); len(fired) != 0 {
-		t.Fatalf("提前触发的计时器：%v", fired)
+		t.Fatalf("timer fired early: %v", fired)
 	}
 	if err := Advance(ctx, 50*time.Millisecond); err != nil {
-		t.Fatalf("Advance(50ms)：%v", err)
+		t.Fatalf("Advance(50ms): %v", err)
 	}
 	if fired := evaluate[[]string](t, ctx, "window.fired"); !slices.Equal(fired, []string{name}) {
-		t.Fatalf("fired = %v，应为 [%s]", fired, name)
+		t.Fatalf("fired = %v, want [%s]", fired, name)
 	}
 }
 
@@ -560,7 +560,7 @@ func callNewExpectingFatal(t *testing.T) fatalStop {
 	}()
 	stopped, ok := recovered.(fatalStop)
 	if !ok {
-		t.Fatalf("New 应当以 Fatal 失败，实际为 %v", recovered)
+		t.Fatalf("New should fail with Fatal, actual %v", recovered)
 	}
 	return stopped
 }
@@ -568,7 +568,7 @@ func callNewExpectingFatal(t *testing.T) fatalStop {
 func navigate(t testing.TB, ctx context.Context, url string) {
 	t.Helper()
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(url)); err != nil {
-		t.Fatalf("打开 %s 失败：%v", url, err)
+		t.Fatalf("failed to open %s: %v", url, err)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -576,7 +576,7 @@ func navigate(t testing.TB, ctx context.Context, url string) {
 	if err := WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
 		return chromedp.Run(ctx, chromedp.Evaluate[bool](ready))
 	}); err != nil {
-		t.Fatalf("等待 %s 加载完成失败：%v", url, err)
+		t.Fatalf("failed waiting for %s to load: %v", url, err)
 	}
 }
 
@@ -584,7 +584,7 @@ func evaluate[T any](t testing.TB, ctx context.Context, expr string) T {
 	t.Helper()
 	value, err := chromedp.Run(ctx, chromedp.Evaluate[T](expr))
 	if err != nil {
-		t.Fatalf("Evaluate %q：%v", expr, err)
+		t.Fatalf("Evaluate %q: %v", expr, err)
 	}
 	return value
 }
@@ -663,7 +663,7 @@ func (r *recordingTB) waitErrorContaining(t *testing.T, want string) {
 		select {
 		case <-r.errorCh:
 		case <-timer.C:
-			t.Fatalf("等不到包含 %q 的异常，已记录：%v", want, r.errorsSnapshot())
+			t.Fatalf("timed out waiting for exception containing %q; recorded: %v", want, r.errorsSnapshot())
 		}
 	}
 }
@@ -712,7 +712,7 @@ func TestConcurrentNewStartsOneBrowser(t *testing.T) {
 	pid := 0
 	for i, r := range results {
 		if r.ctx == nil {
-			t.Fatalf("第 %d 个 New 没有返回 context", i)
+			t.Fatalf("New call %d returned no context", i)
 		}
 		got := browserProcess(t, r.ctx).Pid
 		if i == 0 {
@@ -720,12 +720,12 @@ func TestConcurrentNewStartsOneBrowser(t *testing.T) {
 			continue
 		}
 		if got != pid {
-			t.Errorf("第 %d 个 New 启动了另一个浏览器进程 %d，前面是 %d", i, got, pid)
+			t.Errorf("New call %d started another browser process %d, previous was %d", i, got, pid)
 		}
 	}
 	for i, r := range results {
 		if got := evaluate[int](t, r.ctx, fmt.Sprintf("%d+1", i)); got != i+1 {
-			t.Errorf("第 %d 个 context 计算 %d+1 = %d", i, i, got)
+			t.Errorf("context %d computed %d+1 = %d", i, i, got)
 		}
 	}
 }
@@ -743,32 +743,32 @@ func TestSharedBrowserStopsAfterLastTest(t *testing.T) {
 	pid := proc.Pid
 	dir := currentSharedUserDataDir(t)
 	if !processAlive(pid) {
-		t.Fatalf("共享浏览器进程 %d 没有在运行", pid)
+		t.Fatalf("shared browser process %d is not running", pid)
 	}
 	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("共享浏览器的用户数据目录不可用：%v", err)
+		t.Fatalf("shared browser user data directory is unavailable: %v", err)
 	}
 
 	firstTB.runCleanups()
 	if !processAlive(pid) {
-		t.Error("还有测试在用浏览器，进程却已退出")
+		t.Error("browser process exited while tests were still using it")
 	}
 	if _, err := os.Stat(dir); err != nil {
-		t.Errorf("还有测试在用浏览器，用户数据目录已不存在：%v", err)
+		t.Errorf("user data directory disappeared while tests were still using browser: %v", err)
 	}
 
 	secondTB.runCleanups()
 	if processAlive(pid) {
-		t.Errorf("全部测试结束后浏览器进程 %d 仍在运行", pid)
+		t.Errorf("browser process %d is still running after all tests ended", pid)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("全部测试结束后用户数据目录 %q 仍存在：%v", dir, err)
+		t.Errorf("user data directory %q still exists after all tests ended: %v", dir, err)
 	}
 	sharedBrowser.mu.Lock()
 	current := sharedBrowser.current
 	sharedBrowser.mu.Unlock()
 	if current != nil {
-		t.Error("全部测试结束后仍记录着共享浏览器")
+		t.Error("shared browser is still recorded after all tests ended")
 	}
 
 	thirdTB := newRecordingTB(t)
@@ -777,20 +777,20 @@ func TestSharedBrowserStopsAfterLastTest(t *testing.T) {
 	thirdProc := browserProcess(t, third)
 	thirdDir := currentSharedUserDataDir(t)
 	if thirdDir == dir {
-		t.Errorf("再次 New 复用了已删除的用户数据目录 %q", dir)
+		t.Errorf("later New reused deleted user data directory %q", dir)
 	}
 	if !processAlive(thirdProc.Pid) {
-		t.Fatal("再次 New 没有启动新的浏览器进程")
+		t.Fatal("later New did not start a new browser process")
 	}
 	if got := evaluate[int](t, third, "2+2"); got != 4 {
-		t.Errorf("再次启动的浏览器计算 2+2 = %d", got)
+		t.Errorf("restarted browser computed 2+2 = %d", got)
 	}
 	thirdTB.runCleanups()
 	if processAlive(thirdProc.Pid) {
-		t.Errorf("再次启动的浏览器进程 %d 在清理后仍在运行", thirdProc.Pid)
+		t.Errorf("restarted browser process %d is still running after cleanup", thirdProc.Pid)
 	}
 	if _, err := os.Stat(thirdDir); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("再次启动的用户数据目录 %q 在清理后仍存在：%v", thirdDir, err)
+		t.Errorf("restarted user data directory %q still exists after cleanup: %v", thirdDir, err)
 	}
 }
 
@@ -818,19 +818,19 @@ exec "$REAL_BROWSER" "$@"
 	ctx := New(rt)
 	data, err := os.ReadFile(attempts)
 	if err != nil {
-		t.Fatalf("读取启动记录失败：%v", err)
+		t.Fatalf("failed to read startup record: %v", err)
 	}
 	if got := strings.Count(string(data), "start\n"); got != 2 {
-		t.Errorf("替身浏览器被启动了 %d 次，应为 2 次", got)
+		t.Errorf("stub browser was started %d times, want 2", got)
 	}
 	if got := evaluate[int](t, ctx, "1+1"); got != 2 {
-		t.Errorf("重试成功后计算 1+1 = %d", got)
+		t.Errorf("after retry succeeded, computed 1+1 = %d", got)
 	}
 	for _, msg := range rt.errorsSnapshot() {
-		t.Errorf("记录到意外的测试错误：%s", msg)
+		t.Errorf("unexpected test error recorded: %s", msg)
 	}
 	for _, msg := range rt.fatalsSnapshot() {
-		t.Errorf("记录到意外的 Fatal：%s", msg)
+		t.Errorf("unexpected Fatal recorded: %s", msg)
 	}
 }
 
@@ -847,27 +847,27 @@ exec sleep 60
 	t.Setenv("PUPPETEER_EXECUTABLE_PATH", script)
 
 	stopped := callNewExpectingFatal(t)
-	for _, want := range []string{"试了两次", "启动超时", "stub browser hangs during startup"} {
+	for _, want := range []string{"failed to start browser after two attempts", "startup timed out", "stub browser hangs during startup"} {
 		if !strings.Contains(stopped.message, want) {
-			t.Errorf("错误信息缺少 %q：%s", want, stopped.message)
+			t.Errorf("error message is missing %q: %s", want, stopped.message)
 		}
 	}
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
-		t.Fatalf("读取浏览器进程号失败：%v", err)
+		t.Fatalf("failed to read browser PID: %v", err)
 	}
 	pids := strings.Fields(string(data))
 	if len(pids) != 2 {
-		t.Errorf("替身浏览器被启动了 %d 次，应为 2 次：%v", len(pids), pids)
+		t.Errorf("stub browser was started %d times, want 2: %v", len(pids), pids)
 	}
 	for _, text := range pids {
 		pid, err := strconv.Atoi(text)
 		if err != nil {
-			t.Errorf("进程号 %q 无效：%v", text, err)
+			t.Errorf("invalid PID %q: %v", text, err)
 			continue
 		}
 		if processAlive(pid) {
-			t.Errorf("启动超时的浏览器进程 %d 没有被关掉", pid)
+			t.Errorf("timed-out browser process %d was not killed", pid)
 		}
 	}
 }
@@ -884,17 +884,17 @@ func TestBrowserExitFailsCurrentTestsAndNextNewRestarts(t *testing.T) {
 	oldProc := browserProcess(t, first)
 	oldPID := oldProc.Pid
 	if got := browserProcess(t, second).Pid; got != oldPID {
-		t.Fatalf("两个测试应共用浏览器进程：%d != %d", got, oldPID)
+		t.Fatalf("two tests should share a browser process: %d != %d", got, oldPID)
 	}
 	if err := oldProc.Kill(); err != nil {
-		t.Fatalf("结束浏览器进程失败：%v", err)
+		t.Fatalf("failed to end browser process: %v", err)
 	}
 
-	firstTB.waitErrorContaining(t, "浏览器进程中途退出")
-	secondTB.waitErrorContaining(t, "浏览器进程中途退出")
+	firstTB.waitErrorContaining(t, "browser process exited unexpectedly")
+	secondTB.waitErrorContaining(t, "browser process exited unexpectedly")
 	for _, msg := range append(firstTB.errorsSnapshot(), secondTB.errorsSnapshot()...) {
-		if !strings.Contains(msg, "浏览器进程中途退出") || !strings.Contains(msg, "killed") {
-			t.Errorf("错误信息没有写明退出原因：%s", msg)
+		if !strings.Contains(msg, "browser process exited unexpectedly") || !strings.Contains(msg, "killed") {
+			t.Errorf("error message does not state the exit reason: %s", msg)
 		}
 	}
 
@@ -903,22 +903,22 @@ func TestBrowserExitFailsCurrentTestsAndNextNewRestarts(t *testing.T) {
 	third := New(thirdTB)
 	thirdProc := browserProcess(t, third)
 	if thirdProc.Pid == oldPID {
-		t.Errorf("浏览器退出后再次 New 仍使用旧进程 %d", oldPID)
+		t.Errorf("New after browser exit still uses old process %d", oldPID)
 	}
 	if got := evaluate[int](t, third, "1+1"); got != 2 {
-		t.Errorf("新浏览器计算 1+1 = %d", got)
+		t.Errorf("new browser computed 1+1 = %d", got)
 	}
 
 	firstTB.runCleanups()
 	secondTB.runCleanups()
 	if got := evaluate[int](t, third, "2+2"); got != 4 {
-		t.Errorf("清理旧测试影响了新浏览器，2+2 = %d", got)
+		t.Errorf("cleaning up old test affected new browser, 2+2 = %d", got)
 	}
 	for _, msg := range thirdTB.errorsSnapshot() {
-		t.Errorf("新测试记录到意外的错误：%s", msg)
+		t.Errorf("new test recorded unexpected error: %s", msg)
 	}
 	for _, msg := range thirdTB.fatalsSnapshot() {
-		t.Errorf("新测试记录到意外的 Fatal：%s", msg)
+		t.Errorf("new test recorded unexpected Fatal: %s", msg)
 	}
 }
 
@@ -950,7 +950,7 @@ func realBrowserPath(t testing.TB) string {
 			return path
 		}
 	}
-	t.Fatal("找不到浏览器，请设置环境变量 PUPPETEER_EXECUTABLE_PATH")
+	t.Fatal("cannot find a browser; set the PUPPETEER_EXECUTABLE_PATH environment variable")
 	return ""
 }
 
@@ -959,7 +959,7 @@ func currentSharedUserDataDir(t testing.TB) string {
 	sharedBrowser.mu.Lock()
 	defer sharedBrowser.mu.Unlock()
 	if sharedBrowser.current == nil {
-		t.Fatal("共享浏览器没有运行")
+		t.Fatal("shared browser is not running")
 	}
 	return sharedBrowser.current.userDataDir
 }

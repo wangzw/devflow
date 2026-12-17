@@ -6,18 +6,18 @@
       "project": "example/app",
       "id": 1,
       "kind": "decision",
-      "question": "是否部署到测试环境",
-      "context": "单元 19 已经通过本地核对，还剩测试环境。\n部署要占用测试环境约 10 分钟，之后由工程师再核对一次接口。",
-      "options": ["部署到测试环境", "只在本地核对"],
-      "recommendation": "部署到测试环境",
+      "question": "Deploy to the test environment?",
+      "context": "Unit 19 has passed local checks; only the test environment is left.\nDeploying occupies the test environment for about 10 minutes, after which the engineer verifies the API once more.",
+      "options": ["Deploy to the test environment", "Check locally only"],
+      "recommendation": "Deploy to the test environment",
       "raised_by": "architect",
       "raised_at": "2026-12-17T07:00:00+08:00",
       "item": {
         "id": 19,
         "kind": "unit",
-        "title": "部署测试环境核对",
+        "title": "Verify deployment in the test environment",
         "issue": "example/app#19",
-        "status": "已派发"
+        "status": "Dispatched"
       }
     }
   ],
@@ -28,21 +28,21 @@
         "item": {
           "id": 9,
           "kind": "task",
-          "title": "交付 Dashboard 网页",
+          "title": "Deliver the Dashboard web page",
           "issue": "example/app#9",
-          "status": "进行中"
+          "status": "In progress"
         },
         "owner": "architect",
-        "summary": "6 个单元，2 个已落地",
+        "summary": "6 units, 2 landed",
         "units": [
           {
             "project": "example/app",
             "item": {
               "id": 12,
               "kind": "unit",
-              "title": "实现网页文件嵌入",
+              "title": "Embed web files",
               "issue": "example/app#12",
-              "status": "已上车"
+              "status": "Boarded"
             },
             "session": "engineer-1",
             "session_role": "assignee",
@@ -56,9 +56,9 @@
             "item": {
               "id": 17,
               "kind": "unit",
-              "title": "统计的走势图",
+              "title": "Statistics trend chart",
               "issue": "example/app#17",
-              "status": "进行中"
+              "status": "In progress"
             },
             "session": "engineer-2",
             "session_role": "assignee",
@@ -72,9 +72,9 @@
             "item": {
               "id": 18,
               "kind": "unit",
-              "title": "取数、刷新与项目切换",
+              "title": "Fetching data, refresh and project switching",
               "issue": "example/app#18",
-              "status": "已派发"
+              "status": "Dispatched"
             },
             "session": "engineer-2",
             "session_role": "assignee",
@@ -82,7 +82,7 @@
             "usual_seconds": 3600,
             "usual_count": 5,
             "blocked": [
-              { "kind": "dependency", "text": "等单元 17 落地" }
+              { "kind": "dependency", "text": "waiting for Unit 17 to land" }
             ]
           },
           {
@@ -90,9 +90,9 @@
             "item": {
               "id": 19,
               "kind": "unit",
-              "title": "部署测试环境核对",
+              "title": "Verify deployment in the test environment",
               "issue": "example/app#19",
-              "status": "已派发"
+              "status": "Dispatched"
             },
             "session": "engineer-1",
             "session_role": "assignee",
@@ -100,7 +100,7 @@
             "usual_seconds": null,
             "usual_count": 2,
             "blocked": [
-              { "kind": "pending", "text": "等人决定：是否部署到测试环境" }
+              { "kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?" }
             ]
           }
         ]
@@ -112,9 +112,9 @@
         "item": {
           "id": 21,
           "kind": "unit",
-          "title": "补齐端到端测试",
+          "title": "Complete end-to-end tests",
           "issue": "example/app#21",
-          "status": "进行中"
+          "status": "In progress"
         },
         "session": "engineer-1",
         "session_role": "assignee",
@@ -131,7 +131,7 @@
       "id": 3,
       "kind": "issue-unrecorded",
       "item": null,
-      "text": "issue #57 没有登记",
+      "text": "issue example/app#57 (Add CSV export) is open and has no recorded item",
       "since": "2026-12-17T09:00:00+08:00",
       "recipients": ["architect"]
     }
@@ -143,7 +143,7 @@
         {
           "kind": "unit",
           "from": "started",
-          "from_label": "进行中",
+          "from_label": "In progress",
           "median_seconds": 3600,
           "count": 12,
           "trend": [
@@ -154,7 +154,7 @@
         {
           "kind": "unit",
           "from": "submitted",
-          "from_label": "已送审",
+          "from_label": "Submitted",
           "median_seconds": 1800,
           "count": 8,
           "trend": [
@@ -164,7 +164,7 @@
         {
           "kind": "work-item",
           "from": "started",
-          "from_label": "进行中",
+          "from_label": "In progress",
           "median_seconds": 900,
           "count": 6,
           "trend": []
@@ -172,7 +172,7 @@
         {
           "kind": "task",
           "from": "started",
-          "from_label": "进行中",
+          "from_label": "In progress",
           "median_seconds": 7200,
           "count": 5,
           "trend": [
@@ -267,9 +267,9 @@
       "item": {
         "id": 13,
         "kind": "unit",
-        "title": "浏览器测试装置",
+        "title": "Browser test harness",
         "issue": "example/app#13",
-        "status": "已落地"
+        "status": "Landed"
       },
       "ended_at": "2026-12-16T15:45:00+08:00"
     },
@@ -278,9 +278,9 @@
       "item": {
         "id": 11,
         "kind": "unit",
-        "title": "网页文件的嵌入与应答头",
+        "title": "Embedding web files and response headers",
         "issue": "example/app#11",
-        "status": "已落地"
+        "status": "Landed"
       },
       "ended_at": "2026-12-16T11:30:00+08:00"
     }
@@ -289,30 +289,30 @@
     {
       "project": "example/app",
       "id": 9,
-      "question": "统计的走势图用什么画？",
-      "options": ["用 SVG 内联生成", "用 Canvas 绘制"],
-      "choice": "用 SVG 内联生成",
-      "reason": "走势点少，SVG 便于加文字替代和跟随深浅色。\n也不需要额外的依赖。",
-      "undo": "改回 Canvas 绘制，重写 trend.js。",
+      "question": "What should the statistics trend chart be drawn with?",
+      "options": ["Inline SVG", "Canvas"],
+      "choice": "Inline SVG",
+      "reason": "There are few trend points; SVG makes text alternatives and light/dark theme support easy.\nIt also needs no extra dependencies.",
+      "undo": "Switch back to Canvas and rewrite trend.js.",
       "by": "architect",
       "at": "2026-12-17T08:00:00+08:00",
       "item": {
         "id": 17,
         "kind": "unit",
-        "title": "统计的走势图",
+        "title": "Statistics trend chart",
         "issue": "example/app#17",
-        "status": "进行中"
+        "status": "In progress"
       }
     },
     {
       "project": "example/app",
       "id": 8,
-      "question": "issue #57 没有登记的原因",
-      "options": ["忽略", "补登记"],
-      "choice": "补登记",
-      "reason": "issue #57 对应新单元。",
-      "undo": "在账里删除这次补登记。",
-      "by": "服务",
+      "question": "Why was issue #57 not recorded?",
+      "options": ["Ignore", "Record it"],
+      "choice": "Record it",
+      "reason": "Issue #57 corresponds to a new unit.",
+      "undo": "Delete this record from the ledger.",
+      "by": "service",
       "at": "2026-12-17T09:10:00+08:00",
       "item": null
     }
@@ -326,9 +326,9 @@
           "item": {
             "id": 21,
             "kind": "unit",
-            "title": "补齐端到端测试",
+            "title": "Complete end-to-end tests",
             "issue": "example/app#21",
-            "status": "进行中"
+            "status": "In progress"
           }
         }
       ],
@@ -345,9 +345,9 @@
           "item": {
             "id": 12,
             "kind": "unit",
-            "title": "实现网页文件嵌入",
+            "title": "Embed web files",
             "issue": "example/app#12",
-            "status": "已上车"
+            "status": "Boarded"
           }
         },
         {
@@ -355,9 +355,9 @@
           "item": {
             "id": 19,
             "kind": "unit",
-            "title": "部署测试环境核对",
+            "title": "Verify deployment in the test environment",
             "issue": "example/app#19",
-            "status": "已派发"
+            "status": "Dispatched"
           }
         },
         {
@@ -365,9 +365,9 @@
           "item": {
             "id": 21,
             "kind": "unit",
-            "title": "补齐端到端测试",
+            "title": "Complete end-to-end tests",
             "issue": "example/app#21",
-            "status": "进行中"
+            "status": "In progress"
           }
         }
       ],
@@ -383,9 +383,9 @@
           "item": {
             "id": 17,
             "kind": "unit",
-            "title": "统计的走势图",
+            "title": "Statistics trend chart",
             "issue": "example/app#17",
-            "status": "进行中"
+            "status": "In progress"
           }
         },
         {
@@ -393,9 +393,9 @@
           "item": {
             "id": 18,
             "kind": "unit",
-            "title": "取数、刷新与项目切换",
+            "title": "Fetching data, refresh and project switching",
             "issue": "example/app#18",
-            "status": "已派发"
+            "status": "Dispatched"
           }
         }
       ],

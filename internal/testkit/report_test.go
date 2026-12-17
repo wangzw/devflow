@@ -403,7 +403,7 @@ func TestReportSanitizesSessionKeysAndToken(t *testing.T) {
 			t.Fatalf("failure output leaked %q:\n%s", secret, output)
 		}
 	}
-	if !strings.Contains(output, "[已隐藏]") {
+	if !strings.Contains(output, "[masked]") {
 		t.Fatalf("failure output has no redaction placeholder:\n%s", output)
 	}
 	if failures := rec.failureMessages(); len(failures) != 0 {

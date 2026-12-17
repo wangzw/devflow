@@ -15,8 +15,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/wangzw/devflow/internal/apperr"
 )
@@ -241,26 +239,26 @@ func TestProjectClientFailures(t *testing.T) {
 			name:          "coded problem document",
 			status:        http.StatusBadRequest,
 			contentType:   "application/problem+json",
-			body:          `{"type":"urn:devflow:invalid-argument","title":"Bad Request","status":400,"detail":"路径不是 git 仓库"}`,
+			body:          `{"type":"urn:devflow:invalid-argument","title":"Bad Request","status":400,"detail":"path is not a git repository"}`,
 			wantCode:      apperr.InvalidArgument,
 			wantCodeFound: true,
-			wantDetail:    "路径不是 git 仓库",
+			wantDetail:    "path is not a git repository",
 		},
 		{
 			name:          "ordinary forbidden problem document",
 			status:        http.StatusForbidden,
 			contentType:   "application/problem+json; charset=utf-8",
-			body:          `{"type":"about:blank","title":"Forbidden","status":403,"detail":"请求带有 Origin 头"}`,
+			body:          `{"type":"about:blank","title":"Forbidden","status":403,"detail":"request has an Origin header"}`,
 			wantCodeFound: false,
-			wantDetail:    "请求带有 Origin 头",
+			wantDetail:    "request has an Origin header",
 		},
 		{
 			name:          "unrecognized problem type",
 			status:        http.StatusBadRequest,
 			contentType:   "application/problem+json",
-			body:          `{"type":"urn:devflow:no-such-code","status":400,"detail":"服务返回了不认识的错误码"}`,
+			body:          `{"type":"urn:devflow:no-such-code","status":400,"detail":"service returned an unknown error code"}`,
 			wantCodeFound: false,
-			wantDetail:    "服务返回了不认识的错误码",
+			wantDetail:    "service returned an unknown error code",
 		},
 		{
 			name:           "non-problem error response",
@@ -356,7 +354,7 @@ func TestProjectClientFailures(t *testing.T) {
 				t.Errorf("error %q does not contain detail %q", err, tc.wantDetail)
 			}
 			if tc.wantNotDevflow {
-				if !strings.Contains(err.Error(), "不是 devflow 服务") {
+				if !strings.Contains(err.Error(), "is not the devflow service") {
 					t.Errorf("error %q does not say the reply is not from a devflow service", err)
 				}
 				if !strings.Contains(err.Error(), addr) {
@@ -388,7 +386,7 @@ func TestProjectClientConnectionFailure(t *testing.T) {
 	if code, ok := apperr.CodeOf(err); ok {
 		t.Errorf("apperr.CodeOf(%v) = %q, want no code", err, code)
 	}
-	for _, want := range []string{addr, "服务没有运行"} {
+	for _, want := range []string{addr, "is not running"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -483,14 +481,14 @@ func TestProjectClientFailurePhases(t *testing.T) {
 			serve: func(conn net.Conn) {
 				_, _ = conn.Write([]byte("SSH-2.0-OpenSSH_9.6\r\n"))
 			},
-			wants: []string{"不是 devflow 服务"},
+			wants: []string{"is not the devflow service"},
 		},
 		{
 			name: "eof after request",
 			serve: func(conn net.Conn) {
 				projectClientReadRequest(conn)
 			},
-			wants: []string{"断开", "登记结果不确定"},
+			wants: []string{"disconnected", "registration result is unknown"},
 		},
 		{
 			name: "reset after request",
@@ -500,7 +498,7 @@ func TestProjectClientFailurePhases(t *testing.T) {
 					_ = tcp.SetLinger(0)
 				}
 			},
-			wants: []string{"断开", "登记结果不确定"},
+			wants: []string{"disconnected", "registration result is unknown"},
 		},
 	}
 	for _, tc := range cases {
@@ -518,7 +516,7 @@ func TestProjectClientFailurePhases(t *testing.T) {
 			if !strings.Contains(message, addr) {
 				t.Errorf("error %q does not contain address %q", message, addr)
 			}
-			if strings.Contains(message, "没有运行") {
+			if strings.Contains(message, "is not running") {
 				t.Errorf("error %q says the service is not running", message)
 			}
 			for _, want := range tc.wants {
@@ -564,14 +562,14 @@ func TestProjectClientNoRedirect(t *testing.T) {
 			if !strings.Contains(message, addr) {
 				t.Errorf("error %q does not contain address %q", message, addr)
 			}
-			if !strings.Contains(message, "不是 devflow 服务") {
+			if !strings.Contains(message, "is not the devflow service") {
 				t.Errorf("error %q does not say the reply is not from a devflow service", message)
 			}
 		})
 	}
 }
 
-// TestProjectClientProblemDocumentMessages checks the Chinese prefix, address, and wording of problem documents without a devflow code.
+// TestProjectClientProblemDocumentMessages checks the address prefix and wording of problem documents without a devflow code.
 func TestProjectClientProblemDocumentMessages(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -585,27 +583,27 @@ func TestProjectClientProblemDocumentMessages(t *testing.T) {
 			name:   "not found without code",
 			status: http.StatusNotFound,
 			body:   `{"type":"about:blank","title":"Not Found","status":404}`,
-			wants:  []string{"可能不是 devflow 服务", "Not Found"},
+			wants:  []string{"may not be the devflow service", "Not Found"},
 		},
 		{
 			name:   "method not allowed without code",
 			status: http.StatusMethodNotAllowed,
-			body:   `{"type":"about:blank","title":"Method Not Allowed","status":405,"detail":"不支持的请求方法"}`,
-			wants:  []string{"可能不是 devflow 服务", "不支持的请求方法"},
+			body:   `{"type":"about:blank","title":"Method Not Allowed","status":405,"detail":"request method not supported"}`,
+			wants:  []string{"may not be the devflow service", "request method not supported"},
 		},
 		{
 			name:   "forbidden keeps detail",
 			status: http.StatusForbidden,
-			body:   `{"type":"about:blank","title":"Forbidden","status":403,"detail":"请求带有 Origin 头"}`,
-			wants:  []string{"请求带有 Origin 头"},
-			forbid: []string{"可能不是 devflow 服务"},
+			body:   `{"type":"about:blank","title":"Forbidden","status":403,"detail":"request has an Origin header"}`,
+			wants:  []string{"request has an Origin header"},
+			forbid: []string{"may not be the devflow service"},
 		},
 		{
 			name:   "english detail",
 			status: http.StatusRequestEntityTooLarge,
 			body:   `{"type":"about:blank","title":"Payload Too Large","status":413,"detail":"request body too large"}`,
 			wants:  []string{"request body too large"},
-			forbid: []string{"可能不是 devflow 服务"},
+			forbid: []string{"may not be the devflow service"},
 		},
 	}
 	for _, tc := range cases {
@@ -624,12 +622,8 @@ func TestProjectClientProblemDocumentMessages(t *testing.T) {
 				t.Errorf("apperr.CodeOf(%v) = %q, want no code", err, code)
 			}
 			message := err.Error()
-			first, _ := utf8.DecodeRuneInString(message)
-			if !unicode.Is(unicode.Han, first) {
-				t.Errorf("error %q does not start with Chinese", message)
-			}
-			if !strings.Contains(message, addr) {
-				t.Errorf("error %q does not contain address %q", message, addr)
+			if !strings.HasPrefix(message, addr) {
+				t.Errorf("error %q does not start with address %q", message, addr)
 			}
 			for _, want := range tc.wants {
 				if !strings.Contains(message, want) {
@@ -678,10 +672,10 @@ func TestProjectClientRequestTimeout(t *testing.T) {
 	if !strings.Contains(message, addr) {
 		t.Errorf("error %q does not contain address %q", message, addr)
 	}
-	if !strings.Contains(message, "超时") {
+	if !strings.Contains(message, "timed out") {
 		t.Errorf("error %q does not report a timeout", message)
 	}
-	if strings.Contains(message, "没有运行") {
+	if strings.Contains(message, "is not running") {
 		t.Errorf("error %q says the service is not running", message)
 	}
 }

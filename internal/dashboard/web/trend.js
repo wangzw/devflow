@@ -21,7 +21,7 @@ const DAY_MS = 86400000;
  */
 export function trend(points, label, formatValue) {
   const list = prepare(points);
-  const name = String(label ?? "").trim() || "走势";
+  const name = String(label ?? "").trim() || "Trend";
   const format = formatterOf(formatValue);
   const summary = summarize(list, name, format);
   const svg = el("svg", {
@@ -41,7 +41,7 @@ export function trend(points, label, formatValue) {
       x: round(VIEW_WIDTH / 2),
       y: round(VIEW_HEIGHT / 2 + 4),
       "text-anchor": "middle",
-    }, "暂无数据"));
+    }, "No data"));
     return svg;
   }
 
@@ -89,7 +89,7 @@ export function trend(points, label, formatValue) {
       "data-date": point.date,
       "data-value": rawValue(point.value),
     });
-    circle.appendChild(el("title", {}, `${point.date}：${format(point.value)}`));
+    circle.appendChild(el("title", {}, `${point.date}: ${format(point.value)}`));
     svg.appendChild(circle);
   }
 
@@ -128,7 +128,7 @@ export function trendDetails(points, label, formatValue, key) {
   if (list.length === 0) {
     return null;
   }
-  const name = String(label ?? "").trim() || "走势";
+  const name = String(label ?? "").trim() || "Trend";
   const format = formatterOf(formatValue);
   const keyText = key === null || key === undefined ? "" : String(key).trim();
   const details = document.createElement("details");
@@ -137,7 +137,7 @@ export function trendDetails(points, label, formatValue, key) {
     details.dataset.key = keyText;
   }
   const summary = document.createElement("summary");
-  summary.textContent = "各点的日期和值";
+  summary.textContent = "Date and value for each point";
   if (keyText !== "") {
     summary.dataset.focusKey = keyText;
   }
@@ -149,7 +149,7 @@ export function trendDetails(points, label, formatValue, key) {
   table.appendChild(caption);
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const title of ["日期", "数值"]) {
+  for (const title of ["Date", "Value"]) {
     const cell = document.createElement("th");
     cell.setAttribute("scope", "col");
     cell.textContent = title;
@@ -242,11 +242,11 @@ function runsOf(list) {
 
 function summarize(list, name, format) {
   if (list.length === 0) {
-    return `${name}：暂无数据`;
+    return `${name}: No data`;
   }
   const first = list[0];
   const last = list[list.length - 1];
-  return `${name}：${first.date} 至 ${last.date}，最近一个值 ${format(last.value)}`;
+  return `${name}: ${first.date} to ${last.date}, latest value ${format(last.value)}`;
 }
 
 function formatterOf(formatValue) {

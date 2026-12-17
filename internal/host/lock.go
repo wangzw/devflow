@@ -33,16 +33,16 @@ type lockedError struct {
 
 func (e *lockedError) Error() string {
 	if e.PID == 0 {
-		return fmt.Sprintf("数据目录正被另一个服务占用（锁文件 %s），无法读出占用者的进程号和启动时间", e.Path)
+		return fmt.Sprintf("data directory is in use by another service (lock file %s), and the occupant's PID and start time cannot be read", e.Path)
 	}
-	started := "未知"
+	started := "unknown"
 	if !e.StartedAt.IsZero() {
 		started = clock.Local(e.StartedAt).Format(time.RFC3339)
 	}
 	if e.Address != "" {
-		return fmt.Sprintf("数据目录正被另一个服务占用（锁文件 %s）：进程 %d，启动时间 %s，监听地址 %s", e.Path, e.PID, started, e.Address)
+		return fmt.Sprintf("data directory is in use by another service (lock file %s): process %d, started at %s, listening on %s", e.Path, e.PID, started, e.Address)
 	}
-	return fmt.Sprintf("数据目录正被另一个服务占用（锁文件 %s）：进程 %d，启动时间 %s，监听尚未打开", e.Path, e.PID, started)
+	return fmt.Sprintf("data directory is in use by another service (lock file %s): process %d, started at %s, listener not opened yet", e.Path, e.PID, started)
 }
 
 type dirLock struct {
@@ -63,7 +63,7 @@ func acquireLock(p dataPaths, startedAt time.Time) (*dirLock, error) {
 	locked, err := tryLockFile(f)
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("对锁文件 %s 加锁：%w", p.Lock, err)
+		return nil, fmt.Errorf("lock file %s: %w", p.Lock, err)
 	}
 	if locked {
 		info, ok := readOccupant(f)
@@ -85,7 +85,7 @@ func acquireLock(p dataPaths, startedAt time.Time) (*dirLock, error) {
 	if err := writeLockInfo(f, info); err != nil {
 		unlockErr := unlockFile(f)
 		closeErr := f.Close()
-		return nil, fmt.Errorf("写入锁文件 %s：%w", p.Lock, errors.Join(err, unlockErr, closeErr))
+		return nil, fmt.Errorf("write lock file %s: %w", p.Lock, errors.Join(err, unlockErr, closeErr))
 	}
 	return &dirLock{file: f, path: p.Lock, info: info}, nil
 }
@@ -94,11 +94,11 @@ func (l *dirLock) SetAddress(addr string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.file == nil {
-		return fmt.Errorf("锁文件 %s 已经释放", l.path)
+		return fmt.Errorf("lock file %s has already been released", l.path)
 	}
 	l.info.Address = addr
 	if err := writeLockInfo(l.file, l.info); err != nil {
-		return fmt.Errorf("写入锁文件 %s：%w", l.path, err)
+		return fmt.Errorf("write lock file %s: %w", l.path, err)
 	}
 	return nil
 }
@@ -115,11 +115,11 @@ func (l *dirLock) Release() error {
 	closeErr := f.Close()
 	switch {
 	case unlockErr != nil && closeErr != nil:
-		return fmt.Errorf("解锁并关闭锁文件 %s：%w", l.path, errors.Join(unlockErr, closeErr))
+		return fmt.Errorf("unlock and close lock file %s: %w", l.path, errors.Join(unlockErr, closeErr))
 	case unlockErr != nil:
-		return fmt.Errorf("解锁锁文件 %s：%w", l.path, unlockErr)
+		return fmt.Errorf("unlock lock file %s: %w", l.path, unlockErr)
 	case closeErr != nil:
-		return fmt.Errorf("关闭锁文件 %s：%w", l.path, closeErr)
+		return fmt.Errorf("close lock file %s: %w", l.path, closeErr)
 	default:
 		return nil
 	}
@@ -139,19 +139,19 @@ func ensureDataDir(dir string) error {
 	info, err := os.Stat(dir)
 	if err == nil {
 		if !info.IsDir() {
-			return fmt.Errorf("数据目录 %s 不是一个目录", dir)
+			return fmt.Errorf("data directory %s is not a directory", dir)
 		}
 		return nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("读取数据目录 %s 的属性：%w", dir, err)
+		return fmt.Errorf("read attributes of data directory %s: %w", dir, err)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("建立数据目录 %s：%w", dir, err)
+		return fmt.Errorf("create data directory %s: %w", dir, err)
 	}
 	//nolint:gosec // G302: the data directory must be 0700 so only the service can enter it.
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("设置数据目录 %s 的权限：%w", dir, err)
+		return fmt.Errorf("set permissions on data directory %s: %w", dir, err)
 	}
 	return nil
 }
@@ -162,17 +162,17 @@ func openLockFile(path string) (*os.File, error) {
 	if err == nil {
 		if cerr := f.Chmod(0o600); cerr != nil {
 			_ = f.Close()
-			return nil, fmt.Errorf("设置锁文件 %s 的权限：%w", path, cerr)
+			return nil, fmt.Errorf("set permissions on lock file %s: %w", path, cerr)
 		}
 		return f, nil
 	}
 	if !errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("打开锁文件 %s：%w", path, err)
+		return nil, fmt.Errorf("open lock file %s: %w", path, err)
 	}
 	//nolint:gosec // G304: the lock path comes from the configured data directory.
 	f, err = os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
-		return nil, fmt.Errorf("打开锁文件 %s：%w", path, err)
+		return nil, fmt.Errorf("open lock file %s: %w", path, err)
 	}
 	return f, nil
 }

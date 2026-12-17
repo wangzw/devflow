@@ -28,7 +28,7 @@ func TestDataDirPathsOf(t *testing.T) {
 		Log:      filepath.Join(dir, "logs", "devflow.log"),
 	}
 	if got != want {
-		t.Fatalf("pathsOf(%q) = %+v，想要 %+v", dir, got, want)
+		t.Fatalf("pathsOf(%q) = %+v, want %+v", dir, got, want)
 	}
 }
 
@@ -77,7 +77,7 @@ func TestDataDirPrepareFilesTightensPermissions(t *testing.T) {
 	}
 	check()
 	if err := prepareFiles(p); err != nil {
-		t.Fatalf("第二次 prepareFiles: %v", err)
+		t.Fatalf("second prepareFiles: %v", err)
 	}
 	check()
 }
@@ -98,11 +98,11 @@ func TestDataDirPrepareFilesCreatesLogsAndDatabase(t *testing.T) {
 	dataDirTestCheckDir(t, filepath.Dir(p.Log), 0o700)
 	dataDirTestCheckFile(t, p.Database, 0o600, "")
 	if _, err := os.Stat(p.Lock); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("prepareFiles 建立了不存在的锁文件，stat 得到 %v", err)
+		t.Fatalf("prepareFiles created a nonexistent lock file; stat got %v", err)
 	}
 
 	if err := prepareFiles(p); err != nil {
-		t.Fatalf("第二次 prepareFiles: %v", err)
+		t.Fatalf("second prepareFiles: %v", err)
 	}
 	dataDirTestCheckDir(t, dir, 0o700)
 	dataDirTestCheckDir(t, filepath.Dir(p.Log), 0o700)
@@ -146,7 +146,7 @@ func TestDataDirPrepareFilesSQLitePermissions(t *testing.T) {
 			t.Fatalf("stat %s: %v", path, err)
 		}
 		if got := info.Mode().Perm(); got != 0o600 {
-			t.Errorf("%s 的权限 = %04o，想要 0600", path, got)
+			t.Errorf("%s permissions = %04o, want 0600", path, got)
 		}
 	}
 }
@@ -156,7 +156,7 @@ func TestDataDirUnwritableParent(t *testing.T) {
 	t.Parallel()
 
 	if os.Geteuid() == 0 {
-		t.Skip("以 root 运行时跳过：root 不受目录权限限制")
+		t.Skip("skipped when running as root: root is not limited by directory permissions")
 	}
 
 	parent := t.TempDir()
@@ -172,20 +172,20 @@ func TestDataDirUnwritableParent(t *testing.T) {
 	p := pathsOf(filepath.Join(parent, "data"))
 	_, err := acquireLock(p, time.Date(2026, 12, 17, 4, 5, 6, 0, time.UTC))
 	if err == nil {
-		t.Fatalf("上级目录不可写时 acquireLock 成功了")
+		t.Fatalf("acquireLock succeeded when the parent directory is not writable")
 	}
 	var locked *lockedError
 	if errors.As(err, &locked) {
-		t.Fatalf("上级目录不可写被报成了锁被占用：%v", err)
+		t.Fatalf("unwritable parent directory was reported as a held lock: %v", err)
 	}
 	if !strings.Contains(err.Error(), p.Dir) {
-		t.Errorf("acquireLock 的错误没有写明路径 %s：%v", p.Dir, err)
+		t.Errorf("acquireLock error does not name path %s: %v", p.Dir, err)
 	}
 
 	if err := prepareFiles(p); err == nil {
-		t.Fatalf("上级目录不可写时 prepareFiles 成功了")
+		t.Fatalf("prepareFiles succeeded when the parent directory is not writable")
 	} else if !strings.Contains(err.Error(), p.Dir) {
-		t.Errorf("prepareFiles 的错误没有写明路径 %s：%v", p.Dir, err)
+		t.Errorf("prepareFiles error does not name path %s: %v", p.Dir, err)
 	}
 }
 
@@ -197,21 +197,21 @@ func TestDataDirPrepareFilesDanglingSymlink(t *testing.T) {
 	p := pathsOf(dir)
 	target := filepath.Join(t.TempDir(), "elsewhere.db")
 	if err := os.Symlink(target, p.Database); err != nil {
-		t.Fatalf("建立悬空符号链接：%v", err)
+		t.Fatalf("create dangling symbolic link: %v", err)
 	}
 
 	err := prepareFiles(p)
 	if err == nil {
-		t.Fatalf("prepareFiles 在数据库是悬空符号链接时成功了")
+		t.Fatalf("prepareFiles succeeded when the database is a dangling symbolic link")
 	}
 	if !strings.Contains(err.Error(), p.Database) {
-		t.Errorf("错误说明 %q 里没有路径 %q", err.Error(), p.Database)
+		t.Errorf("error %q does not contain path %q", err.Error(), p.Database)
 	}
-	if !strings.Contains(err.Error(), "符号链接") {
-		t.Errorf("错误说明 %q 里没有说明符号链接", err.Error())
+	if !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("error %q does not mention a symbolic link", err.Error())
 	}
 	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
-		t.Errorf("prepareFiles 建立了链接目标，stat 得到 %v", statErr)
+		t.Errorf("prepareFiles created the link target; stat got %v", statErr)
 	}
 }
 
@@ -232,10 +232,10 @@ func dataDirTestCheckDir(t *testing.T, path string, want os.FileMode) {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	if !info.IsDir() {
-		t.Fatalf("%s 不是目录", path)
+		t.Fatalf("%s is not a directory", path)
 	}
 	if got := info.Mode().Perm(); got != want {
-		t.Errorf("%s 的权限 = %04o，想要 %04o", path, got, want)
+		t.Errorf("%s permissions = %04o, want %04o", path, got, want)
 	}
 }
 
@@ -246,16 +246,16 @@ func dataDirTestCheckFile(t *testing.T, path string, wantMode os.FileMode, wantC
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	if info.IsDir() {
-		t.Fatalf("%s 是目录，想要文件", path)
+		t.Fatalf("%s is a directory, want a file", path)
 	}
 	if got := info.Mode().Perm(); got != wantMode {
-		t.Errorf("%s 的权限 = %04o，想要 %04o", path, got, wantMode)
+		t.Errorf("%s permissions = %04o, want %04o", path, got, wantMode)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	if string(data) != wantContent {
-		t.Errorf("%s 的内容 = %q，想要 %q", path, string(data), wantContent)
+		t.Errorf("%s content = %q, want %q", path, string(data), wantContent)
 	}
 }

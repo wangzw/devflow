@@ -75,30 +75,30 @@ func TestKillSkipsModuleLifecycleAndCancelsBackground(t *testing.T) {
 		}}
 	}
 	inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
-	startTestWait(t, backgroundStarted, "后台协程启动")
+	startTestWait(t, backgroundStarted, "background goroutine starts")
 
 	inst.Kill()
-	startTestWait(t, backgroundStopped, "后台协程因 ctx 取消而结束")
+	startTestWait(t, backgroundStopped, "background goroutine ends when ctx is canceled")
 	if got := module.stopCalls.Load(); got != 0 {
-		t.Errorf("Kill 运行了模块的 Stop %d 次", got)
+		t.Errorf("Kill ran module Stop %d times", got)
 	}
 	if got := module.closeCalls.Load(); got != 0 {
-		t.Errorf("Kill 运行了模块的 Close %d 次", got)
+		t.Errorf("Kill ran module Close %d times", got)
 	}
 	if _, err := module.pool.Exec("CREATE TABLE kill_after_kill (id INTEGER)"); err == nil {
-		t.Error("Kill 返回后旧实例的数据库连接仍然可以写入")
+		t.Error("database connections of the old instance are still writable after Kill returns")
 	}
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := inst.Stop(stopCtx); err != nil {
-		t.Fatalf("Kill 之后 Stop: %v", err)
+		t.Fatalf("Stop after Kill: %v", err)
 	}
 	if got := module.stopCalls.Load(); got != 0 {
-		t.Errorf("Kill 之后 Stop 运行了模块的 Stop %d 次", got)
+		t.Errorf("Stop after Kill ran module Stop %d times", got)
 	}
 	if got := module.closeCalls.Load(); got != 0 {
-		t.Errorf("Kill 之后 Stop 运行了模块的 Close %d 次", got)
+		t.Errorf("Stop after Kill ran module Close %d times", got)
 	}
 }
 
@@ -131,12 +131,12 @@ func TestKillWaitingRequestReturns(t *testing.T) {
 	go func() {
 		resCh <- startTestDo(client, http.MethodGet, "http://"+inst.Addr()+"/api/test/wait", nil)
 	}()
-	startTestWait(t, entered, "请求进入处理函数")
+	startTestWait(t, entered, "request enters handler")
 	inst.Kill()
-	startTestWait(t, handlerReturned, "等待中的请求处理函数返回")
-	res := startTestWait(t, resCh, "等待中的请求返回")
+	startTestWait(t, handlerReturned, "waiting request handler returns")
+	res := startTestWait(t, resCh, "waiting request returns")
 	if res.err == nil && (res.status != http.StatusServiceUnavailable || !strings.Contains(res.body, "stopping")) {
-		t.Errorf("请求得到 status = %d body %q，想要连接断开或 stopping", res.status, res.body)
+		t.Errorf("request got status = %d body %q, want connection dropped or stopping", res.status, res.body)
 	}
 }
 
@@ -230,24 +230,24 @@ func TestKillAbortsWriteTransaction(t *testing.T) {
 
 	res := startTestDo(client, http.MethodPost, "http://"+inst.Addr()+"/api/test/commit", nil)
 	if res.err != nil || res.status != http.StatusNoContent {
-		t.Fatalf("提交请求 = %d %q %v", res.status, res.body, res.err)
+		t.Fatalf("submit request = %d %q %v", res.status, res.body, res.err)
 	}
 	holdCh := make(chan startTestResponse, 1)
 	go func() {
 		holdCh <- startTestDo(client, http.MethodPost, "http://"+inst.Addr()+"/api/test/hold", nil)
 	}()
-	startTestWait(t, txEntered, "写事务开始")
+	startTestWait(t, txEntered, "write transaction starts")
 	inst.Kill()
-	startTestWait(t, txReturned, "写事务回滚")
-	_ = startTestWait(t, holdCh, "写事务请求返回")
+	startTestWait(t, txReturned, "write transaction rolls back")
+	_ = startTestWait(t, holdCh, "write transaction request returns")
 
 	restarted := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 	res = startTestDo(client, http.MethodGet, "http://"+restarted.Addr()+"/api/test/counts", nil)
 	if res.err != nil || res.status != http.StatusOK {
-		t.Fatalf("重启后查询 = %d %q %v", res.status, res.body, res.err)
+		t.Fatalf("query after restart = %d %q %v", res.status, res.body, res.err)
 	}
 	if res.body != "1,0" {
-		t.Errorf("重启后已提交和未提交的行数 = %q，想要 %q", res.body, "1,0")
+		t.Errorf("committed and uncommitted row counts after restart = %q, want %q", res.body, "1,0")
 	}
 }
 
@@ -264,7 +264,7 @@ func TestKillReleasesLockAndListener(t *testing.T) {
 	inst.Kill()
 	if conn, err := net.DialTimeout("tcp", oldAddr, 200*time.Millisecond); err == nil {
 		_ = conn.Close()
-		t.Fatalf("Kill 之后原来的地址 %s 仍然接受连接", oldAddr)
+		t.Fatalf("old address %s still accepts connections after Kill", oldAddr)
 	}
 	startTestAssertLockFree(t, dir)
 
@@ -283,17 +283,17 @@ func TestKillRepeatedAndDriveGoroutine(t *testing.T) {
 	select {
 	case <-inst.driveDone:
 	default:
-		t.Fatal("Kill 返回时执行 Drive 的协程还没有结束")
+		t.Fatal("the goroutine driving Drive has not ended when Kill returns")
 	}
 	inst.Kill()
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := inst.Stop(stopCtx); err != nil {
-		t.Fatalf("Kill 之后 Stop: %v", err)
+		t.Fatalf("Stop after Kill: %v", err)
 	}
 	inst.Kill()
 	if err := inst.Stop(stopCtx); err != nil {
-		t.Fatalf("重复调用之后 Stop: %v", err)
+		t.Fatalf("Stop after repeated calls: %v", err)
 	}
 	startTestAssertLockFree(t, dir)
 }
@@ -314,12 +314,12 @@ func TestKillConcurrentCalls(t *testing.T) {
 		}()
 	}
 	for range callers {
-		startTestWait(t, done, "并发 Kill 返回")
+		startTestWait(t, done, "concurrent Kill returns")
 	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := inst.Stop(stopCtx); err != nil {
-		t.Fatalf("并发 Kill 之后 Stop: %v", err)
+		t.Fatalf("Stop after concurrent Kill: %v", err)
 	}
 	startTestAssertLockFree(t, dir)
 }
@@ -355,7 +355,7 @@ func TestKillWaitsForStop(t *testing.T) {
 
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- inst.Stop(context.Background()) }()
-	startTestWait(t, stopEntered, "有序停止开始")
+	startTestWait(t, stopEntered, "ordered stop starts")
 	killStarted := make(chan struct{})
 	killDone := make(chan struct{})
 	go func() {
@@ -363,28 +363,28 @@ func TestKillWaitsForStop(t *testing.T) {
 		inst.Kill()
 		close(killDone)
 	}()
-	startTestWait(t, killStarted, "Kill 开始")
+	startTestWait(t, killStarted, "Kill starts")
 	select {
 	case <-killDone:
-		t.Fatal("有序停止尚未结束时 Kill 提前返回")
+		t.Fatal("Kill returned early before ordered stop finished")
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(stopRelease)
-	if err := startTestWait(t, stopDone, "Stop 返回"); err != nil {
+	if err := startTestWait(t, stopDone, "Stop returns"); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	startTestWait(t, killDone, "Kill 返回")
+	startTestWait(t, killDone, "Kill returns")
 	if got := stopCalls.Load(); got != 1 {
-		t.Errorf("模块 Stop 调用了 %d 次，想要 1 次", got)
+		t.Errorf("module Stop called %d times, want 1", got)
 	}
 	if got := closeCalls.Load(); got != 1 {
-		t.Errorf("模块 Close 调用了 %d 次，想要 1 次", got)
+		t.Errorf("module Close called %d times, want 1", got)
 	}
 	inst.Kill()
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := inst.Stop(stopCtx); err != nil {
-		t.Fatalf("停止之后再 Stop: %v", err)
+		t.Fatalf("Stop after stop: %v", err)
 	}
 	startTestAssertLockFree(t, dir)
 }
@@ -410,31 +410,31 @@ func TestKillWaitsForOpenDatabaseConnections(t *testing.T) {
 	go func() {
 		resCh <- startTestDo(client, http.MethodPost, "http://"+inst.Addr()+"/api/test/held", nil)
 	}()
-	startTestWait(t, txEntered, "写事务开始")
+	startTestWait(t, txEntered, "write transaction starts")
 
 	killDone := make(chan struct{})
 	go func() {
 		inst.Kill()
 		close(killDone)
 	}()
-	startTestWait(t, requestCanceled, "被切断请求的上下文取消")
+	startTestWait(t, requestCanceled, "cut request context is canceled")
 	early := false
 	select {
 	case <-killDone:
 		early = true
-		t.Errorf("Kill 在写事务仍握着连接时返回：OpenConnections=%d", inst.openConnections())
+		t.Errorf("Kill returned while the write transaction still held the connection: OpenConnections=%d", inst.openConnections())
 	case <-time.After(500 * time.Millisecond):
 	}
 	allow()
 	if !early {
-		startTestWait(t, killDone, "Kill 返回")
+		startTestWait(t, killDone, "Kill returns")
 		if got := inst.openConnections(); got != 0 {
-			t.Errorf("Kill 返回后 OpenConnections = %d，想要 0", got)
+			t.Errorf("OpenConnections after Kill returns = %d, want 0", got)
 		}
 		startTestAssertLockFree(t, dir)
 	}
-	startTestWait(t, handlerDone, "处理函数返回")
-	_ = startTestWait(t, resCh, "被切断的请求返回")
+	startTestWait(t, handlerDone, "handler returns")
+	_ = startTestWait(t, resCh, "cut request returns")
 }
 
 // TestKillConnectionWaitLimitReports checks that Kill reports a connection
@@ -461,18 +461,18 @@ func TestKillConnectionWaitLimitReports(t *testing.T) {
 	inst.Kill()
 	elapsed := time.Since(start)
 	if elapsed < inst.connectionWait/2 {
-		t.Errorf("Kill 只用了 %v，没有等待接近 %v 的连接上限", elapsed, inst.connectionWait)
+		t.Errorf("Kill only took %v, did not wait near the %v connection limit", elapsed, inst.connectionWait)
 	}
 	if elapsed > 3*time.Second {
-		t.Errorf("Kill 用了 %v，没有使用传入的连接上限", elapsed)
+		t.Errorf("Kill took %v, did not use the supplied connection limit", elapsed)
 	}
 	text := stderr.String()
 	for _, want := range []string{
-		"中断服务时等待未结束的事务释放数据库连接超过 0.1 秒",
-		"仍有 1 个连接没有关闭",
+		"killing the service: waited over 0.1 seconds",
+		"open connections: 1",
 	} {
 		if !strings.Contains(text, want) {
-			t.Errorf("stderr = %q，没有包含 %q", text, want)
+			t.Errorf("stderr = %q, does not contain %q", text, want)
 		}
 	}
 	startTestAssertLockFree(t, dir)
@@ -507,7 +507,7 @@ func TestKillAllowsStopDeadlineWhileWaitingForStop(t *testing.T) {
 	inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- inst.Stop(context.Background()) }()
-	startTestWait(t, entered, "有序停止开始")
+	startTestWait(t, entered, "ordered stop starts")
 	killStarted := make(chan struct{})
 	killDone := make(chan struct{})
 	go func() {
@@ -515,7 +515,7 @@ func TestKillAllowsStopDeadlineWhileWaitingForStop(t *testing.T) {
 		inst.Kill()
 		close(killDone)
 	}()
-	startTestWait(t, killStarted, "Kill 开始")
+	startTestWait(t, killStarted, "Kill starts")
 	time.Sleep(50 * time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -526,24 +526,24 @@ func TestKillAllowsStopDeadlineWhileWaitingForStop(t *testing.T) {
 	select {
 	case err := <-deadlineResult:
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("Stop(50ms) error = %v，想要 context.DeadlineExceeded", err)
+			t.Errorf("Stop(50ms) error = %v, want context.DeadlineExceeded", err)
 		}
 		if elapsed := time.Since(start); elapsed > time.Second {
-			t.Errorf("Stop(50ms) 用了 %v，Kill 等待期间阻塞了 Stop", elapsed)
+			t.Errorf("Stop(50ms) took %v, Kill blocked Stop while waiting", elapsed)
 		}
 	case <-time.After(time.Second):
 		releaseStop()
-		startTestWait(t, stopDone, "有序停止返回")
-		startTestWait(t, killDone, "Kill 返回")
-		t.Fatal("Kill 等待有序停止期间，带 50ms 上限的 Stop 没有返回")
+		startTestWait(t, stopDone, "ordered stop returns")
+		startTestWait(t, killDone, "Kill returns")
+		t.Fatal("Stop with a 50ms limit did not return while Kill waited for ordered stop")
 	}
 	releaseStop()
-	if err := startTestWait(t, stopDone, "有序停止返回"); err != nil {
-		t.Fatalf("有序 Stop: %v", err)
+	if err := startTestWait(t, stopDone, "ordered stop returns"); err != nil {
+		t.Fatalf("ordered Stop: %v", err)
 	}
-	startTestWait(t, killDone, "Kill 返回")
+	startTestWait(t, killDone, "Kill returns")
 	if got := calls.Load(); got != 1 {
-		t.Errorf("模块 Stop 调用了 %d 次，想要 1 次", got)
+		t.Errorf("module Stop called %d times, want 1", got)
 	}
 	startTestAssertLockFree(t, dir)
 }
@@ -578,18 +578,18 @@ func TestKillAllowsStopDeadlineWhileWaitingForConnections(t *testing.T) {
 	select {
 	case err := <-deadlineResult:
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("Stop(50ms) error = %v，想要 context.DeadlineExceeded", err)
+			t.Errorf("Stop(50ms) error = %v, want context.DeadlineExceeded", err)
 		}
 		if elapsed := time.Since(start); elapsed > time.Second {
-			t.Errorf("Stop(50ms) 用了 %v，Kill 等待连接期间阻塞了 Stop", elapsed)
+			t.Errorf("Stop(50ms) took %v, Kill blocked Stop while waiting for connections", elapsed)
 		}
 	case <-time.After(time.Second):
 		_ = conn.Close()
-		startTestWait(t, killDone, "Kill 返回")
-		t.Fatal("Kill 等待数据库连接期间，带 50ms 上限的 Stop 没有返回")
+		startTestWait(t, killDone, "Kill returns")
+		t.Fatal("Stop with a 50ms limit did not return while Kill waited for database connections")
 	}
 	_ = conn.Close()
-	startTestWait(t, killDone, "Kill 返回")
+	startTestWait(t, killDone, "Kill returns")
 	startTestAssertLockFree(t, dir)
 }
 
@@ -627,23 +627,23 @@ func TestKillMakesStopAndSecondKillWaitForLockRelease(t *testing.T) {
 	select {
 	case earlyStopErr = <-stopDone:
 		stopEarly = true
-		t.Errorf("Stop 在 Kill 释放锁之前返回：%v", earlyStopErr)
+		t.Errorf("Stop returned before Kill released the lock: %v", earlyStopErr)
 	case <-secondKillDone:
-		t.Error("第二次 Kill 在第一次 Kill 释放锁之前返回")
+		t.Error("second Kill returned before first Kill released the lock")
 	case <-time.After(150 * time.Millisecond):
 	}
 	if lock, lockErr := acquireLock(pathsOf(dir), startTestFixedTime); lockErr == nil {
 		_ = lock.Release()
-		t.Error("Kill 等待连接期间锁已经释放")
+		t.Error("lock was released while Kill was waiting for connections")
 	}
 	_ = conn.Close()
-	startTestWait(t, killDone, "第一次 Kill 返回")
+	startTestWait(t, killDone, "first Kill returns")
 	if !stopEarly {
-		if err := startTestWait(t, stopDone, "Stop 返回"); err != nil {
-			t.Errorf("Stop error = %v，想要 nil", err)
+		if err := startTestWait(t, stopDone, "Stop returns"); err != nil {
+			t.Errorf("Stop error = %v, want nil", err)
 		}
 	}
-	startTestWait(t, secondKillDone, "第二次 Kill 返回")
+	startTestWait(t, secondKillDone, "second Kill returns")
 	startTestAssertLockFree(t, dir)
 }
 
@@ -664,7 +664,7 @@ func killTestWaitForClosedPool(t *testing.T, pool *sql.DB) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("Kill 没有关闭数据库")
+			t.Fatal("Kill did not close the database")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -699,12 +699,12 @@ func TestKillWritesNoDrainTimeoutWarning(t *testing.T) {
 		go func() {
 			resCh <- startTestDo(client, http.MethodGet, "http://"+inst.Addr()+"/api/test/kill-log", nil)
 		}()
-		startTestWait(t, entered, "请求进入处理函数")
+		startTestWait(t, entered, "request enters handler")
 		inst.Kill()
 		killTestAssertNoDrainWarning(t, dir)
 		releaseHandler()
-		startTestWait(t, returned, "处理函数返回")
-		_ = startTestWait(t, resCh, "被切断的请求返回")
+		startTestWait(t, returned, "handler returns")
+		_ = startTestWait(t, resCh, "cut request returns")
 	})
 	t.Run("idle repeated", func(t *testing.T) {
 		t.Parallel()
@@ -731,11 +731,11 @@ func TestKillReportsListenerErrorJoinedWithDrainTimeout(t *testing.T) {
 	}
 	inst.killRuntime()
 	text := stderr.String()
-	if !strings.Contains(text, "中断服务时关闭监听失败") {
-		t.Errorf("stderr = %q，没有关闭监听失败的说明", text)
+	if !strings.Contains(text, "killing the service: cannot close listener") {
+		t.Errorf("stderr = %q, no close listener failure explanation", text)
 	}
 	if got := strings.Count(text, "socket close failed"); got != 1 {
-		t.Errorf("stderr = %q，错误出现 %d 次，想要 1 次", text, got)
+		t.Errorf("stderr = %q, error appears %d times, want 1", text, got)
 	}
 }
 
@@ -744,7 +744,7 @@ func killTestAssertNoDrainWarning(t *testing.T, dir string) {
 	for _, record := range startTestLogRecords(t, dir) {
 		message, _ := record["msg"].(string)
 		if strings.Contains(message, "drain timeout expired") {
-			t.Errorf("Kill 之后日志里有排空超时警告：%s", message)
+			t.Errorf("log has a drain timeout warning after Kill: %s", message)
 		}
 	}
 }

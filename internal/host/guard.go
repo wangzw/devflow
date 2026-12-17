@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	guardAllowedDetail           = "只接受 IP 地址、localhost 或本机主机名"
-	guardAllowedNoHostnameDetail = "只接受 IP 地址或 localhost"
+	guardAllowedDetail           = "only IP addresses, localhost, or the local hostname are accepted"
+	guardAllowedNoHostnameDetail = "only IP addresses or localhost are accepted"
 )
 
 func hostGuard(hostname string) gin.HandlerFunc {
@@ -132,5 +132,5 @@ func hostRefusalDetail(raw, hostname string) string {
 	if hostname == "" {
 		allowed = guardAllowedNoHostnameDetail
 	}
-	return "收到的 Host " + strconv.Quote(raw) + " 不在允许的范围内：" + allowed
+	return "Host " + strconv.Quote(raw) + " is not allowed: " + allowed
 }

@@ -82,7 +82,7 @@ const timerScript = `(() => {
 
   function invoke(timer) {
     if (typeof timer.handler !== "function") {
-      throw new TypeError("计时器回调不是函数");
+      throw new TypeError("timer handler is not a function");
     }
     timer.handler.apply(globalThis, timer.args);
   }
@@ -119,7 +119,7 @@ const timerScript = `(() => {
       }
       ran += 1;
       if (ran > 1000000) {
-        throw new Error("手动计时器在 Advance 中没有结束");
+        throw new Error("manual timers did not finish in Advance");
       }
       state.now = next.due;
       if (next.repeat) {
@@ -247,12 +247,12 @@ func New(t testing.TB, opts ...Option) context.Context {
 		st.markFinished()
 		_ = chromedp.Cancel(childCtx)
 		if releaseErr := releaseShared(proc, st); releaseErr != nil {
-			err = fmt.Errorf("%w；关闭共享浏览器失败：%w", err, releaseErr)
+			err = fmt.Errorf("%w; failed to close the shared browser: %w", err, releaseErr)
 		}
 		if proc.failed() {
-			t.Fatalf("浏览器进程中途退出：%v", err)
+			t.Fatalf("browser process exited unexpectedly: %v", err)
 		}
-		t.Fatalf("创建测试页面失败：%v", err)
+		t.Fatalf("failed to create test page: %v", err)
 		return nil
 	}
 
@@ -264,10 +264,10 @@ func New(t testing.TB, opts ...Option) context.Context {
 		st.markFinished()
 		closeErr := chromedp.Cancel(childCtx)
 		if closeErr != nil && !proc.failed() {
-			t.Errorf("关闭测试页面失败：%v", closeErr)
+			t.Errorf("failed to close test page: %v", closeErr)
 		}
 		if err := releaseShared(proc, st); err != nil {
-			t.Errorf("关闭浏览器失败：%v", err)
+			t.Errorf("failed to close browser: %v", err)
 		}
 	})
 	return context.WithValue(childCtx, contextKey{}, st)
@@ -275,10 +275,10 @@ func New(t testing.TB, opts ...Option) context.Context {
 
 func fatalStartFailure(t testing.TB, err error) {
 	if strings.Contains(err.Error(), "No usable sandbox") {
-		t.Fatalf("%v；浏览器沙箱无法启动，可以设置环境变量 CI=true 让测试装置传入 --no-sandbox，或允许非特权用户创建用户命名空间", err)
+		t.Fatalf("%v; the browser sandbox cannot start. Set CI=true so the test harness passes --no-sandbox, or allow unprivileged users to create user namespaces", err)
 		return
 	}
-	t.Fatalf("%v；请设置环境变量 PUPPETEER_EXECUTABLE_PATH 指向 Chrome 或 Chromium 可执行文件的路径", err)
+	t.Fatalf("%v; set PUPPETEER_EXECUTABLE_PATH to the path of a Chrome or Chromium executable", err)
 }
 
 func acquireShared(st *state) (*browserProc, error) {
@@ -350,20 +350,20 @@ func startSharedBrowser() (*browserProc, error) {
 		failures = append(failures, err)
 	}
 	if len(failures) == startupAttempts && failures[0].Error() == failures[1].Error() {
-		return nil, fmt.Errorf("启动浏览器失败（试了两次）：%w", failures[0])
+		return nil, fmt.Errorf("failed to start browser after two attempts: %w", failures[0])
 	}
 	parts := make([]string, len(failures))
 	for i, err := range failures {
 		parts[i] = err.Error()
 	}
-	return nil, fmt.Errorf("启动浏览器失败（试了两次）：第一次：%s；第二次：%s", parts[0], parts[len(parts)-1])
+	return nil, fmt.Errorf("failed to start browser after two attempts: first: %s; second: %s", parts[0], parts[len(parts)-1])
 }
 
 func startBrowserAttempt() (*browserProc, error) {
 	timeout := startupTimeout()
 	userDataDir, err := os.MkdirTemp("", "devflow-test-browser-")
 	if err != nil {
-		return nil, fmt.Errorf("创建浏览器用户数据目录失败：%w", err)
+		return nil, fmt.Errorf("failed to create browser user data directory: %w", err)
 	}
 	output := &outputBuffer{}
 	allocOpts := []chromedp.ExecAllocatorOption{
@@ -413,25 +413,25 @@ func startBrowserAttempt() (*browserProc, error) {
 		rootCancel()
 		removeErr := removeUserDataDir(userDataDir)
 		if expired {
-			msg := fmt.Sprintf("启动超时（%v）", timeout)
+			msg := fmt.Sprintf("startup timed out (%v)", timeout)
 			if out := strings.TrimSpace(output.String()); out != "" {
-				msg += "；浏览器输出：" + out
+				msg += "; browser output: " + out
 			} else if runErr != nil {
-				msg += "：" + runErr.Error()
+				msg += ": " + runErr.Error()
 			}
 			if removeErr != nil {
-				msg += fmt.Sprintf("；删除用户数据目录失败：%v", removeErr)
+				msg += fmt.Sprintf("; failed to remove user data directory: %v", removeErr)
 			}
 			return nil, errors.New(msg)
 		}
 		if runErr == nil {
-			runErr = errors.New("浏览器启动后立即停止")
+			runErr = errors.New("browser stopped immediately after startup")
 		}
 		if out := strings.TrimSpace(output.String()); out != "" && !strings.Contains(runErr.Error(), out) {
-			runErr = fmt.Errorf("%w；浏览器输出：%s", runErr, out)
+			runErr = fmt.Errorf("%w; browser output: %s", runErr, out)
 		}
 		if removeErr != nil {
-			runErr = fmt.Errorf("%w；删除用户数据目录失败：%w", runErr, removeErr)
+			runErr = fmt.Errorf("%w; failed to remove user data directory: %w", runErr, removeErr)
 		}
 		return nil, runErr
 	}
@@ -441,7 +441,7 @@ func startBrowserAttempt() (*browserProc, error) {
 		parentCancel()
 		rootCancel()
 		_ = removeUserDataDir(userDataDir)
-		return nil, errors.New("浏览器启动后没有可用的浏览器进程")
+		return nil, errors.New("no usable browser process after startup")
 	}
 	return &browserProc{
 		rootCtx:      rootCtx,
@@ -525,10 +525,10 @@ func (p *browserProc) exitReason() string {
 		reason = err.Error()
 	}
 	if reason == "" {
-		reason = "与浏览器的连接中断"
+		reason = "lost connection to the browser"
 	}
 	if out := strings.TrimSpace(p.output.String()); out != "" {
-		reason += "；浏览器输出：" + out
+		reason += "; browser output: " + out
 	}
 	return reason
 }
@@ -544,7 +544,7 @@ func (p *browserProc) shutdown() error {
 		select {
 		case closeErr = <-done:
 		case <-time.After(closeTimeout):
-			closeErr = fmt.Errorf("关闭浏览器超时（%v）", closeTimeout)
+			closeErr = fmt.Errorf("timed out closing browser (%v)", closeTimeout)
 			p.rootCancel()
 			closeErr = errors.Join(closeErr, <-done)
 		}
@@ -554,7 +554,7 @@ func (p *browserProc) shutdown() error {
 	removeErr := removeUserDataDir(p.userDataDir)
 	if closeErr != nil && !p.failed() {
 		if removeErr != nil {
-			return fmt.Errorf("%w；删除用户数据目录失败：%w", closeErr, removeErr)
+			return fmt.Errorf("%w; failed to remove user data directory: %w", closeErr, removeErr)
 		}
 		return closeErr
 	}
@@ -574,7 +574,7 @@ func (s *state) reportExit(reason string) {
 	if s.finished {
 		return
 	}
-	s.tb.Errorf("浏览器进程中途退出：%s", reason)
+	s.tb.Errorf("browser process exited unexpectedly: %s", reason)
 }
 
 type outputBuffer struct {
@@ -616,7 +616,7 @@ func removeUserDataDir(dir string) error {
 		time.Sleep(removeDirDelay)
 	}
 	if lastErr == nil {
-		lastErr = fmt.Errorf("用户数据目录仍然存在：%s", dir)
+		lastErr = fmt.Errorf("user data directory still exists: %s", dir)
 	}
 	return lastErr
 }
@@ -627,24 +627,24 @@ func removeUserDataDir(dir string) error {
 func Advance(ctx context.Context, d time.Duration) error {
 	st, ok := ctx.Value(contextKey{}).(*state)
 	if !ok || st == nil {
-		return errors.New("browser.Advance 需要 browser.New 返回的 context")
+		return errors.New("browser.Advance requires a context returned by browser.New")
 	}
 	if !st.manual {
-		return errors.New("browser.Advance 需要 WithManualTimers")
+		return errors.New("browser.Advance requires WithManualTimers")
 	}
 	if d < 0 {
-		return fmt.Errorf("browser.Advance 的时长不能为负：%v", d)
+		return fmt.Errorf("browser.Advance duration must not be negative: %v", d)
 	}
 	ms := strconv.FormatFloat(float64(d)/float64(time.Millisecond), 'f', -1, 64)
 	expr := fmt.Sprintf(`(() => {
   const timers = globalThis[Symbol.for(%s)];
   if (!timers) {
-    throw new Error("页面没有安装手动计时器");
+    throw new Error("manual timers are not installed in the page");
   }
   return timers.advance(%s);
 })()`, strconv.Quote(timerKey), ms)
 	if _, err := chromedp.Run(ctx, chromedp.Evaluate[int](expr, chromedp.EvalAwaitPromise)); err != nil {
-		return fmt.Errorf("browser.Advance：%w", err)
+		return fmt.Errorf("browser.Advance: %w", err)
 	}
 	return nil
 }
@@ -696,9 +696,9 @@ func (s *state) reportException(event *runtime.EventExceptionThrown) {
 		}
 	}
 	if details.URL != "" {
-		msg = fmt.Sprintf("%s（%s:%d:%d）", msg, details.URL, details.LineNumber+1, details.ColumnNumber+1)
+		msg = fmt.Sprintf("%s (%s:%d:%d)", msg, details.URL, details.LineNumber+1, details.ColumnNumber+1)
 	}
-	s.tb.Errorf("页面抛出未捕获的异常：%s", msg)
+	s.tb.Errorf("page threw an uncaught exception: %s", msg)
 }
 
 func (s *state) reportLogEntry(event *log.EventEntryAdded) {
@@ -711,7 +711,7 @@ func (s *state) reportLogEntry(event *log.EventEntryAdded) {
 	}
 	msg := strings.TrimSpace(entry.Text)
 	if entry.URL != "" {
-		msg = fmt.Sprintf("%s（%s）", msg, entry.URL)
+		msg = fmt.Sprintf("%s (%s)", msg, entry.URL)
 	}
-	s.tb.Errorf("页面违反了内容安全策略：%s", msg)
+	s.tb.Errorf("page violated the Content Security Policy: %s", msg)
 }

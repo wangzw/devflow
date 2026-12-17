@@ -43,10 +43,10 @@ func TestDBCheckHealthyClosedDatabase(t *testing.T) {
 		t.Fatalf("checkDatabase: %v", err)
 	}
 	if after := dbCheckTestRead(t, path); !bytes.Equal(before, after) {
-		t.Errorf("检查之后数据库文件的字节变了")
+		t.Errorf("database file bytes changed after check")
 	}
 	if wal, exists := dbCheckTestReadIfExists(t, path+"-wal"); exists && len(wal) != 0 {
-		t.Errorf("检查之后 WAL 不是空的：%d 字节", len(wal))
+		t.Errorf("WAL is not empty after check: %d bytes", len(wal))
 	}
 }
 
@@ -58,18 +58,18 @@ func TestDBCheckHealthyCrashWAL(t *testing.T) {
 	src := filepath.Join(srcDir, "state.db")
 	handle, pool := dbCheckTestOpenUncheckpointed(t, src)
 	if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 notes 表：%v", err)
+		t.Fatalf("create notes table: %v", err)
 	}
 	dbCheckTestInsertRecords(t, handle, []migrationID{{Module: "ledger", File: "0001_init.sql"}})
 	for i := range 10 {
 		if err := handle.Exec("INSERT INTO notes (body) VALUES (?)", fmt.Sprintf("wal note %d", i)).Error; err != nil {
-			t.Fatalf("写入 notes：%v", err)
+			t.Fatalf("insert notes: %v", err)
 		}
 	}
 	if info, err := os.Stat(src + "-wal"); err != nil {
-		t.Fatalf("源库没有留下 WAL：%v", err)
+		t.Fatalf("source database left no WAL: %v", err)
 	} else if info.Size() == 0 {
-		t.Fatalf("源库的 WAL 是空的")
+		t.Fatalf("source database WAL is empty")
 	}
 
 	dst := filepath.Join(t.TempDir(), "state.db")
@@ -83,20 +83,20 @@ func TestDBCheckHealthyCrashWAL(t *testing.T) {
 		t.Fatalf("checkDatabase: %v", err)
 	}
 	if after := dbCheckTestRead(t, dst); !bytes.Equal(dbBefore, after) {
-		t.Errorf("崩溃 WAL 场景：检查之后数据库文件的字节变了")
+		t.Errorf("crash WAL case: database file bytes changed after check")
 	}
 	if after := dbCheckTestRead(t, dst+"-wal"); !bytes.Equal(walBefore, after) {
-		t.Errorf("崩溃 WAL 场景：检查之后 WAL 的字节变了")
+		t.Errorf("crash WAL case: WAL bytes changed after check")
 	}
 
 	readHandle, readPool := dbCheckTestOpenDSN(t, readOnlyDatabaseDSN(dst))
 	defer dbCheckTestClose(t, readPool)
 	var body string
 	if err := readHandle.Raw("SELECT body FROM notes WHERE id = 1").Scan(&body).Error; err != nil {
-		t.Fatalf("读取 WAL 里的内容：%v", err)
+		t.Fatalf("read content from WAL: %v", err)
 	}
 	if body != "wal note 0" {
-		t.Errorf("WAL 里的内容 = %q，想要 %q", body, "wal note 0")
+		t.Errorf("WAL content = %q, want %q", body, "wal note 0")
 	}
 }
 
@@ -111,7 +111,7 @@ func TestDBCheckNewDatabase(t *testing.T) {
 			t.Fatalf("checkDatabase: %v", err)
 		}
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("对不存在的数据库检查之后 stat 得到 %v，想要仍然不存在", err)
+			t.Errorf("stat after checking missing database = %v, want still missing", err)
 		}
 	})
 
@@ -119,13 +119,13 @@ func TestDBCheckNewDatabase(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "state.db")
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatalf("建立空数据库文件：%v", err)
+			t.Fatalf("create empty database file: %v", err)
 		}
 		if err := checkDatabase(context.Background(), path, nil); err != nil {
 			t.Fatalf("checkDatabase: %v", err)
 		}
 		if got := dbCheckTestRead(t, path); len(got) != 0 {
-			t.Errorf("空数据库文件被写入了 %d 字节", len(got))
+			t.Errorf("empty database file received %d bytes", len(got))
 		}
 	})
 
@@ -133,19 +133,19 @@ func TestDBCheckNewDatabase(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "state.db")
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatalf("建立空数据库文件：%v", err)
+			t.Fatalf("create empty database file: %v", err)
 		}
 		if err := os.WriteFile(path+"-wal", nil, 0o600); err != nil {
-			t.Fatalf("建立空 WAL 文件：%v", err)
+			t.Fatalf("create empty WAL file: %v", err)
 		}
 		if err := checkDatabase(context.Background(), path, nil); err != nil {
 			t.Fatalf("checkDatabase: %v", err)
 		}
 		if got := dbCheckTestRead(t, path); len(got) != 0 {
-			t.Errorf("空数据库文件被写入了 %d 字节", len(got))
+			t.Errorf("empty database file received %d bytes", len(got))
 		}
 		if got := dbCheckTestRead(t, path+"-wal"); len(got) != 0 {
-			t.Errorf("空 WAL 被写入了 %d 字节", len(got))
+			t.Errorf("empty WAL received %d bytes", len(got))
 		}
 	})
 
@@ -153,20 +153,20 @@ func TestDBCheckNewDatabase(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "state.db")
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatalf("建立空数据库文件：%v", err)
+			t.Fatalf("create empty database file: %v", err)
 		}
 		journal := bytes.Repeat([]byte("j"), 512)
 		if err := os.WriteFile(path+"-journal", journal, 0o600); err != nil {
-			t.Fatalf("建立回滚日志：%v", err)
+			t.Fatalf("create rollback journal: %v", err)
 		}
 		if err := checkDatabase(context.Background(), path, nil); err != nil {
-			t.Fatalf("空数据库旁边有回滚日志时 checkDatabase 失败了：%v", err)
+			t.Fatalf("checkDatabase failed with a rollback journal beside an empty database: %v", err)
 		}
 		if got := dbCheckTestRead(t, path); len(got) != 0 {
-			t.Errorf("空数据库文件被写入了 %d 字节", len(got))
+			t.Errorf("empty database file received %d bytes", len(got))
 		}
 		if got := dbCheckTestRead(t, path+"-journal"); !bytes.Equal(journal, got) {
-			t.Errorf("检查之后回滚日志的字节变了")
+			t.Errorf("rollback journal bytes changed after check")
 		}
 	})
 
@@ -174,26 +174,26 @@ func TestDBCheckNewDatabase(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "state.db")
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatalf("建立空数据库文件：%v", err)
+			t.Fatalf("create empty database file: %v", err)
 		}
 		if err := os.WriteFile(path+"-wal", nil, 0o600); err != nil {
-			t.Fatalf("建立空 WAL 文件：%v", err)
+			t.Fatalf("create empty WAL file: %v", err)
 		}
 		journal := bytes.Repeat([]byte("j"), 512)
 		if err := os.WriteFile(path+"-journal", journal, 0o600); err != nil {
-			t.Fatalf("建立回滚日志：%v", err)
+			t.Fatalf("create rollback journal: %v", err)
 		}
 		if err := checkDatabase(context.Background(), path, nil); err != nil {
-			t.Fatalf("空数据库和空 WAL 旁边有回滚日志时 checkDatabase 失败了：%v", err)
+			t.Fatalf("checkDatabase failed with a rollback journal beside an empty database and WAL: %v", err)
 		}
 		if got := dbCheckTestRead(t, path); len(got) != 0 {
-			t.Errorf("空数据库文件被写入了 %d 字节", len(got))
+			t.Errorf("empty database file received %d bytes", len(got))
 		}
 		if got := dbCheckTestRead(t, path+"-wal"); len(got) != 0 {
-			t.Errorf("空 WAL 被写入了 %d 字节", len(got))
+			t.Errorf("empty WAL received %d bytes", len(got))
 		}
 		if got := dbCheckTestRead(t, path+"-journal"); !bytes.Equal(journal, got) {
-			t.Errorf("检查之后回滚日志的字节变了")
+			t.Errorf("rollback journal bytes changed after check")
 		}
 	})
 
@@ -204,26 +204,26 @@ func TestDBCheckNewDatabase(t *testing.T) {
 		dbBefore := dbCheckTestRead(t, path)
 		journal := bytes.Repeat([]byte("j"), 512)
 		if err := os.WriteFile(path+"-journal", journal, 0o600); err != nil {
-			t.Fatalf("建立回滚日志：%v", err)
+			t.Fatalf("create rollback journal: %v", err)
 		}
 		err := checkDatabase(context.Background(), path, nil)
 		if err == nil {
-			t.Fatalf("非空数据库旁边有回滚日志时 checkDatabase 成功了")
+			t.Fatalf("checkDatabase succeeded with a rollback journal beside a non-empty database")
 		}
 		var corrupt *corruptError
 		if errors.As(err, &corrupt) {
-			t.Fatalf("回滚日志被报成了损坏：%v", err)
+			t.Fatalf("rollback journal was reported as corruption: %v", err)
 		}
-		for _, want := range []string{path, path + "-journal", "中断", "移走"} {
+		for _, want := range []string{path, path + "-journal", "interrupted", "Move"} {
 			if !strings.Contains(err.Error(), want) {
-				t.Errorf("错误说明 %q 里没有 %q", err.Error(), want)
+				t.Errorf("error %q does not contain %q", err.Error(), want)
 			}
 		}
 		if after := dbCheckTestRead(t, path); !bytes.Equal(dbBefore, after) {
-			t.Errorf("检查之后数据库文件字节变了")
+			t.Errorf("database file bytes changed after check")
 		}
 		if after := dbCheckTestRead(t, path+"-journal"); !bytes.Equal(journal, after) {
-			t.Errorf("检查之后回滚日志字节变了")
+			t.Errorf("rollback journal bytes changed after check")
 		}
 	})
 
@@ -231,18 +231,18 @@ func TestDBCheckNewDatabase(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "state.db")
 		if err := os.WriteFile(path, []byte{'x'}, 0o600); err != nil {
-			t.Fatalf("建立一字节的数据库文件：%v", err)
+			t.Fatalf("create one-byte database file: %v", err)
 		}
 		err := checkDatabase(context.Background(), path, nil)
 		if err == nil {
-			t.Fatalf("1 字节的数据库文件被当成了新建数据库")
+			t.Fatalf("one-byte database file was treated as a new database")
 		}
 		var corrupt *corruptError
 		if !errors.As(err, &corrupt) {
-			t.Fatalf("1 字节的数据库文件返回 %T：%v，想要 corruptError", err, err)
+			t.Fatalf("one-byte database file returned %T: %v, want corruptError", err, err)
 		}
 		if after := dbCheckTestRead(t, path); !bytes.Equal([]byte{'x'}, after) {
-			t.Errorf("1 字节的数据库文件被改动了")
+			t.Errorf("one-byte database file was changed")
 		}
 	})
 
@@ -250,35 +250,35 @@ func TestDBCheckNewDatabase(t *testing.T) {
 		t.Parallel()
 		path := dbCheckTestCopyUncheckpointed(t, func(handle *gorm.DB) {
 			if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-				t.Fatalf("建立 notes 表：%v", err)
+				t.Fatalf("create notes table: %v", err)
 			}
 			if err := handle.Exec("INSERT INTO notes(body) VALUES (?)", "wal content").Error; err != nil {
-				t.Fatalf("写入 notes：%v", err)
+				t.Fatalf("insert notes: %v", err)
 			}
 		})
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatalf("把数据库文件截成 0 字节：%v", err)
+			t.Fatalf("truncate database file to 0 bytes: %v", err)
 		}
 		walBefore := dbCheckTestRead(t, path+"-wal")
 		if len(walBefore) == 0 {
-			t.Fatalf("WAL 是空的，无法测试有内容的 WAL")
+			t.Fatalf("WAL is empty; cannot test a non-empty WAL")
 		}
 		err := checkDatabase(context.Background(), path, nil)
 		if err == nil {
-			t.Fatalf("0 字节的数据库旁边有非空 WAL 时 checkDatabase 成功了")
+			t.Fatalf("checkDatabase succeeded with a non-empty WAL beside a 0-byte database")
 		}
 		var corrupt *corruptError
 		if !errors.As(err, &corrupt) {
-			t.Fatalf("0 字节数据库加非空 WAL 返回 %T：%v，想要 corruptError", err, err)
+			t.Fatalf("0-byte database with non-empty WAL returned %T: %v, want corruptError", err, err)
 		}
 		if corrupt.Path != path {
-			t.Errorf("corruptError.Path = %q，想要 %q", corrupt.Path, path)
+			t.Errorf("corruptError.Path = %q, want %q", corrupt.Path, path)
 		}
 		if after := dbCheckTestRead(t, path); len(after) != 0 {
-			t.Errorf("数据库文件被写入了 %d 字节", len(after))
+			t.Errorf("database file received %d bytes", len(after))
 		}
 		if after := dbCheckTestRead(t, path+"-wal"); !bytes.Equal(walBefore, after) {
-			t.Errorf("检查之后 WAL 的字节变了")
+			t.Errorf("WAL bytes changed after check")
 		}
 	})
 }
@@ -293,33 +293,33 @@ func TestDBCheckCorruptHeader(t *testing.T) {
 	text := bytes.Repeat([]byte("not sqlite "), len(data)/len("not sqlite ")+1)
 	copy(data, text)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("覆盖数据库文件头：%v", err)
+		t.Fatalf("overwrite database file header: %v", err)
 	}
 
 	err := checkDatabase(context.Background(), path, nil)
 	if err == nil {
-		t.Fatalf("覆盖文件头之后 checkDatabase 成功了")
+		t.Fatalf("checkDatabase succeeded after overwriting the file header")
 	}
 	var corrupt *corruptError
 	if !errors.As(err, &corrupt) {
-		t.Fatalf("覆盖文件头返回 %T：%v，想要 corruptError", err, err)
+		t.Fatalf("overwriting the file header returned %T: %v, want corruptError", err, err)
 	}
 	if corrupt.Path != path {
-		t.Errorf("corruptError.Path = %q，想要 %q", corrupt.Path, path)
+		t.Errorf("corruptError.Path = %q, want %q", corrupt.Path, path)
 	}
 	if corrupt.Reason == "" {
-		t.Errorf("corruptError.Reason 为空")
+		t.Errorf("corruptError.Reason is empty")
 	}
-	for _, want := range []string{path, corrupt.Reason, "没有改动", "state.db", "state.db-wal", "state.db-shm", "空的账"} {
+	for _, want := range []string{path, corrupt.Reason, "not changed", "state.db", "state.db-wal", "state.db-shm", "empty ledger"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("错误说明 %q 里没有 %q", err.Error(), want)
+			t.Errorf("error %q does not contain %q", err.Error(), want)
 		}
 	}
 	if after := dbCheckTestRead(t, path); !bytes.Equal(data, after) {
-		t.Errorf("损坏的数据库文件被改动了")
+		t.Errorf("corrupt database file was changed")
 	}
 	if wal, exists := dbCheckTestReadIfExists(t, path+"-wal"); exists && len(wal) != 0 {
-		t.Errorf("检查之后多出的 WAL 不是空的：%d 字节", len(wal))
+		t.Errorf("extra WAL is not empty after check: %d bytes", len(wal))
 	}
 }
 
@@ -331,30 +331,30 @@ func TestDBCheckTruncatedFile(t *testing.T) {
 	dbCheckTestCreateLargeDB(t, path, 120)
 	data := dbCheckTestRead(t, path)
 	if len(data) <= 2*4096 {
-		t.Fatalf("数据库只有 %d 字节，不足以截短成多页损坏", len(data))
+		t.Fatalf("database is only %d bytes, too small to truncate into multi-page corruption", len(data))
 	}
 	truncated := data[:len(data)/2]
 	if err := os.WriteFile(path, truncated, 0o600); err != nil {
-		t.Fatalf("截短数据库：%v", err)
+		t.Fatalf("truncate database: %v", err)
 	}
 
 	err := checkDatabase(context.Background(), path, nil)
 	if err == nil {
-		t.Fatalf("截短之后 checkDatabase 成功了")
+		t.Fatalf("checkDatabase succeeded after truncation")
 	}
 	var corrupt *corruptError
 	if !errors.As(err, &corrupt) {
-		t.Fatalf("截短文件返回 %T：%v，想要 corruptError", err, err)
+		t.Fatalf("truncated file returned %T: %v, want corruptError", err, err)
 	}
 	lower := strings.ToLower(corrupt.Reason)
 	if strings.Contains(lower, "not a database") {
-		t.Errorf("截短的库被报成不是数据库：%q", corrupt.Reason)
+		t.Errorf("truncated database was reported as not a database: %q", corrupt.Reason)
 	}
 	if !strings.Contains(lower, "malformed") && !strings.Contains(corrupt.Reason, "11") {
-		t.Errorf("截短库的原因 %q 看不出错误码 11", corrupt.Reason)
+		t.Errorf("truncated database reason %q does not show error code 11", corrupt.Reason)
 	}
 	if after := dbCheckTestRead(t, path); !bytes.Equal(truncated, after) {
-		t.Errorf("截短的数据库文件被改动了")
+		t.Errorf("truncated database file was changed")
 	}
 }
 
@@ -366,7 +366,7 @@ func TestDBCheckCorruptMiddlePage(t *testing.T) {
 	dbCheckTestCreateLargeDB(t, path, 200)
 	data := dbCheckTestRead(t, path)
 	if len(data) <= 3*4096 {
-		t.Fatalf("数据库只有 %d 字节，没有中间页可覆盖", len(data))
+		t.Fatalf("database is only %d bytes, no middle page to overwrite", len(data))
 	}
 	page := make([]byte, 4096)
 	for i := range page {
@@ -374,25 +374,25 @@ func TestDBCheckCorruptMiddlePage(t *testing.T) {
 	}
 	copy(data[2*4096:], page)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("覆盖中间一页：%v", err)
+		t.Fatalf("overwrite middle page: %v", err)
 	}
 
 	err := checkDatabase(context.Background(), path, nil)
 	if err == nil {
-		t.Fatalf("覆盖中间一页之后 checkDatabase 成功了")
+		t.Fatalf("checkDatabase succeeded after overwriting the middle page")
 	}
 	var corrupt *corruptError
 	if !errors.As(err, &corrupt) {
-		t.Fatalf("覆盖中间一页返回 %T：%v，想要 corruptError", err, err)
+		t.Fatalf("overwriting the middle page returned %T: %v, want corruptError", err, err)
 	}
 	if corrupt.Reason == "" || corrupt.Reason == "ok" {
-		t.Errorf("corruptError.Reason = %q，想要第一条完整性检查原因", corrupt.Reason)
+		t.Errorf("corruptError.Reason = %q, want the first integrity check reason", corrupt.Reason)
 	}
 	if strings.Contains(strings.ToLower(corrupt.Reason), "not a database") {
-		t.Errorf("覆盖中间一页被报成不是数据库：%q", corrupt.Reason)
+		t.Errorf("overwriting the middle page was reported as not a database: %q", corrupt.Reason)
 	}
 	if after := dbCheckTestRead(t, path); !bytes.Equal(data, after) {
-		t.Errorf("损坏的数据库文件被改动了")
+		t.Errorf("corrupt database file was changed")
 	}
 }
 
@@ -403,29 +403,29 @@ func TestDBCheckCorruptWithWALBytesUnchanged(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "state.db")
 	handle, pool := dbCheckTestOpenDSN(t, dbtx.DSN(src))
 	if err := handle.Exec("CREATE TABLE small (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 small 表：%v", err)
+		t.Fatalf("create small table: %v", err)
 	}
 	if err := handle.Exec("CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 big 表：%v", err)
+		t.Fatalf("create big table: %v", err)
 	}
 	if err := handle.Exec("INSERT INTO small (body) VALUES (?)", "small old").Error; err != nil {
-		t.Fatalf("写入 small：%v", err)
+		t.Fatalf("insert into small: %v", err)
 	}
 	for range 40 {
 		if err := handle.Exec("INSERT INTO big (body) VALUES (?)", strings.Repeat("z", 1000)).Error; err != nil {
-			t.Fatalf("写入 big：%v", err)
+			t.Fatalf("insert into big: %v", err)
 		}
 	}
 	dbCheckTestClose(t, pool)
 
 	writer, writePool := dbCheckTestOpenUncheckpointed(t, src)
 	if err := writer.Exec("INSERT INTO small (body) VALUES (?)", "small new").Error; err != nil {
-		t.Fatalf("写入 small 产生 WAL：%v", err)
+		t.Fatalf("writing small produced WAL: %v", err)
 	}
 	if info, err := os.Stat(src + "-wal"); err != nil {
-		t.Fatalf("源库没有留下 WAL：%v", err)
+		t.Fatalf("source database left no WAL: %v", err)
 	} else if info.Size() == 0 {
-		t.Fatalf("源库的 WAL 是空的")
+		t.Fatalf("source database WAL is empty")
 	}
 
 	dst := filepath.Join(t.TempDir(), "state.db")
@@ -435,7 +435,7 @@ func TestDBCheckCorruptWithWALBytesUnchanged(t *testing.T) {
 
 	data := dbCheckTestRead(t, dst)
 	if len(data) <= 3*4096 {
-		t.Fatalf("数据库只有 %d 字节，没有中间页可覆盖", len(data))
+		t.Fatalf("database is only %d bytes, no middle page to overwrite", len(data))
 	}
 	page := make([]byte, 4096)
 	for i := range page {
@@ -443,24 +443,24 @@ func TestDBCheckCorruptWithWALBytesUnchanged(t *testing.T) {
 	}
 	copy(data[2*4096:], page)
 	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		t.Fatalf("覆盖带 WAL 库的中间一页：%v", err)
+		t.Fatalf("overwrite middle page of database with WAL: %v", err)
 	}
 	dbBefore := dbCheckTestRead(t, dst)
 	walBefore := dbCheckTestRead(t, dst+"-wal")
 
 	err := checkDatabase(context.Background(), dst, nil)
 	if err == nil {
-		t.Fatalf("带 WAL 的损坏库检查成功了")
+		t.Fatalf("check succeeded on corrupt database with WAL")
 	}
 	var corrupt *corruptError
 	if !errors.As(err, &corrupt) {
-		t.Fatalf("带 WAL 的损坏库返回 %T：%v，想要 corruptError", err, err)
+		t.Fatalf("corrupt database with WAL returned %T: %v, want corruptError", err, err)
 	}
 	if after := dbCheckTestRead(t, dst); !bytes.Equal(dbBefore, after) {
-		t.Errorf("检查之后损坏库的数据库文件字节变了")
+		t.Errorf("corrupt database file bytes changed after check")
 	}
 	if after := dbCheckTestRead(t, dst+"-wal"); !bytes.Equal(walBefore, after) {
-		t.Errorf("检查之后损坏库的 WAL 字节变了")
+		t.Errorf("corrupt database WAL bytes changed after check")
 	}
 }
 
@@ -471,15 +471,15 @@ func TestDBCheckMovedDatabaseStaleWAL(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "state.db")
 	handle, pool := dbCheckTestOpenUncheckpointed(t, src)
 	if err := handle.Exec("CREATE TABLE oldtable (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 oldtable：%v", err)
+		t.Fatalf("create oldtable: %v", err)
 	}
 	if err := handle.Exec("INSERT INTO oldtable (body) VALUES (?)", "old data").Error; err != nil {
-		t.Fatalf("写入 oldtable：%v", err)
+		t.Fatalf("insert into oldtable: %v", err)
 	}
 	if info, err := os.Stat(src + "-wal"); err != nil {
-		t.Fatalf("源库没有留下 WAL：%v", err)
+		t.Fatalf("source database left no WAL: %v", err)
 	} else if info.Size() == 0 {
-		t.Fatalf("源库的 WAL 是空的")
+		t.Fatalf("source database WAL is empty")
 	}
 
 	dst := filepath.Join(t.TempDir(), "state.db")
@@ -487,62 +487,62 @@ func TestDBCheckMovedDatabaseStaleWAL(t *testing.T) {
 	dbCheckTestClose(t, pool)
 
 	if err := checkDatabase(context.Background(), dst, nil); err != nil {
-		t.Fatalf("数据库移走只剩 WAL 时 checkDatabase 失败：%v", err)
+		t.Fatalf("checkDatabase failed when only WAL remained after moving database: %v", err)
 	}
 
 	newHandle, newPool := dbCheckTestOpenDSN(t, dbtx.DSN(dst))
 	defer dbCheckTestClose(t, newPool)
 	var tables []string
 	if err := newHandle.Raw("SELECT name FROM sqlite_master WHERE type = 'table'").Scan(&tables).Error; err != nil {
-		t.Fatalf("查询新建库的表：%v", err)
+		t.Fatalf("query tables of new database: %v", err)
 	}
 	if len(tables) != 0 {
-		t.Errorf("新建的库有表 %v，旧 WAL 被用上了", tables)
+		t.Errorf("new database has tables %v; old WAL was used", tables)
 	}
 	if err := newHandle.Exec("CREATE TABLE newtable (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-		t.Fatalf("在新建的库里建表：%v", err)
+		t.Fatalf("create table in new database: %v", err)
 	}
 	if err := newHandle.Exec("INSERT INTO newtable (body) VALUES (?)", "new data").Error; err != nil {
-		t.Fatalf("在新建的库里写入：%v", err)
+		t.Fatalf("insert into new database: %v", err)
 	}
 	var body string
 	if err := newHandle.Raw("SELECT body FROM newtable LIMIT 1").Scan(&body).Error; err != nil {
-		t.Fatalf("读取新建的库：%v", err)
+		t.Fatalf("read new database: %v", err)
 	}
 	if body != "new data" {
-		t.Errorf("新建的库读出的内容 = %q，想要 %q", body, "new data")
+		t.Errorf("content read from new database = %q, want %q", body, "new data")
 	}
 }
 
-// TestDBCheckSpecialPath checks that a database path with spaces, Chinese characters and a question mark is handled and named correctly.
+// TestDBCheckSpecialPath checks that a database path with spaces, non-ASCII characters and a question mark is handled and named correctly.
 func TestDBCheckSpecialPath(t *testing.T) {
 	t.Parallel()
 
-	dir := filepath.Join(t.TempDir(), "数据 目录 ?")
+	dir := filepath.Join(t.TempDir(), "data café dir ?")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("建立特殊路径目录：%v", err)
+		t.Fatalf("create special path directory: %v", err)
 	}
-	path := filepath.Join(dir, "state 账 ? 库.db")
+	path := filepath.Join(dir, "state café ledger ?.db")
 	dbCheckTestCreateDB(t, path, true, []migrationID{{Module: "ledger", File: "0001_init.sql"}}, 5)
 	if err := checkDatabase(context.Background(), path, []migrationID{{Module: "ledger", File: "0001_init.sql"}}); err != nil {
-		t.Fatalf("特殊路径 checkDatabase: %v", err)
+		t.Fatalf("special path checkDatabase: %v", err)
 	}
 
 	data := dbCheckTestRead(t, path)
 	copy(data, bytes.Repeat([]byte("not sqlite "), len(data)/len("not sqlite ")+1))
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("覆盖特殊路径数据库的文件头：%v", err)
+		t.Fatalf("overwrite file header of special path database: %v", err)
 	}
 	err := checkDatabase(context.Background(), path, nil)
 	var corrupt *corruptError
 	if !errors.As(err, &corrupt) {
-		t.Fatalf("特殊路径损坏库返回 %T：%v，想要 corruptError", err, err)
+		t.Fatalf("special path corrupt database returned %T: %v, want corruptError", err, err)
 	}
 	if corrupt.Path != path {
-		t.Errorf("corruptError.Path = %q，想要 %q", corrupt.Path, path)
+		t.Errorf("corruptError.Path = %q, want %q", corrupt.Path, path)
 	}
 	if !strings.Contains(err.Error(), path) {
-		t.Errorf("错误说明 %q 里没有完整路径 %q", err.Error(), path)
+		t.Errorf("error %q does not contain full path %q", err.Error(), path)
 	}
 }
 
@@ -626,33 +626,33 @@ func TestDBCheckMigrationRecords(t *testing.T) {
 				}
 			} else {
 				if err == nil {
-					t.Fatalf("checkDatabase 通过了，想要 unknownMigrationError")
+					t.Fatalf("checkDatabase succeeded, want unknownMigrationError")
 				}
 				var unknown *unknownMigrationError
 				if !errors.As(err, &unknown) {
-					t.Fatalf("checkDatabase 返回 %T：%v，想要 unknownMigrationError", err, err)
+					t.Fatalf("checkDatabase returned %T: %v, want unknownMigrationError", err, err)
 				}
 				if unknown.Path != path {
-					t.Errorf("unknownMigrationError.Path = %q，想要 %q", unknown.Path, path)
+					t.Errorf("unknownMigrationError.Path = %q, want %q", unknown.Path, path)
 				}
 				if !reflect.DeepEqual(unknown.Unknown, c.wantUnknown) {
-					t.Errorf("Unknown = %+v，想要 %+v", unknown.Unknown, c.wantUnknown)
+					t.Errorf("Unknown = %+v, want %+v", unknown.Unknown, c.wantUnknown)
 				}
 				for _, id := range c.wantUnknown {
 					for _, want := range []string{id.Module, id.File} {
 						if !strings.Contains(err.Error(), want) {
-							t.Errorf("错误说明 %q 里没有 %q", err.Error(), want)
+							t.Errorf("error %q does not contain %q", err.Error(), want)
 						}
 					}
 				}
-				for _, want := range []string{"没有改动数据库", "新版本"} {
+				for _, want := range []string{"not changed", "newer version"} {
 					if !strings.Contains(err.Error(), want) {
-						t.Errorf("错误说明 %q 里没有 %q", err.Error(), want)
+						t.Errorf("error %q does not contain %q", err.Error(), want)
 					}
 				}
 			}
 			if after := dbCheckTestRead(t, path); !bytes.Equal(before, after) {
-				t.Errorf("检查之后数据库文件的字节变了")
+				t.Errorf("database file bytes changed after check")
 			}
 		})
 	}
@@ -703,7 +703,7 @@ func TestDBCheckDeclaredMigrations(t *testing.T) {
 		{Module: "notify", File: "0001_notices.sql"},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("declaredMigrations = %+v，想要 %+v", got, want)
+		t.Errorf("declaredMigrations = %+v, want %+v", got, want)
 	}
 
 	t.Run("invalid entry", func(t *testing.T) {
@@ -715,7 +715,7 @@ func TestDBCheckDeclaredMigrations(t *testing.T) {
 			}}},
 		}})
 		if err == nil {
-			t.Fatalf("declaredMigrations 接受了非 .sql 文件")
+			t.Fatalf("declaredMigrations accepted a non-.sql file")
 		}
 	})
 }
@@ -779,41 +779,41 @@ func TestDBCheckConfirmCorruption(t *testing.T) {
 			read := func(_ context.Context, filePath string) error {
 				readPaths = append(readPaths, filePath)
 				if c.readErr != nil {
-					return fmt.Errorf("读取数据库文件 %s 失败：%w", filePath, c.readErr)
+					return fmt.Errorf("read database file %s: %w", filePath, c.readErr)
 				}
 				return nil
 			}
 			err := confirmCorruption(context.Background(), path, check, read)
 			if checks != c.wantChecks {
-				t.Errorf("检查次数 = %d，想要 %d", checks, c.wantChecks)
+				t.Errorf("check count = %d, want %d", checks, c.wantChecks)
 			}
 			var wantPaths []string
 			if c.wantReads > 0 {
 				wantPaths = []string{path, path + "-wal"}[:c.wantReads]
 			}
 			if !reflect.DeepEqual(readPaths, wantPaths) {
-				t.Errorf("普通读的路径 = %q，想要 %q", readPaths, wantPaths)
+				t.Errorf("ordinary read paths = %q, want %q", readPaths, wantPaths)
 			}
 			if c.wantErr != nil {
 				if !errors.Is(err, c.wantErr) {
-					t.Fatalf("confirmCorruption = %v，想要包含 %v", err, c.wantErr)
+					t.Fatalf("confirmCorruption = %v, want it to contain %v", err, c.wantErr)
 				}
 				var corrupt *corruptError
 				if errors.As(err, &corrupt) {
-					t.Fatalf("读不通被报成了损坏：%v", err)
+					t.Fatalf("read failure was reported as corruption: %v", err)
 				}
 				if !strings.Contains(err.Error(), path) {
-					t.Errorf("错误 %q 没有写明路径 %q", err, path)
+					t.Errorf("error %q does not name path %q", err, path)
 				}
 				return
 			}
 			if c.wantCorrupt {
 				var corrupt *corruptError
 				if !errors.As(err, &corrupt) {
-					t.Fatalf("confirmCorruption 返回 %T：%v，想要 corruptError", err, err)
+					t.Fatalf("confirmCorruption returned %T: %v, want corruptError", err, err)
 				}
 				if corrupt.Path != path || corrupt.Reason != c.wantReason {
-					t.Errorf("corruptError = %+v，想要 path %q、reason %q", corrupt, path, c.wantReason)
+					t.Errorf("corruptError = %+v, want path %q, reason %q", corrupt, path, c.wantReason)
 				}
 				return
 			}
@@ -833,28 +833,28 @@ func TestDBCheckHotJournalNotCorrupt(t *testing.T) {
 	journalPath := path + "-journal"
 	journalBefore := dbCheckTestRead(t, journalPath)
 	if len(journalBefore) == 0 {
-		t.Fatalf("回滚日志是空的")
+		t.Fatalf("rollback journal is empty")
 	}
 
 	err := checkDatabase(context.Background(), path, nil)
 	if err == nil {
-		t.Fatalf("有未回滚的回滚日志时 checkDatabase 成功了")
+		t.Fatalf("checkDatabase succeeded with an unrolled-back journal")
 	}
 	var corrupt *corruptError
 	if errors.As(err, &corrupt) {
-		t.Fatalf("中断首次启动留下的回滚日志被报成了损坏：%v", err)
+		t.Fatalf("journal left by interrupted first startup was reported as corruption: %v", err)
 	}
 	text := err.Error()
-	for _, want := range []string{path, journalPath, "中断", "移走"} {
+	for _, want := range []string{path, journalPath, "interrupted", "Move"} {
 		if !strings.Contains(text, want) {
-			t.Errorf("错误说明 %q 里没有 %q", text, want)
+			t.Errorf("error %q does not contain %q", text, want)
 		}
 	}
 	if after := dbCheckTestRead(t, path); !bytes.Equal(dbBefore, after) {
-		t.Errorf("检查之后数据库文件字节变了")
+		t.Errorf("database file bytes changed after check")
 	}
 	if after := dbCheckTestRead(t, journalPath); !bytes.Equal(journalBefore, after) {
-		t.Errorf("检查之后回滚日志字节变了")
+		t.Errorf("rollback journal bytes changed after check")
 	}
 }
 
@@ -871,35 +871,35 @@ func dbCheckTestCopyWithHotJournal(t *testing.T) string {
 		}
 	}()
 	if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 notes 表：%v", err)
+		t.Fatalf("create notes table: %v", err)
 	}
 	for i := range 20 {
 		if err := handle.Exec("INSERT INTO notes(body) VALUES (?)", fmt.Sprintf("%04d-%s", i, strings.Repeat("a", 1000))).Error; err != nil {
-			t.Fatalf("写入 notes：%v", err)
+			t.Fatalf("insert notes: %v", err)
 		}
 	}
 	if err := handle.Exec("PRAGMA cache_size=1").Error; err != nil {
-		t.Fatalf("设置 cache_size：%v", err)
+		t.Fatalf("set cache_size: %v", err)
 	}
 	tx := handle.Begin()
 	if tx.Error != nil {
-		t.Fatalf("开始事务：%v", tx.Error)
+		t.Fatalf("begin transaction: %v", tx.Error)
 	}
 	if err := tx.Exec("UPDATE notes SET body = ?", strings.Repeat("b", 4000)).Error; err != nil {
-		t.Fatalf("事务中写入：%v", err)
+		t.Fatalf("insert in transaction: %v", err)
 	}
 	info, err := os.Stat(src + "-journal")
 	if err != nil {
-		t.Fatalf("事务进行中没有回滚日志：%v", err)
+		t.Fatalf("no rollback journal while transaction is active: %v", err)
 	}
 	if info.Size() <= 512 {
-		t.Fatalf("事务进行中的回滚日志只有 %d 字节，没有包含原页", info.Size())
+		t.Fatalf("rollback journal during transaction is only %d bytes and does not include original page", info.Size())
 	}
 	dst := filepath.Join(t.TempDir(), "state.db")
 	dbCheckTestCopy(t, src, dst)
 	dbCheckTestCopy(t, src+"-journal", dst+"-journal")
 	if err := tx.Rollback().Error; err != nil {
-		t.Fatalf("回滚事务：%v", err)
+		t.Fatalf("rollback transaction: %v", err)
 	}
 	dbCheckTestClose(t, pool)
 	closed = true
@@ -915,7 +915,7 @@ var (
 
 func init() {
 	if err := gosqlite.RegisterDeterministicScalarFunction(dbCheckCancelProbeFunc, 1, dbCheckCancelProbe); err != nil {
-		panic(fmt.Sprintf("注册取消测试函数 %s 失败：%v", dbCheckCancelProbeFunc, err))
+		panic(fmt.Sprintf("failed to register cancel test function %s: %v", dbCheckCancelProbeFunc, err))
 	}
 }
 
@@ -956,20 +956,20 @@ func TestDBCheckCancelDuringIntegrityCheck(t *testing.T) {
 	err := checkDatabase(ctx, path, nil)
 	elapsed := time.Since(start)
 	if err == nil {
-		t.Fatalf("取消后 checkDatabase 成功了")
+		t.Fatalf("checkDatabase succeeded after cancellation")
 	}
 	var corrupt *corruptError
 	if errors.As(err, &corrupt) {
-		t.Fatalf("取消被报成了数据库损坏：%v", err)
+		t.Fatalf("cancellation was reported as database corruption: %v", err)
 	}
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("取消后的错误 = %v，想要 context.Canceled", err)
+		t.Fatalf("error after cancellation = %v, want context.Canceled", err)
 	}
 	if elapsed > 4*time.Second {
-		t.Errorf("取消后用了 %v 才返回，想要很快返回", elapsed)
+		t.Errorf("took %v to return after cancellation, want a quick return", elapsed)
 	}
 	if after := dbCheckTestRead(t, path); !bytes.Equal(before, after) {
-		t.Errorf("取消之后数据库文件字节变了")
+		t.Errorf("database file bytes changed after cancellation")
 	}
 }
 
@@ -978,13 +978,13 @@ func dbCheckTestCreateCancelDB(t *testing.T, path string) {
 	handle, pool := dbCheckTestOpenDSN(t, dbtx.DSN(path))
 	defer dbCheckTestClose(t, pool)
 	if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 notes 表：%v", err)
+		t.Fatalf("create notes table: %v", err)
 	}
 	if err := handle.Exec("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 20) INSERT INTO notes(body) SELECT printf('%064d', x) FROM seq").Error; err != nil {
-		t.Fatalf("写入 notes：%v", err)
+		t.Fatalf("insert notes: %v", err)
 	}
 	if err := handle.Exec("CREATE INDEX idx_notes_probe ON notes(" + dbCheckCancelProbeFunc + "(body))").Error; err != nil {
-		t.Fatalf("建立表达式索引：%v", err)
+		t.Fatalf("create expression index: %v", err)
 	}
 }
 
@@ -996,28 +996,28 @@ func TestDBCheckUnsupportedFileFormatCorrupt(t *testing.T) {
 	dbCheckTestCreateDB(t, path, false, nil, 5)
 	data := dbCheckTestRead(t, path)
 	if len(data) <= 47 {
-		t.Fatalf("数据库文件只有 %d 字节", len(data))
+		t.Fatalf("database file is only %d bytes", len(data))
 	}
 	data[47] = 0xee
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("改写文件头的格式号：%v", err)
+		t.Fatalf("rewrite format number in file header: %v", err)
 	}
 	err := checkDatabase(context.Background(), path, nil)
 	if err == nil {
-		t.Fatalf("格式号损坏的数据库检查成功了")
+		t.Fatalf("check succeeded on database with corrupt format number")
 	}
 	var corrupt *corruptError
 	if !errors.As(err, &corrupt) {
-		t.Fatalf("格式号损坏返回 %T：%v，想要 corruptError", err, err)
+		t.Fatalf("corrupt format number returned %T: %v, want corruptError", err, err)
 	}
 	if corrupt.Path != path {
-		t.Errorf("corruptError.Path = %q，想要 %q", corrupt.Path, path)
+		t.Errorf("corruptError.Path = %q, want %q", corrupt.Path, path)
 	}
 	if !strings.Contains(strings.ToLower(corrupt.Reason), "unsupported file format") {
-		t.Errorf("corruptError.Reason = %q，想要写明 unsupported file format", corrupt.Reason)
+		t.Errorf("corruptError.Reason = %q, want it to mention unsupported file format", corrupt.Reason)
 	}
 	if after := dbCheckTestRead(t, path); !bytes.Equal(data, after) {
-		t.Errorf("检查之后损坏的数据库文件字节变了")
+		t.Errorf("corrupt database file bytes changed after check")
 	}
 }
 
@@ -1027,19 +1027,19 @@ func TestDBCheckSQLiteCorruptCodeClass(t *testing.T) {
 
 	for _, code := range []int{11, 26, 267} {
 		if !isSQLiteCorruptCode(code) {
-			t.Errorf("isSQLiteCorruptCode(%d) = false，想要 true", code)
+			t.Errorf("isSQLiteCorruptCode(%d) = false, want true", code)
 		}
 	}
 	for _, code := range []int{1, 5, 10, 14, 776, 8458} {
 		if isSQLiteCorruptCode(code) {
-			t.Errorf("isSQLiteCorruptCode(%d) = true，想要 false", code)
+			t.Errorf("isSQLiteCorruptCode(%d) = true, want false", code)
 		}
 	}
 	if !isSQLiteCorruptError(1, "SQL logic error: unsupported file format (1)") {
-		t.Errorf("unsupported file format 没有被归为损坏")
+		t.Errorf("unsupported file format was not classified as corruption")
 	}
 	if isSQLiteCorruptError(1, "SQL logic error: no such table: x (1)") {
-		t.Errorf("其他主码为 1 的错误被归为损坏")
+		t.Errorf("other errors with primary code 1 were classified as corruption")
 	}
 }
 
@@ -1106,10 +1106,10 @@ func TestDBCheckIntegrityResultClassification(t *testing.T) {
 			t.Parallel()
 			reason, corrupt := firstIntegrityFailure(c.rows)
 			if corrupt != c.wantCorrupt {
-				t.Fatalf("firstIntegrityFailure = (%q, %v)，想要 corrupt 为 %v", reason, corrupt, c.wantCorrupt)
+				t.Fatalf("firstIntegrityFailure = (%q, %v), want corrupt = %v", reason, corrupt, c.wantCorrupt)
 			}
 			if corrupt && reason != c.wantReason {
-				t.Errorf("reason = %q，想要 %q", reason, c.wantReason)
+				t.Errorf("reason = %q, want %q", reason, c.wantReason)
 			}
 		})
 	}
@@ -1121,18 +1121,18 @@ func TestDBCheckDirectoryPathNotCorrupt(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "state.db")
 	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatalf("建立目录：%v", err)
+		t.Fatalf("create directory: %v", err)
 	}
 	err := checkDatabase(context.Background(), path, nil)
 	if err == nil {
-		t.Fatalf("数据库路径是目录时 checkDatabase 成功了")
+		t.Fatalf("checkDatabase succeeded when database path is a directory")
 	}
 	var corrupt *corruptError
 	if errors.As(err, &corrupt) {
-		t.Fatalf("数据库路径是目录被报成了损坏：%v", err)
+		t.Fatalf("a directory database path was reported as corruption: %v", err)
 	}
-	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "目录") {
-		t.Errorf("错误说明 %q 没有写明目录路径和原因", err.Error())
+	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "directory") {
+		t.Errorf("error %q does not name the directory path and reason", err.Error())
 	}
 }
 
@@ -1142,23 +1142,23 @@ func TestDBCheckWALDamageAccepted(t *testing.T) {
 
 	path := dbCheckTestCopyUncheckpointed(t, func(handle *gorm.DB) {
 		if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-			t.Fatalf("建立 notes 表：%v", err)
+			t.Fatalf("create notes table: %v", err)
 		}
 		if err := handle.Exec("INSERT INTO notes(body) VALUES (?)", "wal content").Error; err != nil {
-			t.Fatalf("写入 notes：%v", err)
+			t.Fatalf("insert notes: %v", err)
 		}
 	})
 	walPath := path + "-wal"
 	wal := dbCheckTestRead(t, walPath)
 	if len(wal) == 0 {
-		t.Fatalf("WAL 是空的")
+		t.Fatalf("WAL is empty")
 	}
 	wal[0] ^= 0xff
 	if err := os.WriteFile(walPath, wal, 0o600); err != nil {
-		t.Fatalf("损坏 WAL 头：%v", err)
+		t.Fatalf("corrupt WAL header: %v", err)
 	}
 	if err := checkDatabase(context.Background(), path, nil); err != nil {
-		t.Fatalf("按裁定，WAL 损坏时完整性检查应通过：%v", err)
+		t.Fatalf("per ruling, integrity check should pass when WAL is corrupt: %v", err)
 	}
 }
 
@@ -1170,14 +1170,14 @@ func TestDBCheckWriteVersionDamageAccepted(t *testing.T) {
 	dbCheckTestCreateDB(t, path, false, nil, 5)
 	data := dbCheckTestRead(t, path)
 	if len(data) <= 18 {
-		t.Fatalf("数据库文件只有 %d 字节", len(data))
+		t.Fatalf("database file is only %d bytes", len(data))
 	}
 	data[18] = 0xee
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("改写写版本号：%v", err)
+		t.Fatalf("rewrite write version number: %v", err)
 	}
 	if err := checkDatabase(context.Background(), path, nil); err != nil {
-		t.Fatalf("按裁定，写版本号损坏时完整性检查应通过：%v", err)
+		t.Fatalf("per ruling, integrity check should pass when write version number is corrupt: %v", err)
 	}
 }
 
@@ -1186,12 +1186,12 @@ func TestDBCheckUnreadableFileNotCorrupt(t *testing.T) {
 	t.Parallel()
 
 	if os.Geteuid() == 0 {
-		t.Skip("以 root 运行时跳过：root 不受文件权限限制")
+		t.Skip("skipped when running as root: root is not limited by file permissions")
 	}
 	path := filepath.Join(t.TempDir(), "state.db")
 	dbCheckTestCreateDB(t, path, false, nil, 5)
 	if err := os.Chmod(path, 0o000); err != nil {
-		t.Fatalf("去掉数据库文件的读权限：%v", err)
+		t.Fatalf("remove read permission from database file: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = os.Chmod(path, 0o600)
@@ -1199,7 +1199,7 @@ func TestDBCheckUnreadableFileNotCorrupt(t *testing.T) {
 
 	err := checkDatabase(context.Background(), path, nil)
 	if err == nil {
-		t.Fatalf("没有读权限的数据库检查成功了")
+		t.Fatalf("check succeeded on unreadable database")
 	}
 	dbCheckTestAssertOrdinaryPermissionError(t, err, path)
 }
@@ -1209,29 +1209,29 @@ func TestDBCheckPermissionErrors(t *testing.T) {
 	t.Parallel()
 
 	if os.Geteuid() == 0 {
-		t.Skip("以 root 运行时跳过：root 不受文件权限限制")
+		t.Skip("skipped when running as root: root is not limited by file permissions")
 	}
 
 	t.Run("unreadable WAL", func(t *testing.T) {
 		t.Parallel()
 		path := dbCheckTestCopyUncheckpointed(t, func(handle *gorm.DB) {
 			if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-				t.Fatalf("建立 notes 表：%v", err)
+				t.Fatalf("create notes table: %v", err)
 			}
 			if err := handle.Exec("INSERT INTO notes(body) VALUES (?)", "wal content").Error; err != nil {
-				t.Fatalf("写入 notes：%v", err)
+				t.Fatalf("insert notes: %v", err)
 			}
 		})
 		walPath := path + "-wal"
 		if err := os.Chmod(walPath, 0o000); err != nil {
-			t.Fatalf("去掉 WAL 的读权限：%v", err)
+			t.Fatalf("remove read permission from WAL: %v", err)
 		}
 		t.Cleanup(func() {
 			_ = os.Chmod(walPath, 0o600)
 		})
 		err := checkDatabase(context.Background(), path, nil)
 		if err == nil {
-			t.Fatalf("WAL 没有读权限时 checkDatabase 成功了")
+			t.Fatalf("checkDatabase succeeded when WAL is unreadable")
 		}
 		dbCheckTestAssertOrdinaryPermissionError(t, err, walPath)
 	})
@@ -1242,14 +1242,14 @@ func TestDBCheckPermissionErrors(t *testing.T) {
 		path := filepath.Join(dir, "state.db")
 		dbCheckTestCreateDB(t, path, false, nil, 5)
 		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatalf("把数据目录设为不可写：%v", err)
+			t.Fatalf("make data directory unwritable: %v", err)
 		}
 		t.Cleanup(func() {
 			_ = os.Chmod(dir, 0o700)
 		})
 		err := checkDatabase(context.Background(), path, nil)
 		if err == nil {
-			t.Fatalf("数据目录不可写时 checkDatabase 成功了")
+			t.Fatalf("checkDatabase succeeded when data directory is unwritable")
 		}
 		dbCheckTestAssertOrdinaryPermissionError(t, err, dir)
 	})
@@ -1258,22 +1258,22 @@ func TestDBCheckPermissionErrors(t *testing.T) {
 		t.Parallel()
 		path := dbCheckTestCopyUncheckpointed(t, func(handle *gorm.DB) {
 			if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-				t.Fatalf("建立 notes 表：%v", err)
+				t.Fatalf("create notes table: %v", err)
 			}
 			if err := handle.Exec("INSERT INTO notes(body) VALUES (?)", "wal content").Error; err != nil {
-				t.Fatalf("写入 notes：%v", err)
+				t.Fatalf("insert notes: %v", err)
 			}
 		})
 		dir := filepath.Dir(path)
 		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatalf("把数据目录设为不可写：%v", err)
+			t.Fatalf("make data directory unwritable: %v", err)
 		}
 		t.Cleanup(func() {
 			_ = os.Chmod(dir, 0o700)
 		})
 		err := checkDatabase(context.Background(), path, nil)
 		if err == nil {
-			t.Fatalf("数据目录不可写且带 WAL 时 checkDatabase 成功了")
+			t.Fatalf("checkDatabase succeeded when data directory is unwritable and WAL exists")
 		}
 		dbCheckTestAssertOrdinaryPermissionError(t, err, dir)
 	})
@@ -1283,18 +1283,18 @@ func dbCheckTestAssertOrdinaryPermissionError(t *testing.T, err error, wantPath 
 	t.Helper()
 	var corrupt *corruptError
 	if errors.As(err, &corrupt) {
-		t.Fatalf("权限错误被报成了数据库损坏：%v", err)
+		t.Fatalf("permission error was reported as database corruption: %v", err)
 	}
 	text := err.Error()
 	if !strings.Contains(text, wantPath) {
-		t.Errorf("错误说明 %q 里没有实际出错的路径 %q", text, wantPath)
+		t.Errorf("error %q does not contain the actually failing path %q", text, wantPath)
 	}
 	lower := strings.ToLower(text)
 	if !errors.Is(err, fs.ErrPermission) && !strings.Contains(lower, "permission denied") {
-		t.Errorf("错误 %q 既不满足 errors.Is(fs.ErrPermission) 也不含 permission denied", text)
+		t.Errorf("error %q neither satisfies errors.Is(fs.ErrPermission) nor contains permission denied", text)
 	}
 	if strings.Contains(lower, "out of memory") {
-		t.Errorf("错误说明里出现了 out of memory：%q", text)
+		t.Errorf("error contains out of memory: %q", text)
 	}
 }
 
@@ -1309,14 +1309,14 @@ func TestDBCheckCanceledContext(t *testing.T) {
 
 	err := checkDatabase(ctx, path, nil)
 	if err == nil {
-		t.Fatalf("ctx 已取消时 checkDatabase 成功了")
+		t.Fatalf("checkDatabase succeeded when ctx was already canceled")
 	}
 	if !errors.Is(err, context.Canceled) {
-		t.Errorf("checkDatabase 错误 = %v，想要 context.Canceled", err)
+		t.Errorf("checkDatabase error = %v, want context.Canceled", err)
 	}
 	var corrupt *corruptError
 	if errors.As(err, &corrupt) {
-		t.Fatalf("ctx 取消被报成了数据库损坏：%v", err)
+		t.Fatalf("ctx cancellation was reported as database corruption: %v", err)
 	}
 }
 
@@ -1327,10 +1327,10 @@ func dbCheckTestCopyUncheckpointed(t *testing.T, setup func(handle *gorm.DB)) st
 	setup(handle)
 	info, err := os.Stat(src + "-wal")
 	if err != nil {
-		t.Fatalf("源库没有留下 WAL：%v", err)
+		t.Fatalf("source database left no WAL: %v", err)
 	}
 	if info.Size() == 0 {
-		t.Fatalf("源库的 WAL 是空的")
+		t.Fatalf("source database WAL is empty")
 	}
 	dst := filepath.Join(t.TempDir(), "state.db")
 	dbCheckTestCopy(t, src, dst)
@@ -1359,7 +1359,7 @@ func dbCheckTestOpenUncheckpointed(t *testing.T, path string) (*gorm.DB, *sql.DB
 	handle, pool := dbCheckTestOpenDSN(t, dbtx.DSN(path))
 	pool.SetMaxOpenConns(1)
 	if err := handle.Exec("PRAGMA wal_autocheckpoint=0").Error; err != nil {
-		t.Fatalf("关闭自动检查点：%v", err)
+		t.Fatalf("disable auto checkpoint: %v", err)
 	}
 	return handle, pool
 }
@@ -1367,7 +1367,7 @@ func dbCheckTestOpenUncheckpointed(t *testing.T, path string) (*gorm.DB, *sql.DB
 func dbCheckTestClose(t *testing.T, pool *sql.DB) {
 	t.Helper()
 	if err := pool.Close(); err != nil {
-		t.Fatalf("关闭数据库：%v", err)
+		t.Fatalf("close database: %v", err)
 	}
 }
 
@@ -1376,11 +1376,11 @@ func dbCheckTestCreateDB(t *testing.T, path string, withRecordTable bool, record
 	handle, pool := dbCheckTestOpenDSN(t, dbtx.DSN(path))
 	defer dbCheckTestClose(t, pool)
 	if err := handle.Exec("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 notes 表：%v", err)
+		t.Fatalf("create notes table: %v", err)
 	}
 	for i := range notes {
 		if err := handle.Exec("INSERT INTO notes (body) VALUES (?)", fmt.Sprintf("note %d", i)).Error; err != nil {
-			t.Fatalf("写入 notes：%v", err)
+			t.Fatalf("insert notes: %v", err)
 		}
 	}
 	if withRecordTable {
@@ -1393,11 +1393,11 @@ func dbCheckTestCreateLargeDB(t *testing.T, path string, rows int) {
 	handle, pool := dbCheckTestOpenDSN(t, dbtx.DSN(path))
 	defer dbCheckTestClose(t, pool)
 	if err := handle.Exec("CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT)").Error; err != nil {
-		t.Fatalf("建立 big 表：%v", err)
+		t.Fatalf("create big table: %v", err)
 	}
 	for range rows {
 		if err := handle.Exec("INSERT INTO big (body) VALUES (?)", strings.Repeat("x", 1000)).Error; err != nil {
-			t.Fatalf("写入 big：%v", err)
+			t.Fatalf("insert into big: %v", err)
 		}
 	}
 }
@@ -1411,7 +1411,7 @@ func dbCheckTestInsertRecords(t *testing.T, handle *gorm.DB, records []migration
 		PRIMARY KEY (module, file)
 	)`).Error
 	if err != nil {
-		t.Fatalf("建立 db_migrations 表：%v", err)
+		t.Fatalf("create db_migrations table: %v", err)
 	}
 	for _, record := range records {
 		err := handle.Exec(
@@ -1419,7 +1419,7 @@ func dbCheckTestInsertRecords(t *testing.T, handle *gorm.DB, records []migration
 			record.Module, record.File, time.Now().UTC(),
 		).Error
 		if err != nil {
-			t.Fatalf("写入迁移记录：%v", err)
+			t.Fatalf("insert migration record: %v", err)
 		}
 	}
 }
@@ -1428,10 +1428,10 @@ func dbCheckTestCopy(t *testing.T, src, dst string) {
 	t.Helper()
 	data, err := os.ReadFile(src)
 	if err != nil {
-		t.Fatalf("读取 %s：%v", src, err)
+		t.Fatalf("read %s: %v", src, err)
 	}
 	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		t.Fatalf("写入 %s：%v", dst, err)
+		t.Fatalf("write %s: %v", dst, err)
 	}
 }
 
@@ -1439,7 +1439,7 @@ func dbCheckTestRead(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("读取 %s：%v", path, err)
+		t.Fatalf("read %s: %v", path, err)
 	}
 	return data
 }
@@ -1451,7 +1451,7 @@ func dbCheckTestReadIfExists(t *testing.T, path string) ([]byte, bool) {
 		return nil, false
 	}
 	if err != nil {
-		t.Fatalf("读取 %s：%v", path, err)
+		t.Fatalf("read %s: %v", path, err)
 	}
 	return data, true
 }

@@ -61,7 +61,7 @@ func rejectProjectOrigin(c *gin.Context) {
 	if hasRequestHeader(c.Request.Header, "Origin") {
 		speedhttp.Fail(c, speedhttp.Problem{
 			Status: http.StatusForbidden,
-			Detail: "登记项目的接口不接受带 Origin 请求头的请求",
+			Detail: "The project registration endpoint does not accept requests with an Origin header",
 		})
 		return
 	}
@@ -85,15 +85,15 @@ type registeredProject struct {
 func registerProject(projects external.Service) func(context.Context, registerProjectInput) (registerProjectOutput, error) {
 	return func(ctx context.Context, in registerProjectInput) (registerProjectOutput, error) {
 		if in.Path == "" {
-			return registerProjectOutput{}, apperr.New(apperr.InvalidArgument, "没有提供 path")
+			return registerProjectOutput{}, apperr.New(apperr.InvalidArgument, "path was not provided")
 		}
 		// A relative path would resolve against the service's working directory.
 		if !filepath.IsAbs(in.Path) {
-			return registerProjectOutput{}, apperr.New(apperr.InvalidArgument, "path 必须是绝对路径，收到的是 %q", in.Path)
+			return registerProjectOutput{}, apperr.New(apperr.InvalidArgument, "path must be an absolute path; got %q", in.Path)
 		}
 		signal := speedhttp.Draining(ctx)
 		if draining(signal) {
-			return registerProjectOutput{}, apperr.New(apperr.Stopping, "服务正在停止")
+			return registerProjectOutput{}, apperr.New(apperr.Stopping, "the service is stopping")
 		}
 		registerCtx, cancel := context.WithCancel(ctx)
 		done := make(chan registeredProject, 1)
@@ -130,7 +130,7 @@ func awaitRegistration(
 			return registrationResult(result, draining(signal))
 		default:
 			cancel()
-			return registerProjectOutput{}, apperr.New(apperr.Stopping, "服务正在停止")
+			return registerProjectOutput{}, apperr.New(apperr.Stopping, "the service is stopping")
 		}
 	case result := <-done:
 		cancel()
@@ -144,7 +144,7 @@ func awaitRegistration(
 func registrationResult(result registeredProject, stopping bool) (registerProjectOutput, error) {
 	if result.err != nil {
 		if stopping && errors.Is(result.err, context.Canceled) {
-			return registerProjectOutput{}, apperr.New(apperr.Stopping, "服务正在停止")
+			return registerProjectOutput{}, apperr.New(apperr.Stopping, "the service is stopping")
 		}
 		return registerProjectOutput{}, result.err
 	}

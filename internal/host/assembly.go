@@ -71,7 +71,7 @@ func startRegistry(
 ) (*Instance, error) {
 	document, err := speedConfigDocument(c, paths)
 	if err != nil {
-		return nil, &StartError{Kind: StartModule, Detail: "生成运行配置失败：" + err.Error(), Err: err}
+		return nil, &StartError{Kind: StartModule, Detail: "failed to build runtime configuration: " + err.Error(), Err: err}
 	}
 
 	capture := &addressCapture{}
@@ -102,7 +102,7 @@ func startRegistry(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, startContextError(ctxErr)
 		}
-		return nil, &StartError{Kind: StartModule, Detail: "读取运行配置失败：" + err.Error(), Err: err}
+		return nil, &StartError{Kind: StartModule, Detail: "failed to load runtime configuration: " + err.Error(), Err: err}
 	}
 	reg.Supply(reader, speedconfig.ModuleName)
 
@@ -151,7 +151,7 @@ func startRegistry(
 		if inst.driveErr == nil {
 			return nil, &StartError{
 				Kind:   StartModule,
-				Detail: "启动在开始监听之前停止",
+				Detail: "startup stopped before listening began",
 				Err:    errors.New("host: assembly stopped before serving"),
 			}
 		}
@@ -182,7 +182,7 @@ func (i *Instance) runDrive(
 	var err error
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("模块运行时 panic：%v\n%s", recovered, debug.Stack())
+			err = fmt.Errorf("module runtime panic: %v\n%s", recovered, debug.Stack())
 			i.finishDrive(err)
 		}
 		close(i.driveDone)
@@ -234,7 +234,7 @@ func (i *Instance) waitForOpenConnections(openConnections func() int, limit time
 func (i *Instance) captureRuntime(reg *core.Registry, capture *addressCapture) error {
 	addr := capture.address()
 	if addr == "" {
-		return errors.New("没有取得监听地址")
+		return errors.New("no listening address was captured")
 	}
 	router, err := core.Resolve[speedhttp.Router](reg)
 	if err != nil {
@@ -391,7 +391,7 @@ func guardModuleCallback(name, stage string, callback func(context.Context, *cor
 	return func(ctx context.Context, reg *core.Registry, instance any) (err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				err = fmt.Errorf("模块 %s 的 %s 回调 panic：%v\n%s", name, stage, recovered, debug.Stack())
+				err = fmt.Errorf("module %s %s callback panicked: %v\n%s", name, stage, recovered, debug.Stack())
 			}
 		}()
 		return callback(ctx, reg, instance)

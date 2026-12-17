@@ -21,8 +21,8 @@ import (
 const (
 	defaultConnectionWait        = 5 * time.Second
 	connectionPoll               = 10 * time.Millisecond
-	orderedStopConnectionWaitMsg = "停止服务时等待未结束的事务释放数据库连接超过 %g 秒，仍有 %d 个连接没有关闭\n"
-	killConnectionWaitMsg        = "中断服务时等待未结束的事务释放数据库连接超过 %g 秒，仍有 %d 个连接没有关闭\n"
+	orderedStopConnectionWaitMsg = "stopping the service: waited over %g seconds for active transactions to release database connections; open connections: %d\n"
+	killConnectionWaitMsg        = "killing the service: waited over %g seconds for active transactions to release database connections; open connections: %d\n"
 )
 
 // StartOptions holds the inputs needed to start one service instance.
@@ -51,7 +51,7 @@ const (
 // ErrDrainTimeout is speed's HTTP drain timeout sentinel.
 var ErrDrainTimeout error = speedhttp.ErrDrainTimeout
 
-// StartError reports a startup failure with its class and a Chinese explanation.
+// StartError reports a startup failure with its class and an explanation.
 type StartError struct {
 	Kind   StartErrorKind
 	Detail string
@@ -132,7 +132,7 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 		return nil, startContextError(ctxErr)
 	}
 	if o.Load == nil {
-		return nil, &StartError{Kind: StartConfig, Detail: "没有提供读取配置的函数", Err: errors.New("host: StartOptions.Load is nil")}
+		return nil, &StartError{Kind: StartConfig, Detail: "no configuration loader was provided", Err: errors.New("host: StartOptions.Load is nil")}
 	}
 	c, err := o.Load()
 	if err != nil {
@@ -141,7 +141,7 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 	if c.DataDir != o.DataDir {
 		return nil, &StartError{
 			Kind:   StartConfig,
-			Detail: fmt.Sprintf("配置里的数据目录 %s 与启动时使用的数据目录 %s 不同", c.DataDir, o.DataDir),
+			Detail: fmt.Sprintf("data directory %s in the configuration differs from the data directory %s used at startup", c.DataDir, o.DataDir),
 		}
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -270,15 +270,15 @@ func classifyDatabaseCheckError(err error) *StartError {
 func classifyDriveError(err error, address string, paths dataPaths) *StartError {
 	switch {
 	case errors.Is(err, speeddb.ErrMigrationFailed):
-		return &StartError{Kind: StartMigration, Detail: "执行数据库迁移失败：" + err.Error(), Err: err}
+		return &StartError{Kind: StartMigration, Detail: "database migration failed: " + err.Error(), Err: err}
 	case errors.Is(err, speeddb.ErrConnectFailed):
-		return &StartError{Kind: StartDataDir, Detail: fmt.Sprintf("打开数据库 %s 失败：%v", paths.Database, err), Err: err}
+		return &StartError{Kind: StartDataDir, Detail: fmt.Sprintf("cannot open database %s: %v", paths.Database, err), Err: err}
 	case errors.Is(err, speedlog.ErrOutputUnavailable):
-		return &StartError{Kind: StartDataDir, Detail: fmt.Sprintf("打开日志文件 %s 失败：%v", paths.Log, err), Err: err}
+		return &StartError{Kind: StartDataDir, Detail: fmt.Sprintf("cannot open log file %s: %v", paths.Log, err), Err: err}
 	case errors.Is(err, syscall.EADDRINUSE):
-		return &StartError{Kind: StartPortInUse, Detail: fmt.Sprintf("监听地址 %s 已被占用：%v", address, err), Err: err}
+		return &StartError{Kind: StartPortInUse, Detail: fmt.Sprintf("listen address %s is already in use: %v", address, err), Err: err}
 	default:
-		return &StartError{Kind: StartModule, Detail: "启动模块失败：" + err.Error(), Err: err}
+		return &StartError{Kind: StartModule, Detail: "failed to start modules: " + err.Error(), Err: err}
 	}
 }
 
@@ -305,5 +305,5 @@ func onlyDrainTimeout(err error) bool {
 }
 
 func startContextError(ctxErr error) *StartError {
-	return &StartError{Kind: StartModule, Detail: "启动没有完成：" + ctxErr.Error(), Err: ctxErr}
+	return &StartError{Kind: StartModule, Detail: "startup did not complete: " + ctxErr.Error(), Err: ctxErr}
 }

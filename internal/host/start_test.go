@@ -267,7 +267,7 @@ func startTestAssertLockFree(t *testing.T, dir string) {
 	t.Helper()
 	lock, err := acquireLock(pathsOf(dir), startTestFixedTime)
 	if err != nil {
-		t.Errorf("锁没有释放：%v", err)
+		t.Errorf("lock was not released: %v", err)
 		return
 	}
 	if releaseErr := lock.Release(); releaseErr != nil {
@@ -296,7 +296,7 @@ func startTestWait[T any](t *testing.T, ch <-chan T, what string) T {
 	case value := <-ch:
 		return value
 	case <-time.After(5 * time.Second):
-		t.Fatalf("等待%s超过 5 秒", what)
+		t.Fatalf("waited over 5 seconds for %s", what)
 		var zero T
 		return zero
 	}
@@ -379,25 +379,25 @@ func TestStartOrderAndLock(t *testing.T) {
 		"start start-order-a", "start start-order-b", "start start-order-c",
 	}
 	if got := recorder.snapshot(); !slices.Equal(got, wantBeforeStop) {
-		t.Fatalf("启动阶段的事件次序 = %v，想要 %v", got, wantBeforeStop)
+		t.Fatalf("event order during startup = %v, want %v", got, wantBeforeStop)
 	}
 
 	info := startTestReadLock(t, dir)
 	if info.Address != inst.Addr() {
-		t.Errorf("锁文件地址 = %q，实例地址 %q", info.Address, inst.Addr())
+		t.Errorf("lock file address = %q, instance address %q", info.Address, inst.Addr())
 	}
 	if info.PID != os.Getpid() {
-		t.Errorf("锁文件 pid = %d，想要 %d", info.PID, os.Getpid())
+		t.Errorf("lock file pid = %d, want %d", info.PID, os.Getpid())
 	}
 	if !info.StartedAt.Equal(startTestFixedTime) {
-		t.Errorf("锁文件启动时间 = %v，想要 %v", info.StartedAt, startTestFixedTime)
+		t.Errorf("lock file start time = %v, want %v", info.StartedAt, startTestFixedTime)
 	}
 	if _, err := acquireLock(pathsOf(dir), startTestFixedTime); err == nil {
-		t.Error("运行期间第二个 acquireLock 成功了")
+		t.Error("second acquireLock succeeded while running")
 	} else {
 		var locked *lockedError
 		if !errors.As(err, &locked) {
-			t.Errorf("运行期间第二个 acquireLock 返回 %T %v，想要 lockedError", err, err)
+			t.Errorf("second acquireLock while running returned %T %v, want lockedError", err, err)
 		}
 	}
 
@@ -411,7 +411,7 @@ func TestStartOrderAndLock(t *testing.T) {
 		"close start-order-c", "close start-order-b", "close start-order-a",
 	)
 	if got := recorder.snapshot(); !slices.Equal(got, wantAll) {
-		t.Errorf("停止之后的事件次序 = %v，想要 %v", got, wantAll)
+		t.Errorf("event order after stop = %v, want %v", got, wantAll)
 	}
 	startTestAssertLockFree(t, dir)
 }
@@ -441,18 +441,18 @@ func TestStartStopHoldsLockUntilDone(t *testing.T) {
 
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- inst.Stop(context.Background()) }()
-	startTestWait(t, stopEntered, "Stop 开始")
+	startTestWait(t, stopEntered, "Stop starts")
 
 	if _, err := acquireLock(pathsOf(dir), startTestFixedTime); err == nil {
-		t.Fatal("Stop 进行期间 acquireLock 成功了")
+		t.Fatal("acquireLock succeeded while Stop was in progress")
 	} else {
 		var locked *lockedError
 		if !errors.As(err, &locked) {
-			t.Errorf("Stop 进行期间 acquireLock 返回 %T %v，想要 lockedError", err, err)
+			t.Errorf("acquireLock during Stop returned %T %v, want lockedError", err, err)
 		}
 	}
 	close(stopRelease)
-	if err := startTestWait(t, stopDone, "Stop 返回"); err != nil {
+	if err := startTestWait(t, stopDone, "Stop returns"); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 	startTestAssertLockFree(t, dir)
@@ -479,7 +479,7 @@ func TestStartModuleStartBeforeListener(t *testing.T) {
 						conn, err := net.DialTimeout("tcp", c.Address, 100*time.Millisecond)
 						if err == nil {
 							_ = conn.Close()
-							return errors.New("start-before-listen: API 已经开始接收请求")
+							return errors.New("start-before-listen: API has already started accepting requests")
 						}
 						dialErr = err
 						return nil
@@ -498,19 +498,19 @@ func TestStartModuleStartBeforeListener(t *testing.T) {
 		started = inst
 		t.Cleanup(func() { startTestCleanupStop(t, started) })
 		if dialErr == nil {
-			t.Fatal("模块 Start 运行时连接监听地址成功了，监听应当在 Start 之后才打开")
+			t.Fatal("connected to listening address during module Start, but listener should open only after Start")
 		}
 		startTestAssertHealthy(t, client, inst)
 		if inst.Addr() != addr {
 			t.Errorf("Addr() = %q, want fixed address %q", inst.Addr(), addr)
 		}
 		if info := startTestReadLock(t, dir); info.Address != addr {
-			t.Errorf("锁文件地址 = %q，想要 %q", info.Address, addr)
+			t.Errorf("lock file address = %q, want %q", info.Address, addr)
 		}
 		break
 	}
 	if started == nil {
-		t.Fatal("没能用空闲端口启动实例")
+		t.Fatal("could not start instance on a free port")
 	}
 }
 
@@ -529,10 +529,10 @@ func TestStartAddrAndLock(t *testing.T) {
 			t.Fatalf("Addr() = %q: %v", inst.Addr(), err)
 		}
 		if port == "" || port == "0" {
-			t.Fatalf("Addr() = %q，端口应当由系统分配", inst.Addr())
+			t.Fatalf("Addr() = %q, port should be assigned by the system", inst.Addr())
 		}
 		if info := startTestReadLock(t, dir); info.Address != inst.Addr() {
-			t.Errorf("锁文件地址 = %q，Addr() = %q", info.Address, inst.Addr())
+			t.Errorf("lock file address = %q, Addr() = %q", info.Address, inst.Addr())
 		}
 		startTestAssertHealthy(t, client, inst)
 	})
@@ -559,13 +559,13 @@ func TestStartAddrAndLock(t *testing.T) {
 			t.Fatalf("Start: %v", err)
 		}
 		if inst == nil {
-			t.Fatal("没能用固定空闲端口启动实例")
+			t.Fatal("could not start instance on fixed free port")
 		}
 		if inst.Addr() != addr {
-			t.Errorf("Addr() = %q，想要 %q", inst.Addr(), addr)
+			t.Errorf("Addr() = %q, want %q", inst.Addr(), addr)
 		}
 		if info := startTestReadLock(t, dir); info.Address != addr {
-			t.Errorf("锁文件地址 = %q，想要 %q", info.Address, addr)
+			t.Errorf("lock file address = %q, want %q", info.Address, addr)
 		}
 		startTestAssertHealthy(t, client, inst)
 	})
@@ -581,10 +581,10 @@ func TestStartAddrAndLock(t *testing.T) {
 			t.Fatalf("Addr() = %q: %v", inst.Addr(), err)
 		}
 		if port == "" || port == "0" {
-			t.Fatalf("日志级别是 error 时 Addr() = %q，未取得实际端口", inst.Addr())
+			t.Fatalf("with log level error, Addr() = %q, did not obtain actual port", inst.Addr())
 		}
 		if info := startTestReadLock(t, dir); info.Address != inst.Addr() {
-			t.Errorf("锁文件地址 = %q，Addr() = %q", info.Address, inst.Addr())
+			t.Errorf("lock file address = %q, Addr() = %q", info.Address, inst.Addr())
 		}
 		startTestAssertHealthy(t, client, inst)
 	})
@@ -594,7 +594,7 @@ func startTestLogRecords(t *testing.T, dir string) []map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(pathsOf(dir).Log)
 	if err != nil {
-		t.Fatalf("读取日志文件：%v", err)
+		t.Fatalf("read log file: %v", err)
 	}
 	var records []map[string]any
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -603,7 +603,7 @@ func startTestLogRecords(t *testing.T, dir string) []map[string]any {
 		}
 		var record map[string]any
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("解析日志行 %q：%v", line, err)
+			t.Fatalf("parse log line %q: %v", line, err)
 		}
 		records = append(records, record)
 	}
@@ -643,18 +643,18 @@ func TestStartStopDrain(t *testing.T) {
 		go func() {
 			resCh <- startTestDo(client, http.MethodGet, "http://"+inst.Addr()+"/api/test/draining", nil)
 		}()
-		startTestWait(t, entered, "请求进入处理函数")
+		startTestWait(t, entered, "request enters handler")
 		stopCh := make(chan error, 1)
 		go func() { stopCh <- inst.Stop(context.Background()) }()
-		startTestWait(t, returned, "等待 Draining 的处理函数返回")
-		res := startTestWait(t, resCh, "请求应答")
+		startTestWait(t, returned, "handler waiting on Draining returns")
+		res := startTestWait(t, resCh, "request response")
 		if res.err != nil {
-			t.Fatalf("请求出错：%v", res.err)
+			t.Fatalf("request error: %v", res.err)
 		}
 		if res.status != http.StatusServiceUnavailable {
-			t.Errorf("status = %d，想要 503", res.status)
+			t.Errorf("status = %d, want 503", res.status)
 		}
-		if err := startTestWait(t, stopCh, "Stop 返回"); err != nil {
+		if err := startTestWait(t, stopCh, "Stop returns"); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
 	})
@@ -694,24 +694,24 @@ func TestStartStopDrain(t *testing.T) {
 		go func() {
 			resCh <- startTestDo(client, http.MethodPost, "http://"+inst.Addr()+"/api/test/finish", []byte("payload"))
 		}()
-		startTestWait(t, bodyRead, "读完请求体")
+		startTestWait(t, bodyRead, "finished reading request body")
 		stopCh := make(chan error, 1)
 		go func() { stopCh <- inst.Stop(context.Background()) }()
-		startTestWait(t, drainStarted, "排空开始")
+		startTestWait(t, drainStarted, "drain starts")
 		select {
 		case err := <-stopCh:
-			t.Fatalf("处理函数还没有结束，Stop 已返回：%v", err)
+			t.Fatalf("Stop returned before handler finished: %v", err)
 		default:
 		}
 		releaseAll()
-		res := startTestWait(t, resCh, "请求应答")
+		res := startTestWait(t, resCh, "request response")
 		if res.err != nil {
-			t.Fatalf("请求出错：%v", res.err)
+			t.Fatalf("request error: %v", res.err)
 		}
 		if res.status != http.StatusOK || res.body != "ok" {
-			t.Errorf("应答 = %d %q，想要 200 ok", res.status, res.body)
+			t.Errorf("response = %d %q, want 200 ok", res.status, res.body)
 		}
-		if err := startTestWait(t, stopCh, "Stop 返回"); err != nil {
+		if err := startTestWait(t, stopCh, "Stop returns"); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
 	})
@@ -753,22 +753,22 @@ func TestStartStopDrain(t *testing.T) {
 		go func() {
 			resCh <- startTestDo(client, http.MethodGet, "http://"+inst.Addr()+"/api/test/cut", nil)
 		}()
-		startTestWait(t, entered, "请求进入处理函数")
+		startTestWait(t, entered, "request enters handler")
 		stopCh := make(chan error, 1)
 		go func() { stopCh <- inst.Stop(context.Background()) }()
-		err := startTestWait(t, stopCh, "排空超时的 Stop 返回")
+		err := startTestWait(t, stopCh, "drain-timeout Stop returns")
 		if !errors.Is(err, ErrDrainTimeout) {
-			t.Fatalf("Stop error = %v，想要 ErrDrainTimeout", err)
+			t.Fatalf("Stop error = %v, want ErrDrainTimeout", err)
 		}
 		if !errors.Is(err, speedhttp.ErrDrainTimeout) {
-			t.Fatalf("Stop error = %v，与 speed 的 http.ErrDrainTimeout 不是同一个值", err)
+			t.Fatalf("Stop error = %v, not the same value as speed's http.ErrDrainTimeout", err)
 		}
-		res := startTestWait(t, resCh, "被切断的请求返回")
+		res := startTestWait(t, resCh, "cut request returns")
 		if res.err == nil {
-			t.Errorf("超过排空时限的请求没有被切断，得到状态 %d 和正文 %q", res.status, res.body)
+			t.Errorf("request past drain timeout was not cut: status %d body %q", res.status, res.body)
 		}
 		if got := recorder.snapshot(); !slices.Equal(got, []string{"new start-drain-after", "start start-drain-after", "stop start-drain-after"}) {
-			t.Errorf("排空超时之后的模块事件 = %v，后来模块应当照常停止", got)
+			t.Errorf("module events after drain timeout = %v; later modules should stop normally", got)
 		}
 		warningCount := 0
 		for _, record := range startTestLogRecords(t, dir) {
@@ -779,7 +779,7 @@ func TestStartStopDrain(t *testing.T) {
 			}
 		}
 		if warningCount != 1 {
-			t.Errorf("日志里排空超时的警告有 %d 条，想要 1 条：%+v", warningCount, startTestLogRecords(t, dir))
+			t.Errorf("log has %d drain timeout warnings, want 1: %+v", warningCount, startTestLogRecords(t, dir))
 		}
 		releaseAll()
 	})
@@ -832,21 +832,21 @@ func TestStartStopDrain(t *testing.T) {
 		go func() {
 			resCh <- startTestDo(client, http.MethodGet, "http://"+inst.Addr()+"/api/test/context", nil)
 		}()
-		startTestWait(t, entered, "请求进入处理函数")
+		startTestWait(t, entered, "request enters handler")
 		stopCh := make(chan error, 1)
 		go func() { stopCh <- inst.Stop(context.Background()) }()
-		if err := startTestWait(t, observed, "排空期间读取模块上下文"); err != nil {
-			t.Fatalf("排空期间模块上下文已经取消：%v", err)
+		if err := startTestWait(t, observed, "read module context during drain"); err != nil {
+			t.Fatalf("module context was already canceled during drain: %v", err)
 		}
-		res := startTestWait(t, resCh, "请求应答")
+		res := startTestWait(t, resCh, "request response")
 		if res.err != nil || res.status != http.StatusNoContent {
-			t.Fatalf("应答 = %d %v，想要 204", res.status, res.err)
+			t.Fatalf("response = %d %v, want 204", res.status, res.err)
 		}
-		if err := startTestWait(t, stopCh, "Stop 返回"); err != nil {
+		if err := startTestWait(t, stopCh, "Stop returns"); err != nil {
 			t.Fatalf("Stop: %v", err)
 		}
 		if err := state.err(); err == nil {
-			t.Error("Stop 返回之后实例上下文仍然没有取消")
+			t.Error("instance context was still not canceled after Stop returned")
 		}
 	})
 }
@@ -940,38 +940,38 @@ func TestStartStopWaitsForDatabaseConnections(t *testing.T) {
 		go func() {
 			resCh <- startTestDo(client, http.MethodPost, "http://"+inst.Addr()+"/api/test/held", nil)
 		}()
-		startTestWait(t, txEntered, "写事务开始")
+		startTestWait(t, txEntered, "write transaction starts")
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- inst.Stop(context.Background()) }()
-		startTestWait(t, requestCanceled, "被切断请求的上下文取消")
+		startTestWait(t, requestCanceled, "cut request context is canceled")
 		early := false
 		select {
 		case err := <-stopDone:
 			early = true
-			t.Errorf("Stop 在写事务仍握着连接时返回：err=%v OpenConnections=%d", err, inst.openConnections())
+			t.Errorf("Stop returned while write transaction still held connection: err=%v OpenConnections=%d", err, inst.openConnections())
 		case <-time.After(500 * time.Millisecond):
 		}
 		allow()
 		if !early {
-			err := startTestWait(t, stopDone, "Stop 返回")
+			err := startTestWait(t, stopDone, "Stop returns")
 			if !errors.Is(err, ErrDrainTimeout) {
-				t.Errorf("Stop error = %v，想要 ErrDrainTimeout", err)
+				t.Errorf("Stop error = %v, want ErrDrainTimeout", err)
 			}
 			if got := inst.openConnections(); got != 0 {
-				t.Errorf("Stop 返回后 OpenConnections = %d，想要 0", got)
+				t.Errorf("OpenConnections after Stop returns = %d, want 0", got)
 			}
 			if info, statErr := os.Stat(paths.Database + "-wal"); statErr == nil && info.Size() > 0 {
-				t.Errorf("Stop 返回后 state.db-wal 还有 %d 字节", info.Size())
+				t.Errorf("state.db-wal still has %d bytes after Stop returns", info.Size())
 			} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 				t.Errorf("stat state.db-wal: %v", statErr)
 			}
 			startTestAssertLockFree(t, dir)
 			if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM held_rows WHERE value = ?", "pending"); got != 0 {
-				t.Errorf("未提交的行存储了 %d 行，想要 0", got)
+				t.Errorf("uncommitted rows table has %d rows, want 0", got)
 			}
 		}
-		startTestWait(t, handlerDone, "处理函数返回")
-		_ = startTestWait(t, resCh, "被切断的请求返回")
+		startTestWait(t, handlerDone, "handler returns")
+		_ = startTestWait(t, resCh, "cut request returns")
 	})
 
 	t.Run("bound expires and warns", func(t *testing.T) {
@@ -998,25 +998,25 @@ func TestStartStopWaitsForDatabaseConnections(t *testing.T) {
 		go func() {
 			resCh <- startTestDo(client, http.MethodPost, "http://"+inst.Addr()+"/api/test/held", nil)
 		}()
-		startTestWait(t, txEntered, "写事务开始")
+		startTestWait(t, txEntered, "write transaction starts")
 		start := time.Now()
 		err := inst.Stop(context.Background())
 		elapsed := time.Since(start)
 		if !errors.Is(err, ErrDrainTimeout) || !onlyDrainTimeout(err) {
-			t.Errorf("Stop error = %v，想要只有 ErrDrainTimeout", err)
+			t.Errorf("Stop error = %v, want only ErrDrainTimeout", err)
 		}
 		if elapsed > 3*time.Second {
-			t.Errorf("Stop 用了 %v，连接等待上限没有生效", elapsed)
+			t.Errorf("Stop took %v, connection wait limit had no effect", elapsed)
 		}
 		text := stderr.String()
-		if !strings.Contains(text, "停止服务时等待未结束的事务释放数据库连接超过") ||
-			!strings.Contains(text, "仍有 1 个连接没有关闭") {
-			t.Errorf("stderr = %q，没有连接等待超时的说明", text)
+		if !strings.Contains(text, "stopping the service: waited over") ||
+			!strings.Contains(text, "open connections: 1") {
+			t.Errorf("stderr = %q, no connection wait timeout explanation", text)
 		}
 		startTestAssertLockFree(t, dir)
 		allow()
-		startTestWait(t, handlerDone, "处理函数返回")
-		_ = startTestWait(t, resCh, "被切断的请求返回")
+		startTestWait(t, handlerDone, "handler returns")
+		_ = startTestWait(t, resCh, "cut request returns")
 	})
 }
 
@@ -1051,21 +1051,21 @@ func TestStartStopDeadlineExpires(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if err := inst.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Stop(50ms) error = %v，想要 context.DeadlineExceeded", err)
+		t.Fatalf("Stop(50ms) error = %v, want context.DeadlineExceeded", err)
 	}
-	startTestWait(t, entered, "模块 Stop 开始")
+	startTestWait(t, entered, "module Stop starts")
 	if lock, err := acquireLock(pathsOf(dir), startTestFixedTime); err == nil {
 		_ = lock.Release()
-		t.Fatal("Stop 的 ctx 到期之后锁已经释放，停止仍在进行")
+		t.Fatal("lock was released after Stop ctx expired while stop was still in progress")
 	}
 	releaseStop()
 	secondCtx, secondCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer secondCancel()
 	if err := inst.Stop(secondCtx); err != nil {
-		t.Fatalf("第二次 Stop: %v", err)
+		t.Fatalf("second Stop: %v", err)
 	}
 	if got := calls.Load(); got != 1 {
-		t.Errorf("模块 Stop 调用了 %d 次，想要 1 次", got)
+		t.Errorf("module Stop called %d times, want 1", got)
 	}
 	startTestAssertLockFree(t, dir)
 }
@@ -1099,19 +1099,19 @@ func TestStartStopRepeatedResultAfterDrainTimeout(t *testing.T) {
 	go func() {
 		resCh <- startTestDo(client, http.MethodGet, "http://"+inst.Addr()+"/api/test/repeat", nil)
 	}()
-	startTestWait(t, entered, "请求进入处理函数")
+	startTestWait(t, entered, "request enters handler")
 
 	firstCtx, cancelFirst := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelFirst()
 	first := inst.Stop(firstCtx)
 	if !errors.Is(first, ErrDrainTimeout) {
-		t.Fatalf("第一次 Stop error = %v，想要 ErrDrainTimeout", first)
+		t.Fatalf("first Stop error = %v, want ErrDrainTimeout", first)
 	}
 	secondCtx, cancelSecond := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelSecond()
 	second := inst.Stop(secondCtx)
 	if !errors.Is(second, ErrDrainTimeout) {
-		t.Errorf("第二次 Stop error = %v，想要 ErrDrainTimeout", second)
+		t.Errorf("second Stop error = %v, want ErrDrainTimeout", second)
 	}
 	const callers = 4
 	concurrent := make(chan error, callers)
@@ -1123,13 +1123,13 @@ func TestStartStopRepeatedResultAfterDrainTimeout(t *testing.T) {
 		}()
 	}
 	for range callers {
-		if err := startTestWait(t, concurrent, "并发 Stop 返回"); !errors.Is(err, ErrDrainTimeout) {
-			t.Errorf("并发 Stop error = %v，想要 ErrDrainTimeout", err)
+		if err := startTestWait(t, concurrent, "concurrent Stop returns"); !errors.Is(err, ErrDrainTimeout) {
+			t.Errorf("concurrent Stop error = %v, want ErrDrainTimeout", err)
 		}
 	}
 	releaseHandler()
-	startTestWait(t, returned, "处理函数返回")
-	_ = startTestWait(t, resCh, "被切断的请求返回")
+	startTestWait(t, returned, "handler returns")
+	_ = startTestWait(t, resCh, "cut request returns")
 }
 
 type startTestContextState struct {
@@ -1181,7 +1181,7 @@ func TestStartFailureKinds(t *testing.T) {
 			Stderr:  io.Discard,
 			Load: func() (Config, error) {
 				loadCalled = true
-				return Config{}, errors.New("锁被占用时不应该调用 Load")
+				return Config{}, errors.New("Load should not be called when lock is held")
 			},
 			Modules: func(Config) []core.Module {
 				modulesCalled = true
@@ -1191,22 +1191,22 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err = Start(context.Background(), opts)
 		startErr := startTestExpectStartError(t, err, StartLocked)
 		if loadCalled {
-			t.Error("锁被占用时仍然调用了 Load")
+			t.Error("Load was still called when lock is held")
 		}
 		if modulesCalled {
-			t.Error("锁被占用时仍然调用了 Modules")
+			t.Error("Modules was still called when lock is held")
 		}
 		for _, want := range []string{strconv.Itoa(os.Getpid()), holderAddress, "devflow.lock"} {
 			if !strings.Contains(startErr.Detail, want) {
-				t.Errorf("locked 的 Detail %q 里没有 %q", startErr.Detail, want)
+				t.Errorf("locked Detail %q does not contain %q", startErr.Detail, want)
 			}
 		}
 		if _, err := acquireLock(pathsOf(dir), startTestFixedTime); err == nil {
-			t.Error("Start 失败之后占用的锁被释放了")
+			t.Error("held lock was released after Start failed")
 		} else {
 			var locked *lockedError
 			if !errors.As(err, &locked) {
-				t.Errorf("再次 acquireLock 返回 %T %v，想要 lockedError", err, err)
+				t.Errorf("acquireLock again returned %T %v, want lockedError", err, err)
 			}
 		}
 	})
@@ -1232,11 +1232,11 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), opts)
 		startErr := startTestExpectStartError(t, err, StartConfig)
 		if modulesCalled {
-			t.Error("Load 出错之后仍然调用了 Modules")
+			t.Error("Modules was still called after Load failed")
 		}
 		for _, want := range []string{"log.level", "bogus"} {
 			if !strings.Contains(startErr.Detail, want) {
-				t.Errorf("config 的 Detail %q 里没有 %q", startErr.Detail, want)
+				t.Errorf("config Detail %q does not contain %q", startErr.Detail, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)
@@ -1261,11 +1261,11 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), opts)
 		startErr := startTestExpectStartError(t, err, StartConfig)
 		if modulesCalled {
-			t.Error("数据目录不一致时仍然调用了 Modules")
+			t.Error("Modules was still called when data directory differs")
 		}
 		for _, want := range []string{dir, other} {
 			if !strings.Contains(startErr.Detail, want) {
-				t.Errorf("config 的 Detail %q 里没有 %q", startErr.Detail, want)
+				t.Errorf("config Detail %q does not contain %q", startErr.Detail, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)
@@ -1274,7 +1274,7 @@ func TestStartFailureKinds(t *testing.T) {
 	t.Run("data directory unreadable database", func(t *testing.T) {
 		t.Parallel()
 		if os.Geteuid() == 0 {
-			t.Skip("以 root 运行时文件权限检查不起作用，跳过没有读权限的 state.db 用例")
+			t.Skip("file permission checks do not work as root; skipping the unreadable state.db case")
 		}
 		dir := t.TempDir()
 		paths := pathsOf(dir)
@@ -1296,17 +1296,17 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartDataDir)
 		if newCalled {
-			t.Error("数据库读不了时仍然运行了模块的 New")
+			t.Error("module New still ran when database was unreadable")
 		}
 		lower := strings.ToLower(startErr.Detail)
 		if !strings.Contains(startErr.Detail, paths.Database) {
-			t.Errorf("data-dir 的 Detail %q 里没有数据库路径 %q", startErr.Detail, paths.Database)
+			t.Errorf("data-dir Detail %q does not contain database path %q", startErr.Detail, paths.Database)
 		}
-		if !strings.Contains(lower, "permission denied") && !strings.Contains(startErr.Detail, "权限") && !strings.Contains(startErr.Detail, "拒绝") {
-			t.Errorf("data-dir 的 Detail %q 里没有系统给出的原因", startErr.Detail)
+		if !strings.Contains(lower, "permission denied") && !strings.Contains(lower, "operation not permitted") {
+			t.Errorf("data-dir Detail %q does not contain the system-provided reason", startErr.Detail)
 		}
-		if strings.Contains(startErr.Detail, "损坏") || strings.Contains(lower, "corrupt") {
-			t.Errorf("data-dir 的 Detail %q 把读不了的数据库说成了损坏", startErr.Detail)
+		if strings.Contains(lower, "corrupt") {
+			t.Errorf("data-dir Detail %q describes an unreadable database as corrupt", startErr.Detail)
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1322,13 +1322,13 @@ func TestStartFailureKinds(t *testing.T) {
 		startErr := startTestExpectStartError(t, err, StartDataDir)
 		lower := strings.ToLower(startErr.Detail)
 		if !strings.Contains(startErr.Detail, paths.Database) {
-			t.Errorf("data-dir 的 Detail %q 里没有数据库路径 %q", startErr.Detail, paths.Database)
+			t.Errorf("data-dir Detail %q does not contain database path %q", startErr.Detail, paths.Database)
 		}
 		if !strings.Contains(lower, "unable to open database file") && !strings.Contains(lower, "disk i/o error") {
-			t.Errorf("data-dir 的 Detail %q 里没有系统给出的原因", startErr.Detail)
+			t.Errorf("data-dir Detail %q does not contain the system-provided reason", startErr.Detail)
 		}
-		if strings.Contains(startErr.Detail, "损坏") || strings.Contains(lower, "corrupt") {
-			t.Errorf("data-dir 的 Detail %q 把打不开的数据库说成了损坏", startErr.Detail)
+		if strings.Contains(lower, "corrupt") {
+			t.Errorf("data-dir Detail %q describes an unopenable database as corrupt", startErr.Detail)
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1344,13 +1344,13 @@ func TestStartFailureKinds(t *testing.T) {
 		startErr := startTestExpectStartError(t, err, StartDataDir)
 		lower := strings.ToLower(startErr.Detail)
 		if !strings.Contains(startErr.Detail, paths.Log) {
-			t.Errorf("data-dir 的 Detail %q 里没有日志路径 %q", startErr.Detail, paths.Log)
+			t.Errorf("data-dir Detail %q does not contain log path %q", startErr.Detail, paths.Log)
 		}
 		if !strings.Contains(lower, "is a directory") && !strings.Contains(lower, "directory") {
-			t.Errorf("data-dir 的 Detail %q 里没有系统给出的原因", startErr.Detail)
+			t.Errorf("data-dir Detail %q does not contain the system-provided reason", startErr.Detail)
 		}
-		if strings.Contains(startErr.Detail, "损坏") || strings.Contains(lower, "corrupt") {
-			t.Errorf("data-dir 的 Detail %q 把打不开的日志文件说成了损坏", startErr.Detail)
+		if strings.Contains(lower, "corrupt") {
+			t.Errorf("data-dir Detail %q describes an unopenable log file as corrupt", startErr.Detail)
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1380,13 +1380,13 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartCorrupt)
 		if newCalled {
-			t.Error("数据库损坏时仍然运行了模块的 New")
+			t.Error("module New still ran when database was corrupt")
 		}
 		if !strings.Contains(startErr.Detail, paths.Database) {
-			t.Errorf("corrupt 的 Detail %q 里没有数据库路径 %q", startErr.Detail, paths.Database)
+			t.Errorf("corrupt Detail %q does not contain database path %q", startErr.Detail, paths.Database)
 		}
 		if after := dbCheckTestRead(t, paths.Database); !bytes.Equal(before, after) {
-			t.Error("数据库损坏时 Start 改动了数据库内容")
+			t.Error("Start changed database content when database was corrupt")
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1411,15 +1411,15 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartUnknownMigration)
 		if newCalled {
-			t.Error("有不认识的迁移时仍然运行了模块的 New")
+			t.Error("module New still ran when there are unknown migrations")
 		}
-		for _, want := range []string{paths.Database, "fake-unknown", "0002_unknown.sql", "新版本"} {
+		for _, want := range []string{paths.Database, "fake-unknown", "0002_unknown.sql", "newer version"} {
 			if !strings.Contains(startErr.Detail, want) {
-				t.Errorf("unknown-migration 的 Detail %q 里没有 %q", startErr.Detail, want)
+				t.Errorf("unknown-migration Detail %q does not contain %q", startErr.Detail, want)
 			}
 		}
 		if after := dbCheckTestRead(t, paths.Database); !bytes.Equal(before, after) {
-			t.Error("有不认识的迁移时 Start 改动了数据库内容")
+			t.Error("Start changed database content when there are unknown migrations")
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1448,16 +1448,16 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartMigration)
 		if !errors.Is(err, speeddb.ErrMigrationFailed) {
-			t.Errorf("Start error %v 不能由 errors.Is 判断为 db.ErrMigrationFailed", err)
+			t.Errorf("Start error %v is not classified by errors.Is as db.ErrMigrationFailed", err)
 		}
 		for _, want := range []string{"start-mig-fail", "0001_fail.sql"} {
 			if !strings.Contains(startErr.Detail, want) {
-				t.Errorf("migration 的 Detail %q 里没有 %q", startErr.Detail, want)
+				t.Errorf("migration Detail %q does not contain %q", startErr.Detail, want)
 			}
 		}
 		got := recorder.snapshot()
 		if !slices.Contains(got, "new start-mig-fail") || !slices.Contains(got, "stop start-mig-fail") {
-			t.Errorf("迁移失败之后的事件 = %v，模块应当构造并停止", got)
+			t.Errorf("events after migration failure = %v; modules should be constructed and stopped", got)
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1488,17 +1488,17 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err = Start(context.Background(), startTestOptions(dir, cfg, modules))
 		startErr := startTestExpectStartError(t, err, StartPortInUse)
 		if !errors.Is(err, syscall.EADDRINUSE) {
-			t.Errorf("Start error %v 不能由 errors.Is 判断为 syscall.EADDRINUSE", err)
+			t.Errorf("Start error %v is not classified by errors.Is as syscall.EADDRINUSE", err)
 		}
 		if !strings.Contains(startErr.Detail, addr) {
-			t.Errorf("port-in-use 的 Detail %q 里没有监听地址 %q", startErr.Detail, addr)
+			t.Errorf("port-in-use Detail %q does not contain listen address %q", startErr.Detail, addr)
 		}
 		lower := strings.ToLower(startErr.Detail)
-		if !strings.Contains(lower, "address already in use") && !strings.Contains(lower, "bind") && !strings.Contains(startErr.Detail, "已被占用") {
-			t.Errorf("port-in-use 的 Detail %q 里没有系统给出的原因", startErr.Detail)
+		if !strings.Contains(lower, "address already in use") && !strings.Contains(lower, "bind") && !strings.Contains(lower, "already in use") {
+			t.Errorf("port-in-use Detail %q does not contain the system-provided reason", startErr.Detail)
 		}
 		if got := recorder.snapshot(); !slices.Contains(got, "start start-port-module") || !slices.Contains(got, "stop start-port-module") {
-			t.Errorf("端口被占用之后的事件 = %v，已经启动的模块应当停止", got)
+			t.Errorf("events after port in use = %v; started modules should stop", got)
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1535,15 +1535,15 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartModule)
 		if !errors.Is(err, sentinel) {
-			t.Errorf("Start error %v 没有带上模块返回的错误", err)
+			t.Errorf("Start error %v does not carry the error returned by module", err)
 		}
 		if !strings.Contains(startErr.Detail, sentinel.Error()) {
-			t.Errorf("module 的 Detail %q 里没有模块返回的原因", startErr.Detail)
+			t.Errorf("module Detail %q does not contain the reason returned by module", startErr.Detail)
 		}
 		got := recorder.snapshot()
 		for _, want := range []string{"start start-fail-a", "start start-fail-b", "stop start-fail-b", "stop start-fail-a"} {
 			if !slices.Contains(got, want) {
-				t.Errorf("模块启动失败之后的事件 %v 里没有 %q", got, want)
+				t.Errorf("events after module start failure %v do not contain %q", got, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)
@@ -1569,11 +1569,11 @@ func TestStartFailureKinds(t *testing.T) {
 		_, err := Start(context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		startErr := startTestExpectStartError(t, err, StartModule)
 		if newCalled {
-			t.Error("declaredMigrations 出错之后仍然运行了模块的 New")
+			t.Error("module New still ran after declaredMigrations failed")
 		}
 		for _, want := range []string{"start-bad-migrations", "README.txt"} {
 			if !strings.Contains(startErr.Detail, want) {
-				t.Errorf("module 的 Detail %q 里没有 %q", startErr.Detail, want)
+				t.Errorf("module Detail %q does not contain %q", startErr.Detail, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)
@@ -1631,20 +1631,20 @@ func TestStartMigrationResume(t *testing.T) {
 	startErr := startTestExpectStartError(t, err, StartMigration)
 	for _, want := range []string{"start-mig-b", "0001_init.sql"} {
 		if !strings.Contains(startErr.Detail, want) {
-			t.Errorf("migration 的 Detail %q 里没有 %q", startErr.Detail, want)
+			t.Errorf("migration Detail %q does not contain %q", startErr.Detail, want)
 		}
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM a_items"); got != 1 {
-		t.Errorf("a_items 行数 = %d，想要 1", got)
+		t.Errorf("a_items row count = %d, want 1", got)
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", "start-mig-a", "0001_init.sql"); got != 1 {
-		t.Errorf("start-mig-a 的迁移记录 = %d，想要 1", got)
+		t.Errorf("start-mig-a migration records = %d, want 1", got)
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", "start-mig-b", "0001_init.sql"); got != 0 {
-		t.Errorf("start-mig-b 的迁移记录 = %d，失败的文件不应当留下记录", got)
+		t.Errorf("start-mig-b migration records = %d; failed file should leave no record", got)
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'b_items'"); got != 0 {
-		t.Errorf("失败之后 b_items 表存在，count = %d", got)
+		t.Errorf("b_items table exists after failure, count = %d", got)
 	}
 
 	secondMigrations["sqlite/0001_init.sql"] = &fstest.MapFile{Data: []byte(
@@ -1657,16 +1657,16 @@ func TestStartMigrationResume(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM a_items"); got != 1 {
-		t.Errorf("重新启动之后 a_items 行数 = %d，想要 1", got)
+		t.Errorf("a_items row count after restart = %d, want 1", got)
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM b_items WHERE id = 7"); got != 1 {
-		t.Errorf("重新启动之后 b_items 里 id=7 的行数 = %d，想要 1", got)
+		t.Errorf("b_items rows with id=7 after restart = %d, want 1", got)
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", "start-mig-a", "0001_init.sql"); got != 1 {
-		t.Errorf("重新启动之后 start-mig-a 的迁移记录 = %d，想要 1", got)
+		t.Errorf("start-mig-a migration records after restart = %d, want 1", got)
 	}
 	if got := startTestQueryInt(t, path, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", "start-mig-b", "0001_init.sql"); got != 1 {
-		t.Errorf("重新启动之后 start-mig-b 的迁移记录 = %d，想要 1", got)
+		t.Errorf("start-mig-b migration records after restart = %d, want 1", got)
 	}
 }
 
@@ -1715,7 +1715,7 @@ func TestStartPartialAndEmptyModules(t *testing.T) {
 		}
 		want := []string{"new start-partial", "init start-partial", "start start-partial", "stop start-partial", "close start-partial"}
 		if got := recorder.snapshot(); !slices.Equal(got, want) {
-			t.Errorf("事件次序 = %v，想要 %v", got, want)
+			t.Errorf("event order = %v, want %v", got, want)
 		}
 	})
 
@@ -1744,7 +1744,7 @@ func TestStartPartialAndEmptyModules(t *testing.T) {
 		startErr := startTestExpectStartError(t, err, StartUnknownMigration)
 		for _, want := range []string{"start-shorter", "0001_keep.sql"} {
 			if !strings.Contains(startErr.Detail, want) {
-				t.Errorf("unknown-migration 的 Detail %q 里没有 %q", startErr.Detail, want)
+				t.Errorf("unknown-migration Detail %q does not contain %q", startErr.Detail, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)
@@ -1767,7 +1767,7 @@ func TestStartIdle(t *testing.T) {
 		dir := t.TempDir()
 		inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), nil))
 		if !inst.Idle() {
-			t.Error("没有后台工作的模块时 Idle() 为假")
+			t.Error("Idle() is false when there are no background modules")
 		}
 	})
 
@@ -1794,23 +1794,23 @@ func TestStartIdle(t *testing.T) {
 		}
 		inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
 		if !inst.Idle() {
-			t.Error("两个模块都空闲时 Idle() 为假")
+			t.Error("Idle() is false when both modules are idle")
 		}
 		first.idle.Store(false)
 		if inst.Idle() {
-			t.Error("一个模块不空闲时 Idle() 为真")
+			t.Error("Idle() is true when one module is not idle")
 		}
 		second.idle.Store(false)
 		if inst.Idle() {
-			t.Error("两个模块都不空闲时 Idle() 为真")
+			t.Error("Idle() is true when both modules are not idle")
 		}
 		first.idle.Store(true)
 		if inst.Idle() {
-			t.Error("还有一个模块不空闲时 Idle() 为真")
+			t.Error("Idle() is true while one module is not idle")
 		}
 		second.idle.Store(true)
 		if !inst.Idle() {
-			t.Error("两个模块重新空闲时 Idle() 为假")
+			t.Error("Idle() is false when both modules are idle again")
 		}
 	})
 }
@@ -1857,18 +1857,18 @@ func TestStartContextCancel(t *testing.T) {
 			_, err := Start(ctx, startTestOptions(dir, startTestConfig(dir), modules))
 			result <- err
 		}()
-		startTestWait(t, blockEntered, "阻塞的模块 Start 开始")
+		startTestWait(t, blockEntered, "blocking module Start begins")
 		cancel()
-		err := startTestWait(t, result, "启动途中取消后 Start 返回")
+		err := startTestWait(t, result, "Start returns after cancellation during startup")
 		if err == nil {
-			t.Fatal("启动途中取消之后 Start 成功返回")
+			t.Fatal("Start returned successfully after cancellation during startup")
 		}
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Start error = %v，不能由 errors.Is 判断为 context.Canceled", err)
+			t.Fatalf("Start error %v is not classified by errors.Is as context.Canceled", err)
 		}
 		var startErr *StartError
 		if !errors.As(err, &startErr) || startErr.Detail == "" {
-			t.Errorf("Start error = %#v，想要带中文说明的 *StartError", err)
+			t.Errorf("Start error = %#v, want *StartError with an explanation", err)
 		}
 		got := recorder.snapshot()
 		for _, want := range []string{
@@ -1876,7 +1876,7 @@ func TestStartContextCancel(t *testing.T) {
 			"stop start-cancel-b", "stop start-cancel-a",
 		} {
 			if !slices.Contains(got, want) {
-				t.Errorf("启动途中取消之后的事件 %v 里没有 %q", got, want)
+				t.Errorf("events after cancellation during startup %v do not contain %q", got, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)
@@ -1889,7 +1889,7 @@ func TestStartContextCancel(t *testing.T) {
 		cancel()
 		_, err := Start(ctx, startTestOptions(dir, startTestConfig(dir), nil))
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Start error = %v，想要 context.Canceled", err)
+			t.Fatalf("Start error = %v, want context.Canceled", err)
 		}
 		startTestAssertLockFree(t, dir)
 	})
@@ -1916,7 +1916,7 @@ func TestStartContextCancel(t *testing.T) {
 		inst := startTestStart(t, ctx, startTestOptions(dir, startTestConfig(dir), modules))
 		cancel()
 		if err := state.err(); err != nil {
-			t.Fatalf("启动之后取消 Start 的 ctx 取消了模块上下文：%v", err)
+			t.Fatalf("canceling the ctx passed to Start after startup canceled the module context: %v", err)
 		}
 		startTestAssertHealthy(t, client, inst)
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1959,21 +1959,21 @@ func TestStartTwoInstancesAndRestart(t *testing.T) {
 			inst, err := Start(context.Background(), startTestOptions(dir2, startTestConfig(dir2), idModule("two")))
 			ch2 <- result{inst: inst, err: err}
 		}()
-		r1 := startTestWait(t, ch1, "第一个实例启动")
-		r2 := startTestWait(t, ch2, "第二个实例启动")
+		r1 := startTestWait(t, ch1, "first instance starts")
+		r2 := startTestWait(t, ch2, "second instance starts")
 		if r1.err != nil || r2.err != nil {
 			t.Fatalf("Start: one=%v two=%v", r1.err, r2.err)
 		}
 		t.Cleanup(func() { startTestCleanupStop(t, r1.inst) })
 		t.Cleanup(func() { startTestCleanupStop(t, r2.inst) })
 		if r1.inst.Addr() == r2.inst.Addr() {
-			t.Fatalf("两个实例用了同一个地址 %q", r1.inst.Addr())
+			t.Fatalf("two instances used the same address %q", r1.inst.Addr())
 		}
 		if info := startTestReadLock(t, dir1); info.Address != r1.inst.Addr() {
-			t.Errorf("第一个锁文件地址 = %q，想要 %q", info.Address, r1.inst.Addr())
+			t.Errorf("first lock file address = %q, want %q", info.Address, r1.inst.Addr())
 		}
 		if info := startTestReadLock(t, dir2); info.Address != r2.inst.Addr() {
-			t.Errorf("第二个锁文件地址 = %q，想要 %q", info.Address, r2.inst.Addr())
+			t.Errorf("second lock file address = %q, want %q", info.Address, r2.inst.Addr())
 		}
 		client := startTestHTTPClient(t)
 		var wg sync.WaitGroup
@@ -2008,10 +2008,10 @@ func TestStartTwoInstancesAndRestart(t *testing.T) {
 		stop2 := make(chan error, 1)
 		go func() { stop1 <- r1.inst.Stop(context.Background()) }()
 		go func() { stop2 <- r2.inst.Stop(context.Background()) }()
-		if err := startTestWait(t, stop1, "第一个实例停止"); err != nil {
+		if err := startTestWait(t, stop1, "first instance stops"); err != nil {
 			t.Errorf("Stop one: %v", err)
 		}
-		if err := startTestWait(t, stop2, "第二个实例停止"); err != nil {
+		if err := startTestWait(t, stop2, "second instance stops"); err != nil {
 			t.Errorf("Stop two: %v", err)
 		}
 		startTestAssertLockFree(t, dir1)
@@ -2041,7 +2041,7 @@ func TestStartTwoInstancesAndRestart(t *testing.T) {
 		}
 		if conn, err := net.DialTimeout("tcp", oldAddr, 200*time.Millisecond); err == nil {
 			_ = conn.Close()
-			t.Fatalf("停止之后原来的地址 %s 仍然接受连接", oldAddr)
+			t.Fatalf("old address %s still accepts connections after stop", oldAddr)
 		}
 		startTestAssertLockFree(t, dir)
 
@@ -2115,17 +2115,17 @@ func TestStartEnvironmentIgnored(t *testing.T) {
 	inst := startTestStart(t, context.Background(), startTestOptions(dir, cfg, nil))
 	startTestAssertHealthy(t, client, inst)
 	if inst.Addr() == "127.0.0.1:1" {
-		t.Fatalf("Addr() = %q，监听地址受到了 HTTP_LISTENERS 的影响", inst.Addr())
+		t.Fatalf("Addr() = %q, listening address was affected by HTTP_LISTENERS", inst.Addr())
 	}
 	_, port, err := net.SplitHostPort(inst.Addr())
 	if err != nil || port == "" || port == "0" {
-		t.Fatalf("Addr() = %q，没有使用配置的端口 0 分配实际地址", inst.Addr())
+		t.Fatalf("Addr() = %q, did not use configured port 0 to allocate an actual address", inst.Addr())
 	}
 	if _, err := os.Stat(pathsOf(dir).Database); err != nil {
-		t.Errorf("配置的数据目录里没有数据库文件：%v", err)
+		t.Errorf("database file is missing from configured data directory: %v", err)
 	}
 	if _, err := os.Stat(otherDB); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("DB_SQLITE_DSN 指向的文件存在或 stat 失败：%v", err)
+		t.Errorf("file pointed to by DB_SQLITE_DSN exists or stat failed: %v", err)
 	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -2142,7 +2142,7 @@ func TestStartEnvironmentIgnored(t *testing.T) {
 		}
 	}
 	if !foundListening {
-		t.Errorf("日志里没有写到配置文件的监听记录：%+v", startTestLogRecords(t, dir))
+		t.Errorf("log has no listening record for the configured file: %+v", startTestLogRecords(t, dir))
 	}
 }
 
@@ -2161,7 +2161,7 @@ func TestStartModuleStartPanicReportsPanicAndExitsNonZero(t *testing.T) {
 				instance: &struct{}{},
 				cb: startTestCallbacks{
 					start: func(context.Context, *core.Registry, any) error {
-						panic("模块 Start panic")
+						panic("module Start panic")
 					},
 				},
 			})}
@@ -2169,12 +2169,12 @@ func TestStartModuleStartPanicReportsPanicAndExitsNonZero(t *testing.T) {
 		o.Stderr = stderr
 		code := serveUntilStopped(o, make(chan os.Signal), func(int) {})
 		if code != 1 {
-			t.Fatalf("第 %d 次退出码 = %d，想要 1；stderr = %q", iteration, code, stderr.String())
+			t.Fatalf("run %d exit code = %d, want 1; stderr = %q", iteration, code, stderr.String())
 		}
 		text := stderr.String()
-		for _, want := range []string{"启动模块失败", "panic", "模块 Start panic", "start_test.go"} {
+		for _, want := range []string{"failed to start modules", "panic", "module Start panic", "start_test.go"} {
 			if !strings.Contains(text, want) {
-				t.Fatalf("第 %d 次 stderr = %q，没有包含 %q", iteration, text, want)
+				t.Fatalf("run %d stderr = %q, does not contain %q", iteration, text, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)
@@ -2195,7 +2195,7 @@ func TestStartModuleStopPanicReportsPanicAndExitsNonZero(t *testing.T) {
 				cb: startTestCallbacks{
 					start: startTestNoopStage,
 					stop: func(context.Context, *core.Registry, any) error {
-						panic("模块 Stop panic")
+						panic("module Stop panic")
 					},
 				},
 			})}
@@ -2203,18 +2203,18 @@ func TestStartModuleStopPanicReportsPanicAndExitsNonZero(t *testing.T) {
 		o.Stderr = stderr
 		inst, err := Start(context.Background(), o)
 		if err != nil {
-			t.Fatalf("第 %d 次 Start: %v", iteration, err)
+			t.Fatalf("run %d Start: %v", iteration, err)
 		}
 		signals := make(chan os.Signal, 1)
 		signals <- syscall.SIGTERM
 		code := runUntilStopped(signalsReturningStart(inst), o, signals, func(int) {})
 		if code != 1 {
-			t.Fatalf("第 %d 次退出码 = %d，想要 1；stderr = %q", iteration, code, stderr.String())
+			t.Fatalf("run %d exit code = %d, want 1; stderr = %q", iteration, code, stderr.String())
 		}
 		text := stderr.String()
-		for _, want := range []string{"停止服务失败", "panic", "模块 Stop panic", "start_test.go"} {
+		for _, want := range []string{"failed to stop the service", "panic", "module Stop panic", "start_test.go"} {
 			if !strings.Contains(text, want) {
-				t.Fatalf("第 %d 次 stderr = %q，没有包含 %q", iteration, text, want)
+				t.Fatalf("run %d stderr = %q, does not contain %q", iteration, text, want)
 			}
 		}
 		startTestAssertLockFree(t, dir)

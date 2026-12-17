@@ -157,10 +157,10 @@ func openAppPageAtWithSetup(t *testing.T, base, location string, opts []browser.
 	ctx := browser.New(t, allOpts...)
 	steps := append([]chromedp.Action[chromedp.Void]{installFetchCounter()}, actions...)
 	if err := chromedp.Do(ctx, steps...); err != nil {
-		t.Fatalf("安装页面脚本失败：%v", err)
+		t.Fatalf("failed to install page script: %v", err)
 	}
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+location)); err != nil {
-		t.Fatalf("打开页面失败：%v", err)
+		t.Fatalf("failed to open page: %v", err)
 	}
 	return ctx, base
 }
@@ -204,7 +204,7 @@ func setAppClock(t *testing.T, ctx context.Context, at time.Time) {
 		strconv.FormatInt(at.UnixMilli(), 10),
 	)
 	if !evalValue[bool](t, ctx, expr) {
-		t.Fatal("设置替身时刻失败")
+		t.Fatal("failed to set fake clock time")
 	}
 }
 
@@ -240,7 +240,7 @@ func resetAppStatusState(t *testing.T, ctx context.Context) {
 		status.dataset.state = "loading";
 		return true;
 	})()`) {
-		t.Fatal("重置状态失败")
+		t.Fatal("failed to reset status state")
 	}
 }
 
@@ -290,7 +290,7 @@ func disableAppSessionStorage() chromedp.Action[chromedp.Void] {
   Object.defineProperty(window, "sessionStorage", {
     configurable: true,
     get() {
-      throw new DOMException("sessionStorage 不可用", "SecurityError");
+      throw new DOMException("sessionStorage is unavailable", "SecurityError");
     },
   });
 })();`
@@ -310,7 +310,7 @@ func waitAppRequest(t *testing.T, api *scriptedAPI) appRequest {
 	case req := <-api.requests:
 		return req
 	case <-time.After(5 * time.Second):
-		t.Fatal("等待页面发起请求超时")
+		t.Fatal("timed out waiting for the page to make a request")
 		return appRequest{}
 	}
 }
@@ -334,7 +334,7 @@ func waitAppRequestOrState(t *testing.T, ctx context.Context, api *scriptedAPI, 
 			return appRequest{}, false
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("等待状态 %s 或新的读取请求超时", state)
+			t.Fatalf("timed out waiting for state %s or a new read request", state)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -343,7 +343,7 @@ func waitAppRequestOrState(t *testing.T, ctx context.Context, api *scriptedAPI, 
 func assertNoAppRequest(t *testing.T, ctx context.Context, before int) {
 	t.Helper()
 	if after := appFetch(t, ctx).Count; after != before {
-		t.Fatalf("推进后页面发起了新的读取：fetch 次数从 %d 变为 %d", before, after)
+		t.Fatalf("the page made a new read after advancing: fetch count went from %d to %d", before, after)
 	}
 }
 
@@ -365,25 +365,25 @@ func settleAppFrames(t *testing.T, ctx context.Context) {
 func replyApp(t *testing.T, req appRequest, status int, contentType string, body []byte) {
 	t.Helper()
 	if req.replies == nil {
-		t.Fatal("请求没有应答通道")
+		t.Fatal("request has no reply channel")
 	}
 	select {
 	case req.replies <- appReply{status: status, contentType: contentType, body: body}:
 	case <-time.After(5 * time.Second):
-		t.Fatal("向页面发送应答超时")
+		t.Fatal("timed out sending reply to page")
 	}
 }
 
 func abortApp(t *testing.T, api *scriptedAPI, req appRequest) {
 	t.Helper()
 	if req.replies == nil {
-		t.Fatal("请求没有应答通道")
+		t.Fatal("request has no reply channel")
 	}
 	api.dropping.Store(true)
 	select {
 	case req.replies <- appReply{abort: true}:
 	case <-time.After(5 * time.Second):
-		t.Fatal("向页面发送断开通知超时")
+		t.Fatal("timed out sending abort notice to page")
 	}
 }
 
@@ -395,20 +395,20 @@ func replySample(t *testing.T, req appRequest, name string) {
 func assertDashboardRequest(t *testing.T, req appRequest, rawQuery string) {
 	t.Helper()
 	if req.method != http.MethodGet {
-		t.Errorf("请求方法 = %q，应为 GET", req.method)
+		t.Errorf("request method = %q, want GET", req.method)
 	}
 	if req.path != "/api/v1/dashboard" {
-		t.Errorf("请求路径 = %q，应为 /api/v1/dashboard", req.path)
+		t.Errorf("request path = %q, want /api/v1/dashboard", req.path)
 	}
 	if req.rawQuery != rawQuery {
-		t.Errorf("请求查询串 = %q，应为 %q", req.rawQuery, rawQuery)
+		t.Errorf("request query = %q, want %q", req.rawQuery, rawQuery)
 	}
 }
 
 func advanceApp(t *testing.T, ctx context.Context, d time.Duration) {
 	t.Helper()
 	if err := browser.Advance(ctx, d); err != nil {
-		t.Fatalf("推进页面计时器 %v 失败：%v", d, err)
+		t.Fatalf("failed to advance page timers by %v: %v", d, err)
 	}
 }
 
@@ -420,7 +420,7 @@ func waitAppCondition(t *testing.T, ctx context.Context, expr string) {
 		return chromedp.Run(ctx, chromedp.Poll[bool](expr, chromedp.WithPollingTimeout(0)))
 	})
 	if err != nil {
-		t.Fatalf("等待页面条件失败：%v", err)
+		t.Fatalf("failed waiting for page condition: %v", err)
 	}
 }
 
@@ -442,24 +442,24 @@ func waitAppStatusContains(t *testing.T, ctx context.Context, part string) {
 	waitAppCondition(t, ctx, expr)
 }
 
-const incompleteStatusMessage = "网页没有加载完整，稍后自动重新载入"
+const incompleteStatusMessage = "The page did not load completely; it will reload automatically"
 
 func waitAppIncompleteStatus(t *testing.T, ctx context.Context) {
 	t.Helper()
 	waitAppState(t, ctx, "incomplete")
 	if live := appStatusLiveText(t, ctx); live != incompleteStatusMessage {
-		t.Errorf("incomplete 时实时区域文字 = %q，应为 %q", live, incompleteStatusMessage)
+		t.Errorf("live region text in incomplete state = %q, want %q", live, incompleteStatusMessage)
 	}
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, incompleteStatusMessage, "incomplete 状态")
-	assertNotContains(t, status, "连不上服务", "incomplete 状态")
+	assertContains(t, status, incompleteStatusMessage, "incomplete state")
+	assertNotContains(t, status, "Cannot reach the service", "incomplete state")
 }
 
 func sampleDocument(t *testing.T, name string) map[string]any {
 	t.Helper()
 	var doc map[string]any
 	if err := json.Unmarshal(sample(t, name), &doc); err != nil {
-		t.Fatalf("解析样本 %s 失败：%v", name, err)
+		t.Fatalf("failed to parse sample %s: %v", name, err)
 	}
 	return doc
 }
@@ -468,7 +468,7 @@ func marshalDocument(t *testing.T, doc map[string]any) []byte {
 	t.Helper()
 	data, err := json.Marshal(doc)
 	if err != nil {
-		t.Fatalf("编码测试样本失败：%v", err)
+		t.Fatalf("failed to encode test sample: %v", err)
 	}
 	return data
 }
@@ -480,11 +480,11 @@ func appSampleWithNow(t *testing.T, now, question string) []byte {
 	if question != "" {
 		waiting, ok := doc["waiting"].([]any)
 		if !ok || len(waiting) == 0 {
-			t.Fatal("walkthrough 样本缺少等人处理条目")
+			t.Fatal("walkthrough sample has no waiting entry")
 		}
 		first, ok := waiting[0].(map[string]any)
 		if !ok {
-			t.Fatal("walkthrough 样本的等人处理条目不合法")
+			t.Fatal("walkthrough sample waiting entry is invalid")
 		}
 		first["question"] = question
 	}
@@ -508,7 +508,7 @@ func queryStatusText(t *testing.T, ctx context.Context) string {
 	t.Helper()
 	value := evalValue[*string](t, ctx, appStatusTextExpr())
 	if value == nil {
-		t.Fatal("找不到 #status")
+		t.Fatal("cannot find #status")
 	}
 	return *value
 }
@@ -677,13 +677,13 @@ func TestAppRequestCadenceAndInFlightSkip(t *testing.T) {
 	assertDashboardRequest(t, first, "")
 
 	if state := evalValue[string](t, ctx, `document.getElementById("status").dataset.state`); state != "loading" {
-		t.Errorf("首次读取前 #status 的 data-state = %q，应为 loading", state)
+		t.Errorf("#status data-state before first read = %q, want loading", state)
 	}
-	assertContains(t, queryStatusText(t, ctx), "正在读取", "首次读取前状态")
+	assertContains(t, queryStatusText(t, ctx), "Loading...", "status before first read")
 	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("首次读取前出现了 %d 个空标记", n)
+		t.Errorf("found %d empty markers before first read", n)
 	}
-	assertNotContains(t, queryText(t, ctx, "main"), "没有", "首次读取前的区块")
+	assertNotContains(t, queryText(t, ctx, "main"), "None", "sections before first read")
 
 	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
@@ -736,12 +736,12 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	replyApp(t, first, http.StatusInternalServerError, "application/problem+json", []byte(`{"type":"urn:devflow:internal","detail":"boom"}`))
 	waitAppState(t, ctx, "stale")
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "首次失败状态")
-	assertContains(t, status, "还没有读到内容", "首次失败状态")
+	assertContains(t, status, "Cannot reach the service", "status on first failure")
+	assertContains(t, status, "no content loaded yet", "status on first failure")
 	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("首次就失败时区块出现了 %d 个空标记", n)
+		t.Errorf("found %d empty markers in sections on first failure", n)
 	}
-	assertNotContains(t, queryText(t, ctx, "main"), "没有", "首次就失败时的区块")
+	assertNotContains(t, queryText(t, ctx, "main"), "None", "sections on first failure")
 
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
@@ -749,7 +749,7 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "恢复后的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
@@ -757,19 +757,19 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	replyApp(t, third, http.StatusInternalServerError, "application/problem+json", []byte(`{"type":"urn:devflow:internal","detail":"boom"}`))
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "读取失败状态")
-	assertContains(t, status, "2026-12-17 10:00:00", "读取失败状态")
-	assertNotContains(t, status, "10:05:00", "读取失败状态")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "失败后保留内容")
-	assertContains(t, queryText(t, ctx, "#active"), "交付 Dashboard 网页", "失败后保留内容")
+	assertContains(t, status, "Cannot reach the service", "status on read failure")
+	assertContains(t, status, "2026-12-17 10:00:00", "status on read failure")
+	assertNotContains(t, status, "10:05:00", "status on read failure")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "content kept after failure")
+	assertContains(t, queryText(t, ctx, "#active"), "Deliver the Dashboard web page", "content kept after failure")
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
 	assertDashboardRequest(t, fourth, "")
-	replyApp(t, fourth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "新的问题"))
+	replyApp(t, fourth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "New question"))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "新的问题", "恢复后的内容")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "New question", "content after recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	fifth := waitAppRequest(t, api)
@@ -777,21 +777,21 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	installConsoleErrorCapture(t, ctx)
 	evalValue[bool](t, ctx, `(() => {
 		window.__appOrigCreateElement = document.createElement.bind(document);
-		document.createElement = function () { throw new Error("显示失败"); };
+		document.createElement = function () { throw new Error("display failed"); };
 		return true;
 	})()`)
-	replyApp(t, fifth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:06:00+08:00", "不应显示的问题"))
+	replyApp(t, fifth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:06:00+08:00", "Question that should not appear"))
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "显示失败状态")
-	assertContains(t, status, "2026-12-17 10:05:00", "显示失败状态")
-	assertNotContains(t, status, "10:06:00", "显示失败状态")
+	assertContains(t, status, "Cannot reach the service", "status on display failure")
+	assertContains(t, status, "2026-12-17 10:05:00", "status on display failure")
+	assertNotContains(t, status, "10:06:00", "status on display failure")
 	waitingText := queryText(t, ctx, "#waiting")
-	assertContains(t, waitingText, "新的问题", "显示失败后保留内容")
-	assertNotContains(t, waitingText, "不应显示的问题", "显示失败后保留内容")
+	assertContains(t, waitingText, "New question", "content kept after display failure")
+	assertNotContains(t, waitingText, "Question that should not appear", "content kept after display failure")
 	errors := appConsoleErrors(t, ctx)
-	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "显示失败") {
-		t.Errorf("显示失败时 console.error 的输出 = %v，应包含显示异常", errors)
+	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "display failed") {
+		t.Errorf("console.error output on display failure = %v, want display error", errors)
 	}
 	restoreConsoleErrorCapture(t, ctx)
 	evalValue[bool](t, ctx, `(() => { document.createElement = window.__appOrigCreateElement; return true; })()`)
@@ -799,10 +799,10 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	advanceApp(t, ctx, 5*time.Second)
 	sixth := waitAppRequest(t, api)
 	assertDashboardRequest(t, sixth, "")
-	replyApp(t, sixth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:07:00+08:00", "恢复正常"))
+	replyApp(t, sixth, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:07:00+08:00", "Back to normal"))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:07:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "恢复正常", "显示恢复后的内容")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Back to normal", "content after display recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	seventh := waitAppRequest(t, api)
@@ -810,9 +810,9 @@ func TestAppFailureKeepsContentAndRecovers(t *testing.T) {
 	replyApp(t, seventh, http.StatusOK, "application/json", []byte(`{"waiting": `))
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "非 JSON 应答状态")
-	assertContains(t, status, "2026-12-17 10:07:00", "非 JSON 应答状态")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "恢复正常", "非 JSON 应答后保留内容")
+	assertContains(t, status, "Cannot reach the service", "status on non-JSON response")
+	assertContains(t, status, "2026-12-17 10:07:00", "status on non-JSON response")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Back to normal", "content kept after non-JSON response")
 }
 
 type appSectionContent struct {
@@ -851,11 +851,11 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		return true;
 	})()`)
 	if !opened {
-		t.Fatal("样本里找不到可展开的 details")
+		t.Fatal("no expandable details in sample")
 	}
 	before := appSectionContents(t, ctx)
 	if len(before) != 7 {
-		t.Fatalf("区块数 = %d，应为 7", len(before))
+		t.Fatalf("section count = %d, want 7", len(before))
 	}
 	beforeSettled := appFetch(t, ctx).Settled
 
@@ -867,7 +867,7 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		window.__appOrigGetElementById = document.getElementById.bind(document);
 		document.getElementById = function (id) {
 			if (id === "sessions") {
-				throw new Error("显示中途失败");
+				throw new Error("display failed midway");
 			}
 			return window.__appOrigGetElementById(id);
 		};
@@ -876,9 +876,9 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	doc := sampleDocument(t, "walkthrough")
 	doc["now"] = "2026-12-17T10:06:00+08:00"
 	waiting := doc["waiting"].([]any)
-	waiting[0].(map[string]any)["question"] = "显示中途的新问题"
+	waiting[0].(map[string]any)["question"] = "New question during display"
 	decisions := doc["decisions"].([]any)
-	decisions[0].(map[string]any)["question"] = "显示中途的新决策"
+	decisions[0].(map[string]any)["question"] = "New decision during display"
 	stats := doc["stats"].([]any)
 	stats[0].(map[string]any)["tokens"].(map[string]any)["sum"] = 999999
 	replyApp(t, second, http.StatusOK, "application/json", marshalDocument(t, doc))
@@ -887,23 +887,23 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 	settleAppFrames(t, ctx)
 
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "显示中途失败后的状态")
-	assertContains(t, status, "2026-12-17 10:00:00", "显示中途失败后的状态")
-	assertNotContains(t, status, "10:06:00", "显示中途失败后的状态")
+	assertContains(t, status, "Cannot reach the service", "status after display failed midway")
+	assertContains(t, status, "2026-12-17 10:00:00", "status after display failed midway")
+	assertNotContains(t, status, "10:06:00", "status after display failed midway")
 	after := appSectionContents(t, ctx)
 	if len(after) != len(before) {
-		t.Fatalf("显示失败后区块数 = %d，应为 %d", len(after), len(before))
+		t.Fatalf("section count after display failure = %d, want %d", len(after), len(before))
 	}
 	for i := range before {
 		if after[i].ID != before[i].ID {
-			t.Errorf("第 %d 个区块 id = %q，应为 %q", i, after[i].ID, before[i].ID)
+			t.Errorf("section %d id = %q, want %q", i, after[i].ID, before[i].ID)
 			continue
 		}
 		if after[i].HTML != before[i].HTML {
-			t.Errorf("区块 %s 的内容在显示中途失败后与刷新前不同", before[i].ID)
+			t.Errorf("section %s content differs after display failure midway", before[i].ID)
 		}
 		if after[i].Hidden != before[i].Hidden {
-			t.Errorf("区块 %s 的 hidden 状态在显示中途失败后从 %v 变成 %v", before[i].ID, before[i].Hidden, after[i].Hidden)
+			t.Errorf("section %s hidden state changed from %v to %v after display failure midway", before[i].ID, before[i].Hidden, after[i].Hidden)
 		}
 	}
 	if open := evalValue[bool](t, ctx, `(() => {
@@ -911,11 +911,11 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 		const sessions = document.querySelector("#sessions details");
 		return Boolean(stats && sessions && stats.open && sessions.open);
 	})()`); !open {
-		t.Error("显示中途失败后展开的 details 没有保持展开")
+		t.Error("expanded details did not stay open after display failure midway")
 	}
 	errors := appConsoleErrors(t, ctx)
-	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "显示中途失败") {
-		t.Errorf("显示中途失败时 console.error 的输出 = %v，应包含显示异常", errors)
+	if len(errors) == 0 || !strings.Contains(strings.Join(errors, "\n"), "display failed midway") {
+		t.Errorf("console.error output on display failure midway = %v, want display error", errors)
 	}
 	restoreConsoleErrorCapture(t, ctx)
 	evalValue[bool](t, ctx, `(() => {
@@ -926,10 +926,10 @@ func TestAppDisplayFailureRestoresAllSections(t *testing.T) {
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
-	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:07:00+08:00", "恢复正常"))
+	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:07:00+08:00", "Back to normal"))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:07:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "恢复正常", "显示恢复后的内容")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Back to normal", "content after display recovery")
 }
 
 // TestAppTimeout checks that a request that does not return within 10 seconds
@@ -946,12 +946,12 @@ func TestAppTimeout(t *testing.T) {
 	advanceApp(t, ctx, 10*time.Second)
 	waitAppState(t, ctx, "stale")
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "超时后的状态")
-	assertContains(t, status, "还没有读到内容", "超时后的状态")
+	assertContains(t, status, "Cannot reach the service", "status after timeout")
+	assertContains(t, status, "no content loaded yet", "status after timeout")
 	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("超时失败时区块出现了 %d 个空标记", n)
+		t.Errorf("found %d empty markers in sections after timeout failure", n)
 	}
-	assertNotContains(t, queryText(t, ctx, "main"), "没有", "超时失败时的区块")
+	assertNotContains(t, queryText(t, ctx, "main"), "None", "sections after timeout failure")
 	assertNoAppRequest(t, ctx, before)
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -960,7 +960,7 @@ func TestAppTimeout(t *testing.T) {
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:01:00+08:00", ""))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "超时重试后的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after timeout retry")
 }
 
 // TestAppUnknownProject checks the unknown-project display and retry.
@@ -972,21 +972,21 @@ func TestAppUnknownProject(t *testing.T) {
 	first := waitAppRequest(t, api)
 	assertDashboardRequest(t, first, "project=missing%2Frepo")
 	if got := first.query.Get("project"); got != "missing/repo" {
-		t.Errorf("请求的 project = %q，应为 missing/repo", got)
+		t.Errorf("requested project = %q, want missing/repo", got)
 	}
 	replyApp(t, first, http.StatusNotFound, "application/problem+json",
-		[]byte(`{"type":"urn:devflow:unknown-project","detail":"可选项目：example/app"}`))
+		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
 	waitAppState(t, ctx, "unknown-project")
 
 	if hidden := sectionHiddenStates(t, ctx); !allTrue(hidden) {
-		t.Errorf("unknown-project 时区块的 hidden 状态 = %v，应全部隐藏", hidden)
+		t.Errorf("section hidden states in unknown-project state = %v, want all hidden", hidden)
 	}
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "missing/repo", "unknown-project 状态")
-	assertContains(t, status, "没有登记", "unknown-project 状态")
-	assertContains(t, status, "可选项目：example/app", "unknown-project 状态")
-	if text := queryText(t, ctx, `#status a[href="/"]`); text != "全部项目" {
-		t.Errorf("unknown-project 状态里的链接文字 = %q，应为 全部项目", text)
+	assertContains(t, status, "missing/repo", "unknown-project state")
+	assertContains(t, status, "is not registered", "unknown-project state")
+	assertContains(t, status, "available projects: example/app", "unknown-project state")
+	if text := queryText(t, ctx, `#status a[href="/"]`); text != "All projects" {
+		t.Errorf("link text in unknown-project state = %q, want All projects", text)
 	}
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -995,9 +995,9 @@ func TestAppUnknownProject(t *testing.T) {
 	replySample(t, second, "walkthrough")
 	waitAppState(t, ctx, "ok")
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
-		t.Errorf("unknown-project 恢复后区块的 hidden 状态 = %v，应全部显示", hidden)
+		t.Errorf("section hidden states after unknown-project recovery = %v, want all visible", hidden)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "恢复后的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
 }
 
 // TestAppNoProjects checks the no-projects display.
@@ -1010,16 +1010,16 @@ func TestAppNoProjects(t *testing.T) {
 	assertDashboardRequest(t, first, "")
 	replySample(t, first, "empty")
 	waitAppState(t, ctx, "no-projects")
-	assertContains(t, queryStatusText(t, ctx), "还没有登记项目", "no-projects 状态")
+	assertContains(t, queryStatusText(t, ctx), "No projects registered", "no-projects state")
 
-	wantNav := []appLink{{Href: "/", Text: "全部项目", Current: "page"}}
+	wantNav := []appLink{{Href: "/", Text: "All projects", Current: "page"}}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
-		t.Errorf("项目导航 = %+v，应为 %+v", got, wantNav)
+		t.Errorf("project nav = %+v, want %+v", got, wantNav)
 	}
 	for _, id := range []string{"waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"} {
 		empties := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id))
-		if !slices.Equal(empties, []string{"没有"}) {
-			t.Errorf("区块 %s 的空标记 = %v，应为 [没有]", id, empties)
+		if !slices.Equal(empties, []string{"None"}) {
+			t.Errorf("section %s empty markers = %v, want [None]", id, empties)
 		}
 	}
 	assertNoNullish(t, ctx)
@@ -1035,31 +1035,31 @@ func TestAppProjectParameterAndLinks(t *testing.T) {
 	first := waitAppRequest(t, api)
 	assertDashboardRequest(t, first, "project=example%2Fapp")
 	if got := first.query.Get("project"); got != "example/app" {
-		t.Errorf("请求的 project = %q，应为 example/app", got)
+		t.Errorf("requested project = %q, want example/app", got)
 	}
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
 
 	wantProjectNav := []appLink{
-		{Href: "/", Text: "全部项目", Current: ""},
+		{Href: "/", Text: "All projects", Current: ""},
 		{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
 	}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantProjectNav) {
-		t.Errorf("项目导航 = %+v，应为 %+v", got, wantProjectNav)
+		t.Errorf("project nav = %+v, want %+v", got, wantProjectNav)
 	}
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/?project=EXAMPLE%2FAPP")); err != nil {
-		t.Fatalf("切换项目失败：%v", err)
+		t.Fatalf("failed to switch project: %v", err)
 	}
 	second := waitAppRequest(t, api)
 	assertDashboardRequest(t, second, "project=EXAMPLE%2FAPP")
 	if got := second.query.Get("project"); got != "EXAMPLE/APP" {
-		t.Errorf("请求的 project = %q，应为 EXAMPLE/APP", got)
+		t.Errorf("requested project = %q, want EXAMPLE/APP", got)
 	}
 	replySample(t, second, "walkthrough")
 	waitAppState(t, ctx, "ok")
 	if got := navLinks(t, ctx); !slices.Equal(got, wantProjectNav) {
-		t.Errorf("大小写不同时项目导航 = %+v，应为 %+v", got, wantProjectNav)
+		t.Errorf("project nav with different case = %+v, want %+v", got, wantProjectNav)
 	}
 
 	switched := evalValue[bool](t, ctx, `(() => {
@@ -1070,21 +1070,21 @@ func TestAppProjectParameterAndLinks(t *testing.T) {
 		return true;
 	})()`)
 	if !switched {
-		t.Fatal("找不到“全部项目”链接")
+		t.Fatal("cannot find the All projects link")
 	}
 	third := waitAppRequest(t, api)
 	assertDashboardRequest(t, third, "")
 	replySample(t, third, "walkthrough")
 	waitAppCondition(t, ctx, `(() => window.__appSwitchToken === undefined && document.readyState === "complete" && document.getElementById("status")?.dataset.state === "ok")()`)
 	if search := evalValue[string](t, ctx, `window.location.search`); search != "" {
-		t.Errorf("切换到全部项目后地址查询串 = %q，应为空", search)
+		t.Errorf("query string after switching to All projects = %q, want empty", search)
 	}
 	wantAllNav := []appLink{
-		{Href: "/", Text: "全部项目", Current: "page"},
+		{Href: "/", Text: "All projects", Current: "page"},
 		{Href: "/?project=example%2Fapp", Text: "example/app", Current: ""},
 	}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantAllNav) {
-		t.Errorf("切换到全部项目后的导航 = %+v，应为 %+v", got, wantAllNav)
+		t.Errorf("nav after switching to All projects = %+v, want %+v", got, wantAllNav)
 	}
 }
 
@@ -1100,9 +1100,9 @@ func TestAppPageUnderCSP(t *testing.T) {
 	assertDashboardRequest(t, first, "")
 	replySample(t, first, "walkthrough")
 	waitAppState(t, ctx, "ok")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "CSP 下的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry under CSP")
 	if n := countNodes(t, ctx, "#stats svg"); n == 0 {
-		t.Error("CSP 下的统计走势图没有画出来")
+		t.Error("statistics trend chart was not drawn under CSP")
 	}
 }
 
@@ -1127,7 +1127,7 @@ func TestAppInlineScriptBlocked(t *testing.T) {
 		return window.__inlineRan;
 	})()`)
 	if ran {
-		t.Fatal("插入页面的内联脚本执行了")
+		t.Fatal("inline script inserted into page executed")
 	}
 }
 
@@ -1182,7 +1182,7 @@ func waitAppClickNavigation(t *testing.T, ctx context.Context) {
 		return chromedp.Run(ctx, chromedp.Evaluate[bool](ready))
 	})
 	if err != nil {
-		t.Fatalf("等待点击后的页面失败：%v", err)
+		t.Fatalf("failed waiting for page after click: %v", err)
 	}
 }
 
@@ -1196,7 +1196,7 @@ func clickAppLink(t *testing.T, ctx context.Context, selector string) {
 		return true;
 	})()`, jsLiteral(selector))
 	if !evalValue[bool](t, ctx, expr) {
-		t.Fatalf("找不到链接 %s", selector)
+		t.Fatalf("cannot find link %s", selector)
 	}
 }
 
@@ -1209,7 +1209,7 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 		if r.URL.Query().Get("project") == "missing/repo" {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"type":"urn:devflow:unknown-project","detail":"可选项目：example/app"}`))
+			_, _ = w.Write([]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1219,17 +1219,17 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 	ctx := browser.New(t, browser.WithManualTimers())
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
-		t.Fatalf("打开页面失败：%v", err)
+		t.Fatalf("failed to open page: %v", err)
 	}
 	waitAppState(t, ctx, "ok")
 
 	links := evalValue[[]string](t, ctx, `Array.from(document.querySelectorAll("a[href]")).map((a) => a.getAttribute("href"))`)
 	if len(links) < 2 {
-		t.Fatalf("页面上的链接 = %v，至少应有“全部项目”和项目链接", links)
+		t.Fatalf("links on page = %v, want at least All projects and project links", links)
 	}
 	for i := range links {
 		if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
-			t.Fatalf("重新打开页面失败：%v", err)
+			t.Fatalf("failed to reopen page: %v", err)
 		}
 		waitAppState(t, ctx, "ok")
 		expr := fmt.Sprintf(`(() => {
@@ -1240,13 +1240,13 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 			return true;
 		})()`, i, i)
 		if !evalValue[bool](t, ctx, expr) {
-			t.Fatalf("找不到第 %d 个链接", i)
+			t.Fatalf("cannot find link %d", i)
 		}
 		waitAppClickNavigation(t, ctx)
 	}
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
-		t.Fatalf("重新打开页面失败：%v", err)
+		t.Fatalf("failed to reopen page: %v", err)
 	}
 	waitAppState(t, ctx, "ok")
 	clicked := evalValue[int](t, ctx, `(() => {
@@ -1257,12 +1257,12 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 		return nodes.length;
 	})()`)
 	if clicked == 0 {
-		t.Fatal("页面上没有可点击的展开元素")
+		t.Fatal("no clickable expandable element on page")
 	}
 	_ = evalValue[bool](t, ctx, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/?project=missing%2Frepo")); err != nil {
-		t.Fatalf("打开未登记项目失败：%v", err)
+		t.Fatalf("failed to open unknown project: %v", err)
 	}
 	waitAppState(t, ctx, "unknown-project")
 	clickAppLink(t, ctx, `#status a[href="/"]`)
@@ -1270,15 +1270,15 @@ func TestAppClicksSendOnlyGET(t *testing.T) {
 
 	methods, urls := log.snapshot()
 	if len(methods) == 0 {
-		t.Fatal("没有记录到页面发出的请求")
+		t.Fatal("no requests from the page were recorded")
 	}
 	for i, method := range methods {
 		if method != http.MethodGet {
-			t.Errorf("点击页面元素时发出了 %s 请求：%s", method, urls[i])
+			t.Errorf("clicking the page element made a %s request: %s", method, urls[i])
 		}
 	}
 	if methods[0] != http.MethodGet || !strings.HasPrefix(urls[0], "/") {
-		t.Errorf("第一个请求 = %s %s", methods[0], urls[0])
+		t.Errorf("first request = %s %s", methods[0], urls[0])
 	}
 }
 
@@ -1310,10 +1310,10 @@ func TestAppProjectLinkFocusPreserved(t *testing.T) {
 		return document.activeElement === link;
 	})()`)
 	if !focused {
-		t.Fatal("找不到 example/app 的导航链接或无法聚焦")
+		t.Fatal("cannot find or focus the example/app nav link")
 	}
 	if got := appActiveLinkHref(t, ctx); got != "/?project=example%2Fapp" {
-		t.Fatalf("聚焦后的链接 = %q，应为 %q", got, "/?project=example%2Fapp")
+		t.Fatalf("focused link = %q, want %q", got, "/?project=example%2Fapp")
 	}
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -1322,14 +1322,14 @@ func TestAppProjectLinkFocusPreserved(t *testing.T) {
 	doc["now"] = "2026-12-17T10:01:00+08:00"
 	projects, ok := doc["projects"].([]any)
 	if !ok {
-		t.Fatal("walkthrough 样本的 projects 不是数组")
+		t.Fatal("walkthrough sample projects is not an array")
 	}
 	doc["projects"] = append(projects, "example/extra")
 	replyApp(t, second, http.StatusOK, "application/json", marshalDocument(t, doc))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
 	if got := appActiveLinkHref(t, ctx); got != "/?project=example%2Fapp" {
-		t.Errorf("项目增加后聚焦的链接 = %q，应为 %q", got, "/?project=example%2Fapp")
+		t.Errorf("focused link after adding project = %q, want %q", got, "/?project=example%2Fapp")
 	}
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -1338,14 +1338,14 @@ func TestAppProjectLinkFocusPreserved(t *testing.T) {
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:02:00")
 	if got := appActiveLinkHref(t, ctx); got != "/?project=example%2Fapp" {
-		t.Errorf("项目减少后聚焦的链接 = %q，应为 %q", got, "/?project=example%2Fapp")
+		t.Errorf("focused link after removing project = %q, want %q", got, "/?project=example%2Fapp")
 	}
 
 	unknownAPI := newScriptedAPI()
 	unknownCtx, _ := openAppPage(t, unknownAPI, "/?project=missing%2Frepo")
 	unknownFirst := waitAppRequest(t, unknownAPI)
 	replyApp(t, unknownFirst, http.StatusNotFound, "application/problem+json",
-		[]byte(`{"type":"urn:devflow:unknown-project","detail":"可选项目：example/app"}`))
+		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
 	waitAppState(t, unknownCtx, "unknown-project")
 
 	focused = evalValue[bool](t, unknownCtx, `(() => {
@@ -1355,30 +1355,30 @@ func TestAppProjectLinkFocusPreserved(t *testing.T) {
 		return document.activeElement === link;
 	})()`)
 	if !focused {
-		t.Fatal("找不到 unknown-project 状态里的“全部项目”链接或无法聚焦")
+		t.Fatal("cannot find or focus the All projects link in unknown-project state")
 	}
 
 	advanceApp(t, unknownCtx, 5*time.Second)
 	unknownSecond := waitAppRequest(t, unknownAPI)
 	replyApp(t, unknownSecond, http.StatusNotFound, "application/problem+json",
-		[]byte(`{"type":"urn:devflow:unknown-project","detail":"可选项目：example/app、example/lib"}`))
+		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app, example/lib"}`))
 	waitAppCondition(t, unknownCtx, `(() => {
 		const status = document.getElementById("status");
 		return Boolean(status && status.textContent.includes("example/lib"));
 	})()`)
 	if got := appActiveLinkHref(t, unknownCtx); got != "/" {
-		t.Errorf("未登记项目刷新后聚焦的链接 = %q，应为 /", got)
+		t.Errorf("focused link after refreshing unknown project = %q, want /", got)
 	}
 
 	beforeSettled := appFetch(t, unknownCtx).Settled
 	advanceApp(t, unknownCtx, 5*time.Second)
 	unknownThird := waitAppRequest(t, unknownAPI)
 	replyApp(t, unknownThird, http.StatusNotFound, "application/problem+json",
-		[]byte(`{"type":"urn:devflow:unknown-project","detail":"可选项目：example/app、example/lib"}`))
+		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app, example/lib"}`))
 	waitAppRequestSettled(t, unknownCtx, beforeSettled)
 	settleAppFrames(t, unknownCtx)
 	if got := appActiveLinkHref(t, unknownCtx); got != "/" {
-		t.Errorf("未登记项目相同内容刷新后聚焦的链接 = %q，应为 /", got)
+		t.Errorf("focused link after refreshing identical unknown project content = %q, want /", got)
 	}
 }
 
@@ -1404,36 +1404,36 @@ func TestAppNetworkFailureAndNonUnknown404(t *testing.T) {
 	api.dropping.Store(false)
 	settleAppFrames(t, ctx)
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "连接断开后的状态")
-	assertContains(t, status, "2026-12-17 10:00:00", "连接断开后的状态")
-	assertNotContains(t, status, "10:05:00", "连接断开后的状态")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "连接断开后保留内容")
+	assertContains(t, status, "Cannot reach the service", "status after connection drop")
+	assertContains(t, status, "2026-12-17 10:00:00", "status after connection drop")
+	assertNotContains(t, status, "10:05:00", "status after connection drop")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "content kept after connection drop")
 	if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
-		t.Errorf("网络失败时 console.error 的输出 = %v，应为空", errors)
+		t.Errorf("console.error output on network failure = %v, want empty", errors)
 	}
 
 	advanceApp(t, ctx, 5*time.Second)
 	third := waitAppRequest(t, api)
 	assertDashboardRequest(t, third, "")
-	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "恢复之后的问题"))
+	replyApp(t, third, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Question after recovery"))
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "恢复之后的问题", "连接恢复后的内容")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Question after recovery", "content after connection recovery")
 
 	advanceApp(t, ctx, 5*time.Second)
 	fourth := waitAppRequest(t, api)
 	assertDashboardRequest(t, fourth, "")
-	replyApp(t, fourth, http.StatusNotFound, "application/problem+json", []byte(`{"type":"about:blank","detail":"不存在"}`))
+	replyApp(t, fourth, http.StatusNotFound, "application/problem+json", []byte(`{"type":"about:blank","detail":"does not exist"}`))
 	waitAppState(t, ctx, "stale")
 	status = queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "非 unknown-project 的 404 状态")
-	assertContains(t, status, "2026-12-17 10:05:00", "非 unknown-project 的 404 状态")
+	assertContains(t, status, "Cannot reach the service", "status on a 404 that is not unknown-project")
+	assertContains(t, status, "2026-12-17 10:05:00", "status on a 404 that is not unknown-project")
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
-		t.Errorf("非 unknown-project 的 404 后区块的 hidden 状态 = %v，应全部显示", hidden)
+		t.Errorf("section hidden states after non-unknown-project 404 = %v, want all visible", hidden)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "恢复之后的问题", "非 unknown-project 的 404 后保留内容")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Question after recovery", "content kept after non-unknown-project 404")
 	if errors := appConsoleErrors(t, ctx); len(errors) != 0 {
-		t.Errorf("非 unknown-project 的 404 时 console.error 的输出 = %v，应为空", errors)
+		t.Errorf("console.error output on non-unknown-project 404 = %v, want empty", errors)
 	}
 	restoreConsoleErrorCapture(t, ctx)
 }
@@ -1446,7 +1446,7 @@ func assertCurrentProjectLinkDistinct(t *testing.T, ctx context.Context, wantHre
 	for i := range styles {
 		if styles[i].Current {
 			if current != nil {
-				t.Fatalf("有多个 aria-current=page 的项目链接：%+v", styles)
+				t.Fatalf("multiple project links have aria-current=page: %+v", styles)
 			}
 			current = &styles[i]
 			continue
@@ -1454,20 +1454,20 @@ func assertCurrentProjectLinkDistinct(t *testing.T, ctx context.Context, wantHre
 		others = append(others, styles[i])
 	}
 	if current == nil {
-		t.Fatalf("没有 aria-current=page 的项目链接：%+v", styles)
+		t.Fatalf("no project link has aria-current=page: %+v", styles)
 	}
 	if current.Href != wantHref {
-		t.Errorf("当前项目链接 = %q，应为 %q", current.Href, wantHref)
+		t.Errorf("current project link = %q, want %q", current.Href, wantHref)
 	}
 	if len(others) == 0 {
-		t.Fatalf("没有其他项目链接可供比较：%+v", styles)
+		t.Fatalf("no other project links to compare: %+v", styles)
 	}
 	for _, other := range others {
 		if linkStylesDiffer(*current, other) {
 			return
 		}
 	}
-	t.Errorf("当前项目链接 %+v 与其他链接 %+v 的外观完全相同", *current, others)
+	t.Errorf("current project link %+v looks identical to other links %+v", *current, others)
 }
 
 // TestAppCurrentProjectStyleDistinct checks that the link marked aria-current
@@ -1483,7 +1483,7 @@ func TestAppCurrentProjectStyleDistinct(t *testing.T) {
 	assertCurrentProjectLinkDistinct(t, ctx, "/?project=example%2Fapp")
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
-		t.Fatalf("打开全部项目失败：%v", err)
+		t.Fatalf("failed to open All projects: %v", err)
 	}
 	second := waitAppRequest(t, api)
 	replySample(t, second, "walkthrough")
@@ -1552,25 +1552,31 @@ type appExpectedChart struct {
 
 func appFormatDuration(seconds float64) string {
 	total := int(seconds)
+	plural := func(count int, unit string) string {
+		if count == 1 {
+			return fmt.Sprintf("%d %s", count, unit)
+		}
+		return fmt.Sprintf("%d %ss", count, unit)
+	}
 	switch {
 	case total < 60:
-		return "不到 1 分钟"
+		return "under 1 minute"
 	case total < 3600:
-		return fmt.Sprintf("%d 分钟", total/60)
+		return plural(total/60, "minute")
 	case total < 86400:
 		hours := total / 3600
 		minutes := (total % 3600) / 60
 		if minutes == 0 {
-			return fmt.Sprintf("%d 小时", hours)
+			return plural(hours, "hour")
 		}
-		return fmt.Sprintf("%d 小时 %d 分", hours, minutes)
+		return plural(hours, "hour") + " " + plural(minutes, "minute")
 	default:
 		days := total / 86400
 		hours := (total % 86400) / 3600
 		if hours == 0 {
-			return fmt.Sprintf("%d 天", days)
+			return plural(days, "day")
 		}
-		return fmt.Sprintf("%d 天 %d 小时", days, hours)
+		return plural(days, "day") + " " + plural(hours, "hour")
 	}
 }
 
@@ -1605,13 +1611,13 @@ func expectedWalkthroughCharts(t *testing.T) []appExpectedChart {
 	t.Helper()
 	var parsed sampleStatsPage
 	if err := json.Unmarshal(sample(t, "walkthrough"), &parsed); err != nil {
-		t.Fatalf("解析 walkthrough 统计失败：%v", err)
+		t.Fatalf("failed to parse walkthrough statistics: %v", err)
 	}
 	if len(parsed.Stats) != 1 {
-		t.Fatalf("walkthrough 样本的统计条目数 = %d，应为 1", len(parsed.Stats))
+		t.Fatalf("walkthrough sample statistics count = %d, want 1", len(parsed.Stats))
 	}
 	stats := parsed.Stats[0]
-	kindNames := map[string]string{"task": "任务", "unit": "单元", "work-item": "工作项"}
+	kindNames := map[string]string{"task": "Task", "unit": "Unit", "work-item": "Work item"}
 	var charts []appExpectedChart
 	for _, phase := range stats.Phases {
 		kind := kindNames[phase.Kind]
@@ -1627,7 +1633,7 @@ func expectedWalkthroughCharts(t *testing.T) []appExpectedChart {
 		}
 		charts = append(charts, chart)
 	}
-	returned := appExpectedChart{labelParts: []string{"退回次数"}}
+	returned := appExpectedChart{labelParts: []string{"Returns"}}
 	for _, point := range stats.Returned.Trend {
 		returned.points = append(returned.points, appExpectedChartPoint{date: point.Date, value: point.Count})
 	}
@@ -1643,7 +1649,7 @@ func expectedWalkthroughCharts(t *testing.T) []appExpectedChart {
 	}
 	charts = append(charts, ci)
 
-	tokens := appExpectedChart{labelParts: []string{"token"}}
+	tokens := appExpectedChart{labelParts: []string{"Token"}}
 	for _, point := range stats.Tokens.Trend {
 		tokens.points = append(tokens.points, appExpectedChartPoint{date: point.Date, value: point.Sum})
 	}
@@ -1666,23 +1672,23 @@ func TestAppStatsChartsUseSampleData(t *testing.T) {
 	expected := expectedWalkthroughCharts(t)
 	charts := appStatsCharts(t, ctx)
 	if len(charts) != len(expected) {
-		t.Fatalf("走势图数目 = %d，应为 %d", len(charts), len(expected))
+		t.Fatalf("trend chart count = %d, want %d", len(charts), len(expected))
 	}
 	for i, want := range expected {
 		got := charts[i]
 		for _, part := range want.labelParts {
 			if !strings.Contains(got.Label, part) {
-				t.Errorf("第 %d 张图的 aria-label = %q，应包含 %q", i, got.Label, part)
+				t.Errorf("chart %d aria-label = %q, want it to contain %q", i, got.Label, part)
 			}
 		}
 		if len(got.Points) != len(want.points) {
-			t.Errorf("第 %d 张图（%q）的点数 = %d，应为 %d", i, got.Label, len(got.Points), len(want.points))
+			t.Errorf("chart %d (%q) point count = %d, want %d", i, got.Label, len(got.Points), len(want.points))
 			continue
 		}
 		for j, point := range want.points {
 			actual := got.Points[j]
 			if actual.Date != point.date {
-				t.Errorf("第 %d 张图第 %d 个点的日期 = %q，应为 %q", i, j, actual.Date, point.date)
+				t.Errorf("chart %d point %d date = %q, want %q", i, j, actual.Date, point.date)
 			}
 			raw := strconv.FormatFloat(point.value, 'f', -1, 64)
 			accepted := []string{raw}
@@ -1690,10 +1696,10 @@ func TestAppStatsChartsUseSampleData(t *testing.T) {
 				accepted = append(accepted, appFormatDuration(point.value))
 			}
 			if !chartValueMatchesExact(actual.Value, accepted, !want.duration) {
-				t.Errorf("第 %d 张图第 %d 个点的值 = %q，应为 %v 之一", i, j, actual.Value, accepted)
+				t.Errorf("chart %d point %d value = %q, want one of %v", i, j, actual.Value, accepted)
 			}
 			if !chartTitleMatches(actual.Title, accepted, !want.duration) {
-				t.Errorf("第 %d 张图第 %d 个点的提示 = %q，应包含 %v 之一", i, j, actual.Title, accepted)
+				t.Errorf("chart %d point %d title = %q, want it to contain one of %v", i, j, actual.Title, accepted)
 			}
 		}
 	}
@@ -1701,11 +1707,11 @@ func TestAppStatsChartsUseSampleData(t *testing.T) {
 	doc := sampleDocument(t, "walkthrough")
 	stats, ok := doc["stats"].([]any)
 	if !ok || len(stats) == 0 {
-		t.Fatal("walkthrough 样本缺少统计条目")
+		t.Fatal("walkthrough sample has no statistics entry")
 	}
 	stat, ok := stats[0].(map[string]any)
 	if !ok {
-		t.Fatal("walkthrough 样本的统计条目不合法")
+		t.Fatal("walkthrough sample statistics entry is invalid")
 	}
 	stat["ci"] = map[string]any{"median_seconds": nil, "count": 0, "trend": []any{}}
 	beforeSettled := appFetch(t, ctx).Settled
@@ -1724,8 +1730,8 @@ func TestAppStatsChartsUseSampleData(t *testing.T) {
 		}
 		return "";
 	})()`)
-	if ciValue != "暂无" {
-		t.Errorf("CI 为 null 时的数值 = %q，应为 暂无", ciValue)
+	if ciValue != "None" {
+		t.Errorf("value when CI is null = %q, want None", ciValue)
 	}
 }
 
@@ -1761,43 +1767,43 @@ func TestAppDelayedTrendKeepsLatestContent(t *testing.T) {
 	ctx, _ := openAppPageAt(t, base, "/")
 
 	first := waitAppRequest(t, api)
-	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", "第一次的问题"))
+	replyApp(t, first, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:00:00+08:00", "First question"))
 	select {
 	case <-trendRequested:
 	case <-time.After(5 * time.Second):
-		t.Fatal("页面没有请求 /trend.js")
+		t.Fatal("page did not request /trend.js")
 	}
 
 	assertConsistent := func(label string) {
 		t.Helper()
 		waiting := countNodes(t, ctx, "#waiting article")
 		status := queryStatusText(t, ctx)
-		if waiting > 0 && strings.Contains(status, "还没有读到内容") {
-			t.Errorf("%s：区块有 %d 项，但状态写着 %q", label, waiting, status)
+		if waiting > 0 && strings.Contains(status, "no content loaded yet") {
+			t.Errorf("%s: sections have %d items, but status says %q", label, waiting, status)
 		}
 	}
 
 	advanceApp(t, ctx, 10*time.Second)
 	waitAppState(t, ctx, "stale")
 	settleAppFrames(t, ctx)
-	assertConsistent("第一次读取超时后")
+	assertConsistent("after first read timeout")
 
 	beforeSettled := appFetch(t, ctx).Settled
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
-	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "第二次的问题"))
+	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:05:00+08:00", "Second question"))
 	waitAppRequestSettled(t, ctx, beforeSettled)
 	settleAppFrames(t, ctx)
-	assertConsistent("第二次应答到达后")
+	assertConsistent("after second response arrives")
 
 	release()
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
 	settleAppFrames(t, ctx)
 	waitingText := queryText(t, ctx, "#waiting")
-	assertContains(t, waitingText, "第二次的问题", "放行走势模块后的内容")
-	assertNotContains(t, waitingText, "第一次的问题", "放行走势模块后的内容")
-	assertConsistent("第二次读取完成并显示 ok 后")
+	assertContains(t, waitingText, "Second question", "content after releasing trend module")
+	assertNotContains(t, waitingText, "First question", "content after releasing trend module")
+	assertConsistent("after second read completes and shows ok")
 }
 
 func appStatusLiveRegionCount(t *testing.T, ctx context.Context) int {
@@ -1834,10 +1840,10 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 	settleAppFrames(t, ctx)
 
 	if count := appStatusLiveRegionCount(t, ctx); count != 1 {
-		t.Errorf("#status 里的实时区域数目 = %d，应为 1", count)
+		t.Errorf("live region count in #status = %d, want 1", count)
 	}
-	if live := appStatusLiveText(t, ctx); strings.Contains(live, "10:00:00") || strings.Contains(live, "内容截至") {
-		t.Errorf("实时区域文字 %q 不应包含内容的时刻", live)
+	if live := appStatusLiveText(t, ctx); strings.Contains(live, "10:00:00") || strings.Contains(live, "content as of") {
+		t.Errorf("live region text %q must not include content time", live)
 	}
 	timeOutsideLive := evalValue[bool](t, ctx, `(() => {
 		const status = document.getElementById("status");
@@ -1847,7 +1853,7 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 		return Boolean(time && !live.contains(time));
 	})()`)
 	if !timeOutsideLive {
-		t.Error("内容的时刻应位于实时区域之外")
+		t.Error("content time must be outside the live region")
 	}
 
 	if !evalValue[bool](t, ctx, `(() => {
@@ -1860,7 +1866,7 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 		window.__statusObserver.observe(live, { childList: true, subtree: true, characterData: true });
 		return true;
 	})()`) {
-		t.Fatal("安装状态实时区域的观察器失败")
+		t.Fatal("failed to install status live region observer")
 	}
 
 	beforeSettled := appFetch(t, ctx).Settled
@@ -1871,7 +1877,7 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 	waitAppStatusContains(t, ctx, "2026-12-17 10:05:00")
 	settleAppFrames(t, ctx)
 	if got := appStatusMutations(t, ctx); got != 0 {
-		t.Errorf("只有 now 不同的两次成功读取之间，实时区域发生了 %d 次 DOM 变动，应为 0", got)
+		t.Errorf("between two successful reads differing only in now, live region had %d DOM mutations, want 0", got)
 	}
 
 	beforeSettled = appFetch(t, ctx).Settled
@@ -1882,13 +1888,13 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 	waitAppRequestSettled(t, ctx, beforeSettled)
 	settleAppFrames(t, ctx)
 	if got := appStatusMutations(t, ctx); got != 1 {
-		t.Errorf("从 ok 变为 stale 时实时区域发生了 %d 次 DOM 变动，应为 1", got)
+		t.Errorf("live region had %d DOM mutations going from ok to stale, want 1", got)
 	}
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "stale 状态")
-	assertContains(t, status, "2026-12-17 10:05:00", "stale 状态")
-	if live := appStatusLiveText(t, ctx); strings.Contains(live, "10:05:00") || strings.Contains(live, "内容截至") {
-		t.Errorf("stale 时实时区域文字 %q 不应包含内容的时刻", live)
+	assertContains(t, status, "Cannot reach the service", "stale state")
+	assertContains(t, status, "2026-12-17 10:05:00", "stale state")
+	if live := appStatusLiveText(t, ctx); strings.Contains(live, "10:05:00") || strings.Contains(live, "content as of") {
+		t.Errorf("live region text in stale state %q must not include content time", live)
 	}
 
 	beforeSettled = appFetch(t, ctx).Settled
@@ -1898,10 +1904,10 @@ func TestAppLiveStatusRegionQuiet(t *testing.T) {
 	waitAppRequestSettled(t, ctx, beforeSettled)
 	settleAppFrames(t, ctx)
 	if got := appStatusMutations(t, ctx); got != 1 {
-		t.Errorf("连续两次相同失败后实时区域共发生 %d 次 DOM 变动，应仍为 1", got)
+		t.Errorf("after two identical failures in a row, live region had %d DOM mutations, want still 1", got)
 	}
 	if state := evalValue[string](t, ctx, `document.getElementById("status").dataset.state`); state != "stale" {
-		t.Errorf("连续失败后 #status 的 data-state = %q，应为 stale", state)
+		t.Errorf("#status data-state after consecutive failures = %q, want stale", state)
 	}
 }
 
@@ -1922,26 +1928,26 @@ func TestAppMissingSectionsAreStale(t *testing.T) {
 		name   string
 		mutate func(map[string]any)
 	}{
-		{"缺 waiting", func(doc map[string]any) { delete(doc, "waiting") }},
-		{"空对象", func(doc map[string]any) {
+		{"missing waiting", func(doc map[string]any) { delete(doc, "waiting") }},
+		{"empty object", func(doc map[string]any) {
 			for key := range doc {
 				delete(doc, key)
 			}
 		}},
-		{"projects 不是数组", func(doc map[string]any) { doc["projects"] = "example/app" }},
-		{"anomalies 为 null", func(doc map[string]any) { doc["anomalies"] = nil }},
-		{"stats 不是数组", func(doc map[string]any) { doc["stats"] = map[string]any{} }},
-		{"finished 缺失", func(doc map[string]any) { delete(doc, "finished") }},
-		{"decisions 为 null", func(doc map[string]any) { doc["decisions"] = nil }},
-		{"sessions 不是数组", func(doc map[string]any) { doc["sessions"] = "x" }},
-		{"active 缺失", func(doc map[string]any) { delete(doc, "active") }},
-		{"active.tasks 不是数组", func(doc map[string]any) {
+		{"projects is not an array", func(doc map[string]any) { doc["projects"] = "example/app" }},
+		{"anomalies is null", func(doc map[string]any) { doc["anomalies"] = nil }},
+		{"stats is not an array", func(doc map[string]any) { doc["stats"] = map[string]any{} }},
+		{"finished missing", func(doc map[string]any) { delete(doc, "finished") }},
+		{"decisions is null", func(doc map[string]any) { doc["decisions"] = nil }},
+		{"sessions is not an array", func(doc map[string]any) { doc["sessions"] = "x" }},
+		{"active missing", func(doc map[string]any) { delete(doc, "active") }},
+		{"active.tasks is not an array", func(doc map[string]any) {
 			active, ok := doc["active"].(map[string]any)
 			if ok {
 				active["tasks"] = nil
 			}
 		}},
-		{"active.units 不是数组", func(doc map[string]any) {
+		{"active.units is not an array", func(doc map[string]any) {
 			active, ok := doc["active"].(map[string]any)
 			if ok {
 				active["units"] = map[string]any{}
@@ -1964,14 +1970,14 @@ func TestAppMissingSectionsAreStale(t *testing.T) {
 			settleAppFrames(t, ctx)
 
 			status := queryStatusText(t, ctx)
-			assertContains(t, status, "连不上服务", "缺少区块的应答状态")
-			assertContains(t, status, displayed, "缺少区块的应答状态")
-			assertNotContains(t, status, "11:00:00", "缺少区块的应答状态")
+			assertContains(t, status, "Cannot reach the service", "status on response missing sections")
+			assertContains(t, status, displayed, "status on response missing sections")
+			assertNotContains(t, status, "11:00:00", "status on response missing sections")
 			if n := countNodes(t, ctx, "#waiting article"); n == 0 {
-				t.Errorf("缺少区块的应答清空了已有的等人处理内容")
+				t.Errorf("response missing sections cleared existing waiting content")
 			}
 			if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-				t.Errorf("缺少区块的应答写入了 %d 个空标记", n)
+				t.Errorf("response missing sections wrote %d empty markers", n)
 			}
 
 			recovered := fmt.Sprintf("2026-12-17T10:%02d:00+08:00", i+1)
@@ -2001,7 +2007,7 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
 	replyApp(t, second, http.StatusNotFound, "application/problem+json",
-		[]byte(`{"type":"urn:devflow:unknown-project","detail":"可选项目：example/app"}`))
+		[]byte(`{"type":"urn:devflow:unknown-project","detail":"available projects: example/app"}`))
 	waitAppState(t, ctx, "unknown-project")
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -2009,12 +2015,12 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	replyApp(t, third, http.StatusInternalServerError, "application/problem+json", []byte(`{"type":"urn:devflow:internal","detail":"boom"}`))
 	waitAppState(t, ctx, "stale")
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "没有登记", "未登记项目后断开的说明")
-	assertContains(t, status, "可选项目：example/app", "未登记项目后断开的说明")
-	assertNotContains(t, status, "内容截至", "未登记项目后断开的状态")
-	assertNotContains(t, status, "2026-12-17 10:00:00", "未登记项目后断开的状态")
-	if text := queryText(t, ctx, `#status a[href="/"]`); text != "全部项目" {
-		t.Errorf("未登记项目后断开时“全部项目”链接文字 = %q，应为 全部项目", text)
+	assertContains(t, status, "is not registered", "detail after unknown project disconnect")
+	assertContains(t, status, "available projects: example/app", "detail after unknown project disconnect")
+	assertNotContains(t, status, "content as of", "status after unknown project disconnect")
+	assertNotContains(t, status, "2026-12-17 10:00:00", "status after unknown project disconnect")
+	if text := queryText(t, ctx, `#status a[href="/"]`); text != "All projects" {
+		t.Errorf("All projects link text after unknown project disconnect = %q, want All projects", text)
 	}
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -2022,9 +2028,9 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	replySample(t, fourth, "walkthrough")
 	waitAppState(t, ctx, "ok")
 	if hidden := sectionHiddenStates(t, ctx); !allFalse(hidden) {
-		t.Errorf("恢复后区块的 hidden 状态 = %v，应全部显示", hidden)
+		t.Errorf("section hidden states after recovery = %v, want all visible", hidden)
 	}
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "恢复后的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
 }
 
 type appStatusStyles struct {
@@ -2074,7 +2080,7 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 			waitAppIncompleteStatus(t, ctx)
 			settleAppFrames(t, ctx)
 			if got := pageLoads.Load(); got != 1 {
-				t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+				t.Fatalf("page load count after first web file failure = %d, want 1", got)
 			}
 
 			advanceApp(t, ctx, 5*time.Second)
@@ -2096,20 +2102,20 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 				wantLoads = 2
 			}
 			if got := pageLoads.Load(); got != wantLoads {
-				t.Errorf("恢复后页面载入次数 = %d，应为 %d", got, wantLoads)
+				t.Errorf("page load count after recovery = %d, want %d", got, wantLoads)
 			}
 			waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
 			if search := evalValue[string](t, ctx, `window.location.search`); search != "?project=example%2Fapp" {
-				t.Errorf("恢复后的地址查询串 = %q，应为 ?project=example%%2Fapp", search)
+				t.Errorf("query string after recovery = %q, want ?project=example%%2Fapp", search)
 			}
 			wantNav := []appLink{
-				{Href: "/", Text: "全部项目", Current: ""},
+				{Href: "/", Text: "All projects", Current: ""},
 				{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
 			}
 			if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
-				t.Errorf("恢复后的项目导航 = %+v，应为 %+v", got, wantNav)
+				t.Errorf("project nav after recovery = %+v, want %+v", got, wantNav)
 			}
-			assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "恢复后的等人处理")
+			assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after recovery")
 		})
 	}
 }
@@ -2151,7 +2157,7 @@ func TestAppModuleLoadFailureThenServiceOutage(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count after first web file failure = %d, want 1", got)
 	}
 
 	api.dropping.Store(true)
@@ -2163,10 +2169,10 @@ func TestAppModuleLoadFailureThenServiceOutage(t *testing.T) {
 		waitAppRequestSettled(t, ctx, beforeSettled)
 		settleAppFrames(t, ctx)
 		status := queryStatusText(t, ctx)
-		assertContains(t, status, "连不上服务", "服务停止应答时的状态")
-		assertNotContains(t, status, incompleteStatusMessage, "服务停止应答时的状态")
+		assertContains(t, status, "Cannot reach the service", "status on service-stopping response")
+		assertNotContains(t, status, incompleteStatusMessage, "status on service-stopping response")
 		if got := pageLoads.Load(); got != 1 {
-			t.Fatalf("第 %d 次读取失败时页面载入次数 = %d，应为 1", i, got)
+			t.Fatalf("page load count on read failure %d = %d, want 1", i, got)
 		}
 	}
 
@@ -2191,10 +2197,10 @@ func TestAppModuleLoadFailureThenServiceOutage(t *testing.T) {
 		wantLoads = 2
 	}
 	if got := pageLoads.Load(); got != wantLoads {
-		t.Errorf("服务恢复后页面载入次数 = %d，应为 %d", got, wantLoads)
+		t.Errorf("page load count after service recovery = %d, want %d", got, wantLoads)
 	}
 	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "服务恢复后的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after service recovery")
 }
 
 // TestAppModuleLoadFailureReloadThrottle checks that a web file that keeps
@@ -2224,7 +2230,7 @@ func TestAppModuleLoadFailureReloadThrottle(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count after first web file failure = %d, want 1", got)
 	}
 
 	resetAppStatusState(t, ctx)
@@ -2237,13 +2243,13 @@ func TestAppModuleLoadFailureReloadThrottle(t *testing.T) {
 	third := waitAppRequest(t, api)
 	assertDashboardRequest(t, third, "")
 	if got := pageLoads.Load(); got != 2 {
-		t.Fatalf("网页文件再次失败后页面载入次数 = %d，应为 2", got)
+		t.Fatalf("page load count after second web file failure = %d, want 2", got)
 	}
 	replySample(t, third, "walkthrough")
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 2 {
-		t.Fatalf("重新载入后立刻又载入了页面，载入次数 = %d", got)
+		t.Fatalf("page reloaded immediately after reload; load count = %d", got)
 	}
 
 	runFailedTick := func(at time.Time) {
@@ -2261,7 +2267,7 @@ func TestAppModuleLoadFailureReloadThrottle(t *testing.T) {
 	for step := 2; step <= 12; step++ {
 		runFailedTick(initial.Add(time.Duration(step*5) * time.Second))
 		if got := pageLoads.Load(); got != 2 {
-			t.Fatalf("网页文件失败后 %d 秒页面载入次数 = %d，应为 2", step*5, got)
+			t.Fatalf("page load count %d seconds after web file failure = %d, want 2", step*5, got)
 		}
 	}
 
@@ -2275,13 +2281,13 @@ func TestAppModuleLoadFailureReloadThrottle(t *testing.T) {
 	fourth := waitAppRequest(t, api)
 	assertDashboardRequest(t, fourth, "")
 	if got := pageLoads.Load(); got != 3 {
-		t.Fatalf("网页文件失败满 60 秒后页面载入次数 = %d，应为 3", got)
+		t.Fatalf("page load count 60 seconds after web file failure = %d, want 3", got)
 	}
 	replySample(t, fourth, "walkthrough")
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 3 {
-		t.Fatalf("第二次重新载入后又载入了页面，载入次数 = %d", got)
+		t.Fatalf("page reloaded again after the second reload; load count = %d", got)
 	}
 }
 
@@ -2311,7 +2317,7 @@ func TestAppModuleLoadFailureReloadTreatsFutureTimestampAsUnset(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count after first web file failure = %d, want 1", got)
 	}
 
 	reloadedAt := initial.Add(5 * time.Second)
@@ -2325,16 +2331,16 @@ func TestAppModuleLoadFailureReloadTreatsFutureTimestampAsUnset(t *testing.T) {
 	third := waitAppRequest(t, api)
 	assertDashboardRequest(t, third, "")
 	if got := pageLoads.Load(); got != 2 {
-		t.Fatalf("记录的时刻晚于现在时，再次失败后页面载入次数 = %d，应为 2", got)
+		t.Fatalf("with stored time later than now, page load count after another failure = %d, want 2", got)
 	}
 	if stored := evalValue[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s)`, jsLiteral(appLastReloadStorageKey))); stored != strconv.FormatInt(reloadedAt.UnixMilli(), 10) {
-		t.Errorf("重新载入后记录的时刻 = %q，应为 %d", stored, reloadedAt.UnixMilli())
+		t.Errorf("stored time after reload = %q, want %d", stored, reloadedAt.UnixMilli())
 	}
 	replySample(t, third, "walkthrough")
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 2 {
-		t.Fatalf("重新载入后又载入了页面，载入次数 = %d", got)
+		t.Fatalf("page reloaded again after reload; load count = %d", got)
 	}
 
 	resetAppStatusState(t, ctx)
@@ -2346,7 +2352,7 @@ func TestAppModuleLoadFailureReloadTreatsFutureTimestampAsUnset(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 2 {
-		t.Fatalf("记录的时刻改写后 5 秒内页面载入次数 = %d，应为 2", got)
+		t.Fatalf("page load count within 5 seconds after rewriting stored time = %d, want 2", got)
 	}
 }
 
@@ -2375,13 +2381,13 @@ func TestAppModuleLoadFailureWithoutSessionStorage(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("sessionStorage 不可用时页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count when sessionStorage is unavailable = %d, want 1", got)
 	}
 	if n := countNodes(t, ctx, "#stats svg"); n != 0 {
-		t.Errorf("网页文件失败时出现了 %d 张走势图", n)
+		t.Errorf("found %d trend charts when web files failed", n)
 	}
 	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("网页文件失败时区块出现了 %d 个空标记", n)
+		t.Errorf("found %d empty markers in sections when web files failed", n)
 	}
 
 	styles := evalValue[appStatusStyles](t, ctx, `(() => {
@@ -2409,14 +2415,14 @@ func TestAppModuleLoadFailureWithoutSessionStorage(t *testing.T) {
 		return { incomplete: incomplete, stale: stale };
 	})()`)
 	if len(styles.Stale) == 0 || len(styles.Incomplete) == 0 {
-		t.Fatal("没有读到状态样式")
+		t.Fatal("status styles were not read")
 	}
 	if styles.Incomplete["borderLeftStyle"] != "dashed" {
-		t.Errorf("incomplete 状态左边框样式 = %q，应为 dashed", styles.Incomplete["borderLeftStyle"])
+		t.Errorf("incomplete state left border style = %q, want dashed", styles.Incomplete["borderLeftStyle"])
 	}
 	for property, want := range styles.Stale {
 		if got := styles.Incomplete[property]; got != want {
-			t.Errorf("incomplete 状态 %s = %q，stale 为 %q", property, got, want)
+			t.Errorf("incomplete state %s = %q, stale is %q", property, got, want)
 		}
 	}
 
@@ -2433,7 +2439,7 @@ func TestAppModuleLoadFailureWithoutSessionStorage(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("sessionStorage 不可用并再次失败后页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count after sessionStorage unavailable and another failure = %d, want 1", got)
 	}
 }
 
@@ -2456,12 +2462,12 @@ func TestAppServiceFailureDoesNotReload(t *testing.T) {
 	abortApp(t, api, first)
 	waitAppState(t, ctx, "stale")
 	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "连不上服务时的状态")
-	assertContains(t, status, "还没有读到内容", "连不上服务时的状态")
-	assertNotContains(t, status, incompleteStatusMessage, "连不上服务时的状态")
+	assertContains(t, status, "Cannot reach the service", "status when service is unreachable")
+	assertContains(t, status, "no content loaded yet", "status when service is unreachable")
+	assertNotContains(t, status, incompleteStatusMessage, "status when service is unreachable")
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("连不上服务时页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count when service is unreachable = %d, want 1", got)
 	}
 
 	api.dropping.Store(false)
@@ -2471,7 +2477,7 @@ func TestAppServiceFailureDoesNotReload(t *testing.T) {
 	replySample(t, second, "walkthrough")
 	waitAppState(t, ctx, "ok")
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("服务恢复后页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count after service recovery = %d, want 1", got)
 	}
 }
 
@@ -2508,7 +2514,7 @@ func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Errorf("render.js 首次失败后页面载入次数 = %d，应为 1", got)
+		t.Errorf("page load count after first render.js failure = %d, want 1", got)
 	}
 
 	advanceApp(t, ctx, 5*time.Second)
@@ -2524,13 +2530,13 @@ func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 		replySample(t, req, "walkthrough")
 	}
 	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "模块恢复后的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after module recovery")
 	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("模块恢复后区块出现了 %d 个空标记", n)
+		t.Errorf("found %d empty markers in sections after module recovery", n)
 	}
 	errors := appConsoleErrors(t, ctx)
 	if len(errors) == 0 || strings.TrimSpace(strings.Join(errors, "\n")) == "" {
-		t.Errorf("render.js 加载失败时 console.error 的输出 = %v，应有该异常", errors)
+		t.Errorf("console.error output on render.js load failure = %v, want that error", errors)
 	}
 }
 
@@ -2567,23 +2573,23 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 1 {
-		t.Fatalf("走势模块首次失败后页面载入次数 = %d，应为 1", got)
+		t.Fatalf("page load count after first trend module failure = %d, want 1", got)
 	}
 	if n := countNodes(t, ctx, "#stats svg"); n != 0 {
-		t.Errorf("走势模块加载失败时出现了 %d 张走势图", n)
+		t.Errorf("found %d trend charts when trend module load failed", n)
 	}
 	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("首次模块加载失败时区块出现了 %d 个空标记", n)
+		t.Errorf("found %d empty markers in sections on first module load failure", n)
 	}
 	if n := renderRequests.Load(); n != 0 {
-		t.Errorf("走势模块失败时 render.js 被请求了 %d 次，应先加载 /trend.js", n)
+		t.Errorf("render.js was requested %d times when trend module failed; /trend.js should load first", n)
 	}
 	if result := evalValue[string](t, ctx, `import("/render.js").then(() => "resolved", () => "rejected")`); result != "rejected" {
-		t.Errorf("trend.js 503 时 import(\"/render.js\") 的结果 = %q，应为 rejected", result)
+		t.Errorf("result of import(\"/render.js\") when trend.js returns 503 = %q, want rejected", result)
 	}
 	errors := appConsoleErrors(t, ctx)
 	if len(errors) == 0 || strings.TrimSpace(strings.Join(errors, "\n")) == "" {
-		t.Errorf("trend.js 加载失败时 console.error 的输出 = %v，应有该异常", errors)
+		t.Errorf("console.error output on trend.js load failure = %v, want that error", errors)
 	}
 
 	resetAppStatusState(t, ctx)
@@ -2596,13 +2602,13 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 	third := waitAppRequest(t, api)
 	assertDashboardRequest(t, third, "")
 	if got := pageLoads.Load(); got != 2 {
-		t.Fatalf("走势模块再次失败后页面载入次数 = %d，应为 2", got)
+		t.Fatalf("page load count after second trend module failure = %d, want 2", got)
 	}
 	replySample(t, third, "walkthrough")
 	waitAppIncompleteStatus(t, ctx)
 	settleAppFrames(t, ctx)
 	if got := pageLoads.Load(); got != 2 {
-		t.Fatalf("60 秒内又载入了页面，载入次数 = %d", got)
+		t.Fatalf("page reloaded again within 60 seconds; load count = %d", got)
 	}
 
 	resetAppStatusState(t, ctx)
@@ -2627,11 +2633,11 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 		wantLoads = 3
 	}
 	if got := pageLoads.Load(); got != wantLoads {
-		t.Fatalf("走势模块恢复后页面载入次数 = %d，应为 %d", got, wantLoads)
+		t.Fatalf("page load count after trend module recovery = %d, want %d", got, wantLoads)
 	}
 	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "走势模块恢复后的等人处理")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "Decision needed", "waiting entry after trend module recovery")
 	if n := countNodes(t, ctx, "#stats svg"); n <= 0 {
-		t.Errorf("走势模块恢复后走势图数 = %d，应大于 0", n)
+		t.Errorf("trend chart count after trend module recovery = %d, want greater than 0", n)
 	}
 }

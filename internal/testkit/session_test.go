@@ -355,7 +355,7 @@ func TestFakeSessionCallRawSendsArgumentsAsIs(t *testing.T) {
 // errors and connection refusal results, plus Decode and Do.
 func TestFakeSessionCallResults(t *testing.T) {
 	t.Parallel()
-	const problem = `{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"已被接替"}`
+	const problem = `{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"taken over"}`
 	const plain = "the argument \"extra\" is not declared by the tool"
 	state := &sessionTestMCP{}
 	state.add("test.ok", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -906,7 +906,7 @@ func TestFakeSessionReleasesClosedConnections(t *testing.T) {
 // non-empty responses and that after is omitted when zero.
 func TestFakeSessionNotifications(t *testing.T) {
 	t.Parallel()
-	const fullResponse = `{"notifications":[{"number":61,"at":"2026-12-16T15:02:10+08:00","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"},"text":"单元 12 已落地","recipients":["engineer-1"],"anomalies":[4,5]}],"last":61,"more":true}`
+	const fullResponse = `{"notifications":[{"number":61,"at":"2026-12-16T15:02:10+08:00","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"text":"Unit 12 landed","recipients":["engineer-1"],"anomalies":[4,5]}],"last":61,"more":true}`
 	state := &sessionTestMCP{}
 	seen := make(chan map[string]json.RawMessage, 4)
 	state.add("notify.list", map[string]any{
@@ -970,7 +970,7 @@ func TestFakeSessionNotifications(t *testing.T) {
 		t.Fatalf("Notifications(55) = %+v, want last 61, more true and one notification", list)
 	}
 	n := list.Notifications[0]
-	if n.Number != 61 || n.Project != "example/app" || n.Event != "unit-landed" || n.Text != "单元 12 已落地" {
+	if n.Number != 61 || n.Project != "example/app" || n.Event != "unit-landed" || n.Text != "Unit 12 landed" {
 		t.Errorf("notification = %+v", n)
 	}
 	wantAt, err := time.Parse(time.RFC3339, "2026-12-16T15:02:10+08:00")
@@ -980,7 +980,7 @@ func TestFakeSessionNotifications(t *testing.T) {
 	if !n.At.Equal(wantAt) {
 		t.Errorf("At = %v, want %v", n.At, wantAt)
 	}
-	if n.Item == nil || n.Item.ID != 12 || n.Item.Kind != "unit" || n.Item.Title != "配置截断时用默认值" || n.Item.Issue != "example/app#41" || n.Item.Status != "已落地" {
+	if n.Item == nil || n.Item.ID != 12 || n.Item.Kind != "unit" || n.Item.Title != "Use default on truncation" || n.Item.Issue != "example/app#41" || n.Item.Status != "Landed" {
 		t.Errorf("Item = %+v", n.Item)
 	}
 	if !reflect.DeepEqual(n.Recipients, []string{"engineer-1"}) {
@@ -997,7 +997,7 @@ func TestFakeSessionNotificationsErrorFailsTest(t *testing.T) {
 	t.Parallel()
 	state := &sessionTestMCP{}
 	state.add("notify.list", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return sessionTestError(`{"type":"urn:devflow:not-registered","title":"Unauthorized","status":401,"detail":"会话没有登记"}`), nil
+		return sessionTestError(`{"type":"urn:devflow:not-registered","title":"Unauthorized","status":401,"detail":"session is not registered"}`), nil
 	})
 	srv := state.start(t, "")
 	capture := sessionTestRunCaptured(t, func(tb testing.TB) {
@@ -1059,7 +1059,7 @@ func TestFakeSessionFailuresStopTests(t *testing.T) {
 		return sessionTestText(`{"ok":true}`), nil
 	})
 	state.add("test.problem", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return sessionTestError(`{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"已被接替"}`), nil
+		return sessionTestError(`{"type":"urn:devflow:taken-over","title":"Conflict","status":409,"detail":"taken over"}`), nil
 	})
 	state.add("test.badjson", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return sessionTestText(`not JSON`), nil

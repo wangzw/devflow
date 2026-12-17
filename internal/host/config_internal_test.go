@@ -87,7 +87,7 @@ func TestConfigListenerAddressForms(t *testing.T) {
 				t.Fatalf("LoadConfig(%q) succeeded, want error", address)
 			}
 			message := err.Error()
-			for _, want := range []string{path, "http.listeners.main.address", address, "IP 地址", "localhost", "本机主机名"} {
+			for _, want := range []string{path, "http.listeners.main.address", address, "IP address", "localhost", "local hostname"} {
 				if !strings.Contains(message, want) {
 					t.Errorf("error %q does not contain %q", message, want)
 				}
@@ -135,7 +135,7 @@ func TestConfigLocalHostnameWithUnderscore(t *testing.T) {
 		if err == nil {
 			t.Fatal("LoadConfig succeeded, want error")
 		}
-		for _, want := range []string{"http.listeners.main.address", "dev_box.123:40700", "本机主机名"} {
+		for _, want := range []string{"http.listeners.main.address", "dev_box.123:40700", "local hostname"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}
@@ -149,7 +149,7 @@ func TestConfigLocalHostnameWithUnderscore(t *testing.T) {
 		if err == nil {
 			t.Fatal("LoadConfig succeeded, want error")
 		}
-		for _, want := range []string{"http.listeners.main.address", "dev_box.example.com:40700", "本机主机名"} {
+		for _, want := range []string{"http.listeners.main.address", "dev_box.example.com:40700", "local hostname"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}
@@ -177,7 +177,7 @@ func TestConfigAddressPorts(t *testing.T) {
 			if err == nil {
 				t.Fatalf("validateConfigAddress(%q) succeeded, want error", address)
 			}
-			if !strings.Contains(err.Error(), "端口必须是 1 至 65535 的整数") {
+			if !strings.Contains(err.Error(), "port must be an integer from 1 to 65535") {
 				t.Errorf("error %q does not carry the port requirement", err)
 			}
 		})

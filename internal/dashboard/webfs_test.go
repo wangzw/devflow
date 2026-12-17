@@ -126,8 +126,8 @@ func TestWebFSIndexStructure(t *testing.T) {
 		t.Fatal("index.html has no html element")
 	}
 	lang, ok := attrValue(tagAttrs(string(htmlTag)), "lang")
-	if !ok || lang != "zh-CN" {
-		t.Errorf("html lang = %q, want zh-CN", lang)
+	if !ok || lang != "en" {
+		t.Errorf("html lang = %q, want en", lang)
 	}
 
 	title := titleRE.FindSubmatch(index)
@@ -372,7 +372,7 @@ func TestWebFSServePage(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET / status = %d, want 200", resp.StatusCode)
 	}
-	if !strings.Contains(body, `<html lang="zh-CN">`) || !strings.Contains(body, `<section id="waiting"`) {
+	if !strings.Contains(body, `<html lang="en">`) || !strings.Contains(body, `<section id="waiting"`) {
 		t.Errorf("GET / body is not the dashboard page: %q", body)
 	}
 

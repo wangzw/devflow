@@ -28,14 +28,14 @@ func TestDefaultModulesOrder(t *testing.T) {
 		reconcile.ModuleName,
 	}
 	if len(modules) != len(want) {
-		t.Fatalf("模块数量 = %d，想要 %d", len(modules), len(want))
+		t.Fatalf("module count = %d, want %d", len(modules), len(want))
 	}
 	for i, module := range modules {
 		if module.Name != want[i] {
-			t.Errorf("模块 %d 的名字 = %q，想要 %q", i, module.Name, want[i])
+			t.Errorf("module %d name = %q, want %q", i, module.Name, want[i])
 		}
 		if module.New == nil {
-			t.Errorf("模块 %s 没有 New", want[i])
+			t.Errorf("module %s has no New", want[i])
 		}
 	}
 }
@@ -106,52 +106,52 @@ func TestDefaultModulesOptions(t *testing.T) {
 		reconcile.ModuleName,
 	}
 	if len(modules) != len(wantNames) {
-		t.Fatalf("模块数量 = %d，想要 %d", len(modules), len(wantNames))
+		t.Fatalf("module count = %d, want %d", len(modules), len(wantNames))
 	}
 	for i, module := range modules {
 		if module.Name != wantNames[i] {
-			t.Errorf("模块 %d 的名字 = %q，想要 %q", i, module.Name, wantNames[i])
+			t.Errorf("module %d name = %q, want %q", i, module.Name, wantNames[i])
 		}
 		if calls[wantNames[i]] != 1 {
-			t.Errorf("模块 %s 的构造函数调用了 %d 次，想要 1 次", wantNames[i], calls[wantNames[i]])
+			t.Errorf("module %s constructor called %d times, want 1", wantNames[i], calls[wantNames[i]])
 		}
 	}
 
 	if gotExternal.Clock != clock.Clock(clk) {
-		t.Errorf("external.Clock 不是传入的时钟")
+		t.Errorf("external.Clock is not the supplied clock")
 	}
 	if gotExternal.PollInterval != wantPollInterval {
-		t.Errorf("external.PollInterval = %s，想要 %s", gotExternal.PollInterval, wantPollInterval)
+		t.Errorf("external.PollInterval = %s, want %s", gotExternal.PollInterval, wantPollInterval)
 	}
 	if gotExternal.GitHubAPI != wantGitHubAPI {
-		t.Errorf("external.GitHubAPI = %q，想要 %q", gotExternal.GitHubAPI, wantGitHubAPI)
+		t.Errorf("external.GitHubAPI = %q, want %q", gotExternal.GitHubAPI, wantGitHubAPI)
 	}
 	if gotExternal.GH != "" || gotExternal.Git != "" {
-		t.Errorf("external.GH = %q，external.Git = %q，想要都为空以从 PATH 查找", gotExternal.GH, gotExternal.Git)
+		t.Errorf("external.GH = %q, external.Git = %q, want both empty to look them up from PATH", gotExternal.GH, gotExternal.Git)
 	}
 
 	if gotSession.Clock != clock.Clock(clk) {
-		t.Errorf("session.Clock 不是传入的时钟")
+		t.Errorf("session.Clock is not the supplied clock")
 	}
 	if gotLedger.Clock != clock.Clock(clk) {
-		t.Errorf("ledger.Clock 不是传入的时钟")
+		t.Errorf("ledger.Clock is not the supplied clock")
 	}
 	if gotNotify.Clock != clock.Clock(clk) {
-		t.Errorf("notify.Clock 不是传入的时钟")
+		t.Errorf("notify.Clock is not the supplied clock")
 	}
 	if gotNotify.Retention != wantRetention {
-		t.Errorf("notify.Retention = %s，想要 %s", gotNotify.Retention, wantRetention)
+		t.Errorf("notify.Retention = %s, want %s", gotNotify.Retention, wantRetention)
 	}
 	if gotReconcile.Clock != clock.Clock(clk) {
-		t.Errorf("reconcile.Clock 不是传入的时钟")
+		t.Errorf("reconcile.Clock is not the supplied clock")
 	}
 	if gotReconcile.Rules != wantRules {
-		t.Errorf("reconcile.Rules = %q，想要 %q", gotReconcile.Rules, wantRules)
+		t.Errorf("reconcile.Rules = %q, want %q", gotReconcile.Rules, wantRules)
 	}
 	if gotReconcile.Interval != wantInterval {
-		t.Errorf("reconcile.Interval = %s，想要 %s", gotReconcile.Interval, wantInterval)
+		t.Errorf("reconcile.Interval = %s, want %s", gotReconcile.Interval, wantInterval)
 	}
 	if gotReconcile.Grace != wantGrace {
-		t.Errorf("reconcile.Grace = %s，想要 %s", gotReconcile.Grace, wantGrace)
+		t.Errorf("reconcile.Grace = %s, want %s", gotReconcile.Grace, wantGrace)
 	}
 }

@@ -157,7 +157,7 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
 		From:          ledger.EventStarted,
-		FromLabel:     "进行中",
+		FromLabel:     "In progress",
 		MedianSeconds: 100,
 		Count:         3,
 		Trend: wireSlice[phaseTrendPoint]{
@@ -251,7 +251,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
 		From:          ledger.EventStarted,
-		FromLabel:     "进行中",
+		FromLabel:     "In progress",
 		MedianSeconds: 150,
 		Count:         2,
 		Trend: wireSlice[phaseTrendPoint]{
@@ -320,22 +320,22 @@ func TestStatsExclusions(t *testing.T) {
 	got := buildStats("example/app", metrics, nil, now, loc)
 	want := wireSlice[phaseStats]{
 		{
-			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "进行中",
+			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "In progress",
 			MedianSeconds: 500, Count: 1,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 500, Count: 1}},
 		},
 		{
-			Kind: ledger.KindUnit, From: ledger.EventBoarded, FromLabel: "已上车",
+			Kind: ledger.KindUnit, From: ledger.EventBoarded, FromLabel: "Boarded",
 			MedianSeconds: 600, Count: 1,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 600, Count: 1}},
 		},
 		{
-			Kind: ledger.KindWorkItem, From: ledger.EventStarted, FromLabel: "进行中",
+			Kind: ledger.KindWorkItem, From: ledger.EventStarted, FromLabel: "In progress",
 			MedianSeconds: 10, Count: 1,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 10, Count: 1}},
 		},
 		{
-			Kind: ledger.KindTask, From: ledger.EventCreated, FromLabel: "已建立",
+			Kind: ledger.KindTask, From: ledger.EventCreated, FromLabel: "Created",
 			MedianSeconds: 20, Count: 1,
 			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 20, Count: 1}},
 		},
@@ -377,18 +377,18 @@ func TestStatsPhaseGroupingOrder(t *testing.T) {
 		median int64
 		count  int
 	}{
-		{ledger.KindUnit, ledger.EventCreated, "已建立", 55, 1},
-		{ledger.KindUnit, ledger.EventDispatched, "已派发", 66, 1},
-		{ledger.KindUnit, ledger.EventStarted, "进行中", 127, 2},
-		{ledger.KindUnit, ledger.EventSubmitted, "已送审", 88, 1},
-		{ledger.KindUnit, ledger.EventReturned, "已退回", 99, 1},
-		{ledger.KindUnit, ledger.EventApproved, "已批准", 111, 1},
-		{ledger.KindUnit, ledger.EventBoarded, "已上车", 122, 1},
-		{ledger.KindUnit, ledger.EventUnboarded, "已下车", 133, 1},
-		{ledger.KindUnit, ledger.EventReopened, "已重新开始", 44, 1},
-		{ledger.KindWorkItem, ledger.EventStarted, "进行中", 33, 1},
-		{ledger.KindWorkItem, ledger.EventSubmitted, "已送审", 22, 1},
-		{ledger.KindTask, ledger.EventCreated, "已建立", 11, 1},
+		{ledger.KindUnit, ledger.EventCreated, "Created", 55, 1},
+		{ledger.KindUnit, ledger.EventDispatched, "Dispatched", 66, 1},
+		{ledger.KindUnit, ledger.EventStarted, "In progress", 127, 2},
+		{ledger.KindUnit, ledger.EventSubmitted, "Submitted", 88, 1},
+		{ledger.KindUnit, ledger.EventReturned, "Returned", 99, 1},
+		{ledger.KindUnit, ledger.EventApproved, "Approved", 111, 1},
+		{ledger.KindUnit, ledger.EventBoarded, "Boarded", 122, 1},
+		{ledger.KindUnit, ledger.EventUnboarded, "Unboarded", 133, 1},
+		{ledger.KindUnit, ledger.EventReopened, "Reopened", 44, 1},
+		{ledger.KindWorkItem, ledger.EventStarted, "In progress", 33, 1},
+		{ledger.KindWorkItem, ledger.EventSubmitted, "Submitted", 22, 1},
+		{ledger.KindTask, ledger.EventCreated, "Created", 11, 1},
 	}
 	if len(got.Phases) != len(want) {
 		t.Fatalf("got %d phase groups, want %d: %#v", len(got.Phases), len(want), got.Phases)

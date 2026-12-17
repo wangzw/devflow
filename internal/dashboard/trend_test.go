@@ -229,9 +229,9 @@ func parseFloatAttr(t *testing.T, node string, name, value string) float64 {
 // TestTrendEmpty checks that an empty series renders an SVG with an empty-state text alternative.
 func TestTrendEmpty(t *testing.T) {
 	t.Parallel()
-	got := runTrend(t, []trendPoint{}, "用时")
+	got := runTrend(t, []trendPoint{}, "Duration")
 	checkTrendSVG(t, got)
-	if !strings.Contains(got.AriaLabel, "用时") || !strings.Contains(got.AriaLabel, "暂无") {
+	if !strings.Contains(got.AriaLabel, "Duration") || !strings.Contains(got.AriaLabel, "No data") {
 		t.Errorf("aria-label = %q, want the statistic name and empty state", got.AriaLabel)
 	}
 	if len(got.Circles) != 0 {
@@ -240,15 +240,15 @@ func TestTrendEmpty(t *testing.T) {
 	if len(got.Polylines) != 0 {
 		t.Errorf("polylines = %d, want 0", len(got.Polylines))
 	}
-	if !strings.Contains(strings.Join(got.Texts, " "), "暂无数据") {
-		t.Errorf("texts = %v, want 暂无数据", got.Texts)
+	if !strings.Contains(strings.Join(got.Texts, " "), "No data") {
+		t.Errorf("texts = %v, want No data", got.Texts)
 	}
 }
 
 // TestTrendSinglePoint checks that one point is drawn as a point without a line and has a full text alternative.
 func TestTrendSinglePoint(t *testing.T) {
 	t.Parallel()
-	got := runTrend(t, []trendPoint{{Date: "2026-12-16", Value: 3600}}, "单元用时")
+	got := runTrend(t, []trendPoint{{Date: "2026-12-16", Value: 3600}}, "Unit duration")
 	checkTrendSVG(t, got)
 	if len(got.Circles) != 1 {
 		t.Fatalf("circles = %d, want 1", len(got.Circles))
@@ -268,9 +268,9 @@ func TestTrendSinglePoint(t *testing.T) {
 	}
 	parseFloatAttr(t, "circle", "cx", circle.CX)
 	parseFloatAttr(t, "circle", "cy", circle.CY)
-	if !strings.Contains(got.AriaLabel, "单元用时") ||
-		!strings.Contains(got.AriaLabel, "2026-12-16 至 2026-12-16") ||
-		!strings.Contains(got.AriaLabel, "最近一个值 3600") {
+	if !strings.Contains(got.AriaLabel, "Unit duration") ||
+		!strings.Contains(got.AriaLabel, "2026-12-16 to 2026-12-16") ||
+		!strings.Contains(got.AriaLabel, "latest value 3600") {
 		t.Errorf("aria-label = %q, want name, start and end dates and latest value", got.AriaLabel)
 	}
 }
@@ -283,7 +283,7 @@ func TestTrendMissingDay(t *testing.T) {
 		{Date: "2026-12-15", Value: 20},
 		{Date: "2026-12-17", Value: 5},
 	}
-	got := runTrend(t, points, "CI 用时")
+	got := runTrend(t, points, "CI duration")
 	checkTrendSVG(t, got)
 	if len(got.Circles) != 3 {
 		t.Fatalf("circles = %d, want 3", len(got.Circles))
@@ -340,10 +340,10 @@ func TestTrendMissingDay(t *testing.T) {
 			t.Errorf("polyline point %d = (%v, %v), want circle %d (%v, %v)", i, px, py, i, cx[i], cy[i])
 		}
 	}
-	if !strings.Contains(got.AriaLabel, "CI 用时") ||
+	if !strings.Contains(got.AriaLabel, "CI duration") ||
 		!strings.Contains(got.AriaLabel, "2026-12-14") ||
 		!strings.Contains(got.AriaLabel, "2026-12-17") ||
-		!strings.Contains(got.AriaLabel, "最近一个值 5") {
+		!strings.Contains(got.AriaLabel, "latest value 5") {
 		t.Errorf("aria-label = %q, want name, start, end and latest value", got.AriaLabel)
 	}
 	for _, circle := range got.Circles {
@@ -361,7 +361,7 @@ func TestTrendAllZero(t *testing.T) {
 		{Date: "2026-12-16", Value: 0},
 		{Date: "2026-12-17", Value: 0},
 	}
-	got := runTrend(t, points, "退回次数")
+	got := runTrend(t, points, "Returns")
 	checkTrendSVG(t, got)
 	if len(got.Circles) != 3 {
 		t.Fatalf("circles = %d, want 3", len(got.Circles))
@@ -382,7 +382,7 @@ func TestTrendAllZero(t *testing.T) {
 	if firstY <= 0 || firstY >= 90 {
 		t.Errorf("baseline cy = %v, want inside the viewBox", firstY)
 	}
-	if !strings.Contains(got.AriaLabel, "退回次数") || !strings.Contains(got.AriaLabel, "最近一个值 0") {
+	if !strings.Contains(got.AriaLabel, "Returns") || !strings.Contains(got.AriaLabel, "latest value 0") {
 		t.Errorf("aria-label = %q, want name and latest value 0", got.AriaLabel)
 	}
 }
@@ -396,8 +396,8 @@ func TestTrendFormatter(t *testing.T) {
 		{Date: "2026-12-15", Value: 3300},
 		{Date: "2026-12-16", Value: 3600},
 	}
-	formatter := `(value) => value === 3600 ? "1 小时" : value === 3300 ? "55 分钟" : String(value)`
-	got := runTrendWithFormatter(t, points, "单元用时", formatter)
+	formatter := `(value) => value === 3600 ? "1 hour" : value === 3300 ? "55 minutes" : String(value)`
+	got := runTrendWithFormatter(t, points, "Unit duration", formatter)
 	checkTrendSVG(t, got)
 	if len(got.Circles) != 2 {
 		t.Fatalf("circles = %d, want 2", len(got.Circles))
@@ -405,16 +405,16 @@ func TestTrendFormatter(t *testing.T) {
 	if got.Circles[0].Value != "3300" || got.Circles[1].Value != "3600" {
 		t.Errorf("data-value = (%q, %q), want raw numbers (3300, 3600)", got.Circles[0].Value, got.Circles[1].Value)
 	}
-	wantTitles := []string{"2026-12-15：55 分钟", "2026-12-16：1 小时"}
+	wantTitles := []string{"2026-12-15: 55 minutes", "2026-12-16: 1 hour"}
 	for i, want := range wantTitles {
 		if got.Circles[i].Title != want {
 			t.Errorf("circle %d title = %q, want %q", i, got.Circles[i].Title, want)
 		}
 	}
-	if got.MaxLabel != "1 小时" {
-		t.Errorf("max label = %q, want 1 小时", got.MaxLabel)
+	if got.MaxLabel != "1 hour" {
+		t.Errorf("max label = %q, want 1 hour", got.MaxLabel)
 	}
-	if !strings.Contains(got.AriaLabel, "最近一个值 1 小时") {
+	if !strings.Contains(got.AriaLabel, "latest value 1 hour") {
 		t.Errorf("aria-label = %q, want formatted latest value", got.AriaLabel)
 	}
 	for _, text := range append(got.Texts, got.AriaLabel) {
@@ -446,7 +446,7 @@ func TestTrendDetails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal points: %v", err)
 	}
-	labelJSON, err := json.Marshal("单元用时")
+	labelJSON, err := json.Marshal("Unit duration")
 	if err != nil {
 		t.Fatalf("marshal label: %v", err)
 	}
@@ -456,7 +456,7 @@ func TestTrendDetails(t *testing.T) {
 	}
 	expr := fmt.Sprintf(`(async () => {
   const { trendDetails } = await import("/trend.js");
-  const details = trendDetails(%s, %s, (value) => value === 3600 ? "1 小时" : value === 3300 ? "55 分钟" : String(value), %s);
+  const details = trendDetails(%s, %s, (value) => value === 3600 ? "1 hour" : value === 3300 ? "55 minutes" : String(value), %s);
   if (!details) {
     return null;
   }
@@ -469,7 +469,7 @@ func TestTrendDetails(t *testing.T) {
     summary: summary ? summary.textContent : "",
     rows: Array.from(details.querySelectorAll("tbody tr")).map((tr) =>
       Array.from(tr.children).map((td) => td.textContent)),
-    emptyNull: trendDetails([], "单元用时", undefined, "chart:empty") === null,
+    emptyNull: trendDetails([], "Unit duration", undefined, "chart:empty") === null,
   };
 })()`, pointsJSON, labelJSON, keyJSON)
 	got := evalValue[trendDetailsInspect](t, ctx, expr)
@@ -486,8 +486,8 @@ func TestTrendDetails(t *testing.T) {
 		t.Error("details summary is empty")
 	}
 	wantRows := [][]string{
-		{"2026-12-15", "55 分钟"},
-		{"2026-12-16", "1 小时"},
+		{"2026-12-15", "55 minutes"},
+		{"2026-12-16", "1 hour"},
 	}
 	if fmt.Sprint(got.Rows) != fmt.Sprint(wantRows) {
 		t.Errorf("rows = %v, want %v", got.Rows, wantRows)
@@ -544,32 +544,32 @@ func TestTrendMaxLabelClearOfPoints(t *testing.T) {
 		};
 	})`)
 	if len(charts) == 0 {
-		t.Fatal("样本中没有走势图")
+		t.Fatal("sample contains no trend charts")
 	}
 	checked := 0
 	for i, chart := range charts {
 		if !chart.HasLabel {
 			if len(chart.Circles) > 0 {
-				t.Errorf("第 %d 张图 %q 有 %d 个点但没有最大值标签", i, chart.Label, len(chart.Circles))
+				t.Errorf("chart %d %q has %d points but no max label", i, chart.Label, len(chart.Circles))
 			}
 			continue
 		}
 		if len(chart.Circles) == 0 {
-			t.Errorf("第 %d 张图 %q 有最大值标签 %q 但没有点", i, chart.Label, chart.MaxLabel)
+			t.Errorf("chart %d %q has max label %q but no points", i, chart.Label, chart.MaxLabel)
 			continue
 		}
 		if chart.LabelBox.Width <= 0 || chart.LabelBox.Height <= 0 {
-			t.Errorf("第 %d 张图 %q 的最大值标签边界框无效：%+v", i, chart.Label, chart.LabelBox)
+			t.Errorf("chart %d %q has an invalid max label bounding box: %+v", i, chart.Label, chart.LabelBox)
 		}
 		checked++
 		for _, circle := range chart.Circles {
 			if svgBoxesIntersect(chart.LabelBox, circle.Box) {
-				t.Errorf("第 %d 张图 %q 的最大值标签 %q（%+v）与 %s 的圆点（%+v）相交", i, chart.Label, chart.MaxLabel, chart.LabelBox, circle.Date, circle.Box)
+				t.Errorf("chart %d %q max label %q (%+v) intersects circle for %s (%+v)", i, chart.Label, chart.MaxLabel, chart.LabelBox, circle.Date, circle.Box)
 			}
 		}
 	}
 	if checked == 0 {
-		t.Fatal("样本中没有可检查的最大值标签")
+		t.Fatal("sample contains no checkable max labels")
 	}
 }
 
@@ -598,7 +598,7 @@ const chartMetricsExpr = `(async () => {
     { date: "2026-12-15", value: 10 },
     { date: "2026-12-16", value: 20 },
     { date: "2026-12-17", value: 5 },
-  ], "CI 耗时");
+  ], "CI duration");
   chart.append(svg);
   const label = svg.querySelector(".trend-label");
   const line = svg.querySelector(".trend-line");

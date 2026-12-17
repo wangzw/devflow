@@ -101,7 +101,7 @@ func (f *dataFakeExternal) Find(tx *gorm.DB, name string) (external.Project, err
 			return p, nil
 		}
 	}
-	return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+	return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 }
 
 type dataFakeSession struct {
@@ -255,7 +255,7 @@ func (f *dataFakeLedger) Get(tx *gorm.DB, id ledger.ItemID) (ledger.Item, error)
 			return item, nil
 		}
 	}
-	return ledger.Item{}, apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+	return ledger.Item{}, apperr.New(apperr.NotFound, "item %d does not exist", id)
 }
 
 func (f *dataFakeLedger) Summary(tx *gorm.DB, id ledger.ItemID) (string, error) {
@@ -672,46 +672,46 @@ func TestDataWalkthrough(t *testing.T) {
 	}
 	f.led.items = []ledger.Item{
 		{
-			ID: 9, Project: app.ID, Kind: ledger.KindTask, Title: "交付 Dashboard 网页", Issue: 9,
+			ID: 9, Project: app.ID, Kind: ledger.KindTask, Title: "Deliver the Dashboard web page", Issue: 9,
 			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-4 * time.Hour),
 		},
 		{
-			ID: 11, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "已完成单元", Issue: 11,
+			ID: 11, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "Completed unit", Issue: 11,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
 		},
 		{
-			ID: 13, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "已完成单元二", Issue: 13,
+			ID: 13, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "Completed unit two", Issue: 13,
 			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: dataNow.Add(-20 * time.Hour), Ended: true, EndedAt: dataNow.Add(-20 * time.Hour),
 		},
 		{
-			ID: 12, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "实现网页文件嵌入", Issue: 12,
+			ID: 12, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "Embed web files", Issue: 12,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventBoarded,
 			StatusAt: dataNow.Add(-40 * time.Minute),
 		},
 		{
-			ID: 17, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "统计的走势图", Issue: 17,
+			ID: 17, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "Statistics trend chart", Issue: 17,
 			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventStarted,
 			StatusAt: dataNow.Add(-80 * time.Minute),
 		},
 		{
-			ID: 18, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "网页端到端测试", Issue: 18,
+			ID: 18, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "Web end-to-end tests", Issue: 18,
 			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventDispatched,
 			StatusAt: dataNow.Add(-30 * time.Minute),
 		},
 		{
-			ID: 19, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "部署测试环境核对", Issue: 19,
+			ID: 19, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "Verify deployment in the test environment", Issue: 19,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched,
 			StatusAt: dataNow.Add(-2 * time.Hour),
 		},
 		{
-			ID: 21, Project: app.ID, Kind: ledger.KindUnit, Title: "补齐端到端测试", Issue: 21,
+			ID: 21, Project: app.ID, Kind: ledger.KindUnit, Title: "Complete end-to-end tests", Issue: 21,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
 			StatusAt: dataNow.Add(-2 * time.Hour),
 		},
 	}
-	f.led.summaries = map[ledger.ItemID]string{9: "6 个单元，2 个已落地"}
+	f.led.summaries = map[ledger.ItemID]string{9: "6 units, 2 landed"}
 	f.led.blocked = map[ledger.ItemID]*ledger.Blocking{
 		18: {
 			Step: ledger.StepStart,
@@ -722,8 +722,8 @@ func TestDataWalkthrough(t *testing.T) {
 	}
 	f.led.pendings = []ledger.Pending{{
 		ID: 1, Project: app.ID, Item: 19, Kind: ledger.PendingDecision,
-		Question: "是否部署到测试环境", Context: "部署前的检查",
-		Options: []string{"部署到测试环境", "只在本地核对"}, Recommendation: "部署到测试环境",
+		Question: "Deploy to the test environment?", Context: "Checks before deployment",
+		Options: []string{"Deploy to the test environment", "Check locally only"}, Recommendation: "Deploy to the test environment",
 		RaisedBy: 1, RaisedAt: dataNow.Add(-3 * time.Hour),
 	}}
 	f.led.usual = map[dataUsualKey]dataUsualResult{
@@ -732,7 +732,7 @@ func TestDataWalkthrough(t *testing.T) {
 	}
 	f.rec.anomalies = []reconcile.Anomaly{{
 		ID: 1, Project: app.ID, Kind: reconcile.KindIssueUnrecorded,
-		Text: "issue example/app#57 没有登记", Since: dataNow.Add(-time.Hour),
+		Text: "issue example/app#57 (Add CSV export) is open and has no recorded item", Since: dataNow.Add(-time.Hour),
 		Recipients: []session.SessionID{1},
 	}}
 
@@ -746,29 +746,29 @@ func TestDataWalkthrough(t *testing.T) {
 	if waiting.Project != "example/app" || waiting.ID != 1 || waiting.Kind != ledger.PendingDecision {
 		t.Errorf("waiting = %+v", waiting)
 	}
-	if waiting.Question != "是否部署到测试环境" || waiting.Context != "部署前的检查" ||
-		waiting.Recommendation != "部署到测试环境" || waiting.RaisedBy != "architect" {
+	if waiting.Question != "Deploy to the test environment?" || waiting.Context != "Checks before deployment" ||
+		waiting.Recommendation != "Deploy to the test environment" || waiting.RaisedBy != "architect" {
 		t.Errorf("waiting fields = %+v", waiting)
 	}
-	dataAssertStrings(t, "waiting options", waiting.Options, []string{"部署到测试环境", "只在本地核对"})
+	dataAssertStrings(t, "waiting options", waiting.Options, []string{"Deploy to the test environment", "Check locally only"})
 	dataAssertTime(t, "waiting raised_at", waiting.RaisedAt, dataNow.Add(-3*time.Hour))
 	if waiting.Item == nil {
 		t.Fatal("waiting item = nil")
 	}
 	dataAssertItem(t, "waiting item", *waiting.Item, itemView{
-		ID: 19, Kind: ledger.KindUnit, Title: "部署测试环境核对", Issue: dataStrPtr("example/app#19"), Status: "已派发",
+		ID: 19, Kind: ledger.KindUnit, Title: "Verify deployment in the test environment", Issue: dataStrPtr("example/app#19"), Status: "Dispatched",
 	})
 
 	if len(resp.Active.Tasks) != 1 {
 		t.Fatalf("active.tasks len = %d, want 1", len(resp.Active.Tasks))
 	}
 	task := resp.Active.Tasks[0]
-	if task.Project != "example/app" || task.Summary != "6 个单元，2 个已落地" {
+	if task.Project != "example/app" || task.Summary != "6 units, 2 landed" {
 		t.Errorf("task = %+v", task)
 	}
 	dataAssertPtrString(t, "task owner", task.Owner, "architect")
 	dataAssertItem(t, "task item", task.Item, itemView{
-		ID: 9, Kind: ledger.KindTask, Title: "交付 Dashboard 网页", Issue: dataStrPtr("example/app#9"), Status: "已建立",
+		ID: 9, Kind: ledger.KindTask, Title: "Deliver the Dashboard web page", Issue: dataStrPtr("example/app#9"), Status: "Created",
 	})
 	if got := dataUnitIDs(task.Units); !reflect.DeepEqual(got, []ledger.ItemID{12, 17, 18, 19}) {
 		t.Errorf("task units = %v, want [12 17 18 19]", got)
@@ -779,7 +779,7 @@ func TestDataWalkthrough(t *testing.T) {
 		t.Errorf("unit12 = %+v", unit12)
 	}
 	dataAssertItem(t, "unit12 item", unit12.Item, itemView{
-		ID: 12, Kind: ledger.KindUnit, Title: "实现网页文件嵌入", Issue: dataStrPtr("example/app#12"), Status: "已上车",
+		ID: 12, Kind: ledger.KindUnit, Title: "Embed web files", Issue: dataStrPtr("example/app#12"), Status: "Boarded",
 	})
 	dataAssertPtrString(t, "unit12 session", unit12.Session, "engineer-1")
 	dataAssertTime(t, "unit12 status_at", unit12.StatusAt, dataNow.Add(-40*time.Minute))
@@ -791,7 +791,7 @@ func TestDataWalkthrough(t *testing.T) {
 
 	unit17 := dataFindUnit(t, resp.Active, 17)
 	dataAssertItem(t, "unit17 item", unit17.Item, itemView{
-		ID: 17, Kind: ledger.KindUnit, Title: "统计的走势图", Issue: dataStrPtr("example/app#17"), Status: "进行中",
+		ID: 17, Kind: ledger.KindUnit, Title: "Statistics trend chart", Issue: dataStrPtr("example/app#17"), Status: "In progress",
 	})
 	dataAssertPtrString(t, "unit17 session", unit17.Session, "engineer-2")
 	dataAssertTime(t, "unit17 status_at", unit17.StatusAt, dataNow.Add(-80*time.Minute))
@@ -801,20 +801,20 @@ func TestDataWalkthrough(t *testing.T) {
 
 	unit18 := dataFindUnit(t, resp.Active, 18)
 	dataAssertItem(t, "unit18 item", unit18.Item, itemView{
-		ID: 18, Kind: ledger.KindUnit, Title: "网页端到端测试", Issue: dataStrPtr("example/app#18"), Status: "已派发",
+		ID: 18, Kind: ledger.KindUnit, Title: "Web end-to-end tests", Issue: dataStrPtr("example/app#18"), Status: "Dispatched",
 	})
 	dataAssertPtrString(t, "unit18 session", unit18.Session, "engineer-2")
 	dataAssertBlocked(t, "unit18 blocked", unit18.Blocked, []blockedEntry{
-		{Kind: blockedKindDependency, Text: "等单元 17 落地"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land"},
 	})
 
 	unit19 := dataFindUnit(t, resp.Active, 19)
 	dataAssertItem(t, "unit19 item", unit19.Item, itemView{
-		ID: 19, Kind: ledger.KindUnit, Title: "部署测试环境核对", Issue: dataStrPtr("example/app#19"), Status: "已派发",
+		ID: 19, Kind: ledger.KindUnit, Title: "Verify deployment in the test environment", Issue: dataStrPtr("example/app#19"), Status: "Dispatched",
 	})
 	dataAssertPtrString(t, "unit19 session", unit19.Session, "engineer-1")
 	dataAssertBlocked(t, "unit19 blocked", unit19.Blocked, []blockedEntry{
-		{Kind: blockedKindPending, Text: "等人决定：是否部署到测试环境"},
+		{Kind: blockedKindPending, Text: "Waiting for a decision: Deploy to the test environment?"},
 	})
 
 	if len(resp.Active.Units) != 1 || resp.Active.Units[0].Item.ID != 21 {
@@ -825,7 +825,7 @@ func TestDataWalkthrough(t *testing.T) {
 		t.Errorf("unit21 = %+v", unit21)
 	}
 	dataAssertItem(t, "unit21 item", unit21.Item, itemView{
-		ID: 21, Kind: ledger.KindUnit, Title: "补齐端到端测试", Issue: dataStrPtr("example/app#21"), Status: "进行中",
+		ID: 21, Kind: ledger.KindUnit, Title: "Complete end-to-end tests", Issue: dataStrPtr("example/app#21"), Status: "In progress",
 	})
 	dataAssertPtrString(t, "unit21 session", unit21.Session, "engineer-1")
 	dataAssertTime(t, "unit21 status_at", unit21.StatusAt, dataNow.Add(-2*time.Hour))
@@ -836,7 +836,7 @@ func TestDataWalkthrough(t *testing.T) {
 	}
 	anomaly := resp.Anomalies[0]
 	if anomaly.Project != "example/app" || anomaly.ID != 1 || anomaly.Kind != reconcile.KindIssueUnrecorded ||
-		anomaly.Item != nil || anomaly.Text != "issue example/app#57 没有登记" {
+		anomaly.Item != nil || anomaly.Text != "issue example/app#57 (Add CSV export) is open and has no recorded item" {
 		t.Errorf("anomaly = %+v", anomaly)
 	}
 	dataAssertTime(t, "anomaly since", anomaly.Since, dataNow.Add(-time.Hour))
@@ -1152,39 +1152,39 @@ func TestDataActiveStructure(t *testing.T) {
 	}
 	f.led.items = []ledger.Item{
 		{
-			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "已结束任务", Issue: 10,
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "Finished task", Issue: 10,
 			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-time.Hour),
 			Ended: true, EndedAt: dataNow.Add(-time.Hour),
 		},
 		{
-			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "已结束任务下的单元", Issue: 11,
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "Unit under finished task", Issue: 11,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
 			StatusAt: dataNow.Add(-2 * time.Hour),
 		},
 		{
-			ID: 20, Project: app.ID, Kind: ledger.KindTask, Title: "进行中的任务", Issue: 20,
+			ID: 20, Project: app.ID, Kind: ledger.KindTask, Title: "In-progress task", Issue: 20,
 			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
 		},
 		{
-			ID: 21, Parent: 20, Project: app.ID, Kind: ledger.KindUnit, Title: "任务下的单元", Issue: 21,
+			ID: 21, Parent: 20, Project: app.ID, Kind: ledger.KindUnit, Title: "Unit under task", Issue: 21,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched,
 			StatusAt: dataNow.Add(-time.Hour),
 		},
 		{
-			ID: 40, Project: app.ID, Kind: ledger.KindTask, Title: "没有单元的已结束任务", Issue: 40,
+			ID: 40, Project: app.ID, Kind: ledger.KindTask, Title: "Finished task with no units", Issue: 40,
 			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-2 * time.Hour),
 			Ended: true, EndedAt: dataNow.Add(-2 * time.Hour),
 		},
 		{
-			ID: 30, Project: app.ID, Kind: ledger.KindUnit, Title: "没有任务的单元", Issue: 30,
+			ID: 30, Project: app.ID, Kind: ledger.KindUnit, Title: "Unit with no task", Issue: 30,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
 			StatusAt: dataNow.Add(-time.Hour),
 		},
 	}
 	f.led.summaries = map[ledger.ItemID]string{
-		10: "1 个单元，0 个已落地",
-		20: "1 个单元，0 个已落地",
-		40: "0 个单元",
+		10: "1 unit, 0 landed",
+		20: "1 unit, 0 landed",
+		40: "0 units",
 	}
 
 	resp := f.readOK(t, "example/app")
@@ -1192,11 +1192,11 @@ func TestDataActiveStructure(t *testing.T) {
 		t.Fatalf("active tasks = %v, want [10 20]", got)
 	}
 	endedTask := dataFindTask(t, resp.Active, 10)
-	if endedTask.Item.Status != "已完成" || len(endedTask.Units) != 1 || endedTask.Units[0].Item.ID != 11 {
+	if endedTask.Item.Status != "Completed" || len(endedTask.Units) != 1 || endedTask.Units[0].Item.ID != 11 {
 		t.Errorf("ended task = %+v", endedTask)
 	}
 	activeTask := dataFindTask(t, resp.Active, 20)
-	if activeTask.Item.Status != "已建立" || len(activeTask.Units) != 1 || activeTask.Units[0].Item.ID != 21 {
+	if activeTask.Item.Status != "Created" || len(activeTask.Units) != 1 || activeTask.Units[0].Item.ID != 21 {
 		t.Errorf("active task = %+v", activeTask)
 	}
 	if got := dataUnitIDs(resp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{30}) {
@@ -1387,46 +1387,46 @@ func TestDataBlocked(t *testing.T) {
 	f.led.pendings = []ledger.Pending{
 		{
 			ID: 7, Project: app.ID, Kind: ledger.PendingBlocker,
-			Question: "没有条目", RaisedAt: dataNow.Add(-5 * time.Hour),
+			Question: "No item", RaisedAt: dataNow.Add(-5 * time.Hour),
 		},
 		{
 			ID: 6, Project: app.ID, Item: 10, Kind: ledger.PendingDecision,
-			Question: "已解决", RaisedBy: 1, RaisedAt: dataNow.Add(-30 * time.Minute),
+			Question: "Resolved", RaisedBy: 1, RaisedAt: dataNow.Add(-30 * time.Minute),
 			Resolution: "done", ResolvedAt: dataNow.Add(-10 * time.Minute),
 		},
 		{
 			ID: 5, Project: app.ID, Item: 10, Kind: ledger.PendingDecision,
-			Question: "选哪个方案", Options: []string{"A", "B"}, RaisedBy: 1,
+			Question: "Which option to choose", Options: []string{"A", "B"}, RaisedBy: 1,
 			RaisedAt: dataNow.Add(-2 * time.Hour),
 		},
 		{
 			ID: 3, Project: app.ID, Item: 22, Kind: ledger.PendingBlocker,
-			Question: "任务的问题", RaisedBy: 1, RaisedAt: dataNow.Add(-3 * time.Hour),
+			Question: "Task question", RaisedBy: 1, RaisedAt: dataNow.Add(-3 * time.Hour),
 		},
 		{
 			ID: 2, Project: app.ID, Item: 10, Kind: ledger.PendingBlocker,
-			Question: "等权限", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+			Question: "Waiting for permission", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
 		},
 		{
 			ID: 4, Project: app.ID, Item: 17, Kind: ledger.PendingDecision,
-			Question: "别人的", RaisedBy: 1, RaisedAt: dataNow.Add(-4 * time.Hour),
+			Question: "Someone else's", RaisedBy: 1, RaisedAt: dataNow.Add(-4 * time.Hour),
 		},
 	}
 
 	resp := f.readOK(t, "example/app")
 	unit10 := dataFindUnit(t, resp.Active, 10)
 	wantBlocked := []blockedEntry{
-		{Kind: blockedKindDependency, Text: "等单元 17 开工"},
-		{Kind: blockedKindDependency, Text: "等单元 18 送审"},
-		{Kind: blockedKindDependency, Text: "等单元 19 批准"},
-		{Kind: blockedKindDependency, Text: "等单元 20 上车"},
-		{Kind: blockedKindDependency, Text: "等单元 21 落地"},
-		{Kind: blockedKindDependency, Text: "等任务 22 完成"},
-		{Kind: blockedKindDependency, Text: "等工作项 23 完成"},
-		{Kind: blockedKindDependency, Text: "等 owner/other 的单元 24 落地"},
-		{Kind: blockedKindDependency, Text: "等单元 26 落地"},
-		{Kind: blockedKindPending, Text: "等人解决：等权限"},
-		{Kind: blockedKindPending, Text: "等人决定：选哪个方案"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 17 to start"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 18 to be submitted"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 19 to be approved"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 20 to board"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 21 to land"},
+		{Kind: blockedKindDependency, Text: "waiting for Task 22 to complete"},
+		{Kind: blockedKindDependency, Text: "waiting for Work item 23 to complete"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 24 in owner/other to land"},
+		{Kind: blockedKindDependency, Text: "waiting for Unit 26 to land"},
+		{Kind: blockedKindPending, Text: "Waiting for someone to resolve: Waiting for permission"},
+		{Kind: blockedKindPending, Text: "Waiting for a decision: Which option to choose"},
 	}
 	dataAssertBlocked(t, "unit10 blocked", unit10.Blocked, wantBlocked)
 
@@ -1438,7 +1438,7 @@ func TestDataBlocked(t *testing.T) {
 		t.Errorf("waiting IDs = %v, want [7 4 3 5 2]", gotPending)
 	}
 	noItem := resp.Waiting[0]
-	if noItem.Item != nil || noItem.RaisedBy != dataServiceName || noItem.Project != "example/app" {
+	if noItem.Item != nil || noItem.RaisedBy != "service" || noItem.Project != "example/app" {
 		t.Errorf("waiting without item = %+v", noItem)
 	}
 	if got := f.log.count("ledger.Pendings"); got != 1 {
@@ -1471,7 +1471,7 @@ func TestDataAnomalies(t *testing.T) {
 		{ID: 3, Name: "engineer-2", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
 	}
 	f.led.items = []ledger.Item{{
-		ID: 50, Project: app.ID, Kind: ledger.KindUnit, Title: "对应单元", Issue: 50,
+		ID: 50, Project: app.ID, Kind: ledger.KindUnit, Title: "Matching unit", Issue: 50,
 		Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventCompleted,
 		StatusAt: dataNow.Add(-30 * 24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-30 * 24 * time.Hour),
 	}}
@@ -1479,26 +1479,26 @@ func TestDataAnomalies(t *testing.T) {
 	f.rec.anomalies = []reconcile.Anomaly{
 		{
 			ID: 5, Project: other.ID, Kind: reconcile.KindExternalUnreadable,
-			Text: "读不到 GitHub", Since: dataNow.Add(-time.Hour),
+			Text: "Cannot read GitHub", Since: dataNow.Add(-time.Hour),
 			Recipients: []session.SessionID{3},
 		},
 		{
 			ID: 4, Project: other.ID, Kind: reconcile.KindOverdue,
-			Text: "其他项目异常", Since: dataNow.Add(-2 * time.Hour),
+			Text: "Other project anomaly", Since: dataNow.Add(-2 * time.Hour),
 		},
 		{
 			ID: 3, Project: app.ID, Kind: reconcile.KindOverdue, Item: &item50,
-			Text: "说明文字", Since: dataNow.Add(-2 * time.Hour),
+			Text: "Description text", Since: dataNow.Add(-2 * time.Hour),
 			Recipients: []session.SessionID{1, 2},
 		},
 		{
 			ID: 2, Project: app.ID, Kind: reconcile.KindIssueUnrecorded,
-			Text: "issue 没有登记", Since: dataNow.Add(-2 * time.Hour),
+			Text: "issue is not recorded", Since: dataNow.Add(-2 * time.Hour),
 			Recipients: []session.SessionID{2},
 		},
 		{
 			ID: 1, Project: other.ID, Kind: reconcile.KindRefUnrecorded,
-			Text: "分支没有登记", Since: dataNow.Add(-3 * time.Hour),
+			Text: "branch is not recorded", Since: dataNow.Add(-3 * time.Hour),
 			Recipients: []session.SessionID{1},
 		},
 	}
@@ -1534,7 +1534,7 @@ func TestDataAnomalies(t *testing.T) {
 		t.Fatal("anomaly 3 item = nil")
 	}
 	dataAssertItem(t, "anomaly 3 item", *byID[3].Item, itemView{
-		ID: 50, Kind: ledger.KindUnit, Title: "对应单元", Issue: dataStrPtr("example/app#50"), Status: "已完成",
+		ID: 50, Kind: ledger.KindUnit, Title: "Matching unit", Issue: dataStrPtr("example/app#50"), Status: "Completed",
 	})
 	dataAssertStrings(t, "anomaly 3 recipients", byID[3].Recipients, []string{"architect", "engineer-1"})
 	dataAssertTime(t, "anomaly 1 since", byID[1].Since, dataNow.Add(-3*time.Hour))
@@ -1559,70 +1559,70 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 	sevenDaysAgo := dataNow.Add(-7 * 24 * time.Hour)
 	f.led.items = []ledger.Item{
 		{
-			ID: 101, Project: app.ID, Kind: ledger.KindUnit, Title: "正好七天", Issue: 101,
+			ID: 101, Project: app.ID, Kind: ledger.KindUnit, Title: "Exactly seven days", Issue: 101,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: sevenDaysAgo, Ended: true, EndedAt: sevenDaysAgo,
 		},
 		{
-			ID: 102, Project: app.ID, Kind: ledger.KindUnit, Title: "早一秒", Issue: 102,
+			ID: 102, Project: app.ID, Kind: ledger.KindUnit, Title: "One second earlier", Issue: 102,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: sevenDaysAgo.Add(-time.Second), Ended: true, EndedAt: sevenDaysAgo.Add(-time.Second),
 		},
 		{
-			ID: 103, Project: app.ID, Kind: ledger.KindUnit, Title: "撤回", Issue: 103,
+			ID: 103, Project: app.ID, Kind: ledger.KindUnit, Title: "Withdrawn", Issue: 103,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventWithdrawn,
 			StatusAt: dataNow.Add(-2 * time.Hour), Ended: true, EndedAt: dataNow.Add(-2 * time.Hour),
 		},
 		{
-			ID: 104, Project: other.ID, Kind: ledger.KindUnit, Title: "其他撤回", Issue: 104,
+			ID: 104, Project: other.ID, Kind: ledger.KindUnit, Title: "Other withdrawal", Issue: 104,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventWithdrawn,
 			StatusAt: dataNow.Add(-3 * time.Hour), Ended: true, EndedAt: dataNow.Add(-3 * time.Hour),
 		},
 		{
-			ID: 105, Project: other.ID, Kind: ledger.KindTask, Title: "其他任务", Issue: 105,
+			ID: 105, Project: other.ID, Kind: ledger.KindTask, Title: "Other task", Issue: 105,
 			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-4 * time.Hour),
 			Ended: true, EndedAt: dataNow.Add(-4 * time.Hour),
 		},
 		{
-			ID: 106, Project: app.ID, Kind: ledger.KindUnit, Title: "重新开始", Issue: 106,
+			ID: 106, Project: app.ID, Kind: ledger.KindUnit, Title: "Reopened", Issue: 106,
 			Owner: 1, Assignee: 2, Dispatched: false, Status: ledger.EventReopened,
 			StatusAt: dataNow.Add(-time.Hour),
 		},
 		{
-			ID: 107, Project: app.ID, Kind: ledger.KindUnit, Title: "没有 issue", Issue: 0,
+			ID: 107, Project: app.ID, Kind: ledger.KindUnit, Title: "No issue", Issue: 0,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: dataNow.Add(-5 * time.Hour), Ended: true, EndedAt: dataNow.Add(-5 * time.Hour),
 		},
 		{
-			ID: 109, Project: app.ID, Kind: ledger.KindUnit, Title: "同时一", Issue: 109,
+			ID: 109, Project: app.ID, Kind: ledger.KindUnit, Title: "Same time one", Issue: 109,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
 		},
 		{
-			ID: 108, Project: other.ID, Kind: ledger.KindUnit, Title: "同时二", Issue: 108,
+			ID: 108, Project: other.ID, Kind: ledger.KindUnit, Title: "Same time two", Issue: 108,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
 		},
 		{
-			ID: 110, Project: app.ID, Kind: ledger.KindWorkItem, Title: "结束的工作项", Issue: 110,
+			ID: 110, Project: app.ID, Kind: ledger.KindWorkItem, Title: "Finished work item", Issue: 110,
 			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-90 * time.Minute),
 			Ended: true, EndedAt: dataNow.Add(-90 * time.Minute),
 		},
 	}
 	f.led.decisions = []ledger.Decision{
 		{
-			ID: 1, Project: app.ID, Item: 109, Question: "七天边界",
-			Options: []string{"是", "否"}, Choice: "是", Reason: "理由", Undo: "办法",
+			ID: 1, Project: app.ID, Item: 109, Question: "Seven-day boundary",
+			Options: []string{"Yes", "No"}, Choice: "Yes", Reason: "Reason", Undo: "How to undo",
 			By: 1, At: sevenDaysAgo,
 		},
-		{ID: 2, Project: app.ID, Question: "太早", By: 1, At: sevenDaysAgo.Add(-time.Second)},
-		{ID: 3, Project: other.ID, Question: "其他项目", At: dataNow.Add(-time.Hour)},
+		{ID: 2, Project: app.ID, Question: "Too early", By: 1, At: sevenDaysAgo.Add(-time.Second)},
+		{ID: 3, Project: other.ID, Question: "Other project", At: dataNow.Add(-time.Hour)},
 		{
-			ID: 4, Project: app.ID, Question: "最近", Options: []string{"A", "B"},
+			ID: 4, Project: app.ID, Question: "Most recent", Options: []string{"A", "B"},
 			Choice: "B", Reason: "R", Undo: "U", By: 2, At: dataNow.Add(-30 * time.Minute),
 		},
-		{ID: 6, Project: other.ID, Question: "同时其他", By: 1, At: dataNow.Add(-2 * time.Hour)},
-		{ID: 7, Project: app.ID, Question: "同时项目", By: 1, At: dataNow.Add(-2 * time.Hour)},
+		{ID: 6, Project: other.ID, Question: "Same time other", By: 1, At: dataNow.Add(-2 * time.Hour)},
+		{ID: 7, Project: app.ID, Question: "Same time project", By: 1, At: dataNow.Add(-2 * time.Hour)},
 	}
 
 	resp := f.readOK(t, "")
@@ -1632,13 +1632,13 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 		status  string
 		ended   time.Time
 	}{
-		{103, "example/app", "已撤回", dataNow.Add(-2 * time.Hour)},
-		{104, "owner/other", "已撤回", dataNow.Add(-3 * time.Hour)},
-		{105, "owner/other", "已完成", dataNow.Add(-4 * time.Hour)},
-		{107, "example/app", "已落地", dataNow.Add(-5 * time.Hour)},
-		{109, "example/app", "已落地", dataNow.Add(-24 * time.Hour)},
-		{108, "owner/other", "已落地", dataNow.Add(-24 * time.Hour)},
-		{101, "example/app", "已落地", sevenDaysAgo},
+		{103, "example/app", "Withdrawn", dataNow.Add(-2 * time.Hour)},
+		{104, "owner/other", "Withdrawn", dataNow.Add(-3 * time.Hour)},
+		{105, "owner/other", "Completed", dataNow.Add(-4 * time.Hour)},
+		{107, "example/app", "Landed", dataNow.Add(-5 * time.Hour)},
+		{109, "example/app", "Landed", dataNow.Add(-24 * time.Hour)},
+		{108, "owner/other", "Landed", dataNow.Add(-24 * time.Hour)},
+		{101, "example/app", "Landed", sevenDaysAgo},
 	}
 	if len(resp.Finished) != len(wantFinished) {
 		t.Fatalf("finished = %+v", resp.Finished)
@@ -1667,7 +1667,7 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 		t.Fatal("finished item 107 not listed")
 	}
 	dataAssertItem(t, "finished 107 item", finished107.Item, itemView{
-		ID: 107, Kind: ledger.KindUnit, Title: "没有 issue", Issue: nil, Status: "已落地",
+		ID: 107, Kind: ledger.KindUnit, Title: "No issue", Issue: nil, Status: "Landed",
 	})
 
 	unit106 := dataFindUnit(t, resp.Active, 106)
@@ -1676,7 +1676,7 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 	}
 	dataAssertPtrString(t, "unit106 session", unit106.Session, "architect")
 	dataAssertItem(t, "unit106 item", unit106.Item, itemView{
-		ID: 106, Kind: ledger.KindUnit, Title: "重新开始", Issue: dataStrPtr("example/app#106"), Status: "已重新开始",
+		ID: 106, Kind: ledger.KindUnit, Title: "Reopened", Issue: dataStrPtr("example/app#106"), Status: "Reopened",
 	})
 
 	wantDecisions := []ledger.DecisionID{4, 3, 7, 6, 1}
@@ -1696,14 +1696,14 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 		t.Fatal("decision 1 item = nil")
 	}
 	dataAssertItem(t, "decision 1 item", *byID[1].Item, itemView{
-		ID: 109, Kind: ledger.KindUnit, Title: "同时一", Issue: dataStrPtr("example/app#109"), Status: "已落地",
+		ID: 109, Kind: ledger.KindUnit, Title: "Same time one", Issue: dataStrPtr("example/app#109"), Status: "Landed",
 	})
-	dataAssertStrings(t, "decision 1 options", byID[1].Options, []string{"是", "否"})
+	dataAssertStrings(t, "decision 1 options", byID[1].Options, []string{"Yes", "No"})
 	dataAssertTime(t, "decision 1 at", byID[1].At, sevenDaysAgo)
-	if byID[1].Choice != "是" || byID[1].Reason != "理由" || byID[1].Undo != "办法" || byID[1].By != "architect" {
+	if byID[1].Choice != "Yes" || byID[1].Reason != "Reason" || byID[1].Undo != "How to undo" || byID[1].By != "architect" {
 		t.Errorf("decision 1 = %+v", byID[1])
 	}
-	if byID[3].By != dataServiceName || byID[3].Item != nil || len(byID[3].Options) != 0 {
+	if byID[3].By != "service" || byID[3].Item != nil || len(byID[3].Options) != 0 {
 		t.Errorf("decision 3 = %+v", byID[3])
 	}
 	if byID[4].By != "engineer" || byID[4].Choice != "B" || byID[4].Reason != "R" || byID[4].Undo != "U" {
@@ -1774,12 +1774,12 @@ func TestDataSessions(t *testing.T) {
 				StatusAt: dataNow.Add(-time.Hour),
 			},
 			{
-				ID: 21, Project: app.ID, Kind: ledger.KindUnit, Title: "已结束指派", Issue: 21,
+				ID: 21, Project: app.ID, Kind: ledger.KindUnit, Title: "Ended assignment", Issue: 21,
 				Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 				StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
 			},
 			{
-				ID: 31, Project: other.ID, Kind: ledger.KindUnit, Title: "已结束指派二", Issue: 31,
+				ID: 31, Project: other.ID, Kind: ledger.KindUnit, Title: "Ended assignment two", Issue: 31,
 				Owner: 1, Assignee: 11, Dispatched: true, Status: ledger.EventLanded,
 				StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
 			},

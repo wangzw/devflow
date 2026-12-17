@@ -33,7 +33,7 @@ let statusLiveKey = "";
 let statusLiveLink = null;
 
 prepareStatus();
-setStatus("loading", "正在读取……", "");
+setStatus("loading", "Loading...", "");
 renderProjects([]);
 
 // The interval is created before the first request's timeout so that when both
@@ -193,10 +193,10 @@ async function displayData(data, request) {
   showSections();
   unknownProject = null;
   if (projects.length === 0) {
-    setStatus("no-projects", "还没有登记项目", "");
+    setStatus("no-projects", "No projects registered", "");
   } else {
-    const timeText = contentTime === "" ? "" : `，内容截至 ${contentTime}`;
-    setStatus("ok", "已更新", timeText);
+    const timeText = contentTime === "" ? "" : `, content as of ${contentTime}`;
+    setStatus("ok", "Updated", timeText);
   }
 }
 
@@ -206,7 +206,7 @@ function loadRender() {
       .then(() => import("/render.js"))
       .then((module) => {
         if (typeof module.render !== "function") {
-          throw new Error("render.js 没有导出 render");
+          throw new Error("render.js does not export render");
         }
         return module.render;
       })
@@ -222,26 +222,26 @@ function showStale() {
   if (unknownProject !== null) {
     const prefix =
       unknownProject.detail === ""
-        ? `${unknownProject.lead}：连不上服务 `
-        : `${unknownProject.lead}：连不上服务，${unknownProject.detail} `;
-    setStatus("stale", prefix, "", "全部项目", "/");
+        ? `${unknownProject.lead}: cannot reach the service `
+        : `${unknownProject.lead}: cannot reach the service, ${unknownProject.detail} `;
+    setStatus("stale", prefix, "", "All projects", "/");
     return;
   }
   let timeText = "";
   if (!hasContent) {
-    timeText = "，还没有读到内容";
+    timeText = ", no content loaded yet";
   } else if (contentTime === "") {
-    timeText = "，内容的时刻未知";
+    timeText = ", content time unknown";
   } else {
-    timeText = `，内容截至 ${contentTime}`;
+    timeText = `, content as of ${contentTime}`;
   }
-  setStatus("stale", "连不上服务", timeText);
+  setStatus("stale", "Cannot reach the service", timeText);
 }
 
 function showIncomplete() {
   const retry = moduleLoadFailed;
   moduleLoadFailed = true;
-  setStatus("incomplete", "网页没有加载完整，稍后自动重新载入", "");
+  setStatus("incomplete", "The page did not load completely; it will reload automatically", "");
   if (retry) {
     reloadForModuleFailure();
   }
@@ -269,11 +269,11 @@ function showUnknownProject(detail) {
   for (const section of sections) {
     section.hidden = true;
   }
-  const lead = project === "" ? "项目没有登记" : `项目 ${project} 没有登记`;
+  const lead = project === "" ? "Project is not registered" : `Project ${project} is not registered`;
   const detailText = typeof detail === "string" ? detail.trim() : "";
   unknownProject = { lead, detail: detailText };
-  const prefix = detailText === "" ? `${lead} ` : `${lead}：${detailText} `;
-  setStatus("unknown-project", prefix, "", "全部项目", "/");
+  const prefix = detailText === "" ? `${lead} ` : `${lead}: ${detailText} `;
+  setStatus("unknown-project", prefix, "", "All projects", "/");
 }
 
 function prepareStatus() {
@@ -312,7 +312,7 @@ function setStatus(state, message, timeText, linkText = null, linkHref = null) {
   }
   setLiveContent(message, linkText, linkHref);
   const inline = statusTimeNode.parentNode === statusNode;
-  const shown = timeText === "" ? "" : inline ? timeText : timeText.replace(/^，/, "");
+  const shown = timeText === "" ? "" : inline ? timeText : timeText.replace(/^,\s*/, "");
   if (statusTimeNode.textContent !== shown) {
     statusTimeNode.textContent = shown;
   }
@@ -361,7 +361,7 @@ function renderProjects(projects) {
       ? document.activeElement.getAttribute("href")
       : null;
 
-  const desired = [{ href: "/", label: "全部项目", current: project === "" }];
+  const desired = [{ href: "/", label: "All projects", current: project === "" }];
   const currentKey = project.toLowerCase();
   for (const name of projects) {
     desired.push({

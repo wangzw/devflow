@@ -123,13 +123,13 @@ func TestSignalsServeUntilStoppedStopsRunningService(t *testing.T) {
 	addr := signalsWaitForLockAddress(t, dir)
 	signalsWaitForHealthy(t, addr)
 	signals <- syscall.SIGTERM
-	if got := startTestWait(t, result, "serveUntilStopped 返回"); got != 0 {
+	if got := startTestWait(t, result, "serveUntilStopped returns"); got != 0 {
 		t.Errorf("exit code = %d, want 0", got)
 	}
 	select {
 	case <-stopped:
 	default:
-		t.Error("模块的 Stop 没有运行")
+		t.Error("module Stop did not run")
 	}
 	if got := stderr.String(); got != "" {
 		t.Errorf("stderr = %q, want empty", got)
@@ -175,13 +175,13 @@ func TestSignalsServeUntilStoppedStartupFailure(t *testing.T) {
 		stderr := &bytes.Buffer{}
 		o := startTestOptions(dir, startTestConfig(dir), nil)
 		o.Stderr = stderr
-		o.Load = func() (Config, error) { return Config{}, errors.New("配置有误") }
+		o.Load = func() (Config, error) { return Config{}, errors.New("invalid configuration") }
 		exit := &signalsExitRecorder{}
 		code := serveUntilStopped(o, make(chan os.Signal, 1), exit.exit)
 		if code != 2 {
 			t.Errorf("exit code = %d, want 2", code)
 		}
-		assertSingleExplanation(t, stderr.String(), "配置有误")
+		assertSingleExplanation(t, stderr.String(), "invalid configuration")
 		if calls := exit.snapshot(); len(calls) != 0 {
 			t.Errorf("exit calls = %v, want none", calls)
 		}
@@ -215,9 +215,9 @@ func TestSignalsServeUntilStoppedSignalDuringStartup(t *testing.T) {
 	exit := &signalsExitRecorder{}
 	result := make(chan int, 1)
 	go func() { result <- serveUntilStopped(o, signals, exit.exit) }()
-	startTestWait(t, entered, "阻塞的模块 Start 开始")
+	startTestWait(t, entered, "blocking module Start began")
 	signals <- syscall.SIGTERM
-	if got := startTestWait(t, result, "serveUntilStopped 返回"); got != 0 {
+	if got := startTestWait(t, result, "serveUntilStopped returns"); got != 0 {
 		t.Errorf("exit code = %d, want 0", got)
 	}
 	if got := stderr.String(); got != "" {
@@ -241,7 +241,7 @@ func signalsWaitForLockAddress(t *testing.T, dir string) string {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("锁文件在 5 秒内没有写入监听地址：err=%v raw=%q", err, raw)
+			t.Fatalf("lock file did not get the listening address within 5 seconds: err=%v raw=%q", err, raw)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -257,7 +257,7 @@ func signalsWaitForHealthy(t *testing.T, addr string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("服务在 5 秒内没有就绪：status=%d err=%v", res.status, res.err)
+			t.Fatalf("service was not ready within 5 seconds: status=%d err=%v", res.status, res.err)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -267,13 +267,13 @@ func assertSingleExplanation(t *testing.T, stderr, want string) {
 	t.Helper()
 	text := strings.TrimSpace(stderr)
 	if text == "" {
-		t.Fatal("stderr 为空，想要一条失败说明")
+		t.Fatal("stderr is empty, want a failure explanation")
 	}
 	if strings.Contains(text, "\n") {
-		t.Errorf("stderr 有多行说明：%q", stderr)
+		t.Errorf("stderr has multiple lines: %q", stderr)
 	}
 	if !strings.Contains(text, want) {
-		t.Errorf("stderr = %q，没有包含 %q", stderr, want)
+		t.Errorf("stderr = %q, does not contain %q", stderr, want)
 	}
 }
 
@@ -338,28 +338,28 @@ func TestSignalsRealStartDrainTimeoutWithModuleFailure(t *testing.T) {
 	go func() {
 		reqCh <- startTestDo(client, http.MethodGet, "http://"+addr+"/api/test/block", nil)
 	}()
-	startTestWait(t, entered, "阻塞的请求进入处理函数")
+	startTestWait(t, entered, "blocking request entered handler")
 	signals <- syscall.SIGTERM
-	code := startTestWait(t, result, "serveUntilStopped 返回")
+	code := startTestWait(t, result, "serveUntilStopped returns")
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
 	}
 	text := stderr.String()
 	if got := strings.Count(text, "ledger stop failed"); got != 1 {
-		t.Errorf("stderr = %q，ledger stop failed 出现 %d 次，想要 1 次", text, got)
+		t.Errorf("stderr = %q, ledger stop failed appears %d times, want 1", text, got)
 	}
-	if !strings.Contains(text, "停止服务失败：") {
-		t.Errorf("stderr = %q，没有停止失败的说明", text)
+	if !strings.Contains(text, "failed to stop the service: ") {
+		t.Errorf("stderr = %q, no stop failure explanation", text)
 	}
 	select {
 	case <-afterStopped:
 	default:
-		t.Error("排空超时之后后面的模块没有停止")
+		t.Error("modules after the drain timeout did not stop")
 	}
 	startTestAssertLockFree(t, dir)
 	releaseHandler()
-	startTestWait(t, handlerReturned, "被切断的请求处理函数返回")
-	_ = startTestWait(t, reqCh, "被切断的请求返回")
+	startTestWait(t, handlerReturned, "cut request handler returned")
+	_ = startTestWait(t, reqCh, "cut request returned")
 }
 
 // TestSignalsStartFailureExitCodes checks that each startup failure kind maps
@@ -381,10 +381,10 @@ func TestSignalsStartFailureExitCodes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			t.Parallel()
-			detail := "启动失败的说明：" + string(tc.kind)
+			detail := "startup failure explanation: " + string(tc.kind)
 			stderr := &bytes.Buffer{}
 			run := startSignalsRun(func(context.Context, StartOptions) (stopper, error) {
-				return nil, &StartError{Kind: tc.kind, Detail: detail, Err: errors.New("原因")}
+				return nil, &StartError{Kind: tc.kind, Detail: detail, Err: errors.New("cause")}
 			}, StartOptions{Stderr: stderr}, make(chan os.Signal, 1))
 			if got := run.awaitCode(t); got != tc.want {
 				t.Errorf("exit code = %d, want %d", got, tc.want)
@@ -399,7 +399,7 @@ func TestSignalsStartFailureExitCodes(t *testing.T) {
 	}
 	t.Run("other-error", func(t *testing.T) {
 		t.Parallel()
-		detail := "启动服务失败：未知原因"
+		detail := "failed to start the service: unknown reason"
 		stderr := &bytes.Buffer{}
 		run := startSignalsRun(func(context.Context, StartOptions) (stopper, error) {
 			return nil, errors.New(detail)
@@ -421,7 +421,7 @@ func TestSignalsStartFailureExitCodes(t *testing.T) {
 func TestSignalsStartFailureNilStderr(t *testing.T) {
 	t.Parallel()
 	run := startSignalsRun(func(context.Context, StartOptions) (stopper, error) {
-		return nil, &StartError{Kind: StartConfig, Detail: "配置不合法"}
+		return nil, &StartError{Kind: StartConfig, Detail: "invalid configuration"}
 	}, StartOptions{}, make(chan os.Signal, 1))
 	if got := run.awaitCode(t); got != 2 {
 		t.Errorf("exit code = %d, want 2", got)
@@ -607,7 +607,7 @@ func TestSignalsDrainTimeoutExitCode(t *testing.T) {
 		wantCount  int
 	}{
 		{"exact", ErrDrainTimeout, 0, "", 0},
-		{"wrapped", fmt.Errorf("排空超时：%w", ErrDrainTimeout), 0, "", 0},
+		{"wrapped", fmt.Errorf("drain timeout: %w", ErrDrainTimeout), 0, "", 0},
 		{"speed nested", speedNested, 0, "", 0},
 		{"joined drain only", errors.Join(ErrDrainTimeout, speedNested), 0, "", 0},
 		{"joined with other", joinedOther, 1, other.Error(), 1},
@@ -631,11 +631,11 @@ func TestSignalsDrainTimeoutExitCode(t *testing.T) {
 				t.Errorf("stderr = %q, want empty", text)
 			}
 			if tc.wantCode != 0 {
-				if !strings.Contains(text, "停止服务失败：") {
-					t.Errorf("stderr = %q，没有停止失败的说明", text)
+				if !strings.Contains(text, "failed to stop the service: ") {
+					t.Errorf("stderr = %q, no stop failure explanation", text)
 				}
 				if got := strings.Count(text, tc.wantStderr); got != tc.wantCount {
-					t.Errorf("stderr = %q，%q 出现 %d 次，想要 %d 次", text, tc.wantStderr, got, tc.wantCount)
+					t.Errorf("stderr = %q, %q appears %d times, want %d", text, tc.wantStderr, got, tc.wantCount)
 				}
 			}
 			if calls := run.exit.snapshot(); len(calls) != 0 {
@@ -649,7 +649,7 @@ func TestSignalsDrainTimeoutExitCode(t *testing.T) {
 // code 1 and explains the failure once on Stderr.
 func TestSignalsStopFailureExitCode(t *testing.T) {
 	t.Parallel()
-	stopErr := errors.New("关闭数据库失败")
+	stopErr := errors.New("closing database failed")
 	fake := &signalsFakeStopper{err: stopErr}
 	signals := make(chan os.Signal, 1)
 	stderr := &bytes.Buffer{}
@@ -662,10 +662,10 @@ func TestSignalsStopFailureExitCode(t *testing.T) {
 		t.Errorf("Stop calls = %d, want 1", calls)
 	}
 	text := stderr.String()
-	if got := strings.TrimSpace(text); got != "停止服务失败：关闭数据库失败" {
+	if got := strings.TrimSpace(text); got != "failed to stop the service: closing database failed" {
 		t.Errorf("stderr = %q, want stop failure message", got)
 	}
-	if got := strings.Count(text, "关闭数据库失败"); got != 1 {
+	if got := strings.Count(text, "closing database failed"); got != 1 {
 		t.Errorf("failure message occurrences = %d, want 1", got)
 	}
 	if calls := run.exit.snapshot(); len(calls) != 0 {

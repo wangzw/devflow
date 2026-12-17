@@ -519,14 +519,14 @@ func TestHarnessKillReportsDatabaseCloseFailure(t *testing.T) {
 		t.Fatalf("Kill with a failed database close did not fail the test")
 	}
 	message := strings.Join(rec.failureMessages(), "\n")
-	for _, want := range []string{"killing the service", "关闭数据库", "injected connection pool close failure"} {
+	for _, want := range []string{"killing the service", "close database", "injected connection pool close failure"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("failure messages %q do not contain %q", message, want)
 		}
 	}
 	rec.runCleanups()
 	output := rec.logOutput()
-	for _, want := range []string{"service stderr", "中断服务时关闭数据库失败"} {
+	for _, want := range []string{"service stderr", "killing the service: cannot close database"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("failure output does not contain %q:\n%s", want, output)
 		}
@@ -558,7 +558,7 @@ func TestHarnessKillReportsConnectionWaitTimeout(t *testing.T) {
 		t.Fatalf("Kill with an open connection past the wait timeout did not fail the test")
 	}
 	message := strings.Join(rec.failureMessages(), "\n")
-	for _, want := range []string{"killing the service", "中断服务时等待未结束的事务释放数据库连接超过", "仍有 1 个连接没有关闭"} {
+	for _, want := range []string{"killing the service", "waited over", "open connections: 1"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("failure messages %q do not contain %q", message, want)
 		}
@@ -566,7 +566,7 @@ func TestHarnessKillReportsConnectionWaitTimeout(t *testing.T) {
 	_ = conn.Close()
 	rec.runCleanups()
 	output := rec.logOutput()
-	for _, want := range []string{"service stderr", "中断服务时等待未结束的事务释放数据库连接超过"} {
+	for _, want := range []string{"service stderr", "killing the service: waited over"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("failure output does not contain %q:\n%s", want, output)
 		}
@@ -599,8 +599,8 @@ func TestHarnessStopReportsConnectionWaitTimeout(t *testing.T) {
 	message := strings.Join(rec.failureMessages(), "\n")
 	for _, want := range []string{
 		"stopping the service wrote service diagnostics",
-		"停止服务时等待未结束的事务释放数据库连接超过",
-		"仍有 1 个连接没有关闭",
+		"stopping the service: waited over",
+		"open connections: 1",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("failure messages %q do not contain %q", message, want)
@@ -609,7 +609,7 @@ func TestHarnessStopReportsConnectionWaitTimeout(t *testing.T) {
 	_ = conn.Close()
 	rec.runCleanups()
 	output := rec.logOutput()
-	for _, want := range []string{"service stderr", "停止服务时等待未结束的事务释放数据库连接超过"} {
+	for _, want := range []string{"service stderr", "stopping the service: waited over"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("failure output does not contain %q:\n%s", want, output)
 		}

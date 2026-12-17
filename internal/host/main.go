@@ -53,7 +53,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return cliExitSuccess
 	}
 
-	_, _ = fmt.Fprintln(stderr, "没有写出子命令，用法：")
+	_, _ = fmt.Fprintln(stderr, "No subcommand was given. Usage:")
 	_, _ = stderr.Write(speedOut.Bytes())
 	return cliExitUsage
 }

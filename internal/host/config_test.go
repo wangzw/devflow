@@ -253,7 +253,7 @@ log:
 	nullRulesPath := configTestWriteFile(t, filepath.Join(dir, "null-rules.yaml"),
 		"reconcile:\n  rules: null\n")
 	_, err = host.LoadConfig(nullRulesPath)
-	configTestAssertError(t, err, nullRulesPath, "reconcile.rules", "缺少")
+	configTestAssertError(t, err, nullRulesPath, "reconcile.rules", "missing")
 }
 
 // TestConfigInvalidCases checks that each invalid value is rejected with an
@@ -271,42 +271,42 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "缺少"},
+			wants: []string{"http.listeners.main.address", "missing"},
 		},
 		{
 			name: "missing write timeout",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.write-timeout", "缺少"},
+			wants: []string{"http.listeners.main.write-timeout", "missing"},
 		},
 		{
 			name: "null write timeout",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', write-timeout: null, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.write-timeout", "缺少"},
+			wants: []string{"http.listeners.main.write-timeout", "missing"},
 		},
 		{
 			name: "missing drain timeout",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', write-timeout: 5m}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.drain-timeout", "缺少"},
+			wants: []string{"http.listeners.main.drain-timeout", "missing"},
 		},
 		{
 			name: "write timeout zero",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', write-timeout: 0s, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.write-timeout", "0s", "大于零"},
+			wants: []string{"http.listeners.main.write-timeout", "0s", "greater than zero"},
 		},
 		{
 			name: "write timeout negative",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', write-timeout: -5s, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.write-timeout", "-5s", "大于零"},
+			wants: []string{"http.listeners.main.write-timeout", "-5s", "greater than zero"},
 		},
 		{
 			name: "port zero",
@@ -327,91 +327,91 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: ':40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", ":40700", "主机"},
+			wants: []string{"http.listeners.main.address", ":40700", "host"},
 		},
 		{
 			name: "invalid listener host",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: 'bad host:40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "bad host:40700", "主机"},
+			wants: []string{"http.listeners.main.address", "bad host:40700", "host"},
 		},
 		{
 			name: "listener address without port",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "127.0.0.1", "主机:端口"},
+			wants: []string{"http.listeners.main.address", "127.0.0.1", "host:port"},
 		},
 		{
 			name: "listener host with all-digit last label 999",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.256:40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "127.0.0.256:40700", "IP 地址", "localhost", "本机主机名"},
+			wants: []string{"http.listeners.main.address", "127.0.0.256:40700", "IP address", "localhost", "local hostname"},
 		},
 		{
 			name: "listener host with short numeric last label",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.0.1:40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "127.0.0.0.1:40700", "IP 地址", "localhost", "本机主机名"},
+			wants: []string{"http.listeners.main.address", "127.0.0.0.1:40700", "IP address", "localhost", "local hostname"},
 		},
 		{
 			name: "listener host with missing last octet",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0:40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "127.0.0:40700", "IP 地址", "localhost", "本机主机名"},
+			wants: []string{"http.listeners.main.address", "127.0.0:40700", "IP address", "localhost", "local hostname"},
 		},
 		{
 			name: "listener host with zero-padded octet",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.01:40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "127.0.0.01:40700", "IP 地址", "localhost", "本机主机名"},
+			wants: []string{"http.listeners.main.address", "127.0.0.01:40700", "IP address", "localhost", "local hostname"},
 		},
 		{
 			name: "listener host numeric only",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '0:40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "0:40700", "IP 地址", "localhost", "本机主机名"},
+			wants: []string{"http.listeners.main.address", "0:40700", "IP address", "localhost", "local hostname"},
 		},
 		{
 			name: "listener host not the local hostname",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: 'not-this-host.invalid:40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "not-this-host.invalid:40700", "IP 地址", "localhost", "本机主机名"},
+			wants: []string{"http.listeners.main.address", "not-this-host.invalid:40700", "IP address", "localhost", "local hostname"},
 		},
 		{
 			name: "listener port with plus sign",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:+40700', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.address", "127.0.0.1:+40700", "1 至 65535"},
+			wants: []string{"http.listeners.main.address", "127.0.0.1:+40700", "1 to 65535"},
 		},
 		{
 			name: "drain timeout zero",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', write-timeout: 5m, drain-timeout: 0s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.drain-timeout", "0s", "大于零"},
+			wants: []string{"http.listeners.main.drain-timeout", "0s", "greater than zero"},
 		},
 		{
 			name: "duration zero",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\n  interval: 0s\n", configTestQuote(rules))
 			},
-			wants: []string{"reconcile.interval", "0s", "大于零"},
+			wants: []string{"reconcile.interval", "0s", "greater than zero"},
 		},
 		{
 			name: "duration negative",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\n  grace: -90s\n", configTestQuote(rules))
 			},
-			wants: []string{"reconcile.grace", "-90s", "大于零"},
+			wants: []string{"reconcile.grace", "-90s", "greater than zero"},
 		},
 		{
 			name: "duration without unit number",
@@ -439,42 +439,42 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("host:\n  data-dir: relative/data\nreconcile:\n  rules: %s\n", configTestQuote(rules))
 			},
-			wants: []string{"host.data-dir", "relative/data", "绝对路径"},
+			wants: []string{"host.data-dir", "relative/data", "absolute path"},
 		},
 		{
 			name: "bare tilde data directory",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("host:\n  data-dir: '~'\nreconcile:\n  rules: %s\n", configTestQuote(rules))
 			},
-			wants: []string{"host.data-dir", `"~"`, "绝对路径"},
+			wants: []string{"host.data-dir", `"~"`, "absolute path"},
 		},
 		{
 			name: "empty data directory",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("host:\n  data-dir: \"\"\nreconcile:\n  rules: %s\n", configTestQuote(rules))
 			},
-			wants: []string{"host.data-dir", `""`, "绝对路径"},
+			wants: []string{"host.data-dir", `""`, "absolute path"},
 		},
 		{
 			name: "data directory wrong type",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("host:\n  data-dir: 123\nreconcile:\n  rules: %s\n", configTestQuote(rules))
 			},
-			wants: []string{"host.data-dir", "123", "类型"},
+			wants: []string{"host.data-dir", "123", "wrong type"},
 		},
 		{
 			name: "relative rules path",
 			content: func(_ *testing.T, _, _ string) string {
 				return "reconcile:\n  rules: rules.yaml\n"
 			},
-			wants: []string{"reconcile.rules", "rules.yaml", "绝对路径"},
+			wants: []string{"reconcile.rules", "rules.yaml", "absolute path"},
 		},
 		{
 			name: "empty rules path",
 			content: func(_ *testing.T, _, _ string) string {
 				return "reconcile:\n  rules: \"\"\n"
 			},
-			wants: []string{"reconcile.rules", `""`, "绝对路径"},
+			wants: []string{"reconcile.rules", `""`, "absolute path"},
 		},
 		{
 			name: "rules file missing",
@@ -482,14 +482,14 @@ func TestConfigInvalidCases(t *testing.T) {
 				missing := filepath.Join(dir, "missing.yaml")
 				return fmt.Sprintf("reconcile:\n  rules: %s\n", configTestQuote(missing))
 			},
-			wants: []string{"reconcile.rules", "missing.yaml", "不存在"},
+			wants: []string{"reconcile.rules", "missing.yaml", "does not exist"},
 		},
 		{
 			name: "rules path is directory",
 			content: func(_ *testing.T, dir, _ string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\n", configTestQuote(dir))
 			},
-			wants: []string{"reconcile.rules", "目录"},
+			wants: []string{"reconcile.rules", "directory"},
 		},
 		{
 			name: "invalid github api scheme",
@@ -510,21 +510,21 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://example.com:0/api\n", configTestQuote(rules))
 			},
-			wants: []string{"external.github-api", "https://example.com:0/api", "1 至 65535"},
+			wants: []string{"external.github-api", "https://example.com:0/api", "1 to 65535"},
 		},
 		{
 			name: "github api port too large",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://example.com:99999/api\n", configTestQuote(rules))
 			},
-			wants: []string{"external.github-api", "https://example.com:99999/api", "1 至 65535"},
+			wants: []string{"external.github-api", "https://example.com:99999/api", "1 to 65535"},
 		},
 		{
 			name: "github api userinfo",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://user:hunter2-secret@example.com/api\n", configTestQuote(rules))
 			},
-			wants:  []string{"external.github-api", "https://xxxxx@example.com/api", "用户信息"},
+			wants:  []string{"external.github-api", "https://xxxxx@example.com/api", "user information"},
 			forbid: []string{"hunter2-secret"},
 		},
 		{
@@ -532,7 +532,7 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://ghe.example.test/api/v3\n", configTestQuote(rules))
 			},
-			wants:  []string{"external.github-api", "https://ghe.example.test/api/v3", "api.github.com", "https", "本机回环", "127.0.0.0/8", "::1", "localhost"},
+			wants:  []string{"external.github-api", "https://ghe.example.test/api/v3", "api.github.com", "https", "loopback address", "127.0.0.0/8", "::1", "localhost"},
 			forbid: []string{},
 		},
 		{
@@ -540,7 +540,7 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: http://api.github.com\n", configTestQuote(rules))
 			},
-			wants:  []string{"external.github-api", "http://api.github.com", "https://api.github.com", "本机回环"},
+			wants:  []string{"external.github-api", "http://api.github.com", "https://api.github.com", "loopback address"},
 			forbid: []string{},
 		},
 		{
@@ -548,14 +548,14 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://example.com/api?token=abc\n", configTestQuote(rules))
 			},
-			wants: []string{"external.github-api", "https://example.com/api?token=abc", "查询参数"},
+			wants: []string{"external.github-api", "https://example.com/api?token=abc", "query"},
 		},
 		{
 			name: "github api fragment",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nexternal:\n  github-api: https://example.com/api#section\n", configTestQuote(rules))
 			},
-			wants: []string{"external.github-api", "https://example.com/api#section", "片段"},
+			wants: []string{"external.github-api", "https://example.com/api#section", "fragment"},
 		},
 		{
 			name: "invalid log level",
@@ -569,28 +569,28 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nunknown: 1\n", configTestQuote(rules))
 			},
-			wants: []string{"unknown", "1", "不认识的键"},
+			wants: []string{"unknown", "1", "unknown key"},
 		},
 		{
 			name: "unknown section key",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  extra: 1\n", configTestQuote(rules))
 			},
-			wants: []string{"http.extra", "1", "不认识的键"},
+			wants: []string{"http.extra", "1", "unknown key"},
 		},
 		{
 			name: "unknown listener",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', write-timeout: 5m, drain-timeout: 10s}\n    other: {address: '127.0.0.1:40801', write-timeout: 5m, drain-timeout: 10s}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.other", "不认识的监听", "main"},
+			wants: []string{"http.listeners.other", "unknown listener", "main"},
 		},
 		{
 			name: "unknown listener key",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nhttp:\n  listeners:\n    main: {address: '127.0.0.1:40800', write-timeout: 5m, drain-timeout: 10s, extra: x}\n", configTestQuote(rules))
 			},
-			wants: []string{"http.listeners.main.extra", `"x"`, "不认识的键"},
+			wants: []string{"http.listeners.main.extra", `"x"`, "unknown key"},
 		},
 	}
 
@@ -643,7 +643,7 @@ func TestConfigRulesSymlink(t *testing.T) {
 	badPath := configTestWriteFile(t, filepath.Join(dir, "bad-config.yaml"),
 		fmt.Sprintf("reconcile:\n  rules: %s\n", configTestQuote(linkToDir)))
 	_, err = host.LoadConfig(badPath)
-	configTestAssertError(t, err, badPath, "reconcile.rules", linkToDir, "目录")
+	configTestAssertError(t, err, badPath, "reconcile.rules", linkToDir, "directory")
 }
 
 // TestConfigMultipleInvalidListed checks that all invalid host keys are listed
@@ -673,17 +673,17 @@ log:
 	configTestAssertError(t, err, configPath)
 	lines := strings.Split(err.Error(), "\n")
 	wantLines := []string{
-		"host.data-dir：",
-		"external.poll-interval：",
-		"external.github-api：",
-		"reconcile.rules：",
-		"reconcile.interval：",
-		"reconcile.grace：",
-		"notify.retention：",
-		"log.level：",
-		"http.listeners.main.address：",
-		"http.listeners.main.write-timeout：",
-		"http.listeners.main.drain-timeout：",
+		"host.data-dir:",
+		"external.poll-interval:",
+		"external.github-api:",
+		"reconcile.rules:",
+		"reconcile.interval:",
+		"reconcile.grace:",
+		"notify.retention:",
+		"log.level:",
+		"http.listeners.main.address:",
+		"http.listeners.main.write-timeout:",
+		"http.listeners.main.drain-timeout:",
 	}
 	if len(lines) != len(wantLines)+1 {
 		t.Fatalf("error has %d lines, want %d:\n%s", len(lines), len(wantLines)+1, err)
@@ -695,7 +695,7 @@ log:
 	}
 	for _, want := range []string{
 		"relative/data", "0s", "ftp://example.com",
-		"-1m", "-1h", "127.0.0.1:0", "trace", "缺少",
+		"-1m", "-1h", "127.0.0.1:0", "trace", "missing",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
@@ -855,7 +855,7 @@ log:
 	t.Run("errors", func(t *testing.T) {
 		missingPath := filepath.Join(dir, "does-not-exist.yaml")
 		_, err := host.DataDirOf(missingPath)
-		configTestAssertError(t, err, missingPath, "不存在")
+		configTestAssertError(t, err, missingPath, "does not exist")
 
 		errorCases := []struct {
 			name    string
@@ -865,42 +865,42 @@ log:
 			{
 				name:    "invalid yaml",
 				content: "host: [\n",
-				wants:   []string{"不合法"},
+				wants:   []string{"invalid"},
 			},
 			{
 				name:    "top level list",
 				content: "- a\n",
-				wants:   []string{"不合法"},
+				wants:   []string{"invalid"},
 			},
 			{
 				name:    "relative nested",
 				content: "host:\n  data-dir: relative/data\n",
-				wants:   []string{"host.data-dir", "relative/data", "绝对路径"},
+				wants:   []string{"host.data-dir", "relative/data", "absolute path"},
 			},
 			{
 				name:    "relative dotted",
 				content: "host.data-dir: relative/data\n",
-				wants:   []string{"host.data-dir", "relative/data", "绝对路径"},
+				wants:   []string{"host.data-dir", "relative/data", "absolute path"},
 			},
 			{
 				name:    "empty",
 				content: "host:\n  data-dir: \"\"\n",
-				wants:   []string{"host.data-dir", `""`, "绝对路径"},
+				wants:   []string{"host.data-dir", `""`, "absolute path"},
 			},
 			{
 				name:    "wrong type",
 				content: "host:\n  data-dir: 123\n",
-				wants:   []string{"host.data-dir", "123", "路径字符串"},
+				wants:   []string{"host.data-dir", "123", "path string"},
 			},
 			{
 				name:    "host section scalar",
 				content: fmt.Sprintf("host: /data/devflow\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
-				wants:   []string{"host", "/data/devflow", "必须是映射"},
+				wants:   []string{"host", "/data/devflow", "must be a mapping"},
 			},
 			{
 				name:    "host section list",
 				content: fmt.Sprintf("host: [/data/devflow]\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
-				wants:   []string{"host", "[/data/devflow]", "必须是映射"},
+				wants:   []string{"host", "[/data/devflow]", "must be a mapping"},
 			},
 			{
 				name:    "duplicate key",
@@ -932,8 +932,8 @@ log:
 			t.Run("matches LoadConfig/"+tc.name, func(t *testing.T) {
 				path := configTestWriteFile(t, filepath.Join(dir, "match-"+strings.ReplaceAll(tc.name, " ", "-")+".yaml"), tc.content)
 				_, err := host.LoadConfig(path)
-				configTestAssertError(t, err, path, "host", "必须是映射")
-				if err != nil && strings.Contains(err.Error(), "不认识的键") {
+				configTestAssertError(t, err, path, "host", "must be a mapping")
+				if err != nil && strings.Contains(err.Error(), "unknown key") {
 					t.Errorf("error %q reports the section as an unknown key", err)
 				}
 			})
@@ -977,7 +977,7 @@ func TestConfigNullSections(t *testing.T) {
 	t.Run("reconcile null", func(t *testing.T) {
 		configPath := configTestWriteFile(t, filepath.Join(dir, "null-reconcile.yaml"), "reconcile: null\n")
 		_, err := host.LoadConfig(configPath)
-		configTestAssertError(t, err, configPath, "reconcile.rules", "缺少")
+		configTestAssertError(t, err, configPath, "reconcile.rules", "missing")
 	})
 }
 
@@ -1002,7 +1002,7 @@ func TestConfigSectionMappings(t *testing.T) {
 				}
 				configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"), content)
 				_, err := host.LoadConfig(configPath)
-				configTestAssertError(t, err, configPath, section, "必须是映射")
+				configTestAssertError(t, err, configPath, section, "must be a mapping")
 				if err != nil {
 					valueText := `"x"`
 					if form.name == "list" {
@@ -1011,7 +1011,7 @@ func TestConfigSectionMappings(t *testing.T) {
 					if !strings.Contains(err.Error(), valueText) {
 						t.Errorf("error %q does not contain the value %q", err, valueText)
 					}
-					if strings.Contains(err.Error(), "不认识的键") {
+					if strings.Contains(err.Error(), "unknown key") {
 						t.Errorf("error %q reports the section as an unknown key", err)
 					}
 				}
@@ -1020,7 +1020,7 @@ func TestConfigSectionMappings(t *testing.T) {
 	}
 }
 
-// TestConfigDurationConversionErrors checks that duration conversion failures explain the Go duration requirement in Chinese.
+// TestConfigDurationConversionErrors checks that duration conversion failures explain the Go duration requirement in English.
 func TestConfigDurationConversionErrors(t *testing.T) {
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
@@ -1033,20 +1033,20 @@ func TestConfigDurationConversionErrors(t *testing.T) {
 		{
 			name:   "days notation",
 			value:  "30d",
-			wants:  []string{`键 "notify.retention"`, `"30d"`, "720h", "不支持天", "写法不合法"},
-			forbid: []string{"类型不合法"},
+			wants:  []string{`key "notify.retention"`, `"30d"`, "720h", "days are not supported", "invalid syntax"},
+			forbid: []string{"has the wrong type"},
 		},
 		{
 			name:   "out of range",
 			value:  "9999999h",
-			wants:  []string{`键 "notify.retention"`, `"9999999h"`, "超出", "720h", "不支持天"},
-			forbid: []string{"类型不合法", "写法不合法"},
+			wants:  []string{`key "notify.retention"`, `"9999999h"`, "outside the representable duration range", "720h", "days are not supported"},
+			forbid: []string{"has the wrong type", "invalid syntax"},
 		},
 		{
 			name:   "empty",
 			value:  `""`,
-			wants:  []string{`键 "notify.retention"`, `""`, "720h", "不支持天", "写法不合法"},
-			forbid: []string{"类型不合法"},
+			wants:  []string{`key "notify.retention"`, `""`, "720h", "days are not supported", "invalid syntax"},
+			forbid: []string{"has the wrong type"},
 		},
 	}
 	for _, tc := range cases {
@@ -1079,37 +1079,37 @@ func TestConfigListTypeErrors(t *testing.T) {
 		{
 			name:    "reconcile rules list",
 			content: "reconcile:\n  rules: [a]\n",
-			wants:   []string{`键 "reconcile.rules" 的值 [a]`, "类型不合法"},
+			wants:   []string{`key "reconcile.rules": value [a]`, "has the wrong type"},
 			forbid:  []string{"reconcile.rules."},
 		},
 		{
 			name:    "notify retention list",
 			content: fmt.Sprintf("notify:\n  retention: [1m]\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
-			wants:   []string{`键 "notify.retention" 的值 [1m]`, "写法不合法"},
-			forbid:  []string{"notify.retention.", "类型不合法"},
+			wants:   []string{`key "notify.retention": value [1m]`, "invalid syntax"},
+			forbid:  []string{"notify.retention.", "has the wrong type"},
 		},
 		{
 			name:    "host data dir list",
 			content: "host:\n  data-dir: [/a]\nreconcile:\n  rules: " + configTestQuote(rules) + "\n",
-			wants:   []string{`键 "host.data-dir" 的值 [/a]`, "类型不合法"},
+			wants:   []string{`key "host.data-dir": value [/a]`, "has the wrong type"},
 			forbid:  []string{"host.data-dir."},
 		},
 		{
 			name:    "http listeners list",
 			content: fmt.Sprintf("http:\n  listeners: []\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
-			wants:   []string{`键 "http.listeners" 的值 []`, "类型不合法"},
+			wants:   []string{`key "http.listeners": value []`, "has the wrong type"},
 			forbid:  []string{"http.listeners."},
 		},
 		{
 			name:    "http main address list",
 			content: fmt.Sprintf("http:\n  listeners:\n    main:\n      address: [a]\n      write-timeout: 5m\n      drain-timeout: 10s\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
-			wants:   []string{`键 "http.listeners.main.address" 的值 [a]`, "类型不合法"},
+			wants:   []string{`key "http.listeners.main.address": value [a]`, "has the wrong type"},
 			forbid:  []string{"http.listeners.main.address."},
 		},
 		{
 			name:    "http other address number",
 			content: fmt.Sprintf("http:\n  listeners:\n    other:\n      address: 5\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
-			wants:   []string{`键 "http.listeners.other.address" 的值 5`, "类型不合法"},
+			wants:   []string{`key "http.listeners.other.address": value 5`, "has the wrong type"},
 			forbid:  []string{"http.listeners.other.address."},
 		},
 	}
@@ -1197,7 +1197,7 @@ func TestConfigDuplicateListenerKeys(t *testing.T) {
   drain-timeout: 12s
 http.listeners.main.address: 0.0.0.0:40900
 `,
-			wants:   []string{"http.listeners.main.address", "两次"},
+			wants:   []string{"http.listeners.main.address", "twice"},
 			forbids: []string{"0.0.0.0:40900"},
 		},
 		{
@@ -1210,7 +1210,7 @@ http.listeners.main.address: 0.0.0.0:40900
       drain-timeout: 12s
 http.listeners.main.address: 0.0.0.0:40900
 `,
-			wants:   []string{"http.listeners.main.address", "两次"},
+			wants:   []string{"http.listeners.main.address", "twice"},
 			forbids: []string{"0.0.0.0:40900"},
 		},
 		{
@@ -1224,7 +1224,7 @@ http.listeners.main.address: 0.0.0.0:40900
 http.listeners.main:
   address: 0.0.0.0:40900
 `,
-			wants:   []string{"http.listeners.main", "http.listeners.main.address", "两次"},
+			wants:   []string{"http.listeners.main", "http.listeners.main.address", "twice"},
 			forbids: []string{"0.0.0.0:40900"},
 		},
 		{
@@ -1237,7 +1237,7 @@ http.listeners.main:
       drain-timeout: 12s
 http.listeners.main.write-timeout: 20s
 `,
-			wants:   []string{"http.listeners.main.write-timeout", "两次"},
+			wants:   []string{"http.listeners.main.write-timeout", "twice"},
 			forbids: []string{"20s"},
 		},
 	}
@@ -1337,12 +1337,12 @@ func TestConfigLoadFileErrors(t *testing.T) {
 		configPath := configTestWriteFile(t, filepath.Join(dir, "duplicate.yaml"),
 			fmt.Sprintf("reconcile:\n  rules: %s\nlog:\n  level: debug\n  level: warn\n", configTestQuote(rules)))
 		_, err := host.LoadConfig(configPath)
-		configTestAssertError(t, err, configPath, "level", "不合法")
+		configTestAssertError(t, err, configPath, "level", "invalid")
 	})
 	t.Run("malformed yaml", func(t *testing.T) {
 		configPath := configTestWriteFile(t, filepath.Join(dir, "malformed.yaml"), "reconcile:\n  rules: [\n")
 		_, err := host.LoadConfig(configPath)
-		configTestAssertError(t, err, configPath, "不合法")
+		configTestAssertError(t, err, configPath, "invalid")
 	})
 	for _, content := range []string{"", "# only a comment\n"} {
 		name := "empty file"
@@ -1352,14 +1352,14 @@ func TestConfigLoadFileErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			configPath := configTestWriteFile(t, filepath.Join(dir, name+".yaml"), content)
 			_, err := host.LoadConfig(configPath)
-			configTestAssertError(t, err, configPath, "reconcile.rules", "缺少")
+			configTestAssertError(t, err, configPath, "reconcile.rules", "missing")
 		})
 	}
 	t.Run("directory path", func(t *testing.T) {
 		configPath := t.TempDir()
 		_, err := host.LoadConfig(configPath)
-		configTestAssertError(t, err, configPath, "读取配置文件")
-		if err != nil && strings.Contains(err.Error(), "不存在") {
+		configTestAssertError(t, err, configPath, "read configuration file")
+		if err != nil && strings.Contains(err.Error(), "does not exist") {
 			t.Errorf("error %q says the directory does not exist", err)
 		}
 	})

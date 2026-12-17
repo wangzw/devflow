@@ -131,8 +131,8 @@ func TestVersionArguments(t *testing.T) {
 		if stdout.Len() != 0 {
 			t.Errorf("%v stdout = %q, want empty", args, stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "命令行参数不合法") {
-			t.Errorf("%v stderr = %q, want a Chinese command-line error", args, stderr.String())
+		if !strings.Contains(stderr.String(), "invalid command-line arguments") {
+			t.Errorf("%v stderr = %q, want a command-line error", args, stderr.String())
 		}
 		if strings.Contains(stderr.String(), "Usage:") {
 			t.Errorf("%v stderr %q prints full usage for a command-line error", args, stderr.String())

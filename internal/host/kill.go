@@ -44,13 +44,13 @@ func (i *Instance) killRuntime() {
 	defer cancel()
 	if i.killHTTP != nil {
 		if err := i.killHTTP(expired); err != nil && !onlyDrainTimeout(err) {
-			i.reportKillError("关闭监听", err)
+			i.reportKillError("close listener", err)
 		}
 	}
 
 	if i.closeDB != nil {
 		if err := i.closeDB(context.Background()); err != nil {
-			i.reportKillError("关闭数据库", err)
+			i.reportKillError("close database", err)
 		}
 	}
 	if i.closeDB != nil && i.openConnections != nil {
@@ -58,12 +58,12 @@ func (i *Instance) killRuntime() {
 	}
 	if i.closeLog != nil {
 		if err := i.closeLog(context.Background()); err != nil {
-			i.reportKillError("关闭日志", err)
+			i.reportKillError("close log", err)
 		}
 	}
 	if i.lock != nil {
 		if err := i.lock.Release(); err != nil {
-			i.reportKillError("释放数据目录锁", err)
+			i.reportKillError("release data directory lock", err)
 		}
 	}
 }
@@ -72,5 +72,5 @@ func (i *Instance) reportKillError(action string, err error) {
 	if i.stderr == nil {
 		return
 	}
-	_, _ = fmt.Fprintf(i.stderr, "中断服务时%s失败：%v\n", action, err)
+	_, _ = fmt.Fprintf(i.stderr, "killing the service: cannot %s: %v\n", action, err)
 }

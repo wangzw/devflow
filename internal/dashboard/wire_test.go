@@ -68,16 +68,16 @@ func TestWireFilledResponse(t *testing.T) {
 			Project:        "example/app",
 			ID:             ledger.PendingID(1),
 			Kind:           ledger.PendingDecision,
-			Question:       "是否部署到测试环境",
-			Context:        "上下文",
-			Options:        wireSlice[string]{"部署到测试环境", "只在本地核对"},
-			Recommendation: "部署到测试环境",
+			Question:       "Deploy to the test environment?",
+			Context:        "Context",
+			Options:        wireSlice[string]{"Deploy to the test environment", "Check locally only"},
+			Recommendation: "Deploy to the test environment",
 			RaisedBy:       "architect",
 			RaisedAt:       raisedAt,
 			Item: &itemView{
 				ID:     ledger.ItemID(19),
 				Kind:   ledger.KindUnit,
-				Title:  "部署测试环境核对",
+				Title:  "Verify deployment in the test environment",
 				Issue:  wirePtr("example/app#19"),
 				Status: ledger.EventDispatched.Label(),
 			},
@@ -88,18 +88,18 @@ func TestWireFilledResponse(t *testing.T) {
 				Item: itemView{
 					ID:     ledger.ItemID(9),
 					Kind:   ledger.KindTask,
-					Title:  "交付 Dashboard 网页",
+					Title:  "Deliver the Dashboard web page",
 					Issue:  wirePtr("example/app#9"),
 					Status: ledger.EventCreated.Label(),
 				},
 				Owner:   wirePtr("architect"),
-				Summary: "6 个单元，2 个已落地",
+				Summary: "6 units, 2 landed",
 				Units: wireSlice[unitEntry]{{
 					Project: "example/app",
 					Item: itemView{
 						ID:     ledger.ItemID(12),
 						Kind:   ledger.KindUnit,
-						Title:  "实现网页文件嵌入",
+						Title:  "Embed web files",
 						Issue:  wirePtr("example/app#12"),
 						Status: ledger.EventApproved.Label(),
 					},
@@ -109,8 +109,8 @@ func TestWireFilledResponse(t *testing.T) {
 					UsualSeconds: wirePtr(int64(2700)),
 					UsualCount:   7,
 					Blocked: wireSlice[blockedEntry]{
-						{Kind: blockedKindDependency, Text: "等单元 17 落地"},
-						{Kind: blockedKindPending, Text: "等人决定：是否部署到测试环境"},
+						{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land"},
+						{Kind: blockedKindPending, Text: "Waiting for a decision: Deploy to the test environment?"},
 					},
 				}},
 			}},
@@ -119,7 +119,7 @@ func TestWireFilledResponse(t *testing.T) {
 				Item: itemView{
 					ID:     ledger.ItemID(21),
 					Kind:   ledger.KindUnit,
-					Title:  "补齐端到端测试",
+					Title:  "Complete end-to-end tests",
 					Issue:  wirePtr("example/app#21"),
 					Status: ledger.EventStarted.Label(),
 				},
@@ -138,11 +138,11 @@ func TestWireFilledResponse(t *testing.T) {
 			Item: &itemView{
 				ID:     ledger.ItemID(17),
 				Kind:   ledger.KindUnit,
-				Title:  "统计的走势图",
+				Title:  "Statistics trend chart",
 				Issue:  wirePtr("example/app#17"),
 				Status: ledger.EventStarted.Label(),
 			},
-			Text:       "说明文字",
+			Text:       "Description text",
 			Since:      since,
 			Recipients: wireSlice[string]{"engineer-1"},
 		}},
@@ -183,7 +183,7 @@ func TestWireFilledResponse(t *testing.T) {
 			Item: itemView{
 				ID:     ledger.ItemID(13),
 				Kind:   ledger.KindUnit,
-				Title:  "浏览器测试装置",
+				Title:  "Browser test harness",
 				Issue:  wirePtr("example/app#13"),
 				Status: ledger.EventLanded.Label(),
 			},
@@ -192,17 +192,17 @@ func TestWireFilledResponse(t *testing.T) {
 		Decisions: wireSlice[decisionEntry]{{
 			Project:  "example/app",
 			ID:       ledger.DecisionID(9),
-			Question: "统计的走势图用什么画？",
-			Options:  wireSlice[string]{"用 SVG 内联生成", "用 Canvas 绘制"},
-			Choice:   "用 SVG 内联生成",
-			Reason:   "理由",
-			Undo:     "撤销办法",
+			Question: "What should the statistics trend chart be drawn with?",
+			Options:  wireSlice[string]{"Inline SVG", "Canvas"},
+			Choice:   "Inline SVG",
+			Reason:   "Reason",
+			Undo:     "How to undo",
 			By:       "architect",
 			At:       decidedAt,
 			Item: &itemView{
 				ID:     ledger.ItemID(17),
 				Kind:   ledger.KindUnit,
-				Title:  "统计的走势图",
+				Title:  "Statistics trend chart",
 				Issue:  wirePtr("example/app#17"),
 				Status: ledger.EventStarted.Label(),
 			},
@@ -214,7 +214,7 @@ func TestWireFilledResponse(t *testing.T) {
 				Item: itemView{
 					ID:     ledger.ItemID(21),
 					Kind:   ledger.KindUnit,
-					Title:  "补齐端到端测试",
+					Title:  "Complete end-to-end tests",
 					Issue:  wirePtr("example/app#21"),
 					Status: ledger.EventStarted.Label(),
 				},
@@ -224,7 +224,7 @@ func TestWireFilledResponse(t *testing.T) {
 				Item: itemView{
 					ID:     ledger.ItemID(12),
 					Kind:   ledger.KindUnit,
-					Title:  "实现网页文件嵌入",
+					Title:  "Embed web files",
 					Issue:  wirePtr("example/app#12"),
 					Status: ledger.EventApproved.Label(),
 				},
@@ -238,27 +238,27 @@ func TestWireFilledResponse(t *testing.T) {
   "now": "2026-12-17T10:00:00+08:00",
   "projects": ["example/app"],
   "waiting": [{
-    "project": "example/app", "id": 1, "kind": "decision", "question": "是否部署到测试环境", "context": "上下文",
-    "options": ["部署到测试环境", "只在本地核对"], "recommendation": "部署到测试环境", "raised_by": "architect",
+    "project": "example/app", "id": 1, "kind": "decision", "question": "Deploy to the test environment?", "context": "Context",
+    "options": ["Deploy to the test environment", "Check locally only"], "recommendation": "Deploy to the test environment", "raised_by": "architect",
     "raised_at": "2026-12-17T07:00:00+08:00",
-    "item": {"id": 19, "kind": "unit", "title": "部署测试环境核对", "issue": "example/app#19", "status": "已派发"}
+    "item": {"id": 19, "kind": "unit", "title": "Verify deployment in the test environment", "issue": "example/app#19", "status": "Dispatched"}
   }],
   "active": {
     "tasks": [{
       "project": "example/app",
-      "item": {"id": 9, "kind": "task", "title": "交付 Dashboard 网页", "issue": "example/app#9", "status": "已建立"},
-      "owner": "architect", "summary": "6 个单元，2 个已落地",
+      "item": {"id": 9, "kind": "task", "title": "Deliver the Dashboard web page", "issue": "example/app#9", "status": "Created"},
+      "owner": "architect", "summary": "6 units, 2 landed",
       "units": [{
         "project": "example/app",
-        "item": {"id": 12, "kind": "unit", "title": "实现网页文件嵌入", "issue": "example/app#12", "status": "已批准"},
+        "item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
         "session": "engineer-1", "session_role": "assignee",
         "status_at": "2026-12-17T09:20:00+08:00", "usual_seconds": 2700, "usual_count": 7,
-        "blocked": [{"kind": "dependency", "text": "等单元 17 落地"}, {"kind": "pending", "text": "等人决定：是否部署到测试环境"}]
+        "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land"}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?"}]
       }]
     }],
     "units": [{
       "project": "example/app",
-      "item": {"id": 21, "kind": "unit", "title": "补齐端到端测试", "issue": "example/app#21", "status": "进行中"},
+      "item": {"id": 21, "kind": "unit", "title": "Complete end-to-end tests", "issue": "example/app#21", "status": "In progress"},
       "session": "engineer-2", "session_role": "owner",
       "status_at": "2026-12-17T08:00:00+08:00", "usual_seconds": 3600, "usual_count": 8,
       "blocked": []
@@ -266,12 +266,12 @@ func TestWireFilledResponse(t *testing.T) {
   },
   "anomalies": [{
     "project": "example/app", "id": 3, "kind": "overdue",
-    "item": {"id": 17, "kind": "unit", "title": "统计的走势图", "issue": "example/app#17", "status": "进行中"},
-    "text": "说明文字", "since": "2026-12-17T09:00:00+08:00", "recipients": ["engineer-1"]
+    "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"},
+    "text": "Description text", "since": "2026-12-17T09:00:00+08:00", "recipients": ["engineer-1"]
   }],
   "stats": [{
     "project": "example/app",
-    "phases": [{"kind": "unit", "from": "started", "from_label": "进行中", "median_seconds": 3600, "count": 12,
+    "phases": [{"kind": "unit", "from": "started", "from_label": "In progress", "median_seconds": 3600, "count": 12,
                 "trend": [{"date": "2026-12-16", "median_seconds": 3300, "count": 2}]}],
     "returned": {"count": 3, "trend": [{"date": "2026-12-16", "count": 1}]},
     "ci": {"median_seconds": 600, "count": 20, "trend": [{"date": "2026-12-15", "median_seconds": 600, "count": 3}]},
@@ -279,19 +279,19 @@ func TestWireFilledResponse(t *testing.T) {
   }],
   "finished": [{
     "project": "example/app",
-    "item": {"id": 13, "kind": "unit", "title": "浏览器测试装置", "issue": "example/app#13", "status": "已落地"},
+    "item": {"id": 13, "kind": "unit", "title": "Browser test harness", "issue": "example/app#13", "status": "Landed"},
     "ended_at": "2026-12-16T15:45:00+08:00"
   }],
   "decisions": [{
-    "project": "example/app", "id": 9, "question": "统计的走势图用什么画？",
-    "options": ["用 SVG 内联生成", "用 Canvas 绘制"], "choice": "用 SVG 内联生成",
-    "reason": "理由", "undo": "撤销办法", "by": "architect", "at": "2026-12-17T08:00:00+08:00",
-    "item": {"id": 17, "kind": "unit", "title": "统计的走势图", "issue": "example/app#17", "status": "进行中"}
+    "project": "example/app", "id": 9, "question": "What should the statistics trend chart be drawn with?",
+    "options": ["Inline SVG", "Canvas"], "choice": "Inline SVG",
+    "reason": "Reason", "undo": "How to undo", "by": "architect", "at": "2026-12-17T08:00:00+08:00",
+    "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}
   }],
   "sessions": [{
     "name": "engineer-1",
-    "owner_units": [{"project": "example/app", "item": {"id": 21, "kind": "unit", "title": "补齐端到端测试", "issue": "example/app#21", "status": "进行中"}}],
-    "assignee_units": [{"project": "example/app", "item": {"id": 12, "kind": "unit", "title": "实现网页文件嵌入", "issue": "example/app#12", "status": "已批准"}}],
+    "owner_units": [{"project": "example/app", "item": {"id": 21, "kind": "unit", "title": "Complete end-to-end tests", "issue": "example/app#21", "status": "In progress"}}],
+    "assignee_units": [{"project": "example/app", "item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"}}],
     "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00"
   }]
 }`

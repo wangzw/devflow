@@ -60,7 +60,7 @@ func TestLockCreatesDataDir(t *testing.T) {
 		t.Fatalf("stat lock: %v", err)
 	}
 	if got := info.Mode().Perm(); got != 0o600 {
-		t.Errorf("锁文件权限 = %04o，想要 0600", got)
+		t.Errorf("lock file permissions = %04o, want 0600", got)
 	}
 	raw, err := os.ReadFile(p.Lock)
 	if err != nil {
@@ -68,23 +68,23 @@ func TestLockCreatesDataDir(t *testing.T) {
 	}
 	content := lockTestParse(t, raw)
 	if content.PID != os.Getpid() {
-		t.Errorf("pid = %d，想要 %d", content.PID, os.Getpid())
+		t.Errorf("pid = %d, want %d", content.PID, os.Getpid())
 	}
 	if content.Address != "" {
-		t.Errorf("address = %q，想要空字符串", content.Address)
+		t.Errorf("address = %q, want empty string", content.Address)
 	}
 	if want := startedAt.UTC().Format(time.RFC3339); content.StartedAt != want {
-		t.Errorf("started_at = %q，想要 %q", content.StartedAt, want)
+		t.Errorf("started_at = %q, want %q", content.StartedAt, want)
 	}
 	parsed, err := time.Parse(time.RFC3339, content.StartedAt)
 	if err != nil {
 		t.Fatalf("parse started_at: %v", err)
 	}
 	if !parsed.Equal(startedAt) {
-		t.Errorf("started_at = %v，想要同一时刻 %v", parsed, startedAt)
+		t.Errorf("started_at = %v, want same instant %v", parsed, startedAt)
 	}
 	if parsed.Location() != time.UTC {
-		t.Errorf("started_at 的时区 = %v，想要 UTC", parsed.Location())
+		t.Errorf("started_at time zone = %v, want UTC", parsed.Location())
 	}
 }
 
@@ -124,33 +124,33 @@ func TestLockSecondAcquireFails(t *testing.T) {
 
 	_, err = acquireLock(p, startedAt.Add(time.Hour))
 	if err == nil {
-		t.Fatalf("同一个目录第二次取锁成功了")
+		t.Fatalf("second lock attempt on the same directory succeeded")
 	}
 	var locked *lockedError
 	if !errors.As(err, &locked) {
-		t.Fatalf("第二次取锁错误 = %v，想要 *lockedError", err)
+		t.Fatalf("second acquire error = %v, want *lockedError", err)
 	}
 	if locked.Path != p.Lock {
-		t.Errorf("Path = %q，想要 %q", locked.Path, p.Lock)
+		t.Errorf("Path = %q, want %q", locked.Path, p.Lock)
 	}
 	if locked.PID != os.Getpid() {
-		t.Errorf("PID = %d，想要 %d", locked.PID, os.Getpid())
+		t.Errorf("PID = %d, want %d", locked.PID, os.Getpid())
 	}
 	if locked.StartedAt.IsZero() || !locked.StartedAt.Equal(startedAt) {
-		t.Errorf("StartedAt = %v，想要 %v", locked.StartedAt, startedAt)
+		t.Errorf("StartedAt = %v, want %v", locked.StartedAt, startedAt)
 	}
 	if locked.Address != address {
-		t.Errorf("Address = %q，想要 %q", locked.Address, address)
+		t.Errorf("Address = %q, want %q", locked.Address, address)
 	}
 	text := err.Error()
-	if !strings.Contains(text, fmt.Sprintf("进程 %d", os.Getpid())) {
-		t.Errorf("错误中没有进程号：%s", text)
+	if !strings.Contains(text, fmt.Sprintf("process %d", os.Getpid())) {
+		t.Errorf("error does not contain process ID: %s", text)
 	}
 	if want := clock.Local(startedAt).Format(time.RFC3339); !strings.Contains(text, want) {
-		t.Errorf("错误中没有本机时区的启动时间 %q：%s", want, text)
+		t.Errorf("error does not contain start time in local time zone %q: %s", want, text)
 	}
 	if !strings.Contains(text, address) {
-		t.Errorf("错误中没有监听地址 %q：%s", address, text)
+		t.Errorf("error does not contain listening address %q: %s", address, text)
 	}
 
 	after := lockTestSnapshotDir(t, dir)
@@ -160,11 +160,11 @@ func TestLockSecondAcquireFails(t *testing.T) {
 		t.Fatalf("read lock after: %v", err)
 	}
 	if !bytes.Equal(lockRawBefore, lockRawAfter) {
-		t.Errorf("取锁失败后锁文件内容变了：%q -> %q", lockRawBefore, lockRawAfter)
+		t.Errorf("lock file content changed after failed acquire: %q -> %q", lockRawBefore, lockRawAfter)
 	}
 	dataDirTestCheckDir(t, dir, 0o755)
 	if _, err := os.Stat(filepath.Join(dir, "logs")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("取锁失败后建立了日志目录，stat 得到 %v", err)
+		t.Errorf("log directory was created after failed acquire; stat got %v", err)
 	}
 }
 
@@ -190,26 +190,26 @@ func TestLockReleaseAllowsReacquire(t *testing.T) {
 		t.Fatalf("Release: %v", releaseErr)
 	}
 	if releaseErr := lock.Release(); releaseErr != nil {
-		t.Fatalf("第二次 Release: %v", releaseErr)
+		t.Fatalf("second Release: %v", releaseErr)
 	}
 	after, err := os.ReadFile(p.Lock)
 	if err != nil {
 		t.Fatalf("read released lock: %v", err)
 	}
 	if !bytes.Equal(before, after) {
-		t.Errorf("释放后锁文件内容变了：%q -> %q", before, after)
+		t.Errorf("lock file content changed after release: %q -> %q", before, after)
 	}
 	content := lockTestParse(t, after)
 	if content.Address != "127.0.0.1:40800" {
-		t.Errorf("释放后 address = %q，想要 %q", content.Address, "127.0.0.1:40800")
+		t.Errorf("address after release = %q, want %q", content.Address, "127.0.0.1:40800")
 	}
 	if content.PID != os.Getpid() {
-		t.Errorf("释放后 pid = %d，想要 %d", content.PID, os.Getpid())
+		t.Errorf("pid after release = %d, want %d", content.PID, os.Getpid())
 	}
 
 	reacquired, err := acquireLock(p, startedAt.Add(time.Hour))
 	if err != nil {
-		t.Fatalf("释放后重新取锁：%v", err)
+		t.Fatalf("acquire again after release: %v", err)
 	}
 	t.Cleanup(func() {
 		if releaseErr := reacquired.Release(); releaseErr != nil {
@@ -222,10 +222,10 @@ func TestLockReleaseAllowsReacquire(t *testing.T) {
 	}
 	content = lockTestParse(t, raw)
 	if content.Address != "" {
-		t.Errorf("重新取锁后 address = %q，想要空字符串", content.Address)
+		t.Errorf("address after re-acquire = %q, want empty string", content.Address)
 	}
 	if want := startedAt.Add(time.Hour).Format(time.RFC3339); content.StartedAt != want {
-		t.Errorf("重新取锁后 started_at = %q，想要 %q", content.StartedAt, want)
+		t.Errorf("started_at after re-acquire = %q, want %q", content.StartedAt, want)
 	}
 }
 
@@ -257,7 +257,7 @@ func TestLockSetAddressTruncates(t *testing.T) {
 	}
 	longContent := lockTestParse(t, longRaw)
 	if longContent.Address != longAddress {
-		t.Errorf("address = %q，想要 %q", longContent.Address, longAddress)
+		t.Errorf("address = %q, want %q", longContent.Address, longAddress)
 	}
 
 	if setErr := lock.SetAddress(shortAddress); setErr != nil {
@@ -269,16 +269,16 @@ func TestLockSetAddressTruncates(t *testing.T) {
 	}
 	shortContent := lockTestParse(t, shortRaw)
 	if shortContent.Address != shortAddress {
-		t.Errorf("address = %q，想要 %q", shortContent.Address, shortAddress)
+		t.Errorf("address = %q, want %q", shortContent.Address, shortAddress)
 	}
 	if shortContent.PID != longContent.PID || shortContent.StartedAt != longContent.StartedAt {
-		t.Errorf("写地址改变了 pid 或 started_at：%+v -> %+v", longContent, shortContent)
+		t.Errorf("writing address changed pid or started_at: %+v -> %+v", longContent, shortContent)
 	}
 	if len(shortRaw) >= len(longRaw) {
-		t.Errorf("较短地址写入后长度没有缩短：%d -> %d", len(longRaw), len(shortRaw))
+		t.Errorf("length did not shrink after writing shorter address: %d -> %d", len(longRaw), len(shortRaw))
 	}
 	if strings.Contains(string(shortRaw), longAddress) {
-		t.Errorf("锁文件末尾残留了旧地址：%q", shortRaw)
+		t.Errorf("lock file still has old address at the end: %q", shortRaw)
 	}
 }
 
@@ -310,17 +310,17 @@ func TestLockDifferentDirectoriesIndependent(t *testing.T) {
 	})
 
 	if _, acquireErr := acquireLock(p1, startedAt); acquireErr == nil {
-		t.Fatalf("p1 已被占用时再次取锁成功了")
+		t.Fatalf("acquire succeeded when p1 was already held")
 	}
 	if _, acquireErr := acquireLock(p2, startedAt); acquireErr == nil {
-		t.Fatalf("p2 已被占用时再次取锁成功了")
+		t.Fatalf("acquire succeeded when p2 was already held")
 	}
 	if releaseErr := first.Release(); releaseErr != nil {
 		t.Fatalf("release first: %v", releaseErr)
 	}
 	reacquired, err := acquireLock(p1, startedAt)
 	if err != nil {
-		t.Fatalf("释放 p1 后重新取锁：%v", err)
+		t.Fatalf("acquire again after releasing p1: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := reacquired.Release(); err != nil {
@@ -328,7 +328,7 @@ func TestLockDifferentDirectoriesIndependent(t *testing.T) {
 		}
 	})
 	if _, err := acquireLock(p2, startedAt); err == nil {
-		t.Fatalf("释放 p1 之后 p2 的锁也失效了")
+		t.Fatalf("p2's lock became invalid after p1 was released")
 	}
 }
 
@@ -352,23 +352,23 @@ func TestLockOccupiedUnreadableContent(t *testing.T) {
 			lockTestHoldFile(t, p.Lock, tc.content)
 			_, err := acquireLock(p, time.Date(2026, 12, 17, 4, 5, 6, 0, time.UTC))
 			if err == nil {
-				t.Fatalf("锁被占用且内容不可读时取锁成功了")
+				t.Fatalf("acquire succeeded when lock was held and content unreadable")
 			}
 			var locked *lockedError
 			if !errors.As(err, &locked) {
-				t.Fatalf("取锁错误 = %v，想要 *lockedError", err)
+				t.Fatalf("acquire error = %v, want *lockedError", err)
 			}
 			if locked.PID != 0 {
-				t.Errorf("PID = %d，想要 0", locked.PID)
+				t.Errorf("PID = %d, want 0", locked.PID)
 			}
 			if locked.Path != p.Lock {
-				t.Errorf("Path = %q，想要 %q", locked.Path, p.Lock)
+				t.Errorf("Path = %q, want %q", locked.Path, p.Lock)
 			}
 			if !strings.Contains(err.Error(), p.Lock) {
-				t.Errorf("错误没有写明锁文件路径 %s：%v", p.Lock, err)
+				t.Errorf("error does not name lock file path %s: %v", p.Lock, err)
 			}
-			if !strings.Contains(err.Error(), "无法读出") {
-				t.Errorf("错误没有说明读不出占用者：%v", err)
+			if !strings.Contains(err.Error(), "cannot be read") {
+				t.Errorf("error does not say the occupant cannot be read: %v", err)
 			}
 		})
 	}
@@ -418,16 +418,16 @@ func TestLockRetriesIncompleteOccupant(t *testing.T) {
 	}
 	var locked *lockedError
 	if !errors.As(acquireErr, &locked) {
-		t.Fatalf("取锁错误 = %v，想要 *lockedError", acquireErr)
+		t.Fatalf("acquire error = %v, want *lockedError", acquireErr)
 	}
 	if locked.PID != livePID {
-		t.Errorf("PID = %d，想要 %d", locked.PID, livePID)
+		t.Errorf("PID = %d, want %d", locked.PID, livePID)
 	}
 	if locked.Address != "127.0.0.1:1234" {
-		t.Errorf("Address = %q，想要 %q", locked.Address, "127.0.0.1:1234")
+		t.Errorf("Address = %q, want %q", locked.Address, "127.0.0.1:1234")
 	}
 	if !locked.StartedAt.Equal(time.Date(2026, 12, 17, 4, 5, 6, 0, time.UTC)) {
-		t.Errorf("StartedAt = %v，想要 2026-12-17T04:05:06Z", locked.StartedAt)
+		t.Errorf("StartedAt = %v, want 2026-12-17T04:05:06Z", locked.StartedAt)
 	}
 }
 
@@ -460,16 +460,16 @@ func TestLockSimultaneousStartReportsNewHolder(t *testing.T) {
 	}
 	var locked *lockedError
 	if !errors.As(err, &locked) {
-		t.Fatalf("取锁错误 = %v，想要 *lockedError", err)
+		t.Fatalf("acquire error = %v, want *lockedError", err)
 	}
 	if locked.PID != os.Getpid() {
-		t.Errorf("PID = %d，想要新持有者 %d", locked.PID, os.Getpid())
+		t.Errorf("PID = %d, want new holder %d", locked.PID, os.Getpid())
 	}
 	if !locked.StartedAt.Equal(newStarted) {
-		t.Errorf("StartedAt = %v，想要 %v", locked.StartedAt, newStarted)
+		t.Errorf("StartedAt = %v, want %v", locked.StartedAt, newStarted)
 	}
 	if locked.Address != newAddress {
-		t.Errorf("Address = %q，想要 %q", locked.Address, newAddress)
+		t.Errorf("Address = %q, want %q", locked.Address, newAddress)
 	}
 }
 
@@ -486,16 +486,16 @@ func TestLockStaleRecordReportsPIDZero(t *testing.T) {
 	_, err := acquireLock(p, startedAt.Add(time.Hour))
 	var locked *lockedError
 	if !errors.As(err, &locked) {
-		t.Fatalf("取锁错误 = %v，想要 *lockedError", err)
+		t.Fatalf("acquire error = %v, want *lockedError", err)
 	}
 	if locked.PID != 0 {
-		t.Errorf("PID = %d，想要 0，不能报告已经退出的进程 %d", locked.PID, exitedPID)
+		t.Errorf("PID = %d, want 0; must not report exited process %d", locked.PID, exitedPID)
 	}
 	if locked.Path != p.Lock {
-		t.Errorf("Path = %q，想要 %q", locked.Path, p.Lock)
+		t.Errorf("Path = %q, want %q", locked.Path, p.Lock)
 	}
-	if !strings.Contains(err.Error(), "无法读出") {
-		t.Errorf("错误没有说明读不出占用者：%v", err)
+	if !strings.Contains(err.Error(), "cannot be read") {
+		t.Errorf("error does not say the occupant cannot be read: %v", err)
 	}
 }
 
@@ -505,7 +505,7 @@ func TestLockReleaseWorksWhileSpawningSubprocesses(t *testing.T) {
 
 	truePath, err := exec.LookPath("true")
 	if err != nil {
-		t.Skipf("找不到 true 命令：%v", err)
+		t.Skipf("cannot find true command: %v", err)
 	}
 	dir := t.TempDir()
 	p := pathsOf(dir)
@@ -535,10 +535,10 @@ func TestLockReleaseWorksWhileSpawningSubprocesses(t *testing.T) {
 	for i := range 500 {
 		lock, err := acquireLock(p, startedAt)
 		if err != nil {
-			t.Fatalf("第 %d 轮取锁失败：%v", i+1, err)
+			t.Fatalf("round %d acquire failed: %v", i+1, err)
 		}
 		if err := lock.Release(); err != nil {
-			t.Fatalf("第 %d 轮 Release：%v", i+1, err)
+			t.Fatalf("round %d Release: %v", i+1, err)
 		}
 	}
 }
@@ -558,19 +558,19 @@ func TestLockReleaseUnlockFailureStillReturnsError(t *testing.T) {
 	lock := &dirLock{file: f, path: path}
 	err = lock.Release()
 	if err == nil {
-		t.Fatalf("解锁失败时 Release 返回了 nil")
+		t.Fatalf("Release returned nil when unlock failed")
 	}
 	if !strings.Contains(err.Error(), path) {
-		t.Errorf("错误说明 %q 里没有路径 %q", err.Error(), path)
+		t.Errorf("error %q does not contain path %q", err.Error(), path)
 	}
-	if !strings.Contains(err.Error(), "解锁") {
-		t.Errorf("错误说明 %q 里没有说明解锁失败", err.Error())
+	if !strings.Contains(err.Error(), "unlock") {
+		t.Errorf("error %q does not explain the unlock failure", err.Error())
 	}
 	if lock.file != nil {
-		t.Errorf("Release 失败后没有清掉文件")
+		t.Errorf("Release did not clear the file after failure")
 	}
 	if err := lock.Release(); err != nil {
-		t.Errorf("第二次 Release：%v", err)
+		t.Errorf("second Release: %v", err)
 	}
 }
 
@@ -579,19 +579,19 @@ func TestLockProcessExistsClassification(t *testing.T) {
 	t.Parallel()
 
 	if !processExistsError(nil) {
-		t.Errorf("processExistsError(nil) = false，想要 true")
+		t.Errorf("processExistsError(nil) = false, want true")
 	}
 	if !processExistsError(syscall.EPERM) {
-		t.Errorf("processExistsError(EPERM) = false，想要 true")
+		t.Errorf("processExistsError(EPERM) = false, want true")
 	}
 	if processExistsError(syscall.ESRCH) {
-		t.Errorf("processExistsError(ESRCH) = true，想要 false")
+		t.Errorf("processExistsError(ESRCH) = true, want false")
 	}
 	if !occupantProcessExists(os.Getpid()) {
-		t.Errorf("当前进程没有被认作存在")
+		t.Errorf("current process was not considered existing")
 	}
 	if occupantProcessExists(0) {
-		t.Errorf("进程号 0 被认作存在")
+		t.Errorf("PID 0 was considered existing")
 	}
 }
 
@@ -651,22 +651,22 @@ readyLoop:
 			if !ok {
 				_ = parent.Wait()
 				waited = true
-				t.Fatalf("父辅助进程没有报告子进程就绪；标准错误：%s", stderr.String())
+				t.Fatalf("parent helper did not report child readiness; stderr: %s", stderr.String())
 			}
 			if strings.HasPrefix(line, "ORPHAN_READY ") {
 				pid, parseErr := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "ORPHAN_READY ")))
 				if parseErr != nil {
-					t.Fatalf("解析子进程号 %q：%v", line, parseErr)
+					t.Fatalf("parse child PID %q: %v", line, parseErr)
 				}
 				childPID = pid
 				break readyLoop
 			}
 		case <-timeout:
-			t.Fatalf("等待父辅助进程报告超时；标准错误：%s", stderr.String())
+			t.Fatalf("timed out waiting for parent helper report; stderr: %s", stderr.String())
 		}
 	}
 	if !lockTestPIDAlive(childPID) {
-		t.Fatalf("子进程 %d 没有在运行", childPID)
+		t.Fatalf("child process %d is not running", childPID)
 	}
 	if killErr := parent.Process.Kill(); killErr != nil {
 		t.Fatalf("kill parent helper: %v", killErr)
@@ -682,14 +682,14 @@ readyLoop:
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("父进程被强制结束 5 秒后仍有辅助进程：pid %d 存活 %v，扫描到 %v", childPID, alive, ids)
+			t.Fatalf("helper process still present 5 seconds after parent was killed: pid %d alive %v, scanned %v", childPID, alive, ids)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
 	lock, err := acquireLock(pathsOf(dir), time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC))
 	if err != nil {
-		t.Fatalf("辅助进程退出后取不到锁：%v", err)
+		t.Fatalf("cannot acquire lock after helper process exits: %v", err)
 	}
 	if err := lock.Release(); err != nil {
 		t.Errorf("release lock: %v", err)
@@ -699,11 +699,11 @@ readyLoop:
 // TestLockOrphanParentProcess holds a lock helper as its child until the test process is killed.
 func TestLockOrphanParentProcess(t *testing.T) {
 	if os.Getenv(lockTestOrphanParentEnv) != "1" {
-		t.Skip("只在测试二进制作为子进程启动时运行")
+		t.Skip("run only when the test binary is started as a subprocess")
 	}
 	dir := os.Getenv(lockTestOrphanDirEnv)
 	if dir == "" {
-		t.Fatal("缺少父辅助进程使用的数据目录")
+		t.Fatal("missing data directory used by parent helper")
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLockHelperProcess$")
 	cmd.Env = append(os.Environ(),
@@ -740,7 +740,7 @@ func TestLockOrphanParentProcess(t *testing.T) {
 		}
 	}
 	if !ready {
-		t.Fatalf("子进程没有报告取到锁：%v；标准错误：%s", scanner.Err(), stderr.String())
+		t.Fatalf("child did not report acquiring lock: %v; stderr: %s", scanner.Err(), stderr.String())
 	}
 	if _, err := fmt.Fprintf(os.Stdout, "ORPHAN_READY %d\n", cmd.Process.Pid); err != nil {
 		t.Fatalf("write ready marker: %v", err)
@@ -794,50 +794,50 @@ func TestLockHeldByOtherProcess(t *testing.T) {
 			}
 		}
 		if scanErr := scanner.Err(); scanErr != nil {
-			ready <- "读取子进程输出失败：" + scanErr.Error()
+			ready <- "failed to read child process output: " + scanErr.Error()
 			return
 		}
-		ready <- "子进程没有报告取到锁"
+		ready <- "child did not report acquiring lock"
 	}()
 	select {
 	case got := <-ready:
 		if got != "LOCK_READY" {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			t.Fatalf("%s；标准错误：%s", got, stderr.String())
+			t.Fatalf("%s; stderr: %s", got, stderr.String())
 		}
 	case <-time.After(10 * time.Second):
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		t.Fatalf("等待子进程取锁超时；标准错误：%s", stderr.String())
+		t.Fatalf("timed out waiting for child to acquire lock; stderr: %s", stderr.String())
 	}
 
 	_, err = acquireLock(p, lockTestChildStartedAt.Add(time.Hour))
 	if err == nil {
-		t.Fatalf("子进程持有锁时取锁成功了")
+		t.Fatalf("acquire succeeded while child process held the lock")
 	}
 	var locked *lockedError
 	if !errors.As(err, &locked) {
-		t.Fatalf("取锁错误 = %v，想要 *lockedError", err)
+		t.Fatalf("acquire error = %v, want *lockedError", err)
 	}
 	if locked.PID != cmd.Process.Pid {
-		t.Errorf("PID = %d，想要子进程进程号 %d", locked.PID, cmd.Process.Pid)
+		t.Errorf("PID = %d, want child PID %d", locked.PID, cmd.Process.Pid)
 	}
 	if !locked.StartedAt.Equal(lockTestChildStartedAt) {
-		t.Errorf("StartedAt = %v，想要 %v", locked.StartedAt, lockTestChildStartedAt)
+		t.Errorf("StartedAt = %v, want %v", locked.StartedAt, lockTestChildStartedAt)
 	}
 	if locked.Address != lockTestChildAddress {
-		t.Errorf("Address = %q，想要 %q", locked.Address, lockTestChildAddress)
+		t.Errorf("Address = %q, want %q", locked.Address, lockTestChildAddress)
 	}
 	text := err.Error()
-	if !strings.Contains(text, fmt.Sprintf("进程 %d", cmd.Process.Pid)) {
-		t.Errorf("错误中没有子进程的进程号：%s", text)
+	if !strings.Contains(text, fmt.Sprintf("process %d", cmd.Process.Pid)) {
+		t.Errorf("error does not contain child PID: %s", text)
 	}
 	if want := clock.Local(lockTestChildStartedAt).Format(time.RFC3339); !strings.Contains(text, want) {
-		t.Errorf("错误中没有子进程的启动时间 %q：%s", want, text)
+		t.Errorf("error does not contain child start time %q: %s", want, text)
 	}
 	if !strings.Contains(text, lockTestChildAddress) {
-		t.Errorf("错误中没有子进程的监听地址：%s", text)
+		t.Errorf("error does not contain child listening address: %s", text)
 	}
 
 	if killErr := cmd.Process.Kill(); killErr != nil {
@@ -846,7 +846,7 @@ func TestLockHeldByOtherProcess(t *testing.T) {
 	_ = cmd.Wait()
 	lock, err := acquireLock(p, time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC))
 	if err != nil {
-		t.Fatalf("子进程被杀之后取不到锁：%v", err)
+		t.Fatalf("cannot acquire lock after child process is killed: %v", err)
 	}
 	if err := lock.Release(); err != nil {
 		t.Errorf("release lock: %v", err)
@@ -856,11 +856,11 @@ func TestLockHeldByOtherProcess(t *testing.T) {
 // TestLockHelperProcess holds the lock for a parent test until it is killed.
 func TestLockHelperProcess(t *testing.T) {
 	if os.Getenv(lockTestHelperEnv) != "1" {
-		t.Skip("只在测试二进制作为子进程启动时运行")
+		t.Skip("run only when the test binary is started as a subprocess")
 	}
 	dir := os.Getenv(lockTestHelperDirEnv)
 	if dir == "" {
-		t.Fatal("缺少子进程使用的数据目录")
+		t.Fatal("missing data directory used by child process")
 	}
 	lock, err := acquireLock(pathsOf(dir), lockTestChildStartedAt)
 	if err != nil {
@@ -889,14 +889,14 @@ func TestLockFileIsDirectory(t *testing.T) {
 	}
 	_, err := acquireLock(p, time.Date(2026, 12, 17, 4, 5, 6, 0, time.UTC))
 	if err == nil {
-		t.Fatalf("锁文件是目录时 acquireLock 成功了")
+		t.Fatalf("acquireLock succeeded when lock file is a directory")
 	}
 	var locked *lockedError
 	if errors.As(err, &locked) {
-		t.Fatalf("锁文件是目录被报成了锁被占用：%v", err)
+		t.Fatalf("a directory lock file was reported as a held lock: %v", err)
 	}
 	if !strings.Contains(err.Error(), p.Lock) {
-		t.Errorf("错误没有写明锁文件路径 %s：%v", p.Lock, err)
+		t.Errorf("error does not name lock file path %s: %v", p.Lock, err)
 	}
 }
 
@@ -913,19 +913,19 @@ func lockTestExitedPID(t *testing.T) int {
 	t.Helper()
 	truePath, err := exec.LookPath("true")
 	if err != nil {
-		t.Skipf("找不到 true 命令：%v", err)
+		t.Skipf("cannot find true command: %v", err)
 	}
 	for range 5 {
 		cmd := exec.Command(truePath)
 		if err := cmd.Run(); err != nil {
-			t.Fatalf("运行 true：%v", err)
+			t.Fatalf("run true: %v", err)
 		}
 		pid := cmd.Process.Pid
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return pid
 		}
 	}
-	t.Fatalf("无法取得已经退出的进程号")
+	t.Fatalf("cannot obtain PID of an exited process")
 	return 0
 }
 
@@ -1029,11 +1029,11 @@ func lockTestSnapshotDir(t *testing.T, dir string) []lockTestSnapshotEntry {
 func lockTestCompareSnapshots(t *testing.T, before, after []lockTestSnapshotEntry) {
 	t.Helper()
 	if len(before) != len(after) {
-		t.Fatalf("目录项数量变了：%d -> %d（%v -> %v）", len(before), len(after), before, after)
+		t.Fatalf("directory entry count changed: %d -> %d (%v -> %v)", len(before), len(after), before, after)
 	}
 	for i := range before {
 		if before[i] != after[i] {
-			t.Errorf("目录项 %q 变了：%+v -> %+v", before[i].name, before[i], after[i])
+			t.Errorf("directory entry %q changed: %+v -> %+v", before[i].name, before[i], after[i])
 		}
 	}
 }
@@ -1042,19 +1042,19 @@ func lockTestParse(t *testing.T, raw []byte) lockTestContent {
 	t.Helper()
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
-		t.Fatalf("解析锁文件 JSON %q：%v", raw, err)
+		t.Fatalf("parse lock file JSON %q: %v", raw, err)
 	}
 	if len(keys) != 3 {
-		t.Fatalf("锁文件有 %d 个字段，想要 3 个：%s", len(keys), raw)
+		t.Fatalf("lock file has %d fields, want 3: %s", len(keys), raw)
 	}
 	for _, key := range []string{"pid", "started_at", "address"} {
 		if _, ok := keys[key]; !ok {
-			t.Fatalf("锁文件缺少字段 %q：%s", key, raw)
+			t.Fatalf("lock file is missing field %q: %s", key, raw)
 		}
 	}
 	var content lockTestContent
 	if err := json.Unmarshal(raw, &content); err != nil {
-		t.Fatalf("解析锁文件字段 %q：%v", raw, err)
+		t.Fatalf("parse lock file field %q: %v", raw, err)
 	}
 	return content
 }
