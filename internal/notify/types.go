@@ -15,7 +15,7 @@ import (
 // EventAnomaly is the notification event published by reconcile.
 const EventAnomaly = recipients.EventAnomaly
 
-// Notice is a notification saved and delivered by Service.
+// Notice is a notification saved by Service.
 type Notice struct {
 	Project    external.ProjectID  // Zero if it belongs to no project.
 	Item       ledger.ItemID       // Zero if there is no item.
@@ -26,7 +26,7 @@ type Notice struct {
 	At         time.Time           // When the event happened; zero uses the current time.
 }
 
-// Service saves notifications and reports whether a session is waiting for one.
+// Service saves notifications.
 type Service interface {
 	// Publish saves n in the caller's transaction and returns its number. It
 	// drops duplicate and zero recipients; if none remain, nothing is saved and
@@ -34,5 +34,4 @@ type Service interface {
 	// any other value returns an error and saves nothing. A zero At uses the
 	// current time. Text longer than 8 KiB is truncated at whole-line boundaries.
 	Publish(tx *gorm.DB, n Notice) (int64, error)
-	session.Presence // Watching reports whether the session is waiting for notifications.
 }
