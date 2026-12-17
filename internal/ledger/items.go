@@ -22,6 +22,8 @@ import (
 
 type ledgerCreateInput struct {
 	Project *string                 `json:"project" description:"Project full name; defaults to the session's default project"`
+	Reason  string                  `json:"reason" description:"Why these items are created, one sentence; recorded on each created event"`
+	Causes  []ledgerCauseInput      `json:"causes" description:"What caused these items; each names an event, decision or pending item; recorded on each created event"`
 	Items   []ledgerCreateItemInput `json:"items" required:"true" description:"Items to register"`
 }
 
@@ -452,6 +454,12 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		}
 	}
 
+	causes, causeErr := validateReportedCauses(w.tx, in.Causes, causePlacement{})
+	if causeErr != nil {
+		return ledgerCreateOutput{}, causeErr
+	}
+	reason := normalizedText(in.Reason)
+
 	for i := range items {
 		it := &items[i]
 		if it.duplicate {
@@ -528,7 +536,7 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		}
 	}
 	for _, id := range newIDs {
-		if _, err := w.addEvent(newEvent{Item: id, Event: EventCreated}); err != nil {
+		if _, err := w.addEvent(newEvent{Item: id, Event: EventCreated, Reason: reason, Causes: causes}); err != nil {
 			return ledgerCreateOutput{}, err
 		}
 	}

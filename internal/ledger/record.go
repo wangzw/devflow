@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -26,15 +25,18 @@ import (
 var ledgerRecordDocument []byte
 
 type ledgerRecordInput struct {
-	Items    []string             `json:"items" required:"true" description:"Items; duplicates count once"`
-	Event    Event                `json:"event" required:"true" description:"Event, excluding created"`
-	Assignee string               `json:"assignee" description:"Session to assign to, written as the session name"`
-	Commit   string               `json:"commit" description:"Commit, may be abbreviated"`
-	Base     string               `json:"base" description:"Base, may be abbreviated"`
-	Branch   string               `json:"branch" description:"Branch name"`
-	Note     string               `json:"note" description:"Note or reason; allowed for any event"`
-	Metrics  []ledgerRecordMetric `json:"metrics" description:"Metrics invisible to the service"`
-	Before   *int64               `json:"before" description:"For backfilling, the event it occurred before, as an event ID"`
+	Items      []string             `json:"items" required:"true" description:"Items; duplicates count once"`
+	Event      Event                `json:"event" required:"true" description:"Event, excluding created"`
+	Assignee   string               `json:"assignee" description:"Session to assign to, written as the session name"`
+	Commit     string               `json:"commit" description:"Commit, may be abbreviated"`
+	Base       string               `json:"base" description:"Base, may be abbreviated"`
+	Branch     string               `json:"branch" description:"Branch name"`
+	Note       string               `json:"note" description:"Note or reason; allowed for any event"`
+	Reason     string               `json:"reason" description:"Why the event happened, one sentence"`
+	Causes     []ledgerCauseInput   `json:"causes" description:"What caused the event; each names an event, decision or pending item"`
+	OccurredAt string               `json:"occurred_at" description:"When the event occurred, as RFC 3339 with a time zone"`
+	Metrics    []ledgerRecordMetric `json:"metrics" description:"Metrics invisible to the service"`
+	Before     *int64               `json:"before" description:"For backfilling, the event it occurred before, as an event ID"`
 }
 
 type ledgerRecordMetric struct {
@@ -118,15 +120,18 @@ type recordTarget struct {
 }
 
 type recordPrep struct {
-	items    []recordTarget
-	event    Event
-	branch   string
-	note     string
-	assignee session.SessionID
-	before   EventID
-	metrics  []recordMetric
-	commit   string
-	base     string
+	items      []recordTarget
+	event      Event
+	branch     string
+	note       string
+	reason     string
+	causes     []ledgerCauseInput
+	occurredAt time.Time
+	assignee   session.SessionID
+	before     EventID
+	metrics    []recordMetric
+	commit     string
+	base       string
 }
 
 type recordCommitPlan struct {
@@ -153,7 +158,7 @@ func (s *service) recordEvents(ctx context.Context, in ledgerRecordInput) (ledge
 	var prep *recordPrep
 	if err := dbtx.Read(ctx, s.db, func(tx *gorm.DB) error {
 		var err error
-		prep, err = s.prepareRecord(ctx, tx, in)
+		prep, err = s.prepareRecord(ctx, tx, in, at)
 		return err
 	}); err != nil {
 		return ledgerRecordOutput{}, err
@@ -184,7 +189,7 @@ func (s *service) recordEvents(ctx context.Context, in ledgerRecordInput) (ledge
 	return out, nil
 }
 
-func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecordInput) (*recordPrep, error) {
+func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecordInput, at time.Time) (*recordPrep, error) {
 	if _, err := s.sessions.Require(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -203,7 +208,14 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 	if err := checkEventFields(raw); err != nil {
 		return nil, err
 	}
-	metrics, err := validateRecordMetrics(in.Metrics)
+	occurredAt, err := parseReportedOccurredAt(in.OccurredAt)
+	if err != nil {
+		return nil, err
+	}
+	if !occurredAt.IsZero() && occurredAt.After(at) {
+		return nil, apperr.New(apperr.InvalidArgument, "occurred_at cannot be later than the recording time")
+	}
+	metrics, err := validateRecordMetrics(in.Metrics, in.Event)
 	if err != nil {
 		return nil, err
 	}
@@ -255,8 +267,11 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 		assigneeID = target.ID
 	}
 
+	var beforePos int
 	if in.Before != nil {
-		if beforeErr := checkRecordBefore(tx, targets[0].id, before); beforeErr != nil {
+		var beforeErr error
+		beforePos, beforeErr = checkRecordBefore(tx, targets[0].id, before)
+		if beforeErr != nil {
 			return nil, beforeErr
 		}
 	}
@@ -269,17 +284,24 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 	if err != nil {
 		return nil, err
 	}
+	placement := causePlacement{item: targets[0].id, beforePos: beforePos}
+	if _, err := validateReportedCauses(tx, in.Causes, placement); err != nil {
+		return nil, err
+	}
 
 	return &recordPrep{
-		items:    targets,
-		event:    in.Event,
-		branch:   normalizedText(raw.Branch),
-		note:     normalizedText(raw.Note),
-		assignee: assigneeID,
-		before:   before,
-		metrics:  metrics,
-		commit:   commit,
-		base:     base,
+		items:      targets,
+		event:      in.Event,
+		branch:     normalizedText(raw.Branch),
+		note:       normalizedText(raw.Note),
+		reason:     normalizedText(in.Reason),
+		causes:     in.Causes,
+		occurredAt: occurredAt,
+		assignee:   assigneeID,
+		before:     before,
+		metrics:    metrics,
+		commit:     commit,
+		base:       base,
 	}, nil
 }
 
@@ -297,17 +319,17 @@ func recordApplicableKinds(e Event) string {
 	return strings.Join(labels, ", ")
 }
 
-func validateRecordMetrics(raw []ledgerRecordMetric) ([]recordMetric, error) {
+func validateRecordMetrics(raw []ledgerRecordMetric, event Event) ([]recordMetric, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
 	seen := make(map[string]bool, len(raw))
 	out := make([]recordMetric, 0, len(raw))
 	for i, metric := range raw {
-		prefix := fmt.Sprintf("item %d (metrics[%d])", i+1, i)
-		if !validRecordMetricName(metric.Name) {
+		prefix := fmt.Sprintf("metric %d (metrics[%d])", i+1, i)
+		if !validReportedMetricName(metric.Name) {
 			return nil, apperr.New(apperr.InvalidArgument,
-				"%s name %q may contain only lowercase letters, digits and hyphens, and cannot be target-ci", prefix, metric.Name)
+				"%s name %q may contain only lowercase letters, digits and hyphens", prefix, metric.Name)
 		}
 		if seen[metric.Name] {
 			return nil, apperr.New(apperr.InvalidArgument, "%s name %q is repeated in the same call", prefix, metric.Name)
@@ -316,8 +338,8 @@ func validateRecordMetrics(raw []ledgerRecordMetric) ([]recordMetric, error) {
 			return nil, apperr.New(apperr.InvalidArgument, "%s is missing required field value", prefix)
 		}
 		value := *metric.Value
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
-			return nil, apperr.New(apperr.InvalidArgument, "%s value cannot be negative", prefix)
+		if err := validateReportedMetric(metric.Name, value, event); err != nil {
+			return nil, appendErrorPrefix(err, prefix+": ")
 		}
 		seen[metric.Name] = true
 		out = append(out, recordMetric{name: metric.Name, value: value})
@@ -325,34 +347,21 @@ func validateRecordMetrics(raw []ledgerRecordMetric) ([]recordMetric, error) {
 	return out, nil
 }
 
-func validRecordMetricName(name string) bool {
-	if name == "" || name == "target-ci" {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-func checkRecordBefore(tx *gorm.DB, item ItemID, before EventID) error {
+func checkRecordBefore(tx *gorm.DB, item ItemID, before EventID) (int, error) {
 	var rows []eventRow
 	if err := tx.Where("id = ?", before).Limit(1).Find(&rows).Error; err != nil {
-		return fmt.Errorf("ledger: loading event %d: %w", before, err)
+		return 0, fmt.Errorf("ledger: loading event %d: %w", before, err)
 	}
 	if len(rows) == 0 || rows[0].ItemID != item {
-		return apperr.New(apperr.NotFound, "event %d does not belong to item %d", before, item)
+		return 0, apperr.New(apperr.NotFound, "event %d does not belong to item %d", before, item)
 	}
 	if rows[0].DeletedAt != nil {
-		return apperr.New(apperr.NotFound, "event %d is deleted", before)
+		return 0, apperr.New(apperr.NotFound, "event %d is deleted", before)
 	}
 	if rows[0].Event == EventCreated {
-		return apperr.New(apperr.InvalidArgument, "an event cannot be backfilled before creation")
+		return 0, apperr.New(apperr.InvalidArgument, "an event cannot be backfilled before creation")
 	}
-	return nil
+	return rows[0].Position, nil
 }
 
 func checkRecordBeforeInBook(events []bookEvent, item ItemID, before EventID) error {
@@ -429,7 +438,7 @@ func (s *service) resolveRecordCommits(ctx context.Context, prep *recordPrep) (m
 		plans[project] = plan
 	}
 
-	if !recordNeedsSegmentCommits(prep.event, prep.base) {
+	if !recordNeedsBaseCheck(prep.event, prep.base) {
 		return plans, nil
 	}
 	for _, project := range projects {
@@ -457,8 +466,10 @@ func (s *service) resolveRecordCommits(ctx context.Context, prep *recordPrep) (m
 			}
 			continue
 		}
-		plan.commits = commits
-		plans[project] = plan
+		if recordStoresSegmentCommits(prep.event, prep.base) {
+			plan.commits = commits
+			plans[project] = plan
+		}
 	}
 	return plans, nil
 }
@@ -579,7 +590,11 @@ type recordCommitResolution struct {
 	state  external.CommitState
 }
 
-func recordNeedsSegmentCommits(event Event, base string) bool {
+func recordNeedsBaseCheck(event Event, base string) bool {
+	return base != "" && (event == EventSubmitted || event == EventBoarded || event == EventLanded)
+}
+
+func recordStoresSegmentCommits(event Event, base string) bool {
 	return event == EventBoarded || (event == EventLanded && base != "")
 }
 
@@ -591,6 +606,15 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 	loadedBook, err := s.loadBook(w.tx, ids...)
 	if err != nil {
 		return nil, err
+	}
+
+	var sharedCauses []Cause
+	if prep.before == 0 {
+		var causeErr error
+		sharedCauses, causeErr = validateReportedCauses(w.tx, prep.causes, causePlacement{})
+		if causeErr != nil {
+			return nil, causeErr
+		}
 	}
 
 	outcomes := make([]recordOutcome, len(prep.items))
@@ -628,17 +652,37 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 			continue
 		}
 
+		causes := sharedCauses
+		if prep.before != 0 {
+			rows, rowErr := w.fetchEventRows(prep.before)
+			if rowErr != nil {
+				return nil, rowErr
+			}
+			if len(rows) == 0 || rows[0].ItemID != target.id || rows[0].DeletedAt != nil {
+				return nil, apperr.New(apperr.NotFound, "event %d is not available for backfilling", prep.before)
+			}
+			var causeErr error
+			causes, causeErr = validateReportedCauses(w.tx, prep.causes,
+				causePlacement{item: target.id, beforePos: rows[0].Position})
+			if causeErr != nil {
+				return nil, causeErr
+			}
+		}
+
 		eventID, addErr := w.addEvent(newEvent{
-			Item:     target.id,
-			Event:    prep.event,
-			Commit:   plan.commit.SHA,
-			CommitAt: plan.commit.At,
-			Base:     plan.base,
-			Branch:   prep.branch,
-			Note:     prep.note,
-			Assignee: prep.assignee,
-			Before:   prep.before,
-			Commits:  plan.commits,
+			Item:       target.id,
+			Event:      prep.event,
+			Commit:     plan.commit.SHA,
+			CommitAt:   plan.commit.At,
+			Base:       plan.base,
+			Branch:     prep.branch,
+			Note:       prep.note,
+			Reason:     prep.reason,
+			Causes:     causes,
+			OccurredAt: prep.occurredAt,
+			Assignee:   prep.assignee,
+			Before:     prep.before,
+			Commits:    plan.commits,
 		})
 		if addErr != nil {
 			return nil, addErr

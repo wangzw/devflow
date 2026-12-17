@@ -53,6 +53,9 @@ func checkEventFields(f recordFields) error {
 			return apperr.New(apperr.InvalidArgument, "recording %s cannot set %s", f.Event, field)
 		}
 	}
+	if f.Event == EventSubmitted && hasText(f.Base) && !hasText(f.Commit) {
+		return apperr.New(apperr.InvalidArgument, "recording submitted cannot set base without commit")
+	}
 	return nil
 }
 
@@ -75,7 +78,7 @@ func recordEventRuleOf(event Event) (recordEventRule, bool) {
 	case EventSubmitted:
 		return recordEventRule{
 			either:  []string{"commit", "note"},
-			allowed: []string{"commit", "note"},
+			allowed: []string{"commit", "note", "base"},
 		}, true
 	case EventReturned:
 		return recordEventRule{
@@ -185,7 +188,7 @@ func duplicateOf(events []bookEvent, before EventID, e bookEvent) (EventID, bool
 
 func sameRecordContent(a, b bookEvent) bool {
 	return sameCommitOrEmpty(a.Commit, b.Commit) &&
-		sameCommitOrEmpty(a.Base, b.Base) &&
+		(a.Event == EventSubmitted || sameCommitOrEmpty(a.Base, b.Base)) &&
 		normalizedText(a.Branch) == normalizedText(b.Branch) &&
 		a.Assignee == b.Assignee &&
 		normalizedText(a.Note) == normalizedText(b.Note)

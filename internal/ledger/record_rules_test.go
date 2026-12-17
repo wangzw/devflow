@@ -95,7 +95,7 @@ func TestRecordRulesCheckEventFields(t *testing.T) {
 			name:    "submitted",
 			base:    recordFields{Event: EventSubmitted, Commit: "abcdef1"},
 			either:  []string{"commit", "note"},
-			allowed: []string{"commit", "note"},
+			allowed: []string{"commit", "note", "base"},
 		},
 		{
 			name:     "returned",
@@ -158,6 +158,9 @@ func TestRecordRulesCheckEventFields(t *testing.T) {
 			if tc.name == "submitted" {
 				rulesTestCheckValid(t, "note only", recordFields{Event: EventSubmitted, Note: "no commit"})
 				rulesTestCheckValid(t, "commit and note", recordFields{Event: EventSubmitted, Commit: "abcdef1", Note: "with commit"})
+				rulesTestCheckValid(t, "commit and base", recordFields{Event: EventSubmitted, Commit: "abcdef1", Base: "1234567"})
+				rulesTestCheckInvalid(t, "base without commit", recordFields{Event: EventSubmitted, Note: "no commit", Base: "1234567"})
+				rulesTestCheckValid(t, "blank base without commit", recordFields{Event: EventSubmitted, Note: "no commit", Base: " \t"})
 			}
 
 			for _, field := range tc.required {

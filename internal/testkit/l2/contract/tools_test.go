@@ -35,9 +35,10 @@ var expectedToolSchemas = map[string]objectExpect{
 		Required:   []string{"body"},
 		Children: map[string]*objectExpect{
 			"body": {
-				Properties: []string{"items", "project"},
+				Properties: []string{"causes", "items", "project", "reason"},
 				Required:   []string{"items"},
 				Children: map[string]*objectExpect{
+					"causes": {Properties: []string{"id", "kind"}, Required: []string{"kind", "id"}},
 					"items": {
 						Properties: []string{"depends_on", "issue", "kind", "parent", "title"},
 						Required:   []string{"kind", "title"},
@@ -68,9 +69,10 @@ var expectedToolSchemas = map[string]objectExpect{
 		Required:   []string{"body"},
 		Children: map[string]*objectExpect{
 			"body": {
-				Properties: []string{"assignee", "base", "before", "branch", "commit", "event", "items", "metrics", "note"},
+				Properties: []string{"assignee", "base", "before", "branch", "causes", "commit", "event", "items", "metrics", "note", "occurred_at", "reason"},
 				Required:   []string{"items", "event"},
 				Children: map[string]*objectExpect{
+					"causes":  {Properties: []string{"id", "kind"}, Required: []string{"kind", "id"}},
 					"metrics": {Properties: []string{"name", "value"}, Required: []string{"name", "value"}},
 				},
 			},

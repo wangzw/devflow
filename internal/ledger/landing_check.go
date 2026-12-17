@@ -253,6 +253,7 @@ func (l *landing) registerLanded(ctx context.Context, candidate landingCandidate
 			Item:   candidate.item,
 			Event:  EventLanded,
 			Commit: commit,
+			Causes: []Cause{{Kind: causeKindEvent, ID: int64(boarded.id)}},
 		})
 		return err
 	})

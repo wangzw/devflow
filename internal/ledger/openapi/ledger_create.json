@@ -43,9 +43,34 @@
         },
         "type": "object"
       },
+      "ledgerCauseInput": {
+        "properties": {
+          "id": {
+            "description": "ID of the causing event, decision or pending item",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Cause kind: event, decision or pending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
       "ledgerCreateBody": {
         "additionalProperties": false,
         "properties": {
+          "causes": {
+            "description": "What caused these items; each names an event, decision or pending item; recorded on each created event",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCauseInput"
+            },
+            "type": "array"
+          },
           "items": {
             "description": "Items to register",
             "items": {
@@ -55,6 +80,10 @@
           },
           "project": {
             "description": "Project full name; defaults to the session's default project",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why these items are created, one sentence; recorded on each created event",
             "type": "string"
           }
         },

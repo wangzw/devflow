@@ -31,6 +31,24 @@
         ],
         "type": "object"
       },
+      "ledgerCauseInput": {
+        "properties": {
+          "id": {
+            "description": "ID of the causing event, decision or pending item",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Cause kind: event, decision or pending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
       "ledgerItem": {
         "properties": {
           "id": {
@@ -74,6 +92,13 @@
             "description": "Branch name",
             "type": "string"
           },
+          "causes": {
+            "description": "What caused the event; each names an event, decision or pending item",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCauseInput"
+            },
+            "type": "array"
+          },
           "commit": {
             "description": "Commit, may be abbreviated",
             "type": "string"
@@ -98,6 +123,14 @@
           },
           "note": {
             "description": "Note or reason; allowed for any event",
+            "type": "string"
+          },
+          "occurred_at": {
+            "description": "When the event occurred, as RFC 3339 with a time zone",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the event happened, one sentence",
             "type": "string"
           }
         },
