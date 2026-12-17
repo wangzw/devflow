@@ -1,0 +1,802 @@
+package testkit
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
+	sqlite "github.com/vislake/speed/pkg/db/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	"github.com/wangzw/devflow/internal/testkit/sandbox"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/worker"
+)
+
+const (
+	supportModuleName  = "testkit-harness-support"
+	sessionKeyByteSize = 16
+	projectRoutePath   = "/api/v1/projects"
+)
+
+var (
+	settleTimeout       = 10 * time.Second
+	waitForTimeout      = 10 * time.Second
+	harnessPollInterval = 5 * time.Millisecond
+)
+
+// Harness assembles the devflow service in the current process with a manual
+// clock, a fake GitHub server and a sandbox git environment. One test creates
+// at most one Harness.
+type Harness struct {
+	t      testing.TB
+	env    *sandbox.Env
+	github *fakegithub.Server
+
+	dataDir string
+	port    int
+	stderr  *lockedBuffer
+
+	mu            sync.Mutex
+	opts          options
+	clk           clock.Clock
+	manual        *testclock.Clock
+	realClock     bool
+	inst          *host.Instance
+	url           string
+	running       bool
+	started       bool
+	registry      *core.Registry
+	db            *gorm.DB
+	config        host.Config
+	repos         map[string]*sandbox.Repo
+	inflight      map[int]int
+	inFlightN     int
+	nextSessionID int
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Len()
+}
+
+func (b *lockedBuffer) since(offset int) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	data := b.b.Bytes()
+	if offset < 0 || offset > len(data) {
+		offset = 0
+	}
+	return string(data[offset:])
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// NewHarness creates a Harness with the sandbox environment, fake GitHub and
+// data directory prepared but the service not yet started; call Start to start
+// it. Options are applied before the first Start.
+func NewHarness(t *testing.T, opts ...Option) *Harness {
+	t.Helper()
+	return newHarness(t, opts...)
+}
+
+func newHarness(tb testing.TB, opts ...Option) *Harness {
+	tb.Helper()
+	h := &Harness{
+		t:        tb,
+		stderr:   &lockedBuffer{},
+		repos:    make(map[string]*sandbox.Repo),
+		inflight: make(map[int]int),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&h.opts)
+		}
+	}
+	if h.opts.realClock {
+		h.realClock = true
+		h.clk = clock.Real()
+	} else {
+		h.manual = testclock.New(time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC))
+		h.clk = h.manual
+	}
+	h.env = sandbox.Setup(tb)
+	h.github = fakegithub.New(tb, func() time.Time { return h.currentClock().Now() })
+	h.dataDir = tb.TempDir()
+	h.port = Port(tb)
+	tb.Cleanup(h.cleanup)
+	return h
+}
+
+func (h *Harness) currentClock() clock.Clock {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.clk
+}
+
+func (h *Harness) cleanup() {
+	h.mu.Lock()
+	inst := h.inst
+	running := h.running
+	h.running = false
+	handle := h.db
+	h.db = nil
+	h.mu.Unlock()
+	if inst != nil && running {
+		offset := h.stderr.len()
+		if err := inst.Stop(context.Background()); err != nil {
+			h.t.Errorf("testkit: stopping the service during cleanup: %v", err)
+		}
+		h.reportStderr(offset, "stopping the service during cleanup")
+	}
+	if handle != nil {
+		if err := closeHarnessDB(handle); err != nil {
+			h.t.Errorf("testkit: closing the test database during cleanup: %v", err)
+		}
+	}
+}
+
+// Start builds the configured modules and starts the service on the Harness's
+// data directory and port. It fails the test if startup fails.
+func (h *Harness) Start() {
+	h.t.Helper()
+	h.start()
+}
+
+func (h *Harness) start() {
+	h.mu.Lock()
+	if h.running {
+		h.mu.Unlock()
+		h.t.Fatalf("testkit: Start called while the service is already running")
+		return
+	}
+	oldDB := h.db
+	h.db = nil
+	h.registry = nil
+	o := h.opts.clone()
+	h.mu.Unlock()
+
+	if oldDB != nil {
+		if err := closeHarnessDB(oldDB); err != nil {
+			h.t.Fatalf("testkit: closing the test database before start: %v", err)
+			return
+		}
+	}
+
+	cfg := h.defaultConfig(o)
+	clk := h.currentClock()
+	inst, err := host.Start(context.Background(), host.StartOptions{
+		DataDir: h.dataDir,
+		Load:    func() (host.Config, error) { return cfg, nil },
+		Clock:   clk,
+		Modules: func(c host.Config) []core.Module {
+			return h.modulesFor(c, clk, o)
+		},
+		Stderr: h.stderr,
+	})
+	if err != nil {
+		h.t.Fatalf("testkit: starting the service: %v", err)
+		return
+	}
+
+	h.mu.Lock()
+	h.inst = inst
+	h.url = "http://" + inst.Addr()
+	h.running = true
+	h.started = true
+	h.config = cfg
+	h.mu.Unlock()
+}
+
+func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options) []core.Module {
+	var modules []core.Module
+	if o.modules != nil {
+		modules = append(modules, o.modules(c, clk)...)
+	}
+	modules = append(modules, h.supportModule(o.plugins))
+	return modules
+}
+
+func (h *Harness) supportModule(plugins []speeddb.Plugin) core.Module {
+	resources := make([]any, 0, len(plugins))
+	for _, plugin := range plugins {
+		resources = append(resources, plugin)
+	}
+	return core.Module{
+		Name:      supportModuleName,
+		Resources: resources,
+		Init: func(_ context.Context, reg *core.Registry, _ any) error {
+			h.mu.Lock()
+			h.registry = reg
+			h.mu.Unlock()
+			return nil
+		},
+	}
+}
+
+func (h *Harness) defaultConfig(o options) host.Config {
+	rules := o.rules
+	if !o.rulesSet {
+		rules = h.defaultRulesPath()
+	}
+	c := host.Config{
+		DataDir:      h.dataDir,
+		LogLevel:     "info",
+		Address:      "127.0.0.1:" + strconv.Itoa(h.port),
+		WriteTimeout: 5 * time.Minute,
+		Drain:        10 * time.Second,
+	}
+	c.External.PollInterval = time.Minute
+	c.External.GitHubAPI = h.github.URL()
+	c.Reconcile.Rules = rules
+	c.Reconcile.Interval = time.Minute
+	c.Reconcile.Grace = 20 * time.Minute
+	c.Notify.Retention = 720 * time.Hour
+	if o.config != nil {
+		o.config(&c)
+	}
+	return c
+}
+
+func (h *Harness) defaultRulesPath() string {
+	root, ok := moduleRoot()
+	if !ok {
+		h.t.Fatalf("testkit: could not find go.mod to locate the default rules file")
+		return ""
+	}
+	return filepath.Join(root, "skills", "devflow-workflow", "rules.yaml")
+}
+
+func moduleRoot() (string, bool) {
+	if _, file, _, ok := runtime.Caller(0); ok {
+		if root, found := findGoModRoot(filepath.Dir(file)); found {
+			return root, true
+		}
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", false
+	}
+	return findGoModRoot(dir)
+}
+
+func findGoModRoot(dir string) (string, bool) {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
+}
+
+func (h *Harness) reportStderr(offset int, action string) {
+	text := h.stderr.since(offset)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	h.t.Errorf("testkit: %s wrote service diagnostics:\n%s", action, strings.TrimRight(text, "\n"))
+}
+
+// Stop performs an ordered stop of a running service and fails the test if it
+// returns an error. Calling it on a stopped or killed Harness does nothing.
+func (h *Harness) Stop() {
+	h.t.Helper()
+	h.mu.Lock()
+	inst := h.inst
+	running := h.running
+	h.running = false
+	h.mu.Unlock()
+	if inst == nil || !running {
+		return
+	}
+	offset := h.stderr.len()
+	if err := inst.Stop(context.Background()); err != nil {
+		h.t.Errorf("testkit: stopping the service: %v", err)
+	}
+	h.reportStderr(offset, "stopping the service")
+}
+
+// Kill stops the service without running the modules' ordered stop steps.
+// Calling it on a stopped or already killed Harness does nothing.
+func (h *Harness) Kill() {
+	h.t.Helper()
+	h.mu.Lock()
+	inst := h.inst
+	running := h.running
+	h.running = false
+	h.mu.Unlock()
+	if inst != nil && running {
+		offset := h.stderr.len()
+		inst.Kill()
+		h.reportStderr(offset, "killing the service")
+	}
+}
+
+// Restart stops a running service in order, applies opts over the current
+// options, and starts the service again on the same data directory and port.
+// A stopped or killed Harness is restarted without stopping it again.
+func (h *Harness) Restart(opts ...Option) {
+	h.t.Helper()
+	h.mu.Lock()
+	o := h.opts.clone()
+	inst := h.inst
+	running := h.running
+	h.running = false
+	h.mu.Unlock()
+
+	if inst != nil && running {
+		offset := h.stderr.len()
+		if err := inst.Stop(context.Background()); err != nil {
+			h.reportStderr(offset, "stopping the service before Restart")
+			h.t.Fatalf("testkit: stopping the service before Restart: %v", err)
+			return
+		}
+		h.reportStderr(offset, "stopping the service before Restart")
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	h.mu.Lock()
+	h.opts = o
+	if o.realClock && !h.realClock {
+		h.realClock = true
+		h.clk = clock.Real()
+	}
+	h.mu.Unlock()
+	h.start()
+}
+
+// URL returns the base HTTP address of the running service, such as
+// http://127.0.0.1:43127. It fails the test before the first Start.
+func (h *Harness) URL() string {
+	h.t.Helper()
+	h.mu.Lock()
+	url := h.url
+	h.mu.Unlock()
+	if url == "" {
+		h.t.Fatalf("testkit: URL called before Start")
+		return ""
+	}
+	return url
+}
+
+// DataDir returns the service data directory, from which database and log
+// paths are derived.
+func (h *Harness) DataDir() string { return h.dataDir }
+
+// Clock returns the manual clock starting at 2026-01-05 01:00:00 UTC. Call
+// Settle before calling Advance directly: modules measure external and git
+// time limits with this clock, so an advance while a request is in flight can
+// make it time out. Elapse performs the Settle and stepping instead. Clock
+// fails the test when the Harness uses WithRealClock.
+func (h *Harness) Clock() *ManualClock {
+	h.t.Helper()
+	h.mu.Lock()
+	real := h.realClock
+	manual := h.manual
+	h.mu.Unlock()
+	if real || manual == nil {
+		h.t.Fatalf("testkit: Clock is not available with WithRealClock")
+		return nil
+	}
+	return manual
+}
+
+// GitHub returns the fake GitHub server serving the service.
+func (h *Harness) GitHub() *FakeGitHub { return h.github }
+
+// Repo returns the sandbox repository for project, creating it and registering
+// it with the fake GitHub on first use. It does not register the project with
+// the service; call Register for that.
+func (h *Harness) Repo(project string) *SandboxRepo {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if repo, ok := h.repos[project]; ok {
+		return repo
+	}
+	repo := h.env.Repo(project)
+	h.github.SetRepo(project, fakegithub.Repo{Heads: repo.RemoteHeads})
+	h.repos[project] = repo
+	return repo
+}
+
+// Register registers project with the running service through
+// POST /api/v1/projects using Repo(project).Path(). An optional target branch
+// is passed as target. It writes the response and fails the test when the
+// request fails, answers anything but 200, or returns a body without a
+// non-empty name and target.
+func (h *Harness) Register(project string, target ...string) {
+	h.t.Helper()
+	if len(target) > 1 {
+		h.t.Fatalf("testkit: Register accepts at most one target branch, got %d", len(target))
+		return
+	}
+	body := struct {
+		Path   string `json:"path"`
+		Target string `json:"target,omitempty"`
+	}{Path: h.Repo(project).Path()}
+	if len(target) == 1 {
+		body.Target = target[0]
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		h.t.Fatalf("testkit: encoding project registration: %v", err)
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, h.URL()+projectRoutePath, bytes.NewReader(payload))
+	if err != nil {
+		h.t.Fatalf("testkit: building project registration request: %v", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		h.t.Fatalf("testkit: registering project %q: %v", project, err)
+		return
+	}
+	raw, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+	if readErr != nil {
+		h.t.Fatalf("testkit: reading project registration response for %q: %v", project, readErr)
+		return
+	}
+	if closeErr != nil {
+		h.t.Errorf("testkit: closing project registration response for %q: %v", project, closeErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		h.t.Fatalf("testkit: registering project %q failed with status %d: %s",
+			project, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return
+	}
+	var reply struct {
+		Name   *string `json:"name"`
+		Target *string `json:"target"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil ||
+		reply.Name == nil || *reply.Name == "" ||
+		reply.Target == nil || *reply.Target == "" {
+		h.t.Fatalf("testkit: registering project %q returned malformed response: %s",
+			project, strings.TrimSpace(string(raw)))
+	}
+}
+
+// Session generates a new session key, connects a FakeSession and registers
+// name with the running service, writing takeover true. When project is
+// non-empty it writes both project and Repo(project).Path() as directory; when
+// project is empty it writes neither. Registration failure fails the test.
+func (h *Harness) Session(project, name string) *FakeSession {
+	h.t.Helper()
+	key, err := newSessionKey()
+	if err != nil {
+		h.t.Fatalf("testkit: generating a session key: %v", err)
+		return nil
+	}
+	session := h.Connect(key)
+	args := map[string]any{
+		"name":     name,
+		"takeover": true,
+	}
+	if project != "" {
+		args["project"] = project
+		args["directory"] = h.Repo(project).Path()
+	}
+	session.Do(h.t, "session.register", args, nil)
+	return session
+}
+
+func newSessionKey() (string, error) {
+	buf := make([]byte, sessionKeyByteSize)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// Connect returns a FakeSession connected to this Harness with key; Settle
+// waits for requests issued through the returned session.
+func (h *Harness) Connect(key string) *FakeSession {
+	h.t.Helper()
+	id := h.newSessionID()
+	session := Connect(h.t, h.URL(), key)
+	session.beforeRequest = func() { h.addInFlight(id, 1) }
+	session.afterRequest = func() { h.addInFlight(id, -1) }
+	return session
+}
+
+func (h *Harness) newSessionID() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nextSessionID++
+	return h.nextSessionID
+}
+
+func (h *Harness) addInFlight(session int, delta int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.inFlightN += delta
+	if h.inFlightN < 0 {
+		h.inFlightN = 0
+	}
+	next := h.inflight[session] + delta
+	if next <= 0 {
+		delete(h.inflight, session)
+		return
+	}
+	h.inflight[session] = next
+}
+
+func (h *Harness) inFlightCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.inFlightN
+}
+
+func (h *Harness) inFlightDescription() string {
+	type entry struct {
+		id    int
+		count int
+	}
+	h.mu.Lock()
+	total := h.inFlightN
+	entries := make([]entry, 0, len(h.inflight))
+	for id, count := range h.inflight {
+		entries = append(entries, entry{id: id, count: count})
+	}
+	h.mu.Unlock()
+	if total == 0 {
+		return "0"
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].id < entries[j].id })
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		parts = append(parts, fmt.Sprintf("session #%d(%d)", e.id, e.count))
+	}
+	return fmt.Sprintf("%d: %s", total, strings.Join(parts, ", "))
+}
+
+// Settle waits in real time until Instance.Idle is true and no request issued
+// through Session or Connect is still running, checks both a second time
+// immediately, and returns when the second check also holds. It fails the test
+// after 10 seconds, writing every worker.Idler's type and Idle result and the
+// unfinished requests.
+func (h *Harness) Settle() {
+	h.t.Helper()
+	h.mu.Lock()
+	inst := h.inst
+	running := h.running
+	h.mu.Unlock()
+	if inst == nil || !running {
+		h.t.Fatalf("testkit: Settle called without a running service")
+		return
+	}
+	limit := settleTimeout
+	deadline := time.Now().Add(limit)
+	for {
+		if h.settleReady(inst) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			h.failSettle(limit)
+			return
+		}
+		time.Sleep(harnessPollInterval)
+	}
+}
+
+func (h *Harness) settleReady(inst *host.Instance) bool {
+	return inst.Idle() && h.inFlightCount() == 0 && inst.Idle() && h.inFlightCount() == 0
+}
+
+func (h *Harness) failSettle(limit time.Duration) {
+	h.mu.Lock()
+	reg := h.registry
+	h.mu.Unlock()
+	var states []string
+	if reg != nil {
+		for _, idler := range core.ResolveAll[worker.Idler](reg) {
+			states = append(states, fmt.Sprintf("%T Idle=%v", idler, idler.Idle()))
+		}
+	}
+	description := "none"
+	if len(states) > 0 {
+		description = strings.Join(states, ", ")
+	}
+	h.t.Fatalf("testkit: Settle did not settle within %s; idlers: [%s]; unfinished requests: %s",
+		limit, description, h.inFlightDescription())
+}
+
+// WaitFor waits in real time until cond returns true, failing the test after
+// 10 seconds with what. It is for tests that intentionally hold the service
+// where Settle cannot advance.
+func (h *Harness) WaitFor(what string, cond func() bool) {
+	h.t.Helper()
+	if cond == nil {
+		h.t.Fatalf("testkit: WaitFor requires a condition")
+		return
+	}
+	limit := waitForTimeout
+	deadline := time.Now().Add(limit)
+	for {
+		if cond() {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			h.t.Fatalf("testkit: timed out after %s waiting for %s", limit, what)
+			return
+		}
+		time.Sleep(harnessPollInterval)
+	}
+}
+
+// DB opens and returns the test's own connection to the service database on
+// the first call after Start. The handle stays usable after Stop; it is closed
+// before the next Start, after which DB must be called again. It fails the
+// test before the first Start or if opening fails.
+func (h *Harness) DB() *gorm.DB {
+	h.t.Helper()
+	h.mu.Lock()
+	if h.db != nil {
+		handle := h.db
+		h.mu.Unlock()
+		return handle
+	}
+	started := h.started
+	h.mu.Unlock()
+	if !started {
+		h.t.Fatalf("testkit: DB called before Start")
+		return nil
+	}
+	path := filepath.Join(h.dataDir, "state.db")
+	handle, err := openHarnessDB(path)
+	if err != nil {
+		h.t.Fatalf("testkit: opening the service database %s: %v", path, err)
+		return nil
+	}
+	h.mu.Lock()
+	if h.db != nil {
+		existing := h.db
+		h.mu.Unlock()
+		_ = closeHarnessDB(handle)
+		return existing
+	}
+	h.db = handle
+	h.mu.Unlock()
+	return handle
+}
+
+func openHarnessDB(path string) (*gorm.DB, error) {
+	return gorm.Open(sqlite.Dialector(dbtx.DSN(path)), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+}
+
+func closeHarnessDB(handle *gorm.DB) error {
+	if handle == nil {
+		return nil
+	}
+	sqlDB, err := handle.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Close()
+}
+
+// Resolve returns the instance of the running service module that provides T,
+// such as Resolve[ledger.Service](h). It fails the test when the service is not
+// running or no module provides T. Call it again after Restart.
+func Resolve[T any](h *Harness) T {
+	var zero T
+	h.t.Helper()
+	h.mu.Lock()
+	reg := h.registry
+	running := h.running
+	h.mu.Unlock()
+	if reg == nil || !running {
+		h.t.Fatalf("testkit: Resolve called without a running service")
+		return zero
+	}
+	value, err := core.Resolve[T](reg)
+	if err != nil {
+		h.t.Fatalf("testkit: resolving %s: %v", reflect.TypeOf((*T)(nil)).Elem(), err)
+		return zero
+	}
+	return value
+}
+
+// Elapse runs Settle once, then advances the manual clock in steps of the
+// smaller of external.poll-interval and reconcile.interval, with the last step
+// taking the remainder, and runs Settle after each step. Timers shorter than a
+// step, such as retry backoff or the five-second wait before an immediate
+// check, fire together at the end of the step rather than in order; use
+// Clock().Advance(short) followed by Settle to observe them exactly. Elapse
+// differs from a single Clock().Advance(d): the latter makes the service treat
+// the gap as computer sleep and record the time it did not run. Each step
+// performs a round of observation and takes tens of milliseconds; enlarge both
+// intervals with WithConfig when advancing several hours. Elapse fails the test
+// when the Harness uses WithRealClock.
+func (h *Harness) Elapse(d time.Duration) {
+	h.t.Helper()
+	h.mu.Lock()
+	real := h.realClock
+	running := h.running
+	cfg := h.config
+	manual := h.manual
+	h.mu.Unlock()
+	if real {
+		h.t.Fatalf("testkit: Elapse is not available with WithRealClock")
+		return
+	}
+	if !running || manual == nil {
+		h.t.Fatalf("testkit: Elapse called without a running service")
+		return
+	}
+	if d < 0 {
+		h.t.Fatalf("testkit: Elapse with negative duration %s", d)
+		return
+	}
+	step := cfg.External.PollInterval
+	if cfg.Reconcile.Interval < step {
+		step = cfg.Reconcile.Interval
+	}
+	if step <= 0 {
+		h.t.Fatalf("testkit: Elapse requires positive poll and reconcile intervals, got %s and %s",
+			cfg.External.PollInterval, cfg.Reconcile.Interval)
+		return
+	}
+	h.Settle()
+	for remaining := d; remaining > 0; {
+		advance := step
+		if remaining < advance {
+			advance = remaining
+		}
+		manual.Advance(advance)
+		h.Settle()
+		remaining -= advance
+	}
+}

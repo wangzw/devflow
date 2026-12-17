@@ -1,0 +1,16 @@
+package testkit
+
+import (
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	"github.com/wangzw/devflow/internal/testkit/sandbox"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+// ManualClock is the manual clock returned by Harness.Clock.
+type ManualClock = testclock.Clock
+
+// FakeGitHub is the fake GitHub server returned by Harness.GitHub.
+type FakeGitHub = fakegithub.Server
+
+// SandboxRepo is the sandbox repository returned by Harness.Repo.
+type SandboxRepo = sandbox.Repo
