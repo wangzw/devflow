@@ -11,6 +11,7 @@ type ruleLines struct {
 	Within     []int
 	Previous   []int
 	IssueState []int
+	Content    []int
 }
 
 type duplicate struct {
@@ -27,6 +28,7 @@ func findDuplicates(r *Rules, lines ruleLines) []duplicate {
 	duplicates = append(duplicates, findWithinDuplicates(r.Within, lines.Within)...)
 	duplicates = append(duplicates, findPreviousDuplicates(r.Previous, lines.Previous)...)
 	duplicates = append(duplicates, findIssueStateDuplicates(r.IssueState, lines.IssueState)...)
+	duplicates = append(duplicates, findContentDuplicates(r.Content, lines.Content)...)
 	return duplicates
 }
 
@@ -128,4 +130,21 @@ func kindsOverlap(a, b []ledger.Kind) bool {
 		}
 	}
 	return false
+}
+
+func findContentDuplicates(rs []Content, lines []int) []duplicate {
+	var duplicates []duplicate
+	for i := range rs {
+		for j := 0; j < i; j++ {
+			if rs[i].Event == rs[j].Event && rs[i].Kind == rs[j].Kind {
+				duplicates = append(duplicates, duplicate{
+					Line:    lines[i],
+					Earlier: lines[j],
+					Message: "duplicate content rule: both rules apply to the same event for the same kind of item",
+				})
+				break
+			}
+		}
+	}
+	return duplicates
 }

@@ -248,6 +248,21 @@ issue-state:
     kind: task
     state: [in-progress, needs-acceptance]
     by: owner
+
+# Form four: what reported content an event must have
+content:
+  - event: created
+    kind: unit
+    require: [reason]
+    tell: [owner]
+
+  - event: submitted
+    require: [reason, base]
+    tell: [assignee]
+
+  - event: returned
+    require: [returned-items]
+    tell: [owner]
 `
 	got, err := Parse([]byte(data))
 	if err != nil {
@@ -320,6 +335,24 @@ issue-state:
 				Kind:   ledger.KindTask,
 				States: []string{"in-progress", "needs-acceptance"},
 				By:     RoleOwner,
+			},
+		},
+		Content: []Content{
+			{
+				Event:   ledger.EventCreated,
+				Kind:    ledger.KindUnit,
+				Require: []string{"reason"},
+				Tell:    []Role{RoleOwner},
+			},
+			{
+				Event:   ledger.EventSubmitted,
+				Require: []string{"reason", "base"},
+				Tell:    []Role{RoleAssignee},
+			},
+			{
+				Event:   ledger.EventReturned,
+				Require: []string{"returned-items"},
+				Tell:    []Role{RoleOwner},
 			},
 		},
 	}
@@ -494,7 +527,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\nextra: []\n",
 		wantLineMarker: "extra: []",
-		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state"},
+		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state, content"},
 	})
 	for _, tc := range []struct {
 		key string

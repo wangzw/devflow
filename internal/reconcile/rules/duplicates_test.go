@@ -17,6 +17,7 @@ func TestDuplicates(t *testing.T) {
 		withinMessage     = "duplicate within rule: after, kind, expect and tell are all the same"
 		previousMessage   = "duplicate previous rule: both rules apply to the same event for the same kind of item"
 		issueStateMessage = "duplicate issue-state rule: both rules apply to the same event for the same kind of item"
+		contentMessage    = "duplicate content rule: both rules apply to the same event for the same kind of item"
 	)
 
 	tests := []struct {
@@ -171,6 +172,64 @@ func TestDuplicates(t *testing.T) {
 				{Event: string(ledger.EventReturned), Kind: ledger.KindUnit, States: []string{"in-progress"}, By: RoleOwner},
 			}},
 			lines: ruleLines{IssueState: []int{20, 24}},
+			want:  nil,
+		},
+		{
+			name: "content identical event and kind",
+			rules: &Rules{Content: []Content{
+				{Event: ledger.EventSubmitted, Kind: ledger.KindUnit, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventSubmitted, Kind: ledger.KindUnit, Require: []string{"base"}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Content: []int{6, 10}},
+			want:  []duplicate{{Line: 10, Earlier: 6, Message: contentMessage}},
+		},
+		{
+			name: "content both omit kind",
+			rules: &Rules{Content: []Content{
+				{Event: ledger.EventSubmitted, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventSubmitted, Require: []string{"causes"}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Content: []int{6, 10}},
+			want:  []duplicate{{Line: 10, Earlier: 6, Message: contentMessage}},
+		},
+		{
+			name: "content three matching rules name the first",
+			rules: &Rules{Content: []Content{
+				{Event: ledger.EventStarted, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventStarted, Require: []string{"causes"}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventStarted, Require: []string{"tokens"}, Tell: []Role{RoleOwner}},
+			}},
+			lines: ruleLines{Content: []int{6, 10, 14}},
+			want: []duplicate{
+				{Line: 10, Earlier: 6, Message: contentMessage},
+				{Line: 14, Earlier: 6, Message: contentMessage},
+			},
+		},
+		{
+			name: "content with different kinds is not duplicate",
+			rules: &Rules{Content: []Content{
+				{Event: ledger.EventCreated, Kind: ledger.KindTask, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventCreated, Kind: ledger.KindUnit, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+			}},
+			lines: ruleLines{Content: []int{6, 10}},
+			want:  nil,
+		},
+		{
+			name: "content with one kind omitted is not duplicate",
+			rules: &Rules{Content: []Content{
+				{Event: ledger.EventSubmitted, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventSubmitted, Kind: ledger.KindUnit, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+			}},
+			lines: ruleLines{Content: []int{6, 10}},
+			want:  nil,
+		},
+		{
+			name: "content with different events is not duplicate",
+			rules: &Rules{Content: []Content{
+				{Event: ledger.EventSubmitted, Kind: ledger.KindUnit, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventReturned, Kind: ledger.KindUnit, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
+			}},
+			lines: ruleLines{Content: []int{6, 10}},
 			want:  nil,
 		},
 	}

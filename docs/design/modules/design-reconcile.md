@@ -223,7 +223,7 @@ content:
 - 不是合法的 YAML，缺少顶层键，或者有不认识的键、名字和取值。
 - `expect` 里的事不用于这条规则的条目种类。例如 `after: started` 不写 `kind` 而 `expect` 是 `submitted`，因为开工也用于工作项。
 - 时限没有平时用时可比而写成倍数。有平时用时的是事件和 `target-ci-started`。
-- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state`、`content` 里有两条用于同一种条目的同一件事。
+- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事。`content` 的重复以 `event` 和 `kind` 为单位，`kind` 不同（包括一条不写）不算重复。
 
 ## 依赖
 

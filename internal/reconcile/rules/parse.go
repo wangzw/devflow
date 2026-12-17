@@ -23,13 +23,31 @@ const (
 	withinKey       = "within"
 	previousKey     = "previous"
 	issueStateKey   = "issue-state"
+	contentKey      = "content"
 )
 
 var (
-	topLevelKeys   = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
-	withinKeys     = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
-	previousKeys   = []string{"event", "kind", "previous", "same-commit", "require", "tell"}
-	issueStateKeys = []string{"event", "kind", "state", "by"}
+	requiredTopLevelKeys = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
+	topLevelKeys         = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey}
+	withinKeys           = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
+	previousKeys         = []string{"event", "kind", "previous", "same-commit", "require", "tell"}
+	issueStateKeys       = []string{"event", "kind", "state", "by"}
+	contentKeys          = []string{"event", "kind", "require", "tell"}
+
+	contentFixedMetrics = map[string][]ledger.Event{
+		"tokens":              nil,
+		"plan-declared-items": {ledger.EventDispatched, ledger.EventReplanned},
+		"plan-code-lines":     {ledger.EventDispatched, ledger.EventReplanned},
+		"plan-files":          {ledger.EventDispatched, ledger.EventReplanned},
+		"returned-items":      {ledger.EventReturned},
+		"handled-items":       {ledger.EventSubmitted},
+	}
+	contentServiceMetricNames = map[string]struct{}{
+		"target-ci":          {},
+		"plan-work-items":    {},
+		"plan-longest-chain": {},
+		"plan-first-batch":   {},
+	}
 
 	allKinds  = []ledger.Kind{ledger.KindTask, ledger.KindUnit, ledger.KindWorkItem}
 	allEvents = []ledger.Event{
@@ -123,6 +141,7 @@ type ruleValidity struct {
 	Within     []bool
 	Previous   []bool
 	IssueState []bool
+	Content    []bool
 }
 
 func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleLines) {
@@ -144,6 +163,12 @@ func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleL
 		if valid.IssueState[i] {
 			out.IssueState = append(out.IssueState, rule)
 			outLines.IssueState = append(outLines.IssueState, lines.IssueState[i])
+		}
+	}
+	for i, rule := range r.Content {
+		if valid.Content[i] {
+			out.Content = append(out.Content, rule)
+			outLines.Content = append(outLines.Content, lines.Content[i])
 		}
 	}
 	return out, outLines
@@ -512,7 +537,7 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 	}
 	fields, hasMerge := p.collectFields(root, topLevelKeys)
 	if !hasMerge {
-		for _, key := range topLevelKeys {
+		for _, key := range requiredTopLevelKeys {
 			if _, ok := fields[key]; !ok {
 				p.add(root.Line, "missing top-level key '%s'", key)
 			}
@@ -583,6 +608,25 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 				r.IssueState = append(r.IssueState, st)
 				lines.IssueState = append(lines.IssueState, m.Line)
 				valid.IssueState = append(valid.IssueState, ok)
+			}
+		}
+	}
+	if f, ok := fields[contentKey]; ok {
+		if items, ok := p.sequenceItems(f.value, contentKey); ok {
+			r.Content = make([]Content, 0, len(items))
+			for _, item := range items {
+				if isAliasNode(item) {
+					continue
+				}
+				m := item
+				if m == nil || m.Kind != yaml.MappingNode {
+					p.add(nodeLine(item), "list items of key '%s' must be mappings, but the current value is %s", contentKey, describeValue(item))
+					continue
+				}
+				c, ok := p.parseContentRule(m)
+				r.Content = append(r.Content, c)
+				lines.Content = append(lines.Content, m.Line)
+				valid.Content = append(valid.Content, ok)
 			}
 		}
 	}
@@ -1179,6 +1223,129 @@ func (p *parser) parseIssueStateRule(m *yaml.Node, statusLabels map[string]bool,
 		}
 	}
 	return st, compareOK
+}
+
+func (p *parser) parseContentRule(m *yaml.Node) (Content, bool) {
+	fields, hasMerge := p.collectFields(m, contentKeys)
+	var c Content
+	compareOK := !hasMerge && !hasAlias(m)
+	if !hasMerge {
+		for _, key := range []string{"event", "require", "tell"} {
+			if _, ok := fields[key]; !ok {
+				p.add(m.Line, "missing key '%s'", key)
+				if key == "event" {
+					compareOK = false
+				}
+			}
+		}
+	}
+
+	eventValid := false
+	if f, ok := fields["event"]; ok {
+		if isAliasNode(f.value) {
+			compareOK = false
+		} else if s, ok := p.stringScalar(f.value, "event"); ok {
+			if e, ok := eventSet[s]; ok {
+				eventValid = true
+				c.Event = e
+			} else if _, derived := derivedSet[s]; derived {
+				p.add(nodeLine(f.value), "key 'event' value '%s' is a derived name, not an event name; it must be an event", s)
+				compareOK = false
+			} else {
+				p.add(nodeLine(f.value), "key 'event' value '%s' is unknown; it must be an event name", s)
+				compareOK = false
+			}
+		} else {
+			compareOK = false
+		}
+	} else {
+		compareOK = false
+	}
+
+	kindEnumValid := false
+	var kindVal ledger.Kind
+	if f, ok := fields["kind"]; ok {
+		if isAliasNode(f.value) {
+			compareOK = false
+		} else if s, ok := p.stringScalar(f.value, "kind"); ok {
+			switch ledger.Kind(s) {
+			case ledger.KindTask, ledger.KindUnit, ledger.KindWorkItem:
+				kindEnumValid = true
+				kindVal = ledger.Kind(s)
+				c.Kind = kindVal
+			default:
+				p.add(nodeLine(f.value), "key 'kind' value '%s' is unknown; it must be task, unit or work-item", s)
+				compareOK = false
+			}
+		} else {
+			compareOK = false
+		}
+	}
+	if kindEnumValid && eventValid && !c.Event.AppliesTo(kindVal) {
+		p.add(nodeLine(fields["kind"].value), "key 'kind' value '%s' cannot be used with event '%s'; it only applies to %s", string(kindVal), c.Event, joinKinds(eventKinds(c.Event)))
+		compareOK = false
+	}
+
+	if f, ok := fields["require"]; ok {
+		if items, ok := p.nonEmptySequence(f.value, "require"); ok {
+			first := map[string]int{}
+			for _, item := range items {
+				if isAliasNode(item) {
+					continue
+				}
+				s, ok := p.stringItem(item, "require")
+				if !ok {
+					continue
+				}
+				line := nodeLine(item)
+				if prev, dup := first[s]; dup {
+					p.add(line, "key 'require' list: '%s' is duplicated; the previous one is on line %d", s, prev)
+				} else {
+					first[s] = line
+				}
+				p.validateContentRequire(item, s, eventValid, c.Event)
+				c.Require = append(c.Require, s)
+			}
+		}
+	}
+
+	if f, ok := fields["tell"]; ok {
+		roles, _ := p.roleList(f.value, "tell")
+		c.Tell = roles
+	}
+	return c, compareOK
+}
+
+func (p *parser) validateContentRequire(item *yaml.Node, s string, eventValid bool, event ledger.Event) {
+	line := nodeLine(item)
+	switch s {
+	case "reason", "causes":
+		return
+	case "base":
+		if eventValid && event != ledger.EventSubmitted && event != ledger.EventLanded {
+			p.add(line, "key 'require' value 'base' can only be written in a rule whose event is submitted or landed, but the current event is '%s'", event)
+		}
+		return
+	}
+	if _, ok := contentServiceMetricNames[s]; ok {
+		p.add(line, "key 'require' value '%s' is written by the service and cannot be written in a content rule", s)
+		return
+	}
+	if events, ok := contentFixedMetrics[s]; ok {
+		if eventValid && events != nil && !slices.Contains(events, event) {
+			p.add(line, "key 'require' value '%s' only applies to %s, but the current event is '%s'", s, joinEvents(events), event)
+		}
+		return
+	}
+	p.add(line, "key 'require' value '%s' is unknown; it must be reason, causes, base, tokens, plan-declared-items, plan-code-lines, plan-files, returned-items or handled-items", s)
+}
+
+func joinEvents(events []ledger.Event) string {
+	parts := make([]string, len(events))
+	for i, e := range events {
+		parts[i] = string(e)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func isEventName(s string) bool {

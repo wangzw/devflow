@@ -65,10 +65,19 @@ type IssueState struct {
 	By     Role        // role that applies the issue state change
 }
 
+// Content requires the reported content named in Require on Event.
+type Content struct {
+	Event   ledger.Event
+	Kind    ledger.Kind // empty applies to all kinds the event applies to
+	Require []string    // reason, causes, base or a fixed metric name
+	Tell    []Role
+}
+
 // Rules is a parsed rules file.
 type Rules struct {
 	StatusLabels []string     // labels that indicate an issue status
 	Within       []Within     // within rules
 	Previous     []Previous   // previous rules
 	IssueState   []IssueState // issue-state rules
+	Content      []Content    // content rules; nil when the content key is absent
 }
