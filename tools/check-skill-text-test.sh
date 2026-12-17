@@ -66,6 +66,14 @@ new_case tool-name
 sed -i "s/${tick}ledger\.show${tick}/${tick}ledger.shwo${tick}/g" "$case_dir/SKILL.md"
 expect_failure "改错反引号里的工具名" "$case_dir/SKILL.md" "工具名 ledger.shwo 不在接口清单里"
 
+new_case unknown-notify-tool
+sed -i "s/${tick}notify\.list${tick}/${tick}notify.watch${tick}/g" "$case_dir/SKILL.md"
+expect_failure "清单里没有的 notify 工具" "$case_dir/SKILL.md" "工具名 notify.watch 不在接口清单里"
+
+new_case engineer-tool-name
+sed -i "s/${tick}notify\.list${tick}/${tick}notify.lsit${tick}/g" "$case_dir/references/engineer.md"
+expect_failure "改错 engineer 文件里的工具名" "$case_dir/references/engineer.md" "工具名 notify.lsit 不在接口清单里"
+
 new_case display-name
 sed -i 's/mcp__devflow__ledger_record/mcp__devflow__ledger_recrod/g' "$case_dir/SKILL.md"
 expect_failure "写错显示名" "$case_dir/SKILL.md" "显示名 mcp__devflow__ledger_recrod 不在接口清单里"

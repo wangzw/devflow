@@ -30,7 +30,7 @@ add_error() {
 allowed_tools=(
   session.register session.rename
   ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.raise ledger.resolve ledger.show
-  notify.watch
+  notify.list
   reconcile.list reconcile.dismiss
 )
 declare -A allowed_tool_set=()
