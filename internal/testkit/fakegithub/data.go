@@ -282,6 +282,27 @@ func (s *Server) SetIssue(project string, i Issue) {
 	repo.issues[i.Number] = out
 }
 
+// Issues returns a copy of every issue stored for project, ordered by number.
+// Issues marked Deleted or TransferredTo are included; pull requests are not.
+// It returns nil when project has no repository.
+func (s *Server) Issues(project string) []Issue {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repositoryByNameLocked(project)
+	if repo == nil {
+		return nil
+	}
+	issues := make([]Issue, 0, len(repo.issues))
+	for _, issue := range repo.issues {
+		issues = append(issues, cloneIssue(issue))
+	}
+	slices.SortFunc(issues, func(a, b Issue) int {
+		return cmpInt(a.Number, b.Number)
+	})
+	return issues
+}
+
 // AddComment appends a comment by "commenter" to the given issue or pull
 // request and advances its updated time to the comment's time.
 func (s *Server) AddComment(project string, issue int, body string) {

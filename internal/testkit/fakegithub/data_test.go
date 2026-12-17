@@ -226,6 +226,51 @@ func TestIssueDefaultsAndReplace(t *testing.T) {
 	}
 }
 
+// TestIssuesListsStoredIssuesForProject checks that Issues returns copies of
+// every stored issue ordered by number, including deleted and transferred ones,
+// without pull requests or issues from other projects.
+func TestIssuesListsStoredIssuesForProject(t *testing.T) {
+	t.Parallel()
+
+	s := New(t, newTestClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)).Now)
+	registerInspect(s)
+	s.SetRepo("acme/one", Repo{})
+	s.SetRepo("acme/two", Repo{})
+
+	s.SetIssue("acme/one", Issue{Number: 7, Title: "seven", Labels: []string{"bug"}})
+	s.SetIssue("acme/one", Issue{Number: 2, Title: "two", Deleted: true})
+	s.SetIssue("acme/one", Issue{Number: 5, Title: "five", TransferredTo: "acme/two#9"})
+	s.SetPullRequest("acme/one", PullRequest{Number: 3, Title: "pull"})
+	s.SetIssue("acme/two", Issue{Number: 1, Title: "other"})
+
+	issues := s.Issues("acme/one")
+	if len(issues) != 3 {
+		t.Fatalf("Issues returned %d issues, want 3: %+v", len(issues), issues)
+	}
+	wantNumbers := []int{2, 5, 7}
+	for i, want := range wantNumbers {
+		if issues[i].Number != want {
+			t.Errorf("issue %d number = %d, want %d", i, issues[i].Number, want)
+		}
+	}
+	if issues[2].Title != "seven" || len(issues[2].Labels) != 1 || issues[2].Labels[0] != "bug" {
+		t.Errorf("issue 7 = %+v, want title seven with label bug", issues[2])
+	}
+	if !issues[0].Deleted || issues[1].TransferredTo != "acme/two#9" {
+		t.Errorf("stored flags changed: %+v, %+v", issues[0], issues[1])
+	}
+
+	issues[2].Labels[0] = "changed"
+	issues[2].Title = "changed"
+	again := s.Issues("acme/one")
+	if again[2].Title != "seven" || again[2].Labels[0] != "bug" {
+		t.Errorf("mutating the returned list changed stored issue: %+v", again[2])
+	}
+	if got := s.Issues("acme/missing"); got != nil {
+		t.Errorf("Issues for unknown project = %+v, want nil", got)
+	}
+}
+
 // TestIssueTransferredToStored checks that TransferredTo is stored on the issue.
 func TestIssueTransferredToStored(t *testing.T) {
 	t.Parallel()
