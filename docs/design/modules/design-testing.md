@@ -55,6 +55,9 @@ func (h *Harness) Clock() *ManualClock
 func (h *Harness) GitHub() *FakeGitHub
 func (h *Harness) Repo(project string) *SandboxRepo
 func (h *Harness) Session(project, name string) *FakeSession // 生成新标识，同名就是同一个会话恢复，登记时写明接替
+func (h *Harness) Connect(key string) *FakeSession // 只连接，不登记名字
+func (h *Harness) Restart(opts ...Option)          // 用同一个数据目录重新装配
+func (h *Harness) Elapse(d time.Duration)          // 按观察和核对的较小间隔一步步推进，每一步之后 Settle
 
 func (g *FakeGitHub) SetRepo(project string, r Repo)
 func (g *FakeGitHub) SetIssue(project string, i Issue)
@@ -84,6 +87,8 @@ func (s *FakeSession) Exit()                              // 断开全部连接�
 ```
 
 `Settle` 和时钟一起代替等待：测试推进时钟，再等全部后台工作处理完，不使用 `time.Sleep`。各模块后台工作的执行者提供 `Idle`，`Settle` 用它判断是否处理完。它只报告状态，不改变服务的行为。
+
+`Elapse` 按 `external.poll-interval` 和 `reconcile.interval` 中较小的间隔一步步推进，每一步之后 `Settle`。比一步短的定时，例如重试退避和立即核对前等待的 5 秒，在步尾一并到期，不逐个发生；要精确观察短定时，用 `Clock().Advance(短时长)` 再 `Settle`。一次 `Advance` 几小时相当于电脑休眠，服务会记下这段时间没有运行。
 
 `FakeGitHub` 只应答 [external](design-external.md) 用到的读取接口，支持分页和条件请求。收到写请求或者没有建模的读取时，它应答失败并让测试失败，服务对 GitHub 只读因此由每个测试顺带检查。`external` 增加一种读取时，在同一次改动里补上它。
 
@@ -287,14 +292,14 @@ flowchart TB
 
 ## 并发与事务边界
 
-每个 `Harness` 有自己的临时目录、数据库、监听端口、时钟和替身，服务没有包级的可变状态，几个服务可以同在一个测试进程里。沙箱仓库和代替的 `gh` 要设置进程的环境变量，所以用到它们的测试在同一个包里依次运行，包与包之间可以同时运行。L3 的每个测试用自己的数据目录和端口，不使用缺省的 40700。
+每个 `Harness` 有自己的临时目录、数据库、监听端口、时钟和替身，服务没有包级的可变状态，几个服务可以同在一个测试进程里。端口取自系统临时端口范围之外，优先 10000 至 19999；这个区间与系统临时端口范围重叠时，用 10000 至 65535 中系统范围以外的端口，仍不足时用 1024 以上系统范围以外的端口；读不到系统范围时用 20000 至 32000。始终排除缺省的服务端口 40700。端口用文件锁占住到测试结束，重新启动时因此总能用回同一个端口。沙箱仓库和代替的 `gh` 要设置进程的环境变量，所以用到它们的测试在同一个包里依次运行，包与包之间可以同时运行。L3 的每个测试用自己的数据目录和端口，不使用缺省的 40700。
 
 ## 实现状态
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
-| 替身与沙箱仓库 | 未实现 | — |
+| 替身与沙箱仓库 | 已实现 | `internal/testkit`、`internal/testkit/fakegithub`、`internal/testkit/sandbox`、`internal/testkit/dbtest` |
 | 随机组合与故障注入 | 未实现 | — |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
