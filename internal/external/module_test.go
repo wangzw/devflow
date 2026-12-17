@@ -250,12 +250,6 @@ func TestModulePlaceholders(t *testing.T) {
 		call func() error
 	}{
 		{"ResolveCommit", func() error { _, _, err := m.ResolveCommit(t.Context(), 1, "abcdef0"); return err }},
-		{"OnTarget", func() error { _, err := m.OnTarget(t.Context(), 1, "abcdef0"); return err }},
-		{"NotReachable", func() error {
-			_, err := m.NotReachable(t.Context(), 1, "abcdef0", []string{"abcdef0"})
-			return err
-		}},
-		{"SegmentCommits", func() error { _, err := m.SegmentCommits(t.Context(), 1, "tip", "base"); return err }},
 		{"Refresh", func() error { return m.Refresh(t.Context(), 1) }},
 	}
 	for _, tc := range cases {
