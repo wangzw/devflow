@@ -15,13 +15,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 )
 
-const startupScheduledRoundLog = "reconcile: scheduled round finished"
+const (
+	startupScheduledRoundLog  = "reconcile: scheduled round finished"
+	startupFixedTZ            = "Asia/Shanghai"
+	startupFixedOffsetSeconds = 8 * 60 * 60
+	startupStartTimeTolerance = 3 * time.Second
+)
 
 type startupLockFile struct {
 	PID       int       `json:"pid"`
@@ -29,7 +33,36 @@ type startupLockFile struct {
 	Address   string    `json:"address"`
 }
 
-// startupWait polls check until it reports done or the timeout expires.
+func startupFixedEnv() []string {
+	return []string{"TZ=" + startupFixedTZ}
+}
+
+func startupAssertLockStartTime(t *testing.T, stderr string, startBefore, startAfter time.Time) {
+	t.Helper()
+	const marker = "started at "
+	at := strings.Index(stderr, marker)
+	if at < 0 {
+		t.Fatalf("stderr %q does not name the lock holder start time", stderr)
+	}
+	rest := stderr[at+len(marker):]
+	end := strings.IndexAny(rest, ",\r\n")
+	if end < 0 {
+		end = len(rest)
+	}
+	raw := rest[:end]
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		t.Fatalf("lock holder start time %q in stderr %q is not RFC3339: %v", raw, stderr, err)
+	}
+	if _, offset := parsed.Zone(); offset != startupFixedOffsetSeconds {
+		t.Errorf("lock holder start time %q has UTC offset %d, want %d for TZ=%s", raw, offset, startupFixedOffsetSeconds, startupFixedTZ)
+	}
+	if parsed.Before(startBefore.Add(-startupStartTimeTolerance)) || parsed.After(startAfter.Add(startupStartTimeTolerance)) {
+		t.Errorf("lock holder start time %q is outside the real start window %s to %s",
+			raw, startBefore.Format(time.RFC3339Nano), startAfter.Format(time.RFC3339Nano))
+	}
+}
+
 func startupWait(t *testing.T, timeout time.Duration, what string, check func() (bool, string)) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -266,11 +299,13 @@ func TestStartupSingleton(t *testing.T) {
 	t.Parallel()
 
 	f := newProcessFixture(t)
-	first := f.startServeReady(t)
+	startBefore := time.Now()
+	first := f.startServeReadyWithEnv(t, startupFixedEnv())
 	firstPID := first.cmd.Process.Pid
-	firstLock := f.waitStartupLock(t, firstPID)
+	f.waitStartupLock(t, firstPID)
+	startAfter := time.Now()
 
-	second := f.start(t, "serve", "--config", f.configPath)
+	second := f.startWithEnv(t, startupFixedEnv(), "serve", "--config", f.configPath)
 	secondResult := second.waitExit(t, processExitTimeout)
 	if secondResult.Code != 1 || secondResult.Signal != 0 {
 		t.Fatalf("second devflow serve exited %s, want exit code 1; stderr:\n%s",
@@ -280,15 +315,15 @@ func TestStartupSingleton(t *testing.T) {
 		t.Errorf("second devflow serve stdout = %q, want empty", secondResult.Stdout)
 	}
 	for _, want := range []string{
-		"数据目录正被另一个服务占用",
-		fmt.Sprintf("进程 %d", firstPID),
-		clock.Local(firstLock.StartedAt).Format(time.RFC3339),
+		"data directory is in use by another service",
+		fmt.Sprintf("process %d", firstPID),
 		filepath.Join(f.dataDir, "devflow.lock"),
 	} {
 		if !strings.Contains(secondResult.Stderr, want) {
 			t.Errorf("second devflow serve stderr %q does not contain %q", secondResult.Stderr, want)
 		}
 	}
+	startupAssertLockStartTime(t, secondResult.Stderr, startBefore, startAfter)
 
 	if first.isDone() {
 		t.Fatal("first devflow serve exited after the second was refused")
@@ -303,6 +338,7 @@ func TestStartupSingleton(t *testing.T) {
 		t.Fatalf("first devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 }
 
 // TestStartupStaleLockAfterSIGKILL checks that a lock file left by a killed
@@ -329,6 +365,7 @@ func TestStartupStaleLockAfterSIGKILL(t *testing.T) {
 		t.Fatalf("restarted devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 }
 
 // TestStartupLockBeforeConfig checks that an occupied lock reports a lock
@@ -338,30 +375,32 @@ func TestStartupLockBeforeConfig(t *testing.T) {
 	t.Parallel()
 
 	f := newProcessFixture(t)
-	first := f.startServeReady(t)
+	startBefore := time.Now()
+	first := f.startServeReadyWithEnv(t, startupFixedEnv())
 	firstPID := first.cmd.Process.Pid
-	firstLock := f.waitStartupLock(t, firstPID)
+	f.waitStartupLock(t, firstPID)
+	startAfter := time.Now()
 
 	const badAddress = "not-this-host.invalid:40700"
 	oldAddress := "address: " + strconv.Quote(f.config.Address)
 	newAddress := "address: " + strconv.Quote(badAddress)
 	f.replaceStartupConfig(t, oldAddress, newAddress)
 
-	blocked := f.start(t, "serve", "--config", f.configPath)
+	blocked := f.startWithEnv(t, startupFixedEnv(), "serve", "--config", f.configPath)
 	blockedResult := blocked.waitExit(t, processExitTimeout)
 	if blockedResult.Code != 1 || blockedResult.Signal != 0 {
 		t.Fatalf("locked devflow serve with invalid config exited %s, want exit code 1; stderr:\n%s",
 			exitDescription(blockedResult.Code, blockedResult.Signal), strings.TrimRight(blockedResult.Stderr, "\n"))
 	}
 	for _, want := range []string{
-		"数据目录正被另一个服务占用",
-		fmt.Sprintf("进程 %d", firstPID),
-		clock.Local(firstLock.StartedAt).Format(time.RFC3339),
+		"data directory is in use by another service",
+		fmt.Sprintf("process %d", firstPID),
 	} {
 		if !strings.Contains(blockedResult.Stderr, want) {
 			t.Errorf("locked devflow serve stderr %q does not contain %q", blockedResult.Stderr, want)
 		}
 	}
+	startupAssertLockStartTime(t, blockedResult.Stderr, startBefore, startAfter)
 	for _, unwanted := range []string{"http.listeners.main.address", badAddress} {
 		if strings.Contains(blockedResult.Stderr, unwanted) {
 			t.Errorf("locked devflow serve reported configuration problem %q while the lock was held: %s", unwanted, blockedResult.Stderr)
@@ -373,8 +412,9 @@ func TestStartupLockBeforeConfig(t *testing.T) {
 		t.Fatalf("first devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 
-	unlocked := f.start(t, "serve", "--config", f.configPath)
+	unlocked := f.startWithEnv(t, startupFixedEnv(), "serve", "--config", f.configPath)
 	unlockedResult := unlocked.waitExit(t, processExitTimeout)
 	if unlockedResult.Code != 2 || unlockedResult.Signal != 0 {
 		t.Fatalf("unlocked devflow serve with invalid config exited %s, want exit code 2; stderr:\n%s",
@@ -383,7 +423,7 @@ func TestStartupLockBeforeConfig(t *testing.T) {
 	for _, want := range []string{
 		"http.listeners.main.address",
 		badAddress,
-		"主机部分必须是 IP 地址、localhost 或本机主机名",
+		"the host must be an IP address, localhost, or the local hostname",
 	} {
 		if !strings.Contains(unlockedResult.Stderr, want) {
 			t.Errorf("unlocked devflow serve stderr %q does not contain %q", unlockedResult.Stderr, want)
@@ -410,7 +450,7 @@ func TestStartupConfigErrors(t *testing.T) {
 			want: []string{
 				"http.listeners.main.address",
 				"not-this-host.invalid:40700",
-				"主机部分必须是 IP 地址、localhost 或本机主机名",
+				"the host must be an IP address, localhost, or the local hostname",
 			},
 		},
 		{
@@ -422,15 +462,15 @@ func TestStartupConfigErrors(t *testing.T) {
 				newRules := "rules: " + strconv.Quote(missing)
 				f.replaceStartupConfig(t, oldRules, newRules)
 			},
-			want: []string{"reconcile.rules", "missing-rules.yaml", "文件不存在"},
+			want: []string{"reconcile.rules", "missing-rules.yaml", "file does not exist"},
 		},
 		{
 			name: "unknown key",
 			mutate: func(t *testing.T, f *processFixture) {
 				t.Helper()
-				f.appendStartupConfig(t, "unknown-key: 1\n")
+				f.appendStartupConfig(t, "unknown-key: sentinel-937\n")
 			},
-			want: []string{"unknown-key", "1", "不认识的键"},
+			want: []string{"unknown-key", "sentinel-937", "unknown key"},
 		},
 		{
 			name: "zero write timeout",
@@ -439,7 +479,7 @@ func TestStartupConfigErrors(t *testing.T) {
 				oldTimeout := "write-timeout: " + f.config.WriteTimeout.String()
 				f.replaceStartupConfig(t, oldTimeout, "write-timeout: 0s")
 			},
-			want: []string{"http.listeners.main.write-timeout", "0s", "必须大于零"},
+			want: []string{"http.listeners.main.write-timeout", "0s", "must be greater than zero"},
 		},
 	}
 
@@ -543,6 +583,7 @@ func TestStartupRulesFile(t *testing.T) {
 		t.Fatalf("devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 
 	otherRulesPath := filepath.Join(rulesDir, "other-rules.yaml")
 	writeStartupRules(t, otherRulesPath, startupRulesWithLimit("1h"))
@@ -566,6 +607,7 @@ func TestStartupRulesFile(t *testing.T) {
 		t.Fatalf("restarted devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 }
 
 // TestStartupPortInUse checks that a port already in use makes serve exit 1.
@@ -585,7 +627,7 @@ func TestStartupPortInUse(t *testing.T) {
 		t.Fatalf("devflow serve with an occupied port exited %s, want exit code 1; stderr:\n%s",
 			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 	}
-	for _, want := range []string{f.address, "已被占用"} {
+	for _, want := range []string{f.address, "already in use"} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr %q does not contain %q", res.Stderr, want)
 		}
@@ -633,6 +675,7 @@ func TestStartupEnvironmentIgnored(t *testing.T) {
 		t.Fatalf("devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 }
 
 // TestStartupProjectAddSuccess checks that devflow project add registers a
@@ -652,7 +695,7 @@ func TestStartupProjectAddSuccess(t *testing.T) {
 	if res.Stderr != "" {
 		t.Errorf("devflow project add stderr = %q, want empty", res.Stderr)
 	}
-	const wantOutput = "已登记项目 example/app，目标分支 main\n"
+	const wantOutput = "Registered project example/app with target branch main\n"
 	if res.Stdout != wantOutput {
 		t.Errorf("devflow project add stdout = %q, want %q", res.Stdout, wantOutput)
 	}
@@ -662,6 +705,7 @@ func TestStartupProjectAddSuccess(t *testing.T) {
 		t.Fatalf("devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 }
 
 // TestStartupProjectAddServiceNotRunning checks that project add exits 1 and
@@ -679,7 +723,7 @@ func TestStartupProjectAddServiceNotRunning(t *testing.T) {
 	if res.Stdout != "" {
 		t.Errorf("devflow project add stdout = %q, want empty", res.Stdout)
 	}
-	for _, want := range []string{f.address, "服务没有运行"} {
+	for _, want := range []string{f.address, "the devflow service is not running"} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr %q does not contain %q", res.Stderr, want)
 		}
@@ -720,4 +764,5 @@ func TestStartupHostGuard(t *testing.T) {
 		t.Fatalf("devflow serve exited %s on SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(stopResult.Code, stopResult.Signal), strings.TrimRight(stopResult.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopResult)
 }

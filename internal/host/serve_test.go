@@ -10,8 +10,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 // TestServeInvalidDataDir checks that a data directory DataDirOf rejects exits 2 and an unusable one exits 1.
@@ -24,7 +22,7 @@ func TestServeInvalidDataDir(t *testing.T) {
 		configPath := serveTestWriteFile(t, filepath.Join(dir, "config.yaml"),
 			fmt.Sprintf("host:\n  data-dir: relative/data\nreconcile:\n  rules: %s\n", strconv.Quote(rules)))
 		result := serveTestRun("serve", "--config", configPath)
-		serveTestAssertError(t, result, 2, "host.data-dir", "relative/data", "必须是绝对路径或以 ~/ 开头")
+		serveTestAssertError(t, result, 2, "host.data-dir", "relative/data", "must be an absolute path or start with ~/")
 		if got := strings.Count(result.stderr, "host.data-dir"); got != 1 {
 			t.Errorf("host.data-dir appears %d times in stderr %q, want once", got, result.stderr)
 		}
@@ -32,13 +30,13 @@ func TestServeInvalidDataDir(t *testing.T) {
 
 	t.Run("unusable data directory", func(t *testing.T) {
 		dir := t.TempDir()
-		blocker := serveTestWriteFile(t, filepath.Join(dir, "blocker"), "不是目录")
+		blocker := serveTestWriteFile(t, filepath.Join(dir, "blocker"), "not a directory")
 		dataDir := filepath.Join(blocker, "data")
 		rules := serveTestRules(t, dir)
 		configPath := serveTestWriteFile(t, filepath.Join(dir, "config.yaml"),
 			fmt.Sprintf("host:\n  data-dir: %s\nreconcile:\n  rules: %s\n", strconv.Quote(dataDir), strconv.Quote(rules)))
 		result := serveTestRun("serve", "--config", configPath)
-		serveTestAssertError(t, result, 1, "数据目录", dataDir)
+		serveTestAssertError(t, result, 1, "data directory", dataDir)
 		assertSingleExplanation(t, result.stderr, dataDir)
 	})
 }
@@ -82,9 +80,9 @@ func serveTestAssertError(t *testing.T, result serveTestResult, code int, wants 
 	if result.stderr == "" {
 		t.Error("stderr is empty, want an error message")
 	}
-	first, _ := utf8.DecodeRuneInString(result.stderr)
-	if !unicode.Is(unicode.Han, first) {
-		t.Errorf("stderr %q does not start with Chinese", result.stderr)
+	first := result.stderr[0]
+	if first < 0x20 || first > 0x7e {
+		t.Errorf("stderr %q does not start with ASCII text", result.stderr)
 	}
 	if strings.HasPrefix(result.stderr, "Error:") || strings.Contains(result.stderr, "\nError:") {
 		t.Errorf("stderr %q carries a raw program error prefix", result.stderr)
@@ -100,8 +98,8 @@ type serveTestWriterFunc func([]byte) (int, error)
 
 func (f serveTestWriterFunc) Write(p []byte) (int, error) { return f(p) }
 
-// TestServeWritesStderrDirectly checks that a startup failure reaches the
-// output immediately and the returned error carries only the exit code.
+// TestServeWritesStderrDirectly checks that a startup failure is written to the
+// given stderr writer once and the returned error carries only the exit code.
 func TestServeWritesStderrDirectly(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
@@ -129,7 +127,7 @@ func TestServeWritesStderrDirectly(t *testing.T) {
 
 	t.Run("startup failure", func(t *testing.T) {
 		dir := t.TempDir()
-		blocker := serveTestWriteFile(t, filepath.Join(dir, "blocker"), "不是目录")
+		blocker := serveTestWriteFile(t, filepath.Join(dir, "blocker"), "not a directory")
 		dataDir := filepath.Join(blocker, "data")
 		rules := serveTestRules(t, dir)
 		configPath := serveTestWriteFile(t, filepath.Join(dir, "config.yaml"),
@@ -150,6 +148,58 @@ func TestServeWritesStderrDirectly(t *testing.T) {
 	})
 }
 
+// TestServeWritesStderrWhileRunning checks that a line serve's start writes to
+// StartOptions.Stderr is readable before the stop signal is sent.
+func TestServeWritesStderrWhileRunning(t *testing.T) {
+	dir := t.TempDir()
+	configPath := serveTestWriteFile(t, filepath.Join(dir, "config.yaml"),
+		fmt.Sprintf("host:\n  data-dir: %s\n", strconv.Quote(filepath.Join(dir, "data"))))
+	lines := make(chan string, 1)
+	stderr := serveTestWriterFunc(func(p []byte) (int, error) {
+		select {
+		case lines <- string(p):
+		default:
+		}
+		return len(p), nil
+	})
+	previous := serveStart
+	serveStart = func(_ context.Context, o StartOptions) (stopper, error) {
+		if _, err := fmt.Fprintln(o.Stderr, "line written during start"); err != nil {
+			return nil, err
+		}
+		return &signalsFakeStopper{}, nil
+	}
+	t.Cleanup(func() { serveStart = previous })
+
+	result := make(chan error, 1)
+	go func() { result <- serve(configPath, stderr) }()
+
+	select {
+	case line := <-lines:
+		if line != "line written during start\n" {
+			t.Errorf("stderr = %q, want the line written during start", line)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not forward a line written during start while it was running")
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("serve returned %v before the stop signal", err)
+	default:
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("sending SIGTERM to the test process: %v", err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("serve returned %v after SIGTERM, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return after SIGTERM")
+	}
+}
+
 // TestRunUntilStoppedWritesStderrWhileRunning checks that a line written
 // during start can be read while the service is still running.
 func TestRunUntilStoppedWritesStderrWhileRunning(t *testing.T) {
@@ -163,18 +213,18 @@ func TestRunUntilStoppedWritesStderrWhileRunning(t *testing.T) {
 	t.Cleanup(func() { close(signals) })
 	fake := &signalsFakeStopper{}
 	start := func(_ context.Context, o StartOptions) (stopper, error) {
-		_, _ = fmt.Fprintln(o.Stderr, "启动期间写入的一句话")
+		_, _ = fmt.Fprintln(o.Stderr, "a line written during start")
 		return fake, nil
 	}
 	run := startSignalsRun(start, StartOptions{Stderr: stderr}, signals)
 
 	select {
 	case line := <-lines:
-		if line != "启动期间写入的一句话\n" {
+		if line != "a line written during start\n" {
 			t.Errorf("stderr = %q, want the line written during start", line)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("Start 期间写入的话在服务仍在运行时读不到")
+		t.Fatal("a line written during start cannot be read while the service is still running")
 	}
 	select {
 	case code := <-run.result:

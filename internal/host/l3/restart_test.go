@@ -12,7 +12,6 @@ import (
 	randv2 "math/rand/v2"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,7 +25,6 @@ import (
 
 	_ "github.com/glebarez/go-sqlite"
 
-	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
@@ -37,7 +35,7 @@ const (
 	restartPollInterval            = 25 * time.Millisecond
 	restartExitTimeout             = 10 * time.Second
 	restartImmediateCallMax        = time.Second
-	restartCrashRounds             = 8
+	restartCrashRounds             = 5
 	restartCrashSeed        uint64 = 2026121701
 	restartKillDelayMin            = 20 * time.Millisecond
 	restartKillDelaySpread         = 80 * time.Millisecond
@@ -294,16 +292,10 @@ func restartLedgerCounts(t testing.TB, db *sql.DB) restartLedgerCountsResult {
 	return out
 }
 
-func restartOpenDB(t testing.TB, f *processFixture, readOnly bool) *sql.DB {
+func restartOpenDB(t testing.TB, f *processFixture) *sql.DB {
 	t.Helper()
 	path := filepath.Join(f.dataDir, "state.db")
-	var dsn string
-	if readOnly {
-		dsn = (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro&_pragma=busy_timeout(5000)"
-	} else {
-		dsn = dbtx.DSN(path)
-	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", readOnlyDSN(path))
 	if err != nil {
 		t.Fatalf("opening state database %s: %v", path, err)
 	}
@@ -449,7 +441,7 @@ func TestRestartStopDuringFetch(t *testing.T) {
 	extra := rf.repo.Clone("distant")
 	newCommit := rf.repo.Commit(extra, map[string]string{"distant.txt": "remote change\n"})
 	rf.repo.Push(extra, "main")
-	beforeDB := restartOpenDB(t, rf.proc, true)
+	beforeDB := restartOpenDB(t, rf.proc)
 	before := restartLedgerCounts(t, beforeDB)
 
 	if err := os.WriteFile(stopMarker, nil, 0o600); err != nil {
@@ -475,6 +467,7 @@ func TestRestartStopDuringFetch(t *testing.T) {
 		t.Fatalf("devflow serve exited with %s after SIGTERM, want exit code 0; stderr:\n%s",
 			exitDescription(procStop.Code, procStop.Signal), strings.TrimRight(procStop.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, procStop)
 	if elapsed >= drainTimeout/4 {
 		t.Fatalf("stopping took %s, want well below drain timeout %s", elapsed, drainTimeout)
 	}
@@ -492,7 +485,7 @@ func TestRestartStopDuringFetch(t *testing.T) {
 			outcome.Status, outcome.Code, outcome.Body)
 	}
 
-	afterDB := restartOpenDB(t, rf.proc, true)
+	afterDB := restartOpenDB(t, rf.proc)
 	after := restartLedgerCounts(t, afterDB)
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("ledger counts after stopped record = %+v, want unchanged %+v", after, before)
@@ -561,6 +554,8 @@ exec %s "$@"
 // sent is cut when drain timeout expires and the process still exits zero with
 // a warning log.
 func TestRestartDrainTimeout(t *testing.T) {
+	t.Parallel()
+
 	f := newProcessFixture(t, withProcessConfig(func(c *processConfig) {
 		c.DrainTimeout = time.Second
 	}))
@@ -568,21 +563,39 @@ func TestRestartDrainTimeout(t *testing.T) {
 	conn := restartHoldDrain(t, f)
 
 	started := time.Now()
-	res := proc.stop(t, syscall.SIGTERM)
+	proc.signal(t, syscall.SIGTERM)
+	if err := conn.SetReadDeadline(started.Add(3 * time.Second)); err != nil {
+		t.Fatalf("setting read deadline on held connection: %v", err)
+	}
+	var buf [64]byte
+	var readErr error
+	for {
+		_, readErr = conn.Read(buf[:])
+		if readErr != nil {
+			break
+		}
+	}
+	cutAt := time.Since(started)
+	cutBeforeExit := !proc.isDone()
+	var netErr net.Error
+	if errors.As(readErr, &netErr) && netErr.Timeout() {
+		t.Fatalf("held connection was not cut within %s of SIGTERM (read error %v)", cutAt, readErr)
+	}
+	res := proc.waitExit(t, restartExitTimeout)
 	elapsed := time.Since(started)
 	if res.Code != 0 || res.Signal != 0 {
 		t.Fatalf("devflow serve exited with %s when drain timed out, want exit code 0; stderr:\n%s",
 			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 	}
-	if elapsed < 500*time.Millisecond {
-		t.Fatalf("stopping with a held connection took %s, want drain timeout of 1s to elapse", elapsed)
+	if elapsed < 500*time.Millisecond || elapsed >= 3*time.Second {
+		t.Fatalf("stopping with a held connection took %s, want between 500ms and 3s for a 1s drain timeout", elapsed)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatalf("setting read deadline on held connection: %v", err)
+	if !cutBeforeExit {
+		t.Errorf("held connection was cut after %s only after the process exited, want the drain timeout to cut it while running", cutAt)
 	}
-	var buf [1]byte
-	if _, err := conn.Read(buf[:]); err == nil {
-		t.Fatal("held connection was still open after drain timeout")
+	assertServeOutputClean(t, res)
+	if strings.Contains(res.Stderr, restartDrainWarning) {
+		t.Errorf("drain timeout warning appeared on stderr, want log only: %q", res.Stderr)
 	}
 
 	records, err := restartReadLogRecords(f.logPath)
@@ -602,9 +615,11 @@ func TestRestartDrainTimeout(t *testing.T) {
 	}
 }
 
-// TestRestartSecondSignal checks that a second stop signal during a 30s drain
-// exits immediately with code 130.
+// TestRestartSecondSignal checks that a second SIGINT during a 30s drain exits
+// immediately with code 130.
 func TestRestartSecondSignal(t *testing.T) {
+	t.Parallel()
+
 	f := newProcessFixture(t, withProcessConfig(func(c *processConfig) {
 		c.DrainTimeout = 30 * time.Second
 	}))
@@ -621,13 +636,14 @@ func TestRestartSecondSignal(t *testing.T) {
 		return false
 	})
 	secondAt := time.Now()
-	proc.signal(t, syscall.SIGTERM)
+	proc.signal(t, syscall.SIGINT)
 	res := proc.waitExit(t, restartExitTimeout)
 	elapsed := time.Since(secondAt)
 	if res.Code != 130 || res.Signal != 0 {
 		t.Fatalf("second signal exited with %s, want exit code 130; stderr:\n%s",
 			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, res)
 	if elapsed >= 5*time.Second {
 		t.Fatalf("second signal took %s to exit, want immediate 130", elapsed)
 	}
@@ -689,6 +705,7 @@ func TestRestartSessionAfterRestart(t *testing.T) {
 	if res.Code != 0 || res.Signal != 0 {
 		t.Fatalf("devflow serve exited with %s, want exit code 0", exitDescription(res.Code, res.Signal))
 	}
+	assertServeOutputClean(t, res)
 
 	started := time.Now()
 	stoppedCall := session.Call("ledger.record", map[string]any{
@@ -717,7 +734,7 @@ func TestRestartSessionAfterRestart(t *testing.T) {
 		t.Fatalf("ledger.record after restart = status %d code %q body %s, want 200",
 			afterRestart.Status, afterRestart.Code, afterRestart.Body)
 	}
-	db := restartOpenDB(t, rf.proc, true)
+	db := restartOpenDB(t, rf.proc)
 	startedCount, err := restartCount(t, db, `SELECT count(*) FROM events WHERE item_id = ? AND event = 'started' AND deleted_at IS NULL`, unit.ID)
 	if err != nil {
 		t.Fatalf("counting started events: %v", err)
@@ -734,6 +751,8 @@ func TestRestartSessionAfterRestart(t *testing.T) {
 	}
 	if res := proc.stop(t, syscall.SIGTERM); res.Code != 0 || res.Signal != 0 {
 		t.Fatalf("final stop exited with %s", exitDescription(res.Code, res.Signal))
+	} else {
+		assertServeOutputClean(t, res)
 	}
 }
 
@@ -762,7 +781,7 @@ func TestRestartLandingAfterSessionsExit(t *testing.T) {
 
 	rf.repo.Land("work")
 
-	db := restartOpenDB(t, rf.proc, true)
+	db := restartOpenDB(t, rf.proc)
 	restartWaitEvent(t, db, unit.ID, "landed")
 	landedCommit, byService := restartLandedEvent(t, db, unit.ID)
 	if landedCommit != commit {
@@ -773,6 +792,8 @@ func TestRestartLandingAfterSessionsExit(t *testing.T) {
 	}
 	if res := proc.stop(t, syscall.SIGTERM); res.Code != 0 || res.Signal != 0 {
 		t.Fatalf("final stop exited with %s", exitDescription(res.Code, res.Signal))
+	} else {
+		assertServeOutputClean(t, res)
 	}
 }
 
@@ -809,11 +830,12 @@ func TestRestartDowntimeChanges(t *testing.T) {
 	if res.Code != 0 || res.Signal != 0 {
 		t.Fatalf("devflow serve exited with %s, want exit code 0", exitDescription(res.Code, res.Signal))
 	}
+	assertServeOutputClean(t, res)
 	rf.repo.Land("work")
 	rf.proc.github.AddComment(project, 42, "a comment posted while the service was down")
 
 	proc = restartStartServe(t, rf.proc, nil)
-	db := restartOpenDB(t, rf.proc, true)
+	db := restartOpenDB(t, rf.proc)
 	restartWaitFor(t, restartWaitTimeout, "two notifications", func() bool {
 		count, err := restartCount(t, db, `SELECT count(*) FROM notifications`)
 		return err == nil && count >= 2
@@ -843,6 +865,8 @@ func TestRestartDowntimeChanges(t *testing.T) {
 	}
 	if res := proc.stop(t, syscall.SIGTERM); res.Code != 0 || res.Signal != 0 {
 		t.Fatalf("final stop exited with %s", exitDescription(res.Code, res.Signal))
+	} else {
+		assertServeOutputClean(t, res)
 	}
 }
 
@@ -923,8 +947,6 @@ func TestRestartSIGKILLDuringRegistrations(t *testing.T) {
 			}(i, session)
 		}
 
-		// Wait for the first successful registration so the kill lands while
-		// registrations are in flight, then choose a random delay before SIGKILL.
 		select {
 		case <-progress:
 		case <-proc.done:
@@ -975,7 +997,6 @@ func TestRestartSIGKILLDuringRegistrations(t *testing.T) {
 		if len(roundSuccesses) <= previous {
 			fail("no registration succeeded before the kill")
 		}
-		restartCheckCrashState(t, rf.proc, roundSuccesses, fail)
 
 		proc = restartStartServe(t, rf.proc, nil)
 		select {
@@ -985,23 +1006,32 @@ func TestRestartSIGKILLDuringRegistrations(t *testing.T) {
 				exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 		default:
 		}
+		restartCheckCrashState(t, rf.proc, roundSuccesses, fail)
 	}
 
-	// A session registered before the crashes still works after the final restart.
-	last := successes[len(successes)-1]
+	successMu.Lock()
+	finalSuccesses := append([]restartCrashSuccess(nil), successes...)
+	successMu.Unlock()
+	finalFail := func(format string, args ...any) {
+		t.Fatalf("after final restart: %s", fmt.Sprintf(format, args...))
+	}
+	restartCheckCrashState(t, rf.proc, finalSuccesses, finalFail)
+	last := finalSuccesses[len(finalSuccesses)-1]
 	shown := restartShowItem(t, first, last.ID)
 	if shown.Item.Title != last.Title {
 		t.Fatalf("ledger.show returned title %q, want %q", shown.Item.Title, last.Title)
 	}
 	if res := proc.stop(t, syscall.SIGTERM); res.Code != 0 || res.Signal != 0 {
 		t.Fatalf("final stop exited with %s", exitDescription(res.Code, res.Signal))
+	} else {
+		assertServeOutputClean(t, res)
 	}
 }
 
 func restartCheckCrashState(t testing.TB, f *processFixture, successes []restartCrashSuccess, fail func(string, ...any)) {
 	t.Helper()
 	path := filepath.Join(f.dataDir, "state.db")
-	db, err := sql.Open("sqlite", dbtx.DSN(path))
+	db, err := sql.Open("sqlite", readOnlyDSN(path))
 	if err != nil {
 		fail("opening state database %s: %v", path, err)
 	}

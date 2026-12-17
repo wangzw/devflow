@@ -155,7 +155,7 @@ log:
 		strconv.Quote(f.config.LogLevel),
 	)
 	if err := os.WriteFile(f.configPath, []byte(content), 0o600); err != nil {
-		t.Fatalf("写入测试配置 %s：%v", f.configPath, err)
+		t.Fatalf("write test config %s: %v", f.configPath, err)
 	}
 }
 
@@ -163,11 +163,11 @@ func repositoryRulesPath(t testing.TB) string {
 	t.Helper()
 	root := repositoryRoot()
 	if root == "" {
-		t.Fatal("无法定位仓库根目录")
+		t.Fatal("cannot locate the repository root")
 	}
 	path := filepath.Join(root, "skills", "devflow-workflow", "rules.yaml")
 	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("找不到仓库的规则文件 %s：%v", path, err)
+		t.Fatalf("find repository rules file %s: %v", path, err)
 	}
 	return path
 }
@@ -253,7 +253,7 @@ func (f *processFixture) startWithEnv(t testing.TB, extraEnv []string, args ...s
 	cmd.Stderr = &p.stderr
 	if err := cmd.Start(); err != nil {
 		p.cancelDone()
-		t.Fatalf("启动 devflow %v 失败：%v", args, err)
+		t.Fatalf("start devflow %v: %v", args, err)
 	}
 	go func() {
 		_ = cmd.Wait()
@@ -283,7 +283,7 @@ func (f *processFixture) startServeReady(t testing.TB) *testProcess {
 	p := f.startServe(t)
 	res := p.waitReady(t, f.readyURL())
 	if !res.Ready {
-		t.Fatalf("devflow serve 没有就绪就退出：%s\n标准错误：\n%s",
+		t.Fatalf("devflow serve exited before becoming ready: %s\nstderr:\n%s",
 			exitDescription(res.ExitCode, res.ExitSignal), strings.TrimRight(res.Stderr, "\n"))
 	}
 	return p
@@ -355,20 +355,20 @@ func (p *testProcess) exitResult() exitResult {
 }
 
 func (p *testProcess) raceExitMessage(stderr string) string {
-	return fmt.Sprintf("devflow 子进程 %d 以退出码 %d 结束：Go 竞态检测报告了数据竞争\n标准错误：\n%s",
+	return fmt.Sprintf("devflow subprocess %d exited with code %d: the Go race detector reported a data race\nstderr:\n%s",
 		p.cmd.Process.Pid, processRaceExitCode, strings.TrimRight(stderr, "\n"))
 }
 
 func exitDescription(code int, sig syscall.Signal) string {
 	if sig != 0 {
-		return fmt.Sprintf("退出码 %d（信号 %s）", code, sig)
+		return fmt.Sprintf("exit code %d (signal %s)", code, sig)
 	}
-	return fmt.Sprintf("退出码 %d", code)
+	return fmt.Sprintf("exit code %d", code)
 }
 
 func lastAttempt(last string) string {
 	if last == "" {
-		return "无"
+		return "none"
 	}
 	return last
 }
@@ -376,7 +376,7 @@ func lastAttempt(last string) string {
 func (p *testProcess) waitExit(t testing.TB, timeout time.Duration) exitResult {
 	t.Helper()
 	if !p.waitDone(timeout) {
-		t.Fatalf("等待 devflow %v 退出超过 %s", p.cmd.Args, timeout)
+		t.Fatalf("waiting for devflow %v to exit exceeded %s", p.cmd.Args, timeout)
 	}
 	res := p.exitResult()
 	if res.Code == processRaceExitCode {
@@ -388,7 +388,7 @@ func (p *testProcess) waitExit(t testing.TB, timeout time.Duration) exitResult {
 func (p *testProcess) readyExit(t testing.TB) readyResult {
 	t.Helper()
 	if !p.isDone() {
-		t.Fatal("devflow 子进程还没有退出")
+		t.Fatal("devflow subprocess has not exited")
 	}
 	stderr := p.stderr.String()
 	if p.exitCode == processRaceExitCode {
@@ -421,14 +421,14 @@ func (p *testProcess) waitReady(t testing.TB, readyURL string) readyResult {
 			if p.isDone() {
 				return p.readyExit(t)
 			}
-			t.Fatalf("等待 %s 就绪超过 %s（最后一次尝试：%s）", readyURL, processReadyTimeout, lastAttempt(last))
+			t.Fatalf("waiting for %s to become ready exceeded %s (last attempt: %s)", readyURL, processReadyTimeout, lastAttempt(last))
 		}
 
 		attemptCtx, cancelAttempt := context.WithTimeout(waitCtx, processProbeTimeout)
 		req, reqErr := http.NewRequestWithContext(attemptCtx, http.MethodGet, readyURL, nil)
 		if reqErr != nil {
 			cancelAttempt()
-			t.Fatalf("构造 /ready 请求失败：%v", reqErr)
+			t.Fatalf("build /ready request: %v", reqErr)
 		}
 		resp, err := client.Do(req)
 		if err == nil {
@@ -451,7 +451,7 @@ func (p *testProcess) waitReady(t testing.TB, readyURL string) readyResult {
 			if p.isDone() {
 				return p.readyExit(t)
 			}
-			t.Fatalf("等待 %s 就绪超过 %s（最后一次尝试：%s）", readyURL, processReadyTimeout, lastAttempt(last))
+			t.Fatalf("waiting for %s to become ready exceeded %s (last attempt: %s)", readyURL, processReadyTimeout, lastAttempt(last))
 		}
 
 		timer := time.NewTimer(processPollInterval)
@@ -469,9 +469,9 @@ func (p *testProcess) signal(t testing.TB, sig os.Signal) {
 	t.Helper()
 	if err := p.cmd.Process.Signal(sig); err != nil {
 		if errors.Is(err, os.ErrProcessDone) || p.isDone() {
-			t.Fatalf("devflow 子进程已经退出，不能再发送信号 %s", sig)
+			t.Fatalf("devflow subprocess already exited; cannot send signal %s", sig)
 		}
-		t.Fatalf("向 devflow 子进程发送信号 %s 失败：%v", sig, err)
+		t.Fatalf("send signal %s to devflow subprocess: %v", sig, err)
 	}
 }
 
@@ -490,30 +490,53 @@ func (p *testProcess) cleanup(t testing.TB) {
 		_ = p.cmd.Process.Kill()
 		stopped = p.waitDone(processCleanupTimeout)
 		if !stopped {
-			t.Errorf("结束 devflow 子进程 %d 超过 %s 仍未退出", pid, processCleanupTimeout)
+			t.Errorf("stopping devflow subprocess %d did not make it exit within %s", pid, processCleanupTimeout)
 		}
 	}
 	stderr := p.stderr.String()
 	if stopped && p.exitCode == processRaceExitCode {
 		t.Error(p.raceExitMessage(stderr))
 	}
-	if !t.Failed() {
-		return
-	}
 	if stderr == "" {
-		t.Logf("devflow 子进程 %d 的标准错误为空", pid)
+		t.Logf("devflow subprocess %d stderr is empty", pid)
 	} else {
-		t.Logf("devflow 子进程 %d 的标准错误：\n%s", pid, strings.TrimRight(stderr, "\n"))
+		t.Logf("devflow subprocess %d stderr:\n%s", pid, strings.TrimRight(stderr, "\n"))
 	}
 	tail, err := readLogTail(p.logPath, processLogTailBytes, processLogTailLines)
 	switch {
 	case err != nil:
-		t.Logf("读取 devflow 日志 %s 失败：%v", p.logPath, err)
+		t.Logf("read devflow log %s: %v", p.logPath, err)
 	case tail == "":
-		t.Logf("devflow 日志末尾（%s）：无", p.logPath)
+		t.Logf("devflow log tail (%s): none", p.logPath)
 	default:
-		t.Logf("devflow 日志末尾（%s）：\n%s", p.logPath, tail)
+		t.Logf("devflow log tail (%s):\n%s", p.logPath, tail)
 	}
+}
+
+var serveAllowedStderrLines = map[string]bool{
+	`config: sensitive item "db.sqlite.dsn" takes its value from the primary config source`:                true,
+	`config: sensitive item "db.sqlite.encryption-key" takes its value from its declared default`:          true,
+	`config: sensitive item "db.sqlite.encryption-retired-keys" takes its value from its declared default`: true,
+}
+
+func assertServeStderrAllowed(t *testing.T, stderr string) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimRight(stderr, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		if !serveAllowedStderrLines[line] {
+			t.Errorf("devflow serve stderr contains unexpected diagnostic %q", line)
+		}
+	}
+}
+
+func assertServeOutputClean(t *testing.T, res exitResult) {
+	t.Helper()
+	if res.Stdout != "" {
+		t.Errorf("devflow serve stdout = %q, want empty", res.Stdout)
+	}
+	assertServeStderrAllowed(t, res.Stderr)
 }
 
 func readLogTail(path string, maxBytes, maxLines int) (string, error) {
@@ -544,35 +567,35 @@ func TestProcessConfig(t *testing.T) {
 
 	defaultFixture := newProcessFixture(t)
 	if defaultFixture.github != nil {
-		t.Fatal("默认装置不应启动 FakeGitHub")
+		t.Fatal("the default fixture must not start FakeGitHub")
 	}
 	cfg, err := host.LoadConfig(defaultFixture.configPath)
 	if err != nil {
-		t.Fatalf("解析默认配置 %s：%v", defaultFixture.configPath, err)
+		t.Fatalf("load default config %s: %v", defaultFixture.configPath, err)
 	}
 	if cfg.DataDir != defaultFixture.dataDir {
-		t.Errorf("host.data-dir = %q，想要 %q", cfg.DataDir, defaultFixture.dataDir)
+		t.Errorf("host.data-dir = %q, want %q", cfg.DataDir, defaultFixture.dataDir)
 	}
 	if cfg.Address != defaultFixture.address {
-		t.Errorf("监听地址 = %q，想要 %q", cfg.Address, defaultFixture.address)
+		t.Errorf("listen address = %q, want %q", cfg.Address, defaultFixture.address)
 	}
 	hostPart, portText, err := net.SplitHostPort(cfg.Address)
 	if err != nil {
-		t.Fatalf("解析监听地址 %q：%v", cfg.Address, err)
+		t.Fatalf("split listen address %q: %v", cfg.Address, err)
 	}
 	if hostPart != "127.0.0.1" || portText != strconv.Itoa(defaultFixture.port) || portText == "40700" {
-		t.Errorf("监听地址 = %q，想要 127.0.0.1 上 testkit.Port 分配的 %d", cfg.Address, defaultFixture.port)
+		t.Errorf("listen address = %q, want 127.0.0.1 with port %d assigned by testkit.Port", cfg.Address, defaultFixture.port)
 	}
 	if cfg.Reconcile.Rules != repositoryRulesPath(t) {
-		t.Errorf("reconcile.rules = %q，想要仓库的 rules.yaml", cfg.Reconcile.Rules)
+		t.Errorf("reconcile.rules = %q, want the repository rules.yaml", cfg.Reconcile.Rules)
 	}
 	if cfg.External.GitHubAPI != defaultFixture.config.GitHubAPI || !strings.HasPrefix(cfg.External.GitHubAPI, "http://127.0.0.1:") {
-		t.Errorf("external.github-api = %q，想要本机没有人监听的地址", cfg.External.GitHubAPI)
+		t.Errorf("external.github-api = %q, want a local address with no listener", cfg.External.GitHubAPI)
 	}
 
 	otherRules := filepath.Join(t.TempDir(), "other-rules.yaml")
 	if writeErr := os.WriteFile(otherRules, []byte("version: 1\n"), 0o600); writeErr != nil {
-		t.Fatalf("写入另一份规则文件：%v", writeErr)
+		t.Fatalf("write another rules file: %v", writeErr)
 	}
 	custom := newProcessFixture(t,
 		withFakeGitHub(),
@@ -585,35 +608,35 @@ func TestProcessConfig(t *testing.T) {
 		}),
 	)
 	if custom.github == nil {
-		t.Fatal("withFakeGitHub 没有启动 FakeGitHub")
+		t.Fatal("withFakeGitHub did not start FakeGitHub")
 	}
 	if custom.dataDir == defaultFixture.dataDir || custom.configPath == defaultFixture.configPath || custom.port == defaultFixture.port {
-		t.Errorf("两个装置的目录或端口重复：%+v 与 %+v", defaultFixture, custom)
+		t.Errorf("two fixtures share a directory or port: %+v and %+v", defaultFixture, custom)
 	}
 	customCfg, err := host.LoadConfig(custom.configPath)
 	if err != nil {
-		t.Fatalf("解析自定义配置 %s：%v", custom.configPath, err)
+		t.Fatalf("load custom config %s: %v", custom.configPath, err)
 	}
 	if customCfg.External.GitHubAPI != custom.github.URL() {
-		t.Errorf("external.github-api = %q，想要 FakeGitHub 的 %q", customCfg.External.GitHubAPI, custom.github.URL())
+		t.Errorf("external.github-api = %q, want FakeGitHub %q", customCfg.External.GitHubAPI, custom.github.URL())
 	}
 	if customCfg.Reconcile.Rules != otherRules {
-		t.Errorf("reconcile.rules = %q，想要 %q", customCfg.Reconcile.Rules, otherRules)
+		t.Errorf("reconcile.rules = %q, want %q", customCfg.Reconcile.Rules, otherRules)
 	}
 	if customCfg.External.PollInterval != 200*time.Millisecond {
-		t.Errorf("external.poll-interval = %s，想要 200ms", customCfg.External.PollInterval)
+		t.Errorf("external.poll-interval = %s, want 200ms", customCfg.External.PollInterval)
 	}
 	if customCfg.Reconcile.Interval != 250*time.Millisecond {
-		t.Errorf("reconcile.interval = %s，想要 250ms", customCfg.Reconcile.Interval)
+		t.Errorf("reconcile.interval = %s, want 250ms", customCfg.Reconcile.Interval)
 	}
 	if customCfg.Reconcile.Grace != time.Second {
-		t.Errorf("reconcile.grace = %s，想要 1s", customCfg.Reconcile.Grace)
+		t.Errorf("reconcile.grace = %s, want 1s", customCfg.Reconcile.Grace)
 	}
 	if customCfg.Drain != 3*time.Second {
-		t.Errorf("http.listeners.main.drain-timeout = %s，想要 3s", customCfg.Drain)
+		t.Errorf("http.listeners.main.drain-timeout = %s, want 3s", customCfg.Drain)
 	}
 	if customCfg.DataDir != custom.dataDir {
-		t.Errorf("host.data-dir = %q，想要 %q", customCfg.DataDir, custom.dataDir)
+		t.Errorf("host.data-dir = %q, want %q", customCfg.DataDir, custom.dataDir)
 	}
 }
 
@@ -624,18 +647,18 @@ func TestProcessVersion(t *testing.T) {
 	f := newProcessFixture(t)
 	res := f.run(t, "version")
 	if res.Code != 0 {
-		t.Fatalf("devflow version 退出码 = %s，想要 0；标准错误：\n%s",
+		t.Fatalf("devflow version exit = %s, want exit code 0; stderr:\n%s",
 			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 	}
 	if res.Signal != 0 {
-		t.Errorf("devflow version 退出码 = 0，信号 = %s，想要正常退出", res.Signal)
+		t.Errorf("devflow version exit code = 0, signal = %s, want normal exit", res.Signal)
 	}
 	if res.Stderr != "" {
-		t.Errorf("devflow version 标准错误 = %q，想要空", res.Stderr)
+		t.Errorf("devflow version stderr = %q, want empty", res.Stderr)
 	}
 	lines := strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n")
 	if len(lines) != 1 || strings.TrimSpace(lines[0]) == "" {
-		t.Errorf("devflow version 输出 = %q，想要恰好一行版本号", res.Stdout)
+		t.Errorf("devflow version stdout = %q, want exactly one version line", res.Stdout)
 	}
 }
 
@@ -647,9 +670,24 @@ func TestProcessStartReadyStop(t *testing.T) {
 	p := f.startServeReady(t)
 	res := p.stop(t, syscall.SIGTERM)
 	if res.Code != 0 || res.Signal != 0 {
-		t.Fatalf("停止后 devflow serve 退出 = %s，想要退出码 0；标准错误：\n%s",
+		t.Fatalf("devflow serve exit after stop = %s, want exit code 0; stderr:\n%s",
 			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, res)
+}
+
+// TestProcessInterrupt checks that SIGINT stops devflow serve cleanly with exit code 0.
+func TestProcessInterrupt(t *testing.T) {
+	t.Parallel()
+
+	f := newProcessFixture(t)
+	p := f.startServeReady(t)
+	res := p.stop(t, syscall.SIGINT)
+	if res.Code != 0 || res.Signal != 0 {
+		t.Fatalf("devflow serve exited with %s on SIGINT, want exit code 0; stderr:\n%s",
+			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
+	}
+	assertServeOutputClean(t, res)
 }
 
 // TestProcessEarlyExit checks that a process exiting before readiness reports its exit code and stderr without waiting for the ready timeout.
@@ -663,18 +701,18 @@ func TestProcessEarlyExit(t *testing.T) {
 	res := p.waitReady(t, f.readyURL())
 	elapsed := time.Since(started)
 	if !res.Exited {
-		t.Fatalf("devflow serve 没有提前退出：%+v", res)
+		t.Fatalf("devflow serve did not exit early: %+v", res)
 	}
 	if res.ExitCode != 2 || res.ExitSignal != 0 {
-		t.Errorf("退出 = %s，想要退出码 2", exitDescription(res.ExitCode, res.ExitSignal))
+		t.Errorf("exit = %s, want exit code 2", exitDescription(res.ExitCode, res.ExitSignal))
 	}
 	if res.Stderr == "" {
-		t.Error("标准错误为空，想要配置文件的错误说明")
+		t.Error("stderr is empty, want a configuration file error message")
 	}
-	if !strings.Contains(res.Stderr, missingConfig) || !strings.Contains(res.Stderr, "不存在") {
-		t.Errorf("标准错误 %q 没有写明配置文件 %s 不存在", res.Stderr, missingConfig)
+	if !strings.Contains(res.Stderr, missingConfig) || !strings.Contains(res.Stderr, "does not exist") {
+		t.Errorf("stderr %q does not say configuration file %s does not exist", res.Stderr, missingConfig)
 	}
 	if elapsed >= processReadyTimeout/2 {
-		t.Errorf("提前退出用了 %s 才返回，没有立即得到退出码和标准错误（就绪等待上限 %s）", elapsed, processReadyTimeout)
+		t.Errorf("early exit took %s to return instead of reporting the exit code and stderr immediately (ready timeout %s)", elapsed, processReadyTimeout)
 	}
 }

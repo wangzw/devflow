@@ -18,17 +18,19 @@ type startResult struct {
 	err      error
 }
 
+var serveStart = func(ctx context.Context, o StartOptions) (stopper, error) {
+	instance, err := Start(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	return instance, nil
+}
+
 // serveUntilStopped starts the service, waits for a stop signal, stops it in
 // order, and returns the process exit code. It calls exit only when a second
 // stop signal arrives while stopping; production passes os.Exit.
 func serveUntilStopped(o StartOptions, signals <-chan os.Signal, exit func(int)) int {
-	return runUntilStopped(func(ctx context.Context, o StartOptions) (stopper, error) {
-		instance, err := Start(ctx, o)
-		if err != nil {
-			return nil, err
-		}
-		return instance, nil
-	}, o, signals, exit)
+	return runUntilStopped(serveStart, o, signals, exit)
 }
 
 // runUntilStopped runs start, waits for the first SIGTERM or SIGINT, stops the

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -216,6 +217,7 @@ func TestUpgradeCorruptDatabaseRebuildsLedger(t *testing.T) {
 	if stopRes.Code != 0 || stopRes.Signal != 0 {
 		t.Fatalf("stopping first service = %s, want exit code 0; stderr:\n%s", exitDescription(stopRes.Code, stopRes.Signal), strings.TrimRight(stopRes.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopRes)
 
 	corruptMiddlePage(t, dbPath)
 	corruptSnapshot := snapshotDurableFiles(t, dbPath)
@@ -228,12 +230,12 @@ func TestUpgradeCorruptDatabaseRebuildsLedger(t *testing.T) {
 	if failedRes.ExitCode != 1 || failedRes.ExitSignal != 0 {
 		t.Errorf("devflow serve with corrupt database exit = %s, want exit code 1", exitDescription(failedRes.ExitCode, failedRes.ExitSignal))
 	}
-	for _, want := range []string{dbPath, "state.db-wal", "state.db-shm", "移到别处", "空的账"} {
+	for _, want := range []string{dbPath, "state.db-wal", "state.db-shm", "Move", "empty ledger"} {
 		if !strings.Contains(failedRes.Stderr, want) {
 			t.Errorf("corrupt startup stderr %q does not contain %q", failedRes.Stderr, want)
 		}
 	}
-	assertSnapshotUnchanged(t, corruptSnapshot, "after failed startup on corrupt database")
+	assertSnapshotUnchanged(t, dbPath, corruptSnapshot, "after failed startup on corrupt database")
 
 	backupDir := filepath.Join(f.dir, "corrupt-backup")
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
@@ -342,6 +344,7 @@ func TestUpgradeCorruptDatabaseRebuildsLedger(t *testing.T) {
 	if stopRes.Code != 0 || stopRes.Signal != 0 {
 		t.Fatalf("stopping rebuilt service = %s, want exit code 0; stderr:\n%s", exitDescription(stopRes.Code, stopRes.Signal), strings.TrimRight(stopRes.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopRes)
 }
 
 // TestUpgradeUnknownMigrationRejected checks that a migration record the
@@ -356,6 +359,7 @@ func TestUpgradeUnknownMigrationRejected(t *testing.T) {
 	if stopRes.Code != 0 || stopRes.Signal != 0 {
 		t.Fatalf("stopping first service = %s, want exit code 0; stderr:\n%s", exitDescription(stopRes.Code, stopRes.Signal), strings.TrimRight(stopRes.Stderr, "\n"))
 	}
+	assertServeOutputClean(t, stopRes)
 
 	dbPath := filepath.Join(f.dataDir, "state.db")
 	const unknownModule = "future-module"
@@ -371,12 +375,12 @@ func TestUpgradeUnknownMigrationRejected(t *testing.T) {
 	if res.ExitCode != 1 || res.ExitSignal != 0 {
 		t.Errorf("devflow serve with unknown migration exit = %s, want exit code 1", exitDescription(res.ExitCode, res.ExitSignal))
 	}
-	for _, want := range []string{dbPath, unknownModule, unknownFile, "新版本"} {
+	for _, want := range []string{dbPath, unknownModule, unknownFile, "newer version"} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("unknown migration stderr %q does not contain %q", res.Stderr, want)
 		}
 	}
-	assertSnapshotUnchanged(t, before, "after rejected unknown migration")
+	assertSnapshotUnchanged(t, dbPath, before, "after rejected unknown migration")
 	if got := queryInt(t, f.dataDir, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", unknownModule, unknownFile); got != 1 {
 		t.Errorf("unknown migration record count after rejected startup = %d, want 1", got)
 	}
@@ -387,7 +391,7 @@ func startUpgradeInstance(t *testing.T, f *processFixture, files map[string]stri
 	ctx, cancel := context.WithTimeout(context.Background(), upgradeStartTimeout)
 	defer cancel()
 	clk := clock.Real()
-	return host.Start(ctx, host.StartOptions{
+	inst, err := host.Start(ctx, host.StartOptions{
 		DataDir: f.dataDir,
 		Load:    func() (host.Config, error) { return host.LoadConfig(f.configPath) },
 		Clock:   clk,
@@ -396,6 +400,18 @@ func startUpgradeInstance(t *testing.T, f *processFixture, files map[string]stri
 			return append(modules, dbtest.Migrations(t, files))
 		},
 	})
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), upgradeStopTimeout)
+		defer stopCancel()
+		if stopErr := inst.Stop(stopCtx); stopErr != nil {
+			inst.Kill()
+			t.Errorf("stopping in-process service during cleanup: %v", stopErr)
+		}
+	})
+	return inst, nil
 }
 
 func stopUpgradeInstance(t *testing.T, inst *host.Instance) {
@@ -545,34 +561,99 @@ func corruptMiddlePage(t *testing.T, path string) {
 	}
 }
 
-func snapshotDurableFiles(t *testing.T, dbPath string) map[string][]byte {
+type durableFileState struct {
+	exists bool
+	data   []byte
+}
+
+type durableSnapshot struct {
+	files map[string]durableFileState
+}
+
+func durableFilePaths(dbPath string) []string {
+	return []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
+}
+
+func snapshotDurableFiles(t *testing.T, dbPath string) durableSnapshot {
 	t.Helper()
-	out := make(map[string][]byte, 3)
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		path := dbPath + suffix
+	out := durableSnapshot{files: make(map[string]durableFileState, 3)}
+	for _, path := range durableFilePaths(dbPath) {
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
+			out.files[path] = durableFileState{}
 			continue
 		}
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		out[path] = data
+		out.files[path] = durableFileState{exists: true, data: data}
 	}
 	return out
 }
 
-func assertSnapshotUnchanged(t *testing.T, before map[string][]byte, when string) {
+func compareDurableSnapshots(dbPath string, before, after durableSnapshot) []string {
+	var problems []string
+	for _, path := range durableFilePaths(dbPath) {
+		want := before.files[path]
+		got := after.files[path]
+		switch {
+		case want.exists && !got.exists:
+			problems = append(problems, fmt.Sprintf("%s was removed", path))
+		case !want.exists && got.exists:
+			problems = append(problems, fmt.Sprintf("%s appeared on disk (%d bytes)", path, len(got.data)))
+		case want.exists && got.exists && !bytes.Equal(want.data, got.data):
+			problems = append(problems, fmt.Sprintf("%s changed on disk", path))
+		}
+	}
+	return problems
+}
+
+func assertSnapshotUnchanged(t *testing.T, dbPath string, before durableSnapshot, when string) {
 	t.Helper()
-	for path, want := range before {
-		got, err := os.ReadFile(path)
-		if err != nil {
-			t.Errorf("%s: read %s: %v", when, path, err)
-			continue
-		}
-		if !bytes.Equal(want, got) {
-			t.Errorf("%s: %s changed on disk", when, path)
-		}
+	after := snapshotDurableFiles(t, dbPath)
+	for _, problem := range compareDurableSnapshots(dbPath, before, after) {
+		t.Errorf("%s: %s", when, problem)
+	}
+}
+
+// TestUpgradeDurableSnapshotComparison checks that the durable snapshot comparison detects added, removed and changed files.
+func TestUpgradeDurableSnapshotComparison(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	if err := os.WriteFile(dbPath, []byte("database"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", dbPath, err)
+	}
+	before := snapshotDurableFiles(t, dbPath)
+	if problems := compareDurableSnapshots(dbPath, before, snapshotDurableFiles(t, dbPath)); len(problems) != 0 {
+		t.Fatalf("unchanged snapshot reported problems: %v", problems)
+	}
+
+	walPath := dbPath + "-wal"
+	if err := os.WriteFile(walPath, []byte("frame"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", walPath, err)
+	}
+	problems := compareDurableSnapshots(dbPath, before, snapshotDurableFiles(t, dbPath))
+	if joined := strings.Join(problems, "\n"); !strings.Contains(joined, "state.db-wal") || !strings.Contains(joined, "appeared") {
+		t.Errorf("added WAL file problems = %v, want it reported as appeared", problems)
+	}
+
+	withWAL := snapshotDurableFiles(t, dbPath)
+	if err := os.WriteFile(walPath, []byte("other"), 0o600); err != nil {
+		t.Fatalf("rewrite %s: %v", walPath, err)
+	}
+	problems = compareDurableSnapshots(dbPath, withWAL, snapshotDurableFiles(t, dbPath))
+	if joined := strings.Join(problems, "\n"); !strings.Contains(joined, "state.db-wal") || !strings.Contains(joined, "changed") {
+		t.Errorf("changed WAL file problems = %v, want it reported as changed", problems)
+	}
+
+	if err := os.Remove(dbPath); err != nil {
+		t.Fatalf("remove %s: %v", dbPath, err)
+	}
+	problems = compareDurableSnapshots(dbPath, before, snapshotDurableFiles(t, dbPath))
+	if joined := strings.Join(problems, "\n"); !strings.Contains(joined, "state.db") || !strings.Contains(joined, "removed") {
+		t.Errorf("removed database problems = %v, want it reported as removed", problems)
 	}
 }
 
