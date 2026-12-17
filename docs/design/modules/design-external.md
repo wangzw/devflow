@@ -27,6 +27,7 @@
 - 定时观察每个已登记的项目，更新快照，追加外部变化（REQ-operations-002）。
 - 判断目标分支 CI 的开始、结束、失败和恢复（REQ-ledger-031、REQ-notice-010）。
 - 回答关于提交的问题：是否存在，是否在目标分支上，一个合并段含哪些提交（REQ-ledger-013、REQ-ledger-033、REQ-reconcile-015）。
+- 计算一段改动有多大，分代码、测试、文档和生成的文件（REQ-ledger-055、REQ-ledger-059）。
 - 记录每个来源读不到的时段和原因（REQ-operations-018、REQ-operations-020）。
 
 ### 非职责
@@ -175,19 +176,38 @@ type Outage struct {
 ```go
 type CommitState string // exists、missing、unknown
 
-func ResolveCommit(ctx context.Context, id ProjectID, sha string) (string, CommitState, error)
+type Commit struct {
+    SHA string    // 完整的提交编号
+    At  time.Time // 提交时间，取 committer date
+}
+
+func ResolveCommit(ctx context.Context, id ProjectID, sha string) (Commit, CommitState, error)
 func OnTarget(ctx context.Context, id ProjectID, commit string) (bool, error)
 func NotReachable(ctx context.Context, id ProjectID, from string, commits []string) ([]string, error)
 func SegmentCommits(ctx context.Context, id ProjectID, tip, base string) ([]string, error)
+func ChangeSize(ctx context.Context, id ProjectID, tip, base string) (Size, error)
 func Refresh(ctx context.Context, id ProjectID) error
+
+type Size struct {
+    Base                         string // 计算时用的基点
+    BaseDerived                  bool   // 基点是推算的
+    Commits                      []string // 从 tip 可达、从 Base 不可达的提交，新的在前
+    Code, Test, Docs, Generated  Lines
+    Rules                        int // 内置分类规则的版本
+}
+
+type Lines struct {
+    Files, Added, Deleted int
+}
 ```
 
 | 方法 | 语义 |
 |---|---|
-| `ResolveCommit` | `sha` 可以是至少 7 位的简写，返回完整的提交编号。先查全部克隆，没有再抓取一次目标分支。`missing` 的前提是登记的克隆有目标分支的全部历史，并且全部克隆都读得到、抓取也成功：这时仍没有，或者简写对应几个提交，是 `missing`。登记的克隆为空、是浅克隆，或者有克隆读不到、抓取失败或超过 30 秒，是 `unknown`，因为没有推送的提交可能只在读不到的那个克隆里 |
+| `ResolveCommit` | `sha` 可以是至少 7 位的简写，返回完整的提交编号和提交时间。先查全部克隆，没有再抓取一次目标分支。`missing` 的前提是登记的克隆有目标分支的全部历史，并且全部克隆都读得到、抓取也成功：这时仍没有，或者简写对应几个提交，是 `missing`。登记的克隆为空、是浅克隆，或者有克隆读不到、抓取失败或超过 30 秒，是 `unknown`，因为没有推送的提交可能只在读不到的那个克隆里 |
 | `OnTarget` | 提交是不是快照里 `TargetHead` 的祖先，或者就是它，只在登记的克隆里查找。找不到这个提交时返回 false，因为目标分支的全部祖先都在登记的克隆里。目标分支还没有读成功过，登记的克隆为空、打不开或历史不完整（是浅克隆），或者末端不在登记的克隆里时返回错误 |
 | `NotReachable` | `commits` 中从 `from` 不可达的提交，按传入的写法返回。全部克隆里都没有的算不可达，因为能找到 `from`，就能找到它的全部祖先。登记的克隆为空或打不开、找不到 `from`，或者历史不完整时返回错误 |
 | `SegmentCommits` | 合并段自己的提交，`base` 是合并段的基点，规则见[提交之间的关系](#提交之间的关系)。`base` 就是 `tip` 或者不是它的祖先时，返回 `invalid-argument`。登记的克隆为空或打不开、历史不完整、算不出来时返回错误，由调用方在以后的观察之后重算 |
+| `ChangeSize` | 从 `base` 到 `tip` 的[改动规模](#改动规模)，在有 `tip` 的克隆里计算，包括没有推送的。`base` 为空时取 `tip` 与快照里 `TargetHead` 的最近共同祖先，`BaseDerived` 为真；`tip` 已经进入目标分支的，共同祖先就是它自己，得不出来。`tip` 或 `base` 在全部克隆里都没有，`base` 不是 `tip` 的祖先，或者基点就是 `tip` 时，返回 `invalid-argument`；有克隆读不到、目标分支还没有读成功过而 `base` 为空时返回 `external-unavailable` |
 | `Refresh` | 立即进行一轮观察，返回时结果已经写入。任何来源失败都返回错误，成功的来源照常写入 |
 
 `Refresh` 和 `ResolveCommit` 的抓取必须在调用之后才开始。已经在进行的那一次可能在调用方推送之前就读过远端，所以只能等它结束，再由等待的调用共用新的一次。
@@ -229,7 +249,7 @@ func Subscribe() <-chan struct{}
 |---|---|---|
 | GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
-| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系 | 不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
+| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系和改动规模 | 2.40 或更新的版本，从这个版本起能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
 | `internal/clock` | 观察的间隔和时间 | 测试时替换 |
 
@@ -428,6 +448,26 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 `NotReachable` 先用 `git cat-file --batch-check` 找出不存在的提交，它们直接算不可达，因为 `git rev-list` 遇到不存在的提交会整个失败。`git rev-list` 按提交时间决定遍历次序，把待查提交和 `^from` 放进同一次执行时，`from` 一侧有提交时间较早的历史会提前停止标记，把仍可达的提交算成不可达。所以分别用 `git rev-list --stdin` 列出从待查提交可达的提交和从 `from` 可达的提交，再从前者去掉后者，新的在前的次序照旧。`git rev-list` 最多执行三次（没有 `from` 时两次），git 的总次数不随提交的个数增加，随克隆的个数增加，代价与历史的长度成正比。
 
+### 改动规模
+
+改动规模是 `base` 和 `tip` 两棵文件树的差别，不逐个提交相加，所以同一行先改后改回的不计入。在上车之前整理过提交的单元上，两种算法的结果几乎相同。
+
+1. 用 `git diff --numstat -z -M` 列出每个文件增加和删除的行数。固定识别改名，改名的文件按新的路径算一个；不使用外部的差异程序和文本转换，也不受用户的 git 配置影响，所以同样的两个提交在任何时候得到同样的结果。二进制文件只计文件数。
+2. 用 `git check-attr --source=<tip>` 读出 `tip` 里的 `.gitattributes` 给每个文件的标记。只看 `tip` 里的，工作区没有提交的改动不影响结果。
+3. 按下表从上到下分类，先符合的为准。仓库标记的优先于内置的规则，用来纠正内置规则判断错的文件（REQ-ledger-059）。
+
+| 次序 | 依据 | 分类 |
+|---|---|---|
+| 1 | 标记了 `linguist-generated`（[REF-linguist](../../references.md)） | 生成的文件 |
+| 2 | 标记了 `linguist-documentation` | 文档 |
+| 3 | 标记了 `devflow-test` | 测试 |
+| 4 | 文件名是 `go.sum`、`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`、`Cargo.lock`、`poetry.lock` 或 `uv.lock` | 生成的文件 |
+| 5 | 文件名符合 `*_test.*`、`test_*.py`、`*.test.*` 或 `*.spec.*`，或者在名为 `test`、`tests`、`testdata`、`e2e`、`fixtures`、`__tests__`、`__fixtures__` 或 `__mocks__` 的目录之下 | 测试 |
+| 6 | 文件名符合 `*.md`、`*.rst`、`*.adoc` 或 `LICENSE*`，或者在名为 `docs` 的目录之下 | 文档 |
+| 7 | 其余 | 代码 |
+
+标记写成取消的，例如 `-linguist-generated`，跳过内置规则里同一种分类。第 4 行到第 6 行的内容改变时，`Rules` 加一，使用方由此知道两次结果按不同的规则得出。
+
 ### GitHub 的配额
 
 - 每个 GET 都带上次得到的 `ETag`，没有变化时 GitHub 返回 304，不消耗配额。起点不变时请求的地址也不变，空闲的项目因此几乎不消耗配额。304 带 `Link` 头时下一页取自它，不带时沿用上一次保存的。
@@ -456,7 +496,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 `Outages` 的 `detail` 是最近一次失败的原因，用英文写明读不到什么，不出现内部错误码和只供日志的底层原因，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
 
-后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable` 和 `SegmentCommits` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“timed out (30 seconds)”或“timed out (2 minutes)”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
+后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable`、`SegmentCommits` 和 `ChangeSize` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“timed out (30 seconds)”或“timed out (2 minutes)”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
 
 全部读取都可以重复。
 
@@ -476,5 +516,6 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 观察远端和克隆 | 已实现 | `internal/external/remote.go`、`internal/external/clones.go`、`internal/external/target.go` |
 | 目标分支的 CI | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 查提交和合并段 | 已实现 | `internal/external/resolve.go`、`internal/external/commits.go`、`internal/external/fetch.go` |
+| 改动规模 | 未实现 | — |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
 | 读不到的记录 | 已实现 | `internal/external/outages.go`、`internal/external/round.go` |

@@ -1,8 +1,8 @@
 # reconcile 模块
 
-`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
+`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)、会话填写的[自报内容](../../glossary.md)与账和 git，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
 
-首次阅读依次看核心概念、状态一览和走查。规则文件的格式、内置的核对和时限的计算用于查阅。
+首次阅读依次看核心概念、状态一览和走查。规则文件的格式、内置的核对、时限的计算和自报内容的核对用于查阅。
 
 ## 核心概念
 
@@ -16,6 +16,7 @@
 
 - 按配置的间隔核对全部项目，列出外部系统与账不一致的地方（REQ-reconcile-002）。
 - 读取规则文件，检查它的格式，改动之后自动采用新内容；照着它核对时限、次序、条件和 issue 的状态。
+- 核对自报内容有没有漏写，与另一个会话填的、账上的和 git 里的是否一致；计算近一段时间里的漏写、不一致和更正各有多少。
 - 任务登记完成时，立即核对这个任务和它的单元。
 - 把读不到外部系统和规则文件无效作为异常提出，期间暂停依赖它们的核对。
 - 保管异常从发现到消失的全过程，新出现的只通知一次。
@@ -28,6 +29,8 @@
 - 当前状态、依赖是否满足、哪一步被挡住和平时用时的推导，由 [ledger](design-ledger.md) 负责。
 - 读取 GitHub 和 git，判断一个来源是否读不到，由 [external](design-external.md) 负责。
 - 把异常送到会话，由 `notify` 负责。
+- 判断一句缘由或用户的决定是否属实。服务没有可以比对的东西，只由 Dashboard 和查询标明是哪个会话写的。
+- 改正自报内容，由填写的会话用 [`ledger.correct`](design-ledger.md#ledgercorrect) 完成。
 
 ## 术语表
 
@@ -84,13 +87,23 @@ type Anomaly struct {
 
 // Current 返回当前的异常，按 Since 从早到晚。item 为空时返回 projects 的全部异常。
 func (s *Service) Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
+
+type Quality struct {
+    Required   int // 应当写的有几处
+    Missing    int // 现在仍没有写的
+    Mismatched int // 现在仍不一致的
+    Corrected  int // 更正过几次
+}
+
+// ContentQuality 返回 since 之后登记的事件的自报内容质量，算法见“自报内容”。
+func (s *Service) ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error)
 ```
 
 `Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话。
 
 ### 规则文件的格式
 
-规则文件是一份 YAML，全部项目共用（REQ-reconcile-018），位置由配置项 `reconcile.rules` 给出（REQ-operations-013）。四个顶层键都必须有，列表可以为空。下面的例子包含每一种写法，不是完整的规则，完整的内容见 [skill](design-skill.md#rulesyaml)。
+规则文件是一份 YAML，全部项目共用（REQ-reconcile-018），位置由配置项 `reconcile.rules` 给出（REQ-operations-013）。`status-labels`、`within`、`previous` 和 `issue-state` 四个顶层键都必须有，列表可以为空；`content` 可以没有，没有就不核对自报内容。下面的例子包含每一种写法，不是完整的规则，完整的内容见 [skill](design-skill.md#rulesyaml)。
 
 ```yaml
 # issue 上表示状态的标签
@@ -154,6 +167,21 @@ issue-state:
     kind: task
     state: [in-progress, needs-acceptance]
     by: owner
+
+# 写法四：一件事必须有哪些自报内容
+content:
+  - event: created
+    kind: unit
+    require: [reason]
+    tell: [owner]
+
+  - event: submitted
+    require: [reason, base]
+    tell: [assignee]
+
+  - event: returned
+    require: [returned-items]
+    tell: [owner]
 ```
 
 各字段的含义和限制：
@@ -165,7 +193,7 @@ issue-state:
 | `within` | `expect` | 是 | 应当接着发生的事，有一件发生就算 |
 | `within` | `limit` | 是 | 时限。时长用 Go 的写法，一天写 `24h`；平时用时的倍数写 `3x` |
 | `within` | `at-least` | `limit` 是倍数时必填，否则不能写 | 保底时长 |
-| `within`、`previous` | `tell` | 是 | 接收者，`owner`、`assignee` 或两者 |
+| `within`、`previous`、`content` | `tell` | 是 | 接收者，`owner`、`assignee` 或两者 |
 | `previous` | `event` | 是 | 受核对的事。不能是 `created` 和 `replanned` |
 | `previous` | `previous` | 与 `require` 至少有一个 | 允许的前一件事 |
 | `previous` | `same-commit` | 否 | 为真时，要求与前一件事的提交相同，两件都没有写提交也算相同。写了它就必须有 `previous` |
@@ -173,6 +201,8 @@ issue-state:
 | `issue-state` | `event` | 是 | 条目最近的一件事，或 `unit-dispatched` |
 | `issue-state` | `state` | 是 | 允许的状态标签，取自 `status-labels`；`none` 表示没有状态标签 |
 | `issue-state` | `by` | 是 | 负责改的一方，`owner` 或 `assignee`，也是接收者 |
+| `content` | `event` | 是 | 受核对的事，可以是任何一种，包括 `created` 和 `replanned` |
+| `content` | `require` | 是 | 必须有的内容，至少一项，取 `reason`、`causes`、`base` 或会话能上报的[固定名字](design-ledger.md#ledgerrecord)。`base` 只能用于 `submitted` 和 `landed`，固定名字只能用于它适用的事件 |
 
 事件的名字和适用的条目种类见 [ledger](design-ledger.md#ledgerrecord)。除事件之外，还能引用下面这些推导出来的名字，表中是完整的取值：
 
@@ -193,14 +223,14 @@ issue-state:
 - 不是合法的 YAML，缺少顶层键，或者有不认识的键、名字和取值。
 - `expect` 里的事不用于这条规则的条目种类。例如 `after: started` 不写 `kind` 而 `expect` 是 `submitted`，因为开工也用于工作项。
 - 时限没有平时用时可比而写成倍数。有平时用时的是事件和 `target-ci-started`。
-- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事。
+- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state`、`content` 里有两条用于同一种条目的同一件事。
 
 ## 依赖
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知 | 名单为空时不产生通知 |
-| [ledger](design-ledger.md) | 条目、事件、依赖、暂停的时段、平时用时、登记过的分支和提交，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
+| [ledger](design-ledger.md) | 条目、事件和它们的自报内容、改动规模、依赖、暂停的时段、平时用时、登记过的分支和提交，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
 | [session](design-session.md) | 识别调用者，把会话编号换成名字 | 两个工具都先调用 `Require` |
 | [external](design-external.md) | 外部情况、读不到的时段、提交之间的关系、立即观察 | 查询提交和立即观察不在事务里调用 |
 | `internal/clock` | 当前时间、核对的间隔和立即核对之前的等待 | 测试时替换 |
@@ -234,11 +264,11 @@ stateDiagram-v2
 |---|---|---|
 | `anomalies` | 一条异常，或者一处还在宽限时间之内的不一致 | `id`、`project_id`、`kind`、`key`、`item_id`、`since`、`text`、`tell`、`basis`、`raised_at`、`notified_at`、`dismissed_at`、`dismissed_basis`、`cleared_at` |
 | `reconcile_gaps` | 一段服务没有运行的时间 | `from`、`to` |
-| `reconcile_positions` | 一个处理位置或时刻 | 定时核对处理到的账的变化；最近一次记下服务在运行的时刻 |
+| `reconcile_positions` | 一个处理位置或时刻 | 定时核对处理到的账的变化；最近一次记下服务在运行的时刻；自报内容从哪一件事开始核对 |
 
 - `key` 由种类和对象拼成，在没有消失的行里唯一。各种异常的对象见[异常的种类](#异常的种类)。
 - `since` 是第一次看到的时刻，`raised_at` 是成为异常的时刻，`notified_at` 是通知发出的时刻。
-- `tell` 写明接收者是条目的 owner、assignee、两者，还是本项目所有条目的 owner。具体的会话在通知和查询时得出。
+- `tell` 写明接收者是条目的 owner、assignee、两者，还是本项目所有条目的 owner；`content-incorrect` 另外含登记这件事的会话，取自事件的登记人。具体的会话在通知和查询时得出。
 - `basis` 随每次核对更新。说明原因时把它复制到 `dismissed_basis`，所以说明只覆盖清单上已经写出的情况，不覆盖还没核对到的变化。
 - 已消失的行长期保留，`reconcile.dismiss` 靠它区分 `gone` 和不存在的编号。宽限时间之内就对上的行直接删除，它的编号没有对外显示过，按不存在处理。
 
@@ -328,7 +358,7 @@ flowchart TB
 - 第 10 种对落地和完成的单元，用重开的时刻与使它结束的那件事的前一件改变状态的事比较，取它的登记时刻；补登的跳过，再往前取，因为补登的时刻不是发生的时刻。不与结束的时刻比较，是因为结束可能登记得晚，用户在登记之前就已经重开，例如服务停止期间。按规定的次序，issue 在上车或批准之后才会关闭，晚于那件事的重开就不是忘了关。上车之后误关又重开、落地之后忘了关的，也归到第 10 种，由 owner 先问清楚。
 - 完成的任务也是先关 issue 再登记完成，所以用重开的时刻与它的单元全部结束的时刻比较，取法与[时限](#时限)里 `children-ended` 的起点相同；没有单元的，取最近一次建立或重新开始的登记时刻。不与任务的前一件事比较，是因为重新开始任务时先登记、后打开 issue，那次重开总是晚于登记，会把忘了关的也当成又被打开。重新开始之后没有再做单元就完成的任务仍会这样，由 owner 先问清楚。
 
-外部系统与账不一致的都有宽限时间（REQ-reconcile-004）。下表是全部种类的标识、依据和依赖的来源：
+外部系统与账不一致的和自报内容有误的都有宽限时间（REQ-reconcile-004）。下表是全部种类的标识、依据和依赖的来源：
 
 | 种类 | 对象 | 说明之后，什么变了才重新提出 | 来源 |
 |---|---|---|---|
@@ -344,6 +374,7 @@ flowchart TB
 | `dependency-never-met` | 等待方和依赖 | 等待方或被等的一方最近的事件，被等的是工作项时还有它所属单元最近的事件 | — |
 | `overdue` | 规则，加上条目或项目 | 从说明的时刻起又满一个时限（REQ-reconcile-038） | 见[时限](#时限) |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet` | 受核对的那件事 | 不再提出（REQ-reconcile-039） | — |
+| `content-incorrect` | 受核对的那件事 | 这件事多出一处说明时没有的不对；只是少了几处的不算 | — |
 | `external-unreadable` | 项目、来源和开始读不到的时刻 | 不能说明 | — |
 | `rules-invalid` | 项目 | 不能说明 | — |
 
@@ -424,6 +455,46 @@ flowchart TB
 
 核对的范围是没有结束的条目、上次核对之后有新变化的条目，以及清单里还有这三种异常的条目。结束之前漏掉的一步因此能在结束之后提出，而规则文件改动之后，不会用新规则重新追究早已结束的条目。核对的用时也不随已结束的条目增长。
 
+### 自报内容
+
+会话填写的内容可能漏写或写错。登记时只拒绝不可能成立的，其余由这里核对，异常的种类是 `content-incorrect`。核对从不改变账，也不妨碍后面的登记。异常除了下表的接收者，还发给登记这件事的会话（REQ-reconcile-051）：它知道当时的情况，而 owner 和 assignee 可能已经换人。
+
+能查的都有另一个来源可以比对。下表是全部核对，“记在”写明异常属于哪件事：
+
+| 查什么 | 什么时候成立 | 记在 | 接收者 |
+|---|---|---|---|
+| 漏写 | 规则文件的 `content` 要求这件事写的内容没有写（REQ-reconcile-043） | 这件事 | 规则的 `tell` |
+| 问题数 | 一次退回报了 `returned-items`，而它之后、下一次退回之前的最后一次送审的 `handled-items` 与它不同或者没有报（REQ-reconcile-044） | 这次送审 | owner、assignee |
+| 工作项数 | 单元最近一次报的 `plan-declared-items`，与现在账上这个单元没有撤回的工作项数不同（REQ-reconcile-045） | 报 `plan-declared-items` 的那件事 | owner |
+| 基点写早了 | 送审的改动规模里 `ForeignItem` 不为空（REQ-reconcile-046） | 这次送审 | assignee |
+| 基点写晚了 | 单元已落地，落地之前最近一次送审与落地都有改动规模，代码增加和删除的行数之和一个是另一个的两倍以上，而且相差超过 100 行（REQ-reconcile-047） | 这次送审 | assignee |
+| 发生时间 | 写明的发生时间早于次序在前的事，或晚于次序在后的事；或者早于这件事所写提交的提交时间（REQ-reconcile-048） | 写明发生时间的那件事 | owner、assignee |
+
+判断的细节：
+
+- 漏写只核对会话登记的事件，服务登记的落地不核对。`base` 只在写了提交时要求。派发要求的 `plan-*`，在单元最近一次建立或重新开始之后、这次派发之前，已经有一次派发或计划变更报过的，不算漏写，因为换 engineer 不改变计划；计划变更每次都要报。
+- 问题数两边各记一次，是两个会话对同一件事的独立记录，不同就说明有一边数错、漏改或漏报。谁错了由双方对照消息判断。`handled-items` 写的是这次退回的问题一共处理了几个，所以发现漏改之后补改、重新送审的，以最后一次送审为准，前一次送审的异常随之消失。
+- 工作项数与现在的个数比，不与派发时记下的 `plan-work-items` 比，所以补登漏掉的工作项之后异常消失。撤回的不算，撤回之后又重新开始的算。增减了工作项而没有登记计划变更的，最近一次报的仍是旧数，同样对不上。单元从没有报过 `plan-declared-items` 的不核对这一项，它由漏写提出。
+- 比较发生时间时，前后的事有发生时间的用发生时间，没有的用登记时间；补登而没有写发生时间的跳过，再往前后取，因为登记的时刻不是发生的时刻。提交时间取事件的 `CommitAt`，没有的不核对这一项。
+- 改动规模还没有得出，或者得不出来的，依赖它的几项不核对。
+
+同一件事有几处不对的合成一条（REQ-reconcile-049），接收者是各处的接收者和登记人合在一起，说明文字逐条写明是什么、两边各是多少，例如“Unit 20 (example/app#57): submission 118 handled 2 items, return 115 reported 3”。`key` 是事件编号，`basis` 是这几处的集合。说明过原因之后，`basis` 里出现 `dismissed_basis` 没有的一处才重新提出；改掉其中几处、剩下的都说明过的，不重新提出。全部改正，或者这件事已经删除的，在下一次核对时消失。
+
+受核对的事件从升级之后的第一件算起（REQ-reconcile-050）：服务第一次以有 `content` 的规则文件核对时，把账上最大的事件编号记进 `reconcile_positions`，上表的各项都只核对编号更大的。这个编号对全部项目只有一个，记下之后不再改变，规则文件里的 `content` 去掉之后又加回来也一样。核对的范围与次序和条件相同，`event-corrected`、`event-sized` 和 `event-deleted` 也算新的变化，所以落地之后才算出的规模能引起核对。`content` 冻结时同样不前移处理位置。
+
+`ContentQuality` 按现在生效的规则，数登记时间在 `since` 之后、编号在起点之后、没有删除的事件。它从账上计算，不读异常清单，所以说明过原因的照样计入：说明原因只是不再打扰，数据仍是缺的或不一致的。
+
+| 检查 | `Required` 加一 | 不符合时计入 |
+|---|---|---|
+| 漏写 | 规则要求的每一项内容，不用重报的除外 | `Missing` |
+| 问题数 | 每次报了 `returned-items`、之后又有送审的退回 | 没有报 `handled-items` 的 `Missing`，数不同的 `Mismatched` |
+| 工作项数 | 每个报过 `plan-declared-items` 的单元，按最近一次报的那件事计 | `Mismatched` |
+| 基点写早了 | 每次得出了改动规模的送审 | `Mismatched` |
+| 基点写晚了 | 每个送审和落地都得出了改动规模的已落地单元，按落地之前最近一次送审计 | `Mismatched` |
+| 发生时间 | 每件写了发生时间、而且有东西可以比较的事 | `Mismatched` |
+
+一件事有几处不符合就计几处。`Corrected` 取 `ledger.Corrections`，按更正的时刻计。
+
 ### 读不到外部系统
 
 一个来源有下列任一情况时，依赖它的核对冻结（REQ-operations-020）：
@@ -442,7 +513,7 @@ flowchart TB
 |---|---|
 | 新内容有效 | 从这次核对起使用 |
 | 新内容无效，或者文件读不到 | 继续用上一份有效的内容。连续两次核对都是这样，才提出 `rules-invalid`，避开文件正在更新的瞬间 |
-| 启动时就无效 | 依赖规则文件的核对冻结：`overdue`、`issue-state-mismatch`、`previous-mismatch`、`commit-mismatch` 和 `condition-unmet`。`rules-invalid` 照上一行提出 |
+| 启动时就无效 | 依赖规则文件的核对冻结：`overdue`、`issue-state-mismatch`、`previous-mismatch`、`commit-mismatch`、`condition-unmet` 和 `content-incorrect`。`rules-invalid` 照上一行提出 |
 
 规则冻结期间，次序和条件的核对不前移自己的处理位置，恢复之后补上期间登记的事。删掉一条规则，由它得出的异常在下一次核对时消失。
 
@@ -483,6 +554,7 @@ flowchart TB
 | 规则文件的格式、校验和重新读取 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/rulesfile.go` |
 | 外部系统与账不一致的核对 | 已实现 | `internal/reconcile/judge_external.go`、`internal/reconcile/judge_issues.go`、`internal/reconcile/judge_refs.go`、`internal/reconcile/judge_commits.go` |
 | 时限、次序和条件的核对 | 已实现 | `internal/reconcile/judge_flow.go`、`internal/reconcile/judge_timing.go`、`internal/reconcile/judge_order.go` |
+| 自报内容的核对和质量 | 未实现 | — |
 | 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
 | 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |
 | `reconcile.list` 和 `reconcile.dismiss` | 已实现 | `internal/reconcile/tools.go` |

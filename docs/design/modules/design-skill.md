@@ -71,7 +71,9 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 | 规则文件的格式、可引用的名字和计时的含义 | [reconcile](design-reconcile.md) | `rules.yaml` 照此书写 |
 | 规则文件的内容 | 本文的 [rules.yaml](#rulesyaml) | 服务只照着核对 |
 | 通知和异常发给谁 | [notify](design-notify.md)、[reconcile](design-reconcile.md) 和 `rules.yaml` 的 `tell`、`by` | 角色文件规定收到之后做什么 |
-| 统计信息的名字 | [ledger](design-ledger.md#ledgerrecord) | engineer 送审时附上这一轮派出的 agent 的 token 用量，没有得到的不附 |
+| 统计信息的名字 | [ledger](design-ledger.md#ledgerrecord) | engineer 送审时附上这一轮派出的 agent 的 token 用量，没有得到的不附；architect 派发时报计划的工作项数、预计的代码行数和文件数，退回时报问题数；engineer 再次送审时报处理数 |
+| 缘由、起因和发生时间的写法 | [ledger](design-ledger.md#ledgerrecord) | 正文规定哪些事要写，缘由写成没有参与的人看得懂的一句话，起因写已知的那件事的编号 |
+| 自报内容怎样核对和更正 | [reconcile](design-reconcile.md#自报内容)、[ledger](design-ledger.md#ledgercorrect) | 正文规定收到 `content-incorrect` 之后更正，不删除重新登记 |
 | 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名、什么时候接替，登记时写明目录和项目，对不上时怎么办 |
 | 会话负责的条目还在哪些其他项目里 | [ledger](design-ledger.md#ledgershow) 的 `other_projects` | 启动、恢复、清空和压缩上下文之后，对列出的每个项目各查询一次条目和异常 |
 | 请求头 | 架构的[调用者和项目](../architecture.md#调用者和项目) | 启动脚本和 `assets/mcp.json` 提供 |
@@ -173,6 +175,17 @@ issue-state:
   - {event: created, kind: task, state: [none], by: owner}
   - {event: reopened, kind: task, state: [none], by: owner}
   - {event: unit-dispatched, kind: task, state: [in-progress, needs-acceptance], by: owner}
+
+# 一件事必须有哪些自报内容，缺少时告诉谁
+content:
+  - {event: created, kind: task, require: [reason], tell: [owner]}
+  - {event: created, kind: unit, require: [reason], tell: [owner]}
+  - {event: dispatched, require: [plan-declared-items, plan-code-lines, plan-files], tell: [owner]}
+  - {event: replanned, require: [reason, plan-declared-items, plan-code-lines, plan-files], tell: [owner]}
+  - {event: submitted, require: [reason, base], tell: [assignee]}
+  - {event: returned, require: [returned-items], tell: [owner]}
+  - {event: approved, require: [reason], tell: [owner]}
+  - {event: landed, require: [base], tell: [owner]}
 ```
 
 书写这份文件时遵守以下几点：
@@ -186,6 +199,7 @@ issue-state:
 - 没有提交的单元送审和批准时都不写提交，`same-commit` 视为相同。
 - `issue-state` 只写 issue 应当开着的状态（REQ-workflow-037）。落地、完成和撤回之后 issue 应当关闭，由服务内置的核对负责。派发、上车和下车不改变 issue 状态，所以写的是它们之前的状态，`by` 也取当时负责改的一方。
 - 任务的 `unit-dispatched` 成立之后，以它为准，不再看 `created` 和 `reopened`。
+- `content` 只要求服务得不出、事后又补不准的内容（REQ-workflow-051）。退回、下车、撤回和重新开始的原因本来就必须写在 `note` 里，不再要求缘由；计划变更每次都报三个数，没有变的照报，这样才看得出是没有变还是忘了报；开工和上车的缘由多半就是前一件事，不要求写，会话知道另有原因时自己写。`causes` 不列入要求，因为有的事没有账上的起因。
 - `needs-info` 列在状态标签里，但没有一件事对应它。这套流程里的提问只发消息，issue 上出现这个标签就是对不上。
 
 ### 启动脚本
@@ -308,13 +322,13 @@ architect-a 把单元 12 派发给 engineer-1，退回一次之后落地。初�
 
 | 步骤 | 账上登记 | `#41` 的状态标签 | 怎样告诉对方 | 接着核对的时限 |
 |---|---|---|---|---|
-| architect-a 派发 | `dispatched`，assignee 为 engineer-1 | 没有 | 消息：`#41` 和计划的路径 | 30 分钟之内开工 |
+| architect-a 派发 | `dispatched`，assignee 为 engineer-1，计划的工作项数、预计的行数和文件数 | 没有 | 消息：`#41` 和计划的路径 | 30 分钟之内开工 |
 | engineer-1 开工 | `started`，工作分支 | `in-progress` | 不用 | 平时的 3 倍、至少 2 小时之内送审 |
-| engineer-1 送审 | `submitted`，提交 C2 | `needs-acceptance` | 消息：C2 和检查结果 | 30 分钟之内有结论 |
-| architect-a 退回 | `returned`，提交 C2 和原因 | `in-progress` | 消息：要改的问题 | 30 分钟之内开工 |
+| engineer-1 送审 | `submitted`，提交 C2、基点和缘由 | `needs-acceptance` | 消息：C2 和检查结果 | 30 分钟之内有结论 |
+| architect-a 退回 | `returned`，提交 C2、原因和问题数 | `in-progress` | 消息：要改的问题 | 30 分钟之内开工 |
 | engineer-1 返工 | `started` | `in-progress` | 不用 | 同前一次开工 |
-| engineer-1 再次送审 | `submitted`，提交 C4 | `needs-acceptance` | 消息：C4 和每个问题怎样处理 | 30 分钟之内有结论 |
-| architect-a 批准 | `approved`，提交 C4 | 去掉 | 消息：已批准 | 30 分钟之内上车 |
+| engineer-1 再次送审 | `submitted`，提交 C4、基点、缘由和处理数 | `needs-acceptance` | 消息：C4 和每个问题怎样处理 | 30 分钟之内有结论 |
+| architect-a 批准 | `approved`，提交 C4 和缘由 | 去掉 | 消息：已批准 | 30 分钟之内上车 |
 | engineer-1 上车 | `boarded`，合并段的分支、末端 D4 和基点 | 没有 | 不用 | 平时的 3 倍、至少 1 小时之内落地或下车 |
 | 合并列车落地 D4 | 服务登记 `landed` | 没有 | 服务通知 engineer-1 | 单元已结束，不再计时 |
 | engineer-1 清理并关闭 issue | 不登记 | issue 关闭 | 任务的单元都已结束时发消息 | 超过宽限时间没有做的，提出异常 |
@@ -429,6 +443,9 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 先查清，再改正、补登或说明原因（REQ-workflow-024、REQ-workflow-025） | “收到异常” | 异常留在清单和 Dashboard 上 |
 | 提出待定事项，登记它的结果（REQ-workflow-027、REQ-workflow-028、REQ-workflow-029） | “待定事项和决策” | 没有结果的一直列在“Waiting for someone”里 |
 | 自己选的做法登记为决策（REQ-workflow-030） | “待定事项和决策” | 看不出 |
+| 用户直接给的决定先登记，再按它行动（REQ-workflow-047） | “待定事项和决策” | 后面的事没有起因；用户在 Dashboard 上看不到自己的决定 |
+| 写明缘由、起因和发生时间（REQ-workflow-045、REQ-workflow-046、REQ-workflow-048） | “动作的次序” | 漏写缘由的异常；起因和发生时间漏写看不出 |
+| 更正自己填错的内容，登记落地时写明基点（REQ-workflow-049、REQ-workflow-050） | “收到异常”“动作的次序” | 异常留在清单和 Dashboard 上，并计入自报内容的质量 |
 | 服务停着时只做不用登记的工作，恢复之后先登记（REQ-workflow-031、REQ-workflow-032） | “devflow 服务连不上时” | 次序和 issue 状态的异常 |
 
 architect 的要求，章节名指 `references/architect.md`：
@@ -442,6 +459,9 @@ architect 的要求，章节名指 `references/architect.md`：
 | 先写计划，写好一个派发一个，要用依赖结果的等通知（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问 |
 | 有重叠的派给同一个 engineer（REQ-architect-008） | “计划和派发” | 构建合并段时冲突 |
 | 派发和改计划时登记并写明（REQ-architect-009、REQ-architect-010） | “计划和派发” | engineer 提问 |
+| 派发和计划变更时报计划的工作项数、预计的行数和文件数（REQ-architect-047） | “计划和派发” | 漏写的异常；工作项数对不上的异常 |
+| 留存每一版计划（REQ-architect-049） | “计划和派发” | 看不出 |
+| 退回时报问题数（REQ-architect-048） | “评审” | 漏写的异常 |
 | 换 engineer 时先停下再派发，写明进度（REQ-architect-012、REQ-architect-013） | “计划和派发” | 原来的 engineer 恢复之后从账上看到已经换人 |
 | 先改计划再答复；要用户决定的先停下（REQ-architect-014、REQ-architect-015） | “答复提问” | 看不出 |
 | 只对送审的提交下结论（REQ-architect-016、REQ-architect-019） | “评审”“收到异常” | 批准与送审不是同一个提交，或者有一件没有写提交的异常；送审之后又有新提交的异常 |
@@ -470,6 +490,8 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 工作项同时实施，登记开工和完成（REQ-engineer-007、REQ-engineer-008、REQ-engineer-009） | “工作项” | 工作项停在“Created”或“In progress” |
 | 汇合之后一起测试，清理工作项的分支（REQ-engineer-010、REQ-engineer-011） | “工作项” | 合并段的检查失败；单元没有结束时不再使用的分支，或者单元结束后还在的分支的异常 |
 | 检查通过才送审，没有提交的写明做法和结果（REQ-engineer-013、REQ-engineer-015） | “送审” | 评审时退回 |
+| 送审时写明基点（REQ-engineer-042） | “送审” | 漏写的异常；基点写早了或写晚了的异常 |
+| 再次送审时报处理数（REQ-engineer-043） | “退回和返工” | 与退回的问题数不一致的异常 |
 | 送审之后不改动工作分支（REQ-engineer-016） | “送审” | 送审之后又有新提交的异常 |
 | 逐条说明怎样处理退回的问题；要求停下时确认并答复（REQ-engineer-017、REQ-engineer-018） | “退回和返工” | 评审时发现；单元超过时限 |
 | 批准之后马上上车，只带自己的提交（REQ-engineer-019、REQ-engineer-021） | “上车” | 已批准的时限；合并段里出现不属于本单元的改动 |
@@ -486,7 +508,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 
 ### 项目的准备
 
-每台机器做一次的有安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
+每台机器做一次的有安装 git 2.40 或更新的版本，安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
 
 | 准备 | 谁做 | 缺少时 |
 |---|---|---|
@@ -514,6 +536,8 @@ engineer 的要求，章节名指 `references/engineer.md`：
 
 以下内容不取：几个单元共用的集成分支，使用平台合并队列的落地方式，用文件保存的账和它的看板脚本，会话之间定期对账。必须一起落地的改动放进同一个单元，单元的工作分支就是集成分支；其余几项依次由合并列车、服务的账和 Dashboard、服务的对账代替。取来的内容与骨架不一致时，以骨架为准。
 
+architect 派发单元时，以及每次改计划之后，把计划原样复制到 `.workflow/plan-history/<issue 号>/<UTC 时间>-<摘要>.md`（REQ-architect-049）。时间写成 `20261218T031500`，摘要是内容的 SHA-256 的前 8 位，所以同一秒的两版不会重名；与最近一版摘要相同的不另存，重复执行没有影响。`.workflow/` 由 git 忽略，副本只在本机。计划的正文只留在这里，不记进账；账上只有[计划规模](design-ledger.md#计划规模)和会话报的三个预计的数。
+
 会话各有一个状态文件，只保存用户的预授权和 architect 的交互方式，照抄用户的原话。这两样只与一个会话有关，服务用不到，所以不记在账上；会话压缩上下文之后靠它知道自己得到过哪些授权。
 
 ## 错误与失败语义
@@ -529,6 +553,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 名字被别的会话接替 | 下一次调用得到 `taken-over` | 取消定时任务，停下来告诉用户 |
 | 发给对方的消息没有送到 | 发送的一方可能看不出来 | 账上的登记已经完成，对方恢复时从账上看到；仍没有进展的由时限发现 |
 | 登记错了一件事 | 当前状态与实际不符，或者对账提出异常 | 用 `ledger.delete` 删除，再登记正确的。对方可能已经照着动手的，发消息告诉它 |
+| 自报内容漏写或写错 | `content-incorrect`，写明哪件事、哪一处、两边各是多少 | 填写的一方用 `ledger.correct` 更正，写明为什么；问题数对不上的，双方先对照退回的消息，确实漏改的改完重新送审。写得没有错的说明原因 |
 | `rules.yaml` 有错 | 服务沿用上一份有效的内容，并提出异常 | owner 告诉用户，修正文件；文件改好之后异常自动消失 |
 | 数据库损坏，用户从空的账重新开始（见 [host](design-host.md#数据库损坏)） | 登记过的会话得到 `not-registered` | 按“账重新建立之后”处理：重新登记名字，architect 按没有登记的 issue 和分支重新建立没有结束的条目，各会话补登现状。已经结束的条目、决策和统计信息不重建 |
 | 更新 skill 时会话还在运行 | 规则文件立即生效，会话仍按读过的旧步骤做 | 更新之后让会话重读 skill |
@@ -542,6 +567,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 时限 | `rules.yaml` |
 | 步骤的次序 | 角色文件、`rules.yaml` 的 `previous` 和本文的[单元的次序](#单元的次序) |
 | 事件对应的 issue 状态 | `SKILL.md` 的对应表和 `rules.yaml` 的 `issue-state` |
+| 一件事必须写明的内容 | 角色文件和 `rules.yaml` 的 `content` |
 | 增加事件、通知或异常的种类 | 先改服务的对应模块，再改角色文件和 `rules.yaml` |
 
 时限、次序和 issue 状态的改变不需要修改或重启服务。账上只有 owner 和 assignee 两个负责人，增加第三种负责条目的角色要先改 `ledger` 和 `notify`。
@@ -552,5 +578,6 @@ engineer 的要求，章节名指 `references/engineer.md`：
 |---|---|---|
 | 共用流程和角色流程 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 规则文件 | 已实现 | `skills/devflow-workflow/rules.yaml` |
+| 自报内容的填写、更正和计划的留存 | 未实现 | — |
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
 | 项目的准备 | 已实现 | `skills/devflow-workflow/references/setup.md` |
