@@ -443,7 +443,7 @@ sequenceDiagram
 
 | 表 | 字段 | 约束 |
 |---|---|---|
-| `items` | `id`、`project_id`、`kind`、`parent`、`title`、`issue`、`branch`、`owner`、`assignee` | `(project_id, issue)` 在 `issue` 不为空时唯一 |
+| `items` | `id`、`project_id`、`kind`、`parent`、`title`、`issue`、`branch`、`owner`、`assignee`、`ended_start_met`、`ended_board_met`、`ended_children_ended` | `(project_id, issue)` 在 `issue` 不为空时唯一 |
 | `dependencies` | `item_id`、`depends_on`、`until`、`blocks`、`reason` | 前四个字段一起唯一 |
 | `events` | `id`、`item_id`、`position`、`at`、`by`、`event`、`commit`、`base`、`branch`、`assignee`、`note`、`backfilled`、`start_met`、`board_met`、`children_ended`、`deleted_at`、`deleted_by`、`delete_reason` | `(item_id, position)` 唯一 |
 | `decisions` | `id`、`project_id`、`item_id`、`at`、`by`、`question`、`options`、`choice`、`reason`、`undo` | — |
@@ -456,6 +456,7 @@ sequenceDiagram
 - `items` 的 `branch` 和 `assignee` 是事件的副本，各取按次序最近的一条：`branch` 取写了分支的 `started`，`assignee` 取 `dispatched`。补登较早的派发或开工不会覆盖较新的。
 - 事件登记之后内容不变。删除只写上时刻、会话和原因，不抹掉这一行，也不改变其他事件的 `position`。除了 `ledger.show` 的 `events[]`，全部推导和读取都跳过删除的事件，本文其余各处说的事件也不含它们。条目没有删除的接口。补登时只有 `position` 会改变。
 - `start_met` 只写在 `started` 上，`board_met` 只写在 `boarded` 上，`children_ended` 只写在任务的 `completed` 上，是登记那一刻的推导结果，供对账核对条件，工具不返回。补登的为空，因为登记时的条件不是事情发生时的条件。
+- `items` 的 `ended_start_met`、`ended_board_met` 和 `ended_children_ended` 记条目由没有结束变为已结束时，写入之前的开工依赖、上车依赖和任务单元是否全部结束；条目恢复为没有结束时清空，只供比较变化使用。
 - `decisions`、`pending` 和条目一样长期保留，供事后审计。
 
 ### 状态一览
@@ -519,7 +520,7 @@ sequenceDiagram
 2. 开写事务，记下受影响的依赖和任务现在的推导结果，与登记时相同。
 3. 写上删除的时刻、会话和原因。删去它的 `segment_commits`，以及随它上报的统计信息。
 4. 按剩下的事件重新得出 `items` 的 `branch` 和 `assignee`，重新计算这个条目的全部[用时](#用时)。
-5. 重新推导，与第 2 步比较，追加变化。
+5. 重新推导，追加变化。删除使条目由已结束变为没有结束时，这个条目的“之前”用条目结束那一刻记下的开工依赖、上车依赖和任务单元是否全部结束，而不用第 2 步记下的结果；“之后”是删除之后的账。不一致的补上对应的依赖变化或 `children-ended`，一致的不补；补的变化记在恢复的那一刻，`blocked.since` 因此从这一刻算起，不往回推。其他条目仍与第 2 步记下的结果比较。
 6. 提交之后唤醒订阅者和落地登记。
 
 例如单元 13 已送审，误登记了批准，单元 14 等它批准才能开工。删除这件批准之后，单元 13 回到“已送审”，单元 14 的依赖变为不满足，追加 `dependency-unmet`，负责单元 14 的会话收到通知。已经发出的通知不收回。
@@ -556,14 +557,14 @@ sequenceDiagram
 一次写入只可能影响这些条目：被登记、修改或者删除了事件的条目自己，在等它们的条目，以及它们现在和原来的上级。写入前后各推导一次，按下列规则追加变化：
 
 - 依赖按“条目加步骤”比较。由不满足变为满足追加 `dependency-met`，反过来追加 `dependency-unmet`。一步有几条依赖时，最后一条满足才算变为满足。
-- 写入之后已经结束的条目、这次调用才建立的条目，不追加依赖的变化。没有结束的一直追加，不论它是否已经走过这一步，因为已经开工的单元也要知道依赖不再满足。条目结束期间依赖的变化不追加。删除误登记的结束使条目重新成为没有结束的，也不补追这期间的变化：被挡住的起点可能因此偏早，负责的会话也不会因此收到通知；删除它的会话正在看这个条目，查询结果里的 `Blocked` 是对的。
+- 写入之后已经结束的条目、这次调用才建立的条目，不追加依赖的变化。没有结束的一直追加，不论它是否已经走过这一步，因为已经开工的单元也要知道依赖不再满足。一次写入使条目由已结束变为没有结束、而且不是因为登记了 `reopened` 时，这个条目的“之前”用结束那一刻记下的开工依赖、上车依赖和任务单元是否全部结束，与写入之后的账比较；不一致的补上对应的依赖变化或 `children-ended`，补的变化记在恢复的那一刻。重新开始（`reopened`）是新的一轮，照原来不补。先重新开始，再删掉重新开始和之前的结束事件时，也不补变化，条目回到原来那一轮。
 - 任务没有结束、至少有一个单元，而且由没有全部结束变为全部结束的，追加 `children-ended`。撤回最后一个单元、把最后一个没有结束的单元移出任务，都会引起它。
 
 ### 被挡住的时段
 
 `Blocked` 只看正要走的那一步：已建立、已派发、已退回和已重新开始的条目看开工，已批准和已下车的单元看上车，其余状态和任务没有被挡住。`Since` 取两个时刻中较晚的：这一步的依赖变为不满足的时刻，条目进入这一步的时刻。已建立到已派发、已重新开始到已派发是同一步，派发不使它重新算起。
 
-`BlockedSpans` 不读事件，从 `ledger_changes` 反推：两次变化之间的状态，由后面那次变化的方向得出，变为满足之前是不满足，反之亦然；最后一次变化之后取现在的结果。调用方给出的 `since` 取条目最近一次建立或重新开始的时刻；结束期间不追加依赖的变化，删除误登记的结束也不补追，所以被挡住的起点可能偏早。对账用这些时段暂停计时（REQ-reconcile-023）。
+`BlockedSpans` 不读事件，从 `ledger_changes` 反推：两次变化之间的状态，由后面那次变化的方向得出，变为满足之前是不满足，反之亦然；最后一次变化之后取现在的结果。调用方给出的 `since` 取条目最近一次建立或重新开始的时刻；结束期间算在原来的状态里，恢复时才变，补的变化记在恢复的那一刻，所以被挡住的起点从恢复的那一刻算起，不往回推。对账用这些时段暂停计时（REQ-reconcile-023）。
 
 `PendingSpans` 由 `raised_at` 和 `resolved_at` 得出，同时有几个待定事项的合并成一段（REQ-reconcile-022）。只看这个条目自己的待定事项，不看上级的。
 
@@ -630,7 +631,7 @@ sequenceDiagram
 登记一件改变状态的事时，写入它与前一件改变状态的事之间的用时，名字是 `<前一件事>..<这件事>`，例如 `started..submitted`，单位是秒（REQ-ledger-030）。
 
 - 两件事有一件是补登的，不写，因为登记的时刻不是发生的时刻（REQ-ledger-017）。补登也不改动已经写入的用时。
-- 删除一件事之后，这个条目的用时按剩下的事件重新计算，所以它前后的两段合成一段。
+- 删除一件事之后，这个条目的用时按剩下的事件重新计算，所以它前后的两段合成一段。计算时每件事只看在它之前登记的事，后来补登的不去掉已有的用时，结果因此与没有登记过删除的那件事时相同。
 - 不改变状态的事不写用时，也不把一段分成两段。开工之后换了 engineer，`started..submitted` 仍从第一次开工算到送审。
 - 用时是两个时刻的差，不减去等依赖和待定事项的时间。
 - 平时用时取中位数，记录是偶数条时取中间两条的平均值（REQ-dashboard-010）。
@@ -664,7 +665,7 @@ sequenceDiagram
 | 能力 | 状态 | 代码 |
 |---|---|---|
 | 条目、依赖和它们的工具 | 已实现 | `internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/refs.go` |
-| 事件的登记、补登、删除和重复识别 | 未实现 | — |
+| 事件的登记、补登、删除和重复识别 | 已实现 | `internal/ledger/record.go`、`internal/ledger/delete.go`、`internal/ledger/write.go` |
 | 当前状态、依赖和变化的推导 | 未实现 | — |
 | 决策和待定事项 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/pendings.go` |
 | 落地登记和合并段的提交 | 已实现 | `internal/ledger/landing.go`、`internal/ledger/landing_changes.go`、`internal/ledger/landing_check.go`、`internal/ledger/segments.go` |
