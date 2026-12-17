@@ -12,34 +12,34 @@ import (
 )
 
 type sessionRegisterRequest struct {
-	Name      string `json:"name" required:"true" description:"会话在 Claude Code 里的会话名，不能为空"`
-	Directory string `json:"directory" description:"会话所在目录的绝对路径，可以是仓库的子目录或 worktree；和 project 一起写，不在 git 仓库里时两个都不写"`
-	Project   string `json:"project" description:"目录所属的项目，写成 owner/repo；和 directory 一起写，不在 git 仓库里时两个都不写"`
-	Takeover  bool   `json:"takeover" description:"只在确认同名的会话是同一个会话时写 true；同名的会话仍在线时也接替它的登记"`
+	Name      string `json:"name" required:"true" description:"Session name in Claude Code; cannot be empty"`
+	Directory string `json:"directory" description:"Absolute path of the session directory; may be a subdirectory or worktree of a repository. Write together with project; omit both outside a git repository"`
+	Project   string `json:"project" description:"Project that owns the directory, written as owner/repo. Write together with directory; omit both outside a git repository"`
+	Takeover  bool   `json:"takeover" description:"Write true only when the session with the same name is known to be the same session; also takes over its registration when that session is still online"`
 }
 
 type sessionRenameRequest struct {
-	To        string `json:"to" required:"true" description:"新名字，不能为空"`
-	From      string `json:"from" description:"上次登记的名字；会话退出之后换了名字再启动时写，改名的同时完成登记"`
-	Directory string `json:"directory" description:"会话所在目录的绝对路径，可以是仓库的子目录或 worktree；写 from 时才能写，和 project 一起写；不在 git 仓库里时两个都不写"`
-	Project   string `json:"project" description:"目录所属的项目，写成 owner/repo；写 from 时才能写，和 directory 一起写；不在 git 仓库里时两个都不写"`
-	Takeover  bool   `json:"takeover" description:"只在确认同名的会话是同一个会话时写 true；写了 from 且名为 from 的会话仍在线时用来接替"`
+	To        string `json:"to" required:"true" description:"New name; cannot be empty"`
+	From      string `json:"from" description:"Previously registered name; set when restarting with a new name after the session exited, to rename and register at the same time"`
+	Directory string `json:"directory" description:"Absolute path of the session directory; may be a subdirectory or worktree of a repository. Set only with from; write together with project; omit both outside a git repository"`
+	Project   string `json:"project" description:"Project that owns the directory, written as owner/repo. Set only with from; write together with directory; omit both outside a git repository"`
+	Takeover  bool   `json:"takeover" description:"Write true only when the session with the same name is known to be the same session; with from set, takes over when the session named from is still online"`
 }
 
 type sessionResponse struct {
-	Name      string  `json:"name" required:"true" description:"会话现在的名字"`
-	Project   *string `json:"project" required:"true" nullable:"true" description:"会话的默认项目全名，没有时为 null"`
-	Directory *string `json:"directory" required:"true" nullable:"true" description:"会话登记时所在的目录，没有时为 null"`
+	Name      string  `json:"name" required:"true" description:"Current session name"`
+	Project   *string `json:"project" required:"true" nullable:"true" description:"Default project full name of the session; null when none"`
+	Directory *string `json:"directory" required:"true" nullable:"true" description:"Directory where the session registered; null when none"`
 }
 
 var sessionRegisterOperation = speedhttp.NewOperation[sessionRegisterRequest, sessionResponse](
 	"session.register",
 	"POST",
 	"/session/register",
-	"登记本会话的名字",
-	"登记本会话的名字。directory 和 project 要一起写，会话不在 git 仓库里时两个都不写。takeover 只在确认同名的是同一个会话时写 true。",
-	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "登记参数"},
-	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "登记成功"}),
+	"Register this session's name",
+	"Register this session's name. Write directory and project together; omit both when the session is outside a git repository. Write takeover true only when the session with the same name is known to be the same session.",
+	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "Registration parameters"},
+	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Registration succeeded"}),
 	speedhttp.Public(),
 	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
 )
@@ -48,10 +48,10 @@ var sessionRenameOperation = speedhttp.NewOperation[sessionRenameRequest, sessio
 	"session.rename",
 	"POST",
 	"/session/rename",
-	"把会话的名字改为新名字",
-	"把会话的名字改为 to。会话退出之后换了名字再启动时写 from，改名的同时完成登记；由 from 完成登记时 directory 和 project 要一起写，会话不在 git 仓库里时两个都不写，没有写 from 时不能写 directory、project 或 takeover。takeover 只在确认同名的是同一个会话时写 true。",
-	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "改名参数"},
-	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "改名成功"}),
+	"Rename the session to a new name",
+	"Rename the session to the given name. When restarting with a new name after the session exited, set from to rename and register at the same time. When from completes registration, write directory and project together, or omit both when the session is outside a git repository; without from, do not set directory, project, or takeover. Write takeover true only when the session with the same name is known to be the same session.",
+	&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "Rename parameters"},
+	speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Rename succeeded"}),
 	speedhttp.Public(),
 	speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
 )
@@ -61,10 +61,10 @@ func validateDirectoryPair(directory, project string) error {
 		return nil
 	}
 	if directory == "" {
-		return apperr.New(apperr.InvalidArgument, "directory 和 project 要一起写，缺少 directory")
+		return apperr.New(apperr.InvalidArgument, "directory and project must be given together; directory is missing")
 	}
 	if project == "" {
-		return apperr.New(apperr.InvalidArgument, "directory 和 project 要一起写，缺少 project")
+		return apperr.New(apperr.InvalidArgument, "directory and project must be given together; project is missing")
 	}
 	return nil
 }
@@ -82,7 +82,7 @@ func (s *service) buildClaim(ctx context.Context, directory, project string, tak
 		return claim{}, err
 	}
 	if !strings.EqualFold(located, project) {
-		return claim{}, apperr.New(apperr.ProjectMismatch, "目录实际属于项目 %s，参数写的 project 是 %s", located, project)
+		return claim{}, apperr.New(apperr.ProjectMismatch, "directory belongs to project %s, but the project parameter is %s", located, project)
 	}
 	c.Directory = directory
 	c.Clone = clone
@@ -92,21 +92,21 @@ func (s *service) buildClaim(ctx context.Context, directory, project string, tak
 
 func validateRegisterRequest(in sessionRegisterRequest) error {
 	if in.Name == "" {
-		return apperr.New(apperr.InvalidArgument, "name 不能为空")
+		return apperr.New(apperr.InvalidArgument, "name cannot be empty")
 	}
 	return validateDirectoryPair(in.Directory, in.Project)
 }
 
 func validateRenameRequest(in sessionRenameRequest) error {
 	if in.To == "" {
-		return apperr.New(apperr.InvalidArgument, "to 不能为空")
+		return apperr.New(apperr.InvalidArgument, "to cannot be empty")
 	}
 	if in.From == "" {
 		if in.Directory != "" || in.Project != "" {
-			return apperr.New(apperr.InvalidArgument, "没有写 from 时不能写 directory 或 project")
+			return apperr.New(apperr.InvalidArgument, "set directory and project only with from")
 		}
 		if in.Takeover {
-			return apperr.New(apperr.InvalidArgument, "没有写 from 时不能写 takeover")
+			return apperr.New(apperr.InvalidArgument, "set takeover only with from")
 		}
 	}
 	return validateDirectoryPair(in.Directory, in.Project)

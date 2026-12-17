@@ -138,7 +138,7 @@ func (s *service) register(tx *gorm.DB, name string, c claim) (claimed, error) {
 		}, nil
 
 	default:
-		return claimed{}, apperr.New(apperr.Internal, "未知的会话标识状态")
+		return claimed{}, apperr.New(apperr.Internal, "unknown session ID state")
 	}
 }
 
@@ -184,11 +184,11 @@ func (s *service) checkPreviousProject(tx *gorm.DB, id identity, checkedName str
 func projectMismatchDetail(name string, previousHas bool, previousName string, currentHas bool, currentName string) string {
 	switch {
 	case !previousHas && currentHas:
-		return fmt.Sprintf("名字 “%s” 以前登记的会话没有项目，这次写的是项目 “%s”", name, currentName)
+		return fmt.Sprintf("the session previously registered as %q had no project; this time project %q was given", name, currentName)
 	case previousHas && !currentHas:
-		return fmt.Sprintf("名字 “%s” 属于项目 “%s” 的会话，这次没有写项目", name, previousName)
+		return fmt.Sprintf("the name %q belongs to a session in project %q; no project was given this time", name, previousName)
 	default:
-		return fmt.Sprintf("名字 “%s” 属于项目 “%s” 的会话，这次写的是项目 “%s”", name, previousName, currentName)
+		return fmt.Sprintf("the name %q belongs to a session in project %q; project %q was given this time", name, previousName, currentName)
 	}
 }
 
@@ -215,7 +215,7 @@ func (s *service) createSessionRow(tx *gorm.DB, name string, c claim, project ex
 		return Session{}, apperr.Wrap(apperr.Internal, err, "")
 	}
 	if id == 0 {
-		return Session{}, apperr.New(apperr.Internal, "新会话没有编号")
+		return Session{}, apperr.New(apperr.Internal, "new session has no ID")
 	}
 	return Session{
 		ID:           id,
@@ -310,24 +310,24 @@ func nullableDirectory(directory string) any {
 }
 
 func errAlreadyRegisteredCurrent(currentName string) error {
-	return apperr.New(apperr.AlreadyRegistered, "现在登记的名字是 “%s”，要改名字请用 session.rename", currentName)
+	return apperr.New(apperr.AlreadyRegistered, "currently registered name is %q; use session.rename to change the name", currentName)
 }
 
 func errAlreadyRegisteredFrom(currentName, from string, fromExists bool) error {
 	if fromExists {
-		return apperr.New(apperr.AlreadyRegistered, "现在登记的名字是 “%s”；名为 “%s” 的仍是另一个会话，没有接回", currentName, from)
+		return apperr.New(apperr.AlreadyRegistered, "currently registered name is %q; the session named %q is still another session, so the name was not recovered", currentName, from)
 	}
-	return apperr.New(apperr.AlreadyRegistered, "现在登记的名字是 “%s”；现在没有名为 “%s” 的会话", currentName, from)
+	return apperr.New(apperr.AlreadyRegistered, "currently registered name is %q; no session is currently named %q", currentName, from)
 }
 
 func errNameInUseOnline(name string, at time.Time) error {
 	return apperr.New(
 		apperr.NameInUse,
-		"名字 “%s” 正在使用，那个会话最近一次成功调用的时刻是 %s；确认是同一个会话时，写 takeover 接替",
+		"the name %q is in use; that session last made a successful call at %s; if it is the same session, set takeover true to take it over",
 		name, clock.Local(at).Format(time.RFC3339),
 	)
 }
 
 func errNameHasRecord(name string) error {
-	return apperr.New(apperr.NameInUse, "名字 “%s” 已有记录，改名不能使用它", name)
+	return apperr.New(apperr.NameInUse, "the name %q already has a record and cannot be used for a rename", name)
 }

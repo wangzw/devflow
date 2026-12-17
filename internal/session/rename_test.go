@@ -21,7 +21,7 @@ func TestRenameCases(t *testing.T) {
 		beforeDump := dbtest.Dump(t, f.db)
 		beforeCalls := snapshotCalls(f.svc, "fresh-key", "existing-key")
 		_, err := commitRename(context.Background(), f.svc, "existing", "", claim{Key: "fresh-key"})
-		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NotRegistered, []string{"请先登记"}, nil)
+		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NotRegistered, []string{"register first"}, nil)
 	})
 
 	t.Run("rename without from on displaced key", func(t *testing.T) {
@@ -34,12 +34,12 @@ func TestRenameCases(t *testing.T) {
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.TakenOver,
 			[]string{
 				"engineer-1",
-				"先关掉对方，不要给它改名",
-				"写明接替",
-				"takeover 为 true",
-				"重新登记",
-				"带 from 和 takeover 的 session.rename",
-				"from 写这个名字",
+				"shut it down first without renaming it",
+				"explicitly take over",
+				"takeover true",
+				"register again",
+				"session.rename using from and takeover",
+				"with from set to this name",
 			}, nil)
 	})
 
@@ -54,12 +54,12 @@ func TestRenameCases(t *testing.T) {
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.TakenOver,
 			[]string{
 				"engineer-1",
-				"先关掉对方，不要给它改名",
-				"写明接替",
-				"takeover 为 true",
-				"重新登记",
-				"带 from 和 takeover 的 session.rename",
-				"from 写这个名字",
+				"shut it down first without renaming it",
+				"explicitly take over",
+				"takeover true",
+				"register again",
+				"session.rename using from and takeover",
+				"with from set to this name",
 			}, nil)
 	})
 
@@ -193,7 +193,7 @@ func TestRenameCases(t *testing.T) {
 				_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{
 					Key: "new-key", Takeover: tc.takeover,
 				})
-				e := requireAppError(t, err, apperr.NameInUse, "engineer-9", "已有记录")
+				e := requireAppError(t, err, apperr.NameInUse, "engineer-9", "already has a record")
 				when := clock.Local(claimTestStart).Format(time.RFC3339)
 				if strings.Contains(e.Detail, when) {
 					t.Fatalf("target-record detail contains timestamp %q: %q", when, e.Detail)
@@ -286,7 +286,7 @@ func TestRenameCases(t *testing.T) {
 		_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{
 			Key: "new-key", Takeover: true,
 		})
-		e := requireAppError(t, err, apperr.NameInUse, "engineer-9", "已有记录")
+		e := requireAppError(t, err, apperr.NameInUse, "engineer-9", "already has a record")
 		when := clock.Local(claimTestStart).Format(time.RFC3339)
 		if strings.Contains(e.Detail, when) || strings.Contains(e.Detail, "takeover") {
 			t.Fatalf("target-record detail mentions time or takeover: %q", e.Detail)
@@ -351,7 +351,7 @@ func TestRenameCases(t *testing.T) {
 			Key: "cur-key", Takeover: true,
 		})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.AlreadyRegistered,
-			[]string{"engineer-9", "engineer-1", "仍是另一个会话", "没有接回"}, nil)
+			[]string{"engineer-9", "engineer-1", "is still another session", "was not recovered"}, nil)
 		assertStoredSessions(t, f.db,
 			wantSessionRow{ID: 1, Name: "engineer-9", Key: "cur-key", RegisteredAt: claimSeedAt},
 			wantSessionRow{ID: 2, Name: "engineer-1", Key: "f-key", RegisteredAt: claimSeedAt},
@@ -397,7 +397,7 @@ func TestRenameCases(t *testing.T) {
 		beforeDump := dbtest.Dump(t, f.db)
 		beforeCalls := snapshotCalls(f.svc, "cur-key", "t-key")
 		_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-1", claim{Key: "cur-key"})
-		e := requireAppError(t, err, apperr.NameInUse, "engineer-9", "已有记录")
+		e := requireAppError(t, err, apperr.NameInUse, "engineer-9", "already has a record")
 		when := clock.Local(claimTestStart).Format(time.RFC3339)
 		if strings.Contains(e.Detail, when) || strings.Contains(e.Detail, "takeover") {
 			t.Fatalf("target-record detail mentions time or takeover: %q", e.Detail)
@@ -437,7 +437,7 @@ func TestRenameCases(t *testing.T) {
 		beforeCalls := snapshotCalls(f.svc, "cur-key", "f-key")
 		_, err := commitRename(context.Background(), f.svc, "engineer-9", "engineer-2", claim{Key: "cur-key"})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.AlreadyRegistered,
-			[]string{"engineer-1", "engineer-2", "仍是另一个会话", "没有接回"}, nil)
+			[]string{"engineer-1", "engineer-2", "is still another session", "was not recovered"}, nil)
 	})
 
 	t.Run("rename current key from missing name omits reconnect wording", func(t *testing.T) {
@@ -447,8 +447,8 @@ func TestRenameCases(t *testing.T) {
 		beforeCalls := snapshotCalls(f.svc, "cur-key")
 		_, err := commitRename(context.Background(), f.svc, "engineer-9", "missing-from", claim{Key: "cur-key"})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.AlreadyRegistered,
-			[]string{"engineer-1", "现在没有名为 “missing-from” 的会话"},
-			[]string{"没有登记过", "仍是另一个会话", "没有接回"})
+			[]string{"engineer-1", "no session is currently named \"missing-from\""},
+			[]string{"never been registered", "is still another session", "was not recovered"})
 	})
 
 	t.Run("rename current key from own earlier name says no session now", func(t *testing.T) {
@@ -461,8 +461,8 @@ func TestRenameCases(t *testing.T) {
 		beforeCalls := snapshotCalls(f.svc, "cur-key")
 		_, err := commitRename(context.Background(), f.svc, "engineer-5", "engineer-1", claim{Key: "cur-key"})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.AlreadyRegistered,
-			[]string{"engineer-9", "engineer-1", "现在没有名为 “engineer-1” 的会话"},
-			[]string{"没有登记过", "仍是另一个会话", "没有接回"})
+			[]string{"engineer-9", "engineer-1", "no session is currently named \"engineer-1\""},
+			[]string{"never been registered", "is still another session", "was not recovered"})
 	})
 
 	t.Run("rename from differently cased missing name returns unknown-session", func(t *testing.T) {
@@ -472,7 +472,7 @@ func TestRenameCases(t *testing.T) {
 		beforeCalls := snapshotCalls(f.svc, "fresh-key", "f-key")
 		_, err := commitRename(context.Background(), f.svc, "engineer-9", "Engineer-1", claim{Key: "fresh-key"})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.UnknownSession,
-			[]string{"已有的名字：engineer-1"}, nil)
+			[]string{"existing names: engineer-1"}, nil)
 	})
 
 	t.Run("rename current key to differently cased name succeeds", func(t *testing.T) {
@@ -530,7 +530,7 @@ func TestRenameProjectChecks(t *testing.T) {
 			Key: "new-key", Takeover: true,
 		})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.ProjectMismatch,
-			[]string{"engineer-1", project.Name, "这次没有写项目"}, nil)
+			[]string{"engineer-1", project.Name, "no project was given this time"}, nil)
 	})
 
 	t.Run("rename source without project rejects a named project", func(t *testing.T) {
@@ -543,7 +543,7 @@ func TestRenameProjectChecks(t *testing.T) {
 			Key: "new-key", Project: project.Name, Directory: "/work", Clone: "/clone", Takeover: true,
 		})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.ProjectMismatch,
-			[]string{"engineer-1", "没有项目", project.Name}, nil)
+			[]string{"engineer-1", "no project", project.Name}, nil)
 	})
 
 	t.Run("rename current key from own name skips project check and keeps profile", func(t *testing.T) {
@@ -595,7 +595,7 @@ func TestRenameProjectChecks(t *testing.T) {
 	t.Run("rename Find error is returned unchanged", func(t *testing.T) {
 		f := newClaimFixture(t, claimTestStart)
 		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "f-key", registeredAt: claimSeedAt})
-		sentinel := apperr.New(apperr.UnknownProject, "项目没有登记")
+		sentinel := apperr.New(apperr.UnknownProject, "project is not registered")
 		f.ext.setFindErr(sentinel)
 		beforeDump := dbtest.Dump(t, f.db)
 		beforeCalls := snapshotCalls(f.svc, "f-key", "new-key")
@@ -655,7 +655,7 @@ func TestRenameProjectChecks(t *testing.T) {
 		beforeCalls := snapshotCalls(f.svc, "cur-key", "t-key")
 		_, err := commitRename(context.Background(), f.svc, "engineer-9", "", claim{Key: "cur-key"})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.NameInUse,
-			[]string{"engineer-9", "已有记录"}, []string{"takeover"})
+			[]string{"engineer-9", "already has a record"}, []string{"takeover"})
 	})
 }
 

@@ -642,7 +642,7 @@ func TestRegisterProjectChecks(t *testing.T) {
 			Key: "new-key", Project: project.Name, Directory: "/work", Clone: "/clone",
 		})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.ProjectMismatch,
-			[]string{"engineer-1", "没有项目", project.Name}, nil)
+			[]string{"engineer-1", "no project", project.Name}, nil)
 	})
 
 	t.Run("named project differs from previous session without project", func(t *testing.T) {
@@ -655,7 +655,7 @@ func TestRegisterProjectChecks(t *testing.T) {
 		beforeCalls := snapshotCalls(f.svc, "old-key", "new-key")
 		_, err := commitRegister(context.Background(), f.svc, "engineer-1", claim{Key: "new-key"})
 		assertRejected(t, f, beforeDump, beforeCalls, err, apperr.ProjectMismatch,
-			[]string{"engineer-1", project.Name, "这次没有写项目"}, nil)
+			[]string{"engineer-1", project.Name, "no project was given this time"}, nil)
 	})
 
 	t.Run("Find error is returned unchanged before other checks", func(t *testing.T) {
@@ -663,7 +663,7 @@ func TestRegisterProjectChecks(t *testing.T) {
 		insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "old-key", registeredAt: claimSeedAt})
 		f.svc.noteCall("old-key")
 		f.clock.Advance(10 * time.Minute)
-		sentinel := apperr.New(apperr.UnknownProject, "项目没有登记")
+		sentinel := apperr.New(apperr.UnknownProject, "project is not registered")
 		f.ext.setFindErr(sentinel)
 		beforeDump := dbtest.Dump(t, f.db)
 		beforeCalls := snapshotCalls(f.svc, "old-key", "new-key")

@@ -97,7 +97,7 @@ func (s *service) renameWithFromReconnect(tx *gorm.DB, to, from string, id ident
 	if !found {
 		_, byNameErr := s.ByName(tx, from)
 		if byNameErr == nil {
-			byNameErr = apperr.New(apperr.UnknownSession, "没有这个会话")
+			byNameErr = apperr.New(apperr.UnknownSession, "no such session")
 		}
 		return claimed{}, byNameErr
 	}

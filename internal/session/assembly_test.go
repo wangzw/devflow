@@ -181,12 +181,12 @@ func testExternalModule(ext *fakeExternal) core.Module {
 }
 
 type testToolIn struct {
-	Project string `json:"project" description:"项目全名"`
+	Project string `json:"project" description:"Project full name"`
 }
 
 type testToolOut struct {
-	Session string `json:"session" required:"true" description:"会话名"`
-	Project string `json:"project" required:"true" description:"项目全名"`
+	Session string `json:"session" required:"true" description:"Session name"`
+	Project string `json:"project" required:"true" description:"Project full name"`
 }
 
 var testToolIDs = []struct {
@@ -221,9 +221,9 @@ func newTestToolModule(t *testing.T, waitStarted chan struct{}, clk *testclock.C
 	ops := make([]speedhttp.Operation[testToolIn, testToolOut], 0, len(testToolIDs))
 	for _, id := range testToolIDs {
 		ops = append(ops, speedhttp.NewOperation[testToolIn, testToolOut](
-			id.id, "POST", id.path, "测试工具", "测试工具",
-			&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "参数"},
-			speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "成功"}),
+			id.id, "POST", id.path, "test tool", "test tool",
+			&speedhttp.RequestBody{MediaType: "application/json", Required: true, Description: "Request body"},
+			speedhttp.Failures(apperr.Responses(), speedhttp.Response{Status: 200, Description: "Success"}),
 			speedhttp.Public(), speedhttp.ExportTool(speedhttp.Tool{Servers: []string{"devflow"}}),
 		))
 	}
@@ -325,7 +325,7 @@ func (m *testToolModule) module() core.Module {
 							return err
 						}
 						out.Session = caller.Session.Name
-						return apperr.New(apperr.UnknownProject, "项目没有登记")
+						return apperr.New(apperr.UnknownProject, "project is not registered")
 					})
 					return out, err
 				},
@@ -403,7 +403,7 @@ func (m *testToolModule) module() core.Module {
 				c.Header("X-Echo", "preserved")
 				if c.GetHeader("X-Echo-Mode") == "problem" {
 					c.Data(409, "application/problem+json",
-						[]byte(`{"type":"urn:devflow:name-in-use","title":"Conflict","status":409,"detail":"名字已被占用"}`))
+						[]byte(`{"type":"urn:devflow:name-in-use","title":"Conflict","status":409,"detail":"name is already in use"}`))
 					return
 				}
 				c.JSON(201, map[string]string{"hello": "world"})
@@ -921,7 +921,7 @@ func TestAssemblyInitializeAndToolsListWithoutKey(t *testing.T) {
 			"require without key problem = (%q, %d), want no-session-key 401", typ, status)
 		records := env.toolCalls()
 		env.check(len(records) == 1, "tool call logs = %d, want 1", len(records))
-		env.checkToolLog(records[0], "没有登记", "", "testtool.require", "401", "no-session-key", false)
+		env.checkToolLog(records[0], "not registered", "", "testtool.require", "401", "no-session-key", false)
 	})
 }
 
@@ -1012,7 +1012,7 @@ func TestAssemblyLogFields(t *testing.T) {
 		typ, status = env.problemType(text)
 		env.check(typ == "urn:devflow:invalid-argument" && status == 400,
 			"rejected body problem = (%q, %d), want invalid-argument 400", typ, status)
-		env.checkToolLogAfter(before, "没有登记", "", "testtool.require", "400", "invalid-argument", false)
+		env.checkToolLogAfter(before, "not registered", "", "testtool.require", "400", "invalid-argument", false)
 
 		before = len(env.toolCalls())
 		env.callCanceledTool("testtool.wait", alphaKey)
@@ -1033,7 +1033,7 @@ func TestAssemblyResponsePreservation(t *testing.T) {
 		env.check(w.Body.String() == `{"hello":"world"}`, "forward success body = %q", w.Body.String())
 		records := env.toolCalls()
 		env.check(len(records) == 1, "tool call logs after forward = %d, want 1", len(records))
-		env.checkToolLog(records[0], "没有登记", "", "testtool.echo", "201", "", false)
+		env.checkToolLog(records[0], "not registered", "", "testtool.echo", "201", "", false)
 		if at, online := env.svc.lastCall("SECRET-alpha-key-6a09"); !at.IsZero() || online {
 			env.check(false, "forward without Require recorded lastCall = (%v, %v), want zero false", at, online)
 		}
@@ -1045,11 +1045,11 @@ func TestAssemblyResponsePreservation(t *testing.T) {
 		env.noErr(env.disp.Dispatch(context.Background(), "api", w2, req), "forward problem")
 		env.check(w2.Code == 409, "forward problem status = %d, want 409", w2.Code)
 		env.check(w2.Header().Get("X-Echo") == "preserved", "forward problem X-Echo = %q, want preserved", w2.Header().Get("X-Echo"))
-		env.check(w2.Body.String() == `{"type":"urn:devflow:name-in-use","title":"Conflict","status":409,"detail":"名字已被占用"}`,
+		env.check(w2.Body.String() == `{"type":"urn:devflow:name-in-use","title":"Conflict","status":409,"detail":"name is already in use"}`,
 			"forward problem body = %q", w2.Body.String())
 		records = env.toolCalls()
 		env.check(len(records) == 2, "tool call logs after forward problem = %d, want 2", len(records))
-		env.checkToolLog(records[1], "没有登记", "", "testtool.echo", "409", "name-in-use", false)
+		env.checkToolLog(records[1], "not registered", "", "testtool.echo", "409", "name-in-use", false)
 		if at, online := env.svc.lastCall("SECRET-alpha-key-6a09"); !at.IsZero() || online {
 			env.check(false, "forward problem recorded lastCall = (%v, %v), want zero false", at, online)
 		}
@@ -1109,7 +1109,7 @@ func TestAssemblyUnregisteredCallHasNoErrorLog(t *testing.T) {
 		}
 		records := env.toolCalls()
 		env.check(len(records) == 1, "tool call logs = %d, want 1", len(records))
-		env.checkToolLog(records[0], "没有登记", "", "testtool.require", "401", "not-registered", false)
+		env.checkToolLog(records[0], "not registered", "", "testtool.require", "401", "not-registered", false)
 	})
 }
 
@@ -1124,7 +1124,7 @@ func TestAssemblyPlaceholderHeader(t *testing.T) {
 			"placeholder require problem = (%q, %d), want no-session-key 401", typ, status)
 		records := env.toolCalls()
 		env.check(len(records) == 1, "tool call logs = %d, want 1", len(records))
-		env.checkToolLog(records[0], "没有登记", "", "testtool.require", "401", "no-session-key", false)
+		env.checkToolLog(records[0], "not registered", "", "testtool.require", "401", "no-session-key", false)
 	})
 }
 
@@ -1418,16 +1418,16 @@ func TestAssemblySessionTakenOverDetail(t *testing.T) {
 
 		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "whatever"}), key1)
 		doc := env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
-		env.checkContains(doc.Detail, "engineer-1", "先关掉对方，不要给它改名", "写明接替", "takeover 为 true",
-			"重新登记", "带 from 和 takeover 的 session.rename", "from 写这个名字")
+		env.checkContains(doc.Detail, "engineer-1", "shut it down first without renaming it", "explicitly take over", "takeover true",
+			"register again", "session.rename using from and takeover", "with from set to this name")
 
 		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "engineer-9"}), key2)
 		env.check(!isError, "displacer rename failed: %s", text)
 
 		text, isError = env.callTool("testtool.require", bodyArgs(nil), key1)
 		doc = env.requireProblem(text, isError, "urn:devflow:taken-over", 409)
-		env.checkContains(doc.Detail, "engineer-9", "先关掉对方，不要给它改名", "写明接替", "takeover 为 true",
-			"重新登记", "带 from 和 takeover 的 session.rename", "from 写这个名字")
+		env.checkContains(doc.Detail, "engineer-9", "shut it down first without renaming it", "explicitly take over", "takeover true",
+			"register again", "session.rename using from and takeover", "with from set to this name")
 		env.check(!strings.Contains(doc.Detail, "engineer-1"),
 			"taken-over detail still has the displaced name engineer-1: %q", doc.Detail)
 
@@ -1471,21 +1471,21 @@ func TestAssemblySessionToolLogs(t *testing.T) {
 		text, isError = env.callTool("session.register", bodyArgs(nil), key2)
 		doc := env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
 		env.checkContains(doc.Detail, "name")
-		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.register", "400", "invalid-argument", false)
+		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.register", "400", "invalid-argument", false)
 
 		text, isError = env.callTool("session.rename", bodyArgs(nil), key2)
 		doc = env.requireProblem(text, isError, "urn:devflow:invalid-argument", 400)
-		env.checkContains(doc.Detail, "to 不能为空")
-		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.rename", "400", "invalid-argument", false)
+		env.checkContains(doc.Detail, "to cannot be empty")
+		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.rename", "400", "invalid-argument", false)
 
 		key3 := "key-log-3"
 		text, isError = env.callTool("session.register", bodyArgs(map[string]any{"name": "solo"}), key3)
 		env.requireProblem(text, isError, "urn:devflow:name-in-use", 409)
-		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.register", "409", "name-in-use", false)
+		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.register", "409", "name-in-use", false)
 
 		text, isError = env.callTool("session.rename", bodyArgs(map[string]any{"to": "x", "from": "missing"}), key3)
 		env.requireProblem(text, isError, "urn:devflow:unknown-session", 404)
-		env.checkToolLog(env.lastToolCall(), "没有登记", "", "session.rename", "404", "unknown-session", false)
+		env.checkToolLog(env.lastToolCall(), "not registered", "", "session.rename", "404", "unknown-session", false)
 	})
 }
 

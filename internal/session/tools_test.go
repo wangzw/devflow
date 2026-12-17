@@ -81,7 +81,7 @@ func TestToolsMissingKeyPrecedesValidation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := tc.run()
-			requireAppError(t, err, apperr.NoSessionKey, "会话没有带标识，应当用启动脚本启动")
+			requireAppError(t, err, apperr.NoSessionKey, "session has no identifier; start it with the startup script")
 			assertNotedEmpty(t, c)
 		})
 	}
@@ -109,12 +109,12 @@ func TestToolsRegisterRejectsInvalidArguments(t *testing.T) {
 		{
 			name:    "directory without project",
 			in:      sessionRegisterRequest{Name: "engineer-1", Directory: "/repos/app"},
-			details: []string{"缺少 project"},
+			details: []string{"project is missing"},
 		},
 		{
 			name:    "project without directory",
 			in:      sessionRegisterRequest{Name: "engineer-1", Project: "acme/app"},
-			details: []string{"缺少 directory"},
+			details: []string{"directory is missing"},
 		},
 		{
 			name:    "both name and pairing invalid reports name",
@@ -158,17 +158,17 @@ func TestToolsRenameRejectsInvalidArguments(t *testing.T) {
 		{
 			name:    "empty to",
 			in:      sessionRenameRequest{To: "", From: "engineer-1"},
-			details: []string{"to 不能为空"},
+			details: []string{"to cannot be empty"},
 		},
 		{
 			name:    "directory without project",
 			in:      sessionRenameRequest{To: "engineer-2", From: "engineer-1", Directory: "/repos/app"},
-			details: []string{"缺少 project"},
+			details: []string{"project is missing"},
 		},
 		{
 			name:    "project without directory",
 			in:      sessionRenameRequest{To: "engineer-2", From: "engineer-1", Project: "acme/app"},
-			details: []string{"缺少 directory"},
+			details: []string{"directory is missing"},
 		},
 		{
 			name:    "directory and project without from",
@@ -278,7 +278,7 @@ func TestToolsLocateAppErrorReturnedAsIs(t *testing.T) {
 	t.Parallel()
 	f := newServiceFixture(t)
 	f.ext.addProject("acme/app")
-	locateErr := apperr.New(apperr.ExternalUnavailable, "无法读取目录")
+	locateErr := apperr.New(apperr.ExternalUnavailable, "cannot read directory")
 	f.ext.locateErr = locateErr
 	before := dbtest.Dump(t, f.db)
 
@@ -290,7 +290,7 @@ func TestToolsLocateAppErrorReturnedAsIs(t *testing.T) {
 	if !errors.As(err, &got) || got != locateErr {
 		t.Fatalf("handleRegister error = %v, want the Locate *apperr.Error unchanged", err)
 	}
-	if got.Code != apperr.ExternalUnavailable || got.Detail != "无法读取目录" {
+	if got.Code != apperr.ExternalUnavailable || got.Detail != "cannot read directory" {
 		t.Fatalf("error = (%q, %q), want external-unavailable and original detail", got.Code, got.Detail)
 	}
 	assertNotedEmpty(t, c)
@@ -597,7 +597,7 @@ func TestToolsEmptyStringsCountAsOmitted(t *testing.T) {
 	_, err = f.svc.handleRename(ctx2, sessionRenameRequest{
 		To: "renamed", From: "", Directory: "", Project: "", Takeover: false,
 	})
-	requireAppError(t, err, apperr.NotRegistered, "请先登记")
+	requireAppError(t, err, apperr.NotRegistered, "register first")
 	assertNotedEmpty(t, c2)
 
 	ctx3, c3 := withCall(context.Background(), "key-3")

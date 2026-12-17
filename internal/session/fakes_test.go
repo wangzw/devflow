@@ -112,7 +112,7 @@ func (f *fakeExternal) Find(tx *gorm.DB, name string) (external.Project, error) 
 	if found || result != (external.Project{}) {
 		return result, nil
 	}
-	return external.Project{}, apperr.New(apperr.UnknownProject, "项目没有登记")
+	return external.Project{}, apperr.New(apperr.UnknownProject, "project is not registered")
 }
 
 func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project, error) {
@@ -134,7 +134,7 @@ func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project
 	if found || result != (external.Project{}) {
 		return result, nil
 	}
-	return external.Project{}, apperr.New(apperr.UnknownProject, "项目没有登记")
+	return external.Project{}, apperr.New(apperr.UnknownProject, "project is not registered")
 }
 
 func (f *fakeExternal) AddClone(tx *gorm.DB, id external.ProjectID, clone string) error {

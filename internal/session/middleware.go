@@ -18,7 +18,7 @@ import (
 
 const sessionHeader = "Devflow-Session"
 
-const unregisteredSessionName = "没有登记"
+const unregisteredSessionName = "not registered"
 
 func sessionKeyFromHeader(raw string) string {
 	if raw == "" {

@@ -80,7 +80,7 @@ func (r sessionRow) session() Session {
 }
 
 func errNoKey() error {
-	return apperr.New(apperr.NoSessionKey, "会话没有带标识，应当用启动脚本启动")
+	return apperr.New(apperr.NoSessionKey, "session has no identifier; start it with the startup script")
 }
 
 func (i identity) err() error {
@@ -88,9 +88,9 @@ func (i identity) err() error {
 	case keyCurrent:
 		return nil
 	case keyDisplaced:
-		return apperr.New(apperr.TakenOver, "名字已被别的会话登记，接替的会话现在叫 “%s”。如果是对方误用了名字，先关掉对方，不要给它改名，再让本会话写明接替（takeover 为 true）、重新登记；写明的名字与本会话原来的不同，说明对方已经改名，关掉之后用带 from 和 takeover 的 session.rename 接回，from 写这个名字。", i.Session.Name)
+		return apperr.New(apperr.TakenOver, "the name was registered by another session; the session that took it over is now named %q. If the other session used the name by mistake, shut it down first without renaming it, then have this session explicitly take over (takeover true) and register again. If the name given differs from this session's original name, the other session has been renamed; after shutting it down, switch back with session.rename using from and takeover, with from set to this name.", i.Session.Name)
 	default:
-		return apperr.New(apperr.NotRegistered, "请先登记")
+		return apperr.New(apperr.NotRegistered, "register first")
 	}
 }
 
@@ -206,7 +206,7 @@ func (s *service) ProjectOf(ctx context.Context, tx *gorm.DB, explicit string) (
 		return external.Project{}, stateErr
 	}
 	if id.Session.Project == 0 {
-		return external.Project{}, apperr.New(apperr.InvalidArgument, "会话登记时没有项目，这次调用要写明 project")
+		return external.Project{}, apperr.New(apperr.InvalidArgument, "session was registered without a project; this call must specify project")
 	}
 	project, err := s.ext.Get(tx, id.Session.Project)
 	if err != nil {
@@ -230,9 +230,9 @@ func (s *service) ByName(tx *gorm.DB, name string) (Session, error) {
 		return Session{}, apperr.Wrap(apperr.Internal, err, "")
 	}
 	if len(names) == 0 {
-		return Session{}, apperr.New(apperr.UnknownSession, "还没有登记过的会话")
+		return Session{}, apperr.New(apperr.UnknownSession, "session has never been registered")
 	}
-	return Session{}, apperr.New(apperr.UnknownSession, "没有这个会话；已有的名字：%s", strings.Join(names, "、"))
+	return Session{}, apperr.New(apperr.UnknownSession, "no such session; existing names: %s", strings.Join(names, ", "))
 }
 
 // Names returns the current names for the existing nonzero session IDs.

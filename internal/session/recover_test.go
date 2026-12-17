@@ -66,7 +66,7 @@ func TestRecoverMiscreatedSession(t *testing.T) {
 	beforeCalls := snapshotCalls(f.svc, "mis-key", "orig-key")
 	_, err := commitRename(context.Background(), f.svc, "engineer-5", "engineer-1", claim{Key: "mis-key"})
 	assertRejected(t, f, beforeDump, beforeCalls, err, apperr.AlreadyRegistered,
-		[]string{"engineer-5", "engineer-1", "仍是另一个会话", "没有接回"}, nil)
+		[]string{"engineer-5", "engineer-1", "is still another session", "was not recovered"}, nil)
 
 	if _, err = commitRename(context.Background(), f.svc, "engineer-temp", "", claim{Key: "mis-key"}); err != nil {
 		t.Fatalf("rename miscreated away: %v", err)
@@ -224,7 +224,7 @@ func TestRecoverAfterEmptySessionCreated(t *testing.T) {
 	beforeCalls := snapshotCalls(f.svc, "orig-key", "mis-key")
 	_, err := commitRename(context.Background(), f.svc, "engineer-1", "engineer-9", claim{Key: "orig-key"})
 	assertRejected(t, f, beforeDump, beforeCalls, err, apperr.AlreadyRegistered,
-		[]string{"engineer-1", "engineer-9", "仍是另一个会话", "没有接回"}, nil)
+		[]string{"engineer-1", "engineer-9", "is still another session", "was not recovered"}, nil)
 
 	if _, err = commitRename(context.Background(), f.svc, "engineer-temp", "", claim{Key: "orig-key"}); err != nil {
 		t.Fatalf("rename empty session away: %v", err)

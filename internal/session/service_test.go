@@ -339,7 +339,7 @@ func TestServiceRequireStates(t *testing.T) {
 
 	_, err := f.svc.Require(context.Background(), f.db)
 	e := requireAppError(t, err, apperr.NoSessionKey)
-	if e.Detail != "会话没有带标识，应当用启动脚本启动" {
+	if e.Detail != "session has no identifier; start it with the startup script" {
 		t.Fatalf("no-key detail = %q", e.Detail)
 	}
 
@@ -353,7 +353,7 @@ func TestServiceRequireStates(t *testing.T) {
 	freshCtx, _ := withCall(context.Background(), "fresh-key")
 	_, err = f.svc.Require(freshCtx, f.db)
 	e = requireAppError(t, err, apperr.NotRegistered)
-	if e.Detail != "请先登记" {
+	if e.Detail != "register first" {
 		t.Fatalf("not-registered detail = %q", e.Detail)
 	}
 
@@ -382,15 +382,15 @@ func TestServiceRequireStates(t *testing.T) {
 	displacedCtx, displacedCall := withCall(context.Background(), "old-key")
 	_, err = f.svc.Require(displacedCtx, f.db)
 	requireAppError(t, err, apperr.TakenOver,
-		"名字已被别的会话登记",
+		"the name was registered by another session",
 		"engineer-2",
-		"与本会话原来的不同",
-		"先关掉对方，不要给它改名",
-		"写明接替",
-		"takeover 为 true",
-		"重新登记",
-		"带 from 和 takeover 的 session.rename",
-		"from 写这个名字",
+		"differs from this session's original name",
+		"shut it down first without renaming it",
+		"explicitly take over",
+		"takeover true",
+		"register again",
+		"session.rename using from and takeover",
+		"with from set to this name",
 	)
 	if name, proj := displacedCall.noted(); name != "" || proj != "" {
 		t.Fatalf("call record after taken-over = (%q, %q), want empty", name, proj)
@@ -408,11 +408,11 @@ func TestServiceRequireStates(t *testing.T) {
 	_, err = f.svc.Require(displacedCtx, f.db)
 	e = requireAppError(t, err, apperr.TakenOver,
 		"engineer-9",
-		"写明接替",
-		"takeover 为 true",
-		"重新登记",
-		"带 from 和 takeover 的 session.rename",
-		"from 写这个名字",
+		"explicitly take over",
+		"takeover true",
+		"register again",
+		"session.rename using from and takeover",
+		"with from set to this name",
 	)
 	if strings.Contains(e.Detail, "engineer-2") {
 		t.Fatalf("taken-over detail still has old name: %q", e.Detail)
@@ -665,7 +665,7 @@ func TestServiceProjectOf(t *testing.T) {
 	ctxNoProject, _ := withCall(context.Background(), "noproj-key")
 	getsBefore := len(f.ext.getCalls())
 	got, err = f.svc.ProjectOf(ctxNoProject, f.db, "")
-	requireAppError(t, err, apperr.InvalidArgument, "会话登记时没有项目", "project")
+	requireAppError(t, err, apperr.InvalidArgument, "registered without a project", "project")
 	if got != (external.Project{}) {
 		t.Fatalf("project = %+v, want zero", got)
 	}
@@ -675,11 +675,11 @@ func TestServiceProjectOf(t *testing.T) {
 
 	ctxMissingExplicit, _ := withCall(context.Background(), "")
 	_, err = f.svc.ProjectOf(ctxMissingExplicit, f.db, "acme/missing")
-	requireAppError(t, err, apperr.UnknownProject, "项目没有登记")
+	requireAppError(t, err, apperr.UnknownProject, "project is not registered")
 
 	ctxMissingDefault, _ := withCall(context.Background(), "missing-key")
 	_, err = f.svc.ProjectOf(ctxMissingDefault, f.db, "")
-	requireAppError(t, err, apperr.UnknownProject, "项目没有登记")
+	requireAppError(t, err, apperr.UnknownProject, "project is not registered")
 
 	sentinelFind := errors.New("find failed")
 	f.ext.findErr = sentinelFind
@@ -741,7 +741,7 @@ func TestServiceByName(t *testing.T) {
 	f := newServiceFixture(t)
 
 	_, err := f.svc.ByName(f.db, "anyone")
-	requireAppError(t, err, apperr.UnknownSession, "还没有登记过的会话")
+	requireAppError(t, err, apperr.UnknownSession, "session has never been registered")
 
 	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
 	id1 := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", project: 7, directory: "/work/a", registeredAt: at})
