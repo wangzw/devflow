@@ -279,7 +279,7 @@ flowchart TB
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 处理变化和得出名单 | 未实现 | — |
+| 处理变化和得出名单 | 已实现 | `internal/notify/processor.go`、`internal/notify/recipients` |
 | 编号和保存 | 已实现 | `internal/notify/publish.go` |
 | `notify.list` | 未实现 | — |
 | 保留期 | 已实现 | `internal/notify/retention.go` |
