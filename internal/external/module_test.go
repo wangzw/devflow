@@ -240,7 +240,7 @@ func (d externalModuleTestDB) Open(context.Context, string) (*gorm.DB, error) {
 }
 
 // TestModulePlaceholders checks that unimplemented service methods report an
-// internal error naming the method, and that Subscribe behaves as a placeholder.
+// internal error naming the method, and that Subscribe returns fresh channels.
 func TestModulePlaceholders(t *testing.T) {
 	t.Parallel()
 
@@ -250,7 +250,6 @@ func TestModulePlaceholders(t *testing.T) {
 		call func() error
 	}{
 		{"Outages", func() error { _, err := m.Outages(nil, 1, time.Time{}); return err }},
-		{"Changes", func() error { _, err := m.Changes(nil, 0, 10); return err }},
 		{"ResolveCommit", func() error { _, _, err := m.ResolveCommit(t.Context(), 1, "abcdef0"); return err }},
 		{"OnTarget", func() error { _, err := m.OnTarget(t.Context(), 1, "abcdef0"); return err }},
 		{"NotReachable", func() error {

@@ -1447,18 +1447,3 @@ func (w *snapshotWriter) SetPosition(key, value string) error {
 	row.positions = encoded
 	return savePositionRow(w.tx, w.project, string(source), row)
 }
-
-func (w *snapshotWriter) Emit(kind string, at time.Time, data any) error {
-	encoded, err := encodeJSON(data)
-	if err != nil {
-		return err
-	}
-	if err := w.tx.Exec(
-		`INSERT INTO external_changes (project_id, kind, at, data) VALUES (?, ?, ?, ?)`,
-		w.project, kind, nullableText(timeText(at)), encoded,
-	).Error; err != nil {
-		return err
-	}
-	w.emitted = true
-	return nil
-}

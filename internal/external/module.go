@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"io/fs"
+	"sync"
 	"time"
 
 	"github.com/vislake/speed/pkg/core"
@@ -40,6 +41,10 @@ type module struct {
 	gh           *github.Client
 	initErr      error
 	parts        []part
+
+	subscribeMu    sync.Mutex
+	subscribers    map[int]chan struct{}
+	nextSubscriber int
 }
 
 func newModule(o Options, handle *gorm.DB) *module {
