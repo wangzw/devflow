@@ -66,15 +66,29 @@ func (s *service) wireListItems(tx *gorm.DB, items []Item) ([]ledgerListItem, er
 	if len(items) == 0 {
 		return out, nil
 	}
-
 	ids := make([]ItemID, 0, len(items))
 	seenID := make(map[ItemID]bool, len(items))
-	sessionSet := make(map[session.SessionID]bool)
 	for _, it := range items {
 		if !seenID[it.ID] {
 			seenID[it.ID] = true
 			ids = append(ids, it.ID)
 		}
+	}
+	b, err := s.loadBook(tx, ids...)
+	if err != nil {
+		return nil, err
+	}
+	return s.wireListItemsWithBook(tx, items, b)
+}
+
+func (s *service) wireListItemsWithBook(tx *gorm.DB, items []Item, b book) ([]ledgerListItem, error) {
+	out := make([]ledgerListItem, 0, len(items))
+	if len(items) == 0 {
+		return out, nil
+	}
+
+	sessionSet := make(map[session.SessionID]bool)
+	for _, it := range items {
 		if it.Owner != 0 {
 			sessionSet[it.Owner] = true
 		}
@@ -95,11 +109,6 @@ func (s *service) wireListItems(tx *gorm.DB, items []Item) ([]ledgerListItem, er
 		if err != nil {
 			return nil, fmt.Errorf("ledger: resolving session names: %w", err)
 		}
-	}
-
-	b, err := s.loadBook(tx, ids...)
-	if err != nil {
-		return nil, err
 	}
 
 	projects := make(map[external.ProjectID]string)

@@ -6,7 +6,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
@@ -47,10 +46,6 @@ func newService(db *gorm.DB, ext external.Service, sessions session.Service, c c
 
 func (s *service) Idle() bool {
 	return s.landing.idle()
-}
-
-func notImplemented(method string) error {
-	return apperr.New(apperr.Internal, "%s 还没有实现", method)
 }
 
 type newEvent struct {

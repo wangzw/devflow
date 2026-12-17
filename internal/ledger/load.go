@@ -59,6 +59,10 @@ func (s *service) loadItems(tx *gorm.DB, ids ...ItemID) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loadItemsFromState(state, ids)
+}
+
+func loadItemsFromState(state loadedLedger, ids []ItemID) ([]Item, error) {
 	items := make([]Item, 0, len(ids))
 	for _, id := range ids {
 		row, ok := state.rows[id]
