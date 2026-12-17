@@ -68,7 +68,7 @@ CREATE TABLE decisions (
     undo       TEXT NOT NULL DEFAULT ''
 );
 
-CREATE INDEX idx_decisions_by ON decisions ("by");
+CREATE INDEX idx_decisions_by ON decisions ("by", at);
 CREATE INDEX idx_decisions_item ON decisions (item_id);
 
 CREATE TABLE pending (
@@ -123,7 +123,7 @@ CREATE TABLE ledger_changes (
 );
 
 CREATE INDEX idx_ledger_changes_item_kind ON ledger_changes (item_id, kind);
-CREATE INDEX idx_ledger_changes_by ON ledger_changes ("by");
+CREATE INDEX idx_ledger_changes_by ON ledger_changes ("by", at);
 
 CREATE TABLE ledger_positions (
     name TEXT PRIMARY KEY,

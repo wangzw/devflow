@@ -1,6 +1,9 @@
 package ledger
 
 import (
+	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -9,22 +12,181 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 )
 
+// Metrics returns the metrics matching f ordered by At and then insertion
+// order.
 func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
-	return nil, notImplemented("Metrics")
+	query := tx.Table("metrics").
+		Select("metrics.item_id, metrics.event_id, metrics.name, metrics.value, metrics.at, COALESCE(items.kind, '') AS kind").
+		Joins("LEFT JOIN items ON items.id = metrics.item_id")
+	if f.Project != 0 {
+		query = query.Where("metrics.project_id = ?", f.Project)
+	}
+	if len(f.Kinds) > 0 {
+		kinds := make([]string, len(f.Kinds))
+		for i, kind := range f.Kinds {
+			kinds[i] = string(kind)
+		}
+		query = query.Where("items.kind IN ?", kinds)
+	}
+	if f.Item != 0 {
+		query = query.Where("metrics.item_id = ?", f.Item)
+	}
+	if !f.Since.IsZero() {
+		query = query.Where("metrics.at >= ?", f.Since.UTC())
+	}
+	if f.MetricName != "" {
+		if strings.HasSuffix(f.MetricName, "..") {
+			// Use a literal range rather than LIKE, which treats name characters as wildcards.
+			lower, upper := statsPrefixRange(f.MetricName)
+			query = query.Where("metrics.name >= ? AND metrics.name < ?", lower, upper)
+		} else {
+			query = query.Where("metrics.name = ?", f.MetricName)
+		}
+	}
+	var rows []metricListRow
+	err := query.Order("metrics.at ASC, metrics.rowid ASC").Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading metrics: %w", err)
+	}
+	out := make([]Metric, 0, len(rows))
+	for _, row := range rows {
+		metric := Metric{
+			Kind:  row.Kind,
+			Name:  row.Name,
+			Value: row.Value,
+			At:    row.At.UTC(),
+		}
+		if row.ItemID != nil {
+			metric.Item = *row.ItemID
+		}
+		if row.EventID != nil {
+			metric.Event = *row.EventID
+		}
+		out = append(out, metric)
+	}
+	return out, nil
 }
 
+type metricListRow struct {
+	ItemID  *ItemID   `gorm:"column:item_id"`
+	EventID *EventID  `gorm:"column:event_id"`
+	Kind    Kind      `gorm:"column:kind"`
+	Name    string    `gorm:"column:name"`
+	Value   float64   `gorm:"column:value"`
+	At      time.Time `gorm:"column:at"`
+}
+
+// Usual returns the median and count of recorded durations in the project from
+// from to any of to. An empty to takes every duration leaving from except
+// withdrawals.
 func (s *service) Usual(tx *gorm.DB, project external.ProjectID, kind Kind, from Event, to []Event) (time.Duration, int, error) {
-	return 0, 0, notImplemented("Usual")
+	var rows []metricRow
+	query := tx.Table("metrics").
+		Select("metrics.value").
+		Joins("JOIN items ON items.id = metrics.item_id").
+		Where("metrics.project_id = ? AND items.kind = ?", project, string(kind))
+	if len(to) > 0 {
+		names := make([]string, 0, len(to))
+		seen := make(map[string]bool, len(to))
+		for _, event := range to {
+			name := string(from) + ".." + string(event)
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+		query = query.Where("metrics.name IN ?", names)
+	} else {
+		prefix := string(from) + ".."
+		lower, upper := statsPrefixRange(prefix)
+		query = query.Where("metrics.name >= ? AND metrics.name < ?", lower, upper).
+			Where("metrics.name <> ?", prefix+string(EventWithdrawn))
+	}
+	if err := query.Find(&rows).Error; err != nil {
+		return 0, 0, fmt.Errorf("ledger: loading durations: %w", err)
+	}
+	durations := make([]time.Duration, len(rows))
+	for i, row := range rows {
+		durations[i] = time.Duration(math.Round(row.Value * float64(time.Second)))
+	}
+	return median(durations), len(durations), nil
 }
 
+func statsPrefixRange(prefix string) (string, string) {
+	return prefix, prefix[:len(prefix)-1] + "/"
+}
+
+// UsualCI returns the median and count of target branch CI durations recorded
+// for the project.
 func (s *service) UsualCI(tx *gorm.DB, project external.ProjectID) (time.Duration, int, error) {
-	return 0, 0, notImplemented("UsualCI")
+	var rows []metricRow
+	err := tx.Select("value").
+		Where("project_id = ? AND name = ?", project, "target-ci").
+		Find(&rows).Error
+	if err != nil {
+		return 0, 0, fmt.Errorf("ledger: loading target CI durations: %w", err)
+	}
+	durations := make([]time.Duration, len(rows))
+	for i, row := range rows {
+		durations[i] = time.Duration(math.Round(row.Value * float64(time.Second)))
+	}
+	return median(durations), len(durations), nil
 }
 
+// RegisteredBranches returns the branches registered by starting work or
+// boarding in the project, ordered by event ID.
 func (s *service) RegisteredBranches(tx *gorm.DB, project external.ProjectID) ([]RegisteredBranch, error) {
-	return nil, notImplemented("RegisteredBranches")
+	var rows []eventRow
+	err := tx.Table("events").
+		Select("events.id, events.item_id, events.event, events.branch").
+		Joins("JOIN items ON items.id = events.item_id").
+		Where("items.project_id = ? AND events.deleted_at IS NULL AND events.branch <> '' AND events.event IN ?",
+			project, []string{string(EventStarted), string(EventBoarded)}).
+		Order("events.id ASC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading registered branches: %w", err)
+	}
+	out := make([]RegisteredBranch, 0, len(rows))
+	for _, row := range rows {
+		use := UseWork
+		if row.Event == EventBoarded {
+			use = UseSegment
+		}
+		out = append(out, RegisteredBranch{
+			Item:   row.ItemID,
+			Event:  row.ID,
+			Branch: row.Branch,
+			Use:    use,
+		})
+	}
+	return out, nil
 }
 
+// LastRecorded returns the latest time the session recorded a change or a
+// decision. It returns the zero time when the session recorded neither.
 func (s *service) LastRecorded(tx *gorm.DB, id session.SessionID) (time.Time, error) {
-	return time.Time{}, notImplemented("LastRecorded")
+	var latest time.Time
+	// Order by at DESC rather than MAX: SQLite's MAX drops the column type and scanning a time fails.
+	var changes []changeRow
+	err := tx.Select("at").Where(`"by" = ?`, id).Order("at DESC").Limit(1).Find(&changes).Error
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ledger: loading last change: %w", err)
+	}
+	if len(changes) > 0 {
+		latest = changes[0].At
+	}
+	var decisions []decisionRow
+	err = tx.Select("at").Where(`"by" = ?`, id).Order("at DESC").Limit(1).Find(&decisions).Error
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ledger: loading last decision: %w", err)
+	}
+	if len(decisions) > 0 && decisions[0].At.After(latest) {
+		latest = decisions[0].At
+	}
+	if latest.IsZero() {
+		return time.Time{}, nil
+	}
+	return latest.UTC(), nil
 }
