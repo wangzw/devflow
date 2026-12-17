@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -22,11 +24,62 @@ const (
 )
 
 type reader struct {
-	external  external.Service
-	session   session.Service
-	ledger    ledger.Service
-	reconcile reconcile.Service
-	loc       *time.Location
+	external      external.Service
+	session       session.Service
+	ledger        ledger.Service
+	reconcile     reconcile.Service
+	loc           *time.Location
+	finishedCache readerCache[wireSlice[finishedEntry]]
+	statsCache    readerCache[wireSlice[projectStats]]
+}
+
+type dataCacheEntry[T any] struct {
+	at         time.Time
+	seq        int64
+	day        string
+	scope      string
+	window     string
+	metrics    string
+	validUntil time.Time
+	value      T
+}
+
+type readerCache[T any] struct {
+	mu      sync.Mutex
+	entries map[string]dataCacheEntry[T]
+}
+
+func (c *readerCache[T]) get(project string, seq int64, day, scope, window, metrics string, now time.Time) (T, bool) {
+	var zero T
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[project]
+	if !ok || entry.seq != seq || entry.day != day || entry.scope != scope ||
+		entry.window != window || entry.metrics != metrics {
+		return zero, false
+	}
+	if now.Before(entry.at) || !now.Before(entry.validUntil) {
+		return zero, false
+	}
+	return entry.value, true
+}
+
+func (c *readerCache[T]) put(project string, seq int64, day, scope, window, metrics string, now, validUntil time.Time, value T) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]dataCacheEntry[T])
+	}
+	c.entries[project] = dataCacheEntry[T]{
+		at:         now,
+		seq:        seq,
+		day:        day,
+		scope:      scope,
+		window:     window,
+		metrics:    metrics,
+		validUntil: validUntil,
+		value:      value,
+	}
 }
 
 type dataRead struct {
@@ -45,6 +98,11 @@ type dataRead struct {
 	pendings     []ledger.Pending
 	pendingsByID map[ledger.ItemID][]ledger.Pending
 	usualCache   map[dataUsualKey]dataUsualResult
+	cacheProject string
+	cacheScope   string
+	cacheDay     string
+	nextDay      time.Time
+	seq          int64
 }
 
 type dataUsualKey struct {
@@ -103,9 +161,19 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 			d.projectNames[found.ID] = found.Name
 		}
 		d.scope = []external.Project{found}
+		d.cacheProject = found.Name
 	} else {
 		d.scope = sortedProjects
 	}
+	localNow := now.In(d.loc)
+	y, m, day := localNow.Date()
+	d.cacheDay = localNow.Format("2006-01-02")
+	d.nextDay = time.Date(y, m, day+1, 0, 0, 0, 0, d.loc)
+	var scope strings.Builder
+	for _, p := range d.scope {
+		fmt.Fprintf(&scope, "%d:%s\x00", p.ID, d.projectNames[p.ID])
+	}
+	d.cacheScope = scope.String()
 
 	allSessions, err := r.session.All(tx)
 	if err != nil {
@@ -144,6 +212,11 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	if err != nil {
 		return response{}, err
 	}
+	seq, err := r.ledger.LastSeq(tx)
+	if err != nil {
+		return response{}, err
+	}
+	d.seq = seq
 	finished, err := d.readFinished()
 	if err != nil {
 		return response{}, err
@@ -427,8 +500,12 @@ func dataPendingBlockedText(pending ledger.Pending) string {
 }
 
 func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
+	if entries, ok := d.r.finishedCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", d.now); ok {
+		return entries, nil
+	}
 	entries := make(wireSlice[finishedEntry], 0)
 	endedTrue := true
+	validUntil := d.nextDay
 	for _, p := range d.scope {
 		items, err := d.r.ledger.List(d.tx, ledger.Filter{
 			Project:    p.ID,
@@ -441,6 +518,9 @@ func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
 		}
 		d.remember(items...)
 		for _, item := range items {
+			if horizon := item.EndedAt.Add(dataRecentWindow); horizon.Before(validUntil) {
+				validUntil = horizon
+			}
 			entries = append(entries, finishedEntry{
 				Project: d.projectNames[item.Project],
 				Item:    d.itemView(item),
@@ -457,6 +537,7 @@ func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
 		}
 		return entries[i].Item.ID < entries[j].Item.ID
 	})
+	d.r.finishedCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", d.now, validUntil, entries)
 	return entries, nil
 }
 
@@ -575,7 +656,18 @@ func (d *dataRead) readAnomalies() (wireSlice[anomalyEntry], error) {
 }
 
 func (d *dataRead) readStats() (wireSlice[projectStats], error) {
+	// Keep the stats window-start local date in the key: DST can change it within one local day.
+	statsStartDay := d.statsStart.In(d.loc).Format("2006-01-02")
+	metricsVersion, err := d.statsMetricsVersion()
+	if err != nil {
+		return nil, err
+	}
+	if entries, ok := d.r.statsCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope,
+		statsStartDay, metricsVersion, d.now); ok {
+		return entries, nil
+	}
 	entries := make(wireSlice[projectStats], 0, len(d.scope))
+	validUntil := d.nextDay
 	for _, p := range d.scope {
 		metrics, err := d.r.ledger.Metrics(d.tx, ledger.Filter{Project: p.ID, Since: d.statsStart})
 		if err != nil {
@@ -585,10 +677,45 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		if err != nil {
 			return nil, err
 		}
+		for _, metric := range metrics {
+			if horizon, ok := dataStatsHorizon(metric.At, d.statsStart, d.now); ok && horizon.Before(validUntil) {
+				validUntil = horizon
+			}
+		}
+		for _, record := range returned {
+			if horizon, ok := dataStatsHorizon(record.At, d.statsStart, d.now); ok && horizon.Before(validUntil) {
+				validUntil = horizon
+			}
+		}
 		entries = append(entries, buildStats(p.Name, metrics, returned, d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
+	d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, statsStartDay, metricsVersion,
+		d.now, validUntil, entries)
 	return entries, nil
+}
+
+// statsMetricsVersion fingerprints target CI metrics, which are written without new ledger changes.
+func (d *dataRead) statsMetricsVersion() (string, error) {
+	var version strings.Builder
+	for _, p := range d.scope {
+		median, count, err := d.r.ledger.UsualCI(d.tx, p.ID)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&version, "%d:%d:%d\x00", p.ID, int64(median), count)
+	}
+	return version.String(), nil
+}
+
+func dataStatsHorizon(at, start, now time.Time) (time.Time, bool) {
+	if at.After(now) {
+		return at, true
+	}
+	if at.Before(start) {
+		return time.Time{}, false
+	}
+	return at.Add(statsWindow), true
 }
 
 func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], error) {

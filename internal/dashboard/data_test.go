@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -187,6 +188,7 @@ type dataFakeLedger struct {
 	metrics       []dataFakeMetric
 	usual         map[dataUsualKey]dataUsualResult
 	lastRecorded  map[session.SessionID]time.Time
+	lastSeq       int64
 	errList       error
 	errGet        error
 	errSummary    error
@@ -197,6 +199,7 @@ type dataFakeLedger struct {
 	errMetrics    error
 	errUsual      error
 	errLastRecord error
+	errLastSeq    error
 
 	listFilters       []ledger.Filter
 	pendingFilters    []ledger.Filter
@@ -208,6 +211,7 @@ type dataFakeLedger struct {
 	blockedCalls      []ledger.ItemID
 	getCalls          []ledger.ItemID
 	lastRecordedCalls []session.SessionID
+	lastSeqCalls      int
 }
 
 func (f *dataFakeLedger) List(tx *gorm.DB, filter ledger.Filter) ([]ledger.Item, error) {
@@ -282,7 +286,7 @@ func (f *dataFakeLedger) EventsSince(tx *gorm.DB, project external.ProjectID, ev
 		if event.project != project {
 			continue
 		}
-		matched := false
+		matched := len(events) == 0
 		for _, want := range events {
 			if event.record.Event == want {
 				matched = true
@@ -406,6 +410,26 @@ func (f *dataFakeLedger) Usual(tx *gorm.DB, project external.ProjectID, kind led
 	return result.median, result.count, nil
 }
 
+func (f *dataFakeLedger) UsualCI(tx *gorm.DB, project external.ProjectID) (time.Duration, int, error) {
+	f.log.add("ledger.UsualCI", tx)
+	var values []float64
+	for _, entry := range f.metrics {
+		if entry.project == project && entry.metric.Name == "target-ci" {
+			values = append(values, entry.metric.Value)
+		}
+	}
+	if len(values) == 0 {
+		return 0, 0, nil
+	}
+	sort.Float64s(values)
+	mid := len(values) / 2
+	median := values[mid]
+	if len(values)%2 == 0 {
+		median = (values[mid-1] + values[mid]) / 2
+	}
+	return time.Duration(math.Round(median * float64(time.Second))), len(values), nil
+}
+
 func (f *dataFakeLedger) LastRecorded(tx *gorm.DB, id session.SessionID) (time.Time, error) {
 	f.log.add("ledger.LastRecorded", tx)
 	f.lastRecordedCalls = append(f.lastRecordedCalls, id)
@@ -413,6 +437,15 @@ func (f *dataFakeLedger) LastRecorded(tx *gorm.DB, id session.SessionID) (time.T
 		return time.Time{}, f.errLastRecord
 	}
 	return f.lastRecorded[id], nil
+}
+
+func (f *dataFakeLedger) LastSeq(tx *gorm.DB) (int64, error) {
+	f.log.add("ledger.LastSeq", tx)
+	f.lastSeqCalls++
+	if f.errLastSeq != nil {
+		return 0, f.errLastSeq
+	}
+	return f.lastSeq, nil
 }
 
 func dataHasKind(kinds []ledger.Kind, kind ledger.Kind) bool {
@@ -2101,6 +2134,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.Metrics", func(f *dataFixture, err error) { f.led.errMetrics = err }},
 		{"ledger.Usual", func(f *dataFixture, err error) { f.led.errUsual = err }},
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
+		{"ledger.LastSeq", func(f *dataFixture, err error) { f.led.errLastSeq = err }},
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
 	}
 
@@ -2154,6 +2188,7 @@ func TestDataQueryCountUnaffectedByEndedItems(t *testing.T) {
 			StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
 		})
 	}
+	f.led.lastSeq++
 
 	second := f.readOK(t, "")
 	after := f.log.counts()
@@ -2183,5 +2218,577 @@ func TestDataNoProjects(t *testing.T) {
 	}
 	if len(f.rec.currentProjects) != 1 || len(f.rec.currentProjects[0]) != 0 {
 		t.Errorf("Current projects = %v, want one empty call", f.rec.currentProjects)
+	}
+}
+
+func dataCacheFixture(t *testing.T, now time.Time) (*dataFixture, external.Project, external.Project) {
+	t.Helper()
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{app, other})
+	f.now = now
+	f.led.lastSeq = 41
+	f.led.items = []ledger.Item{
+		{
+			ID: 101, Project: app.ID, Kind: ledger.KindUnit, Title: "recent app unit", Issue: 101,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: now.Add(-time.Hour), Ended: true, EndedAt: now.Add(-time.Hour),
+		},
+		{
+			ID: 201, Project: other.ID, Kind: ledger.KindUnit, Title: "recent other unit", Issue: 201,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: now.Add(-2 * time.Hour), Ended: true, EndedAt: now.Add(-2 * time.Hour),
+		},
+	}
+	f.led.metrics = []dataFakeMetric{
+		{project: app.ID, metric: ledger.Metric{Item: 101, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: now.Add(-time.Hour)}},
+		{project: other.ID, metric: ledger.Metric{Item: 201, Kind: ledger.KindUnit, Name: "tokens", Value: 200, At: now.Add(-2 * time.Hour)}},
+	}
+	f.led.events = []dataFakeEvent{
+		{project: app.ID, record: ledger.EventRecord{Item: 101, Event: ledger.EventReturned, At: now.Add(-time.Hour)}},
+		{project: other.ID, record: ledger.EventRecord{Item: 201, Event: ledger.EventReturned, At: now.Add(-2 * time.Hour)}},
+	}
+	return f, app, other
+}
+
+func dataEndedListCalls(filters []ledger.Filter) int {
+	count := 0
+	for _, filter := range filters {
+		if filter.Ended != nil && *filter.Ended {
+			count++
+		}
+	}
+	return count
+}
+
+// TestDataCacheReuse checks unchanged ledgers reuse cached finished and
+// thirty-day statistics separated by queried project, and scope changes
+// recompute them.
+func TestDataCacheReuse(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+	t.Run("unchanged ledger skips block queries", func(t *testing.T) {
+		t.Parallel()
+		f, _, _ := dataCacheFixture(t, now)
+		first := f.readOK(t, "")
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		listsBefore := len(f.led.listFilters)
+
+		second := f.readOK(t, "")
+		if !reflect.DeepEqual(first.Finished, second.Finished) ||
+			!reflect.DeepEqual(first.Stats, second.Stats) {
+			t.Fatalf("second response changed:\nfinished %+v -> %+v\nstats %+v -> %+v",
+				first.Finished, second.Finished, first.Stats, second.Stats)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore {
+			t.Errorf("EventsSince calls after cached read = %d, want %d", len(f.led.eventsSinceCalls), eventsBefore)
+		}
+		if len(f.led.metricFilters) != metricsBefore {
+			t.Errorf("Metrics calls after cached read = %d, want %d", len(f.led.metricFilters), metricsBefore)
+		}
+		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 0 {
+			t.Errorf("cached read made %d finished List calls, want 0", got)
+		}
+		if f.led.lastSeqCalls != 2 {
+			t.Errorf("LastSeq calls = %d, want 2", f.led.lastSeqCalls)
+		}
+	})
+
+	t.Run("project queries use separate entries", func(t *testing.T) {
+		t.Parallel()
+		f, app, _ := dataCacheFixture(t, now)
+		all := f.readOK(t, "")
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		listsBefore := len(f.led.listFilters)
+
+		appResp := f.readOK(t, app.Name)
+		if len(appResp.Stats) != 1 || appResp.Stats[0].Project != app.Name || appResp.Stats[0].Tokens.Sum != 100 {
+			t.Fatalf("app stats = %+v, want only app tokens 100", appResp.Stats)
+		}
+		if len(appResp.Finished) != 1 || appResp.Finished[0].Project != app.Name || appResp.Finished[0].Item.ID != 101 {
+			t.Fatalf("app finished = %+v, want only app unit 101", appResp.Finished)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 ||
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 1 {
+			t.Errorf("app query did not compute its own stats and finished: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
+				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+		}
+
+		eventsBefore = len(f.led.eventsSinceCalls)
+		metricsBefore = len(f.led.metricFilters)
+		listsBefore = len(f.led.listFilters)
+		allAgain := f.readOK(t, "")
+		appAgain := f.readOK(t, app.Name)
+		if !reflect.DeepEqual(all.Finished, allAgain.Finished) || !reflect.DeepEqual(all.Stats, allAgain.Stats) ||
+			!reflect.DeepEqual(appResp.Finished, appAgain.Finished) || !reflect.DeepEqual(appResp.Stats, appAgain.Stats) {
+			t.Errorf("repeated responses differ for all or app project")
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 0 {
+			t.Errorf("cached all and app reads queried blocks: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
+				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+		}
+	})
+
+	t.Run("registered project recomputes all scope", func(t *testing.T) {
+		t.Parallel()
+		f, app, _ := dataCacheFixture(t, now)
+		firstAll := f.readOK(t, "")
+		firstApp := f.readOK(t, app.Name)
+		if len(firstAll.Stats) != 2 || len(firstApp.Stats) != 1 {
+			t.Fatalf("baseline stats all=%d app=%d, want 2 and 1", len(firstAll.Stats), len(firstApp.Stats))
+		}
+
+		web := external.Project{ID: 3, Name: "example/web"}
+		f.ext.projects = append(f.ext.projects, web)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		listsBefore := len(f.led.listFilters)
+
+		all := f.readOK(t, "")
+		if len(all.Stats) != 3 {
+			t.Fatalf("stats after registering project = %+v, want 3 projects", all.Stats)
+		}
+		if all.Stats[1].Project != web.Name {
+			t.Errorf("second stats project = %q, want %q", all.Stats[1].Project, web.Name)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+3 || len(f.led.metricFilters) != metricsBefore+3 ||
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 3 {
+			t.Errorf("scope change did not recompute all projects: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
+				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+		}
+
+		eventsBefore = len(f.led.eventsSinceCalls)
+		metricsBefore = len(f.led.metricFilters)
+		listsBefore = len(f.led.listFilters)
+		appAgain := f.readOK(t, app.Name)
+		if len(appAgain.Stats) != 1 || appAgain.Stats[0].Project != app.Name {
+			t.Errorf("app stats after registering another project = %+v, want app only", appAgain.Stats)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 0 {
+			t.Errorf("unchanged app scope missed its cache: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
+				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+		}
+	})
+
+	t.Run("renamed project recomputes all scope", func(t *testing.T) {
+		t.Parallel()
+		f, _, _ := dataCacheFixture(t, now)
+		if first := f.readOK(t, ""); len(first.Stats) != 2 || len(first.Finished) != 2 {
+			t.Fatalf("baseline stats=%d finished=%d, want 2 each", len(first.Stats), len(first.Finished))
+		}
+
+		renamed := "example/renamed"
+		f.ext.projects[0].Name = renamed
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		listsBefore := len(f.led.listFilters)
+
+		second := f.readOK(t, "")
+		if len(second.Stats) != 2 || second.Stats[0].Project != renamed {
+			t.Errorf("stats after rename = %+v, want first project %q", second.Stats, renamed)
+		}
+		found := false
+		for _, entry := range second.Finished {
+			if entry.Item.ID == 101 {
+				found = true
+				if entry.Project != renamed {
+					t.Errorf("finished project for item 101 = %q, want %q", entry.Project, renamed)
+				}
+			}
+			if entry.Project == "example/app" {
+				t.Errorf("finished after rename still has old project name: %+v", entry)
+			}
+		}
+		if !found {
+			t.Errorf("finished after rename is missing item 101: %+v", second.Finished)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 {
+			t.Errorf("rename did not recompute all projects: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
+				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+		}
+	})
+}
+
+// TestDataCacheInvalidation checks new ledger changes, target CI metrics,
+// local dates, window starts, record windows and future records invalidate as needed.
+func TestDataCacheInvalidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("target-ci metric update appears without sequence change", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = now
+		f.led.lastSeq = 13
+		f.led.metrics = []dataFakeMetric{{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "target-ci", Value: 100, At: now.Add(-2 * time.Hour)},
+		}}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 || first.Stats[0].CI.Count != 1 ||
+			first.Stats[0].CI.MedianSeconds == nil || *first.Stats[0].CI.MedianSeconds != 100 {
+			t.Fatalf("initial stats = %+v, want one CI sample of 100s", first.Stats)
+		}
+		if len(first.Stats[0].CI.Trend) != 1 || first.Stats[0].CI.Trend[0].Count != 1 ||
+			first.Stats[0].CI.Trend[0].MedianSeconds != 100 {
+			t.Fatalf("initial CI trend = %+v, want one point with count 1 and median 100", first.Stats[0].CI.Trend)
+		}
+		seqBefore := f.led.lastSeq
+		f.led.metrics = append(f.led.metrics, dataFakeMetric{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "target-ci", Value: 300, At: now.Add(-time.Minute)},
+		})
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+
+		second := f.readOK(t, "")
+		if f.led.lastSeq != seqBefore {
+			t.Fatalf("lastSeq changed from %d to %d, want unchanged", seqBefore, f.led.lastSeq)
+		}
+		if len(second.Stats) != 1 || second.Stats[0].CI.Count != 2 ||
+			second.Stats[0].CI.MedianSeconds == nil || *second.Stats[0].CI.MedianSeconds != 200 {
+			t.Fatalf("stats after target-ci metric = %+v, want two CI samples with median 200s", second.Stats)
+		}
+		if len(second.Stats[0].CI.Trend) != 1 || second.Stats[0].CI.Trend[0].Count != 2 ||
+			second.Stats[0].CI.Trend[0].MedianSeconds != 200 {
+			t.Errorf("CI trend after target-ci metric = %+v, want one point with count 2 and median 200",
+				second.Stats[0].CI.Trend)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
+			t.Errorf("target-ci metric update did not recompute: EventsSince %d->%d Metrics %d->%d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters))
+		}
+	})
+
+	t.Run("recorded change appears immediately", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		f, app, _ := dataCacheFixture(t, now)
+		first := f.readOK(t, "")
+		if len(first.Finished) != 2 || len(first.Stats) != 2 {
+			t.Fatalf("baseline finished=%d stats=%d, want 2 each", len(first.Finished), len(first.Stats))
+		}
+
+		f.led.items = append(f.led.items, ledger.Item{
+			ID: 103, Project: app.ID, Kind: ledger.KindUnit, Title: "newly finished", Issue: 103,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventCompleted,
+			StatusAt: now.Add(-time.Minute), Ended: true, EndedAt: now.Add(-time.Minute),
+		})
+		f.led.metrics = append(f.led.metrics, dataFakeMetric{
+			project: app.ID,
+			metric:  ledger.Metric{Item: 103, Kind: ledger.KindUnit, Name: "tokens", Value: 500, At: now.Add(-time.Minute)},
+		})
+		f.led.events = append(f.led.events, dataFakeEvent{
+			project: app.ID,
+			record:  ledger.EventRecord{Item: 103, Event: ledger.EventReturned, At: now.Add(-time.Minute)},
+		})
+		f.led.lastSeq++
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		listsBefore := len(f.led.listFilters)
+
+		second := f.readOK(t, "")
+		found := false
+		for _, entry := range second.Finished {
+			if entry.Item.ID == 103 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("finished = %+v, want new item 103", second.Finished)
+		}
+		var appStats *projectStats
+		for i := range second.Stats {
+			if second.Stats[i].Project == app.Name {
+				appStats = &second.Stats[i]
+			}
+		}
+		if appStats == nil || appStats.Tokens.Sum != 600 || appStats.Returned.Count != 2 {
+			t.Fatalf("app stats = %+v, want tokens 600 and returned 2", second.Stats)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 {
+			t.Errorf("new sequence did not recompute both projects: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
+				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+		}
+	})
+
+	t.Run("metric window expiry alone recomputes", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = now
+		f.led.lastSeq = 9
+		metricAt := now.Add(-30*24*time.Hour + 30*time.Second)
+		f.led.metrics = []dataFakeMetric{{
+			project: app.ID,
+			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: metricAt},
+		}}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 100 {
+			t.Fatalf("initial stats=%+v, want tokens 100", first.Stats)
+		}
+
+		f.now = now.Add(31 * time.Second)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		second := f.readOK(t, "")
+		if len(second.Stats) != 1 || second.Stats[0].Tokens.Sum != 0 {
+			t.Fatalf("after metric expiry stats=%+v, want tokens excluded", second.Stats)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
+			t.Errorf("metric expiry did not recompute: EventsSince %d->%d Metrics %d->%d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters))
+		}
+	})
+
+	t.Run("returned window expiry alone recomputes", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = now
+		f.led.lastSeq = 10
+		returnedAt := now.Add(-30*24*time.Hour + 30*time.Second)
+		f.led.events = []dataFakeEvent{{
+			project: app.ID,
+			record:  ledger.EventRecord{Item: 301, Event: ledger.EventReturned, At: returnedAt},
+		}}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 || first.Stats[0].Returned.Count != 1 {
+			t.Fatalf("initial stats=%+v, want returned 1", first.Stats)
+		}
+
+		f.now = now.Add(31 * time.Second)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		second := f.readOK(t, "")
+		if len(second.Stats) != 1 || second.Stats[0].Returned.Count != 0 {
+			t.Fatalf("after returned expiry stats=%+v, want returned excluded", second.Stats)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
+			t.Errorf("returned expiry did not recompute: EventsSince %d->%d Metrics %d->%d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters))
+		}
+	})
+
+	t.Run("future metric enters window", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = now
+		f.led.lastSeq = 11
+		futureAt := now.Add(30 * time.Second)
+		f.led.metrics = []dataFakeMetric{{
+			project: app.ID,
+			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: futureAt},
+		}}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 0 {
+			t.Fatalf("initial stats=%+v, want future metric excluded", first.Stats)
+		}
+
+		f.now = now.Add(31 * time.Second)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		second := f.readOK(t, "")
+		if len(second.Stats) != 1 || second.Stats[0].Tokens.Sum != 100 {
+			t.Fatalf("after future metric time stats=%+v, want tokens 100", second.Stats)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
+			t.Errorf("future metric did not recompute: EventsSince %d->%d Metrics %d->%d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters))
+		}
+	})
+
+	t.Run("future returned event enters window", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = now
+		f.led.lastSeq = 12
+		futureAt := now.Add(30 * time.Second)
+		f.led.events = []dataFakeEvent{{
+			project: app.ID,
+			record:  ledger.EventRecord{Item: 301, Event: ledger.EventReturned, At: futureAt},
+		}}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 || first.Stats[0].Returned.Count != 0 {
+			t.Fatalf("initial stats=%+v, want future returned event excluded", first.Stats)
+		}
+
+		f.now = now.Add(31 * time.Second)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		second := f.readOK(t, "")
+		if len(second.Stats) != 1 || second.Stats[0].Returned.Count != 1 {
+			t.Fatalf("after future returned time stats=%+v, want returned 1", second.Stats)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
+			t.Errorf("future returned event did not recompute: EventsSince %d->%d Metrics %d->%d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters))
+		}
+	})
+
+	t.Run("DST window start date change recomputes", func(t *testing.T) {
+		t.Parallel()
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			t.Fatalf("loading America/New_York: %v", err)
+		}
+		firstNow := time.Date(2026, 4, 7, 0, 30, 0, 0, loc)
+		secondNow := time.Date(2026, 4, 7, 1, 30, 0, 0, loc)
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.reader.loc = loc
+		f.now = firstNow
+		f.led.lastSeq = 23
+		at := time.Date(2026, 4, 1, 12, 0, 0, 0, loc)
+		metric := ledger.Metric{Item: 1, Kind: ledger.KindUnit, Name: "tokens", Value: 50, At: at}
+		record := ledger.EventRecord{Item: 1, Event: ledger.EventReturned, At: at}
+		f.led.metrics = []dataFakeMetric{{project: app.ID, metric: metric}}
+		f.led.events = []dataFakeEvent{{project: app.ID, record: record}}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 || len(first.Stats[0].Tokens.Trend) != 32 {
+			t.Fatalf("initial stats=%+v, want 32 token trend dates", first.Stats)
+		}
+		if got := first.Stats[0].Tokens.Trend[0].Date; got != "2026-03-07" {
+			t.Fatalf("initial first trend date = %q, want 2026-03-07", got)
+		}
+
+		f.now = secondNow
+		eventsBefore := len(f.led.eventsSinceCalls)
+		metricsBefore := len(f.led.metricFilters)
+		second := f.readOK(t, "")
+		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 31 {
+			t.Fatalf("second stats=%+v, want 31 token trend dates", second.Stats)
+		}
+		if got := second.Stats[0].Tokens.Trend[0].Date; got != "2026-03-08" {
+			t.Fatalf("second first trend date = %q, want 2026-03-08", got)
+		}
+		want := buildStats(app.Name, []ledger.Metric{metric}, []ledger.EventRecord{record}, secondNow, loc)
+		if !reflect.DeepEqual(second.Stats[0], want) {
+			t.Errorf("second stats = %+v, want uncached buildStats %+v", second.Stats[0], want)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
+			t.Errorf("DST window start change did not recompute: EventsSince %d->%d Metrics %d->%d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters))
+		}
+	})
+
+	t.Run("local midnight recomputes trends", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 23, 59, 30, 0, time.Local)
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = now
+		f.led.lastSeq = 7
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 {
+			t.Fatalf("stats = %+v, want one project", first.Stats)
+		}
+		if len(first.Stats[0].Tokens.Trend) != 31 {
+			t.Fatalf("token trend points = %d, want 31", len(first.Stats[0].Tokens.Trend))
+		}
+		oldLast := first.Stats[0].Tokens.Trend[len(first.Stats[0].Tokens.Trend)-1].Date
+		if oldLast != "2026-12-17" {
+			t.Fatalf("initial last trend date = %q, want 2026-12-17", oldLast)
+		}
+
+		f.now = now.Add(30 * time.Second)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		second := f.readOK(t, "")
+		if len(second.Stats) != 1 || len(second.Stats[0].Tokens.Trend) != 31 {
+			t.Fatalf("stats after midnight = %+v, want 31 token trend points", second.Stats)
+		}
+		newLast := second.Stats[0].Tokens.Trend[len(second.Stats[0].Tokens.Trend)-1].Date
+		if newLast != "2026-12-18" {
+			t.Fatalf("trend last date after midnight = %q, want 2026-12-18", newLast)
+		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+1 {
+			t.Errorf("midnight did not recompute stats: EventsSince %d->%d", eventsBefore, len(f.led.eventsSinceCalls))
+		}
+	})
+}
+
+// TestDataCacheConcurrentReads checks concurrent cache hits, misses and writes
+// stay race-free.
+func TestDataCacheConcurrentReads(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+	day := "2026-12-17"
+	scope := "1:example/app\x00"
+	cache := &readerCache[string]{}
+	cache.put("all", 7, day, scope, "", "", now, now.Add(time.Hour), "cached")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 500; j++ {
+				if i%2 == 0 {
+					got, ok := cache.get("all", 7, day, scope, "", "", now)
+					if !ok || got != "cached" {
+						t.Errorf("cached get = (%q, %v), want (cached, true)", got, ok)
+						return
+					}
+				} else if _, ok := cache.get("all", 7, day, "other", "", "", now); ok {
+					t.Error("scope-mismatched get hit the cache")
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 500; j++ {
+			cache.put("all", 7, day, scope, "", "", now, now.Add(time.Hour), "cached")
+		}
+	}()
+	wg.Wait()
+}
+
+// TestDataEventsSinceEmptyKinds checks the fake ledger treats an empty event
+// list as every kind, matching ledger.Service.
+func TestDataEventsSinceEmptyKinds(t *testing.T) {
+	t.Parallel()
+
+	f := dataNewFixture(t, []external.Project{{ID: 1, Name: "example/app"}})
+	f.led.events = []dataFakeEvent{
+		{project: 1, record: ledger.EventRecord{Item: 1, Event: ledger.EventReturned, At: dataNow}},
+		{project: 1, record: ledger.EventRecord{Item: 2, Event: ledger.EventSubmitted, At: dataNow}},
+		{project: 2, record: ledger.EventRecord{Item: 3, Event: ledger.EventReturned, At: dataNow}},
+	}
+	records, err := f.led.EventsSince(nil, 1, nil, time.Time{})
+	if err != nil {
+		t.Fatalf("EventsSince(nil kinds): %v", err)
+	}
+	if len(records) != 2 || records[0].Item != 1 || records[1].Item != 2 {
+		t.Fatalf("EventsSince(nil kinds) = %+v, want both events of project 1", records)
 	}
 }
