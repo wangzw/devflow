@@ -13,7 +13,7 @@ import (
 )
 
 type ledgerItem struct {
-	ID     ItemID  `json:"id"`
+	ID     int64   `json:"id"`
 	Kind   Kind    `json:"kind"`
 	Title  string  `json:"title"`
 	Issue  *string `json:"issue" nullable:"true"`
@@ -26,12 +26,12 @@ type ledgerBlocked struct {
 }
 
 type ledgerListItem struct {
-	ID       ItemID         `json:"id"`
+	ID       int64          `json:"id"`
 	Kind     Kind           `json:"kind"`
 	Title    string         `json:"title"`
 	Issue    *string        `json:"issue" nullable:"true"`
 	Status   string         `json:"status"`
-	Parent   *ItemID        `json:"parent" nullable:"true"`
+	Parent   *int64         `json:"parent" nullable:"true"`
 	Owner    *string        `json:"owner" nullable:"true"`
 	Assignee *string        `json:"assignee" nullable:"true"`
 	Branch   *string        `json:"branch" nullable:"true"`
@@ -51,7 +51,7 @@ func (s *service) wireItems(tx *gorm.DB, items []Item) ([]ledgerItem, error) {
 			return nil, err
 		}
 		out = append(out, ledgerItem{
-			ID:     it.ID,
+			ID:     int64(it.ID),
 			Kind:   it.Kind,
 			Title:  it.Title,
 			Issue:  issue,
@@ -116,9 +116,9 @@ func (s *service) wireListItems(tx *gorm.DB, items []Item) ([]ledgerListItem, er
 		if err != nil {
 			return nil, err
 		}
-		var parent *ItemID
+		var parent *int64
 		if it.Parent != 0 {
-			p := it.Parent
+			p := int64(it.Parent)
 			parent = &p
 		}
 		var branch *string
@@ -131,7 +131,7 @@ func (s *service) wireListItems(tx *gorm.DB, items []Item) ([]ledgerListItem, er
 			blocked = &ledgerBlocked{Step: d.Blocked.Step, Since: clock.Local(d.Blocked.Since)}
 		}
 		out = append(out, ledgerListItem{
-			ID:       it.ID,
+			ID:       int64(it.ID),
 			Kind:     it.Kind,
 			Title:    it.Title,
 			Issue:    issue,

@@ -185,7 +185,7 @@ func TestWireListItemsFormatThreeKinds(t *testing.T) {
 	}
 
 	tk := wired[0]
-	if tk.ID != task || tk.Kind != KindTask || tk.Title != "任务" || tk.Issue != nil ||
+	if tk.ID != int64(task) || tk.Kind != KindTask || tk.Title != "任务" || tk.Issue != nil ||
 		tk.Parent != nil || tk.Branch != nil || tk.Blocked != nil {
 		t.Errorf("task = %+v", tk)
 	}
@@ -197,11 +197,11 @@ func TestWireListItemsFormatThreeKinds(t *testing.T) {
 	}
 
 	u := wired[1]
-	if u.ID != unit || u.Kind != KindUnit || u.Title != "单元" || u.Status != "进行中" ||
+	if u.ID != int64(unit) || u.Kind != KindUnit || u.Title != "单元" || u.Status != "进行中" ||
 		!u.StatusAt.Equal(base.Add(2*time.Minute)) || u.StatusAt.Location() != time.Local || u.Blocked != nil {
 		t.Errorf("unit = %+v", u)
 	}
-	if u.Parent == nil || *u.Parent != task {
+	if u.Parent == nil || *u.Parent != int64(task) {
 		t.Errorf("unit parent = %v, want %d", u.Parent, task)
 	}
 	if u.Owner == nil || *u.Owner != "architect" || u.Assignee == nil || *u.Assignee != "engineer-1" {
@@ -215,11 +215,11 @@ func TestWireListItemsFormatThreeKinds(t *testing.T) {
 	}
 
 	w := wired[2]
-	if w.ID != work || w.Kind != KindWorkItem || w.Title != "工作项" || w.Issue != nil ||
+	if w.ID != int64(work) || w.Kind != KindWorkItem || w.Title != "工作项" || w.Issue != nil ||
 		w.Branch != nil || w.Blocked != nil || w.Status != "已建立" {
 		t.Errorf("work item = %+v", w)
 	}
-	if w.Parent == nil || *w.Parent != unit {
+	if w.Parent == nil || *w.Parent != int64(unit) {
 		t.Errorf("work item parent = %v, want %d", w.Parent, unit)
 	}
 	if w.Owner == nil || *w.Owner != "architect" || w.Assignee == nil || *w.Assignee != "engineer-1" {

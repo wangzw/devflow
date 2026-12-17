@@ -1,10 +1,6 @@
 {
   "components": {
     "schemas": {
-      "ItemID": {
-        "format": "int64",
-        "type": "integer"
-      },
       "Problem": {
         "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
         "properties": {
@@ -99,8 +95,9 @@
             "type": "boolean"
           },
           "id": {
-            "$ref": "#/components/schemas/ItemID",
-            "description": "条目编号"
+            "description": "条目编号",
+            "format": "int64",
+            "type": "integer"
           },
           "issue": {
             "description": "所属项目的 issue；没有时为 null",
@@ -121,15 +118,11 @@
             ]
           },
           "parent": {
-            "anyOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ItemID"
-              }
-            ],
-            "description": "上级条目编号；没有时为 null"
+            "description": "上级条目编号；没有时为 null",
+            "type": [
+              "null",
+              "integer"
+            ]
           },
           "status": {
             "description": "状态的显示名",

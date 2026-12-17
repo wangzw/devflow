@@ -1,10 +1,6 @@
 {
   "components": {
     "schemas": {
-      "ItemID": {
-        "format": "int64",
-        "type": "integer"
-      },
       "Problem": {
         "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
         "properties": {
@@ -99,7 +95,8 @@
             ]
           },
           "id": {
-            "$ref": "#/components/schemas/ItemID"
+            "format": "int64",
+            "type": "integer"
           },
           "issue": {
             "type": [
@@ -117,13 +114,9 @@
             ]
           },
           "parent": {
-            "anyOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ItemID"
-              }
+            "type": [
+              "null",
+              "integer"
             ]
           },
           "status": {

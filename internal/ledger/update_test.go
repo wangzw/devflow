@@ -381,7 +381,7 @@ func TestUpdateFieldsKeepsEvents(t *testing.T) {
 		"remove_dependencies": []map[string]any{{"on": strconv.Itoa(int(target))}},
 	})
 	item := utDecodeItem(t, res)
-	if item.ID != unit || item.Kind != KindUnit || item.Title != "new title" {
+	if item.ID != int64(unit) || item.Kind != KindUnit || item.Title != "new title" {
 		t.Fatalf("updated item = %+v, want unit %d titled new title", item, unit)
 	}
 	if item.Issue == nil || *item.Issue != "example/app#10" {
@@ -446,7 +446,7 @@ func TestUpdateItemOnlyAndNoChange(t *testing.T) {
 	baseline := e.lastSeq()
 
 	item := utDecodeItem(t, e.update("architect-a", map[string]any{"item": strconv.Itoa(int(unit))}))
-	if item.ID != unit || item.Title != "unit" || item.Issue == nil || *item.Issue != "example/app#5" {
+	if item.ID != int64(unit) || item.Title != "unit" || item.Issue == nil || *item.Issue != "example/app#5" {
 		t.Fatalf("item-only update returned %+v", item)
 	}
 	if seq := e.lastSeq(); seq != baseline {
@@ -460,7 +460,7 @@ func TestUpdateItemOnlyAndNoChange(t *testing.T) {
 		"parent": "",
 		"owner":  "architect-a",
 	}))
-	if item.ID != unit || item.Title != "unit" || item.Owner == nil || *item.Owner != "architect-a" {
+	if item.ID != int64(unit) || item.Title != "unit" || item.Owner == nil || *item.Owner != "architect-a" {
 		t.Fatalf("same-value update returned %+v", item)
 	}
 	if seq := e.lastSeq(); seq != baseline {
@@ -488,7 +488,7 @@ func TestUpdateDependencyChanges(t *testing.T) {
 				"on": strconv.Itoa(int(target)), "until": "started", "blocks": "start", "reason": "wait",
 			}},
 		})
-		if got := utDecodeItem(t, res); got.ID != waiter {
+		if got := utDecodeItem(t, res); got.ID != int64(waiter) {
 			t.Fatalf("add dependency returned item %d, want %d", got.ID, waiter)
 		}
 		deps := e.deps(waiter)
@@ -692,7 +692,7 @@ func TestUpdateChildrenEnded(t *testing.T) {
 		"parent": "",
 	})
 	item := utDecodeItem(t, res)
-	if item.ID != active || item.Parent != nil {
+	if item.ID != int64(active) || item.Parent != nil {
 		t.Fatalf("moved unit = %+v, want item %d without parent", item, active)
 	}
 	if row := e.row(active); row.Parent != nil {
@@ -714,7 +714,7 @@ func TestUpdateChildrenEnded(t *testing.T) {
 		"parent": strconv.Itoa(int(task)),
 	})
 	item = utDecodeItem(t, res)
-	if item.Parent == nil || *item.Parent != task {
+	if item.Parent == nil || *item.Parent != int64(task) {
 		t.Fatalf("unit moved back parent = %v, want %d", item.Parent, task)
 	}
 	if row := e.row(active); row.Parent == nil || *row.Parent != task {
@@ -737,7 +737,7 @@ func TestUpdateParentMoves(t *testing.T) {
 			"item":   strconv.Itoa(int(work)),
 			"parent": strconv.Itoa(int(unitB)),
 		}))
-		if item.Parent == nil || *item.Parent != unitB {
+		if item.Parent == nil || *item.Parent != int64(unitB) {
 			t.Fatalf("work item parent = %v, want %d", item.Parent, unitB)
 		}
 		if row := e.row(work); row.Parent == nil || *row.Parent != unitB {
@@ -766,7 +766,7 @@ func TestUpdateParentMoves(t *testing.T) {
 			"item":   strconv.Itoa(int(active)),
 			"parent": strconv.Itoa(int(taskB)),
 		}))
-		if item.Parent == nil || *item.Parent != taskB {
+		if item.Parent == nil || *item.Parent != int64(taskB) {
 			t.Fatalf("unit parent = %v, want %d", item.Parent, taskB)
 		}
 		if row := e.row(active); row.Parent == nil || *row.Parent != taskB {
@@ -1186,10 +1186,10 @@ func TestUpdateReferencesAndParentKinds(t *testing.T) {
 				"remove_dependencies": []map[string]any{{"on": depRef}},
 			})
 			item := utDecodeItem(t, res)
-			if item.ID != unitID {
+			if item.ID != int64(unitID) {
 				t.Fatalf("resolved item = %d, want %d", item.ID, unitID)
 			}
-			if item.Parent == nil || *item.Parent != taskID {
+			if item.Parent == nil || *item.Parent != int64(taskID) {
 				t.Fatalf("resolved parent = %v, want %d", item.Parent, taskID)
 			}
 			deps := e.deps(unitID)
@@ -1357,7 +1357,7 @@ func TestUpdateResponseShape(t *testing.T) {
 	if len(raw) != 11 {
 		t.Errorf("response has %d fields, want 11: %s", len(raw), res.Body)
 	}
-	if item.ID != unit || item.Kind != KindUnit || item.Title != "unit" || item.Issue != nil ||
+	if item.ID != int64(unit) || item.Kind != KindUnit || item.Title != "unit" || item.Issue != nil ||
 		item.Parent != nil || item.Owner != nil || item.Assignee != nil || item.Branch != nil || item.Blocked != nil {
 		t.Errorf("zero-valued fields in response = %+v", item)
 	}

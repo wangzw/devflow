@@ -1,0 +1,304 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ledgerItem": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerRecordBody": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "description": "派给哪个会话，写会话名",
+            "type": "string"
+          },
+          "base": {
+            "description": "基点，可以写缩写",
+            "type": "string"
+          },
+          "before": {
+            "description": "补登时写，它发生在哪件事之前，填事件编号",
+            "type": "integer"
+          },
+          "branch": {
+            "description": "分支名",
+            "type": "string"
+          },
+          "commit": {
+            "description": "提交，可以写缩写",
+            "type": "string"
+          },
+          "event": {
+            "description": "事件，created 除外",
+            "type": "string"
+          },
+          "items": {
+            "description": "条目，重复的只算一次",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "metrics": {
+            "description": "服务看不到的统计信息",
+            "items": {
+              "$ref": "#/components/schemas/ledgerRecordMetric"
+            },
+            "type": "array"
+          },
+          "note": {
+            "description": "说明或原因，任何事件都可以写",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "event"
+        ],
+        "type": "object"
+      },
+      "ledgerRecordMetric": {
+        "properties": {
+          "name": {
+            "description": "统计信息的名字",
+            "type": "string"
+          },
+          "value": {
+            "description": "统计信息的数值，不小于零",
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "ledgerRecordOutput": {
+        "properties": {
+          "records": {
+            "description": "登记的结果，次序与输入相同",
+            "items": {
+              "$ref": "#/components/schemas/ledgerRecordResult"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerRecordResult": {
+        "properties": {
+          "at": {
+            "description": "事件时刻",
+            "format": "date-time",
+            "type": "string"
+          },
+          "duplicate": {
+            "description": "为真表示返回的是原来那条，没有新增",
+            "type": "boolean"
+          },
+          "event": {
+            "description": "事件",
+            "type": "string"
+          },
+          "event_id": {
+            "description": "事件编号",
+            "format": "int64",
+            "type": "integer"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ledgerItem",
+            "description": "条目"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ledger/record": {
+      "post": {
+        "description": "登记事件，由服务填写时间和登记人。重复登记返回原来的记录，不新增；补登的事按 before 指定的位置排列。",
+        "operationId": "ledger.record",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ledgerRecordBody"
+              }
+            }
+          },
+          "description": "要登记的事件、条目和附带的内容。",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ledgerRecordOutput"
+                }
+              }
+            },
+            "description": "每个条目登记的结果，次序与输入相同。"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求参数或写法无效"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求缺少会话标识或标识未登记"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "查询的对象不存在"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求与当前状态冲突"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "提交不存在"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务内部出错"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "外部系统不可用"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务正在停止"
+          }
+        },
+        "security": [],
+        "summary": "给一个或几个条目登记同一件事",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

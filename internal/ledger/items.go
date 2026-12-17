@@ -38,12 +38,12 @@ type ledgerCreateOutput struct {
 }
 
 type ledgerCreateItem struct {
-	ID        ItemID         `json:"id" description:"条目编号"`
+	ID        int64          `json:"id" description:"条目编号"`
 	Kind      Kind           `json:"kind" description:"条目种类"`
 	Title     string         `json:"title" description:"标题"`
 	Issue     *string        `json:"issue" nullable:"true" description:"所属项目的 issue；没有时为 null"`
 	Status    string         `json:"status" description:"状态的显示名"`
-	Parent    *ItemID        `json:"parent" nullable:"true" description:"上级条目编号；没有时为 null"`
+	Parent    *int64         `json:"parent" nullable:"true" description:"上级条目编号；没有时为 null"`
 	Owner     *string        `json:"owner" nullable:"true" description:"owner 的会话名；没有时为 null"`
 	Assignee  *string        `json:"assignee" nullable:"true" description:"assignee 的会话名；没有时为 null"`
 	Branch    *string        `json:"branch" nullable:"true" description:"工作分支；没有时为 null"`
