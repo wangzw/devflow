@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -358,6 +359,35 @@ func TestNoSandboxOnlyInCI(t *testing.T) {
 	}
 }
 
+// TestStartTimeoutOutlastsStartupTimeout checks that the default startup timeout is 60 seconds and the allocator start timeout outlasts the attempt timer.
+func TestStartTimeoutOutlastsStartupTimeout(t *testing.T) {
+	setStartupTimeout(t, 0)
+	const wantDefault = 60 * time.Second
+	if defaultStartupTimeout != wantDefault {
+		t.Errorf("defaultStartupTimeout = %v, want %v", defaultStartupTimeout, wantDefault)
+	}
+	timeout := startupTimeout()
+	if timeout != wantDefault {
+		t.Errorf("startupTimeout() = %v, want %v", timeout, wantDefault)
+	}
+	allocCtx, cancel := chromedp.NewExecAllocator(context.Background(), allocatorOptions(t.TempDir(), &outputBuffer{}, timeout)...)
+	defer cancel()
+	allocator := chromedp.FromContext(allocCtx).Allocator
+	value := reflect.ValueOf(allocator)
+	if value.Kind() != reflect.Pointer || value.IsNil() {
+		t.Fatalf("allocator has unexpected value %T", allocator)
+	}
+	// chromedp.ExecAllocator has no accessor for the timeout set by chromedp.StartTimeout.
+	field := value.Elem().FieldByName("startTimeout")
+	if !field.IsValid() || field.Kind() != reflect.Int64 {
+		t.Fatalf("chromedp allocator has no startTimeout field: %T", allocator)
+	}
+	startTimeout := time.Duration(field.Int())
+	if startTimeout <= timeout {
+		t.Errorf("chromedp start timeout = %v, want greater than startup timeout %v", startTimeout, timeout)
+	}
+}
+
 // TestMissingBrowserNamesEnvVar checks that a wrong browser path fails the test with a message naming PUPPETEER_EXECUTABLE_PATH.
 func TestMissingBrowserNamesEnvVar(t *testing.T) {
 	t.Setenv("PUPPETEER_EXECUTABLE_PATH", filepath.Join(t.TempDir(), "no-such-browser"))
@@ -680,6 +710,116 @@ func (r *recordingTB) fatalsSnapshot() []string {
 	return slices.Clone(r.fatals)
 }
 
+type cleanupPool struct {
+	mu  sync.Mutex
+	tbs []*recordingTB
+}
+
+func (p *cleanupPool) add(rt *recordingTB) {
+	p.mu.Lock()
+	p.tbs = append(p.tbs, rt)
+	p.mu.Unlock()
+}
+
+func (p *cleanupPool) run() {
+	p.mu.Lock()
+	tbs := slices.Clone(p.tbs)
+	p.mu.Unlock()
+	for _, rt := range tbs {
+		rt.runCleanups()
+	}
+}
+
+type newOutcome struct {
+	rt      *recordingTB
+	ctx     context.Context
+	stopped fatalStop
+}
+
+func callNewAsync(t *testing.T, pool *cleanupPool, out chan<- newOutcome) {
+	rt := newRecordingTB(t)
+	pool.add(rt)
+	var finished newOutcome
+	finished.rt = rt
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		finished.ctx = New(rt)
+	}()
+	if stopped, ok := recovered.(fatalStop); ok {
+		finished.stopped = stopped
+	} else if recovered != nil {
+		finished.stopped = fatalStop{message: fmt.Sprintf("%v", recovered)}
+	}
+	out <- finished
+}
+
+func receiveNewOutcome(t *testing.T, ch <-chan newOutcome, name string, wait time.Duration) newOutcome {
+	t.Helper()
+	select {
+	case o := <-ch:
+		return o
+	case <-time.After(wait):
+		t.Fatalf("%s New did not return", name)
+		return newOutcome{}
+	}
+}
+
+func waitForStarts(t testing.TB, path string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.Count(string(data), "start ") >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("browser did not reach start %d", want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func waitForSharedWaiter(t *testing.T, starts string, maxStarts int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if sharedWaiterCount() > 0 {
+			data, err := os.ReadFile(starts)
+			if err == nil {
+				count := strings.Count(string(data), "start ")
+				if count > 0 && count <= maxStarts {
+					return
+				}
+				if count > maxStarts {
+					t.Fatalf("New entered the shared startup wait after %d browser starts, want it to wait during start %d", count, maxStarts)
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("New did not enter the shared startup wait")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func sharedWaiterCount() int {
+	sharedBrowser.mu.Lock()
+	defer sharedBrowser.mu.Unlock()
+	return sharedBrowser.waiting
+}
+
+func readStartCount(t testing.TB, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read startup record: %v", err)
+	}
+	return strings.Count(string(data), "start ")
+}
+
 // TestConcurrentNewStartsOneBrowser checks that concurrent calls to New share one browser process.
 func TestConcurrentNewStartsOneBrowser(t *testing.T) {
 	const count = 8
@@ -794,6 +934,78 @@ func TestSharedBrowserStopsAfterLastTest(t *testing.T) {
 	}
 }
 
+// TestBrowserShutdownHelperProcess blocks until killed when started by TestSharedBrowserShutdownKillsLeftovers.
+func TestBrowserShutdownHelperProcess(t *testing.T) {
+	if os.Getenv("DEVFLOW_TEST_BROWSER_HELPER") != "1" {
+		t.Skip("only runs as the helper process for TestSharedBrowserShutdownKillsLeftovers")
+	}
+	if err := os.WriteFile(os.Getenv("DEVFLOW_TEST_BROWSER_READY"), []byte("ready"), 0o600); err != nil {
+		t.Fatalf("failed to signal readiness: %v", err)
+	}
+	time.Sleep(time.Hour)
+}
+
+// TestSharedBrowserShutdownKillsLeftovers checks that closing the last test kills helper processes carrying its user data directory and removes the directory.
+func TestSharedBrowserShutdownKillsLeftovers(t *testing.T) {
+	rt := newRecordingTB(t)
+	t.Cleanup(rt.runCleanups)
+	ctx := New(rt)
+	pid := browserProcess(t, ctx).Pid
+	dir := currentSharedUserDataDir(t)
+	if got := evaluate[int](t, ctx, "1+1"); got != 2 {
+		t.Errorf("shared browser computed 1+1 = %d", got)
+	}
+
+	ready := filepath.Join(t.TempDir(), "ready")
+	helper := exec.Command(os.Args[0], "-test.run=^TestBrowserShutdownHelperProcess$", "--", "--user-data-dir="+dir)
+	helper.Env = append(os.Environ(), "DEVFLOW_TEST_BROWSER_HELPER=1", "DEVFLOW_TEST_BROWSER_READY="+ready)
+	if err := helper.Start(); err != nil {
+		t.Fatalf("failed to start helper process: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- helper.Wait()
+	}()
+	exited := false
+	t.Cleanup(func() {
+		if exited {
+			return
+		}
+		_ = helper.Process.Kill()
+		<-waitCh
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("helper process did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	rt.runCleanups()
+	select {
+	case <-waitCh:
+		exited = true
+	case <-time.After(2 * time.Second):
+		t.Fatalf("helper process carrying %s survived browser shutdown", dir)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("user data directory %q still exists after shutdown: %v", dir, err)
+	}
+	if processAlive(pid) {
+		t.Errorf("browser process %d is still running after shutdown", pid)
+	}
+	for _, msg := range rt.errorsSnapshot() {
+		t.Errorf("unexpected test error recorded during shutdown: %s", msg)
+	}
+	for _, msg := range rt.fatalsSnapshot() {
+		t.Errorf("unexpected Fatal recorded during shutdown: %s", msg)
+	}
+}
+
 // TestBrowserStartRetriesAfterFailure checks that a browser failing once is started again and the retry succeeds.
 func TestBrowserStartRetriesAfterFailure(t *testing.T) {
 	realBrowser := realBrowserPath(t)
@@ -870,6 +1082,221 @@ exec sleep 60
 			t.Errorf("timed-out browser process %d was not killed", pid)
 		}
 	}
+}
+
+// TestBrowserStartTimeoutKillsChildProcesses checks that a startup timeout terminates browser helper processes that share the user data directory before removing it.
+func TestBrowserStartTimeoutKillsChildProcesses(t *testing.T) {
+	dir := t.TempDir()
+	childPids := filepath.Join(dir, "children")
+	mainPids := filepath.Join(dir, "mains")
+	userDirs := filepath.Join(dir, "user-data-dirs")
+	child := writeScript(t, "child-browser", "#!/bin/sh\nwhile :; do sleep 1; done\n")
+	parent := writeScript(t, "parent-browser", `#!/bin/sh
+data_dir=""
+for arg in "$@"; do
+  case "$arg" in
+    --user-data-dir=*) data_dir="$arg" ;;
+  esac
+done
+printf '%s\n' "${data_dir#--user-data-dir=}" >> "$USER_DIRS"
+"$CHILD_BROWSER" "$data_dir" >/dev/null 2>&1 &
+echo "$!" >> "$CHILD_PIDS"
+echo "$$" >> "$MAIN_PIDS"
+echo "stub browser hangs during startup" >&2
+exec sleep 60
+`)
+	t.Setenv("CI", "true")
+	t.Setenv("PUPPETEER_EXECUTABLE_PATH", parent)
+	t.Setenv("CHILD_BROWSER", child)
+	t.Setenv("CHILD_PIDS", childPids)
+	t.Setenv("MAIN_PIDS", mainPids)
+	t.Setenv("USER_DIRS", userDirs)
+	setStartupTimeout(t, 500*time.Millisecond)
+	t.Cleanup(func() {
+		for _, path := range []string{mainPids, childPids} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			for _, field := range strings.Fields(string(data)) {
+				pid, err := strconv.Atoi(field)
+				if err == nil && processAlive(pid) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			}
+		}
+	})
+
+	stopped := callNewExpectingFatal(t)
+	if !strings.Contains(stopped.message, "failed to start browser after two attempts") || !strings.Contains(stopped.message, "startup timed out") {
+		t.Fatalf("error should report the startup timeout: %s", stopped.message)
+	}
+
+	mains := readPIDs(t, mainPids)
+	children := readPIDs(t, childPids)
+	dirs := readLines(t, userDirs)
+	all := append(slices.Clone(mains), children...)
+	if len(mains) != 2 || len(children) != 2 || len(dirs) != 2 {
+		t.Fatalf("stub recorded mains=%v children=%v user dirs=%v, want two of each", mains, children, dirs)
+	}
+	for _, pid := range all {
+		if processAlive(pid) {
+			t.Errorf("browser process %d survived startup timeout", pid)
+		}
+	}
+	for _, d := range dirs {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("user data directory %q still exists after startup timeout: %v", d, err)
+		}
+	}
+}
+
+// TestBrowserStartWaiterRetriesAfterSharedFailure checks that a New call waiting on a shared start that fails gets its own retry and succeeds when a later start works.
+func TestBrowserStartWaiterRetriesAfterSharedFailure(t *testing.T) {
+	realBrowser := realBrowserPath(t)
+	dir := t.TempDir()
+	starts := filepath.Join(dir, "starts")
+	script := writeScript(t, "recovers-on-third-start", `#!/bin/sh
+echo "start $$" >> "$STARTS"
+n=$(wc -l < "$STARTS")
+if [ "$n" -le 2 ]; then
+  echo "stub browser $$ hangs during startup" >&2
+  exec sleep 60
+fi
+sleep 3
+exec "$REAL_BROWSER" "$@"
+`)
+	t.Setenv("CI", "true")
+	t.Setenv("PUPPETEER_EXECUTABLE_PATH", script)
+	t.Setenv("STARTS", starts)
+	t.Setenv("REAL_BROWSER", realBrowser)
+	const timeout = 2 * time.Second
+	setStartupTimeout(t, timeout)
+	pool := &cleanupPool{}
+	t.Cleanup(pool.run)
+
+	firstCh := make(chan newOutcome, 1)
+	go callNewAsync(t, pool, firstCh)
+	waitForStarts(t, starts, 1)
+	waitForStarts(t, starts, 2)
+	secondCh := make(chan newOutcome, 1)
+	go callNewAsync(t, pool, secondCh)
+	waitForSharedWaiter(t, starts, 2)
+	startupTimeoutNanos.Store(0)
+	first := receiveNewOutcome(t, firstCh, "first", 75*time.Second)
+	second := receiveNewOutcome(t, secondCh, "second", 75*time.Second)
+
+	startCount := readStartCount(t, starts)
+	t.Logf("browser starts=%d; first fatal=%q; second fatal=%q", startCount, first.stopped.message, second.stopped.message)
+	if startCount != 3 {
+		t.Errorf("browser was started %d times, want 3", startCount)
+	}
+	for _, want := range []string{"failed to start browser after two attempts", "startup timed out (2s)", "first:", "second:", "stub browser"} {
+		if !strings.Contains(first.stopped.message, want) {
+			t.Errorf("first New error is missing %q: %s", want, first.stopped.message)
+		}
+	}
+	if second.stopped.message != "" {
+		t.Errorf("second New failed even though a later start succeeded: %s", second.stopped.message)
+	}
+	if second.ctx == nil {
+		t.Fatal("second New returned no context")
+	}
+	if got := evaluate[int](t, second.ctx, "1+1"); got != 2 {
+		t.Errorf("second context computed 1+1 = %d", got)
+	}
+	first.rt.runCleanups()
+	second.rt.runCleanups()
+	for _, msg := range first.rt.errorsSnapshot() {
+		t.Errorf("first test recorded unexpected error: %s", msg)
+	}
+	if fatals := first.rt.fatalsSnapshot(); len(fatals) != 1 || fatals[0] != first.stopped.message {
+		t.Errorf("first test recorded fatals %v, want only %q", fatals, first.stopped.message)
+	}
+	for _, msg := range second.rt.errorsSnapshot() {
+		t.Errorf("second test recorded unexpected error: %s", msg)
+	}
+	for _, msg := range second.rt.fatalsSnapshot() {
+		t.Errorf("second test recorded unexpected Fatal: %s", msg)
+	}
+}
+
+// TestBrowserStartWaiterCountsSharedAttemptFailures checks that a New call waiting on a failed shared attempt counts that failure and fails after at most two attempts.
+func TestBrowserStartWaiterCountsSharedAttemptFailures(t *testing.T) {
+	setStartupTimeout(t, 2*time.Second)
+	dir := t.TempDir()
+	starts := filepath.Join(dir, "starts")
+	script := writeScript(t, "always-hanging-browser", `#!/bin/sh
+echo "start $$" >> "$STARTS"
+echo "stub browser $$ hangs during startup" >&2
+exec sleep 60
+`)
+	t.Setenv("STARTS", starts)
+	t.Setenv("PUPPETEER_EXECUTABLE_PATH", script)
+	pool := &cleanupPool{}
+	t.Cleanup(pool.run)
+
+	firstCh := make(chan newOutcome, 1)
+	go callNewAsync(t, pool, firstCh)
+	waitForStarts(t, starts, 1)
+	secondCh := make(chan newOutcome, 1)
+	go callNewAsync(t, pool, secondCh)
+	waitForSharedWaiter(t, starts, 1)
+	first := receiveNewOutcome(t, firstCh, "first", 30*time.Second)
+	second := receiveNewOutcome(t, secondCh, "second", 30*time.Second)
+
+	t.Logf("browser starts=%d; first fatal=%q; second fatal=%q", readStartCount(t, starts), first.stopped.message, second.stopped.message)
+	if got := readStartCount(t, starts); got != 2 {
+		t.Errorf("browser was started %d times, want 2", got)
+	}
+	for _, tc := range []struct {
+		name string
+		o    newOutcome
+	}{
+		{"first", first},
+		{"second", second},
+	} {
+		for _, want := range []string{"failed to start browser after two attempts", "startup timed out", "first:", "second:", "stub browser"} {
+			if !strings.Contains(tc.o.stopped.message, want) {
+				t.Errorf("%s New error is missing %q: %s", tc.name, want, tc.o.stopped.message)
+			}
+		}
+		tc.o.rt.runCleanups()
+		for _, msg := range tc.o.rt.errorsSnapshot() {
+			t.Errorf("%s test recorded unexpected error: %s", tc.name, msg)
+		}
+		if fatals := tc.o.rt.fatalsSnapshot(); len(fatals) != 1 || fatals[0] != tc.o.stopped.message {
+			t.Errorf("%s test recorded fatals %v, want only %q", tc.name, fatals, tc.o.stopped.message)
+		}
+	}
+}
+
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", path, err)
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func readPIDs(t *testing.T, path string) []int {
+	t.Helper()
+	var pids []int
+	for _, line := range readLines(t, path) {
+		pid, err := strconv.Atoi(line)
+		if err != nil {
+			t.Fatalf("invalid PID %q in %s: %v", line, path, err)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
 }
 
 // TestBrowserExitFailsCurrentTestsAndNextNewRestarts checks that a browser exiting mid-test fails current tests with the reason and a later New starts a new process.

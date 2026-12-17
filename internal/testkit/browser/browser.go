@@ -23,7 +23,9 @@ import (
 const (
 	timerKey = "devflow.testkit.browser.timers"
 
-	defaultStartupTimeout = 30 * time.Second
+	// Chromium startup on the CI runner has stalled for about 25 seconds before making progress.
+	defaultStartupTimeout = 60 * time.Second
+	startTimeoutMargin    = 5 * time.Second
 	startupAttempts       = 2
 	closeTimeout          = 10 * time.Second
 	outputLimit           = 64 << 10
@@ -212,6 +214,7 @@ var sharedBrowser struct {
 	mu       sync.Mutex
 	current  *browserProc
 	starting *startAttempt
+	waiting  int
 }
 
 // New returns a chromedp context for t on the headless browser process shared by this test process and closes its page when t ends.
@@ -282,7 +285,8 @@ func fatalStartFailure(t testing.TB, err error) {
 }
 
 func acquireShared(st *state) (*browserProc, error) {
-	for {
+	var failures []error
+	for len(failures) < startupAttempts {
 		sharedBrowser.mu.Lock()
 		if proc := sharedBrowser.current; proc != nil {
 			if proc.alive() {
@@ -294,10 +298,14 @@ func acquireShared(st *state) (*browserProc, error) {
 			sharedBrowser.current = nil
 		}
 		if pending := sharedBrowser.starting; pending != nil {
+			sharedBrowser.waiting++
 			sharedBrowser.mu.Unlock()
 			<-pending.done
+			sharedBrowser.mu.Lock()
+			sharedBrowser.waiting--
+			sharedBrowser.mu.Unlock()
 			if pending.err != nil {
-				return nil, pending.err
+				failures = append(failures, pending.err)
 			}
 			continue
 		}
@@ -305,7 +313,7 @@ func acquireShared(st *state) (*browserProc, error) {
 		sharedBrowser.starting = pending
 		sharedBrowser.mu.Unlock()
 
-		proc, err := startSharedBrowser()
+		proc, err := startBrowserAttempt()
 
 		sharedBrowser.mu.Lock()
 		sharedBrowser.starting = nil
@@ -318,10 +326,12 @@ func acquireShared(st *state) (*browserProc, error) {
 		close(pending.done)
 		sharedBrowser.mu.Unlock()
 		if err != nil {
-			return nil, err
+			failures = append(failures, err)
+			continue
 		}
 		return proc, nil
 	}
+	return nil, startFailure(failures)
 }
 
 func releaseShared(proc *browserProc, st *state) error {
@@ -340,23 +350,36 @@ func releaseShared(proc *browserProc, st *state) error {
 	return proc.shutdown()
 }
 
-func startSharedBrowser() (*browserProc, error) {
-	var failures []error
-	for range startupAttempts {
-		proc, err := startBrowserAttempt()
-		if err == nil {
-			return proc, nil
-		}
-		failures = append(failures, err)
-	}
+func startFailure(failures []error) error {
 	if len(failures) == startupAttempts && failures[0].Error() == failures[1].Error() {
-		return nil, fmt.Errorf("failed to start browser after two attempts: %w", failures[0])
+		return fmt.Errorf("failed to start browser after two attempts: %w", failures[0])
 	}
 	parts := make([]string, len(failures))
 	for i, err := range failures {
 		parts[i] = err.Error()
 	}
-	return nil, fmt.Errorf("failed to start browser after two attempts: first: %s; second: %s", parts[0], parts[len(parts)-1])
+	return fmt.Errorf("failed to start browser after two attempts: first: %s; second: %s", parts[0], parts[len(parts)-1])
+}
+
+func allocatorOptions(userDataDir string, output *outputBuffer, timeout time.Duration) []chromedp.ExecAllocatorOption {
+	opts := []chromedp.ExecAllocatorOption{
+		chromedp.UserDataDir(userDataDir),
+		// Lets the attempt timer end the wait so its timeout message includes the browser output.
+		chromedp.StartTimeout(timeout + startTimeoutMargin),
+		chromedp.CombinedOutput(output),
+		// Skips setting up a GPU process for a headless browser that never draws, which shortens startup and avoids GPU-driver failures in containers.
+		chromedp.Flag("disable-gpu", true),
+		// Keeps shared memory files in the temporary directory because /dev/shm is small in many containers and can fill up under parallel tests.
+		chromedp.Flag("disable-dev-shm-usage", true),
+	}
+	if ciEnabled() {
+		// GitHub's Ubuntu runners restrict user namespaces, so Chrome's sandbox cannot start there.
+		opts = append(opts, chromedp.Flag("no-sandbox", true))
+	}
+	if path := os.Getenv("PUPPETEER_EXECUTABLE_PATH"); path != "" {
+		opts = append(opts, chromedp.ExecPath(path))
+	}
+	return opts
 }
 
 func startBrowserAttempt() (*browserProc, error) {
@@ -366,21 +389,7 @@ func startBrowserAttempt() (*browserProc, error) {
 		return nil, fmt.Errorf("failed to create browser user data directory: %w", err)
 	}
 	output := &outputBuffer{}
-	allocOpts := []chromedp.ExecAllocatorOption{
-		chromedp.UserDataDir(userDataDir),
-		chromedp.CombinedOutput(output),
-		// Skips setting up a GPU process for a headless browser that never draws, which shortens startup and avoids GPU-driver failures in containers.
-		chromedp.Flag("disable-gpu", true),
-		// Keeps shared memory files in the temporary directory because /dev/shm is small in many containers and can fill up under parallel tests.
-		chromedp.Flag("disable-dev-shm-usage", true),
-	}
-	if ciEnabled() {
-		// GitHub's Ubuntu runners restrict user namespaces, so Chrome's sandbox cannot start there.
-		allocOpts = append(allocOpts, chromedp.Flag("no-sandbox", true))
-	}
-	if path := os.Getenv("PUPPETEER_EXECUTABLE_PATH"); path != "" {
-		allocOpts = append(allocOpts, chromedp.ExecPath(path))
-	}
+	allocOpts := allocatorOptions(userDataDir, output, timeout)
 
 	parentCtx, parentCancel := context.WithCancel(context.Background())
 	rootCtx, rootCancel := chromedp.NewContext(
@@ -411,6 +420,7 @@ func startBrowserAttempt() (*browserProc, error) {
 	if runErr != nil || expired {
 		parentCancel()
 		rootCancel()
+		killLeftovers(userDataDir)
 		removeErr := removeUserDataDir(userDataDir)
 		if expired {
 			msg := fmt.Sprintf("startup timed out (%v)", timeout)
@@ -440,6 +450,7 @@ func startBrowserAttempt() (*browserProc, error) {
 	if browser == nil {
 		parentCancel()
 		rootCancel()
+		killLeftovers(userDataDir)
 		_ = removeUserDataDir(userDataDir)
 		return nil, errors.New("no usable browser process after startup")
 	}
@@ -551,6 +562,7 @@ func (p *browserProc) shutdown() error {
 	}
 	p.rootCancel()
 	p.parentCancel()
+	killLeftovers(p.userDataDir)
 	removeErr := removeUserDataDir(p.userDataDir)
 	if closeErr != nil && !p.failed() {
 		if removeErr != nil {
