@@ -331,10 +331,12 @@ type Service interface {
 	Decisions(tx *gorm.DB, f Filter) ([]Decision, error)
 	// Metrics returns the metrics matching f.
 	Metrics(tx *gorm.DB, f Filter) ([]Metric, error)
-	// AddDecision records a decision and returns its ID. It ignores d.ID, uses
-	// the current time when d.At is zero, does not check for duplicates, and
-	// does not append a change. When d.Item is non-zero, d.Project must match
-	// the item's project; a missing item gives not-found and a mismatch gives
+	// AddDecision records a decision and returns its ID. It ignores d.ID and
+	// d.CorrectedAt, uses the current time when d.At is zero, stores an empty
+	// d.Source as session and rejects any other source except session and user
+	// with invalid-argument, does not check for duplicates, and does not append
+	// a change. When d.Item is non-zero, d.Project must match the item's
+	// project; a missing item gives not-found and a mismatch gives
 	// invalid-argument.
 	AddDecision(tx *gorm.DB, d Decision) (DecisionID, error)
 	// Owners returns the distinct owners of all items in the project, including

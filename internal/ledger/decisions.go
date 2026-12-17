@@ -18,14 +18,20 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 )
 
+const (
+	decisionSourceSession = "session"
+	decisionSourceUser    = "user"
+)
+
 type ledgerDecideInput struct {
 	Project  *string  `json:"project" description:"Project full name; used to interpret #41; when item is omitted, the project the item is registered in; defaults to the session's default project; returns invalid-argument when it does not match the item's project"`
 	Item     *string  `json:"item" description:"Item reference in one of three forms: 12, #41 or example/app#41; #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, the decision belongs to the project only"`
+	Source   *string  `json:"source" description:"Who made the decision: session or user; defaults to session"`
 	Question string   `json:"question" required:"true" description:"Question being decided"`
-	Options  []string `json:"options" required:"true" description:"Available options, at least one"`
+	Options  []string `json:"options" description:"Available options; required when source is session"`
 	Choice   string   `json:"choice" required:"true" description:"Chosen option"`
-	Reason   string   `json:"reason" required:"true" description:"Reason"`
-	Undo     string   `json:"undo" required:"true" description:"How to undo"`
+	Reason   string   `json:"reason" description:"Reason; required when source is session"`
+	Undo     string   `json:"undo" description:"How to undo; required when source is session"`
 }
 
 type ledgerDecideOutput struct {
@@ -40,8 +46,8 @@ func decideTool() tool {
 		"ledger.decide",
 		http.MethodPost,
 		"/ledger/decide",
-		"Record a decision made by this session",
-		"Record a decision's question, options, choice, reason and undo method; it may belong to an item or only to the project. When the same session registers identical content again, the original ID is returned.",
+		"Record a decision made by the session or the user",
+		"Record a decision's question, choice and, when the session decided, options, reason and undo method; it may belong to an item or only to the project. When the same session registers identical content again, the original ID is returned.",
 		&speedhttp.RequestBody{
 			MediaType:   "application/json",
 			Description: "Decision to record.",
@@ -92,11 +98,26 @@ func (s *service) decide(ctx context.Context, in ledgerDecideInput) (ledgerDecid
 	return out, nil
 }
 
+func validateDecisionSource(source string) (string, error) {
+	if source == decisionSourceSession || source == decisionSourceUser {
+		return source, nil
+	}
+	return "", apperr.New(apperr.InvalidArgument, "source must be session or user, got %q", source)
+}
+
 func (s *service) recordDecision(ctx context.Context, w *writer, in ledgerDecideInput, at time.Time) (DecisionID, error) {
+	source := decisionSourceSession
+	if in.Source != nil {
+		var err error
+		source, err = validateDecisionSource(*in.Source)
+		if err != nil {
+			return 0, err
+		}
+	}
 	if strings.TrimSpace(in.Question) == "" {
 		return 0, apperr.New(apperr.InvalidArgument, "missing required field question")
 	}
-	if len(in.Options) == 0 {
+	if source == decisionSourceSession && len(in.Options) == 0 {
 		return 0, apperr.New(apperr.InvalidArgument, "missing required field options")
 	}
 	for i, option := range in.Options {
@@ -107,16 +128,23 @@ func (s *service) recordDecision(ctx context.Context, w *writer, in ledgerDecide
 	if strings.TrimSpace(in.Choice) == "" {
 		return 0, apperr.New(apperr.InvalidArgument, "missing required field choice")
 	}
-	if strings.TrimSpace(in.Reason) == "" {
-		return 0, apperr.New(apperr.InvalidArgument, "missing required field reason")
+	if source == decisionSourceSession {
+		if strings.TrimSpace(in.Reason) == "" {
+			return 0, apperr.New(apperr.InvalidArgument, "missing required field reason")
+		}
+		if strings.TrimSpace(in.Undo) == "" {
+			return 0, apperr.New(apperr.InvalidArgument, "missing required field undo")
+		}
 	}
-	if strings.TrimSpace(in.Undo) == "" {
-		return 0, apperr.New(apperr.InvalidArgument, "missing required field undo")
+	options := in.Options
+	if options == nil {
+		options = []string{}
 	}
 
 	d := Decision{
+		Source:   source,
 		Question: in.Question,
-		Options:  in.Options,
+		Options:  options,
 		Choice:   in.Choice,
 		Reason:   in.Reason,
 		Undo:     in.Undo,
@@ -158,7 +186,8 @@ func (s *service) duplicateDecision(tx *gorm.DB, d Decision) (DecisionID, bool, 
 }
 
 func sameDecisionContent(a, b Decision) bool {
-	return a.Project == b.Project &&
+	return a.Source == b.Source &&
+		a.Project == b.Project &&
 		a.Item == b.Item &&
 		a.Question == b.Question &&
 		slices.Equal(a.Options, b.Options) &&
@@ -203,6 +232,14 @@ func (s *service) Decisions(tx *gorm.DB, f Filter) ([]Decision, error) {
 }
 
 func (s *service) AddDecision(tx *gorm.DB, d Decision) (DecisionID, error) {
+	source := d.Source
+	if source == "" {
+		source = decisionSourceSession
+	}
+	source, err := validateDecisionSource(source)
+	if err != nil {
+		return 0, err
+	}
 	if d.Item != 0 {
 		var items []itemRow
 		if err := tx.Where("id = ?", d.Item).Limit(1).Find(&items).Error; err != nil {
@@ -232,6 +269,7 @@ func (s *service) AddDecision(tx *gorm.DB, d Decision) (DecisionID, error) {
 		ProjectID: d.Project,
 		At:        at,
 		By:        writeSessionPtr(d.By),
+		Source:    source,
 		Question:  d.Question,
 		Options:   options,
 		Choice:    d.Choice,

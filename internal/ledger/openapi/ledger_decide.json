@@ -43,7 +43,7 @@
             "type": "string"
           },
           "options": {
-            "description": "Available options, at least one",
+            "description": "Available options; required when source is session",
             "items": {
               "type": "string"
             },
@@ -58,20 +58,21 @@
             "type": "string"
           },
           "reason": {
-            "description": "Reason",
+            "description": "Reason; required when source is session",
+            "type": "string"
+          },
+          "source": {
+            "description": "Who made the decision: session or user; defaults to session",
             "type": "string"
           },
           "undo": {
-            "description": "How to undo",
+            "description": "How to undo; required when source is session",
             "type": "string"
           }
         },
         "required": [
           "question",
-          "options",
-          "choice",
-          "reason",
-          "undo"
+          "choice"
         ],
         "type": "object"
       },
@@ -95,7 +96,7 @@
   "paths": {
     "/ledger/decide": {
       "post": {
-        "description": "Record a decision's question, options, choice, reason and undo method; it may belong to an item or only to the project. When the same session registers identical content again, the original ID is returned.",
+        "description": "Record a decision's question, choice and, when the session decided, options, reason and undo method; it may belong to an item or only to the project. When the same session registers identical content again, the original ID is returned.",
         "operationId": "ledger.decide",
         "requestBody": {
           "content": {
@@ -211,7 +212,7 @@
           }
         },
         "security": [],
-        "summary": "Record a decision made by this session",
+        "summary": "Record a decision made by the session or the user",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

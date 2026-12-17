@@ -129,6 +129,18 @@ func (e *decEnv) decisionRows() int64 {
 	return count
 }
 
+func (e *decEnv) decisionRow(id DecisionID) decisionRow {
+	e.t.Helper()
+	var rows []decisionRow
+	if err := e.f.db.Where("id = ?", id).Limit(1).Find(&rows).Error; err != nil {
+		e.t.Fatalf("reading decision row %d: %v", id, err)
+	}
+	if len(rows) != 1 {
+		e.t.Fatalf("read %d decision rows for %d, want 1", len(rows), id)
+	}
+	return rows[0]
+}
+
 func (e *decEnv) lastSeq() int64 {
 	e.t.Helper()
 	var seq int64
@@ -170,6 +182,18 @@ func decDecisionArgs(item ItemID) map[string]any {
 func decNamedArgs(item ItemID, question string) map[string]any {
 	args := decDecisionArgs(item)
 	args["question"] = question
+	return args
+}
+
+func decUserArgs(item ItemID) map[string]any {
+	args := map[string]any{
+		"source":   "user",
+		"question": "What did the user decide?",
+		"choice":   "Use polling",
+	}
+	if item != 0 {
+		args["item"] = strconv.Itoa(int(item))
+	}
 	return args
 }
 
@@ -267,13 +291,13 @@ func TestDecisionAcceptanceREQ027(t *testing.T) {
 	}
 
 	gotUnit := all[0]
-	if gotUnit.Project != e.project || gotUnit.Item != unit || gotUnit.Question != unitQuestion ||
+	if gotUnit.Project != e.project || gotUnit.Item != unit || gotUnit.Source != "session" || gotUnit.Question != unitQuestion ||
 		!slices.Equal(gotUnit.Options, []string{"Edit directly", "Build a prototype first"}) || gotUnit.Choice != unitChoice ||
 		gotUnit.Reason != unitReason || gotUnit.Undo != unitUndo || gotUnit.By != sid || !gotUnit.At.Equal(t0) {
 		t.Errorf("decision of the unit = %+v", gotUnit)
 	}
 	gotLoose := all[1]
-	if gotLoose.Project != e.project || gotLoose.Item != 0 || gotLoose.Question != looseQuestion ||
+	if gotLoose.Project != e.project || gotLoose.Item != 0 || gotLoose.Source != "session" || gotLoose.Question != looseQuestion ||
 		!slices.Equal(gotLoose.Options, []string{"devflow", "other"}) || gotLoose.Choice != looseChoice ||
 		gotLoose.Reason != looseReason || gotLoose.Undo != looseUndo || gotLoose.By != sid || !gotLoose.At.Equal(t1) {
 		t.Errorf("decision without item = %+v", gotLoose)
@@ -339,6 +363,51 @@ func TestDecisionDuplicates(t *testing.T) {
 	projectOther["project"] = "other/lib"
 	recordUnique("other project", projectOther)
 	recordUnique("other item", decDecisionArgs(unitOther))
+
+	userBase := decDecisionArgs(unitA)
+	userBase["source"] = "user"
+	userID := e.ok("architect-a", userBase)
+	if seen[userID] {
+		t.Errorf("user source returned existing ID %d, want a new one", userID)
+	}
+	seen[userID] = true
+	if retry := e.ok("architect-a", userBase); retry != userID {
+		t.Errorf("user retry returned ID %d, want original %d", retry, userID)
+	}
+	userOtherSession := e.ok("architect-b", userBase)
+	if seen[userOtherSession] {
+		t.Errorf("another session's user decision returned existing ID %d, want a new one", userOtherSession)
+	}
+	seen[userOtherSession] = true
+	for _, mod := range []struct {
+		name  string
+		apply func(map[string]any)
+	}{
+		{"user question", func(m map[string]any) { m["question"] = "Another user question" }},
+		{"user choice", func(m map[string]any) { m["choice"] = "B" }},
+		{"user reason", func(m map[string]any) { m["reason"] = "Another reason" }},
+		{"user undo", func(m map[string]any) { m["undo"] = "Another undo" }},
+		{"user options order", func(m map[string]any) { m["options"] = []string{"B", "A"} }},
+	} {
+		args := decDecisionArgs(unitA)
+		args["source"] = "user"
+		mod.apply(args)
+		recordUnique(mod.name, args)
+	}
+	userLooseArgs := func() map[string]any {
+		args := decUserArgs(0)
+		args["options"] = []string{"A", "B"}
+		args["reason"] = "reason"
+		args["undo"] = "undo"
+		return args
+	}
+	recordUnique("user without item", userLooseArgs())
+	userOtherItem := userLooseArgs()
+	userOtherItem["item"] = strconv.Itoa(int(unitOther))
+	recordUnique("user other item", userOtherItem)
+	userOtherProject := userLooseArgs()
+	userOtherProject["project"] = "other/lib"
+	recordUnique("user other project", userOtherProject)
 
 	if rows := e.decisionRows(); rows != int64(len(seen)) {
 		t.Errorf("decision rows = %d, want %d", rows, len(seen))
@@ -420,6 +489,26 @@ func TestDecisionRequiredFields(t *testing.T) {
 			args["undo"] = "\t"
 			return args
 		}, "undo"},
+		{"user missing question", func() map[string]any {
+			args := decUserArgs(0)
+			delete(args, "question")
+			return args
+		}, "question"},
+		{"user blank question", func() map[string]any {
+			args := decUserArgs(0)
+			args["question"] = " \t "
+			return args
+		}, "question"},
+		{"user missing choice", func() map[string]any {
+			args := decUserArgs(0)
+			delete(args, "choice")
+			return args
+		}, "choice"},
+		{"user blank choice", func() map[string]any {
+			args := decUserArgs(0)
+			args["choice"] = "\n"
+			return args
+		}, "choice"},
 	}
 	for _, tc := range cases {
 		detail := e.fail("architect-a", tc.args(), apperr.InvalidArgument)
@@ -432,6 +521,224 @@ func TestDecisionRequiredFields(t *testing.T) {
 	}
 	if seq := e.lastSeq(); seq != baseline {
 		t.Errorf("failed validation appended changes up to %d, want %d", seq, baseline)
+	}
+}
+
+// TestDecisionUserSourceREQ061 checks recording a decision the user stated satisfies REQ-ledger-061.
+func TestDecisionUserSourceREQ061(t *testing.T) {
+	t.Parallel()
+	e := newDecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(e.project, KindUnit, "unit", 0)
+	t0 := e.f.clock.Now()
+	baseline := e.lastSeq()
+
+	id := e.ok("architect-a", map[string]any{
+		"item":     strconv.Itoa(int(unit)),
+		"source":   "user",
+		"question": "How should notifications work?",
+		"choice":   "通知改为轮询",
+	})
+	got := e.find(id)
+	if got.Source != "user" || got.By != sid || got.Project != e.project || got.Item != unit ||
+		got.Question != "How should notifications work?" || got.Choice != "通知改为轮询" ||
+		len(got.Options) != 0 || got.Reason != "" || got.Undo != "" || !got.At.Equal(t0) || !got.CorrectedAt.IsZero() {
+		t.Errorf("user decision = %+v", got)
+	}
+	if row := e.decisionRow(id); row.Source != "user" || row.Options != "[]" {
+		t.Errorf("stored user decision source=%q options=%q, want user and []", row.Source, row.Options)
+	}
+	if rows := e.decisionRows(); rows != 1 {
+		t.Errorf("decision rows = %d, want 1", rows)
+	}
+	if seq := e.lastSeq(); seq != baseline {
+		t.Errorf("ledger.decide appended changes up to %d, want %d", seq, baseline)
+	}
+
+	t1 := t0.Add(time.Hour)
+	t2 := t0.Add(2 * time.Hour)
+	for _, at := range []time.Time{t2, t1} {
+		row := correctionRow{
+			ProjectID:  e.project,
+			DecisionID: &id,
+			At:         at,
+			By:         &sid,
+			Why:        "fixed wording",
+			Before:     `{"choice":"old"}`,
+		}
+		if err := e.f.db.Create(&row).Error; err != nil {
+			t.Fatalf("creating decision correction: %v", err)
+		}
+	}
+	got = e.find(id)
+	if got.Source != "user" || !got.CorrectedAt.Equal(t2) {
+		t.Errorf("decision after corrections = %+v, want source user and CorrectedAt %v", got, t2)
+	}
+	list := e.decisions(Filter{Item: unit})
+	if len(list) != 1 || list[0].ID != id || list[0].Source != "user" || !list[0].CorrectedAt.Equal(t2) {
+		t.Errorf("Decisions(item) = %+v, want user decision %d corrected at %v", list, id, t2)
+	}
+}
+
+// TestDecisionSources checks the default source, the valid source values and invalid sources.
+func TestDecisionSources(t *testing.T) {
+	t.Parallel()
+	e := newDecEnv(t)
+	e.session("architect-a")
+	baseline := e.lastSeq()
+
+	defaultID := e.ok("architect-a", decNamedArgs(0, "default source"))
+	if got := e.find(defaultID); got.Source != "session" {
+		t.Errorf("default source = %q, want session", got.Source)
+	}
+
+	explicitSession := decNamedArgs(0, "explicit session")
+	explicitSession["source"] = "session"
+	sessionID := e.ok("architect-a", explicitSession)
+	if got := e.find(sessionID); got.Source != "session" {
+		t.Errorf("explicit session source = %q, want session", got.Source)
+	}
+
+	explicitUser := decNamedArgs(0, "explicit user")
+	explicitUser["source"] = "user"
+	userID := e.ok("architect-a", explicitUser)
+	if got := e.find(userID); got.Source != "user" || !slices.Equal(got.Options, []string{"A", "B"}) ||
+		got.Choice != "A" || got.Reason != "reason" || got.Undo != "undo" {
+		t.Errorf("explicit user source = %+v", got)
+	}
+
+	before := e.decisionRows()
+	for _, source := range []string{"bot", "", " ", "Session", "USER", "session ", "user\n"} {
+		args := decNamedArgs(0, "invalid source")
+		args["source"] = source
+		detail := e.fail("architect-a", args, apperr.InvalidArgument)
+		if !strings.Contains(detail, "source") {
+			t.Errorf("source %q detail = %q, want source named", source, detail)
+		}
+	}
+	if rows := e.decisionRows(); rows != before {
+		t.Errorf("invalid sources changed decision rows from %d to %d", before, rows)
+	}
+	if seq := e.lastSeq(); seq != baseline {
+		t.Errorf("ledger.decide appended changes up to %d, want %d", seq, baseline)
+	}
+}
+
+// TestDecisionUserOptionalFields checks options, reason and undo are optional for a user decision and validated when given.
+func TestDecisionUserOptionalFields(t *testing.T) {
+	t.Parallel()
+	e := newDecEnv(t)
+	e.session("architect-a")
+	unit := e.item(e.project, KindUnit, "unit", 0)
+	baseline := e.lastSeq()
+
+	omittedID := e.ok("architect-a", decUserArgs(unit))
+	omitted := e.find(omittedID)
+	if omitted.Source != "user" || omitted.Options == nil || len(omitted.Options) != 0 ||
+		omitted.Reason != "" || omitted.Undo != "" {
+		t.Errorf("user decision without options, reason and undo = %+v", omitted)
+	}
+	if row := e.decisionRow(omittedID); row.Options != "[]" {
+		t.Errorf("stored options for omitted user options = %q, want []", row.Options)
+	}
+
+	providedArgs := decUserArgs(unit)
+	providedArgs["question"] = "User decision with details"
+	providedArgs["options"] = []string{" First ", "Second"}
+	providedArgs["reason"] = " Low risk "
+	providedArgs["undo"] = " Switch back "
+	providedID := e.ok("architect-a", providedArgs)
+	provided := e.find(providedID)
+	if provided.Source != "user" || !slices.Equal(provided.Options, []string{" First ", "Second"}) ||
+		provided.Reason != " Low risk " || provided.Undo != " Switch back " {
+		t.Errorf("user decision with options, reason and undo = %+v", provided)
+	}
+
+	emptyListArgs := decUserArgs(unit)
+	emptyListArgs["question"] = "Empty options list"
+	emptyListArgs["options"] = []string{}
+	emptyListID := e.ok("architect-a", emptyListArgs)
+	if got := e.find(emptyListID); len(got.Options) != 0 || got.Options == nil {
+		t.Errorf("user decision with empty options list = %+v", got)
+	}
+	if row := e.decisionRow(emptyListID); row.Options != "[]" {
+		t.Errorf("stored options for empty user options = %q, want []", row.Options)
+	}
+
+	nullOptionsArgs := decUserArgs(unit)
+	nullOptionsArgs["question"] = "Null options"
+	nullOptionsArgs["options"] = nil
+	nullOptionsID := e.ok("architect-a", nullOptionsArgs)
+	if got := e.find(nullOptionsID); len(got.Options) != 0 || got.Options == nil {
+		t.Errorf("user decision with null options = %+v", got)
+	}
+	if row := e.decisionRow(nullOptionsID); row.Options != "[]" {
+		t.Errorf("stored options for null user options = %q, want []", row.Options)
+	}
+
+	before := e.decisionRows()
+	for _, tc := range []struct {
+		name  string
+		apply func(map[string]any)
+	}{
+		{"blank option", func(m map[string]any) { m["options"] = []string{"A", "  "} }},
+		{"blank first option", func(m map[string]any) { m["options"] = []string{""} }},
+	} {
+		args := decUserArgs(unit)
+		args["question"] = "Bad user options"
+		tc.apply(args)
+		detail := e.fail("architect-a", args, apperr.InvalidArgument)
+		if !strings.Contains(detail, "options[") {
+			t.Errorf("%s detail = %q, want options index named", tc.name, detail)
+		}
+	}
+	if rows := e.decisionRows(); rows != before {
+		t.Errorf("invalid user options changed decision rows from %d to %d", before, rows)
+	}
+	if seq := e.lastSeq(); seq != baseline {
+		t.Errorf("ledger.decide appended changes up to %d, want %d", seq, baseline)
+	}
+}
+
+// TestDecideOpenAPISchema checks the decide schema makes source and the user-optional fields optional.
+func TestDecideOpenAPISchema(t *testing.T) {
+	t.Parallel()
+	var document struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string `json:"required"`
+				Properties map[string]struct {
+					Type string `json:"type"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(ledgerDecideDocument, &document); err != nil {
+		t.Fatalf("decoding ledger.decide fragment: %v", err)
+	}
+	body, ok := document.Components.Schemas["ledgerDecideBody"]
+	if !ok {
+		t.Fatal("ledger.decide fragment has no ledgerDecideBody schema")
+	}
+	gotProps := make([]string, 0, len(body.Properties))
+	for name := range body.Properties {
+		gotProps = append(gotProps, name)
+	}
+	slices.Sort(gotProps)
+	wantProps := []string{"choice", "item", "options", "project", "question", "reason", "source", "undo"}
+	if !slices.Equal(gotProps, wantProps) {
+		t.Errorf("ledgerDecideBody properties = %v, want %v", gotProps, wantProps)
+	}
+	gotRequired := append([]string(nil), body.Required...)
+	slices.Sort(gotRequired)
+	if !slices.Equal(gotRequired, []string{"choice", "question"}) {
+		t.Errorf("ledgerDecideBody required = %v, want [choice question]", gotRequired)
+	}
+	if body.Properties["source"].Type != "string" {
+		t.Errorf("source type = %q, want string", body.Properties["source"].Type)
+	}
+	if body.Properties["options"].Type != "array" {
+		t.Errorf("options type = %q, want array", body.Properties["options"].Type)
 	}
 }
 
@@ -691,8 +998,49 @@ func TestAddDecision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddDecision without options: %v", err)
 	}
-	if got := e.find(fourthID); got.Options != nil || got.Item != 0 || !got.At.Equal(e.f.clock.Now()) {
+	if got := e.find(fourthID); got.Options != nil || got.Item != 0 || got.Source != "session" || !got.At.Equal(e.f.clock.Now()) {
 		t.Errorf("AddDecision with zero At and no options = %+v", got)
+	}
+
+	fifthID, err := e.addDecision(Decision{Project: e.project, Question: "q5", Source: "user", By: sid})
+	if err != nil {
+		t.Fatalf("AddDecision with user source: %v", err)
+	}
+	if got := e.find(fifthID); got.Source != "user" || got.Options != nil || got.Item != 0 {
+		t.Errorf("AddDecision with user source = %+v", got)
+	}
+
+	suppliedCorrection := e.f.clock.Now().Add(time.Hour)
+	sixthID, err := e.addDecision(Decision{
+		Project:     e.project,
+		Question:    "q6",
+		Source:      "user",
+		By:          sid,
+		CorrectedAt: suppliedCorrection,
+	})
+	if err != nil {
+		t.Fatalf("AddDecision with supplied CorrectedAt: %v", err)
+	}
+	if got := e.find(sixthID); got.Source != "user" || !got.CorrectedAt.IsZero() {
+		t.Errorf("AddDecision with supplied CorrectedAt = %+v, want zero CorrectedAt", got)
+	}
+	tCorrection1 := t0.Add(2 * time.Hour)
+	tCorrection2 := t0.Add(3 * time.Hour)
+	for _, at := range []time.Time{tCorrection1, tCorrection2} {
+		row := correctionRow{
+			ProjectID:  e.project,
+			DecisionID: &sixthID,
+			At:         at,
+			By:         &sid,
+			Why:        "fix",
+			Before:     "{}",
+		}
+		if createErr := e.f.db.Create(&row).Error; createErr != nil {
+			t.Fatalf("creating decision correction: %v", createErr)
+		}
+	}
+	if got := e.find(sixthID); !got.CorrectedAt.Equal(tCorrection2) {
+		t.Errorf("AddDecision CorrectedAt = %v, want latest correction %v", got.CorrectedAt, tCorrection2)
 	}
 
 	beforeRows := e.decisionRows()
@@ -707,6 +1055,20 @@ func TestAddDecision(t *testing.T) {
 		Project:  e.other,
 		Item:     unit,
 		Question: "project mismatch",
+		By:       sid,
+	})
+	decRequireCode(t, err, apperr.InvalidArgument)
+	_, err = e.addDecision(Decision{
+		Project:  e.project,
+		Question: "invalid source",
+		Source:   "bot",
+		By:       sid,
+	})
+	decRequireCode(t, err, apperr.InvalidArgument)
+	_, err = e.addDecision(Decision{
+		Project:  e.project,
+		Question: "blank source",
+		Source:   " ",
 		By:       sid,
 	})
 	decRequireCode(t, err, apperr.InvalidArgument)
@@ -764,11 +1126,9 @@ func TestAddDecisionCallerTransaction(t *testing.T) {
 		id, addErr := e.f.svc.AddDecision(tx, Decision{
 			Project:  e.project,
 			Item:     unit,
+			Source:   "user",
 			Question: "q",
-			Options:  []string{"a", "b"},
 			Choice:   "a",
-			Reason:   "r",
-			Undo:     "u",
 			By:       sid,
 		})
 		if addErr != nil {
@@ -779,8 +1139,8 @@ func TestAddDecisionCallerTransaction(t *testing.T) {
 		if decErr != nil {
 			return decErr
 		}
-		if len(seen) != 1 || seen[0].ID != id {
-			return fmt.Errorf("Decisions in caller transaction = %+v, want only ID %d", seen, id)
+		if len(seen) != 1 || seen[0].ID != id || seen[0].Source != "user" || len(seen[0].Options) != 0 {
+			return fmt.Errorf("Decisions in caller transaction = %+v, want only user decision ID %d", seen, id)
 		}
 		return sentinel
 	})
@@ -813,8 +1173,8 @@ func TestAddDecisionCallerTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("committed AddDecision: %v", err)
 	}
-	if got := e.decisions(Filter{}); len(got) != 1 || got[0].ID != committedID {
-		t.Errorf("committed decisions = %+v, want only ID %d", got, committedID)
+	if got := e.decisions(Filter{}); len(got) != 1 || got[0].ID != committedID || got[0].Source != "session" {
+		t.Errorf("committed decisions = %+v, want only session decision ID %d", got, committedID)
 	}
 	if seq := e.lastSeq(); seq != baseline {
 		t.Errorf("AddDecision appended changes up to %d, want %d", seq, baseline)

@@ -89,7 +89,7 @@ var expectedToolSchemas = map[string]objectExpect{
 		Properties: []string{"body"},
 		Required:   []string{"body"},
 		Children: map[string]*objectExpect{
-			"body": {Properties: []string{"choice", "item", "options", "project", "question", "reason", "undo"}, Required: []string{"question", "options", "choice", "reason", "undo"}},
+			"body": {Properties: []string{"choice", "item", "options", "project", "question", "reason", "source", "undo"}, Required: []string{"question", "choice"}},
 		},
 	},
 	"ledger.raise": {
