@@ -351,7 +351,7 @@ func remoteFastImportChain(t *testing.T, repo *sandbox.Repo, clone, branch, pare
 		fmt.Fprintf(&stream, "M 100644 inline rewrite.txt\ndata %d\n%s", len(content), content)
 	}
 	repo.Edit(clone, func() {
-		cmd := exec.Command("git", "-C", clone, "fast-import", "--quiet")
+		cmd := exec.Command("git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", clone, "fast-import", "--quiet")
 		cmd.Stdin = strings.NewReader(stream.String())
 		out, err := cmd.CombinedOutput()
 		if err != nil {

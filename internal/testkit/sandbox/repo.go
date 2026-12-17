@@ -85,12 +85,18 @@ func (e *Env) newRepo(project string) *Repo {
 		e.t.Fatalf("sandbox.Repo: create %s: %v", filepath.Dir(barePath), err)
 	}
 	r.mustGit(e.root, date, "init", "--bare", "-q", "-b", repoMainBranch, barePath)
+	if err := repoDisableAutoMaintenance(filepath.Join(barePath, "config")); err != nil {
+		e.t.Fatalf("sandbox.Repo: disable auto maintenance in %s: %v", barePath, err)
+	}
 
 	clonePath := filepath.Join(e.root, "clones", filepath.FromSlash(project), "origin")
 	if err := os.MkdirAll(clonePath, 0o750); err != nil {
 		e.t.Fatalf("sandbox.Repo: create %s: %v", clonePath, err)
 	}
 	r.mustGit(clonePath, date, "init", "-q", "-b", repoMainBranch)
+	if err := repoDisableAutoMaintenance(filepath.Join(clonePath, ".git", "config")); err != nil {
+		e.t.Fatalf("sandbox.Repo: disable auto maintenance in %s: %v", clonePath, err)
+	}
 	if err := repoAppendRemoteOrigin(filepath.Join(clonePath, ".git", "config"), repoOriginURLFor(project)); err != nil {
 		e.t.Fatalf("sandbox.Repo: configure origin: %v", err)
 	}
@@ -137,6 +143,9 @@ func (r *Repo) Clone(dir string) string {
 	}
 	date := repoDate(r.seq)
 	r.mustGit(r.env.root, date, "clone", "-q", repoOriginURLFor(r.project), target)
+	if err := repoDisableAutoMaintenance(filepath.Join(target, ".git", "config")); err != nil {
+		r.env.t.Fatalf("sandbox.Repo: disable auto maintenance in %s: %v", target, err)
+	}
 	clone := r.makeCloneRecord(target)
 	r.env.repoStore.mu.Lock()
 	clones := make([]*repoClone, 0, len(r.env.repoStore.clones)+1)
@@ -595,6 +604,9 @@ func (e *Env) recordUnrecordedClone(owner *Repo, dir string) {
 		}
 		return
 	}
+	if err := repoDisableAutoMaintenance(filepath.Join(common, "config")); err != nil {
+		e.t.Fatalf("sandbox: disable auto maintenance in %s: %v", root, err)
+	}
 	snap, openable, errs := e.captureSnapshot(root)
 	if len(errs) > 0 {
 		e.t.Errorf("sandbox: snapshot repository %s: %s", root, strings.Join(errs, "; "))
@@ -809,6 +821,18 @@ func repoAppendRemoteOrigin(configPath, url string) error {
 		return err
 	}
 	if _, err := fmt.Fprintf(file, "[remote \"origin\"]\n\turl = %s\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", url); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func repoDisableAutoMaintenance(configPath string) error {
+	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // Writes a test repository's git config.
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprint(file, "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"); err != nil {
 		_ = file.Close()
 		return err
 	}

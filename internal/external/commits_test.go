@@ -32,7 +32,7 @@ func commitQueryShort(id string) string {
 func commitQueryInitOuterRepo(t *testing.T) string {
 	t.Helper()
 	outer := filepath.Join(t.TempDir(), "outer")
-	cmd := exec.Command("git", "init", "-q", "-b", "main", outer)
+	cmd := exec.Command("git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", outer)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("init outer repo: %v\n%s", err, out)

@@ -123,7 +123,7 @@ func snapshotTestEnv() []string {
 
 func snapshotTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", dir}, args...)...)
 	cmd.Env = snapshotTestEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

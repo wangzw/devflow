@@ -121,7 +121,7 @@ func envRunCmd(t *testing.T, stdin, name string, args ...string) (string, string
 
 func envRunGit(t *testing.T, dir string, args ...string) (string, string, error) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = envWithCLocale(os.Environ())
 	var stdout, stderr bytes.Buffer

@@ -2058,7 +2058,7 @@ func registerShallowClone(t *testing.T, f *fixture, project string) string {
 	t.Helper()
 	f.Repo(project)
 	dir := filepath.Join(t.TempDir(), "shallow")
-	cmd := exec.Command("git", "clone", "-q", "--depth", "1", "https://github.com/"+project+".git", dir)
+	cmd := exec.Command("git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "clone", "-q", "--depth", "1", "https://github.com/"+project+".git", dir)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("create shallow clone: %v\n%s", err, out)

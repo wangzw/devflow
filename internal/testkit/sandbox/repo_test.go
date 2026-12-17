@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"fmt"
 	"maps"
 	"os"
@@ -106,7 +107,7 @@ func repoSetupObserved(t *testing.T) (*repoRecordedTB, *Env) {
 
 func repoRawGit(t testing.TB, dir string, args ...string) (string, string, error) {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-C", dir}, args...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -1303,6 +1304,117 @@ func TestRepoMultipleProjectsInOneEnv(t *testing.T) {
 		}
 		seen[path] = true
 	}
+	repoRequireCleanupNoChange(t, obs)
+}
+
+// TestRepoDisablesAutoMaintenance checks that sandbox-managed repositories have
+// auto maintenance disabled and that a commit creating enough loose objects to
+// pass the default gc.auto threshold leaves no maintenance lock files and
+// passes the read-only check.
+func TestRepoDisablesAutoMaintenance(t *testing.T) {
+	obs, env := repoSetupObserved(t)
+	r := env.Repo("maintenance/repo")
+	clone := r.Path()
+	other := r.Clone("second")
+	wt := r.Worktree(clone, "feature")
+	barePath := filepath.Join(env.bareDir, "maintenance", "repo.git")
+
+	checkConfig := func(args []string, want map[string]string, where string) {
+		for key, expected := range want {
+			out, stderr, err := repoRawGit(t, env.root, append(args, "config", "--get", key)...)
+			if err != nil {
+				t.Errorf("%s %s: %v\n%s", where, key, err, strings.TrimSpace(stderr))
+				continue
+			}
+			if got := strings.TrimSpace(out); got != expected {
+				t.Errorf("%s %s = %q, want %q", where, key, got, expected)
+			}
+		}
+	}
+	wantConfig := map[string]string{"maintenance.auto": "false", "gc.auto": "0"}
+	for _, dir := range []string{clone, other, wt} {
+		checkConfig([]string{"-C", dir}, wantConfig, dir)
+	}
+	checkConfig([]string{"--git-dir", barePath}, wantConfig, barePath)
+
+	// Git samples the objects/17 bucket against gc.auto/256, so 30 objects
+	// with that hash prefix trigger auto maintenance under the default
+	// gc.auto threshold.
+	files := make(map[string]string, 30)
+	for i := 0; len(files) < 30; i++ {
+		content := fmt.Sprintf("bucket17-%d\n", i)
+		sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content)))
+		if fmt.Sprintf("%x", sum)[:2] != "17" {
+			continue
+		}
+		files[fmt.Sprintf("files/f%02d.txt", len(files))] = content
+	}
+	lockPaths := []string{
+		filepath.Join(clone, ".git", "gc.pid"),
+		filepath.Join(clone, ".git", "objects", "maintenance.lock"),
+		filepath.Join(barePath, "gc.pid"),
+		filepath.Join(barePath, "objects", "maintenance.lock"),
+	}
+	var lockMu sync.Mutex
+	var locks []string
+	recordLocks := func() {
+		for _, path := range lockPaths {
+			if _, err := os.Stat(path); err == nil {
+				lockMu.Lock()
+				found := false
+				for _, seen := range locks {
+					if seen == path {
+						found = true
+						break
+					}
+				}
+				if !found {
+					locks = append(locks, path)
+				}
+				lockMu.Unlock()
+			}
+		}
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			recordLocks()
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+
+	var commit string
+	repoRun(func() { commit = r.Commit(clone, files) })
+	repoRun(func() { r.Push(clone, "main") })
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		recordLocks()
+		lockMu.Lock()
+		found := len(locks) > 0
+		lockMu.Unlock()
+		if found {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+	repoAssertHex40(t, "commit", commit)
+
+	lockMu.Lock()
+	seen := append([]string(nil), locks...)
+	lockMu.Unlock()
+	for _, path := range seen {
+		t.Errorf("maintenance lock file appeared: %s", path)
+	}
+	repoRequireNoFailure(t, obs, "committing and pushing enough objects to trigger auto maintenance")
 	repoRequireCleanupNoChange(t, obs)
 }
 
