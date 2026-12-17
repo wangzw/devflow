@@ -228,7 +228,7 @@ func Subscribe() <-chan struct{}
 |---|---|---|
 | GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
-| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系 | 不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式；抓取的限制见[读取远端](#读取远端) |
+| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系 | 不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
 | `internal/clock` | 观察的间隔和时间 | 测试时替换 |
 
@@ -354,8 +354,10 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 抓取的效果与用户自己执行 `git fetch` 相同：下载远端已有的提交，更新 `origin/<目标分支>`。它不创建提交，不改动分支和工作区，另有以下限制，使它不影响会话：
 
 - 只抓取目标分支。后台更新了工作分支的远端跟踪分支之后，`git push --force-with-lease` 会以为用户已经看过远端的新提交，不再阻止覆盖。
-- 不写 `FETCH_HEAD`，不取标签和子模块，不触发 git 的自动整理。
+- 不写 `FETCH_HEAD`，不取标签和子模块，不触发 git 的自动整理，不运行用户的 git 钩子（包括配置里用 `hook.<名字>.event` 定义的钩子）。
 - 会话恰好也在抓取、争用引用的锁而失败的，算这一轮读失败，下一轮再读。
+
+抓取被取消或失败时，git 先收到 SIGTERM，留一段宽限再收到 SIGKILL，它来得及删掉自己持有的引用锁。抓取用足够大的对象数上限让 git 把收到的对象逐个写成松散对象，不经过 `index-pack`，所以中断的抓取不会留下 `tmp_pack_*`、`tmp_idx_*`、`tmp_rev_*` 或 `pack-*.keep`。留在克隆里的松散对象是完整的，下一轮写同样的名字，不会越积越多；每次中断最多多出一个 `tmp_obj_*`，由 git 自己的清理处理。一次抓取很多对象时，这些对象按单个文件存放，2 万个对象约产生 2 万个文件、82 MB，用户的下一条 git 命令可能因此触发 gc。部分克隆的抓取仍经过 `index-pack`，这个限制同样存在。
 
 ### 目标分支的移动
 
@@ -402,7 +404,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 合并段的提交是从末端 `tip` 可达、从基点 `base` 不可达的提交，与 merge-train 认定的合并段相同。`tip` 在不在目标分支上，结果都一样。
 
-`NotReachable` 先用 `git cat-file --batch-check` 找出不存在的提交，它们直接算不可达，因为 `git rev-list` 遇到不存在的提交会整个失败。其余的连同 `^from` 交给 `git rev-list --stdin`。输出里还有从这些提交可达的其他提交，与传入的取交集才是结果。不论传入多少提交都只执行这两次 git，代价与历史的长度成正比。
+`NotReachable` 先用 `git cat-file --batch-check` 找出不存在的提交，它们直接算不可达，因为 `git rev-list` 遇到不存在的提交会整个失败。`git rev-list` 按提交时间决定遍历次序，把待查提交和 `^from` 放进同一次执行时，`from` 一侧有提交时间较早的历史会提前停止标记，把仍可达的提交算成不可达。所以分别用 `git rev-list --stdin` 列出从待查提交可达的提交和从 `from` 可达的提交，再从前者去掉后者，新的在前的次序照旧。不论传入多少提交都最多执行三次 git（没有 `from` 时两次），代价与历史的长度成正比。
 
 ### GitHub 的配额
 
@@ -426,6 +428,8 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 一个克隆打不开 | `clone` 读失败，`detail` 写明路径 | 恢复目录，或者用新路径重新登记 |
 | 登记的克隆打不开 | `remote` 和 `clone` 读失败，`OnTarget` 和 `NotReachable` 返回错误 | 恢复目录，或者用新路径重新登记 |
 | `Refresh` 的来源失败 | 返回错误，成功的来源已经写入 | 调用方按现有的快照和读不到的规则继续 |
+
+只读地查询远端时，git 也可能调用用户的凭据程序删除登录被拒绝的那一份凭据，与用户自己执行 `git fetch` 相同。远端偶然返回 401 时，用户保存在 `store` 或钥匙串里的这一份凭据会被删掉，之后的推送需要重新登录。
 
 `Outages` 的 `detail` 是最近一次失败的原因，用中文写明读不到什么，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
 
