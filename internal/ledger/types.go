@@ -1,0 +1,329 @@
+package ledger
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+// ItemID identifies an item. The zero value means no item.
+type ItemID int64
+
+// EventID identifies an event. The zero value means no event.
+type EventID int64
+
+// DecisionID identifies a decision. The zero value means no decision.
+type DecisionID int64
+
+// PendingID identifies a pending item. The zero value means no pending item.
+type PendingID int64
+
+// Kind identifies the kind of an item.
+type Kind string
+
+// Event is something that happened to an item.
+type Event string
+
+// Step is a workflow step that dependencies can gate.
+type Step string
+
+// Item kinds.
+const (
+	KindTask     Kind = "task"
+	KindUnit     Kind = "unit"
+	KindWorkItem Kind = "work-item"
+)
+
+// Events recorded on items.
+const (
+	EventCreated    Event = "created"
+	EventDispatched Event = "dispatched"
+	EventReplanned  Event = "replanned"
+	EventStarted    Event = "started"
+	EventSubmitted  Event = "submitted"
+	EventReturned   Event = "returned"
+	EventApproved   Event = "approved"
+	EventBoarded    Event = "boarded"
+	EventUnboarded  Event = "unboarded"
+	EventLanded     Event = "landed"
+	EventCompleted  Event = "completed"
+	EventWithdrawn  Event = "withdrawn"
+	EventReopened   Event = "reopened"
+)
+
+// Dependency steps: StepStart gates starting work, StepBoard gates boarding.
+const (
+	StepStart Step = "start"
+	StepBoard Step = "board"
+)
+
+// Item is a task, unit, or work item in the ledger.
+type Item struct {
+	ID            ItemID             // item ID.
+	Parent        ItemID             // parent item ID; zero when there is no parent.
+	Project       external.ProjectID // project the item belongs to.
+	Kind          Kind               // item kind.
+	Title         string             // item title.
+	Issue         int                // issue number; zero when there is no issue.
+	Branch        string             // working branch.
+	Owner         session.SessionID  // zero when none.
+	Assignee      session.SessionID  // zero when none; work items use their unit's.
+	Status        Event              // most recent event that changed status.
+	StatusAt      time.Time          // time of Status.
+	StepStartedAt time.Time          // start of the current step's timing.
+	Ended         bool               // whether the item has ended.
+	EndedAt       time.Time          // when the item ended; zero while not ended.
+	Dispatched    bool               // a unit was dispatched since its last creation or reopening; work items use their unit's.
+}
+
+// EventRecord is one event recorded on an item.
+type EventRecord struct {
+	ID                                EventID           // event ID.
+	Item                              ItemID            // item the event belongs to.
+	At                                time.Time         // when the event happened.
+	By                                session.SessionID // zero means recorded by the service.
+	Event                             Event             // event name.
+	Commit                            string            // commit recorded by the event; empty when none.
+	Base                              string            // merge base recorded by the event; empty when none.
+	Branch                            string            // branch recorded by the event; empty when none.
+	Note                              string            // note recorded by the event; empty when none.
+	Assignee                          session.SessionID // assignee recorded by the event; zero when none.
+	Backfilled                        bool              // whether the event was backfilled later.
+	ChangesStatus                     bool              // whether the event changed the item's status.
+	StartMet, BoardMet, ChildrenEnded *bool             // conditions at recording time; nil when not applicable or backfilled
+}
+
+// Dependency is an item's dependency on another item.
+type Dependency struct {
+	On       ItemID // item depended on.
+	Until    Event  // event the item must reach.
+	Blocks   Step   // step this dependency blocks.
+	Reason   string // why the dependency exists.
+	Met      bool   // whether the dependency is met now.
+	NeverMet bool   // whether the dependency can no longer be met.
+}
+
+// Blocking describes the step an item is currently blocked at.
+type Blocking struct {
+	Step         Step         // step that is blocked.
+	Dependencies []Dependency // unmet dependencies.
+	Since        time.Time    // when the current blocking began.
+}
+
+// Span is a time interval. A zero To means the interval has not ended.
+type Span struct {
+	From time.Time // start of the interval.
+	To   time.Time // end of the interval; zero while ongoing.
+}
+
+// Filter selects items, pendings, decisions, and metrics. Zero-value fields do
+// not filter; a zero Project selects all projects.
+type Filter struct {
+	Project    external.ProjectID // project to match; zero selects all projects.
+	Kinds      []Kind             // filters List and Metrics by item kind.
+	Parent     ItemID             // parent item to match.
+	Item       ItemID             // used by metrics, pendings, and decisions.
+	Ended      *bool              // whether the item has ended.
+	EndedSince time.Time          // inclusive; when non-zero, only ended items match.
+	Pending    PendingID          // selects one pending item; used by Pendings.
+	Since      time.Time          // inclusive lower bound on decision and metric write times and pending raise times.
+	Owner      session.SessionID  // owner to match.
+	Assignee   session.SessionID  // assignee to match.
+	Unresolved bool               // only pendings without a resolution.
+	MetricName string             // exact name; a .. suffix matches every duration with that prefix.
+}
+
+// Decision is a decision recorded by a session.
+type Decision struct {
+	ID       DecisionID         // decision ID.
+	Project  external.ProjectID // project the decision belongs to.
+	Item     ItemID             // zero means the decision does not belong to an item.
+	Question string             // question asked.
+	Options  []string           // offered choices.
+	Choice   string             // chosen option.
+	Reason   string             // reason for the choice.
+	Undo     string             // how to undo the decision.
+	By       session.SessionID  // session that recorded it.
+	At       time.Time          // when it was recorded.
+}
+
+// Kinds of pending items.
+const (
+	PendingDecision = "decision"
+	PendingBlocker  = "blocker"
+)
+
+// Pending is a question or blocker awaiting a resolution.
+type Pending struct {
+	ID             PendingID          // pending item ID.
+	Project        external.ProjectID // project it belongs to.
+	Item           ItemID             // item it belongs to; zero when none.
+	Kind           string             // PendingDecision or PendingBlocker.
+	Question       string             // question or blocker description.
+	Context        string             // additional context.
+	Options        []string           // offered choices.
+	Recommendation string             // recommended choice.
+	RaisedBy       session.SessionID  // session that raised it.
+	RaisedAt       time.Time          // when it was raised.
+	Resolution     string             // resolution; empty while unresolved.
+	ResolvedBy     session.SessionID  // session that resolved it.
+	ResolvedAt     time.Time          // zero means unresolved.
+}
+
+// Metric is a recorded numeric measurement.
+type Metric struct {
+	Item  ItemID    // item the metric belongs to; zero when none.
+	Kind  Kind      // item kind; empty when Item is zero.
+	Event EventID   // zero means not attached to an event.
+	Name  string    // metric name.
+	Value float64   // seconds for step durations and target branch CI; values reported by sessions are stored unchanged.
+	At    time.Time // when the metric was recorded.
+}
+
+// RegisteredBranch is a branch registered by starting work or boarding.
+type RegisteredBranch struct {
+	Item   ItemID  // item that registered the branch.
+	Event  EventID // event that registered the branch.
+	Branch string  // branch name.
+	Use    string  // UseWork or UseSegment.
+}
+
+// RegisteredBranch.Use values: UseWork comes from starting work, UseSegment
+// from boarding.
+const (
+	UseWork    = "work"
+	UseSegment = "segment"
+)
+
+// Kinds of ledger changes.
+const (
+	ChangeEvent           = "event"
+	ChangeEventDeleted    = "event-deleted"
+	ChangeDependencyMet   = "dependency-met"
+	ChangeDependencyUnmet = "dependency-unmet"
+	ChangeChildrenEnded   = "children-ended"
+	ChangePendingRaised   = "pending-raised"
+	ChangePendingResolved = "pending-resolved"
+	ChangeItemUpdated     = "item-updated"
+)
+
+// Change is one entry in the ledger change stream.
+type Change struct {
+	Seq     int64              // ascending sequence number.
+	Project external.ProjectID // project the change belongs to.
+	Item    ItemID             // item the change belongs to.
+	Kind    string             // one of the Change* constants.
+	Ref     int64              // event or pending item ID; zero for other kinds.
+	At      time.Time          // when the change was recorded.
+	By      session.SessionID  // zero means the service.
+	Data    json.RawMessage    // data for Kind; empty when Kind carries none.
+}
+
+// EventData is the data of event changes.
+type EventData struct {
+	Event      Event `json:"event"`      // event name.
+	Backfilled bool  `json:"backfilled"` // whether the event was backfilled.
+}
+
+// EventDeletedData is the data of event-deleted changes.
+type EventDeletedData struct {
+	Event Event `json:"event"` // event name.
+}
+
+// DependencyData is the data of dependency-met and dependency-unmet changes.
+type DependencyData struct {
+	Step          Step   `json:"step"`                      // blocked step.
+	CausedByItem  ItemID `json:"caused_by_item"`            // item whose change caused the dependency change.
+	CausedByEvent Event  `json:"caused_by_event,omitempty"` // event name, not ID; empty when the change comes from ledger.update
+	Deleted       bool   `json:"deleted"`                   // whether the cause was an event deletion.
+}
+
+// ItemUpdatedData is the data of item-updated changes.
+type ItemUpdatedData struct {
+	Fields []string `json:"fields"` // ledger.update field names; includes dependencies when dependencies changed
+}
+
+// Service is the ledger's in-process interface. Methods that take a tx join the
+// caller's transaction and never commit; ResolveItem's ctx is used only to
+// identify the caller.
+type Service interface {
+	// ResolveItem resolves an item reference in one of the accepted forms.
+	ResolveItem(ctx context.Context, tx *gorm.DB, ref, project string) (Item, error)
+	// Get returns the item with the given ID.
+	Get(tx *gorm.DB, id ItemID) (Item, error)
+	// ByIssue returns the item recorded for an issue number, or not-recorded
+	// when none exists.
+	ByIssue(tx *gorm.DB, project external.ProjectID, number int) (Item, error)
+	// List returns the items matching f ordered by ID.
+	List(tx *gorm.DB, f Filter) ([]Item, error)
+	// Summary returns the summary text of an item.
+	Summary(tx *gorm.DB, id ItemID) (string, error)
+	// Events returns all non-deleted events of an item in order.
+	Events(tx *gorm.DB, id ItemID) ([]EventRecord, error)
+	// EventsSince returns events of the given kinds recorded in the project at
+	// or after since.
+	EventsSince(tx *gorm.DB, project external.ProjectID, events []Event, since time.Time) ([]EventRecord, error)
+	// Dependencies returns all dependencies of an item and whether each is met.
+	Dependencies(tx *gorm.DB, id ItemID) ([]Dependency, error)
+	// StepMet reports whether all dependencies gating step are met; no
+	// dependencies counts as met.
+	StepMet(tx *gorm.DB, id ItemID, step Step) (bool, error)
+	// ChildrenEnded reports whether all units of a task have ended; no units
+	// counts as ended.
+	ChildrenEnded(tx *gorm.DB, id ItemID) (bool, error)
+	// Blocked returns the step and unmet dependencies currently blocking an
+	// item, or nil when the item is not blocked.
+	Blocked(tx *gorm.DB, id ItemID) (*Blocking, error)
+	// BlockedSpans returns the spans during which step was blocked by
+	// dependencies, ordered by time and non-overlapping. Since must not be
+	// earlier than the item's most recent creation or reopening; an earlier
+	// time gives an incorrect result.
+	BlockedSpans(tx *gorm.DB, id ItemID, step Step, since time.Time) ([]Span, error)
+	// PendingSpans returns the spans since the given time during which the item
+	// had unresolved pending items, ordered by time and non-overlapping.
+	PendingSpans(tx *gorm.DB, id ItemID, since time.Time) ([]Span, error)
+	// Pendings returns the pending items matching f.
+	Pendings(tx *gorm.DB, f Filter) ([]Pending, error)
+	// Decisions returns the decisions matching f.
+	Decisions(tx *gorm.DB, f Filter) ([]Decision, error)
+	// Metrics returns the metrics matching f.
+	Metrics(tx *gorm.DB, f Filter) ([]Metric, error)
+	// AddDecision records a decision and returns its ID. It ignores d.ID, uses
+	// the current time when d.At is zero, does not check for duplicates, and
+	// does not append a change. When d.Item is non-zero, d.Project must match
+	// the item's project.
+	AddDecision(tx *gorm.DB, d Decision) (DecisionID, error)
+	// Owners returns the distinct owners of all items in the project, including
+	// ended items.
+	Owners(tx *gorm.DB, project external.ProjectID) ([]session.SessionID, error)
+	// Usual returns the median and count of recorded durations from the given
+	// event to the given events; an empty to takes every duration leaving from
+	// except withdrawals.
+	Usual(tx *gorm.DB, project external.ProjectID, kind Kind, from Event, to []Event) (median time.Duration, count int, err error)
+	// UsualCI returns the median and count of target branch CI durations for the
+	// project.
+	UsualCI(tx *gorm.DB, project external.ProjectID) (median time.Duration, count int, err error)
+	// RegisteredBranches returns the branches registered for the project.
+	RegisteredBranches(tx *gorm.DB, project external.ProjectID) ([]RegisteredBranch, error)
+	// UnitOf returns the unit that a target branch commit belongs to, and false
+	// when none does.
+	UnitOf(tx *gorm.DB, project external.ProjectID, commit string) (ItemID, bool, error)
+	// LastRecorded returns the last time the session recorded or modified the
+	// ledger. It returns the zero time and a nil error when the session has
+	// never recorded or modified anything.
+	LastRecorded(tx *gorm.DB, id session.SessionID) (time.Time, error)
+	// Changes returns up to limit changes after the given sequence in ascending
+	// Seq order.
+	Changes(tx *gorm.DB, after int64, limit int) ([]Change, error)
+	// LastSeq returns the largest existing Seq, or 0 when there are no changes.
+	LastSeq(tx *gorm.DB) (int64, error)
+	// Subscribe returns a new channel of capacity 1 on every call. Each commit
+	// of changes wakes all subscribers; a subscriber that is not receiving does
+	// not block the writer.
+	Subscribe() <-chan struct{}
+}
