@@ -10,22 +10,27 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
 
 const (
-	portMin            = 10000
-	portPreferredMax   = 19999
-	portAbsoluteMin    = 1024
-	portMax            = 65535
-	portPoolMin        = 4096
-	defaultServicePort = 40700
-	fallbackPortMin    = 20000
-	fallbackPortMax    = 32000
-	portLockRoot       = "/tmp"
-	ephemeralRangePath = "/proc/sys/net/ipv4/ip_local_port_range"
+	portMin                 = 10000
+	portPreferredMax        = 19999
+	portAbsoluteMin         = 1024
+	portMax                 = 65535
+	portPoolMin             = 4096
+	defaultServicePort      = 40700
+	fallbackPortMin         = 20000
+	fallbackPortMax         = 32000
+	portLockRoot            = "/tmp"
+	ephemeralRangePath      = "/proc/sys/net/ipv4/ip_local_port_range"
+	competingPortHookEnv    = "DEVFLOW_TESTKIT_COMPETING_PORT_HOOK"
+	competingPortHookSpares = 5
 )
+
+var competingPortHookUsed atomic.Bool
 
 type portSpan struct {
 	min int
@@ -50,7 +55,44 @@ func Port(t testing.TB) int {
 		t.Fatalf("testkit: choosing a random port: %v", err)
 		return 0
 	}
-	return portFrom(t, spans, start)
+	port := portFrom(t, spans, start)
+	if os.Getenv(competingPortHookEnv) == "1" && competingPortHookUsed.CompareAndSwap(false, true) {
+		return holdCompetingPort(t, spans, port)
+	}
+	return port
+}
+
+// holdCompetingPort binds the selected port when the regression hook asks Port
+// to return a candidate that a competing listener already holds.
+func holdCompetingPort(t testing.TB, spans []portSpan, port int) int {
+	t.Helper()
+	for attempt := 1; attempt <= competingPortHookSpares; attempt++ {
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		holder, err := net.Listen("tcp", address)
+		if err == nil {
+			t.Logf("competing port hook occupied %s", address)
+			t.Cleanup(func() { _ = holder.Close() })
+			return port
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("competing port hook on %s: %v", address, err)
+			return 0
+		}
+		if attempt == competingPortHookSpares {
+			t.Fatalf("competing port hook could not occupy a free port after %d attempts (last %s: %v)",
+				competingPortHookSpares, address, err)
+			return 0
+		}
+		t.Logf("competing port hook candidate %s is already in use (attempt %d/%d); trying another port",
+			address, attempt, competingPortHookSpares)
+		start, startErr := randomPortStart(totalSpanPorts(spans))
+		if startErr != nil {
+			t.Fatalf("testkit: choosing a random port: %v", startErr)
+			return 0
+		}
+		port = portFrom(t, spans, start)
+	}
+	return 0
 }
 
 func currentPortSpans(t testing.TB) []portSpan {
@@ -179,12 +221,18 @@ func portFrom(t testing.TB, spans []portSpan, start int) int {
 	total := totalSpanPorts(spans)
 	for offset := range total {
 		port := portAt(spans, (start+offset)%total)
-		if reserved, ok := reservePort(t, dir, port); ok {
+		if reserved, ok := reservePort(t, dir, port, defaultPortListener); ok {
 			return reserved
 		}
 	}
 	t.Fatalf("testkit: no free port in %s", formatPortSpans(spans))
 	return 0
+}
+
+type portListener func(port int) (net.Listener, error)
+
+func defaultPortListener(port int) (net.Listener, error) {
+	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 }
 
 func randomPortStart(total int) (int, error) {
@@ -203,7 +251,7 @@ func portLockDir() (string, error) {
 	return dir, nil
 }
 
-func reservePort(t testing.TB, dir string, port int) (int, bool) {
+func reservePort(t testing.TB, dir string, port int, listen portListener) (int, bool) {
 	t.Helper()
 	path := filepath.Join(dir, strconv.Itoa(port))
 	//nolint:gosec // G304: the lock file path is built from the fixed port lock directory and a port number.
@@ -222,7 +270,7 @@ func reservePort(t testing.TB, dir string, port int) (int, bool) {
 		_ = f.Close()
 		return 0, false
 	}
-	ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	ln, err := listen(port)
 	if err != nil {
 		_ = f.Close()
 		return 0, false

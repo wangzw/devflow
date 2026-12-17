@@ -9,10 +9,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -112,13 +113,7 @@ func (f *processFixture) appendStartupConfig(t *testing.T, extra string) {
 
 func (f *processFixture) startServeReadyWithEnv(t *testing.T, extraEnv []string) *testProcess {
 	t.Helper()
-	p := f.startWithEnv(t, extraEnv, "serve", "--config", f.configPath)
-	res := p.waitReady(t, f.readyURL())
-	if !res.Ready {
-		t.Fatalf("devflow serve did not become ready: %s\nstderr:\n%s",
-			exitDescription(res.ExitCode, res.ExitSignal), strings.TrimRight(res.Stderr, "\n"))
-	}
-	return p
+	return f.startReadyProcess(t, extraEnv, f.initialStartRetryMode(), "devflow serve did not become ready")
 }
 
 func (f *processFixture) waitStartupLock(t *testing.T, pid int) startupLockFile {
@@ -645,9 +640,8 @@ func TestStartupServeOccupiedPortWithCompetingListener(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStartupPortInUse$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), competingFixturePortEnv+"=1", reuseTestBinaryEnv+"="+testDevflowBinary)
-	out, err := cmd.CombinedOutput()
+	env := []string{competingFixturePortEnv + "=1", reuseTestBinaryEnv + "=" + testDevflowBinary}
+	out, err := runL3ChildTestCommand(ctx, "^TestStartupPortInUse$", []string{"-test.count=1", "-test.v"}, env)
 	if ctx.Err() != nil {
 		t.Fatalf("competing-listener probe timed out after %s:\n%s", time.Minute, out)
 	}
@@ -736,6 +730,62 @@ func TestStartupProjectAddSuccess(t *testing.T) {
 	assertServeOutputClean(t, stopResult)
 }
 
+func startupAddressUnlistened(address string) (bool, error) {
+	conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return false, nil
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true, nil
+	}
+	return false, err
+}
+
+func startupCompetingDialError(err error) bool {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// runStartupProjectAdd runs project add against the fixture address and reports
+// whether it stayed running past timeout, in which case the process is discarded
+// so the caller can retry another address.
+func runStartupProjectAdd(t testing.TB, f *processFixture, projectPath string, timeout time.Duration) (exitResult, bool) {
+	t.Helper()
+	p := f.start(t, "project", "add", projectPath, "--config", f.configPath)
+	if p.waitDone(timeout) {
+		return p.waitExit(t, processExitTimeout), false
+	}
+	p.discard(t)
+	return exitResult{}, true
+}
+
+func startupCompetingServiceFailure(res exitResult, address string) bool {
+	if res.Code != 1 || res.Signal != 0 || res.Stdout != "" {
+		return false
+	}
+	stderr := res.Stderr
+	if strings.Contains(stderr, "the devflow service is not running") || !strings.Contains(stderr, address) {
+		return false
+	}
+	for _, clue := range []string{
+		"is not the devflow service",
+		"disconnected from ",
+		"timed out waiting for a response from ",
+		"read the response from ",
+		"returned ",
+	} {
+		if strings.Contains(stderr, clue) {
+			return true
+		}
+	}
+	return false
+}
+
 // TestStartupProjectAddServiceNotRunning checks that project add exits 1 and
 // creates no data directory when no service is running.
 func TestStartupProjectAddServiceNotRunning(t *testing.T) {
@@ -743,7 +793,61 @@ func TestStartupProjectAddServiceNotRunning(t *testing.T) {
 
 	f := newProcessFixture(t)
 	projectPath := t.TempDir()
-	res := f.run(t, "project", "add", projectPath, "--config", f.configPath)
+	res := runStartupProjectAddServiceNotRunning(t, f, projectPath, processExitTimeout, nil)
+	assertStartupProjectAddNotRunning(t, f, res)
+}
+
+func runStartupProjectAddServiceNotRunning(
+	t *testing.T,
+	f *processFixture,
+	projectPath string,
+	timeout time.Duration,
+	beforeAttempt func(attempt int, f *processFixture),
+) exitResult {
+	t.Helper()
+	var res exitResult
+	for attempt := 1; attempt <= processStartAttempts; attempt++ {
+		unlistened, err := startupAddressUnlistened(f.address)
+		if err != nil && !startupCompetingDialError(err) {
+			t.Fatalf("checking project add address %s: %v", f.address, err)
+		}
+		if !unlistened {
+			if attempt == processStartAttempts {
+				t.Fatalf("project add address %s is held by a competing listener after %d attempts", f.address, attempt)
+			}
+			t.Logf("project add address %s is held by a competing listener (attempt %d/%d); retrying on another address",
+				f.address, attempt, processStartAttempts)
+			f.setAddress(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(testkit.Port(t))))
+			continue
+		}
+		if beforeAttempt != nil {
+			beforeAttempt(attempt, f)
+		}
+		var hung bool
+		res, hung = runStartupProjectAdd(t, f, projectPath, timeout)
+		if hung {
+			if attempt == processStartAttempts {
+				t.Fatalf("project add address %s reached a competing listener that did not respond after %d attempts", f.address, attempt)
+			}
+			t.Logf("project add reached a competing listener at %s (attempt %d/%d); retrying on another address",
+				f.address, attempt, processStartAttempts)
+			f.setAddress(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(testkit.Port(t))))
+			continue
+		}
+		expected := strings.Contains(res.Stderr, f.address) &&
+			strings.Contains(res.Stderr, "the devflow service is not running")
+		if expected || attempt == processStartAttempts || !startupCompetingServiceFailure(res, f.address) {
+			break
+		}
+		t.Logf("project add reached a competing listener at %s (attempt %d/%d); retrying on another address",
+			f.address, attempt, processStartAttempts)
+		f.setAddress(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(testkit.Port(t))))
+	}
+	return res
+}
+
+func assertStartupProjectAddNotRunning(t *testing.T, f *processFixture, res exitResult) {
+	t.Helper()
 	if res.Code != 1 || res.Signal != 0 {
 		t.Fatalf("devflow project add without a service exited %s, want exit code 1; stdout %q; stderr:\n%s",
 			exitDescription(res.Code, res.Signal), res.Stdout, strings.TrimRight(res.Stderr, "\n"))
@@ -758,6 +862,184 @@ func TestStartupProjectAddServiceNotRunning(t *testing.T) {
 	}
 	if _, err := os.Stat(f.dataDir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("data directory %s exists after failed project add (stat error %v), want absent", f.dataDir, err)
+	}
+}
+
+func startupCompetingHTTPListener(t *testing.T, address string) *atomic.Bool {
+	t.Helper()
+	ln, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatalf("competing HTTP listener on %s: %v", address, err)
+	}
+	hit := &atomic.Bool{}
+	var mu sync.Mutex
+	var held []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+		mu.Unlock()
+	})
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		mu.Lock()
+		held = append(held, conn)
+		mu.Unlock()
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, 4096)
+		if n, readErr := conn.Read(buf); readErr == nil && n > 0 {
+			hit.Store(true)
+		}
+		_ = ln.Close()
+		body := "<html>not devflow</html>"
+		response := fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			http.StatusBadGateway, http.StatusText(http.StatusBadGateway), len(body), body)
+		_, _ = io.WriteString(conn, response)
+		_ = conn.Close()
+	}()
+	return hit
+}
+
+func startupCompetingAcceptAndHoldListener(t *testing.T, address string) *atomic.Bool {
+	t.Helper()
+	ln, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatalf("competing holding listener on %s: %v", address, err)
+	}
+	hit := &atomic.Bool{}
+	var mu sync.Mutex
+	var held []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+		mu.Unlock()
+	})
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		hit.Store(true)
+		mu.Lock()
+		held = append(held, conn)
+		mu.Unlock()
+		_ = ln.Close()
+	}()
+	return hit
+}
+
+// TestStartupProjectAddServiceNotRunningCompetingAfterCheck checks that a
+// competing listener that appears after the precheck is retried on another address.
+func TestStartupProjectAddServiceNotRunningCompetingAfterCheck(t *testing.T) {
+	t.Parallel()
+
+	f := newProcessFixture(t)
+	projectPath := t.TempDir()
+	originalAddress := f.address
+	var hookedAddress string
+	var hit *atomic.Bool
+	res := runStartupProjectAddServiceNotRunning(t, f, projectPath, processExitTimeout, func(_ int, f *processFixture) {
+		if hit != nil {
+			return
+		}
+		hookedAddress = f.address
+		hit = startupCompetingHTTPListener(t, f.address)
+	})
+	if hookedAddress != "" {
+		originalAddress = hookedAddress
+	}
+	if hit == nil || !hit.Load() {
+		t.Fatalf("competing HTTP listener did not receive the project add request")
+	}
+	if f.address == originalAddress {
+		t.Fatalf("project add stayed on competing address %s instead of retrying another address", f.address)
+	}
+	assertStartupProjectAddNotRunning(t, f, res)
+}
+
+// TestStartupProjectAddServiceNotRunningCompetingHangingConnection checks that
+// a competing listener that accepts a connection, closes its listening socket
+// and holds the connection without answering is retried on another address.
+func TestStartupProjectAddServiceNotRunningCompetingHangingConnection(t *testing.T) {
+	t.Parallel()
+
+	f := newProcessFixture(t)
+	projectPath := t.TempDir()
+	originalAddress := f.address
+	var hookedAddress string
+	var hit *atomic.Bool
+	res := runStartupProjectAddServiceNotRunning(t, f, projectPath, 500*time.Millisecond, func(_ int, f *processFixture) {
+		if hit != nil {
+			return
+		}
+		hookedAddress = f.address
+		hit = startupCompetingAcceptAndHoldListener(t, f.address)
+	})
+	if hookedAddress != "" {
+		originalAddress = hookedAddress
+	}
+	if hit == nil || !hit.Load() {
+		t.Fatalf("competing holding listener did not accept the project add connection")
+	}
+	if f.address == originalAddress {
+		t.Fatalf("project add stayed on competing address %s instead of retrying another address", f.address)
+	}
+	assertStartupProjectAddNotRunning(t, f, res)
+}
+
+// TestStartupCompetingServiceFailureMatchesCompetingReplies checks the competing-service classifier for each reply clue and unrelated errors.
+func TestStartupCompetingServiceFailureMatchesCompetingReplies(t *testing.T) {
+	t.Parallel()
+
+	const address = "127.0.0.1:12345"
+	for _, tc := range []struct {
+		name   string
+		stderr string
+		want   bool
+	}{
+		{name: "not devflow", stderr: address + " is not the devflow service (bad response)", want: true},
+		{name: "disconnected", stderr: "disconnected from " + address + " before receiving a devflow response", want: true},
+		{name: "timeout", stderr: "timed out waiting for a response from " + address + " (2m0s)", want: true},
+		{name: "read response", stderr: "read the response from " + address + ": unexpected EOF", want: true},
+		{name: "returned status", stderr: address + " returned 502; it may not be the devflow service", want: true},
+		{name: "refused", stderr: "cannot connect to " + address + ": the devflow service is not running (dial tcp: connection refused)", want: false},
+		{name: "wrong address", stderr: "disconnected from 127.0.0.1:1 before receiving a devflow response", want: false},
+		{name: "unrelated error", stderr: address + ": configuration file does not exist", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := exitResult{Code: 1, Stderr: tc.stderr}
+			if got := startupCompetingServiceFailure(res, address); got != tc.want {
+				t.Fatalf("startupCompetingServiceFailure(%q) = %v, want %v", tc.stderr, got, tc.want)
+			}
+		})
+	}
+	if startupCompetingServiceFailure(exitResult{Code: 2, Stderr: address + " is not the devflow service"}, address) {
+		t.Fatalf("startupCompetingServiceFailure accepted a non-1 exit code")
+	}
+	if startupCompetingServiceFailure(exitResult{Code: 1, Stdout: "x", Stderr: address + " is not the devflow service"}, address) {
+		t.Fatalf("startupCompetingServiceFailure accepted non-empty stdout")
+	}
+}
+
+// TestStartupProjectAddServiceNotRunningWithCompetingListener checks that
+// project add still reports a missing service when a competing listener holds
+// the first fixture address.
+func TestStartupProjectAddServiceNotRunningWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runL3ChildTest(t, "TestStartupProjectAddServiceNotRunning", competingClientEnv+"=1")
+	for _, want := range []string{"--- PASS: TestStartupProjectAddServiceNotRunning", "competing client listener occupied"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
 	}
 }
 

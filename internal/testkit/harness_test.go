@@ -5,16 +5,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -56,6 +58,223 @@ func mustValues(t *testing.T, svc probeService, want ...string) {
 	}
 }
 
+func runTestkitChildTest(t testing.TB, pattern string, env ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run="+pattern, "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("child test %s timed out after %s:\n%s", pattern, time.Minute, out)
+	}
+	if err != nil {
+		t.Fatalf("child test %s failed: %v\n%s", pattern, err, out)
+	}
+	return string(out)
+}
+
+// TestHarnessRestartRetriesWhenPortIsInUse checks that a harness whose chosen
+// port is held by a competing listener starts and restarts.
+func TestHarnessRestartRetriesWhenPortIsInUse(t *testing.T) {
+	h := NewHarness(t, withTestModules(staticModules()))
+	h.Start()
+	firstURL := h.URL()
+	h.Restart()
+	if h.URL() != firstURL {
+		t.Fatalf("URL after Restart = %q, want %q", h.URL(), firstURL)
+	}
+	h.Stop()
+}
+
+// TestHarnessRestartRetriesWhenPortIsInUseWithCompetingListener checks that
+// the harness retries its first start when a competing listener holds the
+// chosen port, then restarts on the bound port.
+func TestHarnessRestartRetriesWhenPortIsInUseWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runTestkitChildTest(t, "^TestHarnessRestartRetriesWhenPortIsInUse$", competingHarnessPortEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestHarnessRestartRetriesWhenPortIsInUse",
+		"competing harness listener occupied",
+		"while the port is in use; retrying",
+		"competing harness listener found",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestHarnessCompetingPortStartsOnce checks that a competing listener on the
+// selected port does not repeat module callbacks or configuration callbacks.
+func TestHarnessCompetingPortStartsOnce(t *testing.T) {
+	recorder := &lifecycleRecorder{}
+	module := core.Module{
+		Name: "harness-competing-port-lifecycle",
+		New: func(context.Context, *core.Registry) (any, error) {
+			recorder.add("new")
+			return struct{}{}, nil
+		},
+		Migrate: func(context.Context, *core.Registry, any) error {
+			recorder.add("migrate")
+			return nil
+		},
+		Init: func(context.Context, *core.Registry, any) error {
+			recorder.add("init")
+			return nil
+		},
+		Start: func(context.Context, *core.Registry, any) error {
+			recorder.add("start")
+			return nil
+		},
+		Stop: func(context.Context, *core.Registry, any) error {
+			recorder.add("stop")
+			return nil
+		},
+	}
+	moduleConfigCalls := 0
+	withConfigCalls := 0
+	h := NewHarness(t,
+		withTestModules(func(host.Config, clock.Clock) []core.Module {
+			moduleConfigCalls++
+			return []core.Module{module}
+		}),
+		WithConfig(func(*host.Config) {
+			withConfigCalls++
+		}),
+	)
+	h.Start()
+	if moduleConfigCalls != 1 {
+		t.Fatalf("module config callback count after Start = %d, want 1", moduleConfigCalls)
+	}
+	if withConfigCalls != 1 {
+		t.Fatalf("WithConfig callback count after Start = %d, want 1", withConfigCalls)
+	}
+	if got, want := strings.Join(recorder.snapshot(), ","), "new,migrate,init,start"; got != want {
+		t.Fatalf("lifecycle events after Start = %s, want %s", got, want)
+	}
+	h.Stop()
+	if got, want := strings.Join(recorder.snapshot(), ","), "new,migrate,init,start,stop"; got != want {
+		t.Fatalf("lifecycle events after Stop = %s, want %s", got, want)
+	}
+}
+
+// TestHarnessCompetingPortStartsOnceWithCompetingListener runs
+// TestHarnessCompetingPortStartsOnce with a competing listener on the selected port.
+func TestHarnessCompetingPortStartsOnceWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runTestkitChildTest(t, "^TestHarnessCompetingPortStartsOnce$", competingHarnessPortEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestHarnessCompetingPortStartsOnce",
+		"competing harness listener occupied",
+		"while the port is in use; retrying",
+		"competing harness listener found",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestHarnessRestartStopsBeforeStartingWithCompetingListener runs
+// TestHarnessRestartStopsBeforeStarting with a competing listener on the selected port.
+func TestHarnessRestartStopsBeforeStartingWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runTestkitChildTest(t, "^TestHarnessRestartStopsBeforeStarting$", competingHarnessPortEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestHarnessRestartStopsBeforeStarting",
+		"competing harness listener occupied",
+		"while the port is in use; retrying",
+		"competing harness listener found",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestHarnessRestartChangesOptionsWithCompetingListener runs
+// TestHarnessRestartChangesOptions with a competing listener on the selected port.
+func TestHarnessRestartChangesOptionsWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runTestkitChildTest(t, "^TestHarnessRestartChangesOptions$", competingHarnessPortEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestHarnessRestartChangesOptions",
+		"competing harness listener occupied",
+		"while the port is in use; retrying",
+		"competing harness listener found",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestHarnessRestartFailsWhenBoundPortOccupied checks that Restart fails
+// immediately without starting modules when the bound port is held.
+func TestHarnessRestartFailsWhenBoundPortOccupied(t *testing.T) {
+	recorder := &lifecycleRecorder{}
+	rec := newHarnessTB(t)
+	var h *Harness
+	runInHarnessGoroutine(func() {
+		h = newHarness(rec, withTestModules(staticModules(lifecycleModule("harness-restart-occupied", recorder, nil))))
+	})
+	runInHarnessGoroutine(func() { h.Start() })
+	runInHarnessGoroutine(func() { h.Stop() })
+	if got, want := strings.Join(recorder.snapshot(), ","), "new,start,stop"; got != want {
+		t.Fatalf("lifecycle events before occupied Restart = %s, want %s", got, want)
+	}
+	addr := strings.TrimPrefix(h.URL(), "http://")
+	competitor, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("occupying bound address %s: %v", addr, err)
+	}
+	t.Cleanup(func() { _ = competitor.Close() })
+
+	startedAt := time.Now()
+	runInHarnessGoroutine(func() { h.Restart() })
+	elapsed := time.Since(startedAt)
+	if !rec.didFail() {
+		t.Fatalf("Restart on occupied bound address %s did not fail", addr)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("Restart on occupied bound address took %s, want immediate failure", elapsed)
+	}
+	message := strings.Join(rec.failureMessages(), "\n")
+	for _, want := range []string{addr, "in use"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("Restart failure output %q does not contain %q", message, want)
+		}
+	}
+	if got, want := strings.Join(recorder.snapshot(), ","), "new,start,stop"; got != want {
+		t.Fatalf("lifecycle events after occupied Restart = %s, want %s", got, want)
+	}
+	rec.runCleanups()
+}
+
+// TestHarnessStartStopRestartWithCompetingListener checks that
+// TestHarnessStartStopRestart passes when a competing listener holds the
+// harness's initially selected port.
+func TestHarnessStartStopRestartWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runTestkitChildTest(t, "^TestHarnessStartStopRestart$", competingHarnessPortEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestHarnessStartStopRestart",
+		"competing harness listener occupied",
+		"while the port is in use; retrying",
+		"competing harness listener found",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
 // TestHarnessStartStopRestart checks the clock start, the aliases, and that Stop and Kill
 // restart on the same directory and port with content preserved and without Kill running
 // module Stop.
@@ -79,9 +298,28 @@ func TestHarnessStartStopRestart(t *testing.T) {
 		// Repo does not call GitHub itself; any request here would be a test bug.
 		t.Fatalf("GitHub requests before Start = %d, want 0", calls)
 	}
-	if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+fmt.Sprint(h.port), 200*time.Millisecond); err == nil {
-		_ = conn.Close()
-		t.Fatalf("port %d is listening before Start", h.port)
+	h.mu.Lock()
+	running := h.running
+	inst := h.inst
+	started := h.started
+	url := h.url
+	competingPort := h.competingPort
+	port := h.port
+	h.mu.Unlock()
+	if running || inst != nil || started || url != "" {
+		t.Fatalf("Harness is running before Start")
+	}
+	// A competing listener can hold the selected port; the synchronized state
+	// above is the observable check that this Harness has not started.
+	if !competingPort {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatalf("port %d is listening before Start", port)
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("checking port %d before Start: %v", port, err)
+		}
 	}
 
 	h.Start()
@@ -95,13 +333,13 @@ func TestHarnessStartStopRestart(t *testing.T) {
 		t.Fatalf("insert one: %v", err)
 	}
 	h.Settle()
-	if factory.state.stopCount() != 0 {
-		t.Fatalf("module Stop called before stopping the service")
+	if got := factory.state.stopCount(); got != 0 {
+		t.Fatalf("module Stop count before stopping the service = %d, want 0", got)
 	}
 
 	h.Stop()
-	if factory.state.stopCount() != 1 {
-		t.Fatalf("module Stop count after Stop = %d, want 1", factory.state.stopCount())
+	if got := factory.state.stopCount(); got != 1 {
+		t.Fatalf("module Stop count after Stop = %d, want 1", got)
 	}
 	if got := h.Clock().Now(); !got.Equal(startAt) {
 		t.Fatalf("manual clock moved across Stop: %v", got)
@@ -122,23 +360,22 @@ func TestHarnessStartStopRestart(t *testing.T) {
 	h.Settle()
 
 	h.Kill()
-	if factory.state.stopCount() != 1 {
-		t.Fatalf("module Stop count after Kill = %d, want 1", factory.state.stopCount())
+	if got := factory.state.stopCount(); got != 1 {
+		t.Fatalf("module Stop count after Kill = %d, want 1", got)
 	}
-	stoppedBefore := factory.state.stopCount()
 	h.Restart()
 	if h.URL() != firstURL {
 		t.Fatalf("URL after Kill restart = %q, want %q", h.URL(), firstURL)
 	}
-	if factory.state.stopCount() != stoppedBefore {
-		t.Fatalf("module Stop count after Kill Restart = %d, want %d", factory.state.stopCount(), stoppedBefore)
+	if got := factory.state.stopCount(); got != 1 {
+		t.Fatalf("module Stop count after Kill Restart = %d, want 1", got)
 	}
 	svc = Resolve[probeService](h)
 	mustValues(t, svc, "one", "two")
 
 	h.Stop()
-	if factory.state.stopCount() != stoppedBefore+1 {
-		t.Fatalf("module Stop count after second ordered Stop = %d, want %d", factory.state.stopCount(), stoppedBefore+1)
+	if got := factory.state.stopCount(); got != 2 {
+		t.Fatalf("module Stop count after second ordered Stop = %d, want 2", got)
 	}
 }
 
@@ -149,6 +386,7 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	migrations := harnessMigrations(t)
 	var seen []host.Config
 	var defaultsSeen host.Config
+	withConfigCalls := 0
 	modules := withTestModules(
 		staticModules(migrations),
 		func(c host.Config, clk clock.Clock) []core.Module {
@@ -157,6 +395,7 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 		},
 	)
 	h := NewHarness(t, modules, WithConfig(func(c *host.Config) {
+		withConfigCalls++
 		defaultsSeen = *c
 		c.External.PollInterval = 5 * time.Minute
 		c.Notify.Retention = 12 * time.Hour
@@ -165,6 +404,9 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 
 	if len(seen) != 1 {
 		t.Fatalf("module configs seen after Start = %d, want 1", len(seen))
+	}
+	if withConfigCalls != 1 {
+		t.Fatalf("WithConfig callback count after Start = %d, want 1", withConfigCalls)
 	}
 	defaultRules := seen[0].Reconcile.Rules
 	if !strings.HasSuffix(filepath.ToSlash(defaultRules), "skills/devflow-workflow/rules.yaml") {
@@ -200,11 +442,19 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	clockBefore := h.Clock()
 
 	secondRules := filepath.Join(t.TempDir(), "second-rules.yaml")
+	restartConfigCalls := 0
 	h.Restart(WithConfig(func(c *host.Config) {
+		restartConfigCalls++
 		c.Reconcile.Grace = 2 * time.Hour
 	}), WithRules(secondRules))
 	if len(seen) != 2 {
 		t.Fatalf("module configs seen after Restart = %d, want 2", len(seen))
+	}
+	if restartConfigCalls != 1 {
+		t.Fatalf("Restart WithConfig callback count = %d, want 1", restartConfigCalls)
+	}
+	if withConfigCalls != 1 {
+		t.Fatalf("initial WithConfig callback count after Restart = %d, want 1", withConfigCalls)
 	}
 	cfg = seen[1]
 	if cfg.External.PollInterval != time.Minute || cfg.Notify.Retention != 720*time.Hour {
@@ -215,6 +465,9 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	}
 	if cfg.Reconcile.Rules != secondRules {
 		t.Fatalf("Restart rules = %q, want %q", cfg.Reconcile.Rules, secondRules)
+	}
+	if cfg.Address != strings.TrimPrefix(h.URL(), "http://") {
+		t.Fatalf("Restart config Address = %q, want %q", cfg.Address, strings.TrimPrefix(h.URL(), "http://"))
 	}
 	if h.Clock() != clockBefore || !h.Clock().Now().Equal(time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)) {
 		t.Fatalf("Restart changed the manual clock")

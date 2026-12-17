@@ -10,8 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,7 +25,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const sessionTestTimeout = 10 * time.Second
+const (
+	sessionTestTimeout            = 10 * time.Second
+	sessionTestStartTimeout       = 10 * time.Second
+	sessionTestRetryInterval      = 25 * time.Millisecond
+	sessionTestRefusedCallTimeout = 2 * time.Second
+	competingSessionPortEnv       = "DEVFLOW_TESTKIT_COMPETING_SESSION_PORT"
+	restartableListenerLeakEnv    = "DEVFLOW_TESTKIT_RESTARTABLE_LEAK_CHECK"
+	sessionTestStartAttempts      = 5
+)
 
 type sessionTestRequest struct {
 	Method string
@@ -50,8 +61,7 @@ func (s *sessionTestMCP) add(name string, schema map[string]any, handler mcp.Too
 	})
 }
 
-func (s *sessionTestMCP) start(t testing.TB, addr string) *httptest.Server {
-	t.Helper()
+func (s *sessionTestMCP) handler() http.Handler {
 	s.mu.Lock()
 	adds := append([]func(*mcp.Server){}, s.tools...)
 	s.mu.Unlock()
@@ -70,7 +80,7 @@ func (s *sessionTestMCP) start(t testing.TB, addr string) *httptest.Server {
 	})
 	mux := http.NewServeMux()
 	mux.Handle(mcpEndpointPath, handler)
-	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -83,20 +93,188 @@ func (s *sessionTestMCP) start(t testing.TB, addr string) *httptest.Server {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
 
+func (s *sessionTestMCP) start(t testing.TB, addr string) *httptest.Server {
+	t.Helper()
+	root := s.handler()
 	srv := httptest.NewUnstartedServer(root)
 	if addr != "" {
 		_ = srv.Listener.Close()
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			t.Fatalf("testkit test: listen on %s: %v", addr, err)
-			return nil
-		}
-		srv.Listener = ln
+		srv.Listener = listenSessionTestAddress(t, addr)
 	}
 	srv.Start()
 	t.Cleanup(srv.Close)
+	assertCompetingSessionPortHeld(t, srv.Listener.Addr().String())
 	return srv
+}
+
+func (s *sessionTestMCP) startRestartable(t testing.TB) *httptest.Server {
+	t.Helper()
+	var listener net.Listener
+	for attempt := 1; attempt <= sessionTestStartAttempts; attempt++ {
+		addr := fmt.Sprintf("127.0.0.1:%d", Port(t))
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			listener = ln
+			break
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("testkit test: listen on %s: %v", addr, err)
+			return nil
+		}
+		if attempt == sessionTestStartAttempts {
+			t.Fatalf("testkit test: restart port %s is in use after %d attempts", addr, attempt)
+			return nil
+		}
+		t.Logf("testkit test: restart port %s is in use (attempt %d/%d); retrying on another port",
+			addr, attempt, sessionTestStartAttempts)
+	}
+	assertSessionTestNonEphemeralPort(t, listener.Addr().String())
+	srv := httptest.NewUnstartedServer(s.handler())
+	_ = srv.Listener.Close()
+	srv.Listener = listener
+	srv.Start()
+	t.Cleanup(srv.Close)
+	assertCompetingSessionPortHeld(t, listener.Addr().String())
+	return srv
+}
+
+func assertSessionTestNonEphemeralPort(t testing.TB, addr string) {
+	t.Helper()
+	low, high, ok := readEphemeralPortRange()
+	if !ok {
+		return
+	}
+	_, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("testkit test: listen address %q: %v", addr, err)
+		return
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("testkit test: listen port in %q: %v", addr, err)
+		return
+	}
+	if port >= low && port <= high {
+		t.Fatalf("testkit test: restart port %s is inside the OS ephemeral range %d..%d", addr, low, high)
+	}
+}
+
+func listenSessionTestAddress(t testing.TB, addr string) net.Listener {
+	t.Helper()
+	deadline := time.Now().Add(sessionTestStartTimeout)
+	retryLogged := false
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			return ln
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) || !time.Now().Before(deadline) {
+			t.Fatalf("testkit test: listen on %s: %v", addr, err)
+			return nil
+		}
+		if !retryLogged {
+			t.Logf("testkit test: listening on %s while the port is in use; retrying", addr)
+			retryLogged = true
+		}
+		time.Sleep(sessionTestRetryInterval)
+	}
+}
+
+func assertCompetingSessionPortHeld(t testing.TB, addr string) {
+	t.Helper()
+	if os.Getenv(competingSessionPortEnv) != "1" {
+		return
+	}
+	competitor, err := net.Listen("tcp", addr)
+	if err == nil {
+		_ = competitor.Close()
+		t.Fatalf("competing session listener bound %s while the test server holds it", addr)
+		return
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("competing session listener on %s: %v", addr, err)
+		return
+	}
+	t.Logf("competing session listener found %s already in use", addr)
+}
+
+func sessionTestCloseAccepted(t testing.TB, holder net.Listener) {
+	t.Helper()
+	t.Cleanup(func() { _ = holder.Close() })
+	go func() {
+		for {
+			conn, err := holder.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+}
+
+func sessionTestOccupyRefusedAddress(t testing.TB) string {
+	t.Helper()
+	for attempt := 1; attempt <= sessionTestStartAttempts; attempt++ {
+		address := fmt.Sprintf("127.0.0.1:%d", Port(t))
+		holder, err := net.Listen("tcp", address)
+		if err == nil {
+			t.Logf("competing session refused listener occupied %s", address)
+			sessionTestCloseAccepted(t, holder)
+			return address
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("competing session refused listener on %s: %v", address, err)
+			return ""
+		}
+		if attempt == sessionTestStartAttempts {
+			t.Fatalf("competing session refused listener could not occupy a free port after %d attempts (last %s: %v)",
+				sessionTestStartAttempts, address, err)
+			return ""
+		}
+		t.Logf("competing session refused listener candidate %s is already in use (attempt %d/%d); trying another port",
+			address, attempt, sessionTestStartAttempts)
+	}
+	return ""
+}
+
+func sessionTestCompetingDialError(err error) bool {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func sessionTestRefusedAddress(t testing.TB, occupy bool) (string, bool) {
+	t.Helper()
+	if occupy && os.Getenv(competingSessionPortEnv) == "1" {
+		return sessionTestOccupyRefusedAddress(t), false
+	}
+	address := fmt.Sprintf("127.0.0.1:%d", Port(t))
+	conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return address, false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return address, true
+	}
+	if sessionTestCompetingDialError(err) {
+		t.Logf("connection refused address %s could not be checked because a competing listener is present: %v", address, err)
+		return address, false
+	}
+	t.Fatalf("checking connection refused address %s: %v", address, err)
+	return "", false
+}
+
+func sessionTestCompetingRefused(r Result) bool {
+	if errors.Is(r.Err, syscall.ECONNREFUSED) {
+		return false
+	}
+	return r.Err != nil || r.Status != 0 || r.Code != "" || len(r.Body) > 0
 }
 
 type sessionTestAbortWriter struct {
@@ -434,17 +612,113 @@ func TestFakeSessionCallResults(t *testing.T) {
 	})
 
 	t.Run("connection refused", func(t *testing.T) {
-		port := Port(t)
-		refused := Connect(t, fmt.Sprintf("http://127.0.0.1:%d", port), "refused-key")
-		t.Cleanup(refused.Exit)
-		r := sessionTestCallWithin(t, refused, "test.ok", nil)
-		if r.Status != 0 || r.Code != "" || r.Body != nil {
-			t.Fatalf("Call = status %d code %q body %s, want status 0 with no code or body", r.Status, r.Code, r.Body)
-		}
-		if r.Err == nil || !errors.Is(r.Err, syscall.ECONNREFUSED) {
-			t.Fatalf("Err = %v, want a connection refused error", r.Err)
-		}
+		r := sessionTestRunConnectionRefused(t, nil)
+		assertSessionTestRefusedResult(t, r)
 	})
+}
+
+func assertSessionTestRefusedResult(t *testing.T, r Result) {
+	t.Helper()
+	if r.Status != 0 || r.Code != "" || r.Body != nil {
+		t.Fatalf("Call = status %d code %q body %s, want status 0 with no code or body", r.Status, r.Code, r.Body)
+	}
+	if r.Err == nil || !errors.Is(r.Err, syscall.ECONNREFUSED) {
+		t.Fatalf("Err = %v, want a connection refused error", r.Err)
+	}
+}
+
+func sessionTestRunConnectionRefused(t *testing.T, beforeConnect func(attempt int, address string)) Result {
+	t.Helper()
+	var (
+		address string
+		r       Result
+	)
+	for attempt := 1; attempt <= sessionTestStartAttempts; attempt++ {
+		var available bool
+		address, available = sessionTestRefusedAddress(t, attempt == 1)
+		if !available {
+			if attempt == sessionTestStartAttempts {
+				t.Fatalf("connection refused address %s is held by a competing listener after %d attempts", address, attempt)
+			}
+			t.Logf("connection refused address %s reached a competing listener (attempt %d/%d); retrying on another address",
+				address, attempt, sessionTestStartAttempts)
+			continue
+		}
+		if beforeConnect != nil {
+			beforeConnect(attempt, address)
+		}
+		refused := Connect(t, "http://"+address, "refused-key")
+		refused.callTimeout = sessionTestRefusedCallTimeout
+		t.Cleanup(refused.Exit)
+		r = sessionTestCallWithin(t, refused, "test.ok", nil)
+		refusedOK := r.Status == 0 && r.Code == "" && r.Body == nil &&
+			r.Err != nil && errors.Is(r.Err, syscall.ECONNREFUSED)
+		if refusedOK || attempt == sessionTestStartAttempts || !sessionTestCompetingRefused(r) {
+			break
+		}
+		t.Logf("connection refused address %s reached a competing listener (attempt %d/%d); retrying on another address",
+			address, attempt, sessionTestStartAttempts)
+	}
+	return r
+}
+
+// TestFakeSessionConnectionRefusedRetriesHTTPCompetitor checks that a competing listener answering HTTP after the precheck is retried.
+func TestFakeSessionConnectionRefusedRetriesHTTPCompetitor(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	var installed atomic.Bool
+	r := sessionTestRunConnectionRefused(t, func(attempt int, address string) {
+		if !installed.CompareAndSwap(false, true) {
+			return
+		}
+		ln, err := net.Listen("tcp", address)
+		if err != nil {
+			t.Fatalf("competing session HTTP listener on %s: %v", address, err)
+			return
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "<html>not devflow</html>")
+		})}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+	})
+	if !installed.Load() || hits.Load() == 0 {
+		t.Fatalf("competing session HTTP listener did not receive a request (installed=%v result %+v)", installed.Load(), r)
+	}
+	assertSessionTestRefusedResult(t, r)
+}
+
+// TestSessionCompetingRefusedMatchesResponses checks the session competing classifier against non-refused responses and errors.
+func TestSessionCompetingRefusedMatchesResponses(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		r    Result
+		want bool
+	}{
+		{name: "eof", r: Result{Err: io.EOF}, want: true},
+		{name: "reset", r: Result{Err: syscall.ECONNRESET}, want: true},
+		{name: "broken pipe", r: Result{Err: syscall.EPIPE}, want: true},
+		{name: "timeout", r: Result{Err: context.DeadlineExceeded}, want: true},
+		{name: "http status error", r: Result{Err: fmt.Errorf("testkit: connecting to http://127.0.0.1:1: unexpected status 404")}, want: true},
+		{name: "non-devflow response", r: Result{Err: fmt.Errorf("testkit: connecting to http://127.0.0.1:1: %s", "is not the devflow service")}, want: true},
+		{name: "error response", r: Result{Status: http.StatusBadGateway}, want: true},
+		{name: "problem response", r: Result{Code: "broken", Body: json.RawMessage(`{"status":500}`)}, want: true},
+		{name: "refused", r: Result{Err: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}}, want: false},
+		{name: "refused wrapped", r: Result{Err: fmt.Errorf("dial tcp: %w", syscall.ECONNREFUSED)}, want: false},
+		{name: "empty result", r: Result{}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sessionTestCompetingRefused(tc.r); got != tc.want {
+				t.Fatalf("sessionTestCompetingRefused(%+v) = %v, want %v", tc.r, got, tc.want)
+			}
+		})
+	}
 }
 
 // TestFakeSessionExitCancelsPendingCall checks that Exit closes connections,
@@ -715,6 +989,97 @@ func TestFakeSessionConcurrentCallAfterExit(t *testing.T) {
 	}
 }
 
+// TestFakeSessionConnectionRefusedWithCompetingListener checks that a refused
+// connection still reports ECONNREFUSED when a competing listener holds the
+// first address.
+func TestFakeSessionConnectionRefusedWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runTestkitChildTest(t, "^TestFakeSessionCallResults$", competingSessionPortEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestFakeSessionCallResults",
+		"competing session refused listener occupied",
+		"retrying on another address",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestFakeSessionRestartsWithCompetingListener checks that the restart tests
+// retry their initial non-ephemeral port when the port hook occupies it.
+func TestFakeSessionRestartsWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	const pattern = "^(TestFakeSessionReconnectsAfterRestart|TestFakeSessionReconnectsWhenSessionMissing|TestFakeSessionRefreshesToolSchemasAfterSilentRestart)$"
+	out := runTestkitChildTest(t, pattern, competingSessionPortEnv+"=1", competingPortHookEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestFakeSessionReconnectsAfterRestart",
+		"--- PASS: TestFakeSessionReconnectsWhenSessionMissing",
+		"--- PASS: TestFakeSessionRefreshesToolSchemasAfterSilentRestart",
+		"competing session listener found",
+		"competing port hook occupied",
+		"retrying on another port",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestFakeSessionStartRestartableClosesDefaultListener checks that
+// startRestartable does not leave httptest's initial listener open.
+func TestFakeSessionStartRestartableClosesDefaultListener(t *testing.T) {
+	if os.Getenv(restartableListenerLeakEnv) == "1" {
+		checkStartRestartableListenerLeak(t)
+		return
+	}
+	t.Parallel()
+	runTestkitChildTest(t, "^TestFakeSessionStartRestartableClosesDefaultListener$", restartableListenerLeakEnv+"=1")
+}
+
+func checkStartRestartableListenerLeak(t *testing.T) {
+	t.Helper()
+	oldGC := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(oldGC)
+	runtime.GC()
+	before := sessionTestOpenSocketCount(t)
+	for i := range 3 {
+		t.Run(fmt.Sprintf("restart-%d", i), func(t *testing.T) {
+			state := &sessionTestMCP{}
+			state.add("test.ping", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return sessionTestText(`{"pong":true}`), nil
+			})
+			_ = state.startRestartable(t)
+		})
+	}
+	after := sessionTestOpenSocketCount(t)
+	if after != before {
+		t.Fatalf("open socket descriptors before %d, after %d; restart servers leaked listeners", before, after)
+	}
+}
+
+func sessionTestOpenSocketCount(t testing.TB) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skipf("testkit test: reading open socket descriptors: %v", err)
+		return 0
+	}
+	count := 0
+	for _, entry := range entries {
+		target, linkErr := os.Readlink("/proc/self/fd/" + entry.Name())
+		if linkErr != nil {
+			continue
+		}
+		if strings.HasPrefix(target, "socket:[") {
+			count++
+		}
+	}
+	return count
+}
+
 // TestFakeSessionReconnectsAfterRestart checks that the same FakeSession calls
 // the service before and after it restarts on the same port, including after a
 // call while the service is down.
@@ -724,8 +1089,8 @@ func TestFakeSessionReconnectsAfterRestart(t *testing.T) {
 	state.add("test.ping", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return sessionTestText(`{"pong":true}`), nil
 	})
-	addr := fmt.Sprintf("127.0.0.1:%d", Port(t))
-	first := state.start(t, addr)
+	first := state.startRestartable(t)
+	addr := first.Listener.Addr().String()
 	s := Connect(t, first.URL, "restart-key")
 	t.Cleanup(s.Exit)
 
@@ -771,8 +1136,8 @@ func TestFakeSessionReconnectsWhenSessionMissing(t *testing.T) {
 		firstCalls.Add(1)
 		return sessionTestText(`{"pong":true}`), nil
 	})
-	addr := fmt.Sprintf("127.0.0.1:%d", Port(t))
-	firstServer := first.start(t, addr)
+	firstServer := first.startRestartable(t)
+	addr := firstServer.Listener.Addr().String()
 	s := Connect(t, firstServer.URL, "session-missing-key")
 	t.Cleanup(s.Exit)
 
@@ -816,8 +1181,8 @@ func TestFakeSessionRefreshesToolSchemasAfterSilentRestart(t *testing.T) {
 	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return sessionTestText(`{"ok":true}`), nil
 	})
-	addr := fmt.Sprintf("127.0.0.1:%d", Port(t))
-	firstServer := first.start(t, addr)
+	firstServer := first.startRestartable(t)
+	addr := firstServer.Listener.Addr().String()
 	s := Connect(t, firstServer.URL, "schema-restart-key")
 	t.Cleanup(s.Exit)
 

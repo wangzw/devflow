@@ -393,8 +393,15 @@ func startUpgradeInstance(t *testing.T, f *processFixture, files map[string]stri
 	clk := clock.Real()
 	inst, err := host.Start(ctx, host.StartOptions{
 		DataDir: f.dataDir,
-		Load:    func() (host.Config, error) { return host.LoadConfig(f.configPath) },
-		Clock:   clk,
+		Load: func() (host.Config, error) {
+			cfg, err := host.LoadConfig(f.configPath)
+			if err != nil {
+				return cfg, err
+			}
+			cfg.Address = "127.0.0.1:0"
+			return cfg, nil
+		},
+		Clock: clk,
 		Modules: func(c host.Config) []core.Module {
 			modules := host.DefaultModules(c, clk)
 			return append(modules, dbtest.Migrations(t, files))
