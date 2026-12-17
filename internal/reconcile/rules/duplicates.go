@@ -1,0 +1,131 @@
+package rules
+
+import (
+	"slices"
+
+	"github.com/wangzw/devflow/internal/ledger"
+)
+
+// ruleLines holds the file line of each rule in the corresponding Rules list.
+type ruleLines struct {
+	Within     []int
+	Previous   []int
+	IssueState []int
+}
+
+type duplicate struct {
+	Line    int    // line of the later rule
+	Earlier int    // line of the earlier rule
+	Message string // Chinese description of the duplication, without line numbers
+}
+
+func findDuplicates(r *Rules, lines ruleLines) []duplicate {
+	if r == nil {
+		return nil
+	}
+	var duplicates []duplicate
+	duplicates = append(duplicates, findWithinDuplicates(r.Within, lines.Within)...)
+	duplicates = append(duplicates, findPreviousDuplicates(r.Previous, lines.Previous)...)
+	duplicates = append(duplicates, findIssueStateDuplicates(r.IssueState, lines.IssueState)...)
+	return duplicates
+}
+
+func findWithinDuplicates(rs []Within, lines []int) []duplicate {
+	var duplicates []duplicate
+	for i := range rs {
+		for j := 0; j < i; j++ {
+			if sameWithin(rs[i], rs[j]) {
+				duplicates = append(duplicates, duplicate{
+					Line:    lines[i],
+					Earlier: lines[j],
+					Message: "within 规则重复：after、kind、expect 和 tell 都相同",
+				})
+				break
+			}
+		}
+	}
+	return duplicates
+}
+
+func sameWithin(a, b Within) bool {
+	return a.After == b.After &&
+		a.Kind == b.Kind &&
+		sameUnordered(a.Expect, b.Expect) &&
+		sameUnordered(a.Tell, b.Tell)
+}
+
+func sameUnordered[T ~string](a, b []T) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	a = slices.Clone(a)
+	b = slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
+func findPreviousDuplicates(rs []Previous, lines []int) []duplicate {
+	kinds := make([][]ledger.Kind, len(rs))
+	for i := range rs {
+		kinds[i] = expandKind(rs[i].Kind, eventKinds(rs[i].Event))
+	}
+	var duplicates []duplicate
+	for i := range rs {
+		for j := 0; j < i; j++ {
+			if rs[i].Event == rs[j].Event && kindsOverlap(kinds[i], kinds[j]) {
+				duplicates = append(duplicates, duplicate{
+					Line:    lines[i],
+					Earlier: lines[j],
+					Message: "previous 规则重复：两条规则用于同一种条目的同一件事",
+				})
+				break
+			}
+		}
+	}
+	return duplicates
+}
+
+func findIssueStateDuplicates(rs []IssueState, lines []int) []duplicate {
+	kinds := make([][]ledger.Kind, len(rs))
+	for i := range rs {
+		kinds[i] = issueStateKinds(rs[i])
+	}
+	var duplicates []duplicate
+	for i := range rs {
+		for j := 0; j < i; j++ {
+			if rs[i].Event == rs[j].Event && kindsOverlap(kinds[i], kinds[j]) {
+				duplicates = append(duplicates, duplicate{
+					Line:    lines[i],
+					Earlier: lines[j],
+					Message: "issue-state 规则重复：两条规则用于同一种条目的同一件事",
+				})
+				break
+			}
+		}
+	}
+	return duplicates
+}
+
+func issueStateKinds(s IssueState) []ledger.Kind {
+	return expandKind(s.Kind, kindsOfName(s.Event))
+}
+
+func expandKind(kind ledger.Kind, applicable []ledger.Kind) []ledger.Kind {
+	if kind == "" {
+		return applicable
+	}
+	if slices.Contains(applicable, kind) {
+		return []ledger.Kind{kind}
+	}
+	return nil
+}
+
+func kindsOverlap(a, b []ledger.Kind) bool {
+	for _, kind := range a {
+		if slices.Contains(b, kind) {
+			return true
+		}
+	}
+	return false
+}

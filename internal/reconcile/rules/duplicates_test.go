@@ -1,0 +1,188 @@
+package rules
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/wangzw/devflow/internal/ledger"
+)
+
+// TestDuplicates checks that duplicate within, previous, and issue-state rules
+// are reported on the later rule's line and name the earlier rule's line.
+func TestDuplicates(t *testing.T) {
+	t.Parallel()
+
+	const (
+		withinMessage     = "within 规则重复：after、kind、expect 和 tell 都相同"
+		previousMessage   = "previous 规则重复：两条规则用于同一种条目的同一件事"
+		issueStateMessage = "issue-state 规则重复：两条规则用于同一种条目的同一件事"
+	)
+
+	tests := []struct {
+		name  string
+		rules *Rules
+		lines ruleLines
+		want  []duplicate
+	}{
+		{
+			name: "within identical rules",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  []duplicate{{Line: 16, Earlier: 11, Message: withinMessage}},
+		},
+		{
+			name: "within three matching rules name the first",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: time.Hour}, Tell: []Role{RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Times: 2, AtLeast: time.Hour}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Within: []int{11, 16, 21}},
+			want: []duplicate{
+				{Line: 16, Earlier: 11, Message: withinMessage},
+				{Line: 21, Earlier: 11, Message: withinMessage},
+			},
+		},
+		{
+			name: "within expect in a different order",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started", "submitted"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"submitted", "started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  []duplicate{{Line: 16, Earlier: 11, Message: withinMessage}},
+		},
+		{
+			name: "within tell in a different order",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleOwner, RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee, RoleOwner}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  []duplicate{{Line: 16, Earlier: 11, Message: withinMessage}},
+		},
+		{
+			name: "within differing only in limit",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Times: 2, AtLeast: time.Hour}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  []duplicate{{Line: 16, Earlier: 11, Message: withinMessage}},
+		},
+		{
+			name: "within differing only in tell",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleOwner}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  nil,
+		},
+		{
+			name: "within differing only in written kind",
+			rules: &Rules{Within: []Within{
+				{After: "dispatched", Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "dispatched", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  nil,
+		},
+		{
+			name: "within differing in expect",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"submitted"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  nil,
+		},
+		{
+			name: "within differing in after",
+			rules: &Rules{Within: []Within{
+				{After: "returned", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+				{After: "submitted", Kind: ledger.KindUnit, Expect: []string{"started"}, Limit: Limit{Fixed: 30 * time.Minute}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Within: []int{11, 16}},
+			want:  nil,
+		},
+		{
+			name: "previous duplicates after kind expansion",
+			rules: &Rules{Previous: []Previous{
+				{Event: ledger.EventStarted, Previous: []ledger.Event{ledger.EventDispatched}, Require: DependenciesMet, Tell: []Role{RoleOwner, RoleAssignee}},
+				{Event: ledger.EventStarted, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventStarted}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Previous: []int{5, 9}},
+			want:  []duplicate{{Line: 9, Earlier: 5, Message: previousMessage}},
+		},
+		{
+			name: "previous with non-overlapping explicit kinds",
+			rules: &Rules{Previous: []Previous{
+				{Event: ledger.EventStarted, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventDispatched}, Tell: []Role{RoleAssignee}},
+				{Event: ledger.EventStarted, Kind: ledger.KindWorkItem, Previous: []ledger.Event{ledger.EventDispatched}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Previous: []int{5, 9}},
+			want:  nil,
+		},
+		{
+			name: "previous with different events",
+			rules: &Rules{Previous: []Previous{
+				{Event: ledger.EventStarted, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventDispatched}, Tell: []Role{RoleAssignee}},
+				{Event: ledger.EventSubmitted, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventStarted}, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Previous: []int{5, 9}},
+			want:  nil,
+		},
+		{
+			name: "issue-state duplicates after kind expansion",
+			rules: &Rules{IssueState: []IssueState{
+				{Event: string(ledger.EventStarted), States: []string{"in-progress"}, By: RoleOwner},
+				{Event: string(ledger.EventStarted), Kind: ledger.KindWorkItem, States: []string{"needs-info", StateNone}, By: RoleAssignee},
+			}},
+			lines: ruleLines{IssueState: []int{20, 24}},
+			want:  []duplicate{{Line: 24, Earlier: 20, Message: issueStateMessage}},
+		},
+		{
+			name: "issue-state unit-dispatched expands to task",
+			rules: &Rules{IssueState: []IssueState{
+				{Event: UnitDispatched, States: []string{"in-progress"}, By: RoleOwner},
+				{Event: UnitDispatched, Kind: ledger.KindTask, States: []string{StateNone}, By: RoleAssignee},
+			}},
+			lines: ruleLines{IssueState: []int{20, 24}},
+			want:  []duplicate{{Line: 24, Earlier: 20, Message: issueStateMessage}},
+		},
+		{
+			name: "issue-state with non-overlapping explicit kinds",
+			rules: &Rules{IssueState: []IssueState{
+				{Event: string(ledger.EventStarted), Kind: ledger.KindUnit, States: []string{"in-progress"}, By: RoleOwner},
+				{Event: string(ledger.EventStarted), Kind: ledger.KindWorkItem, States: []string{"in-progress"}, By: RoleOwner},
+			}},
+			lines: ruleLines{IssueState: []int{20, 24}},
+			want:  nil,
+		},
+		{
+			name: "issue-state with different events",
+			rules: &Rules{IssueState: []IssueState{
+				{Event: string(ledger.EventApproved), Kind: ledger.KindUnit, States: []string{"in-progress"}, By: RoleOwner},
+				{Event: string(ledger.EventReturned), Kind: ledger.KindUnit, States: []string{"in-progress"}, By: RoleOwner},
+			}},
+			lines: ruleLines{IssueState: []int{20, 24}},
+			want:  nil,
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := findDuplicates(tc.rules, tc.lines)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("findDuplicates() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
