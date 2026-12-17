@@ -666,12 +666,29 @@ function renderDecisions(body, entries, nowParsed) {
     article.append(meta);
     article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "Not specified")));
     const fields = makeElement("dl", "fields");
-    appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
+    const userDecision = entry.source === "user";
+    appendFieldText(fields, "Decided by", userDecision ? "User" : "Agent", "decided-by");
+    if (!userDecision || asArray(entry.options).length > 0) {
+      appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
+    }
     appendFieldText(fields, "Choice", entry.choice, "choice multiline", "None");
-    appendFieldText(fields, "Reason", entry.reason, "reason multiline", "None");
-    appendFieldText(fields, "How to undo", entry.undo, "undo multiline", "None");
+    if (!userDecision || textOf(entry.reason) !== "") {
+      appendFieldText(fields, "Reason", entry.reason, "reason multiline", "None");
+    }
+    if (!userDecision || textOf(entry.undo) !== "") {
+      appendFieldText(fields, "How to undo", entry.undo, "undo multiline", "None");
+    }
     appendFieldText(fields, "Recorded by", entry.by, "by multiline", "No session");
     appendFieldText(fields, "Time", formatTime(entry.at, "Time unknown"), "at", "Time unknown");
+    if (textOf(entry.corrected_at) !== "") {
+      appendFieldText(
+        fields,
+        "Corrected",
+        formatTime(entry.corrected_at, "Time unknown"),
+        "corrected-at",
+        "Time unknown",
+      );
+    }
     appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
     article.append(fields);
     body.append(article);
