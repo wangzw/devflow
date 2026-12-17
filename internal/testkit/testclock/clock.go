@@ -1,0 +1,78 @@
+// Package testclock provides a manual clock for tests.
+package testclock
+
+import (
+	"sort"
+	"sync"
+	"time"
+)
+
+// Clock is a manual clock advanced by Advance. Safe for concurrent use.
+type Clock struct {
+	mu      sync.Mutex
+	now     time.Time
+	waiters []waiter
+}
+
+type waiter struct {
+	deadline time.Time
+	ch       chan time.Time
+}
+
+// New returns a manual clock starting at start, converted to UTC without a monotonic clock reading.
+func New(start time.Time) *Clock {
+	return &Clock{now: start.UTC().Round(0)}
+}
+
+// Now returns the current time in UTC without a monotonic clock reading.
+func (c *Clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+// After returns a channel ready when d has elapsed; d <= 0 is ready immediately and registers no waiter.
+// The value returned on the channel is only a signal and its timezone is unspecified; take the time from Now().
+func (c *Clock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	if d <= 0 {
+		ch <- c.now
+		return ch
+	}
+	c.waiters = append(c.waiters, waiter{deadline: c.now.Add(d), ch: ch})
+	return ch
+}
+
+// Advance moves time forward by d and delivers the advanced time to each due After channel in deadline order, returning after all deliveries.
+// Delivery does not wait for a receiver. It panics if d is negative.
+func (c *Clock) Advance(d time.Duration) {
+	if d < 0 {
+		panic("testclock: Advance with negative duration")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.now = c.now.Add(d)
+	sort.SliceStable(c.waiters, func(i, j int) bool {
+		return c.waiters[i].deadline.Before(c.waiters[j].deadline)
+	})
+	due := 0
+	for due < len(c.waiters) && !c.waiters[due].deadline.After(c.now) {
+		due++
+	}
+	for _, w := range c.waiters[:due] {
+		w.ch <- c.now
+	}
+	remaining := copy(c.waiters, c.waiters[due:])
+	c.waiters = c.waiters[:remaining]
+}
+
+// Waiters returns the number of After waits that have not expired, including waits with no receiver;
+// callers compare changes rather than relying on the absolute count.
+func (c *Clock) Waiters() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.waiters)
+}
