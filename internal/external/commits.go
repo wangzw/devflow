@@ -53,10 +53,6 @@ func (s cloneSet) unreadableDetails() string {
 	return strings.Join(parts, "、")
 }
 
-func (m *module) ResolveCommit(_ context.Context, _ ProjectID, _ string) (string, CommitState, error) {
-	return "", "", apperr.New(apperr.Internal, "ResolveCommit 还没有实现")
-}
-
 // OnTarget reports whether commit is the target branch's saved head or one of
 // its ancestors, looking only in the registered clone. An error means the answer
 // could not be computed.

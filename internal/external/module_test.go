@@ -249,7 +249,6 @@ func TestModulePlaceholders(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"ResolveCommit", func() error { _, _, err := m.ResolveCommit(t.Context(), 1, "abcdef0"); return err }},
 		{"Refresh", func() error { return m.Refresh(t.Context(), 1) }},
 	}
 	for _, tc := range cases {
