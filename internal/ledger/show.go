@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -66,14 +67,23 @@ type ledgerPending struct {
 }
 
 type ledgerDecision struct {
-	ID       int64     `json:"id" description:"Decision ID"`
-	Question string    `json:"question" description:"Question being decided"`
-	Options  []string  `json:"options" description:"Options"`
-	Choice   string    `json:"choice" description:"Chosen option"`
-	Reason   string    `json:"reason" description:"Reason"`
-	Undo     string    `json:"undo" description:"How to undo"`
-	By       string    `json:"by" description:"Session name that recorded it"`
-	At       time.Time `json:"at" description:"Time recorded"`
+	ID          int64              `json:"id" description:"Decision ID"`
+	Source      string             `json:"source" description:"Who made the decision: session or user"`
+	Question    string             `json:"question" description:"Question being decided"`
+	Options     []string           `json:"options" description:"Options"`
+	Choice      string             `json:"choice" description:"Chosen option"`
+	Reason      string             `json:"reason" description:"Reason"`
+	Undo        string             `json:"undo" description:"How to undo"`
+	By          string             `json:"by" description:"Session name that recorded it"`
+	At          time.Time          `json:"at" description:"Time recorded"`
+	Corrections []ledgerCorrection `json:"corrections" description:"Corrections, ordered by time"`
+}
+
+type ledgerCorrection struct {
+	At     time.Time                  `json:"at" description:"Time the correction was recorded"`
+	By     string                     `json:"by" description:"Session name that recorded the correction"`
+	Why    string                     `json:"why" description:"Why it was corrected"`
+	Before map[string]json.RawMessage `json:"before" description:"Original content of the corrected fields"`
 }
 
 type ledgerDependency struct {
@@ -93,17 +103,30 @@ type ledgerDependent struct {
 }
 
 type ledgerEvent struct {
-	ID         int64          `json:"id" description:"Event ID"`
-	At         time.Time      `json:"at" description:"Time recorded; same for backfilled events"`
-	By         string         `json:"by" description:"Session name that recorded it; service records are written as \"service\""`
-	Event      Event          `json:"event" description:"Event"`
-	Commit     string         `json:"commit" description:"Commit; empty string when none"`
-	Base       string         `json:"base" description:"Base; empty string when none"`
-	Branch     string         `json:"branch" description:"Branch; empty string when none"`
-	Assignee   *string        `json:"assignee" nullable:"true" description:"Session name of the assignee; null when none"`
-	Note       string         `json:"note" description:"Note or reason; empty string when none"`
-	Backfilled bool           `json:"backfilled" description:"Whether this is a backfilled event"`
-	Deleted    *ledgerDeleted `json:"deleted" nullable:"true" description:"Deletion record; null when not deleted"`
+	ID          int64              `json:"id" description:"Event ID"`
+	At          time.Time          `json:"at" description:"Time recorded; same for backfilled events"`
+	By          string             `json:"by" description:"Session name that recorded it; service records are written as \"service\""`
+	Event       Event              `json:"event" description:"Event"`
+	Commit      string             `json:"commit" description:"Commit; empty string when none"`
+	Base        string             `json:"base" description:"Base; empty string when none"`
+	Branch      string             `json:"branch" description:"Branch; empty string when none"`
+	Assignee    *string            `json:"assignee" nullable:"true" description:"Session name of the assignee; null when none"`
+	Note        string             `json:"note" description:"Note; empty string when none"`
+	Reason      string             `json:"reason" description:"Why the event happened; empty string when none"`
+	Causes      []ledgerCause      `json:"causes" description:"Causes, in recorded order"`
+	OccurredAt  *time.Time         `json:"occurred_at" nullable:"true" description:"When the event occurred; null when none"`
+	CommitAt    *time.Time         `json:"commit_at" nullable:"true" description:"Committer time of the commit; null when none or unreadable"`
+	Metrics     map[string]float64 `json:"metrics" description:"Metrics recorded with this event, by name; empty object when none"`
+	Corrections []ledgerCorrection `json:"corrections" description:"Corrections, ordered by time"`
+	Backfilled  bool               `json:"backfilled" description:"Whether this is a backfilled event"`
+	Deleted     *ledgerDeleted     `json:"deleted" nullable:"true" description:"Deletion record; null when not deleted"`
+}
+
+type ledgerCause struct {
+	Kind    string `json:"kind" description:"Cause kind: event, decision or pending"`
+	ID      int64  `json:"id" description:"ID of the causing event, decision or pending item"`
+	Text    string `json:"text" description:"One-line description of the cause"`
+	Deleted bool   `json:"deleted" description:"Whether the causing event has been deleted"`
 }
 
 type ledgerDeleted struct {
@@ -644,6 +667,24 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 	if len(rows) == 0 {
 		return out, nil
 	}
+	ids := make([]EventID, len(rows))
+	values := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+		values[i] = int64(row.ID)
+	}
+	causes, metrics, err := loadEventExtras(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	shownCauses, err := s.showEventCauses(tx, ids, causes)
+	if err != nil {
+		return nil, err
+	}
+	var correctionRows []correctionRow
+	if err = tx.Where("event_id IN ?", values).Order("at ASC, id ASC").Find(&correctionRows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
+	}
 	sessionSet := make(map[session.SessionID]bool)
 	addSession := func(ptr *session.SessionID) {
 		if ptr != nil && *ptr != 0 {
@@ -655,9 +696,23 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 		addSession(row.Assignee)
 		addSession(row.DeletedBy)
 	}
+	for _, row := range correctionRows {
+		addSession(row.By)
+	}
 	names, err := s.showSessionNames(tx, sessionSet)
 	if err != nil {
 		return nil, err
+	}
+	correctionsByEvent := make(map[EventID][]ledgerCorrection)
+	for _, row := range correctionRows {
+		if row.EventID == nil {
+			continue
+		}
+		shown, err := showCorrection(row, names)
+		if err != nil {
+			return nil, err
+		}
+		correctionsByEvent[*row.EventID] = append(correctionsByEvent[*row.EventID], shown)
 	}
 	for _, row := range rows {
 		by, err := showRecorderName(names, loadSessionIDValue(row.By))
@@ -668,17 +723,35 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 		if err != nil {
 			return nil, err
 		}
+		eventCauses := shownCauses[row.ID]
+		if eventCauses == nil {
+			eventCauses = []ledgerCause{}
+		}
+		eventCorrections := correctionsByEvent[row.ID]
+		if eventCorrections == nil {
+			eventCorrections = []ledgerCorrection{}
+		}
+		eventMetrics := metrics[row.ID]
+		if eventMetrics == nil {
+			eventMetrics = map[string]float64{}
+		}
 		event := ledgerEvent{
-			ID:         int64(row.ID),
-			At:         clock.Local(row.At),
-			By:         by,
-			Event:      row.Event,
-			Commit:     row.Commit,
-			Base:       row.Base,
-			Branch:     row.Branch,
-			Assignee:   assignee,
-			Note:       row.Note,
-			Backfilled: row.Backfilled,
+			ID:          int64(row.ID),
+			At:          clock.Local(row.At),
+			By:          by,
+			Event:       row.Event,
+			Commit:      row.Commit,
+			Base:        row.Base,
+			Branch:      row.Branch,
+			Assignee:    assignee,
+			Note:        row.Note,
+			Reason:      row.Reason,
+			Causes:      eventCauses,
+			OccurredAt:  showLocalTimePtr(row.OccurredAt),
+			CommitAt:    showLocalTimePtr(row.CommitAt),
+			Metrics:     eventMetrics,
+			Corrections: eventCorrections,
+			Backfilled:  row.Backfilled,
 		}
 		if row.DeletedAt != nil {
 			deletedBy, err := showRecorderName(names, loadSessionIDValue(row.DeletedBy))
@@ -694,6 +767,201 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 		out = append(out, event)
 	}
 	return out, nil
+}
+
+func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent map[EventID][]Cause) (map[EventID][]ledgerCause, error) {
+	out := make(map[EventID][]ledgerCause, len(eventIDs))
+	unique := make(map[Cause]bool)
+	var targetEventIDs, targetDecisionIDs, targetPendingIDs []int64
+	for _, id := range eventIDs {
+		for _, cause := range causesByEvent[id] {
+			if unique[cause] {
+				continue
+			}
+			unique[cause] = true
+			switch cause.Kind {
+			case causeKindEvent:
+				targetEventIDs = append(targetEventIDs, cause.ID)
+			case causeKindDecision:
+				targetDecisionIDs = append(targetDecisionIDs, cause.ID)
+			case causeKindPending:
+				targetPendingIDs = append(targetPendingIDs, cause.ID)
+			default:
+				return nil, fmt.Errorf("ledger: unknown cause kind %q", cause.Kind)
+			}
+		}
+	}
+	sort.Slice(targetEventIDs, func(i, j int) bool { return targetEventIDs[i] < targetEventIDs[j] })
+	sort.Slice(targetDecisionIDs, func(i, j int) bool { return targetDecisionIDs[i] < targetDecisionIDs[j] })
+	sort.Slice(targetPendingIDs, func(i, j int) bool { return targetPendingIDs[i] < targetPendingIDs[j] })
+
+	eventTargets := make(map[int64]eventRow, len(targetEventIDs))
+	if len(targetEventIDs) > 0 {
+		var rows []eventRow
+		if err := tx.Select("id, item_id, event, deleted_at").Where("id IN ?", targetEventIDs).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("ledger: loading cause events: %w", err)
+		}
+		for _, row := range rows {
+			eventTargets[int64(row.ID)] = row
+		}
+	}
+	itemIDSet := make(map[ItemID]bool)
+	for _, row := range eventTargets {
+		itemIDSet[row.ItemID] = true
+	}
+	itemIDs := make([]int64, 0, len(itemIDSet))
+	for id := range itemIDSet {
+		itemIDs = append(itemIDs, int64(id))
+	}
+	sort.Slice(itemIDs, func(i, j int) bool { return itemIDs[i] < itemIDs[j] })
+	itemTargets := make(map[ItemID]itemRow, len(itemIDs))
+	if len(itemIDs) > 0 {
+		var rows []itemRow
+		if err := tx.Select("id, project_id, kind, issue").Where("id IN ?", itemIDs).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("ledger: loading cause items: %w", err)
+		}
+		for _, row := range rows {
+			itemTargets[row.ID] = row
+		}
+	}
+	decisionTargets := make(map[int64]decisionRow, len(targetDecisionIDs))
+	if len(targetDecisionIDs) > 0 {
+		var rows []decisionRow
+		if err := tx.Select("id, project_id, question").Where("id IN ?", targetDecisionIDs).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("ledger: loading cause decisions: %w", err)
+		}
+		for _, row := range rows {
+			decisionTargets[int64(row.ID)] = row
+		}
+	}
+	pendingTargets := make(map[int64]pendingRow, len(targetPendingIDs))
+	if len(targetPendingIDs) > 0 {
+		var rows []pendingRow
+		if err := tx.Select("id, project_id, question").Where("id IN ?", targetPendingIDs).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("ledger: loading cause pendings: %w", err)
+		}
+		for _, row := range rows {
+			pendingTargets[int64(row.ID)] = row
+		}
+	}
+
+	projectIDs := make(map[external.ProjectID]bool)
+	for _, row := range itemTargets {
+		projectIDs[row.ProjectID] = true
+	}
+	for _, row := range decisionTargets {
+		projectIDs[row.ProjectID] = true
+	}
+	for _, row := range pendingTargets {
+		projectIDs[row.ProjectID] = true
+	}
+	orderedProjects := make([]external.ProjectID, 0, len(projectIDs))
+	for id := range projectIDs {
+		orderedProjects = append(orderedProjects, id)
+	}
+	sort.Slice(orderedProjects, func(i, j int) bool { return orderedProjects[i] < orderedProjects[j] })
+	names := make(map[external.ProjectID]string, len(orderedProjects))
+	for _, id := range orderedProjects {
+		if _, err := s.projectName(tx, names, id); err != nil {
+			return nil, err
+		}
+	}
+
+	resolved := make(map[Cause]ledgerCause, len(unique))
+	for cause := range unique {
+		switch cause.Kind {
+		case causeKindEvent:
+			target, ok := eventTargets[cause.ID]
+			if !ok {
+				return nil, fmt.Errorf("ledger: cause event %d does not exist", cause.ID)
+			}
+			item, ok := itemTargets[target.ItemID]
+			if !ok {
+				return nil, fmt.Errorf("ledger: cause event %d belongs to missing item %d", cause.ID, target.ItemID)
+			}
+			location := names[item.ProjectID]
+			if item.Issue != nil && *item.Issue != 0 {
+				location = fmt.Sprintf("%s#%d", location, *item.Issue)
+			}
+			resolved[cause] = ledgerCause{
+				Kind:    cause.Kind,
+				ID:      cause.ID,
+				Text:    fmt.Sprintf("%s %d (%s) %s", item.Kind.Label(), int64(item.ID), location, target.Event.Label()),
+				Deleted: target.DeletedAt != nil,
+			}
+		case causeKindDecision:
+			target, ok := decisionTargets[cause.ID]
+			if !ok {
+				return nil, fmt.Errorf("ledger: cause decision %d does not exist", cause.ID)
+			}
+			resolved[cause] = ledgerCause{
+				Kind: cause.Kind,
+				ID:   cause.ID,
+				Text: fmt.Sprintf("Decision %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
+			}
+		case causeKindPending:
+			target, ok := pendingTargets[cause.ID]
+			if !ok {
+				return nil, fmt.Errorf("ledger: cause pending item %d does not exist", cause.ID)
+			}
+			resolved[cause] = ledgerCause{
+				Kind: cause.Kind,
+				ID:   cause.ID,
+				Text: fmt.Sprintf("Pending %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
+			}
+		}
+	}
+	for _, id := range eventIDs {
+		list := make([]ledgerCause, 0, len(causesByEvent[id]))
+		for _, cause := range causesByEvent[id] {
+			shown, ok := resolved[cause]
+			if !ok {
+				return nil, fmt.Errorf("ledger: cause %s %d was not resolved", cause.Kind, cause.ID)
+			}
+			list = append(list, shown)
+		}
+		out[id] = list
+	}
+	return out, nil
+}
+
+func showLocalTimePtr(value *time.Time) *time.Time {
+	if value == nil || value.IsZero() {
+		return nil
+	}
+	local := clock.Local(*value)
+	return &local
+}
+
+func showCorrection(row correctionRow, names map[session.SessionID]string) (ledgerCorrection, error) {
+	by, err := showRecorderName(names, loadSessionIDValue(row.By))
+	if err != nil {
+		return ledgerCorrection{}, err
+	}
+	before, err := decodeCorrectionBefore(row.Before)
+	if err != nil {
+		return ledgerCorrection{}, fmt.Errorf("ledger: decoding correction %d: %w", row.ID, err)
+	}
+	return ledgerCorrection{
+		At:     clock.Local(row.At),
+		By:     by,
+		Why:    row.Why,
+		Before: before,
+	}, nil
+}
+
+func decodeCorrectionBefore(raw string) (map[string]json.RawMessage, error) {
+	before := make(map[string]json.RawMessage)
+	if strings.TrimSpace(raw) == "" {
+		return before, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &before); err != nil {
+		return nil, err
+	}
+	if before == nil {
+		before = make(map[string]json.RawMessage)
+	}
+	return before, nil
 }
 
 func (s *service) showPendings(tx *gorm.DB, rows []pendingRow, state *loadedLedger) ([]ledgerPending, error) {
@@ -810,8 +1078,21 @@ func (s *service) showDecisions(tx *gorm.DB, rows []decisionRow) ([]ledgerDecisi
 	if len(rows) == 0 {
 		return out, nil
 	}
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = int64(row.ID)
+	}
+	var correctionRows []correctionRow
+	if err := tx.Where("decision_id IN ?", ids).Order("at ASC, id ASC").Find(&correctionRows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
+	}
 	sessionSet := make(map[session.SessionID]bool)
 	for _, row := range rows {
+		if row.By != nil && *row.By != 0 {
+			sessionSet[*row.By] = true
+		}
+	}
+	for _, row := range correctionRows {
 		if row.By != nil && *row.By != 0 {
 			sessionSet[*row.By] = true
 		}
@@ -819,6 +1100,17 @@ func (s *service) showDecisions(tx *gorm.DB, rows []decisionRow) ([]ledgerDecisi
 	names, err := s.showSessionNames(tx, sessionSet)
 	if err != nil {
 		return nil, err
+	}
+	correctionsByDecision := make(map[DecisionID][]ledgerCorrection)
+	for _, row := range correctionRows {
+		if row.DecisionID == nil {
+			continue
+		}
+		shown, err := showCorrection(row, names)
+		if err != nil {
+			return nil, err
+		}
+		correctionsByDecision[*row.DecisionID] = append(correctionsByDecision[*row.DecisionID], shown)
 	}
 	for _, row := range rows {
 		decision, err := row.decision()
@@ -829,15 +1121,21 @@ func (s *service) showDecisions(tx *gorm.DB, rows []decisionRow) ([]ledgerDecisi
 		if err != nil {
 			return nil, err
 		}
+		corrections := correctionsByDecision[decision.ID]
+		if corrections == nil {
+			corrections = []ledgerCorrection{}
+		}
 		out = append(out, ledgerDecision{
-			ID:       int64(decision.ID),
-			Question: decision.Question,
-			Options:  showStrings(decision.Options),
-			Choice:   decision.Choice,
-			Reason:   decision.Reason,
-			Undo:     decision.Undo,
-			By:       by,
-			At:       clock.Local(decision.At),
+			ID:          int64(decision.ID),
+			Source:      decision.Source,
+			Question:    decision.Question,
+			Options:     showStrings(decision.Options),
+			Choice:      decision.Choice,
+			Reason:      decision.Reason,
+			Undo:        decision.Undo,
+			By:          by,
+			At:          clock.Local(decision.At),
+			Corrections: corrections,
 		})
 	}
 	return out, nil

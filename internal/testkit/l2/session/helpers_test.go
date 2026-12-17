@@ -86,18 +86,38 @@ type deletedWire struct {
 	Reason string    `json:"reason"`
 }
 
+type causeWire struct {
+	Kind    string `json:"kind"`
+	ID      int64  `json:"id"`
+	Text    string `json:"text"`
+	Deleted bool   `json:"deleted"`
+}
+
+type correctionWire struct {
+	At     time.Time      `json:"at"`
+	By     string         `json:"by"`
+	Why    string         `json:"why"`
+	Before map[string]any `json:"before"`
+}
+
 type eventWire struct {
-	ID         int64        `json:"id"`
-	At         time.Time    `json:"at"`
-	By         string       `json:"by"`
-	Event      string       `json:"event"`
-	Commit     string       `json:"commit"`
-	Base       string       `json:"base"`
-	Branch     string       `json:"branch"`
-	Assignee   *string      `json:"assignee"`
-	Note       string       `json:"note"`
-	Backfilled bool         `json:"backfilled"`
-	Deleted    *deletedWire `json:"deleted"`
+	ID          int64              `json:"id"`
+	At          time.Time          `json:"at"`
+	By          string             `json:"by"`
+	Event       string             `json:"event"`
+	Commit      string             `json:"commit"`
+	Base        string             `json:"base"`
+	Branch      string             `json:"branch"`
+	Assignee    *string            `json:"assignee"`
+	Note        string             `json:"note"`
+	Reason      string             `json:"reason"`
+	Causes      []causeWire        `json:"causes"`
+	OccurredAt  *time.Time         `json:"occurred_at"`
+	CommitAt    *time.Time         `json:"commit_at"`
+	Metrics     map[string]float64 `json:"metrics"`
+	Corrections []correctionWire   `json:"corrections"`
+	Backfilled  bool               `json:"backfilled"`
+	Deleted     *deletedWire       `json:"deleted"`
 }
 
 type pendingWire struct {
@@ -116,14 +136,16 @@ type pendingWire struct {
 }
 
 type decisionWire struct {
-	ID       int64     `json:"id"`
-	Question string    `json:"question"`
-	Options  []string  `json:"options"`
-	Choice   string    `json:"choice"`
-	Reason   string    `json:"reason"`
-	Undo     string    `json:"undo"`
-	By       string    `json:"by"`
-	At       time.Time `json:"at"`
+	ID          int64            `json:"id"`
+	Source      string           `json:"source"`
+	Question    string           `json:"question"`
+	Options     []string         `json:"options"`
+	Choice      string           `json:"choice"`
+	Reason      string           `json:"reason"`
+	Undo        string           `json:"undo"`
+	By          string           `json:"by"`
+	At          time.Time        `json:"at"`
+	Corrections []correctionWire `json:"corrections"`
 }
 
 type metricWire struct {

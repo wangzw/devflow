@@ -160,20 +160,27 @@ func (s *service) wireIssue(tx *gorm.DB, projects map[external.ProjectID]string,
 	if it.Issue == 0 {
 		return nil, nil
 	}
-	name, ok := projects[it.Project]
-	if !ok {
-		project, err := s.external.Get(tx, it.Project)
-		if err != nil {
-			return nil, fmt.Errorf("ledger: loading project %d: %w", it.Project, err)
-		}
-		if project.Name == "" {
-			return nil, fmt.Errorf("ledger: project %d has no name", it.Project)
-		}
-		name = project.Name
-		projects[it.Project] = name
+	name, err := s.projectName(tx, projects, it.Project)
+	if err != nil {
+		return nil, err
 	}
 	issue := fmt.Sprintf("%s#%d", name, it.Issue)
 	return &issue, nil
+}
+
+func (s *service) projectName(tx *gorm.DB, projects map[external.ProjectID]string, id external.ProjectID) (string, error) {
+	if name, ok := projects[id]; ok {
+		return name, nil
+	}
+	project, err := s.external.Get(tx, id)
+	if err != nil {
+		return "", fmt.Errorf("ledger: loading project %d: %w", id, err)
+	}
+	if project.Name == "" {
+		return "", fmt.Errorf("ledger: project %d has no name", id)
+	}
+	projects[id] = project.Name
+	return project.Name, nil
 }
 
 func wireSessionName(names map[session.SessionID]string, id session.SessionID) (*string, error) {

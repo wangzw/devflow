@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -190,6 +191,34 @@ func (e *showEnv) event(as string, evt newEvent) EventID {
 	return e.f.event(e.t, as, evt)
 }
 
+func (e *showEnv) decide(as string, args any) int64 {
+	e.t.Helper()
+	res := e.f.call(e.t, as, "ledger.decide", args)
+	if res.Status != http.StatusOK {
+		e.t.Fatalf("ledger.decide status = %d, code = %q, body = %s", res.Status, res.Code, res.Body)
+	}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		e.t.Fatalf("decoding ledger.decide response %s: %v", res.Body, err)
+	}
+	return out.ID
+}
+
+func (e *showEnv) correct(as string, args any) ledgerCorrectOutput {
+	e.t.Helper()
+	res := e.f.call(e.t, as, "ledger.correct", args)
+	if res.Status != http.StatusOK {
+		e.t.Fatalf("ledger.correct status = %d, code = %q, body = %s", res.Status, res.Code, res.Body)
+	}
+	var out ledgerCorrectOutput
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		e.t.Fatalf("decoding ledger.correct response %s: %v", res.Body, err)
+	}
+	return out
+}
+
 func (e *showEnv) deleteEvent(eventID EventID, as, reason string) {
 	e.t.Helper()
 	by := e.sid(as)
@@ -218,6 +247,14 @@ func showOptions(values ...string) string {
 		panic(err)
 	}
 	return string(raw)
+}
+
+func showEventIDs(events []ledgerEvent) []int64 {
+	ids := make([]int64, len(events))
+	for i, event := range events {
+		ids[i] = event.ID
+	}
+	return ids
 }
 
 func showItemPtr(id ItemID) *ItemID {
@@ -1253,7 +1290,7 @@ func TestShowJSONShapes(t *testing.T) {
 		t.Fatalf("project decisions = %d, want 1", len(decisions))
 	}
 	showAssertKeys(t, "ledgerDecision", decisions[0],
-		"id", "question", "options", "choice", "reason", "undo", "by", "at")
+		"id", "source", "question", "options", "choice", "reason", "undo", "by", "at", "corrections")
 	otherProjects := showArray(t, projectMap["other_projects"])
 	if len(otherProjects) != 1 {
 		t.Fatalf("other_projects = %s", projectMap["other_projects"])
@@ -1302,7 +1339,27 @@ func TestShowJSONShapes(t *testing.T) {
 	for _, rawEvent := range eventArray {
 		evt := showObject(t, rawEvent)
 		showAssertKeys(t, "item.events[]", rawEvent,
-			"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note", "backfilled", "deleted")
+			"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note",
+			"reason", "causes", "occurred_at", "commit_at", "metrics", "corrections",
+			"backfilled", "deleted")
+		if string(evt["reason"]) != `""` {
+			t.Errorf("event reason = %s, want empty string", evt["reason"])
+		}
+		if string(evt["causes"]) != `[]` {
+			t.Errorf("event causes = %s, want []", evt["causes"])
+		}
+		if string(evt["occurred_at"]) != `null` {
+			t.Errorf("event occurred_at = %s, want null", evt["occurred_at"])
+		}
+		if string(evt["commit_at"]) != `null` {
+			t.Errorf("event commit_at = %s, want null", evt["commit_at"])
+		}
+		if string(evt["metrics"]) != `{}` {
+			t.Errorf("event metrics = %s, want {}", evt["metrics"])
+		}
+		if string(evt["corrections"]) != `[]` {
+			t.Errorf("event corrections = %s, want []", evt["corrections"])
+		}
 		if string(evt["deleted"]) == "null" {
 			liveEvent = rawEvent
 		} else {
@@ -1332,7 +1389,7 @@ func TestShowJSONShapes(t *testing.T) {
 		t.Fatalf("unit decisions = %d, want 1", len(itemDecisions))
 	}
 	showAssertKeys(t, "item.decisions[0]", itemDecisions[0],
-		"id", "question", "options", "choice", "reason", "undo", "by", "at")
+		"id", "source", "question", "options", "choice", "reason", "undo", "by", "at", "corrections")
 	var unitDecisionWire ledgerDecision
 	if err := json.Unmarshal(itemDecisions[0], &unitDecisionWire); err != nil {
 		t.Fatalf("decoding unit decision: %v", err)
@@ -2172,6 +2229,401 @@ func TestShowExplicitProjectOverview(t *testing.T) {
 	}
 	if !foundApp {
 		t.Errorf("other_projects = %+v, want example/app", out.OtherProjects)
+	}
+}
+
+// TestShowDecisionSourcesAndCorrections checks project decisions include their source, recorder, empty user fields and ordered correction history.
+func TestShowDecisionSourcesAndCorrections(t *testing.T) {
+	t.Parallel()
+	e := newShowEnv(t)
+	sessionID := e.decide("architect", map[string]any{
+		"project":  "example/app",
+		"question": "Which database?",
+		"options":  []string{"sqlite", "postgres"},
+		"choice":   "sqlite",
+		"reason":   "single binary",
+		"undo":     "restore the file",
+	})
+	userID := e.decide("architect", map[string]any{
+		"project":  "example/app",
+		"source":   "user",
+		"question": "Ship it?",
+		"choice":   "yes",
+	})
+	e.f.clock.Advance(time.Minute)
+	firstCorrectionAt := e.f.clock.Now()
+	e.correct("architect", map[string]any{
+		"decision": userID,
+		"why":      "user worded it differently",
+		"question": "Export as CSV?",
+	})
+	e.f.clock.Advance(time.Minute)
+	secondCorrectionAt := e.f.clock.Now()
+	e.correct("engineer-1", map[string]any{
+		"decision": userID,
+		"why":      "clarified the choice",
+		"choice":   "yes, CSV only",
+	})
+
+	raw := e.rawOK("engineer-1", map[string]string{})
+	decisionsRaw := showArray(t, showObject(t, raw)["decisions"])
+	if len(decisionsRaw) != 2 {
+		t.Fatalf("decisions = %s, want 2", decisionsRaw)
+	}
+	for i, decisionRaw := range decisionsRaw {
+		showAssertKeys(t, fmt.Sprintf("decisions[%d]", i), decisionRaw,
+			"id", "source", "question", "options", "choice", "reason", "undo", "by", "at", "corrections")
+	}
+	out := showDecode(t, raw)
+	if len(out.Decisions) != 2 {
+		t.Fatalf("decoded decisions = %+v, want 2", out.Decisions)
+	}
+	sessionDecision := out.Decisions[0]
+	if sessionDecision.ID != sessionID || sessionDecision.Source != "session" ||
+		sessionDecision.By != "architect" ||
+		!slices.Equal(sessionDecision.Options, []string{"sqlite", "postgres"}) ||
+		sessionDecision.Reason != "single binary" || sessionDecision.Undo != "restore the file" ||
+		len(sessionDecision.Corrections) != 0 {
+		t.Errorf("session decision = %+v", sessionDecision)
+	}
+	userDecision := out.Decisions[1]
+	if userDecision.ID != userID || userDecision.Source != "user" || userDecision.By != "architect" ||
+		userDecision.Question != "Export as CSV?" || userDecision.Choice != "yes, CSV only" ||
+		!slices.Equal(userDecision.Options, []string{}) || userDecision.Reason != "" || userDecision.Undo != "" {
+		t.Errorf("user decision = %+v", userDecision)
+	}
+	if len(userDecision.Corrections) != 2 {
+		t.Fatalf("user decision corrections = %+v, want 2", userDecision.Corrections)
+	}
+	first, second := userDecision.Corrections[0], userDecision.Corrections[1]
+	if !first.At.Equal(firstCorrectionAt) || first.By != "architect" || first.Why != "user worded it differently" ||
+		len(first.Before) != 1 || string(first.Before["question"]) != `"Ship it?"` {
+		t.Errorf("first correction = %+v", first)
+	}
+	if !second.At.Equal(secondCorrectionAt) || second.By != "engineer-1" || second.Why != "clarified the choice" ||
+		len(second.Before) != 1 || string(second.Before["choice"]) != `"yes"` {
+		t.Errorf("second correction = %+v", second)
+	}
+
+	userRaw := showObject(t, decisionsRaw[1])
+	if string(userRaw["options"]) != `[]` || string(userRaw["reason"]) != `""` || string(userRaw["undo"]) != `""` ||
+		string(userRaw["source"]) != `"user"` {
+		t.Errorf("user decision raw = %s", decisionsRaw[1])
+	}
+	correctionsRaw := showArray(t, userRaw["corrections"])
+	if len(correctionsRaw) != 2 {
+		t.Fatalf("decision corrections raw = %s, want 2", userRaw["corrections"])
+	}
+	for i, correctionRaw := range correctionsRaw {
+		showAssertKeys(t, fmt.Sprintf("decision correction[%d]", i), correctionRaw, "at", "by", "why", "before")
+	}
+	showAssertKeys(t, "first decision correction before", showObject(t, correctionsRaw[0])["before"], "question")
+	showAssertKeys(t, "second decision correction before", showObject(t, correctionsRaw[1])["before"], "choice")
+	if got := string(showObject(t, showObject(t, correctionsRaw[0])["before"])["question"]); got != `"Ship it?"` {
+		t.Errorf("first decision correction before question = %s", got)
+	}
+	if got := string(showObject(t, showObject(t, correctionsRaw[1])["before"])["choice"]); got != `"yes"` {
+		t.Errorf("second decision correction before choice = %s", got)
+	}
+}
+
+// TestShowEventReportedContentAndCauses checks event new fields, cause texts, correction history, and that corrections leave derived state and event order unchanged.
+func TestShowEventReportedContentAndCauses(t *testing.T) {
+	t.Parallel()
+	e := newShowEnv(t)
+	depTarget := e.create("engineer-1", "", map[string]any{"kind": "unit", "title": "Dep", "issue": 10})[0]
+	e.event("architect", newEvent{Item: depTarget, Event: EventApproved})
+	unit := e.create("engineer-1", "", map[string]any{
+		"kind": "unit", "title": "Unit", "issue": 44,
+		"depends_on": []map[string]any{
+			{"on": strconv.FormatInt(int64(depTarget), 10), "until": "approved", "blocks": "start", "reason": "needs approval"},
+		},
+	})[0]
+
+	webUnit := e.create("web-architect", "example/web", map[string]any{"kind": "unit", "title": "Web unit", "issue": 7})[0]
+	webLanded := e.event("web-architect", newEvent{Item: webUnit, Event: EventLanded})
+	noIssueUnit := e.create("engineer-1", "", map[string]any{"kind": "unit", "title": "No issue"})[0]
+	noIssueEvent := e.event("engineer-1", newEvent{Item: noIssueUnit, Event: EventApproved})
+	deletedUnit := e.create("engineer-1", "", map[string]any{"kind": "unit", "title": "Deleted target", "issue": 9})[0]
+	deletedTargetEvent := e.event("engineer-1", newEvent{Item: deletedUnit, Event: EventSubmitted, Note: "wrong"})
+	e.deleteEvent(deletedTargetEvent, "engineer-1", "recorded by mistake")
+
+	now := e.f.clock.Now()
+	decisionTarget := e.seedDecision(decisionRow{
+		ProjectID: e.app, ItemID: showItemPtr(unit), At: now, By: e.sidPtr("architect"),
+		Source: "user", Question: "Use CSV?", Choice: "yes",
+	})
+	itemDecision := e.seedDecision(decisionRow{
+		ProjectID: e.app, ItemID: showItemPtr(unit), At: now, By: e.sidPtr("architect"),
+		Source: "user", Question: "Original?", Choice: "a",
+	})
+	pendingTarget := e.seedPending(pendingRow{
+		ProjectID: e.web, Kind: PendingDecision, Question: "Deploy?", Context: "ctx",
+		RaisedAt: now, RaisedBy: e.sidPtr("web-architect"),
+	})
+
+	recordedAt := e.f.clock.Now()
+	occurredAt := recordedAt.Add(-time.Hour)
+	commitAt := recordedAt.Add(-24 * time.Hour)
+	causes := []Cause{
+		{Kind: causeKindDecision, ID: int64(decisionTarget)},
+		{Kind: causeKindEvent, ID: int64(webLanded)},
+		{Kind: causeKindPending, ID: int64(pendingTarget)},
+		{Kind: causeKindEvent, ID: int64(deletedTargetEvent)},
+		{Kind: causeKindEvent, ID: int64(noIssueEvent)},
+	}
+	submittedID := e.event("engineer-1", newEvent{
+		Item: unit, Event: EventSubmitted, Commit: "abc123", CommitAt: commitAt,
+		Note: "submit", Reason: "ready", OccurredAt: occurredAt, Causes: causes,
+	})
+	e.seedMetric(metricRow{
+		ProjectID: e.app, ItemID: showItemPtr(unit), EventID: showEventPtr(submittedID),
+		Name: "tokens", Value: 42, At: recordedAt,
+	})
+	e.seedMetric(metricRow{
+		ProjectID: e.app, ItemID: showItemPtr(unit), EventID: showEventPtr(submittedID),
+		Name: "custom-cost", Value: 1.5, At: recordedAt,
+	})
+	e.event("architect", newEvent{Item: unit, Event: EventApproved})
+
+	before := e.callOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
+	beforeEventIDs := showEventIDs(before.Events)
+	beforeStatus := before.Item.Status
+	beforeStatusAt := before.Item.StatusAt
+	beforeDependencies := before.Dependencies
+
+	e.f.clock.Advance(time.Minute)
+	firstCorrectionAt := e.f.clock.Now()
+	e.correct("engineer-1", map[string]any{
+		"event":  int64(submittedID),
+		"why":    "clarify reason",
+		"reason": "ready for review",
+	})
+	e.f.clock.Advance(time.Minute)
+	secondCorrectionAt := e.f.clock.Now()
+	e.correct("architect", map[string]any{
+		"event": int64(submittedID),
+		"why":   "clarify note",
+		"note":  "submitted for review",
+	})
+	e.f.clock.Advance(time.Minute)
+	decisionCorrectionAt := e.f.clock.Now()
+	e.correct("architect", map[string]any{
+		"decision": int64(itemDecision),
+		"why":      "user corrected wording",
+		"question": "Corrected?",
+	})
+
+	raw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
+	out := showDecode(t, raw)
+	if out.Item.Status != beforeStatus || !out.Item.StatusAt.Equal(beforeStatusAt) {
+		t.Errorf("item status after corrections = %q at %v, want %q at %v",
+			out.Item.Status, out.Item.StatusAt, beforeStatus, beforeStatusAt)
+	}
+	if !reflect.DeepEqual(out.Dependencies, beforeDependencies) {
+		t.Errorf("dependencies after corrections = %+v, want %+v", out.Dependencies, beforeDependencies)
+	}
+	afterEventIDs := showEventIDs(out.Events)
+	if !slices.Equal(beforeEventIDs, afterEventIDs) {
+		t.Errorf("event order after corrections = %v, want %v", afterEventIDs, beforeEventIDs)
+	}
+
+	var submitted *ledgerEvent
+	for i := range out.Events {
+		if out.Events[i].ID == int64(submittedID) {
+			submitted = &out.Events[i]
+		}
+	}
+	if submitted == nil {
+		t.Fatalf("submitted event %d is missing from %+v", submittedID, out.Events)
+	}
+	if submitted.Reason != "ready for review" || submitted.Note != "submitted for review" || submitted.Commit != "abc123" {
+		t.Errorf("submitted content = %+v", submitted)
+	}
+	if submitted.OccurredAt == nil || !submitted.OccurredAt.Equal(occurredAt) {
+		t.Errorf("occurred_at = %v, want %v", submitted.OccurredAt, occurredAt)
+	}
+	if submitted.CommitAt == nil || !submitted.CommitAt.Equal(commitAt) {
+		t.Errorf("commit_at = %v, want %v", submitted.CommitAt, commitAt)
+	}
+	wantMetrics := map[string]float64{"tokens": 42, "custom-cost": 1.5}
+	if !reflect.DeepEqual(submitted.Metrics, wantMetrics) {
+		t.Errorf("event metrics = %v, want %v", submitted.Metrics, wantMetrics)
+	}
+	wantCauses := []ledgerCause{
+		{Kind: causeKindDecision, ID: int64(decisionTarget), Text: fmt.Sprintf("Decision %d (example/app): Use CSV?", decisionTarget)},
+		{Kind: causeKindEvent, ID: int64(webLanded), Text: fmt.Sprintf("Unit %d (example/web#7) Landed", webUnit)},
+		{Kind: causeKindPending, ID: int64(pendingTarget), Text: fmt.Sprintf("Pending %d (example/web): Deploy?", pendingTarget)},
+		{Kind: causeKindEvent, ID: int64(deletedTargetEvent), Text: fmt.Sprintf("Unit %d (example/app#9) Submitted", deletedUnit), Deleted: true},
+		{Kind: causeKindEvent, ID: int64(noIssueEvent), Text: fmt.Sprintf("Unit %d (example/app) Approved", noIssueUnit)},
+	}
+	if !slices.Equal(submitted.Causes, wantCauses) {
+		t.Errorf("causes = %+v, want %+v", submitted.Causes, wantCauses)
+	}
+	if len(submitted.Corrections) != 2 {
+		t.Fatalf("event corrections = %+v, want 2", submitted.Corrections)
+	}
+	first, second := submitted.Corrections[0], submitted.Corrections[1]
+	if !first.At.Equal(firstCorrectionAt) || first.By != "engineer-1" || first.Why != "clarify reason" ||
+		len(first.Before) != 1 || string(first.Before["reason"]) != `"ready"` {
+		t.Errorf("first event correction = %+v", first)
+	}
+	if !second.At.Equal(secondCorrectionAt) || second.By != "architect" || second.Why != "clarify note" ||
+		len(second.Before) != 1 || string(second.Before["note"]) != `"submit"` {
+		t.Errorf("second event correction = %+v", second)
+	}
+
+	var correctedDecision *ledgerDecision
+	for i := range out.Decisions {
+		if out.Decisions[i].ID == int64(itemDecision) {
+			correctedDecision = &out.Decisions[i]
+		}
+	}
+	if correctedDecision == nil {
+		t.Fatalf("decision %d is missing from %+v", itemDecision, out.Decisions)
+	}
+	if correctedDecision.Source != "user" || correctedDecision.Question != "Corrected?" ||
+		!slices.Equal(correctedDecision.Options, []string{}) || correctedDecision.Reason != "" ||
+		correctedDecision.Undo != "" || correctedDecision.By != "architect" {
+		t.Errorf("corrected decision = %+v", correctedDecision)
+	}
+	if len(correctedDecision.Corrections) != 1 {
+		t.Fatalf("corrected decision corrections = %+v, want 1", correctedDecision.Corrections)
+	}
+	decisionCorrection := correctedDecision.Corrections[0]
+	if !decisionCorrection.At.Equal(decisionCorrectionAt) || decisionCorrection.By != "architect" ||
+		decisionCorrection.Why != "user corrected wording" || len(decisionCorrection.Before) != 1 ||
+		string(decisionCorrection.Before["question"]) != `"Original?"` {
+		t.Errorf("decision correction = %+v", decisionCorrection)
+	}
+
+	unitMap := showObject(t, raw)
+	eventsRaw := showArray(t, unitMap["events"])
+	var submittedRaw json.RawMessage
+	for _, eventRaw := range eventsRaw {
+		eventMap := showObject(t, eventRaw)
+		if string(eventMap["id"]) == strconv.FormatInt(int64(submittedID), 10) {
+			submittedRaw = eventRaw
+			break
+		}
+	}
+	if submittedRaw == nil {
+		t.Fatalf("submitted event raw is missing from %s", unitMap["events"])
+	}
+	showAssertKeys(t, "submitted event", submittedRaw,
+		"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note",
+		"reason", "causes", "occurred_at", "commit_at", "metrics", "corrections",
+		"backfilled", "deleted")
+	submittedMap := showObject(t, submittedRaw)
+	if _, hasSize := submittedMap["size"]; hasSize {
+		t.Error("submitted event writes size before the change size work item")
+	}
+	if string(submittedMap["occurred_at"]) == "null" || string(submittedMap["commit_at"]) == "null" {
+		t.Errorf("occurred_at/commit_at = %s/%s, want times", submittedMap["occurred_at"], submittedMap["commit_at"])
+	}
+	causesRaw := showArray(t, submittedMap["causes"])
+	if len(causesRaw) != len(wantCauses) {
+		t.Fatalf("causes raw = %s, want %d", submittedMap["causes"], len(wantCauses))
+	}
+	for i, causeRaw := range causesRaw {
+		showAssertKeys(t, fmt.Sprintf("cause[%d]", i), causeRaw, "kind", "id", "text", "deleted")
+	}
+	if string(showObject(t, causesRaw[3])["deleted"]) != "true" {
+		t.Errorf("deleted cause deleted = %s, want true", showObject(t, causesRaw[3])["deleted"])
+	}
+	if string(showObject(t, causesRaw[0])["deleted"]) != "false" {
+		t.Errorf("decision cause deleted = %s, want false", showObject(t, causesRaw[0])["deleted"])
+	}
+	metricsRaw := showObject(t, submittedMap["metrics"])
+	if len(metricsRaw) != 2 || string(metricsRaw["tokens"]) != "42" || string(metricsRaw["custom-cost"]) != "1.5" {
+		t.Errorf("event metrics raw = %s, want tokens and custom-cost", submittedMap["metrics"])
+	}
+	eventCorrectionsRaw := showArray(t, submittedMap["corrections"])
+	if len(eventCorrectionsRaw) != 2 {
+		t.Fatalf("event corrections raw = %s, want 2", submittedMap["corrections"])
+	}
+	for i, correctionRaw := range eventCorrectionsRaw {
+		showAssertKeys(t, fmt.Sprintf("event correction[%d]", i), correctionRaw, "at", "by", "why", "before")
+	}
+	showAssertKeys(t, "first event correction before", showObject(t, eventCorrectionsRaw[0])["before"], "reason")
+	showAssertKeys(t, "second event correction before", showObject(t, eventCorrectionsRaw[1])["before"], "note")
+
+	decisionsRaw := showArray(t, unitMap["decisions"])
+	var decisionRaw json.RawMessage
+	for _, candidate := range decisionsRaw {
+		candidateMap := showObject(t, candidate)
+		if string(candidateMap["id"]) == strconv.FormatInt(int64(itemDecision), 10) {
+			decisionRaw = candidate
+			break
+		}
+	}
+	if decisionRaw == nil {
+		t.Fatalf("decision raw is missing from %s", unitMap["decisions"])
+	}
+	showAssertKeys(t, "corrected decision", decisionRaw,
+		"id", "source", "question", "options", "choice", "reason", "undo", "by", "at", "corrections")
+	decisionMap := showObject(t, decisionRaw)
+	if string(decisionMap["options"]) != `[]` || string(decisionMap["reason"]) != `""` || string(decisionMap["undo"]) != `""` {
+		t.Errorf("corrected decision raw = %s, want empty options, reason and undo", decisionRaw)
+	}
+	decisionCorrectionsRaw := showArray(t, decisionMap["corrections"])
+	if len(decisionCorrectionsRaw) != 1 {
+		t.Fatalf("decision corrections raw = %s, want 1", decisionMap["corrections"])
+	}
+	showAssertKeys(t, "decision correction raw", decisionCorrectionsRaw[0], "at", "by", "why", "before")
+	showAssertKeys(t, "decision correction before", showObject(t, decisionCorrectionsRaw[0])["before"], "question")
+}
+
+// TestShowOldRecordsWithoutReportedFields checks records without reported fields return empty values and lists.
+func TestShowOldRecordsWithoutReportedFields(t *testing.T) {
+	t.Parallel()
+	e := newShowEnv(t)
+	unit := e.create("engineer-1", "", map[string]any{"kind": "unit", "title": "Old unit"})[0]
+	e.event("engineer-1", newEvent{Item: unit, Event: EventStarted})
+	decisionID := e.seedDecision(decisionRow{
+		ProjectID: e.app, ItemID: showItemPtr(unit), At: e.f.clock.Now(), By: e.sidPtr("architect"),
+		Question: "Old question", Choice: "old",
+	})
+
+	raw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
+	out := showDecode(t, raw)
+	if len(out.Events) != 2 {
+		t.Fatalf("events = %+v, want 2", out.Events)
+	}
+	for _, event := range out.Events {
+		if event.Reason != "" || event.Causes == nil || len(event.Causes) != 0 ||
+			event.OccurredAt != nil || event.CommitAt != nil ||
+			event.Metrics == nil || len(event.Metrics) != 0 ||
+			event.Corrections == nil || len(event.Corrections) != 0 {
+			t.Errorf("old event new fields = %+v", event)
+		}
+	}
+	unitMap := showObject(t, raw)
+	for _, eventRaw := range showArray(t, unitMap["events"]) {
+		eventMap := showObject(t, eventRaw)
+		if string(eventMap["reason"]) != `""` || string(eventMap["causes"]) != `[]` ||
+			string(eventMap["occurred_at"]) != `null` || string(eventMap["commit_at"]) != `null` ||
+			string(eventMap["metrics"]) != `{}` || string(eventMap["corrections"]) != `[]` {
+			t.Errorf("old event raw = %s", eventRaw)
+		}
+	}
+
+	if len(out.Decisions) != 1 {
+		t.Fatalf("decisions = %+v, want 1", out.Decisions)
+	}
+	decision := out.Decisions[0]
+	if decision.ID != int64(decisionID) || decision.Source != "session" ||
+		decision.Options == nil || len(decision.Options) != 0 ||
+		decision.Reason != "" || decision.Undo != "" ||
+		decision.Corrections == nil || len(decision.Corrections) != 0 {
+		t.Errorf("old decision = %+v", decision)
+	}
+	decisionRaw := showArray(t, unitMap["decisions"])[0]
+	decisionMap := showObject(t, decisionRaw)
+	if string(decisionMap["source"]) != `"session"` || string(decisionMap["options"]) != `[]` ||
+		string(decisionMap["reason"]) != `""` || string(decisionMap["undo"]) != `""` ||
+		string(decisionMap["corrections"]) != `[]` {
+		t.Errorf("old decision raw = %s", decisionRaw)
 	}
 }
 

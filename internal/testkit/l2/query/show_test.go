@@ -237,7 +237,7 @@ func runShowProjectPendingsAndDecisions(t *testing.T, h *testkit.Harness) {
 	}
 	decisionRaw := rawArray(t, root["decisions"])[0]
 	assertKeys(t, "ledgerDecision", decisionRaw,
-		"id", "question", "options", "choice", "reason", "undo", "by", "at")
+		"id", "source", "question", "options", "choice", "reason", "undo", "by", "at", "corrections")
 	decision := show.Decisions[0]
 	if decision.ID != decided.ID || decision.Question != "Which database layout?" ||
 		len(decision.Options) != 2 || decision.Options[0] != "single" || decision.Options[1] != "split" ||
@@ -524,7 +524,9 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		eventsRaw := rawArray(t, root["events"])
 		for i, rawEvt := range eventsRaw {
 			evtObj := assertKeys(t, "unit events[]", rawEvt,
-				"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note", "backfilled", "deleted")
+				"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note",
+				"reason", "causes", "occurred_at", "commit_at", "metrics", "corrections",
+				"backfilled", "deleted")
 			if i != 3 {
 				assertNull(t, "live event.deleted", evtObj["deleted"])
 			}
@@ -551,7 +553,9 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 			t.Fatalf("submitted event = %+v, want deleted submitted event", submittedEvt)
 		}
 		deletedRaw := assertKeys(t, "deleted event", eventsRaw[3],
-			"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note", "backfilled", "deleted")
+			"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note",
+			"reason", "causes", "occurred_at", "commit_at", "metrics", "corrections",
+			"backfilled", "deleted")
 		assertKeys(t, "deleted object", deletedRaw["deleted"], "at", "by", "reason")
 		if submittedEvt.Deleted.By != "engineer-036" || submittedEvt.Deleted.Reason != "Recorded by mistake" {
 			t.Fatalf("deleted record = %+v, want engineer-036 and reason", submittedEvt.Deleted)
@@ -569,7 +573,7 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		}
 		decisionRaw := rawArray(t, root["decisions"])[0]
 		assertKeys(t, "ledgerDecision", decisionRaw,
-			"id", "question", "options", "choice", "reason", "undo", "by", "at")
+			"id", "source", "question", "options", "choice", "reason", "undo", "by", "at", "corrections")
 		decision := show.Decisions[0]
 		if decision.Question != "Which approach for main unit?" || len(decision.Options) != 2 ||
 			decision.Options[0] != "one" || decision.Options[1] != "two" ||
@@ -776,7 +780,9 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		}
 		standaloneEvtRaw := rawArray(t, standaloneRoot["events"])[0]
 		standaloneEvtObj := assertKeys(t, "standalone event", standaloneEvtRaw,
-			"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note", "backfilled", "deleted")
+			"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note",
+			"reason", "causes", "occurred_at", "commit_at", "metrics", "corrections",
+			"backfilled", "deleted")
 		assertNull(t, "standalone event.assignee", standaloneEvtObj["assignee"])
 		assertNull(t, "standalone event.deleted", standaloneEvtObj["deleted"])
 	})

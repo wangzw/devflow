@@ -43,6 +43,51 @@
         },
         "type": "object"
       },
+      "ledgerCause": {
+        "properties": {
+          "deleted": {
+            "description": "Whether the causing event has been deleted",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "ID of the causing event, decision or pending item",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Cause kind: event, decision or pending",
+            "type": "string"
+          },
+          "text": {
+            "description": "One-line description of the cause",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerCorrection": {
+        "properties": {
+          "at": {
+            "description": "Time the correction was recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "before": {
+            "additionalProperties": {},
+            "description": "Original content of the corrected fields",
+            "type": "object"
+          },
+          "by": {
+            "description": "Session name that recorded the correction",
+            "type": "string"
+          },
+          "why": {
+            "description": "Why it was corrected",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ledgerDecision": {
         "properties": {
           "at": {
@@ -57,6 +102,13 @@
           "choice": {
             "description": "Chosen option",
             "type": "string"
+          },
+          "corrections": {
+            "description": "Corrections, ordered by time",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCorrection"
+            },
+            "type": "array"
           },
           "id": {
             "description": "Decision ID",
@@ -76,6 +128,10 @@
           },
           "reason": {
             "description": "Reason",
+            "type": "string"
+          },
+          "source": {
+            "description": "Who made the decision: session or user",
             "type": "string"
           },
           "undo": {
@@ -183,9 +239,31 @@
             "description": "Session name that recorded it; service records are written as \"service\"",
             "type": "string"
           },
+          "causes": {
+            "description": "Causes, in recorded order",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCause"
+            },
+            "type": "array"
+          },
           "commit": {
             "description": "Commit; empty string when none",
             "type": "string"
+          },
+          "commit_at": {
+            "description": "Committer time of the commit; null when none or unreadable",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "corrections": {
+            "description": "Corrections, ordered by time",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCorrection"
+            },
+            "type": "array"
           },
           "deleted": {
             "anyOf": [
@@ -207,8 +285,28 @@
             "format": "int64",
             "type": "integer"
           },
+          "metrics": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "description": "Metrics recorded with this event, by name; empty object when none",
+            "type": "object"
+          },
           "note": {
-            "description": "Note or reason; empty string when none",
+            "description": "Note; empty string when none",
+            "type": "string"
+          },
+          "occurred_at": {
+            "description": "When the event occurred; null when none",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reason": {
+            "description": "Why the event happened; empty string when none",
             "type": "string"
           }
         },
