@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	jsonformat "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	speedlog "github.com/vislake/speed/pkg/log"
 	"github.com/vislake/speed/pkg/mcp"
 	"github.com/vislake/speed/pkg/ops"
 
@@ -71,6 +73,21 @@ func (f *projectsFakeExternal) registerCalls() []projectsRegisterCall {
 	return append([]projectsRegisterCall(nil), f.calls...)
 }
 
+type drainingProjectsExternal struct {
+	external.Service
+	entered  chan struct{}
+	canceled chan struct{}
+	release  chan struct{}
+}
+
+func (f *drainingProjectsExternal) Register(ctx context.Context, _, _ string) (external.Project, error) {
+	close(f.entered)
+	<-ctx.Done()
+	close(f.canceled)
+	<-f.release
+	return external.Project{}, ctx.Err()
+}
+
 func projectsExternalModule(fake external.Service) core.Module {
 	return core.Module{
 		Name:     "projects-external",
@@ -95,7 +112,6 @@ func projectsTestModule(document []byte, ready chan<- struct{}) core.Module {
 
 type projectsAssembly struct {
 	dispatcher speedhttp.Dispatcher
-	fake       *projectsFakeExternal
 }
 
 type projectsResponse struct {
@@ -118,6 +134,14 @@ type projectsSuccessBody struct {
 
 func newProjectsAssembly(t *testing.T, fake *projectsFakeExternal) *projectsAssembly {
 	t.Helper()
+	if fake == nil {
+		return newProjectsAssemblyWithExternal(t, nil)
+	}
+	return newProjectsAssemblyWithExternal(t, fake)
+}
+
+func newProjectsAssemblyWithExternal(t *testing.T, service external.Service) *projectsAssembly {
+	t.Helper()
 	document, err := json.Marshal(httpSections("127.0.0.1:0", 5*time.Minute, 5*time.Second))
 	if err != nil {
 		t.Fatalf("marshalling the speed config sections: %v", err)
@@ -132,8 +156,8 @@ func newProjectsAssembly(t *testing.T, fake *projectsFakeExternal) *projectsAsse
 	reg.Register(mcp.Module())
 	reg.Register(ops.Module())
 	reg.Register(webModule())
-	if fake != nil {
-		reg.Register(projectsExternalModule(fake))
+	if service != nil {
+		reg.Register(projectsExternalModule(service))
 	}
 	reg.Register(projectsTestModule(document, ready))
 
@@ -172,7 +196,7 @@ func newProjectsAssembly(t *testing.T, fake *projectsFakeExternal) *projectsAsse
 			t.Error("the projects assembly did not stop within 5s")
 		}
 	})
-	return &projectsAssembly{dispatcher: dispatcher, fake: fake}
+	return &projectsAssembly{dispatcher: dispatcher}
 }
 
 func (a *projectsAssembly) request(t *testing.T, method, path string, headers map[string]string, body []byte) projectsResponse {
@@ -501,5 +525,351 @@ func TestProjectsNotExportedAsTool(t *testing.T) {
 		if tool.Name == registerProjectOperation.ID || strings.Contains(strings.ToLower(tool.Name), "project") {
 			t.Fatalf("tools/list includes the project registration endpoint as %q", tool.Name)
 		}
+	}
+}
+
+// TestStartProjectRegistrationReturnsStoppingWhenDraining checks that a
+// registration waiting on external gets stopping and loses its context when
+// the service begins to stop.
+func TestStartProjectRegistrationReturnsStoppingWhenDraining(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fake := &drainingProjectsExternal{
+		entered:  make(chan struct{}),
+		canceled: make(chan struct{}),
+		release:  make(chan struct{}),
+	}
+	t.Cleanup(func() { close(fake.release) })
+	modules := func(Config) []core.Module {
+		return []core.Module{projectsExternalModule(fake)}
+	}
+	cfg := startTestConfig(dir)
+	cfg.Drain = 30 * time.Second
+	inst := startTestStart(t, context.Background(), startTestOptions(dir, cfg, modules))
+	client := startTestHTTPClient(t)
+
+	type result struct {
+		status int
+		header http.Header
+		body   []byte
+		err    error
+	}
+	responses := make(chan result, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodPost, "http://"+inst.Addr()+projectRoutePath,
+			strings.NewReader(`{"path":"/tmp/draining-project"}`))
+		if err != nil {
+			responses <- result{err: err}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			responses <- result{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, readErr := io.ReadAll(resp.Body)
+		responses <- result{status: resp.StatusCode, header: resp.Header, body: body, err: readErr}
+	}()
+	startTestWait(t, fake.entered, "Register 被调用")
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- inst.Stop(context.Background()) }()
+	startTestWait(t, fake.canceled, "排空取消登记上下文")
+	res := startTestWait(t, responses, "排空开始后的登记请求返回")
+	if res.err != nil {
+		t.Fatalf("POST %s: %v", projectRoutePath, res.err)
+	}
+	projectsAssertProblem(t, projectsResponse{status: res.status, header: res.header, body: res.body},
+		http.StatusServiceUnavailable, "urn:devflow:"+string(apperr.Stopping), "服务正在停止")
+	if err := startTestWait(t, stopDone, "Stop 返回"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// TestProjectsRegistrationResultWhileDraining checks that results received
+// from Register are returned unchanged while draining, and only context
+// cancellation becomes stopping.
+func TestProjectsRegistrationResultWhileDraining(t *testing.T) {
+	t.Parallel()
+	invalid := apperr.New(apperr.InvalidArgument, "目录不在仓库里")
+	cases := []struct {
+		name       string
+		draining   bool
+		result     registeredProject
+		wantOutput registerProjectOutput
+		wantErr    error
+		wantCode   apperr.Code
+	}{
+		{
+			name:       "success while draining",
+			draining:   true,
+			result:     registeredProject{project: external.Project{Name: "owner/repo", Target: "main"}},
+			wantOutput: registerProjectOutput{Name: "owner/repo", Target: "main"},
+		},
+		{
+			name:     "invalid argument while draining",
+			draining: true,
+			result:   registeredProject{err: invalid},
+			wantErr:  invalid,
+			wantCode: apperr.InvalidArgument,
+		},
+		{
+			name:     "canceled while draining",
+			draining: true,
+			result:   registeredProject{err: context.Canceled},
+			wantCode: apperr.Stopping,
+		},
+		{
+			name:     "canceled while running",
+			draining: false,
+			result:   registeredProject{err: context.Canceled},
+			wantErr:  context.Canceled,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for range 20 {
+				signal := make(chan struct{})
+				if tc.draining {
+					close(signal)
+				}
+				done := make(chan registeredProject, 1)
+				done <- tc.result
+				canceled := false
+				cancel := func() { canceled = true }
+				output, err := awaitRegistration(context.Background(), signal, cancel, done)
+				if !canceled {
+					t.Fatal("awaitRegistration did not cancel the registration context")
+				}
+				if output != tc.wantOutput {
+					t.Errorf("output = %+v, want %+v", output, tc.wantOutput)
+				}
+				switch {
+				case tc.wantErr != nil:
+					if !errors.Is(err, tc.wantErr) {
+						t.Errorf("err = %v, want %v", err, tc.wantErr)
+					}
+				case tc.wantCode != "":
+					var appErr *apperr.Error
+					if !errors.As(err, &appErr) || appErr.Code != tc.wantCode {
+						t.Errorf("err = %v, want apperr code %q", err, tc.wantCode)
+					}
+				case err != nil:
+					t.Errorf("err = %v, want nil", err)
+				}
+			}
+		})
+	}
+	t.Run("drain with no result answers stopping", func(t *testing.T) {
+		t.Parallel()
+		signal := make(chan struct{})
+		close(signal)
+		done := make(chan registeredProject, 1)
+		canceled := false
+		result := make(chan error, 1)
+		go func() {
+			_, err := awaitRegistration(context.Background(), signal, func() { canceled = true }, done)
+			result <- err
+		}()
+		err := startTestWait(t, result, "无结果时 awaitRegistration 返回")
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) || appErr.Code != apperr.Stopping {
+			t.Errorf("err = %v, want apperr code %q", err, apperr.Stopping)
+		}
+		if !canceled {
+			t.Error("awaitRegistration did not cancel the registration context")
+		}
+	})
+	t.Run("drain with no result cancels on request context", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancelRequest := context.WithCancel(context.Background())
+		canceled := false
+		result := make(chan error, 1)
+		go func() {
+			_, err := awaitRegistration(ctx, nil, func() { canceled = true }, make(chan registeredProject, 1))
+			result <- err
+		}()
+		cancelRequest()
+		err := startTestWait(t, result, "请求上下文取消时 awaitRegistration 返回")
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		if !canceled {
+			t.Error("awaitRegistration did not cancel the registration context")
+		}
+	})
+}
+
+type blockingProjectsExternal struct {
+	external.Service
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *blockingProjectsExternal) Register(context.Context, string, string) (external.Project, error) {
+	close(f.entered)
+	<-f.release
+	return external.Project{Name: "owner/repo", Target: "main"}, nil
+}
+
+// TestProjectsHandlerStopsWhenRequestContextCanceled checks that cancelling
+// the request context returns the handler even when Register ignores it.
+func TestProjectsHandlerStopsWhenRequestContextCanceled(t *testing.T) {
+	t.Parallel()
+	fake := &blockingProjectsExternal{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(fake.release) }) })
+	assembly := newProjectsAssemblyWithExternal(t, fake)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, projectRoutePath,
+			strings.NewReader(`{"path":"/tmp/ignoring-context"}`)).WithContext(ctx)
+		req.Host = "127.0.0.1"
+		req.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		result <- assembly.dispatcher.Dispatch(ctx, endpointAPIName, recorder, req)
+	}()
+	startTestWait(t, fake.entered, "Register 被调用")
+	cancel()
+	startTestWait(t, result, "取消请求上下文后处理函数返回")
+}
+
+type panickingProjectsExternal struct {
+	external.Service
+}
+
+func (*panickingProjectsExternal) Register(context.Context, string, string) (external.Project, error) {
+	panic("boom in Register")
+}
+
+// TestProjectsRegisterPanicAnswersInternalAndStaysAlive checks that a panic in
+// Register answers 500, logs the panicking stack, and keeps the service alive.
+func TestProjectsRegisterPanicAnswersInternalAndStaysAlive(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	modules := func(Config) []core.Module {
+		return []core.Module{projectsExternalModule(&panickingProjectsExternal{})}
+	}
+	inst := startTestStart(t, context.Background(), startTestOptions(dir, startTestConfig(dir), modules))
+	client := startTestHTTPClient(t)
+	req, err := http.NewRequest(http.MethodPost, "http://"+inst.Addr()+projectRoutePath,
+		strings.NewReader(`{"path":"/tmp/panicking-project"}`))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", projectRoutePath, err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if readErr != nil {
+		t.Fatalf("read response: %v", readErr)
+	}
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body %s", resp.StatusCode, body)
+	}
+	var problem projectsProblem
+	if err := json.Unmarshal(body, &problem); err != nil {
+		t.Fatalf("decode problem: %v; body %s", err, body)
+	}
+	if problem.Type != "urn:devflow:internal" || problem.Status != http.StatusInternalServerError {
+		t.Errorf("problem = %+v, want urn:devflow:internal 500", problem)
+	}
+	startTestAssertHealthy(t, client, inst)
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := inst.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	found := false
+	for _, record := range startTestLogRecords(t, dir) {
+		stack, _ := record["stack"].(string)
+		if strings.Contains(stack, "panickingProjectsExternal") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("日志里没有登记 panic 的调用栈：%+v", startTestLogRecords(t, dir))
+	}
+}
+
+type delayedPanicProjectsExternal struct {
+	external.Service
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *delayedPanicProjectsExternal) Register(context.Context, string, string) (external.Project, error) {
+	close(f.entered)
+	<-f.release
+	panic("boom after handler left")
+}
+
+type projectsPanicLogHandler struct {
+	records chan map[string]any
+}
+
+func (h *projectsPanicLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *projectsPanicLogHandler) Handle(_ context.Context, record slog.Record) error {
+	captured := map[string]any{
+		"msg":   record.Message,
+		"level": record.Level.String(),
+	}
+	record.Attrs(func(attr slog.Attr) bool {
+		captured[attr.Key] = attr.Value.Any()
+		return true
+	})
+	select {
+	case h.records <- captured:
+	default:
+	}
+	return nil
+}
+
+func (h *projectsPanicLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *projectsPanicLogHandler) WithGroup(string) slog.Handler { return h }
+
+// TestProjectsRegisterPanicAfterHandlerLeftIsLogged checks that a panic after
+// the handler has left is still logged with its stack and does not crash.
+func TestProjectsRegisterPanicAfterHandlerLeftIsLogged(t *testing.T) {
+	t.Parallel()
+	fake := &delayedPanicProjectsExternal{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(fake.release) }) })
+	records := make(chan map[string]any, 4)
+	logger := slog.New(&projectsPanicLogHandler{records: records})
+	ctx, cancel := context.WithCancel(speedlog.WithLogger(context.Background(), logger))
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := registerProject(fake)(ctx, registerProjectInput{Path: "/tmp/late-panic"})
+		result <- err
+	}()
+	startTestWait(t, fake.entered, "Register 被调用")
+	cancel()
+	if err := startTestWait(t, result, "取消请求上下文后处理函数返回"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	releaseOnce.Do(func() { close(fake.release) })
+	record := startTestWait(t, records, "登记 panic 日志")
+	stack, _ := record["stack"].(string)
+	if !strings.Contains(stack, "delayedPanicProjectsExternal") {
+		t.Errorf("stack = %q，没有包含发生 panic 的协程", stack)
 	}
 }

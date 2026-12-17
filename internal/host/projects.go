@@ -2,12 +2,16 @@ package host
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	"github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
@@ -73,6 +77,11 @@ func hasRequestHeader(header http.Header, name string) bool {
 	return false
 }
 
+type registeredProject struct {
+	project external.Project
+	err     error
+}
+
 func registerProject(projects external.Service) func(context.Context, registerProjectInput) (registerProjectOutput, error) {
 	return func(ctx context.Context, in registerProjectInput) (registerProjectOutput, error) {
 		if in.Path == "" {
@@ -82,10 +91,74 @@ func registerProject(projects external.Service) func(context.Context, registerPr
 		if !filepath.IsAbs(in.Path) {
 			return registerProjectOutput{}, apperr.New(apperr.InvalidArgument, "path 必须是绝对路径，收到的是 %q", in.Path)
 		}
-		project, err := projects.Register(ctx, in.Path, in.Target)
-		if err != nil {
-			return registerProjectOutput{}, err
+		signal := speedhttp.Draining(ctx)
+		if draining(signal) {
+			return registerProjectOutput{}, apperr.New(apperr.Stopping, "服务正在停止")
 		}
-		return registerProjectOutput{Name: project.Name, Target: project.Target}, nil
+		registerCtx, cancel := context.WithCancel(ctx)
+		done := make(chan registeredProject, 1)
+		go func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					log.FromContext(ctx).Error("project registration panicked",
+						"panic", recovered,
+						"stack", string(debug.Stack()),
+					)
+					done <- registeredProject{err: fmt.Errorf("project registration panicked: %v", recovered)}
+				}
+			}()
+			project, err := projects.Register(registerCtx, in.Path, in.Target)
+			done <- registeredProject{project: project, err: err}
+		}()
+		output, err := awaitRegistration(ctx, signal, cancel, done)
+		cancel()
+		return output, err
+	}
+}
+
+func awaitRegistration(
+	ctx context.Context,
+	signal <-chan struct{},
+	cancel context.CancelFunc,
+	done <-chan registeredProject,
+) (registerProjectOutput, error) {
+	select {
+	case <-signal:
+		select {
+		case result := <-done:
+			cancel()
+			return registrationResult(result, draining(signal))
+		default:
+			cancel()
+			return registerProjectOutput{}, apperr.New(apperr.Stopping, "服务正在停止")
+		}
+	case result := <-done:
+		cancel()
+		return registrationResult(result, draining(signal))
+	case <-ctx.Done():
+		cancel()
+		return registerProjectOutput{}, ctx.Err()
+	}
+}
+
+func registrationResult(result registeredProject, stopping bool) (registerProjectOutput, error) {
+	if result.err != nil {
+		if stopping && errors.Is(result.err, context.Canceled) {
+			return registerProjectOutput{}, apperr.New(apperr.Stopping, "服务正在停止")
+		}
+		return registerProjectOutput{}, result.err
+	}
+	return registerProjectOutput{Name: result.project.Name, Target: result.project.Target}, nil
+}
+
+func draining(signal <-chan struct{}) bool {
+	if signal == nil {
+		return false
+	}
+	select {
+	case <-signal:
+		return true
+	default:
+		return false
 	}
 }
