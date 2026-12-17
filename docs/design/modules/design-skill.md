@@ -268,7 +268,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 - 追加的系统提示在清空和压缩上下文之后仍然有效。
 - 会话之间能互发消息（[REF-claude-code-messaging](../../references.md)）。
 
-merge-train 的 `train.watch` 用进度通知推送事件，这种推送叫不醒空闲的会话（[ADR-notify-polling](../../adr/adr-notify-polling.md)）。因此 engineer 派一个后台的 agent 等待合并段的结果：它用 `train.events` 带上位置反复等待，合并段落地、失败或作废时结束并交回结果，engineer 随之醒来。等待中断之后用原来的位置重新开始，中断期间的事件不会漏掉（REQ-engineer-027）。
+merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events` 的等待需要调用方，两种方式都叫不醒空闲的会话（[ADR-notify-polling](../../adr/adr-notify-polling.md)）。因此 engineer 仍派一个后台的 agent 等待合并段的结果：它用 `train.events` 带上位置反复等待，合并段落地、失败或作废时结束并交回结果，engineer 随之醒来。等待中断之后用原来的位置重新开始，中断期间的事件不会漏掉（REQ-engineer-027）。
 
 ## UML 图
 
