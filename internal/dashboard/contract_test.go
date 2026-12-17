@@ -15,7 +15,8 @@ import (
 )
 
 // TestContractPageSamples checks that every page sample decodes strictly into
-// response and serializes back to the same JSON content.
+// response, serializes back to the same JSON content, and lists decisions
+// newest first.
 func TestContractPageSamples(t *testing.T) {
 	t.Parallel()
 
@@ -42,6 +43,12 @@ func TestContractPageSamples(t *testing.T) {
 			if decodeErr := contractDecodeStrict(data, &got); decodeErr != nil {
 				t.Errorf("%s: strict decode into response type failed: %v", path, decodeErr)
 				return
+			}
+			for i := 1; i < len(got.Decisions); i++ {
+				if got.Decisions[i].At.After(got.Decisions[i-1].At) {
+					t.Errorf("%s: decision %d at %s is newer than preceding decision %d at %s",
+						path, got.Decisions[i].ID, got.Decisions[i].At, got.Decisions[i-1].ID, got.Decisions[i-1].At)
+				}
 			}
 			encoded, err := json.Marshal(got)
 			if err != nil {

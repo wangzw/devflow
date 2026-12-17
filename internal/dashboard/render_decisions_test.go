@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// TestRenderDecisionSamples checks that the walkthrough decisions show who
-// decided, which session recorded them, and whether and when they were corrected.
+// TestRenderDecisionSamples checks that the walkthrough decisions are ordered
+// newest first and show who decided, which session recorded them, and whether
+// and when they were corrected.
 func TestRenderDecisionSamples(t *testing.T) {
 	t.Parallel()
 
@@ -40,9 +41,27 @@ func TestRenderDecisionSamples(t *testing.T) {
 			}
 		}
 	}
+	wantOrder := []string{"10", "8", "9", "11"}
+	if len(parsed.Decisions) != len(wantOrder) {
+		t.Fatalf("walkthrough has %d decisions, want %d", len(parsed.Decisions), len(wantOrder))
+	}
+	gotOrder := make([]string, len(parsed.Decisions))
+	for i, decision := range parsed.Decisions {
+		gotOrder[i] = fmt.Sprint(decision.ID)
+		if i > 0 && decision.At.After(parsed.Decisions[i-1].At) {
+			t.Errorf("decision %v at %s is newer than preceding decision %v at %s",
+				decision.ID, decision.At, parsed.Decisions[i-1].ID, parsed.Decisions[i-1].At)
+		}
+	}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Errorf("walkthrough decision order = %v, want %v", gotOrder, wantOrder)
+	}
 
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "")
+	if got := attrValues(t, ctx, "#decisions [data-id]", "id"); !slices.Equal(got, wantOrder) {
+		t.Errorf("rendered decision order = %v, want %v", got, wantOrder)
+	}
 
 	assertLabels := func(id int, want []string) {
 		t.Helper()

@@ -288,23 +288,17 @@
   "decisions": [
     {
       "project": "example/app",
-      "id": 9,
-      "source": "session",
-      "question": "What should the statistics trend chart be drawn with?",
-      "options": ["Inline SVG", "Canvas"],
-      "choice": "Inline SVG",
-      "reason": "There are few trend points; SVG makes text alternatives and light/dark theme support easy.\nIt also needs no extra dependencies.",
-      "undo": "Switch back to Canvas and rewrite trend.js.",
-      "by": "architect",
-      "at": "2026-12-17T08:00:00+08:00",
+      "id": 10,
+      "source": "user",
+      "question": "Should the Recently finished list include withdrawn items?",
+      "options": [],
+      "choice": "Yes, include withdrawn items",
+      "reason": "",
+      "undo": "",
+      "by": "architect-a",
+      "at": "2026-12-17T09:20:00+08:00",
       "corrected_at": null,
-      "item": {
-        "id": 17,
-        "kind": "unit",
-        "title": "Statistics trend chart",
-        "issue": "example/app#17",
-        "status": "In progress"
-      }
+      "item": null
     },
     {
       "project": "example/app",
@@ -322,17 +316,23 @@
     },
     {
       "project": "example/app",
-      "id": 10,
-      "source": "user",
-      "question": "Should the Recently finished list include withdrawn items?",
-      "options": [],
-      "choice": "Yes, include withdrawn items",
-      "reason": "",
-      "undo": "",
-      "by": "architect-a",
-      "at": "2026-12-17T09:20:00+08:00",
+      "id": 9,
+      "source": "session",
+      "question": "What should the statistics trend chart be drawn with?",
+      "options": ["Inline SVG", "Canvas"],
+      "choice": "Inline SVG",
+      "reason": "There are few trend points; SVG makes text alternatives and light/dark theme support easy.\nIt also needs no extra dependencies.",
+      "undo": "Switch back to Canvas and rewrite trend.js.",
+      "by": "architect",
+      "at": "2026-12-17T08:00:00+08:00",
       "corrected_at": null,
-      "item": null
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "Statistics trend chart",
+        "issue": "example/app#17",
+        "status": "In progress"
+      }
     },
     {
       "project": "example/app",

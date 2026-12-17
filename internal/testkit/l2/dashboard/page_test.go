@@ -38,8 +38,9 @@ func TestPageAutoRefresh(t *testing.T) {
 	pageWaitTextContains(t, ctx, 20*time.Second, "page refresh to Submitted", lineSelector, "Submitted")
 }
 
-// TestPageSectionOrder checks REQ-dashboard-005: with real data, the page shows
-// the seven sections in the required order from top to bottom.
+// TestPageSectionOrder checks REQ-dashboard-005 and REQ-dashboard-019: with
+// real data, the page shows the seven sections in the required order, and
+// Recent decisions shows the newest decision first with its source and correction.
 func TestPageSectionOrder(t *testing.T) {
 	h := pageStartHarness(t)
 	architect := h.Session(pageProject, "architect-a")
@@ -71,6 +72,7 @@ func TestPageSectionOrder(t *testing.T) {
 		"reason":   "keeps the page consistent",
 		"undo":     "change the heading style back",
 	})
+	dataAdvance(t, h, time.Minute)
 	userDecisionAt := h.Clock().Now()
 	userDecision := pageRecordID(t, architect, "ledger.decide", map[string]any{
 		"item":     strconv.FormatInt(unit, 10),
@@ -78,14 +80,18 @@ func TestPageSectionOrder(t *testing.T) {
 		"question": "Which export format should the page use?",
 		"choice":   "CSV",
 	})
-	h.Clock().Advance(2 * time.Minute)
+	dataAdvance(t, h, 2*time.Minute)
 	correctedAt := h.Clock().Now()
 	pageCallOK(t, architect, "ledger.correct", map[string]any{
 		"decision": userDecision,
 		"why":      "The recorded export format was wrong",
 		"choice":   "JSON",
 	})
-	userResp := dataFindDecision(t, dataGetDashboard(t, h.URL(), pageProject).Decisions, userDecision)
+	dashboard := dataGetDashboard(t, h.URL(), pageProject)
+	if len(dashboard.Decisions) != 2 || dashboard.Decisions[0].ID != userDecision || dashboard.Decisions[1].ID != decision {
+		t.Fatalf("page: decision order = %+v, want user decision %d before session decision %d", dashboard.Decisions, userDecision, decision)
+	}
+	userResp := dataFindDecision(t, dashboard.Decisions, userDecision)
 	if userResp.Source != "user" || userResp.By != "architect-a" ||
 		userResp.Options == nil || len(userResp.Options) != 0 ||
 		userResp.Reason != "" || userResp.Undo != "" || userResp.Choice != "JSON" {
@@ -114,6 +120,10 @@ func TestPageSectionOrder(t *testing.T) {
 		fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"]`, decision), "Which heading style?")
 	userSelector := fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"]`, userDecision)
 	pageWaitTextContains(t, ctx, 10*time.Second, "user decision", userSelector, "JSON")
+	decisionOrder := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#decisions article.item.decision-item")).map((node) => node.dataset.id)`)
+	if got, want := strings.Join(decisionOrder, "|"), fmt.Sprintf("%d|%d", userDecision, decision); got != want {
+		t.Errorf("page: decision order = %q, want %q", got, want)
+	}
 	pageWaitTextContains(t, ctx, 10*time.Second, "session",
 		`#sessions article.item.session[data-name="architect-a"]`, "architect-a")
 
