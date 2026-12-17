@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -554,11 +555,19 @@ type fakeExternal struct {
 	outagesFn   func(tx *gorm.DB, project external.ProjectID, since time.Time) ([]external.Outage, error)
 	outageCalls []outageCall
 
-	facts    map[external.ProjectID]external.Facts
-	targets  map[external.ProjectID][]external.TargetCommit
-	projects map[external.ProjectID]external.Project
-	failures map[string]error
-	calls    []externalStandInCall
+	facts          map[external.ProjectID]external.Facts
+	targets        map[external.ProjectID][]external.TargetCommit
+	projects       map[external.ProjectID]external.Project
+	failures       map[string]error
+	calls          []externalStandInCall
+	reachCalls     []reachStandInCall
+	notReachableFn func(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error)
+}
+
+type reachStandInCall struct {
+	Project external.ProjectID
+	From    string
+	Commits []string
 }
 
 type externalStandInCall struct {
@@ -672,6 +681,27 @@ func (f *fakeExternal) TargetCommits(tx *gorm.DB, project external.ProjectID) ([
 		return nil, err
 	}
 	return slices.Clone(f.targets[project]), nil
+}
+
+func (f *fakeExternal) putNotReachable(fn func(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notReachableFn = fn
+}
+
+func (f *fakeExternal) NotReachable(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, externalStandInCall{Method: "NotReachable", Project: id})
+	f.reachCalls = append(f.reachCalls, reachStandInCall{Project: id, From: from, Commits: slices.Clone(commits)})
+	fn := f.notReachableFn
+	f.mu.Unlock()
+	if err := f.failure("NotReachable"); err != nil {
+		return nil, err
+	}
+	if fn != nil {
+		return fn(ctx, id, from, commits)
+	}
+	return nil, nil
 }
 
 func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project, error) {
