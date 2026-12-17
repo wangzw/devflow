@@ -132,8 +132,8 @@ func TestPartReadError(t *testing.T) {
 	}
 }
 
-// TestPartRegistration checks that newModule leaves parts unregistered and
-// register appends parts in order.
+// TestPartRegistration checks that newModule leaves parts unregistered,
+// register appends parts in order and registerParts adds the GitHub read parts.
 func TestPartRegistration(t *testing.T) {
 	t.Parallel()
 
@@ -147,6 +147,12 @@ func TestPartRegistration(t *testing.T) {
 	m.register(second)
 	if len(m.parts) != 2 || m.parts[0].name != "first" || m.parts[1].name != "second" {
 		t.Errorf("registered parts = %+v, want first then second", m.parts)
+	}
+
+	registered := newModule(Options{Clock: testclock.New(testSnapshotStart)}, nil)
+	registered.registerParts()
+	if len(registered.parts) != 1 || registered.parts[0].source != SourceGitHub || registered.parts[0].name != "issues" || registered.parts[0].read == nil {
+		t.Errorf("registerParts registered %+v, want github issues part", registered.parts)
 	}
 }
 
