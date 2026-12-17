@@ -16,12 +16,13 @@ import (
 )
 
 type service struct {
-	db       *gorm.DB
-	clock    clock.Clock
-	external external.Service
-	sessions session.Service
-	landing  *landing
-	logger   *slog.Logger
+	db             *gorm.DB
+	clock          clock.Clock
+	external       external.Service
+	sessions       session.Service
+	landing        *landing
+	logger         *slog.Logger
+	sizeCalculator sizeCalculator
 
 	subscribeMu    sync.Mutex
 	subscribers    map[int]chan struct{}
@@ -44,6 +45,9 @@ func newService(db *gorm.DB, ext external.Service, sessions session.Service, c c
 		sessions:    sessions,
 		logger:      speedlog.Default(),
 		subscribers: make(map[int]chan struct{}),
+	}
+	if ext != nil {
+		s.sizeCalculator = ext.ChangeSize
 	}
 	s.landing = newLanding(s)
 	return s
