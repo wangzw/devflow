@@ -1,14 +1,18 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1478,6 +1482,232 @@ func TestCorrectLandedSegmentCommits(t *testing.T) {
 	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unitClear, int64(eventClear), []string{"base"}, at, sid)
 }
 
+// TestCorrectBaseUnresolvable checks a base that external lookup cannot resolve
+// is kept and a landed event's segment commits are left for background filling.
+func TestCorrectBaseUnresolvable(t *testing.T) {
+	t.Parallel()
+	outcomes := []struct {
+		name  string
+		state external.CommitState
+		err   error
+	}{
+		{name: "unknown", state: external.CommitUnknown},
+		{name: "error", err: apperr.New(apperr.ExternalUnavailable, "external system unavailable")},
+	}
+	for _, eventType := range []Event{EventSubmitted, EventLanded} {
+		for _, outcome := range outcomes {
+			eventType := eventType
+			outcome := outcome
+			t.Run(fmt.Sprintf("%s/%s", eventType, outcome.name), func(t *testing.T) {
+				t.Parallel()
+				e := newRecEnv(t)
+				sid := e.session("architect-a")
+				unit := e.item(KindUnit, 0, "unit", 0)
+				var oldCommits []string
+				if eventType == EventLanded {
+					oldCommits = []string{"old1", "old2"}
+				}
+				event := e.event("architect-a", newEvent{
+					Item: unit, Event: eventType, Commit: recFullC1, Base: recFullBase, Commits: oldCommits,
+				})
+				e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+					return external.Commit{SHA: sha}, outcome.state, outcome.err
+				}
+				e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+					return nil, apperr.New(apperr.ExternalUnavailable, "segment unavailable")
+				}
+				baseline := e.lastSeq()
+				e.f.clock.Advance(time.Minute)
+				at := e.f.clock.Now()
+				out := e.correctOK("architect-a", map[string]any{
+					"event": int64(event), "why": "unresolved base", "base": "abcdef2",
+				})
+				if out.Event == nil || out.Event.Base != "abcdef2" {
+					t.Fatalf("corrected event base = %+v, want abcdef2", out.Event)
+				}
+				if got := reportedLatestByID(t, e.f, unit, event); got.Base != "abcdef2" {
+					t.Fatalf("stored base = %q, want abcdef2", got.Base)
+				}
+				if segs := e.segments(event); len(segs) != 0 {
+					t.Fatalf("segment commits after unresolved base = %+v, want none", segs)
+				}
+				if got := e.f.external.callCount("SegmentCommits"); got != 1 {
+					t.Errorf("SegmentCommits calls = %d, want 1", got)
+				}
+				row, before, _ := corrLatest(t, e.f)
+				corrRequireEventCorrection(t, row, e.project, event, at, sid, "unresolved base")
+				corrRequireKeys(t, row.Before, "base")
+				if before.Base == nil || *before.Base != recFullBase {
+					t.Errorf("before base = %v, want %s", before.Base, recFullBase)
+				}
+				corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"base"}, at, sid)
+				if eventType == EventLanded {
+					recResolveTable(e, map[string]string{
+						recFullC1: recFullC1, "abcdef2": "abcdef2",
+					})
+					e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, tip, base string) ([]string, error) {
+						if tip != recFullC1 || base != "abcdef2" {
+							t.Errorf("background SegmentCommits(%q, %q), want %q, abcdef2", tip, base, recFullC1)
+						}
+						return []string{"bg1", "bg2"}, nil
+					}
+					if err := e.f.svc.landing.fillSegments(t.Context()); err != nil {
+						t.Fatalf("fillSegments: %v", err)
+					}
+					segs := e.segments(event)
+					if len(segs) != 2 || segs[0].Commit != "bg1" || segs[1].Commit != "bg2" {
+						t.Fatalf("background segment commits = %+v, want bg1 and bg2", segs)
+					}
+				}
+			})
+		}
+	}
+}
+
+type corrCallResult struct {
+	out ledgerCorrectOutput
+	err error
+}
+
+func corrStartDirect(t *testing.T, e *recEnv, ctx context.Context, in ledgerCorrectInput) <-chan corrCallResult {
+	t.Helper()
+	results := make(chan corrCallResult, 1)
+	go func() {
+		out, err := e.f.svc.correct(ctx, in)
+		results <- corrCallResult{out: out, err: err}
+	}()
+	return results
+}
+
+func corrAwaitResult(t *testing.T, results <-chan corrCallResult) corrCallResult {
+	t.Helper()
+	select {
+	case result := <-results:
+		return result
+	case <-time.After(3 * time.Second):
+		t.Fatal("correction did not return within 3s")
+		return corrCallResult{}
+	}
+}
+
+func corrPostCorrect(t *testing.T, assembly *recDrainAssembly, payload []byte) <-chan recHTTPOutcome {
+	t.Helper()
+	outcomes := make(chan recHTTPOutcome, 1)
+	go func() {
+		response, err := assembly.postTo(context.Background(), "/api/v1/ledger/correct", payload)
+		outcomes <- recHTTPOutcome{response: response, err: err}
+	}()
+	return outcomes
+}
+
+// TestCorrectExternalControl checks correction base lookups obey cancellation,
+// draining and stopping for ResolveCommit and SegmentCommits.
+func TestCorrectExternalControl(t *testing.T) {
+	t.Parallel()
+	corrEvent := func(t *testing.T, e *recEnv) (ItemID, EventID) {
+		t.Helper()
+		unit := e.item(KindUnit, 0, "unit", 0)
+		event := e.event("architect-a", newEvent{
+			Item: unit, Event: EventSubmitted, Commit: recFullC1, Base: recFullBase,
+		})
+		return unit, event
+	}
+	corrInput := func(event EventID) ledgerCorrectInput {
+		return ledgerCorrectInput{Event: corrInt64(int64(event)), Why: "fix base", Base: corrString("abcdef2")}
+	}
+
+	for _, method := range []string{"ResolveCommit", "SegmentCommits"} {
+		method := method
+		t.Run(method+"/cancel", func(t *testing.T) {
+			t.Parallel()
+			e := newRecEnv(t)
+			e.session("architect-a")
+			_, event := corrEvent(t, e)
+			hang := newRecHang(t)
+			if method == "ResolveCommit" {
+				e.f.external.ResolveCommitFn = func(ctx context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+					return external.Commit{}, external.CommitUnknown, hang.block(ctx)
+				}
+			} else {
+				recResolveTable(e, map[string]string{"abcdef2": recFullC2})
+				e.f.external.SegmentCommitsFn = func(ctx context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
+					return nil, hang.block(ctx)
+				}
+			}
+			before := dbtest.Dump(t, e.f.db)
+			ctx, cancel := context.WithCancel(withSession(context.Background(), "architect-a"))
+			results := corrStartDirect(t, e, ctx, corrInput(event))
+			hang.requireEntered(t)
+			cancel()
+			result := corrAwaitResult(t, results)
+			if !errors.Is(result.err, context.Canceled) {
+				t.Fatalf("correction error = %v, want context.Canceled", result.err)
+			}
+			hang.requireCanceled(t)
+			recRequireUnchanged(t, e, before)
+		})
+
+		t.Run(method+"/drain returns stopping", func(t *testing.T) {
+			t.Parallel()
+			e := newRecEnv(t)
+			e.session("architect-a")
+			_, event := corrEvent(t, e)
+			hang := newRecHang(t)
+			if method == "ResolveCommit" {
+				e.f.external.ResolveCommitFn = func(ctx context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+					return external.Commit{}, external.CommitUnknown, hang.block(ctx)
+				}
+			} else {
+				recResolveTable(e, map[string]string{"abcdef2": recFullC2})
+				e.f.external.SegmentCommitsFn = func(ctx context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
+					return nil, hang.block(ctx)
+				}
+			}
+			before := dbtest.Dump(t, e.f.db)
+			assembly := newRecDrainAssembly(t, e)
+			payload, err := json.Marshal(corrInput(event))
+			recMust(t, err, "encoding the correct request")
+			outcomes := corrPostCorrect(t, assembly, payload)
+			hang.requireEntered(t)
+			assembly.startDrain()
+			select {
+			case outcome := <-outcomes:
+				recAwaitStopping(t, outcome)
+			case <-time.After(2 * time.Second):
+				t.Fatal("correction did not return stopping within 2s after drain began")
+			}
+			hang.requireCanceled(t)
+			if err := assembly.stop(); err != nil {
+				t.Fatalf("stopping the listener assembly: %v", err)
+			}
+			recRequireUnchanged(t, e, before)
+		})
+
+		t.Run(method+"/external stopping", func(t *testing.T) {
+			t.Parallel()
+			e := newRecEnv(t)
+			e.session("architect-a")
+			_, event := corrEvent(t, e)
+			if method == "ResolveCommit" {
+				e.f.external.ResolveCommitFn = func(context.Context, external.ProjectID, string) (external.Commit, external.CommitState, error) {
+					return external.Commit{}, "", apperr.New(apperr.Stopping, "service is stopping")
+				}
+			} else {
+				recResolveTable(e, map[string]string{"abcdef2": recFullC2})
+				e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+					return nil, apperr.New(apperr.Stopping, "service is stopping")
+				}
+			}
+			before := dbtest.Dump(t, e.f.db)
+			out, err := e.f.svc.correct(withSession(t.Context(), "architect-a"), corrInput(event))
+			if code, ok := apperr.CodeOf(err); !ok || code != apperr.Stopping {
+				t.Fatalf("correction error = %v (out %+v), want stopping", err, out)
+			}
+			recRequireUnchanged(t, e, before)
+		})
+	}
+}
+
 // TestCorrectFailEachWrite checks every write step rolls back all correction state.
 func TestCorrectFailEachWrite(t *testing.T) {
 	t.Parallel()
@@ -1593,6 +1823,8 @@ func TestCorrectionsCount(t *testing.T) {
 	e.correctOK("architect-a", map[string]any{"decision": int64(decision), "why": "decision", "question": "Q2"})
 	e.correctOK("architect-a", map[string]any{"event": int64(otherEvent), "why": "other", "reason": "o1"})
 
+	var logBuf bytes.Buffer
+	e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	count := func(project external.ProjectID, since time.Time) int {
 		t.Helper()
 		var got int
@@ -1623,11 +1855,42 @@ func TestCorrectionsCount(t *testing.T) {
 	if got := count(other, t0); got != 1 {
 		t.Errorf("Corrections(other project) = %d, want 1", got)
 	}
+	if logBuf.Len() != 0 {
+		t.Errorf("successful Corrections wrote logs: %q", logBuf.String())
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := e.f.svc.Corrections(e.f.db.WithContext(ctx), e.project, time.Time{}); got != 0 {
+	since := t1
+	if got := e.f.svc.Corrections(e.f.db.WithContext(ctx), e.project, since); got != 0 {
 		t.Errorf("Corrections with failed query = %d, want 0", got)
+	}
+	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != 1 || lines[0] == "" {
+		t.Fatalf("failed Corrections log lines = %q, want one Warn record", logBuf.String())
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
+		t.Fatalf("decoding Corrections log %q: %v", lines[0], err)
+	}
+	if record["level"] != "WARN" {
+		t.Errorf("Corrections log level = %v, want WARN", record["level"])
+	}
+	if record["msg"] != "ledger: counting corrections failed" {
+		t.Errorf("Corrections log msg = %v", record["msg"])
+	}
+	if got, ok := record["project"].(float64); !ok || got != float64(e.project) {
+		t.Errorf("Corrections log project = %v, want %d", record["project"], e.project)
+	}
+	sinceText, ok := record["since"].(string)
+	if !ok {
+		t.Errorf("Corrections log since = %v, want time string", record["since"])
+	} else if parsed, err := time.Parse(time.RFC3339Nano, sinceText); err != nil || !parsed.Equal(since.UTC()) {
+		t.Errorf("Corrections log since = %q (parsed %v, err %v), want %v", sinceText, parsed, err, since.UTC())
+	}
+	errText, _ := record["error"].(string)
+	if !strings.Contains(errText, "context canceled") {
+		t.Errorf("Corrections log error = %v, want context canceled", record["error"])
 	}
 }
 
@@ -1828,6 +2091,223 @@ func TestCorrectDuplicateInitialVersion(t *testing.T) {
 		if got := decide(args); got == fieldDecision {
 			t.Errorf("%s change returned original decision %d, want new decision", name, fieldDecision)
 		}
+	}
+}
+
+type corrRollbackClock struct {
+	now time.Time
+}
+
+func (c *corrRollbackClock) Now() time.Time {
+	return c.now
+}
+
+func (c *corrRollbackClock) After(d time.Duration) <-chan time.Time {
+	return time.After(d)
+}
+
+func corrShowEvent(t *testing.T, e *recEnv, unit ItemID, event EventID) ledgerEvent {
+	t.Helper()
+	res := e.f.call(t, "architect-a", "show", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
+	if res.Status != http.StatusOK || res.Code != "" {
+		t.Fatalf("ledger.show status = %d code = %q body = %s", res.Status, res.Code, res.Body)
+	}
+	out := showDecode(t, res.Body)
+	for _, candidate := range out.Events {
+		if candidate.ID == int64(event) {
+			return candidate
+		}
+	}
+	t.Fatalf("event %d missing from show output %+v", event, out.Events)
+	return ledgerEvent{}
+}
+
+// TestCorrectConcurrentReversedTimesUseWriteOrder checks the correction chain, original
+// content and display use write order when concurrent corrections carry reversed times.
+func TestCorrectConcurrentReversedTimesUseWriteOrder(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	event := e.event("architect-a", newEvent{
+		Item: unit, Event: EventLanded, Commit: recFullC1, Base: recFullBase, Note: "A",
+	})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	var gate sync.Once
+	e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+		switch sha {
+		case "c1c1c1c":
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+		case "b0b0b0b":
+			return external.Commit{SHA: recFullBase}, external.CommitExists, nil
+		case "abcdef1":
+			return external.Commit{SHA: recFullC2}, external.CommitExists, nil
+		case "7654321":
+			gate.Do(func() {
+				close(entered)
+				<-release
+			})
+			return external.Commit{SHA: recFullOther}, external.CommitExists, nil
+		default:
+			return external.Commit{}, external.CommitMissing, nil
+		}
+	}
+	e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+		return nil, nil
+	}
+	firstAt := e.f.clock.Now()
+	firstInput := ledgerCorrectInput{
+		Event: corrInt64(int64(event)), Why: "first", Note: corrString("B"), Base: corrString("7654321"),
+	}
+	type result struct {
+		out ledgerCorrectOutput
+		err error
+	}
+	first := make(chan result, 1)
+	ctx := withSession(context.Background(), "architect-a")
+	go func() {
+		out, err := e.f.svc.correct(ctx, firstInput)
+		first <- result{out: out, err: err}
+	}()
+	<-entered
+	e.f.clock.Advance(time.Minute)
+	secondAt := e.f.clock.Now()
+	out := e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "second", "note": "C", "base": "abcdef1",
+	})
+	if out.Event == nil || out.Event.Note != "C" || out.Event.Base != recFullC2 {
+		t.Fatalf("second correction response = %+v", out.Event)
+	}
+	close(release)
+	firstResult := <-first
+	if firstResult.err != nil {
+		t.Fatalf("first correction: %v", firstResult.err)
+	}
+	if firstResult.out.Event == nil || firstResult.out.Event.Note != "B" || firstResult.out.Event.Base != recFullOther {
+		t.Fatalf("first correction response = %+v", firstResult.out.Event)
+	}
+
+	rows := corrRows(t, e.f)
+	if len(rows) != 2 {
+		t.Fatalf("corrections = %d, want 2", len(rows))
+	}
+	if !rows[0].At.Equal(secondAt) || !rows[1].At.Equal(firstAt) {
+		t.Fatalf("correction at = [%v, %v], want [%v, %v]", rows[0].At, rows[1].At, secondAt, firstAt)
+	}
+	var firstBefore, secondBefore corrBeforeDoc
+	if err := json.Unmarshal([]byte(rows[0].Before), &firstBefore); err != nil {
+		t.Fatalf("decoding first before: %v", err)
+	}
+	if err := json.Unmarshal([]byte(rows[1].Before), &secondBefore); err != nil {
+		t.Fatalf("decoding second before: %v", err)
+	}
+	if firstBefore.Note == nil || *firstBefore.Note != "A" || firstBefore.Base == nil || *firstBefore.Base != recFullBase ||
+		secondBefore.Note == nil || *secondBefore.Note != "C" || secondBefore.Base == nil || *secondBefore.Base != recFullC2 {
+		t.Fatalf("before contents = first %+v second %+v", firstBefore, secondBefore)
+	}
+
+	shown := corrShowEvent(t, e, unit, event)
+	if shown.Note != "B" || shown.Base != recFullOther || len(shown.Corrections) != 2 {
+		t.Fatalf("shown event = %+v", shown)
+	}
+	if !shown.Corrections[0].At.Equal(secondAt) || shown.Corrections[0].Why != "second" ||
+		string(shown.Corrections[0].Before["note"]) != `"A"` || string(shown.Corrections[0].Before["base"]) != `"`+recFullBase+`"` {
+		t.Errorf("shown first correction = %+v", shown.Corrections[0])
+	}
+	if !shown.Corrections[1].At.Equal(firstAt) || shown.Corrections[1].Why != "first" ||
+		string(shown.Corrections[1].Before["note"]) != `"C"` || string(shown.Corrections[1].Before["base"]) != `"`+recFullC2+`"` {
+		t.Errorf("shown second correction = %+v", shown.Corrections[1])
+	}
+
+	original := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventLanded, Commit: "c1c1c1c", Base: "b0b0b0b", Note: "A",
+	}))
+	if !original.Records[0].Duplicate || EventID(original.Records[0].EventID) != event {
+		t.Fatalf("retry original = %+v, want duplicate %d", original.Records[0], event)
+	}
+	intermediate := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventLanded, Commit: "c1c1c1c", Base: "abcdef1", Note: "C",
+	}))
+	if intermediate.Records[0].Duplicate || EventID(intermediate.Records[0].EventID) == event {
+		t.Fatalf("retry intermediate = %+v, want a new event", intermediate.Records[0])
+	}
+	current := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventLanded, Commit: "c1c1c1c", Base: "7654321", Note: "B",
+	}))
+	if current.Records[0].Duplicate || EventID(current.Records[0].EventID) == event {
+		t.Fatalf("retry corrected = %+v, want a new event", current.Records[0])
+	}
+}
+
+// TestCorrectDecisionClockRollbackUsesWriteOrder checks decision original content,
+// duplicate detection and display use write order after the clock moves backward.
+func TestCorrectDecisionClockRollbackUsesWriteOrder(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	decision := e.userDecision("architect-a", unit, "", "Q0", "C0")
+	baseAt := e.f.clock.Now()
+	clk := &corrRollbackClock{now: baseAt.Add(2 * time.Minute)}
+	e.f.svc.clock = clk
+	highAt := clk.now
+	out := e.correctOK("architect-a", map[string]any{
+		"decision": int64(decision), "why": "first", "question": "Q1", "choice": "C1",
+	})
+	if out.Decision == nil || out.Decision.Question != "Q1" || out.Decision.Choice != "C1" {
+		t.Fatalf("first decision revision = %+v", out.Decision)
+	}
+	clk.now = baseAt.Add(time.Minute)
+	lowAt := clk.now
+	out = e.correctOK("architect-a", map[string]any{
+		"decision": int64(decision), "why": "second", "question": "Q2", "choice": "C2",
+	})
+	if out.Decision == nil || out.Decision.Question != "Q2" || out.Decision.Choice != "C2" {
+		t.Fatalf("second decision revision = %+v", out.Decision)
+	}
+
+	res := e.f.call(t, "architect-a", "show", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
+	if res.Status != http.StatusOK || res.Code != "" {
+		t.Fatalf("ledger.show status = %d code = %q body = %s", res.Status, res.Code, res.Body)
+	}
+	shown := showDecode(t, res.Body)
+	var found *ledgerDecision
+	for i := range shown.Decisions {
+		if shown.Decisions[i].ID == int64(decision) {
+			found = &shown.Decisions[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("decision %d missing from show output %+v", decision, shown.Decisions)
+	}
+	if found.Question != "Q2" || found.Choice != "C2" || len(found.Corrections) != 2 {
+		t.Fatalf("shown decision = %+v", found)
+	}
+	if !found.Corrections[0].At.Equal(highAt) || found.Corrections[0].Why != "first" ||
+		string(found.Corrections[0].Before["question"]) != `"Q0"` || string(found.Corrections[0].Before["choice"]) != `"C0"` {
+		t.Errorf("shown first decision correction = %+v", found.Corrections[0])
+	}
+	if !found.Corrections[1].At.Equal(lowAt) || found.Corrections[1].Why != "second" ||
+		string(found.Corrections[1].Before["question"]) != `"Q1"` || string(found.Corrections[1].Before["choice"]) != `"C1"` {
+		t.Errorf("shown second decision correction = %+v", found.Corrections[1])
+	}
+
+	if got := e.userDecision("architect-a", unit, "", "Q0", "C0"); got != decision {
+		t.Fatalf("retry original decision = %d, want %d", got, decision)
+	}
+	if got := e.userDecision("architect-a", unit, "", "Q2", "C2"); got == decision {
+		t.Fatalf("retry corrected decision returned original %d, want new decision", decision)
+	}
+	if got := e.userDecision("architect-a", unit, "", "Q1", "C1"); got == decision {
+		t.Fatalf("retry intermediate decision returned original %d, want new decision", decision)
 	}
 }
 

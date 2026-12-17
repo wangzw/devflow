@@ -80,7 +80,7 @@ var correctOperation = speedhttp.NewOperation[ledgerCorrectInput, ledgerCorrectO
 	http.MethodPost,
 	"/ledger/correct",
 	"Correct reported content on an event or a user decision",
-	"Correct reported content in place and keep the previous content in correction records. Fields that are not written stay unchanged; an empty string or list clears a field. Correcting a base recomputes the event's change size and, for a session land record, its segment commits. When the new content equals the current content, nothing is recorded and the current content is returned.",
+	"Correct reported content in place and keep the previous content in correction records. Fields that are not written stay unchanged. An empty string clears reason, occurred_at or base; an empty causes list clears causes; note can be cleared only when the event allows it; question and choice cannot be empty; a metric with a null value is removed and an empty metrics list changes none. Correcting the base of a session land record replaces its segment commits when they can be computed and clears them otherwise. When the new content equals the current content, nothing is recorded and the current content is returned.",
 	&speedhttp.RequestBody{
 		MediaType:   "application/json",
 		Description: "Event or decision to correct and the new content.",
@@ -936,7 +936,11 @@ func (s *service) Corrections(tx *gorm.DB, project external.ProjectID, since tim
 	}
 	var count int64
 	if err := query.Count(&count).Error; err != nil {
-		log.Default().Warn("ledger: counting corrections failed",
+		logger := s.logger
+		if logger == nil {
+			logger = log.Default()
+		}
+		logger.Warn("ledger: counting corrections failed",
 			"project", project, "since", since, "error", err)
 		return 0
 	}
@@ -977,7 +981,7 @@ func loadOriginalEventContent(tx *gorm.DB, events []bookEvent) ([]bookEvent, err
 		return out, nil
 	}
 	var rows []correctionRow
-	if err := tx.Where("event_id IN ?", ids).Order("at ASC, id ASC").Find(&rows).Error; err != nil {
+	if err := tx.Where("event_id IN ?", ids).Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
 	}
 	type originalFields struct {
@@ -1033,7 +1037,7 @@ func loadOriginalDecisionContent(tx *gorm.DB, rows []decisionRow) (map[DecisionI
 		ids[i] = int64(row.ID)
 	}
 	var corrections []correctionRow
-	if err := tx.Where("decision_id IN ?", ids).Order("at ASC, id ASC").Find(&corrections).Error; err != nil {
+	if err := tx.Where("decision_id IN ?", ids).Order("id ASC").Find(&corrections).Error; err != nil {
 		return nil, nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
 	}
 	for _, correction := range corrections {

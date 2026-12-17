@@ -92,18 +92,24 @@ func resolveRequireUnknownLog(t *testing.T, sink *resolveLogSink, wantParts ...s
 
 func resolveRequireUnknown(t *testing.T, f *fixture, id ProjectID, sha string, wantParts ...string) {
 	t.Helper()
-	ctx, sink := resolveCapturedContext()
-	commit, state, err := f.M.ResolveCommit(ctx, id, sha)
-	if err != nil {
-		t.Fatalf("ResolveCommit(%s): %v", sha, err)
+	spellings := []string{sha}
+	if upper := strings.ToUpper(sha); upper != sha {
+		spellings = append(spellings, upper)
 	}
-	if state != CommitUnknown {
-		t.Fatalf("ResolveCommit(%s) state = %q, want unknown", sha, state)
+	for _, spelling := range spellings {
+		ctx, sink := resolveCapturedContext()
+		commit, state, err := f.M.ResolveCommit(ctx, id, spelling)
+		if err != nil {
+			t.Fatalf("ResolveCommit(%s): %v", spelling, err)
+		}
+		if state != CommitUnknown {
+			t.Fatalf("ResolveCommit(%s) state = %q, want unknown", spelling, state)
+		}
+		if commit.SHA != spelling || !commit.At.IsZero() {
+			t.Errorf("ResolveCommit(%s) commit = %+v, want input spelling and zero time", spelling, commit)
+		}
+		resolveRequireUnknownLog(t, sink, wantParts...)
 	}
-	if commit.SHA != sha || !commit.At.IsZero() {
-		t.Errorf("ResolveCommit(%s) commit = %+v, want input spelling and zero time", sha, commit)
-	}
-	resolveRequireUnknownLog(t, sink, wantParts...)
 }
 
 func resolveRequireExists(t *testing.T, ctx context.Context, m *module, id ProjectID, spelling, want string) Commit {
@@ -568,6 +574,35 @@ func TestResolveCommitShallowClone(t *testing.T) {
 	repo.Break()
 	defer repo.Break()
 	resolveRequireExists(t, t.Context(), f.M, project.ID, committed[:7], committed)
+}
+
+// TestResolveCommitSessionShallowCloneMissing checks a missing commit is still
+// missing when only a session clone is shallow and the registered clone has
+// complete readable history.
+func TestResolveCommitSessionShallowCloneMissing(t *testing.T) {
+	f := newFixture(t)
+	const projectName = "example/resolve-shallow-session-missing"
+	project := f.Register(projectName)
+	shallow := registerShallowClone(t, f, projectName)
+	if err := f.M.AddClone(f.DB, project.ID, shallow); err != nil {
+		t.Fatalf("AddClone shallow: %v", err)
+	}
+	out, err := resolveRunGit(t, shallow, "rev-parse", "--is-shallow-repository")
+	if err != nil || out != "true" {
+		t.Fatalf("precondition: session clone shallow = %q, %v; want true", out, err)
+	}
+	missing := strings.Repeat("badc0ffe", 5)
+	ctx, sink := resolveCapturedContext()
+	commit, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
+	if err != nil {
+		t.Fatalf("ResolveCommit(%s): %v", missing, err)
+	}
+	if state != CommitMissing || commit != (Commit{}) {
+		t.Fatalf("ResolveCommit(%s) = %+v, %q; want zero, missing", missing, commit, state)
+	}
+	if records := sink.records(t); len(records) != 0 {
+		t.Errorf("missing with a session shallow clone wrote logs: %v", records)
+	}
 }
 
 // TestResolveCommitShallowRegisteredClone checks a commit below the shallow

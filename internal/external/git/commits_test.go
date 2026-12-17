@@ -307,6 +307,63 @@ func TestResolveCommitReportsCommitterDate(t *testing.T) {
 	}
 }
 
+// TestResolveCommitIgnoresUserGitConfig checks ResolveCommit runs cat-file with
+// global and system user git configuration disabled.
+func TestResolveCommitIgnoresUserGitConfig(t *testing.T) {
+	env := sandbox.Setup(t)
+	repo := env.Repo("owner/resolve-env")
+	clone := repo.Path()
+	initial := commitsRepo(t, repo, clone, "rev-parse", "HEAD")
+	at := commitsCommitterAt(t, repo, clone, initial)
+	userConfig := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(userConfig, []byte("[user]\n\tname = Config User\n"), 0o600); err != nil {
+		t.Fatalf("write user config: %v", err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", userConfig)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+	argsLog := filepath.Join(t.TempDir(), "args.log")
+	envLog := filepath.Join(t.TempDir(), "env.log")
+	r := New(Options{Git: writeArgEnvLogWrapper(t, argsLog, envLog)})
+
+	got, ok, err := r.ResolveCommit(context.Background(), clone, nil, initial[:7])
+	if err != nil || !ok || got.Commit != initial || !got.At.Equal(at) {
+		t.Fatalf("ResolveCommit = %+v, %v, %v; want %s at %v", got, ok, err, initial, at)
+	}
+	argsBlocks := readArgLog(t, argsLog)
+	envBlocks := readLogBlocks(t, envLog)
+	if len(argsBlocks) != len(envBlocks) {
+		t.Fatalf("logged %d argument blocks and %d environment blocks, want equal", len(argsBlocks), len(envBlocks))
+	}
+	catIndex := -1
+	for i, args := range argsBlocks {
+		if hasArg(args, "cat-file") {
+			if catIndex >= 0 {
+				t.Fatalf("cat-file invoked more than once: %q", argsBlocks)
+			}
+			catIndex = i
+		}
+	}
+	if catIndex < 0 {
+		t.Fatalf("no cat-file invocation in %q", argsBlocks)
+	}
+	values := make(map[string][]string)
+	for _, entry := range envBlocks[catIndex] {
+		name, value, found := strings.Cut(entry, "=")
+		if found {
+			values[name] = append(values[name], value)
+		}
+	}
+	for name, want := range map[string]string{
+		"GIT_CONFIG_GLOBAL":   "/dev/null",
+		"GIT_CONFIG_NOSYSTEM": "1",
+	} {
+		got := values[name]
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%s = %q in cat-file environment, want exactly [%q]", name, got, want)
+		}
+	}
+}
+
 // TestExistsRevListAncestorAlternates checks commits visible only through
 // alternates, quoted paths containing colons and spaces, and unreadable
 // alternates.

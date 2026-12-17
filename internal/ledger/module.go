@@ -138,7 +138,9 @@ func moduleStart(ctx context.Context, reg *core.Registry, instance any) error {
 	logger, err := core.Resolve[log.Logger](reg)
 	switch {
 	case err == nil:
-		ctx = log.WithLogger(ctx, logger.Named(ModuleName))
+		named := logger.Named(ModuleName)
+		svc.logger = named
+		ctx = log.WithLogger(ctx, named)
 	case errors.Is(err, core.ErrMissingProvider):
 	default:
 		return err

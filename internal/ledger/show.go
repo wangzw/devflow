@@ -682,7 +682,7 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 		return nil, err
 	}
 	var correctionRows []correctionRow
-	if err = tx.Where("event_id IN ?", values).Order("at ASC, id ASC").Find(&correctionRows).Error; err != nil {
+	if err = tx.Where("event_id IN ?", values).Order("id ASC").Find(&correctionRows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
 	}
 	sessionSet := make(map[session.SessionID]bool)
@@ -1083,7 +1083,7 @@ func (s *service) showDecisions(tx *gorm.DB, rows []decisionRow) ([]ledgerDecisi
 		ids[i] = int64(row.ID)
 	}
 	var correctionRows []correctionRow
-	if err := tx.Where("decision_id IN ?", ids).Order("at ASC, id ASC").Find(&correctionRows).Error; err != nil {
+	if err := tx.Where("decision_id IN ?", ids).Order("id ASC").Find(&correctionRows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
 	}
 	sessionSet := make(map[session.SessionID]bool)

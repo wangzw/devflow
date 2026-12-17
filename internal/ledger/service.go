@@ -1,10 +1,13 @@
 package ledger
 
 import (
+	"log/slog"
 	"sync"
 	"time"
 
 	"gorm.io/gorm"
+
+	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
@@ -18,6 +21,7 @@ type service struct {
 	external external.Service
 	sessions session.Service
 	landing  *landing
+	logger   *slog.Logger
 
 	subscribeMu    sync.Mutex
 	subscribers    map[int]chan struct{}
@@ -38,6 +42,7 @@ func newService(db *gorm.DB, ext external.Service, sessions session.Service, c c
 		clock:       c,
 		external:    ext,
 		sessions:    sessions,
+		logger:      speedlog.Default(),
 		subscribers: make(map[int]chan struct{}),
 	}
 	s.landing = newLanding(s)

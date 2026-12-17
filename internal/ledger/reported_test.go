@@ -919,6 +919,100 @@ func TestReportedBase(t *testing.T) {
 			t.Errorf("stored base = %q, want original %q", last.Base, recFullBase)
 		}
 	})
+
+	t.Run("submitted unresolved base still records", func(t *testing.T) {
+		t.Parallel()
+		commitAt := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+		outcomes := []struct {
+			name  string
+			state external.CommitState
+			err   error
+		}{
+			{name: "unknown", state: external.CommitUnknown},
+			{name: "error", err: apperr.New(apperr.ExternalUnavailable, "external system unavailable")},
+		}
+		for _, outcome := range outcomes {
+			outcome := outcome
+			t.Run(outcome.name, func(t *testing.T) {
+				t.Parallel()
+				e := newRecEnv(t)
+				unit := e.item(KindUnit, 0, "unit", 0)
+				e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+					switch sha {
+					case "abcdef1":
+						return external.Commit{SHA: recFullC1, At: commitAt}, external.CommitExists, nil
+					case "abcdef2":
+						return external.Commit{SHA: sha}, outcome.state, outcome.err
+					default:
+						return external.Commit{}, external.CommitMissing, nil
+					}
+				}
+				e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+					return nil, apperr.New(apperr.ExternalUnavailable, "segment unavailable")
+				}
+				out := recDecode(t, e.record("architect-a", ledgerRecordInput{
+					Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1", Base: "ABCDEF2",
+				}))
+				last := e.events(unit)[len(e.events(unit))-1]
+				if last.Commit != recFullC1 || last.Base != "abcdef2" {
+					t.Fatalf("stored commit/base = %q/%q, want %q/abcdef2", last.Commit, last.Base, recFullC1)
+				}
+				if last.CommitAt == nil || !last.CommitAt.Equal(commitAt) {
+					t.Fatalf("stored commit_at = %v, want %v", last.CommitAt, commitAt)
+				}
+				if segs := e.segments(EventID(out.Records[0].EventID)); len(segs) != 0 {
+					t.Fatalf("submitted segment commits = %+v, want none", segs)
+				}
+				if got := e.f.external.callCount("SegmentCommits"); got != 0 {
+					t.Errorf("SegmentCommits calls = %d, want 0", got)
+				}
+				record := reportedLatestByID(t, e.f, unit, EventID(out.Records[0].EventID))
+				if record.Base != "abcdef2" || !record.CommitAt.Equal(commitAt) {
+					t.Errorf("EventRecord base = %q commit_at = %v, want abcdef2 and %v", record.Base, record.CommitAt, commitAt)
+				}
+			})
+		}
+	})
+
+	t.Run("landed SegmentCommits error still records", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		recResolveTable(e, map[string]string{"abcdef1": recFullC1, "1234567": recFullBase})
+		e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+			return nil, apperr.New(apperr.ExternalUnavailable, "external system unavailable")
+		}
+		out := recDecode(t, e.record("architect-a", ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventLanded, Commit: "abcdef1", Base: "1234567",
+		}))
+		eventID := EventID(out.Records[0].EventID)
+		last := e.events(unit)[len(e.events(unit))-1]
+		if last.Commit != recFullC1 || last.Base != recFullBase {
+			t.Fatalf("stored commit/base = %q/%q, want %q/%q", last.Commit, last.Base, recFullC1, recFullBase)
+		}
+		if segs := e.segments(eventID); len(segs) != 0 {
+			t.Fatalf("landed segment commits = %+v, want none", segs)
+		}
+		if got := e.f.external.callCount("SegmentCommits"); got != 1 {
+			t.Errorf("SegmentCommits calls = %d, want 1", got)
+		}
+		recResolveTable(e, map[string]string{
+			recFullC1: recFullC1, recFullBase: recFullBase,
+		})
+		e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, tip, base string) ([]string, error) {
+			if tip != recFullC1 || base != recFullBase {
+				t.Errorf("background SegmentCommits(%q, %q), want %q, %q", tip, base, recFullC1, recFullBase)
+			}
+			return []string{recFullTip}, nil
+		}
+		if err := e.f.svc.landing.fillSegments(t.Context()); err != nil {
+			t.Fatalf("fillSegments: %v", err)
+		}
+		segs := e.segments(eventID)
+		if len(segs) != 1 || segs[0].Commit != recFullTip {
+			t.Fatalf("background segment commits = %+v, want %s", segs, recFullTip)
+		}
+	})
 }
 
 // TestReportedMetricsRules checks fixed metric names, events, lower bounds and

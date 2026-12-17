@@ -2333,6 +2333,101 @@ func TestRecordWritePhaseRechecksState(t *testing.T) {
 		recRequireError(t, e.record("architect-a", in), apperr.NotRegistered)
 		recRequireUnchanged(t, e, before)
 	})
+
+	t.Run("cause deleted during commit resolution", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		e.session("architect-b")
+		unit := e.item(KindUnit, 0, "unit", 0)
+		cause := e.event("architect-a", newEvent{Item: unit, Event: EventCompleted})
+		in := ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1",
+			Causes: []ledgerCauseInput{reportedCause("event", int64(cause))},
+		}
+		acted := false
+		var hookDump string
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			if !acted {
+				acted = true
+				res := e.f.call(t, "architect-b", "delete", ledgerDeleteInput{Event: int64(cause), Reason: "wrong"})
+				if res.Status != http.StatusOK {
+					t.Fatalf("delete during hook status = %d body = %s", res.Status, res.Body)
+				}
+				hookDump = dbtest.Dump(t, e.f.db)
+			}
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+		}
+		recRequireError(t, e.record("architect-a", in), apperr.NotFound)
+		if after := dbtest.Dump(t, e.f.db); after != hookDump {
+			t.Fatalf("outer record changed the database after the hook\nhook:\n%s\nafter:\n%s", hookDump, after)
+		}
+	})
+
+	t.Run("backfill cause moved past before during commit resolution", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		cause := e.event("architect-a", newEvent{Item: unit, Event: EventStarted})
+		target := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
+		in := ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1",
+			Before: recBefore(target), Causes: []ledgerCauseInput{reportedCause("event", int64(cause))},
+		}
+		acted := false
+		var hookDump string
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			if !acted {
+				acted = true
+				targetPos := 0
+				for _, row := range e.events(unit) {
+					if row.ID == target {
+						targetPos = row.Position
+					}
+				}
+				if targetPos == 0 {
+					t.Fatal("before target position not found")
+				}
+				if err := e.f.db.Exec(`UPDATE events SET position = ? WHERE id = ?`, targetPos+1, cause).Error; err != nil {
+					t.Fatalf("moving cause event: %v", err)
+				}
+				hookDump = dbtest.Dump(t, e.f.db)
+			}
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+		}
+		recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
+		if after := dbtest.Dump(t, e.f.db); after != hookDump {
+			t.Fatalf("outer record changed the database after the hook\nhook:\n%s\nafter:\n%s", hookDump, after)
+		}
+	})
+
+	t.Run("backfill cause rechecked after earlier backfill", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		e.session("architect-b")
+		unit := e.item(KindUnit, 0, "unit", 0)
+		cause := e.event("architect-a", newEvent{Item: unit, Event: EventStarted})
+		target := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
+		in := ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1", Note: "outer",
+			Before: recBefore(target), Causes: []ledgerCauseInput{reportedCause("event", int64(cause))},
+		}
+		acted := false
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			if !acted {
+				acted = true
+				recDecode(t, e.record("architect-b", ledgerRecordInput{
+					Items: []string{fmt.Sprint(unit)}, Event: EventReplanned, Note: "inserted", Before: recBefore(cause),
+				}))
+			}
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+		}
+		out := recDecode(t, e.record("architect-a", in))
+		eventID := EventID(out.Records[0].EventID)
+		got := reportedLatestByID(t, e.f, unit, eventID)
+		if len(got.Causes) != 1 || got.Causes[0] != reportedWantCause("event", int64(cause)) {
+			t.Fatalf("backfilled event causes = %+v, want event %d", got.Causes, cause)
+		}
+	})
 }
 
 // TestRecordFailEachWrite checks that failing any write statement rolls the
@@ -2527,6 +2622,9 @@ func newRecDrainAssembly(t *testing.T, e *recEnv) *recDrainAssembly {
 			tl := recordTool()
 			desc := tl.operation.Descriptor()
 			api.Route(desc.Method, tl.spec.ResolvePath(desc.Path), tl.handler(e.f.svc))
+			correct := correctTool()
+			correctDesc := correct.operation.Descriptor()
+			api.Route(correctDesc.Method, correct.spec.ResolvePath(correctDesc.Path), correct.handler(e.f.svc))
 			return nil
 		},
 	})
@@ -2577,8 +2675,12 @@ type recHTTPResponse struct {
 }
 
 func (a *recDrainAssembly) post(ctx context.Context, payload []byte) (recHTTPResponse, error) {
+	return a.postTo(ctx, "/api/v1/ledger/record", payload)
+}
+
+func (a *recDrainAssembly) postTo(ctx context.Context, path string, payload []byte) (recHTTPResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		"http://"+a.address+"/api/v1/ledger/record", bytes.NewReader(payload))
+		"http://"+a.address+path, bytes.NewReader(payload))
 	if err != nil {
 		return recHTTPResponse{}, err
 	}

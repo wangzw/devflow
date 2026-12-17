@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -42,7 +43,7 @@ func (r fixedDSN) Decode(path string, into any) error {
 	return nil
 }
 
-func openMigrationsAt(t *testing.T, path string, mod core.Module) *gorm.DB {
+func openMigrationsAt(t *testing.T, path string, mod core.Module) (*gorm.DB, func()) {
 	t.Helper()
 	reg := core.New()
 	reg.Register(sqlite.Module())
@@ -73,16 +74,20 @@ func openMigrationsAt(t *testing.T, path string, mod core.Module) *gorm.DB {
 
 	select {
 	case handle := <-opened:
-		t.Cleanup(func() {
-			close(release)
-			if err := <-finished; err != nil {
-				t.Errorf("%v", err)
-			}
-		})
-		return handle
+		var once sync.Once
+		closePool := func() {
+			once.Do(func() {
+				close(release)
+				if err := <-finished; err != nil {
+					t.Errorf("%v", err)
+				}
+			})
+		}
+		t.Cleanup(closePool)
+		return handle, closePool
 	case err := <-finished:
 		t.Fatalf("%v", err)
-		return nil
+		return nil, nil
 	}
 }
 
@@ -104,7 +109,7 @@ func ledgerCreateOnlyModule(t *testing.T) core.Module {
 func TestReportedContentMigrationUpgrade(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state.db")
-	old := openMigrationsAt(t, path, ledgerCreateOnlyModule(t))
+	old, closeOld := openMigrationsAt(t, path, ledgerCreateOnlyModule(t))
 
 	at0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	at1 := at0.Add(time.Hour)
@@ -124,8 +129,9 @@ func TestReportedContentMigrationUpgrade(t *testing.T) {
 		}
 	}
 
+	closeOld()
 	clk := testclock.New(at2)
-	db := openMigrationsAt(t, path, Module(Options{Clock: clk}))
+	db, _ := openMigrationsAt(t, path, Module(Options{Clock: clk}))
 
 	var applied []struct {
 		File string `gorm:"column:file"`

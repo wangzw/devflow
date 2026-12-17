@@ -370,7 +370,7 @@
   "paths": {
     "/ledger/correct": {
       "post": {
-        "description": "Correct reported content in place and keep the previous content in correction records. Fields that are not written stay unchanged; an empty string or list clears a field. Correcting a base recomputes the event's change size and, for a session land record, its segment commits. When the new content equals the current content, nothing is recorded and the current content is returned.",
+        "description": "Correct reported content in place and keep the previous content in correction records. Fields that are not written stay unchanged. An empty string clears reason, occurred_at or base; an empty causes list clears causes; note can be cleared only when the event allows it; question and choice cannot be empty; a metric with a null value is removed and an empty metrics list changes none. Correcting the base of a session land record replaces its segment commits when they can be computed and clears them otherwise. When the new content equals the current content, nothing is recorded and the current content is returned.",
         "operationId": "ledger.correct",
         "requestBody": {
           "content": {
