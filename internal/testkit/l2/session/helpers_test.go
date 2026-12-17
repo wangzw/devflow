@@ -520,7 +520,7 @@ func requireKeyTakenOver(t *testing.T, h *testkit.Harness, key, wantName string)
 		t.Fatalf("key %q answered status %d, code %q; want status %d, code taken-over",
 			key, status, code, http.StatusConflict)
 	}
-	requireDetailContains(t, problem, wantName, "已被别的会话登记")
+	requireDetailContains(t, problem, wantName, "registered by another session")
 }
 
 func observeProjectFacts(t *testing.T, h *testkit.Harness, name string) external.Facts {

@@ -176,7 +176,7 @@ func TestNoticeList(t *testing.T) {
 	})
 
 	// pagination-size checks REQ-notice-025 and REQ-notice-026 with the 32 KiB
-	// text limit from the plan's 查询通知 case.
+	// text limit from the plan's notification query case.
 	t.Run("pagination-size", func(t *testing.T) {
 		const recipient = "engineer-1-size"
 		const units = 5
@@ -208,7 +208,7 @@ func TestNoticeList(t *testing.T) {
 		}
 	})
 
-	// within-one-second checks the plan's 查询通知 1 秒 case twenty times without
+	// within-one-second checks the plan's 1-second notification query case twenty times without
 	// advancing the manual clock.
 	t.Run("within-one-second", func(t *testing.T) {
 		const recipient = "engineer-1-timing"
@@ -246,7 +246,7 @@ func TestNoticeList(t *testing.T) {
 		}
 	})
 
-	// restart checks the plan's 查询通知 restart case with REQ-notice-025,
+	// restart checks the plan's notification query restart case with REQ-notice-025,
 	// REQ-notice-026 and REQ-notice-028: the original session and number see the
 	// old notifications unchanged and the new one without loss or duplicates.
 	t.Run("restart", func(t *testing.T) {

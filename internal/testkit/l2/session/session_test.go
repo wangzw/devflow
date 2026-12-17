@@ -64,7 +64,7 @@ func TestSessionContract(t *testing.T) {
 	t.Run("REQ-session-004", func(t *testing.T) {
 		fresh := h.Connect("fresh-key-004")
 		problem := callProblem(t, fresh, "ledger.show", nil, 401, "not-registered")
-		requireDetailContains(t, problem, "请先登记")
+		requireDetailContains(t, problem, "register first")
 
 		registerGood(t, fresh, "engineer-1-004", project, appDir, false)
 		show := showProject(t, fresh)
@@ -142,7 +142,7 @@ func TestSessionContract(t *testing.T) {
 		requireSession(t, h, "engineer-1-006", row.ID)
 
 		problem = callProblem(t, first, "notify.list", nil, 409, "taken-over")
-		requireDetailContains(t, problem, "engineer-1-006", "已被别的会话登记")
+		requireDetailContains(t, problem, "engineer-1-006", "registered by another session")
 	})
 
 	t.Run("REQ-session-008", func(t *testing.T) {
@@ -191,7 +191,7 @@ func TestSessionContract(t *testing.T) {
 
 		problem := callProblem(t, engineer1, "session.rename",
 			map[string]any{"to": "engineer-2-010"}, 409, "name-in-use")
-		requireDetailContains(t, problem, "engineer-2-010", "已有记录")
+		requireDetailContains(t, problem, "engineer-2-010", "already has a record")
 		requireSession(t, h, "engineer-1-010", row1.ID)
 		requireSession(t, h, "engineer-2-010", row2.ID)
 	})
@@ -221,7 +221,7 @@ func TestSessionContract(t *testing.T) {
 
 		old := h.Connect("engineer-1-key-011")
 		problem := callProblem(t, old, "ledger.show", nil, 409, "taken-over")
-		requireDetailContains(t, problem, "engineer-9-011", "已被别的会话登记")
+		requireDetailContains(t, problem, "engineer-9-011", "registered by another session")
 	})
 
 	t.Run("REQ-session-019", func(t *testing.T) {
@@ -282,7 +282,7 @@ func TestSessionContract(t *testing.T) {
 
 		displaced := h.Connect("old-key-021")
 		problem = callProblem(t, displaced, "ledger.show", nil, 409, "taken-over")
-		requireDetailContains(t, problem, "engineer-1-021", "已被别的会话登记")
+		requireDetailContains(t, problem, "engineer-1-021", "registered by another session")
 	})
 
 	t.Run("REQ-operations-012", func(t *testing.T) {
@@ -318,7 +318,7 @@ func TestSessionContract(t *testing.T) {
 		requireSession(t, h, "engineer-1-restart", row.ID)
 
 		problem := callProblem(t, old, "ledger.show", nil, 409, "taken-over")
-		requireDetailContains(t, problem, "engineer-1-restart", "已被别的会话登记")
+		requireDetailContains(t, problem, "engineer-1-restart", "registered by another session")
 	})
 }
 
