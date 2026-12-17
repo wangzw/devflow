@@ -164,7 +164,7 @@ type Outage struct {
 - `Worktrees` 不含克隆的主工作树，也不含目录已经不在的。正在变基的 worktree，git 显示为没有检出分支，`Branch` 写正在变基的那个分支，否则解决冲突期间它会被当成没有对应的条目。其余没有检出分支的，`Branch` 为空。
 - `PullRequests` 只含开着的。来自其他仓库的 PR，`Branch` 写作 `owner:branch`，不会与本仓库的同名分支混淆。
 - `ReadAt` 是各来源在本次启动之后最近读成功的那一轮开始读取的时刻，值为空表示还没有读成功过。不取读完的时刻，因为一轮里先读到的内容可能比读完的时刻早很多，使用方要靠它判断快照是不是在某个时刻之后读的。
-- `ChangedAt` 只在这一处的末端变为另一个提交时更新，供对账区分送审之前就在那里的末端和送审之后的新提交（REQ-reconcile-010）。
+- `ChangedAt` 只在这一处的末端变为另一个提交时更新，供对账区分送审之前就在那里的末端和送审之后的新提交（REQ-reconcile-010）。保存的 `ChangedAt` 晚于现在的改为现在，末端没有变也一样；`AppearedAt` 不因此改变。
 - `TargetCommits` 是登记目标分支之后看到进入它、现在还在上面的提交。
 - `Outages` 列出与 `since` 之后有重叠的时段。
 
@@ -320,7 +320,7 @@ stateDiagram-v2
 
 用户搬动过仓库的，用新路径再登记一次：登记时，项目里用户登记过而目录已经不在的克隆一起去掉。这里目录不在也包括路径本身或它的上级已经变成普通文件；因为权限查看不了的保留。仓库改名之后，`origin` 仍是旧名字的克隆要由用户改掉，否则从它里面启动的会话得到的是没有登记过的项目名。
 
-`Register` 和 `Locate` 都用 git 的公共目录找到克隆，所以从任何一个 worktree 登记，得到的都是同一个克隆。目录在子模块里时，`Clone` 给出主仓库下的 `.git/modules/<名字>`，同一个子模块的各个子目录都得到这个路径，后面读远端和 worktree 都用它。目录不在了的克隆，按登记的来历分别处理：用户登记的算 `clone` 读失败；会话带来的自动去掉，会话再登记时会重新加入。登记的克隆不在时，`remote` 也读失败。
+`Register` 和 `Locate` 都用 git 的公共目录找到克隆，所以从任何一个 worktree 登记，得到的都是同一个克隆。目录在子模块里时，`Clone` 给出主仓库下的 `.git/modules/<名字>`，同一个子模块的各个子目录都得到这个路径，后面读远端和 worktree 都用它。目录不在了的克隆，按登记的来历分别处理：用户登记的算 `clone` 读失败；会话带来的自动去掉，会话再登记时会重新加入。登记的克隆不在时，`remote` 也读失败。子模块克隆的检出目录（`core.worktree` 指向的目录）已经不在的，也算目录已经不在：会话带来的自动去掉并写一条日志，会话再登记时会重新加入；是登记的克隆时，`clone` 读失败，`detail` 写明检出目录不在。
 
 ### 一轮观察
 
@@ -456,7 +456,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 `Outages` 的 `detail` 是最近一次失败的原因，用中文写明读不到什么，不出现内部错误码和只供日志的底层原因，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
 
-后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable` 和 `SegmentCommits` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。这些时限都用注入的时钟计时。
+后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable` 和 `SegmentCommits` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“超时（30 秒）”或“超时（2 分钟）”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
 
 全部读取都可以重复。
 
@@ -473,7 +473,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 |---|---|---|
 | 登记项目和克隆 | 已实现 | `internal/external/register.go`、`internal/external/projects.go`、`internal/external/origin.go` |
 | 观察 GitHub | 已实现 | `internal/external/issues.go`、`internal/external/comments.go`、`internal/external/pulls.go` |
-| 观察远端和克隆 | 未实现 | — |
+| 观察远端和克隆 | 已实现 | `internal/external/remote.go`、`internal/external/clones.go`、`internal/external/target.go` |
 | 目标分支的 CI | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 查提交和合并段 | 已实现 | `internal/external/resolve.go`、`internal/external/commits.go`、`internal/external/fetch.go` |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
