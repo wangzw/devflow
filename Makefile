@@ -1,4 +1,6 @@
-.PHONY: check check-skill check-docs check-repo check-go perf check-commits release-binaries \
+.PHONY: check check-skill check-docs check-repo check-go check-go-static \
+	check-go-external check-go-ledger check-go-scenarios check-go-l2 check-go-services check-go-perf-notice \
+	perf check-commits release-binaries \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
 
@@ -36,7 +38,15 @@ check-repo:
 	fi
 	tools/check-coverage.py
 
-check-go:
+check-go: check-go-static
+	@pkgs="$$(go list ./... | grep -v '/internal/testkit/perf')" || exit 1; \
+	go test -race -count=1 $(GO_TEST_FLAGS) $$pkgs
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
+	go test -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
+	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeList$$'
+
+# CI runs the check-go-* targets as parallel jobs; check-go remains the full local check.
+check-go-static:
 	@files="$$(git ls-files --cached --others --exclude-standard -- '*.go')" || exit 1; \
 	existing=""; \
 	for file in $$files; do \
@@ -55,8 +65,23 @@ check-go:
 	golangci-lint run
 	go build ./...
 	go vet -tags perf ./internal/testkit/perf/...
-	@pkgs="$$(go list ./... | grep -v '/internal/testkit/perf')" || exit 1; \
-	go test -race -count=1 $(GO_TEST_FLAGS) $$pkgs
+
+check-go-external:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/external/...
+
+check-go-ledger:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/ledger/... ./internal/reconcile/... ./internal/dbtx/...
+
+check-go-scenarios:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/scenarios/...
+
+check-go-l2:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock
+
+check-go-services:
+	go test -race -count=1 $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host/... ./internal/notify/... ./internal/session ./internal/testkit/browser ./internal/worker
+
+check-go-perf-notice:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
 	go test -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
 	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeList$$'
