@@ -1,0 +1,2187 @@
+package dashboard
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+var dataNow = time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+type dataCall struct {
+	method string
+	tx     *gorm.DB
+}
+
+type dataCallLog struct {
+	mu    sync.Mutex
+	calls []dataCall
+}
+
+func (l *dataCallLog) add(method string, tx *gorm.DB) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, dataCall{method: method, tx: tx})
+}
+
+func (l *dataCallLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = nil
+}
+
+func (l *dataCallLog) snapshot() []dataCall {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]dataCall(nil), l.calls...)
+}
+
+func (l *dataCallLog) counts() map[string]int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(map[string]int)
+	for _, c := range l.calls {
+		out[c.method]++
+	}
+	return out
+}
+
+func (l *dataCallLog) count(method string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, c := range l.calls {
+		if c.method == method {
+			n++
+		}
+	}
+	return n
+}
+
+type dataFakeExternal struct {
+	external.Service
+	log       *dataCallLog
+	projects  []external.Project
+	errList   error
+	errFind   error
+	findNames []string
+}
+
+func (f *dataFakeExternal) List(tx *gorm.DB) ([]external.Project, error) {
+	f.log.add("external.List", tx)
+	if f.errList != nil {
+		return nil, f.errList
+	}
+	return append([]external.Project(nil), f.projects...), nil
+}
+
+func (f *dataFakeExternal) Find(tx *gorm.DB, name string) (external.Project, error) {
+	f.log.add("external.Find", tx)
+	f.findNames = append(f.findNames, name)
+	if f.errFind != nil {
+		return external.Project{}, f.errFind
+	}
+	for _, p := range f.projects {
+		if strings.EqualFold(p.Name, name) {
+			return p, nil
+		}
+	}
+	return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+}
+
+type dataFakeSession struct {
+	session.Service
+	log      *dataCallLog
+	sessions []session.Session
+	errAll   error
+}
+
+func (f *dataFakeSession) All(tx *gorm.DB) ([]session.Session, error) {
+	f.log.add("session.All", tx)
+	if f.errAll != nil {
+		return nil, f.errAll
+	}
+	return append([]session.Session(nil), f.sessions...), nil
+}
+
+type dataFakeReconcile struct {
+	reconcile.Service
+	log             *dataCallLog
+	anomalies       []reconcile.Anomaly
+	errCurrent      error
+	currentProjects [][]external.ProjectID
+	currentItems    []*ledger.ItemID
+}
+
+func (f *dataFakeReconcile) Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]reconcile.Anomaly, error) {
+	f.log.add("reconcile.Current", tx)
+	f.currentProjects = append(f.currentProjects, append([]external.ProjectID(nil), projects...))
+	f.currentItems = append(f.currentItems, item)
+	if f.errCurrent != nil {
+		return nil, f.errCurrent
+	}
+	allowed := make(map[external.ProjectID]bool, len(projects))
+	for _, id := range projects {
+		allowed[id] = true
+	}
+	var out []reconcile.Anomaly
+	for _, anomaly := range f.anomalies {
+		if !allowed[anomaly.Project] {
+			continue
+		}
+		if item != nil && (anomaly.Item == nil || *anomaly.Item != *item) {
+			continue
+		}
+		out = append(out, anomaly)
+	}
+	return out, nil
+}
+
+type dataFakeEvent struct {
+	project external.ProjectID
+	record  ledger.EventRecord
+}
+
+type dataFakeMetric struct {
+	project external.ProjectID
+	metric  ledger.Metric
+}
+
+type dataEventsSinceCall struct {
+	project external.ProjectID
+	events  []ledger.Event
+	since   time.Time
+}
+
+type dataUsualCall struct {
+	project external.ProjectID
+	kind    ledger.Kind
+	from    ledger.Event
+	to      []ledger.Event
+}
+
+type dataFakeLedger struct {
+	ledger.Service
+	log           *dataCallLog
+	items         []ledger.Item
+	summaries     map[ledger.ItemID]string
+	events        []dataFakeEvent
+	blocked       map[ledger.ItemID]*ledger.Blocking
+	pendings      []ledger.Pending
+	decisions     []ledger.Decision
+	metrics       []dataFakeMetric
+	usual         map[dataUsualKey]dataUsualResult
+	lastRecorded  map[session.SessionID]time.Time
+	errList       error
+	errGet        error
+	errSummary    error
+	errEventsFrom error
+	errBlocked    error
+	errPendings   error
+	errDecisions  error
+	errMetrics    error
+	errUsual      error
+	errLastRecord error
+
+	listFilters       []ledger.Filter
+	pendingFilters    []ledger.Filter
+	decisionFilters   []ledger.Filter
+	metricFilters     []ledger.Filter
+	eventsSinceCalls  []dataEventsSinceCall
+	usualCalls        []dataUsualCall
+	summaryCalls      []ledger.ItemID
+	blockedCalls      []ledger.ItemID
+	getCalls          []ledger.ItemID
+	lastRecordedCalls []session.SessionID
+}
+
+func (f *dataFakeLedger) List(tx *gorm.DB, filter ledger.Filter) ([]ledger.Item, error) {
+	f.log.add("ledger.List", tx)
+	f.listFilters = append(f.listFilters, filter)
+	if f.errList != nil {
+		return nil, f.errList
+	}
+	var out []ledger.Item
+	for _, item := range f.items {
+		if filter.Project != 0 && item.Project != filter.Project {
+			continue
+		}
+		if len(filter.Kinds) > 0 && !dataHasKind(filter.Kinds, item.Kind) {
+			continue
+		}
+		if filter.Parent != 0 && item.Parent != filter.Parent {
+			continue
+		}
+		if filter.Ended != nil && item.Ended != *filter.Ended {
+			continue
+		}
+		if !filter.EndedSince.IsZero() && (!item.Ended || item.EndedAt.Before(filter.EndedSince)) {
+			continue
+		}
+		if filter.Owner != 0 && item.Owner != filter.Owner {
+			continue
+		}
+		if filter.Assignee != 0 && item.Assignee != filter.Assignee {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (f *dataFakeLedger) Get(tx *gorm.DB, id ledger.ItemID) (ledger.Item, error) {
+	f.log.add("ledger.Get", tx)
+	f.getCalls = append(f.getCalls, id)
+	if f.errGet != nil {
+		return ledger.Item{}, f.errGet
+	}
+	for _, item := range f.items {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return ledger.Item{}, apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+}
+
+func (f *dataFakeLedger) Summary(tx *gorm.DB, id ledger.ItemID) (string, error) {
+	f.log.add("ledger.Summary", tx)
+	f.summaryCalls = append(f.summaryCalls, id)
+	if f.errSummary != nil {
+		return "", f.errSummary
+	}
+	return f.summaries[id], nil
+}
+
+func (f *dataFakeLedger) EventsSince(tx *gorm.DB, project external.ProjectID, events []ledger.Event, since time.Time) ([]ledger.EventRecord, error) {
+	f.log.add("ledger.EventsSince", tx)
+	f.eventsSinceCalls = append(f.eventsSinceCalls, dataEventsSinceCall{
+		project: project,
+		events:  append([]ledger.Event(nil), events...),
+		since:   since,
+	})
+	if f.errEventsFrom != nil {
+		return nil, f.errEventsFrom
+	}
+	var out []ledger.EventRecord
+	for _, event := range f.events {
+		if event.project != project {
+			continue
+		}
+		matched := false
+		for _, want := range events {
+			if event.record.Event == want {
+				matched = true
+				break
+			}
+		}
+		if !matched || event.record.At.Before(since) {
+			continue
+		}
+		out = append(out, event.record)
+	}
+	return out, nil
+}
+
+func (f *dataFakeLedger) Blocked(tx *gorm.DB, id ledger.ItemID) (*ledger.Blocking, error) {
+	f.log.add("ledger.Blocked", tx)
+	f.blockedCalls = append(f.blockedCalls, id)
+	if f.errBlocked != nil {
+		return nil, f.errBlocked
+	}
+	return f.blocked[id], nil
+}
+
+func (f *dataFakeLedger) Pendings(tx *gorm.DB, filter ledger.Filter) ([]ledger.Pending, error) {
+	f.log.add("ledger.Pendings", tx)
+	f.pendingFilters = append(f.pendingFilters, filter)
+	if f.errPendings != nil {
+		return nil, f.errPendings
+	}
+	var out []ledger.Pending
+	for _, pending := range f.pendings {
+		if filter.Project != 0 && pending.Project != filter.Project {
+			continue
+		}
+		if filter.Item != 0 && pending.Item != filter.Item {
+			continue
+		}
+		if filter.Pending != 0 && pending.ID != filter.Pending {
+			continue
+		}
+		if filter.Unresolved && (pending.Resolution != "" || !pending.ResolvedAt.IsZero()) {
+			continue
+		}
+		if !filter.Since.IsZero() && pending.RaisedAt.Before(filter.Since) {
+			continue
+		}
+		out = append(out, pending)
+	}
+	return out, nil
+}
+
+func (f *dataFakeLedger) Decisions(tx *gorm.DB, filter ledger.Filter) ([]ledger.Decision, error) {
+	f.log.add("ledger.Decisions", tx)
+	f.decisionFilters = append(f.decisionFilters, filter)
+	if f.errDecisions != nil {
+		return nil, f.errDecisions
+	}
+	var out []ledger.Decision
+	for _, decision := range f.decisions {
+		if filter.Project != 0 && decision.Project != filter.Project {
+			continue
+		}
+		if filter.Item != 0 && decision.Item != filter.Item {
+			continue
+		}
+		if !filter.Since.IsZero() && decision.At.Before(filter.Since) {
+			continue
+		}
+		out = append(out, decision)
+	}
+	return out, nil
+}
+
+func (f *dataFakeLedger) Metrics(tx *gorm.DB, filter ledger.Filter) ([]ledger.Metric, error) {
+	f.log.add("ledger.Metrics", tx)
+	f.metricFilters = append(f.metricFilters, filter)
+	if f.errMetrics != nil {
+		return nil, f.errMetrics
+	}
+	var out []ledger.Metric
+	for _, entry := range f.metrics {
+		metric := entry.metric
+		if filter.Project != 0 && entry.project != filter.Project {
+			continue
+		}
+		if len(filter.Kinds) > 0 && !dataHasKind(filter.Kinds, metric.Kind) {
+			continue
+		}
+		if filter.Item != 0 && metric.Item != filter.Item {
+			continue
+		}
+		if !filter.Since.IsZero() && metric.At.Before(filter.Since) {
+			continue
+		}
+		if filter.MetricName != "" {
+			if strings.HasSuffix(filter.MetricName, "..") {
+				if !strings.HasPrefix(metric.Name, filter.MetricName) {
+					continue
+				}
+			} else if metric.Name != filter.MetricName {
+				continue
+			}
+		}
+		out = append(out, metric)
+	}
+	return out, nil
+}
+
+func (f *dataFakeLedger) Usual(tx *gorm.DB, project external.ProjectID, kind ledger.Kind, from ledger.Event, to []ledger.Event) (time.Duration, int, error) {
+	f.log.add("ledger.Usual", tx)
+	f.usualCalls = append(f.usualCalls, dataUsualCall{
+		project: project,
+		kind:    kind,
+		from:    from,
+		to:      append([]ledger.Event(nil), to...),
+	})
+	if f.errUsual != nil {
+		return 0, 0, f.errUsual
+	}
+	result := f.usual[dataUsualKey{project: project, kind: kind, from: from}]
+	return result.median, result.count, nil
+}
+
+func (f *dataFakeLedger) LastRecorded(tx *gorm.DB, id session.SessionID) (time.Time, error) {
+	f.log.add("ledger.LastRecorded", tx)
+	f.lastRecordedCalls = append(f.lastRecordedCalls, id)
+	if f.errLastRecord != nil {
+		return time.Time{}, f.errLastRecord
+	}
+	return f.lastRecorded[id], nil
+}
+
+func dataHasKind(kinds []ledger.Kind, kind ledger.Kind) bool {
+	for _, k := range kinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+type dataFixture struct {
+	db     *gorm.DB
+	ext    *dataFakeExternal
+	sess   *dataFakeSession
+	led    *dataFakeLedger
+	rec    *dataFakeReconcile
+	log    *dataCallLog
+	reader *reader
+	now    time.Time
+	lastTx *gorm.DB
+}
+
+func dataNewFixture(t *testing.T, projects []external.Project) *dataFixture {
+	t.Helper()
+	db := dbtest.Open(t)
+	log := &dataCallLog{}
+	ext := &dataFakeExternal{log: log, projects: projects}
+	sess := &dataFakeSession{log: log}
+	led := &dataFakeLedger{log: log}
+	rec := &dataFakeReconcile{log: log}
+	r := &reader{
+		external:  ext,
+		session:   sess,
+		ledger:    led,
+		reconcile: rec,
+		loc:       time.Local,
+	}
+	return &dataFixture{
+		db:     db,
+		ext:    ext,
+		sess:   sess,
+		led:    led,
+		rec:    rec,
+		log:    log,
+		reader: r,
+		now:    dataNow,
+	}
+}
+
+func (f *dataFixture) tryRead(t *testing.T, project string) (response, error) {
+	t.Helper()
+	now := testclock.New(f.now).Now()
+	var resp response
+	var readErr error
+	var txUsed *gorm.DB
+	err := dbtx.Read(t.Context(), f.db, func(tx *gorm.DB) error {
+		txUsed = tx
+		resp, readErr = f.reader.read(tx, project, now)
+		return readErr
+	})
+	f.lastTx = txUsed
+	if err != nil {
+		return response{}, err
+	}
+	return resp, nil
+}
+
+func (f *dataFixture) readOK(t *testing.T, project string) response {
+	t.Helper()
+	f.log.reset()
+	resp, err := f.tryRead(t, project)
+	if err != nil {
+		t.Fatalf("read(%q): %v", project, err)
+	}
+	dataAssertCallsUseTx(t, f)
+	return resp
+}
+
+func dataAssertCallsUseTx(t *testing.T, f *dataFixture) {
+	t.Helper()
+	calls := f.log.snapshot()
+	if len(calls) == 0 {
+		t.Fatal("no fake calls recorded")
+	}
+	if f.lastTx == nil {
+		t.Fatal("read did not run inside a transaction")
+	}
+	for _, call := range calls {
+		if call.tx != f.lastTx {
+			t.Errorf("%s used tx %p, want %p", call.method, call.tx, f.lastTx)
+		}
+	}
+}
+
+func dataFindTask(t *testing.T, view activeView, id ledger.ItemID) taskEntry {
+	t.Helper()
+	for _, task := range view.Tasks {
+		if task.Item.ID == id {
+			return task
+		}
+	}
+	t.Fatalf("task %d not in active.tasks", id)
+	return taskEntry{}
+}
+
+func dataFindUnit(t *testing.T, view activeView, id ledger.ItemID) unitEntry {
+	t.Helper()
+	for _, unit := range view.Units {
+		if unit.Item.ID == id {
+			return unit
+		}
+	}
+	for _, task := range view.Tasks {
+		for _, unit := range task.Units {
+			if unit.Item.ID == id {
+				return unit
+			}
+		}
+	}
+	t.Fatalf("unit %d not in active", id)
+	return unitEntry{}
+}
+
+func dataUnitIDs(entries wireSlice[unitEntry]) []ledger.ItemID {
+	out := make([]ledger.ItemID, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.Item.ID)
+	}
+	return out
+}
+
+func dataTaskIDs(entries wireSlice[taskEntry]) []ledger.ItemID {
+	out := make([]ledger.ItemID, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.Item.ID)
+	}
+	return out
+}
+
+func dataProjectItemIDs(entries wireSlice[projectItemView]) []ledger.ItemID {
+	out := make([]ledger.ItemID, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.Item.ID)
+	}
+	return out
+}
+
+func dataFindSession(t *testing.T, entries wireSlice[sessionEntry], name string) sessionEntry {
+	t.Helper()
+	for _, entry := range entries {
+		if entry.Name == name {
+			return entry
+		}
+	}
+	t.Fatalf("session %q not listed", name)
+	return sessionEntry{}
+}
+
+func dataAssertTime(t *testing.T, name string, got, want time.Time) {
+	t.Helper()
+	local := clock.Local(want)
+	if !got.Equal(local) {
+		t.Errorf("%s = %v, want %v", name, got, local)
+	}
+	if got.Location() != time.Local {
+		t.Errorf("%s location = %v, want time.Local (%v)", name, got.Location(), time.Local)
+	}
+}
+
+func dataAssertPtrTime(t *testing.T, name string, got *time.Time, want time.Time) {
+	t.Helper()
+	if got == nil {
+		t.Errorf("%s = nil, want %v", name, clock.Local(want))
+		return
+	}
+	dataAssertTime(t, name, *got, want)
+}
+
+func dataAssertPtrString(t *testing.T, name string, got *string, want string) {
+	t.Helper()
+	if got == nil {
+		t.Errorf("%s = nil, want %q", name, want)
+		return
+	}
+	if *got != want {
+		t.Errorf("%s = %q, want %q", name, *got, want)
+	}
+}
+
+func dataAssertPtrInt64(t *testing.T, name string, got *int64, want int64) {
+	t.Helper()
+	if got == nil {
+		t.Errorf("%s = nil, want %d", name, want)
+		return
+	}
+	if *got != want {
+		t.Errorf("%s = %d, want %d", name, *got, want)
+	}
+}
+
+func dataAssertBlocked(t *testing.T, name string, got wireSlice[blockedEntry], want []blockedEntry) {
+	t.Helper()
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if !reflect.DeepEqual([]blockedEntry(got), want) {
+		t.Errorf("%s = %#v, want %#v", name, []blockedEntry(got), want)
+	}
+}
+
+func dataAssertStrings(t *testing.T, name string, got wireSlice[string], want []string) {
+	t.Helper()
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if !reflect.DeepEqual([]string(got), want) {
+		t.Errorf("%s = %#v, want %#v", name, []string(got), want)
+	}
+}
+
+func dataAssertItem(t *testing.T, name string, got itemView, want itemView) {
+	t.Helper()
+	if got.ID != want.ID || got.Kind != want.Kind || got.Title != want.Title || got.Status != want.Status {
+		t.Errorf("%s = %+v, want %+v", name, got, want)
+	}
+	switch {
+	case want.Issue == nil && got.Issue != nil:
+		t.Errorf("%s.Issue = %q, want nil", name, *got.Issue)
+	case want.Issue != nil && got.Issue == nil:
+		t.Errorf("%s.Issue = nil, want %q", name, *want.Issue)
+	case want.Issue != nil && *got.Issue != *want.Issue:
+		t.Errorf("%s.Issue = %q, want %q", name, *got.Issue, *want.Issue)
+	}
+}
+
+func dataAssertFilterProjects(t *testing.T, name string, projects []external.ProjectID) {
+	t.Helper()
+	for i, id := range projects {
+		if id == 0 {
+			t.Errorf("%s[%d] has zero project", name, i)
+		}
+	}
+}
+
+// TestDataWalkthrough checks the walkthrough scenario across the waiting,
+// active, and anomaly sections.
+func TestDataWalkthrough(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-2 * time.Hour)},
+		{ID: 2, Name: "engineer-1", RegisteredAt: dataNow.Add(-2 * time.Hour)},
+		{ID: 3, Name: "engineer-2", RegisteredAt: dataNow.Add(-2 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{
+		{
+			ID: 9, Project: app.ID, Kind: ledger.KindTask, Title: "交付 Dashboard 网页", Issue: 9,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-4 * time.Hour),
+		},
+		{
+			ID: 11, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "已完成单元", Issue: 11,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
+		},
+		{
+			ID: 13, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "已完成单元二", Issue: 13,
+			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-20 * time.Hour), Ended: true, EndedAt: dataNow.Add(-20 * time.Hour),
+		},
+		{
+			ID: 12, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "实现网页文件嵌入", Issue: 12,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventBoarded,
+			StatusAt: dataNow.Add(-40 * time.Minute),
+		},
+		{
+			ID: 17, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "统计的走势图", Issue: 17,
+			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-80 * time.Minute),
+		},
+		{
+			ID: 18, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "网页端到端测试", Issue: 18,
+			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventDispatched,
+			StatusAt: dataNow.Add(-30 * time.Minute),
+		},
+		{
+			ID: 19, Parent: 9, Project: app.ID, Kind: ledger.KindUnit, Title: "部署测试环境核对", Issue: 19,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched,
+			StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 21, Project: app.ID, Kind: ledger.KindUnit, Title: "补齐端到端测试", Issue: 21,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+	}
+	f.led.summaries = map[ledger.ItemID]string{9: "6 个单元，2 个已落地"}
+	f.led.blocked = map[ledger.ItemID]*ledger.Blocking{
+		18: {
+			Step: ledger.StepStart,
+			Dependencies: []ledger.Dependency{{
+				On: 17, Until: ledger.EventLanded, Blocks: ledger.StepStart,
+			}},
+		},
+	}
+	f.led.pendings = []ledger.Pending{{
+		ID: 1, Project: app.ID, Item: 19, Kind: ledger.PendingDecision,
+		Question: "是否部署到测试环境", Context: "部署前的检查",
+		Options: []string{"部署到测试环境", "只在本地核对"}, Recommendation: "部署到测试环境",
+		RaisedBy: 1, RaisedAt: dataNow.Add(-3 * time.Hour),
+	}}
+	f.led.usual = map[dataUsualKey]dataUsualResult{
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventBoarded}: {median: 45 * time.Minute, count: 7},
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventStarted}: {median: time.Hour, count: 3},
+	}
+	f.rec.anomalies = []reconcile.Anomaly{{
+		ID: 1, Project: app.ID, Kind: reconcile.KindIssueUnrecorded,
+		Text: "issue example/app#57 没有登记", Since: dataNow.Add(-time.Hour),
+		Recipients: []session.SessionID{1},
+	}}
+
+	resp := f.readOK(t, "example/app")
+	dataAssertTime(t, "now", resp.Now, dataNow)
+	dataAssertStrings(t, "projects", resp.Projects, []string{"example/app"})
+	if len(resp.Waiting) != 1 {
+		t.Fatalf("waiting len = %d, want 1", len(resp.Waiting))
+	}
+	waiting := resp.Waiting[0]
+	if waiting.Project != "example/app" || waiting.ID != 1 || waiting.Kind != ledger.PendingDecision {
+		t.Errorf("waiting = %+v", waiting)
+	}
+	if waiting.Question != "是否部署到测试环境" || waiting.Context != "部署前的检查" ||
+		waiting.Recommendation != "部署到测试环境" || waiting.RaisedBy != "architect" {
+		t.Errorf("waiting fields = %+v", waiting)
+	}
+	dataAssertStrings(t, "waiting options", waiting.Options, []string{"部署到测试环境", "只在本地核对"})
+	dataAssertTime(t, "waiting raised_at", waiting.RaisedAt, dataNow.Add(-3*time.Hour))
+	if waiting.Item == nil {
+		t.Fatal("waiting item = nil")
+	}
+	dataAssertItem(t, "waiting item", *waiting.Item, itemView{
+		ID: 19, Kind: ledger.KindUnit, Title: "部署测试环境核对", Issue: dataStrPtr("example/app#19"), Status: "已派发",
+	})
+
+	if len(resp.Active.Tasks) != 1 {
+		t.Fatalf("active.tasks len = %d, want 1", len(resp.Active.Tasks))
+	}
+	task := resp.Active.Tasks[0]
+	if task.Project != "example/app" || task.Summary != "6 个单元，2 个已落地" {
+		t.Errorf("task = %+v", task)
+	}
+	dataAssertPtrString(t, "task owner", task.Owner, "architect")
+	dataAssertItem(t, "task item", task.Item, itemView{
+		ID: 9, Kind: ledger.KindTask, Title: "交付 Dashboard 网页", Issue: dataStrPtr("example/app#9"), Status: "已建立",
+	})
+	if got := dataUnitIDs(task.Units); !reflect.DeepEqual(got, []ledger.ItemID{12, 17, 18, 19}) {
+		t.Errorf("task units = %v, want [12 17 18 19]", got)
+	}
+
+	unit12 := dataFindUnit(t, resp.Active, 12)
+	if unit12.Project != "example/app" || unit12.SessionRole != sessionRoleAssignee {
+		t.Errorf("unit12 = %+v", unit12)
+	}
+	dataAssertItem(t, "unit12 item", unit12.Item, itemView{
+		ID: 12, Kind: ledger.KindUnit, Title: "实现网页文件嵌入", Issue: dataStrPtr("example/app#12"), Status: "已上车",
+	})
+	dataAssertPtrString(t, "unit12 session", unit12.Session, "engineer-1")
+	dataAssertTime(t, "unit12 status_at", unit12.StatusAt, dataNow.Add(-40*time.Minute))
+	dataAssertPtrInt64(t, "unit12 usual_seconds", unit12.UsualSeconds, 2700)
+	if unit12.UsualCount != 7 {
+		t.Errorf("unit12 usual_count = %d, want 7", unit12.UsualCount)
+	}
+	dataAssertBlocked(t, "unit12 blocked", unit12.Blocked, nil)
+
+	unit17 := dataFindUnit(t, resp.Active, 17)
+	dataAssertItem(t, "unit17 item", unit17.Item, itemView{
+		ID: 17, Kind: ledger.KindUnit, Title: "统计的走势图", Issue: dataStrPtr("example/app#17"), Status: "进行中",
+	})
+	dataAssertPtrString(t, "unit17 session", unit17.Session, "engineer-2")
+	dataAssertTime(t, "unit17 status_at", unit17.StatusAt, dataNow.Add(-80*time.Minute))
+	if unit17.UsualSeconds != nil || unit17.UsualCount != 3 {
+		t.Errorf("unit17 usual = %v/%d, want nil/3", unit17.UsualSeconds, unit17.UsualCount)
+	}
+
+	unit18 := dataFindUnit(t, resp.Active, 18)
+	dataAssertItem(t, "unit18 item", unit18.Item, itemView{
+		ID: 18, Kind: ledger.KindUnit, Title: "网页端到端测试", Issue: dataStrPtr("example/app#18"), Status: "已派发",
+	})
+	dataAssertPtrString(t, "unit18 session", unit18.Session, "engineer-2")
+	dataAssertBlocked(t, "unit18 blocked", unit18.Blocked, []blockedEntry{
+		{Kind: blockedKindDependency, Text: "等单元 17 落地"},
+	})
+
+	unit19 := dataFindUnit(t, resp.Active, 19)
+	dataAssertItem(t, "unit19 item", unit19.Item, itemView{
+		ID: 19, Kind: ledger.KindUnit, Title: "部署测试环境核对", Issue: dataStrPtr("example/app#19"), Status: "已派发",
+	})
+	dataAssertPtrString(t, "unit19 session", unit19.Session, "engineer-1")
+	dataAssertBlocked(t, "unit19 blocked", unit19.Blocked, []blockedEntry{
+		{Kind: blockedKindPending, Text: "等人决定：是否部署到测试环境"},
+	})
+
+	if len(resp.Active.Units) != 1 || resp.Active.Units[0].Item.ID != 21 {
+		t.Fatalf("active.units = %+v, want unit 21", resp.Active.Units)
+	}
+	unit21 := resp.Active.Units[0]
+	if unit21.Project != "example/app" || unit21.SessionRole != sessionRoleAssignee || unit21.UsualSeconds != nil || unit21.UsualCount != 3 {
+		t.Errorf("unit21 = %+v", unit21)
+	}
+	dataAssertItem(t, "unit21 item", unit21.Item, itemView{
+		ID: 21, Kind: ledger.KindUnit, Title: "补齐端到端测试", Issue: dataStrPtr("example/app#21"), Status: "进行中",
+	})
+	dataAssertPtrString(t, "unit21 session", unit21.Session, "engineer-1")
+	dataAssertTime(t, "unit21 status_at", unit21.StatusAt, dataNow.Add(-2*time.Hour))
+	dataAssertBlocked(t, "unit21 blocked", unit21.Blocked, nil)
+
+	if len(resp.Anomalies) != 1 {
+		t.Fatalf("anomalies len = %d, want 1", len(resp.Anomalies))
+	}
+	anomaly := resp.Anomalies[0]
+	if anomaly.Project != "example/app" || anomaly.ID != 1 || anomaly.Kind != reconcile.KindIssueUnrecorded ||
+		anomaly.Item != nil || anomaly.Text != "issue example/app#57 没有登记" {
+		t.Errorf("anomaly = %+v", anomaly)
+	}
+	dataAssertTime(t, "anomaly since", anomaly.Since, dataNow.Add(-time.Hour))
+	dataAssertStrings(t, "anomaly recipients", anomaly.Recipients, []string{"architect"})
+
+	if got := dataUnitIDs(resp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{21}) {
+		t.Errorf("active.units IDs = %v, want [21]", got)
+	}
+	if len(resp.Finished) != 2 || resp.Finished[0].Item.ID != 13 || resp.Finished[1].Item.ID != 11 {
+		t.Errorf("finished = %+v, want [13 11]", resp.Finished)
+	}
+	if len(resp.Stats) != 1 || resp.Stats[0].Project != "example/app" {
+		t.Errorf("stats = %+v", resp.Stats)
+	}
+	if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, []string{"architect", "engineer-1", "engineer-2"}) {
+		t.Errorf("session names = %v", got)
+	}
+}
+
+func dataStrPtr(v string) *string { return &v }
+
+func dataSessionNames(entries wireSlice[sessionEntry]) []string {
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.Name)
+	}
+	return out
+}
+
+func newScopeFixture(t *testing.T) *dataFixture {
+	t.Helper()
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{other, app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer-a", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 3, Name: "engineer-b", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{
+		{
+			ID: 101, Project: app.ID, Kind: ledger.KindUnit, Title: "app unit", Issue: 101,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventReturned,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 201, Project: other.ID, Kind: ledger.KindUnit, Title: "other unit", Issue: 201,
+			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 102, Project: app.ID, Kind: ledger.KindUnit, Title: "app landed", Issue: 102,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
+		},
+		{
+			ID: 202, Project: other.ID, Kind: ledger.KindUnit, Title: "other landed", Issue: 202,
+			Owner: 1, Assignee: 3, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-48 * time.Hour), Ended: true, EndedAt: dataNow.Add(-48 * time.Hour),
+		},
+	}
+	f.led.items = append(f.led.items,
+		ledger.Item{
+			ID: 100, Project: app.ID, Kind: ledger.KindTask, Title: "app task", Issue: 100,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		ledger.Item{
+			ID: 200, Project: other.ID, Kind: ledger.KindTask, Title: "other task", Issue: 200,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+	)
+	f.led.pendings = []ledger.Pending{
+		{
+			ID: 1, Project: app.ID, Item: 101, Kind: ledger.PendingDecision,
+			Question: "app question", RaisedBy: 1, RaisedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 2, Project: other.ID, Item: 201, Kind: ledger.PendingBlocker,
+			Question: "other blocker", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+		},
+	}
+	item101 := ledger.ItemID(101)
+	f.rec.anomalies = []reconcile.Anomaly{
+		{
+			ID: 10, Project: app.ID, Kind: reconcile.KindOverdue, Item: &item101,
+			Text: "app anomaly", Since: dataNow.Add(-3 * time.Hour),
+			Recipients: []session.SessionID{2},
+		},
+		{
+			ID: 11, Project: other.ID, Kind: reconcile.KindExternalUnreadable,
+			Text: "other anomaly", Since: dataNow.Add(-2 * time.Hour),
+			Recipients: []session.SessionID{3},
+		},
+	}
+	f.led.decisions = []ledger.Decision{
+		{
+			ID: 1, Project: app.ID, Item: 101, Question: "app decision",
+			Options: []string{"A", "B"}, Choice: "A", Reason: "R", Undo: "U",
+			By: 1, At: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 2, Project: other.ID, Question: "other decision",
+			By: 3, At: dataNow.Add(-30 * time.Minute),
+		},
+	}
+	f.led.metrics = []dataFakeMetric{
+		{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "tokens", Value: 100, At: dataNow.Add(-time.Hour)},
+		},
+		{
+			project: other.ID,
+			metric:  ledger.Metric{Name: "tokens", Value: 200, At: dataNow.Add(-time.Hour)},
+		},
+	}
+	return f
+}
+
+// TestDataProjectScope checks that two projects are separated, that the
+// project parameter narrows every section while projects keeps all names, and
+// that an unknown project returns external.Find's error.
+func TestDataProjectScope(t *testing.T) {
+	t.Parallel()
+
+	t.Run("all projects", func(t *testing.T) {
+		t.Parallel()
+		f := newScopeFixture(t)
+		resp := f.readOK(t, "")
+
+		dataAssertStrings(t, "projects", resp.Projects, []string{"example/app", "owner/other"})
+		if len(resp.Waiting) != 2 || resp.Waiting[0].Project != "example/app" || resp.Waiting[0].ID != 1 ||
+			resp.Waiting[1].Project != "owner/other" || resp.Waiting[1].ID != 2 {
+			t.Errorf("waiting = %+v", resp.Waiting)
+		}
+		if len(resp.Active.Tasks) != 2 || resp.Active.Tasks[0].Project != "example/app" || resp.Active.Tasks[0].Item.ID != 100 ||
+			resp.Active.Tasks[1].Project != "owner/other" || resp.Active.Tasks[1].Item.ID != 200 {
+			t.Errorf("active.tasks = %+v", resp.Active.Tasks)
+		}
+		if len(resp.Active.Units) != 2 {
+			t.Fatalf("active.units = %+v", resp.Active.Units)
+		}
+		if resp.Active.Units[0].Project != "example/app" || resp.Active.Units[0].Item.ID != 101 ||
+			resp.Active.Units[1].Project != "owner/other" || resp.Active.Units[1].Item.ID != 201 {
+			t.Errorf("active.units = %+v", resp.Active.Units)
+		}
+		if len(resp.Anomalies) != 2 || resp.Anomalies[0].Project != "example/app" ||
+			resp.Anomalies[1].Project != "owner/other" || resp.Anomalies[1].Kind != reconcile.KindExternalUnreadable {
+			t.Errorf("anomalies = %+v", resp.Anomalies)
+		}
+		if len(resp.Stats) != 2 || resp.Stats[0].Project != "example/app" || resp.Stats[0].Tokens.Sum != 100 ||
+			resp.Stats[1].Project != "owner/other" || resp.Stats[1].Tokens.Sum != 200 {
+			t.Errorf("stats = %+v", resp.Stats)
+		}
+		if len(resp.Finished) != 2 || resp.Finished[0].Project != "example/app" || resp.Finished[0].Item.ID != 102 ||
+			resp.Finished[1].Project != "owner/other" || resp.Finished[1].Item.ID != 202 {
+			t.Errorf("finished = %+v", resp.Finished)
+		}
+		if len(resp.Decisions) != 2 || resp.Decisions[0].Project != "owner/other" || resp.Decisions[0].ID != 2 ||
+			resp.Decisions[1].Project != "example/app" || resp.Decisions[1].ID != 1 {
+			t.Errorf("decisions = %+v", resp.Decisions)
+		}
+		if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, []string{"architect", "engineer-a", "engineer-b"}) {
+			t.Errorf("sessions = %v", got)
+		}
+		architect := dataFindSession(t, resp.Sessions, "architect")
+		if got := dataProjectItemIDs(architect.OwnerUnits); !reflect.DeepEqual(got, []ledger.ItemID{101, 201}) {
+			t.Errorf("architect owner_units = %v", got)
+		}
+		if architect.OwnerUnits[0].Project != "example/app" || architect.OwnerUnits[1].Project != "owner/other" {
+			t.Errorf("architect owner unit projects = %+v", architect.OwnerUnits)
+		}
+		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
+		if got := dataProjectItemIDs(engineerA.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{101}) {
+			t.Errorf("engineer-a assignee_units = %v", got)
+		}
+		engineerB := dataFindSession(t, resp.Sessions, "engineer-b")
+		if got := dataProjectItemIDs(engineerB.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{201}) {
+			t.Errorf("engineer-b assignee_units = %v", got)
+		}
+
+		dataAssertFilterProjects(t, "listFilters", dataFilterProjects(f.led.listFilters))
+		dataAssertFilterProjects(t, "pendingFilters", dataFilterProjects(f.led.pendingFilters))
+		dataAssertFilterProjects(t, "decisionFilters", dataFilterProjects(f.led.decisionFilters))
+		dataAssertFilterProjects(t, "metricFilters", dataFilterProjects(f.led.metricFilters))
+		for _, filter := range f.led.pendingFilters {
+			if !filter.Unresolved {
+				t.Errorf("pending filter = %+v, want Unresolved", filter)
+			}
+		}
+		for _, filter := range f.led.decisionFilters {
+			if !filter.Since.Equal(dataNow.Add(-7 * 24 * time.Hour)) {
+				t.Errorf("decision Since = %v, want %v", filter.Since, dataNow.Add(-7*24*time.Hour))
+			}
+		}
+		for _, filter := range f.led.metricFilters {
+			if !filter.Since.Equal(dataNow.Add(-30 * 24 * time.Hour)) {
+				t.Errorf("metric Since = %v, want %v", filter.Since, dataNow.Add(-30*24*time.Hour))
+			}
+		}
+		if len(f.led.eventsSinceCalls) != 2 {
+			t.Fatalf("EventsSince calls = %d, want 2", len(f.led.eventsSinceCalls))
+		}
+		for _, call := range f.led.eventsSinceCalls {
+			if call.project == 0 || !reflect.DeepEqual(call.events, []ledger.Event{ledger.EventReturned}) ||
+				!call.since.Equal(dataNow.Add(-30*24*time.Hour)) {
+				t.Errorf("EventsSince call = %+v", call)
+			}
+		}
+		if len(f.rec.currentProjects) != 1 {
+			t.Fatalf("Current calls = %d, want 1", len(f.rec.currentProjects))
+		}
+		if !reflect.DeepEqual(f.rec.currentProjects[0], []external.ProjectID{appID(1), appID(2)}) {
+			t.Errorf("Current projects = %v", f.rec.currentProjects[0])
+		}
+	})
+
+	t.Run("one project", func(t *testing.T) {
+		t.Parallel()
+		f := newScopeFixture(t)
+		resp := f.readOK(t, "example/app")
+
+		dataAssertStrings(t, "projects", resp.Projects, []string{"example/app", "owner/other"})
+		if len(resp.Waiting) != 1 || resp.Waiting[0].Project != "example/app" || resp.Waiting[0].ID != 1 {
+			t.Errorf("waiting = %+v", resp.Waiting)
+		}
+		if len(resp.Active.Tasks) != 1 || resp.Active.Tasks[0].Project != "example/app" || resp.Active.Tasks[0].Item.ID != 100 {
+			t.Errorf("active.tasks = %+v", resp.Active.Tasks)
+		}
+		if len(resp.Active.Units) != 1 ||
+			resp.Active.Units[0].Project != "example/app" || resp.Active.Units[0].Item.ID != 101 {
+			t.Errorf("active.units = %+v", resp.Active.Units)
+		}
+		if len(resp.Anomalies) != 1 || resp.Anomalies[0].Project != "example/app" || resp.Anomalies[0].ID != 10 {
+			t.Errorf("anomalies = %+v", resp.Anomalies)
+		}
+		if len(resp.Stats) != 1 || resp.Stats[0].Project != "example/app" || resp.Stats[0].Tokens.Sum != 100 {
+			t.Errorf("stats = %+v", resp.Stats)
+		}
+		if len(resp.Finished) != 1 || resp.Finished[0].Project != "example/app" || resp.Finished[0].Item.ID != 102 {
+			t.Errorf("finished = %+v", resp.Finished)
+		}
+		if len(resp.Decisions) != 1 || resp.Decisions[0].Project != "example/app" || resp.Decisions[0].ID != 1 {
+			t.Errorf("decisions = %+v", resp.Decisions)
+		}
+		if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, []string{"architect", "engineer-a"}) {
+			t.Errorf("sessions = %v", got)
+		}
+		architect := dataFindSession(t, resp.Sessions, "architect")
+		if got := dataProjectItemIDs(architect.OwnerUnits); !reflect.DeepEqual(got, []ledger.ItemID{101}) {
+			t.Errorf("architect owner_units = %v", got)
+		}
+		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
+		if got := dataProjectItemIDs(engineerA.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{101}) {
+			t.Errorf("engineer-a assignee_units = %v", got)
+		}
+		if len(f.ext.findNames) != 1 || f.ext.findNames[0] != "example/app" {
+			t.Errorf("Find names = %v", f.ext.findNames)
+		}
+		for _, filter := range append(append(append([]ledger.Filter{}, f.led.listFilters...), f.led.pendingFilters...),
+			append(append([]ledger.Filter{}, f.led.decisionFilters...), f.led.metricFilters...)...) {
+			if filter.Project != 1 {
+				t.Errorf("filter project = %d, want 1 (%+v)", filter.Project, filter)
+			}
+		}
+		for _, call := range f.led.eventsSinceCalls {
+			if call.project != 1 {
+				t.Errorf("EventsSince project = %d, want 1", call.project)
+			}
+		}
+		if len(f.rec.currentProjects) != 1 || !reflect.DeepEqual(f.rec.currentProjects[0], []external.ProjectID{1}) {
+			t.Errorf("Current projects = %v", f.rec.currentProjects)
+		}
+	})
+
+	t.Run("unknown project", func(t *testing.T) {
+		t.Parallel()
+		f := newScopeFixture(t)
+		_, err := f.tryRead(t, "missing/repo")
+		if err == nil {
+			t.Fatal("read succeeded, want unknown-project error")
+		}
+		if code, ok := apperr.CodeOf(err); !ok || code != apperr.UnknownProject {
+			t.Errorf("error = %v, want code %s", err, apperr.UnknownProject)
+		}
+		dataAssertCallsUseTx(t, f)
+		calls := f.log.snapshot()
+		if len(calls) != 2 || calls[0].method != "external.List" || calls[1].method != "external.Find" {
+			t.Errorf("calls = %+v, want external.List then external.Find", calls)
+		}
+	})
+}
+
+func appID(v int64) external.ProjectID { return external.ProjectID(v) }
+
+func dataFilterProjects(filters []ledger.Filter) []external.ProjectID {
+	out := make([]external.ProjectID, 0, len(filters))
+	for _, filter := range filters {
+		out = append(out, filter.Project)
+	}
+	return out
+}
+
+// TestDataActiveStructure checks that an ended task with an active unit lists
+// both, and that units without a parent go to active.units.
+func TestDataActiveStructure(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "已结束任务", Issue: 10,
+			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-time.Hour),
+			Ended: true, EndedAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "已结束任务下的单元", Issue: 11,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 20, Project: app.ID, Kind: ledger.KindTask, Title: "进行中的任务", Issue: 20,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 21, Parent: 20, Project: app.ID, Kind: ledger.KindUnit, Title: "任务下的单元", Issue: 21,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 40, Project: app.ID, Kind: ledger.KindTask, Title: "没有单元的已结束任务", Issue: 40,
+			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-2 * time.Hour),
+			Ended: true, EndedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 30, Project: app.ID, Kind: ledger.KindUnit, Title: "没有任务的单元", Issue: 30,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+	}
+	f.led.summaries = map[ledger.ItemID]string{
+		10: "1 个单元，0 个已落地",
+		20: "1 个单元，0 个已落地",
+		40: "0 个单元",
+	}
+
+	resp := f.readOK(t, "example/app")
+	if got := dataTaskIDs(resp.Active.Tasks); !reflect.DeepEqual(got, []ledger.ItemID{10, 20}) {
+		t.Fatalf("active tasks = %v, want [10 20]", got)
+	}
+	endedTask := dataFindTask(t, resp.Active, 10)
+	if endedTask.Item.Status != "已完成" || len(endedTask.Units) != 1 || endedTask.Units[0].Item.ID != 11 {
+		t.Errorf("ended task = %+v", endedTask)
+	}
+	activeTask := dataFindTask(t, resp.Active, 20)
+	if activeTask.Item.Status != "已建立" || len(activeTask.Units) != 1 || activeTask.Units[0].Item.ID != 21 {
+		t.Errorf("active task = %+v", activeTask)
+	}
+	if got := dataUnitIDs(resp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{30}) {
+		t.Errorf("active.units = %v, want [30]", got)
+	}
+	if len(resp.Finished) != 2 || resp.Finished[0].Item.ID != 10 || resp.Finished[1].Item.ID != 40 {
+		t.Errorf("finished = %+v, want tasks 10 and 40", resp.Finished)
+	}
+	foundGet := false
+	for _, id := range f.led.getCalls {
+		if id == 10 {
+			foundGet = true
+		}
+	}
+	if !foundGet {
+		t.Errorf("Get calls = %v, want task 10 loaded", f.led.getCalls)
+	}
+}
+
+// TestDataUnitSessionAndUsual checks owner versus assignee session selection,
+// the five-record usual threshold, and that each project-status usual is
+// queried once.
+func TestDataUnitSessionAndUsual(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{other, app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "owner-session", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "assignee-session", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{
+		{
+			ID: 1, Project: app.ID, Kind: ledger.KindUnit, Title: "owner unit", Issue: 1,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 2, Project: app.ID, Kind: ledger.KindUnit, Title: "assignee unit", Issue: 2,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 3, Project: app.ID, Kind: ledger.KindUnit, Title: "assignee unit two", Issue: 3,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-3 * time.Hour),
+		},
+		{
+			ID: 5, Project: other.ID, Kind: ledger.KindUnit, Title: "other unit", Issue: 5,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "ownerless task", Issue: 10,
+			Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+	}
+	f.led.usual = map[dataUsualKey]dataUsualResult{
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventCreated}:   {median: 100 * time.Second, count: 4},
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventStarted}:   {median: 45 * time.Minute, count: 5},
+		{project: other.ID, kind: ledger.KindUnit, from: ledger.EventStarted}: {median: 10 * time.Minute, count: 5},
+	}
+
+	resp := f.readOK(t, "")
+	if len(resp.Active.Tasks) != 1 {
+		t.Fatalf("tasks = %+v", resp.Active.Tasks)
+	}
+	task := resp.Active.Tasks[0]
+	if task.Owner != nil || task.Item.ID != 10 || len(task.Units) != 0 {
+		t.Errorf("task = %+v", task)
+	}
+	if got := dataUnitIDs(resp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{1, 2, 3, 5}) {
+		t.Fatalf("active units = %v, want [1 2 3 5]", got)
+	}
+
+	unit1 := dataFindUnit(t, resp.Active, 1)
+	if unit1.SessionRole != sessionRoleOwner {
+		t.Errorf("unit1 role = %q, want owner", unit1.SessionRole)
+	}
+	dataAssertPtrString(t, "unit1 session", unit1.Session, "owner-session")
+	if unit1.UsualSeconds != nil || unit1.UsualCount != 4 {
+		t.Errorf("unit1 usual = %v/%d, want nil/4", unit1.UsualSeconds, unit1.UsualCount)
+	}
+
+	unit2 := dataFindUnit(t, resp.Active, 2)
+	if unit2.SessionRole != sessionRoleAssignee {
+		t.Errorf("unit2 role = %q, want assignee", unit2.SessionRole)
+	}
+	dataAssertPtrString(t, "unit2 session", unit2.Session, "assignee-session")
+	dataAssertPtrInt64(t, "unit2 usual_seconds", unit2.UsualSeconds, 2700)
+	if unit2.UsualCount != 5 {
+		t.Errorf("unit2 usual_count = %d, want 5", unit2.UsualCount)
+	}
+
+	unit3 := dataFindUnit(t, resp.Active, 3)
+	dataAssertPtrString(t, "unit3 session", unit3.Session, "assignee-session")
+	dataAssertPtrInt64(t, "unit3 usual_seconds", unit3.UsualSeconds, 2700)
+	if unit3.UsualCount != 5 {
+		t.Errorf("unit3 usual_count = %d, want 5", unit3.UsualCount)
+	}
+
+	unit5 := dataFindUnit(t, resp.Active, 5)
+	if unit5.Project != "owner/other" || unit5.SessionRole != sessionRoleAssignee {
+		t.Errorf("unit5 = %+v", unit5)
+	}
+	dataAssertPtrInt64(t, "unit5 usual_seconds", unit5.UsualSeconds, 600)
+	if unit5.UsualCount != 5 {
+		t.Errorf("unit5 usual_count = %d, want 5", unit5.UsualCount)
+	}
+
+	if len(f.led.usualCalls) != 3 {
+		t.Fatalf("Usual calls = %+v, want 3", f.led.usualCalls)
+	}
+	counts := make(map[dataUsualKey]int)
+	for _, call := range f.led.usualCalls {
+		if len(call.to) != 0 {
+			t.Errorf("Usual to = %v, want empty", call.to)
+		}
+		counts[dataUsualKey{project: call.project, kind: call.kind, from: call.from}]++
+	}
+	wantCounts := map[dataUsualKey]int{
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventCreated}:   1,
+		{project: app.ID, kind: ledger.KindUnit, from: ledger.EventStarted}:   1,
+		{project: other.ID, kind: ledger.KindUnit, from: ledger.EventStarted}: 1,
+	}
+	if !reflect.DeepEqual(counts, wantCounts) {
+		t.Errorf("Usual keys = %v, want %v", counts, wantCounts)
+	}
+}
+
+// TestDataBlocked checks dependency and pending blocked entries, their order
+// and text, cross-project dependencies, and that a unit ignores its parent
+// task's pendings.
+func TestDataBlocked(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{app, other})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Parent: 22, Project: app.ID, Kind: ledger.KindUnit, Title: "blocked unit", Issue: 10,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 22, Project: app.ID, Kind: ledger.KindTask, Title: "parent task", Issue: 22,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 23, Project: app.ID, Kind: ledger.KindWorkItem, Title: "work item 23",
+			Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 24, Project: other.ID, Kind: ledger.KindUnit, Title: "other unit", Issue: 24,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+	}
+	for _, id := range []int64{17, 18, 19, 20, 21, 26} {
+		f.led.items = append(f.led.items, ledger.Item{
+			ID: ledger.ItemID(id), Project: app.ID, Kind: ledger.KindUnit,
+			Title: "target unit", Issue: int(id), Owner: 1, Assignee: 2,
+			Dispatched: true, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+		})
+	}
+	f.led.blocked = map[ledger.ItemID]*ledger.Blocking{
+		10: {
+			Step: ledger.StepStart,
+			Dependencies: []ledger.Dependency{
+				{On: 24, Until: ledger.EventLanded, Blocks: ledger.StepStart},
+				{On: 22, Until: ledger.EventCompleted, Blocks: ledger.StepStart},
+				{On: 17, Until: ledger.EventStarted, Blocks: ledger.StepStart},
+				{On: 19, Until: ledger.EventApproved, Blocks: ledger.StepStart},
+				{On: 26, Until: ledger.EventLanded, Blocks: ledger.StepStart},
+				{On: 18, Until: ledger.EventSubmitted, Blocks: ledger.StepStart},
+				{On: 21, Until: ledger.EventLanded, Blocks: ledger.StepStart},
+				{On: 20, Until: ledger.EventBoarded, Blocks: ledger.StepStart},
+				{On: 23, Until: ledger.EventCompleted, Blocks: ledger.StepStart},
+				{On: 25, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: true},
+			},
+		},
+	}
+	f.led.pendings = []ledger.Pending{
+		{
+			ID: 7, Project: app.ID, Kind: ledger.PendingBlocker,
+			Question: "没有条目", RaisedAt: dataNow.Add(-5 * time.Hour),
+		},
+		{
+			ID: 6, Project: app.ID, Item: 10, Kind: ledger.PendingDecision,
+			Question: "已解决", RaisedBy: 1, RaisedAt: dataNow.Add(-30 * time.Minute),
+			Resolution: "done", ResolvedAt: dataNow.Add(-10 * time.Minute),
+		},
+		{
+			ID: 5, Project: app.ID, Item: 10, Kind: ledger.PendingDecision,
+			Question: "选哪个方案", Options: []string{"A", "B"}, RaisedBy: 1,
+			RaisedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 3, Project: app.ID, Item: 22, Kind: ledger.PendingBlocker,
+			Question: "任务的问题", RaisedBy: 1, RaisedAt: dataNow.Add(-3 * time.Hour),
+		},
+		{
+			ID: 2, Project: app.ID, Item: 10, Kind: ledger.PendingBlocker,
+			Question: "等权限", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 4, Project: app.ID, Item: 17, Kind: ledger.PendingDecision,
+			Question: "别人的", RaisedBy: 1, RaisedAt: dataNow.Add(-4 * time.Hour),
+		},
+	}
+
+	resp := f.readOK(t, "example/app")
+	unit10 := dataFindUnit(t, resp.Active, 10)
+	wantBlocked := []blockedEntry{
+		{Kind: blockedKindDependency, Text: "等单元 17 开工"},
+		{Kind: blockedKindDependency, Text: "等单元 18 送审"},
+		{Kind: blockedKindDependency, Text: "等单元 19 批准"},
+		{Kind: blockedKindDependency, Text: "等单元 20 上车"},
+		{Kind: blockedKindDependency, Text: "等单元 21 落地"},
+		{Kind: blockedKindDependency, Text: "等任务 22 完成"},
+		{Kind: blockedKindDependency, Text: "等工作项 23 完成"},
+		{Kind: blockedKindDependency, Text: "等 owner/other 的单元 24 落地"},
+		{Kind: blockedKindDependency, Text: "等单元 26 落地"},
+		{Kind: blockedKindPending, Text: "等人解决：等权限"},
+		{Kind: blockedKindPending, Text: "等人决定：选哪个方案"},
+	}
+	dataAssertBlocked(t, "unit10 blocked", unit10.Blocked, wantBlocked)
+
+	gotPending := make([]ledger.PendingID, 0, len(resp.Waiting))
+	for _, entry := range resp.Waiting {
+		gotPending = append(gotPending, entry.ID)
+	}
+	if !reflect.DeepEqual(gotPending, []ledger.PendingID{7, 4, 3, 5, 2}) {
+		t.Errorf("waiting IDs = %v, want [7 4 3 5 2]", gotPending)
+	}
+	noItem := resp.Waiting[0]
+	if noItem.Item != nil || noItem.RaisedBy != dataServiceName || noItem.Project != "example/app" {
+		t.Errorf("waiting without item = %+v", noItem)
+	}
+	if got := f.log.count("ledger.Pendings"); got != 1 {
+		t.Errorf("Pendings calls = %d, want 1", got)
+	}
+
+	getSet := make(map[ledger.ItemID]bool)
+	for _, id := range f.led.getCalls {
+		getSet[id] = true
+	}
+	if !getSet[23] || !getSet[24] {
+		t.Errorf("Get calls = %v, want items 23 and 24", f.led.getCalls)
+	}
+	if getSet[25] {
+		t.Errorf("Get called for met dependency target 25")
+	}
+}
+
+// TestDataAnomalies checks anomaly ordering, external-unreadable entries, and
+// item and recipient rendering.
+func TestDataAnomalies(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{app, other})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer-1", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 3, Name: "engineer-2", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{{
+		ID: 50, Project: app.ID, Kind: ledger.KindUnit, Title: "对应单元", Issue: 50,
+		Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventCompleted,
+		StatusAt: dataNow.Add(-30 * 24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-30 * 24 * time.Hour),
+	}}
+	item50 := ledger.ItemID(50)
+	f.rec.anomalies = []reconcile.Anomaly{
+		{
+			ID: 5, Project: other.ID, Kind: reconcile.KindExternalUnreadable,
+			Text: "读不到 GitHub", Since: dataNow.Add(-time.Hour),
+			Recipients: []session.SessionID{3},
+		},
+		{
+			ID: 4, Project: other.ID, Kind: reconcile.KindOverdue,
+			Text: "其他项目异常", Since: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 3, Project: app.ID, Kind: reconcile.KindOverdue, Item: &item50,
+			Text: "说明文字", Since: dataNow.Add(-2 * time.Hour),
+			Recipients: []session.SessionID{1, 2},
+		},
+		{
+			ID: 2, Project: app.ID, Kind: reconcile.KindIssueUnrecorded,
+			Text: "issue 没有登记", Since: dataNow.Add(-2 * time.Hour),
+			Recipients: []session.SessionID{2},
+		},
+		{
+			ID: 1, Project: other.ID, Kind: reconcile.KindRefUnrecorded,
+			Text: "分支没有登记", Since: dataNow.Add(-3 * time.Hour),
+			Recipients: []session.SessionID{1},
+		},
+	}
+
+	resp := f.readOK(t, "")
+	wantIDs := []reconcile.AnomalyID{1, 2, 3, 4, 5}
+	if len(resp.Anomalies) != len(wantIDs) {
+		t.Fatalf("anomalies = %+v", resp.Anomalies)
+	}
+	for i, id := range wantIDs {
+		if resp.Anomalies[i].ID != id {
+			t.Errorf("anomalies[%d].ID = %d, want %d (order %+v)", i, resp.Anomalies[i].ID, id, resp.Anomalies)
+		}
+	}
+	wantProjects := []string{"owner/other", "example/app", "example/app", "owner/other", "owner/other"}
+	for i, want := range wantProjects {
+		if resp.Anomalies[i].Project != want {
+			t.Errorf("anomalies[%d].Project = %q, want %q", i, resp.Anomalies[i].Project, want)
+		}
+	}
+	byID := make(map[reconcile.AnomalyID]anomalyEntry, len(resp.Anomalies))
+	for _, entry := range resp.Anomalies {
+		byID[entry.ID] = entry
+	}
+	if byID[5].Kind != reconcile.KindExternalUnreadable || byID[5].Item != nil {
+		t.Errorf("anomaly 5 = %+v", byID[5])
+	}
+	dataAssertStrings(t, "anomaly 5 recipients", byID[5].Recipients, []string{"engineer-2"})
+	if byID[4].Item != nil || len(byID[4].Recipients) != 0 {
+		t.Errorf("anomaly 4 = %+v", byID[4])
+	}
+	if byID[3].Item == nil {
+		t.Fatal("anomaly 3 item = nil")
+	}
+	dataAssertItem(t, "anomaly 3 item", *byID[3].Item, itemView{
+		ID: 50, Kind: ledger.KindUnit, Title: "对应单元", Issue: dataStrPtr("example/app#50"), Status: "已完成",
+	})
+	dataAssertStrings(t, "anomaly 3 recipients", byID[3].Recipients, []string{"architect", "engineer-1"})
+	dataAssertTime(t, "anomaly 1 since", byID[1].Since, dataNow.Add(-3*time.Hour))
+
+	if len(f.rec.currentProjects) != 1 || len(f.rec.currentItems) != 1 || f.rec.currentItems[0] != nil {
+		t.Errorf("Current calls = %v / %v", f.rec.currentProjects, f.rec.currentItems)
+	}
+}
+
+// TestDataFinishedAndDecisions checks the seven-day boundaries, withdrawn and
+// reopened finished items, decision ordering, and the service decision author.
+func TestDataFinishedAndDecisions(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{app, other})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	sevenDaysAgo := dataNow.Add(-7 * 24 * time.Hour)
+	f.led.items = []ledger.Item{
+		{
+			ID: 101, Project: app.ID, Kind: ledger.KindUnit, Title: "正好七天", Issue: 101,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: sevenDaysAgo, Ended: true, EndedAt: sevenDaysAgo,
+		},
+		{
+			ID: 102, Project: app.ID, Kind: ledger.KindUnit, Title: "早一秒", Issue: 102,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: sevenDaysAgo.Add(-time.Second), Ended: true, EndedAt: sevenDaysAgo.Add(-time.Second),
+		},
+		{
+			ID: 103, Project: app.ID, Kind: ledger.KindUnit, Title: "撤回", Issue: 103,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventWithdrawn,
+			StatusAt: dataNow.Add(-2 * time.Hour), Ended: true, EndedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 104, Project: other.ID, Kind: ledger.KindUnit, Title: "其他撤回", Issue: 104,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventWithdrawn,
+			StatusAt: dataNow.Add(-3 * time.Hour), Ended: true, EndedAt: dataNow.Add(-3 * time.Hour),
+		},
+		{
+			ID: 105, Project: other.ID, Kind: ledger.KindTask, Title: "其他任务", Issue: 105,
+			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-4 * time.Hour),
+			Ended: true, EndedAt: dataNow.Add(-4 * time.Hour),
+		},
+		{
+			ID: 106, Project: app.ID, Kind: ledger.KindUnit, Title: "重新开始", Issue: 106,
+			Owner: 1, Assignee: 2, Dispatched: false, Status: ledger.EventReopened,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 107, Project: app.ID, Kind: ledger.KindUnit, Title: "没有 issue", Issue: 0,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-5 * time.Hour), Ended: true, EndedAt: dataNow.Add(-5 * time.Hour),
+		},
+		{
+			ID: 109, Project: app.ID, Kind: ledger.KindUnit, Title: "同时一", Issue: 109,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
+		},
+		{
+			ID: 108, Project: other.ID, Kind: ledger.KindUnit, Title: "同时二", Issue: 108,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
+		},
+		{
+			ID: 110, Project: app.ID, Kind: ledger.KindWorkItem, Title: "结束的工作项", Issue: 110,
+			Owner: 1, Status: ledger.EventCompleted, StatusAt: dataNow.Add(-90 * time.Minute),
+			Ended: true, EndedAt: dataNow.Add(-90 * time.Minute),
+		},
+	}
+	f.led.decisions = []ledger.Decision{
+		{
+			ID: 1, Project: app.ID, Item: 109, Question: "七天边界",
+			Options: []string{"是", "否"}, Choice: "是", Reason: "理由", Undo: "办法",
+			By: 1, At: sevenDaysAgo,
+		},
+		{ID: 2, Project: app.ID, Question: "太早", By: 1, At: sevenDaysAgo.Add(-time.Second)},
+		{ID: 3, Project: other.ID, Question: "其他项目", At: dataNow.Add(-time.Hour)},
+		{
+			ID: 4, Project: app.ID, Question: "最近", Options: []string{"A", "B"},
+			Choice: "B", Reason: "R", Undo: "U", By: 2, At: dataNow.Add(-30 * time.Minute),
+		},
+		{ID: 6, Project: other.ID, Question: "同时其他", By: 1, At: dataNow.Add(-2 * time.Hour)},
+		{ID: 7, Project: app.ID, Question: "同时项目", By: 1, At: dataNow.Add(-2 * time.Hour)},
+	}
+
+	resp := f.readOK(t, "")
+	wantFinished := []struct {
+		id      ledger.ItemID
+		project string
+		status  string
+		ended   time.Time
+	}{
+		{103, "example/app", "已撤回", dataNow.Add(-2 * time.Hour)},
+		{104, "owner/other", "已撤回", dataNow.Add(-3 * time.Hour)},
+		{105, "owner/other", "已完成", dataNow.Add(-4 * time.Hour)},
+		{107, "example/app", "已落地", dataNow.Add(-5 * time.Hour)},
+		{109, "example/app", "已落地", dataNow.Add(-24 * time.Hour)},
+		{108, "owner/other", "已落地", dataNow.Add(-24 * time.Hour)},
+		{101, "example/app", "已落地", sevenDaysAgo},
+	}
+	if len(resp.Finished) != len(wantFinished) {
+		t.Fatalf("finished = %+v", resp.Finished)
+	}
+	for i, want := range wantFinished {
+		got := resp.Finished[i]
+		if got.Item.ID != want.id || got.Project != want.project || got.Item.Status != want.status {
+			t.Errorf("finished[%d] = %+v, want id=%d project=%s status=%s", i, got, want.id, want.project, want.status)
+		}
+		dataAssertTime(t, "finished ended_at", got.EndedAt, want.ended)
+	}
+	for _, entry := range resp.Finished {
+		if entry.Item.ID == 102 || entry.Item.ID == 106 || entry.Item.ID == 110 {
+			t.Errorf("finished contains excluded item %d", entry.Item.ID)
+		}
+	}
+	var finished107 finishedEntry
+	found107 := false
+	for _, entry := range resp.Finished {
+		if entry.Item.ID == 107 {
+			finished107 = entry
+			found107 = true
+		}
+	}
+	if !found107 {
+		t.Fatal("finished item 107 not listed")
+	}
+	dataAssertItem(t, "finished 107 item", finished107.Item, itemView{
+		ID: 107, Kind: ledger.KindUnit, Title: "没有 issue", Issue: nil, Status: "已落地",
+	})
+
+	unit106 := dataFindUnit(t, resp.Active, 106)
+	if unit106.SessionRole != sessionRoleOwner {
+		t.Errorf("unit106 role = %q, want owner", unit106.SessionRole)
+	}
+	dataAssertPtrString(t, "unit106 session", unit106.Session, "architect")
+	dataAssertItem(t, "unit106 item", unit106.Item, itemView{
+		ID: 106, Kind: ledger.KindUnit, Title: "重新开始", Issue: dataStrPtr("example/app#106"), Status: "已重新开始",
+	})
+
+	wantDecisions := []ledger.DecisionID{4, 3, 7, 6, 1}
+	if len(resp.Decisions) != len(wantDecisions) {
+		t.Fatalf("decisions = %+v", resp.Decisions)
+	}
+	for i, id := range wantDecisions {
+		if resp.Decisions[i].ID != id {
+			t.Errorf("decisions[%d].ID = %d, want %d", i, resp.Decisions[i].ID, id)
+		}
+	}
+	byID := make(map[ledger.DecisionID]decisionEntry, len(resp.Decisions))
+	for _, entry := range resp.Decisions {
+		byID[entry.ID] = entry
+	}
+	if byID[1].Item == nil {
+		t.Fatal("decision 1 item = nil")
+	}
+	dataAssertItem(t, "decision 1 item", *byID[1].Item, itemView{
+		ID: 109, Kind: ledger.KindUnit, Title: "同时一", Issue: dataStrPtr("example/app#109"), Status: "已落地",
+	})
+	dataAssertStrings(t, "decision 1 options", byID[1].Options, []string{"是", "否"})
+	dataAssertTime(t, "decision 1 at", byID[1].At, sevenDaysAgo)
+	if byID[1].Choice != "是" || byID[1].Reason != "理由" || byID[1].Undo != "办法" || byID[1].By != "architect" {
+		t.Errorf("decision 1 = %+v", byID[1])
+	}
+	if byID[3].By != dataServiceName || byID[3].Item != nil || len(byID[3].Options) != 0 {
+		t.Errorf("decision 3 = %+v", byID[3])
+	}
+	if byID[4].By != "engineer" || byID[4].Choice != "B" || byID[4].Reason != "R" || byID[4].Undo != "U" {
+		t.Errorf("decision 4 = %+v", byID[4])
+	}
+
+	for _, filter := range f.led.listFilters {
+		if filter.Ended != nil && *filter.Ended {
+			if !filter.EndedSince.Equal(sevenDaysAgo) {
+				t.Errorf("finished filter EndedSince = %v, want %v", filter.EndedSince, sevenDaysAgo)
+			}
+			if !reflect.DeepEqual(filter.Kinds, []ledger.Kind{ledger.KindTask, ledger.KindUnit}) {
+				t.Errorf("finished filter Kinds = %v, want tasks and units", filter.Kinds)
+			}
+		}
+	}
+	for _, filter := range f.led.decisionFilters {
+		if !filter.Since.Equal(sevenDaysAgo) {
+			t.Errorf("decision filter Since = %v, want %v", filter.Since, sevenDaysAgo)
+		}
+	}
+}
+
+// TestDataSessions checks session inclusion for all projects and one project,
+// name-only and ledger-only sessions, the seven-day boundary, and unit lists.
+func TestDataSessions(t *testing.T) {
+	t.Parallel()
+
+	newSessionFixture := func(t *testing.T) *dataFixture {
+		t.Helper()
+		app := external.Project{ID: 1, Name: "example/app"}
+		other := external.Project{ID: 2, Name: "owner/other"}
+		f := dataNewFixture(t, []external.Project{app, other})
+		f.sess.sessions = []session.Session{
+			{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+			{ID: 2, Name: "engineer-a", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+			{ID: 3, Name: "engineer-b", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+			{ID: 4, Name: "newbie", RegisteredAt: dataNow.Add(-time.Hour)},
+			{ID: 5, Name: "old-name", RegisteredAt: dataNow.Add(-7*24*time.Hour - time.Second)},
+			{ID: 6, Name: "boundary-name", RegisteredAt: dataNow.Add(-7 * 24 * time.Hour)},
+			{ID: 7, Name: "recent-ledger", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+			{ID: 8, Name: "old-ledger", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+			{ID: 9, Name: "boundary-ledger", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+			{ID: 10, Name: "owner-only", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+			{ID: 11, Name: "done-only", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		}
+		f.led.lastRecorded = map[session.SessionID]time.Time{
+			1: dataNow.Add(-20 * 24 * time.Hour),
+			2: dataNow.Add(-24 * time.Hour),
+			3: dataNow.Add(-20 * 24 * time.Hour),
+			7: dataNow.Add(-2 * time.Hour),
+			8: dataNow.Add(-7*24*time.Hour - time.Second),
+			9: dataNow.Add(-7 * 24 * time.Hour),
+		}
+		f.led.items = []ledger.Item{
+			{
+				ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "arch task", Issue: 10,
+				Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-2 * time.Hour),
+			},
+			{
+				ID: 20, Project: app.ID, Kind: ledger.KindUnit, Title: "app u20", Issue: 20,
+				Owner: 10, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+				StatusAt: dataNow.Add(-time.Hour),
+			},
+			{
+				ID: 30, Project: other.ID, Kind: ledger.KindUnit, Title: "other u30", Issue: 30,
+				Owner: 10, Assignee: 3, Dispatched: true, Status: ledger.EventStarted,
+				StatusAt: dataNow.Add(-time.Hour),
+			},
+			{
+				ID: 21, Project: app.ID, Kind: ledger.KindUnit, Title: "已结束指派", Issue: 21,
+				Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+				StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
+			},
+			{
+				ID: 31, Project: other.ID, Kind: ledger.KindUnit, Title: "已结束指派二", Issue: 31,
+				Owner: 1, Assignee: 11, Dispatched: true, Status: ledger.EventLanded,
+				StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
+			},
+		}
+		return f
+	}
+
+	t.Run("all projects", func(t *testing.T) {
+		t.Parallel()
+		f := newSessionFixture(t)
+		resp := f.readOK(t, "")
+		wantNames := []string{
+			"architect", "boundary-ledger", "boundary-name", "engineer-a",
+			"engineer-b", "newbie", "owner-only", "recent-ledger",
+		}
+		if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, wantNames) {
+			t.Fatalf("sessions = %v, want %v", got, wantNames)
+		}
+		for _, name := range []string{"old-name", "old-ledger", "done-only"} {
+			for _, entry := range resp.Sessions {
+				if entry.Name == name {
+					t.Errorf("session %q should not be listed", name)
+				}
+			}
+		}
+
+		architect := dataFindSession(t, resp.Sessions, "architect")
+		if len(architect.OwnerUnits) != 0 || len(architect.AssigneeUnits) != 0 {
+			t.Errorf("architect units = %+v", architect)
+		}
+		dataAssertPtrTime(t, "architect last_recorded", architect.LastRecorded, dataNow.Add(-20*24*time.Hour))
+
+		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
+		if got := dataProjectItemIDs(engineerA.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{20}) {
+			t.Errorf("engineer-a assignee_units = %v", got)
+		}
+		if len(engineerA.OwnerUnits) != 0 {
+			t.Errorf("engineer-a owner_units = %+v", engineerA.OwnerUnits)
+		}
+
+		engineerB := dataFindSession(t, resp.Sessions, "engineer-b")
+		if got := dataProjectItemIDs(engineerB.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{30}) {
+			t.Errorf("engineer-b assignee_units = %v", got)
+		}
+
+		ownerOnly := dataFindSession(t, resp.Sessions, "owner-only")
+		if got := dataProjectItemIDs(ownerOnly.OwnerUnits); !reflect.DeepEqual(got, []ledger.ItemID{20, 30}) {
+			t.Errorf("owner-only owner_units = %v", got)
+		}
+		if ownerOnly.OwnerUnits[0].Project != "example/app" || ownerOnly.OwnerUnits[1].Project != "owner/other" {
+			t.Errorf("owner-only unit projects = %+v", ownerOnly.OwnerUnits)
+		}
+		if len(ownerOnly.AssigneeUnits) != 0 {
+			t.Errorf("owner-only assignee_units = %+v", ownerOnly.AssigneeUnits)
+		}
+
+		newbie := dataFindSession(t, resp.Sessions, "newbie")
+		if newbie.LastRecorded != nil {
+			t.Errorf("newbie last_recorded = %v, want nil", newbie.LastRecorded)
+		}
+		dataAssertTime(t, "newbie registered_at", newbie.RegisteredAt, dataNow.Add(-time.Hour))
+		boundaryName := dataFindSession(t, resp.Sessions, "boundary-name")
+		if boundaryName.LastRecorded != nil {
+			t.Errorf("boundary-name last_recorded = %v, want nil", boundaryName.LastRecorded)
+		}
+		recentLedger := dataFindSession(t, resp.Sessions, "recent-ledger")
+		dataAssertPtrTime(t, "recent-ledger last_recorded", recentLedger.LastRecorded, dataNow.Add(-2*time.Hour))
+		boundaryLedger := dataFindSession(t, resp.Sessions, "boundary-ledger")
+		dataAssertPtrTime(t, "boundary-ledger last_recorded", boundaryLedger.LastRecorded, dataNow.Add(-7*24*time.Hour))
+		if len(f.led.lastRecordedCalls) != len(f.sess.sessions) {
+			t.Errorf("LastRecorded calls = %d, want %d", len(f.led.lastRecordedCalls), len(f.sess.sessions))
+		}
+	})
+
+	t.Run("one project", func(t *testing.T) {
+		t.Parallel()
+		f := newSessionFixture(t)
+		resp := f.readOK(t, "example/app")
+		wantNames := []string{"architect", "engineer-a", "owner-only"}
+		if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, wantNames) {
+			t.Fatalf("sessions = %v, want %v", got, wantNames)
+		}
+		architect := dataFindSession(t, resp.Sessions, "architect")
+		if len(architect.OwnerUnits) != 0 || len(architect.AssigneeUnits) != 0 {
+			t.Errorf("architect = %+v", architect)
+		}
+		engineerA := dataFindSession(t, resp.Sessions, "engineer-a")
+		if got := dataProjectItemIDs(engineerA.AssigneeUnits); !reflect.DeepEqual(got, []ledger.ItemID{20}) {
+			t.Errorf("engineer-a assignee_units = %v", got)
+		}
+		ownerOnly := dataFindSession(t, resp.Sessions, "owner-only")
+		if got := dataProjectItemIDs(ownerOnly.OwnerUnits); !reflect.DeepEqual(got, []ledger.ItemID{20}) {
+			t.Errorf("owner-only owner_units = %v, want [20]", got)
+		}
+		if len(ownerOnly.OwnerUnits) == 1 && ownerOnly.OwnerUnits[0].Project != "example/app" {
+			t.Errorf("owner-only unit project = %q", ownerOnly.OwnerUnits[0].Project)
+		}
+		if len(f.led.lastRecordedCalls) != len(wantNames) {
+			t.Errorf("LastRecorded calls = %v, want %d", f.led.lastRecordedCalls, len(wantNames))
+		}
+	})
+
+	t.Run("sessions after now", func(t *testing.T) {
+		t.Parallel()
+		app := external.Project{ID: 1, Name: "example/app"}
+		f := dataNewFixture(t, []external.Project{app})
+		f.sess.sessions = []session.Session{
+			{ID: 1, Name: "late-name", RegisteredAt: dataNow.Add(time.Second)},
+			{ID: 2, Name: "late-ledger", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		}
+		f.led.lastRecorded = map[session.SessionID]time.Time{
+			2: dataNow.Add(time.Second),
+		}
+		resp := f.readOK(t, "")
+		wantNames := []string{"late-ledger", "late-name"}
+		if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, wantNames) {
+			t.Fatalf("sessions = %v, want %v", got, wantNames)
+		}
+		lateName := dataFindSession(t, resp.Sessions, "late-name")
+		if lateName.LastRecorded != nil {
+			t.Errorf("late-name last_recorded = %v, want nil", lateName.LastRecorded)
+		}
+		dataAssertTime(t, "late-name registered_at", lateName.RegisteredAt, dataNow.Add(time.Second))
+		lateLedger := dataFindSession(t, resp.Sessions, "late-ledger")
+		dataAssertPtrTime(t, "late-ledger last_recorded", lateLedger.LastRecorded, dataNow.Add(time.Second))
+	})
+}
+
+// TestDataStats checks that stats queries carry the thirty-day cutoff and
+// pass metrics and returned events to buildStats.
+func TestDataStats(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.led.metrics = []dataFakeMetric{
+		{
+			project: app.ID,
+			metric: ledger.Metric{
+				Item: 1, Kind: ledger.KindUnit, Name: "started..submitted",
+				Value: 3600, At: dataNow.Add(-2 * time.Hour),
+			},
+		},
+		{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "target-ci", Value: 600, At: dataNow.Add(-time.Hour)},
+		},
+		{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "tokens", Value: 1000, At: dataNow.Add(-30 * 24 * time.Hour)},
+		},
+		{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "tokens", Value: 999, At: dataNow.Add(-30*24*time.Hour - time.Second)},
+		},
+		{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "tokens", Value: 5000, At: dataNow.Add(-time.Hour)},
+		},
+	}
+	f.led.events = []dataFakeEvent{
+		{
+			project: app.ID,
+			record:  ledger.EventRecord{Item: 1, Event: ledger.EventReturned, At: dataNow.Add(-24 * time.Hour)},
+		},
+		{
+			project: app.ID,
+			record:  ledger.EventRecord{Item: 2, Event: ledger.EventReturned, At: dataNow.Add(-30*24*time.Hour - time.Second)},
+		},
+	}
+
+	resp := f.readOK(t, "example/app")
+	if len(resp.Stats) != 1 {
+		t.Fatalf("stats = %+v", resp.Stats)
+	}
+	stats := resp.Stats[0]
+	if stats.Project != "example/app" || stats.Returned.Count != 1 || stats.Tokens.Sum != 6000 {
+		t.Errorf("stats = %+v", stats)
+	}
+	if stats.CI.MedianSeconds == nil || *stats.CI.MedianSeconds != 600 || stats.CI.Count != 1 {
+		t.Errorf("stats ci = %+v", stats.CI)
+	}
+	if len(stats.Phases) != 1 || stats.Phases[0].Kind != ledger.KindUnit ||
+		stats.Phases[0].From != ledger.EventStarted || stats.Phases[0].MedianSeconds != 3600 ||
+		stats.Phases[0].Count != 1 {
+		t.Errorf("stats phases = %+v", stats.Phases)
+	}
+
+	wantSince := dataNow.Add(-30 * 24 * time.Hour)
+	if len(f.led.metricFilters) != 1 || f.led.metricFilters[0].Project != app.ID ||
+		!f.led.metricFilters[0].Since.Equal(wantSince) {
+		t.Errorf("metric filters = %+v", f.led.metricFilters)
+	}
+	if len(f.led.eventsSinceCalls) != 1 {
+		t.Fatalf("EventsSince calls = %d, want 1", len(f.led.eventsSinceCalls))
+	}
+	call := f.led.eventsSinceCalls[0]
+	if call.project != app.ID || !reflect.DeepEqual(call.events, []ledger.Event{ledger.EventReturned}) ||
+		!call.since.Equal(wantSince) {
+		t.Errorf("EventsSince call = %+v", call)
+	}
+}
+
+// TestDataStatsReaderLocation checks that readStats passes the reader's time
+// zone to buildStats so records near midnight land on the local date.
+func TestDataStatsReaderLocation(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.reader.loc = time.FixedZone("UTC+8", 8*60*60)
+	at := time.Date(2026, 12, 16, 20, 0, 0, 0, time.UTC)
+	f.led.metrics = []dataFakeMetric{{
+		project: app.ID,
+		metric:  ledger.Metric{Name: "tokens", Value: 500, At: at},
+	}}
+	f.led.events = []dataFakeEvent{{
+		project: app.ID,
+		record:  ledger.EventRecord{Item: 1, Event: ledger.EventReturned, At: at},
+	}}
+
+	resp := f.readOK(t, "")
+	if len(resp.Stats) != 1 {
+		t.Fatalf("stats = %+v", resp.Stats)
+	}
+	stats := resp.Stats[0]
+	if sums := statsTokenSums(stats.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{"2026-12-17": 500}) {
+		t.Errorf("token trend sums = %v, want {2026-12-17: 500}", sums)
+	}
+	if counts := statsReturnedCounts(stats.Returned.Trend); !reflect.DeepEqual(counts, map[string]int{"2026-12-17": 1}) {
+		t.Errorf("returned trend counts = %v, want {2026-12-17: 1}", counts)
+	}
+	tokenDay := false
+	for _, point := range stats.Tokens.Trend {
+		if point.Date == "2026-12-16" {
+			tokenDay = true
+			if point.Sum != 0 {
+				t.Errorf("token trend on 2026-12-16 = %d, want 0", point.Sum)
+			}
+		}
+	}
+	if !tokenDay {
+		t.Errorf("token trend has no point for 2026-12-16")
+	}
+	returnedDay := false
+	for _, point := range stats.Returned.Trend {
+		if point.Date == "2026-12-16" {
+			returnedDay = true
+			if point.Count != 0 {
+				t.Errorf("returned trend on 2026-12-16 = %d, want 0", point.Count)
+			}
+		}
+	}
+	if !returnedDay {
+		t.Errorf("returned trend has no point for 2026-12-16")
+	}
+}
+
+func dataErrorFixture(t *testing.T) *dataFixture {
+	t.Helper()
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "task", Issue: 10,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "unit", Issue: 11,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 90, Project: app.ID, Kind: ledger.KindUnit, Title: "old item", Issue: 90,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-30 * 24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-30 * 24 * time.Hour),
+		},
+	}
+	f.led.summaries = map[ledger.ItemID]string{10: "0"}
+	f.led.pendings = []ledger.Pending{{
+		ID: 1, Project: app.ID, Item: 11, Kind: ledger.PendingDecision,
+		Question: "Q", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+	}}
+	f.led.decisions = []ledger.Decision{{
+		ID: 1, Project: app.ID, Item: 90, Question: "D",
+		Options: []string{"x"}, By: 1, At: dataNow.Add(-time.Hour),
+	}}
+	f.rec.anomalies = []reconcile.Anomaly{{
+		ID: 1, Project: app.ID, Kind: reconcile.KindOverdue,
+		Text: "A", Since: dataNow.Add(-time.Hour),
+		Recipients: []session.SessionID{1},
+	}}
+	return f
+}
+
+// TestDataErrorPropagation checks that an error from any lower service method
+// fails the whole read and is returned unchanged.
+func TestDataErrorPropagation(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		method string
+		set    func(f *dataFixture, err error)
+	}{
+		{"external.List", func(f *dataFixture, err error) { f.ext.errList = err }},
+		{"external.Find", func(f *dataFixture, err error) { f.ext.errFind = err }},
+		{"session.All", func(f *dataFixture, err error) { f.sess.errAll = err }},
+		{"ledger.List", func(f *dataFixture, err error) { f.led.errList = err }},
+		{"ledger.Get", func(f *dataFixture, err error) { f.led.errGet = err }},
+		{"ledger.Summary", func(f *dataFixture, err error) { f.led.errSummary = err }},
+		{"ledger.EventsSince", func(f *dataFixture, err error) { f.led.errEventsFrom = err }},
+		{"ledger.Blocked", func(f *dataFixture, err error) { f.led.errBlocked = err }},
+		{"ledger.Pendings", func(f *dataFixture, err error) { f.led.errPendings = err }},
+		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
+		{"ledger.Metrics", func(f *dataFixture, err error) { f.led.errMetrics = err }},
+		{"ledger.Usual", func(f *dataFixture, err error) { f.led.errUsual = err }},
+		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
+		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
+	}
+
+	base := dataErrorFixture(t)
+	base.readOK(t, "example/app")
+	for _, tc := range cases {
+		if base.log.count(tc.method) == 0 {
+			t.Errorf("baseline read did not call %s", tc.method)
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.method, func(t *testing.T) {
+			t.Parallel()
+			f := dataErrorFixture(t)
+			sentinel := errors.New("fake failure: " + tc.method)
+			tc.set(f, sentinel)
+			_, err := f.tryRead(t, "example/app")
+			if err == nil {
+				t.Fatal("read succeeded, want error")
+			}
+			if !errors.Is(err, sentinel) || err.Error() != sentinel.Error() {
+				t.Errorf("error = %v, want sentinel returned unchanged", err)
+			}
+			dataAssertCallsUseTx(t, f)
+			if f.log.count(tc.method) == 0 {
+				t.Errorf("fake method %s was not called", tc.method)
+			}
+		})
+	}
+}
+
+// TestDataQueryCountUnaffectedByEndedItems checks that adding many ended items
+// leaves the number of lower service calls unchanged.
+func TestDataQueryCountUnaffectedByEndedItems(t *testing.T) {
+	t.Parallel()
+
+	f := newScopeFixture(t)
+	first := f.readOK(t, "")
+	before := f.log.counts()
+	if len(first.Finished) != 2 {
+		t.Fatalf("baseline finished len = %d, want 2", len(first.Finished))
+	}
+
+	for i := 0; i < 1000; i++ {
+		id := ledger.ItemID(10000 + i)
+		project := external.ProjectID(1 + i%2)
+		f.led.items = append(f.led.items, ledger.Item{
+			ID: id, Project: project, Kind: ledger.KindUnit, Title: "ended item", Issue: int(id),
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
+		})
+	}
+
+	second := f.readOK(t, "")
+	after := f.log.counts()
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("call counts changed:\nbefore = %v\nafter  = %v", before, after)
+	}
+	if len(second.Finished) != len(first.Finished)+1000 {
+		t.Errorf("finished len = %d, want %d", len(second.Finished), len(first.Finished)+1000)
+	}
+}
+
+// TestDataNoProjects checks that a registry with no projects returns empty
+// lists in every section.
+func TestDataNoProjects(t *testing.T) {
+	t.Parallel()
+
+	f := dataNewFixture(t, nil)
+	resp := f.readOK(t, "")
+	if len(resp.Projects) != 0 || len(resp.Waiting) != 0 || len(resp.Active.Tasks) != 0 ||
+		len(resp.Active.Units) != 0 || len(resp.Anomalies) != 0 || len(resp.Stats) != 0 ||
+		len(resp.Finished) != 0 || len(resp.Decisions) != 0 || len(resp.Sessions) != 0 {
+		t.Errorf("response = %+v, want every section empty", resp)
+	}
+	if resp.Projects == nil || resp.Waiting == nil || resp.Active.Tasks == nil || resp.Active.Units == nil ||
+		resp.Anomalies == nil || resp.Stats == nil || resp.Finished == nil || resp.Decisions == nil || resp.Sessions == nil {
+		t.Errorf("response has nil lists: %+v", resp)
+	}
+	if len(f.rec.currentProjects) != 1 || len(f.rec.currentProjects[0]) != 0 {
+		t.Errorf("Current projects = %v, want one empty call", f.rec.currentProjects)
+	}
+}
