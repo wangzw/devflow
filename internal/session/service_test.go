@@ -135,7 +135,7 @@ func assertSession(t *testing.T, got, want Session) {
 	}
 }
 
-// TestModuleDescriptor checks the module name, requirements, provisions, migrations and absent callbacks.
+// TestModuleDescriptor checks the module name, requirements, provisions, migrations and lifecycle callbacks.
 func TestModuleDescriptor(t *testing.T) {
 	t.Parallel()
 	mod := Module(Options{Clock: testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))})
@@ -187,7 +187,10 @@ func TestModuleDescriptor(t *testing.T) {
 	if mod.New == nil {
 		t.Fatal("module has no New")
 	}
-	if mod.Migrate != nil || mod.Init != nil || mod.Start != nil || mod.Serve != nil || mod.Stop != nil || mod.Close != nil {
+	if mod.Init == nil {
+		t.Fatal("module has no Init to register the middleware")
+	}
+	if mod.Migrate != nil || mod.Start != nil || mod.Serve != nil || mod.Stop != nil || mod.Close != nil {
 		t.Fatal("module declares lifecycle callbacks it must not have")
 	}
 }

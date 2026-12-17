@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"embed"
+	"errors"
 	"io/fs"
 
 	"github.com/vislake/speed/pkg/core"
@@ -53,6 +54,29 @@ func Module(o Options) core.Module {
 				return nil, err
 			}
 			return newService(database.DB(), ext, o.Clock), nil
+		},
+		Init: func(_ context.Context, reg *core.Registry, instance any) error {
+			svc, ok := instance.(*service)
+			if !ok || svc == nil {
+				return nil
+			}
+			router, err := core.Resolve[speedhttp.Router](reg)
+			if err != nil {
+				return err
+			}
+			endpoint, err := router.Endpoint("api")
+			if err != nil {
+				return err
+			}
+			logger, err := log.NamedFor(reg, ModuleName)
+			if err != nil {
+				if !errors.Is(err, core.ErrMissingProvider) {
+					return err
+				}
+				logger = log.Default()
+			}
+			endpoint.Use(svc.middleware(logger))
+			return nil
 		},
 	}
 }
