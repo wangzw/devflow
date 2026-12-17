@@ -1,0 +1,240 @@
+package dbtx
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+)
+
+const (
+	lockTimeoutDetail = "等数据库的写锁超时，没有任何改变"
+	nestedDetail      = "不能在事务里再开始事务"
+)
+
+var (
+	errReadChangedData   = errors.New("read transaction changed data")
+	errReadChangedSchema = errors.New("read transaction changed schema")
+)
+
+// Write runs fn in a write transaction on the pool handle db and commits it
+// when fn returns nil. The transaction starts with SQLite's immediate write
+// lock, so a read followed by a write cannot interleave with another writer.
+//
+// When fn returns an error the transaction rolls back and that error is
+// returned unchanged. A panic in fn rolls the transaction back and continues
+// the panic. Failures to begin or commit return an apperr.Internal error with
+// the underlying cause; a lock wait that expires reports that the write lock
+// timed out and nothing changed. Passing a handle already inside a transaction
+// returns apperr.Internal without creating a savepoint; use the tx that was
+// passed in instead.
+//
+// speed begins write transactions without honoring ctx, so a transaction may
+// wait the full busy timeout even when ctx expires first.
+func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if inTransaction(db) {
+		return apperr.New(apperr.Internal, "%s", nestedDetail)
+	}
+	tx := db.WithContext(ctx).Begin()
+	if tx.Error != nil {
+		return transactionError(tx.Error)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			tx.Rollback()
+		}
+	}()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit().Error; err != nil {
+		// A context that ended after fn may have rolled the transaction back first.
+		if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, sql.ErrTxDone) || errors.Is(err, ctxErr)) {
+			return apperr.Wrap(apperr.Internal, ctxErr, "")
+		}
+		return transactionError(err)
+	}
+	committed = true
+	return nil
+}
+
+// Read runs fn in a read-only transaction on the pool handle db, whose snapshot
+// starts at fn's first query. It always rolls the transaction back.
+//
+// A write or schema change made through tx is rolled back and reported as
+// apperr.Internal with its cause. An error from fn is returned unchanged after
+// rolling back. A panic in fn rolls back and continues the panic. Failures to
+// obtain a connection, to begin or to read the transaction's state return
+// apperr.Internal with the underlying cause. Passing a handle already inside a
+// transaction returns apperr.Internal without creating a savepoint; use the tx
+// that was passed in instead.
+func Read(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if inTransaction(db) {
+		return apperr.New(apperr.Internal, "%s", nestedDetail)
+	}
+	entered := false
+	err := db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		entered = true
+		return runRead(conn, fn)
+	})
+	if err == nil || entered {
+		return err
+	}
+	return apperr.Wrap(apperr.Internal, err, "")
+}
+
+func runRead(conn *gorm.DB, fn func(tx *gorm.DB) error) error {
+	// The handle from db.Connection reuses one Statement, and a query after
+	// BEGIN would start the transaction's snapshot.
+	beforeChanges, err := readChanges(conn.Session(&gorm.Session{NewDB: true}))
+	if err != nil {
+		return apperr.Wrap(apperr.Internal, err, "")
+	}
+	tx := conn.Begin(&sql.TxOptions{ReadOnly: true})
+	if tx.Error != nil {
+		return apperr.Wrap(apperr.Internal, tx.Error, "")
+	}
+	defer tx.Rollback()
+	base, ok := tx.Statement.ConnPool.(txConn)
+	if !ok {
+		return apperr.New(apperr.Internal, "只读事务的连接不支持事务操作")
+	}
+	tracker := &readSchemaTracker{conn: base, ctx: tx.Statement.Context}
+	tx.Statement.ConnPool = tracker
+	defer func() { tx.Statement.ConnPool = base }()
+	if fnErr := fn(tx); fnErr != nil {
+		return fnErr
+	}
+	tx.Statement.ConnPool = base
+	after, err := readState(tx)
+	if err != nil {
+		return apperr.Wrap(apperr.Internal, err, "")
+	}
+	return chooseReadOutcome(beforeChanges, after, tracker)
+}
+
+// txConn is the connection pool interface of a transaction handle; the tracker
+// must keep TxCommitter so the handle is still recognized as a transaction.
+type txConn interface {
+	gorm.ConnPool
+	gorm.TxCommitter
+}
+
+// readSchemaTracker records the schema version from inside the transaction just
+// before fn's first query starts the snapshot. Comparing the version after fn
+// against this snapshot starting point attributes a schema change to fn even
+// when another connection committed between the pre-read and the snapshot.
+type readSchemaTracker struct {
+	conn   txConn
+	ctx    context.Context
+	marked bool
+	schema int64
+	err    error
+}
+
+func (t *readSchemaTracker) mark() {
+	if t.marked {
+		return
+	}
+	t.marked = true
+	if err := t.conn.QueryRowContext(t.ctx, "PRAGMA schema_version").Scan(&t.schema); err != nil {
+		t.err = err
+	}
+}
+
+func (t *readSchemaTracker) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	t.mark()
+	return t.conn.PrepareContext(ctx, query)
+}
+
+func (t *readSchemaTracker) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	t.mark()
+	return t.conn.ExecContext(ctx, query, args...)
+}
+
+func (t *readSchemaTracker) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	t.mark()
+	return t.conn.QueryContext(ctx, query, args...)
+}
+
+func (t *readSchemaTracker) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	t.mark()
+	return t.conn.QueryRowContext(ctx, query, args...)
+}
+
+func (t *readSchemaTracker) Commit() error { return t.conn.Commit() }
+
+func (t *readSchemaTracker) Rollback() error { return t.conn.Rollback() }
+
+func chooseReadOutcome(beforeChanges int64, after readStateValues, tracker *readSchemaTracker) error {
+	if tracker.err != nil {
+		return apperr.Wrap(apperr.Internal, tracker.err, "")
+	}
+	if tracker.marked && after.schema != tracker.schema {
+		return apperr.Wrap(apperr.Internal, errReadChangedSchema, "只读事务里修改了数据库结构，已回滚，没有任何改变")
+	}
+	if after.changes != beforeChanges {
+		return apperr.Wrap(apperr.Internal, errReadChangedData, "只读事务里发生了数据改动，已回滚，没有任何改变")
+	}
+	return nil
+}
+
+type readStateValues struct {
+	changes int64
+	schema  int64
+}
+
+func readChanges(db *gorm.DB) (int64, error) {
+	var changes int64
+	if err := db.Raw("SELECT total_changes()").Scan(&changes).Error; err != nil {
+		return 0, err
+	}
+	return changes, nil
+}
+
+func readState(db *gorm.DB) (readStateValues, error) {
+	changes, err := readChanges(db)
+	if err != nil {
+		return readStateValues{}, err
+	}
+	var schema int64
+	if err := db.Raw("PRAGMA schema_version").Scan(&schema).Error; err != nil {
+		return readStateValues{}, err
+	}
+	return readStateValues{changes: changes, schema: schema}, nil
+}
+
+func inTransaction(db *gorm.DB) bool {
+	if db == nil || db.Statement == nil || db.Statement.ConnPool == nil {
+		return false
+	}
+	_, ok := db.Statement.ConnPool.(gorm.TxCommitter)
+	return ok
+}
+
+func transactionError(err error) error {
+	if isBusy(err) {
+		return apperr.Wrap(apperr.Internal, err, "%s", lockTimeoutDetail)
+	}
+	return apperr.Wrap(apperr.Internal, err, "")
+}
+
+func isBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) {
+		primary := coded.Code() & 0xff
+		if primary == 5 || primary == 6 { // SQLITE_BUSY, SQLITE_LOCKED
+			return true
+		}
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
