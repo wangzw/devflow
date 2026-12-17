@@ -1,0 +1,343 @@
+{
+  "components": {
+    "schemas": {
+      "ItemID": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ledgerBlocked": {
+        "properties": {
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerDependencyInput": {
+        "properties": {
+          "blocks": {
+            "description": "限制的步骤：start（开工）或 board（上车）；board 只用于单元",
+            "type": "string"
+          },
+          "on": {
+            "description": "等待的条目，写条目引用（如 12、#41、example/app#41）；#41 指本次调用 project 所指的项目，没有 project 参数或没有写时指会话的默认项目",
+            "type": "string"
+          },
+          "reason": {
+            "description": "等待的理由",
+            "type": "string"
+          },
+          "until": {
+            "description": "等到发生的事件；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on",
+          "until",
+          "blocks",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ledgerListItem": {
+        "properties": {
+          "assignee": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerBlocked"
+              }
+            ]
+          },
+          "branch": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemID"
+          },
+          "issue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "owner": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemID"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "status_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerUpdateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "add_dependencies": {
+            "description": "加上的依赖",
+            "items": {
+              "$ref": "#/components/schemas/ledgerDependencyInput"
+            },
+            "type": "array"
+          },
+          "issue": {
+            "description": "新的 issue 编号，0 表示去掉",
+            "type": "integer"
+          },
+          "item": {
+            "description": "要修改的条目，写条目引用（如 12、#41、example/app#41）；#41 指会话的默认项目",
+            "type": "string"
+          },
+          "owner": {
+            "description": "新的 owner，写会话名",
+            "type": "string"
+          },
+          "parent": {
+            "description": "新的上级，写条目引用（如 12、#41、example/app#41）；单元写空字符串表示去掉上级；#41 指会话的默认项目",
+            "type": "string"
+          },
+          "remove_dependencies": {
+            "description": "去掉的依赖",
+            "items": {
+              "$ref": "#/components/schemas/ledgerUpdateRemoveDependency"
+            },
+            "type": "array"
+          },
+          "title": {
+            "description": "新标题",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "type": "object"
+      },
+      "ledgerUpdateRemoveDependency": {
+        "properties": {
+          "blocks": {
+            "description": "只去掉限制这一步的依赖：start（开工）或 board（上车）；board 只用于单元",
+            "type": "string"
+          },
+          "on": {
+            "description": "去掉哪个条目的依赖，写条目引用（如 12、#41、example/app#41）；#41 指会话的默认项目",
+            "type": "string"
+          },
+          "until": {
+            "description": "只去掉等到这件事的依赖；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ledger/update": {
+      "post": {
+        "description": "修改条目的标题、issue、上级、owner 和依赖，不产生事件。",
+        "operationId": "ledger.update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ledgerUpdateBody"
+              }
+            }
+          },
+          "description": "要修改的条目和修改内容。",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ledgerListItem"
+                }
+              }
+            },
+            "description": "更新后的条目。"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求参数或写法无效"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求缺少会话标识或标识未登记"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "查询的对象不存在"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求与当前状态冲突"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "提交不存在"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务内部出错"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "外部系统不可用"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务正在停止"
+          }
+        },
+        "security": [],
+        "summary": "修改账上的条目",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

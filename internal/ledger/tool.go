@@ -27,5 +27,3 @@ func tools() []tool {
 		showTool(),
 	}
 }
-
-func updateTool() tool { return tool{} }
