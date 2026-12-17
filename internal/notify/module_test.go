@@ -507,8 +507,12 @@ func TestModuleLifecycle(t *testing.T) {
 	if m.logger != slog.Default() {
 		t.Errorf("module logger = %p, want slog.Default() %p", m.logger, slog.Default())
 	}
-	if !slices.Contains(m.background, background(loop)) {
-		t.Errorf("module background has %d items and does not contain the injected worker", len(m.background))
+	if len(m.background) != 3 {
+		t.Errorf("module background has %d items, want the retention job, the change processor and the injected worker", len(m.background))
+	} else if _, ok := m.background[1].(*processor); !ok {
+		t.Errorf("module background[1] = %T, want the change processor", m.background[1])
+	} else if m.background[2] != loop {
+		t.Errorf("module background[2] = %T, want the injected worker", m.background[2])
 	}
 	if !m.Idle() {
 		t.Error("module is not idle after Stop")

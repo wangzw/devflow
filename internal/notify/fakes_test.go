@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 
 	"gorm.io/gorm"
@@ -12,6 +13,17 @@ import (
 	"github.com/wangzw/devflow/internal/session"
 )
 
+type changeQuery struct {
+	after  int64
+	limit  int
+	handle *gorm.DB
+}
+
+type handleCall struct {
+	method string
+	handle *gorm.DB
+}
+
 type fakeExternal struct {
 	external.Service
 
@@ -21,6 +33,13 @@ type fakeExternal struct {
 	getErrByID map[external.ProjectID]error
 	getCalls   int
 	getHandle  *gorm.DB
+
+	changes      []external.Change
+	changesErr   error
+	changesCalls []changeQuery
+	handles      []handleCall
+	subscribers  map[int]chan struct{}
+	nextSub      int
 }
 
 func (f *fakeExternal) putProject(p external.Project) {
@@ -42,6 +61,28 @@ func (f *fakeExternal) lastGetHandle() *gorm.DB {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.getHandle
+}
+
+func (f *fakeExternal) recordHandleLocked(method string, handle *gorm.DB) {
+	f.handles = append(f.handles, handleCall{method: method, handle: handle})
+}
+
+func (f *fakeExternal) handlesSnapshot() []handleCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]handleCall(nil), f.handles...)
+}
+
+func (f *fakeExternal) resetHandles() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.handles = nil
+}
+
+func (f *fakeExternal) changeQueries() []changeQuery {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]changeQuery(nil), f.changesCalls...)
 }
 
 func (f *fakeExternal) setGetErrFor(id external.ProjectID, err error) {
@@ -68,6 +109,7 @@ func (f *fakeExternal) Get(handle *gorm.DB, id external.ProjectID) (external.Pro
 	}
 	f.getCalls++
 	f.getHandle = handle
+	f.recordHandleLocked("Get", handle)
 	f.mu.Unlock()
 	if err != nil {
 		return external.Project{}, err
@@ -76,6 +118,77 @@ func (f *fakeExternal) Get(handle *gorm.DB, id external.ProjectID) (external.Pro
 		return external.Project{}, fmt.Errorf("fakeExternal: project %d not found", id)
 	}
 	return project, nil
+}
+
+func (f *fakeExternal) putChange(c external.Change) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changes = append(f.changes, c)
+}
+
+func (f *fakeExternal) setChangesErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changesErr = err
+}
+
+func (f *fakeExternal) changesCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.changesCalls)
+}
+
+func (f *fakeExternal) Changes(handle *gorm.DB, after int64, limit int) ([]external.Change, error) {
+	f.mu.Lock()
+	f.changesCalls = append(f.changesCalls, changeQuery{after: after, limit: limit, handle: handle})
+	f.recordHandleLocked("Changes", handle)
+	if limit <= 0 {
+		f.mu.Unlock()
+		return nil, fmt.Errorf("fakeExternal: Changes limit %d must be positive", limit)
+	}
+	err := f.changesErr
+	var out []external.Change
+	for _, c := range f.changes {
+		if c.Seq > after {
+			out = append(out, c)
+		}
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (f *fakeExternal) Subscribe() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.subscribers == nil {
+		f.subscribers = make(map[int]chan struct{})
+	}
+	ch := make(chan struct{}, 1)
+	f.nextSub++
+	f.subscribers[f.nextSub] = ch
+	return ch
+}
+
+func (f *fakeExternal) signal() {
+	f.mu.Lock()
+	subscribers := make([]chan struct{}, 0, len(f.subscribers))
+	for _, ch := range f.subscribers {
+		subscribers = append(subscribers, ch)
+	}
+	f.mu.Unlock()
+	for _, ch := range subscribers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 type fakeSession struct {
@@ -129,6 +242,13 @@ type fakeLedger struct {
 	unitOfs     map[unitOfKey]unitOfResult
 	unitOfErr   error
 	unitOfCalls []unitOfKey
+
+	changes      []ledger.Change
+	changesErr   error
+	changesCalls []changeQuery
+	handles      []handleCall
+	subscribers  map[int]chan struct{}
+	nextSub      int
 }
 
 func (f *fakeLedger) putItem(item ledger.Item) {
@@ -150,6 +270,28 @@ func (f *fakeLedger) lastGetHandle() *gorm.DB {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.getHandle
+}
+
+func (f *fakeLedger) recordHandleLocked(method string, handle *gorm.DB) {
+	f.handles = append(f.handles, handleCall{method: method, handle: handle})
+}
+
+func (f *fakeLedger) handlesSnapshot() []handleCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]handleCall(nil), f.handles...)
+}
+
+func (f *fakeLedger) resetHandles() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.handles = nil
+}
+
+func (f *fakeLedger) changeQueries() []changeQuery {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]changeQuery(nil), f.changesCalls...)
 }
 
 func (f *fakeLedger) putEvents(id ledger.ItemID, events ...ledger.EventRecord) {
@@ -317,6 +459,7 @@ func (f *fakeLedger) Get(handle *gorm.DB, id ledger.ItemID) (ledger.Item, error)
 	err := f.getErr
 	f.getCalls++
 	f.getHandle = handle
+	f.recordHandleLocked("Get", handle)
 	f.mu.Unlock()
 	if err != nil {
 		return ledger.Item{}, err
@@ -327,8 +470,9 @@ func (f *fakeLedger) Get(handle *gorm.DB, id ledger.ItemID) (ledger.Item, error)
 	return item, nil
 }
 
-func (f *fakeLedger) ByIssue(_ *gorm.DB, project external.ProjectID, number int) (ledger.Item, error) {
+func (f *fakeLedger) ByIssue(handle *gorm.DB, project external.ProjectID, number int) (ledger.Item, error) {
 	f.mu.Lock()
+	f.recordHandleLocked("ByIssue", handle)
 	key := issueKey{project: project, number: number}
 	item, ok := f.byIssue[key]
 	err := f.byIssueErr
@@ -343,8 +487,9 @@ func (f *fakeLedger) ByIssue(_ *gorm.DB, project external.ProjectID, number int)
 	return item, nil
 }
 
-func (f *fakeLedger) Summary(_ *gorm.DB, id ledger.ItemID) (string, error) {
+func (f *fakeLedger) Summary(handle *gorm.DB, id ledger.ItemID) (string, error) {
 	f.mu.Lock()
+	f.recordHandleLocked("Summary", handle)
 	summary := f.summary[id]
 	err := f.summaryErr
 	f.summaryCalls++
@@ -355,8 +500,9 @@ func (f *fakeLedger) Summary(_ *gorm.DB, id ledger.ItemID) (string, error) {
 	return summary, nil
 }
 
-func (f *fakeLedger) Events(_ *gorm.DB, id ledger.ItemID) ([]ledger.EventRecord, error) {
+func (f *fakeLedger) Events(handle *gorm.DB, id ledger.ItemID) ([]ledger.EventRecord, error) {
 	f.mu.Lock()
+	f.recordHandleLocked("Events", handle)
 	events := append([]ledger.EventRecord(nil), f.events[id]...)
 	err := f.eventsErr
 	f.eventsCalls++
@@ -367,8 +513,9 @@ func (f *fakeLedger) Events(_ *gorm.DB, id ledger.ItemID) ([]ledger.EventRecord,
 	return events, nil
 }
 
-func (f *fakeLedger) Pendings(_ *gorm.DB, filter ledger.Filter) ([]ledger.Pending, error) {
+func (f *fakeLedger) Pendings(handle *gorm.DB, filter ledger.Filter) ([]ledger.Pending, error) {
 	f.mu.Lock()
+	f.recordHandleLocked("Pendings", handle)
 	f.pendingsFilters = append(f.pendingsFilters, filter)
 	err := f.pendingsErr
 	var out []ledger.Pending
@@ -385,8 +532,9 @@ func (f *fakeLedger) Pendings(_ *gorm.DB, filter ledger.Filter) ([]ledger.Pendin
 	return out, nil
 }
 
-func (f *fakeLedger) Owners(_ *gorm.DB, project external.ProjectID) ([]session.SessionID, error) {
+func (f *fakeLedger) Owners(handle *gorm.DB, project external.ProjectID) ([]session.SessionID, error) {
 	f.mu.Lock()
+	f.recordHandleLocked("Owners", handle)
 	owners := append([]session.SessionID(nil), f.owners[project]...)
 	err := f.ownersErr
 	f.ownersCalls++
@@ -397,8 +545,9 @@ func (f *fakeLedger) Owners(_ *gorm.DB, project external.ProjectID) ([]session.S
 	return owners, nil
 }
 
-func (f *fakeLedger) UnitOf(_ *gorm.DB, project external.ProjectID, commit string) (ledger.ItemID, bool, error) {
+func (f *fakeLedger) UnitOf(handle *gorm.DB, project external.ProjectID, commit string) (ledger.ItemID, bool, error) {
 	f.mu.Lock()
+	f.recordHandleLocked("UnitOf", handle)
 	key := unitOfKey{project: project, commit: commit}
 	result, ok := f.unitOfs[key]
 	err := f.unitOfErr
@@ -411,4 +560,92 @@ func (f *fakeLedger) UnitOf(_ *gorm.DB, project external.ProjectID, commit strin
 		return 0, false, nil
 	}
 	return result.id, result.ok, nil
+}
+
+func (f *fakeLedger) putChange(c ledger.Change) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changes = append(f.changes, c)
+}
+
+func (f *fakeLedger) addChange(c ledger.Change) {
+	f.putChange(c)
+	f.signal()
+}
+
+func (f *fakeLedger) signal() {
+	f.mu.Lock()
+	subscribers := make([]chan struct{}, 0, len(f.subscribers))
+	for _, ch := range f.subscribers {
+		subscribers = append(subscribers, ch)
+	}
+	f.mu.Unlock()
+	for _, ch := range subscribers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (f *fakeLedger) setChangesErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changesErr = err
+}
+
+func (f *fakeLedger) changesCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.changesCalls)
+}
+
+func (f *fakeLedger) Changes(handle *gorm.DB, after int64, limit int) ([]ledger.Change, error) {
+	f.mu.Lock()
+	f.changesCalls = append(f.changesCalls, changeQuery{after: after, limit: limit, handle: handle})
+	f.recordHandleLocked("Changes", handle)
+	err := f.changesErr
+	var out []ledger.Change
+	for _, c := range f.changes {
+		if c.Seq > after {
+			out = append(out, c)
+		}
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) LastSeq(handle *gorm.DB) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordHandleLocked("LastSeq", handle)
+	if f.changesErr != nil {
+		return 0, f.changesErr
+	}
+	var maxSeq int64
+	for _, c := range f.changes {
+		if c.Seq > maxSeq {
+			maxSeq = c.Seq
+		}
+	}
+	return maxSeq, nil
+}
+
+func (f *fakeLedger) Subscribe() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.subscribers == nil {
+		f.subscribers = make(map[int]chan struct{})
+	}
+	ch := make(chan struct{}, 1)
+	f.nextSub++
+	f.subscribers[f.nextSub] = ch
+	return ch
 }

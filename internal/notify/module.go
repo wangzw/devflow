@@ -117,6 +117,6 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		ledger:    led,
 		logger:    logger,
 	}
-	m.background = []background{newRetention(m)}
+	m.background = []background{newRetention(m), newProcessor(m, newHandler(m))}
 	return m, nil
 }
