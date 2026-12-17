@@ -44,6 +44,7 @@ type cliProjectAddParams struct {
 type cliVersionParams struct{}
 
 func addCommands(root *config.Command, state *cliState, stdout io.Writer, args []string) {
+	root.Describe("本机的 devflow 服务", "为 Claude Code 会话记账、通知和对账的本机服务。")
 	addServeCommand(root, state)
 	addProjectCommand(root, state, stdout, args)
 	addVersionCommand(root, state, stdout)
@@ -81,6 +82,7 @@ func addServeCommand(root *config.Command, state *cliState) {
 
 func addProjectCommand(root *config.Command, state *cliState, stdout io.Writer, args []string) {
 	project := root.Sub("project")
+	project.Describe("管理登记的项目", "登记和管理 devflow 服务里的项目。")
 	add := project.Sub("add")
 	add.Client(config.ClientSpec{
 		Short:  "登记或更新一个项目",
@@ -151,6 +153,21 @@ func addVersionCommand(root *config.Command, state *cliState, stdout io.Writer) 
 		}
 		return nil
 	})
+}
+
+// cliHiddenCompletionError rejects completion commands before cobra resolves
+// them. A disabled completion command would still show root help for
+// `completion --help`, and the library keeps its hidden completion request.
+func cliHiddenCompletionError(args []string) *cliError {
+	words := cliCommandWords(args)
+	if len(words) == 0 {
+		return nil
+	}
+	switch words[0] {
+	case "completion", "__complete", "__completeNoDesc":
+		return &cliError{code: cliExitUsage, message: fmt.Sprintf("命令行参数不合法：不认识的命令 %q", words[0])}
+	}
+	return nil
 }
 
 func cliFailure(err error) (int, string) {

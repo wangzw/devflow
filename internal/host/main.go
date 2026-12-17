@@ -20,12 +20,16 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if stderr == nil {
 		stderr = io.Discard
 	}
+	if err := cliHiddenCompletionError(args); err != nil {
+		_, _ = fmt.Fprintln(stderr, err.message)
+		return err.code
+	}
 
 	var speedOut, speedErr bytes.Buffer
 	state := &cliState{}
 	reg := core.New()
 	reg.Register(config.Module())
-	app := config.NewApp(reg).WithArgs(args...).WithStreams(&speedOut, &speedErr)
+	app := config.NewApp(reg).WithArgs(args...).WithStreams(&speedOut, &speedErr).WithoutCompletion()
 	addCommands(app.Root(), state, stdout, args)
 
 	err := app.Execute(context.Background())
@@ -39,10 +43,6 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			_, _ = stdout.Write(speedOut.Bytes())
 		}
 		return cliExitSuccess
-	}
-	if words := cliCommandWords(args); len(words) > 0 && words[0] == "completion" {
-		_, _ = fmt.Fprintln(stderr, `命令行参数不合法：不认识的命令 "completion"`)
-		return cliExitUsage
 	}
 	if helpRequested(args) {
 		if message, invalid := cliHelpTargetError(args); invalid {

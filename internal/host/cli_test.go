@@ -423,6 +423,89 @@ func TestCLIProjectAddFailures(t *testing.T) {
 	})
 }
 
+func cliTestCommandLine(t *testing.T, help, name string) string {
+	t.Helper()
+	for _, line := range strings.Split(help, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && fields[0] == name {
+			return strings.TrimSpace(line)
+		}
+	}
+	t.Fatalf("help has no line for command %q:\n%s", name, help)
+	return ""
+}
+
+// TestCLIHelpWithoutUnusedConfig checks that the root and project commands
+// describe themselves without offering --config or completion.
+func TestCLIHelpWithoutUnusedConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"root", []string{"--help"}},
+		{"project", []string{"project", "--help"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := cliRun(tc.args...)
+			cliTestAssertHelp(t, result)
+			for _, unwanted := range []string{"--config", "LOCATOR", "completion"} {
+				if strings.Contains(result.stdout, unwanted) {
+					t.Errorf("help %q contains %q", result.stdout, unwanted)
+				}
+			}
+		})
+	}
+
+	t.Run("project command line has a description", func(t *testing.T) {
+		result := cliRun("--help")
+		cliTestAssertHelp(t, result)
+		line := cliTestCommandLine(t, result.stdout, "project")
+		if len(strings.Fields(line)) < 2 {
+			t.Errorf("project line %q has no description", line)
+		}
+	})
+}
+
+// TestCLIConfigFlagOnCommandsWithoutLoading checks that --config is rejected
+// where configuration is not loaded.
+func TestCLIConfigFlagOnCommandsWithoutLoading(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, args := range [][]string{
+		{"--config", "/tmp/devflow.yaml"},
+		{"--config=/tmp/devflow.yaml"},
+		{"project", "--config", "/tmp/devflow.yaml"},
+		{"project", "--config=/tmp/devflow.yaml"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			result := cliRun(args...)
+			cliTestAssertError(t, result, 2, "命令行参数不合法", "--config")
+			if strings.Contains(result.stderr, "没有写出子命令") {
+				t.Errorf("stderr %q treats the command as missing instead of rejecting --config", result.stderr)
+			}
+		})
+	}
+}
+
+// TestCLIHiddenCompletion checks that the hidden completion request command is
+// rejected like the completion command.
+func TestCLIHiddenCompletion(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, args := range [][]string{
+		{"__complete", ""},
+		{"__complete", "project", "--"},
+		{"__completeNoDesc", ""},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			result := cliRun(args...)
+			cliTestAssertError(t, result, 2, args[0])
+			if strings.Contains(result.stderr, ":4") || strings.Contains(result.stderr, "serve\t") {
+				t.Errorf("stderr %q prints completion candidates", result.stderr)
+			}
+		})
+	}
+}
+
 // TestCLIUsageAndHelp checks missing subcommands, explicit help, unknown
 // subcommands, and extra arguments on the root and intermediate commands.
 func TestCLIUsageAndHelp(t *testing.T) {
