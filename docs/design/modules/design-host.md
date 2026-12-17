@@ -270,7 +270,7 @@ sequenceDiagram
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 命令行与配置 | 未实现 | — |
+| 命令行与配置 | 已实现 | `cmd/devflow`、`internal/host` |
 | 单例锁、启动与停止 | 已实现 | `internal/host` |
 | 监听、时限与登记项目的接口 | 已实现 | `internal/host` |
 | 数据库的检查与升级 | 已实现 | `internal/host` |

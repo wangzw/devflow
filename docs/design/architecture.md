@@ -332,12 +332,12 @@ flowchart LR
 
 | 模块 | 状态 |
 |---|---|
-| [host](modules/design-host.md) | 未实现 |
+| [host](modules/design-host.md) | 已实现 |
 | [dashboard](modules/design-dashboard.md) | 未实现 |
-| [reconcile](modules/design-reconcile.md) | 未实现 |
-| [notify](modules/design-notify.md) | 未实现 |
-| [ledger](modules/design-ledger.md) | 未实现 |
-| [session](modules/design-session.md) | 未实现 |
-| [external](modules/design-external.md) | 未实现 |
+| [reconcile](modules/design-reconcile.md) | 已实现 |
+| [notify](modules/design-notify.md) | 已实现 |
+| [ledger](modules/design-ledger.md) | 已实现 |
+| [session](modules/design-session.md) | 已实现 |
+| [external](modules/design-external.md) | 已实现 |
 | [skill](modules/design-skill.md) | 已实现 |
 | [testing](modules/design-testing.md) | 部分实现 |
