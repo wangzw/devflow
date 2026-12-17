@@ -26,6 +26,8 @@ jobs:
           persist-credentials: false
           # 检查合并段本身的提交，不是 GitHub 生成的合并提交。
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # check-commits 需要读到目标分支的基准提交。
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -37,5 +39,119 @@ jobs:
           version="$(make --silent mermaid-cli-version)"
           npm install --global --no-audit --no-fund "@mermaid-js/mermaid-cli@${version}"
 
+      - name: Install pinned lint tools
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          downloads="$RUNNER_TEMP/downloads"
+          mkdir -p "$bin" "$downloads"
+
+          checksum_for() {
+            local checksums="$1" archive="$2" count hash
+            read -r count hash <<< "$(awk -v name="$archive" '$2 == name { count++; hash = $1 } END { print count + 0, hash }' "$checksums")"
+            if [ "$count" -ne 1 ]; then
+              echo "校验和条目数不是 1：$archive（$count）" >&2
+              return 1
+            fi
+            printf '%s\n' "$hash"
+          }
+
+          golangci_version="$(make --silent golangci-lint-version)"
+          actionlint_version="$(make --silent actionlint-version)"
+          shellcheck_version="$(make --silent shellcheck-version)"
+
+          golangci_archive="golangci-lint-${golangci_version}-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$downloads/$golangci_archive" \
+            "https://github.com/golangci/golangci-lint/releases/download/v${golangci_version}/${golangci_archive}"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$downloads/golangci-lint-checksums.txt" \
+            "https://github.com/golangci/golangci-lint/releases/download/v${golangci_version}/golangci-lint-${golangci_version}-checksums.txt"
+          golangci_checksum="$(checksum_for "$downloads/golangci-lint-checksums.txt" "$golangci_archive")" || exit 1
+          if [ "$(sha256sum "$downloads/$golangci_archive" | cut -d' ' -f1)" != "$golangci_checksum" ]; then
+            echo "校验和不匹配：$golangci_archive" >&2
+            exit 1
+          fi
+          tar -xzf "$downloads/$golangci_archive" -C "$bin" --strip-components=1 \
+            "golangci-lint-${golangci_version}-linux-amd64/golangci-lint"
+
+          actionlint_archive="actionlint_${actionlint_version}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$downloads/$actionlint_archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/${actionlint_archive}"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$downloads/actionlint-checksums.txt" \
+            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_checksums.txt"
+          actionlint_checksum="$(checksum_for "$downloads/actionlint-checksums.txt" "$actionlint_archive")" || exit 1
+          if [ "$(sha256sum "$downloads/$actionlint_archive" | cut -d' ' -f1)" != "$actionlint_checksum" ]; then
+            echo "校验和不匹配：$actionlint_archive" >&2
+            exit 1
+          fi
+          tar -xzf "$downloads/$actionlint_archive" -C "$bin" actionlint
+
+          shellcheck_archive="shellcheck-v${shellcheck_version}.linux.x86_64.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$downloads/$shellcheck_archive" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${shellcheck_version}/${shellcheck_archive}"
+          shellcheck_sha256="$(make --silent shellcheck-sha256)"
+          if [ "$(sha256sum "$downloads/$shellcheck_archive" | cut -d' ' -f1)" != "$shellcheck_sha256" ]; then
+            echo "校验和不匹配：$shellcheck_archive" >&2
+            exit 1
+          fi
+          tar -xJf "$downloads/$shellcheck_archive" -C "$bin" --strip-components=1 \
+            "shellcheck-v${shellcheck_version}/shellcheck"
+
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Locate Go caches
+        run: |
+          printf 'GO_MOD_CACHE=%s\n' "$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          printf 'GO_BUILD_CACHE=%s\n' "$(go env GOCACHE)" >> "$GITHUB_ENV"
+
+      - name: Restore Go module cache
+        id: go-mod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_MOD_CACHE }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-
+
+      - name: Restore Go build cache
+        id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_BUILD_CACHE }}
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-${{ runner.os }}-
+
       - name: Run make check
         run: make check
+
+      - name: Run commit checks
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: make check-commits BASE="$BASE"
+
+      # PR 运行只读取 main 上的 push 写入的缓存，不写入自己的缓存。
+      - name: Save Go module cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_MOD_CACHE }}
+          key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+
+      - name: Save Go build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GO_BUILD_CACHE }}
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
