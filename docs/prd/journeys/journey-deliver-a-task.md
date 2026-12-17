@@ -26,6 +26,10 @@
 
 三个单元的改动都在目标分支上，四个 issue 都已关闭，没有留下分支、worktree 和 PR，也没有异常。
 
+## 备选路径
+
+- 收尾验收发现一条完成标准没有达到：architect-a 把任务 9 的 issue 改回 In progress，新增一个单元，它结束之后再次收尾。
+
 ## 覆盖的需求
 
 - `REQ-architect-001`
@@ -52,7 +56,6 @@
 - `REQ-engineer-025`
 - `REQ-engineer-026`
 - `REQ-workflow-001`
-- `REQ-workflow-002`
 - `REQ-workflow-010`
 - `REQ-workflow-011`
 - `REQ-workflow-012`

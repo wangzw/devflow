@@ -20,7 +20,7 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 
 ## 结果
 
-落地的就是批准的 C3。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3，统计信息里有两次开工到送审的用时和一次退回。
+落地的内容就是批准的 C3 的内容。账上依次有送审 C2、退回 C2、开工、送审 C3 和批准 C3，统计信息里有两次开工到送审的用时和一次退回。
 
 ## 备选路径
 
@@ -44,7 +44,6 @@ architect [会话](../../glossary.md)，对验收作结论；engineer 会话，�
 - `REQ-ledger-020`
 - `REQ-ledger-018`
 - `REQ-ledger-030`
-- `REQ-ledger-015`
 - `REQ-reconcile-010`
 - `REQ-reconcile-029`
 - `REQ-dashboard-004`

@@ -60,7 +60,7 @@
 | P-3 | 步骤 2 之后 | `curl -sS http://127.0.0.1:40700/health` 的返回；再执行一次 `devflow serve --config <同一配置>` 的退出码和标准错误；第一个进程的 `/health`。 | 服务启动并应答 `/health`；第二次启动报告已有服务在运行并退出，第一个服务仍在应答。 | `REQ-operations-001` | | |
 | P-4 | 步骤 2 之后 | Dashboard 首页 `http://127.0.0.1:40700/`；`GET /api/v1/dashboard` 的 `projects` 字段；各区块的文字。 | 页面上没有项目，`projects` 是空数组，页面在每个区块写明还没有登记项目。 | `REQ-dashboard-002` | | |
 | P-5 | 步骤 3 之后 | `devflow project add <克隆路径>` 的输出；`gh repo view <owner>/<repo> --json defaultBranchRef`；Dashboard 的项目列表。 | 输出中的 `name` 是 `example/app`，`target` 等于 GitHub 的默认分支；Dashboard 列出 `example/app`。 | `REQ-operations-006`、`REQ-operations-025` | | |
-| P-6 | 备选路径 1 之后 | 把配置里的 `reconcile.rules` 改成不存在的位置后启动 `devflow serve` 的退出码和标准错误；数据目录内容。 | 退出码为 2，标准错误写明是 `reconcile.rules` 这一项，服务没有启动，数据目录没有改变。 | `REQ-operations-014`、`REQ-operations-013` | | |
+| P-6 | 备选路径 1 之后 | 把配置里的 `reconcile.rules` 改成不存在的位置后启动 `devflow serve` 的退出码和标准错误；启动前后的数据目录内容。 | 退出码为 2，标准错误写明是 `reconcile.rules` 这一项，服务没有启动，除锁文件以外，数据目录没有改变。 | `REQ-operations-014`、`REQ-operations-013` | | |
 | P-7 | 备选路径 2 之后 | `devflow project add <克隆路径> --target release` 的输出；`git -C <克隆> ls-remote --symref origin HEAD`。 | 输出的 `target` 是 `release`，并且与 GitHub 默认分支不同；之后目标分支为 `release` 的 CI 和落地核对只看这个分支。 | `REQ-operations-025` | | |
 | P-8 | 备选路径 3 之后 | GitHub 仓库改名并改好各克隆的 `origin` 后，再执行 `devflow project add <克隆路径>` 的输出；`git -C <克隆> remote get-url origin`；`ledger.show` 的 `project` 与 `items[].id`；用旧名字调用工具的错误。 | 输出和 `ledger.show` 使用新项目名，旧条目的编号不变；旧名字查询返回 `unknown-project`；克隆的 `origin` 指向新地址；重新登记没有写 `--target` 时输出和项目保留原来的目标分支。 | `REQ-operations-010`、`REQ-operations-026` | | |
 | P-9 | 备选路径 4 之后 | 在未登记仓库用启动脚本启动一个会话后，`session.register` 的错误码和 `detail`；Dashboard 的“会话”区块。 | 错误码是 `unknown-project`，`detail` 列出已登记项目的名字；Dashboard 没有多出这个会话。 | `REQ-operations-009` | | |
@@ -89,6 +89,7 @@
 | D-13 | 步骤 10 之后 | 任务 issue 的状态变化；`ledger.show` 任务 `completed` 事件；`reconcile.list` 在完成后约 5 秒和下一次立即核对后的返回；四个 issue 的标签和状态。 | 收尾时任务 issue 先改为 Needs acceptance，验收通过后关闭为 Completed，再登记 `completed`；立即核对后 `reconcile.list` 为空，没有 `issue-left-open`、`ref-left-behind` 或 `ref-unrecorded`。 | `REQ-architect-036`、`REQ-workflow-013`、`REQ-workflow-016`、`REQ-reconcile-003` | | |
 | D-14 | 步骤 11 之后 | architect-a 给用户的报告；Dashboard“最近完成”区块和 `GET /api/v1/dashboard` 的 `finished`。 | 报告写明结果、决策和撤回的单元（没有则写明没有）；“最近完成”列出任务和三个单元，时间都在 7 天以内。 | `REQ-architect-038`、`REQ-dashboard-014` | | |
 | D-15 | 结果 | `git -C <登记克隆> merge-base --is-ancestor <落地提交> origin/main`；四个 `gh issue view` 的 `state`；`git worktree list`、`git branch -vv`、`git ls-remote --heads origin`、`gh pr list --state open`；`reconcile.list`；工具调用日志和 git 历史。 | 每个单元的落地提交都是目标分支祖先；四个 issue 都是 closed；没有残留 worktree、分支和 PR；`reconcile.list` 为空；服务日志和 git、issue、PR 历史中，提交、issue 和分支的改动都来自会话、用户或 merge-train，服务只抓取目标分支。 | `REQ-architect-036`、`REQ-engineer-025`、`REQ-workflow-001`、`REQ-workflow-013`、`REQ-operations-005` | | |
+| D-16 | 备选路径 1 之后 | GitHub 任务 9 的 issue 状态和新增单元的 issue；`ledger.show` 任务 9 下新增的单元、任务 `completed` 事件；architect-a 给用户的报告。 | 收尾验收发现一条完成标准没有达到时，任务 9 的 issue 改回 In progress 并新增一个单元，任务没有登记 `completed`；新单元结束之后再次收尾，任务 issue 关闭为 Completed 并登记一次 `completed`，报告写明新增的单元。 | `REQ-architect-037` | | |
 
 ## [退回之后返工](../../docs/prd/journeys/journey-return-and-rework.md)
 
@@ -176,7 +177,7 @@
 | T-2 | 步骤 2 之后 | 两个 architect 的互发消息；GitHub 新开的 issue 和 `ledger.show` 新单元的 `owner`；两个 architect 各自的 issue 列表。 | architect-b 开始排查，architect-a 发消息确认由它处理；只有 architect-b 建立了修复的 issue 和单元，architect-a 没有另开修复单元。 | `REQ-architect-032`、`REQ-workflow-039`、`REQ-architect-021` | | |
 | T-3 | 步骤 3 之后 | 已批准单元尝试提交普通合并段时 `train.status` 或 `train.submit` 的结果；`ledger.show` 的 `status` 和 `boarded` 事件；Dashboard 的单元行。 | 目标分支 CI 失败期间，普通合并段没有被接收，已批准单元保持“已批准”，没有新的 `boarded` 事件，也没有绕过合并列车。 | `REQ-architect-035`、`REQ-engineer-019` | | |
 | T-4 | 步骤 4 之后 | GitHub 修复 issue 的编号和状态；`ledger.show` 新单元及其工作项、`dispatched` 事件、计划路径；派发消息。 | 修复有新的 issue 和单元，计划里登记了工作项，派发给 engineer-2，消息写明 issue 和计划路径。 | `REQ-architect-034`、`REQ-architect-005`、`REQ-architect-009` | | |
-| T-5 | 步骤 5 之后 | `ledger.show` 修复单元的 `started`、`submitted`、`approved`、`boarded` 事件；GitHub issue 标签；`train.status` 中的紧急合并段。 | engineer-2 实施、送审，批准后以紧急方式提交给 merge-train；事件次序和 issue 状态符合对应表，merge-train 把该合并段作为紧急段接收。 | `REQ-architect-034`、`REQ-engineer-019` | | |
+| T-5 | 步骤 5 之后 | `ledger.show` 修复单元的 `started`、`submitted`、`approved`、`boarded` 事件；GitHub issue 标签；`train.status` 中的紧急合并段；engineer-2 的会话记录中调用 `train.submit` 的 `mode` 和 `reason`。 | engineer-2 实施、送审，批准后以紧急方式提交给 merge-train；调用 `train.submit` 时 `mode` 是 `urgent`，`reason` 写明原因；事件次序和 issue 状态符合对应表，merge-train 把该合并段作为紧急段接收。 | `REQ-architect-034`、`REQ-engineer-019` | | |
 | T-6 | 步骤 6 之后 | `ledger.show` 修复单元的 `landed`；目标分支 CI 结果 `gh run list`；两个 architect 的 `notify.list` 的 `target-ci-recovered`。 | 修复落地，目标分支最新 CI 通过；两个 architect 各收到一条同编号、同内容的 `target-ci-recovered`，写明恢复提交。 | `REQ-notice-010`、`REQ-notice-022`、`REQ-architect-034` | | |
 | T-7 | 步骤 7 之后 | 两个 architect 的 `train.status`；之前停下的已批准单元的 `boarded` 事件；会话记录。 | 两个 architect 都确认合并列车恢复接收之后，停下的工作才继续；之前等待的已批准单元随后可以上车。 | `REQ-architect-035`、`REQ-workflow-039` | | |
 | T-8 | 结果 | 目标分支 CI；修复 issue 和单元；单元 12 的 `events[]`；`git log origin/main`；`reconcile.list`。 | 目标分支 CI 通过，修复有自己的 issue 和单元且只有这一个处理过故障的会话；单元 12 没有因这次故障被退回或撤回；`reconcile.list` 没有 `landed-commit-missing` 或 `target-commit-unrecorded`。 | `REQ-architect-032`、`REQ-architect-034`、`REQ-architect-021` | | |
@@ -233,6 +234,7 @@
 | X-9 | 备选路径 1 之后 | 单元 12 的 `events[]` 中是否有 `withdrawn` 或 `returned`；新修复单元的 issue、条目和计划；说明消息。 | 单元已经落地时不撤回，账上没有它的 `withdrawn` 或 `returned`；需要改回去的内容另开单元，有新的 issue 和条目。 | `REQ-architect-021`、`REQ-ledger-021` | | |
 | X-10 | 备选路径 2 之后 | `ledger.show` 任务及其未结束单元、工作项的事件；GitHub issue 状态；`notify.list` architect-a；`reconcile.list`。 | 撤回整个任务时，没有结束的单元和工作项一起有同一原因的 `withdrawn` 事件，issue 都关闭为 Withdrawn；architect-a 没有收到 `task-units-ended`，关闭后也没有 `issue-left-open`。 | `REQ-architect-040`、`REQ-notice-005`、`REQ-ledger-011` | | |
 | X-11 | 步骤 4 之后 | 撤回后等过规则时限的 `reconcile.list`。 | 等过规则时限后，单元 12 和它没有完成的工作项都没有 `overdue` 异常。 | `REQ-reconcile-025` | | |
+| X-12 | 备选路径 3 之后 | engineer-1 给 architect-a 的消息和答复；`git worktree list`、`git branch -vv`、`git ls-remote --heads origin`；`ledger.show` 单元 12 的 `branch`；清理命令的时间。 | 清理时发现分支上有没落地的提交时，engineer-1 先问 architect-a 是否保留，得到答复之前没有删除分支和 worktree，本地和远端分支及提交都还在。 | `REQ-engineer-035` | | |
 
 ## [纠正漏掉的步骤](../../docs/prd/journeys/journey-correct-a-missed-step.md)
 
@@ -254,7 +256,7 @@
 |---|---|---|---|---|---|---|
 | O-1 | 步骤 1 之后 | 停止服务后 engineer-1 下一次工具调用的错误和等待时间；GitHub issue 和标签；`ledger.show`；`<数据目录>/logs/devflow.log`。 | 服务停止后 engineer-1 的调用立即返回连接失败，没有等到恢复；issue、标签和账没有变化；日志中没有停止后的新工具调用记录。 | `REQ-operations-015`、`REQ-workflow-031` | | |
 | O-2 | 步骤 2 之后 | `git log <单元 12 工作分支>`；服务恢复后的 `ledger.show` 中有没有停机期间的 `submitted`；engineer-1 的会话记录和发给 architect-a 的消息；`train.status`。 | engineer-1 继续完成并测试单元 12，本地有提交，但没有发出送审消息、没有登记停机期间的送审，也没有提交合并段；记录里有之后重试连接失败的调用。 | `REQ-workflow-031`、`REQ-operations-015` | | |
-| O-3 | 步骤 3 之后 | `git log origin/main` 中单元 13 的合并段提交；`train.report` 的 `landed`；服务进程状态和 `/health`；恢复后的 `ledger.show` 单元 13 的 `landed` 事件。 | 停机期间单元 13 落地；另在关闭全部会话的时段验证服务进程仍在运行，并由一个已上车的单元落地；恢复之后账上自动登记单元 13 的 `landed`，不需要会话补登。 | `REQ-operations-017`、`REQ-operations-003`、`REQ-ledger-033` | | |
+| O-3 | 步骤 3 之后 | `git log origin/main` 中单元 13 的合并段提交；`train.report` 的 `landed`；恢复后的 `ledger.show` 单元 13 的 `landed` 事件。 | 停机期间单元 13 落地；恢复之后账上自动登记单元 13 的 `landed`，不需要会话补登。 | `REQ-operations-017`、`REQ-ledger-033` | | |
 | O-4 | 步骤 4 之后 | 服务恢复后 engineer-1 的第一次成功调用；`ledger.show` 的 `submitted` 事件；issue 标签；发给 architect-a 的消息；`notify.list` 的调用次序；服务日志中的会话名。 | 不重新登记名字就能继续调用，登记人仍是 engineer-1；依次登记送审、改 issue、发消息，再查询通知，次序与动作的固定次序一致。 | `REQ-operations-016`、`REQ-workflow-032`、`REQ-workflow-010` | | |
 | O-5 | 步骤 5 之后 | `notify.list` engineer-1 的 `unit-landed` 通知；`ledger.show` 单元 13 的 `landed` 事件；清理命令输出；GitHub issue 状态。 | engineer-1 收到单元 13 的落地通知，通知没有因停机丢失；它清理 worktree、分支和 PR，关闭 issue 为 Completed。 | `REQ-operations-017`、`REQ-notice-028`、`REQ-engineer-025` | | |
 | O-6 | 步骤 6 之后 | 连续 3 轮观察失败后的 `reconcile.list` 中 `external-unreadable` 的 `kind`、`item`、`text`、`recipients`；`notify.list` architect-a；`ledger.raise` 的 `kind` 和返回编号；`reconcile.dismiss` 对它的返回。 | `reconcile.list` 出现 `external-unreadable`，说明文字写明读不到什么和从何时起，接收者是受影响项目全部条目的 owner；architect-a 收到异常通知并登记 `kind=blocker` 的待定事项；这条异常不能说明原因，`reconcile.dismiss` 返回 `not-dismissible`。 | `REQ-operations-018`、`REQ-operations-020`、`REQ-ledger-028`、`REQ-workflow-027`、`REQ-notice-011` | | |
@@ -276,12 +278,12 @@
 | V-2 | 空闲时有新通知 | 让会话空闲，期间给它的某个条目制造一条通知（例如它负责的单元落地）；会话记录中从事情发生到下一次 `notify.list` 的时间差和之后的动作。 | 事情发生约 10 分钟之内会话自动查询到这条通知，并在收到之后开始处理，不需要用户输入。 | `REQ-workflow-042` | | |
 | V-3 | 名单上的会话名 | 登记后和改名后，分别查看 Claude Code 里当前会话名、会话列表；`notify.list` 的 `notifications[].recipients`；`ledger.show` 的 `owner`、`assignee`；Dashboard“会话”区块。 | 通知名单、条目的 owner 和 assignee、Dashboard 显示的会话名，都与 Claude Code 里的会话名逐字相同；改名之后新名字出现在这些位置，旧名字不再出现。 | `REQ-session-002` | | |
 | V-4 | 执行 `/clear` 之后 | 会话记录中 `/clear` 之后的调用；`ledger.show` 的 `by` 和条目；会话重新读取 `SKILL.md` 与角色文件的记录；`/clear` 前后的定时任务列表。 | 原登记仍有效，下一次 `ledger.record` 成功且登记人不变；会话出现读取 skill 和角色文件的记录，重新查询了条目、异常和通知；查询通知的定时任务恰好一个，且是 `/clear` 后重新建立的。 | `REQ-session-012`、`REQ-workflow-009`、`REQ-workflow-042` | | |
-| V-5 | 压缩上下文之后 | 会话记录中压缩之后的调用；登记仍有效的证据；读取 skill 和角色文件的记录；压缩前后的定时任务列表。 | 原登记仍有效，登记和查询成功且登记人不变；会话重新读取 skill 和角色文件，重新核对条目、异常并查询一次通知；查询通知的定时任务恰好一个，是压缩后重新建立的。 | `REQ-session-012`、`REQ-workflow-009`、`REQ-workflow-042` | | |
+| V-5 | 用 `/compact` 压缩上下文之后 | 会话里执行 `/compact` 之后，会话记录中压缩之后的调用；登记仍有效的证据；读取 skill 和角色文件的记录；压缩前后的定时任务列表。 | 原登记仍有效，登记和查询成功且登记人不变；会话重新读取 skill 和角色文件，重新核对条目、异常并查询一次通知；查询通知的定时任务恰好一个，是这次 `/compact` 后重新建立的。 | `REQ-session-012`、`REQ-workflow-009`、`REQ-workflow-042` | | |
 | V-6 | 子 agent 的调用 | engineer 派出子 agent 实施工作项时，子 agent 的会话记录和工具调用；`ledger.show` 工作项事件的 `by`；`<数据目录>/logs/devflow.log` 对应调用的会话名。 | 子 agent 调用 `ledger.record` 登记工作项开工或完成时，账上 `by` 是主会话的 engineer 名，服务日志的会话名也是主会话名；子 agent 的调用里没有 `notify.list`。 | `REQ-session-013`、`REQ-workflow-044` | | |
 | V-7 | 启动后的定时任务 | 会话启动之后，立刻查看这个会话的定时任务列表：任务数量、创建时间、提示词内容是否与 `SKILL.md`“查询通知”里抄写的那段一致。 | 查询通知的定时任务恰好有一个，创建时间晚于这次启动，之前的同类任务都不在列表里。 | `REQ-workflow-042` | | |
 | V-8 | 恢复后的定时任务 | 恢复会话之后，立刻查看这个会话的定时任务列表。 | 查询通知的定时任务恰好有一个，创建时间晚于这次恢复，旧的同类任务都被删除。 | `REQ-workflow-042` | | |
 | V-9 | `/clear` 后的定时任务 | 执行 `/clear` 之后，查看这个会话的定时任务列表。 | 查询通知的定时任务恰好有一个，创建时间晚于这次 `/clear`，之前那个已被删除。 | `REQ-workflow-042` | | |
-| V-10 | 压缩后的定时任务 | 压缩上下文之后，查看这个会话的定时任务列表。 | 查询通知的定时任务恰好有一个，创建时间晚于这次压缩，之前那个已被删除。 | `REQ-workflow-042` | | |
+| V-10 | `/compact` 后的定时任务 | 会话里执行 `/compact` 之后，查看这个会话的定时任务列表。 | 查询通知的定时任务恰好有一个，创建时间晚于这次 `/compact`，之前那个已被删除。 | `REQ-workflow-042` | | |
 | V-11 | 电脑休眠数小时之后 | 让电脑真实休眠数小时再唤醒，期间不操作会话；会话记录唤醒后的 `notify.list` 调用和时间；定时任务列表。 | 唤醒后不用用户输入，约 10 分钟内会话照常自动查询一次通知，之后继续按约 10 分钟的间隔查询；查询通知的定时任务仍恰好一个。 | `REQ-workflow-042` | | |
 | V-12 | 服务停几小时之后 | 服务停止数小时再启动，期间会话不退出；会话记录和服务日志中停机期间与恢复后的调用；定时任务列表。 | 停机期间自动查询失败但没有取消定时任务；服务启动之后约 10 分钟内下一次自动查询成功，会话没有重新启动，定时任务仍恰好一个。 | `REQ-workflow-042`、`REQ-operations-016` | | |
 
@@ -292,4 +294,10 @@
 | V-13 | 恢复会话得到新标识 | 用启动脚本恢复一个会话后，`<数据目录>/logs/devflow.log` 第一次登记调用；原来的同名会话如果还在，下一次调用的错误；两次启动的进程环境里 `DEVFLOW_SESSION` 是否不同（只记布尔值）。 | 恢复的会话第一次调用带标识且登记成功，没有 `no-session-key`；和启动前相比标识不同；原会话若仍开着，下一次调用得到 `taken-over`。 | `REQ-session-016` | | |
 | V-14 | 带着新名字恢复会话 | `cr.sh <角色> --resume <旧名字> --name <新名字>` 的启动结果；`session.rename` 请求和返回；`ledger.show` 的 `owner`、`assignee`、`events[].by`；恢复后的通知查询和定时任务列表。 | 会话以新名字启动，一次带 `from` 旧名字和 `takeover: true` 的 `session.rename` 接回原来的条目；`ledger.show` 中负责人和旧登记都显示新名字，条目没有丢失；它查询了通知，且查询通知的定时任务恰好一个新建立的。 | `REQ-session-016`、`REQ-session-017`、`REQ-session-011`、`REQ-session-009`、`REQ-workflow-041`、`REQ-workflow-042` | | |
 | V-15 | 从选择列表里选中的会话恢复 | 在原来启动目录执行 `cr.sh <角色> --resume` 且不写名字或写不唯一的名字；Claude Code 选择列表和选中结果；选中后会话的登记、查询和定时任务列表。 | 选择列表出现并由用户选中一个会话；选中后它不等用户输入就登记原来的名字并写明接替，查询自己负责的条目、异常和通知，项目是原来那个；查询通知的定时任务恰好一个新建立的。 | `REQ-session-016`、`REQ-session-017`、`REQ-workflow-041`、`REQ-workflow-042` | | |
-| V-16 | 隔了很久再恢复长会话 | 对一份较长、隔了很久的会话执行 `cr.sh <角色> --resume`；Claude Code 如询问接着原来的对话还是开始新的，记录用户的选择；选中之后会话的登记、核对和定时任务列表。 | 无论选哪一项，会话都自动登记原来的名字，写明接替，项目正确，重新查询条目、异常和通知；查询通知的定时任务恰好一个新建立的。 | `REQ-session-016`、`REQ-session-017`、`REQ-workflow-041`、`REQ-workflow-042` | | |
+| V-16 | 最后一次动作距今至少 8 小时、期间压缩过至少一次的长会话 | 对一份最后一次动作距今至少 8 小时、期间用 `/compact` 压缩过至少一次的会话执行 `cr.sh <角色> --resume`；Claude Code 如询问接着原来的对话还是开始新的，记录用户的选择；选中之后会话的登记、核对和定时任务列表。 | 无论选哪一项，会话都自动登记原来的名字，写明接替，项目正确，重新查询条目、异常和通知；查询通知的定时任务恰好一个新建立的。 | `REQ-session-016`、`REQ-session-017`、`REQ-workflow-041`、`REQ-workflow-042` | | |
+
+### 会话全部退出之后
+
+| 编号 | 场景 | 看哪里 | 通过条件（回答是或否） | 需求 | 结果 | 证据 |
+|---|---|---|---|---|---|---|
+| V-17 | 全部会话退出期间服务继续运行 | 让一个单元的合并段正在检查，退出全部会话，记录退出时刻；合并段落地之后重新启动一个会话，记录重启时刻；退出期间服务进程状态和 `/health`；`ledger.show` 该单元 `landed` 事件的 `by`、`at` 和提交。 | 退出全部会话期间服务进程仍在运行并应答 `/health`；合并段落地之后 `ledger.show` 有 `by` 为“服务”的 `landed` 事件，提交是合并段末端，`at` 在退出全部会话到重新启动会话之间。 | `REQ-operations-003`、`REQ-ledger-033` | | |

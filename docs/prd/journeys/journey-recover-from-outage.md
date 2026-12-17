@@ -32,7 +32,6 @@ engineer-1 正在实施单元 12，单元 13 已上车；architect-a 空闲。
 - `REQ-operations-015`
 - `REQ-operations-016`
 - `REQ-operations-017`
-- `REQ-operations-003`
 - `REQ-operations-018`
 - `REQ-operations-019`
 - `REQ-operations-020`

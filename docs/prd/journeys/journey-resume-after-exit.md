@@ -57,7 +57,6 @@ engineer-1 负责三个单元：12 已送审，13 刚把合并段提交给合并
 - `REQ-notice-025`
 - `REQ-notice-026`
 - `REQ-notice-030`
-- `REQ-ledger-016`
 - `REQ-ledger-036`
 - `REQ-ledger-035`
 
