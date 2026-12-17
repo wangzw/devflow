@@ -127,6 +127,25 @@ const (
 	CommitUnknown CommitState = "unknown"
 )
 
+// Lines counts files and changed lines in one category.
+type Lines struct {
+	Files   int // number of changed files in the category.
+	Added   int // lines added in the category.
+	Deleted int // lines deleted in the category.
+}
+
+// Size is the net change between base and tip, split by file category.
+type Size struct {
+	Base        string   // base commit used for the calculation.
+	BaseDerived bool     // whether Base was derived from the target branch.
+	Commits     []string // commits reachable from tip but not Base, newest first.
+	Code        Lines    // source code files and their changed lines.
+	Test        Lines    // test files and their changed lines.
+	Docs        Lines    // documentation files and their changed lines.
+	Generated   Lines    // generated files and their changed lines.
+	Rules       int      // version of the built-in classification rules.
+}
+
 // Change is an external change recorded for other modules.
 type Change struct {
 	Seq       int64           // ascending sequence number.
