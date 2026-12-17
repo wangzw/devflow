@@ -285,7 +285,8 @@ type Service interface {
 	// time gives an incorrect result.
 	BlockedSpans(tx *gorm.DB, id ItemID, step Step, since time.Time) ([]Span, error)
 	// PendingSpans returns the spans since the given time during which the item
-	// had unresolved pending items, ordered by time and non-overlapping.
+	// had unresolved pending items, ordered by time and non-overlapping. It
+	// returns not-found when the item does not exist.
 	PendingSpans(tx *gorm.DB, id ItemID, since time.Time) ([]Span, error)
 	// Pendings returns the pending items matching f.
 	Pendings(tx *gorm.DB, f Filter) ([]Pending, error)
@@ -296,7 +297,8 @@ type Service interface {
 	// AddDecision records a decision and returns its ID. It ignores d.ID, uses
 	// the current time when d.At is zero, does not check for duplicates, and
 	// does not append a change. When d.Item is non-zero, d.Project must match
-	// the item's project.
+	// the item's project; a missing item gives not-found and a mismatch gives
+	// invalid-argument.
 	AddDecision(tx *gorm.DB, d Decision) (DecisionID, error)
 	// Owners returns the distinct owners of all items in the project, including
 	// ended items.
