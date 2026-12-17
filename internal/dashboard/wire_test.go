@@ -58,6 +58,7 @@ func TestWireFilledResponse(t *testing.T) {
 	since := time.Date(2026, 12, 17, 9, 0, 0, 0, loc)
 	endedAt := time.Date(2026, 12, 16, 15, 45, 0, 0, loc)
 	decidedAt := time.Date(2026, 12, 17, 8, 0, 0, 0, loc)
+	correctedAt := clock.Local(time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC))
 	lastRecorded := time.Date(2026, 12, 17, 9, 55, 0, 0, loc)
 	registeredAt := time.Date(2026, 12, 16, 9, 0, 0, 0, loc)
 
@@ -190,15 +191,17 @@ func TestWireFilledResponse(t *testing.T) {
 			EndedAt: endedAt,
 		}},
 		Decisions: wireSlice[decisionEntry]{{
-			Project:  "example/app",
-			ID:       ledger.DecisionID(9),
-			Question: "What should the statistics trend chart be drawn with?",
-			Options:  wireSlice[string]{"Inline SVG", "Canvas"},
-			Choice:   "Inline SVG",
-			Reason:   "Reason",
-			Undo:     "How to undo",
-			By:       "architect",
-			At:       decidedAt,
+			Project:     "example/app",
+			ID:          ledger.DecisionID(9),
+			Source:      "user",
+			Question:    "What should the statistics trend chart be drawn with?",
+			Options:     wireSlice[string]{"Inline SVG", "Canvas"},
+			Choice:      "Inline SVG",
+			Reason:      "Reason",
+			Undo:        "How to undo",
+			By:          "architect",
+			At:          decidedAt,
+			CorrectedAt: &correctedAt,
 			Item: &itemView{
 				ID:     ledger.ItemID(17),
 				Kind:   ledger.KindUnit,
@@ -283,9 +286,10 @@ func TestWireFilledResponse(t *testing.T) {
     "ended_at": "2026-12-16T15:45:00+08:00"
   }],
   "decisions": [{
-    "project": "example/app", "id": 9, "question": "What should the statistics trend chart be drawn with?",
+    "project": "example/app", "id": 9, "source": "user", "question": "What should the statistics trend chart be drawn with?",
     "options": ["Inline SVG", "Canvas"], "choice": "Inline SVG",
     "reason": "Reason", "undo": "How to undo", "by": "architect", "at": "2026-12-17T08:00:00+08:00",
+    "corrected_at": "` + correctedAt.Format(time.RFC3339) + `",
     "item": {"id": 17, "kind": "unit", "title": "Statistics trend chart", "issue": "example/app#17", "status": "In progress"}
   }],
   "sessions": [{
@@ -442,8 +446,8 @@ func TestWireZeroValues(t *testing.T) {
 			name:  "decisionEntry",
 			value: decisionEntry{},
 			want: `{
-  "project": "", "id": 0, "question": "", "options": [], "choice": "",
-  "reason": "", "undo": "", "by": "", "at": "` + zeroTime + `", "item": null
+  "project": "", "id": 0, "source": "", "question": "", "options": [], "choice": "",
+  "reason": "", "undo": "", "by": "", "at": "` + zeroTime + `", "corrected_at": null, "item": null
 }`,
 		},
 		{
@@ -501,7 +505,7 @@ func TestWireLocalTimes(t *testing.T) {
 		},
 		Anomalies: wireSlice[anomalyEntry]{{Since: local}},
 		Finished:  wireSlice[finishedEntry]{{EndedAt: local}},
-		Decisions: wireSlice[decisionEntry]{{At: local}},
+		Decisions: wireSlice[decisionEntry]{{At: local, CorrectedAt: &local}},
 		Sessions:  wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local}},
 	}
 
@@ -530,7 +534,7 @@ func TestWireLocalTimes(t *testing.T) {
 	}
 	walk(wireDecodeJSON(t, got))
 
-	const wantCount = 9
+	const wantCount = 10
 	if len(times) != wantCount {
 		t.Fatalf("found %d RFC 3339 strings, want %d: %v", len(times), wantCount, times)
 	}
