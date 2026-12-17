@@ -764,7 +764,7 @@ sequenceDiagram
 1. 没有写提交的送审记为 `no-commits`。没有写 `base`、也没有对应上车的落地记为 `unavailable`。
 2. 在事务之外调用 `external.ChangeSize`，得到规模和这一段的全部提交。
 3. 开写事务，重新检查这件事没有删除、基点没有又更正过。在同一个项目里别的单元没有删除的 `submitted`、`approved`、`boarded` 和 `landed` 的提交以及 `segment_commits` 里查找第 2 步的提交，找到的单元写进 `foreign_item`。几个单元都有时只记最近登记的一个，基点改到它之后，其余的也就不在这一段里了。写入规模，状态改为 `ready`，追加 `event-sized`。
-4. 读不到外部系统的保持 `pending`，下一次再算。提交或基点确定找不到、基点不是提交的祖先的，记为 `unavailable`。
+4. 读不到外部系统的保持 `pending`，下一次再算；提交或基点只存在于浅克隆里或历史不完整、现在算不出来的，也保持 `pending` 重试。提交或基点确定找不到、基点不是提交的祖先或就是提交，或者推算基点时提交与目标分支没有共同祖先的，记为 `unavailable`。
 
 叠加的单元没有写基点时，推算的基点在上游单元的提交之前，规模因此含有上游的改动，`foreign_item` 同样指出来。
 
@@ -835,5 +835,5 @@ sequenceDiagram
 | 缘由、起因、发生时间和更正 | 已实现 | `internal/ledger/record.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 用户的决定 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 条目修改前后的内容 | 已实现 | `internal/ledger/history.go`、`internal/ledger/history_created.go`、`internal/ledger/history_update.go` |
-| 改动规模和计划规模 | 未实现 | — |
+| 改动规模和计划规模 | 已实现 | `internal/ledger/sizes.go`、`internal/ledger/size_worker.go`、`internal/ledger/plan_size.go`、`internal/ledger/show.go`、`internal/ledger/landing.go` |
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
