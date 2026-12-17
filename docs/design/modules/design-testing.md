@@ -79,7 +79,7 @@ func (s *FakeSession) Watch(after int64) *Watch           // 不阻塞测试
 func (s *FakeSession) Exit()                              // 断开全部连接
 ```
 
-`Settle` 和时钟一起代替等待：测试推进时钟，再等全部后台工作处理完，不使用 `time.Sleep`。
+`Settle` 和时钟一起代替等待：测试推进时钟，再等全部后台工作处理完，不使用 `time.Sleep`。各模块后台工作的执行者提供 `Idle`，`Settle` 用它判断是否处理完。它只报告状态，不改变服务的行为。
 
 `FakeGitHub` 只应答 [external](design-external.md) 用到的读取接口，支持分页和条件请求。收到写请求或者没有建模的读取时，它应答失败并让测试失败，服务对 GitHub 只读因此由每个测试顺带检查。`external` 增加一种读取时，在同一次改动里补上它。
 
