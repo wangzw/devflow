@@ -12,6 +12,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/external/git"
 )
 
 // ModuleName is the external module's registered name.
@@ -35,13 +36,16 @@ type module struct {
 	db           *gorm.DB
 	clock        clock.Clock
 	pollInterval time.Duration
+	git          *git.Runner
 }
 
 func newModule(o Options, handle *gorm.DB) *module {
+	runner := git.New(git.Options{Git: o.Git, GH: o.GH})
 	return &module{
 		db:           handle,
 		clock:        o.Clock,
 		pollInterval: o.PollInterval,
+		git:          runner,
 	}
 }
 
@@ -72,8 +76,4 @@ func Module(o Options) core.Module {
 
 func (m *module) Register(_ context.Context, _, _ string) (Project, error) {
 	return Project{}, apperr.New(apperr.Internal, "Register 还没有实现")
-}
-
-func (m *module) Locate(_ context.Context, _ string) (string, string, error) {
-	return "", "", apperr.New(apperr.Internal, "Locate 还没有实现")
 }
