@@ -1,0 +1,1133 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/db"
+	speedhttp "github.com/vislake/speed/pkg/http"
+	"github.com/vislake/speed/pkg/log"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+type serviceFixture struct {
+	db    *gorm.DB
+	ext   *fakeExternal
+	clock *testclock.Clock
+	svc   *service
+}
+
+func newServiceFixture(t *testing.T) *serviceFixture {
+	t.Helper()
+	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	ext := newFakeExternal()
+	handle := dbtest.Open(t, Module(Options{Clock: clk}))
+	return &serviceFixture{
+		db:    handle,
+		ext:   ext,
+		clock: clk,
+		svc:   newService(handle, ext, clk),
+	}
+}
+
+type sessionSeed struct {
+	name         string
+	key          string
+	project      external.ProjectID
+	directory    string
+	registeredAt time.Time
+}
+
+func insertSessionRow(t *testing.T, handle *gorm.DB, seed sessionSeed) error {
+	t.Helper()
+	if seed.registeredAt.IsZero() {
+		seed.registeredAt = time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	}
+	var project any
+	if seed.project != 0 {
+		project = int64(seed.project)
+	}
+	var directory any
+	if seed.directory != "" {
+		directory = seed.directory
+	}
+	return handle.Exec(
+		`INSERT INTO sessions (name, "key", project_id, directory, registered_at) VALUES (?, ?, ?, ?, ?)`,
+		seed.name, seed.key, project, directory, seed.registeredAt.UTC(),
+	).Error
+}
+
+func insertSession(t *testing.T, handle *gorm.DB, seed sessionSeed) SessionID {
+	t.Helper()
+	if err := insertSessionRow(t, handle, seed); err != nil {
+		t.Fatalf("insert session %q: %v", seed.name, err)
+	}
+	var id SessionID
+	if err := handle.Raw(`SELECT id FROM sessions WHERE "key" = ?`, seed.key).Scan(&id).Error; err != nil {
+		t.Fatalf("read inserted session id: %v", err)
+	}
+	if id == 0 {
+		t.Fatalf("inserted session %q has zero id", seed.name)
+	}
+	return id
+}
+
+func insertDisplacedRow(handle *gorm.DB, key string, id SessionID, at time.Time) error {
+	return handle.Exec(
+		`INSERT INTO displaced_keys ("key", session_id, at) VALUES (?, ?, ?)`,
+		key, int64(id), at.UTC(),
+	).Error
+}
+
+func insertDisplacedKey(t *testing.T, handle *gorm.DB, key string, id SessionID, at time.Time) {
+	t.Helper()
+	if err := insertDisplacedRow(handle, key, id, at); err != nil {
+		t.Fatalf("insert displaced key %q: %v", key, err)
+	}
+}
+
+func requireAppError(t *testing.T, err error, want apperr.Code, parts ...string) *apperr.Error {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("error = nil, want %s", want)
+	}
+	var e *apperr.Error
+	if !errors.As(err, &e) {
+		t.Fatalf("error %T = %v, want *apperr.Error", err, err)
+	}
+	if e.Code != want {
+		t.Fatalf("code = %q, want %q (detail %q)", e.Code, want, e.Detail)
+	}
+	for _, part := range parts {
+		if !strings.Contains(e.Detail, part) {
+			t.Fatalf("detail %q does not contain %q", e.Detail, part)
+		}
+	}
+	return e
+}
+
+func assertSession(t *testing.T, got, want Session) {
+	t.Helper()
+	if got.ID != want.ID || got.Name != want.Name || got.Project != want.Project || got.Directory != want.Directory {
+		t.Fatalf("session = %+v, want %+v", got, want)
+	}
+	if !got.RegisteredAt.Equal(want.RegisteredAt) {
+		t.Fatalf("registered_at = %v, want %v", got.RegisteredAt, want.RegisteredAt)
+	}
+	if got.RegisteredAt.Location() != time.UTC {
+		t.Fatalf("registered_at location = %v, want UTC", got.RegisteredAt.Location())
+	}
+}
+
+// TestModuleDescriptor checks the module name, requirements, provisions, migrations and absent callbacks.
+func TestModuleDescriptor(t *testing.T) {
+	t.Parallel()
+	mod := Module(Options{Clock: testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))})
+	if mod.Name != ModuleName || ModuleName != "session" {
+		t.Fatalf("module name = %q, want %q", mod.Name, ModuleName)
+	}
+	requirements := make(map[reflect.Type]core.Requirement, len(mod.Requires))
+	for _, req := range mod.Requires {
+		requirements[reflect.TypeOf(req.Token)] = req
+	}
+	wantRequirements := map[reflect.Type]bool{
+		reflect.TypeOf((*db.Database)(nil)):      false,
+		reflect.TypeOf((*speedhttp.Router)(nil)): false,
+		reflect.TypeOf((*external.Service)(nil)): false,
+		reflect.TypeOf((*log.Logger)(nil)):       true,
+	}
+	if len(requirements) != len(wantRequirements) {
+		t.Fatalf("requirements = %d, want %d", len(requirements), len(wantRequirements))
+	}
+	for typ, wantOptional := range wantRequirements {
+		req, ok := requirements[typ]
+		if !ok {
+			t.Fatalf("missing requirement %v", typ)
+		}
+		if req.Optional != wantOptional {
+			t.Fatalf("requirement %v optional = %v, want %v", typ, req.Optional, wantOptional)
+		}
+	}
+	if len(mod.Provides) != 1 || mod.Provides[0].Token != any((*Service)(nil)) || mod.Provides[0].Exclusive {
+		t.Fatalf("provides = %#v, want only Service", mod.Provides)
+	}
+	var migrations *db.Migrations
+	for _, resource := range mod.Resources {
+		if m, ok := resource.(db.Migrations); ok {
+			copy := m
+			migrations = &copy
+		}
+	}
+	if migrations == nil || migrations.FS == nil {
+		t.Fatal("module does not declare db.Migrations")
+	}
+	entries, err := fs.ReadDir(migrations.FS, "sqlite")
+	if err != nil {
+		t.Fatalf("read migration directory: %v", err)
+	}
+	if len(entries) == 0 || entries[0].Name() != "0001_sessions.sql" {
+		t.Fatalf("migration files = %v, want 0001_sessions.sql", entries)
+	}
+	if mod.New == nil {
+		t.Fatal("module has no New")
+	}
+	if mod.Migrate != nil || mod.Init != nil || mod.Start != nil || mod.Serve != nil || mod.Stop != nil || mod.Close != nil {
+		t.Fatal("module declares lifecycle callbacks it must not have")
+	}
+}
+
+// TestModuleNew checks that New resolves the database and external service from the registry.
+func TestModuleNew(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	handle := dbtest.Open(t, Module(Options{Clock: clk}))
+	ext := newFakeExternal()
+
+	reg := core.New()
+	reg.Register(core.Module{
+		Name:     "test-db",
+		Provides: []core.Provision{{Token: (*db.Database)(nil)}},
+	})
+	reg.Register(core.Module{
+		Name:     "test-external",
+		Provides: []core.Provision{{Token: (*external.Service)(nil)}},
+	})
+	reg.Supply(&fakeDatabase{handle: handle}, "test-db")
+	reg.Supply(ext, "test-external")
+
+	mod := Module(Options{Clock: clk})
+	instance, err := mod.New(context.Background(), reg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	svc, ok := instance.(*service)
+	if !ok || svc == nil {
+		t.Fatalf("New instance = %T, want *service", instance)
+	}
+	if svc.db != handle || svc.ext != ext || svc.clock != clk {
+		t.Fatalf("service fields = (%p, %v, %v), want injected dependencies", svc.db, svc.ext, svc.clock)
+	}
+
+	zeroClock, err := Module(Options{}).New(context.Background(), reg)
+	if err != nil {
+		t.Fatalf("New with zero clock: %v", err)
+	}
+	if svcZero, ok := zeroClock.(*service); !ok || svcZero.clock == nil {
+		t.Fatalf("New with zero clock = %T, want service with real clock", zeroClock)
+	}
+}
+
+type pragmaColumn struct {
+	Name string `gorm:"column:name"`
+	Type string `gorm:"column:type"`
+}
+
+func tableColumns(t *testing.T, handle *gorm.DB, table string) map[string]string {
+	t.Helper()
+	var columns []pragmaColumn
+	if err := handle.Raw("PRAGMA table_info(" + table + ")").Scan(&columns).Error; err != nil {
+		t.Fatalf("PRAGMA table_info(%s): %v", table, err)
+	}
+	out := make(map[string]string, len(columns))
+	for _, column := range columns {
+		out[column.Name] = column.Type
+	}
+	return out
+}
+
+// TestModuleTables checks both tables, their schema, constraints and AUTOINCREMENT behavior.
+func TestModuleTables(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	handle := dbtest.Open(t, Module(Options{Clock: clk}))
+
+	var tables []string
+	if err := handle.Raw(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('sessions', 'displaced_keys') ORDER BY name`).Scan(&tables).Error; err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	if !slices.Equal(tables, []string{"displaced_keys", "sessions"}) {
+		t.Fatalf("tables = %v, want displaced_keys and sessions", tables)
+	}
+
+	wantSessionColumns := map[string]string{
+		"id":            "INTEGER",
+		"name":          "TEXT",
+		"key":           "TEXT",
+		"project_id":    "INTEGER",
+		"directory":     "TEXT",
+		"registered_at": "DATETIME",
+	}
+	if got := tableColumns(t, handle, "sessions"); !reflect.DeepEqual(got, wantSessionColumns) {
+		t.Fatalf("sessions columns = %v, want %v", got, wantSessionColumns)
+	}
+	wantDisplacedColumns := map[string]string{
+		"key":        "TEXT",
+		"session_id": "INTEGER",
+		"at":         "DATETIME",
+	}
+	if got := tableColumns(t, handle, "displaced_keys"); !reflect.DeepEqual(got, wantDisplacedColumns) {
+		t.Fatalf("displaced_keys columns = %v, want %v", got, wantDisplacedColumns)
+	}
+
+	first := insertSession(t, handle, sessionSeed{name: "auto-1", key: "auto-k1"})
+	second := insertSession(t, handle, sessionSeed{name: "auto-2", key: "auto-k2"})
+	if err := handle.Exec(`DELETE FROM sessions WHERE id = ?`, int64(second)).Error; err != nil {
+		t.Fatalf("delete latest session: %v", err)
+	}
+	third := insertSession(t, handle, sessionSeed{name: "auto-3", key: "auto-k3"})
+	if third <= second {
+		t.Fatalf("new id = %d, want greater than deleted id %d", third, second)
+	}
+
+	var nulls struct {
+		ProjectNull int `gorm:"column:project_null"`
+		DirNull     int `gorm:"column:dir_null"`
+	}
+	if err := handle.Raw(`SELECT project_id IS NULL AS project_null, directory IS NULL AS dir_null FROM sessions WHERE id = ?`, int64(first)).Scan(&nulls).Error; err != nil {
+		t.Fatalf("read null columns: %v", err)
+	}
+	if nulls.ProjectNull != 1 || nulls.DirNull != 1 {
+		t.Fatalf("null flags = (%d, %d), want (1, 1)", nulls.ProjectNull, nulls.DirNull)
+	}
+
+	if err := insertSessionRow(t, handle, sessionSeed{name: "auto-1", key: "unique-k1"}); err == nil {
+		t.Fatal("duplicate session name was accepted")
+	}
+	if err := insertSessionRow(t, handle, sessionSeed{name: "unique-n1", key: "auto-k1"}); err == nil {
+		t.Fatal("duplicate session key was accepted")
+	}
+
+	insertDisplacedKey(t, handle, "displaced-k1", first, clk.Now())
+	if err := insertDisplacedRow(handle, "displaced-k1", first, clk.Now()); err == nil {
+		t.Fatal("duplicate displaced key was accepted")
+	}
+	if err := insertDisplacedRow(handle, "displaced-k2", first+1000, clk.Now()); err == nil {
+		t.Fatal("displaced key with missing session was accepted")
+	}
+}
+
+// TestServiceRequireStates checks every session key state and the error details Require returns.
+func TestServiceRequireStates(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	at := time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)
+	id1 := insertSession(t, f.db, sessionSeed{
+		name: "engineer-1", key: "key-1", project: project.ID, directory: "/work/app", registeredAt: at,
+	})
+	id2 := insertSession(t, f.db, sessionSeed{name: "engineer-2", key: "key-2", registeredAt: at})
+	insertDisplacedKey(t, f.db, "old-key", id2, f.clock.Now())
+
+	_, err := f.svc.Require(context.Background(), f.db)
+	e := requireAppError(t, err, apperr.NoSessionKey)
+	if e.Detail != "会话没有带标识，应当用启动脚本启动" {
+		t.Fatalf("no-key detail = %q", e.Detail)
+	}
+
+	emptyCtx, emptyCall := withCall(context.Background(), "")
+	_, err = f.svc.Require(emptyCtx, f.db)
+	requireAppError(t, err, apperr.NoSessionKey)
+	if name, proj := emptyCall.noted(); name != "" || proj != "" {
+		t.Fatalf("call record after no-key = (%q, %q), want empty", name, proj)
+	}
+
+	freshCtx, _ := withCall(context.Background(), "fresh-key")
+	_, err = f.svc.Require(freshCtx, f.db)
+	e = requireAppError(t, err, apperr.NotRegistered)
+	if e.Detail != "请先登记" {
+		t.Fatalf("not-registered detail = %q", e.Detail)
+	}
+
+	ctx, c := withCall(context.Background(), "key-1")
+	caller, err := f.svc.Require(ctx, f.db)
+	if err != nil {
+		t.Fatalf("Require current: %v", err)
+	}
+	assertSession(t, caller.Session, Session{
+		ID: id1, Name: "engineer-1", Project: project.ID, Directory: "/work/app", RegisteredAt: at,
+	})
+	if caller.Key != "key-1" {
+		t.Fatalf("caller key = %q, want key-1", caller.Key)
+	}
+	if name, proj := c.noted(); name != "engineer-1" || proj != "acme/app" {
+		t.Fatalf("noted = (%q, %q), want (engineer-1, acme/app)", name, proj)
+	}
+	gets := f.ext.getCalls()
+	if len(gets) != 1 || gets[0].ID != project.ID || gets[0].Tx != f.db {
+		t.Fatalf("Get calls = %+v, want one with default project on the same tx", gets)
+	}
+	if lastAt, online := f.svc.lastCall("key-1"); !lastAt.IsZero() || online {
+		t.Fatalf("lastCall after Require = (%v, %v), want zero and false", lastAt, online)
+	}
+
+	displacedCtx, displacedCall := withCall(context.Background(), "old-key")
+	_, err = f.svc.Require(displacedCtx, f.db)
+	requireAppError(t, err, apperr.TakenOver,
+		"名字已被别的会话登记",
+		"engineer-2",
+		"与本会话原来的不同",
+		"先关掉对方，不要给它改名",
+		"写明接替",
+		"takeover 为 true",
+		"重新登记",
+		"带 from 和 takeover 的 session.rename",
+		"from 写这个名字",
+	)
+	if name, proj := displacedCall.noted(); name != "" || proj != "" {
+		t.Fatalf("call record after taken-over = (%q, %q), want empty", name, proj)
+	}
+	if _, online := f.svc.lastCall("key-2"); online {
+		t.Fatal("taken-over call marked the displacer session online")
+	}
+	if _, online := f.svc.lastCall("old-key"); online {
+		t.Fatal("taken-over call marked the displaced key online")
+	}
+
+	if execErr := f.db.Exec(`UPDATE sessions SET name = ? WHERE id = ?`, "engineer-9", int64(id2)).Error; execErr != nil {
+		t.Fatalf("rename displacer: %v", execErr)
+	}
+	_, err = f.svc.Require(displacedCtx, f.db)
+	e = requireAppError(t, err, apperr.TakenOver,
+		"engineer-9",
+		"写明接替",
+		"takeover 为 true",
+		"重新登记",
+		"带 from 和 takeover 的 session.rename",
+		"from 写这个名字",
+	)
+	if strings.Contains(e.Detail, "engineer-2") {
+		t.Fatalf("taken-over detail still has old name: %q", e.Detail)
+	}
+}
+
+// TestServiceRequireSeesDirectChanges checks that Require rereads session name and key changes immediately.
+func TestServiceRequireSeesDirectChanges(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	id := insertSession(t, f.db, sessionSeed{name: "old-name", key: "key-1", project: project.ID, directory: "/work", registeredAt: at})
+
+	ctx1, c1 := withCall(context.Background(), "key-1")
+	caller, err := f.svc.Require(ctx1, f.db)
+	if err != nil {
+		t.Fatalf("Require: %v", err)
+	}
+	if caller.Session.Name != "old-name" {
+		t.Fatalf("name = %q, want old-name", caller.Session.Name)
+	}
+	if name, proj := c1.noted(); name != "old-name" || proj != "acme/app" {
+		t.Fatalf("noted = (%q, %q)", name, proj)
+	}
+
+	if execErr := f.db.Exec(`UPDATE sessions SET name = ? WHERE id = ?`, "new-name", int64(id)).Error; execErr != nil {
+		t.Fatalf("update name: %v", execErr)
+	}
+	ctx2, c2 := withCall(context.Background(), "key-1")
+	caller, err = f.svc.Require(ctx2, f.db)
+	if err != nil {
+		t.Fatalf("Require after rename: %v", err)
+	}
+	if caller.Session.Name != "new-name" {
+		t.Fatalf("name after direct update = %q, want new-name", caller.Session.Name)
+	}
+	if name, _ := c2.noted(); name != "new-name" {
+		t.Fatalf("noted name after direct update = %q, want new-name", name)
+	}
+
+	if execErr := f.db.Exec(`UPDATE sessions SET "key" = ? WHERE id = ?`, "key-2", int64(id)).Error; execErr != nil {
+		t.Fatalf("update key: %v", execErr)
+	}
+	ctxOld, _ := withCall(context.Background(), "key-1")
+	_, err = f.svc.Require(ctxOld, f.db)
+	requireAppError(t, err, apperr.NotRegistered)
+	ctxNew, _ := withCall(context.Background(), "key-2")
+	caller, err = f.svc.Require(ctxNew, f.db)
+	if err != nil {
+		t.Fatalf("Require with new key: %v", err)
+	}
+	if caller.Session.Name != "new-name" {
+		t.Fatalf("name with new key = %q, want new-name", caller.Session.Name)
+	}
+}
+
+// TestServiceRequireProjectAndRecord checks default project lookup and call record preservation on failure.
+func TestServiceRequireProjectAndRecord(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	insertSession(t, f.db, sessionSeed{name: "with-project", key: "key-with", project: project.ID, registeredAt: at})
+	insertSession(t, f.db, sessionSeed{name: "no-project", key: "key-none", registeredAt: at})
+
+	ctx, c := withCall(context.Background(), "key-with")
+	if _, err := f.svc.Require(ctx, f.db); err != nil {
+		t.Fatalf("Require: %v", err)
+	}
+	if name, proj := c.noted(); name != "with-project" || proj != "acme/app" {
+		t.Fatalf("noted = (%q, %q), want (with-project, acme/app)", name, proj)
+	}
+
+	sentinel := errors.New("get failed")
+	f.ext.getErr = sentinel
+	_, err := f.svc.Require(ctx, f.db)
+	if err != sentinel { //nolint:errorlint // The contract requires the original error object unchanged.
+		t.Fatalf("Require error = %v, want sentinel unchanged", err)
+	}
+	if name, proj := c.noted(); name != "with-project" || proj != "acme/app" {
+		t.Fatalf("noted after failed Require = (%q, %q), want previous values", name, proj)
+	}
+
+	ctxFail, cFail := withCall(context.Background(), "key-with")
+	_, err = f.svc.Require(ctxFail, f.db)
+	if err != sentinel { //nolint:errorlint // The contract requires the original error object unchanged.
+		t.Fatalf("Require error = %v, want sentinel unchanged", err)
+	}
+	if name, proj := cFail.noted(); name != "" || proj != "" {
+		t.Fatalf("noted after first failure = (%q, %q), want empty", name, proj)
+	}
+	f.ext.getErr = nil
+
+	beforeGets := len(f.ext.getCalls())
+	ctxNoProject, cNoProject := withCall(context.Background(), "key-none")
+	caller, err := f.svc.Require(ctxNoProject, f.db)
+	if err != nil {
+		t.Fatalf("Require without project: %v", err)
+	}
+	if caller.Session.Project != 0 || caller.Session.Directory != "" {
+		t.Fatalf("session = %+v, want no project and no directory", caller.Session)
+	}
+	if got := len(f.ext.getCalls()); got != beforeGets {
+		t.Fatalf("Get calls = %d, want %d", got, beforeGets)
+	}
+	if name, proj := cNoProject.noted(); name != "no-project" || proj != "" {
+		t.Fatalf("noted = (%q, %q), want (no-project, empty)", name, proj)
+	}
+}
+
+// TestServiceRequireInReadTx checks that Require and ProjectOf work inside dbtx.Read.
+func TestServiceRequireInReadTx(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	id := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", project: project.ID, registeredAt: at})
+
+	var txSeen *gorm.DB
+	var caller Caller
+	var gotProject external.Project
+	var callCtx *call
+	err := dbtx.Read(context.Background(), f.db, func(tx *gorm.DB) error {
+		txSeen = tx
+		ctx, c := withCall(context.Background(), "key-1")
+		callCtx = c
+		var err error
+		caller, err = f.svc.Require(ctx, tx)
+		if err != nil {
+			return err
+		}
+		gotProject, err = f.svc.ProjectOf(ctx, tx, "")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if caller.Session.ID != id || caller.Session.Name != "engineer-1" || caller.Key != "key-1" {
+		t.Fatalf("caller = %+v", caller)
+	}
+	if gotProject.Name != "acme/app" {
+		t.Fatalf("project = %+v, want acme/app", gotProject)
+	}
+	if name, proj := callCtx.noted(); name != "engineer-1" || proj != "acme/app" {
+		t.Fatalf("noted = (%q, %q), want (engineer-1, acme/app)", name, proj)
+	}
+	for _, get := range f.ext.getCalls() {
+		if get.Tx != txSeen {
+			t.Fatal("external.Get did not receive the transaction from Require/ProjectOf")
+		}
+	}
+
+	err = dbtx.Read(context.Background(), f.db, func(tx *gorm.DB) error {
+		_, reqErr := f.svc.Require(context.Background(), tx)
+		requireAppError(t, reqErr, apperr.NoSessionKey)
+		_, reqErr = f.svc.ProjectOf(context.Background(), tx, "")
+		requireAppError(t, reqErr, apperr.NoSessionKey)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Read without call context: %v", err)
+	}
+}
+
+// TestServiceProjectOf checks explicit projects, default projects, missing projects and first-project logging.
+func TestServiceProjectOf(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	projectDefault := f.ext.addProject("acme/app")
+	projectOther := f.ext.addProject("acme/other")
+	projectThird := f.ext.addProject("acme/third")
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	insertSession(t, f.db, sessionSeed{name: "auth", key: "auth-key", project: projectDefault.ID, registeredAt: at})
+	insertSession(t, f.db, sessionSeed{name: "noproj", key: "noproj-key", registeredAt: at})
+	insertSession(t, f.db, sessionSeed{name: "missing", key: "missing-key", project: 999, registeredAt: at})
+	displacer := insertSession(t, f.db, sessionSeed{name: "displacer", key: "displacer-key", registeredAt: at})
+	insertDisplacedKey(t, f.db, "old-key", displacer, f.clock.Now())
+
+	ctxExplicit, cExplicit := withCall(context.Background(), "")
+	got, err := f.svc.ProjectOf(ctxExplicit, f.db, "acme/other")
+	if err != nil {
+		t.Fatalf("ProjectOf explicit: %v", err)
+	}
+	if got != projectOther {
+		t.Fatalf("explicit project = %+v, want %+v", got, projectOther)
+	}
+	if cExplicit.key() != "" {
+		t.Fatalf("explicit ProjectOf used call key %q", cExplicit.key())
+	}
+	if name, proj := cExplicit.noted(); name != "" || proj != "acme/other" {
+		t.Fatalf("noted after explicit = (%q, %q), want (empty, acme/other)", name, proj)
+	}
+	if len(f.ext.getCalls()) != 0 {
+		t.Fatal("explicit ProjectOf called external.Get")
+	}
+	finds := f.ext.findCalls()
+	if len(finds) != 1 || finds[0].Tx != f.db || finds[0].Name != "acme/other" {
+		t.Fatalf("Find calls = %+v, want one with acme/other on db", finds)
+	}
+
+	got, err = f.svc.ProjectOf(ctxExplicit, f.db, "acme/third")
+	if err != nil {
+		t.Fatalf("ProjectOf second explicit: %v", err)
+	}
+	if got != projectThird {
+		t.Fatalf("second explicit project = %+v, want %+v", got, projectThird)
+	}
+	if _, proj := cExplicit.noted(); proj != "acme/other" {
+		t.Fatalf("noted project after second explicit = %q, want first acme/other", proj)
+	}
+
+	ctxDefault, cDefault := withCall(context.Background(), "auth-key")
+	got, err = f.svc.ProjectOf(ctxDefault, f.db, "")
+	if err != nil {
+		t.Fatalf("ProjectOf default: %v", err)
+	}
+	if got != projectDefault {
+		t.Fatalf("default project = %+v, want default %+v", got, projectDefault)
+	}
+	if name, proj := cDefault.noted(); name != "" || proj != "acme/app" {
+		t.Fatalf("noted default = (%q, %q), want (empty, acme/app)", name, proj)
+	}
+	if len(f.ext.findCalls()) != 2 {
+		t.Fatalf("Find calls after default = %d, want 2", len(f.ext.findCalls()))
+	}
+	if lastAt, online := f.svc.lastCall("auth-key"); !lastAt.IsZero() || online {
+		t.Fatalf("lastCall after ProjectOf = (%v, %v), want zero and false", lastAt, online)
+	}
+
+	ctxMixed, cMixed := withCall(context.Background(), "auth-key")
+	got, err = f.svc.ProjectOf(ctxMixed, f.db, "acme/other")
+	if err != nil {
+		t.Fatalf("ProjectOf explicit with session key: %v", err)
+	}
+	if got != projectOther {
+		t.Fatalf("explicit project with session key = %+v, want %+v", got, projectOther)
+	}
+	got, err = f.svc.ProjectOf(ctxMixed, f.db, "")
+	if err != nil {
+		t.Fatalf("ProjectOf default after explicit: %v", err)
+	}
+	if got != projectDefault {
+		t.Fatalf("default project after explicit = %+v, want %+v", got, projectDefault)
+	}
+	if name, proj := cMixed.noted(); name != "" || proj != "acme/other" {
+		t.Fatalf("noted after explicit then default = (%q, %q), want (empty, acme/other)", name, proj)
+	}
+
+	ctxNoProject, _ := withCall(context.Background(), "noproj-key")
+	getsBefore := len(f.ext.getCalls())
+	got, err = f.svc.ProjectOf(ctxNoProject, f.db, "")
+	requireAppError(t, err, apperr.InvalidArgument, "会话登记时没有项目", "project")
+	if got != (external.Project{}) {
+		t.Fatalf("project = %+v, want zero", got)
+	}
+	if len(f.ext.getCalls()) != getsBefore {
+		t.Fatal("ProjectOf called external.Get with no default project")
+	}
+
+	ctxMissingExplicit, _ := withCall(context.Background(), "")
+	_, err = f.svc.ProjectOf(ctxMissingExplicit, f.db, "acme/missing")
+	requireAppError(t, err, apperr.UnknownProject, "项目没有登记")
+
+	ctxMissingDefault, _ := withCall(context.Background(), "missing-key")
+	_, err = f.svc.ProjectOf(ctxMissingDefault, f.db, "")
+	requireAppError(t, err, apperr.UnknownProject, "项目没有登记")
+
+	sentinelFind := errors.New("find failed")
+	f.ext.findErr = sentinelFind
+	ctxFindError, cFindError := withCall(context.Background(), "")
+	_, err = f.svc.ProjectOf(ctxFindError, f.db, "acme/other")
+	if err != sentinelFind { //nolint:errorlint // The contract requires the original error object unchanged.
+		t.Fatalf("explicit ProjectOf error = %v, want sentinel unchanged", err)
+	}
+	if name, proj := cFindError.noted(); name != "" || proj != "" {
+		t.Fatalf("noted after failed explicit = (%q, %q), want empty", name, proj)
+	}
+	f.ext.findErr = nil
+
+	sentinelGet := errors.New("get failed")
+	f.ext.getErr = sentinelGet
+	ctxGetError, cGetError := withCall(context.Background(), "auth-key")
+	_, err = f.svc.ProjectOf(ctxGetError, f.db, "")
+	if err != sentinelGet { //nolint:errorlint // The contract requires the original error object unchanged.
+		t.Fatalf("default ProjectOf error = %v, want sentinel unchanged", err)
+	}
+	if name, proj := cGetError.noted(); name != "" || proj != "" {
+		t.Fatalf("noted after failed default = (%q, %q), want empty", name, proj)
+	}
+	f.ext.getErr = nil
+
+	_, err = f.svc.ProjectOf(context.Background(), f.db, "")
+	requireAppError(t, err, apperr.NoSessionKey)
+	ctxFresh, _ := withCall(context.Background(), "fresh-key")
+	_, err = f.svc.ProjectOf(ctxFresh, f.db, "")
+	requireAppError(t, err, apperr.NotRegistered)
+	ctxOldKey, _ := withCall(context.Background(), "old-key")
+	_, err = f.svc.ProjectOf(ctxOldKey, f.db, "")
+	requireAppError(t, err, apperr.TakenOver, "displacer")
+}
+
+// TestServiceProjectOfUsesCanonicalName checks that ProjectOf records the full project name returned by external.Find, not the caller's spelling.
+func TestServiceProjectOfUsesCanonicalName(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	canonical := external.Project{ID: 41, Name: "acme/other"}
+	f.ext.findResult = canonical
+
+	ctx, c := withCall(context.Background(), "")
+	got, err := f.svc.ProjectOf(ctx, f.db, "ACME/Other")
+	if err != nil {
+		t.Fatalf("ProjectOf: %v", err)
+	}
+	if got != canonical {
+		t.Fatalf("project = %+v, want %+v", got, canonical)
+	}
+	if name, project := c.noted(); name != "" || project != "acme/other" {
+		t.Fatalf("noted = (%q, %q), want (empty, acme/other)", name, project)
+	}
+}
+
+// TestServiceByName checks case-sensitive lookup and the unknown-session details.
+func TestServiceByName(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+
+	_, err := f.svc.ByName(f.db, "anyone")
+	requireAppError(t, err, apperr.UnknownSession, "还没有登记过的会话")
+
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	id1 := insertSession(t, f.db, sessionSeed{name: "engineer-1", key: "key-1", project: 7, directory: "/work/a", registeredAt: at})
+	id2 := insertSession(t, f.db, sessionSeed{name: "Engineer-1", key: "key-2", registeredAt: at.Add(time.Minute)})
+	insertSession(t, f.db, sessionSeed{name: "engineer-2", key: "key-3", registeredAt: at.Add(2 * time.Minute)})
+
+	got, err := f.svc.ByName(f.db, "engineer-1")
+	if err != nil {
+		t.Fatalf("ByName exact: %v", err)
+	}
+	assertSession(t, got, Session{ID: id1, Name: "engineer-1", Project: 7, Directory: "/work/a", RegisteredAt: at})
+
+	got, err = f.svc.ByName(f.db, "Engineer-1")
+	if err != nil {
+		t.Fatalf("ByName different case: %v", err)
+	}
+	assertSession(t, got, Session{ID: id2, Name: "Engineer-1", RegisteredAt: at.Add(time.Minute)})
+
+	_, err = f.svc.ByName(f.db, "ENGINEER-1")
+	e := requireAppError(t, err, apperr.UnknownSession)
+	for _, name := range []string{"engineer-1", "Engineer-1", "engineer-2"} {
+		if !strings.Contains(e.Detail, name) {
+			t.Fatalf("unknown-session detail %q does not list %q", e.Detail, name)
+		}
+	}
+}
+
+// TestServiceNames checks filtering, missing IDs and the no-query case.
+func TestServiceNames(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	id1 := insertSession(t, f.db, sessionSeed{name: "one", key: "key-1", registeredAt: at})
+	id2 := insertSession(t, f.db, sessionSeed{name: "two", key: "key-2", registeredAt: at})
+	id3 := insertSession(t, f.db, sessionSeed{name: "three", key: "key-3", registeredAt: at})
+
+	got, err := f.svc.Names(f.db, []SessionID{0, id3, id1, id1, 0, 999})
+	if err != nil {
+		t.Fatalf("Names: %v", err)
+	}
+	want := map[SessionID]string{id1: "one", id3: "three"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Names = %v, want %v", got, want)
+	}
+	if _, ok := got[id2]; ok {
+		t.Fatalf("Names included unrequested id %d", id2)
+	}
+
+	empty, err := f.svc.Names(nil, nil)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("Names(nil, nil) = (%v, %v), want empty map and nil error", empty, err)
+	}
+	empty, err = f.svc.Names(nil, []SessionID{0, 0})
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("Names(nil, zeros) = (%v, %v), want empty map and nil error", empty, err)
+	}
+}
+
+// TestServiceAll checks byte ordering and session field conversion.
+func TestServiceAll(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	empty, err := f.svc.All(f.db)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("All on empty database = (%v, %v), want empty slice and nil error", empty, err)
+	}
+
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	seeds := []sessionSeed{
+		{name: "b", key: "key-b", project: 5, directory: "/b", registeredAt: at.Add(3 * time.Minute)},
+		{name: "a", key: "key-a", registeredAt: at.Add(2 * time.Minute)},
+		{name: "Z", key: "key-Z", project: 6, directory: "/Z", registeredAt: at.Add(time.Minute)},
+		{name: "A", key: "key-A", project: 7, directory: "/A", registeredAt: at},
+	}
+	ids := make(map[string]SessionID, len(seeds))
+	for _, seed := range seeds {
+		ids[seed.name] = insertSession(t, f.db, seed)
+	}
+
+	got, err := f.svc.All(f.db)
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	var names []string
+	for _, session := range got {
+		names = append(names, session.Name)
+	}
+	if !slices.Equal(names, []string{"A", "Z", "a", "b"}) {
+		t.Fatalf("names = %v, want byte order [A Z a b]", names)
+	}
+	for _, session := range got {
+		var seed sessionSeed
+		for _, candidate := range seeds {
+			if candidate.name == session.Name {
+				seed = candidate
+				break
+			}
+		}
+		assertSession(t, session, Session{
+			ID:           ids[seed.name],
+			Name:         seed.name,
+			Project:      seed.project,
+			Directory:    seed.directory,
+			RegisteredAt: seed.registeredAt,
+		})
+	}
+}
+
+// TestServiceLastCall checks online tracking by session key, the 30-minute
+// boundary, forgetting and which calls do or do not refresh it.
+func TestServiceLastCall(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	start := f.clock.Now()
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	insertSession(t, f.db, sessionSeed{name: "one", key: "key-1", project: project.ID, registeredAt: at})
+	insertSession(t, f.db, sessionSeed{name: "two", key: "key-2", project: project.ID, registeredAt: at})
+	insertSession(t, f.db, sessionSeed{name: "three", key: "key-3", registeredAt: at})
+
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.IsZero() || online {
+		t.Fatalf("fresh lastCall = (%v, %v), want zero and false", gotAt, online)
+	}
+	if gotAt, online := f.svc.lastCall(""); !gotAt.IsZero() || online {
+		t.Fatalf("empty-key lastCall = (%v, %v), want zero and false", gotAt, online)
+	}
+	f.svc.noteCall("")
+	f.svc.forgetCall("")
+	if gotAt, online := f.svc.lastCall(""); !gotAt.IsZero() || online {
+		t.Fatalf("empty-key lastCall after note/forget = (%v, %v), want zero and false", gotAt, online)
+	}
+
+	ctx1, _ := withCall(context.Background(), "key-1")
+	if _, err := f.svc.Require(ctx1, f.db); err != nil {
+		t.Fatalf("Require: %v", err)
+	}
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.IsZero() || online {
+		t.Fatalf("lastCall after Require = (%v, %v), want zero and false", gotAt, online)
+	}
+	if _, err := f.svc.ProjectOf(ctx1, f.db, ""); err != nil {
+		t.Fatalf("ProjectOf default: %v", err)
+	}
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.IsZero() || online {
+		t.Fatalf("lastCall after ProjectOf = (%v, %v), want zero and false", gotAt, online)
+	}
+	ctxExplicit, _ := withCall(context.Background(), "")
+	if _, err := f.svc.ProjectOf(ctxExplicit, f.db, "acme/app"); err != nil {
+		t.Fatalf("ProjectOf explicit: %v", err)
+	}
+	if gotAt, online := f.svc.lastCall(""); !gotAt.IsZero() || online {
+		t.Fatalf("lastCall after explicit ProjectOf = (%v, %v), want zero and false", gotAt, online)
+	}
+
+	f.svc.noteCall("key-1")
+	gotAt, online := f.svc.lastCall("key-1")
+	if !gotAt.Equal(start) || !online {
+		t.Fatalf("lastCall = (%v, %v), want (%v, true)", gotAt, online, start)
+	}
+	if gotAt, online := f.svc.lastCall("key-2"); !gotAt.IsZero() || online {
+		t.Fatalf("other key lastCall = (%v, %v), want zero and false", gotAt, online)
+	}
+	f.clock.Advance(29*time.Minute + 59*time.Second)
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.Equal(start) || !online {
+		t.Fatalf("lastCall at 29m59s = (%v, %v), want (%v, true)", gotAt, online, start)
+	}
+	f.clock.Advance(time.Second)
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.Equal(start) || online {
+		t.Fatalf("lastCall at 30m = (%v, %v), want (%v, false)", gotAt, online, start)
+	}
+
+	refreshedAt := f.clock.Now()
+	f.svc.noteCall("key-1")
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.Equal(refreshedAt) || !online {
+		t.Fatalf("refreshed lastCall = (%v, %v), want (%v, true)", gotAt, online, refreshedAt)
+	}
+
+	f.clock.Advance(2 * time.Minute)
+	ctxFail, _ := withCall(context.Background(), "key-1")
+	sentinel := errors.New("get failed")
+	f.ext.getErr = sentinel
+	if _, err := f.svc.Require(ctxFail, f.db); err != sentinel { //nolint:errorlint // The contract requires the original error object unchanged.
+		t.Fatalf("Require error = %v, want sentinel unchanged", err)
+	}
+	f.ext.getErr = nil
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.Equal(refreshedAt) || !online {
+		t.Fatalf("lastCall after failed Require = (%v, %v), want (%v, true)", gotAt, online, refreshedAt)
+	}
+	if _, err := f.svc.Require(ctxFail, f.db); err != nil {
+		t.Fatalf("Require after clearing error: %v", err)
+	}
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.Equal(refreshedAt) || !online {
+		t.Fatalf("lastCall after successful Require = (%v, %v), want (%v, true)", gotAt, online, refreshedAt)
+	}
+
+	ctxFresh, _ := withCall(context.Background(), "fresh-key")
+	_, err := f.svc.Require(ctxFresh, f.db)
+	requireAppError(t, err, apperr.NotRegistered)
+	if gotAt, online := f.svc.lastCall("fresh-key"); !gotAt.IsZero() || online {
+		t.Fatalf("lastCall after not-registered failure = (%v, %v), want zero and false", gotAt, online)
+	}
+	ctxNoProject, _ := withCall(context.Background(), "key-3")
+	_, err = f.svc.ProjectOf(ctxNoProject, f.db, "")
+	requireAppError(t, err, apperr.InvalidArgument)
+	if gotAt, online := f.svc.lastCall("key-3"); !gotAt.IsZero() || online {
+		t.Fatalf("lastCall after missing-project failure = (%v, %v), want zero and false", gotAt, online)
+	}
+
+	f.svc.noteCall("key-2")
+	f.svc.forgetCall("key-1")
+	f.svc.forgetCall("missing-key")
+	if gotAt, online := f.svc.lastCall("key-1"); !gotAt.IsZero() || online {
+		t.Fatalf("lastCall after forget = (%v, %v), want zero and false", gotAt, online)
+	}
+	if gotAt, online := f.svc.lastCall("key-2"); gotAt.IsZero() || !online {
+		t.Fatalf("other key after forget = (%v, %v), want recorded and online", gotAt, online)
+	}
+
+	restarted := newService(f.db, f.ext, f.clock)
+	if gotAt, online := restarted.lastCall("key-2"); !gotAt.IsZero() || online {
+		t.Fatalf("lastCall on a restarted service = (%v, %v), want zero and false", gotAt, online)
+	}
+	if _, online := f.svc.lastCall("key-2"); !online {
+		t.Fatal("fresh service changed the existing service's lastCall")
+	}
+}
+
+// TestServiceLastCallConcurrent checks concurrent noteCall, lastCall, forgetCall and session lookups.
+func TestServiceLastCallConcurrent(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	project := f.ext.addProject("acme/app")
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	insertSession(t, f.db, sessionSeed{name: "s", key: "key-1", project: project.ID, registeredAt: at})
+
+	const (
+		workers = 4
+		rounds  = 40
+	)
+	startCh := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-startCh
+			for j := 0; j < rounds; j++ {
+				switch (i + j) % 4 {
+				case 0:
+					f.svc.noteCall("key-1")
+				case 1:
+					_, _ = f.svc.lastCall("key-1")
+				case 2:
+					f.svc.forgetCall("key-1")
+				case 3:
+					ctx, _ := withCall(context.Background(), "key-1")
+					var err error
+					if j%2 == 0 {
+						_, err = f.svc.Require(ctx, f.db)
+					} else {
+						_, err = f.svc.ProjectOf(ctx, f.db, "")
+					}
+					if err != nil {
+						errs <- err
+						return
+					}
+				}
+			}
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent call: %v", err)
+	}
+	f.svc.noteCall("key-1")
+	if gotAt, online := f.svc.lastCall("key-1"); gotAt.IsZero() || !online {
+		t.Fatalf("lastCall = (%v, %v), want recorded time online", gotAt, online)
+	}
+}
+
+// TestServiceLastCallInWriteTx checks that the in-memory call tracking works inside an open write transaction while other goroutines use it.
+func TestServiceLastCallInWriteTx(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	start := f.clock.Now()
+
+	const workers = 4
+	startWorkers := make(chan struct{})
+	started := make(chan int, workers)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-startWorkers
+			key := fmt.Sprintf("worker-key-%d", i)
+			signaled := false
+			for {
+				f.svc.noteCall(key)
+				_, _ = f.svc.lastCall(key)
+				f.svc.forgetCall(key)
+				if !signaled {
+					signaled = true
+					started <- i
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}(i)
+	}
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+
+	err := dbtx.Write(context.Background(), f.db, func(tx *gorm.DB) error {
+		if tx == nil {
+			t.Fatal("write transaction handle is nil")
+		}
+		f.svc.noteCall("tx-key")
+		at, online := f.svc.lastCall("tx-key")
+		if !at.Equal(start) || !online {
+			t.Fatalf("lastCall after noteCall in write tx = (%v, %v), want (%v, true)", at, online, start)
+		}
+		close(startWorkers)
+		for i := 0; i < workers; i++ {
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker goroutine did not run while the write transaction was open")
+			}
+		}
+		f.svc.forgetCall("tx-key")
+		if at, online := f.svc.lastCall("tx-key"); !at.IsZero() || online {
+			t.Fatalf("lastCall after forgetCall in write tx = (%v, %v), want zero false", at, online)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+}
+
+// TestServiceCallRecord checks what the call record keeps and which values win.
+func TestServiceCallRecord(t *testing.T) {
+	t.Parallel()
+	fresh := callFrom(context.Background())
+	if fresh == nil || fresh.key() != "" {
+		t.Fatalf("fresh call = %v, want non-nil with empty key", fresh)
+	}
+	if name, project := fresh.noted(); name != "" || project != "" {
+		t.Fatalf("fresh noted = (%q, %q), want empty", name, project)
+	}
+	empty := callFrom(nil) //nolint:staticcheck // callFrom must accept a nil context without panicking.
+	if empty == nil || empty.key() != "" {
+		t.Fatalf("callFrom(nil) = %v, want non-nil with empty key", empty)
+	}
+
+	ctx, c := withCall(context.Background(), "secret-key")
+	if callFrom(ctx) != c {
+		t.Fatal("callFrom did not return the call stored by withCall")
+	}
+	if c.key() != "secret-key" {
+		t.Fatalf("key = %q, want secret-key", c.key())
+	}
+	c.noteSession("one", "proj/one")
+	if name, project := c.noted(); name != "one" || project != "proj/one" {
+		t.Fatalf("noted = (%q, %q), want (one, proj/one)", name, project)
+	}
+	c.noteSession("two", "proj/two")
+	if name, project := c.noted(); name != "two" || project != "proj/two" {
+		t.Fatalf("noted = (%q, %q), want (two, proj/two)", name, project)
+	}
+	c.noteProject("proj/explicit")
+	c.noteProject("proj/later")
+	c.noteSession("three", "proj/three")
+	if name, project := c.noted(); name != "three" || project != "proj/explicit" {
+		t.Fatalf("noted = (%q, %q), want (three, proj/explicit)", name, project)
+	}
+
+	_, fallback := withCall(context.Background(), "k")
+	fallback.noteSession("only", "proj/default")
+	if name, project := fallback.noted(); name != "only" || project != "proj/default" {
+		t.Fatalf("fallback noted = (%q, %q), want (only, proj/default)", name, project)
+	}
+}
