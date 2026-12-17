@@ -132,9 +132,9 @@ flowchart TB
 
 收到批准、限制上车的依赖也已满足，就马上做，不等别的单元。依赖还没满足的，等通知。上车之前用 `ledger.show` 看一遍，有 `replanned` 要求先停下的，不上车，答复 architect。
 
-1. 照 merge-train 的接口构建合并段，推送，用 `train.submit` 提交。只放单元自己的提交：从对方分支切出来的单元，对方的提交应当已经在目标分支上，带进去就会带入对方已经改掉的旧提交。`tag` 写单元的 issue 号，`requested_by` 写自己的会话名，以后靠它们找回这个合并段。
+1. 照 merge-train 的接口构建合并段，推送，用 `train.submit` 提交。只放单元自己的提交：从对方分支切出来的单元，对方的提交应当已经在目标分支上，带进去就会带入对方已经改掉的旧提交。`tag` 写成 `#41` 这种格式，`requested_by` 写自己的会话名，以后按同样的字符串找回这个合并段。
 2. 没有接收的，照返回的错误和 merge-train 的文档处理。单元仍是已批准，不登记。
-3. 接收之后登记 `boarded`，写明合并段的 `branch`、末端 `commit` 和 `base`，三项都必填，与提交给 merge-train 的相同。会话中断过而不记得的，从 `train.status` 或 `train.report` 里查。
+3. 接收之后登记 `boarded`，写明合并段的 `branch`、末端 `commit` 和 `base`，三项都必填，与提交给 merge-train 的相同。会话中断过而不记得的，照 `SKILL.md`“查找单元的合并段”查；已经落地的，`branch` 从 `train.events` 的 `segment_accepted` 取，读法见那一节第 4 步。
 4. 等 merge-train 的结果，办法见下一节。等待中断了就重新等，并补看中断期间的结果。
 
 一个合并段只放一个单元，不等几个单元凑在一起，也不为避开冲突或时好时坏的测试而隔开提交。
@@ -153,18 +153,25 @@ flowchart TB
 - 同一个目标分支上的几个合并段可以由一个 agent 等。
 - agent 中断了，用最后的位置重新派一个，中断期间的事件不会漏。位置已经失效的，照 merge-train 的文档补看。
 
+结果是作废的，不论会话有没有中断，都照“恢复之后的合并段”表里对应 `reason` 的一行处理。
+
 ### 恢复之后的合并段
 
-会话恢复、压缩上下文或接手别人的单元之后，对已批准、已上车和已下车的单元，先用 `ledger.show` 看有没有 `replanned` 要求停下，有的按“退回和返工”处理。其余的用 `train.status` 和 `train.report` 按 issue 号查看合并列车上的实际情况：
+会话恢复、压缩上下文或接手别人的单元之后，对已批准、已上车和已下车的单元，先用 `ledger.show` 看有没有 `replanned` 要求停下，有的按“退回和返工”处理。其余的照 `SKILL.md`“查找单元的合并段”查看合并列车上的实际情况，按下表处理：
 
 | 账上 | 列车上 | 做什么 |
 |---|---|---|
 | 已批准或已下车 | 没有还没结束的合并段，也没有落地 | 内容不用改的，按“上车”一节的条件上车；要改的返工 |
-| 已批准或已下车 | 有还没结束的合并段，或者已经落地 | 补登 `boarded`，`base` 从列车上查，不再构建 |
+| 已批准或已下车 | 有还没结束的合并段 | 补登 `boarded`，不再构建：`branch` 取 `train.status` 里的 `branch`，末端 `commit` 取 `head`，`base` 取 `base` |
+| 已批准或已下车 | 已经落地 | 补登 `boarded`，不再构建：`branch` 按 `SKILL.md`“查找单元的合并段”第 4 步从 `train.events` 的 `segment_accepted` 取，末端 `commit` 取 `train.report` 的 `landed` 的 `head`，`base` 取 `base` |
+| 已批准或已下车 | 目标分支不存在或没有登记（`train.status` 或 `train.report` 返回 `not-found`） | 告诉 architect，不上车 |
 | 已上车 | 还在检查 | 继续等结果 |
-| 已上车 | 失败，或者自己失败之后作废 | 按“合并段失败”处理 |
-| 已上车 | 受前面的合并段连累而作废 | 登记 `unboarded`，重新上车 |
-| 已上车 | 被人取消 | 登记 `unboarded`，先问 architect 原因 |
+| 已上车 | 仍停在失败（`failed`） | 按“合并段失败”处理 |
+| 已上车 | 自己失败之后作废（`timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是 `segment_failed`） | 先登记 `unboarded`；照 `SKILL.md`“查找单元的合并段”第 4 步从 `train.events` 按 `segment_id` 从头读，取同一 `segment_id` 的 `segment_failed` 的 `failure` 读失败证据，原因与单元无关的重新构建上车，内容有问题的告诉 architect 并返工。不调用 `train.retry`、`train.accept`、`train.cancel` |
+| 已上车 | 受前面的合并段连累而作废（`superseded`、`urgent_insert`、`target_changed`，或者 `timeout`，照 `SKILL.md`“查找单元的合并段”第 4 步确认同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件不是 `segment_failed`） | 登记 `unboarded`，重新上车 |
+| 已上车 | 被人取消（`cancelled`） | 登记 `unboarded`，先问 architect 原因 |
+| 已上车 | 合并段的分支被改动或删除（`branch_changed`） | 登记 `unboarded`，重新构建后重新上车 |
+| 已上车 | 目标分支不存在（`target_missing`，或者 `train.status`、`train.report` 返回 `not-found`） | 登记 `unboarded`，告诉 architect，不重新上车 |
 
 ## 落地
 
@@ -187,6 +194,8 @@ flowchart TB
 临时推送的分支没有登记，服务会提出异常，所以用完就删；要留得久的，先告诉 architect，由它说明原因。
 
 ## 合并段失败
+
+这一节只用于仍停在 `failed` 的合并段；已经作废的，照“恢复之后的合并段”表里对应 `reason` 的一行处理。
 
 收到 merge-train 的失败结果，先看 `train.status` 里这个合并段的失败证据，判断原因：
 
@@ -229,22 +238,22 @@ flowchart TB
 
 | 异常 | 做什么 |
 |---|---|
-| 单元已落地或完成，issue 一直没有关 | 关闭 issue，原因是 Completed |
-| issue 的状态对不上 | 按对应表改标签，不关闭也不重开 |
-| 条目已结束，分支、worktree 或 PR 还在 | 清理。还有没落地的提交时，先问 architect 要不要保留 |
-| 送审或批准之后，分支上又有新提交 | 登记 `started`，重新送审 |
-| 条目没有结束，登记的分支已经不在 | 用 `git reflog` 或 `git branch <分支> <提交>` 找回；找不回来的告诉 architect |
-| 已落地的提交从目标分支上消失 | 与 architect 查明原因 |
-| 单元重新开始之后很久没有派发 | 问 architect 打算什么时候派发，它没有回应的提出待定事项 |
-| 派发之后很久没有开工 | 开工；手上的工作已经满了的，说明原因 |
-| 开工之后很久没有送审，工作项很久没有完成 | 检查实施的 agent 有没有停住；确实需要这么久的，说明原因 |
-| 送审之后很久没有结论 | 再发一次消息；仍没有回应的，提出待定事项 |
-| 退回之后很久没有开工 | 开始返工 |
-| 批准之后很久没有上车 | 上车；没有提交的单元清理、关闭 issue，登记 `completed` |
-| 上车之后很久没有落地 | 查看合并段的情况，卡住的处理掉 |
-| 下车之后很久没有动 | 返工或重新上车；在等 architect 登记退回或撤回的，再问它一次 |
-| 依赖等得太久 | 认为这条依赖不需要的，告诉 architect |
-| 事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 architect 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
+| `issue-left-open`：单元已落地或完成，issue 一直没有关 | 关闭 issue，原因是 Completed |
+| `issue-state-mismatch`：issue 的状态对不上 | 按对应表改标签，不关闭也不重开 |
+| `ref-left-behind`：条目已结束，分支、worktree 或 PR 还在 | 清理。还有没落地的提交时，先问 architect 要不要保留 |
+| `commits-after-submit`：送审或批准之后，分支上又有新提交 | 登记 `started`，重新送审 |
+| `branch-missing`：条目没有结束，登记的分支已经不在 | 用 `git reflog` 或 `git branch <分支> <提交>` 找回；找不回来的告诉 architect |
+| `landed-commit-missing`：已落地的提交从目标分支上消失 | 与 architect 查明原因 |
+| `overdue`：单元重新开始之后很久没有派发 | 问 architect 打算什么时候派发，它没有回应的提出待定事项 |
+| `overdue`：派发之后很久没有开工 | 开工；手上的工作已经满了的，说明原因 |
+| `overdue`：开工之后很久没有送审，工作项很久没有完成 | 检查实施的 agent 有没有停住；确实需要这么久的，说明原因 |
+| `overdue`：送审之后很久没有结论 | 再发一次消息；仍没有回应的，提出待定事项 |
+| `overdue`：退回之后很久没有开工 | 开始返工 |
+| `overdue`：批准之后很久没有上车 | 上车；没有提交的单元清理、关闭 issue，登记 `completed` |
+| `overdue`：上车之后很久没有落地 | 查看合并段的情况，卡住的处理掉 |
+| `overdue`：下车之后很久没有动 | 返工或重新上车；在等 architect 登记退回或撤回的，再问它一次 |
+| `overdue`：依赖等得太久 | 认为这条依赖不需要的，告诉 architect |
+| `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 architect 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
 
 ## 收到撤回
 
