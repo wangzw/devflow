@@ -232,7 +232,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `target-commit-unrecorded`：目标分支上有不属于任何单元的新提交 | 查明来历。经合并列车落地而漏登记上车的，请 engineer 补登 `boarded`。用户手工合并了一个单元的，登记 `landed`，一次带来几个提交的写明 `base`。人直接推送、不属于任何单元的，说明原因 |
 | `external-unreadable`：服务读不到 GitHub 或本机仓库 | 查明原因，只有用户能解决的告诉用户。不能说明原因，恢复之后自动消失 |
 | `rules-invalid`：规则文件无效 | 告诉用户文件里哪一处不对，由用户修正。同样不能说明原因 |
-| `ref-unrecorded`：有分支、worktree 或 PR，没有对应的条目 | 查清是谁的：engineer 留下的让它清理，人自己建的说明原因 |
+| `ref-unrecorded`：有分支、worktree 或 PR，没有对应的条目 | 查清是谁的：engineer 留下的让它清理，人自己建的说明原因。名字以 `train/` 开头的，多半是提交被拒绝之后留下的合并段分支，让推送它的 engineer 清理 |
 | `commits-after-submit`：送审或批准之后，分支上又有新提交 | 停止评审旧的提交，等 engineer 重新送审 |
 | `landed-commit-missing`：已落地的提交从目标分支上消失 | 与 engineer 查明原因，需要重做的按“重新开始”处理 |
 | `dependency-never-met`：等的条目已经结束，依赖永远不会满足 | 等的工作项其实已经做完，只是漏登记完成的，请负责它的 engineer 补登。其余的用 `ledger.update` 去掉或改掉这条依赖，计划受影响的一起改 |
@@ -250,7 +250,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 
 收到“任务的单元全部结束”之后：
 
-1. 逐个确认每个单元的分支、worktree 和 PR 已清理，issue 已关。刚落地的单元可能还在清理，engineer 做完会发消息；一直没有做完的，发消息催它。它没有回应的，把单元再派发给别的 engineer，写明只做清理，单元的状态不变。没有别的可换的，提出待定事项。
+1. 逐个确认每个单元的分支、worktree 和 PR 已清理，issue 已关。确认清理时，计划里写到的其他仓库也在内。有配套仓库的，用 `reconcile.list` 查它的异常，让 engineer 清理；测试正在运行时用着的不动。刚落地的单元可能还在清理，engineer 做完会发消息；一直没有做完的，发消息催它。它没有回应的，把单元再派发给别的 engineer，写明只做清理，单元的状态不变。没有别的可换的，提出待定事项。
 2. 把任务的 issue 改为 Needs acceptance，对照完成标准验收。还缺的，改回 In progress，新增单元继续做。
 3. 通过之后去掉标签，关闭任务的 issue，原因是 Completed。
 4. 登记 `completed`。服务立即核对这个任务，有异常就处理。
