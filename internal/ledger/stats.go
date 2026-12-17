@@ -80,11 +80,9 @@ type metricListRow struct {
 // from to any of to. An empty to takes every duration leaving from except
 // withdrawals.
 func (s *service) Usual(tx *gorm.DB, project external.ProjectID, kind Kind, from Event, to []Event) (time.Duration, int, error) {
-	var rows []metricRow
-	query := tx.Table("metrics").
-		Select("metrics.value").
-		Joins("JOIN items ON items.id = metrics.item_id").
-		Where("metrics.project_id = ? AND items.kind = ?", project, string(kind))
+	sqlQuery := "SELECT metrics.value FROM metrics JOIN items ON items.id = metrics.item_id " +
+		"WHERE metrics.project_id = ? AND items.kind = ?"
+	args := []any{int64(project), string(kind)}
 	if len(to) > 0 {
 		names := make([]string, 0, len(to))
 		seen := make(map[string]bool, len(to))
@@ -96,19 +94,31 @@ func (s *service) Usual(tx *gorm.DB, project external.ProjectID, kind Kind, from
 			seen[name] = true
 			names = append(names, name)
 		}
-		query = query.Where("metrics.name IN ?", names)
+		sqlQuery += " AND metrics.name IN (" + loadPlaceholders(len(names)) + ")"
+		for _, name := range names {
+			args = append(args, name)
+		}
 	} else {
 		prefix := string(from) + ".."
 		lower, upper := statsPrefixRange(prefix)
-		query = query.Where("metrics.name >= ? AND metrics.name < ?", lower, upper).
-			Where("metrics.name <> ?", prefix+string(EventWithdrawn))
+		sqlQuery += " AND metrics.name >= ? AND metrics.name < ? AND metrics.name <> ?"
+		args = append(args, lower, upper, prefix+string(EventWithdrawn))
 	}
-	if err := query.Find(&rows).Error; err != nil {
+	rows, err := tx.Raw(sqlQuery, args...).Rows()
+	if err != nil {
 		return 0, 0, fmt.Errorf("ledger: loading durations: %w", err)
 	}
-	durations := make([]time.Duration, len(rows))
-	for i, row := range rows {
-		durations[i] = time.Duration(math.Round(row.Value * float64(time.Second)))
+	defer func() { _ = rows.Close() }()
+	var durations []time.Duration
+	for rows.Next() {
+		var value float64
+		if err := rows.Scan(&value); err != nil {
+			return 0, 0, fmt.Errorf("ledger: loading durations: %w", err)
+		}
+		durations = append(durations, time.Duration(math.Round(value*float64(time.Second))))
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, fmt.Errorf("ledger: loading durations: %w", err)
 	}
 	return median(durations), len(durations), nil
 }

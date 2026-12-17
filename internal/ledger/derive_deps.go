@@ -82,20 +82,24 @@ func depMet(b book, dep bookDep) bool {
 	if !ok {
 		panic(fmt.Sprintf("ledger: derive: item %d depends on missing item %d", dep.Waiter, dep.On))
 	}
+	return depMetEvents(on.Events, dep.Until)
+}
+
+func depMetEvents(events []bookEvent, until Event) bool {
 	found := -1
-	for i, e := range on.Events {
+	for i, e := range events {
 		if e.Deleted {
 			continue
 		}
-		if e.Event == dep.Until {
+		if e.Event == until {
 			found = i
 		}
 	}
 	if found < 0 {
 		return false
 	}
-	for i := found + 1; i < len(on.Events); i++ {
-		e := on.Events[i]
+	for i := found + 1; i < len(events); i++ {
+		e := events[i]
 		if e.Deleted {
 			continue
 		}

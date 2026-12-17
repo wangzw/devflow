@@ -915,19 +915,59 @@ func showSummary(kind Kind, children []Item) string {
 }
 
 func (s *service) Summary(tx *gorm.DB, id ItemID) (string, error) {
-	item, err := s.Get(tx, id)
+	const query = "SELECT items.id, items.kind, COALESCE((" +
+		"SELECT e.event FROM events e " +
+		"WHERE e.item_id = items.id AND e.deleted_at IS NULL " +
+		"AND e.event <> ? " +
+		"AND NOT (e.event = ? AND EXISTS (" +
+		"SELECT 1 FROM events d " +
+		"WHERE d.item_id = e.item_id AND d.deleted_at IS NULL " +
+		"AND d.event = ? AND d.position < e.position " +
+		"AND d.position > COALESCE((" +
+		"SELECT MAX(r.position) FROM events r " +
+		"WHERE r.item_id = e.item_id AND r.deleted_at IS NULL " +
+		"AND r.event IN (?, ?) AND r.position < e.position" +
+		"), 0))) " +
+		"ORDER BY e.position DESC LIMIT 1" +
+		"), '') AS status " +
+		"FROM items WHERE items.id = ? OR items.parent = ? ORDER BY items.id ASC"
+	rows, err := tx.Raw(query,
+		EventReplanned, EventDispatched, EventDispatched, EventCreated, EventReopened,
+		int64(id), int64(id),
+	).Rows()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("ledger: loading items: %w", err)
 	}
-	if item.Kind == KindWorkItem {
+	defer func() { _ = rows.Close() }()
+	var (
+		kind     Kind
+		found    bool
+		children []Item
+	)
+	for rows.Next() {
+		var (
+			rowID   int64
+			rowKind string
+			status  string
+		)
+		if err := rows.Scan(&rowID, &rowKind, &status); err != nil {
+			return "", fmt.Errorf("ledger: loading items: %w", err)
+		}
+		if ItemID(rowID) == id {
+			kind = Kind(rowKind)
+			found = true
+			continue
+		}
+		children = append(children, Item{ID: ItemID(rowID), Status: Event(status)})
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("ledger: loading items: %w", err)
+	}
+	if !found {
+		return "", apperr.New(apperr.NotFound, "item %d does not exist", id)
+	}
+	if kind != KindTask && kind != KindUnit {
 		return "", nil
 	}
-	if item.Kind != KindTask && item.Kind != KindUnit {
-		return "", nil
-	}
-	children, err := s.List(tx, Filter{Parent: id})
-	if err != nil {
-		return "", err
-	}
-	return showSummary(item.Kind, children), nil
+	return showSummary(kind, children), nil
 }

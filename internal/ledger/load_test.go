@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,33 +80,48 @@ func loadTestCheckCode(t *testing.T, err error, want apperr.Code) {
 
 func loadTestSeedItems(t *testing.T, f *fixture, project external.ProjectID, prefix string, n int) []ItemID {
 	t.Helper()
-	rows := make([]itemRow, n)
-	for i := range rows {
-		rows[i] = itemRow{
-			ProjectID: project,
-			Kind:      KindTask,
-			Title:     fmt.Sprintf("%s-%d", prefix, i),
+	seed := func(suffix string) []itemRow {
+		rows := make([]itemRow, n)
+		for i := range rows {
+			rows[i] = itemRow{
+				ProjectID: project,
+				Kind:      KindUnit,
+				Title:     fmt.Sprintf("%s-%s-%d", prefix, suffix, i),
+			}
 		}
+		if err := f.db.CreateInBatches(&rows, 500).Error; err != nil {
+			t.Fatalf("creating %d %s items: %v", n, suffix, err)
+		}
+		var saved []itemRow
+		if err := f.db.Where("title LIKE ?", prefix+"-"+suffix+"-%").Order("id").Find(&saved).Error; err != nil {
+			t.Fatalf("reading seeded %s items: %v", suffix, err)
+		}
+		if len(saved) != n {
+			t.Fatalf("seeded %d %s items, found %d", n, suffix, len(saved))
+		}
+		return saved
 	}
-	if err := f.db.CreateInBatches(&rows, 500).Error; err != nil {
-		t.Fatalf("creating %d items: %v", n, err)
-	}
-	var saved []itemRow
-	if err := f.db.Where("title LIKE ?", prefix+"-%").Order("id").Find(&saved).Error; err != nil {
-		t.Fatalf("reading seeded items: %v", err)
-	}
-	if len(saved) != n {
-		t.Fatalf("seeded %d items, found %d", n, len(saved))
-	}
+	waiters := seed("waiter")
+	targets := seed("target")
 	at := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
 	ids := make([]ItemID, n)
-	events := make([]eventRow, n)
-	for i := range saved {
-		ids[i] = saved[i].ID
-		events[i] = eventRow{ItemID: saved[i].ID, Position: 1, At: at, Event: EventCreated}
+	events := make([]eventRow, 0, 2*n)
+	deps := make([]dependencyRow, n)
+	for i := range waiters {
+		ids[i] = waiters[i].ID
+		events = append(events,
+			eventRow{ItemID: waiters[i].ID, Position: 1, At: at, Event: EventCreated},
+			eventRow{ItemID: targets[i].ID, Position: 1, At: at, Event: EventCreated},
+		)
+		deps[i] = dependencyRow{
+			ItemID: waiters[i].ID, DependsOn: targets[i].ID, Until: EventStarted, Blocks: StepStart, Reason: "wait",
+		}
 	}
 	if err := f.db.CreateInBatches(&events, 500).Error; err != nil {
 		t.Fatalf("creating events for %d items: %v", n, err)
+	}
+	if err := f.db.CreateInBatches(&deps, 500).Error; err != nil {
+		t.Fatalf("creating dependencies for %d items: %v", n, err)
 	}
 	return ids
 }
@@ -248,6 +264,409 @@ func TestLoadGetMany(t *testing.T) {
 	loadTestCheckCode(t, err, apperr.NotFound)
 	if len(missing) != 0 {
 		t.Errorf("GetMany with missing ID returned partial results: %#v", missing)
+	}
+}
+
+// TestStatusLoaderMatchesDerive checks the status-only item projection agrees
+// with full derivation across deleted, replanned, reopened and repeated
+// dispatch events and work items.
+func TestStatusLoaderMatchesDerive(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	owner := f.sessions.add("architect", project)
+	engineer1 := f.sessions.add("engineer-1", project)
+	engineer2 := f.sessions.add("engineer-2", project)
+	base := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
+
+	task := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindTask, Title: "Task", Owner: loadTestSessionPtr(owner),
+	})
+	unit := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Unit",
+		Owner: loadTestSessionPtr(owner),
+	})
+	work := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "Work",
+		Owner: loadTestSessionPtr(owner),
+	})
+	target := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Target"})
+	repeatDispatch := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Repeated dispatch",
+		Owner: loadTestSessionPtr(owner),
+	})
+	deletedUnit := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Deleted last event",
+		Owner: loadTestSessionPtr(owner),
+	})
+
+	deletedStarted := eventRow{
+		ItemID: unit, Position: 6, At: base.Add(5 * time.Minute), Event: EventStarted, Branch: "feature/deleted",
+	}
+	deletedStarted.DeletedAt = loadTestTimePtr(base.Add(20 * time.Minute))
+	deletedSubmitted := eventRow{
+		ItemID: deletedUnit, Position: 2, At: base.Add(time.Minute), Event: EventSubmitted,
+	}
+	deletedSubmitted.DeletedAt = loadTestTimePtr(base.Add(2 * time.Minute))
+	for _, row := range []eventRow{
+		{ItemID: task, Position: 1, At: base, Event: EventCreated},
+		{ItemID: task, Position: 2, At: base.Add(time.Minute), Event: EventStarted, Branch: "feature/task"},
+		{ItemID: unit, Position: 1, At: base, Event: EventCreated},
+		{ItemID: unit, Position: 2, At: base.Add(time.Minute), Event: EventDispatched, Assignee: loadTestSessionPtr(engineer1)},
+		{ItemID: unit, Position: 3, At: base.Add(2 * time.Minute), Event: EventStarted, Branch: "feature/old"},
+		{ItemID: unit, Position: 4, At: base.Add(3 * time.Minute), Event: EventReplanned},
+		{ItemID: unit, Position: 5, At: base.Add(4 * time.Minute), Event: EventDispatched, Assignee: loadTestSessionPtr(engineer2)},
+		deletedStarted,
+		{ItemID: unit, Position: 7, At: base.Add(6 * time.Minute), Event: EventLanded},
+		{ItemID: unit, Position: 8, At: base.Add(7 * time.Minute), Event: EventReopened},
+		{ItemID: unit, Position: 9, At: base.Add(8 * time.Minute), Event: EventDispatched, Assignee: loadTestSessionPtr(engineer1)},
+		{ItemID: unit, Position: 10, At: base.Add(9 * time.Minute), Event: EventDispatched, Assignee: loadTestSessionPtr(engineer2)},
+		{ItemID: unit, Position: 11, At: base.Add(10 * time.Minute), Event: EventStarted, Branch: "feature/new"},
+		{ItemID: work, Position: 1, At: base.Add(time.Minute), Event: EventCreated},
+		{ItemID: work, Position: 2, At: base.Add(2 * time.Minute), Event: EventStarted, Branch: "work/branch"},
+		{ItemID: work, Position: 3, At: base.Add(3 * time.Minute), Event: EventSubmitted},
+		{ItemID: target, Position: 1, At: base, Event: EventCreated},
+		{ItemID: target, Position: 2, At: base.Add(time.Minute), Event: EventCompleted},
+		{ItemID: repeatDispatch, Position: 1, At: base.Add(time.Minute), Event: EventCreated},
+		{ItemID: repeatDispatch, Position: 2, At: base.Add(2 * time.Minute), Event: EventDispatched, Assignee: loadTestSessionPtr(engineer1)},
+		{ItemID: repeatDispatch, Position: 3, At: base.Add(3 * time.Minute), Event: EventDispatched, Assignee: loadTestSessionPtr(engineer2)},
+		{ItemID: deletedUnit, Position: 1, At: base, Event: EventCreated},
+		deletedSubmitted,
+	} {
+		loadTestAddEvent(t, f, row)
+	}
+	loadTestAddDependency(t, f, dependencyRow{
+		ItemID: work, DependsOn: target, Until: EventStarted, Blocks: StepStart, Reason: "wait",
+	})
+	data, _ := json.Marshal(DependencyData{Step: StepStart, CausedByItem: target})
+	loadTestAddChange(t, f, changeRow{
+		ProjectID: project, ItemID: loadTestItemIDPtr(unit), Kind: ChangeDependencyUnmet,
+		At: base.Add(11 * time.Minute), Data: string(data),
+	})
+
+	ordered := []ItemID{work, task, unit, target, repeatDispatch, deletedUnit}
+	got, err := f.svc.loadItemsStatus(f.db, ordered)
+	if err != nil {
+		t.Fatalf("loadItemsStatus: %v", err)
+	}
+	repeatIdx := queryIndex(t, ordered, repeatDispatch)
+	if got[repeatIdx].Status != EventDispatched || !got[repeatIdx].StatusAt.Equal(base.Add(2*time.Minute)) ||
+		!got[repeatIdx].StepStartedAt.Equal(base.Add(3*time.Minute)) {
+		t.Errorf("repeatDispatch = %+v, want status dispatched at %v and step started at %v",
+			got[repeatIdx], base.Add(2*time.Minute), base.Add(3*time.Minute))
+	}
+	deletedIdx := queryIndex(t, ordered, deletedUnit)
+	if got[deletedIdx].Status != EventCreated || !got[deletedIdx].StatusAt.Equal(base) ||
+		!got[deletedIdx].StepStartedAt.Equal(base) {
+		t.Errorf("deletedUnit = %+v, want status created at %v", got[deletedIdx], base)
+	}
+	state, err := f.svc.loadState(f.db, ordered)
+	if err != nil {
+		t.Fatalf("loadState: %v", err)
+	}
+	want, err := loadItemsFromState(state, ordered)
+	if err != nil {
+		t.Fatalf("loadItemsFromState: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("loadItemsStatus = %+v, want derive %+v", got, want)
+	}
+	for _, id := range ordered {
+		one, getErr := f.svc.Get(f.db, id)
+		if getErr != nil {
+			t.Fatalf("Get(%d): %v", id, getErr)
+		}
+		if !reflect.DeepEqual(one, want[queryIndex(t, ordered, id)]) {
+			t.Errorf("Get(%d) = %+v, want %+v", id, one, want[queryIndex(t, ordered, id)])
+		}
+	}
+	byIDs, err := f.svc.GetMany(f.db, []ItemID{work, task, unit, work})
+	if err != nil {
+		t.Fatalf("GetMany: %v", err)
+	}
+	if len(byIDs) != 3 {
+		t.Fatalf("GetMany returned %d items, want 3", len(byIDs))
+	}
+	filter := Filter{Project: project, Kinds: []Kind{KindTask, KindUnit, KindWorkItem}}
+	gotList, err := f.svc.List(f.db, filter)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	_, wantList, err := f.svc.listState(f.db, filter)
+	if err != nil {
+		t.Fatalf("listState: %v", err)
+	}
+	if !reflect.DeepEqual(gotList, wantList) {
+		t.Errorf("List = %+v, want %+v", gotList, wantList)
+	}
+}
+
+func queryIndex(t *testing.T, ids []ItemID, want ItemID) int {
+	t.Helper()
+	for i, id := range ids {
+		if id == want {
+			return i
+		}
+	}
+	t.Fatalf("item %d not in list", want)
+	return -1
+}
+
+// TestSummaryMatchesList checks Summary agrees with showSummary over List for
+// tasks, units, work items and missing IDs.
+func TestSummaryMatchesList(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	task := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindTask, Title: "Task"})
+	empty := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindTask, Title: "Empty"})
+	parentUnit := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Parent unit"})
+	work := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(parentUnit), Title: "Work",
+	})
+	landed := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Landed"})
+	completed := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Completed"})
+	withdrawn := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Withdrawn"})
+	repeatedLanded := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Repeated dispatch landed"})
+	open := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Open"})
+	reopened := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Reopened"})
+	deletedLanded := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Deleted landed"})
+	deletedDispatch := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Deleted dispatch"})
+	deletedReopen := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Deleted reopen"})
+	workCompleted := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(parentUnit), Title: "Work completed",
+	})
+	workWithdrawn := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(parentUnit), Title: "Work withdrawn",
+	})
+
+	for _, id := range []ItemID{task, empty, parentUnit, work, landed, completed, withdrawn, repeatedLanded, open, reopened, deletedLanded, deletedDispatch, deletedReopen, workCompleted, workWithdrawn} {
+		f.event(t, "", newEvent{Item: id, Event: EventCreated})
+	}
+	f.event(t, "", newEvent{Item: landed, Event: EventStarted})
+	f.event(t, "", newEvent{Item: landed, Event: EventLanded})
+	f.event(t, "", newEvent{Item: completed, Event: EventCompleted})
+	f.event(t, "", newEvent{Item: completed, Event: EventReplanned})
+	f.event(t, "", newEvent{Item: withdrawn, Event: EventWithdrawn})
+	f.event(t, "", newEvent{Item: repeatedLanded, Event: EventDispatched})
+	f.event(t, "", newEvent{Item: repeatedLanded, Event: EventLanded})
+	f.event(t, "", newEvent{Item: repeatedLanded, Event: EventDispatched})
+	f.event(t, "", newEvent{Item: open, Event: EventDispatched})
+	f.event(t, "", newEvent{Item: open, Event: EventDispatched})
+	f.event(t, "", newEvent{Item: reopened, Event: EventDispatched})
+	f.event(t, "", newEvent{Item: reopened, Event: EventReopened})
+	f.event(t, "", newEvent{Item: reopened, Event: EventLanded})
+	f.event(t, "", newEvent{Item: reopened, Event: EventDispatched})
+	deletedLandedEvent := f.event(t, "", newEvent{Item: deletedLanded, Event: EventLanded})
+	if err := f.db.Model(&eventRow{}).Where("id = ?", deletedLandedEvent).Update("deleted_at", f.clock.Now()).Error; err != nil {
+		t.Fatalf("deleting landed event: %v", err)
+	}
+	deletedDispatchEvent := f.event(t, "", newEvent{Item: deletedDispatch, Event: EventDispatched})
+	if err := f.db.Model(&eventRow{}).Where("id = ?", deletedDispatchEvent).Update("deleted_at", f.clock.Now()).Error; err != nil {
+		t.Fatalf("deleting dispatched event: %v", err)
+	}
+	f.event(t, "", newEvent{Item: deletedDispatch, Event: EventLanded})
+	f.event(t, "", newEvent{Item: deletedDispatch, Event: EventDispatched})
+	f.event(t, "", newEvent{Item: deletedReopen, Event: EventDispatched})
+	deletedReopenEvent := f.event(t, "", newEvent{Item: deletedReopen, Event: EventReopened})
+	if err := f.db.Model(&eventRow{}).Where("id = ?", deletedReopenEvent).Update("deleted_at", f.clock.Now()).Error; err != nil {
+		t.Fatalf("deleting reopened event: %v", err)
+	}
+	f.event(t, "", newEvent{Item: deletedReopen, Event: EventLanded})
+	f.event(t, "", newEvent{Item: deletedReopen, Event: EventDispatched})
+	f.event(t, "", newEvent{Item: workCompleted, Event: EventCompleted})
+	f.event(t, "", newEvent{Item: workWithdrawn, Event: EventWithdrawn})
+
+	check := func(id ItemID, kind Kind, wantSummary string) {
+		t.Helper()
+		got, err := f.svc.Summary(f.db, id)
+		if err != nil {
+			t.Fatalf("Summary(%d): %v", id, err)
+		}
+		children, err := f.svc.List(f.db, Filter{Parent: id})
+		if err != nil {
+			t.Fatalf("List(parent %d): %v", id, err)
+		}
+		want := showSummary(kind, children)
+		if got != want || got != wantSummary {
+			t.Errorf("Summary(%d) = %q, want %q (List derived %q)", id, got, wantSummary, want)
+		}
+	}
+	check(task, KindTask, "9 units, 3 landed, 1 completed, 1 withdrawn")
+	check(empty, KindTask, "0 units")
+	check(parentUnit, KindUnit, "3 work items, 1 completed, 1 withdrawn")
+	children, err := f.svc.List(f.db, Filter{Parent: task})
+	if err != nil {
+		t.Fatalf("List(task children): %v", err)
+	}
+	for _, child := range children {
+		switch child.ID {
+		case reopened:
+			if child.Status != EventDispatched {
+				t.Errorf("reopened child status = %q, want %q", child.Status, EventDispatched)
+			}
+		case deletedLanded:
+			if child.Status != EventCreated {
+				t.Errorf("deletedLanded child status = %q, want %q", child.Status, EventCreated)
+			}
+		case deletedDispatch:
+			if child.Status != EventDispatched {
+				t.Errorf("deletedDispatch child status = %q, want %q", child.Status, EventDispatched)
+			}
+		case deletedReopen:
+			if child.Status != EventLanded {
+				t.Errorf("deletedReopen child status = %q, want %q", child.Status, EventLanded)
+			}
+		}
+	}
+	got, err := f.svc.Summary(f.db, work)
+	if err != nil || got != "" {
+		t.Errorf("Summary(work item) = %q, %v, want empty", got, err)
+	}
+	_, err = f.svc.Summary(f.db, 99999)
+	loadTestCheckCode(t, err, apperr.NotFound)
+}
+
+// TestBlockedManyMatchesBlockedOnStatusFlows checks BlockedMany agrees with
+// Blocked across blocking step entry times, UnmetSince changes, met targets,
+// work-item targets, deleted events and targets that can no longer meet their dependency.
+func TestBlockedManyMatchesBlockedOnStatusFlows(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	base := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	targetOpen := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Open target"})
+	targetEnded := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Ended target"})
+	targetMet := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Met target"})
+	unitParent := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Unit parent"})
+	workItem := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unitParent), Title: "Work item",
+	})
+	prevCreated := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Prev created"})
+	startedThenDispatch := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Started then dispatch"})
+	approved := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Approved"})
+	unmetChanged := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Unmet changed"})
+	met := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Met"})
+	neverMet := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Never met"})
+	targetWorkParent := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Work target parent"})
+	targetWork := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(targetWorkParent), Title: "Work target",
+	})
+	targetDeletedEvent := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Deleted event target"})
+	waitingOnWork := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Waiting on work"})
+	waitingOnDeleted := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Waiting on deleted"})
+	multiWaiter := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Multiple dependencies"})
+
+	add := func(id ItemID, events ...eventRow) {
+		for i := range events {
+			events[i].ItemID = id
+			events[i].Position = i + 1
+			loadTestAddEvent(t, f, events[i])
+		}
+	}
+	add(targetOpen, eventRow{At: base, Event: EventCreated})
+	add(targetEnded, eventRow{At: base, Event: EventCreated}, eventRow{At: base.Add(time.Minute), Event: EventCompleted})
+	add(targetMet, eventRow{At: base, Event: EventCreated}, eventRow{At: base.Add(time.Minute), Event: EventStarted})
+	add(unitParent, eventRow{At: base, Event: EventCreated})
+	add(workItem, eventRow{At: base, Event: EventCreated})
+	add(prevCreated, eventRow{At: base, Event: EventCreated},
+		eventRow{At: base.Add(time.Minute), Event: EventDispatched})
+	add(startedThenDispatch, eventRow{At: base, Event: EventCreated},
+		eventRow{At: base.Add(time.Minute), Event: EventStarted},
+		eventRow{At: base.Add(2 * time.Minute), Event: EventDispatched})
+	add(approved, eventRow{At: base, Event: EventCreated},
+		eventRow{At: base.Add(time.Minute), Event: EventSubmitted},
+		eventRow{At: base.Add(2 * time.Minute), Event: EventApproved})
+	add(unmetChanged, eventRow{At: base, Event: EventCreated})
+	add(met, eventRow{At: base, Event: EventCreated})
+	add(neverMet, eventRow{At: base, Event: EventCreated})
+	add(targetWorkParent, eventRow{At: base, Event: EventCreated},
+		eventRow{At: base.Add(time.Minute), Event: EventCompleted})
+	add(targetWork, eventRow{At: base, Event: EventCreated})
+	add(targetDeletedEvent, eventRow{At: base, Event: EventCreated},
+		eventRow{At: base.Add(time.Minute), Event: EventStarted, DeletedAt: loadTestTimePtr(base.Add(2 * time.Minute))})
+	add(waitingOnWork, eventRow{At: base, Event: EventCreated})
+	add(waitingOnDeleted, eventRow{At: base, Event: EventCreated})
+	add(multiWaiter, eventRow{At: base, Event: EventCreated})
+
+	for _, dep := range []dependencyRow{
+		{ItemID: workItem, DependsOn: targetOpen, Until: EventStarted, Blocks: StepStart, Reason: "work wait"},
+		{ItemID: prevCreated, DependsOn: targetOpen, Until: EventStarted, Blocks: StepStart, Reason: "wait"},
+		{ItemID: startedThenDispatch, DependsOn: targetOpen, Until: EventStarted, Blocks: StepStart, Reason: "wait"},
+		{ItemID: approved, DependsOn: targetOpen, Until: EventStarted, Blocks: StepBoard, Reason: "board wait"},
+		{ItemID: unmetChanged, DependsOn: targetOpen, Until: EventStarted, Blocks: StepStart, Reason: "wait"},
+		{ItemID: met, DependsOn: targetMet, Until: EventStarted, Blocks: StepStart, Reason: "wait"},
+		{ItemID: neverMet, DependsOn: targetEnded, Until: EventStarted, Blocks: StepStart, Reason: "wait"},
+		{ItemID: waitingOnWork, DependsOn: targetWork, Until: EventStarted, Blocks: StepStart, Reason: "wait for work"},
+		{ItemID: waitingOnDeleted, DependsOn: targetDeletedEvent, Until: EventStarted, Blocks: StepStart, Reason: "wait for deleted"},
+		{ItemID: multiWaiter, DependsOn: targetMet, Until: EventStarted, Blocks: StepStart, Reason: "met start"},
+		{ItemID: multiWaiter, DependsOn: targetOpen, Until: EventStarted, Blocks: StepStart, Reason: "open start"},
+		{ItemID: multiWaiter, DependsOn: targetOpen, Until: EventApproved, Blocks: StepStart, Reason: "open approved"},
+		{ItemID: multiWaiter, DependsOn: targetEnded, Until: EventStarted, Blocks: StepStart, Reason: "ended start"},
+		{ItemID: multiWaiter, DependsOn: targetOpen, Until: EventStarted, Blocks: StepBoard, Reason: "open board"},
+	} {
+		loadTestAddDependency(t, f, dep)
+	}
+	data, _ := json.Marshal(DependencyData{Step: StepStart, CausedByItem: targetOpen})
+	loadTestAddChange(t, f, changeRow{
+		ProjectID: project, ItemID: loadTestItemIDPtr(unmetChanged), Kind: ChangeDependencyUnmet,
+		At: base.Add(5 * time.Minute), Data: string(data),
+	})
+
+	ids := []ItemID{
+		workItem, prevCreated, startedThenDispatch, approved, unmetChanged, met, neverMet,
+		waitingOnWork, waitingOnDeleted, multiWaiter,
+	}
+	many, err := f.svc.BlockedMany(f.db, ids)
+	if err != nil {
+		t.Fatalf("BlockedMany: %v", err)
+	}
+	if len(many) != len(ids) {
+		t.Fatalf("BlockedMany returned %d entries, want %d", len(many), len(ids))
+	}
+	for _, id := range ids {
+		one, err := f.svc.Blocked(f.db, id)
+		if err != nil {
+			t.Fatalf("Blocked(%d): %v", id, err)
+		}
+		if !reflect.DeepEqual(many[id], one) {
+			t.Errorf("BlockedMany[%d] = %+v, Blocked = %+v", id, many[id], one)
+		}
+	}
+	if many[prevCreated] == nil || !many[prevCreated].Since.Equal(base) {
+		t.Errorf("prevCreated blocking = %+v, want since %v", many[prevCreated], base)
+	}
+	if many[startedThenDispatch] == nil || !many[startedThenDispatch].Since.Equal(base.Add(2*time.Minute)) {
+		t.Errorf("startedThenDispatch blocking = %+v, want since %v", many[startedThenDispatch], base.Add(2*time.Minute))
+	}
+	if many[approved] == nil || many[approved].Step != StepBoard || !many[approved].Since.Equal(base.Add(2*time.Minute)) {
+		t.Errorf("approved blocking = %+v, want board since %v", many[approved], base.Add(2*time.Minute))
+	}
+	if many[unmetChanged] == nil || !many[unmetChanged].Since.Equal(base.Add(5*time.Minute)) {
+		t.Errorf("unmetChanged blocking = %+v, want since %v", many[unmetChanged], base.Add(5*time.Minute))
+	}
+	if many[met] != nil {
+		t.Errorf("met blocking = %+v, want nil", many[met])
+	}
+	if many[neverMet] == nil || len(many[neverMet].Dependencies) != 1 || !many[neverMet].Dependencies[0].NeverMet {
+		t.Errorf("neverMet blocking = %+v, want dependency never met", many[neverMet])
+	}
+	if got := many[waitingOnWork]; got == nil || len(got.Dependencies) != 1 || !got.Dependencies[0].NeverMet {
+		t.Errorf("waitingOnWork blocking = %+v, want one never-met dependency on ended work item unit", got)
+	}
+	if got := many[waitingOnDeleted]; got == nil || len(got.Dependencies) != 1 ||
+		got.Dependencies[0].Met || got.Dependencies[0].NeverMet {
+		t.Errorf("waitingOnDeleted blocking = %+v, want one unmet dependency ignoring deleted event", got)
+	}
+	wantMulti := []Dependency{
+		{On: targetOpen, Until: EventStarted, Blocks: StepStart, Reason: "open start"},
+		{On: targetOpen, Until: EventApproved, Blocks: StepStart, Reason: "open approved"},
+		{On: targetEnded, Until: EventStarted, Blocks: StepStart, Reason: "ended start", NeverMet: true},
+	}
+	if got := many[multiWaiter]; got == nil || got.Step != StepStart || !got.Since.Equal(base) ||
+		!reflect.DeepEqual(got.Dependencies, wantMulti) {
+		t.Errorf("multiWaiter blocking = %+v, want step %q since %v with dependencies %+v",
+			got, StepStart, base, wantMulti)
 	}
 }
 
@@ -574,21 +993,40 @@ func TestLoadBookUnmetSince(t *testing.T) {
 	}
 }
 
-func loadTestCountQueries(t *testing.T, db *gorm.DB, fn func()) int {
+var loadTestQueryCounters struct {
+	sync.Mutex
+	byDB map[*gorm.DB]*atomic.Int64
+}
+
+func loadTestQueryCounter(t *testing.T, db *gorm.DB) *atomic.Int64 {
 	t.Helper()
-	var count atomic.Int64
+	loadTestQueryCounters.Lock()
+	defer loadTestQueryCounters.Unlock()
+	if counter := loadTestQueryCounters.byDB[db]; counter != nil {
+		return counter
+	}
+	counter := &atomic.Int64{}
+	inc := func(*gorm.DB) { counter.Add(1) }
 	const name = "ledger-test-count-queries"
-	cb := db.Callback().Query()
-	if err := cb.After("gorm:query").Register(name, func(*gorm.DB) { count.Add(1) }); err != nil {
+	if err := db.Callback().Query().After("gorm:query").Register(name, inc); err != nil {
 		t.Fatalf("registering query counter: %v", err)
 	}
-	defer func() {
-		if err := cb.Remove(name); err != nil {
-			t.Errorf("removing query counter: %v", err)
-		}
-	}()
+	if err := db.Callback().Row().After("gorm:row").Register(name, inc); err != nil {
+		t.Fatalf("registering row counter: %v", err)
+	}
+	if loadTestQueryCounters.byDB == nil {
+		loadTestQueryCounters.byDB = make(map[*gorm.DB]*atomic.Int64)
+	}
+	loadTestQueryCounters.byDB[db] = counter
+	return counter
+}
+
+func loadTestCountQueries(t *testing.T, db *gorm.DB, fn func()) int {
+	t.Helper()
+	counter := loadTestQueryCounter(t, db)
+	before := counter.Load()
 	fn()
-	return int(count.Load())
+	return int(counter.Load() - before)
 }
 
 // TestLoadQueryCountIndependentOfItemCount checks loading 50 and 500 items
@@ -607,6 +1045,20 @@ func TestLoadQueryCountIndependentOfItemCount(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		return count
+	}
+
+	rawCount := measure("raw rows", func() error {
+		rows, err := f.db.Raw("SELECT 1").Rows()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+		}
+		return rows.Err()
+	})
+	if rawCount != 1 {
+		t.Errorf("Raw(...).Rows() query count = %d, want 1", rawCount)
 	}
 
 	items50 := measure("loadItems 50", func() error {

@@ -2339,6 +2339,29 @@ func TestDataBatchReads(t *testing.T) {
 	if item := anomalyItems[2]; item == nil || item.ID != 40 {
 		t.Errorf("anomaly[2].item = %+v, want item 40", item)
 	}
+
+	warm := f.readOK(t, "example/app")
+	if !reflect.DeepEqual(warm, resp) {
+		t.Errorf("warm read = %+v, want same content as first read %+v", warm, resp)
+	}
+	wantCounts := map[string]int{
+		"ledger.GetMany":     1,
+		"ledger.BlockedMany": 1,
+		"ledger.Get":         0,
+		"ledger.Blocked":     0,
+		"ledger.List":        1,
+		"ledger.Summary":     2,
+		"ledger.Pendings":    1,
+		"ledger.Decisions":   1,
+		"ledger.Metrics":     0,
+		"ledger.EventsSince": 0,
+	}
+	counts := f.log.counts()
+	for method, want := range wantCounts {
+		if got := counts[method]; got != want {
+			t.Errorf("warm read %s calls = %d, want %d", method, got, want)
+		}
+	}
 }
 
 // TestDataErrorPropagation checks that an error from any lower service method

@@ -14,18 +14,34 @@ import (
 )
 
 func (s *service) List(tx *gorm.DB, f Filter) ([]Item, error) {
-	_, items, err := s.listState(tx, f)
+	var rows []itemRow
+	if err := listQuery(tx, f).Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: listing items: %w", err)
+	}
+	out := make([]Item, 0, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
+	ordered := make([]ItemID, len(rows))
+	rowMap := make(map[ItemID]itemRow, len(rows))
+	for i, row := range rows {
+		ordered[i] = row.ID
+		rowMap[row.ID] = row
+	}
+	items, err := loadItemsStatusForList(tx, rowMap, ordered)
 	if err != nil {
 		return nil, err
 	}
-	return items, nil
+	for _, item := range items {
+		if !listMatches(item, f) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, nil
 }
 
-func (s *service) listState(tx *gorm.DB, f Filter) (loadedLedger, []Item, error) {
-	empty := loadedLedger{
-		book: book{Items: make(map[ItemID]bookItem)},
-		rows: make(map[ItemID]itemRow),
-	}
+func listQuery(tx *gorm.DB, f Filter) *gorm.DB {
 	query := tx.Model(&itemRow{})
 	if f.Project != 0 {
 		query = query.Where("project_id = ?", f.Project)
@@ -76,8 +92,16 @@ func (s *service) listState(tx *gorm.DB, f Filter) (loadedLedger, []Item, error)
 			)
 		}
 	}
+	return query
+}
+
+func (s *service) listState(tx *gorm.DB, f Filter) (loadedLedger, []Item, error) {
+	empty := loadedLedger{
+		book: book{Items: make(map[ItemID]bookItem)},
+		rows: make(map[ItemID]itemRow),
+	}
 	var rows []itemRow
-	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+	if err := listQuery(tx, f).Order("id ASC").Find(&rows).Error; err != nil {
 		return empty, nil, fmt.Errorf("ledger: listing items: %w", err)
 	}
 	out := make([]Item, 0, len(rows))
@@ -324,14 +348,7 @@ func (s *service) BlockedMany(tx *gorm.DB, ids []ItemID) (map[ItemID]*Blocking, 
 		return out, nil
 	}
 	unique := loadUniqueIDs(ids)
-	b, err := s.loadBook(tx, unique...)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range unique {
-		out[id] = derive(b, id).Blocked
-	}
-	return out, nil
+	return s.loadBlockings(tx, unique)
 }
 
 func (s *service) BlockedSpans(tx *gorm.DB, id ItemID, step Step, since time.Time) ([]Span, error) {

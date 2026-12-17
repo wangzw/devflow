@@ -1,9 +1,11 @@
 package ledger
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -16,7 +18,7 @@ import (
 // Get returns the item with the given ID. It returns not-found when no item
 // has that ID.
 func (s *service) Get(tx *gorm.DB, id ItemID) (Item, error) {
-	items, err := s.loadItems(tx, id)
+	items, err := s.loadItemsStatus(tx, []ItemID{id})
 	if err != nil {
 		return Item{}, err
 	}
@@ -31,7 +33,7 @@ func (s *service) GetMany(tx *gorm.DB, ids []ItemID) (map[ItemID]Item, error) {
 	if len(ids) == 0 {
 		return out, nil
 	}
-	items, err := s.loadItems(tx, loadUniqueIDs(ids)...)
+	items, err := s.loadItemsStatus(tx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -88,31 +90,422 @@ func loadItemsFromState(state loadedLedger, ids []ItemID) ([]Item, error) {
 			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
 		}
 		d := derive(state.book, id)
-		item := Item{
-			ID:            row.ID,
-			Parent:        loadItemIDValue(row.Parent),
-			Project:       row.ProjectID,
-			Kind:          row.Kind,
-			Title:         row.Title,
-			Issue:         loadIntValue(row.Issue),
-			Branch:        d.Branch,
-			Owner:         loadSessionIDValue(row.Owner),
-			Assignee:      d.Assignee,
-			Status:        d.Status,
-			StatusAt:      d.StatusAt,
-			StepStartedAt: d.StepStartedAt,
-			Ended:         d.Ended,
-			EndedAt:       d.EndedAt,
-			Dispatched:    d.Dispatched,
-		}
-		if row.Kind == KindWorkItem {
-			if unitRow, ok := state.rows[item.Parent]; ok {
-				item.Owner = loadSessionIDValue(unitRow.Owner)
-			}
-		}
-		items = append(items, item)
+		items = append(items, itemFromDerived(row, state.rows, d))
 	}
 	return items, nil
+}
+
+func itemFromDerived(row itemRow, rows map[ItemID]itemRow, d derived) Item {
+	item := Item{
+		ID:            row.ID,
+		Parent:        loadItemIDValue(row.Parent),
+		Project:       row.ProjectID,
+		Kind:          row.Kind,
+		Title:         row.Title,
+		Issue:         loadIntValue(row.Issue),
+		Branch:        d.Branch,
+		Owner:         loadSessionIDValue(row.Owner),
+		Assignee:      d.Assignee,
+		Status:        d.Status,
+		StatusAt:      d.StatusAt,
+		StepStartedAt: d.StepStartedAt,
+		Ended:         d.Ended,
+		EndedAt:       d.EndedAt,
+		Dispatched:    d.Dispatched,
+	}
+	if row.Kind == KindWorkItem {
+		if unitRow, ok := rows[item.Parent]; ok {
+			item.Owner = loadSessionIDValue(unitRow.Owner)
+		}
+	}
+	return item
+}
+
+// loadItemsStatus returns the items with the given IDs in order, deriving only
+// the fields a read of the items needs. Any ID that does not exist returns
+// not-found.
+func (s *service) loadItemsStatus(tx *gorm.DB, ids []ItemID) ([]Item, error) {
+	ordered := loadUniqueIDs(ids)
+	if len(ordered) == 0 {
+		return []Item{}, nil
+	}
+	rows, err := loadItemRows(tx, ordered)
+	if err != nil {
+		return nil, err
+	}
+	return loadItemsStatusFromRows(tx, rows, ordered)
+}
+
+func loadItemsStatusFromRows(tx *gorm.DB, rows map[ItemID]itemRow, ordered []ItemID) ([]Item, error) {
+	return loadItemsStatusWithFacts(tx, rows, ordered, loadStatusFacts)
+}
+
+func loadItemsStatusForList(tx *gorm.DB, rows map[ItemID]itemRow, ordered []ItemID) ([]Item, error) {
+	return loadItemsStatusWithFacts(tx, rows, ordered, loadStatusFactsQuery)
+}
+
+func loadItemsStatusWithFacts(
+	tx *gorm.DB,
+	rows map[ItemID]itemRow,
+	ordered []ItemID,
+	loadFacts func(*gorm.DB, []ItemID) (map[ItemID]statusFacts, error),
+) ([]Item, error) {
+	allRows, err := loadItemParentRows(tx, rows)
+	if err != nil {
+		return nil, err
+	}
+	allIDs := make([]ItemID, 0, len(allRows))
+	for id := range allRows {
+		allIDs = append(allIDs, id)
+	}
+	sort.Slice(allIDs, func(i, j int) bool { return allIDs[i] < allIDs[j] })
+	facts, err := loadFacts(tx, allIDs)
+	if err != nil {
+		return nil, err
+	}
+	needed := make([]EventID, 0, len(allRows)*2)
+	for id, row := range allRows {
+		f := facts[id]
+		needed = append(needed, f.statusID)
+		switch row.Kind {
+		case KindUnit:
+			needed = append(needed, f.lastRepID, f.lastRepAfterID)
+		case KindWorkItem:
+			if row.Parent != nil {
+				if unitFacts, ok := facts[*row.Parent]; ok {
+					needed = append(needed, unitFacts.lastRepID)
+				}
+			}
+		}
+	}
+	times, err := loadEventTimes(tx, needed)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]Item, 0, len(ordered))
+	for _, id := range ordered {
+		row, ok := rows[id]
+		if !ok {
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+		}
+		items = append(items, itemFromStatusFacts(row, allRows, facts, times))
+	}
+	return items, nil
+}
+
+func loadItemRows(tx *gorm.DB, ids []ItemID) (map[ItemID]itemRow, error) {
+	rows := make(map[ItemID]itemRow, len(ids))
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	var found []itemRow
+	if err := tx.Where("id IN ?", loadInt64Items(ids)).Find(&found).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading items: %w", err)
+	}
+	for _, row := range found {
+		rows[row.ID] = row
+	}
+	return rows, nil
+}
+
+func loadItemParentRows(tx *gorm.DB, rows map[ItemID]itemRow) (map[ItemID]itemRow, error) {
+	all := make(map[ItemID]itemRow, len(rows))
+	pending := make([]ItemID, 0)
+	for id, row := range rows {
+		all[id] = row
+		if row.Kind == KindWorkItem && row.Parent != nil && *row.Parent != 0 {
+			pending = append(pending, *row.Parent)
+		}
+	}
+	for len(pending) > 0 {
+		sort.Slice(pending, func(i, j int) bool { return pending[i] < pending[j] })
+		next := make([]ItemID, 0, len(pending))
+		for i, id := range pending {
+			if i > 0 && id == pending[i-1] {
+				continue
+			}
+			if _, ok := all[id]; ok {
+				continue
+			}
+			next = append(next, id)
+		}
+		if len(next) == 0 {
+			break
+		}
+		fetched, err := loadItemRows(tx, next)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range next {
+			row, ok := fetched[id]
+			if !ok {
+				return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+			}
+			all[id] = row
+		}
+		pending = pending[:0]
+		for _, id := range next {
+			row := all[id]
+			if row.Kind == KindWorkItem && row.Parent != nil && *row.Parent != 0 {
+				if _, ok := all[*row.Parent]; !ok {
+					pending = append(pending, *row.Parent)
+				}
+			}
+		}
+	}
+	return all, nil
+}
+
+type statusFacts struct {
+	status         Event
+	statusID       EventID
+	prevStatus     Event
+	prevStatusID   EventID
+	branch         string
+	assignee       session.SessionID
+	dispatched     bool
+	lastRepID      EventID
+	lastRepAfterID EventID
+}
+
+type statusAccumulator struct {
+	out        map[ItemID]statusFacts
+	current    ItemID
+	facts      statusFacts
+	dispatched bool
+	have       bool
+}
+
+func newStatusAccumulator(size int) *statusAccumulator {
+	return &statusAccumulator{out: make(map[ItemID]statusFacts, size)}
+}
+
+func (a *statusAccumulator) flush() {
+	if a.have {
+		a.facts.dispatched = a.dispatched
+		a.out[a.current] = a.facts
+	}
+}
+
+func (a *statusAccumulator) add(item ItemID, id EventID, event Event, branch string, assignee session.SessionID) {
+	if !a.have || item != a.current {
+		a.flush()
+		a.current = item
+		a.facts = statusFacts{}
+		a.dispatched = false
+		a.have = true
+	}
+	changed := false
+	switch event {
+	case EventCreated, EventReopened:
+		a.dispatched = false
+		changed = true
+	case EventReplanned:
+	case EventDispatched:
+		if a.dispatched {
+			a.facts.lastRepID = id
+			a.facts.lastRepAfterID = id
+		} else {
+			changed = true
+			a.dispatched = true
+		}
+		a.facts.assignee = assignee
+	default:
+		changed = true
+	}
+	if event == EventStarted && branch != "" {
+		a.facts.branch = branch
+	}
+	if changed {
+		a.facts.prevStatus = a.facts.status
+		a.facts.prevStatusID = a.facts.statusID
+		a.facts.status = event
+		a.facts.statusID = id
+		a.facts.lastRepAfterID = 0
+	}
+}
+
+func (a *statusAccumulator) result() map[ItemID]statusFacts {
+	a.flush()
+	return a.out
+}
+
+// loadStatusFacts derives the status-relevant facts of each item from its
+// undeleted events in position order.
+func loadStatusFacts(tx *gorm.DB, ids []ItemID) (map[ItemID]statusFacts, error) {
+	if len(ids) == 0 {
+		return map[ItemID]statusFacts{}, nil
+	}
+	sqlQuery := "SELECT id, item_id, event, COALESCE(branch, ''), COALESCE(assignee, 0) FROM events " +
+		"WHERE deleted_at IS NULL AND item_id IN (" + loadPlaceholders(len(ids)) + ") ORDER BY item_id, position"
+	rows, err := tx.Raw(sqlQuery, loadAnyIDs(ids)...).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	acc := newStatusAccumulator(len(ids))
+	for rows.Next() {
+		var (
+			id       int64
+			itemID   int64
+			event    Event
+			branch   string
+			assignee int64
+		)
+		if err := rows.Scan(&id, &itemID, &event, &branch, &assignee); err != nil {
+			return nil, fmt.Errorf("ledger: loading events: %w", err)
+		}
+		acc.add(ItemID(itemID), EventID(id), event, branch, session.SessionID(assignee))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	return acc.result(), nil
+}
+
+func loadStatusFactsQuery(tx *gorm.DB, ids []ItemID) (map[ItemID]statusFacts, error) {
+	if len(ids) == 0 {
+		return map[ItemID]statusFacts{}, nil
+	}
+	var rows []eventRow
+	err := tx.Select("id, item_id, event, branch, assignee").
+		Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(ids)).
+		Order("item_id, position").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	acc := newStatusAccumulator(len(ids))
+	for _, row := range rows {
+		acc.add(row.ItemID, row.ID, row.Event, row.Branch, loadSessionIDValue(row.Assignee))
+	}
+	return acc.result(), nil
+}
+
+func loadEventTimes(tx *gorm.DB, ids []EventID) (map[EventID]time.Time, error) {
+	out := make(map[EventID]time.Time, len(ids))
+	unique := make([]EventID, 0, len(ids))
+	seen := make(map[EventID]bool, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(unique))
+	for i, id := range unique {
+		args[i] = int64(id)
+	}
+	sqlQuery := "SELECT id, at FROM events WHERE id IN (" + loadPlaceholders(len(unique)) + ")"
+	rows, err := tx.Raw(sqlQuery, args...).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			id int64
+			at time.Time
+		)
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, fmt.Errorf("ledger: loading events: %w", err)
+		}
+		out[EventID(id)] = at.UTC()
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	return out, nil
+}
+
+func itemFromStatusFacts(
+	row itemRow,
+	rows map[ItemID]itemRow,
+	facts map[ItemID]statusFacts,
+	times map[EventID]time.Time,
+) Item {
+	f := facts[row.ID]
+	statusAt := times[f.statusID]
+	d := derived{
+		Status:        f.status,
+		StatusAt:      statusAt,
+		StepStartedAt: statusAt,
+		Ended:         deriveStatusEnded(f.status),
+		Branch:        f.branch,
+		Assignee:      f.assignee,
+		Dispatched:    f.dispatched,
+	}
+	if d.Ended {
+		d.EndedAt = statusAt
+	}
+	switch row.Kind {
+	case KindTask:
+		d.Assignee = 0
+		d.Dispatched = false
+	case KindUnit:
+		if at := times[f.lastRepAfterID]; at.After(d.StepStartedAt) {
+			d.StepStartedAt = at
+		}
+	case KindWorkItem:
+		if row.Parent != nil {
+			if unitFacts, ok := facts[*row.Parent]; ok {
+				d.Assignee = unitFacts.assignee
+				d.Dispatched = unitFacts.dispatched
+				if at := times[unitFacts.lastRepID]; at.After(d.StepStartedAt) {
+					d.StepStartedAt = at
+				}
+			}
+		}
+	}
+	return itemFromDerived(row, rows, d)
+}
+
+func loadEventKinds(tx *gorm.DB, ids []ItemID) (map[ItemID][]bookEvent, error) {
+	out := make(map[ItemID][]bookEvent, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	sqlQuery := "SELECT item_id, event, deleted_at FROM events " +
+		"WHERE item_id IN (" + loadPlaceholders(len(ids)) + ") ORDER BY item_id, position"
+	rows, err := tx.Raw(sqlQuery, loadAnyIDs(ids)...).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			itemID    int64
+			event     Event
+			deletedAt sql.NullTime
+		)
+		if err := rows.Scan(&itemID, &event, &deletedAt); err != nil {
+			return nil, fmt.Errorf("ledger: loading events: %w", err)
+		}
+		id := ItemID(itemID)
+		out[id] = append(out[id], bookEvent{Event: event, Deleted: deletedAt.Valid})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	return out, nil
+}
+
+func loadPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+func loadAnyIDs(ids []ItemID) []any {
+	out := make([]any, len(ids))
+	for i, id := range ids {
+		out[i] = int64(id)
+	}
+	return out
 }
 
 type loadedLedger struct {
@@ -235,36 +628,81 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 		events[row.ItemID] = append(events[row.ItemID], row.bookEvent())
 	}
 
-	var changeRows []changeRow
-	err := tx.Where("item_id IN ? AND kind = ?", loadInt64Items(allIDs), ChangeDependencyUnmet).
-		Order("seq DESC").Find(&changeRows).Error
+	unmetSince, err := loadUnmetSince(tx, allIDs)
 	if err != nil {
-		return loadedLedger{}, fmt.Errorf("ledger: loading dependency changes: %w", err)
+		return loadedLedger{}, err
 	}
+	return loadedLedger{book: buildBook(rows, depRows, events, unmetSince), rows: rows}, nil
+}
+
+func loadUnmetSince(tx *gorm.DB, ids []ItemID) (map[ItemID]map[Step]time.Time, error) {
 	unmetSince := make(map[ItemID]map[Step]time.Time)
-	for _, row := range changeRows {
-		if row.ItemID == nil || row.Data == "" {
+	if len(ids) == 0 {
+		return unmetSince, nil
+	}
+	sqlQuery := "SELECT item_id, seq, at, data FROM ledger_changes " +
+		"WHERE item_id IN (" + loadPlaceholders(len(ids)) + ") AND kind = ?"
+	args := append(loadAnyIDs(ids), ChangeDependencyUnmet)
+	rows, err := tx.Raw(sqlQuery, args...).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading dependency changes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	type unmetKey struct {
+		item ItemID
+		step Step
+	}
+	type latestChange struct {
+		seq int64
+		at  time.Time
+	}
+	latest := make(map[unmetKey]latestChange)
+	for rows.Next() {
+		var (
+			itemID sql.NullInt64
+			seq    int64
+			at     time.Time
+			data   string
+		)
+		if err := rows.Scan(&itemID, &seq, &at, &data); err != nil {
+			return nil, fmt.Errorf("ledger: loading dependency changes: %w", err)
+		}
+		if !itemID.Valid || data == "" {
 			continue
 		}
-		var data DependencyData
-		if err := json.Unmarshal([]byte(row.Data), &data); err != nil {
-			return loadedLedger{}, fmt.Errorf("ledger: decoding dependency change %d: %w", row.Seq, err)
+		var decoded DependencyData
+		if err := json.Unmarshal([]byte(data), &decoded); err != nil {
+			return nil, fmt.Errorf("ledger: decoding dependency change %d: %w", seq, err)
 		}
-		if data.Step == "" {
+		if decoded.Step == "" {
 			continue
 		}
-		id := *row.ItemID
-		steps := unmetSince[id]
+		key := unmetKey{item: ItemID(itemID.Int64), step: decoded.Step}
+		if previous, ok := latest[key]; ok && seq <= previous.seq {
+			continue
+		}
+		latest[key] = latestChange{seq: seq, at: at.UTC()}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: loading dependency changes: %w", err)
+	}
+	for key, change := range latest {
+		steps := unmetSince[key.item]
 		if steps == nil {
 			steps = make(map[Step]time.Time)
-			unmetSince[id] = steps
+			unmetSince[key.item] = steps
 		}
-		if _, seen := steps[data.Step]; seen {
-			continue
-		}
-		steps[data.Step] = row.At.UTC()
+		steps[key.step] = change.at
 	}
+	return unmetSince, nil
+}
 
+func buildBook(
+	rows map[ItemID]itemRow,
+	depRows []dependencyRow,
+	events map[ItemID][]bookEvent,
+	unmetSince map[ItemID]map[Step]time.Time,
+) book {
 	b := book{
 		Items: make(map[ItemID]bookItem, len(rows)),
 		Deps:  make([]bookDep, 0, len(depRows)),
@@ -292,7 +730,202 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 			Reason: dep.Reason,
 		})
 	}
-	return loadedLedger{book: b, rows: rows}, nil
+	return b
+}
+
+func loadBlockingClosure(tx *gorm.DB, requested []ItemID) (map[ItemID]itemRow, []dependencyRow, error) {
+	requestedSet := make(map[ItemID]bool, len(requested))
+	for _, id := range requested {
+		requestedSet[id] = true
+	}
+	rows := make(map[ItemID]itemRow)
+	var depRows []dependencyRow
+	pending := append([]ItemID(nil), requested...)
+	for len(pending) > 0 {
+		toFetch := make([]ItemID, 0, len(pending))
+		for _, id := range pending {
+			if _, ok := rows[id]; !ok {
+				toFetch = append(toFetch, id)
+			}
+		}
+		if len(toFetch) == 0 {
+			break
+		}
+		found, err := loadItemRows(tx, toFetch)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, id := range toFetch {
+			row, ok := found[id]
+			if !ok {
+				return nil, nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+			}
+			rows[id] = row
+		}
+		next := make(map[ItemID]bool)
+		var requestedHere []ItemID
+		for _, id := range toFetch {
+			row := rows[id]
+			if requestedSet[id] {
+				requestedHere = append(requestedHere, id)
+			}
+			if row.Kind == KindWorkItem && row.Parent != nil && *row.Parent != 0 {
+				if _, ok := rows[*row.Parent]; !ok {
+					next[*row.Parent] = true
+				}
+			}
+		}
+		if len(requestedHere) > 0 {
+			var deps []dependencyRow
+			err := tx.Where("item_id IN ?", loadInt64Items(requestedHere)).
+				Order("item_id, depends_on, until, blocks").Find(&deps).Error
+			if err != nil {
+				return nil, nil, fmt.Errorf("ledger: loading dependencies: %w", err)
+			}
+			depRows = append(depRows, deps...)
+			for _, dep := range deps {
+				if _, ok := rows[dep.DependsOn]; !ok {
+					next[dep.DependsOn] = true
+				}
+			}
+		}
+		pending = pending[:0]
+		for id := range next {
+			if _, ok := rows[id]; !ok {
+				pending = append(pending, id)
+			}
+		}
+		sort.Slice(pending, func(i, j int) bool { return pending[i] < pending[j] })
+	}
+	return rows, depRows, nil
+}
+
+// loadBlockings derives the blocking of each requested item. Requested items
+// load their dependencies and targets; dependency targets and work items load
+// their units, but dependencies are not followed beyond dependency targets.
+func (s *service) loadBlockings(tx *gorm.DB, requested []ItemID) (map[ItemID]*Blocking, error) {
+	out := make(map[ItemID]*Blocking, len(requested))
+	if len(requested) == 0 {
+		return out, nil
+	}
+	rows, depRows, err := loadBlockingClosure(tx, requested)
+	if err != nil {
+		return nil, err
+	}
+	allIDs := make([]ItemID, 0, len(rows))
+	for id := range rows {
+		allIDs = append(allIDs, id)
+	}
+	sort.Slice(allIDs, func(i, j int) bool { return allIDs[i] < allIDs[j] })
+	facts, err := loadStatusFacts(tx, allIDs)
+	if err != nil {
+		return nil, err
+	}
+	targetSet := make(map[ItemID]bool)
+	for _, dep := range depRows {
+		targetSet[dep.DependsOn] = true
+	}
+	targetIDs := make([]ItemID, 0, len(targetSet))
+	for id := range targetSet {
+		targetIDs = append(targetIDs, id)
+	}
+	sort.Slice(targetIDs, func(i, j int) bool { return targetIDs[i] < targetIDs[j] })
+	targetEvents, err := loadEventKinds(tx, targetIDs)
+	if err != nil {
+		return nil, err
+	}
+	unmetSince, err := loadUnmetSince(tx, requested)
+	if err != nil {
+		return nil, err
+	}
+	depsByWaiter := make(map[ItemID][]dependencyRow, len(requested))
+	for _, dep := range depRows {
+		depsByWaiter[dep.ItemID] = append(depsByWaiter[dep.ItemID], dep)
+	}
+	needed := make([]EventID, 0, len(requested)*2)
+	for _, id := range requested {
+		f := facts[id]
+		needed = append(needed, f.statusID, blockedStepEntryID(rows[id].Kind, f))
+	}
+	times, err := loadEventTimes(tx, needed)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range requested {
+		row := rows[id]
+		f := facts[id]
+		step, ok := depBlockedStep(row.Kind, f.status)
+		if !ok {
+			out[id] = nil
+			continue
+		}
+		deps := make([]Dependency, 0, len(depsByWaiter[id]))
+		for _, dep := range depsByWaiter[id] {
+			depMet := depMetEvents(targetEvents[dep.DependsOn], dep.Until)
+			deps = append(deps, Dependency{
+				On:       dep.DependsOn,
+				Until:    dep.Until,
+				Blocks:   dep.Blocks,
+				Reason:   dep.Reason,
+				Met:      depMet,
+				NeverMet: !depMet && depNeverMetFacts(dep, rows, facts),
+			})
+		}
+		sort.SliceStable(deps, func(i, j int) bool { return depSortLess(deps[i], deps[j]) })
+		var unmet []Dependency
+		for _, dep := range deps {
+			if dep.Blocks == step && !dep.Met {
+				unmet = append(unmet, dep)
+			}
+		}
+		if len(unmet) == 0 {
+			out[id] = nil
+			continue
+		}
+		since := times[blockedStepEntryID(row.Kind, f)]
+		if t, ok := unmetSince[id][step]; ok && t.After(since) {
+			since = t
+		}
+		out[id] = &Blocking{Step: step, Dependencies: unmet, Since: since}
+	}
+	return out, nil
+}
+
+// blockedStepEntryID returns the event whose time starts the current blocked
+// step, following depStepEntryAt.
+func blockedStepEntryID(kind Kind, f statusFacts) EventID {
+	if f.statusID == 0 {
+		return 0
+	}
+	step, ok := depBlockedStep(kind, f.status)
+	if !ok {
+		return f.statusID
+	}
+	if f.status != EventDispatched {
+		return f.statusID
+	}
+	if f.prevStatusID != 0 {
+		if prevStep, prevOK := depBlockedStep(kind, f.prevStatus); prevOK && prevStep == step {
+			return f.prevStatusID
+		}
+	}
+	return f.statusID
+}
+
+func depNeverMetFacts(dep dependencyRow, rows map[ItemID]itemRow, facts map[ItemID]statusFacts) bool {
+	target, ok := rows[dep.DependsOn]
+	if !ok {
+		return false
+	}
+	if deriveStatusEnded(facts[target.ID].status) {
+		return true
+	}
+	if target.Kind == KindWorkItem && target.Parent != nil {
+		if unit, ok := rows[*target.Parent]; ok {
+			return deriveStatusEnded(facts[unit.ID].status)
+		}
+	}
+	return false
 }
 
 func loadUniqueIDs(ids []ItemID) []ItemID {
