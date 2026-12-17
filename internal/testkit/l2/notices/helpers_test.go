@@ -1,0 +1,425 @@
+package notices
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/devflow/internal/testkit"
+)
+
+const project = "example/app"
+
+type itemWire struct {
+	ID     int64   `json:"id"`
+	Kind   string  `json:"kind"`
+	Title  string  `json:"title"`
+	Issue  *string `json:"issue"`
+	Status string  `json:"status"`
+}
+
+type blockedWire struct {
+	Step  string    `json:"step"`
+	Since time.Time `json:"since"`
+}
+
+type createResponse struct {
+	Items []createItemWire `json:"items"`
+}
+
+type createItemWire struct {
+	ID        int64        `json:"id"`
+	Kind      string       `json:"kind"`
+	Title     string       `json:"title"`
+	Issue     *string      `json:"issue"`
+	Status    string       `json:"status"`
+	Parent    *int64       `json:"parent"`
+	Owner     *string      `json:"owner"`
+	Assignee  *string      `json:"assignee"`
+	Branch    *string      `json:"branch"`
+	StatusAt  time.Time    `json:"status_at"`
+	Blocked   *blockedWire `json:"blocked"`
+	Duplicate bool         `json:"duplicate"`
+}
+
+type recordResponse struct {
+	Records []recordResultWire `json:"records"`
+}
+
+type recordResultWire struct {
+	Item      itemWire  `json:"item"`
+	Event     string    `json:"event"`
+	EventID   int64     `json:"event_id"`
+	At        time.Time `json:"at"`
+	Duplicate bool      `json:"duplicate"`
+}
+
+type noticeItemWire struct {
+	ID     int64   `json:"id"`
+	Kind   string  `json:"kind"`
+	Title  string  `json:"title"`
+	Issue  *string `json:"issue"`
+	Status string  `json:"status"`
+}
+
+type noticeWire struct {
+	Number     int64           `json:"number"`
+	At         time.Time       `json:"at"`
+	Project    *string         `json:"project"`
+	Event      string          `json:"event"`
+	Item       *noticeItemWire `json:"item"`
+	Text       string          `json:"text"`
+	Recipients []string        `json:"recipients"`
+	Anomalies  []int64         `json:"anomalies"`
+}
+
+type noticeListWire struct {
+	Notifications []noticeWire `json:"notifications"`
+	Last          *int64       `json:"last"`
+	More          *bool        `json:"more"`
+}
+
+func decodeStrict(t *testing.T, raw []byte, out any) {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		t.Fatalf("decoding %s: %v", raw, err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		t.Fatalf("decoding %s: unexpected trailing data (%v)", raw, err)
+	}
+}
+
+func setupNotificationHarness(t *testing.T) (*testkit.Harness, *testkit.FakeSession, string) {
+	t.Helper()
+	h := testkit.NewHarness(t)
+	h.Start()
+	h.Register(project)
+	h.Settle()
+	heads := h.Repo(project).RemoteHeads()
+	commit := heads["main"]
+	if commit == "" {
+		t.Fatalf("project %q has no main commit: %+v", project, heads)
+	}
+	architect := h.Session(project, "architect-a")
+	return h, architect, commit
+}
+
+func callOK(t *testing.T, s *testkit.FakeSession, tool string, args any) testkit.Result {
+	t.Helper()
+	r := s.Call(tool, args)
+	if r.Err != nil {
+		t.Fatalf("tool %s failed: %v", tool, r.Err)
+	}
+	if r.Status != http.StatusOK {
+		t.Fatalf("tool %s answered status %d, code %q, body %s", tool, r.Status, r.Code, r.Body)
+	}
+	return r
+}
+
+func createItems(t *testing.T, s *testkit.FakeSession, items []map[string]any) createResponse {
+	t.Helper()
+	r := callOK(t, s, "ledger.create", map[string]any{"items": items})
+	var out createResponse
+	decodeStrict(t, r.Body, &out)
+	if len(out.Items) != len(items) {
+		t.Fatalf("ledger.create returned %d items, want %d", len(out.Items), len(items))
+	}
+	for i, item := range out.Items {
+		if item.ID == 0 {
+			t.Fatalf("ledger.create item %d has zero ID", i)
+		}
+		if item.Duplicate {
+			t.Fatalf("ledger.create item %d unexpectedly duplicate", i)
+		}
+	}
+	return out
+}
+
+func createUnits(t *testing.T, s *testkit.FakeSession, titles []string) []int64 {
+	t.Helper()
+	items := make([]map[string]any, len(titles))
+	for i, title := range titles {
+		items[i] = map[string]any{"kind": "unit", "title": title}
+	}
+	out := createItems(t, s, items)
+	ids := make([]int64, len(out.Items))
+	for i, item := range out.Items {
+		ids[i] = item.ID
+	}
+	return ids
+}
+
+func recordEvents(t *testing.T, s *testkit.FakeSession, event string, ids []int64, extra map[string]any) recordResponse {
+	t.Helper()
+	refs := make([]string, len(ids))
+	for i, id := range ids {
+		refs[i] = strconv.FormatInt(id, 10)
+	}
+	args := map[string]any{"items": refs, "event": event}
+	for key, value := range extra {
+		args[key] = value
+	}
+	r := callOK(t, s, "ledger.record", args)
+	var out recordResponse
+	decodeStrict(t, r.Body, &out)
+	if len(out.Records) != len(ids) {
+		t.Fatalf("ledger.record returned %d records, want %d", len(out.Records), len(ids))
+	}
+	return out
+}
+
+func dispatchUnits(t *testing.T, s *testkit.FakeSession, ids []int64, assignee string) {
+	t.Helper()
+	recordEvents(t, s, "dispatched", ids, map[string]any{"assignee": assignee})
+}
+
+func landUnits(t *testing.T, s *testkit.FakeSession, ids []int64, commit string) {
+	t.Helper()
+	recordEvents(t, s, "landed", ids, map[string]any{"commit": commit})
+}
+
+func createAndLand(t *testing.T, architect *testkit.FakeSession, recipient string, titles []string, commit string) []int64 {
+	t.Helper()
+	ids := createUnits(t, architect, titles)
+	dispatchUnits(t, architect, ids, recipient)
+	landUnits(t, architect, ids, commit)
+	return ids
+}
+
+// createOwnedAndLand makes recipient own the units so each landed event
+// notifies it as assignee and as owner.
+func createOwnedAndLand(t *testing.T, creator, architect *testkit.FakeSession, recipient string, titles []string, commit string) []int64 {
+	t.Helper()
+	ids := createUnits(t, creator, titles)
+	dispatchUnits(t, architect, ids, recipient)
+	landUnits(t, architect, ids, commit)
+	return ids
+}
+
+func unitTitles(prefix string, count int) []string {
+	titles := make([]string, count)
+	for i := range titles {
+		titles[i] = fmt.Sprintf("%s-%03d", prefix, i)
+	}
+	return titles
+}
+
+func notifyRaw(t *testing.T, s *testkit.FakeSession, after *int64) (testkit.Result, map[string]json.RawMessage, noticeListWire) {
+	t.Helper()
+	var args any
+	if after != nil {
+		args = map[string]any{"after": *after}
+	}
+	r := callOK(t, s, "notify.list", args)
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(r.Body, &body); err != nil {
+		t.Fatalf("decoding notify.list body %s: %v", r.Body, err)
+	}
+	var out noticeListWire
+	decodeStrict(t, r.Body, &out)
+	return r, body, out
+}
+
+func listNotifications(t *testing.T, s *testkit.FakeSession, after *int64) noticeListWire {
+	t.Helper()
+	_, _, out := notifyRaw(t, s, after)
+	return out
+}
+
+func requireEmptyNoticeBody(t *testing.T, body map[string]json.RawMessage) {
+	t.Helper()
+	if len(body) != 1 {
+		t.Fatalf("empty notify.list body keys = %v, want only notifications", rawKeys(body))
+	}
+	raw, ok := body["notifications"]
+	if !ok {
+		t.Fatalf("empty notify.list body has keys %v, want notifications", rawKeys(body))
+	}
+	if strings.TrimSpace(string(raw)) != "[]" {
+		t.Fatalf("empty notify.list notifications = %s, want []", raw)
+	}
+}
+
+func requireNoticeBody(t *testing.T, body map[string]json.RawMessage) {
+	t.Helper()
+	if len(body) != 3 {
+		t.Fatalf("notify.list body keys = %v, want notifications, last, more", rawKeys(body))
+	}
+	for _, key := range []string{"notifications", "last", "more"} {
+		if _, ok := body[key]; !ok {
+			t.Fatalf("notify.list body keys = %v, missing %q", rawKeys(body), key)
+		}
+	}
+}
+
+func rawKeys(body map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(body))
+	for key := range body {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func requireOneNotification(t *testing.T, page noticeListWire, wantNumber int64, wantEvent string, wantItem int64, recipient string) noticeWire {
+	t.Helper()
+	if len(page.Notifications) != 1 {
+		t.Fatalf("notifications = %d, want 1: %+v", len(page.Notifications), page.Notifications)
+	}
+	notice := page.Notifications[0]
+	if notice.Number <= 0 || (wantNumber > 0 && notice.Number != wantNumber) {
+		t.Fatalf("notification number = %d, want %d", notice.Number, wantNumber)
+	}
+	if notice.Event != wantEvent {
+		t.Fatalf("notification event = %q, want %q", notice.Event, wantEvent)
+	}
+	if len(notice.Recipients) != 1 || notice.Recipients[0] != recipient {
+		t.Fatalf("notification recipients = %v, want [%s]", notice.Recipients, recipient)
+	}
+	if notice.Project == nil || *notice.Project != project {
+		t.Fatalf("notification project = %v, want %q", notice.Project, project)
+	}
+	if notice.Item == nil || notice.Item.ID != wantItem {
+		t.Fatalf("notification item = %+v, want item %d", notice.Item, wantItem)
+	}
+	if page.Last == nil || *page.Last != notice.Number {
+		t.Fatalf("notify.list last = %v, want %d", page.Last, notice.Number)
+	}
+	if page.More == nil || *page.More {
+		t.Fatalf("notify.list more = %v, want false", page.More)
+	}
+	return notice
+}
+
+type pageResult struct {
+	notifications []noticeWire
+	firstLen      int
+	firstMore     bool
+	pages         [][]noticeWire
+}
+
+func collectPages(t *testing.T, s *testkit.FakeSession, wantTotal int) pageResult {
+	t.Helper()
+	var result pageResult
+	var after *int64
+	for pageIndex := 0; ; pageIndex++ {
+		if pageIndex > 20 {
+			t.Fatalf("notify.list pagination did not finish after %d pages", pageIndex)
+		}
+		r, body, page := notifyRaw(t, s, after)
+		if len(page.Notifications) == 0 {
+			if page.More != nil && *page.More {
+				t.Fatalf("page %d is empty but more is true; body %s", pageIndex, r.Body)
+			}
+			break
+		}
+		requireNoticeBody(t, body)
+		if len(body) != 3 {
+			t.Fatalf("page %d body keys = %v, want notifications, last, more", pageIndex, rawKeys(body))
+		}
+		if page.Last == nil || page.More == nil {
+			t.Fatalf("page %d has %d notifications but last/more missing; body %s", pageIndex, len(page.Notifications), r.Body)
+		}
+		if *page.Last != page.Notifications[len(page.Notifications)-1].Number {
+			t.Fatalf("page %d last = %d, want %d", pageIndex, *page.Last, page.Notifications[len(page.Notifications)-1].Number)
+		}
+		if pageIndex == 0 {
+			result.firstLen = len(page.Notifications)
+			result.firstMore = *page.More
+		}
+		result.pages = append(result.pages, page.Notifications)
+		for i, notice := range page.Notifications {
+			if i > 0 && notice.Number <= page.Notifications[i-1].Number {
+				t.Fatalf("page %d numbers not ascending: %+v", pageIndex, page.Notifications)
+			}
+			if after != nil && notice.Number <= *after {
+				t.Fatalf("page %d number %d is not after %d", pageIndex, notice.Number, *after)
+			}
+			result.notifications = append(result.notifications, notice)
+		}
+		if !*page.More {
+			break
+		}
+		next := *page.Last
+		after = &next
+	}
+	if len(result.notifications) != wantTotal {
+		t.Fatalf("collected %d notifications, want %d", len(result.notifications), wantTotal)
+	}
+	first := result.notifications[0].Number
+	if first <= 0 {
+		t.Fatalf("first notification number = %d, want positive", first)
+	}
+	for i, notice := range result.notifications {
+		if notice.Number != first+int64(i) {
+			t.Fatalf("notification %d has number %d, want %d", i, notice.Number, first+int64(i))
+		}
+	}
+	return result
+}
+
+func pageTextBytes(page []noticeWire) int {
+	total := 0
+	for _, notice := range page {
+		total += len(notice.Text)
+	}
+	return total
+}
+
+func requireTextBytesWithinLimit(t *testing.T, pages [][]noticeWire) {
+	t.Helper()
+	for i, page := range pages {
+		if got := pageTextBytes(page); got > 32*1024 {
+			t.Fatalf("page %d notification text bytes = %d, want at most %d", i, got, 32*1024)
+		}
+	}
+}
+
+func requireSameNotification(t *testing.T, got, want noticeWire) {
+	t.Helper()
+	if got.Number != want.Number {
+		t.Fatalf("notification number = %d, want %d", got.Number, want.Number)
+	}
+	if !got.At.Equal(want.At) {
+		t.Fatalf("notification %d at = %v, want %v", got.Number, got.At, want.At)
+	}
+	if got.Event != want.Event || got.Text != want.Text {
+		t.Fatalf("notification %d = %+v, want event %q and text %q", got.Number, got, want.Event, want.Text)
+	}
+	if !sameStringValue(got.Project, want.Project) {
+		t.Fatalf("notification %d project = %v, want %v", got.Number, got.Project, want.Project)
+	}
+	if !sameItem(got.Item, want.Item) {
+		t.Fatalf("notification %d item = %+v, want %+v", got.Number, got.Item, want.Item)
+	}
+	if !slices.Equal(got.Recipients, want.Recipients) {
+		t.Fatalf("notification %d recipients = %v, want %v", got.Number, got.Recipients, want.Recipients)
+	}
+	if !slices.Equal(got.Anomalies, want.Anomalies) {
+		t.Fatalf("notification %d anomalies = %v, want %v", got.Number, got.Anomalies, want.Anomalies)
+	}
+}
+
+func sameStringValue(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func sameItem(a, b *noticeItemWire) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ID == b.ID && a.Kind == b.Kind && a.Title == b.Title &&
+		a.Status == b.Status && sameStringValue(a.Issue, b.Issue)
+}
