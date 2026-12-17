@@ -638,10 +638,14 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 			Assignee:   prep.assignee,
 			Backfilled: prep.before != 0,
 		}
-		if duplicateID, duplicate := duplicateOf(item.Events, prep.before, candidate); duplicate {
+		originalEvents, originalErr := loadOriginalEventContent(w.tx, item.Events)
+		if originalErr != nil {
+			return nil, originalErr
+		}
+		if duplicateID, duplicate := duplicateOf(originalEvents, prep.before, candidate); duplicate {
 			originalEvent := prep.event
 			var originalAt time.Time
-			for _, ev := range item.Events {
+			for _, ev := range originalEvents {
 				if ev.ID == duplicateID {
 					originalEvent = ev.Event
 					originalAt = ev.At

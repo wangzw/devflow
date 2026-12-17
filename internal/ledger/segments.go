@@ -135,7 +135,7 @@ func (l *landing) writeBackfilledSegments(ctx context.Context, ev segmentBackfil
 			return nil
 		}
 		row := rows[0]
-		if row.DeletedAt != nil || row.Event != ev.Event {
+		if row.DeletedAt != nil || row.Event != ev.Event || row.Commit != ev.Commit || row.Base != ev.Base {
 			return nil
 		}
 		if row.Event == EventLanded && row.Base == "" {

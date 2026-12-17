@@ -21,6 +21,7 @@ func tools() []tool {
 		updateTool(),
 		recordTool(),
 		deleteTool(),
+		correctTool(),
 		decideTool(),
 		raiseTool(),
 		resolveTool(),

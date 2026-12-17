@@ -1,0 +1,403 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ledgerCauseInput": {
+        "properties": {
+          "id": {
+            "description": "ID of the causing event, decision or pending item",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Cause kind: event, decision or pending",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ledgerCorrectBody": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "description": "New base; an empty string clears it; only for a submitted event with a commit or a session land record",
+            "type": "string"
+          },
+          "causes": {
+            "description": "New causes; an empty list clears them; only for events",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCauseInput"
+            },
+            "type": "array"
+          },
+          "choice": {
+            "description": "New choice; cannot be empty; only for a user decision",
+            "type": "string"
+          },
+          "decision": {
+            "description": "User decision ID to correct; write exactly one of event or decision",
+            "type": "integer"
+          },
+          "event": {
+            "description": "Event ID to correct; write exactly one of event or decision",
+            "type": "integer"
+          },
+          "metrics": {
+            "description": "Metric values to change; null removes a metric; an empty list changes none; only for events",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCorrectMetric"
+            },
+            "type": "array"
+          },
+          "note": {
+            "description": "New note; an empty string clears it when allowed; only for events",
+            "type": "string"
+          },
+          "occurred_at": {
+            "description": "New occurrence time as RFC 3339 with a time zone; an empty string clears it; only for events",
+            "type": "string"
+          },
+          "question": {
+            "description": "New question; cannot be empty; only for a user decision",
+            "type": "string"
+          },
+          "reason": {
+            "description": "New reason; an empty string clears it; only for events",
+            "type": "string"
+          },
+          "why": {
+            "description": "Why it is corrected; cannot be empty",
+            "type": "string"
+          }
+        },
+        "required": [
+          "why"
+        ],
+        "type": "object"
+      },
+      "ledgerCorrectMetric": {
+        "properties": {
+          "name": {
+            "description": "Metric name",
+            "type": "string"
+          },
+          "value": {
+            "description": "New value, not negative; null removes the metric",
+            "type": [
+              "null",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "ledgerCorrectOutput": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/ledgerDecision",
+            "description": "Corrected decision"
+          },
+          "event": {
+            "$ref": "#/components/schemas/ledgerEvent",
+            "description": "Corrected event"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerDecision": {
+        "properties": {
+          "at": {
+            "description": "Time recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "description": "Session name that recorded it",
+            "type": "string"
+          },
+          "choice": {
+            "description": "Chosen option",
+            "type": "string"
+          },
+          "id": {
+            "description": "Decision ID",
+            "format": "int64",
+            "type": "integer"
+          },
+          "options": {
+            "description": "Options",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "question": {
+            "description": "Question being decided",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Reason",
+            "type": "string"
+          },
+          "undo": {
+            "description": "How to undo",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerDeleted": {
+        "properties": {
+          "at": {
+            "description": "Time deleted",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "description": "Session name that deleted it",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Reason for deletion",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerEvent": {
+        "properties": {
+          "assignee": {
+            "description": "Session name of the assignee; null when none",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "at": {
+            "description": "Time recorded; same for backfilled events",
+            "format": "date-time",
+            "type": "string"
+          },
+          "backfilled": {
+            "description": "Whether this is a backfilled event",
+            "type": "boolean"
+          },
+          "base": {
+            "description": "Base; empty string when none",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Branch; empty string when none",
+            "type": "string"
+          },
+          "by": {
+            "description": "Session name that recorded it; service records are written as \"service\"",
+            "type": "string"
+          },
+          "commit": {
+            "description": "Commit; empty string when none",
+            "type": "string"
+          },
+          "deleted": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerDeleted"
+              }
+            ],
+            "description": "Deletion record; null when not deleted"
+          },
+          "event": {
+            "description": "Event",
+            "type": "string"
+          },
+          "id": {
+            "description": "Event ID",
+            "format": "int64",
+            "type": "integer"
+          },
+          "note": {
+            "description": "Note or reason; empty string when none",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ledger/correct": {
+      "post": {
+        "description": "Correct reported content in place and keep the previous content in correction records. Fields that are not written stay unchanged; an empty string or list clears a field. Correcting a base recomputes the event's change size and, for a session land record, its segment commits. When the new content equals the current content, nothing is recorded and the current content is returned.",
+        "operationId": "ledger.correct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ledgerCorrectBody"
+              }
+            }
+          },
+          "description": "Event or decision to correct and the new content.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ledgerCorrectOutput"
+                }
+              }
+            },
+            "description": "Corrected event or decision."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request parameters or format"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing session identifier or unregistered identifier"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The requested object does not exist"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request conflicts with the current state"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Commit does not exist"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal service error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "External system unavailable"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The service is stopping"
+          }
+        },
+        "security": [],
+        "summary": "Correct reported content on an event or a user decision",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

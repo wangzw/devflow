@@ -24,6 +24,8 @@ func validToolArgs(tool string) map[string]any {
 		return map[string]any{"items": []string{"1"}, "event": "started"}
 	case "ledger.delete":
 		return map[string]any{"event": 1, "reason": "header probe"}
+	case "ledger.correct":
+		return map[string]any{"event": 1, "why": "header probe", "reason": "header probe"}
 	case "ledger.decide":
 		return map[string]any{
 			"question": "header probe question", "options": []string{"a"}, "choice": "a",

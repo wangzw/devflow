@@ -173,10 +173,20 @@ func (s *service) duplicateDecision(tx *gorm.DB, d Decision) (DecisionID, bool, 
 	if err := tx.Where(`"by" = ?`, d.By).Order("id ASC").Find(&rows).Error; err != nil {
 		return 0, false, err
 	}
+	originalQuestions, originalChoices, err := loadOriginalDecisionContent(tx, rows)
+	if err != nil {
+		return 0, false, err
+	}
 	for _, row := range rows {
 		existing, err := row.decision()
 		if err != nil {
 			return 0, false, err
+		}
+		if original, ok := originalQuestions[existing.ID]; ok {
+			existing.Question = original
+		}
+		if original, ok := originalChoices[existing.ID]; ok {
+			existing.Choice = original
 		}
 		if sameDecisionContent(existing, d) {
 			return existing.ID, true, nil

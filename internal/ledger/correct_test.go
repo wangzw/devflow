@@ -1,0 +1,1894 @@
+package ledger
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+)
+
+type corrBeforeDoc struct {
+	Reason     *string             `json:"reason"`
+	Causes     *[]causeJSON        `json:"causes"`
+	Note       *string             `json:"note"`
+	OccurredAt json.RawMessage     `json:"occurred_at"`
+	Base       *string             `json:"base"`
+	Metrics    map[string]*float64 `json:"metrics"`
+	Question   *string             `json:"question"`
+	Choice     *string             `json:"choice"`
+}
+
+func (e *recEnv) correct(as string, args any) toolResult {
+	e.t.Helper()
+	return e.f.call(e.t, as, "correct", args)
+}
+
+func (e *recEnv) correctOK(as string, args any) ledgerCorrectOutput {
+	e.t.Helper()
+	res := e.correct(as, args)
+	if res.Status != http.StatusOK || res.Code != "" {
+		e.t.Fatalf("ledger.correct status = %d code = %q body = %s", res.Status, res.Code, res.Body)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(res.Body, &raw); err != nil {
+		e.t.Fatalf("decoding ledger.correct response object %s: %v", res.Body, err)
+	}
+	if len(raw) != 1 {
+		e.t.Fatalf("ledger.correct response has %d fields, want only event or decision: %s", len(raw), res.Body)
+	}
+	var out ledgerCorrectOutput
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		e.t.Fatalf("decoding ledger.correct response %s: %v", res.Body, err)
+	}
+	if out.Event == nil && out.Decision == nil {
+		e.t.Fatalf("ledger.correct returned neither event nor decision: %s", res.Body)
+	}
+	return out
+}
+
+func (e *recEnv) correctFail(as string, args any, want apperr.Code) string {
+	e.t.Helper()
+	return corrRequireError(e.t, e.correct(as, args), want)
+}
+
+func corrRequireError(t *testing.T, res toolResult, want apperr.Code) string {
+	t.Helper()
+	if res.Status < 400 {
+		t.Fatalf("ledger.correct status = %d, want an error; body = %s", res.Status, res.Body)
+	}
+	if res.Code != want {
+		t.Fatalf("ledger.correct error code = %q, want %q; status = %d; body = %s", res.Code, want, res.Status, res.Body)
+	}
+	if status := apperr.Status(want); res.Status != status {
+		t.Fatalf("ledger.correct status = %d, want %d for code %q", res.Status, status, want)
+	}
+	var problem struct {
+		Type   string `json:"type"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(res.Body, &problem); err != nil {
+		t.Fatalf("decoding problem %s: %v", res.Body, err)
+	}
+	return problem.Detail
+}
+
+func (e *recEnv) userDecision(as string, item ItemID, project, question, choice string) DecisionID {
+	e.t.Helper()
+	args := map[string]any{"source": "user", "question": question, "choice": choice}
+	if item != 0 {
+		args["item"] = strconv.Itoa(int(item))
+	}
+	if project != "" {
+		args["project"] = project
+	}
+	res := e.f.call(e.t, as, "decide", args)
+	if res.Status != http.StatusOK || res.Code != "" {
+		e.t.Fatalf("ledger.decide status = %d code = %q body = %s", res.Status, res.Code, res.Body)
+	}
+	var out struct {
+		ID DecisionID `json:"id"`
+	}
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		e.t.Fatalf("decoding ledger.decide response %s: %v", res.Body, err)
+	}
+	return out.ID
+}
+
+func corrRows(t *testing.T, f *fixture) []correctionRow {
+	t.Helper()
+	var rows []correctionRow
+	if err := f.db.Order("id ASC").Find(&rows).Error; err != nil {
+		t.Fatalf("loading corrections: %v", err)
+	}
+	return rows
+}
+
+func corrLatest(t *testing.T, f *fixture) (correctionRow, corrBeforeDoc, map[string]bool) {
+	t.Helper()
+	rows := corrRows(t, f)
+	if len(rows) == 0 {
+		t.Fatal("no corrections recorded")
+	}
+	row := rows[len(rows)-1]
+	var doc corrBeforeDoc
+	if err := json.Unmarshal([]byte(row.Before), &doc); err != nil {
+		t.Fatalf("decoding correction before %q: %v", row.Before, err)
+	}
+	keys := make(map[string]bool)
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(row.Before), &raw); err != nil {
+		t.Fatalf("decoding correction before keys %q: %v", row.Before, err)
+	}
+	for name := range raw {
+		keys[name] = true
+	}
+	return row, doc, keys
+}
+
+func corrRequireKeys(t *testing.T, raw string, want ...string) {
+	t.Helper()
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		t.Fatalf("decoding JSON object %q: %v", raw, err)
+	}
+	if len(obj) != len(want) {
+		t.Fatalf("JSON keys of %s = %d, want %v", raw, len(obj), want)
+	}
+	for _, key := range want {
+		if _, ok := obj[key]; !ok {
+			t.Errorf("JSON %s lacks key %q; want %v", raw, key, want)
+		}
+	}
+}
+
+func corrRequireEventCorrection(
+	t *testing.T,
+	row correctionRow,
+	project external.ProjectID,
+	event EventID,
+	at time.Time,
+	by session.SessionID,
+	why string,
+) {
+	t.Helper()
+	if row.ProjectID != project {
+		t.Errorf("correction project = %d, want %d", row.ProjectID, project)
+	}
+	if row.EventID == nil || *row.EventID != event || row.DecisionID != nil {
+		t.Errorf("correction targets = {event:%v decision:%v}, want event %d", row.EventID, row.DecisionID, event)
+	}
+	if !row.At.Equal(at) {
+		t.Errorf("correction at = %v, want %v", row.At, at)
+	}
+	if writeSessionValue(row.By) != by {
+		t.Errorf("correction by = %d, want %d", writeSessionValue(row.By), by)
+	}
+	if row.Why != why {
+		t.Errorf("correction why = %q, want %q", row.Why, why)
+	}
+}
+
+func corrRequireDecisionCorrection(
+	t *testing.T,
+	row correctionRow,
+	project external.ProjectID,
+	decision DecisionID,
+	at time.Time,
+	by session.SessionID,
+	why string,
+) {
+	t.Helper()
+	if row.ProjectID != project {
+		t.Errorf("correction project = %d, want %d", row.ProjectID, project)
+	}
+	if row.DecisionID == nil || *row.DecisionID != decision || row.EventID != nil {
+		t.Errorf("correction targets = {event:%v decision:%v}, want decision %d", row.EventID, row.DecisionID, decision)
+	}
+	if !row.At.Equal(at) {
+		t.Errorf("correction at = %v, want %v", row.At, at)
+	}
+	if writeSessionValue(row.By) != by {
+		t.Errorf("correction by = %d, want %d", writeSessionValue(row.By), by)
+	}
+	if row.Why != why {
+		t.Errorf("correction why = %q, want %q", row.Why, why)
+	}
+}
+
+func corrFields(t *testing.T, data string) []string {
+	t.Helper()
+	var doc struct {
+		Fields []string `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(data), &doc); err != nil {
+		t.Fatalf("decoding change data %q: %v", data, err)
+	}
+	return doc.Fields
+}
+
+func corrRequireSingleChange(
+	t *testing.T,
+	e *recEnv,
+	baseline int64,
+	kind string,
+	project external.ProjectID,
+	item ItemID,
+	ref int64,
+	fields []string,
+	at time.Time,
+	by session.SessionID,
+) changeRow {
+	t.Helper()
+	rows := e.changes(baseline)
+	if len(rows) != 1 {
+		t.Fatalf("changes after correction = %d, want 1: %+v", len(rows), rows)
+	}
+	row := rows[0]
+	corrRequireKeys(t, row.Data, "fields")
+	if row.Kind != kind {
+		t.Errorf("change kind = %q, want %q", row.Kind, kind)
+	}
+	if row.ProjectID != project {
+		t.Errorf("change project = %d, want %d", row.ProjectID, project)
+	}
+	if loadItemIDValue(row.ItemID) != item {
+		t.Errorf("change item = %d, want %d", loadItemIDValue(row.ItemID), item)
+	}
+	if row.Ref == nil || *row.Ref != ref {
+		t.Errorf("change ref = %v, want %d", row.Ref, ref)
+	}
+	if !row.At.Equal(at) {
+		t.Errorf("change at = %v, want %v", row.At, at)
+	}
+	if writeSessionValue(row.By) != by {
+		t.Errorf("change by = %d, want %d", writeSessionValue(row.By), by)
+	}
+	if got := corrFields(t, row.Data); !slices.Equal(got, fields) {
+		t.Errorf("change fields = %v, want %v", got, fields)
+	}
+	return row
+}
+
+func corrAddMetric(t *testing.T, e *recEnv, project external.ProjectID, item ItemID, event EventID, name string, value float64, at time.Time) {
+	t.Helper()
+	itemValue := item
+	eventValue := event
+	row := metricRow{
+		ProjectID: project,
+		ItemID:    &itemValue,
+		EventID:   &eventValue,
+		Name:      name,
+		Value:     value,
+		At:        at,
+	}
+	if err := e.f.db.Create(&row).Error; err != nil {
+		t.Fatalf("creating metric %q: %v", name, err)
+	}
+}
+
+func corrDecisions(t *testing.T, e *recEnv, f Filter) []Decision {
+	t.Helper()
+	var out []Decision
+	err := dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		var readErr error
+		out, readErr = e.f.svc.Decisions(tx, f)
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("loading decisions: %v", err)
+	}
+	return out
+}
+
+func corrFindDecision(t *testing.T, e *recEnv, id DecisionID) Decision {
+	t.Helper()
+	for _, decision := range corrDecisions(t, e, Filter{}) {
+		if decision.ID == id {
+			return decision
+		}
+	}
+	t.Fatalf("decision %d not found", id)
+	return Decision{}
+}
+
+func corrLoadDependencies(t *testing.T, e *recEnv, id ItemID) []Dependency {
+	t.Helper()
+	var out []Dependency
+	err := dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
+		var readErr error
+		out, readErr = e.f.svc.Dependencies(tx, id)
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("loading dependencies of item %d: %v", id, err)
+	}
+	return out
+}
+
+func corrString(s string) *string { return &s }
+
+func corrInt64(v int64) *int64 { return &v }
+
+func corrFloat(v float64) *float64 { return &v }
+
+func corrBeforeTime(t *testing.T, raw json.RawMessage) time.Time {
+	t.Helper()
+	if len(raw) == 0 || string(raw) == "null" {
+		return time.Time{}
+	}
+	var parsed time.Time
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("decoding before time %s: %v", raw, err)
+	}
+	return parsed
+}
+
+// TestCorrectParametersValidation covers every invalid argument row of ledger.correct.
+func TestCorrectParametersValidation(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	name := "architect-a"
+	sid := e.session(name)
+	e.session("engineer-1")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	created := e.events(unit)[0].ID
+	target := e.event(name, newEvent{Item: unit, Event: EventApproved, Commit: recFullC1, Reason: "old"})
+	later := e.event(name, newEvent{Item: unit, Event: EventCompleted})
+	deleted := e.event(name, newEvent{Item: unit, Event: EventApproved, Commit: recFullC2})
+	e.deleteEvent(deleted, sid, "wrong")
+	serviceEvent := e.event("", newEvent{Item: unit, Event: EventLanded, Commit: recFullC1})
+	noteRequired := make(map[Event]EventID)
+	for _, ev := range []Event{EventReplanned, EventReturned, EventUnboarded, EventWithdrawn, EventReopened} {
+		noteRequired[ev] = e.event(name, newEvent{Item: unit, Event: ev, Note: "reason text"})
+	}
+	noteRequired[EventSubmitted] = e.event(name, newEvent{Item: unit, Event: EventSubmitted, Note: "text"})
+	submittedWithCommit := e.event(name, newEvent{Item: unit, Event: EventSubmitted, Commit: recFullC1})
+	dispatched := e.event(name, newEvent{Item: unit, Event: EventDispatched})
+	replanned := noteRequired[EventReplanned]
+	if dispatched == 0 || replanned == 0 || submittedWithCommit == 0 {
+		t.Fatal("missing fixture event")
+	}
+	returned := noteRequired[EventReturned]
+	decisionUser := e.userDecision(name, unit, "", "What?", "A")
+	decRes := e.f.call(t, name, "decide", map[string]any{
+		"question": "Question?", "options": []string{"A", "B"}, "choice": "A", "reason": "why", "undo": "undo",
+	})
+	if decRes.Status != http.StatusOK {
+		t.Fatalf("decide session decision: %d %s", decRes.Status, decRes.Body)
+	}
+	var sessionDecision struct {
+		ID DecisionID `json:"id"`
+	}
+	if err := json.Unmarshal(decRes.Body, &sessionDecision); err != nil {
+		t.Fatalf("decoding session decision: %v", err)
+	}
+	before := dbtest.Dump(t, e.f.db)
+
+	fail := func(label string, args any, want apperr.Code) {
+		t.Helper()
+		e.correctFail(name, args, want)
+	}
+	eventArgs := func(event EventID, fields map[string]any) map[string]any {
+		args := map[string]any{"event": int64(event), "why": "fix"}
+		for k, v := range fields {
+			args[k] = v
+		}
+		return args
+	}
+	decisionArgs := func(decision DecisionID, fields map[string]any) map[string]any {
+		args := map[string]any{"decision": int64(decision), "why": "fix"}
+		for k, v := range fields {
+			args[k] = v
+		}
+		return args
+	}
+
+	fail("both event and decision", map[string]any{"event": int64(target), "decision": int64(decisionUser), "why": "fix", "reason": "x"}, apperr.InvalidArgument)
+	fail("neither event nor decision", map[string]any{"why": "fix", "reason": "x"}, apperr.InvalidArgument)
+	fail("event id zero", eventArgs(0, map[string]any{"reason": "x"}), apperr.InvalidArgument)
+	fail("decision id negative", map[string]any{"decision": int64(-1), "why": "fix", "question": "q"}, apperr.InvalidArgument)
+	fail("why empty", map[string]any{"event": int64(target), "why": "  ", "reason": "x"}, apperr.InvalidArgument)
+	fail("why missing", map[string]any{"event": int64(target), "reason": "x"}, apperr.InvalidArgument)
+	fail("no content field", map[string]any{"event": int64(target), "why": "fix"}, apperr.InvalidArgument)
+	fail("decision no content field", map[string]any{"decision": int64(decisionUser), "why": "fix"}, apperr.InvalidArgument)
+	fail("event nonexistent", eventArgs(999999, map[string]any{"reason": "x"}), apperr.NotFound)
+	fail("event deleted", eventArgs(deleted, map[string]any{"reason": "x"}), apperr.InvalidArgument)
+	fail("decision nonexistent", decisionArgs(999999, map[string]any{"question": "q"}), apperr.NotFound)
+	fail("decision source session", decisionArgs(sessionDecision.ID, map[string]any{"question": "q"}), apperr.InvalidArgument)
+	for _, field := range []string{"causes", "note", "occurred_at", "base", "metrics"} {
+		var value any
+		switch field {
+		case "causes":
+			value = []ledgerCauseInput{}
+		case "note":
+			value = ""
+		case "occurred_at":
+			value = ""
+		case "base":
+			value = ""
+		case "metrics":
+			value = []ledgerCorrectMetric{}
+		}
+		fail("service event "+field, eventArgs(serviceEvent, map[string]any{field: value}), apperr.InvalidArgument)
+	}
+	fail("event writes question", eventArgs(target, map[string]any{"question": "q"}), apperr.InvalidArgument)
+	fail("event writes choice", eventArgs(target, map[string]any{"choice": "c"}), apperr.InvalidArgument)
+	for _, field := range []string{"reason", "causes", "note", "occurred_at", "base", "metrics"} {
+		var value any
+		switch field {
+		case "reason":
+			value = "r"
+		case "causes":
+			value = []ledgerCauseInput{}
+		case "note":
+			value = "n"
+		case "occurred_at":
+			value = ""
+		case "base":
+			value = ""
+		case "metrics":
+			value = []ledgerCorrectMetric{}
+		}
+		fail("decision writes "+field, decisionArgs(decisionUser, map[string]any{field: value}), apperr.InvalidArgument)
+	}
+	for _, ev := range []Event{EventReplanned, EventReturned, EventUnboarded, EventWithdrawn, EventReopened, EventSubmitted} {
+		fail("clear required note "+string(ev), eventArgs(noteRequired[ev], map[string]any{"note": ""}), apperr.InvalidArgument)
+		fail("clear required note whitespace "+string(ev), eventArgs(noteRequired[ev], map[string]any{"note": "  \t"}), apperr.InvalidArgument)
+	}
+	fail("clear user decision question", decisionArgs(decisionUser, map[string]any{"question": ""}), apperr.InvalidArgument)
+	fail("clear user decision question whitespace", decisionArgs(decisionUser, map[string]any{"question": " \t"}), apperr.InvalidArgument)
+	fail("clear user decision choice", decisionArgs(decisionUser, map[string]any{"choice": ""}), apperr.InvalidArgument)
+	fail("occurred_at parse failure", eventArgs(target, map[string]any{"occurred_at": "not-a-time"}), apperr.InvalidArgument)
+	fail("occurred_at no timezone", eventArgs(target, map[string]any{"occurred_at": "2026-01-02T02:00:00"}), apperr.InvalidArgument)
+	fail("occurred_at later than registration", eventArgs(target, map[string]any{"occurred_at": "2026-01-02T04:00:00Z"}), apperr.InvalidArgument)
+	fail("base on approved event", eventArgs(target, map[string]any{"base": "abcdef1"}), apperr.InvalidArgument)
+	fail("base on submitted without commit", eventArgs(noteRequired[EventSubmitted], map[string]any{"base": "abcdef1"}), apperr.InvalidArgument)
+	fail("base bad hex", eventArgs(submittedWithCommit, map[string]any{"base": "nothex1"}), apperr.InvalidArgument)
+	fail("base too short", eventArgs(submittedWithCommit, map[string]any{"base": "abc12"}), apperr.InvalidArgument)
+	fail("cause self", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(target))}}), apperr.InvalidArgument)
+	fail("cause later event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(later))}}), apperr.InvalidArgument)
+	fail("cause bad kind", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("item", 1)}}), apperr.InvalidArgument)
+	fail("cause missing event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", 999999)}}), apperr.NotFound)
+	fail("cause deleted event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(deleted))}}), apperr.NotFound)
+	fail("cause missing decision", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("decision", 999999)}}), apperr.NotFound)
+	fail("cause missing pending", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("pending", 999999)}}), apperr.NotFound)
+
+	fail("metric empty name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "", Value: corrFloat(1)}}}), apperr.InvalidArgument)
+	fail("metric invalid name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "Tokens", Value: corrFloat(1)}}}), apperr.InvalidArgument)
+	fail("metric duplicate name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(1)}, {Name: "tokens", Value: corrFloat(2)}}}), apperr.InvalidArgument)
+	fail("metric negative", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "latency", Value: corrFloat(-1)}}}), apperr.InvalidArgument)
+	fail("metric missing value", eventArgs(target, map[string]any{"metrics": []any{map[string]any{"name": "latency"}}}), apperr.InvalidArgument)
+	for _, name := range []string{"target-ci", "plan-work-items", "plan-longest-chain", "plan-first-batch"} {
+		fail("metric reserved "+name, eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: name, Value: corrFloat(1)}}}), apperr.InvalidArgument)
+		fail("metric reserved removal "+name, eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: name}}}), apperr.InvalidArgument)
+	}
+	fail("tokens negative", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(-1)}}}), apperr.InvalidArgument)
+	fail("tokens fractional", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
+	fail("plan-declared-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(1)}}}), apperr.InvalidArgument)
+	fail("plan-declared-items below minimum", eventArgs(dispatched, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(0)}}}), apperr.InvalidArgument)
+	fail("plan-declared-items fractional", eventArgs(dispatched, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
+	fail("plan-code-lines wrong event", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-code-lines", Value: corrFloat(1)}}}), apperr.InvalidArgument)
+	fail("plan-code-lines fractional", eventArgs(replanned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-code-lines", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
+	fail("plan-files wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-files", Value: corrFloat(1)}}}), apperr.InvalidArgument)
+	fail("plan-files fractional", eventArgs(replanned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-files", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
+	fail("returned-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(1)}}}), apperr.InvalidArgument)
+	fail("returned-items below minimum", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(0)}}}), apperr.InvalidArgument)
+	fail("returned-items fractional", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
+	fail("handled-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "handled-items", Value: corrFloat(1)}}}), apperr.InvalidArgument)
+	fail("handled-items fractional", eventArgs(submittedWithCommit, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "handled-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
+
+	unknownTop := map[string]any{"event": int64(target), "why": "fix", "reason": "x", "bogus": true}
+	fail("unknown top-level field", unknownTop, apperr.InvalidArgument)
+	unknownMetric := eventArgs(target, map[string]any{"metrics": []any{map[string]any{"name": "tokens", "value": 1, "extra": true}}})
+	fail("unknown metric field", unknownMetric, apperr.InvalidArgument)
+	unknownCause := eventArgs(target, map[string]any{"causes": []any{map[string]any{"kind": "event", "id": int64(created), "extra": true}}})
+	fail("unknown cause field", unknownCause, apperr.InvalidArgument)
+	if after := dbtest.Dump(t, e.f.db); after != before {
+		t.Fatalf("failed calls changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// TestCorrectEventReason checks changing, clearing and repeating a reason.
+func TestCorrectEventReason(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	event := e.event("architect-a", newEvent{Item: unit, Event: EventApproved, Reason: "old reason"})
+	itemBefore := e.loadItem(unit)
+	eventsBefore := e.events(unit)
+	baseline := e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+
+	out := e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "fix reason", "reason": "new reason"})
+	if out.Event == nil || out.Event.ID != int64(event) {
+		t.Fatalf("corrected event response = %+v, want event %d", out.Event, event)
+	}
+	if got := reportedLatestByID(t, e.f, unit, event); got.Reason != "new reason" {
+		t.Fatalf("reason = %q, want new reason", got.Reason)
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, event, at, sid, "fix reason")
+	corrRequireKeys(t, row.Before, "reason")
+	if before.Reason == nil || *before.Reason != "old reason" {
+		t.Errorf("before reason = %v, want old reason", before.Reason)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"reason"}, at, sid)
+	if after := e.loadItem(unit); !reflect.DeepEqual(itemBefore, after) {
+		t.Errorf("item changed after correction: before %+v after %+v", itemBefore, after)
+	}
+	eventsAfter := e.events(unit)
+	if len(eventsAfter) != len(eventsBefore) {
+		t.Fatalf("event count changed from %d to %d", len(eventsBefore), len(eventsAfter))
+	}
+	for i := range eventsBefore {
+		if eventsBefore[i].ID != eventsAfter[i].ID || eventsBefore[i].Position != eventsAfter[i].Position ||
+			eventsBefore[i].Event != eventsAfter[i].Event || !eventsBefore[i].At.Equal(eventsAfter[i].At) ||
+			writeSessionValue(eventsBefore[i].By) != writeSessionValue(eventsAfter[i].By) {
+			t.Errorf("event %d changed identity, position, time or recorder: before %+v after %+v", i, eventsBefore[i], eventsAfter[i])
+		}
+	}
+
+	e.f.clock.Advance(time.Minute)
+	correctionsBefore := len(corrRows(t, e.f))
+	changesBefore := len(e.changes(baseline))
+	dump := dbtest.Dump(t, e.f.db)
+	out = e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "same", "reason": "new reason"})
+	if out.Event == nil || out.Event.ID != int64(event) {
+		t.Fatalf("repeated correction response = %+v, want event %d", out.Event, event)
+	}
+	if after := dbtest.Dump(t, e.f.db); after != dump {
+		t.Fatalf("same correction changed the database\nbefore:\n%s\nafter:\n%s", dump, after)
+	}
+	if len(corrRows(t, e.f)) != correctionsBefore || len(e.changes(baseline)) != changesBefore {
+		t.Error("same correction added a correction or change record")
+	}
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	out = e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "clear", "reason": ""})
+	if got := reportedLatestByID(t, e.f, unit, event); got.Reason != "" {
+		t.Fatalf("cleared reason = %q, want empty", got.Reason)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, event, at, sid, "clear")
+	corrRequireKeys(t, row.Before, "reason")
+	if before.Reason == nil || *before.Reason != "new reason" {
+		t.Errorf("before cleared reason = %v, want new reason", before.Reason)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"reason"}, at, sid)
+	if out.Event == nil || out.Event.ID != int64(event) {
+		t.Error("cleared reason response lacks event")
+	}
+
+	baseline = e.lastSeq()
+	dump = dbtest.Dump(t, e.f.db)
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "clear again", "reason": ""})
+	if after := dbtest.Dump(t, e.f.db); after != dump {
+		t.Fatalf("clearing empty reason changed the database")
+	}
+	if len(e.changes(baseline)) != 0 {
+		t.Error("clearing empty reason appended a change")
+	}
+
+	serviceUnit := e.item(KindUnit, 0, "service", 0)
+	serviceEvent := e.event("", newEvent{Item: serviceUnit, Event: EventLanded, Commit: recFullC1})
+	if got := reportedLatestByID(t, e.f, serviceUnit, serviceEvent); got.By != 0 {
+		t.Fatalf("fixture event recorder = %d, want service", got.By)
+	}
+	baseline = e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	out = e.correctOK("architect-a", map[string]any{"event": int64(serviceEvent), "why": "add reason", "reason": "landed by train"})
+	if out.Event == nil || out.Event.ID != int64(serviceEvent) || out.Event.By != "service" {
+		t.Fatalf("service event reason response = %+v", out.Event)
+	}
+	if got := reportedLatestByID(t, e.f, serviceUnit, serviceEvent); got.Reason != "landed by train" {
+		t.Fatalf("service event reason = %q", got.Reason)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, serviceEvent, at, sid, "add reason")
+	corrRequireKeys(t, row.Before, "reason")
+	if before.Reason == nil || *before.Reason != "" {
+		t.Errorf("before reason = %v, want empty string", before.Reason)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, serviceUnit, int64(serviceEvent), []string{"reason"}, at, sid)
+
+	submittedUnit := e.item(KindUnit, 0, "submitted", 0)
+	submitted := e.event("architect-a", newEvent{Item: submittedUnit, Event: EventSubmitted, Commit: recFullC1, Note: "some note"})
+	e.correctOK("architect-a", map[string]any{"event": int64(submitted), "why": "clear note", "note": ""})
+	if got := reportedLatestByID(t, e.f, submittedUnit, submitted); got.Note != "" {
+		t.Fatalf("note = %q, want empty", got.Note)
+	}
+}
+
+// TestCorrectEventCauses checks replacing, clearing and repeating causes.
+func TestCorrectEventCauses(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	created := e.events(unit)[0].ID
+	decision := reportedDecision(t, e.f, e.project, "cause decision")
+	pending := reportedPending(t, e.f, e.project, "cause pending")
+	otherProject := e.addProject("other/lib")
+	otherUnit := e.itemIn(otherProject, KindUnit, 0, "other unit", 0)
+	otherEvent := e.events(otherUnit)[0].ID
+	event := e.event("architect-a", newEvent{
+		Item: unit, Event: EventApproved, Causes: []Cause{
+			reportedWantCause("event", int64(created)),
+			reportedWantCause("decision", int64(decision)),
+		},
+	})
+	baseline := e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+
+	replacement := []ledgerCauseInput{
+		reportedCause("pending", int64(pending)),
+		reportedCause("event", int64(otherEvent)),
+		reportedCause("pending", int64(pending)),
+		reportedCause("event", int64(created)),
+	}
+	out := e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "wrong cause", "causes": replacement})
+	if out.Event == nil || out.Event.ID != int64(event) {
+		t.Fatal("correction response lacks event")
+	}
+	wantCauses := []Cause{
+		reportedWantCause("pending", int64(pending)),
+		reportedWantCause("event", int64(otherEvent)),
+		reportedWantCause("event", int64(created)),
+	}
+	if got := reportedLatestByID(t, e.f, unit, event); !reflect.DeepEqual(got.Causes, wantCauses) {
+		t.Fatalf("causes = %+v, want %+v", got.Causes, wantCauses)
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, event, at, sid, "wrong cause")
+	corrRequireKeys(t, row.Before, "causes")
+	wantBefore := []causeJSON{
+		{Kind: "event", ID: int64(created)},
+		{Kind: "decision", ID: int64(decision)},
+	}
+	if before.Causes == nil || !reflect.DeepEqual(*before.Causes, wantBefore) {
+		t.Errorf("before causes = %v, want %+v", before.Causes, wantBefore)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"causes"}, at, sid)
+
+	baseline = e.lastSeq()
+	dump := dbtest.Dump(t, e.f.db)
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "same", "causes": replacement})
+	if after := dbtest.Dump(t, e.f.db); after != dump || len(e.changes(baseline)) != 0 {
+		t.Fatal("repeating the same causes changed the database")
+	}
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "clear causes", "causes": []ledgerCauseInput{}})
+	if got := reportedLatestByID(t, e.f, unit, event); len(got.Causes) != 0 {
+		t.Fatalf("cleared causes = %+v, want empty", got.Causes)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "causes")
+	if before.Causes == nil || !reflect.DeepEqual(*before.Causes, []causeJSON{
+		{Kind: "pending", ID: int64(pending)},
+		{Kind: "event", ID: int64(otherEvent)},
+		{Kind: "event", ID: int64(created)},
+	}) {
+		t.Errorf("before cleared causes = %v", before.Causes)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"causes"}, at, sid)
+}
+
+// TestCorrectEventNoteAndOccurredAt checks note and occurred_at changes, clears and repeats.
+func TestCorrectEventNoteAndOccurredAt(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	occ0 := time.Date(2026, 1, 2, 2, 5, 0, 0, time.UTC)
+	event := e.event("architect-a", newEvent{Item: unit, Event: EventCompleted, Note: "first"})
+	baseline := e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+
+	out := e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "fix note", "note": "second",
+	})
+	if out.Event == nil || out.Event.Note != "second" {
+		t.Fatalf("corrected event response = %+v, want note second", out.Event)
+	}
+	if got := reportedLatestByID(t, e.f, unit, event); got.Note != "second" {
+		t.Fatalf("note = %q, want second", got.Note)
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, event, at, sid, "fix note")
+	corrRequireKeys(t, row.Before, "note")
+	if before.Note == nil || *before.Note != "first" {
+		t.Errorf("before note = %v, want first", before.Note)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"note"}, at, sid)
+
+	baseline = e.lastSeq()
+	dump := dbtest.Dump(t, e.f.db)
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "same note", "note": "second"})
+	if after := dbtest.Dump(t, e.f.db); after != dump || len(e.changes(baseline)) != 0 {
+		t.Fatal("repeating the same note changed the database")
+	}
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	out = e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "clear note", "note": ""})
+	if out.Event == nil || out.Event.Note != "" {
+		t.Fatalf("cleared note response = %+v, want empty note", out.Event)
+	}
+	if got := reportedLatestByID(t, e.f, unit, event); got.Note != "" {
+		t.Fatalf("cleared note = %q, want empty", got.Note)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "note")
+	if before.Note == nil || *before.Note != "second" {
+		t.Errorf("before cleared note = %v, want second", before.Note)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"note"}, at, sid)
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "set occurred", "occurred_at": "2026-01-02T10:05:00+08:00",
+	})
+	if got := reportedLatestByID(t, e.f, unit, event); !got.OccurredAt.Equal(occ0) {
+		t.Fatalf("occurred_at = %v, want %v", got.OccurredAt, occ0)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "occurred_at")
+	if !corrBeforeTime(t, before.OccurredAt).IsZero() {
+		t.Errorf("before occurred_at = %s, want empty", before.OccurredAt)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"occurred_at"}, at, sid)
+
+	baseline = e.lastSeq()
+	dump = dbtest.Dump(t, e.f.db)
+	e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "same occurred", "occurred_at": "2026-01-02T02:05:00Z",
+	})
+	if after := dbtest.Dump(t, e.f.db); after != dump || len(e.changes(baseline)) != 0 {
+		t.Fatal("repeating the same occurred_at changed the database")
+	}
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	occ1 := occ0.Add(time.Minute)
+	baseline = e.lastSeq()
+	e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "change occurred", "occurred_at": occ1.Format(time.RFC3339),
+	})
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "occurred_at")
+	if got := corrBeforeTime(t, before.OccurredAt); !got.Equal(occ0) {
+		t.Errorf("before changed occurred_at = %v, want %v", got, occ0)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"occurred_at"}, at, sid)
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "clear occurred", "occurred_at": ""})
+	if got := reportedLatestByID(t, e.f, unit, event); !got.OccurredAt.IsZero() {
+		t.Fatalf("cleared occurred_at = %v, want zero", got.OccurredAt)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "occurred_at")
+	if got := corrBeforeTime(t, before.OccurredAt); !got.Equal(occ1) {
+		t.Errorf("before cleared occurred_at = %v, want %v", got, occ1)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"occurred_at"}, at, sid)
+
+	e.f.clock.Advance(time.Hour)
+	dump = dbtest.Dump(t, e.f.db)
+	e.correctFail("architect-a", map[string]any{
+		"event": int64(event), "why": "after original", "occurred_at": "2026-01-02T03:05:00Z",
+	}, apperr.InvalidArgument)
+	if after := dbtest.Dump(t, e.f.db); after != dump {
+		t.Fatal("occurred_at later than original registration changed the database")
+	}
+}
+
+// TestCorrectEventBase checks submitted base correction, clearing and validation.
+func TestCorrectEventBase(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	recResolveTable(e, map[string]string{
+		"abcdef1": recFullC1,
+		"1234567": recFullBase,
+		"7654321": recFullOther,
+	})
+	var segmentCalls int
+	e.f.external.SegmentCommitsFn = func(_ context.Context, project external.ProjectID, tip, base string) ([]string, error) {
+		segmentCalls++
+		if project != e.project || tip != recFullC1 || base != recFullOther {
+			t.Errorf("SegmentCommits(%d, %q, %q), want project %d, %s and %s", project, tip, base, e.project, recFullC1, recFullOther)
+		}
+		return []string{"ignored"}, nil
+	}
+	event := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: recFullC1, Base: recFullBase})
+	baseline := e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+
+	out := e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "wrong base", "base": "7654321"})
+	if out.Event == nil || out.Event.Base != recFullOther {
+		t.Fatalf("corrected base response = %+v, want %s", out.Event, recFullOther)
+	}
+	if segmentCalls != 1 {
+		t.Errorf("SegmentCommits calls = %d, want 1", segmentCalls)
+	}
+	if got := reportedLatestByID(t, e.f, unit, event); got.Base != recFullOther {
+		t.Fatalf("base = %q, want %s", got.Base, recFullOther)
+	}
+	if rows := e.segments(event); len(rows) != 0 {
+		t.Errorf("submitted correction stored segment commits %+v", rows)
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, event, at, sid, "wrong base")
+	corrRequireKeys(t, row.Before, "base")
+	if before.Base == nil || *before.Base != recFullBase {
+		t.Errorf("before base = %v, want %s", before.Base, recFullBase)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"base"}, at, sid)
+
+	baseline = e.lastSeq()
+	dump := dbtest.Dump(t, e.f.db)
+	callsBefore := segmentCalls
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "same base", "base": "7654321"})
+	if after := dbtest.Dump(t, e.f.db); after != dump || len(e.changes(baseline)) != 0 {
+		t.Fatal("repeating the same base changed the database")
+	}
+	if segmentCalls != callsBefore+1 {
+		t.Errorf("same base check called SegmentCommits %d times, want 1", segmentCalls-callsBefore)
+	}
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	callsBefore = segmentCalls
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "clear base", "base": ""})
+	if got := reportedLatestByID(t, e.f, unit, event); got.Base != "" {
+		t.Fatalf("cleared base = %q, want empty", got.Base)
+	}
+	if segmentCalls != callsBefore {
+		t.Errorf("clearing base called SegmentCommits %d times", segmentCalls-callsBefore)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "base")
+	if before.Base == nil || *before.Base != recFullOther {
+		t.Errorf("before cleared base = %v, want %s", before.Base, recFullOther)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"base"}, at, sid)
+
+	failBefore := dbtest.Dump(t, e.f.db)
+	e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "missing base", "base": "9999999"}, apperr.CommitNotFound)
+	if after := dbtest.Dump(t, e.f.db); after != failBefore {
+		t.Fatal("missing base changed the database")
+	}
+	recResolveTable(e, map[string]string{"c1c1c1c": recFullC1})
+	e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "same commit", "base": "c1c1c1c"}, apperr.InvalidArgument)
+	if after := dbtest.Dump(t, e.f.db); after != failBefore {
+		t.Fatal("base equal to commit changed the database")
+	}
+	recResolveTable(e, map[string]string{"7654321": recFullOther})
+	e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+		return nil, apperr.New(apperr.InvalidArgument, "base is not an ancestor of commit")
+	}
+	segmentCalls = 0
+	e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "not ancestor", "base": "7654321"}, apperr.InvalidArgument)
+	if after := dbtest.Dump(t, e.f.db); after != failBefore {
+		t.Fatal("base not an ancestor changed the database")
+	}
+	e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+		return nil, errors.New("git unavailable")
+	}
+	baseline = e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "uncomputable base", "base": "7654321"})
+	if got := reportedLatestByID(t, e.f, unit, event); got.Base != recFullOther {
+		t.Fatalf("base after uncomputable check = %q, want %s", got.Base, recFullOther)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"base"}, at, sid)
+
+	wakeUnit := e.item(KindUnit, 0, "wake", 0)
+	wakeEvent := e.event("architect-a", newEvent{Item: wakeUnit, Event: EventSubmitted, Commit: recFullC1, Base: recFullBase})
+	recResolveTable(e, map[string]string{"7654321": recFullOther})
+	e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+		return nil, nil
+	}
+	ctx := withSession(t.Context(), "architect-a")
+	apply := func(in ledgerCorrectInput) (wake, changed bool) {
+		t.Helper()
+		var prep *correctionPrep
+		err := dbtx.Read(ctx, e.f.db, func(tx *gorm.DB) error {
+			req, parseErr := parseCorrectionRequest(in)
+			if parseErr != nil {
+				return parseErr
+			}
+			var prepErr error
+			prep, prepErr = e.f.svc.prepareCorrection(ctx, tx, req)
+			return prepErr
+		})
+		if err != nil {
+			t.Fatalf("prepare correction: %v", err)
+		}
+		if resolveErr := e.f.svc.resolveCorrectionExternal(ctx, prep); resolveErr != nil {
+			t.Fatalf("resolve correction: %v", resolveErr)
+		}
+		err = dbtx.Write(ctx, e.f.db, func(tx *gorm.DB) error {
+			w := &writer{s: e.f.svc, tx: tx, at: e.f.clock.Now(), state: newWriteState()}
+			if requireErr := w.require(ctx); requireErr != nil {
+				return requireErr
+			}
+			if _, applyErr := e.f.svc.applyCorrection(w, prep); applyErr != nil {
+				return applyErr
+			}
+			ws := w.st()
+			wake, changed = ws.wakeLanding, ws.changedAny
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("apply correction: %v", err)
+		}
+		return wake, changed
+	}
+	wake, changed := apply(ledgerCorrectInput{Event: corrInt64(int64(wakeEvent)), Why: "reason only", Reason: corrString("r")})
+	if wake || !changed {
+		t.Errorf("reason correction set wakeLanding=%t changedAny=%t, want false true", wake, changed)
+	}
+	e.f.clock.Advance(time.Minute)
+	wake, changed = apply(ledgerCorrectInput{Event: corrInt64(int64(wakeEvent)), Why: "base", Base: corrString("7654321")})
+	if !wake || !changed {
+		t.Errorf("base correction set wakeLanding=%t changedAny=%t, want true true", wake, changed)
+	}
+	e.f.clock.Advance(time.Minute)
+	wake, changed = apply(ledgerCorrectInput{Event: corrInt64(int64(wakeEvent)), Why: "same base", Base: corrString("7654321")})
+	if wake || changed {
+		t.Errorf("same base set wakeLanding=%t changedAny=%t, want false false", wake, changed)
+	}
+}
+
+// TestCorrectEventMetrics checks metric updates, additions, removals, no-ops and metric times.
+func TestCorrectEventMetrics(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	at0 := e.f.clock.Now()
+	event := e.event("architect-a", newEvent{Item: unit, Event: EventApproved, Reason: "old"})
+	corrAddMetric(t, e, e.project, unit, event, "tokens", 5, at0)
+	corrAddMetric(t, e, e.project, unit, event, "latency", 2.5, at0)
+	corrAddMetric(t, e, e.project, unit, event, "keep", 1.5, at0)
+	baseline := e.lastSeq()
+	e.f.clock.Advance(5 * time.Minute)
+	at := e.f.clock.Now()
+
+	out := e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "fix metrics",
+		"metrics": []any{
+			map[string]any{"name": "tokens", "value": 7},
+			map[string]any{"name": "latency", "value": nil},
+			map[string]any{"name": "delta", "value": 0.5},
+		},
+	})
+	if out.Event == nil || out.Event.ID != int64(event) {
+		t.Fatal("correction response lacks event")
+	}
+	rec := reportedLatestByID(t, e.f, unit, event)
+	wantMetrics := map[string]float64{"tokens": 7, "delta": 0.5, "keep": 1.5}
+	if !reflect.DeepEqual(rec.Metrics, wantMetrics) {
+		t.Fatalf("metrics = %v, want %v", rec.Metrics, wantMetrics)
+	}
+	rows := e.metrics(unit)
+	byName := make(map[string]metricRow, len(rows))
+	for _, row := range rows {
+		if row.EventID != nil && *row.EventID == event {
+			byName[row.Name] = row
+		}
+	}
+	if len(byName) != 3 {
+		t.Fatalf("event metric rows = %+v, want 3", byName)
+	}
+	for _, name := range []string{"tokens", "delta", "keep"} {
+		row, ok := byName[name]
+		if !ok {
+			t.Fatalf("metric %q missing", name)
+		}
+		if !row.At.Equal(at0) {
+			t.Errorf("metric %q at = %v, want event registration time %v", name, row.At, at0)
+		}
+		if row.ItemID == nil || *row.ItemID != unit || row.EventID == nil || *row.EventID != event || row.ProjectID != e.project {
+			t.Errorf("metric %q keys = {project:%d item:%v event:%v}", name, row.ProjectID, row.ItemID, row.EventID)
+		}
+	}
+	if byName["tokens"].Value != 7 || byName["delta"].Value != 0.5 || byName["keep"].Value != 1.5 {
+		t.Errorf("metric values = %+v", byName)
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, event, at, sid, "fix metrics")
+	corrRequireKeys(t, row.Before, "metrics")
+	if len(before.Metrics) != 3 {
+		t.Fatalf("before metrics = %v, want tokens, latency and delta", before.Metrics)
+	}
+	if before.Metrics["tokens"] == nil || *before.Metrics["tokens"] != 5 {
+		t.Errorf("before tokens = %v, want 5", before.Metrics["tokens"])
+	}
+	if before.Metrics["latency"] == nil || *before.Metrics["latency"] != 2.5 {
+		t.Errorf("before latency = %v, want 2.5", before.Metrics["latency"])
+	}
+	if value, ok := before.Metrics["delta"]; !ok || value != nil {
+		t.Errorf("before delta = (%v, %v), want present null", value, ok)
+	}
+	if _, ok := before.Metrics["keep"]; ok {
+		t.Errorf("before metrics contains unchanged keep: %v", before.Metrics)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"metrics"}, at, sid)
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"same metrics", map[string]any{"event": int64(event), "why": "same", "metrics": []any{map[string]any{"name": "tokens", "value": 7}}}},
+		{"remove missing", map[string]any{"event": int64(event), "why": "missing", "metrics": []any{map[string]any{"name": "missing", "value": nil}}}},
+		{"empty metrics", map[string]any{"event": int64(event), "why": "empty", "metrics": []any{}}},
+	} {
+		baseline = e.lastSeq()
+		dump := dbtest.Dump(t, e.f.db)
+		e.correctOK("architect-a", tc.args)
+		if after := dbtest.Dump(t, e.f.db); after != dump {
+			t.Fatalf("%s changed the database", tc.name)
+		}
+		if len(e.changes(baseline)) != 0 {
+			t.Fatalf("%s appended a change", tc.name)
+		}
+	}
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "update and remove",
+		"metrics": []any{
+			map[string]any{"name": "delta", "value": 1},
+			map[string]any{"name": "keep", "value": nil},
+		},
+	})
+	rec = reportedLatestByID(t, e.f, unit, event)
+	if !reflect.DeepEqual(rec.Metrics, map[string]float64{"tokens": 7, "delta": 1}) {
+		t.Fatalf("updated metrics = %v", rec.Metrics)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "metrics")
+	if before.Metrics["delta"] == nil || *before.Metrics["delta"] != 0.5 ||
+		before.Metrics["keep"] == nil || *before.Metrics["keep"] != 1.5 || len(before.Metrics) != 2 {
+		t.Errorf("before updated metrics = %v", before.Metrics)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"metrics"}, at, sid)
+	for _, row := range e.metrics(unit) {
+		if row.EventID != nil && *row.EventID == event && row.Name == "delta" && !row.At.Equal(at0) {
+			t.Errorf("existing delta metric time = %v, want %v", row.At, at0)
+		}
+	}
+}
+
+// TestCorrectEventMultipleFieldsAndOrder checks multiple corrections, before content and field order.
+func TestCorrectEventMultipleFieldsAndOrder(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	created := e.events(unit)[0].ID
+	decision := reportedDecision(t, e.f, e.project, "cause")
+	occ0 := time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC)
+	event := e.event("architect-a", newEvent{
+		Item: unit, Event: EventApproved, Reason: "r0", Note: "n0", OccurredAt: occ0,
+		Causes: []Cause{reportedWantCause("event", int64(created))},
+	})
+	corrAddMetric(t, e, e.project, unit, event, "tokens", 1, e.f.clock.Now())
+	e.f.clock.Advance(time.Minute)
+	t1 := e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "first", "reason": "r1", "note": "n1",
+	})
+
+	e.f.clock.Advance(time.Minute)
+	t2 := e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "second", "note": "n2", "occurred_at": "",
+		"metrics": []any{map[string]any{"name": "tokens", "value": 2}},
+	})
+
+	e.f.clock.Advance(time.Minute)
+	t3 := e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "third", "reason": "r3",
+		"causes": []ledgerCauseInput{reportedCause("decision", int64(decision))},
+	})
+
+	rows := corrRows(t, e.f)
+	if len(rows) != 3 {
+		t.Fatalf("corrections = %d, want 3", len(rows))
+	}
+	wantTimes := []time.Time{t1, t2, t3}
+	wantKeys := [][]string{
+		{"reason", "note"},
+		{"note", "occurred_at", "metrics"},
+		{"reason", "causes"},
+	}
+	for i, row := range rows {
+		corrRequireEventCorrection(t, row, e.project, event, wantTimes[i], sid, []string{"first", "second", "third"}[i])
+		corrRequireKeys(t, row.Before, wantKeys[i]...)
+	}
+	var first, second, third corrBeforeDoc
+	if err := json.Unmarshal([]byte(rows[0].Before), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Reason == nil || *first.Reason != "r0" || first.Note == nil || *first.Note != "n0" {
+		t.Errorf("first before = %+v", first)
+	}
+	if first.Causes != nil || first.Metrics != nil || first.OccurredAt != nil || first.Base != nil {
+		t.Errorf("first before has untouched fields: %s", rows[0].Before)
+	}
+	if err := json.Unmarshal([]byte(rows[1].Before), &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.Note == nil || *second.Note != "n1" {
+		t.Errorf("second before note = %v, want n1", second.Note)
+	}
+	if got := corrBeforeTime(t, second.OccurredAt); !got.Equal(occ0) {
+		t.Errorf("second before occurred_at = %v, want %v", got, occ0)
+	}
+	if second.Metrics["tokens"] == nil || *second.Metrics["tokens"] != 1 || len(second.Metrics) != 1 {
+		t.Errorf("second before metrics = %v, want tokens 1", second.Metrics)
+	}
+	if second.Reason != nil || second.Causes != nil || second.Base != nil {
+		t.Errorf("second before has untouched fields: %s", rows[1].Before)
+	}
+	if err := json.Unmarshal([]byte(rows[2].Before), &third); err != nil {
+		t.Fatal(err)
+	}
+	if third.Reason == nil || *third.Reason != "r1" {
+		t.Errorf("third before reason = %v, want r1", third.Reason)
+	}
+	if third.Causes == nil || !reflect.DeepEqual(*third.Causes, []causeJSON{{Kind: "event", ID: int64(created)}}) {
+		t.Errorf("third before causes = %v", third.Causes)
+	}
+	if third.Note != nil || third.OccurredAt != nil || third.Metrics != nil || third.Base != nil {
+		t.Errorf("third before has untouched fields: %s", rows[2].Before)
+	}
+	rec := reportedLatestByID(t, e.f, unit, event)
+	if rec.Reason != "r3" || rec.Note != "n2" || !rec.OccurredAt.IsZero() ||
+		!reflect.DeepEqual(rec.Causes, []Cause{reportedWantCause("decision", int64(decision))}) ||
+		!reflect.DeepEqual(rec.Metrics, map[string]float64{"tokens": 2}) {
+		t.Errorf("event after corrections = %+v", rec)
+	}
+}
+
+// TestCorrectDecision checks user decision corrections, before history and response.
+func TestCorrectDecision(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	decision := e.userDecision("architect-a", unit, "", "Q1", "C1")
+	original := corrFindDecision(t, e, decision)
+	baseline := e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+
+	out := e.correctOK("architect-a", map[string]any{
+		"decision": int64(decision), "why": "misreported", "question": "Q2", "choice": "C2",
+	})
+	if out.Decision == nil || out.Decision.ID != int64(decision) ||
+		out.Decision.Question != "Q2" || out.Decision.Choice != "C2" {
+		t.Fatalf("corrected decision response = %+v", out.Decision)
+	}
+	got := corrFindDecision(t, e, decision)
+	if got.Question != "Q2" || got.Choice != "C2" || got.Source != "user" || got.Project != e.project ||
+		got.Item != unit || !got.At.Equal(original.At) || got.By != original.By {
+		t.Errorf("corrected decision = %+v, want original identity with Q2/C2", got)
+	}
+	if !got.CorrectedAt.Equal(at) {
+		t.Errorf("CorrectedAt = %v, want %v", got.CorrectedAt, at)
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireDecisionCorrection(t, row, e.project, decision, at, sid, "misreported")
+	corrRequireKeys(t, row.Before, "question", "choice")
+	if before.Question == nil || *before.Question != "Q1" || before.Choice == nil || *before.Choice != "C1" {
+		t.Errorf("before decision = %+v, want Q1/C1", before)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeDecisionCorrected, e.project, unit, int64(decision), []string{"question", "choice"}, at, sid)
+
+	baseline = e.lastSeq()
+	dump := dbtest.Dump(t, e.f.db)
+	out = e.correctOK("architect-a", map[string]any{
+		"decision": int64(decision), "why": "same", "question": "Q2", "choice": "C2",
+	})
+	if after := dbtest.Dump(t, e.f.db); after != dump || len(e.changes(baseline)) != 0 {
+		t.Fatal("repeating the same decision correction changed the database")
+	}
+	if out.Decision == nil || out.Decision.Question != "Q2" || out.Decision.Choice != "C2" {
+		t.Errorf("repeated decision response = %+v", out.Decision)
+	}
+
+	noItem := e.userDecision("architect-a", 0, "", "Qx", "Cx")
+	baseline = e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	out = e.correctOK("architect-a", map[string]any{
+		"decision": int64(noItem), "why": "fix choice", "choice": "Cy",
+	})
+	if out.Decision == nil || out.Decision.Choice != "Cy" {
+		t.Fatalf("no-item decision response = %+v", out.Decision)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireDecisionCorrection(t, row, e.project, noItem, at, sid, "fix choice")
+	corrRequireKeys(t, row.Before, "choice")
+	if before.Choice == nil || *before.Choice != "Cx" {
+		t.Errorf("before choice = %v, want Cx", before.Choice)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeDecisionCorrected, e.project, 0, int64(noItem), []string{"choice"}, at, sid)
+
+	e.f.clock.Advance(time.Minute)
+	t1 := e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{"decision": int64(decision), "why": "question again", "question": "Q3"})
+	e.f.clock.Advance(time.Minute)
+	t2 := e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{"decision": int64(noItem), "why": "question", "question": "Qy"})
+	rows := corrRows(t, e.f)
+	if len(rows) != 4 {
+		t.Fatalf("decision corrections = %d, want 4", len(rows))
+	}
+	if !rows[2].At.Equal(t1) || !rows[3].At.Equal(t2) {
+		t.Errorf("decision correction times = %v, %v; want %v, %v", rows[2].At, rows[3].At, t1, t2)
+	}
+	if got := corrFindDecision(t, e, noItem); !got.CorrectedAt.Equal(t2) || got.Question != "Qy" {
+		t.Errorf("decision after corrections = %+v", got)
+	}
+}
+
+// TestCorrectInvariantsREQ063And064 checks returned count correction keeps status,
+// dependencies, order and IDs, and keeps the original content in corrections.
+func TestCorrectInvariantsREQ063And064(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	engineer := e.session("engineer-1")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	waiter := e.item(KindUnit, 0, "waiter", 0)
+	if err := e.f.db.Create(&dependencyRow{
+		ItemID: waiter, DependsOn: unit, Until: EventSubmitted, Blocks: StepStart, Reason: "wait for submit",
+	}).Error; err != nil {
+		t.Fatalf("creating dependency: %v", err)
+	}
+	recDecode(t, e.record("engineer-1", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1",
+	}))
+	recResolveTable(e, map[string]string{"abcdef1": recFullC1})
+	returnedOut := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventReturned, Note: "issues remained",
+		Metrics: []ledgerRecordMetric{recMetric("returned-items", 5)},
+	}))
+	returnedID := EventID(returnedOut.Records[0].EventID)
+	itemBefore := e.loadItem(unit)
+	depsBefore := corrLoadDependencies(t, e, waiter)
+	eventsBefore := e.events(unit)
+	baseline := e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+
+	out := e.correctOK("engineer-1", map[string]any{
+		"event": int64(returnedID), "why": "misreported count",
+		"metrics": []any{map[string]any{"name": "returned-items", "value": 3}},
+	})
+	if out.Event == nil || out.Event.ID != int64(returnedID) {
+		t.Fatal("correction response lacks returned event")
+	}
+	got := reportedLatestByID(t, e.f, unit, returnedID)
+	if got.Metrics["returned-items"] != 3 {
+		t.Fatalf("returned-items = %v, want 3", got.Metrics["returned-items"])
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, returnedID, at, engineer, "misreported count")
+	corrRequireKeys(t, row.Before, "metrics")
+	if before.Metrics["returned-items"] == nil || *before.Metrics["returned-items"] != 5 {
+		t.Errorf("before returned-items = %v, want 5", before.Metrics["returned-items"])
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(returnedID), []string{"metrics"}, at, engineer)
+	itemAfter := e.loadItem(unit)
+	if itemAfter.Status != EventReturned {
+		t.Errorf("status = %q, want returned", itemAfter.Status)
+	}
+	if !reflect.DeepEqual(itemBefore, itemAfter) {
+		t.Errorf("item changed: before %+v after %+v", itemBefore, itemAfter)
+	}
+	if depsAfter := corrLoadDependencies(t, e, waiter); !reflect.DeepEqual(depsBefore, depsAfter) {
+		t.Errorf("dependencies changed: before %+v after %+v", depsBefore, depsAfter)
+	}
+	eventsAfter := e.events(unit)
+	if len(eventsAfter) != len(eventsBefore) {
+		t.Fatalf("event count changed from %d to %d", len(eventsBefore), len(eventsAfter))
+	}
+	for i := range eventsBefore {
+		if eventsBefore[i].ID != eventsAfter[i].ID || eventsBefore[i].Position != eventsAfter[i].Position ||
+			eventsBefore[i].Event != eventsAfter[i].Event || !eventsBefore[i].At.Equal(eventsAfter[i].At) ||
+			eventsBefore[i].Note != eventsAfter[i].Note {
+			t.Errorf("event %d changed: before %+v after %+v", i, eventsBefore[i], eventsAfter[i])
+		}
+	}
+}
+
+// TestCorrectLandedSegmentCommits checks replacing, clearing and failing to compute segment commits.
+func TestCorrectLandedSegmentCommits(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	makeLanded := func(title string) (ItemID, EventID) {
+		t.Helper()
+		unit := e.item(KindUnit, 0, title, 0)
+		event := e.event("architect-a", newEvent{
+			Item: unit, Event: EventLanded, Commit: recFullC1, Base: recFullBase,
+			Commits: []string{"old1", "old2"},
+		})
+		if rows := e.segments(event); len(rows) != 2 {
+			t.Fatalf("initial segment commits = %+v, want 2", rows)
+		}
+		return unit, event
+	}
+	segmentValues := func(event EventID) []string {
+		t.Helper()
+		rows := e.segments(event)
+		out := make([]string, len(rows))
+		for i, row := range rows {
+			out[i] = row.Commit
+		}
+		return out
+	}
+
+	unitReplace, eventReplace := makeLanded("replace")
+	recResolveTable(e, map[string]string{"7654321": recFullOther})
+	var calls int
+	e.f.external.SegmentCommitsFn = func(_ context.Context, project external.ProjectID, tip, base string) ([]string, error) {
+		calls++
+		if project != e.project || tip != recFullC1 || base != recFullOther {
+			t.Errorf("SegmentCommits(%d, %q, %q), want project %d, %s, %s", project, tip, base, e.project, recFullC1, recFullOther)
+		}
+		return []string{"new1", "new2"}, nil
+	}
+	baseline := e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+	out := e.correctOK("architect-a", map[string]any{"event": int64(eventReplace), "why": "wrong base", "base": "7654321"})
+	if out.Event == nil || out.Event.Base != recFullOther {
+		t.Fatalf("corrected landed response = %+v", out.Event)
+	}
+	if calls != 1 {
+		t.Errorf("SegmentCommits calls = %d, want 1", calls)
+	}
+	if got := reportedLatestByID(t, e.f, unitReplace, eventReplace); got.Base != recFullOther {
+		t.Fatalf("base = %q, want %s", got.Base, recFullOther)
+	}
+	if got := segmentValues(eventReplace); !slices.Equal(got, []string{"new1", "new2"}) {
+		t.Fatalf("segment commits = %v, want [new1 new2]", got)
+	}
+	row, before, _ := corrLatest(t, e.f)
+	corrRequireEventCorrection(t, row, e.project, eventReplace, at, sid, "wrong base")
+	corrRequireKeys(t, row.Before, "base")
+	if before.Base == nil || *before.Base != recFullBase {
+		t.Errorf("before base = %v, want %s", before.Base, recFullBase)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unitReplace, int64(eventReplace), []string{"base"}, at, sid)
+	baseline = e.lastSeq()
+	dump := dbtest.Dump(t, e.f.db)
+	e.correctOK("architect-a", map[string]any{"event": int64(eventReplace), "why": "same", "base": "7654321"})
+	if after := dbtest.Dump(t, e.f.db); after != dump || len(e.changes(baseline)) != 0 {
+		t.Fatal("repeating the same landed base changed the database")
+	}
+	if calls != 2 {
+		t.Errorf("same landed base called SegmentCommits %d times, want 2 total", calls)
+	}
+
+	unitUncomputable, eventUncomputable := makeLanded("uncomputable")
+	e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+		return nil, apperr.New(apperr.ExternalUnavailable, "git unavailable")
+	}
+	baseline = e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{"event": int64(eventUncomputable), "why": "wrong base", "base": "7654321"})
+	if rows := e.segments(eventUncomputable); len(rows) != 0 {
+		t.Fatalf("segment commits after uncomputable correction = %+v, want empty", rows)
+	}
+	if got := reportedLatestByID(t, e.f, unitUncomputable, eventUncomputable); got.Base != recFullOther {
+		t.Fatalf("base = %q, want %s", got.Base, recFullOther)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "base")
+	if before.Base == nil || *before.Base != recFullBase {
+		t.Errorf("before base = %v, want %s", before.Base, recFullBase)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unitUncomputable, int64(eventUncomputable), []string{"base"}, at, sid)
+	recResolveTable(e, map[string]string{
+		recFullC1:    recFullC1,
+		recFullOther: recFullOther,
+	})
+	e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, tip, base string) ([]string, error) {
+		if tip != recFullC1 || base != recFullOther {
+			t.Errorf("background SegmentCommits(%q, %q), want %q, %q", tip, base, recFullC1, recFullOther)
+		}
+		return []string{"filled"}, nil
+	}
+	if err := e.f.svc.landing.fillSegments(t.Context()); err != nil {
+		t.Fatalf("fillSegments: %v", err)
+	}
+	if got := segmentValues(eventUncomputable); !slices.Equal(got, []string{"filled"}) {
+		t.Fatalf("segment commits after background fill = %v, want [filled]", got)
+	}
+
+	unitClear, eventClear := makeLanded("clear")
+	resolveBefore := e.f.external.callCount("ResolveCommit")
+	segmentBefore := e.f.external.callCount("SegmentCommits")
+	baseline = e.lastSeq()
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{"event": int64(eventClear), "why": "no base", "base": ""})
+	if got := reportedLatestByID(t, e.f, unitClear, eventClear); got.Base != "" {
+		t.Fatalf("base = %q, want empty", got.Base)
+	}
+	if rows := e.segments(eventClear); len(rows) != 0 {
+		t.Fatalf("segment commits after clearing base = %+v, want empty", rows)
+	}
+	if got := e.f.external.callCount("ResolveCommit"); got != resolveBefore {
+		t.Errorf("clearing base called ResolveCommit %d times", got-resolveBefore)
+	}
+	if got := e.f.external.callCount("SegmentCommits"); got != segmentBefore {
+		t.Errorf("clearing base called SegmentCommits %d times", got-segmentBefore)
+	}
+	row, before, _ = corrLatest(t, e.f)
+	corrRequireKeys(t, row.Before, "base")
+	if before.Base == nil || *before.Base != recFullBase {
+		t.Errorf("before base = %v, want %s", before.Base, recFullBase)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unitClear, int64(eventClear), []string{"base"}, at, sid)
+}
+
+// TestCorrectFailEachWrite checks every write step rolls back all correction state.
+func TestCorrectFailEachWrite(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	created := e.events(unit)[0].ID
+	decision := reportedDecision(t, e.f, e.project, "cause")
+	occ0 := time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC)
+	at0 := e.f.clock.Now()
+	event := e.event("architect-a", newEvent{
+		Item: unit, Event: EventLanded, Commit: recFullC1, Base: recFullBase, Reason: "old reason",
+		Note: "old note", OccurredAt: occ0,
+		Causes:  []Cause{reportedWantCause("event", int64(created))},
+		Commits: []string{"old1", "old2"},
+	})
+	corrAddMetric(t, e, e.project, unit, event, "tokens", 5, at0)
+	corrAddMetric(t, e, e.project, unit, event, "remove-me", 3, at0)
+	corrAddMetric(t, e, e.project, unit, event, "keep", 4, at0)
+	recResolveTable(e, map[string]string{"7654321": recFullOther})
+	e.f.external.SegmentCommitsFn = func(_ context.Context, project external.ProjectID, tip, base string) ([]string, error) {
+		if project != e.project || tip != recFullC1 || base != recFullOther {
+			t.Errorf("SegmentCommits(%d, %q, %q), want project %d, %s, %s", project, tip, base, e.project, recFullC1, recFullOther)
+		}
+		return []string{"segA", "segB"}, nil
+	}
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+	baseline := e.lastSeq()
+	occ1 := occ0.Add(time.Hour)
+	input := map[string]any{
+		"event": int64(event), "why": "fix all fields",
+		"reason": "new reason", "note": "new note", "occurred_at": occ1.Format(time.RFC3339),
+		"base":   "7654321",
+		"causes": []ledgerCauseInput{reportedCause("decision", int64(decision))},
+		"metrics": []any{
+			map[string]any{"name": "tokens", "value": 7},
+			map[string]any{"name": "remove-me", "value": nil},
+			map[string]any{"name": "new-metric", "value": 2.5},
+		},
+	}
+	dbtest.FailEachWrite(t, e.f.db, e.f.fault, func() error {
+		res := e.correct("architect-a", input)
+		if res.Status != http.StatusOK {
+			return fmt.Errorf("status %d code %q body %s", res.Status, res.Code, res.Body)
+		}
+		return nil
+	})
+	rec := reportedLatestByID(t, e.f, unit, event)
+	if rec.Reason != "new reason" || rec.Note != "new note" || !rec.OccurredAt.Equal(occ1) ||
+		rec.Base != recFullOther ||
+		!reflect.DeepEqual(rec.Causes, []Cause{reportedWantCause("decision", int64(decision))}) ||
+		!reflect.DeepEqual(rec.Metrics, map[string]float64{"tokens": 7, "new-metric": 2.5, "keep": 4}) {
+		t.Errorf("event after correction = %+v", rec)
+	}
+	rows := e.segments(event)
+	gotSegments := make([]string, len(rows))
+	for i, row := range rows {
+		gotSegments[i] = row.Commit
+	}
+	if !slices.Equal(gotSegments, []string{"segA", "segB"}) {
+		t.Errorf("segment commits = %v, want [segA segB]", gotSegments)
+	}
+	corrections := corrRows(t, e.f)
+	if len(corrections) != 1 {
+		t.Fatalf("corrections = %d, want 1", len(corrections))
+	}
+	corrRequireEventCorrection(t, corrections[0], e.project, event, at, sid, "fix all fields")
+	fields := []string{"reason", "causes", "note", "occurred_at", "base", "metrics"}
+	corrRequireKeys(t, corrections[0].Before, fields...)
+	_, before, _ := corrLatest(t, e.f)
+	if before.Reason == nil || *before.Reason != "old reason" || before.Note == nil || *before.Note != "old note" ||
+		before.Base == nil || *before.Base != recFullBase {
+		t.Errorf("before scalar fields = %+v", before)
+	}
+	if got := corrBeforeTime(t, before.OccurredAt); !got.Equal(occ0) {
+		t.Errorf("before occurred_at = %v, want %v", got, occ0)
+	}
+	wantBeforeCauses := []causeJSON{{Kind: "event", ID: int64(created)}}
+	if before.Causes == nil || !reflect.DeepEqual(*before.Causes, wantBeforeCauses) {
+		t.Errorf("before causes = %v", before.Causes)
+	}
+	if before.Metrics["tokens"] == nil || *before.Metrics["tokens"] != 5 ||
+		before.Metrics["remove-me"] == nil || *before.Metrics["remove-me"] != 3 {
+		t.Errorf("before metrics = %v", before.Metrics)
+	}
+	if value, ok := before.Metrics["new-metric"]; !ok || value != nil {
+		t.Errorf("before new-metric = (%v, %v), want null", value, ok)
+	}
+	if _, ok := before.Metrics["keep"]; ok {
+		t.Errorf("before contains untouched keep: %v", before.Metrics)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), fields, at, sid)
+}
+
+// TestCorrectionsCount checks Corrections counts event and decision corrections in the project since a time.
+func TestCorrectionsCount(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	e.session("architect-a")
+	other := e.addProject("other/lib")
+	unit := e.item(KindUnit, 0, "unit", 0)
+	event := e.event("architect-a", newEvent{Item: unit, Event: EventApproved, Reason: "r0"})
+	decision := e.userDecision("architect-a", unit, "", "Q1", "C1")
+	otherUnit := e.itemIn(other, KindUnit, 0, "other", 0)
+	otherEvent := e.event("architect-a", newEvent{Item: otherUnit, Event: EventApproved, Reason: "o0"})
+
+	t0 := e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "first", "reason": "r1"})
+	e.f.clock.Advance(time.Minute)
+	t1 := e.f.clock.Now()
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "second", "reason": "r2"})
+	e.correctOK("architect-a", map[string]any{"decision": int64(decision), "why": "decision", "question": "Q2"})
+	e.correctOK("architect-a", map[string]any{"event": int64(otherEvent), "why": "other", "reason": "o1"})
+
+	count := func(project external.ProjectID, since time.Time) int {
+		t.Helper()
+		var got int
+		err := dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
+			got = e.f.svc.Corrections(tx, project, since)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("counting corrections: %v", err)
+		}
+		return got
+	}
+	if got := count(e.project, time.Time{}); got != 3 {
+		t.Errorf("Corrections(zero) = %d, want 3", got)
+	}
+	if got := count(e.project, t0); got != 3 {
+		t.Errorf("Corrections(t0) = %d, want 3 (equal time included)", got)
+	}
+	if got := count(e.project, t0.Add(time.Second)); got != 2 {
+		t.Errorf("Corrections(t0+1s) = %d, want 2", got)
+	}
+	if got := count(e.project, t1); got != 2 {
+		t.Errorf("Corrections(t1) = %d, want 2", got)
+	}
+	if got := count(e.project, t1.Add(time.Second)); got != 0 {
+		t.Errorf("Corrections(t1+1s) = %d, want 0", got)
+	}
+	if got := count(other, t0); got != 1 {
+		t.Errorf("Corrections(other project) = %d, want 1", got)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := e.f.svc.Corrections(e.f.db.WithContext(ctx), e.project, time.Time{}); got != 0 {
+		t.Errorf("Corrections with failed query = %d, want 0", got)
+	}
+}
+
+// TestCorrectDuplicateInitialVersion checks duplicate detection compares the originally registered version.
+func TestCorrectDuplicateInitialVersion(t *testing.T) {
+	t.Parallel()
+	e := newRecEnv(t)
+	sid := e.session("architect-a")
+
+	unit := e.item(KindUnit, 0, "note", 0)
+	first := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventCompleted, Note: "first",
+	}))
+	event := EventID(first.Records[0].EventID)
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "fix note", "note": "second"})
+	countBefore := len(e.events(unit))
+	retryOriginal := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventCompleted, Note: "first",
+	}))
+	if !retryOriginal.Records[0].Duplicate || EventID(retryOriginal.Records[0].EventID) != event {
+		t.Fatalf("retry original note = %+v, want duplicate %d", retryOriginal.Records[0], event)
+	}
+	if len(e.events(unit)) != countBefore {
+		t.Fatalf("retry original note added an event")
+	}
+	retryCorrected := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(unit)}, Event: EventCompleted, Note: "second",
+	}))
+	if retryCorrected.Records[0].Duplicate || EventID(retryCorrected.Records[0].EventID) == event {
+		t.Fatalf("retry corrected note = %+v, want a new event distinct from %d", retryCorrected.Records[0], event)
+	}
+	if len(e.events(unit)) != countBefore+1 {
+		t.Fatalf("retry corrected note event count = %d, want %d", len(e.events(unit)), countBefore+1)
+	}
+
+	multiUnit := e.item(KindUnit, 0, "multi-note", 0)
+	multiFirst := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(multiUnit)}, Event: EventCompleted, Note: "a",
+	}))
+	multiEvent := EventID(multiFirst.Records[0].EventID)
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"event": int64(multiEvent), "why": "b", "note": "b"})
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"event": int64(multiEvent), "why": "c", "note": "c"})
+	retryMultiOriginal := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(multiUnit)}, Event: EventCompleted, Note: "a",
+	}))
+	if !retryMultiOriginal.Records[0].Duplicate || EventID(retryMultiOriginal.Records[0].EventID) != multiEvent {
+		t.Fatalf("retry original multi note = %+v, want duplicate %d", retryMultiOriginal.Records[0], multiEvent)
+	}
+	retryMultiCorrected := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(multiUnit)}, Event: EventCompleted, Note: "c",
+	}))
+	if retryMultiCorrected.Records[0].Duplicate || EventID(retryMultiCorrected.Records[0].EventID) == multiEvent {
+		t.Fatalf("retry corrected multi note = %+v, want new event distinct from %d", retryMultiCorrected.Records[0], multiEvent)
+	}
+
+	deleteUnit := e.item(KindUnit, 0, "deleted", 0)
+	deleteFirst := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(deleteUnit)}, Event: EventCompleted, Note: "gone",
+	}))
+	deletedEvent := EventID(deleteFirst.Records[0].EventID)
+	e.correctOK("architect-a", map[string]any{"event": int64(deletedEvent), "why": "fix", "note": "gone2"})
+	e.deleteEvent(deletedEvent, sid, "wrong")
+	again := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(deleteUnit)}, Event: EventCompleted, Note: "gone",
+	}))
+	if again.Records[0].Duplicate || EventID(again.Records[0].EventID) == deletedEvent {
+		t.Fatalf("register after delete = %+v, want new event distinct from %d", again.Records[0], deletedEvent)
+	}
+
+	recResolveTable(e, map[string]string{
+		"abcdef1": recFullC1,
+		"1234567": recFullBase,
+		"7654321": recFullOther,
+	})
+	e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+		return []string{"seg"}, nil
+	}
+	landedUnit := e.item(KindUnit, 0, "landed", 0)
+	landedFirst := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(landedUnit)}, Event: EventLanded, Commit: "abcdef1", Base: "1234567",
+	}))
+	landedEvent := EventID(landedFirst.Records[0].EventID)
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"event": int64(landedEvent), "why": "wrong base", "base": "7654321"})
+	retryLandedOriginal := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(landedUnit)}, Event: EventLanded, Commit: "abcdef1", Base: "1234567",
+	}))
+	if !retryLandedOriginal.Records[0].Duplicate || EventID(retryLandedOriginal.Records[0].EventID) != landedEvent {
+		t.Fatalf("retry original base = %+v, want duplicate %d", retryLandedOriginal.Records[0], landedEvent)
+	}
+	retryLandedCorrected := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(landedUnit)}, Event: EventLanded, Commit: "abcdef1", Base: "7654321",
+	}))
+	if retryLandedCorrected.Records[0].Duplicate || EventID(retryLandedCorrected.Records[0].EventID) == landedEvent {
+		t.Fatalf("retry corrected base = %+v, want new event distinct from %d", retryLandedCorrected.Records[0], landedEvent)
+	}
+
+	submittedUnit := e.item(KindUnit, 0, "submitted", 0)
+	submittedFirst := recDecode(t, e.record("architect-a", ledgerRecordInput{
+		Items: []string{fmt.Sprint(submittedUnit)}, Event: EventSubmitted, Commit: "abcdef1", Base: "1234567",
+	}))
+	submittedEvent := EventID(submittedFirst.Records[0].EventID)
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"event": int64(submittedEvent), "why": "wrong base", "base": "7654321"})
+	for _, base := range []string{"1234567", "7654321"} {
+		retry := recDecode(t, e.record("architect-a", ledgerRecordInput{
+			Items: []string{fmt.Sprint(submittedUnit)}, Event: EventSubmitted, Commit: "abcdef1", Base: base,
+		}))
+		if !retry.Records[0].Duplicate || EventID(retry.Records[0].EventID) != submittedEvent {
+			t.Errorf("retry submitted base %s = %+v, want duplicate %d", base, retry.Records[0], submittedEvent)
+		}
+	}
+	submittedCount := 0
+	for _, row := range e.events(submittedUnit) {
+		if row.Event == EventSubmitted {
+			submittedCount++
+		}
+	}
+	if submittedCount != 1 {
+		t.Errorf("submitted events = %d, want 1", submittedCount)
+	}
+
+	original := e.userDecision("architect-a", 0, "", "Q1", "C1")
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"decision": int64(original), "why": "fix question", "question": "Q2"})
+	if got := e.userDecision("architect-a", 0, "", "Q1", "C1"); got != original {
+		t.Fatalf("retry original question returned %d, want %d", got, original)
+	}
+	if got := e.userDecision("architect-a", 0, "", "Q2", "C1"); got == original {
+		t.Fatalf("retry corrected question returned original %d, want new decision", original)
+	}
+	choiceOrig := e.userDecision("architect-a", 0, "", "CQ", "X")
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"decision": int64(choiceOrig), "why": "fix choice", "choice": "Y"})
+	if got := e.userDecision("architect-a", 0, "", "CQ", "X"); got != choiceOrig {
+		t.Fatalf("retry original choice returned %d, want %d", got, choiceOrig)
+	}
+	if got := e.userDecision("architect-a", 0, "", "CQ", "Y"); got == choiceOrig {
+		t.Fatalf("retry corrected choice returned original %d, want new decision", choiceOrig)
+	}
+	multiDecision := e.userDecision("architect-a", 0, "", "MQ1", "C1")
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"decision": int64(multiDecision), "why": "mq2", "question": "MQ2"})
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"decision": int64(multiDecision), "why": "mq3", "question": "MQ3"})
+	if got := e.userDecision("architect-a", 0, "", "MQ1", "C1"); got != multiDecision {
+		t.Fatalf("retry original multi-corrected decision returned %d, want %d", got, multiDecision)
+	}
+	if got := e.userDecision("architect-a", 0, "", "MQ3", "C1"); got == multiDecision {
+		t.Fatalf("retry corrected multi decision returned original %d, want new decision", multiDecision)
+	}
+
+	unitA := e.item(KindUnit, 0, "compare-a", 0)
+	unitB := e.item(KindUnit, 0, "compare-b", 0)
+	decide := func(args map[string]any) DecisionID {
+		t.Helper()
+		res := e.f.call(t, "architect-a", "decide", args)
+		if res.Status != http.StatusOK {
+			t.Fatalf("decide: %d %s", res.Status, res.Body)
+		}
+		var out struct {
+			ID DecisionID `json:"id"`
+		}
+		if err := json.Unmarshal(res.Body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.ID
+	}
+	base := map[string]any{
+		"source": "user", "question": "FQ", "choice": "C",
+		"item": strconv.Itoa(int(unitA)), "options": []string{"A", "B"},
+	}
+	fieldDecision := decide(base)
+	e.f.clock.Advance(time.Minute)
+	e.correctOK("architect-a", map[string]any{"decision": int64(fieldDecision), "why": "fix", "question": "FQ2"})
+	if got := decide(base); got != fieldDecision {
+		t.Fatalf("original decision retry = %d, want %d", got, fieldDecision)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"source": func(m map[string]any) {
+			m["source"] = "session"
+			m["options"] = []string{"A"}
+			m["reason"] = "r"
+			m["undo"] = "u"
+		},
+		"options order": func(m map[string]any) { m["options"] = []string{"B", "A"} },
+		"item":          func(m map[string]any) { m["item"] = strconv.Itoa(int(unitB)) },
+		"project only":  func(m map[string]any) { delete(m, "item") },
+	} {
+		args := map[string]any{}
+		for k, v := range base {
+			args[k] = v
+		}
+		mutate(args)
+		if got := decide(args); got == fieldDecision {
+			t.Errorf("%s change returned original decision %d, want new decision", name, fieldDecision)
+		}
+	}
+}
+
+// TestCorrectToolDeclaration checks ledger.correct is declared, implemented and exported in the fragment.
+func TestCorrectToolDeclaration(t *testing.T) {
+	t.Parallel()
+	found := false
+	for _, tl := range tools() {
+		if !tl.implemented() {
+			continue
+		}
+		desc := tl.operation.Descriptor()
+		if desc.ID != "ledger.correct" {
+			continue
+		}
+		found = true
+		if desc.Method != http.MethodPost || desc.Path != "/ledger/correct" {
+			t.Errorf("ledger.correct method/path = %s %s, want POST /ledger/correct", desc.Method, desc.Path)
+		}
+		if desc.Summary == "" || desc.Description == "" {
+			t.Errorf("ledger.correct has empty summary or description")
+		}
+	}
+	if !found {
+		t.Fatal("ledger.correct is not in the implemented tool list")
+	}
+	var document struct {
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string                   `json:"required"`
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(ledgerCorrectDocument, &document); err != nil {
+		t.Fatalf("decoding embedded ledger_correct.json: %v", err)
+	}
+	if _, ok := document.Paths["/ledger/correct"]["post"]; !ok {
+		t.Fatal("ledger_correct.json lacks POST /ledger/correct")
+	}
+	body, ok := document.Components.Schemas["ledgerCorrectBody"]
+	if !ok {
+		t.Fatal("ledger_correct.json lacks ledgerCorrectBody schema")
+	}
+	if !slices.Contains(body.Required, "why") {
+		t.Errorf("ledgerCorrectBody required = %v, want why", body.Required)
+	}
+	for _, field := range []string{"event", "decision", "why", "reason", "causes", "note", "occurred_at", "base", "metrics", "question", "choice"} {
+		if _, exists := body.Properties[field]; !exists {
+			t.Errorf("ledgerCorrectBody properties lack %q", field)
+		}
+	}
+	metric, ok := document.Components.Schemas["ledgerCorrectMetric"]
+	if !ok {
+		t.Fatal("ledger_correct.json lacks ledgerCorrectMetric schema")
+	}
+	if !slices.Contains(metric.Required, "name") || !slices.Contains(metric.Required, "value") {
+		t.Errorf("ledgerCorrectMetric required = %v, want name and value", metric.Required)
+	}
+	if _, ok := document.Components.Schemas["ledgerCorrectOutput"]; !ok {
+		t.Fatal("ledger_correct.json lacks ledgerCorrectOutput schema")
+	}
+}

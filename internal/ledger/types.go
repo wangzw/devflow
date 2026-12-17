@@ -363,6 +363,9 @@ type Service interface {
 	Changes(tx *gorm.DB, after int64, limit int) ([]Change, error)
 	// LastSeq returns the largest existing Seq, or 0 when there are no changes.
 	LastSeq(tx *gorm.DB) (int64, error)
+	// Corrections returns the number of corrections recorded in the project at
+	// or after since. A query failure is logged and reported as zero.
+	Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) int
 	// Subscribe returns a new channel of capacity 1 on every call. Each commit
 	// of changes wakes all subscribers; a subscriber that is not receiving does
 	// not block the writer.

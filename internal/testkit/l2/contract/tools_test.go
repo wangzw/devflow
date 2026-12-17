@@ -85,6 +85,20 @@ var expectedToolSchemas = map[string]objectExpect{
 			"body": {Properties: []string{"event", "reason"}, Required: []string{"event", "reason"}},
 		},
 	},
+	"ledger.correct": {
+		Properties: []string{"body"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {
+				Properties: []string{"base", "causes", "choice", "decision", "event", "metrics", "note", "occurred_at", "question", "reason", "why"},
+				Required:   []string{"why"},
+				Children: map[string]*objectExpect{
+					"causes":  {Properties: []string{"id", "kind"}, Required: []string{"kind", "id"}},
+					"metrics": {Properties: []string{"name", "value"}, Required: []string{"name", "value"}},
+				},
+			},
+		},
+	},
 	"ledger.decide": {
 		Properties: []string{"body"},
 		Required:   []string{"body"},
@@ -124,8 +138,24 @@ var expectedToolSchemas = map[string]objectExpect{
 	},
 }
 
+type rawSchemaType string
+
+func (t *rawSchemaType) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		*t = rawSchemaType(single)
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*t = rawSchemaType(strings.Join(many, "|"))
+	return nil
+}
+
 type rawInputSchema struct {
-	Type                 string               `json:"type"`
+	Type                 rawSchemaType        `json:"type"`
 	Properties           map[string]rawSchema `json:"properties"`
 	Required             []string             `json:"required"`
 	AdditionalProperties *bool                `json:"additionalProperties"`
@@ -133,7 +163,7 @@ type rawInputSchema struct {
 }
 
 type rawSchema struct {
-	Type                 string               `json:"type"`
+	Type                 rawSchemaType        `json:"type"`
 	Properties           map[string]rawSchema `json:"properties"`
 	Required             []string             `json:"required"`
 	AdditionalProperties *bool                `json:"additionalProperties"`
