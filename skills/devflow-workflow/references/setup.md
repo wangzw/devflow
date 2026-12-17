@@ -6,7 +6,7 @@
 
 都由用户做：
 
-1. 安装 devflow 服务和这个 skill。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。
+1. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。
 2. 在服务的配置 `~/.config/devflow/config.yaml` 里，把 `reconcile.rules` 指向安装之后的规则文件，例如：
 
    ```yaml

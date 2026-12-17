@@ -29,6 +29,6 @@ Supplements the `commit-convention` skill.
 - `base`: `internal/apperr`, `internal/dbtx`, `internal/worker`, the packages shared by the modules
 - `skill`: `skills/devflow-workflow`, except its scripts
 - `scripts`: `skills/devflow-workflow/scripts`
-- `docs`: `docs/`
+- `docs`: `docs/`, `README.md`
 - `project`: repository-level configuration and guidance (`CLAUDE.md`, `.gitignore`, `Makefile`, `.github/`, `tools/`)
 - `deps`: dependency updates
