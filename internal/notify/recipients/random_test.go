@@ -138,7 +138,7 @@ func randomFacts(rng *rand.Rand) recipients.Facts {
 	facts := recipients.Facts{
 		Latest:       rng.Intn(2) == 0,
 		CauseProject: randomProject(rng),
-		Summary:      "6 个单元，5 个已落地，1 个已撤回",
+		Summary:      "6 units, 5 landed, 1 withdrawn",
 		Owners:       randomOwners(rng),
 		Project:      randomProject(rng),
 	}

@@ -130,7 +130,7 @@ func TestPublishRecipients(t *testing.T) {
 	for _, ids := range [][]session.SessionID{nil, {0, 0}} {
 		number, err := f.publish(t, Notice{
 			Event:      recipients.EventDependencyMet,
-			Text:       "没有接收者",
+			Text:       "no recipients",
 			Recipients: ids,
 		})
 		if err != nil {
@@ -146,7 +146,7 @@ func TestPublishRecipients(t *testing.T) {
 
 	first, err := f.publish(t, Notice{
 		Event:      recipients.EventDependencyMet,
-		Text:       "第一条",
+		Text:       "first",
 		Recipients: []session.SessionID{0, 7, 7, 3, 0, 7},
 	})
 	if err != nil {
@@ -161,7 +161,7 @@ func TestPublishRecipients(t *testing.T) {
 
 	second, err := f.publish(t, Notice{
 		Event:      recipients.EventUnitLanded,
-		Text:       "第二条",
+		Text:       "second",
 		Recipients: []session.SessionID{8, 8},
 	})
 	if err != nil {
@@ -188,7 +188,7 @@ func TestPublishSnapshot(t *testing.T) {
 		ID:      12,
 		Project: 2,
 		Kind:    ledger.KindUnit,
-		Title:   "配置截断时用默认值",
+		Title:   "Use default on truncation",
 		Issue:   41,
 		Status:  ledger.EventLanded,
 	})
@@ -197,7 +197,7 @@ func TestPublishSnapshot(t *testing.T) {
 		Project:    2,
 		Item:       12,
 		Event:      recipients.EventUnitLanded,
-		Text:       "单元 12 已落地",
+		Text:       "Unit 12 landed",
 		Recipients: []session.SessionID{7, 8},
 		At:         at,
 	})
@@ -214,10 +214,10 @@ func TestPublishSnapshot(t *testing.T) {
 	if row.Number != 1 || row.ProjectID != 2 || row.ItemID != 12 || row.Event != recipients.EventUnitLanded {
 		t.Errorf("stored row = %+v", row)
 	}
-	if row.Text != "单元 12 已落地" {
+	if row.Text != "Unit 12 landed" {
 		t.Errorf("stored text = %q", row.Text)
 	}
-	wantData := `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"}}`
+	wantData := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"}}`
 	if row.Data != wantData {
 		t.Errorf("stored data = %s, want %s", row.Data, wantData)
 	}
@@ -233,7 +233,7 @@ func TestPublishSnapshot(t *testing.T) {
 		ID:      12,
 		Project: 2,
 		Kind:    ledger.KindUnit,
-		Title:   "新标题",
+		Title:   "New title",
 		Issue:   41,
 		Status:  ledger.EventWithdrawn,
 	})
@@ -245,14 +245,14 @@ func TestPublishSnapshot(t *testing.T) {
 		Project:    2,
 		Item:       12,
 		Event:      recipients.EventUnitEnded,
-		Text:       "单元 12 已撤回",
+		Text:       "Unit 12 withdrawn",
 		Recipients: []session.SessionID{8},
 	})
 	if err != nil {
 		t.Fatalf("Publish second notice: %v", err)
 	}
 	row2 := f.noticeRow(t, second)
-	wantData2 := `{"project":"example/renamed","item":{"kind":"unit","title":"新标题","issue":"example/renamed#41","status":"已撤回"}}`
+	wantData2 := `{"project":"example/renamed","item":{"kind":"unit","title":"New title","issue":"example/renamed#41","status":"Withdrawn"}}`
 	if row2.Data != wantData2 {
 		t.Errorf("second stored data = %s, want %s", row2.Data, wantData2)
 	}
@@ -264,7 +264,7 @@ func TestPublishNoProjectOrItem(t *testing.T) {
 	f := newPublishFixture(t)
 	number, err := f.publish(t, Notice{
 		Event:      recipients.EventAnomaly,
-		Text:       "发现异常",
+		Text:       "anomaly found",
 		Data:       json.RawMessage(`{"anomalies":[7,9]}`),
 		Recipients: []session.SessionID{5},
 	})
@@ -283,7 +283,7 @@ func TestPublishNoProjectOrItem(t *testing.T) {
 	second, err := f.publish(t, Notice{
 		Project:    4,
 		Event:      recipients.EventDependencyMet,
-		Text:       "只有项目",
+		Text:       "project only",
 		Recipients: []session.SessionID{5},
 	})
 	if err != nil {
@@ -305,7 +305,7 @@ func TestPublishTimes(t *testing.T) {
 	start := f.clock.Now()
 	first, err := f.publish(t, Notice{
 		Event:      recipients.EventDependencyMet,
-		Text:       "零时刻",
+		Text:       "zero time",
 		Recipients: []session.SessionID{1},
 	})
 	if err != nil {
@@ -323,7 +323,7 @@ func TestPublishTimes(t *testing.T) {
 	at := time.Date(2026, 12, 1, 8, 30, 0, 0, time.FixedZone("CST", 8*3600))
 	second, err := f.publish(t, Notice{
 		Event:      recipients.EventDependencyMet,
-		Text:       "指定时刻",
+		Text:       "specified time",
 		Recipients: []session.SessionID{1},
 		At:         at,
 	})
@@ -369,7 +369,7 @@ func TestPublishAcceptsEveryEvent(t *testing.T) {
 		t.Run(event, func(t *testing.T) {
 			notice := Notice{
 				Event:      event,
-				Text:       "事件 " + event,
+				Text:       "event " + event,
 				Recipients: []session.SessionID{7},
 			}
 			if event == recipients.EventAnomaly {
@@ -392,7 +392,7 @@ func TestPublishProgrammingErrors(t *testing.T) {
 	t.Parallel()
 	f := newPublishFixture(t)
 	f.external.putProject(external.Project{ID: 2, Name: "example/app"})
-	f.ledger.putItem(ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "单元", Status: ledger.EventLanded})
+	f.ledger.putItem(ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "unit", Status: ledger.EventLanded})
 	before := dbtest.Dump(t, f.db)
 	cases := []struct {
 		name   string
@@ -469,7 +469,7 @@ func TestPublishProgrammingErrors(t *testing.T) {
 		Project:    2,
 		Item:       12,
 		Event:      recipients.EventUnitLanded,
-		Text:       "有效",
+		Text:       "valid",
 		Recipients: []session.SessionID{7},
 	})
 	if err != nil {
@@ -507,7 +507,7 @@ func TestPublishLookupErrors(t *testing.T) {
 	}
 
 	f.ledger.setGetErr(nil)
-	f.ledger.putItem(ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "单元", Status: ledger.EventLanded})
+	f.ledger.putItem(ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "unit", Status: ledger.EventLanded})
 	f.external.setGetErr(sentinel)
 	number, err = f.publishAnyway(t, Notice{
 		Project:    2,
@@ -541,7 +541,7 @@ func TestPublishRollback(t *testing.T) {
 		number, publishErr = f.svc.Publish(tx, Notice{
 			Project:    2,
 			Event:      recipients.EventDependencyMet,
-			Text:       "回滚",
+			Text:       "rollback",
 			Recipients: []session.SessionID{7, 8},
 		})
 		if publishErr != nil {
@@ -561,7 +561,7 @@ func TestPublishRollback(t *testing.T) {
 	next, err := f.publish(t, Notice{
 		Project:    2,
 		Event:      recipients.EventDependencyMet,
-		Text:       "重试",
+		Text:       "retry",
 		Recipients: []session.SessionID{7},
 	})
 	if err != nil {
@@ -597,7 +597,7 @@ func TestPublishTruncatesText(t *testing.T) {
 	if len(row.Text) > maxTextBytes {
 		t.Errorf("stored text is %d bytes, want at most %d", len(row.Text), maxTextBytes)
 	}
-	if !strings.HasSuffix(row.Text, "还有 1 行没有列出") {
+	if !strings.HasSuffix(row.Text, "1 more line omitted") {
 		t.Errorf("stored text does not end with the omission line: %q", row.Text[max(0, len(row.Text)-40):])
 	}
 }
@@ -614,7 +614,7 @@ func TestPublishFaultInjection(t *testing.T) {
 	f := newPublishFixture(t, plugin)
 	notice := Notice{
 		Event:      recipients.EventAnomaly,
-		Text:       "发现三个异常",
+		Text:       "found three anomalies",
 		Data:       json.RawMessage(`{"anomalies":[1,2,3]}`),
 		Recipients: []session.SessionID{4, 5, 6},
 	}

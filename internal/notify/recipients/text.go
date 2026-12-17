@@ -18,10 +18,10 @@ func text(event string, p payload, f Facts) string {
 		first = dependencyFirstLine(event, p, f)
 		lines = append(lines, dependencyCauseLine(*p.Dependency, f))
 	case EventUnitLanded:
-		first = describeItem(f.Item, f.Project) + "已落地"
+		first = describeItem(f.Item, f.Project) + " landed"
 		lines = appendCommit(lines, f.Event.Commit)
 	case EventTaskUnitsEnded:
-		first = describeItem(f.Item, f.Project) + "的单元已全部结束"
+		first = "all units of " + describeItem(f.Item, f.Project) + " have ended"
 		if f.Summary != "" {
 			lines = append(lines, f.Summary)
 		}
@@ -29,18 +29,18 @@ func text(event string, p payload, f Facts) string {
 		first = unitEndedFirstLine(f)
 		lines = appendUnitEndedLines(lines, f)
 	case EventIssueComment:
-		first = describeItem(f.Item, f.Project) + "的 issue 有新评论"
+		first = describeItem(f.Item, f.Project) + " has a new issue comment"
 		lines = appendIssueCommentLines(lines, p.Comment)
 	case EventPendingResolved:
 		first = pendingFirstLine(f.Pending)
 		if f.Pending.Resolution != "" {
-			lines = append(lines, "结果："+f.Pending.Resolution)
+			lines = append(lines, "Resolution: "+f.Pending.Resolution)
 		}
 	case EventTargetCIFailed:
-		first = targetCIFirstLine("失败", f.Project)
+		first = targetCIFirstLine("failed", f.Project)
 		lines = appendTargetCIFailedLines(lines, p.Failed, f)
 	case EventTargetCIRecovered:
-		first = targetCIFirstLine("恢复", f.Project)
+		first = targetCIFirstLine("recovered", f.Project)
 		lines = appendCommit(lines, p.Recovered.Commit)
 	default:
 		panic(fmt.Sprintf("recipients: unknown notification event %q", event))
@@ -73,19 +73,19 @@ func describeItem(item *ledger.Item, project external.Project) string {
 			inner = ref + " " + inner
 		}
 	}
-	return fmt.Sprintf("%s %d（%s）", item.Kind.Label(), item.ID, inner)
+	return fmt.Sprintf("%s %d (%s)", item.Kind.Label(), item.ID, inner)
 }
 
 func dependencyFirstLine(event string, p payload, f Facts) string {
-	step := "开工"
+	step := "start"
 	if p.Dependency.Step == ledger.StepBoard {
-		step = "上车"
+		step = "boarding"
 	}
-	result := "已全部满足"
+	result := "all satisfied"
 	if event == EventDependencyUnmet {
-		result = "不再满足"
+		result = "no longer satisfied"
 	}
-	return fmt.Sprintf("%s限制%s的依赖%s", describeItem(f.Item, f.Project), step, result)
+	return fmt.Sprintf("%s: dependencies blocking %s are %s", describeItem(f.Item, f.Project), step, result)
 }
 
 func dependencyCauseLine(d ledger.DependencyData, f Facts) string {
@@ -93,26 +93,26 @@ func dependencyCauseLine(d ledger.DependencyData, f Facts) string {
 	cause := describeItem(f.Cause, f.CauseProject)
 	switch {
 	case d.Deleted:
-		return "起因：" + cause + "删除了误登记的" + causeEventWord(d.CausedByEvent, true)
+		return "Cause: " + cause + " deleted the mistakenly registered " + causeEventWord(d.CausedByEvent, true)
 	case d.CausedByEvent == "":
-		return "起因：依赖有改动"
+		return "Cause: dependency changed"
 	default:
-		return "起因：" + cause + causeEventWord(d.CausedByEvent, false)
+		return "Cause: " + cause + " " + causeEventWord(d.CausedByEvent, false)
 	}
 }
 
 func causeEventWord(event ledger.Event, deleted bool) string {
 	if event == ledger.EventStarted {
 		if deleted {
-			return "开工"
+			return "start"
 		}
-		return "已重新开工"
+		return "restarted"
 	}
 	return event.Label()
 }
 
 func unitEndedFirstLine(f Facts) string {
-	return describeItem(f.Item, f.Project) + "已结束：" + f.Event.Event.Label()
+	return describeItem(f.Item, f.Project) + " ended: " + f.Event.Event.Label()
 }
 
 func appendUnitEndedLines(lines []string, f Facts) []string {
@@ -121,7 +121,7 @@ func appendUnitEndedLines(lines []string, f Facts) []string {
 		return appendCommit(lines, f.Event.Commit)
 	case ledger.EventWithdrawn:
 		if f.Event.Note != "" {
-			return append(lines, "原因："+f.Event.Note)
+			return append(lines, "Reason: "+f.Event.Note)
 		}
 	}
 	return lines
@@ -129,13 +129,13 @@ func appendUnitEndedLines(lines []string, f Facts) []string {
 
 func appendIssueCommentLines(lines []string, data *external.IssueCommentData) []string {
 	if data.Author != "" {
-		lines = append(lines, "作者："+data.Author)
+		lines = append(lines, "Author: "+data.Author)
 	}
 	if data.URL != "" {
-		lines = append(lines, "链接："+data.URL)
+		lines = append(lines, "Link: "+data.URL)
 	}
 	if data.Body != "" {
-		lines = append(lines, "评论："+commentText(data.Body))
+		lines = append(lines, "Comment: "+commentText(data.Body))
 	}
 	return lines
 }
@@ -145,27 +145,27 @@ func commentText(body string) string {
 	if len(runes) <= commentLimit {
 		return body
 	}
-	return string(runes[:commentLimit]) + "……"
+	return string(runes[:commentLimit]) + "..."
 }
 
 func pendingFirstLine(pending *ledger.Pending) string {
-	return fmt.Sprintf("待定事项 %d 有了结果：%s", pending.ID, singleLine(pending.Question))
+	return fmt.Sprintf("Pending item %d has a resolution: %s", pending.ID, singleLine(pending.Question))
 }
 
 func targetCIFirstLine(result string, project external.Project) string {
 	if project.Target == "" {
-		return "目标分支的 CI " + result
+		return "Target branch CI " + result
 	}
-	return fmt.Sprintf("目标分支 %s 的 CI %s", project.Target, result)
+	return fmt.Sprintf("Target branch %s CI %s", project.Target, result)
 }
 
 func appendTargetCIFailedLines(lines []string, data *external.TargetCIFailedData, f Facts) []string {
 	if data.Commit != "" {
-		line := "提交 " + shortCommit(data.Commit)
+		line := "Commit " + shortCommit(data.Commit)
 		if f.Unit != nil {
-			line += "，属于" + describeItem(f.Unit, f.Project)
+			line += ", in " + describeItem(f.Unit, f.Project)
 		} else {
-			line += "，不属于任何单元"
+			line += ", not in any unit"
 		}
 		lines = append(lines, line)
 	}
@@ -176,10 +176,10 @@ func appendTargetCIFailedLines(lines []string, data *external.TargetCIFailedData
 		}
 	}
 	if len(failed) > 0 {
-		lines = append(lines, "失败的检查："+strings.Join(failed, "、"))
+		lines = append(lines, "Failed checks: "+strings.Join(failed, ", "))
 	}
 	if data.URL != "" {
-		lines = append(lines, "链接："+data.URL)
+		lines = append(lines, "Link: "+data.URL)
 	}
 	return lines
 }
@@ -188,7 +188,7 @@ func appendCommit(lines []string, commit string) []string {
 	if commit == "" {
 		return lines
 	}
-	return append(lines, "提交 "+shortCommit(commit))
+	return append(lines, "Commit "+shortCommit(commit))
 }
 
 func shortCommit(commit string) string {

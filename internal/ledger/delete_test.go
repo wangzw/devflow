@@ -340,14 +340,14 @@ func TestDeleteUnit13Unit14ApprovalMistake(t *testing.T) {
 	e.f.clock.Advance(time.Minute)
 	baseline := e.lastSeq()
 
-	res := dtDelete(t, e, "engineer-1", approved, "批准登记错了")
+	res := dtDelete(t, e, "engineer-1", approved, "approved recorded by mistake")
 	out := dtDecode(t, res)
 	if out.Duplicate {
 		t.Fatal("first delete returned duplicate = true, want false")
 	}
 	item := out.Item
 	if item.ID != int64(unit13) || item.Status != EventSubmitted.Label() || !item.StatusAt.Equal(t3) {
-		t.Errorf("deleted item = {id:%d status:%q status_at:%v}, want unit 13 at 已送审/%v", item.ID, item.Status, item.StatusAt, t3)
+		t.Errorf("deleted item = {id:%d status:%q status_at:%v}, want unit 13 at Submitted/%v", item.ID, item.Status, item.StatusAt, t3)
 	}
 	if item.Issue == nil || *item.Issue != "example/app#13" {
 		t.Errorf("deleted item issue = %v, want example/app#13", item.Issue)
@@ -366,8 +366,8 @@ func TestDeleteUnit13Unit14ApprovalMistake(t *testing.T) {
 	if row.DeletedBy == nil || *row.DeletedBy != engineer {
 		t.Errorf("approved deleted_by = %v, want %d", row.DeletedBy, engineer)
 	}
-	if row.DeleteReason != "批准登记错了" {
-		t.Errorf("approved delete_reason = %q, want 批准登记错了", row.DeleteReason)
+	if row.DeleteReason != "approved recorded by mistake" {
+		t.Errorf("approved delete_reason = %q, want approved recorded by mistake", row.DeleteReason)
 	}
 	for _, ev := range e.events(unit13) {
 		if ev.ID != approved && ev.DeletedAt != nil {
@@ -437,7 +437,7 @@ func TestDeleteDependencyMetChange(t *testing.T) {
 	e.f.clock.Advance(time.Minute)
 	baseline := e.lastSeq()
 
-	out := dtDecode(t, dtDelete(t, e, "architect-a", returned, "退回登记错了"))
+	out := dtDecode(t, dtDelete(t, e, "architect-a", returned, "returned recorded by mistake"))
 	if out.Duplicate || out.Item.ID != int64(target) || out.Item.Status != EventApproved.Label() {
 		t.Errorf("delete returned item = %+v duplicate=%t, want approved", out.Item, out.Duplicate)
 	}
@@ -491,7 +491,7 @@ func TestDeleteWithdrawalCatchesUpChangesMadeWhileEnded(t *testing.T) {
 		deleteAt := e.f.clock.Now().Add(time.Minute)
 		e.f.clock.Advance(time.Minute)
 
-		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) ||
 			changes[1].Kind != ChangeDependencyUnmet || changes[1].Item != waiter || !changes[1].At.Equal(deleteAt) {
@@ -522,7 +522,7 @@ func TestDeleteWithdrawalCatchesUpChangesMadeWhileEnded(t *testing.T) {
 		e.f.clock.Advance(time.Minute)
 		baseline := e.lastSeq()
 
-		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) ||
 			changes[1].Kind != ChangeDependencyMet || changes[1].Item != waiter {
@@ -555,7 +555,7 @@ func TestDeleteWithdrawalCatchesUpChangesMadeWhileEnded(t *testing.T) {
 		e.f.clock.Advance(time.Minute)
 		baseline := e.lastSeq()
 
-		dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) ||
 			changes[1].Kind != ChangeChildrenEnded || changes[1].Item != task {
@@ -579,7 +579,7 @@ func TestDeleteWithdrawalCatchesUpChangesMadeWhileEnded(t *testing.T) {
 		e.f.clock.Advance(time.Minute)
 		baseline := e.lastSeq()
 
-		dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 1 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) {
 			t.Fatalf("changes after delete = %+v, want only event-deleted for %d", changes, withdrawn)
@@ -619,7 +619,7 @@ func TestDeleteRestoreCatchesUpApprovalRecordedWhileEnded(t *testing.T) {
 			}
 			baseline := e.lastSeq()
 			e.f.clock.Advance(time.Minute)
-			dtDecode(t, dtDelete(t, e, "architect-a", first, "第一条登记错了"))
+			dtDecode(t, dtDelete(t, e, "architect-a", first, "first event recorded by mistake"))
 			firstChanges := e.changes(baseline)
 			if len(firstChanges) != 1 || firstChanges[0].Kind != ChangeEventDeleted || firstChanges[0].Ref != int64(first) {
 				t.Fatalf("first delete changes = %+v, want only event-deleted for %d", firstChanges, first)
@@ -631,7 +631,7 @@ func TestDeleteRestoreCatchesUpApprovalRecordedWhileEnded(t *testing.T) {
 			baseline = e.lastSeq()
 			restoreAt := e.f.clock.Now().Add(time.Minute)
 			e.f.clock.Advance(time.Minute)
-			out := dtDecode(t, dtDelete(t, e, "architect-a", second, "第二条登记错了"))
+			out := dtDecode(t, dtDelete(t, e, "architect-a", second, "second event recorded by mistake"))
 			changes := e.changes(baseline)
 			if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(second) ||
 				changes[1].Kind != ChangeDependencyMet || changes[1].Item != unit14 || !changes[1].At.Equal(restoreAt) {
@@ -702,7 +702,7 @@ func TestDeleteRestoreUsesEndedResultsFromBeforeEndingWrite(t *testing.T) {
 		baseline := e.lastSeq()
 		deleteAt := e.f.clock.Now().Add(time.Minute)
 		e.f.clock.Advance(time.Minute)
-		restored := dtDecode(t, dtDelete(t, e, "architect-a", waiterWithdrawn, "撤回登记错了"))
+		restored := dtDecode(t, dtDelete(t, e, "architect-a", waiterWithdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 3 {
 			t.Fatalf("changes after restore = %+v, want event-deleted and two dependency-unmet", changes)
@@ -758,7 +758,7 @@ func TestDeleteRestoreUsesEndedResultsFromBeforeEndingWrite(t *testing.T) {
 		baseline := e.lastSeq()
 		deleteAt := e.f.clock.Now().Add(time.Minute)
 		e.f.clock.Advance(time.Minute)
-		restored := dtDecode(t, dtDelete(t, e, "architect-a", taskWithdrawn, "撤回登记错了"))
+		restored := dtDecode(t, dtDelete(t, e, "architect-a", taskWithdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(taskWithdrawn) ||
 			changes[1].Kind != ChangeChildrenEnded || changes[1].Item != task || !changes[1].At.Equal(deleteAt) {
@@ -797,7 +797,7 @@ func TestDeleteRestoreDoesNotRepeatCatchUp(t *testing.T) {
 		restoreAt := e.f.clock.Now().Add(time.Minute)
 		e.f.clock.Advance(time.Minute)
 
-		out := dtDecode(t, dtDelete(t, e, "architect-a", firstDispatch, "派发登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "architect-a", firstDispatch, "dispatch recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 1 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(firstDispatch) || !changes[0].At.Equal(restoreAt) {
 			t.Fatalf("changes after delete = %+v, want only event-deleted for %d at %v", changes, firstDispatch, restoreAt)
@@ -828,7 +828,7 @@ func TestDeleteRestoreDoesNotRepeatCatchUp(t *testing.T) {
 
 		baseline := e.lastSeq()
 		e.f.clock.Advance(time.Minute)
-		dtDecode(t, dtDelete(t, e, "architect-a", reopened, "重新开始登记错了"))
+		dtDecode(t, dtDelete(t, e, "architect-a", reopened, "reopen recorded by mistake"))
 		firstChanges := e.changes(baseline)
 		if len(firstChanges) != 1 || firstChanges[0].Kind != ChangeEventDeleted || firstChanges[0].Ref != int64(reopened) {
 			t.Fatalf("delete reopen changes = %+v, want only event-deleted for %d", firstChanges, reopened)
@@ -840,7 +840,7 @@ func TestDeleteRestoreDoesNotRepeatCatchUp(t *testing.T) {
 
 		baseline = e.lastSeq()
 		e.f.clock.Advance(time.Minute)
-		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 1 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) {
 			t.Fatalf("delete withdrawal changes = %+v, want only event-deleted for %d", changes, withdrawn)
@@ -870,12 +870,12 @@ func TestDeleteRestoreEndedCatchesUpLaterEdits(t *testing.T) {
 		e.f.clock.Advance(time.Minute)
 		withdrawn := dtEvent(t, e, "architect-a", newEvent{Item: unit14, Event: EventWithdrawn, Note: "stop"})
 		e.f.clock.Advance(time.Minute)
-		dtDecode(t, dtDelete(t, e, "architect-a", approved, "批准登记错了"))
+		dtDecode(t, dtDelete(t, e, "architect-a", approved, "approved recorded by mistake"))
 
 		baseline := e.lastSeq()
 		restoreAt := e.f.clock.Now().Add(time.Minute)
 		e.f.clock.Advance(time.Minute)
-		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) ||
 			changes[1].Kind != ChangeDependencyUnmet || changes[1].Item != unit14 || !changes[1].At.Equal(restoreAt) {
@@ -908,7 +908,7 @@ func TestDeleteRestoreEndedCatchesUpLaterEdits(t *testing.T) {
 		baseline := e.lastSeq()
 		restoreAt := e.f.clock.Now().Add(time.Minute)
 		e.f.clock.Advance(time.Minute)
-		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) ||
 			changes[1].Kind != ChangeDependencyUnmet || changes[1].Item != unit14 || !changes[1].At.Equal(restoreAt) {
@@ -940,7 +940,7 @@ func TestDeleteRestoreEndedCatchesUpLaterEdits(t *testing.T) {
 
 		baseline := e.lastSeq()
 		e.f.clock.Advance(time.Minute)
-		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "撤回登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "architect-a", withdrawn, "withdrawal recorded by mistake"))
 		changes := e.changes(baseline)
 		if len(changes) != 2 || changes[0].Kind != ChangeEventDeleted || changes[0].Ref != int64(withdrawn) ||
 			changes[1].Kind != ChangeChildrenEnded || changes[1].Item != task {
@@ -980,7 +980,7 @@ func TestDeleteBoardedKeepsOtherSegmentCommits(t *testing.T) {
 	})
 	e.f.clock.Advance(time.Minute)
 
-	dtDecode(t, dtDelete(t, e, "engineer-1", board2, "上车登记错了"))
+	dtDecode(t, dtDelete(t, e, "engineer-1", board2, "boarding recorded by mistake"))
 	if got := dtSegmentsOf(t, e, board2); len(got) != 0 {
 		t.Errorf("second boarding segments after delete = %v, want none", got)
 	}
@@ -1012,7 +1012,7 @@ func TestDeleteRejectsCreatedAndServiceLanded(t *testing.T) {
 		t.Errorf("created delete detail = %q, want created and withdrawn", detail)
 	}
 	detail = dtRequireError(t, dtDelete(t, e, "engineer-1", serviceLanded, "wrong"), apperr.InvalidArgument)
-	if !strings.Contains(detail, "服务") || !strings.Contains(detail, "落地") {
+	if !strings.Contains(detail, "service") || !strings.Contains(detail, "landing") {
 		t.Errorf("service landing delete detail = %q, want service and landed explanation", detail)
 	}
 	if got := dbtest.Dump(t, e.f.db); got != baselineDump {
@@ -1022,23 +1022,23 @@ func TestDeleteRejectsCreatedAndServiceLanded(t *testing.T) {
 		t.Fatalf("rejected deletes appended changes up to %d, want %d", got, baselineSeq)
 	}
 
-	out := dtDecode(t, dtDelete(t, e, "architect-a", sessionLanded, "登记错了"))
+	out := dtDecode(t, dtDelete(t, e, "architect-a", sessionLanded, "recorded by mistake"))
 	if out.Duplicate || out.Item.ID != int64(sessionUnit) || out.Item.Status != EventCreated.Label() {
 		t.Errorf("session landing delete = %+v duplicate=%t, want created item", out.Item, out.Duplicate)
 	}
 	row := dtEventRow(t, e, sessionLanded)
-	if row.DeletedBy == nil || *row.DeletedBy != architect || row.DeleteReason != "登记错了" {
-		t.Errorf("session landing deleted_by/reason = %v/%q, want architect-a and 登记错了", row.DeletedBy, row.DeleteReason)
+	if row.DeletedBy == nil || *row.DeletedBy != architect || row.DeleteReason != "recorded by mistake" {
+		t.Errorf("session landing deleted_by/reason = %v/%q, want architect-a and recorded by mistake", row.DeletedBy, row.DeleteReason)
 	}
 
 	seq := e.lastSeq()
-	out = dtDecode(t, dtDelete(t, e, "engineer-1", sessionLanded, "另一个原因"))
+	out = dtDecode(t, dtDelete(t, e, "engineer-1", sessionLanded, "another reason"))
 	if !out.Duplicate {
 		t.Fatal("second delete of session landing returned duplicate = false, want true")
 	}
 	row = dtEventRow(t, e, sessionLanded)
-	if row.DeletedBy == nil || *row.DeletedBy != architect || row.DeleteReason != "登记错了" {
-		t.Errorf("retried delete changed deleted_by/reason to %v/%q, want architect-a and 登记错了", row.DeletedBy, row.DeleteReason)
+	if row.DeletedBy == nil || *row.DeletedBy != architect || row.DeleteReason != "recorded by mistake" {
+		t.Errorf("retried delete changed deleted_by/reason to %v/%q, want architect-a and recorded by mistake", row.DeletedBy, row.DeleteReason)
 	}
 	if got := e.lastSeq(); got != seq {
 		t.Errorf("retried delete appended changes up to %d, want %d", got, seq)
@@ -1066,7 +1066,7 @@ func TestDeleteAssignsCopiesFromRemainingEvents(t *testing.T) {
 			t.Fatalf("assignee before delete = %v, want engineer-2", row.Assignee)
 		}
 
-		out := dtDecode(t, dtDelete(t, e, "engineer-1", dispatch2, "派发错了"))
+		out := dtDecode(t, dtDelete(t, e, "engineer-1", dispatch2, "dispatch wrong"))
 		if out.Item.Assignee == nil || *out.Item.Assignee != "engineer-1" {
 			t.Errorf("response assignee after deleting latest dispatch = %v, want engineer-1", out.Item.Assignee)
 		}
@@ -1074,7 +1074,7 @@ func TestDeleteAssignsCopiesFromRemainingEvents(t *testing.T) {
 			t.Errorf("stored assignee after deleting latest dispatch = %v, want engineer-1", row.Assignee)
 		}
 
-		out = dtDecode(t, dtDelete(t, e, "engineer-1", dispatch1, "第一次派发也删了"))
+		out = dtDecode(t, dtDelete(t, e, "engineer-1", dispatch1, "first dispatch also deleted"))
 		if out.Item.Assignee != nil {
 			t.Errorf("response assignee after deleting all dispatches = %v, want nil", out.Item.Assignee)
 		}
@@ -1091,9 +1091,9 @@ func TestDeleteAssignsCopiesFromRemainingEvents(t *testing.T) {
 		e.f.clock.Advance(time.Minute)
 		started := dtEvent(t, e, "engineer-1", newEvent{Item: unit, Event: EventStarted, Branch: "feature/only"})
 
-		out := dtDecode(t, dtDelete(t, e, "engineer-1", started, "开工登记错了"))
+		out := dtDecode(t, dtDelete(t, e, "engineer-1", started, "start recorded by mistake"))
 		if out.Item.Branch != nil || out.Item.Status != EventCreated.Label() {
-			t.Errorf("response after deleting only started = branch %v status %q, want nil and 已建立", out.Item.Branch, out.Item.Status)
+			t.Errorf("response after deleting only started = branch %v status %q, want nil and Created", out.Item.Branch, out.Item.Status)
 		}
 		if row := e.row(unit); row.Branch != "" {
 			t.Errorf("stored branch after deleting only started = %q, want empty", row.Branch)
@@ -1110,7 +1110,7 @@ func TestDeleteAssignsCopiesFromRemainingEvents(t *testing.T) {
 		e.f.clock.Advance(time.Minute)
 		started2 := dtEvent(t, e, "engineer-1", newEvent{Item: unit, Event: EventStarted, Branch: "feature/two"})
 
-		out := dtDecode(t, dtDelete(t, e, "engineer-1", started2, "第二次开工错了"))
+		out := dtDecode(t, dtDelete(t, e, "engineer-1", started2, "second start wrong"))
 		if out.Item.Branch == nil || *out.Item.Branch != "feature/one" {
 			t.Errorf("response branch after deleting latest started = %v, want feature/one", out.Item.Branch)
 		}
@@ -1163,7 +1163,7 @@ func TestDeleteMergesAdjacentDurations(t *testing.T) {
 	e.f.clock.Advance(time.Minute)
 	baseline := e.lastSeq()
 
-	out := dtDecode(t, dtDelete(t, e, "engineer-1", started, "开工登记错了"))
+	out := dtDecode(t, dtDelete(t, e, "engineer-1", started, "start recorded by mistake"))
 	if out.Duplicate || out.Item.Status != EventApproved.Label() || out.Item.Branch != nil {
 		t.Errorf("delete started response = %+v, want approved with no branch", out.Item)
 	}
@@ -1261,16 +1261,16 @@ func TestDeleteBoardedRemovesMetricsAndSegments(t *testing.T) {
 	e.f.clock.Advance(time.Minute)
 	baseline := e.lastSeq()
 
-	out := dtDecode(t, dtDelete(t, e, "engineer-1", boarded, "上车登记错了"))
+	out := dtDecode(t, dtDelete(t, e, "engineer-1", boarded, "boarding recorded by mistake"))
 	if out.Duplicate || out.Item.ID != int64(unit) || out.Item.Status != EventApproved.Label() {
-		t.Errorf("delete boarded item = %+v, want unit %d at 已批准", out.Item, unit)
+		t.Errorf("delete boarded item = %+v, want unit %d at Approved", out.Item, unit)
 	}
 	if out.Item.Branch == nil || *out.Item.Branch != "feature/x" {
 		t.Errorf("delete boarded branch = %v, want feature/x", out.Item.Branch)
 	}
 	row := dtEventRow(t, e, boarded)
 	if row.DeletedAt == nil || !row.DeletedAt.Equal(deleteAt) || row.DeletedBy == nil || *row.DeletedBy != engineer ||
-		row.DeleteReason != "上车登记错了" {
+		row.DeleteReason != "boarding recorded by mistake" {
 		t.Errorf("boarded row deletion fields = %+v, want deleted at %v by engineer-1", row, deleteAt)
 	}
 	if segments := dtSegmentsOf(t, e, boarded); len(segments) != 0 {
@@ -1341,7 +1341,7 @@ func TestDeleteKeepsOriginalChangeAndDuplicateRetry(t *testing.T) {
 	deleteAt := e.f.clock.Now().Add(time.Minute)
 	e.f.clock.Advance(time.Minute)
 
-	first := dtDecode(t, dtDelete(t, e, "engineer-1", submitted, "提交写错了"))
+	first := dtDecode(t, dtDelete(t, e, "engineer-1", submitted, "submission wrong"))
 	if first.Duplicate || first.Item.Status != EventStarted.Label() {
 		t.Errorf("first delete response = item %+v duplicate=%t, want started and not duplicate", first.Item, first.Duplicate)
 	}
@@ -1369,7 +1369,7 @@ func TestDeleteKeepsOriginalChangeAndDuplicateRetry(t *testing.T) {
 	seqAfterFirst := e.lastSeq()
 
 	e.f.clock.Advance(5 * time.Minute)
-	second := dtDecode(t, dtDelete(t, e, "architect-a", submitted, "另一个原因"))
+	second := dtDecode(t, dtDelete(t, e, "architect-a", submitted, "another reason"))
 	if !second.Duplicate {
 		t.Fatal("second delete returned duplicate = false, want true")
 	}
@@ -1385,9 +1385,9 @@ func TestDeleteKeepsOriginalChangeAndDuplicateRetry(t *testing.T) {
 		t.Errorf("duplicate delete item JSON = %s, want %s", secondJSON, firstJSON)
 	}
 	row := dtEventRow(t, e, submitted)
-	if row.DeleteReason != "提交写错了" || row.DeletedBy == nil || *row.DeletedBy != engineer ||
+	if row.DeleteReason != "submission wrong" || row.DeletedBy == nil || *row.DeletedBy != engineer ||
 		row.DeletedAt == nil || !row.DeletedAt.Equal(deleteAt) {
-		t.Errorf("retried delete changed row to reason %q by %v at %v, want 提交写错了 by engineer-1 at %v",
+		t.Errorf("retried delete changed row to reason %q by %v at %v, want submission wrong by engineer-1 at %v",
 			row.DeleteReason, row.DeletedBy, row.DeletedAt, deleteAt)
 	}
 	if got := e.lastSeq(); got != seqAfterFirst {
@@ -1419,7 +1419,7 @@ func TestDeleteDoesNotMovePositionsAndBackfillShiftsDeletedEvent(t *testing.T) {
 	for _, row := range before {
 		beforePositions[row.ID] = row.Position
 	}
-	dtDecode(t, dtDelete(t, e, "engineer-1", started, "开工登记错了"))
+	dtDecode(t, dtDelete(t, e, "engineer-1", started, "start recorded by mistake"))
 	afterDelete := e.events(unit)
 	if len(afterDelete) != len(before) {
 		t.Fatalf("event count after delete = %d, want %d", len(afterDelete), len(before))
@@ -1468,7 +1468,7 @@ func TestDeleteWakesLanding(t *testing.T) {
 		if err := w.require(ctx); err != nil {
 			return err
 		}
-		if _, _, err := e.f.svc.deleteEventInTx(w, ledgerDeleteInput{Event: int64(submitted), Reason: "提交登记错了"}); err != nil {
+		if _, _, err := e.f.svc.deleteEventInTx(w, ledgerDeleteInput{Event: int64(submitted), Reason: "submission recorded by mistake"}); err != nil {
 			return err
 		}
 		ws := w.st()
@@ -1491,7 +1491,7 @@ func TestDeleteWakesLanding(t *testing.T) {
 		if requireErr := w.require(ctx); requireErr != nil {
 			return requireErr
 		}
-		_, duplicate, deleteErr := e.f.svc.deleteEventInTx(w, ledgerDeleteInput{Event: int64(submitted), Reason: "另一个原因"})
+		_, duplicate, deleteErr := e.f.svc.deleteEventInTx(w, ledgerDeleteInput{Event: int64(submitted), Reason: "another reason"})
 		if deleteErr != nil {
 			return deleteErr
 		}
@@ -1622,7 +1622,7 @@ func TestDeleteResponseShape(t *testing.T) {
 	e.f.clock.Advance(time.Minute)
 	approved := dtEvent(t, e, "architect-a", newEvent{Item: unit, Event: EventApproved, Commit: "abcdef1"})
 
-	res := dtDelete(t, e, "engineer-1", approved, "批准登记错了")
+	res := dtDelete(t, e, "engineer-1", approved, "approved recorded by mistake")
 	out := dtDecode(t, res)
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(res.Body, &raw); err != nil {
@@ -1701,7 +1701,7 @@ func TestDeleteFailEachWrite(t *testing.T) {
 		e.f.clock.Advance(time.Minute)
 		approved := dtEvent(t, e, "architect-a", newEvent{Item: unit13, Event: EventApproved, Commit: "abcdef1"})
 		baseline := e.lastSeq()
-		args := map[string]any{"event": int64(approved), "reason": "批准登记错了"}
+		args := map[string]any{"event": int64(approved), "reason": "approved recorded by mistake"}
 
 		do := func() error {
 			res := e.f.call(t, "engineer-1", "delete", args)
@@ -1713,7 +1713,7 @@ func TestDeleteFailEachWrite(t *testing.T) {
 		dbtest.FailEachWrite(t, e.f.db, e.f.fault, do)
 
 		row := dtEventRow(t, e, approved)
-		if row.DeletedAt == nil || row.DeleteReason != "批准登记错了" {
+		if row.DeletedAt == nil || row.DeleteReason != "approved recorded by mistake" {
 			t.Fatalf("approved event after FailEachWrite = %+v, want deleted", row)
 		}
 		items, err := e.f.svc.loadItems(e.f.db, unit13)
@@ -1765,7 +1765,7 @@ func TestDeleteFailEachWrite(t *testing.T) {
 			t.Fatalf("creating reported metric: %v", err)
 		}
 		baseline := e.lastSeq()
-		args := map[string]any{"event": int64(boarded), "reason": "上车登记错了"}
+		args := map[string]any{"event": int64(boarded), "reason": "boarding recorded by mistake"}
 
 		do := func() error {
 			res := e.f.call(t, "engineer-1", "delete", args)
@@ -1777,7 +1777,7 @@ func TestDeleteFailEachWrite(t *testing.T) {
 		dbtest.FailEachWrite(t, e.f.db, e.f.fault, do)
 
 		row := dtEventRow(t, e, boarded)
-		if row.DeletedAt == nil || row.DeleteReason != "上车登记错了" {
+		if row.DeletedAt == nil || row.DeleteReason != "boarding recorded by mistake" {
 			t.Fatalf("boarded event after FailEachWrite = %+v, want deleted", row)
 		}
 		if segments := dtSegmentsOf(t, e, boarded); len(segments) != 0 {
@@ -1829,7 +1829,7 @@ func TestDeleteResponseInWriteTransaction(t *testing.T) {
 			tx.AddError(errors.New("injected post-commit read failure"))
 		})
 
-		res := dtDelete(t, e, "architect-a", dispatched, "派发登记错了")
+		res := dtDelete(t, e, "architect-a", dispatched, "dispatch recorded by mistake")
 		armed.Store(false)
 		out := dtDecode(t, res)
 		if out.Item.ID != int64(unit) || out.Item.Status != EventCreated.Label() {
@@ -1839,7 +1839,7 @@ func TestDeleteResponseInWriteTransaction(t *testing.T) {
 			t.Error("delete read after its write transaction")
 		}
 		row := dtEventRow(t, e, dispatched)
-		if row.DeletedAt == nil || row.DeleteReason != "派发登记错了" {
+		if row.DeletedAt == nil || row.DeleteReason != "dispatch recorded by mistake" {
 			t.Fatalf("dispatched row = %+v, want deleted with reason", row)
 		}
 	})
@@ -1869,7 +1869,7 @@ func TestDeleteResponseInWriteTransaction(t *testing.T) {
 			changed.Store(true)
 		})
 
-		res := dtDelete(t, e, "architect-a", dispatched, "派发登记错了")
+		res := dtDelete(t, e, "architect-a", dispatched, "dispatch recorded by mistake")
 		armed.Store(false)
 		out := dtDecode(t, res)
 		if out.Item.Title != "original title" {

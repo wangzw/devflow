@@ -28,27 +28,27 @@ var ledgerRaiseDocument []byte
 var ledgerResolveDocument []byte
 
 type ledgerRaiseInput struct {
-	Project        *string   `json:"project" description:"项目全名；用来解释 #41；没有写 item 时是登记所属的项目，不写时用会话的默认项目；与 item 的项目不符时返回 invalid-argument"`
-	Item           *string   `json:"item" description:"所属条目，可写 12、#41、example/app#41 三种形式；#41 指 project 所指的项目，没有写 project 时是会话的默认项目；不写时待定事项只属于项目"`
-	Kind           string    `json:"kind" required:"true" description:"待定事项的种类：decision 要用户决定，blocker 只有用户能解决"`
-	Question       string    `json:"question" required:"true" description:"要决定或解决什么"`
-	Context        string    `json:"context" required:"true" description:"背景"`
-	Options        *[]string `json:"options" description:"选项"`
-	Recommendation *string   `json:"recommendation" description:"建议"`
+	Project        *string   `json:"project" description:"Project full name; used to interpret #41; when item is omitted, the project the item is registered in; defaults to the session's default project; returns invalid-argument when it does not match the item's project"`
+	Item           *string   `json:"item" description:"Owning item, in one of three forms: 12, #41 or example/app#41; #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, the pending item belongs to the project only"`
+	Kind           string    `json:"kind" required:"true" description:"Pending item kind: decision for a user decision, blocker for something only the user can resolve"`
+	Question       string    `json:"question" required:"true" description:"What needs to be decided or resolved"`
+	Context        string    `json:"context" required:"true" description:"Context"`
+	Options        *[]string `json:"options" description:"Options"`
+	Recommendation *string   `json:"recommendation" description:"Recommendation"`
 }
 
 type ledgerRaiseOutput struct {
-	ID int64 `json:"id" description:"待定事项编号"`
+	ID int64 `json:"id" description:"Pending item ID"`
 }
 
 type ledgerResolveInput struct {
-	Pending    int64  `json:"pending" required:"true" description:"待定事项的编号"`
-	Resolution string `json:"resolution" required:"true" description:"用户的答复，或者怎样解决的"`
+	Pending    int64  `json:"pending" required:"true" description:"Pending item ID"`
+	Resolution string `json:"resolution" required:"true" description:"The user's answer or how it was resolved"`
 }
 
 type ledgerResolveOutput struct {
-	ID         int64     `json:"id" description:"待定事项编号"`
-	ResolvedAt time.Time `json:"resolved_at" description:"登记结果的时刻"`
+	ID         int64     `json:"id" description:"Pending item ID"`
+	ResolvedAt time.Time `json:"resolved_at" description:"Time the result was recorded"`
 }
 
 func raiseTool() tool {
@@ -56,17 +56,17 @@ func raiseTool() tool {
 		"ledger.raise",
 		http.MethodPost,
 		"/ledger/raise",
-		"登记待定事项",
-		"登记一个等用户决定或只有用户能解决的待定事项；同一会话对没有结果的待定事项重复登记相同内容时返回原来的编号，已有结果的另记一条。",
+		"Register a pending item",
+		"Register a pending item waiting for a user decision or something only the user can resolve. When the same session registers identical content for an unresolved pending item, the original ID is returned; if it already has a result, a new one is recorded.",
 		&speedhttp.RequestBody{
 			MediaType:   "application/json",
-			Description: "要登记的待定事项。",
+			Description: "Pending item to register.",
 			Required:    true,
 			Name:        "ledgerRaiseBody",
 		},
 		speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 			Status:      http.StatusOK,
-			Description: "待定事项的编号。",
+			Description: "Pending item ID.",
 			Body:        &speedhttp.Body{MediaType: "application/json"},
 		}),
 		speedhttp.Public(),
@@ -93,17 +93,17 @@ func resolveTool() tool {
 		"ledger.resolve",
 		http.MethodPost,
 		"/ledger/resolve",
-		"登记待定事项的结果",
-		"登记待定事项的结果；已有相同结果时返回原来的结果，已有另一个结果时返回错误。",
+		"Record a pending item result",
+		"Record the result of a pending item; an identical existing result returns the original result, and a different existing result returns an error.",
 		&speedhttp.RequestBody{
 			MediaType:   "application/json",
-			Description: "待定事项和它的结果。",
+			Description: "Pending item and its result.",
 			Required:    true,
 			Name:        "ledgerResolveBody",
 		},
 		speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 			Status:      http.StatusOK,
-			Description: "待定事项编号和登记结果的时刻。",
+			Description: "Pending item ID and time the result was recorded.",
 			Body:        &speedhttp.Body{MediaType: "application/json"},
 		}),
 		speedhttp.Public(),
@@ -126,7 +126,7 @@ func resolveTool() tool {
 }
 
 func pendingOptionPrefix(index int) string {
-	return fmt.Sprintf("第 %d 项（options[%d]）", index+1, index)
+	return fmt.Sprintf("option %d (options[%d])", index+1, index)
 }
 
 func encodePendingOptions(options []string) (string, error) {
@@ -157,7 +157,7 @@ func (s *service) recordScope(ctx context.Context, tx *gorm.DB, itemRef, project
 		return 0, 0, err
 	}
 	if project.ID == 0 {
-		return 0, 0, apperr.New(apperr.UnknownProject, "项目没有登记")
+		return 0, 0, apperr.New(apperr.UnknownProject, "project is not registered")
 	}
 	return project.ID, 0, nil
 }
@@ -170,23 +170,23 @@ func (s *service) raisePending(ctx context.Context, in ledgerRaiseInput) (ledger
 			return err
 		}
 		if strings.TrimSpace(in.Kind) == "" {
-			return apperr.New(apperr.InvalidArgument, "缺少必填字段 kind")
+			return apperr.New(apperr.InvalidArgument, "missing required field kind")
 		}
 		if in.Kind != PendingDecision && in.Kind != PendingBlocker {
-			return apperr.New(apperr.InvalidArgument, "kind 必须是 decision 或 blocker 之一，收到 %q", in.Kind)
+			return apperr.New(apperr.InvalidArgument, "kind must be decision or blocker, got %q", in.Kind)
 		}
 		if strings.TrimSpace(in.Question) == "" {
-			return apperr.New(apperr.InvalidArgument, "缺少必填字段 question")
+			return apperr.New(apperr.InvalidArgument, "missing required field question")
 		}
 		if strings.TrimSpace(in.Context) == "" {
-			return apperr.New(apperr.InvalidArgument, "缺少必填字段 context")
+			return apperr.New(apperr.InvalidArgument, "missing required field context")
 		}
 		var options []string
 		if in.Options != nil {
 			options = *in.Options
 			for i, option := range options {
 				if strings.TrimSpace(option) == "" {
-					return apperr.New(apperr.InvalidArgument, "%s不能为空", pendingOptionPrefix(i))
+					return apperr.New(apperr.InvalidArgument, "%s cannot be empty", pendingOptionPrefix(i))
 				}
 			}
 		}
@@ -268,12 +268,12 @@ func (s *service) resolvePending(ctx context.Context, in ledgerResolveInput) (le
 		}
 		if in.Pending <= 0 {
 			if in.Pending == 0 {
-				return apperr.New(apperr.InvalidArgument, "缺少必填字段 pending")
+				return apperr.New(apperr.InvalidArgument, "missing required field pending")
 			}
-			return apperr.New(apperr.InvalidArgument, "pending 必须大于零，收到 %d", in.Pending)
+			return apperr.New(apperr.InvalidArgument, "pending must be greater than zero, got %d", in.Pending)
 		}
 		if strings.TrimSpace(in.Resolution) == "" {
-			return apperr.New(apperr.InvalidArgument, "缺少必填字段 resolution")
+			return apperr.New(apperr.InvalidArgument, "missing required field resolution")
 		}
 
 		var rows []pendingRow
@@ -281,7 +281,7 @@ func (s *service) resolvePending(ctx context.Context, in ledgerResolveInput) (le
 			return fmt.Errorf("ledger: loading pending item %d: %w", in.Pending, err)
 		}
 		if len(rows) == 0 {
-			return apperr.New(apperr.NotFound, "待定事项 %d 不存在", in.Pending)
+			return apperr.New(apperr.NotFound, "pending item %d does not exist", in.Pending)
 		}
 		row := rows[0]
 		if row.ResolvedAt != nil {
@@ -341,7 +341,7 @@ func (s *service) pendingAlreadyResolvedError(tx *gorm.DB, row pendingRow) error
 		resolvedAt = *row.ResolvedAt
 	}
 	return apperr.New(apperr.AlreadyResolved,
-		"待定事项 %d 已有结果 %q，由会话 %s 在 %s 登记",
+		"pending item %d already has result %q, recorded by session %s at %s",
 		row.ID, row.Resolution, name, clock.Local(resolvedAt).Format(time.RFC3339))
 }
 
@@ -383,7 +383,7 @@ func (s *service) PendingSpans(tx *gorm.DB, id ItemID, since time.Time) ([]Span,
 		return nil, fmt.Errorf("ledger: loading item %d: %w", id, err)
 	}
 	if len(items) == 0 {
-		return nil, apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+		return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
 	}
 
 	var rows []pendingRow

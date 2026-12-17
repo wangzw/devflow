@@ -58,7 +58,7 @@ func loadTestUseProjects(f *fixture) {
 	f.external.GetFn = func(tx *gorm.DB, id external.ProjectID) (external.Project, error) {
 		project, ok := f.external.projectByID(id)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 		}
 		return project, nil
 	}
@@ -119,11 +119,11 @@ func TestLoadGetAndByIssue(t *testing.T) {
 	base := time.Date(2026, 1, 2, 5, 0, 0, 0, time.UTC)
 
 	task := loadTestAddItem(t, f, itemRow{
-		ProjectID: one, Kind: KindTask, Title: "任务甲", Issue: loadTestIntPtr(7),
+		ProjectID: one, Kind: KindTask, Title: "Task A", Issue: loadTestIntPtr(7),
 	})
 	loadTestAddEvent(t, f, eventRow{ItemID: task, Position: 1, At: base, Event: EventCreated})
 	unit := loadTestAddItem(t, f, itemRow{
-		ProjectID: two, Kind: KindUnit, Title: "单元乙", Issue: loadTestIntPtr(7),
+		ProjectID: two, Kind: KindUnit, Title: "Unit B", Issue: loadTestIntPtr(7),
 	})
 	loadTestAddEvent(t, f, eventRow{ItemID: unit, Position: 1, At: base.Add(time.Minute), Event: EventCreated})
 
@@ -131,7 +131,7 @@ func TestLoadGetAndByIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get(task): %v", err)
 	}
-	if got.ID != task || got.Project != one || got.Kind != KindTask || got.Title != "任务甲" ||
+	if got.ID != task || got.Project != one || got.Kind != KindTask || got.Title != "Task A" ||
 		got.Issue != 7 || got.Status != EventCreated || !got.StatusAt.Equal(base) {
 		t.Errorf("Get(task) = %+v", got)
 	}
@@ -186,14 +186,14 @@ func TestLoadItemsOrderAndDerivation(t *testing.T) {
 	base := time.Date(2026, 1, 2, 6, 0, 0, 0, time.UTC)
 
 	task := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindTask, Title: "任务", Owner: loadTestSessionPtr(owner),
+		ProjectID: project, Kind: KindTask, Title: "Task", Owner: loadTestSessionPtr(owner),
 	})
 	unit := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "单元",
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Unit",
 		Owner: loadTestSessionPtr(owner),
 	})
 	work := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "工作项",
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "Work item",
 	})
 
 	loadTestAddEvent(t, f, eventRow{ItemID: task, Position: 1, At: base, Event: EventCreated})
@@ -226,7 +226,7 @@ func TestLoadItemsOrderAndDerivation(t *testing.T) {
 	}
 
 	w := items[0]
-	if w.Kind != KindWorkItem || w.Parent != unit || w.Title != "工作项" || w.Issue != 0 ||
+	if w.Kind != KindWorkItem || w.Parent != unit || w.Title != "Work item" || w.Issue != 0 ||
 		w.Owner != owner || w.Assignee != engineer || w.Status != EventCreated ||
 		!w.StatusAt.Equal(base) || w.Ended || !w.Dispatched || w.Branch != "" {
 		t.Errorf("work item = %+v", w)
@@ -275,20 +275,20 @@ func TestLoadBookClosureAndDerive(t *testing.T) {
 	project := f.external.addProject("example/app")
 	base := time.Date(2026, 1, 2, 7, 0, 0, 0, time.UTC)
 
-	task := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindTask, Title: "任务"})
+	task := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindTask, Title: "Task"})
 	unit1 := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "单元一",
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Unit 1",
 	})
 	unit2 := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "单元二",
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Unit 2",
 	})
-	unit3 := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "单元三"})
-	unit4 := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "单元四"})
+	unit3 := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Unit 3"})
+	unit4 := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Unit 4"})
 	work1 := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit1), Title: "工作项一",
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit1), Title: "Work item 1",
 	})
 	work2 := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit2), Title: "工作项二",
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit2), Title: "Work item 2",
 	})
 
 	for _, row := range []eventRow{
@@ -303,13 +303,13 @@ func TestLoadBookClosureAndDerive(t *testing.T) {
 		loadTestAddEvent(t, f, row)
 	}
 	loadTestAddDependency(t, f, dependencyRow{
-		ItemID: work1, DependsOn: work2, Until: EventApproved, Blocks: StepStart, Reason: "等工作项二",
+		ItemID: work1, DependsOn: work2, Until: EventApproved, Blocks: StepStart, Reason: "wait for work item 2",
 	})
 	loadTestAddDependency(t, f, dependencyRow{
-		ItemID: unit2, DependsOn: unit3, Until: EventStarted, Blocks: StepStart, Reason: "等单元三",
+		ItemID: unit2, DependsOn: unit3, Until: EventStarted, Blocks: StepStart, Reason: "wait for unit 3",
 	})
 	loadTestAddDependency(t, f, dependencyRow{
-		ItemID: unit3, DependsOn: unit4, Until: EventStarted, Blocks: StepStart, Reason: "等单元四",
+		ItemID: unit3, DependsOn: unit4, Until: EventStarted, Blocks: StepStart, Reason: "wait for unit 4",
 	})
 
 	b, err := f.svc.loadBook(f.db, task, unit1, work1)
@@ -364,12 +364,12 @@ func TestLoadBookUnmetSince(t *testing.T) {
 	project := f.external.addProject("example/app")
 	base := time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC)
 
-	unit := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "等待的单元"})
-	other := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "被等的单元"})
+	unit := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Waiting unit"})
+	other := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Waited unit"})
 	loadTestAddEvent(t, f, eventRow{ItemID: unit, Position: 1, At: base, Event: EventCreated})
 	loadTestAddEvent(t, f, eventRow{ItemID: other, Position: 1, At: base, Event: EventCreated})
 	loadTestAddDependency(t, f, dependencyRow{
-		ItemID: unit, DependsOn: other, Until: EventSubmitted, Blocks: StepStart, Reason: "等送审",
+		ItemID: unit, DependsOn: other, Until: EventSubmitted, Blocks: StepStart, Reason: "wait for submission",
 	})
 
 	startData, _ := json.Marshal(DependencyData{Step: StepStart, CausedByItem: other})

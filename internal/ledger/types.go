@@ -70,7 +70,7 @@ type Item struct {
 	Kind          Kind               // item kind.
 	Title         string             // item title.
 	Issue         int                // issue number; zero when there is no issue.
-	Branch        string             // working branch.
+	Branch        string             // work branch.
 	Owner         session.SessionID  // zero when none.
 	Assignee      session.SessionID  // zero when none; work items use their unit's.
 	Status        Event              // most recent event that changed status.

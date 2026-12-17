@@ -41,13 +41,13 @@ func newPTEnv(t *testing.T) *ptEnv {
 		if p, ok := f.external.projectByID(id); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 	}
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		if p, ok := f.external.projectByName(name); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 	}
 	return &ptEnv{t: t, f: f, project: project}
 }

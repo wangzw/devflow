@@ -151,7 +151,7 @@ func TestToolFragmentsRequiredAndDescriptions(t *testing.T) {
 	checkRefDescription := func(fragment, schemaName, property string) {
 		t.Helper()
 		desc := getSchema(fragment, schemaName).Properties[property].Description
-		for _, want := range []string{"12", "#41", "example/app#41", "会话的默认项目"} {
+		for _, want := range []string{"12", "#41", "example/app#41", "session's default project"} {
 			if !strings.Contains(desc, want) {
 				t.Errorf("%s %s.%s description = %q, does not contain %q", fragment, schemaName, property, desc, want)
 			}
@@ -167,7 +167,7 @@ func TestToolFragmentsRequiredAndDescriptions(t *testing.T) {
 	checkUntilDescription := func(fragment, schemaName string) {
 		t.Helper()
 		desc := getSchema(fragment, schemaName).Properties["until"].Description
-		for _, want := range []string{"任务", "单元", "工作项", "started", "submitted", "approved", "boarded", "landed", "completed"} {
+		for _, want := range []string{"Task", "Unit", "Work item", "started", "submitted", "approved", "boarded", "landed", "completed"} {
 			if !strings.Contains(desc, want) {
 				t.Errorf("%s %s.until description = %q, does not contain %q", fragment, schemaName, desc, want)
 			}
@@ -178,7 +178,7 @@ func TestToolFragmentsRequiredAndDescriptions(t *testing.T) {
 	checkUntilDescription("ledger.update", "ledgerUpdateRemoveDependency")
 	for _, pair := range [][2]string{{"ledger.create", "ledgerDependencyInput"}, {"ledger.update", "ledgerDependencyInput"}} {
 		desc := getSchema(pair[0], pair[1]).Properties["blocks"].Description
-		for _, want := range []string{"start", "board", "单元"} {
+		for _, want := range []string{"start", "board", "Unit"} {
 			if !strings.Contains(desc, want) {
 				t.Errorf("%s %s.blocks description = %q, does not contain %q", pair[0], pair[1], desc, want)
 			}

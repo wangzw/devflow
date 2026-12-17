@@ -35,34 +35,34 @@
         "additionalProperties": false,
         "properties": {
           "choice": {
-            "description": "选了哪个",
+            "description": "Chosen option",
             "type": "string"
           },
           "item": {
-            "description": "条目引用，可写 12、#41、example/app#41 三种形式；#41 指 project 所指的项目，没有写 project 时是会话的默认项目；不写时决定只属于项目",
+            "description": "Item reference in one of three forms: 12, #41 or example/app#41; #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, the decision belongs to the project only",
             "type": "string"
           },
           "options": {
-            "description": "有哪些选项，至少一个",
+            "description": "Available options, at least one",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "project": {
-            "description": "项目全名；用来解释 #41；没有写 item 时是登记所属的项目，不写时用会话的默认项目；与 item 的项目不符时返回 invalid-argument",
+            "description": "Project full name; used to interpret #41; when item is omitted, the project the item is registered in; defaults to the session's default project; returns invalid-argument when it does not match the item's project",
             "type": "string"
           },
           "question": {
-            "description": "决定的是什么问题",
+            "description": "Question being decided",
             "type": "string"
           },
           "reason": {
-            "description": "理由",
+            "description": "Reason",
             "type": "string"
           },
           "undo": {
-            "description": "怎样撤销",
+            "description": "How to undo",
             "type": "string"
           }
         },
@@ -78,7 +78,7 @@
       "ledgerDecideOutput": {
         "properties": {
           "id": {
-            "description": "决策编号",
+            "description": "Decision ID",
             "format": "int64",
             "type": "integer"
           }
@@ -95,7 +95,7 @@
   "paths": {
     "/ledger/decide": {
       "post": {
-        "description": "登记决定的问题、选项、选择、理由和撤销的办法，可以属于一个条目或者只属于项目。同一个会话重复登记相同内容时返回原来的编号。",
+        "description": "Record a decision's question, options, choice, reason and undo method; it may belong to an item or only to the project. When the same session registers identical content again, the original ID is returned.",
         "operationId": "ledger.decide",
         "requestBody": {
           "content": {
@@ -105,7 +105,7 @@
               }
             }
           },
-          "description": "要登记的决策。",
+          "description": "Decision to record.",
           "required": true
         },
         "responses": {
@@ -117,7 +117,7 @@
                 }
               }
             },
-            "description": "决策的编号。"
+            "description": "Decision ID."
           },
           "400": {
             "content": {
@@ -127,7 +127,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -137,7 +137,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -147,7 +147,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -157,7 +157,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "413": {
             "content": {
@@ -177,7 +177,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -187,7 +187,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -197,7 +197,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -207,11 +207,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "登记会话自己作的决定",
+        "summary": "Record a decision made by this session",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

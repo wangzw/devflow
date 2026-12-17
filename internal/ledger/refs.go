@@ -11,7 +11,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 )
 
-const itemRefForms = "条目引用可以写条目编号（如 12）、#issue（如 #41）或 项目#issue（如 example/app#41）"
+const itemRefForms = "an item reference can be an item number (such as 12), #issue (such as #41) or project#issue (such as example/app#41)"
 
 func (s *service) ResolveItem(ctx context.Context, tx *gorm.DB, ref, project string) (Item, error) {
 	var explicit external.ProjectID
@@ -77,13 +77,13 @@ func (s *service) ResolveItem(ctx context.Context, tx *gorm.DB, ref, project str
 			return Item{}, err
 		}
 		if len(items) != 1 {
-			return Item{}, apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+			return Item{}, apperr.New(apperr.NotFound, "item %d does not exist", id)
 		}
 		item = items[0]
 	}
 
 	if explicit != 0 && item.Project != explicit {
-		return Item{}, apperr.New(apperr.InvalidArgument, "条目 %d 不属于项目 %s", item.ID, projectName)
+		return Item{}, apperr.New(apperr.InvalidArgument, "item %d does not belong to project %s", item.ID, projectName)
 	}
 	return item, nil
 }
@@ -128,5 +128,5 @@ func parseItemRefDigits(text string) (string, bool) {
 }
 
 func invalidItemRef(ref string) error {
-	return apperr.New(apperr.InvalidArgument, "条目引用 %q 的写法不对，%s", ref, itemRefForms)
+	return apperr.New(apperr.InvalidArgument, "item reference %q is malformed; %s", ref, itemRefForms)
 }

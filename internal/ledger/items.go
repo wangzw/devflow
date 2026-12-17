@@ -21,35 +21,35 @@ import (
 )
 
 type ledgerCreateInput struct {
-	Project *string                 `json:"project" description:"项目全名；不写时是会话的默认项目"`
-	Items   []ledgerCreateItemInput `json:"items" required:"true" description:"要登记的条目"`
+	Project *string                 `json:"project" description:"Project full name; defaults to the session's default project"`
+	Items   []ledgerCreateItemInput `json:"items" required:"true" description:"Items to register"`
 }
 
 type ledgerCreateItemInput struct {
-	Kind      string                   `json:"kind" required:"true" description:"条目种类：task、unit 或 work-item"`
-	Title     string                   `json:"title" required:"true" description:"标题"`
-	Parent    *string                  `json:"parent" description:"上级条目，写条目引用（如 12、#41、example/app#41）；工作项必填；#41 指本次调用 project 所指的项目，没有 project 参数或没有写时指会话的默认项目"`
-	Issue     *int                     `json:"issue" description:"issue 编号，整数；工作项不能写"`
-	DependsOn *[]ledgerDependencyInput `json:"depends_on" description:"依赖；只有单元和工作项能写"`
+	Kind      string                   `json:"kind" required:"true" description:"Item kind: task, unit or work-item"`
+	Title     string                   `json:"title" required:"true" description:"Title"`
+	Parent    *string                  `json:"parent" description:"Parent item, written as an item reference (such as 12, #41 or example/app#41); required for work items; #41 refers to the project given in project for this call, or the session's default project when project is not given or omitted"`
+	Issue     *int                     `json:"issue" description:"Issue number as an integer; not allowed for work items"`
+	DependsOn *[]ledgerDependencyInput `json:"depends_on" description:"Dependencies; only units and work items can have them"`
 }
 
 type ledgerCreateOutput struct {
-	Items []ledgerCreateItem `json:"items" description:"登记的条目，次序与输入相同"`
+	Items []ledgerCreateItem `json:"items" description:"Registered items, in input order"`
 }
 
 type ledgerCreateItem struct {
-	ID        int64          `json:"id" description:"条目编号"`
-	Kind      Kind           `json:"kind" description:"条目种类"`
-	Title     string         `json:"title" description:"标题"`
-	Issue     *string        `json:"issue" nullable:"true" description:"所属项目的 issue；没有时为 null"`
-	Status    string         `json:"status" description:"状态的显示名"`
-	Parent    *int64         `json:"parent" nullable:"true" description:"上级条目编号；没有时为 null"`
-	Owner     *string        `json:"owner" nullable:"true" description:"owner 的会话名；没有时为 null"`
-	Assignee  *string        `json:"assignee" nullable:"true" description:"assignee 的会话名；没有时为 null"`
-	Branch    *string        `json:"branch" nullable:"true" description:"工作分支；没有时为 null"`
-	StatusAt  time.Time      `json:"status_at" description:"当前状态的时刻"`
-	Blocked   *ledgerBlocked `json:"blocked" nullable:"true" description:"正被哪一步的依赖挡住；没有时为 null"`
-	Duplicate bool           `json:"duplicate" description:"为真表示返回的是原来的条目，没有新建，写的依赖也没有登记"`
+	ID        int64          `json:"id" description:"Item ID"`
+	Kind      Kind           `json:"kind" description:"Item kind"`
+	Title     string         `json:"title" description:"Title"`
+	Issue     *string        `json:"issue" nullable:"true" description:"Issue in the project; null when none"`
+	Status    string         `json:"status" description:"Display name of the status"`
+	Parent    *int64         `json:"parent" nullable:"true" description:"Parent item ID; null when none"`
+	Owner     *string        `json:"owner" nullable:"true" description:"Session name of the owner; null when none"`
+	Assignee  *string        `json:"assignee" nullable:"true" description:"Session name of the assignee; null when none"`
+	Branch    *string        `json:"branch" nullable:"true" description:"Work branch; null when none"`
+	StatusAt  time.Time      `json:"status_at" description:"Time of the current status"`
+	Blocked   *ledgerBlocked `json:"blocked" nullable:"true" description:"Step blocked by dependencies; null when none"`
+	Duplicate bool           `json:"duplicate" description:"True when the original item was returned, nothing was created and the dependencies in this request were not registered"`
 }
 
 func rejectUnknownJSONFields(data []byte, allowed ...string) error {
@@ -92,17 +92,17 @@ var createOperation = speedhttp.NewOperation[ledgerCreateInput, ledgerCreateOutp
 	"ledger.create",
 	http.MethodPost,
 	"/ledger/create",
-	"登记一批条目和依赖",
-	"一次登记任务、单元和工作项，连同它们之间的依赖。重复登记返回原来的条目，不新建，也不登记这次写的依赖。",
+	"Register a batch of items and dependencies",
+	"Register tasks, units and work items together with their dependencies. Repeated registration returns the original items without creating new ones or registering the dependencies in this request.",
 	&speedhttp.RequestBody{
 		MediaType:   "application/json",
-		Description: "要登记的条目和依赖。",
+		Description: "Items and dependencies to register.",
 		Required:    true,
 		Name:        "ledgerCreateBody",
 	},
 	speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 		Status:      http.StatusOK,
-		Description: "登记的条目，次序与输入相同。",
+		Description: "Registered items, in input order.",
 		Body:        &speedhttp.Body{MediaType: "application/json"},
 	}),
 	speedhttp.Public(),
@@ -195,11 +195,11 @@ func parseCreateKind(text string) (Kind, bool) {
 }
 
 func createItemPrefix(idx int) string {
-	return fmt.Sprintf("第 %d 项（items[%d]）", idx+1, idx)
+	return fmt.Sprintf("item %d (items[%d])", idx+1, idx)
 }
 
 func createDependencyPrefix(itemIdx, depIdx int) string {
-	return fmt.Sprintf("第 %d 项（items[%d]）的第 %d 条依赖（depends_on[%d]）",
+	return fmt.Sprintf("item %d (items[%d]) dependency %d (depends_on[%d])",
 		itemIdx+1, itemIdx, depIdx+1, depIdx)
 }
 
@@ -233,7 +233,7 @@ func (s *service) createItems(ctx context.Context, in ledgerCreateInput) (ledger
 
 func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInput) (ledgerCreateOutput, error) {
 	if len(in.Items) == 0 {
-		return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "items 不能为空")
+		return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "items cannot be empty")
 	}
 
 	projectName := ""
@@ -255,30 +255,30 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		kind, ok := parseCreateKind(raw.Kind)
 		if !ok {
 			if raw.Kind == "" {
-				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "%s缺少必填字段 kind", createItemPrefix(i))
+				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "%s is missing required field kind", createItemPrefix(i))
 			}
 			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-				"%skind 必须是 task、unit 或 work-item 之一，收到 %q", createItemPrefix(i), raw.Kind)
+				"%s kind must be task, unit or work-item, got %q", createItemPrefix(i), raw.Kind)
 		}
 		it.kind = kind
 		if strings.TrimSpace(raw.Title) == "" {
-			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "%s的 title 不能为空", createItemPrefix(i))
+			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument, "%s title cannot be empty", createItemPrefix(i))
 		}
 		it.title = raw.Title
 
 		if raw.Issue != nil {
 			if kind == KindWorkItem {
 				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-					"%s工作项不能写 issue", createItemPrefix(i))
+					"%s work items cannot set issue", createItemPrefix(i))
 			}
 			if *raw.Issue <= 0 {
 				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-					"%sissue 必须大于零，收到 %d", createItemPrefix(i), *raw.Issue)
+					"%s issue must be greater than zero, got %d", createItemPrefix(i), *raw.Issue)
 			}
 			it.issueValue = *raw.Issue
 			if prev, exists := batchByIssue[it.issueValue]; exists {
 				return ledgerCreateOutput{}, apperr.New(apperr.IssueTaken,
-					"issue #%d 已被同一批的第 %d 项（items[%d]，%s %q）使用，%s也写了它",
+					"issue #%d is already used by item %d in this batch (items[%d], %s %q); %s also set it",
 					it.issueValue, prev+1, prev, items[prev].kind.Label(), items[prev].title, createItemPrefix(i))
 			}
 			batchByIssue[it.issueValue] = i
@@ -286,11 +286,11 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 
 		if kind == KindTask && raw.Parent != nil {
 			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-				"%s是任务，不能写 parent", createItemPrefix(i))
+				"%s is a task and cannot set parent", createItemPrefix(i))
 		}
 		if kind == KindWorkItem && raw.Parent == nil {
 			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-				"%s缺少必填字段 parent", createItemPrefix(i))
+				"%s is missing required field parent", createItemPrefix(i))
 		}
 
 		if raw.DependsOn != nil {
@@ -298,10 +298,10 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 			if kind == KindTask {
 				issueText := ""
 				if it.issue != nil {
-					issueText = fmt.Sprintf("，issue #%d", it.issueValue)
+					issueText = fmt.Sprintf(", issue #%d", it.issueValue)
 				}
 				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-					"%s是任务（%q%s），不能写依赖（depends_on），依赖要写在它的单元上",
+					"%s is a task (%q%s) and cannot have dependencies (depends_on); write them on its units",
 					createItemPrefix(i), it.title, issueText)
 			}
 			it.deps = make([]dependencyInput, len(*raw.DependsOn))
@@ -319,23 +319,23 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		}
 		target, refErr := s.resolveCreateRef(w.tx, *it.parent, project, batchByIssue, items)
 		if refErr != nil {
-			return ledgerCreateOutput{}, appendErrorPrefix(refErr, createItemPrefix(i)+"的 parent：")
+			return ledgerCreateOutput{}, appendErrorPrefix(refErr, createItemPrefix(i)+" parent: ")
 		}
 		switch it.kind {
 		case KindUnit:
 			if target.kind != KindTask {
 				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-					"%s是单元，parent 必须是任务，写的是%s", createItemPrefix(i), target.kind.Label())
+					"%s is a unit whose parent must be a task, got %s", createItemPrefix(i), target.kind.Label())
 			}
 		case KindWorkItem:
 			if target.kind != KindUnit {
 				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-					"%s是工作项，parent 必须是单元，写的是%s", createItemPrefix(i), target.kind.Label())
+					"%s is a work item whose parent must be a unit, got %s", createItemPrefix(i), target.kind.Label())
 			}
 		}
 		if target.project != project.ID {
 			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-				"%s的 parent 必须属于同一个项目", createItemPrefix(i))
+				"%s parent must belong to the same project", createItemPrefix(i))
 		}
 		it.parentTarget = target
 		it.hasParent = true
@@ -360,7 +360,7 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 						it.existingItem = existing
 					} else {
 						return ledgerCreateOutput{}, apperr.New(apperr.IssueTaken,
-							"issue #%d 已经对应条目 %d（%s %q）",
+							"issue #%d already corresponds to item %d (%s %q)",
 							it.issueValue, existing.ID, existing.Kind.Label(), existing.Title)
 					}
 				}
@@ -392,7 +392,7 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		key := batchLookupKey{kind: it.kind, title: it.title, parent: it.parentKey}
 		if prev, exists := seenBatch[key]; exists {
 			return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-				"%s（%s %q）和第 %d 项（items[%d]）都是没有 issue 的条目，种类、标题和上级相同",
+				"%s (%s %q) and item %d (items[%d]) are both items without an issue with the same kind, title and parent",
 				createItemPrefix(i), it.kind.Label(), it.title, prev+1, prev)
 		}
 		seenBatch[key] = i
@@ -413,15 +413,15 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		for j, d := range it.deps {
 			if strings.TrimSpace(d.On) == "" {
 				return ledgerCreateOutput{}, apperr.New(apperr.InvalidArgument,
-					"%s缺少必填字段 on", createDependencyPrefix(i, j))
+					"%s is missing required field on", createDependencyPrefix(i, j))
 			}
 			target, err := s.resolveCreateRef(w.tx, d.On, project, batchByIssue, items)
 			if err != nil {
-				return ledgerCreateOutput{}, appendErrorPrefix(err, createDependencyPrefix(i, j)+"的 on：")
+				return ledgerCreateOutput{}, appendErrorPrefix(err, createDependencyPrefix(i, j)+" on: ")
 			}
 			onItem := createTargetItem(target, items, project.ID)
 			if err := checkDependency(waiter, onItem, d); err != nil {
-				return ledgerCreateOutput{}, appendErrorPrefix(err, createDependencyPrefix(i, j)+"：")
+				return ledgerCreateOutput{}, appendErrorPrefix(err, createDependencyPrefix(i, j)+": ")
 			}
 			if it.duplicate {
 				continue

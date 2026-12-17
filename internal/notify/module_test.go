@@ -775,18 +775,18 @@ func TestModuleStoredData(t *testing.T) {
 				Project: "example/app",
 				Item: &storedItem{
 					Kind:   ledger.KindUnit,
-					Title:  "配置截断时用默认值",
+					Title:  "Use default on truncation",
 					Issue:  "example/app#41",
-					Status: "已落地",
+					Status: "Landed",
 				},
 				Anomalies: []int64{7, 9},
 			},
-			want: `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"},"anomalies":[7,9]}`,
+			want: `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"anomalies":[7,9]}`,
 		},
 		{
 			name: "item without issue",
-			data: storedData{Item: &storedItem{Kind: ledger.KindTask, Title: "任务", Status: "已建立"}},
-			want: `{"item":{"kind":"task","title":"任务","status":"已建立"}}`,
+			data: storedData{Item: &storedItem{Kind: ledger.KindTask, Title: "task", Status: "Created"}},
+			want: `{"item":{"kind":"task","title":"task","status":"Created"}}`,
 		},
 	}
 	for _, tc := range cases {

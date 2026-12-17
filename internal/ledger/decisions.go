@@ -19,17 +19,17 @@ import (
 )
 
 type ledgerDecideInput struct {
-	Project  *string  `json:"project" description:"项目全名；用来解释 #41；没有写 item 时是登记所属的项目，不写时用会话的默认项目；与 item 的项目不符时返回 invalid-argument"`
-	Item     *string  `json:"item" description:"条目引用，可写 12、#41、example/app#41 三种形式；#41 指 project 所指的项目，没有写 project 时是会话的默认项目；不写时决定只属于项目"`
-	Question string   `json:"question" required:"true" description:"决定的是什么问题"`
-	Options  []string `json:"options" required:"true" description:"有哪些选项，至少一个"`
-	Choice   string   `json:"choice" required:"true" description:"选了哪个"`
-	Reason   string   `json:"reason" required:"true" description:"理由"`
-	Undo     string   `json:"undo" required:"true" description:"怎样撤销"`
+	Project  *string  `json:"project" description:"Project full name; used to interpret #41; when item is omitted, the project the item is registered in; defaults to the session's default project; returns invalid-argument when it does not match the item's project"`
+	Item     *string  `json:"item" description:"Item reference in one of three forms: 12, #41 or example/app#41; #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, the decision belongs to the project only"`
+	Question string   `json:"question" required:"true" description:"Question being decided"`
+	Options  []string `json:"options" required:"true" description:"Available options, at least one"`
+	Choice   string   `json:"choice" required:"true" description:"Chosen option"`
+	Reason   string   `json:"reason" required:"true" description:"Reason"`
+	Undo     string   `json:"undo" required:"true" description:"How to undo"`
 }
 
 type ledgerDecideOutput struct {
-	ID int64 `json:"id" description:"决策编号"`
+	ID int64 `json:"id" description:"Decision ID"`
 }
 
 //go:embed openapi/ledger_decide.json
@@ -40,17 +40,17 @@ func decideTool() tool {
 		"ledger.decide",
 		http.MethodPost,
 		"/ledger/decide",
-		"登记会话自己作的决定",
-		"登记决定的问题、选项、选择、理由和撤销的办法，可以属于一个条目或者只属于项目。同一个会话重复登记相同内容时返回原来的编号。",
+		"Record a decision made by this session",
+		"Record a decision's question, options, choice, reason and undo method; it may belong to an item or only to the project. When the same session registers identical content again, the original ID is returned.",
 		&speedhttp.RequestBody{
 			MediaType:   "application/json",
-			Description: "要登记的决策。",
+			Description: "Decision to record.",
 			Required:    true,
 			Name:        "ledgerDecideBody",
 		},
 		speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 			Status:      http.StatusOK,
-			Description: "决策的编号。",
+			Description: "Decision ID.",
 			Body:        &speedhttp.Body{MediaType: "application/json"},
 		}),
 		speedhttp.Public(),
@@ -94,24 +94,24 @@ func (s *service) decide(ctx context.Context, in ledgerDecideInput) (ledgerDecid
 
 func (s *service) recordDecision(ctx context.Context, w *writer, in ledgerDecideInput, at time.Time) (DecisionID, error) {
 	if strings.TrimSpace(in.Question) == "" {
-		return 0, apperr.New(apperr.InvalidArgument, "缺少必填字段 question")
+		return 0, apperr.New(apperr.InvalidArgument, "missing required field question")
 	}
 	if len(in.Options) == 0 {
-		return 0, apperr.New(apperr.InvalidArgument, "缺少必填字段 options")
+		return 0, apperr.New(apperr.InvalidArgument, "missing required field options")
 	}
 	for i, option := range in.Options {
 		if strings.TrimSpace(option) == "" {
-			return 0, apperr.New(apperr.InvalidArgument, "options[%d] 不能为空", i)
+			return 0, apperr.New(apperr.InvalidArgument, "options[%d] cannot be empty", i)
 		}
 	}
 	if strings.TrimSpace(in.Choice) == "" {
-		return 0, apperr.New(apperr.InvalidArgument, "缺少必填字段 choice")
+		return 0, apperr.New(apperr.InvalidArgument, "missing required field choice")
 	}
 	if strings.TrimSpace(in.Reason) == "" {
-		return 0, apperr.New(apperr.InvalidArgument, "缺少必填字段 reason")
+		return 0, apperr.New(apperr.InvalidArgument, "missing required field reason")
 	}
 	if strings.TrimSpace(in.Undo) == "" {
-		return 0, apperr.New(apperr.InvalidArgument, "缺少必填字段 undo")
+		return 0, apperr.New(apperr.InvalidArgument, "missing required field undo")
 	}
 
 	d := Decision{
@@ -200,10 +200,10 @@ func (s *service) AddDecision(tx *gorm.DB, d Decision) (DecisionID, error) {
 			return 0, err
 		}
 		if len(items) == 0 {
-			return 0, apperr.New(apperr.NotFound, "条目 %d 不存在", d.Item)
+			return 0, apperr.New(apperr.NotFound, "item %d does not exist", d.Item)
 		}
 		if items[0].ProjectID != d.Project {
-			return 0, apperr.New(apperr.InvalidArgument, "条目 %d 不属于项目 %d", d.Item, d.Project)
+			return 0, apperr.New(apperr.InvalidArgument, "item %d does not belong to project %d", d.Item, d.Project)
 		}
 	}
 	at := d.At

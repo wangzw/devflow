@@ -59,45 +59,45 @@
         "additionalProperties": false,
         "properties": {
           "assignee": {
-            "description": "派给哪个会话，写会话名",
+            "description": "Session to assign to, written as the session name",
             "type": "string"
           },
           "base": {
-            "description": "基点，可以写缩写",
+            "description": "Base, may be abbreviated",
             "type": "string"
           },
           "before": {
-            "description": "补登时写，它发生在哪件事之前，填事件编号",
+            "description": "For backfilling, the event it occurred before, as an event ID",
             "type": "integer"
           },
           "branch": {
-            "description": "分支名",
+            "description": "Branch name",
             "type": "string"
           },
           "commit": {
-            "description": "提交，可以写缩写",
+            "description": "Commit, may be abbreviated",
             "type": "string"
           },
           "event": {
-            "description": "事件，created 除外",
+            "description": "Event, excluding created",
             "type": "string"
           },
           "items": {
-            "description": "条目，重复的只算一次",
+            "description": "Items; duplicates count once",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "metrics": {
-            "description": "服务看不到的统计信息",
+            "description": "Metrics invisible to the service",
             "items": {
               "$ref": "#/components/schemas/ledgerRecordMetric"
             },
             "type": "array"
           },
           "note": {
-            "description": "说明或原因，任何事件都可以写",
+            "description": "Note or reason; allowed for any event",
             "type": "string"
           }
         },
@@ -110,11 +110,11 @@
       "ledgerRecordMetric": {
         "properties": {
           "name": {
-            "description": "统计信息的名字",
+            "description": "Metric name",
             "type": "string"
           },
           "value": {
-            "description": "统计信息的数值，不小于零",
+            "description": "Metric value, not negative",
             "type": "number"
           }
         },
@@ -127,7 +127,7 @@
       "ledgerRecordOutput": {
         "properties": {
           "records": {
-            "description": "登记的结果，次序与输入相同",
+            "description": "Recorded results, in input order",
             "items": {
               "$ref": "#/components/schemas/ledgerRecordResult"
             },
@@ -139,26 +139,26 @@
       "ledgerRecordResult": {
         "properties": {
           "at": {
-            "description": "事件时刻",
+            "description": "Event time",
             "format": "date-time",
             "type": "string"
           },
           "duplicate": {
-            "description": "为真表示返回的是原来那条，没有新增",
+            "description": "True when the original record was returned and nothing was added",
             "type": "boolean"
           },
           "event": {
-            "description": "事件",
+            "description": "Event",
             "type": "string"
           },
           "event_id": {
-            "description": "事件编号",
+            "description": "Event ID",
             "format": "int64",
             "type": "integer"
           },
           "item": {
             "$ref": "#/components/schemas/ledgerItem",
-            "description": "条目"
+            "description": "Item"
           }
         },
         "type": "object"
@@ -173,7 +173,7 @@
   "paths": {
     "/ledger/record": {
       "post": {
-        "description": "登记事件，由服务填写时间和登记人。重复登记返回原来的记录，不新增；补登的事按 before 指定的位置排列。",
+        "description": "Record an event; the service fills in the time and recorder. Duplicate registration returns the original record without adding a new one; backfilled events are positioned as specified by before.",
         "operationId": "ledger.record",
         "requestBody": {
           "content": {
@@ -183,7 +183,7 @@
               }
             }
           },
-          "description": "要登记的事件、条目和附带的内容。",
+          "description": "Event, items and extra fields to record.",
           "required": true
         },
         "responses": {
@@ -195,7 +195,7 @@
                 }
               }
             },
-            "description": "每个条目登记的结果，次序与输入相同。"
+            "description": "Result recorded for each item, in input order."
           },
           "400": {
             "content": {
@@ -205,7 +205,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -215,7 +215,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -225,7 +225,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -235,7 +235,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "413": {
             "content": {
@@ -255,7 +255,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -265,7 +265,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -275,7 +275,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -285,11 +285,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "给一个或几个条目登记同一件事",
+        "summary": "Record the same event for one or more items",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

@@ -26,20 +26,20 @@ import (
 var ledgerRecordDocument []byte
 
 type ledgerRecordInput struct {
-	Items    []string             `json:"items" required:"true" description:"条目，重复的只算一次"`
-	Event    Event                `json:"event" required:"true" description:"事件，created 除外"`
-	Assignee string               `json:"assignee" description:"派给哪个会话，写会话名"`
-	Commit   string               `json:"commit" description:"提交，可以写缩写"`
-	Base     string               `json:"base" description:"基点，可以写缩写"`
-	Branch   string               `json:"branch" description:"分支名"`
-	Note     string               `json:"note" description:"说明或原因，任何事件都可以写"`
-	Metrics  []ledgerRecordMetric `json:"metrics" description:"服务看不到的统计信息"`
-	Before   *int64               `json:"before" description:"补登时写，它发生在哪件事之前，填事件编号"`
+	Items    []string             `json:"items" required:"true" description:"Items; duplicates count once"`
+	Event    Event                `json:"event" required:"true" description:"Event, excluding created"`
+	Assignee string               `json:"assignee" description:"Session to assign to, written as the session name"`
+	Commit   string               `json:"commit" description:"Commit, may be abbreviated"`
+	Base     string               `json:"base" description:"Base, may be abbreviated"`
+	Branch   string               `json:"branch" description:"Branch name"`
+	Note     string               `json:"note" description:"Note or reason; allowed for any event"`
+	Metrics  []ledgerRecordMetric `json:"metrics" description:"Metrics invisible to the service"`
+	Before   *int64               `json:"before" description:"For backfilling, the event it occurred before, as an event ID"`
 }
 
 type ledgerRecordMetric struct {
-	Name  string   `json:"name" required:"true" description:"统计信息的名字"`
-	Value *float64 `json:"value" required:"true" description:"统计信息的数值，不小于零"`
+	Name  string   `json:"name" required:"true" description:"Metric name"`
+	Value *float64 `json:"value" required:"true" description:"Metric value, not negative"`
 }
 
 func (m *ledgerRecordMetric) UnmarshalJSON(data []byte) error {
@@ -56,32 +56,32 @@ func (m *ledgerRecordMetric) UnmarshalJSON(data []byte) error {
 }
 
 type ledgerRecordOutput struct {
-	Records []ledgerRecordResult `json:"records" description:"登记的结果，次序与输入相同"`
+	Records []ledgerRecordResult `json:"records" description:"Recorded results, in input order"`
 }
 
 type ledgerRecordResult struct {
-	Item      ledgerItem `json:"item" description:"条目"`
-	Event     Event      `json:"event" description:"事件"`
-	EventID   int64      `json:"event_id" description:"事件编号"`
-	At        time.Time  `json:"at" description:"事件时刻"`
-	Duplicate bool       `json:"duplicate" description:"为真表示返回的是原来那条，没有新增"`
+	Item      ledgerItem `json:"item" description:"Item"`
+	Event     Event      `json:"event" description:"Event"`
+	EventID   int64      `json:"event_id" description:"Event ID"`
+	At        time.Time  `json:"at" description:"Event time"`
+	Duplicate bool       `json:"duplicate" description:"True when the original record was returned and nothing was added"`
 }
 
 var recordOperation = speedhttp.NewOperation[ledgerRecordInput, ledgerRecordOutput](
 	"ledger.record",
 	http.MethodPost,
 	"/ledger/record",
-	"给一个或几个条目登记同一件事",
-	"登记事件，由服务填写时间和登记人。重复登记返回原来的记录，不新增；补登的事按 before 指定的位置排列。",
+	"Record the same event for one or more items",
+	"Record an event; the service fills in the time and recorder. Duplicate registration returns the original record without adding a new one; backfilled events are positioned as specified by before.",
 	&speedhttp.RequestBody{
 		MediaType:   "application/json",
-		Description: "要登记的事件、条目和附带的内容。",
+		Description: "Event, items and extra fields to record.",
 		Required:    true,
 		Name:        "ledgerRecordBody",
 	},
 	speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 		Status:      http.StatusOK,
-		Description: "每个条目登记的结果，次序与输入相同。",
+		Description: "Result recorded for each item, in input order.",
 		Body:        &speedhttp.Body{MediaType: "application/json"},
 	}),
 	speedhttp.Public(),
@@ -189,7 +189,7 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 		return nil, err
 	}
 	if len(in.Items) == 0 {
-		return nil, apperr.New(apperr.InvalidArgument, "items 不能为空")
+		return nil, apperr.New(apperr.InvalidArgument, "items cannot be empty")
 	}
 
 	raw := recordFields{
@@ -211,7 +211,7 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 	if in.Before != nil {
 		before = EventID(*in.Before)
 		if before < 0 {
-			return nil, apperr.New(apperr.InvalidArgument, "before 必须是事件编号，收到 %d", before)
+			return nil, apperr.New(apperr.InvalidArgument, "before must be an event ID, got %d", before)
 		}
 	}
 
@@ -235,13 +235,13 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 	}
 
 	if len(targets) > 1 && (in.Before != nil || len(metrics) > 0) {
-		return nil, apperr.New(apperr.InvalidArgument, "带 before 或 metrics 时 items 只能有一个条目")
+		return nil, apperr.New(apperr.InvalidArgument, "items can contain only one item when before or metrics is given")
 	}
 
 	for _, target := range targets {
 		if !in.Event.AppliesTo(target.kind) {
 			return nil, apperr.New(apperr.EventNotApplicable,
-				"%s条目 %d 是%s，事件 %s 用于%s",
+				"%s item %d is a %s; event %s applies to %s",
 				recordItemPrefix(target.index), target.id, target.kind.Label(), in.Event, recordApplicableKinds(in.Event))
 		}
 	}
@@ -284,7 +284,7 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 }
 
 func recordItemPrefix(index int) string {
-	return fmt.Sprintf("第 %d 项（items[%d]）：", index+1, index)
+	return fmt.Sprintf("item %d (items[%d]): ", index+1, index)
 }
 
 func recordApplicableKinds(e Event) string {
@@ -294,7 +294,7 @@ func recordApplicableKinds(e Event) string {
 			labels = append(labels, kind.Label())
 		}
 	}
-	return strings.Join(labels, "、")
+	return strings.Join(labels, ", ")
 }
 
 func validateRecordMetrics(raw []ledgerRecordMetric) ([]recordMetric, error) {
@@ -304,20 +304,20 @@ func validateRecordMetrics(raw []ledgerRecordMetric) ([]recordMetric, error) {
 	seen := make(map[string]bool, len(raw))
 	out := make([]recordMetric, 0, len(raw))
 	for i, metric := range raw {
-		prefix := fmt.Sprintf("第 %d 项（metrics[%d]）", i+1, i)
+		prefix := fmt.Sprintf("item %d (metrics[%d])", i+1, i)
 		if !validRecordMetricName(metric.Name) {
 			return nil, apperr.New(apperr.InvalidArgument,
-				"%s的 name %q 只能含小写字母、数字和连字符，也不能是 target-ci", prefix, metric.Name)
+				"%s name %q may contain only lowercase letters, digits and hyphens, and cannot be target-ci", prefix, metric.Name)
 		}
 		if seen[metric.Name] {
-			return nil, apperr.New(apperr.InvalidArgument, "%s的 name %q 在同一次调用里重复", prefix, metric.Name)
+			return nil, apperr.New(apperr.InvalidArgument, "%s name %q is repeated in the same call", prefix, metric.Name)
 		}
 		if metric.Value == nil {
-			return nil, apperr.New(apperr.InvalidArgument, "%s缺少必填字段 value", prefix)
+			return nil, apperr.New(apperr.InvalidArgument, "%s is missing required field value", prefix)
 		}
 		value := *metric.Value
 		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
-			return nil, apperr.New(apperr.InvalidArgument, "%s的 value 不能小于零", prefix)
+			return nil, apperr.New(apperr.InvalidArgument, "%s value cannot be negative", prefix)
 		}
 		seen[metric.Name] = true
 		out = append(out, recordMetric{name: metric.Name, value: value})
@@ -344,13 +344,13 @@ func checkRecordBefore(tx *gorm.DB, item ItemID, before EventID) error {
 		return fmt.Errorf("ledger: loading event %d: %w", before, err)
 	}
 	if len(rows) == 0 || rows[0].ItemID != item {
-		return apperr.New(apperr.NotFound, "事件 %d 不属于条目 %d", before, item)
+		return apperr.New(apperr.NotFound, "event %d does not belong to item %d", before, item)
 	}
 	if rows[0].DeletedAt != nil {
-		return apperr.New(apperr.NotFound, "事件 %d 已删除", before)
+		return apperr.New(apperr.NotFound, "event %d is deleted", before)
 	}
 	if rows[0].Event == EventCreated {
-		return apperr.New(apperr.InvalidArgument, "不能把事件补登在建立之前")
+		return apperr.New(apperr.InvalidArgument, "an event cannot be backfilled before creation")
 	}
 	return nil
 }
@@ -361,14 +361,14 @@ func checkRecordBeforeInBook(events []bookEvent, item ItemID, before EventID) er
 			continue
 		}
 		if ev.Deleted {
-			return apperr.New(apperr.NotFound, "事件 %d 已删除", before)
+			return apperr.New(apperr.NotFound, "event %d is deleted", before)
 		}
 		if ev.Event == EventCreated {
-			return apperr.New(apperr.InvalidArgument, "不能把事件补登在建立之前")
+			return apperr.New(apperr.InvalidArgument, "an event cannot be backfilled before creation")
 		}
 		return nil
 	}
-	return apperr.New(apperr.NotFound, "事件 %d 不属于条目 %d", before, item)
+	return apperr.New(apperr.NotFound, "event %d does not belong to item %d", before, item)
 }
 
 func normalizeRecordCommit(field, value string) (string, error) {
@@ -376,7 +376,7 @@ func normalizeRecordCommit(field, value string) (string, error) {
 		return "", nil
 	}
 	if len(value) < 7 || len(value) > 64 || !isRecordHex(value) {
-		return "", apperr.New(apperr.InvalidArgument, "%s 必须是 7 到 64 位的十六进制数，收到 %q", field, value)
+		return "", apperr.New(apperr.InvalidArgument, "%s must be a 7 to 64 digit hexadecimal number, got %q", field, value)
 	}
 	return strings.ToLower(value), nil
 }
@@ -437,7 +437,7 @@ func (s *service) resolveRecordCommits(ctx context.Context, prep *recordPrep) (m
 		if plan.commit != "" && plan.base != "" && SameCommit(plan.commit, plan.base) {
 			index := recordProjectItemIndex(prep.items, project)
 			return nil, apperr.New(apperr.InvalidArgument,
-				"%sbase 不能和 commit 是同一个提交 %q", recordItemPrefix(index), plan.commit)
+				"%sbase cannot be the same commit as commit %q", recordItemPrefix(index), plan.commit)
 		}
 	}
 	for _, project := range projects {
@@ -528,7 +528,7 @@ func recordDrained(drain <-chan struct{}) bool {
 }
 
 func recordStopping() error {
-	return apperr.New(apperr.Stopping, "服务正在停止")
+	return apperr.New(apperr.Stopping, "the service is stopping")
 }
 
 func recordProjectItemIndex(items []recordTarget, project external.ProjectID) int {
@@ -568,7 +568,7 @@ func (s *service) resolveRecordCommit(
 		return strings.ToLower(resolution.commit), true, nil
 	case external.CommitMissing:
 		return "", false, apperr.New(apperr.CommitNotFound,
-			"%s%s %q 不存在", recordItemPrefix(itemIndex), field, sha)
+			"%s%s %q does not exist", recordItemPrefix(itemIndex), field, sha)
 	default:
 		return sha, false, nil
 	}
@@ -597,7 +597,7 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 	for i, target := range prep.items {
 		item, ok := loadedBook.Items[target.id]
 		if !ok {
-			return nil, apperr.New(apperr.NotFound, "条目 %d 不存在", target.id)
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", target.id)
 		}
 		if prep.before != 0 {
 			if beforeErr := checkRecordBeforeInBook(item.Events, target.id, prep.before); beforeErr != nil {

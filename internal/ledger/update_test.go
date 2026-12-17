@@ -35,13 +35,13 @@ func newUTEnv(t *testing.T) *utEnv {
 		if p, ok := f.external.projectByID(id); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 	}
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		if p, ok := f.external.projectByName(name); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 	}
 	return &utEnv{t: t, f: f, project: project}
 }
@@ -803,9 +803,9 @@ func TestUpdateParentCycle(t *testing.T) {
 	})
 	detail := utRequireError(t, res, apperr.DependencyCycle)
 	for _, want := range []string{
-		"依赖成环",
-		"条目 " + strconv.Itoa(int(unitA)), "单元", "unit a",
-		"条目 " + strconv.Itoa(int(work)), "工作项", "work",
+		"dependency cycle",
+		"item " + strconv.Itoa(int(unitA)), "Unit", "unit a",
+		"item " + strconv.Itoa(int(work)), "Work item", "work",
 	} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("cycle detail %q does not contain %q", detail, want)
@@ -840,31 +840,31 @@ func TestUpdateDependencyCycle(t *testing.T) {
 		t.Parallel()
 		e := newUTEnv(t)
 		e.session("architect-a")
-		u12 := e.item(KindUnit, 0, "单元 12", 12)
-		u14 := e.item(KindUnit, 0, "单元 14", 14)
-		w13 := e.item(KindWorkItem, u12, "工作项 13", 0)
-		e.dep(u14, w13, EventCompleted, StepStart, "等工作项 13 完成")
+		u12 := e.item(KindUnit, 0, "Unit 12", 12)
+		u14 := e.item(KindUnit, 0, "Unit 14", 14)
+		w13 := e.item(KindWorkItem, u12, "Work item 13", 0)
+		e.dep(u14, w13, EventCompleted, StepStart, "wait for work item 13 completion")
 		baseline := e.lastSeq()
 		before := dbtest.Dump(t, e.f.db)
 
 		res := e.update("architect-a", map[string]any{
 			"item": strconv.Itoa(int(u12)),
 			"add_dependencies": []map[string]any{{
-				"on": strconv.Itoa(int(u14)), "until": "landed", "blocks": "start", "reason": "等单元 14 落地",
+				"on": strconv.Itoa(int(u14)), "until": "landed", "blocks": "start", "reason": "wait for unit 14 landing",
 			}},
 		})
 		detail := utRequireError(t, res, apperr.DependencyCycle)
 		for _, want := range []string{
-			"依赖成环",
-			"条目 " + strconv.Itoa(int(u12)), "单元", "单元 12", "example/app#12",
-			"条目 " + strconv.Itoa(int(u14)), "单元 14", "example/app#14",
-			"条目 " + strconv.Itoa(int(w13)), "工作项", "工作项 13",
+			"dependency cycle",
+			"item " + strconv.Itoa(int(u12)), "Unit", "Unit 12", "example/app#12",
+			"item " + strconv.Itoa(int(u14)), "Unit 14", "example/app#14",
+			"item " + strconv.Itoa(int(w13)), "Work item", "Work item 13",
 		} {
 			if !strings.Contains(detail, want) {
 				t.Errorf("cycle detail %q does not contain %q", detail, want)
 			}
 		}
-		if strings.Contains(detail, "items 第") {
+		if strings.Contains(detail, "position ") {
 			t.Errorf("cycle detail %q labels an existing item by its batch position", detail)
 		}
 		if after := dbtest.Dump(t, e.f.db); after != before {
@@ -879,19 +879,19 @@ func TestUpdateDependencyCycle(t *testing.T) {
 		t.Parallel()
 		e := newUTEnv(t)
 		e.session("architect-a")
-		unit := e.item(KindUnit, 0, "自等的单元", 5)
+		unit := e.item(KindUnit, 0, "Self-waiting unit", 5)
 		baseline := e.lastSeq()
 		before := dbtest.Dump(t, e.f.db)
 
 		res := e.update("architect-a", map[string]any{
 			"item": strconv.Itoa(int(unit)),
 			"add_dependencies": []map[string]any{{
-				"on": strconv.Itoa(int(unit)), "until": "started", "blocks": "start", "reason": "等自己",
+				"on": strconv.Itoa(int(unit)), "until": "started", "blocks": "start", "reason": "wait for itself",
 			}},
 		})
 		detail := utRequireError(t, res, apperr.DependencyCycle)
 		for _, want := range []string{
-			"依赖成环", "条目 " + strconv.Itoa(int(unit)), "单元", "自等的单元", "example/app#5",
+			"dependency cycle", "item " + strconv.Itoa(int(unit)), "Unit", "Self-waiting unit", "example/app#5",
 		} {
 			if !strings.Contains(detail, want) {
 				t.Errorf("self dependency detail %q does not contain %q", detail, want)
@@ -926,9 +926,9 @@ func TestUpdateCrossProjectDependencyCycle(t *testing.T) {
 	})
 	detail := utRequireError(t, res, apperr.DependencyCycle)
 	for _, want := range []string{
-		"依赖成环",
-		"条目 " + strconv.Itoa(int(app41)), "单元", "app unit 41", "example/app#41",
-		"条目 " + strconv.Itoa(int(web41)), "单元", "web unit 41", "example/web#41",
+		"dependency cycle",
+		"item " + strconv.Itoa(int(app41)), "Unit", "app unit 41", "example/app#41",
+		"item " + strconv.Itoa(int(web41)), "Unit", "web unit 41", "example/web#41",
 	} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("cycle detail %q does not contain %q", detail, want)
@@ -960,7 +960,7 @@ func TestUpdateDefaultProjectIssueRefs(t *testing.T) {
 	res := e.update("architect-a", map[string]any{
 		"item": strconv.Itoa(int(webUnit)),
 		"add_dependencies": []map[string]any{{
-			"on": "#41", "until": "started", "blocks": "start", "reason": "默认项目的 issue",
+			"on": "#41", "until": "started", "blocks": "start", "reason": "issue in default project",
 		}},
 	})
 	utDecodeItem(t, res)
@@ -975,7 +975,7 @@ func TestUpdateDefaultProjectIssueRefs(t *testing.T) {
 		"parent": "#42",
 	})
 	detail := utRequireError(t, res, apperr.InvalidArgument)
-	for _, want := range []string{"parent", strconv.Itoa(int(appTask42)), "任务", "app task"} {
+	for _, want := range []string{"parent", strconv.Itoa(int(appTask42)), "task", "app task"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("cross-project parent detail %q does not contain %q", detail, want)
 		}
@@ -999,7 +999,7 @@ func TestUpdateDefaultProjectIssueRefs(t *testing.T) {
 		if !strings.Contains(detail, "item") && !strings.Contains(detail, "on") && !strings.Contains(detail, "parent") {
 			t.Errorf("no-default detail %q does not name the parameter", detail)
 		}
-		if !strings.Contains(detail, "默认项目") && !strings.Contains(detail, "project") {
+		if !strings.Contains(detail, "default project") && !strings.Contains(detail, "project") {
 			t.Errorf("no-default detail %q does not explain the missing project", detail)
 		}
 	}
@@ -1036,7 +1036,7 @@ func TestUpdateCrossProjectReferences(t *testing.T) {
 		"parent": strconv.Itoa(int(otherTask)),
 	})
 	detail := utRequireError(t, res, apperr.InvalidArgument)
-	for _, want := range []string{"parent", strconv.Itoa(int(otherTask)), "任务", "other task"} {
+	for _, want := range []string{"parent", strconv.Itoa(int(otherTask)), "task", "other task"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("unit cross-project parent detail %q does not contain %q", detail, want)
 		}
@@ -1050,7 +1050,7 @@ func TestUpdateCrossProjectReferences(t *testing.T) {
 		"parent": strconv.Itoa(int(otherUnit)),
 	})
 	detail = utRequireError(t, res, apperr.InvalidArgument)
-	for _, want := range []string{"parent", strconv.Itoa(int(otherUnit)), "单元", "other unit"} {
+	for _, want := range []string{"parent", strconv.Itoa(int(otherUnit)), "unit", "other unit"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("work item cross-project parent detail %q does not contain %q", detail, want)
 		}
@@ -1225,26 +1225,26 @@ func TestUpdateValidationErrors(t *testing.T) {
 		{name: "work item issue", args: map[string]any{"item": strconv.Itoa(int(work)), "issue": 1}, want: apperr.InvalidArgument},
 		{name: "work item owner", args: map[string]any{"item": strconv.Itoa(int(work)), "owner": "architect-a"}, want: apperr.InvalidArgument},
 		{name: "work item empty parent", args: map[string]any{"item": strconv.Itoa(int(work)), "parent": ""}, want: apperr.InvalidArgument},
-		{name: "unit parent unit", args: map[string]any{"item": strconv.Itoa(int(unit)), "parent": strconv.Itoa(int(other))}, want: apperr.InvalidArgument, detailHas: []string{"parent", strconv.Itoa(int(other)), "单元", "other unit"}},
-		{name: "work item parent work item", args: map[string]any{"item": strconv.Itoa(int(work)), "parent": strconv.Itoa(int(work))}, want: apperr.InvalidArgument, detailHas: []string{"parent", strconv.Itoa(int(work)), "工作项"}},
+		{name: "unit parent unit", args: map[string]any{"item": strconv.Itoa(int(unit)), "parent": strconv.Itoa(int(other))}, want: apperr.InvalidArgument, detailHas: []string{"parent", strconv.Itoa(int(other)), "unit", "other unit"}},
+		{name: "work item parent work item", args: map[string]any{"item": strconv.Itoa(int(work)), "parent": strconv.Itoa(int(work))}, want: apperr.InvalidArgument, detailHas: []string{"parent", strconv.Itoa(int(work)), "Work item"}},
 		{name: "blank title", args: map[string]any{"item": strconv.Itoa(int(unit)), "title": "   "}, want: apperr.InvalidArgument},
 		{name: "unknown owner", args: map[string]any{"item": strconv.Itoa(int(unit)), "owner": "missing"}, want: apperr.UnknownSession},
-		{name: "malformed item", args: map[string]any{"item": "not-a-ref"}, want: apperr.InvalidArgument, detailHas: []string{"item", "条目引用"}},
+		{name: "malformed item", args: map[string]any{"item": "not-a-ref"}, want: apperr.InvalidArgument, detailHas: []string{"item", "item reference"}},
 		{name: "item issue not recorded", args: map[string]any{"item": "#999"}, want: apperr.NotRecorded, detailHas: []string{"item", "example/app#999"}},
 		{name: "parent issue not recorded", args: map[string]any{"item": strconv.Itoa(int(unit)), "parent": "#999"}, want: apperr.NotRecorded, detailHas: []string{"parent", "example/app#999"}},
 		{name: "unknown top-level field", args: map[string]any{"item": strconv.Itoa(int(unit)), "bogus": 1}, want: apperr.InvalidArgument},
 		{name: "nested add unknown field", args: json.RawMessage(`{"item":"` + strconv.Itoa(int(unit)) + `","add_dependencies":[{"on":"` + strconv.Itoa(int(other)) + `","until":"started","blocks":"start","reason":"r","extra":true}]}`), want: apperr.InvalidArgument},
 		{name: "nested remove unknown field", args: json.RawMessage(`{"item":"` + strconv.Itoa(int(unit)) + `","remove_dependencies":[{"on":"` + strconv.Itoa(int(other)) + `","reason":"r"}]}`), want: apperr.InvalidArgument},
-		{name: "add missing reason", args: map[string]any{"item": strconv.Itoa(int(unit)), "add_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "until": "started", "blocks": "start"}}}, want: apperr.InvalidArgument, detailHas: []string{"第 1 项", "reason"}},
-		{name: "add missing on", args: map[string]any{"item": strconv.Itoa(int(unit)), "add_dependencies": []map[string]any{{"until": "started", "blocks": "start", "reason": "r"}}}, want: apperr.InvalidArgument, detailHas: []string{"第 1 项", "on"}},
-		{name: "add bad until", args: map[string]any{"item": strconv.Itoa(int(unit)), "add_dependencies": []map[string]any{{"on": strconv.Itoa(int(task)), "until": "approved", "blocks": "start", "reason": "r"}}}, want: apperr.InvalidArgument, detailHas: []string{"第 1 项", "until", "approved", "任务", "completed"}},
-		{name: "remove missing on", args: map[string]any{"item": strconv.Itoa(int(unit)), "remove_dependencies": []map[string]any{{"until": "started"}}}, want: apperr.InvalidArgument, detailHas: []string{"第 1 项", "on"}},
-		{name: "remove bad until", args: map[string]any{"item": strconv.Itoa(int(unit)), "remove_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "until": "bogus"}}}, want: apperr.InvalidArgument, detailHas: []string{"第 1 项", "until", "单元", "started", "completed", "boarded"}},
-		{name: "remove bad blocks", args: map[string]any{"item": strconv.Itoa(int(unit)), "remove_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "blocks": "bogus"}}}, want: apperr.InvalidArgument, detailHas: []string{"第 1 项", "blocks"}},
-		{name: "task add dependency", args: map[string]any{"item": strconv.Itoa(int(task)), "add_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "until": "started", "blocks": "start", "reason": "r"}}}, want: apperr.InvalidArgument, detailHas: []string{"add_dependencies", "任务", "依赖", "单元"}},
-		{name: "task add empty dependencies", args: map[string]any{"item": strconv.Itoa(int(task)), "add_dependencies": []map[string]any{}}, want: apperr.InvalidArgument, detailHas: []string{"add_dependencies", "任务", "依赖", "单元"}},
-		{name: "task remove dependency", args: map[string]any{"item": strconv.Itoa(int(task)), "remove_dependencies": []map[string]any{{"on": strconv.Itoa(int(other))}}}, want: apperr.InvalidArgument, detailHas: []string{"remove_dependencies", "任务", "依赖", "单元"}},
-		{name: "task remove empty dependencies", args: map[string]any{"item": strconv.Itoa(int(task)), "remove_dependencies": []map[string]any{}}, want: apperr.InvalidArgument, detailHas: []string{"remove_dependencies", "任务", "依赖", "单元"}},
+		{name: "add missing reason", args: map[string]any{"item": strconv.Itoa(int(unit)), "add_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "until": "started", "blocks": "start"}}}, want: apperr.InvalidArgument, detailHas: []string{"item 1", "reason"}},
+		{name: "add missing on", args: map[string]any{"item": strconv.Itoa(int(unit)), "add_dependencies": []map[string]any{{"until": "started", "blocks": "start", "reason": "r"}}}, want: apperr.InvalidArgument, detailHas: []string{"item 1", "on"}},
+		{name: "add bad until", args: map[string]any{"item": strconv.Itoa(int(unit)), "add_dependencies": []map[string]any{{"on": strconv.Itoa(int(task)), "until": "approved", "blocks": "start", "reason": "r"}}}, want: apperr.InvalidArgument, detailHas: []string{"item 1", "until", "approved", "Task", "completed"}},
+		{name: "remove missing on", args: map[string]any{"item": strconv.Itoa(int(unit)), "remove_dependencies": []map[string]any{{"until": "started"}}}, want: apperr.InvalidArgument, detailHas: []string{"item 1", "on"}},
+		{name: "remove bad until", args: map[string]any{"item": strconv.Itoa(int(unit)), "remove_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "until": "bogus"}}}, want: apperr.InvalidArgument, detailHas: []string{"item 1", "until", "Unit", "started", "completed", "boarded"}},
+		{name: "remove bad blocks", args: map[string]any{"item": strconv.Itoa(int(unit)), "remove_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "blocks": "bogus"}}}, want: apperr.InvalidArgument, detailHas: []string{"item 1", "blocks"}},
+		{name: "task add dependency", args: map[string]any{"item": strconv.Itoa(int(task)), "add_dependencies": []map[string]any{{"on": strconv.Itoa(int(other)), "until": "started", "blocks": "start", "reason": "r"}}}, want: apperr.InvalidArgument, detailHas: []string{"add_dependencies", "task", "dependenc", "unit"}},
+		{name: "task add empty dependencies", args: map[string]any{"item": strconv.Itoa(int(task)), "add_dependencies": []map[string]any{}}, want: apperr.InvalidArgument, detailHas: []string{"add_dependencies", "task", "dependenc", "unit"}},
+		{name: "task remove dependency", args: map[string]any{"item": strconv.Itoa(int(task)), "remove_dependencies": []map[string]any{{"on": strconv.Itoa(int(other))}}}, want: apperr.InvalidArgument, detailHas: []string{"remove_dependencies", "task", "dependenc", "unit"}},
+		{name: "task remove empty dependencies", args: map[string]any{"item": strconv.Itoa(int(task)), "remove_dependencies": []map[string]any{}}, want: apperr.InvalidArgument, detailHas: []string{"remove_dependencies", "task", "dependenc", "unit"}},
 	}
 	for _, tc := range cases {
 		as := tc.as

@@ -24,7 +24,7 @@ func TestTruncateKeepsTextWithinLimit(t *testing.T) {
 		t.Errorf("truncateText changed a multi-line body of exactly 8 KiB")
 	}
 
-	short := "第一行\n第二行"
+	short := "first line\nsecond line"
 	if got := truncateText(short); got != short {
 		t.Errorf("truncateText changed a short body: got %q", got)
 	}
@@ -47,22 +47,28 @@ func TestTruncateFirstLineOverLimit(t *testing.T) {
 		t.Error("single overlong line gained an omission line")
 	}
 
-	chinese := strings.Repeat("中", 3000)
+	multibyte := strings.Repeat("\u20ac", 3000)
 	budget := maxTextBytes - len(omissionMark)
-	runes := budget / len("中")
-	wantChinese := strings.Repeat("中", runes) + omissionMark
-	got := truncateText(chinese)
-	if got != wantChinese {
-		t.Errorf("truncateText(overlong Chinese line) = %q, want %q", got, wantChinese)
+	runes := budget / len("\u20ac")
+	wantMultibyte := strings.Repeat("\u20ac", runes) + omissionMark
+	got := truncateText(multibyte)
+	if got != wantMultibyte {
+		t.Errorf("truncateText(overlong multi-byte line) = %q, want %q", got, wantMultibyte)
 	}
 	if len(got) > maxTextBytes {
-		t.Errorf("truncated Chinese body is %d bytes, want at most %d", len(got), maxTextBytes)
+		t.Errorf("truncated multi-byte body is %d bytes, want at most %d", len(got), maxTextBytes)
 	}
 	if !utf8.ValidString(got) {
-		t.Errorf("truncated Chinese body is not valid UTF-8")
+		t.Errorf("truncated multi-byte body is not valid UTF-8")
 	}
-	if (runes+1)*len("中") <= budget {
+	if (runes+1)*len("\u20ac") <= budget {
 		t.Errorf("truncateText dropped more characters than needed: kept %d runes with budget %d bytes", runes, budget)
+	}
+
+	literalInput := strings.Repeat("a", maxTextBytes+10)
+	wantLiteral := strings.Repeat("a", maxTextBytes-3) + "..."
+	if got := truncateText(literalInput); got != wantLiteral {
+		t.Errorf("truncateText(first line over limit) = %q, want literal ellipsis %q", got[:min(len(got), 40)], wantLiteral[:40])
 	}
 }
 
@@ -72,7 +78,7 @@ func TestTruncateFirstLineOverWithMoreLines(t *testing.T) {
 	t.Parallel()
 	first := strings.Repeat("a", maxTextBytes+500)
 	text := first + "\nsecond\nthird"
-	tail := "\n还有 2 行没有列出"
+	tail := "\n2 more lines omitted"
 	budget := maxTextBytes - len(omissionMark) - len(tail)
 	want := strings.Repeat("a", budget) + omissionMark + tail
 	got := truncateText(text)
@@ -83,17 +89,17 @@ func TestTruncateFirstLineOverWithMoreLines(t *testing.T) {
 		t.Errorf("truncated body is %d bytes, want %d", len(got), maxTextBytes)
 	}
 
-	chinese := strings.Repeat("中", 3000) + "\n下一行"
-	tailChinese := "\n还有 1 行没有列出"
-	budgetChinese := maxTextBytes - len(omissionMark) - len(tailChinese)
-	runes := budgetChinese / len("中")
-	wantChinese := strings.Repeat("中", runes) + omissionMark + tailChinese
-	gotChinese := truncateText(chinese)
-	if gotChinese != wantChinese {
-		t.Errorf("truncateText(overlong Chinese first line with more lines) length = %d, want %d", len(gotChinese), len(wantChinese))
+	multibyte := strings.Repeat("\u20ac", 3000) + "\nnext line"
+	tailMultibyte := "\n1 more line omitted"
+	budgetMultibyte := maxTextBytes - len(omissionMark) - len(tailMultibyte)
+	runes := budgetMultibyte / len("\u20ac")
+	wantMultibyte := strings.Repeat("\u20ac", runes) + omissionMark + tailMultibyte
+	gotMultibyte := truncateText(multibyte)
+	if gotMultibyte != wantMultibyte {
+		t.Errorf("truncateText(overlong multi-byte first line with more lines) length = %d, want %d", len(gotMultibyte), len(wantMultibyte))
 	}
-	if len(gotChinese) > maxTextBytes || !utf8.ValidString(gotChinese) {
-		t.Errorf("truncated Chinese body has %d bytes and valid UTF-8 = %v", len(gotChinese), utf8.ValidString(gotChinese))
+	if len(gotMultibyte) > maxTextBytes || !utf8.ValidString(gotMultibyte) {
+		t.Errorf("truncated multi-byte body has %d bytes and valid UTF-8 = %v", len(gotMultibyte), utf8.ValidString(gotMultibyte))
 	}
 }
 
@@ -106,7 +112,7 @@ func TestTruncateWholeLines(t *testing.T) {
 		lines[i] = strings.Repeat("a", 1000)
 	}
 	text := strings.Join(lines, "\n")
-	want := strings.Join(lines[:8], "\n") + "\n还有 1 行没有列出"
+	want := strings.Join(lines[:8], "\n") + "\n1 more line omitted"
 	if got := truncateText(text); got != want {
 		t.Errorf("truncateText(9 lines) length = %d, want %d", len(got), len(want))
 	}
@@ -116,7 +122,7 @@ func TestTruncateWholeLines(t *testing.T) {
 		many[i] = strings.Repeat("a", 1000)
 	}
 	textMany := strings.Join(many, "\n")
-	wantMany := strings.Join(many[:8], "\n") + "\n还有 12 行没有列出"
+	wantMany := strings.Join(many[:8], "\n") + "\n12 more lines omitted"
 	if got := truncateText(textMany); got != wantMany {
 		t.Errorf("truncateText(20 lines) length = %d, want %d", len(got), len(wantMany))
 	}
@@ -129,7 +135,7 @@ func TestTruncateWholeLines(t *testing.T) {
 // plus the omission line exactly fill 8 KiB, and one byte more.
 func TestTruncateFillsExactlyEightKiB(t *testing.T) {
 	t.Parallel()
-	last := "还有 1 行没有列出"
+	last := "1 more line omitted"
 	line1 := strings.Repeat("a", 4000)
 	line2 := strings.Repeat("b", maxTextBytes-len(line1)-2-len(last))
 	line3 := strings.Repeat("c", 100)
@@ -143,7 +149,7 @@ func TestTruncateFillsExactlyEightKiB(t *testing.T) {
 	}
 
 	textOver := line1 + "\n" + line2 + "b" + "\n" + line3
-	wantOver := line1 + "\n还有 2 行没有列出"
+	wantOver := line1 + "\n2 more lines omitted"
 	if got := truncateText(textOver); got != wantOver {
 		t.Errorf("truncateText(one byte over) length = %d, want %d", len(got), len(wantOver))
 	}
@@ -157,7 +163,7 @@ func TestTruncateFillsExactlyEightKiB(t *testing.T) {
 func TestTruncateFirstLineWithoutRoomForOmission(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("a", 8190) + "\nbbbbb"
-	tail := "\n还有 1 行没有列出"
+	tail := "\n1 more line omitted"
 	budget := maxTextBytes - len(omissionMark) - len(tail)
 	want := strings.Repeat("a", budget) + omissionMark + tail
 	if len(want) != maxTextBytes {
@@ -168,22 +174,22 @@ func TestTruncateFirstLineWithoutRoomForOmission(t *testing.T) {
 	}
 }
 
-// TestTruncateChineseLines checks whole-line truncation of multi-byte lines.
-func TestTruncateChineseLines(t *testing.T) {
+// TestTruncateMultibyteLines checks whole-line truncation of multi-byte lines.
+func TestTruncateMultibyteLines(t *testing.T) {
 	t.Parallel()
-	line := strings.Repeat("中", 700)
+	line := strings.Repeat("\u20ac", 700)
 	lines := make([]string, 5)
 	for i := range lines {
 		lines[i] = line
 	}
 	text := strings.Join(lines, "\n")
-	want := strings.Join(lines[:3], "\n") + "\n还有 2 行没有列出"
+	want := strings.Join(lines[:3], "\n") + "\n2 more lines omitted"
 	got := truncateText(text)
 	if got != want {
-		t.Errorf("truncateText(Chinese lines) length = %d, want %d", len(got), len(want))
+		t.Errorf("truncateText(multi-byte lines) length = %d, want %d", len(got), len(want))
 	}
 	if len(got) > maxTextBytes || !utf8.ValidString(got) {
-		t.Errorf("truncated Chinese lines have %d bytes and valid UTF-8 = %v", len(got), utf8.ValidString(got))
+		t.Errorf("truncated multi-byte lines have %d bytes and valid UTF-8 = %v", len(got), utf8.ValidString(got))
 	}
 }
 
@@ -196,7 +202,7 @@ func TestTruncateTrailingNewline(t *testing.T) {
 		lines[i] = strings.Repeat("a", 1000)
 	}
 	text := strings.Join(lines, "\n") + "\n"
-	want := strings.Join(lines[:8], "\n") + "\n还有 1 行没有列出"
+	want := strings.Join(lines[:8], "\n") + "\n1 more line omitted"
 	if got := truncateText(text); got != want {
 		t.Errorf("truncateText(trailing newline) length = %d, want %d", len(got), len(want))
 	}
@@ -230,7 +236,7 @@ func TestTruncateManyLinesIsLinear(t *testing.T) {
 	got := truncateText(text)
 	elapsed := time.Since(start)
 	const kept = 85
-	want := strings.Join(lines[:kept], "\n") + "\n还有 19915 行没有列出"
+	want := strings.Join(lines[:kept], "\n") + "\n19915 more lines omitted"
 	if got != want {
 		t.Errorf("truncateText(20000 lines) length = %d, want %d", len(got), len(want))
 	}

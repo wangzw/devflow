@@ -77,10 +77,10 @@ func TestWireItemsFormat(t *testing.T) {
 	loadTestUseProjects(f)
 	base := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
 
-	task := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindTask, Title: "任务"})
+	task := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindTask, Title: "Task"})
 	loadTestAddEvent(t, f, eventRow{ItemID: task, Position: 1, At: base, Event: EventCreated})
 	unit := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindUnit, Title: "单元", Issue: loadTestIntPtr(12),
+		ProjectID: project, Kind: KindUnit, Title: "Unit", Issue: loadTestIntPtr(12),
 	})
 	loadTestAddEvent(t, f, eventRow{ItemID: unit, Position: 1, At: base, Event: EventCreated})
 	loadTestAddEvent(t, f, eventRow{ItemID: unit, Position: 2, At: base.Add(time.Minute), Event: EventStarted})
@@ -109,18 +109,18 @@ func TestWireItemsFormat(t *testing.T) {
 	if got := wireTestString(t, records[0], "kind"); got != string(KindTask) {
 		t.Errorf("task kind = %q", got)
 	}
-	if got := wireTestString(t, records[0], "title"); got != "任务" {
+	if got := wireTestString(t, records[0], "title"); got != "Task" {
 		t.Errorf("task title = %q", got)
 	}
 	wireTestNull(t, records[0], "issue")
-	if got := wireTestString(t, records[0], "status"); got != "已建立" {
+	if got := wireTestString(t, records[0], "status"); got != "Created" {
 		t.Errorf("task status = %q", got)
 	}
 	if got := wireTestString(t, records[1], "issue"); got != "example/app#12" {
 		t.Errorf("unit issue = %q, want example/app#12", got)
 	}
-	if got := wireTestString(t, records[1], "status"); got != "进行中" {
-		t.Errorf("unit status = %q, want 进行中", got)
+	if got := wireTestString(t, records[1], "status"); got != "In progress" {
+		t.Errorf("unit status = %q, want In progress", got)
 	}
 	if calls := f.external.callCount("Get"); calls != 1 {
 		t.Errorf("external.Get calls = %d, want 1", calls)
@@ -151,14 +151,14 @@ func TestWireListItemsFormatThreeKinds(t *testing.T) {
 	base := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
 
 	task := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindTask, Title: "任务", Owner: loadTestSessionPtr(architect),
+		ProjectID: project, Kind: KindTask, Title: "Task", Owner: loadTestSessionPtr(architect),
 	})
 	unit := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "单元",
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Unit",
 		Issue: loadTestIntPtr(12), Owner: loadTestSessionPtr(architect),
 	})
 	work := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "工作项",
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "Work item",
 	})
 
 	loadTestAddEvent(t, f, eventRow{ItemID: task, Position: 1, At: base, Event: EventCreated})
@@ -185,19 +185,19 @@ func TestWireListItemsFormatThreeKinds(t *testing.T) {
 	}
 
 	tk := wired[0]
-	if tk.ID != int64(task) || tk.Kind != KindTask || tk.Title != "任务" || tk.Issue != nil ||
+	if tk.ID != int64(task) || tk.Kind != KindTask || tk.Title != "Task" || tk.Issue != nil ||
 		tk.Parent != nil || tk.Branch != nil || tk.Blocked != nil {
 		t.Errorf("task = %+v", tk)
 	}
 	if tk.Owner == nil || *tk.Owner != "architect" || tk.Assignee != nil {
 		t.Errorf("task owner = %v, assignee = %v", tk.Owner, tk.Assignee)
 	}
-	if tk.Status != "已建立" || !tk.StatusAt.Equal(base) || tk.StatusAt.Location() != time.Local {
+	if tk.Status != "Created" || !tk.StatusAt.Equal(base) || tk.StatusAt.Location() != time.Local {
 		t.Errorf("task status = %q, status_at = %v", tk.Status, tk.StatusAt)
 	}
 
 	u := wired[1]
-	if u.ID != int64(unit) || u.Kind != KindUnit || u.Title != "单元" || u.Status != "进行中" ||
+	if u.ID != int64(unit) || u.Kind != KindUnit || u.Title != "Unit" || u.Status != "In progress" ||
 		!u.StatusAt.Equal(base.Add(2*time.Minute)) || u.StatusAt.Location() != time.Local || u.Blocked != nil {
 		t.Errorf("unit = %+v", u)
 	}
@@ -215,8 +215,8 @@ func TestWireListItemsFormatThreeKinds(t *testing.T) {
 	}
 
 	w := wired[2]
-	if w.ID != int64(work) || w.Kind != KindWorkItem || w.Title != "工作项" || w.Issue != nil ||
-		w.Branch != nil || w.Blocked != nil || w.Status != "已建立" {
+	if w.ID != int64(work) || w.Kind != KindWorkItem || w.Title != "Work item" || w.Issue != nil ||
+		w.Branch != nil || w.Blocked != nil || w.Status != "Created" {
 		t.Errorf("work item = %+v", w)
 	}
 	if w.Parent == nil || *w.Parent != int64(unit) {
@@ -285,15 +285,15 @@ func TestWireListItemsBlockedAndUnitFollows(t *testing.T) {
 	base := time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC)
 
 	task := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindTask, Title: "任务", Owner: loadTestSessionPtr(architect),
+		ProjectID: project, Kind: KindTask, Title: "Task", Owner: loadTestSessionPtr(architect),
 	})
 	unit := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "单元",
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Unit",
 		Owner: loadTestSessionPtr(architect),
 	})
-	other := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "被等的单元"})
+	other := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Waited unit"})
 	work := loadTestAddItem(t, f, itemRow{
-		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "工作项",
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "Work item",
 	})
 
 	loadTestAddEvent(t, f, eventRow{ItemID: task, Position: 1, At: base, Event: EventCreated})
@@ -305,7 +305,7 @@ func TestWireListItemsBlockedAndUnitFollows(t *testing.T) {
 	loadTestAddEvent(t, f, eventRow{ItemID: other, Position: 1, At: base, Event: EventCreated})
 	loadTestAddEvent(t, f, eventRow{ItemID: work, Position: 1, At: base, Event: EventCreated})
 	loadTestAddDependency(t, f, dependencyRow{
-		ItemID: unit, DependsOn: other, Until: EventStarted, Blocks: StepStart, Reason: "等开工",
+		ItemID: unit, DependsOn: other, Until: EventStarted, Blocks: StepStart, Reason: "wait for start",
 	})
 	data, err := json.Marshal(DependencyData{Step: StepStart, CausedByItem: other})
 	if err != nil {
@@ -396,16 +396,16 @@ func TestWireDifferentProjectsAndRecorderName(t *testing.T) {
 	base := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 
 	first := loadTestAddItem(t, f, itemRow{
-		ProjectID: one, Kind: KindTask, Title: "一", Issue: loadTestIntPtr(7),
+		ProjectID: one, Kind: KindTask, Title: "one", Issue: loadTestIntPtr(7),
 	})
 	second := loadTestAddItem(t, f, itemRow{
-		ProjectID: two, Kind: KindTask, Title: "二", Issue: loadTestIntPtr(7),
+		ProjectID: two, Kind: KindTask, Title: "two", Issue: loadTestIntPtr(7),
 	})
 	third := loadTestAddItem(t, f, itemRow{
-		ProjectID: one, Kind: KindTask, Title: "三", Issue: loadTestIntPtr(8),
+		ProjectID: one, Kind: KindTask, Title: "three", Issue: loadTestIntPtr(8),
 	})
 	fourth := loadTestAddItem(t, f, itemRow{
-		ProjectID: one, Kind: KindTask, Title: "四",
+		ProjectID: one, Kind: KindTask, Title: "four",
 	})
 	for _, id := range []ItemID{first, second, third, fourth} {
 		loadTestAddEvent(t, f, eventRow{ItemID: id, Position: 1, At: base, Event: EventCreated})
@@ -454,8 +454,8 @@ func TestWireDifferentProjectsAndRecorderName(t *testing.T) {
 
 	sessionID := f.sessions.add("architect", one)
 	names := map[session.SessionID]string{sessionID: "architect"}
-	if got := recorderName(names, 0); got != "服务" {
-		t.Errorf("recorderName(0) = %q, want 服务", got)
+	if got := recorderName(names, 0); got != "service" {
+		t.Errorf("recorderName(0) = %q, want service", got)
 	}
 	if got := recorderName(names, sessionID); got != "architect" {
 		t.Errorf("recorderName(%d) = %q, want architect", sessionID, got)

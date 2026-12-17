@@ -249,19 +249,19 @@ func rrConfigureExternal(f *fixture) {
 		if p, ok := f.external.projectByID(id); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 	}
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		if p, ok := f.external.projectByName(name); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 	}
 	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
 		sha = strings.ToLower(sha)
 		switch sha {
 		case rrRejectCommit:
-			return "", "", apperr.New(apperr.InvalidArgument, "提交 %q 无法解析", sha)
+			return "", "", apperr.New(apperr.InvalidArgument, "cannot resolve commit %q", sha)
 		case rrMissingCommit:
 			return "", external.CommitMissing, nil
 		case rrUnknownCommit:
@@ -281,7 +281,7 @@ func rrConfigureExternal(f *fixture) {
 			return nil, errors.New("fake external: repository unavailable")
 		}
 		if tip == base {
-			return nil, apperr.New(apperr.InvalidArgument, "base 不能是 commit 自己")
+			return nil, apperr.New(apperr.InvalidArgument, "base cannot be commit itself")
 		}
 		var chain []string
 		cur := tip
@@ -290,7 +290,7 @@ func rrConfigureExternal(f *fixture) {
 			cur = rrCommitParent(cur)
 		}
 		if cur != base {
-			return nil, apperr.New(apperr.InvalidArgument, "base 不是 commit 的祖先")
+			return nil, apperr.New(apperr.InvalidArgument, "base is not an ancestor of commit")
 		}
 		return chain, nil
 	}

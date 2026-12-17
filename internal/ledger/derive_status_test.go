@@ -191,9 +191,9 @@ func TestDeriveStatusRequirement018(t *testing.T) {
 		at     time.Time
 		label  string
 	}{
-		{"dispatched", []bookEvent{created, dispatched}, EventDispatched, t2, "已派发"},
-		{"started", []bookEvent{created, dispatched, started}, EventStarted, t3, "进行中"},
-		{"submitted", []bookEvent{created, dispatched, started, submitted}, EventSubmitted, t4, "已送审"},
+		{"dispatched", []bookEvent{created, dispatched}, EventDispatched, t2, "Dispatched"},
+		{"started", []bookEvent{created, dispatched, started}, EventStarted, t3, "In progress"},
+		{"submitted", []bookEvent{created, dispatched, started, submitted}, EventSubmitted, t4, "Submitted"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,8 +226,8 @@ func TestDeriveStatusRequirement019(t *testing.T) {
 	)
 	got = derive(statusTestBook(statusTestItem(1, KindUnit, replanned...)), 1)
 	statusTestCheckStatus(t, got, EventBoarded, t5)
-	if got.Status.Label() != "已上车" {
-		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "已上车")
+	if got.Status.Label() != "Boarded" {
+		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "Boarded")
 	}
 
 	redispatch := append(append([]bookEvent(nil), replanned...),
@@ -235,8 +235,8 @@ func TestDeriveStatusRequirement019(t *testing.T) {
 	)
 	got = derive(statusTestBook(statusTestItem(1, KindUnit, redispatch...)), 1)
 	statusTestCheckStatus(t, got, EventBoarded, t5)
-	if got.Status.Label() != "已上车" {
-		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "已上车")
+	if got.Status.Label() != "Boarded" {
+		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "Boarded")
 	}
 	if got.Assignee != eng2 {
 		t.Errorf("Assignee = %d, want %d", got.Assignee, eng2)
@@ -259,8 +259,8 @@ func TestDeriveStatusRequirement020(t *testing.T) {
 	}
 	got := derive(statusTestBook(statusTestItem(1, KindUnit, events...)), 1)
 	statusTestCheckStatus(t, got, EventReturned, t5)
-	if got.Status.Label() != "已退回" {
-		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "已退回")
+	if got.Status.Label() != "Returned" {
+		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "Returned")
 	}
 
 	restarted := append(append([]bookEvent(nil), events...),
@@ -268,8 +268,8 @@ func TestDeriveStatusRequirement020(t *testing.T) {
 	)
 	got = derive(statusTestBook(statusTestItem(1, KindUnit, restarted...)), 1)
 	statusTestCheckStatus(t, got, EventStarted, t6)
-	if got.Status.Label() != "进行中" {
-		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "进行中")
+	if got.Status.Label() != "In progress" {
+		t.Errorf("Status.Label() = %q, want %q", got.Status.Label(), "In progress")
 	}
 }
 

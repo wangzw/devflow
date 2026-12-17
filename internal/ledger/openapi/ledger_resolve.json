@@ -35,12 +35,12 @@
         "additionalProperties": false,
         "properties": {
           "pending": {
-            "description": "待定事项的编号",
+            "description": "Pending item ID",
             "format": "int64",
             "type": "integer"
           },
           "resolution": {
-            "description": "用户的答复，或者怎样解决的",
+            "description": "The user's answer or how it was resolved",
             "type": "string"
           }
         },
@@ -53,12 +53,12 @@
       "ledgerResolveOutput": {
         "properties": {
           "id": {
-            "description": "待定事项编号",
+            "description": "Pending item ID",
             "format": "int64",
             "type": "integer"
           },
           "resolved_at": {
-            "description": "登记结果的时刻",
+            "description": "Time the result was recorded",
             "format": "date-time",
             "type": "string"
           }
@@ -75,7 +75,7 @@
   "paths": {
     "/ledger/resolve": {
       "post": {
-        "description": "登记待定事项的结果；已有相同结果时返回原来的结果，已有另一个结果时返回错误。",
+        "description": "Record the result of a pending item; an identical existing result returns the original result, and a different existing result returns an error.",
         "operationId": "ledger.resolve",
         "requestBody": {
           "content": {
@@ -85,7 +85,7 @@
               }
             }
           },
-          "description": "待定事项和它的结果。",
+          "description": "Pending item and its result.",
           "required": true
         },
         "responses": {
@@ -97,7 +97,7 @@
                 }
               }
             },
-            "description": "待定事项编号和登记结果的时刻。"
+            "description": "Pending item ID and time the result was recorded."
           },
           "400": {
             "content": {
@@ -107,7 +107,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -117,7 +117,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -127,7 +127,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -137,7 +137,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "413": {
             "content": {
@@ -157,7 +157,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -167,7 +167,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -177,7 +177,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -187,11 +187,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "登记待定事项的结果",
+        "summary": "Record a pending item result",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

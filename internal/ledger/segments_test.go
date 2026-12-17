@@ -378,7 +378,7 @@ func TestSegmentFillMissingAndInvalid(t *testing.T) {
 		var gotTip, gotBase string
 		e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, tip, base string) ([]string, error) {
 			gotTip, gotBase = tip, base
-			return nil, apperr.New(apperr.InvalidArgument, "base 不是 tip 的祖先")
+			return nil, apperr.New(apperr.InvalidArgument, "base is not an ancestor of tip")
 		}
 		handler := &segLogHandler{}
 		if err := e.f.svc.landing.fillSegments(segCtx(t, handler)); err != nil {
@@ -933,7 +933,7 @@ func TestUnitOfPreviousSegmentNotBoarded(t *testing.T) {
 		if id, ok := e.unitOf(e.project, segCommitA); !ok || id != laterUnit {
 			t.Errorf("UnitOf(previous commit under wrong base) = %d, %v, want %d, true", id, ok, laterUnit)
 		}
-		e.deleteEvent(wrong, "基点写错")
+		e.deleteEvent(wrong, "base written wrong")
 
 		if id, ok := e.unitOf(e.project, segCommitA); ok {
 			t.Errorf("UnitOf(previous commit after delete) = %d, true, want not found", id)

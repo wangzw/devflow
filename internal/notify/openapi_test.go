@@ -172,10 +172,9 @@ func TestOpenAPISchemaAndToolDescription(t *testing.T) {
 		t.Errorf("operationId = %v, want %q", get["operationId"], "notify.list")
 	}
 	description, _ := get["description"].(string)
-	for _, want := range []string{"立即返回", "after", "last", "空列表"} {
-		if !strings.Contains(description, want) {
-			t.Errorf("description %q does not mention %q", description, want)
-		}
+	const wantDescription = "Immediately return notifications sent to this session with a number greater than after; does not wait for new notifications. last is the highest number returned by this call, to pass as after in the next query. When there are no new notifications, only an empty list is returned, without last or more. When after is omitted or greater than the highest existing number, all notifications within the retention period are returned."
+	if description != wantDescription {
+		t.Errorf("description = %q, want %q", description, wantDescription)
 	}
 
 	parameters, _ := get["parameters"].([]any)

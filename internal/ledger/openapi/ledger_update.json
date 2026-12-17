@@ -46,19 +46,19 @@
       "ledgerDependencyInput": {
         "properties": {
           "blocks": {
-            "description": "限制的步骤：start（开工）或 board（上车）；board 只用于单元",
+            "description": "Blocked step: start or board; board is only for Units",
             "type": "string"
           },
           "on": {
-            "description": "等待的条目，写条目引用（如 12、#41、example/app#41）；#41 指本次调用 project 所指的项目，没有 project 参数或没有写时指会话的默认项目",
+            "description": "Item waited for, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the project given in project for this call, or the session's default project when project is not given or omitted",
             "type": "string"
           },
           "reason": {
-            "description": "等待的理由",
+            "description": "Reason for waiting",
             "type": "string"
           },
           "until": {
-            "description": "等到发生的事件；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed",
+            "description": "Event waited for; for a waited Task use completed, for a Unit use started, submitted, approved, boarded, landed, completed, and for a Work item use started, completed",
             "type": "string"
           }
         },
@@ -136,37 +136,37 @@
         "additionalProperties": false,
         "properties": {
           "add_dependencies": {
-            "description": "加上的依赖",
+            "description": "Dependencies to add",
             "items": {
               "$ref": "#/components/schemas/ledgerDependencyInput"
             },
             "type": "array"
           },
           "issue": {
-            "description": "新的 issue 编号，0 表示去掉",
+            "description": "New issue number; 0 removes it",
             "type": "integer"
           },
           "item": {
-            "description": "要修改的条目，写条目引用（如 12、#41、example/app#41）；#41 指会话的默认项目",
+            "description": "Item to modify, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the session's default project",
             "type": "string"
           },
           "owner": {
-            "description": "新的 owner，写会话名",
+            "description": "New owner, written as a session name",
             "type": "string"
           },
           "parent": {
-            "description": "新的上级，写条目引用（如 12、#41、example/app#41）；单元写空字符串表示去掉上级；#41 指会话的默认项目",
+            "description": "New parent, written as an item reference (such as 12, #41 or example/app#41); an empty string on a unit removes the parent; #41 refers to the session's default project",
             "type": "string"
           },
           "remove_dependencies": {
-            "description": "去掉的依赖",
+            "description": "Dependencies to remove",
             "items": {
               "$ref": "#/components/schemas/ledgerUpdateRemoveDependency"
             },
             "type": "array"
           },
           "title": {
-            "description": "新标题",
+            "description": "New title",
             "type": "string"
           }
         },
@@ -178,15 +178,15 @@
       "ledgerUpdateRemoveDependency": {
         "properties": {
           "blocks": {
-            "description": "只去掉限制这一步的依赖：start（开工）或 board（上车）；board 只用于单元",
+            "description": "Only remove dependencies blocking this step: start or board; board is only for Units",
             "type": "string"
           },
           "on": {
-            "description": "去掉哪个条目的依赖，写条目引用（如 12、#41、example/app#41）；#41 指会话的默认项目",
+            "description": "Item whose dependency is removed, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the session's default project",
             "type": "string"
           },
           "until": {
-            "description": "只去掉等到这件事的依赖；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed",
+            "description": "Only remove dependencies waiting for this event; for a waited Task use completed, for a Unit use started, submitted, approved, boarded, landed, completed, and for a Work item use started, completed",
             "type": "string"
           }
         },
@@ -205,7 +205,7 @@
   "paths": {
     "/ledger/update": {
       "post": {
-        "description": "修改条目的标题、issue、上级、owner 和依赖，不产生事件。",
+        "description": "Modify an item's title, issue, parent, owner and dependencies without creating events.",
         "operationId": "ledger.update",
         "requestBody": {
           "content": {
@@ -215,7 +215,7 @@
               }
             }
           },
-          "description": "要修改的条目和修改内容。",
+          "description": "Item to modify and the changes.",
           "required": true
         },
         "responses": {
@@ -227,7 +227,7 @@
                 }
               }
             },
-            "description": "更新后的条目。"
+            "description": "Updated item."
           },
           "400": {
             "content": {
@@ -237,7 +237,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -247,7 +247,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -257,7 +257,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -267,7 +267,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "413": {
             "content": {
@@ -287,7 +287,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -297,7 +297,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -307,7 +307,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -317,11 +317,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "修改账上的条目",
+        "summary": "Modify an item in the ledger",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

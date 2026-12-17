@@ -218,7 +218,7 @@ func handleData(t *testing.T, value any) json.RawMessage {
 
 func requireFactOnlyText(t *testing.T, text string) {
 	t.Helper()
-	for _, bad := range []string{"architect-a", "engineer-1", "engineer-2", "下一步", "请", "应该"} {
+	for _, bad := range []string{"architect-a", "engineer-1", "engineer-2", "next", "please", "should"} {
 		if strings.Contains(text, bad) {
 			t.Errorf("notification text contains %q: %q", bad, text)
 		}
@@ -272,12 +272,12 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				waiting := ledger.Item{
 					ID: 15, Parent: 9, Project: 2, Kind: ledger.KindUnit,
-					Title: "配置截断时用默认值", Issue: 41,
+					Title: "Use default on truncation", Issue: 41,
 					Owner: 30, Assignee: 40, Dispatched: true, Status: ledger.EventApproved,
 				}
 				cause := ledger.Item{
 					ID: 12, Project: 2, Kind: ledger.KindUnit,
-					Title: "记录落地事件", Issue: 40,
+					Title: "Record landing event", Issue: 40,
 					Owner: 50, Assignee: 40, Status: ledger.EventLanded,
 				}
 				f.led.putItem(waiting)
@@ -293,10 +293,10 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventDependencyMet,
 					Project: 2, Item: waiting.ID, At: at,
-					Text: "单元 15（example/app#41 配置截断时用默认值）限制开工的依赖已全部满足\n" +
-						"起因：单元 12（example/app#40 记录落地事件）已落地",
+					Text: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking start are all satisfied\n" +
+						"Cause: Unit 12 (example/app#40 Record landing event) Landed",
 					Recipients: []session.SessionID{40},
-					Data:       `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已批准"}}`,
+					Data:       `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Approved"}}`,
 				}
 			},
 		},
@@ -308,12 +308,12 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 3, Name: "other/repo", Target: "main"})
 				waiting := ledger.Item{
 					ID: 15, Parent: 9, Project: 2, Kind: ledger.KindUnit,
-					Title: "配置截断时用默认值", Issue: 41,
+					Title: "Use default on truncation", Issue: 41,
 					Owner: 30, Assignee: 40, Dispatched: true, Status: ledger.EventApproved,
 				}
 				cause := ledger.Item{
 					ID: 7, Project: 3, Kind: ledger.KindUnit,
-					Title: "修复检查脚本", Issue: 3, Owner: 50, Status: ledger.EventCompleted,
+					Title: "Fix check script", Issue: 3, Owner: 50, Status: ledger.EventCompleted,
 				}
 				f.led.putItem(waiting)
 				f.led.putItem(cause)
@@ -328,10 +328,10 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventDependencyUnmet,
 					Project: 2, Item: waiting.ID, At: at,
-					Text: "单元 15（example/app#41 配置截断时用默认值）限制上车的依赖不再满足\n" +
-						"起因：单元 7（other/repo#3 修复检查脚本）已完成",
+					Text: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking boarding are no longer satisfied\n" +
+						"Cause: Unit 7 (other/repo#3 Fix check script) Completed",
 					Recipients: []session.SessionID{40},
-					Data:       `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已批准"}}`,
+					Data:       `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Approved"}}`,
 				}
 			},
 		},
@@ -342,7 +342,7 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				item := ledger.Item{
 					ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
-					Title: "配置截断时用默认值", Issue: 41,
+					Title: "Use default on truncation", Issue: 41,
 					Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 				}
 				f.led.putItem(item)
@@ -358,9 +358,9 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventUnitLanded,
 					Project: 2, Item: item.ID, At: at,
-					Text:       "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+					Text:       "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
 					Recipients: []session.SessionID{40},
-					Data:       `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"}}`,
+					Data:       `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"}}`,
 				}
 			},
 		},
@@ -371,10 +371,10 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				task := ledger.Item{
 					ID: 9, Project: 2, Kind: ledger.KindTask,
-					Title: "交付通知", Issue: 50, Owner: 30, Status: ledger.EventStarted,
+					Title: "Delivery notice", Issue: 50, Owner: 30, Status: ledger.EventStarted,
 				}
 				f.led.putItem(task)
-				f.led.putSummary(task.ID, "6 个单元，5 个已落地，1 个已撤回")
+				f.led.putSummary(task.ID, "6 units, 5 landed, 1 withdrawn")
 				change := ledger.Change{
 					Seq: 1, Project: 2, Item: task.ID, Kind: ledger.ChangeChildrenEnded, At: at,
 				}
@@ -382,9 +382,9 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventTaskUnitsEnded,
 					Project: 2, Item: task.ID, At: at,
-					Text:       "任务 9（example/app#50 交付通知）的单元已全部结束\n6 个单元，5 个已落地，1 个已撤回",
+					Text:       "all units of Task 9 (example/app#50 Delivery notice) have ended\n6 units, 5 landed, 1 withdrawn",
 					Recipients: []session.SessionID{30},
-					Data:       `{"project":"example/app","item":{"kind":"task","title":"交付通知","issue":"example/app#50","status":"进行中"}}`,
+					Data:       `{"project":"example/app","item":{"kind":"task","title":"Delivery notice","issue":"example/app#50","status":"In progress"}}`,
 				}
 			},
 		},
@@ -395,13 +395,13 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				item := ledger.Item{
 					ID: 12, Project: 2, Kind: ledger.KindUnit,
-					Title: "配置截断时用默认值", Issue: 41,
+					Title: "Use default on truncation", Issue: 41,
 					Owner: 30, Assignee: 40, Status: ledger.EventWithdrawn,
 				}
 				f.led.putItem(item)
 				f.led.putEvents(item.ID, ledger.EventRecord{
 					ID: 102, Item: item.ID, At: at, Event: ledger.EventWithdrawn,
-					Note: "计划不再需要", ChangesStatus: true,
+					Note: "plan no longer needed", ChangesStatus: true,
 				})
 				change := ledger.Change{
 					Seq: 1, Project: 2, Item: item.ID, Kind: ledger.ChangeEvent, Ref: 102, At: at,
@@ -411,9 +411,9 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventUnitEnded,
 					Project: 2, Item: item.ID, At: at,
-					Text:       "单元 12（example/app#41 配置截断时用默认值）已结束：已撤回\n原因：计划不再需要",
+					Text:       "Unit 12 (example/app#41 Use default on truncation) ended: Withdrawn\nReason: plan no longer needed",
 					Recipients: []session.SessionID{30},
-					Data:       `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已撤回"}}`,
+					Data:       `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Withdrawn"}}`,
 				}
 			},
 		},
@@ -424,7 +424,7 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				item := ledger.Item{
 					ID: 12, Project: 2, Kind: ledger.KindUnit,
-					Title: "配置截断时用默认值", Issue: 41,
+					Title: "Use default on truncation", Issue: 41,
 					Owner: 30, Assignee: 40, Status: ledger.EventApproved,
 				}
 				f.led.putItem(item)
@@ -432,7 +432,7 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				change := external.Change{
 					Seq: 1, ProjectID: 2, Kind: external.ChangeIssueComment, At: at,
 					Data: handleData(t, external.IssueCommentData{
-						Issue: item.Issue, CommentID: 9001, Author: "user", Body: "评论内容",
+						Issue: item.Issue, CommentID: 9001, Author: "user", Body: "comment body",
 						URL: "https://github.com/example/app/issues/41#issuecomment-9001",
 					}),
 				}
@@ -440,12 +440,12 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventIssueComment,
 					Project: 2, Item: item.ID, At: at,
-					Text: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-						"作者：user\n" +
-						"链接：https://github.com/example/app/issues/41#issuecomment-9001\n" +
-						"评论：评论内容",
+					Text: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+						"Author: user\n" +
+						"Link: https://github.com/example/app/issues/41#issuecomment-9001\n" +
+						"Comment: comment body",
 					Recipients: []session.SessionID{30},
-					Data:       `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已批准"}}`,
+					Data:       `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Approved"}}`,
 				}
 			},
 		},
@@ -456,13 +456,13 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				item := ledger.Item{
 					ID: 12, Project: 2, Kind: ledger.KindUnit,
-					Title: "配置截断时用默认值", Issue: 41,
+					Title: "Use default on truncation", Issue: 41,
 					Owner: 30, Assignee: 40, Status: ledger.EventStarted,
 				}
 				f.led.putItem(item)
 				f.led.putPending(ledger.Pending{
 					ID: 5, Project: 2, Item: item.ID, Kind: ledger.PendingDecision,
-					Question: "是否部署到测试环境", Resolution: "部署到测试环境",
+					Question: "Deploy to the test environment?", Resolution: "Deploy to the test environment",
 					RaisedBy: 60, ResolvedBy: 50, ResolvedAt: at,
 				})
 				change := ledger.Change{
@@ -477,9 +477,9 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventPendingResolved,
 					Project: 2, Item: item.ID, At: at,
-					Text:       "待定事项 5 有了结果：是否部署到测试环境\n结果：部署到测试环境",
+					Text:       "Pending item 5 has a resolution: Deploy to the test environment?\nResolution: Deploy to the test environment",
 					Recipients: []session.SessionID{30, 40},
-					Data:       `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"进行中"}}`,
+					Data:       `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"In progress"}}`,
 				}
 			},
 		},
@@ -490,7 +490,7 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				f.led.putPending(ledger.Pending{
 					ID: 6, Project: 2, Kind: ledger.PendingBlocker,
-					Question: "是否回滚部署", Resolution: "回滚部署",
+					Question: "Roll back deployment?", Resolution: "Roll back deployment",
 					RaisedBy: 60, ResolvedBy: 50, ResolvedAt: at,
 				})
 				change := ledger.Change{
@@ -504,7 +504,7 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventPendingResolved,
 					Project: 2, Item: 0, At: at,
-					Text:       "待定事项 6 有了结果：是否回滚部署\n结果：回滚部署",
+					Text:       "Pending item 6 has a resolution: Roll back deployment?\nResolution: Roll back deployment",
 					Recipients: []session.SessionID{60},
 					Data:       `{"project":"example/app"}`,
 				}
@@ -518,7 +518,7 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 				item := ledger.Item{
 					ID: 12, Project: 2, Kind: ledger.KindUnit,
-					Title: "配置截断时用默认值", Issue: 41,
+					Title: "Use default on truncation", Issue: 41,
 					Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 				}
 				f.led.putItem(item)
@@ -542,10 +542,10 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventTargetCIFailed,
 					Project: 2, Item: 0, At: at,
-					Text: "目标分支 main 的 CI 失败\n" +
-						"提交 a1b2c3d，属于单元 12（example/app#41 配置截断时用默认值）\n" +
-						"失败的检查：build、test\n" +
-						"链接：https://github.com/example/app/actions/runs/123",
+					Text: "Target branch main CI failed\n" +
+						"Commit a1b2c3d, in Unit 12 (example/app#41 Use default on truncation)\n" +
+						"Failed checks: build, test\n" +
+						"Link: https://github.com/example/app/actions/runs/123",
 					Recipients: []session.SessionID{30, 40},
 					Data:       `{"project":"example/app"}`,
 				}
@@ -572,7 +572,7 @@ func TestHandleEvents_REQNotice020_REQNotice021(t *testing.T) {
 				return expectedNotice{
 					Event:   recipients.EventTargetCIRecovered,
 					Project: 2, Item: 0, At: at,
-					Text:       "目标分支 main 的 CI 恢复\n提交 a1b2c3d",
+					Text:       "Target branch main CI recovered\nCommit a1b2c3d",
 					Recipients: []session.SessionID{30, 40},
 					Data:       `{"project":"example/app"}`,
 				}
@@ -600,7 +600,7 @@ func TestHandleIssueComments_REQNotice007_REQNotice024(t *testing.T) {
 	f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
 		ID: 12, Project: 2, Kind: ledger.KindUnit,
-		Title: "配置截断时用默认值", Issue: 41,
+		Title: "Use default on truncation", Issue: 41,
 		Owner: 30, Assignee: 40, Status: ledger.EventStarted,
 	}
 	f.led.putItem(item)
@@ -612,7 +612,7 @@ func TestHandleIssueComments_REQNotice007_REQNotice024(t *testing.T) {
 	first := external.Change{
 		Seq: 1, ProjectID: 2, Kind: external.ChangeIssueComment, At: at1,
 		Data: handleData(t, external.IssueCommentData{
-			Issue: 41, CommentID: 1, Author: "user", Body: "第一条评论",
+			Issue: 41, CommentID: 1, Author: "user", Body: "first comment",
 			URL: "https://github.com/example/app/issues/41#issuecomment-1",
 		}),
 	}
@@ -620,7 +620,7 @@ func TestHandleIssueComments_REQNotice007_REQNotice024(t *testing.T) {
 	second := external.Change{
 		Seq: 2, ProjectID: 2, Kind: external.ChangeIssueComment, At: at2,
 		Data: handleData(t, external.IssueCommentData{
-			Issue: 41, CommentID: 2, Author: "engineer-1", Body: "第二条评论",
+			Issue: 41, CommentID: 2, Author: "engineer-1", Body: "second comment",
 			URL: "https://github.com/example/app/issues/41#issuecomment-2",
 		}),
 	}
@@ -628,7 +628,7 @@ func TestHandleIssueComments_REQNotice007_REQNotice024(t *testing.T) {
 	third := external.Change{
 		Seq: 3, ProjectID: 2, Kind: external.ChangeIssueComment, At: at3,
 		Data: handleData(t, external.IssueCommentData{
-			Issue: 99, CommentID: 3, Author: "user", Body: "没有条目",
+			Issue: 99, CommentID: 3, Author: "user", Body: "no item",
 			URL: "https://github.com/example/app/issues/99#issuecomment-3",
 		}),
 	}
@@ -644,25 +644,25 @@ func TestHandleIssueComments_REQNotice007_REQNotice024(t *testing.T) {
 	if got := f.led.byIssueKeys(); !slices.Equal(got, wantKeys) {
 		t.Errorf("ByIssue calls = %+v, want %+v", got, wantKeys)
 	}
-	data := `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"进行中"}}`
+	data := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"In progress"}}`
 	f.requireNotices(t,
 		expectedNotice{
 			Event:   recipients.EventIssueComment,
 			Project: 2, Item: item.ID, At: at1,
-			Text: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-				"作者：user\n" +
-				"链接：https://github.com/example/app/issues/41#issuecomment-1\n" +
-				"评论：第一条评论",
+			Text: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+				"Author: user\n" +
+				"Link: https://github.com/example/app/issues/41#issuecomment-1\n" +
+				"Comment: first comment",
 			Recipients: []session.SessionID{30},
 			Data:       data,
 		},
 		expectedNotice{
 			Event:   recipients.EventIssueComment,
 			Project: 2, Item: item.ID, At: at2,
-			Text: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-				"作者：engineer-1\n" +
-				"链接：https://github.com/example/app/issues/41#issuecomment-2\n" +
-				"评论：第二条评论",
+			Text: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+				"Author: engineer-1\n" +
+				"Link: https://github.com/example/app/issues/41#issuecomment-2\n" +
+				"Comment: second comment",
 			Recipients: []session.SessionID{30},
 			Data:       data,
 		},
@@ -682,12 +682,12 @@ func TestHandleTargetCI_REQNotice010_REQNotice022(t *testing.T) {
 		f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 		item := ledger.Item{
 			ID: 12, Project: 2, Kind: ledger.KindUnit,
-			Title: "配置截断时用默认值", Issue: 41,
+			Title: "Use default on truncation", Issue: 41,
 			Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 		}
 		ended := ledger.Item{
 			ID: 13, Project: 2, Kind: ledger.KindUnit,
-			Title: "已结束的单元", Issue: 42,
+			Title: "Ended unit", Issue: 42,
 			Owner: 29, Assignee: 28, Status: ledger.EventWithdrawn, Ended: true,
 		}
 		f.led.putItem(item)
@@ -719,17 +719,17 @@ func TestHandleTargetCI_REQNotice010_REQNotice022(t *testing.T) {
 			expectedNotice{
 				Event:   recipients.EventTargetCIFailed,
 				Project: 2, Item: 0, At: failAt,
-				Text: "目标分支 main 的 CI 失败\n" +
-					"提交 a1b2c3d，属于单元 12（example/app#41 配置截断时用默认值）\n" +
-					"失败的检查：build、test\n" +
-					"链接：https://github.com/example/app/actions/runs/123",
+				Text: "Target branch main CI failed\n" +
+					"Commit a1b2c3d, in Unit 12 (example/app#41 Use default on truncation)\n" +
+					"Failed checks: build, test\n" +
+					"Link: https://github.com/example/app/actions/runs/123",
 				Recipients: []session.SessionID{29, 30},
 				Data:       `{"project":"example/app"}`,
 			},
 			expectedNotice{
 				Event:   recipients.EventTargetCIRecovered,
 				Project: 2, Item: 0, At: recoverAt,
-				Text:       "目标分支 main 的 CI 恢复\n提交 a1b2c3d",
+				Text:       "Target branch main CI recovered\nCommit a1b2c3d",
 				Recipients: []session.SessionID{29, 30},
 				Data:       `{"project":"example/app"}`,
 			},
@@ -760,10 +760,10 @@ func TestHandleTargetCI_REQNotice010_REQNotice022(t *testing.T) {
 		f.requireNotices(t, expectedNotice{
 			Event:   recipients.EventTargetCIFailed,
 			Project: 2, Item: 0, At: at,
-			Text: "目标分支 main 的 CI 失败\n" +
-				"提交 fffffff，不属于任何单元\n" +
-				"失败的检查：lint\n" +
-				"链接：https://github.com/example/app/actions/runs/456",
+			Text: "Target branch main CI failed\n" +
+				"Commit fffffff, not in any unit\n" +
+				"Failed checks: lint\n" +
+				"Link: https://github.com/example/app/actions/runs/456",
 			Recipients: []session.SessionID{30},
 			Data:       `{"project":"example/app"}`,
 		})
@@ -778,7 +778,7 @@ func TestHandleUnitWithoutParent_REQNotice023(t *testing.T) {
 	f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
 		ID: 12, Project: 2, Kind: ledger.KindUnit,
-		Title: "配置截断时用默认值", Issue: 41,
+		Title: "Use default on truncation", Issue: 41,
 		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 	}
 	f.led.putItem(item)
@@ -792,19 +792,19 @@ func TestHandleUnitWithoutParent_REQNotice023(t *testing.T) {
 		Data: handleData(t, ledger.EventData{Event: ledger.EventLanded}),
 	}
 	f.mustLedger(t, "unit landed without parent", change)
-	data := `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"}}`
+	data := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"}}`
 	f.requireNotices(t,
 		expectedNotice{
 			Event:   recipients.EventUnitLanded,
 			Project: 2, Item: item.ID, At: at,
-			Text:       "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+			Text:       "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
 			Recipients: []session.SessionID{40},
 			Data:       data,
 		},
 		expectedNotice{
 			Event:   recipients.EventUnitEnded,
 			Project: 2, Item: item.ID, At: at,
-			Text:       "单元 12（example/app#41 配置截断时用默认值）已结束：已落地\n提交 a1b2c3d",
+			Text:       "Unit 12 (example/app#41 Use default on truncation) ended: Landed\nCommit a1b2c3d",
 			Recipients: []session.SessionID{30},
 			Data:       data,
 		},
@@ -881,7 +881,7 @@ func TestHandleEventLookup_REQNotice003_REQNotice006(t *testing.T) {
 			f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 			item := ledger.Item{
 				ID: 12, Project: 2, Kind: ledger.KindUnit,
-				Title: "配置截断时用默认值", Issue: 41,
+				Title: "Use default on truncation", Issue: 41,
 				Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 			}
 			f.led.putItem(item)
@@ -897,19 +897,19 @@ func TestHandleEventLookup_REQNotice003_REQNotice006(t *testing.T) {
 				f.requireNotices(t)
 				return
 			}
-			data := `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"}}`
+			data := `{"project":"example/app","item":{"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"}}`
 			f.requireNotices(t,
 				expectedNotice{
 					Event:   recipients.EventUnitLanded,
 					Project: 2, Item: item.ID, At: at,
-					Text:       "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+					Text:       "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
 					Recipients: []session.SessionID{40},
 					Data:       data,
 				},
 				expectedNotice{
 					Event:   recipients.EventUnitEnded,
 					Project: 2, Item: item.ID, At: at,
-					Text:       "单元 12（example/app#41 配置截断时用默认值）已结束：已落地\n提交 a1b2c3d",
+					Text:       "Unit 12 (example/app#41 Use default on truncation) ended: Landed\nCommit a1b2c3d",
 					Recipients: []session.SessionID{30},
 					Data:       data,
 				},
@@ -953,7 +953,7 @@ func TestHandleIgnoredLedgerEvents_REQNotice013(t *testing.T) {
 	f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
 		ID: 12, Project: 2, Kind: ledger.KindUnit,
-		Title: "配置截断时用默认值", Issue: 41,
+		Title: "Use default on truncation", Issue: 41,
 		Owner: 30, Assignee: 40, Status: ledger.EventCreated,
 	}
 	f.led.putItem(item)
@@ -1017,7 +1017,7 @@ func TestHandleExternalChanges_REQNotice007_REQNotice010_REQNotice014_REQNotice0
 		change := external.Change{
 			Seq: 1, ProjectID: 2, Kind: external.ChangeIssueComment, At: f.clock.Now(),
 			Data: handleData(t, external.IssueCommentData{
-				Issue: 99, CommentID: 1, Author: "user", Body: "没有条目",
+				Issue: 99, CommentID: 1, Author: "user", Body: "no item",
 			}),
 		}
 		if err := f.runExternal(t, change); err != nil {
@@ -1067,9 +1067,9 @@ func TestHandleLowerErrors(t *testing.T) {
 	commentData := json.RawMessage(`{"issue":41,"comment_id":1,"author":"user","body":"x","url":"u"}`)
 	failedData := json.RawMessage(`{"commit":"c1234567890","failed":["test"],"url":"u"}`)
 	recoveredData := json.RawMessage(`{"commit":"c1234567890"}`)
-	item12 := ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "单元", Issue: 41, Owner: 30, Assignee: 40}
-	item15 := ledger.Item{ID: 15, Project: 2, Kind: ledger.KindUnit, Title: "等待方", Issue: 42, Owner: 30, Assignee: 40}
-	item7 := ledger.Item{ID: 7, Project: 3, Kind: ledger.KindUnit, Title: "起因", Issue: 3, Owner: 50}
+	item12 := ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "unit", Issue: 41, Owner: 30, Assignee: 40}
+	item15 := ledger.Item{ID: 15, Project: 2, Kind: ledger.KindUnit, Title: "waiter", Issue: 42, Owner: 30, Assignee: 40}
+	item7 := ledger.Item{ID: 7, Project: 3, Kind: ledger.KindUnit, Title: "cause", Issue: 3, Owner: 50}
 	cases := []struct {
 		name     string
 		ledger   *ledger.Change
@@ -1114,7 +1114,7 @@ func TestHandleLowerErrors(t *testing.T) {
 				Seq: 1, Project: 2, Item: 9, Kind: ledger.ChangeChildrenEnded,
 			},
 			prepare: func(_ *testing.T, f *handleFixture, sentinel error) {
-				f.led.putItem(ledger.Item{ID: 9, Project: 2, Kind: ledger.KindTask, Title: "任务", Owner: 30})
+				f.led.putItem(ledger.Item{ID: 9, Project: 2, Kind: ledger.KindTask, Title: "task", Owner: 30})
 				f.led.setSummaryErr(sentinel)
 			},
 		},
@@ -1133,7 +1133,7 @@ func TestHandleLowerErrors(t *testing.T) {
 				Seq: 1, Project: 2, Item: 12, Kind: ledger.ChangePendingResolved, Ref: 5,
 			},
 			prepare: func(_ *testing.T, f *handleFixture, sentinel error) {
-				f.led.putPending(ledger.Pending{ID: 5, Project: 2, Item: 12, Question: "问题", RaisedBy: 60})
+				f.led.putPending(ledger.Pending{ID: 5, Project: 2, Item: 12, Question: "question", RaisedBy: 60})
 				f.led.setGetErr(sentinel)
 			},
 		},
@@ -1303,7 +1303,7 @@ func TestHandleUsesCallerTransaction(t *testing.T) {
 	f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
 		ID: 12, Project: 2, Kind: ledger.KindUnit,
-		Title: "配置截断时用默认值", Issue: 41,
+		Title: "Use default on truncation", Issue: 41,
 		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 	}
 	f.led.putItem(item)
@@ -1390,7 +1390,7 @@ func TestHandleMalformedDataPanics(t *testing.T) {
 			},
 			prepare: func(f *handleFixture) {
 				f.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
-				f.led.putItem(ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "单元", Owner: 30, Assignee: 40})
+				f.led.putItem(ledger.Item{ID: 12, Project: 2, Kind: ledger.KindUnit, Title: "unit", Owner: 30, Assignee: 40})
 			},
 		},
 		{

@@ -370,7 +370,7 @@ func queryRequireItem(tx *gorm.DB, id ItemID) error {
 		return fmt.Errorf("ledger: loading item %d: %w", id, err)
 	}
 	if len(rows) == 0 {
-		return apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+		return apperr.New(apperr.NotFound, "item %d does not exist", id)
 	}
 	return nil
 }

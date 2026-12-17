@@ -14,7 +14,7 @@ import (
 
 const (
 	maxTextBytes = 8 * 1024
-	omissionMark = "……"
+	omissionMark = "..."
 )
 
 func truncateText(text string) string {
@@ -67,7 +67,10 @@ func truncateLine(line string, budget int) string {
 }
 
 func omissionLine(count int) string {
-	return fmt.Sprintf("还有 %d 行没有列出", count)
+	if count == 1 {
+		return "1 more line omitted"
+	}
+	return fmt.Sprintf("%d more lines omitted", count)
 }
 
 func encodeStoredData(projectName string, item *ledger.Item, anomalies []int64) (string, error) {

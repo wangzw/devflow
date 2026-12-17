@@ -54,13 +54,13 @@ func newRecEnv(t *testing.T) *recEnv {
 		if p, ok := f.external.projectByID(id); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 	}
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		if p, ok := f.external.projectByName(name); ok {
 			return p, nil
 		}
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 	}
 	f.sessions.add("architect-a", project)
 	return &recEnv{t: t, f: f, project: project}
@@ -280,30 +280,30 @@ func TestRecordEventsRequirement008(t *testing.T) {
 		wantStatus string
 	}
 	cases := []eventCase{
-		{name: "dispatched", kind: KindUnit, in: ledgerRecordInput{Event: EventDispatched, Assignee: "engineer-1"}, assigneeTo: "engineer-1", wantStatus: "已派发"},
-		{name: "replanned", kind: KindUnit, in: ledgerRecordInput{Event: EventReplanned, Note: "change plan"}, note: "change plan", wantStatus: "已建立"},
-		{name: "started unit", kind: KindUnit, in: ledgerRecordInput{Event: EventStarted, Branch: "feature/a"}, branch: "feature/a", wantStatus: "进行中"},
-		{name: "started work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventStarted, Branch: "feature/wi"}, branch: "feature/wi", wantStatus: "进行中"},
-		{name: "submitted commit", kind: KindUnit, in: ledgerRecordInput{Event: EventSubmitted, Commit: "abcdef1"}, commit: recFullC1, wantStatus: "已送审"},
-		{name: "submitted note", kind: KindUnit, in: ledgerRecordInput{Event: EventSubmitted, Note: "no commit"}, note: "no commit", wantStatus: "已送审"},
-		{name: "returned", kind: KindUnit, in: ledgerRecordInput{Event: EventReturned, Commit: "abcdef1", Note: "fix"}, commit: recFullC1, note: "fix", wantStatus: "已退回"},
-		{name: "approved", kind: KindUnit, in: ledgerRecordInput{Event: EventApproved, Commit: "abcdef1"}, commit: recFullC1, wantStatus: "已批准"},
+		{name: "dispatched", kind: KindUnit, in: ledgerRecordInput{Event: EventDispatched, Assignee: "engineer-1"}, assigneeTo: "engineer-1", wantStatus: "Dispatched"},
+		{name: "replanned", kind: KindUnit, in: ledgerRecordInput{Event: EventReplanned, Note: "change plan"}, note: "change plan", wantStatus: "Created"},
+		{name: "started unit", kind: KindUnit, in: ledgerRecordInput{Event: EventStarted, Branch: "feature/a"}, branch: "feature/a", wantStatus: "In progress"},
+		{name: "started work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventStarted, Branch: "feature/wi"}, branch: "feature/wi", wantStatus: "In progress"},
+		{name: "submitted commit", kind: KindUnit, in: ledgerRecordInput{Event: EventSubmitted, Commit: "abcdef1"}, commit: recFullC1, wantStatus: "Submitted"},
+		{name: "submitted note", kind: KindUnit, in: ledgerRecordInput{Event: EventSubmitted, Note: "no commit"}, note: "no commit", wantStatus: "Submitted"},
+		{name: "returned", kind: KindUnit, in: ledgerRecordInput{Event: EventReturned, Commit: "abcdef1", Note: "fix"}, commit: recFullC1, note: "fix", wantStatus: "Returned"},
+		{name: "approved", kind: KindUnit, in: ledgerRecordInput{Event: EventApproved, Commit: "abcdef1"}, commit: recFullC1, wantStatus: "Approved"},
 		{
 			name: "boarded", kind: KindUnit,
 			in:     ledgerRecordInput{Event: EventBoarded, Branch: "segment-1", Commit: "abcdef1", Base: "1234567"},
-			commit: recFullC1, base: recFullBase, branch: "segment-1", segment: true, wantStatus: "已上车",
+			commit: recFullC1, base: recFullBase, branch: "segment-1", segment: true, wantStatus: "Boarded",
 		},
-		{name: "unboarded", kind: KindUnit, in: ledgerRecordInput{Event: EventUnboarded, Note: "left"}, note: "left", wantStatus: "已下车"},
-		{name: "landed", kind: KindUnit, in: ledgerRecordInput{Event: EventLanded, Commit: "abcdef1"}, commit: recFullC1, wantStatus: "已落地"},
-		{name: "completed task", kind: KindTask, in: ledgerRecordInput{Event: EventCompleted}, wantStatus: "已完成"},
-		{name: "completed unit", kind: KindUnit, in: ledgerRecordInput{Event: EventCompleted}, wantStatus: "已完成"},
-		{name: "completed work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventCompleted}, wantStatus: "已完成"},
-		{name: "withdrawn task", kind: KindTask, in: ledgerRecordInput{Event: EventWithdrawn, Note: "stop"}, note: "stop", wantStatus: "已撤回"},
-		{name: "withdrawn unit", kind: KindUnit, in: ledgerRecordInput{Event: EventWithdrawn, Note: "stop"}, note: "stop", wantStatus: "已撤回"},
-		{name: "withdrawn work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventWithdrawn, Note: "stop"}, note: "stop", wantStatus: "已撤回"},
-		{name: "reopened task", kind: KindTask, in: ledgerRecordInput{Event: EventReopened, Note: "resume"}, note: "resume", wantStatus: "已重新开始"},
-		{name: "reopened unit", kind: KindUnit, in: ledgerRecordInput{Event: EventReopened, Note: "resume"}, note: "resume", wantStatus: "已重新开始"},
-		{name: "reopened work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventReopened, Note: "resume"}, note: "resume", wantStatus: "已重新开始"},
+		{name: "unboarded", kind: KindUnit, in: ledgerRecordInput{Event: EventUnboarded, Note: "left"}, note: "left", wantStatus: "Unboarded"},
+		{name: "landed", kind: KindUnit, in: ledgerRecordInput{Event: EventLanded, Commit: "abcdef1"}, commit: recFullC1, wantStatus: "Landed"},
+		{name: "completed task", kind: KindTask, in: ledgerRecordInput{Event: EventCompleted}, wantStatus: "Completed"},
+		{name: "completed unit", kind: KindUnit, in: ledgerRecordInput{Event: EventCompleted}, wantStatus: "Completed"},
+		{name: "completed work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventCompleted}, wantStatus: "Completed"},
+		{name: "withdrawn task", kind: KindTask, in: ledgerRecordInput{Event: EventWithdrawn, Note: "stop"}, note: "stop", wantStatus: "Withdrawn"},
+		{name: "withdrawn unit", kind: KindUnit, in: ledgerRecordInput{Event: EventWithdrawn, Note: "stop"}, note: "stop", wantStatus: "Withdrawn"},
+		{name: "withdrawn work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventWithdrawn, Note: "stop"}, note: "stop", wantStatus: "Withdrawn"},
+		{name: "reopened task", kind: KindTask, in: ledgerRecordInput{Event: EventReopened, Note: "resume"}, note: "resume", wantStatus: "Reopened"},
+		{name: "reopened unit", kind: KindUnit, in: ledgerRecordInput{Event: EventReopened, Note: "resume"}, note: "resume", wantStatus: "Reopened"},
+		{name: "reopened work item", kind: KindWorkItem, needParent: true, in: ledgerRecordInput{Event: EventReopened, Note: "resume"}, note: "resume", wantStatus: "Reopened"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -381,12 +381,12 @@ func TestRecordEventDoesNotApplyRequirement009(t *testing.T) {
 		in        ledgerRecordInput
 		contained []string
 	}{
-		{name: "submitted on task", kind: KindTask, event: EventSubmitted, in: ledgerRecordInput{Event: EventSubmitted, Commit: "abcdef1"}, contained: []string{"单元"}},
+		{name: "submitted on task", kind: KindTask, event: EventSubmitted, in: ledgerRecordInput{Event: EventSubmitted, Commit: "abcdef1"}, contained: []string{"Unit"}},
 		{
 			name: "boarded on work item", kind: KindWorkItem, parent: true, event: EventBoarded,
-			in: ledgerRecordInput{Event: EventBoarded, Branch: "s", Commit: "abcdef1", Base: "1234567"}, contained: []string{"单元"},
+			in: ledgerRecordInput{Event: EventBoarded, Branch: "s", Commit: "abcdef1", Base: "1234567"}, contained: []string{"Unit"},
 		},
-		{name: "started on task", kind: KindTask, event: EventStarted, in: ledgerRecordInput{Event: EventStarted}, contained: []string{"单元", "工作项"}},
+		{name: "started on task", kind: KindTask, event: EventStarted, in: ledgerRecordInput{Event: EventStarted}, contained: []string{"Unit", "Work item"}},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -408,7 +408,7 @@ func TestRecordEventDoesNotApplyRequirement009(t *testing.T) {
 					t.Errorf("detail %q does not mention %q", detail, want)
 				}
 			}
-			if !strings.Contains(detail, "第 1 项") {
+			if !strings.Contains(detail, "item 1") {
 				t.Errorf("detail %q does not name the item", detail)
 			}
 			recRequireUnchanged(t, e, before)
@@ -427,7 +427,7 @@ func TestRecordEventDoesNotApplyRequirement009(t *testing.T) {
 			Note:  "no commit",
 		}
 		detail := recRequireError(t, e.record("architect-a", in), apperr.EventNotApplicable)
-		if !strings.Contains(detail, "第 2 项（items[1]）") || !strings.Contains(detail, "单元") {
+		if !strings.Contains(detail, "item 2 (items[1])") || !strings.Contains(detail, "Unit") {
 			t.Errorf("detail = %q, want second item and unit", detail)
 		}
 		recRequireUnchanged(t, e, before)
@@ -515,7 +515,7 @@ func TestRecordValidationTable(t *testing.T) {
 				}
 				e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
 					t.Error("SegmentCommits called when base equals commit")
-					return nil, apperr.New(apperr.ExternalUnavailable, "外部系统不可用")
+					return nil, apperr.New(apperr.ExternalUnavailable, "external system unavailable")
 				}
 				before := dbtest.Dump(t, e.f.db)
 				in := ledgerRecordInput{
@@ -539,7 +539,7 @@ func TestRecordValidationTable(t *testing.T) {
 		unit := e.item(KindUnit, 0, "unit", 0)
 		recResolveTable(e, map[string]string{"abcdef1": recFullC1, "1234567": recFullBase})
 		e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
-			return nil, apperr.New(apperr.InvalidArgument, "base 不是 commit 的祖先")
+			return nil, apperr.New(apperr.InvalidArgument, "base is not an ancestor of commit")
 		}
 		before := dbtest.Dump(t, e.f.db)
 		in := ledgerRecordInput{
@@ -547,7 +547,7 @@ func TestRecordValidationTable(t *testing.T) {
 			Branch: "segment-1", Commit: "abcdef1", Base: "1234567",
 		}
 		detail := recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
-		if detail != "base 不是 commit 的祖先" {
+		if detail != "base is not an ancestor of commit" {
 			t.Errorf("detail = %q, want external detail unchanged", detail)
 		}
 		recRequireUnchanged(t, e, before)
@@ -606,7 +606,7 @@ func TestRecordAcceptsPossiblyTrue(t *testing.T) {
 		unit := e.item(KindUnit, 0, "unit", 0)
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventApproved}
 		out := recDecode(t, e.record("architect-a", in))
-		if len(out.Records) != 1 || out.Records[0].Item.Status != "已批准" {
+		if len(out.Records) != 1 || out.Records[0].Item.Status != "Approved" {
 			t.Fatalf("records = %+v, want approved unit", out.Records)
 		}
 	})
@@ -620,8 +620,8 @@ func TestRecordAcceptsPossiblyTrue(t *testing.T) {
 		}).Error, "creating dependency")
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventStarted, Branch: "feature/x"}
 		out := recDecode(t, e.record("architect-a", in))
-		if out.Records[0].Item.Status != "进行中" {
-			t.Fatalf("status = %q, want 进行中", out.Records[0].Item.Status)
+		if out.Records[0].Item.Status != "In progress" {
+			t.Fatalf("status = %q, want In progress", out.Records[0].Item.Status)
 		}
 	})
 	t.Run("ended item", func(t *testing.T) {
@@ -632,8 +632,8 @@ func TestRecordAcceptsPossiblyTrue(t *testing.T) {
 		engineer := e.session("engineer-1")
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventDispatched, Assignee: "engineer-1"}
 		out := recDecode(t, e.record("architect-a", in))
-		if out.Records[0].Item.Status != "已派发" {
-			t.Fatalf("status = %q, want 已派发", out.Records[0].Item.Status)
+		if out.Records[0].Item.Status != "Dispatched" {
+			t.Fatalf("status = %q, want Dispatched", out.Records[0].Item.Status)
 		}
 		row := e.itemRow(unit)
 		if row.Assignee == nil || *row.Assignee != engineer {
@@ -652,8 +652,8 @@ func TestRecordAcceptsPossiblyTrue(t *testing.T) {
 		recDecode(t, e.record("architect-a", start))
 		land := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventLanded, Commit: "abcdef1"}
 		out := recDecode(t, e.record("architect-a", land))
-		if out.Records[0].Item.Status != "已落地" {
-			t.Fatalf("status = %q, want 已落地", out.Records[0].Item.Status)
+		if out.Records[0].Item.Status != "Landed" {
+			t.Fatalf("status = %q, want Landed", out.Records[0].Item.Status)
 		}
 	})
 	t.Run("external unavailable", func(t *testing.T) {
@@ -661,7 +661,7 @@ func TestRecordAcceptsPossiblyTrue(t *testing.T) {
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
 		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", "", apperr.New(apperr.ExternalUnavailable, "外部系统不可用")
+			return "", "", apperr.New(apperr.ExternalUnavailable, "external system unavailable")
 		}
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
 		out := recDecode(t, e.record("architect-a", in))
@@ -679,15 +679,15 @@ func TestRecordAcceptsPossiblyTrue(t *testing.T) {
 		unit := e.item(KindUnit, 0, "unit", 0)
 		recResolveTable(e, map[string]string{"abcdef1": recFullC1, "1234567": recFullBase})
 		e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
-			return nil, apperr.New(apperr.ExternalUnavailable, "外部系统不可用")
+			return nil, apperr.New(apperr.ExternalUnavailable, "external system unavailable")
 		}
 		in := ledgerRecordInput{
 			Items: []string{fmt.Sprint(unit)}, Event: EventBoarded,
 			Branch: "segment-1", Commit: "abcdef1", Base: "1234567",
 		}
 		out := recDecode(t, e.record("architect-a", in))
-		if out.Records[0].Item.Status != "已上车" {
-			t.Fatalf("status = %q, want 已上车", out.Records[0].Item.Status)
+		if out.Records[0].Item.Status != "Boarded" {
+			t.Fatalf("status = %q, want Boarded", out.Records[0].Item.Status)
 		}
 		if segs := e.segments(EventID(out.Records[0].EventID)); len(segs) != 0 {
 			t.Fatalf("segment commits = %+v, want none", segs)
@@ -758,12 +758,12 @@ func TestRecordResolveCommitOutcomes(t *testing.T) {
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
 		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", "", apperr.New(apperr.InvalidArgument, "提交的写法不对")
+			return "", "", apperr.New(apperr.InvalidArgument, "malformed commit")
 		}
 		before := dbtest.Dump(t, e.f.db)
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1"}
 		detail := recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
-		if detail != "提交的写法不对" {
+		if detail != "malformed commit" {
 			t.Fatalf("detail = %q, want external detail unchanged", detail)
 		}
 		if e.f.external.callCount("SegmentCommits") != 0 {
@@ -776,7 +776,7 @@ func TestRecordResolveCommitOutcomes(t *testing.T) {
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
 		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", "", apperr.New(apperr.ExternalUnavailable, "读不到")
+			return "", "", apperr.New(apperr.ExternalUnavailable, "unavailable")
 		}
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
 		recDecode(t, e.record("architect-a", in))
@@ -880,7 +880,7 @@ func TestRecordResolveCommitPerProject(t *testing.T) {
 			Commit: "abcdef1",
 		}
 		detail := recRequireError(t, e.record("architect-a", in), apperr.CommitNotFound)
-		if !strings.Contains(detail, "第 2 项（items[1]）") {
+		if !strings.Contains(detail, "item 2 (items[1])") {
 			t.Errorf("detail = %q, want second item named", detail)
 		}
 		recRequireUnchanged(t, e, before)
@@ -909,8 +909,8 @@ func TestRecordSegmentCommits(t *testing.T) {
 			Branch: "segment-1", Commit: "abcdef1", Base: "1234567",
 		}
 		out := recDecode(t, e.record("architect-a", in))
-		if out.Records[0].Item.Status != "已上车" {
-			t.Fatalf("status = %q, want 已上车", out.Records[0].Item.Status)
+		if out.Records[0].Item.Status != "Boarded" {
+			t.Fatalf("status = %q, want Boarded", out.Records[0].Item.Status)
 		}
 		segs := e.segments(EventID(out.Records[0].EventID))
 		if len(segs) != 2 || segs[0].Commit != recFullTip || segs[1].Commit != recFullMid {
@@ -962,7 +962,7 @@ func TestRecordSegmentCommits(t *testing.T) {
 			err   error
 		}{
 			{name: "unknown", state: external.CommitUnknown},
-			{name: "error", err: apperr.New(apperr.ExternalUnavailable, "外部系统不可用")},
+			{name: "error", err: apperr.New(apperr.ExternalUnavailable, "external system unavailable")},
 		}
 		for _, event := range []Event{EventBoarded, EventLanded} {
 			for _, field := range []string{"commit", "base"} {
@@ -1028,7 +1028,7 @@ func TestRecordSegmentCommits(t *testing.T) {
 			unit := e.item(KindUnit, 0, "unit", 0)
 			recResolveTable(e, map[string]string{"abcdef1": recFullC1, "1234567": recFullBase})
 			e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
-				return nil, apperr.New(apperr.InvalidArgument, "base 不是 commit 的祖先")
+				return nil, apperr.New(apperr.InvalidArgument, "base is not an ancestor of commit")
 			}
 			before := dbtest.Dump(t, e.f.db)
 			in := ledgerRecordInput{
@@ -1039,7 +1039,7 @@ func TestRecordSegmentCommits(t *testing.T) {
 				in.Branch = "segment-1"
 			}
 			detail := recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
-			if detail != "base 不是 commit 的祖先" {
+			if detail != "base is not an ancestor of commit" {
 				t.Errorf("event %s detail = %q, want external detail unchanged", event, detail)
 			}
 			recRequireUnchanged(t, e, before)
@@ -1290,7 +1290,7 @@ func TestRecordValidationOrder(t *testing.T) {
 			Event: EventSubmitted, Note: "x",
 		}
 		detail := recRequireError(t, e.record("architect-a", in), apperr.NotFound)
-		if !strings.Contains(detail, "第 2 项（items[1]）") {
+		if !strings.Contains(detail, "item 2 (items[1])") {
 			t.Errorf("detail = %q, want second item named", detail)
 		}
 		recRequireUnchanged(t, e, before)
@@ -1524,7 +1524,7 @@ func TestRecordRequirement011MultipleItems(t *testing.T) {
 		} else {
 			want = units[i-1]
 		}
-		if rec.Item.ID != int64(want) || rec.Item.Status != "已撤回" || rec.Duplicate {
+		if rec.Item.ID != int64(want) || rec.Item.Status != "Withdrawn" || rec.Duplicate {
 			t.Errorf("record %d = %+v, want item %d withdrawn", i, rec, want)
 		}
 		rows := e.events(want)
@@ -1618,8 +1618,8 @@ func TestRecordRequirement034SessionLanded(t *testing.T) {
 	recResolveTable(e, map[string]string{"abcdef1": recFullC1})
 	in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventLanded, Commit: "abcdef1"}
 	out := recDecode(t, e.record("engineer-1", in))
-	if out.Records[0].Item.Status != "已落地" {
-		t.Fatalf("status = %q, want 已落地", out.Records[0].Item.Status)
+	if out.Records[0].Item.Status != "Landed" {
+		t.Fatalf("status = %q, want Landed", out.Records[0].Item.Status)
 	}
 	rows := e.events(unit)
 	last := rows[len(rows)-1]
@@ -1654,8 +1654,8 @@ func TestRecordBackfillRequirement016And017(t *testing.T) {
 	if len(out.Records) != 1 || out.Records[0].Duplicate || out.Records[0].Event != EventSubmitted {
 		t.Fatalf("records = %+v, want one new submitted event", out.Records)
 	}
-	if out.Records[0].Item.Status != "已批准" {
-		t.Fatalf("status = %q, want 已批准", out.Records[0].Item.Status)
+	if out.Records[0].Item.Status != "Approved" {
+		t.Fatalf("status = %q, want Approved", out.Records[0].Item.Status)
 	}
 	if !out.Records[0].At.Equal(at) {
 		t.Fatalf("record at = %v, want %v", out.Records[0].At, at)
@@ -1703,8 +1703,8 @@ func TestRecordBackfillStatusAndSameBefore(t *testing.T) {
 
 	startIn := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventStarted, Branch: "feature/x", Before: recBefore(replanned)}
 	startOut := recDecode(t, e.record("engineer-1", startIn))
-	if startOut.Records[0].Item.Status != "进行中" {
-		t.Fatalf("status after backfilled start = %q, want 进行中", startOut.Records[0].Item.Status)
+	if startOut.Records[0].Item.Status != "In progress" {
+		t.Fatalf("status after backfilled start = %q, want In progress", startOut.Records[0].Item.Status)
 	}
 
 	unit2 := e.item(KindUnit, 0, "unit2", 0)
@@ -1774,8 +1774,8 @@ func TestRecordDuplicateThroughTool(t *testing.T) {
 		if !retry.Records[0].Duplicate || retry.Records[0].EventID != boarded.Records[0].EventID {
 			t.Fatalf("retry boarded = %+v, want duplicate %d", retry.Records[0], boarded.Records[0].EventID)
 		}
-		if retry.Records[0].Item.Status != "已落地" {
-			t.Fatalf("status after retry = %q, want 已落地", retry.Records[0].Item.Status)
+		if retry.Records[0].Item.Status != "Landed" {
+			t.Fatalf("status after retry = %q, want Landed", retry.Records[0].Item.Status)
 		}
 		if !retry.Records[0].At.Equal(boarded.Records[0].At) {
 			t.Fatalf("retry at = %v, want original %v", retry.Records[0].At, boarded.Records[0].At)
@@ -1926,10 +1926,10 @@ func TestRecordWalkthrough(t *testing.T) {
 	e := newRecEnv(t)
 	engineer1 := e.session("engineer-1")
 	engineer2 := e.session("engineer-2")
-	unit11 := e.item(KindUnit, 0, "单元 11", 0)
-	unit12 := e.item(KindUnit, 0, "单元 12", 0)
+	unit11 := e.item(KindUnit, 0, "Unit 11", 0)
+	unit12 := e.item(KindUnit, 0, "Unit 12", 0)
 	recMust(t, e.f.db.Create(&dependencyRow{
-		ItemID: unit12, DependsOn: unit11, Until: EventLanded, Blocks: StepBoard, Reason: "等单元 11 落地",
+		ItemID: unit12, DependsOn: unit11, Until: EventLanded, Blocks: StepBoard, Reason: "wait for unit 11 landing",
 	}).Error, "creating dependency")
 
 	e.f.clock.Advance(time.Minute)
@@ -1957,7 +1957,7 @@ func TestRecordWalkthrough(t *testing.T) {
 		Items: []string{fmt.Sprint(unit12)}, Event: EventSubmitted, Commit: "c2c2c2c", Before: recBefore(approved),
 	}
 	backfillOut := recDecode(t, e.record("engineer-1", backfill))
-	if backfillOut.Records[0].Duplicate || backfillOut.Records[0].Item.Status != "已批准" {
+	if backfillOut.Records[0].Duplicate || backfillOut.Records[0].Item.Status != "Approved" {
 		t.Fatalf("backfill record = %+v, want new record and approved status", backfillOut.Records[0])
 	}
 	if !backfillOut.Records[0].At.Equal(backfillAt) {
@@ -1994,8 +1994,8 @@ func TestRecordWalkthrough(t *testing.T) {
 	dispatchAt := e.f.clock.Now()
 	redispatch := ledgerRecordInput{Items: []string{fmt.Sprint(unit12)}, Event: EventDispatched, Assignee: "engineer-2"}
 	redispatchOut := recDecode(t, e.record("architect-a", redispatch))
-	if redispatchOut.Records[0].Item.Status != "已批准" {
-		t.Fatalf("status after redispatch = %q, want 已批准", redispatchOut.Records[0].Item.Status)
+	if redispatchOut.Records[0].Item.Status != "Approved" {
+		t.Fatalf("status after redispatch = %q, want Approved", redispatchOut.Records[0].Item.Status)
 	}
 	if row := e.itemRow(unit12); row.Assignee == nil || *row.Assignee != engineer2 {
 		t.Fatalf("assignee after redispatch = %v, want engineer-2", row.Assignee)
@@ -2046,7 +2046,7 @@ func TestRecordWalkthrough(t *testing.T) {
 	}
 	boardOut := recDecode(t, e.record("engineer-2", board))
 	boardID := boardOut.Records[0].EventID
-	if boardOut.Records[0].Duplicate || boardOut.Records[0].Item.Status != "已上车" || !boardOut.Records[0].At.Equal(boardedAt) {
+	if boardOut.Records[0].Duplicate || boardOut.Records[0].Item.Status != "Boarded" || !boardOut.Records[0].At.Equal(boardedAt) {
 		t.Fatalf("board record = %+v, want new boarded at %v", boardOut.Records[0], boardedAt)
 	}
 	rows = e.events(unit12)
@@ -2092,8 +2092,8 @@ func TestRecordWalkthrough(t *testing.T) {
 	if !retryOut.Records[0].At.Equal(boardedAt) {
 		t.Fatalf("retry at = %v, want original %v (retry clock %v)", retryOut.Records[0].At, boardedAt, retryAt)
 	}
-	if retryOut.Records[0].Item.Status != "已上车" {
-		t.Fatalf("retry status = %q, want 已上车", retryOut.Records[0].Item.Status)
+	if retryOut.Records[0].Item.Status != "Boarded" {
+		t.Fatalf("retry status = %q, want Boarded", retryOut.Records[0].Item.Status)
 	}
 	if got := len(e.events(unit12)); got != eventsBeforeRetry {
 		t.Fatalf("events after retry = %d, want %d", got, eventsBeforeRetry)

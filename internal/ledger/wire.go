@@ -187,10 +187,10 @@ func wireSessionName(names map[session.SessionID]string, id session.SessionID) (
 	return &name, nil
 }
 
-// recorderName returns the session name for a recorder ID, or "服务" for zero.
+// recorderName returns the session name for a recorder ID, or "service" for zero.
 func recorderName(names map[session.SessionID]string, id session.SessionID) string {
 	if id == 0 {
-		return "服务"
+		return "service"
 	}
 	return names[id]
 }

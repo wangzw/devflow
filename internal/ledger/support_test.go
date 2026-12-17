@@ -113,13 +113,13 @@ func (f *fakeSessions) add(name string, project external.ProjectID) session.Sess
 func (f *fakeSessions) Require(ctx context.Context, tx *gorm.DB) (session.Caller, error) {
 	name := sessionNameFromContext(ctx)
 	if name == "" {
-		return session.Caller{}, apperr.New(apperr.NoSessionKey, "会话没有带标识，应当用启动脚本启动")
+		return session.Caller{}, apperr.New(apperr.NoSessionKey, "session has no identifier; start it with the startup script")
 	}
 	f.mu.Lock()
 	s, ok := f.byName[name]
 	f.mu.Unlock()
 	if !ok {
-		return session.Caller{}, apperr.New(apperr.NotRegistered, "请先登记")
+		return session.Caller{}, apperr.New(apperr.NotRegistered, "register first")
 	}
 	return session.Caller{Session: s, Key: name}, nil
 }
@@ -128,7 +128,7 @@ func (f *fakeSessions) ProjectOf(ctx context.Context, tx *gorm.DB, explicit stri
 	if explicit != "" {
 		project, ok := f.ext.projectByName(explicit)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %q 没有登记", explicit)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %q is not registered", explicit)
 		}
 		return project, nil
 	}
@@ -137,11 +137,11 @@ func (f *fakeSessions) ProjectOf(ctx context.Context, tx *gorm.DB, explicit stri
 		return external.Project{}, err
 	}
 	if caller.Session.Project == 0 {
-		return external.Project{}, apperr.New(apperr.InvalidArgument, "没有写 project，会话也没有默认项目")
+		return external.Project{}, apperr.New(apperr.InvalidArgument, "project was not given and the session has no default project")
 	}
 	project, ok := f.ext.projectByID(caller.Session.Project)
 	if !ok {
-		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", caller.Session.Project)
+		return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", caller.Session.Project)
 	}
 	return project, nil
 }
@@ -151,7 +151,7 @@ func (f *fakeSessions) ByName(tx *gorm.DB, name string) (session.Session, error)
 	s, ok := f.byName[name]
 	f.mu.Unlock()
 	if !ok {
-		return session.Session{}, apperr.New(apperr.UnknownSession, "没有名为 %q 的会话", name)
+		return session.Session{}, apperr.New(apperr.UnknownSession, "no session named %q", name)
 	}
 	return s, nil
 }
@@ -488,7 +488,7 @@ func (f *fakeExternal) Refresh(ctx context.Context, id external.ProjectID) error
 func (f *fakeExternal) Changes(tx *gorm.DB, after int64, limit int) ([]external.Change, error) {
 	f.recordCall("Changes")
 	if limit <= 0 {
-		return nil, apperr.New(apperr.InvalidArgument, "limit 必须大于零")
+		return nil, apperr.New(apperr.InvalidArgument, "limit must be greater than zero")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

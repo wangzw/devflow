@@ -163,7 +163,7 @@ func (w *writer) touch(ids ...ItemID) error {
 	}
 	for _, id := range base {
 		if !found[id] {
-			return apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+			return apperr.New(apperr.NotFound, "item %d does not exist", id)
 		}
 	}
 	var waiters []dependencyRow
@@ -202,14 +202,14 @@ func (w *writer) touch(ids ...ItemID) error {
 func (w *writer) addEvent(e newEvent) (EventID, error) {
 	ws := w.st()
 	if e.Item == 0 {
-		return 0, apperr.New(apperr.NotFound, "条目 0 不存在")
+		return 0, apperr.New(apperr.NotFound, "item 0 does not exist")
 	}
 	item, found, itemErr := w.fetchWriterItem(e.Item)
 	if itemErr != nil {
 		return 0, itemErr
 	}
 	if !found {
-		return 0, apperr.New(apperr.NotFound, "条目 %d 不存在", e.Item)
+		return 0, apperr.New(apperr.NotFound, "item %d does not exist", e.Item)
 	}
 
 	backfilled := e.Before != 0
@@ -220,13 +220,13 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 			return 0, eventErr
 		}
 		if len(rows) == 0 || rows[0].ItemID != e.Item {
-			return 0, apperr.New(apperr.NotFound, "事件 %d 不属于条目 %d", e.Before, e.Item)
+			return 0, apperr.New(apperr.NotFound, "event %d does not belong to item %d", e.Before, e.Item)
 		}
 		if rows[0].DeletedAt != nil {
-			return 0, apperr.New(apperr.NotFound, "事件 %d 已删除", e.Before)
+			return 0, apperr.New(apperr.NotFound, "event %d is deleted", e.Before)
 		}
 		if rows[0].Event == EventCreated {
-			return 0, apperr.New(apperr.InvalidArgument, "不能把事件补登在建立之前")
+			return 0, apperr.New(apperr.InvalidArgument, "an event cannot be backfilled before creation")
 		}
 		beforeRow = rows[0]
 	}

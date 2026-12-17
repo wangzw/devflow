@@ -1499,8 +1499,8 @@ func TestQueryReadsJoinCallerTransaction(t *testing.T) {
 		t.Errorf("List = %v, want task, unit, work, target", ids)
 	}
 	summary, err := f.svc.Summary(tx, task.ID)
-	if err != nil || summary != "1 个单元" {
-		t.Errorf("Summary(task) = %q, %v, want 1 个单元", summary, err)
+	if err != nil || summary != "1 unit" {
+		t.Errorf("Summary(task) = %q, %v, want 1 unit", summary, err)
 	}
 	records, err := f.svc.Events(tx, unit.ID)
 	if err != nil || len(records) != 4 {

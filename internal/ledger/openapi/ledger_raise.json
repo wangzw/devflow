@@ -35,34 +35,34 @@
         "additionalProperties": false,
         "properties": {
           "context": {
-            "description": "背景",
+            "description": "Context",
             "type": "string"
           },
           "item": {
-            "description": "所属条目，可写 12、#41、example/app#41 三种形式；#41 指 project 所指的项目，没有写 project 时是会话的默认项目；不写时待定事项只属于项目",
+            "description": "Owning item, in one of three forms: 12, #41 or example/app#41; #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, the pending item belongs to the project only",
             "type": "string"
           },
           "kind": {
-            "description": "待定事项的种类：decision 要用户决定，blocker 只有用户能解决",
+            "description": "Pending item kind: decision for a user decision, blocker for something only the user can resolve",
             "type": "string"
           },
           "options": {
-            "description": "选项",
+            "description": "Options",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "project": {
-            "description": "项目全名；用来解释 #41；没有写 item 时是登记所属的项目，不写时用会话的默认项目；与 item 的项目不符时返回 invalid-argument",
+            "description": "Project full name; used to interpret #41; when item is omitted, the project the item is registered in; defaults to the session's default project; returns invalid-argument when it does not match the item's project",
             "type": "string"
           },
           "question": {
-            "description": "要决定或解决什么",
+            "description": "What needs to be decided or resolved",
             "type": "string"
           },
           "recommendation": {
-            "description": "建议",
+            "description": "Recommendation",
             "type": "string"
           }
         },
@@ -76,7 +76,7 @@
       "ledgerRaiseOutput": {
         "properties": {
           "id": {
-            "description": "待定事项编号",
+            "description": "Pending item ID",
             "format": "int64",
             "type": "integer"
           }
@@ -93,7 +93,7 @@
   "paths": {
     "/ledger/raise": {
       "post": {
-        "description": "登记一个等用户决定或只有用户能解决的待定事项；同一会话对没有结果的待定事项重复登记相同内容时返回原来的编号，已有结果的另记一条。",
+        "description": "Register a pending item waiting for a user decision or something only the user can resolve. When the same session registers identical content for an unresolved pending item, the original ID is returned; if it already has a result, a new one is recorded.",
         "operationId": "ledger.raise",
         "requestBody": {
           "content": {
@@ -103,7 +103,7 @@
               }
             }
           },
-          "description": "要登记的待定事项。",
+          "description": "Pending item to register.",
           "required": true
         },
         "responses": {
@@ -115,7 +115,7 @@
                 }
               }
             },
-            "description": "待定事项的编号。"
+            "description": "Pending item ID."
           },
           "400": {
             "content": {
@@ -125,7 +125,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -135,7 +135,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -145,7 +145,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -155,7 +155,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "413": {
             "content": {
@@ -175,7 +175,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -185,7 +185,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -195,7 +195,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -205,11 +205,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "登记待定事项",
+        "summary": "Register a pending item",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

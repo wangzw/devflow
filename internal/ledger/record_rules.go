@@ -19,18 +19,18 @@ type recordEventRule struct {
 
 func checkEventFields(f recordFields) error {
 	if f.Event == "" {
-		return apperr.New(apperr.InvalidArgument, "必须写事件")
+		return apperr.New(apperr.InvalidArgument, "event is required")
 	}
 	if f.Event == EventCreated {
-		return apperr.New(apperr.InvalidArgument, "created 事件由 ledger.create 登记，不能通过 ledger.record 登记")
+		return apperr.New(apperr.InvalidArgument, "the created event is recorded by ledger.create and cannot be recorded through ledger.record")
 	}
 	rule, ok := recordEventRuleOf(f.Event)
 	if !ok {
-		return apperr.New(apperr.InvalidArgument, "不认识的事件 %q", string(f.Event))
+		return apperr.New(apperr.InvalidArgument, "unknown event %q", string(f.Event))
 	}
 	for _, field := range rule.required {
 		if !hasText(recordFieldValue(f, field)) {
-			return apperr.New(apperr.InvalidArgument, "登记 %s 必须写 %s", f.Event, field)
+			return apperr.New(apperr.InvalidArgument, "recording %s requires %s", f.Event, field)
 		}
 	}
 	if len(rule.either) > 0 {
@@ -42,7 +42,7 @@ func checkEventFields(f recordFields) error {
 			}
 		}
 		if !present {
-			return apperr.New(apperr.InvalidArgument, "登记 %s 必须写 %s", f.Event, strings.Join(rule.either, " 或 "))
+			return apperr.New(apperr.InvalidArgument, "recording %s requires %s", f.Event, strings.Join(rule.either, " or "))
 		}
 	}
 	for _, field := range []string{"assignee", "commit", "base", "branch", "note"} {
@@ -50,7 +50,7 @@ func checkEventFields(f recordFields) error {
 			continue
 		}
 		if !containsString(rule.allowed, field) {
-			return apperr.New(apperr.InvalidArgument, "登记 %s 不能写 %s", f.Event, field)
+			return apperr.New(apperr.InvalidArgument, "recording %s cannot set %s", f.Event, field)
 		}
 	}
 	return nil

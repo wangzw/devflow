@@ -47,12 +47,12 @@
         "additionalProperties": false,
         "properties": {
           "event": {
-            "description": "要删除的事件编号",
+            "description": "ID of the event to delete",
             "format": "int64",
             "type": "integer"
           },
           "reason": {
-            "description": "为什么删除，不能为空",
+            "description": "Why it is deleted; cannot be empty",
             "type": "string"
           }
         },
@@ -65,12 +65,12 @@
       "ledgerDeleteOutput": {
         "properties": {
           "duplicate": {
-            "description": "为真表示这件事已经删除过，这次没有改变任何内容",
+            "description": "True when the event was already deleted and this call changed nothing",
             "type": "boolean"
           },
           "item": {
             "$ref": "#/components/schemas/ledgerListItem",
-            "description": "被删除的事件所属的条目和它现在的状态"
+            "description": "Item that owned the deleted event and its current status"
           }
         },
         "type": "object"
@@ -147,7 +147,7 @@
   "paths": {
     "/ledger/delete": {
       "post": {
-        "description": "删除一件事并写明原因。删除之后条目的状态、依赖是否满足、负责人、工作分支和统计信息与没有登记过它时相同；已经删除过的再次调用返回原来的结果。",
+        "description": "Delete an event and state the reason. After deletion, the item's status, dependency satisfaction, owner, work branch and metrics are as if the event had never been recorded; calling again on an already deleted event returns the original result.",
         "operationId": "ledger.delete",
         "requestBody": {
           "content": {
@@ -157,7 +157,7 @@
               }
             }
           },
-          "description": "要删除的事件和原因。",
+          "description": "Event to delete and the reason.",
           "required": true
         },
         "responses": {
@@ -169,7 +169,7 @@
                 }
               }
             },
-            "description": "被删除的事件所属的条目和它现在的状态。"
+            "description": "Item that owned the deleted event and its current status."
           },
           "400": {
             "content": {
@@ -179,7 +179,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -189,7 +189,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -199,7 +199,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -209,7 +209,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "413": {
             "content": {
@@ -229,7 +229,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -239,7 +239,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -249,7 +249,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -259,11 +259,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "删除登记错的一件事",
+        "summary": "Delete an event recorded by mistake",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": false,

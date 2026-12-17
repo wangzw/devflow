@@ -37,11 +37,11 @@ func checkLookupResults(t *testing.T, got, want []recipients.Result) {
 func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNotice007_REQNotice009_REQNotice016(t *testing.T) {
 	t.Parallel()
 	project := external.Project{Name: "example/app", Target: "main"}
-	unitWithParent := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Parent: 9, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
-	unitWithoutParent := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
-	waiting := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
-	cause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "记录落地事件", Issue: 40}
-	task := &ledger.Item{ID: 9, Kind: ledger.KindTask, Title: "交付通知", Issue: 50, Owner: 101}
+	unitWithParent := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Parent: 9, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
+	unitWithoutParent := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
+	waiting := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
+	cause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Record landing event", Issue: 40}
+	task := &ledger.Item{ID: 9, Kind: ledger.KindTask, Title: "Delivery notice", Issue: 50, Owner: 101}
 
 	cases := []struct {
 		name string
@@ -69,8 +69,8 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 			want: []recipients.Result{{
 				Event:      recipients.EventDependencyMet,
 				Recipients: []session.SessionID{101},
-				Text: "单元 15（example/app#41 配置截断时用默认值）限制开工的依赖已全部满足\n" +
-					"起因：单元 12（example/app#40 记录落地事件）已落地",
+				Text: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking start are all satisfied\n" +
+					"Cause: Unit 12 (example/app#40 Record landing event) Landed",
 			}},
 		},
 		{
@@ -91,8 +91,8 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 			want: []recipients.Result{{
 				Event:      recipients.EventDependencyUnmet,
 				Recipients: []session.SessionID{101},
-				Text: "单元 15（example/app#41 配置截断时用默认值）限制上车的依赖不再满足\n" +
-					"起因：依赖有改动",
+				Text: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking boarding are no longer satisfied\n" +
+					"Cause: dependency changed",
 			}},
 		},
 		{
@@ -112,7 +112,7 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 			want: []recipients.Result{{
 				Event:      recipients.EventUnitLanded,
 				Recipients: []session.SessionID{102},
-				Text:       "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+				Text:       "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
 			}},
 		},
 		{
@@ -121,14 +121,14 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 				c := ledger.Change{Kind: ledger.ChangeChildrenEnded, By: 101}
 				return recipients.FromLedger(c, recipients.Facts{
 					Item:    task,
-					Summary: "6 个单元，5 个已落地，1 个已撤回",
+					Summary: "6 units, 5 landed, 1 withdrawn",
 					Project: project,
 				})
 			},
 			want: []recipients.Result{{
 				Event:      recipients.EventTaskUnitsEnded,
 				Recipients: []session.SessionID{101},
-				Text:       "任务 9（example/app#50 交付通知）的单元已全部结束\n6 个单元，5 个已落地，1 个已撤回",
+				Text:       "all units of Task 9 (example/app#50 Delivery notice) have ended\n6 units, 5 landed, 1 withdrawn",
 			}},
 		},
 		{
@@ -141,14 +141,14 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 				}
 				return recipients.FromLedger(c, recipients.Facts{
 					Item:    unitWithoutParent,
-					Event:   &ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "计划不再需要"},
+					Event:   &ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "plan no longer needed"},
 					Project: project,
 				})
 			},
 			want: []recipients.Result{{
 				Event:      recipients.EventUnitEnded,
 				Recipients: []session.SessionID{101},
-				Text:       "单元 12（example/app#41 配置截断时用默认值）已结束：已撤回\n原因：计划不再需要",
+				Text:       "Unit 12 (example/app#41 Use default on truncation) ended: Withdrawn\nReason: plan no longer needed",
 			}},
 		},
 		{
@@ -160,7 +160,7 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 						Issue:     41,
 						CommentID: 9001,
 						Author:    "user-a",
-						Body:      "请检查边界条件",
+						Body:      "Check edge cases",
 						URL:       "https://github.com/example/app/issues/41#issuecomment-9",
 					}),
 				}
@@ -172,10 +172,10 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 			want: []recipients.Result{{
 				Event:      recipients.EventIssueComment,
 				Recipients: []session.SessionID{101},
-				Text: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-					"作者：user-a\n" +
-					"链接：https://github.com/example/app/issues/41#issuecomment-9\n" +
-					"评论：请检查边界条件",
+				Text: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+					"Author: user-a\n" +
+					"Link: https://github.com/example/app/issues/41#issuecomment-9\n" +
+					"Comment: Check edge cases",
 			}},
 		},
 		{
@@ -187,8 +187,8 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 					Pending: &ledger.Pending{
 						ID:         5,
 						Item:       12,
-						Question:   "是否部署到测试环境",
-						Resolution: "部署到测试环境",
+						Question:   "Deploy to the test environment?",
+						Resolution: "Deploy to the test environment",
 					},
 					Project: project,
 				})
@@ -196,7 +196,7 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 			want: []recipients.Result{{
 				Event:      recipients.EventPendingResolved,
 				Recipients: []session.SessionID{101, 102},
-				Text:       "待定事项 5 有了结果：是否部署到测试环境\n结果：部署到测试环境",
+				Text:       "Pending item 5 has a resolution: Deploy to the test environment?\nResolution: Deploy to the test environment",
 			}},
 		},
 		{
@@ -219,10 +219,10 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 			want: []recipients.Result{{
 				Event:      recipients.EventTargetCIFailed,
 				Recipients: []session.SessionID{101, 102},
-				Text: "目标分支 main 的 CI 失败\n" +
-					"提交 a1b2c3d，属于单元 12（example/app#41 配置截断时用默认值）\n" +
-					"失败的检查：build、test\n" +
-					"链接：https://github.com/example/app/actions/runs/123",
+				Text: "Target branch main CI failed\n" +
+					"Commit a1b2c3d, in Unit 12 (example/app#41 Use default on truncation)\n" +
+					"Failed checks: build, test\n" +
+					"Link: https://github.com/example/app/actions/runs/123",
 			}},
 		},
 		{
@@ -240,7 +240,7 @@ func TestLookupResult_REQNotice002_REQNotice003_REQNotice004_REQNotice006_REQNot
 			want: []recipients.Result{{
 				Event:      recipients.EventTargetCIRecovered,
 				Recipients: []session.SessionID{101},
-				Text:       "目标分支 main 的 CI 恢复\n提交 a1b2c3d",
+				Text:       "Target branch main CI recovered\nCommit a1b2c3d",
 			}},
 		},
 	}

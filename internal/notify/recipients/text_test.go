@@ -23,20 +23,20 @@ func TestTextDependencyCauses_REQNotice020_REQNotice021(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
 	otherProject := external.Project{ID: 2, Name: "other/repo", Target: "main"}
-	waiting := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
-	cause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "记录落地事件", Issue: 40}
+	waiting := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
+	cause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Record landing event", Issue: 40}
 	baseFacts := Facts{Item: waiting, Cause: cause, CauseProject: project, Project: project}
 
 	editFacts := baseFacts
 	editFacts.Cause = nil
 
-	otherCause := &ledger.Item{ID: 7, Kind: ledger.KindUnit, Title: "修复检查脚本", Issue: 3}
+	otherCause := &ledger.Item{ID: 7, Kind: ledger.KindUnit, Title: "Fix check script", Issue: 3}
 	otherFacts := Facts{Item: waiting, Cause: otherCause, CauseProject: otherProject, Project: project}
 
-	workItem := &ledger.Item{ID: 13, Kind: ledger.KindWorkItem, Title: "核对通知边界", Owner: 101, Assignee: 102}
+	workItem := &ledger.Item{ID: 13, Kind: ledger.KindWorkItem, Title: "Check notification boundaries", Owner: 101, Assignee: 102}
 	workItemFacts := Facts{Item: workItem, Cause: cause, CauseProject: project, Project: project}
 
-	noIssueCause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "无 issue 的起因"}
+	noIssueCause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "cause without issue"}
 	noIssueCauseFacts := baseFacts
 	noIssueCauseFacts.Cause = noIssueCause
 
@@ -52,80 +52,80 @@ func TestTextDependencyCauses_REQNotice020_REQNotice021(t *testing.T) {
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepStart, CausedByItem: 12, CausedByEvent: ledger.EventLanded},
 			facts:      baseFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制开工的依赖已全部满足\n" +
-				"起因：单元 12（example/app#40 记录落地事件）已落地",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking start are all satisfied\n" +
+				"Cause: Unit 12 (example/app#40 Record landing event) Landed",
 		},
 		{
 			name:       "unmet start caused by dependency edit",
 			event:      EventDependencyUnmet,
 			dependency: ledger.DependencyData{Step: ledger.StepStart, CausedByItem: 12},
 			facts:      editFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制开工的依赖不再满足\n" +
-				"起因：依赖有改动",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking start are no longer satisfied\n" +
+				"Cause: dependency changed",
 		},
 		{
 			name:       "met board caused by deletion",
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepBoard, CausedByItem: 12, CausedByEvent: ledger.EventApproved, Deleted: true},
 			facts:      baseFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制上车的依赖已全部满足\n" +
-				"起因：单元 12（example/app#40 记录落地事件）删除了误登记的已批准",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking boarding are all satisfied\n" +
+				"Cause: Unit 12 (example/app#40 Record landing event) deleted the mistakenly registered Approved",
 		},
 		{
 			name:       "met board caused by deletion of landed",
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepBoard, CausedByItem: 12, CausedByEvent: ledger.EventLanded, Deleted: true},
 			facts:      baseFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制上车的依赖已全部满足\n" +
-				"起因：单元 12（example/app#40 记录落地事件）删除了误登记的已落地",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking boarding are all satisfied\n" +
+				"Cause: Unit 12 (example/app#40 Record landing event) deleted the mistakenly registered Landed",
 		},
 		{
 			name:       "met start caused by started",
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepStart, CausedByItem: 12, CausedByEvent: ledger.EventStarted},
 			facts:      baseFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制开工的依赖已全部满足\n" +
-				"起因：单元 12（example/app#40 记录落地事件）已重新开工",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking start are all satisfied\n" +
+				"Cause: Unit 12 (example/app#40 Record landing event) restarted",
 		},
 		{
 			name:       "met board caused by deletion of started",
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepBoard, CausedByItem: 12, CausedByEvent: ledger.EventStarted, Deleted: true},
 			facts:      baseFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制上车的依赖已全部满足\n" +
-				"起因：单元 12（example/app#40 记录落地事件）删除了误登记的开工",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking boarding are all satisfied\n" +
+				"Cause: Unit 12 (example/app#40 Record landing event) deleted the mistakenly registered start",
 		},
 		{
 			name:       "unmet board caused by approved",
 			event:      EventDependencyUnmet,
 			dependency: ledger.DependencyData{Step: ledger.StepBoard, CausedByItem: 12, CausedByEvent: ledger.EventApproved},
 			facts:      baseFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制上车的依赖不再满足\n" +
-				"起因：单元 12（example/app#40 记录落地事件）已批准",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking boarding are no longer satisfied\n" +
+				"Cause: Unit 12 (example/app#40 Record landing event) Approved",
 		},
 		{
 			name:       "cause in another project",
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepStart, CausedByItem: 7, CausedByEvent: ledger.EventCompleted},
 			facts:      otherFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制开工的依赖已全部满足\n" +
-				"起因：单元 7（other/repo#3 修复检查脚本）已完成",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking start are all satisfied\n" +
+				"Cause: Unit 7 (other/repo#3 Fix check script) Completed",
 		},
 		{
 			name:       "work item without issue",
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepStart, CausedByItem: 12, CausedByEvent: ledger.EventLanded},
 			facts:      workItemFacts,
-			want: "工作项 13（核对通知边界）限制开工的依赖已全部满足\n" +
-				"起因：单元 12（example/app#40 记录落地事件）已落地",
+			want: "Work item 13 (Check notification boundaries): dependencies blocking start are all satisfied\n" +
+				"Cause: Unit 12 (example/app#40 Record landing event) Landed",
 		},
 		{
 			name:       "cause without issue",
 			event:      EventDependencyMet,
 			dependency: ledger.DependencyData{Step: ledger.StepBoard, CausedByItem: 12, CausedByEvent: ledger.EventLanded},
 			facts:      noIssueCauseFacts,
-			want: "单元 15（example/app#41 配置截断时用默认值）限制上车的依赖已全部满足\n" +
-				"起因：单元 12（无 issue 的起因）已落地",
+			want: "Unit 15 (example/app#41 Use default on truncation): dependencies blocking boarding are all satisfied\n" +
+				"Cause: Unit 12 (cause without issue) Landed",
 		},
 	}
 	for _, tc := range cases {
@@ -140,7 +140,7 @@ func TestTextDependencyCauses_REQNotice020_REQNotice021(t *testing.T) {
 // TestTextDependencyMissingCausePanics checks dependency text with CausedByEvent and nil Cause panics naming the missing fact.
 func TestTextDependencyMissingCausePanics(t *testing.T) {
 	t.Parallel()
-	item := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41}
+	item := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41}
 	dependency := ledger.DependencyData{Step: ledger.StepStart, CausedByItem: 12, CausedByEvent: ledger.EventLanded}
 	var recovered any
 	func() {
@@ -159,8 +159,8 @@ func TestTextDependencyMissingCausePanics(t *testing.T) {
 func TestTextUnitLanded_REQNotice020(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
-	withIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
-	withoutIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Owner: 101, Assignee: 102}
+	withIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
+	withoutIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Owner: 101, Assignee: 102}
 	cases := []struct {
 		name  string
 		item  *ledger.Item
@@ -171,19 +171,19 @@ func TestTextUnitLanded_REQNotice020(t *testing.T) {
 			name:  "seven-character commit and issue",
 			item:  withIssue,
 			event: &ledger.EventRecord{Event: ledger.EventLanded, Commit: textTestCommit},
-			want:  "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+			want:  "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
 		},
 		{
 			name:  "short commit and no issue",
 			item:  withoutIssue,
 			event: &ledger.EventRecord{Event: ledger.EventLanded, Commit: "abc123"},
-			want:  "单元 12（配置截断时用默认值）已落地\n提交 abc123",
+			want:  "Unit 12 (Use default on truncation) landed\nCommit abc123",
 		},
 		{
 			name:  "empty commit omits its line",
 			item:  withIssue,
 			event: &ledger.EventRecord{Event: ledger.EventLanded},
-			want:  "单元 12（example/app#41 配置截断时用默认值）已落地",
+			want:  "Unit 12 (example/app#41 Use default on truncation) landed",
 		},
 	}
 	for _, tc := range cases {
@@ -199,8 +199,8 @@ func TestTextUnitLanded_REQNotice020(t *testing.T) {
 func TestTextTaskUnitsEnded_REQNotice020(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
-	withIssue := &ledger.Item{ID: 9, Kind: ledger.KindTask, Title: "交付通知", Issue: 50, Owner: 101}
-	withoutIssue := &ledger.Item{ID: 9, Kind: ledger.KindTask, Title: "无 issue 的任务", Owner: 101}
+	withIssue := &ledger.Item{ID: 9, Kind: ledger.KindTask, Title: "Delivery notice", Issue: 50, Owner: 101}
+	withoutIssue := &ledger.Item{ID: 9, Kind: ledger.KindTask, Title: "task without issue", Owner: 101}
 	cases := []struct {
 		name    string
 		item    *ledger.Item
@@ -210,26 +210,26 @@ func TestTextTaskUnitsEnded_REQNotice020(t *testing.T) {
 		{
 			name:    "summary with issue",
 			item:    withIssue,
-			summary: "6 个单元，5 个已落地，1 个已撤回",
-			want:    "任务 9（example/app#50 交付通知）的单元已全部结束\n6 个单元，5 个已落地，1 个已撤回",
+			summary: "6 units, 5 landed, 1 withdrawn",
+			want:    "all units of Task 9 (example/app#50 Delivery notice) have ended\n6 units, 5 landed, 1 withdrawn",
 		},
 		{
 			name:    "summary without issue",
 			item:    withoutIssue,
-			summary: "2 个单元，1 个已落地，1 个已撤回",
-			want:    "任务 9（无 issue 的任务）的单元已全部结束\n2 个单元，1 个已落地，1 个已撤回",
+			summary: "2 units, 1 landed, 1 withdrawn",
+			want:    "all units of Task 9 (task without issue) have ended\n2 units, 1 landed, 1 withdrawn",
 		},
 		{
 			name:    "multiline summary verbatim",
 			item:    withIssue,
-			summary: "6 个单元\n5 个已落地",
-			want:    "任务 9（example/app#50 交付通知）的单元已全部结束\n6 个单元\n5 个已落地",
+			summary: "6 units\n5 landed",
+			want:    "all units of Task 9 (example/app#50 Delivery notice) have ended\n6 units\n5 landed",
 		},
 		{
 			name:    "empty summary omits its line",
 			item:    withIssue,
 			summary: "",
-			want:    "任务 9（example/app#50 交付通知）的单元已全部结束",
+			want:    "all units of Task 9 (example/app#50 Delivery notice) have ended",
 		},
 	}
 	for _, tc := range cases {
@@ -245,7 +245,7 @@ func TestTextTaskUnitsEnded_REQNotice020(t *testing.T) {
 func TestTextUnitEnded_REQNotice020(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
-	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
+	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
 	cases := []struct {
 		name  string
 		event *ledger.EventRecord
@@ -254,27 +254,27 @@ func TestTextUnitEnded_REQNotice020(t *testing.T) {
 		{
 			name:  "landed shows commit",
 			event: &ledger.EventRecord{Event: ledger.EventLanded, Commit: textTestCommit},
-			want:  "单元 12（example/app#41 配置截断时用默认值）已结束：已落地\n提交 a1b2c3d",
+			want:  "Unit 12 (example/app#41 Use default on truncation) ended: Landed\nCommit a1b2c3d",
 		},
 		{
 			name:  "completed has no following lines",
-			event: &ledger.EventRecord{Event: ledger.EventCompleted, Commit: textTestCommit, Note: "不应出现"},
-			want:  "单元 12（example/app#41 配置截断时用默认值）已结束：已完成",
+			event: &ledger.EventRecord{Event: ledger.EventCompleted, Commit: textTestCommit, Note: "must not appear"},
+			want:  "Unit 12 (example/app#41 Use default on truncation) ended: Completed",
 		},
 		{
 			name:  "withdrawn shows reason",
-			event: &ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "计划不再需要"},
-			want:  "单元 12（example/app#41 配置截断时用默认值）已结束：已撤回\n原因：计划不再需要",
+			event: &ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "plan no longer needed"},
+			want:  "Unit 12 (example/app#41 Use default on truncation) ended: Withdrawn\nReason: plan no longer needed",
 		},
 		{
 			name:  "withdrawn keeps multiline reason verbatim",
-			event: &ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "第一行\n第二行"},
-			want:  "单元 12（example/app#41 配置截断时用默认值）已结束：已撤回\n原因：第一行\n第二行",
+			event: &ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "first line\nsecond line"},
+			want:  "Unit 12 (example/app#41 Use default on truncation) ended: Withdrawn\nReason: first line\nsecond line",
 		},
 		{
 			name:  "withdrawn omits empty reason line",
 			event: &ledger.EventRecord{Event: ledger.EventWithdrawn},
-			want:  "单元 12（example/app#41 配置截断时用默认值）已结束：已撤回",
+			want:  "Unit 12 (example/app#41 Use default on truncation) ended: Withdrawn",
 		},
 	}
 	for _, tc := range cases {
@@ -290,7 +290,7 @@ func TestTextUnitEnded_REQNotice020(t *testing.T) {
 func TestTextIssueComment_REQNotice020_REQNotice021(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
-	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
+	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
 	cases := []struct {
 		name    string
 		comment *external.IssueCommentData
@@ -301,31 +301,31 @@ func TestTextIssueComment_REQNotice020_REQNotice021(t *testing.T) {
 			comment: &external.IssueCommentData{
 				Issue:  41,
 				Author: "user-a",
-				Body:   "请检查边界条件\n第二行",
+				Body:   "Check edge cases\nsecond line",
 				URL:    "https://github.com/example/app/issues/41#issuecomment-9",
 			},
-			want: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-				"作者：user-a\n" +
-				"链接：https://github.com/example/app/issues/41#issuecomment-9\n" +
-				"评论：请检查边界条件\n第二行",
+			want: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+				"Author: user-a\n" +
+				"Link: https://github.com/example/app/issues/41#issuecomment-9\n" +
+				"Comment: Check edge cases\nsecond line",
 		},
 		{
 			name: "omits empty author",
 			comment: &external.IssueCommentData{
 				URL:  "https://github.com/example/app/issues/41#issuecomment-10",
-				Body: "评论内容",
+				Body: "comment body",
 			},
-			want: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-				"链接：https://github.com/example/app/issues/41#issuecomment-10\n" +
-				"评论：评论内容",
+			want: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+				"Link: https://github.com/example/app/issues/41#issuecomment-10\n" +
+				"Comment: comment body",
 		},
 		{
 			name: "omits empty author and link",
 			comment: &external.IssueCommentData{
-				Body: "只有评论",
+				Body: "comment only",
 			},
-			want: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-				"评论：只有评论",
+			want: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+				"Comment: comment only",
 		},
 		{
 			name: "omits empty comment",
@@ -333,14 +333,14 @@ func TestTextIssueComment_REQNotice020_REQNotice021(t *testing.T) {
 				Author: "user-a",
 				URL:    "https://github.com/example/app/issues/41#issuecomment-11",
 			},
-			want: "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论\n" +
-				"作者：user-a\n" +
-				"链接：https://github.com/example/app/issues/41#issuecomment-11",
+			want: "Unit 12 (example/app#41 Use default on truncation) has a new issue comment\n" +
+				"Author: user-a\n" +
+				"Link: https://github.com/example/app/issues/41#issuecomment-11",
 		},
 		{
 			name:    "omits all empty fields",
 			comment: &external.IssueCommentData{},
-			want:    "单元 12（example/app#41 配置截断时用默认值）的 issue 有新评论",
+			want:    "Unit 12 (example/app#41 Use default on truncation) has a new issue comment",
 		},
 	}
 	for _, tc := range cases {
@@ -352,16 +352,16 @@ func TestTextIssueComment_REQNotice020_REQNotice021(t *testing.T) {
 	}
 }
 
-// TestTextIssueCommentTruncation_REQNotice020 checks that comment text of 500 Unicode code points is kept and 501 is truncated with an ellipsis, including Chinese characters and emoji.
+// TestTextIssueCommentTruncation_REQNotice020 checks that comment text of 500 Unicode code points is kept and 501 is truncated with an ellipsis, including multi-byte characters and emoji.
 func TestTextIssueCommentTruncation_REQNotice020(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
-	item := &ledger.Item{ID: 1, Kind: ledger.KindUnit, Title: "截断", Issue: 1, Owner: 101, Assignee: 102}
-	body500 := strings.Repeat("中", 250) + strings.Repeat("😀", 250)
+	item := &ledger.Item{ID: 1, Kind: ledger.KindUnit, Title: "Truncated", Issue: 1, Owner: 101, Assignee: 102}
+	body500 := strings.Repeat("\u20ac", 250) + strings.Repeat("😀", 250)
 	if len([]rune(body500)) != 500 {
 		t.Fatalf("body500 has %d code points, want 500", len([]rune(body500)))
 	}
-	lead := "单元 1（example/app#1 截断）的 issue 有新评论\n作者：user-a\n链接：https://example.test/1\n评论："
+	lead := "Unit 1 (example/app#1 Truncated) has a new issue comment\nAuthor: user-a\nLink: https://example.test/1\nComment: "
 	want500 := lead + body500
 
 	got := text(EventIssueComment, payload{Comment: &external.IssueCommentData{
@@ -371,11 +371,11 @@ func TestTextIssueCommentTruncation_REQNotice020(t *testing.T) {
 	}}, Facts{Item: item, Project: project})
 	checkText(t, got, want500)
 
-	want501 := lead + body500 + "……"
+	want501 := lead + body500 + "..."
 	got = text(EventIssueComment, payload{Comment: &external.IssueCommentData{
 		Author: "user-a",
 		URL:    "https://example.test/1",
-		Body:   body500 + "尾",
+		Body:   body500 + "end",
 	}}, Facts{Item: item, Project: project})
 	checkText(t, got, want501)
 }
@@ -384,7 +384,7 @@ func TestTextIssueCommentTruncation_REQNotice020(t *testing.T) {
 func TestTextPendingResolved_REQNotice020(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
-	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "不应出现在正文", Issue: 41, Owner: 101, Assignee: 102}
+	item := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "must not appear in body", Issue: 41, Owner: 101, Assignee: 102}
 	cases := []struct {
 		name    string
 		pending *ledger.Pending
@@ -394,27 +394,27 @@ func TestTextPendingResolved_REQNotice020(t *testing.T) {
 			name: "question and result",
 			pending: &ledger.Pending{
 				ID:         5,
-				Question:   "是否部署到测试环境",
-				Resolution: "部署到测试环境，30 分钟后检查",
+				Question:   "Deploy to the test environment?",
+				Resolution: "Deploy to the test environment, check in 30 minutes",
 			},
-			want: "待定事项 5 有了结果：是否部署到测试环境\n结果：部署到测试环境，30 分钟后检查",
+			want: "Pending item 5 has a resolution: Deploy to the test environment?\nResolution: Deploy to the test environment, check in 30 minutes",
 		},
 		{
 			name: "question newlines become spaces and multiline result stays verbatim",
 			pending: &ledger.Pending{
 				ID:         42,
-				Question:   "是否部署\r\n到测试环境\n今天",
-				Resolution: "第一行\n第二行",
+				Question:   "Deploy\r\nto the test environment\ntoday",
+				Resolution: "first line\nsecond line",
 			},
-			want: "待定事项 42 有了结果：是否部署 到测试环境 今天\n结果：第一行\n第二行",
+			want: "Pending item 42 has a resolution: Deploy to the test environment today\nResolution: first line\nsecond line",
 		},
 		{
 			name: "empty result omits its line",
 			pending: &ledger.Pending{
 				ID:       5,
-				Question: "是否部署到测试环境",
+				Question: "Deploy to the test environment?",
 			},
-			want: "待定事项 5 有了结果：是否部署到测试环境",
+			want: "Pending item 5 has a resolution: Deploy to the test environment?",
 		},
 	}
 	for _, tc := range cases {
@@ -432,8 +432,8 @@ func TestTextTargetCIFailed_REQNotice020(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
 	releaseProject := external.Project{ID: 1, Name: "example/app", Target: "release/1.0"}
-	unitWithIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "配置截断时用默认值", Issue: 41, Owner: 101, Assignee: 102}
-	unitWithoutIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "无 issue 的单元", Owner: 101, Assignee: 102}
+	unitWithIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "Use default on truncation", Issue: 41, Owner: 101, Assignee: 102}
+	unitWithoutIssue := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "unit without issue", Owner: 101, Assignee: 102}
 	cases := []struct {
 		name    string
 		project external.Project
@@ -450,10 +450,10 @@ func TestTextTargetCIFailed_REQNotice020(t *testing.T) {
 				Failed: []string{"build", "test"},
 				URL:    "https://github.com/example/app/actions/runs/123",
 			},
-			want: "目标分支 main 的 CI 失败\n" +
-				"提交 a1b2c3d，属于单元 12（example/app#41 配置截断时用默认值）\n" +
-				"失败的检查：build、test\n" +
-				"链接：https://github.com/example/app/actions/runs/123",
+			want: "Target branch main CI failed\n" +
+				"Commit a1b2c3d, in Unit 12 (example/app#41 Use default on truncation)\n" +
+				"Failed checks: build, test\n" +
+				"Link: https://github.com/example/app/actions/runs/123",
 		},
 		{
 			name:    "belongs to no unit",
@@ -464,10 +464,10 @@ func TestTextTargetCIFailed_REQNotice020(t *testing.T) {
 				Failed: []string{"build", "test"},
 				URL:    "https://github.com/example/app/actions/runs/123",
 			},
-			want: "目标分支 main 的 CI 失败\n" +
-				"提交 a1b2c3d，不属于任何单元\n" +
-				"失败的检查：build、test\n" +
-				"链接：https://github.com/example/app/actions/runs/123",
+			want: "Target branch main CI failed\n" +
+				"Commit a1b2c3d, not in any unit\n" +
+				"Failed checks: build, test\n" +
+				"Link: https://github.com/example/app/actions/runs/123",
 		},
 		{
 			name:    "unit without issue and custom target",
@@ -478,10 +478,10 @@ func TestTextTargetCIFailed_REQNotice020(t *testing.T) {
 				Failed: []string{"lint"},
 				URL:    "https://example.test/run/1",
 			},
-			want: "目标分支 release/1.0 的 CI 失败\n" +
-				"提交 a1b2c3d，属于单元 12（无 issue 的单元）\n" +
-				"失败的检查：lint\n" +
-				"链接：https://example.test/run/1",
+			want: "Target branch release/1.0 CI failed\n" +
+				"Commit a1b2c3d, in Unit 12 (unit without issue)\n" +
+				"Failed checks: lint\n" +
+				"Link: https://example.test/run/1",
 		},
 		{
 			name:    "omits empty failed checks and link",
@@ -491,15 +491,15 @@ func TestTextTargetCIFailed_REQNotice020(t *testing.T) {
 				Commit: textTestCommit,
 				Failed: []string{},
 			},
-			want: "目标分支 main 的 CI 失败\n" +
-				"提交 a1b2c3d，不属于任何单元",
+			want: "Target branch main CI failed\n" +
+				"Commit a1b2c3d, not in any unit",
 		},
 		{
 			name:    "omits empty commit failed checks and link",
 			project: project,
 			unit:    unitWithIssue,
 			failed:  &external.TargetCIFailedData{},
-			want:    "目标分支 main 的 CI 失败",
+			want:    "Target branch main CI failed",
 		},
 	}
 	for _, tc := range cases {
@@ -527,19 +527,19 @@ func TestTextTargetCIRecovered_REQNotice020(t *testing.T) {
 			name:      "main with seven-character commit",
 			project:   project,
 			recovered: &external.TargetCIRecoveredData{Commit: textTestCommit},
-			want:      "目标分支 main 的 CI 恢复\n提交 a1b2c3d",
+			want:      "Target branch main CI recovered\nCommit a1b2c3d",
 		},
 		{
 			name:      "custom target with short commit",
 			project:   releaseProject,
 			recovered: &external.TargetCIRecoveredData{Commit: "abc123"},
-			want:      "目标分支 release/1.0 的 CI 恢复\n提交 abc123",
+			want:      "Target branch release/1.0 CI recovered\nCommit abc123",
 		},
 		{
 			name:      "empty commit omits its line",
 			project:   project,
 			recovered: &external.TargetCIRecoveredData{},
-			want:      "目标分支 main 的 CI 恢复",
+			want:      "Target branch main CI recovered",
 		},
 	}
 	for _, tc := range cases {
@@ -555,24 +555,24 @@ func TestTextTargetCIRecovered_REQNotice020(t *testing.T) {
 func TestTextNewlinesInTitle_REQNotice020(t *testing.T) {
 	t.Parallel()
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
-	unit := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "第一行\n第二行", Issue: 41, Owner: 101, Assignee: 102}
-	unitCRLF := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "甲\r\n乙", Issue: 41, Owner: 101, Assignee: 102}
-	waiting := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "等待的标题", Issue: 41}
-	cause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "起因\n标题", Issue: 40}
+	unit := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "first line\nsecond line", Issue: 41, Owner: 101, Assignee: 102}
+	unitCRLF := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "A\r\nB", Issue: 41, Owner: 101, Assignee: 102}
+	waiting := &ledger.Item{ID: 15, Kind: ledger.KindUnit, Title: "waiting title", Issue: 41}
+	cause := &ledger.Item{ID: 12, Kind: ledger.KindUnit, Title: "cause\ntitle", Issue: 40}
 
 	got := text(EventUnitLanded, payload{}, Facts{
 		Item:    unit,
 		Event:   &ledger.EventRecord{Event: ledger.EventLanded, Commit: textTestCommit},
 		Project: project,
 	})
-	checkText(t, got, "单元 12（example/app#41 第一行 第二行）已落地\n提交 a1b2c3d")
+	checkText(t, got, "Unit 12 (example/app#41 first line second line) landed\nCommit a1b2c3d")
 
 	got = text(EventUnitEnded, payload{}, Facts{
 		Item:    unitCRLF,
 		Event:   &ledger.EventRecord{Event: ledger.EventLanded, Commit: textTestCommit},
 		Project: project,
 	})
-	checkText(t, got, "单元 12（example/app#41 甲 乙）已结束：已落地\n提交 a1b2c3d")
+	checkText(t, got, "Unit 12 (example/app#41 A B) ended: Landed\nCommit a1b2c3d")
 
 	got = text(EventDependencyMet, payload{Dependency: &ledger.DependencyData{
 		Step:          ledger.StepStart,
@@ -584,7 +584,7 @@ func TestTextNewlinesInTitle_REQNotice020(t *testing.T) {
 		CauseProject: project,
 		Project:      project,
 	})
-	checkText(t, got, "单元 15（example/app#41 等待的标题）限制开工的依赖已全部满足\n起因：单元 12（example/app#40 起因 标题）已落地")
+	checkText(t, got, "Unit 15 (example/app#41 waiting title): dependencies blocking start are all satisfied\nCause: Unit 12 (example/app#40 cause title) Landed")
 }
 
 // TestTextUnknownEventPanics checks that text panics for an empty or unrecognized event name.

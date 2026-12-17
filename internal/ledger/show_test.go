@@ -47,14 +47,14 @@ func newShowEnv(t *testing.T) *showEnv {
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		p, ok := f.external.projectByName(name)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 		}
 		return p, nil
 	}
 	f.external.GetFn = func(_ *gorm.DB, id external.ProjectID) (external.Project, error) {
 		p, ok := f.external.projectByID(id)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 		}
 		return p, nil
 	}
@@ -715,8 +715,8 @@ func TestShowTaskSummary(t *testing.T) {
 			t.Errorf("children[%d] status = %q, want %q", i, child.Status, EventLanded.Label())
 		}
 	}
-	if out.Summary != "5 个单元，3 个已落地" {
-		t.Errorf("summary = %q, want %q", out.Summary, "5 个单元，3 个已落地")
+	if out.Summary != "5 units, 3 landed" {
+		t.Errorf("summary = %q, want %q", out.Summary, "5 units, 3 landed")
 	}
 	rawKeys := showObject(t, raw)
 	if _, ok := rawKeys["parent"]; ok {
@@ -744,8 +744,8 @@ func TestShowTaskSummary(t *testing.T) {
 	if len(unitOut.Children) != 2 || unitOut.Children[0].ID != int64(work1) || unitOut.Children[1].ID != int64(work2) {
 		t.Errorf("unit children = %+v, want [%d %d]", unitOut.Children, work1, work2)
 	}
-	if unitOut.Summary != "2 个工作项，1 个已完成" {
-		t.Errorf("unit summary = %q, want %q", unitOut.Summary, "2 个工作项，1 个已完成")
+	if unitOut.Summary != "2 work items, 1 completed" {
+		t.Errorf("unit summary = %q, want %q", unitOut.Summary, "2 work items, 1 completed")
 	}
 	unitSummary, err := showSummaryOf(t, e, units[3])
 	if err != nil {
@@ -796,10 +796,10 @@ func TestSummaryCounts(t *testing.T) {
 		id   ItemID
 		want string
 	}{
-		{"task statuses", task, "5 个单元，1 个已落地，1 个已完成，2 个已撤回"},
-		{"task without children", emptyTask, "0 个单元"},
-		{"unit without children", emptyUnit, "0 个工作项"},
-		{"unit with work items", unit, "3 个工作项，1 个已完成，1 个已撤回"},
+		{"task statuses", task, "5 units, 1 landed, 1 completed, 2 withdrawn"},
+		{"task without children", emptyTask, "0 units"},
+		{"unit without children", emptyUnit, "0 work items"},
+		{"unit with work items", unit, "3 work items, 1 completed, 1 withdrawn"},
 		{"work item", work3, ""},
 	}
 	for _, tc := range cases {
@@ -914,8 +914,8 @@ func TestShowItemFull(t *testing.T) {
 	if out.Children[0].Status != EventStarted.Label() || out.Children[1].Status != EventCompleted.Label() {
 		t.Errorf("children statuses = %q, %q", out.Children[0].Status, out.Children[1].Status)
 	}
-	if out.Summary != "2 个工作项，1 个已完成" {
-		t.Errorf("summary = %q, want %q", out.Summary, "2 个工作项，1 个已完成")
+	if out.Summary != "2 work items, 1 completed" {
+		t.Errorf("summary = %q, want %q", out.Summary, "2 work items, 1 completed")
 	}
 	if len(out.Dependencies) != 2 {
 		t.Fatalf("dependencies = %+v, want 2", out.Dependencies)
@@ -1406,8 +1406,8 @@ func TestShowEmptyLists(t *testing.T) {
 	showAssertEmptyArray(t, "task.pendings", taskMap["pendings"])
 	showAssertEmptyArray(t, "task.metrics", taskMap["metrics"])
 	taskOut := showDecode(t, taskRaw)
-	if taskOut.Summary != "0 个单元" {
-		t.Errorf("empty task summary = %q, want 0 个单元", taskOut.Summary)
+	if taskOut.Summary != "0 units" {
+		t.Errorf("empty task summary = %q, want 0 units", taskOut.Summary)
 	}
 
 	unit := e.create("engineer-1", "", map[string]any{"kind": "unit", "title": "Empty unit"})[0]
@@ -1420,8 +1420,8 @@ func TestShowEmptyLists(t *testing.T) {
 	showAssertEmptyArray(t, "unit.pendings", unitMap["pendings"])
 	showAssertEmptyArray(t, "unit.metrics", unitMap["metrics"])
 	unitOut := showDecode(t, unitRaw)
-	if unitOut.Summary != "0 个工作项" {
-		t.Errorf("empty unit summary = %q, want 0 个工作项", unitOut.Summary)
+	if unitOut.Summary != "0 work items" {
+		t.Errorf("empty unit summary = %q, want 0 work items", unitOut.Summary)
 	}
 	if unitOut.StartMet == nil || !*unitOut.StartMet || unitOut.BoardMet == nil || !*unitOut.BoardMet {
 		t.Errorf("unit met = %v/%v, want true/true", unitOut.StartMet, unitOut.BoardMet)
@@ -1830,7 +1830,7 @@ func TestShowToolDescription(t *testing.T) {
 		t.Errorf("spec = %+v", tl.spec)
 	}
 	for _, text := range []string{desc.Summary, desc.Description} {
-		for _, banned := range []string{"请", "下一步", "应该", "可以", "建议"} {
+		for _, banned := range []string{"please", "next", "should", "can", "suggest"} {
 			if strings.Contains(text, banned) {
 				t.Errorf("tool description %q contains suggestion wording %q", text, banned)
 			}
@@ -2218,14 +2218,14 @@ func showSeedBenchmarkLedger(b *testing.B) showBenchmarkData {
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		p, ok := f.external.projectByName(name)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 		}
 		return p, nil
 	}
 	f.external.GetFn = func(_ *gorm.DB, id external.ProjectID) (external.Project, error) {
 		p, ok := f.external.projectByID(id)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 		}
 		return p, nil
 	}

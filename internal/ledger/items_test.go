@@ -67,14 +67,14 @@ func newCreateEnv(t *testing.T) *createEnv {
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		p, ok := f.external.projectByName(name)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 		}
 		return p, nil
 	}
 	f.external.GetFn = func(_ *gorm.DB, id external.ProjectID) (external.Project, error) {
 		p, ok := f.external.projectByID(id)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 		}
 		return p, nil
 	}
@@ -245,18 +245,18 @@ func TestCreateKindsFieldsAndOwner(t *testing.T) {
 	e := newCreateEnv(t)
 	input := ledgerCreateInput{
 		Items: []ledgerCreateItemInput{
-			{Kind: "task", Title: "任务一", Issue: createInt(10)},
+			{Kind: "task", Title: "Task 1", Issue: createInt(10)},
 			{
 				Kind:   "unit",
-				Title:  "单元一",
+				Title:  "Unit 1",
 				Parent: createString("#10"),
 				Issue:  createInt(11),
 				DependsOn: createDeps(ledgerDependencyInput{
-					On: "#12", Until: "completed", Blocks: "board", Reason: "等任务完成",
+					On: "#12", Until: "completed", Blocks: "board", Reason: "wait for task completion",
 				}),
 			},
-			{Kind: "work-item", Title: "工作项一", Parent: createString("#11")},
-			{Kind: "task", Title: "被等任务", Issue: createInt(12)},
+			{Kind: "work-item", Title: "Work item 1", Parent: createString("#11")},
+			{Kind: "task", Title: "Waited task", Issue: createInt(12)},
 		},
 	}
 	out, _ := e.ok("architect", input)
@@ -272,15 +272,15 @@ func TestCreateKindsFieldsAndOwner(t *testing.T) {
 	issueTask := "example/app#10"
 	issueUnit := "example/app#11"
 	createCheckWire(t, out.Items[0], createWireItem{
-		ID: taskID, Kind: KindTask, Title: "任务一", Issue: &issueTask, Status: "已建立",
+		ID: taskID, Kind: KindTask, Title: "Task 1", Issue: &issueTask, Status: "Created",
 		Owner: &owner, StatusAt: at,
 	})
 	createCheckWire(t, out.Items[1], createWireItem{
-		ID: unitID, Kind: KindUnit, Title: "单元一", Issue: &issueUnit, Status: "已建立",
+		ID: unitID, Kind: KindUnit, Title: "Unit 1", Issue: &issueUnit, Status: "Created",
 		Parent: &taskID, Owner: &owner, StatusAt: at,
 	})
 	createCheckWire(t, out.Items[2], createWireItem{
-		ID: workID, Kind: KindWorkItem, Title: "工作项一", Status: "已建立",
+		ID: workID, Kind: KindWorkItem, Title: "Work item 1", Status: "Created",
 		Parent: &unitID, Owner: &owner, StatusAt: at,
 	})
 	for _, item := range out.Items {
@@ -292,13 +292,13 @@ func TestCreateKindsFieldsAndOwner(t *testing.T) {
 	task := e.item(taskID)
 	unit := e.item(unitID)
 	work := e.item(workID)
-	if task.Kind != KindTask || task.Title != "任务一" || task.Parent != 0 || task.Issue != 10 || task.Owner != e.architect {
+	if task.Kind != KindTask || task.Title != "Task 1" || task.Parent != 0 || task.Issue != 10 || task.Owner != e.architect {
 		t.Errorf("task item = %+v", task)
 	}
-	if unit.Kind != KindUnit || unit.Title != "单元一" || unit.Parent != taskID || unit.Issue != 11 || unit.Owner != e.architect {
+	if unit.Kind != KindUnit || unit.Title != "Unit 1" || unit.Parent != taskID || unit.Issue != 11 || unit.Owner != e.architect {
 		t.Errorf("unit item = %+v", unit)
 	}
-	if work.Kind != KindWorkItem || work.Title != "工作项一" || work.Parent != unitID || work.Issue != 0 || work.Owner != e.architect {
+	if work.Kind != KindWorkItem || work.Title != "Work item 1" || work.Parent != unitID || work.Issue != 0 || work.Owner != e.architect {
 		t.Errorf("work item = %+v", work)
 	}
 
@@ -311,7 +311,7 @@ func TestCreateKindsFieldsAndOwner(t *testing.T) {
 	}
 	deps := createDependenciesOf(t, e.f, unitID)
 	if len(deps) != 1 || deps[0].DependsOn != waitedTaskID || deps[0].Until != EventCompleted ||
-		deps[0].Blocks != StepBoard || deps[0].Reason != "等任务完成" {
+		deps[0].Blocks != StepBoard || deps[0].Reason != "wait for task completion" {
 		t.Errorf("dependencies of unit = %+v", deps)
 	}
 
@@ -354,18 +354,18 @@ func TestCreateReversedOrderAndReferences(t *testing.T) {
 	e := newCreateEnv(t)
 	input := ledgerCreateInput{
 		Items: []ledgerCreateItemInput{
-			{Kind: "work-item", Title: "工作项", Parent: createString("#11")},
+			{Kind: "work-item", Title: "Work item", Parent: createString("#11")},
 			{
 				Kind:   "unit",
-				Title:  "单元",
+				Title:  "Unit",
 				Parent: createString("#10"),
 				Issue:  createInt(11),
 				DependsOn: createDeps(ledgerDependencyInput{
-					On: "#12", Until: "completed", Blocks: "start", Reason: "等任务",
+					On: "#12", Until: "completed", Blocks: "start", Reason: "wait for task",
 				}),
 			},
-			{Kind: "task", Title: "任务", Issue: createInt(10)},
-			{Kind: "task", Title: "另一任务", Issue: createInt(12)},
+			{Kind: "task", Title: "Task", Issue: createInt(10)},
+			{Kind: "task", Title: "Another task", Issue: createInt(12)},
 		},
 	}
 	out, _ := e.ok("architect", input)
@@ -396,7 +396,7 @@ func TestCreateReversedOrderAndReferences(t *testing.T) {
 	}
 	deps := createDependenciesOf(t, e.f, unitID)
 	if len(deps) != 1 || deps[0].DependsOn != otherTaskID || deps[0].Until != EventCompleted ||
-		deps[0].Blocks != StepStart || deps[0].Reason != "等任务" {
+		deps[0].Blocks != StepStart || deps[0].Reason != "wait for task" {
 		t.Errorf("dependencies = %+v", deps)
 	}
 }
@@ -405,10 +405,10 @@ func TestCreateReversedOrderAndReferences(t *testing.T) {
 func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t)
-	taskInput := ledgerCreateItemInput{Kind: "task", Title: "任务", Issue: createInt(40)}
-	unitAInput := ledgerCreateItemInput{Kind: "unit", Title: "单元 A", Issue: createInt(41)}
-	unitBInput := ledgerCreateItemInput{Kind: "unit", Title: "单元 B", Issue: createInt(42)}
-	unitCInput := ledgerCreateItemInput{Kind: "unit", Title: "单元 C", Parent: createString("#40")}
+	taskInput := ledgerCreateItemInput{Kind: "task", Title: "Task", Issue: createInt(40)}
+	unitAInput := ledgerCreateItemInput{Kind: "unit", Title: "Unit A", Issue: createInt(41)}
+	unitBInput := ledgerCreateItemInput{Kind: "unit", Title: "Unit B", Issue: createInt(42)}
+	unitCInput := ledgerCreateItemInput{Kind: "unit", Title: "Unit C", Parent: createString("#40")}
 	first := ledgerCreateInput{Items: []ledgerCreateItemInput{taskInput, unitAInput, unitBInput, unitCInput}}
 	out1, _ := e.ok("architect", first)
 	if len(out1.Items) != 4 || out1.Items[0].Duplicate || out1.Items[1].Duplicate ||
@@ -449,8 +449,8 @@ func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 
 	partial := ledgerCreateInput{Items: []ledgerCreateItemInput{
 		unitAInput,
-		{Kind: "unit", Title: "单元 D", Issue: createInt(43)},
-		{Kind: "unit", Title: "单元 E", Parent: createString("#40")},
+		{Kind: "unit", Title: "Unit D", Issue: createInt(43)},
+		{Kind: "unit", Title: "Unit E", Parent: createString("#40")},
 	}}
 	out3, _ := e.ok("architect", partial)
 	if len(out3.Items) != 3 {
@@ -471,7 +471,7 @@ func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 
 	beforeDump := dbtest.Dump(t, e.f.db)
 	detail := e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "unit", Title: "别的标题", Issue: createInt(41)},
+		{Kind: "unit", Title: "Other title", Issue: createInt(41)},
 	}}, apperr.IssueTaken)
 	if !strings.Contains(detail, strconv.Itoa(int(unitAID))) || !strings.Contains(detail, "#41") {
 		t.Errorf("issue-taken detail = %q, does not name item %d and issue #41", detail, unitAID)
@@ -495,10 +495,10 @@ func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 
 	beforeDump = dbtest.Dump(t, e.f.db)
 	detail = e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "unit", Title: "同 issue 甲", Issue: createInt(60)},
-		{Kind: "unit", Title: "同 issue 乙", Issue: createInt(60)},
+		{Kind: "unit", Title: "Same issue A", Issue: createInt(60)},
+		{Kind: "unit", Title: "Same issue B", Issue: createInt(60)},
 	}}, apperr.IssueTaken)
-	if !strings.Contains(detail, "#60") || !strings.Contains(detail, "第 1 项") || !strings.Contains(detail, "第 2 项") {
+	if !strings.Contains(detail, "#60") || !strings.Contains(detail, "item 1") || !strings.Contains(detail, "item 2") {
 		t.Errorf("same-batch issue-taken detail = %q", detail)
 	}
 	if got := dbtest.Dump(t, e.f.db); got != beforeDump {
@@ -511,7 +511,7 @@ func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 	}
 	e.f.event(t, "architect", newEvent{Item: unitCID, Event: EventCompleted})
 	outC2, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "unit", Title: "单元 C", Parent: createString("#40")},
+		{Kind: "unit", Title: "Unit C", Parent: createString("#40")},
 	}})
 	if len(outC2.Items) != 1 || outC2.Items[0].Duplicate || outC2.Items[0].ID == unitCID {
 		t.Errorf("ended no-issue match = %+v, want a new item different from %d", outC2.Items, unitCID)
@@ -519,10 +519,10 @@ func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 
 	beforeDump = dbtest.Dump(t, e.f.db)
 	detail = e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "unit", Title: "同无 issue"},
-		{Kind: "unit", Title: "同无 issue"},
+		{Kind: "unit", Title: "Same without issue"},
+		{Kind: "unit", Title: "Same without issue"},
 	}}, apperr.InvalidArgument)
-	if !strings.Contains(detail, "第 1 项") || !strings.Contains(detail, "第 2 项") || !strings.Contains(detail, "单元") {
+	if !strings.Contains(detail, "item 1") || !strings.Contains(detail, "item 2") || !strings.Contains(detail, "Unit") {
 		t.Errorf("same-batch no-issue duplicate detail = %q", detail)
 	}
 	if got := dbtest.Dump(t, e.f.db); got != beforeDump {
@@ -531,9 +531,9 @@ func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 
 	seqBeforeDuplicateDep := e.lastSeq()
 	outDup, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "单元 A", Issue: createInt(41),
+		Kind: "unit", Title: "Unit A", Issue: createInt(41),
 		DependsOn: createDeps(ledgerDependencyInput{
-			On: strconv.Itoa(int(unitAID)), Until: "started", Blocks: "start", Reason: "自依赖",
+			On: strconv.Itoa(int(unitAID)), Until: "started", Blocks: "start", Reason: "self dependency",
 		}),
 	}}})
 	if len(outDup.Items) != 1 || !outDup.Items[0].Duplicate || outDup.Items[0].ID != unitAID {
@@ -548,16 +548,16 @@ func TestCreateDuplicatesAndIssueTaken(t *testing.T) {
 
 	beforeDump = dbtest.Dump(t, e.f.db)
 	detail = e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "单元 A", Issue: createInt(41),
+		Kind: "unit", Title: "Unit A", Issue: createInt(41),
 		DependsOn: createDeps(ledgerDependencyInput{
-			On: strconv.Itoa(int(unitAID)), Until: "created", Blocks: "start", Reason: "坏 until",
+			On: strconv.Itoa(int(unitAID)), Until: "created", Blocks: "start", Reason: "bad until",
 		}),
 	}}}, apperr.InvalidArgument)
 	if !strings.Contains(detail, "until") || !strings.Contains(detail, "depends_on[0]") {
 		t.Errorf("duplicate bad until detail = %q", detail)
 	}
 	detail = e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "单元 A", Issue: createInt(41),
+		Kind: "unit", Title: "Unit A", Issue: createInt(41),
 		DependsOn: createDeps(ledgerDependencyInput{
 			On: strconv.Itoa(int(unitAID)), Until: "started", Blocks: "start", Reason: "   ",
 		}),
@@ -578,14 +578,14 @@ func TestCreateCrossProjectIssuesAndTitles(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t)
 	otherIssue := createSeedItem(t, e.f, itemRow{
-		ProjectID: e.other, Kind: KindUnit, Title: "同名单元", Issue: createInt(9),
+		ProjectID: e.other, Kind: KindUnit, Title: "Same-name unit", Issue: createInt(9),
 	})
 	otherTitle := createSeedItem(t, e.f, itemRow{
-		ProjectID: e.other, Kind: KindUnit, Title: "同名无 issue",
+		ProjectID: e.other, Kind: KindUnit, Title: "Same-name without issue",
 	})
 
 	outIssue, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "同名单元", Issue: createInt(9),
+		Kind: "unit", Title: "Same-name unit", Issue: createInt(9),
 	}}})
 	if outIssue.Items[0].Duplicate || outIssue.Items[0].ID == otherIssue {
 		t.Fatalf("same issue in another project = %+v, want a new item distinct from %d", outIssue.Items[0], otherIssue)
@@ -593,12 +593,12 @@ func TestCreateCrossProjectIssuesAndTitles(t *testing.T) {
 	if got := e.item(outIssue.Items[0].ID); got.Project != e.project || got.Issue != 9 {
 		t.Errorf("new item = %+v, want project %d issue 9", got, e.project)
 	}
-	if got := e.item(otherIssue); got.Title != "同名单元" || got.Issue != 9 {
+	if got := e.item(otherIssue); got.Title != "Same-name unit" || got.Issue != 9 {
 		t.Errorf("other project item changed: %+v", got)
 	}
 
 	outTitle, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "同名无 issue",
+		Kind: "unit", Title: "Same-name without issue",
 	}}})
 	if outTitle.Items[0].Duplicate || outTitle.Items[0].ID == otherTitle {
 		t.Fatalf("same title in another project = %+v, want a new item distinct from %d", outTitle.Items[0], otherTitle)
@@ -613,8 +613,8 @@ func TestCreateNoIssueResendPrefersNoIssue(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t)
 	input := ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "unit", Title: "同名 X", Issue: createInt(41)},
-		{Kind: "unit", Title: "同名 X"},
+		{Kind: "unit", Title: "Same-name X", Issue: createInt(41)},
+		{Kind: "unit", Title: "Same-name X"},
 	}}
 	first, _ := e.ok("architect", input)
 	if len(first.Items) != 2 || first.Items[0].Duplicate || first.Items[1].Duplicate {
@@ -643,11 +643,11 @@ func TestCreateNoIssueResendPrefersNoIssue(t *testing.T) {
 	}
 
 	withIssue, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "只有 issue", Issue: createInt(42),
+		Kind: "unit", Title: "Only issue", Issue: createInt(42),
 	}}})
 	seq = e.lastSeq()
 	onlyIssueMatch, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "只有 issue",
+		Kind: "unit", Title: "Only issue",
 	}}})
 	if !onlyIssueMatch.Items[0].Duplicate || onlyIssueMatch.Items[0].ID != withIssue.Items[0].ID {
 		t.Errorf("issue-only match = %+v, want duplicate of %d", onlyIssueMatch.Items[0], withIssue.Items[0].ID)
@@ -671,57 +671,57 @@ func TestCreateValidation(t *testing.T) {
 	}
 	unitBatch := func(dep ledgerDependencyInput) []ledgerCreateItemInput {
 		return []ledgerCreateItemInput{
-			{Kind: "unit", Title: "被等单元", Issue: createInt(1)},
-			{Kind: "unit", Title: "等待单元", DependsOn: createDeps(dep)},
+			{Kind: "unit", Title: "Waited unit", Issue: createInt(1)},
+			{Kind: "unit", Title: "Waiting unit", DependsOn: createDeps(dep)},
 		}
 	}
 	workWaitBatch := func(dep ledgerDependencyInput) []ledgerCreateItemInput {
 		return []ledgerCreateItemInput{
-			{Kind: "unit", Title: "所属单元", Issue: createInt(1)},
-			{Kind: "work-item", Title: "工作项", Parent: createString("#1"), DependsOn: createDeps(dep)},
+			{Kind: "unit", Title: "Owning unit", Issue: createInt(1)},
+			{Kind: "work-item", Title: "Work item", Parent: createString("#1"), DependsOn: createDeps(dep)},
 		}
 	}
 	taskWaitBatch := func(dep ledgerDependencyInput) []ledgerCreateItemInput {
 		return []ledgerCreateItemInput{
-			{Kind: "task", Title: "被等任务", Issue: createInt(1)},
-			{Kind: "unit", Title: "等待单元", Parent: createString("#1"), DependsOn: createDeps(dep)},
+			{Kind: "task", Title: "Waited task", Issue: createInt(1)},
+			{Kind: "unit", Title: "Waiting unit", Parent: createString("#1"), DependsOn: createDeps(dep)},
 		}
 	}
 	cases := []validationCase{
 		{name: "no items", want: apperr.InvalidArgument, detail: []string{"items"}},
 		{name: "empty items", items: []ledgerCreateItemInput{}, want: apperr.InvalidArgument, detail: []string{"items"}},
-		{name: "missing kind", items: []ledgerCreateItemInput{{Title: "x"}}, want: apperr.InvalidArgument, detail: []string{"kind", "第 1 项", "items[0]"}},
+		{name: "missing kind", items: []ledgerCreateItemInput{{Title: "x"}}, want: apperr.InvalidArgument, detail: []string{"kind", "item 1", "items[0]"}},
 		{name: "unknown kind", items: []ledgerCreateItemInput{{Kind: "epic", Title: "x"}}, want: apperr.InvalidArgument, detail: []string{"kind", "epic"}},
 		{name: "empty title", items: []ledgerCreateItemInput{{Kind: "unit", Title: ""}}, want: apperr.InvalidArgument, detail: []string{"title", "items[0]"}},
 		{name: "whitespace title", items: []ledgerCreateItemInput{{Kind: "unit", Title: " \t\n"}}, want: apperr.InvalidArgument, detail: []string{"title"}},
 		{name: "work item without parent", items: []ledgerCreateItemInput{{Kind: "work-item", Title: "w"}}, want: apperr.InvalidArgument, detail: []string{"parent", "items[0]"}},
-		{name: "work item with empty parent", items: []ledgerCreateItemInput{{Kind: "work-item", Title: "w", Parent: createString("")}}, want: apperr.InvalidArgument, detail: []string{"parent", "条目引用"}},
+		{name: "work item with empty parent", items: []ledgerCreateItemInput{{Kind: "work-item", Title: "w", Parent: createString("")}}, want: apperr.InvalidArgument, detail: []string{"parent", "item reference"}},
 		{name: "work item with issue", items: []ledgerCreateItemInput{{Kind: "work-item", Title: "w", Parent: createString("1"), Issue: createInt(5)}}, want: apperr.InvalidArgument, detail: []string{"issue", "items[0]"}},
-		{name: "task with empty parent", items: []ledgerCreateItemInput{{Kind: "task", Title: "t", Parent: createString("")}}, want: apperr.InvalidArgument, detail: []string{"parent", "任务"}},
-		{name: "task with parent", items: []ledgerCreateItemInput{{Kind: "task", Title: "t", Parent: createString("1")}}, want: apperr.InvalidArgument, detail: []string{"parent", "任务"}},
+		{name: "task with empty parent", items: []ledgerCreateItemInput{{Kind: "task", Title: "t", Parent: createString("")}}, want: apperr.InvalidArgument, detail: []string{"parent", "task"}},
+		{name: "task with parent", items: []ledgerCreateItemInput{{Kind: "task", Title: "t", Parent: createString("1")}}, want: apperr.InvalidArgument, detail: []string{"parent", "task"}},
 		{name: "zero issue", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Issue: createInt(0)}}, want: apperr.InvalidArgument, detail: []string{"issue"}},
 		{name: "negative issue", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Issue: createInt(-3)}}, want: apperr.InvalidArgument, detail: []string{"issue"}},
-		{name: "work item zero issue", items: []ledgerCreateItemInput{{Kind: "work-item", Title: "w", Parent: createString("1"), Issue: createInt(0)}}, want: apperr.InvalidArgument, detail: []string{"issue", "工作项"}},
-		{name: "unit empty parent", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("")}}, want: apperr.InvalidArgument, detail: []string{"parent", "条目引用"}},
-		{name: "invalid parent ref", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("abc")}}, want: apperr.InvalidArgument, detail: []string{"parent", "条目引用"}},
-		{name: "invalid parent leading zero", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("#012")}}, want: apperr.InvalidArgument, detail: []string{"parent", "条目引用"}},
-		{name: "invalid parent multiple hashes", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("a#b#1")}}, want: apperr.InvalidArgument, detail: []string{"parent", "条目引用"}},
+		{name: "work item zero issue", items: []ledgerCreateItemInput{{Kind: "work-item", Title: "w", Parent: createString("1"), Issue: createInt(0)}}, want: apperr.InvalidArgument, detail: []string{"issue", "work item"}},
+		{name: "unit empty parent", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("")}}, want: apperr.InvalidArgument, detail: []string{"parent", "item reference"}},
+		{name: "invalid parent ref", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("abc")}}, want: apperr.InvalidArgument, detail: []string{"parent", "item reference"}},
+		{name: "invalid parent leading zero", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("#012")}}, want: apperr.InvalidArgument, detail: []string{"parent", "item reference"}},
+		{name: "invalid parent multiple hashes", items: []ledgerCreateItemInput{{Kind: "unit", Title: "u", Parent: createString("a#b#1")}}, want: apperr.InvalidArgument, detail: []string{"parent", "item reference"}},
 		{name: "task with dependencies", items: []ledgerCreateItemInput{{
-			Kind: "task", Title: "任务T", Issue: createInt(40),
+			Kind: "task", Title: "TaskT", Issue: createInt(40),
 			DependsOn: createDeps(ledgerDependencyInput{On: "1", Until: "completed", Blocks: "start", Reason: "r"}),
-		}}, want: apperr.InvalidArgument, detail: []string{"items[0]", "任务T", "依赖", "单元"}},
+		}}, want: apperr.InvalidArgument, detail: []string{"items[0]", "TaskT", "dependenc", "unit"}},
 		{name: "task with empty dependencies", items: []ledgerCreateItemInput{{
-			Kind: "task", Title: "任务T", Issue: createInt(40), DependsOn: createDeps(),
-		}}, want: apperr.InvalidArgument, detail: []string{"items[0]", "任务T", "依赖", "单元"}},
+			Kind: "task", Title: "TaskT", Issue: createInt(40), DependsOn: createDeps(),
+		}}, want: apperr.InvalidArgument, detail: []string{"items[0]", "TaskT", "dependenc", "unit"}},
 		{name: "dependency missing on", items: unitBatch(ledgerDependencyInput{On: "", Until: "started", Blocks: "start", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "on"}},
 		{name: "dependency whitespace on", items: unitBatch(ledgerDependencyInput{On: " ", Until: "started", Blocks: "start", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "on"}},
 		{name: "dependency missing until", items: unitBatch(ledgerDependencyInput{On: "#1", Until: "", Blocks: "start", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "until"}},
 		{name: "dependency missing blocks", items: unitBatch(ledgerDependencyInput{On: "#1", Until: "started", Blocks: "", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "blocks"}},
 		{name: "dependency whitespace reason", items: unitBatch(ledgerDependencyInput{On: "#1", Until: "started", Blocks: "start", Reason: "  "}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "reason"}},
 		{name: "dependency invalid blocks", items: unitBatch(ledgerDependencyInput{On: "#1", Until: "started", Blocks: "land", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "blocks", "land"}},
-		{name: "work item board dependency", items: workWaitBatch(ledgerDependencyInput{On: "#1", Until: "started", Blocks: "board", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "blocks", "board", "工作项"}},
-		{name: "unit until approved on task", items: taskWaitBatch(ledgerDependencyInput{On: "#1", Until: "approved", Blocks: "start", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "until", "approved", "任务"}},
-		{name: "invalid on ref", items: unitBatch(ledgerDependencyInput{On: "abc", Until: "started", Blocks: "start", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "on", "条目引用"}},
+		{name: "work item board dependency", items: workWaitBatch(ledgerDependencyInput{On: "#1", Until: "started", Blocks: "board", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "blocks", "board", "Work item"}},
+		{name: "unit until approved on task", items: taskWaitBatch(ledgerDependencyInput{On: "#1", Until: "approved", Blocks: "start", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "until", "approved", "Task"}},
+		{name: "invalid on ref", items: unitBatch(ledgerDependencyInput{On: "abc", Until: "started", Blocks: "start", Reason: "r"}), want: apperr.InvalidArgument, detail: []string{"depends_on[0]", "on", "item reference"}},
 		{name: "unknown project", project: createString("missing/repo"), items: []ledgerCreateItemInput{{Kind: "unit", Title: "u"}}, want: apperr.UnknownProject, detail: []string{"missing/repo"}},
 		{
 			name: "no default project",
@@ -764,13 +764,13 @@ func TestCreateParentHierarchyAndProject(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t)
 	otherTask := createSeedItem(t, e.f, itemRow{
-		ProjectID: e.other, Kind: KindTask, Title: "别的任务", Issue: createInt(9),
+		ProjectID: e.other, Kind: KindTask, Title: "Other task", Issue: createInt(9),
 	})
 	existingUnit := createSeedItem(t, e.f, itemRow{
-		ProjectID: e.project, Kind: KindUnit, Title: "已有单元",
+		ProjectID: e.project, Kind: KindUnit, Title: "Existing unit",
 	})
 	existingWork := createSeedItem(t, e.f, itemRow{
-		ProjectID: e.project, Kind: KindWorkItem, Title: "已有工作项", Parent: &existingUnit,
+		ProjectID: e.project, Kind: KindWorkItem, Title: "Existing work item", Parent: &existingUnit,
 	})
 
 	cases := []struct {
@@ -781,32 +781,32 @@ func TestCreateParentHierarchyAndProject(t *testing.T) {
 		{
 			name:   "unit parent is work item",
 			item:   ledgerCreateItemInput{Kind: "unit", Title: "u", Parent: createString(strconv.Itoa(int(existingWork)))},
-			detail: []string{"parent", "任务", "工作项"},
+			detail: []string{"parent", "task", "Work item"},
 		},
 		{
 			name:   "unit parent is unit",
 			item:   ledgerCreateItemInput{Kind: "unit", Title: "u", Parent: createString(strconv.Itoa(int(existingUnit)))},
-			detail: []string{"parent", "任务", "单元"},
+			detail: []string{"parent", "task", "Unit"},
 		},
 		{
 			name:   "work item parent is task",
 			item:   ledgerCreateItemInput{Kind: "work-item", Title: "w", Parent: createString(strconv.Itoa(int(otherTask)))},
-			detail: []string{"parent", "单元", "任务"},
+			detail: []string{"parent", "unit", "Task"},
 		},
 		{
 			name:   "work item parent is work item",
 			item:   ledgerCreateItemInput{Kind: "work-item", Title: "w", Parent: createString(strconv.Itoa(int(existingWork)))},
-			detail: []string{"parent", "单元", "工作项"},
+			detail: []string{"parent", "unit", "Work item"},
 		},
 		{
 			name:   "unit parent in another project by id",
 			item:   ledgerCreateItemInput{Kind: "unit", Title: "u", Parent: createString(strconv.Itoa(int(otherTask)))},
-			detail: []string{"parent", "项目"},
+			detail: []string{"parent", "project"},
 		},
 		{
 			name:   "unit parent in another project by full name",
 			item:   ledgerCreateItemInput{Kind: "unit", Title: "u", Parent: createString("other/lib#9")},
-			detail: []string{"parent", "项目"},
+			detail: []string{"parent", "project"},
 		},
 	}
 	for _, tc := range cases {
@@ -831,14 +831,14 @@ func TestCreateDependencyUntilAndPresence(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t)
 	otherTask := createSeedItem(t, e.f, itemRow{
-		ProjectID: e.other, Kind: KindTask, Title: "别的任务", Issue: createInt(9),
+		ProjectID: e.other, Kind: KindTask, Title: "Other task", Issue: createInt(9),
 	})
 
 	out, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "跨项目等待",
+		Kind: "unit", Title: "Cross-project wait",
 		DependsOn: createDeps(
-			ledgerDependencyInput{On: strconv.Itoa(int(otherTask)), Until: "completed", Blocks: "start", Reason: "按编号"},
-			ledgerDependencyInput{On: "OTHER/LIB#9", Until: "completed", Blocks: "board", Reason: "按全名"},
+			ledgerDependencyInput{On: strconv.Itoa(int(otherTask)), Until: "completed", Blocks: "start", Reason: "by ID"},
+			ledgerDependencyInput{On: "OTHER/LIB#9", Until: "completed", Blocks: "board", Reason: "by full name"},
 		),
 	}}})
 	unitID := out.Items[0].ID
@@ -858,7 +858,7 @@ func TestCreateDependencyUntilAndPresence(t *testing.T) {
 
 	before := dbtest.Dump(t, e.f.db)
 	detail := e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "按默认项目等 #9",
+		Kind: "unit", Title: "Wait on #9 in default project",
 		DependsOn: createDeps(ledgerDependencyInput{On: "#9", Until: "started", Blocks: "start", Reason: "r"}),
 	}}}, apperr.NotRecorded)
 	if !strings.Contains(detail, "#9") {
@@ -869,7 +869,7 @@ func TestCreateDependencyUntilAndPresence(t *testing.T) {
 	}
 
 	outOther, _ := e.ok("other-arch", ledgerCreateInput{Project: createString("other/lib"), Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "按项目等 #9",
+		Kind: "unit", Title: "Wait on #9 in project",
 		DependsOn: createDeps(ledgerDependencyInput{On: "#9", Until: "completed", Blocks: "start", Reason: "r"}),
 	}}})
 	if outOther.Items[0].Blocked == nil || outOther.Items[0].Blocked.Step != StepStart {
@@ -877,14 +877,14 @@ func TestCreateDependencyUntilAndPresence(t *testing.T) {
 	}
 
 	outBatch, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "task", Title: "批内任务", Issue: createInt(70)},
+		{Kind: "task", Title: "Batch task", Issue: createInt(70)},
 		{
-			Kind: "unit", Title: "批内等待", Parent: createString("#70"),
+			Kind: "unit", Title: "Batch waiter", Parent: createString("#70"),
 			DependsOn: createDeps(ledgerDependencyInput{
-				On: "EXAMPLE/APP#71", Until: "completed", Blocks: "start", Reason: "批内引用",
+				On: "EXAMPLE/APP#71", Until: "completed", Blocks: "start", Reason: "batch reference",
 			}),
 		},
-		{Kind: "task", Title: "批内被等任务", Issue: createInt(71)},
+		{Kind: "task", Title: "Batch waited task", Issue: createInt(71)},
 	}})
 	batchDeps := createDependenciesOf(t, e.f, outBatch.Items[1].ID)
 	if len(batchDeps) != 1 || batchDeps[0].DependsOn != outBatch.Items[2].ID {
@@ -897,13 +897,13 @@ func TestCreateDependencyDedupeAndTwoSteps(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t)
 	out, _ := e.ok("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "unit", Title: "单元甲", Issue: createInt(1)},
+		{Kind: "unit", Title: "Unit A", Issue: createInt(1)},
 		{
-			Kind: "unit", Title: "单元乙", Issue: createInt(2),
+			Kind: "unit", Title: "Unit B", Issue: createInt(2),
 			DependsOn: createDeps(
-				ledgerDependencyInput{On: "#1", Until: "approved", Blocks: "start", Reason: "先写的理由"},
-				ledgerDependencyInput{On: "#1", Until: "approved", Blocks: "start", Reason: "后写的理由"},
-				ledgerDependencyInput{On: "#1", Until: "landed", Blocks: "board", Reason: "等落地"},
+				ledgerDependencyInput{On: "#1", Until: "approved", Blocks: "start", Reason: "first reason"},
+				ledgerDependencyInput{On: "#1", Until: "approved", Blocks: "start", Reason: "second reason"},
+				ledgerDependencyInput{On: "#1", Until: "landed", Blocks: "board", Reason: "wait for landing"},
 			),
 		},
 	}})
@@ -912,10 +912,10 @@ func TestCreateDependencyDedupeAndTwoSteps(t *testing.T) {
 	if len(deps) != 2 {
 		t.Fatalf("deduplicated dependencies = %+v, want 2", deps)
 	}
-	if deps[0].Until != EventApproved || deps[0].Blocks != StepStart || deps[0].Reason != "后写的理由" {
+	if deps[0].Until != EventApproved || deps[0].Blocks != StepStart || deps[0].Reason != "second reason" {
 		t.Errorf("start dependency = %+v", deps[0])
 	}
-	if deps[1].Until != EventLanded || deps[1].Blocks != StepBoard || deps[1].Reason != "等落地" {
+	if deps[1].Until != EventLanded || deps[1].Blocks != StepBoard || deps[1].Reason != "wait for landing" {
 		t.Errorf("board dependency = %+v", deps[1])
 	}
 	if out.Items[1].Blocked == nil || out.Items[1].Blocked.Step != StepStart {
@@ -929,10 +929,10 @@ func TestCreateBatchRollback(t *testing.T) {
 	e := newCreateEnv(t)
 	before := dbtest.Dump(t, e.f.db)
 	detail := e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "task", Title: "先写任务", Issue: createInt(1)},
+		{Kind: "task", Title: "First-written task", Issue: createInt(1)},
 		{Kind: "unit", Title: "   ", Parent: createString("#1")},
 	}}, apperr.InvalidArgument)
-	if !strings.Contains(detail, "title") || !strings.Contains(detail, "第 2 项") {
+	if !strings.Contains(detail, "title") || !strings.Contains(detail, "item 2") {
 		t.Errorf("detail = %q", detail)
 	}
 	if after := dbtest.Dump(t, e.f.db); after != before {
@@ -976,8 +976,8 @@ func TestCreateNestedUnknownFields(t *testing.T) {
 
 	before := dbtest.Dump(t, e.f.db)
 	out, _ := e.ok("architect", json.RawMessage(
-		`{"items":[{"kind":"unit","title":"空值","parent":null,"issue":null,"depends_on":null}]}`))
-	if len(out.Items) != 1 || out.Items[0].Title != "空值" || out.Items[0].Parent != nil {
+		`{"items":[{"kind":"unit","title":"null value","parent":null,"issue":null,"depends_on":null}]}`))
+	if len(out.Items) != 1 || out.Items[0].Title != "null value" || out.Items[0].Parent != nil {
 		t.Errorf("null optional fields = %+v", out.Items)
 	}
 	if after := dbtest.Dump(t, e.f.db); after == before {
@@ -1006,7 +1006,7 @@ func TestCreateRequireBeforeArguments(t *testing.T) {
 
 	out, _ := e.ok("nomad", ledgerCreateInput{
 		Project: createString("example/app"),
-		Items:   []ledgerCreateItemInput{{Kind: "unit", Title: "有项目的单元"}},
+		Items:   []ledgerCreateItemInput{{Kind: "unit", Title: "Unit with project"}},
 	})
 	if len(out.Items) != 1 || out.Items[0].Owner == nil || *out.Items[0].Owner != "nomad" {
 		t.Errorf("nomad create = %+v", out.Items)
@@ -1018,15 +1018,15 @@ func TestCreateFailEachWrite(t *testing.T) {
 	t.Parallel()
 	e := newCreateEnv(t)
 	input := ledgerCreateInput{Items: []ledgerCreateItemInput{
-		{Kind: "work-item", Title: "工作项", Parent: createString("#11")},
+		{Kind: "work-item", Title: "Work item", Parent: createString("#11")},
 		{
-			Kind: "unit", Title: "单元", Parent: createString("#10"), Issue: createInt(11),
+			Kind: "unit", Title: "Unit", Parent: createString("#10"), Issue: createInt(11),
 			DependsOn: createDeps(ledgerDependencyInput{
-				On: "#12", Until: "completed", Blocks: "start", Reason: "等任务",
+				On: "#12", Until: "completed", Blocks: "start", Reason: "wait for task",
 			}),
 		},
-		{Kind: "task", Title: "任务", Issue: createInt(10)},
-		{Kind: "task", Title: "被等任务", Issue: createInt(12)},
+		{Kind: "task", Title: "Task", Issue: createInt(10)},
+		{Kind: "task", Title: "Waited task", Issue: createInt(12)},
 	}}
 	dbtest.FailEachWrite(t, e.f.db, e.f.fault, func() error {
 		res := e.call("architect", input)
@@ -1047,31 +1047,31 @@ func TestCreateCycleFixedCases(t *testing.T) {
 	before := dbtest.Dump(t, e.f.db)
 	input := ledgerCreateInput{Items: []ledgerCreateItemInput{
 		{
-			Kind: "unit", Title: "单元 12", Issue: createInt(12),
+			Kind: "unit", Title: "Unit 12", Issue: createInt(12),
 		},
 		{
-			Kind: "unit", Title: "单元 14", Issue: createInt(14),
+			Kind: "unit", Title: "Unit 14", Issue: createInt(14),
 			DependsOn: createDeps(ledgerDependencyInput{
-				On: "#12", Until: "approved", Blocks: "start", Reason: "等单元 12 批准",
+				On: "#12", Until: "approved", Blocks: "start", Reason: "wait for unit 12 approval",
 			}),
 		},
 		{
-			Kind: "work-item", Title: "工作项 13", Parent: createString("#12"),
+			Kind: "work-item", Title: "Work item 13", Parent: createString("#12"),
 			DependsOn: createDeps(ledgerDependencyInput{
-				On: "#14", Until: "landed", Blocks: "start", Reason: "等单元 14 落地",
+				On: "#14", Until: "landed", Blocks: "start", Reason: "wait for unit 14 landing",
 			}),
 		},
 	}}
 	detail := e.fail("architect", input, apperr.DependencyCycle)
 	for _, label := range []string{
-		"依赖成环", "items 第 2 项", "items[1]", "单元", "单元 14",
-		"items 第 3 项", "items[2]", "工作项", "工作项 13",
+		"dependency cycle", "position 2 (", "items[1]", "Unit", "Unit 14",
+		"position 3 (", "items[2]", "Work item", "Work item 13",
 	} {
 		if !strings.Contains(detail, label) {
 			t.Errorf("cycle detail = %q, does not contain %q", detail, label)
 		}
 	}
-	for _, rolledBack := range []string{"条目 2", "条目 3"} {
+	for _, rolledBack := range []string{"item 2", "item 3"} {
 		if strings.Contains(detail, rolledBack) {
 			t.Errorf("cycle detail = %q, names rolled-back item %q", detail, rolledBack)
 		}
@@ -1090,17 +1090,17 @@ func TestCreateSelfDependency(t *testing.T) {
 	e := newCreateEnv(t)
 	before := dbtest.Dump(t, e.f.db)
 	detail := e.fail("architect", ledgerCreateInput{Items: []ledgerCreateItemInput{{
-		Kind: "unit", Title: "自等的单元", Issue: createInt(5),
+		Kind: "unit", Title: "Self-waiting unit", Issue: createInt(5),
 		DependsOn: createDeps(ledgerDependencyInput{
-			On: "#5", Until: "started", Blocks: "start", Reason: "等自己",
+			On: "#5", Until: "started", Blocks: "start", Reason: "wait for itself",
 		}),
 	}}}, apperr.DependencyCycle)
-	for _, label := range []string{"依赖成环", "items 第 1 项", "items[0]", "单元", "自等的单元"} {
+	for _, label := range []string{"dependency cycle", "position 1 (", "items[0]", "Unit", "Self-waiting unit"} {
 		if !strings.Contains(detail, label) {
 			t.Errorf("self dependency detail = %q, does not contain %q", detail, label)
 		}
 	}
-	if strings.Contains(detail, "条目 1") {
+	if strings.Contains(detail, "item 1") {
 		t.Errorf("self dependency detail = %q, names rolled-back item 1", detail)
 	}
 	if after := dbtest.Dump(t, e.f.db); after != before {

@@ -285,7 +285,7 @@ func TestProcessorUnlistedChangesOnlyAdvancePositions(t *testing.T) {
 	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
 		ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
-		Title: "配置截断时用默认值", Issue: 41,
+		Title: "Use default on truncation", Issue: 41,
 		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 	}
 	e.led.putItem(item)
@@ -311,7 +311,7 @@ func TestProcessorUnlistedChangesOnlyAdvancePositions(t *testing.T) {
 	e.ext.putChange(external.Change{
 		Seq: 2, ProjectID: 2, Kind: external.ChangeIssueComment, At: base.Add(3 * time.Minute),
 		Data: handleData(t, external.IssueCommentData{
-			Issue: 41, CommentID: 9001, Author: "user", Body: "评论内容",
+			Issue: 41, CommentID: 9001, Author: "user", Body: "comment body",
 			URL: "https://github.com/example/app/issues/41#issuecomment-9001",
 		}),
 	})
@@ -554,12 +554,12 @@ func TestProcessorWalkthrough_REQNotice028(t *testing.T) {
 
 	unit12 := ledger.Item{
 		ID: 12, Parent: 9, Project: 2, Kind: ledger.KindUnit,
-		Title: "配置截断时用默认值", Issue: 41,
+		Title: "Use default on truncation", Issue: 41,
 		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 	}
 	unit15 := ledger.Item{
 		ID: 15, Parent: 9, Project: 2, Kind: ledger.KindUnit,
-		Title: "等待依赖的单元", Issue: 42,
+		Title: "Unit waiting on dependency", Issue: 42,
 		Owner: 50, Status: ledger.EventApproved,
 	}
 	e.led.putItem(unit12)
@@ -667,7 +667,7 @@ func TestProcessorFailEachWrite(t *testing.T) {
 	e.ext.putProject(external.Project{ID: 2, Name: "example/app", Target: "main"})
 	item := ledger.Item{
 		ID: 12, Project: 2, Kind: ledger.KindUnit,
-		Title: "配置截断时用默认值", Issue: 41,
+		Title: "Use default on truncation", Issue: 41,
 		Owner: 30, Assignee: 40, Status: ledger.EventLanded,
 	}
 	e.led.putItem(item)

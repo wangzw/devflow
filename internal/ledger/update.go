@@ -22,19 +22,19 @@ import (
 var ledgerUpdateDocument []byte
 
 type ledgerUpdateInput struct {
-	Item               string                         `json:"item" required:"true" description:"要修改的条目，写条目引用（如 12、#41、example/app#41）；#41 指会话的默认项目"`
-	Title              *string                        `json:"title" description:"新标题"`
-	Issue              *int                           `json:"issue" description:"新的 issue 编号，0 表示去掉"`
-	Parent             *string                        `json:"parent" description:"新的上级，写条目引用（如 12、#41、example/app#41）；单元写空字符串表示去掉上级；#41 指会话的默认项目"`
-	Owner              *string                        `json:"owner" description:"新的 owner，写会话名"`
-	AddDependencies    []ledgerDependencyInput        `json:"add_dependencies" description:"加上的依赖"`
-	RemoveDependencies []ledgerUpdateRemoveDependency `json:"remove_dependencies" description:"去掉的依赖"`
+	Item               string                         `json:"item" required:"true" description:"Item to modify, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the session's default project"`
+	Title              *string                        `json:"title" description:"New title"`
+	Issue              *int                           `json:"issue" description:"New issue number; 0 removes it"`
+	Parent             *string                        `json:"parent" description:"New parent, written as an item reference (such as 12, #41 or example/app#41); an empty string on a unit removes the parent; #41 refers to the session's default project"`
+	Owner              *string                        `json:"owner" description:"New owner, written as a session name"`
+	AddDependencies    []ledgerDependencyInput        `json:"add_dependencies" description:"Dependencies to add"`
+	RemoveDependencies []ledgerUpdateRemoveDependency `json:"remove_dependencies" description:"Dependencies to remove"`
 }
 
 type ledgerUpdateRemoveDependency struct {
-	On     string `json:"on" required:"true" description:"去掉哪个条目的依赖，写条目引用（如 12、#41、example/app#41）；#41 指会话的默认项目"`
-	Until  *Event `json:"until" description:"只去掉等到这件事的依赖；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed"`
-	Blocks *Step  `json:"blocks" description:"只去掉限制这一步的依赖：start（开工）或 board（上车）；board 只用于单元"`
+	On     string `json:"on" required:"true" description:"Item whose dependency is removed, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the session's default project"`
+	Until  *Event `json:"until" description:"Only remove dependencies waiting for this event; for a waited Task use completed, for a Unit use started, submitted, approved, boarded, landed, completed, and for a Work item use started, completed"`
+	Blocks *Step  `json:"blocks" description:"Only remove dependencies blocking this step: start or board; board is only for Units"`
 }
 
 func (d *ledgerUpdateRemoveDependency) UnmarshalJSON(data []byte) error {
@@ -55,17 +55,17 @@ func updateTool() tool {
 		"ledger.update",
 		http.MethodPost,
 		"/ledger/update",
-		"修改账上的条目",
-		"修改条目的标题、issue、上级、owner 和依赖，不产生事件。",
+		"Modify an item in the ledger",
+		"Modify an item's title, issue, parent, owner and dependencies without creating events.",
 		&speedhttp.RequestBody{
 			MediaType:   "application/json",
-			Description: "要修改的条目和修改内容。",
+			Description: "Item to modify and the changes.",
 			Required:    true,
 			Name:        "ledgerUpdateBody",
 		},
 		speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 			Status:      http.StatusOK,
-			Description: "更新后的条目。",
+			Description: "Updated item.",
 			Body:        &speedhttp.Body{MediaType: "application/json"},
 		}),
 		speedhttp.Public(),
@@ -135,36 +135,36 @@ func (s *service) updateItem(ctx context.Context, in ledgerUpdateInput) (ledgerL
 
 func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInput) (Item, error) {
 	if strings.TrimSpace(in.Item) == "" {
-		return Item{}, apperr.New(apperr.InvalidArgument, "缺少必填字段 item")
+		return Item{}, apperr.New(apperr.InvalidArgument, "missing required field item")
 	}
 	item, itemErr := s.ResolveItem(ctx, w.tx, in.Item, "")
 	if itemErr != nil {
-		return Item{}, appendErrorPrefix(itemErr, "item：")
+		return Item{}, appendErrorPrefix(itemErr, "item: ")
 	}
 	if item.Kind == KindTask && in.Parent != nil {
-		return Item{}, apperr.New(apperr.InvalidArgument, "条目 %d 是任务，不能有上级", item.ID)
+		return Item{}, apperr.New(apperr.InvalidArgument, "item %d is a task and cannot have a parent", item.ID)
 	}
 	if item.Kind == KindTask {
 		if in.AddDependencies != nil {
 			return Item{}, apperr.New(apperr.InvalidArgument,
-				"add_dependencies：条目 %d（%s %q）是任务，不能写依赖，依赖要写在它的单元上",
+				"add_dependencies: item %d (%s %q) is a task; tasks cannot have dependencies, write them on its units",
 				item.ID, item.Kind.Label(), item.Title)
 		}
 		if in.RemoveDependencies != nil {
 			return Item{}, apperr.New(apperr.InvalidArgument,
-				"remove_dependencies：条目 %d（%s %q）是任务，不能写依赖，依赖要写在它的单元上",
+				"remove_dependencies: item %d (%s %q) is a task; tasks cannot have dependencies, write them on its units",
 				item.ID, item.Kind.Label(), item.Title)
 		}
 	}
 	if item.Kind == KindWorkItem {
 		if in.Issue != nil {
-			return Item{}, apperr.New(apperr.InvalidArgument, "条目 %d 是工作项，不能写 issue", item.ID)
+			return Item{}, apperr.New(apperr.InvalidArgument, "item %d is a work item and cannot set issue", item.ID)
 		}
 		if in.Owner != nil {
-			return Item{}, apperr.New(apperr.InvalidArgument, "条目 %d 是工作项，不能写 owner", item.ID)
+			return Item{}, apperr.New(apperr.InvalidArgument, "item %d is a work item and cannot set owner", item.ID)
 		}
 		if in.Parent != nil && *in.Parent == "" {
-			return Item{}, apperr.New(apperr.InvalidArgument, "条目 %d 是工作项，parent 写空字符串不能去掉上级", item.ID)
+			return Item{}, apperr.New(apperr.InvalidArgument, "item %d is a work item; an empty parent cannot remove its parent", item.ID)
 		}
 	}
 
@@ -172,7 +172,7 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	var newTitle string
 	if in.Title != nil {
 		if strings.TrimSpace(*in.Title) == "" {
-			return Item{}, apperr.New(apperr.InvalidArgument, "title 不能为空")
+			return Item{}, apperr.New(apperr.InvalidArgument, "title cannot be empty")
 		}
 		newTitle = *in.Title
 		titleChanged = newTitle != item.Title
@@ -182,7 +182,7 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	var newIssue int
 	if in.Issue != nil {
 		if *in.Issue < 0 {
-			return Item{}, apperr.New(apperr.InvalidArgument, "issue 不能为负数")
+			return Item{}, apperr.New(apperr.InvalidArgument, "issue cannot be negative")
 		}
 		newIssue = *in.Issue
 		if newIssue != item.Issue {
@@ -193,7 +193,7 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 					return Item{}, err
 				}
 				if len(existing) > 0 {
-					return Item{}, apperr.New(apperr.IssueTaken, "issue #%d 已经对应条目 %d（%s %q）", newIssue, existing[0].ID, existing[0].Kind.Label(), existing[0].Title)
+					return Item{}, apperr.New(apperr.IssueTaken, "issue #%d already corresponds to item %d (%s %q)", newIssue, existing[0].ID, existing[0].Kind.Label(), existing[0].Title)
 				}
 			}
 			issueChanged = true
@@ -221,11 +221,11 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 			} else {
 				target, resolveErr := s.ResolveItem(ctx, w.tx, *in.Parent, "")
 				if resolveErr != nil {
-					return Item{}, appendErrorPrefix(resolveErr, "parent：")
+					return Item{}, appendErrorPrefix(resolveErr, "parent: ")
 				}
 				if target.Kind != KindTask || target.Project != item.Project {
 					return Item{}, apperr.New(apperr.InvalidArgument,
-						"条目 %d 的 parent 必须是同一项目的任务，写的是条目 %d（%s %q）",
+						"item %d parent must be a task in the same project, got item %d (%s %q)",
 						item.ID, target.ID, target.Kind.Label(), target.Title)
 				}
 				newParent = target.ID
@@ -234,11 +234,11 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 		case KindWorkItem:
 			target, resolveErr := s.ResolveItem(ctx, w.tx, *in.Parent, "")
 			if resolveErr != nil {
-				return Item{}, appendErrorPrefix(resolveErr, "parent：")
+				return Item{}, appendErrorPrefix(resolveErr, "parent: ")
 			}
 			if target.Kind != KindUnit || target.Project != item.Project {
 				return Item{}, apperr.New(apperr.InvalidArgument,
-					"条目 %d 的 parent 必须是同一项目的单元，写的是条目 %d（%s %q）",
+					"item %d parent must be a unit in the same project, got item %d (%s %q)",
 					item.ID, target.ID, target.Kind.Label(), target.Title)
 			}
 			newParent = target.ID
@@ -262,16 +262,16 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	for i, entry := range in.RemoveDependencies {
 		prefix := updateRemoveDependencyPrefix(i)
 		if entry.On == "" {
-			return Item{}, apperr.New(apperr.InvalidArgument, "%s缺少必填字段 on", prefix)
+			return Item{}, apperr.New(apperr.InvalidArgument, "%s is missing required field on", prefix)
 		}
 		target, err := s.ResolveItem(ctx, w.tx, entry.On, "")
 		if err != nil {
-			return Item{}, appendErrorPrefix(err, prefix+"的 on：")
+			return Item{}, appendErrorPrefix(err, prefix+" on: ")
 		}
 		if entry.Until != nil {
 			if !dependencyUntilAllowed(target.Kind, *entry.Until) {
 				return Item{}, apperr.New(apperr.InvalidArgument,
-					"%s的 until %q 不能用于被等的%s，允许的取值有 %s",
+					"%s until %q cannot be used for the waited %s; allowed values are %s",
 					prefix, string(*entry.Until), target.Kind.Label(), dependencyUntilList(target.Kind))
 			}
 		}
@@ -279,7 +279,7 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 			switch *entry.Blocks {
 			case StepStart, StepBoard:
 			default:
-				return Item{}, apperr.New(apperr.InvalidArgument, "%s的 blocks 取值不对，收到 %q", prefix, string(*entry.Blocks))
+				return Item{}, apperr.New(apperr.InvalidArgument, "%s has an invalid blocks value, got %q", prefix, string(*entry.Blocks))
 			}
 		}
 		for key := range finalDeps {
@@ -299,14 +299,14 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	for i, entry := range in.AddDependencies {
 		prefix := updateAddDependencyPrefix(i)
 		if strings.TrimSpace(entry.On) == "" {
-			return Item{}, apperr.New(apperr.InvalidArgument, "%s缺少必填字段 on", prefix)
+			return Item{}, apperr.New(apperr.InvalidArgument, "%s is missing required field on", prefix)
 		}
 		target, err := s.ResolveItem(ctx, w.tx, entry.On, "")
 		if err != nil {
-			return Item{}, appendErrorPrefix(err, prefix+"的 on：")
+			return Item{}, appendErrorPrefix(err, prefix+" on: ")
 		}
 		if err := checkDependency(item, target, dependencyInput(entry)); err != nil {
-			return Item{}, appendErrorPrefix(err, prefix+"：")
+			return Item{}, appendErrorPrefix(err, prefix+": ")
 		}
 		finalDeps[updateDepKey{on: target.ID, until: Event(entry.Until), blocks: Step(entry.Blocks)}] = entry.Reason
 	}
@@ -442,11 +442,11 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 }
 
 func updateAddDependencyPrefix(index int) string {
-	return fmt.Sprintf("第 %d 项（add_dependencies[%d]）", index+1, index)
+	return fmt.Sprintf("item %d (add_dependencies[%d])", index+1, index)
 }
 
 func updateRemoveDependencyPrefix(index int) string {
-	return fmt.Sprintf("第 %d 项（remove_dependencies[%d]）", index+1, index)
+	return fmt.Sprintf("item %d (remove_dependencies[%d])", index+1, index)
 }
 
 func sortUpdateDepRows(rows []updateDepRow) {

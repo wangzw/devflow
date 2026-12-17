@@ -288,7 +288,7 @@ func TestPageLimit100(t *testing.T) {
 	for i := range ins {
 		ins[i] = pageInsert{
 			Event:      recipients.EventUnitLanded,
-			Text:       fmt.Sprintf("通知 %d", i+1),
+			Text:       fmt.Sprintf("notification %d", i+1),
 			Recipients: []session.SessionID{7},
 		}
 	}
@@ -409,7 +409,7 @@ func TestPageTextLimitCountsUTF8Bytes(t *testing.T) {
 	t.Parallel()
 	f := newPageFixture(t)
 	f.session.setNames(map[session.SessionID]string{7: "engineer-1"})
-	body := strings.Repeat("中", 6000)
+	body := strings.Repeat("\u20ac", 6000)
 	if len(body) != 18000 {
 		t.Fatalf("body has %d bytes, want 18000", len(body))
 	}
@@ -507,13 +507,13 @@ func TestPageSnapshotAndRename(t *testing.T) {
 		ID:      12,
 		Project: 3,
 		Kind:    ledger.KindUnit,
-		Title:   "配置截断时用默认值",
+		Title:   "Use default on truncation",
 		Issue:   41,
 		Status:  ledger.EventLanded,
 	})
 	f.session.setNames(map[session.SessionID]string{7: "engineer-1", 8: "architect-a"})
 	at := time.Date(2026, 12, 16, 7, 2, 10, 0, time.UTC)
-	text := "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d"
+	text := "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d"
 	number := f.publish(t, Notice{
 		Project:    3,
 		Item:       12,
@@ -529,7 +529,7 @@ func TestPageSnapshotAndRename(t *testing.T) {
 		ID:      12,
 		Project: 3,
 		Kind:    ledger.KindUnit,
-		Title:   "新标题",
+		Title:   "New title",
 		Issue:   99,
 		Status:  ledger.EventCompleted,
 	})
@@ -574,14 +574,14 @@ func TestPageSnapshotAndRename(t *testing.T) {
 	if n.Item.Kind != string(ledger.KindUnit) {
 		t.Errorf("Item.Kind = %q, want %q", n.Item.Kind, ledger.KindUnit)
 	}
-	if n.Item.Title != "配置截断时用默认值" {
+	if n.Item.Title != "Use default on truncation" {
 		t.Errorf("Item.Title = %q, want saved title", n.Item.Title)
 	}
 	if n.Item.Issue == nil || *n.Item.Issue != "example/app#41" {
 		t.Errorf("Item.Issue = %v, want example/app#41", n.Item.Issue)
 	}
-	if n.Item.Status != "已落地" {
-		t.Errorf("Item.Status = %q, want 已落地", n.Item.Status)
+	if n.Item.Status != "Landed" {
+		t.Errorf("Item.Status = %q, want Landed", n.Item.Status)
 	}
 	if n.Text != text {
 		t.Errorf("Text = %q, want %q", n.Text, text)
@@ -610,31 +610,31 @@ func TestPageNullableFieldsAndAnomalies(t *testing.T) {
 	f := newPageFixture(t)
 	f.session.setNames(map[session.SessionID]string{7: "engineer-1"})
 	f.insertAll(t, []pageInsert{
-		{Event: recipients.EventDependencyMet, Text: "没有项目和条目", Data: storedData{}, Recipients: []session.SessionID{7}},
+		{Event: recipients.EventDependencyMet, Text: "no project or item", Data: storedData{}, Recipients: []session.SessionID{7}},
 		{
 			ProjectID: 5,
 			ItemID:    21,
 			Event:     recipients.EventUnitEnded,
-			Text:      "没有 issue 的条目",
+			Text:      "item without issue",
 			Data: storedData{
 				Project: "example/app",
 				Item: &storedItem{
 					Kind:   ledger.KindUnit,
-					Title:  "没有 issue 的单元",
-					Status: "已完成",
+					Title:  "unit without issue",
+					Status: "Completed",
 				},
 			},
 			Recipients: []session.SessionID{7},
 		},
 		{
 			Event:      recipients.EventAnomaly,
-			Text:       "异常",
+			Text:       "anomaly",
 			Data:       storedData{Anomalies: []int64{4, 9}},
 			Recipients: []session.SessionID{7},
 		},
 		{
 			Event:      recipients.EventDependencyMet,
-			Text:       "非异常事件带 anomalies 不应出现该键",
+			Text:       "non-anomaly event with anomalies must not include that key",
 			Data:       storedData{Anomalies: []int64{7}},
 			Recipients: []session.SessionID{7},
 		},
@@ -690,14 +690,14 @@ func TestPageJSONMatchesDesignExample(t *testing.T) {
 		ItemID:    12,
 		Event:     recipients.EventUnitLanded,
 		At:        at,
-		Text:      "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+		Text:      "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
 		Data: storedData{
 			Project: "example/app",
 			Item: &storedItem{
 				Kind:   ledger.KindUnit,
-				Title:  "配置截断时用默认值",
+				Title:  "Use default on truncation",
 				Issue:  "example/app#41",
-				Status: "已落地",
+				Status: "Landed",
 			},
 		},
 		Recipients: []session.SessionID{7},
@@ -718,7 +718,7 @@ func TestPageJSONMatchesDesignExample(t *testing.T) {
 		t.Fatalf("json.Marshal: %v", err)
 	}
 	atLocal := clock.Local(at).Format(time.RFC3339Nano)
-	want := `{"number":61,"at":"` + atLocal + `","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"},"text":"单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d","recipients":["engineer-1"]}`
+	want := `{"number":61,"at":"` + atLocal + `","project":"example/app","event":"unit-landed","item":{"id":12,"kind":"unit","title":"Use default on truncation","issue":"example/app#41","status":"Landed"},"text":"Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d","recipients":["engineer-1"]}`
 	if string(raw) != want {
 		t.Errorf("notification JSON:\n got: %s\nwant: %s", raw, want)
 	}
@@ -736,7 +736,7 @@ func TestPageJSONNullableAndAnomalyKeys(t *testing.T) {
 			Number:     1,
 			Event:      recipients.EventDependencyMet,
 			At:         at,
-			Text:       "无项目",
+			Text:       "no project",
 			Data:       storedData{},
 			Recipients: []session.SessionID{7},
 		},
@@ -744,7 +744,7 @@ func TestPageJSONNullableAndAnomalyKeys(t *testing.T) {
 			Number:     2,
 			Event:      recipients.EventAnomaly,
 			At:         at,
-			Text:       "异常",
+			Text:       "anomaly",
 			Data:       storedData{Anomalies: []int64{4, 9}},
 			Recipients: []session.SessionID{7},
 		},
@@ -752,7 +752,7 @@ func TestPageJSONNullableAndAnomalyKeys(t *testing.T) {
 			Number:     3,
 			Event:      recipients.EventDependencyMet,
 			At:         at,
-			Text:       "非异常",
+			Text:       "not anomaly",
 			Data:       storedData{Anomalies: []int64{7}},
 			Recipients: []session.SessionID{7},
 		},
@@ -764,9 +764,9 @@ func TestPageJSONNullableAndAnomalyKeys(t *testing.T) {
 	}
 	atLocal := clock.Local(at).Format(time.RFC3339Nano)
 	wants := []string{
-		`{"number":1,"at":"` + atLocal + `","project":null,"event":"dependency-met","item":null,"text":"无项目","recipients":["engineer-1"]}`,
-		`{"number":2,"at":"` + atLocal + `","project":null,"event":"anomaly","item":null,"text":"异常","recipients":["engineer-1"],"anomalies":[4,9]}`,
-		`{"number":3,"at":"` + atLocal + `","project":null,"event":"dependency-met","item":null,"text":"非异常","recipients":["engineer-1"]}`,
+		`{"number":1,"at":"` + atLocal + `","project":null,"event":"dependency-met","item":null,"text":"no project","recipients":["engineer-1"]}`,
+		`{"number":2,"at":"` + atLocal + `","project":null,"event":"anomaly","item":null,"text":"anomaly","recipients":["engineer-1"],"anomalies":[4,9]}`,
+		`{"number":3,"at":"` + atLocal + `","project":null,"event":"dependency-met","item":null,"text":"not anomaly","recipients":["engineer-1"]}`,
 	}
 	if len(got.Notifications) != len(wants) {
 		t.Fatalf("got %d notifications, want %d", len(got.Notifications), len(wants))
@@ -871,7 +871,7 @@ func TestPageInvalidStoredData(t *testing.T) {
 		number, err := insertStoredNotice(tx, storedNotice{
 			Event:     recipients.EventUnitLanded,
 			At:        now,
-			Text:      "坏数据",
+			Text:      "bad data",
 			Data:      "{",
 			CreatedAt: now,
 		})

@@ -16,35 +16,35 @@ const (
 	listOperationID = "notify.list"
 	listPath        = "/notify/list"
 	listRoutePath   = "/api/v1/notify/list"
-	listDescription = "立即返回发给本会话、编号大于 after 的通知，不等待新的通知。" +
-		"last 是本次返回的最大编号，与下一次查询的 after 对应。" +
-		"没有新通知时只有空列表，没有 last 和 more。" +
-		"after 不写或大于现有的最大编号时，返回保留期内的全部通知。"
+	listDescription = "Immediately return notifications sent to this session with a number greater than after; does not wait for new notifications. " +
+		"last is the highest number returned by this call, to pass as after in the next query. " +
+		"When there are no new notifications, only an empty list is returned, without last or more. " +
+		"When after is omitted or greater than the highest existing number, all notifications within the retention period are returned."
 )
 
 //go:embed openapi/notify_list.json
 var notifyListDocument []byte
 
 type notifyListInput struct {
-	After int64 `query:"after" description:"通知编号；返回编号大于它的通知，不写或大于现有的最大编号时返回保留期内的全部通知"`
+	After int64 `query:"after" description:"Notification number; returns notifications with a greater number. When omitted or greater than the highest existing number, returns all notifications within the retention period"`
 }
 
 type notifyListOutput struct {
-	Notifications []notifyNotification `json:"notifications" description:"本次查询得到的通知，按编号从小到大"`
-	Last          *int64               `json:"last,omitempty" description:"本次返回的最大编号"`
-	More          *bool                `json:"more,omitempty" description:"是否还有没返回的通知"`
+	Notifications []notifyNotification `json:"notifications" description:"Notifications returned by this query, ordered by number ascending"`
+	Last          *int64               `json:"last,omitempty" description:"Highest number returned by this call"`
+	More          *bool                `json:"more,omitempty" description:"Whether more notifications remain unreturned"`
 }
 
 var notifyListOperation = speedhttp.NewOperation[notifyListInput, notifyListOutput](
 	listOperationID,
 	http.MethodGet,
 	listPath,
-	"查询发给本会话的新通知",
+	"Query new notifications for this session",
 	listDescription,
 	nil,
 	speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 		Status:      http.StatusOK,
-		Description: "本次查询得到的通知；没有新通知时只有空列表。",
+		Description: "Notifications returned by this query; only an empty list when there are no new notifications.",
 		Body:        &speedhttp.Body{MediaType: "application/json"},
 	}),
 	speedhttp.Public(),
@@ -59,7 +59,7 @@ func (m *module) list(ctx context.Context, in notifyListInput) (notifyListOutput
 			return err
 		}
 		if in.After < 0 {
-			return apperr.New(apperr.InvalidArgument, "after 不能为负数，收到的是 %d", in.After)
+			return apperr.New(apperr.InvalidArgument, "after cannot be negative, got %d", in.After)
 		}
 		after := in.After
 		maximum, err := maxNumber(tx)

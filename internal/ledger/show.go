@@ -22,101 +22,101 @@ import (
 )
 
 type ledgerShowInput struct {
-	Item    string `query:"item" description:"要查询的条目，写条目引用（如 12、#41、example/app#41）；#41 指 project 所指的项目，没有写 project 时是会话的默认项目；不写时返回项目的未结束条目"`
-	Project string `query:"project" description:"项目全名；不写时是会话的默认项目"`
+	Item    string `query:"item" description:"Item to query, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, returns the project's unfinished items"`
+	Project string `query:"project" description:"Project full name; defaults to the session's default project"`
 }
 
 type ledgerShowOutput struct {
-	Project       string               `json:"project,omitzero" description:"项目全名"`
-	Items         []ledgerListItem     `json:"items,omitzero" description:"项目里全部未结束的条目，按编号排列"`
-	Pendings      []ledgerPending      `json:"pendings,omitzero" description:"待定事项，按编号排列"`
-	Decisions     []ledgerDecision     `json:"decisions,omitzero" description:"决策，按编号排列"`
-	OtherProjects []ledgerOtherProject `json:"other_projects,omitzero" description:"调用者负责的条目所在的其他项目，按项目名排列"`
+	Project       string               `json:"project,omitzero" description:"Project full name"`
+	Items         []ledgerListItem     `json:"items,omitzero" description:"All unfinished items in the project, ordered by ID"`
+	Pendings      []ledgerPending      `json:"pendings,omitzero" description:"Pending items, ordered by ID"`
+	Decisions     []ledgerDecision     `json:"decisions,omitzero" description:"Decisions, ordered by ID"`
+	OtherProjects []ledgerOtherProject `json:"other_projects,omitzero" description:"Other projects with items owned by the caller, ordered by project name"`
 
-	Item         ledgerListItem     `json:"item,omitzero" description:"要查询的条目"`
-	Parent       *ledgerItem        `json:"parent,omitzero" description:"上级条目"`
-	Children     []ledgerListItem   `json:"children,omitzero" description:"下一层的全部条目，按编号排列"`
-	Summary      string             `json:"summary,omitzero" description:"下一层的汇总文字"`
-	Dependencies []ledgerDependency `json:"dependencies,omitzero" description:"依赖，含是否满足和能否再满足"`
-	StartMet     *bool              `json:"start_met,omitzero" description:"限制开工的依赖是否全部满足"`
-	BoardMet     *bool              `json:"board_met,omitzero" description:"限制上车的依赖是否全部满足"`
-	Dependents   []ledgerDependent  `json:"dependents,omitzero" description:"在等这个条目的条目"`
-	Events       []ledgerEvent      `json:"events,omitzero" description:"按次序排列的事件，含删除过的事件"`
-	Metrics      []ledgerMetric     `json:"metrics,omitzero" description:"这个条目的统计信息"`
+	Item         ledgerListItem     `json:"item,omitzero" description:"Item to query"`
+	Parent       *ledgerItem        `json:"parent,omitzero" description:"Parent item"`
+	Children     []ledgerListItem   `json:"children,omitzero" description:"All items in the next level, ordered by ID"`
+	Summary      string             `json:"summary,omitzero" description:"Summary text of the next level"`
+	Dependencies []ledgerDependency `json:"dependencies,omitzero" description:"Dependencies, including whether met and whether they can still be met"`
+	StartMet     *bool              `json:"start_met,omitzero" description:"Whether all dependencies blocking start are met"`
+	BoardMet     *bool              `json:"board_met,omitzero" description:"Whether all dependencies blocking boarding are met"`
+	Dependents   []ledgerDependent  `json:"dependents,omitzero" description:"Items waiting on this item"`
+	Events       []ledgerEvent      `json:"events,omitzero" description:"Events in order, including deleted events"`
+	Metrics      []ledgerMetric     `json:"metrics,omitzero" description:"Metrics for this item"`
 }
 
 type ledgerOtherProject struct {
-	Project string `json:"project" description:"项目全名"`
-	Open    int    `json:"open" description:"调用者负责的未结束条目个数"`
+	Project string `json:"project" description:"Project full name"`
+	Open    int    `json:"open" description:"Number of unfinished items owned by the caller"`
 }
 
 type ledgerPending struct {
-	ID             int64       `json:"id" description:"待定事项编号"`
-	Item           *ledgerItem `json:"item" nullable:"true" description:"所属条目；不属于条目时为 null"`
-	Kind           string      `json:"kind" description:"种类：decision 或 blocker"`
-	Question       string      `json:"question" description:"要决定或解决什么"`
-	Context        string      `json:"context" description:"背景"`
-	Options        []string    `json:"options" description:"选项"`
-	Recommendation string      `json:"recommendation" description:"建议"`
-	By             string      `json:"by" description:"提出待定事项的会话名"`
-	At             time.Time   `json:"at" description:"提出的时刻"`
-	Resolution     *string     `json:"resolution" nullable:"true" description:"用户的答复或怎样解决的；没有结果时为 null"`
-	ResolvedBy     *string     `json:"resolved_by" nullable:"true" description:"登记结果的会话名；没有结果时为 null"`
-	ResolvedAt     *time.Time  `json:"resolved_at" nullable:"true" description:"有了结果的时刻；没有结果时为 null"`
+	ID             int64       `json:"id" description:"Pending item ID"`
+	Item           *ledgerItem `json:"item" nullable:"true" description:"Owning item; null when not attached to an item"`
+	Kind           string      `json:"kind" description:"Kind: decision or blocker"`
+	Question       string      `json:"question" description:"What needs to be decided or resolved"`
+	Context        string      `json:"context" description:"Context"`
+	Options        []string    `json:"options" description:"Options"`
+	Recommendation string      `json:"recommendation" description:"Recommendation"`
+	By             string      `json:"by" description:"Session name that raised the pending item"`
+	At             time.Time   `json:"at" description:"Time raised"`
+	Resolution     *string     `json:"resolution" nullable:"true" description:"The user's answer or how it was resolved; null when unresolved"`
+	ResolvedBy     *string     `json:"resolved_by" nullable:"true" description:"Session name that recorded the result; null when unresolved"`
+	ResolvedAt     *time.Time  `json:"resolved_at" nullable:"true" description:"Time the result was available; null when unresolved"`
 }
 
 type ledgerDecision struct {
-	ID       int64     `json:"id" description:"决策编号"`
-	Question string    `json:"question" description:"决定的是什么问题"`
-	Options  []string  `json:"options" description:"选项"`
-	Choice   string    `json:"choice" description:"选了哪个"`
-	Reason   string    `json:"reason" description:"理由"`
-	Undo     string    `json:"undo" description:"怎样撤销"`
-	By       string    `json:"by" description:"登记的会话名"`
-	At       time.Time `json:"at" description:"登记的时刻"`
+	ID       int64     `json:"id" description:"Decision ID"`
+	Question string    `json:"question" description:"Question being decided"`
+	Options  []string  `json:"options" description:"Options"`
+	Choice   string    `json:"choice" description:"Chosen option"`
+	Reason   string    `json:"reason" description:"Reason"`
+	Undo     string    `json:"undo" description:"How to undo"`
+	By       string    `json:"by" description:"Session name that recorded it"`
+	At       time.Time `json:"at" description:"Time recorded"`
 }
 
 type ledgerDependency struct {
-	On       ledgerItem `json:"on" description:"依赖的条目"`
-	Until    Event      `json:"until" description:"等到发生的事"`
-	Blocks   Step       `json:"blocks" description:"限制的步骤"`
-	Reason   string     `json:"reason" description:"依赖的理由"`
-	Met      bool       `json:"met" description:"现在是否满足"`
-	NeverMet bool       `json:"never_met" description:"是否已经不能再满足"`
+	On       ledgerItem `json:"on" description:"Item depended on"`
+	Until    Event      `json:"until" description:"Event waited for"`
+	Blocks   Step       `json:"blocks" description:"Blocked step"`
+	Reason   string     `json:"reason" description:"Dependency reason"`
+	Met      bool       `json:"met" description:"Whether currently met"`
+	NeverMet bool       `json:"never_met" description:"Whether it can no longer be met"`
 }
 
 type ledgerDependent struct {
-	Item   ledgerItem `json:"item" description:"在等的条目"`
-	Until  Event      `json:"until" description:"等到发生的事"`
-	Blocks Step       `json:"blocks" description:"限制的步骤"`
-	Met    bool       `json:"met" description:"现在是否满足"`
+	Item   ledgerItem `json:"item" description:"Waiting item"`
+	Until  Event      `json:"until" description:"Event waited for"`
+	Blocks Step       `json:"blocks" description:"Blocked step"`
+	Met    bool       `json:"met" description:"Whether currently met"`
 }
 
 type ledgerEvent struct {
-	ID         int64          `json:"id" description:"事件编号"`
-	At         time.Time      `json:"at" description:"登记的时刻；补登的事件也一样"`
-	By         string         `json:"by" description:"登记的会话名；服务登记的写“服务”"`
-	Event      Event          `json:"event" description:"事件"`
-	Commit     string         `json:"commit" description:"提交；没有时为空字符串"`
-	Base       string         `json:"base" description:"基点；没有时为空字符串"`
-	Branch     string         `json:"branch" description:"分支；没有时为空字符串"`
-	Assignee   *string        `json:"assignee" nullable:"true" description:"assignee 的会话名；没有时为 null"`
-	Note       string         `json:"note" description:"说明或原因；没有时为空字符串"`
-	Backfilled bool           `json:"backfilled" description:"是否为补登的事件"`
-	Deleted    *ledgerDeleted `json:"deleted" nullable:"true" description:"删除的记录；没有删除时为 null"`
+	ID         int64          `json:"id" description:"Event ID"`
+	At         time.Time      `json:"at" description:"Time recorded; same for backfilled events"`
+	By         string         `json:"by" description:"Session name that recorded it; service records are written as \"service\""`
+	Event      Event          `json:"event" description:"Event"`
+	Commit     string         `json:"commit" description:"Commit; empty string when none"`
+	Base       string         `json:"base" description:"Base; empty string when none"`
+	Branch     string         `json:"branch" description:"Branch; empty string when none"`
+	Assignee   *string        `json:"assignee" nullable:"true" description:"Session name of the assignee; null when none"`
+	Note       string         `json:"note" description:"Note or reason; empty string when none"`
+	Backfilled bool           `json:"backfilled" description:"Whether this is a backfilled event"`
+	Deleted    *ledgerDeleted `json:"deleted" nullable:"true" description:"Deletion record; null when not deleted"`
 }
 
 type ledgerDeleted struct {
-	At     time.Time `json:"at" description:"删除的时刻"`
-	By     string    `json:"by" description:"删除的会话名"`
-	Reason string    `json:"reason" description:"删除的原因"`
+	At     time.Time `json:"at" description:"Time deleted"`
+	By     string    `json:"by" description:"Session name that deleted it"`
+	Reason string    `json:"reason" description:"Reason for deletion"`
 }
 
 type ledgerMetric struct {
-	Name    string    `json:"name" description:"统计信息的名字"`
-	Value   float64   `json:"value" description:"数值；各步用时和 target-ci 以秒计"`
-	EventID *int64    `json:"event_id" nullable:"true" description:"随哪个事件上报；不随事件上报时为 null"`
-	At      time.Time `json:"at" description:"记录的时刻"`
+	Name    string    `json:"name" description:"Metric name"`
+	Value   float64   `json:"value" description:"Value; step durations and target-ci are in seconds"`
+	EventID *int64    `json:"event_id" nullable:"true" description:"Event it was reported with; null when not reported with an event"`
+	At      time.Time `json:"at" description:"Time recorded"`
 }
 
 //go:embed openapi/ledger_show.json
@@ -127,12 +127,12 @@ func showTool() tool {
 		"ledger.show",
 		http.MethodGet,
 		"/ledger/show",
-		"查看项目和条目的记录",
-		"不写 item 时返回项目的未结束条目、待定事项、决策和其他项目；写 item 时返回这个条目的全部记录。",
+		"View project and item records",
+		"When item is omitted, returns the project's unfinished items, pending items, decisions and other projects; when item is given, returns all records for that item.",
 		nil,
 		speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 			Status:      http.StatusOK,
-			Description: "项目的条目一览，或者一个条目的全部记录。",
+			Description: "Overview of a project's items, or all records for one item.",
 			Body:        &speedhttp.Body{MediaType: "application/json"},
 		}),
 		speedhttp.Public(),
@@ -195,7 +195,7 @@ func (s *service) showProject(
 		return ledgerShowOutput{}, err
 	}
 	if project.ID == 0 {
-		return ledgerShowOutput{}, apperr.New(apperr.UnknownProject, "项目没有登记")
+		return ledgerShowOutput{}, apperr.New(apperr.UnknownProject, "project is not registered")
 	}
 	name, err := s.showProjectName(tx, project)
 	if err != nil {
@@ -564,7 +564,7 @@ func (s *service) showDependents(tx *gorm.DB, id ItemID) ([]ledgerDependent, err
 	for _, waiter := range waiters {
 		row, ok := state.rows[waiter]
 		if !ok {
-			return nil, apperr.New(apperr.NotFound, "条目 %d 不存在", waiter)
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", waiter)
 		}
 		items = append(items, showItemFromRow(state, row))
 	}
@@ -872,13 +872,20 @@ func showStrings(values []string) []string {
 	return values
 }
 
+func pluralNoun(noun string, count int) string {
+	if count == 1 {
+		return noun
+	}
+	return noun + "s"
+}
+
 func showSummary(kind Kind, children []Item) string {
 	noun := ""
 	switch kind {
 	case KindTask:
-		noun = "单元"
+		noun = "unit"
 	case KindUnit:
-		noun = "工作项"
+		noun = "work item"
 	default:
 		return ""
 	}
@@ -894,15 +901,15 @@ func showSummary(kind Kind, children []Item) string {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d 个%s", len(children), noun)
+	fmt.Fprintf(&b, "%d %s", len(children), pluralNoun(noun, len(children)))
 	if landed > 0 {
-		fmt.Fprintf(&b, "，%d 个已落地", landed)
+		fmt.Fprintf(&b, ", %d landed", landed)
 	}
 	if completed > 0 {
-		fmt.Fprintf(&b, "，%d 个已完成", completed)
+		fmt.Fprintf(&b, ", %d completed", completed)
 	}
 	if withdrawn > 0 {
-		fmt.Fprintf(&b, "，%d 个已撤回", withdrawn)
+		fmt.Fprintf(&b, ", %d withdrawn", withdrawn)
 	}
 	return b.String()
 }

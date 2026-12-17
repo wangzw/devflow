@@ -15,9 +15,9 @@ func TestKindLabel(t *testing.T) {
 		kind Kind
 		want string
 	}{
-		{KindTask, "任务"},
-		{KindUnit, "单元"},
-		{KindWorkItem, "工作项"},
+		{KindTask, "Task"},
+		{KindUnit, "Unit"},
+		{KindWorkItem, "Work item"},
 		{Kind("unknown"), "unknown"},
 	}
 	for _, tc := range cases {
@@ -33,19 +33,19 @@ func TestEventLabel(t *testing.T) {
 		event Event
 		want  string
 	}{
-		{EventCreated, "已建立"},
-		{EventDispatched, "已派发"},
-		{EventReplanned, "计划变更"},
-		{EventStarted, "进行中"},
-		{EventSubmitted, "已送审"},
-		{EventReturned, "已退回"},
-		{EventApproved, "已批准"},
-		{EventBoarded, "已上车"},
-		{EventUnboarded, "已下车"},
-		{EventLanded, "已落地"},
-		{EventCompleted, "已完成"},
-		{EventWithdrawn, "已撤回"},
-		{EventReopened, "已重新开始"},
+		{EventCreated, "Created"},
+		{EventDispatched, "Dispatched"},
+		{EventReplanned, "Replanned"},
+		{EventStarted, "In progress"},
+		{EventSubmitted, "Submitted"},
+		{EventReturned, "Returned"},
+		{EventApproved, "Approved"},
+		{EventBoarded, "Boarded"},
+		{EventUnboarded, "Unboarded"},
+		{EventLanded, "Landed"},
+		{EventCompleted, "Completed"},
+		{EventWithdrawn, "Withdrawn"},
+		{EventReopened, "Reopened"},
 		{Event("unknown"), "unknown"},
 	}
 	for _, tc := range cases {

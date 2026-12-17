@@ -46,40 +46,40 @@
       "ledgerDecision": {
         "properties": {
           "at": {
-            "description": "登记的时刻",
+            "description": "Time recorded",
             "format": "date-time",
             "type": "string"
           },
           "by": {
-            "description": "登记的会话名",
+            "description": "Session name that recorded it",
             "type": "string"
           },
           "choice": {
-            "description": "选了哪个",
+            "description": "Chosen option",
             "type": "string"
           },
           "id": {
-            "description": "决策编号",
+            "description": "Decision ID",
             "format": "int64",
             "type": "integer"
           },
           "options": {
-            "description": "选项",
+            "description": "Options",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "question": {
-            "description": "决定的是什么问题",
+            "description": "Question being decided",
             "type": "string"
           },
           "reason": {
-            "description": "理由",
+            "description": "Reason",
             "type": "string"
           },
           "undo": {
-            "description": "怎样撤销",
+            "description": "How to undo",
             "type": "string"
           }
         },
@@ -88,16 +88,16 @@
       "ledgerDeleted": {
         "properties": {
           "at": {
-            "description": "删除的时刻",
+            "description": "Time deleted",
             "format": "date-time",
             "type": "string"
           },
           "by": {
-            "description": "删除的会话名",
+            "description": "Session name that deleted it",
             "type": "string"
           },
           "reason": {
-            "description": "删除的原因",
+            "description": "Reason for deletion",
             "type": "string"
           }
         },
@@ -106,27 +106,27 @@
       "ledgerDependency": {
         "properties": {
           "blocks": {
-            "description": "限制的步骤",
+            "description": "Blocked step",
             "type": "string"
           },
           "met": {
-            "description": "现在是否满足",
+            "description": "Whether currently met",
             "type": "boolean"
           },
           "never_met": {
-            "description": "是否已经不能再满足",
+            "description": "Whether it can no longer be met",
             "type": "boolean"
           },
           "on": {
             "$ref": "#/components/schemas/ledgerItem",
-            "description": "依赖的条目"
+            "description": "Item depended on"
           },
           "reason": {
-            "description": "依赖的理由",
+            "description": "Dependency reason",
             "type": "string"
           },
           "until": {
-            "description": "等到发生的事",
+            "description": "Event waited for",
             "type": "string"
           }
         },
@@ -135,19 +135,19 @@
       "ledgerDependent": {
         "properties": {
           "blocks": {
-            "description": "限制的步骤",
+            "description": "Blocked step",
             "type": "string"
           },
           "item": {
             "$ref": "#/components/schemas/ledgerItem",
-            "description": "在等的条目"
+            "description": "Waiting item"
           },
           "met": {
-            "description": "现在是否满足",
+            "description": "Whether currently met",
             "type": "boolean"
           },
           "until": {
-            "description": "等到发生的事",
+            "description": "Event waited for",
             "type": "string"
           }
         },
@@ -156,35 +156,35 @@
       "ledgerEvent": {
         "properties": {
           "assignee": {
-            "description": "assignee 的会话名；没有时为 null",
+            "description": "Session name of the assignee; null when none",
             "type": [
               "null",
               "string"
             ]
           },
           "at": {
-            "description": "登记的时刻；补登的事件也一样",
+            "description": "Time recorded; same for backfilled events",
             "format": "date-time",
             "type": "string"
           },
           "backfilled": {
-            "description": "是否为补登的事件",
+            "description": "Whether this is a backfilled event",
             "type": "boolean"
           },
           "base": {
-            "description": "基点；没有时为空字符串",
+            "description": "Base; empty string when none",
             "type": "string"
           },
           "branch": {
-            "description": "分支；没有时为空字符串",
+            "description": "Branch; empty string when none",
             "type": "string"
           },
           "by": {
-            "description": "登记的会话名；服务登记的写“服务”",
+            "description": "Session name that recorded it; service records are written as \"service\"",
             "type": "string"
           },
           "commit": {
-            "description": "提交；没有时为空字符串",
+            "description": "Commit; empty string when none",
             "type": "string"
           },
           "deleted": {
@@ -196,19 +196,19 @@
                 "$ref": "#/components/schemas/ledgerDeleted"
               }
             ],
-            "description": "删除的记录；没有删除时为 null"
+            "description": "Deletion record; null when not deleted"
           },
           "event": {
-            "description": "事件",
+            "description": "Event",
             "type": "string"
           },
           "id": {
-            "description": "事件编号",
+            "description": "Event ID",
             "format": "int64",
             "type": "integer"
           },
           "note": {
-            "description": "说明或原因；没有时为空字符串",
+            "description": "Note or reason; empty string when none",
             "type": "string"
           }
         },
@@ -303,23 +303,23 @@
       "ledgerMetric": {
         "properties": {
           "at": {
-            "description": "记录的时刻",
+            "description": "Time recorded",
             "format": "date-time",
             "type": "string"
           },
           "event_id": {
-            "description": "随哪个事件上报；不随事件上报时为 null",
+            "description": "Event it was reported with; null when not reported with an event",
             "type": [
               "null",
               "integer"
             ]
           },
           "name": {
-            "description": "统计信息的名字",
+            "description": "Metric name",
             "type": "string"
           },
           "value": {
-            "description": "数值；各步用时和 target-ci 以秒计",
+            "description": "Value; step durations and target-ci are in seconds",
             "format": "double",
             "type": "number"
           }
@@ -329,11 +329,11 @@
       "ledgerOtherProject": {
         "properties": {
           "open": {
-            "description": "调用者负责的未结束条目个数",
+            "description": "Number of unfinished items owned by the caller",
             "type": "integer"
           },
           "project": {
-            "description": "项目全名",
+            "description": "Project full name",
             "type": "string"
           }
         },
@@ -342,20 +342,20 @@
       "ledgerPending": {
         "properties": {
           "at": {
-            "description": "提出的时刻",
+            "description": "Time raised",
             "format": "date-time",
             "type": "string"
           },
           "by": {
-            "description": "提出待定事项的会话名",
+            "description": "Session name that raised the pending item",
             "type": "string"
           },
           "context": {
-            "description": "背景",
+            "description": "Context",
             "type": "string"
           },
           "id": {
-            "description": "待定事项编号",
+            "description": "Pending item ID",
             "format": "int64",
             "type": "integer"
           },
@@ -368,36 +368,36 @@
                 "$ref": "#/components/schemas/ledgerItem"
               }
             ],
-            "description": "所属条目；不属于条目时为 null"
+            "description": "Owning item; null when not attached to an item"
           },
           "kind": {
-            "description": "种类：decision 或 blocker",
+            "description": "Kind: decision or blocker",
             "type": "string"
           },
           "options": {
-            "description": "选项",
+            "description": "Options",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "question": {
-            "description": "要决定或解决什么",
+            "description": "What needs to be decided or resolved",
             "type": "string"
           },
           "recommendation": {
-            "description": "建议",
+            "description": "Recommendation",
             "type": "string"
           },
           "resolution": {
-            "description": "用户的答复或怎样解决的；没有结果时为 null",
+            "description": "The user's answer or how it was resolved; null when unresolved",
             "type": [
               "null",
               "string"
             ]
           },
           "resolved_at": {
-            "description": "有了结果的时刻；没有结果时为 null",
+            "description": "Time the result was available; null when unresolved",
             "format": "date-time",
             "type": [
               "null",
@@ -405,7 +405,7 @@
             ]
           },
           "resolved_by": {
-            "description": "登记结果的会话名；没有结果时为 null",
+            "description": "Session name that recorded the result; null when unresolved",
             "type": [
               "null",
               "string"
@@ -417,39 +417,39 @@
       "ledgerShowOutput": {
         "properties": {
           "board_met": {
-            "description": "限制上车的依赖是否全部满足",
+            "description": "Whether all dependencies blocking boarding are met",
             "type": "boolean"
           },
           "children": {
-            "description": "下一层的全部条目，按编号排列",
+            "description": "All items in the next level, ordered by ID",
             "items": {
               "$ref": "#/components/schemas/ledgerListItem"
             },
             "type": "array"
           },
           "decisions": {
-            "description": "决策，按编号排列",
+            "description": "Decisions, ordered by ID",
             "items": {
               "$ref": "#/components/schemas/ledgerDecision"
             },
             "type": "array"
           },
           "dependencies": {
-            "description": "依赖，含是否满足和能否再满足",
+            "description": "Dependencies, including whether met and whether they can still be met",
             "items": {
               "$ref": "#/components/schemas/ledgerDependency"
             },
             "type": "array"
           },
           "dependents": {
-            "description": "在等这个条目的条目",
+            "description": "Items waiting on this item",
             "items": {
               "$ref": "#/components/schemas/ledgerDependent"
             },
             "type": "array"
           },
           "events": {
-            "description": "按次序排列的事件，含删除过的事件",
+            "description": "Events in order, including deleted events",
             "items": {
               "$ref": "#/components/schemas/ledgerEvent"
             },
@@ -457,24 +457,24 @@
           },
           "item": {
             "$ref": "#/components/schemas/ledgerListItem",
-            "description": "要查询的条目"
+            "description": "Item to query"
           },
           "items": {
-            "description": "项目里全部未结束的条目，按编号排列",
+            "description": "All unfinished items in the project, ordered by ID",
             "items": {
               "$ref": "#/components/schemas/ledgerListItem"
             },
             "type": "array"
           },
           "metrics": {
-            "description": "这个条目的统计信息",
+            "description": "Metrics for this item",
             "items": {
               "$ref": "#/components/schemas/ledgerMetric"
             },
             "type": "array"
           },
           "other_projects": {
-            "description": "调用者负责的条目所在的其他项目，按项目名排列",
+            "description": "Other projects with items owned by the caller, ordered by project name",
             "items": {
               "$ref": "#/components/schemas/ledgerOtherProject"
             },
@@ -482,25 +482,25 @@
           },
           "parent": {
             "$ref": "#/components/schemas/ledgerItem",
-            "description": "上级条目"
+            "description": "Parent item"
           },
           "pendings": {
-            "description": "待定事项，按编号排列",
+            "description": "Pending items, ordered by ID",
             "items": {
               "$ref": "#/components/schemas/ledgerPending"
             },
             "type": "array"
           },
           "project": {
-            "description": "项目全名",
+            "description": "Project full name",
             "type": "string"
           },
           "start_met": {
-            "description": "限制开工的依赖是否全部满足",
+            "description": "Whether all dependencies blocking start are met",
             "type": "boolean"
           },
           "summary": {
-            "description": "下一层的汇总文字",
+            "description": "Summary text of the next level",
             "type": "string"
           }
         },
@@ -516,11 +516,11 @@
   "paths": {
     "/ledger/show": {
       "get": {
-        "description": "不写 item 时返回项目的未结束条目、待定事项、决策和其他项目；写 item 时返回这个条目的全部记录。",
+        "description": "When item is omitted, returns the project's unfinished items, pending items, decisions and other projects; when item is given, returns all records for that item.",
         "operationId": "ledger.show",
         "parameters": [
           {
-            "description": "要查询的条目，写条目引用（如 12、#41、example/app#41）；#41 指 project 所指的项目，没有写 project 时是会话的默认项目；不写时返回项目的未结束条目",
+            "description": "Item to query, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the project given in project, or the session's default project when project is omitted; when omitted, returns the project's unfinished items",
             "in": "query",
             "name": "item",
             "schema": {
@@ -528,7 +528,7 @@
             }
           },
           {
-            "description": "项目全名；不写时是会话的默认项目",
+            "description": "Project full name; defaults to the session's default project",
             "in": "query",
             "name": "project",
             "schema": {
@@ -545,7 +545,7 @@
                 }
               }
             },
-            "description": "项目的条目一览，或者一个条目的全部记录。"
+            "description": "Overview of a project's items, or all records for one item."
           },
           "400": {
             "content": {
@@ -555,7 +555,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -565,7 +565,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -575,7 +575,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -585,7 +585,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "422": {
             "content": {
@@ -595,7 +595,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -605,7 +605,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -615,7 +615,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -625,11 +625,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "查看项目和条目的记录",
+        "summary": "View project and item records",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": true,

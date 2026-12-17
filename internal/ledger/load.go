@@ -36,7 +36,7 @@ func (s *service) ByIssue(tx *gorm.DB, project external.ProjectID, number int) (
 		if projectErr != nil {
 			return Item{}, projectErr
 		}
-		return Item{}, apperr.New(apperr.NotRecorded, "issue %s#%d 没有登记", projectRow.Name, number)
+		return Item{}, apperr.New(apperr.NotRecorded, "issue %s#%d is not recorded", projectRow.Name, number)
 	}
 	return s.Get(tx, rows[0].ID)
 }
@@ -67,7 +67,7 @@ func loadItemsFromState(state loadedLedger, ids []ItemID) ([]Item, error) {
 	for _, id := range ids {
 		row, ok := state.rows[id]
 		if !ok {
-			return nil, apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
 		}
 		d := derive(state.book, id)
 		item := Item{
@@ -143,7 +143,7 @@ func (s *service) loadState(tx *gorm.DB, ids []ItemID) (loadedLedger, error) {
 		}
 		for _, id := range toFetch {
 			if _, ok := rows[id]; !ok {
-				return loadedLedger{}, apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+				return loadedLedger{}, apperr.New(apperr.NotFound, "item %d does not exist", id)
 			}
 		}
 

@@ -160,7 +160,7 @@ func TestRetentionPublishNumberContinuesAfterDeletingAll(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		if _, err := f.publish(t, Notice{
 			Event:      recipients.EventDependencyMet,
-			Text:       "正文",
+			Text:       "body",
 			Recipients: []session.SessionID{session.SessionID(i + 1)},
 		}); err != nil {
 			t.Fatalf("Publish %d: %v", i+1, err)
@@ -175,7 +175,7 @@ func TestRetentionPublishNumberContinuesAfterDeletingAll(t *testing.T) {
 	}
 	number, err := f.publish(t, Notice{
 		Event:      recipients.EventDependencyMet,
-		Text:       "删除之后再保存",
+		Text:       "delete then save",
 		Recipients: []session.SessionID{9},
 	})
 	if err != nil {
@@ -194,7 +194,7 @@ func TestRetentionPublishNumberContinuesAfterDeletingNewest(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		if _, err := f.publish(t, Notice{
 			Event:      recipients.EventDependencyMet,
-			Text:       "正文",
+			Text:       "body",
 			Recipients: []session.SessionID{session.SessionID(i + 1)},
 		}); err != nil {
 			t.Fatalf("Publish %d: %v", i+1, err)
@@ -212,7 +212,7 @@ func TestRetentionPublishNumberContinuesAfterDeletingNewest(t *testing.T) {
 	}
 	number, err := f.publish(t, Notice{
 		Event:      recipients.EventDependencyMet,
-		Text:       "删除之后再保存",
+		Text:       "delete then save",
 		Recipients: []session.SessionID{9},
 	})
 	if err != nil {

@@ -91,7 +91,7 @@ func (f *listToolFixture) seed(t *testing.T, seed listToolSeed) int64 {
 	}
 	text := seed.Text
 	if text == "" {
-		text = "通知正文"
+		text = "notification body"
 	}
 	data, err := json.Marshal(storedData{
 		Project:   seed.Project,
@@ -186,11 +186,11 @@ func TestListEmptyAndNotifications(t *testing.T) {
 		ItemID:  12,
 		Item: &storedItem{
 			Kind:   ledger.KindUnit,
-			Title:  "配置截断时用默认值",
+			Title:  "Use default on truncation",
 			Issue:  "example/app#41",
-			Status: "已落地",
+			Status: "Landed",
 		},
-		Text:       "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+		Text:       "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
 		Recipients: []session.SessionID{1},
 	})
 	present := f.list(t, 0)
@@ -386,7 +386,7 @@ func TestListRequireErrorsAndNegativeAfter(t *testing.T) {
 			f := newListToolFixture(t)
 			f.setCaller(1, "engineer-1")
 			f.seed(t, listToolSeed{Recipients: []session.SessionID{1}})
-			want := apperr.New(code, "识别调用者失败")
+			want := apperr.New(code, "failed to identify caller")
 			f.session.setRequireErr(want)
 
 			for _, after := range []int64{0, -1} {
@@ -433,7 +433,7 @@ func TestListRequireErrorsAndNegativeAfter(t *testing.T) {
 		f := newListToolFixture(t)
 		f.setCaller(1, "engineer-1")
 		f.seed(t, listToolSeed{Recipients: []session.SessionID{1}})
-		want := errors.New("Names 失败")
+		want := errors.New("Names failed")
 		f.session.setNamesErr(want)
 		out, err := f.mod.list(t.Context(), notifyListInput{})
 		if !errors.Is(err, want) {
@@ -944,11 +944,11 @@ func TestListHTTPAndMCP(t *testing.T) {
 		ItemID:  12,
 		Item: &storedItem{
 			Kind:   ledger.KindUnit,
-			Title:  "配置截断时用默认值",
+			Title:  "Use default on truncation",
 			Issue:  "example/app#41",
-			Status: "已落地",
+			Status: "Landed",
 		},
-		Text:       "单元 12（example/app#41 配置截断时用默认值）已落地",
+		Text:       "Unit 12 (example/app#41 Use default on truncation) landed",
 		Recipients: []session.SessionID{7, 8},
 	})
 
@@ -983,9 +983,14 @@ func TestListHTTPAndMCP(t *testing.T) {
 		if tool == nil {
 			t.Fatalf("tools/list returned %+v, want notify.list", listed.Tools)
 		}
-		for _, want := range []string{"立即返回", "after", "last", "空列表"} {
+		for _, want := range []string{"Immediately return", "after", "last", "empty list"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("tool description %q does not mention %q", tool.Description, want)
+			}
+		}
+		for _, malformed := range []string{"notifications.last", "query.When", "more.When"} {
+			if strings.Contains(tool.Description, malformed) {
+				t.Errorf("tool description %q joins sentences without a space at %q", tool.Description, malformed)
 			}
 		}
 		properties, _ := tool.InputSchema["properties"].(map[string]any)
@@ -1149,7 +1154,7 @@ func TestListHTTPHandlerErrors(t *testing.T) {
 		t.Parallel()
 		f := newListToolFixture(t)
 		f.setCaller(7, "engineer-1")
-		f.session.setRequireErr(apperr.New(apperr.NotRegistered, "会话没有登记"))
+		f.session.setRequireErr(apperr.New(apperr.NotRegistered, "session is not registered"))
 		withListToolHTTPAssembly(t, f.clock, f.db, f.session, func(_ context.Context, dispatcher speedhttp.Dispatcher) {
 			status, body := listToolDispatch(t, dispatcher, http.MethodGet, "/api/v1/notify/list", nil, nil)
 			if status != http.StatusUnauthorized {

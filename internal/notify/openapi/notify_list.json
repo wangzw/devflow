@@ -58,15 +58,15 @@
       "notifyListOutput": {
         "properties": {
           "last": {
-            "description": "本次返回的最大编号",
+            "description": "Highest number returned by this call",
             "type": "integer"
           },
           "more": {
-            "description": "是否还有没返回的通知",
+            "description": "Whether more notifications remain unreturned",
             "type": "boolean"
           },
           "notifications": {
-            "description": "本次查询得到的通知，按编号从小到大",
+            "description": "Notifications returned by this query, ordered by number ascending",
             "items": {
               "$ref": "#/components/schemas/notifyNotification"
             },
@@ -133,11 +133,11 @@
   "paths": {
     "/notify/list": {
       "get": {
-        "description": "立即返回发给本会话、编号大于 after 的通知，不等待新的通知。last 是本次返回的最大编号，与下一次查询的 after 对应。没有新通知时只有空列表，没有 last 和 more。after 不写或大于现有的最大编号时，返回保留期内的全部通知。",
+        "description": "Immediately return notifications sent to this session with a number greater than after; does not wait for new notifications. last is the highest number returned by this call, to pass as after in the next query. When there are no new notifications, only an empty list is returned, without last or more. When after is omitted or greater than the highest existing number, all notifications within the retention period are returned.",
         "operationId": "notify.list",
         "parameters": [
           {
-            "description": "通知编号；返回编号大于它的通知，不写或大于现有的最大编号时返回保留期内的全部通知",
+            "description": "Notification number; returns notifications with a greater number. When omitted or greater than the highest existing number, returns all notifications within the retention period",
             "in": "query",
             "name": "after",
             "schema": {
@@ -155,7 +155,7 @@
                 }
               }
             },
-            "description": "本次查询得到的通知；没有新通知时只有空列表。"
+            "description": "Notifications returned by this query; only an empty list when there are no new notifications."
           },
           "400": {
             "content": {
@@ -165,7 +165,7 @@
                 }
               }
             },
-            "description": "请求参数或写法无效"
+            "description": "Invalid request parameters or format"
           },
           "401": {
             "content": {
@@ -175,7 +175,7 @@
                 }
               }
             },
-            "description": "请求缺少会话标识或标识未登记"
+            "description": "Missing session identifier or unregistered identifier"
           },
           "404": {
             "content": {
@@ -185,7 +185,7 @@
                 }
               }
             },
-            "description": "查询的对象不存在"
+            "description": "The requested object does not exist"
           },
           "409": {
             "content": {
@@ -195,7 +195,7 @@
                 }
               }
             },
-            "description": "请求与当前状态冲突"
+            "description": "The request conflicts with the current state"
           },
           "422": {
             "content": {
@@ -205,7 +205,7 @@
                 }
               }
             },
-            "description": "提交不存在"
+            "description": "Commit does not exist"
           },
           "500": {
             "content": {
@@ -215,7 +215,7 @@
                 }
               }
             },
-            "description": "服务内部出错"
+            "description": "Internal service error"
           },
           "502": {
             "content": {
@@ -225,7 +225,7 @@
                 }
               }
             },
-            "description": "外部系统不可用"
+            "description": "External system unavailable"
           },
           "503": {
             "content": {
@@ -235,11 +235,11 @@
                 }
               }
             },
-            "description": "服务正在停止"
+            "description": "The service is stopping"
           }
         },
         "security": [],
-        "summary": "查询发给本会话的新通知",
+        "summary": "Query new notifications for this session",
         "x-speed-mcp": {
           "destructive": false,
           "idempotent": true,

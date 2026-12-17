@@ -36,14 +36,14 @@ func newRefModel(t *testing.T) *refModel {
 	f.external.FindFn = func(_ *gorm.DB, name string) (external.Project, error) {
 		p, ok := f.external.projectByName(name)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 		}
 		return p, nil
 	}
 	f.external.GetFn = func(_ *gorm.DB, id external.ProjectID) (external.Project, error) {
 		p, ok := f.external.projectByID(id)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", id)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %d is not registered", id)
 		}
 		return p, nil
 	}
@@ -239,7 +239,7 @@ func TestRefFullNameCallsExternalFind(t *testing.T) {
 		names = append(names, name)
 		p, ok := m.external.projectByName(name)
 		if !ok {
-			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %s 没有登记", name)
+			return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 		}
 		return p, nil
 	}

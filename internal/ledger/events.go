@@ -2,36 +2,36 @@ package ledger
 
 import "strings"
 
-// Label returns the Chinese display name of the event. An unknown event is
+// Label returns the English display name of the event. An unknown event is
 // returned unchanged.
 func (e Event) Label() string {
 	switch e {
 	case EventCreated:
-		return "已建立"
+		return "Created"
 	case EventDispatched:
-		return "已派发"
+		return "Dispatched"
 	case EventReplanned:
-		return "计划变更"
+		return "Replanned"
 	case EventStarted:
-		return "进行中"
+		return "In progress"
 	case EventSubmitted:
-		return "已送审"
+		return "Submitted"
 	case EventReturned:
-		return "已退回"
+		return "Returned"
 	case EventApproved:
-		return "已批准"
+		return "Approved"
 	case EventBoarded:
-		return "已上车"
+		return "Boarded"
 	case EventUnboarded:
-		return "已下车"
+		return "Unboarded"
 	case EventLanded:
-		return "已落地"
+		return "Landed"
 	case EventCompleted:
-		return "已完成"
+		return "Completed"
 	case EventWithdrawn:
-		return "已撤回"
+		return "Withdrawn"
 	case EventReopened:
-		return "已重新开始"
+		return "Reopened"
 	default:
 		return string(e)
 	}
@@ -58,16 +58,16 @@ func (e Event) AppliesTo(k Kind) bool {
 	}
 }
 
-// Label returns the Chinese display name of the kind. An unknown kind is
+// Label returns the English display name of the kind. An unknown kind is
 // returned unchanged.
 func (k Kind) Label() string {
 	switch k {
 	case KindTask:
-		return "任务"
+		return "Task"
 	case KindUnit:
-		return "单元"
+		return "Unit"
 	case KindWorkItem:
-		return "工作项"
+		return "Work item"
 	default:
 		return string(k)
 	}

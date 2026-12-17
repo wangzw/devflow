@@ -27,10 +27,10 @@ func createDependencyErr(t *testing.T, err error, want apperr.Code) string {
 // TestCreateDependencyUntilRules checks the allowed until events for each waited kind and rejects every other event.
 func TestCreateDependencyUntilRules(t *testing.T) {
 	t.Parallel()
-	onTask := Item{ID: 10, Kind: KindTask, Title: "任务"}
-	onUnit := Item{ID: 11, Kind: KindUnit, Title: "单元"}
-	onWork := Item{ID: 12, Kind: KindWorkItem, Title: "工作项"}
-	waiter := Item{ID: 2, Kind: KindUnit, Title: "等待单元"}
+	onTask := Item{ID: 10, Kind: KindTask, Title: "Task"}
+	onUnit := Item{ID: 11, Kind: KindUnit, Title: "Unit"}
+	onWork := Item{ID: 12, Kind: KindWorkItem, Title: "Work item"}
+	waiter := Item{ID: 2, Kind: KindUnit, Title: "Waiting unit"}
 
 	allEvents := []Event{
 		EventCreated, EventDispatched, EventReplanned, EventStarted, EventSubmitted,
@@ -56,7 +56,7 @@ func TestCreateDependencyUntilRules(t *testing.T) {
 		on := on
 		t.Run("allowed on "+string(on.Kind), func(t *testing.T) {
 			for _, until := range allowed[on.ID] {
-				d := dependencyInput{On: "1", Until: string(until), Blocks: "start", Reason: "理由"}
+				d := dependencyInput{On: "1", Until: string(until), Blocks: "start", Reason: "reason"}
 				if err := checkDependency(waiter, on, d); err != nil {
 					t.Errorf("until %q on %s: %v, want nil", until, on.Kind, err)
 				}
@@ -67,7 +67,7 @@ func TestCreateDependencyUntilRules(t *testing.T) {
 				if allowedSet[on.ID][until] {
 					continue
 				}
-				d := dependencyInput{On: "1", Until: string(until), Blocks: "start", Reason: "理由"}
+				d := dependencyInput{On: "1", Until: string(until), Blocks: "start", Reason: "reason"}
 				detail := createDependencyErr(t, checkDependency(waiter, on, d), apperr.InvalidArgument)
 				if !strings.Contains(detail, "until") || !strings.Contains(detail, string(until)) {
 					t.Errorf("until %q detail = %q", until, detail)
@@ -188,12 +188,12 @@ func TestCheckCycleSkipsEndedExpansion(t *testing.T) {
 			t.Fatalf("checkCycle error = %v, want %q", cycleErr, apperr.DependencyCycle)
 		}
 		detail := cycleErr.Error()
-		for _, want := range []string{"open A", "open B", "条目 " + fmt.Sprint(a), "条目 " + fmt.Sprint(b)} {
+		for _, want := range []string{"open A", "open B", "item " + fmt.Sprint(a), "item " + fmt.Sprint(b)} {
 			if !strings.Contains(detail, want) {
 				t.Errorf("cycle detail %q does not contain %q", detail, want)
 			}
 		}
-		if strings.Contains(detail, "ended E") || strings.Contains(detail, "条目 "+fmt.Sprint(ended)) {
+		if strings.Contains(detail, "ended E") || strings.Contains(detail, "item "+fmt.Sprint(ended)) {
 			t.Errorf("cycle detail %q names ended item %d", detail, ended)
 		}
 	})
@@ -202,40 +202,40 @@ func TestCheckCycleSkipsEndedExpansion(t *testing.T) {
 // TestCreateDependencyBlocksAndFields checks blocks values, required fields, and the task and work-item combinations.
 func TestCreateDependencyBlocksAndFields(t *testing.T) {
 	t.Parallel()
-	onUnit := Item{ID: 11, Kind: KindUnit, Title: "被等单元"}
-	waiterUnit := Item{ID: 2, Kind: KindUnit, Title: "等待单元"}
-	waiterWork := Item{ID: 3, Kind: KindWorkItem, Title: "等待工作项"}
-	waiterTask := Item{ID: 1, Kind: KindTask, Title: "等待任务"}
+	onUnit := Item{ID: 11, Kind: KindUnit, Title: "Waited unit"}
+	waiterUnit := Item{ID: 2, Kind: KindUnit, Title: "Waiting unit"}
+	waiterWork := Item{ID: 3, Kind: KindWorkItem, Title: "Waiting work item"}
+	waiterTask := Item{ID: 1, Kind: KindTask, Title: "Waiting task"}
 
 	for _, blocks := range []string{"start", "board"} {
-		d := dependencyInput{On: "1", Until: "started", Blocks: blocks, Reason: "理由"}
+		d := dependencyInput{On: "1", Until: "started", Blocks: blocks, Reason: "reason"}
 		if err := checkDependency(waiterUnit, onUnit, d); err != nil {
 			t.Errorf("unit blocks %q: %v", blocks, err)
 		}
 	}
 	if err := checkDependency(waiterWork, onUnit, dependencyInput{
-		On: "1", Until: "started", Blocks: "start", Reason: "理由",
+		On: "1", Until: "started", Blocks: "start", Reason: "reason",
 	}); err != nil {
 		t.Errorf("work item blocks start: %v", err)
 	}
 	detail := createDependencyErr(t, checkDependency(waiterWork, onUnit, dependencyInput{
-		On: "1", Until: "started", Blocks: "board", Reason: "理由",
+		On: "1", Until: "started", Blocks: "board", Reason: "reason",
 	}), apperr.InvalidArgument)
-	for _, part := range []string{"blocks", "board", "工作项"} {
+	for _, part := range []string{"blocks", "board", "Work item"} {
 		if !strings.Contains(detail, part) {
 			t.Errorf("work item board detail = %q, want %q", detail, part)
 		}
 	}
 	detail = createDependencyErr(t, checkDependency(waiterUnit, onUnit, dependencyInput{
-		On: "1", Until: "started", Blocks: "land", Reason: "理由",
+		On: "1", Until: "started", Blocks: "land", Reason: "reason",
 	}), apperr.InvalidArgument)
 	if !strings.Contains(detail, "blocks") || !strings.Contains(detail, "land") {
 		t.Errorf("invalid blocks detail = %q", detail)
 	}
 	detail = createDependencyErr(t, checkDependency(waiterTask, onUnit, dependencyInput{
-		On: "1", Until: "started", Blocks: "start", Reason: "理由",
+		On: "1", Until: "started", Blocks: "start", Reason: "reason",
 	}), apperr.InvalidArgument)
-	for _, part := range []string{"任务", "单元", "依赖"} {
+	for _, part := range []string{"task", "unit", "dependenc"} {
 		if !strings.Contains(detail, part) {
 			t.Errorf("task waiter detail = %q, want %q", detail, part)
 		}
@@ -246,9 +246,9 @@ func TestCreateDependencyBlocksAndFields(t *testing.T) {
 		d      dependencyInput
 		fields []string
 	}{
-		{name: "missing on", d: dependencyInput{Until: "started", Blocks: "start", Reason: "理由"}, fields: []string{"on"}},
-		{name: "missing until", d: dependencyInput{On: "1", Blocks: "start", Reason: "理由"}, fields: []string{"until"}},
-		{name: "missing blocks", d: dependencyInput{On: "1", Until: "started", Reason: "理由"}, fields: []string{"blocks"}},
+		{name: "missing on", d: dependencyInput{Until: "started", Blocks: "start", Reason: "reason"}, fields: []string{"on"}},
+		{name: "missing until", d: dependencyInput{On: "1", Blocks: "start", Reason: "reason"}, fields: []string{"until"}},
+		{name: "missing blocks", d: dependencyInput{On: "1", Until: "started", Reason: "reason"}, fields: []string{"blocks"}},
 		{name: "missing reason", d: dependencyInput{On: "1", Until: "started", Blocks: "start"}, fields: []string{"reason"}},
 		{name: "whitespace reason", d: dependencyInput{On: "1", Until: "started", Blocks: "start", Reason: " \t"}, fields: []string{"reason"}},
 	}

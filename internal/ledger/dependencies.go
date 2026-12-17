@@ -13,10 +13,10 @@ import (
 )
 
 type ledgerDependencyInput struct {
-	On     string `json:"on" required:"true" description:"等待的条目，写条目引用（如 12、#41、example/app#41）；#41 指本次调用 project 所指的项目，没有 project 参数或没有写时指会话的默认项目"`
-	Until  string `json:"until" required:"true" description:"等到发生的事件；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed"`
-	Blocks string `json:"blocks" required:"true" description:"限制的步骤：start（开工）或 board（上车）；board 只用于单元"`
-	Reason string `json:"reason" required:"true" description:"等待的理由"`
+	On     string `json:"on" required:"true" description:"Item waited for, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the project given in project for this call, or the session's default project when project is not given or omitted"`
+	Until  string `json:"until" required:"true" description:"Event waited for; for a waited Task use completed, for a Unit use started, submitted, approved, boarded, landed, completed, and for a Work item use started, completed"`
+	Blocks string `json:"blocks" required:"true" description:"Blocked step: start or board; board is only for Units"`
+	Reason string `json:"reason" required:"true" description:"Reason for waiting"`
 }
 
 func (in *ledgerDependencyInput) UnmarshalJSON(data []byte) error {
@@ -61,41 +61,41 @@ func dependencyUntilList(kind Kind) string {
 	for i, value := range values {
 		parts[i] = string(value)
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, ", ")
 }
 
 func checkDependency(waiter Item, on Item, d dependencyInput) error {
 	if waiter.Kind == KindTask {
-		return apperr.New(apperr.InvalidArgument, "条目 %d（%s %q）是任务，不能写依赖，依赖要写在它的单元上",
+		return apperr.New(apperr.InvalidArgument, "item %d (%s %q) is a task; tasks cannot have dependencies, write them on its units",
 			waiter.ID, waiter.Kind.Label(), waiter.Title)
 	}
 	if waiter.Kind != KindUnit && waiter.Kind != KindWorkItem {
-		return apperr.New(apperr.InvalidArgument, "条目 %d 的种类 %q 不能写依赖", waiter.ID, string(waiter.Kind))
+		return apperr.New(apperr.InvalidArgument, "item %d has kind %q and cannot have dependencies", waiter.ID, string(waiter.Kind))
 	}
 	if strings.TrimSpace(d.On) == "" {
-		return apperr.New(apperr.InvalidArgument, "依赖缺少必填字段 on")
+		return apperr.New(apperr.InvalidArgument, "dependency is missing required field on")
 	}
 	if d.Until == "" {
-		return apperr.New(apperr.InvalidArgument, "依赖缺少必填字段 until")
+		return apperr.New(apperr.InvalidArgument, "dependency is missing required field until")
 	}
 	if d.Blocks == "" {
-		return apperr.New(apperr.InvalidArgument, "依赖缺少必填字段 blocks")
+		return apperr.New(apperr.InvalidArgument, "dependency is missing required field blocks")
 	}
 	if strings.TrimSpace(d.Reason) == "" {
-		return apperr.New(apperr.InvalidArgument, "依赖的 reason 不能为空")
+		return apperr.New(apperr.InvalidArgument, "dependency reason cannot be empty")
 	}
 	if !dependencyUntilAllowed(on.Kind, Event(d.Until)) {
-		return apperr.New(apperr.InvalidArgument, "依赖的 until %q 不能用于被等的%s，允许的取值有 %s",
+		return apperr.New(apperr.InvalidArgument, "dependency until %q cannot be used for the waited %s; allowed values are %s",
 			d.Until, on.Kind.Label(), dependencyUntilList(on.Kind))
 	}
 	switch Step(d.Blocks) {
 	case StepStart:
 	case StepBoard:
 		if waiter.Kind != KindUnit {
-			return apperr.New(apperr.InvalidArgument, "%s不能写 blocks 为 board，只能写 start", waiter.Kind.Label())
+			return apperr.New(apperr.InvalidArgument, "%s cannot have blocks set to board; only start is allowed", waiter.Kind.Label())
 		}
 	default:
-		return apperr.New(apperr.InvalidArgument, "依赖的 blocks 必须是 start 或 board，收到 %q", d.Blocks)
+		return apperr.New(apperr.InvalidArgument, "dependency blocks must be start or board, got %q", d.Blocks)
 	}
 	return nil
 }
@@ -149,7 +149,7 @@ func (s *service) checkCycle(tx *gorm.DB, changed []ItemID, created map[ItemID]i
 			}
 			for _, id := range missing {
 				if !found[id] {
-					return apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+					return apperr.New(apperr.NotFound, "item %d does not exist", id)
 				}
 			}
 		}
@@ -271,15 +271,15 @@ func (s *service) checkCycle(tx *gorm.DB, changed []ItemID, created map[ItemID]i
 		}
 		labels[i] = cycleItemLabel(row, created, projectName)
 	}
-	return apperr.New(apperr.DependencyCycle, "依赖成环：%s", strings.Join(labels, "、"))
+	return apperr.New(apperr.DependencyCycle, "dependency cycle: %s", strings.Join(labels, ", "))
 }
 
 func cycleItemLabel(row itemRow, created map[ItemID]int, projectName string) string {
 	if pos, ok := created[row.ID]; ok {
-		return fmt.Sprintf("items 第 %d 项（items[%d]，%s %q）", pos+1, pos, row.Kind.Label(), row.Title)
+		return fmt.Sprintf("position %d (items[%d], %s %q)", pos+1, pos, row.Kind.Label(), row.Title)
 	}
 	if row.Issue != nil {
-		return fmt.Sprintf("条目 %d（%s %q，%s#%d）", row.ID, row.Kind.Label(), row.Title, projectName, *row.Issue)
+		return fmt.Sprintf("item %d (%s %q, %s#%d)", row.ID, row.Kind.Label(), row.Title, projectName, *row.Issue)
 	}
-	return fmt.Sprintf("条目 %d（%s %q）", row.ID, row.Kind.Label(), row.Title)
+	return fmt.Sprintf("item %d (%s %q)", row.ID, row.Kind.Label(), row.Title)
 }
