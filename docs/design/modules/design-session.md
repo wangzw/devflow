@@ -57,7 +57,7 @@
 | `project` | 见下文 | 这个目录所属的项目，`owner/repo` |
 | `takeover` | 否 | 布尔值，不写算 `false`。`true` 表示同名的会话在线时也由本会话接替（REQ-session-021）；同名的会话不在线、没有同名的会话，或者这个名字已经是自己的，写不写结果都一样 |
 
-`directory` 和 `project` 一起写。会话不在 git 仓库里的，两个都不写，登记之后没有默认项目，每次调用都要写明项目。只写一个的返回 `invalid-argument`，因为少了一个就无法核对。
+`directory` 和 `project` 一起写。会话不在 git 仓库里的，两个都不写，登记之后没有默认项目，每次调用都要写明项目。只写一个的返回 `invalid-argument`，因为少了一个就无法核对。空字符串按没有写处理。
 
 目录和项目都由会话填写，可能写错，服务拿它们与实际情况和以前的登记互相核对：
 
@@ -82,7 +82,7 @@
 | `from` | 否 | 上次登记的名字。会话退出之后换了名字再启动时写，改名的同时完成登记（REQ-session-011） |
 | `directory`、`project`、`takeover` | 写 `from` 时与 `session.register` 相同 | 没有写 `from` 时不能写。`takeover` 针对的是名为 `from` 的会话 |
 
-返回 `{name, project, directory}`。由 `from` 完成登记的，核对与 `session.register` 相同，名字一项核对的是 `from`。
+返回 `{name, project, directory}`。由 `from` 完成登记的，核对与 `session.register` 相同，名字一项核对的是 `from`。`from` 是自己现在的名字的，不核对名字一项。标识已经登记过的，目录和项目只用来核对，不改动登记时保存的内容。没有写 `from` 时，`takeover` 写 `false` 与没有写相同。
 
 两个工具都不需要先登记，也不要求有项目。作为 MCP 工具调用时，参数放在 `body` 对象里。
 
@@ -251,5 +251,5 @@ stateDiagram-v2
 | 请求头的读取和调用者的识别 | 已实现 | `internal/session/middleware.go`、`internal/session/service.go` |
 | 工具调用的日志 | 已实现 | `internal/session/middleware.go` |
 | 最近一次成功调用和在线的判断 | 已实现 | `internal/session/service.go`、`internal/session/middleware.go` |
-| 登记、接替和改名 | 未实现 | — |
-| 目录和项目的核对，默认项目，加入克隆 | 未实现 | — |
+| 登记、接替和改名 | 已实现 | `internal/session/register.go`、`internal/session/rename.go`、`internal/session/tools.go` |
+| 目录和项目的核对，默认项目，加入克隆 | 已实现 | `internal/session/tools.go`、`internal/session/register.go`、`internal/session/service.go` |
