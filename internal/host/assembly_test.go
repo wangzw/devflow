@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vislake/speed/pkg/core"
 	sqlite "github.com/vislake/speed/pkg/db/sqlite"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	"github.com/vislake/speed/pkg/webui"
 
 	"github.com/wangzw/devflow/internal/dbtx"
 )
@@ -27,7 +29,7 @@ func TestStartConfigDocumentValues(t *testing.T) {
 		Drain:        13 * time.Second,
 	}
 	paths := pathsOf(c.DataDir)
-	document, err := speedConfigDocument(c, paths)
+	document, err := speedConfigDocument(c, paths, nil)
 	if err != nil {
 		t.Fatalf("speedConfigDocument: %v", err)
 	}
@@ -66,6 +68,37 @@ func TestStartConfigDocumentValues(t *testing.T) {
 	sqliteSection := dbSection["sqlite"].(map[string]any)
 	if sqliteSection["dsn"] != dbtx.DSN(paths.Database) {
 		t.Errorf("db.sqlite.dsn = %v, want %q", sqliteSection["dsn"], dbtx.DSN(paths.Database))
+	}
+	if _, present := tree["webui"]; present {
+		t.Errorf("document carries a webui section without a webui module: %s", document)
+	}
+}
+
+// TestStartConfigDocumentWebUISection checks that the generated speed
+// configuration carries webui.endpoint dashboard exactly when the module list
+// contains a webui module.
+func TestStartConfigDocumentWebUISection(t *testing.T) {
+	t.Parallel()
+	c := Config{DataDir: filepath.Join(t.TempDir(), "data")}
+	paths := pathsOf(c.DataDir)
+	modules := []core.Module{{Name: "external"}, {Name: webui.ModuleName}}
+	document, err := speedConfigDocument(c, paths, modules)
+	if err != nil {
+		t.Fatalf("speedConfigDocument: %v", err)
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(document, &tree); err != nil {
+		t.Fatalf("decode document %s: %v", document, err)
+	}
+	section, ok := tree["webui"].(map[string]any)
+	if !ok {
+		t.Fatalf("webui section = %#v, want an object; document %s", tree["webui"], document)
+	}
+	if section["endpoint"] != endpointDashboardName {
+		t.Errorf("webui.endpoint = %v, want %q", section["endpoint"], endpointDashboardName)
+	}
+	if len(section) != 1 {
+		t.Errorf("webui section has %d keys, want only endpoint: %#v", len(section), section)
 	}
 }
 

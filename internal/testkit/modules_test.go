@@ -162,7 +162,7 @@ func TestHarnessUpToMatchesModuleName(t *testing.T) {
 		module(ledger.ModuleName),
 		module(session.ModuleName),
 		module(external.ModuleName),
-		module("webui"),
+		module("webui-test"),
 		module(reconcile.ModuleName),
 	}
 	check := func(want ...string) {
@@ -187,7 +187,7 @@ func TestHarnessUpToMatchesModuleName(t *testing.T) {
 	h.Restart(UpTo("dashboard"))
 	check(notify.ModuleName, "dashboard")
 	h.Restart(UpTo(""))
-	check(notify.ModuleName, "dashboard", ledger.ModuleName, session.ModuleName, external.ModuleName, "webui", reconcile.ModuleName)
+	check(notify.ModuleName, "dashboard", ledger.ModuleName, session.ModuleName, external.ModuleName, "webui-test", reconcile.ModuleName)
 	h.Stop()
 }
 

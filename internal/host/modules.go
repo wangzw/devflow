@@ -1,9 +1,13 @@
 package host
 
 import (
+	"io/fs"
+
 	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/webui"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/dashboard"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
@@ -17,6 +21,8 @@ type moduleConstructors struct {
 	ledger    func(ledger.Options) core.Module
 	notify    func(notify.Options) core.Module
 	reconcile func(reconcile.Options) core.Module
+	dashboard func(dashboard.Options) core.Module
+	webui     func(fs.FS) core.Module
 }
 
 var defaultModuleConstructors = moduleConstructors{
@@ -25,10 +31,12 @@ var defaultModuleConstructors = moduleConstructors{
 	ledger:    ledger.Module,
 	notify:    notify.Module,
 	reconcile: reconcile.Module,
+	dashboard: dashboard.Module,
+	webui:     webui.New,
 }
 
 // DefaultModules returns the production modules in startup order: external,
-// session, ledger, notify and reconcile.
+// session, ledger, notify, reconcile, dashboard and webui.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
@@ -56,5 +64,9 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 			Interval: c.Reconcile.Interval,
 			Grace:    c.Reconcile.Grace,
 		}),
+		ctors.dashboard(dashboard.Options{
+			Clock: clk,
+		}),
+		ctors.webui(dashboard.WebFS()),
 	}
 }

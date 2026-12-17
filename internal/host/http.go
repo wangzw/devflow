@@ -10,18 +10,20 @@ import (
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/log"
 
+	"github.com/wangzw/devflow/internal/dashboard"
 	"github.com/wangzw/devflow/internal/external"
 )
 
 const (
-	webModuleName         = "host-web"
-	mainListenerName      = "main"
-	endpointAPIName       = "api"
-	endpointOpsName       = "ops"
-	endpointDashboardName = "dashboard"
-	mcpServerName         = "devflow"
-	mcpServerPath         = "/mcp"
-	hostGuardLayerName    = "host-guard"
+	webModuleName             = "host-web"
+	mainListenerName          = "main"
+	endpointAPIName           = "api"
+	endpointOpsName           = "ops"
+	endpointDashboardName     = "dashboard"
+	mcpServerName             = "devflow"
+	mcpServerPath             = "/mcp"
+	hostGuardLayerName        = "host-guard"
+	dashboardHeadersLayerName = "dashboard-headers"
 )
 
 // httpSections takes writeTimeout and drain from host.Config.WriteTimeout and host.Config.Drain.
@@ -66,7 +68,7 @@ func httpSections(address string, writeTimeout, drain time.Duration) map[string]
 	}
 }
 
-func webModule() core.Module {
+func webModule(withDashboardHeaders bool) core.Module {
 	return core.Module{
 		Name: webModuleName,
 		Requires: []core.Requirement{
@@ -104,6 +106,13 @@ func webModule() core.Module {
 					Stage:   speedhttp.StageGuard,
 					Handler: guard,
 				})
+				if name == endpointDashboardName && withDashboardHeaders {
+					endpoint.Use(speedhttp.Middleware{
+						Name:    dashboardHeadersLayerName,
+						Stage:   speedhttp.StageGuard,
+						Handler: dashboard.PageHeaders,
+					})
+				}
 			}
 			projects, err := core.Resolve[external.Service](reg)
 			if err != nil && !errors.Is(err, core.ErrMissingProvider) {

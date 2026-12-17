@@ -155,7 +155,7 @@ func newProjectsAssemblyWithExternal(t *testing.T, service external.Service) *pr
 	reg.Register(speedhttp.Module())
 	reg.Register(mcp.Module())
 	reg.Register(ops.Module())
-	reg.Register(webModule())
+	reg.Register(webModule(false))
 	if service != nil {
 		reg.Register(projectsExternalModule(service))
 	}

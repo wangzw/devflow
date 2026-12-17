@@ -24,6 +24,7 @@ import (
 	speedlog "github.com/vislake/speed/pkg/log"
 	speedmcp "github.com/vislake/speed/pkg/mcp"
 	speedops "github.com/vislake/speed/pkg/ops"
+	"github.com/vislake/speed/pkg/webui"
 
 	"github.com/wangzw/devflow/internal/dbtx"
 )
@@ -41,8 +42,13 @@ func (s memoryConfigSource) Fetch(context.Context, *url.URL) ([]byte, string, er
 	return bytes.Clone(s.document), "json", nil
 }
 
-func speedConfigDocument(c Config, paths dataPaths) ([]byte, error) {
+func speedConfigDocument(c Config, paths dataPaths, modules []core.Module) ([]byte, error) {
 	document := httpSections(c.Address, c.WriteTimeout, c.Drain)
+	if hasModuleNamed(modules, webui.ModuleName) {
+		document["webui"] = map[string]any{
+			"endpoint": endpointDashboardName,
+		}
+	}
 	document["log"] = map[string]any{
 		"level": c.LogLevel,
 		"outputs": []any{
@@ -69,10 +75,11 @@ func startRegistry(
 	modules []core.Module,
 	stderr io.Writer,
 ) (*Instance, error) {
-	document, err := speedConfigDocument(c, paths)
+	document, err := speedConfigDocument(c, paths, modules)
 	if err != nil {
 		return nil, &StartError{Kind: StartModule, Detail: "failed to build runtime configuration: " + err.Error(), Err: err}
 	}
+	webuiPresent := hasModuleNamed(modules, webui.ModuleName)
 
 	capture := &addressCapture{}
 	httpBaseModule := speedhttp.Module()
@@ -92,7 +99,7 @@ func startRegistry(
 	reg.Register(guardModulePanics(httpModule))
 	reg.Register(guardModulePanics(speedmcp.Module()))
 	reg.Register(guardModulePanics(speedops.Module()))
-	reg.Register(guardModulePanics(webModule()))
+	reg.Register(guardModulePanics(webModule(webuiPresent)))
 	for _, module := range modules {
 		reg.Register(guardModulePanics(module))
 	}
@@ -171,6 +178,15 @@ func moduleNames(reg *core.Registry) []string {
 		names[i] = module.Name
 	}
 	return names
+}
+
+func hasModuleNamed(modules []core.Module, name string) bool {
+	for _, module := range modules {
+		if module.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (i *Instance) runDrive(

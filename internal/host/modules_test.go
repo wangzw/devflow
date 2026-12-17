@@ -1,12 +1,15 @@
 package host
 
 import (
+	"io/fs"
 	"testing"
 	"time"
 
 	"github.com/vislake/speed/pkg/core"
+	speedwebui "github.com/vislake/speed/pkg/webui"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/dashboard"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/notify"
@@ -16,7 +19,7 @@ import (
 )
 
 // TestDefaultModulesOrder checks that the production module list follows the
-// startup order external, session, ledger, notify and reconcile.
+// startup order external, session, ledger, notify, reconcile, dashboard and webui.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	modules := DefaultModules(Config{}, clk)
@@ -26,6 +29,8 @@ func TestDefaultModulesOrder(t *testing.T) {
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
+		dashboard.ModuleName,
+		speedwebui.ModuleName,
 	}
 	if len(modules) != len(want) {
 		t.Fatalf("module count = %d, want %d", len(modules), len(want))
@@ -64,6 +69,8 @@ func TestDefaultModulesOptions(t *testing.T) {
 	var gotLedger ledger.Options
 	var gotNotify notify.Options
 	var gotReconcile reconcile.Options
+	var gotDashboard dashboard.Options
+	var gotWebUIFS fs.FS
 	calls := map[string]int{}
 	ctors := moduleConstructors{
 		external: func(o external.Options) core.Module {
@@ -91,6 +98,16 @@ func TestDefaultModulesOptions(t *testing.T) {
 			gotReconcile = o
 			return core.Module{Name: reconcile.ModuleName}
 		},
+		dashboard: func(o dashboard.Options) core.Module {
+			calls["dashboard"]++
+			gotDashboard = o
+			return core.Module{Name: dashboard.ModuleName}
+		},
+		webui: func(assets fs.FS) core.Module {
+			calls[speedwebui.ModuleName]++
+			gotWebUIFS = assets
+			return core.Module{Name: speedwebui.ModuleName}
+		},
 	}
 
 	original := defaultModuleConstructors
@@ -104,6 +121,8 @@ func TestDefaultModulesOptions(t *testing.T) {
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
+		dashboard.ModuleName,
+		speedwebui.ModuleName,
 	}
 	if len(modules) != len(wantNames) {
 		t.Fatalf("module count = %d, want %d", len(modules), len(wantNames))
@@ -153,5 +172,22 @@ func TestDefaultModulesOptions(t *testing.T) {
 	}
 	if gotReconcile.Grace != wantGrace {
 		t.Errorf("reconcile.Grace = %s, want %s", gotReconcile.Grace, wantGrace)
+	}
+	if gotDashboard.Clock != clock.Clock(clk) {
+		t.Errorf("dashboard.Clock is not the supplied clock")
+	}
+	if gotWebUIFS == nil {
+		t.Fatal("webui constructor received no file system")
+	}
+	gotIndex, err := fs.ReadFile(gotWebUIFS, "index.html")
+	if err != nil {
+		t.Fatalf("webui file system has no index.html at its root: %v", err)
+	}
+	wantIndex, err := fs.ReadFile(dashboard.WebFS(), "index.html")
+	if err != nil {
+		t.Fatalf("dashboard.WebFS has no index.html: %v", err)
+	}
+	if string(gotIndex) != string(wantIndex) {
+		t.Error("webui file system does not serve dashboard.WebFS content")
 	}
 }

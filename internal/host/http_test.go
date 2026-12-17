@@ -160,7 +160,7 @@ func newListenerAssembly(t *testing.T, writeTimeout, drain time.Duration) *liste
 	reg.Register(speedhttp.Module())
 	reg.Register(mcp.Module())
 	reg.Register(ops.Module())
-	reg.Register(webModule())
+	reg.Register(webModule(false))
 	reg.Register(listenerTestModule(fragment, document, ready))
 
 	reader, err := speedconfig.Load(t.Context(), reg, []string{"--config", listenerConfigLocator})
