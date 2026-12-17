@@ -1,4 +1,4 @@
-.PHONY: check check-skill check-docs check-repo check-go check-commits \
+.PHONY: check check-skill check-docs check-repo check-go perf check-commits \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
 
@@ -52,8 +52,15 @@ check-go:
 	go mod tidy -diff
 	golangci-lint run
 	go build ./...
-	go test -race -count=1 $(GO_TEST_FLAGS) ./...
+	go vet -tags perf ./internal/testkit/perf/...
+	@pkgs="$$(go list ./... | grep -v '/internal/testkit/perf')" || exit 1; \
+	go test -race -count=1 $(GO_TEST_FLAGS) $$pkgs
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
+	go test -count=1 $(GO_TEST_FLAGS) ./internal/testkit/perf/...
 	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeList$$'
+
+perf:
+	go test -tags perf -count=1 -timeout 45m -v ./internal/testkit/perf/...
 
 check-commits:
 	@if [ -z '$(BASE)' ]; then \
