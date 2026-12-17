@@ -2,14 +2,30 @@ package host
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
+	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
+const (
+	defaultConnectionWait        = 5 * time.Second
+	connectionPoll               = 10 * time.Millisecond
+	orderedStopConnectionWaitMsg = "停止服务时等待未结束的事务释放数据库连接超过 %g 秒，仍有 %d 个连接没有关闭\n"
+	killConnectionWaitMsg        = "中断服务时等待未结束的事务释放数据库连接超过 %g 秒，仍有 %d 个连接没有关闭\n"
+)
+
+// StartOptions holds the inputs needed to start one service instance.
 type StartOptions struct {
 	DataDir string                       // the directory whose lock is taken; production passes DataDirOf
 	Load    func() (Config, error)       // called after the lock is held; production passes LoadConfig
@@ -18,6 +34,7 @@ type StartOptions struct {
 	Stderr  io.Writer                    // discarded when nil
 }
 
+// StartErrorKind names the class of a startup failure.
 type StartErrorKind string
 
 const (
@@ -31,8 +48,10 @@ const (
 	StartModule           StartErrorKind = "module" // every other startup failure
 )
 
+// ErrDrainTimeout is speed's HTTP drain timeout sentinel.
 var ErrDrainTimeout error = speedhttp.ErrDrainTimeout
 
+// StartError reports a startup failure with its class and a Chinese explanation.
 type StartError struct {
 	Kind   StartErrorKind
 	Detail string
@@ -51,14 +70,240 @@ func (e *StartError) Error() string {
 
 func (e *StartError) Unwrap() error { return e.Err }
 
-type Instance struct{}
+// Instance is one running service assembled by Start.
+type Instance struct {
+	address string
 
-func Start(context.Context, StartOptions) (*Instance, error) {
-	return nil, &StartError{Kind: StartModule, Detail: "启动服务尚未实现"}
+	stopRequested chan struct{}
+	mu            sync.Mutex
+	stopping      bool
+	killed        bool
+	killDone      chan struct{}
+
+	cancel          context.CancelFunc
+	lock            *dirLock
+	driveDone       chan struct{}
+	driveErr        error
+	stderr          io.Writer
+	registry        *core.Registry
+	openConnections func() int
+	connectionWait  time.Duration
+
+	httpBaseModule core.Module
+	httpInstance   any
+	killHTTP       func(context.Context) error
+
+	dbModule   core.Module
+	dbInstance any
+	closeDB    func(context.Context) error
+
+	logModule   core.Module
+	logInstance any
+	closeLog    func(context.Context) error
 }
 
-func (i *Instance) Addr() string { return "" }
+// Start takes the data directory lock, loads and checks configuration and the
+// database, and assembles the speed modules up to an open HTTP listener. Any
+// failure is a *StartError and releases the lock. The context covers only the
+// startup; cancelling it after Start returns does not stop the instance.
+func Start(ctx context.Context, o StartOptions) (*Instance, error) {
+	clk := o.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	stderr := o.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
 
-func (i *Instance) Idle() bool { return true }
+	paths := pathsOf(o.DataDir)
+	lock, err := acquireLock(paths, clk.Now())
+	if err != nil {
+		return nil, classifyAcquireError(err)
+	}
+	handedToInstance := false
+	defer func() {
+		if !handedToInstance {
+			_ = lock.Release()
+		}
+	}()
 
-func (i *Instance) Stop(context.Context) error { return nil }
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, startContextError(ctxErr)
+	}
+	if o.Load == nil {
+		return nil, &StartError{Kind: StartConfig, Detail: "没有提供读取配置的函数", Err: errors.New("host: StartOptions.Load is nil")}
+	}
+	c, err := o.Load()
+	if err != nil {
+		return nil, &StartError{Kind: StartConfig, Detail: err.Error(), Err: err}
+	}
+	if c.DataDir != o.DataDir {
+		return nil, &StartError{
+			Kind:   StartConfig,
+			Detail: fmt.Sprintf("配置里的数据目录 %s 与启动时使用的数据目录 %s 不同", c.DataDir, o.DataDir),
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, startContextError(ctxErr)
+	}
+
+	var modules []core.Module
+	if o.Modules != nil {
+		modules = o.Modules(c)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, startContextError(ctxErr)
+	}
+
+	declared, err := declaredMigrations(modules)
+	if err != nil {
+		return nil, &StartError{Kind: StartModule, Detail: err.Error(), Err: err}
+	}
+	if checkErr := checkDatabase(ctx, paths.Database, declared); checkErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, startContextError(ctxErr)
+		}
+		return nil, classifyDatabaseCheckError(checkErr)
+	}
+	if prepareErr := prepareFiles(paths); prepareErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, startContextError(ctxErr)
+		}
+		return nil, &StartError{Kind: StartDataDir, Detail: prepareErr.Error(), Err: prepareErr}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, startContextError(ctxErr)
+	}
+
+	inst, err := startRegistry(ctx, lock, paths, c, modules, stderr)
+	if err != nil {
+		return nil, err
+	}
+	handedToInstance = true
+	if err := lock.SetAddress(inst.Addr()); err != nil {
+		_ = inst.Stop(context.Background())
+		return nil, &StartError{Kind: StartDataDir, Detail: err.Error(), Err: err}
+	}
+	return inst, nil
+}
+
+// Addr returns the address the main HTTP listener actually bound.
+func (i *Instance) Addr() string { return i.address }
+
+// Idle reports whether every module with background work reports itself idle.
+func (i *Instance) Idle() bool {
+	if i.registry == nil {
+		return true
+	}
+	for _, idler := range core.ResolveAll[worker.Idler](i.registry) {
+		if !idler.Idle() {
+			return false
+		}
+	}
+	return true
+}
+
+// Stop performs an ordered shutdown and releases the data directory lock. It
+// returns ErrDrainTimeout when requests were cut and the context's error if the
+// caller stops waiting before the shutdown finishes, while the shutdown
+// continues. Repeated and concurrent calls return the same result; after Kill
+// it returns nil.
+func (i *Instance) Stop(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	i.mu.Lock()
+	if i.killed {
+		killDone := i.killDone
+		i.mu.Unlock()
+		select {
+		case <-killDone:
+			return nil
+		default:
+		}
+		select {
+		case <-killDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if !i.stopping {
+		i.stopping = true
+		close(i.stopRequested)
+	}
+	i.mu.Unlock()
+	select {
+	case <-i.driveDone:
+		return i.driveErr
+	default:
+	}
+	select {
+	case <-i.driveDone:
+		return i.driveErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func classifyAcquireError(err error) *StartError {
+	var locked *lockedError
+	if errors.As(err, &locked) {
+		return &StartError{Kind: StartLocked, Detail: err.Error(), Err: err}
+	}
+	return &StartError{Kind: StartDataDir, Detail: err.Error(), Err: err}
+}
+
+func classifyDatabaseCheckError(err error) *StartError {
+	var corrupt *corruptError
+	if errors.As(err, &corrupt) {
+		return &StartError{Kind: StartCorrupt, Detail: err.Error(), Err: err}
+	}
+	var unknown *unknownMigrationError
+	if errors.As(err, &unknown) {
+		return &StartError{Kind: StartUnknownMigration, Detail: err.Error(), Err: err}
+	}
+	return &StartError{Kind: StartDataDir, Detail: err.Error(), Err: err}
+}
+
+func classifyDriveError(err error, address string, paths dataPaths) *StartError {
+	switch {
+	case errors.Is(err, speeddb.ErrMigrationFailed):
+		return &StartError{Kind: StartMigration, Detail: "执行数据库迁移失败：" + err.Error(), Err: err}
+	case errors.Is(err, speeddb.ErrConnectFailed):
+		return &StartError{Kind: StartDataDir, Detail: fmt.Sprintf("打开数据库 %s 失败：%v", paths.Database, err), Err: err}
+	case errors.Is(err, speedlog.ErrOutputUnavailable):
+		return &StartError{Kind: StartDataDir, Detail: fmt.Sprintf("打开日志文件 %s 失败：%v", paths.Log, err), Err: err}
+	case errors.Is(err, syscall.EADDRINUSE):
+		return &StartError{Kind: StartPortInUse, Detail: fmt.Sprintf("监听地址 %s 已被占用：%v", address, err), Err: err}
+	default:
+		return &StartError{Kind: StartModule, Detail: "启动模块失败：" + err.Error(), Err: err}
+	}
+}
+
+func onlyDrainTimeout(err error) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return errors.Is(err, ErrDrainTimeout)
+		}
+		for _, child := range children {
+			if !onlyDrainTimeout(child) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped := errors.Unwrap(err); wrapped != nil {
+		return onlyDrainTimeout(wrapped)
+	}
+	return errors.Is(err, ErrDrainTimeout)
+}
+
+func startContextError(ctxErr error) *StartError {
+	return &StartError{Kind: StartModule, Detail: "启动没有完成：" + ctxErr.Error(), Err: ctxErr}
+}
