@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"sync"
@@ -193,6 +194,88 @@ func (f *fakeExternal) signal() {
 
 type fakeSession struct {
 	session.Service
+
+	mu            sync.Mutex
+	caller        session.Caller
+	requireErr    error
+	requireCalls  int
+	requireHandle *gorm.DB
+	names         map[session.SessionID]string
+	namesErr      error
+	namesCalls    int
+	namesIDs      []session.SessionID
+	namesHandle   *gorm.DB
+}
+
+func (f *fakeSession) setNames(names map[session.SessionID]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names = make(map[session.SessionID]string, len(names))
+	for id, name := range names {
+		f.names[id] = name
+	}
+}
+
+func (f *fakeSession) putName(id session.SessionID, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.names == nil {
+		f.names = make(map[session.SessionID]string)
+	}
+	f.names[id] = name
+}
+
+func (f *fakeSession) setNamesErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.namesErr = err
+}
+
+func (f *fakeSession) namesCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.namesCalls
+}
+
+func (f *fakeSession) lastNamesHandle() *gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.namesHandle
+}
+
+func (f *fakeSession) lastNamesIDs() []session.SessionID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]session.SessionID(nil), f.namesIDs...)
+}
+
+func (f *fakeSession) Require(_ context.Context, tx *gorm.DB) (session.Caller, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requireCalls++
+	f.requireHandle = tx
+	if f.requireErr != nil {
+		return session.Caller{}, f.requireErr
+	}
+	return f.caller, nil
+}
+
+func (f *fakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.namesCalls++
+	f.namesHandle = tx
+	f.namesIDs = append([]session.SessionID(nil), ids...)
+	if f.namesErr != nil {
+		return nil, f.namesErr
+	}
+	out := make(map[session.SessionID]string, len(ids))
+	for _, id := range ids {
+		if name, ok := f.names[id]; ok {
+			out[id] = name
+		}
+	}
+	return out, nil
 }
 
 type issueKey struct {

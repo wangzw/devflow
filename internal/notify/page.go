@@ -1,0 +1,180 @@
+package notify
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/notify/recipients"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+const (
+	maxPageNotifications = 100
+	maxPageTextBytes     = 32 * 1024
+)
+
+type page struct {
+	Notifications []notifyNotification
+	Last          int64
+	More          bool
+}
+
+type notifyNotification struct {
+	Number     int64       `json:"number"`
+	At         time.Time   `json:"at"`
+	Project    *string     `json:"project" nullable:"true"`
+	Event      string      `json:"event"`
+	Item       *notifyItem `json:"item" nullable:"true"`
+	Text       string      `json:"text"`
+	Recipients []string    `json:"recipients"`
+	Anomalies  []int64     `json:"anomalies,omitempty"`
+}
+
+type notifyItem struct {
+	ID     int64   `json:"id"`
+	Kind   string  `json:"kind"`
+	Title  string  `json:"title"`
+	Issue  *string `json:"issue" nullable:"true"`
+	Status string  `json:"status"`
+}
+
+type pageRow struct {
+	Number int64     `gorm:"column:number"`
+	ItemID int64     `gorm:"column:item_id"`
+	Event  string    `gorm:"column:event"`
+	At     time.Time `gorm:"column:at"`
+	Text   string    `gorm:"column:text"`
+	Data   string    `gorm:"column:data"`
+}
+
+func maxNumber(tx *gorm.DB) (int64, error) {
+	var number int64
+	if err := tx.Raw(`SELECT COALESCE(MAX(number), 0) FROM notifications`).Scan(&number).Error; err != nil {
+		return 0, err
+	}
+	return number, nil
+}
+
+func (m *module) readPage(tx *gorm.DB, id session.SessionID, after int64) (page, error) {
+	var rows []pageRow
+	if err := tx.Raw(
+		`SELECT n.number, n.item_id, n.event, n.at, n.text, n.data
+		FROM notifications n
+		JOIN notification_recipients r ON r.number = n.number
+		WHERE r.session_id = ? AND r.number > ?
+		ORDER BY r.number ASC
+		LIMIT ?`,
+		int64(id), after, maxPageNotifications+1,
+	).Scan(&rows).Error; err != nil {
+		return page{}, err
+	}
+	result := page{Notifications: make([]notifyNotification, 0, min(len(rows), maxPageNotifications))}
+	if len(rows) == 0 {
+		return result, nil
+	}
+
+	chosen := make([]pageRow, 0, min(len(rows), maxPageNotifications))
+	totalTextBytes := 0
+	for _, row := range rows {
+		if len(chosen) >= maxPageNotifications {
+			break
+		}
+		if len(chosen) > 0 && totalTextBytes+len(row.Text) > maxPageTextBytes {
+			break
+		}
+		chosen = append(chosen, row)
+		totalTextBytes += len(row.Text)
+	}
+	result.More = len(chosen) < len(rows)
+
+	numbers := make([]int64, 0, len(chosen))
+	for _, row := range chosen {
+		notification, err := notificationFromRow(row)
+		if err != nil {
+			return page{}, err
+		}
+		result.Notifications = append(result.Notifications, notification)
+		numbers = append(numbers, row.Number)
+	}
+	result.Last = result.Notifications[len(result.Notifications)-1].Number
+
+	var recipientRows []struct {
+		Number    int64 `gorm:"column:number"`
+		SessionID int64 `gorm:"column:session_id"`
+	}
+	if err := tx.Raw(
+		`SELECT number, session_id FROM notification_recipients WHERE number IN ? ORDER BY number ASC, session_id ASC`,
+		numbers,
+	).Scan(&recipientRows).Error; err != nil {
+		return page{}, err
+	}
+	byNumber := make(map[int64][]session.SessionID, len(result.Notifications))
+	ids := make([]session.SessionID, 0)
+	seen := make(map[session.SessionID]struct{})
+	for _, row := range recipientRows {
+		sid := session.SessionID(row.SessionID)
+		byNumber[row.Number] = append(byNumber[row.Number], sid)
+		if _, ok := seen[sid]; !ok {
+			seen[sid] = struct{}{}
+			ids = append(ids, sid)
+		}
+	}
+	slices.Sort(ids)
+
+	names, err := m.session.Names(tx, ids)
+	if err != nil {
+		return page{}, err
+	}
+	for i := range result.Notifications {
+		notification := &result.Notifications[i]
+		sessionIDs := byNumber[notification.Number]
+		notification.Recipients = make([]string, 0, len(sessionIDs))
+		for _, sid := range sessionIDs {
+			name, ok := names[sid]
+			if !ok || name == "" {
+				return page{}, fmt.Errorf("notify: session %d has no name", sid)
+			}
+			notification.Recipients = append(notification.Recipients, name)
+		}
+	}
+	return result, nil
+}
+
+func notificationFromRow(row pageRow) (notifyNotification, error) {
+	var data storedData
+	if err := json.Unmarshal([]byte(row.Data), &data); err != nil {
+		return notifyNotification{}, fmt.Errorf("notify: decode data of notification %d: %w", row.Number, err)
+	}
+	notification := notifyNotification{
+		Number: row.Number,
+		At:     clock.Local(row.At),
+		Event:  row.Event,
+		Text:   row.Text,
+	}
+	if data.Project != "" {
+		project := data.Project
+		notification.Project = &project
+	}
+	if data.Item != nil {
+		item := &notifyItem{
+			ID:     int64(row.ItemID),
+			Kind:   string(data.Item.Kind),
+			Title:  data.Item.Title,
+			Status: data.Item.Status,
+		}
+		if data.Item.Issue != "" {
+			issue := data.Item.Issue
+			item.Issue = &issue
+		}
+		notification.Item = item
+	}
+	if row.Event == recipients.EventAnomaly {
+		notification.Anomalies = data.Anomalies
+	}
+	return notification, nil
+}
