@@ -1,4 +1,4 @@
-.PHONY: check check-skill check-docs check-repo check-go check-go-static \
+.PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
 	check-go-external check-go-ledger check-go-scenarios check-go-l2 check-go-services check-go-perf-notice \
 	perf check-commits release-binaries \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
@@ -31,6 +31,7 @@ check-repo:
 	tools/build-release-test.sh
 	tools/release-test.sh
 	actionlint -ignore 'label "ubuntu-26.04" is unknown'
+	tools/check-go-groups.sh
 	@tracked="$$(git ls-files --cached -- .mcp.json .merge-train)" || exit 1; \
 	if [ -n "$$tracked" ]; then \
 	  printf '%s\n' "These local files must not be tracked by git:" "$$tracked" >&2; \
@@ -46,6 +47,9 @@ check-go: check-go-static
 	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeList$$'
 
 # CI runs the check-go-* targets as parallel jobs; check-go remains the full local check.
+check-go-groups:
+	tools/check-go-groups.sh
+
 check-go-static:
 	@files="$$(git ls-files --cached --others --exclude-standard -- '*.go')" || exit 1; \
 	existing=""; \
