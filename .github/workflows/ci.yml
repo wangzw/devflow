@@ -2,8 +2,6 @@ name: check
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -141,16 +139,16 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: make check-commits BASE="$BASE"
 
-      # PR 运行只读取 main 上的 push 写入的缓存，不写入自己的缓存。
+      # 只有 main 上的手动运行写入缓存；PR 运行只读取，不写入自己的缓存。
       - name: Save Go module cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.GO_MOD_CACHE }}
           key: go-mod-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
 
       - name: Save Go build cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.GO_BUILD_CACHE }}
