@@ -1,0 +1,185 @@
+package external
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wangzw/devflow/internal/external/github"
+)
+
+const listPageSize = 100
+
+func listUpdated[T any](ctx context.Context, c *github.Client, path string, query url.Values, since time.Time, updated func(T) time.Time) ([]T, error) {
+	base := cloneQuery(query)
+	base.Set("per_page", strconv.Itoa(listPageSize))
+	base.Set("sort", "updated")
+	base.Set("direction", "asc")
+	base.Del("page")
+
+	currentSince := since.UTC().Truncate(time.Second)
+	out := make([]T, 0)
+	for {
+		pageQuery := cloneQuery(base)
+		pageQuery.Set("since", currentSince.Format(time.RFC3339))
+		items, page, err := readListPage[T](ctx, c, path, pageQuery)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, items...)
+		if len(items) < listPageSize {
+			sortByUpdated(out, updated)
+			return out, nil
+		}
+		if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
+			currentSince = nextSince
+			continue
+		}
+
+		currentPath := path
+		currentQuery := pageQuery
+		for {
+			if page.Next != "" {
+				currentPath = page.Next
+				currentQuery = nil
+			} else if page.Modified || len(items) != listPageSize || hasCursorQuery(currentPath, currentQuery) {
+				sortByUpdated(out, updated)
+				return out, nil
+			} else {
+				// A 304 may come without Link even though a page was added, so a
+				// cached full page without Next is followed by a read of the next page.
+				nextPath, nextQuery, ok := followingPageRequest(currentPath, currentQuery)
+				if !ok {
+					sortByUpdated(out, updated)
+					return out, nil
+				}
+				currentPath, currentQuery = nextPath, nextQuery
+			}
+			items, page, err = readListPage[T](ctx, c, currentPath, currentQuery)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, items...)
+			if len(items) < listPageSize {
+				sortByUpdated(out, updated)
+				return out, nil
+			}
+			if nextSince := latestUpdated(items, updated).UTC().Truncate(time.Second); nextSince.After(currentSince) {
+				currentSince = nextSince
+				break
+			}
+		}
+	}
+}
+
+func listAll[T any](ctx context.Context, c *github.Client, path string, query url.Values) ([]T, error) {
+	out := make([]T, 0)
+	currentPath := path
+	currentQuery := cloneQuery(query)
+	for {
+		items, page, err := readListPage[T](ctx, c, currentPath, currentQuery)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, items...)
+		if page.Next != "" {
+			currentPath = page.Next
+			currentQuery = nil
+			continue
+		}
+		if !page.Modified && len(items) == listPageSize {
+			// A 304 may come without Link even though a page was added, so a
+			// cached full page without Next is followed by a read of the next page.
+			nextPath, nextQuery, ok := followingPageRequest(currentPath, currentQuery)
+			if !ok {
+				return out, nil
+			}
+			currentPath, currentQuery = nextPath, nextQuery
+			continue
+		}
+		return out, nil
+	}
+}
+
+func readListPage[T any](ctx context.Context, c *github.Client, path string, query url.Values) ([]T, github.Page, error) {
+	page, err := c.Get(ctx, path, query)
+	if err != nil {
+		return nil, page, err
+	}
+	var items []T
+	if err := json.Unmarshal(page.Body, &items); err != nil {
+		return nil, page, fmt.Errorf("解析 %s 的列表应答失败：%w", path, err)
+	}
+	return items, page, nil
+}
+
+func sortByUpdated[T any](items []T, updated func(T) time.Time) {
+	slices.SortStableFunc(items, func(a, b T) int {
+		return updated(a).Compare(updated(b))
+	})
+}
+
+func latestUpdated[T any](items []T, updated func(T) time.Time) time.Time {
+	var latest time.Time
+	for i, item := range items {
+		at := updated(item)
+		if i == 0 || at.After(latest) {
+			latest = at
+		}
+	}
+	return latest
+}
+
+func followingPageRequest(path string, query url.Values) (string, url.Values, bool) {
+	if strings.HasPrefix(path, "/") {
+		next := cloneQuery(query)
+		next.Set("page", strconv.Itoa(pageNumber(next)+1))
+		return path, next, true
+	}
+	u, err := url.Parse(path)
+	if err != nil {
+		return "", nil, false
+	}
+	next := u.Query()
+	next.Set("page", strconv.Itoa(pageNumber(next)+1))
+	u.RawQuery = next.Encode()
+	return u.String(), nil, true
+}
+
+func hasCursorQuery(path string, query url.Values) bool {
+	if query == nil {
+		if strings.HasPrefix(path, "/") {
+			return false
+		}
+		u, err := url.Parse(path)
+		if err != nil {
+			return false
+		}
+		query = u.Query()
+	}
+	return query.Has("after") || query.Has("before")
+}
+
+func pageNumber(query url.Values) int {
+	n, err := strconv.Atoi(query.Get("page"))
+	if err != nil || n < 1 {
+		return 1
+	}
+	return n
+}
+
+func cloneQuery(query url.Values) url.Values {
+	if query == nil {
+		return url.Values{}
+	}
+	out := make(url.Values, len(query))
+	for key, values := range query {
+		out[key] = append([]string(nil), values...)
+	}
+	return out
+}
