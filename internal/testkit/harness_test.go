@@ -987,7 +987,7 @@ func TestHarnessWithRealClockSettle(t *testing.T) {
 func TestHarnessWithRealClockFailsManualOperations(t *testing.T) {
 	rec := newHarnessTB(t)
 	var h *Harness
-	runInHarnessGoroutine(func() { h = newHarness(rec, WithRealClock()) })
+	runInHarnessGoroutine(func() { h = newHarness(rec, WithRealClock(), withTestModules(staticModules())) })
 	runInHarnessGoroutine(func() { h.Start() })
 	runInHarnessGoroutine(func() { h.Settle() })
 
@@ -1009,7 +1009,7 @@ func TestHarnessWithRealClockFailsManualOperations(t *testing.T) {
 // installs during startup.
 func TestHarnessPluginsInstalled(t *testing.T) {
 	plugin := &harnessMarkerPlugin{}
-	h := NewHarness(t, WithPlugins(speeddb.Plugin{Plugin: plugin}))
+	h := NewHarness(t, WithPlugins(speeddb.Plugin{Plugin: plugin}), withTestModules(staticModules()))
 	h.Start()
 	if !plugin.installed.Load() || plugin.db.Load() == nil {
 		t.Fatalf("plugin was not installed on the service database")
@@ -1022,7 +1022,7 @@ func TestHarnessPluginsInstalled(t *testing.T) {
 func TestHarnessResolveMissingFails(t *testing.T) {
 	rec := newHarnessTB(t)
 	var h *Harness
-	runInHarnessGoroutine(func() { h = newHarness(rec) })
+	runInHarnessGoroutine(func() { h = newHarness(rec, withTestModules(staticModules())) })
 	runInHarnessGoroutine(func() { h.Start() })
 	runInHarnessGoroutine(func() {
 		_ = Resolve[interface{ MissingHarnessMethod() }](h)
@@ -1042,7 +1042,7 @@ func TestHarnessResolveMissingFails(t *testing.T) {
 func TestHarnessUnmodelledGitHubFailsTest(t *testing.T) {
 	rec := newHarnessTB(t)
 	var h *Harness
-	runInHarnessGoroutine(func() { h = newHarness(rec) })
+	runInHarnessGoroutine(func() { h = newHarness(rec, withTestModules(staticModules())) })
 	runInHarnessGoroutine(func() { h.Start() })
 
 	resp, err := http.Get(h.GitHub().URL() + "/unmodelled/path")
@@ -1072,7 +1072,7 @@ func TestHarnessCloneModificationFailsTest(t *testing.T) {
 	rec := newHarnessTB(t)
 	var h *Harness
 	var repo *SandboxRepo
-	runInHarnessGoroutine(func() { h = newHarness(rec) })
+	runInHarnessGoroutine(func() { h = newHarness(rec, withTestModules(staticModules())) })
 	runInHarnessGoroutine(func() { h.Start() })
 	runInHarnessGoroutine(func() { repo = h.Repo("acme/widget") })
 
@@ -1422,7 +1422,7 @@ func TestHarnessKillStopsInFlightRequest(t *testing.T) {
 
 // TestHarnessLogFile checks that service logs are JSON lines under DataDir/logs/devflow.log.
 func TestHarnessLogFile(t *testing.T) {
-	h := NewHarness(t)
+	h := NewHarness(t, withTestModules(staticModules()))
 	h.Start()
 	h.Settle()
 	path := filepath.Join(h.DataDir(), "logs", "devflow.log")

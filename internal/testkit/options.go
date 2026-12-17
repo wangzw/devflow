@@ -73,8 +73,8 @@ func WithRealClock() Option {
 	return func(o *options) { o.realClock = true }
 }
 
-// withModules supplies the business modules for tests in this package; the
-// production module list is filled in by later work.
+// withModules replaces the production business modules with modules supplied
+// by tests in this package.
 func withModules(f func(host.Config, clock.Clock) []core.Module) Option {
 	return func(o *options) { o.modules = f }
 }

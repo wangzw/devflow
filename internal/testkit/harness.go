@@ -229,12 +229,25 @@ func (h *Harness) start() {
 }
 
 func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options) []core.Module {
-	var modules []core.Module
+	modules := host.DefaultModules(c, clk)
 	if o.modules != nil {
-		modules = append(modules, o.modules(c, clk)...)
+		modules = o.modules(c, clk)
 	}
-	modules = append(modules, h.supportModule(o.plugins))
-	return modules
+	if o.upTo != "" {
+		modules = h.truncateModules(modules, o.upTo)
+	}
+	out := append([]core.Module(nil), modules...)
+	return append(out, h.supportModule(o.plugins))
+}
+
+func (h *Harness) truncateModules(modules []core.Module, upTo string) []core.Module {
+	for i, module := range modules {
+		if module.Name == upTo {
+			return modules[:i+1]
+		}
+	}
+	h.t.Fatalf("testkit: UpTo module %q is not in the module list", upTo)
+	return nil
 }
 
 func (h *Harness) supportModule(plugins []speeddb.Plugin) core.Module {
