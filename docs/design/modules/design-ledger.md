@@ -605,7 +605,7 @@ sequenceDiagram
 一个后台的执行者负责落地、CI 耗时和没有算出的合并段提交。它在启动时、被唤醒时和每分钟各运行一次：
 
 1. 从 `ledger_positions` 的位置继续读取 `external.Changes`。遇到 `target-ci-finished`，而且 `attempt` 是第一次的，写入统计信息 `target-ci`，值是结束减去开始（REQ-ledger-031）。重跑的耗时不记，因为它只运行失败的部分。其他种类跳过。
-2. 对每个登记过 `boarded` 的单元，按次序取最近一次 `boarded`。它之后没有 `unboarded` 和 `landed` 的，不论当前状态是什么，用它的提交调用 `external.OnTarget`。
+2. 对每个登记过 `boarded` 的单元，按次序取最近一次 `boarded`。它之后没有 `unboarded` 和 `landed` 的，不论当前状态是什么，用它的提交调用 `external.OnTarget`。登记时没能补全的提交，先补全再查，仍然补不全的留到下一次。
 3. 在目标分支上的，开写事务，重新检查最近一次 `boarded` 仍是那一次，而且它之后仍没有 `unboarded` 和 `landed`，再登记 `landed`：提交是合并段末端，没有登记人，用时和变化与会话登记时相同（REQ-ledger-033）。
 4. 对 `boarded` 和写了 `base` 的 `landed`，还没有算出 `segment_commits` 的，重新计算。
 
@@ -667,5 +667,5 @@ sequenceDiagram
 | 事件的登记、补登、删除和重复识别 | 未实现 | — |
 | 当前状态、依赖和变化的推导 | 未实现 | — |
 | 决策和待定事项 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/pendings.go` |
-| 落地登记和合并段的提交 | 未实现 | — |
+| 落地登记和合并段的提交 | 已实现 | `internal/ledger/landing.go`、`internal/ledger/landing_changes.go`、`internal/ledger/landing_check.go`、`internal/ledger/segments.go` |
 | 用时和统计信息 | 未实现 | — |
