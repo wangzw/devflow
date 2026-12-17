@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,9 +35,23 @@ const (
 	processGoraceOption   = "exitcode=66"
 	processLogTailBytes   = 16 * 1024
 	processLogTailLines   = 40
+	processStartAttempts  = 5
 )
 
-const competingFixturePortEnv = "DEVFLOW_L3_COMPETING_FIXTURE_PORT"
+const (
+	competingFixturePortEnv = "DEVFLOW_L3_COMPETING_FIXTURE_PORT"
+	competingClientEnv      = "DEVFLOW_L3_COMPETING_CLIENT_ADDRESS"
+	childLeakProbeEnv       = "DEVFLOW_L3_CHILD_LEAK_PROBE"
+	childLeakStatusEnv      = "DEVFLOW_L3_CHILD_LEAK_STATUS"
+)
+
+type processStartRetryMode int
+
+const (
+	processStartNoRetry processStartRetryMode = iota
+	processStartRetryNewPort
+	processStartRetrySameAddress
+)
 
 type processConfig struct {
 	DataDir           string
@@ -53,15 +68,17 @@ type processConfig struct {
 }
 
 type processFixture struct {
-	t          testing.TB
-	dir        string
-	dataDir    string
-	configPath string
-	address    string
-	port       int
-	logPath    string
-	config     processConfig
-	github     *fakegithub.Server
+	t            testing.TB
+	dir          string
+	dataDir      string
+	configPath   string
+	address      string
+	port         int
+	logPath      string
+	config       processConfig
+	github       *fakegithub.Server
+	portReserved bool
+	bound        bool
 }
 
 type processFixtureOption func(*processFixture)
@@ -120,6 +137,7 @@ func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixtu
 	if f.config.Address == "" {
 		f.port = testkit.Port(t)
 		f.config.Address = net.JoinHostPort("127.0.0.1", strconv.Itoa(f.port))
+		f.portReserved = true
 	}
 	f.address = f.config.Address
 	if f.port == 0 {
@@ -137,27 +155,83 @@ func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixtu
 	f.logPath = filepath.Join(f.dataDir, "logs", "devflow.log")
 	f.writeConfig(t)
 	competeForFixturePort(t, f)
+	competeForClientAddress(t, f)
 	return f
 }
 
 // competeForFixturePort occupies the fixture address after setup when a
-// regression test requests a competing listener. An address that is already in
-// use is the expected outcome when the test holds the port it configures.
+// regression test requests a competing listener. A reserved testkit port taken
+// meanwhile is replaced with another candidate; an explicit fixture address
+// already in use is expected when the test holds the port it configures.
 func competeForFixturePort(t testing.TB, f *processFixture) {
 	t.Helper()
 	if os.Getenv(competingFixturePortEnv) != "1" {
 		return
 	}
-	holder, err := net.Listen("tcp", f.address)
-	if err != nil {
-		if errors.Is(err, syscall.EADDRINUSE) {
+	for attempt := 1; attempt <= processStartAttempts; attempt++ {
+		holder, err := net.Listen("tcp", f.address)
+		if err == nil {
+			t.Logf("competing listener occupied %s", f.address)
+			t.Cleanup(func() { _ = holder.Close() })
+			return
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("competing listener on %s: %v", f.address, err)
+			return
+		}
+		if !f.portReserved {
 			t.Logf("competing fixture listener found %s already in use", f.address)
 			return
 		}
-		t.Fatalf("competing listener on %s: %v", f.address, err)
+		if attempt == processStartAttempts {
+			t.Fatalf("competing fixture listener could not occupy a free port after %d attempts (last %s: %v)",
+				processStartAttempts, f.address, err)
+			return
+		}
+		t.Logf("competing fixture listener candidate %s is already in use (attempt %d/%d); trying another port",
+			f.address, attempt, processStartAttempts)
+		f.setAddress(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(testkit.Port(t))))
 	}
-	t.Logf("competing listener occupied %s", f.address)
-	t.Cleanup(func() { _ = holder.Close() })
+}
+
+func competeForClientAddress(t testing.TB, f *processFixture) {
+	t.Helper()
+	if os.Getenv(competingClientEnv) != "1" {
+		return
+	}
+	for attempt := 1; attempt <= processStartAttempts; attempt++ {
+		holder, err := net.Listen("tcp", f.address)
+		if err == nil {
+			t.Logf("competing client listener occupied %s", f.address)
+			go func() {
+				for {
+					conn, acceptErr := holder.Accept()
+					if acceptErr != nil {
+						return
+					}
+					_ = conn.Close()
+				}
+			}()
+			t.Cleanup(func() { _ = holder.Close() })
+			return
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("competing client listener on %s: %v", f.address, err)
+			return
+		}
+		if !f.portReserved {
+			t.Logf("competing client listener found %s already in use", f.address)
+			return
+		}
+		if attempt == processStartAttempts {
+			t.Fatalf("competing client listener could not occupy a free port after %d attempts (last %s: %v)",
+				processStartAttempts, f.address, err)
+			return
+		}
+		t.Logf("competing client listener candidate %s is already in use (attempt %d/%d); trying another port",
+			f.address, attempt, processStartAttempts)
+		f.setAddress(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(testkit.Port(t))))
+	}
 }
 
 func (f *processFixture) writeConfig(t testing.TB) {
@@ -199,6 +273,44 @@ log:
 	}
 }
 
+func (f *processFixture) initialStartRetryMode() processStartRetryMode {
+	if !f.portReserved {
+		return processStartNoRetry
+	}
+	if f.bound {
+		return processStartRetrySameAddress
+	}
+	return processStartRetryNewPort
+}
+
+func (f *processFixture) setAddress(t testing.TB, address string) {
+	t.Helper()
+	_, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		t.Fatalf("listen address %q: %v", address, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("listen port in %q: %v", address, err)
+	}
+	data, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatalf("read test config %s: %v", f.configPath, err)
+	}
+	oldLine := "address: " + strconv.Quote(f.config.Address)
+	newLine := "address: " + strconv.Quote(address)
+	if count := strings.Count(string(data), oldLine); count != 1 {
+		t.Fatalf("config %s contains %q %d times, want once", f.configPath, oldLine, count)
+	}
+	updated := strings.Replace(string(data), oldLine, newLine, 1)
+	if err := os.WriteFile(f.configPath, []byte(updated), 0o600); err != nil {
+		t.Fatalf("write test config %s: %v", f.configPath, err)
+	}
+	f.config.Address = address
+	f.address = address
+	f.port = port
+}
+
 func repositoryRulesPath(t testing.TB) string {
 	t.Helper()
 	root := repositoryRoot()
@@ -214,7 +326,21 @@ func repositoryRulesPath(t testing.TB) string {
 
 func unreachableGitHubURL(t testing.TB) string {
 	t.Helper()
-	return "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(testkit.Port(t)))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("starting rejecting GitHub listener: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String()
 }
 
 func processEnvironment(home string, extra []string) []string {
@@ -261,15 +387,24 @@ func (b *lockedBuffer) String() string {
 }
 
 type testProcess struct {
-	cmd        *exec.Cmd
-	stdout     lockedBuffer
-	stderr     lockedBuffer
-	done       chan struct{}
-	doneCtx    context.Context
-	cancelDone context.CancelFunc
-	exitCode   int
-	exitSignal syscall.Signal
-	logPath    string
+	cmd            *exec.Cmd
+	stdout         lockedBuffer
+	stderr         lockedBuffer
+	done           chan struct{}
+	doneCtx        context.Context
+	cancelDone     context.CancelFunc
+	exitCode       int
+	exitSignal     syscall.Signal
+	logPath        string
+	discarded      bool
+	cleanupTimeout time.Duration
+}
+
+func (p *testProcess) waitTimeout() time.Duration {
+	if p.cleanupTimeout > 0 {
+		return p.cleanupTimeout
+	}
+	return processCleanupTimeout
 }
 
 func (f *processFixture) start(t testing.TB, args ...string) *testProcess {
@@ -278,6 +413,15 @@ func (f *processFixture) start(t testing.TB, args ...string) *testProcess {
 }
 
 func (f *processFixture) startWithEnv(t testing.TB, extraEnv []string, args ...string) *testProcess {
+	t.Helper()
+	p := f.startProcess(t, extraEnv, args...)
+	t.Cleanup(func() {
+		p.cleanup(t)
+	})
+	return p
+}
+
+func (f *processFixture) startProcess(t testing.TB, extraEnv []string, args ...string) *testProcess {
 	t.Helper()
 	cmd := exec.Command(testDevflowBinary, args...)
 	cmd.Dir = f.dir
@@ -307,9 +451,6 @@ func (f *processFixture) startWithEnv(t testing.TB, extraEnv []string, args ...s
 		close(p.done)
 		p.cancelDone()
 	}()
-	t.Cleanup(func() {
-		p.cleanup(t)
-	})
 	return p
 }
 
@@ -320,13 +461,53 @@ func (f *processFixture) startServe(t testing.TB) *testProcess {
 
 func (f *processFixture) startServeReady(t testing.TB) *testProcess {
 	t.Helper()
-	p := f.startServe(t)
-	res := p.waitReady(t, f.readyURL())
-	if !res.Ready {
-		t.Fatalf("devflow serve exited before becoming ready: %s\nstderr:\n%s",
-			exitDescription(res.ExitCode, res.ExitSignal), strings.TrimRight(res.Stderr, "\n"))
+	return f.startReadyProcess(t, nil, f.initialStartRetryMode(), "devflow serve exited before becoming ready")
+}
+
+func (f *processFixture) startReadyProcess(
+	t testing.TB,
+	extraEnv []string,
+	mode processStartRetryMode,
+	failureMessage string,
+) *testProcess {
+	t.Helper()
+	for attempt := 1; attempt <= processStartAttempts; attempt++ {
+		p := f.startProcess(t, extraEnv, "serve", "--config", f.configPath)
+		t.Cleanup(func() {
+			p.cleanup(t)
+		})
+		res := p.waitReady(t, f.readyURL())
+		if res.Ready {
+			f.bound = true
+			return p
+		}
+		if mode == processStartNoRetry || attempt == processStartAttempts || !portInUseFailure(res) {
+			t.Fatalf("%s: %s\nstderr:\n%s", failureMessage,
+				exitDescription(res.ExitCode, res.ExitSignal), strings.TrimRight(res.Stderr, "\n"))
+		}
+		p.discard(t)
+		switch mode {
+		case processStartRetryNewPort:
+			t.Logf("devflow serve could not bind %s (attempt %d/%d); retrying on another port",
+				f.address, attempt, processStartAttempts)
+			nextPort := testkit.Port(t)
+			f.setAddress(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(nextPort)))
+		case processStartRetrySameAddress:
+			t.Logf("devflow serve could not bind %s (attempt %d/%d); retrying on the same address",
+				f.address, attempt, processStartAttempts)
+		}
 	}
-	return p
+	return nil
+}
+
+func portInUseFailure(res readyResult) bool {
+	if !res.Exited || res.ExitCode != 1 || res.ExitSignal != 0 {
+		return false
+	}
+	stderr := res.Stderr
+	return strings.Contains(stderr, "listen address ") &&
+		strings.Contains(stderr, "is already in use:") &&
+		strings.Contains(stderr, "address already in use")
 }
 
 func (f *processFixture) run(t testing.TB, args ...string) exitResult {
@@ -523,14 +704,30 @@ func (p *testProcess) stop(t testing.TB, sig os.Signal) exitResult {
 	return p.waitExit(t, processExitTimeout)
 }
 
+func (p *testProcess) discard(t testing.TB) {
+	t.Helper()
+	if !p.isDone() {
+		_ = p.cmd.Process.Kill()
+		if !p.waitDone(p.waitTimeout()) {
+			t.Errorf("stopping discarded devflow subprocess %d did not make it exit within %s",
+				p.cmd.Process.Pid, p.waitTimeout())
+			return
+		}
+	}
+	p.discarded = true
+}
+
 func (p *testProcess) cleanup(t testing.TB) {
+	if p.discarded {
+		return
+	}
 	pid := p.cmd.Process.Pid
 	stopped := p.isDone()
 	if !stopped {
 		_ = p.cmd.Process.Kill()
-		stopped = p.waitDone(processCleanupTimeout)
+		stopped = p.waitDone(p.waitTimeout())
 		if !stopped {
-			t.Errorf("stopping devflow subprocess %d did not make it exit within %s", pid, processCleanupTimeout)
+			t.Errorf("stopping devflow subprocess %d did not make it exit within %s", pid, p.waitTimeout())
 		}
 	}
 	stderr := p.stderr.String()
@@ -630,7 +827,15 @@ func TestProcessConfig(t *testing.T) {
 		t.Errorf("reconcile.rules = %q, want the repository rules.yaml", cfg.Reconcile.Rules)
 	}
 	if cfg.External.GitHubAPI != defaultFixture.config.GitHubAPI || !strings.HasPrefix(cfg.External.GitHubAPI, "http://127.0.0.1:") {
-		t.Errorf("external.github-api = %q, want a local address with no listener", cfg.External.GitHubAPI)
+		t.Errorf("external.github-api = %q, want a local test-held address", cfg.External.GitHubAPI)
+	} else {
+		ghAddr := strings.TrimPrefix(cfg.External.GitHubAPI, "http://")
+		if holder, listenErr := net.Listen("tcp", ghAddr); listenErr == nil {
+			_ = holder.Close()
+			t.Errorf("default GitHub address %s is not held by a rejecting listener", ghAddr)
+		} else if !errors.Is(listenErr, syscall.EADDRINUSE) {
+			t.Errorf("checking default GitHub address %s: %v", ghAddr, listenErr)
+		}
 	}
 
 	otherRules := filepath.Join(t.TempDir(), "other-rules.yaml")
@@ -702,6 +907,155 @@ func TestProcessVersion(t *testing.T) {
 	}
 }
 
+func configureL3ChildProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err == nil {
+			return nil
+		}
+		return cmd.Process.Kill()
+	}
+}
+
+func newL3ChildTestCommand(ctx context.Context, testPattern string, testArgs, extraEnv []string) *exec.Cmd {
+	args := append([]string{"-test.run=" + testPattern}, testArgs...)
+	cmd := exec.CommandContext(ctx, os.Args[0], args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	configureL3ChildProcessGroup(cmd)
+	return cmd
+}
+
+func runL3ChildTestCommand(ctx context.Context, testPattern string, testArgs, extraEnv []string) ([]byte, error) {
+	return newL3ChildTestCommand(ctx, testPattern, testArgs, extraEnv).CombinedOutput()
+}
+
+func runL3ChildTest(t testing.TB, testName string, extraEnv ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	env := append([]string{reuseTestBinaryEnv + "=" + testDevflowBinary}, extraEnv...)
+	out, err := runL3ChildTestCommand(ctx, "^"+testName+"$", []string{"-test.count=1", "-test.v"}, env)
+	if ctx.Err() != nil {
+		t.Fatalf("child test %s timed out after %s:\n%s", testName, time.Minute, out)
+	}
+	if err != nil {
+		t.Fatalf("child test %s failed: %v\n%s", testName, err, out)
+	}
+	return string(out)
+}
+
+type l3TB struct {
+	testing.TB
+	mu       sync.Mutex
+	failed   bool
+	messages []string
+	cleanups []func()
+}
+
+func newL3TB(tb testing.TB) *l3TB {
+	return &l3TB{TB: tb}
+}
+
+func (r *l3TB) record(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failed = true
+	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+}
+
+func (r *l3TB) Error(args ...any) { r.record("%s", fmt.Sprint(args...)) }
+
+func (r *l3TB) Errorf(format string, args ...any) { r.record(format, args...) }
+
+func (r *l3TB) Fatal(args ...any) {
+	r.record("%s", fmt.Sprint(args...))
+	runtime.Goexit()
+}
+
+func (r *l3TB) Fatalf(format string, args ...any) {
+	r.record(format, args...)
+	runtime.Goexit()
+}
+
+func (r *l3TB) Fail() { r.record("Fail called") }
+
+func (r *l3TB) FailNow() {
+	r.record("FailNow called")
+	runtime.Goexit()
+}
+
+func (r *l3TB) Cleanup(fn func()) {
+	r.mu.Lock()
+	r.cleanups = append(r.cleanups, fn)
+	r.mu.Unlock()
+}
+
+func (r *l3TB) Helper() {}
+
+func (r *l3TB) didFail() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.failed
+}
+
+func (r *l3TB) failureMessages() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.messages...)
+}
+
+func (r *l3TB) runCleanups() {
+	for {
+		r.mu.Lock()
+		if len(r.cleanups) == 0 {
+			r.mu.Unlock()
+			return
+		}
+		fn := r.cleanups[len(r.cleanups)-1]
+		r.cleanups = r.cleanups[:len(r.cleanups)-1]
+		r.mu.Unlock()
+		fn()
+	}
+}
+
+func runInL3Goroutine(fn func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	<-done
+}
+
+// TestProcessStartReadyStopWithCompetingListener checks that a fixture whose
+// initial port is held by a competing listener still starts devflow serve.
+func TestProcessStartReadyStopWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runL3ChildTest(t, "TestProcessStartReadyStop", competingFixturePortEnv+"=1")
+	for _, want := range []string{"--- PASS: TestProcessStartReadyStop", "competing listener occupied"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestStartupEnvironmentIgnoredWithCompetingListener checks that a fixture
+// started with extra environment and an occupied initial port still starts.
+func TestStartupEnvironmentIgnoredWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runL3ChildTest(t, "TestStartupEnvironmentIgnored", competingFixturePortEnv+"=1")
+	for _, want := range []string{"--- PASS: TestStartupEnvironmentIgnored", "competing listener occupied"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
 // TestProcessStartReadyStop checks that devflow serve reaches /ready and exits zero on SIGTERM.
 func TestProcessStartReadyStop(t *testing.T) {
 	t.Parallel()
@@ -728,6 +1082,151 @@ func TestProcessInterrupt(t *testing.T) {
 			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 	}
 	assertServeOutputClean(t, res)
+}
+
+func l3ProcessRunning(pid int) bool {
+	if runtime.GOOS == "linux" {
+		data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return false
+		}
+		text := string(data)
+		end := strings.LastIndexByte(text, ')')
+		if end >= 0 && end+2 < len(text) {
+			state := text[end+2]
+			if state == 'Z' || state == 'X' {
+				return false
+			}
+		}
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// TestL3ChildLeakProbe starts a devflow serve and blocks for the parent to cancel it.
+func TestL3ChildLeakProbe(t *testing.T) {
+	if os.Getenv(childLeakProbeEnv) != "1" {
+		t.Skip("helper test runs only from TestChildTestTimeoutKillsDevflowProcessGroup")
+	}
+	f := newProcessFixture(t)
+	p := f.startServeReady(t)
+	status := fmt.Sprintf("pid=%d\naddress=%s\n", p.cmd.Process.Pid, f.address)
+	if err := os.WriteFile(os.Getenv(childLeakStatusEnv), []byte(status), 0o600); err != nil {
+		t.Fatalf("writing child leak status: %v", err)
+	}
+	time.Sleep(time.Hour)
+}
+
+// TestChildTestTimeoutKillsDevflowProcessGroup checks that cancelling a child test kills the devflow serve it started.
+func TestChildTestTimeoutKillsDevflowProcessGroup(t *testing.T) {
+	t.Parallel()
+
+	statusPath := filepath.Join(t.TempDir(), "status.txt")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env := []string{
+		childLeakProbeEnv + "=1",
+		childLeakStatusEnv + "=" + statusPath,
+		reuseTestBinaryEnv + "=" + testDevflowBinary,
+	}
+	cmd := newL3ChildTestCommand(ctx, "^TestL3ChildLeakProbe$", []string{"-test.count=1", "-test.v"}, env)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting child leak probe: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	var pid int
+	var address string
+	statusDeadline := time.Now().Add(20 * time.Second)
+	for {
+		data, err := os.ReadFile(statusPath)
+		if err == nil {
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if len(lines) == 2 && strings.HasPrefix(lines[0], "pid=") && strings.HasPrefix(lines[1], "address=") {
+				parsed, convErr := strconv.Atoi(strings.TrimPrefix(lines[0], "pid="))
+				if convErr == nil {
+					pid = parsed
+					address = strings.TrimPrefix(lines[1], "address=")
+					break
+				}
+			}
+		}
+		if !time.Now().Before(statusDeadline) {
+			cancel()
+			<-done
+			t.Fatalf("child leak probe did not report a running devflow process:\n%s", out.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Cleanup(func() {
+		if pid > 0 && l3ProcessRunning(pid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		cancel()
+		<-done
+		t.Fatalf("devflow listener at %s was not reachable before cancellation: %v\n%s", address, err, out.String())
+	}
+	_ = conn.Close()
+
+	cancel()
+	<-done
+	releaseDeadline := time.Now().Add(10 * time.Second)
+	for {
+		ln, listenErr := net.Listen("tcp", address)
+		released := listenErr == nil
+		if released {
+			_ = ln.Close()
+		}
+		if released && !l3ProcessRunning(pid) {
+			return
+		}
+		if !time.Now().Before(releaseDeadline) {
+			alive := l3ProcessRunning(pid)
+			t.Fatalf("devflow process %d (running=%v) or listener %s survived child test cancellation:\n%s",
+				pid, alive, address, out.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestProcessDiscardKeepsCleanupPathOnKillTimeout checks that a discarded process is not marked discarded when its wait times out.
+func TestProcessDiscardKeepsCleanupPathOnKillTimeout(t *testing.T) {
+	t.Parallel()
+
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting sleep process: %v", err)
+	}
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	})
+	p := &testProcess{cmd: cmd, done: make(chan struct{}), cleanupTimeout: 50 * time.Millisecond}
+	rec := newL3TB(t)
+	p.discard(rec)
+	if !rec.didFail() {
+		t.Fatalf("discard with an unclosed wait did not report a timeout error")
+	}
+	if p.discarded {
+		t.Fatalf("discard marked the process discarded despite the wait timeout")
+	}
+	before := len(rec.failureMessages())
+	p.cleanup(rec)
+	if len(rec.failureMessages()) <= before {
+		t.Fatalf("cleanup did not retry after discard timed out")
+	}
+	_ = cmd.Wait()
+	reaped = true
 }
 
 // TestProcessEarlyExit checks that a process exiting before readiness reports its exit code and stderr without waiting for the ready timeout.

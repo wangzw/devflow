@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,9 +39,11 @@ import (
 )
 
 const (
-	supportModuleName  = "testkit-harness-support"
-	sessionKeyByteSize = 16
-	projectRoutePath   = "/api/v1/projects"
+	supportModuleName       = "testkit-harness-support"
+	sessionKeyByteSize      = 16
+	projectRoutePath        = "/api/v1/projects"
+	competingHarnessPortEnv = "DEVFLOW_TESTKIT_COMPETING_HARNESS_PORT"
+	harnessPortAttempts     = 5
 )
 
 var (
@@ -55,9 +60,10 @@ type Harness struct {
 	env    *sandbox.Env
 	github *fakegithub.Server
 
-	dataDir string
-	port    int
-	stderr  *lockedBuffer
+	dataDir       string
+	port          int
+	competingPort bool
+	stderr        *lockedBuffer
 
 	mu            sync.Mutex
 	opts          options
@@ -68,6 +74,7 @@ type Harness struct {
 	url           string
 	running       bool
 	started       bool
+	reservation   *harnessPortReservation
 	registry      *core.Registry
 	db            *gorm.DB
 	config        host.Config
@@ -81,6 +88,38 @@ type Harness struct {
 type lockedBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer
+}
+
+type harnessPortReservation struct {
+	once sync.Once
+	ln   net.Listener
+}
+
+func newHarnessPortReservation(ln net.Listener) *harnessPortReservation {
+	return &harnessPortReservation{ln: ln}
+}
+
+func (r *harnessPortReservation) release() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		_ = r.ln.Close()
+	})
+}
+
+func (h *Harness) setPortReservation(r *harnessPortReservation) {
+	h.mu.Lock()
+	h.reservation = r
+	h.mu.Unlock()
+}
+
+func (h *Harness) releasePortReservation() {
+	h.mu.Lock()
+	r := h.reservation
+	h.reservation = nil
+	h.mu.Unlock()
+	r.release()
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
@@ -143,9 +182,99 @@ func newHarness(tb testing.TB, opts ...Option) *Harness {
 	tb.Cleanup(h.reportFailureOnCleanup)
 	h.env = sandbox.Setup(tb)
 	h.github = fakegithub.New(tb, func() time.Time { return h.currentClock().Now() })
-	h.port = Port(tb)
+	h.port, h.competingPort = competeForHarnessPort(tb, Port(tb))
 	tb.Cleanup(h.cleanup)
 	return h
+}
+
+func competeForHarnessPort(tb testing.TB, port int) (int, bool) {
+	tb.Helper()
+	if os.Getenv(competingHarnessPortEnv) != "1" {
+		return port, false
+	}
+	for attempt := 1; attempt <= harnessPortAttempts; attempt++ {
+		if attempt > 1 {
+			port = Port(tb)
+		}
+		address := "127.0.0.1:" + strconv.Itoa(port)
+		competitor, err := net.Listen("tcp", address)
+		if err == nil {
+			tb.Logf("competing harness listener occupied %s", address)
+			tb.Cleanup(func() { _ = competitor.Close() })
+			return port, true
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			tb.Fatalf("competing harness listener on %s: %v", address, err)
+			return port, false
+		}
+		if attempt == harnessPortAttempts {
+			tb.Fatalf("competing harness listener could not occupy a free port after %d attempts (last %s: %v)",
+				harnessPortAttempts, address, err)
+			return port, false
+		}
+		tb.Logf("competing harness listener candidate %s is already in use (attempt %d/%d); trying another port",
+			address, attempt, harnessPortAttempts)
+	}
+	return port, false
+}
+
+func (h *Harness) reservePort(address string, started bool) (*harnessPortReservation, int, bool) {
+	h.t.Helper()
+	retryLogged := false
+	for attempt := 1; attempt <= harnessPortAttempts; attempt++ {
+		if attempt > 1 {
+			address = "127.0.0.1:" + strconv.Itoa(Port(h.t))
+		}
+		ln, err := net.Listen("tcp", address)
+		if err == nil {
+			_, portText, splitErr := net.SplitHostPort(address)
+			if splitErr != nil {
+				_ = ln.Close()
+				h.t.Fatalf("testkit: parsing reserved address %q: %v", address, splitErr)
+				return nil, 0, false
+			}
+			port, convErr := strconv.Atoi(portText)
+			if convErr != nil {
+				_ = ln.Close()
+				h.t.Fatalf("testkit: parsing reserved port in %q: %v", address, convErr)
+				return nil, 0, false
+			}
+			return newHarnessPortReservation(ln), port, true
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			h.t.Fatalf("testkit: listening on %s: %v", address, err)
+			return nil, 0, false
+		}
+		if started {
+			h.t.Fatalf("testkit: restarting the service on bound address %s: address already in use", address)
+			return nil, 0, false
+		}
+		if attempt == harnessPortAttempts {
+			h.t.Fatalf("testkit: starting the service: listen address %s is already in use after %d attempts", address, harnessPortAttempts)
+			return nil, 0, false
+		}
+		if !retryLogged {
+			h.t.Logf("testkit: starting the service on %s while the port is in use; retrying", address)
+			retryLogged = true
+		}
+	}
+	return nil, 0, false
+}
+
+func assertCompetingHarnessPortHeld(tb testing.TB, address string) {
+	tb.Helper()
+	if os.Getenv(competingHarnessPortEnv) != "1" {
+		return
+	}
+	competitor, err := net.Listen("tcp", address)
+	if err == nil {
+		_ = competitor.Close()
+		tb.Fatalf("competing harness listener bound %s while the service holds it", address)
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		tb.Fatalf("competing harness listener on %s: %v", address, err)
+	}
+	tb.Logf("competing harness listener found %s already in use", address)
 }
 
 func (h *Harness) currentClock() clock.Clock {
@@ -177,7 +306,9 @@ func (h *Harness) cleanup() {
 }
 
 // Start builds the configured modules and starts the service on the Harness's
-// data directory and port. It fails the test if startup fails.
+// data directory. Before the first start it selects and holds a free port,
+// choosing another if the selected one is in use; restarts reuse the bound port
+// and fail when it is occupied. It fails the test if startup fails.
 func (h *Harness) Start() {
 	h.t.Helper()
 	h.start()
@@ -194,6 +325,8 @@ func (h *Harness) start() {
 	h.db = nil
 	h.registry = nil
 	o := h.opts.clone()
+	port := h.port
+	started := h.started
 	h.mu.Unlock()
 
 	if oldDB != nil {
@@ -203,7 +336,17 @@ func (h *Harness) start() {
 		}
 	}
 
-	cfg := h.defaultConfig(o)
+	cfg := h.defaultConfig(o, port)
+	if cfg.Address == "127.0.0.1:"+strconv.Itoa(port) {
+		reservation, reservedPort, ok := h.reservePort(cfg.Address, started)
+		if !ok {
+			return
+		}
+		port = reservedPort
+		cfg.Address = "127.0.0.1:" + strconv.Itoa(port)
+		h.setPortReservation(reservation)
+		defer h.releasePortReservation()
+	}
 	clk := h.currentClock()
 	inst, err := host.Start(context.Background(), host.StartOptions{
 		DataDir: h.dataDir,
@@ -219,13 +362,28 @@ func (h *Harness) start() {
 		return
 	}
 
+	address := inst.Addr()
+	_, portText, splitErr := net.SplitHostPort(address)
+	if splitErr != nil {
+		_ = inst.Stop(context.Background())
+		h.t.Fatalf("testkit: parsing the service address %q: %v", address, splitErr)
+		return
+	}
+	boundPort, portErr := strconv.Atoi(portText)
+	if portErr != nil {
+		_ = inst.Stop(context.Background())
+		h.t.Fatalf("testkit: parsing the service port in %q: %v", address, portErr)
+		return
+	}
 	h.mu.Lock()
 	h.inst = inst
-	h.url = "http://" + inst.Addr()
+	h.port = boundPort
+	h.url = "http://" + address
 	h.running = true
 	h.started = true
 	h.config = cfg
 	h.mu.Unlock()
+	assertCompetingHarnessPortHeld(h.t, address)
 }
 
 func (h *Harness) modulesFor(c host.Config, clk clock.Clock, o options) []core.Module {
@@ -264,10 +422,14 @@ func (h *Harness) supportModule(plugins []speeddb.Plugin) core.Module {
 			h.mu.Unlock()
 			return nil
 		},
+		Start: func(context.Context, *core.Registry, any) error {
+			h.releasePortReservation()
+			return nil
+		},
 	}
 }
 
-func (h *Harness) defaultConfig(o options) host.Config {
+func (h *Harness) defaultConfig(o options, port int) host.Config {
 	rules := o.rules
 	if !o.rulesSet {
 		rules = h.defaultRulesPath()
@@ -275,7 +437,7 @@ func (h *Harness) defaultConfig(o options) host.Config {
 	c := host.Config{
 		DataDir:      h.dataDir,
 		LogLevel:     "info",
-		Address:      "127.0.0.1:" + strconv.Itoa(h.port),
+		Address:      "127.0.0.1:" + strconv.Itoa(port),
 		WriteTimeout: 5 * time.Minute,
 		Drain:        10 * time.Second,
 	}

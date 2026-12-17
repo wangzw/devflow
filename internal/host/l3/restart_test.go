@@ -76,13 +76,12 @@ func restartBaseURL(f *processFixture) string {
 
 func restartStartServe(t testing.TB, f *processFixture, extraEnv []string) *testProcess {
 	t.Helper()
-	p := f.startWithEnv(t, extraEnv, "serve", "--config", f.configPath)
-	res := p.waitReady(t, f.readyURL())
-	if !res.Ready {
-		t.Fatalf("devflow serve did not become ready before exiting: %s\nstderr:\n%s",
-			exitDescription(res.ExitCode, res.ExitSignal), strings.TrimRight(res.Stderr, "\n"))
-	}
-	return p
+	return f.startReadyProcess(t, extraEnv, f.initialStartRetryMode(), "devflow serve did not become ready before exiting")
+}
+
+func restartRestartServe(t testing.TB, f *processFixture, extraEnv []string) *testProcess {
+	t.Helper()
+	return f.startReadyProcess(t, extraEnv, processStartRetrySameAddress, "devflow serve did not become ready before exiting")
 }
 
 func restartRegisterProject(t testing.TB, f *processFixture, clonePath, target string) {
@@ -407,6 +406,87 @@ type restartCrashSuccess struct {
 	Title string
 }
 
+// TestRestartSameAddressRefusesOccupiedPort checks that starting again after a
+// successful start does not silently move to another port when the bound port is occupied.
+func TestRestartSameAddressRefusesOccupiedPort(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		restart func(testing.TB, *processFixture) *testProcess
+	}{
+		{name: "initial start retry mode", restart: func(tb testing.TB, f *processFixture) *testProcess {
+			return f.startServeReady(tb)
+		}},
+		{name: "restart helper", restart: func(tb testing.TB, f *processFixture) *testProcess {
+			return restartRestartServe(tb, f, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := newL3TB(t)
+			defer rec.runCleanups()
+			var f *processFixture
+			runInL3Goroutine(func() { f = newProcessFixture(rec) })
+			if rec.didFail() {
+				t.Fatalf("creating fixture: %v", rec.failureMessages())
+			}
+			var proc *testProcess
+			runInL3Goroutine(func() { proc = f.startServeReady(rec) })
+			if rec.didFail() {
+				t.Fatalf("initial start failed: %v", rec.failureMessages())
+			}
+			runInL3Goroutine(func() {
+				res := proc.stop(rec, syscall.SIGTERM)
+				if res.Code != 0 || res.Signal != 0 {
+					rec.Errorf("stopping initial start exited %s", exitDescription(res.Code, res.Signal))
+				}
+			})
+			if rec.didFail() {
+				t.Fatalf("stopping initial start failed: %v", rec.failureMessages())
+			}
+			originalAddress := f.address
+			holder, err := net.Listen("tcp", originalAddress)
+			if err != nil {
+				t.Fatalf("occupying bound address %s: %v", originalAddress, err)
+			}
+			t.Cleanup(func() { _ = holder.Close() })
+
+			runInL3Goroutine(func() { _ = tc.restart(rec, f) })
+			if !rec.didFail() {
+				t.Fatalf("restart on occupied bound address %s did not fail", originalAddress)
+			}
+			message := strings.Join(rec.failureMessages(), "\n")
+			for _, want := range []string{originalAddress, "already in use"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("restart failure output %q does not contain %q", message, want)
+				}
+			}
+			if f.address != originalAddress {
+				t.Fatalf("failed restart changed address from %s to %s", originalAddress, f.address)
+			}
+		})
+	}
+}
+
+// TestRestartSessionAfterRestartWithCompetingListener checks that a restart
+// fixture whose first start moved to a new port keeps that port across restart.
+func TestRestartSessionAfterRestartWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	out := runL3ChildTest(t, "TestRestartSessionAfterRestart", competingFixturePortEnv+"=1")
+	for _, want := range []string{
+		"--- PASS: TestRestartSessionAfterRestart",
+		"competing listener occupied",
+		"retrying on another port",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("child test output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
 // TestRestartStopDuringFetch checks that SIGTERM during a ledger record waiting
 // on a target fetch answers stopping, leaves the ledger unchanged, and exits
 // zero well before the drain timeout.
@@ -693,6 +773,7 @@ func TestRestartSessionAfterRestart(t *testing.T) {
 	project := "acme/widget"
 	rf := newRestartFixture(t, project)
 	proc := restartStartServe(t, rf.proc, nil)
+	rf.proc.waitStartupLock(t, proc.cmd.Process.Pid)
 	restartRegisterProject(t, rf.proc, rf.repo.Path(), "")
 
 	session := restartNewSession(t, rf.proc)
@@ -722,7 +803,8 @@ func TestRestartSessionAfterRestart(t *testing.T) {
 			elapsed, restartImmediateCallMax)
 	}
 
-	proc = restartStartServe(t, rf.proc, nil)
+	proc = restartRestartServe(t, rf.proc, nil)
+	rf.proc.waitStartupLock(t, proc.cmd.Process.Pid)
 	afterRestart := session.Call("ledger.record", map[string]any{
 		"items": []string{strconv.FormatInt(unit.ID, 10)},
 		"event": "started",
@@ -834,7 +916,7 @@ func TestRestartDowntimeChanges(t *testing.T) {
 	rf.repo.Land("work")
 	rf.proc.github.AddComment(project, 42, "a comment posted while the service was down")
 
-	proc = restartStartServe(t, rf.proc, nil)
+	proc = restartRestartServe(t, rf.proc, nil)
 	db := restartOpenDB(t, rf.proc)
 	restartWaitFor(t, restartWaitTimeout, "two notifications", func() bool {
 		count, err := restartCount(t, db, `SELECT count(*) FROM notifications`)
@@ -998,7 +1080,7 @@ func TestRestartSIGKILLDuringRegistrations(t *testing.T) {
 			fail("no registration succeeded before the kill")
 		}
 
-		proc = restartStartServe(t, rf.proc, nil)
+		proc = restartRestartServe(t, rf.proc, nil)
 		select {
 		case <-proc.done:
 			res := proc.exitResult()
