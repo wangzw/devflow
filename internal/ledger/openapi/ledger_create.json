@@ -1,0 +1,359 @@
+{
+  "components": {
+    "schemas": {
+      "ItemID": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ledgerBlocked": {
+        "properties": {
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerCreateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "要登记的条目",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCreateItemInput"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "项目全名；不写时是会话的默认项目",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ledgerCreateItem": {
+        "properties": {
+          "assignee": {
+            "description": "assignee 的会话名；没有时为 null",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerBlocked"
+              }
+            ],
+            "description": "正被哪一步的依赖挡住；没有时为 null"
+          },
+          "branch": {
+            "description": "工作分支；没有时为 null",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "duplicate": {
+            "description": "为真表示返回的是原来的条目，没有新建，写的依赖也没有登记",
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemID",
+            "description": "条目编号"
+          },
+          "issue": {
+            "description": "所属项目的 issue；没有时为 null",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "description": "条目种类",
+            "type": "string"
+          },
+          "owner": {
+            "description": "owner 的会话名；没有时为 null",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemID"
+              }
+            ],
+            "description": "上级条目编号；没有时为 null"
+          },
+          "status": {
+            "description": "状态的显示名",
+            "type": "string"
+          },
+          "status_at": {
+            "description": "当前状态的时刻",
+            "format": "date-time",
+            "type": "string"
+          },
+          "title": {
+            "description": "标题",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerCreateItemInput": {
+        "properties": {
+          "depends_on": {
+            "description": "依赖；只有单元和工作项能写",
+            "items": {
+              "$ref": "#/components/schemas/ledgerDependencyInput"
+            },
+            "type": "array"
+          },
+          "issue": {
+            "description": "issue 编号，整数；工作项不能写",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "条目种类：task、unit 或 work-item",
+            "type": "string"
+          },
+          "parent": {
+            "description": "上级条目，写条目引用（如 12、#41、example/app#41）；工作项必填；#41 指本次调用 project 所指的项目，没有 project 参数或没有写时指会话的默认项目",
+            "type": "string"
+          },
+          "title": {
+            "description": "标题",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title"
+        ],
+        "type": "object"
+      },
+      "ledgerCreateOutput": {
+        "properties": {
+          "items": {
+            "description": "登记的条目，次序与输入相同",
+            "items": {
+              "$ref": "#/components/schemas/ledgerCreateItem"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerDependencyInput": {
+        "properties": {
+          "blocks": {
+            "description": "限制的步骤：start（开工）或 board（上车）；board 只用于单元",
+            "type": "string"
+          },
+          "on": {
+            "description": "等待的条目，写条目引用（如 12、#41、example/app#41）；#41 指本次调用 project 所指的项目，没有 project 参数或没有写时指会话的默认项目",
+            "type": "string"
+          },
+          "reason": {
+            "description": "等待的理由",
+            "type": "string"
+          },
+          "until": {
+            "description": "等到发生的事件；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on",
+          "until",
+          "blocks",
+          "reason"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ledger/create": {
+      "post": {
+        "description": "一次登记任务、单元和工作项，连同它们之间的依赖。重复登记返回原来的条目，不新建，也不登记这次写的依赖。",
+        "operationId": "ledger.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ledgerCreateBody"
+              }
+            }
+          },
+          "description": "要登记的条目和依赖。",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ledgerCreateOutput"
+                }
+              }
+            },
+            "description": "登记的条目，次序与输入相同。"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求参数或写法无效"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求缺少会话标识或标识未登记"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "查询的对象不存在"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求与当前状态冲突"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "提交不存在"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务内部出错"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "外部系统不可用"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务正在停止"
+          }
+        },
+        "security": [],
+        "summary": "登记一批条目和依赖",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,285 @@
+package ledger
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/external"
+)
+
+type ledgerDependencyInput struct {
+	On     string `json:"on" required:"true" description:"等待的条目，写条目引用（如 12、#41、example/app#41）；#41 指本次调用 project 所指的项目，没有 project 参数或没有写时指会话的默认项目"`
+	Until  string `json:"until" required:"true" description:"等到发生的事件；被等的是任务时可写 completed，单元时可写 started、submitted、approved、boarded、landed、completed，工作项时可写 started、completed"`
+	Blocks string `json:"blocks" required:"true" description:"限制的步骤：start（开工）或 board（上车）；board 只用于单元"`
+	Reason string `json:"reason" required:"true" description:"等待的理由"`
+}
+
+func (in *ledgerDependencyInput) UnmarshalJSON(data []byte) error {
+	if err := rejectUnknownJSONFields(data, "on", "until", "blocks", "reason"); err != nil {
+		return err
+	}
+	type plain ledgerDependencyInput
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*in = ledgerDependencyInput(decoded)
+	return nil
+}
+
+type dependencyInput = ledgerDependencyInput
+
+func dependencyUntilValues(kind Kind) []Event {
+	switch kind {
+	case KindTask:
+		return []Event{EventCompleted}
+	case KindUnit:
+		return []Event{EventStarted, EventSubmitted, EventApproved, EventBoarded, EventLanded, EventCompleted}
+	case KindWorkItem:
+		return []Event{EventStarted, EventCompleted}
+	}
+	return nil
+}
+
+func dependencyUntilAllowed(kind Kind, until Event) bool {
+	for _, allowed := range dependencyUntilValues(kind) {
+		if allowed == until {
+			return true
+		}
+	}
+	return false
+}
+
+func dependencyUntilList(kind Kind) string {
+	values := dependencyUntilValues(kind)
+	parts := make([]string, len(values))
+	for i, value := range values {
+		parts[i] = string(value)
+	}
+	return strings.Join(parts, "、")
+}
+
+func checkDependency(waiter Item, on Item, d dependencyInput) error {
+	if waiter.Kind == KindTask {
+		return apperr.New(apperr.InvalidArgument, "条目 %d（%s %q）是任务，不能写依赖，依赖要写在它的单元上",
+			waiter.ID, waiter.Kind.Label(), waiter.Title)
+	}
+	if waiter.Kind != KindUnit && waiter.Kind != KindWorkItem {
+		return apperr.New(apperr.InvalidArgument, "条目 %d 的种类 %q 不能写依赖", waiter.ID, string(waiter.Kind))
+	}
+	if strings.TrimSpace(d.On) == "" {
+		return apperr.New(apperr.InvalidArgument, "依赖缺少必填字段 on")
+	}
+	if d.Until == "" {
+		return apperr.New(apperr.InvalidArgument, "依赖缺少必填字段 until")
+	}
+	if d.Blocks == "" {
+		return apperr.New(apperr.InvalidArgument, "依赖缺少必填字段 blocks")
+	}
+	if strings.TrimSpace(d.Reason) == "" {
+		return apperr.New(apperr.InvalidArgument, "依赖的 reason 不能为空")
+	}
+	if !dependencyUntilAllowed(on.Kind, Event(d.Until)) {
+		return apperr.New(apperr.InvalidArgument, "依赖的 until %q 不能用于被等的%s，允许的取值有 %s",
+			d.Until, on.Kind.Label(), dependencyUntilList(on.Kind))
+	}
+	switch Step(d.Blocks) {
+	case StepStart:
+	case StepBoard:
+		if waiter.Kind != KindUnit {
+			return apperr.New(apperr.InvalidArgument, "%s不能写 blocks 为 board，只能写 start", waiter.Kind.Label())
+		}
+	default:
+		return apperr.New(apperr.InvalidArgument, "依赖的 blocks 必须是 start 或 board，收到 %q", d.Blocks)
+	}
+	return nil
+}
+
+type cycleDepKey struct {
+	waiter, on ItemID
+	until      Event
+	blocks     Step
+}
+
+func (s *service) checkCycle(tx *gorm.DB, changed []ItemID, created map[ItemID]int) error {
+	pending := writeUniqueIDs(changed...)
+	if len(pending) == 0 {
+		return nil
+	}
+
+	loaded := make(map[ItemID]itemRow)
+	events := make(map[ItemID][]bookEvent)
+	var depRows []dependencyRow
+	seenDep := make(map[cycleDepKey]bool)
+	processed := make(map[ItemID]bool)
+
+	for len(pending) > 0 {
+		batch := make([]ItemID, 0, len(pending))
+		for _, id := range pending {
+			if !processed[id] {
+				batch = append(batch, id)
+			}
+		}
+		pending = nil
+		if len(batch) == 0 {
+			break
+		}
+		sort.Slice(batch, func(i, j int) bool { return batch[i] < batch[j] })
+
+		missing := make([]ItemID, 0, len(batch))
+		for _, id := range batch {
+			if _, ok := loaded[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			var rows []itemRow
+			if err := tx.Where("id IN ?", writeIDValues(missing)).Find(&rows).Error; err != nil {
+				return fmt.Errorf("ledger: loading cycle items: %w", err)
+			}
+			found := make(map[ItemID]bool, len(rows))
+			for _, row := range rows {
+				loaded[row.ID] = row
+				found[row.ID] = true
+			}
+			for _, id := range missing {
+				if !found[id] {
+					return apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+				}
+			}
+		}
+
+		var batchEvents []eventRow
+		if err := tx.Where("item_id IN ?", writeIDValues(batch)).
+			Order("item_id ASC, position ASC").Find(&batchEvents).Error; err != nil {
+			return fmt.Errorf("ledger: loading cycle events: %w", err)
+		}
+		for _, row := range batchEvents {
+			events[row.ItemID] = append(events[row.ItemID], row.bookEvent())
+		}
+
+		nextSet := make(map[ItemID]bool)
+		enqueue := func(id ItemID) {
+			if id == 0 || processed[id] || nextSet[id] {
+				return
+			}
+			nextSet[id] = true
+		}
+
+		openIDs := make([]ItemID, 0, len(batch))
+		for _, id := range batch {
+			if !depItemEnded(bookItem{Events: events[id]}) {
+				openIDs = append(openIDs, id)
+			}
+		}
+
+		if len(openIDs) > 0 {
+			var itemDeps []dependencyRow
+			if err := tx.Where("item_id IN ?", writeIDValues(openIDs)).Find(&itemDeps).Error; err != nil {
+				return fmt.Errorf("ledger: loading cycle dependencies: %w", err)
+			}
+			for _, dep := range itemDeps {
+				key := cycleDepKey{waiter: dep.ItemID, on: dep.DependsOn, until: dep.Until, blocks: dep.Blocks}
+				if !seenDep[key] {
+					seenDep[key] = true
+					depRows = append(depRows, dep)
+				}
+				enqueue(dep.DependsOn)
+			}
+
+			for _, id := range openIDs {
+				row := loaded[id]
+				if row.Kind == KindWorkItem && row.Parent != nil && *row.Parent != 0 {
+					enqueue(*row.Parent)
+				}
+			}
+
+			var children []itemRow
+			if err := tx.Where("parent IN ? AND kind IN ?", writeIDValues(openIDs), []Kind{KindUnit, KindWorkItem}).
+				Find(&children).Error; err != nil {
+				return fmt.Errorf("ledger: loading cycle children: %w", err)
+			}
+			for _, child := range children {
+				enqueue(child.ID)
+			}
+		}
+
+		for _, id := range batch {
+			processed[id] = true
+		}
+		for id := range nextSet {
+			pending = append(pending, id)
+		}
+	}
+
+	b := book{
+		Items: make(map[ItemID]bookItem, len(loaded)),
+		Deps:  make([]bookDep, 0, len(depRows)),
+	}
+	for id, row := range loaded {
+		var parent ItemID
+		if row.Parent != nil {
+			parent = *row.Parent
+		}
+		b.Items[id] = bookItem{
+			ID:      row.ID,
+			Parent:  parent,
+			Project: row.ProjectID,
+			Kind:    row.Kind,
+			Owner:   writeSessionValue(row.Owner),
+			Events:  events[id],
+		}
+	}
+	for _, dep := range depRows {
+		b.Deps = append(b.Deps, bookDep{
+			Waiter: dep.ItemID,
+			On:     dep.DependsOn,
+			Until:  dep.Until,
+			Blocks: dep.Blocks,
+			Reason: dep.Reason,
+		})
+	}
+
+	ring, ok := cycle(b, nil)
+	if !ok {
+		return nil
+	}
+	labels := make([]string, len(ring))
+	names := make(map[external.ProjectID]string)
+	for i, id := range ring {
+		row := loaded[id]
+		projectName := ""
+		if _, isNew := created[id]; !isNew && row.Issue != nil {
+			name, ok := names[row.ProjectID]
+			if !ok {
+				project, err := s.external.Get(tx, row.ProjectID)
+				if err != nil {
+					return fmt.Errorf("ledger: loading project %d for cycle: %w", row.ProjectID, err)
+				}
+				if project.Name == "" {
+					return fmt.Errorf("ledger: project %d has no name", row.ProjectID)
+				}
+				name = project.Name
+				names[row.ProjectID] = name
+			}
+			projectName = name
+		}
+		labels[i] = cycleItemLabel(row, created, projectName)
+	}
+	return apperr.New(apperr.DependencyCycle, "依赖成环：%s", strings.Join(labels, "、"))
+}
+
+func cycleItemLabel(row itemRow, created map[ItemID]int, projectName string) string {
+	if pos, ok := created[row.ID]; ok {
+		return fmt.Sprintf("items 第 %d 项（items[%d]，%s %q）", pos+1, pos, row.Kind.Label(), row.Title)
+	}
+	if row.Issue != nil {
+		return fmt.Sprintf("条目 %d（%s %q，%s#%d）", row.ID, row.Kind.Label(), row.Title, projectName, *row.Issue)
+	}
+	return fmt.Sprintf("条目 %d（%s %q）", row.ID, row.Kind.Label(), row.Title)
+}

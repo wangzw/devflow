@@ -28,6 +28,4 @@ func tools() []tool {
 	}
 }
 
-func createTool() tool { return tool{} }
-
 func updateTool() tool { return tool{} }
