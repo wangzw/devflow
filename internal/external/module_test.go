@@ -12,11 +12,13 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
+	speedlog "github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
 var testModuleNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -39,16 +41,28 @@ func TestModuleDeclaration(t *testing.T) {
 	if ModuleName != "external" || m.Name != ModuleName {
 		t.Fatalf("ModuleName = %q, module name = %q, want %q", ModuleName, m.Name, "external")
 	}
-	wantRequires := []core.Requirement{{Token: (*speeddb.Database)(nil)}}
+	wantRequires := []core.Requirement{
+		{Token: (*speeddb.Database)(nil)},
+		{Token: (*speedlog.Logger)(nil), Optional: true},
+	}
 	if !reflect.DeepEqual(m.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", m.Requires, wantRequires)
 	}
-	wantProvides := []core.Provision{{Token: (*Service)(nil)}}
+	wantProvides := []core.Provision{
+		{Token: (*Service)(nil)},
+		{Token: (*worker.Idler)(nil)},
+	}
 	if !reflect.DeepEqual(m.Provides, wantProvides) {
 		t.Errorf("Provides = %#v, want %#v", m.Provides, wantProvides)
 	}
 	if m.New == nil {
 		t.Error("New is nil")
+	}
+	if m.Start == nil {
+		t.Error("Start is nil")
+	}
+	if m.Stop == nil {
+		t.Error("Stop is nil")
 	}
 	if len(m.Resources) != 1 {
 		t.Fatalf("len(Resources) = %d, want 1", len(m.Resources))
@@ -71,6 +85,9 @@ func TestModuleDeclaration(t *testing.T) {
 	}
 	if constructed.pollInterval != 2*time.Minute {
 		t.Errorf("newModule stored pollInterval = %v, want %v", constructed.pollInterval, 2*time.Minute)
+	}
+	if constructed.slots != 4 {
+		t.Errorf("newModule stored slots = %d, want 4", constructed.slots)
 	}
 }
 
@@ -191,14 +208,21 @@ func TestModuleRegistry(t *testing.T) {
 	reg.Supply(externalModuleTestDB{handle: handle}, "test-external-db")
 	reg.Register(Module(o))
 
-	var got Service
+	var (
+		got    Service
+		idlers []worker.Idler
+	)
 	err := reg.Drive(t.Context(), core.Drive{
 		Depth:        core.StageNew,
 		Participants: []string{ModuleName},
 		Action: func(_ context.Context, r *core.Registry) error {
 			var resolveErr error
 			got, resolveErr = core.Resolve[Service](r)
-			return resolveErr
+			if resolveErr != nil {
+				return resolveErr
+			}
+			idlers = core.ResolveAll[worker.Idler](r)
+			return nil
 		},
 	})
 	if err != nil {
@@ -207,6 +231,9 @@ func TestModuleRegistry(t *testing.T) {
 	m, ok := got.(*module)
 	if !ok {
 		t.Fatalf("resolved service = %T, want *module", got)
+	}
+	if len(idlers) != 1 || idlers[0] != m {
+		t.Errorf("ResolveAll[worker.Idler] = %v, want only the external module instance", idlers)
 	}
 	if m.db != handle {
 		t.Errorf("resolved module db = %v, want %v", m.db, handle)

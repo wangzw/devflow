@@ -125,7 +125,7 @@ func (m *module) Register(ctx context.Context, path, target string) (Project, er
 		return Project{}, err
 	}
 
-	return m.saveRegistration(ctx, registerJob{
+	result, err := m.saveRegistration(ctx, registerJob{
 		repoID:        repo.ID,
 		fullName:      repo.FullName,
 		defaultBranch: repo.DefaultBranch,
@@ -136,6 +136,11 @@ func (m *module) Register(ctx context.Context, path, target string) (Project, er
 		renames:       renames,
 		now:           m.clock.Now().UTC(),
 	})
+	if err != nil {
+		return Project{}, err
+	}
+	m.observe(result.ID)
+	return result, nil
 }
 
 func (m *module) resolveNameConflicts(ctx context.Context, repoID int64, fullName string) ([]projectRename, error) {

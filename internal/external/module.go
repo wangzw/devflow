@@ -9,11 +9,13 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external/git"
 	"github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
 // ModuleName is the external module's registered name.
@@ -31,7 +33,10 @@ type Options struct {
 //go:embed migrations
 var migrationFiles embed.FS
 
-var _ Service = (*module)(nil)
+var (
+	_ Service      = (*module)(nil)
+	_ worker.Idler = (*module)(nil)
+)
 
 type module struct {
 	db           *gorm.DB
@@ -41,6 +46,8 @@ type module struct {
 	gh           *github.Client
 	initErr      error
 	parts        []part
+	slots        int
+	sched        scheduler
 
 	subscribeMu    sync.Mutex
 	subscribers    map[int]chan struct{}
@@ -71,6 +78,8 @@ func newModule(o Options, handle *gorm.DB) *module {
 		git:          runner,
 		gh:           client,
 		fetches:      make(map[ProjectID]*fetchState),
+		slots:        defaultObservationSlots,
+		sched:        newScheduler(),
 	}
 }
 
@@ -84,9 +93,11 @@ func Module(o Options) core.Module {
 		Name: ModuleName,
 		Requires: []core.Requirement{
 			{Token: (*db.Database)(nil)},
+			{Token: (*log.Logger)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
 			{Token: (*Service)(nil)},
+			{Token: (*worker.Idler)(nil)},
 		},
 		Resources: []any{db.Migrations{FS: migrations}},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
@@ -101,8 +112,15 @@ func Module(o Options) core.Module {
 			m.registerParts()
 			return m, nil
 		},
+		Start: func(ctx context.Context, reg *core.Registry, instance any) error {
+			if m, ok := instance.(*module); ok && m != nil {
+				return m.startScheduler(ctx, reg)
+			}
+			return nil
+		},
 		Stop: func(_ context.Context, _ *core.Registry, instance any) error {
 			if m, ok := instance.(*module); ok && m != nil {
+				m.stopScheduler()
 				m.stopFetches()
 			}
 			return nil
