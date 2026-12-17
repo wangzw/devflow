@@ -1,0 +1,187 @@
+package dashboard
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
+)
+
+type wireSlice[T any] []T
+
+func (s wireSlice[T]) MarshalJSON() ([]byte, error) {
+	if s == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]T(s))
+}
+
+const (
+	blockedKindDependency = "dependency"
+	blockedKindPending    = "pending"
+)
+
+const (
+	sessionRoleOwner    = "owner"
+	sessionRoleAssignee = "assignee"
+)
+
+type response struct {
+	Now       time.Time                `json:"now"`
+	Projects  wireSlice[string]        `json:"projects"`
+	Waiting   wireSlice[waitingEntry]  `json:"waiting"`
+	Active    activeView               `json:"active"`
+	Anomalies wireSlice[anomalyEntry]  `json:"anomalies"`
+	Stats     wireSlice[projectStats]  `json:"stats"`
+	Finished  wireSlice[finishedEntry] `json:"finished"`
+	Decisions wireSlice[decisionEntry] `json:"decisions"`
+	Sessions  wireSlice[sessionEntry]  `json:"sessions"`
+}
+
+type waitingEntry struct {
+	Project        string            `json:"project"`
+	ID             ledger.PendingID  `json:"id"`
+	Kind           string            `json:"kind"`
+	Question       string            `json:"question"`
+	Context        string            `json:"context"`
+	Options        wireSlice[string] `json:"options"`
+	Recommendation string            `json:"recommendation"`
+	RaisedBy       string            `json:"raised_by"`
+	RaisedAt       time.Time         `json:"raised_at"`
+	Item           *itemView         `json:"item"`
+}
+
+type itemView struct {
+	ID     ledger.ItemID `json:"id"`
+	Kind   ledger.Kind   `json:"kind"`
+	Title  string        `json:"title"`
+	Issue  *string       `json:"issue"`
+	Status string        `json:"status"`
+}
+
+type activeView struct {
+	Tasks wireSlice[taskEntry] `json:"tasks"`
+	Units wireSlice[unitEntry] `json:"units"`
+}
+
+type taskEntry struct {
+	Project string               `json:"project"`
+	Item    itemView             `json:"item"`
+	Owner   *string              `json:"owner"`
+	Summary string               `json:"summary"`
+	Units   wireSlice[unitEntry] `json:"units"`
+}
+
+type unitEntry struct {
+	Project      string                  `json:"project"`
+	Item         itemView                `json:"item"`
+	Session      *string                 `json:"session"`
+	SessionRole  string                  `json:"session_role"`
+	StatusAt     time.Time               `json:"status_at"`
+	UsualSeconds *int64                  `json:"usual_seconds"`
+	UsualCount   int                     `json:"usual_count"`
+	Blocked      wireSlice[blockedEntry] `json:"blocked"`
+}
+
+type blockedEntry struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+type anomalyEntry struct {
+	Project    string              `json:"project"`
+	ID         reconcile.AnomalyID `json:"id"`
+	Kind       reconcile.Kind      `json:"kind"`
+	Item       *itemView           `json:"item"`
+	Text       string              `json:"text"`
+	Since      time.Time           `json:"since"`
+	Recipients wireSlice[string]   `json:"recipients"`
+}
+
+type projectStats struct {
+	Project  string                `json:"project"`
+	Phases   wireSlice[phaseStats] `json:"phases"`
+	Returned returnedStats         `json:"returned"`
+	CI       ciStats               `json:"ci"`
+	Tokens   tokenStats            `json:"tokens"`
+}
+
+type phaseStats struct {
+	Kind          ledger.Kind                `json:"kind"`
+	From          ledger.Event               `json:"from"`
+	FromLabel     string                     `json:"from_label"`
+	MedianSeconds int64                      `json:"median_seconds"`
+	Count         int                        `json:"count"`
+	Trend         wireSlice[phaseTrendPoint] `json:"trend"`
+}
+
+type phaseTrendPoint struct {
+	Date          string `json:"date"`
+	MedianSeconds int64  `json:"median_seconds"`
+	Count         int    `json:"count"`
+}
+
+type returnedStats struct {
+	Count int                           `json:"count"`
+	Trend wireSlice[returnedTrendPoint] `json:"trend"`
+}
+
+type returnedTrendPoint struct {
+	Date  string `json:"date"`
+	Count int    `json:"count"`
+}
+
+type ciStats struct {
+	MedianSeconds *int64                  `json:"median_seconds"`
+	Count         int                     `json:"count"`
+	Trend         wireSlice[ciTrendPoint] `json:"trend"`
+}
+
+type ciTrendPoint struct {
+	Date          string `json:"date"`
+	MedianSeconds int64  `json:"median_seconds"`
+	Count         int    `json:"count"`
+}
+
+type tokenStats struct {
+	Sum   int64                      `json:"sum"`
+	Trend wireSlice[tokenTrendPoint] `json:"trend"`
+}
+
+type tokenTrendPoint struct {
+	Date string `json:"date"`
+	Sum  int64  `json:"sum"`
+}
+
+type finishedEntry struct {
+	Project string    `json:"project"`
+	Item    itemView  `json:"item"`
+	EndedAt time.Time `json:"ended_at"`
+}
+
+type decisionEntry struct {
+	Project  string            `json:"project"`
+	ID       ledger.DecisionID `json:"id"`
+	Question string            `json:"question"`
+	Options  wireSlice[string] `json:"options"`
+	Choice   string            `json:"choice"`
+	Reason   string            `json:"reason"`
+	Undo     string            `json:"undo"`
+	By       string            `json:"by"`
+	At       time.Time         `json:"at"`
+	Item     *itemView         `json:"item"`
+}
+
+type sessionEntry struct {
+	Name          string                     `json:"name"`
+	OwnerUnits    wireSlice[projectItemView] `json:"owner_units"`
+	AssigneeUnits wireSlice[projectItemView] `json:"assignee_units"`
+	LastRecorded  *time.Time                 `json:"last_recorded"`
+	RegisteredAt  time.Time                  `json:"registered_at"`
+}
+
+type projectItemView struct {
+	Project string   `json:"project"`
+	Item    itemView `json:"item"`
+}
