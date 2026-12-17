@@ -1,0 +1,352 @@
+package fakegithub
+
+import (
+	"slices"
+	"strings"
+	"time"
+)
+
+// Repo describes a repository's identity and settings.
+type Repo struct {
+	// ID is the GitHub repository number; zero assigns the next free number.
+	ID int64
+	// DefaultBranch is the branch used when none is named; empty means main.
+	DefaultBranch string
+	// Private hides the repository from reads lacking an Authorization header,
+	// which answer 404.
+	Private bool
+	// Heads is called on branch reads from the request goroutine while the
+	// server holds its data lock; it must not call Server setter methods,
+	// which would deadlock. It returns branch names mapped to head commits;
+	// nil or an empty map means the repository has no branches.
+	Heads func() map[string]string
+}
+
+// Issue describes an issue in a repository.
+type Issue struct {
+	// Number is the issue number within its repository.
+	Number int
+	// Title is the issue title shown in issue listings.
+	Title string
+	// State is "open" or "closed"; empty means "open".
+	State string
+	// Labels are the names of labels attached to the issue.
+	Labels []string
+	// CreatedAt and UpdatedAt are when the issue was created and last changed;
+	// an empty CreatedAt reuses the previous issue's value and UpdatedAt means now.
+	CreatedAt, UpdatedAt time.Time
+	// ClosedAt is when the issue was closed; an empty value means now when
+	// closed and is cleared while open.
+	ClosedAt time.Time
+	// ReopenedAt holds reopen times, returned as issue events.
+	ReopenedAt []time.Time
+	// Deleted removes the issue from reads so full comparisons see it as
+	// absent.
+	Deleted bool
+	// TransferredTo is the "owner/repo#number" the issue was transferred to.
+	// When non-empty, issue listings omit the issue and a single-issue read
+	// answers a redirect.
+	TransferredTo string
+}
+
+// PullRequest describes a pull request in a repository.
+type PullRequest struct {
+	// Number is the pull request number within its repository.
+	Number int
+	// Title is the pull request title shown in pull request listings.
+	Title string
+	// Head is the source branch, written as branch or owner:branch.
+	Head string
+	// HeadSHA is the commit at the head of the source branch.
+	HeadSHA string
+	// State is "open" or "closed"; empty means "open".
+	State string
+	// CreatedAt and UpdatedAt are when the pull request was created and last
+	// changed; an empty CreatedAt reuses the previous value and UpdatedAt means now.
+	CreatedAt, UpdatedAt time.Time
+}
+
+// WorkflowRun describes one GitHub Actions workflow run and its jobs.
+type WorkflowRun struct {
+	// ID is the run's GitHub id, used in /actions/runs/{run_id} paths; it is
+	// not the run_number.
+	ID int64
+	// Name is the workflow that produced the run.
+	Name string
+	// Branch is the run's head_branch; empty means the repository's default branch.
+	Branch string
+	// HeadSHA is the commit the run checked out.
+	HeadSHA string
+	// Event triggered the run, usually "push"; empty means "push".
+	Event string
+	// Status is the run's current state, such as "completed".
+	Status string
+	// Conclusion is the run's result, such as "success", when completed.
+	Conclusion string
+	// Attempt is the run attempt number; zero means 1.
+	Attempt int
+	// CreatedAt and StartedAt are when the run was created and started;
+	// an empty CreatedAt reuses the previous value and zero StartedAt means not started.
+	CreatedAt, StartedAt time.Time
+	// UpdatedAt is when the run last changed; empty means now.
+	UpdatedAt time.Time
+	// URL is the run's web address on GitHub.
+	URL string
+	// Jobs are the jobs belonging to the run.
+	Jobs []Job
+}
+
+// Job describes one job of a workflow run.
+type Job struct {
+	// Name is the job name shown in the run's job list.
+	Name string
+	// Status is the job's current state, such as "completed".
+	Status string
+	// Conclusion is the job's result, such as "success", when completed.
+	Conclusion string
+	// StartedAt is when the job started; zero means it has not started.
+	StartedAt time.Time
+	// CompletedAt is when the job finished; zero means it has not finished.
+	CompletedAt time.Time
+}
+
+type comment struct {
+	ID        int64
+	Issue     int
+	Author    string
+	Body      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type repository struct {
+	id            int64
+	name          string
+	defaultBranch string
+	private       bool
+	heads         func() map[string]string
+
+	issues        map[int]Issue
+	comments      map[int][]comment
+	nextCommentID int64
+	pulls         map[int]PullRequest
+	runs          map[int64]WorkflowRun
+}
+
+// Rename renames the repository currently named from to to. The old name
+// redirects to the repository by ID until another repository takes it.
+func (s *Server) Rename(from, to string) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	fromKey := strings.ToLower(from)
+	id, ok := s.byName[fromKey]
+	if !ok {
+		s.t.Fatalf("fakegithub: Rename: project %q has no repository set by SetRepo", from)
+		return
+	}
+	toKey := strings.ToLower(to)
+	if existing, exists := s.byName[toKey]; exists && existing != id {
+		s.t.Fatalf("fakegithub: Rename: project %q already exists", to)
+		return
+	}
+	repo := s.repos[id]
+	delete(s.byName, fromKey)
+	repo.name = to
+	s.byName[toKey] = id
+	delete(s.redirects, toKey)
+	if fromKey != toKey {
+		s.redirects[fromKey] = id
+	}
+}
+
+// SetRepo creates or updates the repository named owner/repo. Calling it again
+// for the current name keeps stored issues, comments, pull requests and runs.
+func (s *Server) SetRepo(project string, r Repo) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	key := strings.ToLower(project)
+	defaultBranch := r.DefaultBranch
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+
+	if id, ok := s.byName[key]; ok {
+		repo := s.repos[id]
+		if r.ID != 0 && r.ID != id {
+			if other, exists := s.repos[r.ID]; exists && other != repo {
+				s.t.Fatalf("fakegithub: SetRepo: repository ID %d is already used by %q", r.ID, other.name)
+				return
+			}
+			delete(s.repos, id)
+			repo.id = r.ID
+			s.repos[r.ID] = repo
+			s.byName[key] = r.ID
+			for name, redirect := range s.redirects {
+				if redirect == id {
+					s.redirects[name] = r.ID
+				}
+			}
+		}
+		repo.name = project
+		repo.defaultBranch = defaultBranch
+		repo.private = r.Private
+		repo.heads = r.Heads
+		return
+	}
+
+	id := r.ID
+	if id == 0 {
+		id = s.nextID
+		for s.repos[id] != nil {
+			id++
+		}
+		s.nextID = id + 1
+	} else if other, exists := s.repos[id]; exists {
+		s.t.Fatalf("fakegithub: SetRepo: repository ID %d is already used by %q", id, other.name)
+		return
+	}
+
+	delete(s.redirects, key)
+	s.byName[key] = id
+	s.repos[id] = &repository{
+		id:            id,
+		name:          project,
+		defaultBranch: defaultBranch,
+		private:       r.Private,
+		heads:         r.Heads,
+		issues:        map[int]Issue{},
+		comments:      map[int][]comment{},
+		pulls:         map[int]PullRequest{},
+		runs:          map[int64]WorkflowRun{},
+	}
+}
+
+// SetIssue stores or replaces the issue with i.Number.
+func (s *Server) SetIssue(project string, i Issue) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetIssue")
+	now := s.now()
+	old, hadOld := repo.issues[i.Number]
+
+	out := cloneIssue(i)
+	if out.State == "" {
+		out.State = "open"
+	}
+	if out.CreatedAt.IsZero() {
+		if hadOld && !old.CreatedAt.IsZero() {
+			out.CreatedAt = old.CreatedAt
+		} else {
+			out.CreatedAt = now
+		}
+	}
+	if out.UpdatedAt.IsZero() {
+		out.UpdatedAt = now
+	}
+	if out.State == "closed" {
+		if out.ClosedAt.IsZero() {
+			if hadOld && !old.ClosedAt.IsZero() {
+				out.ClosedAt = old.ClosedAt
+			} else {
+				out.ClosedAt = now
+			}
+		}
+	} else {
+		out.ClosedAt = time.Time{}
+	}
+	repo.issues[i.Number] = out
+}
+
+// AddComment appends a comment by "commenter" to the given issue.
+func (s *Server) AddComment(project string, issue int, body string) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "AddComment")
+	repo.nextCommentID++
+	now := s.now()
+	c := comment{
+		ID:        repo.nextCommentID,
+		Issue:     issue,
+		Author:    "commenter",
+		Body:      body,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	repo.comments[issue] = append(repo.comments[issue], c)
+}
+
+// SetPullRequest stores or replaces the pull request with p.Number.
+func (s *Server) SetPullRequest(project string, p PullRequest) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetPullRequest")
+	now := s.now()
+	old, hadOld := repo.pulls[p.Number]
+
+	out := p
+	if out.State == "" {
+		out.State = "open"
+	}
+	if out.CreatedAt.IsZero() {
+		if hadOld && !old.CreatedAt.IsZero() {
+			out.CreatedAt = old.CreatedAt
+		} else {
+			out.CreatedAt = now
+		}
+	}
+	if out.UpdatedAt.IsZero() {
+		out.UpdatedAt = now
+	}
+	repo.pulls[p.Number] = out
+}
+
+// SetRun stores or replaces the workflow run with r.ID.
+func (s *Server) SetRun(project string, r WorkflowRun) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "SetRun")
+	now := s.now()
+	old, hadOld := repo.runs[r.ID]
+
+	out := r
+	out.Jobs = slices.Clone(r.Jobs)
+	if out.Event == "" {
+		out.Event = "push"
+	}
+	if out.Attempt == 0 {
+		out.Attempt = 1
+	}
+	if out.CreatedAt.IsZero() {
+		if hadOld && !old.CreatedAt.IsZero() {
+			out.CreatedAt = old.CreatedAt
+		} else {
+			out.CreatedAt = now
+		}
+	}
+	if out.UpdatedAt.IsZero() {
+		out.UpdatedAt = now
+	}
+	repo.runs[r.ID] = out
+}
+
+func (s *Server) repoForSet(project, method string) *repository {
+	id, ok := s.byName[strings.ToLower(project)]
+	if !ok {
+		s.t.Fatalf("fakegithub: %s: project %q has no repository set by SetRepo", method, project)
+		return nil
+	}
+	return s.repos[id]
+}
+
+func cloneIssue(in Issue) Issue {
+	out := in
+	out.Labels = slices.Clone(in.Labels)
+	out.ReopenedAt = slices.Clone(in.ReopenedAt)
+	return out
+}

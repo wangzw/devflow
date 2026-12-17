@@ -56,11 +56,13 @@ func (h *Harness) GitHub() *FakeGitHub
 func (h *Harness) Repo(project string) *SandboxRepo
 func (h *Harness) Session(project, name string) *FakeSession // 生成新标识，同名就是同一个会话恢复
 
+func (g *FakeGitHub) SetRepo(project string, r Repo)
 func (g *FakeGitHub) SetIssue(project string, i Issue)
 func (g *FakeGitHub) AddComment(project string, issue int, body string)
 func (g *FakeGitHub) SetPullRequest(project string, p PullRequest)
 func (g *FakeGitHub) SetRun(project string, r WorkflowRun) // 含各 job 的结果
 func (g *FakeGitHub) Rename(from, to string)
+func (g *FakeGitHub) SetQuota(limit, remaining int, reset time.Time) // 之后每个应答的配额头；没有调用时配额充足
 func (g *FakeGitHub) Fail(f Fault)
 func (g *FakeGitHub) Requests() []Request
 
@@ -275,7 +277,7 @@ flowchart TB
 
 ## 错误与失败语义
 
-- 收到没有建模的请求时，`FakeGitHub` 先记录，由 `Harness` 结束时报告，因为处理请求的协程不能直接结束测试。
+- 收到没有建模的请求时，`FakeGitHub` 先记录，由它登记的清理函数在测试结束时报告，因为处理请求的协程不能直接结束测试。
 - 测试失败时，`Harness` 输出最后的账、通知、异常和 `FakeGitHub` 的请求记录。
 - 时而通过、时而失败的测试按失败处理，不用重试掩盖。
 
