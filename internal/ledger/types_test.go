@@ -42,7 +42,7 @@ func TestChangeDataJSONKeys(t *testing.T) {
 			name:     "ItemUpdatedData",
 			value:    ItemUpdatedData{Fields: []string{"title", "dependencies"}},
 			target:   &ItemUpdatedData{},
-			wantKeys: []string{"fields"},
+			wantKeys: []string{"after", "before", "fields"},
 		},
 	}
 	for _, tc := range cases {
@@ -100,7 +100,7 @@ func TestChangeDataZeroJSON(t *testing.T) {
 		{
 			name:     "ItemUpdatedData",
 			value:    ItemUpdatedData{},
-			wantKeys: []string{"fields"},
+			wantKeys: []string{"after", "before", "fields"},
 		},
 	}
 	for _, tc := range cases {

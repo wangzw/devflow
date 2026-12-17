@@ -226,8 +226,9 @@ type Change struct {
 
 // EventData is the data of event changes.
 type EventData struct {
-	Event      Event `json:"event"`      // event name.
-	Backfilled bool  `json:"backfilled"` // whether the event was backfilled.
+	Event      Event         `json:"event"`          // event name.
+	Backfilled bool          `json:"backfilled"`     // whether the event was backfilled.
+	Item       *ItemSnapshot `json:"item,omitempty"` // item content at creation; present only on created events.
 }
 
 // EventDeletedData is the data of event-deleted changes.
@@ -244,8 +245,15 @@ type DependencyData struct {
 }
 
 // ItemUpdatedData is the data of item-updated changes.
+//
+// Before and After values encode by field name: title as a JSON string, issue
+// and parent as integers or null, owner as a session ID integer or null, and
+// dependencies as a DependencySnapshot array ordered by on, until and blocks,
+// or [] when there are none.
 type ItemUpdatedData struct {
-	Fields []string `json:"fields"` // ledger.update field names; includes dependencies when dependencies changed
+	Fields []string                   `json:"fields"` // changed field names in title, issue, parent, owner, dependencies order.
+	Before map[string]json.RawMessage `json:"before"` // previous values of changed fields.
+	After  map[string]json.RawMessage `json:"after"`  // new values of changed fields.
 }
 
 // Service is the ledger's in-process interface. Methods that take a tx join the
