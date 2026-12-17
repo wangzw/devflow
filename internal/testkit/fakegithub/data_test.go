@@ -2,6 +2,7 @@ package fakegithub
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -415,6 +416,171 @@ func TestAddComment(t *testing.T) {
 	third := comments["2"]
 	if len(third) != 1 || third[0].ID != 3 || third[0].Body != "third" {
 		t.Errorf("comments on issue 2 = %+v", third)
+	}
+}
+
+// TestAddCommentAdvancesOwnerUpdatedAt checks that comments advance the owner's updated time so it appears in since reads.
+func TestAddCommentAdvancesOwnerUpdatedAt(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 4, 2, 10, 0, 0, 0, time.UTC)
+	clk := newTestClock(base)
+	s := New(t, clk.Now)
+	registerInspect(s)
+	s.SetRepo("acme/repo", Repo{ID: 1})
+	s.SetIssue("acme/repo", Issue{Number: 1, Title: "issue", CreatedAt: base, UpdatedAt: base})
+	s.SetPullRequest("acme/repo", PullRequest{
+		Number:    2,
+		Title:     "pr",
+		Head:      "topic",
+		HeadSHA:   "sha",
+		CreatedAt: base,
+		UpdatedAt: base,
+	})
+
+	issueCommentAt := clk.Advance(5 * time.Minute)
+	s.AddComment("acme/repo", 1, "issue comment")
+	snap := getState(t, s, "acme/repo")
+	if !snap.Issues["1"].UpdatedAt.Equal(issueCommentAt) {
+		t.Errorf("issue updated_at after comment = %v, want %v", snap.Issues["1"].UpdatedAt, issueCommentAt)
+	}
+	if !snap.Pulls["2"].UpdatedAt.Equal(base) {
+		t.Errorf("untouched PR updated_at = %v, want %v", snap.Pulls["2"].UpdatedAt, base)
+	}
+
+	queryAt := func(t *testing.T, at time.Time) []int {
+		t.Helper()
+		q := url.Values{
+			"state":     {"all"},
+			"sort":      {"updated"},
+			"direction": {"asc"},
+			"since":     {at.Format(time.RFC3339)},
+		}
+		resp, body := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues?"+q.Encode(), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("issues since %v: status = %d, want 200 (body %s)", at, resp.StatusCode, body)
+		}
+		return issuesNumbers(t, "issues since", decodeIssuesArray(t, "issues since", body))
+	}
+	if got := queryAt(t, issueCommentAt); len(got) != 1 || got[0] != 1 {
+		t.Errorf("issues since issue comment = %v, want [1]", got)
+	}
+	q := url.Values{"state": {"all"}, "sort": {"updated"}, "direction": {"asc"}, "since": {issueCommentAt.Format(time.RFC3339)}}
+	resp, body := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues?"+q.Encode(), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("issues since issue comment: status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	issueItems := decodeIssuesArray(t, "issues since issue comment", body)
+	if got := issuesTime(t, "issue item updated_at", issueItems[0]["updated_at"]); !got.Equal(issueCommentAt) {
+		t.Errorf("issue item updated_at = %v, want %v", got, issueCommentAt)
+	}
+
+	prCommentAt := clk.Advance(5 * time.Minute)
+	s.AddComment("acme/repo", 2, "pr comment")
+	snap = getState(t, s, "acme/repo")
+	if !snap.Pulls["2"].UpdatedAt.Equal(prCommentAt) {
+		t.Errorf("PR updated_at after comment = %v, want %v", snap.Pulls["2"].UpdatedAt, prCommentAt)
+	}
+	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues?state=all&sort=updated&direction=asc&since="+url.QueryEscape(prCommentAt.Format(time.RFC3339)), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("issues since PR comment: status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	items := decodeIssuesArray(t, "issues since PR comment", body)
+	if got := issuesNumbers(t, "issues since PR comment", items); len(got) != 1 || got[0] != 2 {
+		t.Fatalf("issues since PR comment numbers = %v, want [2]", got)
+	}
+	assertIssuesFields(t, "incremental PR item", items[0], issueFieldsWanted("pull_request")...)
+	if got := issuesTime(t, "incremental PR updated_at", items[0]["updated_at"]); !got.Equal(prCommentAt) {
+		t.Errorf("incremental PR updated_at = %v, want %v", got, prCommentAt)
+	}
+	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/pulls?state=all&sort=updated&direction=asc", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pulls after comment: status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	pullItems := decodePullsArray(t, "pulls after comment", body)
+	if len(pullItems) != 1 || pullsInt(t, "pulls after comment number", pullItems[0]["number"]) != 2 {
+		t.Fatalf("pulls after comment = %v, want only PR 2", pullItems)
+	}
+	if got := pullsTime(t, "PR item updated_at", pullItems[0]["updated_at"]); !got.Equal(prCommentAt) {
+		t.Errorf("PR item updated_at = %v, want %v", got, prCommentAt)
+	}
+	if got := queryAt(t, prCommentAt.Add(time.Second)); len(got) != 0 {
+		t.Errorf("issues since after all comments = %v, want []", got)
+	}
+}
+
+// TestIssueAndPullRequestNumberConflicts checks that assigning a number in use by the other kind fails the test immediately.
+func TestIssueAndPullRequestNumberConflicts(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		setup      func(s *Server)
+		conflict   func(s *Server)
+		checkState func(t *testing.T, snap stateSnapshot)
+		wants      []string
+	}{
+		{
+			name: "pull request over issue",
+			setup: func(s *Server) {
+				s.SetIssue("acme/repo", Issue{Number: 7, Title: "issue"})
+			},
+			conflict: func(s *Server) {
+				s.SetPullRequest("acme/repo", PullRequest{Number: 7, Title: "pr", Head: "topic", HeadSHA: "sha"})
+			},
+			checkState: func(t *testing.T, snap stateSnapshot) {
+				t.Helper()
+				if _, exists := snap.Issues["7"]; !exists {
+					t.Errorf("issue 7 missing after rejected PR set: %+v", snap.Issues)
+				}
+				if _, exists := snap.Pulls["7"]; exists {
+					t.Errorf("rejected PR 7 was stored: %+v", snap.Pulls)
+				}
+			},
+			wants: []string{"SetPullRequest", "pull request 7", "issue", "acme/repo"},
+		},
+		{
+			name: "issue over pull request",
+			setup: func(s *Server) {
+				s.SetPullRequest("acme/repo", PullRequest{Number: 5, Title: "pr", Head: "topic", HeadSHA: "sha"})
+			},
+			conflict: func(s *Server) {
+				s.SetIssue("acme/repo", Issue{Number: 5, Title: "issue"})
+			},
+			checkState: func(t *testing.T, snap stateSnapshot) {
+				t.Helper()
+				if _, exists := snap.Pulls["5"]; !exists {
+					t.Errorf("PR 5 missing after rejected issue set: %+v", snap.Pulls)
+				}
+				if _, exists := snap.Issues["5"]; exists {
+					t.Errorf("rejected issue 5 was stored: %+v", snap.Issues)
+				}
+			},
+			wants: []string{"SetIssue", "issue 5", "pull request", "acme/repo"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tb := newRecordingTB(t)
+			s := New(tb, nil)
+			registerInspect(s)
+			s.SetRepo("acme/repo", Repo{ID: 1})
+			tc.setup(s)
+			if callAndWait(func() { tc.conflict(s) }) {
+				t.Fatalf("%s returned normally, want immediate failure", tc.name)
+			}
+			if !tb.hasFailed() {
+				t.Fatalf("%s did not fail the test", tc.name)
+			}
+			joined := strings.Join(tb.messagesCopy(), "\n")
+			for _, want := range tc.wants {
+				if !strings.Contains(joined, want) {
+					t.Errorf("%s failure message %q does not mention %q", tc.name, joined, want)
+				}
+			}
+			tc.checkState(t, getState(t, s, "acme/repo"))
+			tb.runCleanups()
+		})
 	}
 }
 

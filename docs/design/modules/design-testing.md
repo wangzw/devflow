@@ -59,12 +59,14 @@ func (h *Harness) Session(project, name string) *FakeSession // 生成新标识�
 func (g *FakeGitHub) SetRepo(project string, r Repo)
 func (g *FakeGitHub) SetIssue(project string, i Issue)
 func (g *FakeGitHub) AddComment(project string, issue int, body string)
+func (g *FakeGitHub) EditComment(project string, issue, n int, body string) // 改 issue 的第 n 条评论，从 1 数起；只更新内容和更新时间
 func (g *FakeGitHub) SetPullRequest(project string, p PullRequest)
 func (g *FakeGitHub) SetRun(project string, r WorkflowRun) // 含各 job 的结果
 func (g *FakeGitHub) Rename(from, to string)
 func (g *FakeGitHub) SetQuota(limit, remaining int, reset time.Time) // 之后每个应答的配额头；没有调用时配额充足
 func (g *FakeGitHub) Fail(f Fault)
 func (g *FakeGitHub) Requests() []Request
+func (g *FakeGitHub) RequestNotification() <-chan struct{} // 下一个请求记录之后关闭
 
 func (r *SandboxRepo) Clone(dir string) string            // 再建一个克隆
 func (r *SandboxRepo) Worktree(clone, branch string) string

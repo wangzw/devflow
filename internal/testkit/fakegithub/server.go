@@ -48,6 +48,7 @@ type Server struct {
 	stateMu         sync.Mutex
 	requests        []Request
 	requestsChanged chan struct{}
+	failures        []string
 	quotaSet        bool
 	quotaLimit      int
 	quotaRemaining  int
@@ -141,8 +142,8 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 }
 
 // New starts a fake GitHub server on a random 127.0.0.1 port. now supplies
-// the current time; nil uses the real clock. The server is closed and
-// unmodelled requests are reported from a cleanup function registered on t.
+// the current time; nil uses the real clock. The server is closed and recorded
+// failures and unmodelled requests are reported from a cleanup registered on t.
 func New(t testing.TB, now func() time.Time) *Server {
 	if now == nil {
 		now = time.Now
@@ -176,7 +177,7 @@ func New(t testing.TB, now func() time.Time) *Server {
 
 	t.Cleanup(func() {
 		s.close()
-		s.reportUnmodelled()
+		s.reportFailures()
 	})
 	return s
 }
@@ -278,6 +279,12 @@ func (s *Server) recordRequest(req *http.Request, modelled bool) int {
 	return idx
 }
 
+// RequestNotification returns a channel that is closed after the next request
+// is recorded.
+func (s *Server) RequestNotification() <-chan struct{} {
+	return s.requestNotification()
+}
+
 // requestNotification returns a channel that is closed after the next request
 // is recorded.
 func (s *Server) requestNotification() <-chan struct{} {
@@ -324,8 +331,17 @@ func (s *Server) close() {
 	})
 }
 
-func (s *Server) reportUnmodelled() {
+func (s *Server) recordFailure(format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
 	s.stateMu.Lock()
+	s.failures = append(s.failures, message)
+	s.stateMu.Unlock()
+}
+
+func (s *Server) reportFailures() {
+	s.stateMu.Lock()
+	failures := append([]string(nil), s.failures...)
+	s.failures = nil
 	var lines []string
 	for _, req := range s.requests {
 		if !req.Modelled {
@@ -337,6 +353,9 @@ func (s *Server) reportUnmodelled() {
 		}
 	}
 	s.stateMu.Unlock()
+	for _, message := range failures {
+		s.t.Errorf("%s", message)
+	}
 	if len(lines) > 0 {
 		s.t.Errorf("fakegithub: received unmodelled requests:\n%s", strings.Join(lines, "\n"))
 	}
@@ -472,7 +491,7 @@ func (s *Server) buildReply(req *http.Request, rp reply, watch *pageWatch) respo
 }
 
 func (s *Server) encodeError(err error) response {
-	s.t.Errorf("fakegithub: encode response: %v", err)
+	s.recordFailure("fakegithub: encode response: %v", err)
 	return errorResponse(http.StatusInternalServerError, "Internal Server Error")
 }
 

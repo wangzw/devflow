@@ -709,7 +709,7 @@ func TestConcurrentSetAndRequests(t *testing.T) {
 			s.SetRepo("acme/repo", Repo{ID: 1, DefaultBranch: "main"})
 			s.SetIssue("acme/repo", Issue{Number: i%5 + 1, Title: fmt.Sprintf("issue %d", i)})
 			s.AddComment("acme/repo", i%5+1, fmt.Sprintf("comment %d", i))
-			s.SetPullRequest("acme/repo", PullRequest{Number: i%3 + 1, Title: "pr", Head: "branch"})
+			s.SetPullRequest("acme/repo", PullRequest{Number: i%3 + 6, Title: "pr", Head: "branch"})
 			s.SetRun("acme/repo", WorkflowRun{ID: int64(i%4 + 1), Name: "run", Jobs: []Job{{Name: "job"}}})
 			clk.Advance(time.Second)
 		}
