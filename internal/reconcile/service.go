@@ -16,7 +16,6 @@ import (
 var _ Service = (*service)(nil)
 
 type service struct {
-	Service
 	db       *gorm.DB
 	clock    clock.Clock
 	rules    string

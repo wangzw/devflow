@@ -124,26 +124,6 @@ func (r anomalyRow) itemID() ledger.ItemID {
 	return ledger.ItemID(*r.ItemID)
 }
 
-func (r anomalyRow) candidate() (candidate, error) {
-	tell, err := decodeTell(r.Tell)
-	if err != nil {
-		return candidate{}, err
-	}
-	basis, err := decodeBasis(r.Basis)
-	if err != nil {
-		return candidate{}, err
-	}
-	return candidate{
-		candidateKey: candidateKey{Kind: r.Kind, Key: r.Key},
-		Project:      r.ProjectID,
-		Item:         r.itemID(),
-		Tell:         tell,
-		Basis:        basis.Basis,
-		Tips:         basis.Tips,
-		Text:         r.Text,
-	}, nil
-}
-
 func (r anomalyRow) anomaly() Anomaly {
 	var item *ledger.ItemID
 	if r.ItemID != nil {
@@ -158,15 +138,4 @@ func (r anomalyRow) anomaly() Anomaly {
 		Text:    r.Text,
 		Since:   r.Since,
 	}
-}
-
-func (r anomalyRow) dismissedBasisValue() (*storedBasis, error) {
-	if r.DismissedBasis == nil {
-		return nil, nil
-	}
-	basis, err := decodeBasis(*r.DismissedBasis)
-	if err != nil {
-		return nil, err
-	}
-	return &basis, nil
 }
