@@ -9,7 +9,7 @@
 - 定义时钟接口，给生产代码提供真实时钟，给测试提供手动推进的时钟。
 - 提供 `FakeGitHub`，保存测试设定的 issue、评论、PR 和 CI，记录收到的每个请求，并能模拟故障。
 - 提供 `SandboxRepo`，用真实 git 建立远端、几个克隆和 worktree，模拟落地、强制更新和直接推送。
-- 提供 `FakeSession`，作为 MCP 客户端带着请求头调用工具和等待[通知](../../glossary.md)。
+- 提供 `FakeSession`，作为 MCP 客户端带着请求头调用工具，包括查询[通知](../../glossary.md)。
 - 提供 `Harness`，装配服务的全部或一部分，能中断之后用同一个数据目录重新启动。
 - 用测试保证模块之间的依赖方向，以及服务对 GitHub 和用户的仓库只读。
 - 规定启动脚本和规则文件的测试、会话的评测和验收各用什么办法。
@@ -54,7 +54,7 @@ func (h *Harness) Settle()             // 等到没有可以立即处理的变�
 func (h *Harness) Clock() *ManualClock
 func (h *Harness) GitHub() *FakeGitHub
 func (h *Harness) Repo(project string) *SandboxRepo
-func (h *Harness) Session(project, name string) *FakeSession // 生成新标识，同名就是同一个会话恢复
+func (h *Harness) Session(project, name string) *FakeSession // 生成新标识，同名就是同一个会话恢复，登记时写明接替
 
 func (g *FakeGitHub) SetRepo(project string, r Repo)
 func (g *FakeGitHub) SetIssue(project string, i Issue)
@@ -75,8 +75,8 @@ func (r *SandboxRepo) ResetTarget(commit string)          // 强制更新
 func (r *SandboxRepo) Break()                             // 远端不可读，再次调用恢复
 
 func (s *FakeSession) Call(tool string, args any) Result
-func (s *FakeSession) Watch(after int64) *Watch           // 不阻塞测试
-func (s *FakeSession) Exit()                              // 断开全部连接
+func (s *FakeSession) Notifications(after int64) NotificationList // 查询一次，立即返回
+func (s *FakeSession) Exit()                              // 断开全部连接，之后不再调用
 ```
 
 `Settle` 和时钟一起代替等待：测试推进时钟，再等全部后台工作处理完，不使用 `time.Sleep`。各模块后台工作的执行者提供 `Idle`，`Settle` 用它判断是否处理完。它只报告状态，不改变服务的行为。
@@ -85,7 +85,7 @@ func (s *FakeSession) Exit()                              // 断开全部连接
 
 `SandboxRepo` 的 `origin` 写成 GitHub 的地址，由测试专用的 git 配置用 `url.<目录>.insteadOf` 指到本地的裸仓库，登记项目和抓取走的代码与生产相同。读取远端地址要用 `git config --get remote.origin.url`，`git remote get-url` 返回的是改写之后的目录。提交使用固定的作者和时间，同样的步骤得到同样的提交编号。`gh` 由一个只输出固定凭据的程序代替。
 
-`FakeSession` 收到通知只记录，不自动行动，接着做什么由测试决定。
+`FakeSession` 不自己定时查询，也不自动行动，什么时候查询、接着做什么由测试决定。
 
 ## 依赖
 
@@ -126,9 +126,9 @@ flowchart TB
 |---|---|
 | L0 规则 | 当前状态、依赖是否满足、一个事件发给谁、一种情况算不算异常、说明之后还提不提出 |
 | L1 组件 | 一次登记或一次观察从输入到数据库的全部结果，变化怎样变成通知，读不到外部系统，事务的边界 |
-| L2 接口 | 工具的参数、返回和错误，会话的接替，等待通知的返回、替换和断开，Dashboard |
+| L2 接口 | 工具的参数、返回和错误，会话的在线和接替，查询通知的范围、上限和空列表，Dashboard |
 | L3 进程 | 单例锁、配置、监听地址、停止与崩溃、升级和数据损坏 |
-| 脚本测试 | 启动脚本给出的环境变量和命令行参数，MCP 配置引用的变量脚本都已设定，服务没有运行、角色写错、新启动没有写会话名时报错；会话名有空格和中文；恢复时把会话名或会话编号原样交给 Claude Code |
+| 脚本测试 | 启动脚本给出的环境变量和命令行参数，MCP 配置引用的变量脚本都已设定，服务没有运行、角色写错、新启动没有写会话名时报错；会话名有空格和中文；恢复时把会话名或会话编号原样交给 Claude Code；角色说明只在恢复时写明接替原来的名字，加了 `--fork-session` 的不写 |
 | 评测 | 会话在一种开局下做了什么，次序对不对，有没有做不该做的 |
 | 验收 | 各个旅程，以及只有真实的 Claude Code、merge-train 和 GitHub 才能说明的行为 |
 
@@ -141,7 +141,7 @@ flowchart TB
 1. 测试用只装配到 `ledger` 为止的 `Harness` 启动服务，`SandboxRepo.Land` 使合并段进入目标分支，再推进一个观察间隔。账上多了单元 12 的落地，账的变化多了“落地”和“单元 15 的依赖满足”两条，通知表仍是空的。这就是落地已登记、通知还没处理时崩溃留下的数据库。
 2. `Kill` 之后用同一个数据目录启动完整的服务。`notify` 从自己的处理位置继续，在两个事务里各保存一条通知，名单都是 engineer-1。
 3. 再次 `Kill` 并启动。处理位置已经前移，通知表不变。
-4. engineer-1 不带编号等待，立即得到两条，次序与变化的次序相同；账上单元 12 只有一条落地。
+4. engineer-1 不带编号查询，得到两条，次序与变化的次序相同；账上单元 12 只有一条落地。
 
 ### 随机组合
 
@@ -182,7 +182,7 @@ flowchart TB
 | L1 | 任务关闭 issue 之后服务停止，用户重开 issue，服务恢复之后登记完成 | 立即核对提出 `issue-reopened`，没有 `issue-left-open` |
 | L1 | 任务重新开始，它的单元再次结束，没有关 issue 就登记完成 | 立即核对提出 `issue-left-open`，没有 `issue-reopened` |
 | L1 | 一个项目的立即观察一直不返回 | 其他项目照常核对，没有服务停过的记录 |
-| L3 | 破坏 `state.db` 的内容之后启动；移走它和 WAL 再启动，会话带着以前较大的通知编号等待 | 前一次拒绝启动，写明文件的位置，文件不变；后一次账是空的，重新登记项目和名字之后，会话收到 1 号通知 |
+| L3 | 破坏 `state.db` 的内容之后启动；移走它和 WAL 再启动，会话带着以前较大的通知编号查询 | 前一次拒绝启动，写明文件的位置，文件不变；后一次账是空的，重新登记项目和名字之后，会话收到 1 号通知 |
 | L3 | 数据库的迁移记录里多一个程序不认识的文件 | 拒绝启动，写明要用新版本，数据库不变 |
 
 ### 故障注入
@@ -198,7 +198,7 @@ flowchart TB
 | 模块之间崩溃 | 先只装配到上游模块，写入变化之后装配完整的服务 | 没有丢失，也没有两份结果 |
 | 进程被杀 | L3 在连续登记时随机选时刻发送 `SIGKILL` | 已经返回成功的登记都在，重新启动正常 |
 | 迁移中途失败 | 测试专用的几个迁移文件，其中一个的第二个语句不合法 | 写明是哪个文件，它没有留下任何内容；改正之后从它继续，前面的不重做，原来的条目和事件都在 |
-| 会话断开、服务停止时有等待 | `FakeSession.Exit`、`Harness.Stop` | 等待立即结束，同名的登记随即能接替，停止不超过排空时限 |
+| 登记还在等抓取时，会话断开或服务停止 | 远端一直不应答，`FakeSession.Exit`、`Harness.Stop` | 调用立即结束，账没有改变，停止不超过排空时限 |
 | 电脑休眠 | 手动时钟一次前进几小时 | 中间的时段不计入时限 |
 
 ### 只读的检查
@@ -211,7 +211,7 @@ flowchart TB
 
 ### 性能
 
-在 1 万个条目、10 万个事件的账上测量[性能目标](../architecture.md#性能与容量目标)里的查询，在 L2 测量从登记到等待返回的时间。
+在 1 万个条目、10 万个事件的账上测量[性能目标](../architecture.md#性能与容量目标)里的查询，在 L2 测量从登记到能查询到通知的时间。
 
 ### 评测
 
@@ -221,7 +221,7 @@ flowchart TB
 
 ### 验收
 
-在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：等待的调用转到后台之后叫醒空闲的会话；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和子 agent 的调用；电脑休眠和服务停几小时之后，会话自己恢复等待；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己登记原来的名字并开始等待。
+在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和子 agent 的调用，以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
 
 ### 覆盖映射
 
@@ -247,8 +247,8 @@ flowchart TB
 | 通知的保存与内容 | L1 | REQ-notice-011、REQ-notice-020、REQ-notice-021、REQ-notice-022、REQ-notice-023、REQ-notice-024、REQ-notice-028 |
 | 异常的提出、消失与说明 | L1 | REQ-reconcile-001、REQ-reconcile-002、REQ-reconcile-003、REQ-reconcile-004、REQ-reconcile-016、REQ-reconcile-017、REQ-reconcile-018、REQ-reconcile-031、REQ-reconcile-032、REQ-reconcile-033、REQ-reconcile-035、REQ-reconcile-040 |
 | 查询与条目的写法 | L2 | REQ-ledger-035、REQ-ledger-036、REQ-ledger-037、REQ-ledger-038、REQ-ledger-040、REQ-ledger-041、REQ-ledger-043、REQ-reconcile-034 |
-| 会话的识别、登记与改名 | L2 | REQ-session-001、REQ-session-003、REQ-session-004、REQ-session-005、REQ-session-006、REQ-session-007、REQ-session-008、REQ-session-009、REQ-session-010、REQ-session-011、REQ-session-014、REQ-session-019、REQ-session-020、REQ-operations-012 |
-| 等待通知 | L2 | REQ-notice-025、REQ-notice-026、REQ-notice-027、REQ-notice-029、REQ-notice-030 |
+| 会话的识别、登记与改名 | L2 | REQ-session-001、REQ-session-003、REQ-session-004、REQ-session-005、REQ-session-006、REQ-session-007、REQ-session-008、REQ-session-009、REQ-session-010、REQ-session-011、REQ-session-014、REQ-session-019、REQ-session-020、REQ-session-021、REQ-operations-012 |
+| 查询通知 | L2 | REQ-notice-001、REQ-notice-025、REQ-notice-026、REQ-notice-027、REQ-notice-030 |
 | 几个项目同时使用 | L2 | REQ-operations-002 |
 | Dashboard 的数据 | L2 | REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-006、REQ-dashboard-008、REQ-dashboard-009、REQ-dashboard-010、REQ-dashboard-011、REQ-dashboard-012、REQ-dashboard-013、REQ-dashboard-014、REQ-dashboard-015、REQ-dashboard-016、REQ-operations-019 |
 | Dashboard 的页面 | L2 | REQ-dashboard-001、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-017 |
@@ -256,10 +256,10 @@ flowchart TB
 | 停止、重启与崩溃 | L3 | REQ-operations-003、REQ-operations-015、REQ-operations-016、REQ-operations-017 |
 | 升级与数据损坏 | L3 | REQ-operations-024、REQ-operations-029 |
 | 启动脚本 | 脚本测试 | REQ-session-015、REQ-session-016 |
-| 启动、恢复与压缩上下文 | 评测 | REQ-session-017、REQ-session-018、REQ-workflow-004、REQ-workflow-005、REQ-workflow-006、REQ-workflow-007、REQ-workflow-008、REQ-workflow-009 |
+| 启动、恢复与压缩上下文 | 评测 | REQ-session-017、REQ-session-018、REQ-workflow-004、REQ-workflow-005、REQ-workflow-006、REQ-workflow-007、REQ-workflow-008、REQ-workflow-009、REQ-workflow-040、REQ-workflow-041 |
 | 拆解与建立条目 | 评测 | REQ-workflow-001、REQ-workflow-002、REQ-workflow-003、REQ-workflow-012、REQ-architect-001、REQ-architect-003、REQ-architect-004 |
 | 动作的次序与 issue 状态 | 评测 | REQ-workflow-010、REQ-workflow-011、REQ-workflow-013、REQ-workflow-015、REQ-workflow-016、REQ-workflow-018、REQ-workflow-019 |
-| 收到通知与异常 | 评测 | REQ-workflow-020、REQ-workflow-021、REQ-workflow-022、REQ-workflow-023、REQ-workflow-024、REQ-workflow-025、REQ-workflow-026、REQ-workflow-039 |
+| 收到通知与异常 | 评测 | REQ-workflow-020、REQ-workflow-022、REQ-workflow-023、REQ-workflow-024、REQ-workflow-025、REQ-workflow-026、REQ-workflow-039、REQ-workflow-043、REQ-workflow-044 |
 | 待定事项与决策 | 评测 | REQ-workflow-027、REQ-workflow-028、REQ-workflow-029、REQ-workflow-030 |
 | 服务停着时的工作 | 评测 | REQ-workflow-031、REQ-workflow-032 |
 | architect 的计划、派发与答复 | 评测 | REQ-architect-005、REQ-architect-006、REQ-architect-007、REQ-architect-008、REQ-architect-009、REQ-architect-010、REQ-architect-011、REQ-architect-012、REQ-architect-013、REQ-architect-014、REQ-architect-015 |
@@ -270,7 +270,7 @@ flowchart TB
 | engineer 的送审与返工 | 评测 | REQ-engineer-012、REQ-engineer-013、REQ-engineer-015、REQ-engineer-016、REQ-engineer-017、REQ-engineer-018 |
 | engineer 的上车、落地与失败 | 评测 | REQ-engineer-019、REQ-engineer-021、REQ-engineer-022、REQ-engineer-023、REQ-engineer-024、REQ-engineer-025、REQ-engineer-026、REQ-engineer-027、REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031 |
 | engineer 的依赖变化、撤回与换人 | 评测 | REQ-engineer-032、REQ-engineer-033、REQ-engineer-034、REQ-engineer-035、REQ-engineer-036、REQ-engineer-037、REQ-engineer-038、REQ-engineer-039、REQ-engineer-040、REQ-engineer-041 |
-| 叫醒会话、名字与上下文 | 验收 | REQ-session-002、REQ-session-012、REQ-session-013、REQ-notice-001 |
+| 空闲时的定时查询、名字与上下文 | 验收 | REQ-session-002、REQ-session-012、REQ-session-013、REQ-workflow-042 |
 | 安装和更新 skill | 验收 | REQ-workflow-038 |
 
 各旅程的端到端测试都在验收这一层。

@@ -4,7 +4,7 @@
 
 ## 会话与服务的交互
 
-- [有通知就让等待的调用返回](adr-watch-returns.md)
+- [会话定时查询通知](adr-notify-polling.md)
 - [会话用标识认出，用名字接回身份](adr-session-key-and-name.md)
 
 ## 落地

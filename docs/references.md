@@ -8,6 +8,7 @@
 | REF-claude-code-mcp | Connect Claude Code to tools via MCP | Claude Code 的官方文档，说明 MCP 服务的配置、请求头里的环境变量、调用的时限，以及长时间的调用怎样转到后台 | https://code.claude.com/docs/en/mcp | 2026-12-16 查阅 |
 | REF-claude-code-cli | CLI reference | Claude Code 的官方文档，说明启动和恢复会话的命令行参数，包括 `--name` 和 `--resume` | https://code.claude.com/docs/en/cli-reference | 2026-12-16 查阅 |
 | REF-claude-code-sessions | Manage sessions | Claude Code 的官方文档，说明怎样命名、恢复和清空会话，以及重名和隔了很久再恢复时的表现 | https://code.claude.com/docs/en/sessions | 2026-12-16 查阅 |
+| REF-claude-code-scheduled-tasks | Run prompts on a schedule | Claude Code 的官方文档，说明会话内的定时任务怎样建立和触发、恢复会话时怎样还原，以及多久到期 | https://code.claude.com/docs/en/scheduled-tasks | 2026-12-17 查阅 |
 | REF-claude-code-messaging | Message your other Claude Code sessions | Claude Code 的官方文档，说明本机会话之间怎样列出和发送消息，以及收到的消息什么时候要由用户批准 | https://code.claude.com/docs/en/cross-session-messaging | 2026-12-16 查阅 |
 | REF-github-cli | GitHub CLI manual | GitHub 命令行工具 `gh` 的手册，包括登录和取得凭据的 `gh auth token` | https://cli.github.com/manual | 2.87.3 |
 | REF-github-ssh-443 | Using SSH over the HTTPS port | GitHub 的官方文档，说明 22 端口不通时怎样让 SSH 走 443 端口，用的主机名是 `ssh.github.com` | https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port | 2026-12-16 查阅 |

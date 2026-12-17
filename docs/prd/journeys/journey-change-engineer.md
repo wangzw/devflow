@@ -6,7 +6,7 @@ architect [会话](../../glossary.md)，决定换人；两个 engineer 会话，
 
 ## 前置条件
 
-单元 12 由 engineer-1 实施，正在进行，登记过工作分支；engineer-2 已登记会话名并在等待通知。
+单元 12 由 engineer-1 实施，正在进行，登记过工作分支；engineer-2 已登记会话名，现在空闲。
 
 ## 步骤
 

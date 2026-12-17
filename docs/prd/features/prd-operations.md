@@ -221,7 +221,7 @@
 
 - GitHub：读取 issue、评论、PR、目标分支和 CI 的情况，使用本机已有的登录。
 - 本机的 git 仓库：读取提交、分支和 worktree。
-- Claude Code 会话：登记、查询和等待通知。
+- Claude Code 会话：登记，查询账和通知。
 
 ## 约束
 

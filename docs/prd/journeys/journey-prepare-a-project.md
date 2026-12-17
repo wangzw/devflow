@@ -14,8 +14,8 @@
 2. 用户启动服务，打开 Dashboard，看到没有[项目](../../glossary.md)。
 3. 用户给出克隆的路径登记项目，得到项目名 `example/app` 和目标分支，目标分支是 GitHub 的默认分支。
 4. 用户在克隆的目录里用启动脚本启动 architect-a。
-5. architect-a 自己登记会话名，与用户确认预授权，然后等待通知。
-6. 用户在另一个 worktree 里启动 engineer-1，它同样登记并等待通知。
+5. architect-a 自己登记会话名，与用户确认预授权，然后查询通知。
+6. 用户在另一个 worktree 里启动 engineer-1，它同样登记并查询通知。
 7. 用户在 Dashboard 上看到项目和两个会话。
 
 ## 结果

@@ -61,7 +61,7 @@ block-beta
 |---|---|---|
 | 会话退出或压缩上下文之后，别人要知道它做到哪里 | 会话登记事件，当前状态由事件推导 | [ledger](modules/design-ledger.md) |
 | 会话恢复之后要接着负责原来的条目 | 名字代表身份，标识只说明这次调用来自谁（[ADR-session-key-and-name](../adr/adr-session-key-and-name.md)） | [session](modules/design-session.md) |
-| 空闲的会话要在事情发生时醒来 | 会话开着一个等待的调用，有通知就让它返回（[ADR-watch-returns](../adr/adr-watch-returns.md)） | [notify](modules/design-notify.md) |
+| 空闲的会话要得知发生的事 | 通知先保存下来，会话定时用最后收到的编号来查询（[ADR-notify-polling](../adr/adr-notify-polling.md)） | [notify](modules/design-notify.md)、[skill](modules/design-skill.md#查询通知) |
 | 落地不能依赖某个会话在场 | 服务观察目标分支，登记过的合并段末端进入目标分支就登记落地（[ADR-landing-from-target](../adr/adr-landing-from-target.md)） | [ledger](modules/design-ledger.md)、[external](modules/design-external.md) |
 | 服务随时可能停止，通知不能丢 | 变化先写进数据库，处理位置与处理结果在同一个事务里提交 | 数据流、数据一致性与事务边界 |
 | 会话会漏做、做错或停住 | 定时把外部情况、账和规则文件相互比对，提出异常 | [reconcile](modules/design-reconcile.md) |
@@ -86,7 +86,7 @@ graph TD
 
 箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一访问 GitHub 和 git 的模块（REQ-operations-005）。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
 
-上层需要下层的数据时直接调用；下层发生的变化由上层自己来取，下层不调用上层。下层需要上层的信息时，接口由下层定义，`host` 在装配时注入：`session` 要知道某个会话是否还在等待通知，由 `notify` 告诉它。
+上层需要下层的数据时直接调用；下层发生的变化由上层自己来取，下层不调用上层。
 
 ## 逻辑部署架构
 
@@ -127,7 +127,6 @@ graph TD
 | `external` | 立即观察 | `reconcile` | 不等下一轮，马上重新读取一个项目 |
 | `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目 |
 | `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻 |
-| `notify` | 是否在等待通知 | `session`，由 `host` 注入 | 重名登记时，判断先登记的会话还在不在 |
 | `ledger` | 查询账 | `notify`、`reconcile`、`dashboard` | 条目和推导出来的当前状态、事件、依赖是否满足、待定事项、决策、统计信息 |
 | `ledger` | 账的变化 | `notify`、`reconcile` | 登记的事件、依赖变为满足或不满足、任务的单元全部结束、待定事项有结果，按次序读取 |
 | `ledger` | 提交属于哪个单元 | `notify`、`reconcile` | 由登记过的合并段和落地提交得出 |
@@ -149,7 +148,6 @@ sequenceDiagram
     participant N as notify
     participant E as engineer-1
     participant R as reconcile
-    E->>N: notify.watch，带上最后收到的编号
     X->>G: 查询远端，目标分支有变化时抓取
     X->>X: 同一事务：更新外部情况，追加“目标分支移动”
     X-->>L: 唤醒
@@ -157,9 +155,10 @@ sequenceDiagram
     L->>L: 同一事务：登记 landed、用时，追加账的变化
     L-->>N: 唤醒
     N->>N: 同一事务：查表、保存通知和名单、前移处理位置
-    N-->>E: 调用返回：单元落地
     L-->>R: 唤醒
     R->>R: 下一轮核对时，分支和 issue 还没有清理
+    E->>N: 下一次查询：notify.list，带上最后收到的编号
+    N-->>E: 立即返回：单元落地
     Note over R: 超过宽限时间仍没有清理才提出异常
 ```
 
@@ -182,7 +181,7 @@ flowchart LR
     rules["rules.yaml"] --> check
     check --> anomalies["异常清单"]
     anomalies -->|新出现的| notifications
-    notifications --> watch["notify.watch 返回"]
+    notifications --> list["会话用 notify.list 查询"]
     ledger --> page["Dashboard"]
     anomalies --> page
 ```
@@ -226,7 +225,7 @@ flowchart LR
 | `no-session-key` | 401 | 请求没有会话标识 |
 | `not-registered` | 401 | 标识没有登记过名字，请先登记 |
 | `taken-over` | 409 | 这个名字已被别的会话登记，当前的标识失效 |
-| `name-in-use` | 409 | 名字正在使用，或者改名的新名字已经存在 |
+| `name-in-use` | 409 | 名字属于在线的会话，而调用没有写明接替；或者改名的新名字已经存在 |
 | `already-registered` | 409 | 标识已经登记了名字，不能再用另一个名字登记，也不能再接回另一个会话 |
 | `project-mismatch` | 409 | 会话登记时写的目录、项目和名字互相对不上 |
 | `unknown-project` | 404 | 项目没有登记 |
@@ -264,7 +263,7 @@ flowchart LR
 4. 新异常标为已通知和它的通知。
 5. 说明原因得到的决策和异常的去除。
 
-访问 GitHub、执行 git 命令和等待会话都不得在事务里进行，否则会挡住其他写入。需要外部情况才能登记的，先查清，再开事务，在事务里重新检查账上的条件。
+访问 GitHub 和执行 git 命令都不得在事务里进行，否则会挡住其他写入。需要外部情况才能登记的，先查清，再开事务，在事务里重新检查账上的条件。
 
 `external` 读不到外部系统时，提交是否存在可能没有答案。这时照常登记，因为只有不可能属实的内容才拒绝。
 
@@ -275,8 +274,7 @@ flowchart LR
 - 工具调用并发处理。写事务由 SQLite 逐个执行，开始时就取得写锁，所以先检查后写入之间不会插入别的写入。
 - 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记、`notify` 的变化处理、`reconcile` 的核对。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
 - `notify` 按次序处理变化，前一条提交之后才处理后一条，所以通知编号的次序就是处理的次序（REQ-notice-024）。账的变化和外部变化各有自己的次序，两者之间按发生时间先后处理。
-- 等待中的 `notify.watch` 只占一个请求，不占用事务。每个会话最多一个，新的替换旧的（REQ-notice-029）。
-- 会话断开连接、服务开始停止，都会立即结束等待。会话进程退出后，服务因此能够得知它不再等待。
+- 工具都在有限的时间内应答。要等外部系统的调用，在会话断开连接或者服务开始停止时立即结束等待。
 
 ### 时间
 
@@ -293,7 +291,7 @@ flowchart LR
 | 登记和查询 | 一次调用没有完成就没有留下任何内容；会话重试，重复登记返回原来那条（REQ-ledger-015） |
 | 外部观察 | 从上次读到的评论继续读取；目标分支和 CI 直接比较停机前后的情况（REQ-operations-017） |
 | 落地 | 对全部登记过上车、之后没有下车和落地的合并段重新判断，不依赖停机期间的变化 |
-| 通知 | 从处理位置继续；等待的调用由会话重新打开，没收到的随即返回 |
+| 通知 | 从处理位置继续；没收到的由会话下一次查询取得 |
 | 对账 | 发现时间、已通知和已说明的记录保留；停机的时段不计时 |
 
 启动时先检查数据库，执行迁移，再启动各模块，最后打开监听。监听不等第一次观察完成，GitHub 读不到不影响启动。每个来源在启动之后第一次读成功之前，依赖它的核对暂不进行。
@@ -312,14 +310,14 @@ flowchart LR
 
 ### 性能与容量目标
 
-- 会话登记之后，通知在 1 秒之内送到正在等待的接收者。
+- 会话登记之后 1 秒之内，接收者查询就能得到由它产生的通知。空闲的会话每 10 分钟查询一次，所以通知在大约 10 分钟之内到达。
 - 外部变化在一个观察间隔加一次读取的时间之内发现。
 - 查询工具和 Dashboard 的数据接口在 1 万个条目、10 万个事件的账上，P95 不超过 200 毫秒。
 - 读取 GitHub 使用条件请求，没有变化的内容不消耗配额。剩余配额不足时拉长间隔，不影响其他程序使用同一个账号。
 
 ## 架构不变量
 
-1. 依赖只从上往下：`host`、`dashboard`、`reconcile`、`notify`、`ledger`、`session`、`external`。下层不调用上层，需要上层信息的由 `host` 注入接口。
+1. 依赖只从上往下：`host`、`dashboard`、`reconcile`、`notify`、`ledger`、`session`、`external`。下层不调用上层。
 2. 服务对 GitHub 只读。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 访问 GitHub 和 git。
 4. 一张表只有一个模块写入。

@@ -6,7 +6,7 @@
 
 ## 前置条件
 
-项目已登记，architect-a、engineer-1 和 engineer-2 已登记会话名并在等待通知，合并列车能接收合并段。
+项目已登记，architect-a、engineer-1 和 engineer-2 已登记会话名，现在空闲，合并列车能接收合并段。
 
 ## 步骤
 
@@ -60,6 +60,7 @@
 - `REQ-workflow-015`
 - `REQ-workflow-016`
 - `REQ-workflow-020`
+- `REQ-workflow-042`
 - `REQ-ledger-001`
 - `REQ-ledger-003`
 - `REQ-ledger-004`
