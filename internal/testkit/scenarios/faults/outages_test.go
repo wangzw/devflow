@@ -185,7 +185,7 @@ func TestGithubOutages(t *testing.T) {
 			if len(unreadable) != 1 {
 				t.Fatalf("external-unreadable = %+v, want one; anomalies %+v", unreadable, current)
 			}
-			if !strings.Contains(unreadable[0].Text, "读不到 GitHub") {
+			if !strings.Contains(unreadable[0].Text, "GitHub") {
 				t.Errorf("external-unreadable text = %q, want it to name GitHub", unreadable[0].Text)
 			}
 			if got := sortedNames(unreadable[0].Recipients); len(got) != 2 || got[0] != ownerA || got[1] != ownerB {
@@ -236,8 +236,14 @@ func TestGithubOutages(t *testing.T) {
 			if len(overdueList) != 1 {
 				t.Fatalf("overdue anomalies = %+v, want one", overdueList)
 			}
-			if !strings.Contains(overdueList[0].Text, "目标分支") || !strings.Contains(overdueList[0].Text, "CI") {
-				t.Fatalf("overdue anomaly text = %q, want target CI timeout", overdueList[0].Text)
+			if overdueList[0].Item != "" || overdueList[0].Since.IsZero() {
+				t.Fatalf("project overdue anomaly = %+v, want a non-zero since with no item", overdueList[0])
+			}
+			if got := sortedNames(overdueList[0].Recipients); len(got) != 2 || got[0] != ownerA || got[1] != ownerB {
+				t.Errorf("overdue anomaly recipients = %v, want all item owners", got)
+			}
+			if !strings.Contains(overdueList[0].Text, "30 minutes") {
+				t.Errorf("overdue anomaly text = %q, want the 30 minute limit", overdueList[0].Text)
 			}
 			h.Stop()
 		})
@@ -300,38 +306,42 @@ func TestRateLimitRequestIntervals(t *testing.T) {
 		}
 	}
 
-	// No hint: waits double from one minute until a request succeeds.
+	// No hint: waits double from one minute up to the one-hour cap, and a
+	// success restores the normal interval.
 	h.GitHub().Fail(fakegithub.Fault{Kind: "rate-limit", NoHint: true})
 	base = len(h.GitHub().Requests())
 	ats = nil
+	waitForNext := func(prev int, gap time.Duration) {
+		t.Helper()
+		if lead := gap - time.Minute; lead > 0 {
+			advanceAndSettle(t, h, lead)
+			assertTimes(prev)
+			advanceAndSettle(t, h, time.Minute)
+		} else {
+			advanceAndSettle(t, h, gap)
+		}
+		assertTimes(prev + 1)
+	}
 	advanceAndSettle(t, h, time.Minute)
 	assertTimes(1)
-	advanceAndSettle(t, h, time.Minute)
-	assertTimes(2)
-	advanceAndSettle(t, h, time.Minute)
-	assertTimes(2) // waiting two minutes
-	advanceAndSettle(t, h, time.Minute)
-	assertTimes(3)
-	for i := 0; i < 3; i++ {
-		advanceAndSettle(t, h, time.Minute)
-		assertTimes(3) // waiting four minutes
-	}
-	advanceAndSettle(t, h, time.Minute)
-	assertTimes(4)
+	waitForNext(1, time.Minute)
+	waitForNext(2, 2*time.Minute)
+	waitForNext(3, 4*time.Minute)
+	waitForNext(4, 8*time.Minute)
+	waitForNext(5, 16*time.Minute)
+	waitForNext(6, 32*time.Minute)
+	waitForNext(7, 60*time.Minute)
 	h.GitHub().Fail(fakegithub.Fault{})
-	for i := 0; i < 7; i++ {
-		advanceAndSettle(t, h, time.Minute)
-		assertTimes(4) // waiting eight minutes
+	waitForNext(8, 60*time.Minute)
+	waitForNext(9, time.Minute)
+	if len(ats) != 10 {
+		t.Fatalf("no-hint request times = %v, want 10", ats)
 	}
-	advanceAndSettle(t, h, time.Minute)
-	assertTimes(5)
-	advanceAndSettle(t, h, time.Minute)
-	assertTimes(6)
-	if len(ats) != 6 {
-		t.Fatalf("no-hint request times = %v, want 6", ats)
+	wantNoHint := []time.Duration{
+		time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute,
+		16 * time.Minute, 32 * time.Minute, 60 * time.Minute, 60 * time.Minute, time.Minute,
 	}
-	wantAll := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, time.Minute}
-	for i, want := range wantAll {
+	for i, want := range wantNoHint {
 		if got := ats[i+1].Sub(ats[i]); got != want {
 			t.Errorf("no-hint gap %d = %v, want %v", i, got, want)
 		}

@@ -35,7 +35,7 @@ func withSettledFailEach(t *testing.T, h *testkit.Harness, fault *dbtest.WriteFa
 	dbtest.FailEachWrite(t, h.DB(), fault, do)
 }
 
-// TestToolCallsFailEachWrite covers the fixed L1 case "一次写入只完成一部分"
+// TestToolCallsFailEachWrite covers the fixed L1 case "a single write completes only partly"
 // for tool calls and REQ-operations-018/REQ-operations-021 transaction
 // boundaries: every write statement of ledger.create (a batch with
 // dependencies), ledger.record (satisfying another unit's dependency),

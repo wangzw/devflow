@@ -3,6 +3,7 @@ package anomalies
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,8 +44,9 @@ func startCopiedRulesHarness(t *testing.T) (*testkit.Harness, string) {
 }
 
 // TestRequirementsSharedHarness covers one representative for each required
-// requirement, and the fixed L1 case "单元等工作项完成才开工，工作项没有登记完成而
-// 它所属的单元落地" (REQ-notice-011, REQ-reconcile-002, 004, 016, 017, 018,
+// requirement, and the fixed L1 case "a unit waits for a work item to complete
+// before starting while the work item never records completion and its unit
+// lands" (REQ-notice-011, REQ-reconcile-002, 004, 016, 017, 018,
 // 031, 032, 033, 035, 040). Each subtest starts its own Harness on the same
 // opening so accumulated projects do not make every later check walk them.
 func TestRequirementsSharedHarness(t *testing.T) {
@@ -203,7 +205,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		var out dismissOutput
 		callRaw(t, owner, "reconcile.dismiss", map[string]any{
 			"ids":    ids,
-			"reason": "已知的测试 issue",
+			"reason": "known test issue",
 		}, true, &out)
 		if len(out.Dismissed) != 3 || len(out.Gone) != 0 {
 			t.Fatalf("dismiss response = %+v, want three dismissed", out)
@@ -222,12 +224,15 @@ func TestRequirementsSharedHarness(t *testing.T) {
 			t.Fatalf("decisions = %+v, want one", show.Decisions)
 		}
 		d := show.Decisions[0]
-		if d.Reason != "已知的测试 issue" || d.By != "architect-035" || d.Choice != "不处理" {
-			t.Fatalf("decision = %+v, want reason, choice and session architect-035", d)
+		if d.Reason != "known test issue" || d.By != "architect-035" {
+			t.Fatalf("decision = %+v, want reason and session architect-035", d)
 		}
-		for _, id := range ids {
-			if !strings.Contains(d.Question, fmt.Sprint(id)) {
-				t.Fatalf("decision question %q omits anomaly %d", d.Question, id)
+		if d.Choice == "" || len(d.Options) != 2 || !slices.Contains(d.Options, d.Choice) {
+			t.Fatalf("decision options/choice = %v / %q, want a chosen option", d.Options, d.Choice)
+		}
+		for n := 700; n < 703; n++ {
+			if !strings.Contains(d.Question, fmt.Sprint(n)) {
+				t.Fatalf("decision question %q omits issue %d", d.Question, n)
 			}
 		}
 	})
@@ -302,7 +307,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		})
 		refreshProject(t, h, "req018/a")
 		refreshProject(t, h, "req018/b")
-		advanceChunks(t, h, 30*time.Minute, 14*time.Minute)
+		advanceChunks(t, h, 30*time.Minute, 5*time.Minute)
 		if got := listAnomalies(t, ownerA, "req018/a"); len(got) != 0 {
 			t.Fatalf("project A anomalies at exactly 30m = %+v, want none", got)
 		}
@@ -318,7 +323,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		if len(gotB) != 1 || gotB[0].Kind != "overdue" || gotB[0].Item != uB.ID {
 			t.Fatalf("project B anomalies = %+v, want one overdue for %s", gotB, uB.ID)
 		}
-		if !strings.Contains(gotA[0].Text, "时限 30 分钟") || !strings.Contains(gotB[0].Text, "时限 30 分钟") {
+		if !strings.Contains(gotA[0].Text, "30 minutes") || !strings.Contains(gotB[0].Text, "30 minutes") {
 			t.Fatalf("overdue texts = %q / %q, want the shared 30 minute limit", gotA[0].Text, gotB[0].Text)
 		}
 		requireAnomalyNotice(t, mailA.anomalies(t, h), gotA[0].ID, []string{"architect-018a", "engineer-018a"})
@@ -396,7 +401,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		if len(got) != 1 || got[0].Kind != "overdue" || got[0].Item != u.ID {
 			t.Fatalf("anomalies after shortening limit = %+v, want one overdue for %s", got, u.ID)
 		}
-		if !strings.Contains(got[0].Text, "时限 1 分钟") {
+		if !strings.Contains(got[0].Text, "1 minute") {
 			t.Fatalf("overdue text = %q, want the new 1 minute limit", got[0].Text)
 		}
 		requireAnomalyNotice(t, mail.anomalies(t, h), got[0].ID, []string{"architect-017", "engineer-017"})

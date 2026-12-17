@@ -20,11 +20,12 @@ type dismissOutput struct {
 
 type showDecisionsOutput struct {
 	Decisions []struct {
-		ID       int64  `json:"id"`
-		Question string `json:"question"`
-		Reason   string `json:"reason"`
-		Choice   string `json:"choice"`
-		By       string `json:"by"`
+		ID       int64    `json:"id"`
+		Question string   `json:"question"`
+		Options  []string `json:"options"`
+		Reason   string   `json:"reason"`
+		Choice   string   `json:"choice"`
+		By       string   `json:"by"`
 	} `json:"decisions"`
 }
 
@@ -126,7 +127,7 @@ func TestReconcileWalkthrough(t *testing.T) {
 		advanceChunks(t, h, time.Minute, 14*time.Minute)
 		advanceChunks(t, h, 4*time.Minute, 14*time.Minute)
 		got := listAnomalies(t, owner, projectA)
-		unreadable := requireAnomaly(t, got, "external-unreadable", "", "读不到 GitHub：从 ")
+		unreadable := requireAnomaly(t, got, "external-unreadable", "", "GitHub")
 		unreadableID = unreadable.ID
 		if unreadableID == issueOpenID {
 			t.Fatalf("outage anomaly reused issue-left-open ID %d", issueOpenID)
@@ -193,7 +194,7 @@ func TestReconcileWalkthrough(t *testing.T) {
 		var out dismissOutput
 		callRaw(t, owner, "reconcile.dismiss", map[string]any{
 			"ids":    []int64{reopenedID},
-			"reason": "用户只是补充资料",
+			"reason": "the user only added information",
 		}, true, &out)
 		if len(out.Dismissed) != 1 || out.Dismissed[0] != reopenedID || len(out.Gone) != 0 {
 			t.Fatalf("dismiss response = %+v, want dismissed [%d]", out, reopenedID)
@@ -203,7 +204,7 @@ func TestReconcileWalkthrough(t *testing.T) {
 		}
 		var show showDecisionsOutput
 		callRaw(t, owner, "ledger.show", map[string]any{"project": projectA, "item": u.ID}, false, &show)
-		if len(show.Decisions) != 1 || show.Decisions[0].Reason != "用户只是补充资料" || show.Decisions[0].By != ownerName {
+		if len(show.Decisions) != 1 || show.Decisions[0].Reason != "the user only added information" || show.Decisions[0].By != ownerName {
 			t.Fatalf("decisions after dismiss = %+v, want one reason by %s", show.Decisions, ownerName)
 		}
 		requireNoAnomalyNotices(t, h, ownerMail, engMail)

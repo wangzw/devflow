@@ -299,8 +299,8 @@ exec ` + shellQuote(absGit) + ` "$@"
 	return stopPath, arrivedPath
 }
 
-// TestFixedTimeJumpDuringGitQuery covers the fixed L1 case "定时核对正在向 git
-// 查询时，时钟前进 8 小时": the query may time out on the injected clock, but
+// TestFixedTimeJumpDuringGitQuery covers the fixed L1 case "a scheduled check
+// querying git while the clock advances 8 hours": the query may time out on the injected clock, but
 // the elapsed sleep is not counted and only an overdue anomaly is raised after
 // 21 further minutes.
 func TestFixedTimeJumpDuringGitQuery(t *testing.T) {
@@ -356,7 +356,7 @@ func TestFixedTimeJumpDuringGitQuery(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != "overdue" || got[0].Item != dispatched.ID {
 		t.Fatalf("anomalies 21 minutes after waking = %+v, want one overdue for %s", got, dispatched.ID)
 	}
-	if !strings.Contains(got[0].Text, "时限 30 分钟") {
+	if !strings.Contains(got[0].Text, "30 minutes") {
 		t.Fatalf("overdue text = %q, want the 30 minute limit", got[0].Text)
 	}
 	requireRecipients(t, got[0].Recipients, ownerName, assigneeName)

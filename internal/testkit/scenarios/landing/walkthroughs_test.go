@@ -11,8 +11,8 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/scenarios/scene"
 )
 
-// TestLandingCrashBetweenLandingAndNotify covers design-testing.md 走查
-// ("落地之后服务崩溃，通知不丢") and the crash recovery position where landing
+// TestLandingCrashBetweenLandingAndNotify covers the design-testing.md walkthrough
+// ("the service crashes after landing and the notice is not lost") and the crash recovery position where landing
 // is recorded but notifications are not processed (REQ-notice-023).
 func TestLandingCrashBetweenLandingAndNotify(t *testing.T) {
 	h := newHarness(t, testkit.UpTo(ledger.ModuleName))
@@ -139,7 +139,7 @@ func TestLandingCrashBetweenLandingAndNotify(t *testing.T) {
 
 // TestLandingCrashBetweenTargetMoveAndLanding covers the crash recovery
 // position where the target branch move is written but landing is not yet
-// registered (design-testing.md 走查, fixed crash recovery cases). The harness
+// registered (design-testing.md walkthroughs, fixed crash recovery cases). The harness
 // is assembled up to ledger because the scene needs the ledger to board the
 // unit. UpTo cannot be used to stop after the external target move: the data
 // directory is already migrated through ledger, and host rejects opening a
@@ -249,8 +249,8 @@ func TestLandingCrashBetweenTargetMoveAndLanding(t *testing.T) {
 	}
 }
 
-// TestLandingWalkthroughExternalStepOne covers step 1 of design-external.md
-// 走查: moving the target tip to the registered segment writes the snapshot,
+// TestLandingWalkthroughExternalStepOne covers step 1 of the design-external.md
+// walkthrough: moving the target tip to the registered segment writes the snapshot,
 // adds the two new target commits, and appends one target-moved change
 // (REQ-reconcile-015, REQ-ledger-033).
 func TestLandingWalkthroughExternalStepOne(t *testing.T) {
@@ -351,7 +351,7 @@ func TestLandingWalkthroughExternalStepOne(t *testing.T) {
 	}
 }
 
-// TestLandingWalkthroughLedger covers the table in design-ledger.md 走查:
+// TestLandingWalkthroughLedger covers the table in the design-ledger.md walkthrough:
 // backfilled second submission, reassignment, dependency-met when unit 11
 // lands, boarding with a merge segment, duplicate retry, and service landing
 // with its duration (REQ-ledger-017, REQ-ledger-030, REQ-ledger-033).

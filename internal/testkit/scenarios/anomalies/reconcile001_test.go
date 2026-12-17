@@ -179,7 +179,7 @@ func TestReqReconcile001NeverCorrects(t *testing.T) {
 			t.Fatalf("anomalies missing kind %q; got kinds %v", kind, anomalyKinds(final))
 		}
 	}
-	requireAnomaly(t, final, "overdue", overdueUnit, "时限 30 分钟")
+	requireAnomaly(t, final, "overdue", overdueUnit, "30 minutes")
 
 	t.Run("landed commit missing", func(t *testing.T) {
 		const cp = "req001/landed"

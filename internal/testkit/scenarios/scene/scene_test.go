@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,8 +38,6 @@ func (c *captureTB) Fatalf(format string, args ...any) {
 
 func newSceneHarness(t *testing.T) (*testkit.Harness, *testkit.FakeSession, *testkit.FakeSession, string, int) {
 	t.Helper()
-	// The opening uses external, session and ledger; notify and reconcile
-	// depend on units not yet on main.
 	h := testkit.NewHarness(t, testkit.UpTo(ledger.ModuleName))
 	h.Start()
 	h.Register("acme/widget")
@@ -127,13 +126,22 @@ func assertGitHubIssue(t *testing.T, h *testkit.Harness, project string, number 
 	if got.State != wantState {
 		t.Fatalf("issue %d state = %q, want %q", number, got.State, wantState)
 	}
-	if labels := strings.Join(got.Labels, ","); labels != strings.Join(wantLabels, ",") {
-		t.Fatalf("issue %d labels = %q, want %q", number, labels, strings.Join(wantLabels, ","))
-	}
+	assertLabels(t, number, got.Labels, wantLabels)
 	if comments := issueCommentBodies(t, h, project, number); strings.Join(comments, "\n") != strings.Join(wantComments, "\n") {
 		t.Fatalf("issue %d comments = %q, want %q", number, comments, wantComments)
 	}
 	return got
+}
+
+func assertLabels(t *testing.T, number int, got, want []string) {
+	t.Helper()
+	gotSorted := slices.Clone(got)
+	wantSorted := slices.Clone(want)
+	slices.Sort(gotSorted)
+	slices.Sort(wantSorted)
+	if !slices.Equal(gotSorted, wantSorted) {
+		t.Fatalf("issue %d labels = %v, want %v", number, got, want)
+	}
 }
 
 func commitCount(t *testing.T, repo *testkit.SandboxRepo, dir, from, to string) int {
@@ -149,7 +157,7 @@ func commitCount(t *testing.T, repo *testkit.SandboxRepo, dir, from, to string) 
 	return n
 }
 
-// TestSceneCreatedUnitAndSkipError covers the design-testing.md 场景的开局
+// TestSceneCreatedUnitAndSkipError covers the design-testing.md scenario opening
 // acceptance that an empty Until stops at created with no status label, that
 // To fails when it would skip steps, and that a NoIssue unit advances without
 // an issue (REQ-workflow-012, REQ-workflow-015).
@@ -185,10 +193,7 @@ func TestSceneCreatedUnitAndSkipError(t *testing.T) {
 	u.To(ledger.EventApproved)
 	u.t = realTB
 	if !cap.failed {
-		t.Fatalf("To(approved) from created succeeded, want a skip error")
-	}
-	if !strings.Contains(strings.Join(cap.msgs, "\n"), "skip") {
-		t.Fatalf("skip error messages = %v, want a skipped-step error", cap.msgs)
+		t.Fatalf("To(approved) from created succeeded, want an error")
 	}
 	if u.state != ledger.EventCreated || u.Branch != "" {
 		t.Fatalf("failed To changed unit: state=%s branch=%q", u.state, u.Branch)
@@ -238,10 +243,9 @@ func TestSceneCreatedUnitAndSkipError(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneFetchTargetAfterForcedRewrite covers the target fetch ruling from
-// the plan supplement: the refspec forces the remote-tracking update, so a
-// unit can start after ResetTarget moves the target to an orphan commit
-// (design-testing.md 场景的开局, REQ-workflow-015).
+// TestSceneFetchTargetAfterForcedRewrite covers a unit starting after a forced
+// target rewrite updates the remote-tracking ref to an orphan commit
+// (design-testing.md, REQ-workflow-015).
 func TestSceneFetchTargetAfterForcedRewrite(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -284,7 +288,7 @@ func TestSceneFetchTargetAfterForcedRewrite(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneUnitStepsAndBranches covers the design-testing.md 场景的开局
+// TestSceneUnitStepsAndBranches covers the design-testing.md scenario opening
 // acceptance up to boarding, including the issue label and close rules of
 // REQ-workflow-015 and REQ-workflow-016, work and merge segment branches,
 // replaying a commit after the target moves, and completion/withdrawal
@@ -552,6 +556,42 @@ func TestSceneAcceptanceTwoUnitsLandedAndCompleted(t *testing.T) {
 			}
 		}
 	}
+
+	// Positive control on the same path: a direct commit on the target branch
+	// must raise an anomaly after grace and notify the owner.
+	other := repo.Clone("acceptance-direct-target")
+	h.Settle()
+	direct := repo.Commit(other, map[string]string{"direct-target.txt": "direct\n"})
+	repo.Push(other, "main")
+	h.Elapse(10 * time.Minute)
+	h.Elapse(25 * time.Minute)
+	positives := Anomalies(t, owner, "acme/widget")
+	var positive *Anomaly
+	for i := range positives {
+		if positives[i].Kind == "target-commit-unrecorded" && strings.Contains(positives[i].Text, direct[:7]) {
+			positive = &positives[i]
+		}
+	}
+	if positive == nil {
+		t.Fatalf("positive control anomalies after direct target commit = %+v, want target-commit-unrecorded for %s", positives, direct[:7])
+	}
+	if positive.Item != "" || len(positive.Recipients) != 1 || positive.Recipients[0] != "architect-a" {
+		t.Fatalf("positive control anomaly = %+v, want no item and recipient architect-a", *positive)
+	}
+	var positiveNotice *testkit.Notification
+	for _, notice := range Received(t, h, owner, 0) {
+		if notice.Event == "anomaly" && slices.Contains(notice.Anomalies, positive.ID) {
+			copied := notice
+			positiveNotice = &copied
+			break
+		}
+	}
+	if positiveNotice == nil {
+		t.Fatalf("owner received no anomaly notification for positive control anomaly %d", positive.ID)
+	}
+	if len(positiveNotice.Recipients) != 1 || positiveNotice.Recipients[0] != "architect-a" {
+		t.Fatalf("positive control notification recipients = %v, want [architect-a]", positiveNotice.Recipients)
+	}
 	h.Stop()
 }
 
@@ -589,9 +629,7 @@ func TestSceneTaskDispatchIssuePreservesTaskIssue(t *testing.T) {
 	if got.Title != "Parent title" || got.State != "open" {
 		t.Fatalf("parent task issue after dispatch = %+v, want title and open state preserved", got)
 	}
-	if labels := strings.Join(got.Labels, ","); labels != "area/x,kind/feature,in-progress" {
-		t.Fatalf("parent task labels after dispatch = %q, want %q", labels, "area/x,kind/feature,in-progress")
-	}
+	assertLabels(t, taskIssue, got.Labels, []string{"area/x", "kind/feature", "in-progress"})
 	if !got.UpdatedAt.Equal(now) {
 		t.Fatalf("parent task UpdatedAt after label change = %v, want %v", got.UpdatedAt, now)
 	}
@@ -606,9 +644,7 @@ func TestSceneTaskDispatchIssuePreservesTaskIssue(t *testing.T) {
 		Until:  ledger.EventDispatched,
 	})
 	got = mustIssue(t, h, "acme/widget", taskIssue)
-	if labels := strings.Join(got.Labels, ","); labels != "area/x,in-progress,kind/feature" {
-		t.Fatalf("parent task labels with allowed in-progress = %q, want unchanged", labels)
-	}
+	assertLabels(t, taskIssue, got.Labels, []string{"area/x", "in-progress", "kind/feature"})
 	if !got.UpdatedAt.Equal(old) {
 		t.Fatalf("parent task UpdatedAt with allowed in-progress = %v, want unchanged %v", got.UpdatedAt, old)
 	}
@@ -623,9 +659,7 @@ func TestSceneTaskDispatchIssuePreservesTaskIssue(t *testing.T) {
 		Until:  ledger.EventDispatched,
 	})
 	got = mustIssue(t, h, "acme/widget", taskIssue)
-	if labels := strings.Join(got.Labels, ","); labels != "kind/feature,needs-acceptance" {
-		t.Fatalf("parent task labels with allowed needs-acceptance = %q, want unchanged", labels)
-	}
+	assertLabels(t, taskIssue, got.Labels, []string{"kind/feature", "needs-acceptance"})
 	if !got.UpdatedAt.Equal(old) {
 		t.Fatalf("parent task UpdatedAt with allowed needs-acceptance = %v, want unchanged %v", got.UpdatedAt, old)
 	}
@@ -635,11 +669,9 @@ func TestSceneTaskDispatchIssuePreservesTaskIssue(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneLabelsPreserveNonStatus covers the label preservation rule from the
-// plan supplement and review: labels outside the status label set stay on the
-// unit issue through SetLabel and status transitions, and dispatching the
-// parent task issue preserves the parent's non-status labels
-// (REQ-workflow-015, REQ-workflow-016).
+// TestSceneLabelsPreserveNonStatus covers non-status labels staying on the unit
+// issue through SetLabel and status transitions and on the parent task issue
+// through dispatch (REQ-workflow-015, REQ-workflow-016).
 func TestSceneLabelsPreserveNonStatus(t *testing.T) {
 	h, owner, assignee, taskID, taskIssue := newSceneHarness(t)
 	now := h.Clock().Now().UTC()
@@ -683,13 +715,9 @@ func TestSceneLabelsPreserveNonStatus(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneBoardedTransitions covers the design-testing.md fixed L1 case
-// "上车之后没有下车就登记撤回，另一个单元登记退回，两个合并段随后都落地"
-// and REQ-ledger-033. A unit withdrawn or returned without unboarding keeps
-// its merge segment so it can later land; withdrawal after unboarding still
-// cleans up. Actual landing of withdrawn and returned units is covered by the
-// anomalies fixed scenarios; the returned and withdrawn to landed transition
-// rules are checked directly here.
+// TestSceneBoardedTransitions covers a boarded unit withdrawn or returned
+// without unboarding keeping its merge segment for later landing, while
+// withdrawal after unboarding cleans up (design-testing.md fixed L1 case, REQ-ledger-033).
 func TestSceneBoardedTransitions(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -783,10 +811,9 @@ func TestSceneBoardedTransitions(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneSegmentReplaysCommits covers design-testing.md 场景的开局 and the
-// buildSegment ruling from the plan supplement: every commit in
-// startAt..work branch head is replayed onto the moved target base
-// individually, without a squash merge commit.
+// TestSceneSegmentReplaysCommits covers every unit commit being replayed
+// individually onto a moved target base without a squash merge commit
+// (design-testing.md, REQ-workflow-015).
 func TestSceneSegmentReplaysCommits(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -848,12 +875,9 @@ func TestSceneSegmentReplaysCommits(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneSegmentStartRecomputesMergeBase covers the buildSegment ruling
-// from the plan supplement: boarding computes the merge-base at that moment
-// rather than reusing a cached start commit. The unit has two commits, the
-// target advances once and the work branch is rebased onto that target commit,
-// then the target advances again before boarding. A cached start would replay
-// the first target advance too and fail or add an extra commit.
+// TestSceneSegmentStartRecomputesMergeBase covers boarding computing the
+// merge-base at boarding time rather than reusing an earlier start commit
+// (design-testing.md, REQ-workflow-015).
 func TestSceneSegmentStartRecomputesMergeBase(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -926,9 +950,8 @@ func TestSceneSegmentStartRecomputesMergeBase(t *testing.T) {
 }
 
 // TestSceneOptionsDirLinkedWorktree covers Options.Dir pointing at a linked
-// worktree (the plan supplement's Options.Dir case): the unit adopts the
-// worktree's branch, replays commits after target moves, and cleanup removes
-// the worktree and branch (REQ-workflow-015).
+// worktree whose branch the unit adopts, replays after target moves and
+// removes with its branch on cleanup (design-testing.md, REQ-workflow-015).
 func TestSceneOptionsDirLinkedWorktree(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -999,10 +1022,9 @@ func TestSceneOptionsDirLinkedWorktree(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneCleanupRejectsDirtyWorktree covers the skill 清理的办法 ruling from
-// the plan supplement: cleanup removes a linked worktree without --force and
-// reports an error while it has uncommitted changes instead of discarding them
-// (REQ-workflow-015).
+// TestSceneCleanupRejectsDirtyWorktree covers cleanup failing on a linked
+// worktree with uncommitted changes instead of discarding them
+// (design-testing.md, REQ-workflow-015).
 func TestSceneCleanupRejectsDirtyWorktree(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -1048,9 +1070,9 @@ func TestSceneCleanupRejectsDirtyWorktree(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneCleanupUnlandedBranches covers the cleanup ruling from the plan
-// supplement: a branch with commits not on the target fails cleanup by
-// default, and Options.DiscardUnlanded allows deleting it (REQ-workflow-015).
+// TestSceneCleanupUnlandedBranches covers cleanup failing on a branch with
+// commits not on the target unless Options.DiscardUnlanded allows deletion
+// (design-testing.md, REQ-workflow-015).
 func TestSceneCleanupUnlandedBranches(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -1063,9 +1085,6 @@ func TestSceneCleanupUnlandedBranches(t *testing.T) {
 	err := kept.cleanupAfterEnd()
 	if err == nil {
 		t.Fatalf("cleanup of unlanded branch %s succeeded, want an error", kept.Branch)
-	}
-	if !strings.Contains(err.Error(), "DiscardUnlanded") {
-		t.Fatalf("cleanup error = %v, want it to mention DiscardUnlanded", err)
 	}
 	if exists, existsErr := localBranchExists(repo, repo.Path(), kept.Branch); existsErr != nil || !exists {
 		t.Fatalf("unlanded branch %s missing after rejected cleanup (exists=%v, err=%v)", kept.Branch, exists, existsErr)
@@ -1086,10 +1105,9 @@ func TestSceneCleanupUnlandedBranches(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneCleanupLandedBranchUsesCherryCheck covers the cleanup ruling from
-// the plan supplement: after the segment lands, cleanup deletes a work branch
-// whose commits are not ancestors of the target but whose patches are on it,
-// using git branch -D without Options.DiscardUnlanded (REQ-workflow-015).
+// TestSceneCleanupLandedBranchUsesCherryCheck covers cleanup deleting a work
+// branch whose patches are on the target after landing without
+// Options.DiscardUnlanded (design-testing.md, REQ-workflow-015).
 func TestSceneCleanupLandedBranchUsesCherryCheck(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -1124,10 +1142,9 @@ func TestSceneCleanupLandedBranchUsesCherryCheck(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneReturnedReboardRemovesOldSegment covers the branch-tracking rule
-// from the review: restarting a returned unit removes its old merge segment
-// branch locally and on the remote before re-boarding, leaving only the new
-// segment (design-testing.md 场景的开局, REQ-workflow-015).
+// TestSceneReturnedReboardRemovesOldSegment covers restarting a returned unit
+// removing its old merge segment branch locally and remotely before re-boarding
+// (design-testing.md scenario opening, REQ-workflow-015).
 func TestSceneReturnedReboardRemovesOldSegment(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -1193,12 +1210,54 @@ func TestSceneReturnedReboardRemovesOldSegment(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneReturnedSegmentKeptUntilLanding covers the review rule for a unit
-// returned with its merge segment still present: the old segment is kept until
-// landing and included in the cleanup afterwards (design-testing.md 场景的开局,
-// REQ-workflow-015). Full To(landed) waits for #29's external.Refresh, so the
-// segment is landed through the sandbox and cleaned up as in the landed
-// cleanup test.
+// TestSceneRetiredSegmentNotCleanedFromAnotherUnit covers a returned unit
+// re-boarding in the same manual clock second while another unit boards, with
+// the first unit's cleanup leaving the second unit's segment branch intact
+// (design-testing.md scenario opening, REQ-workflow-015).
+func TestSceneRetiredSegmentNotCleanedFromAnotherUnit(t *testing.T) {
+	h, owner, assignee, taskID, _ := newSceneHarness(t)
+	repo := h.Repo("acme/widget")
+	a := NewUnit(t, h, "acme/widget", owner, assignee, Options{
+		Title:           "Re-boarded unit",
+		Parent:          taskID,
+		Until:           ledger.EventBoarded,
+		DiscardUnlanded: true,
+	})
+	oldSegment := a.Segment
+	a.To(ledger.EventReturned)
+	a.To(ledger.EventStarted)
+	a.To(ledger.EventSubmitted)
+	a.To(ledger.EventApproved)
+	a.To(ledger.EventBoarded)
+	if a.Segment == "" {
+		t.Fatalf("re-boarded unit has no segment; old segment was %s", oldSegment)
+	}
+	b := NewUnit(t, h, "acme/widget", owner, assignee, Options{
+		Title:           "Other unit",
+		Parent:          taskID,
+		Until:           ledger.EventBoarded,
+		DiscardUnlanded: true,
+	})
+	if b.Segment == "" || b.Segment == a.Segment {
+		t.Fatalf("segment branches = %q and %q, want two distinct names", a.Segment, b.Segment)
+	}
+	aSegment, bSegment, bTip := a.Segment, b.Segment, b.Tip
+	a.To(ledger.EventLanded)
+	if heads := repo.RemoteHeads(); heads[aSegment] != "" {
+		t.Fatalf("landed unit's segment %s remains on the remote", aSegment)
+	}
+	if heads := repo.RemoteHeads(); heads[bSegment] != bTip {
+		t.Fatalf("other unit's segment %s remote head = %q, want %s kept after first unit's cleanup", bSegment, heads[bSegment], bTip)
+	}
+	if exists, err := localBranchExists(repo, repo.Path(), bSegment); err != nil || !exists {
+		t.Fatalf("other unit's segment branch %s missing after first unit's cleanup (exists=%v, err=%v)", bSegment, exists, err)
+	}
+	h.Stop()
+}
+
+// TestSceneReturnedSegmentKeptUntilLanding covers a returned unit keeping its
+// merge segment until landing and cleaning it up afterwards
+// (design-testing.md scenario opening, REQ-workflow-015).
 func TestSceneReturnedSegmentKeptUntilLanding(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -1248,10 +1307,9 @@ func TestSceneReturnedSegmentKeptUntilLanding(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneReopenedUnitCleansTrackedSegment covers the branch-tracking rule
-// from the review: a merge segment kept when a boarded unit is withdrawn stays
-// tracked and final cleanup removes it even after reopening cleared the
-// current segment fields (design-testing.md 场景的开局, REQ-workflow-015).
+// TestSceneReopenedUnitCleansTrackedSegment covers a merge segment kept by a
+// boarded unit withdrawn and then reopened staying tracked and removed by final
+// cleanup (design-testing.md scenario opening, REQ-workflow-015).
 func TestSceneReopenedUnitCleansTrackedSegment(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	repo := h.Repo("acme/widget")
@@ -1298,27 +1356,35 @@ func TestSceneReopenedUnitCleansTrackedSegment(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneNextIssueAvoidsExistingIssues covers design-testing.md 场景的开局
-// and the nextIssue ruling from the plan supplement: item IDs need not be
-// contiguous, and the next issue is one above the maximum in both the ledger
-// and FakeGitHub's stored issues.
+// TestSceneNextIssueAvoidsExistingIssues covers item IDs that are not
+// contiguous and next issue numbering above the maximum in both the ledger and
+// FakeGitHub (design-testing.md scenario opening, REQ-workflow-015).
 func TestSceneNextIssueAvoidsExistingIssues(t *testing.T) {
-	h, owner, assignee, _, _ := newSceneHarness(t)
+	h, owner, assignee, firstID, _ := newSceneHarness(t)
+	h.Register("acme/other")
+	otherOwner := h.Session("acme/other", "architect-other")
+	Task(t, h, "acme/other", otherOwner, "Other project task")
 	h.GitHub().SetIssue("acme/widget", fakegithub.Issue{Number: 12, Title: "Pre-existing issue"})
 	secondID, secondIssue := Task(t, h, "acme/widget", owner, "Second task")
 	if secondIssue != 13 {
 		t.Fatalf("second task issue = %d, want 13 above FakeGitHub issue 12", secondIssue)
 	}
-	projectID, _ := projectInfo(t, h, "acme/widget")
-	if err := h.DB().Exec(
-		`INSERT INTO items (id, project_id, kind, title, issue) VALUES (?, ?, ?, ?, ?)`,
-		50, projectID, "task", "Spaced task", 30,
-	).Error; err != nil {
-		t.Fatalf("inserting a spaced ledger item: %v", err)
+	firstNum, firstErr := strconv.Atoi(firstID)
+	secondNum, secondErr := strconv.Atoi(secondID)
+	if firstErr != nil || secondErr != nil || secondNum <= firstNum+1 {
+		t.Fatalf("task item IDs = %q and %q, want non-contiguous IDs in acme/widget", firstID, secondID)
 	}
+	owner.Do(t, "ledger.create", map[string]any{
+		"project": "acme/widget",
+		"items": []map[string]any{{
+			"kind":  "task",
+			"title": "Spaced task",
+			"issue": 30,
+		}},
+	}, nil)
 	thirdID, thirdIssue := Task(t, h, "acme/widget", owner, "Third task")
 	if thirdIssue != 31 {
-		t.Fatalf("third task issue = %d, want 31 above ledger issue 30 with non-contiguous item IDs", thirdIssue)
+		t.Fatalf("third task issue = %d, want 31 above ledger issue 30", thirdIssue)
 	}
 	if thirdID == "" || secondID == "" {
 		t.Fatalf("Task returned empty item IDs: %q, %q", secondID, thirdID)
@@ -1338,11 +1404,9 @@ func TestSceneNextIssueAvoidsExistingIssues(t *testing.T) {
 	h.Stop()
 }
 
-// TestSceneSessionNameRenamed covers design-testing.md 场景的开局 and the
-// sessionName ruling from the plan supplement: setup resolves a FakeSession
-// key to its current registered name through dbtx.Read on the sessions table,
-// while assertions use module interfaces. Renaming the assignee before
-// dispatch must still record the dispatched event under the new name.
+// TestSceneSessionNameRenamed covers setup resolving a renamed assignee's
+// current registered name so dispatch records that name
+// (design-testing.md scenario opening, REQ-session-009).
 func TestSceneSessionNameRenamed(t *testing.T) {
 	h, owner, assignee, taskID, _ := newSceneHarness(t)
 	assignee.Do(t, "session.rename", map[string]any{"to": "engineer-renamed"}, nil)

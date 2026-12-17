@@ -8,7 +8,7 @@ import (
 )
 
 // TestReconcileCrashAfterApplyNoDuplicateNotice covers the module-boundary
-// crash case "核对应用之后中断，重新启动不重复通知" and REQ-operations-021,
+// crash case "interrupted after a check applies, restart does not repeat the notice" and REQ-operations-021,
 // REQ-reconcile-031: once a check has applied its anomaly and published its
 // notification, a kill and restart on the same data directory keeps the same
 // anomaly and publishes no second notification.
