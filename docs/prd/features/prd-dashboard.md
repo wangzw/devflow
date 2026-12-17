@@ -56,7 +56,7 @@ Dashboard 的内容必须每 5 秒自动刷新。
 
 Dashboard 必须把等人处理的事排在工作进展之前。
 
-- **验收**：页面从上到下依次是等人处理、正在进行、异常，之后是统计、最近完成、最近决策和会话。
+- **验收**：页面从上到下依次是 Waiting for someone、In progress、Anomalies，之后是 Statistics、Recently finished、Recent decisions 和 Sessions。
 - **状态**：未实现
 - **端到端测试**：未实现
 
