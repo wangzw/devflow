@@ -13,9 +13,9 @@ architect-a 开了 issue #51 忘记登记，用户自己开了 #52；engineer-1 
 1. 宽限时间过后，architect-a 收到一条通知，列出 #51 和 #52 没有登记。
 2. architect-a 把 #51 登记为单元，这条异常自动消失。
 3. architect-a 问用户 #52 要不要做，用户说暂时不做，architect-a 说明原因。
-4. architect-a 和 engineer-1 都收到单元 12 次序不对的异常。engineer-1 补登开工，写明在送审之前，单元 12 仍是“已送审”，异常消失。
+4. architect-a 和 engineer-1 都收到单元 12 次序不对的异常。engineer-1 补登开工，写明在送审之前，单元 12 仍是“Submitted”，异常消失。
 5. engineer-1 收到单元 11 的 issue 一直没有关的异常，关闭 issue，异常消失。
-6. 用户在 Dashboard 上看到异常清单为空，在“最近决策”里看到 #52 暂时不做的原因。
+6. 用户在 Dashboard 上看到异常清单为空，在“Recent decisions”里看到 #52 暂时不做的原因。
 
 ## 结果
 
@@ -23,7 +23,7 @@ architect-a 开了 issue #51 忘记登记，用户自己开了 #52；engineer-1 
 
 ## 备选路径
 
-- 登记错了：architect-a 把单元 13 误登记为批准，engineer-2 负责的单元 14 正等它批准。architect-a 删除这件批准，单元 13 回到“已送审”，engineer-2 收到依赖不再满足的通知。查询单元 13 时，仍能看到这次误登记和删除的原因。
+- 登记错了：architect-a 把单元 13 误登记为批准，engineer-2 负责的单元 14 正等它批准。architect-a 删除这件批准，单元 13 回到“Submitted”，engineer-2 收到依赖不再满足的通知。查询单元 13 时，仍能看到这次误登记和删除的原因。
 
 ## 覆盖的需求
 

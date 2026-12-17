@@ -20,7 +20,7 @@
 8. 合并段落地，engineer-1 收到通知，清理并关闭单元的 issue。
 9. 其余单元同样落地。architect-a 收到任务的单元全部结束的通知。
 10. architect-a 确认各单元已清理，对照完成标准验收，关闭任务的 issue，登记完成。
-11. architect-a 向用户报告结果。用户在 Dashboard 的“最近完成”里看到任务和三个单元。
+11. architect-a 向用户报告结果。用户在 Dashboard 的“Recently finished”里看到任务和三个单元。
 
 ## 结果
 

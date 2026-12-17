@@ -46,7 +46,7 @@
 
 `project` 参数只用来解释 `#41` 和给没有条目的登记指定项目。同时写了条目和 `project`，而条目不属于它的，返回 `invalid-argument`。
 
-返回内容里的条目写成 `{id, kind, title, issue, status}`，`issue` 总是带项目，例如 `example/app#41`，没有 issue 时为空；`status` 是状态的显示名，见“状态一览”。会话显示为当前的名字，服务自己登记的显示为“服务”。
+返回内容里的条目写成 `{id, kind, title, issue, status}`，`issue` 总是带项目，例如 `example/app#41`，没有 issue 时为空；`status` 是状态的显示名，见“状态一览”。会话显示为当前的名字，服务自己登记的显示为“service”。
 
 ### 工具的约定
 
@@ -266,7 +266,7 @@
 | `events[]` | 按次序排列，`{id, at, by, event, commit, base, branch, assignee, note, backfilled, deleted}`。`deleted` 在删除过的事件上是 `{at, by, reason}`，其余为空 |
 | `decisions[]`、`pendings[]`、`metrics[]` | 这个条目的决策、待定事项和统计信息 |
 
-`summary` 先写下一层条目的总数，再按已落地、已完成、已撤回的次序写不为零的个数，例如“5 个单元，3 个已落地”。任务没有“进行中”这个状态，工作进展由 `summary` 和各单元的状态表示。
+`summary` 先写下一层条目的总数，再按已落地、已完成、已撤回的次序写不为零的个数，例如“5 units, 3 landed”。任务没有“In progress”这个状态，工作进展由 `summary` 和各单元的状态表示。
 
 ### 进程内接口
 
@@ -463,20 +463,20 @@ sequenceDiagram
 
 | 状态 | 一句话含义 | 当前动作 | 直觉画面 |
 |---|---|---|---|
-| 已建立 | 条目记进了账，`created` | architect 在写计划，或者在等依赖 | 便签贴上了墙，还没有人领 |
-| 已派发 | 交给了一个 engineer，`dispatched` | engineer 在读计划，或者在等依赖 | 便签写上了名字 |
-| 进行中 | 正在实施或返工，`started` | engineer 在工作分支上改动 | 工位上亮着灯 |
-| 已送审 | 一个提交等着评审，`submitted` | architect 在评审 | 稿子放在审稿人桌上 |
-| 已退回 | 要求修改，还没有人动，`returned` | engineer 还没有开始返工 | 稿子带着批注退了回来 |
-| 已批准 | 内容得到认可，`approved` | engineer 在构建合并段，或者在等依赖 | 拿到了车票，在站台上 |
-| 已上车 | 合并段在合并列车上，`boarded` | 合并列车在检查，服务在观察目标分支 | 车已经开动 |
-| 已下车 | 没有落地就离开了合并列车，`unboarded` | engineer 在判断返工还是重新上车 | 中途下了车，行李还在手里 |
-| 已落地 | 提交进入了目标分支，`landed` | engineer 在清理分支和 issue | 到站，货已入库 |
-| 已完成 | 不经落地做完了，`completed` | 登记的会话已经做完清理 | 便签划掉了 |
-| 已撤回 | 不做了，`withdrawn` | engineer 在停下并清理 | 便签揭了下来 |
-| 已重新开始 | 结束之后又要继续做，`reopened` | architect 在修改计划，等重新派发 | 揭下的便签又贴了回去 |
+| Created | 条目记进了账，`created` | architect 在写计划，或者在等依赖 | 便签贴上了墙，还没有人领 |
+| Dispatched | 交给了一个 engineer，`dispatched` | engineer 在读计划，或者在等依赖 | 便签写上了名字 |
+| In progress | 正在实施或返工，`started` | engineer 在工作分支上改动 | 工位上亮着灯 |
+| Submitted | 一个提交等着评审，`submitted` | architect 在评审 | 稿子放在审稿人桌上 |
+| Returned | 要求修改，还没有人动，`returned` | engineer 还没有开始返工 | 稿子带着批注退了回来 |
+| Approved | 内容得到认可，`approved` | engineer 在构建合并段，或者在等依赖 | 拿到了车票，在站台上 |
+| Boarded | 合并段在合并列车上，`boarded` | 合并列车在检查，服务在观察目标分支 | 车已经开动 |
+| Unboarded | 没有落地就离开了合并列车，`unboarded` | engineer 在判断返工还是重新上车 | 中途下了车，行李还在手里 |
+| Landed | 提交进入了目标分支，`landed` | engineer 在清理分支和 issue | 到站，货已入库 |
+| Completed | 不经落地做完了，`completed` | 登记的会话已经做完清理 | 便签划掉了 |
+| Withdrawn | 不做了，`withdrawn` | engineer 在停下并清理 | 便签揭了下来 |
+| Reopened | 结束之后又要继续做，`reopened` | architect 在修改计划，等重新派发 | 揭下的便签又贴了回去 |
 
-已落地、已完成和已撤回的条目算已结束，其余都算未结束（REQ-ledger-021）。“已退回”与“进行中”分开，能看出返工有没有开始（REQ-ledger-020）。
+已落地、已完成和已撤回的条目算已结束，其余都算未结束（REQ-ledger-021）。“Returned”与“In progress”分开，能看出返工有没有开始（REQ-ledger-020）。
 
 ## 核心算法与流程
 
@@ -523,7 +523,7 @@ sequenceDiagram
 5. 重新推导，追加变化。删除使条目由已结束变为没有结束时，这个条目的“之前”用条目结束那一刻记下的开工依赖、上车依赖和任务单元是否全部结束，而不用第 2 步记下的结果；“之后”是删除之后的账。不一致的补上对应的依赖变化或 `children-ended`，一致的不补；补的变化记在恢复的那一刻，`blocked.since` 因此从这一刻算起，不往回推。其他条目仍与第 2 步记下的结果比较。
 6. 提交之后唤醒订阅者和落地登记。
 
-例如单元 13 已送审，误登记了批准，单元 14 等它批准才能开工。删除这件批准之后，单元 13 回到“已送审”，单元 14 的依赖变为不满足，追加 `dependency-unmet`，负责单元 14 的会话收到通知。已经发出的通知不收回。
+例如单元 13 已送审，误登记了批准，单元 14 等它批准才能开工。删除这件批准之后，单元 13 回到“Submitted”，单元 14 的依赖变为不满足，追加 `dependency-unmet`，负责单元 14 的会话收到通知。已经发出的通知不收回。
 
 会话登记的落地也可以删除。最近一次上车之后因此没有了落地，而合并段确实在目标分支上的，落地登记随后补上正确的一件。
 
@@ -610,7 +610,7 @@ sequenceDiagram
 3. 在目标分支上的，开写事务，重新检查最近一次 `boarded` 仍是那一次，而且它之后仍没有 `unboarded` 和 `landed`，再登记 `landed`：提交是合并段末端，没有登记人，用时和变化与会话登记时相同（REQ-ledger-033）。
 4. 对 `boarded` 和写了 `base` 的 `landed`，还没有算出 `segment_commits` 的，重新计算。
 
-没有下车就登记了退回、开工或撤回的，合并段仍可能落地。第 2 步不看当前状态，落地照样登记，单元变为“已落地”，次序不对由对账提出。
+没有下车就登记了退回、开工或撤回的，合并段仍可能落地。第 2 步不看当前状态，落地照样登记，单元变为“Landed”，次序不对由对账提出。
 
 第 2 步每次检查全部符合条件的单元，不依赖是哪次移动引起的，所以服务停着期间的落地恢复之后也能认出（REQ-operations-017）。读不到外部系统时留到下一次。第 3 步的检查排除了这段时间里会话登记了下车或落地的情况。
 

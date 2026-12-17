@@ -379,6 +379,6 @@ issue 的新评论要求改变工作内容时，architect 必须先与用户确�
 
 已结束的单元没有清理完，而 engineer 没有回应时，architect 必须把单元再派发给别的 engineer 清理，没有别的可换的提出待定事项。
 
-- **验收**：单元落地之后 engineer-1 退出，收尾时 architect-a 联系不上它，再次派发给 engineer-2，单元仍是“已落地”，分支和 issue 由 engineer-2 处理，任务随后完成。
+- **验收**：单元落地之后 engineer-1 退出，收尾时 architect-a 联系不上它，再次派发给 engineer-2，单元仍是“Landed”，分支和 issue 由 engineer-2 处理，任务随后完成。
 - **状态**：未实现
 - **端到端测试**：未实现

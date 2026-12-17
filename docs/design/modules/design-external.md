@@ -314,7 +314,7 @@ stateDiagram-v2
 
 同名的处理：名字被另一个编号的项目占用时不再拒绝，GitHub 已经说明这个名字现在属于那个仓库编号，占用者一定不再叫这个名字。按占用者的编号读 `/repositories/<编号>`，读到就在同一个写事务里改成它现在的名字；读不到（已删除，或没有权限）的改为 `<旧名字>@<仓库编号>`，项目和它的账都保留。两个已登记的仓库互换名字时，在同一个事务里一起改，中间不违反名字唯一的约束。读 GitHub 出错（不是 404）的，登记失败，什么都不改。
 
-一个目录只属于一个项目：`Register` 和 `AddClone` 把路径加到一个项目时，在同一个事务里从其他项目的克隆里去掉它；其他项目的登记克隆正好是它时，把那个项目的登记克隆清空，它的 `remote` 和 `clone` 因此读失败，说明写“登记的克隆已经属于另一个项目，请用新路径重新登记”。目录换成了别的仓库而没有人再登记它时，服务发现不了，见“非职责”。
+一个目录只属于一个项目：`Register` 和 `AddClone` 把路径加到一个项目时，在同一个事务里从其他项目的克隆里去掉它；其他项目的登记克隆正好是它时，把那个项目的登记克隆清空，它的 `remote` 和 `clone` 因此读失败，说明写“the registered clone already belongs to another project; register it again with a new path”。目录换成了别的仓库而没有人再登记它时，服务发现不了，见“非职责”。
 
 登记不等第一轮观察，也不抓取。目标分支的快照从 `baseline` 开始，登记之后、第一次抓取之前落地的提交因此也能发现。
 
@@ -397,7 +397,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 - 全部 run 都结束，结论是 `success`、`skipped` 或 `neutral`，而且至少有一个 `success`，这一轮是通过。
 - 其余的没有结论，例如被后来的推送取消。它既不算失败，也不算恢复。
 
-一次观察读到的各轮里已经没有的提交，库里还没有结束的一行删掉；已经结束的行保留，不论是不是出了最近 100 个 run 的范围。读取 GitHub 或 job 失败、读取期间目标分支被改动，都算这一部分读失败，错误文字以“读不到目标分支的 CI：”开头；目标分支改动时写明由“原分支”改为“新分支”。
+一次观察读到的各轮里已经没有的提交，库里还没有结束的一行删掉；已经结束的行保留，不论是不是出了最近 100 个 run 的范围。读取 GitHub 或 job 失败、读取期间目标分支被改动，都算这一部分读失败，错误文字以“cannot read target branch CI: ”开头；目标分支改动时写 `target branch changed from "<原分支>" to "<新分支>" while reading`。
 
 产生变化的规则：
 
@@ -449,14 +449,14 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 配额用完，或者被限流 | `github` 读失败，`detail` 写明是限流和预计恢复的时刻 | 等到该等的时刻再读，见[GitHub 的配额](#github-的配额) |
 | 一个克隆打不开 | `clone` 读失败，`detail` 写明路径 | 恢复目录，或者用新路径重新登记 |
 | 登记的克隆打不开 | `remote` 和 `clone` 读失败，`OnTarget`、`NotReachable` 和 `SegmentCommits` 返回错误，`ResolveCommit` 返回 `unknown` | 恢复目录，或者用新路径重新登记 |
-| 登记的克隆被另一个项目取得 | `remote` 和 `clone` 读失败，`fetchTarget`、`OnTarget`、`NotReachable` 和 `SegmentCommits` 返回错误，`ResolveCommit` 返回 `unknown`；`detail` 写明登记的克隆已经属于另一个项目，请用新路径重新登记 | 用新路径重新登记 |
+| 登记的克隆被另一个项目取得 | `remote` 和 `clone` 读失败，`fetchTarget`、`OnTarget`、`NotReachable` 和 `SegmentCommits` 返回错误，`ResolveCommit` 返回 `unknown`；`detail` 为 `the registered clone already belongs to another project; register it again with a new path` | 用新路径重新登记 |
 | `Refresh` 的来源失败 | 返回错误，成功的来源已经写入 | 调用方按现有的快照和读不到的规则继续 |
 
 只读地查询远端时，git 也可能调用用户的凭据程序删除登录被拒绝的那一份凭据，与用户自己执行 `git fetch` 相同。远端偶然返回 401 时，用户保存在 `store` 或钥匙串里的这一份凭据会被删掉，之后的推送需要重新登录。
 
-`Outages` 的 `detail` 是最近一次失败的原因，用中文写明读不到什么，不出现内部错误码和只供日志的底层原因，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
+`Outages` 的 `detail` 是最近一次失败的原因，用英文写明读不到什么，不出现内部错误码和只供日志的底层原因，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
 
-后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable` 和 `SegmentCommits` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“超时（30 秒）”或“超时（2 分钟）”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
+后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable` 和 `SegmentCommits` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“timed out (30 seconds)”或“timed out (2 minutes)”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
 
 全部读取都可以重复。
 

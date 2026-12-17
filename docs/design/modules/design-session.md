@@ -41,7 +41,7 @@
 
 同一个中间件在处理函数返回之后写工具调用的日志，并记下最近一次成功调用的时刻：
 
-- 会话名由 `Require`、`session.register` 和 `session.rename` 在成功时写进调用记录，没有得到的写“没有登记”。项目由 `ProjectOf` 写入，一次调用里有几次的记第一次，没有调用它的用会话的默认项目。会话标识不写进日志。
+- 会话名由 `Require`、`session.register` 和 `session.rename` 在成功时写进调用记录，没有得到的写“not registered”。项目由 `ProjectOf` 写入，一次调用里有几次的记第一次，没有调用它的用会话的默认项目。会话标识不写进日志。
 - 错误码取自应答的 problem document。应答里没有错误码而状态码是 500 的，记为 `internal`。客户端在应答之前断开的另外标明。
 - 只记 speed 在进程内转发的那次请求，也就是 `EntryOf` 的 `Derived` 为真的。外层的 `/mcp` 请求状态总是 200，不记。写了工具没有声明的参数名的调用，在转发之前就被 speed 拒绝，不在这份日志里；请求体不符合声明的在转发之后才被拒绝，记为 `invalid-argument`。
 - 记进日志的请求里，认出了会话而且应答不是错误的，算标识的一次成功调用。不论哪个工具都算，子 agent 的调用也算，因为它们用同一个标识。
@@ -225,8 +225,8 @@ stateDiagram-v2
 
 | 错误码 | 什么时候 | `detail` |
 |---|---|---|
-| `no-session-key` | 没有 `Devflow-Session`，或者按缺少处理 | 会话没有带标识，应当用启动脚本启动 |
-| `not-registered` | 标识没有登记，调用了登记和改名以外的工具（REQ-session-004），或者改名时没有写 `from` | 请先登记 |
+| `no-session-key` | 没有 `Devflow-Session`，或者按缺少处理 | `session has no identifier; start it with the startup script` |
+| `not-registered` | 标识没有登记，调用了登记和改名以外的工具（REQ-session-004），或者改名时没有写 `from` | `register first` |
 | `taken-over` | 标识已被接替 | 名字已被别的会话登记，写明接替的那条会话记录现在的名字；如果是对方误用了名字，先关掉对方，不要给它改名，再让本会话写明接替、重新登记；写明的名字与本会话原来的不同，说明对方已经改名，关掉之后用带 `from` 和 `takeover` 的 `session.rename` 接回，`from` 写这个名字 |
 | `name-in-use` | 见上一节的表 | 写明名字，以及是正在使用还是已有记录。正在使用的，写明那个会话最近一次成功调用的时刻，以及确认是同一个会话时用 `takeover` 接替 |
 | `already-registered` | 见上一节的表 | 现在登记的名字。用另一个名字登记的，提示改用 `session.rename`；写了 `from` 的，写明名为 `from` 的仍是另一个会话，没有接回 |

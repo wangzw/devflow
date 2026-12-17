@@ -296,9 +296,9 @@ stateDiagram-v2
     reopened --> dispatched: architect 重新派发
 ```
 
-这个次序由 skill 规定，服务照登记的内容保存，不按它拒绝。进入“进行中”“已送审”“已退回”“已批准”“已上车”“已落地”和“已完成”的边与 `rules.yaml` 的 `previous` 一致，不按次序登记的作为异常提出；其余的边没有规则，次序不对时服务不提出。图中没有画撤回：除已上车之外，没有结束的单元都可以由 architect 撤回，撤回之后也可以重新开始。
+这个次序由 skill 规定，服务照登记的内容保存，不按它拒绝。进入“In progress”“Submitted”“Returned”“Approved”“Boarded”“Landed”和“Completed”的边与 `rules.yaml` 的 `previous` 一致，不按次序登记的作为异常提出；其余的边没有规则，次序不对时服务不提出。图中没有画撤回：除已上车之外，没有结束的单元都可以由 architect 撤回，撤回之后也可以重新开始。
 
-已上车的单元没有直接到“已退回”或撤回的边。登记了退回之后合并段仍可能落地，后来的下车还会盖住退回，使单元看起来可以重新上车，所以先下车，再退回或撤回（REQ-architect-020、REQ-architect-039）。
+已上车的单元没有直接到“Returned”或撤回的边。登记了退回之后合并段仍可能落地，后来的下车还会盖住退回，使单元看起来可以重新上车，所以先下车，再退回或撤回（REQ-architect-020、REQ-architect-039）。
 
 ## 核心算法与流程
 
@@ -401,7 +401,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 登记了 `replanned` | engineer 按新计划做，或确认不在合并列车上并答复 | 消息没有送到的，engineer 在送审和上车之前查看账时发现（REQ-engineer-012） |
 | 换了 engineer | 接手的 engineer 按账上的状态接着做 | 当前这一步重新计时 |
 | 提问没有答复 | 条目的 owner | 当前这一步超过时限之后，提问的一方重发（REQ-workflow-026） |
-| 待定事项没有结果 | 用户 | 显示在 Dashboard 的“等人处理”里，不计时 |
+| 待定事项没有结果 | 用户 | 显示在 Dashboard 的“Waiting for someone”里，不计时 |
 | 依赖没有满足 | 被等的条目的负责一方 | 等得太久的异常，发给等待方的 owner 和 assignee |
 | 依赖永远不会满足 | 等待方的 owner | 下一次核对时提出的异常，不等宽限时间 |
 | 目标分支的 CI 失败 | 出问题的单元的 owner | 时限，本项目所有条目的 owner |
@@ -427,7 +427,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 处理通知之前核对自己的名字（REQ-session-018） | “收到通知” | 名单上显示旧名字，按它发的消息送不到 |
 | 告诉名单之外需要知道的会话；名单上必须知道的，发消息确认（REQ-workflow-023、REQ-workflow-039） | “收到通知” | 受影响的条目超过时限 |
 | 先查清，再改正、补登或说明原因（REQ-workflow-024、REQ-workflow-025） | “收到异常” | 异常留在清单和 Dashboard 上 |
-| 提出待定事项，登记它的结果（REQ-workflow-027、REQ-workflow-028、REQ-workflow-029） | “待定事项和决策” | 没有结果的一直列在“等人处理”里 |
+| 提出待定事项，登记它的结果（REQ-workflow-027、REQ-workflow-028、REQ-workflow-029） | “待定事项和决策” | 没有结果的一直列在“Waiting for someone”里 |
 | 自己选的做法登记为决策（REQ-workflow-030） | “待定事项和决策” | 看不出 |
 | 服务停着时只做不用登记的工作，恢复之后先登记（REQ-workflow-031、REQ-workflow-032） | “devflow 服务连不上时” | 次序和 issue 状态的异常 |
 
@@ -467,7 +467,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 依赖满足之后才开工（REQ-engineer-004） | “收到派发” | 条件不成立的异常 |
 | 几个单元同时推进（REQ-engineer-005） | “流程” | 已派发的单元超过时限 |
 | 每个单元用自己的 worktree 和工作分支（REQ-engineer-006） | “开工” | 没有对应条目的分支，或登记的分支不在的异常 |
-| 工作项同时实施，登记开工和完成（REQ-engineer-007、REQ-engineer-008、REQ-engineer-009） | “工作项” | 工作项停在“已建立”或“进行中” |
+| 工作项同时实施，登记开工和完成（REQ-engineer-007、REQ-engineer-008、REQ-engineer-009） | “工作项” | 工作项停在“Created”或“In progress” |
 | 汇合之后一起测试，清理工作项的分支（REQ-engineer-010、REQ-engineer-011） | “工作项” | 合并段的检查失败；单元没有结束时不再使用的分支，或者单元结束后还在的分支的异常 |
 | 检查通过才送审，没有提交的写明做法和结果（REQ-engineer-013、REQ-engineer-015） | “送审” | 评审时退回 |
 | 送审之后不改动工作分支（REQ-engineer-016） | “送审” | 送审之后又有新提交的异常 |

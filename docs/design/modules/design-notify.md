@@ -71,11 +71,11 @@ func Publish(tx *gorm.DB, n Notice) (int64, error)
       "item": {
         "id": 12,
         "kind": "unit",
-        "title": "配置截断时用默认值",
+        "title": "Use default on truncation",
         "issue": "example/app#41",
-        "status": "已落地"
+        "status": "Landed"
       },
-      "text": "单元 12（example/app#41 配置截断时用默认值）已落地\n提交 a1b2c3d",
+      "text": "Unit 12 (example/app#41 Use default on truncation) landed\nCommit a1b2c3d",
       "recipients": ["engineer-1"]
     }
   ],
@@ -223,24 +223,24 @@ flowchart TB
 
 正文的第一行写发生了什么，以后每行写一项关键信息，不写下一步该做什么（REQ-notice-020、REQ-notice-021）。编号、时间、条目和名单在各自的字段里，正文不重复编号、时间和名单。
 
-条目写作 `单元 12（example/app#41 配置截断时用默认值）`，没有 issue 的省去 issue，下表用 `{条目}` 代表它。提交写前 7 位。
+条目写作 `Unit 12 (example/app#41 Use default on truncation)`，没有 issue 的省去 issue，下表用 `{条目}` 代表它。提交写前 7 位。
 
 | `event` | 第一行 | 以后各行 |
 |---|---|---|
-| `dependency-met` | {条目}限制开工的依赖已全部满足 | 起因：{条目}已落地；由改动依赖引起的写“起因：依赖有改动”；由删除引起的写“起因：{条目}删除了误登记的已批准” |
-| `dependency-unmet` | {条目}限制开工的依赖不再满足 | 起因，同上 |
-| `unit-landed` | {条目}已落地 | 提交 |
-| `task-units-ended` | {条目}的单元已全部结束 | `ledger.Summary` 给出的汇总，例如“6 个单元，5 个已落地，1 个已撤回” |
-| `unit-ended` | {条目}已结束：已落地 | 提交或撤回的原因 |
-| `issue-comment` | {条目}的 issue 有新评论 | 作者、链接、评论的前 500 个字 |
-| `pending-resolved` | 待定事项 5 有了结果：待定事项的问题 | 结果 |
-| `target-ci-failed` | 目标分支 main 的 CI 失败 | 提交和它属于哪个单元，不属于任何单元的也写明；失败的检查；链接 |
-| `target-ci-recovered` | 目标分支 main 的 CI 恢复 | 提交 |
+| `dependency-met` | `{条目}: dependencies blocking start are all satisfied` | `Cause: {条目} Landed`；由改动依赖引起的写 `Cause: dependency changed`；由删除引起的写 `Cause: {条目} deleted the mistakenly registered Approved` |
+| `dependency-unmet` | `{条目}: dependencies blocking start are no longer satisfied` | 起因，同上 |
+| `unit-landed` | `{条目} landed` | 提交，例如 `Commit a1b2c3d` |
+| `task-units-ended` | `all units of {条目} have ended` | `ledger.Summary` 给出的汇总，例如 `6 units, 5 landed, 1 withdrawn` |
+| `unit-ended` | `{条目} ended: Landed` | 提交，或者撤回的原因，例如 `Reason: plan no longer needed` |
+| `issue-comment` | `{条目} has a new issue comment` | `Author: ...`、`Link: ...`、`Comment: ...`，评论取前 500 个字 |
+| `pending-resolved` | `Pending item 5 has a resolution: {待定事项的问题}` | `Resolution: ...` |
+| `target-ci-failed` | `Target branch main CI failed` | 提交和它属于哪个单元，不属于任何单元的也写明；失败的检查；链接。例如 `Commit a1b2c3d, in {条目}` 或 `Commit a1b2c3d, not in any unit`、`Failed checks: ...`、`Link: ...` |
+| `target-ci-recovered` | `Target branch main CI recovered` | 提交，例如 `Commit a1b2c3d` |
 | `anomaly` | 由 `reconcile` 给出 | 由 `reconcile` 给出 |
 
-限制上车的依赖把“开工”换成“上车”。起因用状态显示名，取自变化里记下的事件，不查当前状态，因为处理时状态可能又变了；事件为 `started` 时写“已重新开工”，由删除引起的写“删除了误登记的开工”，其他事件仍用状态显示名。提交属于哪个单元由 `ledger.UnitOf` 得出。评论是外部写入的文字，原样放进正文，不解释其中的内容。
+限制上车的依赖把“start”换成“boarding”。起因用状态显示名，取自变化里记下的事件，不查当前状态，因为处理时状态可能又变了；事件为 `started` 时写“restarted”，由删除引起的写“deleted the mistakenly registered start”，其他事件仍用状态显示名。提交属于哪个单元由 `ledger.UnitOf` 得出。评论是外部写入的文字，原样放进正文，不解释其中的内容。
 
-正文最长 8 KiB，超过的在整行处截断，最后一行写明还有几行没有列出。第一行自己就超过的，或者第一行连同最后一行放不下的，在字符边界截断。一次核对发现许多同类异常时会遇到，`anomalies` 仍列出全部编号（REQ-reconcile-033）。
+正文最长 8 KiB，超过的在整行处截断，最后一行写明省略了几行，例如“1 more line omitted”或“3 more lines omitted”。第一行自己就超过的，或者第一行连同最后一行放不下的，在字符边界截断。一次核对发现许多同类异常时会遇到，`anomalies` 仍列出全部编号（REQ-reconcile-033）。
 
 ### 查询
 

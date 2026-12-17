@@ -6,7 +6,7 @@
 
 ## 核心概念
 
-核对分成两步。第一步是判定：读取账、外部情况和规则文件，列出此刻全部对不上的情况。它只看当前的内容，不看以前提出过什么。第二步是应用：把列出的情况与保存的清单逐条比较，得出新出现的、仍然存在的和已经消失的。每种情况都有固定的标识，例如“issue 没有登记”加上 issue 号，两次核对靠它认出是同一条。
+核对分成两步。第一步是判定：读取账、外部情况和规则文件，列出此刻全部对不上的情况。它只看当前的内容，不看以前提出过什么。第二步是应用：把列出的情况与保存的清单逐条比较，得出新出现的、仍然存在的和已经消失的。每种情况都有固定的标识，例如“issue not recorded”加上 issue 号，两次核对靠它认出是同一条。
 
 对不上不等于异常。开 issue 和登记是先后两步，中间短暂对不上是正常的，要持续满宽限时间才提出。看不见也不等于对上了：读不到某个[来源](design-external.md#核心概念)时，依赖它的判定没有答案，清单里相关的内容保持原样。
 
@@ -52,8 +52,8 @@
 `text` 写明对不上的是什么，只有事实，也不含会话名，因为会话会改名。例如：
 
 ```text
-31  16:20  issue 没有登记：example/app#51 导出时丢失时区
-35  16:45  单元 15（example/app#44 校验新增的配置项）派发后 42 分钟没有开工，时限 30 分钟
+31  16:20  issue example/app#51 (Export loses time zone) is open and has no recorded item
+35  16:45  Unit 15 (example/app#44 Validate new config item): 42 minutes passed since Dispatched without reaching start; limit 30 minutes
 ```
 
 ### `reconcile.dismiss`

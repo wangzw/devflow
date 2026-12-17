@@ -185,10 +185,10 @@ engineer 会先送来每个单元最早完成的一两个工作项，用来早�
 次序与平时的退回不同：
 
 1. 先登记 `replanned`，写明先不要上车和原因，再发消息给 engineer；已经上车的要下车。登记了，engineer 恢复之后才能从账上看到。
-2. engineer 答复已经不在车上之后，用 `ledger.show` 确认单元不是“已上车”，再登记 `returned`，照上表改 issue、发消息。
+2. engineer 答复已经不在车上之后，用 `ledger.show` 确认单元不是“Boarded”，再登记 `returned`，照上表改 issue、发消息。
 3. engineer 答复已经落地的，不再退回，另开单元修复。
 
-engineer 一直没有答复的，先换 engineer，由接手的确认单元在不在车上。没有别的 engineer 可换时，architect 自己照 [SKILL.md 的“查找单元的合并段”](../SKILL.md#查找单元的合并段)查找合并列车：在车上的用 `train.cancel` 取消并登记 `unboarded`；已经作废而账上仍是“已上车”的，或者返回 `not-found` 而账上是“已上车”的，不调用 `train.cancel`，只登记 `unboarded`；前三种和没有提交过的，都接着做第 2 步；已经落地的，另开单元修复。只有这种情况由 architect 操作合并列车。
+engineer 一直没有答复的，先换 engineer，由接手的确认单元在不在车上。没有别的 engineer 可换时，architect 自己照 [SKILL.md 的“查找单元的合并段”](../SKILL.md#查找单元的合并段)查找合并列车：在车上的用 `train.cancel` 取消并登记 `unboarded`；已经作废而账上仍是“Boarded”的，或者返回 `not-found` 而账上是“Boarded”的，不调用 `train.cancel`，只登记 `unboarded`；前三种和没有提交过的，都接着做第 2 步；已经落地的，另开单元修复。只有这种情况由 architect 操作合并列车。
 
 先登记退回再下车的话，退回会被 `unboarded` 盖住，单元看起来可以直接重新上车。
 

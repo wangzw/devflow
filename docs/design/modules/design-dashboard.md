@@ -93,34 +93,34 @@ sequenceDiagram
 
 | 账上和别处的情况 | 出现在哪里 | 显示 |
 |---|---|---|
-| 单元 19 已派发，有一个没有结果的待定事项“是否部署到测试环境” | 等人处理 | 问题、背景、选项、建议、单元 19、已等 3 小时 |
-| 任务 9 没有结束 | 正在进行，第一行 | 6 个单元，2 个已落地 |
-| 单元 12 在 40 分钟之前上车，`boarded` 之后的平时用时是 45 分钟 | 任务 9 之下 | 已上车，engineer-1，40 分钟，平时 45 分钟 |
-| 单元 17 进行中，开工之后的用时只有 3 次记录 | 任务 9 之下 | 进行中，engineer-2，1 小时 20 分，平时暂无 |
-| 单元 18 已派发，等单元 17 落地才能开工 | 任务 9 之下 | 已派发，engineer-2，等单元 17 落地 |
-| 单元 19 的待定事项 | 任务 9 之下 | 已派发，engineer-1，等人决定：是否部署到测试环境 |
-| 单元 21 进行中 | 正在进行，各任务之后 | 进行中，engineer-1，用时和平时用时 |
-| issue #57 没有登记，1 小时之前发现 | 异常 | 说明文字，1 小时前发现 |
+| 单元 19 已派发，有一个没有结果的待定事项“Deploy to the test environment?” | Waiting for someone | Decision needed、Deploy to the test environment?、Context、Options、Recommendation、Unit 19、3 hours |
+| 任务 9 没有结束 | In progress，第一行 | 6 units, 2 landed |
+| 单元 12 在 40 分钟之前上车，`boarded` 之后的平时用时是 45 分钟 | 任务 9 之下 | Boarded, engineer-1, 40 minutes, usual 45 minutes |
+| 单元 17 进行中，开工之后的用时只有 3 次记录 | 任务 9 之下 | In progress, engineer-2, 1 hour 20 minutes, no usual duration |
+| 单元 18 已派发，等单元 17 落地才能开工 | 任务 9 之下 | Dispatched, engineer-2, waiting for Unit 17 to land |
+| 单元 19 的待定事项 | 任务 9 之下 | Dispatched, engineer-1, Waiting for a decision: Deploy to the test environment? |
+| 单元 21 进行中 | In progress，各任务之后 | In progress, engineer-1, 2 hours, usual 1 hour |
+| issue #57 没有登记，1 小时之前发现 | Anomalies | Anomaly: issue not recorded、issue example/app#57 (Add CSV export) is open and has no recorded item、discovered 1 hour ago |
 
 ### 各区块的内容
 
-区块从上到下的次序是等人处理、正在进行、异常、统计、最近完成、最近决策、会话（REQ-dashboard-005）。没有内容的区块仍然显示，写明没有，这样能看出是真的没有，不是没有读到。
+区块从上到下的次序是 Waiting for someone、In progress、Anomalies、Statistics、Recently finished、Recent decisions、Sessions（REQ-dashboard-005）。没有内容的区块仍然显示，写明“None”，这样能看出是真的没有，不是没有读到。
 
 | 区块 | 取哪些 | 排序 |
 |---|---|---|
-| 等人处理 | `ledger.Pendings` 里没有结果的 | 等得最久的在前 |
-| 正在进行 | 没有结束的任务；没有结束的单元，以及它们所属的任务，任务已结束也列出 | 先是各任务，按项目和编号；再是没有任务的单元，按项目和编号 |
-| 异常 | `reconcile.Current` | 发现得早的在前（REQ-dashboard-012） |
-| 统计 | 近 30 天的用时、退回、CI 和 token | 按项目，再按单元经过的次序 |
-| 最近完成 | 7 天以内结束、现在仍是已结束的任务和单元，包括撤回的（REQ-dashboard-014） | 最近结束的在前 |
-| 最近决策 | 7 天以内的 `ledger.Decisions`，包括说明异常原因得到的（REQ-dashboard-015） | 最近的在前 |
-| 会话 | 负责没有结束的任务或单元的会话；看全部项目时，加上 7 天以内登记过名字或者登记过账的 | 按名字 |
+| Waiting for someone | `ledger.Pendings` 里没有结果的 | 等得最久的在前 |
+| In progress | 没有结束的任务；没有结束的单元，以及它们所属的任务，任务已结束也列出 | 先是各任务，按项目和编号；再是没有任务的单元，按项目和编号 |
+| Anomalies | `reconcile.Current` | 发现得早的在前（REQ-dashboard-012） |
+| Statistics | 近 30 天的用时、退回、CI 和 token | 按项目，再按单元经过的次序 |
+| Recently finished | 7 天以内结束、现在仍是已结束的任务和单元，包括撤回的（REQ-dashboard-014） | 最近结束的在前 |
+| Recent decisions | 7 天以内的 `ledger.Decisions`，包括说明异常原因得到的（REQ-dashboard-015） | 最近的在前 |
+| Sessions | 负责没有结束的任务或单元的会话；看全部项目时，加上 7 天以内登记过名字或者登记过账的 | 按名字 |
 
 各区块的字段：
 
-- 等人处理的待定事项写问题、背景、选项、建议、提出的会话、所属的条目和等了多久（REQ-dashboard-006）。`decision` 与 `blocker` 分别写作要决定和要解决。
-- 最近决策写问题、选项、选择、理由、撤销的办法、登记的会话、时间和所属的条目。
-- 会话写它作为 owner 和作为 assignee 负责的没有结束的单元，以及最近一次登记的时刻，取自 `ledger.LastRecorded`（REQ-dashboard-016）。还没有登记过账的写“还没有”，另写登记名字的时刻，取自 `session.All`。这些时刻不表示会话是否在运行。
+- 等人处理区块“Waiting for someone”里的待定事项写问题、“Context”、“Options”、“Recommendation”、“Raised by”、“Item”和“Waiting”（REQ-dashboard-006）。`decision` 与 `blocker` 分别写作“Decision needed”和“Resolution needed”，其他写“Pending item”。
+- 最近决策区块“Recent decisions”写问题、“Options”、“Choice”、“Reason”、“How to undo”、“Recorded by”、“Time”和“Item”。
+- 会话区块“Sessions”写它作为 owner 和作为 assignee 负责的没有结束的单元（“Units as owner”和“Units as assignee”），以及最近一次登记的时刻（“Last recorded”），取自 `ledger.LastRecorded`（REQ-dashboard-016）。还没有登记过账的写“Never”，另写登记名字的时刻（“Name registered”），取自 `session.All`。这些时刻不表示会话是否在运行。
 - 服务读不到外部系统，也是异常区块里的一条（REQ-operations-019）。期间其他区块照常显示，内容可能比实际情况旧。
 
 ### 正在进行的一行
@@ -129,8 +129,8 @@ sequenceDiagram
 
 1. 当前状态和负责的会话。派发过的写 assignee，没有派发的写 owner。
 2. 在这个状态多久了，从 `StatusAt` 算起。换 engineer 不重新算，因为单元停在这个状态的时间没有变。
-3. 平时要多久。取 `ledger.Usual`，`from` 是当前状态，`to` 为空，也就是同一个项目的单元离开这个状态的用时的中位数；记录不满 5 次时写“暂无”（REQ-dashboard-010）。不写明 `to`，是因为下一件事应当是什么只有规则文件知道。
-4. 下一步被挡住时，用在等什么代替第 2 项和第 3 项（REQ-dashboard-011）。`ledger.Blocked` 不为空的，逐条写没有满足的依赖，例如“等单元 17 落地”；这个单元有没有结果的待定事项的，写“等人决定”或“等人解决”和它的问题。两种都有就都写。
+3. 平时要多久。取 `ledger.Usual`，`from` 是当前状态，`to` 为空，也就是同一个项目的单元离开这个状态的用时的中位数；记录不满 5 次时写“no usual duration”（REQ-dashboard-010）。不写明 `to`，是因为下一件事应当是什么只有规则文件知道。
+4. 下一步被挡住时，用在等什么代替第 2 项和第 3 项（REQ-dashboard-011）。`ledger.Blocked` 不为空的，逐条写没有满足的依赖，例如“waiting for Unit 17 to land”；这个单元有没有结果的待定事项的，写“Waiting for a decision: ”或“Waiting for someone to resolve: ”和它的问题。两种都有就都写。
 
 ### 统计
 
@@ -138,18 +138,18 @@ sequenceDiagram
 
 | 统计 | 数值 | 数据 |
 |---|---|---|
-| 各阶段用时 | 中位数和次数 | `ledger.Metrics` 里名字是 `<前一件事>..<这件事>` 的，按条目种类和前一件事分组，所以“进行中”的单元和工作项分开。去掉到 `withdrawn` 的，以及从结束的状态开始的 |
-| 退回次数 | 次数 | `ledger.EventsSince` 给出的 `returned` 事件，包括补登的 |
-| CI 耗时 | 中位数和次数 | 名字是 `target-ci` 的 |
-| token 用量 | 总和 | 名字是 `tokens` 的 |
+| Time per phase | 中位数和次数 | `ledger.Metrics` 里名字是 `<前一件事>..<这件事>` 的，按条目种类和前一件事分组，所以“In progress”的单元和工作项分开。去掉到 `withdrawn` 的，以及从结束的状态开始的 |
+| Returns | 次数 | `ledger.EventsSince` 给出的 `returned` 事件，包括补登的 |
+| CI duration | 中位数和次数 | 名字是 `target-ci` 的 |
+| Token usage | 总和 | 名字是 `tokens` 的 |
 
-走势按本机时区的日期分成每天一个点，用同样的算法得出当天的数值。没有记录的日子没有点，退回次数和 token 用量写零。
+走势按本机时区的日期分成每天一个点，用同样的算法得出当天的数值。没有记录的日子没有点，Returns 和 Token usage 写零。
 
-各阶段用时与“平时要多久”的数据来源相同，范围不同：前者只看 30 天，用来看变化；后者用全部记录，用来判断这一次是快是慢。
+Time per phase 与“平时要多久”的数据来源相同，范围不同：前者只看 30 天，用来看变化；后者用全部记录，用来判断这一次是快是慢。
 
 ### 刷新
 
-网页每 5 秒取一次数据（REQ-dashboard-004），上一次没有返回时不发下一次。一次读取 10 秒没有返回，按读取失败处理。读取失败时保留已经显示的内容，在页面顶部写明连不上服务和内容是什么时候的，继续按间隔重试，恢复之后自动更新。数据已经读到、只有网页文件 `/trend.js` 或 `/render.js` 加载失败时，页面写明“网页没有加载完整，稍后自动重新载入”（状态 `incomplete`，样式同 `stale`）；第一次失败只显示提示，下一次读到数据时再试一次加载，仍然失败才重新载入。地址不变，选中的项目因此保留；加载成功后重新计数。两次重新载入至少间隔 60 秒，上一次的时刻记在 `sessionStorage`，记录的时刻晚于现在时当作没有记录；`sessionStorage` 不可用时只显示提示，不自动重新载入。期间数据也没有读到的，仍按连不上服务处理，等服务恢复之后再判断，不自动重新载入。
+网页每 5 秒取一次数据（REQ-dashboard-004），上一次没有返回时不发下一次。一次读取 10 秒没有返回，按读取失败处理。读取失败时保留已经显示的内容，在页面顶部写明“Cannot reach the service”和内容是什么时候的，继续按间隔重试，恢复之后自动更新。数据已经读到、只有网页文件 `/trend.js` 或 `/render.js` 加载失败时，页面写明“The page did not load completely; it will reload automatically”（状态 `incomplete`，样式同 `stale`）；第一次失败只显示提示，下一次读到数据时再试一次加载，仍然失败才重新载入。地址不变，选中的项目因此保留；加载成功后重新计数。两次重新载入至少间隔 60 秒，上一次的时刻记在 `sessionStorage`，记录的时刻晚于现在时当作没有记录；`sessionStorage` 不可用时只显示提示，不自动重新载入。期间数据也没有读到的，仍按“Cannot reach the service”处理，等服务恢复之后再判断，不自动重新载入。
 
 标题、评论、背景和说明文字来自会话和外部，网页一律作为文字插入，不解释成 HTML，并用内容安全策略禁止执行页面文件之外的脚本。
 
@@ -157,16 +157,16 @@ sequenceDiagram
 
 | 情况 | 网页上看到什么 |
 |---|---|
-| `project` 没有登记 | 数据接口返回 `unknown-project`，页面写明项目没有登记，并列出可选的项目 |
-| 服务停着 | 已经打开的页面保留上一次的内容，写明时间；新打开的连接失败 |
+| `project` 没有登记 | 数据接口返回 `unknown-project`，页面写明“Project is not registered”或“Project <名称> is not registered”，并列出可选的项目 |
+| 服务停着 | 已经打开的页面保留上一次的内容，写明“Cannot reach the service”和时间；新打开的连接失败 |
 | 读取数据库失败 | 数据接口返回 `internal`，处理与服务停着相同 |
-| 没有登记过项目 | 各区块都为空，写明还没有登记项目 |
+| 没有登记过项目 | 各区块都为空，区块写明“None”，页面顶部状态写明“No projects registered” |
 
 一次读取要么返回全部区块，要么整个失败，不返回缺少一部分的内容，否则空的区块会被误认为没有事情。
 
 ## 并发与事务边界
 
-全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在“正在进行”又在“最近完成”。只读事务不取写锁，不挡住会话的登记。每次请求都重新读取，不缓存，几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
+全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在“In progress”又在“Recently finished”。只读事务不取写锁，不挡住会话的登记。每次请求都重新读取，不缓存，几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
 
 ## 实现状态
 

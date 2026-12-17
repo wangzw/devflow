@@ -10,6 +10,7 @@
 - glossary: docs/glossary.md
 - references: docs/references.md
 - language: zh-CN
+- code text: English
 
 ## Commit Convention
 
