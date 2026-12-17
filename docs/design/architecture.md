@@ -335,7 +335,7 @@ flowchart LR
 | 模块 | 状态 |
 |---|---|
 | [host](modules/design-host.md) | 已实现 |
-| [dashboard](modules/design-dashboard.md) | 未实现 |
+| [dashboard](modules/design-dashboard.md) | 部分实现 |
 | [reconcile](modules/design-reconcile.md) | 部分实现 |
 | [notify](modules/design-notify.md) | 已实现 |
 | [ledger](modules/design-ledger.md) | 部分实现 |
