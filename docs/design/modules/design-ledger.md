@@ -316,7 +316,7 @@
 | `dependencies[]` | `{on, until, blocks, reason, met, never_met}`，`on` 是条目（REQ-ledger-024） |
 | `start_met`、`board_met` | 限制开工、限制上车的依赖是否全部满足 |
 | `dependents[]` | 在等这个条目的条目，`{item, until, blocks, met}` |
-| `events[]` | 按次序排列，`{id, at, by, event, commit, base, branch, assignee, note, reason, causes, occurred_at, size, metrics, corrections, backfilled, deleted}`。`deleted` 在删除过的事件上是 `{at, by, reason}`，其余为空 |
+| `events[]` | 按次序排列，`{id, at, by, event, commit, commit_at, base, branch, assignee, note, reason, causes, occurred_at, size, metrics, corrections, backfilled, deleted}`。`deleted` 在删除过的事件上是 `{at, by, reason}`，其余为空 |
 | `decisions[]`、`pendings[]`、`metrics[]` | 这个条目的决策、待定事项和统计信息 |
 
 事件里这几项的写法：
