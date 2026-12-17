@@ -71,6 +71,32 @@ func TestPageSectionOrder(t *testing.T) {
 		"reason":   "keeps the page consistent",
 		"undo":     "change the heading style back",
 	})
+	userDecisionAt := h.Clock().Now()
+	userDecision := pageRecordID(t, architect, "ledger.decide", map[string]any{
+		"item":     strconv.FormatInt(unit, 10),
+		"source":   "user",
+		"question": "Which export format should the page use?",
+		"choice":   "CSV",
+	})
+	h.Clock().Advance(2 * time.Minute)
+	correctedAt := h.Clock().Now()
+	pageCallOK(t, architect, "ledger.correct", map[string]any{
+		"decision": userDecision,
+		"why":      "The recorded export format was wrong",
+		"choice":   "JSON",
+	})
+	userResp := dataFindDecision(t, dataGetDashboard(t, h.URL(), pageProject).Decisions, userDecision)
+	if userResp.Source != "user" || userResp.By != "architect-a" ||
+		userResp.Options == nil || len(userResp.Options) != 0 ||
+		userResp.Reason != "" || userResp.Undo != "" || userResp.Choice != "JSON" {
+		t.Fatalf("page: user decision response = %+v, want source user and corrected choice", userResp)
+	}
+	if userResp.CorrectedAt == nil {
+		t.Fatalf("page: user decision response = %+v, want corrected_at set", userResp)
+	}
+	if !userResp.CorrectedAt.Equal(correctedAt) {
+		t.Fatalf("page: user decision corrected_at = %s, want %s", userResp.CorrectedAt, correctedAt)
+	}
 	finished := pageCreateUnit(t, architect, "ordering finished unit")
 	pageRecordEvents(t, architect, "completed", []int64{finished}, nil)
 	h.Settle()
@@ -86,8 +112,44 @@ func TestPageSectionOrder(t *testing.T) {
 		fmt.Sprintf(`#finished article.item.finished-item[data-id="%d"]`, finished), "ordering finished unit")
 	pageWaitTextContains(t, ctx, 10*time.Second, "decision",
 		fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"]`, decision), "Which heading style?")
+	userSelector := fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"]`, userDecision)
+	pageWaitTextContains(t, ctx, 10*time.Second, "user decision", userSelector, "JSON")
 	pageWaitTextContains(t, ctx, 10*time.Second, "session",
 		`#sessions article.item.session[data-name="architect-a"]`, "architect-a")
+
+	userLabels := pageEval[[]string](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => (node.textContent || "").trim())`,
+		pageJS(userSelector+" dt"),
+	))
+	if got, want := strings.Join(userLabels, "|"), "Decided by|Choice|Recorded by|Time|Corrected|Item"; got != want {
+		t.Errorf("page: user decision labels = %q, want %q", got, want)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .decided-by")); got != "User" {
+		t.Errorf("page: user decision decided by = %q, want User", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .by")); got != "architect-a" {
+		t.Errorf("page: user decision recorded by = %q, want architect-a", got)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .choice")); got != "JSON" {
+		t.Errorf("page: user decision choice = %q, want JSON", got)
+	}
+	wantAt := userDecisionAt.In(time.Local).Format("2006-01-02 15:04:05")
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .at")); got != wantAt {
+		t.Errorf("page: user decision time = %q, want %q", got, wantAt)
+	}
+	wantCorrected := correctedAt.In(time.Local).Format("2006-01-02 15:04:05")
+	if got := strings.TrimSpace(pageText(t, ctx, userSelector+" .corrected-at")); got != wantCorrected {
+		t.Errorf("page: user decision corrected time = %q, want %q", got, wantCorrected)
+	}
+	userArticle := strings.ToLower(pageText(t, ctx, userSelector))
+	for _, forbidden := range []string{"options", "reason", "how to undo", "no options", "none", "null", "undefined", "nan"} {
+		if strings.Contains(userArticle, forbidden) {
+			t.Errorf("page: user decision article mentions %q: %s", forbidden, userArticle)
+		}
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, fmt.Sprintf(`#decisions article.item.decision-item[data-id="%d"] .decided-by`, decision))); got != "Agent" {
+		t.Errorf("page: agent decision decided by = %q, want Agent", got)
+	}
 
 	sections := pageEval[[]pageSection](t, ctx, `Array.from(document.querySelectorAll("main > section")).map((section) => ({
 		id: section.id,

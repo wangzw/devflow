@@ -145,16 +145,18 @@ type dataFinishedEntry struct {
 }
 
 type dataDecisionEntry struct {
-	Project  string        `json:"project"`
-	ID       int64         `json:"id"`
-	Question string        `json:"question"`
-	Options  []string      `json:"options"`
-	Choice   string        `json:"choice"`
-	Reason   string        `json:"reason"`
-	Undo     string        `json:"undo"`
-	By       string        `json:"by"`
-	At       time.Time     `json:"at"`
-	Item     *dataItemView `json:"item"`
+	Project     string        `json:"project"`
+	ID          int64         `json:"id"`
+	Source      string        `json:"source"`
+	Question    string        `json:"question"`
+	Options     []string      `json:"options"`
+	Choice      string        `json:"choice"`
+	Reason      string        `json:"reason"`
+	Undo        string        `json:"undo"`
+	By          string        `json:"by"`
+	At          time.Time     `json:"at"`
+	CorrectedAt *time.Time    `json:"corrected_at"`
+	Item        *dataItemView `json:"item"`
 }
 
 type dataProjectItem struct {
@@ -1217,21 +1219,23 @@ func TestDataOverview(t *testing.T) {
 		}
 		dismissDec := resp.Decisions[0]
 		wantQuestion := fmt.Sprintf("%d %s", dismissAnomaly, dismissText)
-		if dismissDec.Project != dataApp || dismissDec.Question != wantQuestion ||
+		if dismissDec.Project != dataApp || dismissDec.Source != "session" ||
+			dismissDec.Question != wantQuestion ||
 			!reflect.DeepEqual(dismissDec.Options, []string{"Handle", "Do not handle"}) ||
 			dismissDec.Choice != "Do not handle" ||
 			dismissDec.Reason != "Known issue for 015" ||
 			dismissDec.Undo != "No undo is needed after correcting it" ||
-			dismissDec.By != "architect-a" || dismissDec.Item != nil {
+			dismissDec.By != "architect-a" || dismissDec.CorrectedAt != nil || dismissDec.Item != nil {
 			t.Fatalf("dismiss decision = %+v, want question %q and service known fields", dismissDec, wantQuestion)
 		}
 		dataRequireTime(t, "dismiss decision at", dismissDec.At, dismissDecAt)
 
 		dec := dataFindDecision(t, resp.Decisions, sessionDecID)
-		if dec.Project != dataApp || dec.Question != "Which dashboard decision option 015?" ||
+		if dec.Project != dataApp || dec.Source != "session" ||
+			dec.Question != "Which dashboard decision option 015?" ||
 			!reflect.DeepEqual(dec.Options, []string{"Option A", "Option B"}) ||
 			dec.Choice != "Option A" || dec.Reason != "Reason for 015" ||
-			dec.Undo != "Undo 015" || dec.By != "architect-a" {
+			dec.Undo != "Undo 015" || dec.By != "architect-a" || dec.CorrectedAt != nil {
 			t.Fatalf("session decision = %+v, want recorded fields", dec)
 		}
 		dataRequireTime(t, "session decision at", dec.At, sessionDecAt)
@@ -1239,6 +1243,47 @@ func TestDataOverview(t *testing.T) {
 			dec.Item.Title != "app root unit 002" || dec.Item.Status != "In progress" {
 			t.Fatalf("session decision item = %+v, want unit %d", dec.Item, appRootID)
 		}
+
+		userDecAt := h.Clock().Now()
+		userDecID := dataDecide(t, architect, map[string]any{
+			"item":     strconv.FormatInt(appRootID, 10),
+			"source":   "user",
+			"question": "Which dashboard decision option 019?",
+			"choice":   "Option A",
+		})
+		resp = dataGetDashboard(t, h.URL(), dataApp)
+		userDec := dataFindDecision(t, resp.Decisions, userDecID)
+		if userDec.Project != dataApp || userDec.Source != "user" ||
+			userDec.Question != "Which dashboard decision option 019?" ||
+			userDec.Options == nil || len(userDec.Options) != 0 ||
+			userDec.Choice != "Option A" || userDec.Reason != "" ||
+			userDec.Undo != "" || userDec.By != "architect-a" || userDec.CorrectedAt != nil {
+			t.Fatalf("user decision = %+v, want source user and empty options, reason and undo", userDec)
+		}
+		dataRequireTime(t, "user decision at", userDec.At, userDecAt)
+		if userDec.Item == nil || userDec.Item.ID != appRootID || userDec.Item.Kind != "unit" {
+			t.Fatalf("user decision item = %+v, want unit %d", userDec.Item, appRootID)
+		}
+
+		dataAdvance(t, h, 2*time.Minute)
+		correctedAt := h.Clock().Now()
+		dataDoJSON(t, architect, "ledger.correct", map[string]any{
+			"decision": userDecID,
+			"why":      "The recorded choice was wrong",
+			"choice":   "Option B",
+		}, nil)
+		resp = dataGetDashboard(t, h.URL(), dataApp)
+		correctedDec := dataFindDecision(t, resp.Decisions, userDecID)
+		if correctedDec.Project != dataApp || correctedDec.Source != "user" ||
+			correctedDec.Choice != "Option B" || correctedDec.By != "architect-a" ||
+			correctedDec.Options == nil || len(correctedDec.Options) != 0 ||
+			correctedDec.Reason != "" || correctedDec.Undo != "" {
+			t.Fatalf("corrected user decision = %+v, want source user and corrected choice", correctedDec)
+		}
+		if correctedDec.CorrectedAt == nil {
+			t.Fatalf("corrected user decision = %+v, want corrected_at set", correctedDec)
+		}
+		dataRequireTime(t, "user decision corrected_at", *correctedDec.CorrectedAt, correctedAt)
 	})
 }
 
