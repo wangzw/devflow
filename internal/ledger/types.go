@@ -207,11 +207,33 @@ const (
 	UseSegment = "segment"
 )
 
+// SizeState is the state of an event's recorded change size.
+type SizeState string
+
+// Change size states.
+const (
+	SizeReady       SizeState = "ready"
+	SizePending     SizeState = "pending"
+	SizeNoCommits   SizeState = "no-commits"
+	SizeUnavailable SizeState = "unavailable"
+)
+
+// Size is the recorded change size of a submitted or landed event.
+type Size struct {
+	State                       SizeState      // size state.
+	Base                        string         // base commit used; empty when not ready.
+	BaseDerived                 bool           // whether Base was derived from the target branch.
+	Commits                     int            // number of commits in the change.
+	Code, Test, Docs, Generated external.Lines // files and changed lines by category.
+	ForeignItem                 ItemID         // most recent other unit whose event contains a commit; zero when none.
+}
+
 // Kinds of ledger changes.
 const (
 	ChangeEvent             = "event"
 	ChangeEventDeleted      = "event-deleted"
 	ChangeEventCorrected    = "event-corrected"
+	ChangeEventSized        = "event-sized"
 	ChangeDecisionCorrected = "decision-corrected"
 	ChangeDependencyMet     = "dependency-met"
 	ChangeDependencyUnmet   = "dependency-unmet"
@@ -354,6 +376,10 @@ type Service interface {
 	// UnitOf returns the unit that a target branch commit belongs to, and false
 	// when none does.
 	UnitOf(tx *gorm.DB, project external.ProjectID, commit string) (ItemID, bool, error)
+	// SizeOf returns the recorded change size of a submitted or landed event. A
+	// missing row, another event kind or a query failure gives the zero Size; a
+	// query failure is logged.
+	SizeOf(tx *gorm.DB, event EventID) Size
 	// LastRecorded returns the last time the session recorded or modified the
 	// ledger. It returns the zero time and a nil error when the session has
 	// never recorded or modified anything.

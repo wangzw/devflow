@@ -108,7 +108,7 @@ func TestTablesBuilt(t *testing.T) {
 		t.Fatalf("listing tables: %v", err)
 	}
 	wantTables := []string{
-		"corrections", "decisions", "dependencies", "event_causes", "events", "items",
+		"corrections", "decisions", "dependencies", "event_causes", "event_sizes", "events", "items",
 		"ledger_changes", "ledger_positions", "metrics", "pending", "segment_commits",
 	}
 	if !reflect.DeepEqual(tables, wantTables) {
@@ -130,6 +130,14 @@ func TestTablesBuilt(t *testing.T) {
 		},
 		"event_causes": {
 			"event_id", "position", "kind", "ref",
+		},
+		"event_sizes": {
+			"event_id", "state", "base", "base_derived", "commits",
+			"code_files", "code_added", "code_deleted",
+			"test_files", "test_added", "test_deleted",
+			"docs_files", "docs_added", "docs_deleted",
+			"generated_files", "generated_added", "generated_deleted",
+			"rules", "foreign_item",
 		},
 		"corrections": {
 			"id", "project_id", "event_id", "decision_id", "at", "by", "why", "before",

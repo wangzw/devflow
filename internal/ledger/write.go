@@ -309,6 +309,11 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 	if err := w.tx.Create(&row).Error; err != nil {
 		return 0, err
 	}
+	if e.Event == EventSubmitted || e.Event == EventLanded {
+		if err := w.initEventSize(row.ID); err != nil {
+			return 0, err
+		}
+	}
 	if err := w.writeEventCauses(row.ID, e.Causes); err != nil {
 		return 0, err
 	}

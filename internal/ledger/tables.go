@@ -71,6 +71,30 @@ type eventCauseRow struct {
 
 func (eventCauseRow) TableName() string { return "event_causes" }
 
+type sizeRow struct {
+	EventID          EventID   `gorm:"column:event_id;primaryKey"`
+	State            SizeState `gorm:"column:state"`
+	Base             string    `gorm:"column:base"`
+	BaseDerived      *bool     `gorm:"column:base_derived"`
+	Commits          *int      `gorm:"column:commits"`
+	CodeFiles        *int      `gorm:"column:code_files"`
+	CodeAdded        *int      `gorm:"column:code_added"`
+	CodeDeleted      *int      `gorm:"column:code_deleted"`
+	TestFiles        *int      `gorm:"column:test_files"`
+	TestAdded        *int      `gorm:"column:test_added"`
+	TestDeleted      *int      `gorm:"column:test_deleted"`
+	DocsFiles        *int      `gorm:"column:docs_files"`
+	DocsAdded        *int      `gorm:"column:docs_added"`
+	DocsDeleted      *int      `gorm:"column:docs_deleted"`
+	GeneratedFiles   *int      `gorm:"column:generated_files"`
+	GeneratedAdded   *int      `gorm:"column:generated_added"`
+	GeneratedDeleted *int      `gorm:"column:generated_deleted"`
+	Rules            *int      `gorm:"column:rules"`
+	ForeignItem      *ItemID   `gorm:"column:foreign_item"`
+}
+
+func (sizeRow) TableName() string { return "event_sizes" }
+
 type correctionRow struct {
 	ID         int64              `gorm:"column:id;primaryKey;autoIncrement"`
 	ProjectID  external.ProjectID `gorm:"column:project_id"`
@@ -177,6 +201,31 @@ func (r eventRow) bookEvent() bookEvent {
 		Backfilled: r.Backfilled,
 		Deleted:    r.DeletedAt != nil,
 	}
+}
+
+func (r sizeRow) size() Size {
+	size := Size{State: r.State}
+	if r.State != SizeReady {
+		return size
+	}
+	size.Base = r.Base
+	size.BaseDerived = r.BaseDerived != nil && *r.BaseDerived
+	size.Commits = sizeInt(r.Commits)
+	size.Code = external.Lines{Files: sizeInt(r.CodeFiles), Added: sizeInt(r.CodeAdded), Deleted: sizeInt(r.CodeDeleted)}
+	size.Test = external.Lines{Files: sizeInt(r.TestFiles), Added: sizeInt(r.TestAdded), Deleted: sizeInt(r.TestDeleted)}
+	size.Docs = external.Lines{Files: sizeInt(r.DocsFiles), Added: sizeInt(r.DocsAdded), Deleted: sizeInt(r.DocsDeleted)}
+	size.Generated = external.Lines{Files: sizeInt(r.GeneratedFiles), Added: sizeInt(r.GeneratedAdded), Deleted: sizeInt(r.GeneratedDeleted)}
+	if r.ForeignItem != nil {
+		size.ForeignItem = *r.ForeignItem
+	}
+	return size
+}
+
+func sizeInt(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 func (r decisionRow) decision() (Decision, error) {

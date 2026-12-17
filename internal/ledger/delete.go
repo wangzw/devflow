@@ -149,6 +149,9 @@ func (s *service) deleteEventInTx(w *writer, in ledgerDeleteInput) (ItemID, bool
 		if err := w.tx.Where("event_id = ?", row.ID).Delete(&metricRow{}).Error; err != nil {
 			return 0, false, err
 		}
+		if err := w.tx.Where("event_id = ?", row.ID).Delete(&sizeRow{}).Error; err != nil {
+			return 0, false, err
+		}
 		if err := w.refreshCopies(row.ItemID); err != nil {
 			return 0, false, err
 		}
