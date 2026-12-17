@@ -266,7 +266,8 @@ type Service interface {
 	// Events returns all non-deleted events of an item in order.
 	Events(tx *gorm.DB, id ItemID) ([]EventRecord, error)
 	// EventsSince returns events of the given kinds recorded in the project at
-	// or after since.
+	// or after since, ordered by item ID and, within an item, in the order
+	// Events returns them. An empty events selects every kind.
 	EventsSince(tx *gorm.DB, project external.ProjectID, events []Event, since time.Time) ([]EventRecord, error)
 	// Dependencies returns all dependencies of an item and whether each is met.
 	Dependencies(tx *gorm.DB, id ItemID) ([]Dependency, error)

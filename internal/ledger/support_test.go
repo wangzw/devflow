@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -716,6 +717,38 @@ func addQueryValue(values url.Values, name string, value reflect.Value) error {
 		return fmt.Errorf("query value %q has unsupported type %s", name, value.Type())
 	}
 	return nil
+}
+
+func countEventRowsRead(t *testing.T, db *gorm.DB, fn func()) int {
+	t.Helper()
+	var rows atomic.Int64
+	const name = "ledger-test-count-event-rows"
+	cb := db.Callback().Query()
+	eventSlice := reflect.TypeOf([]eventRow{})
+	if err := cb.After("gorm:query").Register(name, func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Dest == nil {
+			return
+		}
+		value := reflect.ValueOf(tx.Statement.Dest)
+		for value.Kind() == reflect.Pointer {
+			if value.IsNil() {
+				return
+			}
+			value = value.Elem()
+		}
+		if value.Kind() == reflect.Slice && value.Type() == eventSlice {
+			rows.Add(int64(value.Len()))
+		}
+	}); err != nil {
+		t.Fatalf("registering event row counter: %v", err)
+	}
+	defer func() {
+		if err := cb.Remove(name); err != nil {
+			t.Errorf("removing event row counter: %v", err)
+		}
+	}()
+	fn()
+	return int(rows.Load())
 }
 
 func (f *fixture) event(t testing.TB, as string, e newEvent) EventID {

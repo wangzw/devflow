@@ -1,46 +1,428 @@
 package ledger
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
 )
 
 func (s *service) List(tx *gorm.DB, f Filter) ([]Item, error) {
-	return nil, notImplemented("List")
+	_, items, err := s.listState(tx, f)
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (s *service) listState(tx *gorm.DB, f Filter) (loadedLedger, []Item, error) {
+	empty := loadedLedger{
+		book: book{Items: make(map[ItemID]bookItem)},
+		rows: make(map[ItemID]itemRow),
+	}
+	query := tx.Model(&itemRow{})
+	if f.Project != 0 {
+		query = query.Where("project_id = ?", f.Project)
+	}
+	if len(f.Kinds) > 0 {
+		kinds := make([]string, len(f.Kinds))
+		for i, kind := range f.Kinds {
+			kinds[i] = string(kind)
+		}
+		query = query.Where("kind IN ?", kinds)
+	}
+	if f.Parent != 0 {
+		query = query.Where("parent = ?", f.Parent)
+	}
+	if f.Item != 0 {
+		query = query.Where("id = ?", f.Item)
+	}
+	if f.Owner != 0 {
+		query = query.Where(
+			"((items.kind <> ? AND items.owner = ?) OR "+
+				"(items.kind = ? AND items.parent IN (SELECT u.id FROM items u WHERE u.owner = ?)))",
+			string(KindWorkItem), int64(f.Owner),
+			string(KindWorkItem), int64(f.Owner),
+		)
+	}
+	if f.Assignee != 0 {
+		query = query.Where(
+			"((items.kind = ? AND items.assignee = ?) OR "+
+				"(items.kind = ? AND items.parent IN (SELECT u.id FROM items u WHERE u.assignee = ?)))",
+			string(KindUnit), int64(f.Assignee),
+			string(KindWorkItem), int64(f.Assignee),
+		)
+	}
+	if !f.EndedSince.IsZero() {
+		query = query.Where(
+			"EXISTS (SELECT 1 FROM events e WHERE e.item_id = items.id AND e.deleted_at IS NULL AND e.event IN ? AND e.at >= ?)",
+			[]string{string(EventLanded), string(EventCompleted), string(EventWithdrawn)}, f.EndedSince.UTC(),
+		)
+	}
+	if f.Ended != nil {
+		if !*f.Ended {
+			condition, args := listOpenPrefilter()
+			query = query.Where(condition, args...)
+		} else if f.EndedSince.IsZero() {
+			query = query.Where(
+				"EXISTS (SELECT 1 FROM events e WHERE e.item_id = items.id AND e.deleted_at IS NULL AND e.event IN ?)",
+				[]string{string(EventLanded), string(EventCompleted), string(EventWithdrawn)},
+			)
+		}
+	}
+	var rows []itemRow
+	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+		return empty, nil, fmt.Errorf("ledger: listing items: %w", err)
+	}
+	out := make([]Item, 0, len(rows))
+	if len(rows) == 0 {
+		return empty, out, nil
+	}
+	ids := make([]ItemID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	state, err := s.loadState(tx, ids)
+	if err != nil {
+		return empty, nil, err
+	}
+	items, err := loadItemsFromState(state, ids)
+	if err != nil {
+		return empty, nil, err
+	}
+	for _, item := range items {
+		if !listMatches(item, f) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return state, out, nil
+}
+
+// listOpenPrefilter finds the last event that changes status, ignoring deleted
+// events, plan changes, and dispatches repeated since the last creation or
+// reopening, and keeps items whose last status-changing event is not an ending
+// event. Derivation still decides whether an item is open.
+func listOpenPrefilter() (string, []any) {
+	const condition = "COALESCE((" +
+		"SELECT e.event FROM events e " +
+		"WHERE e.item_id = items.id AND e.deleted_at IS NULL " +
+		"AND e.event <> ? " +
+		"AND NOT (e.event = ? AND EXISTS (" +
+		"SELECT 1 FROM events d " +
+		"WHERE d.item_id = e.item_id AND d.deleted_at IS NULL " +
+		"AND d.event = ? AND d.position < e.position " +
+		"AND d.position > COALESCE((" +
+		"SELECT MAX(r.position) FROM events r " +
+		"WHERE r.item_id = e.item_id AND r.deleted_at IS NULL " +
+		"AND r.event IN (?, ?) AND r.position < e.position" +
+		"), 0))) " +
+		"ORDER BY e.position DESC LIMIT 1" +
+		"), '') NOT IN (?, ?, ?)"
+	args := []any{
+		string(EventReplanned),
+		string(EventDispatched),
+		string(EventDispatched),
+		string(EventCreated), string(EventReopened),
+		string(EventLanded), string(EventCompleted), string(EventWithdrawn),
+	}
+	return condition, args
+}
+
+func listMatches(item Item, f Filter) bool {
+	if f.Project != 0 && item.Project != f.Project {
+		return false
+	}
+	if len(f.Kinds) > 0 && !slices.Contains(f.Kinds, item.Kind) {
+		return false
+	}
+	if f.Parent != 0 && item.Parent != f.Parent {
+		return false
+	}
+	if f.Item != 0 && item.ID != f.Item {
+		return false
+	}
+	if f.Ended != nil && item.Ended != *f.Ended {
+		return false
+	}
+	if !f.EndedSince.IsZero() && (!item.Ended || item.EndedAt.Before(f.EndedSince)) {
+		return false
+	}
+	if f.Owner != 0 && item.Owner != f.Owner {
+		return false
+	}
+	if f.Assignee != 0 && item.Assignee != f.Assignee {
+		return false
+	}
+	return true
 }
 
 func (s *service) Events(tx *gorm.DB, id ItemID) ([]EventRecord, error) {
-	return nil, notImplemented("Events")
+	if err := queryRequireItem(tx, id); err != nil {
+		return nil, err
+	}
+	var rows []eventRow
+	if err := tx.Where("item_id = ?", id).Order("position ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading events: %w", err)
+	}
+	flags := queryEventStatus(rows)
+	out := make([]EventRecord, 0, len(rows))
+	for i, row := range rows {
+		if row.DeletedAt != nil {
+			continue
+		}
+		out = append(out, queryEventRecord(row, flags[i]))
+	}
+	return out, nil
 }
 
 func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []Event, since time.Time) ([]EventRecord, error) {
-	return nil, notImplemented("EventsSince")
+	if len(events) == 0 {
+		return s.eventsSinceAllKinds(tx, project, since)
+	}
+	kinds := make([]string, len(events))
+	for i, event := range events {
+		kinds[i] = string(event)
+	}
+	query := tx.Table("events").
+		Select("events.*").
+		Joins("JOIN items ON items.id = events.item_id").
+		Where("items.project_id = ? AND events.deleted_at IS NULL", project).
+		Where("events.event IN ?", kinds)
+	if !since.IsZero() {
+		query = query.Where("events.at >= ?", since.UTC())
+	}
+	var rows []eventRow
+	if err := query.Order("events.item_id ASC, events.position ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading project events: %w", err)
+	}
+	out := make([]EventRecord, 0, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
+
+	seen := make(map[ItemID]bool, len(rows))
+	itemIDs := make([]ItemID, 0)
+	for _, row := range rows {
+		if seen[row.ItemID] {
+			continue
+		}
+		seen[row.ItemID] = true
+		itemIDs = append(itemIDs, row.ItemID)
+	}
+	var itemRows []eventRow
+	if err := tx.Table("events").
+		Select("events.*").
+		Where("events.item_id IN ?", loadInt64Items(itemIDs)).
+		Order("events.item_id ASC, events.position ASC").
+		Find(&itemRows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading item events: %w", err)
+	}
+	byItem := make(map[ItemID][]eventRow)
+	for _, row := range itemRows {
+		byItem[row.ItemID] = append(byItem[row.ItemID], row)
+	}
+	status := make(map[EventID]bool, len(itemRows))
+	for _, itemEvents := range byItem {
+		flags := queryEventStatus(itemEvents)
+		for i, row := range itemEvents {
+			status[row.ID] = flags[i]
+		}
+	}
+	for _, row := range rows {
+		out = append(out, queryEventRecord(row, status[row.ID]))
+	}
+	return out, nil
+}
+
+func (s *service) eventsSinceAllKinds(tx *gorm.DB, project external.ProjectID, since time.Time) ([]EventRecord, error) {
+	var rows []eventRow
+	err := tx.Table("events").
+		Select("events.*").
+		Joins("JOIN items ON items.id = events.item_id").
+		Where("items.project_id = ? AND events.deleted_at IS NULL", project).
+		Order("events.item_id ASC, events.position ASC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading project events: %w", err)
+	}
+	out := make([]EventRecord, 0, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
+	status := make(map[EventID]bool, len(rows))
+	for start := 0; start < len(rows); {
+		end := start + 1
+		for end < len(rows) && rows[end].ItemID == rows[start].ItemID {
+			end++
+		}
+		flags := queryEventStatus(rows[start:end])
+		for i := start; i < end; i++ {
+			status[rows[i].ID] = flags[i-start]
+		}
+		start = end
+	}
+	sinceUTC := since.UTC()
+	for _, row := range rows {
+		if !since.IsZero() && row.At.Before(sinceUTC) {
+			continue
+		}
+		out = append(out, queryEventRecord(row, status[row.ID]))
+	}
+	return out, nil
 }
 
 func (s *service) Dependencies(tx *gorm.DB, id ItemID) ([]Dependency, error) {
-	return nil, notImplemented("Dependencies")
+	b, err := s.loadBook(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	deps := derive(b, id).Deps
+	if deps == nil {
+		deps = []Dependency{}
+	}
+	return deps, nil
 }
 
 func (s *service) StepMet(tx *gorm.DB, id ItemID, step Step) (bool, error) {
-	return false, notImplemented("StepMet")
+	b, err := s.loadBook(tx, id)
+	if err != nil {
+		return false, err
+	}
+	return stepMet(b, id, step), nil
 }
 
 func (s *service) ChildrenEnded(tx *gorm.DB, id ItemID) (bool, error) {
-	return false, notImplemented("ChildrenEnded")
+	b, err := s.loadBook(tx, id)
+	if err != nil {
+		return false, err
+	}
+	return derive(b, id).ChildrenEnded, nil
 }
 
 func (s *service) Blocked(tx *gorm.DB, id ItemID) (*Blocking, error) {
-	return nil, notImplemented("Blocked")
+	b, err := s.loadBook(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return derive(b, id).Blocked, nil
 }
 
 func (s *service) BlockedSpans(tx *gorm.DB, id ItemID, step Step, since time.Time) ([]Span, error) {
-	return nil, notImplemented("BlockedSpans")
+	b, err := s.loadBook(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	met := stepMet(b, id, step)
+	var rows []changeRow
+	if err := tx.Where("item_id = ? AND kind IN ?", id, []string{ChangeDependencyMet, ChangeDependencyUnmet}).
+		Order("seq ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading dependency changes: %w", err)
+	}
+	changes := make([]Change, 0, len(rows))
+	for _, row := range rows {
+		if row.ItemID == nil || row.Data == "" {
+			continue
+		}
+		var data DependencyData
+		if err := json.Unmarshal([]byte(row.Data), &data); err != nil {
+			return nil, fmt.Errorf("ledger: decoding dependency change %d: %w", row.Seq, err)
+		}
+		if data.Step != step {
+			continue
+		}
+		changes = append(changes, Change{Kind: row.Kind, At: row.At.UTC()})
+	}
+	spans := blockedSpans(changes, met, since)
+	if spans == nil {
+		spans = []Span{}
+	}
+	return spans, nil
 }
 
 func (s *service) Owners(tx *gorm.DB, project external.ProjectID) ([]session.SessionID, error) {
-	return nil, notImplemented("Owners")
+	var rows []struct {
+		Owner session.SessionID `gorm:"column:owner"`
+	}
+	if err := tx.Table("items").
+		Distinct("owner").
+		Where("project_id = ? AND owner IS NOT NULL AND owner <> 0", project).
+		Order("owner ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading owners: %w", err)
+	}
+	out := make([]session.SessionID, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.Owner)
+	}
+	return out, nil
+}
+
+func queryRequireItem(tx *gorm.DB, id ItemID) error {
+	var rows []itemRow
+	if err := tx.Select("id").Where("id = ?", id).Limit(1).Find(&rows).Error; err != nil {
+		return fmt.Errorf("ledger: loading item %d: %w", id, err)
+	}
+	if len(rows) == 0 {
+		return apperr.New(apperr.NotFound, "条目 %d 不存在", id)
+	}
+	return nil
+}
+
+func queryEventStatus(rows []eventRow) []bool {
+	events := make([]bookEvent, len(rows))
+	for i, row := range rows {
+		events[i] = queryBookEvent(row)
+	}
+	return statusEvents(events)
+}
+
+func queryBookEvent(row eventRow) bookEvent {
+	return bookEvent{
+		ID:         row.ID,
+		At:         row.At.UTC(),
+		By:         loadSessionIDValue(row.By),
+		Event:      row.Event,
+		Commit:     row.Commit,
+		Base:       row.Base,
+		Branch:     row.Branch,
+		Note:       row.Note,
+		Assignee:   loadSessionIDValue(row.Assignee),
+		Backfilled: row.Backfilled,
+		Deleted:    row.DeletedAt != nil,
+	}
+}
+
+func queryEventRecord(row eventRow, changesStatus bool) EventRecord {
+	return EventRecord{
+		ID:            row.ID,
+		Item:          row.ItemID,
+		At:            row.At.UTC(),
+		By:            loadSessionIDValue(row.By),
+		Event:         row.Event,
+		Commit:        row.Commit,
+		Base:          row.Base,
+		Branch:        row.Branch,
+		Note:          row.Note,
+		Assignee:      loadSessionIDValue(row.Assignee),
+		Backfilled:    row.Backfilled,
+		ChangesStatus: changesStatus,
+		StartMet:      queryCopyBool(row.StartMet),
+		BoardMet:      queryCopyBool(row.BoardMet),
+		ChildrenEnded: queryCopyBool(row.ChildrenEnded),
+	}
+}
+
+func queryCopyBool(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
 }
