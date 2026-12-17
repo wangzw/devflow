@@ -24,6 +24,7 @@
 | 会话退出后恢复 | [会话退出后恢复](journeys/journey-resume-after-exit.md) |
 | 撤回一个已批准的单元 | [撤回一个已批准的单元](journeys/journey-withdraw-a-unit.md) |
 | 纠正漏掉的步骤 | [纠正漏掉的步骤](journeys/journey-correct-a-missed-step.md) |
+| 纠正填错的内容 | [纠正填错的内容](journeys/journey-correct-reported-content.md) |
 | 服务中断和 GitHub 登录失效 | [服务中断和 GitHub 登录失效](journeys/journey-recover-from-outage.md) |
 
 ### 能力
