@@ -375,7 +375,8 @@ func checkIntegrity(ctx context.Context, conn *sql.Conn, path string) error {
 		return fmt.Errorf("integrity check (database %s) canceled: %w", path, err)
 	}
 	id := beginIntegrityCapture()
-	_, execErr := conn.ExecContext(ctx, integrityCaptureSQL, id)
+	// Statements run with an uncancellable context; cancellation is checked at statement boundaries.
+	_, execErr := conn.ExecContext(context.WithoutCancel(ctx), integrityCaptureSQL, id)
 	rows := takeIntegrityRows(id)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("integrity check (database %s) canceled: %w", path, err)
@@ -418,19 +419,32 @@ func firstIntegrityReason(result string) string {
 }
 
 func checkMigrations(ctx context.Context, conn *sql.Conn, path string, known []migrationID) error {
+	if err := migrationCanceled(ctx, path); err != nil {
+		return err
+	}
+	// Statements run with an uncancellable context; cancellation is checked at statement boundaries.
 	var tableCount int
-	err := conn.QueryRowContext(ctx,
+	err := conn.QueryRowContext(context.WithoutCancel(ctx),
 		"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'db_migrations'",
 	).Scan(&tableCount)
 	if err != nil {
+		if ctxErr := migrationCanceled(ctx, path); ctxErr != nil {
+			return ctxErr
+		}
 		return dbCheckError(path, "failed to query migration table", err)
+	}
+	if ctxErr := migrationCanceled(ctx, path); ctxErr != nil {
+		return ctxErr
 	}
 	if tableCount == 0 {
 		return nil
 	}
 
-	rows, err := conn.QueryContext(ctx, "SELECT module, file FROM db_migrations")
+	rows, err := conn.QueryContext(context.WithoutCancel(ctx), "SELECT module, file FROM db_migrations")
 	if err != nil {
+		if ctxErr := migrationCanceled(ctx, path); ctxErr != nil {
+			return ctxErr
+		}
 		return dbCheckError(path, "failed to read migration records", err)
 	}
 	defer func() {
@@ -441,12 +455,21 @@ func checkMigrations(ctx context.Context, conn *sql.Conn, path string, known []m
 	for rows.Next() {
 		var id migrationID
 		if err := rows.Scan(&id.Module, &id.File); err != nil {
+			if ctxErr := migrationCanceled(ctx, path); ctxErr != nil {
+				return ctxErr
+			}
 			return dbCheckError(path, "failed to read migration records", err)
 		}
 		recorded = append(recorded, id)
 	}
 	if err := rows.Err(); err != nil {
+		if ctxErr := migrationCanceled(ctx, path); ctxErr != nil {
+			return ctxErr
+		}
 		return dbCheckError(path, "failed to read migration records", err)
+	}
+	if ctxErr := migrationCanceled(ctx, path); ctxErr != nil {
+		return ctxErr
 	}
 
 	knownSet := make(map[migrationID]struct{}, len(known))
@@ -469,6 +492,13 @@ func checkMigrations(ctx context.Context, conn *sql.Conn, path string, known []m
 		return unknown[i].File < unknown[j].File
 	})
 	return &unknownMigrationError{Path: path, Unknown: unknown}
+}
+
+func migrationCanceled(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("check database %s: %w", path, err)
+	}
+	return nil
 }
 
 func dbCheckError(path, what string, err error) error {

@@ -3,6 +3,7 @@ package dbtx
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"strings"
 
@@ -34,8 +35,12 @@ var (
 // passed in instead.
 //
 // speed begins write transactions without honoring ctx, so a transaction may
-// wait the full busy timeout even when ctx expires first.
+// wait the full busy timeout even when ctx expires first. A nil ctx is treated
+// as context.Background().
 func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if inTransaction(db) {
 		return apperr.New(apperr.Internal, "%s", nestedDetail)
 	}
@@ -49,6 +54,11 @@ func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 			tx.Rollback()
 		}
 	}()
+	base, ok := tx.Statement.ConnPool.(txConn)
+	if !ok {
+		return apperr.New(apperr.Internal, "the write transaction connection does not support transaction operations")
+	}
+	tx.Statement.ConnPool = newStatementTxPool(base, ctx, true)
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -72,15 +82,18 @@ func Write(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 // obtain a connection, to begin or to read the transaction's state return
 // apperr.Internal with the underlying cause. Passing a handle already inside a
 // transaction returns apperr.Internal without creating a savepoint; use the tx
-// that was passed in instead.
+// that was passed in instead. A nil ctx is treated as context.Background().
 func Read(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if inTransaction(db) {
 		return apperr.New(apperr.Internal, "%s", nestedDetail)
 	}
 	entered := false
 	err := db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
 		entered = true
-		return runRead(conn, fn)
+		return runRead(conn, ctx, fn)
 	})
 	if err == nil || entered {
 		return err
@@ -88,10 +101,10 @@ func Read(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
 	return apperr.Wrap(apperr.Internal, err, "")
 }
 
-func runRead(conn *gorm.DB, fn func(tx *gorm.DB) error) error {
+func runRead(conn *gorm.DB, ctx context.Context, fn func(tx *gorm.DB) error) error {
 	// The handle from db.Connection reuses one Statement, and a query after
 	// BEGIN would start the transaction's snapshot.
-	beforeChanges, err := readChanges(conn.Session(&gorm.Session{NewDB: true}))
+	beforeChanges, err := readChanges(withStatementPool(conn, ctx))
 	if err != nil {
 		return apperr.Wrap(apperr.Internal, err, "")
 	}
@@ -104,19 +117,108 @@ func runRead(conn *gorm.DB, fn func(tx *gorm.DB) error) error {
 	if !ok {
 		return apperr.New(apperr.Internal, "the read-only transaction connection does not support transaction operations")
 	}
-	tracker := &readSchemaTracker{conn: base, ctx: tx.Statement.Context}
+	pool := newStatementTxPool(base, ctx, false)
+	tracker := &readSchemaTracker{conn: pool, ctx: tx.Statement.Context}
 	tx.Statement.ConnPool = tracker
 	defer func() { tx.Statement.ConnPool = base }()
 	if fnErr := fn(tx); fnErr != nil {
 		return fnErr
 	}
-	tx.Statement.ConnPool = base
+	tx.Statement.ConnPool = pool
 	after, err := readState(tx)
 	if err != nil {
 		return apperr.Wrap(apperr.Internal, err, "")
 	}
 	return chooseReadOutcome(beforeChanges, after, tracker)
 }
+
+func withStatementPool(db *gorm.DB, ctx context.Context) *gorm.DB {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// GORM clones Statement only when Session has a non-nil context.
+	session := db.Session(&gorm.Session{NewDB: true, Context: ctx})
+	session.Statement.ConnPool = &statementPool{inner: session.Statement.ConnPool, ctx: ctx}
+	return session
+}
+
+// statementPool runs SQLite statements with a context whose Done is nil, so
+// go-sqlite does not start the interrupt goroutine that races connection Close.
+// Cancellation is checked before each statement instead.
+type statementPool struct {
+	inner gorm.ConnPool
+	ctx   context.Context
+}
+
+func (p *statementPool) checkContext(ctx context.Context) error {
+	if p.ctx != nil {
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func statementContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(ctx)
+}
+
+func (p *statementPool) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	if err := p.checkContext(ctx); err != nil {
+		return nil, err
+	}
+	return p.inner.PrepareContext(statementContext(ctx), query)
+}
+
+func (p *statementPool) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if err := p.checkContext(ctx); err != nil {
+		return nil, err
+	}
+	return p.inner.ExecContext(statementContext(ctx), query, args...)
+}
+
+func (p *statementPool) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if err := p.checkContext(ctx); err != nil {
+		return nil, err
+	}
+	return p.inner.QueryContext(statementContext(ctx), query, args...)
+}
+
+func (p *statementPool) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if err := p.checkContext(ctx); err != nil {
+		return queryRowError(err)
+	}
+	return p.inner.QueryRowContext(statementContext(ctx), query, args...)
+}
+
+type statementTxPool struct {
+	*statementPool
+	committer gorm.TxCommitter
+	write     bool
+}
+
+func newStatementTxPool(inner txConn, ctx context.Context, write bool) *statementTxPool {
+	return &statementTxPool{
+		statementPool: &statementPool{inner: inner, ctx: ctx},
+		committer:     inner,
+		write:         write,
+	}
+}
+
+func (p *statementTxPool) Commit() error   { return p.committer.Commit() }
+func (p *statementTxPool) Rollback() error { return p.committer.Rollback() }
+
+// IsWriteTransaction reports whether the pool wraps a Write transaction's
+// connection. Read's post-state queries share this pool type but report false.
+func (p *statementTxPool) IsWriteTransaction() bool { return p.write }
 
 // txConn is the connection pool interface of a transaction handle; the tracker
 // must keep TxCommitter so the handle is still recognized as a transaction.
@@ -237,4 +339,21 @@ func isBusy(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
+
+type failingConnector struct{ err error }
+
+func (c failingConnector) Connect(context.Context) (driver.Conn, error) { return nil, c.err }
+func (c failingConnector) Driver() driver.Driver                        { return failingDriver(c) }
+
+type failingDriver struct{ err error }
+
+func (d failingDriver) Open(string) (driver.Conn, error) { return nil, d.err }
+
+// queryRowError returns a Row whose Scan reports err without calling the wrapped connection.
+func queryRowError(err error) *sql.Row {
+	db := sql.OpenDB(failingConnector{err: err})
+	row := db.QueryRowContext(context.Background(), "")
+	_ = db.Close()
+	return row
 }

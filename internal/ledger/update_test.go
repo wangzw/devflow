@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,8 +221,11 @@ func utWatchReadQueries(t *testing.T, db *gorm.DB, fn func(tx *gorm.DB)) {
 	t.Helper()
 	const name = "ledger-test-read-query-watch"
 	cb := db.Callback().Query()
+	type writeTransaction interface {
+		IsWriteTransaction() bool
+	}
 	if err := cb.Before("gorm:query").Register(name, func(tx *gorm.DB) {
-		if _, writeTx := tx.Statement.ConnPool.(*sql.Tx); writeTx {
+		if writeTx, ok := tx.Statement.ConnPool.(writeTransaction); ok && writeTx.IsWriteTransaction() {
 			return
 		}
 		fn(tx)
