@@ -426,9 +426,11 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 		}
 	}
 
-	data, err := json.Marshal(ItemUpdatedData{Fields: fields})
+	before := collectItemUpdateBefore(item, originalDeps)
+	after := itemUpdateAfter(newTitle, newIssue, newParent, newOwner, finalDeps)
+	data, err := encodeItemUpdatedChange(before, after, fields)
 	if err != nil {
-		return Item{}, fmt.Errorf("ledger: encoding item-updated change data: %w", err)
+		return Item{}, err
 	}
 	if err := w.note(Change{
 		Project: item.Project,
