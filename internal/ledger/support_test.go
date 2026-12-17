@@ -214,6 +214,7 @@ type fakeExternal struct {
 	OnTargetFn       func(ctx context.Context, id external.ProjectID, commit string) (bool, error)
 	NotReachableFn   func(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error)
 	SegmentCommitsFn func(ctx context.Context, id external.ProjectID, tip, base string) ([]string, error)
+	ChangeSizeFn     func(ctx context.Context, id external.ProjectID, tip, base string) (external.Size, error)
 	RefreshFn        func(ctx context.Context, id external.ProjectID) error
 }
 
@@ -469,6 +470,20 @@ func (f *fakeExternal) SegmentCommits(ctx context.Context, id external.ProjectID
 		return fn(ctx, id, tip, base)
 	}
 	return nil, nil
+}
+
+func (f *fakeExternal) ChangeSize(ctx context.Context, id external.ProjectID, tip, base string) (external.Size, error) {
+	f.recordCall("ChangeSize")
+	if !f.checkOutsideTransaction("ChangeSize") {
+		return external.Size{}, nil
+	}
+	f.mu.Lock()
+	fn := f.ChangeSizeFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id, tip, base)
+	}
+	return external.Size{}, nil
 }
 
 func (f *fakeExternal) Refresh(ctx context.Context, id external.ProjectID) error {
