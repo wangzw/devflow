@@ -214,8 +214,8 @@ func Subscribe() <-chan struct{}
 | `issue-comment` | 评论的创建时间 | `{issue, comment_id, author, body, url}` |
 | `target-moved` | 观察到的时刻 | `{from, to, forced}`，`forced` 为真表示 `from` 不是 `to` 的祖先 |
 | `target-ci-finished` | 这一轮结束的时间 | `{commit, attempt, started_at, finished_at}` |
-| `target-ci-failed` | 使这一轮失败的 workflow run 结束的时间 | `{commit, failed[], url}` |
-| `target-ci-recovered` | 这一轮结束的时间 | `{commit}` |
+| `target-ci-failed` | 使这一轮失败的最早结束的那个 workflow run 结束的时间，`url` 也是这个 run 的地址 | `{commit, failed[], url}` |
+| `target-ci-recovered` | 这一次观察中这一轮全部 run 实际最晚的结束时间 | `{commit}` |
 
 `Subscribe` 的通道只用来唤醒，不携带内容，可能合并或丢失，使用方按序号读取才算数。
 
@@ -269,10 +269,10 @@ stateDiagram-v2
 | `external_worktrees` | 一个 worktree | 项目、克隆、路径、分支、提交、出现的时刻 |
 | `external_pull_requests` | 一个开着的 PR | 编号、标题、分支、提交、打开的时间、出现的时刻 |
 | `external_target_commits` | `baseline` 之后目标分支上的一个提交 | 提交、标题行、作者、看到的时刻 |
-| `external_target_ci` | 目标分支上一个提交的一轮 CI | 提交、`attempt`、这一轮最小的 run 编号、创建时间、起止时间、结果、失败的 job、链接 |
+| `external_target_ci` | 目标分支上一个提交的一轮 CI | 提交、`attempt`、这一轮最小的 run 编号、创建时间、起止时间、结果、失败的 job、链接、已经追加过 `target-ci-finished` 的最大 `attempt` |
 | `external_outages` | 一段读不到的时段 | `project_id`、`source`、`detail`、`started_at`、`ended_at` |
 | `external_changes` | 一条外部变化 | `seq`、`project_id`、`kind`、`at`、`data` |
-| `external_positions` | 一个项目的一个来源读到哪里 | 最近读成功的那一轮开始的时刻、连续失败的次数和第一次失败的时刻、增量读取的起点、目标分支的末端、CI 是否正在失败和从何时开始 |
+| `external_positions` | 一个项目的一个来源读到哪里 | 最近读成功的那一轮开始的时刻、连续失败的次数和第一次失败的时刻、增量读取的起点、目标分支的末端、CI 是否正在失败和从何时开始、已经判断过的 CI 轮的次序 |
 
 `ReadAt` 也存在数据库里，与快照在同一个事务里更新，服务启动时清空。连续失败的次数也这样保存和清空。核对在一个只读事务里读到的快照和 `ReadAt` 因此总是同一次观察的。每次写入读取结果时，同一事务里先把该项目该来源晚于现在的时刻收回到现在：已结束而起点晚于现在的时段删去，结束晚于现在的截到现在，还开着而起点晚于现在的起点改为现在，已有起点相同的行就合并成一行；`first_failure_at` 晚于现在的也改为现在，`read_at` 晚于现在的清空。这样时钟拨回不会让外部核对停到未来的时刻。
 
@@ -390,21 +390,29 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 同一个提交上由推送触发的 workflow run 合成一轮。各轮的次序按 run 第一次创建的时间排，重跑不改变次序；创建时间相同的，按这一轮最小的 run 编号排，编号大的较新。每一轮这样得出：
 
-- 状态是 `waiting` 的 run 在等人批准部署或者等计时结束，可能等很多天，不能让它挡住其他检查的结果。读取它的 job，去掉还在等待的，其余的 job 都完成时，把这个 run 当作已经结束：有 job 失败算失败，否则算成功，结束时间是这些 job 最晚的完成时间。一个 job 也不剩的 run 不参加这一轮，全部 run 都这样的提交不算有一轮 CI。
+- 状态是 `waiting` 的 run 在等人批准部署或者等计时结束，可能等很多天，不能让它挡住其他检查的结果。读取它的 job，去掉还在等待的，其余的 job 都完成时，把这个 run 当作已经结束：有 job 失败算失败，否则算成功，结束时间是这些 job 最晚的完成时间。一个 job 也不剩的 run：没有重跑过（`attempt` 为 1）的不参加这一轮，全部 run 都这样的提交不算有一轮 CI；重跑过的（`attempt` 大于 1）算作没有结论，既不算失败，也不算恢复，所以部署失败之后重跑、正在等批准的，目标分支仍然是失败。
 - `attempt` 是其中最大的一个。重跑之后，这一轮重新算进行中。
-- 开始时间是 `attempt` 等于这个最大值的 run 中最早的开始时间，结束时间是全部 run 都结束时最晚的更新时间。同一个 `attempt` 记过结束之后，部署获得批准而继续运行的，不变回进行中，起止时间也不再改。
-- 有一个 run 结束，而且结论是 `failure`、`timed_out` 或 `startup_failure`，这一轮立即是失败，不等其他 run。失败的 job 从当时已经失败的 run 读取，没有 job 的写 workflow 的名字。
+- 开始时间是 `attempt` 等于这个最大值的 run 中最早的开始时间，结束时间是全部 run 都结束时最晚的更新时间。同一个 `attempt` 记过结束之后，部署获得批准而继续运行的，不变回进行中，起止时间也不再改。已经追加过 `target-ci-finished` 的 `attempt`，这一次仍有结论（通过或失败）时起止时间用库里的；这一次结果变成没有结论时不保留，后来再得到结论时用当时的起止时间。这一次还在进行而原来已有结论时，结果、失败的 job、链接和时间一起保留，直到这一轮有新的结论。
+- 有一个 run 结束，而且结论是 `failure`、`timed_out` 或 `startup_failure`，这一轮立即是失败，不等其他 run。失败的 job 从当时已经失败的 run 读取；失败 run 里一个 job 也没有的写 workflow 的名字，没有名字的写 workflow 文件名，再没有的写“run <编号>”，`Failed` 里没有空字符串。有多个失败的 run 时，取结束最早的一个，结束时间相同的按创建时间和 run 编号；`target-ci-failed` 的 `At` 和 `url` 都来自这一个 run。
 - 全部 run 都结束，结论是 `success`、`skipped` 或 `neutral`，而且至少有一个 `success`，这一轮是通过。
 - 其余的没有结论，例如被后来的推送取消。它既不算失败，也不算恢复。
 
+一次观察读到的各轮里已经没有的提交，库里还没有结束的一行删掉；已经结束的行保留，不论是不是出了最近 100 个 run 的范围。读取 GitHub 或 job 失败、读取期间目标分支被改动，都算这一部分读失败，错误文字以“读不到目标分支的 CI：”开头；目标分支改动时写明由“原分支”改为“新分支”。
+
 产生变化的规则：
 
-1. 一轮结束并且有结论，追加 `target-ci-finished`。同一个提交的同一个 `attempt` 只追加一次。没有结论的不追加，它的用时没有代表性。
-2. 每次观察只拿最新的有结论的一轮与快照比较。它失败，而 CI 现在没有在失败，或者这个提交没有记过失败，追加 `target-ci-failed`；它通过，而 CI 正在失败，追加 `target-ci-recovered`。比上次判断过的那一轮更早的提交，后来得出结论也不再影响失败和恢复。
+1. 一轮结束并且有结论，追加 `target-ci-finished`。同一个提交的同一个 `attempt` 只追加一次：每一个提交记下已经追加过的最大 `attempt`，这一轮结束、有结论而且 `attempt` 更大时追加，追加之后改成这个 `attempt`。结果后来变成没有结论，或者 `attempt` 变小，记下的值都不变。没有结论的不追加，它的用时没有代表性。
+2. 每次观察只拿最新的有结论的一轮与上一次判断过的那一轮比较。它失败，而 CI 现在没有在失败，或者这个提交没有记过失败，追加 `target-ci-failed`；它通过，而 CI 正在失败，追加 `target-ci-recovered`。比上次判断过的那一轮更早的提交，后来得出结论也不再影响失败和恢复；上次判断过的那一轮按它的次序（创建时间、run 编号、提交）记住，那一行删掉之后仍能比较。`target-ci-recovered` 的时刻取这一次观察中这一轮全部 run 实际的最晚结束时间，不用保留的结束时间，所以不会早于它结束的那次失败。
 3. CI 正在失败期间，同一个提交重跑之后再失败，不再追加；新提交又失败的，各追加一次，失败的开始时间不变。恢复之后又失败的，同一个提交也追加，失败的开始时间从这一次重新记。部署在这一轮结束之后才失败的，也按第 2 条处理。
-4. 登记项目或改了目标分支之后的第一次观察，已经结束的各轮不追加 `target-ci-finished`，只按第 2 条判断当前是不是失败。
+4. 登记项目或改了目标分支之后的第一次观察，已经结束的各轮不追加 `target-ci-finished`，只按第 2 条判断当前是不是失败；其中已经有结论的算作已经追加，没有结论的以后得到结论时照常追加。以后出现的、库里没有、又比库里最早的一轮还早的一轮，那是较新的 run 被删掉之后露出来的旧的一轮，同样处理：有结论的不追加，算作已经追加。
 
 第 2 条也是停机之后的处理办法：停机期间失败又恢复的，恢复之后没有变化；停机前正常、现在失败的，追加一条（REQ-operations-017）。最近 100 个 run 中最早的那个提交可能不完整，不参加计算，除非全部 run 不满 100 个。
+
+接受的限制：
+
+- 目标分支强推回以前的提交时，新推送的 run 并入那个提交原来的一轮，各轮的次序不变，失败要到下一次推送才恢复。
+- 一轮结束之后，另一个 run 又以相同的 `attempt` 重跑，它在结束之前 `Facts.CI` 仍显示这一轮已经结束。
+- 一个提交的全部 workflow 都要等批准时，等待批准的时间算进 CI 的用时。
 
 ### 提交之间的关系
 
@@ -462,7 +470,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 登记项目和克隆 | 已实现 | `internal/external/register.go`、`internal/external/projects.go`、`internal/external/origin.go` |
 | 观察 GitHub | 已实现 | `internal/external/issues.go`、`internal/external/comments.go`、`internal/external/pulls.go` |
 | 观察远端和克隆 | 未实现 | — |
-| 目标分支的 CI | 未实现 | — |
+| 目标分支的 CI | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 查提交和合并段 | 未实现 | — |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
 | 读不到的记录 | 未实现 | — |
