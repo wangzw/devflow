@@ -1,0 +1,1171 @@
+package reconcile
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile/rules"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+func newGatherService(t *testing.T, now time.Time) (*gorm.DB, *fakeLedger, *fakeExternal, *service) {
+	t.Helper()
+	db := dbtest.Open(t, Module(Options{}))
+	led := newFakeLedger()
+	ext := newFakeExternal()
+	clk := testclock.New(now)
+	svc := newService(db, ext, led, Options{Clock: clk, Interval: 7 * time.Minute})
+	return db, led, ext, svc
+}
+
+func gatherRunTx(t *testing.T, db *gorm.DB, svc *service, req gatherRequest) (judgeInput, int64, *gorm.DB) {
+	t.Helper()
+	var in judgeInput
+	var seq int64
+	var txUsed *gorm.DB
+	err := dbtx.Read(t.Context(), db, func(tx *gorm.DB) error {
+		txUsed = tx
+		var gatherErr error
+		in, seq, gatherErr = svc.gather(tx, req)
+		return gatherErr
+	})
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	return in, seq, txUsed
+}
+
+func gatherTry(t *testing.T, db *gorm.DB, svc *service, req gatherRequest) (judgeInput, int64, error) {
+	t.Helper()
+	var in judgeInput
+	var seq int64
+	err := dbtx.Read(t.Context(), db, func(tx *gorm.DB) error {
+		var gatherErr error
+		in, seq, gatherErr = svc.gather(tx, req)
+		return gatherErr
+	})
+	if err != nil {
+		return judgeInput{}, 0, err
+	}
+	return in, seq, nil
+}
+
+func gatherInsertAnomaly(t *testing.T, db *gorm.DB, row anomalyRow) anomalyRow {
+	t.Helper()
+	if row.Tell == "" {
+		row.Tell = `["owner"]`
+	}
+	if row.Basis == "" {
+		row.Basis = `{"basis":"","tips":[]}`
+	}
+	if row.Text == "" {
+		row.Text = "anomaly"
+	}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatalf("insert anomaly %+v: %v", row, err)
+	}
+	return row
+}
+
+func gatherCallsByMethod(calls []ledgerStandInCall, method string) []ledgerStandInCall {
+	var out []ledgerStandInCall
+	for _, call := range calls {
+		if call.Method == method {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
+func gatherCallItems(calls []ledgerStandInCall, method string) []ledger.ItemID {
+	var ids []ledger.ItemID
+	for _, call := range gatherCallsByMethod(calls, method) {
+		ids = append(ids, call.Item)
+	}
+	return ids
+}
+
+func gatherAssertSameTx(t *testing.T, tx *gorm.DB, led *fakeLedger, ext *fakeExternal) {
+	t.Helper()
+	if tx == nil {
+		t.Fatal("gather ran without a transaction")
+	}
+	for _, call := range led.calls {
+		if call.Tx != tx {
+			t.Errorf("ledger %s used a different transaction", call.Method)
+		}
+	}
+	if led.getTx != nil && led.getTx != tx {
+		t.Error("ledger Get used a different transaction")
+	}
+	if led.ownersTx != nil && led.ownersTx != tx {
+		t.Error("ledger Owners used a different transaction")
+	}
+	for _, call := range ext.calls {
+		if call.Tx != tx {
+			t.Errorf("external %s used a different transaction", call.Method)
+		}
+	}
+	for _, call := range ext.outageCalls {
+		if call.Tx != tx {
+			t.Error("external Outages used a different transaction")
+		}
+	}
+}
+
+// TestGatherFields checks every judge input field is read from the lower layers in one transaction.
+func TestGatherFields(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
+	db, led, ext, svc := newGatherService(t, now)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main", Baseline: "base", RegisteredAt: now.Add(-48 * time.Hour)}
+	otherProject := external.Project{ID: 2, Name: "example/lib", Target: "main", RegisteredAt: now.Add(-24 * time.Hour)}
+	thirdProject := external.Project{ID: 3, Name: "example/tool", Target: "main", RegisteredAt: now.Add(-24 * time.Hour)}
+	ext.putProject(otherProject)
+	ext.putProject(thirdProject)
+
+	readAt := map[external.Source]time.Time{
+		external.SourceGitHub: now.Add(-3 * time.Minute),
+		external.SourceRemote: now.Add(-2 * time.Minute),
+		external.SourceClone:  now.Add(-time.Minute),
+	}
+	facts := external.Facts{
+		Issues:       []external.Issue{{Number: 7, Title: "issue seven", Open: true}},
+		Branches:     []external.Branch{{Name: "feature/app"}},
+		Worktrees:    []external.Worktree{{Path: "/tmp/wt"}},
+		PullRequests: []external.PullRequest{{Number: 9, Title: "pull nine"}},
+		TargetHead:   "head-commit",
+		CI: &external.CIRound{
+			Commit:    "aaaa1111",
+			Attempt:   1,
+			StartedAt: now.Add(-time.Minute),
+		},
+		CIFailure: &external.CIRound{
+			Commit:    "cccc0000",
+			Attempt:   1,
+			StartedAt: now.Add(-time.Hour),
+			Failed:    []string{"unit"},
+		},
+		CIFailingSince: now.Add(-time.Hour),
+		ReadAt:         readAt,
+	}
+	ext.putFacts(project.ID, facts)
+	outageOpen := external.Outage{Source: external.SourceRemote, From: now.Add(-30 * time.Minute), Detail: "open"}
+	outageClosed := external.Outage{Source: external.SourceGitHub, From: now.Add(-2 * time.Hour), To: now.Add(-time.Hour), Detail: "closed"}
+	ext.putOutages(project.ID, outageOpen, outageClosed)
+	targets := []external.TargetCommit{
+		{Commit: "aaaa1111", Subject: "first", Author: "A", SeenAt: now.Add(-2 * time.Hour)},
+		{Commit: "bbbb2222", Subject: "second", Author: "B", SeenAt: now.Add(-time.Hour)},
+	}
+	ext.putTargetCommits(project.ID, targets...)
+	led.putUnitOf(project.ID, "aaaa1111", 11)
+	branches := []ledger.RegisteredBranch{
+		{Item: 11, Event: 5, Branch: "feature/eleven", Use: ledger.UseWork},
+		{Item: 13, Event: 9, Branch: "segment/thirteen", Use: ledger.UseSegment},
+	}
+	led.putBranches(project.ID, branches...)
+	led.putBranches(otherProject.ID, ledger.RegisteredBranch{Item: 21, Event: 1, Branch: "feature/other", Use: ledger.UseWork})
+
+	localItems := []ledger.Item{
+		{ID: 10, Project: 1, Kind: ledger.KindTask, Title: "task ten", Status: ledger.EventDispatched, StepStartedAt: now.Add(-10 * time.Minute), Owner: 101},
+		{ID: 11, Project: 1, Kind: ledger.KindUnit, Parent: 10, Title: "unit eleven", Issue: 41, Status: ledger.EventApproved, StepStartedAt: now.Add(-5 * time.Minute), Owner: 102, Assignee: 103},
+		{ID: 12, Project: 1, Kind: ledger.KindWorkItem, Parent: 11, Title: "work twelve", Status: ledger.EventStarted, StepStartedAt: now.Add(-4 * time.Minute), Owner: 102, Assignee: 103},
+		{ID: 13, Project: 1, Kind: ledger.KindUnit, Parent: 10, Title: "unit thirteen", Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-time.Hour), Dispatched: true},
+		{ID: 14, Project: 1, Kind: ledger.KindTask, Title: "task fourteen", Status: ledger.EventCompleted, Ended: true, EndedAt: now.Add(-2 * time.Hour)},
+		{ID: 16, Project: 1, Kind: ledger.KindUnit, Title: "unit sixteen", Status: ledger.EventWithdrawn, Ended: true, EndedAt: now.Add(-30 * time.Minute)},
+	}
+	otherItems := []ledger.Item{
+		{ID: 21, Project: 2, Kind: ledger.KindWorkItem, Parent: 22, Title: "other work", Status: ledger.EventStarted, Owner: 201},
+		{ID: 22, Project: 2, Kind: ledger.KindUnit, Title: "other unit", Status: ledger.EventStarted, Owner: 201},
+		{ID: 23, Project: 2, Kind: ledger.KindTask, Title: "other task", Status: ledger.EventCreated},
+		{ID: 24, Project: 2, Kind: ledger.KindTask, Title: "unreferenced other", Status: ledger.EventCreated},
+		{ID: 25, Project: 2, Kind: ledger.KindTask, Title: "other task two", Status: ledger.EventCreated},
+		{ID: 31, Project: 3, Kind: ledger.KindTask, Title: "third task", Status: ledger.EventCreated},
+	}
+	allItems := append(append([]ledger.Item(nil), localItems...), otherItems...)
+	for _, item := range allItems {
+		led.putItem(item)
+	}
+	itemByID := make(map[ledger.ItemID]ledger.Item, len(allItems))
+	for _, item := range allItems {
+		itemByID[item.ID] = item
+	}
+
+	events10 := []ledger.EventRecord{
+		{ID: 12, Item: 10, Event: ledger.EventCreated, ChangesStatus: true},
+		{ID: 5, Item: 10, Event: ledger.EventDispatched, ChangesStatus: true},
+	}
+	events11 := []ledger.EventRecord{{ID: 20, Item: 11, Event: ledger.EventDispatched, ChangesStatus: true}}
+	events12 := []ledger.EventRecord{{ID: 30, Item: 12, Event: ledger.EventStarted, ChangesStatus: true}}
+	events13 := []ledger.EventRecord{
+		{ID: 40, Item: 13, Event: ledger.EventStarted, ChangesStatus: true},
+		{ID: 41, Item: 13, Event: ledger.EventLanded, ChangesStatus: true},
+	}
+	events14 := []ledger.EventRecord{{ID: 50, Item: 14, Event: ledger.EventCompleted, ChangesStatus: true}}
+	events16 := []ledger.EventRecord{{ID: 80, Item: 16, Event: ledger.EventWithdrawn, ChangesStatus: true}}
+	events21 := []ledger.EventRecord{
+		{ID: 60, Item: 21, Event: ledger.EventCreated, ChangesStatus: true},
+		{ID: 61, Item: 21, Event: ledger.EventStarted, ChangesStatus: true},
+	}
+	events22 := []ledger.EventRecord{{ID: 62, Item: 22, Event: ledger.EventCreated, ChangesStatus: true}}
+	events23 := []ledger.EventRecord{{ID: 63, Item: 23, Event: ledger.EventCreated, ChangesStatus: true}}
+	events24 := []ledger.EventRecord{{ID: 64, Item: 24, Event: ledger.EventCreated, ChangesStatus: true}}
+	events25 := []ledger.EventRecord{{ID: 65, Item: 25, Event: ledger.EventCreated, ChangesStatus: true}}
+	events31 := []ledger.EventRecord{{ID: 70, Item: 31, Event: ledger.EventCreated, ChangesStatus: true}}
+	led.putEvents(10, events10...)
+	led.putEvents(11, events11...)
+	led.putEvents(12, events12...)
+	led.putEvents(13, events13...)
+	led.putEvents(14, events14...)
+	led.putEvents(16, events16...)
+	led.putEvents(21, events21...)
+	led.putEvents(22, events22...)
+	led.putEvents(23, events23...)
+	led.putEvents(24, events24...)
+	led.putEvents(25, events25...)
+	led.putEvents(31, events31...)
+
+	dep10 := []ledger.Dependency{
+		{On: 21, Until: ledger.EventCompleted, Blocks: ledger.StepStart, Reason: "needs other work", NeverMet: true},
+		{On: 22, Until: ledger.EventStarted, Blocks: ledger.StepStart, Reason: "needs other unit", Met: true},
+	}
+	dep11 := []ledger.Dependency{
+		{On: 23, Until: ledger.EventCompleted, Blocks: ledger.StepBoard, Reason: "needs other task", NeverMet: true},
+		{On: 21, Until: ledger.EventCompleted, Blocks: ledger.StepBoard, Reason: "needs other work again"},
+		{On: 12, Until: ledger.EventCompleted, Blocks: ledger.StepBoard, Reason: "local work"},
+	}
+	dep12 := []ledger.Dependency{
+		{On: 14, Until: ledger.EventCompleted, Blocks: ledger.StepStart, Reason: "local ended", Met: true},
+	}
+	dep13 := []ledger.Dependency{
+		{On: 31, Until: ledger.EventCompleted, Blocks: ledger.StepStart, Reason: "third project", NeverMet: true},
+	}
+	dep14 := []ledger.Dependency{
+		{On: 24, Until: ledger.EventCompleted, Blocks: ledger.StepStart, Reason: "must not be read"},
+	}
+	dep16 := []ledger.Dependency{
+		{On: 25, Until: ledger.EventCompleted, Blocks: ledger.StepStart, Reason: "other project recheck"},
+	}
+	led.putDeps(10, dep10...)
+	led.putDeps(11, dep11...)
+	led.putDeps(12, dep12...)
+	led.putDeps(13, dep13...)
+	led.putDeps(14, dep14...)
+	led.putDeps(16, dep16...)
+
+	pending10 := []ledger.Span{
+		{From: now.Add(-9 * time.Minute), To: now.Add(-8 * time.Minute)},
+		{From: now.Add(-7 * time.Minute)},
+	}
+	pending11 := []ledger.Span{{From: now.Add(-4 * time.Minute)}}
+	led.putPendingSpans(10, pending10...)
+	led.putPendingSpans(11, pending11...)
+	led.putPendingSpans(12)
+	led.putPendingSpans(13, ledger.Span{From: now.Add(-2 * time.Hour)})
+	led.putPendingSpans(14, ledger.Span{From: now.Add(-2 * time.Hour)})
+
+	blocking11 := &ledger.Blocking{
+		Step:         ledger.StepBoard,
+		Dependencies: []ledger.Dependency{{On: 23, Until: ledger.EventCompleted, Blocks: ledger.StepBoard}},
+		Since:        now.Add(-5 * time.Minute),
+	}
+	led.putBlocking(11, blocking11)
+	led.putBlocking(13, &ledger.Blocking{Step: ledger.StepStart, Since: now.Add(-2 * time.Hour)})
+
+	blocked10 := []ledger.Span{{From: now.Add(-10 * time.Minute), To: now.Add(-6 * time.Minute)}}
+	blocked11 := []ledger.Span{{From: now.Add(-5 * time.Minute)}}
+	led.putBlockedSpans(10, ledger.StepStart, blocked10...)
+	led.putBlockedSpans(10, ledger.StepBoard, ledger.Span{From: now.Add(-3 * time.Minute)})
+	led.putBlockedSpans(11, ledger.StepBoard, blocked11...)
+	led.putBlockedSpans(11, ledger.StepStart, ledger.Span{From: now.Add(-3 * time.Minute)})
+	led.putBlockedSpans(12, ledger.StepStart, ledger.Span{From: now.Add(-3 * time.Minute)})
+	led.putBlockedSpans(13, ledger.StepStart, ledger.Span{From: now.Add(-2 * time.Hour)})
+
+	raised := now.Add(-2 * time.Hour)
+	dEarlier := now.Add(-time.Hour)
+	dLater := now.Add(-10 * time.Minute)
+	dOverdue := now.Add(-25 * time.Minute)
+	dOther := now.Add(-20 * time.Minute)
+	clearedAt := now.Add(-5 * time.Minute)
+	gatherInsertAnomaly(t, db, anomalyRow{
+		ProjectID: 1, Kind: KindPreviousMismatch, Key: "event/41", ItemID: itemIDPointer(13),
+		Since: raised, Text: "active flow", RaisedAt: &raised,
+	})
+	gatherInsertAnomaly(t, db, anomalyRow{
+		ProjectID: 1, Kind: KindIssueLeftOpen, Key: "item/10", ItemID: itemIDPointer(10),
+		Since: raised, Text: "cleared dismissed", RaisedAt: &raised, DismissedAt: &dLater, ClearedAt: &clearedAt,
+	})
+	gatherInsertAnomaly(t, db, anomalyRow{
+		ProjectID: 1, Kind: KindIssueLeftOpen, Key: "item/10", ItemID: itemIDPointer(10),
+		Since: raised, Text: "live dismissed", RaisedAt: &raised, DismissedAt: &dEarlier,
+	})
+	gatherInsertAnomaly(t, db, anomalyRow{
+		ProjectID: 1, Kind: KindOverdue, Key: "rule/1",
+		Since: raised, Text: "overdue dismissed", RaisedAt: &raised, DismissedAt: &dOverdue,
+	})
+	gatherInsertAnomaly(t, db, anomalyRow{
+		ProjectID: 2, Kind: KindIssueLeftOpen, Key: "item/10", ItemID: itemIDPointer(10),
+		Since: raised, Text: "other project dismissed", RaisedAt: &raised, DismissedAt: &dOther,
+	})
+
+	gap1 := gapRow{From: now.Add(-5 * time.Hour), To: now.Add(-4 * time.Hour)}
+	gap2 := gapRow{From: now.Add(-90 * time.Minute), To: now.Add(-70 * time.Minute)}
+	for _, gap := range []*gapRow{&gap1, &gap2} {
+		if err := db.Create(gap).Error; err != nil {
+			t.Fatalf("insert gap %+v: %v", gap, err)
+		}
+	}
+	for _, position := range []positionRow{
+		{Name: positionNameFlow, ProjectID: 1, Seq: 5},
+		{Name: positionNameFlow, ProjectID: 2, Seq: 99},
+		{Name: positionNameAlive, ProjectID: 0, At: &raised},
+	} {
+		if err := db.Create(&position).Error; err != nil {
+			t.Fatalf("insert position %+v: %v", position, err)
+		}
+	}
+	led.putChanges(
+		ledger.Change{Seq: 4, Project: 1, Item: 10, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 5, Project: 1, Item: 11, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 6, Project: 1, Item: 12, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 7, Project: 2, Item: 21, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 8, Project: 1, Item: 16, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 9, Project: 1, Item: 0, Kind: ledger.ChangeItemUpdated},
+		ledger.Change{Seq: 10, Project: 3, Item: 31, Kind: ledger.ChangeEvent},
+	)
+	rulesValue := &rules.Rules{StatusLabels: []string{"in-progress"}}
+	req := gatherRequest{Project: project, Now: now, Rules: rulesValue}
+	in, seq, tx := gatherRunTx(t, db, svc, req)
+
+	if seq != 10 {
+		t.Errorf("seq = %d, want 10", seq)
+	}
+	if !in.Now.Equal(now) || !reflect.DeepEqual(in.Project, project) || in.Interval != 7*time.Minute || in.Rules != rulesValue {
+		t.Errorf("basic fields = now %v project %+v interval %v rules %v", in.Now, in.Project, in.Interval, in.Rules)
+	}
+	if !reflect.DeepEqual(in.Facts, facts) {
+		t.Errorf("Facts = %+v, want %+v", in.Facts, facts)
+	}
+	if !slices.Equal(in.Target, targets) {
+		t.Errorf("Target = %+v, want %+v", in.Target, targets)
+	}
+	if want := map[string]ledger.ItemID{"aaaa1111": 11}; !reflect.DeepEqual(in.UnitOf, want) {
+		t.Errorf("UnitOf = %v, want %v", in.UnitOf, want)
+	}
+	if want := []external.Outage{outageOpen, outageClosed}; !slices.Equal(in.Outages, want) {
+		t.Errorf("Outages = %+v, want %+v", in.Outages, want)
+	}
+	if !slices.Equal(in.Items, localItems) {
+		t.Errorf("Items = %+v, want %+v", in.Items, localItems)
+	}
+	wantEvents := map[ledger.ItemID][]ledger.EventRecord{
+		10: events10, 11: events11, 12: events12, 13: events13, 14: events14, 16: events16,
+		21: events21, 22: events22, 23: events23, 25: events25, 31: events31,
+	}
+	if !reflect.DeepEqual(in.Events, wantEvents) {
+		t.Errorf("Events = %v, want %v", in.Events, wantEvents)
+	}
+	wantRecheck := map[ledger.ItemID]bool{12: true, 13: true, 16: true}
+	if !reflect.DeepEqual(in.Recheck, wantRecheck) {
+		t.Errorf("Recheck = %v, want %v", in.Recheck, wantRecheck)
+	}
+	wantDeps := map[ledger.ItemID][]ledger.Dependency{
+		10: dep10, 11: dep11, 12: dep12, 13: dep13, 16: dep16,
+	}
+	if !reflect.DeepEqual(in.Deps, wantDeps) {
+		t.Errorf("Deps = %v, want %v", in.Deps, wantDeps)
+	}
+	wantOthers := map[ledger.ItemID]ledger.Item{
+		21: itemByID[21], 22: itemByID[22], 23: itemByID[23], 25: itemByID[25], 31: itemByID[31],
+	}
+	if !reflect.DeepEqual(in.Others, wantOthers) {
+		t.Errorf("Others = %v, want %v", in.Others, wantOthers)
+	}
+	wantNames := map[external.ProjectID]string{2: "example/lib", 3: "example/tool"}
+	if !reflect.DeepEqual(in.Names, wantNames) {
+		t.Errorf("Names = %v, want %v", in.Names, wantNames)
+	}
+	if !slices.Equal(in.Branches, branches) {
+		t.Errorf("Branches = %+v, want %+v", in.Branches, branches)
+	}
+	wantPendings := map[ledger.ItemID][]ledger.Span{10: pending10, 11: pending11}
+	if !reflect.DeepEqual(in.Pendings, wantPendings) {
+		t.Errorf("Pendings = %v, want %v", in.Pendings, wantPendings)
+	}
+	wantBlocking := map[ledger.ItemID]*ledger.Blocking{11: blocking11}
+	if !reflect.DeepEqual(in.Blocking, wantBlocking) {
+		t.Errorf("Blocking = %v, want %v", in.Blocking, wantBlocking)
+	}
+	wantBlocked := map[ledger.ItemID]map[ledger.Step][]ledger.Span{
+		10: {ledger.StepStart: blocked10},
+		11: {ledger.StepBoard: blocked11},
+	}
+	if !reflect.DeepEqual(in.Blocked, wantBlocked) {
+		t.Errorf("Blocked = %v, want %v", in.Blocked, wantBlocked)
+	}
+	wantDismissed := map[candidateKey]time.Time{
+		{Kind: KindIssueLeftOpen, Key: "item/10"}: dLater,
+		{Kind: KindOverdue, Key: "rule/1"}:        dOverdue,
+	}
+	if !reflect.DeepEqual(in.Dismissed, wantDismissed) {
+		t.Errorf("Dismissed = %v, want %v", in.Dismissed, wantDismissed)
+	}
+	wantGaps := []ledger.Span{gap1.span(), gap2.span()}
+	if !slices.Equal(in.Gaps, wantGaps) {
+		t.Errorf("Gaps = %v, want %v", in.Gaps, wantGaps)
+	}
+	if in.Usual == nil || len(in.Usual) != 0 || in.UsualCI != (usual{}) {
+		t.Errorf("Usual = %v UsualCI = %+v, want empty", in.Usual, in.UsualCI)
+	}
+	if in.Reach != nil {
+		t.Errorf("Reach = %v, want nil", in.Reach)
+	}
+
+	listCalls := gatherCallsByMethod(led.calls, "List")
+	if len(listCalls) != 1 || listCalls[0].Filter.Project != project.ID {
+		t.Errorf("List calls = %+v, want one for project 1", listCalls)
+	}
+	eventSinceCalls := gatherCallsByMethod(led.calls, "EventsSince")
+	if len(eventSinceCalls) != 1 || eventSinceCalls[0].Project != project.ID ||
+		len(eventSinceCalls[0].Events) != 0 || !eventSinceCalls[0].Since.IsZero() {
+		t.Errorf("EventsSince calls = %+v, want one all-kind call from the beginning", eventSinceCalls)
+	}
+	if got := gatherCallItems(led.calls, "Dependencies"); !slices.Equal(got, []ledger.ItemID{10, 11, 12, 13, 16}) {
+		t.Errorf("Dependencies items = %v, want [10 11 12 13 16]", got)
+	}
+	if got := gatherCallItems(led.calls, "Events"); !slices.Equal(got, []ledger.ItemID{21, 22, 23, 25, 31}) {
+		t.Errorf("Events items = %v, want [21 22 23 25 31]", got)
+	}
+	if got := gatherCallItems(led.calls, "PendingSpans"); !slices.Equal(got, []ledger.ItemID{10, 11, 12}) {
+		t.Errorf("PendingSpans items = %v, want [10 11 12]", got)
+	}
+	for _, call := range gatherCallsByMethod(led.calls, "PendingSpans") {
+		if !call.Since.IsZero() {
+			t.Errorf("PendingSpans for %d since = %v, want zero", call.Item, call.Since)
+		}
+	}
+	if got := gatherCallItems(led.calls, "Blocked"); !slices.Equal(got, []ledger.ItemID{10, 11, 12}) {
+		t.Errorf("Blocked items = %v, want [10 11 12]", got)
+	}
+	blockedCalls := gatherCallsByMethod(led.calls, "BlockedSpans")
+	if len(blockedCalls) != 2 {
+		t.Fatalf("BlockedSpans calls = %+v, want 2", blockedCalls)
+	}
+	if blockedCalls[0].Item != 10 || blockedCalls[0].Step != ledger.StepStart || !blockedCalls[0].Since.Equal(now.Add(-10*time.Minute)) {
+		t.Errorf("BlockedSpans[0] = %+v, want item 10 start since -10m", blockedCalls[0])
+	}
+	if blockedCalls[1].Item != 11 || blockedCalls[1].Step != ledger.StepBoard || !blockedCalls[1].Since.Equal(now.Add(-5*time.Minute)) {
+		t.Errorf("BlockedSpans[1] = %+v, want item 11 board since -5m", blockedCalls[1])
+	}
+	if calls := gatherCallsByMethod(led.calls, "RegisteredBranches"); len(calls) != 1 || calls[0].Project != project.ID {
+		t.Errorf("RegisteredBranches calls = %+v, want one for project 1", calls)
+	}
+	unitCalls := gatherCallsByMethod(led.calls, "UnitOf")
+	if len(unitCalls) != 2 || unitCalls[0].Commit != "aaaa1111" || unitCalls[1].Commit != "bbbb2222" {
+		t.Errorf("UnitOf calls = %+v, want both target commits", unitCalls)
+	}
+	changesCalls := gatherCallsByMethod(led.calls, "Changes")
+	if len(changesCalls) == 0 || changesCalls[0].After != 5 {
+		t.Fatalf("Changes calls = %+v, want first after 5", changesCalls)
+	}
+	for _, call := range changesCalls {
+		if call.Limit != gatherChangePageSize {
+			t.Errorf("Changes limit = %d, want %d", call.Limit, gatherChangePageSize)
+		}
+	}
+	if led.getCalls != 5 || led.getTx != tx {
+		t.Errorf("ledger Get calls = %d tx same = %v, want 5 and same tx", led.getCalls, led.getTx == tx)
+	}
+	if calls := gatherCallsByMethod(led.calls, "Usual"); len(calls) != 0 {
+		t.Errorf("Usual calls = %+v, want none", calls)
+	}
+	if calls := gatherCallsByMethod(led.calls, "UsualCI"); len(calls) != 0 {
+		t.Errorf("UsualCI calls = %+v, want none", calls)
+	}
+
+	extFacts := 0
+	extTargets := 0
+	var extGets []external.ProjectID
+	for _, call := range ext.calls {
+		switch call.Method {
+		case "Facts":
+			extFacts++
+			if call.Project != project.ID {
+				t.Errorf("Facts project = %d, want 1", call.Project)
+			}
+		case "TargetCommits":
+			extTargets++
+			if call.Project != project.ID {
+				t.Errorf("TargetCommits project = %d, want 1", call.Project)
+			}
+		case "Get":
+			extGets = append(extGets, call.Project)
+		}
+	}
+	if extFacts != 1 || extTargets != 1 {
+		t.Errorf("Facts calls = %d TargetCommits calls = %d, want 1 each", extFacts, extTargets)
+	}
+	if !slices.Equal(extGets, []external.ProjectID{2, 3}) {
+		t.Errorf("external Get projects = %v, want [2 3]", extGets)
+	}
+	if len(ext.outageCalls) != 1 || ext.outageCalls[0].Project != project.ID || !ext.outageCalls[0].Since.IsZero() {
+		t.Errorf("Outages calls = %+v, want one for project 1 from the beginning", ext.outageCalls)
+	}
+	gatherAssertSameTx(t, tx, led, ext)
+}
+
+func gatherCallCounts(led *fakeLedger, ext *fakeExternal) map[string]int {
+	counts := make(map[string]int)
+	led.mu.Lock()
+	for _, call := range led.calls {
+		counts["ledger."+call.Method]++
+	}
+	counts["ledger.Get"] += led.getCalls
+	counts["ledger.Owners"] += led.ownersCalls
+	counts["ledger.AddDecision"] += led.decisionCalls
+	led.mu.Unlock()
+	ext.mu.Lock()
+	for _, call := range ext.calls {
+		counts["external."+call.Method]++
+	}
+	counts["external.Outages"] += len(ext.outageCalls)
+	ext.mu.Unlock()
+	return counts
+}
+
+// TestGatherEndedItemCallCounts checks ended items and their landed commits add no per-item calls beyond one attribution query per target commit.
+func TestGatherEndedItemCallCounts(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	db, led, ext, svc := newGatherService(t, now)
+	req := gatherConfigureAllCalls(led, ext, now)
+
+	first, firstSeq, firstTx := gatherRunTx(t, db, svc, req)
+	countsBefore := gatherCallCounts(led, ext)
+	for _, method := range []string{"ledger.List", "ledger.EventsSince", "ledger.Changes", "ledger.Dependencies", "ledger.Usual", "external.Facts"} {
+		if countsBefore[method] == 0 {
+			t.Fatalf("baseline did not call %s: %v", method, countsBefore)
+		}
+	}
+	gatherAssertSameTx(t, firstTx, led, ext)
+
+	addedCommits := make([]external.TargetCommit, 0, 1000)
+	for i := range 1000 {
+		id := ledger.ItemID(10000 + i)
+		led.putItem(ledger.Item{
+			ID:      id,
+			Project: 1,
+			Kind:    ledger.KindUnit,
+			Title:   "ended item",
+			Status:  ledger.EventLanded,
+			Ended:   true,
+			EndedAt: now.Add(-time.Hour),
+		})
+		led.putEvents(id, ledger.EventRecord{
+			ID:    ledger.EventID(20000 + i),
+			Item:  id,
+			At:    now.Add(-2 * time.Hour),
+			Event: ledger.EventCreated,
+		})
+		addedCommits = append(addedCommits, external.TargetCommit{Commit: fmt.Sprintf("ended%04d", i), SeenAt: now.Add(-time.Hour)})
+	}
+	ext.putTargetCommits(1, addedCommits...)
+
+	second, secondSeq, _ := gatherRunTx(t, db, svc, req)
+	countsAfter := gatherCallCounts(led, ext)
+	if len(first.Items)+1000 != len(second.Items) {
+		t.Fatalf("item count = %d after adding 1000, want %d", len(second.Items), len(first.Items)+1000)
+	}
+	if len(countsBefore) != len(countsAfter) {
+		t.Errorf("method set changed from %v to %v", countsBefore, countsAfter)
+	}
+	for method, before := range countsBefore {
+		if method == "ledger.UnitOf" {
+			continue
+		}
+		got := countsAfter[method] - before
+		if got != before {
+			t.Errorf("%s calls added when 1000 ended items were added: delta = %d, want %d", method, got, before)
+		}
+	}
+	if got := countsAfter["ledger.UnitOf"] - countsBefore["ledger.UnitOf"]; got != len(addedCommits) {
+		t.Errorf("UnitOf delta after adding %d landed target commits = %d, want one per commit", len(addedCommits), got)
+	}
+	if secondSeq != firstSeq {
+		t.Errorf("seq = %d, want %d", secondSeq, firstSeq)
+	}
+	if len(second.Events[10000]) != 1 || len(first.Events[10000]) != 0 {
+		t.Errorf("ended item events not loaded consistently: first %v second %v", first.Events[10000], second.Events[10000])
+	}
+}
+
+// TestGatherSkipTargetAndDistinctUnitOf checks the reach-only read skips target commits and the full read attributes each distinct commit once.
+func TestGatherSkipTargetAndDistinctUnitOf(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
+	db, led, ext, svc := newGatherService(t, now)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	ext.putProject(project)
+	ext.putTargetCommits(project.ID,
+		external.TargetCommit{Commit: "c1", SeenAt: now.Add(-time.Hour)},
+		external.TargetCommit{Commit: "c2", SeenAt: now.Add(-time.Hour)},
+		external.TargetCommit{Commit: "c1", SeenAt: now.Add(-time.Hour)},
+	)
+	led.putUnitOf(project.ID, "c1", 10)
+
+	skipped, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, SkipTarget: true})
+	if len(skipped.Target) != 0 || len(skipped.UnitOf) != 0 {
+		t.Errorf("skipped target = %+v unitOf = %+v, want none", skipped.Target, skipped.UnitOf)
+	}
+	if got := gatherCallsByMethod(led.calls, "UnitOf"); len(got) != 0 {
+		t.Errorf("UnitOf calls with SkipTarget = %+v, want none", got)
+	}
+	targetCalls := 0
+	for _, call := range ext.calls {
+		if call.Method == "TargetCommits" {
+			targetCalls++
+		}
+	}
+	if targetCalls != 0 {
+		t.Errorf("TargetCommits calls with SkipTarget = %d, want 0", targetCalls)
+	}
+
+	full, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+	if len(full.Target) != 3 {
+		t.Errorf("full Target = %+v, want three entries", full.Target)
+	}
+	if !reflect.DeepEqual(full.UnitOf, map[string]ledger.ItemID{"c1": 10}) {
+		t.Errorf("full UnitOf = %v, want c1 -> 10", full.UnitOf)
+	}
+	unitCalls := gatherCallsByMethod(led.calls, "UnitOf")
+	if len(unitCalls) != 2 || unitCalls[0].Commit != "c1" || unitCalls[1].Commit != "c2" {
+		t.Errorf("UnitOf calls = %+v, want c1 and c2 once each", unitCalls)
+	}
+}
+
+// TestGatherNotBefore checks NotBefore drops earlier source read times and keeps equal or later ones.
+func TestGatherNotBefore(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC)
+	before := now.Add(-time.Nanosecond)
+	equal := now
+	after := now.Add(time.Nanosecond)
+
+	t.Run("zero keeps all sources", func(t *testing.T) {
+		t.Parallel()
+		db, _, ext, svc := newGatherService(t, now)
+		readAt := map[external.Source]time.Time{
+			external.SourceGitHub: before,
+			external.SourceRemote: equal,
+			external.SourceClone:  after,
+		}
+		ext.putFacts(1, external.Facts{TargetHead: "head", ReadAt: readAt})
+		in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: external.Project{ID: 1}, Now: now})
+		if !reflect.DeepEqual(in.Facts.ReadAt, readAt) || in.Facts.TargetHead != "head" {
+			t.Errorf("ReadAt = %v TargetHead = %q, want all sources", in.Facts.ReadAt, in.Facts.TargetHead)
+		}
+	})
+
+	t.Run("boundary drops earlier and keeps equal", func(t *testing.T) {
+		t.Parallel()
+		db, _, ext, svc := newGatherService(t, now)
+		readAt := map[external.Source]time.Time{
+			external.SourceGitHub: before,
+			external.SourceRemote: equal,
+			external.SourceClone:  after,
+		}
+		ext.putFacts(1, external.Facts{TargetHead: "head", ReadAt: readAt})
+		in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: external.Project{ID: 1}, Now: now, NotBefore: now})
+		want := map[external.Source]time.Time{
+			external.SourceRemote: equal,
+			external.SourceClone:  after,
+		}
+		if !reflect.DeepEqual(in.Facts.ReadAt, want) {
+			t.Errorf("ReadAt = %v, want %v", in.Facts.ReadAt, want)
+		}
+		if in.Facts.TargetHead != "head" {
+			t.Errorf("TargetHead = %q, want unchanged", in.Facts.TargetHead)
+		}
+		if len(ext.facts[1].ReadAt) != 3 {
+			t.Errorf("fake Facts map was mutated: %v", ext.facts[1].ReadAt)
+		}
+	})
+
+	t.Run("zero read time is earlier than any boundary", func(t *testing.T) {
+		t.Parallel()
+		db, _, ext, svc := newGatherService(t, now)
+		ext.putFacts(1, external.Facts{ReadAt: map[external.Source]time.Time{
+			external.SourceGitHub: {},
+			external.SourceRemote: equal,
+		}})
+		in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: external.Project{ID: 1}, Now: now, NotBefore: now})
+		want := map[external.Source]time.Time{external.SourceRemote: equal}
+		if !reflect.DeepEqual(in.Facts.ReadAt, want) {
+			t.Errorf("ReadAt = %v, want %v", in.Facts.ReadAt, want)
+		}
+	})
+}
+
+// TestGatherRecheckAndScope checks Recheck covers changed and current flow anomalies while an immediate Scope selects only its items.
+func TestGatherRecheckAndScope(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+
+	t.Run("scheduled reads all pages from zero and filters by project", func(t *testing.T) {
+		t.Parallel()
+		db, led, _, svc := newGatherService(t, now)
+		total := 2*gatherChangePageSize + 5
+		changes := make([]ledger.Change, 0, total)
+		for seq := 1; seq <= total; seq++ {
+			switch {
+			case seq%10 == 0:
+				changes = append(changes, ledger.Change{Seq: int64(seq), Project: 1, Item: 0, Kind: ledger.ChangeItemUpdated})
+			case seq%2 == 0:
+				item := ledger.ItemID((seq/2)%4 + 1)
+				changes = append(changes, ledger.Change{Seq: int64(seq), Project: 1, Item: item, Kind: ledger.ChangeEvent})
+			default:
+				changes = append(changes, ledger.Change{Seq: int64(seq), Project: 2, Item: ledger.ItemID(100 + seq), Kind: ledger.ChangeEvent})
+			}
+		}
+		led.putChanges(changes...)
+		raised := now.Add(-time.Hour)
+		gatherInsertAnomaly(t, db, anomalyRow{
+			ProjectID: 1, Kind: KindConditionUnmet, Key: "event/50", ItemID: itemIDPointer(50),
+			Since: raised, RaisedAt: &raised,
+		})
+		in, seq, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+		if seq != int64(total) {
+			t.Errorf("seq = %d, want %d", seq, total)
+		}
+		wantRecheck := map[ledger.ItemID]bool{1: true, 2: true, 3: true, 4: true, 50: true}
+		if !reflect.DeepEqual(in.Recheck, wantRecheck) {
+			t.Errorf("Recheck = %v, want %v", in.Recheck, wantRecheck)
+		}
+		calls := gatherCallsByMethod(led.calls, "Changes")
+		wantAfter := []int64{0, int64(gatherChangePageSize), int64(2 * gatherChangePageSize), int64(total)}
+		if len(calls) != len(wantAfter) {
+			t.Fatalf("Changes calls = %+v, want %d calls", calls, len(wantAfter))
+		}
+		for i, after := range wantAfter {
+			if calls[i].After != after || calls[i].Limit != gatherChangePageSize {
+				t.Errorf("Changes call %d = after %d limit %d, want after %d limit %d", i, calls[i].After, calls[i].Limit, after, gatherChangePageSize)
+			}
+		}
+		wantDeps := []ledger.ItemID{1, 2, 3, 4, 50}
+		if got := gatherCallItems(led.calls, "Dependencies"); !slices.Equal(got, wantDeps) {
+			t.Errorf("Dependencies items = %v, want %v", got, wantDeps)
+		}
+		gatherAssertSameTx(t, tx, led, newFakeExternal())
+	})
+
+	t.Run("scheduled starts after the saved position", func(t *testing.T) {
+		t.Parallel()
+		db, led, _, svc := newGatherService(t, now)
+		if err := db.Create(&positionRow{Name: positionNameFlow, ProjectID: project.ID, Seq: 7}).Error; err != nil {
+			t.Fatalf("insert position: %v", err)
+		}
+		led.putChanges(
+			ledger.Change{Seq: 3, Project: 1, Item: 3, Kind: ledger.ChangeEvent},
+			ledger.Change{Seq: 8, Project: 1, Item: 8, Kind: ledger.ChangeEvent},
+			ledger.Change{Seq: 9, Project: 2, Item: 9, Kind: ledger.ChangeEvent},
+			ledger.Change{Seq: 10, Project: 1, Item: 10, Kind: ledger.ChangeEvent},
+			ledger.Change{Seq: 11, Project: 1, Item: 0, Kind: ledger.ChangeItemUpdated},
+		)
+		in, seq, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+		if seq != 11 {
+			t.Errorf("seq = %d, want 11", seq)
+		}
+		want := map[ledger.ItemID]bool{8: true, 10: true}
+		if !reflect.DeepEqual(in.Recheck, want) {
+			t.Errorf("Recheck = %v, want %v", in.Recheck, want)
+		}
+		calls := gatherCallsByMethod(led.calls, "Changes")
+		if len(calls) == 0 || calls[0].After != 7 {
+			t.Errorf("Changes calls = %+v, want first after 7", calls)
+		}
+	})
+
+	t.Run("scheduled keeps the saved position when nothing follows", func(t *testing.T) {
+		t.Parallel()
+		db, led, _, svc := newGatherService(t, now)
+		if err := db.Create(&positionRow{Name: positionNameFlow, ProjectID: project.ID, Seq: 50}).Error; err != nil {
+			t.Fatalf("insert position: %v", err)
+		}
+		led.putChanges(ledger.Change{Seq: 10, Project: 1, Item: 10, Kind: ledger.ChangeEvent})
+		in, seq, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+		if seq != 50 {
+			t.Errorf("seq = %d, want saved position 50", seq)
+		}
+		if len(in.Recheck) != 0 {
+			t.Errorf("Recheck = %v, want empty", in.Recheck)
+		}
+		if calls := gatherCallsByMethod(led.calls, "Changes"); len(calls) != 1 || calls[0].After != 50 {
+			t.Errorf("Changes calls = %+v, want one after 50", calls)
+		}
+	})
+
+	t.Run("immediate uses scope only", func(t *testing.T) {
+		t.Parallel()
+		db, led, _, svc := newGatherService(t, now)
+		for _, item := range []ledger.Item{
+			{ID: 10, Project: 1, Kind: ledger.KindTask, Title: "task ten", Status: ledger.EventCreated, Ended: false},
+			{ID: 11, Project: 1, Kind: ledger.KindUnit, Parent: 10, Title: "unit eleven", Status: ledger.EventStarted},
+			{ID: 12, Project: 1, Kind: ledger.KindTask, Title: "task twelve", Status: ledger.EventCreated},
+			{ID: 13, Project: 1, Kind: ledger.KindUnit, Title: "scoped ended", Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-time.Hour)},
+			{ID: 14, Project: 1, Kind: ledger.KindUnit, Title: "flow ended", Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-time.Hour)},
+			{ID: 15, Project: 1, Kind: ledger.KindUnit, Title: "changed ended", Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-time.Hour)},
+		} {
+			led.putItem(item)
+		}
+		if err := db.Create(&positionRow{Name: positionNameFlow, ProjectID: project.ID, Seq: 5}).Error; err != nil {
+			t.Fatalf("insert position: %v", err)
+		}
+		led.putChanges(
+			ledger.Change{Seq: 6, Project: 1, Item: 15, Kind: ledger.ChangeEvent},
+			ledger.Change{Seq: 7, Project: 1, Item: 12, Kind: ledger.ChangeEvent},
+		)
+		raised := now.Add(-time.Hour)
+		gatherInsertAnomaly(t, db, anomalyRow{
+			ProjectID: 1, Kind: KindPreviousMismatch, Key: "event/14", ItemID: itemIDPointer(14),
+			Since: raised, RaisedAt: &raised,
+		})
+		scope := map[ledger.ItemID]bool{10: true, 11: true, 13: true}
+		in, seq, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, Scope: scope})
+		if seq != 0 {
+			t.Errorf("seq = %d, want 0 for immediate gather", seq)
+		}
+		wantRecheck := map[ledger.ItemID]bool{10: true, 11: true, 13: true}
+		if !reflect.DeepEqual(in.Recheck, wantRecheck) {
+			t.Errorf("Recheck = %v, want %v", in.Recheck, wantRecheck)
+		}
+		if len(in.Items) != 6 {
+			t.Errorf("Items length = %d, want all 6", len(in.Items))
+		}
+		if calls := gatherCallsByMethod(led.calls, "Changes"); len(calls) != 0 {
+			t.Errorf("Changes calls = %+v, want none for immediate gather", calls)
+		}
+		wantDeps := []ledger.ItemID{10, 11, 12, 13}
+		if got := gatherCallItems(led.calls, "Dependencies"); !slices.Equal(got, wantDeps) {
+			t.Errorf("Dependencies items = %v, want %v", got, wantDeps)
+		}
+	})
+}
+
+// TestGatherUsual checks usual durations are queried for each applicable kind and CI only when a CI rule needs it.
+func TestGatherUsual(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 8, 9, 10, 11, 12, 0, time.UTC)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+
+	t.Run("no rules does not query", func(t *testing.T) {
+		t.Parallel()
+		db, led, _, svc := newGatherService(t, now)
+		in, _, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
+		if in.Usual == nil || len(in.Usual) != 0 || in.UsualCI != (usual{}) {
+			t.Errorf("Usual = %v UsualCI = %+v, want empty", in.Usual, in.UsualCI)
+		}
+		if calls := gatherCallsByMethod(led.calls, "Usual"); len(calls) != 0 {
+			t.Errorf("Usual calls = %+v, want none", calls)
+		}
+		if calls := gatherCallsByMethod(led.calls, "UsualCI"); len(calls) != 0 {
+			t.Errorf("UsualCI calls = %+v, want none", calls)
+		}
+		gatherAssertSameTx(t, tx, led, newFakeExternal())
+	})
+
+	t.Run("fixed rules do not query", func(t *testing.T) {
+		t.Parallel()
+		db, led, _, svc := newGatherService(t, now)
+		rulesValue := &rules.Rules{Within: []rules.Within{{
+			After:  "submitted",
+			Expect: []string{"approved"},
+			Limit:  rules.Limit{Fixed: time.Hour},
+			Tell:   []rules.Role{rules.RoleOwner},
+		}}}
+		in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, Rules: rulesValue})
+		if len(in.Usual) != 0 || in.UsualCI != (usual{}) {
+			t.Errorf("Usual = %v UsualCI = %+v, want empty", in.Usual, in.UsualCI)
+		}
+		if calls := gatherCallsByMethod(led.calls, "Usual"); len(calls) != 0 {
+			t.Errorf("Usual calls = %+v, want none", calls)
+		}
+		if calls := gatherCallsByMethod(led.calls, "UsualCI"); len(calls) != 0 {
+			t.Errorf("UsualCI calls = %+v, want none", calls)
+		}
+	})
+
+	t.Run("multiples query each applicable kind and CI", func(t *testing.T) {
+		t.Parallel()
+		db, led, _, svc := newGatherService(t, now)
+		rulesValue := &rules.Rules{Within: []rules.Within{
+			{
+				After:  "reopened",
+				Expect: []string{"withdrawn", "completed"},
+				Limit:  rules.Limit{Times: 2, AtLeast: time.Hour},
+				Tell:   []rules.Role{rules.RoleOwner},
+			},
+			{
+				After:  "returned",
+				Kind:   ledger.KindUnit,
+				Expect: []string{"started"},
+				Limit:  rules.Limit{Times: 3, AtLeast: 30 * time.Minute},
+				Tell:   []rules.Role{rules.RoleAssignee},
+			},
+			{
+				After:  "submitted",
+				Expect: []string{"approved"},
+				Limit:  rules.Limit{Times: 1.5, AtLeast: 20 * time.Minute},
+				Tell:   []rules.Role{rules.RoleOwner},
+			},
+			{
+				After:  "submitted",
+				Kind:   ledger.KindUnit,
+				Expect: []string{"approved"},
+				Limit:  rules.Limit{Fixed: time.Hour},
+				Tell:   []rules.Role{rules.RoleOwner},
+			},
+			{
+				After:  rules.TargetCIStarted,
+				Expect: []string{rules.TargetCIFinished},
+				Limit:  rules.Limit{Times: 4, AtLeast: time.Minute},
+				Tell:   []rules.Role{rules.RoleOwner},
+			},
+			{
+				After:  rules.TargetCIStarted,
+				Expect: []string{rules.TargetCIFinished},
+				Limit:  rules.Limit{Fixed: time.Hour},
+				Tell:   []rules.Role{rules.RoleAssignee},
+			},
+		}}
+		taskStarted := usual{Median: 11 * time.Minute, Count: 5}
+		unitReopened := usual{Median: 12 * time.Minute, Count: 6}
+		workReopened := usual{Median: 13 * time.Minute, Count: 7}
+		unitReturned := usual{Median: 14 * time.Minute, Count: 8}
+		unitSubmitted := usual{Median: 15 * time.Minute, Count: 9}
+		led.putUsual(usualKey{Kind: ledger.KindTask, From: ledger.EventReopened, To: "withdrawn,completed"}, taskStarted)
+		led.putUsual(usualKey{Kind: ledger.KindUnit, From: ledger.EventReopened, To: "withdrawn,completed"}, unitReopened)
+		led.putUsual(usualKey{Kind: ledger.KindWorkItem, From: ledger.EventReopened, To: "withdrawn,completed"}, workReopened)
+		led.putUsual(usualKey{Kind: ledger.KindUnit, From: ledger.EventReturned, To: "started"}, unitReturned)
+		led.putUsual(usualKey{Kind: ledger.KindUnit, From: ledger.EventSubmitted, To: "approved"}, unitSubmitted)
+		led.putUsual(usualKey{Kind: ledger.KindTask, From: ledger.EventStarted, To: "completed"}, usual{Median: 99 * time.Minute, Count: 99})
+		led.usualCI = usual{Median: 45 * time.Minute, Count: 10}
+
+		in, _, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, Rules: rulesValue})
+		want := map[usualKey]usual{
+			{Kind: ledger.KindTask, From: ledger.EventReopened, To: "withdrawn,completed"}:     taskStarted,
+			{Kind: ledger.KindUnit, From: ledger.EventReopened, To: "withdrawn,completed"}:     unitReopened,
+			{Kind: ledger.KindWorkItem, From: ledger.EventReopened, To: "withdrawn,completed"}: workReopened,
+			{Kind: ledger.KindUnit, From: ledger.EventReturned, To: "started"}:                 unitReturned,
+			{Kind: ledger.KindUnit, From: ledger.EventSubmitted, To: "approved"}:               unitSubmitted,
+		}
+		if !reflect.DeepEqual(in.Usual, want) {
+			t.Errorf("Usual = %v, want %v", in.Usual, want)
+		}
+		if in.UsualCI != (usual{Median: 45 * time.Minute, Count: 10}) {
+			t.Errorf("UsualCI = %+v, want 45m/10", in.UsualCI)
+		}
+		usualCalls := gatherCallsByMethod(led.calls, "Usual")
+		if len(usualCalls) != len(want) {
+			t.Fatalf("Usual calls = %+v, want %d", usualCalls, len(want))
+		}
+		seen := make(map[usualKey]bool, len(usualCalls))
+		for _, call := range usualCalls {
+			if call.Project != project.ID {
+				t.Errorf("Usual project = %d, want 1", call.Project)
+			}
+			key := usualKey{Kind: call.Kind, From: call.From, To: joinLedgerEvents(call.To)}
+			if seen[key] {
+				t.Errorf("Usual called twice for %+v", key)
+			}
+			seen[key] = true
+			if call.From == ledger.EventReopened && !slices.Equal(call.To, []ledger.Event{ledger.EventWithdrawn, ledger.EventCompleted}) {
+				t.Errorf("Usual To = %v, want rule order [withdrawn completed]", call.To)
+			}
+		}
+		for key := range want {
+			if !seen[key] {
+				t.Errorf("Usual not called for %+v", key)
+			}
+		}
+		ciCalls := gatherCallsByMethod(led.calls, "UsualCI")
+		if len(ciCalls) != 1 || ciCalls[0].Project != project.ID {
+			t.Errorf("UsualCI calls = %+v, want one for project 1", ciCalls)
+		}
+		gatherAssertSameTx(t, tx, led, newFakeExternal())
+	})
+}
+
+// TestGatherBlockedStep checks blocked spans are read for the step selected by each current item status.
+func TestGatherBlockedStep(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		status ledger.Event
+		want   ledger.Step
+		ok     bool
+	}{
+		{status: ledger.EventCreated, want: ledger.StepStart, ok: true},
+		{status: ledger.EventDispatched, want: ledger.StepStart, ok: true},
+		{status: ledger.EventReturned, want: ledger.StepStart, ok: true},
+		{status: ledger.EventReopened, want: ledger.StepStart, ok: true},
+		{status: ledger.EventApproved, want: ledger.StepBoard, ok: true},
+		{status: ledger.EventUnboarded, want: ledger.StepBoard, ok: true},
+		{status: ledger.EventStarted},
+		{status: ledger.EventSubmitted},
+		{status: ledger.EventBoarded},
+		{status: ledger.EventLanded},
+		{status: ledger.EventCompleted},
+		{status: ledger.EventWithdrawn},
+		{status: ledger.EventReplanned},
+		{status: ledger.Event("")},
+	}
+	for _, tc := range cases {
+		got, ok := gatherBlockedStep(tc.status)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("gatherBlockedStep(%q) = (%q, %v), want (%q, %v)", tc.status, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func gatherConfigureAllCalls(led *fakeLedger, ext *fakeExternal, now time.Time) gatherRequest {
+	project := external.Project{ID: 1, Name: "example/app", Target: "main", RegisteredAt: now.Add(-time.Hour)}
+	other := external.Project{ID: 2, Name: "example/other", Target: "main", RegisteredAt: now.Add(-time.Hour)}
+	ext.putProject(other)
+	ext.putFacts(project.ID, external.Facts{
+		TargetHead: "head",
+		ReadAt:     map[external.Source]time.Time{external.SourceGitHub: now},
+	})
+	ext.putOutages(project.ID, external.Outage{Source: external.SourceGitHub, From: now.Add(-time.Minute)})
+	ext.putTargetCommits(project.ID, external.TargetCommit{Commit: "cccc3333", SeenAt: now.Add(-time.Minute)})
+	led.putUnitOf(project.ID, "cccc3333", 11)
+	led.putBranches(project.ID, ledger.RegisteredBranch{Item: 10, Event: 1, Branch: "feature/ten", Use: ledger.UseWork})
+	led.putItem(ledger.Item{
+		ID:            10,
+		Project:       project.ID,
+		Kind:          ledger.KindUnit,
+		Title:         "unit ten",
+		Status:        ledger.EventDispatched,
+		StepStartedAt: now.Add(-2 * time.Minute),
+	})
+	led.putItem(ledger.Item{
+		ID:      21,
+		Project: other.ID,
+		Kind:    ledger.KindWorkItem,
+		Parent:  22,
+		Title:   "other work",
+		Status:  ledger.EventStarted,
+	})
+	led.putItem(ledger.Item{
+		ID:      22,
+		Project: other.ID,
+		Kind:    ledger.KindUnit,
+		Title:   "other unit",
+		Status:  ledger.EventStarted,
+	})
+	led.putEvents(10, ledger.EventRecord{ID: 1, Item: 10, Event: ledger.EventCreated, ChangesStatus: true})
+	led.putEvents(21, ledger.EventRecord{ID: 2, Item: 21, Event: ledger.EventCreated, ChangesStatus: true})
+	led.putEvents(22, ledger.EventRecord{ID: 3, Item: 22, Event: ledger.EventCreated, ChangesStatus: true})
+	led.putDeps(10, ledger.Dependency{On: 21, Until: ledger.EventCompleted, Blocks: ledger.StepStart})
+	led.putPendingSpans(10, ledger.Span{From: now.Add(-3 * time.Minute)})
+	led.putBlocking(10, &ledger.Blocking{Step: ledger.StepStart, Since: now.Add(-2 * time.Minute)})
+	led.putBlockedSpans(10, ledger.StepStart, ledger.Span{From: now.Add(-3 * time.Minute)})
+	led.putChanges(ledger.Change{Seq: 1, Project: project.ID, Item: 10, Kind: ledger.ChangeEvent})
+	rulesValue := &rules.Rules{Within: []rules.Within{
+		{
+			After:  "started",
+			Expect: []string{"completed"},
+			Limit:  rules.Limit{Times: 2, AtLeast: time.Minute},
+			Tell:   []rules.Role{rules.RoleOwner},
+		},
+		{
+			After:  rules.TargetCIStarted,
+			Expect: []string{rules.TargetCIFinished},
+			Limit:  rules.Limit{Times: 2, AtLeast: time.Minute},
+			Tell:   []rules.Role{rules.RoleOwner},
+		},
+	}}
+	return gatherRequest{Project: project, Now: now, Rules: rulesValue}
+}
+
+// TestGatherLowerMethodErrors checks any lower-layer read error fails the whole gather with its wrapped cause.
+func TestGatherLowerMethodErrors(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 9, 10, 11, 12, 13, 0, time.UTC)
+	sentinel := errors.New("stand-in failure")
+	cases := []struct {
+		name string
+		set  func(*fakeLedger, *fakeExternal)
+	}{
+		{name: "List", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("List", sentinel) }},
+		{name: "EventsSince", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("EventsSince", sentinel) }},
+		{name: "Events", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Events", sentinel) }},
+		{name: "Dependencies", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Dependencies", sentinel) }},
+		{name: "PendingSpans", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("PendingSpans", sentinel) }},
+		{name: "Blocked", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Blocked", sentinel) }},
+		{name: "BlockedSpans", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("BlockedSpans", sentinel) }},
+		{name: "RegisteredBranches", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("RegisteredBranches", sentinel) }},
+		{name: "Usual", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Usual", sentinel) }},
+		{name: "UsualCI", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("UsualCI", sentinel) }},
+		{name: "UnitOf", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("UnitOf", sentinel) }},
+		{name: "Changes", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Changes", sentinel) }},
+		{name: "ledger Get", set: func(led *fakeLedger, _ *fakeExternal) {
+			led.mu.Lock()
+			led.getFn = func(*gorm.DB, ledger.ItemID) (ledger.Item, error) {
+				return ledger.Item{}, sentinel
+			}
+			led.mu.Unlock()
+		}},
+		{name: "Facts", set: func(_ *fakeLedger, ext *fakeExternal) { ext.failOn("Facts", sentinel) }},
+		{name: "TargetCommits", set: func(_ *fakeLedger, ext *fakeExternal) { ext.failOn("TargetCommits", sentinel) }},
+		{name: "Outages", set: func(_ *fakeLedger, ext *fakeExternal) {
+			ext.mu.Lock()
+			ext.outagesFn = func(*gorm.DB, external.ProjectID, time.Time) ([]external.Outage, error) {
+				return nil, sentinel
+			}
+			ext.mu.Unlock()
+		}},
+		{name: "external Get", set: func(_ *fakeLedger, ext *fakeExternal) { ext.failOn("Get", sentinel) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db, led, ext, svc := newGatherService(t, now)
+			req := gatherConfigureAllCalls(led, ext, now)
+			tc.set(led, ext)
+			_, _, err := gatherTry(t, db, svc, req)
+			if !errors.Is(err, sentinel) {
+				t.Fatalf("gather error = %v, want wrapped stand-in failure", err)
+			}
+		})
+	}
+
+	t.Run("database reads fail together", func(t *testing.T) {
+		t.Parallel()
+		db := dbtest.Open(t)
+		led := newFakeLedger()
+		ext := newFakeExternal()
+		svc := newService(db, ext, led, Options{Clock: testclock.New(now), Interval: time.Minute})
+		_, _, err := gatherTry(t, db, svc, gatherRequest{Project: external.Project{ID: 1}, Now: now})
+		if err == nil {
+			t.Fatal("gather succeeded without reconcile tables")
+		}
+	})
+}

@@ -1,0 +1,435 @@
+package reconcile
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile/rules"
+)
+
+const gatherChangePageSize = 500
+
+type gatherRequest struct {
+	Project    external.Project
+	Now        time.Time
+	Rules      *rules.Rules
+	Scope      map[ledger.ItemID]bool
+	NotBefore  time.Time
+	SkipTarget bool
+}
+
+func gatherFail(what string, err error) (judgeInput, int64, error) {
+	return judgeInput{}, 0, fmt.Errorf("reconcile: gathering %s: %w", what, err)
+}
+
+func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64, err error) {
+	in = judgeInput{
+		Now:      g.Now,
+		Project:  g.Project,
+		Interval: s.interval,
+		Rules:    g.Rules,
+		Others:   make(map[ledger.ItemID]ledger.Item),
+		Names:    make(map[external.ProjectID]string),
+		Events:   make(map[ledger.ItemID][]ledger.EventRecord),
+		Deps:     make(map[ledger.ItemID][]ledger.Dependency),
+		Pendings: make(map[ledger.ItemID][]ledger.Span),
+		Blocking: make(map[ledger.ItemID]*ledger.Blocking),
+		Blocked:  make(map[ledger.ItemID]map[ledger.Step][]ledger.Span),
+		Usual:    make(map[usualKey]usual),
+	}
+
+	facts, err := s.external.Facts(tx, g.Project.ID)
+	if err != nil {
+		return gatherFail("facts", err)
+	}
+	if !g.NotBefore.IsZero() && facts.ReadAt != nil {
+		kept := make(map[external.Source]time.Time, len(facts.ReadAt))
+		for source, readAt := range facts.ReadAt {
+			if !readAt.Before(g.NotBefore) {
+				kept[source] = readAt
+			}
+		}
+		facts.ReadAt = kept
+	}
+	in.Facts = facts
+
+	if !g.SkipTarget {
+		target, targetErr := s.external.TargetCommits(tx, g.Project.ID)
+		if targetErr != nil {
+			return gatherFail("target commits", targetErr)
+		}
+		in.Target = target
+		in.UnitOf = make(map[string]ledger.ItemID, len(target))
+		seen := make(map[string]bool, len(target))
+		for _, commit := range target {
+			if seen[commit.Commit] {
+				continue
+			}
+			seen[commit.Commit] = true
+			unit, ok, unitErr := s.ledger.UnitOf(tx, g.Project.ID, commit.Commit)
+			if unitErr != nil {
+				return gatherFail("target commit unit", unitErr)
+			}
+			if ok {
+				in.UnitOf[commit.Commit] = unit
+			}
+		}
+	}
+
+	outages, err := s.external.Outages(tx, g.Project.ID, time.Time{})
+	if err != nil {
+		return gatherFail("outages", err)
+	}
+	in.Outages = outages
+
+	branches, err := s.ledger.RegisteredBranches(tx, g.Project.ID)
+	if err != nil {
+		return gatherFail("registered branches", err)
+	}
+	in.Branches = branches
+
+	items, err := s.ledger.List(tx, ledger.Filter{Project: g.Project.ID})
+	if err != nil {
+		return gatherFail("items", err)
+	}
+	in.Items = items
+
+	projectEvents, err := s.ledger.EventsSince(tx, g.Project.ID, nil, time.Time{})
+	if err != nil {
+		return gatherFail("events", err)
+	}
+	for _, event := range projectEvents {
+		in.Events[event.Item] = append(in.Events[event.Item], event)
+	}
+
+	dismissed, err := s.dismissedAt(tx, g.Project.ID)
+	if err != nil {
+		return gatherFail("dismissed anomalies", err)
+	}
+	in.Dismissed = dismissed
+
+	gaps, err := gatherGaps(tx)
+	if err != nil {
+		return gatherFail("gaps", err)
+	}
+	in.Gaps = gaps
+
+	usual, usualCI, err := s.gatherUsual(tx, g.Project.ID, g.Rules)
+	if err != nil {
+		return gatherFail("usual durations", err)
+	}
+	in.Usual = usual
+	in.UsualCI = usualCI
+
+	if len(g.Scope) > 0 {
+		in.Recheck = g.Scope
+	} else {
+		recheck, maxSeq, err := s.gatherScheduledRecheck(tx, g.Project.ID)
+		if err != nil {
+			return gatherFail("recheck items", err)
+		}
+		in.Recheck = recheck
+		seq = maxSeq
+	}
+
+	if err := s.gatherDependencies(tx, &in); err != nil {
+		return gatherFail("dependencies", err)
+	}
+	if err := s.gatherOthers(tx, &in); err != nil {
+		return gatherFail("other project items", err)
+	}
+	if err := s.gatherPerItem(tx, &in); err != nil {
+		return gatherFail("per-item state", err)
+	}
+	return in, seq, nil
+}
+
+func gatherGaps(tx *gorm.DB) ([]ledger.Span, error) {
+	var rows []gapRow
+	if err := tx.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	spans := make([]ledger.Span, 0, len(rows))
+	for _, row := range rows {
+		spans = append(spans, row.span())
+	}
+	return spans, nil
+}
+
+func gatherPosition(tx *gorm.DB, project external.ProjectID) (int64, error) {
+	var row positionRow
+	err := tx.Where("name = ? AND project_id = ?", positionNameFlow, project).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return row.Seq, nil
+}
+
+func (s *service) gatherScheduledRecheck(tx *gorm.DB, project external.ProjectID) (map[ledger.ItemID]bool, int64, error) {
+	position, err := gatherPosition(tx, project)
+	if err != nil {
+		return nil, 0, err
+	}
+	recheck := make(map[ledger.ItemID]bool)
+	seq := position
+	cursor := position
+	for {
+		batch, changesErr := s.ledger.Changes(tx, cursor, gatherChangePageSize)
+		if changesErr != nil {
+			return nil, 0, changesErr
+		}
+		if len(batch) == 0 {
+			break
+		}
+		next := cursor
+		for _, change := range batch {
+			if change.Seq > next {
+				next = change.Seq
+			}
+			if change.Seq > seq {
+				seq = change.Seq
+			}
+			if change.Project == project && change.Item != 0 {
+				recheck[change.Item] = true
+			}
+		}
+		if next <= cursor {
+			break
+		}
+		cursor = next
+	}
+
+	flow, err := s.flowItems(tx, project)
+	if err != nil {
+		return nil, 0, err
+	}
+	for id, ok := range flow {
+		if ok && id != 0 {
+			recheck[id] = true
+		}
+	}
+	return recheck, seq, nil
+}
+
+func (s *service) gatherUsual(tx *gorm.DB, project external.ProjectID, r *rules.Rules) (map[usualKey]usual, usual, error) {
+	out := make(map[usualKey]usual)
+	var usualCI usual
+	if r == nil {
+		return out, usualCI, nil
+	}
+	needCI := false
+	seen := make(map[usualKey]bool)
+	for _, within := range r.Within {
+		if within.Limit.Times == 0 {
+			continue
+		}
+		if within.After == rules.TargetCIStarted || within.After == rules.TargetCIFailed {
+			needCI = true
+			continue
+		}
+		kinds := []ledger.Kind{within.Kind}
+		if within.Kind == "" {
+			kinds = gatherUsualKinds(within.After)
+		}
+		to := make([]ledger.Event, len(within.Expect))
+		for i, name := range within.Expect {
+			to[i] = ledger.Event(name)
+		}
+		toKey := strings.Join(within.Expect, ",")
+		for _, kind := range kinds {
+			key := usualKey{Kind: kind, From: ledger.Event(within.After), To: toKey}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			median, count, err := s.ledger.Usual(tx, project, kind, ledger.Event(within.After), to)
+			if err != nil {
+				return nil, usual{}, err
+			}
+			out[key] = usual{Median: median, Count: count}
+		}
+	}
+	if needCI {
+		median, count, err := s.ledger.UsualCI(tx, project)
+		if err != nil {
+			return nil, usual{}, err
+		}
+		usualCI = usual{Median: median, Count: count}
+	}
+	return out, usualCI, nil
+}
+
+func gatherUsualKinds(after string) []ledger.Kind {
+	switch after {
+	case rules.DependencyWaiting, rules.DependenciesMet:
+		return []ledger.Kind{ledger.KindUnit, ledger.KindWorkItem}
+	case rules.BoardDependenciesMet:
+		return []ledger.Kind{ledger.KindUnit}
+	case rules.ChildrenEnded, rules.UnitDispatched:
+		return []ledger.Kind{ledger.KindTask}
+	case rules.TargetCIStarted, rules.TargetCIFinished, rules.TargetCIFailed, rules.TargetCIRecovered:
+		return nil
+	}
+	event := ledger.Event(after)
+	var kinds []ledger.Kind
+	for _, kind := range []ledger.Kind{ledger.KindTask, ledger.KindUnit, ledger.KindWorkItem} {
+		if event.AppliesTo(kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds
+}
+
+func (s *service) gatherDependencies(tx *gorm.DB, in *judgeInput) error {
+	scope := make(map[ledger.ItemID]bool)
+	for _, item := range in.Items {
+		if !item.Ended || in.Recheck[item.ID] {
+			scope[item.ID] = true
+		}
+	}
+	for id, ok := range in.Recheck {
+		if ok && id != 0 {
+			scope[id] = true
+		}
+	}
+	ids := make([]ledger.ItemID, 0, len(scope))
+	for id := range scope {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		deps, err := s.ledger.Dependencies(tx, id)
+		if err != nil {
+			return err
+		}
+		in.Deps[id] = deps
+	}
+	return nil
+}
+
+func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
+	known := make(map[ledger.ItemID]bool, len(in.Items))
+	for _, item := range in.Items {
+		known[item.ID] = true
+	}
+	named := make(map[external.ProjectID]bool)
+	ensureName := func(id external.ProjectID) error {
+		if named[id] {
+			return nil
+		}
+		project, err := s.external.Get(tx, id)
+		if err != nil {
+			return err
+		}
+		in.Names[id] = project.Name
+		named[id] = true
+		return nil
+	}
+
+	depIDs := make([]ledger.ItemID, 0, len(in.Deps))
+	for id := range in.Deps {
+		depIDs = append(depIDs, id)
+	}
+	sort.Slice(depIDs, func(i, j int) bool { return depIDs[i] < depIDs[j] })
+	for _, id := range depIDs {
+		for _, dep := range in.Deps[id] {
+			if dep.On == 0 || known[dep.On] {
+				continue
+			}
+			item, err := s.ledger.Get(tx, dep.On)
+			if err != nil {
+				return err
+			}
+			known[dep.On] = true
+			if item.Project == in.Project.ID {
+				continue
+			}
+			in.Others[dep.On] = item
+			if nameErr := ensureName(item.Project); nameErr != nil {
+				return nameErr
+			}
+			if item.Kind != ledger.KindWorkItem || item.Parent == 0 || known[item.Parent] {
+				continue
+			}
+			parent, err := s.ledger.Get(tx, item.Parent)
+			if err != nil {
+				return err
+			}
+			known[item.Parent] = true
+			if parent.Project == in.Project.ID {
+				continue
+			}
+			in.Others[item.Parent] = parent
+			if err := ensureName(parent.Project); err != nil {
+				return err
+			}
+		}
+	}
+
+	otherIDs := make([]ledger.ItemID, 0, len(in.Others))
+	for id := range in.Others {
+		otherIDs = append(otherIDs, id)
+	}
+	sort.Slice(otherIDs, func(i, j int) bool { return otherIDs[i] < otherIDs[j] })
+	for _, id := range otherIDs {
+		events, err := s.ledger.Events(tx, id)
+		if err != nil {
+			return err
+		}
+		in.Events[id] = events
+	}
+	return nil
+}
+
+func (s *service) gatherPerItem(tx *gorm.DB, in *judgeInput) error {
+	for _, item := range in.Items {
+		if item.Ended {
+			continue
+		}
+		pending, err := s.ledger.PendingSpans(tx, item.ID, time.Time{})
+		if err != nil {
+			return err
+		}
+		if len(pending) > 0 {
+			in.Pendings[item.ID] = pending
+		}
+		blocked, err := s.ledger.Blocked(tx, item.ID)
+		if err != nil {
+			return err
+		}
+		if blocked != nil {
+			in.Blocking[item.ID] = blocked
+		}
+		if step, ok := gatherBlockedStep(item.Status); ok {
+			spans, err := s.ledger.BlockedSpans(tx, item.ID, step, item.StepStartedAt)
+			if err != nil {
+				return err
+			}
+			if len(spans) > 0 {
+				in.Blocked[item.ID] = map[ledger.Step][]ledger.Span{step: spans}
+			}
+		}
+	}
+	return nil
+}
+
+func gatherBlockedStep(status ledger.Event) (ledger.Step, bool) {
+	switch status {
+	case ledger.EventCreated, ledger.EventDispatched, ledger.EventReturned, ledger.EventReopened:
+		return ledger.StepStart, true
+	case ledger.EventApproved, ledger.EventUnboarded:
+		return ledger.StepBoard, true
+	default:
+		return "", false
+	}
+}

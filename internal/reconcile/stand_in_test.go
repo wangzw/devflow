@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,6 +72,43 @@ type fakeLedger struct {
 	decisionCalls int
 	getTx         *gorm.DB
 	ownersTx      *gorm.DB
+
+	events       map[ledger.ItemID][]ledger.EventRecord
+	deps         map[ledger.ItemID][]ledger.Dependency
+	branches     map[external.ProjectID][]ledger.RegisteredBranch
+	pendingSpans map[ledger.ItemID][]ledger.Span
+	blocking     map[ledger.ItemID]*ledger.Blocking
+	blockedSpans map[ledger.ItemID]map[ledger.Step][]ledger.Span
+	usual        map[usualKey]usual
+	usualCI      usual
+	unitOf       map[external.ProjectID]map[string]ledger.ItemID
+	changes      []ledger.Change
+	failures     map[string]error
+	calls        []ledgerStandInCall
+}
+
+type ledgerStandInCall struct {
+	Method  string
+	Tx      *gorm.DB
+	Project external.ProjectID
+	Item    ledger.ItemID
+	Filter  ledger.Filter
+	Kind    ledger.Kind
+	From    ledger.Event
+	To      []ledger.Event
+	Step    ledger.Step
+	Since   time.Time
+	Commit  string
+	After   int64
+	Limit   int
+	Events  []ledger.Event
+}
+
+func (f *fakeLedger) failure(method string) error {
+	if f.failures == nil {
+		return nil
+	}
+	return f.failures[method]
 }
 
 func newFakeLedger() *fakeLedger {
@@ -159,6 +198,321 @@ func (f *fakeLedger) AddDecision(tx *gorm.DB, d ledger.Decision) (ledger.Decisio
 	return ledger.DecisionID(row.ID), nil
 }
 
+func (f *fakeLedger) putEvents(id ledger.ItemID, events ...ledger.EventRecord) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.events == nil {
+		f.events = make(map[ledger.ItemID][]ledger.EventRecord)
+	}
+	f.events[id] = append([]ledger.EventRecord(nil), events...)
+}
+
+func (f *fakeLedger) putDeps(id ledger.ItemID, deps ...ledger.Dependency) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deps == nil {
+		f.deps = make(map[ledger.ItemID][]ledger.Dependency)
+	}
+	f.deps[id] = append([]ledger.Dependency(nil), deps...)
+}
+
+func (f *fakeLedger) putBranches(project external.ProjectID, branches ...ledger.RegisteredBranch) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.branches == nil {
+		f.branches = make(map[external.ProjectID][]ledger.RegisteredBranch)
+	}
+	f.branches[project] = append([]ledger.RegisteredBranch(nil), branches...)
+}
+
+func (f *fakeLedger) putPendingSpans(id ledger.ItemID, spans ...ledger.Span) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pendingSpans == nil {
+		f.pendingSpans = make(map[ledger.ItemID][]ledger.Span)
+	}
+	f.pendingSpans[id] = append([]ledger.Span(nil), spans...)
+}
+
+func (f *fakeLedger) putBlocking(id ledger.ItemID, blocking *ledger.Blocking) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.blocking == nil {
+		f.blocking = make(map[ledger.ItemID]*ledger.Blocking)
+	}
+	f.blocking[id] = blocking
+}
+
+func (f *fakeLedger) putBlockedSpans(id ledger.ItemID, step ledger.Step, spans ...ledger.Span) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.blockedSpans == nil {
+		f.blockedSpans = make(map[ledger.ItemID]map[ledger.Step][]ledger.Span)
+	}
+	if f.blockedSpans[id] == nil {
+		f.blockedSpans[id] = make(map[ledger.Step][]ledger.Span)
+	}
+	f.blockedSpans[id][step] = append([]ledger.Span(nil), spans...)
+}
+
+func (f *fakeLedger) putUsual(key usualKey, u usual) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.usual == nil {
+		f.usual = make(map[usualKey]usual)
+	}
+	f.usual[key] = u
+}
+
+func (f *fakeLedger) putUnitOf(project external.ProjectID, commit string, unit ledger.ItemID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unitOf == nil {
+		f.unitOf = make(map[external.ProjectID]map[string]ledger.ItemID)
+	}
+	if f.unitOf[project] == nil {
+		f.unitOf[project] = make(map[string]ledger.ItemID)
+	}
+	f.unitOf[project][commit] = unit
+}
+
+func (f *fakeLedger) putChanges(changes ...ledger.Change) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changes = append([]ledger.Change(nil), changes...)
+}
+
+func (f *fakeLedger) failOn(method string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failures == nil {
+		f.failures = make(map[string]error)
+	}
+	if err == nil {
+		delete(f.failures, method)
+		return
+	}
+	f.failures[method] = err
+}
+
+func (f *fakeLedger) List(tx *gorm.DB, filter ledger.Filter) ([]ledger.Item, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "List", Tx: tx, Filter: filter})
+	if err := f.failure("List"); err != nil {
+		return nil, err
+	}
+	out := make([]ledger.Item, 0, len(f.items))
+	for _, item := range f.items {
+		if filter.Project != 0 && item.Project != filter.Project {
+			continue
+		}
+		if filter.Item != 0 && item.ID != filter.Item {
+			continue
+		}
+		if filter.Parent != 0 && item.Parent != filter.Parent {
+			continue
+		}
+		if len(filter.Kinds) > 0 && !slices.Contains(filter.Kinds, item.Kind) {
+			continue
+		}
+		if filter.Ended != nil && item.Ended != *filter.Ended {
+			continue
+		}
+		if !filter.EndedSince.IsZero() && (!item.Ended || item.EndedAt.Before(filter.EndedSince)) {
+			continue
+		}
+		if filter.Owner != 0 && item.Owner != filter.Owner {
+			continue
+		}
+		if filter.Assignee != 0 && item.Assignee != filter.Assignee {
+			continue
+		}
+		out = append(out, item)
+	}
+	slices.SortFunc(out, func(a, b ledger.Item) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	return out, nil
+}
+
+func (f *fakeLedger) Events(tx *gorm.DB, id ledger.ItemID) ([]ledger.EventRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "Events", Tx: tx, Item: id})
+	if err := f.failure("Events"); err != nil {
+		return nil, err
+	}
+	return slices.Clone(f.events[id]), nil
+}
+
+func (f *fakeLedger) EventsSince(tx *gorm.DB, project external.ProjectID, events []ledger.Event, since time.Time) ([]ledger.EventRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{
+		Method:  "EventsSince",
+		Tx:      tx,
+		Project: project,
+		Events:  slices.Clone(events),
+		Since:   since,
+	})
+	if err := f.failure("EventsSince"); err != nil {
+		return nil, err
+	}
+	ids := make([]ledger.ItemID, 0, len(f.items))
+	for id, item := range f.items {
+		if item.Project == project {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	out := make([]ledger.EventRecord, 0)
+	for _, id := range ids {
+		for _, event := range f.events[id] {
+			if !since.IsZero() && event.At.Before(since) {
+				continue
+			}
+			if len(events) > 0 && !slices.Contains(events, event.Event) {
+				continue
+			}
+			out = append(out, event)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) Dependencies(tx *gorm.DB, id ledger.ItemID) ([]ledger.Dependency, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "Dependencies", Tx: tx, Item: id})
+	if err := f.failure("Dependencies"); err != nil {
+		return nil, err
+	}
+	return slices.Clone(f.deps[id]), nil
+}
+
+func (f *fakeLedger) PendingSpans(tx *gorm.DB, id ledger.ItemID, since time.Time) ([]ledger.Span, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "PendingSpans", Tx: tx, Item: id, Since: since})
+	if err := f.failure("PendingSpans"); err != nil {
+		return nil, err
+	}
+	return slices.Clone(f.pendingSpans[id]), nil
+}
+
+func (f *fakeLedger) Blocked(tx *gorm.DB, id ledger.ItemID) (*ledger.Blocking, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "Blocked", Tx: tx, Item: id})
+	if err := f.failure("Blocked"); err != nil {
+		return nil, err
+	}
+	return f.blocking[id], nil
+}
+
+func (f *fakeLedger) BlockedSpans(tx *gorm.DB, id ledger.ItemID, step ledger.Step, since time.Time) ([]ledger.Span, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "BlockedSpans", Tx: tx, Item: id, Step: step, Since: since})
+	if err := f.failure("BlockedSpans"); err != nil {
+		return nil, err
+	}
+	return slices.Clone(f.blockedSpans[id][step]), nil
+}
+
+func (f *fakeLedger) RegisteredBranches(tx *gorm.DB, project external.ProjectID) ([]ledger.RegisteredBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "RegisteredBranches", Tx: tx, Project: project})
+	if err := f.failure("RegisteredBranches"); err != nil {
+		return nil, err
+	}
+	return slices.Clone(f.branches[project]), nil
+}
+
+func (f *fakeLedger) Usual(tx *gorm.DB, project external.ProjectID, kind ledger.Kind, from ledger.Event, to []ledger.Event) (time.Duration, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	toCopy := slices.Clone(to)
+	f.calls = append(f.calls, ledgerStandInCall{
+		Method:  "Usual",
+		Tx:      tx,
+		Project: project,
+		Kind:    kind,
+		From:    from,
+		To:      toCopy,
+	})
+	if err := f.failure("Usual"); err != nil {
+		return 0, 0, err
+	}
+	u := f.usual[usualKey{Kind: kind, From: from, To: joinLedgerEvents(to)}]
+	return u.Median, u.Count, nil
+}
+
+func joinLedgerEvents(events []ledger.Event) string {
+	parts := make([]string, len(events))
+	for i, event := range events {
+		parts[i] = string(event)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (f *fakeLedger) UsualCI(tx *gorm.DB, project external.ProjectID) (time.Duration, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "UsualCI", Tx: tx, Project: project})
+	if err := f.failure("UsualCI"); err != nil {
+		return 0, 0, err
+	}
+	return f.usualCI.Median, f.usualCI.Count, nil
+}
+
+func (f *fakeLedger) UnitOf(tx *gorm.DB, project external.ProjectID, commit string) (ledger.ItemID, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "UnitOf", Tx: tx, Project: project, Commit: commit})
+	if err := f.failure("UnitOf"); err != nil {
+		return 0, false, err
+	}
+	unit, ok := f.unitOf[project][commit]
+	return unit, ok, nil
+}
+
+func (f *fakeLedger) Changes(tx *gorm.DB, after int64, limit int) ([]ledger.Change, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "Changes", Tx: tx, After: after, Limit: limit})
+	if err := f.failure("Changes"); err != nil {
+		return nil, err
+	}
+	out := make([]ledger.Change, 0, len(f.changes))
+	for _, change := range f.changes {
+		if change.Seq > after {
+			out = append(out, change)
+		}
+	}
+	slices.SortFunc(out, func(a, b ledger.Change) int {
+		if a.Seq < b.Seq {
+			return -1
+		}
+		if a.Seq > b.Seq {
+			return 1
+		}
+		return 0
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func loadStandInDecisions(tx *gorm.DB) ([]ledger.Decision, error) {
 	var rows []standInDecisionRow
 	if err := tx.Table(standInDecisionTable).Order("id").Find(&rows).Error; err != nil {
@@ -199,6 +553,65 @@ type fakeExternal struct {
 	outages     map[external.ProjectID][]external.Outage
 	outagesFn   func(tx *gorm.DB, project external.ProjectID, since time.Time) ([]external.Outage, error)
 	outageCalls []outageCall
+
+	facts    map[external.ProjectID]external.Facts
+	targets  map[external.ProjectID][]external.TargetCommit
+	projects map[external.ProjectID]external.Project
+	failures map[string]error
+	calls    []externalStandInCall
+}
+
+type externalStandInCall struct {
+	Method  string
+	Tx      *gorm.DB
+	Project external.ProjectID
+}
+
+func (f *fakeExternal) failure(method string) error {
+	if f.failures == nil {
+		return nil
+	}
+	return f.failures[method]
+}
+
+func (f *fakeExternal) failOn(method string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failures == nil {
+		f.failures = make(map[string]error)
+	}
+	if err == nil {
+		delete(f.failures, method)
+		return
+	}
+	f.failures[method] = err
+}
+
+func (f *fakeExternal) putFacts(project external.ProjectID, facts external.Facts) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.facts == nil {
+		f.facts = make(map[external.ProjectID]external.Facts)
+	}
+	f.facts[project] = facts
+}
+
+func (f *fakeExternal) putTargetCommits(project external.ProjectID, commits ...external.TargetCommit) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.targets == nil {
+		f.targets = make(map[external.ProjectID][]external.TargetCommit)
+	}
+	f.targets[project] = append([]external.TargetCommit(nil), commits...)
+}
+
+func (f *fakeExternal) putProject(project external.Project) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.projects == nil {
+		f.projects = make(map[external.ProjectID]external.Project)
+	}
+	f.projects[project.ID] = project
 }
 
 func newFakeExternal() *fakeExternal {
@@ -231,4 +644,46 @@ func (f *fakeExternal) Outages(tx *gorm.DB, project external.ProjectID, since ti
 		overlapping = append(overlapping, outage)
 	}
 	return overlapping, nil
+}
+
+func (f *fakeExternal) Facts(tx *gorm.DB, project external.ProjectID) (external.Facts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, externalStandInCall{Method: "Facts", Tx: tx, Project: project})
+	if err := f.failure("Facts"); err != nil {
+		return external.Facts{}, err
+	}
+	facts := f.facts[project]
+	if facts.ReadAt != nil {
+		readAt := make(map[external.Source]time.Time, len(facts.ReadAt))
+		for source, at := range facts.ReadAt {
+			readAt[source] = at
+		}
+		facts.ReadAt = readAt
+	}
+	return facts, nil
+}
+
+func (f *fakeExternal) TargetCommits(tx *gorm.DB, project external.ProjectID) ([]external.TargetCommit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, externalStandInCall{Method: "TargetCommits", Tx: tx, Project: project})
+	if err := f.failure("TargetCommits"); err != nil {
+		return nil, err
+	}
+	return slices.Clone(f.targets[project]), nil
+}
+
+func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, externalStandInCall{Method: "Get", Tx: tx, Project: id})
+	if err := f.failure("Get"); err != nil {
+		return external.Project{}, err
+	}
+	project, ok := f.projects[id]
+	if !ok {
+		return external.Project{}, apperr.New(apperr.NotFound, "项目 %d 不存在", id)
+	}
+	return project, nil
 }
