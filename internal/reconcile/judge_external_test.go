@@ -12,6 +12,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 const (
@@ -91,6 +92,13 @@ type jetCoverage struct {
 	leftOpenOnCompletedTask       int
 	reopenedOnLanded              int
 	reopenedOnCompletedTask       int
+	leftSegmentScenario           int
+	openWorkScenario              int
+	sharedOpenAwayScenario        int
+	leftSegmentPlan               int
+	oldWorkBranchPlan             int
+	workItemBranchPlan            int
+	sharedOpenAwayPlan            int
 	stateLabels                   map[string]int
 	stateBys                      map[rules.Role]int
 	workItems                     int
@@ -126,6 +134,13 @@ func (c *jetCoverage) add(o *jetCoverage) {
 	c.leftOpenOnCompletedTask += o.leftOpenOnCompletedTask
 	c.reopenedOnLanded += o.reopenedOnLanded
 	c.reopenedOnCompletedTask += o.reopenedOnCompletedTask
+	c.leftSegmentScenario += o.leftSegmentScenario
+	c.openWorkScenario += o.openWorkScenario
+	c.sharedOpenAwayScenario += o.sharedOpenAwayScenario
+	c.leftSegmentPlan += o.leftSegmentPlan
+	c.oldWorkBranchPlan += o.oldWorkBranchPlan
+	c.workItemBranchPlan += o.workItemBranchPlan
+	c.sharedOpenAwayPlan += o.sharedOpenAwayPlan
 	c.workItems += o.workItems
 	c.workItemIssues += o.workItemIssues
 	for k, v := range o.stateLabels {
@@ -152,19 +167,28 @@ type jetGen struct {
 }
 
 type jetRoles struct {
-	activeIssueA  ledger.ItemID
-	activeIssueB  ledger.ItemID
-	activeBranch  ledger.ItemID
-	submitted     ledger.ItemID
-	landed        ledger.ItemID
-	endedA        ledger.ItemID
-	endedB        ledger.ItemID
-	completedTask ledger.ItemID
-	openTask      ledger.ItemID
-	sharedEnded   ledger.ItemID
-	sharedOpen    ledger.ItemID
-	backfillUnit  ledger.ItemID
-	landedCommit  string
+	activeIssueA       ledger.ItemID
+	activeIssueB       ledger.ItemID
+	activeBranch       ledger.ItemID
+	submitted          ledger.ItemID
+	landed             ledger.ItemID
+	endedA             ledger.ItemID
+	endedB             ledger.ItemID
+	completedTask      ledger.ItemID
+	openTask           ledger.ItemID
+	sharedEnded        ledger.ItemID
+	sharedOpen         ledger.ItemID
+	backfillUnit       ledger.ItemID
+	landedCommit       string
+	leftSegmentUnit    ledger.ItemID
+	leftSegmentBranch  string
+	openWorkUnit       ledger.ItemID
+	oldWorkBranch      string
+	leftWorkItem       ledger.ItemID
+	leftWorkItemBranch string
+	sharedAwayA        ledger.ItemID
+	sharedAwayB        ledger.ItemID
+	sharedAwayBranch   string
 }
 
 type jetScene struct {
@@ -231,6 +255,9 @@ func jetBuildScene(seed int64) *jetScene {
 
 	roles.sharedEnded, roles.sharedOpen = g.sharedBranchScenario()
 	roles.backfillUnit = g.backfilledUnit()
+	roles.leftSegmentUnit, roles.leftSegmentBranch = g.leftSegmentScenario()
+	roles.openWorkUnit, roles.leftWorkItem, roles.oldWorkBranch, roles.leftWorkItemBranch = g.openWorkScenario()
+	roles.sharedAwayA, roles.sharedAwayB, roles.sharedAwayBranch = g.sharedOpenAwayScenario()
 
 	units := []ledger.ItemID{
 		roles.activeIssueA,
@@ -315,6 +342,52 @@ func (g *jetGen) backfilledUnit() ledger.ItemID {
 	g.record(bf, ledger.EventRecord{Event: ledger.EventReopened, ID: base + 2})
 	g.record(bf, ledger.EventRecord{Event: ledger.EventStarted, Branch: newBranch, Assignee: 7, ID: base + 3})
 	return bf
+}
+
+func (g *jetGen) leftSegmentScenario() (ledger.ItemID, string) {
+	u := g.item(ledger.KindUnit, 0, g.nextIssue(), g.title())
+	g.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: g.nextBranch(), Assignee: 7})
+	left := g.nextBranch()
+	g.record(u, ledger.EventRecord{Event: ledger.EventBoarded, Branch: left})
+	g.record(u, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "合并段作废"})
+	g.record(u, ledger.EventRecord{Event: ledger.EventBoarded, Branch: g.nextBranch()})
+	g.cov.leftSegmentScenario++
+	return u, left
+}
+
+func (g *jetGen) openWorkScenario() (ledger.ItemID, ledger.ItemID, string, string) {
+	u := g.item(ledger.KindUnit, 0, g.nextIssue(), g.title())
+	g.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	oldWork := g.nextBranch()
+	g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: oldWork, Assignee: 7})
+	wi := g.item(ledger.KindWorkItem, u, 0, g.title())
+	wiBranch := g.nextBranch()
+	g.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: wiBranch, Assignee: 7})
+	g.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+	g.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "返工换分支"})
+	cur := g.nextBranch()
+	g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: cur, Assignee: 7})
+	g.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: g.nextCommit(), Branch: cur})
+	g.cov.openWorkScenario++
+	return u, wi, oldWork, wiBranch
+}
+
+func (g *jetGen) sharedOpenAwayScenario() (ledger.ItemID, ledger.ItemID, string) {
+	shared := g.nextBranch()
+	build := func(assignee session.SessionID) ledger.ItemID {
+		u := g.item(ledger.KindUnit, 0, g.nextIssue(), g.title())
+		g.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: assignee})
+		g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: shared, Assignee: assignee})
+		g.record(u, ledger.EventRecord{Event: ledger.EventReturned, Note: "返工换分支"})
+		g.record(u, ledger.EventRecord{Event: ledger.EventStarted, Branch: g.nextBranch(), Assignee: assignee})
+		g.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: g.nextCommit()})
+		return u
+	}
+	a := build(7)
+	b := build(8)
+	g.cov.sharedOpenAwayScenario++
+	return a, b, shared
 }
 
 func (g *jetGen) nextTime() time.Time {
@@ -511,32 +584,6 @@ func jetModelBoundary(events []ledger.EventRecord, idx int) ledger.EventID {
 	return boundary
 }
 
-func jetModelEnding(event ledger.Event) bool {
-	switch event {
-	case ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn:
-		return true
-	}
-	return false
-}
-
-func jetModelEndedAfterOwn(events []ledger.EventRecord, startIdx int) bool {
-	for _, e := range events[startIdx+1:] {
-		if jetModelEnding(e.Event) {
-			return true
-		}
-	}
-	return false
-}
-
-func jetModelUnitEndedAfter(events []ledger.EventRecord, startBoundary ledger.EventID) bool {
-	for i, e := range events {
-		if jetModelEnding(e.Event) && jetModelBoundary(events, i) > startBoundary {
-			return true
-		}
-	}
-	return false
-}
-
 func jetModelEnded(in *judgeInput, id ledger.ItemID) bool {
 	it, ok := jetModelItem(in, id)
 	if !ok {
@@ -688,35 +735,13 @@ func jetOwnerUnit(in *judgeInput, id ledger.ItemID) (ledger.ItemID, bool) {
 	return 0, false
 }
 
-func jetModelMustPresent(in *judgeInput) map[string]bool {
-	out := make(map[string]bool)
-	for _, it := range in.Items {
-		if jetModelEnded(in, it.ID) {
-			continue
+func jetModelLatestBoardedBranch(events []ledger.EventRecord) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Event == ledger.EventBoarded {
+			return events[i].Branch
 		}
-		events := in.Events[it.ID]
-		startIdx := -1
-		for i, e := range events {
-			if e.Event == ledger.EventStarted && e.Branch != "" {
-				startIdx = i
-			}
-		}
-		if startIdx < 0 {
-			continue
-		}
-		if jetModelEndedAfterOwn(events, startIdx) {
-			continue
-		}
-		if it.Kind == ledger.KindWorkItem && it.Parent != 0 {
-			if unit, ok := jetModelItem(in, it.Parent); ok && unit.Kind == ledger.KindUnit {
-				if jetModelUnitEndedAfter(in.Events[unit.ID], jetModelBoundary(events, startIdx)) {
-					continue
-				}
-			}
-		}
-		out[events[startIdx].Branch] = true
 	}
-	return out
+	return ""
 }
 
 func jetModelSubmitState(events []ledger.EventRecord, status ledger.Event) (jetSubmitState, bool) {
@@ -966,23 +991,29 @@ func jetBuildFacts(scene *jetScene) {
 		in.Facts.Issues[i], in.Facts.Issues[j] = in.Facts.Issues[j], in.Facts.Issues[i]
 	})
 
-	owners := make(map[string]map[ledger.ItemID]bool)
-	for _, rb := range in.Branches {
-		if rb.Branch == "" {
+	// Clean fixtures carry only branches still in use by open units or work
+	// items, so construction leaves no ref-left-behind leftovers.
+	included := make(map[string]bool)
+	for _, it := range in.Items {
+		if jetModelEnded(in, it.ID) {
 			continue
 		}
-		owner, ok := jetOwnerUnit(in, rb.Item)
-		if !ok {
-			continue
+		switch it.Kind {
+		case ledger.KindUnit:
+			if it.Branch != "" {
+				included[it.Branch] = true
+			}
+			if it.Status == ledger.EventBoarded {
+				if name := jetModelLatestBoardedBranch(in.Events[it.ID]); name != "" {
+					included[name] = true
+				}
+			}
+		case ledger.KindWorkItem:
+			if it.Branch != "" {
+				included[it.Branch] = true
+			}
 		}
-		set := owners[rb.Branch]
-		if set == nil {
-			set = make(map[ledger.ItemID]bool)
-			owners[rb.Branch] = set
-		}
-		set[owner] = true
 	}
-	mustPresent := jetModelMustPresent(in)
 	submittedState := make(map[string]jetSubmitState)
 	for _, it := range in.Items {
 		if it.Kind != ledger.KindUnit || it.Branch == "" {
@@ -994,40 +1025,6 @@ func jetBuildFacts(scene *jetScene) {
 		if st, ok := jetModelSubmitState(in.Events[it.ID], it.Status); ok {
 			submittedState[it.Branch] = st
 		}
-	}
-
-	included := make(map[string]bool)
-	ownerNames := make([]string, 0, len(owners))
-	for name := range owners {
-		ownerNames = append(ownerNames, name)
-	}
-	sort.Strings(ownerNames)
-	for _, name := range ownerNames {
-		if name == in.Project.Target {
-			continue
-		}
-		anyOpen := false
-		for u := range owners[name] {
-			if !jetModelEnded(in, u) {
-				anyOpen = true
-			}
-		}
-		if !anyOpen {
-			continue
-		}
-		if mustPresent[name] || g.rng.Intn(2) == 0 {
-			included[name] = true
-		}
-	}
-	mustNames := make([]string, 0, len(mustPresent))
-	for name := range mustPresent {
-		if _, ok := owners[name]; ok {
-			mustNames = append(mustNames, name)
-		}
-	}
-	sort.Strings(mustNames)
-	for _, name := range mustNames {
-		included[name] = true
 	}
 
 	in.UnitOf = make(map[string]ledger.ItemID)
@@ -1201,9 +1198,17 @@ func (g *jetGen) submittedBranchPlaces(st jetSubmitState) []external.Place {
 }
 
 type jetPlan struct {
-	kind  Kind
-	apply func(*judgeInput)
-	want  candidateKey
+	kind     Kind
+	apply    func(*judgeInput)
+	want     candidateKey
+	wantMore []candidateKey
+}
+
+func (p jetPlan) wants() []candidateKey {
+	out := make([]candidateKey, 0, 1+len(p.wantMore))
+	out = append(out, p.want)
+	out = append(out, p.wantMore...)
+	return out
 }
 
 func jetMutationCommit(seed int64, idx int) string {
@@ -1293,6 +1298,37 @@ func jetMaxPRNumber(in *judgeInput) int {
 		}
 	}
 	return max
+}
+
+func jetLeftBehindPlan(in *judgeInput, unit ledger.ItemID, branch string, idx int, seed int64, cov *int) (jetPlan, error) {
+	it, ok := jetModelItem(in, unit)
+	if !ok || jetModelEnded(in, unit) || branch == "" {
+		return jetPlan{}, fmt.Errorf("left-behind scenario unit %d or branch %q missing", unit, branch)
+	}
+	if it.Kind != ledger.KindUnit {
+		return jetPlan{}, fmt.Errorf("left-behind scenario item %d is not a unit", unit)
+	}
+	for _, b := range in.Facts.Branches {
+		if b.Name == branch {
+			return jetPlan{}, fmt.Errorf("left-behind scenario branch %q is already present", branch)
+		}
+	}
+	*cov++
+	return jetPlan{
+		kind: KindRefLeftBehind,
+		apply: func(in *judgeInput) {
+			in.Facts.Branches = append(in.Facts.Branches, external.Branch{
+				Name:       branch,
+				AppearedAt: in.Now.Add(-time.Minute),
+				Places: []external.Place{{
+					Remote:    true,
+					Commit:    jetMutationCommit(seed, idx),
+					ChangedAt: in.Now.Add(-time.Minute),
+				}},
+			})
+		},
+		want: candidateKey{Kind: KindRefLeftBehind, Key: fmt.Sprintf("item/%d/branch/%s", unit, branch)},
+	}, nil
 }
 
 func jetPlans(scene *jetScene) ([]jetPlan, error) {
@@ -1577,6 +1613,49 @@ func jetPlans(scene *jetScene) ([]jetPlan, error) {
 		want: candidateKey{Kind: KindRefLeftBehind, Key: fmt.Sprintf("item/%d/branch/%s", landedUnit.ID, leftBranch)},
 	})
 
+	leftPlans := []struct {
+		unit   ledger.ItemID
+		branch string
+		idx    int
+		cov    *int
+	}{
+		{roles.leftSegmentUnit, roles.leftSegmentBranch, 4, &scene.coverage.leftSegmentPlan},
+		{roles.openWorkUnit, roles.oldWorkBranch, 5, &scene.coverage.oldWorkBranchPlan},
+		{roles.openWorkUnit, roles.leftWorkItemBranch, 6, &scene.coverage.workItemBranchPlan},
+	}
+	for _, lp := range leftPlans {
+		plan, err := jetLeftBehindPlan(&in, lp.unit, lp.branch, lp.idx, scene.seed, lp.cov)
+		if err != nil {
+			return nil, err
+		}
+		plans = append(plans, plan)
+	}
+
+	if roles.sharedAwayBranch == "" {
+		return nil, fmt.Errorf("shared open away scenario missing")
+	}
+	for _, b := range in.Facts.Branches {
+		if b.Name == roles.sharedAwayBranch {
+			return nil, fmt.Errorf("shared away branch %q unexpectedly present", roles.sharedAwayBranch)
+		}
+	}
+	sharedAwayBranch := roles.sharedAwayBranch
+	scene.coverage.sharedOpenAwayPlan++
+	plans = append(plans, jetPlan{
+		kind: KindRefLeftBehind,
+		apply: func(in *judgeInput) {
+			in.Facts.Branches = append(in.Facts.Branches, external.Branch{
+				Name:       sharedAwayBranch,
+				AppearedAt: in.Now.Add(-time.Minute),
+				Places:     []external.Place{{Remote: true, Commit: jetMutationCommit(scene.seed, 7), ChangedAt: in.Now.Add(-time.Minute)}},
+			})
+		},
+		want: candidateKey{Kind: KindRefLeftBehind, Key: fmt.Sprintf("item/%d/branch/%s", roles.sharedAwayA, sharedAwayBranch)},
+		wantMore: []candidateKey{
+			{Kind: KindRefLeftBehind, Key: fmt.Sprintf("item/%d/branch/%s", roles.sharedAwayB, sharedAwayBranch)},
+		},
+	})
+
 	submittedUnit, ok := jetFindItemByID(&in, roles.submitted)
 	if !ok || submittedUnit.Branch == "" {
 		return nil, fmt.Errorf("submitted unit %d missing or has no branch", roles.submitted)
@@ -1798,15 +1877,21 @@ func jetCheckClean(j judgement) error {
 	return nil
 }
 
-func jetCheckSingle(j judgement, want candidateKey) error {
+func jetCheckWants(j judgement, wants []candidateKey) error {
 	if len(j.Frozen) != 0 {
 		return fmt.Errorf("Frozen = %+v, want none", j.Frozen)
 	}
-	if len(j.Found) != 1 {
-		return fmt.Errorf("Found = %+v, want exactly %+v", j.Found, want)
+	if len(j.Found) != len(wants) {
+		return fmt.Errorf("Found = %+v, want exactly %+v", j.Found, wants)
 	}
-	if j.Found[0].candidateKey != want {
-		return fmt.Errorf("Found[0] = %+v, want %+v", j.Found[0].candidateKey, want)
+	got := make(map[candidateKey]bool, len(j.Found))
+	for _, c := range j.Found {
+		got[c.candidateKey] = true
+	}
+	for _, want := range wants {
+		if !got[want] {
+			return fmt.Errorf("Found = %+v, want %+v", j.Found, want)
+		}
 	}
 	return nil
 }
@@ -1920,16 +2005,33 @@ func jetRunScene(t *testing.T, seed int64, scene *jetScene, plans []jetPlan) {
 	if err := jetCheckClean(judgeExternal(scene.f.in)); err != nil {
 		jetFail(t, seed, scene.f.in, "clean fixture: %v", err)
 	}
-	if len(plans) != len(jetExternalKinds)+1 {
-		jetFail(t, seed, scene.f.in, "plans = %d, want %d", len(plans), len(jetExternalKinds)+1)
+	wantPlanCounts := make(map[Kind]int)
+	totalPlans := 0
+	for _, kind := range jetExternalKinds {
+		count := 1
+		switch kind {
+		case KindBranchMissing:
+			count = 2
+		case KindRefLeftBehind:
+			count = 5
+		}
+		wantPlanCounts[kind] = count
+		totalPlans += count
 	}
-	planKinds := make(map[Kind]bool)
+	wantFound := 0
 	for _, p := range plans {
-		planKinds[p.kind] = true
+		wantFound += len(p.wants())
+	}
+	if len(plans) != totalPlans {
+		jetFail(t, seed, scene.f.in, "plans = %d, want %d", len(plans), totalPlans)
+	}
+	planCounts := make(map[Kind]int)
+	for _, p := range plans {
+		planCounts[p.kind]++
 	}
 	for _, kind := range jetExternalKinds {
-		if !planKinds[kind] {
-			jetFail(t, seed, scene.f.in, "no plan for kind %s", kind)
+		if planCounts[kind] != wantPlanCounts[kind] {
+			jetFail(t, seed, scene.f.in, "plans for %s = %d, want %d", kind, planCounts[kind], wantPlanCounts[kind])
 		}
 	}
 
@@ -1937,11 +2039,11 @@ func jetRunScene(t *testing.T, seed int64, scene *jetScene, plans []jetPlan) {
 		single := jetCloneInput(scene.f.in)
 		p.apply(&single)
 		j := judgeExternal(single)
-		if err := jetCheckSingle(j, p.want); err != nil {
+		if err := jetCheckWants(j, p.wants()); err != nil {
 			jetFail(t, seed, single, "single mutation %s: %v", p.kind, err)
 		}
 		control := jetJudgeDroppingFound(judgeExternal, p.kind)
-		if err := jetCheckSingle(control(single), p.want); err == nil {
+		if err := jetCheckWants(control(single), p.wants()); err == nil {
 			jetFail(t, seed, single, "control for %s candidate: dropping it still passed", p.kind)
 		}
 	}
@@ -1957,13 +2059,15 @@ func jetRunScene(t *testing.T, seed int64, scene *jetScene, plans []jetPlan) {
 	if len(allJ.Frozen) != 0 {
 		jetFail(t, seed, all, "all mutations Frozen = %+v, want none", allJ.Frozen)
 	}
-	if len(allJ.Found) != len(plans) {
-		jetFail(t, seed, all, "all mutations Found = %+v, want %d candidates", allJ.Found, len(plans))
+	if len(allJ.Found) != wantFound {
+		jetFail(t, seed, all, "all mutations Found = %+v, want %d candidates", allJ.Found, wantFound)
 	}
 	allMap := jetCandidateMap(allJ)
 	for _, p := range plans {
-		if _, ok := allMap[p.want]; !ok {
-			jetFail(t, seed, all, "all mutations lack %+v; got %+v", p.want, allJ.Found)
+		for _, want := range p.wants() {
+			if _, ok := allMap[want]; !ok {
+				jetFail(t, seed, all, "all mutations lack %+v; got %+v", want, allJ.Found)
+			}
 		}
 	}
 	if again := judgeExternal(jetCloneInput(all)); !reflect.DeepEqual(allJ, again) {
@@ -1982,14 +2086,19 @@ func jetRunScene(t *testing.T, seed int64, scene *jetScene, plans []jetPlan) {
 			jetFail(t, seed, fixed, "fixing %s Frozen = %+v, want none", p.kind, fixedJ.Frozen)
 		}
 		fixedMap := jetCandidateMap(fixedJ)
-		if len(fixedMap) != len(allMap)-1 {
-			jetFail(t, seed, fixed, "fixing %s left %d candidates, want %d", p.kind, len(fixedMap), len(allMap)-1)
+		wants := p.wants()
+		if len(fixedMap) != len(allMap)-len(wants) {
+			jetFail(t, seed, fixed, "fixing %s left %d candidates, want %d", p.kind, len(fixedMap), len(allMap)-len(wants))
 		}
-		if _, ok := fixedMap[p.want]; ok {
-			jetFail(t, seed, fixed, "fixing %s left candidate %+v", p.kind, p.want)
+		removed := make(map[candidateKey]bool, len(wants))
+		for _, want := range wants {
+			removed[want] = true
+			if _, ok := fixedMap[want]; ok {
+				jetFail(t, seed, fixed, "fixing %s left candidate %+v", p.kind, want)
+			}
 		}
 		for k, want := range allMap {
-			if k == p.want {
+			if removed[k] {
 				continue
 			}
 			got, ok := fixedMap[k]
@@ -2054,6 +2163,13 @@ func jetCheckRandomCoverage(t *testing.T, cov *jetCoverage) {
 		{"issue-left-open planted on a completed task", cov.leftOpenOnCompletedTask},
 		{"issue-reopened planted on a landed unit", cov.reopenedOnLanded},
 		{"issue-reopened planted on a completed task", cov.reopenedOnCompletedTask},
+		{"a unit that left a segment branch while still open", cov.leftSegmentScenario},
+		{"an open unit with old work branch and ended work item branch", cov.openWorkScenario},
+		{"two open units that switched away from a shared branch", cov.sharedOpenAwayScenario},
+		{"a ref-left-behind mutation for a left segment branch", cov.leftSegmentPlan},
+		{"a ref-left-behind mutation for an old work branch", cov.oldWorkBranchPlan},
+		{"a ref-left-behind mutation for an ended work item branch", cov.workItemBranchPlan},
+		{"a ref-left-behind mutation for two open units sharing an unused branch", cov.sharedOpenAwayPlan},
 	}
 	for _, c := range checks {
 		if c.got == 0 {
@@ -2199,8 +2315,8 @@ func TestJudgeExternalCombine(t *testing.T) {
 	if len(found) != 3 {
 		t.Errorf("Found = %v, want three candidates", found)
 	}
-	if len(frozen) != 9 {
-		t.Errorf("Frozen = %v, want nine keys", frozen)
+	if len(frozen) != 12 {
+		t.Errorf("Frozen = %v, want twelve keys", frozen)
 	}
 	if len(found) == 3 &&
 		(!strings.HasPrefix(found[0], "branch-missing:") || !strings.HasPrefix(found[1], "branch-missing:") || !strings.HasPrefix(found[2], "target-commit-unrecorded:")) {

@@ -235,7 +235,7 @@ flowchart TB
 |---|---|---|
 | 当前状态与依赖的推导 | L0 | REQ-ledger-018、REQ-ledger-019、REQ-ledger-020、REQ-ledger-021、REQ-ledger-024、REQ-ledger-025、REQ-ledger-026、REQ-notice-005 |
 | 接收者的查表 | L0 | REQ-notice-002、REQ-notice-003、REQ-notice-004、REQ-notice-006、REQ-notice-009、REQ-notice-012、REQ-notice-013、REQ-notice-015、REQ-notice-016、REQ-notice-018、REQ-notice-019 |
-| 核对外部与账 | L0 | REQ-reconcile-005、REQ-reconcile-006、REQ-reconcile-007、REQ-reconcile-008、REQ-reconcile-009、REQ-reconcile-010、REQ-reconcile-011、REQ-reconcile-012、REQ-reconcile-013、REQ-reconcile-014、REQ-reconcile-015 |
+| 核对外部与账 | L0 | REQ-reconcile-005、REQ-reconcile-006、REQ-reconcile-007、REQ-reconcile-008、REQ-reconcile-009、REQ-reconcile-010、REQ-reconcile-011、REQ-reconcile-012、REQ-reconcile-013、REQ-reconcile-014、REQ-reconcile-015、REQ-reconcile-042 |
 | 核对流程规则与计时 | L0 | REQ-reconcile-019、REQ-reconcile-020、REQ-reconcile-021、REQ-reconcile-022、REQ-reconcile-023、REQ-reconcile-024、REQ-reconcile-025、REQ-reconcile-026、REQ-reconcile-027、REQ-reconcile-028、REQ-reconcile-029、REQ-reconcile-030、REQ-reconcile-041 |
 | 说明原因之后还提不提出 | L0 | REQ-reconcile-036、REQ-reconcile-037、REQ-reconcile-038、REQ-reconcile-039 |
 | 随 skill 交付的规则文件 | L0 | REQ-workflow-033、REQ-workflow-034、REQ-workflow-035、REQ-workflow-036、REQ-workflow-037 |

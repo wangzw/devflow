@@ -28,7 +28,7 @@ const (
 	// KindRefUnrecorded is a branch, worktree or pull request whose branch is
 	// not the target branch and not registered by a started or boarded event.
 	KindRefUnrecorded Kind = "ref-unrecorded"
-	// KindRefLeftBehind is a finished unit whose registered branch still exists
+	// KindRefLeftBehind is a unit whose unused registered branch still exists
 	// as a branch, worktree or open pull request.
 	KindRefLeftBehind Kind = "ref-left-behind"
 	// KindCommitsAfterSubmit is a submitted or approved unit whose working

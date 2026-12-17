@@ -402,6 +402,26 @@ func TestJudgeRefsLeftBehindExclusions(t *testing.T) {
 	}
 	judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/both", ua))
 	judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/both", ub))
+
+	// A branch registered by a finished work item under another open unit still
+	// excludes the ended unit.
+	otherOpen := newJudgeFixture(now)
+	ua = otherOpen.item(ledger.KindUnit, 0, 45, "ended unit")
+	ub = otherOpen.item(ledger.KindUnit, 0, 46, "open unit")
+	ow := otherOpen.item(ledger.KindWorkItem, ub, 0, "finished work item")
+	otherOpen.record(ua, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	otherOpen.record(ua, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/reused"})
+	otherOpen.record(ua, ledger.EventRecord{Event: ledger.EventWithdrawn})
+	otherOpen.record(ub, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+	otherOpen.record(ow, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/reused"})
+	otherOpen.record(ow, ledger.EventRecord{Event: ledger.EventCompleted})
+	otherOpen.in.Facts.Branches = []external.Branch{
+		{Name: "feature/reused", AppearedAt: now, Places: []external.Place{{Remote: true}}},
+	}
+	j = judgeRefs(otherOpen.in, newJudgeIndex(otherOpen.in))
+	if len(j.Found) != 0 {
+		t.Fatalf("ended unit branch registered under open unit found=%s, want none", judgeRefsFoundKeys(j))
+	}
 }
 
 // TestJudgeRefsLeftBehindTargetBranch checks that a unit started on the
@@ -420,6 +440,39 @@ func TestJudgeRefsLeftBehindTargetBranch(t *testing.T) {
 	j := judgeRefs(f.in, newJudgeIndex(f.in))
 	if len(j.Found) != 0 || len(j.Frozen) != 0 {
 		t.Fatalf("Found = %s, Frozen = %v; want none", judgeRefsFoundKeys(j), judgeRefsFrozenSig(j))
+	}
+
+	unitOld := newJudgeFixture(now)
+	ou := unitOld.item(ledger.KindUnit, 0, 45, "unit")
+	unitOld.record(ou, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	unitOld.record(ou, ledger.EventRecord{Event: ledger.EventStarted, Branch: "main"})
+	unitOld.record(ou, ledger.EventRecord{Event: ledger.EventReturned})
+	unitOld.record(ou, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+	unitOld.record(ou, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+	unitOld.in.Facts.Branches = []external.Branch{
+		judgeRefsRemoteBranch("main", now),
+		judgeRefsRemoteBranch("feature/current", now),
+	}
+	j = judgeRefs(unitOld.in, newJudgeIndex(unitOld.in))
+	if len(j.Found) != 0 || len(j.Frozen) != 0 {
+		t.Fatalf("open unit old branch on target found = %s, Frozen = %v; want none", judgeRefsFoundKeys(j), judgeRefsFrozenSig(j))
+	}
+
+	workItem := newJudgeFixture(now)
+	wu := workItem.item(ledger.KindUnit, 0, 45, "unit")
+	ww := workItem.item(ledger.KindWorkItem, wu, 0, "work item")
+	workItem.record(wu, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	workItem.record(wu, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+	workItem.record(ww, ledger.EventRecord{Event: ledger.EventStarted, Branch: "main"})
+	workItem.record(ww, ledger.EventRecord{Event: ledger.EventCompleted})
+	workItem.record(wu, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+	workItem.in.Facts.Branches = []external.Branch{
+		judgeRefsRemoteBranch("main", now),
+		judgeRefsRemoteBranch("feature/current", now),
+	}
+	j = judgeRefs(workItem.in, newJudgeIndex(workItem.in))
+	if len(j.Found) != 0 || len(j.Frozen) != 0 {
+		t.Fatalf("work item branch on target found = %s, Frozen = %v; want none", judgeRefsFoundKeys(j), judgeRefsFrozenSig(j))
 	}
 }
 
@@ -845,4 +898,1022 @@ func TestJudgeRefsLeftBehindUsesGroupedBranches(t *testing.T) {
 	if len(out) != 1 || out[0].Key != fmt.Sprintf("item/%d/branch/feature/u", unit) {
 		t.Fatalf("Found = %s, want one candidate for feature/u", judgeRefsFoundKeys(judgement{Found: out}))
 	}
+}
+
+func judgeRefsRemoteBranch(name string, appeared time.Time) external.Branch {
+	return external.Branch{
+		Name:       name,
+		AppearedAt: appeared,
+		Places:     []external.Place{{Remote: true}},
+	}
+}
+
+func judgeRefsRaisedRow(c candidate, now time.Time) anomalyRow {
+	return anomalyRow{
+		ID:        1,
+		ProjectID: c.Project,
+		Kind:      c.Kind,
+		Key:       c.Key,
+		ItemID:    itemIDPointer(c.Item),
+		Since:     now,
+		Text:      c.Text,
+		Basis:     c.Basis,
+		RaisedAt:  &now,
+	}
+}
+
+func judgeRefsDismissedRow(t *testing.T, c candidate, now time.Time) anomalyRow {
+	t.Helper()
+	row := judgeRefsRaisedRow(c, now)
+	dismissedAt := now.Add(-time.Minute)
+	dismissedBasis, err := encodeBasis(c.Basis, nil)
+	if err != nil {
+		t.Fatalf("encodeBasis: %v", err)
+	}
+	row.DismissedAt = &dismissedAt
+	row.DismissedBasis = &dismissedBasis
+	return row
+}
+
+// TestJudgeRefsLeftBehindLeftSegment checks segment branches left behind by a
+// unit that has left the train before it ended.
+func TestJudgeRefsLeftBehindLeftSegment(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+
+	t.Run("unboarded unit", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "合并段作废"})
+		appeared := now.Add(-4 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit-w", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if c.Project != f.in.Project.ID || c.Item != unit {
+			t.Errorf("Project, Item = %d, %d; want %d, %d", c.Project, c.Item, f.in.Project.ID, unit)
+		}
+		judgeRefsSameRoles(t, c.Tell, []rules.Role{rules.RoleAssignee})
+		judgeRefsSameSources(t, c.Sources, []external.Source{external.SourceGitHub, external.SourceRemote, external.SourceClone})
+		if !c.Grace {
+			t.Errorf("Grace = false, want true")
+		}
+		wantBasis := fmt.Sprintf("event:%d;appeared:%s", unboard, judgeExpectedBasisTime(appeared))
+		if c.Basis != wantBasis {
+			t.Errorf("Basis = %q, want %q", c.Basis, wantBasis)
+		}
+		for _, part := range []string{
+			fmt.Sprintf("单元 %d", unit), "合并段已下车", "分支 merge/seg-1 还在远端",
+		} {
+			if !strings.Contains(c.Text, part) {
+				t.Errorf("Text = %q, missing %q", c.Text, part)
+			}
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/unit-w", unit))
+	})
+
+	t.Run("reboard to another branch", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-2"})
+		appeared := now.Add(-3 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit-w", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+			judgeRefsRemoteBranch("merge/seg-2", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", unboard, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-2", unit))
+	})
+
+	t.Run("missing unboarded and direct reboard", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		reboard := f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-2"})
+		appeared := now.Add(-3 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit-w", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+			judgeRefsRemoteBranch("merge/seg-2", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", reboard, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-2", unit))
+	})
+
+	t.Run("rework keeps segment leftover and ignores work branches", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "work item")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/w1"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/w2"})
+		appeared := now.Add(-5 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/w1", now),
+			judgeRefsRemoteBranch("feature/wi", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+			judgeRefsRemoteBranch("feature/w2", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", unboard, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/w1", unit))
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/wi", unit))
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/w2", unit))
+	})
+
+	t.Run("current work branch target branch and branch on another open item", func(t *testing.T) {
+		t.Parallel()
+
+		sameAsWork := newJudgeFixture(now)
+		su := sameAsWork.item(ledger.KindUnit, 0, 45, "unit")
+		sameAsWork.record(su, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		sameAsWork.record(su, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/w"})
+		sameAsWork.record(su, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "feature/w"})
+		sameAsWork.record(su, ledger.EventRecord{Event: ledger.EventUnboarded})
+		sameAsWork.in.Facts.Branches = []external.Branch{judgeRefsRemoteBranch("feature/w", now)}
+		j := judgeRefs(sameAsWork.in, newJudgeIndex(sameAsWork.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("current work branch found = %s, want none", judgeRefsFoundKeys(j))
+		}
+
+		target := newJudgeFixture(now)
+		tu := target.item(ledger.KindUnit, 0, 45, "unit")
+		target.record(tu, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		target.record(tu, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/w"})
+		target.record(tu, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "main"})
+		target.record(tu, ledger.EventRecord{Event: ledger.EventUnboarded})
+		target.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/w", now),
+			judgeRefsRemoteBranch("main", now),
+		}
+		j = judgeRefs(target.in, newJudgeIndex(target.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("target branch found = %s, want none", judgeRefsFoundKeys(j))
+		}
+
+		shared := newJudgeFixture(now)
+		u1 := shared.item(ledger.KindUnit, 0, 45, "first")
+		u2 := shared.item(ledger.KindUnit, 0, 46, "second")
+		shared.record(u1, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		shared.record(u1, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/w"})
+		shared.record(u1, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg"})
+		shared.record(u1, ledger.EventRecord{Event: ledger.EventUnboarded})
+		shared.record(u2, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+		shared.record(u2, ledger.EventRecord{Event: ledger.EventStarted, Branch: "merge/seg"})
+		shared.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/w", now),
+			judgeRefsRemoteBranch("merge/seg", now),
+		}
+		j = judgeRefs(shared.in, newJudgeIndex(shared.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("branch registered on open unit found = %s, want none", judgeRefsFoundKeys(j))
+		}
+	})
+
+	t.Run("ended unit keeps latest event basis", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		ended := f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn})
+		appeared := now.Add(-2 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit-w", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", ended, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+		if strings.Contains(c.Text, "合并段已下车") {
+			t.Errorf("Text = %q, ended unit text should keep the old explanation", c.Text)
+		}
+		judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/unit-w", unit))
+	})
+
+	t.Run("replanned and redispatch are not leaving the train", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "调整计划"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+		reboard := f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-2"})
+		appeared := now.Add(-4 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit-w", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+			judgeRefsRemoteBranch("merge/seg-2", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", reboard, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+	})
+
+	t.Run("same branch unboarded twice uses latest leaving event", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "第一次下车"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "第二次下车"})
+		appeared := now.Add(-4 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit-w", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", unboard, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+	})
+
+	t.Run("reopened after landing explains restarted unit", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-w"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		landed := f.record(unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: "c1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReopened, Note: "重新开始"})
+		appeared := now.Add(-4 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit-w", now),
+			judgeRefsRemoteBranch("merge/seg-1", appeared),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", landed, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+		for _, part := range []string{"单元已重新开始", "合并段的分支 merge/seg-1 还在远端"} {
+			if !strings.Contains(c.Text, part) {
+				t.Errorf("Text = %q, missing %q", c.Text, part)
+			}
+		}
+		if strings.Contains(c.Text, "合并段已下车") {
+			t.Errorf("Text = %q, want no 合并段已下车", c.Text)
+		}
+	})
+}
+
+// TestJudgeRefsLeftBehindOpenWorkBranches checks old working branches and
+// finished work item branches left behind while the unit has not ended.
+func TestJudgeRefsLeftBehindOpenWorkBranches(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+
+	t.Run("old working branch after submit", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		appeared := now.Add(-3 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", appeared),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("Found = %s, want only feature/old", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/old", unit))
+		judgeRefsSameRoles(t, c.Tell, []rules.Role{rules.RoleAssignee})
+		if want := fmt.Sprintf("event:%d;appeared:%s", submitted, judgeExpectedBasisTime(appeared)); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+		for _, part := range []string{
+			fmt.Sprintf("单元 %d", unit), "单元已送审", "以前的工作分支 feature/old 还在远端",
+		} {
+			if !strings.Contains(c.Text, part) {
+				t.Errorf("Text = %q, missing %q", c.Text, part)
+			}
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/current", unit))
+	})
+
+	t.Run("finished work item branch worktree and pull request", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		w1 := f.item(ledger.KindWorkItem, unit, 0, "work 1")
+		w2 := f.item(ledger.KindWorkItem, unit, 0, "work 2")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		f.record(w1, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi1"})
+		f.record(w1, ledger.EventRecord{Event: ledger.EventCompleted})
+		f.record(w2, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi2"})
+		f.record(w2, ledger.EventRecord{Event: ledger.EventCompleted})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		appearedW1 := now.Add(-4 * time.Hour)
+		appearedW2 := now.Add(-2 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/current", now),
+			judgeRefsRemoteBranch("feature/wi1", appearedW1),
+		}
+		f.in.Facts.Worktrees = []external.Worktree{{
+			Path:       "/w/wi1",
+			Clone:      "/c1",
+			Branch:     "feature/wi1",
+			AppearedAt: now.Add(-time.Hour),
+		}}
+		f.in.Facts.PullRequests = []external.PullRequest{{
+			Number:     30,
+			Branch:     "feature/wi2",
+			AppearedAt: appearedW2,
+		}}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 2 {
+			t.Fatalf("Found = %s, want two work item branches", judgeRefsFoundKeys(j))
+		}
+		c1 := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/wi1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", submitted, judgeExpectedBasisTime(appearedW1)); c1.Basis != want {
+			t.Errorf("wi1 Basis = %q, want %q", c1.Basis, want)
+		}
+		for _, part := range []string{
+			"单元已送审", fmt.Sprintf("工作项 %d 的分支 feature/wi1 还在远端", w1), "worktree /w/wi1",
+		} {
+			if !strings.Contains(c1.Text, part) {
+				t.Errorf("wi1 Text = %q, missing %q", c1.Text, part)
+			}
+		}
+		c2 := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/wi2", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", submitted, judgeExpectedBasisTime(appearedW2)); c2.Basis != want {
+			t.Errorf("wi2 Basis = %q, want %q", c2.Basis, want)
+		}
+		for _, part := range []string{
+			"单元已送审", fmt.Sprintf("工作项 %d 的分支 feature/wi2 不在远端和克隆里", w2), "PR #30",
+		} {
+			if !strings.Contains(c2.Text, part) {
+				t.Errorf("wi2 Text = %q, missing %q", c2.Text, part)
+			}
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/current", unit))
+	})
+
+	t.Run("approved boarded and unboarded keep submit basis", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", now.Add(-time.Hour)),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		wantBasis := fmt.Sprintf("event:%d;appeared:%s", submitted, judgeExpectedBasisTime(now.Add(-time.Hour)))
+		check := func(step, statusText string) {
+			t.Helper()
+			j := judgeRefs(f.in, newJudgeIndex(f.in))
+			c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/old", unit))
+			if c.Basis != wantBasis {
+				t.Errorf("%s Basis = %q, want %q", step, c.Basis, wantBasis)
+			}
+			if !strings.Contains(c.Text, statusText) {
+				t.Errorf("%s Text = %q, missing %q", step, c.Text, statusText)
+			}
+		}
+		check("submitted", "单元已送审")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c1"})
+		check("approved", "单元已批准")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-45"})
+		check("boarded", "单元已上车")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		check("unboarded", "单元已下车")
+	})
+
+	t.Run("current branch shared with finished work item", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "work item")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/shared"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/shared"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.in.Facts.Branches = []external.Branch{judgeRefsRemoteBranch("feature/shared", now)}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("shared current branch found = %s, want none", judgeRefsFoundKeys(j))
+		}
+	})
+
+	t.Run("latest boarded branch excludes old work branch", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "feature/old"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", now),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("latest boarded branch found = %s, want none", judgeRefsFoundKeys(j))
+		}
+	})
+
+	t.Run("branch registered on unfinished work item in same unit", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "open work item")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", now),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("branch on same-unit open work item found = %s, want none", judgeRefsFoundKeys(j))
+		}
+	})
+
+	t.Run("work item branch registered on another open unit", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "work item")
+		other := f.item(ledger.KindUnit, 0, 46, "other unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.record(other, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+		f.record(other, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/current", now),
+			judgeRefsRemoteBranch("feature/wi", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("work item branch on open unit found = %s, want none", judgeRefsFoundKeys(j))
+		}
+	})
+
+	t.Run("rework statuses do not report work leftovers", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "work item")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", now),
+			judgeRefsRemoteBranch("feature/wi", now),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 2 {
+			t.Fatalf("submitted Found = %s, want old and work item branches", judgeRefsFoundKeys(j))
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned, Commit: "c1"})
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("returned Found = %s, want none", judgeRefsFoundKeys(j))
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/rework"})
+		f.in.Facts.Branches = append(f.in.Facts.Branches, judgeRefsRemoteBranch("feature/rework", now))
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("started rework Found = %s, want none", judgeRefsFoundKeys(j))
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		wantKeys := []string{
+			fmt.Sprintf("item/%d/branch/feature/current", unit),
+			fmt.Sprintf("item/%d/branch/feature/old", unit),
+			fmt.Sprintf("item/%d/branch/feature/wi", unit),
+		}
+		gotKeys := make([]string, 0, len(j.Found))
+		for _, c := range j.Found {
+			gotKeys = append(gotKeys, c.Key)
+		}
+		judgeRefsSameStrings(t, "resubmitted keys", gotKeys, wantKeys)
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/rework", unit))
+	})
+
+	t.Run("rework on a new branch reports the old branch after resubmit", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned, Commit: "c1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/new"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", now.Add(-time.Hour)),
+			judgeRefsRemoteBranch("feature/new", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("rework Found = %s, want none", judgeRefsFoundKeys(j))
+		}
+		resubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/old", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", resubmit, judgeExpectedBasisTime(now.Add(-time.Hour))); c.Basis != want {
+			t.Errorf("Basis = %q, want %q", c.Basis, want)
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/new", unit))
+	})
+
+	t.Run("withdraw and reopen", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		wi := f.item(ledger.KindWorkItem, unit, 0, "work item")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/w1"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi"})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		withdrawn := f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn})
+		appearedSeg := now.Add(-3 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/w1", now),
+			judgeRefsRemoteBranch("feature/wi", now),
+			judgeRefsRemoteBranch("merge/seg-1", appearedSeg),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 3 {
+			t.Fatalf("withdrawn Found = %s, want three branches", judgeRefsFoundKeys(j))
+		}
+		for _, name := range []string{"feature/w1", "feature/wi", "merge/seg-1"} {
+			c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/%s", unit, name))
+			if want := fmt.Sprintf("event:%d;appeared:", withdrawn); !strings.HasPrefix(c.Basis, want) {
+				t.Errorf("%s Basis = %q, want prefix %q", name, c.Basis, want)
+			}
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("reopened Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", unboard, judgeExpectedBasisTime(appearedSeg)); c.Basis != want {
+			t.Errorf("reopened segment Basis = %q, want %q", c.Basis, want)
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("redispatch Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/w2"})
+		f.in.Facts.Branches = append(f.in.Facts.Branches, judgeRefsRemoteBranch("feature/w2", now))
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 1 {
+			t.Fatalf("restarted Found = %s, want only merge/seg-1", judgeRefsFoundKeys(j))
+		}
+		resubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
+		j = judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 3 {
+			t.Fatalf("resubmitted Found = %s, want three branches", judgeRefsFoundKeys(j))
+		}
+		c = judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/wi", unit))
+		if want := fmt.Sprintf("event:%d;appeared:", resubmit); !strings.HasPrefix(c.Basis, want) {
+			t.Errorf("resubmitted work item Basis = %q, want prefix %q", c.Basis, want)
+		}
+		c = judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:%s", unboard, judgeExpectedBasisTime(appearedSeg)); c.Basis != want {
+			t.Errorf("resubmitted segment Basis = %q, want %q", c.Basis, want)
+		}
+		c = judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/w1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:", resubmit); !strings.HasPrefix(c.Basis, want) {
+			t.Errorf("resubmitted old work branch Basis = %q, want prefix %q", c.Basis, want)
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/w2", unit))
+	})
+
+	t.Run("two open units switched away from shared branch both report", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		u1 := f.item(ledger.KindUnit, 0, 45, "first")
+		u2 := f.item(ledger.KindUnit, 0, 46, "second")
+		f.record(u1, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u1, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/shared"})
+		f.record(u1, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(u1, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/first"})
+		sub1 := f.record(u1, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.record(u2, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+		f.record(u2, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/shared"})
+		f.record(u2, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(u2, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/second"})
+		sub2 := f.record(u2, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
+		appeared := now.Add(-2 * time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/shared", appeared),
+			judgeRefsRemoteBranch("feature/first", now),
+			judgeRefsRemoteBranch("feature/second", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 2 {
+			t.Fatalf("Found = %s, want both units", judgeRefsFoundKeys(j))
+		}
+		c1 := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/shared", u1))
+		if want := fmt.Sprintf("event:%d;appeared:%s", sub1, judgeExpectedBasisTime(appeared)); c1.Basis != want {
+			t.Errorf("first Basis = %q, want %q", c1.Basis, want)
+		}
+		c2 := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/shared", u2))
+		if want := fmt.Sprintf("event:%d;appeared:%s", sub2, judgeExpectedBasisTime(appeared)); c2.Basis != want {
+			t.Errorf("second Basis = %q, want %q", c2.Basis, want)
+		}
+	})
+
+	t.Run("branch still used by another open unit is not reported", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		u1 := f.item(ledger.KindUnit, 0, 45, "switched")
+		u2 := f.item(ledger.KindUnit, 0, 46, "still using")
+		f.record(u1, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u1, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/shared"})
+		f.record(u1, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(u1, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/first"})
+		f.record(u1, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.record(u2, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+		f.record(u2, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/shared"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/shared", now),
+			judgeRefsRemoteBranch("feature/first", now),
+		}
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != 0 {
+			t.Fatalf("Found = %s, want none while another open unit uses the branch", judgeRefsFoundKeys(j))
+		}
+	})
+}
+
+// TestJudgeRefsLeftBehindContinuityAndDismissal checks that the same anomaly
+// continues from an open unit into its end, and that dismissals hold across
+// approval and boarding but not across another submission.
+func TestJudgeRefsLeftBehindContinuityAndDismissal(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+
+	t.Run("same anomaly continues into unit end", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", now.Add(-time.Hour)),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		before := judgeRefsWant(t, judgeRefs(f.in, newJudgeIndex(f.in)), KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/old", unit))
+		row := judgeRefsRaisedRow(before, now)
+		f.in.Facts.Branches = []external.Branch{judgeRefsRemoteBranch("feature/old", now.Add(-time.Hour))}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventCompleted})
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		after := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/old", unit))
+		actions, err := compareList(listInput{Now: now, Grace: 10 * time.Minute, Rows: []anomalyRow{row}, Result: j})
+		if err != nil {
+			t.Fatalf("compareList: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listUpdate {
+			t.Fatalf("actions = %+v, want one update for the same anomaly", actions)
+		}
+		if actions[0].Row.ID != row.ID || actions[0].Candidate.Key != after.Key || actions[0].Candidate.Basis != after.Basis {
+			t.Errorf("update = %+v, want row %d candidate %+v", actions[0], row.ID, after)
+		}
+	})
+
+	t.Run("dismissal holds across approval and board then resubmit re-raises", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		firstSubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", now.Add(-time.Hour)),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		key := fmt.Sprintf("item/%d/branch/feature/old", unit)
+		c1 := judgeRefsWant(t, judgeRefs(f.in, newJudgeIndex(f.in)), KindRefLeftBehind, key)
+		if want := fmt.Sprintf("event:%d;appeared:", firstSubmit); !strings.HasPrefix(c1.Basis, want) {
+			t.Fatalf("Basis = %q, want prefix %q", c1.Basis, want)
+		}
+		row := judgeRefsDismissedRow(t, c1, now)
+
+		checkKept := func(step string) {
+			t.Helper()
+			j := judgeRefs(f.in, newJudgeIndex(f.in))
+			c := judgeRefsWant(t, j, KindRefLeftBehind, key)
+			if c.Basis != c1.Basis {
+				t.Errorf("%s Basis = %q, want unchanged %q", step, c.Basis, c1.Basis)
+			}
+			actions, err := compareList(listInput{Now: now, Grace: 10 * time.Minute, Rows: []anomalyRow{row}, Result: j})
+			if err != nil {
+				t.Fatalf("%s compareList: %v", step, err)
+			}
+			if len(actions) != 1 || actions[0].Action != listKeep {
+				t.Errorf("%s actions = %+v, want one keep", step, actions)
+			}
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c1"})
+		checkKept("approved")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-45"})
+		checkKept("boarded")
+
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned, Commit: "c1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		secondSubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		c2 := judgeRefsWant(t, j, KindRefLeftBehind, key)
+		if want := fmt.Sprintf("event:%d;appeared:", secondSubmit); !strings.HasPrefix(c2.Basis, want) {
+			t.Fatalf("resubmit Basis = %q, want prefix %q", c2.Basis, want)
+		}
+		if c2.Basis == c1.Basis {
+			t.Fatalf("resubmit Basis = %q, want it to change from %q", c2.Basis, c1.Basis)
+		}
+		actions, err := compareList(listInput{Now: now, Grace: 0, Rows: []anomalyRow{row}, Result: j})
+		if err != nil {
+			t.Fatalf("resubmit compareList: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Action != listClear || actions[1].Action != listCreateRaise {
+			t.Fatalf("resubmit actions = %+v, want clear then create raised", actions)
+		}
+		if actions[1].Candidate.Key != key || actions[1].Candidate.Basis != c2.Basis {
+			t.Errorf("resubmit candidate = %+v, want %+v", actions[1].Candidate, c2)
+		}
+	})
+
+	t.Run("segment dismissal holds across reboard to another branch", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/unit", now),
+			judgeRefsRemoteBranch("merge/seg-1", now.Add(-time.Hour)),
+			judgeRefsRemoteBranch("merge/seg-2", now),
+		}
+		key := fmt.Sprintf("item/%d/branch/merge/seg-1", unit)
+		c1 := judgeRefsWant(t, judgeRefs(f.in, newJudgeIndex(f.in)), KindRefLeftBehind, key)
+		row := judgeRefsDismissedRow(t, c1, now)
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/seg-2"})
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		c2 := judgeRefsWant(t, j, KindRefLeftBehind, key)
+		if c2.Basis != c1.Basis {
+			t.Errorf("Basis = %q, want unchanged %q", c2.Basis, c1.Basis)
+		}
+		actions, err := compareList(listInput{Now: now, Grace: 10 * time.Minute, Rows: []anomalyRow{row}, Result: j})
+		if err != nil {
+			t.Fatalf("compareList: %v", err)
+		}
+		if len(actions) != 1 || actions[0].Action != listKeep {
+			t.Errorf("actions = %+v, want one keep", actions)
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/seg-2", unit))
+	})
+
+	t.Run("approval without submit keeps dismissal across replan and board then resubmit re-raises", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 45, "unit")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/old"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		approved := f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c1"})
+		appeared := now.Add(-time.Hour)
+		f.in.Facts.Branches = []external.Branch{
+			judgeRefsRemoteBranch("feature/old", appeared),
+			judgeRefsRemoteBranch("feature/current", now),
+		}
+		key := fmt.Sprintf("item/%d/branch/feature/old", unit)
+		c1 := judgeRefsWant(t, judgeRefs(f.in, newJudgeIndex(f.in)), KindRefLeftBehind, key)
+		if want := fmt.Sprintf("event:%d;appeared:%s", approved, judgeExpectedBasisTime(appeared)); c1.Basis != want {
+			t.Fatalf("Basis = %q, want %q", c1.Basis, want)
+		}
+		row := judgeRefsDismissedRow(t, c1, now)
+		checkKept := func(step string) {
+			t.Helper()
+			j := judgeRefs(f.in, newJudgeIndex(f.in))
+			c := judgeRefsWant(t, j, KindRefLeftBehind, key)
+			if c.Basis != c1.Basis {
+				t.Errorf("%s Basis = %q, want unchanged %q", step, c.Basis, c1.Basis)
+			}
+			actions, err := compareList(listInput{Now: now, Grace: 10 * time.Minute, Rows: []anomalyRow{row}, Result: j})
+			if err != nil {
+				t.Fatalf("%s compareList: %v", step, err)
+			}
+			if len(actions) != 1 || actions[0].Action != listKeep {
+				t.Errorf("%s actions = %+v, want one keep", step, actions)
+			}
+		}
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "调整计划"})
+		checkKept("replanned")
+		f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-45"})
+		checkKept("boarded")
+
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned, Commit: "c1"})
+		f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/current"})
+		resubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		c2 := judgeRefsWant(t, j, KindRefLeftBehind, key)
+		if want := fmt.Sprintf("event:%d;appeared:", resubmit); !strings.HasPrefix(c2.Basis, want) {
+			t.Fatalf("resubmit Basis = %q, want prefix %q", c2.Basis, want)
+		}
+		if c2.Basis == c1.Basis {
+			t.Fatalf("resubmit Basis = %q, want it to change from %q", c2.Basis, c1.Basis)
+		}
+		actions, err := compareList(listInput{Now: now, Grace: 0, Rows: []anomalyRow{row}, Result: j})
+		if err != nil {
+			t.Fatalf("resubmit compareList: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Action != listClear || actions[1].Action != listCreateRaise {
+			t.Fatalf("resubmit actions = %+v, want clear then create raised", actions)
+		}
+	})
+}
+
+// TestJudgeRefsLeftBehindFailedSegmentWorktrees reproduces a unit that reboarded after a
+// failed segment while several work item worktrees were still present when it
+// was submitted again.
+func TestJudgeRefsLeftBehindFailedSegmentWorktrees(t *testing.T) {
+	t.Parallel()
+	now := judgeRefsNow()
+	f := newJudgeFixture(now)
+	unit := f.item(ledger.KindUnit, 0, 105, "对账遗留分支")
+	w1 := f.item(ledger.KindWorkItem, unit, 0, "判断合并段遗留")
+	w2 := f.item(ledger.KindWorkItem, unit, 0, "判断送审后的遗留")
+	w3 := f.item(ledger.KindWorkItem, unit, 0, "补测试")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/105-reconcile-leftovers"})
+	for i, wi := range []ledger.ItemID{w1, w2, w3} {
+		branch := fmt.Sprintf("feature/wi-105-%d", i+1)
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: branch})
+		f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+	}
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c1"})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c1"})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-105-1"})
+	unboard := f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "合并段检查失败"})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/105-reconcile-leftovers"})
+	resubmit := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "c2"})
+
+	f.in.Facts.Branches = []external.Branch{
+		judgeRefsRemoteBranch("feature/105-reconcile-leftovers", now),
+		judgeRefsRemoteBranch("merge/unit-105-1", now.Add(-4*time.Hour)),
+		judgeRefsRemoteBranch("feature/wi-105-1", now.Add(-5*time.Hour)),
+		judgeRefsRemoteBranch("feature/wi-105-2", now.Add(-4*time.Hour)),
+		judgeRefsRemoteBranch("feature/wi-105-3", now.Add(-3*time.Hour)),
+	}
+	for i := 1; i <= 3; i++ {
+		f.in.Facts.Worktrees = append(f.in.Facts.Worktrees, external.Worktree{
+			Path:       fmt.Sprintf("/w/wi-105-%d", i),
+			Clone:      "/c1",
+			Branch:     fmt.Sprintf("feature/wi-105-%d", i),
+			AppearedAt: now.Add(-time.Hour),
+		})
+	}
+	wantKeys := []string{
+		fmt.Sprintf("item/%d/branch/feature/wi-105-1", unit),
+		fmt.Sprintf("item/%d/branch/feature/wi-105-2", unit),
+		fmt.Sprintf("item/%d/branch/feature/wi-105-3", unit),
+		fmt.Sprintf("item/%d/branch/merge/unit-105-1", unit),
+	}
+	check := func(step string) judgement {
+		t.Helper()
+		j := judgeRefs(f.in, newJudgeIndex(f.in))
+		if len(j.Found) != len(wantKeys) {
+			t.Fatalf("%s Found = %s, want %d candidates", step, judgeRefsFoundKeys(j), len(wantKeys))
+		}
+		got := make([]string, len(j.Found))
+		for i, c := range j.Found {
+			got[i] = c.Key
+		}
+		judgeRefsSameStrings(t, step+" keys", got, wantKeys)
+		seg := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/unit-105-1", unit))
+		if want := fmt.Sprintf("event:%d;appeared:", unboard); !strings.HasPrefix(seg.Basis, want) {
+			t.Errorf("%s segment Basis = %q, want prefix %q", step, seg.Basis, want)
+		}
+		if !strings.Contains(seg.Text, "合并段已下车") {
+			t.Errorf("%s segment Text = %q, missing 合并段已下车", step, seg.Text)
+		}
+		for i, wi := range []ledger.ItemID{w1, w2, w3} {
+			c := judgeRefsWant(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/wi-105-%d", unit, i+1))
+			if want := fmt.Sprintf("event:%d;appeared:", resubmit); !strings.HasPrefix(c.Basis, want) {
+				t.Errorf("%s work item %d Basis = %q, want prefix %q", step, wi, c.Basis, want)
+			}
+			for _, part := range []string{
+				fmt.Sprintf("工作项 %d 的分支", wi),
+				fmt.Sprintf("worktree /w/wi-105-%d", i+1),
+			} {
+				if !strings.Contains(c.Text, part) {
+					t.Errorf("%s work item %d Text = %q, missing %q", step, wi, c.Text, part)
+				}
+			}
+		}
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/feature/105-reconcile-leftovers", unit))
+		judgeRefsAbsent(t, j, KindRefLeftBehind, fmt.Sprintf("item/%d/branch/merge/unit-105-2", unit))
+		return j
+	}
+	check("resubmit")
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: "c2"})
+	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-105-2"})
+	f.in.Facts.Branches = append(f.in.Facts.Branches, judgeRefsRemoteBranch("merge/unit-105-2", now))
+	check("reboard")
 }

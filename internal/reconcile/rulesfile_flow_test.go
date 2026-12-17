@@ -677,13 +677,15 @@ func rfLandTarget(f *judgeFixture, unit ledger.ItemID, commit, subject string) {
 }
 
 type rfWalkOptions struct {
-	omitSubmitLabel bool
-	omitLandCleanup bool
+	omitSubmitLabel     bool
+	omitLandCleanup     bool
+	lateWorkItemCleanup bool
 }
 
 type rfWalkResult struct {
-	faults map[string]rfJudgement
-	unit   ledger.ItemID
+	faults  map[string]rfJudgement
+	unit    ledger.ItemID
+	cleanup *rfJudgement
 }
 
 // rfWalkthrough follows the normal flow in design-skill.md and returns the judgements of intentionally faulted steps.
@@ -713,9 +715,13 @@ func rfWalkthrough(t *testing.T, opts rfWalkOptions) rfWalkResult {
 	wi := f.item(ledger.KindWorkItem, unit, 0, "实现校验函数")
 
 	results := make(map[string]rfJudgement)
+	var cleanup *rfJudgement
+	res := rfWalkResult{faults: results, unit: unit}
 	check := func(step string) {
 		j := rfEvaluate(t, f, h)
-		fault := (opts.omitSubmitLabel && step == "submit") || (opts.omitLandCleanup && step == "land")
+		fault := (opts.omitSubmitLabel && step == "submit") ||
+			(opts.omitLandCleanup && step == "land") ||
+			(opts.lateWorkItemCleanup && step == "submit")
 		if fault {
 			results[step] = j
 			return
@@ -752,6 +758,10 @@ func rfWalkthrough(t *testing.T, opts rfWalkOptions) rfWalkResult {
 
 	f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
 	check("work item completed")
+	if !opts.lateWorkItemCleanup {
+		rfDeleteBranch(f, "feature/wi-41")
+		rfDeleteWorktree(f, "feature/wi-41")
+	}
 
 	at = f.in.Now
 	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c2})
@@ -762,6 +772,13 @@ func rfWalkthrough(t *testing.T, opts rfWalkOptions) rfWalkResult {
 	rfSetWorktree(f, "feature/unit-41", c2, at)
 	rfSetPR(f, 500, "feature/unit-41", c2, at)
 	check("submit")
+	if opts.lateWorkItemCleanup {
+		rfDeleteBranch(f, "feature/wi-41")
+		rfDeleteWorktree(f, "feature/wi-41")
+		j := rfEvaluate(t, f, h)
+		cleanup = &j
+		rfRequireClean(t, "work item cleanup after submit", j)
+	}
 
 	at = f.in.Now
 	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41", StartMet: rfBool(true)})
@@ -913,7 +930,7 @@ func rfWalkthrough(t *testing.T, opts rfWalkOptions) rfWalkResult {
 	rfLandTarget(f, unit, landCommit, "实现配置校验")
 	rfSyncUnitIssue(f, unit)
 	f.in.Recheck[unit] = true
-	if !opts.omitLandCleanup {
+	cleanupLand := func() {
 		rfDeleteBranch(f, "feature/unit-41-rework")
 		rfDeleteWorktree(f, "feature/unit-41-rework")
 		rfDeletePR(f, 501)
@@ -921,9 +938,19 @@ func rfWalkthrough(t *testing.T, opts rfWalkOptions) rfWalkResult {
 		rfDeleteWorktree(f, "feature/wi-41")
 		rfDeleteBranch(f, "merge/unit-41")
 	}
+	if !opts.omitLandCleanup {
+		cleanupLand()
+	}
 	check("land")
+	if opts.lateWorkItemCleanup {
+		res.cleanup = cleanup
+	}
 	if opts.omitLandCleanup {
-		return rfWalkResult{faults: results, unit: unit}
+		cleanupLand()
+		j := rfEvaluate(t, f, h)
+		res.cleanup = &j
+		rfRequireClean(t, "land cleanup after late cleanup", j)
+		return res
 	}
 
 	f.record(unit, ledger.EventRecord{Event: ledger.EventReopened, Note: "重新开始"})
@@ -1016,7 +1043,8 @@ func rfWalkthrough(t *testing.T, opts rfWalkOptions) rfWalkResult {
 	rfSyncUnitIssue(f, unit3)
 	check("task reopened and new unit dispatched")
 
-	return rfWalkResult{faults: results, unit: unit}
+	res.cleanup = cleanup
+	return res
 }
 
 func TestRulesFileFlowWalkthrough(t *testing.T) {
@@ -1063,7 +1091,6 @@ func TestRulesFileFlowWalkthroughControls(t *testing.T) {
 		found := rfRequireExternalOnly(t, "land control", result)
 		wantKeys := []string{
 			fmt.Sprintf("item/%d/branch/feature/unit-41-rework", res.unit),
-			fmt.Sprintf("item/%d/branch/feature/wi-41", res.unit),
 			fmt.Sprintf("item/%d/branch/merge/unit-41", res.unit),
 		}
 		if len(found) != len(wantKeys) {
@@ -1084,6 +1111,46 @@ func TestRulesFileFlowWalkthroughControls(t *testing.T) {
 		}
 		if !slices.Equal(gotKeys, wantKeys) {
 			t.Errorf("candidate keys = %v, want %v", gotKeys, wantKeys)
+		}
+		if res.cleanup == nil {
+			t.Fatal("late land cleanup judgement missing")
+		}
+		if len(res.cleanup.External.Found) != 0 || len(res.cleanup.External.Frozen) != 0 ||
+			len(res.cleanup.Flow.Found) != 0 || len(res.cleanup.Flow.Frozen) != 0 {
+			t.Errorf("after late land cleanup: External = %+v, Flow = %+v; want clean", res.cleanup.External, res.cleanup.Flow)
+		}
+	})
+
+	t.Run("clean work item branches after submit", func(t *testing.T) {
+		t.Parallel()
+		res := rfWalkthrough(t, rfWalkOptions{lateWorkItemCleanup: true})
+		result, ok := res.faults["submit"]
+		if !ok || len(res.faults) != 1 {
+			t.Fatalf("fault steps = %+v, want only submit", res.faults)
+		}
+		found := rfRequireExternalOnly(t, "late work item cleanup", result)
+		if len(found) != 1 {
+			t.Fatalf("Found = %+v, want one ref-left-behind candidate", found)
+		}
+		c := found[0]
+		wantKey := fmt.Sprintf("item/%d/branch/feature/wi-41", res.unit)
+		if c.Kind != KindRefLeftBehind || c.Key != wantKey {
+			t.Errorf("candidate = %+v, want %s %s", c, KindRefLeftBehind, wantKey)
+		}
+		if c.Item != res.unit || !slices.Equal(c.Tell, []rules.Role{rules.RoleAssignee}) {
+			t.Errorf("candidate Item, Tell = %d, %v; want %d, [assignee]", c.Item, c.Tell, res.unit)
+		}
+		for _, part := range []string{"单元已送审", "工作项 3 的分支", "feature/wi-41", "worktree /w/feature/wi-41"} {
+			if !strings.Contains(c.Text, part) {
+				t.Errorf("Text = %q, missing %q", c.Text, part)
+			}
+		}
+		if res.cleanup == nil {
+			t.Fatal("post-submit cleanup judgement missing")
+		}
+		if len(res.cleanup.External.Found) != 0 || len(res.cleanup.External.Frozen) != 0 ||
+			len(res.cleanup.Flow.Found) != 0 || len(res.cleanup.Flow.Frozen) != 0 {
+			t.Errorf("after late work item cleanup: External = %+v, Flow = %+v; want clean", res.cleanup.External, res.cleanup.Flow)
 		}
 	})
 }
@@ -1269,6 +1336,8 @@ func TestRulesFileFlowWithdrawReopen(t *testing.T) {
 
 	f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
 	rfCheckClean(t, f, h, "work item completed")
+	rfDeleteBranch(f, "feature/wi-withdraw-1")
+	rfDeleteWorktree(f, "feature/wi-withdraw-1")
 
 	at = f.in.Now
 	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c1})

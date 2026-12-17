@@ -33,26 +33,28 @@ func judgeRefs(in judgeInput, x *judgeIndex) judgement {
 }
 
 type refState struct {
-	in              judgeInput
-	x               *judgeIndex
-	branches        map[string]external.Branch
-	worktrees       map[string][]external.Worktree
-	pullRequests    map[string][]external.PullRequest
-	registered      map[string]bool
-	registeredUnits map[string]map[ledger.ItemID]bool
-	unitBranches    map[ledger.ItemID][]string
+	in           judgeInput
+	x            *judgeIndex
+	branches     map[string]external.Branch
+	worktrees    map[string][]external.Worktree
+	pullRequests map[string][]external.PullRequest
+	registered   map[string]bool
+	regsByBranch map[string][]ledger.RegisteredBranch
+	unitRegs     map[ledger.ItemID][]ledger.RegisteredBranch
+	unitBranches map[ledger.ItemID][]string
 }
 
 func newRefState(in judgeInput, x *judgeIndex) *refState {
 	s := &refState{
-		in:              in,
-		x:               x,
-		branches:        make(map[string]external.Branch),
-		worktrees:       make(map[string][]external.Worktree),
-		pullRequests:    make(map[string][]external.PullRequest),
-		registered:      make(map[string]bool),
-		registeredUnits: make(map[string]map[ledger.ItemID]bool),
-		unitBranches:    make(map[ledger.ItemID][]string),
+		in:           in,
+		x:            x,
+		branches:     make(map[string]external.Branch),
+		worktrees:    make(map[string][]external.Worktree),
+		pullRequests: make(map[string][]external.PullRequest),
+		registered:   make(map[string]bool),
+		regsByBranch: make(map[string][]ledger.RegisteredBranch),
+		unitRegs:     make(map[ledger.ItemID][]ledger.RegisteredBranch),
+		unitBranches: make(map[ledger.ItemID][]string),
 	}
 	for _, b := range in.Facts.Branches {
 		if cur, ok := s.branches[b.Name]; ok {
@@ -78,16 +80,12 @@ func newRefState(in judgeInput, x *judgeIndex) *refState {
 			continue
 		}
 		s.registered[rb.Branch] = true
+		s.regsByBranch[rb.Branch] = append(s.regsByBranch[rb.Branch], rb)
 		unit, ok := refOwnerUnit(x, rb.Item)
 		if !ok {
 			continue
 		}
-		units := s.registeredUnits[rb.Branch]
-		if units == nil {
-			units = make(map[ledger.ItemID]bool)
-			s.registeredUnits[rb.Branch] = units
-		}
-		units[unit] = true
+		s.unitRegs[unit] = append(s.unitRegs[unit], rb)
 		if rb.Branch != in.Project.Target {
 			branches := byUnit[unit]
 			if branches == nil {
@@ -219,7 +217,7 @@ func judgeRefsUnrecorded(s *refState) []candidate {
 func judgeRefsLeftBehind(s *refState) []candidate {
 	var units []ledger.ItemID
 	for _, it := range s.in.Items {
-		if it.Kind == ledger.KindUnit && s.x.ended(it.ID) {
+		if it.Kind == ledger.KindUnit {
 			units = append(units, it.ID)
 		}
 	}
@@ -227,37 +225,269 @@ func judgeRefsLeftBehind(s *refState) []candidate {
 
 	var out []candidate
 	for _, unit := range units {
-		for _, name := range s.unitBranches[unit] {
-			if s.registeredOnOtherOpenUnit(name, unit) {
-				continue
-			}
-			branch, hasBranch := s.branches[name]
-			wts := s.worktrees[name]
-			prs := s.pullRequests[name]
-			if !hasBranch && len(wts) == 0 && len(prs) == 0 {
-				continue
-			}
-			out = append(out, candidate{
-				candidateKey: candidateKey{
-					Kind: KindRefLeftBehind,
-					Key:  fmt.Sprintf("item/%d/branch/%s", unit, name),
-				},
-				Project: s.in.Project.ID,
-				Item:    unit,
-				Tell:    []rules.Role{rules.RoleAssignee},
-				Basis:   refEventPart(s.x.lastEvent(unit)) + ";" + refAppearedPart(s.appearedAt(name, wts, prs)),
-				Text:    refLeftBehindText(s.x.describe(unit), name, hasBranch, branch.Places, wts, prs),
-				Sources: refAllSources(),
-				Grace:   true,
-			})
+		if s.x.ended(unit) {
+			out = append(out, s.endedUnitLeftBehind(unit)...)
+		} else {
+			out = append(out, s.openUnitLeftBehind(unit)...)
 		}
 	}
 	return out
 }
 
-func (s *refState) registeredOnOtherOpenUnit(branch string, unit ledger.ItemID) bool {
-	for other := range s.registeredUnits[branch] {
-		if other != unit && !s.x.ended(other) {
+func (s *refState) endedUnitLeftBehind(unit ledger.ItemID) []candidate {
+	var out []candidate
+	for _, name := range s.unitBranches[unit] {
+		if s.branchRegisteredOnOtherOpenUnit(name, unit) {
+			continue
+		}
+		branch, hasBranch := s.branches[name]
+		wts := s.worktrees[name]
+		prs := s.pullRequests[name]
+		if !hasBranch && len(wts) == 0 && len(prs) == 0 {
+			continue
+		}
+		out = append(out, candidate{
+			candidateKey: candidateKey{
+				Kind: KindRefLeftBehind,
+				Key:  fmt.Sprintf("item/%d/branch/%s", unit, name),
+			},
+			Project: s.in.Project.ID,
+			Item:    unit,
+			Tell:    []rules.Role{rules.RoleAssignee},
+			Basis:   refEventPart(s.x.lastEvent(unit)) + ";" + refAppearedPart(s.appearedAt(name, wts, prs)),
+			Text:    refLeftBehindText(s.x.describe(unit), name, hasBranch, branch.Places, wts, prs),
+			Sources: refAllSources(),
+			Grace:   true,
+		})
+	}
+	return out
+}
+
+type refOpenLeftBehind struct {
+	segment    bool
+	leaveEvent ledger.EventID
+	leave      ledger.Event
+	workItems  map[ledger.ItemID]bool
+}
+
+func (s *refState) openUnitLeftBehind(unit ledger.ItemID) []candidate {
+	it, ok := s.x.item(unit)
+	if !ok {
+		return nil
+	}
+	target := s.in.Project.Target
+	current := it.Branch
+	status := it.Status
+	events := s.in.Events[unit]
+	latestBoard := refLatestBoardedBranch(events)
+	leaveEvents := refLeavingEvents(events)
+
+	infos := make(map[string]*refOpenLeftBehind)
+	add := func(name string) *refOpenLeftBehind {
+		info := infos[name]
+		if info == nil {
+			info = &refOpenLeftBehind{}
+			infos[name] = info
+		}
+		return info
+	}
+	for _, rb := range s.unitRegs[unit] {
+		if rb.Use != ledger.UseSegment || rb.Item != unit {
+			continue
+		}
+		if rb.Branch == "" || rb.Branch == target || rb.Branch == current {
+			continue
+		}
+		if status == ledger.EventBoarded && rb.Branch == latestBoard {
+			continue
+		}
+		if s.branchInUseByOtherOpenItem(rb.Branch, unit) {
+			continue
+		}
+		info := add(rb.Branch)
+		if info.segment {
+			continue
+		}
+		info.segment = true
+		leave := leaveEvents[rb.Branch]
+		info.leaveEvent = leave.ID
+		info.leave = leave.Event
+	}
+
+	if refCase2Status(status) {
+		for _, rb := range s.unitRegs[unit] {
+			if rb.Use != ledger.UseWork {
+				continue
+			}
+			if rb.Branch == "" || rb.Branch == target || rb.Branch == current {
+				continue
+			}
+			if status == ledger.EventBoarded && rb.Branch == latestBoard {
+				continue
+			}
+			if s.branchInUseByOtherOpenItem(rb.Branch, unit) {
+				continue
+			}
+			info := add(rb.Branch)
+			if info.segment {
+				continue
+			}
+			if rb.Item == unit {
+				continue
+			}
+			if info.workItems == nil {
+				info.workItems = make(map[ledger.ItemID]bool)
+			}
+			info.workItems[rb.Item] = true
+		}
+	}
+
+	names := make([]string, 0, len(infos))
+	for name := range infos {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var out []candidate
+	for _, name := range names {
+		branch, hasBranch := s.branches[name]
+		wts := s.worktrees[name]
+		prs := s.pullRequests[name]
+		if !hasBranch && len(wts) == 0 && len(prs) == 0 {
+			continue
+		}
+		info := infos[name]
+		desc := s.x.describe(unit)
+		var basisEvent ledger.EventID
+		var text string
+		if info.segment {
+			basisEvent = info.leaveEvent
+			if info.leave == ledger.EventUnboarded || info.leave == ledger.EventBoarded {
+				text = refLeftBehindTextWithReason(desc, "合并段已下车", "分支 ", name, hasBranch, branch.Places, wts, prs)
+			} else {
+				text = refLeftBehindTextWithReason(desc, "单元"+status.Label(), "合并段的分支 ", name, hasBranch, branch.Places, wts, prs)
+			}
+		} else {
+			basisEvent = refWorkBasis(events)
+			label := "以前的工作分支 "
+			if len(info.workItems) > 0 {
+				ids := make([]ledger.ItemID, 0, len(info.workItems))
+				for id := range info.workItems {
+					ids = append(ids, id)
+				}
+				sort.Slice(ids, func(i, k int) bool { return ids[i] < ids[k] })
+				parts := make([]string, len(ids))
+				for i, id := range ids {
+					parts[i] = fmt.Sprintf("%d", id)
+				}
+				label = "工作项 " + strings.Join(parts, "、") + " 的分支 "
+			}
+			text = refLeftBehindTextWithReason(desc, "单元"+status.Label(), label, name, hasBranch, branch.Places, wts, prs)
+		}
+		out = append(out, candidate{
+			candidateKey: candidateKey{
+				Kind: KindRefLeftBehind,
+				Key:  fmt.Sprintf("item/%d/branch/%s", unit, name),
+			},
+			Project: s.in.Project.ID,
+			Item:    unit,
+			Tell:    []rules.Role{rules.RoleAssignee},
+			Basis:   refEventPart(basisEvent) + ";" + refAppearedPart(s.appearedAt(name, wts, prs)),
+			Text:    text,
+			Sources: refAllSources(),
+			Grace:   true,
+		})
+	}
+	return out
+}
+
+func refCase2Status(status ledger.Event) bool {
+	switch status {
+	case ledger.EventSubmitted, ledger.EventApproved, ledger.EventBoarded, ledger.EventUnboarded:
+		return true
+	}
+	return false
+}
+
+func refLatestBoardedBranch(events []ledger.EventRecord) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Event == ledger.EventBoarded {
+			return events[i].Branch
+		}
+	}
+	return ""
+}
+
+func refLeavingEvents(events []ledger.EventRecord) map[string]ledger.EventRecord {
+	leave := make(map[string]ledger.EventRecord)
+	active := ""
+	for _, e := range events {
+		if !e.ChangesStatus || e.Event == ledger.EventReplanned {
+			continue
+		}
+		if e.Event == ledger.EventBoarded {
+			if active != "" && active != e.Branch {
+				leave[active] = e
+			}
+			active = e.Branch
+			continue
+		}
+		if active != "" {
+			leave[active] = e
+			active = ""
+		}
+	}
+	return leave
+}
+
+func refWorkBasis(events []ledger.EventRecord) ledger.EventID {
+	anchor := -1
+	for i, e := range events {
+		if e.Event == ledger.EventCreated || e.Event == ledger.EventReopened {
+			anchor = i
+		}
+	}
+	var submitted ledger.EventID
+	for _, e := range events[anchor+1:] {
+		if e.Event == ledger.EventSubmitted {
+			submitted = e.ID
+		}
+	}
+	if submitted != 0 {
+		return submitted
+	}
+	for _, e := range events[anchor+1:] {
+		switch e.Event {
+		case ledger.EventSubmitted, ledger.EventApproved, ledger.EventBoarded, ledger.EventUnboarded:
+			return e.ID
+		}
+	}
+	return 0
+}
+
+func (s *refState) branchRegisteredOnOtherOpenUnit(branch string, unit ledger.ItemID) bool {
+	for _, rb := range s.regsByBranch[branch] {
+		owner, ok := refOwnerUnit(s.x, rb.Item)
+		if !ok || owner == unit {
+			continue
+		}
+		if !s.x.ended(owner) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *refState) branchInUseByOtherOpenItem(branch string, unit ledger.ItemID) bool {
+	for _, it := range s.in.Items {
+		if it.ID == unit || s.x.ended(it.ID) {
+			continue
+		}
+		if it.Branch == branch {
+			return true
+		}
+		if it.Kind == ledger.KindUnit && it.Status == ledger.EventBoarded &&
+			refLatestBoardedBranch(s.in.Events[it.ID]) == branch {
 			return true
 		}
 	}
@@ -415,16 +645,24 @@ func refUnrecordedBranchText(name string, hasBranch bool, places []external.Plac
 }
 
 func refLeftBehindText(desc, name string, hasBranch bool, places []external.Place, wts []external.Worktree, prs []external.PullRequest) string {
+	return desc + "，" + strings.Join(refLeftBehindBranchParts("分支 ", name, hasBranch, places, wts, prs), "；")
+}
+
+func refLeftBehindTextWithReason(desc, reason, branchLabel, name string, hasBranch bool, places []external.Place, wts []external.Worktree, prs []external.PullRequest) string {
+	return desc + "，" + reason + "，" + strings.Join(refLeftBehindBranchParts(branchLabel, name, hasBranch, places, wts, prs), "；")
+}
+
+func refLeftBehindBranchParts(branchLabel, name string, hasBranch bool, places []external.Place, wts []external.Worktree, prs []external.PullRequest) []string {
 	parts := make([]string, 0, 3)
 	if hasBranch {
 		location := refWhereText(places)
 		if location != "" {
-			parts = append(parts, "分支 "+name+" 还在"+location)
+			parts = append(parts, branchLabel+name+" 还在"+location)
 		} else {
-			parts = append(parts, "分支 "+name+" 还在")
+			parts = append(parts, branchLabel+name+" 还在")
 		}
 	} else {
-		parts = append(parts, "分支 "+name+" 不在远端和克隆里")
+		parts = append(parts, branchLabel+name+" 不在远端和克隆里")
 	}
 	if paths := refWorktreePaths(wts); len(paths) > 0 {
 		parts = append(parts, "worktree "+strings.Join(paths, "、"))
@@ -432,7 +670,7 @@ func refLeftBehindText(desc, name string, hasBranch bool, places []external.Plac
 	if numbers := refPRNumbers(prs); len(numbers) > 0 {
 		parts = append(parts, "PR "+strings.Join(numbers, "、"))
 	}
-	return desc + "，" + strings.Join(parts, "；")
+	return parts
 }
 
 func refWhereText(places []external.Place) string {
