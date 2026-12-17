@@ -207,7 +207,7 @@ type Lines struct {
 | `OnTarget` | 提交是不是快照里 `TargetHead` 的祖先，或者就是它，只在登记的克隆里查找。找不到这个提交时返回 false，因为目标分支的全部祖先都在登记的克隆里。目标分支还没有读成功过，登记的克隆为空、打不开或历史不完整（是浅克隆），或者末端不在登记的克隆里时返回错误 |
 | `NotReachable` | `commits` 中从 `from` 不可达的提交，按传入的写法返回。全部克隆里都没有的算不可达，因为能找到 `from`，就能找到它的全部祖先。登记的克隆为空或打不开、找不到 `from`，或者历史不完整时返回错误 |
 | `SegmentCommits` | 合并段自己的提交，`base` 是合并段的基点，规则见[提交之间的关系](#提交之间的关系)。`base` 就是 `tip` 或者不是它的祖先时，返回 `invalid-argument`。登记的克隆为空或打不开、历史不完整、算不出来时返回错误，由调用方在以后的观察之后重算 |
-| `ChangeSize` | 从 `base` 到 `tip` 的[改动规模](#改动规模)，在有 `tip` 的克隆里计算，包括没有推送的。`base` 为空时取 `tip` 与快照里 `TargetHead` 的最近共同祖先，`BaseDerived` 为真；`tip` 已经进入目标分支的，共同祖先就是它自己，得不出来。`tip` 或 `base` 在全部克隆里都没有，`base` 不是 `tip` 的祖先，或者基点就是 `tip` 时，返回 `invalid-argument`；有克隆读不到、目标分支还没有读成功过而 `base` 为空时返回 `external-unavailable` |
+| `ChangeSize` | 从 `base` 到 `tip` 的[改动规模](#改动规模)，在有 `tip` 的克隆里计算，包括没有推送的。`base` 为空时取 `tip` 与快照里 `TargetHead` 的最近共同祖先，`BaseDerived` 为真；`tip` 已经进入目标分支的，共同祖先就是它自己，得不出来。`tip` 或 `base` 在全部克隆（含浅克隆）里都没有，`base` 不是 `tip` 的祖先，基点就是 `tip`，或者推算基点时 `tip` 与目标分支末端没有共同祖先（历史完整时结论确定）时，返回 `invalid-argument`；有克隆读不到、目标分支还没有读成功过而 `base` 为空、目标分支末端不在任何克隆里，或者 git 低于 2.41 时返回 `external-unavailable`；提交只在浅克隆里、历史不完整或提交列表为空等算不出的情况返回计算错误，既不是 `invalid-argument` 也不是 `external-unavailable` |
 | `Refresh` | 立即进行一轮观察，返回时结果已经写入。任何来源失败都返回错误，成功的来源照常写入 |
 
 `Refresh` 和 `ResolveCommit` 的抓取必须在调用之后才开始。已经在进行的那一次可能在调用方推送之前就读过远端，所以只能等它结束，再由等待的调用共用新的一次。
@@ -249,7 +249,7 @@ func Subscribe() <-chan struct{}
 |---|---|---|
 | GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
-| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系和改动规模 | 2.40 或更新的版本，从这个版本起能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
+| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系和改动规模 | 2.41 或更新的版本，从这个版本起 `diff` 和 `check-attr` 都能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
 | `internal/clock` | 观察的间隔和时间 | 测试时替换 |
 
@@ -450,10 +450,10 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 ### 改动规模
 
-改动规模是 `base` 和 `tip` 两棵文件树的差别，不逐个提交相加，所以同一行先改后改回的不计入。在上车之前整理过提交的单元上，两种算法的结果几乎相同。
+改动规模是 `base` 和 `tip` 两棵文件树的差别，不逐个提交相加，所以同一行先改后改回的不计入。在上车之前整理过提交的单元上，两种算法的结果几乎相同。历史不完整的克隆不用于计算：`tip` 或 `base` 只在这样的克隆里时不当作不存在；只存在于浅克隆的提交、历史不完整和提交列表为空返回计算错误，既不是 `invalid-argument` 也不是 `external-unavailable`。推算基点时 `tip` 与目标分支末端没有共同祖先，历史完整时结论确定，返回 `invalid-argument`；目标分支末端不在任何克隆里，返回 `external-unavailable`。
 
-1. 用 `git diff --numstat -z -M` 列出每个文件增加和删除的行数。固定识别改名，改名的文件按新的路径算一个；不使用外部的差异程序和文本转换，也不受用户的 git 配置影响，所以同样的两个提交在任何时候得到同样的结果。二进制文件只计文件数。
-2. 用 `git check-attr --source=<tip>` 读出 `tip` 里的 `.gitattributes` 给每个文件的标记。只看 `tip` 里的，工作区没有提交的改动不影响结果。
+1. 用 `git diff --numstat -z -M` 列出每个文件增加和删除的行数。这条命令固定识别改名和 diff 算法，改名的文件按新的路径算一个；不使用外部的差异程序和文本转换，不读仓库的 `.git/info/attributes` 和用户的 git 配置，所以同样的两个提交在任何时候得到同样的结果。二进制文件只计文件数。
+2. 用 `git check-attr --source=<tip>` 读出 `tip` 里的 `.gitattributes` 给每个文件的标记。只看 `tip` 里的，工作区没有提交的改动、仓库的 `.git/info/attributes`、系统和全局属性文件都不影响结果。这两条命令都支持 SHA-256 仓库。
 3. 按下表从上到下分类，先符合的为准。仓库标记的优先于内置的规则，用来纠正内置规则判断错的文件（REQ-ledger-059）。
 
 | 次序 | 依据 | 分类 |
@@ -466,7 +466,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 6 | 文件名符合 `*.md`、`*.rst`、`*.adoc` 或 `LICENSE*`，或者在名为 `docs` 的目录之下 | 文档 |
 | 7 | 其余 | 代码 |
 
-标记写成取消的，例如 `-linguist-generated`，跳过内置规则里同一种分类。第 4 行到第 6 行的内容改变时，`Rules` 加一，使用方由此知道两次结果按不同的规则得出。
+仓库标记按 git 的布尔属性取值：真值为标记，假值或写成 `-属性` 为取消，未指定按未标记处理。标记写成取消的，例如 `-linguist-generated`，跳过内置规则里同一种分类。内置分类规则的版本初值为 1。第 4 行到第 6 行的内容改变时，`Rules` 加一，使用方由此知道两次结果按不同的规则得出。
 
 ### GitHub 的配额
 
@@ -516,6 +516,6 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 观察远端和克隆 | 已实现 | `internal/external/remote.go`、`internal/external/clones.go`、`internal/external/target.go` |
 | 目标分支的 CI | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 查提交和合并段 | 已实现 | `internal/external/resolve.go`、`internal/external/commits.go`、`internal/external/fetch.go` |
-| 改动规模 | 未实现 | — |
+| 改动规模 | 已实现 | `internal/external/size.go`、`internal/external/size_rules.go`、`internal/external/git/size.go` |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
 | 读不到的记录 | 已实现 | `internal/external/outages.go`、`internal/external/round.go` |
