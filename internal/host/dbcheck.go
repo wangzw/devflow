@@ -361,7 +361,13 @@ func checkDatabaseAccess(path string) error {
 }
 
 func readOnlyDatabaseDSN(path string) string {
-	return (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro&_pragma=busy_timeout(5000)"
+	base := (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro"
+	if _, err := os.Stat(path + "-wal"); errors.Is(err, fs.ErrNotExist) {
+		if _, shmErr := os.Stat(path + "-shm"); errors.Is(shmErr, fs.ErrNotExist) {
+			return base + "&immutable=1&_pragma=busy_timeout(5000)"
+		}
+	}
+	return base + "&_pragma=busy_timeout(5000)"
 }
 
 func checkIntegrity(ctx context.Context, conn *sql.Conn, path string) error {
