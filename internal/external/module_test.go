@@ -1,0 +1,372 @@
+package external
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+var testModuleNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func newTestModule(t *testing.T) *module {
+	t.Helper()
+	handle := dbtest.Open(t, Module(Options{}))
+	return newModule(Options{
+		Clock:        testclock.New(testModuleNow),
+		PollInterval: time.Minute,
+	}, handle)
+}
+
+// TestModuleDeclaration checks the module's name, dependencies, provision,
+// migration resource and constructed module fields.
+func TestModuleDeclaration(t *testing.T) {
+	t.Parallel()
+
+	m := Module(Options{})
+	if ModuleName != "external" || m.Name != ModuleName {
+		t.Fatalf("ModuleName = %q, module name = %q, want %q", ModuleName, m.Name, "external")
+	}
+	wantRequires := []core.Requirement{{Token: (*speeddb.Database)(nil)}}
+	if !reflect.DeepEqual(m.Requires, wantRequires) {
+		t.Errorf("Requires = %#v, want %#v", m.Requires, wantRequires)
+	}
+	wantProvides := []core.Provision{{Token: (*Service)(nil)}}
+	if !reflect.DeepEqual(m.Provides, wantProvides) {
+		t.Errorf("Provides = %#v, want %#v", m.Provides, wantProvides)
+	}
+	if m.New == nil {
+		t.Error("New is nil")
+	}
+	if len(m.Resources) != 1 {
+		t.Fatalf("len(Resources) = %d, want 1", len(m.Resources))
+	}
+	migrations, ok := m.Resources[0].(speeddb.Migrations)
+	if !ok || migrations.FS == nil {
+		t.Fatalf("Resources[0] = %#v, want db.Migrations with a filesystem", m.Resources[0])
+	}
+	if _, err := fs.Stat(migrations.FS, "sqlite/0001_projects.sql"); err != nil {
+		t.Errorf("migration file is missing: %v", err)
+	}
+
+	clk := testclock.New(testModuleNow)
+	constructed := newModule(Options{Clock: clk, PollInterval: 2 * time.Minute}, nil)
+	if constructed.db != nil {
+		t.Errorf("newModule stored db = %v, want nil", constructed.db)
+	}
+	if constructed.clock != clk {
+		t.Errorf("newModule stored clock = %v, want %v", constructed.clock, clk)
+	}
+	if constructed.pollInterval != 2*time.Minute {
+		t.Errorf("newModule stored pollInterval = %v, want %v", constructed.pollInterval, 2*time.Minute)
+	}
+}
+
+// TestModuleTables checks that the migration creates projects and clones with
+// the expected columns, primary keys and constraints.
+func TestModuleTables(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	want := map[string][]string{
+		"projects": {"id", "repo_id", "name", "target", "baseline", "clone", "registered_at"},
+		"clones":   {"project_id", "path", "registered_by_user"},
+	}
+	for table, wantColumns := range want {
+		if !m.db.Migrator().HasTable(table) {
+			t.Fatalf("table %q was not created", table)
+		}
+		got := testTableColumns(t, m.db, table)
+		if !reflect.DeepEqual(got, wantColumns) {
+			t.Errorf("columns of %s = %v, want %v", table, got, wantColumns)
+		}
+	}
+
+	if got := testTablePrimaryKey(t, m.db, "projects"); !reflect.DeepEqual(got, []string{"id"}) {
+		t.Errorf("primary key of projects = %v, want [id]", got)
+	}
+	if got := testTablePrimaryKey(t, m.db, "clones"); !reflect.DeepEqual(got, []string{"project_id", "path"}) {
+		t.Errorf("primary key of clones = %v, want [project_id path]", got)
+	}
+}
+
+// TestModuleConstraints checks repo_id and name uniqueness, case-insensitive
+// name uniqueness, AUTOINCREMENT ids, clone path uniqueness across projects and
+// the foreign key.
+func TestModuleConstraints(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	insertProject := func(repoID int64, name string) error {
+		return m.db.Exec(
+			`INSERT INTO projects (repo_id, name, target, baseline, clone, registered_at) VALUES (?, ?, 'main', 'base', '/repo', ?)`,
+			repoID, name, testModuleNow,
+		).Error
+	}
+	if err := insertProject(100, "Example/App"); err != nil {
+		t.Fatalf("insert first project: %v", err)
+	}
+	if err := insertProject(100, "Other/Repo"); err == nil {
+		t.Error("inserting a duplicate repo_id succeeded")
+	}
+	if err := insertProject(101, "example/app"); err == nil {
+		t.Error("inserting a case-insensitive duplicate name succeeded")
+	}
+	if err := insertProject(102, "zeta/z"); err != nil {
+		t.Fatalf("insert second project: %v", err)
+	}
+
+	var firstID, secondID ProjectID
+	if err := m.db.Raw(`SELECT id FROM projects WHERE repo_id = ?`, 100).Row().Scan(&firstID); err != nil {
+		t.Fatalf("read first project id: %v", err)
+	}
+	if err := m.db.Raw(`SELECT id FROM projects WHERE repo_id = ?`, 102).Row().Scan(&secondID); err != nil {
+		t.Fatalf("read second project id: %v", err)
+	}
+	if err := m.db.Exec(`DELETE FROM projects WHERE id = ?`, secondID).Error; err != nil {
+		t.Fatalf("delete second project: %v", err)
+	}
+	if err := insertProject(103, "gamma/g"); err != nil {
+		t.Fatalf("insert third project: %v", err)
+	}
+	var thirdID ProjectID
+	if err := m.db.Raw(`SELECT id FROM projects WHERE repo_id = ?`, 103).Row().Scan(&thirdID); err != nil {
+		t.Fatalf("read third project id: %v", err)
+	}
+	if thirdID <= secondID {
+		t.Errorf("new project id = %d, want greater than deleted id %d", thirdID, secondID)
+	}
+
+	if err := m.db.Exec(`INSERT INTO clones (project_id, path, registered_by_user) VALUES (9999, '/missing', 0)`).Error; err == nil {
+		t.Error("inserting a clone for a missing project succeeded")
+	}
+	insertClone := func(projectID ProjectID, path string) error {
+		return m.db.Exec(
+			`INSERT INTO clones (project_id, path, registered_by_user) VALUES (?, ?, 0)`,
+			projectID, path,
+		).Error
+	}
+	if err := insertClone(firstID, "/clone"); err != nil {
+		t.Fatalf("insert clone: %v", err)
+	}
+	if err := insertClone(firstID, "/clone"); err == nil {
+		t.Error("inserting a duplicate clone path for the same project succeeded")
+	}
+	if err := insertClone(thirdID, "/clone"); err == nil {
+		t.Error("inserting the same clone path for another project succeeded")
+	}
+}
+
+// TestModuleRegistry checks that the speed registry builds the module and
+// resolves it through (*Service)(nil).
+func TestModuleRegistry(t *testing.T) {
+	t.Parallel()
+
+	handle := newTestModule(t).db
+	clk := testclock.New(testModuleNow)
+	o := Options{
+		Clock:        clk,
+		PollInterval: 3 * time.Minute,
+		GitHubAPI:    "http://127.0.0.1:1",
+		GH:           "/bin/gh",
+		Git:          "/bin/git",
+	}
+	reg := core.New()
+	reg.Register(core.Module{
+		Name:     "test-external-db",
+		Provides: []core.Provision{{Token: (*speeddb.Database)(nil)}},
+	})
+	reg.Supply(externalModuleTestDB{handle: handle}, "test-external-db")
+	reg.Register(Module(o))
+
+	var got Service
+	err := reg.Drive(t.Context(), core.Drive{
+		Depth:        core.StageNew,
+		Participants: []string{ModuleName},
+		Action: func(_ context.Context, r *core.Registry) error {
+			var resolveErr error
+			got, resolveErr = core.Resolve[Service](r)
+			return resolveErr
+		},
+	})
+	if err != nil {
+		t.Fatalf("drive registry: %v", err)
+	}
+	m, ok := got.(*module)
+	if !ok {
+		t.Fatalf("resolved service = %T, want *module", got)
+	}
+	if m.db != handle {
+		t.Errorf("resolved module db = %v, want %v", m.db, handle)
+	}
+	if m.clock != clk {
+		t.Errorf("resolved module clock = %v, want %v", m.clock, clk)
+	}
+	if m.pollInterval != o.PollInterval {
+		t.Errorf("resolved module pollInterval = %v, want %v", m.pollInterval, o.PollInterval)
+	}
+}
+
+type externalModuleTestDB struct {
+	handle *gorm.DB
+}
+
+func (d externalModuleTestDB) DB() *gorm.DB {
+	return d.handle
+}
+
+func (d externalModuleTestDB) Dialect() speeddb.Dialect {
+	return speeddb.SQLite
+}
+
+func (d externalModuleTestDB) BlindIndex(plaintext string) string {
+	return plaintext
+}
+
+func (d externalModuleTestDB) Open(context.Context, string) (*gorm.DB, error) {
+	return nil, errors.New("externalModuleTestDB.Open is not used")
+}
+
+// TestModulePlaceholders checks that unimplemented service methods report an
+// internal error naming the method, and that Subscribe, clearTarget and
+// targetHead behave as placeholders.
+func TestModulePlaceholders(t *testing.T) {
+	t.Parallel()
+
+	m := &module{}
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"Register", func() error { _, err := m.Register(t.Context(), "/tmp/repo", ""); return err }},
+		{"Locate", func() error { _, _, err := m.Locate(t.Context(), "/tmp/repo"); return err }},
+		{"Facts", func() error { _, err := m.Facts(nil, 1); return err }},
+		{"TargetCommits", func() error { _, err := m.TargetCommits(nil, 1); return err }},
+		{"Outages", func() error { _, err := m.Outages(nil, 1, time.Time{}); return err }},
+		{"Changes", func() error { _, err := m.Changes(nil, 0, 10); return err }},
+		{"ResolveCommit", func() error { _, _, err := m.ResolveCommit(t.Context(), 1, "abcdef0"); return err }},
+		{"OnTarget", func() error { _, err := m.OnTarget(t.Context(), 1, "abcdef0"); return err }},
+		{"NotReachable", func() error {
+			_, err := m.NotReachable(t.Context(), 1, "abcdef0", []string{"abcdef0"})
+			return err
+		}},
+		{"SegmentCommits", func() error { _, err := m.SegmentCommits(t.Context(), 1, "tip", "base"); return err }},
+		{"Refresh", func() error { return m.Refresh(t.Context(), 1) }},
+	}
+	for _, tc := range cases {
+		err := tc.call()
+		code, ok := apperr.CodeOf(err)
+		if !ok || code != apperr.Internal {
+			t.Errorf("%s error code = %q, %v; want internal", tc.name, code, ok)
+		}
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) {
+			t.Errorf("%s error = %v, want *apperr.Error", tc.name, err)
+			continue
+		}
+		if !strings.Contains(appErr.Detail, tc.name) || !strings.Contains(appErr.Detail, "还没有实现") {
+			t.Errorf("%s detail = %q, want method name and 还没有实现", tc.name, appErr.Detail)
+		}
+	}
+
+	first := m.Subscribe()
+	second := m.Subscribe()
+	if first == nil || cap(first) != 1 {
+		t.Errorf("Subscribe() = %v with capacity %d, want non-nil capacity 1", first, cap(first))
+	}
+	if first == second {
+		t.Error("Subscribe returned the same channel twice")
+	}
+	select {
+	case _, open := <-first:
+		t.Errorf("Subscribe channel delivered or closed (open=%v)", open)
+	default:
+	}
+	if err := m.clearTarget(nil, 1); err != nil {
+		t.Errorf("clearTarget = %v, want nil", err)
+	}
+	if head, err := m.targetHead(nil, 1); err != nil || head != "" {
+		t.Errorf("targetHead = %q, %v; want empty, nil", head, err)
+	}
+}
+
+func testTableColumns(t *testing.T, db *gorm.DB, table string) []string {
+	t.Helper()
+	rows, err := db.Raw("PRAGMA table_info(" + table + ")").Rows()
+	if err != nil {
+		t.Fatalf("read columns of %s: %v", table, err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			columnType string
+			notNull    int
+			defaultVal any
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultVal, &pk); err != nil {
+			t.Fatalf("scan column of %s: %v", table, err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read columns of %s: %v", table, err)
+	}
+	return names
+}
+
+func testTablePrimaryKey(t *testing.T, db *gorm.DB, table string) []string {
+	t.Helper()
+	rows, err := db.Raw("PRAGMA table_info(" + table + ")").Rows()
+	if err != nil {
+		t.Fatalf("read columns of %s: %v", table, err)
+	}
+	defer rows.Close()
+	type keyed struct {
+		order int
+		name  string
+	}
+	var keys []keyed
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			columnType string
+			notNull    int
+			defaultVal any
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultVal, &pk); err != nil {
+			t.Fatalf("scan column of %s: %v", table, err)
+		}
+		if pk > 0 {
+			keys = append(keys, keyed{order: pk, name: name})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read columns of %s: %v", table, err)
+	}
+	slices.SortFunc(keys, func(a, b keyed) int {
+		return a.order - b.order
+	})
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = k.name
+	}
+	return names
+}

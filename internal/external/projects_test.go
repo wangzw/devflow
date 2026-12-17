@@ -1,0 +1,425 @@
+package external
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+)
+
+// TestProjectsFind checks case-insensitive lookup, GitHub casing in results,
+// malformed names and the sorted list of registered projects in errors.
+func TestProjectsFind(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	projects := map[string]Project{}
+	for i, name := range []string{"zeta/one", "Alpha/two", "beta/three"} {
+		at := testModuleNow.Add(time.Duration(i) * time.Hour)
+		p := Project{
+			Name:         name,
+			Target:       "main",
+			Baseline:     "baseline-" + name,
+			RegisteredAt: at,
+		}
+		p.ID = insertTestProject(t, m.db, p, int64(10+i), "/clones/"+name)
+		projects[name] = p
+	}
+
+	for _, query := range []string{"Alpha/two", "alpha/two", "ALPHA/TWO", "aLpHa/tWo"} {
+		got, err := m.Find(m.db, query)
+		if err != nil {
+			t.Fatalf("Find(%q): %v", query, err)
+		}
+		if !reflect.DeepEqual(got, projects["Alpha/two"]) {
+			t.Errorf("Find(%q) = %+v, want %+v", query, got, projects["Alpha/two"])
+		}
+	}
+
+	wantDetail := "已登记的项目：Alpha/two、beta/three、zeta/one"
+	for _, query := range []string{
+		"app",
+		"a/b/c",
+		"",
+		"/repo",
+		"owner/",
+		"a//b",
+		"other/repo",
+	} {
+		_, err := m.Find(m.db, query)
+		code, ok := apperr.CodeOf(err)
+		if !ok || code != apperr.UnknownProject {
+			t.Errorf("Find(%q) code = %q, %v; want unknown-project", query, code, ok)
+			continue
+		}
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) {
+			t.Errorf("Find(%q) error %v is not *apperr.Error", query, err)
+			continue
+		}
+		if appErr.Detail != wantDetail {
+			t.Errorf("Find(%q) detail = %q, want %q", query, appErr.Detail, wantDetail)
+		}
+	}
+}
+
+// TestProjectsFindLegacyName checks that a name kept by a project after a name
+// conflict, owner/repo@id, is found regardless of case and that malformed
+// suffixes are rejected.
+func TestProjectsFindLegacyName(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	p := Project{
+		Name:         "Example/App@41",
+		Target:       "main",
+		Baseline:     "base",
+		RegisteredAt: testModuleNow,
+	}
+	p.ID = insertTestProject(t, m.db, p, 41, "/clones/Example/App")
+
+	for _, query := range []string{"Example/App@41", "example/app@41", "EXAMPLE/APP@41", "eXaMpLe/ApP@41"} {
+		got, err := m.Find(m.db, query)
+		if err != nil {
+			t.Fatalf("Find(%q): %v", query, err)
+		}
+		if !reflect.DeepEqual(got, p) {
+			t.Errorf("Find(%q) = %+v, want %+v", query, got, p)
+		}
+	}
+
+	wantDetail := "已登记的项目：Example/App@41"
+	for _, query := range []string{
+		"Example/App@",
+		"Example/App@x",
+		"Example/App@41x",
+		"Example/App@@41",
+		"Example/App@1/2",
+		"Example/@41",
+		"ow@ner/App@41",
+	} {
+		_, err := m.Find(m.db, query)
+		code, ok := apperr.CodeOf(err)
+		if !ok || code != apperr.UnknownProject {
+			t.Errorf("Find(%q) code = %q, %v; want unknown-project", query, code, ok)
+			continue
+		}
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) {
+			t.Errorf("Find(%q) error %v is not *apperr.Error", query, err)
+			continue
+		}
+		if appErr.Detail != wantDetail {
+			t.Errorf("Find(%q) detail = %q, want %q", query, appErr.Detail, wantDetail)
+		}
+	}
+}
+
+// TestProjectsFindEmpty checks the error detail when no project is registered.
+func TestProjectsFindEmpty(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	for _, query := range []string{"app", "owner/repo"} {
+		_, err := m.Find(m.db, query)
+		code, ok := apperr.CodeOf(err)
+		if !ok || code != apperr.UnknownProject {
+			t.Errorf("Find(%q) code = %q, %v; want unknown-project", query, code, ok)
+			continue
+		}
+		var appErr *apperr.Error
+		if !errors.As(err, &appErr) {
+			t.Errorf("Find(%q) error %v is not *apperr.Error", query, err)
+			continue
+		}
+		if appErr.Detail != "还没有登记任何项目" {
+			t.Errorf("Find(%q) detail = %q, want %q", query, appErr.Detail, "还没有登记任何项目")
+		}
+	}
+}
+
+// TestProjectsList checks that List returns every project sorted by name
+// without regard to case and returns an empty slice for an empty database.
+func TestProjectsList(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	empty, err := m.List(m.db)
+	if err != nil {
+		t.Fatalf("List on empty database: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("List on empty database = %#v, want non-nil empty slice", empty)
+	}
+
+	want := make([]Project, 0, 3)
+	for i, name := range []string{"Beta/x", "alpha/y", "gamma/z"} {
+		p := Project{
+			Name:         name,
+			Target:       "main",
+			Baseline:     "base-" + name,
+			RegisteredAt: testModuleNow.Add(time.Duration(i) * time.Minute),
+		}
+		p.ID = insertTestProject(t, m.db, p, int64(20+i), "/clones/"+name)
+		want = append(want, p)
+	}
+	want[0], want[1] = want[1], want[0]
+
+	got, err := m.List(m.db)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("List = %+v, want %+v", got, want)
+	}
+}
+
+// TestProjectsGet checks lookup by id and the unknown-project error for a
+// missing id.
+func TestProjectsGet(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	want := Project{
+		Name:         "Example/App",
+		Target:       "develop",
+		Baseline:     "abc123",
+		RegisteredAt: testModuleNow,
+	}
+	want.ID = insertTestProject(t, m.db, want, 77, "/clones/Example/App")
+
+	got, err := m.Get(m.db, want.ID)
+	if err != nil {
+		t.Fatalf("Get(%d): %v", want.ID, err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Get(%d) = %+v, want %+v", want.ID, got, want)
+	}
+
+	_, err = m.Get(m.db, want.ID+1)
+	code, ok := apperr.CodeOf(err)
+	if !ok || code != apperr.UnknownProject {
+		t.Fatalf("Get(missing) code = %q, %v; want unknown-project", code, ok)
+	}
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) {
+		t.Fatalf("Get(missing) error %v is not *apperr.Error", err)
+	}
+	if appErr.Detail != "已登记的项目：Example/App" {
+		t.Errorf("Get(missing) detail = %q, want %q", appErr.Detail, "已登记的项目：Example/App")
+	}
+}
+
+// TestClonesAddClone checks idempotent session clones, preservation of
+// user-registered markers, raw path storage and the missing-project error.
+func TestClonesAddClone(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	project := Project{Name: "Example/App", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+	project.ID = insertTestProject(t, m.db, project, 88, "/registered/repo")
+	insertTestClone(t, m.db, project.ID, "/registered/repo", true)
+
+	registered, all, err := m.clonesOf(m.db, project.ID)
+	if err != nil {
+		t.Fatalf("clonesOf initial: %v", err)
+	}
+	if registered != "/registered/repo" {
+		t.Errorf("registered = %q, want %q", registered, "/registered/repo")
+	}
+	want := []cloneRow{{Path: "/registered/repo", ByUser: true}}
+	if !reflect.DeepEqual(all, want) {
+		t.Errorf("clones initial = %+v, want %+v", all, want)
+	}
+
+	if err = m.AddClone(m.db, project.ID, "/session/repo"); err != nil {
+		t.Fatalf("AddClone session: %v", err)
+	}
+	want = []cloneRow{
+		{Path: "/registered/repo", ByUser: true},
+		{Path: "/session/repo", ByUser: false},
+	}
+	if _, all, err = m.clonesOf(m.db, project.ID); err != nil || !reflect.DeepEqual(all, want) {
+		t.Errorf("clones after session AddClone = %+v, %v; want %+v", all, err, want)
+	}
+
+	if err = m.AddClone(m.db, project.ID, "/session/repo"); err != nil {
+		t.Fatalf("repeat AddClone session: %v", err)
+	}
+	if _, all, err = m.clonesOf(m.db, project.ID); err != nil || !reflect.DeepEqual(all, want) {
+		t.Errorf("clones after repeated AddClone = %+v, %v; want %+v", all, err, want)
+	}
+
+	if err = m.AddClone(m.db, project.ID, "/registered/repo"); err != nil {
+		t.Fatalf("AddClone registered path: %v", err)
+	}
+	if registered, all, err = m.clonesOf(m.db, project.ID); err != nil || registered != "/registered/repo" || !reflect.DeepEqual(all, want) {
+		t.Errorf("clones after AddClone of registered path = %q, %+v, %v; want %q, %+v", registered, all, err, "/registered/repo", want)
+	}
+
+	raw := "/tmp/./a/../raw-path/"
+	if err = m.AddClone(m.db, project.ID, raw); err != nil {
+		t.Fatalf("AddClone raw path: %v", err)
+	}
+	_, all, err = m.clonesOf(m.db, project.ID)
+	if err != nil {
+		t.Fatalf("clonesOf after raw path: %v", err)
+	}
+	wantRaw := []cloneRow{
+		{Path: "/registered/repo", ByUser: true},
+		{Path: "/session/repo", ByUser: false},
+		{Path: raw, ByUser: false},
+	}
+	if !reflect.DeepEqual(all, wantRaw) {
+		t.Errorf("clones after raw AddClone = %+v, want %+v", all, wantRaw)
+	}
+
+	err = m.AddClone(m.db, 9999, "/missing/repo")
+	code, ok := apperr.CodeOf(err)
+	if !ok || code != apperr.UnknownProject {
+		t.Fatalf("AddClone(missing) code = %q, %v; want unknown-project", code, ok)
+	}
+	if _, after, err := m.clonesOf(m.db, project.ID); err != nil || !reflect.DeepEqual(after, wantRaw) {
+		t.Errorf("clones changed after failed AddClone = %+v, %v; want %+v", after, err, wantRaw)
+	}
+}
+
+// TestClonesAddCloneOwnership checks that AddClone removes a path from another
+// project and clears that project's registered clone when it was that path.
+func TestClonesAddCloneOwnership(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	first := Project{Name: "Example/First", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+	first.ID = insertTestProject(t, m.db, first, 92, "/shared")
+	insertTestClone(t, m.db, first.ID, "/shared", true)
+	insertTestClone(t, m.db, first.ID, "/first/session", false)
+	second := Project{Name: "Example/Second", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+	second.ID = insertTestProject(t, m.db, second, 93, "/second")
+	insertTestClone(t, m.db, second.ID, "/second", true)
+
+	if err := m.AddClone(m.db, second.ID, "/shared"); err != nil {
+		t.Fatalf("AddClone shared path: %v", err)
+	}
+
+	registered, all, err := m.clonesOf(m.db, first.ID)
+	if err != nil {
+		t.Fatalf("clonesOf(first): %v", err)
+	}
+	if registered != "" {
+		t.Errorf("first registered clone = %q, want empty", registered)
+	}
+	wantFirst := []cloneRow{{Path: "/first/session", ByUser: false}}
+	if !reflect.DeepEqual(all, wantFirst) {
+		t.Errorf("first clones = %+v, want %+v", all, wantFirst)
+	}
+
+	registered, all, err = m.clonesOf(m.db, second.ID)
+	if err != nil {
+		t.Fatalf("clonesOf(second): %v", err)
+	}
+	if registered != "/second" {
+		t.Errorf("second registered clone = %q, want /second", registered)
+	}
+	wantSecond := []cloneRow{
+		{Path: "/second", ByUser: true},
+		{Path: "/shared", ByUser: false},
+	}
+	if !reflect.DeepEqual(all, wantSecond) {
+		t.Errorf("second clones = %+v, want %+v", all, wantSecond)
+	}
+}
+
+// TestClonesOf checks sorted clones, registered clone marking, the missing
+// project error and inclusion of the registered clone when no row exists.
+func TestClonesOf(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sorted with markers", func(t *testing.T) {
+		t.Parallel()
+		m := newTestModule(t)
+		project := Project{Name: "Example/App", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+		project.ID = insertTestProject(t, m.db, project, 90, "/m")
+		insertTestClone(t, m.db, project.ID, "/z", false)
+		insertTestClone(t, m.db, project.ID, "/m", true)
+		insertTestClone(t, m.db, project.ID, "/a", false)
+
+		registered, all, err := m.clonesOf(m.db, project.ID)
+		if err != nil {
+			t.Fatalf("clonesOf: %v", err)
+		}
+		if registered != "/m" {
+			t.Errorf("registered = %q, want %q", registered, "/m")
+		}
+		want := []cloneRow{
+			{Path: "/a", ByUser: false},
+			{Path: "/m", ByUser: true},
+			{Path: "/z", ByUser: false},
+		}
+		if !reflect.DeepEqual(all, want) {
+			t.Errorf("clonesOf all = %+v, want %+v", all, want)
+		}
+	})
+
+	t.Run("registered clone without row", func(t *testing.T) {
+		t.Parallel()
+		m := newTestModule(t)
+		project := Project{Name: "Example/App", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+		project.ID = insertTestProject(t, m.db, project, 91, "/only")
+
+		registered, all, err := m.clonesOf(m.db, project.ID)
+		if err != nil {
+			t.Fatalf("clonesOf: %v", err)
+		}
+		if registered != "/only" {
+			t.Errorf("registered = %q, want %q", registered, "/only")
+		}
+		want := []cloneRow{{Path: "/only", ByUser: true}}
+		if !reflect.DeepEqual(all, want) {
+			t.Errorf("clonesOf all = %+v, want %+v", all, want)
+		}
+	})
+
+	t.Run("missing project", func(t *testing.T) {
+		t.Parallel()
+		m := newTestModule(t)
+		_, _, err := m.clonesOf(m.db, 12345)
+		code, ok := apperr.CodeOf(err)
+		if !ok || code != apperr.UnknownProject {
+			t.Fatalf("clonesOf(missing) code = %q, %v; want unknown-project", code, ok)
+		}
+	})
+}
+
+func insertTestProject(t *testing.T, db *gorm.DB, p Project, repoID int64, clone string) ProjectID {
+	t.Helper()
+	at := p.RegisteredAt
+	if at.IsZero() {
+		at = testModuleNow
+	}
+	if err := db.Exec(
+		`INSERT INTO projects (repo_id, name, target, baseline, clone, registered_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		repoID, p.Name, p.Target, p.Baseline, clone, at.UTC(),
+	).Error; err != nil {
+		t.Fatalf("insert project %q: %v", p.Name, err)
+	}
+	var id ProjectID
+	if err := db.Raw(`SELECT id FROM projects WHERE repo_id = ?`, repoID).Row().Scan(&id); err != nil {
+		t.Fatalf("read project %q id: %v", p.Name, err)
+	}
+	return id
+}
+
+func insertTestClone(t *testing.T, db *gorm.DB, id ProjectID, path string, byUser bool) {
+	t.Helper()
+	if err := db.Exec(
+		`INSERT INTO clones (project_id, path, registered_by_user) VALUES (?, ?, ?)`,
+		id, path, byUser,
+	).Error; err != nil {
+		t.Fatalf("insert clone %q: %v", path, err)
+	}
+}

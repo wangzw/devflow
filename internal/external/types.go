@@ -187,15 +187,20 @@ type TargetCIRecoveredData struct {
 
 // Service is the external module's interface to other modules.
 type Service interface {
-	// Register registers the project at path and records that clone. An already registered repository keeps its ID and updates its name and, when target is non-empty, its target branch.
+	// Register registers the project cloned at path and records path as its clone.
+	// An already registered repository keeps its ID and updates its name; a non-empty target sets its target branch, while an empty target uses GitHub's default branch for a new project or keeps an existing project's target.
+	// It returns invalid-argument for an unusable path, clone, origin, repository, branch or project name, external-unavailable when GitHub, git or the clone's remote cannot be read, and caller cancellation unchanged.
 	Register(ctx context.Context, path, target string) (Project, error)
-	// Locate returns the clone containing dir and the project full name in its origin, without network access or registration.
+	// Locate returns the clone containing dir and the project full name in its origin, without network access or registration. For a submodule it returns the submodule's git directory and project. It returns invalid-argument for an unusable dir or origin, and external-unavailable when local git cannot read the clone.
 	Locate(ctx context.Context, dir string) (clone, name string, err error)
-	// AddClone adds a clone to the project; repeated calls have the same result.
+	// AddClone records clone in the project and removes that path from any other project, clearing another project's registered clone when it was that path; it never turns a user-registered clone into a session clone, and repeated calls have the same result.
+	// It returns unknown-project when id does not exist.
 	AddClone(tx *gorm.DB, id ProjectID, clone string) error
 	// Find finds a project by full name, case-insensitively.
+	// It returns unknown-project with the registered projects listed when name is malformed or not registered.
 	Find(tx *gorm.DB, name string) (Project, error)
 	// Get returns the project with the given ID.
+	// It returns unknown-project with the registered projects listed when id does not exist.
 	Get(tx *gorm.DB, id ProjectID) (Project, error)
 	// List returns all projects in name order.
 	List(tx *gorm.DB) ([]Project, error)
