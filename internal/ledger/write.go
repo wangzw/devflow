@@ -319,7 +319,15 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 		return 0, err
 	}
 
-	data, err := json.Marshal(EventData{Event: e.Event, Backfilled: backfilled})
+	eventData := EventData{Event: e.Event, Backfilled: backfilled}
+	if e.Event == EventCreated {
+		snapshot, err := w.createdItemSnapshot(item)
+		if err != nil {
+			return 0, err
+		}
+		eventData.Item = snapshot
+	}
+	data, err := json.Marshal(eventData)
 	if err != nil {
 		return 0, fmt.Errorf("ledger: encoding event change data: %w", err)
 	}
