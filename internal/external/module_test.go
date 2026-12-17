@@ -219,6 +219,71 @@ func TestModuleRegistry(t *testing.T) {
 	}
 }
 
+// TestModuleNewRegistersReadParts checks that Module.New registers the remote
+// and clone parts with matching sources.
+func TestModuleNewRegistersReadParts(t *testing.T) {
+	t.Parallel()
+
+	handle := newTestModule(t).db
+	o := Options{
+		Clock:        testclock.New(testModuleNow),
+		PollInterval: time.Minute,
+		GitHubAPI:    "http://127.0.0.1:1",
+		GH:           "/bin/gh",
+		Git:          "/bin/git",
+	}
+	reg := core.New()
+	reg.Register(core.Module{
+		Name:     "test-external-db",
+		Provides: []core.Provision{{Token: (*speeddb.Database)(nil)}},
+	})
+	reg.Supply(externalModuleTestDB{handle: handle}, "test-external-db")
+	reg.Register(Module(o))
+
+	var got Service
+	err := reg.Drive(t.Context(), core.Drive{
+		Depth:        core.StageNew,
+		Participants: []string{ModuleName},
+		Action: func(_ context.Context, r *core.Registry) error {
+			var resolveErr error
+			got, resolveErr = core.Resolve[Service](r)
+			return resolveErr
+		},
+	})
+	if err != nil {
+		t.Fatalf("drive registry: %v", err)
+	}
+	m, ok := got.(*module)
+	if !ok {
+		t.Fatalf("resolved service = %T, want *module", got)
+	}
+	want := []struct {
+		name   string
+		source Source
+	}{
+		{name: "remote", source: SourceRemote},
+		{name: "clone", source: SourceClone},
+	}
+	for _, expected := range want {
+		found := 0
+		for _, p := range m.parts {
+			if p.name != expected.name {
+				continue
+			}
+			found++
+			if p.source != expected.source {
+				t.Errorf("%s part source = %q, want %q", expected.name, p.source, expected.source)
+			}
+			if p.read == nil {
+				t.Errorf("%s part read is nil", expected.name)
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s parts = %d, want 1 (parts = %+v)", expected.name, found, m.parts)
+		}
+	}
+}
+
 type externalModuleTestDB struct {
 	handle *gorm.DB
 }

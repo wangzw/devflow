@@ -151,8 +151,32 @@ func TestPartRegistration(t *testing.T) {
 
 	registered := newModule(Options{Clock: testclock.New(testSnapshotStart)}, nil)
 	registered.registerParts()
-	if len(registered.parts) != 4 || registered.parts[0].source != SourceGitHub || registered.parts[0].name != "issues" || registered.parts[0].read == nil || registered.parts[1].source != SourceGitHub || registered.parts[1].name != "comments" || registered.parts[1].read == nil || registered.parts[2].source != SourceGitHub || registered.parts[2].name != "pulls" || registered.parts[2].read == nil || registered.parts[3].source != SourceGitHub || registered.parts[3].name != "ci" || registered.parts[3].read == nil {
-		t.Errorf("registerParts registered %+v, want github issues, comments, pulls and ci parts", registered.parts)
+	want := []struct {
+		name   string
+		source Source
+	}{
+		{name: "issues", source: SourceGitHub},
+		{name: "comments", source: SourceGitHub},
+		{name: "pulls", source: SourceGitHub},
+		{name: "ci", source: SourceGitHub},
+	}
+	for _, expected := range want {
+		found := 0
+		for _, p := range registered.parts {
+			if p.name != expected.name {
+				continue
+			}
+			found++
+			if p.source != expected.source {
+				t.Errorf("%s part source = %q, want %q", expected.name, p.source, expected.source)
+			}
+			if p.read == nil {
+				t.Errorf("%s part read is nil", expected.name)
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s parts = %d, want 1 (parts = %+v)", expected.name, found, registered.parts)
+		}
 	}
 }
 
