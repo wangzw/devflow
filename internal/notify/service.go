@@ -22,15 +22,14 @@ type background interface {
 }
 
 type module struct {
-	clock       clock.Clock
-	retention   time.Duration
-	db          *gorm.DB
-	external    external.Service
-	session     session.Service
-	ledger      ledger.Service
-	background  []background
-	wakeWaiters func()
-	logger      *slog.Logger
+	clock      clock.Clock
+	retention  time.Duration
+	db         *gorm.DB
+	external   external.Service
+	session    session.Service
+	ledger     ledger.Service
+	background []background
+	logger     *slog.Logger
 }
 
 type storedNotice struct {
@@ -81,8 +80,4 @@ func (m *module) Idle() bool {
 		}
 	}
 	return true
-}
-
-func (m *module) Watching(session.SessionID) bool {
-	return false
 }

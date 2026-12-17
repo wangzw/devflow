@@ -108,15 +108,15 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 		}
 		logger = slog.Default()
 	}
-	return &module{
-		clock:       o.Clock,
-		retention:   o.Retention,
-		db:          database.DB(),
-		external:    ext,
-		session:     sess,
-		ledger:      led,
-		background:  make([]background, 0),
-		wakeWaiters: func() {},
-		logger:      logger,
-	}, nil
+	m := &module{
+		clock:     o.Clock,
+		retention: o.Retention,
+		db:        database.DB(),
+		external:  ext,
+		session:   sess,
+		ledger:    led,
+		logger:    logger,
+	}
+	m.background = []background{newRetention(m)}
+	return m, nil
 }

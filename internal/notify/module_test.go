@@ -267,6 +267,99 @@ func TestMigrationRecipientNumberIndex(t *testing.T) {
 	}
 }
 
+// TestModuleRetentionWiring checks that the module built through the speed
+// registry deletes expired notifications on start and at each later hourly run.
+func TestModuleRetentionWiring(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	clk := testclock.New(base)
+	dsn := dbtx.DSN(filepath.Join(t.TempDir(), "state.db"))
+
+	var (
+		handle   *gorm.DB
+		expired  int64
+		expiring int64
+		kept     int64
+	)
+	seeding := core.Module{
+		Name:     "test-seed",
+		Requires: []core.Requirement{{Token: (*db.Database)(nil)}},
+		Provides: []core.Provision{{Token: (*external.Service)(nil)}},
+		New: func(_ context.Context, reg *core.Registry) (any, error) {
+			database, err := core.Resolve[db.Database](reg)
+			if err != nil {
+				return nil, err
+			}
+			handle = database.DB()
+			return &fakeExternal{}, nil
+		},
+		Start: func(context.Context, *core.Registry, any) error {
+			expired = insertRetentionNotification(t, handle, "anomaly", base, base.Add(-2*time.Hour), 11, 12)
+			expiring = insertRetentionNotification(t, handle, "anomaly", base, base.Add(-time.Hour), 21)
+			kept = insertRetentionNotification(t, handle, "anomaly", base, base, 31)
+			return nil
+		},
+	}
+
+	reg := core.New()
+	reg.Register(config.Module())
+	reg.Register(cfgjson.Module())
+	reg.Register(sqlite.Module())
+	reg.Register(testDefaultsModule(t, dsn))
+	reg.Register(seeding)
+	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
+	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	reg.Register(Module(Options{Clock: clk, Retention: 2 * time.Hour}))
+
+	reader, err := config.Load(t.Context(), reg, nil)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	reg.Supply(reader, config.ModuleName)
+
+	err = reg.Drive(t.Context(), core.Drive{
+		Depth: core.StageStart,
+		Participants: []string{
+			sqlite.ModuleName, ModuleName, "test-seed",
+			"test-session", "test-ledger",
+		},
+		Action: func(_ context.Context, reg *core.Registry) error {
+			idler, resolveErr := core.Resolve[worker.Idler](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			waitRetentionFor(t, "initial retention run to delete the expired notification", func() bool {
+				return slices.Equal(notificationNumbers(t, handle), []int64{expiring, kept})
+			})
+			waitRetentionFor(t, "retention loop idle after initial run", idler.Idle)
+			if expired == expiring || expiring == kept {
+				t.Fatalf("seeded notification numbers = %d, %d, %d, want distinct", expired, expiring, kept)
+			}
+			wantInitial := []retentionRecipientRow{
+				{Number: expiring, SessionID: 21},
+				{Number: kept, SessionID: 31},
+			}
+			if got := retentionRecipients(t, handle); !slices.Equal(got, wantInitial) {
+				t.Fatalf("recipients after start = %+v, want %+v", got, wantInitial)
+			}
+
+			clk.Advance(time.Hour)
+			waitRetentionFor(t, "hourly retention run to delete the newly expired notification", func() bool {
+				return slices.Equal(notificationNumbers(t, handle), []int64{kept})
+			})
+			waitRetentionFor(t, "retention loop idle after hourly run", idler.Idle)
+			wantAfterHour := []retentionRecipientRow{{Number: kept, SessionID: 31}}
+			if got := retentionRecipients(t, handle); !slices.Equal(got, wantAfterHour) {
+				t.Fatalf("recipients after one hour = %+v, want %+v", got, wantAfterHour)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Drive: %v", err)
+	}
+}
+
 type testDefaultsDocument struct {
 	body []byte
 }
@@ -414,16 +507,8 @@ func TestModuleLifecycle(t *testing.T) {
 	if m.logger != slog.Default() {
 		t.Errorf("module logger = %p, want slog.Default() %p", m.logger, slog.Default())
 	}
-	if len(m.background) != 1 || m.background[0] != loop {
-		t.Errorf("module background has %d items, want the injected worker", len(m.background))
-	}
-	if m.wakeWaiters == nil {
-		t.Error("module wakeWaiters is nil")
-	} else {
-		m.wakeWaiters()
-	}
-	if m.Watching(123) {
-		t.Error("Watching returned true before waiters are implemented")
+	if !slices.Contains(m.background, background(loop)) {
+		t.Errorf("module background has %d items and does not contain the injected worker", len(m.background))
 	}
 	if !m.Idle() {
 		t.Error("module is not idle after Stop")
@@ -571,10 +656,11 @@ func TestModuleNamedLogger(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	provider := &testLogProvider{logger: logger}
 	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	handle := dbtest.Open(t, Module(Options{}))
 
 	reg := core.New()
 	reg.Register(testProviderModule("test-log", (*speedlog.Logger)(nil), provider))
-	reg.Register(testProviderModule("test-db", (*db.Database)(nil), &fakeDatabase{}))
+	reg.Register(testProviderModule("test-db", (*db.Database)(nil), &fakeDatabase{handle: handle}))
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
