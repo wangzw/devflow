@@ -1,0 +1,111 @@
+package dashboard
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+)
+
+// TestRenderDecisionSamples checks that the walkthrough decisions show who
+// decided, which session recorded them, and whether and when they were corrected.
+func TestRenderDecisionSamples(t *testing.T) {
+	t.Parallel()
+
+	rawData := sample(t, "walkthrough")
+	var parsed response
+	if err := json.Unmarshal(rawData, &parsed); err != nil {
+		t.Fatalf("walkthrough sample does not match dashboard response: %v", err)
+	}
+	var raw struct {
+		Decisions []map[string]json.RawMessage `json:"decisions"`
+	}
+	if err := json.Unmarshal(rawData, &raw); err != nil {
+		t.Fatalf("failed to parse walkthrough decisions: %v", err)
+	}
+	wantKeys := []string{
+		"project", "id", "source", "question", "options", "choice",
+		"reason", "undo", "by", "at", "corrected_at", "item",
+	}
+	if len(raw.Decisions) != 4 {
+		t.Fatalf("walkthrough has %d decisions, want 4", len(raw.Decisions))
+	}
+	for i, decision := range raw.Decisions {
+		if len(decision) != len(wantKeys) {
+			t.Errorf("decision %d has %d fields, want %d", i, len(decision), len(wantKeys))
+		}
+		for _, key := range wantKeys {
+			if _, ok := decision[key]; !ok {
+				t.Errorf("decision %d is missing field %q", i, key)
+			}
+		}
+	}
+
+	ctx := openRenderPage(t)
+	renderSample(t, ctx, "walkthrough", "")
+
+	assertLabels := func(id int, want []string) {
+		t.Helper()
+		got := attrTexts(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] dt`, id))
+		if !slices.Equal(got, want) {
+			t.Errorf("decision %d labels = %v, want %v", id, got, want)
+		}
+	}
+	assertText := func(id int, selector, want string) {
+		t.Helper()
+		got := queryText(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] %s`, id, selector))
+		if got != want {
+			t.Errorf("decision %d %s = %q, want %q", id, selector, got, want)
+		}
+	}
+	assertHiddenUserFields := func(id int) {
+		t.Helper()
+		article := queryText(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"]`, id))
+		for _, unwanted := range []string{"Options", "Reason", "How to undo", "No options", "None"} {
+			assertNotContains(t, article, unwanted, fmt.Sprintf("decision %d", id))
+		}
+	}
+	assertNotCorrected := func(id int) {
+		t.Helper()
+		if n := countNodes(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"] .corrected-at`, id)); n != 0 {
+			t.Errorf("decision %d has %d corrected-at elements, want 0", id, n)
+		}
+		article := queryText(t, ctx, fmt.Sprintf(`#decisions [data-id="%d"]`, id))
+		assertNotContains(t, article, "Corrected", fmt.Sprintf("decision %d", id))
+	}
+
+	agentLabels := []string{
+		"Decided by", "Options", "Choice", "Reason", "How to undo",
+		"Recorded by", "Time", "Item",
+	}
+
+	assertLabels(9, agentLabels)
+	assertText(9, ".decided-by", "Agent")
+	assertText(9, ".by", "architect")
+	assertNotCorrected(9)
+
+	assertLabels(8, agentLabels)
+	assertText(8, ".decided-by", "Agent")
+	assertText(8, ".by", "service")
+	assertNotCorrected(8)
+
+	assertLabels(10, []string{"Decided by", "Choice", "Recorded by", "Time", "Item"})
+	assertText(10, ".decided-by", "User")
+	assertText(10, ".by", "architect-a")
+	assertText(10, ".choice", "Yes, include withdrawn items")
+	assertText(10, ".at", "2026-12-17 09:20:00")
+	assertHiddenUserFields(10)
+	assertNotCorrected(10)
+	assertContains(t, queryText(t, ctx, `#decisions [data-id="10"] .item-field`), "No item", "decision 10 item")
+
+	assertLabels(11, []string{"Decided by", "Choice", "Recorded by", "Time", "Corrected", "Item"})
+	assertText(11, ".decided-by", "User")
+	assertText(11, ".by", "architect-a")
+	assertText(11, ".choice", "CSV export of the rows matching the current filter")
+	assertText(11, ".at", "2026-12-17 06:30:00")
+	assertText(11, ".corrected-at", "2026-12-17 09:40:00")
+	assertHiddenUserFields(11)
+	assertContains(t, queryText(t, ctx, `#decisions [data-id="11"] .item-field`), "No item", "decision 11 item")
+
+	assertNoNullish(t, ctx)
+}

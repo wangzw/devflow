@@ -289,6 +289,7 @@
     {
       "project": "example/app",
       "id": 9,
+      "source": "session",
       "question": "What should the statistics trend chart be drawn with?",
       "options": ["Inline SVG", "Canvas"],
       "choice": "Inline SVG",
@@ -296,6 +297,7 @@
       "undo": "Switch back to Canvas and rewrite trend.js.",
       "by": "architect",
       "at": "2026-12-17T08:00:00+08:00",
+      "corrected_at": null,
       "item": {
         "id": 17,
         "kind": "unit",
@@ -307,6 +309,7 @@
     {
       "project": "example/app",
       "id": 8,
+      "source": "session",
       "question": "Why was issue #57 not recorded?",
       "options": ["Ignore", "Record it"],
       "choice": "Record it",
@@ -314,6 +317,35 @@
       "undo": "Delete this record from the ledger.",
       "by": "service",
       "at": "2026-12-17T09:10:00+08:00",
+      "corrected_at": null,
+      "item": null
+    },
+    {
+      "project": "example/app",
+      "id": 10,
+      "source": "user",
+      "question": "Should the Recently finished list include withdrawn items?",
+      "options": [],
+      "choice": "Yes, include withdrawn items",
+      "reason": "",
+      "undo": "",
+      "by": "architect-a",
+      "at": "2026-12-17T09:20:00+08:00",
+      "corrected_at": null,
+      "item": null
+    },
+    {
+      "project": "example/app",
+      "id": 11,
+      "source": "user",
+      "question": "What should the export support?",
+      "options": [],
+      "choice": "CSV export of the rows matching the current filter",
+      "reason": "",
+      "undo": "",
+      "by": "architect-a",
+      "at": "2026-12-17T06:30:00+08:00",
+      "corrected_at": "2026-12-17T09:40:00+08:00",
       "item": null
     }
   ],
