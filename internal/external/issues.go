@@ -56,6 +56,7 @@ type issuePrepared struct {
 func (m *module) registerIssueParts() {
 	m.registerIssues()
 	m.registerComments()
+	m.registerPulls()
 }
 
 func (m *module) registerIssues() {
