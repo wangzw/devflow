@@ -115,6 +115,7 @@ type ledgerEvent struct {
 	Reason      string             `json:"reason" description:"Why the event happened; empty string when none"`
 	Causes      []ledgerCause      `json:"causes" description:"Causes, in recorded order"`
 	OccurredAt  *time.Time         `json:"occurred_at" nullable:"true" description:"When the event occurred; null when none"`
+	Size        *ledgerSize        `json:"size,omitempty" description:"Change size; present only on submitted and landed events with a recorded size"`
 	CommitAt    *time.Time         `json:"commit_at" nullable:"true" description:"Committer time of the commit; null when none or unreadable"`
 	Metrics     map[string]float64 `json:"metrics" description:"Metrics recorded with this event, by name; empty object when none"`
 	Corrections []ledgerCorrection `json:"corrections" description:"Corrections, ordered by time"`
@@ -133,6 +134,23 @@ type ledgerDeleted struct {
 	At     time.Time `json:"at" description:"Time deleted"`
 	By     string    `json:"by" description:"Session name that deleted it"`
 	Reason string    `json:"reason" description:"Reason for deletion"`
+}
+
+type ledgerSize struct {
+	State       SizeState        `json:"state" description:"Size state: ready, pending, no-commits or unavailable"`
+	Commits     *int             `json:"commits,omitempty" description:"Number of commits in the change; present only when state is ready"`
+	Base        *string          `json:"base,omitempty" description:"Base commit used; present only when state is ready"`
+	BaseDerived *bool            `json:"base_derived,omitempty" description:"Whether the base commit was derived from the target branch; present only when state is ready"`
+	Code        *ledgerSizeLines `json:"code,omitempty" description:"Code file changes; present only when state is ready"`
+	Test        *ledgerSizeLines `json:"test,omitempty" description:"Test file changes; present only when state is ready"`
+	Docs        *ledgerSizeLines `json:"docs,omitempty" description:"Documentation file changes; present only when state is ready"`
+	Generated   *ledgerSizeLines `json:"generated,omitempty" description:"Generated file changes; present only when state is ready"`
+}
+
+type ledgerSizeLines struct {
+	Files   int `json:"files" description:"Number of files"`
+	Added   int `json:"added" description:"Lines added"`
+	Deleted int `json:"deleted" description:"Lines deleted"`
 }
 
 type ledgerMetric struct {
@@ -764,9 +782,45 @@ func (s *service) showEvents(tx *gorm.DB, id ItemID) ([]ledgerEvent, error) {
 				Reason: row.DeleteReason,
 			}
 		}
+		if row.DeletedAt == nil && (row.Event == EventSubmitted || row.Event == EventLanded) {
+			size, err := s.sizeOf(tx, row.ID)
+			if err != nil {
+				return nil, err
+			}
+			event.Size = showLedgerSize(size)
+		}
 		out = append(out, event)
 	}
 	return out, nil
+}
+
+func showLedgerSize(size Size) *ledgerSize {
+	if size.State == "" {
+		return nil
+	}
+	shown := &ledgerSize{State: size.State}
+	if size.State != SizeReady {
+		return shown
+	}
+	commits := size.Commits
+	base := size.Base
+	derived := size.BaseDerived
+	shown.Commits = &commits
+	shown.Base = &base
+	shown.BaseDerived = &derived
+	shown.Code = showLedgerSizeLines(size.Code)
+	shown.Test = showLedgerSizeLines(size.Test)
+	shown.Docs = showLedgerSizeLines(size.Docs)
+	shown.Generated = showLedgerSizeLines(size.Generated)
+	return shown
+}
+
+func showLedgerSizeLines(lines external.Lines) *ledgerSizeLines {
+	return &ledgerSizeLines{
+		Files:   lines.Files,
+		Added:   lines.Added,
+		Deleted: lines.Deleted,
+	}
 }
 
 func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent map[EventID][]Cause) (map[EventID][]ledgerCause, error) {

@@ -308,6 +308,10 @@
           "reason": {
             "description": "Why the event happened; empty string when none",
             "type": "string"
+          },
+          "size": {
+            "$ref": "#/components/schemas/ledgerSize",
+            "description": "Change size; present only on submitted and landed events with a recorded size"
           }
         },
         "type": "object"
@@ -600,6 +604,60 @@
           "summary": {
             "description": "Summary text of one level below",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerSize": {
+        "properties": {
+          "base": {
+            "description": "Base commit used; present only when state is ready",
+            "type": "string"
+          },
+          "base_derived": {
+            "description": "Whether the base commit was derived from the target branch; present only when state is ready",
+            "type": "boolean"
+          },
+          "code": {
+            "$ref": "#/components/schemas/ledgerSizeLines",
+            "description": "Code file changes; present only when state is ready"
+          },
+          "commits": {
+            "description": "Number of commits in the change; present only when state is ready",
+            "type": "integer"
+          },
+          "docs": {
+            "$ref": "#/components/schemas/ledgerSizeLines",
+            "description": "Documentation file changes; present only when state is ready"
+          },
+          "generated": {
+            "$ref": "#/components/schemas/ledgerSizeLines",
+            "description": "Generated file changes; present only when state is ready"
+          },
+          "state": {
+            "description": "Size state: ready, pending, no-commits or unavailable",
+            "type": "string"
+          },
+          "test": {
+            "$ref": "#/components/schemas/ledgerSizeLines",
+            "description": "Test file changes; present only when state is ready"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerSizeLines": {
+        "properties": {
+          "added": {
+            "description": "Lines added",
+            "type": "integer"
+          },
+          "deleted": {
+            "description": "Lines deleted",
+            "type": "integer"
+          },
+          "files": {
+            "description": "Number of files",
+            "type": "integer"
           }
         },
         "type": "object"

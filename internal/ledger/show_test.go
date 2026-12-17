@@ -2512,11 +2512,17 @@ func TestShowEventReportedContentAndCauses(t *testing.T) {
 	}
 	showAssertKeys(t, "submitted event", submittedRaw,
 		"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note",
-		"reason", "causes", "occurred_at", "commit_at", "metrics", "corrections",
+		"reason", "causes", "occurred_at", "size", "commit_at", "metrics", "corrections",
 		"backfilled", "deleted")
 	submittedMap := showObject(t, submittedRaw)
-	if _, hasSize := submittedMap["size"]; hasSize {
-		t.Error("submitted event writes size before the change size work item")
+	sizeRaw, hasSize := submittedMap["size"]
+	if !hasSize {
+		t.Error("submitted event is missing size")
+	} else {
+		showAssertKeys(t, "submitted event size", sizeRaw, "state")
+		if string(showObject(t, sizeRaw)["state"]) != `"pending"` {
+			t.Errorf("submitted event size = %s, want pending", sizeRaw)
+		}
 	}
 	if string(submittedMap["occurred_at"]) == "null" || string(submittedMap["commit_at"]) == "null" {
 		t.Errorf("occurred_at/commit_at = %s/%s, want times", submittedMap["occurred_at"], submittedMap["commit_at"])

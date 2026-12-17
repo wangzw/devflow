@@ -114,6 +114,7 @@ type eventWire struct {
 	Reason      string             `json:"reason"`
 	Causes      []causeWire        `json:"causes"`
 	OccurredAt  *time.Time         `json:"occurred_at"`
+	Size        json.RawMessage    `json:"size"`
 	CommitAt    *time.Time         `json:"commit_at"`
 	Metrics     map[string]float64 `json:"metrics"`
 	Corrections []correctionWire   `json:"corrections"`
