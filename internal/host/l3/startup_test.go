@@ -1,6 +1,7 @@
 package l3
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -614,23 +616,49 @@ func TestStartupRulesFile(t *testing.T) {
 func TestStartupPortInUse(t *testing.T) {
 	t.Parallel()
 
-	f := newProcessFixture(t)
-	holder, err := net.Listen("tcp", f.address)
+	holder, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("occupying %s: %v", f.address, err)
+		t.Fatalf("occupying an ephemeral port: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Close() })
+	address := holder.Addr().String()
 
+	f := newProcessFixture(t, withProcessAddress(address))
 	p := f.startServe(t)
 	res := p.waitExit(t, processExitTimeout)
 	if res.Code != 1 || res.Signal != 0 {
 		t.Fatalf("devflow serve with an occupied port exited %s, want exit code 1; stderr:\n%s",
 			exitDescription(res.Code, res.Signal), strings.TrimRight(res.Stderr, "\n"))
 	}
-	for _, want := range []string{f.address, "already in use"} {
+	for _, want := range []string{address, "already in use"} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr %q does not contain %q", res.Stderr, want)
 		}
+	}
+}
+
+// TestStartupServeOccupiedPortWithCompetingListener checks that
+// TestStartupPortInUse holds the port it configures before serve starts, so a
+// competing listener cannot take it between fixture setup and serve startup.
+func TestStartupServeOccupiedPortWithCompetingListener(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStartupPortInUse$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), competingFixturePortEnv+"=1", reuseTestBinaryEnv+"="+testDevflowBinary)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("competing-listener probe timed out after %s:\n%s", time.Minute, out)
+	}
+	if err != nil {
+		t.Fatalf("TestStartupPortInUse failed with a competing listener for the fixture port: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestStartupPortInUse") {
+		t.Fatalf("child test process did not pass TestStartupPortInUse:\n%s", out)
+	}
+	if !strings.Contains(string(out), "competing fixture listener found") {
+		t.Fatalf("competing fixture listener did not run against a held port:\n%s", out)
 	}
 }
 

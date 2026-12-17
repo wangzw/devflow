@@ -36,6 +36,8 @@ const (
 	processLogTailLines   = 40
 )
 
+const competingFixturePortEnv = "DEVFLOW_L3_COMPETING_FIXTURE_PORT"
+
 type processConfig struct {
 	DataDir           string
 	GitHubAPI         string
@@ -85,17 +87,20 @@ func withProcessConfig(edit func(*processConfig)) processFixtureOption {
 	}
 }
 
+func withProcessAddress(address string) processFixtureOption {
+	return func(f *processFixture) {
+		f.config.Address = address
+	}
+}
+
 func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixture {
 	t.Helper()
 	dir := t.TempDir()
-	port := testkit.Port(t)
 	f := &processFixture{
 		t:          t,
 		dir:        dir,
 		dataDir:    filepath.Join(dir, "data"),
 		configPath: filepath.Join(dir, "config.yaml"),
-		port:       port,
-		address:    net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
 	}
 	f.config = processConfig{
 		DataDir:           f.dataDir,
@@ -105,7 +110,6 @@ func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixtu
 		ReconcileInterval: time.Minute,
 		ReconcileGrace:    20 * time.Minute,
 		Retention:         720 * time.Hour,
-		Address:           f.address,
 		WriteTimeout:      5 * time.Minute,
 		DrainTimeout:      10 * time.Second,
 		LogLevel:          "info",
@@ -113,11 +117,47 @@ func newProcessFixture(t testing.TB, opts ...processFixtureOption) *processFixtu
 	for _, opt := range opts {
 		opt(f)
 	}
-	f.dataDir = f.config.DataDir
+	if f.config.Address == "" {
+		f.port = testkit.Port(t)
+		f.config.Address = net.JoinHostPort("127.0.0.1", strconv.Itoa(f.port))
+	}
 	f.address = f.config.Address
+	if f.port == 0 {
+		_, portText, err := net.SplitHostPort(f.address)
+		if err != nil {
+			t.Fatalf("listen address %q: %v", f.address, err)
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil {
+			t.Fatalf("listen port in %q: %v", f.address, err)
+		}
+		f.port = port
+	}
+	f.dataDir = f.config.DataDir
 	f.logPath = filepath.Join(f.dataDir, "logs", "devflow.log")
 	f.writeConfig(t)
+	competeForFixturePort(t, f)
 	return f
+}
+
+// competeForFixturePort occupies the fixture address after setup when a
+// regression test requests a competing listener. An address that is already in
+// use is the expected outcome when the test holds the port it configures.
+func competeForFixturePort(t testing.TB, f *processFixture) {
+	t.Helper()
+	if os.Getenv(competingFixturePortEnv) != "1" {
+		return
+	}
+	holder, err := net.Listen("tcp", f.address)
+	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			t.Logf("competing fixture listener found %s already in use", f.address)
+			return
+		}
+		t.Fatalf("competing listener on %s: %v", f.address, err)
+	}
+	t.Logf("competing listener occupied %s", f.address)
+	t.Cleanup(func() { _ = holder.Close() })
 }
 
 func (f *processFixture) writeConfig(t testing.TB) {
