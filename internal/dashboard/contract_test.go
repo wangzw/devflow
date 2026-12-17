@@ -1,0 +1,156 @@
+package dashboard
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// TestContractPageSamples checks that every page sample decodes strictly into
+// response and serializes back to the same JSON content.
+func TestContractPageSamples(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join("testdata", "page")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading page sample directory: %v", err)
+	}
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		checked++
+		path := filepath.Join(dir, entry.Name())
+		t.Run(entry.Name(), func(t *testing.T) {
+			t.Parallel()
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("%s: reading sample: %v", path, err)
+			}
+			var got response
+			if decodeErr := contractDecodeStrict(data, &got); decodeErr != nil {
+				t.Errorf("%s: strict decode into response type failed: %v", path, decodeErr)
+				return
+			}
+			encoded, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("%s: marshaling response: %v", path, err)
+			}
+			wantValue, err := contractDecodeJSON(data)
+			if err != nil {
+				t.Fatalf("%s: decoding original sample: %v", path, err)
+			}
+			gotValue, err := contractDecodeJSON(encoded)
+			if err != nil {
+				t.Fatalf("%s: decoding marshaled result: %v", path, err)
+			}
+			if diff := contractJSONDiff(wantValue, gotValue, "$"); diff != "" {
+				t.Errorf("%s: content changed after marshaling: %s", path, diff)
+			}
+		})
+	}
+	if checked == 0 {
+		t.Fatalf("no page samples in %s", dir)
+	}
+}
+
+func contractDecodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("trailing content after JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
+func contractDecodeJSON(data []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func contractJSONDiff(want, got any, path string) string {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			return fmt.Sprintf("%s: type differs: was %s, marshaled %s", path, contractJSONValue(want), contractJSONValue(got))
+		}
+		keys := make([]string, 0, len(w)+len(g))
+		seen := make(map[string]bool, len(w)+len(g))
+		for key := range w {
+			keys = append(keys, key)
+			seen[key] = true
+		}
+		for key := range g {
+			if !seen[key] {
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			child := path + "." + key
+			wv, wok := w[key]
+			gv, gok := g[key]
+			if !wok {
+				return fmt.Sprintf("%s: extra field with value %s", child, contractJSONValue(gv))
+			}
+			if !gok {
+				return fmt.Sprintf("%s: missing field, was %s", child, contractJSONValue(wv))
+			}
+			if diff := contractJSONDiff(wv, gv, child); diff != "" {
+				return diff
+			}
+		}
+		return ""
+	case []any:
+		g, ok := got.([]any)
+		if !ok {
+			return fmt.Sprintf("%s: type differs: was %s, marshaled %s", path, contractJSONValue(want), contractJSONValue(got))
+		}
+		if len(w) != len(g) {
+			return fmt.Sprintf("%s: length differs: was %d, marshaled %d", path, len(w), len(g))
+		}
+		for i := range w {
+			if diff := contractJSONDiff(w[i], g[i], fmt.Sprintf("%s[%d]", path, i)); diff != "" {
+				return diff
+			}
+		}
+		return ""
+	default:
+		if !reflect.DeepEqual(want, got) {
+			return fmt.Sprintf("%s: value differs: was %s, marshaled %s", path, contractJSONValue(want), contractJSONValue(got))
+		}
+		return ""
+	}
+}
+
+func contractJSONValue(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(data)
+}
