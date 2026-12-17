@@ -83,7 +83,9 @@ func listenerObserve(endpoint string) gin.HandlerFunc {
 
 func listenerTestModule(fragment, document []byte, ready chan<- struct{}) core.Module {
 	return core.Module{
-		Name:     "listener-test",
+		// The name sorts before host-web so this layer registers before the host
+		// guard; the foreign Host cases fail if the guard moves below StageGuard.
+		Name:     "host-test-listener",
 		Requires: []core.Requirement{{Token: (*speedhttp.Router)(nil)}},
 		Resources: []any{
 			listenerConfigSource{document: document},
