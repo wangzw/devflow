@@ -75,3 +75,11 @@ func (f *fixture) Register(project string) Project {
 	}
 	return projectResult
 }
+
+func drainClockWaiters(t *testing.T, f *fixture) {
+	t.Helper()
+	f.Clock.Advance(24 * time.Hour)
+	if got := f.Clock.Waiters(); got != 0 {
+		t.Fatalf("clock waiters after draining setup timers = %d, want 0", got)
+	}
+}

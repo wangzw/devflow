@@ -45,6 +45,11 @@ type module struct {
 	subscribeMu    sync.Mutex
 	subscribers    map[int]chan struct{}
 	nextSubscriber int
+
+	fetchMu      sync.Mutex
+	fetches      map[ProjectID]*fetchState
+	fetchStopped bool
+	fetchWG      sync.WaitGroup
 }
 
 func newModule(o Options, handle *gorm.DB) *module {
@@ -65,6 +70,7 @@ func newModule(o Options, handle *gorm.DB) *module {
 		pollInterval: o.PollInterval,
 		git:          runner,
 		gh:           client,
+		fetches:      make(map[ProjectID]*fetchState),
 	}
 }
 
@@ -94,6 +100,12 @@ func Module(o Options) core.Module {
 			}
 			m.registerParts()
 			return m, nil
+		},
+		Stop: func(_ context.Context, _ *core.Registry, instance any) error {
+			if m, ok := instance.(*module); ok && m != nil {
+				m.stopFetches()
+			}
+			return nil
 		},
 	}
 }
