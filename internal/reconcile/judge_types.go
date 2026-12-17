@@ -1,0 +1,75 @@
+package reconcile
+
+import (
+	"time"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile/rules"
+)
+
+type candidateKey struct {
+	Kind Kind
+	Key  string // object identity; unique with Kind among rows that have not disappeared
+}
+
+type candidate struct {
+	candidateKey
+	Project external.ProjectID
+	Item    ledger.ItemID
+	Tell    []rules.Role      // recipient roles from the item's current owner and assignee; with zero Item, all item owners in the project
+	Basis   string            // basis without the tip commit; empty means not reported again after dismissal
+	Tips    []string          // only commits-after-submit: tips added after submission, deduplicated and sorted
+	Text    string            // facts only; no session names
+	Sources []external.Source // external sources the check relies on; grace time restarts from their latest recovery to readable
+	Grace   bool              // wait for the full grace time during scheduled checks only; true for the eleven external mismatches, false otherwise
+}
+
+type judgement struct {
+	Found  []candidate
+	Frozen []candidateKey // unanswered checks; an empty Key freezes the whole kind
+}
+
+type reachQuery struct {
+	From    string
+	Commits []string
+}
+
+type reachKey struct{ From, Commit string }
+
+type usualKey struct {
+	Kind ledger.Kind // item kind; never empty
+	From ledger.Event
+	To   string // expect values joined by commas in rule order
+}
+
+type usual struct {
+	Median time.Duration
+	Count  int
+}
+
+type judgeInput struct {
+	Now       time.Time
+	Project   external.Project
+	Facts     external.Facts
+	Target    []external.TargetCommit
+	UnitOf    map[string]ledger.ItemID // unit of each Target commit from ledger.UnitOf; absent means no unit
+	Outages   []external.Outage
+	Gaps      []ledger.Span // periods the service was not running
+	Interval  time.Duration
+	Items     []ledger.Item                          // all items of the project, including ended ones
+	Others    map[ledger.ItemID]ledger.Item          // items of other projects referenced by Deps and their parents; not checked against external state
+	Names     map[external.ProjectID]string          // full names of the projects in Others, for text
+	Events    map[ledger.ItemID][]ledger.EventRecord // includes items in Others
+	Deps      map[ledger.ItemID][]ledger.Dependency
+	Branches  []ledger.RegisteredBranch
+	Pendings  map[ledger.ItemID][]ledger.Span
+	Blocking  map[ledger.ItemID]*ledger.Blocking              // ledger.Blocked results; dependency time limits start from Since
+	Blocked   map[ledger.ItemID]map[ledger.Step][]ledger.Span // ledger.BlockedSpans results; used only to subtract untimed periods
+	Usual     map[usualKey]usual                              // filled by the caller for rules written as multiples; a missing key counts as zero records
+	UsualCI   usual
+	Reach     map[reachKey]bool          // true when Commit is reachable from From; absent means unknown and freezes checks that need it
+	Dismissed map[candidateKey]time.Time // most recent dismissal time, for restarting time limits
+	Rules     *rules.Rules               // nil when there is no valid rules file
+	Recheck   map[ledger.ItemID]bool     // items to check for order and conditions in addition to unfinished items: those changed since the last check and those with previous-mismatch, commit-mismatch or condition-unmet on the list
+}

@@ -1,0 +1,93 @@
+package reconcile
+
+import (
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+// AnomalyID identifies an anomaly. Zero means no anomaly.
+type AnomalyID int64
+
+// Kind identifies the kind of an anomaly.
+type Kind string
+
+// Anomaly kinds.
+const (
+	// KindIssueUnrecorded is an open issue with no recorded item.
+	KindIssueUnrecorded Kind = "issue-unrecorded"
+	// KindIssueClosedEarly is a closed issue whose item has not ended.
+	KindIssueClosedEarly Kind = "issue-closed-early"
+	// KindIssueLeftOpen is an open issue whose item has ended, except for
+	// issue-reopened anomalies.
+	KindIssueLeftOpen Kind = "issue-left-open"
+	// KindRefUnrecorded is a branch, worktree or pull request whose branch is
+	// not the target branch and not registered by a started or boarded event.
+	KindRefUnrecorded Kind = "ref-unrecorded"
+	// KindRefLeftBehind is a finished unit whose registered branch still exists
+	// as a branch, worktree or open pull request.
+	KindRefLeftBehind Kind = "ref-left-behind"
+	// KindCommitsAfterSubmit is a submitted or approved unit whose working
+	// branch has commits after submission or approval.
+	KindCommitsAfterSubmit Kind = "commits-after-submit"
+	// KindBranchMissing is a working branch recorded by an unfinished item that
+	// is absent from the remote and all clones.
+	KindBranchMissing Kind = "branch-missing"
+	// KindLandedCommitMissing is a landed unit's recorded commit absent from the
+	// target branch.
+	KindLandedCommitMissing Kind = "landed-commit-missing"
+	// KindIssueStateMismatch is an unfinished item's open issue whose status
+	// labels do not match the rules.
+	KindIssueStateMismatch Kind = "issue-state-mismatch"
+	// KindIssueReopened is an ended item whose issue is open and was reopened
+	// after the reference time; for landed and completed units and completed
+	// tasks the reference time is earlier than the item's end.
+	KindIssueReopened Kind = "issue-reopened"
+	// KindTargetCommitUnrecorded is a commit that entered the target branch
+	// after registration without belonging to a registered segment or
+	// session-recorded landing.
+	KindTargetCommitUnrecorded Kind = "target-commit-unrecorded"
+
+	// KindDependencyNeverMet is a dependency of an unfinished item that can
+	// never be met.
+	KindDependencyNeverMet Kind = "dependency-never-met"
+	// KindOverdue is an expected event that did not happen within its time
+	// limit.
+	KindOverdue Kind = "overdue"
+	// KindPreviousMismatch is an event whose previous event is not allowed.
+	KindPreviousMismatch Kind = "previous-mismatch"
+	// KindCommitMismatch is an event whose commit does not match its previous
+	// event's commit under a same-commit rule, including a missing commit.
+	KindCommitMismatch Kind = "commit-mismatch"
+	// KindConditionUnmet is an event whose required condition did not hold when
+	// it was recorded and still does not hold now.
+	KindConditionUnmet Kind = "condition-unmet"
+	// KindExternalUnreadable is an external source that cannot be read.
+	KindExternalUnreadable Kind = "external-unreadable"
+	// KindRulesInvalid is a project with an invalid rules file.
+	KindRulesInvalid Kind = "rules-invalid"
+)
+
+// Anomaly is an anomaly found by a reconciliation check.
+type Anomaly struct {
+	ID         AnomalyID           // anomaly ID.
+	Project    external.ProjectID  // project the anomaly belongs to.
+	Kind       Kind                // anomaly kind.
+	Item       *ledger.ItemID      // nil when the anomaly is not about an item.
+	Text       string              // facts only; no session names.
+	Since      time.Time           // first time the mismatch was observed.
+	Recipients []session.SessionID // derived at read time from the affected item's current owner and assignee, or all item owners in the project for project-wide kinds.
+}
+
+// Service is the in-process interface of the reconcile module.
+type Service interface {
+	// Current returns the current anomalies ordered by Since, earliest first.
+	// When item is non-nil it returns only that item's anomalies and ignores
+	// projects; when item is nil it returns all anomalies of projects, or none
+	// when projects is empty.
+	Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
+}
