@@ -294,6 +294,6 @@ flowchart TB
 | 时钟 | 已实现 | `internal/clock`、`internal/testkit/testclock` |
 | 替身与沙箱仓库 | 未实现 | — |
 | 随机组合与故障注入 | 未实现 | — |
-| 规则文件的测试 | 未实现 | — |
+| 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
 | 评测与验收 | 未实现 | — |
