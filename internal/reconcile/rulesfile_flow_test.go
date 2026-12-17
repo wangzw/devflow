@@ -1,0 +1,2151 @@
+package reconcile
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile/rules"
+)
+
+func rfNow() time.Time {
+	return time.Date(2026, 4, 5, 9, 0, 0, 0, time.UTC)
+}
+
+func rfBool(v bool) *bool { return &v }
+
+// rfHistory stores parent links so reachability queries come from a table instead of git.
+type rfHistory struct {
+	next    int
+	parents map[string][]string
+}
+
+func newRFHistory() *rfHistory {
+	return &rfHistory{parents: map[string][]string{}}
+}
+
+func (h *rfHistory) commit(parents ...string) string {
+	h.next++
+	id := fmt.Sprintf("%07x%033x", h.next, 0)
+	h.parents[id] = append([]string(nil), parents...)
+	return id
+}
+
+func (h *rfHistory) reachable(from, commit string) bool {
+	if h == nil || from == "" || commit == "" {
+		return false
+	}
+	seen := map[string]bool{}
+	stack := []string{from}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == "" || seen[cur] {
+			continue
+		}
+		if cur == commit {
+			return true
+		}
+		seen[cur] = true
+		stack = append(stack, h.parents[cur]...)
+	}
+	return false
+}
+
+type rfJudgement struct {
+	External judgement
+	Flow     judgement
+}
+
+func rfFillReach(f *judgeFixture, h *rfHistory) {
+	f.in.Reach = make(map[reachKey]bool)
+	for _, q := range neededReach(f.in) {
+		for _, commit := range q.Commits {
+			f.in.Reach[reachKey{From: q.From, Commit: commit}] = h.reachable(q.From, commit)
+		}
+	}
+}
+
+func rfJudgeAtCurrent(f *judgeFixture, h *rfHistory) rfJudgement {
+	rfFillReach(f, h)
+	return rfJudgement{
+		External: judgeExternal(f.in),
+		Flow:     judgeFlow(f.in),
+	}
+}
+
+func rfNineTenths(d time.Duration) time.Duration {
+	return d * 9 / 10
+}
+
+type rfSpan struct {
+	from time.Time
+	to   time.Time
+}
+
+type rfWindow struct {
+	rule  rules.Within
+	item  ledger.ItemID
+	start time.Time
+	limit time.Duration
+}
+
+func rfEventRule(after string) (ledger.Event, bool) {
+	ev := ledger.Event(after)
+	switch ev {
+	case ledger.EventCreated, ledger.EventDispatched, ledger.EventReplanned,
+		ledger.EventStarted, ledger.EventSubmitted, ledger.EventReturned,
+		ledger.EventApproved, ledger.EventBoarded, ledger.EventUnboarded,
+		ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn,
+		ledger.EventReopened:
+		return ev, true
+	default:
+		return "", false
+	}
+}
+
+func rfBlockedStep(status ledger.Event) (ledger.Step, bool) {
+	switch status {
+	case ledger.EventCreated, ledger.EventDispatched, ledger.EventReturned, ledger.EventReopened:
+		return ledger.StepStart, true
+	case ledger.EventApproved, ledger.EventUnboarded:
+		return ledger.StepBoard, true
+	default:
+		return "", false
+	}
+}
+
+func rfContains(list []string, want string) bool {
+	return slices.Contains(list, want)
+}
+
+func rfEnded(f *judgeFixture, id ledger.ItemID) bool {
+	it, ok := f.itemByID(id)
+	if !ok {
+		return false
+	}
+	if it.Ended {
+		return true
+	}
+	if it.Kind != ledger.KindWorkItem || it.Parent == 0 {
+		return false
+	}
+	parent, ok := f.itemByID(it.Parent)
+	if !ok {
+		return false
+	}
+	if parent.Ended {
+		return true
+	}
+	pevs := f.in.Events[it.Parent]
+	lastReopened := -1
+	for i, e := range pevs {
+		if e.Event == ledger.EventReopened {
+			lastReopened = i
+		}
+	}
+	if lastReopened < 0 {
+		return false
+	}
+	boundary := pevs[lastReopened].ID
+	for _, e := range pevs[lastReopened+1:] {
+		if e.ID < boundary {
+			boundary = e.ID
+		}
+	}
+	var lastStatus ledger.EventID
+	for _, e := range f.in.Events[id] {
+		if e.ChangesStatus {
+			lastStatus = e.ID
+		}
+	}
+	return lastStatus < boundary
+}
+
+func rfTaskUnitsEndedAt(f *judgeFixture, task ledger.ItemID) (time.Time, bool) {
+	var lastEnd time.Time
+	count := 0
+	for _, it := range f.in.Items {
+		if it.Parent != task {
+			continue
+		}
+		count++
+		if !rfEnded(f, it.ID) {
+			return time.Time{}, false
+		}
+		if it.EndedAt.After(lastEnd) {
+			lastEnd = it.EndedAt
+		}
+	}
+	if count == 0 {
+		return time.Time{}, false
+	}
+	var reopenedAt time.Time
+	for _, e := range f.in.Events[task] {
+		if e.Event == ledger.EventReopened {
+			reopenedAt = e.At
+		}
+	}
+	if reopenedAt.After(lastEnd) {
+		return reopenedAt, true
+	}
+	return lastEnd, true
+}
+
+func rfActiveWindows(f *judgeFixture) []rfWindow {
+	r := f.in.Rules
+	if r == nil {
+		return nil
+	}
+	var out []rfWindow
+	for _, wr := range r.Within {
+		limit := rfEffectiveLimit(wr)
+		if limit <= 0 {
+			continue
+		}
+		if wr.After == rules.TargetCIStarted || wr.After == rules.TargetCIFailed {
+			var start time.Time
+			switch wr.After {
+			case rules.TargetCIStarted:
+				if f.in.Facts.CI != nil && !f.in.Facts.CI.StartedAt.IsZero() && f.in.Facts.CI.FinishedAt.IsZero() {
+					start = f.in.Facts.CI.StartedAt
+				}
+			case rules.TargetCIFailed:
+				if f.in.Facts.CIFailure != nil && !f.in.Facts.CIFailingSince.IsZero() {
+					start = f.in.Facts.CIFailingSince
+				}
+			}
+			if !start.IsZero() {
+				out = append(out, rfWindow{rule: wr, start: start, limit: limit})
+			}
+			continue
+		}
+		for i := range f.in.Items {
+			it := f.in.Items[i]
+			if rfEnded(f, it.ID) {
+				continue
+			}
+			if wr.Kind != "" && wr.Kind != it.Kind {
+				continue
+			}
+			var start time.Time
+			active := false
+			switch wr.After {
+			case rules.DependencyWaiting:
+				if it.Kind != ledger.KindUnit && it.Kind != ledger.KindWorkItem {
+					continue
+				}
+				b := f.in.Blocking[it.ID]
+				if b == nil {
+					continue
+				}
+				switch b.Step {
+				case ledger.StepStart:
+					if rfContains(wr.Expect, rules.DependenciesMet) {
+						start = b.Since
+						active = true
+					}
+				case ledger.StepBoard:
+					if rfContains(wr.Expect, rules.BoardDependenciesMet) {
+						start = b.Since
+						active = true
+					}
+				}
+			case rules.ChildrenEnded:
+				if it.Kind != ledger.KindTask {
+					continue
+				}
+				if at, ok := rfTaskUnitsEndedAt(f, it.ID); ok {
+					start = at
+					active = true
+				}
+			default:
+				ev, ok := rfEventRule(wr.After)
+				if !ok {
+					continue
+				}
+				if !ev.AppliesTo(it.Kind) || it.Status != ev {
+					continue
+				}
+				start = it.StepStartedAt
+				if start.IsZero() {
+					continue
+				}
+				active = true
+			}
+			if active && !start.IsZero() {
+				out = append(out, rfWindow{rule: wr, item: it.ID, start: start, limit: limit})
+			}
+		}
+	}
+	return out
+}
+
+func rfWindowSpans(f *judgeFixture, w rfWindow, now time.Time) ([]rfSpan, bool) {
+	var spans []rfSpan
+	paused := false
+	add := func(from, to time.Time) {
+		if from.IsZero() || from.After(now) {
+			return
+		}
+		if to.IsZero() || to.After(now) {
+			paused = true
+		}
+		end := to
+		if end.IsZero() || end.After(now) {
+			end = now
+		}
+		begin := from
+		if begin.Before(w.start) {
+			begin = w.start
+		}
+		if end.After(begin) {
+			spans = append(spans, rfSpan{from: begin, to: end})
+		}
+	}
+	if w.item != 0 {
+		it, ok := f.itemByID(w.item)
+		if ok {
+			for _, s := range f.in.Pendings[w.item] {
+				add(s.From, s.To)
+			}
+			if it.Kind == ledger.KindWorkItem && it.Parent != 0 {
+				for _, s := range f.in.Pendings[it.Parent] {
+					add(s.From, s.To)
+				}
+			}
+			if _, ok := rfEventRule(string(w.rule.After)); ok {
+				if step, ok := rfBlockedStep(it.Status); ok {
+					for _, s := range f.in.Blocked[w.item][step] {
+						add(s.From, s.To)
+					}
+				}
+			}
+		}
+	}
+	needGitHub := strings.HasPrefix(w.rule.After, "target-ci-")
+	needRemote := false
+	for _, e := range w.rule.Expect {
+		if strings.HasPrefix(e, "target-ci-") {
+			needGitHub = true
+		}
+		if e == string(ledger.EventLanded) {
+			needRemote = true
+		}
+	}
+	for _, o := range f.in.Outages {
+		if (needGitHub && o.Source == external.SourceGitHub) || (needRemote && o.Source == external.SourceRemote) {
+			add(o.From, o.To)
+		}
+	}
+	for _, g := range f.in.Gaps {
+		add(g.From, g.To)
+	}
+	return spans, paused
+}
+
+func rfMergeSpanDuration(spans []rfSpan) time.Duration {
+	if len(spans) == 0 {
+		return 0
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].from.Equal(spans[j].from) {
+			return spans[i].to.Before(spans[j].to)
+		}
+		return spans[i].from.Before(spans[j].from)
+	})
+	var total time.Duration
+	cur := spans[0]
+	for _, s := range spans[1:] {
+		if !s.from.After(cur.to) {
+			if s.to.After(cur.to) {
+				cur.to = s.to
+			}
+			continue
+		}
+		total += cur.to.Sub(cur.from)
+		cur = s
+	}
+	total += cur.to.Sub(cur.from)
+	return total
+}
+
+func rfWindowElapsed(f *judgeFixture, w rfWindow, now time.Time) (time.Duration, bool) {
+	spans, paused := rfWindowSpans(f, w, now)
+	elapsed := now.Sub(w.start) - rfMergeSpanDuration(spans)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return elapsed, paused
+}
+
+// rfAdvanceToCurrentLimit moves time to ninety percent of the nearest running limit so
+// timing errors in the judge show up in the clean walk.
+func rfAdvanceToCurrentLimit(t *testing.T, f *judgeFixture) time.Duration {
+	t.Helper()
+	now := f.in.Now
+	var minTo90, minHard time.Duration
+	hasTo90, hasHard := false, false
+	for _, w := range rfActiveWindows(f) {
+		elapsed, paused := rfWindowElapsed(f, w, now)
+		if paused {
+			continue
+		}
+		hard := w.limit - elapsed
+		if hard < 0 {
+			hard = 0
+		}
+		if !hasHard || hard < minHard {
+			minHard = hard
+			hasHard = true
+		}
+		target := rfNineTenths(w.limit)
+		if elapsed < target {
+			d := target - elapsed
+			if !hasTo90 || d < minTo90 {
+				minTo90 = d
+				hasTo90 = true
+			}
+		}
+	}
+	if !hasTo90 || !hasHard || minTo90 <= 0 {
+		return 0
+	}
+	delta := minTo90
+	const safety = time.Minute
+	if minHard <= safety {
+		return 0
+	}
+	if cap := minHard - safety; delta > cap {
+		delta = cap
+	}
+	if delta <= 0 {
+		return 0
+	}
+	f.advance(delta)
+	return delta
+}
+
+func rfShortestActiveLimit(t *testing.T, f *judgeFixture) time.Duration {
+	t.Helper()
+	var shortest time.Duration
+	for _, w := range rfActiveWindows(f) {
+		if shortest == 0 || w.limit < shortest {
+			shortest = w.limit
+		}
+	}
+	if shortest <= 0 {
+		t.Fatalf("no active timing rule at %s", f.in.Now.Format(time.RFC3339))
+	}
+	return shortest
+}
+
+func rfProjectRuleLimit(t *testing.T, r *rules.Rules, after string) time.Duration {
+	t.Helper()
+	for _, w := range r.Within {
+		if w.After == after && (after == rules.TargetCIStarted || after == rules.TargetCIFailed) {
+			return rfEffectiveLimit(w)
+		}
+	}
+	t.Fatalf("project rule after=%q not found", after)
+	return 0
+}
+
+func rfEvaluate(t *testing.T, f *judgeFixture, h *rfHistory) rfJudgement {
+	t.Helper()
+	rfAdvanceToCurrentLimit(t, f)
+	return rfJudgeAtCurrent(f, h)
+}
+
+func rfRequireClean(t *testing.T, label string, j rfJudgement) {
+	t.Helper()
+	if len(j.External.Found) != 0 || len(j.External.Frozen) != 0 {
+		t.Fatalf("%s: judgeExternal Found = %+v, Frozen = %+v, want none", label, j.External.Found, j.External.Frozen)
+	}
+	if len(j.Flow.Found) != 0 || len(j.Flow.Frozen) != 0 {
+		t.Fatalf("%s: judgeFlow Found = %+v, Frozen = %+v, want none", label, j.Flow.Found, j.Flow.Frozen)
+	}
+}
+
+func rfCheckClean(t *testing.T, f *judgeFixture, h *rfHistory, label string) {
+	t.Helper()
+	rfRequireClean(t, label, rfEvaluate(t, f, h))
+}
+
+func rfRequireExternalOnly(t *testing.T, label string, j rfJudgement) []candidate {
+	t.Helper()
+	if len(j.External.Frozen) != 0 {
+		t.Fatalf("%s: judgeExternal Frozen = %+v, want none", label, j.External.Frozen)
+	}
+	if len(j.Flow.Found) != 0 || len(j.Flow.Frozen) != 0 {
+		t.Fatalf("%s: judgeFlow Found = %+v, Frozen = %+v, want none", label, j.Flow.Found, j.Flow.Frozen)
+	}
+	return j.External.Found
+}
+
+func rfRequireSingleFlow(t *testing.T, f *judgeFixture, j rfJudgement, label string, kind Kind, key string, item ledger.ItemID, tell []rules.Role) {
+	t.Helper()
+	if len(j.External.Found) != 0 || len(j.External.Frozen) != 0 {
+		t.Fatalf("%s: judgeExternal Found = %+v, Frozen = %+v, want none", label, j.External.Found, j.External.Frozen)
+	}
+	if len(j.Flow.Frozen) != 0 {
+		t.Fatalf("%s: judgeFlow Frozen = %+v, want none", label, j.Flow.Frozen)
+	}
+	if len(j.Flow.Found) != 1 {
+		t.Fatalf("%s: judgeFlow Found = %+v, want one candidate", label, j.Flow.Found)
+	}
+	c := j.Flow.Found[0]
+	if c.Kind != kind {
+		t.Errorf("%s: candidate Kind = %s, want %s", label, c.Kind, kind)
+	}
+	if c.Key != key {
+		t.Errorf("%s: candidate Key = %q, want %q", label, c.Key, key)
+	}
+	if c.Item != item {
+		t.Errorf("%s: candidate Item = %d, want %d", label, c.Item, item)
+	}
+	if c.Project != f.in.Project.ID {
+		t.Errorf("%s: candidate Project = %d, want %d", label, c.Project, f.in.Project.ID)
+	}
+	if !slices.Equal(c.Tell, tell) {
+		t.Errorf("%s: candidate Tell = %v, want %v", label, c.Tell, tell)
+	}
+}
+
+func rfEventKey(id ledger.EventID) string {
+	return fmt.Sprintf("event/%d", id)
+}
+
+func rfAddIssue(f *judgeFixture, number int, title string, open bool, labels ...string) {
+	f.in.Facts.Issues = append(f.in.Facts.Issues, external.Issue{
+		Number:      number,
+		Title:       title,
+		Open:        open,
+		StateLabels: append([]string(nil), labels...),
+	})
+}
+
+func rfSetIssue(f *judgeFixture, number int, open bool, labels ...string) {
+	for i := range f.in.Facts.Issues {
+		if f.in.Facts.Issues[i].Number == number {
+			f.in.Facts.Issues[i].Open = open
+			f.in.Facts.Issues[i].StateLabels = append([]string(nil), labels...)
+			return
+		}
+	}
+	panic(fmt.Sprintf("rfSetIssue: issue %d not found", number))
+}
+
+func rfNewTask(f *judgeFixture, issue int, title string) ledger.ItemID {
+	id := f.item(ledger.KindTask, 0, issue, title)
+	rfAddIssue(f, issue, title, true)
+	return id
+}
+
+func rfNewUnit(f *judgeFixture, issue int, title string) ledger.ItemID {
+	id := f.item(ledger.KindUnit, 0, issue, title)
+	rfAddIssue(f, issue, title, true)
+	return id
+}
+
+func rfNewUnitUnder(f *judgeFixture, parent ledger.ItemID, issue int, title string) ledger.ItemID {
+	id := f.item(ledger.KindUnit, parent, issue, title)
+	rfAddIssue(f, issue, title, true)
+	return id
+}
+
+func rfSyncUnitIssue(f *judgeFixture, id ledger.ItemID) {
+	it, ok := f.itemByID(id)
+	if !ok || it.Issue == 0 {
+		return
+	}
+	open := true
+	var labels []string
+	switch it.Status {
+	case ledger.EventCreated, ledger.EventDispatched, ledger.EventApproved, ledger.EventBoarded, ledger.EventUnboarded, ledger.EventReopened:
+	case ledger.EventStarted, ledger.EventReturned:
+		labels = []string{"in-progress"}
+	case ledger.EventSubmitted:
+		labels = []string{"needs-acceptance"}
+	case ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn:
+		open = false
+	}
+	rfSetIssue(f, it.Issue, open, labels...)
+}
+
+func rfSetBranch(f *judgeFixture, name, commit string, at time.Time) {
+	var kept []external.Branch
+	for _, b := range f.in.Facts.Branches {
+		if b.Name != name {
+			kept = append(kept, b)
+		}
+	}
+	kept = append(kept, external.Branch{
+		Name:       name,
+		AppearedAt: at,
+		Places: []external.Place{
+			{Remote: true, Commit: commit, ChangedAt: at},
+			{Clone: "/src/app", Commit: commit, ChangedAt: at},
+		},
+	})
+	f.in.Facts.Branches = kept
+}
+
+func rfDeleteBranch(f *judgeFixture, name string) {
+	var kept []external.Branch
+	for _, b := range f.in.Facts.Branches {
+		if b.Name != name {
+			kept = append(kept, b)
+		}
+	}
+	f.in.Facts.Branches = kept
+}
+
+func rfSetWorktree(f *judgeFixture, branch, commit string, at time.Time) {
+	path := "/w/" + branch
+	var kept []external.Worktree
+	for _, wt := range f.in.Facts.Worktrees {
+		if wt.Path != path && wt.Branch != branch {
+			kept = append(kept, wt)
+		}
+	}
+	kept = append(kept, external.Worktree{
+		Path:       path,
+		Clone:      "/src/app",
+		Branch:     branch,
+		Commit:     commit,
+		AppearedAt: at,
+	})
+	f.in.Facts.Worktrees = kept
+}
+
+func rfDeleteWorktree(f *judgeFixture, branch string) {
+	var kept []external.Worktree
+	for _, wt := range f.in.Facts.Worktrees {
+		if wt.Branch != branch {
+			kept = append(kept, wt)
+		}
+	}
+	f.in.Facts.Worktrees = kept
+}
+
+func rfSetPR(f *judgeFixture, number int, branch, commit string, at time.Time) {
+	var kept []external.PullRequest
+	for _, pr := range f.in.Facts.PullRequests {
+		if pr.Number != number && pr.Branch != branch {
+			kept = append(kept, pr)
+		}
+	}
+	kept = append(kept, external.PullRequest{
+		Number:     number,
+		Title:      "PR",
+		Branch:     branch,
+		Commit:     commit,
+		OpenedAt:   at,
+		AppearedAt: at,
+	})
+	f.in.Facts.PullRequests = kept
+}
+
+func rfDeletePR(f *judgeFixture, number int) {
+	var kept []external.PullRequest
+	for _, pr := range f.in.Facts.PullRequests {
+		if pr.Number != number {
+			kept = append(kept, pr)
+		}
+	}
+	f.in.Facts.PullRequests = kept
+}
+
+func rfLandTarget(f *judgeFixture, unit ledger.ItemID, commit, subject string) {
+	f.in.Facts.TargetHead = commit
+	f.in.Target = append(f.in.Target, external.TargetCommit{
+		Commit:  commit,
+		Subject: subject,
+		Author:  "merge-train",
+		SeenAt:  f.in.Now,
+	})
+	if f.in.UnitOf == nil {
+		f.in.UnitOf = make(map[string]ledger.ItemID)
+	}
+	f.in.UnitOf[commit] = unit
+}
+
+type rfWalkOptions struct {
+	omitSubmitLabel bool
+	omitLandCleanup bool
+}
+
+type rfWalkResult struct {
+	faults map[string]rfJudgement
+	unit   ledger.ItemID
+}
+
+// rfWalkthrough follows the normal flow in design-skill.md and returns the judgements of intentionally faulted steps.
+func rfWalkthrough(t *testing.T, opts rfWalkOptions) rfWalkResult {
+	t.Helper()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	h := newRFHistory()
+	base := h.commit()
+	c1 := h.commit(base)
+	c2 := h.commit(base)
+	c3 := h.commit(base)
+	c4 := h.commit(base)
+	c5 := h.commit(base)
+	c6 := h.commit(base)
+	c7 := h.commit(base)
+	c8 := h.commit(base)
+	boardCommit1 := h.commit(base)
+	boardCommit2 := h.commit(base)
+	boardCommit3 := h.commit(base)
+	landCommit := h.commit(base)
+	f.in.Facts.TargetHead = base
+	f.in.UnitOf = make(map[string]ledger.ItemID)
+
+	task := rfNewTask(f, 40, "交付配置校验")
+	unit := rfNewUnitUnder(f, task, 41, "实现配置校验")
+	wi := f.item(ledger.KindWorkItem, unit, 0, "实现校验函数")
+
+	results := make(map[string]rfJudgement)
+	check := func(step string) {
+		j := rfEvaluate(t, f, h)
+		fault := (opts.omitSubmitLabel && step == "submit") || (opts.omitLandCleanup && step == "land")
+		if fault {
+			results[step] = j
+			return
+		}
+		rfRequireClean(t, step, j)
+	}
+
+	check("create task, unit and work item")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSetIssue(f, 40, true, "in-progress")
+	rfSyncUnitIssue(f, unit)
+	check("dispatch")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventReplanned, Note: "调整计划"})
+	check("replan")
+
+	at := f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-41", c1, at)
+	rfSetWorktree(f, "feature/unit-41", c1, at)
+	f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi-41", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/wi-41", c1, at)
+	rfSetWorktree(f, "feature/wi-41", c1, at)
+	rfSyncUnitIssue(f, unit)
+	check("unit started with work item")
+
+	limit := rfShortestActiveLimit(t, f)
+	f.in.Pendings[unit] = []ledger.Span{{From: f.in.Now}}
+	f.advance(rfNineTenths(limit))
+	check("pending question open")
+	f.in.Pendings[unit][0].To = f.in.Now
+	check("pending question resolved")
+
+	f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+	check("work item completed")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c2})
+	if !opts.omitSubmitLabel {
+		rfSyncUnitIssue(f, unit)
+	}
+	rfSetBranch(f, "feature/unit-41", c2, at)
+	rfSetWorktree(f, "feature/unit-41", c2, at)
+	rfSetPR(f, 500, "feature/unit-41", c2, at)
+	check("submit")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-41", c3, at)
+	rfSetWorktree(f, "feature/unit-41", c3, at)
+	rfSetPR(f, 500, "feature/unit-41", c3, at)
+	rfSyncUnitIssue(f, unit)
+	check("self rework after submit")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c3})
+	rfSyncUnitIssue(f, unit)
+	check("resubmit")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventReturned, Commit: c3, Note: "补充测试"})
+	rfSyncUnitIssue(f, unit)
+	check("returned")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41-rework", StartMet: rfBool(true)})
+	rfDeleteBranch(f, "feature/unit-41")
+	rfDeleteWorktree(f, "feature/unit-41")
+	rfDeletePR(f, 500)
+	rfSetBranch(f, "feature/unit-41-rework", c4, at)
+	rfSetWorktree(f, "feature/unit-41-rework", c4, at)
+	rfSetPR(f, 501, "feature/unit-41-rework", c4, at)
+	rfSyncUnitIssue(f, unit)
+	check("rework on a new branch")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c4})
+	rfSyncUnitIssue(f, unit)
+	check("submit after rework")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c4})
+	rfSyncUnitIssue(f, unit)
+	check("approve")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventReturned, Commit: c4, Note: "批准后发现遗漏"})
+	rfSyncUnitIssue(f, unit)
+	check("returned after approval")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41-rework", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-41-rework", c5, at)
+	rfSetWorktree(f, "feature/unit-41-rework", c5, at)
+	rfSetPR(f, 501, "feature/unit-41-rework", c5, at)
+	rfSyncUnitIssue(f, unit)
+	check("rework after approval return")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c5})
+	rfSyncUnitIssue(f, unit)
+	check("submit after approval return")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c5})
+	rfSyncUnitIssue(f, unit)
+	check("approve after approval return")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41-rework", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-41-rework", c6, at)
+	rfSetWorktree(f, "feature/unit-41-rework", c6, at)
+	rfSetPR(f, 501, "feature/unit-41-rework", c6, at)
+	rfSyncUnitIssue(f, unit)
+	check("conflict rework after approval")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c6})
+	rfSyncUnitIssue(f, unit)
+	check("submit after conflict rework")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c6})
+	rfSyncUnitIssue(f, unit)
+	check("approve after conflict rework")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-41", Commit: boardCommit1, Base: base, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/unit-41", boardCommit1, at)
+	rfSyncUnitIssue(f, unit)
+	check("board")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "合并段需要重新构建"})
+	rfDeleteBranch(f, "merge/unit-41")
+	rfSyncUnitIssue(f, unit)
+	check("unboard")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-41", Commit: boardCommit2, Base: base, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/unit-41", boardCommit2, at)
+	rfSyncUnitIssue(f, unit)
+	check("reboard from unboarded")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "要求停下之后返工"})
+	rfDeleteBranch(f, "merge/unit-41")
+	rfSyncUnitIssue(f, unit)
+	check("unboard after reboard")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41-rework", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-41-rework", c7, at)
+	rfSetWorktree(f, "feature/unit-41-rework", c7, at)
+	rfSetPR(f, 501, "feature/unit-41-rework", c7, at)
+	rfSyncUnitIssue(f, unit)
+	check("rework after unboard")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c7})
+	rfSyncUnitIssue(f, unit)
+	check("submit after unboard")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c7})
+	rfSyncUnitIssue(f, unit)
+	check("approve after unboard")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-41", Commit: boardCommit3, Base: base, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/unit-41", boardCommit3, at)
+	rfSyncUnitIssue(f, unit)
+	check("board after unboard rework")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded, Note: "要求停下之后返工"})
+	rfDeleteBranch(f, "merge/unit-41")
+	rfSyncUnitIssue(f, unit)
+	check("unboard again")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventReturned, Commit: c7, Note: "要求停下之后退回"})
+	rfSyncUnitIssue(f, unit)
+	check("returned after unboard")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-41-rework", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-41-rework", c8, at)
+	rfSetWorktree(f, "feature/unit-41-rework", c8, at)
+	rfSetPR(f, 501, "feature/unit-41-rework", c8, at)
+	rfSyncUnitIssue(f, unit)
+	check("rework after unboard return")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c8})
+	rfSyncUnitIssue(f, unit)
+	check("submit after unboard return")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c8})
+	rfSyncUnitIssue(f, unit)
+	check("approve after unboard return")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/unit-41", Commit: landCommit, Base: base, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/unit-41", landCommit, at)
+	rfSyncUnitIssue(f, unit)
+	check("board before land")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: landCommit})
+	rfLandTarget(f, unit, landCommit, "实现配置校验")
+	rfSyncUnitIssue(f, unit)
+	f.in.Recheck[unit] = true
+	if !opts.omitLandCleanup {
+		rfDeleteBranch(f, "feature/unit-41-rework")
+		rfDeleteWorktree(f, "feature/unit-41-rework")
+		rfDeletePR(f, 501)
+		rfDeleteBranch(f, "feature/wi-41")
+		rfDeleteWorktree(f, "feature/wi-41")
+		rfDeleteBranch(f, "merge/unit-41")
+	}
+	check("land")
+	if opts.omitLandCleanup {
+		return rfWalkResult{faults: results, unit: unit}
+	}
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventReopened, Note: "重新开始"})
+	rfSyncUnitIssue(f, unit)
+	check("unit reopened after landed")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+	rfSyncUnitIssue(f, unit)
+	check("reopened unit dispatched")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "不再需要"})
+	rfSyncUnitIssue(f, unit)
+	f.in.Recheck[unit] = true
+	check("reopened unit withdrawn")
+
+	unit2 := rfNewUnitUnder(f, task, 42, "更新使用说明")
+	f.record(unit2, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSyncUnitIssue(f, unit2)
+	check("second unit dispatched")
+
+	at = f.in.Now
+	f.record(unit2, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/unit-42", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/unit-42", base, at)
+	rfSetWorktree(f, "feature/unit-42", base, at)
+	rfSyncUnitIssue(f, unit2)
+	check("second unit started")
+
+	f.record(unit2, ledger.EventRecord{Event: ledger.EventSubmitted, Note: "只修改了使用说明"})
+	rfSyncUnitIssue(f, unit2)
+	check("second unit submitted without commit")
+
+	f.record(unit2, ledger.EventRecord{Event: ledger.EventApproved})
+	rfSyncUnitIssue(f, unit2)
+	check("second unit approved without commit")
+
+	f.record(unit2, ledger.EventRecord{Event: ledger.EventCompleted})
+	rfDeleteBranch(f, "feature/unit-42")
+	rfDeleteWorktree(f, "feature/unit-42")
+	rfSyncUnitIssue(f, unit2)
+	f.in.Recheck[unit2] = true
+	check("second unit completed")
+
+	rfSetIssue(f, 40, true, "needs-acceptance")
+	check("task wrap-up")
+
+	rfSetIssue(f, 40, false)
+	f.record(task, ledger.EventRecord{Event: ledger.EventCompleted, ChildrenEnded: rfBool(true)})
+	f.in.Recheck[task] = true
+	check("task completed")
+
+	at = f.in.Now
+	round1 := &external.CIRound{Commit: landCommit, Attempt: 1, StartedAt: at}
+	f.in.Facts.CI = round1
+	check("target CI started")
+
+	round1.FinishedAt = f.in.Now
+	check("target CI finished")
+	f.advance(rfNineTenths(rfProjectRuleLimit(t, f.in.Rules, rules.TargetCIStarted)))
+	check("target CI stayed finished")
+
+	at = f.in.Now
+	round2 := &external.CIRound{Commit: landCommit, Attempt: 2, StartedAt: at}
+	f.in.Facts.CI = round2
+	check("failing target CI started")
+
+	at = f.in.Now
+	round2.FinishedAt = at
+	round2.Failed = []string{"test"}
+	f.in.Facts.CI = round2
+	f.in.Facts.CIFailure = round2
+	f.in.Facts.CIFailingSince = at
+	check("target CI failed")
+
+	f.in.Facts.CIFailure = nil
+	f.in.Facts.CIFailingSince = time.Time{}
+	at = f.in.Now
+	f.in.Facts.CI = &external.CIRound{Commit: landCommit, Attempt: 3, StartedAt: at, FinishedAt: at}
+	check("target CI recovered")
+	f.advance(rfNineTenths(rfProjectRuleLimit(t, f.in.Rules, rules.TargetCIFailed)))
+	check("target CI stayed recovered")
+
+	f.record(task, ledger.EventRecord{Event: ledger.EventReopened, Note: "继续加一个单元"})
+	rfSetIssue(f, 40, true)
+	f.in.Recheck[task] = true
+	check("task reopened")
+
+	unit3 := rfNewUnitUnder(f, task, 43, "继续完善")
+	f.record(unit3, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSetIssue(f, 40, true, "in-progress")
+	rfSyncUnitIssue(f, unit3)
+	check("task reopened and new unit dispatched")
+
+	return rfWalkResult{faults: results, unit: unit}
+}
+
+func TestRulesFileFlowWalkthrough(t *testing.T) {
+	t.Parallel()
+	if res := rfWalkthrough(t, rfWalkOptions{}); len(res.faults) != 0 {
+		t.Fatalf("faults = %+v, want none", res.faults)
+	}
+}
+
+func TestRulesFileFlowWalkthroughControls(t *testing.T) {
+	t.Parallel()
+
+	t.Run("submit without changing label", func(t *testing.T) {
+		t.Parallel()
+		res := rfWalkthrough(t, rfWalkOptions{omitSubmitLabel: true})
+		result, ok := res.faults["submit"]
+		if !ok || len(res.faults) != 1 {
+			t.Fatalf("fault steps = %+v, want only submit", res.faults)
+		}
+		found := rfRequireExternalOnly(t, "submit control", result)
+		if len(found) != 1 {
+			t.Fatalf("Found = %+v, want one issue-state-mismatch", found)
+		}
+		c := found[0]
+		if c.Kind != KindIssueStateMismatch {
+			t.Errorf("candidate Kind = %s, want issue-state-mismatch", c.Kind)
+		}
+		wantKey := fmt.Sprintf("item/%d/%s", res.unit, ledger.EventSubmitted)
+		if c.Key != wantKey {
+			t.Errorf("candidate Key = %q, want %q", c.Key, wantKey)
+		}
+		if !slices.Equal(c.Tell, []rules.Role{rules.RoleAssignee}) {
+			t.Errorf("candidate Tell = %v, want [assignee]", c.Tell)
+		}
+	})
+
+	t.Run("land without deleting branch", func(t *testing.T) {
+		t.Parallel()
+		res := rfWalkthrough(t, rfWalkOptions{omitLandCleanup: true})
+		result, ok := res.faults["land"]
+		if !ok || len(res.faults) != 1 {
+			t.Fatalf("fault steps = %+v, want only land", res.faults)
+		}
+		found := rfRequireExternalOnly(t, "land control", result)
+		wantKeys := []string{
+			fmt.Sprintf("item/%d/branch/feature/unit-41-rework", res.unit),
+			fmt.Sprintf("item/%d/branch/feature/wi-41", res.unit),
+			fmt.Sprintf("item/%d/branch/merge/unit-41", res.unit),
+		}
+		if len(found) != len(wantKeys) {
+			t.Fatalf("Found = %+v, want %d ref-left-behind candidates", found, len(wantKeys))
+		}
+		gotKeys := make([]string, 0, len(found))
+		for _, c := range found {
+			if c.Kind != KindRefLeftBehind {
+				t.Errorf("candidate Kind = %s, want ref-left-behind: %+v", c.Kind, c)
+			}
+			if c.Item != res.unit {
+				t.Errorf("candidate Item = %d, want %d", c.Item, res.unit)
+			}
+			if !slices.Equal(c.Tell, []rules.Role{rules.RoleAssignee}) {
+				t.Errorf("candidate Tell = %v, want [assignee]", c.Tell)
+			}
+			gotKeys = append(gotKeys, c.Key)
+		}
+		if !slices.Equal(gotKeys, wantKeys) {
+			t.Errorf("candidate keys = %v, want %v", gotKeys, wantKeys)
+		}
+	})
+}
+
+// TestRulesFileFlowDependencies checks start- and board-blocking dependencies, engineer changes and target commits.
+func TestRulesFileFlowDependencies(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	h := newRFHistory()
+	base := h.commit()
+	cBoard := h.commit(base)
+	cPre := h.commit(base)
+	dPre := h.commit(base)
+	dBoardLand := h.commit(dPre)
+	cStart := h.commit(base)
+	dStart := h.commit(dBoardLand)
+	f.in.Facts.TargetHead = base
+	f.in.UnitOf = make(map[string]ledger.ItemID)
+
+	prereq := rfNewUnit(f, 60, "前置单元")
+	boardDep := rfNewUnit(f, 62, "等上车的单元")
+
+	f.record(boardDep, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSyncUnitIssue(f, boardDep)
+	rfCheckClean(t, f, h, "board-blocked unit dispatched")
+
+	at := f.in.Now
+	f.record(boardDep, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/board-dep", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/board-dep", base, at)
+	rfSetWorktree(f, "feature/board-dep", base, at)
+	rfSyncUnitIssue(f, boardDep)
+	rfCheckClean(t, f, h, "board-blocked unit started")
+
+	at = f.in.Now
+	f.record(boardDep, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: cBoard})
+	rfSetBranch(f, "feature/board-dep", cBoard, at)
+	rfSetWorktree(f, "feature/board-dep", cBoard, at)
+	rfSyncUnitIssue(f, boardDep)
+	rfCheckClean(t, f, h, "board-blocked unit submitted")
+
+	at = f.in.Now
+	f.record(boardDep, ledger.EventRecord{Event: ledger.EventApproved, Commit: cBoard})
+	boardDeps := []ledger.Dependency{{On: prereq, Until: ledger.EventLanded, Blocks: ledger.StepBoard, Met: false, Reason: "等前置单元落地"}}
+	f.in.Deps[boardDep] = boardDeps
+	f.in.Blocking[boardDep] = &ledger.Blocking{Step: ledger.StepBoard, Dependencies: append([]ledger.Dependency(nil), boardDeps...), Since: at}
+	f.in.Blocked[boardDep] = map[ledger.Step][]ledger.Span{ledger.StepBoard: {{From: at}}}
+	rfSyncUnitIssue(f, boardDep)
+
+	startDep := rfNewUnit(f, 61, "等批准的单元")
+	f.record(startDep, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	startDeps := []ledger.Dependency{{On: prereq, Until: ledger.EventApproved, Blocks: ledger.StepStart, Met: false, Reason: "等前置单元批准"}}
+	f.in.Deps[startDep] = startDeps
+	f.in.Blocking[startDep] = &ledger.Blocking{Step: ledger.StepStart, Dependencies: append([]ledger.Dependency(nil), startDeps...), Since: at}
+	f.in.Blocked[startDep] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: at}}}
+	rfSyncUnitIssue(f, startDep)
+	rfCheckClean(t, f, h, "board-blocked unit approved and start-blocked unit dispatched")
+
+	f.record(prereq, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	f.record(prereq, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 8})
+	rfSyncUnitIssue(f, prereq)
+	rfCheckClean(t, f, h, "prerequisite dispatched and reassigned")
+
+	at = f.in.Now
+	f.record(prereq, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/prereq", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/prereq", base, at)
+	rfSetWorktree(f, "feature/prereq", base, at)
+	rfSyncUnitIssue(f, prereq)
+	rfCheckClean(t, f, h, "prerequisite started")
+
+	at = f.in.Now
+	f.record(prereq, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: cPre})
+	rfSetBranch(f, "feature/prereq", cPre, at)
+	rfSetWorktree(f, "feature/prereq", cPre, at)
+	rfSyncUnitIssue(f, prereq)
+	rfCheckClean(t, f, h, "prerequisite submitted")
+
+	at = f.in.Now
+	f.record(prereq, ledger.EventRecord{Event: ledger.EventApproved, Commit: cPre})
+	rfSyncUnitIssue(f, prereq)
+	f.in.Deps[startDep][0].Met = true
+	f.in.Blocking[startDep] = nil
+	f.in.Blocked[startDep][ledger.StepStart][0].To = at
+	rfCheckClean(t, f, h, "prerequisite approved and start dependency met")
+
+	at = f.in.Now
+	f.record(startDep, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/start-dep", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/start-dep", base, at)
+	rfSetWorktree(f, "feature/start-dep", base, at)
+	rfSyncUnitIssue(f, startDep)
+	rfCheckClean(t, f, h, "start-blocked unit started")
+
+	at = f.in.Now
+	f.record(prereq, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/prereq", Commit: dPre, Base: base, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/prereq", dPre, at)
+	rfSyncUnitIssue(f, prereq)
+	rfCheckClean(t, f, h, "prerequisite boarded")
+
+	at = f.in.Now
+	f.record(prereq, ledger.EventRecord{Event: ledger.EventLanded, Commit: dPre})
+	rfLandTarget(f, prereq, dPre, "前置单元")
+	rfDeleteBranch(f, "feature/prereq")
+	rfDeleteBranch(f, "merge/prereq")
+	rfDeleteWorktree(f, "feature/prereq")
+	rfSyncUnitIssue(f, prereq)
+	f.in.Recheck[prereq] = true
+	f.in.Deps[boardDep][0].Met = true
+	f.in.Blocking[boardDep] = nil
+	f.in.Blocked[boardDep][ledger.StepBoard][0].To = at
+	rfCheckClean(t, f, h, "prerequisite landed and board dependency met")
+
+	at = f.in.Now
+	f.record(boardDep, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/board-dep", Commit: dBoardLand, Base: dPre, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/board-dep", dBoardLand, at)
+	rfSyncUnitIssue(f, boardDep)
+	rfCheckClean(t, f, h, "board-blocked unit boarded")
+
+	f.record(boardDep, ledger.EventRecord{Event: ledger.EventLanded, Commit: dBoardLand})
+	rfLandTarget(f, boardDep, dBoardLand, "等上车的单元")
+	rfDeleteBranch(f, "feature/board-dep")
+	rfDeleteBranch(f, "merge/board-dep")
+	rfDeleteWorktree(f, "feature/board-dep")
+	rfSyncUnitIssue(f, boardDep)
+	f.in.Recheck[boardDep] = true
+	rfCheckClean(t, f, h, "board-blocked unit landed")
+
+	at = f.in.Now
+	f.record(startDep, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: cStart})
+	rfSetBranch(f, "feature/start-dep", cStart, at)
+	rfSetWorktree(f, "feature/start-dep", cStart, at)
+	rfSyncUnitIssue(f, startDep)
+	rfCheckClean(t, f, h, "start-blocked unit submitted")
+
+	f.record(startDep, ledger.EventRecord{Event: ledger.EventApproved, Commit: cStart})
+	rfSyncUnitIssue(f, startDep)
+	rfCheckClean(t, f, h, "start-blocked unit approved")
+
+	at = f.in.Now
+	f.record(startDep, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/start-dep", Commit: dStart, Base: dBoardLand, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/start-dep", dStart, at)
+	rfSyncUnitIssue(f, startDep)
+	rfCheckClean(t, f, h, "start-blocked unit boarded")
+
+	f.record(startDep, ledger.EventRecord{Event: ledger.EventLanded, Commit: dStart})
+	rfLandTarget(f, startDep, dStart, "等批准的单元")
+	rfDeleteBranch(f, "feature/start-dep")
+	rfDeleteBranch(f, "merge/start-dep")
+	rfDeleteWorktree(f, "feature/start-dep")
+	rfSyncUnitIssue(f, startDep)
+	f.in.Recheck[startDep] = true
+	rfCheckClean(t, f, h, "start-blocked unit landed")
+}
+
+// TestRulesFileFlowWithdrawReopen checks withdrawal with an open work item, cleanup, reopening and redispatch.
+func TestRulesFileFlowWithdrawReopen(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	h := newRFHistory()
+	base := h.commit()
+	c1 := h.commit(base)
+	c2 := h.commit(base)
+	d2 := h.commit(base)
+	f.in.Facts.TargetHead = base
+	f.in.UnitOf = make(map[string]ledger.ItemID)
+	unit := rfNewUnit(f, 71, "撤回后重做的单元")
+	wi := f.item(ledger.KindWorkItem, unit, 0, "实现撤回复用的改动")
+	rfCheckClean(t, f, h, "create unit and work item")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "dispatch")
+
+	at := f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/withdraw-1", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/withdraw-1", base, at)
+	rfSetWorktree(f, "feature/withdraw-1", base, at)
+	f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi-withdraw-1", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/wi-withdraw-1", base, at)
+	rfSetWorktree(f, "feature/wi-withdraw-1", base, at)
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "start with work item branch")
+
+	f.record(wi, ledger.EventRecord{Event: ledger.EventCompleted})
+	rfCheckClean(t, f, h, "work item completed")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c1})
+	rfSetBranch(f, "feature/withdraw-1", c1, at)
+	rfSetWorktree(f, "feature/withdraw-1", c1, at)
+	rfSetPR(f, 701, "feature/withdraw-1", c1, at)
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "submit")
+
+	wi2 := f.item(ledger.KindWorkItem, unit, 0, "随单元一起撤回的工作项")
+	at = f.in.Now
+	f.record(wi2, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/wi-withdraw-2", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/wi-withdraw-2", base, at)
+	rfSetWorktree(f, "feature/wi-withdraw-2", base, at)
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "不再需要这项改动"})
+	f.record(wi2, ledger.EventRecord{Event: ledger.EventWithdrawn, Note: "随单元一起撤回"})
+	rfDeleteBranch(f, "feature/withdraw-1")
+	rfDeleteBranch(f, "feature/wi-withdraw-1")
+	rfDeleteBranch(f, "feature/wi-withdraw-2")
+	rfDeleteWorktree(f, "feature/withdraw-1")
+	rfDeleteWorktree(f, "feature/wi-withdraw-1")
+	rfDeleteWorktree(f, "feature/wi-withdraw-2")
+	rfDeletePR(f, 701)
+	rfSyncUnitIssue(f, unit)
+	f.in.Recheck[unit] = true
+	rfCheckClean(t, f, h, "withdraw with work item and clean up")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventReopened, Note: "重新开始"})
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "reopen")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "redispatch")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/withdraw-2", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/withdraw-2", base, at)
+	rfSetWorktree(f, "feature/withdraw-2", base, at)
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "start again")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c2})
+	rfSetBranch(f, "feature/withdraw-2", c2, at)
+	rfSetWorktree(f, "feature/withdraw-2", c2, at)
+	rfSetPR(f, 702, "feature/withdraw-2", c2, at)
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "submit again")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c2})
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "approve again")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventBoarded, Branch: "merge/withdraw", Commit: d2, Base: base, BoardMet: rfBool(true)})
+	rfSetBranch(f, "merge/withdraw", d2, at)
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "board again")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: d2})
+	rfLandTarget(f, unit, d2, "撤回后重做的单元")
+	rfDeleteBranch(f, "feature/withdraw-2")
+	rfDeleteBranch(f, "merge/withdraw")
+	rfDeleteWorktree(f, "feature/withdraw-2")
+	rfDeletePR(f, 702)
+	rfSyncUnitIssue(f, unit)
+	f.in.Recheck[unit] = true
+	rfCheckClean(t, f, h, "land again")
+}
+
+// TestRulesFileFlowTargetCI checks the target branch CI limits from start to finish and failure to recovery.
+func TestRulesFileFlowTargetCI(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	r := loadRulesFile(t)
+	f.in.Rules = r
+	h := newRFHistory()
+	base := h.commit()
+	f.in.Facts.TargetHead = base
+	f.in.UnitOf = make(map[string]ledger.ItemID)
+	rfCheckClean(t, f, h, "before CI")
+
+	at := f.in.Now
+	round := &external.CIRound{Commit: base, Attempt: 1, StartedAt: at}
+	f.in.Facts.CI = round
+	rfCheckClean(t, f, h, "CI started")
+
+	round.FinishedAt = f.in.Now
+	rfCheckClean(t, f, h, "CI finished")
+	f.advance(rfNineTenths(rfProjectRuleLimit(t, r, rules.TargetCIStarted)))
+	rfCheckClean(t, f, h, "CI stayed finished")
+
+	at = f.in.Now
+	failing := &external.CIRound{Commit: base, Attempt: 2, StartedAt: at}
+	f.in.Facts.CI = failing
+	rfCheckClean(t, f, h, "failing CI started")
+
+	at = f.in.Now
+	failing.FinishedAt = at
+	failing.Failed = []string{"test"}
+	f.in.Facts.CIFailure = failing
+	f.in.Facts.CIFailingSince = at
+	rfCheckClean(t, f, h, "CI failed")
+
+	at = f.in.Now
+	f.in.Facts.CIFailure = nil
+	f.in.Facts.CIFailingSince = time.Time{}
+	f.in.Facts.CI = &external.CIRound{Commit: base, Attempt: 3, StartedAt: at, FinishedAt: at}
+	rfCheckClean(t, f, h, "CI recovered")
+	f.advance(rfNineTenths(rfProjectRuleLimit(t, r, rules.TargetCIFailed)))
+	rfCheckClean(t, f, h, "CI stayed recovered")
+}
+
+// TestRulesFileFlowBackfill checks a boarded event backfilled after the merge train already landed the segment.
+func TestRulesFileFlowBackfill(t *testing.T) {
+	t.Parallel()
+	f := newJudgeFixture(rfNow())
+	f.in.Rules = loadRulesFile(t)
+	h := newRFHistory()
+	base := h.commit()
+	c1 := h.commit(base)
+	landCommit := h.commit(c1)
+	f.in.Facts.TargetHead = base
+	f.in.UnitOf = make(map[string]ledger.ItemID)
+	unit := rfNewUnit(f, 81, "补登上车的单元")
+	rfCheckClean(t, f, h, "create unit")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "dispatch")
+
+	at := f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Branch: "feature/backfill", StartMet: rfBool(true)})
+	rfSetBranch(f, "feature/backfill", c1, at)
+	rfSetWorktree(f, "feature/backfill", c1, at)
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "start")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: c1})
+	rfSetBranch(f, "feature/backfill", c1, at)
+	rfSetWorktree(f, "feature/backfill", c1, at)
+	rfSetPR(f, 801, "feature/backfill", c1, at)
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "submit")
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventApproved, Commit: c1})
+	rfSyncUnitIssue(f, unit)
+	rfCheckClean(t, f, h, "approve")
+
+	at = f.in.Now
+	f.record(unit, ledger.EventRecord{
+		Event:      ledger.EventBoarded,
+		Branch:     "merge/backfill",
+		Commit:     landCommit,
+		Base:       base,
+		Backfilled: true,
+	})
+	rfSetBranch(f, "merge/backfill", landCommit, at)
+	rfSyncUnitIssue(f, unit)
+
+	f.record(unit, ledger.EventRecord{Event: ledger.EventLanded, Commit: landCommit})
+	rfLandTarget(f, unit, landCommit, "补登上车的单元")
+	rfDeleteBranch(f, "feature/backfill")
+	rfDeleteBranch(f, "merge/backfill")
+	rfDeleteWorktree(f, "feature/backfill")
+	rfDeletePR(f, 801)
+	rfSyncUnitIssue(f, unit)
+	f.in.Recheck[unit] = true
+	rfCheckClean(t, f, h, "landed with backfilled boarding")
+}
+
+func rfEffectiveLimit(r rules.Within) time.Duration {
+	if r.Limit.Fixed > 0 {
+		return r.Limit.Fixed
+	}
+	return r.Limit.AtLeast
+}
+
+type rfOverdueWant struct {
+	rule rules.Within
+	item ledger.ItemID
+}
+
+func rfRequireOverdue(t *testing.T, f *judgeFixture, label string, expected []rfOverdueWant) {
+	t.Helper()
+	j := rfJudgeAtCurrent(f, nil)
+	if len(j.External.Found) != 0 || len(j.External.Frozen) != 0 {
+		t.Fatalf("%s: judgeExternal Found = %+v, Frozen = %+v, want none", label, j.External.Found, j.External.Frozen)
+	}
+	if len(j.Flow.Frozen) != 0 {
+		t.Fatalf("%s: judgeFlow Frozen = %+v, want none", label, j.Flow.Frozen)
+	}
+	want := make(map[string]rfOverdueWant, len(expected))
+	for _, e := range expected {
+		key := timingKey(e.rule, e.item)
+		if _, ok := want[key]; ok {
+			t.Fatalf("%s: duplicate expected key %q", label, key)
+		}
+		want[key] = e
+	}
+	if len(j.Flow.Found) != len(want) {
+		t.Fatalf("%s: judgeFlow Found = %+v, want %d overdue candidates", label, j.Flow.Found, len(want))
+	}
+	for _, c := range j.Flow.Found {
+		if c.Kind != KindOverdue {
+			t.Errorf("%s: candidate Kind = %s, want overdue", label, c.Kind)
+		}
+		e, ok := want[c.Key]
+		if !ok {
+			t.Errorf("%s: unexpected candidate %s %q: %+v", label, c.Kind, c.Key, c)
+			continue
+		}
+		if c.Project != f.in.Project.ID {
+			t.Errorf("%s: candidate Project = %d, want %d", label, c.Project, f.in.Project.ID)
+		}
+		if c.Item != e.item {
+			t.Errorf("%s: candidate Item = %d, want %d", label, c.Item, e.item)
+		}
+		if !slices.Equal(c.Tell, e.rule.Tell) {
+			t.Errorf("%s: candidate Tell = %v, want %v", label, c.Tell, e.rule.Tell)
+		}
+		delete(want, c.Key)
+	}
+	if len(want) != 0 {
+		t.Fatalf("%s: missing overdue candidates %v", label, want)
+	}
+}
+
+func rfVerifyOverdue(t *testing.T, r *rules.Rules, want withinWant, setup func(*judgeFixture) ledger.ItemID) {
+	t.Helper()
+	baseRule := r.Within[mustFindWithin(t, r, want)]
+	limit := rfEffectiveLimit(baseRule)
+	if limit <= 0 {
+		t.Fatalf("rule after=%s effective limit = %v, want positive", want.after, limit)
+	}
+	newCase := func() (*judgeFixture, ledger.ItemID) {
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		return f, setup(f)
+	}
+
+	fExact, _ := newCase()
+	fExact.advance(limit)
+	rfRequireClean(t, want.after+" at limit", rfJudgeAtCurrent(fExact, nil))
+
+	fOver, item := newCase()
+	fOver.advance(limit + time.Minute)
+	rfRequireOverdue(t, fOver, want.after+" limit+1m", []rfOverdueWant{{rule: baseRule, item: item}})
+
+	if !needsDoubleWithinWant(want) {
+		return
+	}
+	doubleRule := r.Within[mustFindWithin(t, r, withinWant{
+		after:  want.after,
+		kinds:  want.kinds,
+		expect: want.expect,
+		tell:   []rules.Role{oppositeRole(want.tell[0])},
+	})]
+	twice := 2 * limit
+
+	fTwice, item := newCase()
+	fTwice.advance(twice)
+	rfRequireOverdue(t, fTwice, want.after+" at twice limit", []rfOverdueWant{{rule: baseRule, item: item}})
+
+	fOverTwice, item := newCase()
+	fOverTwice.advance(twice + time.Minute)
+	rfRequireOverdue(t, fOverTwice, want.after+" twice limit+1m", []rfOverdueWant{
+		{rule: baseRule, item: item},
+		{rule: doubleRule, item: item},
+	})
+}
+
+func rfSetupOverdue(t *testing.T, f *judgeFixture, want withinWant) ledger.ItemID {
+	t.Helper()
+	kind := ledger.Kind("")
+	if len(want.kinds) == 1 {
+		kind = want.kinds[0]
+	}
+	switch want.after + "/" + string(kind) {
+	case "created/unit":
+		return rfNewUnit(f, 101, "新建单元")
+	case "reopened/unit":
+		u := rfNewUnit(f, 102, "重新开始的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventWithdrawn})
+		rfSyncUnitIssue(f, u)
+		f.record(u, ledger.EventRecord{Event: ledger.EventReopened})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "dispatched/unit":
+		u := rfNewUnit(f, 103, "已派发的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "started/unit":
+		u := rfNewUnit(f, 104, "进行中的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "started/work-item":
+		u := rfNewUnit(f, 105, "所属单元")
+		wi := f.item(ledger.KindWorkItem, u, 0, "工作项")
+		f.record(wi, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		rfSyncUnitIssue(f, u)
+		return wi
+	case "submitted/unit":
+		u := rfNewUnit(f, 106, "已送审的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "returned/unit":
+		u := rfNewUnit(f, 107, "已退回的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted})
+		f.record(u, ledger.EventRecord{Event: ledger.EventReturned})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "approved/unit":
+		u := rfNewUnit(f, 108, "已批准的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted})
+		f.record(u, ledger.EventRecord{Event: ledger.EventApproved})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "boarded/unit":
+		u := rfNewUnit(f, 109, "已上车的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted})
+		f.record(u, ledger.EventRecord{Event: ledger.EventApproved})
+		f.record(u, ledger.EventRecord{Event: ledger.EventBoarded, BoardMet: rfBool(true)})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "unboarded/unit":
+		u := rfNewUnit(f, 110, "已下车的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted})
+		f.record(u, ledger.EventRecord{Event: ledger.EventApproved})
+		f.record(u, ledger.EventRecord{Event: ledger.EventBoarded, BoardMet: rfBool(true)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventUnboarded})
+		rfSyncUnitIssue(f, u)
+		return u
+	case "children-ended/task":
+		task := rfNewTask(f, 111, "待收尾的任务")
+		u := rfNewUnitUnder(f, task, 112, "结束的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventWithdrawn})
+		rfSyncUnitIssue(f, u)
+		return task
+	case "target-ci-started/":
+		f.in.Facts.CI = &external.CIRound{Commit: "abcdef1234567890abcdef1234567890abcdef12", Attempt: 1, StartedAt: f.in.Now}
+		return 0
+	case "target-ci-failed/":
+		at := f.in.Now
+		round := &external.CIRound{Commit: "abcdef1234567890abcdef1234567890abcdef12", Attempt: 1, StartedAt: at, FinishedAt: at, Failed: []string{"test"}}
+		f.in.Facts.CI = round
+		f.in.Facts.CIFailure = round
+		f.in.Facts.CIFailingSince = at
+		return 0
+	default:
+		t.Fatalf("rfSetupOverdue: unsupported rule after=%q kind=%q", want.after, kind)
+		return 0
+	}
+}
+
+func rfSetupDependencyStart(f *judgeFixture) ledger.ItemID {
+	dep := rfNewUnit(f, 113, "前置单元")
+	f.record(dep, ledger.EventRecord{Event: ledger.EventWithdrawn})
+	rfSyncUnitIssue(f, dep)
+	u := rfNewUnit(f, 114, "等待开工依赖的单元")
+	at := f.in.Now
+	deps := []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: false, Reason: "等前置落地"}}
+	f.in.Deps[u] = deps
+	f.in.Blocking[u] = &ledger.Blocking{Step: ledger.StepStart, Dependencies: append([]ledger.Dependency(nil), deps...), Since: at}
+	f.in.Blocked[u] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: at}}}
+	return u
+}
+
+func rfSetupDependencyBoard(f *judgeFixture) ledger.ItemID {
+	dep := rfNewUnit(f, 115, "前置单元")
+	f.record(dep, ledger.EventRecord{Event: ledger.EventWithdrawn})
+	rfSyncUnitIssue(f, dep)
+	u := rfNewUnit(f, 116, "等待上车依赖的单元")
+	f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+	f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+	f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted})
+	f.record(u, ledger.EventRecord{Event: ledger.EventApproved})
+	rfSyncUnitIssue(f, u)
+	at := f.in.Now
+	deps := []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepBoard, Met: false, Reason: "等前置落地"}}
+	f.in.Deps[u] = deps
+	f.in.Blocking[u] = &ledger.Blocking{Step: ledger.StepBoard, Dependencies: append([]ledger.Dependency(nil), deps...), Since: at}
+	f.in.Blocked[u] = map[ledger.Step][]ledger.Span{ledger.StepBoard: {{From: at}}}
+	return u
+}
+
+func rfWithinName(w withinWant) string {
+	name := w.after
+	if len(w.kinds) > 0 {
+		name += "-" + string(w.kinds[0])
+	}
+	if len(w.tell) == 1 {
+		name += "-" + string(w.tell[0])
+	} else {
+		name += "-paired"
+	}
+	return name
+}
+
+// TestRulesFileFlowOverdue checks REQ-workflow-033 and REQ-workflow-034 for every row of the table.
+func TestRulesFileFlowOverdue(t *testing.T) {
+	t.Parallel()
+	r := loadRulesFile(t)
+	for _, want := range withinTable {
+		want := want
+		if want.after == rules.DependencyWaiting {
+			t.Run(rfWithinName(want), func(t *testing.T) {
+				t.Parallel()
+				t.Run("start", func(t *testing.T) {
+					t.Parallel()
+					rfVerifyOverdue(t, r, want, rfSetupDependencyStart)
+				})
+				t.Run("board", func(t *testing.T) {
+					t.Parallel()
+					rfVerifyOverdue(t, r, want, rfSetupDependencyBoard)
+				})
+			})
+			continue
+		}
+		t.Run(rfWithinName(want), func(t *testing.T) {
+			t.Parallel()
+			rfVerifyOverdue(t, r, want, func(f *judgeFixture) ledger.ItemID {
+				return rfSetupOverdue(t, f, want)
+			})
+		})
+	}
+}
+
+type rfOrderCase struct {
+	name     string
+	event    ledger.Event
+	expected Kind
+	recheck  bool
+	tell     []rules.Role
+	build    func(*judgeFixture) (ledger.ItemID, ledger.EventID)
+}
+
+func rfUnitWithEvents(f *judgeFixture, issue int, title string, events ...ledger.EventRecord) (ledger.ItemID, ledger.EventID) {
+	id := rfNewUnit(f, issue, title)
+	var last ledger.EventID
+	for _, e := range events {
+		last = f.record(id, e)
+	}
+	rfSyncUnitIssue(f, id)
+	return id, last
+}
+
+// TestRulesFileFlowOrder checks REQ-workflow-035 for every row and the two extra invalid orders.
+func TestRulesFileFlowOrder(t *testing.T) {
+	t.Parallel()
+	r := loadRulesFile(t)
+	pair := []rules.Role{rules.RoleOwner, rules.RoleAssignee}
+	cases := []rfOrderCase{
+		{
+			name:     "started after boarded",
+			event:    ledger.EventStarted,
+			expected: KindPreviousMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 101, "开工的前一件事",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventBoarded, Commit: "bbbbbbb", BoardMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+				)
+			},
+		},
+		{
+			name:     "submitted after returned",
+			event:    ledger.EventSubmitted,
+			expected: KindPreviousMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 102, "送审的前一件事",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventReturned, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "bbbbbbb"},
+				)
+			},
+		},
+		{
+			name:     "approved after started",
+			event:    ledger.EventApproved,
+			expected: KindPreviousMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 103, "批准的前一件事",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"},
+				)
+			},
+		},
+		{
+			name:     "approved different commit",
+			event:    ledger.EventApproved,
+			expected: KindCommitMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 111, "批准提交不同",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventApproved, Commit: "bbbbbbb"},
+				)
+			},
+		},
+		{
+			name:     "returned after started",
+			event:    ledger.EventReturned,
+			expected: KindPreviousMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 104, "退回的前一件事",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventReturned},
+				)
+			},
+		},
+		{
+			name:     "boarded after submitted",
+			event:    ledger.EventBoarded,
+			expected: KindPreviousMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 105, "上车的前一件事",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventBoarded, Commit: "bbbbbbb", BoardMet: rfBool(true)},
+				)
+			},
+		},
+		{
+			name:     "landed after approved",
+			event:    ledger.EventLanded,
+			expected: KindPreviousMismatch,
+			recheck:  true,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 106, "落地的前一件事",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventLanded},
+				)
+			},
+		},
+		{
+			name:     "completed after submitted",
+			event:    ledger.EventCompleted,
+			expected: KindPreviousMismatch,
+			recheck:  true,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 107, "完成的前一件事",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventCompleted},
+				)
+			},
+		},
+		{
+			name:     "returned after boarded without unboarding",
+			event:    ledger.EventReturned,
+			expected: KindPreviousMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 108, "上车后退回",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"},
+					ledger.EventRecord{Event: ledger.EventBoarded, Commit: "bbbbbbb", BoardMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventReturned},
+				)
+			},
+		},
+		{
+			name:     "started after reopened without dispatch",
+			event:    ledger.EventStarted,
+			expected: KindPreviousMismatch,
+			tell:     pair,
+			build: func(f *judgeFixture) (ledger.ItemID, ledger.EventID) {
+				return rfUnitWithEvents(f, 109, "重新开始后开工",
+					ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+					ledger.EventRecord{Event: ledger.EventWithdrawn},
+					ledger.EventRecord{Event: ledger.EventReopened},
+					ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)},
+				)
+			},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(rfNow())
+			f.in.Rules = r
+			item, eventID := tc.build(f)
+			if tc.recheck {
+				f.in.Recheck[item] = true
+			}
+			j := rfEvaluate(t, f, nil)
+			rfRequireSingleFlow(t, f, j, tc.name, tc.expected, rfEventKey(eventID), item, tc.tell)
+		})
+	}
+}
+
+// TestRulesFileFlowConditions checks REQ-workflow-036 for the three required conditions.
+func TestRulesFileFlowConditions(t *testing.T) {
+	t.Parallel()
+	r := loadRulesFile(t)
+	pair := []rules.Role{rules.RoleOwner, rules.RoleAssignee}
+
+	t.Run("start dependencies unmet", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		dep := rfNewUnit(f, 201, "前置单元")
+		u := rfNewUnit(f, 202, "开工条件不满足的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		started := f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(false)})
+		f.in.Deps[u] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepStart, Met: false, Reason: "等前置落地"}}
+		rfSyncUnitIssue(f, u)
+		j := rfEvaluate(t, f, nil)
+		rfRequireSingleFlow(t, f, j, "start dependencies unmet", KindConditionUnmet, rfEventKey(started), u, pair)
+	})
+
+	t.Run("board dependencies unmet", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		dep := rfNewUnit(f, 203, "前置单元")
+		u := rfNewUnit(f, 204, "上车条件不满足的单元")
+		f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+		f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+		f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
+		f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"})
+		boarded := f.record(u, ledger.EventRecord{Event: ledger.EventBoarded, Commit: "bbbbbbb", BoardMet: rfBool(false)})
+		f.in.Deps[u] = []ledger.Dependency{{On: dep, Until: ledger.EventLanded, Blocks: ledger.StepBoard, Met: false, Reason: "等前置落地"}}
+		rfSyncUnitIssue(f, u)
+		j := rfEvaluate(t, f, nil)
+		rfRequireSingleFlow(t, f, j, "board dependencies unmet", KindConditionUnmet, rfEventKey(boarded), u, pair)
+	})
+
+	t.Run("task children not ended", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(rfNow())
+		f.in.Rules = r
+		task := rfNewTask(f, 205, "未收尾的任务")
+		u := rfNewUnitUnder(f, task, 206, "未结束的单元")
+		rfSyncUnitIssue(f, u)
+		completed := f.record(task, ledger.EventRecord{Event: ledger.EventCompleted, ChildrenEnded: rfBool(false)})
+		f.in.Recheck[task] = true
+		rfSetIssue(f, 205, false)
+		j := rfEvaluate(t, f, nil)
+		rfRequireSingleFlow(t, f, j, "task children not ended", KindConditionUnmet, rfEventKey(completed), task, pair)
+	})
+}
+
+type rfIssueStateCase struct {
+	name  string
+	event string
+	tell  []rules.Role
+	build func(*judgeFixture) ledger.ItemID
+}
+
+// TestRulesFileFlowIssueState checks REQ-workflow-037 for every issue-state rule and its recorded recipient.
+func TestRulesFileFlowIssueState(t *testing.T) {
+	t.Parallel()
+	owner := []rules.Role{rules.RoleOwner}
+	assignee := []rules.Role{rules.RoleAssignee}
+	cases := []rfIssueStateCase{
+		{
+			name:  "created unit",
+			event: string(ledger.EventCreated),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 401, "新建的单元")
+				rfSetIssue(f, 401, true, "in-progress")
+				return u
+			},
+		},
+		{
+			name:  "dispatched unit",
+			event: string(ledger.EventDispatched),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 402, "已派发的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				rfSetIssue(f, 402, true, "in-progress")
+				return u
+			},
+		},
+		{
+			name:  "started unit",
+			event: string(ledger.EventStarted),
+			tell:  assignee,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 403, "进行中的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+				rfSetIssue(f, 403, true, "needs-acceptance")
+				return u
+			},
+		},
+		{
+			name:  "submitted unit",
+			event: string(ledger.EventSubmitted),
+			tell:  assignee,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 404, "已送审的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+				f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
+				rfSetIssue(f, 404, true, "in-progress")
+				return u
+			},
+		},
+		{
+			name:  "returned unit",
+			event: string(ledger.EventReturned),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 405, "已退回的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+				f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
+				f.record(u, ledger.EventRecord{Event: ledger.EventReturned, Commit: "aaaaaaa"})
+				rfSetIssue(f, 405, true, "needs-acceptance")
+				return u
+			},
+		},
+		{
+			name:  "approved unit",
+			event: string(ledger.EventApproved),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 406, "已批准的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+				f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
+				f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"})
+				rfSetIssue(f, 406, true, "in-progress")
+				return u
+			},
+		},
+		{
+			name:  "boarded unit",
+			event: string(ledger.EventBoarded),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 407, "已上车的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+				f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
+				f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"})
+				f.record(u, ledger.EventRecord{Event: ledger.EventBoarded, Commit: "bbbbbbb", BoardMet: rfBool(true)})
+				rfSetIssue(f, 407, true, "in-progress")
+				return u
+			},
+		},
+		{
+			name:  "unboarded unit",
+			event: string(ledger.EventUnboarded),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 408, "已下车的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				f.record(u, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})
+				f.record(u, ledger.EventRecord{Event: ledger.EventSubmitted, Commit: "aaaaaaa"})
+				f.record(u, ledger.EventRecord{Event: ledger.EventApproved, Commit: "aaaaaaa"})
+				f.record(u, ledger.EventRecord{Event: ledger.EventBoarded, Commit: "bbbbbbb", BoardMet: rfBool(true)})
+				f.record(u, ledger.EventRecord{Event: ledger.EventUnboarded})
+				rfSetIssue(f, 408, true, "in-progress")
+				return u
+			},
+		},
+		{
+			name:  "reopened unit",
+			event: string(ledger.EventReopened),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				u := rfNewUnit(f, 409, "重新开始的单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventWithdrawn})
+				f.record(u, ledger.EventRecord{Event: ledger.EventReopened})
+				rfSetIssue(f, 409, true, "in-progress")
+				return u
+			},
+		},
+		{
+			name:  "created task",
+			event: string(ledger.EventCreated),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				task := rfNewTask(f, 410, "新建的任务")
+				rfSetIssue(f, 410, true, "in-progress")
+				return task
+			},
+		},
+		{
+			name:  "reopened task",
+			event: string(ledger.EventReopened),
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				task := rfNewTask(f, 411, "重新开始的任务")
+				f.record(task, ledger.EventRecord{Event: ledger.EventWithdrawn})
+				f.record(task, ledger.EventRecord{Event: ledger.EventReopened})
+				rfSetIssue(f, 411, true, "in-progress")
+				return task
+			},
+		},
+		{
+			name:  "unit dispatched task",
+			event: rules.UnitDispatched,
+			tell:  owner,
+			build: func(f *judgeFixture) ledger.ItemID {
+				task := rfNewTask(f, 412, "派发过单元的任务")
+				u := f.item(ledger.KindUnit, task, 0, "子单元")
+				f.record(u, ledger.EventRecord{Event: ledger.EventDispatched, Assignee: 7})
+				rfSetIssue(f, 412, true, "needs-info")
+				return task
+			},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(rfNow())
+			f.in.Rules = loadRulesFile(t)
+			item := tc.build(f)
+			j := rfJudgeAtCurrent(f, nil)
+			found := rfRequireExternalOnly(t, tc.name, j)
+			if len(found) != 1 {
+				t.Fatalf("%s: Found = %+v, want one issue-state-mismatch", tc.name, found)
+			}
+			c := found[0]
+			if c.Kind != KindIssueStateMismatch {
+				t.Errorf("%s: candidate Kind = %s, want issue-state-mismatch", tc.name, c.Kind)
+			}
+			wantKey := fmt.Sprintf("item/%d/%s", item, tc.event)
+			if c.Key != wantKey {
+				t.Errorf("%s: candidate Key = %q, want %q", tc.name, c.Key, wantKey)
+			}
+			if c.Project != f.in.Project.ID || c.Item != item {
+				t.Errorf("%s: candidate project/item = %d/%d, want %d/%d", tc.name, c.Project, c.Item, f.in.Project.ID, item)
+			}
+			if !slices.Equal(c.Tell, tc.tell) {
+				t.Errorf("%s: candidate Tell = %v, want %v", tc.name, c.Tell, tc.tell)
+			}
+		})
+	}
+}
