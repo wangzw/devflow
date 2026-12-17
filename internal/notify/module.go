@@ -11,8 +11,10 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
+	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/log"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -22,6 +24,8 @@ import (
 
 // ModuleName is the name of the notify module in the speed registry.
 const ModuleName = "notify"
+
+const apiEndpoint = "api"
 
 // Options configures the notify module.
 type Options struct {
@@ -46,6 +50,7 @@ func Module(o Options) core.Module {
 		Name: ModuleName,
 		Requires: []core.Requirement{
 			{Token: (*db.Database)(nil)},
+			{Token: (*speedhttp.Router)(nil)},
 			{Token: (*external.Service)(nil)},
 			{Token: (*session.Service)(nil)},
 			{Token: (*ledger.Service)(nil)},
@@ -55,9 +60,35 @@ func Module(o Options) core.Module {
 			{Token: (*Service)(nil)},
 			{Token: (*worker.Idler)(nil)},
 		},
-		Resources: []any{db.Migrations{FS: migrationFS()}},
+		Resources: []any{
+			db.Migrations{FS: migrationFS()},
+			speedhttp.Operations{notifyListOperation},
+			speedhttp.Spec{
+				Endpoint: apiEndpoint,
+				Prefix:   "api",
+				Version:  "v1",
+				Document: notifyListDocument,
+			},
+		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			return newModule(o, reg)
+		},
+		Init: func(_ context.Context, reg *core.Registry, instance any) error {
+			m, ok := instance.(*module)
+			if !ok || m == nil {
+				return nil
+			}
+			router, err := core.Resolve[speedhttp.Router](reg)
+			if err != nil {
+				return err
+			}
+			endpoint, err := router.Endpoint(apiEndpoint)
+			if err != nil {
+				return err
+			}
+			endpoint.Route(notifyListOperation.Method, listRoutePath,
+				notifyListOperation.Handle(apperr.Handler(m.list)))
+			return nil
 		},
 		Start: func(ctx context.Context, _ *core.Registry, instance any) error {
 			m, ok := instance.(*module)

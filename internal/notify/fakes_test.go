@@ -200,11 +200,25 @@ type fakeSession struct {
 	requireErr    error
 	requireCalls  int
 	requireHandle *gorm.DB
+	requireCtx    context.Context
+	requireHook   func(context.Context, *gorm.DB)
 	names         map[session.SessionID]string
 	namesErr      error
 	namesCalls    int
 	namesIDs      []session.SessionID
 	namesHandle   *gorm.DB
+}
+
+func (f *fakeSession) setCaller(c session.Caller) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.caller = c
+}
+
+func (f *fakeSession) setRequireErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requireErr = err
 }
 
 func (f *fakeSession) setNames(names map[session.SessionID]string) {
@@ -231,10 +245,34 @@ func (f *fakeSession) setNamesErr(err error) {
 	f.namesErr = err
 }
 
+func (f *fakeSession) setRequireHook(hook func(context.Context, *gorm.DB)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requireHook = hook
+}
+
+func (f *fakeSession) requireCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requireCalls
+}
+
 func (f *fakeSession) namesCallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.namesCalls
+}
+
+func (f *fakeSession) lastRequireHandle() *gorm.DB {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requireHandle
+}
+
+func (f *fakeSession) lastRequireContext() context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requireCtx
 }
 
 func (f *fakeSession) lastNamesHandle() *gorm.DB {
@@ -249,15 +287,22 @@ func (f *fakeSession) lastNamesIDs() []session.SessionID {
 	return append([]session.SessionID(nil), f.namesIDs...)
 }
 
-func (f *fakeSession) Require(_ context.Context, tx *gorm.DB) (session.Caller, error) {
+func (f *fakeSession) Require(ctx context.Context, tx *gorm.DB) (session.Caller, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.requireCalls++
 	f.requireHandle = tx
-	if f.requireErr != nil {
-		return session.Caller{}, f.requireErr
+	f.requireCtx = ctx
+	hook := f.requireHook
+	caller := f.caller
+	err := f.requireErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook(ctx, tx)
 	}
-	return f.caller, nil
+	if err != nil {
+		return session.Caller{}, err
+	}
+	return caller, nil
 }
 
 func (f *fakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {

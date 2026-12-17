@@ -18,6 +18,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 	"github.com/vislake/speed/pkg/db/sqlite"
+	speedhttp "github.com/vislake/speed/pkg/http"
 	speedlog "github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
@@ -305,6 +306,7 @@ func TestModuleRetentionWiring(t *testing.T) {
 	reg.Register(config.Module())
 	reg.Register(cfgjson.Module())
 	reg.Register(sqlite.Module())
+	reg.Register(speedhttp.Module())
 	reg.Register(testDefaultsModule(t, dsn))
 	reg.Register(seeding)
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
@@ -320,7 +322,7 @@ func TestModuleRetentionWiring(t *testing.T) {
 	err = reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageStart,
 		Participants: []string{
-			sqlite.ModuleName, ModuleName, "test-seed",
+			sqlite.ModuleName, speedhttp.ModuleName, ModuleName, "test-seed",
 			"test-session", "test-ledger",
 		},
 		Action: func(_ context.Context, reg *core.Registry) error {
@@ -371,12 +373,36 @@ func testDefaultsModule(t *testing.T, dsn string) core.Module {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"db.sqlite": map[string]any{"dsn": dsn},
+		"http":      testHTTPSection(),
 	})
 	if err != nil {
 		t.Fatalf("marshal config defaults: %v", err)
 	}
 	return core.Module{
 		Name:      "test-defaults",
+		Resources: []any{testDefaultsDocument{body: body}},
+	}
+}
+
+func testHTTPSection() map[string]any {
+	return map[string]any{
+		"listeners": map[string]any{
+			"main": map[string]any{"address": "127.0.0.1:0"},
+		},
+		"endpoints": map[string]any{
+			"api": map[string]any{"listener": "main", "prefixes": []string{"/api"}},
+		},
+	}
+}
+
+func testHTTPConfigModule(t *testing.T) core.Module {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"http": testHTTPSection()})
+	if err != nil {
+		t.Fatalf("marshal http config: %v", err)
+	}
+	return core.Module{
+		Name:      "test-http-config",
 		Resources: []any{testDefaultsDocument{body: body}},
 	}
 }
@@ -434,6 +460,7 @@ func TestModuleLifecycle(t *testing.T) {
 	reg.Register(config.Module())
 	reg.Register(cfgjson.Module())
 	reg.Register(sqlite.Module())
+	reg.Register(speedhttp.Module())
 	reg.Register(testDefaultsModule(t, dsn))
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), ext))
 	reg.Register(testProviderModule("test-session", (*session.Service)(nil), sess))
@@ -454,7 +481,7 @@ func TestModuleLifecycle(t *testing.T) {
 	err = reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageStart,
 		Participants: []string{
-			sqlite.ModuleName, ModuleName,
+			sqlite.ModuleName, speedhttp.ModuleName, ModuleName,
 			"test-external", "test-session", "test-ledger",
 		},
 		Action: func(_ context.Context, reg *core.Registry) error {
@@ -663,6 +690,10 @@ func TestModuleNamedLogger(t *testing.T) {
 	handle := dbtest.Open(t, Module(Options{}))
 
 	reg := core.New()
+	reg.Register(config.Module())
+	reg.Register(cfgjson.Module())
+	reg.Register(speedhttp.Module())
+	reg.Register(testHTTPConfigModule(t))
 	reg.Register(testProviderModule("test-log", (*speedlog.Logger)(nil), provider))
 	reg.Register(testProviderModule("test-db", (*db.Database)(nil), &fakeDatabase{handle: handle}))
 	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
@@ -670,11 +701,17 @@ func TestModuleNamedLogger(t *testing.T) {
 	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
 	reg.Register(Module(Options{Clock: clk, Retention: time.Hour}))
 
+	reader, err := config.Load(t.Context(), reg, nil)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	reg.Supply(reader, config.ModuleName)
+
 	var m *module
-	err := reg.Drive(t.Context(), core.Drive{
+	err = reg.Drive(t.Context(), core.Drive{
 		Depth: core.StageStart,
 		Participants: []string{
-			ModuleName, "test-log", "test-db",
+			ModuleName, speedhttp.ModuleName, "test-log", "test-db",
 			"test-external", "test-session", "test-ledger",
 		},
 		Action: func(_ context.Context, reg *core.Registry) error {
@@ -693,8 +730,8 @@ func TestModuleNamedLogger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Drive: %v", err)
 	}
-	if got, want := provider.names(), []string{ModuleName}; !slices.Equal(got, want) {
-		t.Errorf("logger Named calls = %v, want %v", got, want)
+	if got := provider.names(); !slices.Contains(got, ModuleName) {
+		t.Errorf("logger Named calls = %v, want %q", got, ModuleName)
 	}
 	if m.logger != logger {
 		t.Errorf("module logger = %p, want provider logger %p", m.logger, logger)
