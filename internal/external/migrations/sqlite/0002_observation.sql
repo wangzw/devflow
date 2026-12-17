@@ -55,6 +55,7 @@ CREATE TABLE external_target_ci (
     project_id INTEGER NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     "commit" TEXT NOT NULL,
     attempt INTEGER NOT NULL,
+    "run" INTEGER NOT NULL DEFAULT 0,
     started_at TEXT,
     finished_at TEXT,
     result TEXT NOT NULL,
@@ -63,6 +64,8 @@ CREATE TABLE external_target_ci (
     created_at TEXT,
     PRIMARY KEY (project_id, "commit")
 );
+
+CREATE INDEX external_target_ci_latest ON external_target_ci (project_id, created_at DESC, "run" DESC, "commit" DESC);
 
 CREATE TABLE external_outages (
     project_id INTEGER NOT NULL REFERENCES projects (id) ON DELETE CASCADE,

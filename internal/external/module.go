@@ -39,6 +39,7 @@ type module struct {
 	git          *git.Runner
 	gh           *github.Client
 	initErr      error
+	parts        []part
 }
 
 func newModule(o Options, handle *gorm.DB) *module {
@@ -86,6 +87,7 @@ func Module(o Options) core.Module {
 			if m.initErr != nil {
 				return nil, m.initErr
 			}
+			m.registerParts()
 			return m, nil
 		},
 	}

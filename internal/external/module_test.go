@@ -240,8 +240,7 @@ func (d externalModuleTestDB) Open(context.Context, string) (*gorm.DB, error) {
 }
 
 // TestModulePlaceholders checks that unimplemented service methods report an
-// internal error naming the method, and that Subscribe, clearTarget and
-// targetHead behave as placeholders.
+// internal error naming the method, and that Subscribe behaves as a placeholder.
 func TestModulePlaceholders(t *testing.T) {
 	t.Parallel()
 
@@ -250,8 +249,6 @@ func TestModulePlaceholders(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"Facts", func() error { _, err := m.Facts(nil, 1); return err }},
-		{"TargetCommits", func() error { _, err := m.TargetCommits(nil, 1); return err }},
 		{"Outages", func() error { _, err := m.Outages(nil, 1, time.Time{}); return err }},
 		{"Changes", func() error { _, err := m.Changes(nil, 0, 10); return err }},
 		{"ResolveCommit", func() error { _, _, err := m.ResolveCommit(t.Context(), 1, "abcdef0"); return err }},
@@ -291,12 +288,6 @@ func TestModulePlaceholders(t *testing.T) {
 	case _, open := <-first:
 		t.Errorf("Subscribe channel delivered or closed (open=%v)", open)
 	default:
-	}
-	if err := m.clearTarget(nil, 1); err != nil {
-		t.Errorf("clearTarget = %v, want nil", err)
-	}
-	if head, err := m.targetHead(nil, 1); err != nil || head != "" {
-		t.Errorf("targetHead = %q, %v; want empty, nil", head, err)
 	}
 }
 
