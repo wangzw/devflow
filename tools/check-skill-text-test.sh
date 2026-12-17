@@ -93,6 +93,14 @@ new_case display-name
 sed -i 's/mcp__devflow__ledger_record/mcp__devflow__ledger_recrod/g' "$case_dir/SKILL.md"
 expect_failure "misspelled display name" "$case_dir/SKILL.md" "display name mcp__devflow__ledger_recrod is not in the interface list"
 
+new_case allowed-correct-tool
+printf '\n%s %s\n' "\`ledger.correct\`" "\`mcp__devflow__ledger_correct\`" >> "$case_dir/SKILL.md"
+if ! allowed_output=$("$check" "$case_dir" 2>&1); then
+  echo "Case allowed-correct-tool should pass but failed:" >&2
+  printf '%s\n' "$allowed_output" >&2
+  failures=$((failures + 1))
+fi
+
 new_case diagram-name
 sed -i 's/A->>D: ledger\.create/A->>D: ledger.creat/' "$case_dir/SKILL.md"
 expect_failure "misspelled tool name in diagram without backticks" "$case_dir/SKILL.md" "tool name ledger.creat is not in the interface list"
