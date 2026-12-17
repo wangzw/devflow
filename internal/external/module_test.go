@@ -250,7 +250,6 @@ func TestModulePlaceholders(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"Register", func() error { _, err := m.Register(t.Context(), "/tmp/repo", ""); return err }},
 		{"Facts", func() error { _, err := m.Facts(nil, 1); return err }},
 		{"TargetCommits", func() error { _, err := m.TargetCommits(nil, 1); return err }},
 		{"Outages", func() error { _, err := m.Outages(nil, 1, time.Time{}); return err }},

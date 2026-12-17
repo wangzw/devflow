@@ -10,9 +10,9 @@ import (
 	"github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external/git"
+	"github.com/wangzw/devflow/internal/external/github"
 )
 
 // ModuleName is the external module's registered name.
@@ -37,15 +37,28 @@ type module struct {
 	clock        clock.Clock
 	pollInterval time.Duration
 	git          *git.Runner
+	gh           *github.Client
+	initErr      error
 }
 
 func newModule(o Options, handle *gorm.DB) *module {
 	runner := git.New(git.Options{Git: o.Git, GH: o.GH})
+	client, err := github.New(github.Options{API: o.GitHubAPI, GH: o.GH, Clock: o.Clock})
+	if err != nil {
+		return &module{
+			db:           handle,
+			clock:        o.Clock,
+			pollInterval: o.PollInterval,
+			git:          runner,
+			initErr:      err,
+		}
+	}
 	return &module{
 		db:           handle,
 		clock:        o.Clock,
 		pollInterval: o.PollInterval,
 		git:          runner,
+		gh:           client,
 	}
 }
 
@@ -69,11 +82,11 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return nil, err
 			}
-			return newModule(o, database.DB()), nil
+			m := newModule(o, database.DB())
+			if m.initErr != nil {
+				return nil, m.initErr
+			}
+			return m, nil
 		},
 	}
-}
-
-func (m *module) Register(_ context.Context, _, _ string) (Project, error) {
-	return Project{}, apperr.New(apperr.Internal, "Register 还没有实现")
 }
