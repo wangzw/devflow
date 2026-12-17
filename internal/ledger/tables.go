@@ -49,6 +49,8 @@ type eventRow struct {
 	Branch        string             `gorm:"column:branch"`
 	Assignee      *session.SessionID `gorm:"column:assignee"`
 	Note          string             `gorm:"column:note"`
+	Reason        string             `gorm:"column:reason"`
+	OccurredAt    *time.Time         `gorm:"column:occurred_at"`
 	Backfilled    bool               `gorm:"column:backfilled"`
 	StartMet      *bool              `gorm:"column:start_met"`
 	BoardMet      *bool              `gorm:"column:board_met"`
@@ -60,12 +62,35 @@ type eventRow struct {
 
 func (eventRow) TableName() string { return "events" }
 
+type eventCauseRow struct {
+	EventID  EventID `gorm:"column:event_id"`
+	Position int     `gorm:"column:position"`
+	Kind     string  `gorm:"column:kind"`
+	Ref      int64   `gorm:"column:ref"`
+}
+
+func (eventCauseRow) TableName() string { return "event_causes" }
+
+type correctionRow struct {
+	ID         int64              `gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID  external.ProjectID `gorm:"column:project_id"`
+	EventID    *EventID           `gorm:"column:event_id"`
+	DecisionID *DecisionID        `gorm:"column:decision_id"`
+	At         time.Time          `gorm:"column:at"`
+	By         *session.SessionID `gorm:"column:by"`
+	Why        string             `gorm:"column:why"`
+	Before     string             `gorm:"column:before"`
+}
+
+func (correctionRow) TableName() string { return "corrections" }
+
 type decisionRow struct {
 	ID        DecisionID         `gorm:"column:id;primaryKey;autoIncrement"`
 	ProjectID external.ProjectID `gorm:"column:project_id"`
 	ItemID    *ItemID            `gorm:"column:item_id"`
 	At        time.Time          `gorm:"column:at"`
 	By        *session.SessionID `gorm:"column:by"`
+	Source    string             `gorm:"column:source;default:session"`
 	Question  string             `gorm:"column:question"`
 	Options   string             `gorm:"column:options"`
 	Choice    string             `gorm:"column:choice"`
@@ -159,6 +184,10 @@ func (r decisionRow) decision() (Decision, error) {
 	if err != nil {
 		return Decision{}, fmt.Errorf("decoding decision options: %w", err)
 	}
+	source := r.Source
+	if source == "" {
+		source = "session"
+	}
 	d := Decision{
 		ID:       r.ID,
 		Project:  r.ProjectID,
@@ -167,6 +196,7 @@ func (r decisionRow) decision() (Decision, error) {
 		Choice:   r.Choice,
 		Reason:   r.Reason,
 		Undo:     r.Undo,
+		Source:   source,
 		At:       r.At.UTC(),
 	}
 	if r.ItemID != nil {

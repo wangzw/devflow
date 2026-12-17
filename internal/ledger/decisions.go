@@ -180,6 +180,7 @@ func (s *service) Decisions(tx *gorm.DB, f Filter) ([]Decision, error) {
 		return nil, err
 	}
 	out := make([]Decision, 0, len(rows))
+	ids := make([]DecisionID, 0, len(rows))
 	for _, row := range rows {
 		decision, err := row.decision()
 		if err != nil {
@@ -189,6 +190,14 @@ func (s *service) Decisions(tx *gorm.DB, f Filter) ([]Decision, error) {
 			continue
 		}
 		out = append(out, decision)
+		ids = append(ids, decision.ID)
+	}
+	corrected, err := loadDecisionCorrectedAt(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].CorrectedAt = corrected[out[i].ID]
 	}
 	return out, nil
 }

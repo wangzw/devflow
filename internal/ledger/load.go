@@ -928,6 +928,78 @@ func depNeverMetFacts(dep dependencyRow, rows map[ItemID]itemRow, facts map[Item
 	return false
 }
 
+func loadEventExtras(tx *gorm.DB, ids []EventID) (map[EventID][]Cause, map[EventID]map[string]float64, error) {
+	causes := make(map[EventID][]Cause, len(ids))
+	metrics := make(map[EventID]map[string]float64, len(ids))
+	if len(ids) == 0 {
+		return causes, metrics, nil
+	}
+	values := make([]int64, len(ids))
+	for i, id := range ids {
+		values[i] = int64(id)
+	}
+	var causeRows []eventCauseRow
+	if err := tx.Where("event_id IN ?", values).
+		Order("event_id ASC, position ASC").Find(&causeRows).Error; err != nil {
+		return nil, nil, fmt.Errorf("ledger: loading event causes: %w", err)
+	}
+	for _, row := range causeRows {
+		causes[row.EventID] = append(causes[row.EventID], Cause{Kind: row.Kind, ID: row.Ref})
+	}
+	var metricRows []metricRow
+	if err := tx.Where("event_id IN ?", values).
+		Order("event_id ASC, name ASC").Find(&metricRows).Error; err != nil {
+		return nil, nil, fmt.Errorf("ledger: loading event metrics: %w", err)
+	}
+	for _, row := range metricRows {
+		if row.EventID == nil {
+			continue
+		}
+		id := *row.EventID
+		if metrics[id] == nil {
+			metrics[id] = make(map[string]float64)
+		}
+		metrics[id][row.Name] = row.Value
+	}
+	for _, id := range ids {
+		if causes[id] == nil {
+			causes[id] = []Cause{}
+		}
+		if metrics[id] == nil {
+			metrics[id] = map[string]float64{}
+		}
+	}
+	return causes, metrics, nil
+}
+
+func loadDecisionCorrectedAt(tx *gorm.DB, ids []DecisionID) (map[DecisionID]time.Time, error) {
+	out := make(map[DecisionID]time.Time, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	values := make([]int64, len(ids))
+	for i, id := range ids {
+		values[i] = int64(id)
+	}
+	var rows []struct {
+		DecisionID DecisionID `gorm:"column:decision_id"`
+		At         time.Time  `gorm:"column:at"`
+	}
+	if err := tx.Model(&correctionRow{}).
+		Select("decision_id, at").
+		Where("decision_id IN ?", values).
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading decision corrections: %w", err)
+	}
+	for _, row := range rows {
+		at := row.At.UTC()
+		if at.After(out[row.DecisionID]) {
+			out[row.DecisionID] = at
+		}
+	}
+	return out, nil
+}
+
 func loadUniqueIDs(ids []ItemID) []ItemID {
 	seen := make(map[ItemID]bool, len(ids))
 	out := make([]ItemID, 0, len(ids))

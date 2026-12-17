@@ -44,6 +44,18 @@ func TestChangeDataJSONKeys(t *testing.T) {
 			target:   &ItemUpdatedData{},
 			wantKeys: []string{"after", "before", "fields"},
 		},
+		{
+			name:     "EventCorrectedData",
+			value:    EventCorrectedData{Fields: []string{"reason", "base"}},
+			target:   &EventCorrectedData{},
+			wantKeys: []string{"fields"},
+		},
+		{
+			name:     "DecisionCorrectedData",
+			value:    DecisionCorrectedData{Fields: []string{"question", "choice"}},
+			target:   &DecisionCorrectedData{},
+			wantKeys: []string{"fields"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,6 +113,16 @@ func TestChangeDataZeroJSON(t *testing.T) {
 			name:     "ItemUpdatedData",
 			value:    ItemUpdatedData{},
 			wantKeys: []string{"after", "before", "fields"},
+		},
+		{
+			name:     "EventCorrectedData",
+			value:    EventCorrectedData{},
+			wantKeys: []string{"fields"},
+		},
+		{
+			name:     "DecisionCorrectedData",
+			value:    DecisionCorrectedData{},
+			wantKeys: []string{"fields"},
 		},
 	}
 	for _, tc := range cases {

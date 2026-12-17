@@ -196,14 +196,16 @@ func (s *service) Events(tx *gorm.DB, id ItemID) ([]EventRecord, error) {
 		return nil, fmt.Errorf("ledger: loading events: %w", err)
 	}
 	flags := queryEventStatus(rows)
-	out := make([]EventRecord, 0, len(rows))
+	filtered := make([]eventRow, 0, len(rows))
+	status := make(map[EventID]bool, len(rows))
 	for i, row := range rows {
 		if row.DeletedAt != nil {
 			continue
 		}
-		out = append(out, queryEventRecord(row, flags[i]))
+		filtered = append(filtered, row)
+		status[row.ID] = flags[i]
 	}
-	return out, nil
+	return queryEventRecords(tx, filtered, status)
 }
 
 func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []Event, since time.Time) ([]EventRecord, error) {
@@ -226,11 +228,6 @@ func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []
 	if err := query.Order("events.item_id ASC, events.position ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading project events: %w", err)
 	}
-	out := make([]EventRecord, 0, len(rows))
-	if len(rows) == 0 {
-		return out, nil
-	}
-
 	seen := make(map[ItemID]bool, len(rows))
 	itemIDs := make([]ItemID, 0)
 	for _, row := range rows {
@@ -259,10 +256,7 @@ func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []
 			status[row.ID] = flags[i]
 		}
 	}
-	for _, row := range rows {
-		out = append(out, queryEventRecord(row, status[row.ID]))
-	}
-	return out, nil
+	return queryEventRecords(tx, rows, status)
 }
 
 func (s *service) eventsSinceAllKinds(tx *gorm.DB, project external.ProjectID, since time.Time) ([]EventRecord, error) {
@@ -293,13 +287,14 @@ func (s *service) eventsSinceAllKinds(tx *gorm.DB, project external.ProjectID, s
 		start = end
 	}
 	sinceUTC := since.UTC()
+	selected := make([]eventRow, 0, len(rows))
 	for _, row := range rows {
 		if !since.IsZero() && row.At.Before(sinceUTC) {
 			continue
 		}
-		out = append(out, queryEventRecord(row, status[row.ID]))
+		selected = append(selected, row)
 	}
-	return out, nil
+	return queryEventRecords(tx, selected, status)
 }
 
 func (s *service) Dependencies(tx *gorm.DB, id ItemID) ([]Dependency, error) {
@@ -436,7 +431,32 @@ func queryBookEvent(row eventRow) bookEvent {
 	}
 }
 
-func queryEventRecord(row eventRow, changesStatus bool) EventRecord {
+func queryEventRecords(tx *gorm.DB, rows []eventRow, changesStatus map[EventID]bool) ([]EventRecord, error) {
+	out := make([]EventRecord, 0, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
+	ids := make([]EventID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	causes, metrics, err := loadEventExtras(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out = append(out, queryEventRecord(row, changesStatus[row.ID], causes[row.ID], metrics[row.ID]))
+	}
+	return out, nil
+}
+
+func queryEventRecord(row eventRow, changesStatus bool, causes []Cause, metrics map[string]float64) EventRecord {
+	if causes == nil {
+		causes = []Cause{}
+	}
+	if metrics == nil {
+		metrics = map[string]float64{}
+	}
 	return EventRecord{
 		ID:            row.ID,
 		Item:          row.ItemID,
@@ -448,6 +468,10 @@ func queryEventRecord(row eventRow, changesStatus bool) EventRecord {
 		Base:          row.Base,
 		Branch:        row.Branch,
 		Note:          row.Note,
+		Reason:        row.Reason,
+		OccurredAt:    queryTimeValue(row.OccurredAt),
+		Causes:        causes,
+		Metrics:       metrics,
 		Assignee:      loadSessionIDValue(row.Assignee),
 		Backfilled:    row.Backfilled,
 		ChangesStatus: changesStatus,

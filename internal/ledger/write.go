@@ -298,6 +298,8 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 		Base:          e.Base,
 		Branch:        e.Branch,
 		Note:          e.Note,
+		Reason:        e.Reason,
+		OccurredAt:    writeTimePtr(e.OccurredAt),
 		Assignee:      writeSessionPtr(e.Assignee),
 		Backfilled:    backfilled,
 		StartMet:      startMet,
@@ -305,6 +307,9 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 		ChildrenEnded: childrenEnded,
 	}
 	if err := w.tx.Create(&row).Error; err != nil {
+		return 0, err
+	}
+	if err := w.writeEventCauses(row.ID, e.Causes); err != nil {
 		return 0, err
 	}
 
@@ -413,6 +418,43 @@ func (w *writer) writeDuration(item itemRow, eventID EventID, at time.Time) erro
 		Value:     d.Seconds(),
 		At:        at,
 	}).Error
+}
+
+func (w *writer) writeEventCauses(eventID EventID, causes []Cause) error {
+	if len(causes) == 0 {
+		return nil
+	}
+	type causeKey struct {
+		kind string
+		ref  int64
+	}
+	seen := make(map[causeKey]bool, len(causes))
+	rows := make([]eventCauseRow, 0, len(causes))
+	for _, cause := range causes {
+		key := causeKey{kind: cause.Kind, ref: cause.ID}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		rows = append(rows, eventCauseRow{
+			EventID:  eventID,
+			Position: len(rows) + 1,
+			Kind:     cause.Kind,
+			Ref:      cause.ID,
+		})
+	}
+	const batchSize = 200
+	for start := 0; start < len(rows); start += batchSize {
+		end := start + batchSize
+		if end > len(rows) {
+			end = len(rows)
+		}
+		batchRows := rows[start:end]
+		if err := w.tx.Create(&batchRows).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *writer) writeSegmentCommits(eventID EventID, commits []string) error {

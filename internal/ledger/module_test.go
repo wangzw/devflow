@@ -105,8 +105,8 @@ func TestTablesBuilt(t *testing.T) {
 		t.Fatalf("listing tables: %v", err)
 	}
 	wantTables := []string{
-		"decisions", "dependencies", "events", "items", "ledger_changes",
-		"ledger_positions", "metrics", "pending", "segment_commits",
+		"corrections", "decisions", "dependencies", "event_causes", "events", "items",
+		"ledger_changes", "ledger_positions", "metrics", "pending", "segment_commits",
 	}
 	if !reflect.DeepEqual(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
@@ -123,10 +123,16 @@ func TestTablesBuilt(t *testing.T) {
 		"events": {
 			"id", "item_id", "position", "at", "by", "event", "commit", "base", "branch",
 			"assignee", "note", "backfilled", "start_met", "board_met", "children_ended",
-			"deleted_at", "deleted_by", "delete_reason", "commit_at",
+			"deleted_at", "deleted_by", "delete_reason", "commit_at", "reason", "occurred_at",
+		},
+		"event_causes": {
+			"event_id", "position", "kind", "ref",
+		},
+		"corrections": {
+			"id", "project_id", "event_id", "decision_id", "at", "by", "why", "before",
 		},
 		"decisions": {
-			"id", "project_id", "item_id", "at", "by", "question", "options", "choice", "reason", "undo",
+			"id", "project_id", "item_id", "at", "by", "question", "options", "choice", "reason", "undo", "source",
 		},
 		"pending": {
 			"id", "project_id", "item_id", "kind", "question", "context", "options",
@@ -435,8 +441,11 @@ func TestTablesRowContract(t *testing.T) {
 		t.Errorf("empty event columns stored as non-NULL: %+v", storedEvent)
 	}
 	if storedEvent.Commit != "" || storedEvent.Base != "" || storedEvent.Branch != "" ||
-		storedEvent.Note != "" || storedEvent.DeleteReason != "" {
+		storedEvent.Note != "" || storedEvent.DeleteReason != "" || storedEvent.Reason != "" {
 		t.Errorf("empty event text columns are not empty strings: %+v", storedEvent)
+	}
+	if storedEvent.OccurredAt != nil || storedEvent.CommitAt != nil {
+		t.Errorf("empty event time columns stored as non-NULL: occurred_at=%v commit_at=%v", storedEvent.OccurredAt, storedEvent.CommitAt)
 	}
 	if storedEvent.Backfilled {
 		t.Error("event backfilled stored true")
@@ -481,6 +490,7 @@ func TestTablesRowContract(t *testing.T) {
 		Undo:     "none",
 		By:       sid,
 		At:       f.clock.Now(),
+		Source:   "session",
 	}
 	if !reflect.DeepEqual(gotDecision, wantDecision) {
 		t.Errorf("decision() = %+v, want %+v", gotDecision, wantDecision)

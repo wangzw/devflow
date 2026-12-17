@@ -918,23 +918,30 @@ func TestWriteAddEventFailEachWrite(t *testing.T) {
 		t.Parallel()
 		e := wtNewEnv(t)
 		item := e.item(KindUnit, 0, "unit")
-		e.event("", newEvent{Item: item, Event: EventCreated})
+		created := e.event("", newEvent{Item: item, Event: EventCreated})
 		e.f.clock.Advance(2 * time.Minute)
 		e.event("", newEvent{Item: item, Event: EventStarted, Branch: "feature/x"})
 		e.f.clock.Advance(1 * time.Minute)
 		metricsBefore := len(e.metricsOf(item))
+		occurred := time.Date(2026, 1, 2, 2, 30, 0, 0, time.FixedZone("UTC+8", 8*3600))
 
 		var eventID EventID
 		do := func() error {
 			return e.f.svc.write(t.Context(), e.f.clock.Now(), func(w *writer) error {
 				var err error
 				eventID, err = w.addEvent(newEvent{
-					Item:    item,
-					Event:   EventBoarded,
-					Commit:  "abcdef1",
-					Base:    "1234567",
-					Branch:  "segment-a",
-					Commits: []string{"abcdef1", "1234567", "abcdef1"},
+					Item:       item,
+					Event:      EventBoarded,
+					Commit:     "abcdef1",
+					Base:       "1234567",
+					Branch:     "segment-a",
+					Reason:     "checks passed",
+					OccurredAt: occurred,
+					Commits:    []string{"abcdef1", "1234567", "abcdef1"},
+					Causes: []Cause{
+						{Kind: "event", ID: int64(created)},
+						{Kind: "decision", ID: 7},
+					},
 				})
 				return err
 			})
@@ -949,11 +956,25 @@ func TestWriteAddEventFailEachWrite(t *testing.T) {
 				if row.Event != EventBoarded || row.Position != 3 {
 					t.Fatalf("boarded event = {event:%s position:%d}, want boarded at 3", row.Event, row.Position)
 				}
+				if row.Reason != "checks passed" {
+					t.Fatalf("boarded event reason = %q, want checks passed", row.Reason)
+				}
+				if row.OccurredAt == nil || !row.OccurredAt.Equal(occurred) {
+					t.Fatalf("boarded event occurred_at = %v, want %v", row.OccurredAt, occurred)
+				}
 				wtCheckConditions(t, row, nil, wtBool(true), nil)
 			}
 		}
 		if !found {
 			t.Fatalf("boarded event %d not found", eventID)
+		}
+		var causes []eventCauseRow
+		if err := e.f.db.Where("event_id = ?", eventID).Order("position ASC").Find(&causes).Error; err != nil {
+			t.Fatalf("loading event causes: %v", err)
+		}
+		if len(causes) != 2 || causes[0].Kind != "event" || causes[0].Ref != int64(created) ||
+			causes[1].Kind != "decision" || causes[1].Ref != 7 {
+			t.Fatalf("event causes = %+v, want event %d then decision 7", causes, created)
 		}
 		var commits []segmentCommitRow
 		if err := e.f.db.Where("event_id = ?", eventID).Order(`"commit" ASC`).Find(&commits).Error; err != nil {

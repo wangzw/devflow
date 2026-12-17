@@ -644,6 +644,7 @@ func TestAddDecision(t *testing.T) {
 		Undo:     "u",
 		By:       sid,
 		At:       t0,
+		Source:   "session",
 	}
 	if got := e.find(firstID); !reflect.DeepEqual(got, want) {
 		t.Errorf("stored decision = %+v, want %+v", got, want)

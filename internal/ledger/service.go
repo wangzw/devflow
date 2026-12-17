@@ -53,9 +53,12 @@ type newEvent struct {
 	Event                      Event
 	Commit, Base, Branch, Note string
 	CommitAt                   time.Time
+	Reason                     string
+	OccurredAt                 time.Time
 	Assignee                   session.SessionID
 	Before                     EventID
 	Commits                    []string
+	Causes                     []Cause
 }
 
 type writer struct {

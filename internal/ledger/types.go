@@ -83,20 +83,24 @@ type Item struct {
 
 // EventRecord is one event recorded on an item.
 type EventRecord struct {
-	ID                                EventID           // event ID.
-	Item                              ItemID            // item the event belongs to.
-	At                                time.Time         // when the event happened.
-	By                                session.SessionID // zero means recorded by the service.
-	Event                             Event             // event name.
-	Commit                            string            // commit recorded by the event; empty when none.
-	CommitAt                          time.Time         // committer date of Commit; zero when none or unreadable.
-	Base                              string            // merge base recorded by the event; empty when none.
-	Branch                            string            // branch recorded by the event; empty when none.
-	Note                              string            // note recorded by the event; empty when none.
-	Assignee                          session.SessionID // assignee recorded by the event; zero when none.
-	Backfilled                        bool              // whether the event was backfilled later.
-	ChangesStatus                     bool              // whether the event changed the item's status.
-	StartMet, BoardMet, ChildrenEnded *bool             // conditions at recording time; nil when not applicable or backfilled
+	ID                                EventID            // event ID.
+	Item                              ItemID             // item the event belongs to.
+	At                                time.Time          // when the event happened.
+	By                                session.SessionID  // zero means recorded by the service.
+	Event                             Event              // event name.
+	Commit                            string             // commit recorded by the event; empty when none.
+	CommitAt                          time.Time          // committer date of Commit; zero when none or unreadable.
+	Base                              string             // merge base recorded by the event; empty when none.
+	Branch                            string             // branch recorded by the event; empty when none.
+	Note                              string             // note recorded by the event; empty when none.
+	Reason                            string             // reason recorded by the event; empty when none.
+	OccurredAt                        time.Time          // when the event occurred; zero when none was recorded.
+	Causes                            []Cause            // causes in recorded order; empty when none.
+	Metrics                           map[string]float64 // metrics recorded on the event; empty when none.
+	Assignee                          session.SessionID  // assignee recorded by the event; zero when none.
+	Backfilled                        bool               // whether the event was backfilled later.
+	ChangesStatus                     bool               // whether the event changed the item's status.
+	StartMet, BoardMet, ChildrenEnded *bool              // conditions at recording time; nil when not applicable or backfilled
 }
 
 // Dependency is an item's dependency on another item.
@@ -141,16 +145,18 @@ type Filter struct {
 
 // Decision is a decision recorded by a session.
 type Decision struct {
-	ID       DecisionID         // decision ID.
-	Project  external.ProjectID // project the decision belongs to.
-	Item     ItemID             // zero means the decision does not belong to an item.
-	Question string             // question asked.
-	Options  []string           // offered choices.
-	Choice   string             // chosen option.
-	Reason   string             // reason for the choice.
-	Undo     string             // how to undo the decision.
-	By       session.SessionID  // session that recorded it.
-	At       time.Time          // when it was recorded.
+	ID          DecisionID         // decision ID.
+	Project     external.ProjectID // project the decision belongs to.
+	Item        ItemID             // zero means the decision does not belong to an item.
+	Question    string             // question asked.
+	Options     []string           // offered choices.
+	Choice      string             // chosen option.
+	Reason      string             // reason for the choice.
+	Undo        string             // how to undo the decision.
+	By          session.SessionID  // session that recorded it.
+	At          time.Time          // when it was recorded.
+	Source      string             // session or user.
+	CorrectedAt time.Time          // latest correction time; zero when never corrected.
 }
 
 // Kinds of pending items.
@@ -203,14 +209,16 @@ const (
 
 // Kinds of ledger changes.
 const (
-	ChangeEvent           = "event"
-	ChangeEventDeleted    = "event-deleted"
-	ChangeDependencyMet   = "dependency-met"
-	ChangeDependencyUnmet = "dependency-unmet"
-	ChangeChildrenEnded   = "children-ended"
-	ChangePendingRaised   = "pending-raised"
-	ChangePendingResolved = "pending-resolved"
-	ChangeItemUpdated     = "item-updated"
+	ChangeEvent             = "event"
+	ChangeEventDeleted      = "event-deleted"
+	ChangeEventCorrected    = "event-corrected"
+	ChangeDecisionCorrected = "decision-corrected"
+	ChangeDependencyMet     = "dependency-met"
+	ChangeDependencyUnmet   = "dependency-unmet"
+	ChangeChildrenEnded     = "children-ended"
+	ChangePendingRaised     = "pending-raised"
+	ChangePendingResolved   = "pending-resolved"
+	ChangeItemUpdated       = "item-updated"
 )
 
 // Change is one entry in the ledger change stream.
@@ -235,6 +243,16 @@ type EventData struct {
 // EventDeletedData is the data of event-deleted changes.
 type EventDeletedData struct {
 	Event Event `json:"event"` // event name.
+}
+
+// EventCorrectedData is the data of event-corrected changes.
+type EventCorrectedData struct {
+	Fields []string `json:"fields"` // corrected fields in interface field names.
+}
+
+// DecisionCorrectedData is the data of decision-corrected changes.
+type DecisionCorrectedData struct {
+	Fields []string `json:"fields"` // corrected fields in interface field names.
 }
 
 // DependencyData is the data of dependency-met and dependency-unmet changes.
