@@ -244,7 +244,7 @@ type Service interface {
 	NotReachable(ctx context.Context, id ProjectID, from string, commits []string) ([]string, error)
 	// SegmentCommits returns the commits of the merge segment ending at tip with base as its base. An invalid-argument error is a definite rejection (base is tip or not its ancestor); other errors mean the result could not be computed.
 	SegmentCommits(ctx context.Context, id ProjectID, tip, base string) ([]string, error)
-	// ChangeSize returns the net change between base and tip, deriving base from the target branch when base is empty. An invalid-argument error is a definite rejection (tip or base is missing, base is tip or not its ancestor); other errors mean the result could not be computed.
+	// ChangeSize returns the net change between base and tip, deriving base from the target branch when base is empty. An invalid-argument error is a definite rejection: tip or base is malformed; tip or a non-empty base is missing from all clones, including shallow clones; base is tip or is not an ancestor of tip; or, when deriving base, tip has no common ancestor with the target branch tip or the common ancestor is tip. Other errors mean the result could not be computed.
 	ChangeSize(ctx context.Context, id ProjectID, tip, base string) (Size, error)
 	// Refresh performs an observation round now and returns after results are written. Any failed source returns an error while successful sources are written.
 	Refresh(ctx context.Context, id ProjectID) error

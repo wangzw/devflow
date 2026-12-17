@@ -872,17 +872,36 @@ func TestSizeSHA256(t *testing.T) {
 	attrResults := make(map[string]map[string]map[string]string)
 	for _, format := range []string{"sha1", "sha256"} {
 		dir, base, tip := sizeMakeRepo(t, format)
+		wantHashLen := 40
+		if format == "sha256" {
+			wantHashLen = 64
+		}
+		if len(base) != wantHashLen || len(tip) != wantHashLen {
+			t.Fatalf("%s commit ID lengths = %d, %d; want %d", format, len(base), len(tip), wantHashLen)
+		}
 		stats, err := runner.Numstat(ctx, dir, nil, base, tip)
 		if err != nil {
 			t.Fatalf("Numstat(%s): %v", format, err)
 		}
 		sizeCompareStats(t, format+" Numstat", stats, wantStats)
+		shortStats, err := runner.Numstat(ctx, dir, nil, base[:7], tip[:7])
+		if err != nil {
+			t.Fatalf("Numstat(%s abbreviated): %v", format, err)
+		}
+		sizeCompareStats(t, format+" abbreviated Numstat", shortStats, wantStats)
 		attrs, err := runner.CheckAttrs(ctx, dir, nil, tip, attrPaths)
 		if err != nil {
 			t.Fatalf("CheckAttrs(%s): %v", format, err)
 		}
 		if !reflect.DeepEqual(attrs, wantAttrs) {
 			t.Errorf("CheckAttrs(%s) = %#v, want %#v", format, attrs, wantAttrs)
+		}
+		shortAttrs, err := runner.CheckAttrs(ctx, dir, nil, tip[:7], attrPaths)
+		if err != nil {
+			t.Fatalf("CheckAttrs(%s abbreviated): %v", format, err)
+		}
+		if !reflect.DeepEqual(shortAttrs, wantAttrs) {
+			t.Errorf("CheckAttrs(%s abbreviated) = %#v, want %#v", format, shortAttrs, wantAttrs)
 		}
 		results[format] = sizeStatMap(t, stats)
 		attrResults[format] = attrs

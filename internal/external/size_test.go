@@ -266,6 +266,56 @@ func changeSizeWriteCommitObject(t *testing.T, repo *sandbox.Repo, dir, tree, pa
 	return strings.TrimSpace(out)
 }
 
+type changeSizeFileState struct {
+	exists bool
+	data   []byte
+}
+
+func changeSizeReadFileState(t *testing.T, path string) changeSizeFileState {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return changeSizeFileState{}
+	}
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return changeSizeFileState{exists: true, data: data}
+}
+
+func changeSizeWriteFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatalf("create directory for %s: %v", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+}
+
+func changeSizeRegisterShallowPath(t *testing.T, f *fixture, shallow string) Project {
+	t.Helper()
+	shallowFile := filepath.Join(shallow, ".git", "shallow")
+	backup := filepath.Join(t.TempDir(), "shallow-boundary")
+	if err := os.Rename(shallowFile, backup); err != nil {
+		t.Fatalf("hide shallow boundary %s: %v", shallowFile, err)
+	}
+	project, registerErr := f.M.Register(t.Context(), shallow, "")
+	if err := os.Rename(backup, shallowFile); err != nil {
+		t.Fatalf("restore shallow boundary %s: %v", shallowFile, err)
+	}
+	if registerErr != nil {
+		t.Fatalf("register shallow clone %s: %v", shallow, registerErr)
+	}
+	if got := originRunGit(t, shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
+		t.Fatalf("registered clone %s shallow state = %q, want true", shallow, got)
+	}
+	return project
+}
+
 // TestChangeSizeCategories checks category totals, modifications, deletions,
 // empty files, multi-commit net changes, abbreviated IDs and net-zero diffs.
 func TestChangeSizeCategories(t *testing.T) {
@@ -334,6 +384,9 @@ func TestChangeSizeCategories(t *testing.T) {
 		Commits: []string{c3},
 		Rules:   1,
 	})
+	c4 := repo.Commit(feature, map[string]string{"rev1.go": "1\n"})
+	repo.Commit(feature, map[string]string{"rev2.go": "2\n"})
+	c6 := repo.Commit(feature, map[string]string{"rev3.md": "3\n"})
 
 	logPath := filepath.Join(t.TempDir(), "git.log")
 	changeSizeInstallGit(t, f, changeSizeLoggingGitBody(changeSizeRealGit(t), logPath))
@@ -352,6 +405,127 @@ func TestChangeSizeCategories(t *testing.T) {
 	if diffCalls != 1 || attrCalls != 1 {
 		t.Errorf("git calls: diff --numstat %d, check-attr %d; want 1 each", diffCalls, attrCalls)
 	}
+
+	countCalls := func(tip, base string, wantCommits int) (int, int) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "git.log")
+		changeSizeInstallGit(t, f, changeSizeLoggingGitBody(changeSizeRealGit(t), path))
+		size, callErr := f.M.ChangeSize(ctx, project.ID, tip, base)
+		if callErr != nil {
+			t.Fatalf("ChangeSize logged %s..%s: %v", base, tip, callErr)
+		}
+		if len(size.Commits) != wantCommits {
+			t.Fatalf("ChangeSize commits = %d, want %d", len(size.Commits), wantCommits)
+		}
+		lines := changeSizeReadLog(t, path)
+		revListCalls := 0
+		for _, line := range lines {
+			if strings.Contains(line, "rev-list") {
+				revListCalls++
+			}
+		}
+		return revListCalls, len(lines)
+	}
+	oneRevList, oneCalls := countCalls(c4, c3, 1)
+	fourRevList, fourCalls := countCalls(c6, c2, 4)
+	if oneRevList != 3 || fourRevList != 3 {
+		t.Errorf("rev-list calls: one commit %d, four commits %d; want 3 each", oneRevList, fourRevList)
+	}
+	if oneCalls != fourCalls {
+		t.Errorf("git call count grew with commit count: one commit %d, four commits %d", oneCalls, fourCalls)
+	}
+
+	t.Run("SHA-256 and commit ID boundaries", func(t *testing.T) {
+		const sha1Project = "example/size-sha1-content"
+		sha1Repo, sha1ProjectInfo := changeSizeRegister(t, f, sha1Project)
+		sha1Clone := sha1Repo.Path()
+		baseFiles := map[string]string{
+			"code.go":  "a\nb\nc\n",
+			"notes.md": "n1\nn2\n",
+			"gone.go":  "x\ny\n",
+		}
+		sha1Base := sha1Repo.Commit(sha1Clone, baseFiles)
+		if _, gitErr := sha1Repo.Git(sha1Clone, "rm", "-q", "--", "gone.go"); gitErr != nil {
+			t.Fatalf("remove gone.go in SHA-1 clone: %v", gitErr)
+		}
+		sha1Tip := sha1Repo.Commit(sha1Clone, map[string]string{
+			"code.go":     "a\nB\nc\nd\n",
+			"notes.md":    "n1\nN2\nn3\n",
+			"new_test.go": "t\n",
+		})
+		wantLines := func(base, tip string) Size {
+			return Size{
+				Base:    base,
+				Commits: []string{tip},
+				Code:    Lines{Files: 2, Added: 2, Deleted: 3},
+				Docs:    Lines{Files: 1, Added: 2, Deleted: 1},
+				Test:    Lines{Files: 1, Added: 1},
+				Rules:   1,
+			}
+		}
+		sha1Want := wantLines(sha1Base, sha1Tip)
+		sha1Got, err := f.M.ChangeSize(ctx, sha1ProjectInfo.ID, sha1Tip, sha1Base)
+		if err != nil {
+			t.Fatalf("ChangeSize SHA-1: %v", err)
+		}
+		changeSizeRequireSize(t, sha1Got, sha1Want)
+		sha1Short, err := f.M.ChangeSize(ctx, sha1ProjectInfo.ID, sha1Tip[:7], sha1Base[:7])
+		if err != nil {
+			t.Fatalf("ChangeSize SHA-1 7-digit IDs: %v", err)
+		}
+		changeSizeRequireSize(t, sha1Short, sha1Want)
+
+		const sha256Project = "example/size-sha256-content"
+		f.Repo(sha256Project)
+		sha256Dir := filepath.Join(t.TempDir(), "sha256-repo")
+		if err = os.MkdirAll(sha256Dir, 0o750); err != nil {
+			t.Fatalf("create SHA-256 repository directory: %v", err)
+		}
+		originRunGit(t, sha256Dir, "init", "-q", "-b", "main", "--object-format=sha256")
+		originRunGit(t, sha256Dir, "remote", "add", "origin", "https://github.com/"+sha256Project+".git")
+		if got := originRunGit(t, sha256Dir, "rev-parse", "--show-object-format"); got != "sha256" {
+			t.Fatalf("repository object format = %q, want sha256", got)
+		}
+		changeSizeWriteFiles(t, sha256Dir, baseFiles)
+		originRunGit(t, sha256Dir, "add", "-A")
+		originRunGit(t, sha256Dir, "commit", "-q", "-m", "base")
+		sha256Base := originRunGit(t, sha256Dir, "rev-parse", "HEAD")
+		if len(sha256Base) != 64 {
+			t.Fatalf("SHA-256 base ID length = %d, want 64 (%s)", len(sha256Base), sha256Base)
+		}
+		changeSizeWriteFiles(t, sha256Dir, map[string]string{
+			"code.go":     "a\nB\nc\nd\n",
+			"notes.md":    "n1\nN2\nn3\n",
+			"new_test.go": "t\n",
+		})
+		originRunGit(t, sha256Dir, "rm", "-q", "--", "gone.go")
+		originRunGit(t, sha256Dir, "add", "-A")
+		originRunGit(t, sha256Dir, "commit", "-q", "-m", "tip")
+		sha256Tip := originRunGit(t, sha256Dir, "rev-parse", "HEAD")
+		if len(sha256Tip) != 64 {
+			t.Fatalf("SHA-256 tip ID length = %d, want 64 (%s)", len(sha256Tip), sha256Tip)
+		}
+		sha256ProjectInfo, err := f.M.Register(ctx, sha256Dir, "")
+		if err != nil {
+			t.Fatalf("Register SHA-256 clone: %v", err)
+		}
+		sha256Want := wantLines(sha256Base, sha256Tip)
+		sha256Got, err := f.M.ChangeSize(ctx, sha256ProjectInfo.ID, sha256Tip, sha256Base)
+		if err != nil {
+			t.Fatalf("ChangeSize SHA-256: %v", err)
+		}
+		changeSizeRequireSize(t, sha256Got, sha256Want)
+		sha256Short, err := f.M.ChangeSize(ctx, sha256ProjectInfo.ID, sha256Tip[:7], sha256Base[:7])
+		if err != nil {
+			t.Fatalf("ChangeSize SHA-256 7-digit IDs: %v", err)
+		}
+		changeSizeRequireSize(t, sha256Short, sha256Want)
+		if sha256Got.Code != sha1Got.Code || sha256Got.Test != sha1Got.Test ||
+			sha256Got.Docs != sha1Got.Docs || sha256Got.Generated != sha1Got.Generated ||
+			sha256Got.Rules != sha1Got.Rules || sha256Got.BaseDerived != sha1Got.BaseDerived {
+			t.Errorf("SHA-256 Size categories = %+v, want SHA-1 categories %+v", sha256Got, sha1Got)
+		}
+	})
 }
 
 // TestChangeSizeDeletedCategories checks deleted files keep their categories and deleted line totals.
@@ -876,13 +1050,96 @@ func TestChangeSizeClonesAndAlternates(t *testing.T) {
 			t.Errorf("base in shallow detail = %q, want shallow clone %s and base", detail, shallow)
 		}
 	})
+
+	t.Run("multiple shallow clones only one holds", func(t *testing.T) {
+		const projectName = "example/size-shallow-multiple"
+		repo, project := changeSizeRegister(t, f, projectName)
+		clone := repo.Path()
+		c1 := repo.RemoteHeads()["main"]
+		holder := repo.Clone("shallow-multiple-holder")
+		s1 := repo.Commit(holder, map[string]string{"s1.go": "s\n"})
+		repo.Push(holder, "main")
+		shallow1 := registerShallowClone(t, f, projectName)
+		repo.Commit(holder, map[string]string{"s2.go": "s\n"})
+		repo.Push(holder, "main")
+		shallow2 := registerShallowClone(t, f, projectName)
+		for _, shallow := range []string{shallow1, shallow2} {
+			if err := f.M.AddClone(f.DB, project.ID, shallow); err != nil {
+				t.Fatalf("AddClone shallow %s: %v", shallow, err)
+			}
+		}
+		_, err := f.M.ChangeSize(ctx, project.ID, s1, c1)
+		detail := changeSizeRequireComputationError(t, err)
+		if !strings.Contains(detail, "tip") || !strings.Contains(detail, s1) || !strings.Contains(detail, shallow1) {
+			t.Errorf("tip shallow detail = %q, want tip, %s and %s", detail, s1, shallow1)
+		}
+		if strings.Contains(detail, shallow2) {
+			t.Errorf("tip shallow detail = %q, must not name clone %s that does not hold %s", detail, shallow2, s1)
+		}
+		localTip := repo.Commit(clone, map[string]string{"local.go": "l\n"})
+		_, err = f.M.ChangeSize(ctx, project.ID, localTip, s1)
+		detail = changeSizeRequireComputationError(t, err)
+		if !strings.Contains(detail, "base") || !strings.Contains(detail, s1) || !strings.Contains(detail, shallow1) {
+			t.Errorf("base shallow detail = %q, want base, %s and %s", detail, s1, shallow1)
+		}
+		if strings.Contains(detail, shallow2) {
+			t.Errorf("base shallow detail = %q, must not name clone %s that does not hold %s", detail, shallow2, s1)
+		}
+	})
+
+	t.Run("three complete clones and later target head", func(t *testing.T) {
+		const projectName = "example/size-clones-three"
+		repo, project := changeSizeRegister(t, f, projectName)
+		clone := repo.Path()
+		c1 := repo.RemoteHeads()["main"]
+		early := repo.Clone("clones/early-other")
+		late := repo.Clone("clones/late-holder")
+		base := repo.Commit(late, map[string]string{"base-only.txt": "b\n"})
+		treeOut, err := repo.Git(clone, "rev-parse", c1+"^{tree}")
+		if err != nil {
+			t.Fatalf("read tip tree: %v", err)
+		}
+		tip := changeSizeWriteCommitObject(t, repo, clone, strings.TrimSpace(treeOut), base, "tip for later target head")
+		for _, other := range []string{early, late} {
+			if err = f.M.AddClone(f.DB, project.ID, other); err != nil {
+				t.Fatalf("AddClone %s: %v", other, err)
+			}
+		}
+		changeSizeSetTargetHead(t, f, project.ID, base)
+		logPath := filepath.Join(t.TempDir(), "git.log")
+		changeSizeInstallGit(t, f, changeSizeLoggingGitBody(changeSizeRealGit(t), logPath))
+		want := Size{
+			Base:    base,
+			Commits: []string{tip},
+			Code:    Lines{Files: 1, Deleted: 1},
+			Rules:   1,
+		}
+		got, err := f.M.ChangeSize(ctx, project.ID, tip, base)
+		if err != nil {
+			t.Fatalf("ChangeSize explicit base in later clone: %v", err)
+		}
+		changeSizeRequireSize(t, got, want)
+		args, alt := changeSizeDiffCall(t, changeSizeReadLog(t, logPath))
+		if !strings.Contains(args, "-C "+clone) {
+			t.Errorf("diff args = %q, want execution in registered clone %s", args, clone)
+		}
+		for _, other := range []string{early, late} {
+			objects := filepath.Join(other, ".git", "objects")
+			if !strings.Contains(alt, objects) {
+				t.Errorf("alternates = %q, want objects %s", alt, objects)
+			}
+		}
+		derived, err := f.M.ChangeSize(ctx, project.ID, tip, "")
+		if err != nil {
+			t.Fatalf("ChangeSize derived base in later clone: %v", err)
+		}
+		wantDerived := want
+		wantDerived.BaseDerived = true
+		changeSizeRequireSize(t, derived, wantDerived)
+	})
 }
 
-// TestChangeSizeShallowAndMissingClassification checks shallow clones do not hide missing commits
-// and that shallow-only commits, target heads and unrelated histories use the contract error codes.
-// Shallow-only commits and target heads return computation errors; missing commits return
-// invalid-argument, a missing target head returns external-unavailable, and a derived base
-// with no common ancestor returns invalid-argument.
+// TestChangeSizeShallowAndMissingClassification checks error classification for shallow clones, missing commits, target branch tips and unrelated histories.
 func TestChangeSizeShallowAndMissingClassification(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
@@ -992,6 +1249,63 @@ func TestChangeSizeShallowAndMissingClassification(t *testing.T) {
 			t.Errorf("no common ancestor detail = %q, want no common ancestor and target branch", appErr.Detail)
 		}
 	})
+
+	t.Run("registered clone is shallow for tip", func(t *testing.T) {
+		const projectName = "example/size-registered-shallow-tip"
+		repo := f.Repo(projectName)
+		c1 := repo.RemoteHeads()["main"]
+		complete := repo.Clone("clones/registered-shallow-complete")
+		holder := repo.Clone("registered-shallow-holder")
+		s1 := repo.Commit(holder, map[string]string{"s1.go": "s\n"})
+		repo.Push(holder, "main")
+		shallow := registerShallowClone(t, f, projectName)
+		project := changeSizeRegisterShallowPath(t, f, shallow)
+		if err := f.M.AddClone(f.DB, project.ID, complete); err != nil {
+			t.Fatalf("AddClone complete: %v", err)
+		}
+		_, err := f.M.ChangeSize(ctx, project.ID, s1, c1)
+		detail := changeSizeRequireComputationError(t, err)
+		if !strings.Contains(detail, "tip") || !strings.Contains(detail, s1) || !strings.Contains(detail, shallow) {
+			t.Errorf("tip in registered shallow detail = %q, want tip, %s and %s", detail, s1, shallow)
+		}
+		missing := strings.Repeat("deadbeef", 5)
+		_, err = f.M.ChangeSize(ctx, project.ID, missing, c1)
+		appErr := originRequireCode(t, err, apperr.InvalidArgument)
+		if !strings.Contains(appErr.Detail, "tip") || !strings.Contains(appErr.Detail, missing) {
+			t.Errorf("missing tip with registered shallow detail = %q, want tip and %s", appErr.Detail, missing)
+		}
+	})
+
+	t.Run("registered clone is shallow for base", func(t *testing.T) {
+		const projectName = "example/size-registered-shallow-base"
+		repo := f.Repo(projectName)
+		c1 := repo.RemoteHeads()["main"]
+		complete := repo.Clone("clones/registered-shallow-base-complete")
+		holder := repo.Clone("registered-shallow-base-holder")
+		base := repo.Commit(holder, map[string]string{"base.go": "b\n"})
+		repo.Push(holder, "main")
+		shallow := registerShallowClone(t, f, projectName)
+		project := changeSizeRegisterShallowPath(t, f, shallow)
+		if err := f.M.AddClone(f.DB, project.ID, complete); err != nil {
+			t.Fatalf("AddClone complete: %v", err)
+		}
+		treeOut, err := repo.Git(complete, "rev-parse", c1+"^{tree}")
+		if err != nil {
+			t.Fatalf("read base tree: %v", err)
+		}
+		tip := changeSizeWriteCommitObject(t, repo, complete, strings.TrimSpace(treeOut), base, "tip with registered shallow base")
+		_, err = f.M.ChangeSize(ctx, project.ID, tip, base)
+		detail := changeSizeRequireComputationError(t, err)
+		if !strings.Contains(detail, "base") || !strings.Contains(detail, base) || !strings.Contains(detail, shallow) {
+			t.Errorf("base in registered shallow detail = %q, want base, %s and %s", detail, base, shallow)
+		}
+		missing := strings.Repeat("feedface", 5)
+		_, err = f.M.ChangeSize(ctx, project.ID, tip, missing)
+		appErr := originRequireCode(t, err, apperr.InvalidArgument)
+		if !strings.Contains(appErr.Detail, "base") || !strings.Contains(appErr.Detail, missing) {
+			t.Errorf("missing base with registered shallow detail = %q, want base and %s", appErr.Detail, missing)
+		}
+	})
 }
 
 // TestChangeSizeGitVersionAndFailures checks the git 2.41 gate, that other
@@ -1086,6 +1400,30 @@ exec %s "$@"
 			t.Errorf("detail = %q, must not contain an error code", detail)
 		}
 	})
+
+	t.Run("empty commit list", func(t *testing.T) {
+		script := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "rev-list" ]; then
+    exit 0
+  fi
+done
+exec %s "$@"
+`, originShellQuote(changeSizeRealGit(t)))
+		changeSizeInstallGit(t, f, script)
+		_, err := f.M.ChangeSize(ctx, project.ID, tip, base)
+		if err == nil {
+			t.Fatal("error = nil, want computation error for empty commit list")
+		}
+		if code, ok := apperr.CodeOf(err); ok {
+			t.Fatalf("error code = %s, want plain computation error: %v", code, err)
+		}
+		for _, want := range []string{"cannot list commits", base, tip} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("detail = %q, want %q", err.Error(), want)
+			}
+		}
+	})
 }
 
 // TestChangeSizeTimeoutAndCancel checks the 30-second limit for diff,
@@ -1128,6 +1466,113 @@ func TestChangeSizeTimeoutAndCancel(t *testing.T) {
 			_, err := f.M.ChangeSize(ctx, project.ID, tip, "")
 			return err
 		})
+	})
+
+	t.Run("git version", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "started")
+		pidfile := filepath.Join(t.TempDir(), "pid")
+		body := changeSizeHangGitBody(changeSizeRealGit(t), marker, pidfile, "version")
+		changeSizeRunHangingCall(t, f, body, marker, pidfile, changeSizeBranch(project.Target), func(ctx context.Context) error {
+			_, err := f.M.ChangeSize(ctx, project.ID, tip, base)
+			return err
+		})
+	})
+
+	t.Run("shallow lookup", func(t *testing.T) {
+		const shallowProjectName = "example/size-timeout-shallow"
+		shallowRepo, shallowProject := changeSizeRegister(t, f, shallowProjectName)
+		c1 := shallowRepo.RemoteHeads()["main"]
+		holder := shallowRepo.Clone("timeout-shallow-holder")
+		s1 := shallowRepo.Commit(holder, map[string]string{"s1.go": "s\n"})
+		shallowRepo.Push(holder, "main")
+		shallow := registerShallowClone(t, f, shallowProjectName)
+		if err := f.M.AddClone(f.DB, shallowProject.ID, shallow); err != nil {
+			t.Fatalf("AddClone shallow: %v", err)
+		}
+		marker := filepath.Join(t.TempDir(), "started")
+		pidfile := filepath.Join(t.TempDir(), "pid")
+		body := changeSizeHangDirGitBody(changeSizeRealGit(t), shallow, marker, pidfile, "cat-file")
+		changeSizeRunHangingCall(t, f, body, marker, pidfile, shallow, func(ctx context.Context) error {
+			_, err := f.M.ChangeSize(ctx, shallowProject.ID, s1, c1)
+			return err
+		})
+	})
+
+	t.Run("budget from entry", func(t *testing.T) {
+		earlyMarker := filepath.Join(t.TempDir(), "early-started")
+		earlyPID := filepath.Join(t.TempDir(), "early-pid")
+		lateMarker := filepath.Join(t.TempDir(), "late-started")
+		latePID := filepath.Join(t.TempDir(), "late-pid")
+		gate := filepath.Join(t.TempDir(), "gate")
+		body := fmt.Sprintf(`#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "version" ] && [ ! -e %s ]; then
+    printf 'started' > %s
+    printf '%%s\n' "$$" > %s
+    while [ ! -e %s ]; do :; done
+    exec %s "$@"
+  fi
+done
+for arg in "$@"; do
+  if [ "$arg" = "--numstat" ]; then
+    printf 'started' > %s
+    printf '%%s\n' "$$" > %s
+    exec sleep 30
+  fi
+done
+exec %s "$@"
+`, originShellQuote(gate), originShellQuote(earlyMarker), originShellQuote(earlyPID), originShellQuote(gate),
+			originShellQuote(changeSizeRealGit(t)), originShellQuote(lateMarker), originShellQuote(latePID), originShellQuote(changeSizeRealGit(t)))
+		changeSizeInstallGit(t, f, body)
+		drainClockWaiters(t, f)
+		result := make(chan error, 1)
+		go func() {
+			_, err := f.M.ChangeSize(ctx, project.ID, tip, base)
+			result <- err
+		}()
+		earlyPid := changeSizeWaitStarted(t, earlyMarker, earlyPID)
+		originWaitFor(t, "deadline waiter", func() bool { return f.Clock.Waiters() > 0 })
+		if got := f.Clock.Waiters(); got != 1 {
+			t.Fatalf("registered %d deadline waiters, want 1", got)
+		}
+		f.Clock.Advance(10 * time.Second)
+		if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+			t.Fatalf("release version command: %v", err)
+		}
+		latePid := changeSizeWaitStarted(t, lateMarker, latePID)
+		originWaitFor(t, "version command exit", func() bool { return !fetchAlive(earlyPid) })
+		select {
+		case err := <-result:
+			t.Fatalf("call returned before the later command hung: %v", err)
+		default:
+		}
+		f.Clock.Advance(19 * time.Second)
+		select {
+		case err := <-result:
+			t.Fatalf("call returned after 29 total seconds: %v", err)
+		default:
+		}
+		f.Clock.Advance(time.Second)
+		var err error
+		select {
+		case err = <-result:
+		case <-time.After(5 * time.Second):
+			t.Fatal("call did not return at the 30-second entry budget")
+		}
+		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
+		for _, want := range []string{"timed out (30 seconds)", clone} {
+			if !strings.Contains(appErr.Detail, want) {
+				t.Errorf("detail = %q, want %q", appErr.Detail, want)
+			}
+		}
+		for _, unwanted := range []string{"context deadline exceeded", string(apperr.ExternalUnavailable)} {
+			if strings.Contains(appErr.Detail, unwanted) {
+				t.Errorf("detail = %q, must not contain %q", appErr.Detail, unwanted)
+			}
+		}
+		if fetchAlive(latePid) {
+			t.Errorf("hanging git process %d is still running after the limit", latePid)
+		}
 	})
 
 	t.Run("other call unaffected", func(t *testing.T) {
@@ -1258,11 +1703,78 @@ func TestChangeSizeFixedConfigReadOnly(t *testing.T) {
 		Code:    Lines{Files: 5, Added: 3, Deleted: 2},
 		Rules:   1,
 	}
-	clean, err := f.M.ChangeSize(ctx, project.ID, tip, base)
-	if err != nil {
-		t.Fatalf("ChangeSize clean: %v", err)
+	clean, cleanErr := f.M.ChangeSize(ctx, project.ID, tip, base)
+	if cleanErr != nil {
+		t.Fatalf("ChangeSize clean: %v", cleanErr)
 	}
 	changeSizeRequireSize(t, clean, want)
+
+	t.Run("successful operations do not fetch", func(t *testing.T) {
+		const successProject = "example/size-readonly-success"
+		successRepo, successProjectInfo := changeSizeRegister(t, f, successProject)
+		successClone := successRepo.Path()
+		oldOrigin := successRepo.RemoteHeads()["main"]
+		publisher := successRepo.Clone("clones/readonly-publisher")
+		remoteHead := successRepo.Commit(publisher, map[string]string{"remote.go": "r\n"})
+		successRepo.Push(publisher, "main")
+		if got := successRepo.RemoteHeads()["main"]; got != remoteHead || got == oldOrigin {
+			t.Fatalf("remote main = %q, want newer commit %q distinct from %q", got, remoteHead, oldOrigin)
+		}
+		if cloneOrigin := originRunGit(t, successClone, "rev-parse", "refs/remotes/origin/main"); cloneOrigin != oldOrigin {
+			t.Fatalf("clone origin/main = %q, want %q before test", cloneOrigin, oldOrigin)
+		}
+		successTip := successRepo.Commit(successClone, map[string]string{"success.go": "ok\n"})
+		changeSizeSetTargetHead(t, f, successProjectInfo.ID, oldOrigin)
+		refPath := filepath.Join(successClone, ".git", "refs", "remotes", "origin", "main")
+		reflogPath := filepath.Join(successClone, ".git", "logs", "refs", "remotes", "origin", "main")
+		refBefore := changeSizeReadFileState(t, refPath)
+		reflogBefore := changeSizeReadFileState(t, reflogPath)
+		logPath := filepath.Join(t.TempDir(), "git.log")
+		changeSizeInstallGit(t, f, changeSizeLoggingGitBody(changeSizeRealGit(t), logPath))
+		want := Size{
+			Base:    oldOrigin,
+			Commits: []string{successTip},
+			Code:    Lines{Files: 1, Added: 1},
+			Rules:   1,
+		}
+		got, err := f.M.ChangeSize(ctx, successProjectInfo.ID, successTip, oldOrigin)
+		if err != nil {
+			t.Fatalf("ChangeSize explicit base: %v", err)
+		}
+		changeSizeRequireSize(t, got, want)
+		derived, err := f.M.ChangeSize(ctx, successProjectInfo.ID, successTip, "")
+		if err != nil {
+			t.Fatalf("ChangeSize derived base: %v", err)
+		}
+		wantDerived := want
+		wantDerived.BaseDerived = true
+		changeSizeRequireSize(t, derived, wantDerived)
+		stats, err := f.M.git.Numstat(ctx, successClone, nil, oldOrigin, successTip)
+		if err != nil {
+			t.Fatalf("Runner.Numstat: %v", err)
+		}
+		if len(stats) != 1 || stats[0].Path != "success.go" || stats[0].Added != 1 || stats[0].Deleted != 0 || stats[0].Binary {
+			t.Errorf("Runner.Numstat = %+v, want one success.go addition", stats)
+		}
+		attrs, err := f.M.git.CheckAttrs(ctx, successClone, nil, successTip, []string{"success.go"})
+		if err != nil {
+			t.Fatalf("Runner.CheckAttrs: %v", err)
+		}
+		if value := attrs["success.go"]["linguist-generated"]; value != "unspecified" {
+			t.Errorf("Runner.CheckAttrs linguist-generated = %q, want unspecified", value)
+		}
+		for _, line := range changeSizeReadLog(t, logPath) {
+			if strings.Contains(line, "fetch") {
+				t.Errorf("successful operation ran fetch: %s", line)
+			}
+		}
+		if refAfter := changeSizeReadFileState(t, refPath); !reflect.DeepEqual(refBefore, refAfter) {
+			t.Errorf("origin/main ref changed: before %+v, after %+v", refBefore, refAfter)
+		}
+		if reflogAfter := changeSizeReadFileState(t, reflogPath); !reflect.DeepEqual(reflogBefore, reflogAfter) {
+			t.Errorf("origin/main reflog changed: before %+v, after %+v", reflogBefore, reflogAfter)
+		}
+	})
 
 	hostileDir := t.TempDir()
 	marker := filepath.Join(hostileDir, "ran")

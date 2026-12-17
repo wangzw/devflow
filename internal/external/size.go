@@ -85,12 +85,12 @@ func (m *module) ChangeSize(ctx context.Context, id ProjectID, tip, base string)
 		}
 	}
 	if selected == "" {
-		shallowFound, shallowErr := m.changeSizeShallowExists(limited, set, []string{tip})
+		shallowFound, shallowPath, shallowErr := m.changeSizeShallowExists(limited, set, []string{tip})
 		if shallowErr != nil {
-			return Size{}, changeSizeError(ctx, limited, shallowErr, "looking up tip commit in shallow clones", "", "", false)
+			return Size{}, changeSizeError(ctx, limited, shallowErr, "looking up tip commit in shallow clones", shallowPath, changeSizeBranch(project.Target), false)
 		}
-		if shallowFound[tip] != "" {
-			return Size{}, changeSizeComputationError("tip commit %s is only in shallow clone %s, which has incomplete history", tip, strings.Join(set.shallow, ", "))
+		if shallowFound.found[tip] != "" {
+			return Size{}, changeSizeComputationError("tip commit %s is only in shallow clone %s, which has incomplete history", tip, strings.Join(shallowFound.holders[tip], ", "))
 		}
 		return Size{}, apperr.New(apperr.InvalidArgument, "cannot find tip commit %s in any clone", tip)
 	}
@@ -105,12 +105,12 @@ func (m *module) ChangeSize(ctx context.Context, id ProjectID, tip, base string)
 		}
 		baseFull = found[base]
 		if baseFull == "" {
-			shallowFound, shallowErr := m.changeSizeShallowExists(limited, set, []string{base})
+			shallowFound, shallowPath, shallowErr := m.changeSizeShallowExists(limited, set, []string{base})
 			if shallowErr != nil {
-				return Size{}, changeSizeError(ctx, limited, shallowErr, "looking up base commit in shallow clones", "", "", false)
+				return Size{}, changeSizeError(ctx, limited, shallowErr, "looking up base commit in shallow clones", shallowPath, changeSizeBranch(project.Target), false)
 			}
-			if shallowFound[base] != "" {
-				return Size{}, changeSizeComputationError("base commit %s is only in shallow clone %s, which has incomplete history", base, strings.Join(set.shallow, ", "))
+			if shallowFound.found[base] != "" {
+				return Size{}, changeSizeComputationError("base commit %s is only in shallow clone %s, which has incomplete history", base, strings.Join(shallowFound.holders[base], ", "))
 			}
 			return Size{}, apperr.New(apperr.InvalidArgument, "cannot find base commit %s in any clone", base)
 		}
@@ -134,12 +134,12 @@ func (m *module) ChangeSize(ctx context.Context, id ProjectID, tip, base string)
 		}
 		targetFull := found[targetHead]
 		if targetFull == "" {
-			shallowFound, shallowErr := m.changeSizeShallowExists(limited, set, []string{targetHead})
+			shallowFound, shallowPath, shallowErr := m.changeSizeShallowExists(limited, set, []string{targetHead})
 			if shallowErr != nil {
-				return Size{}, changeSizeError(ctx, limited, shallowErr, "looking up target branch tip in shallow clones", "", "", false)
+				return Size{}, changeSizeError(ctx, limited, shallowErr, "looking up target branch tip in shallow clones", shallowPath, changeSizeBranch(project.Target), false)
 			}
-			if shallowFound[targetHead] != "" {
-				return Size{}, changeSizeComputationError("%s tip %s is only in shallow clone %s, which has incomplete history", changeSizeBranch(project.Target), targetHead, strings.Join(set.shallow, ", "))
+			if shallowFound.found[targetHead] != "" {
+				return Size{}, changeSizeComputationError("%s tip %s is only in shallow clone %s, which has incomplete history", changeSizeBranch(project.Target), targetHead, strings.Join(shallowFound.holders[targetHead], ", "))
 			}
 			return Size{}, apperr.New(apperr.ExternalUnavailable, "%s tip %s is not in any clone", changeSizeBranch(project.Target), targetHead)
 		}
@@ -200,17 +200,10 @@ func (m *module) ChangeSize(ctx context.Context, id ProjectID, tip, base string)
 // changeSizeExecutableClones lists complete clones in execution preference order:
 // the registered clone first, then the other complete clones by path.
 func changeSizeExecutableClones(set cloneSet) []string {
-	shallow := make(map[string]struct{}, len(set.shallow))
-	for _, path := range set.shallow {
-		shallow[path] = struct{}{}
-	}
 	seen := make(map[string]struct{}, 1+len(set.complete))
 	candidates := make([]string, 0, 1+len(set.complete))
 	add := func(path string) {
 		if path == "" {
-			return
-		}
-		if _, ok := shallow[path]; ok {
 			return
 		}
 		if _, ok := seen[path]; ok {
@@ -238,20 +231,29 @@ func changeSizeAlternates(candidates []string, selected string) []string {
 	return alternates
 }
 
-func (m *module) changeSizeShallowExists(ctx context.Context, set cloneSet, ids []string) (map[string]string, error) {
-	found := make(map[string]string)
+type changeSizeShallowMatches struct {
+	found   map[string]string
+	holders map[string][]string
+}
+
+func (m *module) changeSizeShallowExists(ctx context.Context, set cloneSet, ids []string) (changeSizeShallowMatches, string, error) {
+	matches := changeSizeShallowMatches{
+		found:   make(map[string]string),
+		holders: make(map[string][]string, len(ids)),
+	}
 	for _, path := range set.shallow {
 		got, err := m.git.Exists(ctx, path, nil, ids)
 		if err != nil {
-			return nil, err
+			return changeSizeShallowMatches{}, path, err
 		}
 		for id, full := range got {
 			if full != "" {
-				found[id] = full
+				matches.found[id] = full
+				matches.holders[id] = append(matches.holders[id], path)
 			}
 		}
 	}
-	return found, nil
+	return matches, "", nil
 }
 
 func changeSizeComputationError(format string, args ...any) error {
