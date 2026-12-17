@@ -23,6 +23,24 @@ func (s *service) Get(tx *gorm.DB, id ItemID) (Item, error) {
 	return items[0], nil
 }
 
+// GetMany returns the items with the given IDs keyed by ID. It returns an empty
+// map for an empty IDs slice, merges duplicate IDs, and returns not-found
+// without partial results when any ID does not exist.
+func (s *service) GetMany(tx *gorm.DB, ids []ItemID) (map[ItemID]Item, error) {
+	out := make(map[ItemID]Item)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	items, err := s.loadItems(tx, loadUniqueIDs(ids)...)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		out[item.ID] = item
+	}
+	return out, nil
+}
+
 // ByIssue returns the item recorded for the issue number in the project. It
 // returns not-recorded when no item has that issue.
 func (s *service) ByIssue(tx *gorm.DB, project external.ProjectID, number int) (Item, error) {

@@ -93,10 +93,13 @@ type dataRead struct {
 	loc          *time.Location
 	projectNames map[external.ProjectID]string
 	items        map[ledger.ItemID]ledger.Item
+	blocking     map[ledger.ItemID]*ledger.Blocking
 	allSessions  []session.Session
 	sessionsByID map[session.SessionID]session.Session
 	pendings     []ledger.Pending
 	pendingsByID map[ledger.ItemID][]ledger.Pending
+	decisions    []ledger.Decision
+	anomalies    []reconcile.Anomaly
 	usualCache   map[dataUsualKey]dataUsualResult
 	cacheProject string
 	cacheScope   string
@@ -208,8 +211,18 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	}
 	d.indexPendings()
 
-	active, err := d.readActive()
+	activeItems, err := d.loadActiveItems()
 	if err != nil {
+		return response{}, err
+	}
+	if err = d.loadDecisions(); err != nil {
+		return response{}, err
+	}
+	if err = d.loadAnomalies(); err != nil {
+		return response{}, err
+	}
+	activePlan := d.planActive(activeItems)
+	if err = d.loadBlocking(activePlan.unfinishedUnits); err != nil {
 		return response{}, err
 	}
 	seq, err := r.ledger.LastSeq(tx)
@@ -221,15 +234,22 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	if err != nil {
 		return response{}, err
 	}
+	if err = d.prefetchItems(activePlan); err != nil {
+		return response{}, err
+	}
+	active, err := d.buildActive(activePlan)
+	if err != nil {
+		return response{}, err
+	}
 	waiting, err := d.readWaiting()
 	if err != nil {
 		return response{}, err
 	}
-	decisions, err := d.readDecisions()
+	decisions, err := d.buildDecisions()
 	if err != nil {
 		return response{}, err
 	}
-	anomalies, err := d.readAnomalies()
+	anomalies, err := d.buildAnomalies()
 	if err != nil {
 		return response{}, err
 	}
@@ -265,7 +285,7 @@ func (d *dataRead) indexPendings() {
 	}
 }
 
-func (d *dataRead) readActive() (dataActive, error) {
+func (d *dataRead) loadActiveItems() ([]ledger.Item, error) {
 	var activeItems []ledger.Item
 	endedFalse := false
 	for _, p := range d.scope {
@@ -275,66 +295,163 @@ func (d *dataRead) readActive() (dataActive, error) {
 			Ended:   &endedFalse,
 		})
 		if err != nil {
-			return dataActive{}, err
+			return nil, err
 		}
 		d.remember(items...)
 		activeItems = append(activeItems, items...)
 	}
+	return activeItems, nil
+}
 
-	tasksByID := make(map[ledger.ItemID]ledger.Item)
-	var taskList []ledger.Item
-	var unfinishedTasks []ledger.Item
-	var unfinishedUnits []ledger.Item
-	children := make(map[ledger.ItemID][]ledger.Item)
-	var rootUnits []ledger.Item
+type dataActivePlan struct {
+	unfinishedTasks []ledger.Item
+	unfinishedUnits []ledger.Item
+	taskList        []ledger.Item
+	taskIDs         map[ledger.ItemID]bool
+	children        map[ledger.ItemID][]ledger.Item
+	rootUnits       []ledger.Item
+	parentIDs       []ledger.ItemID
+}
+
+func (d *dataRead) planActive(activeItems []ledger.Item) dataActivePlan {
+	plan := dataActivePlan{
+		taskIDs:  make(map[ledger.ItemID]bool),
+		children: make(map[ledger.ItemID][]ledger.Item),
+	}
 	for _, item := range activeItems {
 		switch item.Kind {
 		case ledger.KindTask:
-			unfinishedTasks = append(unfinishedTasks, item)
-			if _, ok := tasksByID[item.ID]; !ok {
-				tasksByID[item.ID] = item
-				taskList = append(taskList, item)
+			plan.unfinishedTasks = append(plan.unfinishedTasks, item)
+			if !plan.taskIDs[item.ID] {
+				plan.taskIDs[item.ID] = true
+				plan.taskList = append(plan.taskList, item)
 			}
 		case ledger.KindUnit:
-			unfinishedUnits = append(unfinishedUnits, item)
+			plan.unfinishedUnits = append(plan.unfinishedUnits, item)
 			if item.Parent != 0 {
-				children[item.Parent] = append(children[item.Parent], item)
+				plan.children[item.Parent] = append(plan.children[item.Parent], item)
 			} else {
-				rootUnits = append(rootUnits, item)
+				plan.rootUnits = append(plan.rootUnits, item)
 			}
 		}
 	}
-	for _, unit := range unfinishedUnits {
-		if unit.Parent == 0 {
+	seenParent := make(map[ledger.ItemID]bool)
+	for _, unit := range plan.unfinishedUnits {
+		if unit.Parent == 0 || plan.taskIDs[unit.Parent] || seenParent[unit.Parent] {
 			continue
 		}
-		if _, ok := tasksByID[unit.Parent]; ok {
+		seenParent[unit.Parent] = true
+		plan.parentIDs = append(plan.parentIDs, unit.Parent)
+	}
+	d.sortItemsByProject(plan.taskList)
+	d.sortItemsByProject(plan.rootUnits)
+	return plan
+}
+
+func (d *dataRead) sortItemsByProject(items []ledger.Item) {
+	sort.SliceStable(items, func(i, j int) bool {
+		pi, pj := d.projectNames[items[i].Project], d.projectNames[items[j].Project]
+		if pi != pj {
+			return pi < pj
+		}
+		return items[i].ID < items[j].ID
+	})
+}
+
+func (d *dataRead) loadBlocking(units []ledger.Item) error {
+	d.blocking = make(map[ledger.ItemID]*ledger.Blocking)
+	if len(units) == 0 {
+		return nil
+	}
+	ids := make([]ledger.ItemID, len(units))
+	for i, unit := range units {
+		ids[i] = unit.ID
+	}
+	blocking, err := d.r.ledger.BlockedMany(d.tx, ids)
+	if err != nil {
+		return err
+	}
+	d.blocking = blocking
+	return nil
+}
+
+func (d *dataRead) prefetchItems(plan dataActivePlan) error {
+	ids := d.referencedItemIDs(plan)
+	if len(ids) == 0 {
+		return nil
+	}
+	items, err := d.r.ledger.GetMany(d.tx, ids)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		d.remember(item)
+	}
+	return nil
+}
+
+func (d *dataRead) referencedItemIDs(plan dataActivePlan) []ledger.ItemID {
+	ids := make([]ledger.ItemID, 0)
+	seen := make(map[ledger.ItemID]bool)
+	add := func(id ledger.ItemID) {
+		if id == 0 || seen[id] {
+			return
+		}
+		if _, ok := d.items[id]; ok {
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	for _, id := range plan.parentIDs {
+		add(id)
+	}
+	for _, unit := range plan.unfinishedUnits {
+		blocking := d.blocking[unit.ID]
+		if blocking == nil {
 			continue
 		}
-		parent, err := d.loadItem(unit.Parent)
+		for _, dep := range blocking.Dependencies {
+			if !dep.Met {
+				add(dep.On)
+			}
+		}
+	}
+	for _, pending := range d.pendings {
+		add(pending.Item)
+	}
+	for _, decision := range d.decisions {
+		add(decision.Item)
+	}
+	for _, anomaly := range d.anomalies {
+		if anomaly.Item != nil {
+			add(*anomaly.Item)
+		}
+	}
+	return ids
+}
+
+func (d *dataRead) buildActive(plan dataActivePlan) (dataActive, error) {
+	taskList := append([]ledger.Item(nil), plan.taskList...)
+	taskIDs := make(map[ledger.ItemID]bool, len(plan.taskIDs))
+	for id := range plan.taskIDs {
+		taskIDs[id] = true
+	}
+	for _, id := range plan.parentIDs {
+		if taskIDs[id] {
+			continue
+		}
+		parent, err := d.loadItem(id)
 		if err != nil {
 			return dataActive{}, err
 		}
-		if _, ok := tasksByID[parent.ID]; !ok {
-			tasksByID[parent.ID] = parent
-			taskList = append(taskList, parent)
+		if taskIDs[parent.ID] {
+			continue
 		}
+		taskIDs[parent.ID] = true
+		taskList = append(taskList, parent)
 	}
-
-	sort.SliceStable(taskList, func(i, j int) bool {
-		pi, pj := d.projectNames[taskList[i].Project], d.projectNames[taskList[j].Project]
-		if pi != pj {
-			return pi < pj
-		}
-		return taskList[i].ID < taskList[j].ID
-	})
-	sort.SliceStable(rootUnits, func(i, j int) bool {
-		pi, pj := d.projectNames[rootUnits[i].Project], d.projectNames[rootUnits[j].Project]
-		if pi != pj {
-			return pi < pj
-		}
-		return rootUnits[i].ID < rootUnits[j].ID
-	})
+	d.sortItemsByProject(taskList)
 
 	taskEntries := make(wireSlice[taskEntry], 0, len(taskList))
 	for _, task := range taskList {
@@ -342,14 +459,8 @@ func (d *dataRead) readActive() (dataActive, error) {
 		if err != nil {
 			return dataActive{}, err
 		}
-		units := append([]ledger.Item(nil), children[task.ID]...)
-		sort.SliceStable(units, func(i, j int) bool {
-			pi, pj := d.projectNames[units[i].Project], d.projectNames[units[j].Project]
-			if pi != pj {
-				return pi < pj
-			}
-			return units[i].ID < units[j].ID
-		})
+		units := append([]ledger.Item(nil), plan.children[task.ID]...)
+		d.sortItemsByProject(units)
 		unitEntries := make(wireSlice[unitEntry], 0, len(units))
 		for _, unit := range units {
 			entry, err := d.readUnit(unit)
@@ -367,8 +478,8 @@ func (d *dataRead) readActive() (dataActive, error) {
 		})
 	}
 
-	rootEntries := make(wireSlice[unitEntry], 0, len(rootUnits))
-	for _, unit := range rootUnits {
+	rootEntries := make(wireSlice[unitEntry], 0, len(plan.rootUnits))
+	for _, unit := range plan.rootUnits {
 		entry, err := d.readUnit(unit)
 		if err != nil {
 			return dataActive{}, err
@@ -377,8 +488,8 @@ func (d *dataRead) readActive() (dataActive, error) {
 	}
 
 	return dataActive{
-		tasks: unfinishedTasks,
-		units: unfinishedUnits,
+		tasks: plan.unfinishedTasks,
+		units: plan.unfinishedUnits,
 		view: activeView{
 			Tasks: taskEntries,
 			Units: rootEntries,
@@ -422,10 +533,7 @@ func (d *dataRead) readUnit(unit ledger.Item) (unitEntry, error) {
 }
 
 func (d *dataRead) readBlocked(unit ledger.Item) (wireSlice[blockedEntry], error) {
-	blocking, err := d.r.ledger.Blocked(d.tx, unit.ID)
-	if err != nil {
-		return nil, err
-	}
+	blocking := d.blocking[unit.ID]
 	entries := make(wireSlice[blockedEntry], 0)
 	if blocking != nil {
 		deps := append([]ledger.Dependency(nil), blocking.Dependencies...)
@@ -573,31 +681,36 @@ func (d *dataRead) readWaiting() (wireSlice[waitingEntry], error) {
 	return entries, nil
 }
 
-func (d *dataRead) readDecisions() (wireSlice[decisionEntry], error) {
-	entries := make(wireSlice[decisionEntry], 0)
+func (d *dataRead) loadDecisions() error {
 	for _, p := range d.scope {
 		decisions, err := d.r.ledger.Decisions(d.tx, ledger.Filter{Project: p.ID, Since: d.recentStart})
 		if err != nil {
+			return err
+		}
+		d.decisions = append(d.decisions, decisions...)
+	}
+	return nil
+}
+
+func (d *dataRead) buildDecisions() (wireSlice[decisionEntry], error) {
+	entries := make(wireSlice[decisionEntry], 0, len(d.decisions))
+	for _, decision := range d.decisions {
+		item, err := d.itemViewByID(decision.Item)
+		if err != nil {
 			return nil, err
 		}
-		for _, decision := range decisions {
-			item, err := d.itemViewByID(decision.Item)
-			if err != nil {
-				return nil, err
-			}
-			entries = append(entries, decisionEntry{
-				Project:  d.projectNames[decision.Project],
-				ID:       decision.ID,
-				Question: decision.Question,
-				Options:  dataStrings(decision.Options),
-				Choice:   decision.Choice,
-				Reason:   decision.Reason,
-				Undo:     decision.Undo,
-				By:       d.sessionName(decision.By),
-				At:       clock.Local(decision.At),
-				Item:     item,
-			})
-		}
+		entries = append(entries, decisionEntry{
+			Project:  d.projectNames[decision.Project],
+			ID:       decision.ID,
+			Question: decision.Question,
+			Options:  dataStrings(decision.Options),
+			Choice:   decision.Choice,
+			Reason:   decision.Reason,
+			Undo:     decision.Undo,
+			By:       d.sessionName(decision.By),
+			At:       clock.Local(decision.At),
+			Item:     item,
+		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if !entries[i].At.Equal(entries[j].At) {
@@ -611,19 +724,25 @@ func (d *dataRead) readDecisions() (wireSlice[decisionEntry], error) {
 	return entries, nil
 }
 
-func (d *dataRead) readAnomalies() (wireSlice[anomalyEntry], error) {
+func (d *dataRead) loadAnomalies() error {
 	projectIDs := make([]external.ProjectID, 0, len(d.scope))
 	for _, p := range d.scope {
 		projectIDs = append(projectIDs, p.ID)
 	}
 	anomalies, err := d.r.reconcile.Current(d.tx, projectIDs, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	entries := make(wireSlice[anomalyEntry], 0, len(anomalies))
-	for _, anomaly := range anomalies {
+	d.anomalies = anomalies
+	return nil
+}
+
+func (d *dataRead) buildAnomalies() (wireSlice[anomalyEntry], error) {
+	entries := make(wireSlice[anomalyEntry], 0, len(d.anomalies))
+	for _, anomaly := range d.anomalies {
 		var item *itemView
 		if anomaly.Item != nil {
+			var err error
 			item, err = d.itemViewByID(*anomaly.Item)
 			if err != nil {
 				return nil, err
@@ -820,14 +939,10 @@ func (d *dataRead) usual(project external.ProjectID, kind ledger.Kind, from ledg
 }
 
 func (d *dataRead) loadItem(id ledger.ItemID) (ledger.Item, error) {
-	if item, ok := d.items[id]; ok {
-		return item, nil
+	item, ok := d.items[id]
+	if !ok {
+		return ledger.Item{}, fmt.Errorf("dashboard: item %d was not prefetched", id)
 	}
-	item, err := d.r.ledger.Get(d.tx, id)
-	if err != nil {
-		return ledger.Item{}, err
-	}
-	d.items[id] = item
 	return item, nil
 }
 

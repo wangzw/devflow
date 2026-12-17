@@ -264,6 +264,10 @@ type Service interface {
 	ResolveItem(ctx context.Context, tx *gorm.DB, ref, project string) (Item, error)
 	// Get returns the item with the given ID.
 	Get(tx *gorm.DB, id ItemID) (Item, error)
+	// GetMany returns the items with the given IDs keyed by ID. An empty IDs
+	// slice returns an empty map, duplicate IDs are merged, and any ID that
+	// does not exist returns not-found without partial results.
+	GetMany(tx *gorm.DB, ids []ItemID) (map[ItemID]Item, error)
 	// ByIssue returns the item recorded for an issue number, or not-recorded
 	// when none exists.
 	ByIssue(tx *gorm.DB, project external.ProjectID, number int) (Item, error)
@@ -288,6 +292,11 @@ type Service interface {
 	// Blocked returns the step and unmet dependencies currently blocking an
 	// item, or nil when the item is not blocked.
 	Blocked(tx *gorm.DB, id ItemID) (*Blocking, error)
+	// BlockedMany returns the blocking of each item with the given ID keyed by
+	// ID, with nil for an item that is not blocked. An empty IDs slice returns
+	// an empty map, duplicate IDs are merged, and any ID that does not exist
+	// returns not-found without partial results.
+	BlockedMany(tx *gorm.DB, ids []ItemID) (map[ItemID]*Blocking, error)
 	// BlockedSpans returns the spans during which step was blocked by
 	// dependencies, ordered by time and non-overlapping. Since must not be
 	// earlier than the item's most recent creation or reopening; an earlier

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -178,28 +179,28 @@ type dataUsualCall struct {
 
 type dataFakeLedger struct {
 	ledger.Service
-	log           *dataCallLog
-	items         []ledger.Item
-	summaries     map[ledger.ItemID]string
-	events        []dataFakeEvent
-	blocked       map[ledger.ItemID]*ledger.Blocking
-	pendings      []ledger.Pending
-	decisions     []ledger.Decision
-	metrics       []dataFakeMetric
-	usual         map[dataUsualKey]dataUsualResult
-	lastRecorded  map[session.SessionID]time.Time
-	lastSeq       int64
-	errList       error
-	errGet        error
-	errSummary    error
-	errEventsFrom error
-	errBlocked    error
-	errPendings   error
-	errDecisions  error
-	errMetrics    error
-	errUsual      error
-	errLastRecord error
-	errLastSeq    error
+	log            *dataCallLog
+	items          []ledger.Item
+	summaries      map[ledger.ItemID]string
+	events         []dataFakeEvent
+	blocked        map[ledger.ItemID]*ledger.Blocking
+	pendings       []ledger.Pending
+	decisions      []ledger.Decision
+	metrics        []dataFakeMetric
+	usual          map[dataUsualKey]dataUsualResult
+	lastRecorded   map[session.SessionID]time.Time
+	lastSeq        int64
+	errList        error
+	errGetMany     error
+	errSummary     error
+	errEventsFrom  error
+	errBlockedMany error
+	errPendings    error
+	errDecisions   error
+	errMetrics     error
+	errUsual       error
+	errLastRecord  error
+	errLastSeq     error
 
 	listFilters       []ledger.Filter
 	pendingFilters    []ledger.Filter
@@ -209,7 +210,9 @@ type dataFakeLedger struct {
 	usualCalls        []dataUsualCall
 	summaryCalls      []ledger.ItemID
 	blockedCalls      []ledger.ItemID
+	blockedManyCalls  [][]ledger.ItemID
 	getCalls          []ledger.ItemID
+	getManyCalls      [][]ledger.ItemID
 	lastRecordedCalls []session.SessionID
 	lastSeqCalls      int
 }
@@ -251,15 +254,38 @@ func (f *dataFakeLedger) List(tx *gorm.DB, filter ledger.Filter) ([]ledger.Item,
 func (f *dataFakeLedger) Get(tx *gorm.DB, id ledger.ItemID) (ledger.Item, error) {
 	f.log.add("ledger.Get", tx)
 	f.getCalls = append(f.getCalls, id)
-	if f.errGet != nil {
-		return ledger.Item{}, f.errGet
-	}
 	for _, item := range f.items {
 		if item.ID == id {
 			return item, nil
 		}
 	}
 	return ledger.Item{}, apperr.New(apperr.NotFound, "item %d does not exist", id)
+}
+
+func (f *dataFakeLedger) GetMany(tx *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID]ledger.Item, error) {
+	f.log.add("ledger.GetMany", tx)
+	f.getManyCalls = append(f.getManyCalls, append([]ledger.ItemID(nil), ids...))
+	if f.errGetMany != nil {
+		return nil, f.errGetMany
+	}
+	out := make(map[ledger.ItemID]ledger.Item, len(ids))
+	for _, id := range ids {
+		if _, ok := out[id]; ok {
+			continue
+		}
+		found := false
+		for _, item := range f.items {
+			if item.ID == id {
+				out[id] = item
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+		}
+	}
+	return out, nil
 }
 
 func (f *dataFakeLedger) Summary(tx *gorm.DB, id ledger.ItemID) (string, error) {
@@ -304,10 +330,33 @@ func (f *dataFakeLedger) EventsSince(tx *gorm.DB, project external.ProjectID, ev
 func (f *dataFakeLedger) Blocked(tx *gorm.DB, id ledger.ItemID) (*ledger.Blocking, error) {
 	f.log.add("ledger.Blocked", tx)
 	f.blockedCalls = append(f.blockedCalls, id)
-	if f.errBlocked != nil {
-		return nil, f.errBlocked
-	}
 	return f.blocked[id], nil
+}
+
+func (f *dataFakeLedger) BlockedMany(tx *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID]*ledger.Blocking, error) {
+	f.log.add("ledger.BlockedMany", tx)
+	f.blockedManyCalls = append(f.blockedManyCalls, append([]ledger.ItemID(nil), ids...))
+	if f.errBlockedMany != nil {
+		return nil, f.errBlockedMany
+	}
+	out := make(map[ledger.ItemID]*ledger.Blocking, len(ids))
+	for _, id := range ids {
+		if _, ok := out[id]; ok {
+			continue
+		}
+		found := false
+		for _, item := range f.items {
+			if item.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+		}
+		out[id] = f.blocked[id]
+	}
+	return out, nil
 }
 
 func (f *dataFakeLedger) Pendings(tx *gorm.DB, filter ledger.Filter) ([]ledger.Pending, error) {
@@ -568,6 +617,20 @@ func dataFindUnit(t *testing.T, view activeView, id ledger.ItemID) unitEntry {
 	}
 	t.Fatalf("unit %d not in active", id)
 	return unitEntry{}
+}
+
+func dataSortedIDs(ids []ledger.ItemID) []ledger.ItemID {
+	out := append([]ledger.ItemID(nil), ids...)
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func dataRequestedIDs(calls [][]ledger.ItemID) []ledger.ItemID {
+	var out []ledger.ItemID
+	for _, call := range calls {
+		out = append(out, call...)
+	}
+	return out
 }
 
 func dataUnitIDs(entries wireSlice[unitEntry]) []ledger.ItemID {
@@ -1238,14 +1301,11 @@ func TestDataActiveStructure(t *testing.T) {
 	if len(resp.Finished) != 2 || resp.Finished[0].Item.ID != 10 || resp.Finished[1].Item.ID != 40 {
 		t.Errorf("finished = %+v, want tasks 10 and 40", resp.Finished)
 	}
-	foundGet := false
-	for _, id := range f.led.getCalls {
-		if id == 10 {
-			foundGet = true
-		}
+	if len(f.led.getCalls) != 0 {
+		t.Errorf("Get calls = %v, want none", f.led.getCalls)
 	}
-	if !foundGet {
-		t.Errorf("Get calls = %v, want task 10 loaded", f.led.getCalls)
+	if len(f.led.getManyCalls) != 0 {
+		t.Errorf("GetMany calls = %v, want task 10 reused from the finished block", f.led.getManyCalls)
 	}
 }
 
@@ -1478,15 +1538,23 @@ func TestDataBlocked(t *testing.T) {
 		t.Errorf("Pendings calls = %d, want 1", got)
 	}
 
-	getSet := make(map[ledger.ItemID]bool)
-	for _, id := range f.led.getCalls {
-		getSet[id] = true
+	if len(f.led.getCalls) != 0 {
+		t.Errorf("Get calls = %v, want none", f.led.getCalls)
 	}
-	if !getSet[23] || !getSet[24] {
-		t.Errorf("Get calls = %v, want items 23 and 24", f.led.getCalls)
+	if got := f.log.count("ledger.BlockedMany"); got != 1 {
+		t.Errorf("BlockedMany calls = %d, want 1", got)
 	}
-	if getSet[25] {
-		t.Errorf("Get called for met dependency target 25")
+	if len(f.led.blockedManyCalls) != 1 {
+		t.Fatalf("BlockedMany call records = %d, want 1", len(f.led.blockedManyCalls))
+	}
+	if got, want := dataSortedIDs(f.led.blockedManyCalls[0]), []ledger.ItemID{10, 17, 18, 19, 20, 21, 26}; !reflect.DeepEqual(got, want) {
+		t.Errorf("BlockedMany ids = %v, want active units %v", got, want)
+	}
+	if len(f.led.getManyCalls) != 1 {
+		t.Errorf("GetMany calls = %d, want 1", len(f.led.getManyCalls))
+	}
+	if got, want := dataSortedIDs(dataRequestedIDs(f.led.getManyCalls)), []ledger.ItemID{23, 24}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetMany ids = %v, want [23 24]", got)
 	}
 }
 
@@ -2112,6 +2180,167 @@ func dataErrorFixture(t *testing.T) *dataFixture {
 	return f
 }
 
+// TestDataBatchReads checks one request issues one BlockedMany for active units
+// and one GetMany for referenced items without per-item Get or Blocked calls.
+func TestDataBatchReads(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	oldEnded := dataNow.Add(-30 * 24 * time.Hour)
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "task", Issue: 10,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "active unit", Issue: 11,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 12, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "blocked unit", Issue: 12,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventDispatched, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 14, Parent: 70, Project: app.ID, Kind: ledger.KindUnit, Title: "unit under old task", Issue: 14,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 70, Project: app.ID, Kind: ledger.KindTask, Title: "old task", Issue: 70,
+			Owner: 1, Status: ledger.EventCompleted, StatusAt: oldEnded, Ended: true, EndedAt: oldEnded,
+		},
+		{
+			ID: 51, Project: app.ID, Kind: ledger.KindUnit, Title: "recent finished", Issue: 51,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+			StatusAt: dataNow.Add(-time.Hour), Ended: true, EndedAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 40, Parent: 11, Project: app.ID, Kind: ledger.KindWorkItem, Title: "work 40",
+			Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+		},
+		{
+			ID: 60, Parent: 11, Project: app.ID, Kind: ledger.KindWorkItem, Title: "work 60",
+			Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+		},
+	}
+	f.led.summaries = map[ledger.ItemID]string{10: "2 units", 70: "1 unit"}
+	f.led.blocked = map[ledger.ItemID]*ledger.Blocking{
+		12: {
+			Step:         ledger.StepStart,
+			Dependencies: []ledger.Dependency{{On: 40, Until: ledger.EventLanded, Blocks: ledger.StepStart}},
+		},
+	}
+	f.led.pendings = []ledger.Pending{
+		{
+			ID: 1, Project: app.ID, Item: 11, Kind: ledger.PendingDecision,
+			Question: "active pending", RaisedBy: 1, RaisedAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 2, Project: app.ID, Item: 40, Kind: ledger.PendingBlocker,
+			Question: "work pending", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+		},
+	}
+	f.led.decisions = []ledger.Decision{
+		{ID: 1, Project: app.ID, Item: 51, Question: "finished decision", By: 1, At: dataNow.Add(-time.Hour)},
+		{ID: 2, Project: app.ID, Item: 40, Question: "work decision", By: 1, At: dataNow.Add(-2 * time.Hour)},
+		{ID: 3, Project: app.ID, Question: "no item", By: 1, At: dataNow.Add(-3 * time.Hour)},
+	}
+	item40 := ledger.ItemID(40)
+	item60 := ledger.ItemID(60)
+	f.rec.anomalies = []reconcile.Anomaly{
+		{
+			ID: 1, Project: app.ID, Kind: reconcile.KindOverdue, Item: &item60,
+			Text: "anomaly 60", Since: dataNow.Add(-time.Hour), Recipients: []session.SessionID{1},
+		},
+		{
+			ID: 2, Project: app.ID, Kind: reconcile.KindOverdue, Item: &item40,
+			Text: "anomaly 40", Since: dataNow.Add(-2 * time.Hour), Recipients: []session.SessionID{2},
+		},
+	}
+
+	resp := f.readOK(t, "example/app")
+	if got := f.log.count("ledger.Get"); got != 0 {
+		t.Errorf("Get calls = %d, want 0", got)
+	}
+	if got := f.log.count("ledger.Blocked"); got != 0 {
+		t.Errorf("Blocked calls = %d, want 0", got)
+	}
+	if got := f.log.count("ledger.BlockedMany"); got != 1 {
+		t.Errorf("BlockedMany calls = %d, want 1", got)
+	}
+	if len(f.led.blockedManyCalls) != 1 {
+		t.Fatalf("BlockedMany call records = %d, want 1", len(f.led.blockedManyCalls))
+	}
+	if got, want := dataSortedIDs(f.led.blockedManyCalls[0]), []ledger.ItemID{11, 12, 14}; !reflect.DeepEqual(got, want) {
+		t.Errorf("BlockedMany ids = %v, want %v", got, want)
+	}
+	if got := f.log.count("ledger.GetMany"); got != 1 {
+		t.Errorf("GetMany calls = %d, want 1", got)
+	}
+	if len(f.led.getManyCalls) != 1 {
+		t.Fatalf("GetMany call records = %d, want 1", len(f.led.getManyCalls))
+	}
+	requested := f.led.getManyCalls[0]
+	if got, want := dataSortedIDs(requested), []ledger.ItemID{40, 60, 70}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetMany ids = %v, want %v", got, want)
+	}
+	unique := make(map[ledger.ItemID]bool, len(requested))
+	for _, id := range requested {
+		if unique[id] {
+			t.Errorf("GetMany requested duplicate id %d: %v", id, requested)
+		}
+		unique[id] = true
+	}
+
+	if got, want := dataTaskIDs(resp.Active.Tasks), []ledger.ItemID{10, 70}; !reflect.DeepEqual(got, want) {
+		t.Errorf("active task ids = %v, want %v", got, want)
+	}
+	oldTask := dataFindTask(t, resp.Active, 70)
+	if len(oldTask.Units) != 1 || oldTask.Units[0].Item.ID != 14 {
+		t.Errorf("old task units = %+v, want unit 14", oldTask.Units)
+	}
+	dataAssertBlocked(t, "unit12 blocked", dataFindUnit(t, resp.Active, 12).Blocked, []blockedEntry{
+		{Kind: blockedKindDependency, Text: "waiting for Work item 40 to land"},
+	})
+	waitingItems := make(map[ledger.PendingID]*itemView)
+	for _, entry := range resp.Waiting {
+		waitingItems[entry.ID] = entry.Item
+	}
+	if item := waitingItems[1]; item == nil || item.ID != 11 {
+		t.Errorf("waiting[1].item = %+v, want item 11", item)
+	}
+	if item := waitingItems[2]; item == nil || item.ID != 40 {
+		t.Errorf("waiting[2].item = %+v, want item 40", item)
+	}
+	decisionItems := make(map[ledger.DecisionID]*itemView)
+	for _, entry := range resp.Decisions {
+		decisionItems[entry.ID] = entry.Item
+	}
+	if item := decisionItems[1]; item == nil || item.ID != 51 {
+		t.Errorf("decision[1].item = %+v, want item 51", item)
+	}
+	if item := decisionItems[2]; item == nil || item.ID != 40 {
+		t.Errorf("decision[2].item = %+v, want item 40", item)
+	}
+	if item := decisionItems[3]; item != nil {
+		t.Errorf("decision[3].item = %+v, want nil", item)
+	}
+	anomalyItems := make(map[reconcile.AnomalyID]*itemView)
+	for _, entry := range resp.Anomalies {
+		anomalyItems[entry.ID] = entry.Item
+	}
+	if item := anomalyItems[1]; item == nil || item.ID != 60 {
+		t.Errorf("anomaly[1].item = %+v, want item 60", item)
+	}
+	if item := anomalyItems[2]; item == nil || item.ID != 40 {
+		t.Errorf("anomaly[2].item = %+v, want item 40", item)
+	}
+}
+
 // TestDataErrorPropagation checks that an error from any lower service method
 // fails the whole read and is returned unchanged.
 func TestDataErrorPropagation(t *testing.T) {
@@ -2125,10 +2354,10 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"external.Find", func(f *dataFixture, err error) { f.ext.errFind = err }},
 		{"session.All", func(f *dataFixture, err error) { f.sess.errAll = err }},
 		{"ledger.List", func(f *dataFixture, err error) { f.led.errList = err }},
-		{"ledger.Get", func(f *dataFixture, err error) { f.led.errGet = err }},
+		{"ledger.GetMany", func(f *dataFixture, err error) { f.led.errGetMany = err }},
 		{"ledger.Summary", func(f *dataFixture, err error) { f.led.errSummary = err }},
 		{"ledger.EventsSince", func(f *dataFixture, err error) { f.led.errEventsFrom = err }},
-		{"ledger.Blocked", func(f *dataFixture, err error) { f.led.errBlocked = err }},
+		{"ledger.BlockedMany", func(f *dataFixture, err error) { f.led.errBlockedMany = err }},
 		{"ledger.Pendings", func(f *dataFixture, err error) { f.led.errPendings = err }},
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
 		{"ledger.Metrics", func(f *dataFixture, err error) { f.led.errMetrics = err }},

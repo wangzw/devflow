@@ -1282,6 +1282,78 @@ func TestQueryBlockedStates(t *testing.T) {
 	loadTestCheckCode(t, err, apperr.NotFound)
 }
 
+// TestQueryBlockedMany checks BlockedMany for empty, duplicate, blocked and
+// unblocked IDs, missing IDs, and agreement with Blocked.
+func TestQueryBlockedMany(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+
+	target := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "unmet target"})
+	waiter := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "blocked waiter"})
+	metTarget := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "met target"})
+	freeWaiter := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "unblocked waiter"})
+	task := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindTask, Title: "task"})
+	f.event(t, "", newEvent{Item: target, Event: EventCreated})
+	f.event(t, "", newEvent{Item: waiter, Event: EventCreated})
+	f.event(t, "", newEvent{Item: metTarget, Event: EventCreated})
+	f.event(t, "", newEvent{Item: metTarget, Event: EventStarted})
+	f.event(t, "", newEvent{Item: freeWaiter, Event: EventCreated})
+	f.event(t, "", newEvent{Item: task, Event: EventCreated})
+	for _, dep := range []dependencyRow{
+		{ItemID: waiter, DependsOn: target, Until: EventStarted, Blocks: StepStart, Reason: "unmet"},
+		{ItemID: freeWaiter, DependsOn: metTarget, Until: EventStarted, Blocks: StepStart, Reason: "met"},
+		{ItemID: task, DependsOn: target, Until: EventStarted, Blocks: StepStart, Reason: "task"},
+	} {
+		if err := f.db.Create(&dep).Error; err != nil {
+			t.Fatalf("adding dependency: %v", err)
+		}
+	}
+
+	for name, ids := range map[string][]ItemID{"nil": nil, "empty": {}} {
+		got, err := f.svc.BlockedMany(f.db, ids)
+		if err != nil {
+			t.Fatalf("BlockedMany(%s): %v", name, err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Errorf("BlockedMany(%s) = %#v, want non-nil empty map", name, got)
+		}
+	}
+
+	ids := []ItemID{waiter, freeWaiter, task, waiter}
+	many, err := f.svc.BlockedMany(f.db, ids)
+	if err != nil {
+		t.Fatalf("BlockedMany: %v", err)
+	}
+	if len(many) != 3 {
+		t.Fatalf("BlockedMany returned %d entries, want 3 unique items", len(many))
+	}
+	if many[waiter] == nil {
+		t.Error("BlockedMany[waiter] = nil, want blocking")
+	}
+	if got, ok := many[freeWaiter]; !ok || got != nil {
+		t.Errorf("BlockedMany[freeWaiter] = %+v, present=%v; want present nil", got, ok)
+	}
+	if got, ok := many[task]; !ok || got != nil {
+		t.Errorf("BlockedMany[task] = %+v, present=%v; want present nil", got, ok)
+	}
+	for _, id := range []ItemID{waiter, freeWaiter, task} {
+		one, blockedErr := f.svc.Blocked(f.db, id)
+		if blockedErr != nil {
+			t.Fatalf("Blocked(%d): %v", id, blockedErr)
+		}
+		if !reflect.DeepEqual(many[id], one) {
+			t.Errorf("BlockedMany[%d] = %+v, Blocked = %+v", id, many[id], one)
+		}
+	}
+
+	missing, err := f.svc.BlockedMany(f.db, []ItemID{waiter, 999999, freeWaiter})
+	loadTestCheckCode(t, err, apperr.NotFound)
+	if len(missing) != 0 {
+		t.Errorf("BlockedMany with missing ID returned partial results: %#v", missing)
+	}
+}
+
 // TestQueryBlockedSpansFlow checks BlockedSpans through adding, removing,
 // re-adding, and satisfying a dependency, with starts inside and at boundaries
 // of the requested interval.

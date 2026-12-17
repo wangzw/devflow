@@ -12,8 +12,10 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 func loadTestIntPtr(v int) *int { return &v }
@@ -169,6 +171,162 @@ func TestLoadGetAndByIssue(t *testing.T) {
 	loadTestCheckCode(t, err, apperr.NotRecorded)
 	if !strings.Contains(err.Error(), "one/app#0") {
 		t.Errorf("ByIssue zero issue error = %q, want one/app#0", err)
+	}
+}
+
+// TestLoadGetMany checks GetMany for empty, duplicate, populated and missing
+// IDs and that each result matches Get.
+func TestLoadGetMany(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	owner := f.sessions.add("architect", project)
+	engineer := f.sessions.add("engineer", project)
+	base := time.Date(2026, 1, 2, 5, 30, 0, 0, time.UTC)
+
+	task := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindTask, Title: "Task", Owner: loadTestSessionPtr(owner),
+	})
+	unit := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindUnit, Parent: loadTestItemIDPtr(task), Title: "Unit",
+		Owner: loadTestSessionPtr(owner),
+	})
+	work := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindWorkItem, Parent: loadTestItemIDPtr(unit), Title: "Work",
+	})
+	target := loadTestAddItem(t, f, itemRow{
+		ProjectID: project, Kind: KindUnit, Title: "Target",
+	})
+	loadTestAddEvent(t, f, eventRow{ItemID: task, Position: 1, At: base, Event: EventCreated})
+	loadTestAddEvent(t, f, eventRow{ItemID: unit, Position: 1, At: base, Event: EventCreated})
+	loadTestAddEvent(t, f, eventRow{
+		ItemID: unit, Position: 2, At: base.Add(time.Minute), Event: EventDispatched,
+		Assignee: loadTestSessionPtr(engineer),
+	})
+	loadTestAddEvent(t, f, eventRow{
+		ItemID: unit, Position: 3, At: base.Add(2 * time.Minute), Event: EventStarted, Branch: "feature/batch",
+	})
+	loadTestAddEvent(t, f, eventRow{ItemID: work, Position: 1, At: base, Event: EventCreated})
+	loadTestAddEvent(t, f, eventRow{ItemID: target, Position: 1, At: base, Event: EventCreated})
+	loadTestAddDependency(t, f, dependencyRow{
+		ItemID: work, DependsOn: target, Until: EventStarted, Blocks: StepStart, Reason: "wait for target",
+	})
+
+	for name, ids := range map[string][]ItemID{"nil": nil, "empty": {}} {
+		got, err := f.svc.GetMany(f.db, ids)
+		if err != nil {
+			t.Fatalf("GetMany(%s): %v", name, err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Errorf("GetMany(%s) = %#v, want non-nil empty map", name, got)
+		}
+	}
+
+	many, err := f.svc.GetMany(f.db, []ItemID{work, task, unit, work})
+	if err != nil {
+		t.Fatalf("GetMany: %v", err)
+	}
+	if len(many) != 3 {
+		t.Fatalf("GetMany returned %d items, want 3 unique items", len(many))
+	}
+	for _, id := range []ItemID{work, task, unit} {
+		one, getErr := f.svc.Get(f.db, id)
+		if getErr != nil {
+			t.Fatalf("Get(%d): %v", id, getErr)
+		}
+		got, ok := many[id]
+		if !ok {
+			t.Errorf("GetMany is missing item %d", id)
+			continue
+		}
+		if !reflect.DeepEqual(got, one) {
+			t.Errorf("GetMany[%d] = %+v, Get = %+v", id, got, one)
+		}
+	}
+
+	missing, err := f.svc.GetMany(f.db, []ItemID{task, 99999, unit})
+	loadTestCheckCode(t, err, apperr.NotFound)
+	if len(missing) != 0 {
+		t.Errorf("GetMany with missing ID returned partial results: %#v", missing)
+	}
+}
+
+// TestLoadBatchReadsStayReadOnly checks GetMany and BlockedMany join the caller's
+// transaction without writing.
+func TestLoadBatchReadsStayReadOnly(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	base := time.Date(2026, 1, 2, 6, 0, 0, 0, time.UTC)
+	waiter := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Waiter"})
+	target := loadTestAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "Target"})
+	loadTestAddEvent(t, f, eventRow{ItemID: waiter, Position: 1, At: base, Event: EventCreated})
+	loadTestAddEvent(t, f, eventRow{ItemID: target, Position: 1, At: base, Event: EventCreated})
+	loadTestAddDependency(t, f, dependencyRow{
+		ItemID: waiter, DependsOn: target, Until: EventStarted, Blocks: StepStart, Reason: "wait",
+	})
+	ids := []ItemID{waiter, target, waiter}
+
+	before := dbtest.Dump(t, f.db)
+	err := dbtx.Read(t.Context(), f.db, func(tx *gorm.DB) error {
+		items, err := f.svc.GetMany(tx, ids)
+		if err != nil {
+			return err
+		}
+		if len(items) != 2 || items[waiter].ID != waiter || items[target].ID != target {
+			t.Errorf("GetMany in read-only tx = %#v, want waiter and target", items)
+		}
+		blocked, err := f.svc.BlockedMany(tx, ids)
+		if err != nil {
+			return err
+		}
+		if len(blocked) != 2 || blocked[waiter] == nil || blocked[target] != nil {
+			t.Errorf("BlockedMany in read-only tx = %#v, want waiter blocked and target nil", blocked)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read-only transaction: %v", err)
+	}
+	if after := dbtest.Dump(t, f.db); after != before {
+		t.Fatalf("batch reads changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	f.fault.Arm(1)
+	defer f.fault.Arm(0)
+	if _, err = f.svc.GetMany(f.db, ids); err != nil {
+		t.Fatalf("GetMany with write fault armed: %v", err)
+	}
+	if _, err = f.svc.BlockedMany(f.db, ids); err != nil {
+		t.Fatalf("BlockedMany with write fault armed: %v", err)
+	}
+	if f.fault.Fired() {
+		t.Fatal("batch reads executed a write statement")
+	}
+	f.fault.Arm(0)
+
+	tx := f.db.Begin()
+	if tx.Error != nil {
+		t.Fatalf("beginning transaction: %v", tx.Error)
+	}
+	defer func() { _ = tx.Rollback().Error }()
+	pending := itemRow{ProjectID: project, Kind: KindUnit, Title: "Uncommitted"}
+	if err = tx.Create(&pending).Error; err != nil {
+		t.Fatalf("creating uncommitted item: %v", err)
+	}
+	items, err := f.svc.GetMany(tx, []ItemID{pending.ID})
+	if err != nil {
+		t.Fatalf("GetMany in caller transaction: %v", err)
+	}
+	if _, ok := items[pending.ID]; !ok {
+		t.Errorf("GetMany in caller transaction = %#v, want uncommitted item %d", items, pending.ID)
+	}
+	blocked, err := f.svc.BlockedMany(tx, []ItemID{pending.ID})
+	if err != nil {
+		t.Fatalf("BlockedMany in caller transaction: %v", err)
+	}
+	if _, ok := blocked[pending.ID]; !ok {
+		t.Errorf("BlockedMany in caller transaction = %#v, want key for uncommitted item %d", blocked, pending.ID)
 	}
 }
 
@@ -464,6 +622,36 @@ func TestLoadQueryCountIndependentOfItemCount(t *testing.T) {
 	}
 	if items50 == 0 {
 		t.Error("loadItems issued no queries")
+	}
+
+	getMany50 := measure("GetMany 50", func() error {
+		_, err := f.svc.GetMany(f.db, fifty)
+		return err
+	})
+	getMany500 := measure("GetMany 500", func() error {
+		_, err := f.svc.GetMany(f.db, fiveHundred)
+		return err
+	})
+	if getMany50 != getMany500 {
+		t.Errorf("GetMany queries: 50 items = %d, 500 items = %d", getMany50, getMany500)
+	}
+	if getMany50 == 0 {
+		t.Error("GetMany issued no queries")
+	}
+
+	blockedMany50 := measure("BlockedMany 50", func() error {
+		_, err := f.svc.BlockedMany(f.db, fifty)
+		return err
+	})
+	blockedMany500 := measure("BlockedMany 500", func() error {
+		_, err := f.svc.BlockedMany(f.db, fiveHundred)
+		return err
+	})
+	if blockedMany50 != blockedMany500 {
+		t.Errorf("BlockedMany queries: 50 items = %d, 500 items = %d", blockedMany50, blockedMany500)
+	}
+	if blockedMany50 == 0 {
+		t.Error("BlockedMany issued no queries")
 	}
 
 	book50 := measure("loadBook 50", func() error {

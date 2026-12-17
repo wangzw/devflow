@@ -413,6 +413,7 @@ type Blocking struct {
 |---|---|
 | `ResolveItem(ctx, tx, ref, project string) (Item, error)` | 按“条目的写法”找到条目，其他模块的工具也用它 |
 | `Get(tx, ItemID)`、`ByIssue(tx, ProjectID, number)` | 一个条目 |
+| `GetMany(tx, []ItemID) map[ItemID]Item` | 一次读多个条目，按编号索引；加入调用方的只读事务，不写库；空列表返回空 map；重复编号合并；有不存在的编号时返回 `not-found`，不返回部分结果 |
 | `List(tx, Filter)` | 条目列表，`Filter` 有 `Project`、`Kinds`、`Parent`、`Ended *bool`、`EndedSince`、`Owner` 和 `Assignee`，按编号排列 |
 | `Summary(tx, ItemID) string` | `ledger.show` 里的汇总文字 |
 | `Events(tx, ItemID) []EventRecord` | 全部事件，按次序，不含删除的 |
@@ -421,6 +422,7 @@ type Blocking struct {
 | `StepMet(tx, ItemID, Step) bool` | 限制这一步的依赖是否全部满足，没有依赖也算满足 |
 | `ChildrenEnded(tx, ItemID) bool` | 任务的单元是否全部结束，没有单元也算 |
 | `Blocked(tx, ItemID) *Blocking` | 正被哪一步的依赖挡住，没有就为空 |
+| `BlockedMany(tx, []ItemID) map[ItemID]*Blocking` | 一次求多个条目当前被什么挡住，按编号索引；每个存在的编号都有值，没有被挡住时值为空；加入调用方的只读事务，不写库；空列表返回空 map；重复编号合并；有不存在的编号时返回 `not-found`，不返回部分结果 |
 | `BlockedSpans(tx, ItemID, Step, since) []Span`、`PendingSpans(tx, ItemID, since) []Span` | 从 `since` 起，这一步被依赖挡住、条目有待定事项没有结果的时段，`Span` 是 `{From, To}`，`To` 为空表示还没有结束；按时间排列，互不重叠 |
 | `Pendings(tx, Filter)`、`Decisions(tx, Filter) []Decision`、`Metrics(tx, Filter)` | 待定事项、决策和统计信息，可以按项目、条目和时间筛选，统计信息另可以按名字，待定事项另可以只取没有结果的 |
 | `AddDecision(tx, Decision) (DecisionID, error)` | 登记决策，供 `reconcile` 在自己的事务里记入说明的原因，不判断重复 |

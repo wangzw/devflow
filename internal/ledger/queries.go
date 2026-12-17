@@ -314,6 +314,26 @@ func (s *service) Blocked(tx *gorm.DB, id ItemID) (*Blocking, error) {
 	return derive(b, id).Blocked, nil
 }
 
+// BlockedMany returns the blocking of each item with the given ID keyed by ID,
+// with nil for an item that is not blocked. It returns an empty map for an
+// empty IDs slice, merges duplicate IDs, and returns not-found without partial
+// results when any ID does not exist.
+func (s *service) BlockedMany(tx *gorm.DB, ids []ItemID) (map[ItemID]*Blocking, error) {
+	out := make(map[ItemID]*Blocking)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	unique := loadUniqueIDs(ids)
+	b, err := s.loadBook(tx, unique...)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range unique {
+		out[id] = derive(b, id).Blocked
+	}
+	return out, nil
+}
+
 func (s *service) BlockedSpans(tx *gorm.DB, id ItemID, step Step, since time.Time) ([]Span, error) {
 	b, err := s.loadBook(tx, id)
 	if err != nil {
