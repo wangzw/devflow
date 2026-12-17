@@ -8,7 +8,6 @@ import (
 	"github.com/vislake/speed/pkg/log"
 	"gorm.io/gorm"
 
-	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -86,8 +85,4 @@ func (m *module) Idle() bool {
 
 func (m *module) Watching(session.SessionID) bool {
 	return false
-}
-
-func (m *module) Publish(*gorm.DB, Notice) (int64, error) {
-	return 0, apperr.New(apperr.Internal, "通知的保存还没有实现")
 }

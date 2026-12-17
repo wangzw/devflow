@@ -31,7 +31,10 @@ type Service interface {
 	// Publish saves n in the caller's transaction and returns its number. It
 	// drops duplicate and zero recipients; if none remain, nothing is saved and
 	// 0 is returned. Event must be one of the event names in package recipients;
-	// any other value returns an error and saves nothing. A zero At uses the
-	// current time. Text longer than 8 KiB is truncated at whole-line boundaries.
+	// any other value returns an error and saves nothing. An Item of another
+	// Project, anomaly Data without valid anomaly numbers, or Data on any other
+	// event returns an error and saves nothing. A zero At uses the current time.
+	// Text longer than 8 KiB is truncated at whole-line boundaries; an overlong
+	// first line is cut at a character boundary.
 	Publish(tx *gorm.DB, n Notice) (int64, error)
 }
