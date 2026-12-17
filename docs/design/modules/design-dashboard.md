@@ -1,6 +1,6 @@
 # dashboard 模块
 
-`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。它没有自己的表，也没有任何修改的接口。心智模型是：每次刷新都重新拍一张全景照片。
+`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。它没有自己的表，也没有任何修改的接口。心智模型是：除按最大变化序号、本机日期和窗口边界缓存的近 30 天统计和最近完成外，每次刷新都重新拍一张全景照片。
 
 ## 职责
 
@@ -167,7 +167,7 @@ Time per phase 与“平时要多久”的数据来源相同，范围不同：�
 
 ## 并发与事务边界
 
-全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在“In progress”又在“Recently finished”。只读事务不取写锁，不挡住会话的登记。每次请求都重新读取，不缓存，几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
+全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在“In progress”又在“Recently finished”。只读事务不取写锁，不挡住会话的登记。近 30 天统计和最近完成按账的最大变化序号缓存在内存里，按查询的项目分开。序号、本机日期和窗口边界都没有变化的，直接使用上次的结果；其余区块每次请求都重新读取。几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
 
 ## 实现状态
 

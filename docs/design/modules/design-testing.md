@@ -312,4 +312,4 @@ flowchart TB
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
 | 评测与验收 | 未实现 | — |
 
-REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，Dashboard 接入服务之前这两条需求保持未实现，由 #15 接入真实 reconcile 后由 Dashboard 数据接口测试覆盖。
+REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。
