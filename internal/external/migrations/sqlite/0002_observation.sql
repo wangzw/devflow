@@ -55,6 +55,7 @@ CREATE TABLE external_target_ci (
     project_id INTEGER NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     "commit" TEXT NOT NULL,
     attempt INTEGER NOT NULL,
+    announced INTEGER NOT NULL DEFAULT 0,
     "run" INTEGER NOT NULL DEFAULT 0,
     started_at TEXT,
     finished_at TEXT,

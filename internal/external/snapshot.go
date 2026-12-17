@@ -208,6 +208,9 @@ func (m *module) commitPart(ctx context.Context, id ProjectID, a apply, then fun
 			if err := a(w); err != nil {
 				return err
 			}
+			if w.readErr != nil {
+				return w.readErr
+			}
 		}
 		if then != nil {
 			if err := then(tx); err != nil {

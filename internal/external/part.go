@@ -38,12 +38,14 @@ type snapshotWriter struct {
 	tx      *gorm.DB
 	project ProjectID
 	emitted bool
+	readErr error
 }
 
 type ciRound struct {
 	CIRound
 	CreatedAt time.Time
 	Run       int64
+	Announced int
 	Result    string
 }
 
@@ -984,6 +986,7 @@ func (w *snapshotWriter) PutTarget(head, baseline string, commits []TargetCommit
 type ciRow struct {
 	commit     string
 	attempt    int
+	announced  int
 	run        int64
 	startedAt  string
 	finishedAt string
@@ -1001,6 +1004,7 @@ func makeCIRow(round ciRound) (ciRow, error) {
 	return ciRow{
 		commit:     round.Commit,
 		attempt:    round.Attempt,
+		announced:  round.Announced,
 		run:        round.Run,
 		startedAt:  timeText(round.StartedAt),
 		finishedAt: timeText(round.FinishedAt),
@@ -1039,13 +1043,14 @@ func (r ciRow) round() (ciRound, error) {
 		},
 		CreatedAt: createdAt,
 		Run:       r.run,
+		Announced: r.announced,
 		Result:    r.result,
 	}, nil
 }
 
 func loadCIRows(tx *gorm.DB, id ProjectID) (map[string]ciRow, error) {
 	rows, err := tx.Raw(
-		`SELECT "commit", attempt, "run", started_at, finished_at, result, failed, url, created_at
+		`SELECT "commit", attempt, announced, "run", started_at, finished_at, result, failed, url, created_at
 		 FROM external_target_ci WHERE project_id = ?`, id,
 	).Rows()
 	if err != nil {
@@ -1057,7 +1062,7 @@ func loadCIRows(tx *gorm.DB, id ProjectID) (map[string]ciRow, error) {
 	for rows.Next() {
 		var row ciRow
 		var startedAt, finishedAt, createdAt sql.NullString
-		if err := rows.Scan(&row.commit, &row.attempt, &row.run, &startedAt, &finishedAt, &row.result, &row.failed, &row.url, &createdAt); err != nil {
+		if err := rows.Scan(&row.commit, &row.attempt, &row.announced, &row.run, &startedAt, &finishedAt, &row.result, &row.failed, &row.url, &createdAt); err != nil {
 			return nil, err
 		}
 		row.startedAt = validText(startedAt)
@@ -1075,11 +1080,11 @@ func readLatestCIRow(tx *gorm.DB, id ProjectID) (ciRow, bool, error) {
 	var row ciRow
 	var startedAt, finishedAt, createdAt sql.NullString
 	scan := tx.Raw(
-		`SELECT "commit", attempt, "run", started_at, finished_at, result, failed, url, created_at
+		`SELECT "commit", attempt, announced, "run", started_at, finished_at, result, failed, url, created_at
 		 FROM external_target_ci WHERE project_id = ?
 		 ORDER BY created_at DESC, "run" DESC, "commit" DESC LIMIT 1`, id,
 	).Row().Scan(
-		&row.commit, &row.attempt, &row.run, &startedAt, &finishedAt,
+		&row.commit, &row.attempt, &row.announced, &row.run, &startedAt, &finishedAt,
 		&row.result, &row.failed, &row.url, &createdAt,
 	)
 	if errors.Is(scan, sql.ErrNoRows) {
@@ -1141,18 +1146,56 @@ func (w *snapshotWriter) PutCIRounds(rounds []ciRound) error {
 		}
 		if err := w.tx.Exec(
 			`INSERT INTO external_target_ci
-				(project_id, "commit", attempt, "run", started_at, finished_at, result, failed, url, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				(project_id, "commit", attempt, announced, "run", started_at, finished_at, result, failed, url, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (project_id, "commit") DO UPDATE SET
-				attempt = excluded.attempt, "run" = excluded."run", started_at = excluded.started_at,
-				finished_at = excluded.finished_at, result = excluded.result,
-				failed = excluded.failed, url = excluded.url, created_at = excluded.created_at`,
-			w.project, row.commit, row.attempt, row.run, nullableText(row.startedAt), nullableText(row.finishedAt),
-			row.result, row.failed, row.url, nullableText(row.createdAt),
+				attempt = excluded.attempt, announced = excluded.announced, "run" = excluded."run",
+				started_at = excluded.started_at, finished_at = excluded.finished_at,
+				result = excluded.result, failed = excluded.failed, url = excluded.url, created_at = excluded.created_at`,
+			w.project, row.commit, row.attempt, row.announced, row.run, nullableText(row.startedAt),
+			nullableText(row.finishedAt), row.result, row.failed, row.url, nullableText(row.createdAt),
 		).Error; err != nil {
 			return err
 		}
 		existing[row.commit] = row
+	}
+	return nil
+}
+
+func (w *snapshotWriter) DeleteCIRounds(commits []string) error {
+	if len(commits) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(commits))
+	unique := make([]string, 0, len(commits))
+	for _, commit := range commits {
+		if commit == "" {
+			continue
+		}
+		if _, ok := seen[commit]; ok {
+			continue
+		}
+		seen[commit] = struct{}{}
+		unique = append(unique, commit)
+	}
+	sort.Strings(unique)
+
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		chunk := unique[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(chunk)), ", ")
+		args := make([]any, 1, len(chunk)+1)
+		args[0] = w.project
+		for _, commit := range chunk {
+			args = append(args, commit)
+		}
+		if err := w.tx.Exec(
+			`DELETE FROM external_target_ci WHERE project_id = ? AND "commit" IN (`+placeholders+`)`,
+			args...,
+		).Error; err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1413,6 +1456,15 @@ func (w *snapshotWriter) DeleteClones(paths []string) error {
 		}
 	}
 	return nil
+}
+
+func (w *snapshotWriter) Position(key string) string {
+	keys, err := readPositionKeys(w.tx, w.project)
+	if err != nil {
+		w.readErr = err
+		return ""
+	}
+	return keys[key]
 }
 
 func (w *snapshotWriter) SetPosition(key, value string) error {
