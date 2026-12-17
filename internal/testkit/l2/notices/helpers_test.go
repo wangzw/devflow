@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,7 +103,12 @@ func decodeStrict(t *testing.T, raw []byte, out any) {
 
 func setupNotificationHarness(t *testing.T) (*testkit.Harness, *testkit.FakeSession, string) {
 	t.Helper()
-	h := testkit.NewHarness(t)
+	// Empty reconcile rules keep the synthetic ledger sequences from raising anomaly notices.
+	rules := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(rules, []byte("status-labels: []\nwithin: []\nprevious: []\nissue-state: []\n"), 0o600); err != nil {
+		t.Fatalf("writing empty rules: %v", err)
+	}
+	h := testkit.NewHarness(t, testkit.WithRules(rules))
 	h.Start()
 	h.Register(project)
 	h.Settle()
