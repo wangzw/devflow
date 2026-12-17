@@ -1,6 +1,8 @@
 const DASHBOARD_URL = "/api/v1/dashboard";
 const REFRESH_INTERVAL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 10000;
+const RELOAD_MIN_INTERVAL_MS = 60000;
+const LAST_RELOAD_STORAGE_KEY = "devflow.dashboard.last-reload-at";
 const UNKNOWN_PROJECT_TYPE = "urn:devflow:unknown-project";
 const ARRAY_SECTIONS = [
   "projects",
@@ -20,6 +22,7 @@ const sections = Array.from(document.querySelectorAll("main > section"));
 
 let activeRequest = null;
 let renderModulePromise = null;
+let moduleLoadFailed = false;
 let contentTime = "";
 let hasContent = false;
 let unknownProject = null;
@@ -157,10 +160,11 @@ async function displayData(data, request) {
   } catch (error) {
     console.error(error);
     if (activeRequest === request) {
-      showStale();
+      showIncomplete();
     }
     return;
   }
+  moduleLoadFailed = false;
   if (activeRequest !== request) {
     return;
   }
@@ -232,6 +236,33 @@ function showStale() {
     timeText = `，内容截至 ${contentTime}`;
   }
   setStatus("stale", "连不上服务", timeText);
+}
+
+function showIncomplete() {
+  const retry = moduleLoadFailed;
+  moduleLoadFailed = true;
+  setStatus("incomplete", "网页没有加载完整，稍后自动重新载入", "");
+  if (retry) {
+    reloadForModuleFailure();
+  }
+}
+
+function reloadForModuleFailure() {
+  try {
+    const storage = window.sessionStorage;
+    const now = Date.now();
+    const last = storage.getItem(LAST_RELOAD_STORAGE_KEY);
+    if (last !== null) {
+      const lastAt = Number(last);
+      if (Number.isFinite(lastAt) && lastAt <= now && now - lastAt < RELOAD_MIN_INTERVAL_MS) {
+        return;
+      }
+    }
+    storage.setItem(LAST_RELOAD_STORAGE_KEY, String(now));
+  } catch (_) {
+    return;
+  }
+  window.location.reload();
 }
 
 function showUnknownProject(detail) {

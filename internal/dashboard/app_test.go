@@ -148,10 +148,16 @@ func openAppPage(t *testing.T, api http.Handler, location string, opts ...browse
 
 func openAppPageAt(t *testing.T, base, location string, opts ...browser.Option) (context.Context, string) {
 	t.Helper()
+	return openAppPageAtWithSetup(t, base, location, opts)
+}
+
+func openAppPageAtWithSetup(t *testing.T, base, location string, opts []browser.Option, actions ...chromedp.Action[chromedp.Void]) (context.Context, string) {
+	t.Helper()
 	allOpts := append([]browser.Option{browser.WithManualTimers()}, opts...)
 	ctx := browser.New(t, allOpts...)
-	if err := chromedp.Do(ctx, installFetchCounter()); err != nil {
-		t.Fatalf("安装请求计数失败：%v", err)
+	steps := append([]chromedp.Action[chromedp.Void]{installFetchCounter()}, actions...)
+	if err := chromedp.Do(ctx, steps...); err != nil {
+		t.Fatalf("安装页面脚本失败：%v", err)
 	}
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+location)); err != nil {
 		t.Fatalf("打开页面失败：%v", err)
@@ -159,14 +165,143 @@ func openAppPageAt(t *testing.T, base, location string, opts ...browser.Option) 
 	return ctx, base
 }
 
-// reopenAppPage loads base in a fresh document. Chromium 130 keeps a failed
-// dynamic import in the document's module map, so the module can only be
-// retried after the document is replaced.
-func reopenAppPage(t *testing.T, ctx context.Context, base string) {
+const appClockStorageKey = "devflow.testkit.app-clock"
+
+func installAppClock(initial time.Time) chromedp.Action[chromedp.Void] {
+	initialMillis := strconv.FormatInt(initial.UnixMilli(), 10)
+	source := fmt.Sprintf(`(() => {
+  const key = %s;
+  const initial = %s;
+  Date.now = () => {
+    try {
+      const raw = window.sessionStorage.getItem(key);
+      if (raw === null) {
+        window.sessionStorage.setItem(key, initial);
+        return initial;
+      }
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? parsed : initial;
+    } catch (_) {
+      return initial;
+    }
+  };
+})();`, jsLiteral(appClockStorageKey), initialMillis)
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		runNow := false
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source:         source,
+			RunImmediately: &runNow,
+		})
+		return err
+	})
+}
+
+func setAppClock(t *testing.T, ctx context.Context, at time.Time) {
 	t.Helper()
-	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
-		t.Fatalf("重新打开页面失败：%v", err)
+	expr := fmt.Sprintf(
+		`(() => { window.sessionStorage.setItem(%s, %s); return true; })()`,
+		jsLiteral(appClockStorageKey),
+		strconv.FormatInt(at.UnixMilli(), 10),
+	)
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatal("设置替身时刻失败")
 	}
+}
+
+const appLastReloadStorageKey = "devflow.dashboard.last-reload-at"
+
+func seedAppLastReloadOnce(at time.Time) chromedp.Action[chromedp.Void] {
+	value := strconv.FormatInt(at.UnixMilli(), 10)
+	source := fmt.Sprintf(`(() => {
+  const marker = "devflow.testkit.last-reload-seeded";
+  try {
+    if (window.sessionStorage.getItem(marker) !== null) {
+      return;
+    }
+    window.sessionStorage.setItem(marker, "1");
+    window.sessionStorage.setItem(%s, %s);
+  } catch (_) {}
+})();`, jsLiteral(appLastReloadStorageKey), value)
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		runNow := false
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source:         source,
+			RunImmediately: &runNow,
+		})
+		return err
+	})
+}
+
+func resetAppStatusState(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if !evalValue[bool](t, ctx, `(() => {
+		const status = document.getElementById("status");
+		if (!status) return false;
+		status.dataset.state = "loading";
+		return true;
+	})()`) {
+		t.Fatal("重置状态失败")
+	}
+}
+
+const appConsoleErrorStorageKey = "devflow.testkit.console-errors"
+
+func installPersistentConsoleErrorCapture() chromedp.Action[chromedp.Void] {
+	source := fmt.Sprintf(`(() => {
+  const key = %s;
+  let errors = [];
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    const parsed = raw === null ? [] : JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      errors = parsed.map((item) => String(item));
+    }
+  } catch (_) {
+    errors = [];
+  }
+  window.__appConsoleErrors = errors;
+  const original = console.error.bind(console);
+  window.__appOrigConsoleError = original;
+  console.error = (...args) => {
+    window.__appConsoleErrors.push(args.map((arg) => {
+      if (arg instanceof Error) return arg.name + ": " + arg.message;
+      return String(arg);
+    }).join(" "));
+    try {
+      window.sessionStorage.setItem(key, JSON.stringify(window.__appConsoleErrors));
+    } catch (_) {
+      // Keep logging errors even when the test storage is unavailable.
+    }
+    original(...args);
+  };
+})();`, jsLiteral(appConsoleErrorStorageKey))
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		runNow := false
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source:         source,
+			RunImmediately: &runNow,
+		})
+		return err
+	})
+}
+
+func disableAppSessionStorage() chromedp.Action[chromedp.Void] {
+	source := `(() => {
+  Object.defineProperty(window, "sessionStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("sessionStorage 不可用", "SecurityError");
+    },
+  });
+})();`
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		runNow := false
+		_, err := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source:         source,
+			RunImmediately: &runNow,
+		})
+		return err
+	})
 }
 
 func waitAppRequest(t *testing.T, api *scriptedAPI) appRequest {
@@ -177,6 +312,31 @@ func waitAppRequest(t *testing.T, api *scriptedAPI) appRequest {
 	case <-time.After(5 * time.Second):
 		t.Fatal("等待页面发起请求超时")
 		return appRequest{}
+	}
+}
+
+// waitAppRequestOrState returns the next dashboard request if the page sends
+// one before reaching state, and reports false once the page is in state.
+func waitAppRequestOrState(t *testing.T, ctx context.Context, api *scriptedAPI, state string, timeout time.Duration) (appRequest, bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	expr := fmt.Sprintf(
+		`(() => { const node = document.getElementById("status"); return Boolean(node && node.dataset.state === %s); })()`,
+		jsLiteral(state),
+	)
+	for {
+		select {
+		case req := <-api.requests:
+			return req, true
+		default:
+		}
+		if matched, err := chromedp.Run(ctx, chromedp.Evaluate[bool](expr)); err == nil && matched {
+			return appRequest{}, false
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待状态 %s 或新的读取请求超时", state)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -280,6 +440,19 @@ func waitAppStatusContains(t *testing.T, ctx context.Context, part string) {
 		appStatusTextExpr(), jsLiteral(part),
 	)
 	waitAppCondition(t, ctx, expr)
+}
+
+const incompleteStatusMessage = "网页没有加载完整，稍后自动重新载入"
+
+func waitAppIncompleteStatus(t *testing.T, ctx context.Context) {
+	t.Helper()
+	waitAppState(t, ctx, "incomplete")
+	if live := appStatusLiveText(t, ctx); live != incompleteStatusMessage {
+		t.Errorf("incomplete 时实时区域文字 = %q，应为 %q", live, incompleteStatusMessage)
+	}
+	status := queryStatusText(t, ctx)
+	assertContains(t, status, incompleteStatusMessage, "incomplete 状态")
+	assertNotContains(t, status, "连不上服务", "incomplete 状态")
 }
 
 func sampleDocument(t *testing.T, name string) map[string]any {
@@ -1854,66 +2027,527 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "恢复后的等人处理")
 }
 
+type appStatusStyles struct {
+	Incomplete map[string]string `json:"incomplete"`
+	Stale      map[string]string `json:"stale"`
+}
+
+// TestAppModuleLoadFailureRetriesAfterNextRead checks that a first failure of
+// /trend.js or /render.js after data was read shows the incomplete hint without
+// reloading, and that the next read retries the load and recovers with the same
+// project selected, reloading only when the retry still fails.
+func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"trend.js", "/trend.js"},
+		{"render.js", "/render.js"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newScriptedAPI()
+			var pageLoads atomic.Int32
+			var mu sync.Mutex
+			failedOnce := false
+			base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
+				switch r.URL.Path {
+				case "/":
+					pageLoads.Add(1)
+				case tc.path:
+					mu.Lock()
+					first := !failedOnce
+					failedOnce = true
+					mu.Unlock()
+					if first {
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+						return true
+					}
+				}
+				return false
+			})
+			ctx, _ := openAppPageAt(t, base, "/?project=example%2Fapp")
+
+			first := waitAppRequest(t, api)
+			assertDashboardRequest(t, first, "project=example%2Fapp")
+			replySample(t, first, "walkthrough")
+			waitAppIncompleteStatus(t, ctx)
+			settleAppFrames(t, ctx)
+			if got := pageLoads.Load(); got != 1 {
+				t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+			}
+
+			advanceApp(t, ctx, 5*time.Second)
+			next := waitAppRequest(t, api)
+			assertDashboardRequest(t, next, "project=example%2Fapp")
+			replySample(t, next, "walkthrough")
+			reloaded := false
+			for {
+				req, gotRequest := waitAppRequestOrState(t, ctx, api, "ok", 5*time.Second)
+				if !gotRequest {
+					break
+				}
+				reloaded = true
+				assertDashboardRequest(t, req, "project=example%2Fapp")
+				replySample(t, req, "walkthrough")
+			}
+			wantLoads := int32(1)
+			if reloaded {
+				wantLoads = 2
+			}
+			if got := pageLoads.Load(); got != wantLoads {
+				t.Errorf("恢复后页面载入次数 = %d，应为 %d", got, wantLoads)
+			}
+			waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+			if search := evalValue[string](t, ctx, `window.location.search`); search != "?project=example%2Fapp" {
+				t.Errorf("恢复后的地址查询串 = %q，应为 ?project=example%%2Fapp", search)
+			}
+			wantNav := []appLink{
+				{Href: "/", Text: "全部项目", Current: ""},
+				{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
+			}
+			if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
+				t.Errorf("恢复后的项目导航 = %+v，应为 %+v", got, wantNav)
+			}
+			assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "恢复后的等人处理")
+		})
+	}
+}
+
+// TestAppModuleLoadFailureThenServiceOutage checks that after a first web file
+// failure, failed data reads show the service-unreachable message without
+// reloading, and that the page recovers when the service answers again.
+func TestAppModuleLoadFailureThenServiceOutage(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	var pageLoads atomic.Int32
+	var mu sync.Mutex
+	failedOnce := false
+	base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
+		if r.URL.Path == "/" {
+			pageLoads.Add(1)
+		}
+		if api.dropping.Load() {
+			dropHTTPConnection(w)
+			return true
+		}
+		if r.URL.Path == "/trend.js" {
+			mu.Lock()
+			first := !failedOnce
+			failedOnce = true
+			mu.Unlock()
+			if first {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return true
+			}
+		}
+		return false
+	})
+	ctx, _ := openAppPageAt(t, base, "/?project=example%2Fapp")
+
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "project=example%2Fapp")
+	replySample(t, first, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+	}
+
+	api.dropping.Store(true)
+	for i := 1; i <= 2; i++ {
+		resetAppStatusState(t, ctx)
+		beforeSettled := appFetch(t, ctx).Settled
+		advanceApp(t, ctx, 5*time.Second)
+		waitAppState(t, ctx, "stale")
+		waitAppRequestSettled(t, ctx, beforeSettled)
+		settleAppFrames(t, ctx)
+		status := queryStatusText(t, ctx)
+		assertContains(t, status, "连不上服务", "服务停止应答时的状态")
+		assertNotContains(t, status, incompleteStatusMessage, "服务停止应答时的状态")
+		if got := pageLoads.Load(); got != 1 {
+			t.Fatalf("第 %d 次读取失败时页面载入次数 = %d，应为 1", i, got)
+		}
+	}
+
+	api.dropping.Store(false)
+	resetAppStatusState(t, ctx)
+	advanceApp(t, ctx, 5*time.Second)
+	next := waitAppRequest(t, api)
+	assertDashboardRequest(t, next, "project=example%2Fapp")
+	replySample(t, next, "walkthrough")
+	reloaded := false
+	for {
+		req, gotRequest := waitAppRequestOrState(t, ctx, api, "ok", 5*time.Second)
+		if !gotRequest {
+			break
+		}
+		reloaded = true
+		assertDashboardRequest(t, req, "project=example%2Fapp")
+		replySample(t, req, "walkthrough")
+	}
+	wantLoads := int32(1)
+	if reloaded {
+		wantLoads = 2
+	}
+	if got := pageLoads.Load(); got != wantLoads {
+		t.Errorf("服务恢复后页面载入次数 = %d，应为 %d", got, wantLoads)
+	}
+	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "服务恢复后的等人处理")
+}
+
+// TestAppModuleLoadFailureReloadThrottle checks that a web file that keeps
+// failing shows the hint on the first failure, reloads once on the next read
+// that still fails, and then reloads no more than once every 60 seconds, with
+// manual timers and a stand-in clock.
+func TestAppModuleLoadFailureReloadThrottle(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	var pageLoads atomic.Int32
+	base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
+		switch r.URL.Path {
+		case "/":
+			pageLoads.Add(1)
+		case "/trend.js":
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	initial := time.UnixMilli(1_765_000_000_000)
+	ctx, _ := openAppPageAtWithSetup(t, base, "/", nil, installAppClock(initial))
+
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+	}
+
+	resetAppStatusState(t, ctx)
+	setAppClock(t, ctx, initial.Add(5*time.Second))
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	replySample(t, second, "walkthrough")
+
+	third := waitAppRequest(t, api)
+	assertDashboardRequest(t, third, "")
+	if got := pageLoads.Load(); got != 2 {
+		t.Fatalf("网页文件再次失败后页面载入次数 = %d，应为 2", got)
+	}
+	replySample(t, third, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 2 {
+		t.Fatalf("重新载入后立刻又载入了页面，载入次数 = %d", got)
+	}
+
+	runFailedTick := func(at time.Time) {
+		t.Helper()
+		resetAppStatusState(t, ctx)
+		setAppClock(t, ctx, at)
+		advanceApp(t, ctx, 5*time.Second)
+		req := waitAppRequest(t, api)
+		assertDashboardRequest(t, req, "")
+		replySample(t, req, "walkthrough")
+		waitAppIncompleteStatus(t, ctx)
+		settleAppFrames(t, ctx)
+	}
+
+	for step := 2; step <= 12; step++ {
+		runFailedTick(initial.Add(time.Duration(step*5) * time.Second))
+		if got := pageLoads.Load(); got != 2 {
+			t.Fatalf("网页文件失败后 %d 秒页面载入次数 = %d，应为 2", step*5, got)
+		}
+	}
+
+	resetAppStatusState(t, ctx)
+	setAppClock(t, ctx, initial.Add(65*time.Second))
+	advanceApp(t, ctx, 5*time.Second)
+	due := waitAppRequest(t, api)
+	assertDashboardRequest(t, due, "")
+	replySample(t, due, "walkthrough")
+
+	fourth := waitAppRequest(t, api)
+	assertDashboardRequest(t, fourth, "")
+	if got := pageLoads.Load(); got != 3 {
+		t.Fatalf("网页文件失败满 60 秒后页面载入次数 = %d，应为 3", got)
+	}
+	replySample(t, fourth, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 3 {
+		t.Fatalf("第二次重新载入后又载入了页面，载入次数 = %d", got)
+	}
+}
+
+// TestAppModuleLoadFailureReloadTreatsFutureTimestampAsUnset checks that a
+// recorded reload time later than now is ignored, so the next failed retry
+// still reloads and replaces the record with the current time.
+func TestAppModuleLoadFailureReloadTreatsFutureTimestampAsUnset(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	var pageLoads atomic.Int32
+	base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
+		switch r.URL.Path {
+		case "/":
+			pageLoads.Add(1)
+		case "/trend.js":
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	initial := time.UnixMilli(1_765_000_000_000)
+	ctx, _ := openAppPageAtWithSetup(t, base, "/", nil, installAppClock(initial), seedAppLastReloadOnce(initial.Add(10*time.Minute)))
+
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("网页文件首次失败后页面载入次数 = %d，应为 1", got)
+	}
+
+	reloadedAt := initial.Add(5 * time.Second)
+	resetAppStatusState(t, ctx)
+	setAppClock(t, ctx, reloadedAt)
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	replySample(t, second, "walkthrough")
+
+	third := waitAppRequest(t, api)
+	assertDashboardRequest(t, third, "")
+	if got := pageLoads.Load(); got != 2 {
+		t.Fatalf("记录的时刻晚于现在时，再次失败后页面载入次数 = %d，应为 2", got)
+	}
+	if stored := evalValue[string](t, ctx, fmt.Sprintf(`window.sessionStorage.getItem(%s)`, jsLiteral(appLastReloadStorageKey))); stored != strconv.FormatInt(reloadedAt.UnixMilli(), 10) {
+		t.Errorf("重新载入后记录的时刻 = %q，应为 %d", stored, reloadedAt.UnixMilli())
+	}
+	replySample(t, third, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 2 {
+		t.Fatalf("重新载入后又载入了页面，载入次数 = %d", got)
+	}
+
+	resetAppStatusState(t, ctx)
+	setAppClock(t, ctx, initial.Add(10*time.Second))
+	advanceApp(t, ctx, 5*time.Second)
+	fourth := waitAppRequest(t, api)
+	assertDashboardRequest(t, fourth, "")
+	replySample(t, fourth, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 2 {
+		t.Fatalf("记录的时刻改写后 5 秒内页面载入次数 = %d，应为 2", got)
+	}
+}
+
+// TestAppModuleLoadFailureWithoutSessionStorage checks that an unusable
+// sessionStorage disables automatic reloading while the page still shows the
+// incomplete hint with the same styling as stale.
+func TestAppModuleLoadFailureWithoutSessionStorage(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	var pageLoads atomic.Int32
+	base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
+		switch r.URL.Path {
+		case "/":
+			pageLoads.Add(1)
+		case "/render.js":
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	ctx, _ := openAppPageAtWithSetup(t, base, "/", nil, disableAppSessionStorage())
+
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	replySample(t, first, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("sessionStorage 不可用时页面载入次数 = %d，应为 1", got)
+	}
+	if n := countNodes(t, ctx, "#stats svg"); n != 0 {
+		t.Errorf("网页文件失败时出现了 %d 张走势图", n)
+	}
+	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
+		t.Errorf("网页文件失败时区块出现了 %d 个空标记", n)
+	}
+
+	styles := evalValue[appStatusStyles](t, ctx, `(() => {
+		const properties = [
+			"backgroundColor", "color", "borderLeftStyle", "borderLeftColor",
+			"borderLeftWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth",
+			"borderRadius",
+		];
+		const read = (node) => {
+			const computed = getComputedStyle(node);
+			const result = {};
+			for (const property of properties) {
+				result[property] = computed[property];
+			}
+			return result;
+		};
+		const status = document.getElementById("status");
+		const incomplete = read(status);
+		const probe = document.createElement("p");
+		probe.id = "status";
+		probe.dataset.state = "stale";
+		status.parentNode.append(probe);
+		const stale = read(probe);
+		probe.remove();
+		return { incomplete: incomplete, stale: stale };
+	})()`)
+	if len(styles.Stale) == 0 || len(styles.Incomplete) == 0 {
+		t.Fatal("没有读到状态样式")
+	}
+	if styles.Incomplete["borderLeftStyle"] != "dashed" {
+		t.Errorf("incomplete 状态左边框样式 = %q，应为 dashed", styles.Incomplete["borderLeftStyle"])
+	}
+	for property, want := range styles.Stale {
+		if got := styles.Incomplete[property]; got != want {
+			t.Errorf("incomplete 状态 %s = %q，stale 为 %q", property, got, want)
+		}
+	}
+
+	evalValue[bool](t, ctx, `(() => {
+		const status = document.getElementById("status");
+		if (!status) return false;
+		status.dataset.state = "loading";
+		return true;
+	})()`)
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	replySample(t, second, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("sessionStorage 不可用并再次失败后页面载入次数 = %d，应为 1", got)
+	}
+}
+
+// TestAppServiceFailureDoesNotReload checks that a data read failure keeps the
+// existing service-unreachable message and does not reload the page.
+func TestAppServiceFailureDoesNotReload(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	var pageLoads atomic.Int32
+	base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
+		if r.URL.Path == "/" {
+			pageLoads.Add(1)
+		}
+		return false
+	})
+	ctx, _ := openAppPageAt(t, base, "/")
+
+	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
+	abortApp(t, api, first)
+	waitAppState(t, ctx, "stale")
+	status := queryStatusText(t, ctx)
+	assertContains(t, status, "连不上服务", "连不上服务时的状态")
+	assertContains(t, status, "还没有读到内容", "连不上服务时的状态")
+	assertNotContains(t, status, incompleteStatusMessage, "连不上服务时的状态")
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("连不上服务时页面载入次数 = %d，应为 1", got)
+	}
+
+	api.dropping.Store(false)
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	replySample(t, second, "walkthrough")
+	waitAppState(t, ctx, "ok")
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("服务恢复后页面载入次数 = %d，应为 1", got)
+	}
+}
+
 // TestAppRenderModuleLoadFailureLogged checks that a failed render module load
-// is reported with console.error while the page stays stale, and that the page
-// renders once the module loads again after reopening.
+// is reported with console.error without reloading on the first failure, and
+// that the page renders after the next read retries the load.
 func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 	t.Parallel()
 	api := newScriptedAPI()
 	var mu sync.Mutex
 	failedOnce := false
+	var pageLoads atomic.Int32
 	base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
-		if r.URL.Path != "/render.js" {
-			return false
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if !failedOnce {
+		switch r.URL.Path {
+		case "/":
+			pageLoads.Add(1)
+		case "/render.js":
+			mu.Lock()
+			first := !failedOnce
 			failedOnce = true
-			http.Error(w, "unavailable", http.StatusInternalServerError)
-			return true
+			mu.Unlock()
+			if first {
+				http.Error(w, "unavailable", http.StatusInternalServerError)
+				return true
+			}
 		}
 		return false
 	})
-	ctx, _ := openAppPageAt(t, base, "/")
-	installConsoleErrorCapture(t, ctx)
+	ctx, _ := openAppPageAtWithSetup(t, base, "/", nil, installPersistentConsoleErrorCapture())
 
 	first := waitAppRequest(t, api)
+	assertDashboardRequest(t, first, "")
 	replySample(t, first, "walkthrough")
-	waitAppState(t, ctx, "stale")
-	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "模块加载失败后的状态")
-	assertContains(t, status, "还没有读到内容", "模块加载失败后的状态")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Errorf("render.js 首次失败后页面载入次数 = %d，应为 1", got)
+	}
+
+	advanceApp(t, ctx, 5*time.Second)
+	second := waitAppRequest(t, api)
+	assertDashboardRequest(t, second, "")
+	replySample(t, second, "walkthrough")
+	for {
+		req, gotRequest := waitAppRequestOrState(t, ctx, api, "ok", 5*time.Second)
+		if !gotRequest {
+			break
+		}
+		assertDashboardRequest(t, req, "")
+		replySample(t, req, "walkthrough")
+	}
+	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
+	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "模块恢复后的等人处理")
+	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
+		t.Errorf("模块恢复后区块出现了 %d 个空标记", n)
+	}
 	errors := appConsoleErrors(t, ctx)
 	if len(errors) == 0 || strings.TrimSpace(strings.Join(errors, "\n")) == "" {
 		t.Errorf("render.js 加载失败时 console.error 的输出 = %v，应有该异常", errors)
 	}
-	if n := countNodes(t, ctx, "main section [data-empty]"); n != 0 {
-		t.Errorf("首次模块加载失败时区块出现了 %d 个空标记", n)
-	}
-
-	reopenAppPage(t, ctx, base)
-	second := waitAppRequest(t, api)
-	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:01:00+08:00", ""))
-	waitAppRequestSettled(t, ctx, 0)
-	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
-	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "模块恢复后的等人处理")
-	restoreConsoleErrorCapture(t, ctx)
 }
 
 // TestAppTrendModuleLoadFailureRetries checks that a first /trend.js failure
-// makes the page stale before rendering, that render.js keeps rejecting while
-// trend.js is unavailable, and that reopening once trend.js is available
-// recovers with charts.
+// shows the hint without reloading, that the next failed read reloads the
+// page, and that the page recovers with charts once trend.js is available.
 func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 	t.Parallel()
 	api := newScriptedAPI()
 	var trendFailing atomic.Bool
 	trendFailing.Store(true)
+	var pageLoads atomic.Int32
 	var renderRequests atomic.Int32
 	base := servePageWith(t, api, func(r *http.Request, w http.ResponseWriter) bool {
 		switch r.URL.Path {
+		case "/":
+			pageLoads.Add(1)
 		case "/trend.js":
 			if trendFailing.Load() {
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -1924,16 +2558,17 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 		}
 		return false
 	})
-	ctx, _ := openAppPageAt(t, base, "/")
-	installConsoleErrorCapture(t, ctx)
+	initial := time.UnixMilli(1_765_000_000_000)
+	ctx, _ := openAppPageAtWithSetup(t, base, "/", nil, installAppClock(initial), installPersistentConsoleErrorCapture())
 
 	first := waitAppRequest(t, api)
 	assertDashboardRequest(t, first, "")
 	replySample(t, first, "walkthrough")
-	waitAppState(t, ctx, "stale")
-	status := queryStatusText(t, ctx)
-	assertContains(t, status, "连不上服务", "走势模块加载失败后的状态")
-	assertContains(t, status, "还没有读到内容", "走势模块加载失败后的状态")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 1 {
+		t.Fatalf("走势模块首次失败后页面载入次数 = %d，应为 1", got)
+	}
 	if n := countNodes(t, ctx, "#stats svg"); n != 0 {
 		t.Errorf("走势模块加载失败时出现了 %d 张走势图", n)
 	}
@@ -1951,17 +2586,52 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 		t.Errorf("trend.js 加载失败时 console.error 的输出 = %v，应有该异常", errors)
 	}
 
-	trendFailing.Store(false)
-	reopenAppPage(t, ctx, base)
+	resetAppStatusState(t, ctx)
+	setAppClock(t, ctx, initial.Add(5*time.Second))
+	advanceApp(t, ctx, 5*time.Second)
 	second := waitAppRequest(t, api)
 	assertDashboardRequest(t, second, "")
-	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:01:00+08:00", ""))
-	waitAppRequestSettled(t, ctx, 0)
-	waitAppState(t, ctx, "ok")
-	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
+	replySample(t, second, "walkthrough")
+
+	third := waitAppRequest(t, api)
+	assertDashboardRequest(t, third, "")
+	if got := pageLoads.Load(); got != 2 {
+		t.Fatalf("走势模块再次失败后页面载入次数 = %d，应为 2", got)
+	}
+	replySample(t, third, "walkthrough")
+	waitAppIncompleteStatus(t, ctx)
+	settleAppFrames(t, ctx)
+	if got := pageLoads.Load(); got != 2 {
+		t.Fatalf("60 秒内又载入了页面，载入次数 = %d", got)
+	}
+
+	resetAppStatusState(t, ctx)
+	setAppClock(t, ctx, initial.Add(65*time.Second))
+	advanceApp(t, ctx, 5*time.Second)
+	due := waitAppRequest(t, api)
+	assertDashboardRequest(t, due, "")
+	trendFailing.Store(false)
+	replySample(t, due, "walkthrough")
+	reloaded := false
+	for {
+		req, gotRequest := waitAppRequestOrState(t, ctx, api, "ok", 5*time.Second)
+		if !gotRequest {
+			break
+		}
+		reloaded = true
+		assertDashboardRequest(t, req, "")
+		replySample(t, req, "walkthrough")
+	}
+	wantLoads := int32(2)
+	if reloaded {
+		wantLoads = 3
+	}
+	if got := pageLoads.Load(); got != wantLoads {
+		t.Fatalf("走势模块恢复后页面载入次数 = %d，应为 %d", got, wantLoads)
+	}
+	waitAppStatusContains(t, ctx, "2026-12-17 10:00:00")
 	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "走势模块恢复后的等人处理")
 	if n := countNodes(t, ctx, "#stats svg"); n <= 0 {
 		t.Errorf("走势模块恢复后走势图数 = %d，应大于 0", n)
 	}
-	restoreConsoleErrorCapture(t, ctx)
 }

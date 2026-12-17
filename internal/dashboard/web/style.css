@@ -136,6 +136,7 @@ nav#projects a[aria-current="page"] {
 }
 
 #status[data-state="stale"],
+#status[data-state="incomplete"],
 #status[data-state="unknown-project"] {
   border-left-style: dashed;
   border-left-color: var(--warn-border);
