@@ -85,7 +85,7 @@ type Item struct {
 type EventRecord struct {
 	ID                                EventID            // event ID.
 	Item                              ItemID             // item the event belongs to.
-	At                                time.Time          // when the event happened.
+	At                                time.Time          // when the event was recorded.
 	By                                session.SessionID  // zero means recorded by the service.
 	Event                             Event              // event name.
 	Commit                            string             // commit recorded by the event; empty when none.
@@ -227,7 +227,7 @@ type Change struct {
 	Project external.ProjectID // project the change belongs to.
 	Item    ItemID             // item the change belongs to.
 	Kind    string             // one of the Change* constants.
-	Ref     int64              // event or pending item ID; zero for other kinds.
+	Ref     int64              // event, decision, or pending item ID; zero for other kinds.
 	At      time.Time          // when the change was recorded.
 	By      session.SessionID  // zero means the service.
 	Data    json.RawMessage    // data for Kind; empty when Kind carries none.

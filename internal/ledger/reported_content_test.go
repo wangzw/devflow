@@ -325,8 +325,24 @@ func TestReportedContentConstraints(t *testing.T) {
 		t.Errorf("decision correction targets = {event:%v decision:%v}", corrections[1].EventID, corrections[1].DecisionID)
 	}
 
+	var indexes []struct {
+		Name string `gorm:"column:name"`
+	}
+	if err := f.db.Raw("PRAGMA index_list('corrections')").Scan(&indexes).Error; err != nil {
+		t.Fatalf("listing corrections indexes: %v", err)
+	}
+	indexSet := make(map[string]bool, len(indexes))
+	for _, index := range indexes {
+		indexSet[index.Name] = true
+	}
+	for _, name := range []string{"idx_corrections_project_at", "idx_corrections_at", "idx_corrections_event", "idx_corrections_decision"} {
+		if !indexSet[name] {
+			t.Errorf("corrections indexes = %v, want %s", indexSet, name)
+		}
+	}
 	queries := []string{
-		"SELECT * FROM corrections WHERE project_id = 101 AND at >= '2026-01-01'",
+		"SELECT * FROM corrections WHERE project_id = 101",
+		"SELECT * FROM corrections WHERE at >= '2026-01-01'",
 		"SELECT * FROM corrections WHERE event_id = 101",
 		"SELECT * FROM corrections WHERE decision_id = 101",
 		"SELECT * FROM event_causes WHERE event_id = 101 ORDER BY position",
@@ -382,9 +398,9 @@ func TestReportedContentEventWriteRead(t *testing.T) {
 		Reason:     "all checks pass",
 		OccurredAt: occurred,
 		Causes: []Cause{
+			{Kind: "pending", ID: int64(pending.ID)},
 			{Kind: "decision", ID: int64(decision.ID)},
 			{Kind: "event", ID: int64(created)},
-			{Kind: "pending", ID: int64(pending.ID)},
 			{Kind: "decision", ID: int64(decision.ID)},
 		},
 	})
@@ -432,9 +448,9 @@ func TestReportedContentEventWriteRead(t *testing.T) {
 		t.Errorf("CommitAt = %v, want %v", got.CommitAt, commitAt)
 	}
 	wantCauses := []Cause{
+		{Kind: "pending", ID: int64(pending.ID)},
 		{Kind: "decision", ID: int64(decision.ID)},
 		{Kind: "event", ID: int64(created)},
-		{Kind: "pending", ID: int64(pending.ID)},
 	}
 	if !reflect.DeepEqual(got.Causes, wantCauses) {
 		t.Errorf("Causes = %+v, want %+v", got.Causes, wantCauses)
@@ -487,6 +503,13 @@ func TestReportedContentDecisionSourceAndCorrectedAt(t *testing.T) {
 	unit := e.item(e.project, KindUnit, "unit", 0)
 	firstID := e.ok("architect-a", decNamedArgs(unit, "q1"))
 	at := e.f.clock.Now()
+	eventID := EventID(firstID)
+	if err := e.f.db.Exec(
+		`INSERT INTO events (id, item_id, position, at, event) VALUES (?, ?, 1, ?, 'created')`,
+		int64(firstID), int64(unit), at,
+	).Error; err != nil {
+		t.Fatalf("creating event with decision ID %d: %v", firstID, err)
+	}
 
 	userDecision := decisionRow{
 		ProjectID: e.project,
@@ -504,21 +527,6 @@ func TestReportedContentDecisionSourceAndCorrectedAt(t *testing.T) {
 	thirdID, err := e.addDecision(Decision{Project: e.project, Question: "no corrections", By: sid})
 	if err != nil {
 		t.Fatalf("AddDecision without corrections: %v", err)
-	}
-
-	var eventID EventID
-	err = dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
-		var rows []eventRow
-		if queryErr := tx.Where("item_id = ?", unit).Order("position ASC").Limit(1).Find(&rows).Error; queryErr != nil {
-			return queryErr
-		}
-		if len(rows) == 1 {
-			eventID = rows[0].ID
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("reading item events: %v", err)
 	}
 
 	t1 := at.Add(time.Hour)
@@ -540,12 +548,10 @@ func TestReportedContentDecisionSourceAndCorrectedAt(t *testing.T) {
 			t.Fatalf("creating correction: %v", err)
 		}
 	}
-	insertCorrection(nil, &firstID, t3)
 	insertCorrection(nil, &firstID, t1)
+	insertCorrection(nil, &firstID, t3)
 	insertCorrection(nil, &userDecision.ID, t2)
-	if eventID != 0 {
-		insertCorrection(&eventID, nil, t4)
-	}
+	insertCorrection(&eventID, nil, t4)
 
 	decisions := e.decisions(Filter{})
 	byID := make(map[DecisionID]Decision, len(decisions))
@@ -584,10 +590,12 @@ func TestReportedContentDeleteKeepsRecords(t *testing.T) {
 	createdID := e.events(unit)[0].ID
 	at := e.f.clock.Now()
 	occurred := time.Date(2026, 1, 2, 2, 0, 0, 0, time.UTC)
+	commitAt := time.Date(2026, 1, 2, 1, 30, 0, 0, time.UTC)
 	eventID := e.event(unit, newEvent{
 		Item:       unit,
 		Event:      EventSubmitted,
 		Commit:     "abc1234",
+		CommitAt:   commitAt,
 		Reason:     "finished work",
 		OccurredAt: occurred,
 		Causes:     []Cause{{Kind: "event", ID: int64(createdID)}},
@@ -621,6 +629,9 @@ func TestReportedContentDeleteKeepsRecords(t *testing.T) {
 	if row.OccurredAt == nil || !row.OccurredAt.Equal(occurred) {
 		t.Errorf("deleted event occurred_at = %v, want %v", row.OccurredAt, occurred)
 	}
+	if row.CommitAt == nil || !row.CommitAt.Equal(commitAt) {
+		t.Errorf("deleted event commit_at = %v, want %v", row.CommitAt, commitAt)
+	}
 	var causes []eventCauseRow
 	if err := e.f.db.Where("event_id = ?", eventID).Order("position ASC").Find(&causes).Error; err != nil {
 		t.Fatalf("reading causes of deleted event: %v", err)
@@ -653,6 +664,7 @@ func TestReportedContentDeleteKeepsRecords(t *testing.T) {
 	var events []EventRecord
 	var item Item
 	var derived Event
+	var deletedRecord EventRecord
 	err := dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
 		var readErr error
 		if events, readErr = e.f.svc.Events(tx, unit); readErr != nil {
@@ -666,6 +678,11 @@ func TestReportedContentDeleteKeepsRecords(t *testing.T) {
 			return readErr
 		}
 		derived = derive(book, unit).Status
+		records, readErr := queryEventRecords(tx, []eventRow{row}, map[EventID]bool{})
+		if readErr != nil {
+			return readErr
+		}
+		deletedRecord = records[0]
 		return nil
 	})
 	if err != nil {
@@ -675,6 +692,9 @@ func TestReportedContentDeleteKeepsRecords(t *testing.T) {
 		if record.ID == eventID {
 			t.Errorf("deleted event %d returned by Events", eventID)
 		}
+	}
+	if deletedRecord.CommitAt.IsZero() || !deletedRecord.CommitAt.Equal(commitAt) {
+		t.Errorf("deleted EventRecord CommitAt = %v, want %v", deletedRecord.CommitAt, commitAt)
 	}
 	if item.Status != EventCreated {
 		t.Errorf("item status after delete = %q, want %q", item.Status, EventCreated)

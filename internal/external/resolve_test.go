@@ -189,13 +189,14 @@ func resolveLogLines(t *testing.T, path string) []string {
 	return strings.Split(text, "\n")
 }
 
-func resolveLinesFetched(lines []string) bool {
+func resolveFetchCount(lines []string) int {
+	count := 0
 	for _, line := range lines {
 		if strings.Contains(line, " fetch ") {
-			return true
+			count++
 		}
 	}
-	return false
+	return count
 }
 
 type resolveCollisionCommit struct {
@@ -310,8 +311,8 @@ func TestResolveCommitExistingAndMissing(t *testing.T) {
 		if records := sink.records(t); len(records) != 0 {
 			t.Errorf("missing wrote logs: %v", records)
 		}
-		if lines := resolveLogLines(t, logPath); !resolveLinesFetched(lines) {
-			t.Errorf("ResolveCommit missing did not fetch; git calls: %v", lines)
+		if lines := resolveLogLines(t, logPath); resolveFetchCount(lines) != 1 {
+			t.Errorf("ResolveCommit missing fetch count = %d, want 1; git calls: %v", resolveFetchCount(lines), lines)
 		}
 	})
 }
@@ -450,8 +451,8 @@ func TestResolveCommitOtherCloneAndFetch(t *testing.T) {
 	logPath := resolveUseLoggingGit(t, f)
 	resolveRequireExists(t, ctx, f.M, project.ID, local[:7], local)
 	before := resolveLogLines(t, logPath)
-	if resolveLinesFetched(before) {
-		t.Errorf("commit found in another clone triggered a fetch: %v", before)
+	if got := resolveFetchCount(before); got != 0 {
+		t.Errorf("commit found in another clone fetch count = %d, want 0: %v", got, before)
 	}
 
 	pusher := repo.Clone("resolve-clones/pusher")
@@ -463,8 +464,8 @@ func TestResolveCommitOtherCloneAndFetch(t *testing.T) {
 
 	resolveRequireExists(t, ctx, f.M, project.ID, pushed, pushed)
 	after := resolveLogLines(t, logPath)
-	if !resolveLinesFetched(after[len(before):]) {
-		t.Errorf("commit pushed to target branch did not trigger a fetch; git calls: %v", after[len(before):])
+	if got := resolveFetchCount(after[len(before):]); got != 1 {
+		t.Errorf("commit pushed to target branch fetch count = %d, want 1; git calls: %v", got, after[len(before):])
 	}
 	resolveRequireExists(t, ctx, f.M, project.ID, pushed[:7], pushed)
 }
@@ -721,8 +722,8 @@ func TestResolveCommitAmbiguousPrefix(t *testing.T) {
 	if records := sink.records(t); len(records) != 0 {
 		t.Errorf("ambiguous missing wrote logs: %v", records)
 	}
-	if lines := resolveLogLines(t, logPath); !resolveLinesFetched(lines) {
-		t.Errorf("ambiguous prefix did not trigger a fetch; git calls: %v", lines)
+	if lines := resolveLogLines(t, logPath); resolveFetchCount(lines) != 1 {
+		t.Errorf("ambiguous prefix fetch count = %d, want 1; git calls: %v", resolveFetchCount(lines), lines)
 	}
 }
 
@@ -825,8 +826,8 @@ func TestResolveCommitAmbiguousAcrossClones(t *testing.T) {
 	if records := sink.records(t); len(records) != 0 {
 		t.Errorf("ambiguous missing wrote logs: %v", records)
 	}
-	if lines := resolveLogLines(t, logPath); !resolveLinesFetched(lines) {
-		t.Errorf("ambiguous prefix did not trigger a fetch; git calls: %v", lines)
+	if lines := resolveLogLines(t, logPath); resolveFetchCount(lines) != 1 {
+		t.Errorf("ambiguous prefix fetch count = %d, want 1; git calls: %v", resolveFetchCount(lines), lines)
 	}
 
 	got, err := f.M.NotReachable(t.Context(), project.ID, first.full, []string{prefix})
@@ -944,8 +945,8 @@ exec %s "$@"
 			t.Fatalf("ResolveCommit search timeout = %+v, %q; want %q, unknown", res.commit, res.state, missing)
 		}
 		resolveRequireUnknownLog(t, sink, "commit lookup timed out")
-		if lines := resolveLogLines(t, logPath); resolveLinesFetched(lines) {
-			t.Errorf("search timeout started a fetch; git calls: %v", lines)
+		if lines := resolveLogLines(t, logPath); resolveFetchCount(lines) != 0 {
+			t.Errorf("search timeout fetch count = %d, want 0; git calls: %v", resolveFetchCount(lines), lines)
 		}
 	})
 
@@ -980,8 +981,8 @@ exec %s "$@"
 		f.M.git = git.New(git.Options{Git: script, GH: f.Env.GH()})
 
 		resolveRequireUnknown(t, f, project.ID, missing, "commit lookup failed", "simulated cat-file failure")
-		if lines := resolveLogLines(t, logPath); resolveLinesFetched(lines) {
-			t.Errorf("cat-file failure started a fetch; git calls: %v", lines)
+		if lines := resolveLogLines(t, logPath); resolveFetchCount(lines) != 0 {
+			t.Errorf("cat-file failure fetch count = %d, want 0; git calls: %v", resolveFetchCount(lines), lines)
 		}
 	})
 }

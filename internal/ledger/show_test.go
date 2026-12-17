@@ -2574,6 +2574,146 @@ func TestShowEventReportedContentAndCauses(t *testing.T) {
 	showAssertKeys(t, "decision correction before", showObject(t, decisionCorrectionsRaw[0])["before"], "question")
 }
 
+// TestShowCorrectionBeforeMetrics checks REQ-ledger-064: a query shows the original returned-items value in corrections[].before.metrics.
+func TestShowCorrectionBeforeMetrics(t *testing.T) {
+	t.Parallel()
+	e := newShowEnv(t)
+	unit := e.create("engineer-1", "", map[string]any{"kind": "unit", "title": "Unit"})[0]
+	recordedAt := e.f.clock.Now()
+	eventID := e.event("engineer-1", newEvent{Item: unit, Event: EventReturned, Note: "issues remained"})
+	e.seedMetric(metricRow{
+		ProjectID: e.app, ItemID: showItemPtr(unit), EventID: showEventPtr(eventID),
+		Name: "returned-items", Value: 5, At: recordedAt,
+	})
+	e.f.clock.Advance(time.Minute)
+	at := e.f.clock.Now()
+	out := e.correct("engineer-1", map[string]any{
+		"event": int64(eventID), "why": "misreported count",
+		"metrics": []any{map[string]any{"name": "returned-items", "value": 3}},
+	})
+	if out.Event == nil || !reflect.DeepEqual(out.Event.Metrics, map[string]float64{"returned-items": 3}) ||
+		len(out.Event.Corrections) != 1 ||
+		string(out.Event.Corrections[0].Before["metrics"]) != `{"returned-items":5}` {
+		t.Fatalf("correction response = %+v, want returned-items 3 and before 5", out.Event)
+	}
+
+	raw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
+	var eventRaw json.RawMessage
+	for _, candidate := range showArray(t, showObject(t, raw)["events"]) {
+		if string(showObject(t, candidate)["id"]) == strconv.FormatInt(int64(eventID), 10) {
+			eventRaw = candidate
+			break
+		}
+	}
+	if eventRaw == nil {
+		t.Fatalf("event %d missing from show output %s", eventID, raw)
+	}
+	eventMap := showObject(t, eventRaw)
+	if got := string(showObject(t, eventMap["metrics"])["returned-items"]); got != "3" {
+		t.Errorf("event returned-items = %s, want 3", got)
+	}
+	corrections := showArray(t, eventMap["corrections"])
+	if len(corrections) != 1 {
+		t.Fatalf("event corrections = %s, want 1", eventMap["corrections"])
+	}
+	correctionMap := showObject(t, corrections[0])
+	showAssertKeys(t, "event correction", corrections[0], "at", "by", "why", "before")
+	var gotAt time.Time
+	if err := json.Unmarshal(correctionMap["at"], &gotAt); err != nil {
+		t.Fatalf("decoding correction at %s: %v", correctionMap["at"], err)
+	}
+	if !gotAt.Equal(at) || string(correctionMap["by"]) != `"engineer-1"` || string(correctionMap["why"]) != `"misreported count"` {
+		t.Errorf("event correction = %s, want at %v by engineer-1 and why", corrections[0], at)
+	}
+	beforeMap := showObject(t, correctionMap["before"])
+	showAssertKeys(t, "event correction before", correctionMap["before"], "metrics")
+	if got := string(showObject(t, beforeMap["metrics"])["returned-items"]); got != "5" {
+		t.Errorf("correction before returned-items = %s, want 5", got)
+	}
+}
+
+// TestShowCorrectionsFollowWriteOrderWithReversedTimes checks show correction history follows write order when correction times run backward.
+func TestShowCorrectionsFollowWriteOrderWithReversedTimes(t *testing.T) {
+	t.Parallel()
+	e := newShowEnv(t)
+	unit := e.create("engineer-1", "", map[string]any{"kind": "unit", "title": "Unit"})[0]
+	t0 := e.f.clock.Now()
+	t1 := t0.Add(time.Minute)
+	t2 := t0.Add(2 * time.Minute)
+	t3 := t0.Add(3 * time.Minute)
+	t4 := t0.Add(4 * time.Minute)
+	eventID := e.event("engineer-1", newEvent{Item: unit, Event: EventSubmitted, Note: "x"})
+	decisionID := e.seedDecision(decisionRow{
+		ProjectID: e.app, ItemID: showItemPtr(unit), At: t0, By: e.sidPtr("architect"),
+		Source: "user", Question: "Q", Choice: "A",
+	})
+	decisionRef := decisionID
+	e.write(func(tx *gorm.DB) error {
+		rows := []correctionRow{
+			{
+				ProjectID: e.app, EventID: showEventPtr(eventID), At: t2,
+				By: e.sidPtr("architect"), Why: "late first", Before: `{"reason":"A"}`,
+			},
+			{
+				ProjectID: e.app, EventID: showEventPtr(eventID), At: t1,
+				By: e.sidPtr("engineer-1"), Why: "early second", Before: `{"reason":"B"}`,
+			},
+			{
+				ProjectID: e.app, DecisionID: &decisionRef, At: t4,
+				By: e.sidPtr("architect"), Why: "decision late first", Before: `{"question":"Q1"}`,
+			},
+			{
+				ProjectID: e.app, DecisionID: &decisionRef, At: t3,
+				By: e.sidPtr("engineer-1"), Why: "decision early second", Before: `{"question":"Q2"}`,
+			},
+		}
+		for i := range rows {
+			if err := tx.Create(&rows[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	out := e.callOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
+	var event *ledgerEvent
+	for i := range out.Events {
+		if out.Events[i].ID == int64(eventID) {
+			event = &out.Events[i]
+		}
+	}
+	if event == nil {
+		t.Fatalf("event %d missing from show output", eventID)
+	}
+	if len(event.Corrections) != 2 {
+		t.Fatalf("event corrections = %+v, want 2", event.Corrections)
+	}
+	if event.Corrections[0].Why != "late first" || !event.Corrections[0].At.Equal(t2) ||
+		string(event.Corrections[0].Before["reason"]) != `"A"` ||
+		event.Corrections[1].Why != "early second" || !event.Corrections[1].At.Equal(t1) ||
+		string(event.Corrections[1].Before["reason"]) != `"B"` {
+		t.Errorf("event corrections = %+v, want write order late first then early second", event.Corrections)
+	}
+	var decision *ledgerDecision
+	for i := range out.Decisions {
+		if out.Decisions[i].ID == int64(decisionID) {
+			decision = &out.Decisions[i]
+		}
+	}
+	if decision == nil {
+		t.Fatalf("decision %d missing from show output", decisionID)
+	}
+	if len(decision.Corrections) != 2 {
+		t.Fatalf("decision corrections = %+v, want 2", decision.Corrections)
+	}
+	if decision.Corrections[0].Why != "decision late first" || !decision.Corrections[0].At.Equal(t4) ||
+		string(decision.Corrections[0].Before["question"]) != `"Q1"` ||
+		decision.Corrections[1].Why != "decision early second" || !decision.Corrections[1].At.Equal(t3) ||
+		string(decision.Corrections[1].Before["question"]) != `"Q2"` {
+		t.Errorf("decision corrections = %+v, want write order late first then early second", decision.Corrections)
+	}
+}
+
 // TestShowOldRecordsWithoutReportedFields checks records without reported fields return empty values and lists.
 func TestShowOldRecordsWithoutReportedFields(t *testing.T) {
 	t.Parallel()

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -26,6 +27,78 @@ func TestToolsList(t *testing.T) {
 	for i, tl := range ts {
 		if !tl.implemented() && !reflect.DeepEqual(tl, tool{}) {
 			t.Errorf("tool %d is partially set: %+v", i, tl)
+		}
+	}
+}
+
+var ledgerNextStepTerms = []string{
+	"next step", "next", "please", "should", "suggest", "retry", "ought",
+	"try", "consider", "recommend", "you can", "need to",
+}
+
+var ledgerNextStepPattern = func() *regexp.Regexp {
+	quoted := make([]string, len(ledgerNextStepTerms))
+	for i, term := range ledgerNextStepTerms {
+		quoted[i] = regexp.QuoteMeta(term)
+	}
+	return regexp.MustCompile(`(?i)\b(?:` + strings.Join(quoted, "|") + `)\b`)
+}()
+
+func collectFragmentDescriptions(value any, out *[]string) {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, elem := range typed {
+			if key == "description" || key == "summary" {
+				if text, ok := elem.(string); ok {
+					*out = append(*out, text)
+				}
+			}
+			collectFragmentDescriptions(elem, out)
+		}
+	case []any:
+		for _, elem := range typed {
+			collectFragmentDescriptions(elem, out)
+		}
+	}
+}
+
+// TestLedgerToolTextNoNextStepWording checks ledger tool summaries, operation
+// descriptions and field descriptions in fragments contain no next-step wording.
+func TestLedgerToolTextNoNextStepWording(t *testing.T) {
+	t.Parallel()
+	for _, term := range []string{"next", "please", "should"} {
+		if !ledgerNextStepPattern.MatchString("x " + term + " y") {
+			t.Errorf("next-step pattern did not match %q", term)
+		}
+	}
+	var texts []string
+	for _, tl := range tools() {
+		if !tl.implemented() {
+			continue
+		}
+		desc := tl.operation.Descriptor()
+		texts = append(texts, desc.Summary, desc.Description)
+		generated, err := openapigen.Generate("devflow", "v1", speedhttp.Operations{tl.operation})
+		if err != nil {
+			t.Fatalf("generating fragment for %s: %v", desc.ID, err)
+		}
+		for _, raw := range [][]byte{generated, tl.spec.Document} {
+			if len(raw) == 0 {
+				continue
+			}
+			var doc any
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatalf("decoding fragment for %s: %v", desc.ID, err)
+			}
+			collectFragmentDescriptions(doc, &texts)
+		}
+	}
+	if len(texts) == 0 {
+		t.Fatal("no ledger tool text collected")
+	}
+	for _, text := range texts {
+		if term := ledgerNextStepPattern.FindString(text); term != "" {
+			t.Errorf("tool text %q contains next-step wording %q", text, term)
 		}
 	}
 }

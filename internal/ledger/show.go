@@ -36,8 +36,8 @@ type ledgerShowOutput struct {
 
 	Item         ledgerListItem     `json:"item,omitzero" description:"Item to query"`
 	Parent       *ledgerItem        `json:"parent,omitzero" description:"Parent item"`
-	Children     []ledgerListItem   `json:"children,omitzero" description:"All items in the next level, ordered by ID"`
-	Summary      string             `json:"summary,omitzero" description:"Summary text of the next level"`
+	Children     []ledgerListItem   `json:"children,omitzero" description:"All items one level below, ordered by ID"`
+	Summary      string             `json:"summary,omitzero" description:"Summary text of one level below"`
 	Dependencies []ledgerDependency `json:"dependencies,omitzero" description:"Dependencies, including whether met and whether they can still be met"`
 	StartMet     *bool              `json:"start_met,omitzero" description:"Whether all dependencies blocking start are met"`
 	BoardMet     *bool              `json:"board_met,omitzero" description:"Whether all dependencies blocking boarding are met"`

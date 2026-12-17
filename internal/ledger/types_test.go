@@ -7,6 +7,17 @@ import (
 	"testing"
 )
 
+// TestChangeCorrectedKindLiterals checks the ledger_changes kinds for corrections keep their contract values.
+func TestChangeCorrectedKindLiterals(t *testing.T) {
+	t.Parallel()
+	if ChangeEventCorrected != "event-corrected" {
+		t.Errorf("ChangeEventCorrected = %q, want event-corrected", ChangeEventCorrected)
+	}
+	if ChangeDecisionCorrected != "decision-corrected" {
+		t.Errorf("ChangeDecisionCorrected = %q, want decision-corrected", ChangeDecisionCorrected)
+	}
+}
+
 // TestChangeDataJSONKeys checks the JSON keys of each change data struct and that values round-trip.
 func TestChangeDataJSONKeys(t *testing.T) {
 	cases := []struct {

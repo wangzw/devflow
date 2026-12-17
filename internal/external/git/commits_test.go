@@ -807,6 +807,9 @@ func TestRejectNonHexAndEmptyInputs(t *testing.T) {
 		if _, err := r.Describe(ctx, dir, []string{id}); err == nil || !startsInEnglish(err.Error()) {
 			t.Errorf("Describe(%q) error = %v, want an English error", id, err)
 		}
+		if _, _, err := r.ResolveCommit(ctx, dir, nil, id); err == nil || !startsInEnglish(err.Error()) {
+			t.Errorf("ResolveCommit(%q) error = %v, want an English error", id, err)
+		}
 	}
 
 	found, err := r.Exists(ctx, dir, nil, nil)

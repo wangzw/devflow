@@ -20,8 +20,8 @@ type Commit struct {
 
 // ResolvedCommit is a commit's full lowercase hash and committer date.
 type ResolvedCommit struct {
-	Commit string
-	At     time.Time
+	Commit string    // resolved full lowercase commit hash.
+	At     time.Time // committer date; zero when unreadable.
 }
 
 // ResolveCommit resolves sha, which may be abbreviated hex, to its full

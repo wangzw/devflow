@@ -31,7 +31,7 @@ type ledgerRecordInput struct {
 	Commit     string               `json:"commit" description:"Commit, may be abbreviated"`
 	Base       string               `json:"base" description:"Base, may be abbreviated"`
 	Branch     string               `json:"branch" description:"Branch name"`
-	Note       string               `json:"note" description:"Note or reason; allowed for any event"`
+	Note       string               `json:"note" description:"Note on the event; for returned, unboarded, withdrawn and reopened it is the reason"`
 	Reason     string               `json:"reason" description:"Why the event happened, one sentence"`
 	Causes     []ledgerCauseInput   `json:"causes" description:"What caused the event; each names an event, decision or pending item"`
 	OccurredAt string               `json:"occurred_at" description:"When the event occurred, as RFC 3339 with a time zone"`

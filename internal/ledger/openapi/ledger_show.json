@@ -519,7 +519,7 @@
             "type": "boolean"
           },
           "children": {
-            "description": "All items in the next level, ordered by ID",
+            "description": "All items one level below, ordered by ID",
             "items": {
               "$ref": "#/components/schemas/ledgerListItem"
             },
@@ -598,7 +598,7 @@
             "type": "boolean"
           },
           "summary": {
-            "description": "Summary text of the next level",
+            "description": "Summary text of one level below",
             "type": "string"
           }
         },

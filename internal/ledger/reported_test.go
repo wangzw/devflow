@@ -1044,88 +1044,89 @@ func TestReportedBase(t *testing.T) {
 // integer requirements.
 func TestReportedMetricsRules(t *testing.T) {
 	t.Parallel()
-	type metricCase struct {
-		name       string
-		allowed    []ledgerRecordInput
-		wrong      *ledgerRecordInput
-		distinct   ledgerRecordInput
-		min        float64
-		nonInteger float64
-		below      float64
+	allEvents := []Event{
+		EventDispatched, EventReplanned, EventStarted, EventSubmitted,
+		EventReturned, EventApproved, EventBoarded, EventUnboarded,
+		EventLanded, EventCompleted, EventWithdrawn, EventReopened,
 	}
-	completed := ledgerRecordInput{Event: EventCompleted}
-	dispatched := ledgerRecordInput{Event: EventDispatched, Assignee: "architect-a"}
-	replanned := ledgerRecordInput{Event: EventReplanned, Note: "plan"}
-	replannedOther := ledgerRecordInput{Event: EventReplanned, Note: "plan two"}
-	returnedWrong := ledgerRecordInput{Event: EventReturned, Note: "returned"}
-	returnedOther := ledgerRecordInput{Event: EventReturned, Note: "returned two"}
-	submittedWrong := ledgerRecordInput{Event: EventSubmitted, Note: "submitted"}
-	submittedOther := ledgerRecordInput{Event: EventSubmitted, Note: "submitted two"}
+	validInputs := map[Event]ledgerRecordInput{
+		EventDispatched: {Event: EventDispatched, Assignee: "architect-a"},
+		EventReplanned:  {Event: EventReplanned, Note: "plan"},
+		EventStarted:    {Event: EventStarted, Branch: "feature/x"},
+		EventSubmitted:  {Event: EventSubmitted, Note: "submitted"},
+		EventReturned:   {Event: EventReturned, Note: "returned"},
+		EventApproved:   {Event: EventApproved, Note: "approved"},
+		EventBoarded:    {Event: EventBoarded, Branch: "segment-1", Commit: "abcdef1", Base: "1234567"},
+		EventUnboarded:  {Event: EventUnboarded, Note: "unboarded"},
+		EventLanded:     {Event: EventLanded, Commit: "abcdef1"},
+		EventCompleted:  {Event: EventCompleted, Note: "completed"},
+		EventWithdrawn:  {Event: EventWithdrawn, Note: "withdrawn"},
+		EventReopened:   {Event: EventReopened, Note: "reopened"},
+	}
+	all := func() map[Event]bool {
+		out := make(map[Event]bool, len(allEvents))
+		for _, event := range allEvents {
+			out[event] = true
+		}
+		return out
+	}()
+	planEvents := map[Event]bool{EventDispatched: true, EventReplanned: true}
+	type metricCase struct {
+		name          string
+		allowedEvents map[Event]bool
+		distinct      ledgerRecordInput
+		min           float64
+		nonInteger    float64
+		below         float64
+	}
 	cases := []metricCase{
 		{
-			name: "tokens",
-			allowed: []ledgerRecordInput{
-				completed, {Event: EventStarted}, replanned, submittedWrong,
-			},
-			distinct:   ledgerRecordInput{Event: EventCompleted, Note: "another"},
-			min:        0,
-			nonInteger: 0.5,
-			below:      -1,
+			name:          "tokens",
+			allowedEvents: all,
+			distinct:      ledgerRecordInput{Event: EventCompleted, Note: "another"},
+			min:           0,
+			nonInteger:    0.5,
+			below:         -1,
 		},
 		{
-			name: "plan-declared-items",
-			allowed: []ledgerRecordInput{
-				dispatched, replanned,
-			},
-			wrong:      &completed,
-			distinct:   replannedOther,
-			min:        1,
-			nonInteger: 1.5,
-			below:      0,
+			name:          "plan-declared-items",
+			allowedEvents: planEvents,
+			distinct:      ledgerRecordInput{Event: EventReplanned, Note: "plan two"},
+			min:           1,
+			nonInteger:    1.5,
+			below:         0,
 		},
 		{
-			name: "plan-code-lines",
-			allowed: []ledgerRecordInput{
-				dispatched, replanned,
-			},
-			wrong:      &completed,
-			distinct:   replannedOther,
-			min:        0,
-			nonInteger: 0.5,
-			below:      -1,
+			name:          "plan-code-lines",
+			allowedEvents: planEvents,
+			distinct:      ledgerRecordInput{Event: EventReplanned, Note: "plan two"},
+			min:           0,
+			nonInteger:    0.5,
+			below:         -1,
 		},
 		{
-			name: "plan-files",
-			allowed: []ledgerRecordInput{
-				dispatched, replanned,
-			},
-			wrong:      &completed,
-			distinct:   replannedOther,
-			min:        0,
-			nonInteger: 0.5,
-			below:      -1,
+			name:          "plan-files",
+			allowedEvents: planEvents,
+			distinct:      ledgerRecordInput{Event: EventReplanned, Note: "plan two"},
+			min:           0,
+			nonInteger:    0.5,
+			below:         -1,
 		},
 		{
-			name: "returned-items",
-			allowed: []ledgerRecordInput{
-				returnedWrong,
-			},
-			wrong:      &completed,
-			distinct:   returnedOther,
-			min:        1,
-			nonInteger: 1.5,
-			below:      0,
+			name:          "returned-items",
+			allowedEvents: map[Event]bool{EventReturned: true},
+			distinct:      ledgerRecordInput{Event: EventReturned, Note: "returned two"},
+			min:           1,
+			nonInteger:    1.5,
+			below:         0,
 		},
 		{
-			name: "handled-items",
-			allowed: []ledgerRecordInput{
-				submittedWrong,
-			},
-			wrong:      &completed,
-			distinct:   submittedOther,
-			min:        0,
-			nonInteger: 0.5,
-			below:      -1,
+			name:          "handled-items",
+			allowedEvents: map[Event]bool{EventSubmitted: true},
+			distinct:      ledgerRecordInput{Event: EventSubmitted, Note: "submitted two"},
+			min:           0,
+			nonInteger:    0.5,
+			below:         -1,
 		},
 	}
 	for _, tc := range cases {
@@ -1133,12 +1134,22 @@ func TestReportedMetricsRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newRecEnv(t)
-			unit := e.item(KindUnit, 0, "unit", 0)
-			for _, fields := range tc.allowed {
-				in := fields
+			recResolveTable(e, map[string]string{"abcdef1": recFullC1, "1234567": recFullBase})
+			e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+				return []string{recFullTip}, nil
+			}
+			for _, event := range allEvents {
+				unit := e.item(KindUnit, 0, "unit-"+string(event), 0)
+				in := validInputs[event]
 				in.Items = []string{fmt.Sprint(unit)}
 				value := tc.min
 				in.Metrics = []ledgerRecordMetric{{Name: tc.name, Value: &value}}
+				if !tc.allowedEvents[event] {
+					before := dbtest.Dump(t, e.f.db)
+					recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
+					recRequireUnchanged(t, e, before)
+					continue
+				}
 				out := recDecode(t, e.record("architect-a", in))
 				eventID := EventID(out.Records[0].EventID)
 				got := reportedLatestByID(t, e.f, unit, eventID)
@@ -1162,15 +1173,8 @@ func TestReportedMetricsRules(t *testing.T) {
 					t.Errorf("no %s metric row attached to event %d", tc.name, eventID)
 				}
 			}
+			unit := e.item(KindUnit, 0, "unit-invalid", 0)
 			before := dbtest.Dump(t, e.f.db)
-			if tc.wrong != nil {
-				in := *tc.wrong
-				in.Items = []string{fmt.Sprint(unit)}
-				value := tc.min
-				in.Metrics = []ledgerRecordMetric{{Name: tc.name, Value: &value}}
-				recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
-				recRequireUnchanged(t, e, before)
-			}
 			nonInteger := tc.distinct
 			nonInteger.Items = []string{fmt.Sprint(unit)}
 			value := tc.nonInteger

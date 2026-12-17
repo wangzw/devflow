@@ -906,6 +906,8 @@ func TestRecordResolveCommitPerProject(t *testing.T) {
 		unitA1 := e.item(KindUnit, 0, "a1", 0)
 		unitA2 := e.item(KindUnit, 0, "a2", 0)
 		unitB := e.itemIn(projectB, KindUnit, 0, "b", 0)
+		atA := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+		atB := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
 		counts := make(map[external.ProjectID]int)
 		var mu sync.Mutex
 		e.f.external.ResolveCommitFn = func(_ context.Context, id external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
@@ -913,9 +915,9 @@ func TestRecordResolveCommitPerProject(t *testing.T) {
 			counts[id]++
 			mu.Unlock()
 			if id == projectB {
-				return external.Commit{SHA: recFullOther}, external.CommitExists, nil
+				return external.Commit{SHA: recFullOther, At: atB}, external.CommitExists, nil
 			}
-			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+			return external.Commit{SHA: recFullC1, At: atA}, external.CommitExists, nil
 		}
 		in := ledgerRecordInput{
 			Items:  []string{fmt.Sprint(unitA1), fmt.Sprint(unitA2), fmt.Sprint(unitB)},
@@ -930,13 +932,22 @@ func TestRecordResolveCommitPerProject(t *testing.T) {
 			t.Fatalf("ResolveCommit calls per project = %v, want 1 for each", counts)
 		}
 		wantA, wantB := recFullC1, recFullOther
-		for _, tc := range []struct {
+		for i, tc := range []struct {
 			item ItemID
 			want string
-		}{{unitA1, wantA}, {unitA2, wantA}, {unitB, wantB}} {
+			at   time.Time
+		}{{unitA1, wantA, atA}, {unitA2, wantA, atA}, {unitB, wantB, atB}} {
 			rows := e.events(tc.item)
-			if got := rows[len(rows)-1].Commit; got != tc.want {
+			last := rows[len(rows)-1]
+			if got := last.Commit; got != tc.want {
 				t.Errorf("item %d commit = %q, want %q", tc.item, got, tc.want)
+			}
+			if last.CommitAt == nil || !last.CommitAt.Equal(tc.at) {
+				t.Errorf("item %d commit_at = %v, want %v", tc.item, last.CommitAt, tc.at)
+			}
+			record := reportedLatestByID(t, e.f, tc.item, EventID(out.Records[i].EventID))
+			if !record.CommitAt.Equal(tc.at) {
+				t.Errorf("item %d EventRecord CommitAt = %v, want %v", tc.item, record.CommitAt, tc.at)
 			}
 		}
 	})

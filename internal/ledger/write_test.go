@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -723,6 +724,37 @@ func TestWriteRollbackAndNoWake(t *testing.T) {
 	}
 }
 
+// prepareWriteWait raises the busy timeout on workers pooled connections so
+// concurrent writers are not timed out by CPU load from other parallel tests.
+func prepareWriteWait(t *testing.T, db *gorm.DB, workers int) {
+	t.Helper()
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatalf("opening connection pool: %v", err)
+	}
+	pool.SetMaxOpenConns(workers)
+	pool.SetMaxIdleConns(workers)
+	ctx := t.Context()
+	conns := make([]*sql.Conn, 0, workers)
+	defer func() {
+		for _, conn := range conns {
+			if err := conn.Close(); err != nil {
+				t.Errorf("returning connection: %v", err)
+			}
+		}
+	}()
+	for i := 0; i < workers; i++ {
+		conn, err := pool.Conn(ctx)
+		if err != nil {
+			t.Fatalf("taking connection %d: %v", i, err)
+		}
+		conns = append(conns, conn)
+		if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 30000"); err != nil {
+			t.Fatalf("setting busy timeout on connection %d: %v", i, err)
+		}
+	}
+}
+
 // TestWriteConcurrentSequences checks concurrent writes get consecutive change sequences.
 func TestWriteConcurrentSequences(t *testing.T) {
 	t.Parallel()
@@ -732,6 +764,7 @@ func TestWriteConcurrentSequences(t *testing.T) {
 	for i := range items {
 		items[i] = e.item(KindUnit, 0, fmt.Sprintf("unit-%d", i))
 	}
+	prepareWriteWait(t, e.f.db, workers)
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	for _, id := range items {

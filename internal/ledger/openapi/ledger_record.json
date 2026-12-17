@@ -122,7 +122,7 @@
             "type": "array"
           },
           "note": {
-            "description": "Note or reason; allowed for any event",
+            "description": "Note on the event; for returned, unboarded, withdrawn and reopened it is the reason",
             "type": "string"
           },
           "occurred_at": {

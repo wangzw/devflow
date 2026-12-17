@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,35 @@ type corrBeforeDoc struct {
 	Metrics    map[string]*float64 `json:"metrics"`
 	Question   *string             `json:"question"`
 	Choice     *string             `json:"choice"`
+}
+
+var corrNextStepTerms = []string{
+	"next step", "next", "please", "should", "suggest", "retry", "ought",
+	"try", "consider", "recommend", "you can", "need to",
+}
+
+var corrNextStepPattern = func() *regexp.Regexp {
+	quoted := make([]string, len(corrNextStepTerms))
+	for i, term := range corrNextStepTerms {
+		quoted[i] = regexp.QuoteMeta(term)
+	}
+	return regexp.MustCompile(`(?i)\b(?:` + strings.Join(quoted, "|") + `)\b`)
+}()
+
+func corrRequireDetail(t *testing.T, label, detail string, want ...string) {
+	t.Helper()
+	if strings.TrimSpace(detail) == "" {
+		t.Errorf("%s: error detail is empty", label)
+		return
+	}
+	for _, part := range want {
+		if !strings.Contains(detail, part) {
+			t.Errorf("%s: error detail %q does not contain %q", label, detail, part)
+		}
+	}
+	if term := corrNextStepPattern.FindString(detail); term != "" {
+		t.Errorf("%s: error detail %q contains next-step wording %q", label, detail, term)
+	}
 }
 
 func (e *recEnv) correct(as string, args any) toolResult {
@@ -438,9 +468,10 @@ func TestCorrectParametersValidation(t *testing.T) {
 	}
 	before := dbtest.Dump(t, e.f.db)
 
-	fail := func(label string, args any, want apperr.Code) {
+	fail := func(label string, args any, want apperr.Code, detailParts ...string) {
 		t.Helper()
-		e.correctFail(name, args, want)
+		detail := e.correctFail(name, args, want)
+		corrRequireDetail(t, label, detail, detailParts...)
 	}
 	eventArgs := func(event EventID, fields map[string]any) map[string]any {
 		args := map[string]any{"event": int64(event), "why": "fix"}
@@ -457,18 +488,18 @@ func TestCorrectParametersValidation(t *testing.T) {
 		return args
 	}
 
-	fail("both event and decision", map[string]any{"event": int64(target), "decision": int64(decisionUser), "why": "fix", "reason": "x"}, apperr.InvalidArgument)
-	fail("neither event nor decision", map[string]any{"why": "fix", "reason": "x"}, apperr.InvalidArgument)
-	fail("event id zero", eventArgs(0, map[string]any{"reason": "x"}), apperr.InvalidArgument)
-	fail("decision id negative", map[string]any{"decision": int64(-1), "why": "fix", "question": "q"}, apperr.InvalidArgument)
-	fail("why empty", map[string]any{"event": int64(target), "why": "  ", "reason": "x"}, apperr.InvalidArgument)
-	fail("why missing", map[string]any{"event": int64(target), "reason": "x"}, apperr.InvalidArgument)
-	fail("no content field", map[string]any{"event": int64(target), "why": "fix"}, apperr.InvalidArgument)
-	fail("decision no content field", map[string]any{"decision": int64(decisionUser), "why": "fix"}, apperr.InvalidArgument)
-	fail("event nonexistent", eventArgs(999999, map[string]any{"reason": "x"}), apperr.NotFound)
-	fail("event deleted", eventArgs(deleted, map[string]any{"reason": "x"}), apperr.InvalidArgument)
-	fail("decision nonexistent", decisionArgs(999999, map[string]any{"question": "q"}), apperr.NotFound)
-	fail("decision source session", decisionArgs(sessionDecision.ID, map[string]any{"question": "q"}), apperr.InvalidArgument)
+	fail("both event and decision", map[string]any{"event": int64(target), "decision": int64(decisionUser), "why": "fix", "reason": "x"}, apperr.InvalidArgument, "event", "decision")
+	fail("neither event nor decision", map[string]any{"why": "fix", "reason": "x"}, apperr.InvalidArgument, "event", "decision")
+	fail("event id zero", eventArgs(0, map[string]any{"reason": "x"}), apperr.InvalidArgument, "event", "greater than zero", "0")
+	fail("decision id negative", map[string]any{"decision": int64(-1), "why": "fix", "question": "q"}, apperr.InvalidArgument, "decision", "greater than zero", "-1")
+	fail("why empty", map[string]any{"event": int64(target), "why": "  ", "reason": "x"}, apperr.InvalidArgument, "required", "why")
+	fail("why missing", map[string]any{"event": int64(target), "reason": "x"}, apperr.InvalidArgument, "required", "why")
+	fail("no content field", map[string]any{"event": int64(target), "why": "fix"}, apperr.InvalidArgument, "at least one field")
+	fail("decision no content field", map[string]any{"decision": int64(decisionUser), "why": "fix"}, apperr.InvalidArgument, "at least one field")
+	fail("event nonexistent", eventArgs(999999, map[string]any{"reason": "x"}), apperr.NotFound, "event", "999999", "does not exist")
+	fail("event deleted", eventArgs(deleted, map[string]any{"reason": "x"}), apperr.InvalidArgument, "event", fmt.Sprint(deleted), "deleted")
+	fail("decision nonexistent", decisionArgs(999999, map[string]any{"question": "q"}), apperr.NotFound, "decision", "999999", "does not exist")
+	fail("decision source session", decisionArgs(sessionDecision.ID, map[string]any{"question": "q"}), apperr.InvalidArgument, "decision", fmt.Sprint(sessionDecision.ID), "user")
 	for _, field := range []string{"causes", "note", "occurred_at", "base", "metrics"} {
 		var value any
 		switch field {
@@ -483,12 +514,13 @@ func TestCorrectParametersValidation(t *testing.T) {
 		case "metrics":
 			value = []ledgerCorrectMetric{}
 		}
-		fail("service event "+field, eventArgs(serviceEvent, map[string]any{field: value}), apperr.InvalidArgument)
+		fail("service event "+field, eventArgs(serviceEvent, map[string]any{field: value}), apperr.InvalidArgument,
+			"event", fmt.Sprint(serviceEvent), "service", "reason")
 	}
-	fail("event writes question", eventArgs(target, map[string]any{"question": "q"}), apperr.InvalidArgument)
-	fail("event writes choice", eventArgs(target, map[string]any{"choice": "c"}), apperr.InvalidArgument)
-	fail("event writes empty question", eventArgs(target, map[string]any{"question": ""}), apperr.InvalidArgument)
-	fail("event writes empty choice", eventArgs(target, map[string]any{"choice": ""}), apperr.InvalidArgument)
+	fail("event writes question", eventArgs(target, map[string]any{"question": "q"}), apperr.InvalidArgument, "question", "choice", "decision")
+	fail("event writes choice", eventArgs(target, map[string]any{"choice": "c"}), apperr.InvalidArgument, "question", "choice", "decision")
+	fail("event writes empty question", eventArgs(target, map[string]any{"question": ""}), apperr.InvalidArgument, "question", "choice", "decision")
+	fail("event writes empty choice", eventArgs(target, map[string]any{"choice": ""}), apperr.InvalidArgument, "question", "choice", "decision")
 	for _, field := range []string{"reason", "causes", "note", "occurred_at", "base", "metrics"} {
 		var value any
 		switch field {
@@ -505,64 +537,68 @@ func TestCorrectParametersValidation(t *testing.T) {
 		case "metrics":
 			value = []ledgerCorrectMetric{}
 		}
-		fail("decision writes "+field, decisionArgs(decisionUser, map[string]any{field: value}), apperr.InvalidArgument)
+		fail("decision writes "+field, decisionArgs(decisionUser, map[string]any{field: value}), apperr.InvalidArgument, field, "event")
 	}
-	fail("decision writes empty reason", decisionArgs(decisionUser, map[string]any{"reason": ""}), apperr.InvalidArgument)
-	fail("decision writes empty note", decisionArgs(decisionUser, map[string]any{"note": ""}), apperr.InvalidArgument)
+	fail("decision writes empty reason", decisionArgs(decisionUser, map[string]any{"reason": ""}), apperr.InvalidArgument, "reason", "event")
+	fail("decision writes empty note", decisionArgs(decisionUser, map[string]any{"note": ""}), apperr.InvalidArgument, "note", "event")
 	for _, ev := range []Event{EventReplanned, EventReturned, EventUnboarded, EventWithdrawn, EventReopened, EventSubmitted} {
-		fail("clear required note "+string(ev), eventArgs(noteRequired[ev], map[string]any{"note": ""}), apperr.InvalidArgument)
-		fail("clear required note whitespace "+string(ev), eventArgs(noteRequired[ev], map[string]any{"note": "  \t"}), apperr.InvalidArgument)
+		fail("clear required note "+string(ev), eventArgs(noteRequired[ev], map[string]any{"note": ""}), apperr.InvalidArgument,
+			"note", string(ev), fmt.Sprint(noteRequired[ev]))
+		fail("clear required note whitespace "+string(ev), eventArgs(noteRequired[ev], map[string]any{"note": "  \t"}), apperr.InvalidArgument,
+			"note", string(ev), fmt.Sprint(noteRequired[ev]))
 	}
-	fail("clear user decision question", decisionArgs(decisionUser, map[string]any{"question": ""}), apperr.InvalidArgument)
-	fail("clear user decision question whitespace", decisionArgs(decisionUser, map[string]any{"question": " \t"}), apperr.InvalidArgument)
-	fail("clear user decision choice", decisionArgs(decisionUser, map[string]any{"choice": ""}), apperr.InvalidArgument)
-	fail("occurred_at parse failure", eventArgs(target, map[string]any{"occurred_at": "not-a-time"}), apperr.InvalidArgument)
-	fail("occurred_at no timezone", eventArgs(target, map[string]any{"occurred_at": "2026-01-02T02:00:00"}), apperr.InvalidArgument)
-	fail("occurred_at later than registration", eventArgs(target, map[string]any{"occurred_at": "2026-01-02T04:00:00Z"}), apperr.InvalidArgument)
-	fail("base on approved event", eventArgs(target, map[string]any{"base": "abcdef1"}), apperr.InvalidArgument)
-	fail("base on submitted without commit", eventArgs(noteRequired[EventSubmitted], map[string]any{"base": "abcdef1"}), apperr.InvalidArgument)
-	fail("clear base on approved event", eventArgs(target, map[string]any{"base": ""}), apperr.InvalidArgument)
-	fail("clear base on submitted without commit", eventArgs(noteRequired[EventSubmitted], map[string]any{"base": ""}), apperr.InvalidArgument)
-	fail("base bad hex", eventArgs(submittedWithCommit, map[string]any{"base": "nothex1"}), apperr.InvalidArgument)
-	fail("base too short", eventArgs(submittedWithCommit, map[string]any{"base": "abc12"}), apperr.InvalidArgument)
-	fail("cause self", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(target))}}), apperr.InvalidArgument)
-	fail("cause later event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(later))}}), apperr.InvalidArgument)
-	fail("cause bad kind", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("item", 1)}}), apperr.InvalidArgument)
-	fail("cause missing event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", 999999)}}), apperr.NotFound)
-	fail("cause deleted event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(deleted))}}), apperr.NotFound)
-	fail("cause missing decision", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("decision", 999999)}}), apperr.NotFound)
-	fail("cause missing pending", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("pending", 999999)}}), apperr.NotFound)
+	fail("clear user decision question", decisionArgs(decisionUser, map[string]any{"question": ""}), apperr.InvalidArgument, "question", "empty")
+	fail("clear user decision question whitespace", decisionArgs(decisionUser, map[string]any{"question": " \t"}), apperr.InvalidArgument, "question", "empty")
+	fail("clear user decision choice", decisionArgs(decisionUser, map[string]any{"choice": ""}), apperr.InvalidArgument, "choice", "empty")
+	fail("occurred_at parse failure", eventArgs(target, map[string]any{"occurred_at": "not-a-time"}), apperr.InvalidArgument, "occurred_at", "RFC 3339", "not-a-time")
+	fail("occurred_at no timezone", eventArgs(target, map[string]any{"occurred_at": "2026-01-02T02:00:00"}), apperr.InvalidArgument, "occurred_at", "RFC 3339", "2026-01-02T02:00:00")
+	fail("occurred_at later than registration", eventArgs(target, map[string]any{"occurred_at": "2026-01-02T04:00:00Z"}), apperr.InvalidArgument, "occurred_at", "recording time")
+	fail("base on approved event", eventArgs(target, map[string]any{"base": "abcdef1"}), apperr.InvalidArgument, "base", "submitted", "commit", "land record")
+	fail("base on submitted without commit", eventArgs(noteRequired[EventSubmitted], map[string]any{"base": "abcdef1"}), apperr.InvalidArgument, "base", "submitted", "commit", "land record")
+	fail("clear base on approved event", eventArgs(target, map[string]any{"base": ""}), apperr.InvalidArgument, "base", "submitted", "commit", "land record")
+	fail("clear base on submitted without commit", eventArgs(noteRequired[EventSubmitted], map[string]any{"base": ""}), apperr.InvalidArgument, "base", "submitted", "commit", "land record")
+	fail("base bad hex", eventArgs(submittedWithCommit, map[string]any{"base": "nothex1"}), apperr.InvalidArgument, "base", "hexadecimal", "nothex1")
+	fail("base too short", eventArgs(submittedWithCommit, map[string]any{"base": "abc12"}), apperr.InvalidArgument, "base", "hexadecimal", "abc12")
+	fail("cause self", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(target))}}), apperr.InvalidArgument, "cause", "event", fmt.Sprint(target), "itself")
+	fail("cause later event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(later))}}), apperr.InvalidArgument, "cause", "event", fmt.Sprint(later), "after")
+	fail("cause bad kind", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("item", 1)}}), apperr.InvalidArgument, "cause", "kind", "item")
+	fail("cause missing event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", 999999)}}), apperr.NotFound, "cause", "event", "999999", "does not exist")
+	fail("cause deleted event", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("event", int64(deleted))}}), apperr.NotFound, "cause", "event", fmt.Sprint(deleted), "deleted")
+	fail("cause missing decision", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("decision", 999999)}}), apperr.NotFound, "cause", "decision", "999999", "does not exist")
+	fail("cause missing pending", eventArgs(target, map[string]any{"causes": []ledgerCauseInput{reportedCause("pending", 999999)}}), apperr.NotFound, "cause", "pending", "999999", "does not exist")
 
-	fail("metric empty name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "", Value: corrFloat(1)}}}), apperr.InvalidArgument)
-	fail("metric invalid name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "Tokens", Value: corrFloat(1)}}}), apperr.InvalidArgument)
-	fail("metric duplicate name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(1)}, {Name: "tokens", Value: corrFloat(2)}}}), apperr.InvalidArgument)
-	fail("metric negative", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "latency", Value: corrFloat(-1)}}}), apperr.InvalidArgument)
-	fail("metric missing value", eventArgs(target, map[string]any{"metrics": []any{map[string]any{"name": "latency"}}}), apperr.InvalidArgument)
+	fail("metric empty name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "", Value: corrFloat(1)}}}), apperr.InvalidArgument, "metric", "name", "lowercase")
+	fail("metric invalid name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "Tokens", Value: corrFloat(1)}}}), apperr.InvalidArgument, "metric", "Tokens", "lowercase")
+	fail("metric duplicate name", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(1)}, {Name: "tokens", Value: corrFloat(2)}}}), apperr.InvalidArgument, "metric", "tokens", "repeated")
+	fail("metric negative", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "latency", Value: corrFloat(-1)}}}), apperr.InvalidArgument, "metric", "latency", "negative")
+	fail("metric missing value", eventArgs(target, map[string]any{"metrics": []any{map[string]any{"name": "latency"}}}), apperr.InvalidArgument, "metric", "missing", "value")
 	for _, name := range []string{"target-ci", "plan-work-items", "plan-longest-chain", "plan-first-batch"} {
-		fail("metric reserved "+name, eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: name, Value: corrFloat(1)}}}), apperr.InvalidArgument)
-		fail("metric reserved removal "+name, eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: name}}}), apperr.InvalidArgument)
+		fail("metric reserved "+name, eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: name, Value: corrFloat(1)}}}), apperr.InvalidArgument, "metric", name, "service")
+		fail("metric reserved removal "+name, eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: name}}}), apperr.InvalidArgument, "metric", name, "service")
 	}
-	fail("tokens negative", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(-1)}}}), apperr.InvalidArgument)
-	fail("tokens fractional", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
-	fail("plan-declared-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(1)}}}), apperr.InvalidArgument)
-	fail("plan-declared-items below minimum", eventArgs(dispatched, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(0)}}}), apperr.InvalidArgument)
-	fail("plan-declared-items fractional", eventArgs(dispatched, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
-	fail("plan-code-lines wrong event", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-code-lines", Value: corrFloat(1)}}}), apperr.InvalidArgument)
-	fail("plan-code-lines fractional", eventArgs(replanned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-code-lines", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
-	fail("plan-files wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-files", Value: corrFloat(1)}}}), apperr.InvalidArgument)
-	fail("plan-files fractional", eventArgs(replanned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-files", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
-	fail("returned-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(1)}}}), apperr.InvalidArgument)
-	fail("returned-items below minimum", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(0)}}}), apperr.InvalidArgument)
-	fail("returned-items fractional", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
-	fail("handled-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "handled-items", Value: corrFloat(1)}}}), apperr.InvalidArgument)
-	fail("handled-items fractional", eventArgs(submittedWithCommit, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "handled-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument)
+	fail("tokens negative", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(-1)}}}), apperr.InvalidArgument, "tokens", "negative")
+	fail("tokens fractional", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "tokens", Value: corrFloat(1.5)}}}), apperr.InvalidArgument, "tokens", "integer")
+	fail("plan-declared-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(1)}}}), apperr.InvalidArgument, "plan-declared-items", "approved")
+	fail("plan-declared-items below minimum", eventArgs(dispatched, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(0)}}}), apperr.InvalidArgument, "plan-declared-items", "at least 1")
+	fail("plan-declared-items fractional", eventArgs(dispatched, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-declared-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument, "plan-declared-items", "integer")
+	fail("plan-code-lines wrong event", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-code-lines", Value: corrFloat(1)}}}), apperr.InvalidArgument, "plan-code-lines", "returned")
+	fail("plan-code-lines fractional", eventArgs(replanned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-code-lines", Value: corrFloat(1.5)}}}), apperr.InvalidArgument, "plan-code-lines", "integer")
+	fail("plan-files wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-files", Value: corrFloat(1)}}}), apperr.InvalidArgument, "plan-files", "approved")
+	fail("plan-files fractional", eventArgs(replanned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "plan-files", Value: corrFloat(1.5)}}}), apperr.InvalidArgument, "plan-files", "integer")
+	fail("returned-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(1)}}}), apperr.InvalidArgument, "returned-items", "approved")
+	fail("returned-items below minimum", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(0)}}}), apperr.InvalidArgument, "returned-items", "at least 1")
+	fail("returned-items fractional", eventArgs(returned, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "returned-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument, "returned-items", "integer")
+	fail("handled-items wrong event", eventArgs(target, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "handled-items", Value: corrFloat(1)}}}), apperr.InvalidArgument, "handled-items", "approved")
+	fail("handled-items fractional", eventArgs(submittedWithCommit, map[string]any{"metrics": []ledgerCorrectMetric{{Name: "handled-items", Value: corrFloat(1.5)}}}), apperr.InvalidArgument, "handled-items", "integer")
 
 	unknownTop := map[string]any{"event": int64(target), "why": "fix", "reason": "x", "bogus": true}
-	fail("unknown top-level field", unknownTop, apperr.InvalidArgument)
+	// Request binding refuses unknown members before the handler runs, so these
+	// refusals carry the invalid-argument code without a detail.
+	e.correctFail(name, unknownTop, apperr.InvalidArgument)
 	unknownMetric := eventArgs(target, map[string]any{"metrics": []any{map[string]any{"name": "tokens", "value": 1, "extra": true}}})
-	fail("unknown metric field", unknownMetric, apperr.InvalidArgument)
+	e.correctFail(name, unknownMetric, apperr.InvalidArgument)
 	unknownCause := eventArgs(target, map[string]any{"causes": []any{map[string]any{"kind": "event", "id": int64(created), "extra": true}}})
-	fail("unknown cause field", unknownCause, apperr.InvalidArgument)
+	e.correctFail(name, unknownCause, apperr.InvalidArgument)
 	if after := dbtest.Dump(t, e.f.db); after != before {
 		t.Fatalf("failed calls changed the database\nbefore:\n%s\nafter:\n%s", before, after)
 	}
@@ -803,6 +839,7 @@ func TestCorrectEventNoteAndOccurredAt(t *testing.T) {
 	sid := e.session("architect-a")
 	unit := e.item(KindUnit, 0, "unit", 0)
 	occ0 := time.Date(2026, 1, 2, 2, 5, 0, 0, time.UTC)
+	registeredAt := e.f.clock.Now()
 	event := e.event("architect-a", newEvent{Item: unit, Event: EventCompleted, Note: "first"})
 	baseline := e.lastSeq()
 	e.f.clock.Advance(time.Minute)
@@ -930,11 +967,56 @@ func TestCorrectEventNoteAndOccurredAt(t *testing.T) {
 	}
 	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"occurred_at"}, at, sid)
 
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	out = e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "occurred at registration",
+		"occurred_at": registeredAt.UTC().Format(time.RFC3339),
+	})
+	if out.Event == nil || out.Event.OccurredAt == nil || !out.Event.OccurredAt.Equal(registeredAt) ||
+		len(out.Event.Corrections) != 6 || string(out.Event.Corrections[5].Before["occurred_at"]) != "null" {
+		t.Fatalf("occurred_at equal to registration response = %+v, want %v with six corrections", out.Event, registeredAt)
+	}
+	corrRequireEventResponse(t, e, out, unit, event)
+	if got := reportedLatestByID(t, e.f, unit, event); !got.OccurredAt.Equal(registeredAt) {
+		t.Fatalf("occurred_at equal to registration = %v, want %v", got.OccurredAt, registeredAt)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"occurred_at"}, at, sid)
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	out = e.correctOK("architect-a", map[string]any{"event": int64(event), "why": "clear for offset", "occurred_at": ""})
+	if out.Event == nil || out.Event.OccurredAt != nil || len(out.Event.Corrections) != 7 {
+		t.Fatalf("cleared occurred_at response = %+v, want nil occurred_at and seven corrections", out.Event)
+	}
+	corrRequireEventResponse(t, e, out, unit, event)
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"occurred_at"}, at, sid)
+
+	e.f.clock.Advance(time.Minute)
+	at = e.f.clock.Now()
+	baseline = e.lastSeq()
+	offset := registeredAt.In(time.FixedZone("UTC+8", 8*3600)).Format(time.RFC3339)
+	out = e.correctOK("architect-a", map[string]any{
+		"event": int64(event), "why": "occurred at registration offset", "occurred_at": offset,
+	})
+	if out.Event == nil || out.Event.OccurredAt == nil || !out.Event.OccurredAt.Equal(registeredAt) ||
+		len(out.Event.Corrections) != 8 || string(out.Event.Corrections[7].Before["occurred_at"]) != "null" {
+		t.Fatalf("offset occurred_at equal to registration response = %+v, want %v with eight corrections", out.Event, registeredAt)
+	}
+	corrRequireEventResponse(t, e, out, unit, event)
+	if got := reportedLatestByID(t, e.f, unit, event); !got.OccurredAt.Equal(registeredAt) {
+		t.Fatalf("offset occurred_at equal to registration = %v, want %v", got.OccurredAt, registeredAt)
+	}
+	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"occurred_at"}, at, sid)
+
 	e.f.clock.Advance(time.Hour)
 	dump = dbtest.Dump(t, e.f.db)
-	e.correctFail("architect-a", map[string]any{
+	detail := e.correctFail("architect-a", map[string]any{
 		"event": int64(event), "why": "after original", "occurred_at": "2026-01-02T03:05:00Z",
 	}, apperr.InvalidArgument)
+	corrRequireDetail(t, "occurred_at later than original", detail, "occurred_at", "recording time")
 	if after := dbtest.Dump(t, e.f.db); after != dump {
 		t.Fatal("occurred_at later than original registration changed the database")
 	}
@@ -1026,12 +1108,14 @@ func TestCorrectEventBase(t *testing.T) {
 	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"base"}, at, sid)
 
 	failBefore := dbtest.Dump(t, e.f.db)
-	e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "missing base", "base": "9999999"}, apperr.CommitNotFound)
+	detail := e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "missing base", "base": "9999999"}, apperr.CommitNotFound)
+	corrRequireDetail(t, "missing base", detail, "base", "9999999", "does not exist")
 	if after := dbtest.Dump(t, e.f.db); after != failBefore {
 		t.Fatal("missing base changed the database")
 	}
 	recResolveTable(e, map[string]string{"c1c1c1c": recFullC1})
-	e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "same commit", "base": "c1c1c1c"}, apperr.InvalidArgument)
+	detail = e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "same commit", "base": "c1c1c1c"}, apperr.InvalidArgument)
+	corrRequireDetail(t, "base equal to commit", detail, "base", "same commit", recFullC1)
 	if after := dbtest.Dump(t, e.f.db); after != failBefore {
 		t.Fatal("base equal to commit changed the database")
 	}
@@ -1040,7 +1124,8 @@ func TestCorrectEventBase(t *testing.T) {
 		return nil, apperr.New(apperr.InvalidArgument, "base is not an ancestor of commit")
 	}
 	segmentCalls = 0
-	e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "not ancestor", "base": "7654321"}, apperr.InvalidArgument)
+	detail = e.correctFail("architect-a", map[string]any{"event": int64(event), "why": "not ancestor", "base": "7654321"}, apperr.InvalidArgument)
+	corrRequireDetail(t, "base not ancestor", detail, "base", "ancestor")
 	if after := dbtest.Dump(t, e.f.db); after != failBefore {
 		t.Fatal("base not an ancestor changed the database")
 	}
@@ -1699,6 +1784,142 @@ func TestCorrectLandedSegmentCommits(t *testing.T) {
 		t.Errorf("before base = %v, want %s", before.Base, recFullBase)
 	}
 	corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unitClear, int64(eventClear), []string{"base"}, at, sid)
+}
+
+// TestCorrectLandedBaseFailuresKeepSegments checks failed base corrections keep
+// the old base and segment commits, and an unchanged base records only the other field.
+func TestCorrectLandedBaseFailuresKeepSegments(t *testing.T) {
+	t.Parallel()
+	segmentValues := func(t *testing.T, e *recEnv, event EventID) []string {
+		t.Helper()
+		rows := e.segments(event)
+		out := make([]string, len(rows))
+		for i, row := range rows {
+			out[i] = row.Commit
+		}
+		slices.Sort(out)
+		return out
+	}
+	failures := []struct {
+		name   string
+		base   string
+		want   apperr.Code
+		detail []string
+		setup  func(t *testing.T, e *recEnv)
+	}{
+		{
+			name: "missing base", base: "9999999", want: apperr.CommitNotFound,
+			detail: []string{"base", "9999999", "does not exist"},
+			setup: func(_ *testing.T, e *recEnv) {
+				recResolveTable(e, map[string]string{})
+			},
+		},
+		{
+			name: "base equals commit", base: "c1c1c1c", want: apperr.InvalidArgument,
+			detail: []string{"base", "same commit", recFullC1},
+			setup: func(t *testing.T, e *recEnv) {
+				recResolveTable(e, map[string]string{"c1c1c1c": recFullC1})
+				e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+					t.Error("SegmentCommits called when base equals commit")
+					return nil, nil
+				}
+			},
+		},
+		{
+			name: "base not ancestor", base: "7654321", want: apperr.InvalidArgument,
+			detail: []string{"base", "ancestor"},
+			setup: func(_ *testing.T, e *recEnv) {
+				recResolveTable(e, map[string]string{"7654321": recFullOther})
+				e.f.external.SegmentCommitsFn = func(context.Context, external.ProjectID, string, string) ([]string, error) {
+					return nil, apperr.New(apperr.InvalidArgument, "base is not an ancestor of commit")
+				}
+			},
+		},
+		{
+			name: "invalid hex base", base: "nothex1", want: apperr.InvalidArgument,
+			detail: []string{"base", "hexadecimal", "nothex1"},
+			setup: func(t *testing.T, e *recEnv) {
+				e.f.external.ResolveCommitFn = func(context.Context, external.ProjectID, string) (external.Commit, external.CommitState, error) {
+					t.Error("ResolveCommit called for invalid hex base")
+					return external.Commit{}, external.CommitMissing, nil
+				}
+			},
+		},
+	}
+	for _, tc := range failures {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newRecEnv(t)
+			unit := e.item(KindUnit, 0, "unit", 0)
+			event := e.event("architect-a", newEvent{
+				Item: unit, Event: EventLanded, Commit: recFullC1, Base: recFullBase,
+				Commits: []string{"old1", "old2"},
+			})
+			tc.setup(t, e)
+			before := dbtest.Dump(t, e.f.db)
+			detail := e.correctFail("architect-a", map[string]any{
+				"event": int64(event), "why": "bad base", "base": tc.base,
+			}, tc.want)
+			corrRequireDetail(t, tc.name, detail, tc.detail...)
+			if after := dbtest.Dump(t, e.f.db); after != before {
+				t.Fatalf("%s changed the database\nbefore:\n%s\nafter:\n%s", tc.name, before, after)
+			}
+			if row := corrEventRow(t, e, event); row.Base != recFullBase {
+				t.Errorf("base = %q, want %s", row.Base, recFullBase)
+			}
+			if got := segmentValues(t, e, event); !slices.Equal(got, []string{"old1", "old2"}) {
+				t.Errorf("segment commits = %v, want [old1 old2]", got)
+			}
+		})
+	}
+
+	t.Run("same base with changed reason records only reason", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		sid := e.session("architect-a")
+		unit := e.item(KindUnit, 0, "unit", 0)
+		event := e.event("architect-a", newEvent{
+			Item: unit, Event: EventLanded, Commit: recFullC1, Base: recFullBase,
+			Reason: "old", Commits: []string{"old1", "old2"},
+		})
+		recResolveTable(e, map[string]string{recFullBase: recFullBase})
+		calls := 0
+		e.f.external.SegmentCommitsFn = func(_ context.Context, project external.ProjectID, tip, base string) ([]string, error) {
+			calls++
+			if project != e.project || tip != recFullC1 || base != recFullBase {
+				t.Errorf("SegmentCommits(%d, %q, %q), want project %d, %s, %s", project, tip, base, e.project, recFullC1, recFullBase)
+			}
+			return []string{"new1", "new2"}, nil
+		}
+		baseline := e.lastSeq()
+		e.f.clock.Advance(time.Minute)
+		at := e.f.clock.Now()
+		out := e.correctOK("architect-a", map[string]any{
+			"event": int64(event), "why": "same base reason", "base": recFullBase, "reason": "new",
+		})
+		if out.Event == nil || out.Event.Reason != "new" || out.Event.Base != recFullBase ||
+			len(out.Event.Corrections) != 1 || string(out.Event.Corrections[0].Before["reason"]) != `"old"` {
+			t.Fatalf("same base reason response = %+v, want new reason and one reason correction", out.Event)
+		}
+		corrRequireEventResponse(t, e, out, unit, event)
+		if calls != 1 {
+			t.Errorf("SegmentCommits calls = %d, want 1", calls)
+		}
+		row, before, _ := corrLatest(t, e.f)
+		corrRequireEventCorrection(t, row, e.project, event, at, sid, "same base reason")
+		corrRequireKeys(t, row.Before, "reason")
+		if before.Reason == nil || *before.Reason != "old" {
+			t.Errorf("before reason = %v, want old", before.Reason)
+		}
+		corrRequireSingleChange(t, e, baseline, ChangeEventCorrected, e.project, unit, int64(event), []string{"reason"}, at, sid)
+		if row := corrEventRow(t, e, event); row.Base != recFullBase {
+			t.Errorf("base = %q, want %s", row.Base, recFullBase)
+		}
+		if got := segmentValues(t, e, event); !slices.Equal(got, []string{"old1", "old2"}) {
+			t.Errorf("segment commits = %v, want [old1 old2]", got)
+		}
+	})
 }
 
 // TestCorrectBaseUnresolvable checks a base that external lookup cannot resolve

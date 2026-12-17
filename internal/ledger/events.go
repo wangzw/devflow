@@ -76,7 +76,7 @@ func (k Kind) Label() string {
 // Cause names an event, decision, or pending item that caused an event.
 type Cause struct {
 	Kind string // event, decision, or pending.
-	ID   int64
+	ID   int64  // ID of the event, decision, or pending item selected by Kind.
 }
 
 // SameCommit reports whether a and b name the same commit, allowing one to be
