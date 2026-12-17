@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 
-# 同一 PR 的新运行取消旧的；main 上的运行不取消。
+# A new run on the same PR cancels the old one; runs on main are not cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -22,9 +22,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # 检查合并段本身的提交，不是 GitHub 生成的合并提交。
+          # Check the merge segment's own commit, not the merge commit created by GitHub.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # check-commits 需要读到目标分支的基准提交。
+          # check-commits needs to read the base commit on the target branch.
           fetch-depth: 0
 
       - name: Set up Node.js
@@ -47,7 +47,7 @@ jobs:
             local checksums="$1" archive="$2" count hash
             read -r count hash <<< "$(awk -v name="$archive" '$2 == name { count++; hash = $1 } END { print count + 0, hash }' "$checksums")"
             if [ "$count" -ne 1 ]; then
-              echo "校验和条目数不是 1：$archive（$count）" >&2
+              echo "checksum entry count is not 1: $archive ($count)" >&2
               return 1
             fi
             printf '%s\n' "$hash"
@@ -66,7 +66,7 @@ jobs:
             "https://github.com/golangci/golangci-lint/releases/download/v${golangci_version}/golangci-lint-${golangci_version}-checksums.txt"
           golangci_checksum="$(checksum_for "$downloads/golangci-lint-checksums.txt" "$golangci_archive")" || exit 1
           if [ "$(sha256sum "$downloads/$golangci_archive" | cut -d' ' -f1)" != "$golangci_checksum" ]; then
-            echo "校验和不匹配：$golangci_archive" >&2
+            echo "checksum mismatch: $golangci_archive" >&2
             exit 1
           fi
           tar -xzf "$downloads/$golangci_archive" -C "$bin" --strip-components=1 \
@@ -81,7 +81,7 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_checksums.txt"
           actionlint_checksum="$(checksum_for "$downloads/actionlint-checksums.txt" "$actionlint_archive")" || exit 1
           if [ "$(sha256sum "$downloads/$actionlint_archive" | cut -d' ' -f1)" != "$actionlint_checksum" ]; then
-            echo "校验和不匹配：$actionlint_archive" >&2
+            echo "checksum mismatch: $actionlint_archive" >&2
             exit 1
           fi
           tar -xzf "$downloads/$actionlint_archive" -C "$bin" actionlint
@@ -92,7 +92,7 @@ jobs:
             "https://github.com/koalaman/shellcheck/releases/download/v${shellcheck_version}/${shellcheck_archive}"
           shellcheck_sha256="$(make --silent shellcheck-sha256)"
           if [ "$(sha256sum "$downloads/$shellcheck_archive" | cut -d' ' -f1)" != "$shellcheck_sha256" ]; then
-            echo "校验和不匹配：$shellcheck_archive" >&2
+            echo "checksum mismatch: $shellcheck_archive" >&2
             exit 1
           fi
           tar -xJf "$downloads/$shellcheck_archive" -C "$bin" --strip-components=1 \
@@ -139,7 +139,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: make check-commits BASE="$BASE"
 
-      # 只有 main 上的手动运行写入缓存；PR 运行只读取，不写入自己的缓存。
+      # Only manual runs on main write caches; PR runs only read and do not write their own cache.
       - name: Save Go module cache
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

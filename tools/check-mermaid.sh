@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 检查给定目录下 Markdown 文件中所有 Mermaid 图能否解析和渲染。
-# 用法：tools/check-mermaid.sh [-j 并发数] 目录...
-# 并发数也可由环境变量 CHECK_MERMAID_JOBS 指定，默认取 CPU 核数。
+# Check that every Mermaid diagram in Markdown files under the given directories parses and renders.
+# Usage: tools/check-mermaid.sh [-j jobs] directory...
+# The job count can also be set with CHECK_MERMAID_JOBS; the default is the number of CPUs.
 set -euo pipefail
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/devflow-check-mermaid.XXXXXX")
@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 
-USAGE = "用法：tools/check-mermaid.sh [-j 并发数] 目录..."
+USAGE = "Usage: tools/check-mermaid.sh [-j jobs] directory..."
 
 out_dir = sys.argv[1]
 argv = sys.argv[2:]
@@ -30,7 +30,7 @@ while i < len(argv):
         sys.exit(0)
     if arg in ("-j", "--jobs"):
         if i + 1 >= len(argv):
-            print(f"{arg} 后面缺少并发数\n{USAGE}", file=sys.stderr)
+            print(f"{arg} requires a job count\n{USAGE}", file=sys.stderr)
             sys.exit(2)
         jobs_spec = argv[i + 1]
         i += 2
@@ -38,7 +38,7 @@ while i < len(argv):
         jobs_spec = arg.split("=", 1)[1]
         i += 1
     elif arg.startswith("-") and arg != "-":
-        print(f"不认识的参数：{arg}\n{USAGE}", file=sys.stderr)
+        print(f"Unknown argument: {arg}\n{USAGE}", file=sys.stderr)
         sys.exit(2)
     else:
         dirs.append(arg)
@@ -54,31 +54,32 @@ if jobs_spec:
     except ValueError:
         jobs = 0
     if jobs <= 0:
-        print(f"并发数必须是正整数：{jobs_spec}", file=sys.stderr)
+        print(f"Job count must be a positive integer: {jobs_spec}", file=sys.stderr)
         sys.exit(2)
 else:
     jobs = os.cpu_count() or 1
 
 for directory in dirs:
     if not os.path.isdir(directory):
-        print(f"目录不存在：{directory}", file=sys.stderr)
+        print(f"Directory not found: {directory}", file=sys.stderr)
         sys.exit(2)
 
 mmdc = shutil.which("mmdc")
 if not mmdc:
-    print("没有找到 mmdc，请先安装 mermaid-cli。", file=sys.stderr)
+    print("mmdc not found; install mermaid-cli first.", file=sys.stderr)
     sys.exit(1)
 
 browser = os.environ.get("PUPPETEER_EXECUTABLE_PATH", "").strip()
 if browser and not os.access(browser, os.X_OK):
-    print(f"PUPPETEER_EXECUTABLE_PATH 不是可执行文件：{browser}", file=sys.stderr)
+    print(f"PUPPETEER_EXECUTABLE_PATH is not an executable file: {browser}", file=sys.stderr)
     sys.exit(2)
 
 mmdc_args = [mmdc]
 ci = os.environ.get("CI", "").strip()
 if ci and ci.lower() != "false":
-    # GitHub 的 Ubuntu 镜像用 AppArmor 限制用户命名空间，Chromium 的沙箱在那里
-    # 起不来；只在 CI 里传 --no-sandbox，本机仍然使用默认沙箱配置。
+    # GitHub's Ubuntu images restrict user namespaces with AppArmor, so Chromium's
+    # sandbox cannot start there; pass --no-sandbox only in CI and keep the default
+    # sandbox configuration locally.
     puppeteer_config = os.path.join(out_dir, "puppeteer-config.json")
     with open(puppeteer_config, "w", encoding="utf-8") as f:
         json.dump({"args": ["--no-sandbox"]}, f)
@@ -154,26 +155,26 @@ for path in paths:
     try:
         blocks = extract_blocks(path)
     except (OSError, UnicodeError) as exc:
-        print(f"读取 Markdown 文件失败：{path}：{exc}", file=sys.stderr)
+        print(f"Failed to read Markdown file: {path}: {exc}", file=sys.stderr)
         sys.exit(1)
     if blocks:
         targets.append((path, blocks))
         total += len(blocks)
 
 if total == 0:
-    print(f"没有找到任何 Mermaid 图：{'、'.join(dirs)}", file=sys.stderr)
-    print(f"输出目录：{out_dir}", file=sys.stderr)
+    print(f"No Mermaid diagrams found: {', '.join(dirs)}", file=sys.stderr)
+    print(f"Output directory: {out_dir}", file=sys.stderr)
     sys.exit(1)
 
 
 def summarize(result):
     text = (result.stderr or result.stdout or "").strip()
     if not text:
-        return f"mmdc 退出码 {result.returncode}"
+        return f"mmdc exited with code {result.returncode}"
     lines = text.splitlines()
     shown = "\n".join(lines[:10])
     if len(lines) > 10:
-        shown += "\n……"
+        shown += "\n..."
     return shown
 
 
@@ -192,7 +193,7 @@ def render_block(path, block, work):
     )
     if result.returncode != 0:
         return [
-            f"{path} 第 {block['index']} 个图渲染失败\n{summarize(result)}"
+            f"{path}: diagram {block['index']} failed to render\n{summarize(result)}"
         ]
     return []
 
@@ -204,9 +205,10 @@ def render_file(path, blocks, file_no):
     errors = []
     for block in blocks:
         if not block["body"].strip():
-            # 有的空图 mmdc 不报错，但渲染结果是空白，所以先单独判断。
+            # mmdc does not report an error for some empty diagrams, but the output
+            # is blank, so check for them separately.
             errors.append(
-                f"{path} 第 {block['index']} 个图正文为空（第 {block['line']} 行）"
+                f"{path}: diagram {block['index']} has an empty body (line {block['line']})"
             )
 
     if errors:
@@ -233,15 +235,16 @@ def render_file(path, blocks, file_no):
         if len(rendered) == len(blocks):
             return []
 
-    # 文件级渲染失败或渲染出的图数量不符时，逐图渲染以定位到具体文件和图。
+    # When file-level rendering fails or the rendered diagram count is wrong,
+    # render each diagram separately to locate the exact file and diagram.
     for block in blocks:
         errors.extend(render_block(path, block, work))
     if not errors:
         if result.returncode != 0:
-            errors.append(f"{path} 渲染失败\n{summarize(result)}")
+            errors.append(f"{path}: rendering failed\n{summarize(result)}")
         else:
             errors.append(
-                f"{path} 渲染出的图数量不对：应为 {len(blocks)} 个，实际 {len(rendered)} 个"
+                f"{path}: rendered {len(rendered)} diagrams, expected {len(blocks)}"
             )
     return errors
 
@@ -251,7 +254,7 @@ def check_target(item):
     try:
         return render_file(path, blocks, file_no)
     except OSError as exc:
-        return [f"{path} 检查失败：{exc}"]
+        return [f"{path}: check failed: {exc}"]
 
 
 errors = []
@@ -266,13 +269,13 @@ with concurrent.futures.ThreadPoolExecutor(
         errors.extend(future.result())
 
 if errors:
-    print(f"发现 {len(errors)} 个 Mermaid 图问题：", file=sys.stderr)
+    print(f"Found {len(errors)} Mermaid diagram problem(s):", file=sys.stderr)
     for error in errors:
         print(error, file=sys.stderr)
         print(file=sys.stderr)
-    print(f"输出目录：{out_dir}", file=sys.stderr)
+    print(f"Output directory: {out_dir}", file=sys.stderr)
     sys.exit(1)
 
-print(f"已检查 {len(targets)} 个文件中的 {total} 个 Mermaid 图，全部通过。")
-print(f"输出目录：{out_dir}")
+print(f"Checked {total} Mermaid diagrams in {len(targets)} files, all passed.")
+print(f"Output directory: {out_dir}")
 PY

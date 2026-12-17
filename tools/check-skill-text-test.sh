@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 对 tools/check-skill-text.sh 做反例测试：复制一份 skill 目录改成各种错误，
-# 断言检查脚本失败并报告预期的文件和报错文字；原目录和符号链接应当通过。
+# Counterexample tests for tools/check-skill-text.sh: copy the skill directory, break
+# it in various ways, and assert that the checker fails with the expected file and
+# message; the original directory and a symlink should pass.
 set -euo pipefail
 
 script_dir=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
@@ -8,11 +9,25 @@ root=$(dirname -- "$script_dir")
 check="$root/tools/check-skill-text.sh"
 source_dir="$root/skills/devflow-workflow"
 
+declare -A data=()
+read_tsv() {
+  local file="$1" key value
+  while IFS=$'\t' read -r key value; do
+    case "$key" in
+      '' | '#'*) continue ;;
+    esac
+    data["$key"]=$value
+  done <"$file"
+}
+read_tsv "$root/tools/testdata/check-skill-text/config.tsv"
+read_tsv "$root/tools/testdata/check-skill-text/samples.tsv"
+colon="${data[colon]}"
+
 work=$(mktemp -d /tmp/devflow-skill-text.XXXXXX)
-echo "临时目录：$work"
+echo "Temporary directory: $work"
 
 if ! baseline_output=$("$check" "$source_dir" 2>&1); then
-  echo "原目录应当通过检查，实际失败：" >&2
+  echo "The original directory should pass, but failed:" >&2
   printf '%s\n' "$baseline_output" >&2
   exit 1
 fi
@@ -20,7 +35,7 @@ fi
 source_link="$work/source-link"
 ln -s -- "$source_dir" "$source_link"
 if ! link_output=$("$check" "$source_link" 2>&1); then
-  echo "符号链接指向的原目录应当通过检查，实际失败：" >&2
+  echo "The source directory through a symlink should pass, but failed:" >&2
   printf '%s\n' "$link_output" >&2
   exit 1
 fi
@@ -45,7 +60,7 @@ expect_failure() {
   set -e
 
   if [ "$status" -eq 0 ]; then
-    echo "反例 $label 应当失败，实际通过" >&2
+    echo "Case $label should fail but passed" >&2
     failures=$((failures + 1))
     return
   fi
@@ -56,7 +71,7 @@ expect_failure() {
     fi
   done <<<"$output"
   if [ "$found" -ne 1 ]; then
-    echo "反例 $label 的输出里没有预期的文件和报错：$expected_file / $expected_text" >&2
+    echo "Case $label output is missing the expected file and error: $expected_file / $expected_text" >&2
     printf '%s\n' "$output" >&2
     failures=$((failures + 1))
   fi
@@ -64,111 +79,111 @@ expect_failure() {
 
 new_case tool-name
 sed -i "s/${tick}ledger\.show${tick}/${tick}ledger.shwo${tick}/g" "$case_dir/SKILL.md"
-expect_failure "改错反引号里的工具名" "$case_dir/SKILL.md" "工具名 ledger.shwo 不在接口清单里"
+expect_failure "misspelled tool name in backticks" "$case_dir/SKILL.md" "tool name ledger.shwo is not in the interface list"
 
 new_case unknown-notify-tool
 sed -i "s/${tick}notify\.list${tick}/${tick}notify.watch${tick}/g" "$case_dir/SKILL.md"
-expect_failure "清单里没有的 notify 工具" "$case_dir/SKILL.md" "工具名 notify.watch 不在接口清单里"
+expect_failure "unknown notify tool" "$case_dir/SKILL.md" "tool name notify.watch is not in the interface list"
 
 new_case engineer-tool-name
 sed -i "s/${tick}notify\.list${tick}/${tick}notify.lsit${tick}/g" "$case_dir/references/engineer.md"
-expect_failure "改错 engineer 文件里的工具名" "$case_dir/references/engineer.md" "工具名 notify.lsit 不在接口清单里"
+expect_failure "misspelled tool name in engineer file" "$case_dir/references/engineer.md" "tool name notify.lsit is not in the interface list"
 
 new_case display-name
 sed -i 's/mcp__devflow__ledger_record/mcp__devflow__ledger_recrod/g' "$case_dir/SKILL.md"
-expect_failure "写错显示名" "$case_dir/SKILL.md" "显示名 mcp__devflow__ledger_recrod 不在接口清单里"
+expect_failure "misspelled display name" "$case_dir/SKILL.md" "display name mcp__devflow__ledger_recrod is not in the interface list"
 
 new_case diagram-name
 sed -i 's/A->>D: ledger\.create/A->>D: ledger.creat/' "$case_dir/SKILL.md"
-expect_failure "写错图上不带反引号的工具名" "$case_dir/SKILL.md" "工具名 ledger.creat 不在接口清单里"
+expect_failure "misspelled tool name in diagram without backticks" "$case_dir/SKILL.md" "tool name ledger.creat is not in the interface list"
 
 new_case notification-row
-sed -i "/^|[[:space:]]*${tick}unit-ended${tick}：/d" "$case_dir/references/architect.md"
-expect_failure "删掉 architect 通知表的一行" "$case_dir/references/architect.md" "通知表缺少 unit-ended"
+sed -i "/^|[[:space:]]*${tick}unit-ended${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted notification row in architect file" "$case_dir/references/architect.md" "notification table is missing unit-ended"
 
 new_case engineer-notification-row
-sed -i "/^|[[:space:]]*${tick}unit-landed${tick}：/d" "$case_dir/references/engineer.md"
-expect_failure "删掉 engineer 通知表的一行" "$case_dir/references/engineer.md" "通知表缺少 unit-landed"
+sed -i "/^|[[:space:]]*${tick}unit-landed${tick}${colon}/d" "$case_dir/references/engineer.md"
+expect_failure "deleted notification row in engineer file" "$case_dir/references/engineer.md" "notification table is missing unit-landed"
 
 new_case anomaly-row
-sed -i "/^|[[:space:]]*${tick}branch-missing${tick}：/d" "$case_dir/references/engineer.md"
-expect_failure "删掉 engineer 异常表的一行" "$case_dir/references/engineer.md" "异常表缺少 branch-missing"
+sed -i "/^|[[:space:]]*${tick}branch-missing${tick}${colon}/d" "$case_dir/references/engineer.md"
+expect_failure "deleted anomaly row in engineer file" "$case_dir/references/engineer.md" "anomaly table is missing branch-missing"
 
 new_case architect-anomaly-row
-sed -i "/^|[[:space:]]*${tick}external-unreadable${tick}：/d" "$case_dir/references/architect.md"
-expect_failure "删掉 architect 异常表的一行" "$case_dir/references/architect.md" "异常表缺少 external-unreadable"
+sed -i "/^|[[:space:]]*${tick}external-unreadable${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing external-unreadable"
 
 new_case docs-text
-printf '\n另外参见 docs/design/modules/design-skill.md 的说明。\n' >> "$case_dir/SKILL.md"
-expect_failure "不带链接的 docs/ 文字" "$case_dir/SKILL.md" "出现禁止的引用 docs/"
+printf '\n%s\n' "${data[docs_text]}" >> "$case_dir/SKILL.md"
+expect_failure "docs/ text without a link" "$case_dir/SKILL.md" "forbidden reference docs/"
 
 new_case docs-link
-printf '\n见[设计文档](../docs/design/modules/design-skill.md)。\n' >> "$case_dir/SKILL.md"
-expect_failure "指向 docs 的相对链接" "$case_dir/SKILL.md" "../docs/design/modules/design-skill.md 指向 skill 目录之外"
+printf '\n%s\n' "${data[docs_link]}" >> "$case_dir/SKILL.md"
+expect_failure "relative link to docs" "$case_dir/SKILL.md" "../docs/design/modules/design-skill.md points outside the skill directory"
 
 new_case outside-link
-printf '\n见[设计文档](../design/modules/design-skill.md)。\n' >> "$case_dir/SKILL.md"
-expect_failure "不含 docs/ 的目录外相对链接" "$case_dir/SKILL.md" "../design/modules/design-skill.md 指向 skill 目录之外"
+printf '\n%s\n' "${data[outside_link]}" >> "$case_dir/SKILL.md"
+expect_failure "relative link outside the skill directory without docs/" "$case_dir/SKILL.md" "../design/modules/design-skill.md points outside the skill directory"
 
 new_case absolute-link
-printf '\n见[主机配置](/etc/hosts)。\n' >> "$case_dir/SKILL.md"
-expect_failure "绝对路径链接" "$case_dir/SKILL.md" "相对链接 /etc/hosts 指向 skill 目录之外"
+printf '\n%s\n' "${data[absolute_link]}" >> "$case_dir/SKILL.md"
+expect_failure "absolute path link" "$case_dir/SKILL.md" "relative link /etc/hosts points outside the skill directory"
 
 new_case missing-link
-printf '\n见[不存在的文件](references/does-not-exist.md)。\n' >> "$case_dir/SKILL.md"
-expect_failure "指向目录内不存在文件的链接" "$case_dir/SKILL.md" "references/does-not-exist.md 指向的文件不存在"
+printf '\n%s\n' "${data[missing_link]}" >> "$case_dir/SKILL.md"
+expect_failure "link to missing file inside the directory" "$case_dir/SKILL.md" "references/does-not-exist.md points to a file that does not exist"
 
 new_case req-ref
-printf '\n参见 REQ-workflow-001。\n' >> "$case_dir/SKILL.md"
-expect_failure "需求编号 REQ-" "$case_dir/SKILL.md" "出现禁止的引用 REQ-workflow-001"
+printf '\n%s\n' "${data[req_ref]}" >> "$case_dir/SKILL.md"
+expect_failure "requirement id REQ-" "$case_dir/SKILL.md" "forbidden reference REQ-workflow-001"
 
 new_case adr-ref
-printf '\n参见 ADR-0001。\n' >> "$case_dir/SKILL.md"
-expect_failure "ADR 编号" "$case_dir/SKILL.md" "出现禁止的引用 ADR-0001"
+printf '\n%s\n' "${data[adr_ref]}" >> "$case_dir/SKILL.md"
+expect_failure "ADR id" "$case_dir/SKILL.md" "forbidden reference ADR-0001"
 
 new_case ref-ref
-printf '\n参见 REF-design-1。\n' >> "$case_dir/SKILL.md"
-expect_failure "REF 编号" "$case_dir/SKILL.md" "出现禁止的引用 REF-design-1"
+printf '\n%s\n' "${data[ref_ref]}" >> "$case_dir/SKILL.md"
+expect_failure "REF id" "$case_dir/SKILL.md" "forbidden reference REF-design-1"
 
 new_case error-code
 sed -i "s/${tick}not-registered${tick}/${tick}not-registerd${tick}/g" "$case_dir/SKILL.md"
-expect_failure "错误码写错（多出）" "$case_dir/SKILL.md" "启动错误表多出 not-registerd"
-expect_failure "错误码写错（缺少）" "$case_dir/SKILL.md" "启动错误表缺少 not-registered"
+expect_failure "misspelled error code (extra)" "$case_dir/SKILL.md" "startup error table has extra not-registerd"
+expect_failure "misspelled error code (missing)" "$case_dir/SKILL.md" "startup error table is missing not-registered"
 
 new_case anomaly-heading
-sed -i 's/^## 收到异常$/## 收到异常情况/' "$case_dir/references/engineer.md"
-expect_failure "改异常标题" "$case_dir/references/engineer.md" "找不到二级标题 收到异常"
+sed -i "s/^## ${data[section_anomaly]}$/## ${data[anomaly_heading_changed]}/" "$case_dir/references/engineer.md"
+expect_failure "renamed anomaly heading" "$case_dir/references/engineer.md" "heading not found: ${data[section_anomaly]}"
 
 new_case anomaly-no-table
-awk '
-  /^## 收到异常$/ { skip = 1; print; next }
+awk -v heading="## ${data[section_anomaly]}" '
+  $0 == heading { skip = 1; print; next }
   skip && /^## / { skip = 0 }
   !skip { print }
 ' "$case_dir/references/architect.md" > "$case_dir/references/architect.md.new"
 mv -- "$case_dir/references/architect.md.new" "$case_dir/references/architect.md"
-expect_failure "标题之后没有表" "$case_dir/references/architect.md" "二级标题 收到异常 之后没有表格"
+expect_failure "no table after heading" "$case_dir/references/architect.md" "no table after heading: ${data[section_anomaly]}"
 
 new_case symlink-target
-printf '\n另见 docs/design/modules/design-skill.md。\n' >> "$case_dir/SKILL.md"
+printf '\n%s\n' "${data[docs_text]}" >> "$case_dir/SKILL.md"
 symlink_case="$work/symlink-case"
 ln -s -- "$case_dir" "$symlink_case"
-expect_failure "通过符号链接目录传参" "$case_dir/SKILL.md" "出现禁止的引用 docs/" "$symlink_case"
+expect_failure "directory passed through a symlink" "$case_dir/SKILL.md" "forbidden reference docs/" "$symlink_case"
 
 if [ "$(id -u)" -ne 0 ]; then
   new_case unreadable
   if chmod 000 "$case_dir/references/setup.md"; then
-    expect_failure "不可读文件（grep 退出 2）" "$case_dir/references/setup.md" "读取禁止的引用失败（grep 退出 2）"
-    expect_failure "不可读文件（awk 失败）" "$case_dir/references/setup.md" "读取工具名失败（awk 退出 2）"
+    expect_failure "unreadable file (grep exits 2)" "$case_dir/references/setup.md" "failed to read forbidden references (grep exited 2)"
+    expect_failure "unreadable file (awk fails)" "$case_dir/references/setup.md" "failed to read tool names (awk exited 2)"
   fi
 fi
 
 empty_dir="$work/no-markdown"
 mkdir -- "$empty_dir"
-expect_failure "目录里没有 Markdown 文件" "$empty_dir" "没有找到 Markdown 文件" "$empty_dir"
+expect_failure "directory has no Markdown files" "$empty_dir" "no Markdown files found" "$empty_dir"
 
 if [ "$failures" -ne 0 ]; then
-  echo "反例测试有 $failures 个用例不符合预期。临时目录：$work" >&2
+  echo "$failures counterexample(s) did not behave as expected. Temporary directory: $work" >&2
   exit 1
 fi
 
-echo "skill 正文检查脚本的反例测试全部通过。临时目录：$work"
+echo "All counterexample tests for the skill text check passed. Temporary directory: $work"

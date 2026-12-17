@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""检查 PRD 需求编号与设计文档覆盖映射表是否一一对应。"""
+"""Check that PRD requirement ids and the design document coverage mapping table match one to one."""
 
+import json
 import re
 import sys
 from collections import Counter
@@ -8,10 +9,16 @@ from pathlib import Path
 
 PRD_DIR = Path("docs/prd/features")
 COVERAGE_DOC = Path("docs/design/modules/design-testing.md")
+CONFIG_FILE = Path(__file__).resolve().parent / "testdata" / "check-coverage" / "config.json"
+
+with CONFIG_FILE.open(encoding="utf-8") as config_file:
+    COVERAGE_HEADING = json.load(config_file)["coverage_heading"]
 
 REQ_PATTERN = r"REQ-[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d+"
 PRD_HEADING_RE = re.compile(rf"^###[ \t]+({REQ_PATTERN})[ \t]*$")
-COVERAGE_HEADING_RE = re.compile(r"^ {0,3}###[ \t]+覆盖映射[ \t]*$")
+COVERAGE_HEADING_RE = re.compile(
+    r"^ {0,3}###[ \t]+" + re.escape(COVERAGE_HEADING) + r"[ \t]*$"
+)
 ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+.*|[ \t]*)$")
 TABLE_SEPARATOR_RE = re.compile(r"^[\s|:-]+$")
 REQ_RE = re.compile(rf"(?<![A-Za-z0-9_-]){REQ_PATTERN}(?![A-Za-z0-9_-])")
@@ -151,7 +158,7 @@ def is_prose_reference(line, found):
 def collect_prd_requirements(root):
     prd_dir = root / PRD_DIR
     if not prd_dir.is_dir():
-        return set(), [], [f"找不到需求目录：{PRD_DIR}"]
+        return set(), [], [f"Requirements directory not found: {PRD_DIR}"]
 
     duplicate_errors = []
     parse_errors = []
@@ -166,7 +173,7 @@ def collect_prd_requirements(root):
         entries, fence_errors = scan_markdown(read_lines(path))
         for lineno, opening_text in fence_errors:
             parse_errors.append(
-                f"{rel}:{lineno} 的代码围栏没有结束：{opening_text}"
+                f"{rel}:{lineno} unterminated code fence: {opening_text}"
             )
         for index, (lineno, line) in enumerate(entries):
             if not line.strip():
@@ -179,7 +186,7 @@ def collect_prd_requirements(root):
                 if req in found:
                     first = found[req]
                     duplicate_errors.append(
-                        f"PRD 重复定义 {req}：{first[0]}:{first[1]} 和 {rel}:{lineno}"
+                        f"Duplicate PRD requirement {req}: {first[0]}:{first[1]} and {rel}:{lineno}"
                     )
                 else:
                     found[req] = (str(rel), lineno)
@@ -196,7 +203,7 @@ def collect_prd_requirements(root):
                 and is_prose_reference(line, found)):
             continue
         parse_errors.append(
-            f"{rel}:{lineno} 的需求标题无法按格式解析：{line.strip()}"
+            f"{rel}:{lineno} requirement heading cannot be parsed: {line.strip()}"
         )
     return set(found), duplicate_errors, parse_errors
 
@@ -204,11 +211,11 @@ def collect_prd_requirements(root):
 def collect_coverage_requirements(root):
     doc = root / COVERAGE_DOC
     if not doc.is_file():
-        return [], [f"找不到覆盖映射文档：{COVERAGE_DOC}"]
+        return [], [f"Coverage mapping document not found: {COVERAGE_DOC}"]
 
     entries, fence_errors = scan_markdown(read_lines(doc))
     doc_errors = [
-        f"{COVERAGE_DOC}:{lineno} 的代码围栏没有结束：{opening_text}"
+        f"{COVERAGE_DOC}:{lineno} unterminated code fence: {opening_text}"
         for lineno, opening_text in fence_errors
     ]
 
@@ -218,12 +225,13 @@ def collect_coverage_requirements(root):
         if COVERAGE_HEADING_RE.match(line)
     ]
     if not heading_lines:
-        return [], doc_errors + [f"{COVERAGE_DOC} 中找不到“### 覆盖映射”一节"]
-    if len(heading_lines) > 1:
-        lines = "、".join(str(lineno) for lineno in heading_lines)
         return [], doc_errors + [
-            f"{COVERAGE_DOC} 中“### 覆盖映射”一节出现了 {len(heading_lines)} 次："
-            f"第 {lines} 行"
+            f'No "### {COVERAGE_HEADING}" section found in {COVERAGE_DOC}'
+        ]
+    if len(heading_lines) > 1:
+        lines = ", ".join(str(lineno) for lineno in heading_lines)
+        return [], doc_errors + [
+            f'The "### {COVERAGE_HEADING}" section appears {len(heading_lines)} times in {COVERAGE_DOC}: lines {lines}'
         ]
 
     in_section = False
@@ -242,7 +250,7 @@ def collect_coverage_requirements(root):
                 break
             if REQ_TOKEN_START_RE.search(line):
                 parse_errors.append(
-                    f"{COVERAGE_DOC}:{lineno} 的覆盖映射一节有无法按格式解析的行："
+                    f"{COVERAGE_DOC}:{lineno} cannot parse line in coverage mapping section: "
                     f"{line.strip()}"
                 )
             continue
@@ -257,19 +265,19 @@ def collect_coverage_requirements(root):
                     row_bad = True
             if row_bad:
                 parse_errors.append(
-                    f"{COVERAGE_DOC}:{lineno} 的覆盖映射表行无法按格式解析："
+                    f"{COVERAGE_DOC}:{lineno} cannot parse row in coverage mapping table: "
                     f"{line.strip()}"
                 )
             continue
         if REQ_TOKEN_START_RE.search(line):
             parse_errors.append(
-                f"{COVERAGE_DOC}:{lineno} 的覆盖映射一节有无法按格式解析的行："
+                f"{COVERAGE_DOC}:{lineno} cannot parse line in coverage mapping section: "
                 f"{line.strip()}"
             )
 
     if row_count == 0:
         return [], doc_errors + parse_errors + [
-            f"{COVERAGE_DOC} 的覆盖映射一节中没有表格"
+            f"No table in the coverage mapping section of {COVERAGE_DOC}"
         ]
     return occurrences, doc_errors + parse_errors
 
@@ -283,7 +291,7 @@ def check(root):
         return None, errors, 2 if duplicate_errors else 1
 
     if not prd_set and not occurrences:
-        return None, ["PRD 和覆盖映射表都没有需求编号"], 1
+        return None, ["Neither PRD nor coverage table contains any requirement id"], 1
 
     table_counts = Counter(req for req, _ in occurrences)
     table_set = set(table_counts)
@@ -297,11 +305,11 @@ def check(root):
 
     problems = []
     if missing:
-        problems.append(("没有覆盖", missing))
+        problems.append(("missing coverage", missing))
     if duplicates:
-        problems.append(("重复", duplicates))
+        problems.append(("duplicates", duplicates))
     if unknown:
-        problems.append(("表里有而 PRD 没有定义", unknown))
+        problems.append(("in table but not defined in PRD", unknown))
 
     return {
         "prd_count": len(prd_set),
@@ -316,29 +324,29 @@ def main():
     root = Path(__file__).resolve().parent.parent
     result, errors, exit_code = check(root)
     if errors:
-        print("覆盖映射检查失败：", file=sys.stderr)
+        print("Coverage check failed:", file=sys.stderr)
         for error in errors:
             print(f"  - {error}", file=sys.stderr)
         return exit_code
 
     if not result["problems"]:
         print(
-            f"覆盖映射检查通过：{result['prd_count']} 条需求全部覆盖且只出现一次。"
+            f"Coverage check passed: all {result['prd_count']} requirements are covered and appear exactly once."
         )
         return 0
 
-    print("覆盖映射检查失败：", file=sys.stderr)
+    print("Coverage check failed:", file=sys.stderr)
     for label, ids in result["problems"]:
-        print(f"{label}：", file=sys.stderr)
+        print(f"{label}: ", file=sys.stderr)
         for req in ids:
-            if label == "重复":
+            if label == "duplicates":
                 occurrences = result["table_lines"][req]
-                lines = "、".join(
+                lines = ", ".join(
                     str(no) for no in sorted(set(occurrences))
                 )
                 print(
-                    f"  - {req}（在覆盖映射表中出现 {len(occurrences)} 次，"
-                    f"第 {lines} 行）",
+                    f"  - {req} (appears {len(occurrences)} times in the coverage table, "
+                    f"lines {lines})",
                     file=sys.stderr,
                 )
             else:

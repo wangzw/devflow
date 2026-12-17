@@ -1,13 +1,13 @@
-# 流程的预期，由 devflow 服务读取并照着核对。改动之后在下一次核对时生效，不用重启服务。
-# 时限可以直接调整；改事件的次序或 issue 的状态时，SKILL.md 和角色文件一起改。
+# Workflow expectations, read and checked by the devflow service. Changes take effect at the next reconciliation without restarting the service.
+# Limits can be adjusted directly; when changing event order or issue states, update SKILL.md and the role files together.
 #
-# limit: 3x 表示同一个项目平时用时的 3 倍，记录不满 5 次时用 at-least。
-# tell 和 by 写 owner（architect）或 assignee（engineer）。
+# limit: 3x means 3 times the project's usual duration; use at-least when fewer than 5 records exist.
+# tell and by name owner (architect) or assignee (engineer).
 
 status-labels: [in-progress, needs-info, needs-acceptance]
 
-# 一件事之后，多久之内应当有另一件事。
-# 只发给一方的单元时限，另有一条时限加倍、发给另一方。
+# How soon another event should happen after an event.
+# For a limit sent to only one party, there is another limit at double the duration sent to the other party.
 within:
   - {after: created, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
   - {after: created, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
@@ -39,11 +39,11 @@ within:
 
   - {after: dependency-waiting, kind: unit, expect: [dependencies-met, board-dependencies-met], limit: 24h, tell: [owner, assignee]}
 
-  # 下面两条不属于某个条目，owner 指本项目所有条目的 owner。
+  # The following two are not tied to an item; owner means the owner of all items in the project.
   - {after: target-ci-started, expect: [target-ci-finished], limit: 3x, at-least: 30m, tell: [owner]}
   - {after: target-ci-failed, expect: [target-ci-recovered], limit: 2h, tell: [owner]}
 
-# 一件事的前一件应当是什么，以及当时应当满足的条件。
+# What the previous event should be for an event, and the conditions that must hold at that time.
 previous:
   - event: started
     kind: unit
@@ -76,8 +76,8 @@ previous:
     require: children-ended
     tell: [owner, assignee]
 
-# 最近发生的是这件事时，issue 应当是什么状态，由谁改。
-# 只写 issue 应当开着的状态；落地、完成和撤回之后应当关闭，由服务自己核对。
+# Which issue state should hold when this was the most recent event, and who changes it.
+# List only issue states that should be open; after landing, completion, or withdrawal the issue should be closed, which the service checks itself.
 issue-state:
   - {event: created, kind: unit, state: [none], by: owner}
   - {event: dispatched, kind: unit, state: [none], by: owner}

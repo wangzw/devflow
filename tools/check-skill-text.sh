@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
-# 检查 skill 正文与接口清单是否一致：工具名、登记错误码、各角色文件里通知和异常的种类，
-# 以及正文不引用 skill 目录之外的文档。
-# 用法：tools/check-skill-text.sh [skill 目录]
+# Check that skill prose matches the interface lists: tool names, registered error codes,
+# notification and anomaly kinds in each role file, and that prose does not reference
+# documents outside the skill directory.
+# Usage: tools/check-skill-text.sh [skill directory]
 set -euo pipefail
 
-usage="用法：tools/check-skill-text.sh [skill 目录]"
+script_dir=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+data_file="$script_dir/testdata/check-skill-text/config.tsv"
+declare -A text_data=()
+while IFS=$'\t' read -r key value; do
+  case "$key" in
+    '' | '#'*) continue ;;
+  esac
+  text_data["$key"]=$value
+done <"$data_file"
+
+usage="Usage: tools/check-skill-text.sh [skill directory]"
 
 if [ "$#" -gt 1 ]; then
   printf '%s\n' "$usage" >&2
@@ -13,7 +24,7 @@ fi
 
 skill_dir="${1:-skills/devflow-workflow}"
 if [ ! -d "$skill_dir" ]; then
-  printf '目录不存在：%s\n' "$skill_dir" >&2
+  printf 'Directory not found: %s\n' "$skill_dir" >&2
   exit 2
 fi
 
@@ -24,9 +35,11 @@ add_error() {
   errors+=("$1")
 }
 
-# 工具名出自 docs/design/modules/design-session.md、docs/design/modules/design-ledger.md、
-# docs/design/modules/design-notify.md、docs/design/modules/design-reconcile.md 的“外部接口契约”；
-# 配置项 reconcile.rules 出自 docs/design/modules/design-host.md“配置”。
+# Tool names come from the external interface contract sections of
+# docs/design/modules/design-session.md, docs/design/modules/design-ledger.md,
+# docs/design/modules/design-notify.md, and docs/design/modules/design-reconcile.md;
+# the config item reconcile.rules comes from the configuration section of
+# docs/design/modules/design-host.md.
 allowed_tools=(
   session.register session.rename
   ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.raise ledger.resolve ledger.show
@@ -49,13 +62,15 @@ is_allowed_display_name() {
   [ -n "${allowed_display_set[$1]+x}" ]
 }
 
-# 找表规则：取二级标题恰好等于 heading 的那一节，到下一个二级标题或文件末尾为止；
-# 取这一节里的第一张 Markdown 表格，跳过表头和分隔行，对每个数据行取第一列，
-# 若该列含全角冒号“：”就只取第一个“：”之前的部分，输出其中所有反引号括起的名字。
-# 找不到标题以 3 退出，找到标题但该节没有表格以 4 退出。
+# Table rule: take the section whose level-two heading is exactly heading, up to the
+# next level-two heading or the end of the file; take the first Markdown table in the
+# section, skip the header and separator rows, and take the first column of each data
+# row; if that column contains a full-width colon, take only the part before the first
+# colon, and print all names in backticks in it. A missing heading exits 3; a heading
+# with no table exits 4.
 extract_table_names() {
-  local file="$1" heading="$2"
-  awk -v heading="$heading" '
+  local file="$1" heading="$2" colon="${text_data[colon]}"
+  awk -v heading="$heading" -v colon="$colon" '
     BEGIN { seen = 0; found_heading = 0; found_table = 0; in_table = 0; row = 0 }
     {
       line = $0
@@ -106,9 +121,9 @@ extract_table_names() {
       if (bar > 0) {
         cell = substr(cell, 1, bar - 1)
       }
-      colon = index(cell, "：")
-      if (colon > 0) {
-        cell = substr(cell, 1, colon - 1)
+      colon_at = index(cell, colon)
+      if (colon_at > 0) {
+        cell = substr(cell, 1, colon_at - 1)
       }
       while (match(cell, /`[^`]+`/)) {
         print substr(cell, RSTART + 1, RLENGTH - 2)
@@ -137,7 +152,7 @@ check_table_names() {
   expected_set=()
 
   if [ ! -f "$file" ]; then
-    add_error "$file：文件不存在"
+    add_error "$file: file not found"
     return 0
   fi
 
@@ -146,9 +161,9 @@ check_table_names() {
   else
     status=$?
     case "$status" in
-      3) add_error "$file：找不到二级标题 $heading" ;;
-      4) add_error "$file：二级标题 $heading 之后没有表格" ;;
-      *) add_error "$file：读取二级标题 $heading 的表格失败" ;;
+      3) add_error "$file: heading not found: $heading" ;;
+      4) add_error "$file: no table after heading: $heading" ;;
+      *) add_error "$file: failed to read table after heading: $heading" ;;
     esac
     return 0
   fi
@@ -164,19 +179,20 @@ check_table_names() {
   for name in "${expected[@]}"; do
     expected_set["$name"]=1
     if [ -z "${actual_set[$name]+x}" ]; then
-      add_error "$file：$label缺少 $name"
+      add_error "$file: $label is missing $name"
     fi
   done
 
   while IFS= read -r name; do
     if [ -n "$name" ] && [ -z "${expected_set[$name]+x}" ]; then
-      add_error "$file：$label多出 $name"
+      add_error "$file: $label has extra $name"
     fi
   done <<<"$actual"
 }
 
-# 取每个 mcp__devflow__<名字>（单独的前缀除外）以及以四个前缀开头的带点名字，
-# 包括图上不带反引号的写法。输出行号、类型和名字，类型是 display 或 dotted。
+# Extract every mcp__devflow__<name> (except the prefix on its own) and dotted names
+# beginning with one of the four prefixes, including forms in diagrams without
+# backticks. Print line number, kind, and name, where kind is display or dotted.
 extract_tool_names() {
   local file="$1"
   awk '
@@ -211,7 +227,7 @@ check_tool_names() {
     :
   else
     status=$?
-    add_error "$file：读取工具名失败（awk 退出 $status）"
+    add_error "$file: failed to read tool names (awk exited $status)"
     return 0
   fi
 
@@ -222,19 +238,19 @@ check_tool_names() {
     case "$kind" in
       display)
         if ! is_allowed_display_name "$name"; then
-          add_error "$file：第 $line_no 行显示名 mcp__devflow__$name 不在接口清单里"
+          add_error "$file: line $line_no: display name mcp__devflow__$name is not in the interface list"
         fi
         ;;
       dotted)
         if ! is_allowed_tool "$name"; then
-          add_error "$file：第 $line_no 行工具名 $name 不在接口清单里"
+          add_error "$file: line $line_no: tool name $name is not in the interface list"
         fi
         ;;
     esac
   done <<<"$refs"
 }
 
-# 正文不能出现 docs/、需求编号、ADR 编号和 REF- 编号。
+# Prose must not contain docs/, requirement ids, ADR ids, or REF- ids.
 extract_forbidden_refs() {
   local file="$1"
   grep -nEo 'docs/|REQ-[A-Za-z0-9-]+|ADR-[A-Za-z0-9-]+|REF-[A-Za-z0-9-]+' -- "$file"
@@ -251,7 +267,7 @@ check_forbidden_refs() {
     if [ "$status" -eq 1 ]; then
       return 0
     fi
-    add_error "$file：读取禁止的引用失败（grep 退出 $status）"
+    add_error "$file: failed to read forbidden references (grep exited $status)"
     return 0
   fi
 
@@ -261,7 +277,7 @@ check_forbidden_refs() {
     fi
     line_no="${result%%:*}"
     match="${result#*:}"
-    add_error "$file：第 $line_no 行出现禁止的引用 $match"
+    add_error "$file: line $line_no: forbidden reference $match"
   done <<<"$refs"
 }
 
@@ -312,7 +328,7 @@ check_relative_links() {
     :
   else
     status=$?
-    add_error "$file：读取相对链接失败（awk 退出 $status）"
+    add_error "$file: failed to read relative links (awk exited $status)"
     return 0
   fi
 
@@ -334,17 +350,17 @@ check_relative_links() {
     fi
     case "$path" in
       /*)
-        add_error "$file：第 $line_no 行的相对链接 $target 指向 skill 目录之外"
+        add_error "$file: line $line_no: relative link $target points outside the skill directory"
         continue
         ;;
     esac
     resolved=$(realpath -m -- "$dir/$path")
     if [ "$resolved" = "$root_real" ]; then
-      add_error "$file：第 $line_no 行的相对链接 $target 指向 skill 目录本身"
+      add_error "$file: line $line_no: relative link $target points to the skill directory itself"
     elif [[ "$resolved" != "$root_real"/* ]]; then
-      add_error "$file：第 $line_no 行的相对链接 $target 指向 skill 目录之外"
+      add_error "$file: line $line_no: relative link $target points outside the skill directory"
     elif [ ! -f "$resolved" ]; then
-      add_error "$file：第 $line_no 行的相对链接 $target 指向的文件不存在"
+      add_error "$file: line $line_no: relative link $target points to a file that does not exist"
     fi
   done <<<"$links"
 }
@@ -357,14 +373,14 @@ if file_list=$(find "$root_real" -type f \( -name '*.md' -o -name '*.markdown' \
   file_list_ok=1
 else
   status=$?
-  add_error "查找 Markdown 文件失败（find 退出 $status）：$root_real"
+  add_error "failed to find Markdown files (find exited $status): $root_real"
 fi
 if [ "$file_list_ok" -eq 1 ]; then
   if [ -n "$file_list" ]; then
     mapfile -t markdown_files <<<"$file_list"
   fi
   if [ "${#markdown_files[@]}" -eq 0 ]; then
-    add_error "没有找到 Markdown 文件：$root_real"
+    add_error "no Markdown files found: $root_real"
   fi
 fi
 
@@ -378,35 +394,35 @@ skill_md="$root_real/SKILL.md"
 architect_md="$root_real/references/architect.md"
 engineer_md="$root_real/references/engineer.md"
 
-# 错误码出自 docs/design/modules/design-session.md“错误与失败语义”和“登记和改名的全部情况”。
-check_table_names "$skill_md" "会话启动和恢复" "启动错误表" \
+# Error codes come from the error and failure semantics and session registration and rename sections of docs/design/modules/design-session.md.
+check_table_names "$skill_md" "${text_data[section_start]}" "startup error table" \
   not-registered name-in-use taken-over already-registered \
   no-session-key project-mismatch unknown-project unknown-session
 
-# 通知种类出自 docs/design/modules/design-notify.md“事件与接收者”。
-check_table_names "$architect_md" "收到通知" "通知表" \
+# Notification kinds come from the events and recipients section of docs/design/modules/design-notify.md.
+check_table_names "$architect_md" "${text_data[section_notice]}" "notification table" \
   dependency-met dependency-unmet task-units-ended unit-ended issue-comment \
   pending-resolved target-ci-failed target-ci-recovered anomaly
 
-check_table_names "$engineer_md" "收到通知" "通知表" \
+check_table_names "$engineer_md" "${text_data[section_notice]}" "notification table" \
   dependency-met dependency-unmet unit-landed pending-resolved anomaly
 
-# 异常种类出自 docs/design/modules/design-reconcile.md“异常的种类”。
-check_table_names "$architect_md" "收到异常" "异常表" \
+# Anomaly kinds come from the anomaly kinds section of docs/design/modules/design-reconcile.md.
+check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table" \
   issue-unrecorded issue-closed-early issue-left-open issue-reopened \
   issue-state-mismatch ref-unrecorded target-commit-unrecorded \
   commits-after-submit landed-commit-missing dependency-never-met overdue \
   previous-mismatch commit-mismatch condition-unmet external-unreadable rules-invalid
 
-check_table_names "$engineer_md" "收到异常" "异常表" \
+check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table" \
   issue-left-open issue-state-mismatch ref-left-behind commits-after-submit \
   branch-missing landed-commit-missing overdue previous-mismatch \
   commit-mismatch condition-unmet
 
 if [ "${#errors[@]}" -gt 0 ]; then
-  printf 'skill 正文检查发现 %d 个问题：\n' "${#errors[@]}" >&2
+  printf 'Skill text check found %d problem(s):\n' "${#errors[@]}" >&2
   printf '  %s\n' "${errors[@]}" >&2
   exit 1
 fi
 
-printf 'skill 正文检查通过：%s\n' "$skill_dir"
+printf 'Skill text check passed: %s\n' "$skill_dir"
