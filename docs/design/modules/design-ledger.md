@@ -663,7 +663,7 @@ sequenceDiagram
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 条目、依赖和它们的工具 | 未实现 | — |
+| 条目、依赖和它们的工具 | 已实现 | `internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/refs.go` |
 | 事件的登记、补登、删除和重复识别 | 未实现 | — |
 | 当前状态、依赖和变化的推导 | 未实现 | — |
 | 决策和待定事项 | 未实现 | — |
