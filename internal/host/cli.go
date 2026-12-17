@@ -43,18 +43,18 @@ type cliProjectAddParams struct {
 
 type cliVersionParams struct{}
 
-func addCommands(root *config.Command, state *cliState, stdout io.Writer, args []string) {
+func addCommands(root *config.Command, state *cliState, stdout, stderr io.Writer, args []string) {
 	root.Describe("The devflow service on this machine", "The local service that records, notifies and reconciles for Claude Code sessions.")
-	addServeCommand(root, state)
+	addServeCommand(root, state, stderr)
 	addProjectCommand(root, state, stdout, args)
 	addVersionCommand(root, state, stdout)
 }
 
-func addServeCommand(root *config.Command, state *cliState) {
-	serve := root.Sub("serve")
-	serve.Client(config.ClientSpec{
-		Short:  "Read and validate the configuration (does not start the service yet)",
-		Long:   "Read and validate the configuration file. In this version it exits with code 1 after passing validation; it does not start the service yet.",
+func addServeCommand(root *config.Command, state *cliState, stderr io.Writer) {
+	command := root.Sub("serve")
+	command.Client(config.ClientSpec{
+		Short:  "Run the service in the foreground",
+		Long:   "Run the service in the foreground and stop in order after a stop signal.",
 		Params: &cliServeParams{Config: cliDefaultConfigPath},
 		Items: map[string]config.Item{
 			"config": {
@@ -73,10 +73,7 @@ func addServeCommand(root *config.Command, state *cliState) {
 		if opts.Config == "" {
 			return &cliError{code: cliExitUsage, message: "--config must not be empty"}
 		}
-		if _, err := LoadConfig(opts.Config); err != nil {
-			return &cliError{code: cliExitUsage, message: err.Error()}
-		}
-		return &cliError{code: cliExitRuntime, message: "this version cannot start the service yet"}
+		return serve(opts.Config, stderr)
 	})
 }
 

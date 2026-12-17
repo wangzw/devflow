@@ -117,14 +117,6 @@ func cliTestAssertHelp(t *testing.T, result cliResult, wants ...string) {
 func TestCLIServe(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	valid := cliTestValidConfig(t)
-	t.Run("valid configuration still cannot start the service", func(t *testing.T) {
-		result := cliRun("serve", "--config", valid)
-		cliTestAssertError(t, result, 1, "this version cannot start the service yet")
-		if got := strings.Count(result.stderr, "this version cannot start the service yet"); got != 1 {
-			t.Errorf("error line appears %d times in stderr %q, want once", got, result.stderr)
-		}
-	})
-
 	t.Run("invalid listener address", func(t *testing.T) {
 		bad := cliTestInvalidListenerConfig(t)
 		result := cliRun("serve", "--config", bad)
