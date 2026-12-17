@@ -44,6 +44,7 @@ type eventRow struct {
 	By            *session.SessionID `gorm:"column:by"`
 	Event         Event              `gorm:"column:event"`
 	Commit        string             `gorm:"column:commit"`
+	CommitAt      *time.Time         `gorm:"column:commit_at"`
 	Base          string             `gorm:"column:base"`
 	Branch        string             `gorm:"column:branch"`
 	Assignee      *session.SessionID `gorm:"column:assignee"`

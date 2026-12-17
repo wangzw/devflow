@@ -89,6 +89,7 @@ type EventRecord struct {
 	By                                session.SessionID // zero means recorded by the service.
 	Event                             Event             // event name.
 	Commit                            string            // commit recorded by the event; empty when none.
+	CommitAt                          time.Time         // committer date of Commit; zero when none or unreadable.
 	Base                              string            // merge base recorded by the event; empty when none.
 	Branch                            string            // branch recorded by the event; empty when none.
 	Note                              string            // note recorded by the event; empty when none.

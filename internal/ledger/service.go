@@ -52,6 +52,7 @@ type newEvent struct {
 	Item                       ItemID
 	Event                      Event
 	Commit, Base, Branch, Note string
+	CommitAt                   time.Time
 	Assignee                   session.SessionID
 	Before                     EventID
 	Commits                    []string

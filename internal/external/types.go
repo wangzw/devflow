@@ -115,6 +115,12 @@ type Outage struct {
 	Detail string    // reason the source could not be read.
 }
 
+// Commit is a resolved commit's full ID and committer date.
+type Commit struct {
+	SHA string    // full commit ID.
+	At  time.Time // committer date; zero when it could not be read.
+}
+
 // CommitState is the outcome of resolving a commit prefix.
 type CommitState string
 
@@ -231,13 +237,14 @@ type Service interface {
 	// Outages returns outages overlapping the period after since.
 	Outages(tx *gorm.DB, id ProjectID, since time.Time) ([]Outage, error)
 
-	// ResolveCommit resolves sha to a full commit ID. It returns invalid-argument
-	// when sha is not hexadecimal, shorter than 7 characters or longer than 64;
-	// this is a definite rejection, not a failure to compute. Other errors mean
-	// the result could not be computed, not that the commit is missing. The
-	// returned string is the full commit ID for CommitExists, empty for
-	// CommitMissing, and sha unchanged for CommitUnknown.
-	ResolveCommit(ctx context.Context, id ProjectID, sha string) (string, CommitState, error)
+	// ResolveCommit resolves sha to its full commit ID and committer date. It
+	// returns invalid-argument when sha is not hexadecimal, shorter than 7
+	// characters or longer than 64; this is a definite rejection, not a failure
+	// to compute. Other errors mean the result could not be computed, not that
+	// the commit is missing. Commit is zero for CommitMissing; CommitUnknown
+	// keeps sha in SHA and leaves At zero; CommitExists has the full SHA, with
+	// At zero if the committer date could not be read.
+	ResolveCommit(ctx context.Context, id ProjectID, sha string) (Commit, CommitState, error)
 	// OnTarget reports whether commit is TargetHead or one of its ancestors. An error means the answer could not be computed.
 	OnTarget(ctx context.Context, id ProjectID, commit string) (bool, error)
 	// NotReachable returns the commits in commits that are not reachable from from, in the given spelling. An error means reachability could not be computed.

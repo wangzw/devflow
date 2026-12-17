@@ -130,7 +130,7 @@ type recordPrep struct {
 }
 
 type recordCommitPlan struct {
-	commit         string
+	commit         external.Commit
 	base           string
 	commitResolved bool
 	baseResolved   bool
@@ -423,7 +423,7 @@ func (s *service) resolveRecordCommits(ctx context.Context, prep *recordPrep) (m
 			if err != nil {
 				return nil, err
 			}
-			plan.base = resolved
+			plan.base = resolved.SHA
 			plan.baseResolved = ok
 		}
 		plans[project] = plan
@@ -434,10 +434,10 @@ func (s *service) resolveRecordCommits(ctx context.Context, prep *recordPrep) (m
 	}
 	for _, project := range projects {
 		plan := plans[project]
-		if plan.commit != "" && plan.base != "" && SameCommit(plan.commit, plan.base) {
+		if plan.commit.SHA != "" && plan.base != "" && SameCommit(plan.commit.SHA, plan.base) {
 			index := recordProjectItemIndex(prep.items, project)
 			return nil, apperr.New(apperr.InvalidArgument,
-				"%sbase cannot be the same commit as commit %q", recordItemPrefix(index), plan.commit)
+				"%sbase cannot be the same commit as commit %q", recordItemPrefix(index), plan.commit.SHA)
 		}
 	}
 	for _, project := range projects {
@@ -446,7 +446,7 @@ func (s *service) resolveRecordCommits(ctx context.Context, prep *recordPrep) (m
 			continue
 		}
 		commits, err := waitRecordRemote(ctx, func(lookupCtx context.Context) ([]string, error) {
-			return s.external.SegmentCommits(lookupCtx, project, plan.commit, plan.base)
+			return s.external.SegmentCommits(lookupCtx, project, plan.commit.SHA, plan.base)
 		})
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -546,36 +546,36 @@ func (s *service) resolveRecordCommit(
 	sha string,
 	itemIndex int,
 	field string,
-) (string, bool, error) {
+) (external.Commit, bool, error) {
 	resolution, err := waitRecordRemote(ctx, func(lookupCtx context.Context) (recordCommitResolution, error) {
 		commit, commitState, resolveErr := s.external.ResolveCommit(lookupCtx, project, sha)
 		return recordCommitResolution{commit: commit, state: commitState}, resolveErr
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", false, ctxErr
+			return external.Commit{}, false, ctxErr
 		}
 		if code, ok := apperr.CodeOf(err); ok && (code == apperr.InvalidArgument || code == apperr.Stopping) {
-			return "", false, err
+			return external.Commit{}, false, err
 		}
-		return sha, false, nil
+		return external.Commit{SHA: sha}, false, nil
 	}
 	switch resolution.state {
 	case external.CommitExists:
-		if resolution.commit == "" {
-			return sha, false, nil
+		if resolution.commit.SHA == "" {
+			return external.Commit{SHA: sha}, false, nil
 		}
-		return strings.ToLower(resolution.commit), true, nil
+		return external.Commit{SHA: strings.ToLower(resolution.commit.SHA), At: resolution.commit.At}, true, nil
 	case external.CommitMissing:
-		return "", false, apperr.New(apperr.CommitNotFound,
+		return external.Commit{}, false, apperr.New(apperr.CommitNotFound,
 			"%s%s %q does not exist", recordItemPrefix(itemIndex), field, sha)
 	default:
-		return sha, false, nil
+		return external.Commit{SHA: sha}, false, nil
 	}
 }
 
 type recordCommitResolution struct {
-	commit string
+	commit external.Commit
 	state  external.CommitState
 }
 
@@ -607,7 +607,7 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 		plan := plans[target.project]
 		candidate := bookEvent{
 			Event:      prep.event,
-			Commit:     plan.commit,
+			Commit:     plan.commit.SHA,
 			Base:       plan.base,
 			Branch:     prep.branch,
 			Note:       prep.note,
@@ -631,7 +631,8 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 		eventID, addErr := w.addEvent(newEvent{
 			Item:     target.id,
 			Event:    prep.event,
-			Commit:   plan.commit,
+			Commit:   plan.commit.SHA,
+			CommitAt: plan.commit.At,
 			Base:     plan.base,
 			Branch:   prep.branch,
 			Note:     prep.note,

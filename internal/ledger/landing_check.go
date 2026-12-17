@@ -189,10 +189,10 @@ func (l *landing) resolveBoardedCommit(ctx context.Context, candidate landingCan
 	}
 	switch state {
 	case external.CommitExists:
-		if resolved == "" {
+		if resolved.SHA == "" {
 			return "", fmt.Errorf("commit %q resolved to an empty ID", candidate.commit)
 		}
-		return resolved, nil
+		return resolved.SHA, nil
 	case external.CommitMissing:
 		return "", fmt.Errorf("commit %q is missing", candidate.commit)
 	case external.CommitUnknown:

@@ -7,13 +7,112 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Commit is a commit's full lowercase hash, the first line of its message,
 // and its author name.
 type Commit struct {
 	Commit, Subject, Author string
+}
+
+// ResolvedCommit is a commit's full lowercase hash and committer date.
+type ResolvedCommit struct {
+	Commit string
+	At     time.Time
+}
+
+// ResolveCommit resolves sha, which may be abbreviated hex, to its full
+// lowercase hash and committer date, searching dir and the object stores of
+// alternates without user git configuration. Missing, ambiguous, non-commit
+// and branch-resolved IDs report found=false without error. A commit whose
+// committer date cannot be read is returned with a zero At. It returns
+// ErrNotRepo for an alternate that cannot be opened.
+func (r *Runner) ResolveCommit(ctx context.Context, dir string, alternates []string, sha string) (ResolvedCommit, bool, error) {
+	if err := validateCommitIDs([]string{sha}); err != nil {
+		return ResolvedCommit{}, false, err
+	}
+	if err := r.requireRoot(ctx, dir); err != nil {
+		return ResolvedCommit{}, false, err
+	}
+	env, err := r.alternateEnv(ctx, alternates)
+	if err != nil {
+		return ResolvedCommit{}, false, err
+	}
+	env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := r.run(ctx, call{
+		dir:   dir,
+		args:  []string{"cat-file", "--batch"},
+		stdin: []byte(sha + "^{commit}\n"),
+		env:   env,
+	})
+	if err != nil {
+		return ResolvedCommit{}, false, err
+	}
+	return parseResolvedCommit(out, sha)
+}
+
+func parseResolvedCommit(out []byte, sha string) (ResolvedCommit, bool, error) {
+	headerEnd := bytes.IndexByte(out, '\n')
+	if headerEnd < 0 {
+		return ResolvedCommit{}, false, fmt.Errorf("cannot parse git cat-file output: missing header")
+	}
+	fields := strings.Split(string(out[:headerEnd]), " ")
+	rest := out[headerEnd+1:]
+	if len(fields) != 3 || fields[1] != "commit" {
+		return ResolvedCommit{}, false, nil
+	}
+	full := strings.ToLower(fields[0])
+	if !isHexID(full) || !strings.HasPrefix(full, strings.ToLower(sha)) {
+		return ResolvedCommit{}, false, nil
+	}
+	size, err := strconv.Atoi(fields[2])
+	if err != nil || size < 0 || len(rest) != size+1 || rest[size] != '\n' {
+		return ResolvedCommit{}, false, fmt.Errorf("cannot parse git cat-file output: invalid commit size %q", fields[2])
+	}
+	return ResolvedCommit{Commit: full, At: parseCommitterDate(rest[:size])}, true, nil
+}
+
+func parseCommitterDate(content []byte) time.Time {
+	for len(content) > 0 {
+		line := content
+		if end := bytes.IndexByte(content, '\n'); end >= 0 {
+			line, content = content[:end], content[end+1:]
+		} else {
+			content = nil
+		}
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) == 0 {
+			break
+		}
+		if !bytes.HasPrefix(line, []byte("committer ")) {
+			continue
+		}
+		fields := strings.Fields(string(line[len("committer "):]))
+		if len(fields) < 2 {
+			return time.Time{}
+		}
+		seconds, err := strconv.ParseInt(fields[len(fields)-2], 10, 64)
+		if err != nil || !validCommitterZone(fields[len(fields)-1]) {
+			return time.Time{}
+		}
+		return time.Unix(seconds, 0).UTC()
+	}
+	return time.Time{}
+}
+
+func validCommitterZone(zone string) bool {
+	if len(zone) != 5 || (zone[0] != '+' && zone[0] != '-') {
+		return false
+	}
+	for i := 1; i < len(zone); i++ {
+		if zone[i] < '0' || zone[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Exists maps each hexadecimal commit ID in shas that names exactly one commit

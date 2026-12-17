@@ -231,12 +231,12 @@ func TestOpenClonesRejectsEnclosingRepository(t *testing.T) {
 		if slices.Contains(set.complete, outer) || slices.Contains(set.complete, nested) {
 			t.Errorf("complete = %v, must not contain outer repository %q or %q", set.complete, outer, nested)
 		}
-		full, state, err := f.M.ResolveCommit(t.Context(), project.ID, unpushed[:7])
+		commit, state, err := f.M.ResolveCommit(t.Context(), project.ID, unpushed[:7])
 		if err != nil {
 			t.Fatalf("ResolveCommit(%s): %v", unpushed[:7], err)
 		}
-		if state != CommitUnknown || full != unpushed[:7] {
-			t.Fatalf("ResolveCommit(%s) = %q, %q; want unknown", unpushed[:7], full, state)
+		if state != CommitUnknown || commit.SHA != unpushed[:7] || !commit.At.IsZero() {
+			t.Fatalf("ResolveCommit(%s) = %+v, %q; want unknown", unpushed[:7], commit, state)
 		}
 	})
 

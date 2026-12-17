@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/sandbox"
 )
@@ -80,6 +81,38 @@ func commitsHashObject(t *testing.T, dir, content string, write bool) string {
 		args = []string{"hash-object", "-t", "commit", "-w", "--stdin"}
 	}
 	return strings.TrimSpace(commitsGitEdge(t, dir, []byte(content), args...))
+}
+
+func commitsCommitterAt(t *testing.T, repo *sandbox.Repo, clone, sha string) time.Time {
+	t.Helper()
+	out := commitsRepo(t, repo, clone, "-c", "log.showSignature=false", "-c", "color.ui=false", "show", "-s", "--format=%cI", sha)
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("parse committer date %q for %s: %v", out, sha, err)
+	}
+	return at
+}
+
+func commitsDatedCommit(t *testing.T, repo *sandbox.Repo, clone string, parents []string, authorTS, committerTS int64, committerZone string) string {
+	t.Helper()
+	tree := commitsRepo(t, repo, clone, "rev-parse", "HEAD^{tree}")
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "tree %s\n", tree)
+	for _, parent := range parents {
+		fmt.Fprintf(&b, "parent %s\n", parent)
+	}
+	fmt.Fprintf(&b, "author Dated <dated@example.com> %d +0000\n", authorTS)
+	fmt.Fprintf(&b, "committer Dated <dated@example.com> %d %s\n\n", committerTS, committerZone)
+	b.WriteString("dated commit\n")
+	path := filepath.Join(t.TempDir(), "dated-commit")
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatalf("write dated commit: %v", err)
+	}
+	out, err := repo.Git(clone, "hash-object", "-t", "commit", "-w", path)
+	if err != nil {
+		t.Fatalf("hash dated commit: %v", err)
+	}
+	return strings.TrimSpace(out)
 }
 
 func commitsFastImport(t *testing.T, repo *sandbox.Repo, clone, ref string, n int) []string {
@@ -175,6 +208,102 @@ func TestExistsResolvesCommitSpellings(t *testing.T) {
 	empty, err := r.Exists(ctx, clone, nil, nil)
 	if err != nil || len(empty) != 0 {
 		t.Errorf("Exists(empty) = %v, %v; want empty map, nil", empty, err)
+	}
+}
+
+// TestResolveCommitReportsCommitterDate checks full, abbreviated and uppercase
+// spellings, merge commits using committer date rather than author date,
+// alternates, missing and non-commit inputs, user configuration and unreadable
+// committer dates.
+func TestResolveCommitReportsCommitterDate(t *testing.T) {
+	env := sandbox.Setup(t)
+	repo := env.Repo("owner/resolve-commit")
+	clone := repo.Path()
+	initial := commitsRepo(t, repo, clone, "rev-parse", "HEAD")
+	child := repo.Commit(clone, map[string]string{"second.txt": "2\n"})
+	merge := commitsDatedCommit(t, repo, clone, []string{initial, child}, 1767225600, 1767312000, "+0530")
+	initialAt := commitsCommitterAt(t, repo, clone, initial)
+	childAt := commitsCommitterAt(t, repo, clone, child)
+	mergeAt := time.Unix(1767312000, 0).UTC()
+	if got := commitsCommitterAt(t, repo, clone, merge); !got.Equal(mergeAt) {
+		t.Fatalf("merge commit date = %v, want %v", got, mergeAt)
+	}
+	if mergeAt.Equal(time.Unix(1767225600, 0).UTC()) {
+		t.Fatal("test precondition: author and committer dates must differ")
+	}
+
+	tree := commitsRepo(t, repo, clone, "rev-parse", "HEAD^{tree}")
+	missing := strings.Repeat("a", 40)
+	r := New(Options{})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		sha  string
+		want string
+		at   time.Time
+	}{
+		{"initial full", initial, initial, initialAt},
+		{"initial short", initial[:7], initial, initialAt},
+		{"initial upper short", strings.ToUpper(initial[:7]), initial, initialAt},
+		{"child full", child, child, childAt},
+		{"merge full", merge, merge, mergeAt},
+		{"merge short", merge[:7], merge, mergeAt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, err := r.ResolveCommit(ctx, clone, nil, tc.sha)
+			if err != nil || !ok {
+				t.Fatalf("ResolveCommit(%s) = %+v, %v, %v; want found", tc.sha, got, ok, err)
+			}
+			if got.Commit != tc.want || !got.At.Equal(tc.at) {
+				t.Fatalf("ResolveCommit(%s) = %+v, want %s at %v", tc.sha, got, tc.want, tc.at)
+			}
+		})
+	}
+	for _, sha := range []string{missing, tree} {
+		if got, ok, err := r.ResolveCommit(ctx, clone, nil, sha); err != nil || ok || got != (ResolvedCommit{}) {
+			t.Errorf("ResolveCommit(%s) = %+v, %v, %v; want not found", sha, got, ok, err)
+		}
+	}
+
+	other := repo.Clone("resolve-commit/other")
+	alternate := repo.Commit(other, map[string]string{"alternate.txt": "a\n"})
+	alternateAt := commitsCommitterAt(t, repo, other, alternate)
+	got, ok, err := r.ResolveCommit(ctx, clone, []string{other}, alternate[:7])
+	if err != nil || !ok || got.Commit != alternate || !got.At.Equal(alternateAt) {
+		t.Errorf("ResolveCommit alternate = %+v, %v, %v; want %s at %v", got, ok, err, alternate, alternateAt)
+	}
+
+	globalConfig := filepath.Join(t.TempDir(), "gitconfig")
+	if writeErr := os.WriteFile(globalConfig, []byte("[log]\n\tshowSignature = true\n\tdate = relative\n\tdecorate = full\n[color]\n\tui = always\n[format]\n\tpretty = oneline\n[i18n]\n\tlogOutputEncoding = GBK\n[core]\n\tabbrev = 4\n"), 0o600); writeErr != nil {
+		t.Fatalf("write global config: %v", writeErr)
+	}
+	for _, kv := range [][2]string{
+		{"log.showSignature", "true"},
+		{"log.date", "relative"},
+		{"log.decorate", "full"},
+		{"color.ui", "always"},
+		{"format.pretty", "oneline"},
+		{"i18n.logOutputEncoding", "GBK"},
+		{"core.abbrev", "4"},
+	} {
+		commitsRepo(t, repo, clone, "config", kv[0], kv[1])
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
+	got, ok, err = r.ResolveCommit(ctx, clone, nil, merge[:7])
+	if err != nil || !ok || got.Commit != merge || !got.At.Equal(mergeAt) {
+		t.Errorf("ResolveCommit with user config = %+v, %v, %v; want %s at %v", got, ok, err, merge, mergeAt)
+	}
+
+	for _, body := range []string{
+		fmt.Sprintf("tree %s\nauthor Dated <dated@example.com> 1767225600 +0000\n\nno committer\n", tree),
+		fmt.Sprintf("tree %s\ncommitter Dated <dated@example.com> never +0000\n\nbad timestamp\n", tree),
+		fmt.Sprintf("tree %s\ncommitter Dated <dated@example.com> 1767225600 +05x0\n\nbad zone\n", tree),
+	} {
+		out := fmt.Sprintf("%s commit %d\n%s\n", child, len(body), body)
+		got, ok, err = parseResolvedCommit([]byte(out), child[:7])
+		if err != nil || !ok || got.Commit != child || !got.At.IsZero() {
+			t.Errorf("parseResolvedCommit unreadable date = %+v, %v, %v; want %s with zero At", got, ok, err, child)
+		}
 	}
 }
 

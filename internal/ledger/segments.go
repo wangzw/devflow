@@ -80,11 +80,11 @@ func (s *service) backfillSegmentCommits(ctx context.Context, ev segmentBackfill
 		return nil, fmt.Sprintf("segment tip %q is %s, base %q is %s", ev.Commit, tipState, ev.Base, baseState), true
 	}
 
-	tip := tipResolved
+	tip := tipResolved.SHA
 	if tip == "" {
 		tip = ev.Commit
 	}
-	base := baseResolved
+	base := baseResolved.SHA
 	if base == "" {
 		base = ev.Base
 	}

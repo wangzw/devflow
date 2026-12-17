@@ -39,8 +39,8 @@ func landingCheckNewRig(t *testing.T) *landingCheckRig {
 	t.Helper()
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
-	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-		return sha, external.CommitExists, nil
+	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+		return external.Commit{SHA: sha}, external.CommitExists, nil
 	}
 	f.external.OnTargetFn = func(_ context.Context, _ external.ProjectID, _ string) (bool, error) {
 		return true, nil
@@ -672,27 +672,27 @@ func TestLandingCheckResolveFailureLeavesForNextRun(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
-		fail   func(context.Context, external.ProjectID, string) (string, external.CommitState, error)
+		fail   func(context.Context, external.ProjectID, string) (external.Commit, external.CommitState, error)
 		reason string
 	}{
 		{
 			"missing",
-			func(context.Context, external.ProjectID, string) (string, external.CommitState, error) {
-				return "", external.CommitMissing, nil
+			func(context.Context, external.ProjectID, string) (external.Commit, external.CommitState, error) {
+				return external.Commit{}, external.CommitMissing, nil
 			},
 			"missing",
 		},
 		{
 			"unknown",
-			func(context.Context, external.ProjectID, string) (string, external.CommitState, error) {
-				return "abcdef1", external.CommitUnknown, nil
+			func(context.Context, external.ProjectID, string) (external.Commit, external.CommitState, error) {
+				return external.Commit{SHA: "abcdef1"}, external.CommitUnknown, nil
 			},
 			"unknown",
 		},
 		{
 			"error",
-			func(context.Context, external.ProjectID, string) (string, external.CommitState, error) {
-				return "", "", errors.New("git failed")
+			func(context.Context, external.ProjectID, string) (external.Commit, external.CommitState, error) {
+				return external.Commit{}, "", errors.New("git failed")
 			},
 			"git failed",
 		},
@@ -706,12 +706,12 @@ func TestLandingCheckResolveFailureLeavesForNextRun(t *testing.T) {
 			r.board(unit, "abcdef1")
 
 			resolveCalls := 0
-			r.f.external.ResolveCommitFn = func(ctx context.Context, id external.ProjectID, sha string) (string, external.CommitState, error) {
+			r.f.external.ResolveCommitFn = func(ctx context.Context, id external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 				resolveCalls++
 				if resolveCalls == 1 {
 					return tc.fail(ctx, id, sha)
 				}
-				return landingCheckSHA1, external.CommitExists, nil
+				return external.Commit{SHA: landingCheckSHA1}, external.CommitExists, nil
 			}
 			targetCalls := 0
 			r.f.external.OnTargetFn = func(_ context.Context, _ external.ProjectID, commit string) (bool, error) {

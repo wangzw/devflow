@@ -33,8 +33,8 @@ func newLandingLoopRig(t *testing.T) *landingLoopRig {
 	t.Helper()
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
-	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-		return sha, external.CommitExists, nil
+	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+		return external.Commit{SHA: sha}, external.CommitExists, nil
 	}
 	f.external.OnTargetFn = func(_ context.Context, _ external.ProjectID, _ string) (bool, error) {
 		return true, nil
@@ -675,8 +675,8 @@ func TestLandingIdleReturnsFalseWhenChangesQueryFails(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
-	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-		return sha, external.CommitExists, nil
+	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+		return external.Commit{SHA: sha}, external.CommitExists, nil
 	}
 	f.external.OnTargetFn = func(_ context.Context, _ external.ProjectID, _ string) (bool, error) {
 		return true, nil
@@ -766,8 +766,8 @@ func TestLandingLoopWarnsOncePerProjectAcrossSteps(t *testing.T) {
 	r.f.external.OnTargetFn = func(_ context.Context, _ external.ProjectID, _ string) (bool, error) {
 		return false, targetErr
 	}
-	r.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-		return sha, external.CommitUnknown, nil
+	r.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+		return external.Commit{SHA: sha}, external.CommitUnknown, nil
 	}
 	h := &landingCheckLog{}
 	if err := r.f.svc.landing.run(landingCheckContext(t.Context(), h)); err != nil {

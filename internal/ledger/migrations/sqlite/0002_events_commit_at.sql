@@ -1,0 +1,1 @@
+ALTER TABLE events ADD COLUMN commit_at DATETIME;

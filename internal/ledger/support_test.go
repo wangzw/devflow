@@ -210,7 +210,7 @@ type fakeExternal struct {
 	FactsFn          func(tx *gorm.DB, id external.ProjectID) (external.Facts, error)
 	TargetCommitsFn  func(tx *gorm.DB, id external.ProjectID) ([]external.TargetCommit, error)
 	OutagesFn        func(tx *gorm.DB, id external.ProjectID, since time.Time) ([]external.Outage, error)
-	ResolveCommitFn  func(ctx context.Context, id external.ProjectID, sha string) (string, external.CommitState, error)
+	ResolveCommitFn  func(ctx context.Context, id external.ProjectID, sha string) (external.Commit, external.CommitState, error)
 	OnTargetFn       func(ctx context.Context, id external.ProjectID, commit string) (bool, error)
 	NotReachableFn   func(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error)
 	SegmentCommitsFn func(ctx context.Context, id external.ProjectID, tip, base string) ([]string, error)
@@ -416,10 +416,10 @@ func (f *fakeExternal) Outages(tx *gorm.DB, id external.ProjectID, since time.Ti
 	return nil, nil
 }
 
-func (f *fakeExternal) ResolveCommit(ctx context.Context, id external.ProjectID, sha string) (string, external.CommitState, error) {
+func (f *fakeExternal) ResolveCommit(ctx context.Context, id external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 	f.recordCall("ResolveCommit")
 	if !f.checkOutsideTransaction("ResolveCommit") {
-		return "", "", nil
+		return external.Commit{}, "", nil
 	}
 	f.mu.Lock()
 	fn := f.ResolveCommitFn
@@ -427,7 +427,7 @@ func (f *fakeExternal) ResolveCommit(ctx context.Context, id external.ProjectID,
 	if fn != nil {
 		return fn(ctx, id, sha)
 	}
-	return "", "", nil
+	return external.Commit{}, "", nil
 }
 
 func (f *fakeExternal) OnTarget(ctx context.Context, id external.ProjectID, commit string) (bool, error) {

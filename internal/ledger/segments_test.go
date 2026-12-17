@@ -177,24 +177,24 @@ func segSorted(values []string) []string {
 }
 
 type segResolution struct {
-	commit string
+	commit external.Commit
 	state  external.CommitState
 	err    error
 }
 
 func segExists(full string) segResolution {
-	return segResolution{commit: full, state: external.CommitExists}
+	return segResolution{commit: external.Commit{SHA: full}, state: external.CommitExists}
 }
 
 func segMissing() segResolution {
-	return segResolution{commit: "", state: external.CommitMissing}
+	return segResolution{state: external.CommitMissing}
 }
 
 func segInstallResolve(f *fixture, table map[string]segResolution) {
-	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
+	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 		resolution, ok := table[sha]
 		if !ok {
-			return "", external.CommitMissing, nil
+			return external.Commit{}, external.CommitMissing, nil
 		}
 		return resolution.commit, resolution.state, resolution.err
 	}
@@ -418,8 +418,8 @@ func TestSegmentFillDeferredWarns(t *testing.T) {
 		e.f.external.GetFn = func(_ *gorm.DB, id external.ProjectID) (external.Project, error) {
 			return external.Project{ID: id, Name: names[id]}, nil
 		}
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-			return sha, external.CommitUnknown, nil
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+			return external.Commit{SHA: sha}, external.CommitUnknown, nil
 		}
 		handler := &segLogHandler{}
 		if err := e.f.svc.landing.fillSegments(segCtx(t, handler)); err != nil {

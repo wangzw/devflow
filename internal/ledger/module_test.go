@@ -123,7 +123,7 @@ func TestTablesBuilt(t *testing.T) {
 		"events": {
 			"id", "item_id", "position", "at", "by", "event", "commit", "base", "branch",
 			"assignee", "note", "backfilled", "start_met", "board_met", "children_ended",
-			"deleted_at", "deleted_by", "delete_reason",
+			"deleted_at", "deleted_by", "delete_reason", "commit_at",
 		},
 		"decisions": {
 			"id", "project_id", "item_id", "at", "by", "question", "options", "choice", "reason", "undo",
@@ -632,12 +632,12 @@ func TestModuleFakeDoubles(t *testing.T) {
 	if got := f.external.callCount("Locate"); got != 1 {
 		t.Fatalf("Locate call count = %d, want 1", got)
 	}
-	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-		return sha, external.CommitExists, nil
+	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+		return external.Commit{SHA: sha}, external.CommitExists, nil
 	}
-	sha, state, err := f.external.ResolveCommit(t.Context(), projectID, "abcdef1")
-	if err != nil || sha != "abcdef1" || state != external.CommitExists {
-		t.Fatalf("ResolveCommit = %q, %q, %v", sha, state, err)
+	commit, state, err := f.external.ResolveCommit(t.Context(), projectID, "abcdef1")
+	if err != nil || commit.SHA != "abcdef1" || state != external.CommitExists {
+		t.Fatalf("ResolveCommit = %+v, %q, %v", commit, state, err)
 	}
 
 	ch := f.external.Subscribe()

@@ -444,6 +444,7 @@ func queryEventRecord(row eventRow, changesStatus bool) EventRecord {
 		By:            loadSessionIDValue(row.By),
 		Event:         row.Event,
 		Commit:        row.Commit,
+		CommitAt:      queryTimeValue(row.CommitAt),
 		Base:          row.Base,
 		Branch:        row.Branch,
 		Note:          row.Note,
@@ -462,4 +463,11 @@ func queryCopyBool(value *bool) *bool {
 	}
 	copied := *value
 	return &copied
+}
+
+func queryTimeValue(value *time.Time) time.Time {
+	if value == nil {
+		return time.Time{}
+	}
+	return value.UTC()
 }

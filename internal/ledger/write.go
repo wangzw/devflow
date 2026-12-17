@@ -294,6 +294,7 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 		By:            writeSessionPtr(w.by),
 		Event:         e.Event,
 		Commit:        e.Commit,
+		CommitAt:      writeTimePtr(e.CommitAt),
 		Base:          e.Base,
 		Branch:        e.Branch,
 		Note:          e.Note,
@@ -589,6 +590,14 @@ func writeIDValues(ids []ItemID) []int64 {
 		out[i] = int64(id)
 	}
 	return out
+}
+
+func writeTimePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
 }
 
 func writeSessionPtr(id session.SessionID) *session.SessionID {

@@ -257,22 +257,22 @@ func rrConfigureExternal(f *fixture) {
 		}
 		return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
 	}
-	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
+	f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 		sha = strings.ToLower(sha)
 		switch sha {
 		case rrRejectCommit:
-			return "", "", apperr.New(apperr.InvalidArgument, "cannot resolve commit %q", sha)
+			return external.Commit{}, "", apperr.New(apperr.InvalidArgument, "cannot resolve commit %q", sha)
 		case rrMissingCommit:
-			return "", external.CommitMissing, nil
+			return external.Commit{}, external.CommitMissing, nil
 		case rrUnknownCommit:
-			return "", external.CommitUnknown, nil
+			return external.Commit{SHA: sha}, external.CommitUnknown, nil
 		}
 		for _, full := range rrFullCommits {
 			if full == sha || strings.HasPrefix(full, sha) {
-				return full, external.CommitExists, nil
+				return external.Commit{SHA: full}, external.CommitExists, nil
 			}
 		}
-		return "", external.CommitMissing, nil
+		return external.Commit{}, external.CommitMissing, nil
 	}
 	f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, tip, base string) ([]string, error) {
 		tip = strings.ToLower(tip)

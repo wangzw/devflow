@@ -93,28 +93,32 @@ func resolveRequireUnknownLog(t *testing.T, sink *resolveLogSink, wantParts ...s
 func resolveRequireUnknown(t *testing.T, f *fixture, id ProjectID, sha string, wantParts ...string) {
 	t.Helper()
 	ctx, sink := resolveCapturedContext()
-	full, state, err := f.M.ResolveCommit(ctx, id, sha)
+	commit, state, err := f.M.ResolveCommit(ctx, id, sha)
 	if err != nil {
 		t.Fatalf("ResolveCommit(%s): %v", sha, err)
 	}
 	if state != CommitUnknown {
 		t.Fatalf("ResolveCommit(%s) state = %q, want unknown", sha, state)
 	}
-	if full != sha {
-		t.Errorf("ResolveCommit(%s) commit = %q, want input spelling", sha, full)
+	if commit.SHA != sha || !commit.At.IsZero() {
+		t.Errorf("ResolveCommit(%s) commit = %+v, want input spelling and zero time", sha, commit)
 	}
 	resolveRequireUnknownLog(t, sink, wantParts...)
 }
 
-func resolveRequireExists(t *testing.T, ctx context.Context, m *module, id ProjectID, spelling, want string) {
+func resolveRequireExists(t *testing.T, ctx context.Context, m *module, id ProjectID, spelling, want string) Commit {
 	t.Helper()
-	full, state, err := m.ResolveCommit(ctx, id, spelling)
+	commit, state, err := m.ResolveCommit(ctx, id, spelling)
 	if err != nil {
 		t.Fatalf("ResolveCommit(%s): %v", spelling, err)
 	}
-	if state != CommitExists || full != want {
-		t.Fatalf("ResolveCommit(%s) = %q, %q; want %q, exists", spelling, full, state, want)
+	if state != CommitExists || commit.SHA != want {
+		t.Fatalf("ResolveCommit(%s) = %+v, %q; want %q, exists", spelling, commit, state, want)
 	}
+	if commit.At.IsZero() {
+		t.Errorf("ResolveCommit(%s) returned zero committer date", spelling)
+	}
+	return commit
 }
 
 func resolveShellQuote(s string) string {
@@ -127,6 +131,19 @@ func resolveRunGit(t *testing.T, dir string, args ...string) (string, error) {
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
+}
+
+func resolveCommitterAt(t *testing.T, dir, sha string) time.Time {
+	t.Helper()
+	out, err := resolveRunGit(t, dir, "show", "-s", "--format=%cI", sha)
+	if err != nil {
+		t.Fatalf("read committer date of %s: %v", sha, err)
+	}
+	at, err := time.Parse(time.RFC3339, out)
+	if err != nil {
+		t.Fatalf("parse committer date %q of %s: %v", out, sha, err)
+	}
+	return at.UTC()
 }
 
 func resolveUseLoggingGit(t *testing.T, f *fixture) string {
@@ -239,9 +256,9 @@ func resolveWriteCommitObject(t *testing.T, repo *sandbox.Repo, clone, body, wan
 }
 
 type resolveResult struct {
-	full  string
-	state CommitState
-	err   error
+	commit Commit
+	state  CommitState
+	err    error
 }
 
 func resolveWaitResult(t *testing.T, result <-chan resolveResult) resolveResult {
@@ -277,12 +294,12 @@ func TestResolveCommitExistingAndMissing(t *testing.T) {
 		missing := strings.Repeat("deadbeef", 5)
 		logPath := resolveUseLoggingGit(t, f)
 		loggedCtx, sink := resolveCapturedContext()
-		full, state, err := f.M.ResolveCommit(loggedCtx, project.ID, missing)
+		commit, state, err := f.M.ResolveCommit(loggedCtx, project.ID, missing)
 		if err != nil {
 			t.Fatalf("ResolveCommit(%s): %v", missing, err)
 		}
-		if state != CommitMissing || full != "" {
-			t.Fatalf("ResolveCommit(%s) = %q, %q; want empty, missing", missing, full, state)
+		if state != CommitMissing || commit != (Commit{}) {
+			t.Fatalf("ResolveCommit(%s) = %+v, %q; want zero, missing", missing, commit, state)
 		}
 		if records := sink.records(t); len(records) != 0 {
 			t.Errorf("missing wrote logs: %v", records)
@@ -291,6 +308,117 @@ func TestResolveCommitExistingAndMissing(t *testing.T) {
 			t.Errorf("ResolveCommit missing did not fetch; git calls: %v", lines)
 		}
 	})
+}
+
+// TestResolveCommitCommitterDate checks resolved commits carry the git
+// committer date for full, abbreviated and uppercase spellings, including a
+// merge commit whose author and committer dates differ.
+func TestResolveCommitCommitterDate(t *testing.T) {
+	f := newFixture(t)
+	const projectName = "example/resolve-time"
+	repo := f.Repo(projectName)
+	project := f.Register(projectName)
+	clone := repo.Path()
+	c1 := repo.RemoteHeads()["main"]
+	c2 := repo.Commit(clone, map[string]string{"time-2.txt": "2\n"})
+	c1At := resolveCommitterAt(t, clone, c1)
+	c2At := resolveCommitterAt(t, clone, c2)
+
+	treeOut, err := repo.Git(clone, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		t.Fatalf("read HEAD tree: %v", err)
+	}
+	const authorSeconds, committerSeconds = int64(1767225600), int64(1767312000)
+	body := fmt.Sprintf(
+		"tree %s\nparent %s\nparent %s\nauthor Merge Tester <merge@example.com> %d +0000\ncommitter Merge Tester <merge@example.com> %d +0530\n\nmerge commit\n",
+		strings.TrimSpace(treeOut), c1, c2, authorSeconds, committerSeconds,
+	)
+	path := filepath.Join(t.TempDir(), "merge-commit")
+	if writeErr := os.WriteFile(path, []byte(body), 0o600); writeErr != nil {
+		t.Fatalf("write merge commit: %v", writeErr)
+	}
+	mergeOut, err := repo.Git(clone, "hash-object", "-t", "commit", "-w", path)
+	if err != nil {
+		t.Fatalf("hash merge commit: %v", err)
+	}
+	merge := strings.TrimSpace(mergeOut)
+	mergeAt := time.Unix(committerSeconds, 0).UTC()
+	authorAt := time.Unix(authorSeconds, 0).UTC()
+	if mergeAt.Equal(authorAt) {
+		t.Fatal("test precondition: author and committer dates must differ")
+	}
+	if got := resolveCommitterAt(t, clone, merge); !got.Equal(mergeAt) {
+		t.Fatalf("git committer date of merge = %v, want %v", got, mergeAt)
+	}
+
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name     string
+		spelling string
+		want     string
+		at       time.Time
+	}{
+		{"full", c2, c2, c2At},
+		{"abbreviated", c2[:7], c2, c2At},
+		{"uppercase abbreviated", strings.ToUpper(c2[:7]), c2, c2At},
+		{"initial", c1, c1, c1At},
+		{"merge full", merge, merge, mergeAt},
+		{"merge abbreviated", merge[:7], merge, mergeAt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveRequireExists(t, ctx, f.M, project.ID, tc.spelling, tc.want)
+			if !got.At.Equal(tc.at) {
+				t.Fatalf("ResolveCommit(%s) At = %v, want %v", tc.spelling, got.At, tc.at)
+			}
+		})
+	}
+}
+
+// TestResolveCommitUnreadableCommitterDate checks a commit that exists but has
+// no readable committer date still resolves to its full ID with a zero At.
+func TestResolveCommitUnreadableCommitterDate(t *testing.T) {
+	f := newFixture(t)
+	const projectName = "example/resolve-no-date"
+	repo := f.Repo(projectName)
+	project := f.Register(projectName)
+	clone := repo.Path()
+	c1 := repo.RemoteHeads()["main"]
+	c2 := repo.Commit(clone, map[string]string{"no-date-2.txt": "2\n"})
+	treeOut, err := repo.Git(clone, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		t.Fatalf("read HEAD tree: %v", err)
+	}
+	body := fmt.Sprintf("tree %s\nparent %s\nauthor No Date <nodate@example.com> %d +0000\n\nno committer line\n",
+		strings.TrimSpace(treeOut), c1, time.Unix(1767225600, 0).Unix())
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("look up git: %v", err)
+	}
+	script := registerFakeGit(t, fmt.Sprintf(`#!/bin/sh
+sub=
+want=
+for arg in "$@"; do
+  if [ -n "$want" ]; then want=; continue; fi
+  case "$arg" in
+    -C|-c) want=skip; continue ;;
+  esac
+  if [ -z "$sub" ]; then sub=$arg; fi
+done
+if [ "$sub" = "cat-file" ]; then
+  printf '%%s commit %%d\n%%s\n' %s %d %s
+  exit 0
+fi
+exec %s "$@"
+`, originShellQuote(c2), len(body), originShellQuote(body), originShellQuote(realGit)))
+	f.M.git = git.New(git.Options{Git: script, GH: f.Env.GH()})
+
+	commit, state, err := f.M.ResolveCommit(t.Context(), project.ID, c2[:7])
+	if err != nil {
+		t.Fatalf("ResolveCommit: %v", err)
+	}
+	if state != CommitExists || commit.SHA != c2 || !commit.At.IsZero() {
+		t.Fatalf("ResolveCommit = %+v, %q; want %s, exists with zero At", commit, state, c2)
+	}
 }
 
 // TestResolveCommitOtherCloneAndFetch checks a commit only in another clone's
@@ -354,8 +482,8 @@ func TestResolveCommitRegistrationChangeWhileQueued(t *testing.T) {
 	ctx, sink := resolveCapturedContext()
 	result := make(chan resolveResult, 1)
 	go func() {
-		full, state, err := f.M.ResolveCommit(ctx, project.ID, pushed)
-		result <- resolveResult{full: full, state: state, err: err}
+		commit, state, err := f.M.ResolveCommit(ctx, project.ID, pushed)
+		result <- resolveResult{commit: commit, state: state, err: err}
 	}()
 	fetchWaitFor(t, "ResolveCommit queued behind first fetch", func() bool {
 		return fetchQueuedCount(f.M, project.ID) == 1
@@ -376,8 +504,8 @@ func TestResolveCommitRegistrationChangeWhileQueued(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("ResolveCommit registered clone change error = %v, want nil", res.err)
 	}
-	if res.state != CommitExists || res.full != pushed {
-		t.Fatalf("ResolveCommit registered clone change = %q, %q; want %q, exists", res.full, res.state, pushed)
+	if res.state != CommitExists || res.commit.SHA != pushed {
+		t.Fatalf("ResolveCommit registered clone change = %+v, %q; want %q, exists", res.commit, res.state, pushed)
 	}
 	if records := sink.records(t); len(records) != 0 {
 		t.Errorf("ResolveCommit success wrote logs: %v", records)
@@ -548,12 +676,12 @@ func TestResolveCommitAmbiguousPrefix(t *testing.T) {
 
 	logPath := resolveUseLoggingGit(t, f)
 	ctx, sink := resolveCapturedContext()
-	full, state, err := f.M.ResolveCommit(ctx, project.ID, prefix)
+	commit, state, err := f.M.ResolveCommit(ctx, project.ID, prefix)
 	if err != nil {
 		t.Fatalf("ResolveCommit(%s): %v", prefix, err)
 	}
-	if state != CommitMissing || full != "" {
-		t.Fatalf("ResolveCommit(%s) = %q, %q; want empty, missing", prefix, full, state)
+	if state != CommitMissing || commit != (Commit{}) {
+		t.Fatalf("ResolveCommit(%s) = %+v, %q; want zero, missing", prefix, commit, state)
 	}
 	if records := sink.records(t); len(records) != 0 {
 		t.Errorf("ambiguous missing wrote logs: %v", records)
@@ -652,12 +780,12 @@ func TestResolveCommitAmbiguousAcrossClones(t *testing.T) {
 
 	logPath := resolveUseLoggingGit(t, f)
 	ctx, sink := resolveCapturedContext()
-	full, state, err := f.M.ResolveCommit(ctx, project.ID, prefix)
+	commit, state, err := f.M.ResolveCommit(ctx, project.ID, prefix)
 	if err != nil {
 		t.Fatalf("ResolveCommit(%s): %v", prefix, err)
 	}
-	if state != CommitMissing || full != "" {
-		t.Fatalf("ResolveCommit(%s) = %q, %q; want empty, missing", prefix, full, state)
+	if state != CommitMissing || commit != (Commit{}) {
+		t.Fatalf("ResolveCommit(%s) = %+v, %q; want zero, missing", prefix, commit, state)
 	}
 	if records := sink.records(t); len(records) != 0 {
 		t.Errorf("ambiguous missing wrote logs: %v", records)
@@ -696,8 +824,8 @@ exec sleep 30
 		ctx, sink := resolveCapturedContext()
 		result := make(chan resolveResult, 1)
 		go func() {
-			full, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
-			result <- resolveResult{full: full, state: state, err: err}
+			commit, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
+			result <- resolveResult{commit: commit, state: state, err: err}
 		}()
 		originWaitFor(t, "open clones git start", func() bool {
 			_, err := os.Stat(marker)
@@ -716,8 +844,8 @@ exec sleep 30
 		if res.err != nil {
 			t.Fatalf("ResolveCommit open timeout error = %v, want nil", res.err)
 		}
-		if res.state != CommitUnknown || res.full != missing {
-			t.Fatalf("ResolveCommit open timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
+		if res.state != CommitUnknown || res.commit.SHA != missing || !res.commit.At.IsZero() {
+			t.Fatalf("ResolveCommit open timeout = %+v, %q; want %q, unknown", res.commit, res.state, missing)
 		}
 		resolveRequireUnknownLog(t, sink, "verify clone timed out")
 	})
@@ -757,8 +885,8 @@ exec %s "$@"
 		ctx, sink := resolveCapturedContext()
 		result := make(chan resolveResult, 1)
 		go func() {
-			full, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
-			result <- resolveResult{full: full, state: state, err: err}
+			commit, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
+			result <- resolveResult{commit: commit, state: state, err: err}
 		}()
 		originWaitFor(t, "cat-file start", func() bool {
 			_, err := os.Stat(marker)
@@ -777,8 +905,8 @@ exec %s "$@"
 		if res.err != nil {
 			t.Fatalf("ResolveCommit search timeout error = %v, want nil", res.err)
 		}
-		if res.state != CommitUnknown || res.full != missing {
-			t.Fatalf("ResolveCommit search timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
+		if res.state != CommitUnknown || res.commit.SHA != missing || !res.commit.At.IsZero() {
+			t.Fatalf("ResolveCommit search timeout = %+v, %q; want %q, unknown", res.commit, res.state, missing)
 		}
 		resolveRequireUnknownLog(t, sink, "commit lookup timed out")
 		if lines := resolveLogLines(t, logPath); resolveLinesFetched(lines) {
@@ -860,8 +988,8 @@ func TestResolveCommitTimeoutWaitingForFetch(t *testing.T) {
 	ctx, sink := resolveCapturedContext()
 	result := make(chan resolveResult, 1)
 	go func() {
-		full, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
-		result <- resolveResult{full: full, state: state, err: err}
+		commit, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
+		result <- resolveResult{commit: commit, state: state, err: err}
 	}()
 	pid := gate.nextPID(t)
 
@@ -878,8 +1006,8 @@ func TestResolveCommitTimeoutWaitingForFetch(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("ResolveCommit timeout error = %v, want nil", res.err)
 	}
-	if res.state != CommitUnknown || res.full != missing {
-		t.Fatalf("ResolveCommit timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
+	if res.state != CommitUnknown || res.commit.SHA != missing || !res.commit.At.IsZero() {
+		t.Fatalf("ResolveCommit timeout = %+v, %q; want %q, unknown", res.commit, res.state, missing)
 	}
 	resolveRequireUnknownLog(t, sink, "timed out")
 	if fetchAlive(pid) {
@@ -903,8 +1031,8 @@ func TestResolveCommitTimeoutLeavesOtherWaiter(t *testing.T) {
 	ctx, sink := resolveCapturedContext()
 	result := make(chan resolveResult, 1)
 	go func() {
-		full, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
-		result <- resolveResult{full: full, state: state, err: err}
+		commit, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
+		result <- resolveResult{commit: commit, state: state, err: err}
 	}()
 	other := fetchCall(f.M, context.Background(), project.ID)
 	fetchWaitFor(t, "queued resolve and waiter", func() bool {
@@ -916,8 +1044,8 @@ func TestResolveCommitTimeoutLeavesOtherWaiter(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("ResolveCommit timeout error = %v, want nil", res.err)
 	}
-	if res.state != CommitUnknown || res.full != missing {
-		t.Fatalf("ResolveCommit timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
+	if res.state != CommitUnknown || res.commit.SHA != missing || !res.commit.At.IsZero() {
+		t.Fatalf("ResolveCommit timeout = %+v, %q; want %q, unknown", res.commit, res.state, missing)
 	}
 	resolveRequireUnknownLog(t, sink, "timed out")
 	fetchWaitFor(t, "remaining queued waiter", func() bool {
@@ -946,20 +1074,20 @@ func TestResolveCommitCallerCancel(t *testing.T) {
 
 	preCanceled, cancelNow := context.WithCancel(context.Background())
 	cancelNow()
-	full, state, err := f.M.ResolveCommit(preCanceled, project.ID, missing)
+	commit, state, err := f.M.ResolveCommit(preCanceled, project.ID, missing)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("ResolveCommit with canceled context error = %v, want context.Canceled", err)
 	}
-	if full != "" || state != "" {
-		t.Errorf("ResolveCommit canceled = %q, %q; want empty values", full, state)
+	if commit != (Commit{}) || state != "" {
+		t.Errorf("ResolveCommit canceled = %+v, %q; want empty values", commit, state)
 	}
 
 	gate := newFetchGate(t, f)
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan resolveResult, 1)
 	go func() {
-		full, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
-		result <- resolveResult{full: full, state: state, err: err}
+		commit, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
+		result <- resolveResult{commit: commit, state: state, err: err}
 	}()
 	pid := gate.nextPID(t)
 	cancel()
@@ -967,12 +1095,33 @@ func TestResolveCommitCallerCancel(t *testing.T) {
 	if !errors.Is(res.err, context.Canceled) {
 		t.Fatalf("ResolveCommit canceled while waiting error = %v, want context.Canceled", res.err)
 	}
-	if res.full != "" || res.state != "" {
-		t.Errorf("ResolveCommit canceled while waiting = %q, %q; want empty values", res.full, res.state)
+	if res.commit != (Commit{}) || res.state != "" {
+		t.Errorf("ResolveCommit canceled while waiting = %+v, %q; want empty values", res.commit, res.state)
 	}
 	if fetchAlive(pid) {
 		t.Errorf("fetch process %d is still running after caller canceled", pid)
 	}
+}
+
+// TestResolveCommitAfterStop checks a stopped service returns unknown promptly
+// when a commit must be fetched, keeping the input spelling and zero time.
+func TestResolveCommitAfterStop(t *testing.T) {
+	f := newFixture(t)
+	const projectName = "example/resolve-stopped"
+	f.Repo(projectName)
+	project := f.Register(projectName)
+	missing := strings.Repeat("0123abcd", 5)
+	f.M.stopFetches()
+
+	ctx, sink := resolveCapturedContext()
+	commit, state, err := f.M.ResolveCommit(ctx, project.ID, missing)
+	if err != nil {
+		t.Fatalf("ResolveCommit after stop: %v", err)
+	}
+	if state != CommitUnknown || commit.SHA != missing || !commit.At.IsZero() {
+		t.Fatalf("ResolveCommit after stop = %+v, %q; want %q, unknown", commit, state, missing)
+	}
+	resolveRequireUnknownLog(t, sink, "fetching target branch failed", "stopping")
 }
 
 // TestResolveCommitValidation checks parameter checks and unknown projects.
@@ -995,9 +1144,9 @@ func TestResolveCommitValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			full, state, err := f.M.ResolveCommit(ctx, project.ID, tc.sha)
-			if full != "" || state != "" {
-				t.Errorf("ResolveCommit(%q) = %q, %q; want empty values", tc.sha, full, state)
+			commit, state, err := f.M.ResolveCommit(ctx, project.ID, tc.sha)
+			if commit != (Commit{}) || state != "" {
+				t.Errorf("ResolveCommit(%q) = %+v, %q; want empty values", tc.sha, commit, state)
 			}
 			appErr := originRequireCode(t, err, apperr.InvalidArgument)
 			if !strings.Contains(appErr.Detail, "sha") {
@@ -1006,9 +1155,9 @@ func TestResolveCommitValidation(t *testing.T) {
 		})
 	}
 
-	full, state, err := f.M.ResolveCommit(ctx, ProjectID(999999), c1)
-	if full != "" || state != "" {
-		t.Errorf("unknown project = %q, %q; want empty values", full, state)
+	commit, state, err := f.M.ResolveCommit(ctx, ProjectID(999999), c1)
+	if commit != (Commit{}) || state != "" {
+		t.Errorf("unknown project = %+v, %q; want empty values", commit, state)
 	}
 	originRequireCode(t, err, apperr.UnknownProject)
 }

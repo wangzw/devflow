@@ -214,11 +214,11 @@ func recBefore(id EventID) *int64 {
 }
 
 func recResolveTable(e *recEnv, table map[string]string) {
-	e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
+	e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 		if full, ok := table[sha]; ok {
-			return full, external.CommitExists, nil
+			return external.Commit{SHA: full}, external.CommitExists, nil
 		}
-		return "", external.CommitMissing, nil
+		return external.Commit{}, external.CommitMissing, nil
 	}
 }
 
@@ -477,8 +477,8 @@ func TestRecordValidationTable(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", external.CommitMissing, nil
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			return external.Commit{}, external.CommitMissing, nil
 		}
 		before := dbtest.Dump(t, e.f.db)
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1"}
@@ -489,11 +489,11 @@ func TestRecordValidationTable(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 			if sha == "abcdef1" {
-				return recFullC1, external.CommitExists, nil
+				return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 			}
-			return "", external.CommitMissing, nil
+			return external.Commit{}, external.CommitMissing, nil
 		}
 		before := dbtest.Dump(t, e.f.db)
 		in := ledgerRecordInput{
@@ -510,8 +510,8 @@ func TestRecordValidationTable(t *testing.T) {
 				t.Parallel()
 				e := newRecEnv(t)
 				unit := e.item(KindUnit, 0, "unit", 0)
-				e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-					return sha, external.CommitUnknown, nil
+				e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+					return external.Commit{SHA: sha}, external.CommitUnknown, nil
 				}
 				e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
 					t.Error("SegmentCommits called when base equals commit")
@@ -660,8 +660,8 @@ func TestRecordAcceptsPossiblyTrue(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", "", apperr.New(apperr.ExternalUnavailable, "external system unavailable")
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			return external.Commit{}, "", apperr.New(apperr.ExternalUnavailable, "external system unavailable")
 		}
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
 		out := recDecode(t, e.record("architect-a", in))
@@ -705,12 +705,13 @@ func TestRecordResolveCommitOutcomes(t *testing.T) {
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
 		callAt := e.f.clock.Now()
-		e.f.external.ResolveCommitFn = func(ctx context.Context, id external.ProjectID, sha string) (string, external.CommitState, error) {
+		commitAt := time.Unix(1767312000, 0).UTC()
+		e.f.external.ResolveCommitFn = func(ctx context.Context, id external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 			if id != e.project || sha != "abcdef1" {
 				t.Errorf("ResolveCommit(%d, %q), want project %d and lowercased sha", id, sha, e.project)
 			}
 			e.f.clock.Advance(30 * time.Second)
-			return strings.ToUpper(recFullC1), external.CommitExists, nil
+			return external.Commit{SHA: strings.ToUpper(recFullC1), At: commitAt}, external.CommitExists, nil
 		}
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
 		out := recDecode(t, e.record("architect-a", in))
@@ -722,8 +723,16 @@ func TestRecordResolveCommitOutcomes(t *testing.T) {
 		if last.Commit != recFullC1 {
 			t.Fatalf("stored commit = %q, want %q", last.Commit, recFullC1)
 		}
+		if last.CommitAt == nil || !last.CommitAt.Equal(commitAt) {
+			t.Fatalf("stored commit_at = %v, want %v", last.CommitAt, commitAt)
+		}
 		if !last.At.Equal(callAt) {
 			t.Fatalf("event at = %v, want call start %v", last.At, callAt)
+		}
+		records, err := e.f.svc.Events(e.f.db, unit)
+		recMust(t, err, "loading events")
+		if len(records) == 0 || !records[len(records)-1].CommitAt.Equal(commitAt) {
+			t.Fatalf("EventRecord commit_at = %+v, want %v", records[len(records)-1].CommitAt, commitAt)
 		}
 		if e.f.external.callCount("ResolveCommit") != 1 {
 			t.Fatalf("ResolveCommit calls = %d, want 1", e.f.external.callCount("ResolveCommit"))
@@ -743,22 +752,49 @@ func TestRecordResolveCommitOutcomes(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-			return sha, external.CommitUnknown, nil
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+			return external.Commit{SHA: sha}, external.CommitUnknown, nil
 		}
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
 		recDecode(t, e.record("architect-a", in))
 		rows := e.events(unit)
-		if got := rows[len(rows)-1].Commit; got != "abcdef1" {
+		last := rows[len(rows)-1]
+		if got := last.Commit; got != "abcdef1" {
 			t.Fatalf("commit = %q, want lowercased input", got)
+		}
+		if last.CommitAt != nil {
+			t.Fatalf("commit_at = %v, want empty for unknown commit", last.CommitAt)
+		}
+	})
+	t.Run("exists without commit time leaves commit_at empty", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+		}
+		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
+		recDecode(t, e.record("architect-a", in))
+		rows := e.events(unit)
+		last := rows[len(rows)-1]
+		if last.Commit != recFullC1 {
+			t.Fatalf("commit = %q, want %q", last.Commit, recFullC1)
+		}
+		if last.CommitAt != nil {
+			t.Fatalf("commit_at = %v, want empty when commit time is unreadable", last.CommitAt)
+		}
+		records, err := e.f.svc.Events(e.f.db, unit)
+		recMust(t, err, "loading events")
+		if !records[len(records)-1].CommitAt.IsZero() {
+			t.Fatalf("EventRecord commit_at = %v, want zero", records[len(records)-1].CommitAt)
 		}
 	})
 	t.Run("invalid argument passed through", func(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", "", apperr.New(apperr.InvalidArgument, "malformed commit")
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			return external.Commit{}, "", apperr.New(apperr.InvalidArgument, "malformed commit")
 		}
 		before := dbtest.Dump(t, e.f.db)
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1"}
@@ -775,25 +811,55 @@ func TestRecordResolveCommitOutcomes(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", "", apperr.New(apperr.ExternalUnavailable, "unavailable")
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			return external.Commit{}, "", apperr.New(apperr.ExternalUnavailable, "unavailable")
 		}
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
 		recDecode(t, e.record("architect-a", in))
 		rows := e.events(unit)
-		if got := rows[len(rows)-1].Commit; got != "abcdef1" {
+		last := rows[len(rows)-1]
+		if got := last.Commit; got != "abcdef1" {
 			t.Fatalf("commit = %q, want lowercased input", got)
+		}
+		if last.CommitAt != nil {
+			t.Fatalf("commit_at = %v, want empty after resolve error", last.CommitAt)
+		}
+	})
+	t.Run("commit time comes from commit not base", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		commitAt := time.Unix(1767312000, 0).UTC()
+		baseAt := time.Unix(1767225600, 0).UTC()
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+			if sha == "abcdef1" {
+				return external.Commit{SHA: recFullC1, At: commitAt}, external.CommitExists, nil
+			}
+			return external.Commit{SHA: recFullBase, At: baseAt}, external.CommitExists, nil
+		}
+		e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
+			return nil, nil
+		}
+		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventLanded, Commit: "abcdef1", Base: "1234567"}
+		recDecode(t, e.record("architect-a", in))
+		rows := e.events(unit)
+		last := rows[len(rows)-1]
+		if last.Commit != recFullC1 || last.Base != recFullBase {
+			t.Fatalf("commit/base = %q/%q, want resolved values", last.Commit, last.Base)
+		}
+		if last.CommitAt == nil || !last.CommitAt.Equal(commitAt) || last.CommitAt.Equal(baseAt) {
+			t.Fatalf("commit_at = %v, want commit time %v not base time %v", last.CommitAt, commitAt, baseAt)
 		}
 	})
 	t.Run("base outcomes", func(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 			if sha == "abcdef1" {
-				return recFullC1, external.CommitExists, nil
+				return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 			}
-			return sha, external.CommitUnknown, nil
+			return external.Commit{SHA: sha}, external.CommitUnknown, nil
 		}
 		e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
 			t.Error("SegmentCommits called although base was not resolved")
@@ -829,14 +895,14 @@ func TestRecordResolveCommitPerProject(t *testing.T) {
 		unitB := e.itemIn(projectB, KindUnit, 0, "b", 0)
 		counts := make(map[external.ProjectID]int)
 		var mu sync.Mutex
-		e.f.external.ResolveCommitFn = func(_ context.Context, id external.ProjectID, sha string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, id external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 			mu.Lock()
 			counts[id]++
 			mu.Unlock()
 			if id == projectB {
-				return recFullOther, external.CommitExists, nil
+				return external.Commit{SHA: recFullOther}, external.CommitExists, nil
 			}
-			return recFullC1, external.CommitExists, nil
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 		}
 		in := ledgerRecordInput{
 			Items:  []string{fmt.Sprint(unitA1), fmt.Sprint(unitA2), fmt.Sprint(unitB)},
@@ -867,11 +933,11 @@ func TestRecordResolveCommitPerProject(t *testing.T) {
 		projectB := e.addProject("example/web")
 		unitA := e.item(KindUnit, 0, "a", 0)
 		unitB := e.itemIn(projectB, KindUnit, 0, "b", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, id external.ProjectID, _ string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, id external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
 			if id == projectB {
-				return "", external.CommitMissing, nil
+				return external.Commit{}, external.CommitMissing, nil
 			}
-			return recFullC1, external.CommitExists, nil
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 		}
 		before := dbtest.Dump(t, e.f.db)
 		in := ledgerRecordInput{
@@ -975,17 +1041,17 @@ func TestRecordSegmentCommits(t *testing.T) {
 						if field == "base" {
 							target = "1234567"
 						}
-						e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
+						e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
 							if sha == target {
-								return "", outcome.state, outcome.err
+								return external.Commit{SHA: sha}, outcome.state, outcome.err
 							}
 							if sha == "abcdef1" {
-								return recFullC1, external.CommitExists, nil
+								return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 							}
 							if sha == "1234567" {
-								return recFullBase, external.CommitExists, nil
+								return external.Commit{SHA: recFullBase}, external.CommitExists, nil
 							}
-							return "", external.CommitMissing, nil
+							return external.Commit{}, external.CommitMissing, nil
 						}
 						e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
 							t.Error("SegmentCommits called for an unresolved commit or base")
@@ -1420,11 +1486,11 @@ func TestRecordBatchAtomic(t *testing.T) {
 		projectB := e.addProject("example/web")
 		unitA := e.item(KindUnit, 0, "a", 0)
 		unitB := e.itemIn(projectB, KindUnit, 0, "b", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, id external.ProjectID, _ string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, id external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
 			if id == projectB {
-				return "", external.CommitMissing, nil
+				return external.Commit{}, external.CommitMissing, nil
 			}
-			return recFullC1, external.CommitExists, nil
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 		}
 		before := dbtest.Dump(t, e.f.db)
 		in := ledgerRecordInput{
@@ -1864,8 +1930,8 @@ func TestRecordDuplicateThroughTool(t *testing.T) {
 		e := newRecEnv(t)
 		e.session("engineer-1")
 		unit := e.item(KindUnit, 0, "unit", 0)
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (string, external.CommitState, error) {
-			return sha, external.CommitUnknown, nil
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+			return external.Commit{SHA: sha}, external.CommitUnknown, nil
 		}
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "ABCDEF1"}
 		first := recDecode(t, e.record("engineer-1", in))
@@ -2194,7 +2260,7 @@ func TestRecordWritePhaseRechecksState(t *testing.T) {
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1", Note: "c1"}
 		acted := false
 		var innerID int64
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
 			if !acted {
 				acted = true
 				out := recDecode(t, e.record("architect-b", in))
@@ -2203,7 +2269,7 @@ func TestRecordWritePhaseRechecksState(t *testing.T) {
 				}
 				innerID = out.Records[0].EventID
 			}
-			return recFullC1, external.CommitExists, nil
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 		}
 		out := recDecode(t, e.record("architect-a", in))
 		if len(out.Records) != 1 || !out.Records[0].Duplicate || out.Records[0].EventID != innerID {
@@ -2231,7 +2297,7 @@ func TestRecordWritePhaseRechecksState(t *testing.T) {
 		}
 		acted := false
 		var hookDump string
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
 			if !acted {
 				acted = true
 				res := e.f.call(t, "architect-b", "delete", ledgerDeleteInput{Event: int64(target), Reason: "wrong"})
@@ -2240,7 +2306,7 @@ func TestRecordWritePhaseRechecksState(t *testing.T) {
 				}
 				hookDump = dbtest.Dump(t, e.f.db)
 			}
-			return recFullC1, external.CommitExists, nil
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 		}
 		recRequireError(t, e.record("architect-a", in), apperr.NotFound)
 		if after := dbtest.Dump(t, e.f.db); after != hookDump {
@@ -2255,14 +2321,14 @@ func TestRecordWritePhaseRechecksState(t *testing.T) {
 		in := ledgerRecordInput{Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: "abcdef1", Note: "c1"}
 		before := dbtest.Dump(t, e.f.db)
 		acted := false
-		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
 			if !acted {
 				acted = true
 				e.f.sessions.mu.Lock()
 				delete(e.f.sessions.byName, "architect-a")
 				e.f.sessions.mu.Unlock()
 			}
-			return recFullC1, external.CommitExists, nil
+			return external.Commit{SHA: recFullC1}, external.CommitExists, nil
 		}
 		recRequireError(t, e.record("architect-a", in), apperr.NotRegistered)
 		recRequireUnchanged(t, e, before)
@@ -2663,8 +2729,8 @@ func TestRecordDrainAndCancel(t *testing.T) {
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
 		hang := newRecHang(t)
-		e.f.external.ResolveCommitFn = func(ctx context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", external.CommitUnknown, hang.block(ctx)
+		e.f.external.ResolveCommitFn = func(ctx context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			return external.Commit{}, external.CommitUnknown, hang.block(ctx)
 		}
 		before := dbtest.Dump(t, e.f.db)
 		assembly := newRecDrainAssembly(t, e)
@@ -2726,8 +2792,8 @@ func TestRecordDrainAndCancel(t *testing.T) {
 		e := newRecEnv(t)
 		unit := e.item(KindUnit, 0, "unit", 0)
 		hang := newRecHang(t)
-		e.f.external.ResolveCommitFn = func(ctx context.Context, _ external.ProjectID, _ string) (string, external.CommitState, error) {
-			return "", external.CommitUnknown, hang.block(ctx)
+		e.f.external.ResolveCommitFn = func(ctx context.Context, _ external.ProjectID, _ string) (external.Commit, external.CommitState, error) {
+			return external.Commit{}, external.CommitUnknown, hang.block(ctx)
 		}
 		before := dbtest.Dump(t, e.f.db)
 		ctx, cancel := context.WithCancel(withSession(context.Background(), "architect-a"))
