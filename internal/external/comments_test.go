@@ -1,0 +1,984 @@
+package external
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/vislake/speed/pkg/core"
+
+	"github.com/wangzw/devflow/internal/external/github"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+var commentStart = time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+
+const (
+	commentProject = "example/app"
+	commentPath    = "/repos/example/app/issues/comments"
+)
+
+type commentFixture struct {
+	t       *testing.T
+	m       *module
+	server  *fakegithub.Server
+	clock   *testclock.Clock
+	id      ProjectID
+	opts    Options
+	p       part
+	project string
+}
+
+func newCommentFixture(t *testing.T, extra ...core.Module) *commentFixture {
+	t.Helper()
+	return newCommentFixtureAt(t, commentStart, commentStart, extra...)
+}
+
+func newCommentFixtureAt(t *testing.T, clockStart, registeredAt time.Time, extra ...core.Module) *commentFixture {
+	t.Helper()
+	return newCommentFixtureNamed(t, commentProject, clockStart, registeredAt, extra...)
+}
+
+func newCommentFixtureNamed(t *testing.T, project string, clockStart, registeredAt time.Time, extra ...core.Module) *commentFixture {
+	t.Helper()
+	clk := testclock.New(clockStart)
+	server := fakegithub.New(t, clk.Now)
+	opts := Options{
+		Clock:        clk,
+		PollInterval: time.Minute,
+		GitHubAPI:    server.URL(),
+		GH:           testdataGH(t),
+	}
+	m := openModule(t, opts, extra...)
+	m.registerComments()
+	p := commentPart(t, m)
+	id := addProject(t, m, Project{
+		Name:         project,
+		Target:       "main",
+		Baseline:     "base",
+		RegisteredAt: registeredAt,
+	}, "")
+	server.SetRepo(project, fakegithub.Repo{})
+	return &commentFixture{t: t, m: m, server: server, clock: clk, id: id, opts: opts, p: p, project: project}
+}
+
+func commentPart(t *testing.T, m *module) part {
+	t.Helper()
+	for _, p := range m.parts {
+		if p.name != commentsPartName {
+			continue
+		}
+		if p.source != SourceGitHub {
+			t.Fatalf("comments part source = %q, want %q", p.source, SourceGitHub)
+		}
+		if p.read == nil {
+			t.Fatal("comments part has no read function")
+		}
+		return p
+	}
+	t.Fatalf("comments part is not registered; parts = %+v", m.parts)
+	return part{}
+}
+
+func (f *commentFixture) run() error {
+	f.t.Helper()
+	return runPart(f.t, f.m, f.id, f.p)
+}
+
+func (f *commentFixture) mustRun() {
+	f.t.Helper()
+	if err := f.run(); err != nil {
+		f.t.Fatalf("run comments part: %v", err)
+	}
+}
+
+func (f *commentFixture) addIssue(number int) {
+	f.t.Helper()
+	now := f.clock.Now()
+	f.server.SetIssue(f.project, fakegithub.Issue{
+		Number: number, Title: "issue", CreatedAt: now, UpdatedAt: now,
+	})
+}
+
+func (f *commentFixture) addComment(issue int, body string) {
+	f.t.Helper()
+	f.server.AddComment(f.project, issue, body)
+}
+
+func (f *commentFixture) changes() []Change {
+	f.t.Helper()
+	return readChanges(f.t, f.m, 0, 1000)
+}
+
+func (f *commentFixture) position(key string) string {
+	f.t.Helper()
+	in, err := f.m.loadRound(f.t.Context(), f.id)
+	if err != nil {
+		f.t.Fatalf("loadRound: %v", err)
+	}
+	return in.Positions.Get(key)
+}
+
+func (f *commentFixture) processed() map[int64]time.Time {
+	f.t.Helper()
+	text := f.position(commentsProcessedKey)
+	processed, err := decodeProcessedComments(text)
+	if err != nil {
+		f.t.Fatalf("decode processed comments %q: %v", text, err)
+	}
+	return processed
+}
+
+func decodeCommentData(t *testing.T, change Change) IssueCommentData {
+	t.Helper()
+	if change.Kind != ChangeIssueComment {
+		t.Fatalf("change kind = %q, want %q", change.Kind, ChangeIssueComment)
+	}
+	var data IssueCommentData
+	if err := json.Unmarshal(change.Data, &data); err != nil {
+		t.Fatalf("decode comment change data: %v (%s)", err, change.Data)
+	}
+	return data
+}
+
+// TestCommentPartRegistration checks that registerComments adds the github
+// comments part with a read function.
+func TestCommentPartRegistration(t *testing.T) {
+	t.Parallel()
+
+	m := newModule(Options{Clock: testclock.New(commentStart)}, nil)
+	if len(m.parts) != 0 {
+		t.Fatalf("newModule parts = %d, want 0", len(m.parts))
+	}
+	m.registerComments()
+	if len(m.parts) != 1 {
+		t.Fatalf("registerComments registered %d parts, want 1", len(m.parts))
+	}
+	if p := commentPart(t, m); p.name != commentsPartName {
+		t.Errorf("part name = %q, want %q", p.name, commentsPartName)
+	}
+}
+
+// TestCommentGhostAuthorFromConstructedJSON checks comment conversion from
+// constructed GitHub JSON, including a deleted author, pull request comments
+// and comments created before the start.
+func TestCommentGhostAuthorFromConstructedJSON(t *testing.T) {
+	t.Parallel()
+
+	const (
+		pullHTML  = "https://github.com/example/app/pull/5#issuecomment-7"
+		issueURL  = "https://api.github.com/repos/example/app/issues/3"
+		issueHTML = "https://github.com/example/app/issues/3#issuecomment-7"
+	)
+	cases := []struct {
+		name       string
+		raw        string
+		wantEmit   bool
+		wantAuthor string
+		wantErr    bool
+	}{
+		{
+			name:       "null user",
+			raw:        `{"id":7,"body":"hello","user":null,"created_at":"2026-06-01T10:01:00Z","updated_at":"2026-06-01T10:01:00Z","html_url":"` + issueHTML + `","issue_url":"` + issueURL + `"}`,
+			wantEmit:   true,
+			wantAuthor: "ghost",
+		},
+		{
+			name:       "missing user",
+			raw:        `{"id":7,"body":"hello","created_at":"2026-06-01T10:01:00Z","updated_at":"2026-06-01T10:01:00Z","html_url":"` + issueHTML + `","issue_url":"` + issueURL + `"}`,
+			wantEmit:   true,
+			wantAuthor: "ghost",
+		},
+		{
+			name:       "empty login",
+			raw:        `{"id":7,"body":"hello","user":{"login":""},"created_at":"2026-06-01T10:01:00Z","updated_at":"2026-06-01T10:01:00Z","html_url":"` + issueHTML + `","issue_url":"` + issueURL + `"}`,
+			wantEmit:   true,
+			wantAuthor: "ghost",
+		},
+		{
+			name:       "login",
+			raw:        `{"id":7,"body":"hello","user":{"login":"alice"},"created_at":"2026-06-01T10:01:00Z","updated_at":"2026-06-01T10:01:00Z","html_url":"` + issueHTML + `","issue_url":"` + issueURL + `"}`,
+			wantEmit:   true,
+			wantAuthor: "alice",
+		},
+		{
+			name:     "pull request comment",
+			raw:      `{"id":7,"body":"hello","user":null,"created_at":"2026-06-01T10:01:00Z","updated_at":"2026-06-01T10:01:00Z","html_url":"` + pullHTML + `","issue_url":"` + issueURL + `"}`,
+			wantEmit: false,
+		},
+		{
+			name:     "comment created before start",
+			raw:      `{"id":7,"body":"hello","user":{"login":"alice"},"created_at":"2026-06-01T09:59:00Z","updated_at":"2026-06-01T10:01:00Z","html_url":"` + issueHTML + `","issue_url":"` + issueURL + `"}`,
+			wantEmit: false,
+		},
+		{
+			name:    "malformed issue url",
+			raw:     `{"id":7,"body":"hello","user":{"login":"alice"},"created_at":"2026-06-01T10:01:00Z","updated_at":"2026-06-01T10:01:00Z","html_url":"` + issueHTML + `","issue_url":"https://api.github.com/repos/example/app/no-issue"}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record, data, emit, err := issueCommentChange([]byte(tc.raw), commentStart)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("issueCommentChange succeeded, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("issueCommentChange: %v", err)
+			}
+			if emit != tc.wantEmit {
+				t.Fatalf("emit = %v, want %v", emit, tc.wantEmit)
+			}
+			if !emit {
+				return
+			}
+			if record.id != 7 {
+				t.Errorf("record id = %d, want 7", record.id)
+			}
+			if !record.createdAt.Equal(commentStart.Add(time.Minute)) {
+				t.Errorf("record createdAt = %v, want %v", record.createdAt, commentStart.Add(time.Minute))
+			}
+			want := IssueCommentData{
+				Issue: 3, CommentID: 7, Author: tc.wantAuthor, Body: "hello", URL: issueHTML,
+			}
+			if data != want {
+				t.Errorf("data = %+v, want %+v", data, want)
+			}
+		})
+	}
+}
+
+// TestCommentRequestQueryAndRegistrationFloor checks the explicit list query
+// parameters and that the start is the registration time truncated to a second.
+func TestCommentRequestQueryAndRegistrationFloor(t *testing.T) {
+	t.Parallel()
+
+	registeredAt := commentStart.Add(700 * time.Millisecond)
+	f := newCommentFixtureAt(t, registeredAt, registeredAt)
+	f.addIssue(1)
+	f.addComment(1, "same second")
+	f.mustRun()
+
+	reqs := f.server.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests = %d, want 1", len(reqs))
+	}
+	if reqs[0].Path != commentPath {
+		t.Errorf("request path = %q, want %q", reqs[0].Path, commentPath)
+	}
+	q := requestQuery(t, reqs[0])
+	if q.Get("sort") != "updated" || q.Get("direction") != "asc" || q.Get("per_page") != "100" {
+		t.Errorf("query = %q, want sort=updated direction=asc per_page=100", reqs[0].Query)
+	}
+	if got, want := q.Get("since"), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("since = %q, want %q", got, want)
+	}
+	if q.Get("page") != "" {
+		t.Errorf("query = %q, unexpectedly has page", reqs[0].Query)
+	}
+
+	changes := f.changes()
+	if len(changes) != 1 {
+		t.Fatalf("changes = %d, want 1", len(changes))
+	}
+	data := decodeCommentData(t, changes[0])
+	if data.Issue != 1 || data.CommentID != 1 || data.Author != "commenter" || data.Body != "same second" {
+		t.Errorf("comment data = %+v", data)
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+}
+
+// TestCommentNewCommentsEmitChangeAtAndData checks that new issue comments each
+// emit one change with the designed time and data.
+func TestCommentNewCommentsEmitChangeAtAndData(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.addIssue(2)
+
+	f.clock.Advance(time.Minute)
+	t1 := f.clock.Now()
+	f.addComment(1, "first body")
+	f.clock.Advance(time.Minute)
+	t2 := f.clock.Now()
+	f.addComment(2, "second body")
+	f.mustRun()
+
+	changes := f.changes()
+	if len(changes) != 2 {
+		t.Fatalf("changes = %d, want 2", len(changes))
+	}
+	want := []struct {
+		at   time.Time
+		data IssueCommentData
+	}{
+		{
+			at: t1,
+			data: IssueCommentData{
+				Issue: 1, CommentID: 1, Author: "commenter", Body: "first body",
+				URL: "https://github.com/example/app/issues/1#issuecomment-1",
+			},
+		},
+		{
+			at: t2,
+			data: IssueCommentData{
+				Issue: 2, CommentID: 2, Author: "commenter", Body: "second body",
+				URL: "https://github.com/example/app/issues/2#issuecomment-2",
+			},
+		},
+	}
+	for i, change := range changes {
+		if change.Seq != int64(i+1) {
+			t.Errorf("change %d seq = %d, want %d", i, change.Seq, i+1)
+		}
+		if change.ProjectID != f.id {
+			t.Errorf("change %d project = %d, want %d", i, change.ProjectID, f.id)
+		}
+		if change.Kind != ChangeIssueComment {
+			t.Errorf("change %d kind = %q, want %q", i, change.Kind, ChangeIssueComment)
+		}
+		if !change.At.Equal(want[i].at) || change.At.Location() != time.UTC {
+			t.Errorf("change %d at = %v (%v), want %v UTC", i, change.At, change.At.Location(), want[i].at)
+		}
+		if data := decodeCommentData(t, change); data != want[i].data {
+			t.Errorf("change %d data = %+v, want %+v", i, data, want[i].data)
+		}
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+	processed := f.processed()
+	if len(processed) != 2 || !processed[1].Equal(t1) || !processed[2].Equal(t2) {
+		t.Errorf("processed = %v, want 1 at %v and 2 at %v", processed, t1, t2)
+	}
+}
+
+// TestCommentBeforeRegistrationNoChange checks that comments created before
+// registration produce no change, even after they are edited later.
+func TestCommentBeforeRegistrationNoChange(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixtureAt(t, commentStart.Add(-time.Minute), commentStart)
+	f.addIssue(1)
+	f.clock.Advance(30 * time.Second)
+	f.addComment(1, "old")
+	f.clock.Advance(time.Minute)
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 0 {
+		t.Fatalf("changes before registration edit = %d, want 0", len(changes))
+	}
+
+	f.clock.Advance(30 * time.Second)
+	f.server.EditComment(f.project, 1, 1, "old edited")
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 0 {
+		t.Fatalf("changes after editing old comment = %d, want 0", len(changes))
+	}
+	if processed := f.processed(); len(processed) != 0 {
+		t.Errorf("processed after old comment = %v, want empty", processed)
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+}
+
+// TestCommentRereadSameRoundNoDuplicate checks that reading the same comments
+// again in the same round emits nothing new and writes nothing.
+func TestCommentRereadSameRoundNoDuplicate(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "once")
+	f.mustRun()
+	first := f.changes()
+	if len(first) != 1 {
+		t.Fatalf("first changes = %d, want 1", len(first))
+	}
+
+	before := dbtest.Dump(t, f.m.db)
+	f.mustRun()
+	if after := dbtest.Dump(t, f.m.db); after != before {
+		t.Errorf("same-round reread changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	second := f.changes()
+	if len(second) != 1 {
+		t.Fatalf("changes after reread = %d, want 1", len(second))
+	}
+	if second[0].Seq != first[0].Seq || !second[0].At.Equal(first[0].At) || string(second[0].Data) != string(first[0].Data) {
+		t.Errorf("change after reread = %+v, want %+v", second[0], first[0])
+	}
+	reqs := f.server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	if reqs[0].Status != http.StatusOK || reqs[1].Status != http.StatusNotModified {
+		t.Errorf("statuses = [%d, %d], want [200, 304]", reqs[0].Status, reqs[1].Status)
+	}
+}
+
+// TestCommentRestartNoDuplicateOrMiss checks that a new module instance reads
+// the persisted processed state without repeating old comments or losing new ones.
+func TestCommentRestartNoDuplicateOrMiss(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "first")
+	f.mustRun()
+
+	restarted := newModule(f.opts, f.m.db)
+	restarted.registerComments()
+	p := commentPart(t, restarted)
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "second")
+	if err := runPart(t, restarted, f.id, p); err != nil {
+		t.Fatalf("run comments part after restart: %v", err)
+	}
+
+	changes := readChanges(t, restarted, 0, 100)
+	if len(changes) != 2 {
+		t.Fatalf("changes after restart = %d, want 2", len(changes))
+	}
+	wantBodies := []string{"first", "second"}
+	for i, change := range changes {
+		data := decodeCommentData(t, change)
+		if data.CommentID != int64(i+1) || data.Body != wantBodies[i] {
+			t.Errorf("change %d data = %+v, want comment %d body %q", i, data, i+1, wantBodies[i])
+		}
+	}
+	reqs := f.server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	if reqs[1].Status != http.StatusOK {
+		t.Errorf("request after restart status = %d, want 200", reqs[1].Status)
+	}
+}
+
+// TestCommentEditOldCommentNoChange checks that editing an old issue comment
+// produces no new change, both while it is still processed and after its ID is pruned.
+func TestCommentEditOldCommentNoChange(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "old")
+	f.mustRun()
+
+	f.clock.Advance(30 * time.Second)
+	f.server.EditComment(f.project, 1, 1, "old edit in window")
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 1 {
+		t.Fatalf("changes after in-window edit = %d, want 1", len(changes))
+	}
+
+	f.clock.Advance(5*time.Minute + 30*time.Second)
+	f.addComment(1, "new")
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 2 {
+		t.Fatalf("changes after second comment = %d, want 2", len(changes))
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Add(2*time.Minute).Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+	if processed := f.processed(); len(processed) != 1 {
+		t.Errorf("processed after pruning = %v, want only comment 2", processed)
+	}
+
+	f.clock.Advance(time.Minute)
+	f.server.EditComment(f.project, 1, 1, "old edit after prune")
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 2 {
+		t.Fatalf("changes after editing pruned old comment = %d, want 2", len(changes))
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Add(3*time.Minute).Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+}
+
+// TestCommentPullRequestCommentNoChange checks that comments on pull requests
+// produce no change while a new issue comment still does.
+func TestCommentPullRequestCommentNoChange(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.server.SetPullRequest(commentProject, fakegithub.PullRequest{
+		Number: 2, Title: "pr", Head: "topic", HeadSHA: "sha",
+		CreatedAt: f.clock.Now(), UpdatedAt: f.clock.Now(),
+	})
+	f.clock.Advance(time.Minute)
+	f.addComment(2, "pull request comment")
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 0 {
+		t.Fatalf("changes for pull request comment = %d, want 0", len(changes))
+	}
+
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "issue comment")
+	f.mustRun()
+	changes := f.changes()
+	if len(changes) != 1 {
+		t.Fatalf("changes after issue comment = %d, want 1", len(changes))
+	}
+	want := IssueCommentData{
+		Issue: 1, CommentID: 2, Author: "commenter", Body: "issue comment",
+		URL: "https://github.com/example/app/issues/1#issuecomment-2",
+	}
+	if data := decodeCommentData(t, changes[0]); data != want {
+		t.Errorf("comment data = %+v, want %+v", data, want)
+	}
+}
+
+// TestCommentPullNamedRepositoryAndOwner checks that a repository or owner named
+// pull does not hide issue comments or turn pull request comments into changes.
+func TestCommentPullNamedRepositoryAndOwner(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		project string
+	}{
+		{name: "repository named pull", project: "example/pull"},
+		{name: "owner named pull", project: "pull/app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCommentFixtureNamed(t, tc.project, commentStart, commentStart)
+			f.addIssue(1)
+			f.server.SetPullRequest(tc.project, fakegithub.PullRequest{
+				Number: 2, Title: "pr", Head: "topic", HeadSHA: "sha",
+				CreatedAt: f.clock.Now(), UpdatedAt: f.clock.Now(),
+			})
+			f.clock.Advance(time.Minute)
+			f.addComment(1, "issue comment")
+			f.clock.Advance(time.Minute)
+			f.addComment(2, "pull request comment")
+			f.mustRun()
+
+			changes := f.changes()
+			if len(changes) != 1 {
+				t.Fatalf("changes = %d, want 1", len(changes))
+			}
+			want := IssueCommentData{
+				Issue: 1, CommentID: 1, Author: "commenter", Body: "issue comment",
+				URL: "https://github.com/" + tc.project + "/issues/1#issuecomment-1",
+			}
+			if data := decodeCommentData(t, changes[0]); data != want {
+				t.Errorf("comment data = %+v, want %+v", data, want)
+			}
+		})
+	}
+}
+
+type hideFirstCommentTransport struct {
+	base     http.RoundTripper
+	path     string
+	hideBody string
+
+	mu   sync.Mutex
+	seen bool
+}
+
+func (tr *hideFirstCommentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := tr.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	resp, err := base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if req.Method != http.MethodGet || req.URL.Path != tr.path {
+		return resp, nil
+	}
+	tr.mu.Lock()
+	hide := !tr.seen
+	tr.seen = true
+	tr.mu.Unlock()
+	if !hide {
+		return resp, nil
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	var items []map[string]any
+	if unmarshalErr := json.Unmarshal(body, &items); unmarshalErr != nil {
+		return nil, unmarshalErr
+	}
+	kept := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if text, ok := item["body"].(string); ok && text == tr.hideBody {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	filtered, err := json.Marshal(kept)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(filtered))
+	resp.ContentLength = int64(len(filtered))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(filtered)))
+	resp.Header.Del("ETag")
+	return resp, nil
+}
+
+// TestCommentLateCommentWithinFiveMinutes checks that a comment omitted by an
+// earlier response is still read after the start advances, because the start
+// retreats five minutes from the latest update.
+func TestCommentLateCommentWithinFiveMinutes(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(3 * time.Minute)
+	lateAt := f.clock.Now()
+	f.addComment(1, "late")
+	f.clock.Advance(3 * time.Minute)
+	visibleAt := f.clock.Now()
+	f.addComment(1, "visible")
+
+	transport := &hideFirstCommentTransport{base: http.DefaultTransport, path: commentPath, hideBody: "late"}
+	client, err := github.New(github.Options{
+		API:   f.server.URL(),
+		GH:    testdataGH(t),
+		Clock: f.clock,
+		HTTP:  &http.Client{Transport: transport},
+	})
+	if err != nil {
+		t.Fatalf("github.New: %v", err)
+	}
+	f.m.gh = client
+
+	f.mustRun()
+	first := f.changes()
+	if len(first) != 1 {
+		t.Fatalf("first changes = %d, want 1", len(first))
+	}
+	if data := decodeCommentData(t, first[0]); data.CommentID != 2 || data.Body != "visible" {
+		t.Errorf("first change data = %+v, want visible comment 2", data)
+	}
+	if got, want := f.position(commentsSinceKey), visibleAt.Add(-commentOverlap).Format(time.RFC3339); got != want {
+		t.Errorf("stored since after first round = %q, want %q", got, want)
+	}
+
+	f.mustRun()
+	changes := f.changes()
+	if len(changes) != 2 {
+		t.Fatalf("changes after second round = %d, want 2", len(changes))
+	}
+	second := changes[1]
+	data := decodeCommentData(t, second)
+	if data.CommentID != 1 || data.Body != "late" {
+		t.Errorf("second change data = %+v, want late comment 1", data)
+	}
+	if !second.At.Equal(lateAt) {
+		t.Errorf("late change at = %v, want %v", second.At, lateAt)
+	}
+	reqs := f.server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	wantSinces := []string{commentStart.Format(time.RFC3339), visibleAt.Add(-commentOverlap).Format(time.RFC3339)}
+	for i, req := range reqs {
+		q := requestQuery(t, req)
+		if q.Get("since") != wantSinces[i] {
+			t.Errorf("request %d since = %q, want %q", i, q.Get("since"), wantSinces[i])
+		}
+		if q.Get("sort") != "updated" || q.Get("direction") != "asc" {
+			t.Errorf("request %d query = %q", i, req.Query)
+		}
+		if req.Status != http.StatusOK {
+			t.Errorf("request %d status = %d, want 200", i, req.Status)
+		}
+	}
+}
+
+// TestCommentWriteFailureRollsBackAndRetryEmitsOnce checks that failing any
+// write leaves no change or position and that a later retry emits one change.
+func TestCommentWriteFailureRollsBackAndRetryEmitsOnce(t *testing.T) {
+	t.Parallel()
+
+	fault := dbtest.NewWriteFault()
+	f := newCommentFixture(t, snapshotFaultModule(fault))
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	at := f.clock.Now()
+	f.addComment(1, "retry")
+	dbtest.FailEachWrite(t, f.m.db, fault, func() error {
+		return f.run()
+	})
+
+	changes := f.changes()
+	if len(changes) != 1 {
+		t.Fatalf("changes after FailEachWrite = %d, want 1", len(changes))
+	}
+	if !changes[0].At.Equal(at) {
+		t.Errorf("change at = %v, want %v", changes[0].At, at)
+	}
+	if data := decodeCommentData(t, changes[0]); data.CommentID != 1 || data.Body != "retry" {
+		t.Errorf("change data = %+v", data)
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+	processed := f.processed()
+	if len(processed) != 1 || !processed[1].Equal(at) {
+		t.Errorf("processed = %v, want comment 1 at %v", processed, at)
+	}
+	f.mustRun()
+	if got := len(f.changes()); got != 1 {
+		t.Errorf("changes after retry = %d, want 1", got)
+	}
+}
+
+// TestCommentReadFailureWritesNothing checks that a failed list read leaves the
+// database unchanged both without and with prior comment state.
+func TestCommentReadFailureWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "first")
+	f.server.Fail(fakegithub.Fault{Kind: "server-error", Path: commentPath})
+
+	before := dbtest.Dump(t, f.m.db)
+	err := f.run()
+	if err == nil {
+		t.Fatal("run comments part succeeded, want an error")
+	}
+	if !errors.Is(err, github.ErrUnavailable) {
+		t.Errorf("error = %v, want github.ErrUnavailable", err)
+	}
+	if !strings.HasPrefix(err.Error(), "读不到 评论：") {
+		t.Errorf("error = %q, want it to start with 读不到 评论：", err.Error())
+	}
+	var readErr *readError
+	if !errors.As(err, &readErr) || readErr.What != "评论" {
+		t.Errorf("error = %v, want *readError with What 评论", err)
+	}
+	if after := dbtest.Dump(t, f.m.db); after != before {
+		t.Errorf("failed read changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	f.server.Fail(fakegithub.Fault{})
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 1 {
+		t.Fatalf("changes after recovery = %d, want 1", len(changes))
+	}
+
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "second")
+	f.server.Fail(fakegithub.Fault{Kind: "server-error", Path: commentPath})
+	before = dbtest.Dump(t, f.m.db)
+	if err := f.run(); !errors.Is(err, github.ErrUnavailable) {
+		t.Fatalf("second failed read error = %v, want github.ErrUnavailable", err)
+	}
+	if after := dbtest.Dump(t, f.m.db); after != before {
+		t.Errorf("second failed read changed the database\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if changes := f.changes(); len(changes) != 1 {
+		t.Errorf("changes after second failed read = %d, want 1", len(changes))
+	}
+
+	f.server.Fail(fakegithub.Fault{})
+	f.mustRun()
+	if changes := f.changes(); len(changes) != 2 {
+		t.Fatalf("changes after second recovery = %d, want 2", len(changes))
+	}
+}
+
+// TestCommentProcessedAtBoundaryNotRepeated checks that a processed comment
+// updated exactly at the new start is not emitted again on the next read.
+func TestCommentProcessedAtBoundaryNotRepeated(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	firstAt := f.clock.Now()
+	f.addComment(1, "first")
+	f.clock.Advance(5 * time.Minute)
+	secondAt := f.clock.Now()
+	f.addComment(1, "second")
+	f.mustRun()
+
+	if changes := f.changes(); len(changes) != 2 {
+		t.Fatalf("changes after first round = %d, want 2", len(changes))
+	}
+	if got, want := f.position(commentsSinceKey), firstAt.Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+	processed := f.processed()
+	if len(processed) != 2 || !processed[1].Equal(firstAt) || !processed[2].Equal(secondAt) {
+		t.Fatalf("processed = %v, want comments at %v and %v", processed, firstAt, secondAt)
+	}
+
+	f.mustRun()
+	changes := f.changes()
+	if len(changes) != 2 {
+		t.Fatalf("changes after second round = %d, want 2", len(changes))
+	}
+	processed = f.processed()
+	if len(processed) != 2 || !processed[1].Equal(firstAt) || !processed[2].Equal(secondAt) {
+		t.Errorf("processed after second round = %v, want comments at %v and %v", processed, firstAt, secondAt)
+	}
+}
+
+// TestCommentKeepsLastDuplicateBody checks that a comment read twice in one
+// round carries the body from its last occurrence.
+func TestCommentKeepsLastDuplicateBody(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	for i := 1; i <= 100; i++ {
+		f.clock.Advance(time.Second)
+		f.addComment(1, "c"+strconv.Itoa(i))
+	}
+	transport := &updateAfterResponseTransport{
+		base: http.DefaultTransport,
+		afterFirst: func() {
+			f.clock.Advance(5 * time.Second)
+			f.server.EditComment(f.project, 1, 100, "c100 edited")
+		},
+	}
+	client, err := github.New(github.Options{
+		API:   f.server.URL(),
+		GH:    testdataGH(t),
+		Clock: f.clock,
+		HTTP:  &http.Client{Transport: transport},
+	})
+	if err != nil {
+		t.Fatalf("github.New: %v", err)
+	}
+	f.m.gh = client
+	f.mustRun()
+
+	changes := f.changes()
+	if len(changes) != 100 {
+		t.Fatalf("changes = %d, want 100", len(changes))
+	}
+	boundary := 0
+	for _, change := range changes {
+		data := decodeCommentData(t, change)
+		if data.CommentID != 100 {
+			continue
+		}
+		boundary++
+		if data.Body != "c100 edited" {
+			t.Errorf("comment 100 body = %q, want c100 edited", data.Body)
+		}
+	}
+	if boundary != 1 {
+		t.Errorf("changes for comment 100 = %d, want 1", boundary)
+	}
+}
+
+// TestCommentPrunesProcessedIDsAsStartAdvances checks that processed comment
+// IDs are removed once the start moves past their update time.
+func TestCommentPrunesProcessedIDsAsStartAdvances(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	f.clock.Advance(time.Minute)
+	f.addComment(1, "first")
+	f.mustRun()
+	if processed := f.processed(); len(processed) != 1 {
+		t.Fatalf("processed after round 1 = %v, want comment 1", processed)
+	}
+
+	f.clock.Advance(9 * time.Minute)
+	secondAt := f.clock.Now()
+	f.addComment(1, "second")
+	f.mustRun()
+	if got, want := f.position(commentsSinceKey), commentStart.Add(5*time.Minute).Format(time.RFC3339); got != want {
+		t.Errorf("stored since after round 2 = %q, want %q", got, want)
+	}
+	processed := f.processed()
+	if len(processed) != 1 {
+		t.Fatalf("processed after round 2 = %v, want only comment 2", processed)
+	}
+	if !processed[2].Equal(secondAt) {
+		t.Errorf("processed[2] = %v, want %v", processed[2], secondAt)
+	}
+
+	f.clock.Advance(2 * time.Minute)
+	thirdAt := f.clock.Now()
+	f.addComment(1, "third")
+	f.mustRun()
+	if got, want := f.position(commentsSinceKey), commentStart.Add(7*time.Minute).Format(time.RFC3339); got != want {
+		t.Errorf("stored since after round 3 = %q, want %q", got, want)
+	}
+	processed = f.processed()
+	if len(processed) != 2 || !processed[2].Equal(secondAt) || !processed[3].Equal(thirdAt) {
+		t.Errorf("processed after round 3 = %v, want comments 2 and 3", processed)
+	}
+	if changes := f.changes(); len(changes) != 3 {
+		t.Fatalf("changes after round 3 = %d, want 3", len(changes))
+	}
+}
+
+// TestCommentDeduplicatesBoundaryAcrossPages checks that a comment returned
+// again when a full first page restarts from its latest update emits once.
+func TestCommentDeduplicatesBoundaryAcrossPages(t *testing.T) {
+	t.Parallel()
+
+	f := newCommentFixture(t)
+	f.addIssue(1)
+	for i := 1; i <= 100; i++ {
+		f.clock.Advance(time.Second)
+		f.addComment(1, "c"+strconv.Itoa(i))
+	}
+	f.mustRun()
+
+	changes := f.changes()
+	if len(changes) != 100 {
+		t.Fatalf("changes = %d, want 100", len(changes))
+	}
+	for i, change := range changes {
+		data := decodeCommentData(t, change)
+		if data.CommentID != int64(i+1) {
+			t.Errorf("change %d comment id = %d, want %d", i, data.CommentID, i+1)
+		}
+	}
+	reqs := f.server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	second := requestQuery(t, reqs[1])
+	wantSince := commentStart.Add(100 * time.Second).Format(time.RFC3339)
+	if second.Get("since") != wantSince || second.Get("page") != "" {
+		t.Errorf("second query = %q, want since=%s without page", reqs[1].Query, wantSince)
+	}
+	if got, want := f.position(commentsSinceKey), commentStart.Format(time.RFC3339); got != want {
+		t.Errorf("stored since = %q, want %q", got, want)
+	}
+}

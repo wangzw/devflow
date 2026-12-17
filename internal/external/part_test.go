@@ -151,8 +151,8 @@ func TestPartRegistration(t *testing.T) {
 
 	registered := newModule(Options{Clock: testclock.New(testSnapshotStart)}, nil)
 	registered.registerParts()
-	if len(registered.parts) != 1 || registered.parts[0].source != SourceGitHub || registered.parts[0].name != "issues" || registered.parts[0].read == nil {
-		t.Errorf("registerParts registered %+v, want github issues part", registered.parts)
+	if len(registered.parts) != 2 || registered.parts[0].source != SourceGitHub || registered.parts[0].name != "issues" || registered.parts[0].read == nil || registered.parts[1].source != SourceGitHub || registered.parts[1].name != "comments" || registered.parts[1].read == nil {
+		t.Errorf("registerParts registered %+v, want github issues and comments parts", registered.parts)
 	}
 }
 
