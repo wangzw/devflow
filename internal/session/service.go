@@ -35,6 +35,10 @@ type service struct {
 
 	mu     sync.Mutex
 	online map[string]time.Time
+
+	// claimCommitMu must stay held from before the transaction until the post-commit
+	// forgetCall returns so a delayed forget cannot clear a newer registration's call time.
+	claimCommitMu sync.Mutex
 }
 
 var _ Service = (*service)(nil)

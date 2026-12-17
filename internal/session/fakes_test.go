@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -95,7 +96,7 @@ func (f *fakeExternal) Find(tx *gorm.DB, name string) (external.Project, error) 
 	found := false
 	if fn == nil && err == nil && result == (external.Project{}) {
 		for _, project := range f.projects {
-			if project.Name == name {
+			if strings.EqualFold(project.Name, name) {
 				result, found = project, true
 				break
 			}
@@ -158,6 +159,30 @@ func (f *fakeExternal) getCalls() []fakeGetCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]fakeGetCall(nil), f.gets...)
+}
+
+func (f *fakeExternal) addCloneCalls() []fakeAddCloneCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeAddCloneCall(nil), f.addClones...)
+}
+
+func (f *fakeExternal) setFindErr(err error) {
+	f.mu.Lock()
+	f.findErr = err
+	f.mu.Unlock()
+}
+
+func (f *fakeExternal) setAddCloneErr(err error) {
+	f.mu.Lock()
+	f.addCloneErr = err
+	f.mu.Unlock()
+}
+
+func (f *fakeExternal) setAddCloneFn(fn func(tx *gorm.DB, id external.ProjectID, clone string) error) {
+	f.mu.Lock()
+	f.addCloneFn = fn
+	f.mu.Unlock()
 }
 
 type fakeDatabase struct {
