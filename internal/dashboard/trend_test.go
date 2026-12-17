@@ -78,11 +78,7 @@ func openTrendPage(t *testing.T) (context.Context, string) {
 
 func runTrendExpr(t *testing.T, ctx context.Context, expr string) trendInspect {
 	t.Helper()
-	got, err := chromedp.Run(ctx, chromedp.Evaluate[trendInspect](expr, chromedp.EvalAwaitPromise))
-	if err != nil {
-		t.Fatalf("evaluate trend.js: %v", err)
-	}
-	return got
+	return evalValue[trendInspect](t, ctx, expr)
 }
 
 func runTrend(t *testing.T, points []trendPoint, label string) trendInspect {
@@ -476,10 +472,7 @@ func TestTrendDetails(t *testing.T) {
     emptyNull: trendDetails([], "单元用时", undefined, "chart:empty") === null,
   };
 })()`, pointsJSON, labelJSON, keyJSON)
-	got, err := chromedp.Run(ctx, chromedp.Evaluate[trendDetailsInspect](expr, chromedp.EvalAwaitPromise))
-	if err != nil {
-		t.Fatalf("evaluate trendDetails: %v", err)
-	}
+	got := evalValue[trendDetailsInspect](t, ctx, expr)
 	if got.Tag != "DETAILS" {
 		t.Errorf("tag = %q, want DETAILS", got.Tag)
 	}
@@ -640,11 +633,7 @@ func emulateColorScheme(t *testing.T, ctx context.Context, scheme string) {
 
 func measureChart(t *testing.T, ctx context.Context) chartMetrics {
 	t.Helper()
-	got, err := chromedp.Run(ctx, chromedp.Evaluate[chartMetrics](chartMetricsExpr, chromedp.EvalAwaitPromise))
-	if err != nil {
-		t.Fatalf("measure chart: %v", err)
-	}
-	return got
+	return evalValue[chartMetrics](t, ctx, chartMetricsExpr)
 }
 
 func parseRGB(t *testing.T, value string) [3]float64 {

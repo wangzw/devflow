@@ -483,6 +483,14 @@ func navigate(t testing.TB, ctx context.Context, url string) {
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(url)); err != nil {
 		t.Fatalf("打开 %s 失败：%v", url, err)
 	}
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ready := fmt.Sprintf(`location.href === new URL(%s, location.href).href && document.readyState === "complete"`, strconv.Quote(url))
+	if err := WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
+		return chromedp.Run(ctx, chromedp.Evaluate[bool](ready))
+	}); err != nil {
+		t.Fatalf("等待 %s 加载完成失败：%v", url, err)
+	}
 }
 
 func evaluate[T any](t testing.TB, ctx context.Context, expr string) T {

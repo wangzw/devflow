@@ -159,6 +159,16 @@ func openAppPageAt(t *testing.T, base, location string, opts ...browser.Option) 
 	return ctx, base
 }
 
+// reopenAppPage loads base in a fresh document. Chromium 130 keeps a failed
+// dynamic import in the document's module map, so the module can only be
+// retried after the document is replaced.
+func reopenAppPage(t *testing.T, ctx context.Context, base string) {
+	t.Helper()
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/")); err != nil {
+		t.Fatalf("重新打开页面失败：%v", err)
+	}
+}
+
 func waitAppRequest(t *testing.T, api *scriptedAPI) appRequest {
 	t.Helper()
 	select {
@@ -246,7 +256,10 @@ func waitAppCondition(t *testing.T, ctx context.Context, expr string) {
 	t.Helper()
 	pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if _, err := chromedp.Run(pollCtx, chromedp.Poll[bool](expr, chromedp.WithPollingTimeout(0))); err != nil {
+	err := browser.WaitFor(pollCtx, func(ctx context.Context) (bool, error) {
+		return chromedp.Run(ctx, chromedp.Poll[bool](expr, chromedp.WithPollingTimeout(0)))
+	})
+	if err != nil {
 		t.Fatalf("等待页面条件失败：%v", err)
 	}
 }
@@ -990,18 +1003,13 @@ func serveRecordedPage(t *testing.T, api http.Handler) (string, *methodLog) {
 func waitAppClickNavigation(t *testing.T, ctx context.Context) {
 	t.Helper()
 	const ready = `(() => window.__appClickToken === undefined && document.readyState === "complete" && document.getElementById("status")?.dataset.state === "ok")()`
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		attemptCtx, cancel := context.WithTimeout(ctx, time.Second)
-		readyNow, err := chromedp.Run(attemptCtx, chromedp.Evaluate[bool](ready))
-		cancel()
-		if err == nil && readyNow {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("等待点击后的页面失败：%v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
+		return chromedp.Run(ctx, chromedp.Evaluate[bool](ready))
+	})
+	if err != nil {
+		t.Fatalf("等待点击后的页面失败：%v", err)
 	}
 }
 
@@ -1847,7 +1855,8 @@ func TestAppUnknownProjectThenFailure(t *testing.T) {
 }
 
 // TestAppRenderModuleLoadFailureLogged checks that a failed render module load
-// is reported with console.error while the page stays stale and retries.
+// is reported with console.error while the page stays stale, and that the page
+// renders once the module loads again after reopening.
 func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 	t.Parallel()
 	api := newScriptedAPI()
@@ -1883,11 +1892,10 @@ func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 		t.Errorf("首次模块加载失败时区块出现了 %d 个空标记", n)
 	}
 
-	beforeSettled := appFetch(t, ctx).Settled
-	advanceApp(t, ctx, 5*time.Second)
+	reopenAppPage(t, ctx, base)
 	second := waitAppRequest(t, api)
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:01:00+08:00", ""))
-	waitAppRequestSettled(t, ctx, beforeSettled)
+	waitAppRequestSettled(t, ctx, 0)
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
 	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "模块恢复后的等人处理")
@@ -1896,7 +1904,8 @@ func TestAppRenderModuleLoadFailureLogged(t *testing.T) {
 
 // TestAppTrendModuleLoadFailureRetries checks that a first /trend.js failure
 // makes the page stale before rendering, that render.js keeps rejecting while
-// trend.js is unavailable, and that the next refresh recovers with charts.
+// trend.js is unavailable, and that reopening once trend.js is available
+// recovers with charts.
 func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 	t.Parallel()
 	api := newScriptedAPI()
@@ -1943,12 +1952,11 @@ func TestAppTrendModuleLoadFailureRetries(t *testing.T) {
 	}
 
 	trendFailing.Store(false)
-	beforeSettled := appFetch(t, ctx).Settled
-	advanceApp(t, ctx, 5*time.Second)
+	reopenAppPage(t, ctx, base)
 	second := waitAppRequest(t, api)
 	assertDashboardRequest(t, second, "")
 	replyApp(t, second, http.StatusOK, "application/json", appSampleWithNow(t, "2026-12-17T10:01:00+08:00", ""))
-	waitAppRequestSettled(t, ctx, beforeSettled)
+	waitAppRequestSettled(t, ctx, 0)
 	waitAppState(t, ctx, "ok")
 	waitAppStatusContains(t, ctx, "2026-12-17 10:01:00")
 	assertContains(t, queryText(t, ctx, `#waiting [data-id="1"]`), "要决定", "走势模块恢复后的等人处理")

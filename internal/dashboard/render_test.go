@@ -28,7 +28,12 @@ func openRenderPage(t *testing.T) context.Context {
 		t.Fatalf("打开页面失败：%v", err)
 	}
 	const load = `(async () => { window.__render = (await import("/render.js")).render; return true; })()`
-	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](load, chromedp.EvalAwaitPromise)); err != nil {
+	loadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := browser.Retry(loadCtx, func(ctx context.Context) error {
+		_, err := chromedp.Run(ctx, chromedp.Evaluate[bool](load, chromedp.EvalAwaitPromise))
+		return err
+	}); err != nil {
 		t.Fatalf("加载 render.js 失败：%v", err)
 	}
 	return ctx
@@ -69,7 +74,17 @@ func renderSample(t *testing.T, ctx context.Context, name, project string) {
 
 func evalValue[T any](t *testing.T, ctx context.Context, expr string) T {
 	t.Helper()
-	value, err := chromedp.Run(ctx, chromedp.Evaluate[T](expr, chromedp.EvalAwaitPromise))
+	evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var value T
+	err := browser.Retry(evalCtx, func(ctx context.Context) error {
+		got, err := chromedp.Run(ctx, chromedp.Evaluate[T](expr, chromedp.EvalAwaitPromise))
+		if err != nil {
+			return err
+		}
+		value = got
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("求值 %s 失败：%v", expr, err)
 	}
