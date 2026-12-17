@@ -1,10 +1,9 @@
-package host
+package host_test
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +13,9 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/testkit"
 )
 
 type cliResult struct {
@@ -24,7 +26,7 @@ type cliResult struct {
 
 func cliRun(args ...string) cliResult {
 	var stdout, stderr strings.Builder
-	code := Main(args, &stdout, &stderr)
+	code := host.Main(args, &stdout, &stderr)
 	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
@@ -336,14 +338,8 @@ func TestCLIProjectAddFailures(t *testing.T) {
 	})
 
 	t.Run("service not running exits 1", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("net.Listen: %v", err)
-		}
-		address := ln.Addr().String()
-		if err := ln.Close(); err != nil {
-			t.Fatalf("listener Close: %v", err)
-		}
+		port := testkit.Port(t)
+		address := "127.0.0.1:" + strconv.Itoa(port)
 		configPath := cliTestConfigForAddress(t, address)
 		result := cliRun("project", "add", "/work/example", "--config", configPath)
 		cliTestAssertError(t, result, 1, address, "服务没有运行")
