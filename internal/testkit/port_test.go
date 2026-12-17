@@ -196,7 +196,7 @@ func TestPortCrossProcessUniqueness(t *testing.T) {
 			if err != nil {
 				t.Fatalf("portLockDir: %v", err)
 			}
-			if reserved, ok := reservePort(t, dir, heldPort); ok {
+			if reserved, ok := reservePort(t, dir, heldPort, defaultPortListener); ok {
 				t.Fatalf("helper reserved port %d held by parent process", reserved)
 			}
 		}
@@ -435,7 +435,7 @@ func TestPortLockDirIndependentOfTMPDIR(t *testing.T) {
 			if err != nil {
 				t.Fatalf("portLockDir: %v", err)
 			}
-			if reserved, ok := reservePort(t, dir, heldPort); ok {
+			if reserved, ok := reservePort(t, dir, heldPort, defaultPortListener); ok {
 				t.Fatalf("helper reserved port %d held by parent process", reserved)
 			}
 		}
@@ -590,7 +590,8 @@ func (portTestStubListener) Accept() (net.Conn, error) { return nil, net.ErrClos
 func (portTestStubListener) Close() error              { return nil }
 func (portTestStubListener) Addr() net.Addr            { return &net.TCPAddr{} }
 
-// TestPortSkipsOccupiedPortDoesNotProbeLockedPort checks that the occupied-port search takes the lock before listening on a candidate.
+// TestPortSkipsOccupiedPortDoesNotProbeLockedPort checks that reservePort takes
+// a candidate's lock before probing it with a listener.
 func TestPortSkipsOccupiedPortDoesNotProbeLockedPort(t *testing.T) {
 	expected := testExpectedPortSpans(t)
 	dir, err := portLockDir()
@@ -599,6 +600,7 @@ func TestPortSkipsOccupiedPortDoesNotProbeLockedPort(t *testing.T) {
 	}
 	var lockedPort int
 	var lockFile *os.File
+search:
 	for _, span := range expected {
 		for candidate := span.min; candidate <= span.max; candidate++ {
 			path := filepath.Join(dir, strconv.Itoa(candidate))
@@ -615,12 +617,9 @@ func TestPortSkipsOccupiedPortDoesNotProbeLockedPort(t *testing.T) {
 			if locked {
 				lockedPort = candidate
 				lockFile = f
-				break
+				break search
 			}
 			_ = f.Close()
-		}
-		if lockFile != nil {
-			break
 		}
 	}
 	if lockFile == nil {
@@ -628,22 +627,55 @@ func TestPortSkipsOccupiedPortDoesNotProbeLockedPort(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = lockFile.Close() })
 
-	var probed []int
-	occupied, _, occupiedPort := occupyUnlockedPort(t, expected, func(candidate int) (net.Listener, error) {
-		probed = append(probed, candidate)
+	probedLocked := false
+	if _, ok := reservePort(t, dir, lockedPort, func(int) (net.Listener, error) {
+		probedLocked = true
 		return portTestStubListener{}, nil
-	})
-	if occupied == nil {
-		t.Fatal("could not occupy a port in the allowed range")
+	}); ok {
+		t.Fatalf("reservePort reserved locked port %d", lockedPort)
 	}
-	if occupiedPort == lockedPort {
-		t.Fatalf("occupied port = locked port %d", lockedPort)
+	if probedLocked {
+		t.Fatalf("reservePort probed locked port %d before acquiring its lock", lockedPort)
 	}
-	for _, candidate := range probed {
-		if candidate == lockedPort {
-			t.Fatalf("occupied-port search listened on locked port %d (probed %v)", lockedPort, probed)
+
+	for _, span := range expected {
+		for candidate := span.min; candidate <= span.max; candidate++ {
+			if candidate == lockedPort {
+				continue
+			}
+			probeCalled := false
+			lockHeld := false
+			reserved, ok := reservePort(t, dir, candidate, func(port int) (net.Listener, error) {
+				probeCalled = true
+				path := filepath.Join(dir, strconv.Itoa(port))
+				//nolint:gosec // G304: the lock file path is built from the port lock directory and a port number.
+				f, openErr := os.OpenFile(path, os.O_RDWR, 0)
+				if openErr != nil {
+					t.Fatalf("open held port lock %s: %v", path, openErr)
+					return nil, openErr
+				}
+				defer func() { _ = f.Close() }()
+				held, lockErr := lockPortFile(f)
+				if lockErr != nil {
+					t.Fatalf("probe held port lock %s: %v", path, lockErr)
+					return nil, lockErr
+				}
+				lockHeld = !held
+				return portTestStubListener{}, nil
+			})
+			if !ok {
+				continue
+			}
+			if reserved != candidate || !probeCalled {
+				t.Fatalf("reservePort(%d) = %d, probe called %v; want reserved candidate after probe", candidate, reserved, probeCalled)
+			}
+			if !lockHeld {
+				t.Fatalf("reservePort probed port %d without holding its lock", candidate)
+			}
+			return
 		}
 	}
+	t.Fatalf("could not reserve an unlocked port in %s", formatPortSpans(expected))
 }
 
 // TestPortLockReleasedAfterTest checks that a port's lock file can be locked

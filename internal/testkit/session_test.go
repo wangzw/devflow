@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ const (
 	sessionTestRetryInterval      = 25 * time.Millisecond
 	sessionTestRefusedCallTimeout = 2 * time.Second
 	competingSessionPortEnv       = "DEVFLOW_TESTKIT_COMPETING_SESSION_PORT"
+	restartableListenerLeakEnv    = "DEVFLOW_TESTKIT_RESTARTABLE_LEAK_CHECK"
 	sessionTestStartAttempts      = 5
 )
 
@@ -130,6 +132,7 @@ func (s *sessionTestMCP) startRestartable(t testing.TB) *httptest.Server {
 	}
 	assertSessionTestNonEphemeralPort(t, listener.Addr().String())
 	srv := httptest.NewUnstartedServer(s.handler())
+	_ = srv.Listener.Close()
 	srv.Listener = listener
 	srv.Start()
 	t.Cleanup(srv.Close)
@@ -1023,6 +1026,58 @@ func TestFakeSessionRestartsWithCompetingListener(t *testing.T) {
 			t.Fatalf("child test output does not contain %q:\n%s", want, out)
 		}
 	}
+}
+
+// TestFakeSessionStartRestartableClosesDefaultListener checks that
+// startRestartable does not leave httptest's initial listener open.
+func TestFakeSessionStartRestartableClosesDefaultListener(t *testing.T) {
+	if os.Getenv(restartableListenerLeakEnv) == "1" {
+		checkStartRestartableListenerLeak(t)
+		return
+	}
+	t.Parallel()
+	runTestkitChildTest(t, "^TestFakeSessionStartRestartableClosesDefaultListener$", restartableListenerLeakEnv+"=1")
+}
+
+func checkStartRestartableListenerLeak(t *testing.T) {
+	t.Helper()
+	oldGC := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(oldGC)
+	runtime.GC()
+	before := sessionTestOpenSocketCount(t)
+	for i := range 3 {
+		t.Run(fmt.Sprintf("restart-%d", i), func(t *testing.T) {
+			state := &sessionTestMCP{}
+			state.add("test.ping", nil, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return sessionTestText(`{"pong":true}`), nil
+			})
+			_ = state.startRestartable(t)
+		})
+	}
+	after := sessionTestOpenSocketCount(t)
+	if after != before {
+		t.Fatalf("open socket descriptors before %d, after %d; restart servers leaked listeners", before, after)
+	}
+}
+
+func sessionTestOpenSocketCount(t testing.TB) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skipf("testkit test: reading open socket descriptors: %v", err)
+		return 0
+	}
+	count := 0
+	for _, entry := range entries {
+		target, linkErr := os.Readlink("/proc/self/fd/" + entry.Name())
+		if linkErr != nil {
+			continue
+		}
+		if strings.HasPrefix(target, "socket:[") {
+			count++
+		}
+	}
+	return count
 }
 
 // TestFakeSessionReconnectsAfterRestart checks that the same FakeSession calls

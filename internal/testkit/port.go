@@ -221,12 +221,18 @@ func portFrom(t testing.TB, spans []portSpan, start int) int {
 	total := totalSpanPorts(spans)
 	for offset := range total {
 		port := portAt(spans, (start+offset)%total)
-		if reserved, ok := reservePort(t, dir, port); ok {
+		if reserved, ok := reservePort(t, dir, port, defaultPortListener); ok {
 			return reserved
 		}
 	}
 	t.Fatalf("testkit: no free port in %s", formatPortSpans(spans))
 	return 0
+}
+
+type portListener func(port int) (net.Listener, error)
+
+func defaultPortListener(port int) (net.Listener, error) {
+	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 }
 
 func randomPortStart(total int) (int, error) {
@@ -245,7 +251,7 @@ func portLockDir() (string, error) {
 	return dir, nil
 }
 
-func reservePort(t testing.TB, dir string, port int) (int, bool) {
+func reservePort(t testing.TB, dir string, port int, listen portListener) (int, bool) {
 	t.Helper()
 	path := filepath.Join(dir, strconv.Itoa(port))
 	//nolint:gosec // G304: the lock file path is built from the fixed port lock directory and a port number.
@@ -264,7 +270,7 @@ func reservePort(t testing.TB, dir string, port int) (int, bool) {
 		_ = f.Close()
 		return 0, false
 	}
-	ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	ln, err := listen(port)
 	if err != nil {
 		_ = f.Close()
 		return 0, false
