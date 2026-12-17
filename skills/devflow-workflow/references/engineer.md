@@ -152,7 +152,7 @@ flowchart TB
 
 ### 等合并段的结果
 
-`train.watch` 用进度通知推送事件，叫不醒空闲的会话，所以派一个后台 agent 等：
+merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events` 的等待需要调用方，两种方式都叫不醒空闲的会话，所以派一个后台 agent 等：
 
 - 提示词里给出目标分支、合并段编号和开始的位置，也就是提交时返回的 `cursor`。要求它反复调用 `train.events`，`since` 写上一次返回的 `next_cursor`，`wait` 写 30 秒，直到这个合并段落地、失败或作废，再交回结果和最后的位置。它不调用 `train.retry`、`train.accept` 或 `train.cancel`，怎样处理由主会话定。
 - 同一个目标分支上的几个合并段可以由一个 agent 等。
