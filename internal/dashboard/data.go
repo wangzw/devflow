@@ -699,17 +699,24 @@ func (d *dataRead) buildDecisions() (wireSlice[decisionEntry], error) {
 		if err != nil {
 			return nil, err
 		}
+		var correctedAt *time.Time
+		if !decision.CorrectedAt.IsZero() {
+			local := clock.Local(decision.CorrectedAt)
+			correctedAt = &local
+		}
 		entries = append(entries, decisionEntry{
-			Project:  d.projectNames[decision.Project],
-			ID:       decision.ID,
-			Question: decision.Question,
-			Options:  dataStrings(decision.Options),
-			Choice:   decision.Choice,
-			Reason:   decision.Reason,
-			Undo:     decision.Undo,
-			By:       d.sessionName(decision.By),
-			At:       clock.Local(decision.At),
-			Item:     item,
+			Project:     d.projectNames[decision.Project],
+			ID:          decision.ID,
+			Source:      decision.Source,
+			Question:    decision.Question,
+			Options:     dataStrings(decision.Options),
+			Choice:      decision.Choice,
+			Reason:      decision.Reason,
+			Undo:        decision.Undo,
+			By:          d.sessionName(decision.By),
+			At:          clock.Local(decision.At),
+			CorrectedAt: correctedAt,
+			Item:        item,
 		})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {

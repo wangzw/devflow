@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"reflect"
@@ -1825,6 +1826,154 @@ func TestDataFinishedAndDecisions(t *testing.T) {
 		if !filter.Since.Equal(sevenDaysAgo) {
 			t.Errorf("decision filter Since = %v, want %v", filter.Since, sevenDaysAgo)
 		}
+	}
+}
+
+// TestDataDecisionSourceAndCorrection checks that decisions carry their source
+// and correction time, with uncorrected decisions left null and corrected ones
+// converted to local time.
+func TestDataDecisionSourceAndCorrection(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{app, other})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.items = []ledger.Item{{
+		ID: 109, Project: app.ID, Kind: ledger.KindUnit, Title: "Same time one", Issue: 109,
+		Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
+		StatusAt: dataNow.Add(-24 * time.Hour), Ended: true, EndedAt: dataNow.Add(-24 * time.Hour),
+	}}
+	correctedAt := time.Date(2026, 12, 17, 8, 45, 0, 0, time.UTC)
+	f.led.decisions = []ledger.Decision{
+		{
+			ID: 10, Project: app.ID, Item: 109, Question: "Session decision",
+			Options: []string{"A", "B"}, Choice: "A", Reason: "R", Undo: "U",
+			By: 1, At: dataNow.Add(-2 * time.Hour), Source: "session",
+		},
+		{
+			ID: 11, Project: app.ID, Question: "User decision",
+			Choice: "B", By: 2, At: dataNow.Add(-time.Hour),
+			Source: "user", CorrectedAt: correctedAt,
+		},
+		{
+			ID: 12, Project: other.ID, Question: "Other decision",
+			By: 0, At: dataNow.Add(-90 * time.Minute), Source: "session",
+		},
+	}
+
+	resp := f.readOK(t, "")
+	if len(resp.Decisions) != 3 {
+		t.Fatalf("decisions = %+v", resp.Decisions)
+	}
+	wantOrder := []ledger.DecisionID{11, 12, 10}
+	for i, id := range wantOrder {
+		if resp.Decisions[i].ID != id {
+			t.Errorf("decisions[%d].ID = %d, want %d", i, resp.Decisions[i].ID, id)
+		}
+	}
+	byID := make(map[ledger.DecisionID]decisionEntry, len(resp.Decisions))
+	for _, entry := range resp.Decisions {
+		byID[entry.ID] = entry
+	}
+
+	sessionDecision := byID[10]
+	if sessionDecision.Source != "session" || sessionDecision.CorrectedAt != nil {
+		t.Errorf("decision 10 source/correction = %q/%v, want session/nil", sessionDecision.Source, sessionDecision.CorrectedAt)
+	}
+	if sessionDecision.Choice != "A" || sessionDecision.Reason != "R" || sessionDecision.Undo != "U" || sessionDecision.By != "architect" {
+		t.Errorf("decision 10 = %+v", sessionDecision)
+	}
+	dataAssertStrings(t, "decision 10 options", sessionDecision.Options, []string{"A", "B"})
+	dataAssertTime(t, "decision 10 at", sessionDecision.At, dataNow.Add(-2*time.Hour))
+	if sessionDecision.Item == nil {
+		t.Fatal("decision 10 item = nil")
+	}
+	dataAssertItem(t, "decision 10 item", *sessionDecision.Item, itemView{
+		ID: 109, Kind: ledger.KindUnit, Title: "Same time one", Issue: dataStrPtr("example/app#109"), Status: "Landed",
+	})
+
+	userDecision := byID[11]
+	if userDecision.Source != "user" || userDecision.Choice != "B" || userDecision.By != "engineer" {
+		t.Errorf("decision 11 = %+v", userDecision)
+	}
+	if userDecision.Options == nil || len(userDecision.Options) != 0 {
+		t.Errorf("decision 11 options = %#v, want empty non-nil", userDecision.Options)
+	}
+	if userDecision.Reason != "" || userDecision.Undo != "" || userDecision.Item != nil {
+		t.Errorf("decision 11 = %+v, want empty reason and undo and nil item", userDecision)
+	}
+	dataAssertPtrTime(t, "decision 11 corrected_at", userDecision.CorrectedAt, correctedAt)
+	dataAssertTime(t, "decision 11 at", userDecision.At, dataNow.Add(-time.Hour))
+
+	otherDecision := byID[12]
+	if otherDecision.Source != "session" || otherDecision.By != "service" || otherDecision.CorrectedAt != nil {
+		t.Errorf("decision 12 = %+v", otherDecision)
+	}
+	dataAssertTime(t, "decision 12 at", otherDecision.At, dataNow.Add(-90*time.Minute))
+
+	one := f.readOK(t, "example/app")
+	if len(one.Decisions) != 2 || one.Decisions[0].ID != 11 || one.Decisions[1].ID != 10 {
+		t.Fatalf("example/app decisions = %+v, want [11 10]", one.Decisions)
+	}
+
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
+	}
+	var raw struct {
+		Decisions []struct {
+			ID          ledger.DecisionID `json:"id"`
+			Source      string            `json:"source"`
+			Options     json.RawMessage   `json:"options"`
+			Reason      string            `json:"reason"`
+			Undo        string            `json:"undo"`
+			By          string            `json:"by"`
+			CorrectedAt json.RawMessage   `json:"corrected_at"`
+		} `json:"decisions"`
+	}
+	if err := json.Unmarshal(encoded, &raw); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(raw.Decisions) != 3 {
+		t.Fatalf("raw decisions = %d, want 3", len(raw.Decisions))
+	}
+	rawByID := make(map[ledger.DecisionID]int, len(raw.Decisions))
+	for i, entry := range raw.Decisions {
+		rawByID[entry.ID] = i
+	}
+	rawSession := raw.Decisions[rawByID[10]]
+	if string(rawSession.CorrectedAt) != "null" {
+		t.Errorf("decision 10 corrected_at JSON = %s, want null", rawSession.CorrectedAt)
+	}
+	if rawSession.Source != "session" || rawSession.By != "architect" ||
+		rawSession.Reason != "R" || rawSession.Undo != "U" {
+		t.Errorf("decision 10 raw = %+v", rawSession)
+	}
+	if string(rawSession.Options) != `["A","B"]` {
+		t.Errorf("decision 10 options JSON = %s, want [\"A\",\"B\"]", rawSession.Options)
+	}
+	rawUser := raw.Decisions[rawByID[11]]
+	var correctedText string
+	if err := json.Unmarshal(rawUser.CorrectedAt, &correctedText); err != nil {
+		t.Fatalf("unmarshal corrected_at: %v", err)
+	}
+	wantCorrected := clock.Local(correctedAt).Format(time.RFC3339)
+	if correctedText != wantCorrected {
+		t.Errorf("decision 11 corrected_at JSON = %q, want %q", correctedText, wantCorrected)
+	}
+	if rawUser.Source != "user" || rawUser.By != "engineer" || rawUser.Reason != "" || rawUser.Undo != "" {
+		t.Errorf("decision 11 raw = %+v", rawUser)
+	}
+	if string(rawUser.Options) != "[]" {
+		t.Errorf("decision 11 options JSON = %s, want []", rawUser.Options)
+	}
+	rawOther := raw.Decisions[rawByID[12]]
+	if string(rawOther.CorrectedAt) != "null" {
+		t.Errorf("decision 12 corrected_at JSON = %s, want null", rawOther.CorrectedAt)
 	}
 }
 
