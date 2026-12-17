@@ -1,0 +1,676 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/vislake/speed/pkg/config"
+	cfgjson "github.com/vislake/speed/pkg/config/format/json"
+	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/db/sqlite"
+	speedlog "github.com/vislake/speed/pkg/log"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+	"github.com/wangzw/devflow/internal/worker"
+)
+
+type columnInfo struct {
+	NotNull int
+	PK      int
+}
+
+func readColumns(t *testing.T, handle *gorm.DB, table string) map[string]columnInfo {
+	t.Helper()
+	var rows []struct {
+		Name    string
+		NotNull int `gorm:"column:not_null"`
+		PK      int `gorm:"column:pk"`
+	}
+	if err := handle.Raw(`SELECT name, "notnull" AS not_null, pk FROM pragma_table_info(?)`, table).Scan(&rows).Error; err != nil {
+		t.Fatalf("read columns of %s: %v", table, err)
+	}
+	out := make(map[string]columnInfo, len(rows))
+	for _, row := range rows {
+		out[row.Name] = columnInfo{NotNull: row.NotNull, PK: row.PK}
+	}
+	return out
+}
+
+func notificationNumbers(t *testing.T, handle *gorm.DB) []int64 {
+	t.Helper()
+	var rows []struct {
+		Number int64
+	}
+	if err := handle.Raw("SELECT number FROM notifications ORDER BY number").Scan(&rows).Error; err != nil {
+		t.Fatalf("read notification numbers: %v", err)
+	}
+	out := make([]int64, len(rows))
+	for i, row := range rows {
+		out[i] = row.Number
+	}
+	return out
+}
+
+// TestMigrationCreatesTables checks that the notify migration creates the three
+// tables with their constraints, non-reused numbers, recipient cascade and
+// allowed position streams.
+func TestMigrationCreatesTables(t *testing.T) {
+	t.Parallel()
+	handle := dbtest.Open(t, Module(Options{}))
+	db := handle.WithContext(t.Context())
+
+	for _, table := range []string{"notifications", "notification_recipients", "notify_positions"} {
+		if !db.Migrator().HasTable(table) {
+			t.Errorf("table %q was not created", table)
+		}
+	}
+
+	notifications := readColumns(t, db, "notifications")
+	if len(notifications) != 8 {
+		t.Errorf("notifications has %d columns, want 8: %v", len(notifications), notifications)
+	}
+	if got := notifications["number"].PK; got != 1 {
+		t.Errorf("notifications.number pk = %d, want 1", got)
+	}
+	for _, name := range []string{"project_id", "item_id", "event", "at", "text", "data", "created_at"} {
+		col, ok := notifications[name]
+		if !ok {
+			t.Errorf("notifications has no column %q", name)
+			continue
+		}
+		if col.NotNull != 1 {
+			t.Errorf("notifications.%s notnull = %d, want 1", name, col.NotNull)
+		}
+	}
+
+	recipients := readColumns(t, db, "notification_recipients")
+	if len(recipients) != 2 {
+		t.Errorf("notification_recipients has %d columns, want 2: %v", len(recipients), recipients)
+	}
+	if got := recipients["session_id"].PK; got != 1 {
+		t.Errorf("notification_recipients.session_id pk = %d, want 1", got)
+	}
+	if got := recipients["number"].PK; got != 2 {
+		t.Errorf("notification_recipients.number pk = %d, want 2", got)
+	}
+	for _, name := range []string{"session_id", "number"} {
+		if got := recipients[name].NotNull; got != 1 {
+			t.Errorf("notification_recipients.%s notnull = %d, want 1", name, got)
+		}
+	}
+
+	positions := readColumns(t, db, "notify_positions")
+	if len(positions) != 2 {
+		t.Errorf("notify_positions has %d columns, want 2: %v", len(positions), positions)
+	}
+	if got := positions["stream"].PK; got != 1 {
+		t.Errorf("notify_positions.stream pk = %d, want 1", got)
+	}
+	for _, name := range []string{"stream", "seq"} {
+		if got := positions[name].NotNull; got != 1 {
+			t.Errorf("notify_positions.%s notnull = %d, want 1", name, got)
+		}
+	}
+
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	insertNotification := func() error {
+		return db.Exec("INSERT INTO notifications (event, at, text, data, created_at) VALUES (?, ?, ?, ?, ?)",
+			"anomaly", at, "hello", `{"anomalies":[1]}`, at).Error
+	}
+	for i := 0; i < 2; i++ {
+		if err := insertNotification(); err != nil {
+			t.Fatalf("insert notification %d: %v", i+1, err)
+		}
+	}
+	if got := notificationNumbers(t, db); !slices.Equal(got, []int64{1, 2}) {
+		t.Fatalf("notification numbers = %v, want [1 2]", got)
+	}
+
+	var first struct {
+		Number    int64 `gorm:"column:number"`
+		ProjectID int64 `gorm:"column:project_id"`
+		ItemID    int64 `gorm:"column:item_id"`
+	}
+	if err := db.Raw("SELECT number, project_id, item_id FROM notifications WHERE number = ?", 1).Scan(&first).Error; err != nil {
+		t.Fatalf("read first notification: %v", err)
+	}
+	if first.ProjectID != 0 || first.ItemID != 0 {
+		t.Errorf("first notification project_id, item_id = %d, %d, want 0, 0", first.ProjectID, first.ItemID)
+	}
+
+	if err := db.Exec("INSERT INTO notifications (at, text, data, created_at) VALUES (?, ?, ?, ?)", at, "x", "{}", at).Error; err == nil {
+		t.Error("inserting a notification without event succeeded")
+	}
+
+	if err := db.Exec("INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)", 5, 2).Error; err != nil {
+		t.Fatalf("insert first recipient: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)", 6, 2).Error; err != nil {
+		t.Fatalf("insert second recipient: %v", err)
+	}
+	if err := db.Exec("INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)", 5, 2).Error; err == nil {
+		t.Error("inserting a duplicate recipient succeeded")
+	}
+	if err := db.Exec("INSERT INTO notification_recipients (session_id, number) VALUES (?, ?)", 7, 999).Error; err == nil {
+		t.Error("inserting a recipient for a missing notification succeeded")
+	}
+	var recipientCount int
+	if err := db.Raw("SELECT count(*) FROM notification_recipients").Scan(&recipientCount).Error; err != nil {
+		t.Fatalf("count recipients: %v", err)
+	}
+	if recipientCount != 2 {
+		t.Errorf("recipient count = %d, want 2", recipientCount)
+	}
+	if err := db.Exec("DELETE FROM notifications WHERE number = ?", 2).Error; err != nil {
+		t.Fatalf("delete notification 2: %v", err)
+	}
+	if err := db.Raw("SELECT count(*) FROM notification_recipients").Scan(&recipientCount).Error; err != nil {
+		t.Fatalf("count recipients after delete: %v", err)
+	}
+	if recipientCount != 0 {
+		t.Errorf("recipient count after deleting notification 2 = %d, want 0", recipientCount)
+	}
+	if err := insertNotification(); err != nil {
+		t.Fatalf("insert notification after delete: %v", err)
+	}
+	if got := notificationNumbers(t, db); !slices.Equal(got, []int64{1, 3}) {
+		t.Errorf("notification numbers after delete and insert = %v, want [1 3]", got)
+	}
+
+	var positionCount int
+	if err := db.Raw("SELECT count(*) FROM notify_positions").Scan(&positionCount).Error; err != nil {
+		t.Fatalf("count positions: %v", err)
+	}
+	if positionCount != 0 {
+		t.Errorf("initial notify_positions count = %d, want 0", positionCount)
+	}
+	if err := db.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "other", 1).Error; err == nil {
+		t.Error("inserting an unknown position stream succeeded")
+	}
+	if err := db.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, NULL)", "ledger").Error; err == nil {
+		t.Error("inserting a null position seq succeeded")
+	}
+	for _, row := range []struct {
+		stream string
+		seq    int64
+	}{{"ledger", 10}, {"external", 20}} {
+		if err := db.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", row.stream, row.seq).Error; err != nil {
+			t.Fatalf("insert position %s: %v", row.stream, err)
+		}
+	}
+	if err := db.Exec("INSERT INTO notify_positions (stream, seq) VALUES (?, ?)", "ledger", 99).Error; err == nil {
+		t.Error("inserting a duplicate position stream succeeded")
+	}
+	if err := db.Raw("SELECT count(*) FROM notify_positions").Scan(&positionCount).Error; err != nil {
+		t.Fatalf("count positions after failures: %v", err)
+	}
+	if positionCount != 2 {
+		t.Errorf("notify_positions count after failed inserts = %d, want 2", positionCount)
+	}
+}
+
+// TestMigrationRecipientNumberIndex checks that looking up recipient rows by
+// notification number searches an index on number instead of scanning the table.
+func TestMigrationRecipientNumberIndex(t *testing.T) {
+	t.Parallel()
+	handle := dbtest.Open(t, Module(Options{}))
+	db := handle.WithContext(t.Context())
+
+	rows, err := db.Raw("EXPLAIN QUERY PLAN SELECT session_id FROM notification_recipients WHERE number = ?", 1).Rows()
+	if err != nil {
+		t.Fatalf("explain recipient lookup: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := rows.Close(); err != nil {
+			t.Errorf("close plan rows: %v", err)
+		}
+	})
+	var plans []string
+	for rows.Next() {
+		var (
+			id, parent, notUsed int
+			detail              string
+		)
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("scan query plan: %v", err)
+		}
+		plans = append(plans, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read query plan: %v", err)
+	}
+	plan := strings.Join(plans, "\n")
+	if plan == "" {
+		t.Fatal("EXPLAIN QUERY PLAN returned no rows")
+	}
+	if strings.Contains(plan, "SCAN notification_recipients") {
+		t.Errorf("recipient lookup scans the table: %s", plan)
+	}
+	if !strings.Contains(plan, "SEARCH notification_recipients USING") || !strings.Contains(plan, "number") {
+		t.Errorf("recipient lookup plan = %q, want a SEARCH using an index on number", plan)
+	}
+}
+
+type testDefaultsDocument struct {
+	body []byte
+}
+
+func (d testDefaultsDocument) Format() string { return "json" }
+func (d testDefaultsDocument) Data() []byte   { return d.body }
+
+func testDefaultsModule(t *testing.T, dsn string) core.Module {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"db.sqlite": map[string]any{"dsn": dsn},
+	})
+	if err != nil {
+		t.Fatalf("marshal config defaults: %v", err)
+	}
+	return core.Module{
+		Name:      "test-defaults",
+		Resources: []any{testDefaultsDocument{body: body}},
+	}
+}
+
+func testProviderModule(name string, token any, instance any) core.Module {
+	return core.Module{
+		Name:     name,
+		Provides: []core.Provision{{Token: token}},
+		New: func(context.Context, *core.Registry) (any, error) {
+			return instance, nil
+		},
+	}
+}
+
+type fakeDatabase struct {
+	db.Database
+	handle *gorm.DB
+}
+
+func (f *fakeDatabase) DB() *gorm.DB { return f.handle }
+
+// TestModuleLifecycle checks that the notify module starts and stops through
+// the real speed registry and SQLite module, resolves both capabilities, and
+// reports a running background worker as busy until it has returned.
+func TestModuleLifecycle(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+	dsn := dbtx.DSN(filepath.Join(t.TempDir(), "state.db"))
+	ext := &fakeExternal{}
+	sess := &fakeSession{}
+	led := &fakeLedger{}
+
+	runStarted := make(chan struct{})
+	runReturned := make(chan struct{})
+	var startedOnce, returnedOnce sync.Once
+	loop := worker.New(clk, worker.Options{Name: "test-background"}, func(ctx context.Context) error {
+		startedOnce.Do(func() { close(runStarted) })
+		<-ctx.Done()
+		returnedOnce.Do(func() { close(runReturned) })
+		return nil
+	})
+
+	mod := Module(Options{Clock: clk, Retention: 2 * time.Hour})
+	originalStart := mod.Start
+	mod.Start = func(ctx context.Context, reg *core.Registry, instance any) error {
+		m, ok := instance.(*module)
+		if !ok || m == nil {
+			return fmt.Errorf("notify: test Start wrapper received %T", instance)
+		}
+		m.background = append(m.background, loop)
+		return originalStart(ctx, reg, instance)
+	}
+
+	reg := core.New()
+	reg.Register(config.Module())
+	reg.Register(cfgjson.Module())
+	reg.Register(sqlite.Module())
+	reg.Register(testDefaultsModule(t, dsn))
+	reg.Register(testProviderModule("test-external", (*external.Service)(nil), ext))
+	reg.Register(testProviderModule("test-session", (*session.Service)(nil), sess))
+	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), led))
+	reg.Register(mod)
+
+	reader, err := config.Load(t.Context(), reg, nil)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	reg.Supply(reader, config.ModuleName)
+
+	var (
+		service Service
+		idler   worker.Idler
+		m       *module
+	)
+	err = reg.Drive(t.Context(), core.Drive{
+		Depth: core.StageStart,
+		Participants: []string{
+			sqlite.ModuleName, ModuleName,
+			"test-external", "test-session", "test-ledger",
+		},
+		Action: func(_ context.Context, reg *core.Registry) error {
+			var resolveErr error
+			service, resolveErr = core.Resolve[Service](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			idler, resolveErr = core.Resolve[worker.Idler](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			got, ok := service.(*module)
+			if !ok || got == nil {
+				return fmt.Errorf("resolved Service is %T, want *module", service)
+			}
+			m = got
+			<-runStarted
+			if idler.Idle() {
+				return fmt.Errorf("Idle is true while the background worker is running")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Drive: %v", err)
+	}
+
+	select {
+	case <-runReturned:
+	default:
+		t.Fatal("background worker has not returned after Stop")
+	}
+	gotIdler, ok := idler.(*module)
+	if !ok || gotIdler != m {
+		t.Fatalf("resolved Idler is %T, want the module instance", idler)
+	}
+	if m.clock != clk {
+		t.Errorf("module clock = %T, want the injected clock", m.clock)
+	}
+	if m.retention != 2*time.Hour {
+		t.Errorf("module retention = %v, want %v", m.retention, 2*time.Hour)
+	}
+	if m.db == nil {
+		t.Error("module db handle is nil")
+	}
+	if m.external != ext || m.session != sess || m.ledger != led {
+		t.Errorf("module lower services = %T, %T, %T, want the injected fakes", m.external, m.session, m.ledger)
+	}
+	if m.logger != slog.Default() {
+		t.Errorf("module logger = %p, want slog.Default() %p", m.logger, slog.Default())
+	}
+	if len(m.background) != 1 || m.background[0] != loop {
+		t.Errorf("module background has %d items, want the injected worker", len(m.background))
+	}
+	if m.wakeWaiters == nil {
+		t.Error("module wakeWaiters is nil")
+	} else {
+		m.wakeWaiters()
+	}
+	if m.Watching(123) {
+		t.Error("Watching returned true before waiters are implemented")
+	}
+	if !m.Idle() {
+		t.Error("module is not idle after Stop")
+	}
+	m.Stop()
+	if !m.Idle() {
+		t.Error("module is not idle after a repeated Stop")
+	}
+}
+
+type backgroundCallLog struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (l *backgroundCallLog) add(call string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, call)
+}
+
+func (l *backgroundCallLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.calls)
+}
+
+type recordingBackground struct {
+	log  *backgroundCallLog
+	name string
+
+	mu   sync.Mutex
+	idle bool
+	ctx  context.Context
+}
+
+func (b *recordingBackground) Idle() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.idle
+}
+
+func (b *recordingBackground) setIdle(idle bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.idle = idle
+}
+
+func (b *recordingBackground) Start(ctx context.Context) {
+	b.mu.Lock()
+	b.ctx = ctx
+	b.mu.Unlock()
+	b.log.add(b.name + ":start")
+}
+
+func (b *recordingBackground) Stop() {
+	b.log.add(b.name + ":stop")
+}
+
+func (b *recordingBackground) startedContext() context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ctx
+}
+
+// TestModuleBackground checks background start and stop order, logger
+// propagation, Idle aggregation and Stop before or after Start.
+func TestModuleBackground(t *testing.T) {
+	t.Parallel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	calls := &backgroundCallLog{}
+	a := &recordingBackground{log: calls, name: "a", idle: true}
+	b := &recordingBackground{log: calls, name: "b", idle: true}
+	m := &module{logger: logger, background: []background{a, b}}
+
+	if !m.Idle() {
+		t.Error("Idle is false while all background items are idle")
+	}
+	a.setIdle(false)
+	if m.Idle() {
+		t.Error("Idle is true while one background item is not idle")
+	}
+	a.setIdle(true)
+	if !m.Idle() {
+		t.Error("Idle is false after all background items became idle")
+	}
+
+	m.Start(t.Context())
+	if got := speedlog.FromContext(a.startedContext()); got != logger {
+		t.Errorf("background a received logger %p, want %p", got, logger)
+	}
+	if got := speedlog.FromContext(b.startedContext()); got != logger {
+		t.Errorf("background b received logger %p, want %p", got, logger)
+	}
+	if got, want := calls.snapshot(), []string{"a:start", "b:start"}; !slices.Equal(got, want) {
+		t.Errorf("start calls = %v, want %v", got, want)
+	}
+	m.Stop()
+	if got, want := calls.snapshot(), []string{"a:start", "b:start", "b:stop", "a:stop"}; !slices.Equal(got, want) {
+		t.Errorf("stop calls = %v, want reverse startup order %v", got, want)
+	}
+	m.Stop()
+
+	unstartedLoop := worker.New(testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)),
+		worker.Options{Name: "unstarted"}, func(context.Context) error { return nil })
+	unstarted := &module{logger: logger, background: []background{unstartedLoop}}
+	unstarted.Stop()
+	unstarted.Stop()
+	if !unstarted.Idle() {
+		t.Error("module with a never-started worker is not idle after Stop")
+	}
+}
+
+type testLogProvider struct {
+	mu     sync.Mutex
+	named  []string
+	logger *slog.Logger
+}
+
+func (p *testLogProvider) Named(name string) *slog.Logger {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.named = append(p.named, name)
+	return p.logger
+}
+
+func (p *testLogProvider) Redaction() speedlog.Redaction { return testRedaction{} }
+
+func (p *testLogProvider) names() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.named)
+}
+
+type testRedaction struct{}
+
+func (testRedaction) AddKeys(...string) {}
+
+func (testRedaction) AddPattern(string, speedlog.Matcher) {}
+
+// TestModuleNamedLogger checks that an assembled log capability names the
+// module logger after notify.
+func TestModuleNamedLogger(t *testing.T) {
+	t.Parallel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	provider := &testLogProvider{logger: logger}
+	clk := testclock.New(time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC))
+
+	reg := core.New()
+	reg.Register(testProviderModule("test-log", (*speedlog.Logger)(nil), provider))
+	reg.Register(testProviderModule("test-db", (*db.Database)(nil), &fakeDatabase{}))
+	reg.Register(testProviderModule("test-external", (*external.Service)(nil), &fakeExternal{}))
+	reg.Register(testProviderModule("test-session", (*session.Service)(nil), &fakeSession{}))
+	reg.Register(testProviderModule("test-ledger", (*ledger.Service)(nil), &fakeLedger{}))
+	reg.Register(Module(Options{Clock: clk, Retention: time.Hour}))
+
+	var m *module
+	err := reg.Drive(t.Context(), core.Drive{
+		Depth: core.StageStart,
+		Participants: []string{
+			ModuleName, "test-log", "test-db",
+			"test-external", "test-session", "test-ledger",
+		},
+		Action: func(_ context.Context, reg *core.Registry) error {
+			service, resolveErr := core.Resolve[Service](reg)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			got, ok := service.(*module)
+			if !ok || got == nil {
+				return fmt.Errorf("resolved Service is %T, want *module", service)
+			}
+			m = got
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Drive: %v", err)
+	}
+	if got, want := provider.names(), []string{ModuleName}; !slices.Equal(got, want) {
+		t.Errorf("logger Named calls = %v, want %v", got, want)
+	}
+	if m.logger != logger {
+		t.Errorf("module logger = %p, want provider logger %p", m.logger, logger)
+	}
+}
+
+// TestModuleStoredData checks the stored notice fields and the JSON shape of
+// stored data.
+func TestModuleStoredData(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	notice := storedNotice{
+		Number:    1,
+		ProjectID: external.ProjectID(2),
+		ItemID:    ledger.ItemID(3),
+		Event:     "anomaly",
+		At:        at,
+		Text:      "text",
+		Data:      `{"anomalies":[7]}`,
+		CreatedAt: at,
+	}
+	if notice.Number != 1 || notice.ProjectID != 2 || notice.ItemID != 3 ||
+		notice.Event != "anomaly" || !notice.At.Equal(at) || notice.Text != "text" ||
+		notice.Data != `{"anomalies":[7]}` || !notice.CreatedAt.Equal(at) {
+		t.Fatalf("storedNotice fields = %+v", notice)
+	}
+
+	cases := []struct {
+		name string
+		data storedData
+		want string
+	}{
+		{
+			name: "empty",
+			data: storedData{},
+			want: `{}`,
+		},
+		{
+			name: "project item and anomalies",
+			data: storedData{
+				Project: "example/app",
+				Item: &storedItem{
+					Kind:   ledger.KindUnit,
+					Title:  "配置截断时用默认值",
+					Issue:  "example/app#41",
+					Status: "已落地",
+				},
+				Anomalies: []int64{7, 9},
+			},
+			want: `{"project":"example/app","item":{"kind":"unit","title":"配置截断时用默认值","issue":"example/app#41","status":"已落地"},"anomalies":[7,9]}`,
+		},
+		{
+			name: "item without issue",
+			data: storedData{Item: &storedItem{Kind: ledger.KindTask, Title: "任务", Status: "已建立"}},
+			want: `{"item":{"kind":"task","title":"任务","status":"已建立"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(tc.data)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			if got := string(body); got != tc.want {
+				t.Errorf("json = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

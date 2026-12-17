@@ -1,0 +1,122 @@
+package notify
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"time"
+
+	"github.com/vislake/speed/pkg/core"
+	"github.com/vislake/speed/pkg/db"
+	"github.com/vislake/speed/pkg/log"
+
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/worker"
+)
+
+// ModuleName is the name of the notify module in the speed registry.
+const ModuleName = "notify"
+
+// Options configures the notify module.
+type Options struct {
+	// Clock reads the current time.
+	Clock clock.Clock
+	// Retention is how long notifications are kept before deletion.
+	Retention time.Duration
+}
+
+//go:embed migrations
+var migrationFiles embed.FS
+
+var (
+	_ Service      = (*module)(nil)
+	_ worker.Idler = (*module)(nil)
+	_ background   = (*worker.Loop)(nil)
+)
+
+// Module returns the speed module descriptor for notify.
+func Module(o Options) core.Module {
+	return core.Module{
+		Name: ModuleName,
+		Requires: []core.Requirement{
+			{Token: (*db.Database)(nil)},
+			{Token: (*external.Service)(nil)},
+			{Token: (*session.Service)(nil)},
+			{Token: (*ledger.Service)(nil)},
+			{Token: (*log.Logger)(nil), Optional: true},
+		},
+		Provides: []core.Provision{
+			{Token: (*Service)(nil)},
+			{Token: (*worker.Idler)(nil)},
+		},
+		Resources: []any{db.Migrations{FS: migrationFS()}},
+		New: func(_ context.Context, reg *core.Registry) (any, error) {
+			return newModule(o, reg)
+		},
+		Start: func(ctx context.Context, _ *core.Registry, instance any) error {
+			m, ok := instance.(*module)
+			if !ok || m == nil {
+				return fmt.Errorf("notify: Start received %T, want a notify module", instance)
+			}
+			m.Start(ctx)
+			return nil
+		},
+		Stop: func(_ context.Context, _ *core.Registry, instance any) error {
+			if m, ok := instance.(*module); ok && m != nil {
+				m.Stop()
+			}
+			return nil
+		},
+	}
+}
+
+func migrationFS() fs.FS {
+	sub, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		panic(fmt.Sprintf("notify: embedded migrations: %v", err))
+	}
+	return sub
+}
+
+func newModule(o Options, reg *core.Registry) (*module, error) {
+	database, err := core.Resolve[db.Database](reg)
+	if err != nil {
+		return nil, err
+	}
+	ext, err := core.Resolve[external.Service](reg)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := core.Resolve[session.Service](reg)
+	if err != nil {
+		return nil, err
+	}
+	led, err := core.Resolve[ledger.Service](reg)
+	if err != nil {
+		return nil, err
+	}
+	logger, err := log.NamedFor(reg, ModuleName)
+	if err != nil {
+		if !errors.Is(err, core.ErrMissingProvider) {
+			return nil, err
+		}
+		logger = slog.Default()
+	}
+	return &module{
+		clock:       o.Clock,
+		retention:   o.Retention,
+		db:          database.DB(),
+		external:    ext,
+		session:     sess,
+		ledger:      led,
+		background:  make([]background, 0),
+		wakeWaiters: func() {},
+		logger:      logger,
+	}, nil
+}
