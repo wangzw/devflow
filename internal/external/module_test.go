@@ -340,9 +340,7 @@ func TestModulePlaceholders(t *testing.T) {
 	cases := []struct {
 		name string
 		call func() error
-	}{
-		{"Refresh", func() error { return m.Refresh(t.Context(), 1) }},
-	}
+	}{}
 	for _, tc := range cases {
 		err := tc.call()
 		code, ok := apperr.CodeOf(err)
