@@ -53,6 +53,7 @@ check-go:
 	golangci-lint run
 	go build ./...
 	go test -race -count=1 $(GO_TEST_FLAGS) ./...
+	go test -count=1 ./internal/testkit/l2/notices/... -run '^TestNoticeList$$'
 
 check-commits:
 	@if [ -z '$(BASE)' ]; then \
