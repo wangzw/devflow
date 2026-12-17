@@ -1,0 +1,206 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ledgerResolveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "pending": {
+            "description": "待定事项的编号",
+            "format": "int64",
+            "type": "integer"
+          },
+          "resolution": {
+            "description": "用户的答复，或者怎样解决的",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pending",
+          "resolution"
+        ],
+        "type": "object"
+      },
+      "ledgerResolveOutput": {
+        "properties": {
+          "id": {
+            "description": "待定事项编号",
+            "format": "int64",
+            "type": "integer"
+          },
+          "resolved_at": {
+            "description": "登记结果的时刻",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ledger/resolve": {
+      "post": {
+        "description": "登记待定事项的结果；已有相同结果时返回原来的结果，已有另一个结果时返回错误。",
+        "operationId": "ledger.resolve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ledgerResolveBody"
+              }
+            }
+          },
+          "description": "待定事项和它的结果。",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ledgerResolveOutput"
+                }
+              }
+            },
+            "description": "待定事项编号和登记结果的时刻。"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求参数或写法无效"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求缺少会话标识或标识未登记"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "查询的对象不存在"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求与当前状态冲突"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "提交不存在"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务内部出错"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "外部系统不可用"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务正在停止"
+          }
+        },
+        "security": [],
+        "summary": "登记待定事项的结果",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}
