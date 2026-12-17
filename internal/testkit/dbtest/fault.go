@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -32,11 +33,12 @@ var ErrInjected error = errors.New("dbtest: injected write failure")
 // aggregate across every connection using the plugin and are safe for
 // concurrent use.
 type WriteFault struct {
-	mu        sync.Mutex
-	armed     bool
-	remaining int
-	fired     bool
-	writes    int
+	mu              sync.Mutex
+	armed           bool
+	remaining       int
+	fired           bool
+	writes          int
+	multiStatements int
 }
 
 // NewWriteFault returns a WriteFault that does not alter any statement until
@@ -60,6 +62,7 @@ func (f *WriteFault) Arm(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes = 0
+	f.multiStatements = 0
 	if n <= 0 {
 		f.armed = false
 		f.remaining = 0
@@ -79,16 +82,26 @@ func (f *WriteFault) Fired() bool {
 	return f.fired
 }
 
-func (f *WriteFault) isArmed() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.armed
-}
-
 func (f *WriteFault) writesSinceArm() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.writes
+}
+
+func (f *WriteFault) multiStatementsSinceArm() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.multiStatements
+}
+
+func (f *WriteFault) rejectMultiStatement(statements, writes int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.armed {
+		return nil
+	}
+	f.multiStatements++
+	return fmt.Errorf("dbtest: write fault is armed: multi-statement SQL (%d statements, %d writes) cannot be faulted individually; execute one statement per call", statements, writes)
 }
 
 func (f *WriteFault) recordWrite() error {
@@ -135,7 +148,8 @@ func Dump(t testing.TB, db *gorm.DB) string {
 // remain equal to the contents before the run; on the first run where it did
 // not fire, do must return nil and that run must have executed exactly n-1
 // write statements (zero when n is 1). The error returned by do need not be
-// ErrInjected. A do that executes no write statement fails the test, and the
+// ErrInjected. A do that executes no write statement fails the test, as does
+// a do that executes multi-statement SQL while the fault is armed, and the
 // check gives up after 1000 failed writes in case do writes more statements
 // on each call.
 //
@@ -157,6 +171,9 @@ func failEachWrite(t testing.TB, db *gorm.DB, f *WriteFault, do func() error, ma
 	for n := 1; n <= maxWrites; n++ {
 		f.Arm(n)
 		err := do()
+		if rejected := f.multiStatementsSinceArm(); rejected > 0 {
+			t.Fatalf("dbtest: FailEachWrite: write %d: do executed multi-statement SQL that the write fault rejected", n)
+		}
 		if f.Fired() {
 			if err == nil {
 				t.Fatalf("dbtest: FailEachWrite: write %d failed with %v but do returned nil", n, ErrInjected)
@@ -173,6 +190,9 @@ func failEachWrite(t testing.TB, db *gorm.DB, f *WriteFault, do func() error, ma
 				t.Fatalf("dbtest: FailEachWrite: do executed no write statement and returned error: %v", err)
 			}
 			t.Fatalf("dbtest: FailEachWrite: do executed no write statement")
+		}
+		if actual != n-1 && err != nil {
+			t.Fatalf("dbtest: FailEachWrite: final run write statement count: expected %d, got %d; do returned error: %v", n-1, actual, err)
 		}
 		if actual != n-1 {
 			t.Fatalf("dbtest: FailEachWrite: final run write statement count: expected %d, got %d", n-1, actual)
@@ -279,10 +299,7 @@ func (p *faultConnPool) before(query string) error {
 		return nil
 	}
 	if len(statements) > 1 {
-		if p.fault.isArmed() {
-			return fmt.Errorf("dbtest: write fault is armed: multi-statement SQL (%d statements, %d writes) cannot be faulted individually; execute one statement per call", len(statements), writes)
-		}
-		return nil
+		return p.fault.rejectMultiStatement(len(statements), writes)
 	}
 	return p.fault.recordWrite()
 }
@@ -390,10 +407,14 @@ func dumpTable(tx *gorm.DB, table string) (string, error) {
 		return out.String(), nil
 	}
 
-	exprs := make([]string, 0, len(columns)*2)
+	exprs := make([]string, 0, len(columns)*3)
 	for _, column := range columns {
 		quotedColumn := quoteIdentifier(column)
-		exprs = append(exprs, "typeof("+quotedColumn+")", "quote("+quotedColumn+")")
+		exprs = append(exprs,
+			"typeof("+quotedColumn+")",
+			"quote("+quotedColumn+")",
+			"hex("+quotedColumn+")",
+		)
 	}
 	rows, err := tx.Raw("SELECT " + strings.Join(exprs, ", ") + " FROM " + quotedTable).Rows()
 	if err != nil {
@@ -402,7 +423,7 @@ func dumpTable(tx *gorm.DB, table string) (string, error) {
 	defer func() { _ = rows.Close() }()
 	var lines []string
 	for rows.Next() {
-		values := make([]sql.NullString, len(columns)*2)
+		values := make([]sql.NullString, len(columns)*3)
 		dest := make([]any, len(values))
 		for i := range values {
 			dest[i] = &values[i]
@@ -419,7 +440,7 @@ func dumpTable(tx *gorm.DB, table string) (string, error) {
 			line.WriteByte(' ')
 			line.WriteString(quoteIdentifier(column))
 			line.WriteByte('=')
-			line.WriteString(formatStoredValue(values[2*i], values[2*i+1]))
+			line.WriteString(formatStoredValue(values[3*i], values[3*i+1], values[3*i+2]))
 		}
 		lines = append(lines, line.String())
 	}
@@ -446,7 +467,7 @@ func quoteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-func formatStoredValue(storage, quoted sql.NullString) string {
+func formatStoredValue(storage, quoted, hexText sql.NullString) string {
 	if !storage.Valid || !quoted.Valid {
 		return "NULL"
 	}
@@ -462,7 +483,7 @@ func formatStoredValue(storage, quoted sql.NullString) string {
 		}
 		return value
 	case "text":
-		return formatQuotedText(quoted.String)
+		return formatHexText(hexText)
 	case "blob":
 		return formatQuotedBlob(quoted.String)
 	default:
@@ -470,12 +491,15 @@ func formatStoredValue(storage, quoted sql.NullString) string {
 	}
 }
 
-func formatQuotedText(quoted string) string {
-	if len(quoted) >= 2 && quoted[0] == '\'' && quoted[len(quoted)-1] == '\'' {
-		inner := strings.ReplaceAll(quoted[1:len(quoted)-1], "''", "'")
-		return strconv.Quote(inner)
+func formatHexText(encoded sql.NullString) string {
+	if !encoded.Valid {
+		return "NULL"
 	}
-	return quoted
+	raw, err := hex.DecodeString(encoded.String)
+	if err != nil {
+		return encoded.String
+	}
+	return strconv.Quote(string(raw))
 }
 
 func formatQuotedBlob(quoted string) string {

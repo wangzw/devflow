@@ -95,6 +95,47 @@ func TestFailEachWriteChecksFinalRunWriteCount(t *testing.T) {
 	})
 }
 
+// TestFailEachWriteReportsFinalRunError checks that when the final run
+// executes the wrong number of writes and do returns an error, the failure
+// message includes both the count and the error.
+func TestFailEachWriteReportsFinalRunError(t *testing.T) {
+	t.Parallel()
+	f := dbtest.NewWriteFault()
+	db := faultOpenDB(t, f)
+	faultCreateSchema(t, db)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	retryErr := errors.New("retry failed before writing")
+	calls := 0
+	do := func() error {
+		calls++
+		if calls == 1 {
+			return dbtx.Write(ctx, db, func(tx *gorm.DB) error {
+				if err := tx.Exec("INSERT INTO items(name, qty) VALUES (?, ?)", "one", 1).Error; err != nil {
+					return err
+				}
+				return tx.Exec("INSERT INTO notes(item_id, body) VALUES (?, ?)", 1, "two").Error
+			})
+		}
+		return retryErr
+	}
+
+	capture := runFaultCaptured(t, func(tb testing.TB) {
+		dbtest.FailEachWrite(tb, db, f, do)
+	})
+	if !capture.Failed() {
+		t.Fatal("FailEachWrite accepted a final run that wrote nothing and returned an error")
+	}
+	messages := strings.Join(capture.messages, "\n")
+	if !strings.Contains(messages, "expected 1, got 0") {
+		t.Fatalf("failure messages %q do not state expected 1 and got 0", messages)
+	}
+	if !strings.Contains(messages, retryErr.Error()) {
+		t.Fatalf("failure messages %q do not include the error returned by do", messages)
+	}
+}
+
 // TestWriteFaultIgnoresGORMStatementsWithoutSQL checks that GORM update,
 // delete and no-op update calls that emit no SQL do not consume the armed
 // write.
@@ -366,6 +407,37 @@ func TestFailEachWriteFailsOnMultiStatementExecOutsideTransaction(t *testing.T) 
 		t.Fatal("FailEachWrite accepted two inserts in one Exec outside a transaction")
 	}
 	if messages := strings.Join(capture.messages, "\n"); !strings.Contains(messages, "multi-statement") {
+		t.Fatalf("failure messages %q do not mention multi-statement SQL", messages)
+	}
+}
+
+// TestFailEachWriteFailsOnSwallowedMultiStatementError checks that when do
+// swallows the error returned for multi-statement SQL while the write fault
+// is armed, the per-write check fails and reports multi-statement SQL.
+func TestFailEachWriteFailsOnSwallowedMultiStatementError(t *testing.T) {
+	t.Parallel()
+	f := dbtest.NewWriteFault()
+	db := faultOpenDB(t, f)
+	faultCreateSchema(t, db)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	capture := runFaultCaptured(t, func(tb testing.TB) {
+		dbtest.FailEachWrite(tb, db, f, func() error {
+			return dbtx.Write(ctx, db, func(tx *gorm.DB) error {
+				if err := tx.Exec("INSERT INTO items(name, qty) VALUES (?, ?)", "one", 1).Error; err != nil {
+					return err
+				}
+				_ = tx.Exec("INSERT INTO notes(item_id, body) VALUES (?, ?); INSERT INTO notes(item_id, body) VALUES (?, ?)", 1, "a", 1, "b").Error
+				return nil
+			})
+		})
+	})
+	if !capture.Failed() {
+		t.Fatal("FailEachWrite accepted a do that swallowed a rejected multi-statement error")
+	}
+	messages := strings.Join(capture.messages, "\n")
+	if !strings.Contains(messages, "multi-statement") {
 		t.Fatalf("failure messages %q do not mention multi-statement SQL", messages)
 	}
 }

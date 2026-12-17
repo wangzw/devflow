@@ -213,6 +213,40 @@ func TestDumpShowsTextPlainly(t *testing.T) {
 	}
 }
 
+// TestDumpDistinguishesTextContainingNUL checks that TEXT values containing a
+// NUL byte are not truncated and differ from each other and from plain text.
+func TestDumpDistinguishesTextContainingNUL(t *testing.T) {
+	t.Parallel()
+	const schema = `CREATE TABLE vals (id INTEGER PRIMARY KEY, t TEXT)`
+	pairs := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{
+			name: "different text after NUL",
+			a:    `'a'||char(0)||'b'`,
+			b:    `'a'||char(0)||'c'`,
+		},
+		{
+			name: "text ending in NUL and plain text",
+			a:    `'a'||char(0)`,
+			b:    `'a'`,
+		},
+	}
+	for _, tc := range pairs {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dumpA := dumpStorageValue(t, schema, `INSERT INTO vals(t) VALUES (`+tc.a+`)`)
+			dumpB := dumpStorageValue(t, schema, `INSERT INTO vals(t) VALUES (`+tc.b+`)`)
+			if dumpA == dumpB {
+				t.Fatalf("Dump is the same for %s and %s:\n%s", tc.a, tc.b, dumpA)
+			}
+		})
+	}
+}
+
 // TestDumpOrdersRowsByOutputWithNOCASEColumn checks that rows differing only
 // in letter case under a NOCASE column are ordered by their output text
 // regardless of insertion order.
