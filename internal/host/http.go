@@ -9,6 +9,8 @@ import (
 	"github.com/vislake/speed/pkg/core"
 	speedhttp "github.com/vislake/speed/pkg/http"
 	"github.com/vislake/speed/pkg/log"
+
+	"github.com/wangzw/devflow/internal/external"
 )
 
 const (
@@ -69,6 +71,7 @@ func webModule() core.Module {
 		Name: webModuleName,
 		Requires: []core.Requirement{
 			{Token: (*speedhttp.Router)(nil)},
+			{Token: (*external.Service)(nil), Optional: true},
 			{Token: (*log.Logger)(nil), Optional: true},
 		},
 		Init: func(_ context.Context, reg *core.Registry, _ any) error {
@@ -87,16 +90,27 @@ func webModule() core.Module {
 				}
 			}
 			guard := hostGuard(hostname)
+			var api speedhttp.Endpoint
 			for _, name := range []string{endpointAPIName, endpointOpsName, endpointDashboardName} {
 				endpoint, endpointErr := router.Endpoint(name)
 				if endpointErr != nil {
 					return endpointErr
+				}
+				if name == endpointAPIName {
+					api = endpoint
 				}
 				endpoint.Use(speedhttp.Middleware{
 					Name:    hostGuardLayerName,
 					Stage:   speedhttp.StageGuard,
 					Handler: guard,
 				})
+			}
+			projects, err := core.Resolve[external.Service](reg)
+			if err != nil && !errors.Is(err, core.ErrMissingProvider) {
+				return err
+			}
+			if err == nil {
+				registerProjectRoute(api, projects)
 			}
 			return nil
 		},
