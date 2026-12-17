@@ -842,6 +842,31 @@ func TestReportedBase(t *testing.T) {
 		recRequireUnchanged(t, e, before)
 	})
 
+	t.Run("base equals commit in another spelling", func(t *testing.T) {
+		t.Parallel()
+		e := newRecEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+			if sha == recFullC1 || sha == "c1c1c1c" {
+				return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+			}
+			return external.Commit{}, external.CommitMissing, nil
+		}
+		e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
+			t.Error("SegmentCommits called when base and commit resolve to the same commit")
+			return nil, nil
+		}
+		before := dbtest.Dump(t, e.f.db)
+		in := ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted, Commit: recFullC1, Base: "c1c1c1c",
+		}
+		recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
+		if got := e.f.external.callCount("SegmentCommits"); got != 0 {
+			t.Errorf("SegmentCommits calls = %d, want 0", got)
+		}
+		recRequireUnchanged(t, e, before)
+	})
+
 	t.Run("submitted base not ancestor rejected", func(t *testing.T) {
 		t.Parallel()
 		e := newRecEnv(t)
@@ -1484,6 +1509,66 @@ func TestReportedLandingCause(t *testing.T) {
 		want := []Cause{reportedWantCause("event", int64(boarded))}
 		if len(got.Causes) != 1 || got.Causes[0] != want[0] {
 			t.Fatalf("service landing Causes = %+v, want %+v", got.Causes, want)
+		}
+	})
+
+	t.Run("service landing cause is latest boarding after unboard", func(t *testing.T) {
+		t.Parallel()
+		r := landingCheckNewRig(t)
+		r.session("engineer-1")
+		unit := r.unit("unit")
+		r.event(newEvent{Item: unit, Event: EventCreated})
+		r.boardAs("engineer-1", unit, landingCheckSHA1)
+		r.event(newEvent{Item: unit, Event: EventUnboarded, Note: "back off"})
+		secondBoarded := r.boardAs("engineer-1", unit, landingCheckSHA2)
+		if err := r.f.svc.landing.checkBoarded(t.Context()); err != nil {
+			t.Fatalf("checkBoarded: %v", err)
+		}
+		landed := r.landed(unit)
+		if len(landed) != 1 || landed[0].Commit != landingCheckSHA2 {
+			t.Fatalf("landed events = %+v, want one with commit %s", landed, landingCheckSHA2)
+		}
+		got := reportedLatestByID(t, r.f, unit, landed[0].ID)
+		want := []Cause{reportedWantCause("event", int64(secondBoarded))}
+		if got.Reason != "" || len(got.Causes) != 1 || got.Causes[0] != want[0] {
+			t.Fatalf("service landing Reason = %q Causes = %+v, want empty reason and %+v", got.Reason, got.Causes, want)
+		}
+	})
+
+	t.Run("service landing cause is reboarding after reopen", func(t *testing.T) {
+		t.Parallel()
+		r := landingCheckNewRig(t)
+		r.session("engineer-1")
+		unit := r.unit("unit")
+		r.event(newEvent{Item: unit, Event: EventCreated})
+		firstBoarded := r.boardAs("engineer-1", unit, landingCheckSHA1)
+		if err := r.f.svc.landing.checkBoarded(t.Context()); err != nil {
+			t.Fatalf("first checkBoarded: %v", err)
+		}
+		firstLanded := r.landed(unit)
+		if len(firstLanded) != 1 || firstLanded[0].Commit != landingCheckSHA1 {
+			t.Fatalf("first landed events = %+v, want one with commit %s", firstLanded, landingCheckSHA1)
+		}
+		firstRecord := reportedLatestByID(t, r.f, unit, firstLanded[0].ID)
+		if len(firstRecord.Causes) != 1 || firstRecord.Causes[0] != reportedWantCause("event", int64(firstBoarded)) {
+			t.Fatalf("first landing Causes = %+v, want boarding %d", firstRecord.Causes, firstBoarded)
+		}
+
+		r.f.clock.Advance(time.Minute)
+		r.event(newEvent{Item: unit, Event: EventReopened, Note: "again"})
+		r.event(newEvent{Item: unit, Event: EventStarted})
+		secondBoarded := r.boardAs("engineer-1", unit, landingCheckSHA2)
+		if err := r.f.svc.landing.checkBoarded(t.Context()); err != nil {
+			t.Fatalf("second checkBoarded: %v", err)
+		}
+		landed := r.landed(unit)
+		if len(landed) != 2 || landed[0].Commit != landingCheckSHA1 || landed[1].Commit != landingCheckSHA2 {
+			t.Fatalf("landed events = %+v, want commits %s then %s", landed, landingCheckSHA1, landingCheckSHA2)
+		}
+		secondRecord := reportedLatestByID(t, r.f, unit, landed[1].ID)
+		want := []Cause{reportedWantCause("event", int64(secondBoarded))}
+		if len(secondRecord.Causes) != 1 || secondRecord.Causes[0] != want[0] {
+			t.Fatalf("second landing Causes = %+v, want boarding %d", secondRecord.Causes, secondBoarded)
 		}
 	})
 

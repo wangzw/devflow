@@ -506,31 +506,44 @@ func TestRecordValidationTable(t *testing.T) {
 	t.Run("base is commit", func(t *testing.T) {
 		t.Parallel()
 		for _, event := range []Event{EventBoarded, EventLanded} {
-			t.Run(string(event), func(t *testing.T) {
-				t.Parallel()
-				e := newRecEnv(t)
-				unit := e.item(KindUnit, 0, "unit", 0)
-				e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
-					return external.Commit{SHA: sha}, external.CommitUnknown, nil
-				}
-				e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
-					t.Error("SegmentCommits called when base equals commit")
-					return nil, apperr.New(apperr.ExternalUnavailable, "external system unavailable")
-				}
-				before := dbtest.Dump(t, e.f.db)
-				in := ledgerRecordInput{
-					Items: []string{fmt.Sprint(unit)}, Event: event,
-					Commit: "abcdef1", Base: "abcdef1",
-				}
-				if event == EventBoarded {
-					in.Branch = "segment-1"
-				}
-				recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
-				if e.f.external.callCount("SegmentCommits") != 0 {
-					t.Fatalf("SegmentCommits calls = %d, want 0", e.f.external.callCount("SegmentCommits"))
-				}
-				recRequireUnchanged(t, e, before)
-			})
+			for _, spelling := range []struct {
+				name         string
+				commit, base string
+			}{
+				{name: "same spelling", commit: recFullC1, base: recFullC1},
+				{name: "full and abbreviation", commit: recFullC1, base: "c1c1c1c"},
+			} {
+				event := event
+				spelling := spelling
+				t.Run(string(event)+"/"+spelling.name, func(t *testing.T) {
+					t.Parallel()
+					e := newRecEnv(t)
+					unit := e.item(KindUnit, 0, "unit", 0)
+					e.f.external.ResolveCommitFn = func(_ context.Context, _ external.ProjectID, sha string) (external.Commit, external.CommitState, error) {
+						if sha == recFullC1 || sha == "c1c1c1c" {
+							return external.Commit{SHA: recFullC1}, external.CommitExists, nil
+						}
+						return external.Commit{}, external.CommitMissing, nil
+					}
+					e.f.external.SegmentCommitsFn = func(_ context.Context, _ external.ProjectID, _, _ string) ([]string, error) {
+						t.Error("SegmentCommits called when base equals commit")
+						return nil, apperr.New(apperr.ExternalUnavailable, "external system unavailable")
+					}
+					before := dbtest.Dump(t, e.f.db)
+					in := ledgerRecordInput{
+						Items: []string{fmt.Sprint(unit)}, Event: event,
+						Commit: spelling.commit, Base: spelling.base,
+					}
+					if event == EventBoarded {
+						in.Branch = "segment-1"
+					}
+					recRequireError(t, e.record("architect-a", in), apperr.InvalidArgument)
+					if e.f.external.callCount("SegmentCommits") != 0 {
+						t.Fatalf("SegmentCommits calls = %d, want 0", e.f.external.callCount("SegmentCommits"))
+					}
+					recRequireUnchanged(t, e, before)
+				})
+			}
 		}
 	})
 	t.Run("base not ancestor", func(t *testing.T) {
