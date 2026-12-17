@@ -470,8 +470,13 @@ func TestReportedContentEventWriteRead(t *testing.T) {
 	if plainRecord.Causes == nil || len(plainRecord.Causes) != 0 {
 		t.Errorf("plain event Causes = %#v, want empty non-nil slice", plainRecord.Causes)
 	}
-	if plainRecord.Metrics == nil || len(plainRecord.Metrics) != 0 {
-		t.Errorf("plain event Metrics = %#v, want empty non-nil map", plainRecord.Metrics)
+	wantPlainMetrics := map[string]float64{
+		"plan-work-items":    0,
+		"plan-longest-chain": 0,
+		"plan-first-batch":   0,
+	}
+	if plainRecord.Metrics == nil || !reflect.DeepEqual(plainRecord.Metrics, wantPlainMetrics) {
+		t.Errorf("plain event Metrics = %#v, want %v", plainRecord.Metrics, wantPlainMetrics)
 	}
 
 	var causeRows []eventCauseRow

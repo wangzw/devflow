@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -485,7 +486,7 @@ func TestWriteConditions(t *testing.T) {
 	}
 }
 
-// TestWriteDurations checks durations, reversed times, and backfilled events.
+// TestWriteDurations checks durations, reversed times, backfilled events, and plan metrics on dispatched events.
 func TestWriteDurations(t *testing.T) {
 	t.Parallel()
 	e := wtNewEnv(t)
@@ -496,15 +497,27 @@ func TestWriteDurations(t *testing.T) {
 
 	e.event("", newEvent{Item: item, Event: EventCreated})
 	e.f.clock.Advance(2 * time.Minute)
-	e.event("", newEvent{Item: item, Event: EventDispatched, Assignee: engineer1})
+	dispatched1 := e.event("", newEvent{Item: item, Event: EventDispatched, Assignee: engineer1})
 	e.f.clock.Advance(3 * time.Minute)
 	e.event("", newEvent{Item: item, Event: EventStarted, Branch: "feature/x"})
 	e.f.clock.Advance(2 * time.Minute)
-	e.event("", newEvent{Item: item, Event: EventDispatched, Assignee: engineer2})
+	dispatched2 := e.event("", newEvent{Item: item, Event: EventDispatched, Assignee: engineer2})
 	e.f.clock.Advance(3 * time.Minute)
 	submitted := e.event("", newEvent{Item: item, Event: EventSubmitted, Commit: "abcdef1"})
 
-	metrics := e.metricsOf(item)
+	var metrics []metricRow
+	planRows := make(map[EventID][]metricRow, 2)
+	for _, m := range e.metricsOf(item) {
+		if strings.Contains(m.Name, "..") {
+			metrics = append(metrics, m)
+			continue
+		}
+		if m.EventID == nil || (m.Name != wantPlanWorkItems && m.Name != wantPlanLongestChain && m.Name != wantPlanFirstBatch) {
+			t.Errorf("unexpected metric row = %+v", m)
+			continue
+		}
+		planRows[EventID(*m.EventID)] = append(planRows[EventID(*m.EventID)], m)
+	}
 	want := []struct {
 		name  string
 		value float64
@@ -524,6 +537,41 @@ func TestWriteDurations(t *testing.T) {
 		}
 		if m.EventID != nil || m.ItemID == nil || *m.ItemID != item || m.ProjectID != e.project {
 			t.Errorf("metric %d link = {project:%d item:%v event:%v}, want project %d item %d and no event", i, m.ProjectID, m.ItemID, m.EventID, e.project, item)
+		}
+	}
+
+	wantPlans := map[EventID]time.Time{
+		dispatched1: base.Add(2 * time.Minute),
+		dispatched2: base.Add(7 * time.Minute),
+	}
+	if len(planRows) != len(wantPlans) {
+		t.Fatalf("plan metric events = %v, want %v", planRows, wantPlans)
+	}
+	for event, at := range wantPlans {
+		rows := planRows[event]
+		if len(rows) != 3 {
+			t.Fatalf("plan metrics for event %d = %+v, want three rows", event, rows)
+		}
+		names := make(map[string]bool, 3)
+		for _, row := range rows {
+			if row.ProjectID != e.project || row.ItemID == nil || *row.ItemID != item {
+				t.Errorf("plan metric %+v = {project:%d item:%v}, want project %d item %d", row, row.ProjectID, row.ItemID, e.project, item)
+			}
+			if row.Value != 0 {
+				t.Errorf("plan metric %s on event %d = %v, want 0", row.Name, event, row.Value)
+			}
+			if !row.At.Equal(at) {
+				t.Errorf("plan metric %s on event %d at = %v, want %v", row.Name, event, row.At, at)
+			}
+			if names[row.Name] {
+				t.Errorf("duplicate plan metric %s on event %d", row.Name, event)
+			}
+			names[row.Name] = true
+		}
+		for _, name := range []string{wantPlanWorkItems, wantPlanLongestChain, wantPlanFirstBatch} {
+			if !names[name] {
+				t.Errorf("event %d is missing plan metric %s: %+v", event, name, rows)
+			}
 		}
 	}
 

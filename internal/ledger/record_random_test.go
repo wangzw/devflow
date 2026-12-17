@@ -3474,6 +3474,141 @@ func rrReplaySnapshots(t *testing.T, env *rrEnv, opts rrReplayOptions) (rrReplay
 		}
 		metricsByEvent[*row.EventID] = append(metricsByEvent[*row.EventID], row)
 	}
+	var allChanges []changeRow
+	if err := env.f.db.Order("seq ASC").Find(&allChanges).Error; err != nil {
+		t.Fatalf("ledger random: loading replay changes: %v", err)
+	}
+	type planUpdate struct {
+		itemID  ItemID
+		seq     int64
+		project external.ProjectID
+		parent  bool
+		deps    bool
+	}
+	itemByID := make(map[ItemID]itemRow, len(itemRows))
+	for _, item := range itemRows {
+		itemByID[item.ID] = item
+	}
+	createdEvent := make(map[ItemID]EventID, len(itemRows))
+	for _, ev := range eventRows {
+		if ev.Event != EventCreated {
+			continue
+		}
+		if current, ok := createdEvent[ev.ItemID]; !ok || ev.ID < current {
+			createdEvent[ev.ItemID] = ev.ID
+		}
+	}
+	eventSeq := make(map[EventID]int64, len(eventRows))
+	var planUpdates []planUpdate
+	for _, change := range allChanges {
+		switch change.Kind {
+		case ChangeEvent:
+			if change.Ref != nil {
+				eventSeq[EventID(*change.Ref)] = change.Seq
+			}
+		case ChangeItemUpdated:
+			if change.ItemID == nil {
+				continue
+			}
+			item, ok := itemByID[*change.ItemID]
+			if !ok {
+				continue
+			}
+			var data ItemUpdatedData
+			if err := json.Unmarshal([]byte(change.Data), &data); err != nil {
+				t.Fatalf("ledger random: decoding item update %d: %v", change.Seq, err)
+			}
+			update := planUpdate{itemID: item.ID, seq: change.Seq, project: item.ProjectID}
+			for _, field := range data.Fields {
+				switch field {
+				case "parent":
+					update.parent = true
+				case "dependencies":
+					update.deps = true
+				}
+			}
+			if update.parent || update.deps {
+				planUpdates = append(planUpdates, update)
+			}
+		}
+	}
+	planMetricNames := []string{planWorkItemsMetricName, planLongestChainMetricName, planFirstBatchMetricName}
+	planMetricNameSet := map[string]bool{
+		planWorkItemsMetricName:    true,
+		planLongestChainMetricName: true,
+		planFirstBatchMetricName:   true,
+	}
+	// planRecomputable reports whether replaying the event sees the same work items and dependencies as its original recording.
+	planRecomputable := func(row eventRow) bool {
+		if row.Event != EventDispatched && row.Event != EventReplanned {
+			return true
+		}
+		unit, ok := itemByID[row.ItemID]
+		if !ok {
+			return false
+		}
+		if unit.Kind != KindUnit {
+			return true
+		}
+		seq, ok := eventSeq[row.ID]
+		if !ok {
+			return false
+		}
+		for _, item := range itemRows {
+			if item.Kind != KindWorkItem || item.ProjectID != unit.ProjectID {
+				continue
+			}
+			if item.Parent == nil || *item.Parent != unit.ID {
+				continue
+			}
+			if created, ok := createdEvent[item.ID]; !ok || created > row.ID {
+				return false
+			}
+		}
+		for _, update := range planUpdates {
+			if update.seq <= seq || update.project != unit.ProjectID {
+				continue
+			}
+			item, ok := itemByID[update.itemID]
+			if !ok || item.Kind != KindWorkItem {
+				continue
+			}
+			if update.parent || update.deps {
+				return false
+			}
+		}
+		for _, ev := range eventRows {
+			if ev.DeletedAt == nil || ev.ID > row.ID {
+				continue
+			}
+			item, ok := itemByID[ev.ItemID]
+			if ok && item.Kind == KindWorkItem && item.ProjectID == unit.ProjectID {
+				return false
+			}
+		}
+		return true
+	}
+	requirePlanRows := func(label string, eventID EventID, event Event, rows []metricRow) map[string]metricRow {
+		t.Helper()
+		wantCount := 0
+		if event == EventDispatched || event == EventReplanned {
+			wantCount = len(planMetricNames)
+		}
+		if len(rows) != wantCount {
+			t.Fatalf("ledger random: %s event %d (%s) plan metrics = %+v, want %d", label, eventID, event, rows, wantCount)
+		}
+		out := make(map[string]metricRow, len(rows))
+		for _, row := range rows {
+			if !planMetricNameSet[row.Name] {
+				t.Fatalf("ledger random: %s event %d (%s) has unexpected plan metric %q", label, eventID, event, row.Name)
+			}
+			if _, exists := out[row.Name]; exists {
+				t.Fatalf("ledger random: %s event %d (%s) repeats plan metric %q", label, eventID, event, row.Name)
+			}
+			out[row.Name] = row
+		}
+		return out
+	}
 
 	rf := newRRReplayFixture(t, env)
 	err := dbtx.Write(t.Context(), rf.db, func(tx *gorm.DB) error {
@@ -3556,9 +3691,68 @@ func rrReplaySnapshots(t *testing.T, env *rrEnv, opts rrReplayOptions) (rrReplay
 		})
 		oldToNew[row.ID] = newID
 		newToOld[newID] = row.ID
-		if rows := metricsByEvent[row.ID]; len(rows) > 0 {
-			copies := make([]metricRow, 0, len(rows))
-			for _, m := range rows {
+
+		var originalPlanRows, originalOtherRows []metricRow
+		for _, m := range metricsByEvent[row.ID] {
+			if planMetricNameSet[m.Name] {
+				originalPlanRows = append(originalPlanRows, m)
+			} else {
+				originalOtherRows = append(originalOtherRows, m)
+			}
+		}
+		originalPlan := requirePlanRows("original", row.ID, row.Event, originalPlanRows)
+		var replayedPlanRows []metricRow
+		if err := rf.db.Where("event_id = ? AND name IN ?", int64(newID), planMetricNames).
+			Order("name ASC").Find(&replayedPlanRows).Error; err != nil {
+			t.Fatalf("ledger random: loading replay plan metrics for event %d: %v", newID, err)
+		}
+		replayedPlan := requirePlanRows("replay", newID, row.Event, replayedPlanRows)
+		recomputable := planRecomputable(row)
+		if recomputable && (row.Event == EventDispatched || row.Event == EventReplanned) {
+			var expectedCounts planSizeCounts
+			err := dbtx.Read(t.Context(), rf.db, func(tx *gorm.DB) error {
+				w := &writer{s: rf.svc, tx: tx, at: rf.clock.Now()}
+				var planErr error
+				expectedCounts, planErr = w.planSize(itemByID[row.ItemID])
+				return planErr
+			})
+			if err != nil {
+				t.Fatalf("ledger random: computing expected plan size for event %d: %v", row.ID, err)
+			}
+			expectedValues := map[string]float64{
+				planWorkItemsMetricName:    float64(expectedCounts.workItems),
+				planLongestChainMetricName: float64(expectedCounts.longestChain),
+				planFirstBatchMetricName:   float64(expectedCounts.firstBatch),
+			}
+			for _, name := range planMetricNames {
+				original := originalPlan[name]
+				replayed := replayedPlan[name]
+				sameItem := (original.ItemID == nil) == (replayed.ItemID == nil) &&
+					(original.ItemID == nil || *original.ItemID == *replayed.ItemID)
+				if replayed.ProjectID != original.ProjectID || !sameItem ||
+					replayed.Value != original.Value || !replayed.At.Equal(original.At) {
+					t.Fatalf("ledger random: replay event %d (%s) plan metric %s = %+v, want %+v",
+						row.ID, row.Event, name, replayed, original)
+				}
+				if replayed.Value != expectedValues[name] {
+					t.Fatalf("ledger random: replay event %d (%s) plan metric %s = %v, want %v",
+						row.ID, row.Event, name, replayed.Value, expectedValues[name])
+				}
+			}
+		}
+		copyRows := originalOtherRows
+		if row.Event == EventDispatched || row.Event == EventReplanned {
+			if !recomputable {
+				if err := rf.db.Where("event_id = ? AND name IN ?", int64(newID), planMetricNames).
+					Delete(&metricRow{}).Error; err != nil {
+					t.Fatalf("ledger random: removing replay plan metrics for event %d: %v", newID, err)
+				}
+				copyRows = metricsByEvent[row.ID]
+			}
+		}
+		if len(copyRows) > 0 {
+			copies := make([]metricRow, 0, len(copyRows))
+			for _, m := range copyRows {
 				mc := metricRow{ProjectID: m.ProjectID, Name: m.Name, Value: m.Value, At: m.At}
 				if m.ItemID != nil {
 					itemID := *m.ItemID

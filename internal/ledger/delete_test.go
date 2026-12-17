@@ -1190,8 +1190,8 @@ func TestDeleteMergesAdjacentDurations(t *testing.T) {
 		{name: "dispatched..submitted", value: (8 * time.Minute).Seconds(), at: t3},
 		{name: "submitted..approved", value: (7 * time.Minute).Seconds(), at: t4},
 	})
-	if len(allMetrics) != 5 {
-		t.Fatalf("metric count after delete = %d, want 5: %+v", len(allMetrics), allMetrics)
+	if len(allMetrics) != 8 {
+		t.Fatalf("metric count after delete = %d, want 8: %+v", len(allMetrics), allMetrics)
 	}
 	if m, ok := dtMetricNamed(t, allMetrics, "tokens"); !ok || m.Value != 1234 || !m.At.Equal(t3) {
 		t.Errorf("tokens metric after delete = %+v, %v; want 1234 at %v", m, ok, t3)
@@ -1286,8 +1286,8 @@ func TestDeleteBoardedRemovesMetricsAndSegments(t *testing.T) {
 		{name: "started..submitted", value: (1 * time.Minute).Seconds(), at: t3},
 		{name: "submitted..approved", value: (1 * time.Minute).Seconds(), at: t4},
 	})
-	if len(allMetrics) != 5 {
-		t.Fatalf("metric count after delete = %d, want 5: %+v", len(allMetrics), allMetrics)
+	if len(allMetrics) != 8 {
+		t.Fatalf("metric count after delete = %d, want 8: %+v", len(allMetrics), allMetrics)
 	}
 	if m, ok := dtMetricNamed(t, allMetrics, "approved-metric"); !ok || m.Value != 5 || !m.At.Equal(t4) {
 		t.Errorf("approved-metric after delete = %+v, %v; want 5 at %v", m, ok, t4)

@@ -326,6 +326,11 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 			return 0, err
 		}
 	}
+	if e.Event == EventDispatched || e.Event == EventReplanned {
+		if err := w.recordPlanSize(item, row.ID); err != nil {
+			return 0, err
+		}
+	}
 	if err := w.writeSegmentCommits(row.ID, e.Commits); err != nil {
 		return 0, err
 	}
