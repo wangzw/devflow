@@ -1,0 +1,519 @@
+package reconcile
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile/rules"
+)
+
+const timingMinUsualCount = 5
+
+type timingSpan struct {
+	from time.Time
+	to   time.Time
+}
+
+func judgeTiming(in judgeInput, x *judgeIndex) judgement {
+	if in.Rules == nil {
+		return judgement{Frozen: []candidateKey{{Kind: KindOverdue}}}
+	}
+
+	var found []candidate
+	frozen := make(map[candidateKey]struct{})
+	for _, r := range in.Rules.Within {
+		if timingIsProjectRule(r) {
+			if !timingProjectActive(in, r.After) {
+				continue
+			}
+			key := timingKey(r, 0)
+			ck := candidateKey{Kind: KindOverdue, Key: key}
+			sources := timingSources(r)
+			if timingUnreadable(x, sources) {
+				frozen[ck] = struct{}{}
+				continue
+			}
+			start := timingProjectStart(in, r.After)
+			if c, ok := timingCandidate(in, x, r, nil, ck, start, sources, ""); ok {
+				found = append(found, c)
+			}
+			continue
+		}
+
+		for i := range in.Items {
+			it := in.Items[i]
+			if x.ended(it.ID) {
+				continue
+			}
+			if !timingItemRuleActive(in, x, r, it) {
+				continue
+			}
+			key := timingKey(r, it.ID)
+			ck := candidateKey{Kind: KindOverdue, Key: key}
+			sources := timingSources(r)
+			if timingUnreadable(x, sources) {
+				frozen[ck] = struct{}{}
+				continue
+			}
+			start, ok := timingItemStart(in, x, r, it)
+			if !ok {
+				continue
+			}
+			if c, ok := timingCandidate(in, x, r, &it, ck, start, sources, it.Kind); ok {
+				found = append(found, c)
+			}
+		}
+	}
+
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].Kind != found[j].Kind {
+			return found[i].Kind < found[j].Kind
+		}
+		return found[i].Key < found[j].Key
+	})
+	var frozenList []candidateKey
+	if len(frozen) > 0 {
+		frozenList = make([]candidateKey, 0, len(frozen))
+		for k := range frozen {
+			frozenList = append(frozenList, k)
+		}
+		sort.Slice(frozenList, func(i, j int) bool {
+			if frozenList[i].Kind != frozenList[j].Kind {
+				return frozenList[i].Kind < frozenList[j].Kind
+			}
+			return frozenList[i].Key < frozenList[j].Key
+		})
+	}
+	return judgement{Found: found, Frozen: frozenList}
+}
+
+func timingIsProjectRule(r rules.Within) bool {
+	return r.After == rules.TargetCIStarted || r.After == rules.TargetCIFailed
+}
+
+func timingProjectActive(in judgeInput, after string) bool {
+	switch after {
+	case rules.TargetCIStarted:
+		return in.Facts.CI != nil && in.Facts.CI.FinishedAt.IsZero() && !in.Facts.CI.StartedAt.IsZero()
+	case rules.TargetCIFailed:
+		return in.Facts.CIFailure != nil && !in.Facts.CIFailingSince.IsZero()
+	default:
+		return false
+	}
+}
+
+func timingItemRuleActive(in judgeInput, x *judgeIndex, r rules.Within, it ledger.Item) bool {
+	if r.Kind != "" && r.Kind != it.Kind {
+		return false
+	}
+	switch r.After {
+	case rules.DependencyWaiting:
+		if it.Kind != ledger.KindUnit && it.Kind != ledger.KindWorkItem {
+			return false
+		}
+		b := in.Blocking[it.ID]
+		if b == nil {
+			return false
+		}
+		switch b.Step {
+		case ledger.StepStart:
+			return timingContains(r.Expect, rules.DependenciesMet)
+		case ledger.StepBoard:
+			return timingContains(r.Expect, rules.BoardDependenciesMet)
+		default:
+			return false
+		}
+	case rules.ChildrenEnded:
+		if it.Kind != ledger.KindTask {
+			return false
+		}
+		_, ok := x.unitsEndedAt(it.ID)
+		return ok
+	default:
+		if !timingIsEventName(r.After) {
+			return false
+		}
+		ev := ledger.Event(r.After)
+		return ev.AppliesTo(it.Kind) && it.Status == ev
+	}
+}
+
+func timingIsEventName(name string) bool {
+	switch ledger.Event(name) {
+	case ledger.EventCreated, ledger.EventDispatched, ledger.EventReplanned,
+		ledger.EventStarted, ledger.EventSubmitted, ledger.EventReturned,
+		ledger.EventApproved, ledger.EventBoarded, ledger.EventUnboarded,
+		ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn,
+		ledger.EventReopened:
+		return true
+	default:
+		return false
+	}
+}
+
+func timingContains(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func timingProjectStart(in judgeInput, after string) time.Time {
+	switch after {
+	case rules.TargetCIStarted:
+		if in.Facts.CI != nil {
+			return in.Facts.CI.StartedAt
+		}
+	case rules.TargetCIFailed:
+		return in.Facts.CIFailingSince
+	}
+	return time.Time{}
+}
+
+func timingItemStart(in judgeInput, x *judgeIndex, r rules.Within, it ledger.Item) (time.Time, bool) {
+	switch r.After {
+	case rules.DependencyWaiting:
+		b := in.Blocking[it.ID]
+		if b == nil {
+			return time.Time{}, false
+		}
+		return b.Since, true
+	case rules.ChildrenEnded:
+		return x.unitsEndedAt(it.ID)
+	default:
+		return it.StepStartedAt, true
+	}
+}
+
+func timingKey(r rules.Within, item ledger.ItemID) string {
+	kind := string(r.Kind)
+	if kind == "" {
+		kind = "-"
+	}
+	expect := append([]string(nil), r.Expect...)
+	sort.Strings(expect)
+	tell := make([]string, len(r.Tell))
+	for i, role := range r.Tell {
+		tell[i] = string(role)
+	}
+	sort.Strings(tell)
+	base := strings.Join([]string{r.After, kind, strings.Join(expect, ","), strings.Join(tell, ",")}, "/")
+	if item == 0 {
+		return base + "/project"
+	}
+	return fmt.Sprintf("%s/item/%d", base, item)
+}
+
+func timingSources(r rules.Within) []external.Source {
+	needGitHub := strings.HasPrefix(r.After, "target-ci-")
+	needRemote := false
+	for _, e := range r.Expect {
+		if strings.HasPrefix(e, "target-ci-") {
+			needGitHub = true
+		}
+		if e == string(ledger.EventLanded) {
+			needRemote = true
+		}
+	}
+	var out []external.Source
+	if needGitHub {
+		out = append(out, external.SourceGitHub)
+	}
+	if needRemote {
+		out = append(out, external.SourceRemote)
+	}
+	return out
+}
+
+func timingUnreadable(x *judgeIndex, sources []external.Source) bool {
+	for _, s := range sources {
+		if !x.readable(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func timingCandidate(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.Item, ck candidateKey, tableStart time.Time, sources []external.Source, limitKind ledger.Kind) (candidate, bool) {
+	start := tableStart
+	if d, ok := in.Dismissed[ck]; ok && d.After(start) {
+		start = d
+	}
+	if !start.Before(in.Now) {
+		return candidate{}, false
+	}
+	untimed := timingCollectUntimed(in, r, it, start, in.Now, sources)
+	elapsed := in.Now.Sub(start) - timingMergeSpans(untimed)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	limit := timingLimit(in, r, limitKind)
+	if elapsed <= limit {
+		return candidate{}, false
+	}
+
+	var itemID ledger.ItemID
+	if it != nil {
+		itemID = it.ID
+	}
+	return candidate{
+		candidateKey: ck,
+		Project:      in.Project.ID,
+		Item:         itemID,
+		Tell:         append([]rules.Role(nil), r.Tell...),
+		Basis:        "from:" + start.UTC().Format(time.RFC3339Nano),
+		Text:         timingText(in, x, r, it, elapsed, limit),
+		Sources:      append([]external.Source(nil), sources...),
+		Grace:        false,
+	}, true
+}
+
+func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start, now time.Time, sources []external.Source) []timingSpan {
+	var spans []timingSpan
+	add := func(from, to time.Time, extend bool) {
+		end := to
+		if extend {
+			if end.IsZero() {
+				end = now
+			} else {
+				end = end.Add(in.Interval)
+			}
+		} else if end.IsZero() {
+			end = now
+		}
+		if from.Before(start) {
+			from = start
+		}
+		if end.After(now) {
+			end = now
+		}
+		if end.After(from) {
+			spans = append(spans, timingSpan{from: from, to: end})
+		}
+	}
+
+	if it != nil {
+		for _, s := range in.Pendings[it.ID] {
+			add(s.From, s.To, false)
+		}
+		if it.Kind == ledger.KindWorkItem && it.Parent != 0 {
+			for _, s := range in.Pendings[it.Parent] {
+				add(s.From, s.To, false)
+			}
+		}
+		if timingIsEventName(r.After) {
+			if step, ok := timingBlockedStep(it.Status); ok {
+				for _, s := range in.Blocked[it.ID][step] {
+					add(s.From, s.To, false)
+				}
+			}
+		}
+	}
+
+	if len(sources) > 0 {
+		want := make(map[external.Source]bool, len(sources))
+		for _, s := range sources {
+			want[s] = true
+		}
+		for _, o := range in.Outages {
+			if want[o.Source] {
+				add(o.From, o.To, true)
+			}
+		}
+	}
+	for _, g := range in.Gaps {
+		add(g.From, g.To, true)
+	}
+	return spans
+}
+
+func timingBlockedStep(status ledger.Event) (ledger.Step, bool) {
+	switch status {
+	case ledger.EventCreated, ledger.EventDispatched, ledger.EventReturned, ledger.EventReopened:
+		return ledger.StepStart, true
+	case ledger.EventApproved, ledger.EventUnboarded:
+		return ledger.StepBoard, true
+	default:
+		return "", false
+	}
+}
+
+func timingMergeSpans(spans []timingSpan) time.Duration {
+	if len(spans) == 0 {
+		return 0
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].from.Equal(spans[j].from) {
+			return spans[i].to.Before(spans[j].to)
+		}
+		return spans[i].from.Before(spans[j].from)
+	})
+	var total time.Duration
+	cur := spans[0]
+	for _, s := range spans[1:] {
+		if !s.from.After(cur.to) {
+			if s.to.After(cur.to) {
+				cur.to = s.to
+			}
+			continue
+		}
+		total += cur.to.Sub(cur.from)
+		cur = s
+	}
+	total += cur.to.Sub(cur.from)
+	return total
+}
+
+func timingLimit(in judgeInput, r rules.Within, kind ledger.Kind) time.Duration {
+	if r.Limit.Times == 0 {
+		return r.Limit.Fixed
+	}
+	var u usual
+	if timingIsProjectRule(r) {
+		u = in.UsualCI
+	} else {
+		key := usualKey{
+			Kind: kind,
+			From: ledger.Event(r.After),
+			To:   strings.Join(r.Expect, ","),
+		}
+		u = in.Usual[key]
+	}
+	if u.Count < timingMinUsualCount {
+		return r.Limit.AtLeast
+	}
+	limit := time.Duration(float64(u.Median) * r.Limit.Times)
+	if limit < r.Limit.AtLeast {
+		return r.Limit.AtLeast
+	}
+	return limit
+}
+
+func timingText(in judgeInput, x *judgeIndex, r rules.Within, it *ledger.Item, elapsed, limit time.Duration) string {
+	elapsedText := timingFormatDuration(elapsed)
+	limitText := timingFormatDuration(limit)
+	expectText := timingNameList(r.Expect, timingExpectLabel)
+
+	if timingIsProjectRule(r) {
+		project := "项目"
+		if in.Project.Name != "" {
+			project = "项目 " + in.Project.Name + " "
+		}
+		return fmt.Sprintf("%s在%s之后已过 %s，没有等到%s，时限 %s",
+			project, timingAfterLabel(r.After), elapsedText, expectText, limitText)
+	}
+
+	desc := x.describe(it.ID)
+	if r.After == rules.DependencyWaiting {
+		wait := timingWaitTargets(x, in.Blocking[it.ID])
+		expectText = timingWaitCondition(in.Blocking[it.ID], expectText)
+		return fmt.Sprintf("%s在等待%s，已过 %s，没有等到%s，时限 %s",
+			desc, wait, elapsedText, expectText, limitText)
+	}
+	return fmt.Sprintf("%s在%s之后已过 %s，没有等到%s，时限 %s",
+		desc, timingAfterLabel(r.After), elapsedText, expectText, limitText)
+}
+
+func timingWaitCondition(b *ledger.Blocking, fallback string) string {
+	if b == nil {
+		return fallback
+	}
+	switch b.Step {
+	case ledger.StepStart:
+		return timingExpectLabel(rules.DependenciesMet)
+	case ledger.StepBoard:
+		return timingExpectLabel(rules.BoardDependenciesMet)
+	default:
+		return fallback
+	}
+}
+
+func timingAfterLabel(name string) string {
+	switch name {
+	case rules.DependencyWaiting:
+		return "当前这一步开始被依赖挡住"
+	case rules.ChildrenEnded:
+		return "单元全部结束"
+	case rules.TargetCIStarted:
+		return "目标分支最新一轮 CI 开始"
+	case rules.TargetCIFailed:
+		return "目标分支的 CI 失败"
+	default:
+		return judgeEventMoment(ledger.Event(name))
+	}
+}
+
+func timingExpectLabel(name string) string {
+	switch name {
+	case rules.DependenciesMet:
+		return "限制开工的依赖全部满足"
+	case rules.BoardDependenciesMet:
+		return "限制上车的依赖全部满足"
+	case rules.ChildrenEnded:
+		return "任务的单元全部结束"
+	case rules.UnitDispatched:
+		return "有单元派发过"
+	case rules.TargetCIStarted:
+		return "目标分支最新一轮 CI 开始"
+	case rules.TargetCIFinished:
+		return "目标分支最新一轮 CI 结束"
+	case rules.TargetCIFailed:
+		return "目标分支的 CI 失败"
+	case rules.TargetCIRecovered:
+		return "目标分支的 CI 恢复"
+	default:
+		return judgeEventMoment(ledger.Event(name))
+	}
+}
+
+func judgeEventMoment(e ledger.Event) string {
+	if e == ledger.EventStarted {
+		return "开工"
+	}
+	return e.Label()
+}
+
+func timingNameList(names []string, label func(string) string) string {
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = label(name)
+	}
+	return strings.Join(parts, "或")
+}
+
+func timingWaitTargets(x *judgeIndex, b *ledger.Blocking) string {
+	if b == nil || len(b.Dependencies) == 0 {
+		return "依赖"
+	}
+	parts := make([]string, len(b.Dependencies))
+	for i, d := range b.Dependencies {
+		desc := x.describe(d.On)
+		if desc == "" {
+			desc = fmt.Sprintf("条目 %d", d.On)
+		}
+		parts[i] = fmt.Sprintf("%s变为%s", desc, judgeEventMoment(d.Until))
+	}
+	return strings.Join(parts, "、")
+}
+
+func timingFormatDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	minutes := int64(d / time.Minute)
+	hours := minutes / 60
+	rest := minutes % 60
+	if hours == 0 {
+		return fmt.Sprintf("%d 分钟", rest)
+	}
+	if rest == 0 {
+		return fmt.Sprintf("%d 小时", hours)
+	}
+	return fmt.Sprintf("%d 小时 %d 分", hours, rest)
+}
