@@ -1602,7 +1602,7 @@ func TestSSHHostWaitDelaySuccess(t *testing.T) {
 }
 
 // TestFetchWaitDelaySuccess checks that RemoteHeads and FetchTarget keep
-// successful results when an upload-pack descendant holds stderr open.
+// successful results while an upload-pack descendant still holds stderr open.
 func TestFetchWaitDelaySuccess(t *testing.T) {
 	_ = sandbox.Setup(t)
 	root := t.TempDir()
@@ -1624,28 +1624,60 @@ func TestFetchWaitDelaySuccess(t *testing.T) {
 	runGit(t, work, "push", "-q", remote, "main")
 
 	uploadPack := gitUploadPackPath(t)
-	holder := writeScript(t, t.TempDir(), "uploadpack", "#!/bin/sh\nsleep 2 >/dev/null </dev/null &\nexec "+shellQuote(uploadPack)+" \"$@\"\n")
+	holderDir := t.TempDir()
+	pidFile := filepath.Join(holderDir, "holder.pid")
+	holder := writeScript(t, holderDir, "uploadpack",
+		"#!/bin/sh\n"+
+			"sleep 30 >/dev/null </dev/null &\n"+
+			"printf '%s\\n' \"$!\" >> "+shellQuote(pidFile)+"\n"+
+			"exec "+shellQuote(uploadPack)+" \"$@\"\n")
 	runGit(t, clone, "config", "remote.origin.uploadpack", holder)
+
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		for _, field := range strings.Fields(string(data)) {
+			if pid, parseErr := strconv.Atoi(field); parseErr == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	holderStillRunning := func(what string, want int) {
+		t.Helper()
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("%s: read holder pids: %v", what, err)
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) != want {
+			t.Fatalf("%s: holder pids = %v, want %d", what, fields, want)
+		}
+		for _, field := range fields {
+			pid, err := strconv.Atoi(field)
+			if err != nil || pid <= 0 {
+				t.Fatalf("malformed holder pid %q", field)
+			}
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Errorf("%s returned only after background holder %d exited: %v", what, pid, err)
+			}
+		}
+	}
 
 	r := New(Options{})
 	ctx := context.Background()
-	start := time.Now()
 	refs, err := r.RemoteHeads(ctx, clone)
 	if err != nil {
 		t.Fatalf("RemoteHeads: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("RemoteHeads took %v, want about one second or less", elapsed)
-	}
+	holderStillRunning("RemoteHeads", 1)
 	assertRefs(t, refs, map[string]string{"main": newMain})
 
-	start = time.Now()
 	if err := r.FetchTarget(ctx, clone, "main"); err != nil {
 		t.Fatalf("FetchTarget: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("FetchTarget took %v, want about one second or less", elapsed)
-	}
+	holderStillRunning("FetchTarget", 2)
 	if got := runGit(t, clone, "rev-parse", "refs/remotes/origin/main"); got != newMain {
 		t.Errorf("origin/main = %q, want %q", got, newMain)
 	}
