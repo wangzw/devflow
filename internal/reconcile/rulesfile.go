@@ -2,12 +2,16 @@ package reconcile
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
 
+// rulesFile caches the parsed rules file. It is not safe for concurrent use:
+// refresh and current must run under the lock that serializes scheduled and
+// immediate checks, and the returned *rules.Rules must not be modified.
 type rulesFile struct {
 	path  string
 	parse func([]byte) (*rules.Rules, error)
@@ -24,13 +28,16 @@ func newRulesFile(path string) *rulesFile {
 	return &rulesFile{path: path}
 }
 
+// refresh reads the file, reparsing only when its content changed, and returns
+// the rules last parsed successfully. problem is non-empty only after two
+// consecutive invalid reads or parses.
 func (f *rulesFile) refresh() (*rules.Rules, string) {
 	content, err := os.ReadFile(f.path)
 	if err != nil {
 		f.loaded = false
 		f.invalid++
 		f.lastErr = err
-		return f.result()
+		return f.current()
 	}
 	if f.loaded && bytes.Equal(content, f.content) {
 		if f.lastValid {
@@ -39,7 +46,7 @@ func (f *rulesFile) refresh() (*rules.Rules, string) {
 			return f.rules, ""
 		}
 		f.invalid++
-		return f.result()
+		return f.current()
 	}
 
 	f.content = content
@@ -53,7 +60,7 @@ func (f *rulesFile) refresh() (*rules.Rules, string) {
 		f.lastValid = false
 		f.invalid++
 		f.lastErr = err
-		return f.result()
+		return f.current()
 	}
 	f.lastValid = true
 	f.rules = parsed
@@ -62,9 +69,19 @@ func (f *rulesFile) refresh() (*rules.Rules, string) {
 	return parsed, ""
 }
 
-func (f *rulesFile) result() (*rules.Rules, string) {
-	if f.invalid < 2 || f.lastErr == nil {
+// current returns the result of the latest refresh without reading the file or
+// advancing the invalid count. It returns nil rules before the first refresh.
+func (f *rulesFile) current() (*rules.Rules, string) {
+	if f.invalid < 2 {
 		return f.rules, ""
 	}
-	return f.rules, fmt.Sprintf("%s: %v", f.path, f.lastErr)
+	return f.rules, f.problem()
+}
+
+func (f *rulesFile) problem() string {
+	var pathErr *os.PathError
+	if errors.As(f.lastErr, &pathErr) {
+		return f.lastErr.Error()
+	}
+	return fmt.Sprintf("%s: %v", f.path, f.lastErr)
 }

@@ -2139,6 +2139,7 @@ func TestParseReportsAllProblemsInOneRule(t *testing.T) {
 			want: []wantProblem{
 				{3, []string{"键 “after”", "“foo”", "不认识"}},
 				{3, []string{"键 “expect”", "“bar”", "不认识"}},
+				{3, []string{"键 “expect”", "“target-ci-started”", "推导名", "不能用于 expect"}},
 				{3, []string{"缺少键 “at-least”", "“3x”"}},
 			},
 		},
@@ -2181,6 +2182,50 @@ func TestParseReportsAllProblemsInOneRule(t *testing.T) {
 			}
 			checkProblems(t, err, tc.want)
 		})
+	}
+}
+
+// TestParseExpectDerivedNamesWithoutValidAfter checks that derived names that
+// are never valid in expect are reported even when after is missing or invalid.
+func TestParseExpectDerivedNamesWithoutValidAfter(t *testing.T) {
+	t.Parallel()
+	const tmpl = "status-labels: []\nwithin:\n  - %s\nprevious: []\nissue-state: []\n"
+	names := []string{
+		DependencyWaiting,
+		ChildrenEnded,
+		UnitDispatched,
+		TargetCIStarted,
+		TargetCIFailed,
+	}
+	afters := []struct {
+		name  string
+		field string
+		want  []string
+	}{
+		{"missing after", "", []string{"缺少键 “after”"}},
+		{"invalid after", "after: foo, ", []string{"键 “after”", "“foo”", "不认识"}},
+		{"wrong-type after", "after: 123, ", []string{"键 “after” 应为字符串", "“123”"}},
+	}
+	for _, after := range afters {
+		after := after
+		for _, name := range names {
+			name := name
+			t.Run(after.name+" "+name, func(t *testing.T) {
+				t.Parallel()
+				rule := fmt.Sprintf("{%sexpect: [%s], limit: 30m, tell: [owner]}", after.field, name)
+				got, err := Parse([]byte(fmt.Sprintf(tmpl, rule)))
+				if err == nil {
+					t.Fatal("Parse accepted invalid rule")
+				}
+				if got != nil {
+					t.Fatalf("Parse returned Rules %#v with error, want nil", got)
+				}
+				checkProblems(t, err, []wantProblem{
+					{3, after.want},
+					{3, []string{"键 “expect”", "“" + name + "”", "推导名", "不能用于 expect"}},
+				})
+			})
+		}
 	}
 }
 

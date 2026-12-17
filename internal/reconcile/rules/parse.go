@@ -779,7 +779,12 @@ func (p *parser) parseWithinRule(m *yaml.Node) (Within, bool) {
 					first[s] = line
 				}
 				if !afterValid {
-					if !isKnownName(s) {
+					switch {
+					case isEventName(s), s == DependenciesMet, s == BoardDependenciesMet, s == TargetCIFinished, s == TargetCIRecovered:
+					case isKnownName(s):
+						p.add(line, "键 “expect” 的取值 “%s” 是推导名，不能用于 expect，只能是事件名或与 after 搭配的 dependencies-met、board-dependencies-met、target-ci-finished、target-ci-recovered", s)
+						compareOK = false
+					default:
 						p.add(line, "键 “expect” 的取值 “%s” 不认识，必须是事件名或推导名", s)
 						compareOK = false
 					}

@@ -54,6 +54,19 @@ func rulesLabels(t *testing.T, got *rules.Rules) []string {
 	return got.StatusLabels
 }
 
+func checkReloadProblem(t *testing.T, problem, path string, wantErr error) {
+	t.Helper()
+	if !strings.Contains(problem, path) {
+		t.Fatalf("problem = %q, want path %q", problem, path)
+	}
+	if n := strings.Count(problem, path); n != 1 {
+		t.Fatalf("problem = %q contains path %d times, want 1", problem, n)
+	}
+	if !strings.Contains(problem, wantErr.Error()) {
+		t.Fatalf("problem = %q, want error %q", problem, wantErr)
+	}
+}
+
 // TestRulesReloadValidStaysValid checks that unchanged valid content keeps the
 // parsed rules without parsing again and changed content replaces them.
 func TestRulesReloadValidStaysValid(t *testing.T) {
@@ -160,9 +173,7 @@ func TestRulesReloadValidInvalidValid(t *testing.T) {
 	if secondInvalid != valid {
 		t.Fatal("second invalid refresh did not keep the previous valid rules")
 	}
-	if !strings.Contains(problem, path) || !strings.Contains(problem, parseErr.Error()) {
-		t.Fatalf("second invalid problem = %q, want path %q and error %q", problem, path, parseErr)
-	}
+	checkReloadProblem(t, problem, path, parseErr)
 	if calls != 2 {
 		t.Fatalf("unchanged invalid content reparsed: calls = %d, want 2", calls)
 	}
@@ -217,9 +228,7 @@ func TestRulesReloadConsecutiveInvalidUsesLatestError(t *testing.T) {
 	if second != nil {
 		t.Fatal("invalid refresh returned non-nil rules")
 	}
-	if !strings.Contains(problem, path) || !strings.Contains(problem, secondErr.Error()) {
-		t.Fatalf("problem = %q, want path %q and latest error %q", problem, path, secondErr)
-	}
+	checkReloadProblem(t, problem, path, secondErr)
 	if strings.Contains(problem, firstErr.Error()) {
 		t.Fatalf("problem = %q still contains earlier error %q", problem, firstErr)
 	}
@@ -254,9 +263,7 @@ func TestRulesReloadMissingFile(t *testing.T) {
 	if second != nil {
 		t.Fatal("second missing refresh returned non-nil rules")
 	}
-	if !strings.Contains(problem, path) || !strings.Contains(problem, readErr.Error()) {
-		t.Fatalf("missing problem = %q, want path %q and error %q", problem, path, readErr)
-	}
+	checkReloadProblem(t, problem, path, readErr)
 
 	writeRules(t, path, rulesReloadValidA)
 	recovered, problem := f.refresh()
@@ -303,9 +310,7 @@ func TestRulesReloadReadFailureKeepsRules(t *testing.T) {
 	if secondMissing != valid {
 		t.Fatal("second missing refresh did not keep the previous valid rules")
 	}
-	if !strings.Contains(problem, path) || !strings.Contains(problem, readErr.Error()) {
-		t.Fatalf("missing problem = %q, want path %q and error %q", problem, path, readErr)
-	}
+	checkReloadProblem(t, problem, path, readErr)
 
 	if err := os.Rename(backup, path); err != nil {
 		t.Fatalf("restore rules file: %v", err)
@@ -319,9 +324,152 @@ func TestRulesReloadReadFailureKeepsRules(t *testing.T) {
 	}
 }
 
-// TestRulesReloadResultDoesNotCount checks that reusing the last result does
-// not advance the consecutive invalid count.
-func TestRulesReloadResultDoesNotCount(t *testing.T) {
+// TestRulesReloadEmptyFile checks that an empty file is invalid, keeps the
+// previous valid rules, and reports the empty-content error after two checks.
+func TestRulesReloadEmptyFile(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	writeRules(t, path, rulesReloadValidA)
+	f := newRulesFile(path)
+
+	valid, problem := f.refresh()
+	if problem != "" {
+		t.Fatalf("valid refresh problem = %q, want empty", problem)
+	}
+	rulesLabels(t, valid)
+
+	writeRules(t, path, "")
+	_, parseErr := rules.Parse(nil)
+	if parseErr == nil {
+		t.Fatal("empty fixture parsed without error")
+	}
+	firstEmpty, problem := f.refresh()
+	if problem != "" {
+		t.Fatalf("first empty problem = %q, want empty", problem)
+	}
+	if firstEmpty != valid {
+		t.Fatal("first empty refresh did not keep the previous valid rules")
+	}
+	secondEmpty, problem := f.refresh()
+	if secondEmpty != valid {
+		t.Fatal("second empty refresh did not keep the previous valid rules")
+	}
+	checkReloadProblem(t, problem, path, parseErr)
+
+	writeRules(t, path, rulesReloadValidB)
+	recovered, problem := f.refresh()
+	if problem != "" {
+		t.Fatalf("recovered empty file problem = %q, want empty", problem)
+	}
+	if got := rulesLabels(t, recovered); !slices.Equal(got, []string{"in-progress", "needs-info"}) {
+		t.Fatalf("recovered labels = %q, want [in-progress needs-info]", got)
+	}
+}
+
+// TestRulesReloadReadErrorThenParseError checks that a read error followed by a
+// parse error counts as two consecutive invalid checks and reports the parse error.
+func TestRulesReloadReadErrorThenParseError(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	_, readErr := os.ReadFile(path)
+	if readErr == nil {
+		t.Fatal("missing fixture file was readable")
+	}
+	f := newRulesFile(path)
+
+	first, problem := f.refresh()
+	if first != nil || problem != "" {
+		t.Fatalf("first missing refresh = (%v, %q), want (nil, empty)", first, problem)
+	}
+
+	writeRules(t, path, rulesReloadInvalidMissing)
+	_, parseErr := rules.Parse([]byte(rulesReloadInvalidMissing))
+	if parseErr == nil {
+		t.Fatal("invalid fixture parsed without error")
+	}
+	second, problem := f.refresh()
+	if second != nil {
+		t.Fatal("second invalid returned non-nil rules")
+	}
+	checkReloadProblem(t, problem, path, parseErr)
+	if strings.Contains(problem, readErr.Error()) {
+		t.Fatalf("problem = %q still contains earlier read error %q", problem, readErr)
+	}
+
+	third, sameProblem := f.refresh()
+	if third != nil {
+		t.Fatal("unchanged invalid refresh returned non-nil rules")
+	}
+	if sameProblem != problem {
+		t.Fatalf("unchanged invalid problem = %q, want %q", sameProblem, problem)
+	}
+}
+
+// TestRulesReloadRecoversOriginalContent checks that restoring content that
+// was valid before an invalid change recovers the original rules.
+func TestRulesReloadRecoversOriginalContent(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	writeRules(t, path, rulesReloadValidA)
+	calls := 0
+	f := newRulesFile(path)
+	f.parse = countingParse(&calls)
+
+	valid, problem := f.refresh()
+	if problem != "" {
+		t.Fatalf("valid refresh problem = %q, want empty", problem)
+	}
+	rulesLabels(t, valid)
+
+	writeRules(t, path, rulesReloadInvalidMissing)
+	invalid, problem := f.refresh()
+	if problem != "" {
+		t.Fatalf("first invalid problem = %q, want empty", problem)
+	}
+	if invalid != valid {
+		t.Fatal("first invalid refresh did not keep the previous valid rules")
+	}
+
+	writeRules(t, path, rulesReloadValidA)
+	recovered, problem := f.refresh()
+	if problem != "" {
+		t.Fatalf("recovered problem = %q, want empty", problem)
+	}
+	if got := rulesLabels(t, recovered); !slices.Equal(got, []string{"in-progress"}) {
+		t.Fatalf("recovered labels = %q, want [in-progress]", got)
+	}
+	if calls != 3 {
+		t.Fatalf("parse calls after recovery = %d, want 3", calls)
+	}
+}
+
+// TestRulesReloadCurrentBeforeRefresh checks that current returns nil rules and
+// no problem before the first refresh without reading the file.
+func TestRulesReloadCurrentBeforeRefresh(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "missing.yaml")
+	calls := 0
+	f := newRulesFile(path)
+	f.parse = countingParse(&calls)
+
+	for range 3 {
+		got, problem := f.current()
+		if got != nil || problem != "" {
+			t.Fatalf("current before refresh = (%v, %q), want (nil, empty)", got, problem)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("parse calls after current before refresh = %d, want 0", calls)
+	}
+}
+
+// TestRulesReloadCurrentDoesNotCount checks that current returns the latest
+// refresh result without reading the file or advancing the invalid count.
+func TestRulesReloadCurrentDoesNotCount(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "rules.yaml")
@@ -333,7 +481,7 @@ func TestRulesReloadResultDoesNotCount(t *testing.T) {
 		t.Fatalf("first invalid = (%v, %q), want (nil, empty)", initial, problem)
 	}
 	for range 2 {
-		got, reused := f.result()
+		got, reused := f.current()
 		if got != nil || reused != "" {
 			t.Fatalf("reused result = (%v, %q), want (nil, empty)", got, reused)
 		}
@@ -347,8 +495,21 @@ func TestRulesReloadResultDoesNotCount(t *testing.T) {
 	if second != nil {
 		t.Fatal("second invalid returned non-nil rules")
 	}
-	if !strings.Contains(problem, path) || !strings.Contains(problem, parseErr.Error()) {
-		t.Fatalf("second invalid problem = %q, want path %q and error %q", problem, path, parseErr)
+	checkReloadProblem(t, problem, path, parseErr)
+
+	writeRules(t, path, rulesReloadValidA)
+	stale, staleProblem := f.current()
+	if stale != nil || staleProblem != problem {
+		t.Fatalf("current after file change = (%v, %q), want latest refresh (%v, %q)", stale, staleProblem, nil, problem)
+	}
+	valid, problem := f.refresh()
+	if problem != "" {
+		t.Fatalf("recovered problem = %q, want empty", problem)
+	}
+	rulesLabels(t, valid)
+	same, sameProblem := f.current()
+	if same != valid || sameProblem != "" {
+		t.Fatalf("current after recovery = (%v, %q), want latest refresh (%v, empty)", same, sameProblem, valid)
 	}
 }
 
@@ -397,9 +558,7 @@ func TestRulesReloadInvalidAtStartupTwiceThenFixed(t *testing.T) {
 	if second != nil {
 		t.Fatal("second invalid returned non-nil rules")
 	}
-	if !strings.Contains(problem, path) || !strings.Contains(problem, parseErr.Error()) {
-		t.Fatalf("startup problem = %q, want path %q and error %q", problem, path, parseErr)
-	}
+	checkReloadProblem(t, problem, path, parseErr)
 
 	writeRules(t, path, rulesReloadValidA)
 	fixed, problem := f.refresh()
