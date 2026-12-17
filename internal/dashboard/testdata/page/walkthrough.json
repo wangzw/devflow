@@ -1,0 +1,406 @@
+{
+  "now": "2026-12-17T10:00:00+08:00",
+  "projects": ["example/app"],
+  "waiting": [
+    {
+      "project": "example/app",
+      "id": 1,
+      "kind": "decision",
+      "question": "是否部署到测试环境",
+      "context": "单元 19 已经通过本地核对，还剩测试环境。\n部署要占用测试环境约 10 分钟，之后由工程师再核对一次接口。",
+      "options": ["部署到测试环境", "只在本地核对"],
+      "recommendation": "部署到测试环境",
+      "raised_by": "architect",
+      "raised_at": "2026-12-17T07:00:00+08:00",
+      "item": {
+        "id": 19,
+        "kind": "unit",
+        "title": "部署测试环境核对",
+        "issue": "example/app#19",
+        "status": "已派发"
+      }
+    }
+  ],
+  "active": {
+    "tasks": [
+      {
+        "project": "example/app",
+        "item": {
+          "id": 9,
+          "kind": "task",
+          "title": "交付 Dashboard 网页",
+          "issue": "example/app#9",
+          "status": "进行中"
+        },
+        "owner": "architect",
+        "summary": "6 个单元，2 个已落地",
+        "units": [
+          {
+            "project": "example/app",
+            "item": {
+              "id": 12,
+              "kind": "unit",
+              "title": "实现网页文件嵌入",
+              "issue": "example/app#12",
+              "status": "已上车"
+            },
+            "session": "engineer-1",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T09:20:00+08:00",
+            "usual_seconds": 2700,
+            "usual_count": 7,
+            "blocked": []
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 17,
+              "kind": "unit",
+              "title": "统计的走势图",
+              "issue": "example/app#17",
+              "status": "进行中"
+            },
+            "session": "engineer-2",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T08:40:00+08:00",
+            "usual_seconds": null,
+            "usual_count": 3,
+            "blocked": []
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 18,
+              "kind": "unit",
+              "title": "取数、刷新与项目切换",
+              "issue": "example/app#18",
+              "status": "已派发"
+            },
+            "session": "engineer-2",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T09:40:00+08:00",
+            "usual_seconds": 3600,
+            "usual_count": 5,
+            "blocked": [
+              { "kind": "dependency", "text": "等单元 17 落地" }
+            ]
+          },
+          {
+            "project": "example/app",
+            "item": {
+              "id": 19,
+              "kind": "unit",
+              "title": "部署测试环境核对",
+              "issue": "example/app#19",
+              "status": "已派发"
+            },
+            "session": "engineer-1",
+            "session_role": "assignee",
+            "status_at": "2026-12-17T09:50:00+08:00",
+            "usual_seconds": null,
+            "usual_count": 2,
+            "blocked": [
+              { "kind": "pending", "text": "等人决定：是否部署到测试环境" }
+            ]
+          }
+        ]
+      }
+    ],
+    "units": [
+      {
+        "project": "example/app",
+        "item": {
+          "id": 21,
+          "kind": "unit",
+          "title": "补齐端到端测试",
+          "issue": "example/app#21",
+          "status": "进行中"
+        },
+        "session": "engineer-1",
+        "session_role": "assignee",
+        "status_at": "2026-12-17T08:00:00+08:00",
+        "usual_seconds": 3600,
+        "usual_count": 8,
+        "blocked": []
+      }
+    ]
+  },
+  "anomalies": [
+    {
+      "project": "example/app",
+      "id": 3,
+      "kind": "issue-unrecorded",
+      "item": null,
+      "text": "issue #57 没有登记",
+      "since": "2026-12-17T09:00:00+08:00",
+      "recipients": ["architect"]
+    }
+  ],
+  "stats": [
+    {
+      "project": "example/app",
+      "phases": [
+        {
+          "kind": "unit",
+          "from": "started",
+          "from_label": "进行中",
+          "median_seconds": 3600,
+          "count": 12,
+          "trend": [
+            { "date": "2026-12-15", "median_seconds": 3300, "count": 2 },
+            { "date": "2026-12-16", "median_seconds": 3600, "count": 2 }
+          ]
+        },
+        {
+          "kind": "unit",
+          "from": "submitted",
+          "from_label": "已送审",
+          "median_seconds": 1800,
+          "count": 8,
+          "trend": [
+            { "date": "2026-12-16", "median_seconds": 1800, "count": 1 }
+          ]
+        },
+        {
+          "kind": "work-item",
+          "from": "started",
+          "from_label": "进行中",
+          "median_seconds": 900,
+          "count": 6,
+          "trend": []
+        },
+        {
+          "kind": "task",
+          "from": "started",
+          "from_label": "进行中",
+          "median_seconds": 7200,
+          "count": 5,
+          "trend": [
+            { "date": "2026-12-14", "median_seconds": 7200, "count": 1 },
+            { "date": "2026-12-16", "median_seconds": 7200, "count": 1 }
+          ]
+        }
+      ],
+      "returned": {
+        "count": 3,
+        "trend": [
+          { "date": "2026-11-18", "count": 0 },
+          { "date": "2026-11-19", "count": 0 },
+          { "date": "2026-11-20", "count": 0 },
+          { "date": "2026-11-21", "count": 0 },
+          { "date": "2026-11-22", "count": 0 },
+          { "date": "2026-11-23", "count": 0 },
+          { "date": "2026-11-24", "count": 0 },
+          { "date": "2026-11-25", "count": 0 },
+          { "date": "2026-11-26", "count": 0 },
+          { "date": "2026-11-27", "count": 0 },
+          { "date": "2026-11-28", "count": 0 },
+          { "date": "2026-11-29", "count": 0 },
+          { "date": "2026-11-30", "count": 0 },
+          { "date": "2026-12-01", "count": 0 },
+          { "date": "2026-12-02", "count": 0 },
+          { "date": "2026-12-03", "count": 0 },
+          { "date": "2026-12-04", "count": 0 },
+          { "date": "2026-12-05", "count": 0 },
+          { "date": "2026-12-06", "count": 0 },
+          { "date": "2026-12-07", "count": 0 },
+          { "date": "2026-12-08", "count": 0 },
+          { "date": "2026-12-09", "count": 0 },
+          { "date": "2026-12-10", "count": 2 },
+          { "date": "2026-12-11", "count": 0 },
+          { "date": "2026-12-12", "count": 0 },
+          { "date": "2026-12-13", "count": 0 },
+          { "date": "2026-12-14", "count": 0 },
+          { "date": "2026-12-15", "count": 0 },
+          { "date": "2026-12-16", "count": 1 },
+          { "date": "2026-12-17", "count": 0 }
+        ]
+      },
+      "ci": {
+        "median_seconds": 600,
+        "count": 20,
+        "trend": [
+          { "date": "2026-12-15", "median_seconds": 600, "count": 3 },
+          { "date": "2026-12-16", "median_seconds": 550, "count": 4 }
+        ]
+      },
+      "tokens": {
+        "sum": 120000,
+        "trend": [
+          { "date": "2026-11-18", "sum": 0 },
+          { "date": "2026-11-19", "sum": 0 },
+          { "date": "2026-11-20", "sum": 0 },
+          { "date": "2026-11-21", "sum": 0 },
+          { "date": "2026-11-22", "sum": 0 },
+          { "date": "2026-11-23", "sum": 0 },
+          { "date": "2026-11-24", "sum": 0 },
+          { "date": "2026-11-25", "sum": 0 },
+          { "date": "2026-11-26", "sum": 0 },
+          { "date": "2026-11-27", "sum": 0 },
+          { "date": "2026-11-28", "sum": 0 },
+          { "date": "2026-11-29", "sum": 0 },
+          { "date": "2026-11-30", "sum": 0 },
+          { "date": "2026-12-01", "sum": 0 },
+          { "date": "2026-12-02", "sum": 0 },
+          { "date": "2026-12-03", "sum": 0 },
+          { "date": "2026-12-04", "sum": 0 },
+          { "date": "2026-12-05", "sum": 0 },
+          { "date": "2026-12-06", "sum": 0 },
+          { "date": "2026-12-07", "sum": 0 },
+          { "date": "2026-12-08", "sum": 0 },
+          { "date": "2026-12-09", "sum": 0 },
+          { "date": "2026-12-10", "sum": 0 },
+          { "date": "2026-12-11", "sum": 0 },
+          { "date": "2026-12-12", "sum": 0 },
+          { "date": "2026-12-13", "sum": 0 },
+          { "date": "2026-12-14", "sum": 0 },
+          { "date": "2026-12-15", "sum": 50000 },
+          { "date": "2026-12-16", "sum": 60000 },
+          { "date": "2026-12-17", "sum": 10000 }
+        ]
+      }
+    }
+  ],
+  "finished": [
+    {
+      "project": "example/app",
+      "item": {
+        "id": 13,
+        "kind": "unit",
+        "title": "浏览器测试装置",
+        "issue": "example/app#13",
+        "status": "已落地"
+      },
+      "ended_at": "2026-12-16T15:45:00+08:00"
+    },
+    {
+      "project": "example/app",
+      "item": {
+        "id": 11,
+        "kind": "unit",
+        "title": "网页文件的嵌入与应答头",
+        "issue": "example/app#11",
+        "status": "已落地"
+      },
+      "ended_at": "2026-12-16T11:30:00+08:00"
+    }
+  ],
+  "decisions": [
+    {
+      "project": "example/app",
+      "id": 9,
+      "question": "统计的走势图用什么画？",
+      "options": ["用 SVG 内联生成", "用 Canvas 绘制"],
+      "choice": "用 SVG 内联生成",
+      "reason": "走势点少，SVG 便于加文字替代和跟随深浅色。\n也不需要额外的依赖。",
+      "undo": "改回 Canvas 绘制，重写 trend.js。",
+      "by": "architect",
+      "at": "2026-12-17T08:00:00+08:00",
+      "item": {
+        "id": 17,
+        "kind": "unit",
+        "title": "统计的走势图",
+        "issue": "example/app#17",
+        "status": "进行中"
+      }
+    },
+    {
+      "project": "example/app",
+      "id": 8,
+      "question": "issue #57 没有登记的原因",
+      "options": ["忽略", "补登记"],
+      "choice": "补登记",
+      "reason": "issue #57 对应新单元。",
+      "undo": "在账里删除这次补登记。",
+      "by": "服务",
+      "at": "2026-12-17T09:10:00+08:00",
+      "item": null
+    }
+  ],
+  "sessions": [
+    {
+      "name": "architect",
+      "owner_units": [
+        {
+          "project": "example/app",
+          "item": {
+            "id": 21,
+            "kind": "unit",
+            "title": "补齐端到端测试",
+            "issue": "example/app#21",
+            "status": "进行中"
+          }
+        }
+      ],
+      "assignee_units": [],
+      "last_recorded": "2026-12-17T09:30:00+08:00",
+      "registered_at": "2026-12-16T08:30:00+08:00"
+    },
+    {
+      "name": "engineer-1",
+      "owner_units": [],
+      "assignee_units": [
+        {
+          "project": "example/app",
+          "item": {
+            "id": 12,
+            "kind": "unit",
+            "title": "实现网页文件嵌入",
+            "issue": "example/app#12",
+            "status": "已上车"
+          }
+        },
+        {
+          "project": "example/app",
+          "item": {
+            "id": 19,
+            "kind": "unit",
+            "title": "部署测试环境核对",
+            "issue": "example/app#19",
+            "status": "已派发"
+          }
+        },
+        {
+          "project": "example/app",
+          "item": {
+            "id": 21,
+            "kind": "unit",
+            "title": "补齐端到端测试",
+            "issue": "example/app#21",
+            "status": "进行中"
+          }
+        }
+      ],
+      "last_recorded": "2026-12-17T09:55:00+08:00",
+      "registered_at": "2026-12-16T09:00:00+08:00"
+    },
+    {
+      "name": "engineer-2",
+      "owner_units": [],
+      "assignee_units": [
+        {
+          "project": "example/app",
+          "item": {
+            "id": 17,
+            "kind": "unit",
+            "title": "统计的走势图",
+            "issue": "example/app#17",
+            "status": "进行中"
+          }
+        },
+        {
+          "project": "example/app",
+          "item": {
+            "id": 18,
+            "kind": "unit",
+            "title": "取数、刷新与项目切换",
+            "issue": "example/app#18",
+            "status": "已派发"
+          }
+        }
+      ],
+      "last_recorded": "2026-12-17T09:50:00+08:00",
+      "registered_at": "2026-12-16T09:30:00+08:00"
+    }
+  ]
+}
