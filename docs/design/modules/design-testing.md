@@ -73,6 +73,8 @@ func (r *SandboxRepo) Push(dir, branch string)
 func (r *SandboxRepo) Land(segment string)                // 用快进方式更新目标分支
 func (r *SandboxRepo) ResetTarget(commit string)          // 强制更新
 func (r *SandboxRepo) Break()                             // 远端不可读，再次调用恢复
+func (r *SandboxRepo) Git(dir string, args ...string) (string, error) // 执行任意 git 命令
+func (r *SandboxRepo) Edit(dir string, change func())     // 测试直接改动克隆时用，改动不算服务做的
 
 func (s *FakeSession) Call(tool string, args any) Result
 func (s *FakeSession) Notifications(after int64) NotificationList // 查询一次，立即返回
@@ -83,7 +85,7 @@ func (s *FakeSession) Exit()                              // 断开全部连接�
 
 `FakeGitHub` 只应答 [external](design-external.md) 用到的读取接口，支持分页和条件请求。收到写请求或者没有建模的读取时，它应答失败并让测试失败，服务对 GitHub 只读因此由每个测试顺带检查。`external` 增加一种读取时，在同一次改动里补上它。
 
-`SandboxRepo` 的 `origin` 写成 GitHub 的地址，由测试专用的 git 配置用 `url.<目录>.insteadOf` 指到本地的裸仓库，登记项目和抓取走的代码与生产相同。读取远端地址要用 `git config --get remote.origin.url`，`git remote get-url` 返回的是改写之后的目录。提交使用固定的作者和时间，同样的步骤得到同样的提交编号。`gh` 由一个只输出固定凭据的程序代替。
+`SandboxRepo` 的 `origin` 写成 GitHub 的地址，由测试专用的 git 配置用 `url.file://<目录>/.insteadOf` 指到本地的裸仓库，登记项目和抓取走的代码与生产相同。读取远端地址要用 `git config --get remote.origin.url`，`git remote get-url` 返回的是改写之后的目录。提交使用固定的作者和时间，同样的步骤得到同样的提交编号。`gh` 由一个只输出固定凭据的程序代替。
 
 `FakeSession` 不自己定时查询，也不自动行动，什么时候查询、接着做什么由测试决定。
 
@@ -203,7 +205,7 @@ flowchart TB
 
 ### 只读的检查
 
-`FakeGitHub` 拒绝写请求。`Harness` 结束时另外比较用户的克隆：分支、标签、worktree、暂存区和工作树的文件，除了测试自己做的改动都必须不变；远端跟踪分支只有目标分支的可以前进；不得多出 `FETCH_HEAD`。
+`FakeGitHub` 拒绝写请求。测试结束时，`SandboxRepo` 另外比较用户的克隆：分支、标签、worktree、暂存区和工作树的文件，除了测试自己做的改动都必须不变；远端跟踪分支只有目标分支的可以前进；不得多出 `FETCH_HEAD`。
 
 ### 规则文件
 

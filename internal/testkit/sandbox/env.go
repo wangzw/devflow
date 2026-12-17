@@ -28,11 +28,12 @@ const (
 
 // Env holds the temporary directories and paths created by Setup.
 type Env struct {
-	t       testing.TB
-	root    string
-	bareDir string
-	ghPath  string
-	gitPath string
+	t         testing.TB
+	root      string
+	bareDir   string
+	ghPath    string
+	gitPath   string
+	repoStore envRepoStore
 }
 
 // Setup creates a fake gh CLI and a test-only git configuration in a temporary
@@ -130,6 +131,7 @@ func (e *Env) GH() string {
 
 func (e *Env) cleanup() {
 	e.checkUnexpectedGH()
+	e.checkClones()
 }
 
 func (e *Env) checkUnexpectedGH() {
