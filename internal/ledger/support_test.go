@@ -1,0 +1,740 @@
+package ledger
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/vislake/speed/pkg/core"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+type fixture struct {
+	db       *gorm.DB
+	clock    *testclock.Clock
+	sessions *fakeSessions
+	external *fakeExternal
+	fault    *dbtest.WriteFault
+	svc      *service
+}
+
+type toolResult struct {
+	Status int
+	Code   apperr.Code
+	Body   json.RawMessage
+}
+
+func newFixture(t testing.TB) *fixture {
+	t.Helper()
+	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	fault := dbtest.NewWriteFault()
+	db := dbtest.Open(t,
+		Module(Options{Clock: clk}),
+		core.Module{Name: "ledger-test-fault", Resources: []any{fault.Plugin()}},
+	)
+	ext := newFakeExternal(t, db)
+	sessions := newFakeSessions(ext)
+	svc := newService(db, ext, sessions, clk)
+	return &fixture{
+		db:       db,
+		clock:    clk,
+		sessions: sessions,
+		external: ext,
+		fault:    fault,
+		svc:      svc,
+	}
+}
+
+type fakeSessionContextKey struct{}
+
+func withSession(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, fakeSessionContextKey{}, name)
+}
+
+func sessionNameFromContext(ctx context.Context) string {
+	name, _ := ctx.Value(fakeSessionContextKey{}).(string)
+	return name
+}
+
+type fakeSessions struct {
+	ext    *fakeExternal
+	mu     sync.Mutex
+	nextID session.SessionID
+	byName map[string]session.Session
+	byID   map[session.SessionID]session.Session
+}
+
+var _ session.Service = (*fakeSessions)(nil)
+
+func newFakeSessions(ext *fakeExternal) *fakeSessions {
+	return &fakeSessions{
+		ext:    ext,
+		byName: make(map[string]session.Session),
+		byID:   make(map[session.SessionID]session.Session),
+	}
+}
+
+func (f *fakeSessions) add(name string, project external.ProjectID) session.SessionID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if existing, ok := f.byName[name]; ok {
+		existing.Project = project
+		f.byName[name] = existing
+		f.byID[existing.ID] = existing
+		return existing.ID
+	}
+	f.nextID++
+	s := session.Session{ID: f.nextID, Name: name, Project: project}
+	f.byName[name] = s
+	f.byID[s.ID] = s
+	return s.ID
+}
+
+func (f *fakeSessions) Require(ctx context.Context, tx *gorm.DB) (session.Caller, error) {
+	name := sessionNameFromContext(ctx)
+	if name == "" {
+		return session.Caller{}, apperr.New(apperr.NoSessionKey, "会话没有带标识，应当用启动脚本启动")
+	}
+	f.mu.Lock()
+	s, ok := f.byName[name]
+	f.mu.Unlock()
+	if !ok {
+		return session.Caller{}, apperr.New(apperr.NotRegistered, "请先登记")
+	}
+	return session.Caller{Session: s, Key: name}, nil
+}
+
+func (f *fakeSessions) ProjectOf(ctx context.Context, tx *gorm.DB, explicit string) (external.Project, error) {
+	if explicit != "" {
+		project, ok := f.ext.projectByName(explicit)
+		if !ok {
+			return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %q 没有登记", explicit)
+		}
+		return project, nil
+	}
+	caller, err := f.Require(ctx, tx)
+	if err != nil {
+		return external.Project{}, err
+	}
+	if caller.Session.Project == 0 {
+		return external.Project{}, apperr.New(apperr.InvalidArgument, "没有写 project，会话也没有默认项目")
+	}
+	project, ok := f.ext.projectByID(caller.Session.Project)
+	if !ok {
+		return external.Project{}, apperr.New(apperr.UnknownProject, "项目 %d 没有登记", caller.Session.Project)
+	}
+	return project, nil
+}
+
+func (f *fakeSessions) ByName(tx *gorm.DB, name string) (session.Session, error) {
+	f.mu.Lock()
+	s, ok := f.byName[name]
+	f.mu.Unlock()
+	if !ok {
+		return session.Session{}, apperr.New(apperr.UnknownSession, "没有名为 %q 的会话", name)
+	}
+	return s, nil
+}
+
+func (f *fakeSessions) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
+	out := make(map[session.SessionID]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, id := range ids {
+		if s, ok := f.byID[id]; ok {
+			out[id] = s.Name
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSessions) All(tx *gorm.DB) ([]session.Session, error) {
+	f.mu.Lock()
+	out := make([]session.Session, 0, len(f.byID))
+	for _, s := range f.byID {
+		out = append(out, s)
+	}
+	f.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+type fakeExternal struct {
+	t  testing.TB
+	db *gorm.DB
+
+	mu       sync.Mutex
+	projects map[external.ProjectID]external.Project
+	nextID   external.ProjectID
+	calls    map[string]int
+
+	changes        []external.Change
+	nextSeq        int64
+	subscribers    map[int]chan struct{}
+	nextSubscriber int
+
+	RegisterFn       func(ctx context.Context, path, target string) (external.Project, error)
+	LocateFn         func(ctx context.Context, dir string) (clone, name string, err error)
+	AddCloneFn       func(tx *gorm.DB, id external.ProjectID, clone string) error
+	FindFn           func(tx *gorm.DB, name string) (external.Project, error)
+	GetFn            func(tx *gorm.DB, id external.ProjectID) (external.Project, error)
+	ListFn           func(tx *gorm.DB) ([]external.Project, error)
+	FactsFn          func(tx *gorm.DB, id external.ProjectID) (external.Facts, error)
+	TargetCommitsFn  func(tx *gorm.DB, id external.ProjectID) ([]external.TargetCommit, error)
+	OutagesFn        func(tx *gorm.DB, id external.ProjectID, since time.Time) ([]external.Outage, error)
+	ResolveCommitFn  func(ctx context.Context, id external.ProjectID, sha string) (string, external.CommitState, error)
+	OnTargetFn       func(ctx context.Context, id external.ProjectID, commit string) (bool, error)
+	NotReachableFn   func(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error)
+	SegmentCommitsFn func(ctx context.Context, id external.ProjectID, tip, base string) ([]string, error)
+	RefreshFn        func(ctx context.Context, id external.ProjectID) error
+}
+
+var _ external.Service = (*fakeExternal)(nil)
+
+func newFakeExternal(t testing.TB, db *gorm.DB) *fakeExternal {
+	return &fakeExternal{
+		t:           t,
+		db:          db,
+		projects:    make(map[external.ProjectID]external.Project),
+		calls:       make(map[string]int),
+		subscribers: make(map[int]chan struct{}),
+	}
+}
+
+func (f *fakeExternal) addProject(name string) external.ProjectID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	project := external.Project{ID: f.nextID, Name: name}
+	f.projects[project.ID] = project
+	return project.ID
+}
+
+func (f *fakeExternal) projectByName(name string) (external.Project, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, project := range f.projects {
+		if strings.EqualFold(project.Name, name) {
+			return project, true
+		}
+	}
+	return external.Project{}, false
+}
+
+func (f *fakeExternal) projectByID(id external.ProjectID) (external.Project, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	project, ok := f.projects[id]
+	return project, ok
+}
+
+func (f *fakeExternal) recordCall(method string) {
+	f.mu.Lock()
+	f.calls[method]++
+	f.mu.Unlock()
+}
+
+func (f *fakeExternal) callCount(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[method]
+}
+
+func (f *fakeExternal) checkOutsideTransaction(method string) bool {
+	if f.db == nil {
+		return true
+	}
+	pool, err := f.db.DB()
+	if err != nil {
+		if f.t != nil {
+			f.t.Errorf("fakeExternal: opening the connection pool for %s: %v", method, err)
+		}
+		return false
+	}
+	ctx := context.Background()
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		if f.t != nil {
+			f.t.Errorf("fakeExternal: taking a connection for %s: %v", method, err)
+		}
+		return false
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 1500"); err != nil {
+		if f.t != nil {
+			f.t.Errorf("fakeExternal: setting the bounded lock wait for %s: %v", method, err)
+		}
+		return false
+	}
+	defer func() { _, _ = conn.ExecContext(ctx, "PRAGMA busy_timeout = 5000") }()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		if f.t != nil {
+			f.t.Errorf("fakeExternal: %s must run outside a write transaction: another connection could not take the write lock: %v", method, err)
+		}
+		return false
+	}
+	if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+		if f.t != nil {
+			f.t.Errorf("fakeExternal: releasing the write lock for %s: %v", method, err)
+		}
+		return false
+	}
+	return true
+}
+
+func (f *fakeExternal) Register(ctx context.Context, path, target string) (external.Project, error) {
+	f.recordCall("Register")
+	if !f.checkOutsideTransaction("Register") {
+		return external.Project{}, nil
+	}
+	f.mu.Lock()
+	fn := f.RegisterFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, path, target)
+	}
+	return external.Project{}, nil
+}
+
+func (f *fakeExternal) Locate(ctx context.Context, dir string) (string, string, error) {
+	f.recordCall("Locate")
+	if !f.checkOutsideTransaction("Locate") {
+		return "", "", nil
+	}
+	f.mu.Lock()
+	fn := f.LocateFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, dir)
+	}
+	return "", "", nil
+}
+
+func (f *fakeExternal) AddClone(tx *gorm.DB, id external.ProjectID, clone string) error {
+	f.recordCall("AddClone")
+	f.mu.Lock()
+	fn := f.AddCloneFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(tx, id, clone)
+	}
+	return nil
+}
+
+func (f *fakeExternal) Find(tx *gorm.DB, name string) (external.Project, error) {
+	f.recordCall("Find")
+	f.mu.Lock()
+	fn := f.FindFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(tx, name)
+	}
+	return external.Project{}, nil
+}
+
+func (f *fakeExternal) Get(tx *gorm.DB, id external.ProjectID) (external.Project, error) {
+	f.recordCall("Get")
+	f.mu.Lock()
+	fn := f.GetFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(tx, id)
+	}
+	return external.Project{}, nil
+}
+
+func (f *fakeExternal) List(tx *gorm.DB) ([]external.Project, error) {
+	f.recordCall("List")
+	f.mu.Lock()
+	fn := f.ListFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(tx)
+	}
+	return nil, nil
+}
+
+func (f *fakeExternal) Facts(tx *gorm.DB, id external.ProjectID) (external.Facts, error) {
+	f.recordCall("Facts")
+	f.mu.Lock()
+	fn := f.FactsFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(tx, id)
+	}
+	return external.Facts{}, nil
+}
+
+func (f *fakeExternal) TargetCommits(tx *gorm.DB, id external.ProjectID) ([]external.TargetCommit, error) {
+	f.recordCall("TargetCommits")
+	f.mu.Lock()
+	fn := f.TargetCommitsFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(tx, id)
+	}
+	return nil, nil
+}
+
+func (f *fakeExternal) Outages(tx *gorm.DB, id external.ProjectID, since time.Time) ([]external.Outage, error) {
+	f.recordCall("Outages")
+	f.mu.Lock()
+	fn := f.OutagesFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(tx, id, since)
+	}
+	return nil, nil
+}
+
+func (f *fakeExternal) ResolveCommit(ctx context.Context, id external.ProjectID, sha string) (string, external.CommitState, error) {
+	f.recordCall("ResolveCommit")
+	if !f.checkOutsideTransaction("ResolveCommit") {
+		return "", "", nil
+	}
+	f.mu.Lock()
+	fn := f.ResolveCommitFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id, sha)
+	}
+	return "", "", nil
+}
+
+func (f *fakeExternal) OnTarget(ctx context.Context, id external.ProjectID, commit string) (bool, error) {
+	f.recordCall("OnTarget")
+	if !f.checkOutsideTransaction("OnTarget") {
+		return false, nil
+	}
+	f.mu.Lock()
+	fn := f.OnTargetFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id, commit)
+	}
+	return false, nil
+}
+
+func (f *fakeExternal) NotReachable(ctx context.Context, id external.ProjectID, from string, commits []string) ([]string, error) {
+	f.recordCall("NotReachable")
+	if !f.checkOutsideTransaction("NotReachable") {
+		return nil, nil
+	}
+	f.mu.Lock()
+	fn := f.NotReachableFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id, from, commits)
+	}
+	return nil, nil
+}
+
+func (f *fakeExternal) SegmentCommits(ctx context.Context, id external.ProjectID, tip, base string) ([]string, error) {
+	f.recordCall("SegmentCommits")
+	if !f.checkOutsideTransaction("SegmentCommits") {
+		return nil, nil
+	}
+	f.mu.Lock()
+	fn := f.SegmentCommitsFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id, tip, base)
+	}
+	return nil, nil
+}
+
+func (f *fakeExternal) Refresh(ctx context.Context, id external.ProjectID) error {
+	f.recordCall("Refresh")
+	if !f.checkOutsideTransaction("Refresh") {
+		return nil
+	}
+	f.mu.Lock()
+	fn := f.RefreshFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, id)
+	}
+	return nil
+}
+
+func (f *fakeExternal) Changes(tx *gorm.DB, after int64, limit int) ([]external.Change, error) {
+	f.recordCall("Changes")
+	if limit <= 0 {
+		return nil, apperr.New(apperr.InvalidArgument, "limit 必须大于零")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]external.Change, 0, limit)
+	for _, change := range f.changes {
+		if change.Seq <= after {
+			continue
+		}
+		out = append(out, change)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeExternal) Subscribe() <-chan struct{} {
+	f.recordCall("Subscribe")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := make(chan struct{}, 1)
+	f.nextSubscriber++
+	f.subscribers[f.nextSubscriber] = ch
+	return ch
+}
+
+func (f *fakeExternal) addChange(change external.Change) {
+	f.mu.Lock()
+	f.nextSeq++
+	change.Seq = f.nextSeq
+	f.changes = append(f.changes, change)
+	chans := f.subscriberChannelsLocked()
+	f.mu.Unlock()
+	signalChannels(chans)
+}
+
+func (f *fakeExternal) signal() {
+	f.mu.Lock()
+	chans := f.subscriberChannelsLocked()
+	f.mu.Unlock()
+	signalChannels(chans)
+}
+
+func (f *fakeExternal) subscriberChannelsLocked() []chan struct{} {
+	chans := make([]chan struct{}, 0, len(f.subscribers))
+	for _, ch := range f.subscribers {
+		chans = append(chans, ch)
+	}
+	return chans
+}
+
+func signalChannels(chans []chan struct{}) {
+	for _, ch := range chans {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (f *fixture) lookupTool(name string) (tool, bool) {
+	for _, tl := range tools() {
+		if !tl.implemented() {
+			continue
+		}
+		id := tl.operation.Descriptor().ID
+		if id == name || id == "ledger."+name {
+			return tl, true
+		}
+	}
+	return tool{}, false
+}
+
+func (f *fixture) call(t testing.TB, as, name string, args any) toolResult {
+	t.Helper()
+	tl, ok := f.lookupTool(name)
+	if !ok {
+		t.Fatalf("ledger: tool %q is not implemented", name)
+	}
+	desc := tl.operation.Descriptor()
+	path := tl.spec.ResolvePath(desc.Path)
+	var body []byte
+	if desc.Method == http.MethodGet {
+		query, err := encodeQuery(args)
+		if err != nil {
+			t.Fatalf("ledger: encoding query for %s: %v", name, err)
+		}
+		if len(query) > 0 {
+			path += "?" + query.Encode()
+		}
+	} else {
+		encoded, err := encodeBody(args)
+		if err != nil {
+			t.Fatalf("ledger: encoding body for %s: %v", name, err)
+		}
+		body = encoded
+	}
+	var requestBody io.Reader
+	if body != nil {
+		requestBody = bytes.NewReader(body)
+	}
+	req := httptest.NewRequest(desc.Method, path, requestBody)
+	if as != "" {
+		req.Header.Set("Devflow-Session", as)
+		req = req.WithContext(withSession(req.Context(), as))
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = req
+	tl.handler(f.svc)(c)
+
+	result := toolResult{Status: recorder.Code}
+	if trimmed := bytes.TrimSpace(recorder.Body.Bytes()); len(trimmed) > 0 {
+		result.Body = append(json.RawMessage(nil), trimmed...)
+	}
+	if result.Status < 200 || result.Status >= 300 {
+		var problem struct {
+			Type string `json:"type"`
+		}
+		if len(result.Body) > 0 && json.Unmarshal(result.Body, &problem) == nil {
+			if code, ok := apperr.FromType(problem.Type); ok {
+				result.Code = code
+			}
+		}
+	}
+	return result
+}
+
+func encodeBody(args any) ([]byte, error) {
+	switch value := args.(type) {
+	case nil:
+		return nil, nil
+	case json.RawMessage:
+		return []byte(value), nil
+	case []byte:
+		return value, nil
+	default:
+		return json.Marshal(args)
+	}
+}
+
+func encodeQuery(args any) (url.Values, error) {
+	if args == nil {
+		return nil, nil
+	}
+	if values, ok := args.(url.Values); ok {
+		return values, nil
+	}
+	value := reflect.ValueOf(args)
+	for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
+		if value.IsNil() {
+			return nil, nil
+		}
+		value = value.Elem()
+	}
+	values := url.Values{}
+	switch value.Kind() {
+	case reflect.Map:
+		if value.Type().Key().Kind() != reflect.String {
+			return nil, fmt.Errorf("query map keys must be strings, not %s", value.Type().Key())
+		}
+		iter := value.MapRange()
+		for iter.Next() {
+			if err := addQueryValue(values, iter.Key().String(), iter.Value()); err != nil {
+				return nil, err
+			}
+		}
+	case reflect.Struct:
+		kind := value.Type()
+		for i := 0; i < value.NumField(); i++ {
+			field := kind.Field(i)
+			if field.PkgPath != "" {
+				continue
+			}
+			name := field.Tag.Get("query")
+			if name == "" {
+				name = field.Tag.Get("json")
+			}
+			if name == "-" {
+				continue
+			}
+			if comma := strings.IndexByte(name, ','); comma >= 0 {
+				name = name[:comma]
+			}
+			if name == "" {
+				name = field.Name
+			}
+			if err := addQueryValue(values, name, value.Field(i)); err != nil {
+				return nil, err
+			}
+		}
+	default:
+		return nil, fmt.Errorf("query arguments must be a map or struct, not %s", value.Kind())
+	}
+	return values, nil
+}
+
+func addQueryValue(values url.Values, name string, value reflect.Value) error {
+	if !value.IsValid() {
+		return nil
+	}
+	for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
+		if value.IsNil() {
+			return nil
+		}
+		value = value.Elem()
+	}
+	switch value.Kind() {
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < value.Len(); i++ {
+			if err := addQueryValue(values, name, value.Index(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.String:
+		values.Add(name, value.String())
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		values.Add(name, fmt.Sprint(value.Interface()))
+	default:
+		return fmt.Errorf("query value %q has unsupported type %s", name, value.Type())
+	}
+	return nil
+}
+
+func (f *fixture) event(t testing.TB, as string, e newEvent) EventID {
+	t.Helper()
+	var id EventID
+	err := f.svc.write(t.Context(), f.clock.Now(), func(w *writer) error {
+		if as != "" {
+			s, err := f.sessions.ByName(w.tx, as)
+			if err != nil {
+				return err
+			}
+			w.by = s.ID
+		}
+		var err error
+		id, err = w.addEvent(e)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("ledger: recording fixture event: %v", err)
+	}
+	return id
+}

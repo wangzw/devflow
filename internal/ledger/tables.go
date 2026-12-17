@@ -1,0 +1,217 @@
+package ledger
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/session"
+)
+
+type itemRow struct {
+	ID        ItemID             `gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID external.ProjectID `gorm:"column:project_id"`
+	Kind      Kind               `gorm:"column:kind"`
+	Parent    *ItemID            `gorm:"column:parent"`
+	Title     string             `gorm:"column:title"`
+	Issue     *int               `gorm:"column:issue"`
+	Branch    string             `gorm:"column:branch"`
+	Owner     *session.SessionID `gorm:"column:owner"`
+	Assignee  *session.SessionID `gorm:"column:assignee"`
+}
+
+func (itemRow) TableName() string { return "items" }
+
+type dependencyRow struct {
+	ItemID    ItemID `gorm:"column:item_id"`
+	DependsOn ItemID `gorm:"column:depends_on"`
+	Until     Event  `gorm:"column:until"`
+	Blocks    Step   `gorm:"column:blocks"`
+	Reason    string `gorm:"column:reason"`
+}
+
+func (dependencyRow) TableName() string { return "dependencies" }
+
+type eventRow struct {
+	ID            EventID            `gorm:"column:id;primaryKey;autoIncrement"`
+	ItemID        ItemID             `gorm:"column:item_id"`
+	Position      int                `gorm:"column:position"`
+	At            time.Time          `gorm:"column:at"`
+	By            *session.SessionID `gorm:"column:by"`
+	Event         Event              `gorm:"column:event"`
+	Commit        string             `gorm:"column:commit"`
+	Base          string             `gorm:"column:base"`
+	Branch        string             `gorm:"column:branch"`
+	Assignee      *session.SessionID `gorm:"column:assignee"`
+	Note          string             `gorm:"column:note"`
+	Backfilled    bool               `gorm:"column:backfilled"`
+	StartMet      *bool              `gorm:"column:start_met"`
+	BoardMet      *bool              `gorm:"column:board_met"`
+	ChildrenEnded *bool              `gorm:"column:children_ended"`
+	DeletedAt     *time.Time         `gorm:"column:deleted_at"`
+	DeletedBy     *session.SessionID `gorm:"column:deleted_by"`
+	DeleteReason  string             `gorm:"column:delete_reason"`
+}
+
+func (eventRow) TableName() string { return "events" }
+
+type decisionRow struct {
+	ID        DecisionID         `gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID external.ProjectID `gorm:"column:project_id"`
+	ItemID    *ItemID            `gorm:"column:item_id"`
+	At        time.Time          `gorm:"column:at"`
+	By        *session.SessionID `gorm:"column:by"`
+	Question  string             `gorm:"column:question"`
+	Options   string             `gorm:"column:options"`
+	Choice    string             `gorm:"column:choice"`
+	Reason    string             `gorm:"column:reason"`
+	Undo      string             `gorm:"column:undo"`
+}
+
+func (decisionRow) TableName() string { return "decisions" }
+
+type pendingRow struct {
+	ID             PendingID          `gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID      external.ProjectID `gorm:"column:project_id"`
+	ItemID         *ItemID            `gorm:"column:item_id"`
+	Kind           string             `gorm:"column:kind"`
+	Question       string             `gorm:"column:question"`
+	Context        string             `gorm:"column:context"`
+	Options        string             `gorm:"column:options"`
+	Recommendation string             `gorm:"column:recommendation"`
+	RaisedAt       time.Time          `gorm:"column:raised_at"`
+	RaisedBy       *session.SessionID `gorm:"column:raised_by"`
+	Resolution     string             `gorm:"column:resolution"`
+	ResolvedAt     *time.Time         `gorm:"column:resolved_at"`
+	ResolvedBy     *session.SessionID `gorm:"column:resolved_by"`
+}
+
+func (pendingRow) TableName() string { return "pending" }
+
+type metricRow struct {
+	ProjectID external.ProjectID `gorm:"column:project_id"`
+	ItemID    *ItemID            `gorm:"column:item_id"`
+	EventID   *EventID           `gorm:"column:event_id"`
+	Name      string             `gorm:"column:name"`
+	Value     float64            `gorm:"column:value"`
+	At        time.Time          `gorm:"column:at"`
+}
+
+func (metricRow) TableName() string { return "metrics" }
+
+type segmentCommitRow struct {
+	EventID EventID `gorm:"column:event_id"`
+	Commit  string  `gorm:"column:commit"`
+}
+
+func (segmentCommitRow) TableName() string { return "segment_commits" }
+
+type changeRow struct {
+	Seq       int64              `gorm:"column:seq;primaryKey;autoIncrement"`
+	ProjectID external.ProjectID `gorm:"column:project_id"`
+	ItemID    *ItemID            `gorm:"column:item_id"`
+	Kind      string             `gorm:"column:kind"`
+	Ref       *int64             `gorm:"column:ref"`
+	At        time.Time          `gorm:"column:at"`
+	By        *session.SessionID `gorm:"column:by"`
+	Data      string             `gorm:"column:data"`
+}
+
+func (changeRow) TableName() string { return "ledger_changes" }
+
+type positionRow struct {
+	Name string `gorm:"column:name;primaryKey"`
+	Seq  int64  `gorm:"column:seq"`
+}
+
+func (positionRow) TableName() string { return "ledger_positions" }
+
+func (r eventRow) bookEvent() bookEvent {
+	var by, assignee session.SessionID
+	if r.By != nil {
+		by = *r.By
+	}
+	if r.Assignee != nil {
+		assignee = *r.Assignee
+	}
+	return bookEvent{
+		ID:         r.ID,
+		At:         r.At.UTC(),
+		By:         by,
+		Event:      r.Event,
+		Commit:     r.Commit,
+		Base:       r.Base,
+		Branch:     r.Branch,
+		Note:       r.Note,
+		Assignee:   assignee,
+		Backfilled: r.Backfilled,
+		Deleted:    r.DeletedAt != nil,
+	}
+}
+
+func (r decisionRow) decision() (Decision, error) {
+	options, err := decodeOptions(r.Options)
+	if err != nil {
+		return Decision{}, fmt.Errorf("decoding decision options: %w", err)
+	}
+	d := Decision{
+		ID:       r.ID,
+		Project:  r.ProjectID,
+		Question: r.Question,
+		Options:  options,
+		Choice:   r.Choice,
+		Reason:   r.Reason,
+		Undo:     r.Undo,
+		At:       r.At.UTC(),
+	}
+	if r.ItemID != nil {
+		d.Item = *r.ItemID
+	}
+	if r.By != nil {
+		d.By = *r.By
+	}
+	return d, nil
+}
+
+func (r pendingRow) pending() (Pending, error) {
+	options, err := decodeOptions(r.Options)
+	if err != nil {
+		return Pending{}, fmt.Errorf("decoding pending options: %w", err)
+	}
+	p := Pending{
+		ID:             r.ID,
+		Project:        r.ProjectID,
+		Kind:           r.Kind,
+		Question:       r.Question,
+		Context:        r.Context,
+		Options:        options,
+		Recommendation: r.Recommendation,
+		RaisedAt:       r.RaisedAt.UTC(),
+		Resolution:     r.Resolution,
+	}
+	if r.ItemID != nil {
+		p.Item = *r.ItemID
+	}
+	if r.RaisedBy != nil {
+		p.RaisedBy = *r.RaisedBy
+	}
+	if r.ResolvedAt != nil {
+		p.ResolvedAt = r.ResolvedAt.UTC()
+	}
+	if r.ResolvedBy != nil {
+		p.ResolvedBy = *r.ResolvedBy
+	}
+	return p, nil
+}
+
+func decodeOptions(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var options []string
+	if err := json.Unmarshal([]byte(raw), &options); err != nil {
+		return nil, err
+	}
+	return options, nil
+}
