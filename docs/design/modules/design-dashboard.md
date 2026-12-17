@@ -175,5 +175,6 @@ Time per phase 与“平时要多久”的数据来源相同，范围不同：�
 |---|---|---|
 | 数据接口 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/module.go` |
 | 统计 | 已实现 | `internal/dashboard/stats.go` |
-| 自报内容的质量和决定的来源 | 未实现 | — |
+| 自报内容的质量 | 未实现 | — |
+| 决定的来源和更正 | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go`、`internal/dashboard/web/render.js` |
 | 网页 | 已实现 | `internal/dashboard/web/`、`internal/dashboard/webfs.go` |
