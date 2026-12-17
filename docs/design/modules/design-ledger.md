@@ -324,7 +324,7 @@
 - `causes` 的每一项是 `{kind, id, text, deleted}`，`text` 是它指向的事件、决策或待定事项的一句话说明，例如“Unit 19 (example/app#44) Landed”。
 - `size` 只在送审和落地上有，是 `{state, commits, base, base_derived, code, test, docs, generated}`，后四项各是 `{files, added, deleted}`。`state` 取 `ready`、`pending`、`no-commits` 或 `unavailable`，后三种没有数值，不写成零（REQ-ledger-057）。
 - `metrics` 是随这件事上报的和服务记在它上面的数值，包括计划规模。
-- `corrections` 按时间排列，每一项是 `{at, by, why, before}`，`before` 只含这次改掉的字段原来的内容（REQ-ledger-064）。决策的同名字段相同。
+- `corrections` 按写入次序排列，每一项是 `{at, by, why, before}`，`before` 只含这次改掉的字段原来的内容（REQ-ledger-064）。决策的同名字段相同。
 
 `summary` 先写下一层条目的总数，再按已落地、已完成、已撤回的次序写不为零的个数，例如“5 units, 3 landed”。任务没有“In progress”这个状态，工作进展由 `summary` 和各单元的状态表示。
 

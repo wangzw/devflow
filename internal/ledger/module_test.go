@@ -1,9 +1,12 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sort"
 	"strings"
@@ -841,5 +844,57 @@ func TestModuleLifecycle(t *testing.T) {
 	}
 	if err := m.Stop(t.Context(), reg, instance); err != nil {
 		t.Fatalf("module Stop after Start: %v", err)
+	}
+}
+
+// TestModuleLifecycleLogger checks Start wires the host logger under the ledger module name.
+func TestModuleLifecycleLogger(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	m := Module(Options{Clock: f.clock})
+
+	var logBuf bytes.Buffer
+	hostLogger := recLogger{logger: slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+
+	reg := core.New()
+	supply(t, reg, "test-db", (*speeddb.Database)(nil), testDatabase{handle: f.db})
+	supply(t, reg, "test-external", (*external.Service)(nil), f.external)
+	supply(t, reg, "test-session", (*session.Service)(nil), f.sessions)
+	supply(t, reg, "test-logger", (*speedlog.Logger)(nil), hostLogger)
+
+	instance, err := m.New(t.Context(), reg)
+	if err != nil {
+		t.Fatalf("module New: %v", err)
+	}
+	svc, ok := instance.(*service)
+	if !ok || svc == nil {
+		t.Fatalf("module New returned %T, want *service", instance)
+	}
+	if err := m.Start(t.Context(), reg, instance); err != nil {
+		t.Fatalf("module Start: %v", err)
+	}
+	if err := m.Stop(t.Context(), reg, instance); err != nil {
+		t.Fatalf("module Stop: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := svc.Corrections(f.db.WithContext(ctx), external.ProjectID(1), f.clock.Now()); got != 0 {
+		t.Fatalf("Corrections with failed query = %d, want 0", got)
+	}
+
+	line := strings.TrimSpace(logBuf.String())
+	if line == "" {
+		t.Fatal("Corrections failure wrote no log through the module logger")
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(line), &record); err != nil {
+		t.Fatalf("decoding Corrections log %q: %v", line, err)
+	}
+	if record["msg"] != "ledger: counting corrections failed" {
+		t.Errorf("Corrections log msg = %v, want ledger: counting corrections failed", record["msg"])
+	}
+	if record["module"] != ModuleName {
+		t.Errorf("Corrections log module = %v, want %q", record["module"], ModuleName)
 	}
 }
