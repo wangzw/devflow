@@ -48,8 +48,8 @@ func checkLookup(t *testing.T, got []recipients.Result, want ...lookupWant) {
 	}
 }
 
-// TestLookupDependencyEvents_REQNotice002_REQNotice015_REQNotice016_REQNotice019 checks both dependency rows, dispatched and not dispatched selection, and that the registrar is never removed from a derived dependency notification.
-func TestLookupDependencyEvents_REQNotice002_REQNotice015_REQNotice016_REQNotice019(t *testing.T) {
+// TestLookupDependencyEvents_REQNotice002_REQNotice016_REQNotice019 checks both dependency rows, dispatched and not dispatched selection, and that the registrar is never removed from a derived dependency notification.
+func TestLookupDependencyEvents_REQNotice002_REQNotice016_REQNotice019(t *testing.T) {
 	t.Parallel()
 	for _, eventCase := range []struct {
 		name  string
@@ -296,6 +296,17 @@ func TestLookupUnitLanded_REQNotice003_REQNotice015_REQNotice019(t *testing.T) {
 			checkLookup(t, recipients.FromLedger(c, facts), tc.want...)
 		})
 	}
+	t.Run("missing item panics", func(t *testing.T) {
+		t.Parallel()
+		c := ledger.Change{
+			Kind: ledger.ChangeEvent,
+			Data: mustJSON(ledger.EventData{Event: ledger.EventLanded}),
+		}
+		facts := recipients.Facts{Event: &ledger.EventRecord{Event: ledger.EventLanded}}
+		if !panics(func() { recipients.FromLedger(c, facts) }) {
+			t.Fatal("event change with missing Item did not panic")
+		}
+	})
 }
 
 // TestLookupUnitEnded_REQNotice006_REQNotice015 checks unit-ended goes only to the owner of a unit without a parent and removes the registrar.
