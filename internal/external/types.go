@@ -1,0 +1,232 @@
+package external
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// ProjectID is a project's database identifier; zero means none.
+type ProjectID int64
+
+// Project is a registered repository.
+type Project struct {
+	ID           ProjectID // database identifier.
+	Name         string    // owner/repo, with the case GitHub uses.
+	Target       string    // target branch.
+	Baseline     string    // tip of the target branch at registration, or a later tip after its history was rewritten.
+	RegisteredAt time.Time // time of first registration.
+}
+
+// Source identifies where outside state is read from.
+type Source string
+
+const (
+	// SourceGitHub is state read from GitHub.
+	SourceGitHub Source = "github"
+	// SourceRemote is state read from the remote repository.
+	SourceRemote Source = "remote"
+	// SourceClone is state read from a local clone.
+	SourceClone Source = "clone"
+)
+
+// Facts is a snapshot of a project's outside state.
+type Facts struct {
+	Issues         []Issue              // all issues in the repository, including closed ones, excluding pull requests.
+	Branches       []Branch             // branches seen across remotes and clones, including the target branch.
+	Worktrees      []Worktree           // worktrees other than the clones' main ones.
+	PullRequests   []PullRequest        // open pull requests.
+	TargetHead     string               // tip of the target branch in the snapshot; empty until read successfully.
+	CI             *CIRound             // latest round; nil when none.
+	CIFailure      *CIRound             // latest round that leaves the target branch failing; nil when not failing.
+	CIFailingSince time.Time            // start of the current consecutive failure; zero when not failing.
+	ReadAt         map[Source]time.Time // start of the latest successful read per source; zero means never read.
+}
+
+// Issue is an issue in the repository.
+type Issue struct {
+	Number      int       // issue number.
+	Title       string    // issue title.
+	Open        bool      // whether the issue is open.
+	StateLabels []string  // all labels on the issue.
+	ClosedAt    time.Time // zero while open.
+	ReopenedAt  time.Time // most recent reopening; zero if never reopened.
+}
+
+// Branch is a branch as seen across remotes and local clones.
+type Branch struct {
+	Name       string    // branch name.
+	Places     []Place   // places where the branch exists.
+	AppearedAt time.Time // most recent time the branch went from absent everywhere to present; first observation counts.
+}
+
+// Place is one location where a branch exists.
+type Place struct {
+	Remote    bool      // whether this place is on a remote.
+	Clone     string    // local clone path; empty for a remote.
+	Commit    string    // commit at this place.
+	ChangedAt time.Time // most recent time the tip at this place changed to Commit.
+}
+
+// Worktree is a worktree of a clone other than its main one.
+type Worktree struct {
+	Path       string    // worktree path.
+	Clone      string    // clone containing the worktree.
+	Branch     string    // checked-out branch, or the branch being rebased during a rebase; empty when none.
+	Commit     string    // checked-out commit.
+	AppearedAt time.Time // most recent time the worktree appeared; first observation counts.
+}
+
+// PullRequest is an open pull request.
+type PullRequest struct {
+	Number     int       // pull request number.
+	Title      string    // pull request title.
+	Branch     string    // head branch, or owner:branch for another repository.
+	Commit     string    // head commit.
+	OpenedAt   time.Time // when it was opened on GitHub.
+	AppearedAt time.Time // most recent time it appeared; reopening after closing counts.
+}
+
+// CIRound is one attempt of the target branch's CI.
+type CIRound struct {
+	Commit     string    // commit the round ran for.
+	Attempt    int       // run attempt number.
+	StartedAt  time.Time // when the run started.
+	FinishedAt time.Time // zero while unfinished.
+	Failed     []string  // names of failed jobs.
+	URL        string    // workflow run URL.
+}
+
+// TargetCommit is a commit seen entering the target branch's history and still on it.
+type TargetCommit struct {
+	Commit  string    // commit ID.
+	Subject string    // subject line of the commit.
+	Author  string    // author name.
+	SeenAt  time.Time // when the commit was seen on the target branch.
+}
+
+// Outage is a period during which a source could not be read.
+type Outage struct {
+	Source Source    // source that could not be read.
+	From   time.Time // when reads started failing.
+	To     time.Time // when reads recovered; zero while the source has not recovered.
+	Detail string    // reason the source could not be read.
+}
+
+// CommitState is the outcome of resolving a commit prefix.
+type CommitState string
+
+const (
+	// CommitExists means the commit exists.
+	CommitExists CommitState = "exists"
+	// CommitMissing means the commit definitely does not exist.
+	CommitMissing CommitState = "missing"
+	// CommitUnknown means existence could not be determined.
+	CommitUnknown CommitState = "unknown"
+)
+
+// Change is an external change recorded for other modules.
+type Change struct {
+	Seq       int64           // ascending sequence number.
+	ProjectID ProjectID       // project the change belongs to.
+	Kind      string          // one of the Change* constants.
+	At        time.Time       // when the change happened.
+	Data      json.RawMessage // encoded data for the change kind.
+}
+
+const (
+	// ChangeIssueComment reports a new comment on an issue.
+	ChangeIssueComment = "issue-comment"
+	// ChangeTargetMoved reports that the target branch moved.
+	ChangeTargetMoved = "target-moved"
+	// ChangeTargetCIFinished reports that a CI round for a target commit finished.
+	ChangeTargetCIFinished = "target-ci-finished"
+	// ChangeTargetCIFailed reports that a CI round failed the target branch.
+	ChangeTargetCIFailed = "target-ci-failed"
+	// ChangeTargetCIRecovered reports that the target branch CI recovered.
+	ChangeTargetCIRecovered = "target-ci-recovered"
+)
+
+// IssueCommentData is the Data of an issue-comment change.
+type IssueCommentData struct {
+	Issue     int    `json:"issue"`      // issue number.
+	CommentID int64  `json:"comment_id"` // comment ID.
+	Author    string `json:"author"`     // author login.
+	Body      string `json:"body"`       // comment body.
+	URL       string `json:"url"`        // comment URL.
+}
+
+// TargetMovedData is the Data of a target-moved change.
+type TargetMovedData struct {
+	From   string `json:"from"`   // previous target tip.
+	To     string `json:"to"`     // new target tip.
+	Forced bool   `json:"forced"` // whether the target was force-updated.
+}
+
+// TargetCIFinishedData is the Data of a target-ci-finished change.
+type TargetCIFinishedData struct {
+	Commit     string    `json:"commit"`      // commit the run was for.
+	Attempt    int       `json:"attempt"`     // run attempt number.
+	StartedAt  time.Time `json:"started_at"`  // when the run started.
+	FinishedAt time.Time `json:"finished_at"` // when the run finished.
+}
+
+// TargetCIFailedData is the Data of a target-ci-failed change.
+type TargetCIFailedData struct {
+	Commit string   `json:"commit"` // commit the run was for.
+	Failed []string `json:"failed"` // names of failed jobs.
+	URL    string   `json:"url"`    // workflow run URL.
+}
+
+// TargetCIRecoveredData is the Data of a target-ci-recovered change.
+type TargetCIRecoveredData struct {
+	Commit string `json:"commit"` // commit the CI recovered on.
+}
+
+// Service is the external module's interface to other modules.
+type Service interface {
+	// Register registers the project at path and records that clone. An already registered repository keeps its ID and updates its name and, when target is non-empty, its target branch.
+	Register(ctx context.Context, path, target string) (Project, error)
+	// Locate returns the clone containing dir and the project full name in its origin, without network access or registration.
+	Locate(ctx context.Context, dir string) (clone, name string, err error)
+	// AddClone adds a clone to the project; repeated calls have the same result.
+	AddClone(tx *gorm.DB, id ProjectID, clone string) error
+	// Find finds a project by full name, case-insensitively.
+	Find(tx *gorm.DB, name string) (Project, error)
+	// Get returns the project with the given ID.
+	Get(tx *gorm.DB, id ProjectID) (Project, error)
+	// List returns all projects in name order.
+	List(tx *gorm.DB) ([]Project, error)
+
+	// Facts returns the project's current outside snapshot.
+	Facts(tx *gorm.DB, id ProjectID) (Facts, error)
+	// TargetCommits returns commits seen entering the target branch that are still on it.
+	TargetCommits(tx *gorm.DB, id ProjectID) ([]TargetCommit, error)
+	// Outages returns outages overlapping the period after since.
+	Outages(tx *gorm.DB, id ProjectID, since time.Time) ([]Outage, error)
+
+	// ResolveCommit resolves sha to a full commit ID. It returns invalid-argument
+	// when sha is not hexadecimal, shorter than 7 characters or longer than 64;
+	// this is a definite rejection, not a failure to compute. Other errors mean
+	// the result could not be computed, not that the commit is missing. The
+	// returned string is the full commit ID for CommitExists, empty for
+	// CommitMissing, and sha unchanged for CommitUnknown.
+	ResolveCommit(ctx context.Context, id ProjectID, sha string) (string, CommitState, error)
+	// OnTarget reports whether commit is TargetHead or one of its ancestors. An error means the answer could not be computed.
+	OnTarget(ctx context.Context, id ProjectID, commit string) (bool, error)
+	// NotReachable returns the commits in commits that are not reachable from from, in the given spelling. An error means reachability could not be computed.
+	NotReachable(ctx context.Context, id ProjectID, from string, commits []string) ([]string, error)
+	// SegmentCommits returns the commits of the merge segment ending at tip with base as its base. An invalid-argument error is a definite rejection (base is tip or not its ancestor); other errors mean the result could not be computed.
+	SegmentCommits(ctx context.Context, id ProjectID, tip, base string) ([]string, error)
+	// Refresh performs an observation round now and returns after results are written. Any failed source returns an error while successful sources are written.
+	Refresh(ctx context.Context, id ProjectID) error
+
+	// Changes returns changes with Seq greater than after in ascending Seq order, up to limit.
+	Changes(tx *gorm.DB, after int64, limit int) ([]Change, error)
+	// Subscribe returns a new channel of capacity 1 on every call. Each commit of
+	// changes wakes all subscribers; a subscriber that is not receiving does not
+	// block the writer.
+	Subscribe() <-chan struct{}
+}
