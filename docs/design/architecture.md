@@ -1,0 +1,345 @@
+# 架构
+
+devflow 由一个本机常驻的服务和一份 skill 组成。服务记账、通知、对账，并提供只读的 Dashboard；skill 名为 devflow-workflow，规定 architect 和 engineer 两种会话的流程，并用规则文件把流程的预期交给服务。服务用 Go 编写，配置、日志、SQLite、HTTP、MCP 和探针都用 speed 的模块（[REF-speed](../references.md)）。会话通过 MCP 工具使用服务（[REF-mcp](../references.md)），人通过浏览器看 Dashboard。
+
+## 概览
+
+### 核心概念
+
+本文用到的项目、条目、事件、通知和异常等词，含义见[术语表](../glossary.md)。
+
+```mermaid
+block-beta
+    columns 5
+    space:2
+    block:agents:3
+        columns 3
+        architect["architect"] space engineer["engineer"]
+        space skill["按 skill 的流程工作"] space
+    end
+    space:5
+    dashboard["Dashboard"] space ledger["记账"] space notify["通知"]
+    space:5
+    human(["人"]) space reconcile["对账"] space:2
+    space:5
+    space:3 external["外部系统：GitHub、git、CI 等"]:2
+
+    engineer --> architect
+    architect -- "互发消息" --> engineer
+    agents -- "登记事实" --> ledger
+    notify -- "通知" --> agents
+    ledger -- "展示" --> dashboard
+    dashboard --> human
+    ledger -- "状态变化" --> notify
+    ledger -- "记录" --> reconcile
+    reconcile -- "异常" --> notify
+    reconcile -- "异常" --> dashboard
+    external -- "实际情况" --> reconcile
+    external -- "落地" --> ledger
+    external -- "变化" --> notify
+```
+
+箭头是信息的去向。派发、送审、退回、提问这类交接由会话自己发消息，不经过服务。需要判断的事由会话或用户决定，服务只登记、通知和核对，不提示下一步，也不改正它发现的问题。
+
+| 概念 | 关系 | 生命周期与范围 |
+|---|---|---|
+| 项目 | 对应一个 GitHub 仓库和它在本机的几个克隆，条目都属于某个项目 | 登记一次；仓库改名后重新登记，编号不变 |
+| 会话 | 登记人、owner、assignee 和通知的接收者都指向它 | 名字不变就是同一个会话；标识每次启动都换 |
+| 条目 | 依赖、事件、决策、待定事项和统计信息都指向它 | 长期保留，结束之后可以重新开始 |
+| 事件 | 属于一个条目，条目的当前状态和依赖是否满足都由它推导 | 登记之后不修改。登记错的可以删除，删除之后不参与推导，但仍能查到 |
+| 外部情况 | 服务最近一次读到的 issue、分支、worktree、PR、目标分支和 CI | 每次观察之后更新，可以随时重新读取 |
+| 变化记录 | 账和外部情况每发生一次别的模块关心的变化就追加一条，通知和对账按次序处理 | 追加之后不修改；服务重启之后从上次处理到的地方继续 |
+| 通知 | 由变化或异常产生，发给由条目得出的会话 | 保留期内可以重新取得 |
+| 异常 | 每次核对都重新得出，不属于账 | 从发现到情况消失或说明原因 |
+| 规则文件 | 由 skill 提供，对账照着它核对流程 | 随 skill 更新，改动后自动生效 |
+
+账保存会话登记的事实；外部情况保存服务自己看到的事实。两者分开存放，对账才有东西可以比对。异常不是事实，所以不记入账，只有说明原因时，原因作为决策记入账。
+
+### 设计主线
+
+| 问题 | 机制 | 展开位置 |
+|---|---|---|
+| 会话退出或压缩上下文之后，别人要知道它做到哪里 | 会话登记事件，当前状态由事件推导 | [ledger](modules/design-ledger.md) |
+| 会话恢复之后要接着负责原来的条目 | 名字代表身份，标识只说明这次调用来自谁（[ADR-session-key-and-name](../adr/adr-session-key-and-name.md)） | [session](modules/design-session.md) |
+| 空闲的会话要在事情发生时醒来 | 会话开着一个等待的调用，有通知就让它返回（[ADR-watch-returns](../adr/adr-watch-returns.md)） | [notify](modules/design-notify.md) |
+| 落地不能依赖某个会话在场 | 服务观察目标分支，登记过的合并段末端进入目标分支就登记落地（[ADR-landing-from-target](../adr/adr-landing-from-target.md)） | [ledger](modules/design-ledger.md)、[external](modules/design-external.md) |
+| 服务随时可能停止，通知不能丢 | 变化先写进数据库，处理位置与处理结果在同一个事务里提交 | 数据流、数据一致性与事务边界 |
+| 会话会漏做、做错或停住 | 定时把外部情况、账和规则文件相互比对，提出异常 | [reconcile](modules/design-reconcile.md) |
+| 流程改变时不改服务 | 流程的预期写在规则文件里，服务不认识流程 | [skill](modules/design-skill.md)、[reconcile](modules/design-reconcile.md) |
+| 读不到外部系统时，看起来像一切正常 | 读不到本身就是一条异常，期间暂停依赖它的核对和计时 | 失败与降级 |
+
+## 模块依赖图
+
+```mermaid
+graph TD
+    host["host"] --> dashboard["dashboard"]
+    dashboard --> reconcile["reconcile"]
+    reconcile --> notify["notify"]
+    notify --> ledger["ledger"]
+    ledger --> session["session"]
+    session --> external["external"]
+    host --> speed["speed 的模块"]
+    external --> remote["GitHub 和 git 仓库"]
+    reconcile -->|读取 rules.yaml| skill["skill"]
+    testing["testing"] -.-> host
+```
+
+箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一访问 GitHub 和 git 的模块（REQ-operations-005）。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
+
+上层需要下层的数据时直接调用；下层发生的变化由上层自己来取，下层不调用上层。下层需要上层的信息时，接口由下层定义，`host` 在装配时注入：`session` 要知道某个会话是否还在等待通知，由 `notify` 告诉它。
+
+## 逻辑部署架构
+
+```mermaid
+graph TD
+    subgraph machine["开发机"]
+        sessions["Claude Code 会话"] -->|MCP| service["devflow 服务"]
+        browser["浏览器"] -->|HTTP，只读| service
+        cli["devflow 命令行"] -->|HTTP，登记项目| service
+        service --> data[("数据目录：数据库、日志")]
+        service -->|读取，抓取目标分支| clones["本机的克隆和 worktree"]
+        service -->|只读| rules["skill 的 rules.yaml"]
+        sessions -->|提交、分支、worktree| clones
+        sessions -->|提交合并段| train["merge-train"]
+    end
+    service -->|只读| github["GitHub"]
+    sessions -->|issue、评论、PR| github
+    train -->|落地| github
+```
+
+一台机器只有一个服务进程，管理全部已登记的项目（REQ-operations-001、REQ-operations-002）。服务由操作系统托管，不随会话退出（REQ-operations-003）。运行期间数据库只由服务进程打开，命令行登记项目时调用服务的接口。
+
+服务直接使用项目在本机的克隆，不另存仓库。本地的分支、worktree 和没有推送的提交从克隆里读；目标分支在远端有变化时，用 `git fetch` 抓取这一个分支，再判断合并段有没有落地。服务不创建提交，不改动分支和工作区，见 [external](modules/design-external.md#读取远端)。
+
+服务与 merge-train（[REF-merge-train](../references.md)）互不调用，也互不知道对方。合并段由会话提交给 merge-train，再由会话登记上车。
+
+## 模块间调用关系
+
+下表是模块之间的全部接口，列出由谁提供、谁使用和调用的含义。签名、参数和返回写在提供接口的模块的文档里。
+
+| 提供方 | 接口 | 使用方 | 含义 |
+|---|---|---|---|
+| `external` | 登记项目、加入克隆 | `host`、`session` | 按本机路径登记或更新项目；由会话所在的目录得出克隆和项目，把克隆记入项目 |
+| `external` | 查项目 | 全部业务模块 | 按名字、不分大小写地找到项目；没有登记的报错并列出已登记的 |
+| `external` | 外部情况 | `notify`、`reconcile` | 最近一次观察的结果，以及每个来源最近读成功的那一轮开始的时刻和读不到的时段 |
+| `external` | 外部变化 | `ledger`、`notify` | 新评论、目标分支移动、目标分支 CI 的结束、失败和恢复，按次序读取 |
+| `external` | 查提交 | `ledger`、`reconcile` | 提交是否存在、是否在目标分支上，哪些提交从某个提交不可达，一个合并段含哪些提交 |
+| `external` | 立即观察 | `reconcile` | 不等下一轮，马上重新读取一个项目 |
+| `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目 |
+| `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻 |
+| `notify` | 是否在等待通知 | `session`，由 `host` 注入 | 重名登记时，判断先登记的会话还在不在 |
+| `ledger` | 查询账 | `notify`、`reconcile`、`dashboard` | 条目和推导出来的当前状态、事件、依赖是否满足、待定事项、决策、统计信息 |
+| `ledger` | 账的变化 | `notify`、`reconcile` | 登记的事件、依赖变为满足或不满足、任务的单元全部结束、待定事项有结果，按次序读取 |
+| `ledger` | 提交属于哪个单元 | `notify`、`reconcile` | 由登记过的合并段和落地提交得出 |
+| `ledger` | 条目的写法 | `reconcile` | 把条目编号和 issue 的写法换成条目 |
+| `ledger` | 登记决策 | `reconcile` | 说明异常的原因时，在同一个事务里记入账 |
+| `notify` | 发出通知 | `reconcile` | 在同一个事务里，把一组同类异常作为一条通知保存下来 |
+| `reconcile` | 当前的异常 | `dashboard` | 异常清单，包括服务自己的故障 |
+| `dashboard` | 网页文件 | `host` | 用来装配网页的端点 |
+
+推导只做一次：当前状态、是否已结束、依赖是否满足、正被哪一步的依赖挡住和平时用时都由 `ledger` 算出，其他模块不从事件重新推导。
+
+下面是单元落地之后的调用次序：
+
+```mermaid
+sequenceDiagram
+    participant G as GitHub 和 git
+    participant X as external
+    participant L as ledger
+    participant N as notify
+    participant E as engineer-1
+    participant R as reconcile
+    E->>N: notify.watch，带上最后收到的编号
+    X->>G: 查询远端，目标分支有变化时抓取
+    X->>X: 同一事务：更新外部情况，追加“目标分支移动”
+    X-->>L: 唤醒
+    L->>X: 上车之后没有下车和落地的合并段，末端在不在目标分支上
+    L->>L: 同一事务：登记 landed、用时，追加账的变化
+    L-->>N: 唤醒
+    N->>N: 同一事务：查表、保存通知和名单、前移处理位置
+    N-->>E: 调用返回：单元落地
+    L-->>R: 唤醒
+    R->>R: 下一轮核对时，分支和 issue 还没有清理
+    Note over R: 超过宽限时间仍没有清理才提出异常
+```
+
+唤醒只让下一步尽快开始，不携带内容，漏掉也不影响结果：`ledger`、`notify` 和 `reconcile` 启动时和之后定时从自己的处理位置继续读取。
+
+## 数据流
+
+```mermaid
+flowchart LR
+    tools["会话调用工具"] --> ledger["账"]
+    observe["external 定时观察"] --> facts["外部情况"]
+    observe --> echanges["外部变化"]
+    echanges -->|落地、CI 耗时| ledger
+    ledger --> lchanges["账的变化"]
+    lchanges --> lookup["notify 查表"]
+    echanges -->|评论、CI 失败和恢复| lookup
+    lookup --> notifications["通知和名单"]
+    ledger --> check["reconcile 核对"]
+    facts --> check
+    rules["rules.yaml"] --> check
+    check --> anomalies["异常清单"]
+    anomalies -->|新出现的| notifications
+    notifications --> watch["notify.watch 返回"]
+    ledger --> page["Dashboard"]
+    anomalies --> page
+```
+
+通知有三个来源：
+
+- 账的变化。会话登记一件事，`ledger` 在写入的事务里比较前后的推导结果，把依赖变为满足或不满足、任务的单元全部结束一并追加为变化。变化在当时就已确定，之后账再改变也不影响它，`notify` 不需要自己推导。
+- 外部变化。`external` 比较前后两次观察，追加新评论、CI 失败和恢复。落地不从这里直接通知，先由 `ledger` 登记，再作为账的变化通知。
+- 异常。`reconcile` 核对之后，把新出现的异常交给 `notify` 保存为通知。
+
+`notify` 处理每条变化时查[事件与接收者的表](modules/design-notify.md)，取条目当时的 owner 和 assignee，得出名单。名单为空的不产生通知，也不占用编号。
+
+异常有两种触发方式：每个核对周期核对全部项目；账的变化里出现任务完成时，立即核对这个任务和它的单元。立即核对之前先重新观察一次外部系统，因为清理和关闭 issue 刚刚发生。
+
+## 跨切面设计
+
+### 调用者和项目
+
+会话的每个请求都带一个请求头，由启动脚本在启动会话时放进环境变量，再由 MCP 配置引用：
+
+| 请求头 | 内容 | 缺少时 |
+|---|---|---|
+| `Devflow-Session` | 会话标识 | 工具一律拒绝（REQ-session-003） |
+
+标识必须由请求头带：每次调用都要用到它，而会话压缩上下文之后可能忘记，子 agent 也不知道。会话所在的目录和项目只在登记名字时用一次，由会话作为参数传给 `session.register`，服务把它们与仓库的 `origin` 和以前的登记互相核对，对不上就拒绝，通过之后记在会话上。
+
+哪些值按缺少处理见 [session](modules/design-session.md#请求头)。speed 的 MCP 模块把工具调用转成同一进程内的 HTTP 请求，请求头原样保留，所以 `session` 只在一处读取请求头。子 agent 的请求头与主会话相同，调用自然算在会话名下（REQ-session-013）。
+
+一次调用指哪个项目，依次由参数里带项目的条目写法、参数 `project`、会话登记时的项目决定（REQ-session-014）。三处都只接受全名，由 `external` 统一查找。
+
+登记人只取自请求头得出的会话，工具没有填写登记人或时间的参数（REQ-ledger-012）。服务自己登记的事没有登记人，显示为“服务”。
+
+### 错误模型
+
+工具失败时返回 problem document，MCP 客户端看到的是标为错误的工具结果。`type` 是 `urn:devflow:` 加错误码，`detail` 用中文写明原因和有关的值，例如已登记的项目有哪些。下表是全部错误码：
+
+| 错误码 | 状态码 | 含义 |
+|---|---|---|
+| `invalid-argument` | 400 | 参数缺少、写法不对、取值不在范围内，或者上下级不符合三层关系 |
+| `event-not-applicable` | 400 | 事件不用于这种条目 |
+| `no-session-key` | 401 | 请求没有会话标识 |
+| `not-registered` | 401 | 标识没有登记过名字，请先登记 |
+| `taken-over` | 409 | 这个名字已被别的会话登记，当前的标识失效 |
+| `name-in-use` | 409 | 名字正在使用，或者改名的新名字已经存在 |
+| `already-registered` | 409 | 标识已经登记了名字，不能再用另一个名字登记，也不能再接回另一个会话 |
+| `project-mismatch` | 409 | 会话登记时写的目录、项目和名字互相对不上 |
+| `unknown-project` | 404 | 项目没有登记 |
+| `unknown-session` | 404 | 没有这个名字的会话 |
+| `not-recorded` | 404 | issue 没有登记过 |
+| `not-found` | 404 | 条目、事件、待定事项或异常的编号不存在 |
+| `commit-not-found` | 422 | 全部克隆和远端都没有这个提交 |
+| `issue-taken` | 409 | issue 已经对应另一个条目 |
+| `dependency-cycle` | 409 | 依赖成环 |
+| `already-resolved` | 409 | 待定事项已经有另一个结果 |
+| `not-dismissible` | 409 | 这种异常不能说明原因后去掉 |
+| `external-unavailable` | 502 | 必须读取外部系统才能完成，而现在读不到 |
+| `stopping` | 503 | 服务正在停止 |
+| `internal` | 500 | 服务内部出错，账没有改变 |
+
+一次调用要么全部生效，要么全部不生效。违反流程不是错误，照样登记，由对账提出（REQ-ledger-014）。
+
+### 安全边界
+
+- 服务不做身份认证，也不加密。缺省监听 `127.0.0.1`，只有本机能连上；用户可以改成别的地址，这时能连上的人都能看到全部内容，也能登记和删除，开放给谁由用户决定。会话标识只用来区分会话，不是密码。
+- `Host` 请求头是别的域名的请求一律拒绝，恶意网页不能把自己的域名解析到服务的地址来访问它，见 [host](modules/design-host.md#监听与时限)。改变状态的工具都要求 `Devflow-Session`，网页的跨站请求带不上它。登记项目的接口由命令行调用，不要求会话标识，所以另外拒绝带 `Origin` 请求头的请求。
+- 读取 GitHub 使用 REST API（[REF-github-rest](../references.md)）和本机 GitHub CLI 的登录（[REF-github-cli](../references.md)）。凭据只在内存里，不写进数据库、配置和日志。
+- Dashboard 的路由只接受读取请求。
+- issue、评论和提交说明来自外部，通知和 Dashboard 只把它们当作文字展示。
+
+### 数据一致性与事务边界
+
+全部持久化的数据在同一个 SQLite 数据库里。每张表只由一个模块写入，其他模块需要写入时，调用它提供的方法，并传入自己的事务。
+
+以下各项必须在同一个事务里完成：
+
+1. 登记的内容、由它得出的用时、推导结果的变化，以及追加的变化记录。
+2. 外部情况的更新和追加的外部变化。
+3. 处理一条变化得到的结果和前移的处理位置。崩溃之后，这条变化要么已经处理，要么重新处理，不会产生两份结果（REQ-notice-028）。任务完成引起的立即核对例外：它的位置只放在内存里，中途停止的不重做，由定时核对按宽限时间提出，见 [reconcile](modules/design-reconcile.md#并发与事务边界)。
+4. 新异常标为已通知和它的通知。
+5. 说明原因得到的决策和异常的去除。
+
+访问 GitHub、执行 git 命令和等待会话都不得在事务里进行，否则会挡住其他写入。需要外部情况才能登记的，先查清，再开事务，在事务里重新检查账上的条件。
+
+`external` 读不到外部系统时，提交是否存在可能没有答案。这时照常登记，因为只有不可能属实的内容才拒绝。
+
+核对在一个只读事务里读取账和外部情况，两边因此是同一时刻的内容。外部情况比账旧最多一个观察间隔，由此产生的短暂不一致落在宽限时间之内（REQ-reconcile-004）。
+
+### 并发模型
+
+- 工具调用并发处理。写事务由 SQLite 逐个执行，开始时就取得写锁，所以先检查后写入之间不会插入别的写入。
+- 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记、`notify` 的变化处理、`reconcile` 的核对。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
+- `notify` 按次序处理变化，前一条提交之后才处理后一条，所以通知编号的次序就是处理的次序（REQ-notice-024）。账的变化和外部变化各有自己的次序，两者之间按发生时间先后处理。
+- 等待中的 `notify.watch` 只占一个请求，不占用事务。每个会话最多一个，新的替换旧的（REQ-notice-029）。
+- 会话断开连接、服务开始停止，都会立即结束等待。会话进程退出后，服务因此能够得知它不再等待。
+
+### 时间
+
+- 时间都取自注入的时钟，保存为 UTC，对外用 RFC 3339 并带本机时区。测试用可控的时钟代替。
+- 事件的时间是服务收到调用的时刻。CI 的起止、issue 的关闭和重开、评论的时间取 GitHub 给出的时间。
+- 计时从开始的时刻算起，减去不计时的时段。不计时的时段有四种：条目的待定事项没有结果，依赖挡住了当前这一步，读不到计时所依赖的外部系统，服务没有运行。服务没有运行包括进程停止和电脑休眠，这期间会话无法登记，不能算作停住。
+
+### 失败与降级
+
+服务停着时，会话的调用立即得到连接失败（REQ-operations-015）。恢复之后，标识、名字、账和处理位置都在数据库里，已经打开的会话继续调用就行（REQ-operations-016）。各部分这样恢复：
+
+| 部分 | 恢复的办法 |
+|---|---|
+| 登记和查询 | 一次调用没有完成就没有留下任何内容；会话重试，重复登记返回原来那条（REQ-ledger-015） |
+| 外部观察 | 从上次读到的评论继续读取；目标分支和 CI 直接比较停机前后的情况（REQ-operations-017） |
+| 落地 | 对全部登记过上车、之后没有下车和落地的合并段重新判断，不依赖停机期间的变化 |
+| 通知 | 从处理位置继续；等待的调用由会话重新打开，没收到的随即返回 |
+| 对账 | 发现时间、已通知和已说明的记录保留；停机的时段不计时 |
+
+启动时先检查数据库，执行迁移，再启动各模块，最后打开监听。监听不等第一次观察完成，GitHub 读不到不影响启动。每个来源在启动之后第一次读成功之前，依赖它的核对暂不进行。
+
+服务连续几次读不到一个来源时，由 `reconcile` 提出异常，发给受影响项目所有条目的 owner，并显示在 Dashboard 上；记账和与这个来源无关的通知照常（REQ-operations-018、REQ-operations-019、REQ-operations-020）。恢复之后自动划掉（REQ-operations-021）。
+
+规则文件改坏时，继续使用上一份有效的内容；启动时就没有有效内容的，暂停流程规则的核对。两种情况都提出异常，其他功能不受影响。
+
+服务不备份账。数据库损坏时拒绝启动（REQ-operations-029），用户移走损坏的文件之后从空的账开始：用户重新登记项目，会话重新登记名字，没有结束的条目由会话按对账列出的异常补登。已经结束的条目、决策、待定事项和统计不重建，见 [host](modules/design-host.md#数据库损坏)。
+
+### 可观测性
+
+- 日志写进数据目录，记录每次工具调用的会话、项目、工具名和错误码，由 `session` 写；还记录每轮观察和核对的用时，以及读外部系统的失败，由各模块写。会话标识和凭据不写进日志。
+- speed 的探针报告进程和数据库能否提供服务。读不到 GitHub 不影响探针，它由异常表示。
+- 工作的进展和异常在 Dashboard 上看，不另外提供指标接口。
+
+### 性能与容量目标
+
+- 会话登记之后，通知在 1 秒之内送到正在等待的接收者。
+- 外部变化在一个观察间隔加一次读取的时间之内发现。
+- 查询工具和 Dashboard 的数据接口在 1 万个条目、10 万个事件的账上，P95 不超过 200 毫秒。
+- 读取 GitHub 使用条件请求，没有变化的内容不消耗配额。剩余配额不足时拉长间隔，不影响其他程序使用同一个账号。
+
+## 架构不变量
+
+1. 依赖只从上往下：`host`、`dashboard`、`reconcile`、`notify`、`ledger`、`session`、`external`。下层不调用上层，需要上层信息的由 `host` 注入接口。
+2. 服务对 GitHub 只读。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
+3. 只有 `external` 访问 GitHub 和 git。
+4. 一张表只有一个模块写入。
+5. 当前状态、是否已结束和依赖是否满足不保存，只由 `ledger` 从事件推导。
+6. 服务的代码里没有流程的次序、时限和 issue 应有的状态，这些只出现在规则文件里。
+7. 工具和 Dashboard 的内容里没有下一步该做什么。
+8. 会话在账和通知里存编号，名字只存一份。
+9. 变化记录和处理结果同事务提交，事务里不访问外部系统。
+10. 数据库只由持有单例锁的进程打开。
+
+## 实现状态
+
+| 模块 | 状态 |
+|---|---|
+| [host](modules/design-host.md) | 未实现 |
+| [dashboard](modules/design-dashboard.md) | 未实现 |
+| [reconcile](modules/design-reconcile.md) | 未实现 |
+| [notify](modules/design-notify.md) | 未实现 |
+| [ledger](modules/design-ledger.md) | 未实现 |
+| [session](modules/design-session.md) | 未实现 |
+| [external](modules/design-external.md) | 未实现 |
+| [skill](modules/design-skill.md) | 部分实现 |
+| [testing](modules/design-testing.md) | 未实现 |

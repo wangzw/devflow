@@ -1,0 +1,53 @@
+# 项目的准备
+
+每台机器和每个项目各准备一次。architect 在项目第一次使用这套流程时逐项检查，缺的补上或请用户补上；以后启动会话时发现缺了一部分，例如换了一台机器，再做一次。准备好之前不派发单元。
+
+## 每台机器
+
+都由用户做：
+
+1. 安装 devflow 服务和这个 skill。Claude Code 用 2.1.348 或更新的版本。
+2. 在服务的配置 `~/.config/devflow/config.yaml` 里，把 `reconcile.rules` 指向安装之后的规则文件，例如：
+
+   ```yaml
+   reconcile:
+     rules: ~/.claude/skills/devflow-workflow/rules.yaml
+   ```
+
+3. 运行 `devflow serve`，让它开机之后一直在运行。
+4. 把这个 skill 的 `scripts/cr.sh` 放到方便执行的地方，建符号链接就行。服务换过监听地址的，执行它之前设定 `DEVFLOW_URL`，例如 `http://127.0.0.1:40800`。
+
+## 每个项目
+
+| 准备 | 谁做 | 缺少时 |
+|---|---|---|
+| 登记项目 | 用户 | 会话的调用被拒绝，错误列出已登记的项目 |
+| 忽略工作目录 | architect | 工作分支上有没提交的文件，不能送审 |
+| issue 类型和标签 | architect，得到用户授权之后 | 改不了 issue 的状态，出现状态对不上的异常 |
+| merge-train | 用户 | 单元批准之后上不了车 |
+| 对外命令要不要询问 | 用户 | 没有人看着的会话停在授权提示上 |
+
+### 登记项目
+
+用户在服务运行时执行 `devflow project add <项目的路径>`。目标分支不是 GitHub 的默认分支时，加上 `--target <分支>`，写错了认不出落地。仓库改名之后再执行一次，并把本机各个克隆的 `origin` 改成新地址，服务不接受旧名字。
+
+### 忽略工作目录
+
+用 `git check-ignore -q .workflow/` 检查。没有忽略的，把 `/.workflow/` 加进 `$(git rev-parse --git-common-dir)/info/exclude`，全部 worktree 都生效。它只在本机有效，不算修改项目，加上就能开始工作。要写进项目 `.gitignore` 的，作为普通的单元去做。
+
+### issue 类型和标签
+
+develop-convention 的 `references/setup.md` 列出了需要的 issue 类型、状态标签和关闭原因的标签。它们是平台上的设置，不是项目内容，architect 得到用户授权之后自己建。
+
+### merge-train
+
+为目标分支安装并启动 merge-train，它的 MCP 配置在 engineer 启动的目录里有效。合并段要通过哪些检查、怎样设定，见 merge-train 的文档。
+
+### 对外命令
+
+流程会执行下面这些对外命令。没有人看着的会话遇到询问就停住，口头授权不能让 Claude Code 不再询问。要不要放行、怎样放行，由用户决定。devflow 自己的工具由启动脚本放行。
+
+| 角色 | 命令，项目用不到的不算 |
+|---|---|
+| architect | `gh issue create`、`gh issue edit`、`gh issue comment`、`gh issue close`、`gh issue reopen`；用 `gh api` 设定 issue 类型和子 issue；`gh label create` |
+| engineer | 推送合并段的分支；`git push origin --delete <分支>`；`gh issue edit`、`gh issue comment`、`gh issue close`；`gh pr close`；merge-train 的 `train.status`、`train.events`、`train.report`、`train.submit`、`train.retry`、`train.accept` 和 `train.cancel`；部署命令 |

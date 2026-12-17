@@ -1,0 +1,256 @@
+# session 模块
+
+`session` 回答一个问题：这次调用是哪个[会话](../../glossary.md)发出的，指哪个项目。它在 [external](design-external.md) 之上、[ledger](design-ledger.md) 之下，保存会话的名字和当前的标识，提供登记和改名两个工具，并让其他模块得到调用者。它不保存条目由谁负责，也不知道会话是 architect 还是 engineer。心智模型是：编号代表会话，名字可以改，标识每次启动都换。
+
+## 核心概念
+
+会话与服务之间没有长期的连接，每次工具调用都是独立的请求。启动脚本给每次启动的会话一个新的标识，会话的每个请求都带着它；会话启动之后登记一次名字，同时写明自己所在的目录和项目，服务核对之后，把标识对应到一条会话记录（[ADR-session-key-and-name](../../adr/adr-session-key-and-name.md)）。
+
+账和通知里保存会话记录的编号。会话退出再恢复时标识变了，用原来的名字登记就接回同一个编号，负责的条目和没收到的通知都还在。改名只改这一条记录里的名字，以前的记录随之显示新名字。
+
+## 职责
+
+- 从请求头读出标识，会话不需要在参数里写自己是谁（REQ-session-001）。
+- 用标识找到会话，没有标识、没有登记或者已被接替的，返回能区分的错误。
+- 登记名字：建立新会话，或者让新的标识接回已有的会话。
+- 核对会话登记时写的目录、项目和名字，互相对不上的拒绝（REQ-session-019、REQ-session-020）。
+- 改名，包括退出之后换了名字再启动的情况。
+- 判断重名：先登记的会话还在等待通知就拒绝后来的，否则由后来的接替。
+- 给出一次调用默认指哪个项目，并把会话所在的克隆交给 `external` 记入项目（REQ-operations-012）。
+- 在编号和名字之间转换，供其他模块保存和显示。
+- 为每次工具调用写一条日志，含会话名、项目、工具名、状态码和错误码。
+
+### 非职责
+
+- 生成标识，让会话启动之后自动登记，由启动脚本完成，见 [skill](design-skill.md)（REQ-session-015、REQ-session-016、REQ-session-017）。
+- 发现用户在界面上改了名字，由会话在每次等待通知之前核对，见 [skill](design-skill.md)（REQ-session-018）。
+- 保管等待通知的调用，由 [notify](design-notify.md) 负责。`session` 只通过接口询问某个会话是否在等待。
+- 把条目交给另一个会话，由 [ledger](design-ledger.md) 负责。改名不是换人。
+- 规定或检查名字的写法，写法不限。
+- 防范本机上冒用标识的进程，见[安全边界](../architecture.md#安全边界)。
+
+## 外部接口契约
+
+### 请求头
+
+请求头只有一个 `Devflow-Session`，见[调用者和项目](../architecture.md#调用者和项目)。读取的规则如下：
+
+- 空值，以及以 `${` 开头、以 `}` 结尾的值，都按缺少处理。后一种是环境变量没有设置时 Claude Code 原样发出的写法。
+- 读取请求头的中间件挂在 `api` 端点上，把读到的内容和一份可写的调用记录放进请求的上下文，不拒绝请求。MCP 的 `initialize` 和 `tools/list` 因此不需要标识，拒绝由各工具调用 `Require` 时作出。
+
+同一个中间件在处理函数返回之后写工具调用的日志：
+
+- 会话名由 `Require`、`session.register` 和 `session.rename` 在成功时写进调用记录，没有得到的写“没有登记”。项目由 `ProjectOf` 写入，没有调用它的用会话的默认项目。会话标识不写进日志。
+- 错误码取自应答的 problem document。
+- 只记 speed 在进程内转发的那次请求，也就是 `EntryOf` 的 `Derived` 为真的。外层的 `/mcp` 请求状态总是 200，不记。参数不符合工具声明的调用在转发之前就被 speed 拒绝，不在这份日志里。
+
+### `session.register`
+
+`POST /api/v1/session/register`，登记本会话的名字。
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `name` | 是 | 会话在 Claude Code 里的会话名（REQ-session-002）。只检查不为空，比较时区分大小写 |
+| `directory` | 见下文 | 会话所在目录的绝对路径，可以是仓库的子目录或 worktree |
+| `project` | 见下文 | 这个目录所属的项目，`owner/repo` |
+
+`directory` 和 `project` 一起写。会话不在 git 仓库里的，两个都不写，登记之后没有默认项目，每次调用都要写明项目。只写一个的返回 `invalid-argument`，因为少了一个就无法核对。
+
+目录和项目都由会话填写，可能写错，服务拿它们与实际情况和以前的登记互相核对：
+
+| 核对 | 对不上时 |
+|---|---|
+| `directory` 存在，而且在 git 仓库里 | `invalid-argument` |
+| 这个仓库的 `origin` 就是 `project` | `project-mismatch`，`detail` 写明目录实际属于哪个项目（REQ-session-019） |
+| 项目登记过 | `unknown-project`（REQ-operations-009） |
+| 名字以前登记过的，那次的项目与这次相同。两次都没有项目也算相同 | `project-mismatch`，`detail` 写明名字属于哪个项目的会话（REQ-session-020） |
+
+最后一项用来发现用错了名字。恢复会话要在原来启动它的目录里做，所以同一个名字换了项目再来登记，多半是误用了别的会话的名字，接替过去会让那个会话失去自己的条目。同一个标识用自己的名字再次登记时不核对这一项，它可以借此更新目录和项目。
+
+有一项对不上，名字也不登记。返回 `{name, project, directory}`，`project` 用 GitHub 的大小写。核对通过的目录，它所属的克隆记入项目（REQ-operations-012）。
+
+### `session.rename`
+
+`POST /api/v1/session/rename`，把会话的名字改为 `to`。
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `to` | 是 | 新名字，要求与 `name` 相同 |
+| `from` | 否 | 上次登记的名字。会话退出之后换了名字再启动时写，改名的同时完成登记（REQ-session-011） |
+| `directory`、`project` | 写 `from` 时与 `session.register` 相同 | 没有写 `from` 时不能写 |
+
+返回 `{name, project, directory}`。由 `from` 完成登记的，核对与 `session.register` 相同，名字一项核对的是 `from`。
+
+两个工具都不需要先登记，也不要求有项目。作为 MCP 工具调用时，参数放在 `body` 对象里。
+
+### 进程内接口
+
+```go
+type Session struct {
+    ID           SessionID
+    Name         string
+    Project      external.ProjectID // 默认项目，没有时为零
+    Directory    string             // 登记时所在的目录，没有时为空
+    RegisteredAt time.Time          // 最近一次登记名字的时刻
+}
+
+type Caller struct {
+    Session Session
+    Key     string
+}
+
+// Presence 由 notify 实现，host 在打开监听之前注入。
+type Presence interface {
+    Watching(id SessionID) bool
+}
+
+type Service interface {
+    Require(ctx context.Context, tx *gorm.DB) (Caller, error)
+    ProjectOf(ctx context.Context, tx *gorm.DB, explicit string) (external.Project, error)
+    ByName(tx *gorm.DB, name string) (Session, error)
+    Names(tx *gorm.DB, ids []SessionID) (map[SessionID]string, error)
+    All(tx *gorm.DB) ([]Session, error)
+    SetPresence(p Presence)
+}
+```
+
+| 方法 | 结果 |
+|---|---|
+| `Require` | 当前请求的会话。失败时返回 `no-session-key`、`not-registered` 或 `taken-over`。提供工具的模块都先调用它，`session.register` 和 `session.rename` 除外 |
+| `ProjectOf` | `explicit` 不为空就用它，否则用会话登记时的项目（REQ-session-014）。两处都没有返回 `invalid-argument`，项目没有登记返回 `unknown-project` |
+| `ByName` | 按名字找会话，用于把参数里的名字换成编号。找不到返回 `unknown-session`，`detail` 列出已有的名字 |
+| `Names` | 编号对应的当前名字。其他模块只在生成返回内容时调用，不保存得到的名字（REQ-session-009） |
+| `All` | 全部会话，按名字排序，带登记名字的时刻，供 Dashboard 显示还没有登记过账的会话 |
+
+会话编号在数据库里永不复用，会话记录不删除，其他模块可以长期保存编号。
+
+## 依赖
+
+| 依赖 | 用途 | 约束 |
+|---|---|---|
+| [external](design-external.md) | 由目录得出克隆和项目，查找项目，加入克隆 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
+| `Presence` | 询问会话是否在等待通知 | 接口由本模块定义、`notify` 实现，编译时不依赖上层 |
+| `internal/clock` | 登记名字和被接替的时刻 | 测试时换成可控的时钟 |
+| speed（[REF-speed](../../references.md)） | 声明两个工具，挂载中间件，访问数据库，写日志 | MCP 工具调用转成进程内的 HTTP 请求时，请求头原样保留 |
+| MCP（[REF-mcp](../../references.md)） | 会话调用工具的协议 | 不依赖协议层的会话编号 |
+
+## UML 图
+
+下图是一个标识与一条会话记录的关系。同一时刻一条记录只有一个当前标识，被接替的标识不会自动恢复。
+
+```mermaid
+stateDiagram-v2
+    state "没有登记" as fresh
+    state "当前标识" as current
+    state "已被接替" as displaced
+    [*] --> fresh: 启动脚本生成标识
+    fresh --> current: 登记名字，或者带 from 改名
+    current --> current: 用原来的名字再登记，改名
+    current --> displaced: 另一个标识登记了同一个名字
+    displaced --> current: 再次登记成功
+```
+
+`/clear` 和压缩上下文不启动新的进程，标识不变，一直停在“当前标识”（REQ-session-012）。子 agent 与主会话用同一个标识，调用都算在会话名下（REQ-session-013）。服务重启不改变任何标识的状态，因为三种状态都由数据库里的记录得出（REQ-operations-016）。
+
+## 核心数据结构
+
+| 表 | 一行是什么 | 字段 |
+|---|---|---|
+| `sessions` | 一个会话 | `id`、`name`、`key`、`project_id`、`directory`、`registered_at`。`name` 和 `key` 各自唯一 |
+| `displaced_keys` | 一个被接替的标识 | `key`、`session_id`、`at` |
+
+`registered_at` 在 `session.register` 成功和带 `from` 的 `session.rename` 完成登记时更新，用原来的名字再登记也更新。
+
+`displaced_keys` 用来区分 `taken-over` 和 `not-registered`：前者说明名字已由别的会话使用，会话应当停下；后者说明还没有登记，登记就行。两张表都不清理。
+
+## 核心算法与流程
+
+### 走查
+
+下面是 engineer-1 从启动到换名字恢复，中途被误用名字的过程。
+
+| 发生了什么 | 结果 | `sessions` | `displaced_keys` |
+|---|---|---|---|
+| 标识 `7f3a` 登记 engineer-1 | 建立会话 2 | 2：engineer-1、`7f3a` | 空 |
+| 会话打开等待通知的调用，标识 `88b0` 登记 engineer-1 | 拒绝，`name-in-use` | 不变 | 空 |
+| 会话退出，等待断开；恢复之后用标识 `c210` 登记 engineer-1 | 接回会话 2 | 2：engineer-1、`c210` | `7f3a` |
+| 会话改名为 engineer-9 | 改名 | 2：engineer-9、`c210` | `7f3a` |
+| 会话退出，以 engineer-5 启动，标识 `e519` 改名，`from` 写 engineer-9 | 接回会话 2 并改名 | 2：engineer-5、`e519` | `7f3a`、`c210` |
+
+条目的 assignee 始终是编号 2，查询时依次显示 engineer-1、engineer-9 和 engineer-5。
+
+### 登记和改名的全部情况
+
+标识有三种情况：“没有登记”是数据库里没有它，“当前”是它属于某条会话记录，“已被接替”是它在 `displaced_keys` 里。没有标识的调用在查表之前就返回 `no-session-key`（REQ-session-003）。下表说的是目录、项目和名字都已核对通过之后的结果，对不上的在此之前拒绝，什么都不变。表中的“在等待”指 `Presence.Watching` 返回真。
+
+| 调用 | 标识 | 名字 | 结果 |
+|---|---|---|---|
+| `register(N)` | 没有登记，或已被接替 | 没有名为 N 的会话 | 建立会话，名字是 N |
+| `register(N)` | 没有登记，或已被接替 | 有名为 N 的会话，没有在等待 | 接回这个会话，它原来的标识改为已被接替（REQ-session-005、REQ-session-007） |
+| `register(N)` | 没有登记，或已被接替 | 有名为 N 的会话，在等待 | `name-in-use`，什么都不变（REQ-session-006） |
+| `register(N)` | 当前 | 自己的名字就是 N | 成功，更新目录、项目和登记名字的时刻 |
+| `register(N)` | 当前 | 自己的名字不是 N | `already-registered`，提示改用 `session.rename`（REQ-session-008） |
+| `rename(T)` | 没有登记 | 任意 | `not-registered` |
+| `rename(T)` | 已被接替 | 任意 | `taken-over` |
+| `rename(T, from: F)` | 没有登记，或已被接替 | 没有名为 F 的会话 | `unknown-session` |
+| `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话在等待 | `name-in-use` |
+| `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话没有在等待，T 是另一个会话的名字 | `name-in-use` |
+| `rename(T, from: F)` | 没有登记，或已被接替 | 名为 F 的会话没有在等待，T 就是 F 或者没有会话使用 | 接回名为 F 的会话并改名为 T |
+| `rename(T)`，带不带 `from` 都一样 | 当前 | 自己的名字已经是 T，`from` 没有写、就是 T，或者没有名为 F 的会话 | 成功，什么都不变 |
+| `rename(T, from: F)` | 当前 | 自己的名字已经是 T，而 F 是另一个会话的名字 | `already-registered`，没有接回名为 F 的会话 |
+| `rename`，没有 `from`，或 `from` 是自己的名字 | 当前 | T 是另一个会话的名字 | `name-in-use`，两个会话都不变（REQ-session-010） |
+| `rename`，没有 `from`，或 `from` 是自己的名字 | 当前 | 没有会话使用 T | 改名 |
+| `rename(T, from: F)` | 当前 | 自己的名字既不是 F 也不是 T | `already-registered` |
+
+改名的新名字只要有会话记录就拒绝，不论那个会话在不在运行。接受的话，两条记录就要合并，以前登记的事会算到另一个会话名下。
+
+自己的名字已经等于 `to`，而 `from` 已经不存在的，算已经完成，所以接回成功、应答却没有送到时，重试得到成功。
+
+换了名字恢复的会话，如果先用新名字 T 登记，就会建立一个新会话，原来的条目还在名为 F 的会话名下。这时再写 `from` 改名，得到 `already-registered`，因为两条记录不能合并。恢复的办法是先用不带 `from` 的 `session.rename` 把误建的会话改成别的名字，让出 T；退出之后用启动脚本恢复，得到新的标识；再调用 `rename(T, from: F)`。
+
+已被接替的会话仍然可以再次登记。它收到 `taken-over` 之后应当停下并告诉用户，这是 skill 的规定；用户关掉另一个会话、让它重新登记时，服务按上表处理。
+
+误用名字的会话接替成功之后，不能靠给它改名来纠正：改名改的是被接替的那条会话记录，原来的条目和通知会跟着它走，原来的会话再登记只得到一个空的新会话。所以要先关掉误用名字的会话，再让原来的会话重新登记。
+
+误用名字的会话已经改成别的名字 M 的，也先关掉它。原来的会话这时不用 `session.register`，改用 `session.rename`，`to` 写原来的名字，`from` 写 M，接回原来的会话记录并改回名字。已经登记出一个空会话的，按换了名字恢复时先误建了会话的办法接回，`from` 写 M。
+
+### 一次登记
+
+1. 从请求头读出标识，没有就拒绝。
+2. 写了目录和项目的，用 `external.Locate` 得出目录所属的克隆和它的项目全名，与 `project` 比较，不分大小写。它要执行 git，所以放在事务之外。
+3. 开写事务，用 `external.Find` 查找项目，核对名字以前的项目，再按上表判断并写入。接回会话时，把原来的标识写进 `displaced_keys`，把 `sessions.key` 改为新的标识；新的标识原来在 `displaced_keys` 里的，一并删除。
+4. 在同一个事务里写入会话的项目和目录，用 `external.AddClone` 把克隆记入项目。
+
+## 错误与失败语义
+
+错误的格式和状态码见[错误模型](../architecture.md#错误模型)。下表是本模块返回的错误和 `detail` 的内容。
+
+| 错误码 | 什么时候 | `detail` |
+|---|---|---|
+| `no-session-key` | 没有 `Devflow-Session`，或者按缺少处理 | 会话没有带标识，应当用启动脚本启动 |
+| `not-registered` | 标识没有登记，调用了登记和改名以外的工具（REQ-session-004），或者改名时没有写 `from` | 请先登记 |
+| `taken-over` | 标识已被接替 | 名字已被别的会话登记，写明接替的那条会话记录现在的名字；如果是对方误用了名字，先关掉对方，不要给它改名，再让本会话重新登记；写明的名字与本会话原来的不同，说明对方已经改名，关掉之后用带 `from` 的 `session.rename` 接回，`from` 写这个名字 |
+| `name-in-use` | 见上一节的表 | 写明名字，以及是正在使用还是已有记录 |
+| `already-registered` | 见上一节的表 | 现在登记的名字。用另一个名字登记的，提示改用 `session.rename`；写了 `from` 的，写明名为 `from` 的仍是另一个会话，没有接回 |
+| `unknown-session` | `from`、owner 或 assignee 写的名字不存在 | 已有的名字 |
+| `project-mismatch` | 目录、项目和名字互相对不上 | 写明哪两项对不上，以及实际的值 |
+| `unknown-project` | 项目没有登记 | 已登记的项目 |
+| `invalid-argument` | 名字为空，目录不存在或者不在 git 仓库里，目录和项目只写了一个，或者需要项目而没有写明 | 缺少或写错的是哪一项 |
+
+服务刚启动时没有会话在等待，这时用同一个名字登记会接替成功。会话在服务恢复之后重新打开等待，重名的保护随即恢复。
+
+## 并发与事务边界
+
+- 登记和改名各在一个写事务里完成，先检查后写入之间不会插入别的登记。两个标识同时登记一个新名字时，后执行的看到前一个已经建立的会话，按“没有在等待”接替它。
+- `Presence.Watching` 在写事务里调用，它只读内存，不等待。
+- 原来的会话可能在判断与提交之间打开等待。为此 `notify.watch` 在登记等待之后调用一次 `Require`，在返回通知之前的读事务里再调用一次，失败就以这个错误结束。已被接替的会话因此收不到发给这个名字的通知。
+- `Require` 每次都查数据库，不缓存，接替和改名对下一次调用立即生效。
+
+## 实现状态
+
+| 能力 | 状态 | 代码 |
+|---|---|---|
+| 请求头的读取和调用者的识别 | 未实现 | — |
+| 工具调用的日志 | 未实现 | — |
+| 登记、接替和改名 | 未实现 | — |
+| 目录和项目的核对，默认项目，加入克隆 | 未实现 | — |

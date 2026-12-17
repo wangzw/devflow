@@ -1,0 +1,53 @@
+# 服务中断和 GitHub 登录失效
+
+## 参与者
+
+用户，维护本机的服务和 GitHub 登录；[会话](../../glossary.md)，继续手上的工作。
+
+## 前置条件
+
+engineer-1 正在实施单元 12，单元 13 已上车；architect-a 在等待通知。
+
+## 步骤
+
+1. 用户停止服务。会话的等待断开，新的调用立即得到连接失败的错误。
+2. engineer-1 继续实施和测试单元 12，做完之后不送审，隔一段时间重试。
+3. 停机期间单元 13 落地。
+4. 用户启动服务。engineer-1 的重试成功，登记送审，改 issue，发消息给 architect-a，再重新等待通知。
+5. engineer-1 收到单元 13 落地的通知，清理它。
+6. 之后 GitHub 登录失效。architect-a 收到服务读不到 GitHub 的异常，登记只有用户能解决的待定事项。
+7. 用户在 Dashboard 上同时看到待定事项和这条异常，重新登录 GitHub。
+8. 异常自动消失，architect-a 登记待定事项已解决。
+
+## 结果
+
+停机期间的落地已登记，没有丢失通知；读不到 GitHub 期间没有误报，也没有把它当作没有异常；会话没有重启过。
+
+## 备选路径
+
+- 账的数据损坏：服务拒绝启动，写明文件的位置。用户移走它再启动，重新登记项目；会话重新登记名字，按对账列出的异常补登没有结束的单元。
+
+## 覆盖的需求
+
+- `REQ-operations-015`
+- `REQ-operations-016`
+- `REQ-operations-017`
+- `REQ-operations-003`
+- `REQ-operations-018`
+- `REQ-operations-019`
+- `REQ-operations-020`
+- `REQ-operations-021`
+- `REQ-operations-029`
+- `REQ-workflow-031`
+- `REQ-workflow-032`
+- `REQ-workflow-029`
+- `REQ-notice-028`
+- `REQ-ledger-033`
+- `REQ-ledger-043`
+- `REQ-reconcile-041`
+- `REQ-dashboard-012`
+- `REQ-dashboard-006`
+
+## 端到端测试
+
+未实现

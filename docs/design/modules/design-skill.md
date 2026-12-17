@@ -1,0 +1,531 @@
+# skill 模块
+
+skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-workflow`，与 devflow 服务一起交付。它位于服务之外，由 Claude Code 会话阅读和执行。它规定 architect 和 engineer 怎样分工，每一步由谁做、按什么次序做，并把其中能机械核对的部分写成规则文件交给服务。记账、通知和核对由服务完成。可以把它看成两份岗位说明，加上一张交给检查员的核对表。
+
+流程的步骤以 skill 的正文为准，本文不重复，只写文件的组织、与服务的约定、规则文件的内容、启动脚本，以及这套流程为什么不会停在没有人负责的地方。先读核心概念和[文件](#文件)，再读[走查](#走查)和[每种状态由谁接着做](#每种状态由谁接着做)；规则文件和[要求写在哪里](#要求写在哪里)供查阅。
+
+## 核心概念
+
+流程有两种读者，所以写成两份内容：
+
+- 步骤给会话读，写在 `SKILL.md` 和角色文件里，说明发生一件事之后做什么、怎样判断。
+- 预期给服务读，写在 `rules.yaml` 里，只含能从账和外部系统上核对的部分：一件事之后多久应当有下一件，它的前一件应当是什么，issue 应当是什么状态。
+
+服务不认识流程，会话平时不读规则文件。会话照步骤做，服务照预期核对，两边对不上时产生[异常](../../glossary.md)，由会话查清之后改正或说明原因。流程改变时只改 skill，两份内容在同一次修改里一起改。
+
+会话之间的交接由三样东西组成：账上的登记，issue 的状态，发给对方的消息。登记在前，消息在后，所以消息没有送到时，对方仍能从账上看到进展，服务也能按时限发现没有人接手。
+
+## 职责
+
+- 规定任务、单元和工作项怎样划分：每个单元能单独落地，分不开的改动放进同一个单元，只需要一个单元的工作不建任务（REQ-workflow-001、REQ-workflow-002、REQ-workflow-003）。
+- 规定 architect 和 engineer 各自的步骤，以及登记、改 issue、发消息的次序。
+- 规定会话启动、恢复、清空和压缩上下文之后怎样核对现状。
+- 规定收到每一种通知和异常之后由谁处理、怎样处理。
+- 规定事件与 issue 状态的对应关系和负责改的一方。
+- 用 `rules.yaml` 向服务给出各步的时限、前一件事、条件和 issue 状态。
+- 提供启动脚本，使会话带上标识，并在启动之后自己开始工作。
+- 规定一个项目使用这套流程之前的准备。
+
+### 非职责
+
+- 保存事实、推导当前状态、发出通知和提出异常，由服务的 [ledger](design-ledger.md)、[notify](design-notify.md) 和 [reconcile](design-reconcile.md) 负责。
+- 规则文件的格式、解析和计时的算法，由 [reconcile](design-reconcile.md) 规定。
+- issue 和评论怎样写，issue 的类型、状态标签和关闭原因的含义，以及工作分支的命名，由 develop-convention skill 规定。
+- 合并段的排队、检查和落地，由 merge-train 负责。
+- 项目自己的编码、测试、评审和文档规范，包括送审之前要过哪些检查。计划照项目的规范写明，skill 不规定。
+- 会话的权限设置、消息怎样接收、怎样派出 agent，由 Claude Code 和用户的设置决定。用户个人的沟通、写作和命令行习惯也不写进 skill。
+
+## 外部接口契约
+
+### 文件
+
+| 文件 | 内容 | 谁在什么时候读 |
+|---|---|---|
+| `SKILL.md` | devflow 是什么、角色和分工、总流程、启动和恢复、预授权、动作的次序、事件与 issue 状态、通知和异常的总规则、待定事项和决策、服务连不上时的办法、账重新建立之后的办法、工作文件的位置 | 两种会话在启动、恢复、清空和压缩上下文之后 |
+| `references/architect.md` | architect 的步骤，它收到每种通知和异常之后做什么 | 只有 architect，与 `SKILL.md` 同时 |
+| `references/engineer.md` | engineer 的步骤，它收到每种通知和异常之后做什么 | 只有 engineer，与 `SKILL.md` 同时 |
+| `references/setup.md` | 项目的准备 | architect，在项目第一次使用时 |
+| `rules.yaml` | 流程的预期 | 服务 |
+| `assets/mcp.json` | 会话连接服务的 MCP 配置 | Claude Code，由启动脚本传入 |
+| `scripts/cr.sh` | 启动和恢复会话 | 用户执行 |
+| `scripts/tests/run.sh` | 启动脚本的测试 | 修改启动脚本之后执行 |
+
+两个角色共用的规则只写在 `SKILL.md` 里，角色文件引用它。会话不读对方的角色文件，因此一步需要对方配合的，两份文件各写自己的一半。
+
+skill 安装之后读不到本仓库的设计文档，所以正文不链接 `docs/`，用到的约定直接写出字面值，例如工具的名称和错误码。约定改变时，正文与规定它的文档一起改。
+
+`rules.yaml` 放在 skill 的目录里，与正文一起安装和更新（REQ-workflow-038）。服务的配置指向安装之后的这个文件（REQ-operations-013），配置项见 [host](design-host.md)。
+
+### 与服务的约定
+
+下表列出 skill 与服务两边都要遵守的约定各在哪里规定。一处规定，另一处引用或照抄字面值。
+
+| 约定 | 在哪里规定 | skill 怎样使用 |
+|---|---|---|
+| 工具的名称、参数和返回 | [ledger](design-ledger.md)、[session](design-session.md)、[notify](design-notify.md)、[reconcile](design-reconcile.md) 的外部接口契约 | 正文写工具名和要填的关键参数 |
+| 错误码 | 架构的[错误模型](../architecture.md#错误模型) | 正文写会话要特别处理的：名字正在使用、已被别的会话登记、没有登记 |
+| 事件的种类和适用的条目 | [ledger](design-ledger.md) | 正文规定每种事件由谁在哪一步登记 |
+| 事件的次序 | 本文的[单元的次序](#单元的次序) | 角色文件写成步骤，`rules.yaml` 写成 `previous` |
+| 事件与 issue 状态的对应 | `SKILL.md` 的“事件与 issue 状态” | `rules.yaml` 的 `issue-state` 是其中 issue 开着时的部分 |
+| 规则文件的格式、可引用的名字和计时的含义 | [reconcile](design-reconcile.md) | `rules.yaml` 照此书写 |
+| 规则文件的内容 | 本文的 [rules.yaml](#rulesyaml) | 服务只照着核对 |
+| 通知和异常发给谁 | [notify](design-notify.md)、[reconcile](design-reconcile.md) 和 `rules.yaml` 的 `tell`、`by` | 角色文件规定收到之后做什么 |
+| 统计信息的名字 | [ledger](design-ledger.md#ledgerrecord) | engineer 送审时附上这一轮派出的 agent 的 token 用量，没有得到的不附 |
+| 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名，登记时写明目录和项目，对不上时怎么办 |
+| 会话负责的条目还在哪些其他项目里 | [ledger](design-ledger.md#ledgershow) 的 `other_projects` | 启动、恢复、清空和压缩上下文之后，对列出的每个项目各查询一次条目和异常 |
+| 请求头 | 架构的[调用者和项目](../architecture.md#调用者和项目) | 启动脚本和 `assets/mcp.json` 提供 |
+
+发给一个角色的每一种通知和异常，在它的角色文件里都必须有一行处理办法。服务增加一种通知或异常，或者 `rules.yaml` 的 `tell` 增加一个接收者，角色文件在同一次修改里补上。读不到外部系统和规则文件无效这两种异常不能说明原因，处理办法写明告诉用户，恢复之后自动消失。
+
+### 会话名
+
+会话名由用户取，写法不限，例如 `architect-a`、`engineer-1`。名字在本机不重复，包括不同项目的会话。会话是哪个角色由启动脚本给出，不从名字判断。architect 派发时，从账上以前的 assignee 得知哪些会话是 engineer，看不出来的问用户。
+
+名字也是 Claude Code 里的会话名，会话之间用它发消息（REQ-session-002）。启动脚本在启动时设定这个名字，会话再从 Claude Code 查到它并登记。
+
+### rules.yaml
+
+下面是规则文件的全部内容，时限是初值，可以直接在文件里调整。键的格式和各个名字的含义见 [reconcile](design-reconcile.md)。
+
+```yaml
+status-labels: [in-progress, needs-info, needs-acceptance]
+
+# 一件事之后，多久之内应当有另一件事
+within:
+  - {after: created, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
+  - {after: created, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
+
+  - {after: dispatched, expect: [started], limit: 30m, tell: [owner, assignee]}
+
+  - {after: started, kind: unit, expect: [submitted], limit: 3x, at-least: 2h, tell: [assignee]}
+  - {after: started, kind: unit, expect: [submitted], limit: 6x, at-least: 4h, tell: [owner]}
+  - {after: started, kind: work-item, expect: [completed], limit: 3x, at-least: 2h, tell: [assignee]}
+
+  - {after: submitted, expect: [approved, returned], limit: 30m, tell: [owner]}
+  - {after: submitted, expect: [approved, returned], limit: 1h, tell: [assignee]}
+
+  - {after: returned, expect: [started], limit: 30m, tell: [assignee]}
+  - {after: returned, expect: [started], limit: 1h, tell: [owner]}
+
+  - {after: approved, expect: [boarded, completed], limit: 30m, tell: [assignee]}
+  - {after: approved, expect: [boarded, completed], limit: 1h, tell: [owner]}
+
+  - {after: boarded, expect: [landed, unboarded], limit: 3x, at-least: 1h, tell: [assignee]}
+  - {after: boarded, expect: [landed, unboarded], limit: 6x, at-least: 2h, tell: [owner]}
+
+  - {after: unboarded, expect: [started, boarded], limit: 30m, tell: [assignee]}
+  - {after: unboarded, expect: [started, boarded], limit: 1h, tell: [owner]}
+
+  - {after: children-ended, kind: task, expect: [completed], limit: 1h, tell: [owner]}
+
+  - {after: dependency-waiting, kind: unit, expect: [dependencies-met, board-dependencies-met], limit: 24h, tell: [owner, assignee]}
+
+  - {after: target-ci-started, expect: [target-ci-finished], limit: 3x, at-least: 30m, tell: [owner]}
+  - {after: target-ci-failed, expect: [target-ci-recovered], limit: 2h, tell: [owner]}
+
+# 一件事的前一件应当是什么，以及当时应当满足的条件
+previous:
+  - event: started
+    kind: unit
+    previous: [dispatched, returned, unboarded, submitted, approved]
+    require: dependencies-met
+    tell: [owner, assignee]
+  - event: submitted
+    previous: [started]
+    tell: [owner, assignee]
+  - event: approved
+    previous: [submitted]
+    same-commit: true
+    tell: [owner, assignee]
+  - event: returned
+    previous: [submitted, approved, unboarded]
+    tell: [owner, assignee]
+  - event: boarded
+    previous: [approved, unboarded]
+    require: board-dependencies-met
+    tell: [owner, assignee]
+  - event: landed
+    previous: [boarded]
+    tell: [owner, assignee]
+  - event: completed
+    kind: unit
+    previous: [approved]
+    tell: [owner, assignee]
+  - event: completed
+    kind: task
+    require: children-ended
+    tell: [owner, assignee]
+
+# 最近发生的是这件事时，issue 应当是什么状态，由谁改
+issue-state:
+  - {event: created, kind: unit, state: [none], by: owner}
+  - {event: dispatched, kind: unit, state: [none], by: owner}
+  - {event: started, kind: unit, state: [in-progress], by: assignee}
+  - {event: submitted, kind: unit, state: [needs-acceptance], by: assignee}
+  - {event: returned, kind: unit, state: [in-progress], by: owner}
+  - {event: approved, kind: unit, state: [none], by: owner}
+  - {event: boarded, kind: unit, state: [none], by: owner}
+  - {event: unboarded, kind: unit, state: [none], by: owner}
+  - {event: reopened, kind: unit, state: [none], by: owner}
+  - {event: created, kind: task, state: [none], by: owner}
+  - {event: reopened, kind: task, state: [none], by: owner}
+  - {event: unit-dispatched, kind: task, state: [in-progress, needs-acceptance], by: owner}
+```
+
+书写这份文件时遵守以下几点：
+
+- 每一种没有结束的单元状态都有时限（REQ-workflow-033）。只发给一方的单元时限，另有一条时限加倍、发给另一方（REQ-workflow-034），因为停住的往往就是收到第一条的那个会话。倍数和保底时长一起加倍。
+- 没有派发过的单元没有 assignee，加倍的那一条没有接收者，只在重新开始的单元上发给原来的 engineer。
+- 工作项的时限只发给 assignee。engineer 不在时，所属单元的加倍时限会告诉 owner。
+- `dependency-waiting` 只写给单元。工作项登记之后要等单元开工才会动，它的等待由所属单元的时限覆盖。两个期望各对应一步：被限制开工的依赖挡住时看 `dependencies-met`，被限制上车的依赖挡住时看 `board-dependencies-met`。
+- 目标分支的两条时限不属于某个条目，`owner` 指本项目所有条目的 owner。
+- `previous` 覆盖单元的开工、送审、批准、退回、上车、落地和完成（REQ-workflow-035），三个 `require` 覆盖开工、上车和任务完成的条件（REQ-workflow-036）。重新开始的单元要先派发才能开工，所以 `reopened` 不在开工的前一件事里。
+- 没有提交的单元送审和批准时都不写提交，`same-commit` 视为相同。
+- `issue-state` 只写 issue 应当开着的状态（REQ-workflow-037）。落地、完成和撤回之后 issue 应当关闭，由服务内置的核对负责。派发、上车和下车不改变 issue 状态，所以写的是它们之前的状态，`by` 也取当时负责改的一方。
+- 任务的 `unit-dispatched` 成立之后，以它为准，不再看 `created` 和 `reopened`。
+- `needs-info` 列在状态标签里，但没有一件事对应它。这套流程里的提问只发消息，issue 上出现这个标签就是对不上。
+
+### 启动脚本
+
+`scripts/cr.sh` 启动或恢复一个会话：
+
+```text
+cr.sh <角色> --name <会话名> [claude 的其他参数]      新启动
+cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]      恢复
+```
+
+角色是 `architect` 或 `engineer`，写错时报错退出。新启动时必须写会话名，没有写的也报错退出。恢复时在原来启动它的目录里执行；不写会话名，或者几个会话用过同一个名字时，Claude Code 打开选择列表，由用户选择，选中之后会话照样自己开始工作。恢复时另写 `--name`，会话就换成新的名字。角色后面的参数原样交给 `claude`，有两种例外报错退出：`--continue` 不分角色，会接上目录里最近的任何一个会话；`--` 与脚本给出的开场的话冲突。
+
+脚本设定以下环境变量，每次启动和恢复都重新设定，两者得到的内容相同（REQ-session-015、REQ-session-016）：
+
+| 环境变量 | 取值 |
+|---|---|
+| `DEVFLOW_SESSION` | 新生成的随机标识，不重复使用以前的 |
+| `DEVFLOW_URL` | 服务的地址。执行脚本之前已经设定的沿用，否则是 [host](design-host.md) 规定的缺省监听地址 |
+| `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` | `3000` |
+
+执行脚本之前可以设定 `CR_CLAUDE`，写要执行的 `claude` 命令或路径，测试用它换成替身。会话所在的目录和项目不由脚本给出，由会话在登记名字时自己写明，服务核对。`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` 使等待通知的调用在 3 秒之后转到后台，主会话随即可以做别的事（[REF-claude-code-mcp](../../references.md)）。
+
+### MCP 配置
+
+`assets/mcp.json` 的全部内容：
+
+```json
+{
+  "mcpServers": {
+    "devflow": {
+      "type": "http",
+      "url": "${DEVFLOW_URL}/mcp",
+      "timeout": 86400000,
+      "headers": {
+        "Devflow-Session": "${DEVFLOW_SESSION}"
+      }
+    }
+  }
+}
+```
+
+`timeout` 以毫秒为单位，是一次调用的最长时间。不写时，等待通知的调用每 60 秒失败一次。
+
+这份配置只由启动脚本传给它启动的会话，不写进项目或用户的 MCP 配置。没有经过启动脚本的会话因此看不到 devflow 的工具，不会带着空的标识去调用。脚本不使用 `--strict-mcp-config`，项目原有的 MCP 配置照常有效，engineer 由此使用 merge-train 的工具。
+
+## 依赖
+
+| 依赖 | 用途 | 约束 |
+|---|---|---|
+| devflow 服务 | 登记、查询、等待通知、核对 | 只通过工具使用，约定见[与服务的约定](#与服务的约定) |
+| Claude Code（[REF-claude-code-cli](../../references.md)） | 运行会话，会话之间发消息，派出实施和评审的 agent | 见[对 Claude Code 的要求](#对-claude-code-的要求) |
+| merge-train（[REF-merge-train](../../references.md)） | 取得基点，提交、重试和取消合并段，等待结果 | 怎样构建和提交照它的接口，skill 不复述。只由 engineer 使用；原来的 engineer 没有回应又没有人可换时，由 architect 取消合并段（REQ-architect-022）。目标分支自身的检查失败期间，它只接收紧急的合并段，修复目标分支的单元以这种方式提交 |
+| develop-convention skill | issue 和评论怎样写，issue 的类型、标签和关闭原因，工作分支的命名 | 落地只用合并列车，不使用代码托管平台自带的合并队列 |
+| GitHub CLI（[REF-github-cli](../../references.md)） | 会话开 issue、改标签、写评论、关闭和重开 issue | 服务不写 GitHub，这些都由会话做 |
+
+服务的代码不依赖 skill，只读取 `rules.yaml`，符合架构的依赖方向。
+
+### 对 Claude Code 的要求
+
+使用 2.1.348 或更新的版本。下列行为是这套流程的前提：
+
+- 超过设定时间的 MCP 调用转到后台，返回时叫醒空闲的会话（[ADR-watch-returns](../../adr/adr-watch-returns.md)）。子 agent 的调用不转到后台，所以 `notify.watch` 只由主会话打开。
+- 会话名在启动时设定，恢复时保留最后一次的名字，会话能查到自己现在的名字。
+- 子 agent 使用主会话的请求头，登记工作项时不需要另外登记名字。
+- 追加的系统提示在清空和压缩上下文之后仍然有效。
+- 会话之间能互发消息（[REF-claude-code-messaging](../../references.md)）。
+
+merge-train 的 `train.watch` 用进度通知推送事件，这种推送叫不醒空闲的会话（[ADR-watch-returns](../../adr/adr-watch-returns.md)）。因此 engineer 派一个后台的 agent 等待合并段的结果：它用 `train.events` 带上位置反复等待，合并段落地、失败或作废时结束并交回结果，engineer 随之醒来。等待中断之后用原来的位置重新开始，中断期间的事件不会漏掉（REQ-engineer-027）。
+
+## UML 图
+
+### 单元的次序
+
+```mermaid
+stateDiagram-v2
+    state "已建立" as created
+    state "已派发" as dispatched
+    state "进行中" as started
+    state "已送审" as submitted
+    state "已退回" as returned
+    state "已批准" as approved
+    state "已上车" as boarded
+    state "已下车" as unboarded
+    state "已落地" as landed
+    state "已完成" as completed
+    state "已重新开始" as reopened
+
+    [*] --> created: architect 登记
+    created --> dispatched: architect 派发
+    dispatched --> started: engineer 开工
+    started --> submitted: engineer 送审
+    submitted --> returned: architect 退回
+    submitted --> approved: architect 批准
+    submitted --> started: engineer 自己返工
+    returned --> started: engineer 返工
+    approved --> boarded: engineer 上车
+    approved --> completed: 没有提交的单元
+    approved --> started: 解决冲突要改内容
+    approved --> returned: 批准之后发现问题
+    boarded --> landed: 服务登记落地
+    boarded --> unboarded: engineer 下车
+    unboarded --> boarded: 重新构建之后上车
+    unboarded --> started: 返工
+    unboarded --> returned: 要求停下之后退回
+    landed --> reopened: architect 重新开始
+    completed --> reopened: architect 重新开始
+    reopened --> dispatched: architect 重新派发
+```
+
+这个次序由 skill 规定，服务照登记的内容保存，不按它拒绝。进入“进行中”“已送审”“已退回”“已批准”“已上车”“已落地”和“已完成”的边与 `rules.yaml` 的 `previous` 一致，不按次序登记的作为异常提出；其余的边没有规则，次序不对时服务不提出。图中没有画撤回：除已上车之外，没有结束的单元都可以由 architect 撤回，撤回之后也可以重新开始。
+
+已上车的单元没有直接到“已退回”或撤回的边。登记了退回之后合并段仍可能落地，后来的下车还会盖住退回，使单元看起来可以重新上车，所以先下车，再退回或撤回（REQ-architect-020、REQ-architect-039）。
+
+## 核心算法与流程
+
+### 走查
+
+architect-a 把单元 12 派发给 engineer-1，退回一次之后落地。初始状态：单元 12 已建立，issue `example/app#41` 开着，没有状态标签，计划已写好。
+
+| 步骤 | 账上登记 | `#41` 的状态标签 | 怎样告诉对方 | 接着核对的时限 |
+|---|---|---|---|---|
+| architect-a 派发 | `dispatched`，assignee 为 engineer-1 | 没有 | 消息：`#41` 和计划的路径 | 30 分钟之内开工 |
+| engineer-1 开工 | `started`，工作分支 | `in-progress` | 不用 | 平时的 3 倍、至少 2 小时之内送审 |
+| engineer-1 送审 | `submitted`，提交 C2 | `needs-acceptance` | 消息：C2 和检查结果 | 30 分钟之内有结论 |
+| architect-a 退回 | `returned`，提交 C2 和原因 | `in-progress` | 消息：要改的问题 | 30 分钟之内开工 |
+| engineer-1 返工 | `started` | `in-progress` | 不用 | 同前一次开工 |
+| engineer-1 再次送审 | `submitted`，提交 C4 | `needs-acceptance` | 消息：C4 和每个问题怎样处理 | 30 分钟之内有结论 |
+| architect-a 批准 | `approved`，提交 C4 | 去掉 | 消息：已批准 | 30 分钟之内上车 |
+| engineer-1 上车 | `boarded`，合并段的分支、末端 D4 和基点 | 没有 | 不用 | 平时的 3 倍、至少 1 小时之内落地或下车 |
+| 合并列车落地 D4 | 服务登记 `landed` | 没有 | 服务通知 engineer-1 | 单元已结束，不再计时 |
+| engineer-1 清理并关闭 issue | 不登记 | issue 关闭 | 任务的单元都已结束时发消息 | 超过宽限时间没有做的，提出异常 |
+
+D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点重新构建。每一行都先登记，再改 issue，最后发消息（REQ-workflow-010、REQ-workflow-011）。会话在一行的中途退出时，恢复之后从账上看到最近一件事是自己登记的，补做这一行剩下的部分（REQ-workflow-006）。
+
+### 启动和恢复会话
+
+启动脚本按以下次序执行：
+
+1. 检查角色和参数，设定环境变量。
+2. 请求服务的 `/health`。服务没有应答时报错退出，不启动会话。会话在启动时连接服务，几次失败之后不再重试（[REF-claude-code-mcp](../../references.md)），这样启动的会话没有 devflow 的工具。
+3. 用以下参数执行 `claude`，其中 `--name` 或 `--resume` 和其他参数都来自用户：
+
+```text
+claude --mcp-config <skill 目录>/assets/mcp.json
+       --settings '{"permissions": {"allow": ["mcp__devflow"]}}'
+       --append-system-prompt '<角色说明>'
+       <用户写的参数>
+       -- '<开场的话>'
+```
+
+`--mcp-config` 接受多个值，紧跟在它后面的开场的话会被当成另一个配置文件。因此它后面必须是另一个选项，开场的话放在最后，用 `--` 隔开。
+
+隔了很久再恢复一个长会话时，Claude Code 可能先问是接着原来的对话还是开始新的（[REF-claude-code-sessions](../../references.md)）。选哪一项都可以：开始新对话的，会话没有以前的上下文，照样登记原来的名字，再从账上核对现状。
+
+`--settings` 只放行 devflow 自己的工具，使登记和等待通知不请求授权。它只对这个会话生效，不写进设置文件。会话的其他设置由用户决定，脚本不改动。
+
+角色说明写明会话是哪个角色，以及每次启动、恢复、清空和压缩上下文之后，先读 devflow-workflow skill 和自己的角色文件。它不写会话名，因为名字会改。清空上下文之后，以前打开的等待仍会返回，会话靠它知道返回的内容是什么、自己该怎样做（REQ-workflow-009）。
+
+开场的话使会话不等用户输入就开始（REQ-session-017）。新启动的写明这是新会话，恢复的写明这是恢复的会话，都要求按 `SKILL.md` 的“会话启动和恢复”做。会话据此决定要不要确认预授权（REQ-workflow-005），并在换过名字时写出旧名字（REQ-session-011）。
+
+### 每种状态由谁接着做
+
+每一种状态都有负责接着做的一方，这一方有得知轮到自己的途径，没有做时另有办法发现。下表逐个状态列出，时限指 `rules.yaml` 里的时限。
+
+| 条目 | 当前状态 | 由谁接着做 | 做什么 | 怎样得知 | 没有做时 |
+|---|---|---|---|---|---|
+| 单元 | 已建立、已重新开始 | architect | 写计划并派发 | 自己登记的；要等依赖结果的，等依赖满足的通知 | 时限，先 owner，后 assignee |
+| 单元 | 已派发 | engineer | 限制开工的依赖满足之后开工 | 派发的消息；依赖满足的通知 | 时限，owner 和 assignee |
+| 单元 | 进行中 | engineer | 实施并送审 | 自己登记的；提问的答复 | 时限，先 assignee，后 owner |
+| 单元 | 已送审 | architect | 批准或退回 | 送审的消息 | 时限，先 owner，后 assignee |
+| 单元 | 已退回 | engineer | 返工 | 退回的消息 | 时限，先 assignee，后 owner |
+| 单元 | 已批准 | engineer | 限制上车的依赖满足之后上车；没有提交的清理、关闭 issue 并登记完成 | 批准的消息；依赖满足的通知 | 时限，先 assignee，后 owner |
+| 单元 | 已上车 | 合并列车，失败时是 engineer | 检查和落地；失败时重试或下车 | merge-train 的结果；落地的通知 | 时限，先 assignee，后 owner |
+| 单元 | 已下车 | engineer；architect 要求停下的是 architect | 返工或重新上车；登记退回或撤回 | 自己登记的；engineer 的答复 | 时限，先 assignee，后 owner |
+| 单元 | 已落地 | engineer | 清理，关闭 issue | 落地的通知 | issue 没有关、分支还在的异常，发给 assignee；architect 收尾时也会发现，engineer 没有回应的换人 |
+| 单元 | 已完成 | architect | 不属于任务的，向用户报告 | 单元结束的通知，engineer 的消息 | 没有，单元已结束 |
+| 单元 | 已撤回 | architect 关闭 issue，engineer 清理 | 按撤回的步骤做完 | 自己登记的；撤回的消息 | issue 没有关的异常发给 owner，分支还在的发给 assignee |
+| 任务 | 已建立、已重新开始，有没结束的单元 | 各单元的负责一方 | 推进单元 | 同单元 | 同单元 |
+| 任务 | 已建立、已重新开始，单元全部结束 | architect | 收尾，或新增单元 | 任务的单元全部结束的通知 | 时限，owner |
+| 任务 | 已完成 | 没有 | issue 在登记之前已经关闭 | 不用 | 登记时立即核对，没有做完的作为异常提出 |
+| 任务 | 已撤回 | architect | 关闭 issue | 自己登记的 | issue 没有关的异常，发给 owner |
+| 工作项 | 已建立、已重新开始 | engineer；单元撤回时是 architect | 开始实施；与单元一起登记撤回 | 单元的计划 | 所属单元的时限 |
+| 工作项 | 进行中 | engineer；单元撤回时是 architect | 完成并登记；与单元一起登记撤回 | 自己登记的；实施的 agent 交回 | 时限，assignee；所属单元的时限 |
+| 工作项 | 已完成、已撤回 | engineer | 汇合之后清理自己的分支 | 自己登记的 | 单元结束之后分支还在的异常 |
+
+任务与它的单元在同一次调用里登记，所以正常情况下任务一建立就有单元。只登记了任务而没有单元时，没有时限，由 architect 从自己负责的未结束条目里看到。
+
+当前状态不变而有人要做事的情况有以下几种：
+
+| 情况 | 由谁接着做 | 没有做时 |
+|---|---|---|
+| 登记了 `replanned` | engineer 按新计划做，或确认不在合并列车上并答复 | 消息没有送到的，engineer 在送审和上车之前查看账时发现（REQ-engineer-012） |
+| 换了 engineer | 接手的 engineer 按账上的状态接着做 | 当前这一步重新计时 |
+| 提问没有答复 | 条目的 owner | 当前这一步超过时限之后，提问的一方重发（REQ-workflow-026） |
+| 待定事项没有结果 | 用户 | 显示在 Dashboard 的“等人处理”里，不计时 |
+| 依赖没有满足 | 被等的条目的负责一方 | 等得太久的异常，发给等待方的 owner 和 assignee |
+| 依赖永远不会满足 | 等待方的 owner | 下一次核对时提出的异常，不等宽限时间 |
+| 目标分支的 CI 失败 | 出问题的单元的 owner | 时限，本项目所有条目的 owner |
+
+负责的一方不在时，另一方先得知：architect 不在，engineer 重发消息之后提出待定事项（REQ-engineer-040）；engineer 不在，architect 换人（REQ-architect-024），单元已经落地而没有清理的也换人，由接手的清理（REQ-architect-046）。已经提出的异常不会重新通知接手的 engineer，由它自己查询（REQ-engineer-041）。两方都不在时，异常留在清单里，由用户在 Dashboard 上看到。
+
+### 要求写在哪里
+
+下表把流程要求对应到 skill 的正文，并列出没有照做时从哪里能看出来。“看不出”的几项没有自动的办法，靠另一方评审或用户发现。
+
+两个角色共用的要求，章节名指 `SKILL.md`：
+
+| 要求 | 章节 | 没有照做时 |
+|---|---|---|
+| 启动之后先登记再核对现状；名字冲突时停下（REQ-workflow-004、REQ-workflow-008） | “会话启动和恢复” | 没有登记名字的调用被拒绝 |
+| 重新等待时带最后处理完的编号（REQ-workflow-007） | “会话启动和恢复” | 漏掉的事由时限和异常发现 |
+| 建立条目先开 issue，登记完成之前先关 issue、做完清理（REQ-workflow-012、REQ-workflow-013） | “动作的次序” | issue 没有登记的异常；任务完成时立即核对 |
+| 按对应表改单元和任务的 issue（REQ-workflow-015、REQ-workflow-016） | “事件与 issue 状态” | issue 状态对不上的异常 |
+| 不在 issue 上设依赖；提问和答复不登记（REQ-workflow-018、REQ-workflow-019） | “事件与 issue 状态” | 看不出 |
+| 先重新等待再处理，不重开被替换的，按编号处理（REQ-workflow-020、REQ-workflow-021、REQ-workflow-022） | “收到通知” | 会话不再收到通知，由时限发现 |
+| 等待之前核对自己的名字（REQ-session-018） | “收到通知” | 名单上显示旧名字，按它发的消息送不到 |
+| 告诉名单之外需要知道的会话；名单上必须知道的，发消息确认（REQ-workflow-023、REQ-workflow-039） | “收到通知” | 受影响的条目超过时限 |
+| 先查清，再改正、补登或说明原因（REQ-workflow-024、REQ-workflow-025） | “收到异常” | 异常留在清单和 Dashboard 上 |
+| 提出待定事项，登记它的结果（REQ-workflow-027、REQ-workflow-028、REQ-workflow-029） | “待定事项和决策” | 没有结果的一直列在“等人处理”里 |
+| 自己选的做法登记为决策（REQ-workflow-030） | “待定事项和决策” | 看不出 |
+| 服务停着时只做不用登记的工作，恢复之后先登记（REQ-workflow-031、REQ-workflow-032） | “devflow 服务连不上时” | 次序和 issue 状态的异常 |
+
+architect 的要求，章节名指 `references/architect.md`：
+
+| 要求 | 章节 | 没有照做时 |
+|---|---|---|
+| 与用户定下完成标准（REQ-architect-001） | “讨论和拆解” | 收尾时无法对照验收 |
+| 分不开的单元合并（REQ-architect-011） | “讨论和拆解” | 合并段的检查失败 |
+| 任务和单元各有 issue，单元的是子 issue（REQ-architect-003） | “建立条目” | 看不出 |
+| 叠加的单元登记两条依赖（REQ-architect-004） | “建立条目” | 合并段带入对方没有落地的提交，检查失败或出现不属于本单元的改动 |
+| 先写计划，写好一个派发一个，要用依赖结果的等通知（REQ-architect-005、REQ-architect-006、REQ-architect-007） | “计划和派发” | 单元很久没有派发的异常；engineer 提问 |
+| 有重叠的派给同一个 engineer（REQ-architect-008） | “计划和派发” | 构建合并段时冲突 |
+| 派发和改计划时登记并写明（REQ-architect-009、REQ-architect-010） | “计划和派发” | engineer 提问 |
+| 换 engineer 时先停下再派发，写明进度（REQ-architect-012、REQ-architect-013） | “计划和派发” | 原来的 engineer 恢复之后从账上看到已经换人 |
+| 先改计划再答复；要用户决定的先停下（REQ-architect-014、REQ-architect-015） | “答复提问” | 看不出 |
+| 只对送审的提交下结论（REQ-architect-016、REQ-architect-019） | “评审”“收到异常” | 批准与送审不是同一个提交，或者有一件没有写提交的异常；送审之后又有新提交的异常 |
+| 小问题也退回，再次送审只看改动（REQ-architect-017、REQ-architect-018） | “评审” | 批准之后又有新提交的异常 |
+| 落地之后的问题另开单元（REQ-architect-021） | “评审”“撤回和重新开始” | 退回时有次序的异常，撤回时看不出 |
+| 依赖变化时重看计划，去掉不需要或不会满足的依赖（REQ-architect-023、REQ-architect-025、REQ-architect-026） | “收到通知”“收到异常” | 依赖等得太久或永远不会满足的异常 |
+| 评论要求改变工作时先问用户（REQ-architect-027） | “收到通知” | 看不出 |
+| 处理没有登记、提前关闭和重开的 issue（REQ-architect-028、REQ-architect-029、REQ-architect-030） | “收到异常” | 异常留在清单里 |
+| 落地的提交消失之后重做（REQ-architect-031） | “收到异常” | 异常留在清单里 |
+| 目标分支 CI 失败的分工、修复和恢复（REQ-architect-032、REQ-architect-033、REQ-architect-034、REQ-architect-035） | “收到通知”“收到异常” | CI 很久没有恢复的异常 |
+| 确认清理，验收，不足时补单元，报告（REQ-architect-036、REQ-architect-037、REQ-architect-038） | “收尾” | 任务完成时立即核对；单元全部结束之后的时限 |
+| 已结束的单元没有清理、engineer 又没有回应的，换人清理（REQ-architect-046） | “收尾”“收到通知” | 异常留在清单和 Dashboard 上；任务超过收尾的时限 |
+| 撤回时一起撤回下面没有结束的条目，告诉 engineer 怎样处理提交（REQ-architect-040、REQ-architect-041） | “撤回和重新开始” | 单元继续计时，工作项一直列在未结束的条目里；分支还在的异常 |
+| 重新开始之后重新派发，任务先重新开始（REQ-architect-042、REQ-architect-043） | “撤回和重新开始” | 次序的异常 |
+| 接手时改 owner 并告诉 engineer（REQ-architect-044） | “换 architect” | 通知仍发给原来的会话 |
+| 待定事项的结果转告在等的 engineer（REQ-architect-045） | “收到通知” | 受影响的单元超过时限 |
+
+engineer 的要求，章节名指 `references/engineer.md`：
+
+| 要求 | 章节 | 没有照做时 |
+|---|---|---|
+| 先问 owner，不受影响的照做，核对计划之间的冲突（REQ-engineer-001、REQ-engineer-002、REQ-engineer-003） | “收到派发” | 评审时发现 |
+| 依赖满足之后才开工（REQ-engineer-004） | “收到派发” | 条件不成立的异常 |
+| 几个单元同时推进（REQ-engineer-005） | “流程” | 已派发的单元超过时限 |
+| 每个单元用自己的 worktree 和工作分支（REQ-engineer-006） | “开工” | 没有对应条目的分支，或登记的分支不在的异常 |
+| 工作项同时实施，登记开工和完成（REQ-engineer-007、REQ-engineer-008、REQ-engineer-009） | “工作项” | 工作项停在“已建立”或“进行中” |
+| 汇合之后一起测试，清理工作项的分支（REQ-engineer-010、REQ-engineer-011） | “工作项” | 合并段的检查失败；单元结束之后分支还在的异常 |
+| 检查通过才送审，没有提交的写明做法和结果（REQ-engineer-013、REQ-engineer-015） | “送审” | 评审时退回 |
+| 送审之后不改动工作分支（REQ-engineer-016） | “送审” | 送审之后又有新提交的异常 |
+| 逐条说明怎样处理退回的问题；要求停下时确认并答复（REQ-engineer-017、REQ-engineer-018） | “退回和返工” | 评审时发现；单元超过时限 |
+| 批准之后马上上车，只带自己的提交（REQ-engineer-019、REQ-engineer-021） | “上车” | 已批准的时限；合并段里出现不属于本单元的改动 |
+| 要改内容的冲突重新送审（REQ-engineer-022） | “上车” | 看不出 |
+| 没有提交的单元批准之后清理，直接完成（REQ-engineer-023） | “上车” | 已批准的时限；分支还在、issue 没有关的异常 |
+| 恢复或接手之后先看合并列车（REQ-engineer-024） | “恢复之后的合并段” | 已批准的时限；目标分支上有不属于任何单元的提交的异常 |
+| 落地之后清理、关闭 issue、告诉 architect（REQ-engineer-025、REQ-engineer-026） | “落地” | 分支还在、issue 没有关的异常 |
+| 按原因重试、返工、重新构建，或先问 architect（REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031） | “合并段失败”“恢复之后的合并段” | 已上车和已下车的时限 |
+| 依赖不再满足时停下，再次满足时换到新的提交（REQ-engineer-032、REQ-engineer-033） | “收到通知” | 上车时条件不成立的异常 |
+| 撤回之后清理，先问没有落地的提交（REQ-engineer-034、REQ-engineer-035） | “收到撤回”“收到异常” | 分支还在的异常 |
+| 工作分支丢失时找回（REQ-engineer-036） | “收到异常” | 登记的分支不在的异常 |
+| 换下时交出提交，已经换人的不再改动；接手的按账上的状态做（REQ-engineer-037、REQ-engineer-038、REQ-engineer-039） | “换 engineer” | 接手的 engineer 发现提交缺失 |
+| 接手时查询单元已有的异常并处理（REQ-engineer-041） | “换 engineer” | 异常留在清单和 Dashboard 上 |
+
+### 项目的准备
+
+每台机器做一次的有安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
+
+| 准备 | 谁做 | 缺少时 |
+|---|---|---|
+| 用 `devflow project add` 登记项目，目标分支不是 GitHub 的默认分支时写明 | 用户 | 会话的调用被拒绝，错误列出已登记的项目；目标分支不对时，落地认不出来 |
+| 仓库改名之后，再登记一次项目，并把本机各个克隆的 `origin` 改成新地址。服务不接受旧名字 | 用户 | 从没有改的克隆里启动的会话，调用被拒绝 |
+| 按 develop-convention 建好 issue 类型、状态标签和关闭原因的标签 | architect，得到用户授权之后 | 改不了 issue 的状态，出现状态对不上的异常 |
+| 为目标分支安装并启动 merge-train，它的 MCP 配置在 engineer 启动的目录里有效 | 用户 | 单元批准之后上不了车 |
+| 计划等工作文件所在的目录由 git 忽略，两种会话都能用绝对路径读到 | architect | 工作分支上有没有提交的文件，不能送审 |
+| 决定流程要执行的对外命令要不要询问，命令的清单在 `references/setup.md` | 用户 | 没有人看着的会话停在授权提示上 |
+
+怎样放行由用户决定。预授权是用户在会话里说的话，它不能代替 Claude Code 的权限设置，两者都需要。architect 可以向 engineer 转达用户给过的授权，不能超出它的范围。
+
+### 判断性内容的来源
+
+流程的骨架之外，怎样拆得好、评审看什么、怎样安排并发这类判断，取自现有的 develop-workflow skill，按下表放进各文件：
+
+| 放进 | 取自 develop-workflow 的内容 |
+|---|---|
+| `SKILL.md` | 会话开始时的预授权，一个会话管几个仓库，工作文件的位置，与 develop-convention 的对应 |
+| `references/architect.md` | 职责和限制，交互和无人值守两种模式，拆解的方法，提前写计划，计划的写法，评审的范围和结论，目标分支故障，几个 architect 的协调 |
+| `references/engineer.md` | 职责和限制，决定的来源，计划之间的冲突，工作项的调度，可以不开工的理由，交给 agent 的内容，送审前的自查，判断合并段失败的原因，目标分支故障，清理的检查，向 architect 报告的内容 |
+| `references/setup.md` | 工作目录、对外命令的清单和 develop-convention 的准备 |
+
+取来的内容只留两种角色怎样协作的部分。一个 agent 独自工作时同样成立的做法，别的规范已经规定的，以及属于用户设置的，都不取，需要时写一句引用。
+
+以下内容不取：几个单元共用的集成分支，使用平台合并队列的落地方式，用文件保存的账和它的看板脚本，会话之间定期对账。必须一起落地的改动放进同一个单元，单元的工作分支就是集成分支；其余几项依次由合并列车、服务的账和 Dashboard、服务的对账代替。取来的内容与骨架不一致时，以骨架为准。
+
+会话各有一个状态文件，只保存用户的预授权和 architect 的交互方式，照抄用户的原话。这两样只与一个会话有关，服务用不到，所以不记在账上；会话压缩上下文之后靠它知道自己得到过哪些授权。
+
+## 错误与失败语义
+
+| 情况 | 表现 | 处理 |
+|---|---|---|
+| 启动时服务没有运行 | 启动脚本报错退出 | 启动服务之后重新执行 |
+| 会话没有经过启动脚本启动 | 没有 devflow 的工具 | 退出，用启动脚本恢复 |
+| 项目没有登记，或仓库改名之后克隆的 `origin` 还是旧地址 | `unknown-project`，列出已登记的项目 | 登记项目；改名的更新 `origin`，再恢复会话 |
+| 工作途中服务停止 | 调用立即失败，等待通知的调用出错返回 | 按“devflow 服务连不上时”处理，恢复之后重新等待 |
+| 等待通知的调用到了 `timeout` | 出错返回，没有通知内容 | 带上最后收到的编号重新打开 |
+| 发给对方的消息没有送到 | 发送的一方可能看不出来 | 账上的登记已经完成，对方恢复时从账上看到；仍没有进展的由时限发现 |
+| 登记错了一件事 | 当前状态与实际不符，或者对账提出异常 | 用 `ledger.delete` 删除，再登记正确的。对方可能已经照着动手的，发消息告诉它 |
+| `rules.yaml` 有错 | 服务沿用上一份有效的内容，并提出异常 | owner 告诉用户，修正文件；文件改好之后异常自动消失 |
+| 数据库损坏，用户从空的账重新开始（见 [host](design-host.md#数据库损坏)） | 登记过的会话得到 `not-registered` | 按“账重新建立之后”处理：重新登记名字，architect 按没有登记的 issue 和分支重新建立没有结束的条目，各会话补登现状。已经结束的条目、决策和统计信息不重建 |
+| 更新 skill 时会话还在运行 | 规则文件立即生效，会话仍按读过的旧步骤做 | 更新之后让会话重读 skill |
+
+会话重复执行任何一步都是安全的：重复登记返回原来那条，重复改标签没有变化，重新等待最多重复收到通知。因此拿不准一步有没有做完时，先看现状，再补做。
+
+## 扩展点
+
+| 要改变 | 修改的地方 |
+|---|---|
+| 时限 | `rules.yaml` |
+| 步骤的次序 | 角色文件、`rules.yaml` 的 `previous` 和本文的[单元的次序](#单元的次序) |
+| 事件对应的 issue 状态 | `SKILL.md` 的对应表和 `rules.yaml` 的 `issue-state` |
+| 增加事件、通知或异常的种类 | 先改服务的对应模块，再改角色文件和 `rules.yaml` |
+
+时限、次序和 issue 状态的改变不需要修改或重启服务。账上只有 owner 和 assignee 两个负责人，增加第三种负责条目的角色要先改 `ledger` 和 `notify`。
+
+## 实现状态
+
+| 能力 | 状态 | 代码 |
+|---|---|---|
+| 共用流程和角色流程 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
+| 规则文件 | 已实现 | `skills/devflow-workflow/rules.yaml` |
+| 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
+| 项目的准备 | 已实现 | `skills/devflow-workflow/references/setup.md` |

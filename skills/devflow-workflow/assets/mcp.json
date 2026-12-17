@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "devflow": {
+      "type": "http",
+      "url": "${DEVFLOW_URL}/mcp",
+      "timeout": 86400000,
+      "headers": {
+        "Devflow-Session": "${DEVFLOW_SESSION}"
+      }
+    }
+  }
+}

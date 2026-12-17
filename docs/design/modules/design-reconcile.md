@@ -1,0 +1,488 @@
+# reconcile 模块
+
+`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
+
+首次阅读依次看核心概念、状态一览和走查。规则文件的格式、内置的核对和时限的计算用于查阅。
+
+## 核心概念
+
+核对分成两步。第一步是判定：读取账、外部情况和规则文件，列出此刻全部对不上的情况。它只看当前的内容，不看以前提出过什么。第二步是应用：把列出的情况与保存的清单逐条比较，得出新出现的、仍然存在的和已经消失的。每种情况都有固定的标识，例如“issue 没有登记”加上 issue 号，两次核对靠它认出是同一条。
+
+对不上不等于异常。开 issue 和登记是先后两步，中间短暂对不上是正常的，要持续满宽限时间才提出。看不见也不等于对上了：读不到某个[来源](design-external.md#核心概念)时，依赖它的判定没有答案，清单里相关的内容保持原样。
+
+会话说明过原因的不再提出，除非出现了说明时还没有的情况。每条异常因此记着一份依据，例如条目最近的事件和分支的末端提交，依据变了才算新的情况。
+
+## 职责
+
+- 按配置的间隔核对全部项目，列出外部系统与账不一致的地方（REQ-reconcile-002）。
+- 读取规则文件，检查它的格式，改动之后自动采用新内容；照着它核对时限、次序、条件和 issue 的状态。
+- 任务登记完成时，立即核对这个任务和它的单元。
+- 把读不到外部系统和规则文件无效作为异常提出，期间暂停依赖它们的核对。
+- 保管异常从发现到消失的全过程，新出现的只通知一次。
+- 提供 `reconcile.list` 和 `reconcile.dismiss`，说明的原因作为决策记入账。
+
+### 非职责
+
+- 改正账或外部系统，由会话决定和完成（REQ-reconcile-001）。`reconcile` 没有修改条目、事件和 issue 的代码。
+- 规则文件的内容，包括各步的时限，由 [skill](design-skill.md) 提供。
+- 当前状态、依赖是否满足、哪一步被挡住和平时用时的推导，由 [ledger](design-ledger.md) 负责。
+- 读取 GitHub 和 git，判断一个来源是否读不到，由 [external](design-external.md) 负责。
+- 把异常送到会话，由 `notify` 负责。
+
+## 术语表
+
+| 术语 | English | 适用范围 | 定义 |
+|---|---|---|---|
+| 依据 | basis | 本模块 | 判定一条异常时的关键事实，说明原因之后用来判断情况是否变了。 |
+| 冻结 | freeze | 本模块 | 一种核对暂时没有答案时的处理：不新增、不消失，宽限时间和时限都不往前走。 |
+
+## 外部接口契约
+
+### `reconcile.list`
+
+`GET /api/v1/reconcile/list`，查看当前的异常（REQ-reconcile-034）。
+
+| 参数 | 必填 | 含义 |
+|---|---|---|
+| `item` | 否 | 条目，写法见[条目的写法](design-ledger.md#条目的写法)。写了就只返回属于这个条目的异常，不含它下面的条目 |
+| `project` | 否 | 项目全名。不写时指会话的默认项目 |
+
+返回 `{anomalies: [{id, since, kind, item, text, recipients}]}`，按 `since` 从早到晚。`kind` 是[异常的种类](#异常的种类)，`item` 没有时为空，`recipients` 是会话名。结果截至最近一次核对，改正之后要等下一次核对才消失。
+
+`text` 写明对不上的是什么，只有事实，也不含会话名，因为会话会改名。例如：
+
+```text
+31  16:20  issue 没有登记：example/app#51 导出时丢失时区
+35  16:45  单元 15（example/app#44 校验新增的配置项）派发后 42 分钟没有开工，时限 30 分钟
+```
+
+### `reconcile.dismiss`
+
+`POST /api/v1/reconcile/dismiss`，说明不处理的原因（REQ-reconcile-035）。
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `ids` | 是 | 异常的编号，可以属于不同的项目 |
+| `reason` | 是 | 为什么不处理，不能为空 |
+
+返回 `{dismissed, gone}`，都是编号的列表。`gone` 是调用之前已经自动消失的，不需要说明。有一个编号不存在，或者有一条[不能说明](#异常的种类)，整批都不生效。
+
+已经说明过的编号再次说明，仍列在 `dismissed` 里，不改变原来的原因，也不多出决策，所以超时之后可以重试。
+
+### 进程内接口
+
+```go
+type Anomaly struct {
+    ID         AnomalyID
+    Project    external.ProjectID
+    Kind       Kind
+    Item       *ledger.ItemID
+    Text       string
+    Since      time.Time
+    Recipients []session.SessionID
+}
+
+// Current 返回当前的异常，按 Since 从早到晚。item 为空时返回 projects 的全部异常。
+func (s *Service) Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
+```
+
+`Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话。
+
+### 规则文件的格式
+
+规则文件是一份 YAML，全部项目共用（REQ-reconcile-018），位置由配置项 `reconcile.rules` 给出（REQ-operations-013）。四个顶层键都必须有，列表可以为空。下面的例子包含每一种写法，不是完整的规则，完整的内容见 [skill](design-skill.md#rulesyaml)。
+
+```yaml
+# issue 上表示状态的标签
+status-labels: [in-progress, needs-info, needs-acceptance]
+
+# 写法一：一件事之后，多久之内应当有另一件事
+within:
+  - after: returned
+    expect: [started]
+    limit: 30m
+    tell: [assignee]
+
+  - after: returned            # 时限加倍，发给另一方
+    expect: [started]
+    limit: 1h
+    tell: [owner]
+
+  - after: boarded
+    expect: [landed, unboarded]
+    limit: 3x                  # 平时用时的 3 倍
+    at-least: 1h               # 保底时长
+    tell: [assignee]
+
+  - after: dependency-waiting
+    kind: unit                 # 上车只用于单元
+    expect: [dependencies-met, board-dependencies-met]
+    limit: 24h
+    tell: [owner, assignee]
+
+  - after: target-ci-started
+    expect: [target-ci-finished]
+    limit: 3x
+    at-least: 30m
+    tell: [owner]
+
+# 写法二：一件事发生时，前一件事应当是什么，什么条件应当成立
+previous:
+  - event: started
+    kind: unit
+    previous: [dispatched, returned, unboarded, submitted, approved]
+    require: dependencies-met
+    tell: [owner, assignee]
+
+  - event: approved
+    previous: [submitted]
+    same-commit: true          # 与前一件事是同一个提交
+    tell: [owner, assignee]
+
+  - event: completed
+    kind: task
+    require: children-ended
+    tell: [owner, assignee]
+
+# 写法三：最近发生的是某件事时，issue 应当是什么状态，由谁改
+issue-state:
+  - event: approved
+    state: [none]              # 没有状态标签
+    by: owner
+
+  - event: unit-dispatched
+    kind: task
+    state: [in-progress, needs-acceptance]
+    by: owner
+```
+
+各字段的含义和限制：
+
+| 写法 | 字段 | 必填 | 含义 |
+|---|---|---|---|
+| 全部 | `kind` | 否 | `task`、`unit` 或 `work-item`。不写时用于这件事适用的全部种类 |
+| `within` | `after` | 是 | 开始计时的事。不能是使条目结束的事，也不能是 `replanned` |
+| `within` | `expect` | 是 | 应当接着发生的事，有一件发生就算 |
+| `within` | `limit` | 是 | 时限。时长用 Go 的写法，一天写 `24h`；平时用时的倍数写 `3x` |
+| `within` | `at-least` | `limit` 是倍数时必填，否则不能写 | 保底时长 |
+| `within`、`previous` | `tell` | 是 | 接收者，`owner`、`assignee` 或两者 |
+| `previous` | `event` | 是 | 受核对的事。不能是 `created` 和 `replanned` |
+| `previous` | `previous` | 与 `require` 至少有一个 | 允许的前一件事 |
+| `previous` | `same-commit` | 否 | 为真时，要求与前一件事的提交相同，两件都没有写提交也算相同。写了它就必须有 `previous` |
+| `previous` | `require` | 与 `previous` 至少有一个 | 登记这件事时应当成立的条件 |
+| `issue-state` | `event` | 是 | 条目最近的一件事，或 `unit-dispatched` |
+| `issue-state` | `state` | 是 | 允许的状态标签，取自 `status-labels`；`none` 表示没有状态标签 |
+| `issue-state` | `by` | 是 | 负责改的一方，`owner` 或 `assignee`，也是接收者 |
+
+事件的名字和适用的条目种类见 [ledger](design-ledger.md#ledgerrecord)。除事件之外，还能引用下面这些推导出来的名字，表中是完整的取值：
+
+| 名字 | 含义 | 能写在哪里 |
+|---|---|---|
+| `dependency-waiting` | 当前这一步开始被依赖挡住 | `after` |
+| `dependencies-met` | 限制开工的依赖全部满足 | 与 `dependency-waiting` 搭配的 `expect`；`started` 的 `require` |
+| `board-dependencies-met` | 限制上车的依赖全部满足 | 与 `dependency-waiting` 搭配的 `expect`；`boarded` 的 `require` |
+| `children-ended` | 任务的单元全部结束。用在 `after` 时任务至少要有一个单元；用在 `require` 时没有单元也算成立 | 任务的 `after`；任务 `completed` 的 `require` |
+| `unit-dispatched` | 任务最近一次建立或重新开始之后，有单元派发过 | 任务的 `issue-state` |
+| `target-ci-started`、`target-ci-finished` | 目标分支最新一轮 CI 开始、结束 | `after`、与它搭配的 `expect` |
+| `target-ci-failed`、`target-ci-recovered` | 目标分支的 CI 失败、恢复 | `after`、与它搭配的 `expect` |
+
+`target-ci-*` 不属于任何条目，`tell` 只能写 `owner`，指本项目所有条目的 owner，规则里也不能写 `kind`。
+
+以下情况使整份文件无效，其中任何一条规则都不采用：
+
+- 不是合法的 YAML，缺少顶层键，或者有不认识的键、名字和取值。
+- `expect` 里的事不用于这条规则的条目种类。例如 `after: started` 不写 `kind` 而 `expect` 是 `submitted`，因为开工也用于工作项。
+- 时限没有平时用时可比而写成倍数。有平时用时的是事件和 `target-ci-started`。
+- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事。
+
+## 依赖
+
+| 依赖 | 用途 | 约束 |
+|---|---|---|
+| [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知 | 名单为空时不产生通知 |
+| [ledger](design-ledger.md) | 条目、事件、依赖、暂停的时段、平时用时、登记过的分支和提交，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
+| [session](design-session.md) | 识别调用者，把会话编号换成名字 | 两个工具都先调用 `Require` |
+| [external](design-external.md) | 外部情况、读不到的时段、提交之间的关系、立即观察 | 查询提交和立即观察不在事务里调用 |
+| `internal/clock` | 当前时间、核对的间隔和立即核对之前的等待 | 测试时替换 |
+| 规则文件 | 流程的预期 | 只读取，服务的代码不依赖 skill |
+| speed（[REF-speed](../../references.md)） | 声明两个工具，访问数据库，读取配置 | — |
+
+依赖都指向下层，符合[架构不变量](../architecture.md#架构不变量)。核对间隔、宽限时间和规则文件位置的配置项见 [host](design-host.md)。
+
+## UML 图
+
+下图是一条异常的状态。提出之后不论过了多久，只有情况消失和说明原因能让它离开清单（REQ-reconcile-040）。已消失的行不再使用，同样的情况再出现时建立新的一行，用新的编号。
+
+```mermaid
+stateDiagram-v2
+    state "观察中" as watching
+    state "当前" as current
+    state "已说明" as dismissed
+    state "已消失" as cleared
+    [*] --> watching: 第一次看到，有宽限时间
+    [*] --> current: 第一次看到，没有宽限时间
+    watching --> [*]: 宽限时间之内对上了
+    watching --> current: 持续满宽限时间，通知一次
+    current --> cleared: 对上了
+    current --> dismissed: 说明原因
+    dismissed --> cleared: 依据变了，另建一行
+```
+
+## 核心数据结构
+
+| 表 | 一行是什么 | 字段 |
+|---|---|---|
+| `anomalies` | 一条异常，或者一处还在宽限时间之内的不一致 | `id`、`project_id`、`kind`、`key`、`item_id`、`since`、`text`、`tell`、`basis`、`raised_at`、`notified_at`、`dismissed_at`、`dismissed_basis`、`cleared_at` |
+| `reconcile_gaps` | 一段服务没有运行的时间 | `from`、`to` |
+| `reconcile_positions` | 一个处理位置或时刻 | 定时核对处理到的账的变化；最近一次记下服务在运行的时刻 |
+
+- `key` 由种类和对象拼成，在没有消失的行里唯一。各种异常的对象见[异常的种类](#异常的种类)。
+- `since` 是第一次看到的时刻，`raised_at` 是成为异常的时刻，`notified_at` 是通知发出的时刻。
+- `tell` 写明接收者是条目的 owner、assignee、两者，还是本项目所有条目的 owner。具体的会话在通知和查询时得出。
+- `basis` 随每次核对更新。说明原因时把它复制到 `dismissed_basis`，所以说明只覆盖清单上已经写出的情况，不覆盖还没核对到的变化。
+- 已消失的行长期保留，`reconcile.dismiss` 靠它区分 `gone` 和不存在的编号。宽限时间之内就对上的行直接删除，它的编号没有对外显示过，按不存在处理。
+
+### 状态一览
+
+| 状态 | 一句话含义 | 当前动作 | 直觉画面 |
+|---|---|---|---|
+| 观察中 | `raised_at` 为空，对不上，但可能只是两步之间的间隔 | `reconcile` 等宽限时间过去，不对外显示 | 先看一会儿再说 |
+| 当前 | `raised_at` 有值，后两个时刻为空 | 会话查清情况，`reconcile` 更新说明文字 | 挂在清单上，等人处理 |
+| 已说明 | `dismissed_at` 有值，`cleared_at` 为空 | `reconcile` 每次比较依据，没有变就不提出 | 贴了条子：知道了，不用管 |
+| 已消失 | `cleared_at` 有值 | 没有动作 | 从清单上划掉 |
+
+## 核心算法与流程
+
+### 走查
+
+单元 12 的 issue 是 #41，owner 是 architect-a，assignee 是 engineer-1。宽限时间是 10 分钟，每分钟核对一次。
+
+| 时刻 | 发生了什么 | `anomalies` 的变化 | 通知 |
+|---|---|---|---|
+| 15:00 | 单元 12 落地，issue 开着，工作分支还在 | — | — |
+| 15:01 | 核对 | 新增 31 号 `issue-left-open` 和 32 号 `ref-left-behind`，都在观察中 | — |
+| 15:05 | engineer-1 删除分支，忘了关 issue | — | — |
+| 15:06 | 核对 | 32 号删除 | — |
+| 15:11 | 核对，#41 已经开着满 10 分钟 | 31 号成为当前的异常 | 发给 engineer-1 |
+| 15:22 | GitHub 连续读取失败，从 15:20 起算读不到 | 新增 33 号 `external-unreadable`；31 号冻结 | 33 号发给 architect-a |
+| 15:30 | engineer-1 关闭 #41 | 服务还看不到，31 号不变 | — |
+| 15:50 | GitHub 恢复可读，核对 | 33 号消失；#41 已关，31 号消失 | — |
+| 16:30 | 用户重开 #41 | — | — |
+| 16:31 | 核对 | 新增 34 号 `issue-reopened`，观察中，依据含重开的时刻 16:30 | — |
+| 16:41 | 核对 | 34 号成为当前的异常 | 发给 architect-a |
+| 16:50 | architect-a 说明：用户只是补充资料 | 34 号已说明；账上多一条决策 | — |
+| 16:51 起 | 每次核对 #41 都开着，依据没有变 | 不变 | — |
+| 18:00 | 用户关闭 #41 之后又重开 | — | — |
+| 18:01 | 核对，重开的时刻变了 | 34 号消失，新增 35 号，观察中 | — |
+
+### 一次核对
+
+```mermaid
+flowchart TB
+    gap["记下服务没有运行的时段"] --> rules["规则文件有改动就重新读取"]
+    rules --> prepare["只读事务：找出要向 git 查询的提交"]
+    prepare --> ask["事务之外：查询提交之间的关系"]
+    ask --> judge["只读事务：判定此刻全部对不上的情况"]
+    judge --> apply["写事务：与清单比较，保存通知，前移处理位置"]
+```
+
+1. 先记一次服务在运行：上一次记下的时刻距现在超过 3 个核对间隔的，中间算服务没有运行，写入 `reconcile_gaps`，再把这个时刻改为现在。进程停止和电脑休眠都由此得出。另有一个定时器每个核对间隔也记一次，不经过核对的执行者，所以一次核对用了很久，不会被当成服务没有运行。这一步取得的时刻就是整次核对的“现在”，判定和应用都用它，不再读时钟。核对中途电脑休眠的，这段时间由下一次核对或者定时器记下，从下一次核对起参加计算。
+2. 判定在一个只读事务里完成，账和外部情况是同一时刻的内容。需要执行 git 才能回答的，在此之前查好；没有查出答案的，这一项按冻结处理。
+3. 应用在一个写事务里完成。判定之后才说明的异常不在这一次比较，留给下一次。
+
+定时核对和立即核对用同一套判定，只是范围不同，由同一个执行者先后进行。立即核对只由任务登记 `completed` 引起，范围是这个任务和它的单元，包括全部内置的核对，不等宽限时间（REQ-reconcile-003）：
+
+1. 等 5 秒，因为 GitHub 上刚改的内容不一定立即出现在列表里。
+2. 调用一次 `external.Refresh`，最多等 1 分钟。等待和观察都在执行者之外，期间定时核对照常进行。
+3. 交给执行者判定一次，对不上的全部立即提出，已在观察中的也一样。只核对 `ReadAt` 不早于第 1 步结束的来源，也就是第 1 步结束之后才开始读取、并且读成功的，其余留给定时核对，因为立即观察失败时，快照里可能还是那 5 秒之内读到的旧列表。
+
+服务在这几步中途停止的，恢复之后不再继续，留给定时核对，按宽限时间提出。
+
+### 异常的种类
+
+下表是外部系统与账不一致的核对，第一列的编号只在本文使用。“分支”都按名字认，同一个名字在远端和几个克隆里算一个分支（REQ-operations-011）。
+
+| | 种类 | 什么时候成立 | 接收者 |
+|---|---|---|---|
+| 1 | `issue-unrecorded` | issue 开着，账上没有对应的条目（REQ-reconcile-005） | 本项目所有条目的 owner |
+| 2 | `issue-closed-early` | 条目没有结束，issue 已关（REQ-reconcile-006） | owner |
+| 3 | `issue-left-open` | 条目已结束，issue 开着，而且不属于第 10 种（REQ-reconcile-007） | 落地或完成的单元是 assignee，任务和撤回的单元是 owner |
+| 4 | `ref-unrecorded` | 有分支、worktree 或 PR，它的分支不是目标分支，也没有登记在任何 `started` 或 `boarded` 里（REQ-reconcile-008） | 本项目所有条目的 owner |
+| 5 | `ref-left-behind` | 单元已结束，它或它的工作项登记过的分支还在，或者还有用这个分支的 worktree 或开着的 PR（REQ-reconcile-009） | assignee |
+| 6 | `commits-after-submit` | 单元的当前状态是已送审或已批准，工作分支上有送审或批准的提交之后的新提交（REQ-reconcile-010） | owner、assignee |
+| 7 | `branch-missing` | 条目没有结束，最近一次写了分支的开工之后，它和所属单元都没有结束过，而这个分支在远端和全部克隆里都没有（REQ-reconcile-011） | assignee |
+| 8 | `landed-commit-missing` | 单元的当前状态是已落地，登记的提交不在目标分支上（REQ-reconcile-012） | owner、assignee |
+| 9 | `issue-state-mismatch` | 条目没有结束，issue 也开着，状态标签与规则文件不符（REQ-reconcile-013） | 规则的 `by` |
+| 10 | `issue-reopened` | 条目已结束，issue 开着，而且最近一次重开晚于条目结束；落地和完成的单元、完成的任务改用更早的时刻比较，见下文（REQ-reconcile-014） | owner |
+| 11 | `target-commit-unrecorded` | 项目登记之后进入目标分支的提交，不属于任何登记过的合并段，也不属于会话登记过的落地（REQ-reconcile-015） | 本项目所有条目的 owner |
+
+容易判断错的地方：
+
+- 第 4 种按分支名合并，一个分支和它的 worktree、PR 是一条。没有检出分支的 worktree 按路径单独算，PR 的分支不在本仓库里的按 PR 单独算。
+- 第 5 种每个分支一条，包括以前返工换掉的工作分支和登记过的合并段分支。工作项已完成而单元没有结束的不算。目标分支，以及又登记在另一个没有结束的单元上的分支，也不算。
+- 第 6 种不能只比较末端是否相同：没有推送时，远端的末端比送审的提交旧，这不是新提交。末端从送审的提交不可达，从目标分支的末端也不可达，才算有新提交，都用 `external.NotReachable` 判断。每一处的末端各判断一次。已批准的单元用批准的提交代替送审的提交，批准时没有写提交的仍用送审的；没有提交的单元不核对。
+- 工作分支改写过历史、重新送审时又没有推送的，远端和别的克隆里还留着改写之前的末端，它也不是新提交。因此第 6 种另外要求，这一处的末端变为现在的提交的时刻（`Place.ChangedAt`）晚于单元最近一次送审的登记时刻。已批准的单元也与送审的时刻比较，否则送审与批准之间的新提交会漏掉。最近一次送审是补登的，登记的时刻不可靠，不加这个条件。改写之前的推送与重新送审落在同一个观察间隔里的，仍会提出，由会话说明原因。
+- 工作项的所属单元已结束的，工作项按已结束处理，第 7 种和[时限](#时限)都不核对它，`dependency-never-met` 不把它作为等待的一方核对，已经提出的随之消失；它留下的分支由第 5 种在单元上核对。单元重新开始之后，工作项自己还没有登记过新的改变状态的事的，同样处理，因为它停在单元上一次结束之前的状态。
+- 第 8 种把核对范围内当前状态是已落地的单元登记的提交，一次交给 `external.NotReachable`，`from` 取快照里的 `TargetHead`。每次核对都重新判断，所以误强推之后把目标分支推回原处，异常随即消失。
+- 第 9 种按当前状态查规则，没有对应规则的状态不核对。任务既符合 `unit-dispatched` 又符合当前状态的规则时，用前者。issue 上没有状态标签而规则允许 `none`，或者恰好有一个状态标签而且在 `state` 里，才算相符。适用的规则变了，负责改的一方可能也变了，所以算另一条异常：原来的消失，新的满宽限时间之后通知新规则的 `by`。
+- 第 10 种对落地和完成的单元，用重开的时刻与使它结束的那件事的前一件改变状态的事比较，取它的登记时刻；补登的跳过，再往前取，因为补登的时刻不是发生的时刻。不与结束的时刻比较，是因为结束可能登记得晚，用户在登记之前就已经重开，例如服务停止期间。按规定的次序，issue 在上车或批准之后才会关闭，晚于那件事的重开就不是忘了关。上车之后误关又重开、落地之后忘了关的，也归到第 10 种，由 owner 先问清楚。
+- 完成的任务也是先关 issue 再登记完成，所以用重开的时刻与它的单元全部结束的时刻比较，取法与[时限](#时限)里 `children-ended` 的起点相同；没有单元的，取最近一次建立或重新开始的登记时刻。不与任务的前一件事比较，是因为重新开始任务时先登记、后打开 issue，那次重开总是晚于登记，会把忘了关的也当成又被打开。重新开始之后没有再做单元就完成的任务仍会这样，由 owner 先问清楚。
+
+外部系统与账不一致的都有宽限时间（REQ-reconcile-004）。下表是全部种类的标识、依据和依赖的来源：
+
+| 种类 | 对象 | 说明之后，什么变了才重新提出 | 来源 |
+|---|---|---|---|
+| `issue-unrecorded` | issue | 重开的时刻 | `github` |
+| `issue-closed-early`、`issue-left-open`、`issue-reopened` | 条目 | 条目最近的事件，重开的时刻 | `github` |
+| `issue-state-mismatch` | 条目，加上适用的规则的 `event` | 条目最近的事件，重开的时刻 | `github` |
+| `ref-unrecorded` | 分支、worktree 或 PR | 重新出现的时刻 | 全部 |
+| `ref-left-behind` | 单元和分支 | 单元最近的事件，分支重新出现的时刻 | 全部 |
+| `commits-after-submit` | 单元 | 单元最近的事件，或者有了说明时没有的末端提交（REQ-reconcile-037） | `remote`、`clone` |
+| `branch-missing` | 条目 | 条目最近的事件，或者分支又出现过 | `remote`、`clone` |
+| `landed-commit-missing` | 单元 | 单元最近的事件 | `remote` |
+| `target-commit-unrecorded` | 提交 | 不再提出 | `remote` |
+| `dependency-never-met` | 等待方和依赖 | 等待方或被等的一方最近的事件，被等的是工作项时还有它所属单元最近的事件 | — |
+| `overdue` | 规则，加上条目或项目 | 从说明的时刻起又满一个时限（REQ-reconcile-038） | 见[时限](#时限) |
+| `previous-mismatch`、`commit-mismatch`、`condition-unmet` | 受核对的那件事 | 不再提出（REQ-reconcile-039） | — |
+| `external-unreadable` | 项目、来源和开始读不到的时刻 | 不能说明 | — |
+| `rules-invalid` | 项目 | 不能说明 | — |
+
+`dependency-never-met` 只看账：等待方没有结束，而且[依赖是否满足](design-ledger.md#依赖是否满足)给出的 `NeverMet` 为真。例如对方撤回了，或者等的工作项没有登记完成，而它所属的单元已经落地。说明文字写明是哪一种。它发给等待方的 owner，没有宽限时间，在下一次核对时就提出（REQ-reconcile-016）。等待的一方可以在别的项目。
+
+`external-unreadable` 由 `external.Outages` 里还没有恢复的时段得出，发给本项目所有条目的 owner，写明读不到什么、从什么时候起（REQ-operations-018）。`rules-invalid` 给每个项目各一条，发给本项目所有条目的 owner，写明文件里哪一处不对。
+
+### 与清单比较
+
+每个标识按下表处理。“依据变了”按上一节的表判断。
+
+| 清单里 | 判定的结果 | 处理 |
+|---|---|---|
+| 没有 | 对不上 | 建立一行，有宽限时间的进入观察中，没有的直接提出 |
+| 观察中 | 对不上，满宽限时间 | 提出 |
+| 观察中 | 对上了 | 删除 |
+| 当前 | 对不上 | 更新说明文字和依据，不再通知（REQ-reconcile-031） |
+| 当前 | 对上了 | 消失（REQ-reconcile-032） |
+| 已说明 | 对不上，依据没有变 | 不变（REQ-reconcile-036） |
+| 已说明 | 对不上，依据变了 | 原来的行消失，再按“没有”处理 |
+| 已说明 | 对上了 | 不变。`branch-missing` 例外，记为消失，分支以后再被删除时重新提出 |
+| 任意 | 冻结 | 不变 |
+
+已说明的行在对上之后仍然保留，是因为标签这类情况可能来回变化，而说明的效力只到条目发生新的事为止。
+
+宽限时间要连续满足，从 `since` 算起；期间它依赖的来源恢复可读，或者服务恢复运行的，从最近一次恢复重新算起。
+
+### 通知
+
+同一次核对提出的异常，项目、种类和接收者名单都相同的，合成一条通知（REQ-reconcile-033）。接收者不同的分开，因为一条通知的全部接收者看到相同的内容。通知列出每一条的编号和说明文字，清单里仍是各自一行。合成的几条属于同一个条目时，通知写明这个条目；属于不同条目或没有条目的，通知的条目为空，由说明文字写明。事件种类是 `anomaly`，送达见 [notify](design-notify.md)（REQ-notice-011）。
+
+接收者空缺的跳过（REQ-notice-012）。名单全空的先不通知，留在清单里，以后有了接收者，在下一次核对时通知。新登记的项目因此不会漏掉：建立第一个条目之前发现的异常，在项目有了 owner 之后送到。
+
+换人之后不重新通知已经提出的异常，接手的会话用 `reconcile.list` 查看。
+
+### 时限
+
+规则按条目的当前状态匹配。`after` 是事件时，条目的当前状态是这件事就开始计时，当前状态一变就停止，不论发生的是不是 `expect` 里的事；不该发生的由次序的核对提出。条目结束之后没有计时，撤回也是结束；工作项所属的单元结束之后，工作项的全部时限也都不计，包括等依赖的（REQ-reconcile-025）。
+
+| `after` | 起点 | 什么时候停止 |
+|---|---|---|
+| 事件 | `ledger` 给出的这一步开始的时刻；换 engineer 时是再次派发的时刻（REQ-reconcile-026） | 当前状态改变 |
+| `dependency-waiting` | `ledger.Blocked` 给出的开始时刻，只看 `expect` 写明的那一步（REQ-reconcile-024） | 这一步不再被挡住 |
+| `children-ended` | 最后一个单元结束的时刻，任务在那之后重新开始的取重新开始的时刻 | 任务结束，或者有了没结束的单元 |
+| `target-ci-started` | 最新一轮 CI 开始的时刻 | 这一轮结束 |
+| `target-ci-failed` | 开始失败的时刻 | 恢复 |
+
+计算的步骤：
+
+1. 起点取上表的时刻和同一个标识最近一次说明的时刻中较晚的一个，说明之后又提出过的也算。
+2. 已计的时长是从起点到现在，减去下表各时段落在其间的部分，重叠的只减一次。“现在”是这次核对第 1 步取得的时刻。
+3. 已计的时长超过时限就成立（REQ-reconcile-019），没有宽限时间。说明文字写明已计的时长和时限；等依赖的还写明等哪个条目的什么事。
+
+| 不计时的时段 | 从哪里得出 | 用于哪些规则 |
+|---|---|---|
+| 待定事项没有结果 | `ledger.PendingSpans`，工作项还要加上所属单元的（REQ-reconcile-022） | 属于条目的 |
+| 依赖挡住当前这一步 | `ledger.BlockedSpans`。已建立、已派发、已退回和已重新开始看限制开工的依赖，已批准和已下车看限制上车的依赖，进行中、已送审和已上车不减（REQ-reconcile-023） | `after` 是事件的 |
+| 读不到来源 | `external.Outages` | `expect` 含 `landed` 的看 `remote`，`target-ci-*` 看 `github` |
+| 服务没有运行，包括电脑休眠（REQ-reconcile-041） | `reconcile_gaps` | 全部 |
+
+后两种时段在恢复之后再延长一个核对间隔。恢复时 `ledger` 还要登记期间的落地，延长这一段可以避免把已经落地的单元当成超时。
+
+时限写成倍数时，取倍数乘平时用时和保底时长中较长的一个（REQ-reconcile-020）。平时用时是 `ledger.Usual` 给出的、同一个项目同一种条目从 `after` 到 `expect` 的中位数，CI 取 `ledger.UsualCI`；记录不满 5 次时只用保底时长（REQ-reconcile-021）。
+
+规则的标识是 `after`、`kind`、`expect` 和 `tell`，不含时限。改了时限，已经提出的异常仍是同一条；新的时限还没到的随即消失。时限加倍、发给另一方的规则与原来的那条 `tell` 不同，是两条独立的异常。说明其中一条，只让这一条重新计时，另一方到加倍的时限仍会收到。
+
+### 次序和条件
+
+受核对的是改变状态的事，由 `ledger` 在每件事上标明。一件事的前一件事，是账上次序在它之前、最近的一件改变状态的事；计划变更和换 engineer 时的再次派发跳过（REQ-reconcile-028）。次序按账上的排列，不按登记的时刻，所以补登漏掉的一步之后异常自动消失。
+
+| 种类 | 什么时候成立 |
+|---|---|
+| `previous-mismatch` | 前一件事不在规则的 `previous` 里（REQ-reconcile-027） |
+| `commit-mismatch` | 规则写了 `same-commit`，前一件事在 `previous` 里，而 `ledger.SameCommit` 认为两件事的提交不同，或者只有一件写了提交（REQ-reconcile-029）。两件都没有写的算相同。说明文字写明两个提交，缺少的写明是哪一件事没有写 |
+| `condition-unmet` | 条件在登记这件事时不成立，现在仍不成立（REQ-reconcile-030） |
+
+条件只看条目最近一次这种事，登记时是否成立取事件里保存的结果。补登的事没有这个结果，不核对条件，只核对次序。上车之后又登记了下车的，任务完成之后又重新开始的，算已经改正，不再核对那一次的条件。
+
+核对的范围是没有结束的条目、上次核对之后有新变化的条目，以及清单里还有这三种异常的条目。结束之前漏掉的一步因此能在结束之后提出，而规则文件改动之后，不会用新规则重新追究早已结束的条目。核对的用时也不随已结束的条目增长。
+
+### 读不到外部系统
+
+一个来源有下列任一情况时，依赖它的核对冻结（REQ-operations-020）：
+
+- 有还没恢复的读不到的时段。
+- 服务启动之后还没有读成功过。
+- 最近读成功的那一轮开始于服务恢复运行之前，例如电脑刚从休眠中醒来。
+
+清单里相关的异常不消失，也不新增；已经提出的照常显示，可以说明原因。恢复可读之后，`external-unreadable` 自动消失，核对继续（REQ-operations-021）。避免恢复时冒出一批误报，靠三条规则：来源在恢复之后读成功过才判定，宽限时间从恢复重新算起，时限减去读不到的时段。期间真正漏掉的不一致，满宽限时间之后照常提出。
+
+### 规则文件的读取
+
+每次定时核对之前检查文件的内容，变了就重新解析（REQ-reconcile-017）。
+
+| 情况 | 处理 |
+|---|---|
+| 新内容有效 | 从这次核对起使用 |
+| 新内容无效，或者文件读不到 | 继续用上一份有效的内容。连续两次核对都是这样，才提出 `rules-invalid`，避开文件正在更新的瞬间 |
+| 启动时就无效 | 依赖规则文件的核对冻结：`overdue`、`issue-state-mismatch`、`previous-mismatch`、`commit-mismatch` 和 `condition-unmet`。`rules-invalid` 照上一行提出 |
+
+规则冻结期间，次序和条件的核对不前移自己的处理位置，恢复之后补上期间登记的事。删掉一条规则，由它得出的异常在下一次核对时消失。
+
+### 说明原因
+
+在一个写事务里：
+
+1. 查出全部编号。有不存在的返回 `not-found`，有不能说明的返回 `not-dismissible`，整批不生效。
+2. 已消失的放进 `gone`。
+3. 其余的按项目和条目分组，每组调用一次 `ledger.AddDecision`。决策的问题写这一组异常的说明文字，选项是处理和不处理，选择是不处理，理由是 `reason`，撤销的办法写改正之后不需要撤销。
+4. 记下说明的时刻和依据，这些异常立即离开清单。
+
+## 错误与失败语义
+
+错误的格式和状态码见[错误模型](../architecture.md#错误模型)。本模块的工具除了返回识别调用者和查找项目、条目的错误之外，还返回：
+
+| 错误码 | 什么时候 | `detail` |
+|---|---|---|
+| `not-found` | `ids` 里有不存在的编号 | 哪些编号 |
+| `not-dismissible` | `ids` 里有 `external-unreadable` 或 `rules-invalid` | 哪些编号，以及恢复之后自动消失 |
+| `invalid-argument` | `ids` 或 `reason` 为空 | 缺少的是哪一项 |
+
+一次核对中途失败时，写事务没有提交，清单、通知和处理位置都不变，下一次核对重新计算。失败写进日志，不提出异常。向 git 查询失败只冻结用到它的那一项，其他核对和其他项目照常。
+
+服务重启之后，清单、说明和发现的时刻都从数据库读出，已经通知过的不再通知。
+
+## 并发与事务边界
+
+- 定时核对和立即核对由同一个执行者逐次进行，不重叠。`external.Refresh`、查询提交和读取规则文件都在事务之外。立即核对之前的等待和 `external.Refresh` 也不占用执行者，一个项目的观察卡住时，其他项目照常核对。
+- 应用的写事务包含清单的改动、`notify.Publish` 和处理位置的前移。崩溃之后要么全部生效，要么重新核对，不会重复通知。
+- 定时核对的处理位置保存在数据库里，用来决定哪些已结束的条目要核对次序。立即核对从服务启动时最大的 `Seq` 开始读取账的变化，位置只放在内存里；它处理过的变化，定时核对仍会看到。
+- `reconcile.dismiss` 与应用先后执行。应用在写事务里重新读取清单，跳过判定之后才说明的异常，不会把刚说明的又提出来。
+
+## 实现状态
+
+| 能力 | 状态 | 代码 |
+|---|---|---|
+| 规则文件的格式、校验和重新读取 | 未实现 | — |
+| 外部系统与账不一致的核对 | 未实现 | — |
+| 时限、次序和条件的核对 | 未实现 | — |
+| 读不到外部系统时的冻结和恢复 | 未实现 | — |
+| 异常的提出、合并、消失和说明原因 | 未实现 | — |
+| `reconcile.list` 和 `reconcile.dismiss` | 未实现 | — |

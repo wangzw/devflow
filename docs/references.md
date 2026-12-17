@@ -1,0 +1,15 @@
+# 引用
+
+| Id | 名称 | 是什么 | 来源 | 版本 |
+|---|---|---|---|---|
+| REF-speed | speed | Go 的模块化应用框架，提供配置、日志、数据库、HTTP、MCP 和探针模块 | https://github.com/wangzw/speed | 179437b84f6e |
+| REF-merge-train | merge-train | 为 git 项目的目标分支运行合并列车的常驻服务，经 HTTP 和 MCP 提供 `train.*` 操作和事件流 | https://github.com/wangzw/merge-train | 03d2ed12ac2d |
+| REF-mcp | Model Context Protocol | 把工具和上下文提供给模型的开放协议，定义工具的声明与调用、进度通知，以及可流式 HTTP 传输 | https://modelcontextprotocol.io | 2026-07-28 |
+| REF-claude-code-mcp | Connect Claude Code to tools via MCP | Claude Code 的官方文档，说明 MCP 服务的配置、请求头里的环境变量、调用的时限，以及长时间的调用怎样转到后台 | https://code.claude.com/docs/en/mcp | 2026-12-16 查阅 |
+| REF-claude-code-cli | CLI reference | Claude Code 的官方文档，说明启动和恢复会话的命令行参数，包括 `--name` 和 `--resume` | https://code.claude.com/docs/en/cli-reference | 2026-12-16 查阅 |
+| REF-claude-code-sessions | Manage sessions | Claude Code 的官方文档，说明怎样命名、恢复和清空会话，以及重名和隔了很久再恢复时的表现 | https://code.claude.com/docs/en/sessions | 2026-12-16 查阅 |
+| REF-claude-code-messaging | Message your other Claude Code sessions | Claude Code 的官方文档，说明本机会话之间怎样列出和发送消息，以及收到的消息什么时候要由用户批准 | https://code.claude.com/docs/en/cross-session-messaging | 2026-12-16 查阅 |
+| REF-github-cli | GitHub CLI manual | GitHub 命令行工具 `gh` 的手册，包括登录和取得凭据的 `gh auth token` | https://cli.github.com/manual | 2.87.3 |
+| REF-github-ssh-443 | Using SSH over the HTTPS port | GitHub 的官方文档，说明 22 端口不通时怎样让 SSH 走 443 端口，用的主机名是 `ssh.github.com` | https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port | 2026-12-16 查阅 |
+| REF-github-rate-limits | Rate limits for the REST API | GitHub 的官方文档，说明 REST API 每小时的配额、临时限流的条件，以及被限流之后要等多久 | https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api | 2022-11-28 |
+| REF-github-rest | GitHub REST API | GitHub 的仓库、issue、评论、pull request 和 Actions 接口 | https://docs.github.com/en/rest | 2022-11-28 |

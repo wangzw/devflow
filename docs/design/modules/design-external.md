@@ -1,0 +1,451 @@
+# external 模块
+
+`external` 位于 `internal/external`，是最下层的业务模块，也是服务访问 GitHub 和 git 的唯一通道。它保存[项目](../../glossary.md)的登记，定时观察每个项目的 issue、评论、PR、目标分支、CI、分支和 worktree，把看到的内容存成快照，把别的模块关心的变化追加成记录。它不认识条目和会话，也不判断看到的情况对不对。可以把它看成一个只会看和记的观察员：看到什么写什么，看不到时写明看不到。
+
+先读核心概念、职责和外部接口契约，再读核心算法与流程开头的走查。核心数据结构和其余各节供实现和查证时使用。
+
+## 核心概念
+
+每个项目有三个来源，各看一部分，各自成功或失败：
+
+| 来源 | 怎样读 | 看到什么 |
+|---|---|---|
+| `github` | GitHub REST API | issue、评论、PR、目标分支的 CI |
+| `remote` | 在登记的克隆里执行 `git ls-remote` 和 `git fetch` | 远端的分支、目标分支的末端和新提交 |
+| `clone` | 在本机的全部克隆里执行只读的 git 命令 | 本地的分支、worktree，包括没有推送的 |
+
+每次观察得到两种结果。快照是最近一次看到的全部内容，每次覆盖，供对账与账比对。变化是前后两次快照之间值得告诉别的模块的差别，只追加不修改，使用方按序号读取，所以服务重启之后不会漏掉。两者在同一个事务里写入。
+
+来源读失败时，快照保持上一次的内容，同时记下读不到。使用方据此分清“没有”和“看不见”：快照里没有这个分支，而且来源读得到，才是分支不在。
+
+## 职责
+
+- 按本机路径登记项目，得到 GitHub 上的全名和仓库编号，再次登记时更新（REQ-operations-006、REQ-operations-010）。
+- 为每个项目保存一个目标分支，取自用户的指定或 GitHub 的默认分支（REQ-operations-025、REQ-operations-026）。
+- 按全名查找项目，不分大小写，以 GitHub 的大小写显示，找不到时列出已登记的（REQ-operations-007、REQ-operations-008、REQ-operations-009）。
+- 把会话所在的克隆记入项目，观察全部克隆和远端（REQ-operations-011、REQ-operations-012）。
+- 定时观察每个已登记的项目，更新快照，追加外部变化（REQ-operations-002）。
+- 判断目标分支 CI 的开始、结束、失败和恢复（REQ-ledger-031、REQ-notice-010）。
+- 回答关于提交的问题：是否存在，是否在目标分支上，一个合并段含哪些提交（REQ-ledger-013、REQ-ledger-033、REQ-reconcile-015）。
+- 记录每个来源读不到的时段和原因（REQ-operations-018、REQ-operations-020）。
+
+### 非职责
+
+- 写 GitHub，在用户的 git 仓库里创建提交，或者改动分支和工作区。模块没有写接口；抓取只更新目标分支的远端跟踪分支（REQ-operations-005）。
+- 登记落地和 CI 耗时，由 [ledger](design-ledger.md) 负责。
+- 决定变化通知谁，由 [notify](design-notify.md) 负责。
+- 判断外部情况与账是否一致，读不到是否提出异常，由 [reconcile](design-reconcile.md) 负责。
+- 判断哪些标签是状态标签。它由规则文件规定，见 [skill](design-skill.md)。
+- 读取 merge-train 的状态。
+
+## 术语表
+
+| 术语 | English | 适用范围 | 定义 |
+|---|---|---|---|
+| 来源 | source | 本模块 | 外部系统中一起成功或失败的一部分，取值是 `github`、`remote` 和 `clone`。 |
+| 登记的克隆 | registered clone | 本模块 | 用户最近一次登记项目时给出的克隆。抓取目标分支和计算提交关系都在它里面执行。 |
+| 一轮观察 | observation round | 本模块 | 对一个项目的三个来源各读一次。 |
+| 一轮 CI | CI round | 本模块 | 由推送到目标分支触发的、同一个提交上的全部 GitHub Actions workflow run。 |
+
+## 外部接口契约
+
+签名中以 `tx` 开头的方法只读写数据库，可以放进调用方的事务；以 `ctx` 开头的方法访问 GitHub、执行 git 或等待，不得在事务里调用。它们都是模块实例的方法，由 `host` 建立一个实例供各模块使用。
+
+### 项目和克隆
+
+```go
+type Project struct {
+    ID           ProjectID
+    Name         string    // owner/repo，大小写以 GitHub 为准
+    Target       string    // 目标分支
+    Baseline     string    // 登记目标分支时它的末端，目标分支的历史改写之后可能改为后来的末端
+    RegisteredAt time.Time // 第一次登记的时刻
+}
+
+func Register(ctx context.Context, path, target string) (Project, error)
+func Locate(ctx context.Context, dir string) (clone, name string, err error)
+func AddClone(tx *gorm.DB, id ProjectID, clone string) error
+func Find(tx *gorm.DB, name string) (Project, error)
+func Get(tx *gorm.DB, id ProjectID) (Project, error)
+func List(tx *gorm.DB) ([]Project, error)
+```
+
+| 方法 | 语义 | 失败 |
+|---|---|---|
+| `Register` | 登记 `path` 所在仓库的项目，并把这个克隆记为登记的克隆。仓库编号已存在时更新名字，编号不变；写了 `target` 的，同时改目标分支。`target` 为空时，新项目取 GitHub 的默认分支，已有的项目保留原来的目标分支 | 不是 git 仓库、是历史不完整的浅克隆、`origin` 不指向 GitHub、GitHub 上看不到这个仓库或没有这个分支、名字已被另一个编号的项目使用，返回 `invalid-argument`；读不到 GitHub，或者服务用这个克隆的 `origin` 连不上远端，返回 `external-unavailable` |
+| `Locate` | 由目录找到它所属的克隆，以及 `origin` 里的项目全名。`dir` 可以是子目录或 worktree。不访问网络，也不看项目有没有登记 | 不是绝对路径、目录不存在、不在 git 仓库里、`origin` 不指向 GitHub，返回 `invalid-argument` |
+| `AddClone` | 把 `Locate` 得到的克隆记入项目，重复调用结果相同 | 写数据库失败 |
+| `Find` | 按全名查找，不分大小写 | `unknown-project`，`detail` 列出已登记的项目 |
+| `Get`、`List` | 按编号查一个；按名字次序列出全部 | `Get` 找不到返回 `unknown-project` |
+
+### 外部情况
+
+```go
+type Source string // github、remote、clone
+
+type Facts struct {
+    Issues         []Issue
+    Branches       []Branch
+    Worktrees      []Worktree
+    PullRequests   []PullRequest
+    TargetHead     string
+    CI             *CIRound  // 最新一轮，没有时为空
+    CIFailure      *CIRound  // 使目标分支处于失败的最近一轮，没有失败时为空
+    CIFailingSince time.Time // 这次连续失败从何时开始，没有失败时为空
+    ReadAt         map[Source]time.Time
+}
+
+type Issue struct {
+    Number      int
+    Title       string
+    Open        bool
+    StateLabels []string  // issue 上的全部标签
+    ClosedAt    time.Time // 开着时为空
+    ReopenedAt  time.Time // 最近一次重开的时间，没有重开过时为空
+}
+
+type Branch struct {
+    Name       string
+    Places     []Place
+    AppearedAt time.Time
+}
+
+type Place struct {
+    Remote    bool
+    Clone     string // 本机克隆的路径，远端为空
+    Commit    string
+    ChangedAt time.Time // 第一次在这一处看到末端是 Commit 的时刻
+}
+
+type Worktree struct {
+    Path, Clone, Branch, Commit string
+    AppearedAt                  time.Time
+}
+
+type PullRequest struct {
+    Number                int
+    Title, Branch, Commit string
+    OpenedAt              time.Time // GitHub 上打开的时间
+    AppearedAt            time.Time
+}
+
+type CIRound struct {
+    Commit     string
+    Attempt    int
+    StartedAt  time.Time
+    FinishedAt time.Time // 还没有结束时为空
+    Failed     []string  // 失败的 job 名
+    URL        string
+}
+
+func Facts(tx *gorm.DB, id ProjectID) (Facts, error)
+func TargetCommits(tx *gorm.DB, id ProjectID) ([]TargetCommit, error)
+func Outages(tx *gorm.DB, id ProjectID, since time.Time) ([]Outage, error)
+
+type TargetCommit struct {
+    Commit, Subject, Author string
+    SeenAt                  time.Time
+}
+
+type Outage struct {
+    Source   Source
+    From, To time.Time // 还没有恢复时 To 为空
+    Detail   string
+}
+```
+
+使用方必须遵守的含义：
+
+- `Issues` 是仓库的全部 issue，不含 PR，包括已关闭的。删除或转走的 issue 不在其中。
+- `StateLabels` 是 issue 上的全部标签，不作筛选，哪些算状态标签由使用方按规则文件判断。
+- `Branches` 把同名的分支合成一个，`Places` 列出它在哪些地方、各在哪个提交。它含目标分支，不含远端跟踪分支。
+- `AppearedAt` 是分支从哪里都没有变为有的时刻，第一次看到时也算。分支在一处删除、别处还有，不改变它。worktree 按路径和分支同样处理，PR 关闭之后又打开的也是重新出现。说明过原因的异常靠它和 `ReopenedAt` 判断要不要重新提出（REQ-reconcile-036）。
+- `Worktrees` 不含克隆的主工作树，也不含目录已经不在的。正在变基的 worktree，git 显示为没有检出分支，`Branch` 写正在变基的那个分支，否则解决冲突期间它会被当成没有对应的条目。其余没有检出分支的，`Branch` 为空。
+- `PullRequests` 只含开着的。来自其他仓库的 PR，`Branch` 写作 `owner:branch`，不会与本仓库的同名分支混淆。
+- `ReadAt` 是各来源在本次启动之后最近读成功的那一轮开始读取的时刻，值为空表示还没有读成功过。不取读完的时刻，因为一轮里先读到的内容可能比读完的时刻早很多，使用方要靠它判断快照是不是在某个时刻之后读的。
+- `ChangedAt` 只在这一处的末端变为另一个提交时更新，供对账区分送审之前就在那里的末端和送审之后的新提交（REQ-reconcile-010）。
+- `TargetCommits` 是登记目标分支之后看到进入它、现在还在上面的提交。
+- `Outages` 列出与 `since` 之后有重叠的时段。
+
+判断“看不见”的规则对每个来源相同：`ReadAt` 为空，或者 `Outages` 里有它还没有恢复的时段，依赖这个来源的核对和计时必须暂停，不得把快照里没有当成不存在。只失败过一两轮、还没有计入 `Outages` 的，按上一次的快照使用。
+
+### 查提交和立即观察
+
+```go
+type CommitState string // exists、missing、unknown
+
+func ResolveCommit(ctx context.Context, id ProjectID, sha string) (string, CommitState, error)
+func OnTarget(ctx context.Context, id ProjectID, commit string) (bool, error)
+func NotReachable(ctx context.Context, id ProjectID, from string, commits []string) ([]string, error)
+func SegmentCommits(ctx context.Context, id ProjectID, tip, base string) ([]string, error)
+func Refresh(ctx context.Context, id ProjectID) error
+```
+
+| 方法 | 语义 |
+|---|---|
+| `ResolveCommit` | `sha` 可以是至少 7 位的简写，返回完整的提交编号。先查全部克隆，没有再抓取一次目标分支。全部克隆都读得到、抓取也成功而仍没有，或者简写对应几个提交，是 `missing`；有克隆读不到，抓取失败或超过 30 秒，是 `unknown`，因为没有推送的提交可能只在读不到的那个克隆里 |
+| `OnTarget` | 提交是不是快照里 `TargetHead` 的祖先，或者就是它。找不到这个提交时返回 false，因为目标分支的全部祖先都在登记的克隆里。目标分支还没有读成功过，或者登记的克隆打不开时返回错误 |
+| `NotReachable` | `commits` 中从 `from` 不可达的提交，按传入的写法返回。全部克隆里都没有的算不可达，因为能找到 `from`，就能找到它的全部祖先。找不到 `from`，历史不完整，或者登记的克隆打不开时返回错误 |
+| `SegmentCommits` | 合并段自己的提交，`base` 是合并段的基点，规则见[提交之间的关系](#提交之间的关系)。`base` 就是 `tip` 或者不是它的祖先时，返回 `invalid-argument`。历史不完整、算不出来时返回错误，由调用方在以后的观察之后重算 |
+| `Refresh` | 立即进行一轮观察，返回时结果已经写入。任何来源失败都返回错误，成功的来源照常写入 |
+
+`Refresh` 和 `ResolveCommit` 的抓取必须在调用之后才开始。已经在进行的那一次可能在调用方推送之前就读过远端，所以只能等它结束，再由等待的调用共用新的一次。
+
+### 外部变化
+
+```go
+type Change struct {
+    Seq       int64
+    ProjectID ProjectID
+    Kind      string
+    At        time.Time
+    Data      json.RawMessage
+}
+
+func Changes(tx *gorm.DB, after int64, limit int) ([]Change, error)
+func Subscribe() <-chan struct{}
+```
+
+`Changes` 按 `Seq` 从小到大返回 `after` 之后的变化，`Seq` 的次序就是写入的次序。`Kind` 的取值是封闭的：
+
+| `Kind` | `At` | `Data` |
+|---|---|---|
+| `issue-comment` | 评论的创建时间 | `{issue, comment_id, author, body, url}` |
+| `target-moved` | 观察到的时刻 | `{from, to, forced}`，`forced` 为真表示 `from` 不是 `to` 的祖先 |
+| `target-ci-finished` | 这一轮结束的时间 | `{commit, attempt, started_at, finished_at}` |
+| `target-ci-failed` | 使这一轮失败的 workflow run 结束的时间 | `{commit, failed[], url}` |
+| `target-ci-recovered` | 这一轮结束的时间 | `{commit}` |
+
+`Subscribe` 的通道只用来唤醒，不携带内容，可能合并或丢失，使用方按序号读取才算数。
+
+外部变化长期保留。
+
+稳定性：以上类型、签名、取值和规则是其他模块依赖的契约。表的结构和读取 GitHub 的方式可以改变。
+
+## 依赖
+
+| 依赖 | 用途 | 约束 |
+|---|---|---|
+| GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET |
+| GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里 |
+| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系 | 不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式；抓取的限制见[读取远端](#读取远端) |
+| speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
+| `internal/clock` | 观察的间隔和时间 | 测试时替换 |
+
+模块不依赖其他业务模块，符合[架构不变量](../architecture.md#架构不变量)。观察间隔、GitHub 地址和数据目录由 [host](design-host.md) 的配置给出。
+
+## UML 图
+
+一个来源的读取状态如下。状态按项目和来源分开，`github` 失败不影响 `remote` 和 `clone`。
+
+```mermaid
+stateDiagram-v2
+    state "还没读过" as Unread
+    state "读得到" as Readable
+    state "刚失败" as Failing
+    state "读不到" as Outage
+    [*] --> Unread: 服务启动
+    Unread --> Readable: 读成功
+    Unread --> Failing: 读失败
+    Readable --> Failing: 读失败
+    Failing --> Readable: 读成功
+    Failing --> Outage: 连续第 3 轮失败
+    Outage --> Readable: 读成功，写下恢复的时刻
+```
+
+连续失败的次数只数定时的观察，不数 `Refresh`。读不到的时段从第一次失败算起，而不是从第 3 轮算起。服务停止时还没有恢复的时段保留，启动之后第一次读成功时才结束。
+
+## 核心数据结构
+
+全部表只由本模块写入。
+
+| 表 | 一行是什么 | 关键内容 |
+|---|---|---|
+| `projects` | 一个项目 | `id`、`repo_id`（GitHub 的仓库编号，唯一）、`name`、`target`、`baseline`、`clone`（登记的克隆）、`registered_at` |
+| `clones` | 项目的一个本机克隆 | `project_id`、`path`（主工作树的绝对路径，裸仓库是它自己）、`registered_by_user` |
+| `external_issues` | 一个 issue | 编号、标题、是否开着、标签、关闭和最近一次重开的时间 |
+| `external_branches` | 一个分支在一处的末端 | 项目、分支名、克隆（远端为空）、提交、末端变为这个提交的时刻、分支出现的时刻 |
+| `external_worktrees` | 一个 worktree | 项目、克隆、路径、分支、提交、出现的时刻 |
+| `external_pull_requests` | 一个开着的 PR | 编号、标题、分支、提交、打开的时间、出现的时刻 |
+| `external_target_commits` | `baseline` 之后目标分支上的一个提交 | 提交、标题行、作者、看到的时刻 |
+| `external_target_ci` | 目标分支上一个提交的一轮 CI | 提交、`attempt`、起止时间、结果、失败的 job、链接 |
+| `external_outages` | 一段读不到的时段 | `project_id`、`source`、`detail`、`started_at`、`ended_at` |
+| `external_changes` | 一条外部变化 | `seq`、`project_id`、`kind`、`at`、`data` |
+| `external_positions` | 一个项目的一个来源读到哪里 | 最近读成功的那一轮开始的时刻、增量读取的起点、目标分支的末端、CI 是否正在失败和从何时开始 |
+
+`ReadAt` 也存在数据库里，与快照在同一个事务里更新，服务启动时清空。核对在一个只读事务里读到的快照和 `ReadAt` 因此总是同一次观察的。
+
+### 状态一览
+
+| 状态 | 一句话含义 | 当前动作 | 直觉画面 |
+|---|---|---|---|
+| 还没读过 | 本次启动之后没有读成功过。 | 第一轮观察正在读取，使用方暂停依赖它的核对。 | 刚上岗，还没看第一眼。 |
+| 读得到 | 快照是最近一轮的内容。 | 模块每个间隔读一次，更新快照和变化。 | 眼睛睁着。 |
+| 刚失败 | 最近一两轮失败。 | 模块按原来的间隔再读，使用方继续用上一次的快照。 | 眨了一下眼。 |
+| 读不到 | 连续 3 轮失败，已写入 `external_outages`。 | 模块继续按间隔尝试，使用方暂停依赖它的核对和计时。 | 眼睛被挡住了。 |
+
+## 核心算法与流程
+
+### 走查
+
+初始状态：项目 `example/app`，目标分支 `main`，快照里的 `TargetHead` 是 `c10`，CI 没有失败，最大的变化序号是 200。`ledger` 登记过合并段，末端是 `c12`。
+
+1. merge-train 把 `c12` 推进 `main`。本轮 `git ls-remote` 看到 `main` 的末端是 `c12`，与快照不同，抓取 `main` 之后算出 `c10` 是它的祖先。一个事务写入：`TargetHead` 改为 `c12`，`external_target_commits` 增加 `c11` 和 `c12`，追加变化 201：`target-moved {from: c10, to: c12, forced: false}`。提交之后唤醒使用方。
+2. 同一轮读取 GitHub，`c12` 上有 workflow run `test` 和 `e2e`，都在进行。`external_target_ci` 增加 `c12` 的第 1 次，有开始时间，没有结束时间。没有变化。
+3. 之后一轮，`e2e` 失败，`test` 还在进行。读取失败的 run 的 job，得到 `e2e`。一个事务写入：失败的 job，CI 记为从 `e2e` 结束时开始失败，追加变化 202：`target-ci-failed {commit: c12, failed: [e2e]}`。再下一轮，`test` 成功，全部结束，写入结束时间，追加变化 203：`target-ci-finished`。
+4. 用户在网页上重跑，`e2e` 的 `attempt` 变为 2，这一轮重新算进行中。结束之后成功，追加变化 204：`target-ci-finished {attempt: 2}`，变化 205：`target-ci-recovered {commit: c12}`。
+
+服务在任何一步写入之前停止，重启之后都会重新读到同样的内容，再写入一次；写入之后停止，快照已经更新，不会产生第二条。
+
+### 登记项目和克隆
+
+登记项目的次序：
+
+1. 找到 `path` 所属的克隆，读取配置里 `origin` 的原样地址，不用 `insteadOf` 改写之后的，取最后两段作为 `owner/repo`。SSH 和 HTTPS 的写法都接受。
+2. 向 GitHub 读取这个仓库，得到编号、规范的全名、默认分支和 GitHub 给出的仓库地址。仓库改过名的，GitHub 把旧名字转到新名字，编号不变，所以用旧地址也能登记到原来的项目（REQ-operations-010）。`origin` 里写的主机，或者按本机 SSH 配置换出来的主机，有一个与仓库地址的主机相同就接受，都不同才拒绝。比较时 `ssh.github.com` 当作 `github.com`，它是 GitHub 让 SSH 走 443 端口时用的主机名（[REF-github-ssh-443](../../references.md)）。
+3. 得出目标分支：写了的用写的；没有写的，新项目用默认分支，已有的项目用原来的。再向 GitHub 读取它的末端。原来的目标分支在 GitHub 上已经不在的，返回 `invalid-argument`，`detail` 写明要指定目标分支。
+4. 确认克隆不是浅克隆，并在它里面执行一次 `git ls-remote`，服务用不了 `origin` 的登录方式时在这里就能发现。
+5. 在一个事务里写入 `projects` 和 `clones`。新项目的 `baseline` 是第 3 步的末端。已有的项目，目标分支没有变时 `baseline` 不变；变了就以新分支的末端为 `baseline`，并清空目标分支的提交和 CI 的快照。
+
+`Locate` 同样读取 `origin` 的原样地址，主机是 `github.com`、`ssh.github.com`，或者按本机 SSH 配置换出来是它们的，才算指向 GitHub。
+
+登记不等第一轮观察，也不抓取。目标分支的快照从 `baseline` 开始，登记之后、第一次抓取之前落地的提交因此也能发现。
+
+用户搬动过仓库的，用新路径再登记一次：登记时，项目里用户登记过而目录已经不在的克隆一起去掉。仓库改名之后，`origin` 仍是旧名字的克隆要由用户改掉，否则从它里面启动的会话得到的是没有登记过的项目名。
+
+`Register` 和 `Locate` 都用 git 的公共目录找到克隆，所以从任何一个 worktree 登记，得到的都是同一个克隆。目录不在了的克隆，按登记的来历分别处理：用户登记的算 `clone` 读失败；会话带来的自动去掉，会话再登记时会重新加入。登记的克隆不在时，`remote` 也读失败。
+
+### 一轮观察
+
+每个项目每隔一个观察间隔进行一轮，间隔从上一轮开始时算起。同一个项目的两轮不重叠，上一轮没有结束时，下一轮在它结束之后立即开始。三个来源同时读取，各自写入。
+
+`github` 分四部分，每部分先读完全部内容，再用自己的事务写入快照和变化。一部分失败不妨碍其他部分写入，但四部分都成功才算这个来源读成功。例如 Actions 接口故障时，新评论照常产生变化，而 issue 的核对暂停。
+
+| 部分 | 怎样读 | 怎样写入 |
+|---|---|---|
+| issue | 第一次按创建时间读取全部。之后只读更新时间在起点之后的，起点是已读到的最晚更新时间减 5 分钟 | 更新或新增对应的行，跳过 PR |
+| 评论 | 读取整个仓库更新时间在起点之后的 issue 评论，起点同上，但不早于项目登记的时刻 | 新评论各追加一条 `issue-comment` |
+| PR | 读取全部开着的 | 新增和更新，去掉不在列表里的 |
+| CI | 读取目标分支上由 `push` 触发的最近 100 个 workflow run | 见[目标分支的 CI](#目标分支的-ci) |
+
+增量读取要避开几种遗漏：
+
+- 起点往回退 5 分钟，因为刚更新的内容不一定立即出现在列表里。重复读到的 issue 直接覆盖；评论用编号去重，起点之后处理过的编号随起点一起保存。
+- 读到的一页是满的，就以这一页最晚的更新时间为起点再读，不翻到第 2 页。翻页期间有内容更新时，后面的条目会往前移一位，翻页会漏掉一条。整页的更新时间都相同时才翻页。
+- 列表里也有被编辑过的旧评论。创建时间早于起点的不是新评论，不产生变化。PR 上的评论也不产生变化。
+
+issue 的最近一次重开时间不在列表里。列表返回的 issue 开着，而且 `state_reason` 是 `reopened` 时，再读它的事件，取最近一次重开的时间。两轮之间关闭又重开的 issue 因此也能认出（REQ-reconcile-014）。
+
+删除和转走的 issue 不会出现在增量里。每天读取一次全部开着的 issue，快照里开着而列表里没有的逐个查询：已关闭的更新，查询结果是不存在或已转走的从快照去掉。
+
+`remote` 怎样读，见[读取远端](#读取远端)。
+
+`clone` 对每个克隆列出本地分支和 worktree。任何一个克隆读失败，这个来源就算失败，`detail` 写明路径：分支可能恰好只在读不到的那个克隆里，这时不能下结论说它不在。
+
+### 读取远端
+
+远端的分支只需要知道名字和末端，不需要它们的提交，所以平时只查询，不抓取：
+
+1. 在登记的克隆里执行 `git ls-remote --heads origin`，得到全部远端分支和各自的末端，包括目标分支的。远端没有目标分支时算读失败，写明是哪个分支。
+2. 目标分支的末端与快照相同，而且克隆里有这个提交的，到此为止。
+3. 否则执行 `git fetch origin +refs/heads/<目标分支>:refs/remotes/origin/<目标分支>`，再确认第 1 步得到的末端已经在克隆里。仍然没有的，例如两步之间目标分支又被强制更新，算读失败，下一轮重新读。
+4. 写入远端的分支、目标分支的末端和新提交。
+
+抓取的效果与用户自己执行 `git fetch` 相同：下载远端已有的提交，更新 `origin/<目标分支>`。它不创建提交，不改动分支和工作区，另有以下限制，使它不影响会话：
+
+- 只抓取目标分支。后台更新了工作分支的远端跟踪分支之后，`git push --force-with-lease` 会以为用户已经看过远端的新提交，不再阻止覆盖。
+- 不写 `FETCH_HEAD`，不取标签和子模块，不触发 git 的自动整理。
+- 会话恰好也在抓取、争用引用的锁而失败的，算这一轮读失败，下一轮再读。
+
+### 目标分支的移动
+
+目标分支的末端与快照不同时，追加一条 `target-moved`，并更新提交的快照：
+
+- 新提交是从新末端可达，而从旧末端和 `baseline` 都不可达的提交。
+- `forced` 为真时，另外去掉从新末端不可达的提交。去掉的提交不再算在目标分支上，已落地的单元由 `NotReachable` 判断出提交已经消失（REQ-reconcile-012）。
+
+历史改写到 `baseline` 之前时，改写出来的旧提交从旧末端和 `baseline` 都不可达，照上面的定义会全部成为新提交，逐个作为异常提出。改写之后过了很久，git 可能已经清理了旧的提交；换了登记的克隆，旧的提交也可能不在里面。这时旧末端和 `baseline` 已经找不到。两种情况这样处理：
+
+1. 旧末端找不到的，`forced` 为真，计算时不排除它。
+2. `baseline` 找不到的，旧末端还在就以旧末端为新的 `baseline`，旧末端也不在就以新末端为新的 `baseline`。
+3. `forced` 为真，`baseline` 不是新末端的祖先，而且算出的新提交超过 200 个的，以新末端为新的 `baseline`。第 2 步换过 `baseline` 的同样检查。不超过 200 个的照常算新提交，否则小范围的强制更新带进来的、没有登记的提交会漏掉。
+
+以新末端为 `baseline` 的那一次没有新提交，它带进来的提交不参加 REQ-reconcile-015 的核对。没有改写过历史时，`baseline` 和旧末端都是当前末端的祖先，不会找不到。
+
+服务停止期间目标分支移动过几次，恢复之后只得到一条 `target-moved`，`from` 是停止之前的末端（REQ-operations-017）。落地由 `ledger` 对全部登记过上车、之后没有下车和落地的合并段调用 `OnTarget` 得出，不依赖变化的条数（[ADR-landing-from-target](../../adr/adr-landing-from-target.md)）。
+
+### 目标分支的 CI
+
+同一个提交上由推送触发的 workflow run 合成一轮。各轮的次序按 run 第一次创建的时间排，重跑不改变次序。每一轮这样得出：
+
+- 状态是 `waiting` 的 run 在等人批准部署或者等计时结束，可能等很多天，不能让它挡住其他检查的结果。读取它的 job，去掉还在等待的，其余的 job 都完成时，把这个 run 当作已经结束：有 job 失败算失败，否则算成功，结束时间是这些 job 最晚的完成时间。一个 job 也不剩的 run 不参加这一轮，全部 run 都这样的提交不算有一轮 CI。
+- `attempt` 是其中最大的一个。重跑之后，这一轮重新算进行中。
+- 开始时间是 `attempt` 等于这个最大值的 run 中最早的开始时间，结束时间是全部 run 都结束时最晚的更新时间。同一个 `attempt` 记过结束之后，部署获得批准而继续运行的，不变回进行中，起止时间也不再改。
+- 有一个 run 结束，而且结论是 `failure`、`timed_out` 或 `startup_failure`，这一轮立即是失败，不等其他 run。失败的 job 从当时已经失败的 run 读取，没有 job 的写 workflow 的名字。
+- 全部 run 都结束，结论是 `success`、`skipped` 或 `neutral`，而且至少有一个 `success`，这一轮是通过。
+- 其余的没有结论，例如被后来的推送取消。它既不算失败，也不算恢复。
+
+产生变化的规则：
+
+1. 一轮结束并且有结论，追加 `target-ci-finished`。同一个提交的同一个 `attempt` 只追加一次。没有结论的不追加，它的用时没有代表性。
+2. 每次观察只拿最新的有结论的一轮与快照比较。它失败，而 CI 现在没有在失败，或者这个提交没有记过失败，追加 `target-ci-failed`；它通过，而 CI 正在失败，追加 `target-ci-recovered`。比上次判断过的那一轮更早的提交，后来得出结论也不再影响失败和恢复。
+3. CI 正在失败期间，同一个提交重跑之后再失败，不再追加；新提交又失败的，各追加一次，失败的开始时间不变。恢复之后又失败的，同一个提交也追加，失败的开始时间从这一次重新记。部署在这一轮结束之后才失败的，也按第 2 条处理。
+4. 登记项目或改了目标分支之后的第一次观察，已经结束的各轮不追加 `target-ci-finished`，只按第 2 条判断当前是不是失败。
+
+第 2 条也是停机之后的处理办法：停机期间失败又恢复的，恢复之后没有变化；停机前正常、现在失败的，追加一条（REQ-operations-017）。最近 100 个 run 中最早的那个提交可能不完整，不参加计算，除非全部 run 不满 100 个。
+
+### 提交之间的关系
+
+提交可能只在某个克隆里，还没有推送。查提交和计算提交之间的关系时，git 在登记的克隆里执行，并用环境变量把其他克隆的对象目录作为只读的备用对象库，所以各克隆的提交在一次计算里都能看到，不需要复制，也不写入任何克隆。抓取时不设备用对象库，否则 git 会以为提交已经有了而不下载。
+
+只在远端的工作分支上、哪个克隆里都没有的提交，按 `NotReachable` 的规则算不可达。送审的提交在本机，它的祖先也都在本机，所以这样的提交一定是送审之后别处推送来的新提交。
+
+合并段的提交是从末端 `tip` 可达、从基点 `base` 不可达的提交，与 merge-train 认定的合并段相同。`tip` 在不在目标分支上，结果都一样。
+
+`NotReachable` 先用 `git cat-file --batch-check` 找出不存在的提交，它们直接算不可达，因为 `git rev-list` 遇到不存在的提交会整个失败。其余的连同 `^from` 交给 `git rev-list --stdin`。输出里还有从这些提交可达的其他提交，与传入的取交集才是结果。不论传入多少提交都只执行这两次 git，代价与历史的长度成正比。
+
+### GitHub 的配额
+
+- 每个 GET 都带上次得到的 `ETag`，没有变化时 GitHub 返回 304，不消耗配额。起点不变时请求的地址也不变，空闲的项目因此几乎不消耗配额。
+- 缓存只在内存里，重启之后第一轮消耗正常的配额。
+- 剩余配额低于总量的 20% 时，`github` 的间隔拉长到 5 倍，直到配额重置；`remote` 和 `clone` 的间隔不变。拉长间隔不算读失败。
+- 配额用完或被限流时，在 GitHub 给出的时刻之前不再发请求。时刻先看应答的 `retry-after`，没有时看配额用完之后的重置时间（[REF-github-rate-limits](../../references.md)）。
+- 被限流而两者都没有给出的，至少等 1 分钟；再请求仍被限流的，等待的时间逐次加倍，最长 1 小时，请求成功之后重新从 1 分钟算起。
+- 等待期间对全部项目都不发请求，因为配额和限流按账号计算，不按仓库。其间的各轮算读失败。
+
+## 错误与失败语义
+
+| 失败 | 使用方看到什么 | 恢复 |
+|---|---|---|
+| GitHub 登录失效，或者没有权限 | `github` 读失败，`detail` 写明是登录问题 | 用户重新登录之后，下一轮用新的凭据，不需要重启服务 |
+| 服务用不了 `origin` 的登录方式，例如 SSH 代理没有运行 | `remote` 读失败，`detail` 写明 git 的错误 | 用户修好登录方式，或者把 `origin` 改为 HTTPS 地址 |
+| GitHub 连不上、返回 5xx 或超时 | 相应的来源读失败 | 按间隔再读，同一轮内不重试 |
+| 配额用完，或者被限流 | `github` 读失败，`detail` 写明是限流和预计恢复的时刻 | 等到该等的时刻再读，见[GitHub 的配额](#github-的配额) |
+| 一个克隆打不开 | `clone` 读失败，`detail` 写明路径 | 恢复目录，或者用新路径重新登记 |
+| 登记的克隆打不开 | `remote` 和 `clone` 读失败，`OnTarget` 和 `NotReachable` 返回错误 | 恢复目录，或者用新路径重新登记 |
+| `Refresh` 的来源失败 | 返回错误，成功的来源已经写入 | 调用方按现有的快照和读不到的规则继续 |
+
+`Outages` 的 `detail` 是最近一次失败的原因，用中文写明读不到什么，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
+
+后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。读取 GitHub 的单个请求最长 20 秒。
+
+全部读取都可以重复。
+
+## 并发与事务边界
+
+- 最多同时观察 4 个项目。同一个项目的抓取用一把锁互斥，因为同时抓取会争用引用的锁而失败。查提交不需要这把锁。
+- 读取全部完成之后才开事务。事务里重新读取快照再比较，所以定时观察与 `Refresh` 相继写入时，后一个看到的是前一个的结果，不会产生两条相同的变化。
+- 三个来源在不同的事务里写入，快照中它们最多相差一个间隔。由此产生的短暂不一致由对账的宽限时间吸收。
+- 提交之后才唤醒使用方。
+
+## 实现状态
+
+| 能力 | 状态 | 代码 |
+|---|---|---|
+| 登记项目和克隆 | 未实现 | — |
+| 观察 GitHub | 未实现 | — |
+| 观察远端和克隆 | 未实现 | — |
+| 目标分支的 CI | 未实现 | — |
+| 查提交和合并段 | 未实现 | — |
+| 外部变化 | 未实现 | — |
+| 读不到的记录 | 未实现 | — |

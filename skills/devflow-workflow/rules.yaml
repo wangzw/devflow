@@ -1,0 +1,93 @@
+# 流程的预期，由 devflow 服务读取并照着核对。改动之后在下一次核对时生效，不用重启服务。
+# 时限可以直接调整；改事件的次序或 issue 的状态时，SKILL.md 和角色文件一起改。
+#
+# limit: 3x 表示同一个项目平时用时的 3 倍，记录不满 5 次时用 at-least。
+# tell 和 by 写 owner（architect）或 assignee（engineer）。
+
+status-labels: [in-progress, needs-info, needs-acceptance]
+
+# 一件事之后，多久之内应当有另一件事。
+# 只发给一方的单元时限，另有一条时限加倍、发给另一方。
+within:
+  - {after: created, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
+  - {after: created, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
+
+  - {after: dispatched, expect: [started], limit: 30m, tell: [owner, assignee]}
+
+  - {after: started, kind: unit, expect: [submitted], limit: 3x, at-least: 2h, tell: [assignee]}
+  - {after: started, kind: unit, expect: [submitted], limit: 6x, at-least: 4h, tell: [owner]}
+  - {after: started, kind: work-item, expect: [completed], limit: 3x, at-least: 2h, tell: [assignee]}
+
+  - {after: submitted, expect: [approved, returned], limit: 30m, tell: [owner]}
+  - {after: submitted, expect: [approved, returned], limit: 1h, tell: [assignee]}
+
+  - {after: returned, expect: [started], limit: 30m, tell: [assignee]}
+  - {after: returned, expect: [started], limit: 1h, tell: [owner]}
+
+  - {after: approved, expect: [boarded, completed], limit: 30m, tell: [assignee]}
+  - {after: approved, expect: [boarded, completed], limit: 1h, tell: [owner]}
+
+  - {after: boarded, expect: [landed, unboarded], limit: 3x, at-least: 1h, tell: [assignee]}
+  - {after: boarded, expect: [landed, unboarded], limit: 6x, at-least: 2h, tell: [owner]}
+
+  - {after: unboarded, expect: [started, boarded], limit: 30m, tell: [assignee]}
+  - {after: unboarded, expect: [started, boarded], limit: 1h, tell: [owner]}
+
+  - {after: children-ended, kind: task, expect: [completed], limit: 1h, tell: [owner]}
+
+  - {after: dependency-waiting, kind: unit, expect: [dependencies-met, board-dependencies-met], limit: 24h, tell: [owner, assignee]}
+
+  # 下面两条不属于某个条目，owner 指本项目所有条目的 owner。
+  - {after: target-ci-started, expect: [target-ci-finished], limit: 3x, at-least: 30m, tell: [owner]}
+  - {after: target-ci-failed, expect: [target-ci-recovered], limit: 2h, tell: [owner]}
+
+# 一件事的前一件应当是什么，以及当时应当满足的条件。
+previous:
+  - event: started
+    kind: unit
+    previous: [dispatched, returned, unboarded, submitted, approved]
+    require: dependencies-met
+    tell: [owner, assignee]
+  - event: submitted
+    previous: [started]
+    tell: [owner, assignee]
+  - event: approved
+    previous: [submitted]
+    same-commit: true
+    tell: [owner, assignee]
+  - event: returned
+    previous: [submitted, approved, unboarded]
+    tell: [owner, assignee]
+  - event: boarded
+    previous: [approved, unboarded]
+    require: board-dependencies-met
+    tell: [owner, assignee]
+  - event: landed
+    previous: [boarded]
+    tell: [owner, assignee]
+  - event: completed
+    kind: unit
+    previous: [approved]
+    tell: [owner, assignee]
+  - event: completed
+    kind: task
+    require: children-ended
+    tell: [owner, assignee]
+
+# 最近发生的是这件事时，issue 应当是什么状态，由谁改。
+# 只写 issue 应当开着的状态；落地、完成和撤回之后应当关闭，由服务自己核对。
+issue-state:
+  - {event: created, kind: unit, state: [none], by: owner}
+  - {event: dispatched, kind: unit, state: [none], by: owner}
+  - {event: started, kind: unit, state: [in-progress], by: assignee}
+  - {event: submitted, kind: unit, state: [needs-acceptance], by: assignee}
+  - {event: returned, kind: unit, state: [in-progress], by: owner}
+  - {event: approved, kind: unit, state: [none], by: owner}
+  - {event: boarded, kind: unit, state: [none], by: owner}
+  - {event: unboarded, kind: unit, state: [none], by: owner}
+  - {event: reopened, kind: unit, state: [none], by: owner}
+  - {event: created, kind: task, state: [none], by: owner}
+  - {event: reopened, kind: task, state: [none], by: owner}
+  - {event: unit-dispatched, kind: task, state: [in-progress, needs-acceptance], by: owner}
