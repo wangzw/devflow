@@ -40,7 +40,7 @@ func (s *cloneSet) addUnreadable(path, reason string) {
 
 func (s cloneSet) unreadablePath(path string) string {
 	if reason := s.unreadableReasons[path]; reason != "" {
-		return path + "：" + reason
+		return path + ": " + reason
 	}
 	return path
 }
@@ -50,7 +50,7 @@ func (s cloneSet) unreadableDetails() string {
 	for i, path := range s.unreadable {
 		parts[i] = s.unreadablePath(path)
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, ", ")
 }
 
 // OnTarget reports whether commit is the target branch's saved head or one of
@@ -74,18 +74,18 @@ func (m *module) OnTarget(ctx context.Context, id ProjectID, commit string) (boo
 		return readErr
 	})
 	if err != nil {
-		return false, commitQueryError(ctx, limited, err, "读取目标分支末端")
+		return false, commitQueryError(ctx, limited, err, "read target branch tip")
 	}
 	set, err := m.registeredCloneSet(limited, registeredPath)
 	if err != nil {
-		return false, commitQueryError(ctx, limited, err, "确认克隆")
+		return false, commitQueryError(ctx, limited, err, "verify clone")
 	}
 	if reqErr := requireRegisteredClone(set); reqErr != nil {
 		return false, reqErr
 	}
 	on, err := m.onTargetAt(limited, set, head, commit)
 	if err != nil {
-		return false, commitQueryError(ctx, limited, err, "判断提交是否在目标分支上")
+		return false, commitQueryError(ctx, limited, err, "check whether commit is on target branch")
 	}
 	return on, nil
 }
@@ -117,7 +117,7 @@ func (m *module) onTargetAt(ctx context.Context, set cloneSet, targetHead, commi
 		return false, err
 	}
 	if targetHead == "" {
-		return false, apperr.New(apperr.ExternalUnavailable, "目标分支还没有读到")
+		return false, apperr.New(apperr.ExternalUnavailable, "target branch has not been read yet")
 	}
 	found, err := m.git.Exists(ctx, set.registered, nil, []string{targetHead, commit})
 	if err != nil {
@@ -125,7 +125,7 @@ func (m *module) onTargetAt(ctx context.Context, set cloneSet, targetHead, commi
 	}
 	headFull := found[targetHead]
 	if headFull == "" {
-		return false, apperr.New(apperr.ExternalUnavailable, "目标分支的末端 %s 不在登记的克隆 %s 里", targetHead, set.registered)
+		return false, apperr.New(apperr.ExternalUnavailable, "target branch tip %s is not in registered clone %s", targetHead, set.registered)
 	}
 	commitFull := found[commit]
 	if commitFull == "" {
@@ -159,7 +159,7 @@ func (m *module) NotReachable(ctx context.Context, id ProjectID, from string, co
 			registered, _, readErr = m.clonesOf(tx, id)
 			return readErr
 		}); err != nil {
-			return nil, commitQueryError(ctx, limited, err, "读取项目")
+			return nil, commitQueryError(ctx, limited, err, "read project")
 		}
 		if registered == "" {
 			return nil, apperr.New(apperr.ExternalUnavailable, "%s", emptyRegisteredCloneDetail)
@@ -169,7 +169,7 @@ func (m *module) NotReachable(ctx context.Context, id ProjectID, from string, co
 
 	set, err := m.openClones(limited, id)
 	if err != nil {
-		return nil, commitQueryError(ctx, limited, err, "确认克隆")
+		return nil, commitQueryError(ctx, limited, err, "verify clone")
 	}
 	err = requireRegisteredClone(set)
 	if err != nil {
@@ -181,7 +181,7 @@ func (m *module) NotReachable(ctx context.Context, id ProjectID, from string, co
 	ids = append(ids, commits...)
 	found, err := m.git.Exists(limited, set.registered, set.complete, ids)
 	if err != nil {
-		return nil, commitQueryError(ctx, limited, err, "查找提交")
+		return nil, commitQueryError(ctx, limited, err, "look up commit")
 	}
 	fromFull := found[from]
 	if fromFull == "" {
@@ -208,7 +208,7 @@ func (m *module) NotReachable(ctx context.Context, id ProjectID, from string, co
 	if len(unique) > 0 {
 		outside, err := m.git.RevList(limited, set.registered, set.complete, unique, []string{fromFull})
 		if err != nil {
-			return nil, commitQueryError(ctx, limited, err, "判断提交是否可达")
+			return nil, commitQueryError(ctx, limited, err, "check whether commit is reachable")
 		}
 		for _, full := range outside {
 			unreachable[full] = struct{}{}
@@ -244,7 +244,7 @@ func (m *module) SegmentCommits(ctx context.Context, id ProjectID, tip, base str
 
 	set, err := m.openClones(limited, id)
 	if err != nil {
-		return nil, commitQueryError(ctx, limited, err, "确认克隆")
+		return nil, commitQueryError(ctx, limited, err, "verify clone")
 	}
 	err = requireRegisteredClone(set)
 	if err != nil {
@@ -253,7 +253,7 @@ func (m *module) SegmentCommits(ctx context.Context, id ProjectID, tip, base str
 
 	found, err := m.git.Exists(limited, set.registered, set.complete, []string{tip, base})
 	if err != nil {
-		return nil, commitQueryError(ctx, limited, err, "查找提交")
+		return nil, commitQueryError(ctx, limited, err, "look up commit")
 	}
 	tipFull := found[tip]
 	if tipFull == "" {
@@ -264,18 +264,18 @@ func (m *module) SegmentCommits(ctx context.Context, id ProjectID, tip, base str
 		return nil, missingCommitError("base", base, set)
 	}
 	if tipFull == baseFull {
-		return nil, apperr.New(apperr.InvalidArgument, "合并段的 base %s 就是 tip %s", base, tip)
+		return nil, apperr.New(apperr.InvalidArgument, "segment base %s is already tip %s", base, tip)
 	}
 	ancestor, err := m.git.IsAncestor(limited, set.registered, set.complete, baseFull, tipFull)
 	if err != nil {
-		return nil, commitQueryError(ctx, limited, err, "判断 base 是不是 tip 的祖先")
+		return nil, commitQueryError(ctx, limited, err, "check whether base is an ancestor of tip")
 	}
 	if !ancestor {
-		return nil, apperr.New(apperr.InvalidArgument, "合并段的 base %s 不是 tip %s 的祖先", base, tip)
+		return nil, apperr.New(apperr.InvalidArgument, "segment base %s is not an ancestor of tip %s", base, tip)
 	}
 	commits, err := m.git.RevList(limited, set.registered, set.complete, []string{tipFull}, []string{baseFull})
 	if err != nil {
-		return nil, commitQueryError(ctx, limited, err, "读取合并段的提交")
+		return nil, commitQueryError(ctx, limited, err, "read segment commits")
 	}
 	return commits, nil
 }
@@ -332,14 +332,14 @@ func (m *module) classifyCloneRoot(ctx context.Context, path string) (bool, stri
 
 func validateCommitID(param, value string) error {
 	if len(value) < 7 || len(value) > 64 {
-		return apperr.New(apperr.InvalidArgument, "参数 %s 必须是 7 到 64 位的十六进制提交编号：%q", param, value)
+		return apperr.New(apperr.InvalidArgument, "parameter %s must be a 7 to 64 digit hexadecimal commit ID: %q", param, value)
 	}
 	for i := 0; i < len(value); i++ {
 		c := value[i]
 		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
 			continue
 		}
-		return apperr.New(apperr.InvalidArgument, "参数 %s 不是十六进制的提交编号：%q", param, value)
+		return apperr.New(apperr.InvalidArgument, "parameter %s is not a hexadecimal commit ID: %q", param, value)
 	}
 	return nil
 }
@@ -349,22 +349,22 @@ func requireRegisteredClone(set cloneSet) error {
 		return apperr.New(apperr.ExternalUnavailable, "%s", emptyRegisteredCloneDetail)
 	}
 	if set.registered == "" {
-		return apperr.New(apperr.ExternalUnavailable, "登记的克隆打不开：%s", set.unreadablePath(set.registeredPath))
+		return apperr.New(apperr.ExternalUnavailable, "cannot open registered clone: %s", set.unreadablePath(set.registeredPath))
 	}
 	if set.registeredShallow() {
-		return apperr.New(apperr.ExternalUnavailable, "登记的克隆 %s 是浅克隆，历史不完整", set.registered)
+		return apperr.New(apperr.ExternalUnavailable, "registered clone %s is a shallow clone with incomplete history", set.registered)
 	}
 	return nil
 }
 
 func missingCommitError(param, value string, set cloneSet) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "找不到 %s 提交 %s", param, value)
+	fmt.Fprintf(&b, "cannot find %s commit %s", param, value)
 	if len(set.unreadable) > 0 {
-		fmt.Fprintf(&b, "；打不开的克隆：%s", set.unreadableDetails())
+		fmt.Fprintf(&b, "; unreadable clones: %s", set.unreadableDetails())
 	}
 	if len(set.shallow) > 0 {
-		fmt.Fprintf(&b, "；浅克隆未用作备用对象库：%s", strings.Join(set.shallow, "、"))
+		fmt.Fprintf(&b, "; shallow clones not used as alternate object stores: %s", strings.Join(set.shallow, ", "))
 	}
 	return apperr.New(apperr.ExternalUnavailable, "%s", b.String())
 }
@@ -375,7 +375,7 @@ func commitQueryError(parent, limited context.Context, err error, action string)
 	}
 	if parent.Err() == nil && limited != nil && limited.Err() != nil &&
 		errors.Is(context.Cause(limited), context.DeadlineExceeded) {
-		return apperr.Wrap(apperr.ExternalUnavailable, err, "%s超时（%d 秒）", action, int(commitQueryLimit/time.Second))
+		return apperr.Wrap(apperr.ExternalUnavailable, err, "%s timed out (%d seconds)", action, int(commitQueryLimit/time.Second))
 	}
 	if _, ok := apperr.CodeOf(err); ok {
 		return err
@@ -383,5 +383,5 @@ func commitQueryError(parent, limited context.Context, err error, action string)
 	if callerCanceled(parent, err) {
 		return err
 	}
-	return apperr.Wrap(apperr.ExternalUnavailable, err, "%s失败：%v", action, err)
+	return apperr.Wrap(apperr.ExternalUnavailable, err, "%s failed: %v", action, err)
 }

@@ -24,7 +24,7 @@ func (changeRow) TableName() string { return "external_changes" }
 // up to limit. It returns invalid-argument when limit is not positive.
 func (m *module) Changes(tx *gorm.DB, after int64, limit int) ([]Change, error) {
 	if limit <= 0 {
-		return nil, apperr.New(apperr.InvalidArgument, "limit 必须大于零")
+		return nil, apperr.New(apperr.InvalidArgument, "limit must be greater than zero")
 	}
 	var rows []changeRow
 	if err := tx.Where("seq > ?", after).Order("seq ASC").Limit(limit).Find(&rows).Error; err != nil {
@@ -34,7 +34,7 @@ func (m *module) Changes(tx *gorm.DB, after int64, limit int) ([]Change, error) 
 	for i, row := range rows {
 		at, err := parseTimeText(validText(row.At))
 		if err != nil {
-			return nil, apperr.Wrap(apperr.Internal, err, "外部变化 %d 的时间格式不对", row.Seq)
+			return nil, apperr.Wrap(apperr.Internal, err, "external change %d has an invalid time format", row.Seq)
 		}
 		out[i] = Change{
 			Seq:       row.Seq,
@@ -160,11 +160,11 @@ func encodeChangeData(kind string, data any) (string, error) {
 			return "", dataMismatch(kind, data)
 		}
 	default:
-		return "", apperr.New(apperr.Internal, "未知的外部变化种类 %q", kind)
+		return "", apperr.New(apperr.Internal, "unknown external change kind %q", kind)
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
-		return "", apperr.Wrap(apperr.Internal, err, "编码外部变化的数据失败")
+		return "", apperr.Wrap(apperr.Internal, err, "failed to encode external change data")
 	}
 	return string(encoded), nil
 }
@@ -176,5 +176,5 @@ func utcCIFinished(data TargetCIFinishedData) TargetCIFinishedData {
 }
 
 func dataMismatch(kind string, data any) error {
-	return apperr.New(apperr.Internal, "外部变化的种类 %q 与数据类型 %T 对不上", kind, data)
+	return apperr.New(apperr.Internal, "external change kind %q does not match data type %T", kind, data)
 }

@@ -32,13 +32,13 @@ func (e *RateLimited) Error() string {
 	local := clock.Local(e.Until).Format(time.RFC3339)
 	switch {
 	case e.status != 0 && e.message != "":
-		return fmt.Sprintf("GitHub 限流（HTTP %d）：%s，预计 %s 恢复", e.status, e.message, local)
+		return fmt.Sprintf("GitHub rate limited (HTTP %d): %s, expected to recover at %s", e.status, e.message, local)
 	case e.message != "":
-		return fmt.Sprintf("GitHub 限流：%s，预计 %s 恢复", e.message, local)
+		return fmt.Sprintf("GitHub rate limited: %s, expected to recover at %s", e.message, local)
 	case e.status != 0:
-		return fmt.Sprintf("GitHub 限流（HTTP %d），预计 %s 恢复", e.status, local)
+		return fmt.Sprintf("GitHub rate limited (HTTP %d), expected to recover at %s", e.status, local)
 	default:
-		return fmt.Sprintf("GitHub 限流，预计 %s 恢复", local)
+		return fmt.Sprintf("GitHub rate limited, expected to recover at %s", local)
 	}
 }
 

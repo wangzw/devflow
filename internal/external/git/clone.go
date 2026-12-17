@@ -24,12 +24,12 @@ func (r *Runner) Clone(ctx context.Context, dir string) (string, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return "", fmt.Errorf("%w：%s", ErrNotRepo, dir)
+			return "", fmt.Errorf("%w: %s", ErrNotRepo, dir)
 		}
-		return "", fmt.Errorf("无法查看目录 %s：%w", dir, err)
+		return "", fmt.Errorf("cannot inspect directory %s: %w", dir, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("%w：%s 不是目录", ErrNotRepo, dir)
+		return "", fmt.Errorf("%w: %s is not a directory", ErrNotRepo, dir)
 	}
 
 	out, err := r.run(ctx, call{dir: dir, args: []string{"worktree", "list", "--porcelain", "-z"}})
@@ -37,15 +37,15 @@ func (r *Runner) Clone(ctx context.Context, dir string) (string, error) {
 		if exitErr, ok := notRepoExit(err); ok {
 			detail := strings.TrimSpace(exitErr.Stderr)
 			if detail == "" {
-				return "", fmt.Errorf("%w：%s", ErrNotRepo, dir)
+				return "", fmt.Errorf("%w: %s", ErrNotRepo, dir)
 			}
-			return "", fmt.Errorf("%w：%s：%s", ErrNotRepo, dir, detail)
+			return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, detail)
 		}
 		return "", err
 	}
 	path, ok := firstWorktreePath(out)
 	if !ok || path == "" {
-		return "", fmt.Errorf("无法解析 git 返回的克隆路径：%q", string(out))
+		return "", fmt.Errorf("cannot parse clone path returned by git: %q", string(out))
 	}
 	return path, nil
 }
@@ -114,7 +114,7 @@ func (r *Runner) IsShallow(ctx context.Context, dir string) (bool, error) {
 	case "false":
 		return false, nil
 	default:
-		return false, fmt.Errorf("无法解析 git 的浅克隆状态：%q", strings.TrimSpace(string(out)))
+		return false, fmt.Errorf("cannot parse shallow clone state from git: %q", strings.TrimSpace(string(out)))
 	}
 }
 
@@ -125,12 +125,12 @@ func (r *Runner) requireDir(ctx context.Context, dir string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return fmt.Errorf("%w：%s", ErrNotRepo, dir)
+			return fmt.Errorf("%w: %s", ErrNotRepo, dir)
 		}
-		return fmt.Errorf("无法查看目录 %s：%w", dir, err)
+		return fmt.Errorf("cannot inspect directory %s: %w", dir, err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%w：%s 不是目录", ErrNotRepo, dir)
+		return fmt.Errorf("%w: %s is not a directory", ErrNotRepo, dir)
 	}
 	return nil
 }
@@ -170,14 +170,14 @@ func (r *Runner) requireRoot(ctx context.Context, dir string) error {
 		if canonicalPath(trimTrailingNewline(string(topOut))) == dirCanon {
 			return nil
 		}
-		return fmt.Errorf("%w：%s 不是仓库或 worktree 的根", ErrNotRepo, dir)
+		return fmt.Errorf("%w: %s is not the root of a repository or worktree", ErrNotRepo, dir)
 	}
 	if exitErr, ok := notRepoExit(err); ok {
 		return notRepoDetail(dir, exitErr)
 	}
 	var exitErr *ExitError
 	if errors.As(err, &exitErr) && exitErr.Code == 128 && strings.Contains(exitErr.Stderr, "must be run in a work tree") {
-		return fmt.Errorf("%w：%s 不是仓库或 worktree 的根", ErrNotRepo, dir)
+		return fmt.Errorf("%w: %s is not the root of a repository or worktree", ErrNotRepo, dir)
 	}
 	return err
 }
@@ -185,9 +185,9 @@ func (r *Runner) requireRoot(ctx context.Context, dir string) error {
 func notRepoDetail(dir string, exitErr *ExitError) error {
 	detail := strings.TrimSpace(exitErr.Stderr)
 	if detail == "" {
-		return fmt.Errorf("%w：%s", ErrNotRepo, dir)
+		return fmt.Errorf("%w: %s", ErrNotRepo, dir)
 	}
-	return fmt.Errorf("%w：%s：%s", ErrNotRepo, dir, detail)
+	return fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, detail)
 }
 
 func canonicalPath(path string) string {

@@ -243,11 +243,11 @@ func TestRemoteHeads(t *testing.T) {
 	repo := env.Repo("owner/remote-heads")
 	clone := repo.Path()
 
-	if _, err := repo.Git(clone, "checkout", "-q", "-b", "feature/分支"); err != nil {
+	if _, err := repo.Git(clone, "checkout", "-q", "-b", "feature/branch"); err != nil {
 		t.Fatalf("create branch: %v", err)
 	}
 	repo.Commit(clone, map[string]string{"branch.txt": "branch\n"})
-	repo.Push(clone, "feature/分支")
+	repo.Push(clone, "feature/branch")
 	if _, err := repo.Git(clone, "checkout", "-q", "main"); err != nil {
 		t.Fatalf("checkout main: %v", err)
 	}
@@ -273,8 +273,8 @@ func TestRemoteHeadsBreak(t *testing.T) {
 	if !errors.As(err, &exitErr) {
 		t.Fatalf("RemoteHeads error = %v, want *ExitError", err)
 	}
-	if !startsInChinese(err.Error()) {
-		t.Errorf("RemoteHeads error = %q, want a Chinese start", err.Error())
+	if !startsInEnglish(err.Error()) {
+		t.Errorf("RemoteHeads error = %q, want an English start", err.Error())
 	}
 }
 
@@ -456,8 +456,8 @@ func TestFetchTargetInvalidTargets(t *testing.T) {
 			t.Errorf("FetchTarget(%q) succeeded, want error", target)
 			continue
 		}
-		if !startsInChinese(err.Error()) {
-			t.Errorf("FetchTarget(%q) error = %q, want a Chinese start", target, err.Error())
+		if !startsInEnglish(err.Error()) {
+			t.Errorf("FetchTarget(%q) error = %q, want an English start", target, err.Error())
 		}
 		var exitErr *ExitError
 		if errors.As(err, &exitErr) {
@@ -506,8 +506,8 @@ func TestSSHHost(t *testing.T) {
 			t.Errorf("SSHHost(%q) succeeded, want error", host)
 			continue
 		}
-		if !startsInChinese(hostErr.Error()) {
-			t.Errorf("SSHHost(%q) error = %q, want a Chinese start", host, hostErr.Error())
+		if !startsInEnglish(hostErr.Error()) {
+			t.Errorf("SSHHost(%q) error = %q, want an English start", host, hostErr.Error())
 		}
 	}
 	if pathExists(invalidMarker) {
@@ -690,8 +690,8 @@ func TestCredentialMissingFailsFast(t *testing.T) {
 		if elapsed > time.Second {
 			t.Errorf("%s took %v, want within 1s", op.name, elapsed)
 		}
-		if err != nil && !startsInChinese(err.Error()) {
-			t.Errorf("%s error = %q, want a Chinese start", op.name, err.Error())
+		if err != nil && !startsInEnglish(err.Error()) {
+			t.Errorf("%s error = %q, want an English start", op.name, err.Error())
 		}
 	}
 	if !pathExists(marker) {
@@ -881,7 +881,7 @@ func TestFetchTargetArgs(t *testing.T) {
 }
 
 func TestValidateTargetValidNames(t *testing.T) {
-	for _, target := range []string{"main", "feat/branch", "release-1.0", "分支", "a@b", "x_y"} {
+	for _, target := range []string{"main", "feat/branch", "release-1.0", "café", "a@b", "x_y"} {
 		if err := validateTarget(target); err != nil {
 			t.Errorf("validateTarget(%q) = %v, want nil", target, err)
 		}
@@ -944,8 +944,8 @@ func TestFetchTargetSymbolicTarget(t *testing.T) {
 	if err == nil {
 		t.Fatal("FetchTarget succeeded on symbolic origin/main, want error")
 	}
-	if !startsInChinese(err.Error()) {
-		t.Errorf("error = %q, want Chinese start", err.Error())
+	if !startsInEnglish(err.Error()) {
+		t.Errorf("error = %q, want an English start", err.Error())
 	}
 	for _, args := range readArgLog(t, log) {
 		if hasArg(args, "fetch") {
@@ -1089,7 +1089,7 @@ func TestCanceledContextBeforeFilesystemReads(t *testing.T) {
 	t.Setenv("GIT_CEILING_DIRECTORIES", base)
 	missing := filepath.Join(base, "missing")
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cause := errors.New("停止测试")
+	cause := errors.New("stop test")
 	cancel(cause)
 	r := New(Options{})
 	sha := strings.Repeat("a", 40)
@@ -1449,7 +1449,7 @@ func TestSSHHostErrorNamesSSH(t *testing.T) {
 	if err == nil {
 		t.Fatal("SSHHost succeeded, want error")
 	}
-	if strings.Contains(err.Error(), "运行 git 命令失败") || !strings.Contains(err.Error(), "运行 ssh 命令失败") {
+	if strings.Contains(err.Error(), "command git failed") || !strings.Contains(err.Error(), "command ssh failed") {
 		t.Errorf("error = %q, want ssh failure text", err.Error())
 	}
 	if !strings.Contains(err.Error(), "Bad configuration option") {
@@ -1468,7 +1468,7 @@ func TestSSHHostCancelAndTimeout(t *testing.T) {
 		script := writeScript(t, t.TempDir(), "ssh", "#!/bin/sh\nsleep 30 &\nprintf '%s\\n' \"$!\" > \"$DEVFLOW_TEST_PID\"\nwait\n")
 		r := New(Options{SSH: script})
 		ctx, cancel := context.WithCancelCause(context.Background())
-		cause := errors.New("停止测试")
+		cause := errors.New("stop test")
 		done := make(chan error, 1)
 		go func() {
 			_, err := r.SSHHost(ctx, "alias")
@@ -1510,8 +1510,8 @@ func TestSSHHostCancelAndTimeout(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("SSHHost error = %v, want context.DeadlineExceeded", err)
 		}
-		if !strings.Contains(err.Error(), "超时") || !strings.Contains(err.Error(), "ssh") {
-			t.Errorf("SSHHost error = %q, want Chinese ssh timeout", err.Error())
+		if !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "ssh") {
+			t.Errorf("SSHHost error = %q, want an English ssh timeout", err.Error())
 		}
 	})
 }
@@ -1853,7 +1853,7 @@ func TestFetchTargetCancelLeavesNoPackFiles(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "uploadpack-marker")
 		runGit(t, clone, "config", "remote.origin.uploadpack", writeUploadPackWrapper(t, mode, marker))
 		ctx, cancel := context.WithCancelCause(context.Background())
-		cause := errors.New("停止抓取")
+		cause := errors.New("stop fetch")
 		done := make(chan error, 1)
 		go func() {
 			done <- New(Options{}).FetchTarget(ctx, clone, "main")

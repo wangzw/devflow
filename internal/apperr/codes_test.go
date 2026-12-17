@@ -51,21 +51,21 @@ func TestErrorCodeTable(t *testing.T) {
 	t.Parallel()
 
 	if len(errorCodeTable) != 20 {
-		t.Fatalf("错误码表有 %d 项，想要 20 项", len(errorCodeTable))
+		t.Fatalf("error code table has %d entries, want 20", len(errorCodeTable))
 	}
 	for _, row := range errorCodeTable {
 		row := row
 		t.Run(string(row.code), func(t *testing.T) {
 			t.Parallel()
 
-			e := apperr.New(row.code, "说明 %s", row.code)
+			e := apperr.New(row.code, "description %s", row.code)
 			if got := apperr.Status(row.code); got != row.status {
 				t.Errorf("Status(%q) = %d, want %d", row.code, got, row.status)
 			}
 			if got := e.StatusCode(); got != row.status {
 				t.Errorf("StatusCode() = %d, want %d", got, row.status)
 			}
-			wantDetail := "说明 " + string(row.code)
+			wantDetail := "description " + string(row.code)
 			p := apperr.Problem(e)
 			if p.Type != row.problemType {
 				t.Errorf("Problem.Type = %q, want %q", p.Type, row.problemType)
@@ -94,12 +94,12 @@ func TestStatusUnknownCode(t *testing.T) {
 		if got := apperr.Status(code); got != http.StatusInternalServerError {
 			t.Errorf("Status(%q) = %d, want 500", code, got)
 		}
-		e := apperr.New(code, "说明")
+		e := apperr.New(code, "description")
 		if got := e.StatusCode(); got != http.StatusInternalServerError {
 			t.Errorf("StatusCode() = %d, want 500", got)
 		}
 		p := apperr.Problem(e)
-		if p.Type != "urn:devflow:internal" || p.Status != http.StatusInternalServerError || p.Detail != "说明" {
+		if p.Type != "urn:devflow:internal" || p.Status != http.StatusInternalServerError || p.Detail != "description" {
 			t.Errorf("Problem(%q) = %+v, want 500 urn:devflow:internal", code, p)
 		}
 		if got := e.Problem(); got.Type != p.Type || got.Status != p.Status || got.Detail != p.Detail {
@@ -117,8 +117,8 @@ func TestUnknownCodeLogsAndAnswersInternal(t *testing.T) {
 		code   apperr.Code
 		detail string
 	}{
-		{name: "empty", code: apperr.Code(""), detail: "漏写了码"},
-		{name: "unknown", code: apperr.Code("not-in-the-table"), detail: "表外的码"},
+		{name: "empty", code: apperr.Code(""), detail: "missing code"},
+		{name: "unknown", code: apperr.Code("not-in-the-table"), detail: "code outside the table"},
 	}
 	for _, tc := range cases {
 		for _, target := range []string{"Handler", "Fail"} {
@@ -132,27 +132,27 @@ func TestUnknownCodeLogsAndAnswersInternal(t *testing.T) {
 					var afterCalled bool
 					rec, entries, afterCalled = serveFail(t, returned, false)
 					if afterCalled {
-						t.Error("Fail 之后后续处理函数仍被调用")
+						t.Error("later handler still ran after Fail")
 					}
 				}
 				if rec.Code != http.StatusInternalServerError {
-					t.Fatalf("状态码 = %d, want 500；正文 %s", rec.Code, rec.Body.String())
+					t.Fatalf("status code = %d, want 500; body %s", rec.Code, rec.Body.String())
 				}
 				body := decodeProblem(t, rec)
 				if body.Type != "urn:devflow:internal" || body.Status != http.StatusInternalServerError || body.Detail != tc.detail {
-					t.Errorf("应答 = %+v, want 500 urn:devflow:internal detail %q", body, tc.detail)
+					t.Errorf("response = %+v, want 500 urn:devflow:internal detail %q", body, tc.detail)
 				}
 				if len(entries) != 1 {
-					t.Fatalf("日志有 %d 条，想要 1 条：%+v", len(entries), entries)
+					t.Fatalf("got %d log entries, want 1: %+v", len(entries), entries)
 				}
 				if entries[0].Level != "ERROR" {
-					t.Errorf("日志级别 = %q, want ERROR", entries[0].Level)
+					t.Errorf("log level = %q, want ERROR", entries[0].Level)
 				}
 				if !strings.Contains(entries[0].Error, tc.detail) {
-					t.Errorf("日志错误 = %q，缺少 %q", entries[0].Error, tc.detail)
+					t.Errorf("log error = %q, missing %q", entries[0].Error, tc.detail)
 				}
 				if tc.code != "" && !strings.Contains(entries[0].Error, string(tc.code)) {
-					t.Errorf("日志错误 = %q，缺少错误码 %q", entries[0].Error, tc.code)
+					t.Errorf("log error = %q, missing error code %q", entries[0].Error, tc.code)
 				}
 			})
 		}
@@ -178,22 +178,22 @@ func TestResponsesCoverEveryStatus(t *testing.T) {
 	}
 	for status := range wantStatuses {
 		if count[status] != 1 {
-			t.Errorf("Responses 里状态码 %d 有 %d 项，想要 1 项", status, count[status])
+			t.Errorf("Responses has %d entries for status %d, want 1", count[status], status)
 		}
 	}
 	for status, n := range count {
 		if !wantStatuses[status] {
-			t.Errorf("Responses 里有表外状态码 %d（%d 项）", status, n)
+			t.Errorf("Responses has status %d outside the table (%d entries)", status, n)
 		}
 		if n != 1 {
-			t.Errorf("Responses 里状态码 %d 出现 %d 次，想要 1 次", status, n)
+			t.Errorf("Responses repeats status %d %d times, want 1", status, n)
 		}
 	}
 	if badRequest.Status == 0 {
-		t.Fatal("Responses 里没有 400 应答")
+		t.Fatal("Responses has no 400 response")
 	}
 	if badRequest.ProblemType != "urn:devflow:invalid-argument" {
-		t.Errorf("400 应答的 ProblemType = %q, want urn:devflow:invalid-argument", badRequest.ProblemType)
+		t.Errorf("400 response ProblemType = %q, want urn:devflow:invalid-argument", badRequest.ProblemType)
 	}
 }
 
@@ -226,10 +226,10 @@ func TestSpeedRejectsInvalidJSON(t *testing.T) {
 	router.ServeHTTP(rec, req)
 
 	if called {
-		t.Fatal("请求体不合法时调用了处理函数")
+		t.Fatal("handler was called for an invalid request body")
 	}
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("状态码 = %d, want 400；正文 %s", rec.Code, rec.Body.String())
+		t.Fatalf("status code = %d, want 400; body %s", rec.Code, rec.Body.String())
 	}
 	body := decodeProblem(t, rec)
 	if body.Type != "urn:devflow:invalid-argument" {

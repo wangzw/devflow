@@ -36,7 +36,7 @@ func TestCloneLocations(t *testing.T) {
 		t.Errorf("Clone(subdir) = %q, %v; want %q", got, err, want)
 	}
 
-	worktree := repo.Worktree(clone, "feature/分支")
+	worktree := repo.Worktree(clone, "feature/branch")
 	if got, err := r.Clone(ctx, worktree); err != nil || got != want {
 		t.Errorf("Clone(worktree) = %q, %v; want %q", got, err, want)
 	}
@@ -72,8 +72,8 @@ func TestCloneNotRepo(t *testing.T) {
 	missing := filepath.Join(base, "missing")
 	if _, err := r.Clone(ctx, missing); !errors.Is(err, ErrNotRepo) {
 		t.Errorf("Clone(missing) error = %v, want ErrNotRepo", err)
-	} else if !startsInChinese(err.Error()) {
-		t.Errorf("Clone(missing) error = %q, want a Chinese start", err.Error())
+	} else if !startsInEnglish(err.Error()) {
+		t.Errorf("Clone(missing) error = %q, want an English start", err.Error())
 	}
 
 	file := filepath.Join(base, "file.txt")
@@ -97,7 +97,7 @@ func TestCloneNotRepo(t *testing.T) {
 	}
 
 	canceled, cancel := context.WithCancelCause(ctx)
-	cause := errors.New("停止测试")
+	cause := errors.New("stop test")
 	cancel(cause)
 	if _, err := r.Clone(canceled, missing); !errors.Is(err, cause) {
 		t.Errorf("Clone(canceled, missing) error = %v, want cause wrapped", err)

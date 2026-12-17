@@ -57,13 +57,13 @@ type registerJob struct {
 // registered clone, and updates an already registered repository by repo ID.
 func (m *module) Register(ctx context.Context, path, target string) (Project, error) {
 	if !filepath.IsAbs(path) {
-		return Project{}, apperr.New(apperr.InvalidArgument, "路径必须是绝对路径：%s", path)
+		return Project{}, apperr.New(apperr.InvalidArgument, "path must be absolute: %s", path)
 	}
 	if err := m.gh.Authenticate(ctx); err != nil {
 		if callerCanceled(ctx, err) {
 			return Project{}, err
 		}
-		return Project{}, apperr.Wrap(apperr.ExternalUnavailable, err, "取得 GitHub 的登录凭据失败：%v", err)
+		return Project{}, apperr.Wrap(apperr.ExternalUnavailable, err, "failed to get GitHub login credentials: %v", err)
 	}
 
 	inspected, err := m.inspectClone(ctx, path)
@@ -77,14 +77,14 @@ func (m *module) Register(ctx context.Context, path, target string) (Project, er
 	}
 	repoHost, err := cloneURLHost(repo.CloneURL)
 	if err != nil {
-		return Project{}, apperr.Wrap(apperr.ExternalUnavailable, err, "GitHub 返回的仓库地址无效：%s", repo.CloneURL)
+		return Project{}, apperr.Wrap(apperr.ExternalUnavailable, err, "GitHub returned an invalid repository URL: %s", repo.CloneURL)
 	}
 	matches, err := originMatchesHost(ctx, m.clock, m.git, origin, repoHost)
 	if err != nil {
 		return Project{}, err
 	}
 	if !matches {
-		return Project{}, apperr.New(apperr.InvalidArgument, "origin 的主机与 GitHub 上的仓库地址 %s 不一致：%s", repo.CloneURL, originLabel(origin))
+		return Project{}, apperr.New(apperr.InvalidArgument, "origin host does not match the GitHub repository URL %s: %s", repo.CloneURL, originLabel(origin))
 	}
 
 	existing, found, err := m.projectByRepoID(m.db, repo.ID)
@@ -225,7 +225,7 @@ func (m *module) resolveNameConflicts(ctx context.Context, repoID int64, fullNam
 }
 
 func unresolvedNameError() error {
-	return apperr.New(apperr.ExternalUnavailable, "GitHub 给出的仓库名字前后不一致，稍后再试")
+	return apperr.New(apperr.ExternalUnavailable, "GitHub returned inconsistent repository names; try again later")
 }
 
 func (m *module) githubRepositoryByID(ctx context.Context, repoID int64) (repositoryInfo, bool, error) {
@@ -237,14 +237,14 @@ func (m *module) githubRepositoryByID(ctx context.Context, repoID int64) (reposi
 		if errors.Is(err, github.ErrNotFound) {
 			return repositoryInfo{}, false, nil
 		}
-		return repositoryInfo{}, false, githubUnavailable(err, "按编号 %d 读取 GitHub 上的仓库失败", repoID)
+		return repositoryInfo{}, false, githubUnavailable(err, "failed to read GitHub repository by ID %d", repoID)
 	}
 	var repo repositoryInfo
 	if err := json.Unmarshal(page.Body, &repo); err != nil {
-		return repositoryInfo{}, false, apperr.Wrap(apperr.ExternalUnavailable, err, "无法解析 GitHub 返回的仓库编号 %d 信息", repoID)
+		return repositoryInfo{}, false, apperr.Wrap(apperr.ExternalUnavailable, err, "cannot parse GitHub repository ID %d information", repoID)
 	}
 	if repo.ID != repoID || !validProjectName(repo.FullName) {
-		return repositoryInfo{}, false, apperr.New(apperr.ExternalUnavailable, "GitHub 返回的仓库编号 %d 信息不完整", repoID)
+		return repositoryInfo{}, false, apperr.New(apperr.ExternalUnavailable, "GitHub repository ID %d information is incomplete", repoID)
 	}
 	return repo, true, nil
 }
@@ -256,16 +256,16 @@ func (m *module) githubRepository(ctx context.Context, name string) (repositoryI
 			return repositoryInfo{}, err
 		}
 		if errors.Is(err, github.ErrNotFound) {
-			return repositoryInfo{}, apperr.Wrap(apperr.InvalidArgument, err, "GitHub 上看不到仓库 %s：可能仓库不存在，也可能是 gh 的登录没有权限", name)
+			return repositoryInfo{}, apperr.Wrap(apperr.InvalidArgument, err, "repository %s is not visible on GitHub: the repository may not exist, or the gh login lacks permission", name)
 		}
-		return repositoryInfo{}, githubUnavailable(err, "读取 GitHub 上的仓库 %s 失败", name)
+		return repositoryInfo{}, githubUnavailable(err, "failed to read GitHub repository %s", name)
 	}
 	var repo repositoryInfo
 	if err := json.Unmarshal(page.Body, &repo); err != nil {
-		return repositoryInfo{}, apperr.Wrap(apperr.ExternalUnavailable, err, "无法解析 GitHub 返回的仓库 %s 信息", name)
+		return repositoryInfo{}, apperr.Wrap(apperr.ExternalUnavailable, err, "cannot parse GitHub repository %s information", name)
 	}
 	if repo.ID <= 0 || !validProjectName(repo.FullName) {
-		return repositoryInfo{}, apperr.New(apperr.ExternalUnavailable, "GitHub 返回的仓库 %s 信息不完整", name)
+		return repositoryInfo{}, apperr.New(apperr.ExternalUnavailable, "GitHub repository %s information is incomplete", name)
 	}
 	return repo, nil
 }
@@ -283,14 +283,14 @@ func (m *module) githubBranchTip(ctx context.Context, name, branch string) (stri
 		if errors.Is(err, github.ErrNotFound) {
 			return "", false, err, nil
 		}
-		return "", false, nil, githubUnavailable(err, "读取仓库 %s 的分支 %s 失败", name, branch)
+		return "", false, nil, githubUnavailable(err, "failed to read repository %s branch %s", name, branch)
 	}
 	var ref branchRef
 	if err := json.Unmarshal(page.Body, &ref); err != nil {
-		return "", false, nil, apperr.Wrap(apperr.ExternalUnavailable, err, "无法解析 GitHub 返回的分支 %s 信息", branch)
+		return "", false, nil, apperr.Wrap(apperr.ExternalUnavailable, err, "cannot parse GitHub branch %s information", branch)
 	}
 	if ref.Object.SHA == "" {
-		return "", false, nil, apperr.New(apperr.ExternalUnavailable, "GitHub 返回的分支 %s 信息不完整", branch)
+		return "", false, nil, apperr.New(apperr.ExternalUnavailable, "GitHub branch %s information is incomplete", branch)
 	}
 	return ref.Object.SHA, true, nil, nil
 }
@@ -301,7 +301,7 @@ func (m *module) confirmClone(ctx context.Context, clone string) error {
 		return locateGitError(ctx, err)
 	}
 	if shallow {
-		return apperr.New(apperr.InvalidArgument, "克隆 %s 是浅克隆，历史不完整", clone)
+		return apperr.New(apperr.InvalidArgument, "clone %s is a shallow clone with incomplete history", clone)
 	}
 
 	limited, cancel := withLimit(ctx, m.clock, lsRemoteLimit)
@@ -311,9 +311,9 @@ func (m *module) confirmClone(ctx context.Context, clone string) error {
 			return err
 		}
 		if limited.Err() != nil && errors.Is(err, context.Cause(limited)) {
-			return apperr.Wrap(apperr.ExternalUnavailable, err, "在克隆 %s 里执行 git ls-remote 超时（%s）", clone, lsRemoteLimit)
+			return apperr.Wrap(apperr.ExternalUnavailable, err, "git ls-remote in clone %s timed out (%s)", clone, limitText(lsRemoteLimit))
 		}
-		return apperr.Wrap(apperr.ExternalUnavailable, err, "在克隆 %s 里执行 git ls-remote 失败：%v", clone, err)
+		return apperr.Wrap(apperr.ExternalUnavailable, err, "git ls-remote in clone %s failed: %v", clone, err)
 	}
 	return nil
 }
@@ -493,14 +493,14 @@ func cloneURLHost(raw string) (string, error) {
 	}
 	host := parsed.Hostname()
 	if host == "" {
-		return "", errors.New("地址缺少主机")
+		return "", errors.New("address is missing a host")
 	}
 	return host, nil
 }
 
 func githubUnavailable(err error, format string, args ...any) error {
 	detail := fmt.Sprintf(format, args...)
-	return apperr.Wrap(apperr.ExternalUnavailable, err, "%s：%v", detail, err)
+	return apperr.Wrap(apperr.ExternalUnavailable, err, "%s: %v", detail, err)
 }
 
 func callerCanceled(ctx context.Context, err error) bool {
@@ -519,14 +519,14 @@ func missingBranchError(repoName, branch string, explicit, fromExisting bool, ca
 	}
 	switch {
 	case fromExisting:
-		return wrap("仓库 %s 上原来登记的目标分支 %q 已经不存在，请指定目标分支", repoName, branch)
+		return wrap("repository %s: previously registered target branch %q no longer exists; specify a target branch", repoName, branch)
 	case explicit:
 		if !validBranchName(branch) {
-			return wrap("仓库 %s 上没有目标分支 %q（分支名不合法）", repoName, branch)
+			return wrap("repository %s has no target branch %q (invalid branch name)", repoName, branch)
 		}
-		return wrap("仓库 %s 上没有目标分支 %q", repoName, branch)
+		return wrap("repository %s has no target branch %q", repoName, branch)
 	default:
-		return wrap("仓库 %s 上没有默认分支 %q；仓库可能还没有提交，请先推送一个提交", repoName, branch)
+		return wrap("repository %s has no default branch %q; the repository may have no commits yet, push a commit first", repoName, branch)
 	}
 }
 

@@ -19,7 +19,7 @@ import (
 )
 
 // ErrAuth reports that GitHub login credentials could not be obtained or were rejected.
-var ErrAuth = errors.New("GitHub 登录问题")
+var ErrAuth = errors.New("GitHub login problem")
 
 const (
 	defaultGHCommand    = "gh"
@@ -27,7 +27,7 @@ const (
 	authWaitDelay       = 100 * time.Millisecond
 	maxGHOutputBytes    = 64 << 10
 	maxErrorRunes       = 500
-	redactedPlaceholder = "[已隐藏]"
+	redactedPlaceholder = "[masked]"
 )
 
 type credentials struct {
@@ -56,7 +56,7 @@ func (c *credentials) refresh(ctx context.Context) (bool, error) {
 
 func (c *credentials) refreshWith(ctx context.Context, onChange func()) (bool, error) {
 	if ctx.Err() != nil {
-		return false, fmt.Errorf("取得 GitHub 登录凭据时调用方先结束：%w", context.Cause(ctx))
+		return false, fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", context.Cause(ctx))
 	}
 
 	timer := c.clk.After(authTimeout)
@@ -80,7 +80,7 @@ func (c *credentials) refreshWith(ctx context.Context, onChange func()) (bool, e
 	cmd.WaitDelay = authWaitDelay
 
 	if err := cmd.Start(); err != nil {
-		return false, c.failure(stdout.String(), stderr.String(), "无法执行 %s：%v", c.gh, err)
+		return false, c.failure(stdout.String(), stderr.String(), "cannot run %s: %v", c.gh, err)
 	}
 
 	result := make(chan error, 1)
@@ -93,24 +93,24 @@ func (c *credentials) refreshWith(ctx context.Context, onChange func()) (bool, e
 	select {
 	case err := <-result:
 		if err != nil && !waitDelaySuccess(cmd, err) {
-			return false, c.failure(stdout.String(), stderr.String(), "运行 %s auth token 失败：%v", c.gh, err)
+			return false, c.failure(stdout.String(), stderr.String(), "%s auth token failed: %v", c.gh, err)
 		}
 	case <-timer:
 		killProcessGroup(cmd)
 		<-finished
-		return false, c.failure(stdout.String(), stderr.String(), "运行 %s auth token 超时（%g 秒）", c.gh, authTimeout.Seconds())
+		return false, c.failure(stdout.String(), stderr.String(), "%s auth token timed out (%g seconds)", c.gh, authTimeout.Seconds())
 	case <-ctx.Done():
 		killProcessGroup(cmd)
 		<-finished
-		return false, fmt.Errorf("取得 GitHub 登录凭据时调用方先结束：%w", context.Cause(ctx))
+		return false, fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", context.Cause(ctx))
 	}
 
 	tok := strings.TrimSpace(stdout.String())
 	if tok == "" {
-		return false, c.failure(stdout.String(), stderr.String(), "运行 %s auth token 没有输出", c.gh)
+		return false, c.failure(stdout.String(), stderr.String(), "%s auth token produced no output", c.gh)
 	}
 	if !validCredential(tok) {
-		return false, c.failure(stdout.String(), stderr.String(), "运行 %s auth token 的输出不是一个凭据", c.gh)
+		return false, c.failure(stdout.String(), stderr.String(), "%s auth token output is not a credential", c.gh)
 	}
 
 	c.mu.Lock()
@@ -134,9 +134,9 @@ func (c *credentials) failure(stdout, stderr, format string, args ...any) error 
 	secrets := outputSecrets(stdout)
 	reason := c.scrub(fmt.Sprintf(format, args...), secrets...)
 	if detail := c.scrub(strings.TrimSpace(stderr), secrets...); detail != "" {
-		reason += "：" + truncateErrorText(detail)
+		reason += ": " + truncateErrorText(detail)
 	}
-	return fmt.Errorf("%w：取不到 GitHub 的登录凭据：%s", ErrAuth, reason)
+	return fmt.Errorf("%w: cannot get GitHub login credentials: %s", ErrAuth, reason)
 }
 
 func outputSecrets(stdout string) []string {

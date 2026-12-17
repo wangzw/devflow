@@ -271,7 +271,7 @@ func TestCredentialsRefreshFailures(t *testing.T) {
 			if !errors.Is(err, ErrAuth) {
 				t.Fatalf("error %v does not wrap ErrAuth", err)
 			}
-			if !strings.HasPrefix(err.Error(), "GitHub 登录问题") {
+			if !strings.HasPrefix(err.Error(), "GitHub login problem") {
 				t.Errorf("error %q does not start with the GitHub login problem", err)
 			}
 			if tc.detail != "" && !strings.Contains(err.Error(), tc.detail) {
@@ -305,7 +305,7 @@ func TestCredentialsInvalidOutput(t *testing.T) {
 	if !errors.Is(err, ErrAuth) {
 		t.Fatalf("error %v does not wrap ErrAuth", err)
 	}
-	for _, want := range []string{"GitHub 登录问题", "不是一个凭据"} {
+	for _, want := range []string{"GitHub login problem", "is not a credential"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -329,7 +329,7 @@ func TestCredentialsMultilineFailureScrubsEveryLine(t *testing.T) {
 	if !errors.Is(err, ErrAuth) {
 		t.Fatalf("refresh error = %v, want ErrAuth", err)
 	}
-	if !strings.Contains(err.Error(), redactedPlaceholder) {
+	if !strings.Contains(err.Error(), "[masked]") {
 		t.Errorf("error %q does not contain the redaction placeholder", err)
 	}
 	credentialsAssertNoSecrets(t, err.Error(), "wrapper: notice", credentialsLeakedToken)
@@ -362,10 +362,10 @@ func TestCredentialsTimeout(t *testing.T) {
 	if !errors.Is(err, ErrAuth) {
 		t.Fatalf("error %v does not wrap ErrAuth", err)
 	}
-	if !strings.HasPrefix(err.Error(), "GitHub 登录问题") {
+	if !strings.HasPrefix(err.Error(), "GitHub login problem") {
 		t.Errorf("error %q does not start with the GitHub login problem", err)
 	}
-	for _, want := range []string{"超时", "timeout stderr"} {
+	for _, want := range []string{"timed out", "timeout stderr"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -407,7 +407,7 @@ func TestCredentialsDetachedProcessTimeout(t *testing.T) {
 	if err == nil || !errors.Is(err, ErrAuth) {
 		t.Fatalf("refresh error = %v, want ErrAuth", err)
 	}
-	if !strings.Contains(err.Error(), "超时") {
+	if !strings.Contains(err.Error(), "timed out") {
 		t.Errorf("error %q does not mention timeout", err)
 	}
 	if credentialsProcessGone(childPID) {
@@ -715,7 +715,7 @@ func TestCredentialsBoundedOutput(t *testing.T) {
 		if !errors.Is(err, ErrAuth) {
 			t.Fatalf("error = %v, want ErrAuth", err)
 		}
-		if !strings.Contains(err.Error(), redactedPlaceholder) {
+		if !strings.Contains(err.Error(), "[masked]") {
 			t.Errorf("error %q lacks the redaction placeholder", err)
 		}
 		credentialsAssertNoSecrets(t, err.Error(), credentialsLeakedToken, "leaked-to")

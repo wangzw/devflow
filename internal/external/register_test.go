@@ -216,7 +216,7 @@ func TestRegisterSSHAlias(t *testing.T) {
 		clone := repo.Path()
 		originSetURL(t, repo, clone, "git@gitlab-alias:example/not-github.git")
 		appErr := registerAssertFailure(t, f, clone, "", apperr.InvalidArgument)
-		if !strings.Contains(appErr.Detail, "不一致") {
+		if !strings.Contains(appErr.Detail, "host does not match") {
 			t.Errorf("detail = %q, want host mismatch", appErr.Detail)
 		}
 	})
@@ -364,7 +364,7 @@ func TestRegisterValidationFailures(t *testing.T) {
 		f := newFixture(t)
 		shallow := registerShallowClone(t, f, "example/shallow")
 		appErr := registerAssertFailure(t, f, shallow, "", apperr.InvalidArgument)
-		if !strings.Contains(appErr.Detail, "浅克隆") {
+		if !strings.Contains(appErr.Detail, "shallow clone") {
 			t.Errorf("detail = %q, want shallow clone reason", appErr.Detail)
 		}
 	})
@@ -393,7 +393,7 @@ func TestRegisterValidationFailures(t *testing.T) {
 		f := newFixture(t)
 		repo := f.Env.Repo("example/missing")
 		appErr := registerAssertFailure(t, f, repo.Path(), "", apperr.InvalidArgument)
-		for _, want := range []string{"不存在", "权限", "gh"} {
+		for _, want := range []string{"may not exist", "permission", "gh"} {
 			if !strings.Contains(appErr.Detail, want) {
 				t.Errorf("detail = %q, want mention of %q", appErr.Detail, want)
 			}
@@ -434,7 +434,7 @@ func TestRegisterValidationFailures(t *testing.T) {
 		}
 		registerSetHeads(f, "example/app", func() map[string]string { return map[string]string{} })
 		appErr := registerAssertFailure(t, f, repo.Path(), "", apperr.InvalidArgument)
-		if !strings.Contains(appErr.Detail, "指定目标分支") {
+		if !strings.Contains(appErr.Detail, "specify a target branch") {
 			t.Errorf("detail = %q, want request to specify target", appErr.Detail)
 		}
 	})
@@ -662,7 +662,7 @@ func TestRegisterNameConflicts(t *testing.T) {
 // conflict paths return external-unavailable with the retry hint and leave the
 // database unchanged.
 func TestRegisterNameConflictUnavailable(t *testing.T) {
-	const detail = "GitHub 给出的仓库名字前后不一致，稍后再试"
+	const detail = "GitHub returned inconsistent repository names; try again later"
 
 	t.Run("occupant keeps its name", func(t *testing.T) {
 		f := newFixture(t)
@@ -843,7 +843,7 @@ func TestRegisterEmptyRepository(t *testing.T) {
 	repo := f.Repo("example/empty")
 	registerSetHeads(f, "example/empty", func() map[string]string { return map[string]string{} })
 	appErr := registerAssertFailure(t, f, repo.Path(), "", apperr.InvalidArgument)
-	for _, want := range []string{"没有提交", "推送"} {
+	for _, want := range []string{"no commits", "push"} {
 		if !strings.Contains(appErr.Detail, want) {
 			t.Errorf("detail = %q, want mention of %q", appErr.Detail, want)
 		}
@@ -963,7 +963,7 @@ func TestRegisterGitHubFailures(t *testing.T) {
 		repo := f.Repo("example/app")
 		f.GitHub.Fail(fakegithub.Fault{Kind: "rate-limit", RetryAfter: time.Minute})
 		appErr := registerAssertFailure(t, f, repo.Path(), "", apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "限流") {
+		if !strings.Contains(appErr.Detail, "rate limit") {
 			t.Errorf("detail = %q, want rate-limit reason", appErr.Detail)
 		}
 	})
@@ -1969,8 +1969,8 @@ exec %s "$@"
 	select {
 	case err := <-result:
 		appErr := registerRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "超时") {
-			t.Errorf("detail = %q, want timeout reason", appErr.Detail)
+		if !strings.HasSuffix(appErr.Detail, "timed out (30 seconds)") {
+			t.Errorf("detail = %q, want suffix %q", appErr.Detail, "timed out (30 seconds)")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Register did not return after ls-remote deadline")
@@ -2012,7 +2012,7 @@ func TestRegisterCredentialsNotLeaked(t *testing.T) {
 func TestRegisterBranchValidation(t *testing.T) {
 	t.Parallel()
 
-	valid := []string{"main", "feature/x", "release-1.2", "@", "a#b", "a%2Fb", "中文"}
+	valid := []string{"main", "feature/x", "release-1.2", "@", "a#b", "a%2Fb", "café"}
 	invalid := []string{
 		"", "HEAD", "-bad", "bad..name", "bad name", "bad~1", "bad^1", "bad:1",
 		"bad?1", "bad*1", "bad[1", `bad\1`, ".hidden", "dir/.hidden", "dir/.lock",

@@ -855,7 +855,7 @@ func TestClientDoesNotFollowCrossHostRedirects(t *testing.T) {
 			if !errors.Is(err, ErrUnavailable) {
 				t.Errorf("error %v does not wrap ErrUnavailable", err)
 			}
-			for _, want := range []string{"/start", fmt.Sprintf("HTTP %d", status), "其他主机", "localhost"} {
+			for _, want := range []string{"/start", fmt.Sprintf("HTTP %d", status), "another host", "localhost"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not contain %q", err, want)
 				}
@@ -913,7 +913,7 @@ func TestClientNoCredentialSendsNoRequest(t *testing.T) {
 	if !errors.Is(err, ErrAuth) {
 		t.Errorf("error %v does not wrap ErrAuth", err)
 	}
-	for _, want := range []string{"GitHub 登录问题", "取不到 GitHub 的登录凭据", "/repos/acme/repo"} {
+	for _, want := range []string{"GitHub login problem", "cannot get GitHub login credentials", "/repos/acme/repo"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -982,7 +982,7 @@ func TestClientRejectsOtherHostWithoutSending(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Get %s succeeded, want error", target)
 		}
-		if !strings.Contains(err.Error(), "主机或协议") {
+		if !strings.Contains(err.Error(), "host or scheme") {
 			t.Errorf("error for %s = %q, want host or scheme mismatch", target, err)
 		}
 		credentialsAssertNoSecrets(t, err.Error(), clientTestToken)
@@ -1045,7 +1045,7 @@ func TestClientPauseResumeAndLogs(t *testing.T) {
 	if !pausedRL.Until.Equal(wantUntil) {
 		t.Errorf("paused Until = %v, want %v", pausedRL.Until, wantUntil)
 	}
-	for _, want := range []string{"/repos/acme/repo", "限流", clock.Local(wantUntil).Format(time.RFC3339)} {
+	for _, want := range []string{"/repos/acme/repo", "rate limit", clock.Local(wantUntil).Format(time.RFC3339)} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("paused error = %q, want %q", err, want)
 		}
@@ -1533,7 +1533,7 @@ func TestClientHTTP2RecoversFromSilentConnectionLoss(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("second Get did not time out")
 	}
-	if secondErr == nil || !errors.Is(secondErr, ErrUnavailable) || !strings.Contains(secondErr.Error(), "超时") {
+	if secondErr == nil || !errors.Is(secondErr, ErrUnavailable) || !strings.Contains(secondErr.Error(), "timed out") {
 		t.Fatalf("second Get error = %v, want timeout ErrUnavailable", secondErr)
 	}
 	select {
@@ -1643,7 +1643,7 @@ func TestClientHTTP2TimeoutKeepsOtherRequest(t *testing.T) {
 	clk.Advance(time.Second)
 	select {
 	case err := <-slowResult:
-		if err == nil || !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "超时") {
+		if err == nil || !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("slow Get error = %v, want timeout ErrUnavailable", err)
 		}
 	case <-time.After(5 * time.Second):
@@ -1997,7 +1997,7 @@ func TestClientUnauthorizedProbeReleasedWithoutResponse(t *testing.T) {
 					if !errors.Is(err, context.Canceled) || errors.Is(err, ErrAuth) {
 						t.Fatalf("canceled probe error = %v, want context.Canceled only", err)
 					}
-				} else if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "超时") {
+				} else if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "timed out") {
 					t.Fatalf("timed out probe error = %v, want timeout ErrUnavailable", err)
 				}
 			case <-time.After(5 * time.Second):
@@ -2030,7 +2030,7 @@ func TestClientUnauthorizedProbeNonAcceptedStatusKeepsBlock(t *testing.T) {
 		wantErr   error
 		wantExtra string
 	}{
-		{name: "forbidden", status: http.StatusForbidden, message: "Maximum number of login attempts exceeded", wantErr: ErrAuth, wantExtra: "没有权限"},
+		{name: "forbidden", status: http.StatusForbidden, message: "Maximum number of login attempts exceeded", wantErr: ErrAuth, wantExtra: "permission denied"},
 		{name: "server error", status: http.StatusBadGateway, message: "Bad Gateway", wantErr: ErrUnavailable, wantExtra: "HTTP 502"},
 	}
 	for _, tc := range cases {
@@ -2586,12 +2586,12 @@ func TestClientSanitizesCredentialEchoes(t *testing.T) {
 		}
 		credentialsAssertNoSecrets(t, err.Error(), clientTestToken)
 		credentialsAssertNoSecrets(t, logs.String(), clientTestToken)
-		if !strings.Contains(err.Error(), redactedPlaceholder) {
+		if !strings.Contains(err.Error(), "[masked]") {
 			t.Errorf("error %q does not contain the redaction placeholder", err)
 		}
 		records := clientTestLogRecords(t, logs)
 		failure := clientTestFindReadLog(t, records, "WARN", "/repos/acme/repo", http.StatusInternalServerError)
-		if failure["error"] == nil || !strings.Contains(fmt.Sprint(failure["error"]), redactedPlaceholder) {
+		if failure["error"] == nil || !strings.Contains(fmt.Sprint(failure["error"]), "[masked]") {
 			t.Errorf("log error = %v, want redaction placeholder", failure["error"])
 		}
 	})
@@ -2618,12 +2618,12 @@ func TestClientSanitizesCredentialEchoes(t *testing.T) {
 		}
 		credentialsAssertNoSecrets(t, err.Error(), clientTestToken)
 		credentialsAssertNoSecrets(t, logs.String(), clientTestToken)
-		if !strings.Contains(err.Error(), redactedPlaceholder) {
+		if !strings.Contains(err.Error(), "[masked]") {
 			t.Errorf("error %q does not contain the redaction placeholder", err)
 		}
 		records := clientTestLogRecords(t, logs)
 		failure := clientTestFindReadLog(t, records, "WARN", "/repos/acme/repo", 0)
-		if failure["error"] == nil || !strings.Contains(fmt.Sprint(failure["error"]), redactedPlaceholder) {
+		if failure["error"] == nil || !strings.Contains(fmt.Sprint(failure["error"]), "[masked]") {
 			t.Errorf("log error = %v, want redaction placeholder", failure["error"])
 		}
 	})

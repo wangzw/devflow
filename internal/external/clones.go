@@ -20,7 +20,7 @@ import (
 const cloneReadLimit = 30 * time.Second
 
 func emptyRegisteredCloneError() error {
-	return apperr.New(apperr.Internal, "登记的克隆已经属于另一个项目，请用新路径重新登记")
+	return apperr.New(apperr.Internal, "the registered clone already belongs to another project; register it again with a new path")
 }
 
 func (m *module) registerClonePart() {
@@ -33,7 +33,7 @@ func (m *module) registerClonePart() {
 
 func (m *module) readClonePart(ctx context.Context, in roundInput) (apply, error) {
 	if in.Clone == "" {
-		return nil, readFailed("本地分支和 worktree", emptyRegisteredCloneError())
+		return nil, readFailed("local branches and worktrees", emptyRegisteredCloneError())
 	}
 
 	var heads []seenHead
@@ -43,15 +43,15 @@ func (m *module) readClonePart(ctx context.Context, in roundInput) (apply, error
 	for _, row := range in.Clones {
 		gone, checkout, err := cloneDirectoryGone(row.Path)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("无法查看克隆 %s：%w", row.Path, err))
+			failures = append(failures, fmt.Errorf("cannot inspect clone %s: %w", row.Path, err))
 			continue
 		}
 		if gone {
 			if row.ByUser {
 				if checkout != "" {
-					failures = append(failures, fmt.Errorf("克隆 %s 的检出目录 %s 已经不在", row.Path, checkout))
+					failures = append(failures, fmt.Errorf("clone %s checkout directory %s no longer exists", row.Path, checkout))
 				} else {
-					failures = append(failures, fmt.Errorf("克隆 %s 的目录不存在", row.Path))
+					failures = append(failures, fmt.Errorf("clone %s directory does not exist", row.Path))
 				}
 			} else {
 				if checkout != "" {
@@ -73,7 +73,7 @@ func (m *module) readClonePart(ctx context.Context, in roundInput) (apply, error
 		worktrees = append(worktrees, cloneWorktrees...)
 	}
 	if len(failures) > 0 {
-		return nil, readFailed("本地分支和 worktree", failures)
+		return nil, readFailed("local branches and worktrees", failures)
 	}
 
 	return func(w *snapshotWriter) error {
@@ -81,7 +81,7 @@ func (m *module) readClonePart(ctx context.Context, in roundInput) (apply, error
 		for _, path := range missingSession {
 			gone, _, err := cloneDirectoryGone(path)
 			if err != nil {
-				return fmt.Errorf("无法查看克隆 %s：%w", path, err)
+				return fmt.Errorf("cannot inspect clone %s: %w", path, err)
 			}
 			if gone {
 				stillMissing = append(stillMissing, path)
@@ -115,16 +115,16 @@ func (m *module) readClone(ctx context.Context, path string) ([]seenHead, []Work
 	refs, err := m.git.LocalHeads(limited, path)
 	if err != nil {
 		if limitTimedOut(ctx, limited) {
-			return nil, nil, fmt.Errorf("读取克隆 %s 超时（%s）", path, limitText(cloneReadLimit))
+			return nil, nil, fmt.Errorf("reading clone %s timed out (%s)", path, limitText(cloneReadLimit))
 		}
-		return nil, nil, fmt.Errorf("读取克隆 %s 失败：%w", path, err)
+		return nil, nil, fmt.Errorf("reading clone %s failed: %w", path, err)
 	}
 	rawWorktrees, err := m.git.Worktrees(limited, path)
 	if err != nil {
 		if limitTimedOut(ctx, limited) {
-			return nil, nil, fmt.Errorf("读取克隆 %s 超时（%s）", path, limitText(cloneReadLimit))
+			return nil, nil, fmt.Errorf("reading clone %s timed out (%s)", path, limitText(cloneReadLimit))
 		}
-		return nil, nil, fmt.Errorf("读取克隆 %s 的 worktree 失败：%w", path, err)
+		return nil, nil, fmt.Errorf("reading clone %s worktrees failed: %w", path, err)
 	}
 
 	heads := make([]seenHead, 0, len(refs))
@@ -236,7 +236,7 @@ func (e cloneFailures) Error() string {
 	for i, err := range e {
 		parts[i] = err.Error()
 	}
-	return strings.Join(parts, "；")
+	return strings.Join(parts, "; ")
 }
 
 func (e cloneFailures) Unwrap() []error {

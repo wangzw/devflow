@@ -59,7 +59,7 @@ func (e *readError) Error() string {
 	if e == nil {
 		return "<nil>"
 	}
-	return "读不到 " + e.What + "：" + e.Reason
+	return "cannot read " + e.What + ": " + e.Reason
 }
 
 func (e *readError) Unwrap() error {
@@ -1291,7 +1291,7 @@ func encodePositions(positions map[string]string) (string, error) {
 func positionSource(key string) (Source, error) {
 	part, rest, ok := strings.Cut(key, ".")
 	if !ok || part == "" || rest == "" {
-		return "", apperr.New(apperr.InvalidArgument, "位置的键 %q 必须以部件名和点开头", key)
+		return "", apperr.New(apperr.InvalidArgument, "position key %q must start with a part name and a dot", key)
 	}
 	switch part {
 	case "issues", "comments", "pulls", "ci":
@@ -1301,7 +1301,7 @@ func positionSource(key string) (Source, error) {
 	case "clone":
 		return SourceClone, nil
 	default:
-		return "", apperr.New(apperr.InvalidArgument, "位置的键 %q 开头不是已知的部件名", key)
+		return "", apperr.New(apperr.InvalidArgument, "position key %q does not start with a known part name", key)
 	}
 }
 

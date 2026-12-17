@@ -352,8 +352,8 @@ func TestModulePlaceholders(t *testing.T) {
 			t.Errorf("%s error = %v, want *apperr.Error", tc.name, err)
 			continue
 		}
-		if !strings.Contains(appErr.Detail, tc.name) || !strings.Contains(appErr.Detail, "还没有实现") {
-			t.Errorf("%s detail = %q, want method name and 还没有实现", tc.name, appErr.Detail)
+		if !strings.Contains(appErr.Detail, tc.name) || !strings.Contains(appErr.Detail, "not implemented yet") {
+			t.Errorf("%s detail = %q, want method name and not implemented yet", tc.name, appErr.Detail)
 		}
 	}
 

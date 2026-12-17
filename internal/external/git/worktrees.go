@@ -55,11 +55,11 @@ func (r *Runner) LocalHeads(ctx context.Context, dir string) ([]Ref, error) {
 		}
 		refname, commit, ok := strings.Cut(line, "\x00")
 		if !ok {
-			return nil, fmt.Errorf("无法解析 git 返回的分支：%q", line)
+			return nil, fmt.Errorf("cannot parse branch returned by git: %q", line)
 		}
 		name, ok := strings.CutPrefix(refname, "refs/heads/")
 		if !ok {
-			return nil, fmt.Errorf("无法解析 git 返回的分支：%q", refname)
+			return nil, fmt.Errorf("cannot parse branch returned by git: %q", refname)
 		}
 		refs = append(refs, Ref{Name: name, Commit: commit})
 	}
@@ -129,7 +129,7 @@ func parseWorktrees(out []byte) ([]parsedWorktree, error) {
 			continue
 		}
 		if !started {
-			return nil, fmt.Errorf("无法解析 git 返回的 worktree 列表：%q", token)
+			return nil, fmt.Errorf("cannot parse worktree list returned by git: %q", token)
 		}
 		switch {
 		case strings.HasPrefix(token, "HEAD "):
@@ -164,7 +164,7 @@ func worktreeMissing(ctx context.Context, path string) (bool, error) {
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return true, nil
 	}
-	return false, fmt.Errorf("无法查看 worktree 目录 %s：%w", path, err)
+	return false, fmt.Errorf("cannot inspect worktree directory %s: %w", path, err)
 }
 
 func rebaseBranch(ctx context.Context, path string) (string, bool, error) {
@@ -187,7 +187,7 @@ func rebaseBranch(ctx context.Context, path string) (string, bool, error) {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return "", false, fmt.Errorf("无法读取变基状态：%w", err)
+			return "", false, fmt.Errorf("cannot read rebase state: %w", err)
 		}
 		branch, ok := branchFromHeadName(data)
 		return branch, ok, nil
@@ -205,7 +205,7 @@ func worktreeGitDir(ctx context.Context, path string) (string, error) {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return "", nil
 		}
-		return "", fmt.Errorf("无法查看 %s：%w", dotgit, err)
+		return "", fmt.Errorf("cannot inspect %s: %w", dotgit, err)
 	}
 	if info.IsDir() {
 		return dotgit, nil
@@ -215,7 +215,7 @@ func worktreeGitDir(ctx context.Context, path string) (string, error) {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return "", nil
 		}
-		return "", fmt.Errorf("无法读取 %s：%w", dotgit, err)
+		return "", fmt.Errorf("cannot read %s: %w", dotgit, err)
 	}
 	line := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
 	target, ok := strings.CutPrefix(line, "gitdir: ")

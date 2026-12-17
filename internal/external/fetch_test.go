@@ -655,7 +655,7 @@ exec %s "$@"
 
 	err = f.M.fetchTarget(t.Context(), project.ID)
 	const stderr = "fatal: simulated fetch failure\n"
-	want := fmt.Sprintf("运行 git 命令失败（退出码 %d）：%s", 128, stderr)
+	want := fmt.Sprintf("command git failed (exit code %d): %s", 128, stderr)
 	if err == nil {
 		t.Fatal("fetchTarget succeeded, want git error")
 	}
@@ -695,7 +695,7 @@ func TestFetchEmptyRegisteredClone(t *testing.T) {
 
 	err := f.M.fetchTarget(t.Context(), project.ID)
 	appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-	const want = "登记的克隆已经属于另一个项目，请用新路径重新登记"
+	const want = "the registered clone already belongs to another project; register it again with a new path"
 	if appErr.Detail != want {
 		t.Errorf("detail = %q, want %q", appErr.Detail, want)
 	}

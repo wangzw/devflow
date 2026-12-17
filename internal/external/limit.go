@@ -35,7 +35,7 @@ func limitTimedOut(parent, limited context.Context) bool {
 
 func limitText(d time.Duration) string {
 	if d >= time.Minute && d%time.Minute == 0 {
-		return fmt.Sprintf("%d 分钟", int(d/time.Minute))
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
 	}
-	return fmt.Sprintf("%d 秒", int(d/time.Second))
+	return fmt.Sprintf("%d seconds", int(d/time.Second))
 }

@@ -470,7 +470,7 @@ func TestResolveCommitShallowRegisteredClone(t *testing.T) {
 	if _, err := resolveRunGit(t, shallow, "cat-file", "-e", c1+"^{commit}"); err == nil {
 		t.Fatalf("precondition: shallow clone already has c1 %s", c1)
 	}
-	resolveRequireUnknown(t, f, project.ID, c1[:7], "历史不完整", shallow)
+	resolveRequireUnknown(t, f, project.ID, c1[:7], "incomplete history", shallow)
 }
 
 // TestResolveCommitSessionCloneMissing checks a vanished session clone makes a
@@ -493,7 +493,7 @@ func TestResolveCommitSessionCloneMissing(t *testing.T) {
 
 	resolveRequireExists(t, t.Context(), f.M, project.ID, c2[:7], c2)
 	missing := strings.Repeat("badc0ffe", 5)
-	resolveRequireUnknown(t, f, project.ID, missing, "打不开", session)
+	resolveRequireUnknown(t, f, project.ID, missing, "unreadable clones", session)
 }
 
 // TestResolveCommitRegisteredCloneMissing checks the other clones are searched
@@ -516,7 +516,7 @@ func TestResolveCommitRegisteredCloneMissing(t *testing.T) {
 
 	resolveRequireExists(t, t.Context(), f.M, project.ID, local[:7], local)
 	missing := strings.Repeat("cafebabe", 5)
-	resolveRequireUnknown(t, f, project.ID, missing, "抓取目标分支失败", "打不开", repo.Path())
+	resolveRequireUnknown(t, f, project.ID, missing, "fetching target branch failed", "unreadable clones", repo.Path())
 }
 
 // TestResolveCommitFetchFailure checks a broken remote yields unknown for a
@@ -533,7 +533,7 @@ func TestResolveCommitFetchFailure(t *testing.T) {
 	defer repo.Break()
 	resolveRequireExists(t, t.Context(), f.M, project.ID, local[:7], local)
 	missing := strings.Repeat("feedface", 5)
-	resolveRequireUnknown(t, f, project.ID, missing, "抓取目标分支失败")
+	resolveRequireUnknown(t, f, project.ID, missing, "fetching target branch failed")
 }
 
 // TestResolveCommitAmbiguousPrefix checks an abbreviated ID matching several
@@ -719,7 +719,7 @@ exec sleep 30
 		if res.state != CommitUnknown || res.full != missing {
 			t.Fatalf("ResolveCommit open timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
 		}
-		resolveRequireUnknownLog(t, sink, "确认克隆超时")
+		resolveRequireUnknownLog(t, sink, "verify clone timed out")
 	})
 
 	t.Run("search timeout", func(t *testing.T) {
@@ -780,7 +780,7 @@ exec %s "$@"
 		if res.state != CommitUnknown || res.full != missing {
 			t.Fatalf("ResolveCommit search timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
 		}
-		resolveRequireUnknownLog(t, sink, "查找提交超时")
+		resolveRequireUnknownLog(t, sink, "commit lookup timed out")
 		if lines := resolveLogLines(t, logPath); resolveLinesFetched(lines) {
 			t.Errorf("search timeout started a fetch; git calls: %v", lines)
 		}
@@ -816,7 +816,7 @@ exec %s "$@"
 `, originShellQuote(logPath), originShellQuote(realGit)))
 		f.M.git = git.New(git.Options{Git: script, GH: f.Env.GH()})
 
-		resolveRequireUnknown(t, f, project.ID, missing, "查找提交失败", "simulated cat-file failure")
+		resolveRequireUnknown(t, f, project.ID, missing, "commit lookup failed", "simulated cat-file failure")
 		if lines := resolveLogLines(t, logPath); resolveLinesFetched(lines) {
 			t.Errorf("cat-file failure started a fetch; git calls: %v", lines)
 		}
@@ -843,7 +843,7 @@ func TestResolveCommitEmptyRegisteredClone(t *testing.T) {
 	}
 	resolveRequireExists(t, t.Context(), f.M, project.ID, local[:7], local)
 	missing := strings.Repeat("d1e2f3a4", 5)
-	resolveRequireUnknown(t, f, project.ID, missing, "登记的克隆已经属于另一个项目，请用新路径重新登记")
+	resolveRequireUnknown(t, f, project.ID, missing, "the registered clone already belongs to another project; register it again with a new path")
 }
 
 // TestResolveCommitTimeoutWaitingForFetch checks a fetch that never finishes
@@ -881,7 +881,7 @@ func TestResolveCommitTimeoutWaitingForFetch(t *testing.T) {
 	if res.state != CommitUnknown || res.full != missing {
 		t.Fatalf("ResolveCommit timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
 	}
-	resolveRequireUnknownLog(t, sink, "超时")
+	resolveRequireUnknownLog(t, sink, "timed out")
 	if fetchAlive(pid) {
 		t.Errorf("fetch process %d is still running after ResolveCommit timeout", pid)
 	}
@@ -919,7 +919,7 @@ func TestResolveCommitTimeoutLeavesOtherWaiter(t *testing.T) {
 	if res.state != CommitUnknown || res.full != missing {
 		t.Fatalf("ResolveCommit timeout = %q, %q; want %q, unknown", res.full, res.state, missing)
 	}
-	resolveRequireUnknownLog(t, sink, "超时")
+	resolveRequireUnknownLog(t, sink, "timed out")
 	fetchWaitFor(t, "remaining queued waiter", func() bool {
 		return fetchQueuedCount(f.M, project.ID) == 1
 	})

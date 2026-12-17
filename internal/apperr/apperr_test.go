@@ -40,7 +40,7 @@ func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) problemBody {
 	}
 	var body problemBody
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("应答不是 JSON: %v；正文 %s", err, rec.Body.String())
+		t.Fatalf("response is not JSON: %v; body %s", err, rec.Body.String())
 	}
 	return body
 }
@@ -62,7 +62,7 @@ func decodeLogs(t *testing.T, data []byte) []logEntry {
 		}
 		var entry logEntry
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("日志行不是 JSON: %v；行 %q", err, line)
+			t.Fatalf("log line is not JSON: %v; line %q", err, line)
 		}
 		entries = append(entries, entry)
 	}
@@ -147,13 +147,13 @@ func serveFail(t *testing.T, returned error, canceled bool) (*httptest.ResponseR
 func TestErrorAndWrap(t *testing.T) {
 	t.Parallel()
 
-	cause := errors.New("底层原因")
-	e := apperr.Wrap(apperr.NotFound, cause, "条目 %d 不在", 7)
+	cause := errors.New("underlying cause")
+	e := apperr.Wrap(apperr.NotFound, cause, "item %d is not present", 7)
 	if e.Code != apperr.NotFound {
 		t.Errorf("Code = %q, want %q", e.Code, apperr.NotFound)
 	}
-	if e.Detail != "条目 7 不在" {
-		t.Errorf("Detail = %q, want 条目 7 不在", e.Detail)
+	if e.Detail != "item 7 is not present" {
+		t.Errorf("Detail = %q, want item 7 is not present", e.Detail)
 	}
 	if !errors.Is(e.Cause, cause) {
 		t.Errorf("Cause = %v, want %v", e.Cause, cause)
@@ -165,21 +165,21 @@ func TestErrorAndWrap(t *testing.T) {
 		t.Error("errors.Is(e, cause) = false, want true")
 	}
 	text := e.Error()
-	for _, want := range []string{"not-found", "条目 7 不在", "底层原因"} {
+	for _, want := range []string{"not-found", "item 7 is not present", "underlying cause"} {
 		if !strings.Contains(text, want) {
-			t.Errorf("Error() = %q, 缺少 %q", text, want)
+			t.Errorf("Error() = %q, missing %q", text, want)
 		}
 	}
 
-	plain := apperr.New(apperr.InvalidArgument, "参数 %s 不对", "name")
-	if plain.Detail != "参数 name 不对" {
-		t.Errorf("Detail = %q, want 参数 name 不对", plain.Detail)
+	plain := apperr.New(apperr.InvalidArgument, "parameter %s is invalid", "name")
+	if plain.Detail != "parameter name is invalid" {
+		t.Errorf("Detail = %q, want parameter name is invalid", plain.Detail)
 	}
 	if plain.Cause != nil || plain.Unwrap() != nil {
-		t.Errorf("New 返回的错误带原因: Cause=%v Unwrap=%v", plain.Cause, plain.Unwrap())
+		t.Errorf("error returned by New has a cause: Cause=%v Unwrap=%v", plain.Cause, plain.Unwrap())
 	}
-	if !strings.Contains(plain.Error(), "invalid-argument") || !strings.Contains(plain.Error(), "参数 name 不对") {
-		t.Errorf("Error() = %q，缺少错误码或 Detail", plain.Error())
+	if !strings.Contains(plain.Error(), "invalid-argument") || !strings.Contains(plain.Error(), "parameter name is invalid") {
+		t.Errorf("Error() = %q, missing error code or Detail", plain.Error())
 	}
 }
 
@@ -187,18 +187,18 @@ func TestErrorAndWrap(t *testing.T) {
 func TestCodeOf(t *testing.T) {
 	t.Parallel()
 
-	e := apperr.Wrap(apperr.NotFound, errors.New("底层原因"), "条目不存在")
+	e := apperr.Wrap(apperr.NotFound, errors.New("underlying cause"), "item does not exist")
 	cases := []struct {
 		name string
 		err  error
 		want apperr.Code
 		ok   bool
 	}{
-		{"直接返回", e, apperr.NotFound, true},
-		{"fmt.Errorf 包装", fmt.Errorf("查询失败: %w", e), apperr.NotFound, true},
-		{"errors.Join 包装", errors.Join(errors.New("另一个"), e), apperr.NotFound, true},
-		{"普通错误", errors.New("普通"), "", false},
-		{"包装普通错误", fmt.Errorf("外层: %w", errors.New("普通")), "", false},
+		{"direct", e, apperr.NotFound, true},
+		{"wrapped with fmt.Errorf", fmt.Errorf("query failed: %w", e), apperr.NotFound, true},
+		{"wrapped with errors.Join", errors.Join(errors.New("another"), e), apperr.NotFound, true},
+		{"ordinary error", errors.New("ordinary"), "", false},
+		{"wrapped ordinary error", fmt.Errorf("outer: %w", errors.New("ordinary")), "", false},
 		{"nil", nil, "", false},
 	}
 	for _, tc := range cases {
@@ -218,25 +218,25 @@ func TestCodeOf(t *testing.T) {
 func TestProblemDocument(t *testing.T) {
 	t.Parallel()
 
-	cause := errors.New("秘密原因")
-	e := apperr.Wrap(apperr.InvalidArgument, cause, "参数不对")
+	cause := errors.New("secret cause")
+	e := apperr.Wrap(apperr.InvalidArgument, cause, "invalid parameter")
 	p := apperr.Problem(e)
-	if p.Type != "urn:devflow:invalid-argument" || p.Status != http.StatusBadRequest || p.Detail != "参数不对" {
+	if p.Type != "urn:devflow:invalid-argument" || p.Status != http.StatusBadRequest || p.Detail != "invalid parameter" {
 		t.Errorf("Problem(e) = %+v", p)
 	}
 	if !errors.Is(p.Cause, cause) {
 		t.Errorf("Problem.Cause = %v, want %v", p.Cause, cause)
 	}
 
-	wrapped := fmt.Errorf("外层: %w", e)
+	wrapped := fmt.Errorf("outer: %w", e)
 	p = apperr.Problem(wrapped)
-	if p.Type != "urn:devflow:invalid-argument" || p.Status != http.StatusBadRequest || p.Detail != "参数不对" || !errors.Is(p.Cause, cause) {
-		t.Errorf("Problem(wrapped) = %+v, want e 的内容", p)
+	if p.Type != "urn:devflow:invalid-argument" || p.Status != http.StatusBadRequest || p.Detail != "invalid parameter" || !errors.Is(p.Cause, cause) {
+		t.Errorf("Problem(wrapped) = %+v, want the contents of e", p)
 	}
 
-	ordinary := errors.New("普通错误")
+	ordinary := errors.New("ordinary error")
 	p = apperr.Problem(ordinary)
-	if p.Type != "urn:devflow:internal" || p.Status != http.StatusInternalServerError || p.Detail != "服务内部出错，账没有改变" {
+	if p.Type != "urn:devflow:internal" || p.Status != http.StatusInternalServerError || p.Detail != "Internal service error; the ledger was not changed" {
 		t.Errorf("Problem(ordinary) = %+v", p)
 	}
 	if !errors.Is(p.Cause, ordinary) {
@@ -244,16 +244,16 @@ func TestProblemDocument(t *testing.T) {
 	}
 
 	p = apperr.Problem(apperr.New(apperr.Internal, ""))
-	if p.Detail != "服务内部出错，账没有改变" {
-		t.Errorf("internal 空 Detail = %q, want 固定文字", p.Detail)
+	if p.Detail != "Internal service error; the ledger was not changed" {
+		t.Errorf("internal empty Detail = %q, want the fixed text", p.Detail)
 	}
-	p = apperr.Problem(apperr.New(apperr.Internal, "自己的说明"))
-	if p.Detail != "自己的说明" {
-		t.Errorf("internal 自带 Detail = %q, want 自己的说明", p.Detail)
+	p = apperr.Problem(apperr.New(apperr.Internal, "custom detail"))
+	if p.Detail != "custom detail" {
+		t.Errorf("internal own Detail = %q, want custom detail", p.Detail)
 	}
 	p = apperr.Problem(apperr.Wrap(apperr.Internal, cause, ""))
-	if p.Detail != "服务内部出错，账没有改变" || !errors.Is(p.Cause, cause) {
-		t.Errorf("internal Wrap = %+v, want 固定文字并保留原因", p)
+	if p.Detail != "Internal service error; the ledger was not changed" || !errors.Is(p.Cause, cause) {
+		t.Errorf("internal Wrap = %+v, want the fixed text with the cause preserved", p)
 	}
 }
 
@@ -261,9 +261,9 @@ func TestProblemDocument(t *testing.T) {
 func TestHandlerResponses(t *testing.T) {
 	t.Parallel()
 
-	causeDirect := errors.New("底层原因 secret")
-	causeWrapped := errors.New("决策已存在 secret")
-	causePlain := errors.New("数据库连接已断开 secret")
+	causeDirect := errors.New("underlying cause secret")
+	causeWrapped := errors.New("decision already exists secret")
+	causePlain := errors.New("database connection lost secret")
 	cases := []struct {
 		name        string
 		returned    error
@@ -276,30 +276,30 @@ func TestHandlerResponses(t *testing.T) {
 	}{
 		{
 			name:        "Error",
-			returned:    apperr.Wrap(apperr.NotFound, causeDirect, "条目 %d 不存在", 42),
+			returned:    apperr.Wrap(apperr.NotFound, causeDirect, "item %d does not exist", 42),
 			wantStatus:  http.StatusNotFound,
 			wantType:    "urn:devflow:not-found",
-			wantDetail:  "条目 42 不存在",
+			wantDetail:  "item 42 does not exist",
 			secret:      causeDirect.Error(),
 			wantLevel:   "WARN",
 			wantLogText: causeDirect.Error(),
 		},
 		{
-			name:        "包装过的 Error",
-			returned:    fmt.Errorf("读取条目: %w", apperr.Wrap(apperr.AlreadyResolved, causeWrapped, "待定事项 %d 已有结果", 9)),
+			name:        "wrapped Error",
+			returned:    fmt.Errorf("read item: %w", apperr.Wrap(apperr.AlreadyResolved, causeWrapped, "pending item %d already has a result", 9)),
 			wantStatus:  http.StatusConflict,
 			wantType:    "urn:devflow:already-resolved",
-			wantDetail:  "待定事项 9 已有结果",
+			wantDetail:  "pending item 9 already has a result",
 			secret:      causeWrapped.Error(),
 			wantLevel:   "WARN",
 			wantLogText: causeWrapped.Error(),
 		},
 		{
-			name:        "普通错误",
+			name:        "ordinary error",
 			returned:    causePlain,
 			wantStatus:  http.StatusInternalServerError,
 			wantType:    "urn:devflow:internal",
-			wantDetail:  "服务内部出错，账没有改变",
+			wantDetail:  "Internal service error; the ledger was not changed",
 			secret:      causePlain.Error(),
 			wantLevel:   "ERROR",
 			wantLogText: causePlain.Error(),
@@ -312,7 +312,7 @@ func TestHandlerResponses(t *testing.T) {
 
 			rec, entries := serveHandlerOperation(t, tc.returned, false)
 			if rec.Code != tc.wantStatus {
-				t.Fatalf("状态码 = %d, want %d；正文 %s", rec.Code, tc.wantStatus, rec.Body.String())
+				t.Fatalf("status code = %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body.String())
 			}
 			body := decodeProblem(t, rec)
 			if body.Type != tc.wantType {
@@ -325,16 +325,16 @@ func TestHandlerResponses(t *testing.T) {
 				t.Errorf("detail = %q, want %q", body.Detail, tc.wantDetail)
 			}
 			if strings.Contains(rec.Body.String(), tc.secret) {
-				t.Errorf("应答正文包含了原因 %q：%s", tc.secret, rec.Body.String())
+				t.Errorf("response body includes the cause %q: %s", tc.secret, rec.Body.String())
 			}
 			if len(entries) != 1 {
-				t.Fatalf("日志有 %d 条，想要 1 条：%+v", len(entries), entries)
+				t.Fatalf("got %d log entries, want 1: %+v", len(entries), entries)
 			}
 			if entries[0].Level != tc.wantLevel {
-				t.Errorf("日志级别 = %q, want %q", entries[0].Level, tc.wantLevel)
+				t.Errorf("log level = %q, want %q", entries[0].Level, tc.wantLevel)
 			}
 			if !strings.Contains(entries[0].Error, tc.wantLogText) {
-				t.Errorf("日志错误 = %q，缺少原因 %q", entries[0].Error, tc.wantLogText)
+				t.Errorf("log error = %q, missing cause %q", entries[0].Error, tc.wantLogText)
 			}
 		})
 	}
@@ -346,10 +346,10 @@ func TestHandlerPassesThroughSuccess(t *testing.T) {
 
 	rec, entries := serveHandlerOperation(t, nil, false)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("状态码 = %d, want 200；正文 %s", rec.Code, rec.Body.String())
+		t.Fatalf("status code = %d, want 200; body %s", rec.Code, rec.Body.String())
 	}
 	if len(entries) != 0 {
-		t.Errorf("成功时日志有 %d 条，想要 0 条", len(entries))
+		t.Errorf("got %d log entries on success, want 0", len(entries))
 	}
 }
 
@@ -357,19 +357,19 @@ func TestHandlerPassesThroughSuccess(t *testing.T) {
 func TestFailWritesResponseAndStopsChain(t *testing.T) {
 	t.Parallel()
 
-	rec, entries, afterCalled := serveFail(t, apperr.New(apperr.NotFound, "条目 %d 不存在", 42), false)
+	rec, entries, afterCalled := serveFail(t, apperr.New(apperr.NotFound, "item %d does not exist", 42), false)
 	if afterCalled {
-		t.Error("Fail 之后后续处理函数仍被调用")
+		t.Error("later handler still ran after Fail")
 	}
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("状态码 = %d, want 404；正文 %s", rec.Code, rec.Body.String())
+		t.Fatalf("status code = %d, want 404; body %s", rec.Code, rec.Body.String())
 	}
 	body := decodeProblem(t, rec)
-	if body.Type != "urn:devflow:not-found" || body.Status != http.StatusNotFound || body.Detail != "条目 42 不存在" {
-		t.Errorf("应答 = %+v", body)
+	if body.Type != "urn:devflow:not-found" || body.Status != http.StatusNotFound || body.Detail != "item 42 does not exist" {
+		t.Errorf("response = %+v", body)
 	}
 	if len(entries) != 0 {
-		t.Errorf("没有原因的其他错误码写日志 %d 条，想要 0 条：%+v", len(entries), entries)
+		t.Errorf("other error codes without a cause wrote %d log entries, want 0: %+v", len(entries), entries)
 	}
 }
 
@@ -386,7 +386,7 @@ func TestLoggingRules(t *testing.T) {
 		wantLogText string
 	}{
 		{
-			name:        "ctx 取消且错误为 context.Canceled",
+			name:        "ctx canceled and error is context.Canceled",
 			err:         func() error { return context.Canceled },
 			canceled:    true,
 			wantLog:     true,
@@ -394,15 +394,15 @@ func TestLoggingRules(t *testing.T) {
 			wantLogText: "context canceled",
 		},
 		{
-			name:        "ctx 取消且错误包装了 context.Canceled",
-			err:         func() error { return fmt.Errorf("等待应答: %w", context.Canceled) },
+			name:        "ctx canceled and error wraps context.Canceled",
+			err:         func() error { return fmt.Errorf("waiting for response: %w", context.Canceled) },
 			canceled:    true,
 			wantLog:     true,
 			wantLevel:   "DEBUG",
 			wantLogText: "context canceled",
 		},
 		{
-			name:        "ctx 未取消且错误为 context.Canceled",
+			name:        "ctx not canceled and error is context.Canceled",
 			err:         func() error { return context.Canceled },
 			canceled:    false,
 			wantLog:     true,
@@ -410,45 +410,45 @@ func TestLoggingRules(t *testing.T) {
 			wantLogText: "context canceled",
 		},
 		{
-			name: "internal 带原因",
+			name: "internal with cause",
 			err: func() error {
-				return apperr.Wrap(apperr.Internal, errors.New("写库失败 secret"), "保存条目失败")
+				return apperr.Wrap(apperr.Internal, errors.New("write failed secret"), "save item failed")
 			},
 			wantLog:     true,
 			wantLevel:   "ERROR",
-			wantLogText: "写库失败 secret",
+			wantLogText: "write failed secret",
 		},
 		{
-			name:        "internal 没有原因",
-			err:         func() error { return apperr.New(apperr.Internal, "保存条目失败") },
+			name:        "internal without cause",
+			err:         func() error { return apperr.New(apperr.Internal, "save item failed") },
 			wantLog:     true,
 			wantLevel:   "ERROR",
-			wantLogText: "保存条目失败",
+			wantLogText: "save item failed",
 		},
 		{
-			name:        "没有用 apperr 包装的错误",
-			err:         func() error { return errors.New("普通原因 secret") },
+			name:        "error not wrapped with apperr",
+			err:         func() error { return errors.New("ordinary cause secret") },
 			wantLog:     true,
 			wantLevel:   "ERROR",
-			wantLogText: "普通原因 secret",
+			wantLogText: "ordinary cause secret",
 		},
 		{
-			name: "其他错误码带原因",
+			name: "other error code with cause",
 			err: func() error {
-				return apperr.Wrap(apperr.NotFound, errors.New("行不存在 secret"), "找不到条目")
+				return apperr.Wrap(apperr.NotFound, errors.New("row does not exist secret"), "item not found")
 			},
 			wantLog:     true,
 			wantLevel:   "WARN",
-			wantLogText: "行不存在 secret",
+			wantLogText: "row does not exist secret",
 		},
 		{
-			name:    "其他错误码没有原因",
-			err:     func() error { return apperr.New(apperr.NotFound, "找不到条目") },
+			name:    "other error code without cause",
+			err:     func() error { return apperr.New(apperr.NotFound, "item not found") },
 			wantLog: false,
 		},
 		{
-			name:     "ctx 取消但错误不是 context.Canceled",
-			err:      func() error { return apperr.New(apperr.NotFound, "找不到条目") },
+			name:     "ctx canceled but error is not context.Canceled",
+			err:      func() error { return apperr.New(apperr.NotFound, "item not found") },
 			canceled: true,
 			wantLog:  false,
 		},
@@ -466,7 +466,7 @@ func TestLoggingRules(t *testing.T) {
 
 			_, entries, afterCalled := serveFail(t, tc.err(), tc.canceled)
 			if afterCalled {
-				t.Error("Fail 之后后续处理函数仍被调用")
+				t.Error("later handler still ran after Fail")
 			}
 			checkLog(t, entries, tc.wantLog, tc.wantLevel, tc.wantLogText)
 		})
@@ -478,18 +478,18 @@ func checkLog(t *testing.T, entries []logEntry, wantLog bool, wantLevel, wantTex
 
 	if !wantLog {
 		if len(entries) != 0 {
-			t.Errorf("日志有 %d 条，想要 0 条：%+v", len(entries), entries)
+			t.Errorf("got %d log entries, want 0: %+v", len(entries), entries)
 		}
 		return
 	}
 	if len(entries) != 1 {
-		t.Fatalf("日志有 %d 条，想要 1 条：%+v", len(entries), entries)
+		t.Fatalf("got %d log entries, want 1: %+v", len(entries), entries)
 	}
 	if entries[0].Level != wantLevel {
-		t.Errorf("日志级别 = %q, want %q", entries[0].Level, wantLevel)
+		t.Errorf("log level = %q, want %q", entries[0].Level, wantLevel)
 	}
 	if !strings.Contains(entries[0].Error, wantText) {
-		t.Errorf("日志错误 = %q，缺少 %q", entries[0].Error, wantText)
+		t.Errorf("log error = %q, missing %q", entries[0].Error, wantText)
 	}
 }
 
@@ -506,7 +506,7 @@ func (e foreignStatusError) StatusCode() int { return e.status }
 func TestCodedErrorWithForeignStatus(t *testing.T) {
 	t.Parallel()
 
-	coded := apperr.New(apperr.ExternalUnavailable, "读不到")
+	coded := apperr.New(apperr.ExternalUnavailable, "unavailable")
 	returned := errors.Join(foreignStatusError{status: http.StatusNotFound, message: "foreign 404"}, coded)
 	cases := []struct {
 		name  string
@@ -523,7 +523,7 @@ func TestCodedErrorWithForeignStatus(t *testing.T) {
 			serve: func(t *testing.T) (*httptest.ResponseRecorder, []logEntry) {
 				rec, entries, afterCalled := serveFail(t, returned, false)
 				if afterCalled {
-					t.Error("Fail 之后后续处理函数仍被调用")
+					t.Error("later handler still ran after Fail")
 				}
 				return rec, entries
 			},
@@ -533,7 +533,7 @@ func TestCodedErrorWithForeignStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec, entries := tc.serve(t)
 			if rec.Code != http.StatusBadGateway {
-				t.Fatalf("状态码 = %d, want 502；正文 %s", rec.Code, rec.Body.String())
+				t.Fatalf("status code = %d, want 502; body %s", rec.Code, rec.Body.String())
 			}
 			body := decodeProblem(t, rec)
 			if body.Type != "urn:devflow:external-unavailable" {
@@ -542,21 +542,21 @@ func TestCodedErrorWithForeignStatus(t *testing.T) {
 			if body.Status != http.StatusBadGateway {
 				t.Errorf("problem status = %d, want 502", body.Status)
 			}
-			if body.Detail != "读不到" {
-				t.Errorf("detail = %q, want 读不到", body.Detail)
+			if body.Detail != "unavailable" {
+				t.Errorf("detail = %q, want unavailable", body.Detail)
 			}
 			if strings.Contains(rec.Body.String(), "foreign 404") {
-				t.Errorf("应答正文包含了别的错误：%s", rec.Body.String())
+				t.Errorf("response body includes another error: %s", rec.Body.String())
 			}
 			if len(entries) != 1 {
-				t.Fatalf("日志有 %d 条，想要 1 条：%+v", len(entries), entries)
+				t.Fatalf("got %d log entries, want 1: %+v", len(entries), entries)
 			}
 			if entries[0].Level != "WARN" {
-				t.Errorf("日志级别 = %q, want WARN", entries[0].Level)
+				t.Errorf("log level = %q, want WARN", entries[0].Level)
 			}
-			for _, want := range []string{"foreign 404", "读不到", "external-unavailable"} {
+			for _, want := range []string{"foreign 404", "unavailable", "external-unavailable"} {
 				if !strings.Contains(entries[0].Error, want) {
-					t.Errorf("日志错误 = %q，缺少 %q", entries[0].Error, want)
+					t.Errorf("log error = %q, missing %q", entries[0].Error, want)
 				}
 			}
 		})
@@ -569,7 +569,7 @@ func TestCodedErrorWithForeignStatus(t *testing.T) {
 	})
 	_, err := h(ctx, testInput{})
 	if err != error(coded) { //nolint:errorlint // Handler must return the exact *Error pointer from the chain.
-		t.Errorf("Handler 返回 %v (%T)，想要链中的 *Error %p", err, err, coded)
+		t.Errorf("Handler returned %v (%T), want the *Error %p from the chain", err, err, coded)
 	}
 }
 
@@ -585,16 +585,16 @@ func TestCodedErrorWithJoinedOrWrappedText(t *testing.T) {
 		{
 			name: "errors.Join",
 			err: func() error {
-				return errors.Join(apperr.New(apperr.NotFound, "条目"), errors.New("SECRET-cause"))
+				return errors.Join(apperr.New(apperr.NotFound, "item"), errors.New("SECRET-cause"))
 			},
-			wants: []string{"SECRET-cause", "not-found", "条目"},
+			wants: []string{"SECRET-cause", "not-found", "item"},
 		},
 		{
 			name: "fmt.Errorf",
 			err: func() error {
-				return fmt.Errorf("OUTER: %w", apperr.New(apperr.NotFound, "条目"))
+				return fmt.Errorf("OUTER: %w", apperr.New(apperr.NotFound, "item"))
 			},
-			wants: []string{"OUTER", "not-found", "条目"},
+			wants: []string{"OUTER", "not-found", "item"},
 		},
 	}
 	for _, tc := range cases {
@@ -608,25 +608,25 @@ func TestCodedErrorWithJoinedOrWrappedText(t *testing.T) {
 					var afterCalled bool
 					rec, entries, afterCalled = serveFail(t, tc.err(), false)
 					if afterCalled {
-						t.Error("Fail 之后后续处理函数仍被调用")
+						t.Error("later handler still ran after Fail")
 					}
 				}
 				if rec.Code != http.StatusNotFound {
-					t.Fatalf("状态码 = %d, want 404；正文 %s", rec.Code, rec.Body.String())
+					t.Fatalf("status code = %d, want 404; body %s", rec.Code, rec.Body.String())
 				}
 				body := decodeProblem(t, rec)
-				if body.Type != "urn:devflow:not-found" || body.Status != http.StatusNotFound || body.Detail != "条目" {
-					t.Errorf("应答 = %+v", body)
+				if body.Type != "urn:devflow:not-found" || body.Status != http.StatusNotFound || body.Detail != "item" {
+					t.Errorf("response = %+v", body)
 				}
 				if len(entries) != 1 {
-					t.Fatalf("日志有 %d 条，想要 1 条：%+v", len(entries), entries)
+					t.Fatalf("got %d log entries, want 1: %+v", len(entries), entries)
 				}
 				if entries[0].Level != "WARN" {
-					t.Errorf("日志级别 = %q, want WARN", entries[0].Level)
+					t.Errorf("log level = %q, want WARN", entries[0].Level)
 				}
 				for _, want := range tc.wants {
 					if !strings.Contains(entries[0].Error, want) {
-						t.Errorf("日志错误 = %q，缺少 %q", entries[0].Error, want)
+						t.Errorf("log error = %q, missing %q", entries[0].Error, want)
 					}
 				}
 			})
@@ -643,32 +643,32 @@ func TestPanicWithCodedErrorLogsOnceAndAnswersInternal(t *testing.T) {
 	t.Parallel()
 
 	cause := errors.New("panic cause secret")
-	panicErr := apperr.Wrap(apperr.Internal, cause, "保存失败")
+	panicErr := apperr.Wrap(apperr.Internal, cause, "save failed")
 	rec, entries := serveHandler(t, func(context.Context, testInput) (testOutput, error) {
 		panicWithCodedError(panicErr)
 		return testOutput{}, nil
 	}, false)
 	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("状态码 = %d, want 500；正文 %s", rec.Code, rec.Body.String())
+		t.Fatalf("status code = %d, want 500; body %s", rec.Code, rec.Body.String())
 	}
 	body := decodeProblem(t, rec)
 	if body.Type != "urn:devflow:internal" || body.Status != http.StatusInternalServerError {
-		t.Errorf("应答 = %+v, want 500 urn:devflow:internal", body)
+		t.Errorf("response = %+v, want 500 urn:devflow:internal", body)
 	}
 	if strings.Contains(rec.Body.String(), cause.Error()) {
-		t.Errorf("应答正文包含了原因 %q：%s", cause.Error(), rec.Body.String())
+		t.Errorf("response body includes the cause %q: %s", cause.Error(), rec.Body.String())
 	}
 	if len(entries) != 1 {
-		t.Fatalf("日志有 %d 条，想要 1 条：%+v", len(entries), entries)
+		t.Fatalf("got %d log entries, want 1: %+v", len(entries), entries)
 	}
 	if entries[0].Level != "ERROR" {
-		t.Errorf("日志级别 = %q, want ERROR", entries[0].Level)
+		t.Errorf("log level = %q, want ERROR", entries[0].Level)
 	}
 	if !strings.Contains(entries[0].Error, cause.Error()) {
-		t.Errorf("日志错误 = %q，缺少原因 %q", entries[0].Error, cause.Error())
+		t.Errorf("log error = %q, missing cause %q", entries[0].Error, cause.Error())
 	}
 	if !strings.Contains(entries[0].Stack, "panicWithCodedError") {
-		t.Errorf("日志堆栈没有 panic 的函数：%s", entries[0].Stack)
+		t.Errorf("log stack does not contain the panicking function: %s", entries[0].Stack)
 	}
 }
 
@@ -705,7 +705,7 @@ func TestPanicOtherValuesReachRecovery(t *testing.T) {
 				t.Errorf("recovered = %#v, want %#v", recovered, tc.value)
 			}
 			if buf.Len() != 0 {
-				t.Errorf("Handler 为向外抛出的 panic 写了日志：%s", buf.String())
+				t.Errorf("Handler logged for a propagated panic: %s", buf.String())
 			}
 		})
 	}
@@ -728,14 +728,14 @@ func TestHandlerTypedNilError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rec, entries := serveHandlerOperation(t, typedNilError(), canceled)
 			if rec.Code != http.StatusInternalServerError {
-				t.Fatalf("状态码 = %d, want 500；正文 %s", rec.Code, rec.Body.String())
+				t.Fatalf("status code = %d, want 500; body %s", rec.Code, rec.Body.String())
 			}
 			body := decodeProblem(t, rec)
 			if body.Type != "urn:devflow:internal" || body.Status != http.StatusInternalServerError {
-				t.Errorf("应答 = %+v, want 500 urn:devflow:internal", body)
+				t.Errorf("response = %+v, want 500 urn:devflow:internal", body)
 			}
 			if len(entries) != 1 || entries[0].Level != "ERROR" {
-				t.Errorf("日志 = %+v, want 1 条 ERROR", entries)
+				t.Errorf("logs = %+v, want 1 ERROR entry", entries)
 			}
 		})
 	}

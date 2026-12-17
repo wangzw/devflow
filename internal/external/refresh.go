@@ -20,12 +20,12 @@ func (m *module) Refresh(ctx context.Context, id ProjectID) error {
 	switch m.currentSchedulerState() {
 	case schedulerStarted:
 		if m.schedulerContext().Err() != nil {
-			return apperr.New(apperr.Stopping, "服务正在停止，不能立即观察")
+			return apperr.New(apperr.Stopping, "the service is stopping and cannot observe now")
 		}
 	case schedulerStopped:
-		return apperr.New(apperr.Stopping, "服务正在停止，不能立即观察")
+		return apperr.New(apperr.Stopping, "the service is stopping and cannot observe now")
 	default:
-		return apperr.New(apperr.Internal, "观察调度还没有启动，不能立即观察")
+		return apperr.New(apperr.Internal, "the observation scheduler has not started; cannot observe now")
 	}
 	if err := m.checkRefreshProject(ctx, id); err != nil {
 		return err
@@ -35,7 +35,7 @@ func (m *module) Refresh(ctx context.Context, id ProjectID) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return apperr.New(apperr.Stopping, "服务正在停止，不能立即观察")
+		return apperr.New(apperr.Stopping, "the service is stopping and cannot observe now")
 	}
 	select {
 	case <-ctx.Done():
@@ -44,7 +44,7 @@ func (m *module) Refresh(ctx context.Context, id ProjectID) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return apperr.New(apperr.Stopping, "服务正在停止，不能立即观察")
+		return apperr.New(apperr.Stopping, "the service is stopping and cannot observe now")
 	case outcome := <-wait.outcome:
 		return refreshOutcome(ctx, outcome)
 	}
@@ -67,7 +67,7 @@ func (m *module) checkRefreshProject(ctx context.Context, id ProjectID) error {
 			return err
 		}
 	}
-	return apperr.Wrap(apperr.Internal, err, "读取项目 %d 失败", id)
+	return apperr.Wrap(apperr.Internal, err, "reading project %d failed", id)
 }
 
 func refreshOutcome(ctx context.Context, outcome roundOutcome) error {
@@ -75,7 +75,7 @@ func refreshOutcome(ctx context.Context, outcome roundOutcome) error {
 		return err
 	}
 	if outcome.Stopped {
-		return apperr.New(apperr.Stopping, "服务正在停止，立即观察没有完成")
+		return apperr.New(apperr.Stopping, "the service is stopping; immediate observation did not complete")
 	}
 	if outcome.Err != nil {
 		if code, ok := apperr.CodeOf(outcome.Err); ok {
@@ -84,7 +84,7 @@ func refreshOutcome(ctx context.Context, outcome roundOutcome) error {
 				return outcome.Err
 			}
 		}
-		return apperr.Wrap(apperr.Internal, outcome.Err, "立即观察的结果写不进数据库：%v", outcome.Err)
+		return apperr.Wrap(apperr.Internal, outcome.Err, "cannot write immediate observation result to the database: %v", outcome.Err)
 	}
 	if len(outcome.Failed) > 0 {
 		return refreshSourceFailure(outcome.Failed)
@@ -96,8 +96,8 @@ func refreshSourceFailure(failed map[Source]string) error {
 	parts := make([]string, 0, len(failed))
 	for _, source := range roundSources {
 		if detail, ok := failed[source]; ok {
-			parts = append(parts, fmt.Sprintf("%s：%s", source, detail))
+			parts = append(parts, fmt.Sprintf("%s: %s", source, detail))
 		}
 	}
-	return apperr.New(apperr.ExternalUnavailable, "立即观察失败：%s", strings.Join(parts, "；"))
+	return apperr.New(apperr.ExternalUnavailable, "immediate observation failed: %s", strings.Join(parts, "; "))
 }

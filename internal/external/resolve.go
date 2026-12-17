@@ -32,7 +32,7 @@ func (m *module) ResolveCommit(ctx context.Context, id ProjectID, sha string) (s
 			return "", "", context.Cause(ctx)
 		}
 		if errors.Is(err, errResolveCloneTimeout) {
-			return m.resolveUnknown(ctx, id, sha, "确认克隆超时（30 秒）")
+			return m.resolveUnknown(ctx, id, sha, "verify clone timed out (30 seconds)")
 		}
 		return "", "", err
 	}
@@ -50,15 +50,15 @@ func (m *module) ResolveCommit(ctx context.Context, id ProjectID, sha string) (s
 			return "", "", context.Cause(ctx)
 		}
 		if resolveTimedOut(ctx, limited) {
-			return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("抓取目标分支超时（30 秒）", set))
+			return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("fetching target branch timed out (30 seconds)", set))
 		}
-		return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("抓取目标分支失败："+fetchErr.Error(), set))
+		return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("fetching target branch failed: "+fetchErr.Error(), set))
 	}
 	if ctx.Err() != nil {
 		return "", "", context.Cause(ctx)
 	}
 	if resolveTimedOut(ctx, limited) {
-		return m.resolveUnknown(ctx, id, sha, "抓取目标分支超时（30 秒）")
+		return m.resolveUnknown(ctx, id, sha, "fetching target branch timed out (30 seconds)")
 	}
 
 	set, err = m.openResolveClones(ctx, limited, id)
@@ -67,7 +67,7 @@ func (m *module) ResolveCommit(ctx context.Context, id ProjectID, sha string) (s
 			return "", "", context.Cause(ctx)
 		}
 		if errors.Is(err, errResolveCloneTimeout) {
-			return m.resolveUnknown(ctx, id, sha, "确认克隆超时（30 秒）")
+			return m.resolveUnknown(ctx, id, sha, "verify clone timed out (30 seconds)")
 		}
 		return "", "", err
 	}
@@ -82,10 +82,10 @@ func (m *module) ResolveCommit(ctx context.Context, id ProjectID, sha string) (s
 		return m.resolveUnknown(ctx, id, sha, emptyRegisteredCloneDetail)
 	}
 	if set.registeredShallow() {
-		return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("登记的克隆历史不完整："+set.registered, set))
+		return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("registered clone has incomplete history: "+set.registered, set))
 	}
 	if len(set.unreadable) > 0 {
-		return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("提交不在读得到的克隆里", set))
+		return m.resolveUnknown(ctx, id, sha, resolveWithUnreadable("commit is not in any readable clone", set))
 	}
 	return "", CommitMissing, nil
 }
@@ -106,7 +106,7 @@ func (m *module) openResolveClones(ctx, limited context.Context, id ProjectID) (
 	if _, ok := apperr.CodeOf(err); ok {
 		return cloneSet{}, err
 	}
-	return cloneSet{}, apperr.Wrap(apperr.ExternalUnavailable, err, "读取克隆失败：%v", err)
+	return cloneSet{}, apperr.Wrap(apperr.ExternalUnavailable, err, "reading clones failed: %v", err)
 }
 
 // searchCommit looks for sha in every readable clone's object store. Shallow
@@ -157,9 +157,9 @@ func (m *module) resolveSearchFailure(parent, limited context.Context, id Projec
 		return "", "", context.Cause(parent)
 	}
 	if resolveTimedOut(parent, limited) {
-		return m.resolveUnknown(parent, id, sha, "查找提交超时（30 秒）")
+		return m.resolveUnknown(parent, id, sha, "commit lookup timed out (30 seconds)")
 	}
-	return m.resolveUnknown(parent, id, sha, "查找提交失败："+err.Error())
+	return m.resolveUnknown(parent, id, sha, "commit lookup failed: "+err.Error())
 }
 
 func resolveTimedOut(parent, limited context.Context) bool {
@@ -171,7 +171,7 @@ func resolveWithUnreadable(reason string, set cloneSet) string {
 	if len(set.unreadable) == 0 {
 		return reason
 	}
-	return reason + "；打不开的克隆：" + set.unreadableDetails()
+	return reason + "; unreadable clones: " + set.unreadableDetails()
 }
 
 func (m *module) resolveUnknown(ctx context.Context, id ProjectID, sha, reason string) (string, CommitState, error) {

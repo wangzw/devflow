@@ -788,9 +788,9 @@ func TestQuotaPauseError(t *testing.T) {
 		t.Fatalf("RateLimited.Until = %v, want %v", rl.Until, want)
 	}
 	wantTime := clock.Local(want).Format(time.RFC3339)
-	if text := rl.Error(); !strings.Contains(text, "限流") || !strings.Contains(text, wantTime) ||
+	if text := rl.Error(); !strings.Contains(text, "rate limit") || !strings.Contains(text, wantTime) ||
 		!strings.Contains(text, "429") || !strings.Contains(text, message) {
-		t.Fatalf("Error() = %q, want Chinese rate limit text with 429, %s and %s", text, message, wantTime)
+		t.Fatalf("Error() = %q, want English rate limit text with 429, %s and %s", text, message, wantTime)
 	}
 
 	clk.Advance(90 * time.Second)
@@ -809,8 +809,8 @@ func TestQuotaPauseError(t *testing.T) {
 	if !got.Until.Equal(want) {
 		t.Fatalf("begin RateLimited.Until = %v, want %v", got.Until, want)
 	}
-	if text := err.Error(); !strings.Contains(text, "限流") || !strings.Contains(text, wantTime) {
-		t.Fatalf("begin error = %q, want Chinese rate limit text with %s", text, wantTime)
+	if text := err.Error(); !strings.Contains(text, "rate limit") || !strings.Contains(text, wantTime) {
+		t.Fatalf("begin error = %q, want English rate limit text with %s", text, wantTime)
 	}
 
 	clk.Advance(30 * time.Second)

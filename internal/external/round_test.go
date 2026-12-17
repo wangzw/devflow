@@ -245,7 +245,7 @@ func TestRoundGitHubPartFailureKeepsOthers(t *testing.T) {
 			read: func(_ context.Context, _ roundInput) (apply, error) {
 				order = append(order, name)
 				if name == "comments" {
-					return nil, readFailed("评论", errors.New("boom"))
+					return nil, readFailed("comments", errors.New("boom"))
 				}
 				return func(w *snapshotWriter) error {
 					return w.SetPosition(key, name+"-done")
@@ -258,8 +258,8 @@ func TestRoundGitHubPartFailureKeepsOthers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runRound: %v", err)
 	}
-	if len(failed) != 1 || failed[SourceGitHub] != "读不到 评论：boom" {
-		t.Errorf("failed sources = %v, want github 读不到 评论：boom", failed)
+	if len(failed) != 1 || failed[SourceGitHub] != "cannot read comments: boom" {
+		t.Errorf("failed sources = %v, want github cannot read comments: boom", failed)
 	}
 	if strings.Join(order, ",") != "issues,comments,pulls,ci" {
 		t.Errorf("part order = %v, want issues, comments, pulls, ci", order)
@@ -443,7 +443,7 @@ func TestRoundAuthenticateFailure(t *testing.T) {
 	if detail != authErr.Error() {
 		t.Errorf("github detail = %q, want %q", detail, authErr.Error())
 	}
-	if !strings.Contains(detail, "GitHub 登录问题") || strings.HasPrefix(detail, "读不到 ") {
+	if !strings.Contains(detail, "GitHub login problem") || strings.HasPrefix(detail, "cannot read ") {
 		t.Errorf("github detail = %q, want login error text without read prefix", detail)
 	}
 	if numbers := roundIssueNumbers(t, m, id); len(numbers) != 1 || numbers[0] != 1 {
@@ -462,19 +462,19 @@ func TestRoundAuthenticateFailure(t *testing.T) {
 	}
 }
 
-// TestRoundDetailMerging checks grouping by reason, joining What with a
-// Chinese enumeration comma, separating groups with semicolons, and keeping raw errors.
+// TestRoundDetailMerging checks grouping by reason, joining What with commas,
+// separating groups with semicolons, and keeping raw errors.
 func TestRoundDetailMerging(t *testing.T) {
 	t.Parallel()
 
 	clk := testclock.New(roundStart)
 	m, id := roundModule(t, clk)
 	failures := []error{
-		readFailed("issue", errors.New("登录失效")),
-		readFailed("评论", errors.New("登录失效")),
-		readFailed("PR", errors.New("超时")),
-		errors.New("自定义失败"),
-		readFailed("CI", errors.New("登录失效")),
+		readFailed("issue", errors.New("login expired")),
+		readFailed("comments", errors.New("login expired")),
+		readFailed("PR", errors.New("timed out")),
+		errors.New("custom failure"),
+		readFailed("CI", errors.New("login expired")),
 	}
 	for i, failure := range failures {
 		failure := failure
@@ -491,7 +491,7 @@ func TestRoundDetailMerging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runRound: %v", err)
 	}
-	want := "读不到 issue、评论、CI：登录失效；读不到 PR：超时；自定义失败"
+	want := "cannot read issue, comments, CI: login expired; cannot read PR: timed out; custom failure"
 	if failed[SourceClone] != want {
 		t.Errorf("clone detail = %q, want %q", failed[SourceClone], want)
 	}
@@ -835,7 +835,7 @@ func TestRoundWriteFaults(t *testing.T) {
 					if err != nil {
 						t.Fatalf("runRound: %v", err)
 					}
-					if got := failed[SourceRemote]; got != "读不到 issue：read failed；dbtest: injected write failure" {
+					if got := failed[SourceRemote]; got != "cannot read issue: read failed; dbtest: injected write failure" {
 						t.Errorf("remote detail = %q", got)
 					}
 					if numbers := roundIssueNumbers(t, m, id); len(numbers) != 0 {
@@ -849,7 +849,7 @@ func TestRoundWriteFaults(t *testing.T) {
 					if err == nil {
 						t.Fatal("runRound error = nil, want source failure write error")
 					}
-					if got := failed[SourceRemote]; got != "读不到 issue：read failed" {
+					if got := failed[SourceRemote]; got != "cannot read issue: read failed" {
 						t.Errorf("remote detail = %q", got)
 					}
 					if numbers := roundIssueNumbers(t, m, id); len(numbers) != 1 || numbers[0] != 1 {
@@ -897,7 +897,7 @@ func TestRoundWriteFaults(t *testing.T) {
 				if err == nil {
 					t.Fatal("runRound error = nil, want source failure write error")
 				}
-				if len(failed) != 1 || failed[SourceRemote] != "读不到 issue：read failed" {
+				if len(failed) != 1 || failed[SourceRemote] != "cannot read issue: read failed" {
 					t.Errorf("failed sources = %v, want remote read failed", failed)
 				}
 				row := roundPosition(t, m, id, SourceRemote)
@@ -1011,7 +1011,7 @@ func TestRoundLogs(t *testing.T) {
 		name:   "remote",
 		read: func(context.Context, roundInput) (apply, error) {
 			clk.Advance(3 * time.Second)
-			return nil, readFailed("issue", errors.New("登录失效"))
+			return nil, readFailed("issue", errors.New("login expired"))
 		},
 	})
 
@@ -1019,7 +1019,7 @@ func TestRoundLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runRound: %v", err)
 	}
-	if len(failed) != 1 || failed[SourceRemote] != "读不到 issue：登录失效" {
+	if len(failed) != 1 || failed[SourceRemote] != "cannot read issue: login expired" {
 		t.Errorf("failed sources = %v", failed)
 	}
 	rawLogs := logs.String()
@@ -1056,7 +1056,7 @@ func TestRoundLogs(t *testing.T) {
 	if warn == nil {
 		t.Fatal("no WARN record")
 	}
-	if warn["source"] != string(SourceRemote) || warn["detail"] != "读不到 issue：登录失效" {
+	if warn["source"] != string(SourceRemote) || warn["detail"] != "cannot read issue: login expired" {
 		t.Errorf("warn record = %v", warn)
 	}
 }

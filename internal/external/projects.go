@@ -186,11 +186,11 @@ func unknownProject(tx *gorm.DB) error {
 		return err
 	}
 	if len(rows) == 0 {
-		return apperr.New(apperr.UnknownProject, "还没有登记任何项目")
+		return apperr.New(apperr.UnknownProject, "no projects are registered")
 	}
 	names := make([]string, len(rows))
 	for i, row := range rows {
 		names[i] = row.Name
 	}
-	return apperr.New(apperr.UnknownProject, "已登记的项目：%s", strings.Join(names, "、"))
+	return apperr.New(apperr.UnknownProject, "registered projects: %s", strings.Join(names, ", "))
 }

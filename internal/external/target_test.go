@@ -423,7 +423,7 @@ func TestTargetChangeShallowClone(t *testing.T) {
 		t.Fatal("computeTarget on shallow clone succeeded, want error")
 	}
 	appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-	if !strings.Contains(appErr.Detail, "浅克隆") || !strings.Contains(appErr.Detail, clone) {
+	if !strings.Contains(appErr.Detail, "shallow clone") || !strings.Contains(appErr.Detail, clone) {
 		t.Errorf("error detail = %q, want shallow clone path %s", appErr.Detail, clone)
 	}
 }

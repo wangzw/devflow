@@ -87,9 +87,12 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func startsInChinese(s string) bool {
-	r, _ := utf8.DecodeRuneInString(s)
-	return r >= 0x4E00 && r <= 0x9FFF
+func startsInEnglish(s string) bool {
+	if s == "" {
+		return false
+	}
+	c := s[0]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
 }
 
 // TestRunExitError checks that a failing git command returns stdout and an
@@ -115,8 +118,8 @@ func TestRunExitError(t *testing.T) {
 	if !strings.Contains(exitErr.Stderr, "fatal: boom") {
 		t.Errorf("Stderr = %q, want git stderr", exitErr.Stderr)
 	}
-	if !startsInChinese(err.Error()) {
-		t.Errorf("Error() = %q, want a Chinese start", err.Error())
+	if !startsInEnglish(err.Error()) {
+		t.Errorf("Error() = %q, want an English start", err.Error())
 	}
 	if !strings.Contains(err.Error(), "fatal: boom") {
 		t.Errorf("Error() = %q, want git stderr included", err.Error())
@@ -179,7 +182,7 @@ exit 128
 	})
 
 	t.Run("utf8 tail", func(t *testing.T) {
-		payload := strings.Repeat("中", 1366)
+		payload := strings.Repeat("\u4e2d", 1366)
 		script := writeFakeGit(t, "#!/bin/sh\nprintf '%s' "+shellQuote(payload)+" >&2\nexit 2\n")
 		r := New(Options{Git: script})
 		_, err := r.run(context.Background(), call{dir: t.TempDir(), args: []string{"fetch"}})
@@ -193,7 +196,7 @@ exit 128
 		if len(exitErr.Stderr) > maxStderr {
 			t.Errorf("len(Stderr) = %d, want at most %d", len(exitErr.Stderr), maxStderr)
 		}
-		if !strings.HasPrefix(exitErr.Stderr, "中") {
+		if !strings.HasPrefix(exitErr.Stderr, "\u4e2d") {
 			t.Errorf("Stderr starts in the middle of a character: %q", exitErr.Stderr[:min(8, len(exitErr.Stderr))])
 		}
 	})
@@ -248,7 +251,7 @@ func TestRunContextCancel(t *testing.T) {
 	r := New(Options{Git: script})
 
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cause := errors.New("停止测试")
+	cause := errors.New("stop test")
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.run(ctx, call{dir: t.TempDir(), args: []string{"wait"}})
@@ -277,8 +280,8 @@ func TestRunContextCancel(t *testing.T) {
 		if !errors.Is(err, cause) {
 			t.Errorf("error = %v, want wrapping cause", err)
 		}
-		if !startsInChinese(err.Error()) {
-			t.Errorf("error = %q, want a Chinese start", err.Error())
+		if !startsInEnglish(err.Error()) {
+			t.Errorf("error = %q, want an English start", err.Error())
 		}
 	case <-time.After(time.Second):
 		t.Fatal("run did not return within one second after cancel")
@@ -304,7 +307,7 @@ wait $!
 `)
 	r := New(Options{Git: script})
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cause := errors.New("停止测试")
+	cause := errors.New("stop test")
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.run(ctx, call{dir: t.TempDir(), args: []string{"wait"}})
@@ -342,7 +345,7 @@ while :; do sleep 1; done
 `)
 	r := New(Options{Git: script})
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cause := errors.New("停止测试")
+	cause := errors.New("stop test")
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.run(ctx, call{dir: t.TempDir(), args: []string{"wait"}})
@@ -429,7 +432,7 @@ func TestRunCancelRealFetchLeavesNoRefLock(t *testing.T) {
 		"+refs/heads/main:refs/remotes/origin/main",
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cause := errors.New("停止抓取")
+	cause := errors.New("stop fetch")
 	done := make(chan error, 1)
 	go func() {
 		_, err := New(Options{}).run(ctx, call{dir: clone, args: args})
@@ -474,7 +477,7 @@ func TestRunCancelRealFetchLeavesNoRefLock(t *testing.T) {
 	}
 }
 
-// TestRunTimeout checks that an expired deadline is reported in Chinese as a
+// TestRunTimeout checks that an expired deadline is reported in English as a
 // timeout while still matching context.DeadlineExceeded.
 func TestRunTimeout(t *testing.T) {
 	script := writeFakeGit(t, "#!/bin/sh\nsleep 30\n")
@@ -489,8 +492,8 @@ func TestRunTimeout(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error = %v, want context.DeadlineExceeded", err)
 	}
-	if !strings.Contains(err.Error(), "超时") || !startsInChinese(err.Error()) {
-		t.Errorf("error = %q, want a Chinese timeout message", err.Error())
+	if !strings.Contains(err.Error(), "timed out") || !startsInEnglish(err.Error()) {
+		t.Errorf("error = %q, want an English timeout message", err.Error())
 	}
 }
 

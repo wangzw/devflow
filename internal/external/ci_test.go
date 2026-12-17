@@ -262,8 +262,8 @@ func ciRequireReadError(t *testing.T, err error) *readError {
 	if readErr.What != ciReadName {
 		t.Fatalf("readError.What = %q, want %q", readErr.What, ciReadName)
 	}
-	if !strings.HasPrefix(err.Error(), "读不到目标分支的 CI：") {
-		t.Fatalf("error text = %q, want prefix 读不到目标分支的 CI：", err.Error())
+	if !strings.HasPrefix(err.Error(), "cannot read target branch CI: ") {
+		t.Fatalf("error text = %q, want prefix \"cannot read target branch CI: \"", err.Error())
 	}
 	return readErr
 }
@@ -887,7 +887,7 @@ func TestCITargetChangedDuringRead(t *testing.T) {
 	h.changeTarget("release")
 	before := dbtest.Dump(t, h.m.db)
 	err = h.m.commitPart(t.Context(), h.id, applyFn, nil)
-	wantErr := "读不到目标分支的 CI：目标分支在读取期间由“main”改为“release”"
+	wantErr := "cannot read target branch CI: target branch changed from \"main\" to \"release\" while reading"
 	if err == nil || err.Error() != wantErr {
 		t.Fatalf("commitPart after target change error = %v, want %q", err, wantErr)
 	}
@@ -1841,7 +1841,7 @@ func TestCIJudgedPositionUnreadable(t *testing.T) {
 	})
 	before := dbtest.Dump(t, h.m.db)
 	err := h.run()
-	wantErr := "读不到目标分支的 CI：记录的上一轮无法识别"
+	wantErr := "cannot read target branch CI: the recorded previous round is unrecognized"
 	if err == nil || err.Error() != wantErr {
 		t.Fatalf("run with unreadable judged position error = %v, want %q", err, wantErr)
 	}

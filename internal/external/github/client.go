@@ -34,12 +34,12 @@ const (
 
 var (
 	// ErrNotFound reports that GitHub answered 404, 410 or 409.
-	ErrNotFound = errors.New("GitHub 上没有请求的内容")
+	ErrNotFound = errors.New("the requested content does not exist on GitHub")
 	// ErrUnavailable reports an unexpected status, a connection failure, an
 	// incomplete body, a timeout or an unaccepted redirect.
-	ErrUnavailable       = errors.New("GitHub 暂时无法读取")
-	errRequestTimeout    = errors.New("GitHub 请求超时")
-	errResponseBodyLarge = errors.New("GitHub 应答体过大")
+	ErrUnavailable       = errors.New("GitHub is temporarily unavailable")
+	errRequestTimeout    = errors.New("GitHub request timed out")
+	errResponseBodyLarge = errors.New("GitHub response body is too large")
 )
 
 // Options configures a Client. Empty fields select their defaults.
@@ -146,31 +146,31 @@ func New(o Options) (*Client, error) {
 func validateAPI(apiText string) (*url.URL, error) {
 	api, err := url.Parse(apiText)
 	if err != nil {
-		return nil, invalidAPIError("地址无法解析")
+		return nil, invalidAPIError("address cannot be parsed")
 	}
 	switch {
 	case api.Scheme != "http" && api.Scheme != "https":
-		return nil, invalidAPIError("协议必须是 http 或 https")
+		return nil, invalidAPIError("scheme must be http or https")
 	case api.Host == "":
-		return nil, invalidAPIError("缺少主机")
+		return nil, invalidAPIError("missing host")
 	case api.User != nil:
-		return nil, invalidAPIError("不能包含用户信息")
+		return nil, invalidAPIError("cannot contain user information")
 	}
 	host := api.Hostname()
 	if strings.EqualFold(host, apiHost) {
 		if api.Scheme != "https" {
-			return nil, invalidAPIError("%s 只能使用 https", apiHost)
+			return nil, invalidAPIError("%s can only use https", apiHost)
 		}
 		return api, nil
 	}
 	if isLoopbackHost(host) {
 		return api, nil
 	}
-	return nil, invalidAPIError("不支持主机 %s，企业版 GitHub 不支持", host)
+	return nil, invalidAPIError("unsupported host %s; GitHub Enterprise is not supported", host)
 }
 
 func invalidAPIError(format string, args ...any) error {
-	return fmt.Errorf("external.github-api 配置无效：%s；只接受 https://%s 或本机回环地址（127.0.0.0/8、::1、localhost）", fmt.Sprintf(format, args...), apiHost)
+	return fmt.Errorf("invalid external.github-api configuration: %s; only https://%s or local loopback addresses (127.0.0.0/8, ::1, localhost) are accepted", fmt.Sprintf(format, args...), apiHost)
 }
 
 func isLoopbackHost(host string) bool {
@@ -222,7 +222,7 @@ func (c *Client) Low() (until time.Time, low bool) {
 // whole request, including redirects and reading the body, times out after 20
 // seconds on the injected clock.
 //
-// Errors are in Chinese, name the path and status or reason, include GitHub's
+// Errors are in English, name the path and status or reason, include GitHub's
 // message when present, and never contain the credential. 200 and 304 succeed;
 // a 304 must answer a conditional request, takes Body from the cache, and takes
 // Next from its Link header when present and from the cache otherwise. 401 and
@@ -278,24 +278,24 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (Page, 
 		if cause == nil {
 			cause = ctxErr
 		}
-		return fail(fmt.Errorf("读取 %s 时调用方先结束：%w", displayPath, cause))
+		return fail(fmt.Errorf("caller ended while reading %s: %w", displayPath, cause))
 	}
 
 	turn, err := c.quota.begin()
 	if err != nil {
 		var rl *RateLimited
 		if errors.As(err, &rl) {
-			return Page{}, fmt.Errorf("读取 %s 失败：%w", displayPath, err)
+			return Page{}, fmt.Errorf("reading %s failed: %w", displayPath, err)
 		}
 		return Page{}, err
 	}
 
 	if token == "" {
-		return fail(fmt.Errorf("%w：取不到 GitHub 的登录凭据，读取 %s 前需要先认证", ErrAuth, displayPath))
+		return fail(fmt.Errorf("%w: cannot get GitHub login credentials; authenticate before reading %s", ErrAuth, displayPath))
 	}
 	probe, blocked := c.rejectedBlocked(token)
 	if blocked {
-		return fail(fmt.Errorf("%w：GitHub 登录失效，读取 %s 前不再发送请求，请重新登录", ErrAuth, displayPath))
+		return fail(fmt.Errorf("%w: GitHub login has expired; no more requests will be sent before reading %s, log in again", ErrAuth, displayPath))
 	}
 	if probe != 0 {
 		defer c.releaseProbe(probe)
@@ -318,7 +318,7 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (Page, 
 	for {
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, current.String(), nil)
 		if err != nil {
-			return fail(fmt.Errorf("%w：读取 %s 无法建立请求：%v", ErrUnavailable, displayPath, sanitizeText(err.Error(), token)))
+			return fail(fmt.Errorf("%w: cannot build request to read %s: %v", ErrUnavailable, displayPath, sanitizeText(err.Error(), token)))
 		}
 		req.Header.Set("Accept", githubAccept)
 		req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
@@ -342,10 +342,10 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (Page, 
 			}
 			cause := context.Cause(reqCtx)
 			if cause != nil && !errors.Is(cause, errRequestTimeout) {
-				return fail(fmt.Errorf("读取 %s 时调用方先结束：%w", displayPath, cause))
+				return fail(fmt.Errorf("caller ended while reading %s: %w", displayPath, cause))
 			}
 			if rl != nil {
-				return fail(fmt.Errorf("读取 %s 失败：%w", displayPath, rl))
+				return fail(fmt.Errorf("reading %s failed: %w", displayPath, rl))
 			}
 			return fail(c.bodyError(readErr, reqCtx, displayPath, resp.StatusCode, token))
 		}
@@ -356,20 +356,20 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (Page, 
 				logPause(pauseUntil)
 			}
 			if rl != nil {
-				return fail(fmt.Errorf("读取 %s 失败：%w", displayPath, rl))
+				return fail(fmt.Errorf("reading %s failed: %w", displayPath, rl))
 			}
 			if until, paused := c.quota.pause(); paused {
-				return fail(fmt.Errorf("读取 %s 失败：%w", displayPath, &RateLimited{Until: until}))
+				return fail(fmt.Errorf("reading %s failed: %w", displayPath, &RateLimited{Until: until}))
 			}
 			next, err := redirectTarget(current, resp.Header.Get("Location"))
 			if err != nil {
-				return fail(fmt.Errorf("%w：读取 %s 返回 HTTP %d，%s", ErrUnavailable, displayPath, resp.StatusCode, err.Error()))
+				return fail(fmt.Errorf("%w: reading %s returned HTTP %d, %s", ErrUnavailable, displayPath, resp.StatusCode, err.Error()))
 			}
 			if !sameOrigin(next, c.api) {
-				return fail(fmt.Errorf("%w：读取 %s 返回 HTTP %d，转向了其他主机 %s，不跟随", ErrUnavailable, displayPath, resp.StatusCode, sanitizeText(next.Host, token)))
+				return fail(fmt.Errorf("%w: reading %s returned HTTP %d, redirected to another host %s; not following", ErrUnavailable, displayPath, resp.StatusCode, sanitizeText(next.Host, token)))
 			}
 			if redirects >= maxRedirects {
-				return fail(fmt.Errorf("%w：读取 %s 返回 HTTP %d，转向次数超过 %d 次", ErrUnavailable, displayPath, resp.StatusCode, maxRedirects))
+				return fail(fmt.Errorf("%w: reading %s returned HTTP %d, exceeded %d redirects", ErrUnavailable, displayPath, resp.StatusCode, maxRedirects))
 			}
 			redirects++
 			current = next
@@ -397,7 +397,7 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (Page, 
 		c.markRejected(token)
 	}
 	if rl != nil {
-		return fail(fmt.Errorf("读取 %s 失败：%w", displayPath, rl))
+		return fail(fmt.Errorf("reading %s failed: %w", displayPath, rl))
 	}
 
 	switch finalStatus {
@@ -412,7 +412,7 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (Page, 
 		return succeed(Page{Body: finalBody, Next: next, Modified: true})
 	case http.StatusNotModified:
 		if !hit {
-			return fail(fmt.Errorf("%w：%s", ErrUnavailable, describeResponse(displayPath, finalStatus, "请求没有发出条件却收到 304")))
+			return fail(fmt.Errorf("%w: %s", ErrUnavailable, describeResponse(displayPath, finalStatus, "received 304 to an unconditional request")))
 		}
 		page := Page{Body: cached.body, Next: cached.next, Modified: false}
 		if linkValues := finalHeader.Values("Link"); len(linkValues) > 0 {
@@ -422,13 +422,13 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (Page, 
 		return succeed(page)
 	case http.StatusUnauthorized:
 		c.markRejected(token)
-		return fail(fmt.Errorf("%w：GitHub 登录失效，%s", ErrAuth, describeResponse(displayPath, finalStatus, message)))
+		return fail(fmt.Errorf("%w: GitHub login expired, %s", ErrAuth, describeResponse(displayPath, finalStatus, message)))
 	case http.StatusForbidden:
-		return fail(fmt.Errorf("%w：没有权限，%s", ErrAuth, describeResponse(displayPath, finalStatus, message)))
+		return fail(fmt.Errorf("%w: permission denied, %s", ErrAuth, describeResponse(displayPath, finalStatus, message)))
 	case http.StatusNotFound, http.StatusGone, http.StatusConflict:
-		return fail(fmt.Errorf("%w：%s", ErrNotFound, describeResponse(displayPath, finalStatus, message)))
+		return fail(fmt.Errorf("%w: %s", ErrNotFound, describeResponse(displayPath, finalStatus, message)))
 	default:
-		return fail(fmt.Errorf("%w：%s", ErrUnavailable, describeResponse(displayPath, finalStatus, message)))
+		return fail(fmt.Errorf("%w: %s", ErrUnavailable, describeResponse(displayPath, finalStatus, message)))
 	}
 }
 
@@ -489,12 +489,12 @@ func credentialAccepted(status int) bool {
 
 func (c *Client) resolveURL(path string, query url.Values) (*url.URL, error) {
 	if path == "" {
-		return nil, errors.New("读取 GitHub 的路径为空")
+		return nil, errors.New("GitHub request path is empty")
 	}
 	if strings.HasPrefix(path, "/") {
 		ref, err := url.Parse(path)
 		if err != nil || ref.Scheme != "" || ref.Host != "" || !strings.HasPrefix(ref.Path, "/") || ref.RawQuery != "" || ref.Fragment != "" {
-			return nil, errors.New("读取 GitHub 的路径无效：路径以 / 开头，查询参数另传")
+			return nil, errors.New("invalid GitHub request path: path must start with / and query parameters are passed separately")
 		}
 		basePath := strings.TrimRight(c.api.Path, "/")
 		u := *c.api
@@ -510,16 +510,16 @@ func (c *Client) resolveURL(path string, query url.Values) (*url.URL, error) {
 
 	ref, err := url.Parse(path)
 	if err != nil || !ref.IsAbs() || ref.Host == "" || (ref.Scheme != "http" && ref.Scheme != "https") {
-		return nil, errors.New("读取 GitHub 的地址无效：路径以 / 开头，或者为完整的 http(s) 地址")
+		return nil, errors.New("invalid GitHub URL: use a path starting with / or a full http(s) URL")
 	}
 	if ref.User != nil {
-		return nil, errors.New("读取 GitHub 的地址不能包含用户信息")
+		return nil, errors.New("GitHub URL cannot contain user information")
 	}
 	if !sameOrigin(ref, c.api) {
-		return nil, fmt.Errorf("读取 %s 的主机或协议与配置的 API 不一致", safePath(ref))
+		return nil, fmt.Errorf("host or scheme of %s does not match the configured API", safePath(ref))
 	}
 	if len(query) > 0 {
-		return nil, errors.New("读取完整地址时不能同时给出查询参数")
+		return nil, errors.New("query parameters cannot be given with a full URL")
 	}
 	u := *ref
 	u.Fragment = ""
@@ -563,10 +563,10 @@ func (c *Client) finishResponse(turn, status int, header http.Header, message st
 func (c *Client) transportError(err error, reqCtx context.Context, path, token string) error {
 	cause := context.Cause(reqCtx)
 	if errors.Is(cause, errRequestTimeout) {
-		return fmt.Errorf("%w：读取 %s 超时（%s）", ErrUnavailable, path, requestTimeout)
+		return fmt.Errorf("%w: reading %s timed out (%s)", ErrUnavailable, path, requestTimeout)
 	}
 	if cause != nil {
-		return fmt.Errorf("读取 %s 时调用方先结束：%w", path, cause)
+		return fmt.Errorf("caller ended while reading %s: %w", path, cause)
 	}
 	for {
 		var ue *url.Error
@@ -575,21 +575,21 @@ func (c *Client) transportError(err error, reqCtx context.Context, path, token s
 		}
 		err = ue.Err
 	}
-	return fmt.Errorf("%w：读取 %s 失败：%s", ErrUnavailable, path, sanitizeText(err.Error(), token))
+	return fmt.Errorf("%w: reading %s failed: %s", ErrUnavailable, path, sanitizeText(err.Error(), token))
 }
 
 func (c *Client) bodyError(err error, reqCtx context.Context, path string, status int, token string) error {
 	cause := context.Cause(reqCtx)
 	if errors.Is(cause, errRequestTimeout) {
-		return fmt.Errorf("%w：读取 %s 超时（%s）", ErrUnavailable, path, requestTimeout)
+		return fmt.Errorf("%w: reading %s timed out (%s)", ErrUnavailable, path, requestTimeout)
 	}
 	if cause != nil {
-		return fmt.Errorf("读取 %s 时调用方先结束：%w", path, cause)
+		return fmt.Errorf("caller ended while reading %s: %w", path, cause)
 	}
 	if errors.Is(err, errResponseBodyLarge) {
-		return fmt.Errorf("%w：读取 %s 的应答体过大（上限 %d 字节）", ErrUnavailable, path, c.bodySize)
+		return fmt.Errorf("%w: response body for %s is too large (limit %d bytes)", ErrUnavailable, path, c.bodySize)
 	}
-	return fmt.Errorf("%w：读取 %s 的应答体失败（HTTP %d）：%s", ErrUnavailable, path, status, sanitizeText(err.Error(), token))
+	return fmt.Errorf("%w: reading response body for %s failed (HTTP %d): %s", ErrUnavailable, path, status, sanitizeText(err.Error(), token))
 }
 
 func readResponseBody(resp *http.Response, limit int64) ([]byte, error) {
@@ -622,15 +622,15 @@ func isRedirectStatus(status int) bool {
 func redirectTarget(current *url.URL, location string) (*url.URL, error) {
 	location = strings.TrimSpace(location)
 	if location == "" {
-		return nil, errors.New("重定向缺少 Location")
+		return nil, errors.New("redirect is missing Location")
 	}
 	ref, err := url.Parse(location)
 	if err != nil {
-		return nil, errors.New("重定向地址无效")
+		return nil, errors.New("redirect URL is invalid")
 	}
 	next := current.ResolveReference(ref)
 	if next.User != nil {
-		return nil, errors.New("重定向地址不能包含用户信息")
+		return nil, errors.New("redirect URL cannot contain user information")
 	}
 	next.Fragment = ""
 	return next, nil
@@ -671,9 +671,9 @@ func safePath(u *url.URL) string {
 }
 
 func describeResponse(path string, status int, message string) string {
-	text := fmt.Sprintf("读取 %s 返回 HTTP %d", path, status)
+	text := fmt.Sprintf("reading %s returned HTTP %d", path, status)
 	if message != "" {
-		return text + "：" + message
+		return text + ": " + message
 	}
 	return text
 }

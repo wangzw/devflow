@@ -143,7 +143,7 @@ func runCommand(ctx context.Context, program, name string, args, displayArgs []s
 	cmd.WaitDelay = cmdWaitDelay
 
 	if err := cmd.Start(); err != nil {
-		return stdout.Bytes(), fmt.Errorf("无法执行 %s 命令：%w", name, err)
+		return stdout.Bytes(), fmt.Errorf("cannot run %s command: %w", name, err)
 	}
 	waitCh := make(chan error, 1)
 	go func() {
@@ -178,7 +178,7 @@ func runCommand(ctx context.Context, program, name string, args, displayArgs []s
 			return stdout.Bytes(), newExitError(name, displayArgs, code, stderr.Bytes())
 		}
 	}
-	return stdout.Bytes(), fmt.Errorf("无法执行 %s 命令：%w", name, runErr)
+	return stdout.Bytes(), fmt.Errorf("cannot run %s command: %w", name, runErr)
 }
 
 func newExitError(name string, args []string, code int, stderr []byte) *ExitError {
@@ -257,9 +257,9 @@ func processGroupGone(pgid int) bool {
 func commandContextError(name string, ctx context.Context) error {
 	cause := context.Cause(ctx)
 	if errors.Is(cause, context.DeadlineExceeded) {
-		return fmt.Errorf("运行 %s 命令超时：%w", name, cause)
+		return fmt.Errorf("command %s timed out: %w", name, cause)
 	}
-	return fmt.Errorf("运行 %s 命令被取消：%w", name, cause)
+	return fmt.Errorf("command %s was canceled: %w", name, cause)
 }
 
 func checkContext(ctx context.Context) error {
@@ -268,9 +268,9 @@ func checkContext(ctx context.Context) error {
 	}
 	cause := context.Cause(ctx)
 	if errors.Is(cause, context.DeadlineExceeded) {
-		return fmt.Errorf("操作超时：%w", cause)
+		return fmt.Errorf("operation timed out: %w", cause)
 	}
-	return fmt.Errorf("操作被取消：%w", cause)
+	return fmt.Errorf("operation was canceled: %w", cause)
 }
 
 func commandEnv(extra []string, noLazyFetch bool) []string {

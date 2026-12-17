@@ -12,10 +12,10 @@ var (
 	// ErrNotRepo reports a path that does not exist, is not a directory, is not
 	// inside a git repository, or is not the repository or worktree root for
 	// methods that require one.
-	ErrNotRepo = errors.New("不是 git 仓库")
+	ErrNotRepo = errors.New("not a git repository")
 	// ErrMissing reports a commit that does not exist, or a remote branch that
 	// FetchTarget could not find on origin.
-	ErrMissing = errors.New("找不到提交或引用")
+	ErrMissing = errors.New("commit or ref not found")
 )
 
 // ExitError reports a command that exited with a non-zero status.
@@ -34,16 +34,16 @@ type ExitError struct {
 	program string
 }
 
-// Error returns a Chinese explanation followed by the command's standard error.
+// Error returns an English explanation followed by the command's standard error.
 func (e *ExitError) Error() string {
 	name := e.program
 	if name == "" {
 		name = "git"
 	}
 	if e.Stderr == "" {
-		return fmt.Sprintf("运行 %s 命令失败（退出码 %d）", name, e.Code)
+		return fmt.Sprintf("command %s failed (exit code %d)", name, e.Code)
 	}
-	return fmt.Sprintf("运行 %s 命令失败（退出码 %d）：%s", name, e.Code, e.Stderr)
+	return fmt.Sprintf("command %s failed (exit code %d): %s", name, e.Code, e.Stderr)
 }
 
 const maxStderr = 4 << 10

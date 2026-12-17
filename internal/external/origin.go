@@ -30,10 +30,10 @@ type originRef struct {
 // characters outside letters, digits, "-", "_" and "." in owner or repo.
 func parseOrigin(raw string) (originRef, error) {
 	if raw == "" {
-		return originRef{}, errors.New("远端地址为空")
+		return originRef{}, errors.New("remote URL is empty")
 	}
 	if strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
-		return originRef{}, errors.New("远端地址含空白")
+		return originRef{}, errors.New("remote URL contains whitespace")
 	}
 
 	var host, repoPath string
@@ -41,17 +41,17 @@ func parseOrigin(raw string) (originRef, error) {
 	if strings.Contains(raw, "://") {
 		u, err := url.Parse(raw)
 		if err != nil {
-			return originRef{}, errors.New("远端地址格式无效")
+			return originRef{}, errors.New("remote URL format is invalid")
 		}
 		scheme := strings.ToLower(u.Scheme)
 		if scheme != "ssh" && scheme != "https" {
-			return originRef{}, errors.New("不支持的远端地址协议")
+			return originRef{}, errors.New("unsupported remote URL scheme")
 		}
 		if u.Opaque != "" || u.Host == "" {
-			return originRef{}, errors.New("远端地址缺少主机")
+			return originRef{}, errors.New("remote URL is missing a host")
 		}
 		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			return originRef{}, errors.New("远端地址不能带查询或片段")
+			return originRef{}, errors.New("remote URL cannot have a query or fragment")
 		}
 		host = u.Hostname()
 		repoPath = u.Path
@@ -59,15 +59,15 @@ func parseOrigin(raw string) (originRef, error) {
 	} else {
 		colon := strings.IndexByte(raw, ':')
 		if colon <= 0 {
-			return originRef{}, errors.New("不是受支持的远端地址")
+			return originRef{}, errors.New("not a supported remote URL")
 		}
 		authority := raw[:colon]
 		if strings.ContainsAny(authority, `/\`) || bareScheme(authority) {
-			return originRef{}, errors.New("不是受支持的远端地址")
+			return originRef{}, errors.New("not a supported remote URL")
 		}
 		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
 			if at == 0 {
-				return originRef{}, errors.New("远端地址的用户名无效")
+				return originRef{}, errors.New("remote URL username is invalid")
 			}
 			host = authority[at+1:]
 		} else {
@@ -82,7 +82,7 @@ func parseOrigin(raw string) (originRef, error) {
 	}
 	name, ok := ownerRepo(repoPath)
 	if !ok {
-		return originRef{}, errors.New("远端地址的路径不足两段或名字无效")
+		return originRef{}, errors.New("remote URL path has fewer than two segments or an invalid name")
 	}
 	return originRef{Name: name, Host: host, SSH: ssh}, nil
 }
@@ -97,13 +97,13 @@ func bareScheme(authority string) bool {
 
 func validateOriginHost(host string) error {
 	if host == "" {
-		return errors.New("远端地址缺少主机")
+		return errors.New("remote URL is missing a host")
 	}
 	if strings.HasPrefix(host, "-") || strings.ContainsAny(host, "/\\@:[]") {
-		return errors.New("主机名无效")
+		return errors.New("hostname is invalid")
 	}
 	if strings.IndexFunc(host, unicode.IsSpace) >= 0 || strings.IndexFunc(host, unicode.IsControl) >= 0 {
-		return errors.New("主机名无效")
+		return errors.New("hostname is invalid")
 	}
 	return nil
 }
@@ -206,7 +206,7 @@ func (m *module) inspectClone(ctx context.Context, dir string) (inspectedClone, 
 		return inspectedClone{}, locateGitError(ctx, err)
 	}
 	if raw == "" {
-		return inspectedClone{}, apperr.New(apperr.InvalidArgument, "克隆 %s 没有配置 origin 远程", clone)
+		return inspectedClone{}, apperr.New(apperr.InvalidArgument, "clone %s has no origin remote configured", clone)
 	}
 	origin, parseErr := parseOrigin(raw)
 	if parseErr != nil {
@@ -223,7 +223,7 @@ func (m *module) inspectClone(ctx context.Context, dir string) (inspectedClone, 
 // local git failures.
 func (m *module) Locate(ctx context.Context, dir string) (clone, name string, err error) {
 	if !filepath.IsAbs(dir) {
-		return "", "", apperr.New(apperr.InvalidArgument, "路径必须是绝对路径：%s", dir)
+		return "", "", apperr.New(apperr.InvalidArgument, "path must be absolute: %s", dir)
 	}
 	inspected, err := m.inspectClone(ctx, dir)
 	if err != nil {
@@ -234,7 +234,7 @@ func (m *module) Locate(ctx context.Context, dir string) (clone, name string, er
 		return "", "", err
 	}
 	if !matches {
-		return "", "", apperr.New(apperr.InvalidArgument, "origin 不指向 GitHub：%s", originLabel(inspected.origin))
+		return "", "", apperr.New(apperr.InvalidArgument, "origin does not point to GitHub: %s", originLabel(inspected.origin))
 	}
 	return inspected.clone, inspected.origin.Name, nil
 }
@@ -249,7 +249,7 @@ func locateGitError(ctx context.Context, err error) error {
 	return apperr.Wrap(apperr.ExternalUnavailable, err, "%v", err)
 }
 
-const originUnparsedHint = "写法不接受，请去掉里面的凭据再试"
+const originUnparsedHint = "this form is not accepted; remove the credentials from it and try again"
 
 func originLabel(origin originRef) string {
 	return origin.Host + "/" + origin.Name

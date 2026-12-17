@@ -239,7 +239,7 @@ func (r *Runner) Describe(ctx context.Context, dir string, shas []string) ([]Com
 	for i, full := range resolved {
 		c, ok := byCommit[full]
 		if !ok {
-			return nil, fmt.Errorf("git log 没有返回提交 %s", full)
+			return nil, fmt.Errorf("git log did not return commit %s", full)
 		}
 		result[i] = c
 	}
@@ -249,7 +249,7 @@ func (r *Runner) Describe(ctx context.Context, dir string, shas []string) ([]Com
 func validateCommitIDs(ids []string) error {
 	for _, id := range ids {
 		if !isHexID(id) {
-			return fmt.Errorf("提交编号不是十六进制：%q", id)
+			return fmt.Errorf("commit ID is not hexadecimal: %q", id)
 		}
 	}
 	return nil
@@ -297,31 +297,31 @@ func (r *Runner) objectDir(ctx context.Context, alternate string) (string, error
 		var exitErr *ExitError
 		if errors.As(err, &exitErr) {
 			if _, ok := notRepoExit(err); ok {
-				return "", fmt.Errorf("%w：%s：%s", ErrNotRepo, alternate, strings.TrimSpace(exitErr.Stderr))
+				return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, alternate, strings.TrimSpace(exitErr.Stderr))
 			}
 		}
 		return "", err
 	}
 	objects := trimTrailingNewline(string(out))
 	if objects == "" || !filepath.IsAbs(objects) {
-		return "", fmt.Errorf("%w：%s：无法得到对象目录 %q", ErrNotRepo, alternate, objects)
+		return "", fmt.Errorf("%w: %s: cannot get object directory %q", ErrNotRepo, alternate, objects)
 	}
 	if err = checkContext(ctx); err != nil {
 		return "", err
 	}
 	objInfo, err := os.Stat(objects)
 	if err != nil {
-		return "", fmt.Errorf("%w：%s：%w", ErrNotRepo, alternate, err)
+		return "", fmt.Errorf("%w: %s: %w", ErrNotRepo, alternate, err)
 	}
 	if !objInfo.IsDir() {
-		return "", fmt.Errorf("%w：%s：对象目录不是目录", ErrNotRepo, alternate)
+		return "", fmt.Errorf("%w: %s: object directory is not a directory", ErrNotRepo, alternate)
 	}
 	f, err := os.Open(objects) //nolint:gosec // Opens the object directory reported by git for a validated alternate clone.
 	if err != nil {
-		return "", fmt.Errorf("%w：%s：%w", ErrNotRepo, alternate, err)
+		return "", fmt.Errorf("%w: %s: %w", ErrNotRepo, alternate, err)
 	}
 	if closeErr := f.Close(); closeErr != nil {
-		return "", fmt.Errorf("%w：%s：%w", ErrNotRepo, alternate, closeErr)
+		return "", fmt.Errorf("%w: %s: %w", ErrNotRepo, alternate, closeErr)
 	}
 	return objects, nil
 }
@@ -386,7 +386,7 @@ func (r *Runner) resolveCommits(ctx context.Context, dir string, env []string, i
 func parseBatchCheck(out []byte, ids []string) ([]string, error) {
 	lines := splitOutputLines(out)
 	if len(lines) != len(ids) {
-		return nil, fmt.Errorf("git cat-file 输出 %d 行，应有 %d 行", len(lines), len(ids))
+		return nil, fmt.Errorf("git cat-file returned %d lines, want %d", len(lines), len(ids))
 	}
 	resolved := make([]string, len(ids))
 	for i, line := range lines {
@@ -405,7 +405,7 @@ func parseBatchCheck(out []byte, ids []string) ([]string, error) {
 func missingCommitError(ids, resolved []string) error {
 	for i := range ids {
 		if resolved[i] == "" {
-			return fmt.Errorf("%w：%s", ErrMissing, ids[i])
+			return fmt.Errorf("%w: %s", ErrMissing, ids[i])
 		}
 	}
 	return nil
@@ -420,7 +420,7 @@ func parseRevList(out []byte) ([]string, error) {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if !isHexID(line) {
-			return nil, fmt.Errorf("无法解析 git rev-list 的输出：%q", line)
+			return nil, fmt.Errorf("cannot parse git rev-list output: %q", line)
 		}
 		result = append(result, strings.ToLower(line))
 	}
@@ -437,12 +437,12 @@ func parseDescribe(out []byte) (map[string]Commit, error) {
 		parts = parts[:len(parts)-1]
 	}
 	if len(parts)%3 != 0 {
-		return nil, fmt.Errorf("无法解析 git log 的输出：共 %d 个字段", len(parts))
+		return nil, fmt.Errorf("cannot parse git log output: got %d fields", len(parts))
 	}
 	for i := 0; i < len(parts); i += 3 {
 		full := strings.ToLower(string(parts[i]))
 		if !isHexID(full) {
-			return nil, fmt.Errorf("无法解析 git log 的提交编号：%q", string(parts[i]))
+			return nil, fmt.Errorf("cannot parse git log commit ID: %q", string(parts[i]))
 		}
 		author := strings.ToValidUTF8(string(parts[i+1]), "�")
 		subject := firstLine(string(parts[i+2]))

@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	lockTimeoutDetail = "等数据库的写锁超时，没有任何改变"
-	nestedDetail      = "不能在事务里再开始事务"
+	lockTimeoutDetail = "Timed out waiting for the database write lock; nothing changed"
+	nestedDetail      = "Cannot start a transaction inside a transaction"
 )
 
 var (
@@ -102,7 +102,7 @@ func runRead(conn *gorm.DB, fn func(tx *gorm.DB) error) error {
 	defer tx.Rollback()
 	base, ok := tx.Statement.ConnPool.(txConn)
 	if !ok {
-		return apperr.New(apperr.Internal, "只读事务的连接不支持事务操作")
+		return apperr.New(apperr.Internal, "the read-only transaction connection does not support transaction operations")
 	}
 	tracker := &readSchemaTracker{conn: base, ctx: tx.Statement.Context}
 	tx.Statement.ConnPool = tracker
@@ -176,10 +176,10 @@ func chooseReadOutcome(beforeChanges int64, after readStateValues, tracker *read
 		return apperr.Wrap(apperr.Internal, tracker.err, "")
 	}
 	if tracker.marked && after.schema != tracker.schema {
-		return apperr.Wrap(apperr.Internal, errReadChangedSchema, "只读事务里修改了数据库结构，已回滚，没有任何改变")
+		return apperr.Wrap(apperr.Internal, errReadChangedSchema, "schema was changed inside a read-only transaction; rolled back and nothing changed")
 	}
 	if after.changes != beforeChanges {
-		return apperr.Wrap(apperr.Internal, errReadChangedData, "只读事务里发生了数据改动，已回滚，没有任何改变")
+		return apperr.Wrap(apperr.Internal, errReadChangedData, "data was changed inside a read-only transaction; rolled back and nothing changed")
 	}
 	return nil
 }

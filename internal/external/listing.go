@@ -113,7 +113,7 @@ func readListPage[T any](ctx context.Context, c *github.Client, path string, que
 	}
 	var items []T
 	if err := json.Unmarshal(page.Body, &items); err != nil {
-		return nil, page, fmt.Errorf("解析 %s 的列表应答失败：%w", path, err)
+		return nil, page, fmt.Errorf("failed to parse list response for %s: %w", path, err)
 	}
 	return items, page, nil
 }

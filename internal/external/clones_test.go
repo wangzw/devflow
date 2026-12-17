@@ -800,7 +800,7 @@ func TestCloneEmptyRegisteredCloneFails(t *testing.T) {
 	beforeFacts := cloneFacts(t, f, project.ID)
 	roundErr := cloneRound(t, f, project.ID)
 	readErr := cloneRequireReadError(t, roundErr)
-	wantReason := "登记的克隆已经属于另一个项目，请用新路径重新登记"
+	wantReason := "the registered clone already belongs to another project; register it again with a new path"
 	if readErr.Reason != wantReason {
 		t.Errorf("failure reason = %q, want %q", readErr.Reason, wantReason)
 	}
@@ -1009,7 +1009,7 @@ exec %s "$@"
 		t.Fatal("clone round did not return after the clone timeout")
 	}
 	readErr := cloneRequireReadError(t, roundErr)
-	wantReason := fmt.Sprintf("读取克隆 %s 超时（30 秒）", slow)
+	wantReason := fmt.Sprintf("reading clone %s timed out (30 seconds)", slow)
 	if readErr.Reason != wantReason {
 		t.Errorf("failure reason = %q, want %q", readErr.Reason, wantReason)
 	}
@@ -1198,7 +1198,7 @@ func TestCloneSubmoduleCheckout(t *testing.T) {
 		before := dbtest.Dump(t, f.DB)
 		roundErr := cloneRound(t, f, project.ID)
 		readErr := cloneRequireReadError(t, roundErr)
-		if !strings.Contains(readErr.Reason, subGit) || !strings.Contains(readErr.Reason, "检出目录") {
+		if !strings.Contains(readErr.Reason, subGit) || !strings.Contains(readErr.Reason, "checkout directory") {
 			t.Errorf("failure reason = %q, want clone %s and missing checkout", readErr.Reason, subGit)
 		}
 		if after := dbtest.Dump(t, f.DB); after != before {

@@ -244,8 +244,8 @@ func TestExistsRevListAncestorAlternates(t *testing.T) {
 	for name, bad := range badAlternates {
 		if _, err := r.Exists(ctx, main, []string{bad}, []string{altCommit}); !errors.Is(err, ErrNotRepo) {
 			t.Errorf("Exists(%s alternate) error = %v, want ErrNotRepo", name, err)
-		} else if !startsInChinese(err.Error()) {
-			t.Errorf("Exists(%s alternate) error = %q, want Chinese start", name, err.Error())
+		} else if !startsInEnglish(err.Error()) {
+			t.Errorf("Exists(%s alternate) error = %q, want an English start", name, err.Error())
 		}
 		if _, err := r.RevList(ctx, main, []string{bad}, []string{altCommit}, nil); !errors.Is(err, ErrNotRepo) {
 			t.Errorf("RevList(%s alternate) error = %v, want ErrNotRepo", name, err)
@@ -449,7 +449,7 @@ func TestDescribeMessages(t *testing.T) {
 		t.Fatalf("Describe: %v", err)
 	}
 	want := []Commit{
-		{Commit: gbkCommit, Subject: "中文标题", Author: "张三"},
+		{Commit: gbkCommit, Subject: "\u4e2d\u6587\u6807\u9898", Author: "\u5f20\u4e09"},
 		{Commit: twoLine, Subject: "first line", Author: "Alice"},
 		{Commit: twoLine, Subject: "first line", Author: "Alice"},
 		{Commit: twoLine, Subject: "first line", Author: "Alice"},
@@ -603,23 +603,23 @@ func TestRejectNonHexAndEmptyInputs(t *testing.T) {
 	dir := t.TempDir()
 	badIDs := []string{"", "HEAD", "main", "--all", "-n1", "0x1234", "abcxyz", "^HEAD"}
 	for _, id := range badIDs {
-		if _, err := r.Exists(ctx, dir, nil, []string{id}); err == nil || !startsInChinese(err.Error()) {
-			t.Errorf("Exists(%q) error = %v, want Chinese error", id, err)
+		if _, err := r.Exists(ctx, dir, nil, []string{id}); err == nil || !startsInEnglish(err.Error()) {
+			t.Errorf("Exists(%q) error = %v, want an English error", id, err)
 		}
-		if _, err := r.RevList(ctx, dir, nil, []string{id}, nil); err == nil || !startsInChinese(err.Error()) {
-			t.Errorf("RevList include(%q) error = %v, want Chinese error", id, err)
+		if _, err := r.RevList(ctx, dir, nil, []string{id}, nil); err == nil || !startsInEnglish(err.Error()) {
+			t.Errorf("RevList include(%q) error = %v, want an English error", id, err)
 		}
-		if _, err := r.RevList(ctx, dir, nil, []string{"abcd"}, []string{id}); err == nil || !startsInChinese(err.Error()) {
-			t.Errorf("RevList exclude(%q) error = %v, want Chinese error", id, err)
+		if _, err := r.RevList(ctx, dir, nil, []string{"abcd"}, []string{id}); err == nil || !startsInEnglish(err.Error()) {
+			t.Errorf("RevList exclude(%q) error = %v, want an English error", id, err)
 		}
-		if _, err := r.IsAncestor(ctx, dir, nil, id, "abcd"); err == nil || !startsInChinese(err.Error()) {
-			t.Errorf("IsAncestor ancestor(%q) error = %v, want Chinese error", id, err)
+		if _, err := r.IsAncestor(ctx, dir, nil, id, "abcd"); err == nil || !startsInEnglish(err.Error()) {
+			t.Errorf("IsAncestor ancestor(%q) error = %v, want an English error", id, err)
 		}
-		if _, err := r.IsAncestor(ctx, dir, nil, "abcd", id); err == nil || !startsInChinese(err.Error()) {
-			t.Errorf("IsAncestor descendant(%q) error = %v, want Chinese error", id, err)
+		if _, err := r.IsAncestor(ctx, dir, nil, "abcd", id); err == nil || !startsInEnglish(err.Error()) {
+			t.Errorf("IsAncestor descendant(%q) error = %v, want an English error", id, err)
 		}
-		if _, err := r.Describe(ctx, dir, []string{id}); err == nil || !startsInChinese(err.Error()) {
-			t.Errorf("Describe(%q) error = %v, want Chinese error", id, err)
+		if _, err := r.Describe(ctx, dir, []string{id}); err == nil || !startsInEnglish(err.Error()) {
+			t.Errorf("Describe(%q) error = %v, want an English error", id, err)
 		}
 	}
 
@@ -796,7 +796,7 @@ func TestCommitQueriesCanceledContext(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(t.TempDir(), "missing")
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cause := errors.New("停止测试")
+	cause := errors.New("stop test")
 	cancel(cause)
 	runner := New(Options{})
 	sha := strings.Repeat("a", 40)

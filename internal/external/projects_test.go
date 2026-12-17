@@ -40,7 +40,7 @@ func TestProjectsFind(t *testing.T) {
 		}
 	}
 
-	wantDetail := "已登记的项目：Alpha/two、beta/three、zeta/one"
+	wantDetail := "registered projects: Alpha/two, beta/three, zeta/one"
 	for _, query := range []string{
 		"app",
 		"a/b/c",
@@ -92,7 +92,7 @@ func TestProjectsFindLegacyName(t *testing.T) {
 		}
 	}
 
-	wantDetail := "已登记的项目：Example/App@41"
+	wantDetail := "registered projects: Example/App@41"
 	for _, query := range []string{
 		"Example/App@",
 		"Example/App@x",
@@ -136,8 +136,8 @@ func TestProjectsFindEmpty(t *testing.T) {
 			t.Errorf("Find(%q) error %v is not *apperr.Error", query, err)
 			continue
 		}
-		if appErr.Detail != "还没有登记任何项目" {
-			t.Errorf("Find(%q) detail = %q, want %q", query, appErr.Detail, "还没有登记任何项目")
+		if appErr.Detail != "no projects are registered" {
+			t.Errorf("Find(%q) detail = %q, want %q", query, appErr.Detail, "no projects are registered")
 		}
 	}
 }
@@ -209,8 +209,8 @@ func TestProjectsGet(t *testing.T) {
 	if !errors.As(err, &appErr) {
 		t.Fatalf("Get(missing) error %v is not *apperr.Error", err)
 	}
-	if appErr.Detail != "已登记的项目：Example/App" {
-		t.Errorf("Get(missing) detail = %q, want %q", appErr.Detail, "已登记的项目：Example/App")
+	if appErr.Detail != "registered projects: Example/App" {
+		t.Errorf("Get(missing) detail = %q, want %q", appErr.Detail, "registered projects: Example/App")
 	}
 }
 

@@ -52,7 +52,7 @@ func (r *Runner) requireOrigin(ctx context.Context, dir string) error {
 		return err
 	}
 	if origin == "" {
-		return errors.New("没有配置 origin 远端")
+		return errors.New("no origin remote configured")
 	}
 	return nil
 }
@@ -66,7 +66,7 @@ func parseRemoteHeads(out []byte) ([]Ref, error) {
 		}
 		commit, name, ok := strings.Cut(line, "\t")
 		if !ok || commit == "" || !strings.HasPrefix(name, "refs/heads/") {
-			return nil, fmt.Errorf("无法解析 git 返回的远端分支：%q", line)
+			return nil, fmt.Errorf("cannot parse remote branch returned by git: %q", line)
 		}
 		refs = append(refs, Ref{Name: strings.TrimPrefix(name, "refs/heads/"), Commit: commit})
 	}
@@ -120,7 +120,7 @@ func (r *Runner) FetchTarget(ctx context.Context, dir, target string) error {
 	if err != nil {
 		var exitErr *ExitError
 		if errors.As(err, &exitErr) && strings.Contains(exitErr.Stderr, "couldn't find remote ref") {
-			return fmt.Errorf("%w：%w", ErrMissing, exitErr)
+			return fmt.Errorf("%w: %w", ErrMissing, exitErr)
 		}
 		return err
 	}
@@ -138,7 +138,7 @@ func (r *Runner) rejectSymbolicTarget(ctx context.Context, dir, target string) e
 		return err
 	}
 	link := strings.TrimSpace(string(out))
-	return fmt.Errorf("远端跟踪分支 %s 是符号引用（指向 %s），不抓取", ref, link)
+	return fmt.Errorf("remote tracking branch %s is a symbolic ref (pointing to %s); not fetching", ref, link)
 }
 
 func (r *Runner) hookDisableEnv(ctx context.Context, dir string) ([]string, error) {
@@ -189,16 +189,16 @@ func (r *Runner) hookDisableEnv(ctx context.Context, dir string) ([]string, erro
 
 func validateTarget(target string) error {
 	if target == "" {
-		return errors.New("目标分支不能为空")
+		return errors.New("target branch cannot be empty")
 	}
 	if strings.HasPrefix(target, "-") {
-		return fmt.Errorf("目标分支不能以 - 开头：%s", target)
+		return fmt.Errorf("target branch cannot start with -: %s", target)
 	}
 	if target == "HEAD" {
-		return fmt.Errorf("目标分支不能是 HEAD：%s", target)
+		return fmt.Errorf("target branch cannot be HEAD: %s", target)
 	}
 	if !validRefName("refs/heads/" + target) {
-		return fmt.Errorf("目标分支名不合法：%q", target)
+		return fmt.Errorf("invalid target branch name: %q", target)
 	}
 	return nil
 }
@@ -326,22 +326,22 @@ func (r *Runner) SSHHost(ctx context.Context, host string) (string, error) {
 		}
 		value = strings.TrimSpace(value)
 		if value == "" {
-			return "", fmt.Errorf("ssh 没有给出主机名：%s", host)
+			return "", fmt.Errorf("ssh did not provide a hostname: %s", host)
 		}
 		return value, nil
 	}
-	return "", fmt.Errorf("ssh 的输出里没有主机名：%s", host)
+	return "", fmt.Errorf("ssh output has no hostname: %s", host)
 }
 
 func validateSSHHost(host string) error {
 	if host == "" {
-		return errors.New("主机名不能为空")
+		return errors.New("hostname cannot be empty")
 	}
 	if strings.HasPrefix(host, "-") {
-		return fmt.Errorf("主机名不能以 - 开头：%s", host)
+		return fmt.Errorf("hostname cannot start with -: %s", host)
 	}
 	if strings.IndexFunc(host, unicode.IsSpace) >= 0 {
-		return fmt.Errorf("主机名不能含空白：%q", host)
+		return fmt.Errorf("hostname cannot contain whitespace: %q", host)
 	}
 	return nil
 }

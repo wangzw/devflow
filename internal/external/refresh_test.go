@@ -684,7 +684,7 @@ func TestRefreshRateLimitedStillFails(t *testing.T) {
 	server.Fail(fakegithub.Fault{Kind: "rate-limit", RetryAfter: time.Hour})
 	clk.Advance(10 * time.Second)
 	first := refreshRequireCode(t, m.Refresh(t.Context(), id), apperr.ExternalUnavailable)
-	if !strings.Contains(first.Detail, "github") || !strings.Contains(first.Detail, "限流") {
+	if !strings.Contains(first.Detail, "github") || !strings.Contains(first.Detail, "rate limit") {
 		t.Errorf("detail = %q, want github and rate limit reason", first.Detail)
 	}
 	if got := len(server.Requests()); got != 2 {
@@ -693,7 +693,7 @@ func TestRefreshRateLimitedStillFails(t *testing.T) {
 
 	clk.Advance(10 * time.Second)
 	second := refreshRequireCode(t, m.Refresh(t.Context(), id), apperr.ExternalUnavailable)
-	if !strings.Contains(second.Detail, "github") || !strings.Contains(second.Detail, "限流") {
+	if !strings.Contains(second.Detail, "github") || !strings.Contains(second.Detail, "rate limit") {
 		t.Errorf("paused detail = %q, want github and rate limit reason", second.Detail)
 	}
 	if got := len(server.Requests()); got != 2 {
@@ -1331,7 +1331,7 @@ func TestRefreshWriteFaultReturnsInternal(t *testing.T) {
 	if !fault.Fired() {
 		t.Error("write fault did not fire during Refresh")
 	}
-	if !strings.Contains(appErr.Detail, "写不进数据库") {
+	if !strings.Contains(appErr.Detail, "to the database") {
 		t.Errorf("detail = %q, want write failure explanation", appErr.Detail)
 	}
 }

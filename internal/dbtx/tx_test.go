@@ -331,7 +331,7 @@ func TestWriteLockTimeoutReturnsInternal(t *testing.T) {
 	if appErr.Cause == nil {
 		t.Error("lock timeout error has no Cause")
 	}
-	if !strings.Contains(appErr.Detail, "写锁") || !strings.Contains(appErr.Detail, "没有任何改变") {
+	if !strings.Contains(appErr.Detail, "write lock") || !strings.Contains(appErr.Detail, "nothing changed") {
 		t.Errorf("Detail = %q, want the write lock timeout and no changes", appErr.Detail)
 	}
 	if took >= 2*time.Second {

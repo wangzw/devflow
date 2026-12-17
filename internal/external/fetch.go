@@ -13,7 +13,7 @@ import (
 
 const fetchLimit = 2 * time.Minute
 
-const emptyRegisteredCloneDetail = "登记的克隆已经属于另一个项目，请用新路径重新登记"
+const emptyRegisteredCloneDetail = "the registered clone already belongs to another project; register it again with a new path"
 
 type fetchState struct {
 	mu     sync.Mutex
@@ -195,5 +195,5 @@ func (m *module) fetchOnce(ctx context.Context, id ProjectID) error {
 }
 
 func fetchStoppedError() error {
-	return apperr.New(apperr.Stopping, "服务正在停止，不能抓取目标分支")
+	return apperr.New(apperr.Stopping, "the service is stopping and cannot fetch the target branch")
 }

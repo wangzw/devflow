@@ -12,7 +12,7 @@ import (
 
 const (
 	commentsPartName     = "comments"
-	commentsReadName     = "评论"
+	commentsReadName     = "comments"
 	commentsSinceKey     = "comments.since"
 	commentsProcessedKey = "comments.processed"
 	commentOverlap       = 5 * time.Minute
@@ -56,7 +56,7 @@ type commentEvent struct {
 func issueCommentChange(raw []byte, since time.Time) (commentRecord, IssueCommentData, bool, error) {
 	var payload githubIssueComment
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return commentRecord{}, IssueCommentData{}, false, fmt.Errorf("解析 GitHub 评论失败：%w", err)
+		return commentRecord{}, IssueCommentData{}, false, fmt.Errorf("failed to parse GitHub comment: %w", err)
 	}
 	isPull, err := commentIsPullRequest(payload.HTMLURL)
 	if err != nil {
@@ -94,11 +94,11 @@ func issueCommentChange(raw []byte, since time.Time) (commentRecord, IssueCommen
 func commentIsPullRequest(raw string) (bool, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return false, fmt.Errorf("评论的 html_url 无效：%w", err)
+		return false, fmt.Errorf("comment html_url is invalid: %w", err)
 	}
 	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
 	if len(parts) < 4 || parts[0] == "" || parts[1] == "" {
-		return false, fmt.Errorf("评论的 html_url 无效：%s", raw)
+		return false, fmt.Errorf("comment html_url is invalid: %s", raw)
 	}
 	switch parts[2] {
 	case "pull":
@@ -106,28 +106,28 @@ func commentIsPullRequest(raw string) (bool, error) {
 	case "issues":
 		return false, nil
 	default:
-		return false, fmt.Errorf("评论的 html_url 里没有 issue 或 pull 路径：%s", raw)
+		return false, fmt.Errorf("comment html_url has no issue or pull path: %s", raw)
 	}
 }
 
 func issueNumberFromCommentURL(raw string) (int, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return 0, fmt.Errorf("评论的 issue_url 无效：%w", err)
+		return 0, fmt.Errorf("comment issue_url is invalid: %w", err)
 	}
 	path := strings.TrimSuffix(parsed.Path, "/")
 	const marker = "/issues/"
 	index := strings.LastIndex(path, marker)
 	if index < 0 {
-		return 0, fmt.Errorf("评论的 issue_url 里没有 issue 编号：%s", raw)
+		return 0, fmt.Errorf("comment issue_url has no issue number: %s", raw)
 	}
 	text := path[index+len(marker):]
 	if text == "" || strings.Contains(text, "/") {
-		return 0, fmt.Errorf("评论的 issue_url 里没有 issue 编号：%s", raw)
+		return 0, fmt.Errorf("comment issue_url has no issue number: %s", raw)
 	}
 	number, err := strconv.Atoi(text)
 	if err != nil || number < 1 {
-		return 0, fmt.Errorf("评论的 issue_url 里 issue 编号无效：%s", raw)
+		return 0, fmt.Errorf("comment issue_url has an invalid issue number: %s", raw)
 	}
 	return number, nil
 }
@@ -150,7 +150,7 @@ func commentStartTime(project Project, positions positions) (time.Time, error) {
 	}
 	parsed, err := time.Parse(time.RFC3339, text)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("评论起点 %q 格式不对：%w", text, err)
+		return time.Time{}, fmt.Errorf("comment start time %q has an invalid format: %w", text, err)
 	}
 	since := parsed.UTC().Truncate(time.Second)
 	if since.Before(floor) {
@@ -165,7 +165,7 @@ func decodeProcessedComments(text string) (map[int64]time.Time, error) {
 		return processed, nil
 	}
 	if err := json.Unmarshal([]byte(text), &processed); err != nil {
-		return nil, fmt.Errorf("评论的已处理编号格式不对：%w", err)
+		return nil, fmt.Errorf("processed comment IDs have an invalid format: %w", err)
 	}
 	if processed == nil {
 		processed = make(map[int64]time.Time)

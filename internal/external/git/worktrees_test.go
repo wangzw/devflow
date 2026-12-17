@@ -41,7 +41,7 @@ func TestLocalHeads(t *testing.T) {
 	r := New(Options{})
 	ctx := context.Background()
 
-	mustRepoGit(t, repo, clone, "branch", "feat/分支")
+	mustRepoGit(t, repo, clone, "branch", "feat/branch")
 	mustRepoGit(t, repo, clone, "branch", "z-last")
 	mustRepoGit(t, repo, clone, "branch", "a-first")
 	mainCommit := mustRepoGit(t, repo, clone, "rev-parse", "refs/heads/main")
@@ -58,7 +58,7 @@ func TestLocalHeads(t *testing.T) {
 	}
 	want := []Ref{
 		{Name: "a-first", Commit: mainCommit},
-		{Name: "feat/分支", Commit: mainCommit},
+		{Name: "feat/branch", Commit: mainCommit},
 		{Name: "main", Commit: mainCommit},
 		{Name: "z-last", Commit: zCommit},
 	}
@@ -89,7 +89,7 @@ func TestWorktrees(t *testing.T) {
 	ctx := context.Background()
 	mainCommit := mustRepoGit(t, repo, clone, "rev-parse", "refs/heads/main")
 
-	linked := repo.Worktree(clone, "feat/分支")
+	linked := repo.Worktree(clone, "feat/branch")
 
 	detached := filepath.Join(t.TempDir(), "detached")
 	mustRepoGit(t, repo, clone, "worktree", "add", "-q", "--detach", detached, mainCommit)
@@ -110,7 +110,7 @@ func TestWorktrees(t *testing.T) {
 	}
 	for _, want := range []Worktree{
 		{Path: testPath(t, clone), Branch: "main", Commit: mainCommit, Main: true},
-		{Path: testPath(t, linked), Branch: "feat/分支", Commit: mainCommit},
+		{Path: testPath(t, linked), Branch: "feat/branch", Commit: mainCommit},
 		{Path: testPath(t, detached), Commit: mainCommit},
 		{Path: testPath(t, orphan), Branch: "orphan-branch"},
 	} {
@@ -137,7 +137,7 @@ func TestWorktreesPathWithNewline(t *testing.T) {
 	mustRepoGit(t, repo, dir, "commit", "-q", "-m", "initial")
 	commit := mustRepoGit(t, repo, dir, "rev-parse", "HEAD")
 	special := filepath.Join(t.TempDir(), "wt with space\nand newline")
-	mustRepoGit(t, repo, dir, "worktree", "add", "-q", "-b", "special/分支", special, commit)
+	mustRepoGit(t, repo, dir, "worktree", "add", "-q", "-b", "special/branch", special, commit)
 
 	got, err := New(Options{}).Worktrees(context.Background(), dir)
 	if err != nil {
@@ -145,7 +145,7 @@ func TestWorktreesPathWithNewline(t *testing.T) {
 	}
 	for _, want := range []Worktree{
 		{Path: testPath(t, dir), Branch: "main", Commit: commit, Main: true},
-		{Path: testPath(t, special), Branch: "special/分支", Commit: commit},
+		{Path: testPath(t, special), Branch: "special/branch", Commit: commit},
 	} {
 		gotWT := findWorktree(t, got, want.Path)
 		if gotWT != want {
@@ -229,7 +229,7 @@ func conflictingWorktree(t *testing.T, env *sandbox.Env, project, branch string)
 // rebase conflict reports the branch being rebased.
 func TestWorktreesRebaseMerge(t *testing.T) {
 	env := sandbox.Setup(t)
-	repo, clone, wt := conflictingWorktree(t, env, "owner/rebase-merge", "feat/分支")
+	repo, clone, wt := conflictingWorktree(t, env, "owner/rebase-merge", "feat/branch")
 	if _, err := repo.Git(wt, "rebase", "main"); err == nil {
 		t.Fatal("rebase succeeded, want conflict")
 	}
@@ -238,8 +238,8 @@ func TestWorktreesRebaseMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Worktrees: %v", err)
 	}
-	if found := findWorktree(t, got, wt); found.Branch != "feat/分支" {
-		t.Errorf("rebasing worktree Branch = %q, want %q", found.Branch, "feat/分支")
+	if found := findWorktree(t, got, wt); found.Branch != "feat/branch" {
+		t.Errorf("rebasing worktree Branch = %q, want %q", found.Branch, "feat/branch")
 	}
 }
 
@@ -247,7 +247,7 @@ func TestWorktreesRebaseMerge(t *testing.T) {
 // rebase conflict reports the branch being rebased.
 func TestWorktreesRebaseApply(t *testing.T) {
 	env := sandbox.Setup(t)
-	repo, clone, wt := conflictingWorktree(t, env, "owner/rebase-apply", "apply/分支")
+	repo, clone, wt := conflictingWorktree(t, env, "owner/rebase-apply", "apply/branch")
 	if _, err := repo.Git(wt, "rebase", "--apply", "main"); err == nil {
 		t.Fatal("rebase succeeded, want conflict")
 	}
@@ -256,8 +256,8 @@ func TestWorktreesRebaseApply(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Worktrees: %v", err)
 	}
-	if found := findWorktree(t, got, wt); found.Branch != "apply/分支" {
-		t.Errorf("rebasing worktree Branch = %q, want %q", found.Branch, "apply/分支")
+	if found := findWorktree(t, got, wt); found.Branch != "apply/branch" {
+		t.Errorf("rebasing worktree Branch = %q, want %q", found.Branch, "apply/branch")
 	}
 }
 
@@ -368,7 +368,7 @@ func TestWorktreesHeadOutsideRefsHeads(t *testing.T) {
 // branch while a rebase is paused, Worktrees reports the branch git lists.
 func TestWorktreesRebaseSwitchedBranch(t *testing.T) {
 	env := sandbox.Setup(t)
-	repo, clone, wt := conflictingWorktree(t, env, "owner/rebase-switched", "feat/分支")
+	repo, clone, wt := conflictingWorktree(t, env, "owner/rebase-switched", "feat/branch")
 	mustRepoGit(t, repo, clone, "branch", "other", "main")
 	if _, err := repo.Git(wt, "rebase", "main"); err == nil {
 		t.Fatal("rebase succeeded, want conflict")

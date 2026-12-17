@@ -48,7 +48,7 @@ func TestClientAuthenticateFailure(t *testing.T) {
 	if !errors.Is(err, ErrAuth) {
 		t.Errorf("error %v does not wrap ErrAuth", err)
 	}
-	for _, want := range []string{"GitHub 登录问题", "取不到 GitHub 的登录凭据", "无法执行"} {
+	for _, want := range []string{"GitHub login problem", "cannot get GitHub login credentials", "cannot run"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -76,7 +76,7 @@ func TestClientFaultAuth(t *testing.T) {
 	if !errors.Is(err, ErrAuth) {
 		t.Errorf("error %v does not wrap ErrAuth", err)
 	}
-	for _, want := range []string{"GitHub 登录问题", "登录失效", path, "HTTP 401", "Bad credentials"} {
+	for _, want := range []string{"GitHub login problem", "login expired", path, "HTTP 401", "Bad credentials"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -170,7 +170,7 @@ func TestClientFaultRateLimit(t *testing.T) {
 			}
 			for _, want := range []string{
 				path,
-				"限流",
+				"rate limit",
 				fmt.Sprintf("HTTP %d", tc.wantStatus),
 				tc.wantMessage,
 				clock.Local(wantUntil).Format(time.RFC3339),
@@ -285,7 +285,7 @@ func TestClientTimeoutFault(t *testing.T) {
 	if !errors.Is(err, ErrUnavailable) {
 		t.Errorf("error %v does not wrap ErrUnavailable", err)
 	}
-	for _, want := range []string{path, "超时", (20 * time.Second).String()} {
+	for _, want := range []string{path, "timed out", (20 * time.Second).String()} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -332,14 +332,14 @@ func TestClientStatusClasses(t *testing.T) {
 			status:   http.StatusUnauthorized,
 			message:  "Bad credentials",
 			sentinel: ErrAuth,
-			extra:    []string{"GitHub 登录问题", "登录失效", "401", "Bad credentials"},
+			extra:    []string{"GitHub login problem", "login expired", "401", "Bad credentials"},
 		},
 		{
 			name:     "forbidden without permission",
 			status:   http.StatusForbidden,
 			message:  "Resource not accessible by integration",
 			sentinel: ErrAuth,
-			extra:    []string{"没有权限", "403", "Resource not accessible by integration"},
+			extra:    []string{"permission denied", "403", "Resource not accessible by integration"},
 		},
 		{
 			name:     "not found",
@@ -496,7 +496,7 @@ func TestClientTransportAndBodyFailures(t *testing.T) {
 		if !errors.Is(err, ErrUnavailable) {
 			t.Errorf("error %v does not wrap ErrUnavailable", err)
 		}
-		for _, want := range []string{"/repos/acme/repo", "应答体", "HTTP 200"} {
+		for _, want := range []string{"/repos/acme/repo", "response body", "HTTP 200"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}
@@ -567,7 +567,7 @@ func TestClientTimeoutDuringBody(t *testing.T) {
 	if err == nil || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Get error = %v, want ErrUnavailable", err)
 	}
-	for _, want := range []string{path, "超时", (20 * time.Second).String()} {
+	for _, want := range []string{path, "timed out", (20 * time.Second).String()} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -734,7 +734,7 @@ func TestClientTimeoutAcrossRedirect(t *testing.T) {
 	if err == nil || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Get error = %v, want ErrUnavailable", err)
 	}
-	for _, want := range []string{"/first", "超时", (20 * time.Second).String()} {
+	for _, want := range []string{"/first", "timed out", (20 * time.Second).String()} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -750,7 +750,7 @@ func TestClientLimitsResponseSizeAndErrorMessage(t *testing.T) {
 	t.Run("long unicode message truncated", func(t *testing.T) {
 		t.Parallel()
 
-		message := strings.Repeat("错", 1000)
+		message := strings.Repeat("é", 1000)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
@@ -795,7 +795,7 @@ func TestClientLimitsResponseSizeAndErrorMessage(t *testing.T) {
 		}
 		credentialsAssertNoSecrets(t, err.Error(), clientTestToken, clientTestToken[:8])
 		credentialsAssertNoSecrets(t, logs.String(), clientTestToken, clientTestToken[:8])
-		if !strings.Contains(err.Error(), redactedPlaceholder) {
+		if !strings.Contains(err.Error(), "[masked]") {
 			t.Errorf("error %q does not contain the redaction placeholder", err)
 		}
 		if got := utf8.RuneCountInString(err.Error()); got > maxErrorRunes+300 {
@@ -818,7 +818,7 @@ func TestClientLimitsResponseSizeAndErrorMessage(t *testing.T) {
 		if err == nil || !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("Get error = %v, want ErrUnavailable", err)
 		}
-		for _, want := range []string{"/big", "过大"} {
+		for _, want := range []string{"/big", "too large"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}

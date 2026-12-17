@@ -1233,7 +1233,7 @@ func TestIssueDailyCompareRepoFailure(t *testing.T) {
 			if readErr.Reason == appErr.Error() {
 				t.Errorf("readError Reason = %q must not include error code or cause", readErr.Reason)
 			}
-			if err.Error() != "读不到 issue："+appErr.Detail {
+			if err.Error() != "cannot read issue: "+appErr.Detail {
 				t.Errorf("readError Error() = %q, want detail from apperr", err.Error())
 			}
 		}

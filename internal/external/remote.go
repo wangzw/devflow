@@ -23,7 +23,7 @@ func (m *module) registerRemotePart() {
 
 func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 	if in.Clone == "" {
-		return nil, readFailed("远端", emptyRegisteredCloneError())
+		return nil, readFailed("remote", emptyRegisteredCloneError())
 	}
 
 	limited, cancel := withLimit(ctx, m.clock, remoteLimit)
@@ -31,12 +31,12 @@ func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 	if err != nil {
 		var failure error
 		if limitTimedOut(ctx, limited) {
-			failure = apperr.Wrap(apperr.ExternalUnavailable, err, "在克隆 %s 里执行 git ls-remote 超时（%s）", in.Clone, limitText(remoteLimit))
+			failure = apperr.Wrap(apperr.ExternalUnavailable, err, "git ls-remote in clone %s timed out (%s)", in.Clone, limitText(remoteLimit))
 		} else {
-			failure = apperr.Wrap(apperr.ExternalUnavailable, err, "在克隆 %s 里执行 git ls-remote 失败：%v", in.Clone, err)
+			failure = apperr.Wrap(apperr.ExternalUnavailable, err, "git ls-remote in clone %s failed: %v", in.Clone, err)
 		}
 		cancel()
-		return nil, readFailed("远端", failure)
+		return nil, readFailed("remote", failure)
 	}
 	cancel()
 	now := m.clock.Now().UTC()
@@ -49,7 +49,7 @@ func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 		}
 	}
 	if remoteHead == "" {
-		return nil, readFailed("远端", apperr.New(apperr.ExternalUnavailable, "远端没有目标分支 %q", in.Project.Target))
+		return nil, readFailed("remote", apperr.New(apperr.ExternalUnavailable, "remote has no target branch %q", in.Project.Target))
 	}
 
 	budget := remoteLimit
@@ -60,17 +60,17 @@ func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 		return checkErr
 	})
 	if timedOut {
-		return nil, readFailed("远端", apperr.New(apperr.ExternalUnavailable,
-			"在克隆 %s 里确认目标分支的末端 %s 是否在克隆里超时（%s）", in.Clone, remoteHead, limitText(remoteLimit)))
+		return nil, readFailed("remote", apperr.New(apperr.ExternalUnavailable,
+			"in clone %s, checking whether target branch tip %s is in the clone timed out (%s)", in.Clone, remoteHead, limitText(remoteLimit)))
 	}
 	if err != nil {
-		return nil, readFailed("远端", err)
+		return nil, readFailed("remote", err)
 	}
 
 	var change targetChange
 	if in.Snapshot.TargetHead != remoteHead || !present {
 		if err = m.fetchTarget(ctx, in.Project.ID); err != nil {
-			return nil, readFailed("远端", remoteFetchFailure(in.Project.Target, err))
+			return nil, readFailed("remote", remoteFetchFailure(in.Project.Target, err))
 		}
 		timedOut, err = m.runRemoteGit(ctx, &budget, func(c context.Context) error {
 			var checkErr error
@@ -78,15 +78,15 @@ func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 			return checkErr
 		})
 		if timedOut {
-			return nil, readFailed("远端", apperr.New(apperr.ExternalUnavailable,
-				"在克隆 %s 里确认目标分支的末端 %s 是否在克隆里超时（%s）", in.Clone, remoteHead, limitText(remoteLimit)))
+			return nil, readFailed("remote", apperr.New(apperr.ExternalUnavailable,
+				"in clone %s, checking whether target branch tip %s is in the clone timed out (%s)", in.Clone, remoteHead, limitText(remoteLimit)))
 		}
 		if err != nil {
-			return nil, readFailed("远端", err)
+			return nil, readFailed("remote", err)
 		}
 		if !present {
-			return nil, readFailed("远端", apperr.New(apperr.ExternalUnavailable,
-				"抓取之后克隆 %s 里仍然没有目标分支 %s 的末端 %s", in.Clone, in.Project.Target, remoteHead))
+			return nil, readFailed("remote", apperr.New(apperr.ExternalUnavailable,
+				"after fetching, clone %s still has no target branch %s tip %s", in.Clone, in.Project.Target, remoteHead))
 		}
 
 		var known []TargetCommit
@@ -95,7 +95,7 @@ func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 			known, readErr = m.TargetCommits(tx, in.Project.ID)
 			return readErr
 		}); err != nil {
-			return nil, readFailed("远端", err)
+			return nil, readFailed("remote", err)
 		}
 		knownIDs := make([]string, len(known))
 		for i, commit := range known {
@@ -115,11 +115,11 @@ func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 			return computeErr
 		})
 		if timedOut {
-			return nil, readFailed("远端", apperr.Wrap(apperr.ExternalUnavailable, err,
-				"在克隆 %s 里计算目标分支的移动超时（%s）", in.Clone, limitText(remoteLimit)))
+			return nil, readFailed("remote", apperr.Wrap(apperr.ExternalUnavailable, err,
+				"timed out computing target branch movement in clone %s (%s)", in.Clone, limitText(remoteLimit)))
 		}
 		if err != nil {
-			return nil, readFailed("远端", err)
+			return nil, readFailed("remote", err)
 		}
 	}
 
@@ -134,7 +134,7 @@ func (m *module) readRemote(ctx context.Context, in roundInput) (apply, error) {
 			return err
 		}
 		if currentTarget != in.Project.Target || currentHead != in.Snapshot.TargetHead || currentBaseline != in.Project.Baseline {
-			return errors.New("读取期间目标分支、目标分支末端或 baseline 改变了，放弃这次写入")
+			return errors.New("target branch, target branch tip or baseline changed during read; aborting this write")
 		}
 
 		oldBranches, err := w.Branches()
@@ -183,7 +183,7 @@ func (m *module) runRemoteGit(ctx context.Context, budget *time.Duration, fn fun
 
 func remoteFetchFailure(target string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return apperr.Wrap(apperr.ExternalUnavailable, err, "抓取目标分支 %s 超时（%s）", target, limitText(fetchLimit))
+		return apperr.Wrap(apperr.ExternalUnavailable, err, "fetching target branch %s timed out (%s)", target, limitText(fetchLimit))
 	}
 	if errors.Is(err, context.Canceled) {
 		return fetchStoppedError()
@@ -192,13 +192,13 @@ func remoteFetchFailure(target string, err error) error {
 	if errors.As(err, &appErr) && appErr.Detail != "" {
 		return err
 	}
-	return apperr.Wrap(apperr.ExternalUnavailable, err, "抓取目标分支失败：%v", err)
+	return apperr.Wrap(apperr.ExternalUnavailable, err, "fetching target branch failed: %v", err)
 }
 
 func (m *module) remoteCommitExists(ctx context.Context, clone, commit string) (bool, error) {
 	found, err := m.git.Exists(ctx, clone, nil, []string{commit})
 	if err != nil {
-		return false, apperr.Wrap(apperr.ExternalUnavailable, err, "确认目标分支的末端 %s 是否在克隆 %s 里失败：%v", commit, clone, err)
+		return false, apperr.Wrap(apperr.ExternalUnavailable, err, "checking whether target branch tip %s is in clone %s failed: %v", commit, clone, err)
 	}
 	return found[commit] != "", nil
 }

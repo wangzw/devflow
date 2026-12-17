@@ -62,7 +62,7 @@ const (
 
 const (
 	problemTypePrefix = "urn:devflow:"
-	internalDetail    = "服务内部出错，账没有改变"
+	internalDetail    = "Internal service error; the ledger was not changed"
 )
 
 var statusByCode = map[Code]int{
@@ -92,7 +92,7 @@ var statusByCode = map[Code]int{
 type Error struct {
 	// Code is the error code.
 	Code Code
-	// Detail is the Chinese explanation shown to callers.
+	// Detail is the human-readable explanation shown to callers.
 	Detail string
 	// Cause is the reason written to the log only.
 	Cause error
@@ -245,14 +245,14 @@ func Handler[In, Out any](h func(context.Context, In) (Out, error)) func(context
 // Responses returns one failure response for each status code in the error code table, for operation declarations; the 400 response's ProblemType is urn:devflow:invalid-argument.
 func Responses() []speedhttp.Response {
 	return []speedhttp.Response{
-		speedhttp.ProblemResponseOf(http.StatusBadRequest, "请求参数或写法无效", typeOf(InvalidArgument)),
-		speedhttp.ProblemResponse(http.StatusUnauthorized, "请求缺少会话标识或标识未登记"),
-		speedhttp.ProblemResponse(http.StatusNotFound, "查询的对象不存在"),
-		speedhttp.ProblemResponse(http.StatusConflict, "请求与当前状态冲突"),
-		speedhttp.ProblemResponse(http.StatusUnprocessableEntity, "提交不存在"),
-		speedhttp.ProblemResponse(http.StatusInternalServerError, "服务内部出错"),
-		speedhttp.ProblemResponse(http.StatusBadGateway, "外部系统不可用"),
-		speedhttp.ProblemResponse(http.StatusServiceUnavailable, "服务正在停止"),
+		speedhttp.ProblemResponseOf(http.StatusBadRequest, "Invalid request parameters or format", typeOf(InvalidArgument)),
+		speedhttp.ProblemResponse(http.StatusUnauthorized, "Missing session identifier or unregistered identifier"),
+		speedhttp.ProblemResponse(http.StatusNotFound, "The requested object does not exist"),
+		speedhttp.ProblemResponse(http.StatusConflict, "The request conflicts with the current state"),
+		speedhttp.ProblemResponse(http.StatusUnprocessableEntity, "Commit does not exist"),
+		speedhttp.ProblemResponse(http.StatusInternalServerError, "Internal service error"),
+		speedhttp.ProblemResponse(http.StatusBadGateway, "External system unavailable"),
+		speedhttp.ProblemResponse(http.StatusServiceUnavailable, "The service is stopping"),
 	}
 }
 

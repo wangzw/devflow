@@ -373,7 +373,7 @@ func TestRemoteEmptyAndMissingClone(t *testing.T) {
 		before := dbtest.Dump(t, m.db)
 		err := runPart(t, m, id, remotePart(m))
 		readErr := remoteRequireReadError(t, err)
-		want := "登记的克隆已经属于另一个项目，请用新路径重新登记"
+		want := "the registered clone already belongs to another project; register it again with a new path"
 		if readErr.Reason != want {
 			t.Errorf("read error reason = %q, want %q", readErr.Reason, want)
 		}
@@ -589,7 +589,7 @@ func TestRemoteReadFailures(t *testing.T) {
 		restore := remoteInstallFetchWrapper(t, f, "  echo 'simulated fetch failure' >&2\n  exit 128")
 		before := dbtest.Dump(t, f.DB)
 		readErr := remoteRequireReadError(t, remoteRun(t, f, project.ID))
-		if !strings.Contains(readErr.Reason, "抓取目标分支失败") {
+		if !strings.Contains(readErr.Reason, "fetching target branch failed") {
 			t.Errorf("read error reason = %q, want fetch failure", readErr.Reason)
 		}
 		if after := dbtest.Dump(t, f.DB); after != before {
@@ -612,7 +612,7 @@ func TestRemoteReadFailures(t *testing.T) {
 		restore := remoteInstallFetchWrapper(t, f, "  exit 0")
 		before := dbtest.Dump(t, f.DB)
 		readErr := remoteRequireReadError(t, remoteRun(t, f, project.ID))
-		if !strings.Contains(readErr.Reason, "仍然没有") || !strings.Contains(readErr.Reason, tip) {
+		if !strings.Contains(readErr.Reason, "still has no") || !strings.Contains(readErr.Reason, tip) {
 			t.Errorf("read error reason = %q, want missing tip %s after fetch", readErr.Reason, tip)
 		}
 		if after := dbtest.Dump(t, f.DB); after != before {
@@ -1147,11 +1147,11 @@ func TestRemoteLsRemoteTimeout(t *testing.T) {
 	}
 	f.Clock.Advance(time.Second)
 	readErr := remoteRequireReadError(t, remoteWaitResult(t, result))
-	wantReason := fmt.Sprintf("在克隆 %s 里执行 git ls-remote 超时（30 秒）", clone)
+	wantReason := fmt.Sprintf("git ls-remote in clone %s timed out (30 seconds)", clone)
 	if readErr.Reason != wantReason {
 		t.Errorf("failure reason = %q, want %q", readErr.Reason, wantReason)
 	}
-	for _, part := range []string{"超时", "30 秒", clone} {
+	for _, part := range []string{"timed out", "30 seconds", clone} {
 		if !strings.Contains(readErr.Reason, part) {
 			t.Errorf("failure reason %q does not contain %q", readErr.Reason, part)
 		}
@@ -1201,7 +1201,7 @@ func TestRemoteGitTimeouts(t *testing.T) {
 			gate.waitStart(t)
 			f.Clock.Advance(30 * time.Second)
 			readErr := remoteRequireReadError(t, remoteWaitResult(t, result))
-			for _, part := range []string{"超时（30 秒）", clone} {
+			for _, part := range []string{"timed out", "30 seconds", clone} {
 				if !strings.Contains(readErr.Reason, part) {
 					t.Errorf("failure reason %q does not contain %q", readErr.Reason, part)
 				}
@@ -1232,7 +1232,7 @@ func TestRemoteFetchFailureReasons(t *testing.T) {
 		gate.waitStart(t)
 		f.Clock.Advance(2 * time.Minute)
 		readErr := remoteRequireReadError(t, remoteWaitResult(t, result))
-		wantReason := "抓取目标分支 main 超时（2 分钟）"
+		wantReason := "fetching target branch main timed out (2 minutes)"
 		if readErr.Reason != wantReason {
 			t.Errorf("failure reason = %q, want %q", readErr.Reason, wantReason)
 		}
@@ -1255,7 +1255,7 @@ func TestRemoteFetchFailureReasons(t *testing.T) {
 		f.M.stopFetches()
 		roundErr := remoteRun(t, f, project.ID)
 		readErr := remoteRequireReadError(t, roundErr)
-		wantReason := "服务正在停止，不能抓取目标分支"
+		wantReason := "the service is stopping and cannot fetch the target branch"
 		if readErr.Reason != wantReason {
 			t.Errorf("failure reason = %q, want %q", readErr.Reason, wantReason)
 		}
@@ -1289,7 +1289,7 @@ func TestRemoteFetchFailureReasons(t *testing.T) {
 			t.Fatal("timed out waiting for stopFetches")
 		}
 		readErr := remoteRequireReadError(t, remoteWaitResult(t, result))
-		wantReason := "服务正在停止，不能抓取目标分支"
+		wantReason := "the service is stopping and cannot fetch the target branch"
 		if readErr.Reason != wantReason {
 			t.Errorf("failure reason = %q, want %q", readErr.Reason, wantReason)
 		}

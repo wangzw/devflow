@@ -16,7 +16,7 @@ const (
 	ciPageSize           = 100
 	ciJudgedPositionKey  = "ci.judged"
 	ciNoJudgedRoundValue = "-"
-	ciReadName           = "目标分支的 CI"
+	ciReadName           = "target branch CI"
 )
 
 type ciReadError struct {
@@ -24,7 +24,7 @@ type ciReadError struct {
 }
 
 func (e *ciReadError) Error() string {
-	return "读不到" + ciReadName + "：" + e.inner.Reason
+	return "cannot read " + ciReadName + ": " + e.inner.Reason
 }
 
 func (e *ciReadError) Unwrap() error {
@@ -250,7 +250,7 @@ func (m *module) readCIRuns(ctx context.Context, project Project) ([]ciRun, bool
 	}
 	var payload ciRunsPage
 	if err := json.Unmarshal(page.Body, &payload); err != nil {
-		return nil, false, fmt.Errorf("解析 GitHub workflow run 列表失败：%w", err)
+		return nil, false, fmt.Errorf("failed to parse GitHub workflow run list: %w", err)
 	}
 	runs := make([]ciRun, len(payload.Runs))
 	for i, item := range payload.Runs {
@@ -273,7 +273,7 @@ func (m *module) readCIJobs(ctx context.Context, project Project, runID int64) (
 		}
 		var payload ciJobsPage
 		if err := json.Unmarshal(page.Body, &payload); err != nil {
-			return nil, fmt.Errorf("解析 GitHub workflow job 列表失败：%w", err)
+			return nil, fmt.Errorf("failed to parse GitHub workflow job list: %w", err)
 		}
 		for _, item := range payload.Jobs {
 			jobs = append(jobs, ciJobOf(item))
@@ -383,7 +383,7 @@ func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTi
 		return err
 	}
 	if target != in.Project.Target {
-		return ciReadReason(fmt.Sprintf("目标分支在读取期间由“%s”改为“%s”", in.Project.Target, target))
+		return ciReadReason(fmt.Sprintf("target branch changed from %q to %q while reading", in.Project.Target, target))
 	}
 
 	existing, err := w.CIRounds()
@@ -452,7 +452,7 @@ func applyCIRounds(w *snapshotWriter, in roundInput, rounds []ciRound, failureTi
 	if judgedText != "" && judgedText != ciNoJudgedRoundValue {
 		order, decodeErr := decodeCIJudged(judgedText)
 		if decodeErr != nil {
-			return ciReadReason("记录的上一轮无法识别")
+			return ciReadReason("the recorded previous round is unrecognized")
 		}
 		judged = &order
 	}

@@ -776,12 +776,12 @@ func TestCommentReadFailureWritesNothing(t *testing.T) {
 	if !errors.Is(err, github.ErrUnavailable) {
 		t.Errorf("error = %v, want github.ErrUnavailable", err)
 	}
-	if !strings.HasPrefix(err.Error(), "读不到 评论：") {
-		t.Errorf("error = %q, want it to start with 读不到 评论：", err.Error())
+	if !strings.HasPrefix(err.Error(), "cannot read comments: ") {
+		t.Errorf("error = %q, want it to start with cannot read comments: ", err.Error())
 	}
 	var readErr *readError
-	if !errors.As(err, &readErr) || readErr.What != "评论" {
-		t.Errorf("error = %v, want *readError with What 评论", err)
+	if !errors.As(err, &readErr) || readErr.What != "comments" {
+		t.Errorf("error = %v, want *readError with What comments", err)
 	}
 	if after := dbtest.Dump(t, f.m.db); after != before {
 		t.Errorf("failed read changed the database\nbefore:\n%s\nafter:\n%s", before, after)

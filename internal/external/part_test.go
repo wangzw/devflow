@@ -40,7 +40,7 @@ func TestPartReadError(t *testing.T) {
 	if readErr.What != "issue" || readErr.Reason != "boom" {
 		t.Errorf("readError = %+v, want What issue Reason boom", readErr)
 	}
-	if err.Error() != "读不到 issue：boom" {
+	if err.Error() != "cannot read issue: boom" {
 		t.Errorf("readError.Error() = %q", err.Error())
 	}
 	if !errors.Is(err, cause) {
@@ -55,16 +55,16 @@ func TestPartReadError(t *testing.T) {
 		t.Errorf("readFailed changed an already wrapped *readError: %v", got)
 	}
 
-	appErr := apperr.New(apperr.Internal, "项目 1 没有登记的克隆")
-	err = readFailed("远端的分支", appErr)
+	appErr := apperr.New(apperr.Internal, "project 1 has no registered clone")
+	err = readFailed("remote branches", appErr)
 	readErr = nil
 	if !errors.As(err, &readErr) {
 		t.Fatalf("readFailed with apperr.New = %T, want *readError", err)
 	}
-	if readErr.Reason != "项目 1 没有登记的克隆" {
+	if readErr.Reason != "project 1 has no registered clone" {
 		t.Errorf("apperr.New reason = %q, want detail", readErr.Reason)
 	}
-	if err.Error() != "读不到 远端的分支：项目 1 没有登记的克隆" {
+	if err.Error() != "cannot read remote branches: project 1 has no registered clone" {
 		t.Errorf("apperr.New Error() = %q", err.Error())
 	}
 	if !errors.Is(err, appErr) {
@@ -74,17 +74,17 @@ func TestPartReadError(t *testing.T) {
 		t.Errorf("apperr.New code = %q, %v; want internal", code, ok)
 	}
 
-	lowLevel := errors.New("底层")
-	wrappedAppErr := apperr.Wrap(apperr.ExternalUnavailable, lowLevel, "执行 git 失败")
-	err = readFailed("修复", wrappedAppErr)
+	lowLevel := errors.New("underlying")
+	wrappedAppErr := apperr.Wrap(apperr.ExternalUnavailable, lowLevel, "git execution failed")
+	err = readFailed("repair", wrappedAppErr)
 	readErr = nil
 	if !errors.As(err, &readErr) {
 		t.Fatalf("readFailed with apperr.Wrap = %T, want *readError", err)
 	}
-	if readErr.Reason != "执行 git 失败" {
+	if readErr.Reason != "git execution failed" {
 		t.Errorf("apperr.Wrap reason = %q, want detail without code or cause", readErr.Reason)
 	}
-	if err.Error() != "读不到 修复：执行 git 失败" {
+	if err.Error() != "cannot read repair: git execution failed" {
 		t.Errorf("apperr.Wrap Error() = %q", err.Error())
 	}
 	if !errors.Is(err, wrappedAppErr) || !errors.Is(err, lowLevel) {
@@ -99,12 +99,12 @@ func TestPartReadError(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"direct", wrappedAppErr, "执行 git 失败"},
-		{"wrapped once", fmt.Errorf("克隆 /data/a：%w", wrappedAppErr), "克隆 /data/a：执行 git 失败"},
-		{"wrapped twice", fmt.Errorf("外层：%w", fmt.Errorf("克隆 /data/a：%w", wrappedAppErr)), "外层：克隆 /data/a：执行 git 失败"},
+		{"direct", wrappedAppErr, "git execution failed"},
+		{"wrapped once", fmt.Errorf("clone /data/a: %w", wrappedAppErr), "clone /data/a: git execution failed"},
+		{"wrapped twice", fmt.Errorf("outer: %w", fmt.Errorf("clone /data/a: %w", wrappedAppErr)), "outer: clone /data/a: git execution failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := readFailed("修复", tc.err)
+			got := readFailed("repair", tc.err)
 			var gotErr *readError
 			if !errors.As(got, &gotErr) {
 				t.Fatalf("readFailed(%s) = %T, want *readError", tc.name, got)
@@ -112,8 +112,8 @@ func TestPartReadError(t *testing.T) {
 			if gotErr.Reason != tc.want {
 				t.Errorf("readFailed(%s) reason = %q, want %q", tc.name, gotErr.Reason, tc.want)
 			}
-			if got.Error() != "读不到 修复："+tc.want {
-				t.Errorf("readFailed(%s) Error() = %q, want %q", tc.name, got.Error(), "读不到 修复："+tc.want)
+			if got.Error() != "cannot read repair: "+tc.want {
+				t.Errorf("readFailed(%s) Error() = %q, want %q", tc.name, got.Error(), "cannot read repair: "+tc.want)
 			}
 			if !errors.Is(got, wrappedAppErr) || !errors.Is(got, lowLevel) {
 				t.Errorf("readFailed(%s) does not unwrap to the original error and cause", tc.name)
@@ -125,7 +125,7 @@ func TestPartReadError(t *testing.T) {
 	}
 
 	emptyDetail := apperr.New(apperr.Internal, "")
-	err = readFailed("读取", emptyDetail)
+	err = readFailed("read", emptyDetail)
 	readErr = nil
 	if !errors.As(err, &readErr) || readErr.Reason != emptyDetail.Error() {
 		t.Errorf("apperr without detail reason = %q, want %q", readErr.Reason, emptyDetail.Error())

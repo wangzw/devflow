@@ -27,14 +27,14 @@ type targetChange struct {
 
 func (m *module) computeTarget(ctx context.Context, in targetInput) (targetChange, error) {
 	if in.Clone == "" {
-		return targetChange{}, apperr.New(apperr.ExternalUnavailable, "没有登记的克隆")
+		return targetChange{}, apperr.New(apperr.ExternalUnavailable, "no registered clone")
 	}
 	shallow, err := m.git.IsShallow(ctx, in.Clone)
 	if err != nil {
-		return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "确认登记的克隆 %s 失败：%v", in.Clone, err)
+		return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "verifying registered clone %s failed: %v", in.Clone, err)
 	}
 	if shallow {
-		return targetChange{}, apperr.New(apperr.ExternalUnavailable, "登记的克隆 %s 是浅克隆，历史不完整", in.Clone)
+		return targetChange{}, apperr.New(apperr.ExternalUnavailable, "registered clone %s is a shallow clone with incomplete history", in.Clone)
 	}
 
 	oldTip := in.From
@@ -47,11 +47,11 @@ func (m *module) computeTarget(ctx context.Context, in targetInput) (targetChang
 
 	found, err := m.git.Exists(ctx, in.Clone, nil, targetBaseIDs(in.To, oldTip, in.Baseline))
 	if err != nil {
-		return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "查找提交失败：%v", err)
+		return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "commit lookup failed: %v", err)
 	}
 	toFull := found[in.To]
 	if toFull == "" {
-		return targetChange{}, apperr.New(apperr.ExternalUnavailable, "目标分支的末端 %s 不在登记的克隆 %s 里", in.To, in.Clone)
+		return targetChange{}, apperr.New(apperr.ExternalUnavailable, "target branch tip %s is not in registered clone %s", in.To, in.Clone)
 	}
 	oldTipFull := ""
 	if oldTip != "" {
@@ -68,7 +68,7 @@ func (m *module) computeTarget(ctx context.Context, in targetInput) (targetChang
 		var oldTipAncestor bool
 		oldTipAncestor, err = m.git.IsAncestor(ctx, in.Clone, nil, oldTipFull, toFull)
 		if err != nil {
-			return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "判断旧末端是否新末端的祖先失败：%v", err)
+			return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "checking whether old tip is an ancestor of new tip failed: %v", err)
 		}
 		forced = !oldTipAncestor
 	}
@@ -92,7 +92,7 @@ func (m *module) computeTarget(ctx context.Context, in targetInput) (targetChang
 	if !slices.Contains(exclude, toFull) {
 		addedIDs, err = m.git.RevList(ctx, in.Clone, nil, []string{toFull}, exclude)
 		if err != nil {
-			return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "读取目标分支的新提交失败：%v", err)
+			return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "reading new target branch commit failed: %v", err)
 		}
 		slices.Reverse(addedIDs)
 	}
@@ -102,7 +102,7 @@ func (m *module) computeTarget(ctx context.Context, in targetInput) (targetChang
 		if !baselineAncestor {
 			baselineAncestor, err = m.git.IsAncestor(ctx, in.Clone, nil, baselineFull, toFull)
 			if err != nil {
-				return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "判断 baseline 是否新末端的祖先失败：%v", err)
+				return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "checking whether baseline is an ancestor of the new tip failed: %v", err)
 			}
 		}
 		if !baselineAncestor {
@@ -120,7 +120,7 @@ func (m *module) computeTarget(ctx context.Context, in targetInput) (targetChang
 	if len(addedIDs) > 0 {
 		change.Added, err = m.git.Describe(ctx, in.Clone, addedIDs)
 		if err != nil {
-			return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "读取新提交的说明失败：%v", err)
+			return targetChange{}, apperr.Wrap(apperr.ExternalUnavailable, err, "reading new commit description failed: %v", err)
 		}
 	}
 	if forced {
@@ -153,7 +153,7 @@ func (m *module) targetDropped(ctx context.Context, in targetInput, toFull strin
 		var err error
 		found, err = m.git.Exists(ctx, in.Clone, nil, ids)
 		if err != nil {
-			return nil, apperr.Wrap(apperr.ExternalUnavailable, err, "查找已记录的提交失败：%v", err)
+			return nil, apperr.Wrap(apperr.ExternalUnavailable, err, "looking up recorded commit failed: %v", err)
 		}
 	}
 
@@ -174,7 +174,7 @@ func (m *module) targetDropped(ctx context.Context, in targetInput, toFull strin
 	if len(existingFull) > 0 {
 		commits, err := m.git.RevList(ctx, in.Clone, nil, existingFull, []string{toFull})
 		if err != nil {
-			return nil, apperr.Wrap(apperr.ExternalUnavailable, err, "判断已记录的提交是否可达失败：%v", err)
+			return nil, apperr.Wrap(apperr.ExternalUnavailable, err, "checking whether recorded commit is reachable failed: %v", err)
 		}
 		for _, full := range commits {
 			notReachable[full] = struct{}{}

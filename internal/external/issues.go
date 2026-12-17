@@ -104,7 +104,7 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 	} else {
 		previous, err := parseIssueTime(in.Positions.Get(issueSinceKey))
 		if err != nil {
-			return nil, readFailed("issue", fmt.Errorf("解析位置 %s 失败：%w", issueSinceKey, err))
+			return nil, readFailed("issue", fmt.Errorf("failed to parse position %s: %w", issueSinceKey, err))
 		}
 		items, err := listUpdated[issueAPI](ctx, m.gh, listPath, url.Values{"state": {"all"}}, previous, func(item issueAPI) time.Time {
 			return item.UpdatedAt
@@ -266,7 +266,7 @@ func (m *module) compareOpenIssues(ctx context.Context, in roundInput, listPath 
 		}
 		var issue issueAPI
 		if decodeErr := json.Unmarshal(page.Body, &issue); decodeErr != nil {
-			return nil, fmt.Errorf("解析 issue %d 的应答失败：%w", number, decodeErr)
+			return nil, fmt.Errorf("failed to parse response for issue %d: %w", number, decodeErr)
 		}
 		fetched = append(fetched, fetchedIssue{candidate: number, issue: issue})
 	}
@@ -395,15 +395,15 @@ func latestEntryUpdated(items []issueAPI) (time.Time, bool) {
 func issueBelongsRepo(repositoryURL, fullName string) (bool, error) {
 	parsed, err := url.Parse(repositoryURL)
 	if err != nil {
-		return false, fmt.Errorf("issue 的 repository_url %q 无效：%w", repositoryURL, err)
+		return false, fmt.Errorf("issue repository_url %q is invalid: %w", repositoryURL, err)
 	}
 	_, rest, ok := strings.Cut(parsed.Path, "/repos/")
 	if !ok {
-		return false, fmt.Errorf("issue 的 repository_url %q 不含仓库路径", repositoryURL)
+		return false, fmt.Errorf("issue repository_url %q does not contain a repository path", repositoryURL)
 	}
 	name := strings.Trim(rest, "/")
 	if name == "" {
-		return false, fmt.Errorf("issue 的 repository_url %q 不含仓库路径", repositoryURL)
+		return false, fmt.Errorf("issue repository_url %q does not contain a repository path", repositoryURL)
 	}
 	return strings.EqualFold(name, fullName), nil
 }

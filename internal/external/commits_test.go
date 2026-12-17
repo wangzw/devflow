@@ -279,17 +279,17 @@ func TestOpenClonesRejectsEnclosingRepository(t *testing.T) {
 		ctx := t.Context()
 		_, err := f.M.OnTarget(ctx, project.ID, c2)
 		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "打不开") || !strings.Contains(appErr.Detail, nested) {
+		if !strings.Contains(appErr.Detail, "cannot open") || !strings.Contains(appErr.Detail, nested) {
 			t.Errorf("OnTarget detail = %q, want unreadable registered clone %s", appErr.Detail, nested)
 		}
 		_, err = f.M.NotReachable(ctx, project.ID, c2, []string{c1})
 		appErr = originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "打不开") || !strings.Contains(appErr.Detail, nested) {
+		if !strings.Contains(appErr.Detail, "cannot open") || !strings.Contains(appErr.Detail, nested) {
 			t.Errorf("NotReachable detail = %q, want unreadable registered clone %s", appErr.Detail, nested)
 		}
 		_, err = f.M.SegmentCommits(ctx, project.ID, c2, c1)
 		appErr = originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "打不开") || !strings.Contains(appErr.Detail, nested) {
+		if !strings.Contains(appErr.Detail, "cannot open") || !strings.Contains(appErr.Detail, nested) {
 			t.Errorf("SegmentCommits detail = %q, want unreadable registered clone %s", appErr.Detail, nested)
 		}
 	})
@@ -351,7 +351,7 @@ func TestOnTargetRelations(t *testing.T) {
 	t.Run("target head outside registered clone", func(t *testing.T) {
 		_, err := f.M.onTargetAt(ctx, set, c4, c1)
 		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, c4) || !strings.Contains(appErr.Detail, "末端") {
+		if !strings.Contains(appErr.Detail, c4) || !strings.Contains(appErr.Detail, "tip") {
 			t.Errorf("detail = %q, want target head %s outside registered clone", appErr.Detail, c4)
 		}
 	})
@@ -359,7 +359,7 @@ func TestOnTargetRelations(t *testing.T) {
 	t.Run("no target head", func(t *testing.T) {
 		_, err := f.M.onTargetAt(ctx, set, "", c1)
 		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "还没有读到") {
+		if !strings.Contains(appErr.Detail, "has not been read") {
 			t.Errorf("detail = %q, want target branch not read", appErr.Detail)
 		}
 	})
@@ -367,7 +367,7 @@ func TestOnTargetRelations(t *testing.T) {
 	t.Run("exported method before target head saved", func(t *testing.T) {
 		_, err := f.M.OnTarget(ctx, project.ID, c1)
 		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "目标分支") || !strings.Contains(appErr.Detail, "还没有读到") {
+		if !strings.Contains(appErr.Detail, "target branch") || !strings.Contains(appErr.Detail, "has not been read") {
 			t.Errorf("detail = %q, want missing target head reason", appErr.Detail)
 		}
 	})
@@ -903,7 +903,7 @@ func TestSegmentCommitsRelations(t *testing.T) {
 	t.Run("base is not ancestor", func(t *testing.T) {
 		_, err := f.M.SegmentCommits(ctx, project.ID, mainCommit, front2)
 		appErr := originRequireCode(t, err, apperr.InvalidArgument)
-		if !strings.Contains(appErr.Detail, "祖先") {
+		if !strings.Contains(appErr.Detail, "ancestor") {
 			t.Errorf("detail = %q, want ancestor reason", appErr.Detail)
 		}
 	})
@@ -965,17 +965,17 @@ func TestOpenClonesCommitQueryFailures(t *testing.T) {
 
 		_, err := f.M.OnTarget(ctx, project.ID, c1)
 		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "打不开") || !strings.Contains(appErr.Detail, repo.Path()) {
+		if !strings.Contains(appErr.Detail, "cannot open") || !strings.Contains(appErr.Detail, repo.Path()) {
 			t.Errorf("OnTarget detail = %q, want unreadable clone %s", appErr.Detail, repo.Path())
 		}
 		_, err = f.M.NotReachable(ctx, project.ID, c1, []string{c1})
 		appErr = originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "打不开") || !strings.Contains(appErr.Detail, repo.Path()) {
+		if !strings.Contains(appErr.Detail, "cannot open") || !strings.Contains(appErr.Detail, repo.Path()) {
 			t.Errorf("NotReachable detail = %q, want unreadable clone %s", appErr.Detail, repo.Path())
 		}
 		_, err = f.M.SegmentCommits(ctx, project.ID, c1, c1)
 		appErr = originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "打不开") || !strings.Contains(appErr.Detail, repo.Path()) {
+		if !strings.Contains(appErr.Detail, "cannot open") || !strings.Contains(appErr.Detail, repo.Path()) {
 			t.Errorf("SegmentCommits detail = %q, want unreadable clone %s", appErr.Detail, repo.Path())
 		}
 	})
@@ -1050,7 +1050,7 @@ exec %s "$@"
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				appErr := originRequireCode(t, tc.call(), apperr.ExternalUnavailable)
-				if !strings.Contains(appErr.Detail, "打不开") ||
+				if !strings.Contains(appErr.Detail, "cannot open") ||
 					!strings.Contains(appErr.Detail, registered) ||
 					!strings.Contains(appErr.Detail, registeredReason) {
 					t.Errorf("detail = %q, want registered clone %s and reason %q", appErr.Detail, registered, registeredReason)
@@ -1126,17 +1126,17 @@ exec %s "$@"
 
 		_, err := f.M.OnTarget(ctx, project.ID, c1)
 		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "浅克隆") || !strings.Contains(appErr.Detail, shallow) {
+		if !strings.Contains(appErr.Detail, "shallow clone") || !strings.Contains(appErr.Detail, shallow) {
 			t.Errorf("OnTarget detail = %q, want shallow clone %s", appErr.Detail, shallow)
 		}
 		_, err = f.M.NotReachable(ctx, project.ID, c1, []string{c1})
 		appErr = originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "浅克隆") || !strings.Contains(appErr.Detail, shallow) {
+		if !strings.Contains(appErr.Detail, "shallow clone") || !strings.Contains(appErr.Detail, shallow) {
 			t.Errorf("NotReachable detail = %q, want shallow clone %s", appErr.Detail, shallow)
 		}
 		_, err = f.M.SegmentCommits(ctx, project.ID, c1, c1)
 		appErr = originRequireCode(t, err, apperr.ExternalUnavailable)
-		if !strings.Contains(appErr.Detail, "浅克隆") || !strings.Contains(appErr.Detail, shallow) {
+		if !strings.Contains(appErr.Detail, "shallow clone") || !strings.Contains(appErr.Detail, shallow) {
 			t.Errorf("SegmentCommits detail = %q, want shallow clone %s", appErr.Detail, shallow)
 		}
 	})
@@ -1200,7 +1200,7 @@ exec %s "$@"
 		defer func() { f.M.git = original }()
 		missingGit := filepath.Join(t.TempDir(), "no-such-git")
 		f.M.git = git.New(git.Options{Git: missingGit, GH: f.Env.GH()})
-		reason := "无法执行 git 命令"
+		reason := "cannot run git command"
 
 		_, err := f.M.OnTarget(ctx, project.ID, c1)
 		appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
@@ -1240,7 +1240,7 @@ func TestCommitQueriesEmptyRegisteredClone(t *testing.T) {
 	if err := f.M.AddClone(f.DB, receiver.ID, registered); err != nil {
 		t.Fatalf("AddClone registered path to receiver: %v", err)
 	}
-	const want = "登记的克隆已经属于另一个项目，请用新路径重新登记"
+	const want = "the registered clone already belongs to another project; register it again with a new path"
 	ctx := t.Context()
 	cases := []struct {
 		name string
@@ -1330,7 +1330,7 @@ exec sleep 30
 			select {
 			case err := <-result:
 				appErr := originRequireCode(t, err, apperr.ExternalUnavailable)
-				if !strings.Contains(appErr.Detail, "超时") {
+				if !strings.Contains(appErr.Detail, "timed out") {
 					t.Errorf("detail = %q, want timeout reason", appErr.Detail)
 				}
 			case <-time.After(5 * time.Second):

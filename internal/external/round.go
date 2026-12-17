@@ -194,7 +194,7 @@ func readPartSafely(ctx context.Context, logger *slog.Logger, id ProjectID, proj
 				"panic", recovered,
 				"stack", string(debug.Stack()),
 			)
-			err = fmt.Errorf("部件 %s 读取时崩溃：%v", p.name, recovered)
+			err = fmt.Errorf("part %s panicked while reading: %v", p.name, recovered)
 		}
 	}()
 	return p.read(ctx, in)
@@ -211,7 +211,7 @@ func (m *module) commitPartSafely(ctx context.Context, logger *slog.Logger, id P
 				"panic", recovered,
 				"stack", string(debug.Stack()),
 			)
-			err = fmt.Errorf("部件 %s 写入时崩溃：%v", p.name, recovered)
+			err = fmt.Errorf("part %s panicked while writing: %v", p.name, recovered)
 		}
 	}()
 	return m.commitPart(ctx, id, a, then)
@@ -245,10 +245,10 @@ func composeRoundDetail(errs []error) string {
 	parts := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if e.group != nil {
-			parts = append(parts, "读不到 "+strings.Join(e.group.whats, "、")+"："+e.group.reason)
+			parts = append(parts, "cannot read "+strings.Join(e.group.whats, ", ")+": "+e.group.reason)
 			continue
 		}
 		parts = append(parts, e.raw)
 	}
-	return strings.Join(parts, "；")
+	return strings.Join(parts, "; ")
 }

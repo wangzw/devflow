@@ -139,9 +139,13 @@ func TestDSNEnforcesForeignKeys(t *testing.T) {
 func TestDSNSpecialCharacterPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	name := "dev flow 数据?a#b%41&c.db"
+	name := "dev flow café?a#b%41&c.db"
 	path := filepath.Join(dir, name)
-	db, sqlDB := openDB(t, dbtx.DSN(path))
+	dsn := dbtx.DSN(path)
+	if !strings.Contains(dsn, "caf%C3%A9") {
+		t.Errorf("DSN(%q) = %q, want percent-encoded UTF-8 path", path, dsn)
+	}
+	db, sqlDB := openDB(t, dsn)
 
 	if err := db.Exec("CREATE TABLE notes (body TEXT NOT NULL)").Error; err != nil {
 		t.Fatalf("create table: %v", err)
