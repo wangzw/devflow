@@ -1,0 +1,426 @@
+const DASHBOARD_URL = "/api/v1/dashboard";
+const REFRESH_INTERVAL_MS = 5000;
+const REQUEST_TIMEOUT_MS = 10000;
+const UNKNOWN_PROJECT_TYPE = "urn:devflow:unknown-project";
+const ARRAY_SECTIONS = [
+  "projects",
+  "waiting",
+  "anomalies",
+  "stats",
+  "finished",
+  "decisions",
+  "sessions",
+];
+
+const project = new URLSearchParams(window.location.search).get("project") || "";
+
+const statusNode = document.getElementById("status");
+const projectsNode = document.getElementById("projects");
+const sections = Array.from(document.querySelectorAll("main > section"));
+
+let activeRequest = null;
+let renderModulePromise = null;
+let contentTime = "";
+let hasContent = false;
+let unknownProject = null;
+
+let statusLiveNode = null;
+let statusTimeNode = null;
+let statusLiveKey = "";
+let statusLiveLink = null;
+
+prepareStatus();
+setStatus("loading", "正在读取……", "");
+renderProjects([]);
+
+// The interval is created before the first request's timeout so that when both
+// are due at the same instant, the tick observes the request still in flight.
+setInterval(tick, REFRESH_INTERVAL_MS);
+tick();
+
+function tick() {
+  if (activeRequest !== null) {
+    return;
+  }
+  startRequest();
+}
+
+function startRequest() {
+  const request = {
+    controller: new AbortController(),
+    timeoutId: 0,
+    timedOut: false,
+  };
+  activeRequest = request;
+  request.timeoutId = setTimeout(() => {
+    if (activeRequest !== request) {
+      return;
+    }
+    request.timedOut = true;
+    activeRequest = null;
+    request.controller.abort();
+    showStale();
+  }, REQUEST_TIMEOUT_MS);
+
+  fetch(dashboardURL(), {
+    method: "GET",
+    cache: "no-store",
+    signal: request.controller.signal,
+  })
+    .then(async (response) => {
+      if (activeRequest !== request) {
+        return;
+      }
+      const result = await readResponse(response, request);
+      if (activeRequest !== request || result.kind !== "data") {
+        return;
+      }
+      await displayData(result.data, request);
+    })
+    .catch(() => {
+      if (activeRequest !== request) {
+        return;
+      }
+      showStale();
+    })
+    .finally(() => {
+      clearTimeout(request.timeoutId);
+      if (activeRequest === request) {
+        activeRequest = null;
+      }
+    });
+}
+
+function dashboardURL() {
+  if (project === "") {
+    return DASHBOARD_URL;
+  }
+  return `${DASHBOARD_URL}?project=${encodeURIComponent(project)}`;
+}
+
+async function readResponse(response, request) {
+  if (response.status === 404) {
+    const body = await parseJSON(response);
+    if (activeRequest !== request) {
+      return { kind: "skip" };
+    }
+    if (body && typeof body === "object" && body.type === UNKNOWN_PROJECT_TYPE) {
+      showUnknownProject(body.detail);
+      return { kind: "handled" };
+    }
+    showStale();
+    return { kind: "handled" };
+  }
+  if (response.status !== 200) {
+    showStale();
+    return { kind: "handled" };
+  }
+  const data = await parseJSON(response);
+  if (activeRequest !== request) {
+    return { kind: "skip" };
+  }
+  if (!hasDashboardSections(data)) {
+    showStale();
+    return { kind: "handled" };
+  }
+  return { kind: "data", data };
+}
+
+function hasDashboardSections(data) {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    return false;
+  }
+  for (const key of ARRAY_SECTIONS) {
+    if (!Array.isArray(data[key])) {
+      return false;
+    }
+  }
+  if (data.active === null || typeof data.active !== "object" || Array.isArray(data.active)) {
+    return false;
+  }
+  return Array.isArray(data.active.tasks) && Array.isArray(data.active.units);
+}
+
+async function parseJSON(response) {
+  try {
+    return await response.json();
+  } catch (_) {
+    return null;
+  }
+}
+
+async function displayData(data, request) {
+  const snapshot = takeSnapshot();
+  let render;
+  try {
+    render = await loadRender();
+  } catch (error) {
+    console.error(error);
+    if (activeRequest === request) {
+      showStale();
+    }
+    return;
+  }
+  if (activeRequest !== request) {
+    return;
+  }
+
+  const previous = { contentTime, hasContent };
+  contentTime = formatContentTime(data.now);
+  hasContent = true;
+  try {
+    await render(data, project);
+  } catch (error) {
+    console.error(error);
+    if (activeRequest === request) {
+      restoreSnapshot(snapshot);
+      contentTime = previous.contentTime;
+      hasContent = previous.hasContent;
+      showStale();
+    }
+    return;
+  }
+  if (activeRequest !== request) {
+    return;
+  }
+
+  const projects = data.projects.filter((name) => typeof name === "string");
+  renderProjects(projects);
+  showSections();
+  unknownProject = null;
+  if (projects.length === 0) {
+    setStatus("no-projects", "还没有登记项目", "");
+  } else {
+    const timeText = contentTime === "" ? "" : `，内容截至 ${contentTime}`;
+    setStatus("ok", "已更新", timeText);
+  }
+}
+
+function loadRender() {
+  if (renderModulePromise === null) {
+    renderModulePromise = import("/trend.js")
+      .then(() => import("/render.js"))
+      .then((module) => {
+        if (typeof module.render !== "function") {
+          throw new Error("render.js 没有导出 render");
+        }
+        return module.render;
+      })
+      .catch((error) => {
+        renderModulePromise = null;
+        throw error;
+      });
+  }
+  return renderModulePromise;
+}
+
+function showStale() {
+  if (unknownProject !== null) {
+    const prefix =
+      unknownProject.detail === ""
+        ? `${unknownProject.lead}：连不上服务 `
+        : `${unknownProject.lead}：连不上服务，${unknownProject.detail} `;
+    setStatus("stale", prefix, "", "全部项目", "/");
+    return;
+  }
+  let timeText = "";
+  if (!hasContent) {
+    timeText = "，还没有读到内容";
+  } else if (contentTime === "") {
+    timeText = "，内容的时刻未知";
+  } else {
+    timeText = `，内容截至 ${contentTime}`;
+  }
+  setStatus("stale", "连不上服务", timeText);
+}
+
+function showUnknownProject(detail) {
+  for (const section of sections) {
+    section.hidden = true;
+  }
+  const lead = project === "" ? "项目没有登记" : `项目 ${project} 没有登记`;
+  const detailText = typeof detail === "string" ? detail.trim() : "";
+  unknownProject = { lead, detail: detailText };
+  const prefix = detailText === "" ? `${lead} ` : `${lead}：${detailText} `;
+  setStatus("unknown-project", prefix, "", "全部项目", "/");
+}
+
+function prepareStatus() {
+  const existingTime = document.getElementById("status-time");
+  let live = statusNode.querySelector('[role="status"], [aria-live]');
+  const statusIsLive =
+    statusNode.getAttribute("role") === "status" || statusNode.hasAttribute("aria-live");
+  if (live === null && statusIsLive && existingTime !== null && !statusNode.contains(existingTime)) {
+    live = statusNode;
+  }
+  if (live === null) {
+    const existingText = statusNode.textContent;
+    live = document.createElement("span");
+    live.id = "status-live";
+    live.setAttribute("role", "status");
+    live.setAttribute("aria-live", "polite");
+    statusNode.replaceChildren(live);
+    live.textContent = existingText;
+  }
+  if (live !== statusNode) {
+    statusNode.removeAttribute("role");
+    statusNode.removeAttribute("aria-live");
+  }
+  statusLiveNode = live;
+  statusTimeNode = existingTime;
+  if (statusTimeNode === null) {
+    statusTimeNode = document.createElement("span");
+    statusTimeNode.id = "status-time";
+    statusNode.append(statusTimeNode);
+  }
+}
+
+function setStatus(state, message, timeText, linkText = null, linkHref = null) {
+  if (statusNode.dataset.state !== state) {
+    statusNode.dataset.state = state;
+  }
+  setLiveContent(message, linkText, linkHref);
+  const inline = statusTimeNode.parentNode === statusNode;
+  const shown = timeText === "" ? "" : inline ? timeText : timeText.replace(/^，/, "");
+  if (statusTimeNode.textContent !== shown) {
+    statusTimeNode.textContent = shown;
+  }
+}
+
+function setLiveContent(message, linkText = null, linkHref = null) {
+  const key = `${message}\u0000${linkText ?? ""}\u0000${linkHref ?? ""}`;
+  if (key === statusLiveKey) {
+    return;
+  }
+  statusLiveKey = key;
+  if (linkText === null) {
+    statusLiveNode.textContent = message;
+    statusLiveLink = null;
+    return;
+  }
+
+  let link = statusLiveLink;
+  if (link === null || !link.isConnected) {
+    link = document.createElement("a");
+    statusLiveLink = link;
+  }
+  if (link.getAttribute("href") !== linkHref) {
+    link.setAttribute("href", linkHref);
+  }
+  if (link.textContent !== linkText) {
+    link.textContent = linkText;
+  }
+
+  let textNode = statusLiveNode.firstChild;
+  if (textNode === null || textNode.nodeType !== Node.TEXT_NODE) {
+    textNode = document.createTextNode(message);
+  } else if (textNode.textContent !== message) {
+    textNode.textContent = message;
+  }
+  const children = statusLiveNode.childNodes;
+  if (children.length === 2 && children[0] === textNode && children[1] === link) {
+    return;
+  }
+  statusLiveNode.replaceChildren(textNode, link);
+}
+
+function renderProjects(projects) {
+  const activeHref =
+    projectsNode.contains(document.activeElement) && document.activeElement.tagName === "A"
+      ? document.activeElement.getAttribute("href")
+      : null;
+
+  const desired = [{ href: "/", label: "全部项目", current: project === "" }];
+  const currentKey = project.toLowerCase();
+  for (const name of projects) {
+    desired.push({
+      href: `/?project=${encodeURIComponent(name)}`,
+      label: name,
+      current: currentKey !== "" && name.toLowerCase() === currentKey,
+    });
+  }
+
+  const existing = new Map();
+  for (const child of Array.from(projectsNode.children)) {
+    if (child.tagName === "A") {
+      existing.set(child.getAttribute("href"), child);
+    }
+  }
+  const oldChildren = Array.from(projectsNode.childNodes);
+  const nodes = [];
+  desired.forEach((item, index) => {
+    if (index > 0) {
+      const separator = oldChildren[index * 2 - 1];
+      nodes.push(
+        separator && separator.nodeType === Node.TEXT_NODE
+          ? separator
+          : document.createTextNode(" "),
+      );
+    }
+    let link = existing.get(item.href);
+    if (link === undefined) {
+      link = document.createElement("a");
+      link.setAttribute("href", item.href);
+    }
+    if (link.textContent !== item.label) {
+      link.textContent = item.label;
+    }
+    if (item.current) {
+      if (link.getAttribute("aria-current") !== "page") {
+        link.setAttribute("aria-current", "page");
+      }
+    } else if (link.hasAttribute("aria-current")) {
+      link.removeAttribute("aria-current");
+    }
+    nodes.push(link);
+  });
+
+  const unchanged =
+    oldChildren.length === nodes.length &&
+    oldChildren.every((node, index) => node === nodes[index]);
+  if (!unchanged) {
+    projectsNode.replaceChildren(...nodes);
+  }
+  if (activeHref !== null) {
+    const target = Array.from(projectsNode.querySelectorAll("a[href]")).find(
+      (link) => link.getAttribute("href") === activeHref,
+    );
+    if (target && document.activeElement !== target) {
+      target.focus({ preventScroll: true });
+    }
+  }
+}
+
+function formatContentTime(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const text = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(text);
+  if (!match) {
+    return text;
+  }
+  const seconds = match[4] === undefined ? "00" : match[4];
+  return `${match[1]} ${match[2]}:${match[3]}:${seconds}`;
+}
+
+function takeSnapshot() {
+  return sections.map((section) => ({
+    section,
+    hidden: section.hidden,
+    nodes: Array.from(section.cloneNode(true).childNodes),
+  }));
+}
+
+function restoreSnapshot(snapshot) {
+  for (const entry of snapshot) {
+    entry.section.replaceChildren(...entry.nodes);
+    entry.section.hidden = entry.hidden;
+  }
+}
+
+function showSections() {
+  for (const section of sections) {
+    section.hidden = false;
+  }
+}
