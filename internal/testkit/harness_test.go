@@ -764,6 +764,131 @@ func TestHarnessSettleTimeoutReportsIdler(t *testing.T) {
 	rec.runCleanups()
 }
 
+// TestHarnessWithTimeout checks that WithTimeout overrides the real-time limits of Settle and
+// WaitFor, survives Restart without options, and resets to the defaults when non-positive, while
+// leaving the package defaults unchanged.
+func TestHarnessWithTimeout(t *testing.T) {
+	t.Run("Settle", func(t *testing.T) {
+		const limit = 200 * time.Millisecond
+		rec := newHarnessTB(t)
+		var h *Harness
+		runInHarnessGoroutine(func() {
+			h = newHarness(rec, withTestModules(staticModules(stuckIdlerModule())), WithTimeout(limit))
+		})
+		runInHarnessGoroutine(func() { h.Start() })
+
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			h.Settle()
+		}()
+		select {
+		case <-settled:
+		case <-time.After(10 * limit):
+			t.Fatalf("Settle did not return within %s after its %s timeout", 10*limit, limit)
+		}
+		if !rec.didFail() {
+			t.Fatalf("Settle did not fail the test when a module was never idle")
+		}
+		message := strings.Join(rec.failureMessages(), "\n")
+		if !strings.Contains(message, "within "+limit.String()) {
+			t.Fatalf("Settle failure output %q does not report the %s limit", message, limit)
+		}
+		rec.runCleanups()
+	})
+	t.Run("WaitFor", func(t *testing.T) {
+		const limit = 100 * time.Millisecond
+		rec := newHarnessTB(t)
+		var h *Harness
+		runInHarnessGoroutine(func() { h = newHarness(rec, WithTimeout(limit)) })
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.WaitFor("never-ready condition", func() bool { return false })
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * limit):
+			t.Fatalf("WaitFor did not return within %s after its %s timeout", 10*limit, limit)
+		}
+		if !rec.didFail() {
+			t.Fatalf("WaitFor did not fail the test when its condition never held")
+		}
+		message := strings.Join(rec.failureMessages(), "\n")
+		if !strings.Contains(message, "timed out after "+limit.String()) {
+			t.Fatalf("WaitFor failure output %q does not report the %s limit", message, limit)
+		}
+		rec.runCleanups()
+	})
+	t.Run("Restart", func(t *testing.T) {
+		const limit = 50 * time.Millisecond
+		rec := newHarnessTB(t)
+		var h *Harness
+		runInHarnessGoroutine(func() {
+			h = newHarness(rec, withTestModules(staticModules(stuckIdlerModule())), WithTimeout(limit))
+		})
+		runInHarnessGoroutine(func() { h.Start() })
+		runInHarnessGoroutine(func() { h.Restart() })
+
+		start := time.Now()
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			h.Settle()
+		}()
+		select {
+		case <-settled:
+		case <-time.After(10 * limit):
+			t.Fatalf("Settle did not return within %s after its %s timeout", 10*limit, limit)
+		}
+		elapsed := time.Since(start)
+		if !rec.didFail() {
+			t.Fatalf("Settle did not fail the test when a module was never idle")
+		}
+		message := strings.Join(rec.failureMessages(), "\n")
+		if !strings.Contains(message, "within "+limit.String()) {
+			t.Fatalf("Settle failure output %q does not report the %s limit", message, limit)
+		}
+		if elapsed < limit || elapsed > 10*limit {
+			t.Fatalf("Settle failed after %s, want about %s", elapsed, limit)
+		}
+		rec.runCleanups()
+	})
+	for _, tc := range []struct {
+		name  string
+		limit time.Duration
+	}{
+		{name: "Zero", limit: 0},
+		{name: "Negative", limit: -time.Second},
+	} {
+		t.Run("NonPositive/"+tc.name, func(t *testing.T) {
+			rec := newHarnessTB(t)
+			var h *Harness
+			runInHarnessGoroutine(func() {
+				h = newHarness(rec, withTestModules(staticModules()), WithTimeout(50*time.Millisecond))
+			})
+			if h == nil {
+				t.Fatalf("newHarness failed: %s", strings.Join(rec.failureMessages(), "\n"))
+			}
+			runInHarnessGoroutine(func() { h.Start() })
+			if got := h.waitLimit(settleTimeout); got != 50*time.Millisecond {
+				t.Fatalf("initial waitLimit = %s, want 50ms", got)
+			}
+			runInHarnessGoroutine(func() { h.Restart(WithTimeout(tc.limit)) })
+			if got := h.waitLimit(settleTimeout); got != settleTimeout {
+				t.Fatalf("waitLimit after WithTimeout(%s) = %s, want default %s", tc.limit, got, settleTimeout)
+			}
+			if got := h.waitLimit(waitForTimeout); got != waitForTimeout {
+				t.Fatalf("waitLimit after WithTimeout(%s) = %s, want default %s", tc.limit, got, waitForTimeout)
+			}
+			rec.runCleanups()
+		})
+	}
+	if settleTimeout != 10*time.Second || waitForTimeout != 10*time.Second {
+		t.Fatalf("WithTimeout changed the defaults to %s and %s, want 10s and 10s", settleTimeout, waitForTimeout)
+	}
+}
+
 // TestHarnessSettleWithFutureTimer checks that a loop waiting for a future interval does not
 // keep Settle waiting.
 func TestHarnessSettleWithFutureTimer(t *testing.T) {

@@ -46,6 +46,7 @@ type Clock interface {
 package testkit
 
 func NewHarness(t *testing.T, opts ...Option) *Harness // 选项可以只装配到某个模块为止
+func WithTimeout(d time.Duration) Option               // Settle 与 WaitFor 的等待上限，缺省 10 秒
 
 func (h *Harness) Start()
 func (h *Harness) Stop()               // 有序停止

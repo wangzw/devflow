@@ -619,8 +619,8 @@ func (h *Harness) inFlightDescription() string {
 // Settle waits in real time until Instance.Idle is true and no request issued
 // through Session or Connect is still running, checks both a second time
 // immediately, and returns when the second check also holds. It fails the test
-// after 10 seconds, writing every worker.Idler's type and Idle result and the
-// unfinished requests.
+// after ten seconds, or after the limit set with WithTimeout, writing every
+// worker.Idler's type and Idle result and the unfinished requests.
 func (h *Harness) Settle() {
 	h.t.Helper()
 	h.mu.Lock()
@@ -631,7 +631,7 @@ func (h *Harness) Settle() {
 		h.t.Fatalf("testkit: Settle called without a running service")
 		return
 	}
-	limit := settleTimeout
+	limit := h.waitLimit(settleTimeout)
 	deadline := time.Now().Add(limit)
 	for {
 		if h.settleReady(inst) {
@@ -643,6 +643,15 @@ func (h *Harness) Settle() {
 		}
 		time.Sleep(harnessPollInterval)
 	}
+}
+
+func (h *Harness) waitLimit(defaultLimit time.Duration) time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.opts.timeout > 0 {
+		return h.opts.timeout
+	}
+	return defaultLimit
 }
 
 func (h *Harness) settleReady(inst *host.Instance) bool {
@@ -668,15 +677,15 @@ func (h *Harness) failSettle(limit time.Duration) {
 }
 
 // WaitFor waits in real time until cond returns true, failing the test after
-// 10 seconds with what. It is for tests that intentionally hold the service
-// where Settle cannot advance.
+// ten seconds, or after the limit set with WithTimeout, with what. It is for
+// tests that intentionally hold the service where Settle cannot advance.
 func (h *Harness) WaitFor(what string, cond func() bool) {
 	h.t.Helper()
 	if cond == nil {
 		h.t.Fatalf("testkit: WaitFor requires a condition")
 		return
 	}
-	limit := waitForTimeout
+	limit := h.waitLimit(waitForTimeout)
 	deadline := time.Now().Add(limit)
 	for {
 		if cond() {

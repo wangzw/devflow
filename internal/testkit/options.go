@@ -1,6 +1,8 @@
 package testkit
 
 import (
+	"time"
+
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
 
@@ -19,6 +21,7 @@ type options struct {
 	plugins   []speeddb.Plugin
 	realClock bool
 	modules   func(host.Config, clock.Clock) []core.Module
+	timeout   time.Duration
 }
 
 // UpTo limits assembly to the business modules up to and including module; an
@@ -71,6 +74,12 @@ func dedupePlugins(plugins []speeddb.Plugin) []speeddb.Plugin {
 // Elapse fail the test on such a Harness; Settle remains available.
 func WithRealClock() Option {
 	return func(o *options) { o.realClock = true }
+}
+
+// WithTimeout sets the real-time limit for Settle and WaitFor. The default is
+// ten seconds; a non-positive duration keeps the default.
+func WithTimeout(limit time.Duration) Option {
+	return func(o *options) { o.timeout = limit }
 }
 
 // withModules replaces the production business modules with modules supplied
