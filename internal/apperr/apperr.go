@@ -1,0 +1,312 @@
+// Package apperr defines devflow's error codes, error type and problem document responses.
+package apperr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"runtime/debug"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	speedhttp "github.com/vislake/speed/pkg/http"
+	"github.com/vislake/speed/pkg/log"
+)
+
+// Code is a devflow error code.
+type Code string
+
+const (
+	// InvalidArgument indicates a parameter is missing, malformed or out of range, or its parent and child violate the three-level hierarchy.
+	InvalidArgument Code = "invalid-argument"
+	// EventNotApplicable indicates the event does not apply to this kind of entry.
+	EventNotApplicable Code = "event-not-applicable"
+	// NoSessionKey indicates the request has no session identifier.
+	NoSessionKey Code = "no-session-key"
+	// NotRegistered indicates the identifier has never registered a name.
+	NotRegistered Code = "not-registered"
+	// TakenOver indicates the name was registered by another session and the current identifier is no longer valid.
+	TakenOver Code = "taken-over"
+	// NameInUse indicates the name is in use, or the new name for a rename already exists.
+	NameInUse Code = "name-in-use"
+	// AlreadyRegistered indicates the identifier has registered a name and cannot register under another name or reconnect to another session.
+	AlreadyRegistered Code = "already-registered"
+	// ProjectMismatch indicates the directory, project and name given at session registration do not match one another.
+	ProjectMismatch Code = "project-mismatch"
+	// UnknownProject indicates the project is not registered.
+	UnknownProject Code = "unknown-project"
+	// UnknownSession indicates no session has this name.
+	UnknownSession Code = "unknown-session"
+	// NotRecorded indicates the issue has never been recorded.
+	NotRecorded Code = "not-recorded"
+	// NotFound indicates no entry, event, pending item or anomaly has this id.
+	NotFound Code = "not-found"
+	// CommitNotFound indicates the commit exists in no clone and on no remote.
+	CommitNotFound Code = "commit-not-found"
+	// IssueTaken indicates the issue already corresponds to another entry.
+	IssueTaken Code = "issue-taken"
+	// DependencyCycle indicates the dependencies form a cycle.
+	DependencyCycle Code = "dependency-cycle"
+	// AlreadyResolved indicates the pending item already has another result.
+	AlreadyResolved Code = "already-resolved"
+	// NotDismissible indicates this kind of anomaly cannot be dismissed by giving a reason.
+	NotDismissible Code = "not-dismissible"
+	// ExternalUnavailable indicates the operation must read an external system and cannot reach it now.
+	ExternalUnavailable Code = "external-unavailable"
+	// Stopping indicates the service is stopping.
+	Stopping Code = "stopping"
+	// Internal indicates an internal service error and that the ledger has not changed.
+	Internal Code = "internal"
+)
+
+const (
+	problemTypePrefix = "urn:devflow:"
+	internalDetail    = "服务内部出错，账没有改变"
+)
+
+var statusByCode = map[Code]int{
+	InvalidArgument:     http.StatusBadRequest,
+	EventNotApplicable:  http.StatusBadRequest,
+	NoSessionKey:        http.StatusUnauthorized,
+	NotRegistered:       http.StatusUnauthorized,
+	TakenOver:           http.StatusConflict,
+	NameInUse:           http.StatusConflict,
+	AlreadyRegistered:   http.StatusConflict,
+	ProjectMismatch:     http.StatusConflict,
+	UnknownProject:      http.StatusNotFound,
+	UnknownSession:      http.StatusNotFound,
+	NotRecorded:         http.StatusNotFound,
+	NotFound:            http.StatusNotFound,
+	CommitNotFound:      http.StatusUnprocessableEntity,
+	IssueTaken:          http.StatusConflict,
+	DependencyCycle:     http.StatusConflict,
+	AlreadyResolved:     http.StatusConflict,
+	NotDismissible:      http.StatusConflict,
+	ExternalUnavailable: http.StatusBadGateway,
+	Stopping:            http.StatusServiceUnavailable,
+	Internal:            http.StatusInternalServerError,
+}
+
+// Error is the error returned to tool callers.
+type Error struct {
+	// Code is the error code.
+	Code Code
+	// Detail is the Chinese explanation shown to callers.
+	Detail string
+	// Cause is the reason written to the log only.
+	Cause error
+}
+
+// Error formats the code, Detail and Cause as one line for logging.
+func (e *Error) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	parts := []string{string(e.Code)}
+	if e.Detail != "" {
+		parts = append(parts, e.Detail)
+	}
+	if e.Cause != nil {
+		parts = append(parts, e.Cause.Error())
+	}
+	return strings.Join(parts, ": ")
+}
+
+// Unwrap returns Cause so errors.Is and errors.As can follow the cause chain.
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+// New returns an error with the code and formatted Detail.
+func New(code Code, format string, args ...any) *Error {
+	return &Error{Code: code, Detail: fmt.Sprintf(format, args...)}
+}
+
+// Wrap returns an error with the code, formatted Detail and cause.
+func Wrap(code Code, cause error, format string, args ...any) *Error {
+	return &Error{Code: code, Detail: fmt.Sprintf(format, args...), Cause: cause}
+}
+
+// CodeOf extracts the error code with errors.As from err and its wrapping chain; it returns false when err is not an *Error or the chain contains none.
+func CodeOf(err error) (Code, bool) {
+	e, ok := asError(err)
+	if !ok {
+		return "", false
+	}
+	return e.Code, true
+}
+
+// Status returns the HTTP status code for code; a code outside the table returns 500.
+func Status(code Code) int {
+	if status, ok := statusByCode[code]; ok {
+		return status
+	}
+	return http.StatusInternalServerError
+}
+
+// Problem converts err into a problem document. An *Error uses its Code, Detail and Cause, except that a code outside the table is answered as internal with its own Detail or the fixed internal Detail when empty; any other error is answered as internal with the fixed Detail. The response Type is urn:devflow:<code>, Status equals Status(Code), and Cause is not part of the response.
+func Problem(err error) speedhttp.Problem {
+	if isDirectNilError(err) {
+		err = nil
+	}
+	if e, ok := asError(err); ok {
+		code := e.Code
+		if !knownCode(code) {
+			code = Internal
+		}
+		detail := e.Detail
+		if detail == "" && code == Internal {
+			detail = internalDetail
+		}
+		return speedhttp.Problem{
+			Type:   typeOf(code),
+			Status: Status(code),
+			Detail: detail,
+			Cause:  e.Cause,
+		}
+	}
+	return speedhttp.Problem{
+		Type:   typeOf(Internal),
+		Status: Status(Internal),
+		Detail: internalDetail,
+		Cause:  err,
+	}
+}
+
+// Fail writes the error response and stops the handler chain; it is only for handwritten gin handlers and middleware. It logs err under the same rules as Handler.
+func Fail(c *gin.Context, err error) {
+	logError(c.Request.Context(), err)
+	speedhttp.Fail(c, Problem(err))
+}
+
+// StatusCode returns the HTTP status code for the error code, so speed can choose the response status.
+func (e *Error) StatusCode() int {
+	if e == nil {
+		return http.StatusInternalServerError
+	}
+	return Status(e.Code)
+}
+
+// Problem returns the problem document for this error.
+func (e *Error) Problem() speedhttp.Problem {
+	if e == nil {
+		return Problem(nil)
+	}
+	return Problem(e)
+}
+
+// Handler wraps a typed operation's handler. Ordinary errors become internal errors with their cause logged, and *Error values, direct or wrapped, keep their error code. After logging the original error, Handler returns the *Error found in the chain when there is one, so speed sees only that error.
+//
+// Handler logs each non-nil error once through the request context's logger under the "error" key:
+//   - Debug when the request context is canceled and the error matches context.Canceled;
+//   - Error for internal codes, codes outside the table, and errors that are not an *Error;
+//   - Warn for a known non-internal code that carries a Cause or is wrapped or joined with another error, logging the full error text;
+//   - nothing for a known non-internal code with no Cause when the error itself is the *Error.
+//
+// A panic whose value is an *Error is logged at Error with the "error" key holding the panic error text and the "stack" key holding the panic stack, and is answered as an internal error. Any other panic is propagated unchanged.
+func Handler[In, Out any](h func(context.Context, In) (Out, error)) func(context.Context, In) (Out, error) {
+	return func(ctx context.Context, in In) (out Out, err error) {
+		defer func() {
+			r := recover()
+			if r == nil {
+				return
+			}
+			e, ok := r.(*Error)
+			if !ok {
+				panic(r)
+			}
+			log.FromContext(ctx).Error("request handler panicked", "error", e.Error(), "stack", string(debug.Stack()))
+			var cause error
+			if e != nil {
+				cause = e
+			}
+			err = Wrap(Internal, cause, "%s", internalDetail)
+		}()
+		out, err = h(ctx, in)
+		if err == nil {
+			return out, nil
+		}
+		logError(ctx, err)
+		if e, ok := asError(err); ok {
+			return out, e
+		}
+		cause := err
+		if isDirectNilError(err) {
+			cause = nil
+		}
+		return out, Wrap(Internal, cause, "%s", internalDetail)
+	}
+}
+
+// Responses returns one failure response for each status code in the error code table, for operation declarations; the 400 response's ProblemType is urn:devflow:invalid-argument.
+func Responses() []speedhttp.Response {
+	return []speedhttp.Response{
+		speedhttp.ProblemResponseOf(http.StatusBadRequest, "请求参数或写法无效", typeOf(InvalidArgument)),
+		speedhttp.ProblemResponse(http.StatusUnauthorized, "请求缺少会话标识或标识未登记"),
+		speedhttp.ProblemResponse(http.StatusNotFound, "查询的对象不存在"),
+		speedhttp.ProblemResponse(http.StatusConflict, "请求与当前状态冲突"),
+		speedhttp.ProblemResponse(http.StatusUnprocessableEntity, "提交不存在"),
+		speedhttp.ProblemResponse(http.StatusInternalServerError, "服务内部出错"),
+		speedhttp.ProblemResponse(http.StatusBadGateway, "外部系统不可用"),
+		speedhttp.ProblemResponse(http.StatusServiceUnavailable, "服务正在停止"),
+	}
+}
+
+// FromType extracts the error code from "urn:devflow:<code>" and returns false for an unknown prefix or code. A reader treats a 500 response without a code as internal.
+func FromType(problemType string) (Code, bool) {
+	raw, ok := strings.CutPrefix(problemType, problemTypePrefix)
+	if !ok {
+		return "", false
+	}
+	code := Code(raw)
+	if !knownCode(code) {
+		return "", false
+	}
+	return code, true
+}
+
+func typeOf(code Code) string {
+	return problemTypePrefix + string(code)
+}
+
+func knownCode(code Code) bool {
+	_, ok := statusByCode[code]
+	return ok
+}
+
+func isDirectNilError(err error) bool {
+	e, ok := err.(*Error) //nolint:errorlint // The contract distinguishes a directly stored typed-nil *Error from wrapped errors.
+	return ok && e == nil
+}
+
+func asError(err error) (*Error, bool) {
+	var e *Error
+	if errors.As(err, &e) && e != nil {
+		return e, true
+	}
+	return nil, false
+}
+
+func logError(ctx context.Context, err error) {
+	if err == nil {
+		return
+	}
+	logger := log.FromContext(ctx)
+	if ctx != nil && ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+		logger.Debug("request canceled", "error", err)
+		return
+	}
+	e, ok := asError(err)
+	if !ok || !knownCode(e.Code) || e.Code == Internal {
+		logger.Error("request handling failed", "error", err)
+		return
+	}
+	if direct, isDirect := err.(*Error); isDirect && direct == e && e.Cause == nil { //nolint:errorlint // The logging contract checks direct identity with the chain's *Error, not a wrapper.
+		return
+	}
+	logger.Warn("request handling failed", "error", err)
+}
