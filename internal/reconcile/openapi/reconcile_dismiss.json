@@ -1,0 +1,215 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "reconcileDismissBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "description": "异常的编号，可以属于不同的项目",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "为什么不处理，不能为空",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ids",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "reconcileDismissOutput": {
+        "properties": {
+          "dismissed": {
+            "description": "这次说明的异常编号；已经说明过的编号也在其中",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "gone": {
+            "description": "调用之前已经自动消失的异常编号，不需要说明",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/reconcile/dismiss": {
+      "post": {
+        "description": "按 ids 说明不处理这些异常的原因 reason，原因作为决策记入账。返回这次说明的编号 dismissed 和调用之前已经自动消失的编号 gone。有一个编号不存在或者不能说明的，整批都不生效。已经说明过的编号再次说明仍列在 dismissed 里，不改变原来的原因。",
+        "operationId": "reconcile.dismiss",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/reconcileDismissBody"
+              }
+            }
+          },
+          "description": "异常编号和不处理的原因。",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reconcileDismissOutput"
+                }
+              }
+            },
+            "description": "这次说明的异常编号和调用之前已经自动消失的异常编号。"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求参数或写法无效"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求缺少会话标识或标识未登记"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "查询的对象不存在"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求与当前状态冲突"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "提交不存在"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务内部出错"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "外部系统不可用"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务正在停止"
+          }
+        },
+        "security": [],
+        "summary": "说明不处理异常的原因",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

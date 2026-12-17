@@ -12,19 +12,21 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
+	speedhttp "github.com/vislake/speed/pkg/http"
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 // TestModuleDeclaration checks the module's name, declared dependencies,
-// provision, migrations resource and service options.
+// provision, resources and service options.
 func TestModuleDeclaration(t *testing.T) {
 	t.Parallel()
 
@@ -34,8 +36,11 @@ func TestModuleDeclaration(t *testing.T) {
 	}
 	wantRequires := []core.Requirement{
 		{Token: (*speeddb.Database)(nil)},
+		{Token: (*speedhttp.Router)(nil)},
 		{Token: (*external.Service)(nil)},
+		{Token: (*session.Service)(nil)},
 		{Token: (*ledger.Service)(nil)},
+		{Token: (*notify.Service)(nil)},
 	}
 	if !reflect.DeepEqual(m.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", m.Requires, wantRequires)
@@ -47,12 +52,20 @@ func TestModuleDeclaration(t *testing.T) {
 	if m.New == nil {
 		t.Error("New is nil")
 	}
-	if len(m.Resources) != 1 {
-		t.Fatalf("len(Resources) = %d, want 1", len(m.Resources))
+	wantResources := []any{
+		speedhttp.Operations{reconcileListOperation, reconcileDismissOperation},
+		reconcileListSpec,
+		reconcileDismissSpec,
+	}
+	if len(m.Resources) != 1+len(wantResources) {
+		t.Fatalf("len(Resources) = %d, want %d", len(m.Resources), 1+len(wantResources))
 	}
 	migrations, ok := m.Resources[0].(speeddb.Migrations)
 	if !ok || migrations.FS == nil {
 		t.Fatalf("Resources[0] = %#v, want db.Migrations with a filesystem", m.Resources[0])
+	}
+	if !reflect.DeepEqual(m.Resources[1:], wantResources) {
+		t.Errorf("Resources[1:] = %#v, want %#v", m.Resources[1:], wantResources)
 	}
 
 	o := Options{Rules: "/etc/devflow/rules.yaml", Interval: 2 * time.Minute, Grace: 10 * time.Minute}

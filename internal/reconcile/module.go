@@ -8,10 +8,14 @@ import (
 
 	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
+	speedhttp "github.com/vislake/speed/pkg/http"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/notify"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 // ModuleName is the reconcile module's registered name.
@@ -38,13 +42,21 @@ func Module(o Options) core.Module {
 		Name: ModuleName,
 		Requires: []core.Requirement{
 			{Token: (*db.Database)(nil)},
+			{Token: (*speedhttp.Router)(nil)},
 			{Token: (*external.Service)(nil)},
+			{Token: (*session.Service)(nil)},
 			{Token: (*ledger.Service)(nil)},
+			{Token: (*notify.Service)(nil)},
 		},
 		Provides: []core.Provision{
 			{Token: (*Service)(nil)},
 		},
-		Resources: []any{db.Migrations{FS: migrations}},
+		Resources: []any{
+			db.Migrations{FS: migrations},
+			speedhttp.Operations{reconcileListOperation, reconcileDismissOperation},
+			reconcileListSpec,
+			reconcileDismissSpec,
+		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			database, err := core.Resolve[db.Database](reg)
 			if err != nil {
@@ -59,6 +71,36 @@ func Module(o Options) core.Module {
 				return nil, err
 			}
 			return newService(database.DB(), ext, led, o), nil
+		},
+		Init: func(_ context.Context, reg *core.Registry, instance any) error {
+			svc, ok := instance.(*service)
+			if !ok || svc == nil {
+				return nil
+			}
+			router, err := core.Resolve[speedhttp.Router](reg)
+			if err != nil {
+				return err
+			}
+			sess, err := core.Resolve[session.Service](reg)
+			if err != nil {
+				return err
+			}
+			endpoint, err := router.Endpoint("api")
+			if err != nil {
+				return err
+			}
+			tools := &reconcileTools{s: svc, session: sess}
+			endpoint.Route(
+				reconcileListOperation.Method,
+				reconcileListSpec.ResolvePath(reconcileListOperation.Path),
+				reconcileListOperation.Handle(apperr.Handler(tools.list)),
+			)
+			endpoint.Route(
+				reconcileDismissOperation.Method,
+				reconcileDismissSpec.ResolvePath(reconcileDismissOperation.Path),
+				reconcileDismissOperation.Handle(apperr.Handler(tools.dismiss)),
+			)
+			return nil
 		},
 	}
 }

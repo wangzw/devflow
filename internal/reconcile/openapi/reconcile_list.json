@@ -1,0 +1,251 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "reconcileAnomaly": {
+        "properties": {
+          "id": {
+            "description": "异常编号",
+            "format": "int64",
+            "type": "integer"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/reconcileItem"
+              }
+            ],
+            "description": "异常所属的条目；没有时为 null"
+          },
+          "kind": {
+            "description": "异常的种类",
+            "type": "string"
+          },
+          "recipients": {
+            "description": "接收者的会话名，没有时为 []",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "description": "异常开始被观察的时刻",
+            "format": "date-time",
+            "type": "string"
+          },
+          "text": {
+            "description": "对不上的是什么，只有事实，不含会话名",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "reconcileItem": {
+        "properties": {
+          "id": {
+            "description": "条目编号",
+            "format": "int64",
+            "type": "integer"
+          },
+          "issue": {
+            "description": "所属项目的 issue，写成 owner/repo#编号；没有时为 null",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "description": "条目种类",
+            "type": "string"
+          },
+          "status": {
+            "description": "状态的显示名",
+            "type": "string"
+          },
+          "title": {
+            "description": "标题",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "reconcileListOutput": {
+        "properties": {
+          "anomalies": {
+            "description": "当前的异常，按 since 从早到晚",
+            "items": {
+              "$ref": "#/components/schemas/reconcileAnomaly"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/reconcile/list": {
+      "get": {
+        "description": "查看当前的异常，按 since 从早到晚。写了 item 时只返回属于这个条目的异常，不含它下面的条目。project 不写时指会话的默认项目。结果截至最近一次核对。",
+        "operationId": "reconcile.list",
+        "parameters": [
+          {
+            "description": "条目，写条目引用（如 12、#41、example/app#41）；写了就只返回属于这个条目的异常，不含它下面的条目",
+            "in": "query",
+            "name": "item",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "项目全名；不写时指会话的默认项目",
+            "in": "query",
+            "name": "project",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reconcileListOutput"
+                }
+              }
+            },
+            "description": "当前的异常，按 since 从早到晚；没有异常时是空列表。"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求参数或写法无效"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求缺少会话标识或标识未登记"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "查询的对象不存在"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "请求与当前状态冲突"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "提交不存在"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务内部出错"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "外部系统不可用"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "服务正在停止"
+          }
+        },
+        "security": [],
+        "summary": "查看当前的异常",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": true,
+          "read_only": true,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

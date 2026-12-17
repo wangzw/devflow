@@ -1723,8 +1723,11 @@ func TestListWalkthrough(t *testing.T) {
 	led.putItem(ledger.Item{ID: 12, Owner: 7, Assignee: 3})
 	led.putOwners(1, 7)
 	ext := newFakeExternal()
-	svc := listTestService(db, ext, led, 10*time.Minute)
+	svc := listTestService(db, ext, led, 20*time.Minute)
 	at := func(minute int) time.Time { return time.Date(2026, 1, 2, 15, minute, 0, 0, time.UTC) }
+	atAfter := func(hour, minute int) time.Time {
+		return time.Date(2026, 1, 2, hour, minute, 0, 0, time.UTC)
+	}
 
 	issueLeftOpen := func() candidate {
 		return listTestCand(KindIssueLeftOpen, "item/12", 12, "单元 12 的 issue 开着", "last/50", true,
@@ -1769,77 +1772,74 @@ func TestListWalkthrough(t *testing.T) {
 		t.Fatalf("15:06 rows = %+v, want only watching row 1 since 15:01", all)
 	}
 
-	// 15:11: issue open for ten minutes, row 1 is raised and notified to the assignee.
+	// 15:21: issue open for twenty minutes, row 1 is raised and notified to the assignee.
 	toNotify = listTestApply(t, db, svc, checked{
-		Project: 1, Now: at(11),
+		Project: 1, Now: at(21),
 		Result: judgement{Found: []candidate{issueLeftOpen()}},
 	})
 	if len(toNotify) != 1 || toNotify[0].ID != 1 || !slices.Equal(toNotify[0].Recipients, []session.SessionID{3}) {
-		t.Fatalf("15:11 toNotify = %+v, want ID 1 to engineer-1", toNotify)
+		t.Fatalf("15:21 toNotify = %+v, want ID 1 to engineer-1", toNotify)
 	}
-	listTestMarkNotified(t, db, svc, []AnomalyID{1}, at(11))
+	listTestMarkNotified(t, db, svc, []AnomalyID{1}, at(21))
 	rows = listTestLiveRows(listTestAllRows(t, db))
-	if len(rows) != 1 || rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(at(11)) || rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(at(11)) {
-		t.Fatalf("15:11 row = %+v, want raised and notified at 15:11", rows)
+	if len(rows) != 1 || rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(at(21)) || rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(at(21)) {
+		t.Fatalf("15:21 row = %+v, want raised and notified at 15:21", rows)
 	}
 
-	// 15:22: GitHub unreadable since 15:20; external-unreadable is added and issue-left-open is frozen.
-	outages := []external.Outage{{Source: external.SourceGitHub, From: at(20), Detail: "GitHub 登录失效"}}
+	// 15:32: GitHub unreadable since 15:30; external-unreadable is added and issue-left-open is frozen.
+	outages := []external.Outage{{Source: external.SourceGitHub, From: at(30), Detail: "GitHub 登录失效"}}
 	faults := serviceFaults(1, outages, "")
 	toNotify = listTestApply(t, db, svc, checked{
-		Project: 1, Now: at(22),
+		Project: 1, Now: at(32),
 		Result: judgement{
 			Found:  faults,
 			Frozen: []candidateKey{{Kind: KindIssueLeftOpen, Key: "item/12"}},
 		},
 	})
 	if len(toNotify) != 1 || toNotify[0].ID != 3 || toNotify[0].Kind != KindExternalUnreadable || !slices.Equal(toNotify[0].Recipients, []session.SessionID{7}) {
-		t.Fatalf("15:22 toNotify = %+v, want ID 3 to architect-a", toNotify)
+		t.Fatalf("15:32 toNotify = %+v, want ID 3 to architect-a", toNotify)
 	}
-	listTestMarkNotified(t, db, svc, []AnomalyID{3}, at(22))
+	listTestMarkNotified(t, db, svc, []AnomalyID{3}, at(32))
 	rows = listTestLiveRows(listTestAllRows(t, db))
 	if len(rows) != 2 || rows[0].ID != 1 || rows[1].ID != 3 {
-		t.Fatalf("15:22 live rows = %v, want IDs 1 and 3", listTestRowIDs(rows))
+		t.Fatalf("15:32 live rows = %v, want IDs 1 and 3", listTestRowIDs(rows))
 	}
-	if rows[0].RaisedAt == nil || rows[0].NotifiedAt == nil || !rows[0].RaisedAt.Equal(at(11)) || rows[0].Text != issueLeftOpen().Text {
-		t.Errorf("15:22 frozen row = %+v, want unchanged current row 1", rows[0])
+	if rows[0].RaisedAt == nil || rows[0].NotifiedAt == nil || !rows[0].RaisedAt.Equal(at(21)) || rows[0].Text != issueLeftOpen().Text {
+		t.Errorf("15:32 frozen row = %+v, want unchanged current row 1", rows[0])
 	}
-	if rows[1].Key != "github/2026-01-02T15:20:00Z" || rows[1].ItemID != nil || rows[1].RaisedAt == nil || !rows[1].RaisedAt.Equal(at(22)) || !strings.Contains(rows[1].Text, "GitHub") || !strings.Contains(rows[1].Text, "GitHub 登录失效") {
-		t.Errorf("15:22 external-unreadable row = %+v, want open outage row", rows[1])
+	if rows[1].Key != "github/2026-01-02T15:30:00Z" || rows[1].ItemID != nil || rows[1].RaisedAt == nil || !rows[1].RaisedAt.Equal(at(32)) || !strings.Contains(rows[1].Text, "GitHub") || !strings.Contains(rows[1].Text, "GitHub 登录失效") {
+		t.Errorf("15:32 external-unreadable row = %+v, want open outage row", rows[1])
 	}
 
-	// 15:30: issue closed, still invisible; rows stay frozen.
+	// 15:40: issue closed, still invisible; rows stay frozen.
 	toNotify = listTestApply(t, db, svc, checked{
-		Project: 1, Now: at(30),
+		Project: 1, Now: at(40),
 		Result: judgement{
 			Found:  serviceFaults(1, outages, ""),
 			Frozen: []candidateKey{{Kind: KindIssueLeftOpen, Key: "item/12"}},
 		},
 	})
 	if len(toNotify) != 0 {
-		t.Fatalf("15:30 toNotify = %v, want none", listTestAnomalyIDs(toNotify))
+		t.Fatalf("15:40 toNotify = %v, want none", listTestAnomalyIDs(toNotify))
 	}
 	rows = listTestLiveRows(listTestAllRows(t, db))
 	if len(rows) != 2 || rows[0].ID != 1 || rows[1].ID != 3 || rows[0].RaisedAt == nil || rows[1].RaisedAt == nil {
-		t.Fatalf("15:30 live rows = %+v, want unchanged rows 1 and 3", rows)
+		t.Fatalf("15:40 live rows = %+v, want unchanged rows 1 and 3", rows)
 	}
 
-	// 15:50: GitHub readable, issue is closed; both rows disappear.
-	toNotify = listTestApply(t, db, svc, checked{Project: 1, Now: at(50)})
+	// 16:00: GitHub readable, issue is closed; both rows disappear.
+	toNotify = listTestApply(t, db, svc, checked{Project: 1, Now: atAfter(16, 0)})
 	if len(toNotify) != 0 {
-		t.Fatalf("15:50 toNotify = %v, want none", listTestAnomalyIDs(toNotify))
+		t.Fatalf("16:00 toNotify = %v, want none", listTestAnomalyIDs(toNotify))
 	}
 	all = listTestAllRows(t, db)
-	if len(all) != 2 || all[0].ClearedAt == nil || !all[0].ClearedAt.Equal(at(50)) || all[1].ClearedAt == nil || !all[1].ClearedAt.Equal(at(50)) {
-		t.Fatalf("15:50 rows = %+v, want rows 1 and 3 cleared at 15:50", all)
+	if len(all) != 2 || all[0].ClearedAt == nil || !all[0].ClearedAt.Equal(atAfter(16, 0)) || all[1].ClearedAt == nil || !all[1].ClearedAt.Equal(atAfter(16, 0)) {
+		t.Fatalf("16:00 rows = %+v, want rows 1 and 3 cleared at 16:00", all)
 	}
 	if live := listTestLiveRows(all); len(live) != 0 {
-		t.Fatalf("15:50 live rows = %v, want none", listTestRowIDs(live))
+		t.Fatalf("16:00 live rows = %v, want none", listTestRowIDs(live))
 	}
 
-	atAfter := func(hour, minute int) time.Time {
-		return time.Date(2026, 1, 2, hour, minute, 0, 0, time.UTC)
-	}
 	reopened31 := reopened("2026-01-02T16:30:00Z")
 
 	// 16:31: issue reopened at 16:30; issue-reopened enters watching as row 4.
@@ -1855,21 +1855,21 @@ func TestListWalkthrough(t *testing.T) {
 		t.Fatalf("16:31 live rows = %+v, want watching row 4 since 16:31", rows)
 	}
 
-	// 16:41: ten minutes after reopening, row 4 is raised and notified to the owner.
+	// 16:51: twenty minutes after reopening, row 4 is raised and notified to the owner.
 	toNotify = listTestApply(t, db, svc, checked{
-		Project: 1, Now: atAfter(16, 41),
+		Project: 1, Now: atAfter(16, 51),
 		Result: judgement{Found: []candidate{reopened31}},
 	})
 	if len(toNotify) != 1 || toNotify[0].ID != 4 || !slices.Equal(toNotify[0].Recipients, []session.SessionID{7}) {
-		t.Fatalf("16:41 toNotify = %+v, want ID 4 to architect-a", toNotify)
+		t.Fatalf("16:51 toNotify = %+v, want ID 4 to architect-a", toNotify)
 	}
-	listTestMarkNotified(t, db, svc, []AnomalyID{4}, atAfter(16, 41))
+	listTestMarkNotified(t, db, svc, []AnomalyID{4}, atAfter(16, 51))
 
-	// 16:50: architect-a dismisses the anomaly through dismiss; one decision
+	// 17:00: architect-a dismisses the anomaly through dismiss; one decision
 	// is recorded and the row keeps the current basis.
 	rows = listTestAllRows(t, db)
 	row4 := listTestRowByID(t, rows, 4)
-	dismissedAt := atAfter(16, 50)
+	dismissedAt := atAfter(17, 0)
 	by := session.SessionID(7)
 	reason := "已知问题，暂不处理"
 	err := dbtx.Write(t.Context(), db, func(tx *gorm.DB) error {
@@ -1887,14 +1887,14 @@ func TestListWalkthrough(t *testing.T) {
 	}
 	decisions := dismissTestDecisions(t, db)
 	if len(decisions) != 1 {
-		t.Fatalf("got %d decisions after 16:50 dismiss, want 1", len(decisions))
+		t.Fatalf("got %d decisions after 17:00 dismiss, want 1", len(decisions))
 	}
 	assertDismissTestDecision(t, decisions[0], 1, 12, fmt.Sprintf("4 %s", row4.Text), reason, by, dismissedAt)
 
-	// 16:51 and 17:05: same basis keeps the dismissed row unchanged and silent.
+	// 17:01 and 17:05: same basis keeps the dismissed row unchanged and silent.
 	sameBasis := reopened31
 	sameBasis.Text = "changed text"
-	for _, at := range []time.Time{atAfter(16, 51), atAfter(17, 5)} {
+	for _, at := range []time.Time{atAfter(17, 1), atAfter(17, 5)} {
 		toNotify = listTestApply(t, db, svc, checked{
 			Project: 1, Now: at,
 			Result: judgement{Found: []candidate{sameBasis}},
@@ -1910,8 +1910,8 @@ func TestListWalkthrough(t *testing.T) {
 	if len(rows) != 1 || rows[0].ID != 4 || rows[0].DismissedAt == nil || !rows[0].DismissedAt.Equal(dismissedAt) {
 		t.Fatalf("after dismissed checks live rows = %+v, want dismissed row 4", rows)
 	}
-	if rows[0].Text != reopened31.Text || rows[0].Basis != row4.Basis || rows[0].ClearedAt != nil || rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(atAfter(16, 41)) {
-		t.Errorf("dismissed row = %+v, want unchanged text/basis and notified at 16:41", rows[0])
+	if rows[0].Text != reopened31.Text || rows[0].Basis != row4.Basis || rows[0].ClearedAt != nil || rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(atAfter(16, 51)) {
+		t.Errorf("dismissed row = %+v, want unchanged text/basis and notified at 16:51", rows[0])
 	}
 
 	// 18:01: reopening time changed; row 4 disappears and row 5 starts watching.
@@ -1927,7 +1927,7 @@ func TestListWalkthrough(t *testing.T) {
 	all = listTestAllRows(t, db)
 	cleared4 := listTestRowByID(t, all, 4)
 	if cleared4.ClearedAt == nil || !cleared4.ClearedAt.Equal(atAfter(18, 1)) || cleared4.DismissedAt == nil || !cleared4.DismissedAt.Equal(dismissedAt) {
-		t.Errorf("18:01 row 4 = %+v, want cleared at 18:01 and still dismissed at 16:50", cleared4)
+		t.Errorf("18:01 row 4 = %+v, want cleared at 18:01 and still dismissed at 17:00", cleared4)
 	}
 	rows = listTestLiveRows(all)
 	if len(rows) != 1 || rows[0].ID != 5 || rows[0].Kind != KindIssueReopened || rows[0].Key != "item/12/reopened" {
