@@ -172,6 +172,6 @@ sequenceDiagram
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 数据接口 | 未实现 | — |
-| 统计 | 未实现 | — |
+| 数据接口 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/module.go` |
+| 统计 | 已实现 | `internal/dashboard/stats.go` |
 | 网页 | 已实现 | `internal/dashboard/web/`、`internal/dashboard/webfs.go` |
