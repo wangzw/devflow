@@ -75,6 +75,7 @@ type Harness struct {
 	inflight      map[int]int
 	inFlightN     int
 	nextSessionID int
+	sessionKeys   map[string]struct{}
 }
 
 type lockedBuffer struct {
@@ -138,9 +139,10 @@ func newHarness(tb testing.TB, opts ...Option) *Harness {
 		h.manual = testclock.New(time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC))
 		h.clk = h.manual
 	}
+	h.dataDir = tb.TempDir()
+	tb.Cleanup(h.reportFailureOnCleanup)
 	h.env = sandbox.Setup(tb)
 	h.github = fakegithub.New(tb, func() time.Time { return h.currentClock().Now() })
-	h.dataDir = tb.TempDir()
 	h.port = Port(tb)
 	tb.Cleanup(h.cleanup)
 	return h
@@ -542,6 +544,7 @@ func newSessionKey() (string, error) {
 // waits for requests issued through the returned session.
 func (h *Harness) Connect(key string) *FakeSession {
 	h.t.Helper()
+	h.trackSessionKey(key)
 	id := h.newSessionID()
 	session := Connect(h.t, h.URL(), key)
 	session.beforeRequest = func() { h.addInFlight(id, 1) }
