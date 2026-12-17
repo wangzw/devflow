@@ -249,7 +249,6 @@ func TestModulePlaceholders(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"Outages", func() error { _, err := m.Outages(nil, 1, time.Time{}); return err }},
 		{"ResolveCommit", func() error { _, _, err := m.ResolveCommit(t.Context(), 1, "abcdef0"); return err }},
 		{"OnTarget", func() error { _, err := m.OnTarget(t.Context(), 1, "abcdef0"); return err }},
 		{"NotReachable", func() error {
