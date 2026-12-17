@@ -123,11 +123,13 @@ flowchart TB
 
 ## 退回和返工
 
-单元已经批准或上车之后，architect 要退回的，会先登记 `replanned` 要求停下，再发消息来。这时先确认单元不在车上：没有上车的不再上车，已经上车的下车并登记 `unboarded`，然后答复 architect；已经落地的，答复已落地。等 architect 登记 `returned` 再往下做。
+单元已经批准或上车之后，architect 要退回的，会先登记 `replanned` 要求停下，再发消息来。这时先确认单元不在车上：没有上车的不再上车，已经上车的下车，登记 `unboarded` 并删除原来的合并段分支，然后答复 architect；已经落地的，答复已落地。等 architect 登记 `returned` 再往下做。
 
 1. 登记 `started`。issue 已由 architect 改为 In progress；自己要返工的由自己改。
 2. 逐条修复退回的问题。对问题有不同意见的，发消息给 architect 说明。
 3. 重新送审，逐条写明怎样处理的。
+
+返工换了工作分支的，登记新的 `started` 之后、重新送审之前，删除旧的工作分支和它的 worktree，还开着的 PR 也关掉；旧分支上还有没落地的提交时先问 architect（照“清理的办法”第 4 步）。
 
 ## 上车
 
@@ -137,6 +139,8 @@ flowchart TB
 2. 提交没有接收的，照返回的错误和 merge-train 的文档处理。单元仍是已批准，不登记。分支当场从远端删掉，重试时重新构建、用新的名字推送。两种例外：返回 409 而且带 `branch_in_flight` 的，有还没结束的合并段正在用它，删掉会使那个合并段作废，不删；`train.submit` 没有应答的，先看 `train.status` 的 `segments` 里有没有这个分支，有就是已经接收，照第 3 步登记，没有才删。
 3. 接收之后登记 `boarded`，写明合并段的 `branch`、末端 `commit` 和 `base`，三项都必填，与提交给 merge-train 的相同。会话中断过而不记得的，照 `SKILL.md`“查找单元的合并段”查；已经落地的，`branch` 从 `train.events` 的 `segment_accepted` 取，读法见那一节第 4 步。
 4. 等 merge-train 的结果，办法见下一节。等待中断了就重新等，并补看中断期间的结果。
+
+下车时登记 `unboarded`，同时删除那个合并段的分支；删除之前先查 `train.status`，确认没有还没结束的合并段使用它，再照“清理的办法”第 4 步确认它的内容已经在工作分支或目标分支上，不在两处的先问 architect；分支已经不在的算完成。
 
 一个合并段只放一个单元，不等几个单元凑在一起，也不为避开冲突或时好时坏的测试而隔开提交。
 
@@ -209,8 +213,8 @@ flowchart TB
 | 原因 | 做什么 |
 |---|---|
 | 与这个单元无关，例如基础设施故障或已知的偶发失败 | 在合并列车上重试，不下车，也不登记 |
-| 这个单元的内容有问题 | 下车，登记 `unboarded` 并写明原因，告诉 architect，然后按返工处理，修好后重新送审 |
-| 内容没有问题，但合并段要重新构建 | 下车，登记 `unboarded`，重新构建后再次上车 |
+| 这个单元的内容有问题 | 下车，登记 `unboarded` 并写明原因，删除原来的合并段分支，告诉 architect，然后按返工处理，修好后重新送审 |
+| 内容没有问题，但合并段要重新构建 | 下车，登记 `unboarded` 并删除原来的合并段分支，重新构建后再次上车 |
 
 怎样判断：
 
@@ -249,7 +253,7 @@ flowchart TB
 |---|---|
 | `issue-left-open`：单元已落地或完成，issue 一直没有关 | 关闭 issue，原因是 Completed |
 | `issue-state-mismatch`：issue 的状态对不上 | 按对应表改标签，不关闭也不重开 |
-| `ref-left-behind`：条目已结束，分支、worktree 或 PR 还在 | 清理。还有没落地的提交时，先问 architect 要不要保留 |
+| `ref-left-behind`：条目已结束，或者合并段已下车，或者单元已送审，而不再使用的分支、worktree 或 PR 还在 | 清理，有没落地的提交时先问 architect 要不要保留，要留着对照的说明原因 |
 | `commits-after-submit`：送审或批准之后，分支上又有新提交 | 登记 `started`，重新送审 |
 | `branch-missing`：条目没有结束，登记的分支已经不在 | 用 `git reflog` 或 `git branch <分支> <提交>` 找回；找不回来的告诉 architect |
 | `landed-commit-missing`：已落地的提交从目标分支上消失 | 与 architect 查明原因 |
