@@ -18,6 +18,8 @@ check-skill:
 	skills/devflow-workflow/scripts/tests/run.sh
 	yq eval '.' skills/devflow-workflow/rules.yaml >/dev/null
 	python3 -I -m json.tool skills/devflow-workflow/assets/mcp.json >/dev/null
+	tools/check-skill-text.sh
+	tools/check-skill-text-test.sh
 
 check-docs:
 	tools/check-mermaid.sh docs skills
