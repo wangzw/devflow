@@ -480,9 +480,9 @@ flowchart TB
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 规则文件的格式、校验和重新读取 | 未实现 | — |
-| 外部系统与账不一致的核对 | 未实现 | — |
-| 时限、次序和条件的核对 | 未实现 | — |
-| 读不到外部系统时的冻结和恢复 | 未实现 | — |
-| 异常的提出、合并、消失和说明原因 | 未实现 | — |
-| `reconcile.list` 和 `reconcile.dismiss` | 未实现 | — |
+| 规则文件的格式、校验和重新读取 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/rulesfile.go` |
+| 外部系统与账不一致的核对 | 已实现 | `internal/reconcile/judge_external.go`、`internal/reconcile/judge_issues.go`、`internal/reconcile/judge_refs.go`、`internal/reconcile/judge_commits.go` |
+| 时限、次序和条件的核对 | 已实现 | `internal/reconcile/judge_flow.go`、`internal/reconcile/judge_timing.go`、`internal/reconcile/judge_order.go` |
+| 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
+| 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |
+| `reconcile.list` 和 `reconcile.dismiss` | 已实现 | `internal/reconcile/tools.go` |
