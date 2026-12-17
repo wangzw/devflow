@@ -142,7 +142,7 @@ type repository struct {
 	runs          map[int64]WorkflowRun
 }
 
-// Rename renames the repository currently named from to to. The old name
+// Rename changes the repository named from to the name to. The old name
 // redirects to the repository by ID until another repository takes it.
 func (s *Server) Rename(from, to string) {
 	s.repoMu.Lock()
