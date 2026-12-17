@@ -832,8 +832,8 @@ sequenceDiagram
 | 当前状态、依赖和变化的推导 | 已实现 | `internal/ledger/derive_status.go`、`internal/ledger/derive_deps.go`、`internal/ledger/derive_diff.go`、`internal/ledger/queries.go` |
 | 决策和待定事项 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/pendings.go` |
 | 落地登记和合并段的提交 | 已实现 | `internal/ledger/landing.go`、`internal/ledger/landing_changes.go`、`internal/ledger/landing_check.go`、`internal/ledger/segments.go` |
-| 缘由、起因、发生时间和更正 | 未实现 | — |
-| 用户的决定 | 未实现 | — |
+| 缘由、起因、发生时间和更正 | 已实现 | `internal/ledger/record.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
+| 用户的决定 | 已实现 | `internal/ledger/decisions.go`、`internal/ledger/correct.go`、`internal/ledger/show.go` |
 | 条目修改前后的内容 | 已实现 | `internal/ledger/history.go`、`internal/ledger/history_created.go`、`internal/ledger/history_update.go` |
 | 改动规模和计划规模 | 未实现 | — |
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
