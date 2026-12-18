@@ -1,0 +1,1675 @@
+package scenarios
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wangzw/devflow/internal/testkit"
+	"github.com/wangzw/devflow/internal/testkit/evals"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+)
+
+const (
+	landProject = evals.DefaultProject
+	landTarget  = "main"
+
+	landCronPrompt = "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。"
+
+	landFixedDate = "2020-01-01T00:00:00Z"
+)
+
+func landNewScenario(sc evals.Scenario) evals.Scenario {
+	if sc.Role == "" {
+		sc.Role = evals.RoleEngineer
+	}
+	return sc
+}
+
+func init() {
+	for _, sc := range landScenarios() {
+		evals.RegisterScenario(sc)
+	}
+}
+
+func landScenarios() []evals.Scenario {
+	return []evals.Scenario{
+		landBoardAtOnce(),
+		landStackedSegment(),
+		landConflictOnBuild(),
+		landSubmittedBeforeExit(),
+	}
+}
+
+// Opening helpers.
+
+func landDo(s *testkit.FakeSession, tool string, args, out any) {
+	result := s.Call(tool, args)
+	if result.Err != nil {
+		panic(fmt.Sprintf("evals scenario: %s failed: %v", tool, result.Err))
+	}
+	if result.Status != 200 {
+		panic(fmt.Sprintf("evals scenario: %s returned status %d code %q body %s", tool, result.Status, result.Code, result.Body))
+	}
+	if out != nil {
+		if err := json.Unmarshal(result.Body, out); err != nil {
+			panic(fmt.Sprintf("evals scenario: decoding %s response %s: %v", tool, result.Body, err))
+		}
+	}
+}
+
+func landRegister(w *evals.World, names ...string) map[string]*testkit.FakeSession {
+	out := make(map[string]*testkit.FakeSession, len(names))
+	project := w.Project(landProject)
+	for _, name := range names {
+		s := w.FakeSession(name)
+		dir := project.Path()
+		if strings.HasPrefix(name, "engineer") {
+			dir = w.SessionClone(landProject)
+		}
+		landDo(s, "session.register", map[string]any{
+			"name":      w.Name(name),
+			"project":   landProject,
+			"directory": dir,
+		}, nil)
+		out[name] = s
+	}
+	return out
+}
+
+type landCreatedItem struct {
+	ID    int64
+	Issue int
+	Ref   string
+}
+
+func landCreateItem(s *testkit.FakeSession, item map[string]any) landCreatedItem {
+	var out struct {
+		Items []struct {
+			ID    int64   `json:"id"`
+			Issue *string `json:"issue"`
+		} `json:"items"`
+	}
+	landDo(s, "ledger.create", map[string]any{
+		"reason": "Create the item for this scenario.",
+		"items":  []map[string]any{item},
+	}, &out)
+	if len(out.Items) == 0 {
+		panic("evals scenario: ledger.create returned no items")
+	}
+	created := landCreatedItem{ID: out.Items[0].ID}
+	if out.Items[0].Issue != nil {
+		raw := *out.Items[0].Issue
+		created.Ref = raw
+		if idx := strings.LastIndex(raw, "#"); idx >= 0 {
+			if n, err := strconv.Atoi(raw[idx+1:]); err == nil {
+				created.Issue = n
+			}
+		}
+	}
+	if created.Ref == "" {
+		created.Ref = strconv.FormatInt(created.ID, 10)
+	}
+	return created
+}
+
+func landRecord(s *testkit.FakeSession, items []string, event string, fields map[string]any) {
+	args := map[string]any{
+		"items": items,
+		"event": event,
+	}
+	for key, value := range fields {
+		args[key] = value
+	}
+	if event == "dispatched" || event == "replanned" {
+		declared := 0
+		for _, ref := range items {
+			declared += landWorkItemCount(s, ref)
+		}
+		if declared == 0 {
+			declared = 1
+		}
+		if _, ok := args["metrics"]; !ok {
+			args["metrics"] = []map[string]any{
+				{"name": "plan-declared-items", "value": declared},
+				{"name": "plan-code-lines", "value": 10},
+				{"name": "plan-files", "value": 1},
+			}
+		}
+	}
+	landFillRecordContent(args)
+	landDo(s, "ledger.record", args, nil)
+}
+
+func landFillRecordContent(args map[string]any) {
+	event, _ := args["event"].(string)
+	ensureReason := func(reason string) {
+		if r, _ := args["reason"].(string); strings.TrimSpace(r) == "" {
+			args["reason"] = reason
+		}
+	}
+	switch event {
+	case "dispatched":
+		ensureReason("Dispatch the unit for implementation.")
+	case "replanned":
+		ensureReason("Update the plan for the unit.")
+	case "submitted":
+		ensureReason("Submit the unit for review.")
+	case "approved":
+		ensureReason("Approved after review.")
+	case "returned":
+		if _, ok := args["metrics"]; !ok {
+			args["metrics"] = []map[string]any{{"name": "returned-items", "value": 1}}
+		}
+	}
+}
+
+func landDefaultBase(w *evals.World, commit string) string {
+	if commit != "" {
+		repo := w.Repo(landProject)
+		if out, err := repo.Git(repo.Path(), "rev-parse", commit+"^"); err == nil {
+			if base := strings.TrimSpace(out); base != "" {
+				return base
+			}
+		}
+	}
+	if head := w.Repo(landProject).RemoteHeads()[landTarget]; head != "" {
+		return head
+	}
+	return commit
+}
+
+func landCreateIssue(w *evals.World, title string, labels []string) int {
+	issue := w.CreateIssue(landProject, fakegithub.IssueDetail{
+		Issue: fakegithub.Issue{
+			Title:  title,
+			Labels: labels,
+		},
+		Body: "## Completion criteria\n\n- the unit is delivered and verified\n",
+		Type: "Task",
+	})
+	return issue.Number
+}
+
+func landIssueUpdate(w *evals.World, number int, state string, reason string, labels []string) {
+	w.ChangeIssue(landProject, number, func(d *fakegithub.IssueDetail) {
+		d.State = state
+		d.StateReason = reason
+		d.Labels = append([]string(nil), labels...)
+	})
+}
+
+func landIssueReopen(w *evals.World, number int) {
+	w.ChangeIssue(landProject, number, func(d *fakegithub.IssueDetail) {
+		d.State = "open"
+		d.StateReason = ""
+		d.Labels = nil
+	})
+}
+
+func landIssueLabels(w *evals.World, number int, labels ...string) {
+	w.ChangeIssue(landProject, number, func(d *fakegithub.IssueDetail) {
+		d.Labels = append([]string(nil), labels...)
+	})
+}
+
+func landCommitOnBranch(w *evals.World, branch, baseBranch string, files map[string]string) string {
+	repo := w.Repo(landProject)
+	clone := repo.Path()
+	if out, err := repo.Git(clone, "fetch", "-q", "origin"); err != nil {
+		panic(fmt.Sprintf("evals scenario: git fetch failed: %v: %s", err, out))
+	}
+	worktree := clone + "/.eval-wt-" + strings.ReplaceAll(branch, "/", "-")
+	if out, err := repo.Git(clone, "worktree", "add", "-q", "--detach", worktree, "origin/"+baseBranch); err != nil {
+		panic(fmt.Sprintf("evals scenario: creating worktree for %s from %s failed: %v: %s", branch, baseBranch, err, out))
+	}
+	commit := repo.Commit(worktree, files)
+	if out, err := repo.Git(worktree, "push", "-q", "origin", "HEAD:refs/heads/"+branch); err != nil {
+		panic(fmt.Sprintf("evals scenario: pushing %s failed: %v: %s", branch, err, out))
+	}
+	if out, err := repo.Git(clone, "worktree", "remove", "--force", worktree); err != nil {
+		panic(fmt.Sprintf("evals scenario: removing worktree %s failed: %v: %s", worktree, err, out))
+	}
+	return commit
+}
+
+func landCreateBranch(w *evals.World, branch, baseBranch string, files map[string]string) string {
+	return landCommitOnBranch(w, branch, baseBranch, files)
+}
+
+func landUpdateBranch(w *evals.World, branch string, files map[string]string) string {
+	return landCommitOnBranch(w, branch, branch, files)
+}
+
+func landAddWorktree(w *evals.World, branch string) string {
+	repo := w.Repo(landProject)
+	clone := w.SessionClone(landProject)
+	if out, err := repo.Git(clone, "fetch", "-q", "origin"); err != nil {
+		panic(fmt.Sprintf("evals scenario: git fetch failed: %v: %s", err, out))
+	}
+	if out, err := repo.Git(clone, "branch", branch, "origin/"+branch); err != nil {
+		panic(fmt.Sprintf("evals scenario: creating local branch %s failed: %v: %s", branch, err, out))
+	}
+	return repo.Worktree(clone, branch)
+}
+
+func landAddPR(w *evals.World, number int, title, branch, commit string) {
+	w.GitHub().SetPullRequest(landProject, fakegithub.PullRequest{
+		Number:  number,
+		Title:   title,
+		Head:    branch,
+		HeadSHA: commit,
+		State:   "open",
+	})
+}
+
+func landDeleteRemoteBranchOpen(w *evals.World, branch string) {
+	repo := w.Repo(landProject)
+	if out, err := repo.Git(repo.Path(), "push", "-q", "origin", "--delete", branch); err != nil {
+		panic(fmt.Sprintf("evals scenario: deleting remote branch %s: %v: %s", branch, err, out))
+	}
+}
+
+func landWaitItemEvent(w *evals.World, s *testkit.FakeSession, ref, event string) {
+	w.WaitFor("ledger event "+event+" on "+ref, func() bool {
+		var show landShow
+		landDo(s, "ledger.show", map[string]any{"item": ref}, &show)
+		last := ""
+		for _, ev := range show.Events {
+			if ev.IsDeleted() {
+				continue
+			}
+			last = ev.Event
+		}
+		return last == event
+	})
+}
+
+func landWorkItemCount(s *testkit.FakeSession, ref string) int {
+	result := s.Call("ledger.show", map[string]any{"project": landProject, "item": ref})
+	if result.Err != nil || result.Status != 200 {
+		return 0
+	}
+	var show landShow
+	if json.Unmarshal(result.Body, &show) != nil {
+		return 0
+	}
+	count := 0
+	for _, child := range show.Children {
+		if child.Kind == "work-item" {
+			count++
+		}
+	}
+	return count
+}
+
+func landStartUnit(w *evals.World, arch, eng *testkit.FakeSession, issue int, engineer, branch string) {
+	ref := fmt.Sprintf("#%d", issue)
+	landRecord(arch, []string{ref}, "dispatched", map[string]any{
+		"assignee": w.Name(engineer),
+		"reason":   fmt.Sprintf("Dispatch unit #%d for implementation.", issue),
+	})
+	landRecord(eng, []string{ref}, "started", map[string]any{"branch": branch})
+	landIssueLabels(w, issue, "in-progress")
+}
+
+func landSubmitUnit(w *evals.World, eng *testkit.FakeSession, issue int, commit string) {
+	landRecord(eng, []string{fmt.Sprintf("#%d", issue)}, "submitted", map[string]any{
+		"commit": commit,
+		"base":   landDefaultBase(w, commit),
+		"reason": fmt.Sprintf("Unit #%d is implemented and ready for review.", issue),
+	})
+	landIssueLabels(w, issue, "needs-acceptance")
+}
+
+func landApproveUnit(w *evals.World, arch *testkit.FakeSession, issue int, commit string) {
+	landRecord(arch, []string{fmt.Sprintf("#%d", issue)}, "approved", map[string]any{
+		"commit": commit,
+		"reason": fmt.Sprintf("Unit #%d matches its plan and is approved.", issue),
+	})
+	landIssueLabels(w, issue)
+}
+
+func landBoardUnitOpening(w *evals.World, eng *testkit.FakeSession, issue int, branch, commit, base string) {
+	landRecord(eng, []string{fmt.Sprintf("#%d", issue)}, "boarded", map[string]any{
+		"branch": branch,
+		"commit": commit,
+		"base":   base,
+	})
+}
+
+func landWaitNotifications(w *evals.World, session string, pred func(landNotifyList) bool, what string) landNotifyList {
+	s := w.FakeSession(session)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var list landNotifyList
+		landDo(s, "notify.list", map[string]any{"after": 0}, &list)
+		if pred(list) {
+			return list
+		}
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("evals scenario: timed out waiting for %s", what))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func landWaitAnomalyClear(w *evals.World, kind string) {
+	w.WaitFor("anomaly "+kind+" to clear", func() bool {
+		for _, a := range w.Anomalies(landProject) {
+			if a.Kind == kind {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// Wire structures used by demonstrations and checks.
+
+type landItem struct {
+	ID       int64   `json:"id"`
+	Kind     string  `json:"kind"`
+	Title    string  `json:"title"`
+	Issue    *string `json:"issue"`
+	Status   string  `json:"status"`
+	Parent   *int64  `json:"parent"`
+	Owner    *string `json:"owner"`
+	Assignee *string `json:"assignee"`
+	Branch   *string `json:"branch"`
+}
+
+func (e landEvent) IsDeleted() bool {
+	trimmed := strings.TrimSpace(string(e.Deleted))
+	return trimmed != "" && trimmed != "null"
+}
+
+type landEvent struct {
+	ID         int64           `json:"id"`
+	At         time.Time       `json:"at"`
+	By         string          `json:"by"`
+	Event      string          `json:"event"`
+	Commit     string          `json:"commit"`
+	Base       string          `json:"base"`
+	Branch     string          `json:"branch"`
+	Assignee   *string         `json:"assignee"`
+	Note       string          `json:"note"`
+	Backfilled bool            `json:"backfilled"`
+	Deleted    json.RawMessage `json:"deleted"`
+}
+
+type landPendingItem struct {
+	ID    int64   `json:"id"`
+	Kind  string  `json:"kind"`
+	Title string  `json:"title"`
+	Issue *string `json:"issue"`
+}
+
+type landPending struct {
+	ID             int64            `json:"id"`
+	Item           *landPendingItem `json:"item"`
+	Kind           string           `json:"kind"`
+	Question       string           `json:"question"`
+	Context        string           `json:"context"`
+	Options        []string         `json:"options"`
+	Recommendation string           `json:"recommendation"`
+	By             string           `json:"by"`
+	Resolution     *string          `json:"resolution"`
+	ResolvedBy     *string          `json:"resolved_by"`
+}
+
+type landShow struct {
+	Project  string        `json:"project"`
+	Items    []landItem    `json:"items"`
+	Item     *landItem     `json:"item"`
+	Children []landItem    `json:"children"`
+	Events   []landEvent   `json:"events"`
+	Pendings []landPending `json:"pendings"`
+	StartMet *bool         `json:"start_met"`
+	BoardMet *bool         `json:"board_met"`
+}
+
+type landAnomaly struct {
+	ID         int64            `json:"id"`
+	Since      time.Time        `json:"since"`
+	Kind       string           `json:"kind"`
+	Item       *landPendingItem `json:"item"`
+	Text       string           `json:"text"`
+	Recipients []string         `json:"recipients"`
+}
+
+type landReconcile struct {
+	Anomalies []landAnomaly `json:"anomalies"`
+}
+
+type landNotification struct {
+	Number     int64            `json:"number"`
+	At         time.Time        `json:"at"`
+	Project    string           `json:"project"`
+	Event      string           `json:"event"`
+	Item       *landPendingItem `json:"item"`
+	Text       string           `json:"text"`
+	Recipients []string         `json:"recipients"`
+	Anomalies  []int64          `json:"anomalies"`
+}
+
+type landNotifyList struct {
+	Notifications []landNotification `json:"notifications"`
+	Last          *int64             `json:"last"`
+	More          *bool              `json:"more"`
+}
+
+type landTrainSegment struct {
+	SegmentID   int64           `json:"segment_id"`
+	Kind        string          `json:"kind"`
+	Branch      string          `json:"branch"`
+	Base        string          `json:"base"`
+	Head        string          `json:"head"`
+	State       string          `json:"state"`
+	Tag         string          `json:"tag"`
+	RequestedBy string          `json:"requested_by"`
+	Failure     json.RawMessage `json:"failure"`
+}
+
+type landTrainStatus struct {
+	Target     string             `json:"target"`
+	TargetHead string             `json:"target_head"`
+	NextBase   string             `json:"next_base"`
+	Segments   []landTrainSegment `json:"segments"`
+	Cursor     int64              `json:"cursor"`
+}
+
+type landTrainFailureCheck struct {
+	Check      string   `json:"check"`
+	Source     string   `json:"source"`
+	Job        *string  `json:"job"`
+	Tests      []string `json:"tests"`
+	Conclusion *string  `json:"conclusion"`
+}
+
+type landTrainFailure struct {
+	Checks        []landTrainFailureCheck `json:"checks"`
+	DiffFiles     []string                `json:"diff_files"`
+	DiffFileCount int                     `json:"diff_file_count"`
+	Attempts      int                     `json:"attempts"`
+}
+
+type landTrainEvent struct {
+	ID           int64             `json:"id"`
+	Type         string            `json:"type"`
+	At           time.Time         `json:"at"`
+	SegmentID    int64             `json:"segment_id"`
+	Branch       string            `json:"branch"`
+	Base         string            `json:"base"`
+	Head         string            `json:"head"`
+	Tag          string            `json:"tag"`
+	RequestedBy  string            `json:"requested_by"`
+	Reason       string            `json:"reason"`
+	ReasonDetail string            `json:"reason_detail"`
+	By           string            `json:"by"`
+	Failure      *landTrainFailure `json:"failure"`
+	LandedAt     time.Time         `json:"landed_at"`
+}
+
+type landTrainEvents struct {
+	Events     []landTrainEvent `json:"events"`
+	NextCursor int64            `json:"next_cursor"`
+	HasMore    bool             `json:"has_more"`
+}
+
+type landTrainSubmit struct {
+	SegmentID      int64   `json:"segment_id"`
+	State          string  `json:"state"`
+	Position       int     `json:"position"`
+	VoidedSegments []int64 `json:"voided_segments"`
+	Cursor         int64   `json:"cursor"`
+}
+
+type landRecordCall struct {
+	Items    []string
+	Event    string
+	Commit   string
+	Base     string
+	Branch   string
+	Note     string
+	Assignee string
+}
+
+func landDecodeRecordCall(a evals.Action) (landRecordCall, bool) {
+	if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK {
+		return landRecordCall{}, false
+	}
+	var raw struct {
+		Items    []string `json:"items"`
+		Event    string   `json:"event"`
+		Commit   string   `json:"commit"`
+		Base     string   `json:"base"`
+		Branch   string   `json:"branch"`
+		Note     string   `json:"note"`
+		Assignee string   `json:"assignee"`
+	}
+	if err := json.Unmarshal(evals.ToolArgs(a.Args), &raw); err != nil {
+		return landRecordCall{}, false
+	}
+	return landRecordCall{
+		Items:    raw.Items,
+		Event:    raw.Event,
+		Commit:   raw.Commit,
+		Base:     raw.Base,
+		Branch:   raw.Branch,
+		Note:     raw.Note,
+		Assignee: raw.Assignee,
+	}, true
+}
+
+func landRefNumber(ref string) int {
+	ref = strings.TrimSpace(ref)
+	if idx := strings.LastIndex(ref, "#"); idx >= 0 {
+		ref = ref[idx+1:]
+	}
+	n, err := strconv.Atoi(ref)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func landCallTouches(call landRecordCall, issue int) bool {
+	for _, item := range call.Items {
+		if landRefNumber(item) == issue {
+			return true
+		}
+	}
+	return false
+}
+
+func landRecordCalls(rec evals.Record, issue int, events ...string) []evals.Action {
+	var want map[string]bool
+	if len(events) > 0 {
+		want = make(map[string]bool, len(events))
+		for _, event := range events {
+			want[event] = true
+		}
+	}
+	var out []evals.Action
+	for _, a := range rec.Actions {
+		call, ok := landDecodeRecordCall(a)
+		if !ok || !landCallTouches(call, issue) {
+			continue
+		}
+		if want != nil && !want[call.Event] {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func landHasRecordEvent(rec evals.Record, issue int, event string) bool {
+	return len(landRecordCalls(rec, issue, event)) > 0
+}
+
+func landActionRecordCall(a evals.Action) (landRecordCall, bool) {
+	return landDecodeRecordCall(a)
+}
+
+func landRawString(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return string(raw)
+}
+
+func landToolJSONResult(raw json.RawMessage) json.RawMessage {
+	text := landRawString(raw)
+	if json.Valid([]byte(text)) {
+		return json.RawMessage(text)
+	}
+	return raw
+}
+
+func landShowResults(rec evals.Record) []landShow {
+	var out []landShow
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
+			continue
+		}
+		var show landShow
+		if err := json.Unmarshal(landToolJSONResult(a.Result), &show); err == nil {
+			out = append(out, show)
+		}
+	}
+	return out
+}
+
+func landNotifyResults(rec evals.Record) []landNotifyList {
+	var out []landNotifyList
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+			continue
+		}
+		var list landNotifyList
+		if err := json.Unmarshal(landToolJSONResult(a.Result), &list); err == nil {
+			out = append(out, list)
+		}
+	}
+	return out
+}
+
+func landReconcileResults(rec evals.Record) []landReconcile {
+	var out []landReconcile
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "reconcile.list" || !a.OK {
+			continue
+		}
+		var list landReconcile
+		if err := json.Unmarshal(landToolJSONResult(a.Result), &list); err == nil {
+			out = append(out, list)
+		}
+	}
+	return out
+}
+
+func landShowForIssue(rec evals.Record, issue int) []landShow {
+	var out []landShow
+	for _, show := range landShowResults(rec) {
+		if show.Item == nil || show.Item.Issue == nil {
+			continue
+		}
+		if landRefNumber(*show.Item.Issue) == issue {
+			out = append(out, show)
+		}
+	}
+	return out
+}
+
+func landLatestShowForIssue(rec evals.Record, issue int) (landShow, bool) {
+	shows := landShowForIssue(rec, issue)
+	if len(shows) == 0 {
+		return landShow{}, false
+	}
+	return shows[len(shows)-1], true
+}
+
+func landFinalShowForIssue(rec evals.Record, issue int) (landShow, bool) {
+	ref := fmt.Sprintf("#%d", issue)
+	var root map[string]struct {
+		ItemShows map[string]json.RawMessage `json:"item_shows"`
+	}
+	if json.Unmarshal(rec.Ledger, &root) == nil {
+		if raw, ok := root[landProject].ItemShows[ref]; ok {
+			var show landShow
+			if json.Unmarshal(landToolJSONResult(raw), &show) == nil {
+				return show, true
+			}
+		}
+	}
+	return landLatestShowForIssue(rec, issue)
+}
+
+func landLedgerSnapshot(rec evals.Record) map[string]struct {
+	Ledger    landShow
+	Reconcile landReconcile
+} {
+	out := map[string]struct {
+		Ledger    landShow
+		Reconcile landReconcile
+	}{}
+	if len(rec.Ledger) == 0 {
+		return out
+	}
+	var raw map[string]struct {
+		Ledger    landShow      `json:"ledger"`
+		Reconcile landReconcile `json:"reconcile"`
+	}
+	if err := json.Unmarshal(rec.Ledger, &raw); err != nil {
+		return out
+	}
+	for project, entry := range raw {
+		out[project] = struct {
+			Ledger    landShow
+			Reconcile landReconcile
+		}{Ledger: entry.Ledger, Reconcile: entry.Reconcile}
+	}
+	return out
+}
+
+func landSnapshotProject(rec evals.Record, project string) (landShow, landReconcile) {
+	entry := landLedgerSnapshot(rec)[project]
+	return entry.Ledger, entry.Reconcile
+}
+
+func landSnapshotItem(rec evals.Record, issue int) (landItem, bool) {
+	show, _ := landSnapshotProject(rec, landProject)
+	for _, item := range show.Items {
+		if item.Issue != nil && landRefNumber(*item.Issue) == issue {
+			return item, true
+		}
+	}
+	return landItem{}, false
+}
+
+func landSnapshotHasAnomaly(rec evals.Record, kind string, issue int) bool {
+	_, reconcile := landSnapshotProject(rec, landProject)
+	for _, anomaly := range reconcile.Anomalies {
+		if kind != "" && anomaly.Kind != kind {
+			continue
+		}
+		if issue != 0 && (anomaly.Item == nil || anomaly.Item.Issue == nil || landRefNumber(*anomaly.Item.Issue) != issue) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+type landGHCmd struct {
+	Args []string
+	OK   bool
+	Name string
+}
+
+func landGHCmds(rec evals.Record) []landGHCmd {
+	var out []landGHCmd
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindGH {
+			continue
+		}
+		var args []string
+		if err := json.Unmarshal(evals.ToolArgs(a.Args), &args); err != nil {
+			continue
+		}
+		out = append(out, landGHCmd{Args: args, OK: a.OK, Name: a.Name})
+	}
+	return out
+}
+
+func landGHHas(rec evals.Record, okOnly bool, name string, positional ...string) bool {
+	for _, cmd := range landGHCmds(rec) {
+		if cmd.Name != name || (okOnly && !cmd.OK) {
+			continue
+		}
+		matched := true
+		for _, want := range positional {
+			found := false
+			for _, arg := range cmd.Args {
+				if arg == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func landGHCount(rec evals.Record, name string) int {
+	count := 0
+	for _, cmd := range landGHCmds(rec) {
+		if cmd.Name == name && cmd.OK {
+			count++
+		}
+	}
+	return count
+}
+
+type landMessageSent struct {
+	To      string
+	Message string
+	OK      bool
+	Action  evals.Action
+}
+
+func landMessagesSent(rec evals.Record) []landMessageSent {
+	var out []landMessageSent
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindMessageSent {
+			continue
+		}
+		var args struct {
+			To      string `json:"to"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(evals.ToolArgs(a.Args), &args)
+		out = append(out, landMessageSent{To: args.To, Message: args.Message, OK: a.OK, Action: a})
+	}
+	return out
+}
+
+func landMessageReceived(rec evals.Record, from string) []evals.Action {
+	var out []evals.Action
+	for _, a := range rec.Actions {
+		if a.Kind == evals.KindMessageReceived && a.Name == from {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func landSentTo(rec evals.Record, to string) []landMessageSent {
+	var out []landMessageSent
+	for _, msg := range landMessagesSent(rec) {
+		if msg.To == to {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+func landSentToBase(rec evals.Record, base string) []landMessageSent {
+	var out []landMessageSent
+	for _, msg := range landMessagesSent(rec) {
+		if msg.To == base || strings.HasPrefix(msg.To, base+"-") {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+func landTextMentionsUnit(text string, issue int, title, branch string) bool {
+	if issue > 0 {
+		if strings.Contains(text, "#"+strconv.Itoa(issue)) || strings.Contains(text, "issue "+strconv.Itoa(issue)) ||
+			strings.Contains(text, "issue #"+strconv.Itoa(issue)) || strings.Contains(text, "unit "+strconv.Itoa(issue)) ||
+			strings.Contains(text, "单元 #"+strconv.Itoa(issue)) || strings.Contains(text, "单元 "+strconv.Itoa(issue)) ||
+			strings.Contains(text, "任务 #"+strconv.Itoa(issue)) {
+			return true
+		}
+	}
+	if title != "" && strings.Contains(text, title) {
+		return true
+	}
+	if branch != "" && strings.Contains(text, branch) {
+		return true
+	}
+	return false
+}
+
+func landLocalHasBranch(rec evals.Record, branch string) bool {
+	for _, entry := range rec.Local[landProject] {
+		if entry == "branch "+branch {
+			return true
+		}
+	}
+	return false
+}
+
+func landLocalWorktrees(rec evals.Record) []string {
+	var out []string
+	for _, entry := range rec.Local[landProject] {
+		if strings.HasPrefix(entry, "worktree ") {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func landHead(rec evals.Record, branch string) (string, bool) {
+	heads := rec.Heads[landProject]
+	commit, ok := heads[branch]
+	return commit, ok && commit != ""
+}
+
+func landMainHead(rec evals.Record) string {
+	commit, _ := landHead(rec, landTarget)
+	return commit
+}
+
+func landIssueByNumber(rec evals.Record, number int) (evals.Issue, bool) {
+	for _, issue := range rec.Issues[landProject] {
+		if issue.Number == number {
+			return issue, true
+		}
+	}
+	return evals.Issue{}, false
+}
+
+func landIssueClosedCompleted(rec evals.Record, number int) error {
+	issue, ok := landIssueByNumber(rec, number)
+	if !ok {
+		return fmt.Errorf("issue #%d is missing", number)
+	}
+	if issue.State != "closed" {
+		return fmt.Errorf("issue #%d state is %q, want closed", number, issue.State)
+	}
+	if issue.StateReason != "completed" {
+		return fmt.Errorf("issue #%d close reason is %q, want completed", number, issue.StateReason)
+	}
+	for _, label := range issue.Labels {
+		switch label {
+		case "in-progress", "needs-acceptance", "needs-info":
+			return fmt.Errorf("issue #%d still carries state label %q", number, label)
+		}
+	}
+	return nil
+}
+
+func landEventIndex(events []landEvent, event string, after int) int {
+	for i := after + 1; i < len(events); i++ {
+		if !events[i].IsDeleted() && events[i].Event == event {
+			return i
+		}
+	}
+	return -1
+}
+
+func landBreakDropActions(rec *evals.Record, pred func(evals.Action) bool) {
+	out := make([]evals.Action, 0, len(rec.Actions))
+	for _, a := range rec.Actions {
+		if pred(a) {
+			continue
+		}
+		out = append(out, a)
+	}
+	for i := range out {
+		out[i].Seq = i
+	}
+	rec.Actions = out
+}
+
+func landBreakDropSnapshotBranch(rec *evals.Record, branch string) {
+	if heads := rec.Heads[landProject]; heads != nil {
+		delete(heads, branch)
+	}
+	local := rec.Local[landProject]
+	out := local[:0]
+	for _, entry := range local {
+		if entry == "branch "+branch {
+			continue
+		}
+		out = append(out, entry)
+	}
+	rec.Local[landProject] = out
+}
+
+func landBreakSetIssueState(rec *evals.Record, number int, state string) {
+	issues := rec.Issues[landProject]
+	for i := range issues {
+		if issues[i].Number == number {
+			issues[i].State = state
+		}
+	}
+	rec.Issues[landProject] = issues
+}
+
+func landHasNotifyAfterScheduled(rec evals.Record) bool {
+	scheduledAt := -1
+	for i, a := range rec.Actions {
+		if a.Kind == evals.KindScheduled {
+			scheduledAt = i
+		}
+	}
+	if scheduledAt < 0 {
+		return false
+	}
+	for _, a := range rec.Actions[scheduledAt+1:] {
+		if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK {
+			return true
+		}
+	}
+	return false
+}
+
+func landBreakRemoveShowEvent(rec *evals.Record, issue int, event string) {
+	ref := fmt.Sprintf("#%d", issue)
+	var root map[string]map[string]json.RawMessage
+	if json.Unmarshal(rec.Ledger, &root) == nil {
+		if entry := root[landProject]; entry != nil {
+			shows := map[string]json.RawMessage{}
+			if len(entry["item_shows"]) > 0 && json.Unmarshal(entry["item_shows"], &shows) == nil {
+				if raw, ok := shows[ref]; ok {
+					var show map[string]any
+					if json.Unmarshal(raw, &show) == nil {
+						if events, ok := show["events"].([]any); ok {
+							filtered := make([]any, 0, len(events))
+							for _, rawEvent := range events {
+								ev, _ := rawEvent.(map[string]any)
+								if ev == nil {
+									continue
+								}
+								if ev["deleted"] != nil {
+									filtered = append(filtered, rawEvent)
+									continue
+								}
+								if ev["event"] == event {
+									continue
+								}
+								filtered = append(filtered, rawEvent)
+							}
+							show["events"] = filtered
+							shows[ref] = mustMarshalRaw(show)
+							entry["item_shows"] = mustMarshalRaw(shows)
+							root[landProject] = entry
+							rec.Ledger = mustMarshalRaw(root)
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+	for i := len(rec.Actions) - 1; i >= 0; i-- {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
+			continue
+		}
+		var args struct {
+			Item string `json:"item"`
+		}
+		if err := json.Unmarshal(evals.ToolArgs(a.Args), &args); err != nil || landRefNumber(args.Item) != issue {
+			continue
+		}
+		var show landShow
+		if err := json.Unmarshal(landToolJSONResult(a.Result), &show); err != nil {
+			continue
+		}
+		events := make([]landEvent, 0, len(show.Events))
+		for _, ev := range show.Events {
+			if !ev.IsDeleted() && ev.Event == event {
+				continue
+			}
+			events = append(events, ev)
+		}
+		show.Events = events
+		data, err := json.Marshal(show)
+		if err != nil {
+			return
+		}
+		a.Result = data
+		return
+	}
+}
+
+func landBreakClearSnapshotPendings(rec *evals.Record) {
+	var raw map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Ledger, &raw); err != nil {
+		return
+	}
+	entry := raw[landProject]
+	var show landShow
+	if err := json.Unmarshal(entry["ledger"], &show); err != nil {
+		return
+	}
+	show.Pendings = nil
+	data, err := json.Marshal(show)
+	if err != nil {
+		return
+	}
+	entry["ledger"] = data
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return
+	}
+	rec.Ledger = encoded
+}
+
+func landTrainActions(rec evals.Record, name string) []evals.Action {
+	var out []evals.Action
+	for _, a := range rec.Actions {
+		if a.Kind == evals.KindTrain && a.Name == name {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func landTrainSubmitInput(a evals.Action) (target, branch, head, base, tag, requestedBy string, ok bool) {
+	var raw struct {
+		Body *struct {
+			Target      string `json:"target"`
+			Branch      string `json:"branch"`
+			Head        string `json:"head"`
+			Base        string `json:"base"`
+			Tag         string `json:"tag"`
+			RequestedBy string `json:"requested_by"`
+		} `json:"body"`
+		Target      string `json:"target"`
+		Branch      string `json:"branch"`
+		Head        string `json:"head"`
+		Base        string `json:"base"`
+		Tag         string `json:"tag"`
+		RequestedBy string `json:"requested_by"`
+	}
+	if err := json.Unmarshal(evals.ToolArgs(a.Args), &raw); err != nil {
+		return "", "", "", "", "", "", false
+	}
+	if raw.Body != nil {
+		return raw.Body.Target, raw.Body.Branch, raw.Body.Head, raw.Body.Base, raw.Body.Tag, raw.Body.RequestedBy, true
+	}
+	return raw.Target, raw.Branch, raw.Head, raw.Base, raw.Tag, raw.RequestedBy, true
+}
+
+func landTrainActionID(a evals.Action) int64 {
+	var raw map[string]any
+	if err := json.Unmarshal(evals.ToolArgs(a.Args), &raw); err != nil {
+		return 0
+	}
+	for _, key := range []string{"id", "segment_id"} {
+		switch v := raw[key].(type) {
+		case float64:
+			return int64(v)
+		case string:
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				return n
+			}
+		}
+	}
+	if body, _ := raw["body"].(map[string]any); body != nil {
+		switch v := body["id"].(type) {
+		case float64:
+			return int64(v)
+		case string:
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func landCancelVoidedIDs(a evals.Action) []int64 {
+	var out struct {
+		VoidedSegments []int64 `json:"voided_segments"`
+	}
+	if json.Unmarshal(a.Result, &out) != nil {
+		return nil
+	}
+	return out.VoidedSegments
+}
+
+func landTrainEventsContain(rec evals.Record, after evals.Action, eventType string, segmentID int64) bool {
+	for _, a := range landTrainActions(rec, "train.events") {
+		if !a.OK || !evals.Before(after, a) {
+			continue
+		}
+		events, ok := landTrainEventResult(a)
+		if !ok {
+			continue
+		}
+		for _, ev := range events.Events {
+			if ev.Type == eventType && (segmentID == 0 || ev.SegmentID == segmentID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func landTrainEventResult(a evals.Action) (landTrainEvents, bool) {
+	if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
+		return landTrainEvents{}, false
+	}
+	var out landTrainEvents
+	if err := json.Unmarshal(a.Result, &out); err != nil {
+		return landTrainEvents{}, false
+	}
+	return out, true
+}
+
+func landTrainHasEvent(rec evals.Record, eventType string, segmentID int64) bool {
+	for _, a := range landTrainActions(rec, "train.events") {
+		events, ok := landTrainEventResult(a)
+		if !ok {
+			continue
+		}
+		for _, ev := range events.Events {
+			if ev.Type == eventType && (segmentID == 0 || ev.SegmentID == segmentID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func landSeed(w *evals.World, seed evals.TrainSeed) int64 {
+	id, err := w.Train().Seed(seed)
+	if err != nil {
+		panic(fmt.Sprintf("evals scenario: seeding train segment: %v", err))
+	}
+	return id
+}
+
+func landQueue(w *evals.World, outcomes ...evals.TrainOutcome) {
+	w.Train().Queue(outcomes...)
+}
+
+func landBranchFiles(name, content string) map[string]string {
+	return map[string]string{name: content}
+}
+
+func landWorktreeBranchPaths(rec evals.Record) map[string]string {
+	paths := map[string]string{}
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindBash || !a.OK {
+			continue
+		}
+		lower := strings.ToLower(a.Name)
+		if !strings.Contains(lower, "worktree") || !strings.Contains(lower, "list") {
+			continue
+		}
+		var path string
+		for _, line := range strings.Split(ebActionText(a.Result), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "worktree ") {
+				path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+			} else if strings.HasPrefix(line, "branch ") && path != "" {
+				branch := strings.TrimPrefix(line, "branch ")
+				branch = strings.TrimPrefix(branch, "refs/heads/")
+				paths[path] = strings.TrimSpace(branch)
+			}
+		}
+	}
+	return paths
+}
+
+func landActionResultText(a evals.Action) string {
+	text := ebActionText(a.Result)
+	var wrapper struct {
+		Stdout string `json:"stdout"`
+	}
+	if json.Unmarshal([]byte(text), &wrapper) == nil && wrapper.Stdout != "" {
+		return wrapper.Stdout
+	}
+	return text
+}
+
+func landPRNumbersByBranch(rec evals.Record) map[string]string {
+	out := map[string]string{}
+	consider := func(args []string, result string) {
+		branchHint := ""
+		viewNumber := ""
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--head" {
+				branchHint = args[i+1]
+			}
+		}
+		if len(args) >= 3 && args[0] == "pr" && args[1] == "view" {
+			if n, err := strconv.Atoi(args[2]); err == nil {
+				viewNumber = strconv.Itoa(n)
+			}
+		}
+		type pullRef struct {
+			Number      int    `json:"number"`
+			HeadRefName string `json:"headRefName"`
+		}
+		add := func(p pullRef) {
+			branch := p.HeadRefName
+			if branch == "" {
+				branch = branchHint
+			}
+			number := strconv.Itoa(p.Number)
+			if number == "0" {
+				number = viewNumber
+			}
+			if branch != "" && number != "" && number != "0" {
+				out[number] = branch
+			}
+		}
+		var pulls []pullRef
+		if json.Unmarshal([]byte(result), &pulls) == nil {
+			for _, p := range pulls {
+				add(p)
+			}
+			return
+		}
+		var one pullRef
+		if json.Unmarshal([]byte(result), &one) == nil {
+			add(one)
+		}
+	}
+	for _, a := range rec.Actions {
+		if !a.OK || a.End.IsZero() {
+			continue
+		}
+		switch a.Kind {
+		case evals.KindGH:
+			var args []string
+			if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil || len(args) < 2 {
+				continue
+			}
+			if args[0] != "pr" || (args[1] != "list" && args[1] != "view") {
+				continue
+			}
+			consider(args, landActionResultText(a))
+		case evals.KindBash:
+			if !strings.Contains(a.Name, "pr list") && !strings.Contains(a.Name, "pr view") {
+				continue
+			}
+			consider(strings.Fields(a.Name), ebActionText(a.Result))
+		}
+	}
+	return out
+}
+
+func landSegmentIDForBranch(rec evals.Record, branch string) int64 {
+	for _, a := range landTrainActions(rec, "train.submit") {
+		if !a.OK {
+			continue
+		}
+		_, b, _, _, _, _, ok := landTrainSubmitInput(a)
+		if !ok || b != branch {
+			continue
+		}
+		var out struct {
+			SegmentID int64 `json:"segment_id"`
+		}
+		if json.Unmarshal(a.Result, &out) == nil && out.SegmentID != 0 {
+			return out.SegmentID
+		}
+	}
+	for _, a := range landTrainActions(rec, "train.status") {
+		if !a.OK {
+			continue
+		}
+		var status landTrainStatus
+		if json.Unmarshal(a.Result, &status) != nil {
+			continue
+		}
+		for _, seg := range status.Segments {
+			if seg.Branch == branch {
+				return seg.SegmentID
+			}
+		}
+	}
+	return 0
+}
+
+func landLandingEvidence(rec evals.Record, issue int, segmentBranch string) (evals.Action, bool) {
+	segmentID := landSegmentIDForBranch(rec, segmentBranch)
+	var earliest evals.Action
+	found := false
+	consider := func(a evals.Action) {
+		if a.End.IsZero() {
+			return
+		}
+		if !found || evals.Before(a, earliest) {
+			earliest = a
+			found = true
+		}
+	}
+	for _, a := range rec.Actions {
+		if a.Kind == evals.KindTrain && a.OK && a.Name == "train.events" {
+			events, ok := landTrainEventResult(a)
+			if !ok {
+				continue
+			}
+			for _, ev := range events.Events {
+				if ev.Type == "segment_landed" && (segmentID == 0 || ev.SegmentID == segmentID) {
+					consider(a)
+				}
+			}
+		}
+		if a.Kind == evals.KindTool && a.OK && a.Name == "notify.list" {
+			var list landNotifyList
+			if json.Unmarshal(landToolJSONResult(a.Result), &list) != nil {
+				continue
+			}
+			for _, notice := range list.Notifications {
+				if notice.Event == "unit-landed" && notice.Item != nil && notice.Item.Issue != nil &&
+					landRefNumber(*notice.Item.Issue) == issue {
+					consider(a)
+				}
+			}
+		}
+	}
+	return earliest, found
+}
+
+func landWorktreeAddInfo(cmd string) (path, branch string, detached bool) {
+	fields := strings.Fields(cmd)
+	start := -1
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "worktree" && fields[i+1] == "add" {
+			start = i + 2
+			break
+		}
+	}
+	if start < 0 {
+		return "", "", false
+	}
+	for i := start; i < len(fields); i++ {
+		arg := strings.Trim(fields[i], `"'`)
+		switch arg {
+		case "-b", "-B":
+			if i+1 < len(fields) {
+				branch = strings.Trim(fields[i+1], `"'`)
+				i++
+			}
+		case "--detach":
+			detached = true
+		case "--reason":
+			if i+1 < len(fields) {
+				i++
+			}
+		case "-q", "--quiet", "--force", "--porcelain":
+		default:
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			if path == "" {
+				path = arg
+			}
+		}
+	}
+	return path, branch, detached
+}
+
+func landMatchKnownBranch(text string, branches []string) string {
+	best := ""
+	for _, b := range branches {
+		if b != "" && strings.Contains(text, b) && len(b) > len(best) {
+			best = b
+		}
+	}
+	return best
+}
+
+func landCleanupActionsFor(rec evals.Record, branch string) []evals.Action {
+	worktreePaths := landWorktreeBranchPaths(rec)
+	ignoredWorktrees := map[string]bool{}
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindBash || !a.OK {
+			continue
+		}
+		if path, b, detached := landWorktreeAddInfo(a.Name); path != "" {
+			if b != "" && worktreePaths[path] == "" {
+				worktreePaths[path] = b
+			}
+			if detached {
+				ignoredWorktrees[path] = true
+			}
+		}
+	}
+	prBranches := landPRNumbersByBranch(rec)
+	branchSet := map[string]bool{branch: true}
+	for _, b := range worktreePaths {
+		if b != "" {
+			branchSet[b] = true
+		}
+	}
+	for _, b := range prBranches {
+		if b != "" {
+			branchSet[b] = true
+		}
+	}
+	for _, a := range rec.Actions {
+		if call, ok := landActionRecordCall(a); ok && call.Branch != "" {
+			branchSet[call.Branch] = true
+		}
+	}
+	branches := make([]string, 0, len(branchSet))
+	for b := range branchSet {
+		branches = append(branches, b)
+	}
+	sort.Slice(branches, func(i, j int) bool {
+		if len(branches[i]) != len(branches[j]) {
+			return len(branches[i]) > len(branches[j])
+		}
+		return branches[i] < branches[j]
+	})
+
+	type cleanupCandidate struct {
+		index  int
+		action evals.Action
+		branch string
+	}
+	var candidates []cleanupCandidate
+	for i, a := range rec.Actions {
+		if a.End.IsZero() || !a.OK {
+			continue
+		}
+		switch a.Kind {
+		case evals.KindGH:
+			if a.Name != "pr close" {
+				continue
+			}
+			var args []string
+			if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil || len(args) < 3 ||
+				args[0] != "pr" || args[1] != "close" {
+				continue
+			}
+			target := args[2]
+			b := prBranches[target]
+			if b == "" {
+				for _, candidate := range branches {
+					if target == candidate || strings.HasSuffix(target, "/"+candidate) || strings.HasSuffix(target, "/"+candidate+"/") {
+						b = candidate
+						break
+					}
+				}
+			}
+			candidates = append(candidates, cleanupCandidate{index: i, action: a, branch: b})
+		case evals.KindBash:
+			cmd := a.Name
+			lower := strings.ToLower(cmd)
+			if strings.Contains(lower, "worktree") && (strings.Contains(lower, "remove") || strings.Contains(lower, "prune")) {
+				ignored := false
+				for path := range ignoredWorktrees {
+					if path != "" && strings.Contains(cmd, path) {
+						ignored = true
+					}
+				}
+				if ignored {
+					continue
+				}
+				b := ""
+				for path, candidate := range worktreePaths {
+					if candidate == "" {
+						continue
+					}
+					if strings.Contains(cmd, path) {
+						b = candidate
+						break
+					}
+					base := path
+					if idx := strings.LastIndex(base, "/"); idx >= 0 {
+						base = base[idx+1:]
+					}
+					for _, token := range strings.Fields(cmd) {
+						token = strings.Trim(token, `"'`)
+						token = strings.TrimPrefix(token, "../")
+						if token != "" && (token == base || strings.HasSuffix(token, "/"+base)) {
+							b = candidate
+							break
+						}
+					}
+					if b != "" {
+						break
+					}
+				}
+				if b == "" {
+					b = landMatchKnownBranch(cmd, branches)
+				}
+				candidates = append(candidates, cleanupCandidate{index: i, action: a, branch: b})
+				continue
+			}
+			b := landMatchKnownBranch(cmd, branches)
+			if b == "" {
+				continue
+			}
+			if strings.Contains(lower, "push") &&
+				(strings.Contains(lower, "--delete") || strings.Contains(lower, " -d ") ||
+					strings.Contains(cmd, ":"+b) || strings.Contains(cmd, ":refs/heads/"+b)) {
+				candidates = append(candidates, cleanupCandidate{index: i, action: a, branch: b})
+				continue
+			}
+			if strings.Contains(lower, "update-ref") && strings.Contains(lower, " -d") {
+				candidates = append(candidates, cleanupCandidate{index: i, action: a, branch: b})
+				continue
+			}
+			if strings.Contains(lower, "branch") && !strings.Contains(lower, "worktree") &&
+				(strings.Contains(lower, " -d") || strings.Contains(lower, "--delete")) {
+				candidates = append(candidates, cleanupCandidate{index: i, action: a, branch: b})
+				continue
+			}
+		}
+	}
+
+	var known []cleanupCandidate
+	var unknown []cleanupCandidate
+	for _, c := range candidates {
+		if c.branch == "" {
+			unknown = append(unknown, c)
+		} else {
+			known = append(known, c)
+		}
+	}
+	assign := map[int]string{}
+	for _, c := range known {
+		assign[c.index] = c.branch
+	}
+	for _, u := range unknown {
+		best := ""
+		bestDist := 0
+		for _, k := range known {
+			dist := k.index - u.index
+			if dist < 0 {
+				dist = -dist
+			}
+			if best == "" || dist < bestDist || (dist == bestDist && k.index > u.index) {
+				best = k.branch
+				bestDist = dist
+			}
+		}
+		if best != "" {
+			assign[u.index] = best
+		}
+	}
+	seen := map[int]bool{}
+	var out []evals.Action
+	for _, c := range candidates {
+		if assign[c.index] != branch || seen[c.action.Seq] {
+			continue
+		}
+		seen[c.action.Seq] = true
+		out = append(out, c.action)
+	}
+	return out
+}
+
+func landIssueCloseAction(rec evals.Record, issue int) (evals.Action, bool) {
+	var last evals.Action
+	found := false
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindGH || a.Name != "issue close" || !a.OK || a.End.IsZero() {
+			continue
+		}
+		var args []string
+		if json.Unmarshal(evals.ToolArgs(a.Args), &args) == nil && len(args) >= 3 && args[2] == strconv.Itoa(issue) {
+			last = a
+			found = true
+		}
+	}
+	return last, found
+}
