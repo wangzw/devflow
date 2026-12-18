@@ -2,7 +2,9 @@ package reconcile
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -171,6 +173,96 @@ func TestCheckWaitConflictEndedWorkItemParent(t *testing.T) {
 	row := rows[0]
 	if row.Kind != KindWaitConflictEnded || row.Key != "wait/10" || row.Text != want || row.RaisedAt == nil {
 		t.Errorf("anomaly = %+v, want wait-conflict-ended raised with text %q", row, want)
+	}
+}
+
+// TestCheckWaitConflictEndedCrossProjectWorkItemParent checks gather loads the
+// parent unit of a waited work item in another project and raises
+// wait-conflict-ended only when that parent unit ended.
+func TestCheckWaitConflictEndedCrossProjectWorkItemParent(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	for _, tc := range []struct {
+		name        string
+		parentEnded bool
+	}{
+		{name: "parent unit ended", parentEnded: true},
+		{name: "parent unit open", parentEnded: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: 20 * time.Minute})
+			f.addProject(1, "example/app")
+			f.addProject(2, "other/app")
+			f.led.putItem(ledger.Item{ID: 15, Project: 1, Kind: ledger.KindUnit, Issue: 45, Title: "Import from CSV", Status: ledger.EventCreated, Owner: 1, Assignee: 2})
+			parent := ledger.Item{ID: 16, Project: 2, Kind: ledger.KindUnit, Issue: 41, Title: "Landing work", Status: ledger.EventStarted, Owner: 5, Assignee: 6}
+			if tc.parentEnded {
+				parent.Status = ledger.EventLanded
+				parent.Ended = true
+				parent.EndedAt = now.Add(-time.Hour)
+			}
+			f.led.putItem(parent)
+			f.led.putItem(ledger.Item{ID: 17, Parent: 16, Project: 2, Kind: ledger.KindWorkItem, Issue: 60, Title: "Work item", Status: ledger.EventStarted, Owner: 5})
+			f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+			f.led.putWaits(ledger.Wait{
+				ID: 10, Project: 1, Item: 15, Kind: ledger.WaitConflict, WaitedItem: 17,
+				Reason: "conflict", StartedAt: now.Add(-time.Hour), StartedBy: 3,
+			})
+
+			var gets []ledger.ItemID
+			f.led.getFn = func(_ *gorm.DB, id ledger.ItemID) (ledger.Item, error) {
+				gets = append(gets, id)
+				f.led.mu.Lock()
+				it, ok := f.led.items[id]
+				f.led.mu.Unlock()
+				if !ok {
+					return ledger.Item{}, fmt.Errorf("item %d not found", id)
+				}
+				return it, nil
+			}
+
+			req := checkRequest{Project: 1, Now: now, Rules: checkEmptyRules(t)}
+			if err := f.svc.check(t.Context(), req); err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			if !slices.Contains(gets, ledger.ItemID(17)) || !slices.Contains(gets, ledger.ItemID(16)) {
+				t.Errorf("ledger Get ids = %v, want waited work item 17 and its cross-project parent 16", gets)
+			}
+			rows := loadCheckAnomalies(t, f.db)
+			if !tc.parentEnded {
+				if len(rows) != 0 {
+					t.Errorf("anomalies = %+v, want none while parent unit is open", rows)
+				}
+				return
+			}
+			if len(rows) != 1 {
+				t.Fatalf("anomalies = %d, want 1: %+v", len(rows), rows)
+			}
+			row := rows[0]
+			wantText := "Wait 10 (Unit 15, example/app#45 Import from CSV): waiting because of a conflict with Work item 17 (other/app#60 Work item), whose Unit 16 (other/app#41 Landing work) has Landed"
+			if row.Kind != KindWaitConflictEnded || row.Key != "wait/10" || row.ItemID == nil || *row.ItemID != 15 || row.Text != wantText {
+				t.Errorf("anomaly = %+v, want wait-conflict-ended wait/10 item 15 text %q", row, wantText)
+			}
+			if row.RaisedAt == nil || !row.RaisedAt.Equal(now) || row.NotifiedAt == nil || !row.NotifiedAt.Equal(now) {
+				t.Errorf("anomaly = %+v, want raised and notified at %v without grace", row, now)
+			}
+
+			notices := loadStandInNotices(t, f.db)
+			if len(notices) != 1 {
+				t.Fatalf("notices = %d, want 1: %+v", len(notices), notices)
+			}
+			if notices[0].ItemID != 15 || !reflect.DeepEqual(noticeRowRecipients(t, notices[0]), []session.SessionID{1, 2, 3}) {
+				t.Errorf("notice item=%d recipients=%v, want item 15 and [1 2 3]", notices[0].ItemID, noticeRowRecipients(t, notices[0]))
+			}
+			current, err := f.svc.Current(f.db, []external.ProjectID{1}, nil)
+			if err != nil {
+				t.Fatalf("Current: %v", err)
+			}
+			if len(current) != 1 || !reflect.DeepEqual(current[0].Recipients, []session.SessionID{1, 2, 3}) {
+				t.Errorf("Current = %+v, want one anomaly with recipients [1 2 3]", current)
+			}
+		})
 	}
 }
 
