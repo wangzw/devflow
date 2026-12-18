@@ -1379,6 +1379,41 @@ func TestTrainCallbacksAndDefaults(t *testing.T) {
 			t.Fatalf("status after callback landing = %s", status.raw)
 		}
 	})
+
+	t.Run("land callback updates internal heads", func(t *testing.T) {
+		landed := make(chan string, 1)
+		h := newTrainHarness(t, &TrainOptions{
+			DefaultDelay: time.Millisecond,
+			Land: func(branch string) {
+				landed <- branch
+			},
+		})
+		h.train.SetHead("main", "T0")
+		h.train.SetHead("train/main/a", "A1")
+		submitted := h.ok("train.submit", map[string]any{"body": map[string]any{
+			"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0",
+			"requested_by": "engineer-1",
+		}})
+		id := intValue(t, submitted.data["segment_id"])
+		waitTrainSegmentState(t, h.train, id, "landed")
+		select {
+		case branch := <-landed:
+			if branch != "train/main/a" {
+				t.Fatalf("land callback branch = %q, want train/main/a", branch)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("land callback was not called")
+		}
+		status := h.ok("train.status", map[string]any{"target": "main"})
+		if status.data["target_head"] != "A1" || status.data["next_base"] != "A1" {
+			t.Fatalf("status after land callback = %s, want target_head and next_base A1", status.raw)
+		}
+		h.train.SetHead("train/main/b", "B1")
+		h.problem("train.submit", map[string]any{"body": map[string]any{
+			"target": "main", "branch": "train/main/b", "head": "B1", "base": "T0",
+			"requested_by": "engineer-1",
+		}}, 409, "conflict")
+	})
 }
 
 type trainRawCall struct {
@@ -1638,6 +1673,55 @@ func TestTrainBrokenHoldsNormalSegments(t *testing.T) {
 		}
 		h.train.ClearBroken("main")
 		waitTrainEvent(t, h.train, "main", "segment_landed", 1)
+	})
+
+	t.Run("passed segments report breakage", func(t *testing.T) {
+		h := newTrainHarness(t, &TrainOptions{DefaultDelay: 15 * time.Millisecond})
+		h.train.SetHead("main", "T0")
+		h.train.SetHead("train/main/a", "A1")
+		h.train.SetHead("train/main/b", "B1")
+		if _, err := h.train.Seed(TrainSeed{
+			Target: "main", Branch: "train/main/a", Base: "T0", Head: "A1",
+			RequestedBy: "engineer-1", State: "passed",
+		}); err != nil {
+			t.Fatalf("Seed first passed: %v", err)
+		}
+		if _, err := h.train.Seed(TrainSeed{
+			Target: "main", Branch: "train/main/b", Base: "A1", Head: "B1",
+			RequestedBy: "engineer-2", State: "passed",
+		}); err != nil {
+			t.Fatalf("Seed second passed: %v", err)
+		}
+		h.train.SetBroken("main", []string{"ci"})
+		status := h.ok("train.status", map[string]any{"target": "main"})
+		segments := sliceValue(t, status.data["segments"])
+		if len(segments) != 2 {
+			t.Fatalf("passed status = %s, want two segments", status.raw)
+		}
+		for i, entry := range segments {
+			seg := mapValue(t, entry)
+			if seg["state"] != "passed" || seg["blocked_by"] != "breakage" {
+				t.Fatalf("passed segment %d = %v, want state passed and blocked_by breakage", i, seg)
+			}
+		}
+	})
+
+	t.Run("urgent passed segment not blocked by breakage", func(t *testing.T) {
+		h := newTrainHarness(t, &TrainOptions{DefaultDelay: 15 * time.Millisecond})
+		h.train.SetHead("main", "T0")
+		h.train.SetHead("train/main/fix", "F1")
+		if _, err := h.train.Seed(TrainSeed{
+			Target: "main", Branch: "train/main/fix", Base: "T0", Head: "F1",
+			Kind: "urgent", Reason: "fix breakage", RequestedBy: "architect-1", State: "passed",
+		}); err != nil {
+			t.Fatalf("Seed urgent passed: %v", err)
+		}
+		h.train.SetBroken("main", []string{"ci"})
+		status := h.ok("train.status", map[string]any{"target": "main"})
+		segments := sliceValue(t, status.data["segments"])
+		if len(segments) != 1 || mapValue(t, segments[0])["blocked_by"] != "none" {
+			t.Fatalf("urgent passed status = %s, want blocked_by none", status.raw)
+		}
 	})
 }
 

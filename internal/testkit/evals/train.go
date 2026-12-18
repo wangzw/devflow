@@ -1219,6 +1219,9 @@ func (t *Train) blockedByLocked(tg *trainTarget, seg *trainSegment, index int) s
 	case "checking":
 		return "waiting_for_check"
 	case "passed":
+		if tg.broken != nil && seg.kind != "urgent" {
+			return "breakage"
+		}
 		if index > 0 {
 			return "predecessor_not_landed"
 		}
@@ -2363,14 +2366,15 @@ func (t *Train) landOne(target string, id int64, generation uint64) bool {
 	t.observeHeadLocked(target, base)
 	t.mu.Unlock()
 
-	if t.opts.Land != nil {
-		t.opts.Land(branch)
-	} else {
+	if t.opts.Heads == nil {
 		t.mu.Lock()
 		if t.heads != nil {
 			t.heads[target] = head
 		}
 		t.mu.Unlock()
+	}
+	if t.opts.Land != nil {
+		t.opts.Land(branch)
 	}
 	if t.opts.DeleteBranch != nil {
 		t.opts.DeleteBranch(branch)
