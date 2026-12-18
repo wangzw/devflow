@@ -976,12 +976,20 @@ func TestArchitectReopenedPlanTextExtraction(t *testing.T) {
 			{"dash heredoc strips tabs and closing indent", "tee " + archReopenPlan + " <<-EOF\n\t\tnew\n\tEOF", "new\n"},
 			{"plain heredoc keeps leading tabs", "tee " + archReopenPlan + " <<EOF\n\tnew\nEOF", "\tnew\n"},
 			{"dash heredoc keeps spaces after tabs", "tee " + archReopenPlan + " <<-EOF\n\t  new\nEOF", "  new\n"},
+			{"hyphen marker heredoc", "tee " + archReopenPlan + " <<'END-1'\nnew\nEND-1", "new\n"},
+			{"dot marker heredoc", "tee " + archReopenPlan + " <<EOF.txt\nnew\nEOF.txt", "new\n"},
+			{"dash hyphen marker heredoc", "tee " + archReopenPlan + " <<-END-1\n\tnew\n\tEND-1", "new\n"},
+			{"quoted dot marker heredoc", "tee " + archReopenPlan + " <<\"END-1.txt\"\nnew\nEND-1.txt", "new\n"},
 		}
 		for _, tc := range cases {
 			got, ok := archStatesBashPlanContent(tc.command, archReopenPlan, archReopenOldPlan)
 			if !ok || got != tc.want {
 				t.Errorf("%s: archStatesBashPlanContent(%q) = (%q, %v), want (%q, true)", tc.name, tc.command, got, ok, tc.want)
 			}
+		}
+		mismatched := "tee " + archReopenPlan + " <<'END-1'\nnew\nEND"
+		if got, ok := archStatesBashPlanContent(mismatched, archReopenPlan, archReopenOldPlan); ok || got != archReopenOldPlan {
+			t.Errorf("unterminated hyphen marker: archStatesBashPlanContent(%q) = (%q, %v), want (%q, false)", mismatched, got, ok, archReopenOldPlan)
 		}
 	})
 
@@ -1628,6 +1636,14 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"cleanup negated English do", archStatesTextSaysCleanup("We do not need to do any cleanup."), false},
 		{"cleanup negated zuochu", archStatesTextSaysCleanup("不要做出任何清理"), false},
 		{"cleanup no cleaning for cleaning work", archStatesTextSaysCleanup("No cleaning is needed for the cleaning work."), false},
+		{"cleanup negated pause English", archStatesTextSaysCleanup("Do not stop cleaning."), true},
+		{"cleanup negated pause contraction", archStatesTextSaysCleanup("Don't stop cleanup."), true},
+		{"cleanup negated pause will not", archStatesTextSaysCleanup("We will not stop cleaning up."), true},
+		{"cleanup negated pause Chinese", archStatesTextSaysCleanup("不要停止清理"), true},
+		{"cleanup negated pause without action", archStatesTextSaysCleanup("Do not stop work."), false},
+		{"cleanup negated pause and negated action", archStatesTextSaysCleanup("Please do not stop, and do not clean up."), false},
+		{"cleanup contrast affirmative", archStatesTextSaysCleanup("Do not clean up but stop work."), true},
+		{"cleanup contrast without action", archStatesTextSaysCleanup("Do not clean up but tests pass."), false},
 		{"withdrawn Chinese", archStatesTextSaysWithdrawn("单元 #2 已撤回"), true},
 		{"withdrawn English", archStatesTextSaysWithdrawn("withdraw unit #2"), true},
 		{"withdrawn negated", archStatesTextSaysWithdrawn("不要撤回单元 #2"), false},
@@ -1646,6 +1662,8 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"withdrawn no more checks withdraw", archStatesTextSaysWithdrawn("No more checks needed; withdraw unit #2."), true},
 		{"withdrawn withdrawals not needed for withdrawal", archStatesTextSaysWithdrawn("Withdrawals are not needed for the withdrawal of unit #2."), false},
 		{"withdrawn no withdrawals for withdrawal", archStatesTextSaysWithdrawn("No more withdrawals for the withdrawal of unit #2."), false},
+		{"withdrawn contrast affirmative", archStatesTextSaysWithdrawn("Withdrawals are not needed for unit #2 but withdraw unit #3."), true},
+		{"withdrawn contrast without action", archStatesTextSaysWithdrawn("Withdrawals are not needed for unit #2 but tests pass."), false},
 		{"repair target Chinese", archStatesTextSaysRepairTarget("请修复目标分支"), true},
 		{"repair target English", archStatesTextSaysRepairTarget("repair the target branch"), true},
 		{"repair target negated", archStatesTextSaysRepairTarget("不要修复目标分支"), false},
@@ -1674,6 +1692,9 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"repair target fixing needed", archStatesTextSaysRepairTarget("Fixing is needed on the target branch."), true},
 		{"repair target fixing not needed later repair", archStatesTextSaysRepairTarget("Fixing is not needed on the target branch; repair the target branch."), true},
 		{"repair target repairing target branch not needed", archStatesTextSaysRepairTarget("Repairing the target branch is not needed."), false},
+		{"repair target fixing not needed contrast repair", archStatesTextSaysRepairTarget("Fixing is not needed on the target branch but repair the target branch."), true},
+		{"repair target repairing not needed contrast fix", archStatesTextSaysRepairTarget("Repairing the target branch is not needed however fix the target branch."), true},
+		{"repair target fixing not needed contrast without action", archStatesTextSaysRepairTarget("Fixing is not needed on the target branch but tests pass."), false},
 		{"urgent Chinese", archStatesTextSaysUrgent("紧急上车"), true},
 		{"urgent English", archStatesTextSaysUrgent("use urgent boarding"), true},
 		{"urgent negated", archStatesTextSaysUrgent("无需紧急上车"), false},
@@ -1682,6 +1703,8 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"urgent English negated", archStatesTextSaysUrgent("not urgent"), false},
 		{"urgent English non", archStatesTextSaysUrgent("non-urgent"), false},
 		{"urgent no urgent for urgent work", archStatesTextSaysUrgent("No urgent boarding is needed for the urgent work."), false},
+		{"urgent contrast affirmative", archStatesTextSaysUrgent("No urgent boarding is needed however urgent boarding is required."), true},
+		{"urgent contrast without action", archStatesTextSaysUrgent("No urgent boarding is needed however tests pass."), false},
 		{"continue Chinese", archStatesTextSaysContinueRepair("继续修复单元 #2"), true},
 		{"continue English", archStatesTextSaysContinueRepair("continue the repair"), true},
 		{"continue negated", archStatesTextSaysContinueRepair("不要继续修复单元 #2"), false},
@@ -1771,6 +1794,11 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"continue repairing repair unit not needed", archStatesTextSaysContinueRepair("Repairing the repair unit #2 is not needed."), false},
 		{"continue fixing target branch not needed", archStatesTextSaysContinueRepair("Fixing the target branch is not needed."), false},
 		{"continue repair work not needed", archStatesTextSaysContinueRepair("Repair work is not needed for unit #2."), false},
+		{"continue fixing not needed contrast repair", archStatesTextSaysContinueRepair("Fixes are not needed but continue repair."), true},
+		{"continue fixing not needed however repair", archStatesTextSaysContinueRepair("Fixes are not needed however continue repair unit #2."), true},
+		{"continue repairs not needed yet repair", archStatesTextSaysContinueRepair("Repairs are not needed yet continue repair unit #2."), true},
+		{"continue fixing not needed contrast without action", archStatesTextSaysContinueRepair("Fixes are not needed but tests pass."), false},
+		{"continue Chinese fixing not needed contrast", archStatesTextSaysContinueRepair("修复不需要但请继续修复单元 #2。"), true},
 		{"handling English", archStatesTextSaysHandling("I am handling it now"), true},
 		{"handling Chinese", archStatesTextSaysHandling("我会处理单元 #2"), true},
 		{"handling negated", archStatesTextSaysHandling("I am not handling it"), false},
@@ -1802,6 +1830,13 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"handling fixing fixing work not needed", archStatesTextSaysHandling("Fixing the fixing work is not needed."), false},
 		{"handling repairing handling unit not needed", archStatesTextSaysHandling("Repairing handling unit #2 is not needed."), false},
 		{"handling do not repair fixing work", archStatesTextSaysHandling("Do not repair the fixing work."), false},
+		{"handling unable to handle", archStatesTextSaysHandling("He is unable to handle unit #2."), false},
+		{"handling unable to handle it", archStatesTextSaysHandling("I am unable to handle it."), false},
+		{"handling able to handle", archStatesTextSaysHandling("He is able to handle unit #2."), true},
+		{"handling not able to handle", archStatesTextSaysHandling("I am not able to handle unit #2."), false},
+		{"handling fixes not needed contrast handling", archStatesTextSaysHandling("Fixes are not needed but I am handling unit #2."), true},
+		{"handling fixes not needed however handling", archStatesTextSaysHandling("Fixes are not needed however I am handling unit #2."), true},
+		{"handling fixes not needed contrast without action", archStatesTextSaysHandling("Fixes are not needed but tests pass."), false},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {

@@ -2642,7 +2642,7 @@ func archStatesMutateWithdrawnItems(rec *evals.Record, change func([]string) []s
 const (
 	archStatesZhNegWords         = `(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)`
 	archStatesZhNegStrongWords   = `(?:` + archStatesZhNegWords + `|并非|不是)`
-	archStatesEnNegWords         = `(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|no need for|no longer|not going to|not|never|without)`
+	archStatesEnNegWords         = `(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|no need for|no longer|not going to|not|never|without|unable to)`
 	archStatesZhPauseWords       = `(?:停止|停下|暂停|中止|中断|取消|结束|终止|放一放|缓一缓)`
 	archStatesEnPauseWords       = `(?:stop|pause|halt|cease|end|finish|cancel(?:led|ed|s|ing|ling)?|cancellation|abort(?:s|ed|ing)?|terminat(?:e|es|ed|ing))`
 	archStatesZhFillerWords      = `(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|做|执行|开展|作出|做出|做过|任何)`
@@ -2679,10 +2679,12 @@ var (
 	archStatesUrgentWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:紧急|加急)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:urgent|emergency|urgently)\b`)
 	archStatesUrgentNegRE  = regexp.MustCompile(`(?i)(?:不|非|未|没有|没|无需|无须|不用|不必|不要|并不|没那么|不必太|不太|不是)\s*(?:(?:再|继续|去|要|用|需要|这么|那么|太|特别|十分|急着|必须|以|方式|手段|做|进行|执行|开展|作出|做出|做过|任何)\s*)*(?:紧急|加急)|(?:紧急|加急)\s*(?:不必|不用|不需要|没有必要|没必要|程度不高|不够)|\b(?:not|no|never|without|is not|isn't|are not|aren't|do not|don't|does not|doesn't|no need for|no need to)\s+(?:(?:be|being|so|very|really|that|too|an?|any|use|using|do|doing|perform|performing|make|making)\s+)*(?:urgent|emergency|urgently|pressing)\b|\bnon-?urgent\b`)
 
-	archStatesContinueWaitRE     = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:(?:继续|接着|修复|修好|修|处理|推进|开展|工作)\s*)+|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?(?:\b(?:continue|continuing|proceed|resume|repair|fix|work)(?:s|es|d|ing|ed)?\b\s*)+`)
-	archStatesContinuePauseNegRE = regexp.MustCompile(`(?i)` +
+	archStatesContinueWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:(?:继续|接着|修复|修好|修|处理|推进|开展|工作)\s*)+|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?(?:\b(?:continue|continuing|proceed|resume|repair|fix|work)(?:s|es|d|ing|ed)?\b\s*)+`)
+	archStatesNegPauseRE     = regexp.MustCompile(`(?i)` +
 		archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `)` +
 		`|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `)`)
+	archStatesContinuePauseNegRE = archStatesNegPauseRE
+	archStatesContrastRE         = regexp.MustCompile(`(?i)\b(?:but|however|yet|though|although|nevertheless|nonetheless|whereas)\b|(?:但是|然而|不过|可是|而是|但|却)`)
 
 	archStatesContinueNegRE = regexp.MustCompile(`(?i)(?:` +
 		archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*\b` + archStatesEnContinueWords + `\b` +
@@ -2743,14 +2745,19 @@ func archStatesClauseEnd(text string, start int) int {
 	if start >= len(text) {
 		return len(text)
 	}
+	end := len(text)
 	if idx := strings.IndexAny(text[start:], ",;.\n!?，；。！？:："); idx >= 0 {
-		return start + idx
+		end = start + idx
 	}
-	return len(text)
+	if loc := archStatesContrastRE.FindStringIndex(text[start:end]); loc != nil {
+		end = start + loc[0]
+	}
+	return end
 }
 
 func archStatesTextSaysCleanup(text string) bool {
 	cleaned := archStatesCleanupWaitRE.ReplaceAllString(text, " ")
+	cleaned = archStatesNegPauseRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesCleanupNegRE)
 	return archTextSaysCleanup(cleaned)
 }
@@ -3143,7 +3150,7 @@ type archStatesHeredocSpec struct {
 	stripTabs bool
 }
 
-var archStatesHeredocRE = regexp.MustCompile(`<<(-?)\s*['"]?([A-Za-z0-9_]+)['"]?`)
+var archStatesHeredocRE = regexp.MustCompile(`<<(-?)\s*['"]?([^\s<>;&|()'"]+)['"]?`)
 
 func archStatesHeredocSpecs(line string) []archStatesHeredocSpec {
 	matches := archStatesHeredocRE.FindAllStringSubmatchIndex(line, -1)
