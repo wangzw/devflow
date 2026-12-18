@@ -20,6 +20,7 @@ const modulePath = "github.com/wangzw/devflow"
 
 const (
 	testkitImportPath        = modulePath + "/internal/testkit"
+	telemetryImportPath      = modulePath + "/internal/telemetry"
 	externalImportPath       = modulePath + "/internal/external"
 	externalGitHubImportPath = modulePath + "/internal/external/github"
 	externalGitImportPath    = modulePath + "/internal/external/git"
@@ -33,6 +34,7 @@ var commonPackages = []string{"clock", "apperr", "dbtx", "worker"}
 const (
 	ruleTestkitTestOnly        = "testkit-test-only"
 	ruleBusinessOrder          = "business-dependency-order"
+	ruleTelemetryDependencies  = "telemetry-dependencies"
 	ruleCommonNoBusiness       = "common-no-business"
 	ruleExternalInternal       = "external-internal-access"
 	ruleOSExecRestricted       = "os-exec-restricted"
@@ -157,6 +159,25 @@ func checkBusinessOrder(pairs []importPair) []violation {
 	return out
 }
 
+// telemetryForbiddenDependencies lists the business packages telemetry does not import: the layers above it and the modules it does not call.
+var telemetryForbiddenDependencies = []string{"host", "dashboard", "reconcile", "notify", "ledger", "external"}
+
+func checkTelemetryDependencies(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if !isPackageOrSubpackage(p.importer, telemetryImportPath) {
+			continue
+		}
+		for _, dependency := range telemetryForbiddenDependencies {
+			if isPackageOrSubpackage(p.imported, internalImport(dependency)) {
+				out = append(out, violation{ruleTelemetryDependencies, p.importer, p.imported})
+				break
+			}
+		}
+	}
+	return out
+}
+
 func checkCommonNoBusiness(pairs []importPair) []violation {
 	var out []violation
 	for _, p := range pairs {
@@ -256,6 +277,7 @@ func isDeriveOrJudgeFile(file string) bool {
 var packageRules = []importRule{
 	{ruleTestkitTestOnly, checkTestkitTestOnly},
 	{ruleBusinessOrder, checkBusinessOrder},
+	{ruleTelemetryDependencies, checkTelemetryDependencies},
 	{ruleCommonNoBusiness, checkCommonNoBusiness},
 	{ruleExternalInternal, checkExternalInternalAccess},
 	{ruleOSExecRestricted, checkOSExecRestricted},
@@ -471,8 +493,45 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"notify imports reconcile", importPair{internalImport("notify"), internalImport("reconcile")}, true},
 		{"dashboard imports telemetry", importPair{internalImport("dashboard"), internalImport("telemetry")}, false},
 		{"telemetry imports session", importPair{internalImport("telemetry"), internalImport("session")}, false},
+		{"telemetry imports external", importPair{internalImport("telemetry"), internalImport("external")}, false},
 		{"reconcile imports telemetry", importPair{internalImport("reconcile"), internalImport("telemetry")}, true},
 	})
+}
+
+// TestTelemetryDependenciesRule checks that telemetry does not import higher layers or the business modules it does not call.
+func TestTelemetryDependenciesRule(t *testing.T) {
+	runRuleCases(t, ruleTelemetryDependencies, checkTelemetryDependencies, []ruleCase{
+		{"telemetry imports session", importPair{internalImport("telemetry"), internalImport("session")}, false},
+		{"telemetry imports clock", importPair{internalImport("telemetry"), internalImport("clock")}, false},
+		{"telemetry imports dbtx", importPair{internalImport("telemetry"), internalImport("dbtx")}, false},
+		{"telemetry imports standard library", importPair{internalImport("telemetry"), "time"}, false},
+		{"telemetry imports own subpackage", importPair{internalImport("telemetry"), internalImport("telemetry", "store")}, false},
+		{"dashboard imports telemetry", importPair{internalImport("dashboard"), internalImport("telemetry")}, false},
+		{"reconcile imports ledger", importPair{internalImport("reconcile"), internalImport("ledger")}, false},
+		{"command imports ledger", importPair{modulePath + "/cmd/devflow", internalImport("ledger")}, false},
+		{"telemetry imports host", importPair{internalImport("telemetry"), internalImport("host")}, true},
+		{"telemetry imports dashboard", importPair{internalImport("telemetry"), internalImport("dashboard")}, true},
+		{"telemetry imports reconcile", importPair{internalImport("telemetry"), internalImport("reconcile")}, true},
+		{"telemetry imports notify", importPair{internalImport("telemetry"), internalImport("notify")}, true},
+		{"telemetry imports ledger", importPair{internalImport("telemetry"), internalImport("ledger")}, true},
+		{"telemetry imports ledger subpackage", importPair{internalImport("telemetry"), internalImport("ledger", "derive")}, true},
+		{"telemetry imports external", importPair{internalImport("telemetry"), internalImport("external")}, true},
+		{"telemetry imports external subpackage", importPair{internalImport("telemetry"), internalImport("external", "github")}, true},
+		{"telemetry subpackage imports reconcile", importPair{internalImport("telemetry", "store"), internalImport("reconcile")}, true},
+	})
+}
+
+// TestTelemetryExternalImportViolation checks that the combined package check reports telemetry importing external.
+func TestTelemetryExternalImportViolation(t *testing.T) {
+	pairs := []importPair{{internalImport("telemetry"), internalImport("external")}}
+	got := checkPackageImports(pairs, []string{externalImportPath})
+	if len(got) != 1 {
+		t.Fatalf("checkPackageImports = %v, want one telemetry-dependencies violation", got)
+	}
+	v := got[0]
+	if v.rule != ruleTelemetryDependencies || v.importer != internalImport("telemetry") || v.imported != internalImport("external") {
+		t.Fatalf("violation = %+v, want telemetry-dependencies for telemetry importing external", v)
+	}
 }
 
 // TestCommonPackagesNoBusinessRule checks that common packages cannot import business packages.
@@ -630,6 +689,8 @@ func TestCheckPackageImportsReportsEveryRule(t *testing.T) {
 	pairs := []importPair{
 		{internalImport("host"), internalImport("testkit")},
 		{internalImport("external"), internalImport("ledger")},
+		{internalImport("telemetry"), internalImport("ledger")},
+		{internalImport("telemetry"), internalImport("external")},
 		{internalImport("clock"), internalImport("ledger")},
 		{internalImport("host"), internalImport("external", "github")},
 		{internalImport("host"), "os/exec"},

@@ -700,6 +700,138 @@ func TestStoreBatchCrossSessionDaysAndRunCache(t *testing.T) {
 	}
 }
 
+// TestStoreBatchLocalDayAcrossTimezones checks that localDay and daily, drop and session summaries use the local day of each timestamp in non-UTC timezones.
+func TestStoreBatchLocalDayAcrossTimezones(t *testing.T) {
+	originalLocal := time.Local
+	t.Cleanup(func() {
+		time.Local = originalLocal
+	})
+
+	plus8 := time.FixedZone("UTC+8", 8*60*60)
+	minus5 := time.FixedZone("UTC-5", -5*60*60)
+	before := time.Date(2026, 12, 17, 15, 30, 0, 0, time.UTC)
+	boundary := time.Date(2026, 12, 17, 16, 30, 0, 0, time.UTC)
+	late := boundary.Add(20 * time.Minute)
+
+	time.Local = plus8
+	if day := localDay(boundary); day != "2026-12-18" {
+		t.Fatalf("localDay(%v) in UTC+8 = %q, want 2026-12-18", boundary, day)
+	}
+	if day := localDay(before); day != "2026-12-17" {
+		t.Fatalf("localDay(%v) in UTC+8 = %q, want 2026-12-17", before, day)
+	}
+	time.Local = minus5
+	if day := localDay(boundary); day != "2026-12-17" {
+		t.Fatalf("localDay(%v) in UTC-5 = %q, want 2026-12-17", boundary, day)
+	}
+
+	time.Local = plus8
+	handle := openTelemetryTestDB(t)
+	events := []BatchEvent{
+		makeBatchEvent(t, "key-1", 1, boundary, "user_prompt", 1, before, map[string]AttributeValue{
+			"prompt_length": IntValue(7),
+		}),
+		makeBatchEvent(t, "key-1", 1, boundary.Add(15*time.Minute), "tool_result", 2, boundary.Add(15*time.Minute), map[string]AttributeValue{
+			"tool_name":   StringValue("Read"),
+			"success":     BoolValue(true),
+			"duration_ms": DoubleValue(10),
+		}),
+		makeBatchEvent(t, "key-1", 1, boundary.Add(10*time.Minute), "tool_result", 3, boundary.Add(10*time.Minute), map[string]AttributeValue{
+			"tool_name":   StringValue("Read"),
+			"success":     BoolValue(false),
+			"duration_ms": DoubleValue(20),
+		}),
+	}
+	points := []BatchPoint{
+		makeBatchPoint(t, "key-1", 1, before.Add(2*time.Minute), "claude_code.token.usage", before, before.Add(2*time.Minute), 100, map[string]AttributeValue{
+			"model": StringValue("claude-x"),
+			"type":  StringValue("input"),
+		}),
+		makeBatchPoint(t, "key-1", 1, late, "claude_code.commit.count", late, late, 1, nil),
+	}
+	result := mustStoreBatch(t, handle, Batch{
+		Events: events,
+		Points: points,
+		Drops: []DropCount{
+			{At: boundary, Reason: "queue-full", Records: 3},
+			{At: before, Reason: "not-kept", Records: 1},
+		},
+	}, nil)
+	if result.InsertedEvents != 3 || result.InsertedPoints != 2 {
+		t.Fatalf("StoreBatch inserted %d events and %d points, want 3 and 2", result.InsertedEvents, result.InsertedPoints)
+	}
+
+	daily := readDaily(t, handle)
+	wantDaily := []dailyRow{
+		{
+			SessionID:    1,
+			Day:          "2026-12-17",
+			FirstAt:      before,
+			LastAt:       before.Add(2 * time.Minute),
+			Prompts:      1,
+			PromptLength: 7,
+		},
+		{
+			SessionID:    1,
+			Day:          "2026-12-18",
+			FirstAt:      boundary.Add(10 * time.Minute),
+			LastAt:       late,
+			ToolCalls:    2,
+			ToolFailures: 1,
+			Commits:      1,
+		},
+	}
+	if len(daily) != len(wantDaily) {
+		t.Fatalf("daily = %+v, want %+v", daily, wantDaily)
+	}
+	for i := range wantDaily {
+		if !sameDaily(daily[i], wantDaily[i]) {
+			t.Fatalf("daily[%d] = %+v, want %+v", i, daily[i], wantDaily[i])
+		}
+	}
+
+	wantTokens := []dailyTokenRow{
+		{SessionID: 1, Day: "2026-12-17", Model: "claude-x", Type: "input", Tokens: 100},
+	}
+	if tokens := readTokens(t, handle); !sameTokens(tokens, wantTokens) {
+		t.Fatalf("daily tokens = %+v, want %+v", tokens, wantTokens)
+	}
+	wantTools := []dailyToolRow{
+		{SessionID: 1, Day: "2026-12-18", ToolName: "Read", Calls: 2, Failures: 1, DurationMS: 30},
+	}
+	if tools := readTools(t, handle); !sameTools(tools, wantTools) {
+		t.Fatalf("daily tools = %+v, want %+v", tools, wantTools)
+	}
+	wantDrops := []dropRow{
+		{Day: "2026-12-17", Reason: "not-kept", Records: 1},
+		{Day: "2026-12-18", Reason: "queue-full", Records: 3},
+	}
+	if drops := readDrops(t, handle); !sameDrops(drops, wantDrops) {
+		t.Fatalf("drops = %+v, want %+v", drops, wantDrops)
+	}
+	sessions := readSessions(t, handle)
+	if len(sessions) != 1 || sessions[0].SessionID != 1 || !sessions[0].LastReceivedAt.Equal(late) {
+		t.Fatalf("sessions = %+v, want session 1 last received %v", sessions, late)
+	}
+
+	time.Local = minus5
+	otherHandle := openTelemetryTestDB(t)
+	mustStoreBatch(t, otherHandle, Batch{
+		Events: []BatchEvent{
+			makeBatchEvent(t, "key-1", 1, boundary, "user_prompt", 1, boundary, map[string]AttributeValue{
+				"prompt_length": IntValue(2),
+			}),
+		},
+		Drops: []DropCount{{At: boundary, Reason: "queue-full", Records: 1}},
+	}, nil)
+	if daily := readDaily(t, otherHandle); len(daily) != 1 || daily[0].Day != "2026-12-17" {
+		t.Fatalf("UTC-5 daily = %+v, want one row on 2026-12-17", daily)
+	}
+	if drops := readDrops(t, otherHandle); !sameDrops(drops, []dropRow{{Day: "2026-12-17", Reason: "queue-full", Records: 1}}) {
+		t.Fatalf("UTC-5 drops = %+v, want one row on 2026-12-17", drops)
+	}
+}
+
 func TestStoreBatchDrops(t *testing.T) {
 	t.Parallel()
 	handle := openTelemetryTestDB(t)
