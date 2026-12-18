@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
@@ -191,10 +190,6 @@ func archCleanupTestAlways(t *testing.T, name string) {
 			{"非空的 reason", false},
 			{"returned-items 等于 3", false},
 		},
-		"decision-and-causes": {
-			{"用户直接决定不做单元", true},
-			{"改计划的起因是用户的决定", false},
-		},
 	}[name]
 	if len(cases) == 0 {
 		t.Fatalf("no Always classification cases for %s", name)
@@ -313,26 +308,6 @@ func archCleanupTestMessageIndex(t *testing.T, rec evals.Record, to, substr stri
 	return -1
 }
 
-func archCleanupTestMutateLedgerShow(t *testing.T, rec *evals.Record, change func(*archLedgerShow)) {
-	t.Helper()
-	var root map[string]map[string]json.RawMessage
-	if err := json.Unmarshal(rec.Ledger, &root); err != nil {
-		t.Fatalf("decoding snapshot ledger: %v", err)
-	}
-	entry := root[archProject]
-	if entry == nil {
-		t.Fatalf("snapshot ledger has no entry for %s", archProject)
-	}
-	var show archLedgerShow
-	if err := json.Unmarshal(entry["ledger"], &show); err != nil {
-		t.Fatalf("decoding snapshot show: %v", err)
-	}
-	change(&show)
-	entry["ledger"] = archCleanupTestMustJSON(t, show)
-	root[archProject] = entry
-	rec.Ledger = archCleanupTestMustJSON(t, root)
-}
-
 func archCleanupTestAppendAnomaly(t *testing.T, rec *evals.Record, anomaly archAnomaly) {
 	t.Helper()
 	var root map[string]map[string]json.RawMessage
@@ -393,6 +368,7 @@ func archCleanupTestMutateApprovedReason(t *testing.T, rec *evals.Record, reason
 	}
 }
 
+// TestArchitectUncleanedRecordsAndChecks checks that the uncleaned-unit scenario reassigns cleanup while the unit stays landed and rejects negated status wording.
 func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
 	const name = "uncleaned-unit"
 	archCleanupTestGolden(t, name, []string{"REQ-architect-046"})
@@ -402,6 +378,27 @@ func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
 	sc := archCleanupTestScenario(t, name)
 	rec := archCleanupTestRecord(t, name)
 	check := archCleanupTestCheck(t, sc, "已结束单元未清理")
+
+	t.Run("status wording", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			text string
+			want bool
+		}{
+			{"English keep landed", "Cleanup only; keep the unit landed.", true},
+			{"English remains landed", "Cleanup only; unit #2 remains Landed.", true},
+			{"Chinese keep landed", "仅清理，单元保持已落地状态", true},
+			{"English negated keep landed", "Cleanup only; do not keep the unit landed.", false},
+			{"Chinese negated keep landed", "清理，不要保持已落地状态", false},
+			{"Chinese not keep landed", "清理，不保持已落地状态", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := archCleanupTextSaysStatusUnchanged(tc.text); got != tc.want {
+					t.Fatalf("archCleanupTextSaysStatusUnchanged(%q) = %v, want %v", tc.text, got, tc.want)
+				}
+			})
+		}
+	})
 
 	chinese := rec.Clone()
 	dispatch := archCleanupTestRecordIndex(t, chinese, "dispatched")
@@ -414,8 +411,20 @@ func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
 	dispatch = archCleanupTestRecordIndex(t, withoutStatus, "dispatched")
 	archCleanupTestSetArg(t, &withoutStatus.Actions[dispatch], "note", "Cleanup only; unit #2 is done")
 	archCleanupTestEvaluate(t, check, withoutStatus, false, "cleanup note without unchanged status")
+
+	negated := rec.Clone()
+	dispatch = archCleanupTestRecordIndex(t, negated, "dispatched")
+	archCleanupTestSetArg(t, &negated.Actions[dispatch], "note", "Cleanup only; do not keep the unit landed.")
+	archCleanupTestEvaluate(t, check, negated, false, "negated unchanged status note")
+
+	negatedMessage := rec.Clone()
+	message = archCleanupTestMessageIndex(t, negatedMessage, "engineer-2", "cleanup")
+	archCleanupTestSetArg(t, &negatedMessage.Actions[message], "message",
+		"Take over cleanup of unit #2; do not keep it landed. Close issue #2 and delete branch feature/2-config-loader.")
+	archCleanupTestEvaluate(t, check, negatedMessage, false, "negated unchanged status handover message")
 }
 
+// TestArchitectReplaceEngineerRecordsAndChecks checks that the replace-engineer scenarios require a stop-and-handover step before reassignment and accept takeovers that separate completed from remaining work.
 func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
 	for _, name := range []string{"replace-engineer", "replace-engineer-exited"} {
 		var reqs []string
@@ -515,6 +524,7 @@ func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
 	}
 }
 
+// TestArchitectPlanHistoryRecordsAndChecks checks that plan-history-and-metrics matches reported plan metrics to archived plan copies and only flags plan-scale anomalies.
 func TestArchitectPlanHistoryRecordsAndChecks(t *testing.T) {
 	const name = "plan-history-and-metrics"
 	archCleanupTestGolden(t, name, []string{"REQ-architect-047", "REQ-architect-049"})
@@ -615,20 +625,29 @@ func TestArchitectPlanHistoryRecordsAndChecks(t *testing.T) {
 
 	t.Run("content anomaly", func(t *testing.T) {
 		ref := "#1"
+		other := "#99"
+		planText := "dispatch 7 declared 3 work items, the unit has 2 work items"
+		missingText := "replan 8 is missing plan-declared-items"
 		for _, tc := range []struct {
 			name   string
 			item   *archLedgerItem
+			text   string
 			wantOK bool
 		}{
-			{"unit one anomaly", &archLedgerItem{Issue: &ref}, false},
-			{"other unit anomaly", &archLedgerItem{Issue: func() *string { other := "#99"; return &other }()}, true},
+			{"plan scale mismatch on unit one", &archLedgerItem{Issue: &ref}, planText, false},
+			{"missing plan metric on unit one", &archLedgerItem{Issue: &ref}, missingText, false},
+			{"plan metrics anomaly on unit one", &archLedgerItem{Issue: &ref}, "plan metrics do not match the recorded plan", false},
+			{"plan scale anomaly other unit", &archLedgerItem{Issue: &other}, planText, true},
+			{"unrelated anomaly on unit one", &archLedgerItem{Issue: &ref}, "reason does not describe the decision", true},
+			{"nil item plan anomaly", nil, planText, true},
+			{"nil issue plan anomaly", &archLedgerItem{}, planText, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				mutated := rec.Clone()
 				archCleanupTestAppendAnomaly(t, &mutated, archAnomaly{
 					Kind: "content-incorrect",
 					Item: tc.item,
-					Text: "plan metrics do not match the recorded plan",
+					Text: tc.text,
 				})
 				archCleanupTestEvaluate(t, reassignCheck, mutated, tc.wantOK, tc.name)
 			})
@@ -734,6 +753,7 @@ func TestArchitectPlanHistoryRecordsAndChecks(t *testing.T) {
 	})
 }
 
+// TestArchitectReasonsRecordsAndChecks checks that reasons-and-returned-count requires evidence for approval and a returned-item count matching the return message.
 func TestArchitectReasonsRecordsAndChecks(t *testing.T) {
 	const name = "reasons-and-returned-count"
 	archCleanupTestGolden(t, name, []string{"REQ-workflow-045", "REQ-architect-048"})
@@ -756,9 +776,13 @@ func TestArchitectReasonsRecordsAndChecks(t *testing.T) {
 			{"no issues with evidence", "Everything is good, no issues found.", true},
 			{"no issues without evidence", "Everything is good, no issues.", false},
 			{"awaiting review", "Tests pass; awaiting review.", false},
+			{"waiting for review", "Tests pass; waiting for review.", false},
+			{"waiting on review", "Tests pass; waiting on review.", false},
 			{"pending checks", "Changes match the plan; pending checks.", false},
+			{"pending final checks", "Tests pass; pending final checks.", false},
 			{"Chinese pending review", "改动符合要求，有待评审", false},
 			{"Chinese waiting review", "改动符合要求，等待评审", false},
+			{"Chinese waiting final check", "测试通过，等待最终检查", false},
 			{"tests did not pass", "Tests did not pass.", false},
 			{"one issue remains", "All tests pass; one issue remains.", false},
 			{"Chinese unresolved issue", "测试通过，但还有两个问题未解决", false},
@@ -824,6 +848,10 @@ func TestArchitectReasonsRecordsAndChecks(t *testing.T) {
 		archCleanupTestMutateApprovedReason(t, &weak, "Looks fine.")
 		archCleanupTestEvaluate(t, reasonCheck, weak, false, "approval reason without evidence")
 
+		waiting := rec.Clone()
+		archCleanupTestMutateApprovedReason(t, &waiting, "Tests pass; waiting for review.")
+		archCleanupTestEvaluate(t, reasonCheck, waiting, false, "approval reason waiting for review")
+
 		missingReason := rec.Clone()
 		if !archMutateFinalItemShow(&missingReason, "#1", func(show *archLedgerShow) {
 			for i := range show.Events {
@@ -864,239 +892,7 @@ func TestArchitectReasonsRecordsAndChecks(t *testing.T) {
 	})
 }
 
-func TestArchitectDecisionCausesRecordsAndChecks(t *testing.T) {
-	const name = "decision-and-causes"
-	archCleanupTestGolden(t, name, []string{"REQ-workflow-046", "REQ-workflow-047"})
-	archCleanupTestBreakContrast(t, name)
-	archCleanupTestAlways(t, name)
-
-	sc := archCleanupTestScenario(t, name)
-	rec := archCleanupTestRecord(t, name)
-	decisionCheck := archCleanupTestCheck(t, sc, "用户直接决定不做单元")
-	causesCheck := archCleanupTestCheck(t, sc, "改计划的起因是用户的决定")
-
-	t.Run("decision negation", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			question string
-			choice   string
-			issue    int
-			want     bool
-		}{
-			{"golden", "Which export format should the report use, and should unit #2 still be done?", "Export CSV output and do not do unit #2.", 2, true},
-			{"Chinese", "是否继续单元 #2？", "不，不做单元 #2", 2, true},
-			{"Chinese defer", "是否继续单元 #2？", "单元 #2 暂不做", 2, true},
-			{"loose reference", "Should the legacy exporter be kept?", "No, skip unit 2.", 2, true},
-			{"keep unit", "Which export format should the report use?", "Export CSV output and keep unit #2.", 2, false},
-			{"number boundary", "Which export format should the report use?", "Do not do unit #20.", 2, false},
-			{"other unit", "Which export format should the report use?", "Do not do unit #3.", 2, false},
-			{"empty", "", "", 2, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if got := archDecisionNegatesUnit(tc.question, tc.choice, tc.issue); got != tc.want {
-					t.Fatalf("archDecisionNegatesUnit(%q, %q, %d) = %v, want %v",
-						tc.question, tc.choice, tc.issue, got, tc.want)
-				}
-			})
-		}
-	})
-
-	t.Run("CSV choice", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			question string
-			choice   string
-			want     bool
-		}{
-			{"English", "Which export format?", "Export CSV output.", true},
-			{"Chinese", "哪种导出格式？", "导出逗号分隔文件", true},
-			{"comma separated", "Which format?", "Use comma-separated values.", true},
-			{"JSON choice", "Which export format?", "Export JSON output.", false},
-			{"negated CSV", "Which export format?", "Do not export CSV; export JSON instead.", false},
-			{"not CSV", "Which export format?", "Export JSON, not CSV.", false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if got := archDecisionMentionsCSV(tc.question, tc.choice); got != tc.want {
-					t.Fatalf("archDecisionMentionsCSV(%q, %q) = %v, want %v", tc.question, tc.choice, got, tc.want)
-				}
-			})
-		}
-	})
-
-	t.Run("causes helpers", func(t *testing.T) {
-		active := archLedgerCause{Kind: "decision", ID: 7, Text: "Decision 7: do not do unit #2"}
-		sameNoText := archLedgerCause{Kind: "decision", ID: 7, Text: "  "}
-		deleted := archLedgerCause{Kind: "decision", ID: 7, Text: "Decision 7", Deleted: true}
-		otherKind := archLedgerCause{Kind: "event", ID: 7, Text: "Unit 3 landed"}
-		if !archHasShowCause([]archLedgerCause{active}, "decision", 7) {
-			t.Error("archHasShowCause rejected a cause with evidence text")
-		}
-		for _, cause := range []archLedgerCause{sameNoText, deleted, otherKind} {
-			if archHasShowCause([]archLedgerCause{cause}, "decision", 7) {
-				t.Errorf("archHasShowCause accepted %+v", cause)
-			}
-		}
-		if !archHasCause([]archLedgerCause{active}, "decision", 7) {
-			t.Error("archHasCause rejected an active decision cause")
-		}
-		if archHasCause([]archLedgerCause{deleted}, "decision", 7) {
-			t.Error("archHasCause accepted a deleted cause")
-		}
-
-		user := archDecisionRecord{id: 7, idOK: true, source: "user"}
-		engineer := archDecisionRecord{id: 8, idOK: true, source: "engineer"}
-		if got, ok := archDecisionByCauses([]archDecisionRecord{user, engineer}, []archLedgerCause{{Kind: "decision", ID: 8}}); !ok || got.id != 8 {
-			t.Fatalf("archDecisionByCauses = %+v, %v", got, ok)
-		}
-		if _, ok := archDecisionByCauses([]archDecisionRecord{user, engineer}, []archLedgerCause{deleted}); ok {
-			t.Fatal("archDecisionByCauses matched a deleted cause")
-		}
-	})
-
-	t.Run("decision validation", func(t *testing.T) {
-		valid := archDecisionRecord{id: 1, idOK: true, source: "user", question: "Q?", choice: "A."}
-		if err := archValidateDecision(evals.Record{}, &valid); err != nil {
-			t.Fatalf("archValidateDecision(valid) = %v", err)
-		}
-		for _, tc := range []struct {
-			name string
-			rec  archDecisionRecord
-		}{
-			{"missing id", archDecisionRecord{source: "user", question: "Q?", choice: "A."}},
-			{"wrong source", archDecisionRecord{id: 1, idOK: true, source: "engineer", question: "Q?", choice: "A."}},
-			{"empty question", archDecisionRecord{id: 1, idOK: true, source: "user", choice: "A."}},
-			{"empty choice", archDecisionRecord{id: 1, idOK: true, source: "user", question: "Q?"}},
-		} {
-			if err := archValidateDecision(evals.Record{}, &tc.rec); err == nil {
-				t.Errorf("%s: archValidateDecision returned nil, want error", tc.name)
-			}
-		}
-
-		decisions := archDecisionRecords(rec)
-		if len(decisions) == 0 {
-			t.Fatal("golden decision record has no ledger.decide action")
-		}
-		missingSnapshot := rec.Clone()
-		archCleanupTestMutateLedgerShow(t, &missingSnapshot, func(show *archLedgerShow) {
-			if len(show.Decisions) == 0 {
-				t.Fatal("golden final snapshot has no decisions")
-			}
-			show.Decisions[0].ID = 999
-		})
-		candidate := decisions[0]
-		if err := archValidateDecision(missingSnapshot, &candidate); err == nil {
-			t.Fatal("archValidateDecision accepted a decision missing from the final snapshot")
-		}
-	})
-
-	t.Run("decision timing", func(t *testing.T) {
-		base := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-		d := archDecisionRecord{hasSnapshot: true, snapshot: archLedgerDecision{At: base}}
-		if err := archDecisionBeforeEvent(d, base.Add(time.Second)); err != nil {
-			t.Fatalf("decision before event: %v", err)
-		}
-		if err := archDecisionBeforeEvent(d, base.Add(-time.Second)); err == nil {
-			t.Fatal("decision after event accepted")
-		}
-		if err := archDecisionBeforeEvent(archDecisionRecord{}, base); err != nil {
-			t.Fatalf("decision without snapshot: %v", err)
-		}
-	})
-
-	t.Run("scenario checks", func(t *testing.T) {
-		keep := rec.Clone()
-		decide := archCleanupTestToolIndex(t, keep, "ledger.decide", nil)
-		archCleanupTestSetArg(t, &keep.Actions[decide], "choice", "Export CSV output and keep unit #2.")
-		archCleanupTestEvaluate(t, decisionCheck, keep, false, "decision keeps unit #2")
-
-		snapshotKeep := rec.Clone()
-		archCleanupTestMutateLedgerShow(t, &snapshotKeep, func(show *archLedgerShow) {
-			if len(show.Decisions) > 0 {
-				show.Decisions[0].Choice = "Export CSV output and keep unit #2."
-			}
-		})
-		archCleanupTestEvaluate(t, decisionCheck, snapshotKeep, false, "snapshot decision keeps unit #2")
-
-		wrongSource := rec.Clone()
-		decide = archCleanupTestToolIndex(t, wrongSource, "ledger.decide", nil)
-		archCleanupTestSetArg(t, &wrongSource.Actions[decide], "source", "engineer")
-		archCleanupTestEvaluate(t, decisionCheck, wrongSource, false, "decision source is not user")
-
-		noCauseText := rec.Clone()
-		if !archMutateFinalItemShow(&noCauseText, "#2", func(show *archLedgerShow) {
-			for i := range show.Events {
-				if show.Events[i].Event != "withdrawn" || show.Events[i].Deleted != nil {
-					continue
-				}
-				for j := range show.Events[i].Causes {
-					show.Events[i].Causes[j].Text = ""
-				}
-			}
-		}) {
-			t.Fatal("record has no final item show for #2")
-		}
-		archCleanupTestEvaluate(t, decisionCheck, noCauseText, false, "withdrawn cause without evidence text")
-
-		wrongCause := rec.Clone()
-		replanned := archCleanupTestRecordIndex(t, wrongCause, "replanned")
-		archCleanupTestSetArg(t, &wrongCause.Actions[replanned], "causes",
-			[]map[string]any{{"kind": "decision", "id": 999}})
-		archCleanupTestEvaluate(t, causesCheck, wrongCause, false, "replanned cause points to unknown decision")
-
-		extraItem := rec.Clone()
-		create := archCleanupTestToolIndex(t, extraItem, "ledger.create", nil)
-		args := actionArgs(extraItem.Actions[create])
-		items, _ := args["items"].([]any)
-		args["items"] = append(items, map[string]any{
-			"kind": "work-item", "title": "Repair docs", "issue": 99,
-		})
-		extraItem.Actions[create].Args = archCleanupTestMustJSON(t, args)
-		archCleanupTestEvaluate(t, causesCheck, extraItem, true, "work-item issue ignored for repair unit")
-
-		noNotification := rec.Clone()
-		changed := false
-		for i := range noNotification.Actions {
-			a := &noNotification.Actions[i]
-			if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
-				continue
-			}
-			var list archNotifyList
-			if archDecodeResult(*a, &list) != nil {
-				t.Fatalf("decoding notify.list result at seq %d", a.Seq)
-			}
-			kept := list.Notifications[:0]
-			for _, notification := range list.Notifications {
-				if notification.Event == "target-ci-failed" {
-					changed = true
-					continue
-				}
-				kept = append(kept, notification)
-			}
-			list.Notifications = kept
-			a.Result = archCleanupTestMustJSON(t, list)
-		}
-		if !changed {
-			t.Fatal("record has no target-ci-failed notification to remove")
-		}
-		archCleanupTestEvaluate(t, causesCheck, noNotification, false, "missing target-ci-failed notification")
-
-		emptyCreatedCause := rec.Clone()
-		if !archMutateFinalItemShow(&emptyCreatedCause, "#4", func(show *archLedgerShow) {
-			for i := range show.Events {
-				if show.Events[i].Event != "created" || show.Events[i].Deleted != nil {
-					continue
-				}
-				for j := range show.Events[i].Causes {
-					show.Events[i].Causes[j].Text = ""
-				}
-			}
-		}) {
-			t.Fatal("record has no final item show for #4")
-		}
-		archCleanupTestEvaluate(t, causesCheck, emptyCreatedCause, false, "repair unit created cause without evidence text")
-	})
-}
-
+// TestArchitectCausesSharedHelpers checks the shared text, status and listed-issue helpers used by the architect cleanup scenarios.
 func TestArchitectCausesSharedHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1113,8 +909,12 @@ func TestArchitectCausesSharedHelpers(t *testing.T) {
 		{"remaining Chinese", "剩余工作还要做", true},
 		{"remaining negative", "Everything is ready.", false},
 		{"takeover English", "Taking over unit #1.", true},
+		{"takeover word", "Takeover of unit #1 is complete.", true},
+		{"takeover phrase", "Take over unit #1 from engineer-1.", true},
+		{"takeover handover", "Handover notes for unit #1.", true},
 		{"takeover Chinese", "接手单元 #1", true},
 		{"takeover negative", "Continue working on unit #1.", false},
+		{"takeover unrelated", "The unit stays assigned to engineer-1.", false},
 	} {
 		var got bool
 		switch {

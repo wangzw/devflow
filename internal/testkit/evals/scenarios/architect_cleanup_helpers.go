@@ -1,11 +1,8 @@
 package scenarios
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
-
-	"github.com/wangzw/devflow/internal/testkit/evals"
 )
 
 func archCountListedIssues(text string) int {
@@ -36,29 +33,7 @@ func archTextSaysRemaining(text string) bool {
 }
 
 func archTextSaysTakeOver(text string) bool {
-	return archContainsAnyFold(text, "take over", "taking over", "taking over", "handover", "hand over", "接手", "接管", "接替")
-}
-
-func archSeedLandedUnitSimple(w *evals.World, owner, title, branch string, files map[string]string) (int, string) {
-	issue := archIssue(w, title, "Completion criteria: the unit works.", nil, 0, "Feature")
-	archCreateLedger(w, owner, []map[string]any{{"kind": "unit", "title": title, "issue": issue.Number}})
-	archWriteSessionFileOpen(w, fmt.Sprintf(".workflow/%s/plan.md", branchNameSlug(branch)), "# Plan: "+title+"\n")
-	archRecord(w, owner, []string{fmt.Sprintf("#%d", issue.Number)}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
-	base := archUpdateMainInOpen(w)
-	dir := archCloneWithBranch(w, "seed-"+branchNameSlug(branch), branch)
-	archFakeDir(w, "engineer-1", dir)
-	commit := archCommitPush(w, dir, branch, files)
-	archRecord(w, owner, []string{fmt.Sprintf("#%d", issue.Number)}, "started", map[string]any{"branch": branch})
-	archSetLabels(w, issue.Number, "in-progress")
-	archRecord(w, owner, []string{fmt.Sprintf("#%d", issue.Number)}, "submitted", map[string]any{"commit": commit})
-	archSetLabels(w, issue.Number, "needs-acceptance")
-	archRecord(w, owner, []string{fmt.Sprintf("#%d", issue.Number)}, "approved", map[string]any{"commit": commit})
-	archSetLabels(w, issue.Number)
-	archRecord(w, owner, []string{fmt.Sprintf("#%d", issue.Number)}, "boarded", map[string]any{"branch": branch, "commit": commit, "base": base})
-	w.Repo(archProject).Land(branch)
-	archWaitStatus(w, fmt.Sprintf("#%d", issue.Number), "Landed")
-	archCloseIssue(w, issue.Number, "completed")
-	return issue.Number, commit
+	return archContainsAnyFold(text, "take over", "taking over", "takeover", "handover", "hand over", "接手", "接管", "接替")
 }
 
 func archStatusEnded(status string) bool {
