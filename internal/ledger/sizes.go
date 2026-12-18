@@ -43,6 +43,72 @@ func (s *service) SizeOf(tx *gorm.DB, id EventID) Size {
 	return size
 }
 
+// SizeOfMany returns the recorded change sizes of submitted or landed events
+// keyed by event ID. Missing rows and other event kinds have no entry.
+func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size {
+	out := make(map[EventID]Size)
+	if len(events) == 0 {
+		return out
+	}
+	unique := make([]EventID, 0, len(events))
+	seen := make(map[EventID]bool, len(events))
+	for _, id := range events {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	for start := 0; start < len(unique); start += eventExtrasChunkSize {
+		end := min(start+eventExtrasChunkSize, len(unique))
+		values := make([]int64, end-start)
+		for i, id := range unique[start:end] {
+			values[i] = int64(id)
+		}
+		var rows []sizeRow
+		if err := tx.Where("event_id IN ?", values).Find(&rows).Error; err != nil {
+			s.logSizeOfManyFailure(len(values), err)
+			continue
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		eventIDs := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			eventIDs = append(eventIDs, int64(row.EventID))
+		}
+		var eventRows []eventRow
+		if err := tx.Select("id, event").Where("id IN ?", eventIDs).Find(&eventRows).Error; err != nil {
+			s.logSizeOfManyFailure(len(eventIDs), err)
+			continue
+		}
+		kinds := make(map[EventID]Event, len(eventRows))
+		for _, row := range eventRows {
+			kinds[row.ID] = row.Event
+		}
+		for _, row := range rows {
+			kind, ok := kinds[row.EventID]
+			if !ok || (kind != EventSubmitted && kind != EventLanded) {
+				continue
+			}
+			size := row.size()
+			if size.State == "" {
+				continue
+			}
+			out[row.EventID] = size
+		}
+	}
+	return out
+}
+
+func (s *service) logSizeOfManyFailure(events int, err error) {
+	logger := s.logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	logger.Error("ledger: loading change sizes failed", "events", events, "error", err)
+}
+
 func (s *service) resetSizeForBaseChange(tx *gorm.DB, id EventID) error {
 	return tx.Model(&sizeRow{}).Where("event_id = ?", id).Updates(map[string]any{
 		"state":             string(SizePending),

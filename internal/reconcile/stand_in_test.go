@@ -113,6 +113,8 @@ type ledgerStandInCall struct {
 	After      int64
 	Limit      int
 	Events     []ledger.Event
+	EventIDs   []ledger.EventID
+	AfterEvent ledger.EventID
 }
 
 func (f *fakeLedger) failure(method string) error {
@@ -417,6 +419,84 @@ func (f *fakeLedger) EventsSince(tx *gorm.DB, project external.ProjectID, events
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeLedger) ContentSnapshot(tx *gorm.DB, project external.ProjectID, after ledger.EventID) ([]ledger.Item, map[ledger.ItemID][]ledger.EventRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "ContentSnapshot", Tx: tx, Project: project, AfterEvent: after})
+	if err := f.failure("ContentSnapshot"); err != nil {
+		return nil, nil, err
+	}
+	return f.contentSnapshotLocked(project, after, nil)
+}
+
+func (f *fakeLedger) contentSnapshotLocked(project external.ProjectID, after ledger.EventID, deleted map[ledger.EventID]bool) ([]ledger.Item, map[ledger.ItemID][]ledger.EventRecord, error) {
+	ids := make([]ledger.ItemID, 0, len(f.items))
+	for id, item := range f.items {
+		if item.Project == project {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	items := make([]ledger.Item, 0)
+	byItem := make(map[ledger.ItemID][]ledger.EventRecord)
+	for _, id := range ids {
+		events := make([]ledger.EventRecord, 0, len(f.events[id]))
+		candidate := false
+		for _, event := range f.events[id] {
+			if deleted[event.ID] {
+				continue
+			}
+			events = append(events, event)
+			if event.ID > after {
+				candidate = true
+			}
+		}
+		if !candidate {
+			continue
+		}
+		items = append(items, f.items[id])
+		byItem[id] = events
+	}
+	return items, byItem, nil
+}
+
+func (f *fakeLedger) WorkItemCounts(tx *gorm.DB, parents []ledger.ItemID) (map[ledger.ItemID]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "WorkItemCounts", Tx: tx, Items: slices.Clone(parents)})
+	if err := f.failure("WorkItemCounts"); err != nil {
+		return nil, err
+	}
+	wanted := make(map[ledger.ItemID]bool, len(parents))
+	for _, id := range parents {
+		wanted[id] = true
+	}
+	out := make(map[ledger.ItemID]int)
+	for _, item := range f.items {
+		if item.Kind != ledger.KindWorkItem || item.Parent == 0 || item.Status == ledger.EventWithdrawn || !wanted[item.Parent] {
+			continue
+		}
+		out[item.Parent]++
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) map[ledger.EventID]ledger.Size {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "SizeOfMany", Tx: tx, EventIDs: slices.Clone(events)})
+	out := make(map[ledger.EventID]ledger.Size)
+	for _, id := range events {
+		if _, seen := out[id]; seen {
+			continue
+		}
+		if size := f.sizes[id]; size.State != "" {
+			out[id] = size
+		}
+	}
+	return out
 }
 
 func (f *fakeLedger) Dependencies(tx *gorm.DB, id ledger.ItemID) ([]ledger.Dependency, error) {

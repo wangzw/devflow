@@ -684,6 +684,9 @@ type Blocking struct {
 | `Origins(tx, []ItemID) map[ItemID]DefectOrigin` | 一次读多个单元的引入于，没有登记的不在结果里 |
 | `Traces(tx, []ItemID) map[ItemID][]OriginTrace` | 一次读多个单元已经写入的代码追溯，按落地的次序 |
 | `OriginsFrom(tx) ItemID` | 缺陷来源从哪个条目编号之后算起，见[代码追溯](#代码追溯) |
+| `SizeOfMany(tx, []EventID) map[EventID]Size` | 一批送审或落地事件的改动规模；没有规模行或事件种类不符的不出现，查询失败记日志 |
+| `ContentSnapshot(tx, ProjectID, after EventID) ([]Item, map[ItemID][]EventRecord)` | 项目里至少有一件编号大于 `after` 的未删除事件的条目，连同这些条目的全部未删除事件；条目按编号排列、带按事件得出的状态，事件按 `Events` 的次序排列 |
+| `WorkItemCounts(tx, []ItemID) map[ItemID]int` | 按父条目编号统计当前状态不是 withdrawn 的工作项个数，没有这类工作项的父条目不出现 |
 | `Corrections(tx, ProjectID, since) int` | 项目里 `since` 之后更正过几次 |
 | `LastRecorded(tx, SessionID) time.Time` | 会话最近一次登记或修改账的时刻，登记和结束等待记录也算；服务结束的等待记录不算在任何会话名下 |
 | `AgentLinks(tx, LinkFilter) []AgentLink` | agent 归属，按编号排列 |

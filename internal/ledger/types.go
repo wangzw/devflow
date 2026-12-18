@@ -361,6 +361,16 @@ type Service interface {
 	// or after since, ordered by item ID and, within an item, in the order
 	// Events returns them. An empty events selects every kind.
 	EventsSince(tx *gorm.DB, project external.ProjectID, events []Event, since time.Time) ([]EventRecord, error)
+	// ContentSnapshot returns the project items that have a non-deleted event
+	// with ID greater than after, ordered by ID, together with all non-deleted
+	// events of those items keyed by item ID in Events order. Each item has
+	// its status derived from those events. Both results are empty when no
+	// item has such an event.
+	ContentSnapshot(tx *gorm.DB, project external.ProjectID, after EventID) ([]Item, map[ItemID][]EventRecord, error)
+	// WorkItemCounts returns, for each requested parent ID, the number of work
+	// items whose parent is that ID and whose current status is not withdrawn.
+	// Parents without such work items have no entry.
+	WorkItemCounts(tx *gorm.DB, parents []ItemID) (map[ItemID]int, error)
 	// Dependencies returns all dependencies of an item and whether each is met.
 	Dependencies(tx *gorm.DB, id ItemID) ([]Dependency, error)
 	// StepMet reports whether all dependencies gating step are met; no
@@ -426,6 +436,10 @@ type Service interface {
 	// missing row, another event kind or a query failure gives the zero Size; a
 	// query failure is logged.
 	SizeOf(tx *gorm.DB, event EventID) Size
+	// SizeOfMany returns the recorded change sizes of the given submitted or
+	// landed events. Events without a size row or of another kind have no
+	// entry; a query failure is logged and the affected events have no entry.
+	SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size
 	// LastRecorded returns the last time the session recorded or modified the
 	// ledger, including starting or ending a wait. A wait ended by the service
 	// counts under no session. It returns the zero time and a nil error when

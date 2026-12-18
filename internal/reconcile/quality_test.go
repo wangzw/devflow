@@ -49,6 +49,16 @@ func (q *qualityLedger) EventsSince(tx *gorm.DB, project external.ProjectID, eve
 	return out, nil
 }
 
+func (q *qualityLedger) ContentSnapshot(tx *gorm.DB, project external.ProjectID, after ledger.EventID) ([]ledger.Item, map[ledger.ItemID][]ledger.EventRecord, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.calls = append(q.calls, ledgerStandInCall{Method: "ContentSnapshot", Tx: tx, Project: project, AfterEvent: after})
+	if err := q.failure("ContentSnapshot"); err != nil {
+		return nil, nil, err
+	}
+	return q.contentSnapshotLocked(project, after, q.deleted)
+}
+
 func (q *qualityLedger) Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) int {
 	q.correctionCalls = append(q.correctionCalls, qualityCorrectionCall{tx: tx, project: project, since: since})
 	count := 0
@@ -226,11 +236,14 @@ func TestContentQualityZeroValues(t *testing.T) {
 		f.putEvents(10, ledger.EventRecord{ID: 10, Event: ledger.EventCreated, By: 1, At: since})
 		got := f.quality(t, 1, since)
 		qualityWant(t, "empty content section", got, Quality{})
-		if n := f.callCount("List"); n != 1 {
-			t.Errorf("List calls with empty content = %d, want 1", n)
+		snapshots := f.methods("ContentSnapshot")
+		if len(snapshots) != 1 || snapshots[0].Tx != f.db || snapshots[0].Project != 1 || snapshots[0].AfterEvent != 5 {
+			t.Errorf("ContentSnapshot calls with empty content = %+v, want one on caller transaction for project 1 after 5", snapshots)
 		}
-		if n := f.callCount("EventsSince"); n != 1 {
-			t.Errorf("EventsSince calls with empty content = %d, want 1", n)
+		for _, method := range []string{"List", "EventsSince", "SizeOf", "SizeOfMany", "WorkItemCounts"} {
+			if n := f.callCount(method); n != 0 {
+				t.Errorf("%s calls with empty content = %d, want 0", method, n)
+			}
 		}
 	})
 }
@@ -977,28 +990,35 @@ func TestContentQualityReadErrors(t *testing.T) {
 		return f
 	}
 
-	t.Run("list failure", func(t *testing.T) {
+	t.Run("snapshot failure", func(t *testing.T) {
 		t.Parallel()
 		f := newReady(t)
-		sentinel := errors.New("list failed")
-		f.led.failOn("List", sentinel)
+		sentinel := errors.New("snapshot failed")
+		f.led.failOn("ContentSnapshot", sentinel)
 		got, err := f.svc.ContentQuality(f.db, 1, since)
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("ContentQuality error = %v, want %v", err, sentinel)
 		}
-		qualityWant(t, "list failure", got, Quality{})
+		qualityWant(t, "snapshot failure", got, Quality{})
 	})
 
-	t.Run("events failure", func(t *testing.T) {
+	t.Run("work item counts failure", func(t *testing.T) {
 		t.Parallel()
-		f := newReady(t)
-		sentinel := errors.New("events failed")
-		f.led.failOn("EventsSince", sentinel)
+		f := newQualityFixture(t, now)
+		f.setRules(&rules.Rules{Content: []rules.Content{}})
+		f.setBaseline(t, 0)
+		f.putItem(ledger.Item{ID: 10, Kind: ledger.KindUnit, Status: ledger.EventDispatched})
+		f.putEvents(10, ledger.EventRecord{
+			ID: 10, Event: ledger.EventDispatched, By: 1,
+			Metrics: map[string]float64{"plan-declared-items": 1}, At: since,
+		})
+		sentinel := errors.New("work items failed")
+		f.led.failOn("WorkItemCounts", sentinel)
 		got, err := f.svc.ContentQuality(f.db, 1, since)
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("ContentQuality error = %v, want %v", err, sentinel)
 		}
-		qualityWant(t, "events failure", got, Quality{})
+		qualityWant(t, "work item counts failure", got, Quality{})
 	})
 
 	t.Run("baseline failure", func(t *testing.T) {
@@ -1045,27 +1065,25 @@ func TestContentQualityReadsInCallerTransaction(t *testing.T) {
 	}
 	qualityWant(t, "transaction", got, Quality{Required: 2, Corrected: 1})
 
-	lists := f.methods("List")
-	if len(lists) != 1 || lists[0].Tx != txSeen || lists[0].Filter.Project != 1 {
-		t.Errorf("List calls = %+v, want one on caller transaction for project 1", lists)
+	snapshots := f.methods("ContentSnapshot")
+	if len(snapshots) != 1 || snapshots[0].Tx != txSeen || snapshots[0].Project != 1 || snapshots[0].AfterEvent != 1 {
+		t.Errorf("ContentSnapshot calls = %+v, want one on caller transaction for project 1 after 1", snapshots)
 	}
-	events := f.methods("EventsSince")
-	if len(events) != 1 || events[0].Tx != txSeen || events[0].Project != 1 || len(events[0].Events) != 0 || !events[0].Since.IsZero() {
-		t.Errorf("EventsSince calls = %+v, want one all-history call on caller transaction", events)
+	for _, method := range []string{"List", "EventsSince", "SizeOf"} {
+		if calls := f.methods(method); len(calls) != 0 {
+			t.Errorf("%s calls = %+v, want none", method, calls)
+		}
 	}
-	sizes := f.methods("SizeOf")
-	if len(sizes) != 2 {
-		t.Fatalf("SizeOf calls = %d, want 2: %+v", len(sizes), sizes)
+	sizes := f.methods("SizeOfMany")
+	if len(sizes) != 1 || sizes[0].Tx != txSeen {
+		t.Fatalf("SizeOfMany calls = %+v, want one on caller transaction", sizes)
 	}
 	seenEvents := map[ledger.EventID]bool{}
-	for _, call := range sizes {
-		if call.Tx != txSeen {
-			t.Errorf("SizeOf call %+v did not use caller transaction", call)
-		}
-		seenEvents[call.EventID] = true
+	for _, event := range sizes[0].EventIDs {
+		seenEvents[event] = true
 	}
-	if !seenEvents[10] || !seenEvents[11] {
-		t.Errorf("SizeOf event IDs = %v, want 10 and 11", seenEvents)
+	if len(sizes[0].EventIDs) != 2 || !seenEvents[10] || !seenEvents[11] {
+		t.Errorf("SizeOfMany event IDs = %v, want 10 and 11", sizes[0].EventIDs)
 	}
 	if len(f.ql.correctionCalls) != 1 {
 		t.Fatalf("Corrections calls = %d, want 1", len(f.ql.correctionCalls))

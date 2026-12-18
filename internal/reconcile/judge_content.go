@@ -33,13 +33,14 @@ type contentFinding struct {
 }
 
 type contentCheckInput struct {
-	Items    []ledger.Item
-	Events   map[ledger.ItemID][]ledger.EventRecord
-	Sizes    map[ledger.EventID]ledger.Size
-	Content  []rules.Content
-	Baseline ledger.EventID
-	Scope    map[ledger.ItemID]bool
-	Describe func(ledger.ItemID) string
+	Items          []ledger.Item
+	Events         map[ledger.ItemID][]ledger.EventRecord
+	Sizes          map[ledger.EventID]ledger.Size
+	Content        []rules.Content
+	Baseline       ledger.EventID
+	Scope          map[ledger.ItemID]bool
+	Describe       func(ledger.ItemID) string
+	WorkItemCounts map[ledger.ItemID]int // precomputed non-withdrawn counts by unit ID
 }
 
 func judgeContent(in judgeInput) judgement {
@@ -87,12 +88,17 @@ func judgeContentFindings(in contentCheckInput) []contentFinding {
 		return nil
 	}
 	items := make(map[ledger.ItemID]ledger.Item, len(in.Items))
-	workItems := make(map[ledger.ItemID]int)
+	workItems := in.WorkItemCounts
+	if workItems == nil {
+		workItems = make(map[ledger.ItemID]int)
+		for _, it := range in.Items {
+			if it.Kind == ledger.KindWorkItem && it.Parent != 0 && it.Status != ledger.EventWithdrawn {
+				workItems[it.Parent]++
+			}
+		}
+	}
 	for _, it := range in.Items {
 		items[it.ID] = it
-		if it.Kind == ledger.KindWorkItem && it.Parent != 0 && it.Status != ledger.EventWithdrawn {
-			workItems[it.Parent]++
-		}
 	}
 	check := func(item ledger.ItemID, event ledger.EventID) bool {
 		if in.Scope != nil && !in.Scope[item] {

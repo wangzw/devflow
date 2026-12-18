@@ -24,24 +24,27 @@ func (s *service) ContentQuality(tx *gorm.DB, project external.ProjectID, since 
 	if !ok {
 		return out, nil
 	}
-	items, err := s.ledger.List(tx, ledger.Filter{Project: project})
+	items, byItem, err := s.ledger.ContentSnapshot(tx, project, baseline)
 	if err != nil {
 		return Quality{}, err
 	}
-	events, err := s.ledger.EventsSince(tx, project, nil, time.Time{})
-	if err != nil {
-		return Quality{}, err
+	if len(items) == 0 {
+		return out, nil
 	}
-	byItem := make(map[ledger.ItemID][]ledger.EventRecord, len(items))
-	for _, event := range events {
-		byItem[event.Item] = append(byItem[event.Item], event)
+	var workItems map[ledger.ItemID]int
+	if parents := contentWorkItemParents(items, byItem, baseline, since); len(parents) > 0 {
+		workItems, err = s.ledger.WorkItemCounts(tx, parents)
+		if err != nil {
+			return Quality{}, err
+		}
 	}
 	findings := judgeContentFindings(contentCheckInput{
-		Items:    items,
-		Events:   byItem,
-		Sizes:    s.contentQualitySizes(tx, items, byItem, baseline, since),
-		Content:  r.Content,
-		Baseline: baseline,
+		Items:          items,
+		Events:         byItem,
+		Sizes:          s.contentQualitySizes(tx, items, byItem, baseline, since),
+		Content:        r.Content,
+		Baseline:       baseline,
+		WorkItemCounts: workItems,
 	})
 	for _, f := range findings {
 		if f.EventAt.Before(since) {
@@ -58,13 +61,42 @@ func (s *service) ContentQuality(tx *gorm.DB, project external.ProjectID, since 
 	return out, nil
 }
 
-func (s *service) contentQualitySizes(tx *gorm.DB, items []ledger.Item, events map[ledger.ItemID][]ledger.EventRecord, baseline ledger.EventID, since time.Time) map[ledger.EventID]ledger.Size {
-	sizes := make(map[ledger.EventID]ledger.Size)
-	load := func(event ledger.EventID) {
-		size := s.ledger.SizeOf(tx, event)
-		if size.State != "" {
-			sizes[event] = size
+// contentWorkItemParents returns the candidate units whose latest
+// plan-declared-items report is in the quality window.
+func contentWorkItemParents(items []ledger.Item, events map[ledger.ItemID][]ledger.EventRecord, baseline ledger.EventID, since time.Time) []ledger.ItemID {
+	var out []ledger.ItemID
+	for _, item := range items {
+		if item.Kind != ledger.KindUnit {
+			continue
 		}
+		evs := events[item.ID]
+		idx := -1
+		for i, event := range evs {
+			if _, ok := event.Metrics["plan-declared-items"]; ok {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		report := evs[idx]
+		if report.ID <= baseline || report.At.Before(since) {
+			continue
+		}
+		out = append(out, item.ID)
+	}
+	return out
+}
+
+func (s *service) contentQualitySizes(tx *gorm.DB, items []ledger.Item, events map[ledger.ItemID][]ledger.EventRecord, baseline ledger.EventID, since time.Time) map[ledger.EventID]ledger.Size {
+	needed := make([]ledger.EventID, 0)
+	seen := make(map[ledger.EventID]bool)
+	add := func(event ledger.EventID) {
+		if seen[event] {
+			return
+		}
+		seen[event] = true
+		needed = append(needed, event)
 	}
 	for _, item := range items {
 		if item.Kind != ledger.KindUnit {
@@ -94,14 +126,17 @@ func (s *service) contentQualitySizes(tx *gorm.DB, items []ledger.Item, events m
 			switch event.Event {
 			case ledger.EventSubmitted:
 				if event.ID > baseline && !event.At.Before(since) {
-					load(event.ID)
+					add(event.ID)
 				}
 			case ledger.EventLanded:
 				if needLand && i == lastLand {
-					load(event.ID)
+					add(event.ID)
 				}
 			}
 		}
 	}
-	return sizes
+	if len(needed) == 0 {
+		return map[ledger.EventID]ledger.Size{}
+	}
+	return s.ledger.SizeOfMany(tx, needed)
 }

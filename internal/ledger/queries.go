@@ -259,6 +259,128 @@ func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []
 	return queryEventRecords(tx, rows, status)
 }
 
+// ContentSnapshot returns the project items with a non-deleted event whose ID
+// is greater than after, ordered by item ID, with all non-deleted events of
+// those items keyed by item ID. Each item's status is derived from its events.
+func (s *service) ContentSnapshot(tx *gorm.DB, project external.ProjectID, after EventID) ([]Item, map[ItemID][]EventRecord, error) {
+	var itemIDRows []struct {
+		ItemID ItemID `gorm:"column:item_id"`
+	}
+	err := tx.Raw(
+		"SELECT e.item_id FROM events e "+
+			"WHERE e.id > ? AND e.deleted_at IS NULL "+
+			"AND (SELECT i.project_id FROM items i WHERE i.id = e.item_id) = ?",
+		int64(after), project,
+	).Scan(&itemIDRows).Error
+	if err != nil {
+		return nil, nil, fmt.Errorf("ledger: loading content candidate events: %w", err)
+	}
+	if len(itemIDRows) == 0 {
+		return []Item{}, map[ItemID][]EventRecord{}, nil
+	}
+	ids := make([]ItemID, 0, len(itemIDRows))
+	seen := make(map[ItemID]bool, len(itemIDRows))
+	for _, row := range itemIDRows {
+		if seen[row.ItemID] {
+			continue
+		}
+		seen[row.ItemID] = true
+		ids = append(ids, row.ItemID)
+	}
+	slices.Sort(ids)
+
+	itemRows, err := loadItemRows(tx, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	var eventRows []eventRow
+	if err := tx.Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(ids)).
+		Order("item_id ASC, position ASC").Find(&eventRows).Error; err != nil {
+		return nil, nil, fmt.Errorf("ledger: loading item events: %w", err)
+	}
+	byItemRows := make(map[ItemID][]eventRow, len(ids))
+	for _, row := range eventRows {
+		byItemRows[row.ItemID] = append(byItemRows[row.ItemID], row)
+	}
+	acc := newStatusAccumulator(len(ids))
+	status := make(map[EventID]bool, len(eventRows))
+	times := make(map[EventID]time.Time, len(eventRows))
+	for _, row := range eventRows {
+		acc.add(row.ItemID, row.ID, row.Event, row.Branch, loadSessionIDValue(row.Assignee))
+		times[row.ID] = row.At.UTC()
+	}
+	for _, itemEvents := range byItemRows {
+		flags := queryEventStatus(itemEvents)
+		for i, row := range itemEvents {
+			status[row.ID] = flags[i]
+		}
+	}
+	facts := acc.result()
+	records, err := queryEventRecords(tx, eventRows, status)
+	if err != nil {
+		return nil, nil, err
+	}
+	eventsByItem := make(map[ItemID][]EventRecord, len(ids))
+	for _, record := range records {
+		eventsByItem[record.Item] = append(eventsByItem[record.Item], record)
+	}
+	items := make([]Item, 0, len(ids))
+	for _, id := range ids {
+		row, ok := itemRows[id]
+		if !ok {
+			return nil, nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+		}
+		f := facts[id]
+		statusAt := times[f.statusID]
+		d := derived{
+			Status:        f.status,
+			StatusAt:      statusAt,
+			StepStartedAt: statusAt,
+			Ended:         deriveStatusEnded(f.status),
+			Branch:        f.branch,
+			Assignee:      f.assignee,
+			Dispatched:    f.dispatched,
+		}
+		if d.Ended {
+			d.EndedAt = statusAt
+		}
+		items = append(items, itemFromDerived(row, itemRows, d))
+	}
+	return items, eventsByItem, nil
+}
+
+// WorkItemCounts counts non-withdrawn work items for each parent ID.
+func (s *service) WorkItemCounts(tx *gorm.DB, parents []ItemID) (map[ItemID]int, error) {
+	out := make(map[ItemID]int)
+	if len(parents) == 0 {
+		return out, nil
+	}
+	unique := loadUniqueIDs(parents)
+	var rows []itemRow
+	if err := tx.Where("parent IN ? AND kind = ?", loadInt64Items(unique), KindWorkItem).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading work items: %w", err)
+	}
+	if len(rows) == 0 {
+		return out, nil
+	}
+	ids := make([]ItemID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	facts, err := loadStatusFactsQuery(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.Parent == nil || facts[row.ID].status == EventWithdrawn {
+			continue
+		}
+		out[*row.Parent]++
+	}
+	return out, nil
+}
+
 func (s *service) eventsSinceAllKinds(tx *gorm.DB, project external.ProjectID, since time.Time) ([]EventRecord, error) {
 	var rows []eventRow
 	err := tx.Table("events").
