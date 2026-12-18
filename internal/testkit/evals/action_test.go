@@ -50,4 +50,34 @@ func TestJudgeBefore(t *testing.T) {
 			t.Error("action without End reported before an earlier action")
 		}
 	})
+
+	t.Run("same message", func(t *testing.T) {
+		a := Action{Start: base, End: base.Add(time.Second), Message: 3}
+		b := Action{Start: base.Add(2 * time.Second), End: base.Add(3 * time.Second), Message: 3}
+		if Before(a, b) || Before(b, a) {
+			t.Error("actions in the same message reported ordered")
+		}
+	})
+
+	t.Run("different messages", func(t *testing.T) {
+		a := Action{Start: base, End: base.Add(time.Second), Message: 3}
+		b := Action{Start: base.Add(2 * time.Second), End: base.Add(3 * time.Second), Message: 4}
+		if !Before(a, b) {
+			t.Error("actions in different messages not reported a before b")
+		}
+		if Before(b, a) {
+			t.Error("actions in different messages reported b before a")
+		}
+	})
+
+	t.Run("zero message", func(t *testing.T) {
+		a := Action{Start: base, End: base.Add(time.Second)}
+		b := Action{Start: base.Add(2 * time.Second), End: base.Add(3 * time.Second)}
+		if !Before(a, b) {
+			t.Error("actions with zero message not reported a before b")
+		}
+		if Before(b, a) {
+			t.Error("actions with zero message reported b before a")
+		}
+	})
 }

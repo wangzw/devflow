@@ -2,6 +2,8 @@ package evals
 
 import "testing"
 
+// TestRegisterProgram checks that a registered helper program can be looked up
+// and run.
 func TestRegisterProgram(t *testing.T) {
 	const name = "evals-test-helper"
 	want := 7
@@ -16,6 +18,8 @@ func TestRegisterProgram(t *testing.T) {
 	}
 }
 
+// TestRegisterProgramRejectsInvalid checks that an empty helper name or a nil
+// run function panics.
 func TestRegisterProgramRejectsInvalid(t *testing.T) {
 	cases := []struct {
 		name string
@@ -36,6 +40,8 @@ func TestRegisterProgramRejectsInvalid(t *testing.T) {
 	}
 }
 
+// TestRegisterProgramRejectsDuplicate checks that registering the same helper
+// name twice panics.
 func TestRegisterProgramRejectsDuplicate(t *testing.T) {
 	const name = "evals-test-duplicate"
 	registerProgram(name, func() int { return 0 })

@@ -1,6 +1,7 @@
 package evals
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -64,26 +65,80 @@ func TestJudgeMergeAndClone(t *testing.T) {
 	if original.Heads["p"]["main"] != "abc" || original.Local["p"][0] != "task/x" || original.Files["a.md"] != "one" {
 		t.Errorf("original maps mutated: %+v %+v %+v", original.Heads, original.Local, original.Files)
 	}
+
+	clone.Issues["extra"] = []Issue{{Title: "extra"}}
+	delete(clone.Issues, "p")
+	clone.Heads["extra"] = map[string]string{"main": "def"}
+	delete(clone.Heads, "p")
+	clone.Local["extra"] = []string{"task/y"}
+	delete(clone.Local, "p")
+	clone.Files["b.md"] = "two"
+	delete(clone.Files, "a.md")
+
+	if len(original.Issues) != 1 || original.Issues["p"] == nil {
+		t.Errorf("original Issues keys changed: %+v", original.Issues)
+	}
+	if _, ok := original.Issues["extra"]; ok {
+		t.Errorf("original Issues gained extra key: %+v", original.Issues)
+	}
+	if len(original.Heads) != 1 || original.Heads["p"]["main"] != "abc" {
+		t.Errorf("original Heads keys changed: %+v", original.Heads)
+	}
+	if _, ok := original.Heads["extra"]; ok {
+		t.Errorf("original Heads gained extra key: %+v", original.Heads)
+	}
+	if len(original.Local) != 1 || original.Local["p"][0] != "task/x" {
+		t.Errorf("original Local keys changed: %+v", original.Local)
+	}
+	if _, ok := original.Local["extra"]; ok {
+		t.Errorf("original Local gained extra key: %+v", original.Local)
+	}
+	if len(original.Files) != 1 || original.Files["a.md"] != "one" {
+		t.Errorf("original Files keys changed: %+v", original.Files)
+	}
+	if _, ok := original.Files["b.md"]; ok {
+		t.Errorf("original Files gained extra key: %+v", original.Files)
+	}
+	if _, ok := clone.Issues["p"]; ok || len(clone.Issues["extra"]) != 1 {
+		t.Errorf("clone Issues mutations not applied: %+v", clone.Issues)
+	}
+	if _, ok := clone.Heads["p"]; ok || clone.Heads["extra"]["main"] != "def" {
+		t.Errorf("clone Heads mutations not applied: %+v", clone.Heads)
+	}
+	if _, ok := clone.Local["p"]; ok || len(clone.Local["extra"]) != 1 {
+		t.Errorf("clone Local mutations not applied: %+v", clone.Local)
+	}
+	if _, ok := clone.Files["a.md"]; ok || clone.Files["b.md"] != "two" {
+		t.Errorf("clone Files mutations not applied: %+v", clone.Files)
+	}
 }
 
-// TestJudgeMergeStableOrder checks that actions with the same Start keep their
-// input order even when End and Name distinguish them.
+// TestJudgeMergeStableOrder checks that more than twelve actions with the same
+// Start keep their input order.
 func TestJudgeMergeStableOrder(t *testing.T) {
 	base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-	first := Action{Start: base, End: base.Add(2 * time.Second), Name: "second"}
-	second := Action{Start: base, End: base.Add(time.Second), Name: "first"}
-	third := Action{Start: base.Add(-time.Second), End: base, Name: "earlier"}
-
-	merged := MergeActions([]Action{first, second, third})
-	want := []Action{third, first, second}
-	if len(merged) != len(want) {
-		t.Fatalf("merged length = %d, want %d", len(merged), len(want))
+	actions := make([]Action, 0, 15)
+	for i := 0; i < 14; i++ {
+		actions = append(actions, Action{
+			Start: base.Add(time.Second),
+			End:   base.Add(time.Duration(i+2) * time.Second),
+			Name:  fmt.Sprintf("same-%02d", i),
+		})
 	}
-	for i := range want {
-		if merged[i].Name != want[i].Name || !merged[i].End.Equal(want[i].End) {
-			t.Errorf("merged[%d] = name %q end %s, want name %q end %s",
-				i, merged[i].Name, merged[i].End.Format(time.RFC3339Nano),
-				want[i].Name, want[i].End.Format(time.RFC3339Nano))
+	actions = append(actions, Action{Start: base, End: base.Add(time.Second), Name: "earlier"})
+
+	merged := MergeActions(actions)
+	if len(merged) != len(actions) {
+		t.Fatalf("merged length = %d, want %d", len(merged), len(actions))
+	}
+	wantNames := make([]string, len(actions))
+	wantNames[0] = "earlier"
+	for i := 0; i < 14; i++ {
+		wantNames[i+1] = fmt.Sprintf("same-%02d", i)
+	}
+	for i, want := range wantNames {
+		if merged[i].Name != want {
+			t.Errorf("merged[%d].Name = %q, want %q", i, merged[i].Name, want)
 		}
 		if merged[i].Seq != i {
 			t.Errorf("merged[%d].Seq = %d, want %d", i, merged[i].Seq, i)
@@ -111,6 +166,18 @@ func TestJudgeClonePreservesNilAndEmpty(t *testing.T) {
 	if emptyClone.Actions == nil || emptyClone.Ledger == nil || emptyClone.Issues == nil ||
 		emptyClone.Heads == nil || emptyClone.Local == nil || emptyClone.Files == nil {
 		t.Errorf("clone of empty fields = %+v, want non-nil fields", emptyClone)
+	}
+
+	actionClone := (Record{Actions: []Action{
+		{},
+		{Args: []byte{}, Result: []byte{}},
+	}}).Clone()
+	if actionClone.Actions[0].Args != nil || actionClone.Actions[0].Result != nil {
+		t.Errorf("clone of nil action args/result = %+v, want nil", actionClone.Actions[0])
+	}
+	emptyAction := actionClone.Actions[1]
+	if emptyAction.Args == nil || emptyAction.Result == nil || len(emptyAction.Args) != 0 || len(emptyAction.Result) != 0 {
+		t.Errorf("clone of empty action args/result = %+v, want non-nil empty", emptyAction)
 	}
 
 	emptyIssue := Issue{
