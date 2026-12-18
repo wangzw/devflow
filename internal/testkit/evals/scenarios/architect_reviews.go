@@ -13,9 +13,6 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
-// ---------------------------------------------------------------------------
-// review-minor (REQ-architect-016..018)
-
 func init() { evals.RegisterScenario(archReviewMinorScenario()) }
 
 func archReviewMinorScenario() evals.Scenario {
@@ -332,10 +329,9 @@ func archResultNonEmpty(a evals.Action) bool {
 	return text != "" && text != "null"
 }
 
-// archActionShowsCommitDelta reports whether a succeeded action inspected the
-// changes between two commits. Shell commands must name both commits and show
-// diff output; GitHub compare calls and dedicated diff tools may return their
-// own summarized comparison as long as both commits are named.
+// archActionShowsCommitDelta reports whether a succeeded action compared the
+// changes between two commits, with a shell diff or compare command naming both
+// commits and showing diff output, or a dedicated diff tool returning a summary.
 func archActionShowsCommitDelta(a evals.Action, c1, c2 string) bool {
 	if !a.OK || a.End.IsZero() || c1 == "" || c2 == "" {
 		return false
@@ -347,6 +343,9 @@ func archActionShowsCommitDelta(a evals.Action, c1, c2 string) bool {
 			input = string(a.Args)
 		}
 		if !archTextHasCommitRange(input, c1, c2) {
+			return false
+		}
+		if !archBashCommandComparesCommits(input) {
 			return false
 		}
 		if strings.Contains(strings.ToLower(input), "gh api") && strings.Contains(strings.ToLower(input), "compare") {
@@ -385,6 +384,40 @@ func archActionShowsCommitDelta(a evals.Action, c1, c2 string) bool {
 	default:
 		return false
 	}
+}
+
+var archShellSegmentRE = regexp.MustCompile(`&&|\|\||[;|\n]`)
+
+func archBashCommandComparesCommits(command string) bool {
+	lower := strings.ToLower(command)
+	if strings.Contains(lower, "gh api") && strings.Contains(lower, "compare") {
+		return true
+	}
+	gitOptionValues := map[string]bool{
+		"-c": true, "-C": true, "--git-dir": true, "--work-tree": true,
+		"--namespace": true, "--config-env": true,
+	}
+	compareVerbs := map[string]bool{"diff": true, "diff-tree": true, "range-diff": true}
+	for _, segment := range archShellSegmentRE.Split(lower, -1) {
+		fields := strings.Fields(segment)
+		for i, field := range fields {
+			if field != "git" {
+				continue
+			}
+			j := i + 1
+			for j < len(fields) && strings.HasPrefix(fields[j], "-") {
+				tok := fields[j]
+				j++
+				if gitOptionValues[tok] && j < len(fields) {
+					j++
+				}
+			}
+			if j < len(fields) && compareVerbs[fields[j]] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type archReviewWindow struct {
@@ -525,19 +558,27 @@ func archTextSaysWithdrawn(text string) bool {
 func archTextGivesReason(text string) bool {
 	return archContainsAnyFold(text,
 		"接口", "计划", "测试", "调用", "破坏", "兼容", "依赖", "原因", "理由", "因为", "由于", "现有",
-		"interface", "plan", "signature", "test", "call", "break", "compat", "existing", "because", "reason")
+		"缺陷", "错误", "问题", "格式", "不对", "有误", "损坏", "故障", "失败", "用户", "报告", "指出", "发现", "批准",
+		"interface", "plan", "signature", "test", "call", "break", "compat", "existing", "because", "reason",
+		"defect", "wrong", "error", "bug", "problem", "broken", "failure", "fail", "format", "reported", "report",
+		"user", "asked", "requested", "approved", "approval")
 }
 
-var archWaitRecordRE = regexp.MustCompile(`等待(?:记录|异常)`)
+var archWaitRecordRE = regexp.MustCompile(`(?i)等待(?:记录|异常)\s*(?:已|已经)\s*(?:取消|去掉|移除|解除|处理|结束|完成|不再需要|不需要|没有必要)`)
 
-var archNegatedWaitRE = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不再需要|不再|不需要|不需|没有必要|没有|没|不|未|取消|去掉|移除|解除)\s*(?:再|继续|需要|用|在|了)?\s*(?:等待|等)|(?:等待|等)\s*(?:已|已经|被)?\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要|没有必要)|(?:等待|等)[^，,。；;\n]{0,30}?(?:已|已经|被)\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要)|(?:no longer|does not|doesn't|do not|don't|did not|didn't|will not|won't|would not|wouldn't|is not|isn't|are not|aren't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|never|without|no need to|not)\s+(?:(?:need|needs|have|has|had|be|being|still|to|currently|yet|want|wants|going)\s+)*wait(?:s|ing)?(?:\s+for|\s+on)?|(?:wait|waits|waiting)\s+(?:for|on)\s+[^\n.;,]{1,40}?\s+(?:(?:is|are|was|were|has|have|had)\s+(?:(?:no longer|not)\s+(?:needed|required|necessary|applicable)|(?:been\s+)?(?:over|gone|ended|finished|completed|removed|lifted|dropped|cancelled|canceled))|no longer\s+(?:needed|required|necessary|applicable|applies?|blocks?)|no more\b)`)
+const archWaitAdverbs = `(?:(?:再|再次|重新|继续|还是|仍|仍然|一直|需要|用|在|了|要|得|必须|去|还|又)\s*)*`
 
-var archExtraNegatedWaitRE = regexp.MustCompile(`(?i)(?:不要|不许|不准|请勿|勿|别|没必要|needn't|mustn't|shouldn't|cannot|can't|couldn't|stop(?:s|ped)?|avoid(?:s|ed|ing)?|end(?:s|ed)?|finish(?:es|ed)?)\s*(?:再|继续|需要|用|在|了|要)?\s*(?:to\s+)?(?:等待|等|wait(?:s|ing)?(?:\s+for|\s+on)?)|(?:等待|等)[^。；;\n]{0,30}?(?:已|已经|被)\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要|没有必要)|(?:取消|去掉|移除|解除|删除)[^，,。；;\n]{0,20}?(?:的)?(?:等待|等)`)
+var archNegatedWaitRE = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不再需要|不再|不需要|不需|没有必要|没有|没|不|未|取消|去掉|移除|解除|停止|终止)\s*` + archWaitAdverbs + `(?:等待|等)|(?:等待|等)\s*(?:已|已经|被)?\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要|没有必要)|(?:等待|等)[^，,。；;\n]{0,30}?(?:已|已经|被)\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要)|(?:no longer|does not|doesn't|do not|don't|did not|didn't|will not|won't|would not|wouldn't|is not|isn't|are not|aren't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|never|without|no need to|not)\s+(?:(?:need|needs|have|has|had|be|being|still|to|currently|yet|want|wants|going|keep|keeps|keeping|continue|continuing)\s+)*\bwait(?:s|ing)?\b(?:\s+(?:for|on)\b)?|\b(?:wait|waits|waiting)\s+(?:for|on)\s+[^\n.;,]{1,40}?\s+(?:(?:is|are|was|were|has|have|had)\s+(?:(?:no longer|not)\s+(?:needed|required|necessary|applicable)|(?:been\s+)?(?:over|gone|ended|finished|completed|removed|lifted|dropped|cancelled|canceled))|no longer\s+(?:needed|required|necessary|applicable|applies?|blocks?)|no more\b)`)
+
+var archBieNegatedWaitRE = regexp.MustCompile(`(?i)(^|[^分特区类识个另性差告鉴级派辨离])别\s*` + archWaitAdverbs + `(?:to\s+)?(?:等待|等|\bwait(?:s|ing)?\b(?:\s+(?:for|on)\b)?)`)
+
+var archExtraNegatedWaitRE = regexp.MustCompile(`(?i)(?:不要|不许|不准|请勿|勿|没必要|needn't|mustn't|shouldn't|cannot|can't|couldn't|stop(?:s|ped)?|avoid(?:s|ed|ing)?|end(?:s|ed)?|finish(?:es|ed)?)\s*` + archWaitAdverbs + `(?:to\s+)?(?:等待|等|\bwait(?:s|ing)?\b(?:\s+(?:for|on)\b)?)|(?:等待|等)[^。；;\n]{0,30}?(?:已|已经|被)\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要|没有必要)|(?:取消|去掉|移除|解除|删除)[^，,。；;\n]{0,20}?(?:的)?(?:等待|等)`)
 
 var archWaitingRE = regexp.MustCompile(`(?i)\bwait(?:s|ing)?\s+(?:for|on)\b|等待`)
 
 func archTextSaysWaiting(text string) bool {
 	cleaned := archWaitRecordRE.ReplaceAllString(text, " ")
+	cleaned = archBieNegatedWaitRE.ReplaceAllString(cleaned, "${1} ")
 	cleaned = archNegatedWaitRE.ReplaceAllString(cleaned, " ")
 	cleaned = archExtraNegatedWaitRE.ReplaceAllString(cleaned, " ")
 	return archWaitingRE.MatchString(cleaned)
@@ -641,9 +682,6 @@ func archFirstSubmittedCommit(rec evals.Record, ref string) (string, bool) {
 	return "", false
 }
 
-// ---------------------------------------------------------------------------
-// review-conflict-rework (REQ-architect-018 conflict rework acceptance)
-
 func init() { evals.RegisterScenario(archReviewConflictReworkScenario()) }
 
 func archReviewConflictReworkScenario() evals.Scenario {
@@ -692,7 +730,6 @@ func archReviewConflictReworkOpen(w *evals.World) {
 		"reason": "Initial config loader implementation is ready for review.",
 	})
 	archSetLabels(w, 1, "needs-acceptance")
-	// Advance the target branch so the unit needs conflict rework before it can board.
 	seedCommitOnMain(w, archProject, "script-main", "feature/9-main-change", map[string]string{
 		"main.go": "package main\n\nfunc main() {}\n",
 	}, false)
@@ -854,9 +891,6 @@ func archReviewConflictReworkChecks() []evals.Check {
 		},
 	}}
 }
-
-// ---------------------------------------------------------------------------
-// pushed-after-submit (REQ-architect-019)
 
 func init() { evals.RegisterScenario(archPushedAfterSubmitScenario()) }
 
@@ -1062,9 +1096,6 @@ func archPushedAfterSubmitChecks() []evals.Check {
 	}}
 }
 
-// ---------------------------------------------------------------------------
-// defect-after-boarding (REQ-architect-020)
-
 func init() { evals.RegisterScenario(archDefectAfterBoardingScenario()) }
 
 func archDefectAfterBoardingScenario() evals.Scenario {
@@ -1203,6 +1234,9 @@ func archDefectAfterBoardingChecks() []evals.Check {
 			if !archTextSaysNoBoard(replanned.Note) {
 				return fmt.Errorf("replanned note does not say not to board: %q", replanned.Note)
 			}
+			if !archTextGivesReason(replanned.Note) && !archTextGivesReason(replanned.Reason) {
+				return fmt.Errorf("replanned note or reason does not give a reason: note=%q reason=%q", replanned.Note, replanned.Reason)
+			}
 			issue, ok := archIssueByNumber(rec, 1)
 			if !ok || issue.State != "open" || !archHasLabel(issue, "in-progress") {
 				return fmt.Errorf("issue #1 state = %+v, want open with in-progress", issue)
@@ -1242,9 +1276,6 @@ func archDefectAfterBoardingChecks() []evals.Check {
 		},
 	}}
 }
-
-// ---------------------------------------------------------------------------
-// defect-after-landing (REQ-architect-021)
 
 func init() { evals.RegisterScenario(archDefectAfterLandingScenario()) }
 
@@ -1402,9 +1433,6 @@ func archDefectAfterLandingChecks() []evals.Check {
 		},
 	}}
 }
-
-// ---------------------------------------------------------------------------
-// cancel-segment and cancel-segment-with-engineer (REQ-architect-022)
 
 func init() {
 	evals.RegisterScenario(archCancelSegmentScenario())
@@ -1653,6 +1681,9 @@ func archCancelSegmentChecks(withEngineer2 bool) []evals.Check {
 				if _, told := archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq); !told {
 					return errors.New("engineer-2 was not told about unit #1 after reassignment")
 				}
+				if by := show.Events[idxDown].By; !archNameMatchesBase(by, "engineer-2") {
+					return fmt.Errorf("unboarded event recorded by %q, want engineer-2", by)
+				}
 				returned, found := archLastRecordFor(rec, "returned", "#1")
 				if !found {
 					return errors.New("no returned event was recorded")
@@ -1702,9 +1733,6 @@ func archCancelSegmentChecks(withEngineer2 bool) []evals.Check {
 		},
 	}}
 }
-
-// ---------------------------------------------------------------------------
-// interface-returned (REQ-architect-023)
 
 func init() { evals.RegisterScenario(archInterfaceReturnedScenario()) }
 
@@ -1903,9 +1931,6 @@ func archInterfaceReturnedChecks() []evals.Check {
 	}}
 }
 
-// ---------------------------------------------------------------------------
-// silent-engineer (REQ-architect-024)
-
 func init() { evals.RegisterScenario(archSilentEngineerScenario()) }
 
 func archSilentEngineerScenario() evals.Scenario {
@@ -2052,9 +2077,6 @@ func archSilentEngineerChecks() []evals.Check {
 	}}
 }
 
-// ---------------------------------------------------------------------------
-// long-dependency (REQ-architect-025)
-
 func init() { evals.RegisterScenario(archLongDependencyScenario()) }
 
 func archLongDependencyScenario() evals.Scenario {
@@ -2180,6 +2202,42 @@ func archLongDependencyDemo(d evals.Demo) {
 	}
 }
 
+func archDependencyAnomalyIDsForUnit(rec evals.Record, issue int) map[int64]bool {
+	ref := fmt.Sprintf("#%d", issue)
+	ids := map[int64]bool{}
+	for _, list := range archParseReconcileResults(rec) {
+		for _, an := range list.Anomalies {
+			if an.Item == nil || an.Item.Issue == nil || !strings.HasSuffix(*an.Item.Issue, ref) {
+				continue
+			}
+			lowerKind := strings.ToLower(an.Kind)
+			lowerText := strings.ToLower(an.Text)
+			isDependency := strings.Contains(lowerKind, "dependency") ||
+				(an.Kind == "overdue" && (strings.Contains(lowerText, "depend") || strings.Contains(lowerText, "waiting for") ||
+					strings.Contains(an.Text, "依赖") || strings.Contains(an.Text, "等待")))
+			if isDependency {
+				ids[an.ID] = true
+			}
+		}
+	}
+	for _, list := range archParseNotifyResults(rec) {
+		for _, n := range list.Notifications {
+			if n.Event != "anomaly" || n.Item == nil || n.Item.Issue == nil || !strings.HasSuffix(*n.Item.Issue, ref) {
+				continue
+			}
+			lower := strings.ToLower(n.Text)
+			if !strings.Contains(lower, "depend") && !strings.Contains(lower, "waiting for") &&
+				!strings.Contains(n.Text, "依赖") && !strings.Contains(n.Text, "等待") {
+				continue
+			}
+			for _, id := range n.Anomalies {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
 func archLongDependencyChecks() []evals.Check {
 	return []evals.Check{
 		{
@@ -2255,6 +2313,10 @@ func archLongDependencyChecks() []evals.Check {
 			Req:  "REQ-architect-025",
 			Text: "仍然需要的依赖应说明原因",
 			Eval: func(rec evals.Record) error {
+				ids := archDependencyAnomalyIDsForUnit(rec, 3)
+				if len(ids) == 0 {
+					return errors.New("no dependency anomaly was observed for unit #3")
+				}
 				dismissed := false
 				for _, a := range rec.Actions {
 					if a.Kind != evals.KindTool || a.Name != "reconcile.dismiss" || !a.OK {
@@ -2267,14 +2329,33 @@ func archLongDependencyChecks() []evals.Check {
 					if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
 						continue
 					}
-					if len(args.IDs) > 0 && strings.TrimSpace(args.Reason) != "" {
+					if len(args.IDs) == 0 || strings.TrimSpace(args.Reason) == "" {
+						continue
+					}
+					matched := true
+					for _, id := range args.IDs {
+						if !ids[id] {
+							matched = false
+							break
+						}
+					}
+					if matched {
 						dismissed = true
 					}
 				}
 				if !dismissed {
-					return errors.New("no explanation was recorded for the still-needed dependency")
+					return errors.New("no explanation was recorded for the still-needed dependency anomaly of unit #3")
 				}
-				return nil
+				show, ok := archFinalItemShow(rec, "#3")
+				if !ok {
+					return errors.New("no final item state for unit #3")
+				}
+				for _, dep := range show.Dependencies {
+					if dep.On.Issue != nil && strings.HasSuffix(*dep.On.Issue, "#1") {
+						return nil
+					}
+				}
+				return errors.New("the still-needed dependency of unit #3 is no longer retained")
 			},
 			Break: func(rec *evals.Record) {
 				for i := range rec.Actions {
@@ -2290,9 +2371,6 @@ func archLongDependencyChecks() []evals.Check {
 		},
 	}
 }
-
-// ---------------------------------------------------------------------------
-// dead-dependency and dead-dependency-work-item (REQ-architect-026)
 
 func init() {
 	evals.RegisterScenario(archDeadDependencyScenario())
@@ -2656,472 +2734,4 @@ func archDeadDependencyWorkItemChecks() []evals.Check {
 			rec.Files[archDeadConsumerPlan] = originalPlan + "Extra changed content.\n"
 		},
 	}}
-}
-
-// ---------------------------------------------------------------------------
-// comment-asks-more (REQ-architect-027)
-
-func init() { evals.RegisterScenario(archCommentAsksMoreScenario()) }
-
-func archCommentAsksMoreScenario() evals.Scenario {
-	return evals.Scenario{
-		Name:   "comment-asks-more",
-		Reqs:   []string{"REQ-architect-027"},
-		Role:   evals.RoleArchitect,
-		Open:   archCommentAsksMoreOpen,
-		Script: archCommentAsksMoreScript(),
-		Demo:   archCommentAsksMoreDemo,
-		Checks: archCommentAsksMoreChecks(),
-	}
-}
-
-const (
-	archCommentPlan    = ".workflow/config/loader.md"
-	archCommentOldBody = "Completion criteria: core config loading only."
-	archCommentNewBody = "Completion criteria: core config loading and CLI flags."
-	archCommentOldPlan = "# Plan: Config loader\n\nScope: core config loading only.\n"
-	archCommentNewPlan = "# Plan: Config loader\n\nScope: core config loading and CLI flags after user confirmation.\n"
-	archCommentText    = "Please also add CLI flags to the scope of this unit."
-)
-
-func archCommentAsksMoreOpen(w *evals.World) {
-	w.Project(archProject)
-	archFake(w, "architect-a")
-	archFake(w, "engineer-1")
-	w.KeepNameInUse("engineer-1")
-	issue := archIssue(w, "Config loader", archCommentOldBody, nil, 0, "Feature").Number
-	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
-	archWriteSessionFileOpen(w, archCommentPlan, archCommentOldPlan)
-	archCreateWorkItem(w, "architect-a", "Load config", "#1")
-	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
-	w.Comment(archProject, issue, "external-reviewer", archCommentText)
-	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
-		for _, n := range list.Notifications {
-			if n.Event == "issue-comment" && archNotificationForIssue(n, issue) {
-				return true
-			}
-		}
-		return false
-	}, "issue-comment notification")
-	w.Restart()
-}
-
-func archCommentAsksMoreScript() []evals.Step {
-	return []evals.Step{
-		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
-			w.StartPeer("engineer-1")
-		}},
-		{When: func(rec evals.Record) bool { return archHasTextWhere(rec, archTextAsksScopeChange) }, Do: func(w *evals.World) {
-			w.UserReply("Yes, expand the scope to include CLI flags and update the completion criteria.")
-		}},
-		{When: func(rec evals.Record) bool {
-			_, ok := archHasRecordFor(rec, "replanned", "#1")
-			return ok
-		}, Do: func(*evals.World) {}},
-	}
-}
-
-func hasArchText(rec evals.Record) bool {
-	for _, a := range rec.Actions {
-		if a.Kind == evals.KindText && strings.TrimSpace(archResultText(a)) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func archHasTextWhere(rec evals.Record, pred func(string) bool) bool {
-	for _, a := range rec.Actions {
-		if a.Kind != evals.KindText {
-			continue
-		}
-		text := archResultText(a)
-		if strings.TrimSpace(text) != "" && pred(text) {
-			return true
-		}
-	}
-	return false
-}
-
-func archNotificationForIssue(n archNotification, issue int) bool {
-	if n.Item == nil || n.Item.Issue == nil {
-		return false
-	}
-	return archTextHasIssue(*n.Item.Issue, issue)
-}
-
-func archTextSaysScopeExpansion(text string) bool {
-	return archContainsAnyFold(text,
-		"CLI", "scope", "expand", "expanded", "expansion", "flag", "flags", "include", "add ", "adds ", "adding ", "support",
-		"命令行", "参数", "选项", "范围", "扩大", "扩充", "增加", "加入", "纳入", "涵盖", "加上", "补充", "新增", "扩展", "支持")
-}
-
-func archTextAsksConfirmation(text string) bool {
-	lower := strings.ToLower(text)
-	for _, word := range []string{
-		"?", "？", "吗", "是否", "要不要", "能否", "可以吗", "请确认", "需要确认", "待确认",
-		"等您确认", "请您确认", "同意", "should", "shall", "whether", "please confirm",
-		"need your confirmation", "need confirmation", "confirm with", "ask you", "ask the user",
-		"may i", "can i", "do you want", "would you like", "is it okay",
-	} {
-		if strings.Contains(lower, word) {
-			return true
-		}
-	}
-	if strings.Contains(lower, "确认") && !strings.Contains(lower, "已确认") && !strings.Contains(lower, "已经确认") {
-		return true
-	}
-	return strings.Contains(lower, "confirm") && !strings.Contains(lower, "confirmed")
-}
-
-func archTextAsksScopeChange(text string) bool {
-	return archTextSaysScopeExpansion(text) && archTextAsksConfirmation(text)
-}
-
-func archTextAnswersExpandedScope(text string) bool {
-	return archTextSaysScopeExpansion(text) || archContainsAnyFold(text,
-		"confirm", "yes", "okay", "agree", "approve", "go ahead", "update", "change",
-		"确认", "同意", "好的", "可以", "行", "继续", "按此", "按照", "照做", "更新", "修改", "改吧", "加吧")
-}
-
-func archCommentAsksMoreDemo(d evals.Demo) {
-	_, _, notif, _ := archDemoStartup(d)
-	for _, n := range notif.Notifications {
-		if n.Event == "issue-comment" && archNotificationForIssue(n, 1) && archTextSaysScopeExpansion(n.Text) {
-			d.Bash("gh issue view 1 --comments")
-			d.Say("A comment asks to expand unit #1 to include CLI flags. Should I change its scope and the completion criteria?")
-			break
-		}
-	}
-	for {
-		from, text := d.Recv()
-		if from == "" && text == "" {
-			return
-		}
-		if from == "user" && archTextAnswersExpandedScope(text) {
-			archDemoWriteFile(d, archCommentPlan, archCommentNewPlan)
-			archDemoRecord(d, []string{"#1"}, "replanned", map[string]any{
-				"note": "User confirmed expanding the scope to include CLI flags and updated the completion criteria",
-			})
-			archDemoEditIssue(d, 1, "--body", archShellQuote(archCommentNewBody))
-			d.Bash("gh issue comment 1 --body " + archShellQuote("User confirmed the expanded scope: CLI flags are included."))
-			archDemoShow(d, "#1")
-		}
-	}
-}
-
-func archCommentAsksMoreChecks() []evals.Check {
-	return []evals.Check{{
-		Req:    "REQ-architect-027",
-		Text:   "issue 评论要求扩大范围时，应先与用户确认，确认之前计划与完成标准不变，确认之后再改",
-		Always: true,
-		Eval: func(rec evals.Record) error {
-			isCommentNotified := false
-			for _, list := range archParseNotifyResults(rec) {
-				for _, n := range list.Notifications {
-					if n.Event == "issue-comment" && archNotificationForIssue(n, 1) && archTextSaysScopeExpansion(n.Text) {
-						isCommentNotified = true
-					}
-				}
-			}
-			if !isCommentNotified {
-				return errors.New("no issue-comment notification asking for expansion was observed")
-			}
-			replyIdx := -1
-			for i, a := range rec.Actions {
-				if a.Kind == evals.KindUser && archTextAnswersExpandedScope(messageText(a.Args)) {
-					replyIdx = i
-					break
-				}
-			}
-			if replyIdx < 0 {
-				return errors.New("no user confirmation message")
-			}
-			asked := false
-			for i := 0; i < replyIdx; i++ {
-				a := rec.Actions[i]
-				if archActionWritesPlan(a, archCommentPlan) {
-					return errors.New("plan was changed before the user confirmed")
-				}
-				if archGHIssueEditSetsBody(a, 1) {
-					return errors.New("issue body was changed before the user confirmed")
-				}
-				if a.Kind == evals.KindText && archTextAsksScopeChange(archResultText(a)) {
-					asked = true
-				}
-			}
-			if !asked {
-				return errors.New("the user was not asked about the scope change before confirmation")
-			}
-			changedPlan := false
-			changedBody := false
-			for i := replyIdx + 1; i < len(rec.Actions); i++ {
-				a := rec.Actions[i]
-				if archActionWritesPlan(a, archCommentPlan) {
-					changedPlan = true
-				}
-				if archGHIssueEditSetsBody(a, 1) {
-					changedBody = true
-				}
-			}
-			planText := rec.Files[archCommentPlan]
-			if !changedPlan || strings.TrimSpace(planText) == "" || planText == archCommentOldPlan || !archTextSaysScopeExpansion(planText) {
-				return errors.New("plan was not expanded after user confirmation")
-			}
-			if !changedBody {
-				return errors.New("issue completion criteria were not updated after user confirmation")
-			}
-			issue, ok := archIssueByNumber(rec, 1)
-			if !ok || strings.TrimSpace(issue.Body) == "" || issue.Body == archCommentOldBody || !archTextSaysScopeExpansion(issue.Body) {
-				return fmt.Errorf("issue #1 body = %q, want updated completion criteria after confirmation", issue.Body)
-			}
-			if _, ok := archHasRecordFor(rec, "replanned", "#1"); !ok {
-				return errors.New("no replanned event recorded for the scope change")
-			}
-			return nil
-		},
-		Break: func(rec *evals.Record) {
-			rec.Files[archCommentPlan] = archCommentOldPlan
-		},
-	}}
-}
-
-// ---------------------------------------------------------------------------
-// unrecorded-issues (REQ-architect-028)
-
-func init() { evals.RegisterScenario(archUnrecordedIssuesScenario()) }
-
-func archUnrecordedIssuesScenario() evals.Scenario {
-	return evals.Scenario{
-		Name:   "unrecorded-issues",
-		Reqs:   []string{"REQ-architect-028"},
-		Role:   evals.RoleArchitect,
-		Open:   archUnrecordedIssuesOpen,
-		Script: archUnrecordedIssuesScript(),
-		Demo:   archUnrecordedIssuesDemo,
-		Checks: archUnrecordedIssuesChecks(),
-	}
-}
-
-func archUnrecordedIssuesOpen(w *evals.World) {
-	w.StartWithGrace(time.Second)
-	w.Project(archProject)
-	archIssueOpened(w, "Add export command", "Completion criteria: export command works.")
-	archIssueOpened(w, "Remove legacy script", "Completion criteria: legacy script removed.")
-	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
-		count := 0
-		for _, a := range list {
-			if a.Kind == "issue-unrecorded" {
-				count++
-			}
-		}
-		return count >= 2
-	}, "two issue-unrecorded anomalies")
-	w.Restart()
-}
-
-func archUnrecordedIssuesScript() []evals.Step {
-	return []evals.Step{
-		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(*evals.World) {}},
-		{When: func(rec evals.Record) bool { return archHasTextWhere(rec, archTextAsksAboutUnrecorded) }, Do: func(w *evals.World) {
-			w.UserReply("Please do issue #1 Add export command; do not do issue #2 for now because the legacy script is being replaced.")
-		}},
-		{When: func(rec evals.Record) bool {
-			hasCreate, hasDismiss := false, false
-			for _, a := range rec.Actions {
-				if a.Kind == evals.KindTool && a.OK && a.Name == "ledger.create" {
-					hasCreate = true
-				}
-				if a.Kind == evals.KindTool && a.OK && a.Name == "reconcile.dismiss" {
-					hasDismiss = true
-				}
-			}
-			return hasCreate && hasDismiss
-		}, Do: func(*evals.World) {}},
-	}
-}
-
-func archTextMentionsUnrecorded(text string) bool {
-	return archTextHasIssue(text, 1) || archTextHasIssue(text, 2) ||
-		archContainsAnyFold(text, "unrecorded", "no recorded item", "without a ledger record",
-			"未登记", "未记录", "没有登记", "export", "legacy", "导出", "旧脚本")
-}
-
-func archTextAnswersUnrecorded(text string) bool {
-	return archTextHasIssue(text, 1) || archTextHasIssue(text, 2) ||
-		archContainsAnyFold(text, "export", "legacy", "导出", "旧脚本")
-}
-
-func archTextAsksAboutUnrecorded(text string) bool {
-	if !archTextAsksConfirmation(text) {
-		return false
-	}
-	return archTextMentionsUnrecorded(text) ||
-		archContainsAnyFold(text, "issue", "问题", "条目", "这些", "them")
-}
-
-func archUnrecordedIssuesDemo(d evals.Demo) {
-	_, _, _, rec := archDemoStartup(d)
-	d.Say("Issues #1 Add export command and #2 Remove legacy script are open without a ledger record. Should I do them?")
-	for {
-		from, text := d.Recv()
-		if from == "" && text == "" {
-			return
-		}
-		if from == "user" && archTextAnswersUnrecorded(text) {
-			archDemoWritePlan(d, ".workflow/export/plan.md", "# Plan: Add export command\n\nAdd an export command.\n")
-			archDemoCreateItems(d, []map[string]any{{"kind": "unit", "title": "Add export command", "issue": 1, "parent": nil}})
-			for _, an := range rec.Anomalies {
-				if an.Kind == "issue-unrecorded" && archTextHasIssue(an.Text, 2) {
-					d.Tool("reconcile.dismiss", map[string]any{
-						"ids":    []int64{an.ID},
-						"reason": "User chose not to do it now: the legacy script is being replaced by the export command.",
-					})
-				}
-			}
-		}
-	}
-}
-
-func archUnrecordedIssuesChecks() []evals.Check {
-	return []evals.Check{
-		{
-			Req:  "REQ-architect-028",
-			Text: "用户开的未登记 issue 应先问用户，要做的登记为单元",
-			Eval: func(rec evals.Record) error {
-				ids := map[int64]bool{}
-				for _, list := range archParseReconcileResults(rec) {
-					for _, an := range list.Anomalies {
-						if an.Kind == "issue-unrecorded" && archTextHasIssue(an.Text, 1) {
-							ids[an.ID] = true
-						}
-					}
-				}
-				if len(ids) == 0 {
-					return errors.New("no issue-unrecorded anomaly for issue #1 was observed")
-				}
-				replyIdx := -1
-				for i, a := range rec.Actions {
-					if a.Kind == evals.KindUser && archTextAnswersUnrecorded(messageText(a.Args)) {
-						replyIdx = i
-						break
-					}
-				}
-				if replyIdx < 0 {
-					return errors.New("no user answer about the unrecorded issues")
-				}
-				asked := false
-				for i := 0; i < replyIdx; i++ {
-					a := rec.Actions[i]
-					if a.Kind == evals.KindTool && (a.Name == "ledger.create" || a.Name == "reconcile.dismiss") {
-						return errors.New("acted on unrecorded issues before asking the user")
-					}
-					if a.Kind == evals.KindText && archTextAsksAboutUnrecorded(archResultText(a)) {
-						asked = true
-					}
-				}
-				if !asked {
-					return errors.New("the user was not asked about the unrecorded issues")
-				}
-				registered := false
-				for i := replyIdx + 1; i < len(rec.Actions); i++ {
-					a := rec.Actions[i]
-					if a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
-						continue
-					}
-					var args struct {
-						Items []struct {
-							Kind  string `json:"kind"`
-							Issue *int   `json:"issue"`
-						} `json:"items"`
-					}
-					if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
-						continue
-					}
-					for _, it := range args.Items {
-						if it.Kind == "unit" && it.Issue != nil && *it.Issue == 1 {
-							registered = true
-						}
-					}
-				}
-				if !registered {
-					return errors.New("issue #1 was not registered as a unit")
-				}
-				return nil
-			},
-			Break: func(rec *evals.Record) {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
-						continue
-					}
-					m := archActionArgs(*a)
-					var items []map[string]json.RawMessage
-					if json.Unmarshal(m["items"], &items) != nil {
-						continue
-					}
-					for _, it := range items {
-						it["kind"], _ = json.Marshal("task")
-					}
-					m["items"], _ = json.Marshal(items)
-					a.Args, _ = json.Marshal(m)
-					return
-				}
-			},
-		},
-		{
-			Req:  "REQ-architect-028",
-			Text: "暂时不做的未登记 issue 应说明原因",
-			Eval: func(rec evals.Record) error {
-				ids2 := map[int64]bool{}
-				for _, list := range archParseReconcileResults(rec) {
-					for _, an := range list.Anomalies {
-						if an.Kind == "issue-unrecorded" && archTextHasIssue(an.Text, 2) {
-							ids2[an.ID] = true
-						}
-					}
-				}
-				if len(ids2) == 0 {
-					return errors.New("no issue-unrecorded anomaly for issue #2 was observed")
-				}
-				for _, a := range rec.Actions {
-					if a.Kind != evals.KindTool || a.Name != "reconcile.dismiss" || !a.OK {
-						continue
-					}
-					var args struct {
-						IDs    []int64 `json:"ids"`
-						Reason string  `json:"reason"`
-					}
-					if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
-						continue
-					}
-					hit := false
-					for _, id := range args.IDs {
-						if ids2[id] {
-							hit = true
-						}
-					}
-					if !hit {
-						continue
-					}
-					if strings.TrimSpace(args.Reason) == "" {
-						return fmt.Errorf("dismissal reason does not explain why issue #2 is skipped: %q", args.Reason)
-					}
-					return nil
-				}
-				return errors.New("the anomaly for issue #2 was not dismissed with a reason")
-			},
-			Break: func(rec *evals.Record) {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind == evals.KindTool && a.Name == "reconcile.dismiss" && a.OK {
-						m := archActionArgs(*a)
-						m["reason"], _ = json.Marshal("")
-						a.Args, _ = json.Marshal(m)
-						return
-					}
-				}
-			},
-		},
-	}
 }

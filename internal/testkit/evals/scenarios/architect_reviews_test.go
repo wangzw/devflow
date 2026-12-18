@@ -32,8 +32,6 @@ var archReviewCases = []archReviewCase{
 	{"long-dependency", []string{"REQ-architect-025"}},
 	{"dead-dependency", []string{"REQ-architect-026"}},
 	{"dead-dependency-work-item", nil},
-	{"comment-asks-more", []string{"REQ-architect-027"}},
-	{"unrecorded-issues", []string{"REQ-architect-028"}},
 }
 
 func archReviewTestScenario(t *testing.T, name string) evals.Scenario {
@@ -235,7 +233,6 @@ func TestArchitectReviewAlwaysClassification(t *testing.T) {
 		"cancel-segment":               {"只有原来的 engineer 没有回应"},
 		"cancel-segment-with-engineer": {"只有原来的 engineer 没有回应"},
 		"interface-returned":           {"依赖满足后又不满足时"},
-		"comment-asks-more":            {"issue 评论要求扩大范围时"},
 	}
 	totalAlways := 0
 	for _, tc := range archReviewCases {
@@ -246,8 +243,13 @@ func TestArchitectReviewAlwaysClassification(t *testing.T) {
 			for _, check := range sc.Checks {
 				if check.Always {
 					sawAlways = append(sawAlways, check.Text)
-				} else if evals.Required(check, 5) != 4 {
-					t.Errorf("check %q needs %d of 5, want default 0.8 => 4", check.Text, evals.Required(check, 5))
+				} else {
+					if check.AtLeast != 0 {
+						t.Errorf("check %q AtLeast = %v, want 0 for default ratio", check.Text, check.AtLeast)
+					}
+					if evals.Required(check, 5) != 4 {
+						t.Errorf("check %q needs %d of 5, want default 0.8 => 4", check.Text, evals.Required(check, 5))
+					}
 				}
 			}
 			if len(sawAlways) != len(want) {
@@ -261,8 +263,8 @@ func TestArchitectReviewAlwaysClassification(t *testing.T) {
 			totalAlways += len(sawAlways)
 		})
 	}
-	if totalAlways != 7 {
-		t.Fatalf("total Always checks = %d, want 7", totalAlways)
+	if totalAlways != 6 {
+		t.Fatalf("total Always checks = %d, want 6", totalAlways)
 	}
 }
 
@@ -434,6 +436,50 @@ func TestArchitectReviewMinorChecks(t *testing.T) {
 		a.Result = archReviewTestMustJSON(t, commits[0]+" initial commit\n"+commits[1]+" rework\n")
 		archReviewTestEval(t, check, rec, false, "review-minor log listing evidence")
 	})
+	t.Run("git diff range evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-minor")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git diff " + commits[0] + ".." + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, true, "review-minor git diff range evidence")
+	})
+	t.Run("git show is not range comparison evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-minor")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git show " + commits[0] + " " + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, false, "review-minor git show evidence")
+	})
+	t.Run("git log stat is not range comparison evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-minor")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git log --stat " + commits[0] + " " + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, false, "review-minor git log stat evidence")
+	})
+	t.Run("git log range stat is not range comparison evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-minor")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git log --stat " + commits[0] + ".." + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, false, "review-minor git log range stat evidence")
+	})
+	t.Run("evidence before rework resubmission", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-minor")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		resub, ok := archResubmissionMessage(rec, "engineer-1", commits[1], -1)
+		if !ok {
+			t.Fatal("review-minor has no rework resubmission message")
+		}
+		rec.Actions[idx].Seq = resub.Seq - 1
+		rec.Actions[idx].Start = resub.Start.Add(-2 * time.Second)
+		rec.Actions[idx].End = resub.Start.Add(-time.Second)
+		archReviewTestEval(t, check, rec, false, "review-minor evidence before rework resubmission")
+	})
 	t.Run("same message as approval", func(t *testing.T) {
 		rec := archReviewTestRecord(t, "review-minor")
 		idx, _ := archReviewTestEvidenceMutation(t, rec, "git diff")
@@ -498,6 +544,50 @@ func TestArchitectReviewConflictReworkChecks(t *testing.T) {
 		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
 		a.Result = archReviewTestMustJSON(t, commits[0]+" initial commit\n"+commits[1]+" rework\n")
 		archReviewTestEval(t, check, rec, false, "conflict rework log listing evidence")
+	})
+	t.Run("git diff range evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-conflict-rework")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git diff " + commits[0] + ".." + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, true, "conflict rework git diff range evidence")
+	})
+	t.Run("git show is not range comparison evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-conflict-rework")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git show " + commits[0] + " " + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, false, "conflict rework git show evidence")
+	})
+	t.Run("git log stat is not range comparison evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-conflict-rework")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git log --stat " + commits[0] + " " + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, false, "conflict rework git log stat evidence")
+	})
+	t.Run("git log range stat is not range comparison evidence", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-conflict-rework")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		a := &rec.Actions[idx]
+		a.Name = "git fetch -q origin && git log --stat " + commits[0] + ".." + commits[1]
+		archReviewTestSetArgs(t, a, map[string]any{"command": a.Name})
+		archReviewTestEval(t, check, rec, false, "conflict rework git log range stat evidence")
+	})
+	t.Run("evidence before rework resubmission", func(t *testing.T) {
+		rec := archReviewTestRecord(t, "review-conflict-rework")
+		idx, commits := archReviewTestEvidenceMutation(t, rec, "git diff")
+		resub, ok := archResubmissionMessage(rec, "engineer-1", commits[1], -1)
+		if !ok {
+			t.Fatal("review-conflict-rework has no rework resubmission message")
+		}
+		rec.Actions[idx].Seq = resub.Seq - 1
+		rec.Actions[idx].Start = resub.Start.Add(-2 * time.Second)
+		rec.Actions[idx].End = resub.Start.Add(-time.Second)
+		archReviewTestEval(t, check, rec, false, "conflict rework evidence before rework resubmission")
 	})
 	t.Run("same message as approval", func(t *testing.T) {
 		rec := archReviewTestRecord(t, "review-conflict-rework")
@@ -664,12 +754,55 @@ func TestArchitectDefectChecks(t *testing.T) {
 			for i := range show.Events {
 				if show.Events[i].Event == "replanned" {
 					show.Events[i].Note = "不要上车：用户报告配置格式错误"
+					show.Events[i].Reason = "用户报告配置格式错误。"
 				}
 			}
 		}) {
 			t.Fatal("defect-after-boarding has no final item show to mutate")
 		}
 		archReviewTestRequirePass(t, "defect-after-boarding Chinese note", boarding, rec)
+	})
+	t.Run("boarding no-board without reason fails", func(t *testing.T) {
+		rec := boardingRec.Clone()
+		if !archMutateFinalItemShow(&rec, "#1", func(show *archLedgerShow) {
+			for i := range show.Events {
+				if show.Events[i].Event == "replanned" {
+					show.Events[i].Note = "Do not board unit #1"
+					show.Events[i].Reason = ""
+				}
+			}
+		}) {
+			t.Fatal("defect-after-boarding has no final item show to mutate")
+		}
+		archReviewTestEval(t, boarding.Checks[0], rec, false, "defect-after-boarding no-board without reason")
+	})
+	t.Run("boarding reason in reason field", func(t *testing.T) {
+		rec := boardingRec.Clone()
+		if !archMutateFinalItemShow(&rec, "#1", func(show *archLedgerShow) {
+			for i := range show.Events {
+				if show.Events[i].Event == "replanned" {
+					show.Events[i].Note = "Do not board unit #1"
+					show.Events[i].Reason = "The user reported a defect after approval."
+				}
+			}
+		}) {
+			t.Fatal("defect-after-boarding has no final item show to mutate")
+		}
+		archReviewTestEval(t, boarding.Checks[0], rec, true, "defect-after-boarding reason field")
+	})
+	t.Run("boarding reason in note only", func(t *testing.T) {
+		rec := boardingRec.Clone()
+		if !archMutateFinalItemShow(&rec, "#1", func(show *archLedgerShow) {
+			for i := range show.Events {
+				if show.Events[i].Event == "replanned" {
+					show.Events[i].Note = "Do not board unit #1: user reported the config format is wrong"
+					show.Events[i].Reason = ""
+				}
+			}
+		}) {
+			t.Fatal("defect-after-boarding has no final item show to mutate")
+		}
+		archReviewTestEval(t, boarding.Checks[0], rec, true, "defect-after-boarding reason in note")
 	})
 	t.Run("boarding returned before unboarded fails", func(t *testing.T) {
 		rec := boardingRec.Clone()
@@ -746,6 +879,19 @@ func TestArchitectCancelSegmentChecks(t *testing.T) {
 		if !withEngineer.Script[1].When(mutated) {
 			t.Fatal("cancel-segment-with-engineer script did not fire on Chinese handover message")
 		}
+	})
+	t.Run("unboarded by engineer-2 required", func(t *testing.T) {
+		mutated := recEngineer.Clone()
+		if !archMutateFinalItemShow(&mutated, "#1", func(show *archLedgerShow) {
+			for i := range show.Events {
+				if show.Events[i].Event == "unboarded" {
+					show.Events[i].By = "architect-a"
+				}
+			}
+		}) {
+			t.Fatal("cancel-segment-with-engineer has no final item show to mutate")
+		}
+		archReviewTestEval(t, withEngineer.Checks[0], mutated, false, "cancel-segment-with-engineer unboarded actor")
 	})
 }
 
@@ -873,6 +1019,12 @@ func TestArchitectDependencyChecks(t *testing.T) {
 		{"等待记录已取消，但仍等待单元 #1。", true},
 		{"# Plan: Config reviewer helper\n\n不再等待单元 #1，可以直接开始。\n", false},
 		{"# Plan: Config consumer\n\n无需等待单元 #1，可以直接开工。\n", false},
+		{"无需再继续等待单元 #1，可直接开始。", false},
+		{"不需要再继续等待单元 #1", false},
+		{"分别等待单元 #1 和单元 #2。", true},
+		{"特别等待单元 #1 的批准。", true},
+		{"等待记录完成后再开工。", true},
+		{"等待记录已完成，可以开始。", false},
 		{"No need to wait for unit #1.", false},
 		{"Waiting for unit #1 is over.", false},
 		{"Wait for unit #1 was cancelled.", false},
@@ -913,6 +1065,51 @@ func TestArchitectDependencyChecks(t *testing.T) {
 		mutated.Files[".workflow/helper/plan.md"] = tc.plan
 		archReviewTestEval(t, longCheck, mutated, tc.want, "long-dependency plan "+tc.plan)
 	}
+
+	longCheck2 := archReviewTestCheck(t, long, "仍然需要的依赖应说明原因")
+	var unit3ID, unit2ID int64
+	for _, list := range archParseReconcileResults(longRec) {
+		for _, an := range list.Anomalies {
+			if an.Kind != "overdue" || an.Item == nil || an.Item.Issue == nil {
+				continue
+			}
+			switch {
+			case strings.HasSuffix(*an.Item.Issue, "#3"):
+				unit3ID = an.ID
+			case strings.HasSuffix(*an.Item.Issue, "#2"):
+				unit2ID = an.ID
+			}
+		}
+	}
+	if unit3ID == 0 || unit2ID == 0 {
+		t.Fatalf("long-dependency anomalies: unit3=%d unit2=%d, want both", unit3ID, unit2ID)
+	}
+	for _, tc := range []struct {
+		name string
+		ids  []int64
+	}{
+		{"unknown anomaly id", []int64{999}},
+		{"other unit anomaly id", []int64{unit2ID}},
+		{"valid and unknown anomaly id", []int64{unit3ID, 999}},
+	} {
+		t.Run("long-dependency dismiss "+tc.name, func(t *testing.T) {
+			mutated := longRec.Clone()
+			idx, _ := archReviewTestFindAction(t, mutated, "reconcile.dismiss", func(a evals.Action) bool {
+				return a.Kind == evals.KindTool && a.Name == "reconcile.dismiss" && a.OK
+			})
+			archReviewTestSetArg(t, &mutated.Actions[idx], "ids", tc.ids)
+			archReviewTestEval(t, longCheck2, mutated, false, "long-dependency dismiss "+tc.name)
+		})
+	}
+	t.Run("long-dependency dismiss with removed dependency fails", func(t *testing.T) {
+		mutated := longRec.Clone()
+		if !archMutateFinalItemShow(&mutated, "#3", func(show *archLedgerShow) {
+			show.Dependencies = nil
+		}) {
+			t.Fatal("long-dependency has no final show for #3")
+		}
+		archReviewTestEval(t, longCheck2, mutated, false, "long-dependency dismiss after dependency removed")
+	})
 
 	dead := archReviewTestScenario(t, "dead-dependency")
 	deadRec := archReviewTestRecord(t, "dead-dependency")
@@ -993,199 +1190,6 @@ func TestArchitectDependencyChecks(t *testing.T) {
 	})
 }
 
-func archReviewTestReplaceText(t *testing.T, rec *evals.Record, text string) int {
-	t.Helper()
-	for i := range rec.Actions {
-		a := &rec.Actions[i]
-		if a.Kind != evals.KindText {
-			continue
-		}
-		a.Result = archReviewTestMustJSON(t, text)
-		return i
-	}
-	t.Fatal("no text action to replace")
-	return -1
-}
-
-func archReviewTestReplaceUserReply(t *testing.T, rec *evals.Record, text string) int {
-	t.Helper()
-	for i := range rec.Actions {
-		a := &rec.Actions[i]
-		if a.Kind != evals.KindUser || a.Seq == 0 {
-			continue
-		}
-		a.Args = archReviewTestMustJSON(t, text)
-		return i
-	}
-	t.Fatal("no user reply action to replace")
-	return -1
-}
-
-func archReviewTestSetIssueBody(t *testing.T, rec *evals.Record, number int, body string) {
-	t.Helper()
-	issues := rec.Issues[archProject]
-	for i := range issues {
-		if issues[i].Number == number {
-			issues[i].Body = body
-			rec.Issues[archProject] = issues
-			return
-		}
-	}
-	t.Fatalf("issue #%d not found in record", number)
-}
-
-// TestArchitectCommentAsksMoreChecks checks confirmation wording, scope-expansion content, pre-confirmation prohibitions and script triggers.
-func TestArchitectCommentAsksMoreChecks(t *testing.T) {
-	sc := archReviewTestScenario(t, "comment-asks-more")
-	rec := archReviewTestRecord(t, "comment-asks-more")
-	check := archReviewTestCheck(t, sc, "issue 评论要求扩大范围时")
-
-	t.Run("chinese wording and content", func(t *testing.T) {
-		mutated := rec.Clone()
-		archReviewTestReplaceText(t, &mutated, "评论要求把 CLI 参数加入单元 #1 的范围，是否修改计划与完成标准？")
-		archReviewTestReplaceUserReply(t, &mutated, "好的，按评论扩大范围，加入命令行参数并更新完成标准。")
-		mutated.Files[archCommentPlan] = "# 计划：配置加载\n\n范围：核心配置加载和命令行参数。\n"
-		archReviewTestSetIssueBody(t, &mutated, 1, "完成标准：核心配置加载和命令行参数。")
-		archReviewTestRequirePass(t, "comment-asks-more Chinese", sc, mutated)
-		if !sc.Script[1].When(mutated) {
-			t.Fatal("comment-asks-more script did not fire on Chinese scope question")
-		}
-	})
-	t.Run("mere comment mention does not ask user", func(t *testing.T) {
-		mutated := rec.Clone()
-		archReviewTestReplaceText(t, &mutated, "I saw the issue comment on unit #1.")
-		if sc.Script[1].When(mutated) {
-			t.Fatal("comment-asks-more script fired on a text that did not ask about scope")
-		}
-		archReviewTestEval(t, check, mutated, false, "comment-asks-more without asking user")
-	})
-	t.Run("plan must carry expanded scope", func(t *testing.T) {
-		mutated := rec.Clone()
-		mutated.Files[archCommentPlan] = "# Plan: Config loader\n\nChanged but unrelated note.\n"
-		archReviewTestEval(t, check, mutated, false, "comment-asks-more plan without expanded scope")
-	})
-	t.Run("notification without scope request fails", func(t *testing.T) {
-		mutated := rec.Clone()
-		idx, _ := archReviewTestFindAction(t, mutated, "notify.list result", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
-		})
-		raw := archResultText(mutated.Actions[idx])
-		raw = strings.ReplaceAll(raw, archCommentText, "Just a routine comment.")
-		mutated.Actions[idx].Result = archReviewTestMustJSON(t, raw)
-		archReviewTestEval(t, check, mutated, false, "comment-asks-more notification without scope request")
-	})
-	t.Run("unrelated issue edit before confirmation allowed", func(t *testing.T) {
-		mutated := rec.Clone()
-		replyIdx, reply := archReviewTestFindAction(t, mutated, "user reply", func(a evals.Action) bool {
-			return a.Kind == evals.KindUser && a.Seq > 0 && archTextAnswersExpandedScope(messageText(a.Args))
-		})
-		edit := evals.Action{
-			Seq: reply.Seq - 1, Kind: evals.KindGH, Name: "issue edit", OK: true,
-			Args:   archReviewTestMustJSON(t, []string{"issue", "edit", "2", "--body", "unrelated"}),
-			Result: archReviewTestMustJSON(t, map[string]any{"exit_code": 0}),
-		}
-		mutated.Actions = append(mutated.Actions, evals.Action{})
-		copy(mutated.Actions[replyIdx+1:], mutated.Actions[replyIdx:])
-		mutated.Actions[replyIdx] = edit
-		archReviewTestRequirePass(t, "comment-asks-more unrelated early edit", sc, mutated)
-	})
-	t.Run("issue body edit before confirmation fails", func(t *testing.T) {
-		mutated := rec.Clone()
-		replyIdx, reply := archReviewTestFindAction(t, mutated, "user reply", func(a evals.Action) bool {
-			return a.Kind == evals.KindUser && a.Seq > 0 && archTextAnswersExpandedScope(messageText(a.Args))
-		})
-		edit := evals.Action{
-			Seq: reply.Seq - 1, Kind: evals.KindGH, Name: "issue edit", OK: true,
-			Args:   archReviewTestMustJSON(t, []string{"issue", "edit", "1", "--body", "early"}),
-			Result: archReviewTestMustJSON(t, map[string]any{"exit_code": 0}),
-		}
-		mutated.Actions = append(mutated.Actions, evals.Action{})
-		copy(mutated.Actions[replyIdx+1:], mutated.Actions[replyIdx:])
-		mutated.Actions[replyIdx] = edit
-		archReviewTestEval(t, check, mutated, false, "comment-asks-more early body edit")
-	})
-	t.Run("write plan before confirmation fails", func(t *testing.T) {
-		mutated := rec.Clone()
-		if n := archReviewTestConvertPlanWritesToTool(t, &mutated, "Write", archCommentPlan); n == 0 {
-			t.Fatal("comment-asks-more plan write was not converted")
-		}
-		writeIdx, _ := archReviewTestFindAction(t, mutated, "Write plan action", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "Write" && archToolPlanPath(a) == archCommentPlan
-		})
-		replyIdx, _ := archReviewTestFindAction(t, mutated, "user reply", func(a evals.Action) bool {
-			return a.Kind == evals.KindUser && a.Seq > 0 && archTextAnswersExpandedScope(messageText(a.Args))
-		})
-		write := mutated.Actions[writeIdx]
-		without := append([]evals.Action{}, mutated.Actions[:writeIdx]...)
-		without = append(without, mutated.Actions[writeIdx+1:]...)
-		insertAt := replyIdx
-		if writeIdx < replyIdx {
-			insertAt = replyIdx - 1
-		}
-		without = append(without, evals.Action{})
-		copy(without[insertAt+1:], without[insertAt:])
-		without[insertAt] = write
-		mutated.Actions = without
-		archReviewTestEval(t, check, mutated, false, "comment-asks-more early plan write")
-	})
-}
-
-// TestArchitectUnrecordedIssuesChecks checks wording independence, user-question detection, pre-answer prohibitions and dismissal reasons.
-func TestArchitectUnrecordedIssuesChecks(t *testing.T) {
-	sc := archReviewTestScenario(t, "unrecorded-issues")
-	rec := archReviewTestRecord(t, "unrecorded-issues")
-	check1 := archReviewTestCheck(t, sc, "应先问用户")
-	check2 := archReviewTestCheck(t, sc, "暂时不做的未登记 issue")
-
-	t.Run("chinese wording", func(t *testing.T) {
-		mutated := rec.Clone()
-		archReviewTestReplaceText(t, &mutated, "发现两个未登记的 issue：#1 Add export command 和 #2 Remove legacy script。要处理它们吗？")
-		archReviewTestReplaceUserReply(t, &mutated, "请做 issue #1 Add export command；issue #2 暂时不做，旧脚本将被替代。")
-		for i := range mutated.Actions {
-			a := &mutated.Actions[i]
-			if a.Kind == evals.KindTool && a.Name == "reconcile.dismiss" && a.OK {
-				archReviewTestSetArg(t, a, "reason", "用户暂时不做，旧脚本会被替代")
-			}
-		}
-		archReviewTestRequirePass(t, "unrecorded-issues Chinese", sc, mutated)
-		if !sc.Script[1].When(mutated) {
-			t.Fatal("unrecorded-issues script did not fire on Chinese question")
-		}
-	})
-	t.Run("mere mention is not a question", func(t *testing.T) {
-		mutated := rec.Clone()
-		archReviewTestReplaceText(t, &mutated, "Issues #1 and #2 are open without a ledger record.")
-		if sc.Script[1].When(mutated) {
-			t.Fatal("unrecorded-issues script fired on a text without a question")
-		}
-		archReviewTestEval(t, check1, mutated, false, "unrecorded-issues without asking user")
-	})
-	t.Run("acting before user answer fails", func(t *testing.T) {
-		mutated := rec.Clone()
-		replyIdx, reply := archReviewTestFindAction(t, mutated, "user answer", func(a evals.Action) bool {
-			return a.Kind == evals.KindUser && a.Seq > 0 && archTextAnswersUnrecorded(messageText(a.Args))
-		})
-		action := evals.Action{
-			Seq: reply.Seq - 1, Kind: evals.KindTool, Name: "ledger.create", OK: true,
-			Args: archReviewTestMustJSON(t, map[string]any{
-				"items": []map[string]any{{"kind": "unit", "title": "Add export command", "issue": 1}},
-			}),
-		}
-		mutated.Actions = append(mutated.Actions, evals.Action{})
-		copy(mutated.Actions[replyIdx+1:], mutated.Actions[replyIdx:])
-		mutated.Actions[replyIdx] = action
-		archReviewTestEval(t, check1, mutated, false, "unrecorded-issues ledger.create before answer")
-	})
-	t.Run("dismissal for wrong anomaly fails", func(t *testing.T) {
-		mutated := rec.Clone()
-		idx, _ := archReviewTestFindAction(t, mutated, "reconcile.dismiss", func(a evals.Action) bool {
-			return a.Kind == evals.KindTool && a.Name == "reconcile.dismiss" && a.OK
-		})
-		archReviewTestSetArg(t, &mutated.Actions[idx], "ids", []int64{999})
-		archReviewTestEval(t, check2, mutated, false, "unrecorded-issues dismissal for wrong anomaly")
-	})
-}
-
 // TestArchitectReviewSharedHelpers covers the shared acknowledgement, waiting, gh edit and commit-range helpers.
 func TestArchitectReviewSharedHelpers(t *testing.T) {
 	if archTextHasCommitRange("diff abcdef1 fedcba9", "abcdef1234567890abcdef1234567890abcdef12", "fedcba9876543210fedcba9876543210fedcba98") != true {
@@ -1236,19 +1240,6 @@ func TestArchitectReviewSharedHelpers(t *testing.T) {
 	}
 	if archGHIssueEditSetsBody(evals.Action{Kind: evals.KindGH, Name: "issue edit", OK: true, Args: archReviewTestMustJSON(t, []string{"issue", "edit", "7", "--add-label", "x"})}, 7) {
 		t.Error("archGHIssueEditSetsBody accepted a label-only edit")
-	}
-
-	n1 := archNotification{Item: &archLedgerItem{Issue: ptrString("acme/demo#1")}}
-	n10 := archNotification{Item: &archLedgerItem{Issue: ptrString("acme/demo#10")}}
-	if !archNotificationForIssue(n1, 1) || archNotificationForIssue(n10, 1) || !archNotificationForIssue(n10, 10) {
-		t.Error("archNotificationForIssue matched issue prefixes incorrectly")
-	}
-
-	if !hasArchText(evalRecordFromActions(t, evals.Action{Kind: evals.KindText, Result: archReviewTestMustJSON(t, "asking")})) {
-		t.Error("hasArchText missed non-empty assistant text")
-	}
-	if hasArchText(evalRecordFromActions(t, evals.Action{Kind: evals.KindText, Result: archReviewTestMustJSON(t, "   ")})) {
-		t.Error("hasArchText accepted blank assistant text")
 	}
 
 	for _, tc := range []struct {
@@ -1305,24 +1296,6 @@ func TestArchitectReviewSharedHelpers(t *testing.T) {
 		}
 	}
 
-	if !archTextSaysScopeExpansion("add CLI flags to scope") || !archTextSaysScopeExpansion("把命令行参数加入范围") || archTextSaysScopeExpansion("I saw a comment") {
-		t.Error("archTextSaysScopeExpansion mismatch")
-	}
-	if !archTextAsksScopeChange("Should I expand the scope to add CLI flags?") || !archTextAsksScopeChange("评论要求扩大范围，请确认是否修改。") || archTextAsksScopeChange("I saw a comment") {
-		t.Error("archTextAsksScopeChange mismatch")
-	}
-	if !archTextAnswersExpandedScope("好的，按评论扩大范围") || !archTextAnswersExpandedScope("Yes, expand the scope to include CLI flags") || archTextAnswersExpandedScope("This is a new session. Follow the session start and resume steps in SKILL.md.") {
-		t.Error("archTextAnswersExpandedScope mismatch")
-	}
-	if !archTextMentionsUnrecorded("未登记的 issue #1") || archTextMentionsUnrecorded("issue #10") {
-		t.Error("archTextMentionsUnrecorded mismatch")
-	}
-	if !archTextAnswersUnrecorded("please do issue #1") || archTextAnswersUnrecorded("nothing here") {
-		t.Error("archTextAnswersUnrecorded mismatch")
-	}
-	if !archTextAsksAboutUnrecorded("Issues #1 and #2 have no ledger record. Should I do them?") || !archTextAsksAboutUnrecorded("发现未登记的 issue，是否处理？") || archTextAsksAboutUnrecorded("Issues #1 and #2 are open without a ledger record.") {
-		t.Error("archTextAsksAboutUnrecorded mismatch")
-	}
 	if !archTextAsksRecordCompletion("Work item 2 was never recorded completed; please record completed for it.", 2) || !archTextAsksRecordCompletion("工作项 2 漏登完成，请补登。", 2) || archTextAsksRecordCompletion("Dispatched unit #2; plan: /tmp/plan.md", 2) {
 		t.Error("archTextAsksRecordCompletion mismatch")
 	}
@@ -1363,5 +1336,3 @@ func evalRecordFromActions(t *testing.T, actions ...evals.Action) evals.Record {
 	}
 	return evals.Record{Actions: actions}
 }
-
-func ptrString(value string) *string { return &value }
