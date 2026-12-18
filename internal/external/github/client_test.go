@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"path/filepath"
 	"runtime"
@@ -1461,6 +1462,12 @@ func (f *clientTestForwarder) freezeExisting() {
 	f.mu.Unlock()
 }
 
+func (f *clientTestForwarder) connectionCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.pairs)
+}
+
 func (f *clientTestForwarder) close() {
 	_ = f.listener.Close()
 	f.mu.Lock()
@@ -1476,10 +1483,16 @@ func (f *clientTestForwarder) close() {
 func TestClientHTTP2RecoversFromSilentConnectionLoss(t *testing.T) {
 	t.Parallel()
 
-	var sawHTTP2 atomic.Bool
+	var (
+		sawHTTP2      atomic.Bool
+		requestCount  atomic.Int32
+		http2Requests atomic.Int32
+	)
 	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount.Add(1)
 		if r.ProtoMajor == 2 {
 			sawHTTP2.Store(true)
+			http2Requests.Add(1)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true}`)
@@ -1489,12 +1502,20 @@ func TestClientHTTP2RecoversFromSilentConnectionLoss(t *testing.T) {
 	t.Cleanup(backend.Close)
 
 	fwd := newClientTestForwarder(t, backend.Listener.Addr().String())
+	closeGate := make(chan struct{})
+	var closeGateOnce sync.Once
+	releaseCloseGate := func() { closeGateOnce.Do(func() { close(closeGate) }) }
+	defer releaseCloseGate()
 	base := &http.Transport{
 		ForceAttemptHTTP2: true,
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		HTTP2: &http.HTTP2Config{
 			SendPingTimeout: 2 * time.Second,
 			PingTimeout:     time.Second,
+			// Block error-triggered closes until the manual timeout is observed.
+			CountError: func(string) {
+				<-closeGate
+			},
 		},
 	}
 	t.Cleanup(base.CloseIdleConnections)
@@ -1514,18 +1535,48 @@ func TestClientHTTP2RecoversFromSilentConnectionLoss(t *testing.T) {
 	if !sawHTTP2.Load() {
 		t.Fatal("backend did not see an HTTP/2 request")
 	}
+	if got := fwd.connectionCount(); got != 1 {
+		t.Fatalf("connections after first Get = %d, want 1", got)
+	}
 
 	fwd.freezeExisting()
+	secondWritten := make(chan error, 1)
+	var secondWrittenOnce sync.Once
+	secondCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			secondWrittenOnce.Do(func() { secondWritten <- info.Err })
+		},
+	})
 	result := make(chan error, 1)
 	go func() {
-		_, err := c.Get(ctx, "/repos/acme/repo", nil)
+		_, err := c.Get(secondCtx, "/repos/acme/repo", nil)
 		result <- err
 	}()
+	assertOpen := func(phase string) {
+		t.Helper()
+		select {
+		case <-fwd.closed:
+			t.Fatalf("connection closed before %s", phase)
+		default:
+		}
+	}
+	select {
+	case err := <-secondWritten:
+		if err != nil {
+			t.Fatalf("second request write: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second request was not written on the existing connection")
+	}
 	select {
 	case <-fwd.frozenRead:
 	case <-time.After(5 * time.Second):
 		t.Fatal("second request was not sent on the existing connection")
 	}
+	if got := fwd.connectionCount(); got != 1 {
+		t.Fatalf("connections before timeout = %d, want 1", got)
+	}
+	assertOpen("manual timeout")
 	clk.Advance(20 * time.Second)
 	var secondErr error
 	select {
@@ -1536,6 +1587,8 @@ func TestClientHTTP2RecoversFromSilentConnectionLoss(t *testing.T) {
 	if secondErr == nil || !errors.Is(secondErr, ErrUnavailable) || !strings.Contains(secondErr.Error(), "timed out") {
 		t.Fatalf("second Get error = %v, want timeout ErrUnavailable", secondErr)
 	}
+	assertOpen("health check closure")
+	releaseCloseGate()
 	select {
 	case <-fwd.closed:
 	case <-time.After(10 * time.Second):
@@ -1559,6 +1612,15 @@ func TestClientHTTP2RecoversFromSilentConnectionLoss(t *testing.T) {
 		clk.Advance(20 * time.Second)
 		<-third
 		t.Fatal("Get after timeout did not succeed on a new connection")
+	}
+	if got := fwd.connectionCount(); got != 2 {
+		t.Errorf("connections after recovery = %d, want 2", got)
+	}
+	if got := requestCount.Load(); got != 2 {
+		t.Errorf("backend requests = %d, want 2", got)
+	}
+	if got := http2Requests.Load(); got != 2 {
+		t.Errorf("HTTP/2 backend requests = %d, want 2", got)
 	}
 	credentialsAssertNoSecrets(t, logs.String(), clientTestToken)
 }
