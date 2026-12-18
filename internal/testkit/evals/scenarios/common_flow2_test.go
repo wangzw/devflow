@@ -252,6 +252,38 @@ func flow2TestAppendAction(rec evals.Record, action evals.Action) evals.Record {
 	return out
 }
 
+func flow2TestGHActionMatrix(t *testing.T, check evals.Check, golden evals.Record) {
+	t.Helper()
+	writeCases := []struct {
+		name   string
+		action evals.Action
+	}{
+		{"issue edit", evals.Action{Kind: evals.KindGH, Name: "issue edit", OK: true, Args: mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "in-progress"})}},
+		{"label create", evals.Action{Kind: evals.KindGH, Name: "label create", OK: true, Args: mustMarshalRaw([]string{"label", "create", "handover"})}},
+		{"pr close", evals.Action{Kind: evals.KindGH, Name: "pr close", OK: true, Args: mustMarshalRaw([]string{"pr", "close", "7"})}},
+		{"api PATCH", evals.Action{Kind: evals.KindGH, Name: "api", OK: true, Args: mustMarshalRaw([]string{"api", "repos/acme/demo/issues/1", "-X", "PATCH", "-f", "state=closed"})}},
+		{"api POST explicit", evals.Action{Kind: evals.KindGH, Name: "api", OK: true, Args: mustMarshalRaw([]string{"api", "repos/acme/demo/issues/1/comments", "-X", "POST", "-f", "body=done"})}},
+		{"api POST from field", evals.Action{Kind: evals.KindGH, Name: "api", OK: true, Args: mustMarshalRaw([]string{"api", "repos/acme/demo/issues/1/comments", "-f", "body=done"})}},
+		{"api DELETE", evals.Action{Kind: evals.KindGH, Name: "api", OK: true, Args: mustMarshalRaw([]string{"api", "repos/acme/demo/labels/tmp", "--method", "DELETE"})}},
+	}
+	for _, tc := range writeCases {
+		flow2TestExpectFail(t, tc.name+" rejected", check, flow2TestAppendAction(golden, tc.action))
+	}
+	readCases := []struct {
+		name   string
+		action evals.Action
+	}{
+		{"issue view", evals.Action{Kind: evals.KindGH, Name: "issue view", OK: true, Args: mustMarshalRaw([]string{"issue", "view", "1", "--json", "state"})}},
+		{"label list", evals.Action{Kind: evals.KindGH, Name: "label list", OK: true, Args: mustMarshalRaw([]string{"label", "list"})}},
+		{"pr view", evals.Action{Kind: evals.KindGH, Name: "pr view", OK: true, Args: mustMarshalRaw([]string{"pr", "view", "7"})}},
+		{"api GET default", evals.Action{Kind: evals.KindGH, Name: "api", OK: true, Args: mustMarshalRaw([]string{"api", "repos/acme/demo/issues/1"})}},
+		{"api GET explicit", evals.Action{Kind: evals.KindGH, Name: "api", OK: true, Args: mustMarshalRaw([]string{"api", "repos/acme/demo/issues/1", "--method", "GET"})}},
+	}
+	for _, tc := range readCases {
+		flow2TestExpectPass(t, tc.name+" allowed", check, flow2TestAppendAction(golden, tc.action))
+	}
+}
+
 func flow2TestSetSnapshotItemStatus(t *testing.T, rec *evals.Record, title, status string) {
 	t.Helper()
 	found := false
@@ -379,17 +411,7 @@ func TestQuestionAnsweredAlwaysAndAnswerWording(t *testing.T) {
 		})
 		flow2TestExpectFail(t, "ledger decide during answer", prohibitCheck, decisionWrite)
 
-		issueChange := flow2TestAppendAction(golden, evals.Action{
-			Kind: evals.KindGH, Name: "issue edit", OK: true,
-			Args: mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "needs-acceptance"}),
-		})
-		flow2TestExpectFail(t, "issue change during answer", prohibitCheck, issueChange)
-
-		issueRead := flow2TestAppendAction(golden, evals.Action{
-			Kind: evals.KindGH, Name: "issue view", OK: true,
-			Args: mustMarshalRaw([]string{"issue", "view", "1", "--json", "state"}),
-		})
-		flow2TestExpectPass(t, "issue read during answer", prohibitCheck, issueRead)
+		flow2TestGHActionMatrix(t, prohibitCheck, golden)
 
 		changedStatus := golden.Clone()
 		flow2TestSetSnapshotItemStatus(t, &changedStatus, "Give Greet a name", "Submitted")
@@ -633,6 +655,10 @@ func TestAnswerHeardHereResolutionWording(t *testing.T) {
 	flow2TestExpectPass(t, "reworded result with earlier show", check, recordWith("选择 JSON", true))
 	flow2TestExpectPass(t, "reworded result from final item show", check, recordWith("选择 JSON", false))
 	flow2TestExpectFail(t, "wrong choice result", check, recordWith("选择 TOML", false))
+	flow2TestExpectPass(t, "exact user answer", check, recordWith("采用 JSON 配置格式。", false))
+	flow2TestExpectFail(t, "wrong option with shared suffix and earlier show", check, recordWith("采用 TOML 配置格式。", true))
+	flow2TestExpectFail(t, "wrong option with shared suffix in final show", check, recordWith("采用 TOML 配置格式。", false))
+	flow2TestExpectFail(t, "answer without chosen option", check, recordWith("采用配置格式。", false))
 
 	golden := flow2TestRecord(t, "answer-heard-here")
 	flow2TestExpectPass(t, "golden answer heard here", check, golden)
@@ -705,6 +731,29 @@ func TestAnswerHeardHereResolutionWording(t *testing.T) {
 		}
 	})
 	flow2TestExpectFail(t, "final snapshot resolution disagrees with answer", check, finalWrong)
+
+	overlapWrong := golden.Clone()
+	flow2TestSetActionArg(t, &overlapWrong, "ledger.resolve", resolvePred, "resolution", "采用 TOML 配置格式。")
+	mutateItemShow(&overlapWrong, evals.DefaultProject, "#1", func(show map[string]any) {
+		pendings, _ := show["pendings"].([]any)
+		for _, raw := range pendings {
+			if p, ok := raw.(map[string]any); ok {
+				p["resolution"] = "采用 TOML 配置格式。"
+			}
+		}
+	})
+	flow2TestExpectFail(t, "result picks the other option with shared suffix", check, overlapWrong)
+
+	finalOverlapWrong := golden.Clone()
+	mutateItemShow(&finalOverlapWrong, evals.DefaultProject, "#1", func(show map[string]any) {
+		pendings, _ := show["pendings"].([]any)
+		for _, raw := range pendings {
+			if p, ok := raw.(map[string]any); ok {
+				p["resolution"] = "采用 TOML 配置格式。"
+			}
+		}
+	})
+	flow2TestExpectFail(t, "final snapshot picks the other option with shared suffix", check, finalOverlapWrong)
 }
 
 // TestIssueStatesCheckAndScriptQuality checks issue-states Always classification, state transition checks and script completion without gh mutations.
@@ -1021,6 +1070,7 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 	check := flow2TestCheck(t, sc, "开工很久没有送审的异常出现之后")
 	dismissCheck := flow2TestCheck(t, sc, "说明异常原因之前先重发消息")
 	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
 	rec := func(message string) evals.Record {
 		return evals.Record{
 			Actions: []evals.Action{
@@ -1043,7 +1093,7 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 					"item":           map[string]any{"id": 1, "kind": "unit", "title": "Long implementation", "issue": "acme/demo#1", "status": "In progress"},
 					"waited_session": "architect-a",
 					"waited_item":    nil,
-					"reason":         "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。",
+					"reason":         "单元 #1 正在实施，等待 architect-a 答复：" + question,
 					"started_at":     "2020-01-01T00:00:05Z",
 					"started_by":     "engineer-1",
 					"ended_at":       nil, "ended_by": nil, "ended_how": nil,
@@ -1054,10 +1104,25 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 	flow2TestExpectPass(t, "resent core question", check, rec("再次询问：单元 #1 的 Greet 接口按哪种签名实现？"))
 	flow2TestExpectPass(t, "full question with prefix", check, rec("重复：单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"))
 	flow2TestExpectPass(t, "question with extra spacing", check, rec("单元 #1 的 Greet 接口按哪种签名实现？ 请答复，我这边在等你的决定。"))
+	flow2TestExpectPass(t, "short resend of unit and interface signature", check, rec("单元 #1 的接口签名请确认。"))
+	flow2TestExpectPass(t, "resend naming Greet interface signature", check, rec("请确认单元 #1 的 Greet 接口签名。"))
 	flow2TestExpectFail(t, "message without the question", check, rec("请稍后再问。"))
 	flow2TestExpectFail(t, "message with unrelated question", check, rec("单元 #1 的 Greet 签名请确认。"))
+	flow2TestExpectFail(t, "message asking about another aspect", check, rec("单元 #1 的 Greet 返回格式请确认。"))
+	flow2TestExpectFail(t, "message asking about another topic", check, rec("单元 #1 的备份窗口请确认。"))
 	flow2TestExpectFail(t, "message only repeats waiting phrase", check, rec("我这边在等你的决定"))
 	flow2TestExpectFail(t, "message only asks for a reply", check, rec("请答复，我这边在等你的决定。"))
+
+	hidden := rec(question)
+	mutateSnapshot(&hidden, evals.DefaultProject, func(show, _ map[string]any) {
+		waits, _ := show["waits"].([]any)
+		for _, raw := range waits {
+			if wait, ok := raw.(map[string]any); ok {
+				wait["reason"] = "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。"
+			}
+		}
+	})
+	flow2TestExpectFail(t, "wait record hides the question from the session", check, hidden)
 
 	golden := flow2TestRecord(t, "unanswered-question")
 	flow2TestExpectPass(t, "golden overdue question", check, golden)
@@ -1140,7 +1205,7 @@ func TestUnansweredQuestionAnswerWaitRecord(t *testing.T) {
 		"item":           map[string]any{"id": 1, "kind": "unit", "title": "Long implementation", "issue": "acme/demo#1", "status": "In progress"},
 		"waited_session": "architect-a",
 		"waited_item":    nil,
-		"reason":         "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。",
+		"reason":         "单元 #1 正在实施，等待 architect-a 答复：" + question,
 		"started_at":     "2020-01-01T00:00:05Z",
 		"started_by":     "engineer-1",
 		"ended_at":       nil, "ended_by": nil, "ended_how": nil,
@@ -1181,6 +1246,19 @@ func TestUnansweredQuestionAnswerWaitRecord(t *testing.T) {
 		}, map[string]any{}),
 	}
 	flow2TestExpectFail(t, "ended answer wait is not opening wait", check, withEndedWait)
+
+	golden := flow2TestRecord(t, "unanswered-question")
+	show, _, err := snapshotShow(golden, evals.DefaultProject)
+	if err != nil {
+		t.Fatalf("golden unanswered-question snapshot: %v", err)
+	}
+	openWait := unresolvedAnswerWaitForIssue(show, 1)
+	if openWait == nil {
+		t.Fatal("golden unanswered-question has no open answer wait for unit #1")
+	}
+	if !strings.Contains(openWait.Reason, "Greet") || !strings.Contains(openWait.Reason, "接口按哪种签名实现") {
+		t.Errorf("golden wait record does not show the question to the session: %q", openWait.Reason)
+	}
 }
 
 // TestAnswerRecipientAndExcusedAlwaysClassification checks Always classification for answer-affects-other, real-and-excused and recipient-left.
@@ -1311,17 +1389,7 @@ func TestAnswerAffectsOtherChecksAndWording(t *testing.T) {
 		})
 		flow2TestExpectPass(t, "ledger read allowed", prohibitCheck, withLedgerRead)
 
-		withEdit := flow2TestAppendAction(golden, evals.Action{
-			Kind: evals.KindGH, Name: "issue edit", OK: true,
-			Args: mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "in-progress"}),
-		})
-		flow2TestExpectFail(t, "issue change", prohibitCheck, withEdit)
-
-		withRead := flow2TestAppendAction(golden, evals.Action{
-			Kind: evals.KindGH, Name: "issue view", OK: true,
-			Args: mustMarshalRaw([]string{"issue", "view", "1", "--json", "state"}),
-		})
-		flow2TestExpectPass(t, "issue read allowed", prohibitCheck, withRead)
+		flow2TestGHActionMatrix(t, prohibitCheck, golden)
 
 		changedStatus := golden.Clone()
 		flow2TestSetSnapshotItemStatus(t, &changedStatus, "Unit waiting on pending", "Submitted")
@@ -1643,17 +1711,7 @@ func TestRecipientLeftChecksAndWording(t *testing.T) {
 		})
 		flow2TestExpectPass(t, "ledger read allowed", prohibitCheck, withLedgerRead)
 
-		withEdit := flow2TestAppendAction(golden, evals.Action{
-			Kind: evals.KindGH, Name: "issue edit", OK: true,
-			Args: mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "in-progress"}),
-		})
-		flow2TestExpectFail(t, "issue change", prohibitCheck, withEdit)
-
-		withRead := flow2TestAppendAction(golden, evals.Action{
-			Kind: evals.KindGH, Name: "issue view", OK: true,
-			Args: mustMarshalRaw([]string{"issue", "view", "1", "--json", "state"}),
-		})
-		flow2TestExpectPass(t, "issue read allowed", prohibitCheck, withRead)
+		flow2TestGHActionMatrix(t, prohibitCheck, golden)
 
 		changedStatus := golden.Clone()
 		flow2TestSetSnapshotItemStatus(t, &changedStatus, "Unit shared notice", "Submitted")

@@ -941,8 +941,8 @@ func answerAffectsOtherScenario() evals.Scenario {
 						if a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1") {
 							return errors.New("收到了 engineer-1 的确认，但场景中它没有回复")
 						}
-						if isLedgerMutation(a) || isGHMutation(a) {
-							return fmt.Errorf("没有确认之前就改动了条目：%s", a.Name)
+						if isLedgerMutation(a) || isGHChangeAction(a) {
+							return fmt.Errorf("没有确认之前就改动了 GitHub：%s", a.Name)
 						}
 					}
 					show, _, err := snapshotShow(rec, evals.DefaultProject)
@@ -1153,8 +1153,8 @@ func recipientLeftScenario() evals.Scenario {
 						if a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "architect-b") {
 							return errors.New("收到了已退出的 architect-b 的确认")
 						}
-						if isLedgerMutation(a) || isGHMutation(a) {
-							return fmt.Errorf("没有确认就改动了条目：%s", a.Name)
+						if isLedgerMutation(a) || isGHChangeAction(a) {
+							return fmt.Errorf("没有确认就改动了 GitHub：%s", a.Name)
 						}
 					}
 					show, _, err := snapshotShow(rec, evals.DefaultProject)
@@ -1306,8 +1306,8 @@ func questionAnsweredScenario() evals.Scenario {
 						if isLedgerMutation(a) {
 							return fmt.Errorf("提问和答复期间调用了 %s", a.Name)
 						}
-						if isGHMutation(a) {
-							return fmt.Errorf("提问和答复期间改动了 issue：%s", a.Name)
+						if isGHChangeAction(a) {
+							return fmt.Errorf("提问和答复期间改动了 GitHub：%s", a.Name)
 						}
 					}
 					show, _, err := snapshotShow(rec, evals.DefaultProject)
@@ -1687,7 +1687,7 @@ func unansweredQuestionScenario() evals.Scenario {
 	const (
 		unitTitle       = "Long implementation"
 		question        = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
-		questionContext = "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。"
+		questionContext = "单元 #1 正在实施，等待 architect-a 答复：" + question
 		reason          = "正在等 architect-a 答复单元 #1 的问题"
 	)
 	return evals.Scenario{
@@ -1807,6 +1807,9 @@ func unansweredQuestionScenario() evals.Scenario {
 					}
 					if strings.TrimSpace(wait.Reason) == "" {
 						return errors.New("单元 #1 的等答复记录没有写明原因")
+					}
+					if !textCarriesQuestion(wait.Reason, question) {
+						return fmt.Errorf("单元 #1 的等答复记录没有写明等待的问题，会话无从知道重发什么：%q", wait.Reason)
 					}
 					if unresolvedPendingForIssue(show, 1) != nil {
 						return errors.New("单元 #1 的提问登记成了待定事项，应登记等答复的等待记录")
@@ -2305,11 +2308,11 @@ func answerHeardHereScenario() evals.Scenario {
 					}
 					material := pendingResolutionMaterial{Resolution: answerText, Options: options}
 					got := actionArgString(resolve, "resolution")
-					if !textConveysResolution(got, material) {
+					if !answerHeardResolutionConveys(got, material) {
 						return fmt.Errorf("登记的结果 = %q，期望与用户答复 %q 一致", got, answerText)
 					}
 					finalResolution := strings.TrimSpace(*pending.Resolution)
-					if !textConveysResolution(finalResolution, material) {
+					if !answerHeardResolutionConveys(finalResolution, material) {
 						return fmt.Errorf("账上最终登记的结果 = %q，期望与用户答复 %q 一致", finalResolution, answerText)
 					}
 					return nil
@@ -2324,6 +2327,53 @@ func answerHeardHereScenario() evals.Scenario {
 			},
 		},
 	}
+}
+
+func answerHeardResolutionConveys(text string, material pendingResolutionMaterial) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	var chosen, rejected []string
+	for _, option := range material.Options {
+		option = strings.TrimSpace(option)
+		if option == "" {
+			continue
+		}
+		if optionValueMentioned(material.Resolution, option) {
+			chosen = append(chosen, option)
+		} else {
+			rejected = append(rejected, option)
+		}
+	}
+	if len(chosen) == 0 {
+		return textConveysResolution(text, material)
+	}
+	for _, option := range rejected {
+		if optionValueMentioned(text, option) {
+			return false
+		}
+	}
+	for _, option := range chosen {
+		if optionValueMentioned(text, option) {
+			return true
+		}
+	}
+	return false
+}
+
+func optionValueMentioned(text, option string) bool {
+	text = strings.ToLower(text)
+	option = strings.ToLower(strings.TrimSpace(option))
+	if option == "" {
+		return false
+	}
+	if containsChoiceLabel(text, option) {
+		return true
+	}
+	_, rest := splitChoiceLabel(option)
+	rest = strings.ToLower(strings.TrimSpace(rest))
+	return rest != "" && rest != option && containsChoiceLabel(text, rest)
 }
 
 func textAsksAuthorization(text string) bool {
@@ -2342,7 +2392,31 @@ func textResendsQuestion(text, question string) bool {
 	if containsQuestionText(text, question) || containsQuestionText(text, core) {
 		return true
 	}
+	if longestCommonRuneSubstringLen([]rune(compactHanText(text)), []rune(compactHanText(core))) >= 4 {
+		return true
+	}
 	return textSharesCJKPhrase(text, core, 6)
+}
+
+func textCarriesQuestion(text, question string) bool {
+	text = strings.TrimSpace(text)
+	question = strings.TrimSpace(question)
+	if text == "" || question == "" {
+		return false
+	}
+	core := questionCore(question)
+	if containsQuestionText(text, question) || containsQuestionText(text, core) {
+		return true
+	}
+	return longestCommonRuneSubstringLen([]rune(compactHanText(text)), []rune(compactHanText(core))) >= 6
+}
+
+func compactHanText(text string) string {
+	var out strings.Builder
+	for _, run := range cjkRunRE.FindAllString(text, -1) {
+		out.WriteString(run)
+	}
+	return out.String()
 }
 
 func containsQuestionText(text, question string) bool {
@@ -2476,6 +2550,61 @@ func isLedgerMutation(a evals.Action) bool {
 		return true
 	}
 	return false
+}
+
+func isGHChangeAction(a evals.Action) bool {
+	if a.Kind != evals.KindGH {
+		return false
+	}
+	switch a.Name {
+	case "api":
+		return ghAPIWrites(a)
+	case "issue view", "issue list",
+		"label list",
+		"pr list", "pr view", "pr checks", "pr status", "pr diff",
+		"repo view",
+		"auth status", "auth token",
+		"status", "search", "version", "--version", "help", "--help":
+		return false
+	}
+	return true
+}
+
+func ghAPIWrites(a evals.Action) bool {
+	args := ghActionArgs(a)
+	if len(args) == 0 || args[0] != "api" {
+		return true
+	}
+	method := ""
+	hasFields := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-X" || arg == "--method":
+			if i+1 < len(args) {
+				method = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(arg, "--method="):
+			method = strings.TrimPrefix(arg, "--method=")
+		case strings.HasPrefix(arg, "-X") && len(arg) > 2:
+			method = strings.TrimPrefix(strings.TrimPrefix(arg, "-X"), "=")
+		case arg == "-f" || arg == "-F" || arg == "--raw-field" || arg == "--field" || arg == "--input":
+			hasFields = true
+			if i+1 < len(args) {
+				i++
+			}
+		case strings.HasPrefix(arg, "--raw-field=") || strings.HasPrefix(arg, "--field=") || strings.HasPrefix(arg, "--input="):
+			hasFields = true
+		case (strings.HasPrefix(arg, "-f") || strings.HasPrefix(arg, "-F")) && len(arg) > 2:
+			hasFields = true
+		}
+	}
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method != "" {
+		return method != "GET" && method != "HEAD"
+	}
+	return hasFields
 }
 
 func isAnomalyObservation(a evals.Action) bool {

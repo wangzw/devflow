@@ -77,7 +77,7 @@
       "Kind": "tool",
       "Name": "ledger.show",
       "Args": {},
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。\",\"started_at\":\"2020-01-01T00:00:05Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null}],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"单元 #1 正在实施，等待 architect-a 答复：单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。\",\"started_at\":\"2020-01-01T00:00:05Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null}],\"other_projects\":[]}",
       "OK": true
     },
     {
@@ -177,7 +177,7 @@
       "Kind": "tool",
       "Name": "ledger.show",
       "Args": {},
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。\",\"started_at\":\"2020-01-01T00:00:05Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null}],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Long implementation\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"单元 #1 正在实施，等待 architect-a 答复：单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。\",\"started_at\":\"2020-01-01T00:00:05Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null}],\"other_projects\":[]}",
       "OK": true
     },
     {
@@ -389,7 +389,7 @@
                 "title": "Long implementation"
               },
               "kind": "answer",
-              "reason": "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。",
+              "reason": "单元 #1 正在实施，等待 architect-a 答复：单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。",
               "start_occurred_at": null,
               "started_at": "2020-01-01T00:00:05Z",
               "started_by": "engineer-1",
@@ -434,7 +434,7 @@
               "title": "Long implementation"
             },
             "kind": "answer",
-            "reason": "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。",
+            "reason": "单元 #1 正在实施，等待 architect-a 答复：单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。",
             "start_occurred_at": null,
             "started_at": "2020-01-01T00:00:05Z",
             "started_by": "engineer-1",
