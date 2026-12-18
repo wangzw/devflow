@@ -294,7 +294,7 @@ func (s *service) ContentSnapshot(tx *gorm.DB, project external.ProjectID, after
 		return nil, nil, err
 	}
 	var eventRows []eventRow
-	if err := tx.Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(ids)).
+	if err = tx.Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(ids)).
 		Order("item_id ASC, position ASC").Find(&eventRows).Error; err != nil {
 		return nil, nil, fmt.Errorf("ledger: loading item events: %w", err)
 	}
