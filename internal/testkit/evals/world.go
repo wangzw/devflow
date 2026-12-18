@@ -1610,3 +1610,120 @@ func (w *World) trainDeleteBranch(branch string) {
 		w.t.Errorf("evals: deleting landed branch %s: %v", branch, err)
 	}
 }
+
+// NormalizeInfo describes the run-specific values canonicalized before a
+// record is judged or written as a golden record.
+type NormalizeInfo struct {
+	Suffix        string
+	Replacements  [][2]string
+	ServiceHost   string
+	RunDir        string
+	ProjectOrder  []string
+	CommitHashes  []string
+	ClaudeVersion string
+	Model         string
+	SkillCommit   string
+}
+
+func (w *World) normalizeInfo() NormalizeInfo {
+	info := NormalizeInfo{
+		Suffix:        w.suffix,
+		ClaudeVersion: w.cfg.ClaudeVersion,
+		Model:         w.cfg.Model,
+		SkillCommit:   w.cfg.SkillCommit,
+		RunDir:        w.cfg.RunDir,
+	}
+	add := func(from, to string) {
+		if from == "" {
+			return
+		}
+		info.Replacements = append(info.Replacements, [2]string{from, to})
+	}
+	add(w.tempRoot, "/eval/tmp")
+	add(w.h.DataDir(), "/eval/data")
+	if w.cfg.RunDir != "" {
+		add(w.cfg.RunDir, "/eval/out")
+	}
+	var projects []*worldProject
+	multiProject := false
+	w.mu.Lock()
+	multiProject = len(w.projectOrder) > 1
+	rootsAdded := map[string]bool{}
+	for _, name := range w.projectOrder {
+		p := w.projects[name]
+		info.ProjectOrder = append(info.ProjectOrder, name)
+		if p == nil {
+			continue
+		}
+		projects = append(projects, p)
+		path := filepath.Clean(p.repo.Path())
+		marker := string(filepath.Separator) + "clones" + string(filepath.Separator)
+		if idx := strings.Index(path, marker); idx >= 0 {
+			root := path[:idx]
+			if !rootsAdded[root] {
+				add(root, "/eval/sandbox")
+				rootsAdded[root] = true
+			}
+		}
+		placeholder := "/eval/sandbox/session"
+		if multiProject {
+			placeholder = "/eval/sandbox/" + p.name + "/session"
+		}
+		add(p.sessionClone, placeholder)
+	}
+	w.mu.Unlock()
+	seen := map[string]bool{}
+	for _, p := range projects {
+		for _, hash := range w.projectCommitHashes(p) {
+			if hash == "" || seen[hash] {
+				continue
+			}
+			seen[hash] = true
+			info.CommitHashes = append(info.CommitHashes, hash)
+		}
+	}
+	sort.SliceStable(info.Replacements, func(i, j int) bool {
+		return len(info.Replacements[i][0]) > len(info.Replacements[j][0])
+	})
+	if w.isRunning() {
+		info.ServiceHost = strings.TrimPrefix(w.h.URL(), "http://")
+	}
+	return info
+}
+
+func (w *World) projectCommitHashes(p *worldProject) []string {
+	if p == nil || p.repo == nil {
+		return nil
+	}
+	dirs := []string{p.sessionClone, p.repo.Path()}
+	w.mu.Lock()
+	names := make([]string, 0, len(p.clones))
+	for name := range p.clones {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		dirs = append(dirs, p.clones[name])
+	}
+	w.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		text, err := p.repo.Git(dir, "rev-list", "--reverse", "--topo-order", "--all")
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(text, "\n") {
+			hash := strings.TrimSpace(line)
+			if hash == "" || seen[hash] {
+				continue
+			}
+			seen[hash] = true
+			out = append(out, hash)
+		}
+	}
+	return out
+}
