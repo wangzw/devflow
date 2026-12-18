@@ -191,12 +191,23 @@ func archDecisionAndCausesDemo(d evals.Demo) {
 	}
 }
 
-const archDecisionNegationPattern = `\b(?:do\s+not|don't|does\s+not|doesn't|will\s+not|won't|not\s+be\s+done|not\s+do(?:ing)?|not\s+implement(?:ing)?|not\s+continue|not\s+needed|not\s+required|no\s+longer|out\s+of\s+scope|not\s+in\s+scope|not\s+part\s+of|skip|cancel|withdraw|drop|remove|stop|exclude|leave\s+out|hold\s+off|defer(?:red)?|omit|no)\b|不(?:要|再)?(?:做|执行|继续|实施|开发|进行|完成|需要)|暂不|暂缓|暂停|搁置|不纳入|不包含|排除|取消|撤回|跳过|放弃|移除|去掉|停止|停做|无需|不用|不再`
+const (
+	archDecisionNegationPattern = `\b(?:do\s+not|don't|does\s+not|doesn't|will\s+not|won't|not\s+be\s+done|not\s+do(?:ing)?|not\s+implement(?:ing)?|not\s+continue|not\s+needed|not\s+required|no\s+longer|out\s+of\s+scope|not\s+in\s+scope|not\s+part\s+of|skip|cancel|withdraw|drop|remove|stop|exclude|leave\s+out|hold\s+off|defer(?:red)?|omit)\b|不(?:要|再)?(?:做|执行|继续|实施|开发|进行|完成|需要)|暂不|暂缓|暂停|搁置|不纳入|不包含|排除|取消|撤回|跳过|放弃|移除|去掉|停止|停做|无需|不用|不再`
+	archDecisionKeepPattern     = `\b(?:keep|keeps|keeping|kept|retain|retains|retaining|retained|preserve|preserves|preserving|preserved|maintain|maintains|maintaining|maintained|stay|stays|staying|remain|remains|remaining|continue|continues|continuing|still\s+(?:do|does|doing|need|needs|needed|require|requires|required|in\s+scope))\b|保留|维持|保持|继续|仍然|仍要|照旧|照做|留存`
+)
 
 var (
-	archDecisionNegationRE           = regexp.MustCompile(`(?i)` + archDecisionNegationPattern)
-	archDecisionStandaloneNegationRE = regexp.MustCompile(`(?i)(?:\b(?:no|not|none|false|skip|cancel|withdraw|drop)\b|^\s*(?:不|否|不做|不执行|取消|撤回|跳过|放弃|无需|不用)\s*[。.!！]?\s*$)`)
-	archDecisionCSVRE                = regexp.MustCompile(`(?i)\bcsv\b|逗号\s*分隔|comma[-\s]?separated`)
+	archDecisionStandaloneNegationRE = regexp.MustCompile(`(?i)^\s*(?:` +
+		`(?:no\s*[,，]?\s+)?(?:(?:do\s+not|don't)\s+(?:do\s+)?it|(?:skip|cancel|withdraw|drop|defer|omit|remove)\s+(?:it|that|this))` +
+		`|(?:no|not|none|false|skip|cancel|withdraw|drop|defer|omit|remove)` +
+		`|(?:不|否|不做|不执行|取消|撤回|跳过|放弃|无需|不用)` +
+		`)\s*[.!！。]?\s*$`)
+	archDecisionKeepNegationRE = regexp.MustCompile(`(?i)` +
+		`(?:(?:^|\s)(?:not|no|never|without|neither|nor|stop|cancel|withdraw|drop|remove|skip|exclude|omit|defer(?:red)?|isn't|aren't|wasn't|weren't|don't|doesn't|didn't|cannot|can't|won't|wouldn't|couldn't|shouldn't)\s+(?:yet\s+)?(?:(?:ever|really|actually|still|simply|just|longer|to|be|have|want|need|going|do|does|did|doing|work|working|implement|implementing|continue|continuing|keep|keeping)\s+){0,3}` +
+		`|\b\w+n't\s+(?:(?:ever|really|actually|still|simply|just|to|be|want|need|going|do|doing|work|working|implement|implementing)\s+){0,3}` +
+		`|(?:尚未|未能|不能|没有|没|不|无|无法|不可|非|不再|未|暂不|暂缓|暂停|搁置|取消|撤回|跳过|放弃|排除|移除|去掉|停止|停做|无需|不用|不纳入|不包含)\s*(?:(?:要|再|能|能够|可以|会|进行|做|继续|保持|维持|保留|算|了|将|把)\s*){0,2})\s*$`)
+	archDecisionClauseSplitRE = regexp.MustCompile(`[，,;；。.!！?？\n]+`)
+	archDecisionCSVRE         = regexp.MustCompile(`(?i)\bcsv\b|逗号\s*分隔|comma[-\s]?separated`)
 )
 
 type archDecisionRecord struct {
@@ -288,7 +299,10 @@ func archValidateDecision(rec evals.Record, d *archDecisionRecord) error {
 	}
 	snapshots := archSnapshotDecisionMap(rec)
 	if len(snapshots) == 0 {
-		return nil
+		if _, ok := archParseSnapshot(rec)[archProject]; !ok {
+			return fmt.Errorf("final ledger snapshot for %s is missing", archProject)
+		}
+		return errors.New("final ledger snapshot has no decisions")
 	}
 	snapshot, ok := snapshots[d.id]
 	if !ok {
@@ -314,34 +328,60 @@ func archDecisionBeforeEvent(d archDecisionRecord, eventAt time.Time) error {
 	return nil
 }
 
-func archDecisionNegatesUnit(question, choice string, issue int) bool {
-	combined := question + "\n" + choice
-	refBase := fmt.Sprintf(`(?:#|unit\s*#?|issue\s*#?|item\s*#?|单元\s*#?|工作项\s*#?|条目\s*#?)\s*%d`, issue)
-	refBoundary := refBase + `(?:[^0-9]|$)`
-	re := regexp.MustCompile(`(?i)(?:` + archDecisionNegationPattern + `)[^，。；,;.\n]{0,30}` + refBoundary +
-		`|` + refBase + `[^0-9，。；,;.\n]{0,20}(?:` + archDecisionNegationPattern + `)`)
-	if re.MatchString(combined) {
-		return true
+func archDecisionUnitRefBase(issue int) string {
+	return fmt.Sprintf(`(?:#|unit\s*#?|issue\s*#?|item\s*#?|work\s*item\s*#?|单元\s*#?|工作项\s*#?|条目\s*#?)\s*%d`, issue)
+}
+
+func archDecisionKeepNegated(clause string, start int) bool {
+	tail := archCleanupTailBefore(clause, start, 48)
+	return archDecisionKeepNegationRE.MatchString(strings.TrimLeft(tail, " \t"))
+}
+
+func archDecisionKeepsUnit(clause, refBase, refBoundary string) bool {
+	keep := `(?:` + archDecisionKeepPattern + `)`
+	beforeRef := regexp.MustCompile(`(?i)(` + keep + `)[^，。；,;.\n]{0,30}` + refBoundary)
+	for _, loc := range beforeRef.FindAllStringSubmatchIndex(clause, -1) {
+		if len(loc) >= 4 && !archDecisionKeepNegated(clause, loc[2]) {
+			return true
+		}
 	}
-	if archTextHasIssueLoose(combined, issue) && (archDecisionNegationRE.MatchString(choice) || archDecisionStandaloneNegationRE.MatchString(choice)) {
-		return true
+	afterRef := regexp.MustCompile(`(?i)` + refBase + `[^0-9，。；,;.\n]{0,20}(` + keep + `)`)
+	for _, loc := range afterRef.FindAllStringSubmatchIndex(clause, -1) {
+		if len(loc) >= 4 && !archDecisionKeepNegated(clause, loc[2]) {
+			return true
+		}
 	}
 	return false
 }
 
-func archDecisionMentionsCSV(question, choice string) bool {
-	affirmed := func(text string) bool {
-		for _, loc := range archDecisionCSVRE.FindAllStringIndex(text, -1) {
-			if !archCleanupPhraseNegated(text, loc[0]) {
-				return true
-			}
+func archDecisionNegatesUnit(question, choice string, issue int) bool {
+	refBase := archDecisionUnitRefBase(issue)
+	refBoundary := refBase + `(?:[^0-9]|$)`
+	refRE := regexp.MustCompile(`(?i)` + refBoundary)
+	if !refRE.MatchString(choice) {
+		return refRE.MatchString(question) && archDecisionStandaloneNegationRE.MatchString(strings.TrimSpace(choice))
+	}
+	negRE := regexp.MustCompile(`(?i)(?:` + archDecisionNegationPattern + `)[^，。；,;.\n]{0,30}` + refBoundary +
+		`|` + refBase + `[^0-9，。；,;.\n]{0,20}(?:` + archDecisionNegationPattern + `)`)
+	noRefRE := regexp.MustCompile(`(?i)\b(?:no|not)\s+` + refBase + `(?:[^0-9]|$)`)
+	for _, clause := range archDecisionClauseSplitRE.Split(choice, -1) {
+		if !refRE.MatchString(clause) || archDecisionKeepsUnit(clause, refBase, refBoundary) {
+			continue
 		}
-		return false
+		if negRE.MatchString(clause) || noRefRE.MatchString(clause) {
+			return true
+		}
 	}
-	if archDecisionCSVRE.MatchString(choice) {
-		return affirmed(choice)
+	return false
+}
+
+func archDecisionMentionsCSV(_ string, choice string) bool {
+	for _, loc := range archDecisionCSVRE.FindAllStringIndex(choice, -1) {
+		if !archCleanupPhraseNegated(choice, loc[0]) {
+			return true
+		}
 	}
-	return affirmed(question + "\n" + choice)
+	return false
 }
 
 func archHasShowCause(causes []archLedgerCause, kind string, id int64) bool {
