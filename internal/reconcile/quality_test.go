@@ -59,10 +59,13 @@ func (q *qualityLedger) ContentSnapshot(tx *gorm.DB, project external.ProjectID,
 	return q.contentSnapshotLocked(project, after, q.deleted)
 }
 
-func (q *qualityLedger) Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) int {
+func (q *qualityLedger) Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.correctionCalls = append(q.correctionCalls, qualityCorrectionCall{tx: tx, project: project, since: since})
+	if err := q.failure("Corrections"); err != nil {
+		return 0, err
+	}
 	count := 0
 	for _, correction := range q.corrections {
 		if correction.project != project {
@@ -73,17 +76,31 @@ func (q *qualityLedger) Corrections(tx *gorm.DB, project external.ProjectID, sin
 		}
 		count++
 	}
-	return count
+	return count, nil
 }
 
-func (q *qualityLedger) SizeFingerprint(tx *gorm.DB, project external.ProjectID) string {
+func (q *qualityLedger) SizeFingerprint(tx *gorm.DB, project external.ProjectID, after ledger.EventID) (string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.calls = append(q.calls, ledgerStandInCall{Method: "SizeFingerprint", Tx: tx, Project: project})
+	q.calls = append(q.calls, ledgerStandInCall{
+		Method: "SizeFingerprint", Tx: tx, Project: project, AfterEvent: after,
+	})
 	if err := q.failure("SizeFingerprint"); err != nil {
-		return ""
+		return "", err
 	}
-	return q.sizeFingerprintLocked(project, q.deleted)
+	return q.sizeFingerprintLocked(project, after, q.deleted), nil
+}
+
+func (q *qualityLedger) SizeFingerprints(tx *gorm.DB, projects []external.ProjectID, after ledger.EventID) (map[external.ProjectID]string, error) {
+	out := make(map[external.ProjectID]string, len(projects))
+	for _, project := range projects {
+		got, err := q.SizeFingerprint(tx, project, after)
+		if err != nil {
+			return nil, err
+		}
+		out[project] = got
+	}
+	return out, nil
 }
 
 type qualityFixture struct {
@@ -1044,6 +1061,48 @@ func TestContentQualityReadErrors(t *testing.T) {
 			t.Fatalf("ContentQuality error = %v, want context canceled", err)
 		}
 		qualityWant(t, "baseline failure", got, Quality{})
+	})
+}
+
+// TestContentQualityQueryErrors checks that corrections and change size
+// failures fail ContentQuality instead of returning zeroed or partial figures.
+func TestContentQualityQueryErrors(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	newReady := func(t *testing.T) *qualityFixture {
+		t.Helper()
+		f := newQualityFixture(t, now)
+		f.setRules(&rules.Rules{Content: []rules.Content{}})
+		f.setBaseline(t, 0)
+		f.putItem(ledger.Item{ID: 10, Kind: ledger.KindUnit, Status: ledger.EventSubmitted})
+		f.putEvents(10, ledger.EventRecord{ID: 10, Event: ledger.EventSubmitted, By: 1, At: since})
+		f.led.putSize(10, qualityReadySize(5, 0, 0))
+		return f
+	}
+
+	t.Run("corrections failure", func(t *testing.T) {
+		t.Parallel()
+		f := newReady(t)
+		sentinel := errors.New("corrections failed")
+		f.led.failOn("Corrections", sentinel)
+		got, err := f.svc.ContentQuality(f.db, 1, since)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("ContentQuality error = %v, want %v", err, sentinel)
+		}
+		qualityWant(t, "corrections failure", got, Quality{})
+	})
+
+	t.Run("size query failure", func(t *testing.T) {
+		t.Parallel()
+		f := newReady(t)
+		sentinel := errors.New("sizes failed")
+		f.led.failOn("SizeOfMany", sentinel)
+		got, err := f.svc.ContentQuality(f.db, 1, since)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("ContentQuality error = %v, want %v", err, sentinel)
+		}
+		qualityWant(t, "size query failure", got, Quality{})
 	})
 }
 

@@ -101,6 +101,13 @@ type Quality struct {
 	Corrected  int // corrections recorded in the window.
 }
 
+// ContentQualityRulesVersioner is implemented by the reconcile service so a
+// caller rechecking one read snapshot can compare the rules part of the
+// content quality fingerprint without repeating its ledger queries.
+type ContentQualityRulesVersioner interface {
+	ContentQualityRulesVersion() string
+}
+
 // Service is the in-process interface of the reconcile module.
 type Service interface {
 	// Current returns the current anomalies ordered by Since, earliest first.
@@ -114,6 +121,8 @@ type Service interface {
 	// ContentQuality results for the given projects and since can change. It
 	// covers the ledger sequence, content baseline, active rules snapshot, the
 	// earliest candidate event in the window across projects, and each
-	// project's corrections and ready change sizes, without computing findings.
+	// project's corrections and ready change sizes after the baseline, without
+	// computing findings. It skips change sizes when the window has no
+	// candidate event and returns errors from its ledger queries.
 	ContentQualityFingerprint(tx *gorm.DB, projects []external.ProjectID, since time.Time) (string, error)
 }

@@ -946,6 +946,13 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	for i, p := range d.scope {
 		projectIDs[i] = p.ID
 	}
+	// The real reconcile service can recheck its in-memory rules snapshot without
+	// repeating the fingerprint's ledger queries inside the same read snapshot.
+	rulesVersioner, hasRulesVersioner := d.r.reconcile.(reconcile.ContentQualityRulesVersioner)
+	rulesBefore := ""
+	if hasRulesVersioner {
+		rulesBefore = rulesVersioner.ContentQualityRulesVersion()
+	}
 	qualityVersion, err := d.r.reconcile.ContentQualityFingerprint(d.tx, projectIDs, d.statsStart)
 	if err != nil {
 		return nil, err
@@ -995,11 +1002,17 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		entries = append(entries, buildStats(p.Name, metrics, returned, qualities[p.ID], d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
-	qualityAfter, err := d.r.reconcile.ContentQualityFingerprint(d.tx, projectIDs, d.statsStart)
-	if err != nil {
-		return nil, err
+	unchanged := false
+	if hasRulesVersioner {
+		unchanged = rulesVersioner.ContentQualityRulesVersion() == rulesBefore
+	} else {
+		qualityAfter, afterErr := d.r.reconcile.ContentQualityFingerprint(d.tx, projectIDs, d.statsStart)
+		if afterErr != nil {
+			return nil, afterErr
+		}
+		unchanged = qualityAfter == qualityVersion
 	}
-	if qualityAfter == qualityVersion {
+	if unchanged {
 		d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, statsStartDay, metricsVersion,
 			qualityVersion, d.now, validUntil, entries)
 	}

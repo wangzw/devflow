@@ -446,13 +446,17 @@ type Service interface {
 	SizeOf(tx *gorm.DB, event EventID) Size
 	// SizeOfMany returns the recorded change sizes of the given submitted or
 	// landed events. Events without a size row, of another kind, or with an
-	// empty State have no entry; a query failure is logged and the affected
-	// events have no entry.
-	SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size
+	// empty State have no entry; a query failure is logged and returned as an
+	// error without a partial result.
+	SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, error)
 	// SizeFingerprint returns a deterministic fingerprint of the ready change
-	// sizes of the project's non-deleted events. A query failure is logged and
-	// reported as an empty string.
-	SizeFingerprint(tx *gorm.DB, project external.ProjectID) string
+	// sizes of the project's non-deleted events with an ID greater than after.
+	// A query failure is logged and returned as an error.
+	SizeFingerprint(tx *gorm.DB, project external.ProjectID, after EventID) (string, error)
+	// SizeFingerprints returns the same fingerprint for each project in one
+	// query. Every requested project has an entry. A query failure is logged
+	// and returned as an error.
+	SizeFingerprints(tx *gorm.DB, projects []external.ProjectID, after EventID) (map[external.ProjectID]string, error)
 	// LastRecorded returns the last time the session recorded or modified the
 	// ledger, including starting or ending a wait. A wait ended by the service
 	// counts under no session. It returns the zero time and a nil error when
@@ -464,8 +468,8 @@ type Service interface {
 	// LastSeq returns the largest existing Seq, or 0 when there are no changes.
 	LastSeq(tx *gorm.DB) (int64, error)
 	// Corrections returns the number of corrections recorded in the project at
-	// or after since. A query failure is logged and reported as zero.
-	Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) int
+	// or after since. A query failure is logged and returned as an error.
+	Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) (int, error)
 	// Subscribe returns a new channel of capacity 1 on every call. Each commit
 	// of changes wakes all subscribers; a subscriber that is not receiving does
 	// not block the writer.

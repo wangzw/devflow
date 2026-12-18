@@ -136,9 +136,11 @@ func (s *Service) ContentQualityFingerprint(tx *gorm.DB, projects []external.Pro
 
 `OriginConflicts` 只含已经提出的，供 [stats](design-stats.md#缺陷来源) 写明冲突是否说明过原因。统计列出的是当前那次落地的追溯时，用 `OriginBasis` 由现在的引入于和这份追溯算出依据，与 `DismissedBasis` 相同才算已说明；不同的，是说明之后引入于或追溯又变了而下一次核对还没有轮到，按没有说明处理。统计的结论是冲突而这里没有这条异常的，可能是冲突出现之后还没有核对过，也可能是 `github` 读不到、这种核对正在冻结，都按没有说明处理。统计列出的是较早一次落地的追溯时，对账不核对它，统计一律写没有说明，不计算依据。`History` 只含成为过异常的行；宽限时间之内就对上、已经删除的不在里面，因为它们没有对外显示过。说明原因的决策在账上，回放另从 `ledger.Decisions` 读取，按 `DismissDecision` 与这里的异常对应，几条异常一起说明原因的共用一条决策。`AnomalyRecord.Recipients` 取自 `raised_to`，是提出时的接收者。`Gaps` 取自 `reconcile_gaps`，最近一次核对之后还在进行的停机不在其中。
 
-`Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
+`ContentQualityFingerprint` 汇总影响 `ContentQuality` 结果的全部输入：账的最大变化序号、当前规则快照、内容基线、全部项目中窗口内最早的非删除候选事件、各项目的更正次数和非删除事件中状态为就绪的改动规模。输入不变时 `ContentQuality` 返回相同的 `Quality`。窗口内没有候选事件时跳过改动规模指纹；有候选事件时只取编号大于内容基线的就绪规模行，一次查询返回各项目的指纹。读取账序号、内容基线、窗口边界、更正次数或改动规模失败时返回错误。
 
-`ContentQualityFingerprint` 汇总影响 `ContentQuality` 结果的全部输入：账的最大变化序号、当前规则快照、内容基线、全部项目中窗口内最早的非删除候选事件、各项目的更正次数和非删除事件中状态为就绪的改动规模。输入不变时 `ContentQuality` 返回相同的 `Quality`。读取账序号、内容基线或窗口边界失败时返回错误；改动规模查询失败按 `SizeOfMany` 的约定记日志并计入空指纹。
+服务另外提供 `ContentQualityRulesVersion() string`，返回指纹里的规则快照部分。同一只读事务内的数据库快照不变，dashboard 在计算结束后用它重检内存里的规则快照，无须重复读取指纹的账本输入。
+
+`Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
 
 ### 规则文件的格式
 
@@ -549,7 +551,7 @@ flowchart TB
 | 基点写晚了 | 每个送审和落地都得出了改动规模的已落地单元，按落地之前最近一次送审计 | `Mismatched` |
 | 发生时间 | 每件写了发生时间、而且有东西可以比较的事 | `Mismatched` |
 
-一件事有几处不符合就计几处。`Corrected` 取 `ledger.Corrections`，按更正的时刻计。
+一件事有几处不符合就计几处。`Corrected` 取 `ledger.Corrections`，按更正的时刻计。查询更正次数或改动规模失败时返回错误，不返回少算的结果。
 
 ### 等待记录
 

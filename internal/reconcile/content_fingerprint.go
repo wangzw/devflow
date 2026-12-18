@@ -50,18 +50,36 @@ func (s *service) ContentQualityFingerprint(tx *gorm.DB, projects []external.Pro
 			return "", err
 		}
 	}
+	sizeVersions := map[external.ProjectID]string{}
+	if contentEnabled && hasBaseline && window != "none" && len(projects) > 0 {
+		sizeVersions, err = s.ledger.SizeFingerprints(tx, projects, baseline)
+		if err != nil {
+			return "", err
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "seq=%d;rules=%s;baseline=%d:%t;window=%s;", seq, contentRulesFingerprint(r), baseline, hasBaseline, window)
 	for _, project := range projects {
-		corrected := s.ledger.Corrections(tx, project, since)
-		sizes := ""
-		if contentEnabled && hasBaseline {
-			sizes = s.ledger.SizeFingerprint(tx, project)
+		corrected, err := s.ledger.Corrections(tx, project, since)
+		if err != nil {
+			return "", err
+		}
+		var sizes string
+		if contentEnabled && hasBaseline && window != "none" {
+			sizes = sizeVersions[project]
 		}
 
 		fmt.Fprintf(&b, "p%d=%d:%s;", project, corrected, sizes)
 	}
 	return b.String(), nil
+}
+
+// ContentQualityRulesVersion returns the active rules part of the content
+// quality fingerprint. A caller reading in one transaction can recheck it after
+// computing stats without repeating the ledger queries, whose snapshot cannot
+// change within that transaction.
+func (s *service) ContentQualityRulesVersion() string {
+	return contentRulesFingerprint(s.activeRulesSnapshot())
 }
 
 // contentRulesFingerprint hashes the full active rules snapshot, mapping a nil

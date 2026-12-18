@@ -15,6 +15,8 @@ import (
 
 	"gorm.io/gorm"
 
+	speeddb "github.com/vislake/speed/pkg/db"
+
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
@@ -804,5 +806,94 @@ func TestReportedContentCacheConcurrentInvalidation(t *testing.T) {
 				return
 			}
 		}
+	}
+}
+
+// TestReportedContentQueryFailureDoesNotCache checks a query failure during
+// ContentQuality is not cached as zero quality and the next request corrects it.
+func TestReportedContentQueryFailureDoesNotCache(t *testing.T) {
+	const rulesText = "  - {event: submitted, require: [reason], tell: [assignee]}\n"
+	rules := filepath.Join(t.TempDir(), "rules.yaml")
+	reportedWriteRules(t, rules, rulesText)
+	h := reportedNewHarness(t, rules)
+	h.Settle()
+	h.Register(dataApp)
+	h.Settle()
+
+	arch := h.Session(dataApp, "arch-fail-cache")
+	eng := h.Session(dataApp, "eng-fail-cache")
+	cacheSetBaseline(t, h, 0)
+	unit := dataCreateItem(t, arch, map[string]any{"kind": "unit", "title": "failure cache unit"})
+	dataAdvance(t, h, time.Minute)
+	submitted := reportedRecord(t, eng, "submitted", []int64{unit}, map[string]any{
+		"note": "submitted without reason",
+	})
+	reportedCorrect(t, arch, submitted, map[string]any{"reason": "corrected reason"})
+	h.Settle()
+
+	const callbackName = "l2-fail-second-corrections"
+	serviceDB := testkit.Resolve[speeddb.Database](h).DB()
+	var mu sync.Mutex
+	corrections := 0
+	sentinel := errors.New("injected corrections failure")
+	if err := serviceDB.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		if tx.Statement.Table != "corrections" {
+			return
+		}
+		mu.Lock()
+		corrections++
+		n := corrections
+		mu.Unlock()
+		if n == 2 {
+			tx.AddError(sentinel)
+		}
+	}); err != nil {
+		t.Fatalf("registering corrections failure: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := serviceDB.Callback().Query().Remove(callbackName); err != nil {
+			t.Errorf("removing corrections failure: %v", err)
+		}
+	})
+
+	target := h.URL() + "/api/v1/dashboard?project=example%2Fapp"
+	resp, err := http.Get(target)
+	if err != nil {
+		t.Fatalf("first GET %s: %v", target, err)
+	}
+	failedBody, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+	if combined := errors.Join(readErr, closeErr); combined != nil {
+		t.Fatalf("first GET body: %v", combined)
+	}
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("first GET status = %d, want 500: %s", resp.StatusCode, failedBody)
+	}
+	mu.Lock()
+	if corrections != 2 {
+		t.Fatalf("first GET corrections queries = %d, want 2", corrections)
+	}
+	mu.Unlock()
+
+	want := reconcile.Quality{Required: 1, Corrected: 1}
+	reply := reportedFetch(t, h.URL(), dataApp)
+	if got := reportedStatFor(t, reply, dataApp); got != want {
+		t.Fatalf("after failure reported_content = %+v, want %+v", got, want)
+	}
+	mu.Lock()
+	if corrections != 4 {
+		t.Fatalf("successful miss corrections queries = %d, want 4 (fingerprint, quality, and no repeated fingerprint)", corrections)
+	}
+	beforeCached := corrections
+	mu.Unlock()
+	cached := reportedFetch(t, h.URL(), dataApp)
+	if got := reportedStatFor(t, cached, dataApp); got != want {
+		t.Errorf("cached reported_content = %+v, want %+v", got, want)
+	}
+	mu.Lock()
+	afterCached := corrections
+	mu.Unlock()
+	if afterCached-beforeCached != 1 {
+		t.Errorf("cached request ran %d corrections queries, want 1 fingerprint query only", afterCached-beforeCached)
 	}
 }

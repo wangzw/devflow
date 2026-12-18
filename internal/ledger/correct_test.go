@@ -2610,8 +2610,9 @@ func TestCorrectionsCount(t *testing.T) {
 		t.Helper()
 		var got int
 		err := dbtx.Read(t.Context(), e.f.db, func(tx *gorm.DB) error {
-			got = e.f.svc.Corrections(tx, project, since)
-			return nil
+			var readErr error
+			got, readErr = e.f.svc.Corrections(tx, project, since)
+			return readErr
 		})
 		if err != nil {
 			t.Fatalf("counting corrections: %v", err)
@@ -2643,8 +2644,8 @@ func TestCorrectionsCount(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	since := t1
-	if got := e.f.svc.Corrections(e.f.db.WithContext(ctx), e.project, since); got != 0 {
-		t.Errorf("Corrections with failed query = %d, want 0", got)
+	if got, err := e.f.svc.Corrections(e.f.db.WithContext(ctx), e.project, since); !errors.Is(err, context.Canceled) || got != 0 {
+		t.Errorf("Corrections with failed query = (%d, %v), want (0, context canceled)", got, err)
 	}
 	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
 	if len(lines) != 1 || lines[0] == "" {

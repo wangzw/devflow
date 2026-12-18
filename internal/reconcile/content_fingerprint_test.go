@@ -249,6 +249,109 @@ func TestContentQualityFingerprintEmptyInputs(t *testing.T) {
 	})
 }
 
+// TestContentQualityFingerprintSizeScope checks that an empty window skips
+// change sizes and that a non-empty window passes the content baseline.
+func TestContentQualityFingerprintSizeScope(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f := newFingerprintFixture(t, now)
+	f.setRules(&rules.Rules{Content: []rules.Content{{Event: ledger.EventSubmitted, Require: []string{"reason"}}}})
+	fingerprintSetBaseline(t, f.db, 0)
+	fingerprintInsertEvent(t, f.db, 10, now.Add(-2*time.Hour), false)
+	f.led.putItem(ledger.Item{ID: 100, Project: 1, Kind: ledger.KindUnit})
+	f.led.putEvents(100,
+		ledger.EventRecord{ID: 20, Item: 100, Event: ledger.EventSubmitted, At: now.Add(-2 * time.Hour), By: 1},
+	)
+	f.led.putSize(20, qualityReadySize(5, 0, 0))
+	f.led.putChanges(ledger.Change{Seq: 1})
+	projects := []external.ProjectID{1}
+
+	emptyWindow := fingerprintGet(t, f, projects, now.Add(-time.Hour))
+	if got := f.callCount("SizeFingerprint"); got != 0 {
+		t.Errorf("empty window called SizeFingerprint %d times, want 0", got)
+	}
+	withWindow := fingerprintGet(t, f, projects, now.Add(-3*time.Hour))
+	fingerprintAssertChanged(t, "candidate window entry", emptyWindow, withWindow)
+	if got := f.callCount("SizeFingerprint"); got != 1 {
+		t.Fatalf("non-empty window called SizeFingerprint %d times, want 1", got)
+	}
+	calls := f.methods("SizeFingerprint")
+	if calls[0].AfterEvent != 0 {
+		t.Errorf("SizeFingerprint baseline = %d, want 0", calls[0].AfterEvent)
+	}
+
+	fingerprintSetBaseline(t, f.db, 10)
+	fingerprintInsertEvent(t, f.db, 11, now.Add(-30*time.Minute), false)
+	fingerprintGet(t, f, projects, now.Add(-time.Hour))
+	calls = f.methods("SizeFingerprint")
+	if len(calls) != 2 || calls[1].AfterEvent != 10 {
+		t.Errorf("SizeFingerprint calls = %+v, want second call with baseline 10", calls)
+	}
+}
+
+// TestContentQualityFingerprintQueryErrors checks ledger query failures are
+// returned instead of producing a fingerprint with missing inputs.
+func TestContentQualityFingerprintQueryErrors(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-time.Hour)
+	newFixture := func(t *testing.T) *qualityFixture {
+		t.Helper()
+		f := newFingerprintFixture(t, now)
+		f.setRules(&rules.Rules{Content: []rules.Content{{Event: ledger.EventSubmitted, Require: []string{"reason"}}}})
+		fingerprintSetBaseline(t, f.db, 0)
+		fingerprintInsertEvent(t, f.db, 10, now.Add(-30*time.Minute), false)
+		f.led.putItem(ledger.Item{ID: 100, Project: 1, Kind: ledger.KindUnit})
+		f.led.putEvents(100,
+			ledger.EventRecord{ID: 20, Item: 100, Event: ledger.EventSubmitted, At: now.Add(-30 * time.Minute), By: 1},
+		)
+		f.led.putSize(20, qualityReadySize(5, 0, 0))
+		f.led.putChanges(ledger.Change{Seq: 1})
+		return f
+	}
+
+	t.Run("corrections failure", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		sentinel := errors.New("corrections failed")
+		f.led.failOn("Corrections", sentinel)
+		if _, err := f.svc.ContentQualityFingerprint(f.db, []external.ProjectID{1}, since); !errors.Is(err, sentinel) {
+			t.Fatalf("ContentQualityFingerprint error = %v, want %v", err, sentinel)
+		}
+	})
+
+	t.Run("size fingerprint failure", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		sentinel := errors.New("size fingerprint failed")
+		f.led.failOn("SizeFingerprint", sentinel)
+		if _, err := f.svc.ContentQualityFingerprint(f.db, []external.ProjectID{1}, since); !errors.Is(err, sentinel) {
+			t.Fatalf("ContentQualityFingerprint error = %v, want %v", err, sentinel)
+		}
+	})
+}
+
+// TestContentQualityRulesVersion checks the rules-only fingerprint used to
+// recheck a read without repeating ledger queries.
+func TestContentQualityRulesVersion(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f := newFingerprintFixture(t, now)
+	none := f.svc.ContentQualityRulesVersion()
+	f.setRules(&rules.Rules{Content: []rules.Content{{Event: ledger.EventSubmitted, Require: []string{"reason"}}}})
+	content := f.svc.ContentQualityRulesVersion()
+	if content == none {
+		t.Fatalf("content rules version = %q, want distinct from %q", content, none)
+	}
+	if again := f.svc.ContentQualityRulesVersion(); again != content {
+		t.Errorf("rules version changed on repeat: %q -> %q", content, again)
+	}
+	f.setRules(&rules.Rules{})
+	if got := f.svc.ContentQualityRulesVersion(); got != none {
+		t.Errorf("rules without content version = %q, want %q", got, none)
+	}
+}
+
 // TestContentQualityFingerprintConcurrent checks concurrent fingerprint reads
 // and window boundary refreshes stay race-free and consistent.
 func TestContentQualityFingerprintConcurrent(t *testing.T) {

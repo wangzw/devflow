@@ -3055,6 +3055,56 @@ func TestDataReportedContent(t *testing.T) {
 	})
 }
 
+// TestDataStatsCacheFailureDoesNotStore checks a failed stats read stores no
+// cache entry and the next successful read computes and caches corrected stats.
+func TestDataStatsCacheFailureDoesNotStore(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+	f, app, _ := dataCacheFixture(t, now)
+	f.rec.qualities = map[external.ProjectID]reconcile.Quality{
+		app.ID: {Required: 4, Missing: 1, Corrected: 2},
+	}
+	sentinel := errors.New("quality failed")
+	f.rec.errQuality = sentinel
+	if _, err := f.tryRead(t, ""); !errors.Is(err, sentinel) {
+		t.Fatalf("read error = %v, want %v", err, sentinel)
+	}
+	f.reader.statsCache.mu.Lock()
+	entries := len(f.reader.statsCache.entries)
+	f.reader.statsCache.mu.Unlock()
+	if entries != 0 {
+		t.Fatalf("stats cache entries after failure = %d, want 0", entries)
+	}
+
+	f.rec.errQuality = nil
+	want := reportedContentStats{Required: 4, Missing: 1, Corrected: 2}
+	resp := f.readOK(t, "")
+	found := false
+	for _, stat := range resp.Stats {
+		if stat.Project == app.Name {
+			found = true
+			if stat.ReportedContent != want {
+				t.Fatalf("stats after recovery = %+v, want reported_content %+v", stat.ReportedContent, want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("stats after recovery = %+v, want project %s", resp.Stats, app.Name)
+	}
+	qualityCalls := len(f.rec.qualityCalls)
+	metricFilters := len(f.led.metricFilters)
+	cached := f.readOK(t, "")
+	if len(f.rec.qualityCalls) != qualityCalls || len(f.led.metricFilters) != metricFilters {
+		t.Errorf("recovered read did not cache stats: ContentQuality %d->%d Metrics %d->%d",
+			qualityCalls, len(f.rec.qualityCalls), metricFilters, len(f.led.metricFilters))
+	}
+	for _, stat := range cached.Stats {
+		if stat.Project == app.Name && stat.ReportedContent != want {
+			t.Errorf("cached stats = %+v, want reported_content %+v", stat.ReportedContent, want)
+		}
+	}
+}
+
 // TestDataStatsReaderLocation checks that readStats passes the reader's time
 // zone to buildStats so records near midnight land on the local date.
 func TestDataStatsReaderLocation(t *testing.T) {

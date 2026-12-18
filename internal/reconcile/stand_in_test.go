@@ -491,10 +491,13 @@ func (f *fakeLedger) WorkItemCounts(tx *gorm.DB, parents []ledger.ItemID) (map[l
 	return out, nil
 }
 
-func (f *fakeLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) map[ledger.EventID]ledger.Size {
+func (f *fakeLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) (map[ledger.EventID]ledger.Size, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, ledgerStandInCall{Method: "SizeOfMany", Tx: tx, EventIDs: slices.Clone(events)})
+	if err := f.failure("SizeOfMany"); err != nil {
+		return nil, err
+	}
 	out := make(map[ledger.EventID]ledger.Size)
 	for _, id := range events {
 		if _, seen := out[id]; seen {
@@ -504,20 +507,34 @@ func (f *fakeLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) map[ledger
 			out[id] = size
 		}
 	}
-	return out
+	return out, nil
 }
 
-func (f *fakeLedger) SizeFingerprint(tx *gorm.DB, project external.ProjectID) string {
+func (f *fakeLedger) SizeFingerprint(tx *gorm.DB, project external.ProjectID, after ledger.EventID) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, ledgerStandInCall{Method: "SizeFingerprint", Tx: tx, Project: project})
+	f.calls = append(f.calls, ledgerStandInCall{
+		Method: "SizeFingerprint", Tx: tx, Project: project, AfterEvent: after,
+	})
 	if err := f.failure("SizeFingerprint"); err != nil {
-		return ""
+		return "", err
 	}
-	return f.sizeFingerprintLocked(project, nil)
+	return f.sizeFingerprintLocked(project, after, nil), nil
 }
 
-func (f *fakeLedger) sizeFingerprintLocked(project external.ProjectID, skip map[ledger.EventID]bool) string {
+func (f *fakeLedger) SizeFingerprints(tx *gorm.DB, projects []external.ProjectID, after ledger.EventID) (map[external.ProjectID]string, error) {
+	out := make(map[external.ProjectID]string, len(projects))
+	for _, project := range projects {
+		got, err := f.SizeFingerprint(tx, project, after)
+		if err != nil {
+			return nil, err
+		}
+		out[project] = got
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) sizeFingerprintLocked(project external.ProjectID, after ledger.EventID, skip map[ledger.EventID]bool) string {
 	var ids []ledger.EventID
 	seen := make(map[ledger.EventID]bool)
 	for itemID, item := range f.items {
@@ -525,7 +542,7 @@ func (f *fakeLedger) sizeFingerprintLocked(project external.ProjectID, skip map[
 			continue
 		}
 		for _, event := range f.events[itemID] {
-			if seen[event.ID] || skip[event.ID] {
+			if seen[event.ID] || skip[event.ID] || event.ID <= after {
 				continue
 			}
 			if size, ok := f.sizes[event.ID]; ok && size.State == ledger.SizeReady {

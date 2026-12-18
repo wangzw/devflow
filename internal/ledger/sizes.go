@@ -3,6 +3,8 @@ package ledger
 import (
 	"crypto/sha256"
 	"fmt"
+	"hash"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -52,11 +54,12 @@ const sizeQueryChunkSize = 250
 
 // SizeOfMany returns the recorded change sizes of submitted or landed events
 // keyed by event ID. Missing rows, other event kinds, and rows with an empty
-// State have no entry.
-func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size {
+// State have no entry. A query failure is logged and returned without a
+// partial result.
+func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) (map[EventID]Size, error) {
 	out := make(map[EventID]Size)
 	if len(events) == 0 {
-		return out
+		return out, nil
 	}
 	unique := make([]EventID, 0, len(events))
 	seen := make(map[EventID]bool, len(events))
@@ -76,7 +79,7 @@ func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size {
 		var rows []sizeRow
 		if err := tx.Where("event_id IN ?", values).Find(&rows).Error; err != nil {
 			s.logSizeOfManyFailure(len(values), err)
-			continue
+			return nil, fmt.Errorf("ledger: loading change sizes: %w", err)
 		}
 		if len(rows) == 0 {
 			continue
@@ -88,7 +91,7 @@ func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size {
 		var eventRows []eventRow
 		if err := tx.Select("id, event").Where("id IN ?", eventIDs).Find(&eventRows).Error; err != nil {
 			s.logSizeOfManyFailure(len(eventIDs), err)
-			continue
+			return nil, fmt.Errorf("ledger: loading change size events: %w", err)
 		}
 		kinds := make(map[EventID]Event, len(eventRows))
 		for _, row := range eventRows {
@@ -106,7 +109,7 @@ func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size {
 			out[row.EventID] = size
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *service) logSizeOfManyFailure(events int, err error) {
@@ -117,44 +120,112 @@ func (s *service) logSizeOfManyFailure(events int, err error) {
 	logger.Error("ledger: loading change sizes failed", "events", events, "error", err)
 }
 
-// SizeFingerprint fingerprints every ready size row of the project's
-// non-deleted events, including the fields Size exposes.
-func (s *service) SizeFingerprint(tx *gorm.DB, project external.ProjectID) string {
-	var rows []sizeRow
-	err := tx.Model(&sizeRow{}).
-		Joins("JOIN events ON events.id = event_sizes.event_id").
-		Joins("JOIN items ON items.id = events.item_id").
-		Where("event_sizes.state = ? AND events.deleted_at IS NULL AND items.project_id = ?",
-			string(SizeReady), project).
-		Order("event_sizes.event_id ASC").
-		Find(&rows).Error
+// SizeFingerprint fingerprints the ready size rows of the project's
+// non-deleted events with an ID greater than after, including the fields Size
+// exposes. See SizeFingerprints.
+func (s *service) SizeFingerprint(tx *gorm.DB, project external.ProjectID, after EventID) (string, error) {
+	got, err := s.sizeFingerprints(tx, []external.ProjectID{project}, after)
 	if err != nil {
-		logger := s.logger
-		if logger == nil {
-			logger = log.Default()
-		}
-		logger.Error("ledger: fingerprinting change sizes failed", "project", project, "error", err)
-		return ""
+		s.logSizeFingerprintFailure([]external.ProjectID{project}, after, err)
+		return "", err
 	}
-	h := sha256.New()
-	for _, row := range rows {
-		derived := row.BaseDerived != nil && *row.BaseDerived
-		_, _ = fmt.Fprintf(h, "%d\x00%q\x00%t\x00%d", row.EventID, row.Base, derived, sizeInt(row.Commits))
-		for _, value := range []*int{
-			row.CodeFiles, row.CodeAdded, row.CodeDeleted,
-			row.TestFiles, row.TestAdded, row.TestDeleted,
-			row.DocsFiles, row.DocsAdded, row.DocsDeleted,
-			row.GeneratedFiles, row.GeneratedAdded, row.GeneratedDeleted,
-		} {
-			_, _ = fmt.Fprintf(h, "\x00%d", sizeInt(value))
-		}
-		var foreign int64
-		if row.ForeignItem != nil {
-			foreign = int64(*row.ForeignItem)
-		}
-		_, _ = fmt.Fprintf(h, "\x00%d\n", foreign)
+	return got[project], nil
+}
+
+// SizeFingerprints fingerprints the ready size rows, after event ID after, of
+// each project's non-deleted events, including the fields Size exposes. Rows
+// are streamed in project and event ID order, formatted in SQLite, and hashed
+// without loading the full result into a slice. A query failure is logged and
+// returned.
+func (s *service) SizeFingerprints(tx *gorm.DB, projects []external.ProjectID, after EventID) (map[external.ProjectID]string, error) {
+	got, err := s.sizeFingerprints(tx, projects, after)
+	if err != nil {
+		s.logSizeFingerprintFailure(projects, after, err)
+		return nil, err
 	}
-	return fmt.Sprintf("sizes:%x", h.Sum(nil))
+	return got, nil
+}
+
+func (s *service) sizeFingerprints(tx *gorm.DB, projects []external.ProjectID, after EventID) (map[external.ProjectID]string, error) {
+	out := make(map[external.ProjectID]string, len(projects))
+	if len(projects) == 0 {
+		return out, nil
+	}
+	unique := make([]external.ProjectID, 0, len(projects))
+	seen := make(map[external.ProjectID]bool, len(projects))
+	for _, project := range projects {
+		if seen[project] {
+			continue
+		}
+		seen[project] = true
+		unique = append(unique, project)
+	}
+	args := make([]any, 0, len(unique)+2)
+	args = append(args, string(SizeReady), int64(after))
+	placeholders := make([]string, len(unique))
+	for i, project := range unique {
+		args = append(args, project)
+		placeholders[i] = "?"
+	}
+	rows, err := tx.Raw(`
+		SELECT i.project_id, printf('%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d',
+		       es.event_id, length(es.base), es.base,
+		       COALESCE(es.base_derived, 0), COALESCE(es.commits, 0),
+		       COALESCE(es.code_files, 0), COALESCE(es.code_added, 0), COALESCE(es.code_deleted, 0),
+		       COALESCE(es.test_files, 0), COALESCE(es.test_added, 0), COALESCE(es.test_deleted, 0),
+		       COALESCE(es.docs_files, 0), COALESCE(es.docs_added, 0), COALESCE(es.docs_deleted, 0),
+		       COALESCE(es.generated_files, 0), COALESCE(es.generated_added, 0), COALESCE(es.generated_deleted, 0),
+		       COALESCE(es.foreign_item, 0)) AS fields
+		FROM event_sizes AS es
+		JOIN events AS e ON e.id = es.event_id
+		JOIN items AS i ON i.id = e.item_id
+		WHERE es.state = ? AND e.id > ? AND e.deleted_at IS NULL AND i.project_id IN (`+strings.Join(placeholders, ", ")+`)
+		ORDER BY i.project_id ASC, es.event_id ASC
+	`, args...).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: fingerprinting change sizes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	hashers := make(map[external.ProjectID]hash.Hash, len(unique))
+	for rows.Next() {
+		var project external.ProjectID
+		var fields string
+		if scanErr := rows.Scan(&project, &fields); scanErr != nil {
+			return nil, fmt.Errorf("ledger: fingerprinting change sizes: %w", scanErr)
+		}
+		h := hashers[project]
+		if h == nil {
+			h = sha256.New()
+			hashers[project] = h
+		}
+		_, _ = fmt.Fprintf(h, "%d:%s\n", len(fields), fields)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: fingerprinting change sizes: %w", err)
+	}
+	empty := fmt.Sprintf("sizes:%x", sha256.New().Sum(nil))
+	for _, project := range unique {
+		if h := hashers[project]; h != nil {
+			out[project] = fmt.Sprintf("sizes:%x", h.Sum(nil))
+		} else {
+			out[project] = empty
+		}
+	}
+	return out, nil
+}
+
+func (s *service) logSizeFingerprintFailure(projects []external.ProjectID, after EventID, err error) {
+	logger := s.logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	if len(projects) == 1 {
+		logger.Error("ledger: fingerprinting change sizes failed",
+			"project", projects[0], "after", int64(after), "error", err)
+		return
+	}
+	logger.Error("ledger: fingerprinting change sizes failed",
+		"projects", projects, "after", int64(after), "error", err)
 }
 
 func (s *service) resetSizeForBaseChange(tx *gorm.DB, id EventID) error {

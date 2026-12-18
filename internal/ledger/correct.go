@@ -935,7 +935,8 @@ func (s *service) correctedDecision(tx *gorm.DB, decisionID DecisionID) (*ledger
 }
 
 // Corrections counts the corrections recorded in the project at or after since.
-func (s *service) Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) int {
+// A query failure is logged and returned.
+func (s *service) Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) (int, error) {
 	query := tx.Model(&correctionRow{}).Where("project_id = ?", project)
 	if !since.IsZero() {
 		query = query.Where("at >= ?", since.UTC())
@@ -948,9 +949,9 @@ func (s *service) Corrections(tx *gorm.DB, project external.ProjectID, since tim
 		}
 		logger.Warn("ledger: counting corrections failed",
 			"project", project, "since", since, "error", err)
-		return 0
+		return 0, fmt.Errorf("ledger: counting corrections for project %d: %w", project, err)
 	}
-	return int(count)
+	return int(count), nil
 }
 
 type correctionBeforeFields struct {

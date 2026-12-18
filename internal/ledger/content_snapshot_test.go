@@ -260,7 +260,10 @@ func TestSizeOfManyMatchesSizeOf(t *testing.T) {
 	e.delete("architect-a", deleted, "recorded by mistake")
 
 	input := []EventID{ready, landed, pending, noCommits, unavailable, emptyState, approved, returned, deleted, 999999, ready, pending}
-	got := e.f.svc.SizeOfMany(e.f.db, input)
+	got, err := e.f.svc.SizeOfMany(e.f.db, input)
+	if err != nil {
+		t.Fatalf("SizeOfMany: %v", err)
+	}
 	want := make(map[EventID]Size)
 	for _, id := range input {
 		if _, ok := want[id]; ok {
@@ -292,8 +295,8 @@ func TestSizeOfManyMatchesSizeOf(t *testing.T) {
 			t.Errorf("SizeOfMany[%d] = %+v, want no entry", id, size)
 		}
 	}
-	if len(e.f.svc.SizeOfMany(e.f.db, nil)) != 0 {
-		t.Error("SizeOfMany(nil) returned entries")
+	if got, err := e.f.svc.SizeOfMany(e.f.db, nil); err != nil || len(got) != 0 {
+		t.Errorf("SizeOfMany(nil) = (%+v, %v), want empty without error", got, err)
 	}
 }
 
@@ -305,8 +308,8 @@ func TestSizeOfManyQueryFailureLogsError(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	if got := e.f.svc.SizeOfMany(e.f.db, []EventID{submitted}); len(got) != 1 || got[submitted].State != SizePending {
-		t.Fatalf("SizeOfMany before failure = %+v, want pending size", got)
+	if got, err := e.f.svc.SizeOfMany(e.f.db, []EventID{submitted}); err != nil || len(got) != 1 || got[submitted].State != SizePending {
+		t.Fatalf("SizeOfMany before failure = (%+v, %v), want pending size", got, err)
 	}
 	if logBuf.Len() != 0 {
 		t.Errorf("successful SizeOfMany wrote logs: %q", logBuf.String())
@@ -314,8 +317,8 @@ func TestSizeOfManyQueryFailureLogsError(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := e.f.svc.SizeOfMany(e.f.db.WithContext(ctx), []EventID{submitted}); len(got) != 0 {
-		t.Errorf("SizeOfMany with canceled context = %+v, want empty", got)
+	if got, err := e.f.svc.SizeOfMany(e.f.db.WithContext(ctx), []EventID{submitted}); !errors.Is(err, context.Canceled) || len(got) != 0 {
+		t.Errorf("SizeOfMany with canceled context = (%+v, %v), want empty and context canceled", got, err)
 	}
 	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
 	if len(lines) != 1 || lines[0] == "" {
@@ -366,8 +369,8 @@ func TestSizeOfManyKindQueryFailureLogsError(t *testing.T) {
 		}
 	})
 
-	if got := e.f.svc.SizeOfMany(e.f.db, []EventID{submitted}); len(got) != 0 {
-		t.Errorf("SizeOfMany with failed kinds query = %+v, want empty", got)
+	if got, err := e.f.svc.SizeOfMany(e.f.db, []EventID{submitted}); err == nil || len(got) != 0 {
+		t.Errorf("SizeOfMany with failed kinds query = (%+v, %v), want error without entries", got, err)
 	}
 	if !sizeQueried || !eventsQueried {
 		t.Fatalf("queries run: event_sizes=%t events=%t, want both", sizeQueried, eventsQueried)
@@ -423,7 +426,10 @@ func TestSizeOfManyCrossesChunkBoundary(t *testing.T) {
 	ids[eventExtrasChunkSize-1] = first
 	ids[eventExtrasChunkSize] = second
 	ids[eventExtrasChunkSize+1] = approved
-	got := f.svc.SizeOfMany(f.db, ids)
+	got, err := f.svc.SizeOfMany(f.db, ids)
+	if err != nil {
+		t.Fatalf("SizeOfMany: %v", err)
+	}
 	if len(got) != 2 {
 		t.Fatalf("SizeOfMany entries = %d, want 2", len(got))
 	}

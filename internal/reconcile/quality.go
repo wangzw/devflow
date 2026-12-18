@@ -14,7 +14,11 @@ import (
 // their text, so a finding that names a foreign item outside the candidate set
 // still counts even when its description falls back to "unit <ID>".
 func (s *service) ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error) {
-	out := Quality{Corrected: s.ledger.Corrections(tx, project, since)}
+	corrected, err := s.ledger.Corrections(tx, project, since)
+	if err != nil {
+		return Quality{}, err
+	}
+	out := Quality{Corrected: corrected}
 	r := s.activeRulesSnapshot()
 	if r == nil || r.Content == nil {
 		return out, nil
@@ -40,10 +44,14 @@ func (s *service) ContentQuality(tx *gorm.DB, project external.ProjectID, since 
 			return Quality{}, err
 		}
 	}
+	sizes, err := s.contentQualitySizes(tx, items, byItem, baseline, since)
+	if err != nil {
+		return Quality{}, err
+	}
 	findings := judgeContentFindings(contentCheckInput{
 		Items:          items,
 		Events:         byItem,
-		Sizes:          s.contentQualitySizes(tx, items, byItem, baseline, since),
+		Sizes:          sizes,
 		Content:        r.Content,
 		Baseline:       baseline,
 		WorkItemCounts: workItems,
@@ -90,7 +98,7 @@ func contentWorkItemParents(items []ledger.Item, events map[ledger.ItemID][]ledg
 	return out
 }
 
-func (s *service) contentQualitySizes(tx *gorm.DB, items []ledger.Item, events map[ledger.ItemID][]ledger.EventRecord, baseline ledger.EventID, since time.Time) map[ledger.EventID]ledger.Size {
+func (s *service) contentQualitySizes(tx *gorm.DB, items []ledger.Item, events map[ledger.ItemID][]ledger.EventRecord, baseline ledger.EventID, since time.Time) (map[ledger.EventID]ledger.Size, error) {
 	needed := make([]ledger.EventID, 0)
 	seen := make(map[ledger.EventID]bool)
 	add := func(event ledger.EventID) {
@@ -138,7 +146,7 @@ func (s *service) contentQualitySizes(tx *gorm.DB, items []ledger.Item, events m
 		}
 	}
 	if len(needed) == 0 {
-		return map[ledger.EventID]ledger.Size{}
+		return map[ledger.EventID]ledger.Size{}, nil
 	}
 	return s.ledger.SizeOfMany(tx, needed)
 }

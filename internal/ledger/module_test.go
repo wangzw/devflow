@@ -906,8 +906,8 @@ func TestModuleLifecycleLogger(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := svc.Corrections(f.db.WithContext(ctx), external.ProjectID(1), f.clock.Now()); got != 0 {
-		t.Fatalf("Corrections with failed query = %d, want 0", got)
+	if got, err := svc.Corrections(f.db.WithContext(ctx), external.ProjectID(1), f.clock.Now()); !errors.Is(err, context.Canceled) || got != 0 {
+		t.Fatalf("Corrections with failed query = (%d, %v), want (0, context canceled)", got, err)
 	}
 
 	line := strings.TrimSpace(logBuf.String())
