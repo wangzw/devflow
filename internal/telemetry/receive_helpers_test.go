@@ -17,6 +17,7 @@ import (
 	logsv1 "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
 	resourcev1 "go.opentelemetry.io/proto/otlp/resource/v1"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
@@ -187,6 +188,32 @@ func metricsRequestBytes(t *testing.T, resources ...*metricsv1.ResourceMetrics) 
 		t.Fatalf("marshal metrics request: %v", err)
 	}
 	return data
+}
+
+func paddedProtobufBody(t *testing.T, base []byte, target int) []byte {
+	t.Helper()
+	if len(base) > target {
+		t.Fatalf("base body is %d bytes, over target %d", len(base), target)
+	}
+	remaining := target - len(base)
+	header := protowire.AppendTag(nil, 1000, protowire.BytesType)
+	padLen := remaining - len(header)
+	for i := 0; i < 16; i++ {
+		encoded := protowire.AppendVarint(append([]byte(nil), header...), uint64(padLen))
+		if len(encoded)+padLen == remaining {
+			out := make([]byte, 0, target)
+			out = append(out, base...)
+			out = append(out, encoded...)
+			out = append(out, make([]byte, padLen)...)
+			if len(out) != target {
+				t.Fatalf("padded body length = %d, want %d", len(out), target)
+			}
+			return out
+		}
+		padLen = remaining - len(encoded)
+	}
+	t.Fatalf("could not pad protobuf body to %d bytes", target)
+	return nil
 }
 
 func postOTLP(t *testing.T, r *receiver, path string, signal signalKind, body []byte, headers map[string]string) *httptest.ResponseRecorder {

@@ -1133,9 +1133,10 @@ func TestWriterCleanupReschedulesAfterRoundTimeout(t *testing.T) {
 	}
 }
 
-// TestWriterStopSkipsTailWriteAfterDeadline checks that stopped drop counts are
-// not written once the stop budget is exhausted.
-func TestWriterStopSkipsTailWriteAfterDeadline(t *testing.T) {
+// TestWriterStopPersistsInterruptedBatchAndTailDrops checks that a batch
+// interrupted by the stop budget and the remaining queue and staging are all
+// counted as stopped and stored in the final drop write.
+func TestWriterStopPersistsInterruptedBatchAndTailDrops(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	env := newWriterEnv(t, base, DefaultRetention)
@@ -1181,15 +1182,25 @@ func TestWriterStopSkipsTailWriteAfterDeadline(t *testing.T) {
 		t.Fatal("Stop did not return after the first batch was released")
 	}
 	env.stopped = true
-	if drops := dropsByReason(t, env.db); len(drops) != 0 {
-		t.Fatalf("tail drop counts persisted after the stop deadline: %+v", drops)
+	if events := readEvents(t, env.db); len(events) != 0 {
+		t.Fatalf("interrupted batch stored events: %+v", events)
+	}
+	if runs := readRuns(t, env.db); len(runs) != 0 {
+		t.Fatalf("interrupted batch stored runs: %+v", runs)
+	}
+	drops := dropsByReason(t, env.db)
+	if drops[dropStopped] != 455 {
+		t.Fatalf("stopped drops = %d, want 455; all %+v", drops[dropStopped], drops)
+	}
+	if drops[dropWriteFailed] != 0 {
+		t.Fatalf("write-failed drops = %d, want 0", drops[dropWriteFailed])
 	}
 	queue, staging, _ := stateCounts(env.r)
 	if queue != 0 || staging != 0 {
 		t.Fatalf("state after stop = queue %d staging %d, want 0/0", queue, staging)
 	}
 	logs := env.logBuffer.String()
-	for _, want := range []string{"telemetry stopped with undrained records", "telemetry stop drop count skipped after deadline", dropStopped} {
+	for _, want := range []string{"telemetry stopped with undrained records", "telemetry batch write interrupted during stop", dropStopped} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("stop log missing %q: %s", want, logs)
 		}
@@ -1252,6 +1263,371 @@ func TestWriterIdleTracksBackgroundWork(t *testing.T) {
 	env.stop()
 	if !env.w.Idle() {
 		t.Fatal("writer is not idle after Stop")
+	}
+}
+
+// TestWriterRevalidatesReboundSessionKey checks that telemetry queued under a
+// cached session mapping is attributed to the session the key belongs to when
+// it is written, and that the handler cache learns the new mapping.
+func TestWriterRevalidatesReboundSessionKey(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+
+	env.lookup.set("rebind-key", 1)
+	if info := env.sendLogs("rebind-key", 1, 1, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("first export response = %+v", info)
+	}
+	if calls := env.lookup.callCount("rebind-key"); calls != 1 {
+		t.Fatalf("lookup calls after first export = %d, want 1", calls)
+	}
+
+	env.lookup.set("rebind-key", 2)
+	if info := env.sendLogs("rebind-key", 1, 2, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("second export response = %+v", info)
+	}
+	if calls := env.lookup.callCount("rebind-key"); calls != 1 {
+		t.Fatalf("lookup calls after cached second export = %d, want 1", calls)
+	}
+	queue, staging, _ := stateCounts(env.r)
+	if queue != 2 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 2/0", queue, staging)
+	}
+
+	env.clk.Advance(writerInterval)
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("write batch error: %v", obs.err)
+	}
+	for i, event := range obs.batch.Events {
+		if event.SessionID != 2 {
+			t.Errorf("batch event %d session = %d, want 2", i, event.SessionID)
+		}
+	}
+	env.waitForTimer(batchGap)
+	events := readEvents(t, env.db)
+	if len(events) != 2 {
+		t.Fatalf("stored events = %+v, want 2", events)
+	}
+	for i, event := range events {
+		if event.SessionID != 2 {
+			t.Errorf("stored event %d session = %d, want 2", i, event.SessionID)
+		}
+	}
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 2 {
+		t.Fatalf("runs = %+v, want one run for session 2", runs)
+	}
+
+	callsAfterWrite := env.lookup.callCount("rebind-key")
+	if info := env.sendLogs("rebind-key", 1, 3, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("third export response = %+v", info)
+	}
+	if calls := env.lookup.callCount("rebind-key"); calls != callsAfterWrite {
+		t.Fatalf("lookup calls after cache refresh = %d, want %d", calls, callsAfterWrite)
+	}
+	env.r.mu.Lock()
+	last := env.r.state.queue[len(env.r.state.queue)-1]
+	env.r.mu.Unlock()
+	if last.sessionID != 2 {
+		t.Fatalf("queued session after cache refresh = %d, want 2", last.sessionID)
+	}
+	env.stop()
+}
+
+type gatedClock struct {
+	*testclock.Clock
+	mu      sync.Mutex
+	blockAt int
+	calls   int
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newGatedClock(base *testclock.Clock) *gatedClock {
+	return &gatedClock{Clock: base}
+}
+
+func (c *gatedClock) blockAfterCall(n int) {
+	c.mu.Lock()
+	c.calls = 0
+	c.blockAt = n
+	c.entered = make(chan struct{})
+	c.release = make(chan struct{})
+	c.mu.Unlock()
+}
+
+func (c *gatedClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	c.calls++
+	call := c.calls
+	blockAt := c.blockAt
+	entered := c.entered
+	release := c.release
+	c.mu.Unlock()
+	if blockAt > 0 && call == blockAt {
+		close(entered)
+		<-release
+	}
+	return c.Clock.After(d)
+}
+
+func holdWriteLock(t *testing.T, db *gorm.DB) func() {
+	t.Helper()
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("db.DB: %v", err)
+	}
+	ctx := context.Background()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("acquire lock connection: %v", err)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("begin write lock: %v", err)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = tx.Rollback()
+			_ = conn.Close()
+		})
+	}
+}
+
+// TestWriterStopAbortsDrainWriteWaitingForLock checks that a write waiting for
+// the SQLite write lock during stop ends within the stop budget.
+func TestWriterStopAbortsDrainWriteWaitingForLock(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	releaseLock := holdWriteLock(t, env.db)
+	defer releaseLock()
+	env.lookup.set("lock-stop", 71)
+	at := base.Add(-time.Minute)
+	env.sendLogs("lock-stop", 5, 1, at)
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- env.w.Stop(context.Background()) }()
+	waitForCondition(t, "writer stop deadline", func() bool {
+		return !env.w.deadline().IsZero()
+	})
+	waitForCondition(t, "drain to take queued records", func() bool {
+		queue, _, _ := stateCounts(env.r)
+		return queue == 0
+	})
+	env.clk.Advance(stopDrainLimit - stopFinalWriteBudget)
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		env.stopped = true
+		t.Fatal("Stop waited for the SQLite busy timeout instead of the stop budget")
+	}
+	env.stopped = true
+}
+
+// TestWriterStopPersistsStoppedCountsAfterWriteLockRelease checks that a drain
+// write canceled by the stop budget records stopped drops, and the final write
+// stores them once the write lock is free.
+func TestWriterStopPersistsStoppedCountsAfterWriteLockRelease(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	releaseLock := holdWriteLock(t, env.db)
+	env.lookup.set("lock-stopped", 72)
+	at := base.Add(-time.Minute)
+	env.sendLogs("lock-stopped", 5, 1, at)
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- env.w.Stop(context.Background()) }()
+	waitForCondition(t, "writer stop deadline", func() bool {
+		return !env.w.deadline().IsZero()
+	})
+	waitForCondition(t, "drain to take queued records", func() bool {
+		queue, _, _ := stateCounts(env.r)
+		return queue == 0
+	})
+	env.clk.Advance(stopDrainLimit - stopFinalWriteBudget)
+	time.Sleep(100 * time.Millisecond)
+	releaseLock()
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not finish after the write lock was released")
+	}
+	env.stopped = true
+	if events := readEvents(t, env.db); len(events) != 0 {
+		t.Fatalf("stored events = %+v, want none", events)
+	}
+	if got := dropsByReason(t, env.db)[dropStopped]; got != 5 {
+		t.Fatalf("stopped drops = %d, want 5; all %+v", got, dropsByReason(t, env.db))
+	}
+}
+
+// TestWriterStopBoundedByWallClockWithWriteLock checks that stopping while a
+// queued write waits for a real SQLite write lock still finishes within the
+// five-second budget and stores the interrupted records as stopped.
+func TestWriterStopBoundedByWallClockWithWriteLock(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	releaseLock := holdWriteLock(t, env.db)
+	defer releaseLock()
+	env.lookup.set("wall-clock-lock-stop", 73)
+	at := base.Add(-time.Minute)
+	env.sendLogs("wall-clock-lock-stop", 5, 1, at)
+
+	stopDone := make(chan error, 1)
+	stopStart := time.Now()
+	go func() { stopDone <- env.w.Stop(context.Background()) }()
+	select {
+	case <-env.w.drainCtx.Done():
+	case err := <-stopDone:
+		t.Fatalf("Stop finished while the write lock was still held: %v", err)
+	case <-time.After(6 * time.Second):
+		t.Fatal("stop budget did not cancel the drain write")
+	}
+	releaseLock()
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not finish after the write lock was released")
+	}
+	elapsed := time.Since(stopStart)
+	env.stopped = true
+	if elapsed >= stopDrainLimit {
+		t.Fatalf("Stop took %s, want less than %s", elapsed, stopDrainLimit)
+	}
+	if events := readEvents(t, env.db); len(events) != 0 {
+		t.Fatalf("stored events = %+v, want none", events)
+	}
+	if got := dropsByReason(t, env.db)[dropStopped]; got != 5 {
+		t.Fatalf("stopped drops = %d, want 5; all %+v", got, dropsByReason(t, env.db))
+	}
+}
+
+// TestWriterStopSetsStoppingAndDeadlineTogether checks that marking the
+// receiver as stopping without a writer stop request does not drop staged
+// records without their stopped count.
+func TestWriterStopSetsStoppingAndDeadlineTogether(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+	if info := env.sendLogs("ghost-stop", 3, 1, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("staging response = %+v", info)
+	}
+	env.r.markStopping()
+	env.clk.Advance(writerInterval)
+	select {
+	case got := <-env.waitCh:
+		if got != writerInterval {
+			t.Fatalf("writer timer after stopping mark = %s, want %s", got, writerInterval)
+		}
+	case <-env.w.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not re-arm or stop after the stopping mark")
+	}
+	if err := env.w.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	env.stopped = true
+	if got := dropsByReason(t, env.db)[dropStopped]; got != 3 {
+		t.Fatalf("stopped drops = %d, want 3; all %+v", got, dropsByReason(t, env.db))
+	}
+}
+
+// TestWriterIdleStaysBusyAcrossRoundToGap checks that Idle is false while the
+// writer moves from a finished round into the batch gap wait.
+func TestWriterIdleStaysBusyAcrossRoundToGap(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	gated := newGatedClock(env.clk)
+	env.r.clk = gated
+	env.w.clk = gated
+	env.start()
+	env.waitForTimer(writerInterval)
+	gated.blockAfterCall(1)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(gated.release)
+		}
+	}
+	defer release()
+	env.sendRegisteredLogs("key-idle-window", 99, batchMaxRecords, 1, base.Add(-time.Minute))
+	select {
+	case <-gated.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not enter the batch gap wait")
+	}
+	if env.w.Idle() {
+		t.Fatal("writer reported idle while transitioning from a round to the batch gap")
+	}
+	release()
+	env.waitForTimer(batchGap)
+	if !env.w.Idle() {
+		t.Fatal("writer is not idle while waiting for the batch gap")
+	}
+	env.stop()
+}
+
+// TestWriterIdleNotIdleWithPendingWake checks that Idle stays false after a
+// wake signal has been consumed and before the writer marks the round running.
+func TestWriterIdleNotIdleWithPendingWake(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	clk := testclock.New(base)
+	w := &writer{
+		clk:       clk,
+		wakeCh:    make(chan struct{}, 1),
+		started:   true,
+		waitUntil: base.Add(time.Second),
+	}
+	w.wake()
+	<-w.wakeCh
+	if w.Idle() {
+		t.Fatal("writer reported idle after consuming a wake signal")
+	}
+	w.wakeRunning()
+	if w.Idle() {
+		t.Fatal("writer reported idle while marked running")
+	}
+	w.setWaiting(base.Add(time.Second), false)
+	if !w.Idle() {
+		t.Fatal("writer is not idle after entering its wait")
+	}
+	w.wake()
+	<-w.wakeCh
+	w.wake()
+	w.wakeRunning()
+	w.setWaiting(base.Add(time.Second), false)
+	if w.Idle() {
+		t.Fatal("writer reported idle while a second wake signal was still buffered")
 	}
 }
 

@@ -25,7 +25,9 @@ const (
 	mcpServerPath             = "/mcp"
 	hostGuardLayerName        = "host-guard"
 	dashboardHeadersLayerName = "dashboard-headers"
-	otelMaxBodyBytes          = int64(4 << 20)
+	// Zero disables speed's default 1 MiB endpoint limit so the telemetry
+	// handler can check stopping and content type before its own 4 MiB limit.
+	otelMaxBodyBytes = int64(0)
 )
 
 // httpSections takes writeTimeout and drain from host.Config.WriteTimeout and host.Config.Drain.

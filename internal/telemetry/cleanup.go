@@ -159,7 +159,7 @@ func (r *CleanupRound) Step(ctx context.Context, db *gorm.DB, now time.Time) (Cl
 
 	var result CleanupStepResult
 	wroteState := false
-	err := dbtx.Write(ctx, db, func(tx *gorm.DB) error {
+	err := dbtx.WriteWithLockWait(ctx, db, 0, func(tx *gorm.DB) error {
 		deleted, err := r.deleteBatch(tx, &result)
 		if err != nil {
 			return err

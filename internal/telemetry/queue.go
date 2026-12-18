@@ -9,15 +9,17 @@ import (
 )
 
 const (
-	handlerCacheMax = 1000
-	runCacheMax     = 1000
+	handlerCacheMax    = 1000
+	runCacheMax        = 1000
+	maxSessionKeyBytes = 256
 
 	stagingMaxRecords = 5000
 	stagingMaxBytes   = 8 << 20
 	stagingTTL        = 10 * time.Minute
 
-	rateLimitRecords = 3000
-	rateLimitWindow  = time.Minute
+	rateLimitRecords    = 3000
+	rateLimitWindow     = time.Minute
+	rateLimitMaxBuckets = 4096
 
 	queueMaxRecords = 50000
 	queueMaxBytes   = 32 << 20
@@ -108,6 +110,15 @@ func (c *lruCache[V]) put(key string, value V) {
 	}
 }
 
+func (c *lruCache[V]) remove(key string) {
+	element, ok := c.entries[key]
+	if !ok {
+		return
+	}
+	c.order.Remove(element)
+	delete(c.entries, key)
+}
+
 func (c *lruCache[V]) snapshot() map[string]V {
 	out := make(map[string]V, len(c.entries))
 	for element := c.order.Front(); element != nil; element = element.Next() {
@@ -184,24 +195,46 @@ func batchFromRecords(records []queuedRecord, drops []DropCount) Batch {
 }
 
 type tokenBucket struct {
+	key    string
 	tokens float64
 	last   time.Time
+	elem   *list.Element
 }
 
 type rateLimiter struct {
 	buckets map[string]*tokenBucket
+	order   *list.List
 }
 
 func newRateLimiter() *rateLimiter {
-	return &rateLimiter{buckets: make(map[string]*tokenBucket)}
+	return &rateLimiter{
+		buckets: make(map[string]*tokenBucket, rateLimitMaxBuckets),
+		order:   list.New(),
+	}
 }
 
 func (l *rateLimiter) allow(key string, now time.Time) bool {
+	if len(key) > maxSessionKeyBytes {
+		return false
+	}
+	l.pruneExpired(now)
 	bucket, ok := l.buckets[key]
+	if ok {
+		l.order.MoveToBack(bucket.elem)
+	}
 	if !ok {
-		bucket = &tokenBucket{tokens: rateLimitRecords, last: now}
+		if l.order.Len() >= rateLimitMaxBuckets {
+			oldest := l.order.Front()
+			if oldest != nil {
+				if evicted, _ := oldest.Value.(*tokenBucket); evicted != nil {
+					delete(l.buckets, evicted.key)
+				}
+				l.order.Remove(oldest)
+			}
+		}
+		bucket = &tokenBucket{key: key, tokens: rateLimitRecords, last: now}
+		bucket.elem = l.order.PushBack(bucket)
 		l.buckets[key] = bucket
-		l.prune(now)
 	}
 	if elapsed := now.Sub(bucket.last); elapsed > 0 {
 		bucket.tokens += elapsed.Seconds() * float64(rateLimitRecords) / rateLimitWindow.Seconds()
@@ -217,14 +250,25 @@ func (l *rateLimiter) allow(key string, now time.Time) bool {
 	return true
 }
 
-func (l *rateLimiter) prune(now time.Time) {
-	if len(l.buckets) <= 4*rateLimitRecords {
-		return
-	}
-	for key, bucket := range l.buckets {
-		if now.Sub(bucket.last) >= rateLimitWindow {
-			delete(l.buckets, key)
+// pruneExpired removes buckets idle for a full window from the least recently
+// used end. allow moves every touched bucket to the back, so order is sorted by
+// last use and a fresh key never scans the whole table.
+func (l *rateLimiter) pruneExpired(now time.Time) {
+	for {
+		front := l.order.Front()
+		if front == nil {
+			return
 		}
+		bucket, _ := front.Value.(*tokenBucket)
+		if bucket == nil {
+			l.order.Remove(front)
+			continue
+		}
+		if now.Sub(bucket.last) < rateLimitWindow {
+			return
+		}
+		delete(l.buckets, bucket.key)
+		l.order.Remove(front)
 	}
 }
 
@@ -319,7 +363,7 @@ func newMemoryState() *memoryState {
 }
 
 func (m *memoryState) enqueueLocked(record queuedRecord) bool {
-	if len(m.queue)+1 > queueMaxRecords || m.queueBytes+record.size > queueMaxBytes {
+	if !m.queueWouldFitLocked(record) {
 		return false
 	}
 	m.queue = append(m.queue, record)
@@ -327,14 +371,22 @@ func (m *memoryState) enqueueLocked(record queuedRecord) bool {
 	return true
 }
 
+func (m *memoryState) queueWouldFitLocked(record queuedRecord) bool {
+	return len(m.queue)+1 <= queueMaxRecords && m.queueBytes+record.size <= queueMaxBytes
+}
+
 func (m *memoryState) stageLocked(record queuedRecord) bool {
-	if m.stagingRecords+1 > stagingMaxRecords || m.stagingBytes+record.size > stagingMaxBytes {
+	if !m.stageWouldFitLocked(record) {
 		return false
 	}
 	m.staging[record.key] = append(m.staging[record.key], record)
 	m.stagingRecords++
 	m.stagingBytes += record.size
 	return true
+}
+
+func (m *memoryState) stageWouldFitLocked(record queuedRecord) bool {
+	return m.stagingRecords+1 <= stagingMaxRecords && m.stagingBytes+record.size <= stagingMaxBytes
 }
 
 func (m *memoryState) pruneStagingLocked(now time.Time) int {

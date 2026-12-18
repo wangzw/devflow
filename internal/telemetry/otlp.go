@@ -21,7 +21,8 @@ const (
 	otelContentType = "application/x-protobuf"
 	sessionKeyAttr  = "devflow.session"
 
-	maxRequestRecords = 10000
+	maxRequestRecords    = 10000
+	directDecodeMaxBytes = 64 << 10
 )
 
 type recordKind uint8
@@ -60,6 +61,17 @@ func (c *rawCollector) tooMany() int {
 }
 
 func parseMetricsRequest(raw []byte) ([]rawRecord, int, error) {
+	total, err := countMetricPoints(raw)
+	if err != nil {
+		return nil, 0, err
+	}
+	if total > maxRequestRecords || len(raw) > directDecodeMaxBytes {
+		records, err := streamMetricsRequest(raw)
+		if err != nil {
+			return nil, 0, err
+		}
+		return records, total - len(records), nil
+	}
 	var request collectormetrics.ExportMetricsServiceRequest
 	if err := proto.Unmarshal(raw, &request); err != nil {
 		return nil, 0, err
@@ -125,6 +137,17 @@ func numberPointRecord(key string, hasKey bool, name string, point *metricsv1.Nu
 }
 
 func parseLogsRequest(raw []byte) ([]rawRecord, int, error) {
+	total, err := countLogRecords(raw)
+	if err != nil {
+		return nil, 0, err
+	}
+	if total > maxRequestRecords || len(raw) > directDecodeMaxBytes {
+		records, err := streamLogsRequest(raw)
+		if err != nil {
+			return nil, 0, err
+		}
+		return records, total - len(records), nil
+	}
 	var request collectorlogs.ExportLogsServiceRequest
 	if err := proto.Unmarshal(raw, &request); err != nil {
 		return nil, 0, err
@@ -186,7 +209,7 @@ func sessionKeyFromResource(resource *resourcev1.Resource) (string, bool) {
 		}
 		key = stringValue.StringValue
 	}
-	if key == "" || (strings.HasPrefix(key, "${") && strings.HasSuffix(key, "}")) {
+	if key == "" || len(key) > maxSessionKeyBytes || (strings.HasPrefix(key, "${") && strings.HasSuffix(key, "}")) {
 		return "", false
 	}
 	return key, true

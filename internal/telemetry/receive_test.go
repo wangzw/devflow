@@ -3,12 +3,14 @@ package telemetry
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -668,6 +670,322 @@ func TestReceiveRecordsArrivalTimeBeforeReadingBody(t *testing.T) {
 	}
 	if got := r.state.queue[0].receivedAt; !got.Equal(arrival) {
 		t.Fatalf("receivedAt = %v, want request arrival %v", got, arrival)
+	}
+}
+
+// TestReceiveExactBodyLimits checks that bodies exactly at the 4 MiB raw and
+// 16 MiB decompressed bounds are accepted.
+func TestReceiveExactBodyLimits(t *testing.T) {
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key-exact", 5)
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+	base := userPromptLogs(t, "key-exact", 1, 1, at)
+
+	raw := paddedProtobufBody(t, base, maxRequestBodyBytes)
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, raw, nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("exact 4 MiB response = %+v, want 200 without partial success", info)
+	}
+
+	decompressed := paddedProtobufBody(t, base, maxDecompressedBytes)
+	compressed := gzipBytes(t, decompressed)
+	if len(compressed) > maxRequestBodyBytes {
+		t.Fatalf("compressed exact 16 MiB body is %d bytes, over 4 MiB", len(compressed))
+	}
+	recorder = postOTLP(t, r, otelLogsPath, signalLogs, compressed, map[string]string{"Content-Encoding": "gzip"})
+	info = decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("exact 16 MiB decompressed response = %+v, want 200 without partial success", info)
+	}
+	queue, staging, _ := stateCounts(r)
+	if queue != 2 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 2/0", queue, staging)
+	}
+}
+
+// TestReceiveStatusPriorityIndependentOfContentLength checks that 503 comes
+// before 415 and 415 before 413 for both Content-Length and chunked requests.
+func TestReceiveStatusPriorityIndependentOfContentLength(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	oversized := make([]byte, maxRequestBodyBytes+1)
+	cases := []struct {
+		name        string
+		stopping    bool
+		contentType string
+		chunked     bool
+		smallBody   bool
+		want        int
+	}{
+		{"stopping wins with content length", true, otelContentType, false, false, http.StatusServiceUnavailable},
+		{"stopping wins chunked", true, "application/json", true, false, http.StatusServiceUnavailable},
+		{"content type wins with content length", false, "application/json", false, false, http.StatusUnsupportedMediaType},
+		{"content type wins chunked", false, "application/json", true, false, http.StatusUnsupportedMediaType},
+		{"size rejected with content length", false, otelContentType, false, false, http.StatusRequestEntityTooLarge},
+		{"declared size rejected with content length", false, otelContentType, false, true, http.StatusRequestEntityTooLarge},
+		{"size rejected chunked", false, otelContentType, true, false, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newTestReceiver(t, clk, newFakeLookup())
+			if tc.stopping {
+				r.markStopping()
+			}
+			body := oversized
+			if tc.smallBody {
+				body = []byte("small")
+			}
+			req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
+			req.Header.Set("Content-Type", tc.contentType)
+			if tc.smallBody {
+				req.ContentLength = int64(len(oversized))
+			}
+			if tc.chunked {
+				req.ContentLength = -1
+				req.TransferEncoding = []string{"chunked"}
+			}
+			recorder := httptest.NewRecorder()
+			r.serve(recorder, req, signalLogs)
+			if recorder.Code != tc.want {
+				t.Fatalf("status = %d, want %d; body %s", recorder.Code, tc.want, recorder.Body.String())
+			}
+		})
+	}
+}
+
+// TestReceiveRejectsOverlongSessionKey checks that an oversized session key is
+// treated as missing and never kept in staging, the session cache or a bucket.
+func TestReceiveRejectsOverlongSessionKey(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	r, _ := newTestReceiver(t, clk, lookup)
+	key := strings.Repeat("k", 1<<20)
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, key, 1, 1, clk.Now()), nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 1 || !strings.Contains(info.message, dropNoSessionKey) {
+		t.Fatalf("response = %+v, want 200 with one no-session-key drop", info)
+	}
+	queue, staging, drops := stateCounts(r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)
+	}
+	if drops[dropNoSessionKey] != 1 {
+		t.Fatalf("no-session-key drops = %d, want 1", drops[dropNoSessionKey])
+	}
+	r.mu.Lock()
+	buckets := len(r.state.limiter.buckets)
+	cached := len(r.state.sessions.snapshot())
+	r.mu.Unlock()
+	if buckets != 0 || cached != 0 {
+		t.Fatalf("buckets/cached = %d/%d, want 0/0", buckets, cached)
+	}
+}
+
+// TestReceiveRateLimiterBucketsBoundedUnderConcurrentRequests checks that
+// concurrent requests with 18000 distinct session keys keep the token bucket
+// count and key bytes bounded, both when records queue and when staging is full
+// and records are rejected as buffer-full.
+func TestReceiveRateLimiterBucketsBoundedUnderConcurrentRequests(t *testing.T) {
+	t.Parallel()
+	const (
+		requests   = 3
+		perRequest = 6000
+		totalKeys  = requests * perRequest
+		maxBuckets = 4096
+		maxKeyLen  = 256
+	)
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+	keyAt := func(request, index int) string {
+		return fmt.Sprintf("bulk-%d-%d", request, index)
+	}
+	bodies := make([][]byte, requests)
+	for r := 0; r < requests; r++ {
+		resources := make([]*logsv1.ResourceLogs, perRequest)
+		for i := 0; i < perRequest; i++ {
+			resources[i] = resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+				"devflow.session": anyString(keyAt(r, i)),
+			}), testLogRecord("user_prompt", int64(i+1), at, nil))
+		}
+		bodies[r] = logsRequestBytes(t, resources...)
+	}
+	send := func(r *receiver) []*httptest.ResponseRecorder {
+		recorders := make([]*httptest.ResponseRecorder, requests)
+		var wg sync.WaitGroup
+		for i := range bodies {
+			wg.Add(1)
+			go func(index int) {
+				defer wg.Done()
+				req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(bodies[index]))
+				req.Header.Set("Content-Type", otelContentType)
+				recorder := httptest.NewRecorder()
+				r.serve(recorder, req, signalLogs)
+				recorders[index] = recorder
+			}(i)
+		}
+		wg.Wait()
+		return recorders
+	}
+	checkBuckets := func(t *testing.T, r *receiver) {
+		t.Helper()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if len(r.state.limiter.buckets) > maxBuckets {
+			t.Fatalf("bucket count = %d, want at most %d", len(r.state.limiter.buckets), maxBuckets)
+		}
+		if r.state.limiter.order.Len() != len(r.state.limiter.buckets) {
+			t.Fatalf("bucket order length = %d, want %d", r.state.limiter.order.Len(), len(r.state.limiter.buckets))
+		}
+		totalKeyBytes := 0
+		for key := range r.state.limiter.buckets {
+			totalKeyBytes += len(key)
+			if len(key) > maxKeyLen {
+				t.Fatalf("bucket key length = %d, want at most %d", len(key), maxKeyLen)
+			}
+		}
+		if totalKeyBytes > maxBuckets*maxKeyLen {
+			t.Fatalf("bucket key bytes = %d, want at most %d", totalKeyBytes, maxBuckets*maxKeyLen)
+		}
+	}
+
+	t.Run("registered keys queue", func(t *testing.T) {
+		lookup := newFakeLookup()
+		nextID := session.SessionID(1)
+		for r := 0; r < requests; r++ {
+			for i := 0; i < perRequest; i++ {
+				lookup.set(keyAt(r, i), nextID)
+				nextID++
+			}
+		}
+		r, _ := newTestReceiver(t, clk, lookup)
+		recorders := send(r)
+		for i, recorder := range recorders {
+			if info := decodeLogsPartial(t, recorder); info.status != http.StatusOK || info.rejected != 0 {
+				t.Fatalf("request %d response = %+v, want 200 without partial success", i, info)
+			}
+		}
+		queue, staging, _ := stateCounts(r)
+		if queue != totalKeys || staging != 0 {
+			t.Fatalf("queue/staging = %d/%d, want %d/0", queue, staging, totalKeys)
+		}
+		checkBuckets(t, r)
+	})
+
+	t.Run("unregistered keys buffer full", func(t *testing.T) {
+		r, _ := newTestReceiver(t, clk, newFakeLookup())
+		recorders := send(r)
+		rejected := int64(0)
+		for i, recorder := range recorders {
+			info := decodeLogsPartial(t, recorder)
+			if info.status != http.StatusOK {
+				t.Fatalf("request %d status = %d, want 200; body %s", i, info.status, info.body)
+			}
+			if !strings.Contains(info.message, dropBufferFull) {
+				t.Errorf("request %d message = %q, want %s", i, info.message, dropBufferFull)
+			}
+			rejected += info.rejected
+		}
+		wantRejected := int64(totalKeys - stagingMaxRecords)
+		if rejected != wantRejected {
+			t.Fatalf("buffer-full rejected = %d, want %d", rejected, wantRejected)
+		}
+		queue, staging, drops := stateCounts(r)
+		if queue != 0 || staging != stagingMaxRecords {
+			t.Fatalf("queue/staging = %d/%d, want 0/%d", queue, staging, stagingMaxRecords)
+		}
+		if drops[dropBufferFull] != int(totalKeys-stagingMaxRecords) {
+			t.Fatalf("pending buffer-full drops = %d, want %d; all %+v",
+				drops[dropBufferFull], totalKeys-stagingMaxRecords, drops)
+		}
+		checkBuckets(t, r)
+	})
+}
+
+// TestReceiveLookupErrorKeepsRequestDrops checks that request-time drop counts
+// are stored even when the session lookup returns 500.
+func TestReceiveLookupErrorKeepsRequestDrops(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.setError(fmt.Errorf("lookup failed"))
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+
+	keyed := make([]*logsv1.LogRecord, 0, 9999)
+	for i := 0; i < 9998; i++ {
+		keyed = append(keyed, testLogRecord("user_prompt", int64(i+1), at, nil))
+	}
+	keyed = append(keyed, testLogRecord("safety_event", 9999, at, nil))
+	tail := []*logsv1.LogRecord{
+		testLogRecord("user_prompt", 10001, at, nil),
+		testLogRecord("user_prompt", 10002, at, nil),
+		testLogRecord("user_prompt", 10003, at, nil),
+	}
+	body := logsRequestBytes(t,
+		resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("secret-key"),
+		}), keyed...),
+		resourceLogs(resourceWithAttrs(nil), testLogRecord("user_prompt", 10000, at, nil)),
+		resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("secret-key"),
+		}), tail...),
+	)
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body.String())
+	}
+	queue, staging, drops := stateCounts(r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)
+	}
+	want := map[string]int{dropTooMany: 3, dropNoSessionKey: 1, dropNotKept: 1}
+	if len(drops) != len(want) {
+		t.Fatalf("pending drops = %+v, want %+v", drops, want)
+	}
+	for reason, count := range want {
+		if drops[reason] != count {
+			t.Errorf("pending drop %s = %d, want %d", reason, drops[reason], count)
+		}
+	}
+}
+
+// TestReceiveCanceledLookupKeepsRequestDrops checks that request-time drop
+// counts are stored when the request context is canceled during the session
+// lookup and the handler answers 500.
+func TestReceiveCanceledLookupKeepsRequestDrops(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("cancel-key", 9)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lookup.onCall = func(*gorm.DB, string) { cancel() }
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+	body := logsRequestBytes(t,
+		resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("cancel-key"),
+		}), testLogRecord("user_prompt", 1, at, nil), testLogRecord("safety_event", 2, at, nil)),
+		resourceLogs(resourceWithAttrs(nil), testLogRecord("user_prompt", 3, at, nil)),
+	)
+	req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
+	req.Header.Set("Content-Type", otelContentType)
+	req = req.WithContext(ctx)
+	recorder := httptest.NewRecorder()
+	r.serve(recorder, req, signalLogs)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body.String())
+	}
+	queue, staging, drops := stateCounts(r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 0/0", queue, staging)
+	}
+	if drops[dropNotKept] != 1 || drops[dropNoSessionKey] != 1 {
+		t.Fatalf("pending drops = %+v, want not-kept 1 and no-session-key 1", drops)
 	}
 }
 

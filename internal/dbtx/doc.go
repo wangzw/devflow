@@ -16,6 +16,12 @@
 // lock wait does not observe cancellation, so a wait that times out reports the
 // internal write-lock error even when the context has ended.
 //
+// WriteWithLockWait runs the same write transaction as Write but waits for the
+// SQLite write lock in short busy-timeout slices, so cancellation ends the wait
+// within one slice and a configured wait limit bounds it. It restores the
+// connection's busy timeout before returning. A caller context ending during
+// that wait reports apperr.Internal wrapping the context error.
+//
 // speed's migration statements (db/migrate.go), startup connection ping
 // (db/open.go) and /ready ping (ops/handlers.go) still pass a cancellable
 // context directly to the SQLite driver. Those paths are outside these

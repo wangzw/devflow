@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,70 @@ func TestRateLimiterBurstRefillAndPerKey(t *testing.T) {
 	}
 	if allowed != rateLimitRecords {
 		t.Fatalf("records allowed after full refill = %d, want %d", allowed, rateLimitRecords)
+	}
+}
+
+// TestRateLimiterBoundsBucketsAndExpiresWithoutFullScan checks that distinct
+// keys cannot grow the bucket table without limit, that least recently used
+// buckets are evicted, that expired buckets are removed in age order and that
+// oversized keys are refused.
+func TestRateLimiterBoundsBucketsAndExpiresWithoutFullScan(t *testing.T) {
+	t.Parallel()
+	const maxBuckets = 4096
+	const maxKeyBytes = 256
+	limiter := newRateLimiter()
+	start := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < maxBuckets*2; i++ {
+		if !limiter.allow(fmt.Sprintf("key-%d", i), start) {
+			t.Fatalf("new key %d denied its first record", i)
+		}
+	}
+	if len(limiter.buckets) > maxBuckets {
+		t.Fatalf("bucket count = %d, want at most %d", len(limiter.buckets), maxBuckets)
+	}
+	totalKeyBytes := 0
+	for key := range limiter.buckets {
+		totalKeyBytes += len(key)
+		if len(key) > maxKeyBytes {
+			t.Fatalf("bucket key length = %d, want at most %d", len(key), maxKeyBytes)
+		}
+	}
+	if totalKeyBytes > maxBuckets*maxKeyBytes {
+		t.Fatalf("bucket key bytes = %d, want at most %d", totalKeyBytes, maxBuckets*maxKeyBytes)
+	}
+
+	limiter = newRateLimiter()
+	for i := 0; i < maxBuckets; i++ {
+		limiter.allow(fmt.Sprintf("old-%d", i), start)
+	}
+	recentKey := "recent"
+	limiter.allow(recentKey, start.Add(45*time.Second))
+	later := start.Add(45*time.Second + rateLimitWindow/2)
+	if !limiter.allow("fresh", later) {
+		t.Fatal("fresh key denied after its first record")
+	}
+	if len(limiter.buckets) != 2 {
+		t.Fatalf("bucket count after expiry = %d, want 2 (recent and fresh)", len(limiter.buckets))
+	}
+	if _, ok := limiter.buckets[recentKey]; !ok {
+		t.Fatal("recently used bucket was pruned early")
+	}
+	if _, ok := limiter.buckets["fresh"]; !ok {
+		t.Fatal("new bucket missing after insert")
+	}
+	for key := range limiter.buckets {
+		if key != recentKey && key != "fresh" {
+			t.Fatalf("expired bucket %q retained", key)
+		}
+	}
+
+	before := len(limiter.buckets)
+	longKey := strings.Repeat("k", 1<<20)
+	if limiter.allow(longKey, later) {
+		t.Fatal("oversized session key was allowed")
+	}
+	if len(limiter.buckets) != before {
+		t.Fatalf("bucket count after oversized key = %d, want %d", len(limiter.buckets), before)
 	}
 }
 

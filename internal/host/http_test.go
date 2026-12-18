@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,6 +143,11 @@ type listenerResponse struct {
 
 func newListenerAssembly(t *testing.T, writeTimeout, drain time.Duration) *listenerAssembly {
 	t.Helper()
+	return newListenerAssemblyWith(t, writeTimeout, drain)
+}
+
+func newListenerAssemblyWith(t *testing.T, writeTimeout, drain time.Duration, extra ...core.Module) *listenerAssembly {
+	t.Helper()
 	document, err := json.Marshal(httpSections("127.0.0.1:0", writeTimeout, drain))
 	if err != nil {
 		t.Fatalf("marshalling the speed config sections: %v", err)
@@ -162,6 +168,9 @@ func newListenerAssembly(t *testing.T, writeTimeout, drain time.Duration) *liste
 	reg.Register(ops.Module())
 	reg.Register(webModule(false))
 	reg.Register(listenerTestModule(fragment, document, ready))
+	for _, module := range extra {
+		reg.Register(module)
+	}
 
 	reader, err := speedconfig.Load(t.Context(), reg, []string{"--config", listenerConfigLocator})
 	if err != nil {
@@ -203,20 +212,107 @@ func newListenerAssembly(t *testing.T, writeTimeout, drain time.Duration) *liste
 
 func (a *listenerAssembly) request(t *testing.T, method, path, host string, headers map[string]string, body []byte) listenerResponse {
 	t.Helper()
+	return a.dispatch(t, endpointAPIName, method, path, host, headers, body, false)
+}
+
+func (a *listenerAssembly) dispatch(t *testing.T, endpoint, method, path, host string, headers map[string]string, body []byte, chunked bool) listenerResponse {
+	t.Helper()
 	var reader io.Reader
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
 	}
 	req := httptest.NewRequest(method, path, reader)
 	req.Host = host
+	if chunked {
+		req.ContentLength = -1
+		req.TransferEncoding = []string{"chunked"}
+	}
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
 	recorder := httptest.NewRecorder()
-	if err := a.dispatcher.Dispatch(t.Context(), endpointAPIName, recorder, req); err != nil {
+	if err := a.dispatcher.Dispatch(t.Context(), endpoint, recorder, req); err != nil {
 		t.Fatalf("dispatching %s %s: %v", method, path, err)
 	}
 	return listenerResponse{status: recorder.Code, header: recorder.Header(), body: recorder.Body.Bytes()}
+}
+
+const otelPriorityMaxBody = int64(4 << 20)
+
+func otelPriorityModule(stopping *atomic.Bool) core.Module {
+	return core.Module{
+		Name:     "host-test-otel-priority",
+		Requires: []core.Requirement{{Token: (*speedhttp.Router)(nil)}},
+		Init: func(_ context.Context, reg *core.Registry, _ any) error {
+			router, err := core.Resolve[speedhttp.Router](reg)
+			if err != nil {
+				return err
+			}
+			endpoint, err := router.Endpoint(endpointOtelName)
+			if err != nil {
+				return err
+			}
+			endpoint.Route(http.MethodPost, "/otel/v1/logs", func(c *gin.Context) {
+				if stopping.Load() {
+					c.Status(http.StatusServiceUnavailable)
+					return
+				}
+				if c.GetHeader("Content-Type") != "application/x-protobuf" {
+					c.Status(http.StatusUnsupportedMediaType)
+					return
+				}
+				body, readErr := io.ReadAll(io.LimitReader(c.Request.Body, otelPriorityMaxBody+1))
+				if readErr != nil {
+					c.Status(http.StatusBadRequest)
+					return
+				}
+				if int64(len(body)) > otelPriorityMaxBody {
+					c.Status(http.StatusRequestEntityTooLarge)
+					return
+				}
+				c.Status(http.StatusOK)
+			})
+			return nil
+		},
+	}
+}
+
+// TestListenerOtelEndpointStatusPriority checks that the otel endpoint does
+// not impose its own early body limit, so telemetry's stopping, content type
+// and size checks apply in the same order for Content-Length and chunked
+// requests.
+func TestListenerOtelEndpointStatusPriority(t *testing.T) {
+	t.Parallel()
+	var stopping atomic.Bool
+	assembly := newListenerAssemblyWith(t, 5*time.Minute, 5*time.Second, otelPriorityModule(&stopping))
+	body := bytes.Repeat([]byte("a"), int(otelPriorityMaxBody)+1)
+	cases := []struct {
+		name        string
+		stopping    bool
+		contentType string
+		chunked     bool
+		want        int
+	}{
+		{"stopping content length", true, "application/x-protobuf", false, http.StatusServiceUnavailable},
+		{"stopping chunked", true, "application/json", true, http.StatusServiceUnavailable},
+		{"content type content length", false, "application/json", false, http.StatusUnsupportedMediaType},
+		{"content type chunked", false, "application/json", true, http.StatusUnsupportedMediaType},
+		{"size content length", false, "application/x-protobuf", false, http.StatusRequestEntityTooLarge},
+		{"size chunked", false, "application/x-protobuf", true, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stopping.Store(tc.stopping)
+			response := assembly.dispatch(t, endpointOtelName, http.MethodPost, "/otel/v1/logs", "127.0.0.1",
+				map[string]string{"Content-Type": tc.contentType}, body, tc.chunked)
+			if response.status != tc.want {
+				t.Fatalf("status = %d, want %d; body %s", response.status, tc.want, response.body)
+			}
+			if got := response.header.Get("X-Test-Endpoint"); got != endpointOtelName {
+				t.Errorf("request reached endpoint %q, want %q", got, endpointOtelName)
+			}
+		})
+	}
 }
 
 // TestListenerEndpoints checks that each endpoint answers its own paths and

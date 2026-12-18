@@ -115,7 +115,6 @@ func Module(o Options) core.Module {
 			if !ok || m == nil {
 				return nil
 			}
-			m.receiver.markStopping()
 			_ = m.writer.Stop(context.Background())
 			return nil
 		},

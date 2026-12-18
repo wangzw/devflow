@@ -2,12 +2,14 @@ package telemetry
 
 import (
 	"math"
+	"runtime"
 	"testing"
 	"time"
 
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	logsv1 "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -334,6 +336,178 @@ func TestParseRequestsCountTooMany(t *testing.T) {
 	}
 	if len(records) != maxRequestRecords || tooMany != 2 {
 		t.Fatalf("metrics records/tooMany = %d/%d, want %d/2", len(records), tooMany, maxRequestRecords)
+	}
+}
+
+func appendWireMessage(dst []byte, num protowire.Number, message []byte) []byte {
+	dst = protowire.AppendTag(dst, num, protowire.BytesType)
+	return protowire.AppendBytes(dst, message)
+}
+
+func millionEmptyLogRecordsRequest(t *testing.T) []byte {
+	t.Helper()
+	const records = 1_000_000
+	anyValue := appendWireMessage(nil, 1, []byte("key"))
+	attribute := appendWireMessage(nil, 1, []byte("devflow.session"))
+	attribute = appendWireMessage(attribute, 2, anyValue)
+	resource := appendWireMessage(nil, 1, attribute)
+	scopeLogs := make([]byte, 0, records*2)
+	for i := 0; i < records; i++ {
+		scopeLogs = protowire.AppendTag(scopeLogs, 2, protowire.BytesType)
+		scopeLogs = protowire.AppendVarint(scopeLogs, 0)
+	}
+	resourceLogs := appendWireMessage(nil, 1, resource)
+	resourceLogs = appendWireMessage(resourceLogs, 2, scopeLogs)
+	raw := appendWireMessage(nil, 1, resourceLogs)
+	if len(raw) > maxRequestBodyBytes {
+		t.Fatalf("test request is %d bytes, over 4 MiB", len(raw))
+	}
+	return raw
+}
+
+// TestParseLogsRequestTooManyBoundsAllocation checks that a request with one
+// million empty records is refused beyond the record limit without allocating
+// a protobuf message per record.
+func TestParseLogsRequestTooManyBoundsAllocation(t *testing.T) {
+	raw := millionEmptyLogRecordsRequest(t)
+	if total, err := countLogRecords(raw); err != nil || total != 1_000_000 {
+		t.Fatalf("countLogRecords = %d, %v; want 1000000, nil", total, err)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	records, tooMany, err := parseLogsRequest(raw)
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(records)
+	if err != nil {
+		t.Fatalf("parseLogsRequest: %v", err)
+	}
+	if len(records) != maxRequestRecords || tooMany != 1_000_000-maxRequestRecords {
+		t.Fatalf("records/tooMany = %d/%d, want %d/%d", len(records), tooMany, maxRequestRecords, 1_000_000-maxRequestRecords)
+	}
+	if !records[0].hasKey || records[0].key != "key" {
+		t.Fatalf("first record key = (%q, %v), want (key, true)", records[0].key, records[0].hasKey)
+	}
+	totalAlloc := after.TotalAlloc - before.TotalAlloc
+	heapGrowth := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	t.Logf("parse allocated %d bytes, heap growth %d bytes", totalAlloc, heapGrowth)
+	if totalAlloc > 32<<20 {
+		t.Fatalf("parse allocated %d bytes, want at most %d", totalAlloc, 32<<20)
+	}
+	if heapGrowth > 16<<20 {
+		t.Fatalf("heap grew by %d bytes, want at most %d", heapGrowth, 16<<20)
+	}
+}
+
+// TestParseLogsRequestLargeEmptyResourcesBoundsAllocation checks that a large
+// request with many empty resource groups and no records stays within the
+// allocation bound.
+func TestParseLogsRequestLargeEmptyResourcesBoundsAllocation(t *testing.T) {
+	const resources = 1_000_000
+	raw := make([]byte, 0, resources*2)
+	for i := 0; i < resources; i++ {
+		raw = protowire.AppendTag(raw, 1, protowire.BytesType)
+		raw = protowire.AppendVarint(raw, 0)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	records, tooMany, err := parseLogsRequest(raw)
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(records)
+	if err != nil {
+		t.Fatalf("parseLogsRequest: %v", err)
+	}
+	if len(records) != 0 || tooMany != 0 {
+		t.Fatalf("records/tooMany = %d/%d, want 0/0", len(records), tooMany)
+	}
+	totalAlloc := after.TotalAlloc - before.TotalAlloc
+	heapGrowth := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	t.Logf("parse allocated %d bytes, heap growth %d bytes", totalAlloc, heapGrowth)
+	if totalAlloc > 16<<20 {
+		t.Fatalf("parse allocated %d bytes, want at most %d", totalAlloc, 16<<20)
+	}
+	if heapGrowth > 8<<20 {
+		t.Fatalf("heap grew by %d bytes, want at most %d", heapGrowth, 8<<20)
+	}
+}
+
+func millionEmptyMetricPointsRequest(t *testing.T) []byte {
+	t.Helper()
+	const points = 1_000_000
+	anyValue := appendWireMessage(nil, 1, []byte("key"))
+	attribute := appendWireMessage(nil, 1, []byte("devflow.session"))
+	attribute = appendWireMessage(attribute, 2, anyValue)
+	resource := appendWireMessage(nil, 1, attribute)
+	gauge := make([]byte, 0, points*2)
+	for i := 0; i < points; i++ {
+		gauge = protowire.AppendTag(gauge, 1, protowire.BytesType)
+		gauge = protowire.AppendVarint(gauge, 0)
+	}
+	metric := appendWireMessage(nil, 1, []byte("claude_code.commit.count"))
+	metric = appendWireMessage(metric, 5, gauge)
+	scopeMetrics := appendWireMessage(nil, 2, metric)
+	resourceMetrics := appendWireMessage(nil, 1, resource)
+	resourceMetrics = appendWireMessage(resourceMetrics, 2, scopeMetrics)
+	raw := appendWireMessage(nil, 1, resourceMetrics)
+	if len(raw) > maxRequestBodyBytes {
+		t.Fatalf("test request is %d bytes, over 4 MiB", len(raw))
+	}
+	return raw
+}
+
+// TestParseMetricsRequestTooManyBoundsAllocation checks that a request with one
+// million empty data points is refused beyond the record limit without
+// allocating a protobuf message per point.
+func TestParseMetricsRequestTooManyBoundsAllocation(t *testing.T) {
+	raw := millionEmptyMetricPointsRequest(t)
+	if total, err := countMetricPoints(raw); err != nil || total != 1_000_000 {
+		t.Fatalf("countMetricPoints = %d, %v; want 1000000, nil", total, err)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	records, tooMany, err := parseMetricsRequest(raw)
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(records)
+	if err != nil {
+		t.Fatalf("parseMetricsRequest: %v", err)
+	}
+	if len(records) != maxRequestRecords || tooMany != 1_000_000-maxRequestRecords {
+		t.Fatalf("records/tooMany = %d/%d, want %d/%d", len(records), tooMany, maxRequestRecords, 1_000_000-maxRequestRecords)
+	}
+	if !records[0].hasKey || records[0].key != "key" || records[0].point.Name != "claude_code.commit.count" {
+		t.Fatalf("first record = %+v, want keyed commit point", records[0])
+	}
+	totalAlloc := after.TotalAlloc - before.TotalAlloc
+	heapGrowth := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	t.Logf("parse allocated %d bytes, heap growth %d bytes", totalAlloc, heapGrowth)
+	if totalAlloc > 32<<20 {
+		t.Fatalf("parse allocated %d bytes, want at most %d", totalAlloc, 32<<20)
+	}
+	if heapGrowth > 16<<20 {
+		t.Fatalf("heap grew by %d bytes, want at most %d", heapGrowth, 16<<20)
+	}
+}
+
+// TestParseLogsRequestRejectsMalformedRecordPastLimit checks that bytes after
+// the kept record limit are still validated.
+func TestParseLogsRequestRejectsMalformedRecordPastLimit(t *testing.T) {
+	scopeLogs := make([]byte, 0, (maxRequestRecords+1)*2)
+	for i := 0; i <= maxRequestRecords; i++ {
+		if i == maxRequestRecords {
+			scopeLogs = protowire.AppendTag(scopeLogs, 2, protowire.BytesType)
+			scopeLogs = protowire.AppendVarint(scopeLogs, 1)
+			scopeLogs = protowire.AppendVarint(scopeLogs, protowire.EncodeTag(2, protowire.BytesType))
+		} else {
+			scopeLogs = protowire.AppendTag(scopeLogs, 2, protowire.BytesType)
+			scopeLogs = protowire.AppendVarint(scopeLogs, 0)
+		}
+	}
+	resourceLogs := appendWireMessage(nil, 2, scopeLogs)
+	raw := appendWireMessage(nil, 1, resourceLogs)
+	if _, _, err := parseLogsRequest(raw); err == nil {
+		t.Fatal("parseLogsRequest accepted a malformed record past the limit")
 	}
 }
 

@@ -213,8 +213,9 @@ type keptRecord struct {
 	point Point
 }
 
-// accept resolves sessions and places records in the queue or staging. It returns
-// a lookup error before changing queue or drop state.
+// accept resolves sessions and places records in the queue or staging. On a
+// lookup error it records the request-time drops already determined and returns
+// the error.
 func (r *receiver) accept(ctx context.Context, kept []keptRecord, receivedAt time.Time, drops map[string]int) error {
 	keys := make([]string, 0)
 	seen := make(map[string]struct{}, len(kept))
@@ -253,6 +254,7 @@ func (r *receiver) accept(ctx context.Context, kept []keptRecord, receivedAt tim
 			return nil
 		})
 		if err != nil {
+			r.recordPendingDrops(receivedAt, drops)
 			return err
 		}
 		for key, id := range found {
@@ -269,10 +271,6 @@ func (r *receiver) accept(ctx context.Context, kept []keptRecord, receivedAt tim
 	r.mu.Lock()
 	r.state.pruneStagingLocked(receivedAt)
 	for _, record := range kept {
-		if !r.state.limiter.allow(record.key, receivedAt) {
-			drops[dropRateLimited]++
-			continue
-		}
 		var queued queuedRecord
 		switch record.kind {
 		case recordEvent:
@@ -280,7 +278,16 @@ func (r *receiver) accept(ctx context.Context, kept []keptRecord, receivedAt tim
 		case recordPoint:
 			queued = pointQueuedRecord(record.key, 0, receivedAt, record.point)
 		}
-		if id := resolved[record.key]; id != 0 {
+		id := resolved[record.key]
+		if id != 0 {
+			if !r.state.queueWouldFitLocked(queued) {
+				drops[dropQueueFull]++
+				continue
+			}
+			if !r.state.limiter.allow(record.key, receivedAt) {
+				drops[dropRateLimited]++
+				continue
+			}
 			queued.sessionID = id
 			if !r.state.enqueueLocked(queued) {
 				drops[dropQueueFull]++
@@ -289,6 +296,14 @@ func (r *receiver) accept(ctx context.Context, kept []keptRecord, receivedAt tim
 			if r.state.queueThresholdReachedLocked() {
 				wake = true
 			}
+			continue
+		}
+		if !r.state.stageWouldFitLocked(queued) {
+			drops[dropBufferFull]++
+			continue
+		}
+		if !r.state.limiter.allow(record.key, receivedAt) {
+			drops[dropRateLimited]++
 			continue
 		}
 		if !r.state.stageLocked(queued) {
@@ -307,6 +322,9 @@ func (r *receiver) accept(ctx context.Context, kept []keptRecord, receivedAt tim
 }
 
 func readRequestPayload(req *http.Request) ([]byte, int) {
+	if req.ContentLength > maxRequestBodyBytes {
+		return nil, http.StatusRequestEntityTooLarge
+	}
 	var raw []byte
 	if req.Body != nil {
 		body, err := io.ReadAll(io.LimitReader(req.Body, maxRequestBodyBytes+1))
@@ -343,6 +361,17 @@ func readRequestPayload(req *http.Request) ([]byte, int) {
 	default:
 		return nil, http.StatusBadRequest
 	}
+}
+
+func (r *receiver) recordPendingDrops(at time.Time, drops map[string]int) {
+	if len(drops) == 0 {
+		return
+	}
+	r.mu.Lock()
+	for reason, count := range drops {
+		r.state.drops.add(at, reason, count)
+	}
+	r.mu.Unlock()
 }
 
 func keptRecordKeys(records []keptRecord) []string {
