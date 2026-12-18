@@ -794,6 +794,7 @@ func TestModuleLowerErrors(t *testing.T) {
 		{"ledger.Usual", func(f *dataFixture, err error) { f.led.errUsual = err }},
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
+		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
 	}
 
 	for _, tc := range cases {

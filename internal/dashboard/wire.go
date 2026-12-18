@@ -100,11 +100,19 @@ type anomalyEntry struct {
 }
 
 type projectStats struct {
-	Project  string                `json:"project"`
-	Phases   wireSlice[phaseStats] `json:"phases"`
-	Returned returnedStats         `json:"returned"`
-	CI       ciStats               `json:"ci"`
-	Tokens   tokenStats            `json:"tokens"`
+	Project         string                `json:"project"`
+	Phases          wireSlice[phaseStats] `json:"phases"`
+	Returned        returnedStats         `json:"returned"`
+	CI              ciStats               `json:"ci"`
+	Tokens          tokenStats            `json:"tokens"`
+	ReportedContent reportedContentStats  `json:"reported_content"`
+}
+
+type reportedContentStats struct {
+	Required   int `json:"required"`
+	Missing    int `json:"missing"`
+	Mismatched int `json:"mismatched"`
+	Corrected  int `json:"corrected"`
 }
 
 type phaseStats struct {

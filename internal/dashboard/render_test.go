@@ -216,7 +216,8 @@ func TestRenderWalkthrough(t *testing.T) {
 	for _, want := range []string{
 		"example/app", "Time per phase", "Unit (In progress)", "median 1 hour, 12 times",
 		"Returns", "3 times", "CI duration", "median 10 minutes, 20 times",
-		"Token usage", "120000",
+		"Token usage", "120000", "Reported content", "Required", "Missing",
+		"Mismatched", "Corrected",
 	} {
 		assertContains(t, stats, want, "Statistics")
 	}
@@ -1509,6 +1510,115 @@ func TestRenderStatsTrends(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestRenderReportedContent checks that the Statistics section shows the four
+// reported-content figures with their labels, no trend chart, zero values, and
+// values that update and stay with their project across refreshes and switches.
+func TestRenderReportedContent(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	assertGroup := func(project string, labels, values []string, context string) {
+		t.Helper()
+		prefix := fmt.Sprintf(`#stats [data-project=%s] .reported-content`, jsLiteral(project))
+		if got := queryText(t, ctx, prefix+" h4"); got != "Reported content" {
+			t.Errorf("%s heading = %q, want Reported content", context, got)
+		}
+		if got := attrTexts(t, ctx, prefix+" dt"); !slices.Equal(got, labels) {
+			t.Errorf("%s labels = %v, want %v", context, got, labels)
+		}
+		fields := []string{"required", "missing", "mismatched", "corrected"}
+		var got []string
+		for _, field := range fields {
+			got = append(got, queryText(t, ctx, fmt.Sprintf("%s dd[data-field=%s]", prefix, jsLiteral(field))))
+		}
+		if !slices.Equal(got, values) {
+			t.Errorf("%s values = %v, want %v", context, got, values)
+		}
+		if n := countNodes(t, ctx, prefix+" .chart"); n != 0 {
+			t.Errorf("%s has %d trend charts, want 0", context, n)
+		}
+		if n := countNodes(t, ctx, prefix+" svg"); n != 0 {
+			t.Errorf("%s has %d SVGs, want 0", context, n)
+		}
+	}
+	labels := []string{"Required", "Missing", "Mismatched", "Corrected"}
+
+	renderSample(t, ctx, "walkthrough", "example/app")
+	assertGroup("example/app", labels, []string{"40", "3", "1", "5"}, "walkthrough")
+
+	statsEntry := func(project string, required, missing, mismatched, corrected int) map[string]any {
+		return map[string]any{
+			"project":  project,
+			"phases":   []any{},
+			"returned": map[string]any{"count": 0, "trend": []any{}},
+			"ci":       map[string]any{"median_seconds": nil, "count": 0, "trend": []any{}},
+			"tokens":   map[string]any{"sum": 0, "trend": []any{}},
+			"reported_content": map[string]any{
+				"required": required, "missing": missing, "mismatched": mismatched, "corrected": corrected,
+			},
+		}
+	}
+	data := map[string]any{
+		"now":       "2026-12-17T10:00:00+08:00",
+		"projects":  []any{"z/proj", "a/proj"},
+		"waiting":   []any{},
+		"active":    map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{},
+		"stats":     []any{statsEntry("z/proj", 0, 0, 0, 0), statsEntry("a/proj", 7, 2, 0, 1)},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+
+	renderValue(t, ctx, data, "")
+	assertGroup("z/proj", labels, []string{"0", "0", "0", "0"}, "zero values")
+	assertGroup("a/proj", labels, []string{"7", "2", "0", "1"}, "second project")
+
+	data["stats"] = []any{statsEntry("z/proj", 8, 1, 2, 3), statsEntry("a/proj", 7, 2, 0, 1)}
+	renderValue(t, ctx, data, "")
+	assertGroup("z/proj", labels, []string{"8", "1", "2", "3"}, "refreshed project")
+
+	data["stats"] = []any{statsEntry("a/proj", 9, 0, 1, 2)}
+	renderValue(t, ctx, data, "a/proj")
+	if got := attrValues(t, ctx, "#stats [data-project]", "project"); !slices.Equal(got, []string{"a/proj"}) {
+		t.Errorf("stats projects after switch = %v, want [a/proj]", got)
+	}
+	assertGroup("a/proj", labels, []string{"9", "0", "1", "2"}, "switched project")
+	assertNoNullish(t, ctx)
+}
+
+// TestRenderContentIncorrectAnomaly checks that content-incorrect anomalies
+// show a readable label instead of the raw kind name.
+func TestRenderContentIncorrectAnomaly(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	data := map[string]any{
+		"now":      "2026-12-17T10:00:00+08:00",
+		"projects": []any{"example/app"},
+		"waiting":  []any{},
+		"active":   map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{map[string]any{
+			"project":    "example/app",
+			"id":         9,
+			"kind":       "content-incorrect",
+			"item":       nil,
+			"text":       "submission 20 is missing reason",
+			"since":      "2026-12-17T09:00:00+08:00",
+			"recipients": []any{"architect"},
+		}},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+	renderValue(t, ctx, data, "example/app")
+	label := queryText(t, ctx, `#anomalies [data-id="9"] .kind-tag`)
+	if label != "Anomaly: reported content incorrect" {
+		t.Errorf("content-incorrect label = %q, want Anomaly: reported content incorrect", label)
+	}
+	assertNotContains(t, label, "content-incorrect", "content-incorrect anomaly")
 }
 
 // TestRenderStatsWithoutCI checks that a missing CI median shows None.

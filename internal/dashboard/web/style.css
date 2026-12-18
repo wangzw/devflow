@@ -428,6 +428,14 @@ article.stats > *,
   display: block;
 }
 
+.reported-content .fields {
+  margin-top: 0.25rem;
+}
+
+.reported-content-value {
+  font-variant-numeric: tabular-nums;
+}
+
 .chart {
   margin-top: 0.3rem;
   max-width: 100%;

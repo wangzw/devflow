@@ -130,12 +130,20 @@ type dataTokenStats struct {
 	Trend []dataTokenTrendPoint `json:"trend"`
 }
 
+type dataReportedContentStats struct {
+	Required   int `json:"required"`
+	Missing    int `json:"missing"`
+	Mismatched int `json:"mismatched"`
+	Corrected  int `json:"corrected"`
+}
+
 type dataProjectStats struct {
-	Project  string            `json:"project"`
-	Phases   []dataPhaseStats  `json:"phases"`
-	Returned dataReturnedStats `json:"returned"`
-	CI       dataCIStats       `json:"ci"`
-	Tokens   dataTokenStats    `json:"tokens"`
+	Project         string                   `json:"project"`
+	Phases          []dataPhaseStats         `json:"phases"`
+	Returned        dataReturnedStats        `json:"returned"`
+	CI              dataCIStats              `json:"ci"`
+	Tokens          dataTokenStats           `json:"tokens"`
+	ReportedContent dataReportedContentStats `json:"reported_content"`
 }
 
 type dataFinishedEntry struct {

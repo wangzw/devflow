@@ -40,6 +40,7 @@ type dataCacheEntry[T any] struct {
 	scope      string
 	window     string
 	metrics    string
+	quality    string
 	validUntil time.Time
 	value      T
 }
@@ -49,13 +50,13 @@ type readerCache[T any] struct {
 	entries map[string]dataCacheEntry[T]
 }
 
-func (c *readerCache[T]) get(project string, seq int64, day, scope, window, metrics string, now time.Time) (T, bool) {
+func (c *readerCache[T]) get(project string, seq int64, day, scope, window, metrics, quality string, now time.Time) (T, bool) {
 	var zero T
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[project]
 	if !ok || entry.seq != seq || entry.day != day || entry.scope != scope ||
-		entry.window != window || entry.metrics != metrics {
+		entry.window != window || entry.metrics != metrics || entry.quality != quality {
 		return zero, false
 	}
 	if now.Before(entry.at) || !now.Before(entry.validUntil) {
@@ -64,7 +65,7 @@ func (c *readerCache[T]) get(project string, seq int64, day, scope, window, metr
 	return entry.value, true
 }
 
-func (c *readerCache[T]) put(project string, seq int64, day, scope, window, metrics string, now, validUntil time.Time, value T) {
+func (c *readerCache[T]) put(project string, seq int64, day, scope, window, metrics, quality string, now, validUntil time.Time, value T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -77,6 +78,7 @@ func (c *readerCache[T]) put(project string, seq int64, day, scope, window, metr
 		scope:      scope,
 		window:     window,
 		metrics:    metrics,
+		quality:    quality,
 		validUntil: validUntil,
 		value:      value,
 	}
@@ -608,7 +610,7 @@ func dataPendingBlockedText(pending ledger.Pending) string {
 }
 
 func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
-	if entries, ok := d.r.finishedCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", d.now); ok {
+	if entries, ok := d.r.finishedCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now); ok {
 		return entries, nil
 	}
 	entries := make(wireSlice[finishedEntry], 0)
@@ -645,7 +647,7 @@ func (d *dataRead) readFinished() (wireSlice[finishedEntry], error) {
 		}
 		return entries[i].Item.ID < entries[j].Item.ID
 	})
-	d.r.finishedCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", d.now, validUntil, entries)
+	d.r.finishedCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now, validUntil, entries)
 	return entries, nil
 }
 
@@ -782,6 +784,17 @@ func (d *dataRead) buildAnomalies() (wireSlice[anomalyEntry], error) {
 }
 
 func (d *dataRead) readStats() (wireSlice[projectStats], error) {
+	qualities := make(map[external.ProjectID]reconcile.Quality, len(d.scope))
+	var qualityVersion strings.Builder
+	for _, p := range d.scope {
+		quality, err := d.r.reconcile.ContentQuality(d.tx, p.ID, d.statsStart)
+		if err != nil {
+			return nil, err
+		}
+		qualities[p.ID] = quality
+		fmt.Fprintf(&qualityVersion, "%d:%d:%d:%d:%d\x00",
+			p.ID, quality.Required, quality.Missing, quality.Mismatched, quality.Corrected)
+	}
 	// Keep the stats window-start local date in the key: DST can change it within one local day.
 	statsStartDay := d.statsStart.In(d.loc).Format("2006-01-02")
 	metricsVersion, err := d.statsMetricsVersion()
@@ -789,7 +802,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		return nil, err
 	}
 	if entries, ok := d.r.statsCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope,
-		statsStartDay, metricsVersion, d.now); ok {
+		statsStartDay, metricsVersion, qualityVersion.String(), d.now); ok {
 		return entries, nil
 	}
 	entries := make(wireSlice[projectStats], 0, len(d.scope))
@@ -813,11 +826,11 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 				validUntil = horizon
 			}
 		}
-		entries = append(entries, buildStats(p.Name, metrics, returned, d.now, d.loc))
+		entries = append(entries, buildStats(p.Name, metrics, returned, qualities[p.ID], d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
 	d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, statsStartDay, metricsVersion,
-		d.now, validUntil, entries)
+		qualityVersion.String(), d.now, validUntil, entries)
 	return entries, nil
 }
 

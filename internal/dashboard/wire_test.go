@@ -178,6 +178,12 @@ func TestWireFilledResponse(t *testing.T) {
 					{Date: "2026-12-16", Sum: 5000},
 				},
 			},
+			ReportedContent: reportedContentStats{
+				Required:   40,
+				Missing:    3,
+				Mismatched: 1,
+				Corrected:  5,
+			},
 		}},
 		Finished: wireSlice[finishedEntry]{{
 			Project: "example/app",
@@ -278,7 +284,8 @@ func TestWireFilledResponse(t *testing.T) {
                 "trend": [{"date": "2026-12-16", "median_seconds": 3300, "count": 2}]}],
     "returned": {"count": 3, "trend": [{"date": "2026-12-16", "count": 1}]},
     "ci": {"median_seconds": 600, "count": 20, "trend": [{"date": "2026-12-15", "median_seconds": 600, "count": 3}]},
-    "tokens": {"sum": 120000, "trend": [{"date": "2026-12-16", "sum": 5000}]}
+    "tokens": {"sum": 120000, "trend": [{"date": "2026-12-16", "sum": 5000}]},
+    "reported_content": {"required": 40, "missing": 3, "mismatched": 1, "corrected": 5}
   }],
   "finished": [{
     "project": "example/app",
@@ -392,8 +399,14 @@ func TestWireZeroValues(t *testing.T) {
   "project": "", "phases": [],
   "returned": {"count": 0, "trend": []},
   "ci": {"median_seconds": null, "count": 0, "trend": []},
-  "tokens": {"sum": 0, "trend": []}
+  "tokens": {"sum": 0, "trend": []},
+  "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0}
 }`,
+		},
+		{
+			name:  "reportedContentStats",
+			value: reportedContentStats{},
+			want:  `{"required": 0, "missing": 0, "mismatched": 0, "corrected": 0}`,
 		},
 		{
 			name:  "phaseStats",

@@ -258,6 +258,12 @@
           { "date": "2026-12-16", "sum": 60000 },
           { "date": "2026-12-17", "sum": 10000 }
         ]
+      },
+      "reported_content": {
+        "required": 40,
+        "missing": 3,
+        "mismatched": 1,
+        "corrected": 5
       }
     }
   ],

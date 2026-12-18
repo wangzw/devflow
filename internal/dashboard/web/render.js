@@ -23,6 +23,7 @@ const ANOMALY_KIND_NAMES = {
   "previous-mismatch": "previous event mismatch",
   "commit-mismatch": "commit mismatch",
   "condition-unmet": "condition not met",
+  "content-incorrect": "reported content incorrect",
   "external-unreadable": "cannot read external system",
   "rules-invalid": "invalid rules file",
 };
@@ -578,6 +579,27 @@ function renderStats(body, entries) {
       `chart:${projectKey}:tokens`,
     );
     article.append(tokensGroup);
+
+    const reported =
+      entry.reported_content && typeof entry.reported_content === "object" ? entry.reported_content : {};
+    const reportedGroup = makeElement("div", "stat-group reported-content");
+    reportedGroup.append(makeElement("h4", "", "Reported content"));
+    const reportedFields = makeElement("dl", "fields reported-content-values");
+    for (const [label, field, raw] of [
+      ["Required", "required", reported.required],
+      ["Missing", "missing", reported.missing],
+      ["Mismatched", "mismatched", reported.mismatched],
+      ["Corrected", "corrected", reported.corrected],
+    ]) {
+      const row = makeElement("div", "field");
+      const value = numericOrNull(raw);
+      const dd = makeElement("dd", "reported-content-value", String(value === null ? 0 : value));
+      dd.dataset.field = field;
+      row.append(makeElement("dt", "", label), dd);
+      reportedFields.append(row);
+    }
+    reportedGroup.append(reportedFields);
+    article.append(reportedGroup);
 
     body.append(article);
   }

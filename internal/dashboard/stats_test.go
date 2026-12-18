@@ -11,6 +11,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
 )
 
 func statsMetric(name string, value float64, at time.Time) ledger.Metric {
@@ -84,7 +85,7 @@ func TestStatsEmpty(t *testing.T) {
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
 
-	got := buildStats("example/app", nil, nil, now, loc)
+	got := buildStats("example/app", nil, nil, reconcile.Quality{}, now, loc)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -115,6 +116,25 @@ func TestStatsEmpty(t *testing.T) {
 		"2026-11-17", "2026-12-17", 31)
 	if len(statsTokenSums(got.Tokens.Trend)) != 0 {
 		t.Errorf("token trend has nonzero points: %v", got.Tokens.Trend)
+	}
+	if got.ReportedContent != (reportedContentStats{}) {
+		t.Errorf("reported content = %+v, want zeros", got.ReportedContent)
+	}
+}
+
+// TestStatsReportedContent checks that buildStats copies every reported-content
+// quality figure into the project statistics without adding a trend.
+func TestStatsReportedContent(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	quality := reconcile.Quality{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
+
+	got := buildStats("example/app", nil, nil, quality, now, loc)
+	want := reportedContentStats{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
+	if got.ReportedContent != want {
+		t.Errorf("reported content = %+v, want %+v", got.ReportedContent, want)
 	}
 }
 
@@ -149,7 +169,7 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		{Event: ledger.EventReturned, At: dec12},
 	}
 
-	got := buildStats("example/app", metrics, returned, now, loc)
+	got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, loc)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -246,7 +266,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 		{Event: ledger.EventReturned, At: after},
 	}
 
-	got := buildStats("example/app", metrics, returned, now, loc)
+	got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, loc)
 
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
@@ -317,7 +337,7 @@ func TestStatsExclusions(t *testing.T) {
 		statsPhaseMetric(ledger.KindTask, "created..completed", 20, at),
 	}
 
-	got := buildStats("example/app", metrics, nil, now, loc)
+	got := buildStats("example/app", metrics, nil, reconcile.Quality{}, now, loc)
 	want := wireSlice[phaseStats]{
 		{
 			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "In progress",
@@ -369,7 +389,7 @@ func TestStatsPhaseGroupingOrder(t *testing.T) {
 		statsPhaseMetric(ledger.KindUnit, "started..approved", 177, at),
 	}
 
-	got := buildStats("example/app", metrics, nil, now, loc)
+	got := buildStats("example/app", metrics, nil, reconcile.Quality{}, now, loc)
 	want := []struct {
 		kind   ledger.Kind
 		from   ledger.Event
@@ -443,7 +463,7 @@ func TestStatsMedianRounding(t *testing.T) {
 		statsMetric("target-ci", 4, at),
 	}
 
-	got := buildStats("example/app", metrics, nil, now, loc)
+	got := buildStats("example/app", metrics, nil, reconcile.Quality{}, now, loc)
 	wantMedians := map[ledger.Event]int64{
 		ledger.EventCreated:    2,
 		ledger.EventDispatched: 3,
@@ -501,7 +521,7 @@ func TestStatsTimezones(t *testing.T) {
 			{"west", time.FixedZone("UTC-5", -5*60*60), "2026-12-16"},
 		}
 		for _, tc := range cases {
-			got := buildStats("example/app", metrics, returned, now, tc.loc)
+			got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, tc.loc)
 			if sums := statsTokenSums(got.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{tc.date: 70}) {
 				t.Errorf("%s token trend sums = %v, want {%s: 70}", tc.name, sums, tc.date)
 			}
@@ -567,7 +587,7 @@ func TestStatsTimezones(t *testing.T) {
 			{Event: ledger.EventReturned, At: tc.records[0]},
 			{Event: ledger.EventReturned, At: tc.records[1]},
 		}
-		got := buildStats("example/app", metrics, returned, tc.now, loc)
+		got := buildStats("example/app", metrics, returned, reconcile.Quality{}, tc.now, loc)
 
 		tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 		statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)
@@ -672,7 +692,7 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 
 			metrics := []ledger.Metric{statsMetric("tokens", 123, at)}
 			returned := []ledger.EventRecord{{Event: ledger.EventReturned, At: at}}
-			got := buildStats("example/app", metrics, returned, now, loc)
+			got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, loc)
 
 			tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 			statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
 )
 
 const statsWindow = 30 * 24 * time.Hour
@@ -44,7 +45,7 @@ var statsStatusEvents = map[ledger.Event]bool{
 	ledger.EventReopened:   true,
 }
 
-func buildStats(project string, metrics []ledger.Metric, returned []ledger.EventRecord, now time.Time, loc *time.Location) projectStats {
+func buildStats(project string, metrics []ledger.Metric, returned []ledger.EventRecord, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
 	start := now.Add(-statsWindow)
 	dates := statsTrendDates(start, now, loc)
 
@@ -59,6 +60,12 @@ func buildStats(project string, metrics []ledger.Metric, returned []ledger.Event
 		},
 		Tokens: tokenStats{
 			Trend: make(wireSlice[tokenTrendPoint], len(dates)),
+		},
+		ReportedContent: reportedContentStats{
+			Required:   quality.Required,
+			Missing:    quality.Missing,
+			Mismatched: quality.Mismatched,
+			Corrected:  quality.Corrected,
 		},
 	}
 	for i, date := range dates {

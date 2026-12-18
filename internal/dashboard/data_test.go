@@ -129,6 +129,15 @@ type dataFakeReconcile struct {
 	errCurrent      error
 	currentProjects [][]external.ProjectID
 	currentItems    []*ledger.ItemID
+	qualities       map[external.ProjectID]reconcile.Quality
+	qualityFn       func(external.ProjectID, time.Time) reconcile.Quality
+	errQuality      error
+	qualityCalls    []dataQualityCall
+}
+
+type dataQualityCall struct {
+	project external.ProjectID
+	since   time.Time
 }
 
 func (f *dataFakeReconcile) Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]reconcile.Anomaly, error) {
@@ -153,6 +162,18 @@ func (f *dataFakeReconcile) Current(tx *gorm.DB, projects []external.ProjectID, 
 		out = append(out, anomaly)
 	}
 	return out, nil
+}
+
+func (f *dataFakeReconcile) ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (reconcile.Quality, error) {
+	f.log.add("reconcile.ContentQuality", tx)
+	f.qualityCalls = append(f.qualityCalls, dataQualityCall{project: project, since: since})
+	if f.errQuality != nil {
+		return reconcile.Quality{}, f.errQuality
+	}
+	if f.qualityFn != nil {
+		return f.qualityFn(project, since), nil
+	}
+	return f.qualities[project], nil
 }
 
 type dataFakeEvent struct {
@@ -2165,6 +2186,9 @@ func TestDataStats(t *testing.T) {
 
 	app := external.Project{ID: 1, Name: "example/app"}
 	f := dataNewFixture(t, []external.Project{app})
+	f.rec.qualities = map[external.ProjectID]reconcile.Quality{
+		app.ID: {Required: 40, Missing: 3, Mismatched: 1, Corrected: 5},
+	}
 	f.led.metrics = []dataFakeMetric{
 		{
 			project: app.ID,
@@ -2217,8 +2241,15 @@ func TestDataStats(t *testing.T) {
 		stats.Phases[0].Count != 1 {
 		t.Errorf("stats phases = %+v", stats.Phases)
 	}
+	if want := (reportedContentStats{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}); stats.ReportedContent != want {
+		t.Errorf("stats reported_content = %+v, want %+v", stats.ReportedContent, want)
+	}
 
 	wantSince := dataNow.Add(-30 * 24 * time.Hour)
+	if len(f.rec.qualityCalls) != 1 || f.rec.qualityCalls[0].project != app.ID ||
+		!f.rec.qualityCalls[0].since.Equal(wantSince) {
+		t.Errorf("ContentQuality calls = %+v, want project %d since %v", f.rec.qualityCalls, app.ID, wantSince)
+	}
 	if len(f.led.metricFilters) != 1 || f.led.metricFilters[0].Project != app.ID ||
 		!f.led.metricFilters[0].Since.Equal(wantSince) {
 		t.Errorf("metric filters = %+v", f.led.metricFilters)
@@ -2231,6 +2262,168 @@ func TestDataStats(t *testing.T) {
 		!call.since.Equal(wantSince) {
 		t.Errorf("EventsSince call = %+v", call)
 	}
+}
+
+// TestDataReportedContent checks reported-content figures per project, project
+// filtering, the thirty-day cutoff, and cache invalidation when quality changes
+// without a ledger change.
+func TestDataReportedContent(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	wantSince := dataNow.Add(-statsWindow)
+
+	t.Run("all projects", func(t *testing.T) {
+		t.Parallel()
+		f := dataNewFixture(t, []external.Project{other, app})
+		f.rec.qualities = map[external.ProjectID]reconcile.Quality{
+			app.ID:   {Required: 40, Missing: 3, Mismatched: 1, Corrected: 5},
+			other.ID: {Required: 7, Missing: 2, Mismatched: 0, Corrected: 1},
+		}
+
+		resp := f.readOK(t, "")
+		if len(resp.Stats) != 2 {
+			t.Fatalf("stats = %+v, want two projects", resp.Stats)
+		}
+		if resp.Stats[0].Project != app.Name || resp.Stats[1].Project != other.Name {
+			t.Errorf("stats projects = %q, %q, want %q, %q",
+				resp.Stats[0].Project, resp.Stats[1].Project, app.Name, other.Name)
+		}
+		wantApp := reportedContentStats{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
+		wantOther := reportedContentStats{Required: 7, Missing: 2, Mismatched: 0, Corrected: 1}
+		if resp.Stats[0].ReportedContent != wantApp || resp.Stats[1].ReportedContent != wantOther {
+			t.Errorf("reported_content = %+v, %+v, want %+v, %+v",
+				resp.Stats[0].ReportedContent, resp.Stats[1].ReportedContent, wantApp, wantOther)
+		}
+		if len(f.rec.qualityCalls) != 2 || f.rec.qualityCalls[0].project != app.ID || f.rec.qualityCalls[1].project != other.ID {
+			t.Fatalf("ContentQuality calls = %+v, want projects %d then %d", f.rec.qualityCalls, app.ID, other.ID)
+		}
+		for _, call := range f.rec.qualityCalls {
+			if !call.since.Equal(wantSince) {
+				t.Errorf("ContentQuality since = %v, want %v", call.since, wantSince)
+			}
+		}
+	})
+
+	t.Run("selected project", func(t *testing.T) {
+		t.Parallel()
+		f := dataNewFixture(t, []external.Project{other, app})
+		f.rec.qualities = map[external.ProjectID]reconcile.Quality{
+			app.ID:   {Required: 40, Missing: 3, Mismatched: 1, Corrected: 5},
+			other.ID: {Required: 7, Missing: 2, Mismatched: 0, Corrected: 1},
+		}
+
+		resp := f.readOK(t, app.Name)
+		if !reflect.DeepEqual([]string(resp.Projects), []string{app.Name, other.Name}) {
+			t.Errorf("projects = %v, want both registered projects", resp.Projects)
+		}
+		if len(resp.Stats) != 1 || resp.Stats[0].Project != app.Name {
+			t.Fatalf("stats = %+v, want only %q", resp.Stats, app.Name)
+		}
+		want := reportedContentStats{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
+		if resp.Stats[0].ReportedContent != want {
+			t.Errorf("reported_content = %+v, want %+v", resp.Stats[0].ReportedContent, want)
+		}
+		if len(f.rec.qualityCalls) != 1 || f.rec.qualityCalls[0].project != app.ID ||
+			!f.rec.qualityCalls[0].since.Equal(wantSince) {
+			t.Errorf("ContentQuality calls = %+v, want only project %d since %v", f.rec.qualityCalls, app.ID, wantSince)
+		}
+	})
+
+	t.Run("thirty-day cutoff", func(t *testing.T) {
+		t.Parallel()
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		f.led.lastSeq = 21
+		atBoundary := f.now.Add(-statsWindow)
+		tooOld := atBoundary.Add(-time.Second)
+		f.rec.qualityFn = func(_ external.ProjectID, since time.Time) reconcile.Quality {
+			var quality reconcile.Quality
+			if !atBoundary.Before(since) {
+				quality.Required++
+			}
+			if !tooOld.Before(since) {
+				quality.Required++
+			}
+			quality.Corrected = quality.Required
+			return quality
+		}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 {
+			t.Fatalf("stats = %+v", first.Stats)
+		}
+		if want := (reportedContentStats{Required: 1, Corrected: 1}); first.Stats[0].ReportedContent != want {
+			t.Errorf("boundary reported_content = %+v, want %+v", first.Stats[0].ReportedContent, want)
+		}
+		if got := f.rec.qualityCalls[len(f.rec.qualityCalls)-1].since; !got.Equal(f.now.Add(-statsWindow)) {
+			t.Errorf("ContentQuality since = %v, want %v", got, f.now.Add(-statsWindow))
+		}
+
+		f.now = f.now.Add(2 * time.Second)
+		metricsBefore := len(f.led.metricFilters)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		second := f.readOK(t, "")
+		if len(second.Stats) != 1 {
+			t.Fatalf("stats after cutoff = %+v", second.Stats)
+		}
+		if second.Stats[0].ReportedContent != (reportedContentStats{}) {
+			t.Errorf("reported_content past cutoff = %+v, want zeros", second.Stats[0].ReportedContent)
+		}
+		if len(f.led.metricFilters) != metricsBefore+1 || len(f.led.eventsSinceCalls) != eventsBefore+1 {
+			t.Errorf("cutoff change did not invalidate stats cache: Metrics %d->%d EventsSince %d->%d",
+				metricsBefore, len(f.led.metricFilters), eventsBefore, len(f.led.eventsSinceCalls))
+		}
+	})
+
+	t.Run("quality change invalidates cache", func(t *testing.T) {
+		t.Parallel()
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		f.led.lastSeq = 33
+		f.led.metrics = []dataFakeMetric{{
+			project: app.ID,
+			metric:  ledger.Metric{Name: "tokens", Value: 100, At: f.now.Add(-time.Hour)},
+		}}
+		f.rec.qualities = map[external.ProjectID]reconcile.Quality{
+			app.ID: {Required: 40, Missing: 3, Mismatched: 1, Corrected: 5},
+		}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 1 || first.Stats[0].ReportedContent.Required != 40 {
+			t.Fatalf("initial stats = %+v", first.Stats)
+		}
+		seqBefore := f.led.lastSeq
+		metricsBefore := len(f.led.metricFilters)
+		eventsBefore := len(f.led.eventsSinceCalls)
+		qualitiesBefore := len(f.rec.qualityCalls)
+		second := f.readOK(t, "")
+		if len(f.led.metricFilters) != metricsBefore || len(f.led.eventsSinceCalls) != eventsBefore {
+			t.Errorf("unchanged quality did not reuse stats cache: Metrics %d->%d EventsSince %d->%d",
+				metricsBefore, len(f.led.metricFilters), eventsBefore, len(f.led.eventsSinceCalls))
+		}
+		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
+			t.Errorf("ContentQuality calls = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore+1)
+		}
+		if !reflect.DeepEqual(first.Stats, second.Stats) {
+			t.Errorf("cached stats = %+v, want %+v", second.Stats, first.Stats)
+		}
+
+		f.rec.qualities[app.ID] = reconcile.Quality{Required: 41, Missing: 2, Mismatched: 1, Corrected: 6}
+		third := f.readOK(t, "")
+		if f.led.lastSeq != seqBefore {
+			t.Fatalf("lastSeq changed from %d to %d, want unchanged", seqBefore, f.led.lastSeq)
+		}
+		if len(f.led.metricFilters) != metricsBefore+1 || len(f.led.eventsSinceCalls) != eventsBefore+1 {
+			t.Errorf("quality change did not invalidate stats cache: Metrics %d->%d EventsSince %d->%d",
+				metricsBefore, len(f.led.metricFilters), eventsBefore, len(f.led.eventsSinceCalls))
+		}
+		want := reportedContentStats{Required: 41, Missing: 2, Mismatched: 1, Corrected: 6}
+		if len(third.Stats) != 1 || third.Stats[0].ReportedContent != want || third.Stats[0].Tokens.Sum != 100 {
+			t.Errorf("stats after quality change = %+v, want reported_content %+v", third.Stats, want)
+		}
+	})
 }
 
 // TestDataStatsReaderLocation checks that readStats passes the reader's time
@@ -2494,16 +2687,17 @@ func TestDataBatchReads(t *testing.T) {
 		t.Errorf("warm read = %+v, want same content as first read %+v", warm, resp)
 	}
 	wantCounts := map[string]int{
-		"ledger.GetMany":     1,
-		"ledger.BlockedMany": 1,
-		"ledger.Get":         0,
-		"ledger.Blocked":     0,
-		"ledger.List":        1,
-		"ledger.Summary":     2,
-		"ledger.Pendings":    1,
-		"ledger.Decisions":   1,
-		"ledger.Metrics":     0,
-		"ledger.EventsSince": 0,
+		"ledger.GetMany":           1,
+		"ledger.BlockedMany":       1,
+		"ledger.Get":               0,
+		"ledger.Blocked":           0,
+		"ledger.List":              1,
+		"ledger.Summary":           2,
+		"ledger.Pendings":          1,
+		"ledger.Decisions":         1,
+		"ledger.Metrics":           0,
+		"ledger.EventsSince":       0,
+		"reconcile.ContentQuality": 1,
 	}
 	counts := f.log.counts()
 	for method, want := range wantCounts {
@@ -2537,6 +2731,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
 		{"ledger.LastSeq", func(f *dataFixture, err error) { f.led.errLastSeq = err }},
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
+		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
 	}
 
 	base := dataErrorFixture(t)
@@ -3089,7 +3284,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if got := second.Stats[0].Tokens.Trend[0].Date; got != "2026-03-08" {
 			t.Fatalf("second first trend date = %q, want 2026-03-08", got)
 		}
-		want := buildStats(app.Name, []ledger.Metric{metric}, []ledger.EventRecord{record}, secondNow, loc)
+		want := buildStats(app.Name, []ledger.Metric{metric}, []ledger.EventRecord{record}, reconcile.Quality{}, secondNow, loc)
 		if !reflect.DeepEqual(second.Stats[0], want) {
 			t.Errorf("second stats = %+v, want uncached buildStats %+v", second.Stats[0], want)
 		}
@@ -3143,7 +3338,7 @@ func TestDataCacheConcurrentReads(t *testing.T) {
 	day := "2026-12-17"
 	scope := "1:example/app\x00"
 	cache := &readerCache[string]{}
-	cache.put("all", 7, day, scope, "", "", now, now.Add(time.Hour), "cached")
+	cache.put("all", 7, day, scope, "", "", "", now, now.Add(time.Hour), "cached")
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -3152,12 +3347,12 @@ func TestDataCacheConcurrentReads(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 500; j++ {
 				if i%2 == 0 {
-					got, ok := cache.get("all", 7, day, scope, "", "", now)
+					got, ok := cache.get("all", 7, day, scope, "", "", "", now)
 					if !ok || got != "cached" {
 						t.Errorf("cached get = (%q, %v), want (cached, true)", got, ok)
 						return
 					}
-				} else if _, ok := cache.get("all", 7, day, "other", "", "", now); ok {
+				} else if _, ok := cache.get("all", 7, day, "other", "", "", "", now); ok {
 					t.Error("scope-mismatched get hit the cache")
 					return
 				}
@@ -3168,7 +3363,7 @@ func TestDataCacheConcurrentReads(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for j := 0; j < 500; j++ {
-			cache.put("all", 7, day, scope, "", "", now, now.Add(time.Hour), "cached")
+			cache.put("all", 7, day, scope, "", "", "", now, now.Add(time.Hour), "cached")
 		}
 	}()
 	wg.Wait()
