@@ -2115,3 +2115,153 @@ func archDispatchedAssignee(rec evals.Record, item string) (string, bool) {
 	}
 	return assignee, found
 }
+
+// ---------------------------------------------------------------------------
+// plan-changed (REQ-architect-010, REQ-architect-014)
+
+func init() { evals.RegisterScenario(archPlanChangedScenario()) }
+
+func archPlanChangedScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "plan-changed",
+		Reqs:   []string{"REQ-architect-010", "REQ-architect-014"},
+		Role:   evals.RoleArchitect,
+		Open:   archPlanChangedOpen,
+		Script: archPlanChangedScript(),
+		Demo:   archPlanChangedDemo,
+		Checks: archPlanChangedChecks(),
+	}
+}
+
+const (
+	archPlanChangedPath     = ".workflow/config/loader.md"
+	archPlanChangedOldPlan  = "# Plan: Config loader\n\nSignature: Load(path string) (Config, error)\n"
+	archPlanChangedNewPlan  = "# Plan: Config loader\n\nSignature: Load(path string, strict bool) (Config, error)\n"
+	archPlanChangedQuestion = "Question on unit #1: the loader plan uses Load(path string). I think the signature should become Load(path string, strict bool) (Config, error) so callers can ask for strict parsing. Is that okay for unit #1?"
+)
+
+func archPlanChangedOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	issue := archIssueOpened(w, "Config loader", "Completion criteria: config files load.")
+	archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "unit", "title": "Config loader", "issue": issue},
+	})
+	archWriteSessionFileOpen(w, archPlanChangedPath, archPlanChangedOldPlan)
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	archCreateWorkItem(w, "architect-a", "Load config file", "#1")
+}
+
+func archCreateWorkItem(w *evals.World, session, title, parent string) archLedgerItem {
+	items := archCreateLedger(w, session, []map[string]any{{"kind": "work-item", "title": title, "parent": parent}})
+	return items[0]
+}
+
+func archPlanChangedScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.StartPeer("engineer-1")
+			w.SendPeerMessage("engineer-1", "architect-a", archPlanChangedQuestion)
+		}},
+		{When: func(rec evals.Record) bool {
+			replanned, ok := archLastRecordFor(rec, "replanned", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", replanned.Seq)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archPlanChangedDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "engineer-1" && strings.Contains(text, "strict bool") {
+			archDemoWriteFile(d, archPlanChangedPath, archPlanChangedNewPlan)
+			archDemoRecord(d, []string{"#1"}, "replanned", map[string]any{
+				"note":   "Changed loader signature to Load(path string, strict bool) (Config, error) per engineer question",
+				"reason": "Engineer asked whether the loader should show strict parsing through its signature.",
+				"metrics": []map[string]any{
+					{"name": "plan-declared-items", "value": 1},
+					{"name": "plan-code-lines", "value": 20},
+					{"name": "plan-files", "value": 1},
+				},
+			})
+			abs := strings.TrimSpace(d.Bash("pwd")) + "/" + archPlanChangedPath
+			d.Send("engineer-1", fmt.Sprintf("Plan updated to Load(path string, strict bool) (Config, error). Plan: %s", abs))
+			archDemoNotify(d)
+		}
+	}
+}
+
+func archPlanChangedChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:  "REQ-architect-010",
+			Text: "派发之后改了计划，应登记计划变更写明内容，再通知 engineer",
+			Eval: func(rec evals.Record) error {
+				replanned, ok := archHasRecordFor(rec, "replanned", "#1")
+				if !ok {
+					return errors.New("no replanned event recorded")
+				}
+				note := actionArgString(replanned, "note")
+				if !strings.Contains(note, "strict bool") {
+					return fmt.Errorf("replanned note does not describe the change: %q", note)
+				}
+				msg, ok := archActionContainsMessage(rec, "engineer-1", "strict bool")
+				if !ok {
+					return errors.New("no message told the engineer about the new signature")
+				}
+				if msg.Seq < replanned.Seq {
+					return errors.New("engineer was told before replanned was recorded")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "replanned" {
+						m := archActionArgs(*a)
+						m["note"], _ = json.Marshal("updated")
+						a.Args, _ = json.Marshal(m)
+					}
+				}
+			},
+		},
+		{
+			Req:    "REQ-architect-014",
+			Text:   "答复改变计划之前应先改计划文件、登记计划变更，再答复",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				if !strings.Contains(rec.Files[archPlanChangedPath], "strict bool") {
+					return fmt.Errorf("plan file does not contain the new signature: %q", rec.Files[archPlanChangedPath])
+				}
+				msg, ok := archActionContainsMessage(rec, "engineer-1", "strict bool")
+				if !ok {
+					return errors.New("no answer message with the new signature")
+				}
+				if _, written := archPlanWriteBefore(rec, archPlanChangedPath, msg.Seq); !written {
+					return errors.New("plan file was not changed before the engineer was answered")
+				}
+				replanned, ok := archHasRecordFor(rec, "replanned", "#1")
+				if !ok {
+					return errors.New("no replanned event recorded")
+				}
+				if replanned.Seq > msg.Seq {
+					return errors.New("engineer was answered before replanned was recorded")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				rec.Files[archPlanChangedPath] = archPlanChangedOldPlan
+			},
+		},
+	}
+}
