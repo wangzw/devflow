@@ -3,8 +3,18 @@ package telemetry
 import (
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/wangzw/devflow/internal/session"
 )
+
+// Service is the telemetry module's interface to other modules.
+type Service interface {
+	// LastReceived returns each session's most recent received time for stored
+	// telemetry, read from telemetry_sessions. Sessions without telemetry are
+	// absent from the result.
+	LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
+}
 
 // RunID identifies a telemetry_runs row. Zero means none.
 type RunID int64
