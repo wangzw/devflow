@@ -86,6 +86,7 @@ type fakeLedger struct {
 	usual        map[usualKey]usual
 	usualCI      usual
 	unitOf       map[external.ProjectID]map[string]ledger.ItemID
+	sizes        map[ledger.EventID]ledger.Size
 	changes      []ledger.Change
 	failures     map[string]error
 	calls        []ledgerStandInCall
@@ -97,6 +98,7 @@ type ledgerStandInCall struct {
 	Tx      *gorm.DB
 	Project external.ProjectID
 	Item    ledger.ItemID
+	EventID ledger.EventID
 	Filter  ledger.Filter
 	Kind    ledger.Kind
 	From    ledger.Event
@@ -279,6 +281,15 @@ func (f *fakeLedger) putUnitOf(project external.ProjectID, commit string, unit l
 		f.unitOf[project] = make(map[string]ledger.ItemID)
 	}
 	f.unitOf[project][commit] = unit
+}
+
+func (f *fakeLedger) putSize(event ledger.EventID, size ledger.Size) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sizes == nil {
+		f.sizes = make(map[ledger.EventID]ledger.Size)
+	}
+	f.sizes[event] = size
 }
 
 func (f *fakeLedger) putChanges(changes ...ledger.Change) {
@@ -516,6 +527,13 @@ func (f *fakeLedger) Changes(tx *gorm.DB, after int64, limit int) ([]ledger.Chan
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (f *fakeLedger) SizeOf(tx *gorm.DB, event ledger.EventID) ledger.Size {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "SizeOf", Tx: tx, EventID: event})
+	return f.sizes[event]
 }
 
 func (f *fakeLedger) LastSeq(tx *gorm.DB) (int64, error) {

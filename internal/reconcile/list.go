@@ -3,6 +3,7 @@ package reconcile
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -98,7 +99,7 @@ func compareList(in listInput) ([]listAction, error) {
 		switch {
 		case row.DismissedAt != nil:
 			if !found {
-				if row.Kind == KindBranchMissing {
+				if row.Kind == KindBranchMissing || row.Kind == KindContentIncorrect {
 					actions = append(actions, listAction{Action: listClear, Row: row})
 				} else {
 					actions = append(actions, listAction{Action: listKeep, Row: row})
@@ -180,6 +181,9 @@ func basisChanged(cand candidate, stored *string) (bool, error) {
 		}
 		old = decoded
 	}
+	if cand.Kind == KindContentIncorrect {
+		return contentBasisAdded(cand.Basis, old.Basis), nil
+	}
 	if cand.Basis != old.Basis {
 		return true, nil
 	}
@@ -196,6 +200,24 @@ func basisChanged(cand candidate, stored *string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func contentBasisAdded(candidate, old string) bool {
+	if candidate == "" {
+		return false
+	}
+	seen := make(map[string]bool)
+	for _, id := range strings.Split(old, contentBasisSeparator) {
+		if id != "" {
+			seen[id] = true
+		}
+	}
+	for _, id := range strings.Split(candidate, contentBasisSeparator) {
+		if id != "" && !seen[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *service) apply(tx *gorm.DB, c checked) ([]Anomaly, error) {
@@ -334,6 +356,7 @@ func (s *service) currentToNotify(tx *gorm.DB, c checked) ([]Anomaly, error) {
 		return nil, err
 	}
 	out := make([]Anomaly, 0, len(rows))
+	events := make(map[ledger.ItemID][]ledger.EventRecord)
 	for _, row := range rows {
 		if len(c.Scope) > 0 {
 			item := row.itemID()
@@ -345,7 +368,7 @@ func (s *service) currentToNotify(tx *gorm.DB, c checked) ([]Anomaly, error) {
 		if err != nil {
 			return nil, err
 		}
-		recipients, err := s.recipients(tx, c.Project, row.itemID(), tell)
+		recipients, err := s.recipientsForRow(tx, row, tell, events)
 		if err != nil {
 			return nil, err
 		}
@@ -407,7 +430,7 @@ func (s *service) flowItems(tx *gorm.DB, id external.ProjectID) (map[ledger.Item
 	var rows []anomalyRow
 	if err := tx.Model(&anomalyRow{}).
 		Select("item_id").
-		Where("project_id = ? AND kind IN ? AND raised_at IS NOT NULL AND dismissed_at IS NULL AND cleared_at IS NULL AND item_id IS NOT NULL", id, kinds).
+		Where("project_id = ? AND item_id IS NOT NULL AND cleared_at IS NULL AND ((kind IN ? AND raised_at IS NOT NULL AND dismissed_at IS NULL) OR kind = ?)", id, kinds, KindContentIncorrect).
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}

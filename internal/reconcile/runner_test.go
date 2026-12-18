@@ -235,6 +235,14 @@ issue-state: []
 `, limit)
 }
 
+const runnerContentRulesYAML = `status-labels: []
+within: []
+previous: []
+issue-state: []
+content:
+  - {event: submitted, require: [reason], tell: [assignee]}
+`
+
 func runnerTimePtr(at time.Time) *time.Time {
 	return &at
 }
@@ -377,6 +385,56 @@ func TestRunnerScheduledEveryInterval(t *testing.T) {
 	waitRunnerIdle(t, f.svc)
 	if got := fakeExternalMethodCalls(f.ext, "List"); got != 4 {
 		t.Fatalf("List calls after crossing five more intervals = %d, want 4", got)
+	}
+}
+
+// TestRunnerFirstContentCheckWithoutProjectsRecordsZeroBaseline checks an empty
+// project list still records the content baseline so events registered before
+// the next scheduled round are checked and counted.
+func TestRunnerFirstContentCheckWithoutProjectsRecordsZeroBaseline(t *testing.T) {
+	t.Parallel()
+
+	rulesPath := filepath.Join(t.TempDir(), "rules.yaml")
+	writeRules(t, rulesPath, runnerContentRulesYAML)
+	f := newRunnerFixture(t, checkBase, time.Minute, 0, rulesPath)
+	f.svc.ledger = &qualityLedger{fakeLedger: f.led, deleted: make(map[ledger.EventID]bool)}
+
+	startRunner(t, f.svc)
+	waitRunnerIdle(t, f.svc)
+
+	pos, ok := cpBaselinePosition(t, f.db)
+	if !ok || pos.Seq != 0 || pos.ProjectID != 0 {
+		t.Fatalf("content baseline after empty scheduled round = %+v (present=%v), want seq 0", pos, ok)
+	}
+
+	f.addProject(1, "example/app")
+	f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(checkBase.Add(time.Minute))})
+	f.led.putOwners(1, 101)
+	f.led.putItem(ledger.Item{
+		ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "unit ten",
+		Status: ledger.EventSubmitted, Owner: 101, Assignee: 102,
+	})
+	f.led.putEvents(10,
+		ledger.EventRecord{ID: 10, Item: 10, Event: ledger.EventCreated, By: 101, At: checkBase.Add(-2 * time.Minute)},
+		ledger.EventRecord{ID: 20, Item: 10, Event: ledger.EventSubmitted, By: 101, At: checkBase.Add(-time.Minute)},
+	)
+
+	f.clk.Advance(time.Minute)
+	waitRunnerIdle(t, f.svc)
+
+	rows := cpContentRows(loadCheckAnomalies(t, f.db))
+	if len(rows) != 1 || rows[0].Key != "event/20" || rows[0].RaisedAt == nil || rows[0].ClearedAt != nil {
+		t.Fatalf("content anomalies after registering events = %+v, want live raised event/20", rows)
+	}
+	if pos, ok := cpBaselinePosition(t, f.db); !ok || pos.Seq != 0 {
+		t.Fatalf("content baseline after checking registered events = %+v (present=%v), want seq 0", pos, ok)
+	}
+	quality, err := f.svc.ContentQuality(f.db, 1, checkBase.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ContentQuality: %v", err)
+	}
+	if quality != (Quality{Required: 1, Missing: 1}) {
+		t.Errorf("ContentQuality = %+v, want Required 1 Missing 1", quality)
 	}
 }
 

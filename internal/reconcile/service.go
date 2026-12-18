@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +38,9 @@ type service struct {
 
 	checkMu sync.Mutex
 
+	rulesMu     sync.RWMutex
+	activeRules *rules.Rules
+
 	mu            sync.Mutex
 	startCalled   bool
 	started       bool
@@ -56,18 +61,32 @@ type service struct {
 }
 
 func newService(db *gorm.DB, ext external.Service, led ledger.Service, o Options) *service {
-	return &service{
-		db:        db,
-		clock:     o.Clock,
-		rules:     o.Rules,
-		rulesFile: newRulesFile(o.Rules),
-		interval:  o.Interval,
-		grace:     o.Grace,
-		external:  ext,
-		ledger:    led,
-		logger:    slog.Default().With("module", ModuleName),
-		immTasks:  make(map[ledger.ItemID]*immediateTask),
+	s := &service{
+		db:       db,
+		clock:    o.Clock,
+		rules:    o.Rules,
+		interval: o.Interval,
+		grace:    o.Grace,
+		external: ext,
+		ledger:   led,
+		logger:   slog.Default().With("module", ModuleName),
+		immTasks: make(map[ledger.ItemID]*immediateTask),
 	}
+	s.rulesFile = newRulesFile(o.Rules)
+	s.rulesFile.onValid = s.setActiveRules
+	return s
+}
+
+func (s *service) setActiveRules(r *rules.Rules) {
+	s.rulesMu.Lock()
+	s.activeRules = r
+	s.rulesMu.Unlock()
+}
+
+func (s *service) activeRulesSnapshot() *rules.Rules {
+	s.rulesMu.RLock()
+	defer s.rulesMu.RUnlock()
+	return s.activeRules
 }
 
 func (s *service) recipients(tx *gorm.DB, project external.ProjectID, item ledger.ItemID, tell []rules.Role) ([]session.SessionID, error) {
@@ -113,4 +132,65 @@ func (s *service) recipients(tx *gorm.DB, project external.ProjectID, item ledge
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+func (s *service) recipientsForRow(tx *gorm.DB, row anomalyRow, tell []rules.Role, events map[ledger.ItemID][]ledger.EventRecord) ([]session.SessionID, error) {
+	recips, err := s.recipients(tx, row.ProjectID, row.itemID(), tell)
+	if err != nil {
+		return nil, err
+	}
+	if row.Kind != KindContentIncorrect {
+		return recips, nil
+	}
+	author, err := s.contentEventAuthor(tx, row.itemID(), row.Key, events)
+	if err != nil {
+		return nil, err
+	}
+	if author == 0 {
+		return recips, nil
+	}
+	if !slices.Contains(recips, author) {
+		recips = append(recips, author)
+		slices.Sort(recips)
+	}
+	return recips, nil
+}
+
+func (s *service) contentEventAuthor(tx *gorm.DB, item ledger.ItemID, key string, events map[ledger.ItemID][]ledger.EventRecord) (session.SessionID, error) {
+	if item == 0 {
+		return 0, nil
+	}
+	eventID, ok := contentEventID(key)
+	if !ok {
+		return 0, nil
+	}
+	list, cached := events[item]
+	if !cached {
+		var err error
+		list, err = s.ledger.Events(tx, item)
+		if err != nil {
+			return 0, err
+		}
+		if events != nil {
+			events[item] = list
+		}
+	}
+	for _, event := range list {
+		if event.ID == eventID {
+			return event.By, nil
+		}
+	}
+	return 0, nil
+}
+
+func contentEventID(key string) (ledger.EventID, bool) {
+	raw, ok := strings.CutPrefix(key, "event/")
+	if !ok || raw == "" {
+		return 0, false
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		return 0, false
+	}
+	return ledger.EventID(value), true
 }

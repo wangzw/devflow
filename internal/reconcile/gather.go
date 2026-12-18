@@ -17,12 +17,13 @@ import (
 const gatherChangePageSize = 500
 
 type gatherRequest struct {
-	Project    external.Project
-	Now        time.Time
-	Rules      *rules.Rules
-	Scope      map[ledger.ItemID]bool
-	NotBefore  time.Time
-	SkipTarget bool
+	Project         external.Project
+	Now             time.Time
+	Rules           *rules.Rules
+	Scope           map[ledger.ItemID]bool
+	NotBefore       time.Time
+	SkipTarget      bool
+	ContentBaseline *ledger.EventID
 }
 
 func gatherFail(what string, err error) (judgeInput, int64, error) {
@@ -43,6 +44,7 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		Blocking: make(map[ledger.ItemID]*ledger.Blocking),
 		Blocked:  make(map[ledger.ItemID]map[ledger.Step][]ledger.Span),
 		Usual:    make(map[usualKey]usual),
+		Sizes:    make(map[ledger.EventID]ledger.Size),
 	}
 
 	facts, err := s.external.Facts(tx, g.Project.ID)
@@ -109,6 +111,16 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		in.Events[event.Item] = append(in.Events[event.Item], event)
 	}
 
+	if g.ContentBaseline != nil {
+		in.ContentBaseline = *g.ContentBaseline
+	} else {
+		baseline, baselineErr := s.contentBaseline(tx, g.Project.ID, projectEvents, g.Rules)
+		if baselineErr != nil {
+			return gatherFail("content baseline", baselineErr)
+		}
+		in.ContentBaseline = baseline
+	}
+
 	dismissed, err := s.dismissedAt(tx, g.Project.ID)
 	if err != nil {
 		return gatherFail("dismissed anomalies", err)
@@ -131,12 +143,16 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 	if len(g.Scope) > 0 {
 		in.Recheck = g.Scope
 	} else {
-		recheck, maxSeq, err := s.gatherScheduledRecheck(tx, g.Project.ID)
+		recheck, maxSeq, err := s.gatherScheduledRecheck(tx, g.Project.ID, items)
 		if err != nil {
 			return gatherFail("recheck items", err)
 		}
 		in.Recheck = recheck
 		seq = maxSeq
+	}
+
+	if in.Rules != nil && in.Rules.Content != nil {
+		s.gatherContentSizes(tx, &in)
 	}
 
 	if err := s.gatherDependencies(tx, &in); err != nil {
@@ -149,6 +165,24 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		return gatherFail("per-item state", err)
 	}
 	return in, seq, nil
+}
+
+func (s *service) gatherContentSizes(tx *gorm.DB, in *judgeInput) {
+	for _, item := range in.Items {
+		if item.Ended && !in.Recheck[item.ID] {
+			continue
+		}
+		for _, event := range in.Events[item.ID] {
+			if event.Event != ledger.EventSubmitted && event.Event != ledger.EventLanded {
+				continue
+			}
+			size := s.ledger.SizeOf(tx, event.ID)
+			if size.State == "" {
+				continue
+			}
+			in.Sizes[event.ID] = size
+		}
+	}
 }
 
 func gatherGaps(tx *gorm.DB) ([]ledger.Span, error) {
@@ -175,10 +209,16 @@ func gatherPosition(tx *gorm.DB, project external.ProjectID) (int64, error) {
 	return row.Seq, nil
 }
 
-func (s *service) gatherScheduledRecheck(tx *gorm.DB, project external.ProjectID) (map[ledger.ItemID]bool, int64, error) {
+func (s *service) gatherScheduledRecheck(tx *gorm.DB, project external.ProjectID, items []ledger.Item) (map[ledger.ItemID]bool, int64, error) {
 	position, err := gatherPosition(tx, project)
 	if err != nil {
 		return nil, 0, err
+	}
+	parents := make(map[ledger.ItemID]ledger.ItemID)
+	for _, item := range items {
+		if item.Kind == ledger.KindWorkItem && item.Parent != 0 {
+			parents[item.ID] = item.Parent
+		}
 	}
 	recheck := make(map[ledger.ItemID]bool)
 	seq := position
@@ -201,6 +241,9 @@ func (s *service) gatherScheduledRecheck(tx *gorm.DB, project external.ProjectID
 			}
 			if change.Project == project && change.Item != 0 {
 				recheck[change.Item] = true
+				if parent := parents[change.Item]; parent != 0 {
+					recheck[parent] = true
+				}
 			}
 		}
 		if next <= cursor {

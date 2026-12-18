@@ -15,6 +15,8 @@ type recipientKey struct {
 	project external.ProjectID
 	item    ledger.ItemID
 	tell    string
+	kind    Kind
+	key     string
 }
 
 // Current returns the current anomalies ordered by Since, then ID, with
@@ -47,17 +49,18 @@ func (s *service) Current(tx *gorm.DB, projects []external.ProjectID, item *ledg
 	})
 
 	cache := make(map[recipientKey][]session.SessionID)
+	events := make(map[ledger.ItemID][]ledger.EventRecord)
 	out := make([]Anomaly, 0, len(rows))
 	for _, row := range rows {
 		itemID := row.itemID()
-		key := recipientKey{project: row.ProjectID, item: itemID, tell: row.Tell}
+		key := recipientKey{project: row.ProjectID, item: itemID, tell: row.Tell, kind: row.Kind, key: row.Key}
 		recips, ok := cache[key]
 		if !ok {
 			tell, err := decodeTell(row.Tell)
 			if err != nil {
 				return nil, err
 			}
-			recips, err = s.recipients(tx, row.ProjectID, itemID, tell)
+			recips, err = s.recipientsForRow(tx, row, tell, events)
 			if err != nil {
 				return nil, err
 			}

@@ -376,7 +376,7 @@ func TestGatherFields(t *testing.T) {
 	if !reflect.DeepEqual(in.Events, wantEvents) {
 		t.Errorf("Events = %v, want %v", in.Events, wantEvents)
 	}
-	wantRecheck := map[ledger.ItemID]bool{12: true, 13: true, 16: true}
+	wantRecheck := map[ledger.ItemID]bool{11: true, 12: true, 13: true, 16: true}
 	if !reflect.DeepEqual(in.Recheck, wantRecheck) {
 		t.Errorf("Recheck = %v, want %v", in.Recheck, wantRecheck)
 	}

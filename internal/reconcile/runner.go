@@ -118,6 +118,11 @@ func (s *service) runScheduled(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if len(projects) == 0 {
+		if baselineErr := s.recordEmptyContentBaseline(ctx, now, rules); baselineErr != nil {
+			return baselineErr
+		}
+	}
 	var errs []error
 	for _, project := range projects {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -134,6 +139,23 @@ func (s *service) runScheduled(ctx context.Context) (err error) {
 	}
 	err = errors.Join(errs...)
 	return err
+}
+
+// recordEmptyContentBaseline writes the first content baseline as zero when a
+// scheduled round has no registered projects, so later events are still checked.
+func (s *service) recordEmptyContentBaseline(ctx context.Context, now time.Time, r *rules.Rules) error {
+	if r == nil || r.Content == nil {
+		return nil
+	}
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	return dbtx.Write(ctx, s.db, func(tx *gorm.DB) error {
+		rolledBack, err := checkRolledBack(tx, now)
+		if err != nil || rolledBack {
+			return err
+		}
+		return writeContentBaseline(tx, 0)
+	})
 }
 
 func (s *service) checkScheduledProject(ctx context.Context, project external.Project, now time.Time, rules *rules.Rules, problem string) (err error) {

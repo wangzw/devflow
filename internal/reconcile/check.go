@@ -18,12 +18,13 @@ import (
 )
 
 type checkRequest struct {
-	Project      external.ProjectID
-	Now          time.Time
-	Rules        *rules.Rules
-	RulesProblem string
-	Task         ledger.ItemID
-	NotBefore    time.Time
+	Project         external.ProjectID
+	Now             time.Time
+	Rules           *rules.Rules
+	RulesProblem    string
+	Task            ledger.ItemID
+	NotBefore       time.Time
+	contentBaseline *ledger.EventID
 }
 
 type checkInputs struct {
@@ -77,7 +78,12 @@ func (s *service) check(ctx context.Context, r checkRequest) error {
 
 	reach := s.resolveReach(ctx, r.Project, neededReach(first.input))
 
-	second, proceed, err := s.prepareCheck(ctx, r, false)
+	secondReq := r
+	if first.input.Rules != nil && first.input.Rules.Content != nil {
+		baseline := first.input.ContentBaseline
+		secondReq.contentBaseline = &baseline
+	}
+	second, proceed, err := s.prepareCheck(ctx, secondReq, false)
 	if err != nil {
 		return err
 	}
@@ -127,6 +133,11 @@ func (s *service) saveCheck(ctx context.Context, r checkRequest, second gatherOu
 		if markErr := s.markNotified(tx, notified, r.Now); markErr != nil {
 			return markErr
 		}
+		if r.Rules != nil && r.Rules.Content != nil {
+			if baselineErr := writeContentBaseline(tx, second.input.ContentBaseline); baselineErr != nil {
+				return baselineErr
+			}
+		}
 		if r.Task == 0 && r.Rules != nil {
 			if positionErr := advanceFlowPosition(tx, r.Project, second.seq); positionErr != nil {
 				return positionErr
@@ -152,12 +163,13 @@ func (s *service) prepareCheck(ctx context.Context, r checkRequest, skipTarget b
 			return nil
 		}
 		in, seq, err := s.gather(tx, gatherRequest{
-			Project:    inputs.project,
-			Now:        r.Now,
-			Rules:      r.Rules,
-			Scope:      inputs.scope,
-			NotBefore:  r.NotBefore,
-			SkipTarget: skipTarget,
+			Project:         inputs.project,
+			Now:             r.Now,
+			Rules:           r.Rules,
+			Scope:           inputs.scope,
+			NotBefore:       r.NotBefore,
+			SkipTarget:      skipTarget,
+			ContentBaseline: r.contentBaseline,
 		})
 		if err != nil {
 			return err

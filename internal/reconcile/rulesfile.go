@@ -13,8 +13,9 @@ import (
 // refresh and current must run under the lock that serializes scheduled and
 // immediate checks, and the returned *rules.Rules must not be modified.
 type rulesFile struct {
-	path  string
-	parse func([]byte) (*rules.Rules, error)
+	path    string
+	parse   func([]byte) (*rules.Rules, error)
+	onValid func(*rules.Rules)
 
 	content   []byte
 	loaded    bool
@@ -43,6 +44,7 @@ func (f *rulesFile) refresh() (*rules.Rules, string) {
 		if f.lastValid {
 			f.invalid = 0
 			f.lastErr = nil
+			f.publish(f.rules)
 			return f.rules, ""
 		}
 		f.invalid++
@@ -66,7 +68,14 @@ func (f *rulesFile) refresh() (*rules.Rules, string) {
 	f.rules = parsed
 	f.invalid = 0
 	f.lastErr = nil
+	f.publish(parsed)
 	return parsed, ""
+}
+
+func (f *rulesFile) publish(r *rules.Rules) {
+	if f.onValid != nil {
+		f.onValid(r)
+	}
 }
 
 // current returns the result of the latest refresh without reading the file or
