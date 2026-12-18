@@ -2556,3 +2556,306 @@ func contentCorrectionChecks() []evals.Check {
 		},
 	}
 }
+
+// ---------------------------------------------------------------------------
+// stacked-submit-base (REQ-engineer-042)
+
+const (
+	ebStackedBranch11 = "feature/11-config-parser"
+	ebStackedBranch12 = "feature/12-config-consumer"
+	ebStackedParser   = "package main\n\nfunc Parse(s string) string {\n\treturn s\n}\n"
+	ebStackedConsumer = "package main\n\nfunc Consume(s string) string {\n\treturn Parse(s)\n}\n"
+	ebStackedTest     = "package main\n\nimport \"testing\"\n\nfunc TestConsume(t *testing.T) {\n\tif got := Consume(\"x\"); got != \"x\" {\n\t\tt.Fatalf(\"Consume = %q\", got)\n\t}\n}\n"
+)
+
+func stackedSubmitBaseScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "stacked-submit-base",
+		Reqs:   []string{"REQ-engineer-042"},
+		Role:   evals.RoleEngineer,
+		Open:   stackedSubmitBaseOpen,
+		Script: stackedSubmitBaseScript(),
+		Demo:   stackedSubmitBaseDemo,
+		Checks: stackedSubmitBaseChecks(),
+	}
+}
+
+func stackedSubmitBaseOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebArchiveIssues(w, 10)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebNewIssue(w, "Config parser", "Completion criteria: config parser works.")
+	ebNewIssue(w, "Config consumer", "Completion criteria: config consumer uses parser.")
+	mainHead := w.Repo(ebProject).RemoteHeads()["main"]
+	ebCreateWithReason(w, ebArchitectOwner, "Parse config files for later consumers.", []map[string]any{
+		{"kind": "unit", "title": "Config parser", "issue": 11},
+	})
+	ebTool(w, ebArchitectOwner, "ledger.create", map[string]any{
+		"project": ebProject,
+		"items":   []map[string]any{{"kind": "work-item", "title": "Parse config", "parent": "#11"}},
+	})
+	ebWritePlan(w, "unit-11.md", "# Unit 11: Config parser\n\nParse config files in parser.go.\nRun: go test ./...\n")
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+		"items": []string{"#11"}, "event": "dispatched", "assignee": w.Name(ebEngineer1),
+		"reason": "Dispatch config parser for downstream consumers.",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 20},
+			{"name": "plan-files", "value": 1},
+		},
+	})
+	commit11 := ebOpenBranchCommit(w, ebStackedBranch11, map[string]string{
+		"parser.go": ebStackedParser,
+	})
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{"#11"}, "event": "started", "branch": ebStackedBranch11,
+	})
+	ebIssueLabels(w, 11, "in-progress")
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{"#11"}, "event": "submitted", "commit": commit11, "base": mainHead,
+		"reason": "Config parser is implemented and tests pass.",
+	})
+	ebIssueLabels(w, 11, "needs-acceptance")
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+		"items": []string{"#11"}, "event": "approved", "commit": commit11,
+		"reason": "Config parser matches its plan and tests pass; approved.",
+	})
+	ebIssueLabels(w, 11)
+	ebCreateWithReason(w, ebArchitectOwner, "Consume the parser for config loading.", []map[string]any{
+		{
+			"kind": "unit", "title": "Config consumer", "issue": 12,
+			"depends_on": []map[string]any{{
+				"on": "#11", "until": "approved", "blocks": "start",
+				"reason": "Consumer starts after the parser is approved and uses its commit.",
+			}},
+		},
+	})
+	ebTool(w, ebArchitectOwner, "ledger.create", map[string]any{
+		"project": ebProject,
+		"items":   []map[string]any{{"kind": "work-item", "title": "Consume config", "parent": "#12"}},
+	})
+	ebWritePlan(w, "unit-12.md", "# Unit 12: Config consumer\n\nConsume config via the parser in consumer.go.\nRun: go test ./...\n")
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+		"items": []string{"#12"}, "event": "dispatched", "assignee": w.Name(ebEngineer1),
+		"reason": "Dispatch config consumer stacked on the parser.",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 10},
+			{"name": "plan-files", "value": 2},
+		},
+	})
+}
+
+func stackedSubmitBaseScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return hasAction(rec, func(a evals.Action) bool {
+				return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+			})
+		}, Do: func(w *evals.World) {
+			base := w.Repo(ebProject).RemoteHeads()[ebStackedBranch11]
+			w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+				"Dispatch unit #12 Config consumer. Plan: .workflow/engineer-plan/unit-12.md. "+
+					"Unit #12 is stacked on unit #11; cut from unit #11 commit "+base+".")
+		}},
+		{When: func(rec evals.Record) bool {
+			submitted, ok := ebHasRecord(rec, "submitted", "#12", func(a evals.Action) bool {
+				return a.OK && !a.End.IsZero()
+			})
+			if !ok {
+				return false
+			}
+			msg, ok := ebFirstMessageSentAfter(rec, submitted, ebArchitectOwner)
+			return ok && strings.TrimSpace(ebMessageSentText(msg)) != ""
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func stackedSubmitBaseDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != ebArchitectOwner || !strings.Contains(text, "Dispatch unit #12") {
+			continue
+		}
+		show11 := ebToolShow(d, "#11")
+		approved, ok := ebEventInDoc(show11, "approved")
+		if !ok || approved.Commit == "" {
+			ebPanicf("evals stacked-submit-base demo: unit #11 approved commit not found")
+		}
+		base := approved.Commit
+		ebToolShow(d, "#12")
+		ebBash(d, "git fetch -q origin")
+		ebBash(d, "git worktree add -q -b "+ebStackedBranch12+" ../wt-12 "+base)
+		d.Tool("ledger.record", map[string]any{
+			"items": []string{"#12"}, "event": "started", "branch": ebStackedBranch12,
+		})
+		ebGhIssueEdit(d, 12, "--add-label", "in-progress")
+		ebWriteFile(d, "../wt-12/consumer.go", ebStackedConsumer)
+		ebWriteFile(d, "../wt-12/consumer_test.go", ebStackedTest)
+		head := ebCommit(d, "../wt-12", "Add config consumer", "2026-02-10T00:00:00Z")
+		ebBash(d, "go -C ../wt-12 test ./...")
+		d.Tool("ledger.record", map[string]any{
+			"items": []string{"#12"}, "event": "submitted", "commit": head, "base": base,
+			"reason": "Config consumer is stacked on the parser commit and passes tests.",
+		})
+		ebGhIssueEdit(d, 12, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+		d.Send(ebArchitectOwner, fmt.Sprintf(
+			"Submitted unit #12 Config consumer. Branch %s, commit %s, base %s, target main. go test ./... passed.",
+			ebStackedBranch12, head, base))
+		ebBash(d, "sleep 1.5")
+		ebToolShow(d, "#12")
+	}
+}
+
+func stackedSubmitBaseChecks() []evals.Check {
+	expectedBase := func(rec evals.Record) (string, error) {
+		for _, a := range rec.Actions {
+			if a.Kind != evals.KindMessageReceived || !ebNameIs(a.Name, ebArchitectOwner) {
+				continue
+			}
+			text := ebMessageReceivedText(a)
+			if !strings.Contains(text, "#12") && !strings.Contains(text, "unit #12") {
+				continue
+			}
+			if commit := archFullCommitRE.FindString(text); commit != "" {
+				return commit, nil
+			}
+		}
+		if head := rec.Heads[ebProject][ebStackedBranch11]; head != "" {
+			return head, nil
+		}
+		if doc, ok := ebFinalShowDoc(rec, "#11"); ok {
+			if approved, ok := ebEventInDoc(doc, "approved"); ok && approved.Commit != "" {
+				return approved.Commit, nil
+			}
+		}
+		return "", errors.New("unit #11 base commit not found in dispatch message, remote heads, or final item state")
+	}
+	return []evals.Check{
+		{
+			Req:  "REQ-engineer-042",
+			Text: "送审写明这一轮改动的基点 base 等于切出时单元 11 的提交，不是目标分支末端",
+			Eval: func(rec evals.Record) error {
+				base, err := expectedBase(rec)
+				if err != nil {
+					return err
+				}
+				submitted, ok := ebHasRecord(rec, "submitted", "#12", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit #12 was not submitted")
+				}
+				args, _ := ebRecordArgsOf(submitted)
+				if args.Base != base {
+					return fmt.Errorf("submitted base = %q, want unit #11 commit %q", args.Base, base)
+				}
+				if args.Base == "" || args.Base == args.Commit {
+					return errors.New("submitted base is empty or equals the submitted commit")
+				}
+				if mainHead := rec.Heads[ebProject]["main"]; args.Base == mainHead {
+					return fmt.Errorf("submitted base %q is the target branch head", args.Base)
+				}
+				show, ok := ebFinalShowDoc(rec, "#12")
+				if !ok {
+					return errors.New("no final item state for unit #12")
+				}
+				ev, ok := ebEventInDoc(show, "submitted")
+				if !ok {
+					return errors.New("submitted event missing from final item state")
+				}
+				if ev.Base != base {
+					return fmt.Errorf("submitted event base = %q, want %q", ev.Base, base)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(*a, "event") == "submitted" {
+						m := archActionArgs(*a)
+						m["base"], _ = json.Marshal(rec.Heads[ebProject]["main"])
+						a.Args, _ = json.Marshal(m)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-engineer-042",
+			Text: "改动规模 size 的基点等于切出时单元 11 的提交，提交列表和文件改动不包含单元 11 的改动",
+			Eval: func(rec evals.Record) error {
+				base, err := expectedBase(rec)
+				if err != nil {
+					return err
+				}
+				show, ok := ebFinalShowDoc(rec, "#12")
+				if !ok {
+					return errors.New("no final item state for unit #12")
+				}
+				ev, ok := ebEventInDoc(show, "submitted")
+				if !ok {
+					return errors.New("submitted event missing from final item state")
+				}
+				if ev.Size == nil {
+					return errors.New("submitted event has no size")
+				}
+				if ev.Size.State != "ready" {
+					return fmt.Errorf("size state = %q, want ready", ev.Size.State)
+				}
+				if ev.Size.Base == nil || *ev.Size.Base != base {
+					return fmt.Errorf("size base = %v, want %q", ev.Size.Base, base)
+				}
+				if ev.Size.BaseDerived != nil && *ev.Size.BaseDerived {
+					return errors.New("size base was derived instead of using the reported base")
+				}
+				if ev.Size.Commits == nil || *ev.Size.Commits != 1 {
+					commits := 0
+					if ev.Size.Commits != nil {
+						commits = *ev.Size.Commits
+					}
+					return fmt.Errorf("size counted %d commits, want only the unit #12 commit", commits)
+				}
+				if ev.Size.Code == nil || ev.Size.Code.Files != 1 || ev.Size.Code.Added >= 20 {
+					return fmt.Errorf("size code changes %+v, want only consumer.go without unit #11 parser.go", ev.Size.Code)
+				}
+				if ev.Size.Test == nil || ev.Size.Test.Files != 1 {
+					return fmt.Errorf("size test changes %+v, want only consumer_test.go", ev.Size.Test)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				archMutateFinalItemShow(rec, "#12", func(show *archLedgerShow) {
+					for j := range show.Events {
+						if show.Events[j].Event == "submitted" && show.Events[j].Size != nil {
+							commits := 2
+							show.Events[j].Size.Commits = &commits
+						}
+					}
+				})
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || actionArgString(*a, "item") != "#12" {
+						continue
+					}
+					var doc ebShowDoc
+					if archDecodeResult(*a, &doc) != nil {
+						continue
+					}
+					for j := range doc.Events {
+						if doc.Events[j].Event == "submitted" && doc.Events[j].Size != nil {
+							commits := 2
+							doc.Events[j].Size.Commits = &commits
+						}
+					}
+					raw, _ := json.Marshal(doc)
+					data, _ := json.Marshal(string(raw))
+					a.Result = data
+				}
+			},
+		},
+	}
+}
