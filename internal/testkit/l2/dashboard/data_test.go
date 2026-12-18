@@ -186,12 +186,14 @@ type dataProjectItem struct {
 }
 
 type dataSessionEntry struct {
-	Name          string            `json:"name"`
-	OwnerUnits    []dataProjectItem `json:"owner_units"`
-	AssigneeUnits []dataProjectItem `json:"assignee_units"`
-	Waits         []dataWaitEntry   `json:"waits"`
-	LastRecorded  *time.Time        `json:"last_recorded"`
-	RegisteredAt  time.Time         `json:"registered_at"`
+	Name                string            `json:"name"`
+	OwnerUnits          []dataProjectItem `json:"owner_units"`
+	AssigneeUnits       []dataProjectItem `json:"assignee_units"`
+	Waits               []dataWaitEntry   `json:"waits"`
+	LastRecorded        *time.Time        `json:"last_recorded"`
+	RegisteredAt        time.Time         `json:"registered_at"`
+	LastReceived        *time.Time        `json:"last_received"`
+	NoTelemetryReceived bool              `json:"no_telemetry_received"`
 }
 
 type dataDashboard struct {
@@ -846,8 +848,8 @@ func TestDataOverview(t *testing.T) {
 				t.Fatalf("filtered anomalies include web anomaly %d: %+v", webAnomalyID, resp.Anomalies)
 			}
 		}
-		if names := dataSessionNames(resp.Sessions); !reflect.DeepEqual(names, []string{"architect-a", "engineer-1"}) {
-			t.Fatalf("filtered session names = %v, want [architect-a engineer-1] excluding engineer-2 without open work", names)
+		if names := dataSessionNames(resp.Sessions); !reflect.DeepEqual(names, []string{"architect-a", "engineer-1", "engineer-2"}) {
+			t.Fatalf("filtered session names = %v, want sessions registered in %s, excluding name-only", names, dataApp)
 		}
 	})
 

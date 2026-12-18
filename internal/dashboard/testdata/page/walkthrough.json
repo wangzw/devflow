@@ -418,7 +418,9 @@
       "assignee_units": [],
       "waits": [],
       "last_recorded": "2026-12-17T09:30:00+08:00",
-      "registered_at": "2026-12-16T08:30:00+08:00"
+      "registered_at": "2026-12-16T08:30:00+08:00",
+      "last_received": "2026-12-17T09:31:00+08:00",
+      "no_telemetry_received": false
     },
     {
       "name": "engineer-1",
@@ -468,7 +470,9 @@
         }
       ],
       "last_recorded": "2026-12-17T09:55:00+08:00",
-      "registered_at": "2026-12-16T09:00:00+08:00"
+      "registered_at": "2026-12-16T09:00:00+08:00",
+      "last_received": "2026-12-17T09:56:00+08:00",
+      "no_telemetry_received": false
     },
     {
       "name": "engineer-2",
@@ -497,7 +501,9 @@
       ],
       "waits": [],
       "last_recorded": "2026-12-17T09:50:00+08:00",
-      "registered_at": "2026-12-16T09:30:00+08:00"
+      "registered_at": "2026-12-16T09:30:00+08:00",
+      "last_received": "2026-12-17T09:51:00+08:00",
+      "no_telemetry_received": false
     }
   ]
 }

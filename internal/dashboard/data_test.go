@@ -21,6 +21,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
@@ -213,6 +214,29 @@ func (f *dataFakeReconcile) ContentQualityFingerprint(tx *gorm.DB, projects []ex
 		fmt.Fprintf(&b, "%d:%d:%d:%d:%d;", project, quality.Required, quality.Missing, quality.Mismatched, quality.Corrected)
 	}
 	return b.String(), nil
+}
+
+type dataFakeTelemetry struct {
+	telemetry.Service
+	log               *dataCallLog
+	lastReceived      map[session.SessionID]time.Time
+	errLastReceived   error
+	lastReceivedCalls [][]session.SessionID
+}
+
+func (f *dataFakeTelemetry) LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error) {
+	f.log.add("telemetry.LastReceived", tx)
+	f.lastReceivedCalls = append(f.lastReceivedCalls, append([]session.SessionID(nil), sessions...))
+	if f.errLastReceived != nil {
+		return nil, f.errLastReceived
+	}
+	out := make(map[session.SessionID]time.Time, len(sessions))
+	for _, id := range sessions {
+		if at, ok := f.lastReceived[id]; ok {
+			out[id] = at
+		}
+	}
+	return out, nil
 }
 
 type dataFakeEvent struct {
@@ -604,6 +628,7 @@ type dataFixture struct {
 	sess   *dataFakeSession
 	led    *dataFakeLedger
 	rec    *dataFakeReconcile
+	tel    *dataFakeTelemetry
 	log    *dataCallLog
 	reader *reader
 	now    time.Time
@@ -618,11 +643,13 @@ func dataNewFixture(t *testing.T, projects []external.Project) *dataFixture {
 	sess := &dataFakeSession{log: log}
 	led := &dataFakeLedger{log: log}
 	rec := &dataFakeReconcile{log: log}
+	tel := &dataFakeTelemetry{log: log}
 	r := &reader{
 		external:  ext,
 		session:   sess,
 		ledger:    led,
 		reconcile: rec,
+		telemetry: tel,
 		loc:       time.Local,
 	}
 	return &dataFixture{
@@ -631,6 +658,7 @@ func dataNewFixture(t *testing.T, projects []external.Project) *dataFixture {
 		sess:   sess,
 		led:    led,
 		rec:    rec,
+		tel:    tel,
 		log:    log,
 		reader: r,
 		now:    dataNow,
@@ -857,6 +885,11 @@ func TestDataWalkthrough(t *testing.T) {
 		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-2 * time.Hour)},
 		{ID: 2, Name: "engineer-1", RegisteredAt: dataNow.Add(-2 * time.Hour)},
 		{ID: 3, Name: "engineer-2", RegisteredAt: dataNow.Add(-2 * time.Hour)},
+	}
+	f.tel.lastReceived = map[session.SessionID]time.Time{
+		1: dataNow.Add(-time.Hour),
+		2: dataNow.Add(-time.Hour),
+		3: dataNow.Add(-time.Hour),
 	}
 	f.led.items = []ledger.Item{
 		{
@@ -2480,6 +2513,89 @@ func TestDataSessions(t *testing.T) {
 	})
 }
 
+// TestDataSessionTelemetry checks project-scoped session inclusion by recent
+// name, the ten-minute no-telemetry rule, boundary times, LastReceived output,
+// and that markers leave other session fields unchanged.
+func TestDataSessionTelemetry(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{app, other})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "alpha-on", Project: app.ID, RegisteredAt: dataNow.Add(-10 * time.Minute)},
+		{ID: 2, Name: "beta-off", Project: app.ID, RegisteredAt: dataNow.Add(-10 * time.Minute)},
+		{ID: 3, Name: "gamma-early", Project: app.ID, RegisteredAt: dataNow.Add(-10*time.Minute + time.Second)},
+		{ID: 4, Name: "delta-before", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+		{ID: 5, Name: "epsilon-equal", Project: app.ID, RegisteredAt: dataNow.Add(-time.Hour)},
+		{ID: 6, Name: "zeta-boundary", Project: app.ID, RegisteredAt: dataNow.Add(-7 * 24 * time.Hour)},
+		{ID: 7, Name: "eta-other", Project: other.ID, RegisteredAt: dataNow.Add(-10 * time.Minute)},
+		{ID: 8, Name: "theta-stale", Project: app.ID, RegisteredAt: dataNow.Add(-7*24*time.Hour - time.Second)},
+	}
+	f.tel.lastReceived = map[session.SessionID]time.Time{
+		1: dataNow.Add(-9 * time.Minute),
+		4: dataNow.Add(-2 * time.Hour),
+		5: dataNow.Add(-time.Hour),
+	}
+
+	resp := f.readOK(t, "example/app")
+	wantNames := []string{"alpha-on", "beta-off", "delta-before", "epsilon-equal", "gamma-early", "zeta-boundary"}
+	if got := dataSessionNames(resp.Sessions); !reflect.DeepEqual(got, wantNames) {
+		t.Fatalf("sessions = %v, want %v", got, wantNames)
+	}
+	if len(f.tel.lastReceivedCalls) != 1 {
+		t.Fatalf("LastReceived calls = %d, want 1", len(f.tel.lastReceivedCalls))
+	}
+	wantIDs := []session.SessionID{1, 2, 4, 5, 3, 6}
+	if got := f.tel.lastReceivedCalls[0]; !reflect.DeepEqual(got, wantIDs) {
+		t.Errorf("LastReceived ids = %v, want %v", got, wantIDs)
+	}
+
+	on := dataFindSession(t, resp.Sessions, "alpha-on")
+	dataAssertPtrTime(t, "alpha-on last_received", on.LastReceived, dataNow.Add(-9*time.Minute))
+	if on.NoTelemetryReceived {
+		t.Error("alpha-on is marked without telemetry despite last_received after registration")
+	}
+	before := dataFindSession(t, resp.Sessions, "delta-before")
+	dataAssertPtrTime(t, "delta-before last_received", before.LastReceived, dataNow.Add(-2*time.Hour))
+	for _, name := range []string{"beta-off", "delta-before", "epsilon-equal", "gamma-early", "zeta-boundary"} {
+		entry := dataFindSession(t, resp.Sessions, name)
+		wantMissing := name != "gamma-early"
+		if entry.NoTelemetryReceived != wantMissing {
+			t.Errorf("%s no_telemetry_received = %v, want %v", name, entry.NoTelemetryReceived, wantMissing)
+		}
+		if len(entry.OwnerUnits) != 0 || len(entry.AssigneeUnits) != 0 || len(entry.Waits) != 0 || entry.LastRecorded != nil {
+			t.Errorf("%s fields = %+v, want no units, waits or recorded events", name, entry)
+		}
+	}
+	dataAssertTime(t, "beta-off registered_at", dataFindSession(t, resp.Sessions, "beta-off").RegisteredAt, dataNow.Add(-10*time.Minute))
+	early := dataFindSession(t, resp.Sessions, "gamma-early")
+	if early.LastReceived != nil {
+		t.Errorf("gamma-early last_received = %v, want nil", early.LastReceived)
+	}
+	if len(resp.Anomalies) != 0 {
+		t.Errorf("anomalies = %+v, want none for missing telemetry", resp.Anomalies)
+	}
+
+	all := f.readOK(t, "")
+	wantAll := []string{
+		"alpha-on", "beta-off", "delta-before", "epsilon-equal", "eta-other", "gamma-early", "zeta-boundary",
+	}
+	if got := dataSessionNames(all.Sessions); !reflect.DeepEqual(got, wantAll) {
+		t.Fatalf("all-project sessions = %v, want %v", got, wantAll)
+	}
+	if !dataFindSession(t, all.Sessions, "eta-other").NoTelemetryReceived {
+		t.Error("eta-other is not marked without telemetry in the all-project view")
+	}
+	if len(f.tel.lastReceivedCalls) != 2 {
+		t.Fatalf("LastReceived calls after all-project read = %d, want 2", len(f.tel.lastReceivedCalls))
+	}
+	wantAllIDs := []session.SessionID{1, 2, 4, 5, 7, 3, 6}
+	if got := f.tel.lastReceivedCalls[1]; !reflect.DeepEqual(got, wantAllIDs) {
+		t.Errorf("all-project LastReceived ids = %v, want %v", got, wantAllIDs)
+	}
+}
+
 func dataFindWait(t *testing.T, entries wireSlice[waitEntry], id ledger.WaitID) waitEntry {
 	t.Helper()
 	for _, entry := range entries {
@@ -3419,6 +3535,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
 		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
+		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
 	}
 
 	base := dataErrorFixture(t)

@@ -15,12 +15,14 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/telemetry"
 )
 
 const (
-	dataRecentWindow  = 7 * 24 * time.Hour
-	dataMinUsualCount = 5
-	dataServiceName   = "service"
+	dataRecentWindow   = 7 * 24 * time.Hour
+	dataMinUsualCount  = 5
+	dataServiceName    = "service"
+	dataTelemetryGrace = 10 * time.Minute
 )
 
 type reader struct {
@@ -28,6 +30,7 @@ type reader struct {
 	session       session.Service
 	ledger        ledger.Service
 	reconcile     reconcile.Service
+	telemetry     telemetry.Service
 	loc           *time.Location
 	finishedCache readerCache[wireSlice[finishedEntry]]
 	statsCache    readerCache[wireSlice[projectStats]]
@@ -1072,46 +1075,90 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 		return sessions[i].ID < sessions[j].ID
 	})
 
-	entries := make(wireSlice[sessionEntry], 0, len(sessions))
+	var viewedProject external.ProjectID
+	if !allProjects && len(d.scope) > 0 {
+		viewedProject = d.scope[0].ID
+	}
+
+	included := make([]session.Session, 0, len(sessions))
+	lastRecorded := make(map[session.SessionID]time.Time, len(sessions))
 	for _, s := range sessions {
 		responsible := taskSessions[s.ID] || len(ownerUnits[s.ID]) > 0 || len(assigneeUnits[s.ID]) > 0
 		hasItemlessWait := len(d.waitsByStart[s.ID]) > 0
 		candidate := responsible || hasItemlessWait
+		recentName := !s.RegisteredAt.Before(d.recentStart)
 		var last time.Time
-		if allProjects || candidate {
+		var include bool
+		if allProjects {
 			recorded, err := d.r.ledger.LastRecorded(d.tx, s.ID)
 			if err != nil {
 				return nil, err
 			}
 			last = recorded
-		}
-		include := candidate
-		if allProjects {
-			recentName := !s.RegisteredAt.Before(d.recentStart)
 			recentLedger := !last.IsZero() && !last.Before(d.recentStart)
-			if recentName || recentLedger {
-				include = true
+			include = candidate || recentName || recentLedger
+		} else {
+			registeredHere := recentName && viewedProject != 0 && s.Project == viewedProject
+			include = candidate || registeredHere
+			if include {
+				recorded, err := d.r.ledger.LastRecorded(d.tx, s.ID)
+				if err != nil {
+					return nil, err
+				}
+				last = recorded
 			}
 		}
 		if !include {
 			continue
 		}
+		included = append(included, s)
+		if !last.IsZero() {
+			lastRecorded[s.ID] = last
+		}
+	}
+
+	received := make(map[session.SessionID]time.Time, len(included))
+	if len(included) > 0 {
+		ids := make([]session.SessionID, 0, len(included))
+		for _, s := range included {
+			ids = append(ids, s.ID)
+		}
+		got, err := d.r.telemetry.LastReceived(d.tx, ids)
+		if err != nil {
+			return nil, err
+		}
+		received = got
+	}
+
+	entries := make(wireSlice[sessionEntry], 0, len(included))
+	for _, s := range included {
 		waits, err := d.buildWaits(d.waitsByStart[s.ID], nil)
 		if err != nil {
 			return nil, err
 		}
-		var lastRecorded *time.Time
-		if !last.IsZero() {
+		var lastRecordedAt *time.Time
+		if last := lastRecorded[s.ID]; !last.IsZero() {
 			local := clock.Local(last)
-			lastRecorded = &local
+			lastRecordedAt = &local
 		}
+		receivedAt, hasReceived := received[s.ID]
+		var lastReceived *time.Time
+		if hasReceived && !receivedAt.IsZero() {
+			local := clock.Local(receivedAt)
+			lastReceived = &local
+		}
+		noTelemetry := !s.RegisteredAt.IsZero() &&
+			!d.now.Before(s.RegisteredAt.Add(dataTelemetryGrace)) &&
+			(!hasReceived || !receivedAt.After(s.RegisteredAt))
 		entries = append(entries, sessionEntry{
-			Name:          s.Name,
-			OwnerUnits:    d.projectItems(ownerUnits[s.ID]),
-			AssigneeUnits: d.projectItems(assigneeUnits[s.ID]),
-			Waits:         waits,
-			LastRecorded:  lastRecorded,
-			RegisteredAt:  clock.Local(s.RegisteredAt),
+			Name:                s.Name,
+			OwnerUnits:          d.projectItems(ownerUnits[s.ID]),
+			AssigneeUnits:       d.projectItems(assigneeUnits[s.ID]),
+			Waits:               waits,
+			LastRecorded:        lastRecordedAt,
+			RegisteredAt:        clock.Local(s.RegisteredAt),
+			LastReceived:        lastReceived,
+			NoTelemetryReceived: noTelemetry,
 		})
 	}
 	return entries, nil

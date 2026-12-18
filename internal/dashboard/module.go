@@ -86,6 +86,10 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 	if err != nil {
 		return nil, err
 	}
+	tel, err := core.Resolve[telemetry.Service](reg)
+	if err != nil {
+		return nil, err
+	}
 	clk := o.Clock
 	if clk == nil {
 		clk = clock.Real()
@@ -97,6 +101,7 @@ func newModule(o Options, reg *core.Registry) (*module, error) {
 			session:   sess,
 			ledger:    led,
 			reconcile: rec,
+			telemetry: tel,
 			loc:       time.Local,
 		},
 		clock: clk,

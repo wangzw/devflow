@@ -344,8 +344,10 @@ func TestDataWaits(t *testing.T) {
 	if _, found := waitsFindEntry(afterTask.Waits, f.taskAnswerID); !found {
 		t.Errorf("task wait %d disappeared after ending other waits: %+v", f.taskAnswerID, afterTask.Waits)
 	}
-	if _, found := waitsFindSession(after.Sessions, "engineer-itemless"); found {
-		t.Errorf("filtered sessions still list itemless session after its wait ended: %+v", after.Sessions)
+	if itemlessSession, found := waitsFindSession(after.Sessions, "engineer-itemless"); !found {
+		t.Errorf("filtered sessions omits recently named session after its wait ended: %+v", after.Sessions)
+	} else if len(itemlessSession.Waits) != 0 {
+		t.Errorf("itemless session waits after ending = %+v, want none", itemlessSession.Waits)
 	}
 	for _, session := range after.Sessions {
 		if _, found := waitsFindEntry(session.Waits, f.itemlessID); found {

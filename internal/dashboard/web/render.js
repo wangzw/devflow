@@ -829,6 +829,9 @@ function renderSessions(body, entries, nowParsed, contextProject) {
       "Time unknown",
     );
     article.append(fields);
+    if (session.no_telemetry_received === true) {
+      article.append(makeElement("p", "no-telemetry", "No telemetry received"));
+    }
     article.append(
       unitGroup("owner", "Units as owner", session.owner_units, session.name),
     );

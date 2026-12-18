@@ -197,12 +197,14 @@ type decisionEntry struct {
 }
 
 type sessionEntry struct {
-	Name          string                     `json:"name"`
-	OwnerUnits    wireSlice[projectItemView] `json:"owner_units"`
-	AssigneeUnits wireSlice[projectItemView] `json:"assignee_units"`
-	Waits         wireSlice[waitEntry]       `json:"waits"`
-	LastRecorded  *time.Time                 `json:"last_recorded"`
-	RegisteredAt  time.Time                  `json:"registered_at"`
+	Name                string                     `json:"name"`
+	OwnerUnits          wireSlice[projectItemView] `json:"owner_units"`
+	AssigneeUnits       wireSlice[projectItemView] `json:"assignee_units"`
+	Waits               wireSlice[waitEntry]       `json:"waits"`
+	LastRecorded        *time.Time                 `json:"last_recorded"`
+	RegisteredAt        time.Time                  `json:"registered_at"`
+	LastReceived        *time.Time                 `json:"last_received"`
+	NoTelemetryReceived bool                       `json:"no_telemetry_received"`
 }
 
 type projectItemView struct {

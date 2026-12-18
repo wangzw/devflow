@@ -61,6 +61,7 @@ func TestWireFilledResponse(t *testing.T) {
 	correctedAt := clock.Local(time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC))
 	lastRecorded := time.Date(2026, 12, 17, 9, 55, 0, 0, loc)
 	registeredAt := time.Date(2026, 12, 16, 9, 0, 0, 0, loc)
+	lastReceived := time.Date(2026, 12, 17, 9, 56, 0, 0, loc)
 	waitTaskAt := time.Date(2026, 12, 17, 9, 30, 0, 0, loc)
 	waitLoadAt := time.Date(2026, 12, 17, 9, 35, 0, 0, loc)
 	waitWorkAt := time.Date(2026, 12, 17, 9, 40, 0, 0, loc)
@@ -289,8 +290,10 @@ func TestWireFilledResponse(t *testing.T) {
 				Reason:     "Conflicting deployment",
 				StartedAt:  waitSessionAt,
 			}},
-			LastRecorded: wirePtr(lastRecorded),
-			RegisteredAt: registeredAt,
+			LastRecorded:        wirePtr(lastRecorded),
+			RegisteredAt:        registeredAt,
+			LastReceived:        wirePtr(lastReceived),
+			NoTelemetryReceived: false,
 		}},
 	}
 
@@ -370,7 +373,8 @@ func TestWireFilledResponse(t *testing.T) {
       "waited_item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
       "reason": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null
     }],
-    "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00"
+    "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00",
+    "last_received": "2026-12-17T09:56:00+08:00", "no_telemetry_received": false
   }]
 }`
 
@@ -543,7 +547,8 @@ func TestWireZeroValues(t *testing.T) {
 			value: sessionEntry{},
 			want: `{
   "name": "", "owner_units": [], "assignee_units": [], "waits": [],
-  "last_recorded": null, "registered_at": "` + zeroTime + `"
+  "last_recorded": null, "registered_at": "` + zeroTime + `",
+  "last_received": null, "no_telemetry_received": false
 }`,
 		},
 		{
@@ -595,7 +600,7 @@ func TestWireLocalTimes(t *testing.T) {
 		Anomalies: wireSlice[anomalyEntry]{{Since: local}},
 		Finished:  wireSlice[finishedEntry]{{EndedAt: local}},
 		Decisions: wireSlice[decisionEntry]{{At: local, CorrectedAt: &local}},
-		Sessions:  wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local}},
+		Sessions:  wireSlice[sessionEntry]{{LastRecorded: &local, RegisteredAt: local, LastReceived: &local}},
 	}
 
 	got, err := json.Marshal(filled)
@@ -623,7 +628,7 @@ func TestWireLocalTimes(t *testing.T) {
 	}
 	walk(wireDecodeJSON(t, got))
 
-	const wantCount = 11
+	const wantCount = 12
 	if len(times) != wantCount {
 		t.Fatalf("found %d RFC 3339 strings, want %d: %v", len(times), wantCount, times)
 	}

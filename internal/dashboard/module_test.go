@@ -162,6 +162,7 @@ func moduleTestRegistry(t *testing.T, f *dataFixture, router speedhttp.Router, o
 	add("test-session", (*session.Service)(nil), f.reader.session)
 	add("test-ledger", (*ledger.Service)(nil), f.reader.ledger)
 	add("test-reconcile", (*reconcile.Service)(nil), f.reader.reconcile)
+	add("test-telemetry", (*telemetry.Service)(nil), f.reader.telemetry)
 	return reg
 }
 
@@ -322,7 +323,7 @@ func TestModuleDescriptor(t *testing.T) {
 	}
 }
 
-// TestModuleCallbacks checks New resolves the six dependencies and Init
+// TestModuleCallbacks checks New resolves the seven dependencies and Init
 // registers GET /api/v1/dashboard on the api endpoint.
 func TestModuleCallbacks(t *testing.T) {
 	t.Parallel()
@@ -351,7 +352,8 @@ func TestModuleCallbacks(t *testing.T) {
 		t.Fatal("module.reader = nil")
 	}
 	if m.reader.external != f.reader.external || m.reader.session != f.reader.session ||
-		m.reader.ledger != f.reader.ledger || m.reader.reconcile != f.reader.reconcile {
+		m.reader.ledger != f.reader.ledger || m.reader.reconcile != f.reader.reconcile ||
+		m.reader.telemetry != f.reader.telemetry {
 		t.Errorf("module.reader services do not match the resolved instances: %+v", m.reader)
 	}
 	if m.reader.loc != time.Local {
@@ -798,6 +800,7 @@ func TestModuleLowerErrors(t *testing.T) {
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
 		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
+		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
 	}
 
 	for _, tc := range cases {

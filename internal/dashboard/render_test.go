@@ -743,6 +743,56 @@ func TestRenderNullFields(t *testing.T) {
 	assertNoNullish(t, ctx)
 }
 
+// TestRenderSessionNoTelemetry checks that a session marked without telemetry
+// shows the literal fact without an anomaly or changes to its other fields.
+func TestRenderSessionNoTelemetry(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	data := map[string]any{
+		"now":       "2026-12-17T10:00:00+08:00",
+		"projects":  []any{"example/app"},
+		"waiting":   []any{},
+		"active":    map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions": []any{
+			map[string]any{
+				"name": "engineer-off", "owner_units": []any{}, "assignee_units": []any{},
+				"waits": []any{}, "last_recorded": nil, "registered_at": "2026-12-16T09:00:00+08:00",
+				"last_received": nil, "no_telemetry_received": true,
+			},
+			map[string]any{
+				"name": "engineer-on", "owner_units": []any{}, "assignee_units": []any{},
+				"waits": []any{}, "last_recorded": "2026-12-17T09:55:00+08:00",
+				"registered_at": "2026-12-16T09:00:00+08:00",
+				"last_received": "2026-12-17T09:56:00+08:00", "no_telemetry_received": false,
+			},
+		},
+	}
+	renderValue(t, ctx, data, "example/app")
+
+	off := `#sessions [data-name="engineer-off"]`
+	if got := queryText(t, ctx, off+" .no-telemetry"); got != "No telemetry received" {
+		t.Errorf("no telemetry marker = %q", got)
+	}
+	for _, want := range []string{"Last recorded", "Never", "Name registered", "2026-12-16 09:00:00", "Units as owner (0)"} {
+		assertContains(t, queryText(t, ctx, off), want, "engineer-off session")
+	}
+	if got := attrTexts(t, ctx, off+" dt"); !slices.Equal(got, []string{"Last recorded", "Name registered"}) {
+		t.Errorf("session field labels = %v, want [Last recorded Name registered]", got)
+	}
+	assertNotContains(t, queryText(t, ctx, off), "Anomaly", "engineer-off session")
+	if got := countNodes(t, ctx, `#sessions [data-name="engineer-on"] .no-telemetry`); got != 0 {
+		t.Errorf("engineer-on has %d no-telemetry markers, want 0", got)
+	}
+	if got := countNodes(t, ctx, "#anomalies .anomaly"); got != 0 {
+		t.Errorf("anomalies = %d, want none for missing telemetry", got)
+	}
+	assertNoNullish(t, ctx)
+}
+
 // TestRenderEscapesUntrustedText checks that HTML and quotes from the data are
 // shown as literal text and no element or script is created from them.
 func TestRenderEscapesUntrustedText(t *testing.T) {
