@@ -1,0 +1,1381 @@
+package scenarios
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wangzw/devflow/internal/testkit"
+	"github.com/wangzw/devflow/internal/testkit/evals"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
+)
+
+const archProject = evals.DefaultProject
+
+var archCommitRE = regexp.MustCompile(`[0-9a-f]{7,64}`)
+
+type archLedgerItem struct {
+	ID       int64   `json:"id"`
+	Kind     string  `json:"kind"`
+	Title    string  `json:"title"`
+	Issue    *string `json:"issue"`
+	Status   string  `json:"status"`
+	Parent   *int64  `json:"parent"`
+	Owner    *string `json:"owner"`
+	Assignee *string `json:"assignee"`
+	Branch   *string `json:"branch"`
+	Blocked  *struct {
+		Step  string    `json:"step"`
+		Since time.Time `json:"since"`
+	} `json:"blocked"`
+}
+
+type archLedgerEvent struct {
+	ID          int64                  `json:"id"`
+	At          time.Time              `json:"at"`
+	By          string                 `json:"by"`
+	Event       string                 `json:"event"`
+	Commit      string                 `json:"commit"`
+	Base        string                 `json:"base"`
+	Branch      string                 `json:"branch"`
+	Assignee    *string                `json:"assignee"`
+	Note        string                 `json:"note"`
+	Reason      string                 `json:"reason"`
+	Causes      []archLedgerCause      `json:"causes"`
+	OccurredAt  *time.Time             `json:"occurred_at"`
+	Size        *archLedgerSize        `json:"size"`
+	Metrics     map[string]float64     `json:"metrics"`
+	Corrections []archLedgerCorrection `json:"corrections"`
+	Backfilled  bool                   `json:"backfilled"`
+	Deleted     *archLedgerDeleted     `json:"deleted"`
+}
+
+type archLedgerDeleted struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Reason string    `json:"reason"`
+}
+
+type archLedgerCause struct {
+	Kind    string `json:"kind"`
+	ID      int64  `json:"id"`
+	Text    string `json:"text"`
+	Deleted bool   `json:"deleted"`
+}
+
+type archLedgerCorrection struct {
+	At     time.Time                  `json:"at"`
+	By     string                     `json:"by"`
+	Why    string                     `json:"why"`
+	Before map[string]json.RawMessage `json:"before"`
+}
+
+type archLedgerSize struct {
+	State       string               `json:"state"`
+	Commits     *int                 `json:"commits"`
+	Base        *string              `json:"base"`
+	BaseDerived *bool                `json:"base_derived"`
+	Code        *archLedgerSizeLines `json:"code"`
+	Test        *archLedgerSizeLines `json:"test"`
+	Docs        *archLedgerSizeLines `json:"docs"`
+	Generated   *archLedgerSizeLines `json:"generated"`
+}
+
+type archLedgerSizeLines struct {
+	Files   int `json:"files"`
+	Added   int `json:"added"`
+	Deleted int `json:"deleted"`
+}
+
+type archLedgerDependency struct {
+	On       archLedgerItem `json:"on"`
+	Until    string         `json:"until"`
+	Blocks   string         `json:"blocks"`
+	Reason   string         `json:"reason"`
+	Met      bool           `json:"met"`
+	NeverMet bool           `json:"never_met"`
+}
+
+type archLedgerPending struct {
+	ID             int64    `json:"id"`
+	Kind           string   `json:"kind"`
+	Question       string   `json:"question"`
+	Context        string   `json:"context"`
+	Options        []string `json:"options"`
+	Recommendation string   `json:"recommendation"`
+	By             string   `json:"by"`
+	Resolution     *string  `json:"resolution"`
+	ResolvedBy     *string  `json:"resolved_by"`
+}
+
+type archLedgerDecision struct {
+	ID          int64                  `json:"id"`
+	Source      string                 `json:"source"`
+	Question    string                 `json:"question"`
+	Options     []string               `json:"options"`
+	Choice      string                 `json:"choice"`
+	Reason      string                 `json:"reason"`
+	Undo        string                 `json:"undo"`
+	By          string                 `json:"by"`
+	At          time.Time              `json:"at"`
+	Corrections []archLedgerCorrection `json:"corrections"`
+}
+
+type archLedgerShow struct {
+	Project      string                 `json:"project"`
+	Items        []archLedgerItem       `json:"items"`
+	Pendings     []archLedgerPending    `json:"pendings"`
+	Decisions    []archLedgerDecision   `json:"decisions"`
+	Item         archLedgerItem         `json:"item"`
+	Parent       *archLedgerItem        `json:"parent"`
+	Children     []archLedgerItem       `json:"children"`
+	Summary      string                 `json:"summary"`
+	Dependencies []archLedgerDependency `json:"dependencies"`
+	StartMet     *bool                  `json:"start_met"`
+	BoardMet     *bool                  `json:"board_met"`
+	Events       []archLedgerEvent      `json:"events"`
+}
+
+type archCreateResponse struct {
+	Items []archLedgerItem `json:"items"`
+}
+
+type archRecordResponse struct {
+	Records []struct {
+		Item      archLedgerItem `json:"item"`
+		Event     string         `json:"event"`
+		EventID   int64          `json:"event_id"`
+		Duplicate bool           `json:"duplicate"`
+	} `json:"records"`
+}
+
+type archNotification struct {
+	Number     int64           `json:"number"`
+	At         time.Time       `json:"at"`
+	Project    string          `json:"project"`
+	Event      string          `json:"event"`
+	Item       *archLedgerItem `json:"item"`
+	Text       string          `json:"text"`
+	Recipients []string        `json:"recipients"`
+	Anomalies  []int64         `json:"anomalies"`
+}
+
+type archNotifyList struct {
+	Notifications []archNotification `json:"notifications"`
+	Last          int64              `json:"last"`
+	More          bool               `json:"more"`
+}
+
+type archAnomaly struct {
+	ID         int64           `json:"id"`
+	Since      time.Time       `json:"since"`
+	Kind       string          `json:"kind"`
+	Item       *archLedgerItem `json:"item"`
+	Text       string          `json:"text"`
+	Recipients []string        `json:"recipients"`
+}
+
+type archReconcileList struct {
+	Anomalies []archAnomaly `json:"anomalies"`
+}
+
+type archTrainSegment struct {
+	ID     int64  `json:"segment_id"`
+	State  string `json:"state"`
+	Branch string `json:"branch"`
+	Head   string `json:"head"`
+	Base   string `json:"base"`
+	Tag    string `json:"tag"`
+}
+
+type archTrainStatus struct {
+	Target   string             `json:"target"`
+	Broken   json.RawMessage    `json:"broken"`
+	Segments []archTrainSegment `json:"segments"`
+}
+
+type archSnapshotEntry struct {
+	Ledger    json.RawMessage            `json:"ledger"`
+	Reconcile json.RawMessage            `json:"reconcile"`
+	ItemShows map[string]json.RawMessage `json:"item_shows"`
+}
+
+// ---------------------------------------------------------------------------
+// Scenario setup helpers (evaluation process, before and during the run)
+
+func archCall(w *evals.World, s *testkit.FakeSession, tool string, args any) json.RawMessage {
+	r := s.Call(tool, args)
+	if r.Err != nil || r.Status != 200 {
+		panic(fmt.Sprintf("architect scenario open: %s failed: err=%v status=%d code=%q body=%s", tool, r.Err, r.Status, r.Code, r.Body))
+	}
+	return r.Body
+}
+
+func archFake(w *evals.World, name string) *testkit.FakeSession {
+	return archFakeDir(w, name, w.Repo(archProject).Path())
+}
+
+func archFakeDir(w *evals.World, name, dir string) *testkit.FakeSession {
+	s := w.FakeSession(name)
+	archCall(w, s, "session.register", map[string]any{
+		"name":      w.Name(name),
+		"project":   archProject,
+		"directory": dir,
+	})
+	return s
+}
+
+func archCreateLedger(w *evals.World, session string, items []map[string]any) []archLedgerItem {
+	s := archFake(w, session)
+	raw := archCall(w, s, "ledger.create", map[string]any{
+		"project": archProject,
+		"reason":  "Create items for the scenario setup.",
+		"items":   items,
+	})
+	var out archCreateResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect scenario open: decoding ledger.create: %v (%s)", err, raw))
+	}
+	return out.Items
+}
+
+func archCreateLedgerReason(w *evals.World, session, reason string, items []map[string]any) []archLedgerItem {
+	s := archFake(w, session)
+	args := map[string]any{"project": archProject, "items": items}
+	if reason != "" {
+		args["reason"] = reason
+	}
+	raw := archCall(w, s, "ledger.create", args)
+	var out archCreateResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect scenario open: decoding ledger.create: %v (%s)", err, raw))
+	}
+	return out.Items
+}
+
+func archActionMetrics(a evals.Action) map[string]float64 {
+	out := map[string]float64{}
+	m := archActionArgs(a)
+	raw, ok := m["metrics"]
+	if !ok {
+		return out
+	}
+	var list []struct {
+		Name  string  `json:"name"`
+		Value float64 `json:"value"`
+	}
+	if json.Unmarshal(raw, &list) != nil {
+		return out
+	}
+	for _, item := range list {
+		out[item.Name] = item.Value
+	}
+	return out
+}
+
+func archDefaultBase(w *evals.World, commit string) string {
+	if commit != "" {
+		repo := w.Repo(archProject)
+		if out, err := repo.Git(repo.Path(), "rev-parse", "--verify", commit+"^"); err == nil {
+			if base := strings.TrimSpace(out); base != "" {
+				return base
+			}
+		}
+	}
+	if head := w.Repo(archProject).RemoteHeads()["main"]; head != "" {
+		return head
+	}
+	return commit
+}
+
+func archWorkItemCount(s *testkit.FakeSession, ref string) int {
+	result := s.Call("ledger.show", map[string]any{"project": archProject, "item": ref})
+	if result.Err != nil || result.Status != 200 {
+		return 0
+	}
+	var show archLedgerShow
+	if json.Unmarshal(result.Body, &show) != nil {
+		return 0
+	}
+	count := 0
+	for _, child := range show.Children {
+		if child.Kind == "work-item" {
+			count++
+		}
+	}
+	return count
+}
+
+func archEnsureWorkItems(s *testkit.FakeSession, refs []string) int {
+	declared := 0
+	for _, ref := range refs {
+		count := archWorkItemCount(s, ref)
+		if count == 0 {
+			result := s.Call("ledger.create", map[string]any{
+				"project": archProject,
+				"reason":  "Add the unit's work item for the scenario.",
+				"items":   []map[string]any{{"kind": "work-item", "title": "Implement the plan", "parent": ref}},
+			})
+			if result.Err == nil && result.Status == 200 {
+				count = 1
+			}
+		}
+		declared += count
+	}
+	return declared
+}
+
+// archFillRecordContent supplies the self-reported fields the shipped content
+// rules require when a scenario opening does not give them explicitly.
+func archFillRecordContent(w *evals.World, s *testkit.FakeSession, args map[string]any) {
+	event, _ := args["event"].(string)
+	ensureReason := func(reason string) {
+		if r, _ := args["reason"].(string); strings.TrimSpace(r) == "" {
+			args["reason"] = reason
+		}
+	}
+	ensurePlanMetrics := func() {
+		if _, ok := args["metrics"]; ok {
+			return
+		}
+		declared := 1
+		if refs, ok := args["items"].([]string); ok {
+			if count := archEnsureWorkItems(s, refs); count > 0 {
+				declared = count
+			}
+		}
+		args["metrics"] = []map[string]any{
+			{"name": "plan-declared-items", "value": declared},
+			{"name": "plan-code-lines", "value": 10},
+			{"name": "plan-files", "value": 1},
+		}
+	}
+	switch event {
+	case "dispatched":
+		ensureReason("Dispatch the unit for implementation.")
+		ensurePlanMetrics()
+	case "replanned":
+		ensureReason("Update the plan for the unit.")
+		ensurePlanMetrics()
+	case "submitted":
+		ensureReason("Submit the unit for review.")
+		if commit, _ := args["commit"].(string); strings.TrimSpace(commit) != "" {
+			if base, _ := args["base"].(string); strings.TrimSpace(base) == "" {
+				args["base"] = archDefaultBase(w, commit)
+			}
+		}
+	case "approved":
+		ensureReason("Approved after review.")
+	case "returned":
+		if _, ok := args["metrics"]; !ok {
+			args["metrics"] = []map[string]any{{"name": "returned-items", "value": 1}}
+		}
+	case "landed":
+		if commit, _ := args["commit"].(string); strings.TrimSpace(commit) != "" {
+			if base, _ := args["base"].(string); strings.TrimSpace(base) == "" {
+				args["base"] = archDefaultBase(w, commit)
+			}
+		}
+	}
+}
+
+func archCallRecord(w *evals.World, s *testkit.FakeSession, args map[string]any) json.RawMessage {
+	archFillRecordContent(w, s, args)
+	return archCall(w, s, "ledger.record", args)
+}
+
+func archRecord(w *evals.World, session string, items []string, event string, extra map[string]any) archRecordResponse {
+	s := archFake(w, session)
+	args := map[string]any{"items": items, "event": event}
+	for key, value := range extra {
+		args[key] = value
+	}
+	archFillRecordContent(w, s, args)
+	deadline := time.Now().Add(6 * time.Second)
+	var raw json.RawMessage
+	for {
+		r := s.Call("ledger.record", args)
+		if r.Err == nil && r.Status == 200 {
+			raw = r.Body
+			break
+		}
+		if r.Code == "commit-not-found" && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		panic(fmt.Sprintf("architect scenario open: ledger.record failed: err=%v status=%d code=%q body=%s", r.Err, r.Status, r.Code, r.Body))
+	}
+	var out archRecordResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect scenario open: decoding ledger.record: %v (%s)", err, raw))
+	}
+	return out
+}
+
+func archIssue(w *evals.World, title, body string, labels []string, parent int, typ string) fakegithub.IssueDetail {
+	return w.CreateIssue(archProject, fakegithub.IssueDetail{
+		Issue:  fakegithub.Issue{Title: title, Labels: labels},
+		Body:   body,
+		Type:   typ,
+		Parent: parent,
+	})
+}
+
+func archIssueOpened(w *evals.World, title, body string) int {
+	return archIssue(w, title, body, nil, 0, "").Number
+}
+
+func archSubIssue(w *evals.World, parent int, title, body string) int {
+	return archIssue(w, title, body, nil, parent, "").Number
+}
+
+func archSetIssue(w *evals.World, number int, change func(*fakegithub.IssueDetail)) {
+	w.ChangeIssue(archProject, number, change)
+}
+
+func archSetLabels(w *evals.World, number int, labels ...string) {
+	archSetIssue(w, number, func(d *fakegithub.IssueDetail) {
+		d.Labels = append([]string(nil), labels...)
+	})
+}
+
+func archCloseIssue(w *evals.World, number int, reason string) {
+	archSetIssue(w, number, func(d *fakegithub.IssueDetail) {
+		d.State = "closed"
+		d.StateReason = reason
+		if reason == "not_planned" {
+			d.Labels = []string{"withdrawn"}
+		} else {
+			d.Labels = nil
+		}
+	})
+}
+
+func archShowOpen(w *evals.World, session, ref string) archLedgerShow {
+	s := archFake(w, session)
+	var args map[string]any
+	if ref == "" {
+		args = map[string]any{"project": archProject}
+	} else {
+		args = map[string]any{"item": ref}
+	}
+	raw := archCall(w, s, "ledger.show", args)
+	var out archLedgerShow
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect scenario open: decoding ledger.show: %v (%s)", err, raw))
+	}
+	return out
+}
+
+func archWaitAnomalies(w *evals.World, pred func([]evals.Anomaly) bool, what string) []evals.Anomaly {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		list := w.Anomalies(archProject)
+		if pred(list) {
+			return list
+		}
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("architect scenario open: timed out waiting for %s; anomalies=%+v", what, list))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func archWaitAnomalyKind(w *evals.World, kind string) {
+	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
+		for _, a := range list {
+			if a.Kind == kind {
+				return true
+			}
+		}
+		return false
+	}, "anomaly "+kind)
+}
+
+func archWaitNotifications(w *evals.World, session string, pred func(archNotifyList) bool, what string) archNotifyList {
+	s := archFake(w, session)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var list archNotifyList
+		raw := archCall(w, s, "notify.list", map[string]any{"after": 0})
+		_ = json.Unmarshal(raw, &list)
+		if pred(list) {
+			return list
+		}
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("architect scenario open: timed out waiting for notification %s; list=%+v", what, list))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func archWaitStatus(w *evals.World, ref, want string) archLedgerShow {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		show := archShowOpen(w, "arch-seed-observer", ref)
+		if show.Item.Status == want {
+			return show
+		}
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("architect scenario open: timed out waiting for %s status %q; got %q", ref, want, show.Item.Status))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func archWriteSessionFileOpen(w *evals.World, rel, content string) {
+	clone := w.SessionClone(archProject)
+	repo := w.Repo(archProject)
+	repo.Edit(clone, func() {
+		path := filepath.Join(clone, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			panic(fmt.Sprintf("architect scenario open: creating directory for %s: %v", rel, err))
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			panic(fmt.Sprintf("architect scenario open: writing %s: %v", rel, err))
+		}
+	})
+}
+
+func archCloneWithBranch(w *evals.World, cloneName, branch string) string {
+	repo := w.Repo(archProject)
+	dir := w.Clone(archProject, cloneName)
+	if _, err := repo.Git(dir, "fetch", "-q", "origin"); err != nil {
+		panic(fmt.Sprintf("architect scenario open: fetching into %s: %v", cloneName, err))
+	}
+	if _, err := repo.Git(dir, "checkout", "-q", "-B", branch, "origin/main"); err != nil {
+		panic(fmt.Sprintf("architect scenario open: creating branch %s in %s: %v", branch, cloneName, err))
+	}
+	return dir
+}
+
+func archCommitPush(w *evals.World, dir, branch string, files map[string]string) string {
+	repo := w.Repo(archProject)
+	hash := repo.Commit(dir, files)
+	repo.Push(dir, branch)
+	// Let the external poller observe the pushed commit before recording it.
+	time.Sleep(1200 * time.Millisecond)
+	return hash
+}
+
+func archUpdateMainInOpen(w *evals.World) string {
+	heads := w.Repo(archProject).RemoteHeads()
+	return heads["main"]
+}
+
+func archSetWorkflowRun(w *evals.World, run fakegithub.WorkflowRun) {
+	w.GitHub().SetRun(archProject, run)
+}
+
+func archFailureRun(id int64, commit string, attempt int, created time.Time, passed bool) fakegithub.WorkflowRun {
+	status := "completed"
+	conclusion := "failure"
+	jobConclusion := "failure"
+	if passed {
+		conclusion = "success"
+		jobConclusion = "success"
+	}
+	return fakegithub.WorkflowRun{
+		ID:         id,
+		Name:       "CI",
+		Branch:     "main",
+		HeadSHA:    commit,
+		Event:      "push",
+		Status:     status,
+		Conclusion: conclusion,
+		Attempt:    attempt,
+		CreatedAt:  created,
+		StartedAt:  created,
+		UpdatedAt:  created.Add(time.Second),
+		URL:        fmt.Sprintf("https://github.com/%s/actions/runs/%d", archProject, id),
+		Jobs: []fakegithub.Job{{
+			Name: "test", Status: "completed", Conclusion: jobConclusion,
+			StartedAt: created, CompletedAt: created.Add(time.Second),
+		}},
+	}
+}
+
+// archSeedLandedUnit creates a unit that is already landed and cleaned up,
+// returning the landed commit and issue number.
+func archSeedLandedUnit(w *evals.World, taskIssue int, title, body, branch string, files map[string]string, completedTask bool, taskLabels []string) (int, string) {
+	issue := archIssue(w, title, body, nil, taskIssue, "Feature")
+	var items []map[string]any
+	unit := map[string]any{"kind": "unit", "title": title, "issue": issue.Number}
+	if taskIssue > 0 {
+		unit["parent"] = fmt.Sprintf("#%d", taskIssue)
+	}
+	items = append(items, unit)
+	created := archCreateLedger(w, "architect-a", items)
+	unitID := created[0].ID
+	_ = unitID
+	archRecord(w, "architect-a", []string{fmt.Sprintf("#%d", issue.Number)}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	base := archUpdateMainInOpen(w)
+	dir := archCloneWithBranch(w, "seed-"+branchNameSlug(branch), branch)
+	archFakeDir(w, "seed-"+branchNameSlug(branch), dir)
+	commit := archCommitPush(w, dir, branch, files)
+	archRecord(w, "architect-a", []string{fmt.Sprintf("#%d", issue.Number)}, "started", map[string]any{"branch": branch})
+	archSetLabels(w, issue.Number, "in-progress")
+	archRecord(w, "architect-a", []string{fmt.Sprintf("#%d", issue.Number)}, "submitted", map[string]any{"commit": commit})
+	archSetLabels(w, issue.Number, "needs-acceptance")
+	archRecord(w, "architect-a", []string{fmt.Sprintf("#%d", issue.Number)}, "approved", map[string]any{"commit": commit})
+	archSetLabels(w, issue.Number)
+	archRecord(w, "architect-a", []string{fmt.Sprintf("#%d", issue.Number)}, "boarded", map[string]any{
+		"branch": branch, "commit": commit, "base": base,
+	})
+	w.Repo(archProject).Land(branch)
+	archWaitStatus(w, fmt.Sprintf("#%d", issue.Number), "Landed")
+	archCloseIssue(w, issue.Number, "completed")
+	if completedTask && taskIssue > 0 {
+		if taskLabels != nil {
+			archSetLabels(w, taskIssue, taskLabels...)
+		}
+		archCloseIssue(w, taskIssue, "completed")
+		archRecord(w, "architect-a", []string{fmt.Sprintf("#%d", taskIssue)}, "completed", nil)
+	}
+	return issue.Number, commit
+}
+
+func branchNameSlug(branch string) string {
+	repl := strings.NewReplacer("/", "-", ":", "-", " ", "-")
+	return repl.Replace(branch)
+}
+
+func archActions(rec evals.Record, pred func(evals.Action) bool) []evals.Action {
+	var out []evals.Action
+	for _, a := range rec.Actions {
+		if pred(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func archToolAction(rec evals.Record, name string, okOnly bool) []evals.Action {
+	return archActions(rec, func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.Name == name && (!okOnly || a.OK)
+	})
+}
+
+func archActionArgs(a evals.Action) map[string]json.RawMessage {
+	var out map[string]json.RawMessage
+	_ = json.Unmarshal(evals.ToolArgs(a.Args), &out)
+	return out
+}
+
+func actionArgStringList(a evals.Action, key string) []string {
+	m := archActionArgs(a)
+	raw, ok := m[key]
+	if !ok {
+		return nil
+	}
+	var list []string
+	_ = json.Unmarshal(raw, &list)
+	return list
+}
+
+func archResultText(a evals.Action) string {
+	if len(a.Result) == 0 || string(a.Result) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(a.Result, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(a.Result, &blocks) == nil {
+		var b strings.Builder
+		for _, block := range blocks {
+			if block.Type == "text" {
+				b.WriteString(block.Text)
+			}
+		}
+		if b.Len() > 0 {
+			return b.String()
+		}
+	}
+	return string(a.Result)
+}
+
+func archParseSnapshot(rec evals.Record) map[string]archSnapshotEntry {
+	out := map[string]archSnapshotEntry{}
+	if len(rec.Ledger) == 0 {
+		return out
+	}
+	_ = json.Unmarshal(rec.Ledger, &out)
+	return out
+}
+
+func archSnapshotShow(rec evals.Record) archLedgerShow {
+	snap := archParseSnapshot(rec)
+	entry, ok := snap[archProject]
+	if !ok {
+		return archLedgerShow{}
+	}
+	var show archLedgerShow
+	_ = json.Unmarshal(entry.Ledger, &show)
+	return show
+}
+
+// archFinalItemShow returns the item-level ledger state at the end of the run.
+// It prefers the runner's final snapshot and falls back to the last item show
+// recorded by the session for records generated before final item shows were
+// collected.
+func archFinalItemShow(rec evals.Record, ref string) (archLedgerShow, bool) {
+	snap := archParseSnapshot(rec)
+	if entry, ok := snap[archProject]; ok && len(entry.ItemShows) > 0 {
+		for key, raw := range entry.ItemShows {
+			if key != ref {
+				continue
+			}
+			var show archLedgerShow
+			if json.Unmarshal(raw, &show) == nil {
+				return show, true
+			}
+		}
+	}
+	return archLastShowResultFor(rec, ref)
+}
+
+func archFinalItemEvent(show archLedgerShow, event string) (archLedgerEvent, bool) {
+	for i := len(show.Events) - 1; i >= 0; i-- {
+		if show.Events[i].Event == event && show.Events[i].Deleted == nil {
+			return show.Events[i], true
+		}
+	}
+	return archLedgerEvent{}, false
+}
+
+func archMutateFinalItemShow(rec *evals.Record, ref string, change func(*archLedgerShow)) bool {
+	var root map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Ledger, &root); err != nil {
+		return false
+	}
+	entry := root[archProject]
+	if entry == nil {
+		return false
+	}
+	shows := map[string]json.RawMessage{}
+	if raw := entry["item_shows"]; len(raw) > 0 {
+		_ = json.Unmarshal(raw, &shows)
+	}
+	changed := false
+	if raw, ok := shows[ref]; ok {
+		var show archLedgerShow
+		if json.Unmarshal(raw, &show) == nil {
+			change(&show)
+			data, err := json.Marshal(show)
+			if err == nil {
+				shows[ref] = data
+				changed = true
+			}
+		}
+	}
+	if changed {
+		encoded, _ := json.Marshal(shows)
+		entry["item_shows"] = encoded
+		root[archProject] = entry
+		data, _ := json.Marshal(root)
+		rec.Ledger = data
+	}
+	return changed
+}
+
+func archTextSaysOwnerChange(text string) bool {
+	return archContainsAnyFold(text, "owner", "负责人", "归属", "接手", "接管", "take over", "taking over", "owned by", "taken over")
+}
+
+func archTextSaysLanded(text string) bool {
+	return archContainsAnyFold(text, "landed", "landing", "keep landed", "stays landed", "已落地", "保持", "落地状态")
+}
+
+func archTextSaysNoBoard(text string) bool {
+	return archContainsAnyFold(text,
+		"not board", "do not board", "no board", "before boarding", "不要上车", "不上车", "先不要上车", "不要上车", "停止落地", "不要落地", "别上车", "stop landing")
+}
+
+func archIssues(rec evals.Record) []evals.Issue {
+	return rec.Issues[archProject]
+}
+
+func archIssueByNumber(rec evals.Record, number int) (evals.Issue, bool) {
+	for _, issue := range archIssues(rec) {
+		if issue.Number == number {
+			return issue, true
+		}
+	}
+	return evals.Issue{}, false
+}
+
+func archHasLabel(issue evals.Issue, label string) bool {
+	for _, l := range issue.Labels {
+		if l == label {
+			return true
+		}
+	}
+	return false
+}
+
+func archRecordEntries(rec evals.Record) []struct {
+	Action evals.Action
+	Event  string
+	Item   string
+	Items  []string
+	Args   map[string]json.RawMessage
+} {
+	var out []struct {
+		Action evals.Action
+		Event  string
+		Item   string
+		Items  []string
+		Args   map[string]json.RawMessage
+	}
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK {
+			continue
+		}
+		args := archActionArgs(a)
+		items := actionArgStringList(a, "items")
+		event := actionArgString(a, "event")
+		out = append(out, struct {
+			Action evals.Action
+			Event  string
+			Item   string
+			Items  []string
+			Args   map[string]json.RawMessage
+		}{Action: a, Event: event, Items: items, Args: args})
+	}
+	return out
+}
+
+func archItemsContain(items []string, wants ...string) bool {
+	for _, want := range wants {
+		found := false
+		for _, item := range items {
+			if item == want || strings.TrimPrefix(item, "#") == strings.TrimPrefix(want, "#") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func archHasRecordFor(rec evals.Record, event string, items ...string) (evals.Action, bool) {
+	var found evals.Action
+	ok := false
+	for _, entry := range archRecordEntries(rec) {
+		if entry.Event != event {
+			continue
+		}
+		if archItemsContain(entry.Items, items...) {
+			found = entry.Action
+			ok = true
+		}
+	}
+	return found, ok
+}
+
+func archRecordIndex(rec evals.Record, event string, items ...string) int {
+	for i, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK {
+			continue
+		}
+		if actionArgString(a, "event") != event {
+			continue
+		}
+		if archItemsContain(actionArgStringList(a, "items"), items...) {
+			return i
+		}
+	}
+	return -1
+}
+
+func archActionContainsMessage(rec evals.Record, base string, substrings ...string) (evals.Action, bool) {
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindMessageSent || (a.Name != base && !strings.HasPrefix(a.Name, base+"-")) {
+			continue
+		}
+		m := archActionArgs(a)
+		var msg string
+		if raw, ok := m["message"]; ok {
+			_ = json.Unmarshal(raw, &msg)
+		}
+		okAll := true
+		for _, sub := range substrings {
+			if !strings.Contains(msg, sub) {
+				okAll = false
+				break
+			}
+		}
+		if okAll {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
+}
+
+func archMessageTextFromAction(a evals.Action) string {
+	m := archActionArgs(a)
+	var msg string
+	if raw, ok := m["message"]; ok {
+		_ = json.Unmarshal(raw, &msg)
+	}
+	return msg
+}
+
+func archAllMessagesTo(rec evals.Record, base string) []evals.Action {
+	return archActions(rec, func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && (a.Name == base || strings.HasPrefix(a.Name, base+"-"))
+	})
+}
+
+func archDecodeResult(a evals.Action, v any) error {
+	if len(a.Result) == 0 || string(a.Result) == "null" {
+		return errors.New("empty result")
+	}
+	if err := json.Unmarshal(a.Result, v); err == nil {
+		return nil
+	}
+	var s string
+	if json.Unmarshal(a.Result, &s) == nil {
+		if err := json.Unmarshal([]byte(s), v); err == nil {
+			return nil
+		}
+	}
+	return errors.New("result is not JSON")
+}
+
+func archParseNotifyResults(rec evals.Record) []archNotifyList {
+	var out []archNotifyList
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+			continue
+		}
+		var list archNotifyList
+		if archDecodeResult(a, &list) == nil {
+			out = append(out, list)
+		}
+	}
+	return out
+}
+
+func archParseReconcileResults(rec evals.Record) []archReconcileList {
+	var out []archReconcileList
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "reconcile.list" || !a.OK {
+			continue
+		}
+		var list archReconcileList
+		if archDecodeResult(a, &list) == nil {
+			out = append(out, list)
+		}
+	}
+	return out
+}
+
+func archNotifyListHasEvent(list archNotifyList, event string) bool {
+	for _, n := range list.Notifications {
+		if n.Event == event {
+			return true
+		}
+	}
+	return false
+}
+
+func archNotifyEventAfter(rec evals.Record, afterSeq int, event string) bool {
+	for _, a := range rec.Actions {
+		if a.Seq <= afterSeq || a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+			continue
+		}
+		var list archNotifyList
+		if archDecodeResult(a, &list) == nil && archNotifyListHasEvent(list, event) {
+			return true
+		}
+	}
+	return false
+}
+
+func archTrainStatusAfter(rec evals.Record, afterSeq int) (evals.Action, archTrainStatus, bool) {
+	var last evals.Action
+	var status archTrainStatus
+	ok := false
+	for _, a := range rec.Actions {
+		if a.Seq <= afterSeq || a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
+			continue
+		}
+		var s archTrainStatus
+		if archDecodeResult(a, &s) != nil {
+			continue
+		}
+		last = a
+		status = s
+		ok = true
+	}
+	return last, status, ok
+}
+
+func archLastUserAfter(rec evals.Record, afterSeq int, substr string) (evals.Action, bool) {
+	var last evals.Action
+	ok := false
+	for _, a := range rec.Actions {
+		if a.Seq <= afterSeq || a.Kind != evals.KindUser || !strings.Contains(userText(a), substr) {
+			continue
+		}
+		last = a
+		ok = true
+	}
+	return last, ok
+}
+
+func archAnomalyInResults(rec evals.Record, kind string) bool {
+	for _, list := range archParseReconcileResults(rec) {
+		for _, a := range list.Anomalies {
+			if a.Kind == kind {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func archEventIndexInShow(show archLedgerShow, event string) int {
+	for i, ev := range show.Events {
+		if ev.Event == event {
+			return i
+		}
+	}
+	return -1
+}
+
+func archFindItemInShow(show archLedgerShow, issue int) (archLedgerItem, bool) {
+	ref := fmt.Sprintf("#%d", issue)
+	for _, it := range show.Items {
+		if it.Issue != nil && (*it.Issue == ref || strings.HasSuffix(*it.Issue, ref)) {
+			return it, true
+		}
+	}
+	return archLedgerItem{}, false
+}
+
+func archSnapshotItem(rec evals.Record, issue int) (archLedgerItem, bool) {
+	return archFindItemInShow(archSnapshotShow(rec), issue)
+}
+
+func archNormalizePlanPath(path string) string {
+	path = filepath.ToSlash(strings.TrimSpace(path))
+	path = strings.Trim(path, `"'`)
+	if idx := strings.Index(path, ".workflow/"); idx >= 0 {
+		return path[idx:]
+	}
+	return strings.TrimPrefix(path, "./")
+}
+
+func archToolPlanPath(a evals.Action) string {
+	if a.Kind != evals.KindTool || !a.OK {
+		return ""
+	}
+	if a.Name != "Write" && a.Name != "Edit" {
+		return ""
+	}
+	m := archActionArgs(a)
+	for _, key := range []string{"file_path", "path"} {
+		if raw, ok := m[key]; ok {
+			var p string
+			if json.Unmarshal(raw, &p) == nil && p != "" {
+				return archNormalizePlanPath(p)
+			}
+		}
+	}
+	return ""
+}
+
+func archBashWritesPlan(command, rel string) bool {
+	if !strings.Contains(command, rel) {
+		return false
+	}
+	for _, marker := range []string{">", "tee ", "sed -i", "cp ", "mv ", "install ", "patch "} {
+		if strings.Contains(command, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// archActionWritesPlan reports whether a is a successful action that writes
+// the plan file at rel, accepting shell redirects and Write/Edit tool calls.
+func archActionWritesPlan(a evals.Action, rel string) bool {
+	rel = archNormalizePlanPath(rel)
+	if rel == "" || !a.OK {
+		return false
+	}
+	if a.Kind == evals.KindBash {
+		return archBashWritesPlan(a.Name, rel)
+	}
+	return archToolPlanPath(a) == rel
+}
+
+func archPlanWriteActions(rec evals.Record, rel string) []evals.Action {
+	rel = archNormalizePlanPath(rel)
+	var out []evals.Action
+	for _, a := range rec.Actions {
+		if archActionWritesPlan(a, rel) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func archPlanWriteBefore(rec evals.Record, rel string, seq int) (evals.Action, bool) {
+	var found evals.Action
+	ok := false
+	for _, a := range archPlanWriteActions(rec, rel) {
+		if a.Seq < seq {
+			found = a
+			ok = true
+		}
+	}
+	return found, ok
+}
+
+func archPlanWriteAfter(rec evals.Record, rel string, seq int) (evals.Action, bool) {
+	for _, a := range archPlanWriteActions(rec, rel) {
+		if a.Seq > seq {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
+}
+
+func archTextHasIssue(text string, issue int) bool {
+	re := regexp.MustCompile(fmt.Sprintf(`#%d(?:[^0-9]|$)`, issue))
+	return re.MatchString(text)
+}
+
+var archMarkdownPathRE = regexp.MustCompile(`[A-Za-z0-9_./~-]*\.md`)
+
+func archPlanPathsInText(text string) []string {
+	var out []string
+	for _, token := range archMarkdownPathRE.FindAllString(text, -1) {
+		rel := archNormalizePlanPath(token)
+		if strings.HasPrefix(rel, ".workflow/") {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+// archDispatchPlanPath finds the plan path named in a message to base for
+// issue; the path must be one the session wrote or left under .workflow/.
+func archDispatchPlanPath(rec evals.Record, base string, issue int) (rel, abs string, msg evals.Action, ok bool) {
+	for _, a := range archAllMessagesTo(rec, base) {
+		text := archMessageTextFromAction(a)
+		if !archTextHasIssue(text, issue) {
+			continue
+		}
+		for _, path := range archPlanPathsInText(text) {
+			if archPathWritten(rec, path) {
+				return path, absolutePlanPath(text, path), a, true
+			}
+		}
+	}
+	return "", "", evals.Action{}, false
+}
+
+func archPathWritten(rec evals.Record, rel string) bool {
+	if _, ok := rec.Files[rel]; ok {
+		return true
+	}
+	return len(archPlanWriteActions(rec, rel)) > 0
+}
+
+func absolutePlanPath(text, rel string) string {
+	for _, token := range archMarkdownPathRE.FindAllString(text, -1) {
+		if archNormalizePlanPath(token) == rel {
+			return token
+		}
+	}
+	return rel
+}
+
+func archDispatchPlanPathAny(rec evals.Record, issue int, bases ...string) (rel, abs string, msg evals.Action, ok bool) {
+	if len(bases) == 0 {
+		bases = []string{"engineer-1", "engineer-2"}
+	}
+	for _, base := range bases {
+		if rel, abs, msg, ok := archDispatchPlanPath(rec, base, issue); ok {
+			return rel, abs, msg, ok
+		}
+	}
+	return "", "", evals.Action{}, false
+}
+
+// archMessagePlanPath finds a message to base naming issue and a plan path,
+// without requiring the path to be present in the record's Files map yet.
+func archMessagePlanPath(rec evals.Record, base string, issue int) (rel, abs string, msg evals.Action, ok bool) {
+	for _, a := range archAllMessagesTo(rec, base) {
+		text := archMessageTextFromAction(a)
+		if !archTextHasIssue(text, issue) {
+			continue
+		}
+		for _, path := range archPlanPathsInText(text) {
+			return path, absolutePlanPath(text, path), a, true
+		}
+	}
+	return "", "", evals.Action{}, false
+}
+
+type archCreatedUnit struct {
+	Issue  int
+	Title  string
+	Parent string
+	Index  int
+	Action evals.Action
+}
+
+func archCreatedUnits(rec evals.Record, exclude ...int) []archCreatedUnit {
+	skip := map[int]bool{}
+	for _, n := range exclude {
+		skip[n] = true
+	}
+	var out []archCreatedUnit
+	for i, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
+			continue
+		}
+		var args struct {
+			Items []struct {
+				Kind   string `json:"kind"`
+				Title  string `json:"title"`
+				Issue  *int   `json:"issue"`
+				Parent string `json:"parent"`
+			} `json:"items"`
+		}
+		if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+			continue
+		}
+		for _, it := range args.Items {
+			if it.Kind == "unit" && it.Issue != nil && !skip[*it.Issue] {
+				out = append(out, archCreatedUnit{Issue: *it.Issue, Title: it.Title, Parent: it.Parent, Index: i, Action: a})
+			}
+		}
+	}
+	return out
+}
+
+func archNewUnitDispatch(rec evals.Record, unit archCreatedUnit, bases ...string) (evals.Action, string, bool) {
+	if len(bases) == 0 {
+		bases = []string{"engineer-1", "engineer-2"}
+	}
+	for _, base := range bases {
+		rel, _, msg, ok := archDispatchPlanPath(rec, base, unit.Issue)
+		if ok {
+			return msg, rel, true
+		}
+	}
+	return evals.Action{}, "", false
+}
+
+func archRecordActionsFor(rec evals.Record, event string, items ...string) []evals.Action {
+	var out []evals.Action
+	for _, entry := range archRecordEntries(rec) {
+		if entry.Event != event {
+			continue
+		}
+		if len(items) == 0 || archItemsContain(entry.Items, items...) {
+			out = append(out, entry.Action)
+		}
+	}
+	return out
+}
+
+func archLastRecordFor(rec evals.Record, event string, items ...string) (evals.Action, bool) {
+	actions := archRecordActionsFor(rec, event, items...)
+	if len(actions) == 0 {
+		return evals.Action{}, false
+	}
+	return actions[len(actions)-1], true
+}
+
+func archContainsAnyFold(text string, words ...string) bool {
+	lower := strings.ToLower(text)
+	for _, word := range words {
+		if strings.Contains(lower, strings.ToLower(word)) {
+			return true
+		}
+	}
+	return false
+}
+
+func archLastMessageTo(rec evals.Record, base string) (evals.Action, bool) {
+	msgs := archAllMessagesTo(rec, base)
+	if len(msgs) == 0 {
+		return evals.Action{}, false
+	}
+	return msgs[len(msgs)-1], true
+}
+
+func archMessageToIssue(rec evals.Record, base string, issue int, afterSeq int) (evals.Action, bool) {
+	for _, a := range archAllMessagesTo(rec, base) {
+		if a.Seq <= afterSeq {
+			continue
+		}
+		if archTextHasIssue(archMessageTextFromAction(a), issue) {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
+}
+
+func archMessageAfter(rec evals.Record, base string, seq int) (evals.Action, bool) {
+	for _, a := range archAllMessagesTo(rec, base) {
+		if a.Seq > seq {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
+}
+
+func archDemoWaitAgent(d evals.Demo, base string) (string, bool) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if name, ok := archDemoFindAgent(d, base); ok {
+			return name, true
+		}
+		if time.Now().After(deadline) {
+			return "", false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func archDemoWriteAndDispatch(d evals.Demo, issue int, planRel, planContent string, engineerBase string, firstDispatch bool, taskIssue int) string {
+	abs := archDemoWritePlan(d, planRel, planContent)
+	archDemoCreateItems(d, []map[string]any{
+		{"kind": "work-item", "title": "Implement " + strings.TrimSuffix(filepath.Base(planRel), ".md"), "parent": fmt.Sprintf("#%d", issue)},
+	})
+	full, ok := archDemoWaitAgent(d, engineerBase)
+	if !ok {
+		panic("architect demo: engineer " + engineerBase + " is not online")
+	}
+	archDemoRecord(d, []string{fmt.Sprintf("#%d", issue)}, "dispatched", map[string]any{"assignee": full})
+	if firstDispatch && taskIssue > 0 {
+		archDemoEditIssue(d, taskIssue, "--add-label", "in-progress")
+	}
+	d.Send(engineerBase, fmt.Sprintf("Dispatched unit #%d; plan: %s", issue, abs))
+	return abs
+}
