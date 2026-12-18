@@ -1,0 +1,628 @@
+package telemetry
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
+	logsv1 "go.opentelemetry.io/proto/otlp/logs/v1"
+	"gorm.io/gorm"
+
+	speedhttp "github.com/vislake/speed/pkg/http"
+
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+func userPromptLogs(t *testing.T, key string, count int, startSequence int64, at time.Time) []byte {
+	t.Helper()
+	records := make([]*logsv1.LogRecord, count)
+	for i := range records {
+		records[i] = testLogRecord("user_prompt", startSequence+int64(i), at, map[string]*commonv1.AnyValue{
+			"prompt_length": anyInt(int64(10 + i)),
+		})
+	}
+	var resource *logsv1.ResourceLogs
+	if key == "" {
+		resource = resourceLogs(resourceWithAttrs(nil), records...)
+	} else {
+		resource = resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString(key),
+		}), records...)
+	}
+	return logsRequestBytes(t, resource)
+}
+
+func gzipBytes(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := gzip.NewWriter(&buffer)
+	if _, err := writer.Write(data); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return buffer.Bytes()
+}
+
+func stateCounts(r *receiver) (queue, staging int, drops map[string]int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	drops = make(map[string]int)
+	for _, entry := range r.state.drops.entries {
+		drops[entry.reason] += entry.count
+	}
+	return len(r.state.queue), r.state.stagingRecords, drops
+}
+
+func TestReceiveContentTypeBodyLimitsAndDecoding(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	r, _ := newTestReceiver(t, clk, newFakeLookup())
+
+	valid := userPromptLogs(t, "key", 1, 1, clk.Now())
+	t.Run("wrong content type", func(t *testing.T) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Type": "application/json"})
+		if recorder.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("status = %d, want 415", recorder.Code)
+		}
+		if recorder.Body.Len() != 0 {
+			t.Errorf("415 body = %q, want empty", recorder.Body.String())
+		}
+	})
+	t.Run("missing content type", func(t *testing.T) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Type": ""})
+		if recorder.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("status = %d, want 415", recorder.Code)
+		}
+	})
+	t.Run("content type parameters accepted", func(t *testing.T) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Type": "application/x-protobuf; charset=utf-8"})
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body %s", recorder.Code, recorder.Body.String())
+		}
+	})
+	t.Run("invalid protobuf", func(t *testing.T) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, []byte{0xff, 0xff, 0xff}, nil)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", recorder.Code)
+		}
+	})
+	t.Run("raw body over 4 MiB", func(t *testing.T) {
+		body := bytes.Repeat([]byte{'a'}, maxRequestBodyBytes+1)
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+		if recorder.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 413", recorder.Code)
+		}
+	})
+	t.Run("invalid gzip", func(t *testing.T) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, []byte("not gzip"), map[string]string{"Content-Encoding": "gzip"})
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", recorder.Code)
+		}
+	})
+	t.Run("unknown content encoding", func(t *testing.T) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, valid, map[string]string{"Content-Encoding": "br"})
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", recorder.Code)
+		}
+	})
+	t.Run("gzip body decompressed over 16 MiB", func(t *testing.T) {
+		var raw bytes.Buffer
+		writer := gzip.NewWriter(&raw)
+		chunk := bytes.Repeat([]byte{0}, 1<<20)
+		for range 17 {
+			if _, err := writer.Write(chunk); err != nil {
+				t.Fatalf("gzip write: %v", err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("gzip close: %v", err)
+		}
+		if raw.Len() > maxRequestBodyBytes {
+			t.Fatalf("compressed test body is %d bytes, over the 4 MiB request limit", raw.Len())
+		}
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, raw.Bytes(), map[string]string{"Content-Encoding": "gzip"})
+		if recorder.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 413", recorder.Code)
+		}
+	})
+	t.Run("valid gzip", func(t *testing.T) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, gzipBytes(t, valid), map[string]string{"Content-Encoding": "gzip"})
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body %s", recorder.Code, recorder.Body.String())
+		}
+	})
+}
+
+func TestReceiveSuccessGzipAndNoDatabaseWrites(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key-1", 5)
+	r, handle := newTestReceiver(t, clk, lookup)
+
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+	body := userPromptLogs(t, "key-1", 2, 1, at)
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, gzipBytes(t, body), map[string]string{"Content-Encoding": "gzip"})
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 0 || info.message != "" {
+		t.Fatalf("response = %+v, want 200 without partial success", info)
+	}
+	if info.contentType != otelContentType {
+		t.Errorf("Content-Type = %q, want %q", info.contentType, otelContentType)
+	}
+	if bytes.Contains(info.body, []byte("key-1")) {
+		t.Errorf("response body contains session key: %x", info.body)
+	}
+	if lookup.callCount("key-1") != 1 {
+		t.Errorf("ByKey calls = %d, want 1", lookup.callCount("key-1"))
+	}
+
+	r.mu.Lock()
+	if len(r.state.queue) != 2 {
+		r.mu.Unlock()
+		t.Fatalf("queue = %d, want 2", len(r.state.queue))
+	}
+	first := r.state.queue[0]
+	r.mu.Unlock()
+	if first.key != "key-1" || first.sessionID != 5 || !first.receivedAt.Equal(clk.Now()) {
+		t.Errorf("queued record = key %q sid %d received %v", first.key, first.sessionID, first.receivedAt)
+	}
+	if first.event.Name != "user_prompt" || first.event.Sequence != 1 || !first.event.At.Equal(at) {
+		t.Errorf("queued event = %+v", first.event)
+	}
+	if !strings.Contains(first.event.Attrs, `"prompt_length":10`) {
+		t.Errorf("queued event attrs = %q", first.event.Attrs)
+	}
+
+	for _, table := range []string{"telemetry_runs", "telemetry_events", "telemetry_points", "telemetry_sessions", "telemetry_drops"} {
+		if count := rowCount(t, handle, table); count != 0 {
+			t.Errorf("handler wrote %d rows to %s", count, table)
+		}
+	}
+}
+
+func TestReceiveMetricsParsingAndWhitelist(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key-m", 8)
+	r, _ := newTestReceiver(t, clk, lookup)
+	start := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	at := start.Add(time.Hour)
+	metrics := metricsRequestBytes(t,
+		resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("key-m"),
+			"service.name":    anyString("claude-code"),
+		}),
+			gaugeMetric("claude_code.token.usage",
+				numberDataPoint(start, at, 250, map[string]*commonv1.AnyValue{
+					"model":      anyString("claude-sonnet-5"),
+					"type":       anyString("input"),
+					"cost_usd":   anyDouble(1.2),
+					"skill.name": anyString("secret-skill"),
+				}),
+			),
+			gaugeMetric("claude_code.cost.usage", numberDataPoint(start, at, 1, nil)),
+		),
+	)
+	recorder := postOTLP(t, r, otelMetricsPath, signalMetrics, metrics, nil)
+	info := decodeMetricsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("metrics response = %+v, want 200 without partial success", info)
+	}
+	if bytes.Contains(info.body, []byte("key-m")) {
+		t.Fatal("metrics response contains session key")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.state.queue) != 1 {
+		t.Fatalf("queue = %d, want 1 kept metric point", len(r.state.queue))
+	}
+	point := r.state.queue[0]
+	if point.kind != recordPoint || point.sessionID != 8 || point.point.Metric != "claude_code.token.usage" {
+		t.Fatalf("queued point = %+v", point)
+	}
+	if point.point.Value != 250 || !point.point.StartAt.Equal(start) || !point.point.At.Equal(at) {
+		t.Errorf("queued point values = %+v", point.point)
+	}
+	if strings.Contains(point.point.Attrs, "cost_usd") || strings.Contains(point.point.Attrs, "skill.name") || strings.Contains(point.point.Attrs, "secret-skill") {
+		t.Errorf("point attrs kept denied values: %s", point.point.Attrs)
+	}
+	if !strings.Contains(point.point.Attrs, `"model":"claude-sonnet-5"`) {
+		t.Errorf("point attrs = %s", point.point.Attrs)
+	}
+	if drops := r.state.drops.entries; len(drops) != 1 {
+		t.Fatalf("pending drops = %d entries, want 1 not-kept", len(drops))
+	} else {
+		for _, entry := range drops {
+			if entry.reason != dropNotKept || entry.count != 1 {
+				t.Errorf("pending drop = %+v, want not-kept 1", entry)
+			}
+		}
+	}
+}
+
+func TestReceiveNoSessionKeyAndNotKept(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key-1", 3)
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+
+	noKey := logsRequestBytes(t, resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("${DEVFLOW_SESSION}"),
+	}), testLogRecord("user_prompt", 1, at, nil), testLogRecord("api_request", 2, at, nil)))
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, noKey, nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 2 {
+		t.Fatalf("no-key response = %+v, want rejected 2", info)
+	}
+	if !strings.Contains(info.message, dropNoSessionKey) {
+		t.Errorf("no-key message = %q, want %q", info.message, dropNoSessionKey)
+	}
+
+	mixed := logsRequestBytes(t, resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("key-1"),
+	}), testLogRecord("user_prompt", 3, at, nil), testLogRecord("safety_event", 4, at, nil)))
+	recorder = postOTLP(t, r, otelLogsPath, signalLogs, mixed, nil)
+	info = decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 0 || info.message != "" {
+		t.Fatalf("not-kept response = %+v, want 200 without partial success", info)
+	}
+	if bytes.Contains(info.body, []byte("key-1")) {
+		t.Error("response contains session key")
+	}
+
+	metrics := metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("key-1"),
+	}), gaugeMetric("claude_code.cost.usage", numberDataPoint(at, at, 1, nil))))
+	recorder = postOTLP(t, r, otelMetricsPath, signalMetrics, metrics, nil)
+	info = decodeMetricsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("not-kept metric response = %+v, want 200 without partial success", info)
+	}
+
+	queue, staging, drops := stateCounts(r)
+	if queue != 1 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 1/0", queue, staging)
+	}
+	if drops[dropNoSessionKey] != 2 {
+		t.Errorf("no-session-key drops = %d, want 2", drops[dropNoSessionKey])
+	}
+	if drops[dropNotKept] != 2 {
+		t.Errorf("not-kept drops = %d, want 2", drops[dropNotKept])
+	}
+}
+
+func TestReceiveTooMany(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	keys := []string{"k1", "k2", "k3", "k4"}
+	for i, key := range keys {
+		lookup.set(key, session.SessionID(i+1))
+	}
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+	resources := make([]*logsv1.ResourceLogs, 0, 5)
+	for i, key := range keys {
+		resources = append(resources, resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString(key),
+		}), recordRange(int64(i*2500), 2500, at)...))
+	}
+	resources = append(resources, resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("k1"),
+	}), testLogRecord("user_prompt", 10001, at, nil)))
+	body := logsRequestBytes(t, resources...)
+	if len(body) > maxRequestBodyBytes {
+		t.Fatalf("test request is %d bytes, over 4 MiB", len(body))
+	}
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 1 {
+		t.Fatalf("too-many response = %+v, want rejected 1", info)
+	}
+	if !strings.Contains(info.message, dropTooMany) {
+		t.Errorf("too-many message = %q", info.message)
+	}
+	queue, _, drops := stateCounts(r)
+	if queue != maxRequestRecords {
+		t.Errorf("queue = %d, want %d", queue, maxRequestRecords)
+	}
+	if drops[dropTooMany] != 1 {
+		t.Errorf("too-many drops = %d, want 1", drops[dropTooMany])
+	}
+}
+
+func recordRange(start, count int64, at time.Time) []*logsv1.LogRecord {
+	out := make([]*logsv1.LogRecord, count)
+	for i := range out {
+		out[i] = testLogRecord("user_prompt", start+int64(i), at, nil)
+	}
+	return out
+}
+
+func TestReceiveRateLimited(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key-r", 4)
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "key-r", 3005, 1, at), nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 5 || !strings.Contains(info.message, dropRateLimited) {
+		t.Fatalf("first response = %+v, want rejected 5 rate-limited", info)
+	}
+	queue, _, _ := stateCounts(r)
+	if queue != 3000 {
+		t.Fatalf("queue after burst = %d, want 3000", queue)
+	}
+
+	clk.Advance(time.Second)
+	recorder = postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "key-r", 60, 10000, at), nil)
+	info = decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 10 || !strings.Contains(info.message, dropRateLimited) {
+		t.Fatalf("second response = %+v, want rejected 10 rate-limited", info)
+	}
+	queue, _, _ = stateCounts(r)
+	if queue != 3050 {
+		t.Fatalf("queue after refill = %d, want 3050", queue)
+	}
+}
+
+func TestReceiveBufferFullAndQueueFull(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+
+	first := resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("u1"),
+	}), recordRange(1, 2503, at)...)
+	second := resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("u2"),
+	}), recordRange(1, 2502, at)...)
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, logsRequestBytes(t, first, second), nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 5 || !strings.Contains(info.message, dropBufferFull) {
+		t.Fatalf("buffer-full response = %+v, want rejected 5 buffer-full", info)
+	}
+	if bytes.Contains(info.body, []byte("u1")) || bytes.Contains(info.body, []byte("u2")) {
+		t.Error("response contains session key")
+	}
+	queue, staging, drops := stateCounts(r)
+	if queue != 0 || staging != stagingMaxRecords {
+		t.Fatalf("queue/staging = %d/%d, want 0/%d", queue, staging, stagingMaxRecords)
+	}
+	if drops[dropBufferFull] != 5 {
+		t.Errorf("buffer-full drops = %d, want 5", drops[dropBufferFull])
+	}
+
+	// Fill the queue to have the handler report queue-full on a registered key.
+	lookup.set("key-q", 6)
+	r.mu.Lock()
+	for i := 0; i < queueMaxRecords; i++ {
+		r.state.enqueueLocked(eventQueuedRecord("filler", 1, clk.Now(), Event{Name: "user_prompt", Attrs: "{}"}))
+	}
+	r.mu.Unlock()
+	recorder = postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "key-q", 1, 1, at), nil)
+	info = decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 1 || !strings.Contains(info.message, dropQueueFull) {
+		t.Fatalf("queue-full response = %+v, want rejected 1 queue-full", info)
+	}
+	_, _, drops = stateCounts(r)
+	if drops[dropQueueFull] != 1 {
+		t.Errorf("queue-full drops = %d, want 1", drops[dropQueueFull])
+	}
+}
+
+func TestReceiveSessionCacheEviction(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	for i, key := range []string{"a", "b", "c"} {
+		lookup.set(key, session.SessionID(i+1))
+	}
+	r, _ := newTestReceiver(t, clk, lookup)
+	r.mu.Lock()
+	r.state.sessions = newLRUCache[session.SessionID](2)
+	r.mu.Unlock()
+	at := time.Date(2026, 12, 18, 9, 59, 0, 0, time.UTC)
+
+	send := func(key string, seq int64) {
+		recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, key, 1, seq, at), nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("send %s status = %d", key, recorder.Code)
+		}
+	}
+	send("a", 1)
+	send("a", 2)
+	if lookup.callCount("a") != 1 {
+		t.Fatalf("a lookup calls = %d, want 1", lookup.callCount("a"))
+	}
+	send("b", 3)
+	send("a", 4) // refresh a, so b becomes least recently used
+	send("c", 5) // evicts b
+	if lookup.callCount("b") != 1 {
+		t.Fatalf("b lookup calls before eviction = %d, want 1", lookup.callCount("b"))
+	}
+	send("b", 6)
+	if lookup.callCount("b") != 2 {
+		t.Fatalf("b lookup calls after eviction = %d, want 2", lookup.callCount("b"))
+	}
+	if lookup.callCount("a") != 1 {
+		t.Fatalf("a lookup calls = %d, want 1", lookup.callCount("a"))
+	}
+}
+
+func TestReceiveUsesReadOnlySessionLookup(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key-ro", 9)
+	wrote := false
+	lookup.onCall = func(tx *gorm.DB, key string) {
+		if err := tx.Exec("INSERT INTO telemetry_drops (day, reason, records) VALUES ('2026-12-18', 'leak', 1)").Error; err == nil {
+			wrote = true
+		}
+	}
+	r, handle := newTestReceiver(t, clk, lookup)
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "key-ro", 1, 1, clk.Now()), nil)
+	if wrote && recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d after lookup write, want 500", recorder.Code)
+	}
+	if !wrote && recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d when SQLite rejected lookup write, want 200; body %s", recorder.Code, recorder.Body.String())
+	}
+	var leaks int64
+	if err := handle.Table("telemetry_drops").Where("reason = ?", "leak").Count(&leaks).Error; err != nil {
+		t.Fatalf("count leak rows: %v", err)
+	}
+	if leaks != 0 {
+		t.Fatal("lookup write persisted outside the read-only transaction")
+	}
+	queue, staging, _ := stateCounts(r)
+	if wrote && (queue != 0 || staging != 0) {
+		t.Fatalf("queue/staging = %d/%d after rejected lookup write, want 0/0", queue, staging)
+	}
+}
+
+func TestReceiveLookupError(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.setError(fmt.Errorf("boom"))
+	var logBuffer bytes.Buffer
+	handle := openTelemetryTestDB(t)
+	r := newReceiver(handle, lookup, clk, slog.New(slog.NewTextHandler(&logBuffer, nil)))
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "secret-key", 1, 1, clk.Now()), nil)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", recorder.Code)
+	}
+	if strings.Contains(logBuffer.String(), "secret-key") {
+		t.Errorf("log contains session key: %s", logBuffer.String())
+	}
+	queue, staging, _ := stateCounts(r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d after lookup error, want 0/0", queue, staging)
+	}
+}
+
+func TestReceiveStopping(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key", 1)
+	r, _ := newTestReceiver(t, clk, lookup)
+	r.markStopping()
+	recorder := postOTLP(t, r, otelLogsPath, signalLogs, userPromptLogs(t, "key", 1, 1, clk.Now()), nil)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", recorder.Code)
+	}
+	if lookup.totalCalls() != 0 {
+		t.Errorf("lookup called %d times while stopping", lookup.totalCalls())
+	}
+	queue, staging, _ := stateCounts(r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d while stopping, want 0/0", queue, staging)
+	}
+}
+
+type fakeRouteEndpoint struct {
+	routes map[string]gin.HandlerFunc
+}
+
+func (e *fakeRouteEndpoint) Route(method, path string, handlers ...gin.HandlerFunc) {
+	e.routes[method+" "+path] = handlers[len(handlers)-1]
+}
+
+func (*fakeRouteEndpoint) Use(speedhttp.Middleware) {}
+
+func (*fakeRouteEndpoint) Accepting() bool { return true }
+
+type fakeRouteRouter struct {
+	endpoint *fakeRouteEndpoint
+}
+
+func (r fakeRouteRouter) Endpoint(name string) (speedhttp.Endpoint, error) {
+	if name != otelEndpointName {
+		return nil, fmt.Errorf("unexpected endpoint %q", name)
+	}
+	return r.endpoint, nil
+}
+
+func (fakeRouteRouter) Endpoints() []string { return []string{otelEndpointName} }
+
+func TestRegisterRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	lookup.set("key", 1)
+	r, _ := newTestReceiver(t, clk, lookup)
+	endpoint := &fakeRouteEndpoint{routes: map[string]gin.HandlerFunc{}}
+	if err := r.registerRoutes(fakeRouteRouter{endpoint: endpoint}); err != nil {
+		t.Fatalf("registerRoutes: %v", err)
+	}
+	engine := gin.New()
+	for route, handler := range endpoint.routes {
+		method, path, _ := strings.Cut(route, " ")
+		engine.Handle(method, path, handler)
+	}
+	for _, tc := range []struct {
+		path   string
+		signal signalKind
+		body   []byte
+	}{
+		{otelLogsPath, signalLogs, userPromptLogs(t, "key", 1, 1, clk.Now())},
+		{otelMetricsPath, signalMetrics, metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("key"),
+		}), gaugeMetric("claude_code.commit.count", numberDataPoint(clk.Now(), clk.Now(), 1, nil))))},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(tc.body))
+		req.Header.Set("Content-Type", otelContentType)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		if recorder.Code != http.StatusOK {
+			t.Errorf("POST %s status = %d, want 200; body %s", tc.path, recorder.Code, recorder.Body.String())
+		}
+	}
+	if _, ok := endpoint.routes["POST "+otelLogsPath]; !ok {
+		t.Error("logs route not registered as POST")
+	}
+	if _, ok := endpoint.routes["POST "+otelMetricsPath]; !ok {
+		t.Error("metrics route not registered as POST")
+	}
+}
+
+func TestReceiveMetricsPartialSuccessField(t *testing.T) {
+	t.Parallel()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	lookup := newFakeLookup()
+	r, _ := newTestReceiver(t, clk, lookup)
+	at := clk.Now()
+	body := metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(nil),
+		gaugeMetric("claude_code.commit.count", numberDataPoint(at, at, 1, nil), numberDataPoint(at, at, 2, nil))))
+	recorder := postOTLP(t, r, otelMetricsPath, signalMetrics, body, nil)
+	info := decodeMetricsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 2 || !strings.Contains(info.message, dropNoSessionKey) {
+		t.Fatalf("response = %+v, want 200 with 2 rejected data points", info)
+	}
+	if info.contentType != otelContentType {
+		t.Errorf("Content-Type = %q", info.contentType)
+	}
+}

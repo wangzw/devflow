@@ -1,0 +1,256 @@
+package telemetry
+
+import (
+	"bytes"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+
+	collectorlogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	collectormetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
+	logsv1 "go.opentelemetry.io/proto/otlp/logs/v1"
+	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
+	resourcev1 "go.opentelemetry.io/proto/otlp/resource/v1"
+	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+type fakeLookup struct {
+	mu       sync.Mutex
+	sessions map[string]session.SessionID
+	calls    map[string]int
+	err      error
+	onCall   func(tx *gorm.DB, key string)
+}
+
+func newFakeLookup() *fakeLookup {
+	return &fakeLookup{
+		sessions: make(map[string]session.SessionID),
+		calls:    make(map[string]int),
+	}
+}
+
+func (f *fakeLookup) set(key string, id session.SessionID) {
+	f.mu.Lock()
+	f.sessions[key] = id
+	f.mu.Unlock()
+}
+
+func (f *fakeLookup) setError(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+}
+
+func (f *fakeLookup) ByKey(tx *gorm.DB, key string) (session.SessionID, bool, error) {
+	f.mu.Lock()
+	f.calls[key]++
+	err := f.err
+	onCall := f.onCall
+	id, ok := f.sessions[key]
+	f.mu.Unlock()
+	if onCall != nil {
+		onCall(tx, key)
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return id, ok, nil
+}
+
+func (f *fakeLookup) callCount(key string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[key]
+}
+
+func (f *fakeLookup) totalCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, count := range f.calls {
+		total += count
+	}
+	return total
+}
+
+func newTestReceiver(t *testing.T, clk *testclock.Clock, lookup sessionLookup) (*receiver, *gorm.DB) {
+	t.Helper()
+	handle := openTelemetryTestDB(t)
+	return newReceiver(handle, lookup, clk, slog.New(slog.NewTextHandler(io.Discard, nil))), handle
+}
+
+func anyString(value string) *commonv1.AnyValue {
+	return &commonv1.AnyValue{Value: &commonv1.AnyValue_StringValue{StringValue: value}}
+}
+
+func anyInt(value int64) *commonv1.AnyValue {
+	return &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: value}}
+}
+
+func anyDouble(value float64) *commonv1.AnyValue {
+	return &commonv1.AnyValue{Value: &commonv1.AnyValue_DoubleValue{DoubleValue: value}}
+}
+
+func anyBool(value bool) *commonv1.AnyValue {
+	return &commonv1.AnyValue{Value: &commonv1.AnyValue_BoolValue{BoolValue: value}}
+}
+
+func keyValues(attrs map[string]*commonv1.AnyValue) []*commonv1.KeyValue {
+	keys := make([]string, 0, len(attrs))
+	for key := range attrs {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]*commonv1.KeyValue, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, &commonv1.KeyValue{Key: key, Value: attrs[key]})
+	}
+	return out
+}
+
+func resourceWithAttrs(attrs map[string]*commonv1.AnyValue) *resourcev1.Resource {
+	return &resourcev1.Resource{Attributes: keyValues(attrs)}
+}
+
+func testLogRecord(eventName string, sequence int64, at time.Time, attrs map[string]*commonv1.AnyValue) *logsv1.LogRecord {
+	all := map[string]*commonv1.AnyValue{
+		"event.name":      anyString(eventName),
+		"event.sequence":  anyInt(sequence),
+		"event.timestamp": anyString(at.UTC().Format(time.RFC3339Nano)),
+	}
+	for key, value := range attrs {
+		all[key] = value
+	}
+	return &logsv1.LogRecord{
+		TimeUnixNano: uint64(at.UTC().UnixNano()),
+		Attributes:   keyValues(all),
+	}
+}
+
+func resourceLogs(resource *resourcev1.Resource, records ...*logsv1.LogRecord) *logsv1.ResourceLogs {
+	return &logsv1.ResourceLogs{
+		Resource: resource,
+		ScopeLogs: []*logsv1.ScopeLogs{{
+			LogRecords: records,
+		}},
+	}
+}
+
+func logsRequestBytes(t *testing.T, resources ...*logsv1.ResourceLogs) []byte {
+	t.Helper()
+	data, err := proto.Marshal(&collectorlogs.ExportLogsServiceRequest{ResourceLogs: resources})
+	if err != nil {
+		t.Fatalf("marshal logs request: %v", err)
+	}
+	return data
+}
+
+func numberDataPoint(start, at time.Time, value float64, attrs map[string]*commonv1.AnyValue) *metricsv1.NumberDataPoint {
+	return &metricsv1.NumberDataPoint{
+		StartTimeUnixNano: uint64(start.UTC().UnixNano()),
+		TimeUnixNano:      uint64(at.UTC().UnixNano()),
+		Value:             &metricsv1.NumberDataPoint_AsDouble{AsDouble: value},
+		Attributes:        keyValues(attrs),
+	}
+}
+
+func gaugeMetric(name string, points ...*metricsv1.NumberDataPoint) *metricsv1.Metric {
+	return &metricsv1.Metric{
+		Name: name,
+		Data: &metricsv1.Metric_Gauge{Gauge: &metricsv1.Gauge{DataPoints: points}},
+	}
+}
+
+func resourceMetrics(resource *resourcev1.Resource, metrics ...*metricsv1.Metric) *metricsv1.ResourceMetrics {
+	return &metricsv1.ResourceMetrics{
+		Resource: resource,
+		ScopeMetrics: []*metricsv1.ScopeMetrics{{
+			Metrics: metrics,
+		}},
+	}
+}
+
+func metricsRequestBytes(t *testing.T, resources ...*metricsv1.ResourceMetrics) []byte {
+	t.Helper()
+	data, err := proto.Marshal(&collectormetrics.ExportMetricsServiceRequest{ResourceMetrics: resources})
+	if err != nil {
+		t.Fatalf("marshal metrics request: %v", err)
+	}
+	return data
+}
+
+func postOTLP(t *testing.T, r *receiver, path string, signal signalKind, body []byte, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	req.Header.Set("Content-Type", otelContentType)
+	for name, value := range headers {
+		if value == "" {
+			req.Header.Del(name)
+		} else {
+			req.Header.Set(name, value)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	r.serve(recorder, req, signal)
+	return recorder
+}
+
+type partialInfo struct {
+	status      int
+	rejected    int64
+	message     string
+	contentType string
+	body        []byte
+}
+
+func decodeMetricsPartial(t *testing.T, recorder *httptest.ResponseRecorder) partialInfo {
+	t.Helper()
+	info := partialInfo{
+		status:      recorder.Code,
+		contentType: recorder.Header().Get("Content-Type"),
+		body:        recorder.Body.Bytes(),
+	}
+	if recorder.Code != http.StatusOK {
+		return info
+	}
+	var response collectormetrics.ExportMetricsServiceResponse
+	if err := proto.Unmarshal(info.body, &response); err != nil {
+		t.Fatalf("unmarshal metrics response %x: %v", info.body, err)
+	}
+	if response.GetPartialSuccess() != nil {
+		info.rejected = response.GetPartialSuccess().GetRejectedDataPoints()
+		info.message = response.GetPartialSuccess().GetErrorMessage()
+	}
+	return info
+}
+
+func decodeLogsPartial(t *testing.T, recorder *httptest.ResponseRecorder) partialInfo {
+	t.Helper()
+	info := partialInfo{
+		status:      recorder.Code,
+		contentType: recorder.Header().Get("Content-Type"),
+		body:        recorder.Body.Bytes(),
+	}
+	if recorder.Code != http.StatusOK {
+		return info
+	}
+	var response collectorlogs.ExportLogsServiceResponse
+	if err := proto.Unmarshal(info.body, &response); err != nil {
+		t.Fatalf("unmarshal logs response %x: %v", info.body, err)
+	}
+	if response.GetPartialSuccess() != nil {
+		info.rejected = response.GetPartialSuccess().GetRejectedLogRecords()
+		info.message = response.GetPartialSuccess().GetErrorMessage()
+	}
+	return info
+}

@@ -1,0 +1,796 @@
+package telemetry
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+type batchObservation struct {
+	batch  Batch
+	result WriteResult
+	err    error
+}
+
+type recordingStore struct {
+	inner   batchStoreFunc
+	before  func(Batch)
+	mu      sync.Mutex
+	history []batchObservation
+	obsCh   chan batchObservation
+}
+
+func (s *recordingStore) store(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {
+	if s.before != nil {
+		s.before(batch)
+	}
+	result, err := s.inner(tx, batch, cached)
+	obs := batchObservation{batch: batch, result: result, err: err}
+	s.mu.Lock()
+	s.history = append(s.history, obs)
+	s.mu.Unlock()
+	s.obsCh <- obs
+	return result, err
+}
+
+func (s *recordingStore) next(t *testing.T) batchObservation {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case obs := <-s.obsCh:
+		return obs
+	case <-timer.C:
+		t.Fatal("timed out waiting for a writer batch")
+		return batchObservation{}
+	}
+}
+
+func (s *recordingStore) hasPending() bool {
+	select {
+	case obs := <-s.obsCh:
+		s.obsCh <- obs
+		return true
+	default:
+		return false
+	}
+}
+
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type writerEnv struct {
+	t         *testing.T
+	clk       *testclock.Clock
+	lookup    *fakeLookup
+	r         *receiver
+	w         *writer
+	db        *gorm.DB
+	store     *recordingStore
+	logBuffer *safeBuffer
+	waitCh    chan time.Duration
+	stopped   bool
+}
+
+func newWriterEnv(t *testing.T, start time.Time, retention time.Duration) *writerEnv {
+	t.Helper()
+	return newWriterEnvWithDB(t, start, retention, openTelemetryTestDB(t), true)
+}
+
+func newWriterEnvWithDB(t *testing.T, start time.Time, retention time.Duration, handle *gorm.DB, seedCleanup bool) *writerEnv {
+	t.Helper()
+	clk := testclock.New(start)
+	lookup := newFakeLookup()
+	logBuffer := &safeBuffer{}
+	logger := slog.New(slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	r := newReceiver(handle, lookup, clk, logger)
+	w := newWriter(r, retention)
+	store := &recordingStore{
+		inner: StoreBatch,
+		obsCh: make(chan batchObservation, 100),
+	}
+	w.store = store.store
+	if seedCleanup {
+		if err := handle.Exec(
+			`INSERT INTO telemetry_state (last_cleanup_at, last_retention) VALUES (?, ?)`,
+			start.UTC(), int64(retention/time.Second),
+		).Error; err != nil {
+			t.Fatalf("seed cleanup state: %v", err)
+		}
+	}
+	env := &writerEnv{
+		t:         t,
+		clk:       clk,
+		lookup:    lookup,
+		r:         r,
+		w:         w,
+		db:        handle,
+		store:     store,
+		logBuffer: logBuffer,
+		waitCh:    make(chan time.Duration, 100),
+	}
+	w.onWait = func(d time.Duration) {
+		env.waitCh <- d
+	}
+	t.Cleanup(func() {
+		if !env.stopped {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = env.w.Stop(ctx)
+		}
+	})
+	return env
+}
+
+func (e *writerEnv) start() {
+	e.t.Helper()
+	e.w.Start(context.Background())
+}
+
+func (e *writerEnv) waitForTimer(want time.Duration) {
+	e.t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case got := <-e.waitCh:
+			if got == want {
+				return
+			}
+		case <-timer.C:
+			e.t.Fatalf("timed out waiting for writer timer %s", want)
+		}
+	}
+}
+
+func (e *writerEnv) sendLogs(key string, count int, startSequence int64, at time.Time) partialInfo {
+	e.t.Helper()
+	body := userPromptLogs(e.t, key, count, startSequence, at)
+	recorder := postOTLP(e.t, e.r, otelLogsPath, signalLogs, body, nil)
+	return decodeLogsPartial(e.t, recorder)
+}
+
+func (e *writerEnv) sendRegisteredLogs(key string, id session.SessionID, count int, startSequence int64, at time.Time) partialInfo {
+	e.t.Helper()
+	e.lookup.set(key, id)
+	return e.sendLogs(key, count, startSequence, at)
+}
+
+func (e *writerEnv) stop() {
+	e.t.Helper()
+	if e.stopped {
+		return
+	}
+	e.stopped = true
+	done := make(chan error, 1)
+	go func() { done <- e.w.Stop(context.Background()) }()
+	realDeadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				e.t.Fatalf("writer Stop: %v", err)
+			}
+			return
+		default:
+		}
+		if e.clk.Waiters() > 0 {
+			e.clk.Advance(batchGap)
+		} else {
+			time.Sleep(time.Millisecond)
+		}
+		if time.Now().After(realDeadline) {
+			e.t.Fatal("writer did not stop within 5s real time")
+		}
+	}
+}
+
+func waitForCondition(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func dropsByReason(t *testing.T, handle *gorm.DB) map[string]int64 {
+	t.Helper()
+	out := make(map[string]int64)
+	for _, row := range readDrops(t, handle) {
+		out[row.Reason] += row.Records
+	}
+	return out
+}
+
+func TestWriterStagingAttributionAndStoreBatch(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+
+	if info := env.sendLogs("key-stage", 1, 1, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("logs response = %+v", info)
+	}
+	metricsBody := metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("key-stage"),
+	}), gaugeMetric("claude_code.commit.count", numberDataPoint(at, at, 1, nil))))
+	recorder := postOTLP(t, env.r, otelMetricsPath, signalMetrics, metricsBody, nil)
+	if info := decodeMetricsPartial(t, recorder); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("metrics response = %+v", info)
+	}
+	queue, staging, _ := stateCounts(env.r)
+	if queue != 0 || staging != 2 {
+		t.Fatalf("queue/staging before registration = %d/%d, want 0/2", queue, staging)
+	}
+
+	env.lookup.set("key-stage", 42)
+	env.clk.Advance(writerInterval)
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("write batch error: %v", obs.err)
+	}
+	if len(obs.batch.Events) != 1 || len(obs.batch.Points) != 1 {
+		t.Fatalf("batch events/points = %d/%d, want 1/1", len(obs.batch.Events), len(obs.batch.Points))
+	}
+	env.waitForTimer(batchGap) // gap timer armed after the transaction returned, so commit completed
+
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 42 {
+		t.Fatalf("runs = %+v, want one run for session 42", runs)
+	}
+	if !runs[0].FirstReceivedAt.Equal(base) || !runs[0].LastReceivedAt.Equal(base) {
+		t.Errorf("run received times = %v/%v, want original arrival %v", runs[0].FirstReceivedAt, runs[0].LastReceivedAt, base)
+	}
+	events := readEvents(t, env.db)
+	if len(events) != 1 || events[0].Name != "user_prompt" || events[0].Sequence != 1 {
+		t.Fatalf("events = %+v", events)
+	}
+	if !events[0].At.Equal(at) || !events[0].ReceivedAt.Equal(base) {
+		t.Errorf("event at/received_at = %v/%v, want %v/%v", events[0].At, events[0].ReceivedAt, at, base)
+	}
+	if !strings.Contains(events[0].Attrs, `"prompt_length":10`) || strings.Contains(events[0].Attrs, "prompt\"") {
+		t.Errorf("event attrs = %s", events[0].Attrs)
+	}
+	if points := readPoints(t, env.db); len(points) != 1 || points[0].Metric != "claude_code.commit.count" {
+		t.Fatalf("points = %+v", points)
+	}
+	daily := readDaily(t, env.db)
+	if len(daily) != 1 || daily[0].Prompts != 1 || daily[0].PromptLength != 10 || daily[0].Commits != 1 {
+		t.Fatalf("daily = %+v, want 1 prompt of length 10 and 1 commit", daily)
+	}
+	telemetrySessions := readSessions(t, env.db)
+	if len(telemetrySessions) != 1 || telemetrySessions[0].SessionID != 42 || !telemetrySessions[0].LastReceivedAt.Equal(base) {
+		t.Fatalf("telemetry_sessions = %+v", telemetrySessions)
+	}
+	queue, staging, _ = stateCounts(env.r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging after write = %d/%d", queue, staging)
+	}
+	env.stop()
+}
+
+func TestWriterExpiresUnregisteredStaging(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+	if info := env.sendLogs("ghost", 2, 1, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("response = %+v", info)
+	}
+	env.clk.Advance(writerInterval)
+	env.waitForTimer(writerInterval) // writer rechecked staging at +5s and re-armed the 5s timer
+	_, staging, drops := stateCounts(env.r)
+	if staging != 2 {
+		t.Fatalf("staging after 5s = %d, want 2", staging)
+	}
+	if len(drops) != 0 {
+		t.Fatalf("drops before expiry = %+v", drops)
+	}
+	if env.store.hasPending() {
+		t.Fatal("writer wrote a batch before staging expired")
+	}
+
+	env.clk.Advance(stagingTTL)
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("drop batch error: %v", obs.err)
+	}
+	if len(obs.batch.Events) != 0 || len(obs.batch.Points) != 0 {
+		t.Fatalf("expired staging wrote %d events, %d points", len(obs.batch.Events), len(obs.batch.Points))
+	}
+	env.waitForTimer(batchGap)
+	if got := dropsByReason(t, env.db)[dropUnregistered]; got != 2 {
+		t.Fatalf("unregistered drops = %d, want 2", got)
+	}
+	if len(readRuns(t, env.db)) != 0 || len(readEvents(t, env.db)) != 0 {
+		t.Fatal("expired staging created telemetry rows")
+	}
+	env.stop()
+}
+
+func TestWriterBatchSizeAndGap(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+	env.sendRegisteredLogs("key-batch", 11, 450, 1, at)
+
+	first := env.store.next(t)
+	if len(first.batch.Events) != batchMaxRecords {
+		t.Fatalf("first batch size = %d, want %d", len(first.batch.Events), batchMaxRecords)
+	}
+	env.waitForTimer(batchGap)
+	if env.store.hasPending() {
+		t.Fatal("second batch started before the 100ms gap")
+	}
+	env.clk.Advance(batchGap - time.Millisecond)
+	if env.store.hasPending() {
+		t.Fatal("second batch started before 100ms elapsed")
+	}
+	env.clk.Advance(time.Millisecond)
+	second := env.store.next(t)
+	if len(second.batch.Events) != batchMaxRecords {
+		t.Fatalf("second batch size = %d, want %d", len(second.batch.Events), batchMaxRecords)
+	}
+	env.waitForTimer(batchGap)
+	env.clk.Advance(batchGap)
+	env.waitForTimer(writerInterval) // 5s timer for the remaining 50 records
+	if env.store.hasPending() {
+		t.Fatal("third batch started before the 5s wake")
+	}
+	env.clk.Advance(writerInterval)
+	third := env.store.next(t)
+	if len(third.batch.Events) != 50 {
+		t.Fatalf("third batch size = %d, want 50", len(third.batch.Events))
+	}
+	env.waitForTimer(batchGap)
+	if events := readEvents(t, env.db); len(events) != 450 {
+		t.Fatalf("stored events = %d, want 450", len(events))
+	}
+	env.stop()
+}
+
+func TestAdjustBatchLimitSlowHalvingAndRecovery(t *testing.T) {
+	t.Parallel()
+	w := &writer{batchLimit: batchMaxRecords}
+	w.adjustBatchLimit(batchSlowThreshold)
+	if w.batchLimit != batchMaxRecords || w.fastRounds != 1 {
+		t.Fatalf("exactly 50ms: limit %d fast %d, want 200/1", w.batchLimit, w.fastRounds)
+	}
+	w.adjustBatchLimit(batchSlowThreshold + time.Millisecond)
+	if w.batchLimit != 100 || w.fastRounds != 0 {
+		t.Fatalf("slow first: limit %d fast %d, want 100/0", w.batchLimit, w.fastRounds)
+	}
+	for _, want := range []int{50, 25, 20, 20} {
+		w.adjustBatchLimit(batchSlowThreshold + time.Millisecond)
+		if w.batchLimit != want {
+			t.Fatalf("slow limit = %d, want %d", w.batchLimit, want)
+		}
+	}
+	for _, want := range []int{20, 20, 40, 40, 40, 80, 80, 80, 160, 160, 160, 200, 200, 200} {
+		w.adjustBatchLimit(0)
+		if w.batchLimit != want {
+			t.Fatalf("recovery limit = %d, want %d", w.batchLimit, want)
+		}
+	}
+}
+
+func TestWriterSlowBatchHalvesNextBatch(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	slow := false
+	env.store.before = func(batch Batch) {
+		if !slow && len(batch.Events) > 0 {
+			slow = true
+			env.clk.Advance(batchSlowThreshold + 10*time.Millisecond)
+		}
+	}
+	at := base.Add(-time.Minute)
+	env.sendRegisteredLogs("key-slow", 12, 450, 1, at)
+	first := env.store.next(t)
+	if len(first.batch.Events) != batchMaxRecords {
+		t.Fatalf("first batch size = %d, want %d", len(first.batch.Events), batchMaxRecords)
+	}
+	env.waitForTimer(batchGap)
+	env.clk.Advance(batchGap)
+	second := env.store.next(t)
+	if len(second.batch.Events) != 100 {
+		t.Fatalf("second batch after slow tx = %d, want 100", len(second.batch.Events))
+	}
+	env.waitForTimer(batchGap)
+	env.stop()
+}
+
+func TestWriterConcurrentRequestsCreateOneRun(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("shared", 77)
+	at := base.Add(-time.Minute)
+
+	const requests = 20
+	bodies := make([][]byte, requests)
+	for i := range bodies {
+		bodies[i] = userPromptLogs(t, "shared", 1, int64(i+1), at)
+	}
+	results := make([]*httptest.ResponseRecorder, requests)
+	var wg sync.WaitGroup
+	for i := range requests {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(bodies[index]))
+			req.Header.Set("Content-Type", otelContentType)
+			recorder := httptest.NewRecorder()
+			env.r.serve(recorder, req, signalLogs)
+			results[index] = recorder
+		}(i)
+	}
+	wg.Wait()
+	for i, recorder := range results {
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("request %d status = %d; body %s", i, recorder.Code, recorder.Body.String())
+		}
+	}
+	queue, staging, _ := stateCounts(env.r)
+	if queue != requests || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want %d/0", queue, staging, requests)
+	}
+	env.clk.Advance(writerInterval)
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("write error: %v", obs.err)
+	}
+	env.waitForTimer(batchGap)
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 77 {
+		t.Fatalf("runs = %+v, want one run for session 77", runs)
+	}
+	if events := readEvents(t, env.db); len(events) != requests {
+		t.Fatalf("stored events = %d, want %d", len(events), requests)
+	}
+	daily := readDaily(t, env.db)
+	if len(daily) != 1 || daily[0].Prompts != requests {
+		t.Fatalf("daily = %+v, want %d prompts", daily, requests)
+	}
+	env.stop()
+}
+
+func TestWriterWriteFailureCreatesNoRunAndRetriesCleanly(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	handle, fault := openTelemetryTestDBWithFault(t)
+	env := newWriterEnvWithDB(t, base, DefaultRetention, handle, true)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("kept-key", 55)
+	at := base.Add(-time.Minute)
+	env.sendLogs("kept-key", 1, 1, at)
+
+	fault.Arm(1)
+	env.clk.Advance(writerInterval)
+	failed := env.store.next(t)
+	if failed.err == nil {
+		t.Fatal("first batch succeeded while the first write statement was faulted")
+	}
+	env.waitForTimer(batchGap)
+	if !fault.Fired() {
+		t.Fatal("write fault did not fire")
+	}
+	if runs := readRuns(t, env.db); len(runs) != 0 {
+		t.Fatalf("failed batch left runs: %+v", runs)
+	}
+	if events := readEvents(t, env.db); len(events) != 0 {
+		t.Fatalf("failed batch left events: %+v", events)
+	}
+
+	env.clk.Advance(batchGap)
+	env.waitForTimer(writerInterval)
+	env.sendLogs("kept-key", 1, 2, at)
+	env.clk.Advance(writerInterval)
+	succeeded := env.store.next(t)
+	if succeeded.err != nil {
+		t.Fatalf("second batch failed: %v", succeeded.err)
+	}
+	env.waitForTimer(batchGap)
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 55 {
+		t.Fatalf("runs after retry = %+v, want one run for session 55", runs)
+	}
+	events := readEvents(t, env.db)
+	if len(events) != 1 || events[0].Sequence != 2 {
+		t.Fatalf("events after retry = %+v, want only sequence 2", events)
+	}
+	if got := dropsByReason(t, env.db)[dropWriteFailed]; got != 1 {
+		t.Fatalf("write-failed drops = %d, want 1", got)
+	}
+	env.stop()
+	logs := env.logBuffer.String()
+	if !strings.Contains(logs, "telemetry batch write failed") || !strings.Contains(logs, dropWriteFailed) {
+		t.Errorf("writer log missing failure details: %s", logs)
+	}
+	if strings.Contains(logs, "kept-key") || strings.Contains(logs, "prompt_length") {
+		t.Errorf("writer log leaks session key or content: %s", logs)
+	}
+}
+
+func TestWriterPersistsRequestDropsAndNotKept(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("drop-key", 44)
+	at := base.Add(-time.Minute)
+	body := logsRequestBytes(t,
+		resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("drop-key"),
+		}), testLogRecord("user_prompt", 1, at, nil), testLogRecord("safety_event", 2, at, nil)),
+		resourceLogs(resourceWithAttrs(nil), testLogRecord("user_prompt", 3, at, nil)),
+	)
+	recorder := postOTLP(t, env.r, otelLogsPath, signalLogs, body, nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 1 || !strings.Contains(info.message, dropNoSessionKey) {
+		t.Fatalf("response = %+v, want one no-session-key rejection", info)
+	}
+	if strings.Contains(info.message, dropNotKept) {
+		t.Errorf("partial success message names not-kept: %q", info.message)
+	}
+	queue, staging, pending := stateCounts(env.r)
+	if queue != 1 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 1/0", queue, staging)
+	}
+	if pending[dropNoSessionKey] != 1 || pending[dropNotKept] != 1 {
+		t.Fatalf("pending drops = %+v, want no-session-key 1 and not-kept 1", pending)
+	}
+
+	env.clk.Advance(writerInterval)
+	obs := env.store.next(t)
+	if obs.err != nil || len(obs.batch.Events) != 1 {
+		t.Fatalf("batch = %+v, err %v", obs.batch, obs.err)
+	}
+	env.waitForTimer(batchGap)
+	drops := dropsByReason(t, env.db)
+	if drops[dropNoSessionKey] != 1 || drops[dropNotKept] != 1 {
+		t.Fatalf("stored drops = %+v, want no-session-key 1 and not-kept 1", drops)
+	}
+	if events := readEvents(t, env.db); len(events) != 1 {
+		t.Fatalf("stored events = %d, want 1", len(events))
+	}
+	env.stop()
+}
+
+func TestWriterStopDrainsQueuedRecords(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.sendRegisteredLogs("key-stop", 21, 10, 1, base.Add(-time.Minute))
+
+	done := make(chan error, 1)
+	go func() { done <- env.w.Stop(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop waited for a clock advance instead of draining the queue")
+	}
+	env.stopped = true
+	if events := readEvents(t, env.db); len(events) != 10 {
+		t.Fatalf("drained events = %d, want 10", len(events))
+	}
+	if runs := readRuns(t, env.db); len(runs) != 1 {
+		t.Fatalf("drains runs = %+v, want 1", runs)
+	}
+	if drops := dropsByReason(t, env.db); len(drops) != 0 {
+		t.Fatalf("unexpected drops after clean drain: %+v", drops)
+	}
+}
+
+func TestWriterStopTimeoutCountsStopped(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("stop-key", 31)
+	at := base.Add(-time.Minute)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	env.store.before = func(batch Batch) {
+		if len(batch.Events) > 0 {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+	}
+	env.sendLogs("stop-key", 450, 1, at)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not enter the first batch")
+	}
+	if info := env.sendLogs("stop-ghost", 5, 1, at); info.status != http.StatusOK {
+		t.Fatalf("staged request status = %d", info.status)
+	}
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- env.w.Stop(context.Background()) }()
+	waitForCondition(t, "writer stop deadline", func() bool {
+		return !env.w.deadline().IsZero()
+	})
+	env.clk.Advance(stopDrainLimit)
+	close(release)
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return after the first batch was released")
+	}
+	env.stopped = true
+
+	if events := readEvents(t, env.db); len(events) != 200 {
+		t.Fatalf("written events = %d, want the first 200-record batch", len(events))
+	}
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 31 {
+		t.Fatalf("runs = %+v, want one run for session 31", runs)
+	}
+	drops := dropsByReason(t, env.db)
+	if drops[dropStopped] != 255 {
+		t.Fatalf("stopped drops = %d, want 255 (250 queued + 5 staged); all %+v", drops[dropStopped], drops)
+	}
+	if drops[dropWriteFailed] != 0 {
+		t.Fatalf("write-failed drops = %d, want 0", drops[dropWriteFailed])
+	}
+	queue, staging, _ := stateCounts(env.r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("state after stop = queue %d staging %d, want 0/0", queue, staging)
+	}
+	logs := env.logBuffer.String()
+	if !strings.Contains(logs, dropStopped) || strings.Contains(logs, "stop-key") || strings.Contains(logs, "stop-ghost") {
+		t.Errorf("stop log = %s", logs)
+	}
+}
+
+func TestWriterCleanupRunsBetweenBatches(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnvWithDB(t, base, 24*time.Hour, openTelemetryTestDB(t), false)
+	oldAt := base.Add(-48 * time.Hour)
+	oldBatch := Batch{
+		Events: []BatchEvent{makeBatchEvent(t, "old-key", 1, oldAt, "api_request", 1, oldAt, nil)},
+		Points: []BatchPoint{makeBatchPoint(t, "old-key", 1, oldAt, "claude_code.commit.count", oldAt, oldAt, 1, nil)},
+	}
+	mustStoreBatch(t, env.db, oldBatch, nil)
+	oldDaily := readDaily(t, env.db)
+	if len(oldDaily) != 1 {
+		t.Fatalf("old daily rows = %d, want 1", len(oldDaily))
+	}
+
+	env.lookup.set("new-key", 2)
+	env.sendLogs("new-key", 1, 1, base.Add(-time.Minute))
+	env.start()
+	first := env.store.next(t)
+	if first.err != nil || len(first.batch.Events) != 1 {
+		t.Fatalf("first batch = %+v, err %v", first.batch, first.err)
+	}
+	env.waitForTimer(batchGap)
+	if len(readEvents(t, env.db)) != 2 || len(readPoints(t, env.db)) != 1 || len(readRuns(t, env.db)) != 2 {
+		t.Fatalf("before cleanup: events %d points %d runs %d, want 2/1/2",
+			len(readEvents(t, env.db)), len(readPoints(t, env.db)), len(readRuns(t, env.db)))
+	}
+
+	env.clk.Advance(batchGap) // telemetry batch gap ends; cleanup is due and starts
+	for step := 0; step < 10; step++ {
+		env.waitForTimer(batchGap)
+		var count int64
+		if err := env.db.Table("telemetry_state").Count(&count).Error; err != nil {
+			t.Fatalf("count cleanup state: %v", err)
+		}
+		if count == 1 {
+			break
+		}
+		env.clk.Advance(batchGap)
+	}
+	var stateCount int64
+	if err := env.db.Table("telemetry_state").Count(&stateCount).Error; err != nil || stateCount != 1 {
+		t.Fatalf("cleanup state rows = %d, err %v; want 1", stateCount, err)
+	}
+	events := readEvents(t, env.db)
+	if len(events) != 1 || events[0].SessionID != 2 {
+		t.Fatalf("events after cleanup = %+v, want only the new event", events)
+	}
+	if points := readPoints(t, env.db); len(points) != 0 {
+		t.Fatalf("points after cleanup = %+v, want none", points)
+	}
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 2 {
+		t.Fatalf("runs after cleanup = %+v, want only session 2", runs)
+	}
+	daily := readDaily(t, env.db)
+	if len(daily) != len(oldDaily)+1 {
+		t.Fatalf("daily rows after cleanup = %d, want %d", len(daily), len(oldDaily)+1)
+	}
+	foundOld := false
+	for _, row := range daily {
+		if row.SessionID == 1 && row.APIRequests == oldDaily[0].APIRequests && row.Commits == oldDaily[0].Commits {
+			foundOld = true
+		}
+	}
+	if !foundOld {
+		t.Fatalf("old daily summary was lost or changed: %+v", daily)
+	}
+	state, err := LoadCleanupState(env.db)
+	if err != nil || !state.Found || state.Retention != 24*time.Hour {
+		t.Fatalf("cleanup state = %+v, err %v", state, err)
+	}
+	env.stop()
+}
+
+func TestWriterModuleRoutesAndNames(t *testing.T) {
+	t.Parallel()
+	mod := Module(Options{})
+	if mod.Name != ModuleName {
+		t.Fatalf("module name = %q, want %q", mod.Name, ModuleName)
+	}
+	if len(mod.Provides) != 1 || mod.Init == nil || mod.Start == nil || mod.Stop == nil {
+		t.Fatalf("module declaration incomplete: %+v", mod)
+	}
+	handle := dbtest.Open(t, Module(Options{Retention: time.Hour}))
+	for _, table := range []string{"telemetry_state", "telemetry_runs", "telemetry_drops"} {
+		if !handle.Migrator().HasTable(table) {
+			t.Errorf("module migrations did not create %s", table)
+		}
+	}
+}
