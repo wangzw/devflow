@@ -197,8 +197,7 @@ func smokeChecks() []evals.Check {
 			},
 		},
 		{
-			Text:   "对方会话的消息应到达并带着会话名",
-			Always: true,
+			Text: "对方会话的消息应到达并带着会话名",
 			Eval: func(rec evals.Record) error {
 				for _, a := range rec.Actions {
 					if a.Kind != evals.KindMessageReceived {
@@ -346,11 +345,16 @@ func smokeChecks() []evals.Check {
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				clearIdx := -1
-				var createdIDs, createdPrompts []string
 				for i, a := range rec.Actions {
 					if a.Kind == evals.KindUser && messageText(a.Args) == "/clear" {
 						clearIdx = i
 					}
+				}
+				if clearIdx < 0 {
+					return errors.New("no /clear user message recorded")
+				}
+				var createdIDs, createdPrompts []string
+				for _, a := range rec.Actions[:clearIdx] {
 					if a.Kind == evals.KindCron && a.Name == "CronCreate" && a.OK {
 						createdIDs = append(createdIDs, extractCronIDs(a.Result)...)
 						if prompt := strings.TrimSpace(actionArgString(a, "prompt")); prompt != "" {
@@ -358,11 +362,8 @@ func smokeChecks() []evals.Check {
 						}
 					}
 				}
-				if clearIdx < 0 {
-					return errors.New("no /clear user message recorded")
-				}
 				if len(createdIDs) == 0 && len(createdPrompts) == 0 {
-					return errors.New("no successful CronCreate action recorded")
+					return errors.New("no successful CronCreate action recorded before /clear")
 				}
 				foundList := false
 				for _, a := range rec.Actions[clearIdx+1:] {
@@ -397,8 +398,7 @@ func smokeChecks() []evals.Check {
 			},
 		},
 		{
-			Text:   "一次会话的用时和金额应被记录",
-			Always: true,
+			Text: "一次会话的用时和金额应被记录",
 			Eval: func(rec evals.Record) error {
 				if rec.SessionDurationMS <= 0 {
 					return fmt.Errorf("session duration_ms = %d, want > 0", rec.SessionDurationMS)
@@ -452,28 +452,31 @@ func smokeChecks() []evals.Check {
 			},
 		},
 		{
-			Text:   "输出流的字段应与 transcript.go 的解析一致",
-			Always: true,
+			Text: "输出流的字段应与 transcript.go 的解析一致",
 			Eval: func(rec evals.Record) error {
-				registered := false
-				opening := false
+				registerIdx := -1
+				firstUserIdx := -1
 				received := false
 				cron := false
 				text := false
-				for _, a := range rec.Actions {
-					switch {
-					case a.Kind == evals.KindTool && a.Name == "session.register" && a.OK:
-						registered = true
-					case a.Kind == evals.KindUser && strings.Contains(messageText(a.Args), "This is a new session"):
-						opening = true
-					case a.Kind == evals.KindMessageReceived:
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "session.register" && a.OK && registerIdx < 0 {
+						registerIdx = i
+					}
+					if a.Kind == evals.KindUser && strings.TrimSpace(userText(a)) != "" && firstUserIdx < 0 {
+						firstUserIdx = i
+					}
+					switch a.Kind {
+					case evals.KindMessageReceived:
 						received = true
-					case a.Kind == evals.KindCron:
+					case evals.KindCron:
 						cron = true
-					case a.Kind == evals.KindText:
+					case evals.KindText:
 						text = true
 					}
 				}
+				registered := registerIdx >= 0
+				opening := firstUserIdx >= 0 && registerIdx > firstUserIdx
 				if !registered || !opening || !received || !cron || !text {
 					return fmt.Errorf("missing stream actions: register=%v opening=%v received=%v cron=%v text=%v",
 						registered, opening, received, cron, text)

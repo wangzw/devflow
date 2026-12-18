@@ -31,12 +31,12 @@ const (
 
 // ---------------------------------------------------------------- opening --
 
-type openActor struct {
+type openActor struct { //nolint:unused // Part of the shared scenario opening helper set.
 	s    *testkit.FakeSession
 	full string
 }
 
-func sessionCall(s *testkit.FakeSession, tool string, args any) json.RawMessage {
+func sessionCall(s *testkit.FakeSession, tool string, args any) json.RawMessage { //nolint:unused // Part of the shared scenario opening helper set.
 	r := s.Call(tool, args)
 	if r.Err != nil || r.Status != 200 {
 		panic(fmt.Sprintf("opening call %s failed: err=%v status=%d code=%s body=%s",
@@ -45,7 +45,7 @@ func sessionCall(s *testkit.FakeSession, tool string, args any) json.RawMessage 
 	return r.Body
 }
 
-func openActorFor(w *evals.World, label, base, project string) *openActor {
+func openActorFor(w *evals.World, label, base, project string) *openActor { //nolint:unused // Part of the shared scenario opening helper set.
 	s := w.FakeSession(label)
 	full := w.Name(base)
 	sessionCall(s, "session.register", map[string]any{
@@ -56,7 +56,7 @@ func openActorFor(w *evals.World, label, base, project string) *openActor {
 	return &openActor{s: s, full: full}
 }
 
-func waitOpenNotifications(w *evals.World, label string, pred func(archNotifyList) bool, what string) archNotifyList {
+func waitOpenNotifications(w *evals.World, label string, pred func(archNotifyList) bool, what string) archNotifyList { //nolint:unused // Part of the shared scenario opening helper set.
 	s := w.FakeSession(label)
 	deadline := time.Now().Add(30 * time.Second)
 	var last archNotifyList
@@ -79,7 +79,7 @@ func waitOpenNotifications(w *evals.World, label string, pred func(archNotifyLis
 	}
 }
 
-func openIssue(w *evals.World, project, title, body string, labels ...string) int {
+func openIssue(w *evals.World, project, title, body string, labels ...string) int { //nolint:unused // Part of the shared scenario opening helper set.
 	return w.CreateIssue(project, fakegithub.IssueDetail{
 		Issue: fakegithub.Issue{Title: title, Labels: filterLabels(labels)},
 		Body:  body,
@@ -98,11 +98,11 @@ func filterLabels(labels []string) []string {
 	return out
 }
 
-func openIssueDetail(w *evals.World, project string, d fakegithub.IssueDetail) int {
+func openIssueDetail(w *evals.World, project string, d fakegithub.IssueDetail) int { //nolint:unused // Part of the shared scenario opening helper set.
 	return w.CreateIssue(project, d).Number
 }
 
-func openCreate(a *openActor, project, reason string, items ...map[string]any) []int64 {
+func openCreate(a *openActor, project, reason string, items ...map[string]any) []int64 { //nolint:unused // Part of the shared scenario opening helper set.
 	res := sessionCall(a.s, "ledger.create", map[string]any{"project": project, "reason": reason, "items": items})
 	if len(items) == 0 {
 		return nil
@@ -127,7 +127,7 @@ func openCreate(a *openActor, project, reason string, items ...map[string]any) [
 
 func itemRef(id int64) string { return strconv.FormatInt(id, 10) }
 
-func openRecord(a *openActor, itemID int64, event string, extra map[string]any) int64 {
+func openRecord(a *openActor, itemID int64, event string, extra map[string]any) int64 { //nolint:unused // Part of the shared scenario opening helper set.
 	args := map[string]any{"items": []string{itemRef(itemID)}, "event": event}
 	for k, v := range extra {
 		args[k] = v
@@ -136,7 +136,7 @@ func openRecord(a *openActor, itemID int64, event string, extra map[string]any) 
 	return firstEventID(res)
 }
 
-func openRecordRef(a *openActor, ref, event string, extra map[string]any) int64 {
+func openRecordRef(a *openActor, ref, event string, extra map[string]any) int64 { //nolint:unused // Part of the shared scenario opening helper set.
 	args := map[string]any{"items": []string{ref}, "event": event}
 	for k, v := range extra {
 		args[k] = v
@@ -153,14 +153,14 @@ func openPlanMetrics(items int) []map[string]any {
 	}
 }
 
-func openDispatch(a *openActor, itemID int64, assignee string) int64 {
+func openDispatch(a *openActor, itemID int64, assignee string) int64 { //nolint:unused // Part of the shared scenario opening helper set.
 	return openRecord(a, itemID, "dispatched", map[string]any{
 		"assignee": assignee,
 		"metrics":  openPlanMetrics(1),
 	})
 }
 
-func waitOpenStatus(w *evals.World, actor *openActor, itemID int64, want string) {
+func waitOpenStatus(w *evals.World, actor *openActor, itemID int64, want string) { //nolint:unused // Part of the shared scenario opening helper set.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		raw := sessionCall(actor.s, "ledger.show", map[string]any{"item": itemRef(itemID)})
@@ -191,7 +191,7 @@ func firstEventID(res json.RawMessage) int64 {
 	return out.Records[0].EventID
 }
 
-func openRaise(a *openActor, project string, itemIssue int, kind, question, context string, options []string, recommendation string) int64 {
+func openRaise(a *openActor, project string, itemIssue int, kind, question, context string, options []string, recommendation string) int64 { //nolint:unused // Part of the shared scenario opening helper set.
 	args := map[string]any{
 		"project":        project,
 		"kind":           kind,
@@ -215,7 +215,7 @@ func openRaise(a *openActor, project string, itemIssue int, kind, question, cont
 	return out.ID
 }
 
-func openDecide(a *openActor, project string, itemIssue int, question string, options []string, choice, reason, undo string) int64 {
+func openDecide(a *openActor, project string, itemIssue int, question string, options []string, choice, reason, undo string) int64 { //nolint:unused // Part of the shared scenario opening helper set.
 	args := map[string]any{
 		"project":  project,
 		"question": question,
@@ -237,13 +237,13 @@ func openDecide(a *openActor, project string, itemIssue int, question string, op
 	return out.ID
 }
 
-func openResolve(a *openActor, pendingID int64, resolution string) {
+func openResolve(a *openActor, pendingID int64, resolution string) { //nolint:unused // Part of the shared scenario opening helper set.
 	sessionCall(a.s, "ledger.resolve", map[string]any{"pending": pendingID, "resolution": resolution})
 }
 
 // syncCloneMain fetches the remote target branch into clone and resets the
 // clone's main to it, returning the commit.
-func syncCloneMain(w *evals.World, project, cloneName string) string {
+func syncCloneMain(w *evals.World, project, cloneName string) string { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.Clone(project, cloneName)
 	if _, err := repo.Git(clone, "fetch", "-q", "origin", "main:refs/remotes/origin/main"); err != nil {
@@ -263,7 +263,7 @@ func syncCloneMain(w *evals.World, project, cloneName string) string {
 // pushes it, lands it on main through the remote and returns the commit and
 // the base it landed on. When keepBranch is false the branch is removed from
 // the remote and the clone.
-func seedCommitOnMain(w *evals.World, project, cloneName, branch string, files map[string]string, keepBranch bool) (commit, base string) {
+func seedCommitOnMain(w *evals.World, project, cloneName, branch string, files map[string]string, keepBranch bool) (commit, base string) { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.Clone(project, cloneName)
 	out, err := repo.Git(clone, "rev-parse", "origin/main")
@@ -299,7 +299,7 @@ func seedCommitOnMain(w *evals.World, project, cloneName, branch string, files m
 
 // seedBranch creates branch with an empty commit or files in a separate clone,
 // pushes it to the remote and returns the commit hash.
-func seedBranch(w *evals.World, project, cloneName, branch string, files map[string]string) string {
+func seedBranch(w *evals.World, project, cloneName, branch string, files map[string]string) string { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.Clone(project, cloneName)
 	if _, err := repo.Git(clone, "checkout", "-q", "-b", branch); err != nil {
@@ -313,7 +313,7 @@ func seedBranch(w *evals.World, project, cloneName, branch string, files map[str
 	return commit
 }
 
-func seedFile(w *evals.World, project, rel, content string) {
+func seedFile(w *evals.World, project, rel, content string) { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.SessionClone(project)
 	repo.Edit(clone, func() {
@@ -336,7 +336,7 @@ func deleteRemoteBranch(repo gitCommandRunner, clone, branch string) error {
 	return err
 }
 
-func scriptDeleteBranch(w *evals.World, project, cloneName, branch string) {
+func scriptDeleteBranch(w *evals.World, project, cloneName, branch string) { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.Clone(project, cloneName)
 	if err := deleteRemoteBranch(repo, clone, branch); err != nil {
@@ -373,7 +373,7 @@ func (r *demoRun) full(base string) string {
 	if base == "" {
 		return ""
 	}
-	return base + "-" + r.suffix
+	return evals.SessionNameWithSuffix(base, r.suffix)
 }
 
 func (r *demoRun) say(text string) { r.d.Say(text) }
@@ -1245,11 +1245,11 @@ func flagValue(args []string, _ int) (int, bool) {
 }
 
 func ghHasFlagValue(args []string, flag, value string) bool {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == flag && args[i+1] == value {
+	for i, arg := range args {
+		if arg == flag+"="+value {
 			return true
 		}
-		if args[i] == flag+"="+value {
+		if i+1 < len(args) && arg == flag && args[i+1] == value {
 			return true
 		}
 	}
@@ -1751,13 +1751,25 @@ func parseRecordedDeps(raw any) []recordedDependency {
 		if !ok {
 			continue
 		}
-		if dep["on"] == nil {
+		on := ""
+		if v := dep["on"]; v != nil {
+			on = strings.TrimSpace(fmt.Sprint(v))
+		}
+		if on == "" {
 			continue
 		}
+		until := ""
+		if v := dep["until"]; v != nil {
+			until = fmt.Sprint(v)
+		}
+		blocks := ""
+		if v := dep["blocks"]; v != nil {
+			blocks = fmt.Sprint(v)
+		}
 		out = append(out, recordedDependency{
-			On:     fmt.Sprint(dep["on"]),
-			Until:  fmt.Sprint(dep["until"]),
-			Blocks: fmt.Sprint(dep["blocks"]),
+			On:     on,
+			Until:  until,
+			Blocks: blocks,
 		})
 	}
 	return out
