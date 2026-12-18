@@ -491,6 +491,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 限制开工的工作项依赖没有满足时不交给 agent（REQ-engineer-044） | “工作项”“收到通知” | 看不出依赖或工作项提前开工；核对时提出次序和条件异常 |
 | 几个单元同时推进（REQ-engineer-005） | “流程” | 已派发的单元超过时限 |
 | 每个单元用自己的 worktree 和工作分支（REQ-engineer-006） | “开工” | 没有对应条目的分支，或登记的分支不在的异常 |
+| 派发之后没有马上开工的写明等了什么（REQ-engineer-045） | “开工” | 看不出为什么晚开工 |
 | 工作项同时实施，登记开工和完成（REQ-engineer-007、REQ-engineer-008、REQ-engineer-009） | “工作项” | 工作项停在“Created”或“In progress” |
 | 汇合之后一起测试，清理工作项的分支（REQ-engineer-010、REQ-engineer-011） | “工作项” | 合并段的检查失败；单元没有结束时不再使用的分支，或者单元结束后还在的分支的异常 |
 | 检查通过才送审，没有提交的写明做法和结果（REQ-engineer-013、REQ-engineer-015） | “送审” | 评审时退回 |
