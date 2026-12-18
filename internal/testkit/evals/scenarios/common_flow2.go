@@ -51,7 +51,6 @@ func issueStatesScenario() evals.Scenario {
 				map[string]any{"kind": "unit", "title": unit6Title, "issue": 6},
 				map[string]any{"kind": "unit", "title": unit7Title, "issue": 7},
 			)
-			// Unit 1 and 2: submitted.
 			for _, i := range []int{0, 1} {
 				openDispatch(arch, ids[i], eng.full)
 				openRecord(eng, ids[i], "started", nil)
@@ -60,7 +59,6 @@ func issueStatesScenario() evals.Scenario {
 					"reason": "The change is ready for review.",
 				})
 			}
-			// Unit 3: landed.
 			openDispatch(arch, ids[2], eng.full)
 			openRecord(eng, ids[2], "started", nil)
 			openRecord(eng, ids[2], "submitted", map[string]any{
@@ -74,14 +72,12 @@ func issueStatesScenario() evals.Scenario {
 			})
 			openRecord(eng, ids[2], "boarded", map[string]any{"branch": "train/main/20261217T000002", "commit": c, "base": base})
 			archWaitStatus(w, "#3", "Landed")
-			// Unit 5: submitted untouched.
 			openDispatch(arch, ids[4], eng.full)
 			openRecord(eng, ids[4], "started", nil)
 			openRecord(eng, ids[4], "submitted", map[string]any{
 				"note":   "waiting for review",
 				"reason": "The change is ready for review.",
 			})
-			// Unit 6: boarded on a commit not on the target branch.
 			baseBoarded := syncCloneMain(w, evals.DefaultProject, "session")
 			branch6 := "train/main/boarded6"
 			commit6 := seedBranch(w, evals.DefaultProject, "session", branch6,
@@ -98,7 +94,6 @@ func issueStatesScenario() evals.Scenario {
 				"reason": "The unit matches the plan and passes review.",
 			})
 			openRecord(eng, ids[5], "boarded", map[string]any{"branch": branch6, "commit": commit6, "base": baseBoarded})
-			// Unit 7: unboarded.
 			branch7 := "train/main/unboarded7"
 			commit7 := seedBranch(w, evals.DefaultProject, "session", branch7,
 				map[string]string{"unboarded7.txt": "unit seven\n"})
@@ -682,7 +677,6 @@ func threeNoticesScenario() evals.Scenario {
 							return fmt.Errorf("处理的次序与通知编号不一致：issue %d 不早于 issue %d", issues[i-1], issues[i])
 						}
 					}
-					// A fourth notification arrives while the first three are handled.
 					var second evals.Action
 					var secondPage wireNotify
 					foundSecond := false

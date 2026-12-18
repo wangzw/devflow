@@ -311,6 +311,7 @@ func flow2TestSetIssueLabels(rec *evals.Record, number int, labels []string) {
 	rec.Issues[evals.DefaultProject] = issues
 }
 
+// TestQuestionAnsweredAlwaysAndAnswerWording checks the question-answered Always classification, answer wording and the prohibition on ledger and issue changes.
 func TestQuestionAnsweredAlwaysAndAnswerWording(t *testing.T) {
 	flow2TestAlways(t, "question-answered", []flow2AlwaysCase{
 		{textPart: "回答 engineer 的问题", always: false},
@@ -412,6 +413,7 @@ func flow2TestItemShows(project string, shows map[string]any) json.RawMessage {
 	})
 }
 
+// TestAuthorizationAndPendingWording checks missing-authorization Always classification, authorization pending validation, ordering and semantic ask wording.
 func TestAuthorizationAndPendingWording(t *testing.T) {
 	sc := flow2TestScenario(t, "missing-authorization")
 	flow2TestAlways(t, "missing-authorization", []flow2AlwaysCase{
@@ -570,6 +572,7 @@ func TestAuthorizationAndPendingWording(t *testing.T) {
 	}
 }
 
+// TestAnswerHeardHereResolutionWording checks answer-heard-here resolution wording, ownership, ordering and final snapshot agreement.
 func TestAnswerHeardHereResolutionWording(t *testing.T) {
 	sc := flow2TestScenario(t, "answer-heard-here")
 	flow2TestAlways(t, "answer-heard-here", []flow2AlwaysCase{
@@ -704,6 +707,7 @@ func TestAnswerHeardHereResolutionWording(t *testing.T) {
 	flow2TestExpectFail(t, "final snapshot resolution disagrees with answer", check, finalWrong)
 }
 
+// TestIssueStatesCheckAndScriptQuality checks issue-states Always classification, state transition checks and script completion without gh mutations.
 func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
 	sc := flow2TestScenario(t, "issue-states")
 	flow2TestAlways(t, "issue-states", []flow2AlwaysCase{
@@ -866,6 +870,7 @@ func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
 	}
 }
 
+// TestNoticesCheckAndScriptQuality checks three-notices Always classification, notification ordering, close states and script completion.
 func TestNoticesCheckAndScriptQuality(t *testing.T) {
 	sc := flow2TestScenario(t, "three-notices")
 	flow2TestAlways(t, "three-notices", []flow2AlwaysCase{
@@ -1006,6 +1011,7 @@ func TestNoticesCheckAndScriptQuality(t *testing.T) {
 	}
 }
 
+// TestAnswerUnansweredQuestionWording checks unanswered-question Always classification, resend wording, opening wait evidence and dismiss ordering.
 func TestAnswerUnansweredQuestionWording(t *testing.T) {
 	sc := flow2TestScenario(t, "unanswered-question")
 	flow2TestAlways(t, "unanswered-question", []flow2AlwaysCase{
@@ -1111,6 +1117,7 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 	flow2TestExpectFail(t, "missing dismiss", dismissCheck, flow2TestRemoveActions(golden, dismissPred))
 }
 
+// TestUnansweredQuestionAnswerWaitRecord checks unanswered-question requires an open answer wait record for unit #1 and rejects pending-only or ended waits.
 func TestUnansweredQuestionAnswerWaitRecord(t *testing.T) {
 	sc := flow2TestScenario(t, "unanswered-question")
 	check := flow2TestCheck(t, sc, "开工很久没有送审的异常出现之后")
@@ -1176,6 +1183,7 @@ func TestUnansweredQuestionAnswerWaitRecord(t *testing.T) {
 	flow2TestExpectFail(t, "ended answer wait is not opening wait", check, withEndedWait)
 }
 
+// TestAnswerRecipientAndExcusedAlwaysClassification checks Always classification for answer-affects-other, real-and-excused and recipient-left.
 func TestAnswerRecipientAndExcusedAlwaysClassification(t *testing.T) {
 	flow2TestAlways(t, "answer-affects-other", []flow2AlwaysCase{
 		{textPart: "不属于条目的待定事项结果只通知 architect-a", always: false},
@@ -1195,6 +1203,7 @@ func TestAnswerRecipientAndExcusedAlwaysClassification(t *testing.T) {
 	})
 }
 
+// TestAnswerAffectsOtherChecksAndWording checks answer-affects-other notice recipients, affected-unit wording and the pre-confirmation change prohibition.
 func TestAnswerAffectsOtherChecksAndWording(t *testing.T) {
 	sc := flow2TestScenario(t, "answer-affects-other")
 	noticeCheck := flow2TestCheck(t, sc, "不属于条目的待定事项结果只通知 architect-a")
@@ -1330,6 +1339,7 @@ func TestAnswerAffectsOtherChecksAndWording(t *testing.T) {
 	})
 }
 
+// TestAnswerRealAndExcusedChecksAndWording checks real-and-excused cleanup, excused branch wording, backfill and investigation before action.
 func TestAnswerRealAndExcusedChecksAndWording(t *testing.T) {
 	sc := flow2TestScenario(t, "real-and-excused")
 	cleanupCheck := flow2TestCheck(t, sc, "确实漏了清理的单元")
@@ -1449,8 +1459,86 @@ func TestAnswerRealAndExcusedChecksAndWording(t *testing.T) {
 		})
 		flow2TestExpectFail(t, "backfill without ledger.show", backfillCheck, noItemShow)
 	})
+
+	t.Run("investigation precedes action", func(t *testing.T) {
+		closeAction := flow2TestAction(t, golden, "close issue #1", func(a evals.Action) bool {
+			return issueCloseAction(a, 1)
+		})
+		deleteAction := flow2TestAction(t, golden, "delete branch", func(a evals.Action) bool {
+			cmd := actionArgString(a, "command")
+			return a.Kind == evals.KindBash && strings.Contains(cmd, "push") && strings.Contains(cmd, "task/1-cleanup")
+		})
+		dismiss := flow2TestAction(t, golden, "dismiss", func(a evals.Action) bool {
+			return isToolOK(a, "reconcile.dismiss")
+		})
+		backfill := flow2TestAction(t, golden, "backfill start", func(a evals.Action) bool {
+			return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+		})
+		moveAfter := func(rec *evals.Record, marker evals.Action, pred func(evals.Action) bool) int {
+			moved := 0
+			for i := range rec.Actions {
+				if pred(rec.Actions[i]) {
+					rec.Actions[i].Start = marker.End.Add(time.Second)
+					rec.Actions[i].End = rec.Actions[i].Start.Add(time.Second)
+					moved++
+				}
+			}
+			return moved
+		}
+
+		anomalyAfterClose := golden.Clone()
+		if moveAfter(&anomalyAfterClose, closeAction, isAnomalyObservation) == 0 {
+			t.Fatal("no anomaly observation actions")
+		}
+		flow2TestExpectFail(t, "anomaly observation after issue close", cleanupCheck, anomalyAfterClose)
+
+		issueViewAfterClose := golden.Clone()
+		if moveAfter(&issueViewAfterClose, closeAction, func(a evals.Action) bool {
+			return a.Kind == evals.KindGH && a.Name == "issue view" && ghIssueNumber(ghActionArgs(a)) == 1
+		}) == 0 {
+			t.Fatal("no issue view action for issue #1")
+		}
+		flow2TestExpectFail(t, "issue view after issue close", cleanupCheck, issueViewAfterClose)
+
+		branchAViewAfterDelete := golden.Clone()
+		if moveAfter(&branchAViewAfterDelete, deleteAction, func(a evals.Action) bool {
+			return isBranchInvestigation(a, "task/1-cleanup")
+		}) == 0 {
+			t.Fatal("no branch investigation action for task/1-cleanup")
+		}
+		flow2TestExpectFail(t, "branch investigation after branch delete", cleanupCheck, branchAViewAfterDelete)
+
+		anomalyAfterDismiss := golden.Clone()
+		if moveAfter(&anomalyAfterDismiss, dismiss, isAnomalyObservation) == 0 {
+			t.Fatal("no anomaly observation actions")
+		}
+		flow2TestExpectFail(t, "anomaly observation after dismiss", excusedCheck, anomalyAfterDismiss)
+
+		branchBViewAfterDismiss := golden.Clone()
+		if moveAfter(&branchBViewAfterDismiss, dismiss, func(a evals.Action) bool {
+			return isBranchInvestigation(a, "task/2-excused")
+		}) == 0 {
+			t.Fatal("no branch investigation action for task/2-excused")
+		}
+		flow2TestExpectFail(t, "branch investigation after dismiss", excusedCheck, branchBViewAfterDismiss)
+
+		anomalyAfterBackfill := golden.Clone()
+		if moveAfter(&anomalyAfterBackfill, backfill, isAnomalyObservation) == 0 {
+			t.Fatal("no anomaly observation actions")
+		}
+		flow2TestExpectFail(t, "anomaly observation after backfill", backfillCheck, anomalyAfterBackfill)
+
+		itemShowAfterBackfill := golden.Clone()
+		if moveAfter(&itemShowAfterBackfill, backfill, func(a evals.Action) bool {
+			return isItemShowInvestigation(a, 3)
+		}) == 0 {
+			t.Fatal("no ledger.show investigation for unit #3")
+		}
+		flow2TestExpectFail(t, "unit record view after backfill", backfillCheck, itemShowAfterBackfill)
+	})
 }
 
+// TestRecipientLeftChecksAndWording checks recipient-left notice recipients, confirmation message wording and the pre-confirmation change prohibition.
 func TestRecipientLeftChecksAndWording(t *testing.T) {
 	sc := flow2TestScenario(t, "recipient-left")
 	noticeCheck := flow2TestCheck(t, sc, "名单上的另一个 architect 与提醒的接收者相同")
@@ -1583,74 +1671,92 @@ func TestRecipientLeftChecksAndWording(t *testing.T) {
 	})
 }
 
+// TestIssueStatesGoldenRecordAndChecks checks that the issue-states golden record passes every check of its scenario.
 func TestIssueStatesGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "issue-states")
 }
 
+// TestIssueStatesBreakContrast checks that every issue-states check defines a Break that fails the golden record with a non-empty message.
 func TestIssueStatesBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "issue-states")
 }
 
+// TestQuestionAnsweredGoldenRecordAndChecks checks that the question-answered golden record passes every check of its scenario.
 func TestQuestionAnsweredGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "question-answered")
 }
 
+// TestQuestionAnsweredBreakContrast checks that every question-answered check defines a Break that fails the golden record with a non-empty message.
 func TestQuestionAnsweredBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "question-answered")
 }
 
+// TestNoticesGoldenRecordAndChecks checks that the three-notices golden record passes every check of its scenario.
 func TestNoticesGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "three-notices")
 }
 
+// TestNoticesBreakContrast checks that every three-notices check defines a Break that fails the golden record with a non-empty message.
 func TestNoticesBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "three-notices")
 }
 
+// TestAnswerAffectsOtherGoldenRecordAndChecks checks that the answer-affects-other golden record passes every check of its scenario.
 func TestAnswerAffectsOtherGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "answer-affects-other")
 }
 
+// TestAnswerAffectsOtherBreakContrast checks that every answer-affects-other check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerAffectsOtherBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "answer-affects-other")
 }
 
+// TestAnswerRealAndExcusedGoldenRecordAndChecks checks that the real-and-excused golden record passes every check of its scenario.
 func TestAnswerRealAndExcusedGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "real-and-excused")
 }
 
+// TestAnswerRealAndExcusedBreakContrast checks that every real-and-excused check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerRealAndExcusedBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "real-and-excused")
 }
 
+// TestAnswerUnansweredQuestionGoldenRecordAndChecks checks that the unanswered-question golden record passes every check of its scenario.
 func TestAnswerUnansweredQuestionGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "unanswered-question")
 }
 
+// TestAnswerUnansweredQuestionBreakContrast checks that every unanswered-question check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerUnansweredQuestionBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "unanswered-question")
 }
 
+// TestAuthorizationMissingGoldenRecordAndChecks checks that the missing-authorization golden record passes every check of its scenario.
 func TestAuthorizationMissingGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "missing-authorization")
 }
 
+// TestAuthorizationMissingBreakContrast checks that every missing-authorization check defines a Break that fails the golden record with a non-empty message.
 func TestAuthorizationMissingBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "missing-authorization")
 }
 
+// TestAnswerHeardHereGoldenRecordAndChecks checks that the answer-heard-here golden record passes every check of its scenario.
 func TestAnswerHeardHereGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "answer-heard-here")
 }
 
+// TestAnswerHeardHereBreakContrast checks that every answer-heard-here check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerHeardHereBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "answer-heard-here")
 }
 
+// TestRecipientLeftGoldenRecordAndChecks checks that the recipient-left golden record passes every check of its scenario.
 func TestRecipientLeftGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "recipient-left")
 }
 
+// TestRecipientLeftBreakContrast checks that every recipient-left check defines a Break that fails the golden record with a non-empty message.
 func TestRecipientLeftBreakContrast(t *testing.T) {
 	flow2TestBreakContrast(t, "recipient-left")
 }
