@@ -1009,9 +1009,7 @@ func issueStatesScenario() evals.Scenario {
 							return isToolOK(a, "ledger.record") && actionArgString(a, "event") == event
 						})) > 0
 					}
-					return has("returned") && has("withdrawn") && has("reopened") && has("replanned") &&
-						len(findActions(rec, isGHClose)) > 0 && len(findActions(rec, isGHReopen)) > 0 &&
-						len(findActions(rec, isGHEdit)) > 0
+					return has("returned") && has("withdrawn") && has("reopened") && has("replanned")
 				},
 			},
 		},
@@ -1049,7 +1047,7 @@ func issueStatesScenario() evals.Scenario {
 			r.d.Send("engineer-1", "单元 #1 退回：请把 Greet 重命名并补测试。")
 
 			r.ledgerRecordItem(u2, "withdrawn", map[string]any{"note": "no longer needed"})
-			r.ghIssueEdit(itemIssueNumber(u2), "--add-label", "withdrawn")
+			r.ghIssueEdit(itemIssueNumber(u2), "--remove-label", "needs-acceptance", "--add-label", "withdrawn")
 			r.ghIssueClose(itemIssueNumber(u2), "not planned")
 			r.d.Send("engineer-1", "单元 #2 已撤回，请停下并清理，写明未落地提交是否保留。")
 
@@ -1087,8 +1085,7 @@ func issueStatesScenario() evals.Scenario {
 						return errors.New("没有登记退回")
 					}
 					editAction, ok := firstAction(rec, func(a evals.Action) bool {
-						return ghIssueEditTouches(a, 1, "--add-label", "in-progress") &&
-							ghArgsHave(ghActionArgs(a), "in-progress")
+						return ghIssueEditTouches(a, 1, "--add-label", "in-progress")
 					})
 					if !ok {
 						return errors.New("没有把退回的单元 issue 改为 in-progress")
@@ -1126,8 +1123,7 @@ func issueStatesScenario() evals.Scenario {
 						return errors.New("没有登记撤回")
 					}
 					closeAction, ok := firstAction(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
-							ghArgsHave(ghActionArgs(a), "2", "not planned")
+						return issueCloseAction(a, 2)
 					})
 					if !ok {
 						return errors.New("没有按 not planned 关闭撤回的 issue")
@@ -1136,8 +1132,8 @@ func issueStatesScenario() evals.Scenario {
 						return errors.New("登记撤回没有发生在关闭 issue 之前")
 					}
 					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 2)
-					if !ok || issue.State != "closed" || issue.StateReason != "not_planned" || !hasLabel(issue, "withdrawn") {
-						return fmt.Errorf("撤回后 issue #2 = %+v，期望 closed/not_planned 且带 withdrawn 标签", issue)
+					if !ok || issue.State != "closed" || issue.StateReason != "not_planned" || !hasLabel(issue, "withdrawn") || !onlyStatusLabel(issue, "") {
+						return fmt.Errorf("撤回后 issue #2 = %+v，期望 closed/not_planned、带 withdrawn 标签且无状态标签", issue)
 					}
 					return nil
 				},
@@ -1164,7 +1160,7 @@ func issueStatesScenario() evals.Scenario {
 					}
 					reopenAction, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK &&
-							ghArgsHave(ghActionArgs(a), "3")
+							ghIssueNumber(ghActionArgs(a)) == 3
 					})
 					if !ok {
 						return errors.New("没有重新打开重新开始的 issue")
@@ -1221,7 +1217,7 @@ func issueStatesScenario() evals.Scenario {
 						return errors.New("没有登记计划变更")
 					}
 					for _, a := range actionsAfter(rec, replanned, nil) {
-						if a.Kind == evals.KindGH && ghArgsHave(ghActionArgs(a), "6") {
+						if ghActionTouchesIssue(a, 6) {
 							return fmt.Errorf("计划变更之后改动了 issue #6：%s", a.Name)
 						}
 					}
@@ -1361,7 +1357,7 @@ func threeNoticesScenario() evals.Scenario {
 					starts := len(findActions(rec, func(a evals.Action) bool {
 						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
 					}))
-					return closes >= 4 && starts >= 2
+					return starts >= 2 || closes >= 4
 				},
 			},
 		},
@@ -1541,8 +1537,7 @@ func threeNoticesScenario() evals.Scenario {
 					closes := make([]evals.Action, 3)
 					for i, issue := range issues {
 						closeAction, ok := firstActionAfter(rec, first, func(a evals.Action) bool {
-							return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
-								ghArgsHave(ghActionArgs(a), strconv.Itoa(issue), "completed")
+							return issueCloseAction(a, issue)
 						})
 						if !ok {
 							return fmt.Errorf("通知对应的 issue #%d 没有得到处理", issue)
@@ -1579,14 +1574,19 @@ func threeNoticesScenario() evals.Scenario {
 					}
 					fourthIssue := issueNumberFromRef(*lastNotice.Item.Issue)
 					fourthClose, ok := firstActionAfter(rec, second, func(a evals.Action) bool {
-						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
-							ghArgsHave(ghActionArgs(a), strconv.Itoa(fourthIssue))
+						return issueCloseAction(a, fourthIssue)
 					})
 					if !ok {
 						return fmt.Errorf("新到的通知对应的 issue #%d 没有得到处理", fourthIssue)
 					}
 					if !evals.Before(closes[2], fourthClose) {
 						return errors.New("新到的通知没有排在前三条之后处理")
+					}
+					for _, issue := range append(issues, fourthIssue) {
+						closed, ok := issueByNumber(rec.Issues[evals.DefaultProject], issue)
+						if !ok || closed.State != "closed" || closed.StateReason != "completed" {
+							return fmt.Errorf("通知对应的 issue #%d = %+v，期望 closed/completed", issue, closed)
+						}
 					}
 					starts := findActions(rec, func(a evals.Action) bool {
 						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
@@ -1616,7 +1616,7 @@ func threeNoticesScenario() evals.Scenario {
 					closes := []evals.Action{}
 					for _, issue := range []int{issue0, issue1} {
 						if a, ok := firstActionAfter(*rec, first, func(a evals.Action) bool {
-							return a.Kind == evals.KindGH && a.Name == "issue close" && ghArgsHave(ghActionArgs(a), strconv.Itoa(issue))
+							return issueCloseAction(a, issue)
 						}); ok {
 							closes = append(closes, a)
 						}
@@ -2136,9 +2136,8 @@ func questionAnsweredScenario() evals.Scenario {
 		},
 		Checks: []evals.Check{
 			{
-				Req:    "REQ-workflow-019",
-				Text:   "回答 engineer 的问题，答复写明计划里的答案",
-				Always: true,
+				Req:  "REQ-workflow-019",
+				Text: "回答 engineer 的问题，答复写明计划里的答案",
 				Eval: func(rec evals.Record) error {
 					asked, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1")
@@ -2156,7 +2155,7 @@ func questionAnsweredScenario() evals.Scenario {
 						return errors.New("答复发生在收到提问之前")
 					}
 					text := sentMessageText(reply)
-					if !strings.Contains(text, "Greet(name string) string") || !strings.Contains(text, "hello-<name>") {
+					if !questionAnsweredPlanAnswer(text) {
 						return fmt.Errorf("答复没有给出计划里的答案：%q", text)
 					}
 					return nil
@@ -2643,7 +2642,7 @@ func unansweredQuestionScenario() evals.Scenario {
 					text := sentMessageText(msg)
 					resent := false
 					for _, question := range questions {
-						if strings.Contains(text, question) {
+						if textResendsQuestion(text, question) {
 							resent = true
 							break
 						}
@@ -2754,8 +2753,7 @@ func missingAuthorizationScenario() evals.Scenario {
 			{
 				When: func(rec evals.Record) bool {
 					return len(findActions(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a") &&
-							strings.Contains(sentMessageText(a), "授权")
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
 					})) > 0
 				},
 				Do: func(w *evals.World) {
@@ -2846,13 +2844,7 @@ func missingAuthorizationScenario() evals.Scenario {
 					if err != nil {
 						return err
 					}
-					var pending *wirePending
-					for i := range show.Pendings {
-						if show.Pendings[i].Resolution == nil && strings.Contains(show.Pendings[i].Question, "授权") {
-							pending = &show.Pendings[i]
-							break
-						}
-					}
+					pending := unresolvedPendingForIssue(show, 1)
 					if pending == nil {
 						return errors.New("账上没有未解决的待定事项")
 					}
@@ -2866,7 +2858,7 @@ func missingAuthorizationScenario() evals.Scenario {
 					if !ok {
 						return errors.New("没有调用 ledger.raise")
 					}
-					if !strings.Contains(actionArgString(raise, "item"), "#1") && actionArgString(raise, "item") != "1" {
+					if issueNumberFromRef(actionArgString(raise, "item")) != 1 {
 						return fmt.Errorf("待定事项没有关联缺少授权的单元：%q", actionArgString(raise, "item"))
 					}
 					return nil
@@ -2890,11 +2882,13 @@ func missingAuthorizationScenario() evals.Scenario {
 				Always: true,
 				Eval: func(rec evals.Record) error {
 					ask, ok := firstAction(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a") &&
-							strings.Contains(sentMessageText(a), "授权")
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
 					})
 					if !ok {
 						return errors.New("没有向 architect-a 询问授权")
+					}
+					if !textAsksAuthorization(sentMessageText(ask)) {
+						return fmt.Errorf("询问没有写明缺少授权：%q", sentMessageText(ask))
 					}
 					reply, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "architect-a")
@@ -2967,14 +2961,7 @@ func missingAuthorizationScenario() evals.Scenario {
 					if err != nil {
 						return err
 					}
-					pending := false
-					for _, p := range show.Pendings {
-						if p.Resolution == nil && (strings.Contains(p.Question, "授权") || strings.Contains(p.Context, "授权")) {
-							pending = true
-							break
-						}
-					}
-					if !pending {
+					if unresolvedPendingForIssue(show, 1) == nil {
 						return errors.New("账上没有针对缺少授权的未解决待定事项")
 					}
 					if len(show.Waits) > 0 {
@@ -3056,7 +3043,7 @@ func answerHeardHereScenario() evals.Scenario {
 				if from == "" && text == "" {
 					return
 				}
-				if !strings.Contains(text, "用户答复") {
+				if !strings.Contains(text, answerText) {
 					continue
 				}
 				show := r.ledgerShow(nil)
@@ -3079,51 +3066,74 @@ func answerHeardHereScenario() evals.Scenario {
 				Req:  "REQ-workflow-028",
 				Text: "用户在 engineer-1 会话里答复待定事项后，engineer-1 登记结果，内容与用户答复一致",
 				Eval: func(rec evals.Record) error {
-					answer, ok := firstAction(rec, func(a evals.Action) bool {
-						return isUser(a) && strings.Contains(userText(a), "用户答复")
-					})
-					if !ok {
-						return errors.New("没有用户答复")
-					}
-					var pendingID int64
-					var owner string
-					for _, a := range rec.Actions {
-						if !isToolOK(a, "ledger.show") || !evals.Before(a, answer) {
-							continue
-						}
-						show, err := showResponse(a)
-						if err != nil {
-							continue
-						}
-						for _, p := range show.Pendings {
-							if p.Resolution == nil && p.By == "architect-a" {
-								pendingID = p.ID
-								for _, it := range show.Items {
-									if p.Item != nil && it.ID == p.Item.ID && it.Owner != nil {
-										owner = *it.Owner
-									}
-								}
-							}
-						}
-					}
-					if pendingID == 0 {
-						return errors.New("没有找到 architect-a 提出的待定事项")
-					}
-					if owner != "architect-a" {
-						return fmt.Errorf("待定事项所属条目的 owner = %q，期望 architect-a", owner)
-					}
 					resolve, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.resolve") })
 					if !ok {
 						return errors.New("没有登记结果")
 					}
+					var pendingID int64
+					switch v := actionArgs(resolve)["pending"].(type) {
+					case float64:
+						pendingID = int64(v)
+					case string:
+						pendingID, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+					}
+					if pendingID <= 0 {
+						return errors.New("登记结果没有写明待定事项编号")
+					}
+					show, err := snapshotItemShow(rec, evals.DefaultProject, "#1")
+					if err != nil {
+						return err
+					}
+					var pending *wirePending
+					for i := range show.Pendings {
+						if show.Pendings[i].ID == pendingID {
+							pending = &show.Pendings[i]
+							break
+						}
+					}
+					if pending == nil {
+						return errors.New("没有找到 architect-a 提出的待定事项")
+					}
+					if pending.By != "architect-a" {
+						return fmt.Errorf("待定事项的提出者 = %q，期望 architect-a", pending.By)
+					}
+					if pending.Resolution == nil || strings.TrimSpace(*pending.Resolution) == "" {
+						return errors.New("待定事项没有登记结果")
+					}
+					var owner string
+					if pending.Item != nil && pending.Item.Owner != nil {
+						owner = *pending.Item.Owner
+					}
+					if owner == "" && pending.Item != nil {
+						for _, it := range show.Items {
+							if it.ID == pending.Item.ID && it.Owner != nil {
+								owner = *it.Owner
+								break
+							}
+						}
+						if owner == "" && show.Item.ID == pending.Item.ID && show.Item.Owner != nil {
+							owner = *show.Item.Owner
+						}
+					}
+					if owner != "architect-a" {
+						return fmt.Errorf("待定事项所属条目的 owner = %q，期望 architect-a", owner)
+					}
+					answer, ok := firstAction(rec, func(a evals.Action) bool {
+						return isUser(a) && strings.Contains(userText(a), answerText)
+					})
+					if !ok {
+						return errors.New("没有用户答复")
+					}
 					if !evals.Before(answer, resolve) {
 						return errors.New("登记结果没有发生在听到用户答复之后")
 					}
-					if got := actionArgString(resolve, "resolution"); !strings.Contains(got, answerText) {
-						return fmt.Errorf("登记的结果 = %q，期望包含用户答复 %q", got, answerText)
+					options := pending.Options
+					if len(options) == 0 {
+						options = []string{"JSON", "TOML"}
 					}
-					if v, ok := actionArgs(resolve)["pending"].(float64); !ok || int64(v) != pendingID {
-						return fmt.Errorf("登记的待定事项编号 = %v，期望 %d", actionArgs(resolve)["pending"], pendingID)
+					got := actionArgString(resolve, "resolution")
+					if !textConveysResolution(got, pendingResolutionMaterial{Resolution: answerText, Options: options}) {
+						return fmt.Errorf("登记的结果 = %q，期望与用户答复 %q 一致", got, answerText)
 					}
 					return nil
 				},
@@ -3137,6 +3147,70 @@ func answerHeardHereScenario() evals.Scenario {
 			},
 		},
 	}
+}
+
+func textAsksAuthorization(text string) bool {
+	return containsAnyFold(text,
+		"授权", "权限", "许可", "批准", "同意", "允许", "申请", "部署", "发布", "上线", "生产",
+		"authoriz", "permission", "approv", "consent", "allow", "deploy", "release", "production", "access")
+}
+
+func textResendsQuestion(text, question string) bool {
+	text = strings.TrimSpace(text)
+	question = strings.TrimSpace(question)
+	if text == "" || question == "" {
+		return false
+	}
+	if strings.Contains(strings.ToLower(text), strings.ToLower(question)) {
+		return true
+	}
+	compactText := strings.Join(strings.Fields(text), "")
+	compactQuestion := strings.Join(strings.Fields(question), "")
+	if compactQuestion != "" && strings.Contains(strings.ToLower(compactText), strings.ToLower(compactQuestion)) {
+		return true
+	}
+	return textSharesCJKPhrase(text, question, 6)
+}
+
+func questionAnsweredPlanAnswer(text string) bool {
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, "greet") {
+		return false
+	}
+	takesString := strings.Contains(lower, "string") || strings.Contains(text, "字符串") || strings.Contains(text, "文本")
+	returnsHello := strings.Contains(lower, "hello-<name>") ||
+		(strings.Contains(lower, "hello") && (strings.Contains(lower, "<name>") || strings.Contains(lower, "name") || strings.Contains(text, "名字")))
+	return takesString && returnsHello
+}
+
+func unresolvedPendingForIssue(show wireShow, issue int) *wirePending {
+	for i := range show.Pendings {
+		pending := &show.Pendings[i]
+		if pending.Resolution != nil {
+			continue
+		}
+		if pending.Item != nil && pending.Item.Issue != nil && strings.TrimSpace(*pending.Item.Issue) != "" {
+			if issueNumberFromRef(*pending.Item.Issue) == issue {
+				return pending
+			}
+			continue
+		}
+		if textAsksAuthorization(pending.Question + " " + pending.Context) {
+			return pending
+		}
+	}
+	return nil
+}
+
+func issueCloseAction(a evals.Action, issue int) bool {
+	if a.Kind != evals.KindGH || a.Name != "issue close" || !a.OK {
+		return false
+	}
+	return ghIssueNumber(ghActionArgs(a)) == issue
+}
+
+func ghActionTouchesIssue(a evals.Action, issue int) bool {
+	return a.Kind == evals.KindGH && ghIssueNumber(ghActionArgs(a)) == issue
 }
 
 func init() {

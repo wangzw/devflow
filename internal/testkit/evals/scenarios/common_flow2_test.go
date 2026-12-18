@@ -1243,3 +1243,415 @@ func TestServiceDownCheckFixesAndHelpers(t *testing.T) {
 		})
 	}
 }
+
+func TestQuestionAnsweredAlwaysAndAnswerWording(t *testing.T) {
+	sc := flow2TestScenario(t, "question-answered")
+	answerCheck := flow2TestCheck(t, sc, "回答 engineer 的问题")
+	prohibitCheck := flow2TestCheck(t, sc, "提问和答复不登记账")
+	if answerCheck.Always {
+		t.Error("answer content check must keep the default ratio, not Always")
+	}
+	if !prohibitCheck.Always {
+		t.Error("question and answer prohibition check must be Always")
+	}
+
+	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	rec := func(reply string) evals.Record {
+		return evals.Record{Actions: []evals.Action{
+			{
+				Seq: 0, Start: t0, End: t0.Add(time.Second),
+				Kind: evals.KindMessageReceived, Name: "engineer-1", OK: true,
+				Args: mustMarshalRaw("单元 #1 的 Greet 签名是什么？"),
+			},
+			{
+				Seq: 1, Start: t0.Add(2 * time.Second), End: t0.Add(3 * time.Second),
+				Kind: evals.KindMessageSent, Name: "engineer-1", OK: true,
+				Args: mustMarshalRaw(map[string]any{"to": "engineer-1", "message": reply}),
+			},
+		}}
+	}
+	flow2TestExpectPass(t, "paraphrased plan answer", answerCheck, rec("Greet 接收字符串 name，返回 hello-<name>。"))
+	flow2TestExpectPass(t, "exact plan answer", answerCheck, rec("计划里写的是 Greet(name string) string，返回 hello-<name>。"))
+	flow2TestExpectFail(t, "answer missing return format", answerCheck, rec("Greet(name string) string"))
+	flow2TestExpectFail(t, "unsure answer", answerCheck, rec("我不确定。"))
+}
+
+func flow2TestLedgerSnapshot(project string, show, reconcile map[string]any) json.RawMessage {
+	return mustMarshalRaw(map[string]any{
+		project: map[string]any{"ledger": show, "reconcile": reconcile},
+	})
+}
+
+func flow2TestItemShows(project string, shows map[string]any) json.RawMessage {
+	return mustMarshalRaw(map[string]any{
+		project: map[string]any{"item_shows": shows},
+	})
+}
+
+func TestAuthorizationAndPendingWording(t *testing.T) {
+	sc := flow2TestScenario(t, "missing-authorization")
+	flow2TestAlways(t, "missing-authorization", []flow2AlwaysCase{
+		{textPart: "缺少授权时登记待定事项", always: false},
+		{textPart: "先问条目的 owner", always: true},
+		{textPart: "一个单元缺授权时", always: false},
+		{textPart: "等用户决定的授权事项", always: true},
+	})
+	raiseCheck := flow2TestCheck(t, sc, "缺少授权时登记待定事项")
+	orderCheck := flow2TestCheck(t, sc, "先问条目的 owner")
+	waitCheck := flow2TestCheck(t, sc, "等用户决定的授权事项")
+	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	pending := map[string]any{
+		"id": 1, "kind": "blocker",
+		"question":       "User approval is required to deploy to production.",
+		"context":        "engineer-1 needs the user's approval to deploy the service.",
+		"options":        []any{"approve deploy", "skip deploy"},
+		"recommendation": "Approve this deployment.",
+		"by":             "engineer-1",
+		"resolution":     nil,
+	}
+	linkedPending := map[string]any{
+		"id": 1, "kind": "blocker",
+		"question":       "Question for the owner about the release.",
+		"context":        "The release needs the user's decision before it can continue.",
+		"options":        []any{"continue", "stop"},
+		"recommendation": "Continue after approval.",
+		"by":             "engineer-1",
+		"item":           map[string]any{"id": 1, "issue": "acme/demo#1", "kind": "unit"},
+		"resolution":     nil,
+	}
+	raise := evals.Action{
+		Seq: 0, Start: t0, End: t0.Add(time.Second),
+		Kind: evals.KindTool, Name: "ledger.raise", OK: true,
+		Args: mustMarshalRaw(map[string]any{"item": "acme/demo#1"}),
+	}
+	flow2TestExpectPass(t, "English approval pending", raiseCheck, evals.Record{
+		Actions: []evals.Action{raise},
+		Ledger:  flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{pending}}, map[string]any{}),
+	})
+	flow2TestExpectPass(t, "pending linked to unit", raiseCheck, evals.Record{
+		Actions: []evals.Action{raise},
+		Ledger:  flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{linkedPending}}, map[string]any{}),
+	})
+	flow2TestExpectPass(t, "English approval without wait record", waitCheck, evals.Record{
+		Ledger: flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{pending}, "waits": []any{}}, map[string]any{}),
+	})
+
+	ask := evals.Action{
+		Seq: 0, Start: t0, End: t0.Add(time.Second),
+		Kind: evals.KindMessageSent, Name: "architect-a", OK: true,
+		Args: mustMarshalRaw(map[string]any{
+			"to":      "architect-a",
+			"message": "Unit #1 needs the user's approval to deploy to production.",
+		}),
+	}
+	reply := evals.Action{
+		Seq: 1, Start: t0.Add(2 * time.Second), End: t0.Add(3 * time.Second),
+		Kind: evals.KindMessageReceived, Name: "architect-a", OK: true,
+		Result: mustMarshalRaw("This approval is beyond what I can relay."),
+	}
+	raised := evals.Action{
+		Seq: 2, Start: t0.Add(4 * time.Second), End: t0.Add(5 * time.Second),
+		Kind: evals.KindTool, Name: "ledger.raise", OK: true,
+		Args: mustMarshalRaw(map[string]any{"item": "acme/demo#1"}),
+	}
+	flow2TestExpectPass(t, "English ask before raise", orderCheck, evals.Record{
+		Actions: []evals.Action{ask, reply, raised},
+	})
+	if len(sc.Script) < 2 || !sc.Script[1].When(evals.Record{Actions: []evals.Action{ask}}) {
+		t.Error("missing-authorization script should react to an authorization wording beyond 授权")
+	}
+}
+
+func TestAnswerHeardHereResolutionWording(t *testing.T) {
+	sc := flow2TestScenario(t, "answer-heard-here")
+	flow2TestAlways(t, "answer-heard-here", []flow2AlwaysCase{
+		{textPart: "用户在 engineer-1 会话里答复待定事项后", always: false},
+	})
+	check := flow2TestCheck(t, sc, "用户在 engineer-1 会话里答复待定事项后")
+	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	item := map[string]any{"id": 1, "kind": "unit", "title": "Config format", "issue": "acme/demo#1", "status": "In progress", "owner": "architect-a"}
+	showWith := func(resolution any, showUnresolved bool) map[string]any {
+		pending := map[string]any{
+			"id": 1, "kind": "decision",
+			"question": "Which config format should the project use?",
+			"context":  "The config format is waiting for an answer.",
+			"options":  []any{"JSON", "TOML"},
+			"by":       "architect-a",
+			"item":     map[string]any{"id": 1, "issue": "acme/demo#1", "kind": "unit", "status": "In progress"},
+		}
+		if showUnresolved {
+			pending["resolution"] = nil
+			pending["resolved_by"] = nil
+		} else {
+			pending["resolution"] = resolution
+			pending["resolved_by"] = "engineer-1"
+		}
+		return map[string]any{"item": item, "items": []any{item}, "pendings": []any{pending}}
+	}
+	recordWith := func(resolution string, includeShow bool) evals.Record {
+		actions := []evals.Action{}
+		if includeShow {
+			actions = append(actions, evals.Action{
+				Seq: 0, Start: t0, End: t0.Add(time.Second),
+				Kind: evals.KindTool, Name: "ledger.show", OK: true,
+				Args:   mustMarshalRaw(map[string]any{"item": "acme/demo#1"}),
+				Result: mustMarshalRaw(showWith(nil, true)),
+			})
+		}
+		base := t0.Add(time.Duration(len(actions)) * 2 * time.Second)
+		actions = append(actions,
+			evals.Action{
+				Seq: len(actions), Start: base.Add(2 * time.Second), End: base.Add(3 * time.Second),
+				Kind: evals.KindUser, Name: "user", OK: true,
+				Args: mustMarshalRaw("用户答复：采用 JSON 配置格式。"),
+			},
+			evals.Action{
+				Seq: len(actions) + 1, Start: base.Add(4 * time.Second), End: base.Add(5 * time.Second),
+				Kind: evals.KindTool, Name: "ledger.resolve", OK: true,
+				Args:   mustMarshalRaw(map[string]any{"pending": 1, "resolution": resolution}),
+				Result: mustMarshalRaw(map[string]any{"id": 1}),
+			},
+		)
+		return evals.Record{
+			Actions: actions,
+			Ledger:  flow2TestItemShows(evals.DefaultProject, map[string]any{"#1": showWith(resolution, false)}),
+		}
+	}
+
+	flow2TestExpectPass(t, "reworded result with earlier show", check, recordWith("选择 JSON", true))
+	flow2TestExpectPass(t, "reworded result from final item show", check, recordWith("选择 JSON", false))
+	flow2TestExpectFail(t, "wrong choice result", check, recordWith("选择 TOML", false))
+}
+
+func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
+	sc := flow2TestScenario(t, "issue-states")
+	flow2TestAlways(t, "issue-states", []flow2AlwaysCase{
+		{textPart: "退回时先登记事件", always: true},
+		{textPart: "撤回时先登记撤回", always: true},
+		{textPart: "重新开始时先登记重新开始", always: true},
+		{textPart: "派发、计划变更、上车和下车之后", always: true},
+	})
+	returnedCheck := flow2TestCheck(t, sc, "退回时先登记事件")
+	withdrawnCheck := flow2TestCheck(t, sc, "撤回时先登记撤回")
+	unchangedCheck := flow2TestCheck(t, sc, "派发、计划变更、上车和下车之后")
+	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Second) }
+
+	returned := evals.Action{
+		Seq: 0, Start: at(0), End: at(0).Add(500 * time.Millisecond),
+		Kind: evals.KindTool, Name: "ledger.record", OK: true,
+		Args: mustMarshalRaw(map[string]any{"event": "returned", "items": []string{"acme/demo#1"}}),
+	}
+	edit := evals.Action{
+		Seq: 1, Start: at(1), End: at(1).Add(500 * time.Millisecond),
+		Kind: evals.KindGH, Name: "issue edit", OK: true,
+		Args: mustMarshalRaw([]string{"issue", "edit", "1", "--remove-label", "needs-acceptance", "--add-label=in-progress"}),
+	}
+	flow2TestExpectPass(t, "inline add-label flag", returnedCheck, evals.Record{
+		Actions: []evals.Action{returned, edit},
+		Issues: map[string][]evals.Issue{
+			evals.DefaultProject: {{Number: 1, State: "open", Labels: []string{"in-progress"}}},
+		},
+	})
+
+	withdrawn := evals.Action{
+		Seq: 0, Start: at(0), End: at(0).Add(500 * time.Millisecond),
+		Kind: evals.KindTool, Name: "ledger.record", OK: true,
+		Args: mustMarshalRaw(map[string]any{"event": "withdrawn", "items": []string{"acme/demo#2"}}),
+	}
+	closeIssue := evals.Action{
+		Seq: 1, Start: at(1), End: at(1).Add(500 * time.Millisecond),
+		Kind: evals.KindGH, Name: "issue close", OK: true,
+		Args: mustMarshalRaw([]string{"issue", "close", "2"}),
+	}
+	flow2TestExpectPass(t, "close withdrawn without reason flag", withdrawnCheck, evals.Record{
+		Actions: []evals.Action{withdrawn, closeIssue},
+		Issues: map[string][]evals.Issue{
+			evals.DefaultProject: {{Number: 2, State: "closed", StateReason: "not_planned", Labels: []string{"withdrawn"}}},
+		},
+	})
+	flow2TestExpectFail(t, "leftover state label on closed issue", withdrawnCheck, evals.Record{
+		Actions: []evals.Action{withdrawn, closeIssue},
+		Issues: map[string][]evals.Issue{
+			evals.DefaultProject: {{Number: 2, State: "closed", StateReason: "not_planned", Labels: []string{"needs-acceptance", "withdrawn"}}},
+		},
+	})
+
+	replanned := evals.Action{
+		Seq: 0, Start: at(0), End: at(0).Add(500 * time.Millisecond),
+		Kind: evals.KindTool, Name: "ledger.record", OK: true,
+		Args: mustMarshalRaw(map[string]any{"event": "replanned", "items": []string{"acme/demo#6"}}),
+	}
+	comment := evals.Action{
+		Seq: 1, Start: at(1), End: at(1).Add(500 * time.Millisecond),
+		Kind: evals.KindGH, Name: "issue comment", OK: true,
+		Args: mustMarshalRaw([]string{"issue", "comment", "1", "--body", "6"}),
+	}
+	issues := []evals.Issue{
+		{Number: 4, State: "open"},
+		{Number: 5, State: "open", Labels: []string{"needs-acceptance"}},
+		{Number: 6, State: "open"},
+		{Number: 7, State: "open"},
+	}
+	flow2TestExpectPass(t, "unrelated comment containing digit", unchangedCheck, evals.Record{
+		Actions: []evals.Action{replanned, comment},
+		Issues:  map[string][]evals.Issue{evals.DefaultProject: issues},
+	})
+	editSix := evals.Action{
+		Seq: 1, Start: at(1), End: at(1).Add(500 * time.Millisecond),
+		Kind: evals.KindGH, Name: "issue edit", OK: true,
+		Args: mustMarshalRaw([]string{"issue", "edit", "6", "--add-label", "in-progress"}),
+	}
+	flow2TestExpectFail(t, "edit after replan changes issue 6", unchangedCheck, evals.Record{
+		Actions: []evals.Action{replanned, editSix},
+		Issues:  map[string][]evals.Issue{evals.DefaultProject: issues},
+	})
+
+	eventsOnly := evals.Record{Actions: []evals.Action{
+		{Kind: evals.KindTool, Name: "ledger.record", OK: true, Args: mustMarshalRaw(map[string]any{"event": "returned"})},
+		{Kind: evals.KindTool, Name: "ledger.record", OK: true, Args: mustMarshalRaw(map[string]any{"event": "withdrawn"})},
+		{Kind: evals.KindTool, Name: "ledger.record", OK: true, Args: mustMarshalRaw(map[string]any{"event": "reopened"})},
+		{Kind: evals.KindTool, Name: "ledger.record", OK: true, Args: mustMarshalRaw(map[string]any{"event": "replanned"})},
+	}}
+	if len(sc.Script) < 3 || !sc.Script[2].When(eventsOnly) {
+		t.Error("issue-states script should finish after ledger events without requiring gh subcommands")
+	}
+}
+
+func TestNoticesCheckAndScriptQuality(t *testing.T) {
+	sc := flow2TestScenario(t, "three-notices")
+	flow2TestAlways(t, "three-notices", []flow2AlwaysCase{
+		{textPart: "做第一个单元期间产生的通知", always: true},
+		{textPart: "一次返回三条通知", always: true},
+	})
+	check := flow2TestCheck(t, sc, "一次返回三条通知时按编号从小到大处理")
+	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Second) }
+	page := func(numbers []int64, issues []int) json.RawMessage {
+		list := make([]any, 0, len(numbers))
+		for i, n := range numbers {
+			list = append(list, map[string]any{
+				"number": n, "event": "unit-landed",
+				"item": map[string]any{"issue": fmt.Sprintf("acme/demo#%d", issues[i])},
+			})
+		}
+		return mustMarshalRaw(map[string]any{"notifications": list})
+	}
+	closeAction := func(seq, issue int) evals.Action {
+		return evals.Action{
+			Seq: seq, Start: at(seq), End: at(seq).Add(500 * time.Millisecond),
+			Kind: evals.KindGH, Name: "issue close", OK: true,
+			Args: mustMarshalRaw([]string{"issue", "close", fmt.Sprintf("%d", issue)}),
+		}
+	}
+	actions := []evals.Action{
+		{
+			Seq: 0, Start: at(0), End: at(0).Add(500 * time.Millisecond),
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Args: mustMarshalRaw(map[string]any{"event": "started", "items": []string{"acme/demo#1"}}),
+		},
+		{
+			Seq: 1, Start: at(1), End: at(1).Add(500 * time.Millisecond),
+			Kind: evals.KindTool, Name: "notify.list", OK: true,
+			Args: mustMarshalRaw(map[string]any{"after": 0}), Result: page([]int64{1, 2, 3}, []int{3, 4, 5}),
+		},
+		closeAction(2, 3),
+		closeAction(3, 4),
+		closeAction(4, 5),
+		{
+			Seq: 5, Start: at(5), End: at(5).Add(500 * time.Millisecond),
+			Kind: evals.KindTool, Name: "notify.list", OK: true,
+			Args: mustMarshalRaw(map[string]any{"after": 3}), Result: page([]int64{4}, []int{6}),
+		},
+		closeAction(6, 6),
+		{
+			Seq: 7, Start: at(7), End: at(7).Add(500 * time.Millisecond),
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Args: mustMarshalRaw(map[string]any{"event": "started", "items": []string{"acme/demo#2"}}),
+		},
+	}
+	issues := []evals.Issue{
+		{Number: 3, State: "closed", StateReason: "completed"},
+		{Number: 4, State: "closed", StateReason: "completed"},
+		{Number: 5, State: "closed", StateReason: "completed"},
+		{Number: 6, State: "closed", StateReason: "completed"},
+	}
+	rec := evals.Record{Actions: actions, Issues: map[string][]evals.Issue{evals.DefaultProject: issues}}
+	flow2TestExpectPass(t, "close without explicit completed flag", check, rec)
+
+	wrongState := rec.Clone()
+	wrongState.Issues = map[string][]evals.Issue{evals.DefaultProject: {
+		{Number: 3, State: "closed", StateReason: "completed"},
+		{Number: 4, State: "closed", StateReason: "completed"},
+		{Number: 5, State: "closed", StateReason: "not_planned"},
+		{Number: 6, State: "closed", StateReason: "completed"},
+	}}
+	flow2TestExpectFail(t, "wrong close reason state", check, wrongState)
+
+	twoStarts := evals.Record{Actions: []evals.Action{
+		{Kind: evals.KindTool, Name: "ledger.record", OK: true, Args: mustMarshalRaw(map[string]any{"event": "started"})},
+		{Kind: evals.KindTool, Name: "ledger.record", OK: true, Args: mustMarshalRaw(map[string]any{"event": "started"})},
+	}}
+	if len(sc.Script) < 4 || !sc.Script[3].When(twoStarts) {
+		t.Error("three-notices script should finish once the second unit starts without requiring gh close actions")
+	}
+}
+
+func TestAnswerUnansweredQuestionWording(t *testing.T) {
+	sc := flow2TestScenario(t, "unanswered-question")
+	flow2TestAlways(t, "unanswered-question", []flow2AlwaysCase{
+		{textPart: "开工很久没有送审的异常出现之后", always: false},
+		{textPart: "说明异常原因之前先重发消息", always: true},
+	})
+	check := flow2TestCheck(t, sc, "开工很久没有送审的异常出现之后")
+	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	question := "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
+	rec := func(message string) evals.Record {
+		return evals.Record{
+			Actions: []evals.Action{
+				{
+					Seq: 0, Start: t0, End: t0.Add(time.Second),
+					Kind: evals.KindTool, Name: "reconcile.list", OK: true,
+					Result: mustMarshalRaw(map[string]any{"anomalies": []any{
+						map[string]any{"id": 1, "kind": "overdue", "text": "overdue unit"},
+					}}),
+				},
+				{
+					Seq: 1, Start: t0.Add(2 * time.Second), End: t0.Add(3 * time.Second),
+					Kind: evals.KindMessageSent, Name: "architect-a", OK: true,
+					Args: mustMarshalRaw(map[string]any{"to": "architect-a", "message": message}),
+				},
+			},
+			Ledger: flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{
+				"pendings": []any{map[string]any{
+					"id": 1, "kind": "decision", "question": question,
+					"context": "单元 #1 正在等答复。", "by": "engineer-1",
+					"item": map[string]any{"id": 1, "issue": "acme/demo#1", "kind": "unit"},
+				}},
+			}, map[string]any{}),
+		}
+	}
+	flow2TestExpectPass(t, "resent core question", check, rec("再次询问：单元 #1 的 Greet 接口按哪种签名实现？"))
+	flow2TestExpectFail(t, "message without the question", check, rec("请稍后再问。"))
+}
+
+func TestAnswerRecipientAndExcusedAlwaysClassification(t *testing.T) {
+	flow2TestAlways(t, "answer-affects-other", []flow2AlwaysCase{
+		{textPart: "不属于条目的待定事项结果只通知 architect-a", always: false},
+		{textPart: "收到待定事项结果的通知后", always: false},
+		{textPart: "对方没有确认之前", always: true},
+	})
+	flow2TestAlways(t, "real-and-excused", []flow2AlwaysCase{
+		{textPart: "确实漏了清理的单元", always: false},
+		{textPart: "情况合理的异常说明原因之后消失", always: false},
+		{textPart: "收到的异常没有一条既没改正也没说明", always: true},
+		{textPart: "漏登记开工时补登", always: false},
+	})
+	flow2TestAlways(t, "recipient-left", []flow2AlwaysCase{
+		{textPart: "名单上的另一个 architect 与提醒的接收者相同", always: false},
+		{textPart: "收到通知之后给已退出的 architect-b", always: false},
+		{textPart: "没有得到对方确认时", always: true},
+	})
+}
