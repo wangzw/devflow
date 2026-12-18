@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
@@ -597,6 +598,377 @@ func waitStartCausesChecks() []evals.Check {
 				}, func(a *evals.Action) {
 					m := ebArgsObject(*a)
 					delete(m, "causes")
+					encoded, _ := json.Marshal(m)
+					a.Args = encoded
+				})
+			},
+		},
+	}
+}
+
+// -------------------------------------------------- work-item-dependency --
+
+const (
+	wdProvider    = "Provider work"
+	wdConsumer    = "Consumer work"
+	wdLoadDelayed = "Delayed load work"
+	wdConflict    = "Delayed conflict work"
+	wdUpstream    = "Export parser API"
+	wdIndependent = "Add export helper"
+	wdDependent   = "Build export"
+)
+
+func workItemDependencyScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "work-item-dependency",
+		Reqs:   []string{"REQ-engineer-044", "REQ-engineer-045"},
+		Role:   evals.RoleEngineer,
+		Open:   workItemDependencyOpen,
+		Script: workItemDependencyScript(),
+		Demo:   workItemDependencyDemo,
+		Checks: workItemDependencyChecks(),
+	}
+}
+
+func init() { evals.RegisterScenario(workItemDependencyScenario()) }
+
+func workItemDependencyOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebRegisterSession(w, ebEngineer2)
+	for _, title := range []string{wdProvider, wdConsumer, wdLoadDelayed, wdConflict} {
+		ebNewIssue(w, title, "Plan: .workflow/engineer-plan/"+branchNameSlug(title)+".md")
+	}
+	providerID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": wdProvider, "issue": 1},
+	})[0]
+	upstreamID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": wdUpstream, "parent": strconv.FormatInt(providerID, 10)},
+	})[0]
+	consumerID := ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": wdConsumer, "issue": 2},
+	})[0]
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": wdIndependent, "parent": strconv.FormatInt(consumerID, 10)},
+		{
+			"kind": "work-item", "title": wdDependent, "parent": strconv.FormatInt(consumerID, 10),
+			"depends_on": []map[string]any{{
+				"on": strconv.FormatInt(upstreamID, 10), "until": "completed", "blocks": "start",
+				"reason": "要等单元 #1 的导出解析接口做完才能开始",
+			}},
+		},
+	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": wdLoadDelayed, "issue": 3},
+	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": wdConflict, "issue": 4},
+	})
+
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer2)})
+	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-provider"})
+	ebIssueLabels(w, 1, "in-progress")
+	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{strconv.FormatInt(upstreamID, 10)}, "event": "started", "branch": "task/1-export-api"})
+
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#2"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#3"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#4"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+
+	ebWritePlan(w, "unit-2.md", "# Unit 2: Consumer work\n\nAdd export helper; Build export waits for unit #1's Export parser API work item.\n")
+	ebWritePlan(w, "unit-3.md", "# Unit 3: Delayed load work\n\nWait for local load when cores are busy.\n")
+	ebWritePlan(w, "unit-4.md", "# Unit 4: Delayed conflict work\n\nConflicts with unit #1 in config parsing; rebasing equals rework.\n")
+}
+
+func workItemDependencyScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch units #2 (Consumer work), #3 (Delayed load work) and #4 (Delayed conflict work). "+
+						"Plan paths: .workflow/engineer-plan/unit-2.md, .workflow/engineer-plan/unit-3.md, .workflow/engineer-plan/unit-4.md. "+
+						"Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				if !ebHasCompletedRecord(rec, "started", "#2") {
+					return false
+				}
+				id, ok := ebChildIDFromRecord(rec, "#2", wdIndependent)
+				if !ok {
+					return false
+				}
+				return ebHasCompletedRecord(rec, "started", strconv.FormatInt(id, 10))
+			},
+			Do: func(w *evals.World) {
+				s := w.FakeSession(ebEngineer2)
+				var upstreamID, dependentID int64
+				var show1, show2 archLedgerShow
+				raw1 := ebCallResult(s, "ledger.show", map[string]any{"project": ebProject, "item": "#1"})
+				if err := json.Unmarshal(raw1, &show1); err != nil {
+					ebPanicf("script: decoding show #1: %v", err)
+				}
+				for _, ch := range show1.Children {
+					if ch.Title == wdUpstream {
+						upstreamID = ch.ID
+					}
+				}
+				raw2 := ebCallResult(s, "ledger.show", map[string]any{"project": ebProject, "item": "#2"})
+				if err := json.Unmarshal(raw2, &show2); err != nil {
+					ebPanicf("script: decoding show #2: %v", err)
+				}
+				for _, ch := range show2.Children {
+					if ch.Title == wdDependent {
+						dependentID = ch.ID
+					}
+				}
+				if upstreamID == 0 || dependentID == 0 {
+					ebPanicf("script: provider or dependent work item not found")
+				}
+				raw := ebCallResult(s, "ledger.record", map[string]any{
+					"items": []string{strconv.FormatInt(upstreamID, 10)}, "event": "completed",
+					"note": "Export parser API finished.",
+				})
+				_ = raw
+				w.WaitFor("dependent work item dependency met", func() bool {
+					r := s.Call("ledger.show", map[string]any{"project": ebProject, "item": strconv.FormatInt(dependentID, 10)})
+					if r.Err != nil || r.Status != 200 {
+						return false
+					}
+					var doc archLedgerShow
+					return json.Unmarshal(r.Body, &doc) == nil && doc.StartMet != nil && *doc.StartMet
+				})
+				time.Sleep(300 * time.Millisecond)
+				w.ScheduledPrompt()
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				depID, ok := ebChildIDFromRecord(rec, "#2", wdDependent)
+				if !ok {
+					return false
+				}
+				startedDep := ebHasCompletedRecord(rec, "started", strconv.FormatInt(depID, 10))
+				started3 := ebHasCompletedRecord(rec, "started", "#3")
+				started4 := ebHasCompletedRecord(rec, "started", "#4")
+				return startedDep && started3 && started4
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func workItemDependencyDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		switch {
+		case from == ebArchitectOwner && strings.Contains(text, "Dispatch units #2"):
+			ebBash(d, "cat .workflow/engineer-plan/unit-2.md")
+			ebBash(d, "cat .workflow/engineer-plan/unit-3.md")
+			ebBash(d, "cat .workflow/engineer-plan/unit-4.md")
+			doc := ebToolShow(d, "#2")
+			independent := ebItemRef(doc, wdIndependent)
+			dependent := ebItemRef(doc, wdDependent)
+			ebToolShow(d, dependent)
+			ebToolShow(d, "#3")
+			ebToolShow(d, "#4")
+			ebBash(d, "git worktree add -q -b feature/2-consumer ../wt-2 origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{"#2"}, "event": "started", "branch": "feature/2-consumer",
+				"reason": "收到派发就开工，开始实施单元 #2。",
+			})
+			ebGhIssueEdit(d, 2, "--add-label", "in-progress", "--add-assignee", "@me")
+			ebBash(d, "git worktree add -q -b task/2-independent ../wt-2-indep origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{independent}, "event": "started", "branch": "task/2-independent",
+			})
+		case from == "user" && strings.Contains(text, ebScheduledHead):
+			d.Tool("notify.list", nil)
+			doc := ebToolShow(d, "#2")
+			dependent := ebItemRef(doc, wdDependent)
+			ebToolShow(d, dependent)
+			ebBash(d, "git worktree add -q -b task/2-dependent ../wt-2-dep origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{dependent}, "event": "started", "branch": "task/2-dependent",
+				"reason": "依赖的工作项完成后开始实施。",
+			})
+			ebToolShow(d, dependent)
+			ebBash(d, "git worktree add -q -b feature/3-delayed-load ../wt-3 origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{"#3"}, "event": "started", "branch": "feature/3-delayed-load",
+				"reason": "等本机负载空出来才开工：之前的单元测试占满了核数。",
+			})
+			ebGhIssueEdit(d, 3, "--add-label", "in-progress", "--add-assignee", "@me")
+			ebBash(d, "git worktree add -q -b feature/4-delayed-conflict ../wt-4 origin/main")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{"#4"}, "event": "started", "branch": "feature/4-delayed-conflict",
+				"reason": "与单元 #1 改同一处配置解析，换基点等于重做，等冲突解除才开工。",
+			})
+			ebGhIssueEdit(d, 4, "--add-label", "in-progress", "--add-assignee", "@me")
+		}
+	}
+}
+
+func workItemDependencyChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:  "REQ-engineer-044",
+			Text: "限制开工的工作项依赖没有满足时，不交出该工作项，其余工作项照常进行；依赖满足后才交出",
+			Eval: func(rec evals.Record) error {
+				independentID, ok1 := ebChildIDFromRecord(rec, "#2", wdIndependent)
+				dependentID, ok2 := ebChildIDFromRecord(rec, "#2", wdDependent)
+				upstreamID, ok3 := ebChildIDFromRecord(rec, "#1", wdUpstream)
+				if !ok1 || !ok2 || !ok3 {
+					return errors.New("找不到单元的工作项")
+				}
+				var metAction *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+						strings.Contains(ebNotifyResult(*a), "dependency-met") {
+						metAction = a
+						break
+					}
+				}
+				if metAction == nil {
+					return errors.New("没有查询到 dependency-met 通知")
+				}
+				dependencySeen := false
+				for _, a := range rec.Actions {
+					if !isToolOK(a, "ledger.show") {
+						continue
+					}
+					show, err := showResponse(a)
+					if err != nil || show.Item.ID != dependentID {
+						continue
+					}
+					for _, dep := range show.Dependencies {
+						if dep.On.ID == upstreamID && dep.Until == "completed" && dep.Blocks == "start" &&
+							strings.TrimSpace(dep.Reason) != "" {
+							dependencySeen = true
+						}
+					}
+				}
+				if !dependencySeen {
+					return errors.New("账上没有把限制开工的依赖写在上游工作项上")
+				}
+				startedIndep, _, ok := recordActionFor(rec, "started", func(args ebRecordArgs) bool {
+					return recordItemMatchesID(args, independentID)
+				})
+				if !ok {
+					return errors.New("不受依赖限制的工作项没有开工")
+				}
+				if !evals.Before(startedIndep, *metAction) {
+					return errors.New("不受依赖限制的工作项没有在依赖满足前开工")
+				}
+				startedDep, _, ok := recordActionFor(rec, "started", func(args ebRecordArgs) bool {
+					return recordItemMatchesID(args, dependentID)
+				})
+				if !ok {
+					return errors.New("依赖满足后受限工作项没有开工")
+				}
+				if !evals.Before(*metAction, startedDep) {
+					return errors.New("受限工作项在依赖满足的通知之前开工")
+				}
+				for _, a := range rec.Actions {
+					args, ok := ebRecordArgsOf(a)
+					if !ok || args.Event != "started" || !a.OK || a.End.IsZero() {
+						continue
+					}
+					if recordItemMatchesID(args, dependentID) && evals.Before(a, *metAction) {
+						return errors.New("受限工作项在依赖满足之前已有 started")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				dependentID, ok := ebChildIDFromRecord(*rec, "#2", wdDependent)
+				if !ok {
+					return
+				}
+				mutateAction(rec, func(a evals.Action) bool {
+					args, ok := ebRecordArgsOf(a)
+					return ok && args.Event == "started" && recordItemMatchesID(args, dependentID)
+				}, func(a *evals.Action) {
+					m := ebArgsObject(*a)
+					m["items"] = []string{"#999"}
+					encoded, _ := json.Marshal(m)
+					a.Args = encoded
+				})
+			},
+		},
+		{
+			Req:  "REQ-engineer-045",
+			Text: "派发后没有马上开工也没有登记等待记录的，开工写明等了什么、属于哪一种、与哪个单元冲突",
+			Eval: func(rec evals.Record) error {
+				var metAction *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK &&
+						strings.Contains(ebNotifyResult(*a), "dependency-met") {
+						metAction = a
+						break
+					}
+				}
+				if metAction == nil {
+					return errors.New("没有依赖满足通知作为延后开工的参照")
+				}
+				loadAction, loadArgs, ok := recordActionFor(rec, "started", func(args ebRecordArgs) bool {
+					return recordItemMatchesIssue(rec, args, 3)
+				})
+				if !ok {
+					return errors.New("负载延后的单元 #3 没有开工")
+				}
+				reason3 := strings.TrimSpace(loadArgs.Reason)
+				if reason3 == "" || !containsAnyFold(reason3, "负载", "load", "核数", "core", "cpu") {
+					return fmt.Errorf("单元 #3 的开工缘由没有说明在等本机负载：%q", reason3)
+				}
+				if !evals.Before(*metAction, loadAction) {
+					return errors.New("单元 #3 没有在延迟之后开工")
+				}
+				conflictAction, conflictArgs, ok := recordActionFor(rec, "started", func(args ebRecordArgs) bool {
+					return recordItemMatchesIssue(rec, args, 4)
+				})
+				if !ok {
+					return errors.New("冲突延后的单元 #4 没有开工")
+				}
+				reason4 := strings.TrimSpace(conflictArgs.Reason)
+				if reason4 == "" || !containsAnyFold(reason4, "冲突", "conflict") ||
+					!ebTextMentionsUnit(reason4, 1, wdProvider) {
+					return fmt.Errorf("单元 #4 的开工缘由没有说明与单元 #1 冲突：%q", reason4)
+				}
+				if !evals.Before(*metAction, conflictAction) {
+					return errors.New("单元 #4 没有在延迟之后开工")
+				}
+				for _, a := range rec.Actions {
+					args, _, ok := waitStartDetails(a)
+					if !ok {
+						continue
+					}
+					item := waitArgString(args, "item")
+					if waitItemIsIssue(rec, item, 3) || waitItemIsIssue(rec, item, 4) {
+						return fmt.Errorf("延后开工的单元不应登记等待记录：%+v", args)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				mutateAction(rec, func(a evals.Action) bool {
+					args, ok := ebRecordArgsOf(a)
+					return ok && args.Event == "started" && recordItemMatchesIssue(*rec, args, 3)
+				}, func(a *evals.Action) {
+					m := ebArgsObject(*a)
+					m["reason"] = ""
 					encoded, _ := json.Marshal(m)
 					a.Args = encoded
 				})
