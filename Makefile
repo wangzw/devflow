@@ -81,7 +81,7 @@ check-go-scenarios:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit/scenarios/...
 
 check-go-l2:
-	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock
+	go test -race -count=1 $(GO_TEST_FLAGS) ./internal/testkit ./internal/testkit/l2/... ./internal/testkit/sandbox ./internal/testkit/dbtest ./internal/testkit/fakegithub ./internal/testkit/testclock ./internal/testkit/evals/...
 
 check-go-services:
 	go test -race -count=1 $(GO_TEST_FLAGS) ./cmd/devflow ./internal/apperr ./internal/clock ./internal/dashboard ./internal/host/... ./internal/notify/... ./internal/session ./internal/telemetry ./internal/testkit/browser ./internal/worker
