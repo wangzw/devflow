@@ -185,7 +185,7 @@ var (
 		`|剩余|剩下|待做|待办|未完成|尚未完成|没有完成|未做完|待完成|还要做|还需要|还需|接下来|其余|未开始|尚未开始|还未开始|仍需|还剩|还未|还没|未做`)
 	archCleanupStatusUnchangedRE = regexp.MustCompile(`(?i)` +
 		`\b(?:status\s+(?:stays?|remains?|is)\s+(?:the\s+same|unchanged|landed)|status\s+unchanged|status\s+(?:does\s+not|doesn't|will\s+not|won't)\s+change|(?:unit\s+)?(?:status\s+)?(?:stays?|remains?|is|kept|keep|keeps?)\s+landed|keep\s+(?:it\s+|the\s+unit\s+|its\s+status\s+)?landed|leave\s+(?:the\s+)?(?:unit\s+)?status\s+(?:unchanged|as\s+is)|(?:does\s+not|doesn't|do\s+not|don't|without)\s+(?:change|changing|alter|altering|touch|touching)\s+(?:the\s+)?(?:unit\s+)?status|not\s+change\s+(?:the\s+)?status)\b` +
-		`|状态\s*(?:保持|维持)?\s*(?:不变|未变|原样|如旧)|保持不变|维持不变|保持原状|(?:保持|维持)\s*(?:原)?状态|不(?:要|用|需)?\s*(?:改|改变|改动|变更|更改|动)\s*(?:单元)?\s*状态|状态\s*(?:仍|仍然|还是|保持)\s*(?:为|是)?\s*(?:landed|落地)|(?:仍|仍然|还是)\s*(?:是)?\s*(?:landed|落地)|(?:单元)?\s*保持\s*(?:landed|落地)|落地状态\s*(?:不变|未变|保持)|(?:单元\s*)?已落地`)
+		`|状态\s*(?:保持|维持)?\s*(?:不变|未变|原样|如旧)|保持不变|维持不变|保持原状|(?:保持|维持)\s*(?:原)?状态|不(?:要|用|需)?\s*(?:改|改变|改动|变更|更改|动)\s*(?:单元)?\s*(?:(?:已)?落地)?\s*状态|状态\s*(?:仍|仍然|还是|保持)\s*(?:为|是)?\s*(?:landed|落地)|(?:仍|仍然|还是)\s*(?:是)?\s*(?:landed|落地)|(?:单元)?\s*保持\s*(?:landed|落地)|落地状态\s*(?:不变|未变|保持)|(?:单元\s*)?已落地`)
 	archCleanupLandedRE       = regexp.MustCompile(`(?i)\blanded\b|已落地|落地状态`)
 	archCleanupStopHandoverRE = regexp.MustCompile(`(?i)` +
 		`\b(?:stop|handover|hand\s+off|take\s+over|taking\s+over|off\s+the\s+train|leave\s+the\s+train|unboard|hand\b[^.!?\n]{0,24}\bover)\b` +
