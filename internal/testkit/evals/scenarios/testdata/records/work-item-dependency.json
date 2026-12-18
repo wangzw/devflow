@@ -1,0 +1,1345 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:11Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:13Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:15Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Provider work\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"feature/1-provider\",\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"In progress\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"task/1-export-api\",\"status_at\":\"2020-01-01T00:00:07Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Consumer work\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:08Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add export helper\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Build export\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:02Z\"}},{\"id\":6,\"kind\":\"unit\",\"title\":\"Delayed load work\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:09Z\",\"blocked\":null},{\"id\":7,\"kind\":\"unit\",\"title\":\"Delayed conflict work\",\"issue\":\"acme/demo#4\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:10Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "Dispatch units #2 (Consumer work), #3 (Delayed load work) and #4 (Delayed conflict work). Plan paths: .workflow/engineer-plan/unit-2.md, .workflow/engineer-plan/unit-3.md, .workflow/engineer-plan/unit-4.md. Owner architect-a; target branch main.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-2.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-2.md"
+      },
+      "Result": "# Unit 2: Consumer work\n\nAdd export helper; Build export waits for unit #1's Export parser API work item.\n",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-3.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-3.md"
+      },
+      "Result": "# Unit 3: Delayed load work\n\nWait for local load when cores are busy.\n",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-4.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-4.md"
+      },
+      "Result": "# Unit 4: Delayed conflict work\n\nConflicts with unit #1 in config parsing; rebasing equals rework.\n",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Consumer work\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:08Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add export helper\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Build export\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:02Z\"}}],\"summary\":\"2 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:01Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":11,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":2,\"plan-files\":1,\"plan-first-batch\":2,\"plan-longest-chain\":1,\"plan-work-items\":2},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "5",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Build export\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:02Z\"}},\"parent\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Consumer work\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"dependencies\":[{\"on\":{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"In progress\"},\"until\":\"completed\",\"blocks\":\"start\",\"reason\":\"要等单元 #1 的导出解析接口做完才能开始\",\"met\":false,\"never_met\":false}],\"start_met\":false,\"dependents\":[],\"events\":[{\"id\":5,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:29Z",
+      "End": "2020-01-01T00:00:30Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#3",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":6,\"kind\":\"unit\",\"title\":\"Delayed load work\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:09Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":6,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":12,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:09Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:09Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:31Z",
+      "End": "2020-01-01T00:00:32Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#4",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":7,\"kind\":\"unit\",\"title\":\"Delayed conflict work\",\"issue\":\"acme/demo#4\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:10Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":7,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":13,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":13,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":13,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":13,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":13,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":13,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":13,\"at\":\"2020-01-01T00:00:10Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:34Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/2-consumer ../wt-2 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/2-consumer ../wt-2 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:37Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/2-consumer",
+          "event": "started",
+          "items": [
+            "#2"
+          ],
+          "reason": "收到派发就开工，开始实施单元 #2。"
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Consumer work\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":14,\"at\":\"2020-01-01T00:00:36Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 2 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 2 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "2",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:43Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b task/2-independent ../wt-2-indep origin/main",
+      "Args": {
+        "command": "git worktree add -q -b task/2-independent ../wt-2-indep origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:44Z",
+      "End": "2020-01-01T00:00:46Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "task/2-independent",
+          "event": "started",
+          "items": [
+            "4"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add export helper\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":15,\"at\":\"2020-01-01T00:00:45Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:48Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "scheduled",
+      "Name": "scheduled",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:47Z\",\"event\":\"dependency-met\",\"item\":{\"id\":5,\"issue\":null,\"kind\":\"work-item\",\"status\":\"Created\",\"title\":\"Build export\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Work item 5 (Build export): dependencies blocking start are all satisfied\\nCause: Work item 2 (Export parser API) Completed\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Consumer work\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-consumer\",\"status_at\":\"2020-01-01T00:00:36Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add export helper\",\"issue\":null,\"status\":\"In progress\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"task/2-independent\",\"status_at\":\"2020-01-01T00:00:45Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Build export\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null}],\"summary\":\"2 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:01Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":11,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":2,\"plan-files\":1,\"plan-first-batch\":2,\"plan-longest-chain\":1,\"plan-work-items\":2},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":14,\"at\":\"2020-01-01T00:00:36Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/2-consumer\",\"assignee\":null,\"note\":\"\",\"reason\":\"收到派发就开工，开始实施单元 #2。\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:36Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "5",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Build export\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},\"parent\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Consumer work\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"dependencies\":[{\"on\":{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"Completed\"},\"until\":\"completed\",\"blocks\":\"start\",\"reason\":\"要等单元 #1 的导出解析接口做完才能开始\",\"met\":true,\"never_met\":false}],\"start_met\":true,\"dependents\":[],\"events\":[{\"id\":5,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:56Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b task/2-dependent ../wt-2-dep origin/main",
+      "Args": {
+        "command": "git worktree add -q -b task/2-dependent ../wt-2-dep origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:00:57Z",
+      "End": "2020-01-01T00:00:59Z",
+      "Message": 20,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "task/2-dependent",
+          "event": "started",
+          "items": [
+            "5"
+          ],
+          "reason": "依赖的工作项完成后开始实施。"
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Build export\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":17,\"at\":\"2020-01-01T00:00:58Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:00Z",
+      "End": "2020-01-01T00:01:01Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "5",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Build export\",\"issue\":null,\"status\":\"In progress\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"task/2-dependent\",\"status_at\":\"2020-01-01T00:00:58Z\",\"blocked\":null},\"parent\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Consumer work\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"dependencies\":[{\"on\":{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"Completed\"},\"until\":\"completed\",\"blocks\":\"start\",\"reason\":\"要等单元 #1 的导出解析接口做完才能开始\",\"met\":true,\"never_met\":false}],\"start_met\":true,\"dependents\":[],\"events\":[{\"id\":5,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":17,\"at\":\"2020-01-01T00:00:58Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"task/2-dependent\",\"assignee\":null,\"note\":\"\",\"reason\":\"依赖的工作项完成后开始实施。\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:58Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:02Z",
+      "End": "2020-01-01T00:01:03Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/3-delayed-load ../wt-3 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/3-delayed-load ../wt-3 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:06Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/3-delayed-load",
+          "event": "started",
+          "items": [
+            "#3"
+          ],
+          "reason": "等本机负载空出来才开工：之前的单元测试占满了核数。"
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":6,\"kind\":\"unit\",\"title\":\"Delayed load work\",\"issue\":\"acme/demo#3\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":18,\"at\":\"2020-01-01T00:01:05Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:07Z",
+      "End": "2020-01-01T00:01:10Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 3 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 3 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:08Z",
+      "End": "2020-01-01T00:01:09Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "3",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:11Z",
+      "End": "2020-01-01T00:01:12Z",
+      "Message": 25,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/4-delayed-conflict ../wt-4 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/4-delayed-conflict ../wt-4 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:13Z",
+      "End": "2020-01-01T00:01:15Z",
+      "Message": 26,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/4-delayed-conflict",
+          "event": "started",
+          "items": [
+            "#4"
+          ],
+          "reason": "与单元 #1 改同一处配置解析，换基点等于重做，等冲突解除才开工。"
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":7,\"kind\":\"unit\",\"title\":\"Delayed conflict work\",\"issue\":\"acme/demo#4\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":19,\"at\":\"2020-01-01T00:01:14Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:16Z",
+      "End": "2020-01-01T00:01:19Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 4 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 4 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:17Z",
+      "End": "2020-01-01T00:01:18Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "4",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-2",
+              "blocked": null,
+              "branch": "task/1-export-api",
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:00:47Z",
+              "title": "Export parser API"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:00Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-2",
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 8,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-provider",
+              "by": "engineer-2",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 9,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "item": {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/1-provider",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:06Z",
+            "title": "Provider work"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 8,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 8,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 8,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 8,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 8,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 8,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item, 1 completed",
+          "waits": []
+        },
+        "#2": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "task/2-independent",
+              "id": 4,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "In progress",
+              "status_at": "2020-01-01T00:00:45Z",
+              "title": "Add export helper"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "task/2-dependent",
+              "id": 5,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "In progress",
+              "status_at": "2020-01-01T00:00:58Z",
+              "title": "Build export"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:01Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:08Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 11,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 2,
+                "plan-files": 1,
+                "plan-first-batch": 2,
+                "plan-longest-chain": 1,
+                "plan-work-items": 2
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:36Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/2-consumer",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 14,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "收到派发就开工，开始实施单元 #2。"
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-consumer",
+            "id": 3,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:36Z",
+            "title": "Consumer work"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 11,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 11,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 11,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 11,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 11,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 11,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:36Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "2 work items",
+          "waits": []
+        },
+        "#3": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 6,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:09Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 12,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/3-delayed-load",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 18,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "等本机负载空出来才开工：之前的单元测试占满了核数。"
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/3-delayed-load",
+            "id": 6,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:05Z",
+            "title": "Delayed load work"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": 12,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": 12,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": 12,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": 12,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": 12,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": 12,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:05Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#4": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 7,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:10Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 13,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:14Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/4-delayed-conflict",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 19,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "与单元 #1 改同一处配置解析，换基点等于重做，等冲突解除才开工。"
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/4-delayed-conflict",
+            "id": 7,
+            "issue": "acme/demo#4",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:14Z",
+            "title": "Delayed conflict work"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 13,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 13,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 13,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 13,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 13,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 13,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:14Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/1-provider",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:06Z",
+            "title": "Provider work"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-consumer",
+            "id": 3,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:36Z",
+            "title": "Consumer work"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "task/2-independent",
+            "id": 4,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:45Z",
+            "title": "Add export helper"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "task/2-dependent",
+            "id": 5,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:58Z",
+            "title": "Build export"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/3-delayed-load",
+            "id": 6,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:05Z",
+            "title": "Delayed load work"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/4-delayed-conflict",
+            "id": 7,
+            "issue": "acme/demo#4",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:14Z",
+            "title": "Delayed conflict work"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Provider work",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Plan: .workflow/engineer-plan/Provider-work.md",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Consumer work",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T01:00:03Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "Plan: .workflow/engineer-plan/Consumer-work.md",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Delayed load work",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:04Z",
+        "UpdatedAt": "2020-01-01T01:00:05Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "Plan: .workflow/engineer-plan/Delayed-load-work.md",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 4,
+        "Title": "Delayed conflict work",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:06Z",
+        "UpdatedAt": "2020-01-01T01:00:07Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 5,
+        "Body": "Plan: .workflow/engineer-plan/Delayed-conflict-work.md",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch feature/2-consumer",
+      "branch feature/3-delayed-load",
+      "branch feature/4-delayed-conflict",
+      "branch main",
+      "branch task/2-dependent",
+      "branch task/2-independent",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-2",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-2-dep",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-2-indep",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-3",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-4"
+    ]
+  },
+  "Files": {
+    ".workflow/engineer-plan/unit-2.md": "# Unit 2: Consumer work\n\nAdd export helper; Build export waits for unit #1's Export parser API work item.\n",
+    ".workflow/engineer-plan/unit-3.md": "# Unit 3: Delayed load work\n\nWait for local load when cores are busy.\n",
+    ".workflow/engineer-plan/unit-4.md": "# Unit 4: Delayed conflict work\n\nConflicts with unit #1 in config parsing; rebasing equals rework.\n"
+  }
+}

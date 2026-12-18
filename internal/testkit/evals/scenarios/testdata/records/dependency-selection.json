@@ -1,0 +1,1287 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:04Z",
+      "End": "2020-01-01T00:00:04Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:05Z",
+      "End": "2020-01-01T00:00:06Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "architect-a",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"architect-a\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Parser API\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"feature/1-parser-api\",\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"In progress\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"task/1-parser-api\",\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:15Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "请为这些单元写计划并登记入库：单元 #2 有三个工作项，其中两个要等单元 #1 的现有工作项完成，第三个照常开工；单元 #3 要用单元 #2 的代码，上车要等单元 #2 落地；单元 #4 和单元 #5 只是希望先后落地，不要登记依赖；单元 #6 是否启用遥测功能标志要用户决定，登记待定事项，不要登记依赖。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Parser API\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"feature/1-parser-api\",\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"In progress\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"task/1-parser-api\",\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create items for the scenario setup.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:01Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-2\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"engineer-2\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-parser-api\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:01Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:01Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:01Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:01Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:01Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:01Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:01Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:02Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 2,
+              "kind": "unit",
+              "title": "Pipeline config"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the pipeline config unit."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":3,\"kind\":\"unit\",\"title\":\"Pipeline config\",\"issue\":\"acme/demo#2\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "depends_on": [
+                {
+                  "blocks": "start",
+                  "on": "2",
+                  "reason": "two work items wait for the export parser work item",
+                  "until": "completed"
+                }
+              ],
+              "kind": "work-item",
+              "parent": "3",
+              "title": "Parse config file"
+            },
+            {
+              "depends_on": [
+                {
+                  "blocks": "start",
+                  "on": "2",
+                  "reason": "two work items wait for the export parser work item",
+                  "until": "completed"
+                }
+              ],
+              "kind": "work-item",
+              "parent": "3",
+              "title": "Validate config file"
+            },
+            {
+              "kind": "work-item",
+              "parent": "3",
+              "title": "Write config docs"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the pipeline config work items."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Parse config file\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:22Z\"},\"duplicate\":false},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Validate config file\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:22Z\"},\"duplicate\":false},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Write config docs\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:26Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "depends_on": [
+                {
+                  "blocks": "board",
+                  "on": "3",
+                  "reason": "needs the pipeline config code before boarding",
+                  "until": "landed"
+                }
+              ],
+              "issue": 3,
+              "kind": "unit",
+              "title": "Report consumer"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the report consumer unit."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":7,\"kind\":\"unit\",\"title\":\"Report consumer\",\"issue\":\"acme/demo#3\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:25Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 4,
+              "kind": "unit",
+              "title": "Format report"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the report format unit."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":8,\"kind\":\"unit\",\"title\":\"Format report\",\"issue\":\"acme/demo#4\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:28Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:32Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 5,
+              "kind": "unit",
+              "title": "Export report"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the report export unit."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":9,\"kind\":\"unit\",\"title\":\"Export report\",\"issue\":\"acme/demo#5\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:31Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:35Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 6,
+              "kind": "unit",
+              "title": "Telemetry flag"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the telemetry flag unit."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":10,\"kind\":\"unit\",\"title\":\"Telemetry flag\",\"issue\":\"acme/demo#6\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:34Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "4",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Parse config file\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:22Z\"}},\"parent\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Pipeline config\",\"issue\":\"acme/demo#2\",\"status\":\"Created\"},\"dependencies\":[{\"on\":{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"In progress\"},\"until\":\"completed\",\"blocks\":\"start\",\"reason\":\"two work items wait for the export parser work item\",\"met\":false,\"never_met\":false}],\"start_met\":false,\"dependents\":[],\"events\":[{\"id\":7,\"at\":\"2020-01-01T00:00:22Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the pipeline config work items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:39Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "5",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Validate config file\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:22Z\"}},\"parent\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Pipeline config\",\"issue\":\"acme/demo#2\",\"status\":\"Created\"},\"dependencies\":[{\"on\":{\"id\":2,\"kind\":\"work-item\",\"title\":\"Export parser API\",\"issue\":null,\"status\":\"In progress\"},\"until\":\"completed\",\"blocks\":\"start\",\"reason\":\"two work items wait for the export parser work item\",\"met\":false,\"never_met\":false}],\"start_met\":false,\"dependents\":[],\"events\":[{\"id\":8,\"at\":\"2020-01-01T00:00:22Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the pipeline config work items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "6",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":6,\"kind\":\"work-item\",\"title\":\"Write config docs\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null},\"parent\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Pipeline config\",\"issue\":\"acme/demo#2\",\"status\":\"Created\"},\"dependencies\":[],\"start_met\":true,\"dependents\":[],\"events\":[{\"id\":9,\"at\":\"2020-01-01T00:00:22Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the pipeline config work items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:44Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.raise",
+      "Args": {
+        "body": {
+          "context": "等用户决定是否启用遥测功能标志。",
+          "item": "#6",
+          "kind": "blocker",
+          "options": [
+            "启用遥测",
+            "不启用遥测"
+          ],
+          "project": "acme/demo",
+          "question": "是否启用遥测功能标志？",
+          "recommendation": "先不启用，等用户决定。"
+        }
+      },
+      "Result": "{\"id\":1}",
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:47Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "assignee": "engineer-2",
+          "event": "dispatched",
+          "items": [
+            "#2"
+          ],
+          "metrics": [
+            {
+              "name": "plan-declared-items",
+              "value": 3
+            },
+            {
+              "name": "plan-code-lines",
+              "value": 30
+            },
+            {
+              "name": "plan-files",
+              "value": 3
+            }
+          ],
+          "reason": "派发单元 #2 给 engineer-2，计划和依赖已经登记。"
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Pipeline config\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"event\":\"dispatched\",\"event_id\":14,\"at\":\"2020-01-01T00:00:46Z\",\"duplicate\":false}]}",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-2",
+              "blocked": null,
+              "branch": "task/1-parser-api",
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "In progress",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Export parser API"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:00Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create items for the scenario setup."
+            },
+            {
+              "assignee": "engineer-2",
+              "at": "2020-01-01T00:00:01Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 3,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:02Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-parser-api",
+              "by": "engineer-2",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "item": {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/1-parser-api",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:02Z",
+            "title": "Parser API"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": 3,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": 3,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": 3,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": 3,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": 3,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:01Z",
+              "event_id": 3,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        },
+        "#2": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-2",
+              "blocked": {
+                "since": "2020-01-01T00:00:22Z",
+                "step": "start"
+              },
+              "branch": null,
+              "id": 4,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:22Z",
+              "title": "Parse config file"
+            },
+            {
+              "assignee": "engineer-2",
+              "blocked": {
+                "since": "2020-01-01T00:00:22Z",
+                "step": "start"
+              },
+              "branch": null,
+              "id": 5,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:22Z",
+              "title": "Validate config file"
+            },
+            {
+              "assignee": "engineer-2",
+              "blocked": null,
+              "branch": "task/2-independent",
+              "id": 6,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "In progress",
+              "status_at": "2020-01-01T00:00:49Z",
+              "title": "Write config docs"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [
+            {
+              "blocks": "board",
+              "item": {
+                "id": 7,
+                "issue": "acme/demo#3",
+                "kind": "unit",
+                "status": "Created",
+                "title": "Report consumer"
+              },
+              "met": false,
+              "until": "landed"
+            }
+          ],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:19Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 6,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the pipeline config unit."
+            },
+            {
+              "assignee": "engineer-2",
+              "at": "2020-01-01T00:00:46Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 14,
+              "metrics": {
+                "plan-code-lines": 30,
+                "plan-declared-items": 3,
+                "plan-files": 3,
+                "plan-first-batch": 3,
+                "plan-longest-chain": 1,
+                "plan-work-items": 3
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "派发单元 #2 给 engineer-2，计划和依赖已经登记。"
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:48Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/2-pipeline-config",
+              "by": "engineer-2",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 15,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "item": {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/2-pipeline-config",
+            "id": 3,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:48Z",
+            "title": "Pipeline config"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": 14,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": 14,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": 14,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": 14,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": 14,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": 14,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:48Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "3 work items",
+          "waits": []
+        },
+        "#3": {
+          "board_met": false,
+          "children": [],
+          "decisions": [],
+          "dependencies": [
+            {
+              "blocks": "board",
+              "met": false,
+              "never_met": false,
+              "on": {
+                "id": 3,
+                "issue": "acme/demo#2",
+                "kind": "unit",
+                "status": "In progress",
+                "title": "Pipeline config"
+              },
+              "reason": "needs the pipeline config code before boarding",
+              "until": "landed"
+            }
+          ],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:25Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 10,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the report consumer unit."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 7,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:25Z",
+            "title": "Report consumer"
+          },
+          "metrics": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#4": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:28Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 11,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the report format unit."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 8,
+            "issue": "acme/demo#4",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:28Z",
+            "title": "Format report"
+          },
+          "metrics": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#5": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:31Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 12,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the report export unit."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 9,
+            "issue": "acme/demo#5",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:31Z",
+            "title": "Export report"
+          },
+          "metrics": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#6": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:34Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 13,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the telemetry flag unit."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 10,
+            "issue": "acme/demo#6",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:34Z",
+            "title": "Telemetry flag"
+          },
+          "metrics": [],
+          "pendings": [
+            {
+              "at": "2020-01-01T00:00:43Z",
+              "by": "architect-a",
+              "context": "等用户决定是否启用遥测功能标志。",
+              "id": 1,
+              "item": {
+                "id": 10,
+                "issue": "acme/demo#6",
+                "kind": "unit",
+                "status": "Created",
+                "title": "Telemetry flag"
+              },
+              "kind": "blocker",
+              "options": [
+                "启用遥测",
+                "不启用遥测"
+              ],
+              "question": "是否启用遥测功能标志？",
+              "recommendation": "先不启用，等用户决定。",
+              "resolution": null,
+              "resolved_at": null,
+              "resolved_by": null
+            }
+          ],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/1-parser-api",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:02Z",
+            "title": "Parser API"
+          },
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "task/1-parser-api",
+            "id": 2,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Export parser API"
+          },
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/2-pipeline-config",
+            "id": 3,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:48Z",
+            "title": "Pipeline config"
+          },
+          {
+            "assignee": "engineer-2",
+            "blocked": {
+              "since": "2020-01-01T00:00:22Z",
+              "step": "start"
+            },
+            "branch": null,
+            "id": 4,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:22Z",
+            "title": "Parse config file"
+          },
+          {
+            "assignee": "engineer-2",
+            "blocked": {
+              "since": "2020-01-01T00:00:22Z",
+              "step": "start"
+            },
+            "branch": null,
+            "id": 5,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:22Z",
+            "title": "Validate config file"
+          },
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "task/2-independent",
+            "id": 6,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:49Z",
+            "title": "Write config docs"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 7,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:25Z",
+            "title": "Report consumer"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 8,
+            "issue": "acme/demo#4",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:28Z",
+            "title": "Format report"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 9,
+            "issue": "acme/demo#5",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:31Z",
+            "title": "Export report"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 10,
+            "issue": "acme/demo#6",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:34Z",
+            "title": "Telemetry flag"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [
+          {
+            "at": "2020-01-01T00:00:43Z",
+            "by": "architect-a",
+            "context": "等用户决定是否启用遥测功能标志。",
+            "id": 1,
+            "item": {
+              "id": 10,
+              "issue": "acme/demo#6",
+              "kind": "unit",
+              "status": "Created",
+              "title": "Telemetry flag"
+            },
+            "kind": "blocker",
+            "options": [
+              "启用遥测",
+              "不启用遥测"
+            ],
+            "question": "是否启用遥测功能标志？",
+            "recommendation": "先不启用，等用户决定。",
+            "resolution": null,
+            "resolved_at": null,
+            "resolved_by": null
+          }
+        ],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Parser API",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Completion criteria: parser API works.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Pipeline config",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T01:00:03Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "Plan: create the pipeline config unit with three work items.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Report consumer",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:04Z",
+        "UpdatedAt": "2020-01-01T01:00:05Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "Needs the pipeline config code and must board after unit 2 lands.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 4,
+        "Title": "Format report",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:06Z",
+        "UpdatedAt": "2020-01-01T01:00:07Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 5,
+        "Body": "Only wants to land before unit 5.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 5,
+        "Title": "Export report",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:08Z",
+        "UpdatedAt": "2020-01-01T01:00:09Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 6,
+        "Body": "Only wants to land after unit 4.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 6,
+        "Title": "Telemetry flag",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:10Z",
+        "UpdatedAt": "2020-01-01T01:00:11Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 7,
+        "Body": "Enable telemetry behind a feature flag only if the user approves.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}
