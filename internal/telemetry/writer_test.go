@@ -1171,7 +1171,10 @@ func TestWriterStopPersistsInterruptedBatchAndTailDrops(t *testing.T) {
 	waitForCondition(t, "writer stop deadline", func() bool {
 		return !env.w.deadline().IsZero()
 	})
-	env.clk.Advance(stopDrainLimit)
+	// Cancel the write context at the drain cutoff, matching the stop timer
+	// that leaves the final-write reserve before the logical deadline.
+	env.clk.Advance(stopDrainLimit - stopFinalWriteBudget)
+	env.w.stopWriteCancel()
 	close(release)
 	select {
 	case err := <-stopDone:
@@ -1557,6 +1560,176 @@ func TestWriterStopSetsStoppingAndDeadlineTogether(t *testing.T) {
 	if got := dropsByReason(t, env.db)[dropStopped]; got != 3 {
 		t.Fatalf("stopped drops = %d, want 3; all %+v", got, dropsByReason(t, env.db))
 	}
+}
+
+// TestWriterStopPersistsStoppedCountsWhenLockOutlastsReservedBudget checks that
+// the final stopped-drop write uses the remaining stop budget rather than a
+// fixed cap, so a write lock held for longer than the drain reservation still
+// lets the count persist.
+func TestWriterStopPersistsStoppedCountsWhenLockOutlastsReservedBudget(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+	if info := env.sendLogs("ghost-lock-budget", 4, 1, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("staging response = %+v", info)
+	}
+	if queue, staging, _ := stateCounts(env.r); queue != 0 || staging != 4 {
+		t.Fatalf("queue/staging = %d/%d, want 0/4", queue, staging)
+	}
+	releaseLock := holdWriteLock(t, env.db)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(releaseLock) }
+	defer release()
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- env.w.Stop(context.Background()) }()
+	waitForCondition(t, "writer stop deadline", func() bool {
+		return !env.w.deadline().IsZero()
+	})
+	const lockHold = 800 * time.Millisecond
+	timer := time.AfterFunc(lockHold, release)
+	defer timer.Stop()
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not persist the stopped count after the write lock was released")
+	}
+	env.stopped = true
+	if got := dropsByReason(t, env.db)[dropStopped]; got != 4 {
+		t.Fatalf("stopped drops = %d, want 4; all %+v", got, dropsByReason(t, env.db))
+	}
+	if logs := env.logBuffer.String(); strings.Contains(logs, "skipped after deadline") {
+		t.Fatalf("final drop write was skipped after the reserved budget: %s", logs)
+	}
+}
+
+// TestWriterStopSkipsFinalDropWriteAfterLogicalDeadline checks that
+// finishStopped compares the logical stop deadline and does not attempt a write
+// once the clock has advanced past it.
+func TestWriterStopSkipsFinalDropWriteAfterLogicalDeadline(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	at := base.Add(-time.Minute)
+	if info := env.sendLogs("ghost-logical-deadline", 2, 1, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("staging response = %+v", info)
+	}
+	var attempts atomic.Int32
+	env.store.before = func(Batch) { attempts.Add(1) }
+	env.w.requestStop()
+	env.clk.Advance(stopDrainLimit + time.Second)
+	env.w.finishStopped()
+	env.w.releaseStopResources()
+	env.stopped = true
+	if got := attempts.Load(); got != 0 {
+		t.Fatalf("finishStopped attempted %d writes after the logical stop deadline", got)
+	}
+	if got := dropsByReason(t, env.db)[dropStopped]; got != 0 {
+		t.Fatalf("stored stopped drops = %d, want 0", got)
+	}
+	if logs := env.logBuffer.String(); !strings.Contains(logs, "skipped after deadline") {
+		t.Fatalf("log missing skipped-after-deadline message: %s", logs)
+	}
+}
+
+// TestWriterIdleFalseWhenQueueReachesThresholdWithoutObservedWake checks the
+// window where a request has enqueued enough records to wake the writer but the
+// wake signal has not been observed yet: Idle must still report false.
+func TestWriterIdleFalseWhenQueueReachesThresholdWithoutObservedWake(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+	event := mustWhitelistEvent(t, LogRecord{Name: "user_prompt", Sequence: 1, At: at})
+	env.r.mu.Lock()
+	for i := 0; i < batchMaxRecords; i++ {
+		record := eventQueuedRecord("key-idle-window", 1, at, event)
+		if !env.r.state.enqueueLocked(record) {
+			env.r.mu.Unlock()
+			t.Fatalf("enqueue %d failed", i)
+		}
+	}
+	threshold := env.r.state.queueThresholdReachedLocked()
+	env.r.mu.Unlock()
+	if !threshold {
+		t.Fatal("queue did not reach the wake threshold")
+	}
+	if env.w.Idle() {
+		t.Fatal("writer reported idle while the queue had reached the wake threshold")
+	}
+	env.stop()
+}
+
+// TestReceiveSignalsWakeWhileHoldingReceiverLock checks that accept keeps the
+// receiver lock until the wake call completes, so another goroutine cannot see
+// an enqueued threshold without the wake recorded.
+func TestReceiveSignalsWakeWhileHoldingReceiverLock(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	at := base.Add(-time.Minute)
+	event := mustWhitelistEvent(t, LogRecord{Name: "user_prompt", Sequence: 1, At: at})
+	kept := make([]keptRecord, batchMaxRecords)
+	for i := range kept {
+		kept[i] = keptRecord{key: "key-wake-lock", kind: recordEvent, event: event}
+	}
+	env.r.mu.Lock()
+	env.r.state.sessions.put("key-wake-lock", 9)
+	env.r.mu.Unlock()
+
+	env.w.stateMu.Lock()
+	stateReleased := false
+	releaseState := func() {
+		if !stateReleased {
+			stateReleased = true
+			env.w.stateMu.Unlock()
+		}
+	}
+	defer releaseState()
+	acceptDone := make(chan error, 1)
+	go func() {
+		acceptDone <- env.r.accept(context.Background(), kept, at, map[string]int{})
+	}()
+
+	held := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if env.r.mu.TryLock() {
+			env.r.mu.Unlock()
+			time.Sleep(2 * time.Millisecond)
+			continue
+		}
+		held = true
+		break
+	}
+	if !held {
+		t.Fatal("accept did not hold the receiver lock while signaling the wake")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if env.r.mu.TryLock() {
+		env.r.mu.Unlock()
+		releaseState()
+		<-acceptDone
+		t.Fatal("accept released the receiver lock before signaling the wake")
+	}
+	releaseState()
+	select {
+	case err := <-acceptDone:
+		if err != nil {
+			t.Fatalf("accept: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("accept did not complete after the wake lock was released")
+	}
+	env.stopped = true
 }
 
 // TestWriterIdleStaysBusyAcrossRoundToGap checks that Idle is false while the

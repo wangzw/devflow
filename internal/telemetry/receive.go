@@ -313,11 +313,10 @@ func (r *receiver) accept(ctx context.Context, kept []keptRecord, receivedAt tim
 	for reason, count := range drops {
 		r.state.drops.add(receivedAt, reason, count)
 	}
-	r.mu.Unlock()
-
 	if wake && r.writer != nil {
 		r.writer.wake()
 	}
+	r.mu.Unlock()
 	return nil
 }
 

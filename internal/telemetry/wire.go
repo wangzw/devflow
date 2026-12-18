@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"errors"
+	"unicode/utf8"
 
 	logsv1 "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
@@ -13,10 +14,11 @@ import (
 // The wire scanner counts and validates records before decoding so a request
 // over maxRequestRecords only unmarshals the records it keeps. Count passes
 // allocate nothing per record; streaming decodes at most the limit.
-const maxWireDepth = 1000
+const maxWireDepth = protowire.DefaultRecursionLimit
 
 var (
 	errMalformedWire = errors.New("telemetry: malformed protobuf")
+	errInvalidUTF8   = errors.New("telemetry: invalid UTF-8 string")
 	errRecordLimit   = errors.New("telemetry: record limit reached")
 )
 
@@ -40,6 +42,11 @@ func (c *wireCursor) next() (wireField, bool, error) {
 	num, typ, n := protowire.ConsumeTag(c.raw)
 	if n < 0 {
 		return wireField{}, false, protowire.ParseError(n)
+	}
+	// ConsumeTag accepts field numbers up to MaxInt32; proto.Unmarshal
+	// rejects numbers above MaxValidNumber.
+	if num > protowire.MaxValidNumber {
+		return wireField{}, false, errMalformedWire
 	}
 	c.raw = c.raw[n:]
 	field := wireField{num: num, typ: typ}
@@ -84,11 +91,48 @@ func (c *wireCursor) next() (wireField, bool, error) {
 	return field, true, nil
 }
 
-func requireWire(field wireField, typ protowire.Type) error {
-	if field.typ != typ {
-		return errMalformedWire
+func validateUTF8(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return errInvalidUTF8
 	}
 	return nil
+}
+
+// validatePackedFixed64 accepts the packed and unpacked encodings. A known
+// field with another wire type is treated as unknown, matching proto.Unmarshal.
+func validatePackedFixed64(field wireField) error {
+	switch field.typ {
+	case protowire.Fixed64Type:
+		return nil
+	case protowire.BytesType:
+		if len(field.bytes)%8 != 0 {
+			return errMalformedWire
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+// validatePackedVarint accepts the packed and unpacked encodings and rejects a
+// packed payload with a truncated or overflowing varint.
+func validatePackedVarint(field wireField) error {
+	switch field.typ {
+	case protowire.VarintType:
+		return nil
+	case protowire.BytesType:
+		raw := field.bytes
+		for len(raw) > 0 {
+			_, n := protowire.ConsumeVarint(raw)
+			if n < 0 {
+				return errMalformedWire
+			}
+			raw = raw[n:]
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 func validateAnyValue(raw []byte, depth int) error {
@@ -102,28 +146,23 @@ func validateAnyValue(raw []byte, depth int) error {
 			return err
 		}
 		switch field.num {
-		case 1, 7:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+		case 1:
+			if field.typ != protowire.BytesType {
+				continue
 			}
-		case 2, 3, 8:
-			if err := requireWire(field, protowire.VarintType); err != nil {
-				return err
-			}
-		case 4:
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		case 5:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateAnyValueArray(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 6:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateAnyValueList(field.bytes, depth+1); err != nil {
 				return err
@@ -133,37 +172,39 @@ func validateAnyValue(raw []byte, depth int) error {
 }
 
 func validateAnyValueArray(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
 		if err != nil || !ok {
 			return err
 		}
-		if field.num == 1 {
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
-			}
-			if err := validateAnyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
+		if field.num != 1 || field.typ != protowire.BytesType {
+			continue
+		}
+		if err := validateAnyValue(field.bytes, depth+1); err != nil {
+			return err
 		}
 	}
 }
 
 func validateAnyValueList(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
 		if err != nil || !ok {
 			return err
 		}
-		if field.num == 1 {
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
-			}
-			if err := validateKeyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
+		if field.num != 1 || field.typ != protowire.BytesType {
+			continue
+		}
+		if err := validateKeyValue(field.bytes, depth+1); err != nil {
+			return err
 		}
 	}
 }
@@ -180,41 +221,46 @@ func validateKeyValue(raw []byte, depth int) error {
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		case 2:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateAnyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
-		case 3:
-			if err := requireWire(field, protowire.VarintType); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func validateEntityRef(raw []byte) error {
+func validateEntityRef(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
 		if err != nil || !ok {
 			return err
 		}
-		switch field.num {
-		case 1, 2, 3, 4:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
-			}
+		if field.num < 1 || field.num > 4 || field.typ != protowire.BytesType {
+			continue
+		}
+		if err := validateUTF8(field.bytes); err != nil {
+			return err
 		}
 	}
 }
 
 func validateResource(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -223,21 +269,17 @@ func validateResource(raw []byte, depth int) error {
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
 				return err
 			}
-		case 2:
-			if err := requireWire(field, protowire.VarintType); err != nil {
-				return err
-			}
 		case 3:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateEntityRef(field.bytes); err != nil {
+			if err := validateEntityRef(field.bytes, depth+1); err != nil {
 				return err
 			}
 		}
@@ -245,6 +287,9 @@ func validateResource(raw []byte, depth int) error {
 }
 
 func validateInstrumentationScope(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -253,18 +298,17 @@ func validateInstrumentationScope(raw []byte, depth int) error {
 		}
 		switch field.num {
 		case 1, 2:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		case 3:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
-		case 4:
-			if err := requireWire(field, protowire.VarintType); err != nil {
 				return err
 			}
 		}
@@ -272,6 +316,9 @@ func validateInstrumentationScope(raw []byte, depth int) error {
 }
 
 func validateLogRecord(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -279,34 +326,25 @@ func validateLogRecord(raw []byte, depth int) error {
 			return err
 		}
 		switch field.num {
-		case 1, 11:
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
-				return err
+		case 3, 12:
+			if field.typ != protowire.BytesType {
+				continue
 			}
-		case 2, 7:
-			if err := requireWire(field, protowire.VarintType); err != nil {
-				return err
-			}
-		case 3, 9, 10, 12:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		case 5:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateAnyValue(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 6:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
-		case 8:
-			if err := requireWire(field, protowire.Fixed32Type); err != nil {
 				return err
 			}
 		}
@@ -314,25 +352,16 @@ func validateLogRecord(raw []byte, depth int) error {
 }
 
 func validateExemplar(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
 		if err != nil || !ok {
 			return err
 		}
-		switch field.num {
-		case 2, 3, 6:
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
-				return err
-			}
-		case 4, 5:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
-			}
-		case 7:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
-			}
+		if field.num == 7 && field.typ == protowire.BytesType {
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
 				return err
 			}
@@ -341,6 +370,9 @@ func validateExemplar(raw []byte, depth int) error {
 }
 
 func validateNumberDataPoint(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -348,40 +380,28 @@ func validateNumberDataPoint(raw []byte, depth int) error {
 			return err
 		}
 		switch field.num {
-		case 2, 3, 4, 6:
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
-				return err
-			}
 		case 5:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateExemplar(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 7:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
-		case 8:
-			if err := requireWire(field, protowire.VarintType); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func validatePackedOrFixed64(field wireField) error {
-	if field.typ != protowire.BytesType && field.typ != protowire.Fixed64Type {
+func validateHistogramDataPoint(raw []byte, depth int) error {
+	if depth > maxWireDepth {
 		return errMalformedWire
 	}
-	return nil
-}
-
-func validateHistogramDataPoint(raw []byte, depth int) error {
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -389,57 +409,50 @@ func validateHistogramDataPoint(raw []byte, depth int) error {
 			return err
 		}
 		switch field.num {
-		case 2, 3, 4, 5, 11, 12:
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
-				return err
-			}
 		case 6, 7:
-			if err := validatePackedOrFixed64(field); err != nil {
+			if err := validatePackedFixed64(field); err != nil {
 				return err
 			}
 		case 8:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateExemplar(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 9:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
-		case 10:
-			if err := requireWire(field, protowire.VarintType); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func validateExponentialBuckets(raw []byte) error {
+func validateExponentialBuckets(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
 		if err != nil || !ok {
 			return err
 		}
-		switch field.num {
-		case 1:
-			if err := requireWire(field, protowire.VarintType); err != nil {
+		if field.num == 2 {
+			if err := validatePackedVarint(field); err != nil {
 				return err
-			}
-		case 2:
-			if field.typ != protowire.BytesType && field.typ != protowire.VarintType {
-				return errMalformedWire
 			}
 		}
 	}
 }
 
 func validateExponentialHistogramDataPoint(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -448,30 +461,22 @@ func validateExponentialHistogramDataPoint(raw []byte, depth int) error {
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
 				return err
 			}
-		case 2, 3, 4, 5, 7, 12, 13, 14:
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
-				return err
-			}
-		case 6, 10:
-			if err := requireWire(field, protowire.VarintType); err != nil {
-				return err
-			}
 		case 8, 9:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateExponentialBuckets(field.bytes); err != nil {
+			if err := validateExponentialBuckets(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 11:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateExemplar(field.bytes, depth+1); err != nil {
 				return err
@@ -480,22 +485,23 @@ func validateExponentialHistogramDataPoint(raw []byte, depth int) error {
 	}
 }
 
-func validateValueAtQuantile(raw []byte) error {
+func validateValueAtQuantile(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
-		field, ok, err := cursor.next()
+		_, ok, err := cursor.next()
 		if err != nil || !ok {
 			return err
-		}
-		if field.num == 1 || field.num == 2 {
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
-				return err
-			}
 		}
 	}
 }
 
 func validateSummaryDataPoint(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -503,26 +509,18 @@ func validateSummaryDataPoint(raw []byte, depth int) error {
 			return err
 		}
 		switch field.num {
-		case 2, 3, 4, 5:
-			if err := requireWire(field, protowire.Fixed64Type); err != nil {
-				return err
-			}
 		case 6:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateValueAtQuantile(field.bytes); err != nil {
+			if err := validateValueAtQuantile(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 7:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
-				return err
-			}
-		case 8:
-			if err := requireWire(field, protowire.VarintType); err != nil {
 				return err
 			}
 		}
@@ -545,39 +543,28 @@ func validateMetricDataPoint(kind protowire.Number, raw []byte, depth int) error
 }
 
 func validateMetricData(kind protowire.Number, raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
 		if err != nil || !ok {
 			return err
 		}
-		switch field.num {
-		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
-			}
-			if err := validateMetricDataPoint(kind, field.bytes, depth+1); err != nil {
-				return err
-			}
-		case 2:
-			if kind == 5 || kind == 11 {
-				continue
-			}
-			if err := requireWire(field, protowire.VarintType); err != nil {
-				return err
-			}
-		case 3:
-			if kind != 7 {
-				continue
-			}
-			if err := requireWire(field, protowire.VarintType); err != nil {
-				return err
-			}
+		if field.num != 1 || field.typ != protowire.BytesType {
+			continue
+		}
+		if err := validateMetricDataPoint(kind, field.bytes, depth+1); err != nil {
+			return err
 		}
 	}
 }
 
 func validateMetric(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -586,19 +573,22 @@ func validateMetric(raw []byte, depth int) error {
 		}
 		switch field.num {
 		case 1, 2, 3:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		case 5, 7, 9, 10, 11:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateMetricData(field.num, field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 12:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			if err := validateKeyValue(field.bytes, depth+1); err != nil {
 				return err
@@ -607,7 +597,10 @@ func validateMetric(raw []byte, depth int) error {
 	}
 }
 
-func validateScopeLogs(raw []byte) error {
+func validateScopeLogs(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -616,28 +609,34 @@ func validateScopeLogs(raw []byte) error {
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateInstrumentationScope(field.bytes, 1); err != nil {
+			if err := validateInstrumentationScope(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 2:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateLogRecord(field.bytes, 1); err != nil {
+			if err := validateLogRecord(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 3:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func validateResourceLogs(raw []byte) error {
+func validateResourceLogs(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -646,28 +645,34 @@ func validateResourceLogs(raw []byte) error {
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateResource(field.bytes, 1); err != nil {
+			if err := validateResource(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 2:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateScopeLogs(field.bytes); err != nil {
+			if err := validateScopeLogs(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 3:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func validateScopeMetrics(raw []byte) error {
+func validateScopeMetrics(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -676,28 +681,34 @@ func validateScopeMetrics(raw []byte) error {
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateInstrumentationScope(field.bytes, 1); err != nil {
+			if err := validateInstrumentationScope(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 2:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateMetric(field.bytes, 1); err != nil {
+			if err := validateMetric(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 3:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func validateResourceMetrics(raw []byte) error {
+func validateResourceMetrics(raw []byte, depth int) error {
+	if depth > maxWireDepth {
+		return errMalformedWire
+	}
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -706,21 +717,24 @@ func validateResourceMetrics(raw []byte) error {
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateResource(field.bytes, 1); err != nil {
+			if err := validateResource(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 2:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
-			if err := validateScopeMetrics(field.bytes); err != nil {
+			if err := validateScopeMetrics(field.bytes, depth+1); err != nil {
 				return err
 			}
 		case 3:
-			if err := requireWire(field, protowire.BytesType); err != nil {
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if err := validateUTF8(field.bytes); err != nil {
 				return err
 			}
 		}
@@ -738,13 +752,10 @@ func countLogRecords(raw []byte) (int, error) {
 		if !ok {
 			return total, nil
 		}
-		if field.num != 1 {
+		if field.num != 1 || field.typ != protowire.BytesType {
 			continue
 		}
-		if wireErr := requireWire(field, protowire.BytesType); wireErr != nil {
-			return 0, wireErr
-		}
-		if validateErr := validateResourceLogs(field.bytes); validateErr != nil {
+		if validateErr := validateResourceLogs(field.bytes, 2); validateErr != nil {
 			return 0, validateErr
 		}
 		count, err := countResourceLogs(field.bytes)
@@ -766,7 +777,7 @@ func countResourceLogs(raw []byte) (int, error) {
 		if !ok {
 			return total, nil
 		}
-		if field.num != 2 {
+		if field.num != 2 || field.typ != protowire.BytesType {
 			continue
 		}
 		records := wireCursor{raw: field.bytes}
@@ -778,7 +789,7 @@ func countResourceLogs(raw []byte) (int, error) {
 			if !more {
 				break
 			}
-			if recordField.num == 2 {
+			if recordField.num == 2 && recordField.typ == protowire.BytesType {
 				total++
 			}
 		}
@@ -796,13 +807,10 @@ func countMetricPoints(raw []byte) (int, error) {
 		if !ok {
 			return total, nil
 		}
-		if field.num != 1 {
+		if field.num != 1 || field.typ != protowire.BytesType {
 			continue
 		}
-		if wireErr := requireWire(field, protowire.BytesType); wireErr != nil {
-			return 0, wireErr
-		}
-		if validateErr := validateResourceMetrics(field.bytes); validateErr != nil {
+		if validateErr := validateResourceMetrics(field.bytes, 2); validateErr != nil {
 			return 0, validateErr
 		}
 		count, err := countResourceMetrics(field.bytes)
@@ -824,7 +832,7 @@ func countResourceMetrics(raw []byte) (int, error) {
 		if !ok {
 			return total, nil
 		}
-		if field.num != 2 {
+		if field.num != 2 || field.typ != protowire.BytesType {
 			continue
 		}
 		scopes := wireCursor{raw: field.bytes}
@@ -836,7 +844,7 @@ func countResourceMetrics(raw []byte) (int, error) {
 			if !more {
 				break
 			}
-			if scopeField.num != 2 {
+			if scopeField.num != 2 || scopeField.typ != protowire.BytesType {
 				continue
 			}
 			count, err := metricPointCount(scopeField.bytes)
@@ -849,8 +857,8 @@ func countResourceMetrics(raw []byte) (int, error) {
 }
 
 func metricPointCount(raw []byte) (int, error) {
-	var lastKind protowire.Number
-	var lastData []byte
+	total := 0
+	var kind protowire.Number
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -858,28 +866,39 @@ func metricPointCount(raw []byte) (int, error) {
 			return 0, err
 		}
 		if !ok {
-			break
+			return total, nil
 		}
 		switch field.num {
 		case 5, 7, 9, 10, 11:
-			lastKind = field.num
-			lastData = field.bytes
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			points, err := countDataPoints(field.bytes)
+			if err != nil {
+				return 0, err
+			}
+			if field.num == kind {
+				total += points
+			} else {
+				kind = field.num
+				total = points
+			}
 		}
 	}
-	if lastKind == 0 {
-		return 0, nil
-	}
+}
+
+func countDataPoints(raw []byte) (int, error) {
 	count := 0
-	data := wireCursor{raw: lastData}
+	cursor := wireCursor{raw: raw}
 	for {
-		field, ok, err := data.next()
+		field, ok, err := cursor.next()
 		if err != nil {
 			return 0, err
 		}
 		if !ok {
 			return count, nil
 		}
-		if field.num == 1 {
+		if field.num == 1 && field.typ == protowire.BytesType {
 			count++
 		}
 	}
@@ -896,11 +915,8 @@ func mergeResourceField(raw []byte) (*resourcev1.Resource, error) {
 		if !ok {
 			return resource, nil
 		}
-		if field.num != 1 {
+		if field.num != 1 || field.typ != protowire.BytesType {
 			continue
-		}
-		if err := requireWire(field, protowire.BytesType); err != nil {
-			return nil, err
 		}
 		parsed := &resourcev1.Resource{}
 		if err := proto.Unmarshal(field.bytes, parsed); err != nil {
@@ -925,11 +941,8 @@ func streamLogsRequest(raw []byte) ([]rawRecord, error) {
 		if !ok {
 			return records, nil
 		}
-		if field.num != 1 {
+		if field.num != 1 || field.typ != protowire.BytesType {
 			continue
-		}
-		if wireErr := requireWire(field, protowire.BytesType); wireErr != nil {
-			return nil, wireErr
 		}
 		err = streamResourceLogs(field.bytes, &records)
 		if errors.Is(err, errRecordLimit) {
@@ -953,11 +966,8 @@ func streamResourceLogs(raw []byte, records *[]rawRecord) error {
 		if err != nil || !ok {
 			return err
 		}
-		if field.num != 2 {
+		if field.num != 2 || field.typ != protowire.BytesType {
 			continue
-		}
-		if err := requireWire(field, protowire.BytesType); err != nil {
-			return err
 		}
 		if err := streamScopeLogs(field.bytes, key, hasKey, records); err != nil {
 			return err
@@ -972,11 +982,8 @@ func streamScopeLogs(raw []byte, key string, hasKey bool, records *[]rawRecord) 
 		if err != nil || !ok {
 			return err
 		}
-		if field.num != 2 {
+		if field.num != 2 || field.typ != protowire.BytesType {
 			continue
-		}
-		if err := requireWire(field, protowire.BytesType); err != nil {
-			return err
 		}
 		if len(*records) >= maxRequestRecords {
 			return errRecordLimit
@@ -1000,11 +1007,8 @@ func streamMetricsRequest(raw []byte) ([]rawRecord, error) {
 		if !ok {
 			return records, nil
 		}
-		if field.num != 1 {
+		if field.num != 1 || field.typ != protowire.BytesType {
 			continue
-		}
-		if wireErr := requireWire(field, protowire.BytesType); wireErr != nil {
-			return nil, wireErr
 		}
 		err = streamResourceMetrics(field.bytes, &records)
 		if errors.Is(err, errRecordLimit) {
@@ -1028,11 +1032,8 @@ func streamResourceMetrics(raw []byte, records *[]rawRecord) error {
 		if err != nil || !ok {
 			return err
 		}
-		if field.num != 2 {
+		if field.num != 2 || field.typ != protowire.BytesType {
 			continue
-		}
-		if err := requireWire(field, protowire.BytesType); err != nil {
-			return err
 		}
 		if err := streamScopeMetrics(field.bytes, key, hasKey, records); err != nil {
 			return err
@@ -1047,11 +1048,8 @@ func streamScopeMetrics(raw []byte, key string, hasKey bool, records *[]rawRecor
 		if err != nil || !ok {
 			return err
 		}
-		if field.num != 2 {
+		if field.num != 2 || field.typ != protowire.BytesType {
 			continue
-		}
-		if err := requireWire(field, protowire.BytesType); err != nil {
-			return err
 		}
 		if err := streamMetric(field.bytes, key, hasKey, records); err != nil {
 			return err
@@ -1063,6 +1061,7 @@ func streamMetric(raw []byte, key string, hasKey bool, records *[]rawRecord) err
 	var nameBytes []byte
 	var dataKind protowire.Number
 	var data []byte
+	dataOwned := false
 	cursor := wireCursor{raw: raw}
 	for {
 		field, ok, err := cursor.next()
@@ -1074,16 +1073,32 @@ func streamMetric(raw []byte, key string, hasKey bool, records *[]rawRecord) err
 		}
 		switch field.num {
 		case 1:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
 			}
 			nameBytes = field.bytes
 		case 5, 7, 9, 10, 11:
-			if err := requireWire(field, protowire.BytesType); err != nil {
-				return err
+			if field.typ != protowire.BytesType {
+				continue
+			}
+			if field.num == dataKind {
+				if len(field.bytes) == 0 {
+					continue
+				}
+				if !dataOwned {
+					merged := make([]byte, 0, len(data)+len(field.bytes))
+					merged = append(merged, data...)
+					merged = append(merged, field.bytes...)
+					data = merged
+					dataOwned = true
+					continue
+				}
+				data = append(data, field.bytes...)
+				continue
 			}
 			dataKind = field.num
 			data = field.bytes
+			dataOwned = false
 		}
 	}
 	if dataKind == 0 {
@@ -1099,11 +1114,8 @@ func streamMetricData(kind protowire.Number, raw []byte, key string, hasKey bool
 		if err != nil || !ok {
 			return err
 		}
-		if field.num != 1 {
+		if field.num != 1 || field.typ != protowire.BytesType {
 			continue
-		}
-		if err := requireWire(field, protowire.BytesType); err != nil {
-			return err
 		}
 		if len(*records) >= maxRequestRecords {
 			return errRecordLimit
@@ -1117,6 +1129,8 @@ func streamMetricData(kind protowire.Number, raw []byte, key string, hasKey bool
 			*records = append(*records, numberPointRecord(key, hasKey, name, point))
 		case 9, 10, 11:
 			*records = append(*records, rawRecord{key: key, hasKey: hasKey, kind: recordPoint})
+		default:
+			return errMalformedWire
 		}
 	}
 }

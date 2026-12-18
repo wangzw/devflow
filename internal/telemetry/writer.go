@@ -234,14 +234,34 @@ func (w *writer) deadline() time.Time {
 	return w.stopDeadline
 }
 
-func (w *writer) realDeadline() time.Time {
-	w.stopMu.Lock()
-	defer w.stopMu.Unlock()
-	return w.stopRealDeadline
-}
-
 func (w *writer) drainDeadline() time.Time {
 	return w.deadline().Add(-stopFinalWriteBudget)
+}
+
+// finalWriteBudget returns the time left for the final drop-count write: the
+// smaller of the real and logical stop deadlines, without the drain reservation.
+func (w *writer) finalWriteBudget() time.Duration {
+	nowReal := time.Now()
+	w.stopMu.Lock()
+	realDeadline := w.stopRealDeadline
+	logicalDeadline := w.stopDeadline
+	w.stopMu.Unlock()
+	var budget time.Duration
+	set := false
+	if !realDeadline.IsZero() {
+		budget = realDeadline.Sub(nowReal)
+		set = true
+	}
+	if !logicalDeadline.IsZero() {
+		remaining := logicalDeadline.Sub(w.clk.Now())
+		if !set || remaining < budget {
+			budget = remaining
+		}
+	}
+	if !set {
+		return 0
+	}
+	return budget
 }
 
 func (w *writer) setRunning(running bool) {
@@ -260,6 +280,10 @@ func (w *writer) setWaiting(until time.Time, gap bool) {
 
 // Idle reports whether the writer has no work that can run immediately.
 func (w *writer) Idle() bool {
+	if w.receiver != nil {
+		w.receiver.mu.Lock()
+		defer w.receiver.mu.Unlock()
+	}
 	w.stateMu.Lock()
 	started, stopped, exited, running := w.started, w.stopped, w.exited, w.running
 	wakePending := w.wakePending
@@ -278,7 +302,13 @@ func (w *writer) Idle() bool {
 	if waitingGap {
 		return true
 	}
-	return !wakePending && !channelPending
+	if wakePending || channelPending {
+		return false
+	}
+	if w.receiver != nil && w.receiver.state.queueThresholdReachedLocked() {
+		return false
+	}
+	return true
 }
 
 func (w *writer) wake() {
@@ -793,12 +823,7 @@ func (w *writer) finishStopped() {
 		return
 	}
 	summary := dropSummary(drops)
-	budget := stopFinalWriteBudget
-	if deadline := w.realDeadline(); !deadline.IsZero() {
-		if remainingBudget := time.Until(deadline); remainingBudget < budget {
-			budget = remainingBudget
-		}
-	}
+	budget := w.finalWriteBudget()
 	if budget <= 0 {
 		w.logger.Warn("telemetry stop drop count skipped after deadline", "drops", summary)
 		return
