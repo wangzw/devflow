@@ -165,22 +165,24 @@ type showProjectResponse struct {
 	Items         []listItemWire     `json:"items"`
 	Pendings      []pendingWire      `json:"pendings"`
 	Decisions     []decisionWire     `json:"decisions"`
+	Waits         []json.RawMessage  `json:"waits"`
 	OtherProjects []otherProjectWire `json:"other_projects"`
 }
 
 type showItemResponse struct {
-	Item         listItemWire     `json:"item"`
-	Parent       *itemWire        `json:"parent"`
-	Children     []listItemWire   `json:"children"`
-	Summary      string           `json:"summary"`
-	Dependencies []dependencyWire `json:"dependencies"`
-	StartMet     *bool            `json:"start_met"`
-	BoardMet     *bool            `json:"board_met"`
-	Dependents   []dependentWire  `json:"dependents"`
-	Events       []eventWire      `json:"events"`
-	Decisions    []decisionWire   `json:"decisions"`
-	Pendings     []pendingWire    `json:"pendings"`
-	Metrics      []metricWire     `json:"metrics"`
+	Item         listItemWire      `json:"item"`
+	Parent       *itemWire         `json:"parent"`
+	Children     []listItemWire    `json:"children"`
+	Summary      string            `json:"summary"`
+	Dependencies []dependencyWire  `json:"dependencies"`
+	StartMet     *bool             `json:"start_met"`
+	BoardMet     *bool             `json:"board_met"`
+	Dependents   []dependentWire   `json:"dependents"`
+	Events       []eventWire       `json:"events"`
+	Decisions    []decisionWire    `json:"decisions"`
+	Pendings     []pendingWire     `json:"pendings"`
+	Metrics      []metricWire      `json:"metrics"`
+	Waits        []json.RawMessage `json:"waits"`
 }
 
 type createItemWire struct {

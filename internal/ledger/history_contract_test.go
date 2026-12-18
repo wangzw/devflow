@@ -29,9 +29,9 @@ const (
 var (
 	hcListItemKeys          = []string{"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked"}
 	hcShowEventRequiredKeys = []string{"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note", "backfilled", "deleted"}
-	hcShowProjectKeys       = []string{"project", "items", "pendings", "decisions", "other_projects"}
-	hcShowItemKeys          = []string{"item", "parent", "children", "summary", "dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics"}
-	hcShowWorkKeys          = []string{"item", "parent", "start_met", "dependencies", "dependents", "events", "decisions", "pendings", "metrics"}
+	hcShowProjectKeys       = []string{"project", "items", "pendings", "decisions", "waits", "other_projects"}
+	hcShowItemKeys          = []string{"item", "parent", "children", "summary", "dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics", "waits"}
+	hcShowWorkKeys          = []string{"item", "parent", "start_met", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits"}
 	hcLedgerItemKeys        = []string{"id", "kind", "title", "issue", "status"}
 	hcDependencyKeys        = []string{"on", "until", "blocks", "reason", "met", "never_met"}
 )

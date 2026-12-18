@@ -32,6 +32,7 @@ type ledgerShowOutput struct {
 	Items         []ledgerListItem     `json:"items,omitzero" description:"All unfinished items in the project, ordered by ID"`
 	Pendings      []ledgerPending      `json:"pendings,omitzero" description:"Pending items, ordered by ID"`
 	Decisions     []ledgerDecision     `json:"decisions,omitzero" description:"Decisions, ordered by ID"`
+	Waits         []ledgerWait         `json:"waits,omitzero" description:"Open waits in the project, including waits not attached to an item, ordered by ID; for an item query, all waits for the item including ended ones, ordered by ID"`
 	OtherProjects []ledgerOtherProject `json:"other_projects,omitzero" description:"Other projects with items owned by the caller, ordered by project name"`
 
 	Item         ledgerListItem     `json:"item,omitzero" description:"Item to query"`
@@ -124,8 +125,8 @@ type ledgerEvent struct {
 }
 
 type ledgerCause struct {
-	Kind    string `json:"kind" description:"Cause kind: event, decision or pending"`
-	ID      int64  `json:"id" description:"ID of the causing event, decision or pending item"`
+	Kind    string `json:"kind" description:"Cause kind: event, decision, pending or wait"`
+	ID      int64  `json:"id" description:"ID of the causing event, decision, pending item or wait"`
 	Text    string `json:"text" description:"One-line description of the cause"`
 	Deleted bool   `json:"deleted" description:"Whether the causing event has been deleted"`
 }
@@ -169,7 +170,7 @@ func showTool() tool {
 		http.MethodGet,
 		"/ledger/show",
 		"View project and item records",
-		"When item is omitted, returns the project's unfinished items, pending items, decisions and other projects; when item is given, returns all records for that item.",
+		"When item is omitted, returns the project's unfinished items, pending items, decisions, open waits and other projects; when item is given, returns all records for that item, including its waits.",
 		nil,
 		speedhttp.Failures(apperr.Responses(), speedhttp.Response{
 			Status:      http.StatusOK,
@@ -278,11 +279,21 @@ func (s *service) showProject(
 	if err != nil {
 		return ledgerShowOutput{}, err
 	}
+	open := true
+	waitRows, err := s.Waits(tx, WaitFilter{Project: project.ID, Open: &open})
+	if err != nil {
+		return ledgerShowOutput{}, err
+	}
+	waits, err := s.wireWaits(tx, waitRows)
+	if err != nil {
+		return ledgerShowOutput{}, err
+	}
 	return ledgerShowOutput{
 		Project:       name,
 		Items:         wired,
 		Pendings:      pendings,
 		Decisions:     decisions,
+		Waits:         waits,
 		OtherProjects: otherProjects,
 	}, nil
 }
@@ -500,6 +511,16 @@ func (s *service) showItem(ctx context.Context, tx *gorm.DB, in ledgerShowInput)
 		metrics = append(metrics, metric)
 	}
 	out.Metrics = metrics
+
+	waitRows, err := s.Waits(tx, WaitFilter{Item: item.ID})
+	if err != nil {
+		return ledgerShowOutput{}, err
+	}
+	waits, err := s.wireWaits(tx, waitRows)
+	if err != nil {
+		return ledgerShowOutput{}, err
+	}
+	out.Waits = waits
 	return out, nil
 }
 

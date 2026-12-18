@@ -1248,7 +1248,7 @@ func TestShowJSONShapes(t *testing.T) {
 
 	projectRaw := e.rawOK("engineer-1", map[string]string{"item": ""})
 	showAssertKeys(t, "project response", projectRaw,
-		"project", "items", "pendings", "decisions", "other_projects")
+		"project", "items", "pendings", "decisions", "waits", "other_projects")
 	projectMap := showObject(t, projectRaw)
 	items := showArray(t, projectMap["items"])
 	if len(items) == 0 {
@@ -1314,7 +1314,7 @@ func TestShowJSONShapes(t *testing.T) {
 	unitRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
 	showAssertKeys(t, "item response", unitRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits")
 	unitMap := showObject(t, unitRaw)
 	showAssertKeys(t, "item.item", unitMap["item"],
 		"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
@@ -1413,7 +1413,7 @@ func TestShowJSONShapes(t *testing.T) {
 
 	taskRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(task), 10)})
 	showAssertKeys(t, "task response", taskRaw,
-		"item", "children", "summary", "dependencies", "dependents", "events", "decisions", "pendings", "metrics")
+		"item", "children", "summary", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits")
 	taskMap := showObject(t, taskRaw)
 	if _, ok := taskMap["parent"]; ok {
 		t.Error("task response writes parent")
@@ -1427,7 +1427,7 @@ func TestShowJSONShapes(t *testing.T) {
 
 	workRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(work), 10)})
 	showAssertKeys(t, "work response", workRaw,
-		"item", "parent", "start_met", "dependencies", "dependents", "events", "decisions", "pendings", "metrics")
+		"item", "parent", "start_met", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits")
 	workMap := showObject(t, workRaw)
 	if _, ok := workMap["children"]; ok {
 		t.Error("work response writes children")
@@ -1446,11 +1446,12 @@ func TestShowEmptyLists(t *testing.T) {
 	e := newShowEnv(t)
 	raw := e.rawOK("engineer-1", map[string]string{})
 	showAssertKeys(t, "empty project response", raw,
-		"project", "items", "pendings", "decisions", "other_projects")
+		"project", "items", "pendings", "decisions", "waits", "other_projects")
 	m := showObject(t, raw)
 	showAssertEmptyArray(t, "items", m["items"])
 	showAssertEmptyArray(t, "pendings", m["pendings"])
 	showAssertEmptyArray(t, "decisions", m["decisions"])
+	showAssertEmptyArray(t, "waits", m["waits"])
 	showAssertEmptyArray(t, "other_projects", m["other_projects"])
 
 	task := e.create("engineer-1", "", map[string]any{"kind": "task", "title": "Empty task"})[0]
@@ -1462,6 +1463,7 @@ func TestShowEmptyLists(t *testing.T) {
 	showAssertEmptyArray(t, "task.decisions", taskMap["decisions"])
 	showAssertEmptyArray(t, "task.pendings", taskMap["pendings"])
 	showAssertEmptyArray(t, "task.metrics", taskMap["metrics"])
+	showAssertEmptyArray(t, "task.waits", taskMap["waits"])
 	taskOut := showDecode(t, taskRaw)
 	if taskOut.Summary != "0 units" {
 		t.Errorf("empty task summary = %q, want 0 units", taskOut.Summary)
@@ -1476,6 +1478,7 @@ func TestShowEmptyLists(t *testing.T) {
 	showAssertEmptyArray(t, "unit.decisions", unitMap["decisions"])
 	showAssertEmptyArray(t, "unit.pendings", unitMap["pendings"])
 	showAssertEmptyArray(t, "unit.metrics", unitMap["metrics"])
+	showAssertEmptyArray(t, "unit.waits", unitMap["waits"])
 	unitOut := showDecode(t, unitRaw)
 	if unitOut.Summary != "0 work items" {
 		t.Errorf("empty unit summary = %q, want 0 work items", unitOut.Summary)

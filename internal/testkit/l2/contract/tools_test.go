@@ -120,6 +120,23 @@ var expectedToolSchemas = map[string]objectExpect{
 			"body": {Properties: []string{"pending", "resolution"}, Required: []string{"pending", "resolution"}},
 		},
 	},
+	"ledger.start_wait": {
+		Properties: []string{"body"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {
+				Properties: []string{"item", "kind", "occurred_at", "project", "reason", "waited_item", "waited_session"},
+				Required:   []string{"kind", "reason"},
+			},
+		},
+	},
+	"ledger.end_wait": {
+		Properties: []string{"body"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"occurred_at", "wait"}, Required: []string{"wait"}},
+		},
+	},
 	"ledger.show": {
 		Properties: []string{"item", "project"},
 	},

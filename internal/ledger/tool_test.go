@@ -17,12 +17,12 @@ import (
 	"github.com/vislake/speed/pkg/ops/openapi"
 )
 
-// TestToolsList checks tools lists the nine expected tool slots.
+// TestToolsList checks tools lists the eleven expected tool slots.
 func TestToolsList(t *testing.T) {
 	t.Parallel()
 	ts := tools()
-	if len(ts) != 9 {
-		t.Fatalf("tools() returned %d tools, want 9", len(ts))
+	if len(ts) != 11 {
+		t.Fatalf("tools() returned %d tools, want 11", len(ts))
 	}
 	for i, tl := range ts {
 		if !tl.implemented() && !reflect.DeepEqual(tl, tool{}) {

@@ -25,6 +25,8 @@ func tools() []tool {
 		decideTool(),
 		raiseTool(),
 		resolveTool(),
+		startWaitTool(),
+		endWaitTool(),
 		showTool(),
 	}
 }

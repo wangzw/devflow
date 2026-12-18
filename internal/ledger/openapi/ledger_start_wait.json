@@ -1,0 +1,341 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ledgerItem": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerStartWaitBody": {
+        "additionalProperties": false,
+        "properties": {
+          "item": {
+            "description": "Item the wait belongs to, written as an item reference (such as 12, #41 or example/app#41); required except for kind answer; #41 refers to the project given in project, or the session's default project when project is omitted",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Wait kind: answer (waiting for another session's answer), load (waiting for local load), conflict (waiting for a conflicting item) or external (waiting for an external condition)",
+            "type": "string"
+          },
+          "occurred_at": {
+            "description": "When the wait started, as RFC 3339 with a time zone",
+            "type": "string"
+          },
+          "project": {
+            "description": "Project full name; used to interpret #41 and, when item is omitted, the project the wait belongs to; defaults to the session's default project",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the session is waiting, one sentence",
+            "type": "string"
+          },
+          "waited_item": {
+            "description": "Conflicting item, written as an item reference; may belong to another project; required for kind conflict and not allowed for other kinds",
+            "type": "string"
+          },
+          "waited_session": {
+            "description": "Session waited on, written as the session name; required for kind answer and not allowed for other kinds",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ledgerStartWaitOutput": {
+        "properties": {
+          "duplicate": {
+            "description": "True when an existing open wait was returned and nothing was added",
+            "type": "boolean"
+          },
+          "wait": {
+            "$ref": "#/components/schemas/ledgerWait",
+            "description": "Wait record"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerWait": {
+        "properties": {
+          "end_occurred_at": {
+            "description": "When the wait ended; null while open or when none was recorded",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ended_at": {
+            "description": "Time the wait ended; null while open",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ended_by": {
+            "description": "Session name that ended the wait; null while open or when the service ended it",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ended_how": {
+            "description": "How the wait ended: self, other or service; null while open",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "description": "Wait record ID",
+            "format": "int64",
+            "type": "integer"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerItem"
+              }
+            ],
+            "description": "Item the wait belongs to; null when not attached to an item"
+          },
+          "kind": {
+            "description": "Wait kind: answer, load, conflict or external",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the session is waiting",
+            "type": "string"
+          },
+          "start_occurred_at": {
+            "description": "When the wait started; null when none was recorded",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "started_at": {
+            "description": "Time the wait was recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_by": {
+            "description": "Session name that recorded the wait",
+            "type": "string"
+          },
+          "waited_item": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerItem"
+              }
+            ],
+            "description": "Item waited on; null unless kind is conflict"
+          },
+          "waited_session": {
+            "description": "Session waited on, as its current name; null unless kind is answer",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ledger/start_wait": {
+      "post": {
+        "description": "Record that a session waits for an answer, local load, a conflicting item or an external condition. Repeating an open wait with the same starter, project, item, kind and waited target returns the original wait; an ended wait is never reopened.",
+        "operationId": "ledger.start_wait",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ledgerStartWaitBody"
+              }
+            }
+          },
+          "description": "Wait record to create.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ledgerStartWaitOutput"
+                }
+              }
+            },
+            "description": "Wait record and whether it was an existing one."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request parameters or format"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing session identifier or unregistered identifier"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The requested object does not exist"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request conflicts with the current state"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Commit does not exist"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal service error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "External system unavailable"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The service is stopping"
+          }
+        },
+        "security": [],
+        "summary": "Record a wait",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}

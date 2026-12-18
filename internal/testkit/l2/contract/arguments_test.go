@@ -35,6 +35,10 @@ func validToolArgs(tool string) map[string]any {
 		return map[string]any{"kind": "decision", "question": "header probe question", "context": "header probe context"}
 	case "ledger.resolve":
 		return map[string]any{"pending": 1, "resolution": "header probe"}
+	case "ledger.start_wait":
+		return map[string]any{"item": "1", "kind": "external", "reason": "header probe"}
+	case "ledger.end_wait":
+		return map[string]any{"wait": 1}
 	case "ledger.show", "notify.list", "reconcile.list":
 		return nil
 	case "reconcile.dismiss":

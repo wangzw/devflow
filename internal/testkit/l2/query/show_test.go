@@ -54,7 +54,7 @@ func TestShowProjectOverview(t *testing.T) {
 	requireLocalTimestamps(t, "ledger.show project", show)
 	raw := results[0].Body
 	root := assertKeys(t, "ledger.show project response", raw,
-		"project", "items", "pendings", "decisions", "other_projects")
+		"project", "items", "pendings", "decisions", "waits", "other_projects")
 	if show.Project != appProject {
 		t.Fatalf("ledger.show project = %q, want %q", show.Project, appProject)
 	}
@@ -121,6 +121,7 @@ func TestShowProjectOverview(t *testing.T) {
 
 	assertEmptyArray(t, "ledger.show pendings", root["pendings"])
 	assertEmptyArray(t, "ledger.show decisions", root["decisions"])
+	assertEmptyArray(t, "ledger.show waits", root["waits"])
 	if len(show.Pendings) != 0 || len(show.Decisions) != 0 {
 		t.Fatalf("ledger.show pendings=%+v decisions=%+v, want empty", show.Pendings, show.Decisions)
 	}
@@ -206,8 +207,9 @@ func runShowProjectPendingsAndDecisions(t *testing.T, h *testkit.Harness) {
 
 	show, raw := showProject(t, engineer)
 	root := assertKeys(t, "ledger.show project response", raw,
-		"project", "items", "pendings", "decisions", "other_projects")
+		"project", "items", "pendings", "decisions", "waits", "other_projects")
 	assertEmptyArray(t, "ledger.show items", root["items"])
+	assertEmptyArray(t, "ledger.show waits", root["waits"])
 	assertEmptyArray(t, "ledger.show other_projects", root["other_projects"])
 	if len(show.Pendings) != 1 {
 		t.Fatalf("ledger.show pendings = %+v, want 1", show.Pendings)
@@ -409,9 +411,10 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		raw := unitRaw
 		root := assertKeys(t, "ledger.show unit response", raw,
 			"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-			"dependents", "events", "decisions", "pendings", "metrics")
+			"dependents", "events", "decisions", "pendings", "metrics", "waits")
 		itemRaw := assertKeys(t, "ledgerListItem", root["item"],
 			"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
+		assertEmptyArray(t, "unit waits", root["waits"])
 		if show.Item.ID != unit || show.Item.Kind != "unit" || show.Item.Title != "Main unit" || show.Item.Status != "In progress" {
 			t.Fatalf("unit = %+v, want main unit In progress", show.Item)
 		}
@@ -644,7 +647,7 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		show := taskShow
 		root := rawObject(t, taskRaw)
 		assertRequiredKeys(t, "task response", root,
-			"item", "children", "summary", "dependencies", "dependents", "events", "decisions", "pendings", "metrics")
+			"item", "children", "summary", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits")
 		assertAbsentOrNull(t, "task parent", root, "parent")
 		assertAbsentOrNull(t, "task start_met", root, "start_met")
 		assertAbsentOrNull(t, "task board_met", root, "board_met")
@@ -673,6 +676,7 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		assertEmptyArray(t, "task decisions", root["decisions"])
 		assertEmptyArray(t, "task pendings", root["pendings"])
 		assertEmptyArray(t, "task metrics", root["metrics"])
+		assertEmptyArray(t, "task waits", root["waits"])
 	})
 
 	t.Run("REQ-ledger-037/unit-by-issue", func(t *testing.T) {
@@ -690,7 +694,7 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 	t.Run("REQ-ledger-036/work-item-and-blocked-and-empty", func(t *testing.T) {
 		workRoot := rawObject(t, workRaw)
 		assertRequiredKeys(t, "work item response", workRoot, "item", "parent", "start_met",
-			"dependencies", "dependents", "events", "decisions", "pendings", "metrics")
+			"dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits")
 		assertAbsentOrNull(t, "work item children", workRoot, "children")
 		assertAbsentOrNull(t, "work item summary", workRoot, "summary")
 		assertAbsentOrNull(t, "work item board_met", workRoot, "board_met")
@@ -718,6 +722,7 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		assertEmptyArray(t, "work item decisions", workRoot["decisions"])
 		assertEmptyArray(t, "work item pendings", workRoot["pendings"])
 		assertEmptyArray(t, "work item metrics", workRoot["metrics"])
+		assertEmptyArray(t, "work item waits", workRoot["waits"])
 
 		if depShow.Item.Status != "Approved" {
 			t.Fatalf("dependent status = %q, want Approved", depShow.Item.Status)
@@ -750,7 +755,7 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 
 		standaloneRoot := rawObject(t, standaloneRaw)
 		assertRequiredKeys(t, "standalone response", standaloneRoot, "item", "children", "summary",
-			"dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics")
+			"dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics", "waits")
 		assertAbsentOrNull(t, "standalone parent", standaloneRoot, "parent")
 		standaloneItemObj := assertKeys(t, "standalone item", rawObject(t, standaloneRaw)["item"],
 			"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
@@ -769,6 +774,7 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		assertEmptyArray(t, "standalone decisions", standaloneRoot["decisions"])
 		assertEmptyArray(t, "standalone pendings", standaloneRoot["pendings"])
 		assertEmptyArray(t, "standalone metrics", standaloneRoot["metrics"])
+		assertEmptyArray(t, "standalone waits", standaloneRoot["waits"])
 		if standaloneShow.Summary != "0 work items" {
 			t.Fatalf("standalone summary = %q, want 0 work items", standaloneShow.Summary)
 		}

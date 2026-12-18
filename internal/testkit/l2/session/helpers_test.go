@@ -166,6 +166,7 @@ type showResponse struct {
 	Items         []listItemWire     `json:"items"`
 	Pendings      []pendingWire      `json:"pendings"`
 	Decisions     []decisionWire     `json:"decisions"`
+	Waits         []json.RawMessage  `json:"waits"`
 	OtherProjects []otherProjectWire `json:"other_projects"`
 	Item          *listItemWire      `json:"item"`
 	Parent        *itemWire          `json:"parent"`

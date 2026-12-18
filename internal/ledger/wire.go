@@ -25,6 +25,22 @@ type ledgerBlocked struct {
 	Since time.Time `json:"since"`
 }
 
+type ledgerWait struct {
+	ID              int64       `json:"id" description:"Wait record ID"`
+	Item            *ledgerItem `json:"item" nullable:"true" description:"Item the wait belongs to; null when not attached to an item"`
+	Kind            string      `json:"kind" description:"Wait kind: answer, load, conflict or external"`
+	WaitedSession   *string     `json:"waited_session" nullable:"true" description:"Session waited on, as its current name; null unless kind is answer"`
+	WaitedItem      *ledgerItem `json:"waited_item" nullable:"true" description:"Item waited on; null unless kind is conflict"`
+	Reason          string      `json:"reason" description:"Why the session is waiting"`
+	StartedAt       time.Time   `json:"started_at" description:"Time the wait was recorded"`
+	StartedBy       string      `json:"started_by" description:"Session name that recorded the wait"`
+	StartOccurredAt *time.Time  `json:"start_occurred_at" nullable:"true" description:"When the wait started; null when none was recorded"`
+	EndedAt         *time.Time  `json:"ended_at" nullable:"true" description:"Time the wait ended; null while open"`
+	EndedBy         *string     `json:"ended_by" nullable:"true" description:"Session name that ended the wait; null while open or when the service ended it"`
+	EndedHow        *string     `json:"ended_how" nullable:"true" description:"How the wait ended: self, other or service; null while open"`
+	EndOccurredAt   *time.Time  `json:"end_occurred_at" nullable:"true" description:"When the wait ended; null while open or when none was recorded"`
+}
+
 type ledgerListItem struct {
 	ID       int64          `json:"id"`
 	Kind     Kind           `json:"kind"`
@@ -57,6 +73,113 @@ func (s *service) wireItems(tx *gorm.DB, items []Item) ([]ledgerItem, error) {
 			Issue:  issue,
 			Status: it.Status.Label(),
 		})
+	}
+	return out, nil
+}
+
+func (s *service) wireWaits(tx *gorm.DB, waits []Wait) ([]ledgerWait, error) {
+	out := make([]ledgerWait, 0, len(waits))
+	if len(waits) == 0 {
+		return out, nil
+	}
+
+	itemSet := make(map[ItemID]bool)
+	sessionSet := make(map[session.SessionID]bool)
+	for _, wait := range waits {
+		if wait.Item != 0 {
+			itemSet[wait.Item] = true
+		}
+		if wait.WaitedItem != 0 {
+			itemSet[wait.WaitedItem] = true
+		}
+		for _, id := range []session.SessionID{wait.StartedBy, wait.WaitedSession, wait.EndedBy} {
+			if id != 0 {
+				sessionSet[id] = true
+			}
+		}
+	}
+
+	itemIDs := make([]ItemID, 0, len(itemSet))
+	for id := range itemSet {
+		itemIDs = append(itemIDs, id)
+	}
+	sort.Slice(itemIDs, func(i, j int) bool { return itemIDs[i] < itemIDs[j] })
+	itemsByID := make(map[ItemID]ledgerItem, len(itemIDs))
+	if len(itemIDs) > 0 {
+		items, err := s.loadItemsStatus(tx, itemIDs)
+		if err != nil {
+			return nil, err
+		}
+		wired, err := s.wireItems(tx, items)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range wired {
+			itemsByID[ItemID(item.ID)] = item
+		}
+	}
+
+	names, err := s.showSessionNames(tx, sessionSet)
+	if err != nil {
+		return nil, err
+	}
+	for _, wait := range waits {
+		startedBy, err := showRecorderName(names, wait.StartedBy)
+		if err != nil {
+			return nil, err
+		}
+		shown := ledgerWait{
+			ID:        int64(wait.ID),
+			Kind:      wait.Kind,
+			Reason:    wait.Reason,
+			StartedAt: clock.Local(wait.StartedAt),
+			StartedBy: startedBy,
+		}
+		if wait.Item != 0 {
+			item, ok := itemsByID[wait.Item]
+			if !ok {
+				return nil, fmt.Errorf("ledger: wait %d item %d is missing", wait.ID, wait.Item)
+			}
+			shown.Item = &item
+		}
+		if wait.WaitedSession != 0 {
+			waitedSession, err := wireSessionName(names, wait.WaitedSession)
+			if err != nil {
+				return nil, err
+			}
+			shown.WaitedSession = waitedSession
+		}
+		if wait.WaitedItem != 0 {
+			item, ok := itemsByID[wait.WaitedItem]
+			if !ok {
+				return nil, fmt.Errorf("ledger: wait %d waited item %d is missing", wait.ID, wait.WaitedItem)
+			}
+			shown.WaitedItem = &item
+		}
+		if !wait.StartOccurredAt.IsZero() {
+			value := clock.Local(wait.StartOccurredAt)
+			shown.StartOccurredAt = &value
+		}
+		if !wait.EndedAt.IsZero() {
+			value := clock.Local(wait.EndedAt)
+			shown.EndedAt = &value
+		}
+		if wait.EndedBy != 0 {
+			endedBy, err := wireSessionName(names, wait.EndedBy)
+			if err != nil {
+				return nil, err
+			}
+			shown.EndedBy = endedBy
+		}
+		if wait.EndedHow != "" {
+			value := wait.EndedHow
+			shown.EndedHow = &value
+		}
+		if !wait.EndOccurredAt.IsZero() {
+			value := clock.Local(wait.EndOccurredAt)
+			shown.EndOccurredAt = &value
+		}
+		out = append(out, shown)
 	}
 	return out, nil
 }

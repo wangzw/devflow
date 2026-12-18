@@ -50,12 +50,12 @@
             "type": "boolean"
           },
           "id": {
-            "description": "ID of the causing event, decision or pending item",
+            "description": "ID of the causing event, decision, pending item or wait",
             "format": "int64",
             "type": "integer"
           },
           "kind": {
-            "description": "Cause kind: event, decision or pending",
+            "description": "Cause kind: event, decision, pending or wait",
             "type": "string"
           },
           "text": {
@@ -604,6 +604,13 @@
           "summary": {
             "description": "Summary text of one level below",
             "type": "string"
+          },
+          "waits": {
+            "description": "Open waits in the project, including waits not attached to an item, ordered by ID; for an item query, all waits for the item including ended ones, ordered by ID",
+            "items": {
+              "$ref": "#/components/schemas/ledgerWait"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -661,6 +668,100 @@
           }
         },
         "type": "object"
+      },
+      "ledgerWait": {
+        "properties": {
+          "end_occurred_at": {
+            "description": "When the wait ended; null while open or when none was recorded",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ended_at": {
+            "description": "Time the wait ended; null while open",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ended_by": {
+            "description": "Session name that ended the wait; null while open or when the service ended it",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ended_how": {
+            "description": "How the wait ended: self, other or service; null while open",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "description": "Wait record ID",
+            "format": "int64",
+            "type": "integer"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerItem"
+              }
+            ],
+            "description": "Item the wait belongs to; null when not attached to an item"
+          },
+          "kind": {
+            "description": "Wait kind: answer, load, conflict or external",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the session is waiting",
+            "type": "string"
+          },
+          "start_occurred_at": {
+            "description": "When the wait started; null when none was recorded",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "started_at": {
+            "description": "Time the wait was recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_by": {
+            "description": "Session name that recorded the wait",
+            "type": "string"
+          },
+          "waited_item": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerItem"
+              }
+            ],
+            "description": "Item waited on; null unless kind is conflict"
+          },
+          "waited_session": {
+            "description": "Session waited on, as its current name; null unless kind is answer",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
       }
     }
   },
@@ -672,7 +773,7 @@
   "paths": {
     "/ledger/show": {
       "get": {
-        "description": "When item is omitted, returns the project's unfinished items, pending items, decisions and other projects; when item is given, returns all records for that item.",
+        "description": "When item is omitted, returns the project's unfinished items, pending items, decisions, open waits and other projects; when item is given, returns all records for that item, including its waits.",
         "operationId": "ledger.show",
         "parameters": [
           {
