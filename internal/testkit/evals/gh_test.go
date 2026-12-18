@@ -1497,9 +1497,12 @@ func TestGHAPIRepoLabels(t *testing.T) {
 	if fetched["name"] != "bug" || fetched["color"] != "ff0000" || fetched["description"] != "Bug label" {
 		t.Errorf("fetched repo label = %v", fetched)
 	}
-	out, errOut, code = f.run("api", "repos/acme/demo/labels", "--jq", `[.[].name] | sort | join(",")`)
-	if code != 0 || errOut != "" || out != "bug,docs\n" {
-		t.Errorf("repo labels list exit %d stdout %q stderr %q, want bug,docs", code, out, errOut)
+	out, errOut, code = f.run("api", "repos/acme/demo/labels")
+	if code != 0 || errOut != "" {
+		t.Fatalf("repo labels list exit %d stderr %q", code, errOut)
+	}
+	if names := repoLabelNames(t, out); !slices.Equal(names, []string{"bug", "docs"}) {
+		t.Errorf("repo labels list = %v, want [bug docs]", names)
 	}
 
 	if _, errOut, code = f.run("api", "-X", "POST", "repos/acme/demo/labels", "-f", "name=BUG", "-f", "color=ffffff"); code == 0 || !strings.Contains(errOut, "already_exists") || !strings.Contains(errOut, "HTTP 422") {
@@ -1542,15 +1545,150 @@ func TestGHAPIRepoLabels(t *testing.T) {
 			t.Errorf("%s: validation failure marked unsupported: %+v", tc.name, last)
 		}
 	}
-	out, _, code = f.run("api", "repos/acme/demo/labels", "--jq", `[.[].name] | sort | join(",")`)
-	if code != 0 || out != "bug,docs,from-issue\n" {
-		t.Errorf("repo labels after invalid creates exit %d stdout %q, want bug,docs,from-issue", code, out)
+	out, errOut, code = f.run("api", "repos/acme/demo/labels")
+	if code != 0 || errOut != "" {
+		t.Fatalf("repo labels after invalid creates exit %d stderr %q", code, errOut)
+	}
+	if names := repoLabelNames(t, out); !slices.Equal(names, []string{"bug", "docs", "from-issue"}) {
+		t.Errorf("repo labels after invalid creates = %v, want [bug docs from-issue]", names)
 	}
 	if _, errOut, code = f.run("api", "repos/acme/demo/labels/missing"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
 		t.Errorf("missing label exit %d stderr %q, want 404", code, errOut)
 	}
 	if _, errOut, code = f.run("api", "repos/acme/missing/labels"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
 		t.Errorf("missing repo labels exit %d stderr %q, want 404", code, errOut)
+	}
+}
+
+func repoLabelNames(t *testing.T, raw string) []string {
+	t.Helper()
+	var labels []map[string]any
+	mustParseJSON(t, raw, &labels)
+	names := make([]string, 0, len(labels))
+	for _, label := range labels {
+		name, _ := label["name"].(string)
+		names = append(names, name)
+	}
+	return names
+}
+
+func createRepoLabel(t *testing.T, f *ghFixture, name, color, description string) {
+	t.Helper()
+	args := []string{"api", "-X", "POST", "repos/acme/demo/labels", "-f", "name=" + name, "-f", "color=" + color}
+	if description != "" {
+		args = append(args, "-f", "description="+description)
+	}
+	if _, errOut, code := f.run(args...); code != 0 {
+		t.Fatalf("create label %s exit %d stderr %q", name, code, errOut)
+	}
+}
+
+// TestGHAPILabelPatchRollback checks that a rejected label update leaves the
+// original label and label list unchanged.
+func TestGHAPILabelPatchRollback(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+	createRepoLabel(t, f, "bug", "ff0000", "Bug label")
+	createRepoLabel(t, f, "docs", "00ff00", "Docs label")
+
+	if _, errOut, code := f.run("api", "-X", "PATCH", "repos/acme/demo/labels/bug", "-f", "new_name=bug2", "-f", "color=zz"); code == 0 || !strings.Contains(errOut, "invalid color (HTTP 422)") {
+		t.Fatalf("invalid color patch exit %d stderr %q, want invalid color (HTTP 422)", code, errOut)
+	}
+	out, errOut, code := f.run("api", "repos/acme/demo/labels/bug")
+	if code != 0 || errOut != "" {
+		t.Fatalf("get bug after rejected patch exit %d stderr %q", code, errOut)
+	}
+	var bug map[string]any
+	mustParseJSON(t, out, &bug)
+	if bug["name"] != "bug" || bug["color"] != "ff0000" || bug["description"] != "Bug label" {
+		t.Errorf("bug after rejected patch = %v", bug)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/labels/bug2"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
+		t.Errorf("renamed label after rejected patch exit %d stderr %q, want 404", code, errOut)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/labels")
+	if code != 0 || errOut != "" {
+		t.Fatalf("list labels after rejected patch exit %d stderr %q", code, errOut)
+	}
+	if names := repoLabelNames(t, out); !slices.Equal(names, []string{"bug", "docs"}) {
+		t.Errorf("labels after rejected patch = %v, want [bug docs]", names)
+	}
+
+	out, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/labels/bug", "-f", "new_name=bug2", "-f", "color=00ff00")
+	if code != 0 || errOut != "" {
+		t.Fatalf("valid rename patch exit %d stderr %q", code, errOut)
+	}
+	var renamed map[string]any
+	mustParseJSON(t, out, &renamed)
+	if renamed["name"] != "bug2" || renamed["color"] != "00ff00" || renamed["description"] != "Bug label" {
+		t.Errorf("renamed label = %v", renamed)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/labels/bug"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
+		t.Errorf("old label after valid rename exit %d stderr %q, want 404", code, errOut)
+	}
+}
+
+// TestGHAPILabelPatchRenameConflict checks that renaming a label onto another
+// existing label is rejected without changing either label.
+func TestGHAPILabelPatchRenameConflict(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+	createRepoLabel(t, f, "bug", "ff0000", "Bug label")
+	createRepoLabel(t, f, "docs", "00ff00", "Docs label")
+
+	if _, errOut, code := f.run("api", "-X", "PATCH", "repos/acme/demo/labels/bug", "-f", "new_name=docs"); code == 0 || !strings.Contains(errOut, "already_exists (HTTP 422)") {
+		t.Fatalf("rename to existing label exit %d stderr %q, want already_exists (HTTP 422)", code, errOut)
+	}
+	checkLabel := func(name, color, description string) {
+		t.Helper()
+		out, errOut, code := f.run("api", "repos/acme/demo/labels/"+name)
+		if code != 0 || errOut != "" {
+			t.Fatalf("get label %s exit %d stderr %q", name, code, errOut)
+		}
+		var label map[string]any
+		mustParseJSON(t, out, &label)
+		if label["name"] != name || label["color"] != color || label["description"] != description {
+			t.Errorf("label %s = %v, want %s/%s/%s", name, label, name, color, description)
+		}
+	}
+	checkLabel("bug", "ff0000", "Bug label")
+	checkLabel("docs", "00ff00", "Docs label")
+
+	if _, errOut, code := f.run("issue", "create", "--title", "Implicit label", "--label", "from-issue"); code != 0 {
+		t.Fatalf("create issue with label exit %d stderr %q", code, errOut)
+	}
+	if _, errOut, code := f.run("api", "-X", "PATCH", "repos/acme/demo/labels/bug", "-f", "new_name=FROM-ISSUE"); code == 0 || !strings.Contains(errOut, "already_exists (HTTP 422)") {
+		t.Fatalf("rename to implicit label exit %d stderr %q, want already_exists (HTTP 422)", code, errOut)
+	}
+	checkLabel("bug", "ff0000", "Bug label")
+	out, errOut, code := f.run("api", "repos/acme/demo/labels/from-issue")
+	if code != 0 || errOut != "" {
+		t.Fatalf("get implicit label exit %d stderr %q", code, errOut)
+	}
+	var implicit map[string]any
+	mustParseJSON(t, out, &implicit)
+	if implicit["name"] != "from-issue" {
+		t.Errorf("implicit label after rejected rename = %v", implicit)
+	}
+}
+
+// TestGHAPIRepoLabelOrder checks that repository labels are listed in stable
+// name-sorted order across repeated requests.
+func TestGHAPIRepoLabelOrder(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+	for _, name := range []string{"h", "g", "f", "e", "d", "c", "b", "a"} {
+		createRepoLabel(t, f, name, "ededed", "")
+	}
+	want := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	for attempt := 1; attempt <= 25; attempt++ {
+		out, errOut, code := f.run("api", "repos/acme/demo/labels")
+		if code != 0 || errOut != "" {
+			t.Fatalf("attempt %d list labels exit %d stderr %q", attempt, code, errOut)
+		}
+		if names := repoLabelNames(t, out); !slices.Equal(names, want) {
+			t.Fatalf("attempt %d labels = %v, want %v", attempt, names, want)
+		}
 	}
 }
 
@@ -1791,6 +1929,85 @@ func TestGHUnsupported(t *testing.T) {
 	}
 	if reqs := f.gh.Requests(); len(reqs) != 0 {
 		t.Errorf("unsupported calls reached the fake GitHub service: %+v", reqs)
+	}
+}
+
+// TestGHAPIUnsupportedReasons checks that unsupported API paths, endpoint
+// methods and HTTP methods produce distinct messages and unsupported marks.
+func TestGHAPIUnsupportedReasons(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	checkUnsupported := func(name string, args []string, want string) string {
+		t.Helper()
+		_, errOut, code := f.run(args...)
+		if code == 0 || errOut != want {
+			t.Errorf("%s: exit %d stderr %q, want %q", name, code, errOut, want)
+		}
+		actions := f.ctrl.Actions()
+		last := actions[len(actions)-1]
+		if last.OK || !GHUnsupported(last) {
+			t.Errorf("%s: action = %+v, want unsupported failure", name, last)
+		}
+		return errOut
+	}
+
+	pathCases := []struct {
+		name     string
+		args     []string
+		endpoint string
+	}{
+		{"repo labels extra", []string{"api", "repos/acme/demo/labels/bug/extra"}, "repos/acme/demo/labels/bug/extra"},
+		{"issue labels extra", []string{"api", "repos/acme/demo/issues/1/labels/a/extra"}, "repos/acme/demo/issues/1/labels/a/extra"},
+		{"issue comments extra", []string{"api", "repos/acme/demo/issues/1/comments/extra"}, "repos/acme/demo/issues/1/comments/extra"},
+		{"issue sub-issues extra", []string{"api", "repos/acme/demo/issues/1/sub_issues/1/extra"}, "repos/acme/demo/issues/1/sub_issues/1/extra"},
+		{"issue sub-issue extra", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/1/sub_issue/extra"}, "repos/acme/demo/issues/1/sub_issue/extra"},
+		{"issue parent extra", []string{"api", "repos/acme/demo/issues/1/parent/extra"}, "repos/acme/demo/issues/1/parent/extra"},
+	}
+	pathErrors := make([]string, 0, len(pathCases))
+	for _, tc := range pathCases {
+		want := fmt.Sprintf("gh: 评测环境不支持: API endpoint %q is not supported by the fake gh\n", tc.endpoint)
+		errOut := checkUnsupported(tc.name, tc.args, want)
+		if strings.Contains(errOut, "HTTP method") {
+			t.Errorf("%s: path error names an HTTP method: %q", tc.name, errOut)
+		}
+		pathErrors = append(pathErrors, errOut)
+	}
+
+	trueMethodError := checkUnsupported("unsupported HTTP method", []string{"api", "-X", "OPTIONS", "repos/acme/demo/labels/bug"}, "gh: 评测环境不支持: HTTP method \"OPTIONS\" is not supported by the fake gh\n")
+	if strings.Contains(trueMethodError, "API endpoint") {
+		t.Errorf("unsupported method error names an API endpoint: %q", trueMethodError)
+	}
+
+	methodCases := []struct {
+		name     string
+		args     []string
+		method   string
+		endpoint string
+	}{
+		{"labels item method", []string{"api", "repos/acme/demo/issues/1/labels/bug"}, "GET", "repos/acme/demo/issues/1/labels/bug"},
+		{"issue comments method", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1/comments"}, "PATCH", "repos/acme/demo/issues/1/comments"},
+		{"sub-issues method", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1/sub_issues"}, "PATCH", "repos/acme/demo/issues/1/sub_issues"},
+		{"sub-issue method", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1/sub_issues/1"}, "PATCH", "repos/acme/demo/issues/1/sub_issues/1"},
+		{"repo labels method", []string{"api", "-X", "PATCH", "repos/acme/demo/labels"}, "PATCH", "repos/acme/demo/labels"},
+		{"repo label method", []string{"api", "-X", "POST", "repos/acme/demo/labels/bug"}, "POST", "repos/acme/demo/labels/bug"},
+		{"issues method", []string{"api", "-X", "PUT", "repos/acme/demo/issues"}, "PUT", "repos/acme/demo/issues"},
+		{"issue method", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/1"}, "DELETE", "repos/acme/demo/issues/1"},
+	}
+	for _, tc := range methodCases {
+		want := fmt.Sprintf("gh: 评测环境不支持: HTTP method %q is not supported for API endpoint %q by the fake gh\n", tc.method, tc.endpoint)
+		errOut := checkUnsupported(tc.name, tc.args, want)
+		if errOut == trueMethodError {
+			t.Errorf("%s: endpoint method error equals unsupported method error: %q", tc.name, errOut)
+		}
+		for _, pathErr := range pathErrors {
+			if errOut == pathErr {
+				t.Errorf("%s: endpoint method error equals path error: %q", tc.name, errOut)
+			}
+		}
+	}
+	if reqs := f.gh.Requests(); len(reqs) != 0 {
+		t.Errorf("unsupported API calls reached the fake GitHub service: %+v", reqs)
 	}
 }
 

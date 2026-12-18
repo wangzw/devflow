@@ -34,6 +34,35 @@ func apiUnsupported(format string, args ...any) apiReply {
 	return apiReply{unsupported: &res}
 }
 
+func apiUnsupportedEndpoint(endpoint string) apiReply {
+	return apiUnsupported("API endpoint %q is not supported by the fake gh", endpoint)
+}
+
+func apiUnsupportedMethod(method, endpoint string) apiReply {
+	return apiUnsupported("HTTP method %q is not supported for API endpoint %q by the fake gh", method, endpoint)
+}
+
+func repositoryAPIPath(project string, segments ...string) string {
+	parts := make([]string, 0, len(segments)+2)
+	parts = append(parts, "repos", project)
+	parts = append(parts, segments...)
+	return strings.Join(parts, "/")
+}
+
+func issueAPIPath(project string, number int, segments ...string) string {
+	parts := make([]string, 0, len(segments)+4)
+	parts = append(parts, "repos", project, "issues", strconv.Itoa(number))
+	parts = append(parts, segments...)
+	return strings.Join(parts, "/")
+}
+
+func apiPathWithTail(base string, tail []string) string {
+	if len(tail) == 0 {
+		return base
+	}
+	return base + "/" + strings.Join(tail, "/")
+}
+
 func apiNotFound() apiReply {
 	return apiError(404, "Not Found")
 }
@@ -403,7 +432,7 @@ func (c *Control) dispatchAPIIssues(req ghControlRequest, project, method string
 		case http.MethodPost:
 			return c.apiCreateIssue(project, payload), nil
 		default:
-			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+			return apiUnsupportedMethod(method, repositoryAPIPath(project, "issues")), nil
 		}
 	}
 	if rest[0] == "comments" && len(rest) == 2 && method == http.MethodGet {
@@ -418,9 +447,6 @@ func (c *Control) dispatchAPIIssues(req ghControlRequest, project, method string
 				}
 			}
 		}
-		return apiNotFound(), nil
-	}
-	if len(rest) == 0 {
 		return apiNotFound(), nil
 	}
 	number, err := strconv.Atoi(rest[0])
@@ -440,7 +466,7 @@ func (c *Control) dispatchAPIIssues(req ghControlRequest, project, method string
 		case http.MethodPatch:
 			return c.apiPatchIssue(project, number, payload), nil
 		default:
-			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+			return apiUnsupportedMethod(method, issueAPIPath(project, number)), nil
 		}
 	}
 	switch tail[0] {
@@ -454,7 +480,11 @@ func (c *Control) dispatchAPIIssues(req ghControlRequest, project, method string
 		if len(tail) == 1 && method == http.MethodDelete {
 			return c.apiRemoveSubIssueWithID(project, number, payload), nil
 		}
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		endpoint := apiPathWithTail(issueAPIPath(project, number, "sub_issue"), tail[1:])
+		if len(tail) != 1 {
+			return apiUnsupportedEndpoint(endpoint), nil
+		}
+		return apiUnsupportedMethod(method, endpoint), nil
 	case "parent":
 		if len(tail) == 1 && method == http.MethodGet {
 			detail, ok := c.issueDetail(project, number)
@@ -470,7 +500,11 @@ func (c *Control) dispatchAPIIssues(req ghControlRequest, project, method string
 			}
 			return apiReply{status: 200, body: c.restIssueObject(project, parent)}, nil
 		}
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		endpoint := apiPathWithTail(issueAPIPath(project, number, "parent"), tail[1:])
+		if len(tail) != 1 {
+			return apiUnsupportedEndpoint(endpoint), nil
+		}
+		return apiUnsupportedMethod(method, endpoint), nil
 	case "dependencies":
 		switch method {
 		case http.MethodGet:
@@ -480,7 +514,7 @@ func (c *Control) dispatchAPIIssues(req ghControlRequest, project, method string
 		case http.MethodDelete:
 			return apiReply{status: 204, noBody: true}, nil
 		default:
-			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+			return apiUnsupportedMethod(method, apiPathWithTail(issueAPIPath(project, number, "dependencies"), tail[1:])), nil
 		}
 	default:
 		res := unsupportedResult("API endpoint %q is not supported by the fake gh", "repos/"+project+"/issues/"+strconv.Itoa(number)+"/"+strings.Join(tail, "/"))
@@ -871,12 +905,13 @@ func labelsFromPayload(payload any) ([]string, error) {
 }
 
 func (c *Control) apiIssueLabels(project string, number int, method string, tail []string, payload any) apiReply {
+	base := issueAPIPath(project, number, "labels")
 	if len(tail) > 1 {
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+		return apiUnsupportedEndpoint(apiPathWithTail(base, tail))
 	}
 	if len(tail) == 1 {
 		if method != http.MethodDelete {
-			return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+			return apiUnsupportedMethod(method, apiPathWithTail(base, tail))
 		}
 		name := tail[0]
 		if _, ok := c.issueDetail(project, number); !ok {
@@ -944,13 +979,14 @@ func (c *Control) apiIssueLabels(project string, number int, method string, tail
 		}
 		return apiReply{status: 204, noBody: true}
 	default:
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+		return apiUnsupportedMethod(method, base)
 	}
 }
 
 func (c *Control) apiIssueComments(req ghControlRequest, project string, number int, method string, tail []string, payload any) apiReply {
+	base := issueAPIPath(project, number, "comments")
 	if len(tail) > 0 {
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+		return apiUnsupportedEndpoint(apiPathWithTail(base, tail))
 	}
 	switch method {
 	case http.MethodGet:
@@ -992,7 +1028,7 @@ func (c *Control) apiIssueComments(req ghControlRequest, project string, number 
 		}
 		return apiReply{status: 201, body: restCommentObject(project, number, created)}
 	default:
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+		return apiUnsupportedMethod(method, base)
 	}
 }
 
@@ -1091,9 +1127,10 @@ func (c *Control) apiSubIssues(project string, number int, method string, tail [
 			}
 			return apiReply{status: 201, body: c.restIssueObject(project, updated)}
 		default:
-			return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+			return apiUnsupportedMethod(method, issueAPIPath(project, number, "sub_issues"))
 		}
 	}
+	base := issueAPIPath(project, number, "sub_issues")
 	if len(tail) == 1 && method == http.MethodDelete {
 		id, err := strconv.ParseInt(tail[0], 10, 64)
 		if err != nil {
@@ -1101,7 +1138,11 @@ func (c *Control) apiSubIssues(project string, number int, method string, tail [
 		}
 		return c.apiDeleteSubIssue(project, number, id)
 	}
-	return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+	endpoint := apiPathWithTail(base, tail)
+	if len(tail) != 1 {
+		return apiUnsupportedEndpoint(endpoint)
+	}
+	return apiUnsupportedMethod(method, endpoint)
 }
 
 func (c *Control) apiRemoveSubIssueWithID(project string, number int, payload any) apiReply {
@@ -1142,6 +1183,12 @@ func (c *Control) dispatchAPIRepoLabels(req ghControlRequest, project, method st
 		switch method {
 		case http.MethodGet:
 			labels := c.projectLabels(project)
+			slices.SortFunc(labels, func(a, b ghLabel) int {
+				if cmp := strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name)); cmp != 0 {
+					return cmp
+				}
+				return strings.Compare(a.name, b.name)
+			})
 			items := make([]any, 0, len(labels))
 			for _, info := range labels {
 				items = append(items, c.restLabelObject(project, info.name))
@@ -1195,11 +1242,11 @@ func (c *Control) dispatchAPIRepoLabels(req ghControlRequest, project, method st
 			c.labels[key][strings.ToLower(name)] = info
 			return apiReply{status: 201, body: c.restLabelObject(project, name)}, nil
 		default:
-			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+			return apiUnsupportedMethod(method, repositoryAPIPath(project, "labels")), nil
 		}
 	}
 	if len(tail) != 1 {
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		return apiUnsupportedEndpoint(apiPathWithTail(repositoryAPIPath(project, "labels"), tail)), nil
 	}
 	name := tail[0]
 	key := strings.ToLower(project)
@@ -1224,31 +1271,50 @@ func (c *Control) dispatchAPIRepoLabels(req ghControlRequest, project, method st
 		if !ok {
 			return apiValidation("request body must be a JSON object"), nil
 		}
+		updated := existing
+		oldKey := strings.ToLower(existing.name)
+		newKey := oldKey
+		changed := false
 		if value, present := obj["new_name"]; present {
-			if newName, ok := value.(string); ok && newName != "" {
-				delete(registry, strings.ToLower(existing.name))
-				existing.name = newName
-				existing.updatedAt = c.now()
-				registry[strings.ToLower(newName)] = existing
+			newName, isString := value.(string)
+			if !isString || strings.TrimSpace(newName) == "" {
+				return apiValidation("invalid name"), nil
 			}
+			newKey = strings.ToLower(newName)
+			if newKey != oldKey {
+				for _, label := range c.projectLabels(project) {
+					if strings.EqualFold(label.name, newName) {
+						return apiValidation("already_exists"), nil
+					}
+				}
+			}
+			updated.name = newName
+			changed = true
 		}
 		if value, present := obj["color"]; present {
-			if color, ok := value.(string); ok {
-				if !validLabelColor(color) {
-					return apiValidation("invalid color"), nil
-				}
-				existing.color = color
-				existing.updatedAt = c.now()
+			color, isString := value.(string)
+			if !isString || !validLabelColor(color) {
+				return apiValidation("invalid color"), nil
 			}
+			updated.color = color
+			changed = true
 		}
 		if value, present := obj["description"]; present {
-			if desc, ok := value.(string); ok {
-				existing.description = desc
-				existing.updatedAt = c.now()
+			description, isString := value.(string)
+			if !isString {
+				return apiValidation("invalid description"), nil
 			}
+			updated.description = description
+			changed = true
 		}
-		registry[strings.ToLower(existing.name)] = existing
-		return apiReply{status: 200, body: c.restLabelObject(project, existing.name)}, nil
+		if changed {
+			updated.updatedAt = c.now()
+		}
+		if newKey != oldKey {
+			delete(registry, oldKey)
+		}
+		registry[newKey] = updated
+		return apiReply{status: 200, body: c.restLabelObject(project, updated.name)}, nil
 	case http.MethodDelete:
 		existing, ok := registry[strings.ToLower(name)]
 		if !ok {
@@ -1264,6 +1330,6 @@ func (c *Control) dispatchAPIRepoLabels(req ghControlRequest, project, method st
 		}
 		return apiReply{status: 204, noBody: true}, nil
 	default:
-		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		return apiUnsupportedMethod(method, apiPathWithTail(repositoryAPIPath(project, "labels"), tail)), nil
 	}
 }
