@@ -344,6 +344,19 @@ func TestGHIssueCommands(t *testing.T) {
 		t.Errorf("issue view jq exit %d stdout %q stderr %q", code, out, errOut)
 	}
 
+	out, errOut, code = f.run("issue", "view", "1")
+	plainWant := "title:\tRenamed\nstate:\tOPEN\nlabels:\tTask, needs-acceptance\ncomments:\t3\nassignees:\treviewer\nnumber:\t1\n--\nNew body\n"
+	if code != 0 || errOut != "" || out != plainWant {
+		t.Errorf("plain issue view exit %d stdout %q stderr %q, want %q", code, out, errOut, plainWant)
+	}
+	out, errOut, code = f.run("issue", "view", "1", "--comments")
+	commentsWant := plainWant + "--\n" + testGHSession + " commented:\nlooks good\n" +
+		"--\n" + testGHSession + " commented:\nclosing note\n" +
+		"--\n" + testGHSession + " commented:\nreopen note\n"
+	if code != 0 || errOut != "" || out != commentsWant {
+		t.Errorf("issue view --comments exit %d stdout %q stderr %q, want %q", code, out, errOut, commentsWant)
+	}
+
 	out, _, code = f.run("issue", "list", "--state", "all", "--json", "number,title,state")
 	if code != 0 {
 		t.Fatalf("issue list exit %d", code)
@@ -431,6 +444,90 @@ func TestGHIssueSubIssues(t *testing.T) {
 	}
 }
 
+// TestGHIssueParentCycleChecks checks that parent and sub-issue edits reject
+// self-parenting and ancestor cycles without changing stored parents.
+func TestGHIssueParentCycleChecks(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	for _, title := range []string{"one", "two", "three", "four"} {
+		if _, errOut, code := f.run("issue", "create", "--title", title, "--body", "body"); code != 0 {
+			t.Fatalf("create %s exit %d stderr %q", title, code, errOut)
+		}
+	}
+	for _, edit := range [][]string{
+		{"issue", "edit", "2", "--parent", "1"},
+		{"issue", "edit", "3", "--parent", "2"},
+	} {
+		if _, errOut, code := f.run(edit...); code != 0 {
+			t.Fatalf("%v exit %d stderr %q", edit, code, errOut)
+		}
+	}
+	wantParents := []int{0, 1, 2, 0}
+	checkParents := func(label string) {
+		t.Helper()
+		details := f.gh.IssueDetails(f.project)
+		if len(details) != len(wantParents) {
+			t.Fatalf("%s: issues = %d, want %d", label, len(details), len(wantParents))
+		}
+		for i, want := range wantParents {
+			if details[i].Number != i+1 || details[i].Parent != want {
+				t.Errorf("%s: issue #%d parent = %d, want %d", label, details[i].Number, details[i].Parent, want)
+			}
+		}
+	}
+	checkParents("seed chain")
+
+	rejects := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"self parent", []string{"issue", "edit", "1", "--parent", "1"}, "own parent"},
+		{"two-node cycle", []string{"issue", "edit", "1", "--parent", "2"}, "cycle"},
+		{"ancestor cycle", []string{"issue", "edit", "1", "--parent", "3"}, "cycle"},
+		{"self sub-issue", []string{"issue", "edit", "1", "--add-sub-issue", "1"}, "own sub-issue"},
+		{"sub-issue cycle", []string{"issue", "edit", "3", "--add-sub-issue", "1"}, "cycle"},
+		{"multi-number parent", []string{"issue", "edit", "1", "4", "--parent", "4"}, "own parent"},
+		{"multi-child sub-issue", []string{"issue", "edit", "1", "--add-sub-issue", "4", "--add-sub-issue", "1"}, "own sub-issue"},
+	}
+	for _, tc := range rejects {
+		if _, errOut, code := f.run(tc.args...); code == 0 || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%s: exit %d stderr %q, want nonzero with %q", tc.name, code, errOut, tc.want)
+		}
+		checkParents(tc.name)
+	}
+
+	out, errOut, code := f.run("issue", "view", "1", "--json", "parent,subIssues")
+	if code != 0 || errOut != "" {
+		t.Fatalf("issue view after rejections exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	var view map[string]any
+	mustParseJSON(t, out, &view)
+	if view["parent"] != nil {
+		t.Errorf("issue 1 parent = %v, want null", view["parent"])
+	}
+	subIssues, _ := view["subIssues"].([]any)
+	if len(subIssues) != 1 || subIssues[0].(map[string]any)["number"] != float64(2) {
+		t.Errorf("issue 1 subIssues = %v, want only #2", view["subIssues"])
+	}
+
+	if _, errOut, code := f.run("issue", "edit", "2", "--parent", "1"); code != 0 {
+		t.Fatalf("idempotent parent exit %d stderr %q", code, errOut)
+	}
+	checkParents("idempotent parent")
+	wantParents = []int{0, 1, 1, 0}
+	if _, errOut, code := f.run("issue", "edit", "3", "--parent", "1"); code != 0 {
+		t.Fatalf("valid reparent exit %d stderr %q", code, errOut)
+	}
+	checkParents("valid reparent")
+	wantParents = []int{0, 1, 1, 1}
+	if _, errOut, code := f.run("issue", "edit", "1", "--add-sub-issue", "4"); code != 0 {
+		t.Fatalf("valid add sub-issue exit %d stderr %q", code, errOut)
+	}
+	checkParents("valid add sub-issue")
+}
+
 // TestGHLabels covers label creation, updating, listing and issue label aggregation.
 func TestGHLabels(t *testing.T) {
 	t.Parallel()
@@ -491,6 +588,27 @@ func TestGHLabels(t *testing.T) {
 	out, _, code = f.run("label", "list", "--json", "name", "--jq", "map(.name) | sort | join(\",\")")
 	if code != 0 || out != "bug,from-issue,in-progress\n" {
 		t.Errorf("label list jq exit %d stdout %q", code, out)
+	}
+	_, errOut, code = f.run("label", "create", "from-issue")
+	if code == 0 || !strings.Contains(errOut, "already exists") {
+		t.Errorf("label create for issue label exit %d stderr %q, want already exists", code, errOut)
+	}
+	_, errOut, code = f.run("label", "create", "FROM-ISSUE")
+	if code == 0 || !strings.Contains(errOut, "already exists") {
+		t.Errorf("case-insensitive label create for issue label exit %d stderr %q, want already exists", code, errOut)
+	}
+	_, errOut, code = f.run("label", "create", "from-issue", "--description", "Implicit label", "--color", "abcdef", "--force")
+	if code != 0 {
+		t.Fatalf("force create for issue label exit %d stderr %q", code, errOut)
+	}
+	out, errOut, code = f.run("label", "list", "--search", "from-issue", "--json", "name,description,color")
+	if code != 0 || errOut != "" {
+		t.Fatalf("label list after force exit %d stderr %q", code, errOut)
+	}
+	var forced []map[string]any
+	mustParseJSON(t, out, &forced)
+	if len(forced) != 1 || forced[0]["name"] != "from-issue" || forced[0]["description"] != "Implicit label" || forced[0]["color"] != "abcdef" {
+		t.Errorf("forced issue label = %v", forced)
 	}
 }
 
@@ -604,6 +722,32 @@ func TestGHPRCommands(t *testing.T) {
 	}
 }
 
+// TestGHIssueCommentOnPRLink checks that commenting on a pull request through
+// gh issue comment prints a link carrying the created comment id.
+func TestGHIssueCommentOnPRLink(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+	f.gh.SetPullRequest(f.project, fakegithub.PullRequest{
+		Number: 5, Title: "First PR", Head: "feature/one", HeadSHA: "abc123", State: "open",
+		CreatedAt: f.clk.Now(), UpdatedAt: f.clk.Now(),
+	})
+	if out, errOut, code := f.run("issue", "comment", "5", "--body", "first"); code != 0 || errOut != "" {
+		t.Fatalf("first PR comment exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	out, errOut, code := f.run("issue", "comment", "5", "--body", "second")
+	if code != 0 || errOut != "" {
+		t.Fatalf("second PR comment exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	comments := f.gh.PullRequestComments(f.project, 5)
+	if len(comments) != 2 || comments[1].ID == 0 || comments[1].Body != "second" {
+		t.Fatalf("PR comments = %+v, want two comments ending with second", comments)
+	}
+	want := fmt.Sprintf("https://github.com/%s/issues/5#issuecomment-%d\n", f.project, comments[1].ID)
+	if out != want {
+		t.Errorf("issue comment on PR stdout = %q, want %q", out, want)
+	}
+}
+
 // TestGHRepoViewAndAuth covers repo view and the auth token and status commands.
 func TestGHRepoViewAndAuth(t *testing.T) {
 	t.Parallel()
@@ -675,6 +819,9 @@ func TestGHRepoViewAndAuth(t *testing.T) {
 	}
 	if _, errOut, code := f.runIn(noToken, f.cwd, "", "auth", "status"); code == 0 || errOut == "" {
 		t.Errorf("auth status without env exit %d stderr %q", code, errOut)
+	}
+	if out, errOut, code := f.runIn(noToken, f.cwd, "", "auth", "status", "--json", "hosts"); code == 0 || errOut == "" || out != "" {
+		t.Errorf("auth status JSON without env exit %d stdout %q stderr %q, want nonzero failure", code, out, errOut)
 	}
 	sentinel := "runner-gh-token-sentinel"
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {

@@ -464,6 +464,54 @@ func TestControlNormalizesNonUTCTimes(t *testing.T) {
 	checkRaw("comment 1 created_at", comments[1]["created_at"], suppliedAt)
 }
 
+// TestControlChangeIssueNormalizesSuppliedTimes checks that times supplied to
+// a ChangeIssue callback are read back as UTC seconds.
+func TestControlChangeIssueNormalizesSuppliedTimes(t *testing.T) {
+	t.Parallel()
+
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	clk := newTestClock(time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC))
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 1})
+	created := s.CreateIssue("acme/repo", IssueDetail{Issue: Issue{Title: "supplied"}})
+
+	reopenedAt := time.Date(2026, 5, 7, 10, 11, 12, 987654321, zone)
+	commentedAt := time.Date(2026, 5, 8, 11, 12, 13, 123456789, zone)
+	if err := s.ChangeIssue("acme/repo", created.Number, func(d *IssueDetail) {
+		d.ReopenedAt = []time.Time{reopenedAt}
+		d.Comments = []IssueComment{{Author: "architect-1", Body: "seeded", CreatedAt: commentedAt}}
+	}); err != nil {
+		t.Fatalf("ChangeIssue: %v", err)
+	}
+	checkUTC := func(label string, got, want time.Time) {
+		t.Helper()
+		if !got.Equal(want) || got.Location() != time.UTC || got.Nanosecond() != 0 {
+			t.Errorf("%s = %v (location %s, ns %d), want %v", label, got, got.Location(), got.Nanosecond(), want)
+		}
+	}
+	got := s.IssueDetails("acme/repo")[0]
+	if len(got.ReopenedAt) != 1 {
+		t.Fatalf("ReopenedAt = %v, want one entry", got.ReopenedAt)
+	}
+	checkUTC("ReopenedAt[0]", got.ReopenedAt[0], reopenedAt.UTC().Truncate(time.Second))
+	if len(got.Comments) != 1 {
+		t.Fatalf("Comments = %+v, want one comment", got.Comments)
+	}
+	checkUTC("Comments[0].CreatedAt", got.Comments[0].CreatedAt, commentedAt.UTC().Truncate(time.Second))
+
+	resp, body := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues/comments", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET comments status = %d body %s", resp.StatusCode, body)
+	}
+	comments := decodeIssuesArray(t, "comments", body)
+	if len(comments) != 1 {
+		t.Fatalf("HTTP comments = %v, want one", comments)
+	}
+	if gotRaw, wantRaw := issuesString(t, "comment created_at", comments[0]["created_at"]), commentedAt.UTC().Truncate(time.Second).Format(time.RFC3339); gotRaw != wantRaw {
+		t.Errorf("comment created_at = %q, want %q", gotRaw, wantRaw)
+	}
+}
+
 func detailNumbers(details []IssueDetail) []int {
 	out := make([]int, len(details))
 	for i, d := range details {

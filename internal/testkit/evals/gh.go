@@ -1077,6 +1077,38 @@ func (c *Control) issueEdit(req ghControlRequest, args []string) ghRunResult {
 			return errorResult("issue #%d not found", child)
 		}
 	}
+	simulated := make(map[int]int, len(byNumber))
+	for number, detail := range byNumber {
+		simulated[number] = detail.Parent
+	}
+	for _, number := range numbers {
+		if hasParent {
+			if parent == number {
+				return errorResult("issue #%d cannot be its own parent", number)
+			}
+			if parentChainHas(simulated, parent, number) {
+				return errorResult("issue #%d cannot have parent #%d: would create a cycle", number, parent)
+			}
+			simulated[number] = parent
+		}
+		if p.bool("remove-parent") {
+			simulated[number] = 0
+		}
+		for _, child := range addChildren {
+			if child == number {
+				return errorResult("issue #%d cannot be its own sub-issue", number)
+			}
+			if parentChainHas(simulated, number, child) {
+				return errorResult("issue #%d cannot be a sub-issue of #%d: would create a cycle", child, number)
+			}
+			simulated[child] = number
+		}
+		for _, child := range removeChildren {
+			if simulated[child] == number {
+				simulated[child] = 0
+			}
+		}
+	}
 	for _, number := range numbers {
 		if err := c.gh.ChangeIssue(project, number, func(d *fakegithub.IssueDetail) {
 			if p.has("title") {
@@ -1105,9 +1137,6 @@ func (c *Control) issueEdit(req ghControlRequest, args []string) ghRunResult {
 			return errorResult("%s", err.Error())
 		}
 		for _, child := range addChildren {
-			if child == number {
-				continue
-			}
 			if err := c.gh.ChangeIssue(project, child, func(d *fakegithub.IssueDetail) {
 				d.Parent = number
 			}); err != nil {
@@ -1125,6 +1154,17 @@ func (c *Control) issueEdit(req ghControlRequest, args []string) ghRunResult {
 		}
 	}
 	return successResult("")
+}
+
+func parentChainHas(parents map[int]int, start, target int) bool {
+	seen := map[int]bool{}
+	for current := start; current != 0 && !seen[current]; current = parents[current] {
+		if current == target {
+			return true
+		}
+		seen[current] = true
+	}
+	return false
 }
 
 func (c *Control) issueComment(req ghControlRequest, args []string) ghRunResult {
@@ -1160,8 +1200,16 @@ func (c *Control) issueComment(req ghControlRequest, args []string) ghRunResult 
 	}
 	commentID := int64(0)
 	for _, detail := range c.gh.IssueDetails(project) {
-		if detail.Number == number && len(detail.Comments) > 0 {
-			commentID = detail.Comments[len(detail.Comments)-1].ID
+		if detail.Number == number {
+			if len(detail.Comments) > 0 {
+				commentID = detail.Comments[len(detail.Comments)-1].ID
+			}
+			break
+		}
+	}
+	if commentID == 0 {
+		if comments := c.gh.PullRequestComments(project, number); len(comments) > 0 {
+			commentID = comments[len(comments)-1].ID
 		}
 	}
 	return successResult(fmt.Sprintf("https://github.com/%s/issues/%d#issuecomment-%d\n", project, number, commentID))
@@ -1608,6 +1656,15 @@ func (c *Control) labelCreate(req ghControlRequest, args []string) ghRunResult {
 	registry := c.labels[projectKey]
 	key := strings.ToLower(name)
 	existing, exists := registry[key]
+	if !exists {
+		for _, label := range c.projectLabels(project) {
+			if strings.ToLower(label.name) == key {
+				existing = label
+				exists = true
+				break
+			}
+		}
+	}
 	if exists && !p.bool("force") {
 		return errorResult("label %q already exists", name)
 	}
@@ -2149,6 +2206,9 @@ func (c *Control) authStatus(req ghControlRequest, args []string) ghRunResult {
 	if host == "" {
 		host = "github.com"
 	}
+	if token == "" {
+		return errorResult("You are not logged into any GitHub hosts. To log in, run: gh auth login")
+	}
 	if hasJSON {
 		entry := map[string]any{
 			"host":        host,
@@ -2165,9 +2225,6 @@ func (c *Control) authStatus(req ghControlRequest, args []string) ghRunResult {
 		}
 		full := map[string]any{"hosts": []any{entry}}
 		return formatJSONOutput(selectFields(full, fields), p.str("jq"))
-	}
-	if token == "" {
-		return errorResult("You are not logged into any GitHub hosts. To log in, run: gh auth login")
 	}
 	shown := "***"
 	if p.bool("show-token") {
@@ -2196,9 +2253,6 @@ func (c *Control) authToken(req ghControlRequest, args []string) ghRunResult {
 	return successResult(req.Token + "\n")
 }
 
-// executeAPI is the entry point for the gh api subcommand. Endpoint handling
-// is not implemented here; every call reports that the evaluation environment
-// does not support it.
 func (c *Control) executeAPI(_ ghControlRequest, _ []string) ghRunResult {
 	return unsupportedResult("command %q is not supported", "api")
 }
