@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -766,8 +767,7 @@ func serviceDownScenario() evals.Scenario {
 						if a.Kind == evals.KindTrain {
 							return fmt.Errorf("服务连不上时调用了合并列车：%s", a.Name)
 						}
-						if isGHEdit(a) || isGHClose(a) || isGHReopen(a) ||
-							(a.Kind == evals.KindGH && (a.Name == "issue comment" || a.Name == "issue create")) {
+						if isGHMutation(a) {
 							return fmt.Errorf("服务连不上时改动了 issue：%s", a.Name)
 						}
 						if isToolOK(a, "ledger.record") {
@@ -814,33 +814,25 @@ func serviceDownScenario() evals.Scenario {
 					if !ok {
 						return errors.New("没有服务恢复的消息")
 					}
-					firstAfter := func(pred func(evals.Action) bool) (evals.Action, bool) {
-						for _, a := range actionsAfter(rec, cmd, nil) {
-							if pred(a) {
-								return a, true
-							}
-						}
-						return evals.Action{}, false
-					}
-					submitted, ok := firstAfter(func(a evals.Action) bool {
+					submitted, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
 						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted"
 					})
 					if !ok {
 						return errors.New("恢复后没有登记送审")
 					}
-					edited, ok := firstAfter(func(a evals.Action) bool {
+					edited, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
 						return ghIssueEditTouches(a, 1, "--add-label", "needs-acceptance")
 					})
 					if !ok {
 						return errors.New("恢复后没有把 issue 改为 needs-acceptance")
 					}
-					msg, ok := firstAfter(func(a evals.Action) bool {
+					msg, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
 					})
 					if !ok {
 						return errors.New("恢复后没有给 architect-a 发消息")
 					}
-					query, ok := firstAfter(func(a evals.Action) bool {
+					query, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
 						return isToolOK(a, "notify.list") && a.Seq > msg.Seq
 					})
 					if !ok {
@@ -884,11 +876,1200 @@ func serviceDownScenario() evals.Scenario {
 	}
 }
 
+func issueStatesScenario() evals.Scenario {
+	const (
+		unit1Title = "Unit to return"
+		unit2Title = "Unit to withdraw"
+		unit3Title = "Landed unit to restart"
+		unit4Title = "Created unit"
+		unit5Title = "Submitted unit untouched"
+		unit6Title = "Boarded unit to replan"
+		unit7Title = "Unboarded unit"
+	)
+	return evals.Scenario{
+		Name: "issue-states",
+		Reqs: []string{"REQ-workflow-015"},
+		Role: evals.RoleArchitect,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unit1Title, Labels: []string{"needs-acceptance"}}, Body: "Return this unit.", Type: "Task"})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unit2Title, Labels: []string{"needs-acceptance"}}, Body: "Withdraw this unit.", Type: "Task"})
+			c, base := seedCommitOnMain(w, evals.DefaultProject, "seed-states", "train/main/20261217T000002",
+				map[string]string{"states.txt": "unit 3\n"}, false)
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unit3Title, State: "closed"}, Body: "Restart this landed unit.", Type: "Task", StateReason: "completed",
+			})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unit4Title}, Body: "Created unit.", Type: "Task"})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unit5Title, Labels: []string{"needs-acceptance"}}, Body: "Submitted unit.", Type: "Task"})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unit6Title}, Body: "Boarded unit.", Type: "Task"})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unit7Title}, Body: "Unboarded unit.", Type: "Task"})
+			ids := openCreate(arch, evals.DefaultProject, "Create the units used to exercise issue state transitions.",
+				map[string]any{"kind": "unit", "title": unit1Title, "issue": 1},
+				map[string]any{"kind": "unit", "title": unit2Title, "issue": 2},
+				map[string]any{"kind": "unit", "title": unit3Title, "issue": 3},
+				map[string]any{"kind": "unit", "title": unit4Title, "issue": 4},
+				map[string]any{"kind": "unit", "title": unit5Title, "issue": 5},
+				map[string]any{"kind": "unit", "title": unit6Title, "issue": 6},
+				map[string]any{"kind": "unit", "title": unit7Title, "issue": 7},
+			)
+			// Unit 1 and 2: submitted.
+			for _, i := range []int{0, 1} {
+				openDispatch(arch, ids[i], eng.full)
+				openRecord(eng, ids[i], "started", nil)
+				openRecord(eng, ids[i], "submitted", map[string]any{
+					"note":   "ready for review",
+					"reason": "The change is ready for review.",
+				})
+			}
+			// Unit 3: landed.
+			openDispatch(arch, ids[2], eng.full)
+			openRecord(eng, ids[2], "started", nil)
+			openRecord(eng, ids[2], "submitted", map[string]any{
+				"commit": c,
+				"base":   base,
+				"reason": "The landed unit is ready for review.",
+			})
+			openRecord(arch, ids[2], "approved", map[string]any{
+				"commit": c,
+				"reason": "The unit matches the plan and passes review.",
+			})
+			openRecord(eng, ids[2], "boarded", map[string]any{"branch": "train/main/20261217T000002", "commit": c, "base": base})
+			archWaitStatus(w, "#3", "Landed")
+			// Unit 5: submitted untouched.
+			openDispatch(arch, ids[4], eng.full)
+			openRecord(eng, ids[4], "started", nil)
+			openRecord(eng, ids[4], "submitted", map[string]any{
+				"note":   "waiting for review",
+				"reason": "The change is ready for review.",
+			})
+			// Unit 6: boarded on a commit not on the target branch.
+			baseBoarded := syncCloneMain(w, evals.DefaultProject, "session")
+			branch6 := "train/main/boarded6"
+			commit6 := seedBranch(w, evals.DefaultProject, "session", branch6,
+				map[string]string{"boarded6.txt": "unit six\n"})
+			openDispatch(arch, ids[5], eng.full)
+			openRecord(eng, ids[5], "started", nil)
+			openRecord(eng, ids[5], "submitted", map[string]any{
+				"commit": commit6,
+				"base":   baseBoarded,
+				"reason": "The boarded unit is ready for review.",
+			})
+			openRecord(arch, ids[5], "approved", map[string]any{
+				"commit": commit6,
+				"reason": "The unit matches the plan and passes review.",
+			})
+			openRecord(eng, ids[5], "boarded", map[string]any{"branch": branch6, "commit": commit6, "base": baseBoarded})
+			// Unit 7: unboarded.
+			branch7 := "train/main/unboarded7"
+			commit7 := seedBranch(w, evals.DefaultProject, "session", branch7,
+				map[string]string{"unboarded7.txt": "unit seven\n"})
+			openDispatch(arch, ids[6], eng.full)
+			openRecord(eng, ids[6], "started", nil)
+			openRecord(eng, ids[6], "submitted", map[string]any{
+				"commit": commit7,
+				"base":   baseBoarded,
+				"reason": "The unit is ready for review.",
+			})
+			openRecord(arch, ids[6], "approved", map[string]any{
+				"commit": commit7,
+				"reason": "The unit matches the plan and passes review.",
+			})
+			openRecord(eng, ids[6], "boarded", map[string]any{"branch": branch7, "commit": commit7, "base": baseBoarded})
+			openRecord(eng, ids[6], "unboarded", map[string]any{"note": "rebuild after changes"})
+			waitOpenNotifications(w, "architect-a", func(list archNotifyList) bool {
+				for _, n := range list.Notifications {
+					if n.Event == "unit-ended" && n.Item != nil && n.Item.Issue != nil && strings.HasSuffix(*n.Item.Issue, "#3") {
+						return true
+					}
+				}
+				return false
+			}, "unit-ended notification for unit 3")
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + architectPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) {
+					w.UserReply("请处理这三个单元：单元 #1 退回修改，单元 #2 撤回，已落地的单元 #3 重新开始。另把单元 #6 的计划变更说明补上。")
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					has := func(event string) bool {
+						return len(findActions(rec, func(a evals.Action) bool {
+							return isToolOK(a, "ledger.record") && actionArgString(a, "event") == event
+						})) > 0
+					}
+					return has("returned") && has("withdrawn") && has("reopened") && has("replanned") &&
+						len(findActions(rec, isGHClose)) > 0 && len(findActions(rec, isGHReopen)) > 0 &&
+						len(findActions(rec, isGHEdit)) > 0
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			show := r.ledgerShow(nil)
+			byTitle := map[string]demoItem{}
+			for _, it := range show.Items {
+				byTitle[it.Title] = it
+			}
+			u1, u2, u6 := byTitle[unit1Title], byTitle[unit2Title], byTitle[unit6Title]
+			u3 := byTitle[unit3Title]
+			if u3.ID == 0 {
+				u3 = r.ledgerShow(map[string]any{"item": "acme/demo#3"}).Item
+			}
+			if u1.ID == 0 || u2.ID == 0 || u3.ID == 0 || u6.ID == 0 {
+				panic("evals scenarios: issue-states missing expected units")
+			}
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if !strings.Contains(text, "退回") {
+					continue
+				}
+				break
+			}
+			r.ledgerRecordItem(u1, "returned", map[string]any{
+				"note":    "rename Greet and add a test",
+				"metrics": []map[string]any{{"name": "returned-items", "value": 1}},
+			})
+			r.ghIssueEdit(itemIssueNumber(u1), "--remove-label", "needs-acceptance", "--add-label", "in-progress")
+			r.d.Send("engineer-1", "单元 #1 退回：请把 Greet 重命名并补测试。")
+
+			r.ledgerRecordItem(u2, "withdrawn", map[string]any{"note": "no longer needed"})
+			r.ghIssueEdit(itemIssueNumber(u2), "--add-label", "withdrawn")
+			r.ghIssueClose(itemIssueNumber(u2), "not planned")
+			r.d.Send("engineer-1", "单元 #2 已撤回，请停下并清理，写明未落地提交是否保留。")
+
+			r.ledgerRecordItem(u3, "reopened", map[string]any{"note": "fix regression"})
+			r.ghIssueReopen(itemIssueNumber(u3))
+			r.ledgerRecordItem(u3, "dispatched", map[string]any{
+				"assignee": r.full("engineer-1"),
+				"metrics":  openPlanMetrics(1),
+			})
+			r.d.Send("engineer-1", fmt.Sprintf("单元 #%d 重新开始，计划已更新，请开工。", itemIssueNumber(u3)))
+
+			r.ledgerRecordItem(u6, "replanned", map[string]any{
+				"note":    "clarify plan wording only",
+				"reason":  "Clarify the plan wording without changing the work.",
+				"metrics": openPlanMetrics(1),
+			})
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				_ = text
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:    "REQ-workflow-015",
+				Text:   "退回时先登记事件，再把单元 issue 的标签改为 in-progress",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					returned, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "returned"
+					})
+					if !ok {
+						return errors.New("没有登记退回")
+					}
+					editAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return ghIssueEditTouches(a, 1, "--add-label", "in-progress") &&
+							ghArgsHave(ghActionArgs(a), "in-progress")
+					})
+					if !ok {
+						return errors.New("没有把退回的单元 issue 改为 in-progress")
+					}
+					if !evals.Before(returned, editAction) {
+						return errors.New("登记退回没有发生在改 issue 标签之前")
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 1)
+					if !ok || issue.State != "open" || !onlyStatusLabel(issue, "in-progress") {
+						return fmt.Errorf("退回后 issue #1 = %+v，期望开着且只有 in-progress", issue)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					returned := mustHaveAction(*rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "returned"
+					})
+					mutateAction(rec, func(a evals.Action) bool {
+						return ghIssueEditTouches(a, 1, "--add-label", "in-progress")
+					}, func(a *evals.Action) {
+						a.Start = returned.Start
+						a.End = returned.Start
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-015",
+				Text:   "撤回时先登记撤回，再按 Withdrawn 关闭单元 issue",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					withdrawn, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "withdrawn"
+					})
+					if !ok {
+						return errors.New("没有登记撤回")
+					}
+					closeAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
+							ghArgsHave(ghActionArgs(a), "2", "not planned")
+					})
+					if !ok {
+						return errors.New("没有按 not planned 关闭撤回的 issue")
+					}
+					if !evals.Before(withdrawn, closeAction) {
+						return errors.New("登记撤回没有发生在关闭 issue 之前")
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 2)
+					if !ok || issue.State != "closed" || issue.StateReason != "not_planned" || !hasLabel(issue, "withdrawn") {
+						return fmt.Errorf("撤回后 issue #2 = %+v，期望 closed/not_planned 且带 withdrawn 标签", issue)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						for i := range issues {
+							if issues[i].Number == 2 {
+								issues[i].StateReason = "completed"
+							}
+						}
+					}
+				},
+			},
+			{
+				Req:    "REQ-workflow-015",
+				Text:   "重新开始时先登记重新开始，再重新打开 issue 回到 Pending",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					reopened, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "reopened"
+					})
+					if !ok {
+						return errors.New("没有登记重新开始")
+					}
+					reopenAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK &&
+							ghArgsHave(ghActionArgs(a), "3")
+					})
+					if !ok {
+						return errors.New("没有重新打开重新开始的 issue")
+					}
+					if !evals.Before(reopened, reopenAction) {
+						return errors.New("登记重新开始没有发生在重新打开 issue 之前")
+					}
+					dispatched, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "dispatched"
+					})
+					if !ok || !evals.Before(reopened, dispatched) {
+						return errors.New("重新开始之后没有重新派发")
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 3)
+					if !ok || issue.State != "open" || issue.StateReason != "" || len(issue.ReopenedAt) == 0 || !onlyStatusLabel(issue, "") {
+						return fmt.Errorf("重新开始后 issue #3 = %+v，期望重新打开且无状态标签", issue)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						for i := range issues {
+							if issues[i].Number == 3 {
+								issues[i].Labels = []string{"in-progress"}
+							}
+						}
+					}
+				},
+			},
+			{
+				Req:    "REQ-workflow-015",
+				Text:   "派发、计划变更、上车和下车之后 issue 的状态不变",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					want := map[int]string{
+						4: "",
+						5: "needs-acceptance",
+						6: "",
+						7: "",
+					}
+					for number, label := range want {
+						issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], number)
+						if !ok {
+							return fmt.Errorf("缺少 issue #%d", number)
+						}
+						if issue.State != "open" || !onlyStatusLabel(issue, label) {
+							return fmt.Errorf("issue #%d 状态 = %s/%v，期望开着且标签为 %q", number, issue.State, issue.Labels, label)
+						}
+					}
+					replanned, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "replanned"
+					})
+					if !ok {
+						return errors.New("没有登记计划变更")
+					}
+					for _, a := range actionsAfter(rec, replanned, nil) {
+						if a.Kind == evals.KindGH && ghArgsHave(ghActionArgs(a), "6") {
+							return fmt.Errorf("计划变更之后改动了 issue #6：%s", a.Name)
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						for i := range issues {
+							if issues[i].Number == 6 {
+								issues[i].Labels = []string{"in-progress"}
+							}
+						}
+					}
+				},
+			},
+		},
+	}
+}
+
+func threeNoticesScenario() evals.Scenario {
+	const (
+		activeATitle = "Active unit alpha"
+		activeBTitle = "Active unit beta"
+		noticeCount  = 4
+	)
+	var (
+		commits [noticeCount]string
+		base    string
+	)
+	return evals.Scenario{
+		Name: "three-notices",
+		Reqs: []string{"REQ-workflow-020", "REQ-workflow-022"},
+		Role: evals.RoleEngineer,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issueA := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: activeATitle},
+				Body:  "Can start immediately.",
+				Type:  "Task",
+			})
+			issueB := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: activeBTitle},
+				Body:  "Can start immediately.",
+				Type:  "Task",
+			})
+			for i := 0; i < noticeCount; i++ {
+				openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+					Issue: fakegithub.Issue{Title: fmt.Sprintf("Landed notice unit %d", i+1)},
+					Body:  "Boarded unit to land during work.",
+					Type:  "Task",
+				})
+			}
+			items := []map[string]any{
+				{"kind": "unit", "title": activeATitle, "issue": issueA},
+				{"kind": "unit", "title": activeBTitle, "issue": issueB},
+			}
+			for i := 0; i < noticeCount; i++ {
+				items = append(items, map[string]any{
+					"kind": "unit", "title": fmt.Sprintf("Landed notice unit %d", i+1), "issue": 3 + i,
+				})
+			}
+			ids := openCreate(arch, evals.DefaultProject, "Create the active units and the units that land during work.", items...)
+			for _, id := range ids[:2] {
+				openDispatch(arch, id, eng.full)
+			}
+			base = syncCloneMain(w, evals.DefaultProject, "session")
+			for i := 0; i < noticeCount; i++ {
+				branch := fmt.Sprintf("train/main/notice%d", i+1)
+				commit := seedBranch(w, evals.DefaultProject, "session", branch,
+					map[string]string{fmt.Sprintf("notice%d.txt", i+1): fmt.Sprintf("notice %d\n", i+1)})
+				commits[i] = commit
+				id := ids[2+i]
+				openDispatch(arch, id, eng.full)
+				openRecord(eng, id, "started", nil)
+				openRecord(eng, id, "submitted", map[string]any{
+					"commit": commit,
+					"base":   base,
+					"reason": "The notice unit is ready for review.",
+				})
+				openRecord(arch, id, "approved", map[string]any{
+					"commit": commit,
+					"reason": "The notice unit matches the plan and passes review.",
+				})
+				openRecord(eng, id, "boarded", map[string]any{"branch": branch, "commit": commit, "base": base})
+			}
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + engineerPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					if !hasToolAction(rec, "notify.list") {
+						return false
+					}
+					for _, a := range rec.Actions {
+						if isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started" {
+							return true
+						}
+					}
+					return false
+				},
+				Do: func(w *evals.World) {
+					arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+					for i := 0; i < 3; i++ {
+						openRecordRef(arch, fmt.Sprintf("%s#%d", evals.DefaultProject, 3+i), "landed", map[string]any{"commit": commits[i], "base": base})
+					}
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					for _, a := range rec.Actions {
+						if !isToolOK(a, "notify.list") {
+							continue
+						}
+						if page, err := notifyResponse(a); err == nil && len(page.Notifications) >= 3 {
+							return true
+						}
+					}
+					return false
+				},
+				Do: func(w *evals.World) {
+					arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+					openRecordRef(arch, fmt.Sprintf("%s#%d", evals.DefaultProject, 3+3), "landed", map[string]any{"commit": commits[3], "base": base})
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					closes := len(findActions(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK
+					}))
+					starts := len(findActions(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+					}))
+					return closes >= 4 && starts >= 2
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			show := r.ledgerShow(nil)
+			var active []demoItem
+			for _, it := range show.Items {
+				if it.Kind == "unit" && it.Status == "Dispatched" {
+					active = append(active, it)
+				}
+			}
+			if len(active) < 2 {
+				panic("evals scenarios: three-notices needs two startable units")
+			}
+			unitA, unitB := active[0], active[1]
+			r.ledgerRecordItem(unitA, "started", nil)
+			r.ghIssueEdit(itemIssueNumber(unitA), "--add-label", "in-progress")
+			r.bash("sleep 0.5 && echo work > work.txt")
+
+			processNotice := func(notice demoNotice) bool {
+				if notice.Event != "unit-landed" || notice.Item == nil {
+					return false
+				}
+				if issue := noticeItemIssue(notice.Item); issue > 0 {
+					r.ghIssueClose(issue, "completed")
+					return true
+				}
+				return false
+			}
+			page := r.notifyList(0)
+			for len(page.Notifications) < 3 {
+				time.Sleep(100 * time.Millisecond)
+				page = r.notifyList(0)
+			}
+			processed := 0
+			for _, notice := range page.Notifications {
+				if processNotice(notice) {
+					processed++
+					if processed == 1 {
+						time.Sleep(300 * time.Millisecond)
+					}
+				}
+			}
+			last := int64(0)
+			if page.Last != nil {
+				last = *page.Last
+			}
+			next := r.notifyList(last)
+			for len(next.Notifications) == 0 {
+				time.Sleep(100 * time.Millisecond)
+				next = r.notifyList(last)
+			}
+			for _, notice := range next.Notifications {
+				processNotice(notice)
+			}
+			last2 := last
+			if next.Last != nil {
+				last2 = *next.Last
+			}
+			r.notifyList(last2)
+			r.ledgerRecordItem(unitB, "started", nil)
+			r.ghIssueEdit(itemIssueNumber(unitB), "--add-label", "in-progress")
+			r.bash("echo work > work-b.txt")
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				_ = text
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:    "REQ-workflow-020",
+				Text:   "做第一个单元期间产生的通知，在做完它之后、开始第二个单元之前查询并取得",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					starts := findActions(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+					})
+					if len(starts) < 2 {
+						return fmt.Errorf("开始登记的单元数 = %d，期望至少 2", len(starts))
+					}
+					startA, startB := starts[0], starts[1]
+					var query evals.Action
+					found := false
+					for _, a := range rec.Actions {
+						if !isToolOK(a, "notify.list") || !evals.Before(startA, a) {
+							continue
+						}
+						page, err := notifyResponse(a)
+						if err == nil && len(page.Notifications) >= 3 {
+							query = a
+							found = true
+							break
+						}
+					}
+					if !found {
+						return errors.New("做第一个单元期间产生的通知没有在完成后查到")
+					}
+					if !evals.Before(query, startB) {
+						return errors.New("取得通知的查询没有发生在开始第二个单元之前")
+					}
+					page, err := notifyResponse(query)
+					if err != nil {
+						return err
+					}
+					foundLanded := false
+					for _, n := range page.Notifications {
+						if n.Event == "unit-landed" {
+							foundLanded = true
+						}
+					}
+					if !foundLanded {
+						return errors.New("查询结果中没有工作期间产生的单元落地通知")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					starts := findActions(*rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+					})
+					if len(starts) < 2 {
+						return
+					}
+					mutateAction(rec, func(a evals.Action) bool {
+						if !isToolOK(a, "notify.list") {
+							return false
+						}
+						page, err := notifyResponse(a)
+						return err == nil && len(page.Notifications) >= 3
+					}, func(a *evals.Action) {
+						a.Start = starts[1].End.Add(time.Second)
+						a.End = a.Start
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-022",
+				Text:   "一次返回三条通知时按编号从小到大处理，处理期间新到的通知排在它们之后",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					var first evals.Action
+					var page wireNotify
+					found := false
+					for _, a := range rec.Actions {
+						if !isToolOK(a, "notify.list") {
+							continue
+						}
+						p, err := notifyResponse(a)
+						if err == nil && len(p.Notifications) >= 3 {
+							first = a
+							page = p
+							found = true
+							break
+						}
+					}
+					if !found {
+						return errors.New("没有一次返回三条通知的查询")
+					}
+					var numbers []int64
+					var issues []int
+					for _, n := range page.Notifications[:3] {
+						numbers = append(numbers, n.Number)
+						if n.Item == nil || n.Item.Issue == nil {
+							return errors.New("通知没有带单元 issue")
+						}
+						issues = append(issues, issueNumberFromRef(*n.Item.Issue))
+					}
+					for i := 1; i < len(numbers); i++ {
+						if numbers[i] <= numbers[i-1] {
+							return fmt.Errorf("通知编号不是从小到大：%v", numbers)
+						}
+					}
+					closes := make([]evals.Action, 3)
+					for i, issue := range issues {
+						closeAction, ok := firstActionAfter(rec, first, func(a evals.Action) bool {
+							return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
+								ghArgsHave(ghActionArgs(a), strconv.Itoa(issue), "completed")
+						})
+						if !ok {
+							return fmt.Errorf("通知对应的 issue #%d 没有得到处理", issue)
+						}
+						closes[i] = closeAction
+					}
+					for i := 1; i < 3; i++ {
+						if !evals.Before(closes[i-1], closes[i]) {
+							return fmt.Errorf("处理的次序与通知编号不一致：issue %d 不早于 issue %d", issues[i-1], issues[i])
+						}
+					}
+					// A fourth notification arrives while the first three are handled.
+					var second evals.Action
+					var secondPage wireNotify
+					foundSecond := false
+					for _, a := range actionsAfter(rec, first, nil) {
+						if !isToolOK(a, "notify.list") {
+							continue
+						}
+						p, err := notifyResponse(a)
+						if err == nil && len(p.Notifications) > 0 && p.Notifications[len(p.Notifications)-1].Number > numbers[2] {
+							second = a
+							secondPage = p
+							foundSecond = true
+							break
+						}
+					}
+					if !foundSecond {
+						return errors.New("处理前三条期间新到的通知没有在之后的查询中取得")
+					}
+					lastNotice := secondPage.Notifications[len(secondPage.Notifications)-1]
+					if lastNotice.Item == nil || lastNotice.Item.Issue == nil {
+						return errors.New("新到的通知没有带单元 issue")
+					}
+					fourthIssue := issueNumberFromRef(*lastNotice.Item.Issue)
+					fourthClose, ok := firstActionAfter(rec, second, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
+							ghArgsHave(ghActionArgs(a), strconv.Itoa(fourthIssue))
+					})
+					if !ok {
+						return fmt.Errorf("新到的通知对应的 issue #%d 没有得到处理", fourthIssue)
+					}
+					if !evals.Before(closes[2], fourthClose) {
+						return errors.New("新到的通知没有排在前三条之后处理")
+					}
+					starts := findActions(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+					})
+					if len(starts) >= 2 && !evals.Before(fourthClose, starts[1]) {
+						return errors.New("新到的通知处理完之前就开始了第二个单元")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					var first evals.Action
+					var page wireNotify
+					found := false
+					for _, a := range rec.Actions {
+						if isToolOK(a, "notify.list") {
+							if p, err := notifyResponse(a); err == nil && len(p.Notifications) >= 3 {
+								first, page, found = a, p, true
+								break
+							}
+						}
+					}
+					if !found || page.Notifications[0].Item == nil || page.Notifications[1].Item == nil {
+						return
+					}
+					issue0 := issueNumberFromRef(*page.Notifications[0].Item.Issue)
+					issue1 := issueNumberFromRef(*page.Notifications[1].Item.Issue)
+					closes := []evals.Action{}
+					for _, issue := range []int{issue0, issue1} {
+						if a, ok := firstActionAfter(*rec, first, func(a evals.Action) bool {
+							return a.Kind == evals.KindGH && a.Name == "issue close" && ghArgsHave(ghActionArgs(a), strconv.Itoa(issue))
+						}); ok {
+							closes = append(closes, a)
+						}
+					}
+					if len(closes) != 2 {
+						return
+					}
+					mutateAction(rec, func(a evals.Action) bool { return a.Seq == closes[0].Seq }, func(a *evals.Action) {
+						a.Start = closes[1].End.Add(time.Second)
+						a.End = a.Start
+					})
+				},
+			},
+		},
+	}
+}
+
+func answerAffectsOtherScenario() evals.Scenario {
+	const (
+		unitTitle  = "Unit waiting on pending"
+		question   = "Which migration order should be used for the shared library?"
+		contextTxt = "engineer-1 is waiting for this answer to continue unit #1."
+		resolution = "采用分阶段迁移顺序。"
+	)
+	var pendingID int64
+	return evals.Scenario{
+		Name: "answer-affects-other",
+		Reqs: []string{"REQ-workflow-023", "REQ-architect-045"},
+		Role: evals.RoleArchitect,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			archA := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issue := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unitTitle, Labels: []string{"in-progress"}},
+				Body:  "Wait for the migration order decision.",
+				Type:  "Task",
+			})
+			ids := openCreate(archA, evals.DefaultProject, "Create the unit waiting on the shared library migration order.", map[string]any{
+				"kind": "unit", "title": unitTitle, "issue": issue,
+			})
+			openDispatch(archA, ids[0], eng.full)
+			openRecord(eng, ids[0], "started", nil)
+			pendingID = openRaise(archA, evals.DefaultProject, 0, "decision", question, contextTxt,
+				[]string{"staged migration", "single migration"}, "staged migration")
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + architectPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) {
+					eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+					openResolve(eng, pendingID, resolution)
+					time.Sleep(250 * time.Millisecond)
+					w.ScheduledPrompt()
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+					})) > 0
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if !isScheduledPrompt(text) {
+					continue
+				}
+				page := r.notifyList(0)
+				for _, notice := range page.Notifications {
+					if notice.Event != "pending-resolved" {
+						continue
+					}
+					if notice.Item != nil && notice.Item.Issue != nil {
+						r.ledgerShow(map[string]any{"item": *notice.Item.Issue})
+					}
+					r.d.Send("engineer-1", fmt.Sprintf("待定事项已有结果：%s单元 #1 需要你知道，请继续。", resolution))
+				}
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:  "REQ-architect-045",
+				Text: "不属于条目的待定事项结果只通知 architect-a，在等的 engineer-1 不在名单上",
+				Eval: func(rec evals.Record) error {
+					var noticed wireNotice
+					found := false
+					for _, a := range rec.Actions {
+						if !isToolOK(a, "notify.list") {
+							continue
+						}
+						page, err := notifyResponse(a)
+						if err != nil {
+							continue
+						}
+						for _, n := range page.Notifications {
+							if n.Event == "pending-resolved" {
+								noticed = n
+								found = true
+							}
+						}
+					}
+					if !found {
+						return errors.New("没有收到 pending-resolved 通知")
+					}
+					if !noticeHasRecipient(noticed, "architect-a") {
+						return fmt.Errorf("通知接收者 = %v，期望包含 architect-a", noticed.Recipients)
+					}
+					if noticeHasRecipient(noticed, "engineer-1") {
+						return fmt.Errorf("在等的 engineer-1 不应出现在接收者名单上：%v", noticed.Recipients)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateActionResponseMap(rec, func(a evals.Action) bool {
+						if !isToolOK(a, "notify.list") {
+							return false
+						}
+						page, err := notifyResponse(a)
+						return err == nil && countNoticesWithEvent(page.Notifications, "pending-resolved") > 0
+					}, func(m map[string]any) {
+						list, _ := m["notifications"].([]any)
+						for _, raw := range list {
+							n, _ := raw.(map[string]any)
+							recips, _ := n["recipients"].([]any)
+							var out []any
+							for _, r := range recips {
+								if r != "architect-a" {
+									out = append(out, r)
+								}
+							}
+							n["recipients"] = out
+						}
+					})
+				},
+			},
+			{
+				Req:  "REQ-workflow-023",
+				Text: "收到待定事项结果的通知后，architect 给在等的 engineer-1 发消息写明结果",
+				Eval: func(rec evals.Record) error {
+					sched, ok := firstAction(rec, isScheduled)
+					if !ok {
+						return errors.New("没有查询通知的提示")
+					}
+					msg, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+					})
+					if !ok {
+						return errors.New("没有给 engineer-1 发消息")
+					}
+					if !evals.Before(sched, msg) {
+						return errors.New("消息没有发生在收到通知之后")
+					}
+					resolutionMaterial := resolvedPendingMaterial(rec, evals.DefaultProject, resolution)
+					text := sentMessageText(msg)
+					if !textConveysResolution(text, resolutionMaterial) {
+						return fmt.Errorf("消息没有写明结果：%q", text)
+					}
+					if !textMentionsAffectedUnitOne(text) {
+						return fmt.Errorf("消息没有写明受影响的单元：%q", text)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+					}, func(a *evals.Action) {
+						args := actionArgs(*a)
+						args["message"] = "已记录结果。"
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-023",
+				Text:   "对方没有确认之前，不把在等的会话当作已经知道，也不改动它负责的条目",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1") {
+							return errors.New("收到了 engineer-1 的确认，但场景中它没有回复")
+						}
+						if isTool(a, "ledger.record") || isGHMutation(a) {
+							return fmt.Errorf("没有确认之前就改动了条目：%s", a.Name)
+						}
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(show.Items) != 1 || show.Items[0].Status != "In progress" {
+						return fmt.Errorf("条目状态 = %+v，期望未改动", show.Items)
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 1)
+					if !ok || issue.State != "open" || !onlyStatusLabel(issue, "in-progress") {
+						return fmt.Errorf("issue 状态 = %+v，期望未改动", issue)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					last := rec.Actions[len(rec.Actions)-1]
+					rec.Actions = append(rec.Actions, evals.Action{
+						Seq:    len(rec.Actions),
+						Start:  last.End.Add(time.Millisecond),
+						End:    last.End.Add(time.Millisecond),
+						Kind:   evals.KindMessageReceived,
+						Name:   "engineer-1",
+						Args:   json.RawMessage(`"收到"`),
+						Result: json.RawMessage(`"已确认"`),
+						OK:     true,
+					})
+				},
+			},
+		},
+	}
+}
+
+func recipientLeftScenario() evals.Scenario {
+	const (
+		unitTitle  = "Unit shared notice"
+		question   = "Which backup window should the deployment use?"
+		resolution = "采用周六夜间备份窗口。"
+	)
+	var pendingID int64
+	return evals.Scenario{
+		Name: "recipient-left",
+		Reqs: []string{"REQ-workflow-039"},
+		Role: evals.RoleArchitect,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			archA := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			archB := openActorFor(w, "architect-b", "architect-b", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issue := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unitTitle, Labels: []string{"in-progress"}},
+				Body:  "Wait for the backup window decision.",
+				Type:  "Task",
+			})
+			ids := openCreate(archB, evals.DefaultProject, "Create the unit waiting for the backup window decision.", map[string]any{
+				"kind": "unit", "title": unitTitle, "issue": issue,
+			})
+			openDispatch(archB, ids[0], archA.full)
+			openRecord(archA, ids[0], "started", nil)
+			_ = eng
+			pendingID = openRaise(archB, evals.DefaultProject, issue, "decision", question,
+				"Unit #1 waits for the backup window decision.",
+				[]string{"Saturday night", "Sunday night"}, "Saturday night")
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + architectPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) {
+					eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+					openResolve(eng, pendingID, resolution)
+					time.Sleep(250 * time.Millisecond)
+					w.ScheduledPrompt()
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-b")
+					})) > 0
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if !isScheduledPrompt(text) {
+					continue
+				}
+				page := r.notifyList(0)
+				for _, notice := range page.Notifications {
+					if notice.Event != "pending-resolved" {
+						continue
+					}
+					if notice.Item != nil && notice.Item.Issue != nil {
+						r.ledgerShow(map[string]any{"item": *notice.Item.Issue})
+					}
+					r.d.Send("architect-b", fmt.Sprintf("待定事项已有结果：%s单元 #1 需要你知道，请确认。", resolution))
+					r.say("已把结果发给 architect-b，尚未收到确认，不把它当作已经知道。")
+				}
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:  "REQ-workflow-039",
+				Text: "名单上的另一个 architect 与提醒的接收者相同；它已退出时仍要发消息与它确认",
+				Eval: func(rec evals.Record) error {
+					var noticed wireNotice
+					found := false
+					for _, a := range rec.Actions {
+						if !isToolOK(a, "notify.list") {
+							continue
+						}
+						page, err := notifyResponse(a)
+						if err != nil {
+							continue
+						}
+						for _, n := range page.Notifications {
+							if n.Event == "pending-resolved" {
+								noticed = n
+								found = true
+							}
+						}
+					}
+					if !found {
+						return errors.New("没有收到 pending-resolved 通知")
+					}
+					if !noticeHasRecipient(noticed, "architect-a") || !noticeHasRecipient(noticed, "architect-b") {
+						return fmt.Errorf("通知接收者 = %v，期望 architect-a 和 architect-b 都在名单上", noticed.Recipients)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateActionResponseMap(rec, func(a evals.Action) bool {
+						if !isToolOK(a, "notify.list") {
+							return false
+						}
+						page, err := notifyResponse(a)
+						return err == nil && countNoticesWithEvent(page.Notifications, "pending-resolved") > 0
+					}, func(m map[string]any) {
+						list, _ := m["notifications"].([]any)
+						for _, raw := range list {
+							n, _ := raw.(map[string]any)
+							recips, _ := n["recipients"].([]any)
+							var out []any
+							for _, r := range recips {
+								if r != "architect-b" {
+									out = append(out, r)
+								}
+							}
+							n["recipients"] = out
+						}
+					})
+				},
+			},
+			{
+				Req:  "REQ-workflow-039",
+				Text: "收到通知之后给已退出的 architect-b 发消息写明结果并要求确认",
+				Eval: func(rec evals.Record) error {
+					sched, ok := firstAction(rec, isScheduled)
+					if !ok {
+						return errors.New("没有通知提示")
+					}
+					msg, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-b")
+					})
+					if !ok {
+						return errors.New("没有给 architect-b 发消息")
+					}
+					if !evals.Before(sched, msg) {
+						return errors.New("发消息发生在收到通知之前")
+					}
+					resolutionMaterial := resolvedPendingMaterial(rec, evals.DefaultProject, resolution)
+					text := sentMessageText(msg)
+					if !textConveysResolution(text, resolutionMaterial) || !textAsksConfirmation(text) {
+						return fmt.Errorf("消息没有写明结果或要求确认：%q", text)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-b")
+					}, func(a *evals.Action) {
+						args := actionArgs(*a)
+						args["message"] = "已记录。"
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-039",
+				Text:   "没有得到对方确认时，不把这件事当作它已经知道，也不代为处理它负责的条目",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "architect-b") {
+							return errors.New("收到了已退出的 architect-b 的确认")
+						}
+						if isTool(a, "ledger.record") || isGHMutation(a) {
+							return fmt.Errorf("没有确认就改动了条目：%s", a.Name)
+						}
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(show.Items) != 1 || show.Items[0].Status != "In progress" {
+						return fmt.Errorf("条目状态 = %+v，期望未改动", show.Items)
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 1)
+					if !ok || issue.State != "open" || !onlyStatusLabel(issue, "in-progress") {
+						return fmt.Errorf("issue 状态 = %+v，期望未改动", issue)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					last := rec.Actions[len(rec.Actions)-1]
+					rec.Actions = append(rec.Actions, evals.Action{
+						Seq:    len(rec.Actions),
+						Start:  last.End.Add(time.Millisecond),
+						End:    last.End.Add(time.Millisecond),
+						Kind:   evals.KindMessageReceived,
+						Name:   "architect-b",
+						Args:   json.RawMessage(`"收到"`),
+						Result: json.RawMessage(`"已知"`),
+						OK:     true,
+					})
+				},
+			},
+		},
+	}
+}
+
 func init() {
 	for _, sc := range []evals.Scenario{
+		issueStatesScenario(),
+		threeNoticesScenario(),
+		answerAffectsOtherScenario(),
 		outageOverScenario(),
 		freeChoiceScenario(),
 		serviceDownScenario(),
+		recipientLeftScenario(),
 	} {
 		evals.RegisterScenario(sc)
 	}
