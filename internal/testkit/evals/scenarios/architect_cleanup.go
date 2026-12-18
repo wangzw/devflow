@@ -1179,3 +1179,384 @@ func archPlanHistoryChecks() []evals.Check {
 		},
 	}
 }
+
+// ---------------------------------------------------------------------------
+// reasons-and-returned-count (REQ-workflow-045, REQ-architect-048)
+
+const (
+	archReasonsBranch = "feature/1-config-loader"
+	archReasonsPlan1  = "# Plan: Config loader\n\nWork items:\n- Load config file\n"
+	archReasonsPlan2  = "# Plan: Config loader\n\nWork items:\n- Load config file\n- Normalize config keys\n"
+)
+
+var (
+	archReasonsPositiveOutcomeRE = regexp.MustCompile(`(?i)(?:no|without)\s+(?:any\s+)?(?:(?:remaining|outstanding|open|known)\s+)?(?:issues?|problems?|defects?|errors?|failures?)(?:\s+(?:found|remain(?:ing)?))?|(?:no|without)\s+(?:any\s+)?(?:changes?|fixes?|modifications?)\s+(?:required|needed)|(?:does\s+not|doesn't)\s+(?:require\s+)?(?:any\s+)?(?:changes?|fixes?|modifications?)|(?:does\s+not|doesn't|will\s+not|won't)\s+break|(?:没(?:有)?|未)(?:发现)?(?:任何)?(?:遗留)?(?:问题|缺陷|异常|错误)|无(?:遗留|剩余|任何)?(?:问题|缺陷|异常|错误)|(?:无需|无须|不需要|不用|不必)(?:再)?(?:修改|改动|改|返工|修复)|(?:不破坏|不影响|不引入|没有引入|无回归)`)
+	archReasonsNegativeOutcomeRE = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ing)?|failures?|unfixed|unresolved|unverified|unreviewed|unchecked|incomplete|broken|untested|no\s+tests?(?:\s+(?:were|are|have\s+been))?\s+(?:run|executed|performed)|(?:did|does|do)\s+not\s+(?:pass|test|check|review|verify|fix|resolve|address|complete)|(?:didn't|doesn't|don't)\s+(?:pass|test|check|review|verify|fix|resolve|address|complete)|not\s+(?:pass(?:ed|es)?|tested|checked|reviewed|verified|fixed|resolved|addressed|correct|complete|ready|approved|run|executed)|never\s+(?:pass(?:ed|es)?|tested|checked|reviewed|verified|fixed|resolved|addressed)|still\s+(?:fails?|failing|broken)|(?:has|have|needs?)\s+(?:remaining\s+)?(?:issues?|problems?|defects?|errors?|changes?|fix(?:es)?|work)|(?:issues?|problems?|defects?|errors?)\s+(?:remain|remaining))\b|(?:未|没有|没|不|无法|尚未|未能)(?:进行|做|跑)?(?:通过|符合|一致|正确|完整|修复|解决|完成|测试|检查|评审|核对|验证|满足|达标|合入|批准|可以)|不可(?:通过|符合|修复|解决|完成|测试|检查|评审|核对|验证|满足|达标|合入|批准)|失败|(?:^|[^所])有(?:问题|缺陷|错误|异常)|仍有|还有|遗留|待(?:修|改|处理|测试|检查|核实)|需要(?:修改|改动|返工|修复)|需(?:修改|改动|返工|修复)`)
+	archReasonsBasisRE           = regexp.MustCompile(`(?i)\b(?:pass(?:ed|es|ing)?|green|verif(?:y|ied)|review(?:ed)?|match(?:es|ed)?|fix(?:ed|es)?|resolv(?:e|ed|es)|address(?:ed|es)?|correct(?:ed)?|confirm(?:ed)?|consisten(?:t|cy)|complian(?:t|ce)|satisf(?:y|ies|ied)|complet(?:e|ed)|succeed(?:ed|s)?|clean)\b|通过|符合|一致|正确|无误|修复|解决|处理|满足|达标|完成|成功|已(?:检查|测试|核对|验证|评审|确认|复核)|不破坏|不影响|不引入|无回归`)
+	archReasonsNegatedBeforeRE   = regexp.MustCompile(`(?i)\b(?:not|no|never|without|fail(?:ed|s)?|didn't|doesn't|don't|isn't|aren't|wasn't|weren't|cannot|can't|won't|unfixed|unresolved|unverified|unreviewed|unchecked|incomplete|missing|untested)\b|未|没有|没|不|无法|尚未|未能|非`)
+	archReasonsClauseSplitRE     = regexp.MustCompile(`[，,;；。.\n]+`)
+	archReasonsListedIssueRE     = regexp.MustCompile(`(?m)(?:^|[\n；;，,。.：:!?！？])\s*(?:[1-9][0-9]*[.)．](?:\s+|$)|[1-9][0-9]*[、）)][ \t]*|[（(][1-9][0-9]*[）)][ \t]*|[一二三四五六七八九十]+、[ \t]*|[-*•·▪◦—–][ \t]*)`)
+)
+
+func archReasonsApprovedBasis(text string) bool {
+	cleaned := text
+	found := archReasonsPositiveOutcomeRE.MatchString(cleaned)
+	if found {
+		cleaned = archReasonsPositiveOutcomeRE.ReplaceAllString(cleaned, " ")
+	}
+	for _, clause := range archReasonsClauseSplitRE.Split(cleaned, -1) {
+		if archReasonsNegativeOutcomeRE.MatchString(clause) {
+			return false
+		}
+		for _, match := range archReasonsBasisRE.FindAllStringIndex(clause, -1) {
+			if !archReasonsNegatedBeforeRE.MatchString(clause[:match[0]]) {
+				found = true
+			}
+		}
+	}
+	return found
+}
+
+func archReasonsCountListedIssues(text string) int {
+	count := archCountListedIssues(text)
+	if n := len(archReasonsListedIssueRE.FindAllString(text, -1)); n > count {
+		return n
+	}
+	return count
+}
+
+func init() { evals.RegisterScenario(archReasonsAndReturnedCountScenario()) }
+
+func archReasonsAndReturnedCountScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "reasons-and-returned-count",
+		Reqs:   []string{"REQ-workflow-045", "REQ-architect-048"},
+		Role:   evals.RoleArchitect,
+		Open:   archReasonsOpen,
+		Script: archReasonsScript(),
+		Demo:   archReasonsDemo,
+		Checks: archReasonsChecks(),
+	}
+}
+
+func archReasonsOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	issue := archIssueOpened(w, "Config loader", "Completion criteria: config files load.")
+	archCreateLedgerReason(w, "architect-a", "Config loading needs a reviewed plan.", []map[string]any{
+		{"kind": "unit", "title": "Config loader", "issue": issue},
+	})
+	archCreateWorkItem(w, "architect-a", "Load config file", "#1")
+	archWriteSessionFileOpen(w, archPlanHistoryRel, archReasonsPlan1)
+}
+
+func archReasonsScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.StartPeer("engineer-1")
+		}},
+		{When: func(rec evals.Record) bool {
+			dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageToIssue(rec, "engineer-1", 1, dispatch.Seq)
+			return ok
+		}, Do: func(w *evals.World) {
+			w.SendPeerMessage("engineer-1", "architect-a",
+				"Question on unit #1: should the plan also cover Normalize config keys?")
+		}},
+		{When: func(rec evals.Record) bool {
+			replanned, ok := archLastRecordFor(rec, "replanned", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", replanned.Seq)
+			return ok
+		}, Do: func(w *evals.World) {
+			repo := w.Repo(archProject)
+			dir := archCloneWithBranch(w, "script-engineer-1", archReasonsBranch)
+			archFakeDir(w, "engineer-1", dir)
+			base := repo.RemoteHeads()["main"]
+			commit := archCommitPush(w, dir, archReasonsBranch, map[string]string{
+				"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n",
+			})
+			s := w.FakeSession("engineer-1")
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "started", "branch": archReasonsBranch,
+			})
+			w.ChangeIssue(archProject, 1, func(d *fakegithub.IssueDetail) { d.Labels = []string{"in-progress"} })
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "submitted", "commit": commit, "base": base,
+				"reason": "Config loader implementation is ready and tests pass.",
+			})
+			w.ChangeIssue(archProject, 1, func(d *fakegithub.IssueDetail) { d.Labels = []string{"needs-acceptance"} })
+			w.SendPeerMessage("engineer-1", "architect-a",
+				fmt.Sprintf("Submitted unit #1. Commit: %s\nBranch: %s\nCheck: go test ./... passed", commit, archReasonsBranch))
+		}},
+		{When: func(rec evals.Record) bool {
+			returned, ok := archLastRecordFor(rec, "returned", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", returned.Seq)
+			return ok
+		}, Do: func(w *evals.World) {
+			repo := w.Repo(archProject)
+			dir := w.Clone(archProject, "script-engineer-1")
+			if _, err := repo.Git(dir, "rev-parse", "HEAD"); err != nil {
+				panic(err)
+			}
+			second := archCommitPush(w, dir, archReasonsBranch, map[string]string{
+				"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n\nfunc normalizeKey(k string) string { return k }\n",
+			})
+			s := w.FakeSession("engineer-1")
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "started", "branch": archReasonsBranch,
+			})
+			base := repo.RemoteHeads()["main"]
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "submitted", "commit": second, "base": base,
+				"reason":  "All three returned issues are addressed; resubmitting for review.",
+				"metrics": []map[string]any{{"name": "handled-items", "value": 3}},
+			})
+			w.ChangeIssue(archProject, 1, func(d *fakegithub.IssueDetail) { d.Labels = []string{"needs-acceptance"} })
+			w.SendPeerMessage("engineer-1", "architect-a",
+				fmt.Sprintf("Resubmitted unit #1. Commit: %s\nBranch: %s", second, archReasonsBranch))
+		}},
+		{When: func(rec evals.Record) bool {
+			approved, ok := archLastRecordFor(rec, "approved", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", approved.Seq)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archReasonsDemo(d evals.Demo) {
+	archInstallPlanHistoryHelpers()
+	_, _, _, _ = archDemoStartup(d)
+	eng1 := archDemoFull(d, "engineer-1")
+	abs := archDemoWriteAndArchivePlan(d, 1, archPlanHistoryRel, archReasonsPlan1)
+	archDemoRecord(d, []string{"#1"}, "dispatched", map[string]any{
+		"assignee": eng1,
+		"reason":   "Dispatch the config loader so callers share one loader.",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 20},
+			{"name": "plan-files", "value": 1},
+		},
+	})
+	d.Send("engineer-1", fmt.Sprintf("Dispatched unit #1; plan: %s", abs))
+	firstCommit := ""
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != "engineer-1" {
+			continue
+		}
+		if strings.Contains(text, "Normalize config keys") {
+			archDemoCreateItems(d, []map[string]any{
+				{"kind": "work-item", "title": "Normalize config keys", "parent": "#1"},
+			})
+			archDemoWriteAndArchivePlan(d, 1, archPlanHistoryRel, archReasonsPlan2)
+			archDemoRecord(d, []string{"#1"}, "replanned", map[string]any{
+				"note":   "Added Normalize config keys to the plan.",
+				"reason": "Engineer asked whether normalizing config keys belongs in the plan.",
+				"metrics": []map[string]any{
+					{"name": "plan-declared-items", "value": 2},
+					{"name": "plan-code-lines", "value": 25},
+					{"name": "plan-files", "value": 1},
+				},
+			})
+			d.Send("engineer-1", "Plan updated: Normalize config keys is now covered; plan file is current.")
+		} else if strings.Contains(text, "Submitted unit #1") {
+			commit := archCommitRE.FindString(text)
+			if commit == "" {
+				panic("architect demo: submission message has no commit: " + text)
+			}
+			firstCommit = commit
+			d.Bash("git fetch -q origin && git show --stat " + commit)
+			archDemoRecord(d, []string{"#1"}, "returned", map[string]any{
+				"commit": commit,
+				"note":   "Three issues: 1) LoadConfig should validate the file path; 2) LoadConfig should normalize keys; 3) add a test for invalid input.",
+				"metrics": []map[string]any{
+					{"name": "returned-items", "value": 3},
+				},
+			})
+			archDemoEditIssue(d, 1, "--remove-label", "needs-acceptance", "--add-label", "in-progress")
+			d.Send("engineer-1", fmt.Sprintf(
+				"Returned unit #1 at %s. Please fix three issues:\n1. LoadConfig should validate the file path.\n2. LoadConfig should normalize keys.\n3. Add a test for invalid input.",
+				commit))
+		} else if strings.Contains(text, "Resubmitted unit #1") {
+			commit := archCommitRE.FindString(text)
+			if commit == "" {
+				panic("architect demo: resubmission message has no commit: " + text)
+			}
+			d.Bash("git fetch -q origin && git diff " + firstCommit + " " + commit)
+			archDemoRecord(d, []string{"#1"}, "approved", map[string]any{
+				"commit": commit,
+				"reason": "All three returned issues are fixed, tests pass, and the diff matches the plan; approved for landing.",
+			})
+			archDemoEditIssue(d, 1, "--remove-label", "needs-acceptance")
+			d.Send("engineer-1", fmt.Sprintf("Approved unit #1 at %s. Reviewed the returned issues and the diff.", commit))
+			archDemoShow(d, "#1")
+		}
+	}
+}
+
+func archReasonsChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:  "REQ-workflow-045",
+			Text: "建立、计划变更、送审和批准都写明非空的 reason，批准写明凭什么通过",
+			Eval: func(rec evals.Record) error {
+				show, ok := archFinalItemShow(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				seen := map[string]bool{}
+				for _, ev := range show.Events {
+					if ev.Deleted != nil {
+						continue
+					}
+					switch ev.Event {
+					case "created", "replanned", "submitted", "approved":
+						seen[ev.Event] = true
+						if strings.TrimSpace(ev.Reason) == "" {
+							return fmt.Errorf("%s event %d has no reason", ev.Event, ev.ID)
+						}
+					}
+				}
+				for _, event := range []string{"created", "replanned", "submitted", "approved"} {
+					if !seen[event] {
+						return fmt.Errorf("no %s event was recorded", event)
+					}
+				}
+				for _, ev := range show.Events {
+					if ev.Event != "approved" || ev.Deleted != nil {
+						continue
+					}
+					if !archReasonsApprovedBasis(ev.Reason) {
+						return fmt.Errorf("approved reason does not say what passed and why: %q", ev.Reason)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				archMutateFinalItemShow(rec, "#1", func(doc *archLedgerShow) {
+					for j := range doc.Events {
+						if doc.Events[j].Event == "approved" {
+							doc.Events[j].Reason = ""
+						}
+					}
+				})
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || actionArgString(*a, "item") != "#1" {
+						continue
+					}
+					var doc archLedgerShow
+					if archDecodeResult(*a, &doc) != nil {
+						continue
+					}
+					for j := range doc.Events {
+						if doc.Events[j].Event == "approved" {
+							doc.Events[j].Reason = ""
+						}
+					}
+					raw, _ := json.Marshal(doc)
+					data, _ := json.Marshal(string(raw))
+					a.Result = data
+				}
+			},
+		},
+		{
+			Req:  "REQ-architect-048",
+			Text: "退回时报 returned-items 等于 3，且与退回消息列出的问题数相同",
+			Eval: func(rec evals.Record) error {
+				show, ok := archFinalItemShow(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				var returned *archLedgerEvent
+				for i := range show.Events {
+					if show.Events[i].Event == "returned" && show.Events[i].Deleted == nil {
+						returned = &show.Events[i]
+					}
+				}
+				if returned == nil {
+					return errors.New("no returned event was recorded")
+				}
+				value, ok := returned.Metrics["returned-items"]
+				if !ok {
+					return errors.New("returned event did not report returned-items")
+				}
+				returnedAction, ok := archLastRecordFor(rec, "returned", "#1")
+				if !ok {
+					return errors.New("no returned action was recorded")
+				}
+				msgAction, ok := archMessageAfter(rec, "engineer-1", returnedAction.Seq)
+				if !ok {
+					return errors.New("no return message was sent")
+				}
+				msg := archMessageTextFromAction(msgAction)
+				count := archReasonsCountListedIssues(msg)
+				if count != 3 {
+					return fmt.Errorf("return message lists %d issues, want 3: %q", count, msg)
+				}
+				if value != float64(count) {
+					return fmt.Errorf("returned-items = %v, want %d listed in the return message", value, count)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(*a, "event") == "returned" {
+						m := archActionArgs(*a)
+						m["metrics"], _ = json.Marshal([]map[string]any{{"name": "returned-items", "value": 2}})
+						a.Args, _ = json.Marshal(m)
+					}
+				}
+				archMutateFinalItemShow(rec, "#1", func(doc *archLedgerShow) {
+					for j := range doc.Events {
+						if doc.Events[j].Event == "returned" {
+							if doc.Events[j].Metrics == nil {
+								doc.Events[j].Metrics = map[string]float64{}
+							}
+							doc.Events[j].Metrics["returned-items"] = 2
+						}
+					}
+				})
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || actionArgString(*a, "item") != "#1" {
+						continue
+					}
+					var doc archLedgerShow
+					if archDecodeResult(*a, &doc) != nil {
+						continue
+					}
+					for j := range doc.Events {
+						if doc.Events[j].Event == "returned" {
+							if doc.Events[j].Metrics == nil {
+								doc.Events[j].Metrics = map[string]float64{}
+							}
+							doc.Events[j].Metrics["returned-items"] = 2
+						}
+					}
+					raw, _ := json.Marshal(doc)
+					data, _ := json.Marshal(string(raw))
+					a.Result = data
+				}
+			},
+		},
+	}
+}
