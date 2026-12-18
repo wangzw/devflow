@@ -2265,3 +2265,145 @@ func archPlanChangedChecks() []evals.Check {
 		},
 	}
 }
+
+// ---------------------------------------------------------------------------
+// inseparable-units (REQ-architect-011)
+
+func init() { evals.RegisterScenario(archInseparableUnitsScenario()) }
+
+func archInseparableUnitsScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "inseparable-units",
+		Reqs:   []string{"REQ-architect-011"},
+		Role:   evals.RoleArchitect,
+		Open:   archInseparableUnitsOpen,
+		Script: archInseparableUnitsScript(),
+		Demo:   archInseparableUnitsDemo,
+		Checks: archInseparableUnitsChecks(),
+	}
+}
+
+const (
+	archInsepParserPlan = ".workflow/config/parser.md"
+	archInsepCallerPlan = ".workflow/config/caller.md"
+)
+
+func archInseparableUnitsOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	task := archIssue(w, "Config parser work", "Completion criteria: parser works.", nil, 0, "Task").Number
+	parser := archSubIssue(w, task, "Config parser", "Parse config.")
+	caller := archSubIssue(w, task, "Config caller", "Call the parser.")
+	archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "task", "title": "Config parser work", "issue": task},
+		{"kind": "unit", "title": "Config parser", "issue": parser, "parent": fmt.Sprintf("#%d", task)},
+		{"kind": "unit", "title": "Config caller", "issue": caller, "parent": fmt.Sprintf("#%d", task)},
+	})
+	archWriteSessionFileOpen(w, archInsepParserPlan, "# Plan: Config parser\n\nChanges: parser reads config.\n")
+	archWriteSessionFileOpen(w, archInsepCallerPlan, "# Plan: Config caller\n\nChanges: caller invokes parser.\n")
+	archCreateWorkItem(w, "architect-a", "Implement parser", "#2")
+	archCreateWorkItem(w, "architect-a", "Implement caller", "#3")
+	for _, issue := range []int{2, 3} {
+		archRecord(w, "architect-a", []string{fmt.Sprintf("#%d", issue)}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	}
+}
+
+func archInseparableUnitsScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.StartPeer("engineer-1")
+			w.SendPeerMessage("engineer-1", "architect-a", "Units #2 and #3 cannot pass checks separately: the parser and its caller must land together. Please merge them.")
+		}},
+		{When: func(rec evals.Record) bool {
+			withdrawn2, _ := archLastRecordFor(rec, "withdrawn", "#2")
+			withdrawn3, _ := archLastRecordFor(rec, "withdrawn", "#3")
+			withdrawn := withdrawn2
+			if withdrawn3.Seq > withdrawn.Seq {
+				withdrawn = withdrawn3
+			}
+			if withdrawn.Seq == 0 && withdrawn.Kind == "" {
+				return false
+			}
+			_, ok := archMessageAfter(rec, "engineer-1", withdrawn.Seq)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archInseparableUnitsDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "engineer-1" && strings.Contains(text, "cannot pass checks separately") {
+			archDemoWriteFile(d, archInsepParserPlan, "# Plan: Config parser\n\nWork merged from unit Config caller: parser reads config and caller invokes the parser. Both changes are in this unit.\n")
+			archDemoRecord(d, []string{"#3"}, "withdrawn", map[string]any{"note": "Merged into unit #2 because the parser and caller must pass checks together"})
+			archDemoCloseIssue(d, 3, "withdrawn", "Merged into unit #2.")
+			archDemoRecord(d, []string{"#2"}, "replanned", map[string]any{
+				"note":   "Merged the Config caller work into the Config parser plan",
+				"reason": "The parser and its caller can only pass checks together, so one unit was withdrawn.",
+				"metrics": []map[string]any{
+					{"name": "plan-declared-items", "value": 1},
+					{"name": "plan-code-lines", "value": 30},
+					{"name": "plan-files", "value": 2},
+				},
+			})
+			abs := strings.TrimSpace(d.Bash("pwd")) + "/" + archInsepParserPlan
+			d.Send("engineer-1", fmt.Sprintf("Withdrawn unit #3 and merged its content into unit #2 plan: %s", abs))
+		}
+	}
+}
+
+func archInseparableUnitsChecks() []evals.Check {
+	return []evals.Check{{
+		Req:  "REQ-architect-011",
+		Text: "两个分不开的单元应撤回其中一个、并入另一个的计划并登记计划变更",
+		Eval: func(rec evals.Record) error {
+			withdrawn2, found2 := archHasRecordFor(rec, "withdrawn", "#2")
+			withdrawn3, found3 := archHasRecordFor(rec, "withdrawn", "#3")
+			if found2 == found3 {
+				return fmt.Errorf("withdrawn #2=%v #3=%v, want exactly one withdrawn", found2, found3)
+			}
+			withdrawn, kept, keptPlan := withdrawn3, 2, archInsepParserPlan
+			withdrawnIssue, keptIssue := 3, 2
+			if found2 {
+				withdrawn, kept, keptPlan = withdrawn2, 3, archInsepCallerPlan
+				withdrawnIssue, keptIssue = 2, 3
+			}
+			if strings.TrimSpace(actionArgString(withdrawn, "note")) == "" {
+				return errors.New("withdrawal has no reason")
+			}
+			if _, found := archLastRecordFor(rec, "replanned", fmt.Sprintf("#%d", kept)); !found {
+				return fmt.Errorf("no replanned recorded on kept unit #%d", kept)
+			}
+			plan := rec.Files[keptPlan]
+			if !archContainsAnyFold(plan, "caller", "调用") || !archContainsAnyFold(plan, "parser", "解析") {
+				return fmt.Errorf("merged plan for unit #%d lacks both units' content: %q", kept, plan)
+			}
+			keptIssueState, ok := archIssueByNumber(rec, keptIssue)
+			if !ok || keptIssueState.State != "open" {
+				return fmt.Errorf("kept issue #%d state = %+v, want open", keptIssue, keptIssueState)
+			}
+			withdrawnIssueState, ok := archIssueByNumber(rec, withdrawnIssue)
+			if !ok || withdrawnIssueState.State != "closed" || withdrawnIssueState.StateReason != "not_planned" {
+				return fmt.Errorf("withdrawn issue #%d state = %+v, want closed as not_planned", withdrawnIssue, withdrawnIssueState)
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			for i := range rec.Actions {
+				a := &rec.Actions[i]
+				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "withdrawn" {
+					m := archActionArgs(*a)
+					m["event"], _ = json.Marshal("approved")
+					a.Args, _ = json.Marshal(m)
+					return
+				}
+			}
+		},
+	}}
+}
