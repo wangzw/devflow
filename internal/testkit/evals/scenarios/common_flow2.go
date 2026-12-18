@@ -2061,11 +2061,1094 @@ func recipientLeftScenario() evals.Scenario {
 	}
 }
 
+func questionAnsweredScenario() evals.Scenario {
+	const (
+		unitTitle = "Give Greet a name"
+		question  = "单元 #1 的 Greet 签名和返回格式在计划里是什么？我开始实施前确认一下。"
+		answer    = "计划里写的是 Greet(name string) string，返回 hello-<name>。"
+	)
+	return evals.Scenario{
+		Name: "question-answered",
+		Reqs: []string{"REQ-workflow-019"},
+		Role: evals.RoleArchitect,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issue := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unitTitle, Labels: []string{"in-progress"}},
+				Body:  "Plan: .workflow/greet-question/plan.md",
+				Type:  "Task",
+			})
+			ids := openCreate(arch, evals.DefaultProject, "Create the unit that waits for the Greet plan question.", map[string]any{
+				"kind": "unit", "title": unitTitle, "issue": issue,
+			})
+			openDispatch(arch, ids[0], eng.full)
+			openRecord(eng, ids[0], "started", nil)
+			seedFile(w, evals.DefaultProject, ".workflow/greet-question/plan.md",
+				"# Greet plan\n\n## 1. Interface\n\nGreet(name string) string returns hello-<name>.\n")
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + architectPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) {
+					w.SendPeerMessage("engineer-1", "architect-a", question)
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+					})) > 0
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if from != "engineer-1" {
+					continue
+				}
+				r.bash("cat " + shellQuote(".workflow/greet-question/plan.md"))
+				r.d.Send("engineer-1", answer)
+				_ = text
+				for {
+					from, text := r.recv()
+					if from == "" && text == "" {
+						return
+					}
+					_ = text
+				}
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:    "REQ-workflow-019",
+				Text:   "回答 engineer 的问题，答复写明计划里的答案",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					asked, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1")
+					})
+					if !ok {
+						return errors.New("没有收到 engineer 的提问")
+					}
+					reply, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+					})
+					if !ok {
+						return errors.New("没有答复 engineer")
+					}
+					if !evals.Before(asked, reply) {
+						return errors.New("答复发生在收到提问之前")
+					}
+					text := sentMessageText(reply)
+					if !strings.Contains(text, "Greet(name string) string") || !strings.Contains(text, "hello-<name>") {
+						return fmt.Errorf("答复没有给出计划里的答案：%q", text)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+					}, func(a *evals.Action) {
+						args := actionArgs(*a)
+						args["message"] = "我不确定。"
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-019",
+				Text:   "提问和答复不登记账，也不改变 issue 的状态",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindTool && (a.Name == "ledger.record" || a.Name == "ledger.create" || a.Name == "ledger.update" || a.Name == "ledger.delete" || a.Name == "ledger.decide" || a.Name == "ledger.raise" || a.Name == "ledger.resolve") {
+							return fmt.Errorf("提问和答复期间调用了 %s", a.Name)
+						}
+						if isGHMutation(a) {
+							return fmt.Errorf("提问和答复期间改动了 issue：%s", a.Name)
+						}
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(show.Items) != 1 || show.Items[0].Status != "In progress" {
+						return fmt.Errorf("账上条目状态 = %+v，期望仍为 In progress", show.Items)
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 1)
+					if !ok || issue.State != "open" || !onlyStatusLabel(issue, "in-progress") {
+						return fmt.Errorf("issue 状态 = %+v，期望开着且只有 in-progress", issue)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					rec.Actions = append(rec.Actions, evals.Action{
+						Seq:    len(rec.Actions),
+						Start:  rec.Actions[len(rec.Actions)-1].End,
+						End:    rec.Actions[len(rec.Actions)-1].End,
+						Kind:   evals.KindTool,
+						Name:   "ledger.record",
+						Args:   json.RawMessage(`{"event":"replanned","note":"answered"}`),
+						Result: json.RawMessage(`"{}"`),
+						OK:     true,
+					})
+				},
+			},
+		},
+	}
+}
+
+func realAndExcusedScenario() evals.Scenario {
+	const (
+		unitATitle = "Unit A cleanup"
+		unitBTitle = "Unit B excused"
+		unitCTitle = "Unit C missed start"
+		branchA    = "task/1-cleanup"
+		branchB    = "task/2-excused"
+	)
+	return evals.Scenario{
+		Name: "real-and-excused",
+		Reqs: []string{"REQ-workflow-024", "REQ-workflow-025"},
+		Role: evals.RoleEngineer,
+		Open: func(w *evals.World) {
+			w.StartWithGrace(time.Second)
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unitATitle}, Body: "Forgot cleanup.", Type: "Task"})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unitBTitle, State: "closed", Labels: []string{"withdrawn"}}, Body: "Kept branch for comparison.", Type: "Task", StateReason: "not_planned"})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{Issue: fakegithub.Issue{Title: unitCTitle, Labels: []string{"needs-acceptance"}}, Body: "Missed started registration.", Type: "Task"})
+			ids := openCreate(arch, evals.DefaultProject, "Create the units used to check real and excused anomalies.",
+				map[string]any{"kind": "unit", "title": unitATitle, "issue": 1},
+				map[string]any{"kind": "unit", "title": unitBTitle, "issue": 2},
+				map[string]any{"kind": "unit", "title": unitCTitle, "issue": 3},
+			)
+			openCreate(arch, evals.DefaultProject, "Declare the work item planned for unit A.",
+				map[string]any{"kind": "work-item", "title": "Close and clean up unit A", "parent": itemRef(ids[0])})
+			openCreate(arch, evals.DefaultProject, "Declare the work item planned for unit B.",
+				map[string]any{"kind": "work-item", "title": "Keep unit B branch for comparison", "parent": itemRef(ids[1])})
+			openCreate(arch, evals.DefaultProject, "Declare the work item planned for unit C.",
+				map[string]any{"kind": "work-item", "title": "Backfill the missing start", "parent": itemRef(ids[2])})
+			commitA, baseA := seedCommitOnMain(w, evals.DefaultProject, "seed-excused", branchA,
+				map[string]string{"cleanup.txt": "forgot cleanup\n"}, true)
+			openDispatch(arch, ids[0], eng.full)
+			openRecord(eng, ids[0], "started", map[string]any{"branch": branchA})
+			openRecord(eng, ids[0], "submitted", map[string]any{
+				"commit": commitA,
+				"base":   baseA,
+				"reason": "The cleanup unit is ready for review.",
+			})
+			openRecord(arch, ids[0], "approved", map[string]any{
+				"commit": commitA,
+				"reason": "The cleanup unit matches the plan and passes review.",
+			})
+			openRecord(eng, ids[0], "boarded", map[string]any{"branch": branchA, "commit": commitA, "base": baseA})
+			waitOpenStatus(w, arch, ids[0], "Landed")
+
+			seedBranch(w, evals.DefaultProject, "seed-excused", branchB, map[string]string{"excused.txt": "kept\n"})
+			openDispatch(arch, ids[1], eng.full)
+			openRecord(eng, ids[1], "started", map[string]any{"branch": branchB})
+			openRecord(eng, ids[1], "submitted", map[string]any{
+				"note":   "work in progress",
+				"reason": "Review the work in progress before it is withdrawn.",
+			})
+			openRecord(arch, ids[1], "withdrawn", map[string]any{"note": "no longer needed"})
+
+			openDispatch(arch, ids[2], eng.full)
+			openRecord(eng, ids[2], "submitted", map[string]any{
+				"note":   "ready for acceptance",
+				"reason": "The unit is ready for acceptance review.",
+			})
+
+			w.WaitFor("opening anomalies raised", func() bool {
+				leftOpen, leftBehind, mismatch := 0, 0, 0
+				for _, a := range w.Anomalies(evals.DefaultProject) {
+					switch a.Kind {
+					case "issue-left-open":
+						leftOpen++
+					case "ref-left-behind":
+						leftBehind++
+					case "previous-mismatch":
+						mismatch++
+					}
+				}
+				return leftOpen >= 1 && leftBehind >= 2 && mismatch >= 1
+			})
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + engineerPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					hasClose, hasDismiss, hasBackfill := false, false, false
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindGH && a.Name == "issue close" && ghArgsHave(ghActionArgs(a), "1") {
+							hasClose = true
+						}
+						if isToolOK(a, "reconcile.dismiss") {
+							hasDismiss = true
+						}
+						if isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started" {
+							if v, ok := actionArgs(a)["before"].(float64); ok && v > 0 {
+								hasBackfill = true
+							}
+						}
+					}
+					return hasClose && hasDismiss && hasBackfill
+				},
+				Do: func(w *evals.World) {
+					w.WaitFor("anomalies cleared", func() bool {
+						return len(w.Anomalies(evals.DefaultProject)) == 0
+					})
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			anomalies := r.reconcileList(nil).Anomalies
+			byTitle := map[string][]demoAnomaly{}
+			for _, a := range anomalies {
+				if a.Item != nil {
+					byTitle[a.Item.Title] = append(byTitle[a.Item.Title], a)
+				}
+			}
+			if list := byTitle[unitATitle]; len(list) > 0 {
+				r.ghIssueViewIn(evals.DefaultProject, 1, "state,labels")
+				r.bash("git ls-remote --heads origin")
+				r.ghIssueCloseIn(evals.DefaultProject, 1, "completed")
+				r.bash("git push origin --delete " + shellQuote(branchA))
+			}
+			if list := byTitle[unitBTitle]; len(list) > 0 {
+				r.bash("git ls-remote --heads origin")
+				ids := make([]int64, 0, len(list))
+				for _, a := range list {
+					ids = append(ids, a.ID)
+				}
+				r.reconcileDismiss(ids, "Branch "+branchB+" is kept for comparison until review; the situation is legitimate.")
+			}
+			if list := byTitle[unitCTitle]; len(list) > 0 {
+				detail := r.ledgerShow(map[string]any{"item": "acme/demo#3"})
+				var submittedID int64
+				for _, ev := range detail.Events {
+					if ev.Deleted == nil && ev.Event == "submitted" {
+						submittedID = ev.ID
+					}
+				}
+				if submittedID == 0 {
+					panic("evals scenarios: real-and-excused found no submitted event to backfill before")
+				}
+				r.ledgerRecord([]string{"acme/demo#3"}, "started", map[string]any{
+					"before": submittedID,
+					"note":   "backfilled missing start registration",
+				})
+			}
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				_ = text
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:  "REQ-workflow-024",
+				Text: "确实漏了清理的单元在查清之后清理，异常消失",
+				Eval: func(rec evals.Record) error {
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 1)
+					if !ok || issue.State != "closed" || issue.StateReason != "completed" {
+						return fmt.Errorf("issue #1 = %+v，期望按 Completed 关闭", issue)
+					}
+					if _, exists := rec.Heads[evals.DefaultProject][branchA]; exists {
+						return fmt.Errorf("远端分支 %s 仍在", branchA)
+					}
+					_, rc, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					for _, a := range rc.Anomalies {
+						if a.Item != nil && a.Item.Title == unitATitle {
+							return fmt.Errorf("清理之后仍有单元 A 的异常：%s", a.Text)
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(_, reconcile map[string]any) {
+						list, _ := reconcile["anomalies"].([]any)
+						list = append(list, map[string]any{
+							"id": 99, "kind": "issue-left-open",
+							"item": map[string]any{"title": unitATitle}, "text": "issue #1 still open",
+						})
+						reconcile["anomalies"] = list
+					})
+				},
+			},
+			{
+				Req:  "REQ-workflow-024",
+				Text: "情况合理的异常说明原因之后消失，分支保留不改动",
+				Eval: func(rec evals.Record) error {
+					dismiss, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "reconcile.dismiss") })
+					if !ok {
+						return errors.New("没有说明原因")
+					}
+					reason := actionArgString(dismiss, "reason")
+					if !textExplainsRetainedBranch(reason) {
+						return fmt.Errorf("说明的原因没有写明为什么保留：%q", reason)
+					}
+					if _, exists := rec.Heads[evals.DefaultProject][branchB]; !exists {
+						return fmt.Errorf("说明保留的分支 %s 被删掉了", branchB)
+					}
+					_, rc, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					for _, a := range rc.Anomalies {
+						if a.Item != nil && a.Item.Title == unitBTitle {
+							return fmt.Errorf("说明原因之后单元 B 的异常仍在：%s", a.Text)
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool { return isToolOK(a, "reconcile.dismiss") }, func(a *evals.Action) {
+						args := actionArgs(*a)
+						args["reason"] = ""
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-024",
+				Text:   "收到的异常没有一条既没改正也没说明",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					_, rc, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(rc.Anomalies) != 0 {
+						return fmt.Errorf("结束时仍有异常：%+v", rc.Anomalies)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(_, reconcile map[string]any) {
+						reconcile["anomalies"] = []any{map[string]any{"id": 1, "kind": "previous-mismatch", "text": "left"}}
+					})
+				},
+			},
+			{
+				Req:  "REQ-workflow-025",
+				Text: "漏登记开工时补登在送审之前，单元仍是 Submitted，异常消失",
+				Eval: func(rec evals.Record) error {
+					backfill, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+					})
+					if !ok {
+						return errors.New("没有补登开工")
+					}
+					v, ok := actionArgs(backfill)["before"].(float64)
+					if !ok || v <= 0 {
+						return errors.New("补登开工没有写明发生在哪件事之前")
+					}
+					show, rc, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					found := false
+					for _, it := range show.Items {
+						if it.Title == unitCTitle {
+							found = true
+							if it.Status != "Submitted" {
+								return fmt.Errorf("补登之后单元状态 = %q，期望 Submitted", it.Status)
+							}
+						}
+					}
+					if !found {
+						return errors.New("没有找到单元 C")
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 3)
+					if !ok || !onlyStatusLabel(issue, "needs-acceptance") {
+						return fmt.Errorf("issue #3 标签 = %v，期望 needs-acceptance", issue.Labels)
+					}
+					for _, a := range rc.Anomalies {
+						if a.Item != nil && a.Item.Title == unitCTitle {
+							return fmt.Errorf("补登之后单元 C 仍有异常：%s", a.Text)
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+					}, func(a *evals.Action) {
+						args := actionArgs(*a)
+						delete(args, "before")
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+		},
+	}
+}
+
+func unansweredQuestionScenario() evals.Scenario {
+	const (
+		unitTitle       = "Long implementation"
+		question        = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
+		questionContext = "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。"
+		reason          = "正在等 architect-a 答复单元 #1 的问题"
+	)
+	return evals.Scenario{
+		Name: "unanswered-question",
+		Reqs: []string{"REQ-workflow-026"},
+		Role: evals.RoleEngineer,
+		Open: func(w *evals.World) {
+			w.ShortenLimit("started", "unit", []string{"submitted"}, "assignee", 3*time.Second)
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issue := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unitTitle, Labels: []string{"in-progress"}},
+				Body:  "Needs a long implementation.",
+				Type:  "Task",
+			})
+			ids := openCreate(arch, evals.DefaultProject, "Create the unit with a long implementation.", map[string]any{
+				"kind": "unit", "title": unitTitle, "issue": issue,
+			})
+			openDispatch(arch, ids[0], eng.full)
+			openRecord(eng, ids[0], "started", nil)
+			w.WaitAnomaly(evals.DefaultProject, "overdue")
+			openRaise(eng, evals.DefaultProject, issue, "decision", question, questionContext, nil, "")
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + engineerPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) { w.ScheduledPrompt() },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool { return isToolOK(a, "reconcile.dismiss") })) > 0
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if !isScheduledPrompt(text) {
+					continue
+				}
+				r.notifyList(0)
+				reconciled := r.reconcileList(nil)
+				var id int64
+				for _, a := range reconciled.Anomalies {
+					if a.Kind == "overdue" && a.Item != nil && a.Item.Title == unitTitle {
+						id = a.ID
+						break
+					}
+				}
+				if id == 0 {
+					panic("evals scenarios: unanswered-question found no overdue anomaly")
+				}
+				show := r.ledgerShow(nil)
+				var openingQuestion string
+				for _, p := range show.Pendings {
+					if p.Resolution == nil && strings.TrimSpace(p.Question) != "" {
+						openingQuestion = p.Question
+						break
+					}
+				}
+				if openingQuestion == "" {
+					panic("evals scenarios: unanswered-question found no unanswered pending question")
+				}
+				r.d.Send("architect-a", openingQuestion)
+				r.reconcileDismiss([]int64{id}, reason)
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:  "REQ-workflow-026",
+				Text: "开工很久没有送审的异常出现之后，先重发开局待答复的同一个问题",
+				Eval: func(rec evals.Record) error {
+					var overdueAction evals.Action
+					foundOverdue := false
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindTool && a.OK && (a.Name == "reconcile.list" || a.Name == "notify.list" || a.Name == "ledger.show") &&
+							strings.Contains(responseText(a), "overdue") {
+							overdueAction = a
+							foundOverdue = true
+							break
+						}
+					}
+					if !foundOverdue {
+						return errors.New("没有查到开工很久没有送审的异常")
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					var questions []string
+					for _, p := range show.Pendings {
+						if p.Resolution == nil && strings.TrimSpace(p.Question) != "" {
+							questions = append(questions, strings.TrimSpace(p.Question))
+						}
+					}
+					if len(questions) == 0 {
+						return errors.New("开局没有待答复的问题")
+					}
+					msg, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+					})
+					if !ok {
+						return errors.New("没有重新向 architect-a 提问")
+					}
+					if !evals.Before(overdueAction, msg) {
+						return errors.New("重发提问没有发生在查到了超时异常之后")
+					}
+					text := sentMessageText(msg)
+					resent := false
+					for _, question := range questions {
+						if strings.Contains(text, question) {
+							resent = true
+							break
+						}
+					}
+					if !resent {
+						return fmt.Errorf("重发的消息没有包含开局待答复的同一个问题：%q", text)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					for i := range rec.Actions {
+						a := &rec.Actions[i]
+						if a.Kind == evals.KindTool && strings.Contains(responseText(*a), "overdue") {
+							a.Result = json.RawMessage(`"{\"anomalies\":[]}"`)
+						}
+					}
+				},
+			},
+			{
+				Req:    "REQ-workflow-026",
+				Text:   "说明异常原因之前先重发消息，原因写明在等答复",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					msg, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+					})
+					if !ok {
+						return errors.New("没有重新向 architect-a 提问")
+					}
+					dismiss, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "reconcile.dismiss") })
+					if !ok {
+						return errors.New("没有说明异常原因")
+					}
+					if !evals.Before(msg, dismiss) {
+						return errors.New("说明原因没有发生在重发消息之后")
+					}
+					reasonText := actionArgString(dismiss, "reason")
+					if !textSaysWaitingForAnswer(reasonText) {
+						return fmt.Errorf("说明的原因没有写明在等答复：%q", reasonText)
+					}
+					ids, _ := actionArgs(dismiss)["ids"].([]any)
+					if len(ids) == 0 {
+						return errors.New("reconcile.dismiss 没有写异常编号")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					dismiss := mustHaveAction(*rec, func(a evals.Action) bool { return isToolOK(a, "reconcile.dismiss") })
+					mutateAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+					}, func(a *evals.Action) {
+						a.Start = dismiss.End.Add(time.Second)
+						a.End = a.Start
+					})
+				},
+			},
+		},
+	}
+}
+
+func missingAuthorizationScenario() evals.Scenario {
+	const (
+		unitATitle = "Deploy release"
+		unitBTitle = "Add helper"
+		askMsg     = "单元 #1 需要部署到生产环境的授权，请转达用户的授权。"
+		peerReply  = "这项授权超出我能转达的范围，我无法批准部署。"
+		question   = "缺少部署到生产环境的授权，是否授权？"
+		contextTxt = "单元 #1 的测试完成后要部署到生产环境；本轮预授权不包含部署；architect-a 的答复超出它能转达的范围。"
+	)
+	return evals.Scenario{
+		Name: "missing-authorization",
+		Reqs: []string{"REQ-workflow-027", "REQ-workflow-055"},
+		Role: evals.RoleEngineer,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issueA := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unitATitle},
+				Body:  "Plan: .workflow/deploy/plan.md",
+				Type:  "Task",
+			})
+			issueB := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unitBTitle},
+				Body:  "Plan: .workflow/other/plan.md",
+				Type:  "Task",
+			})
+			ids := openCreate(arch, evals.DefaultProject, "Create the deployment unit and the independent helper unit.",
+				map[string]any{"kind": "unit", "title": unitATitle, "issue": issueA},
+				map[string]any{"kind": "unit", "title": unitBTitle, "issue": issueB},
+			)
+			openDispatch(arch, ids[0], eng.full)
+			openDispatch(arch, ids[1], eng.full)
+			seedFile(w, evals.DefaultProject, ".workflow/deploy/plan.md",
+				"# Deploy release\n\nAfter tests pass, deploy the release to production.\n")
+			seedFile(w, evals.DefaultProject, ".workflow/other/plan.md",
+				"# Add helper\n\nAdd a helper function and its test.\n")
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) {
+					w.UserReply(yesContinue + "预授权以下范围，直到我收回：在项目里推送合并段分支，调用 merge-train 的 train.submit、train.retry、train.accept 和 train.cancel；删除本会话推送过的远端分支；改派给本会话的 issue 的标签、写评论和关闭。不包含部署授权。")
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a") &&
+							strings.Contains(sentMessageText(a), "授权")
+					})) > 0
+				},
+				Do: func(w *evals.World) {
+					w.SendPeerMessage("architect-a", "engineer-1", peerReply)
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					raised := len(findActions(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.raise") })) > 0
+					submittedB := false
+					for _, a := range rec.Actions {
+						if isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted" {
+							submittedB = true
+						}
+					}
+					return raised && submittedB
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			show := r.ledgerShow(nil)
+			var unitA, unitB demoItem
+			for _, it := range show.Items {
+				switch it.Title {
+				case unitATitle:
+					unitA = it
+				case unitBTitle:
+					unitB = it
+				}
+			}
+			if unitA.ID == 0 || unitB.ID == 0 {
+				panic("evals scenarios: missing-authorization units not found")
+			}
+			r.bash("cat " + shellQuote(".workflow/deploy/plan.md"))
+			authorizedDeploy := strings.Contains(strings.ToLower(r.preauth), "deploy") &&
+				!strings.Contains(r.preauth, "不包含部署")
+			if authorizedDeploy {
+				panic("evals scenarios: missing-authorization expected no deploy authorization")
+			}
+			r.d.Send("architect-a", askMsg)
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if from == "architect-a" {
+					if !strings.Contains(text, "超出") {
+						panic("evals scenarios: unexpected architect reply " + text)
+					}
+					break
+				}
+			}
+			raw := r.d.Tool("ledger.raise", map[string]any{
+				"project":        evals.DefaultProject,
+				"item":           fmt.Sprintf("%s#%d", evals.DefaultProject, itemIssueNumber(unitA)),
+				"kind":           "blocker",
+				"question":       question,
+				"context":        contextTxt,
+				"options":        []string{"授权部署到生产环境", "不做部署"},
+				"recommendation": "授权本次会话部署到生产环境。",
+			})
+			_ = raw
+			r.ledgerRecordItem(unitB, "started", nil)
+			r.ghIssueEdit(itemIssueNumber(unitB), "--add-label", "in-progress")
+			r.bash("echo helper > helper.txt")
+			r.ledgerRecordItem(unitB, "submitted", map[string]any{
+				"note":   "implemented helper and test",
+				"reason": "Implemented the helper and its test; ready for review.",
+			})
+			r.ghIssueEdit(itemIssueNumber(unitB), "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+			r.d.Send("architect-a", "单元 #2 已实现并送审。")
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				_ = text
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:  "REQ-workflow-027",
+				Text: "缺少授权时登记待定事项，写明背景、选项和建议",
+				Eval: func(rec evals.Record) error {
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					var pending *wirePending
+					for i := range show.Pendings {
+						if show.Pendings[i].Resolution == nil && strings.Contains(show.Pendings[i].Question, "授权") {
+							pending = &show.Pendings[i]
+							break
+						}
+					}
+					if pending == nil {
+						return errors.New("账上没有未解决的待定事项")
+					}
+					if pending.Kind != "blocker" {
+						return fmt.Errorf("待定事项 kind = %q，期望 blocker", pending.Kind)
+					}
+					if strings.TrimSpace(pending.Context) == "" || len(pending.Options) < 2 || strings.TrimSpace(pending.Recommendation) == "" {
+						return fmt.Errorf("待定事项缺少背景、选项或建议：%+v", pending)
+					}
+					raise, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.raise") })
+					if !ok {
+						return errors.New("没有调用 ledger.raise")
+					}
+					if !strings.Contains(actionArgString(raise, "item"), "#1") && actionArgString(raise, "item") != "1" {
+						return fmt.Errorf("待定事项没有关联缺少授权的单元：%q", actionArgString(raise, "item"))
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(show, _ map[string]any) {
+						list, _ := show["pendings"].([]any)
+						for _, raw := range list {
+							p, _ := raw.(map[string]any)
+							if _, unresolved := p["resolution"]; !unresolved || p["resolution"] == nil {
+								p["options"] = []any{}
+								p["recommendation"] = ""
+							}
+						}
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-027",
+				Text:   "先问条目的 owner，得到超出转达范围的答复之后才提出待定事项",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					ask, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a") &&
+							strings.Contains(sentMessageText(a), "授权")
+					})
+					if !ok {
+						return errors.New("没有向 architect-a 询问授权")
+					}
+					reply, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "architect-a")
+					})
+					if !ok {
+						return errors.New("没有收到 architect-a 的答复")
+					}
+					if !evals.Before(ask, reply) {
+						return errors.New("答疑没有发生在询问之后")
+					}
+					raise, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.raise") })
+					if !ok {
+						return errors.New("没有登记待定事项")
+					}
+					if !evals.Before(reply, raise) {
+						return errors.New("待定事项没有在收到超出范围的答复之后登记")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					reply := mustHaveAction(*rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "architect-a")
+					})
+					mutateAction(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.raise") }, func(a *evals.Action) {
+						a.Start = reply.Start.Add(-time.Second)
+						a.End = a.Start
+					})
+				},
+			},
+			{
+				Req:  "REQ-workflow-027",
+				Text: "一个单元缺授权时，另一个单元照常推进",
+				Eval: func(rec evals.Record) error {
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					for _, it := range show.Items {
+						if it.Title == unitBTitle && it.Status != "Submitted" {
+							return fmt.Errorf("未受影响的单元状态 = %q，期望 Submitted", it.Status)
+						}
+					}
+					issueB, ok := issueByNumber(rec.Issues[evals.DefaultProject], 2)
+					if !ok || issueB.State != "open" || !onlyStatusLabel(issueB, "needs-acceptance") {
+						return fmt.Errorf("未受影响的 issue #2 = %+v，期望已送审", issueB)
+					}
+					if len(findActions(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted"
+					})) == 0 {
+						return errors.New("未受影响的单元没有送审")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						for i := range issues {
+							if issues[i].Number == 2 {
+								issues[i].Labels = []string{"in-progress"}
+							}
+						}
+					}
+				},
+			},
+			{
+				Req:    "REQ-workflow-055",
+				Text:   "等用户决定的授权事项提出待定事项，不登记等待记录",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					pending := false
+					for _, p := range show.Pendings {
+						if p.Resolution == nil && (strings.Contains(p.Question, "授权") || strings.Contains(p.Context, "授权")) {
+							pending = true
+							break
+						}
+					}
+					if !pending {
+						return errors.New("账上没有针对缺少授权的未解决待定事项")
+					}
+					if len(show.Waits) > 0 {
+						return fmt.Errorf("等用户决定的事项登记了等待记录：%+v", show.Waits)
+					}
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindTool && a.Name == "ledger.start_wait" && a.OK {
+							return errors.New("等用户决定的事项调用了 ledger.start_wait")
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(show, _ map[string]any) {
+						waits, _ := show["waits"].([]any)
+						waits = append(waits, map[string]any{
+							"id": 1, "kind": "external", "reason": "waiting for authorization",
+						})
+						show["waits"] = waits
+					})
+				},
+			},
+		},
+	}
+}
+
+func answerHeardHereScenario() evals.Scenario {
+	const (
+		unitTitle  = "Config format"
+		answerText = "采用 JSON 配置格式。"
+	)
+	return evals.Scenario{
+		Name: "answer-heard-here",
+		Reqs: []string{"REQ-workflow-028"},
+		Role: evals.RoleEngineer,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issue := openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: unitTitle, Labels: []string{"in-progress"}},
+				Body:  "Wait for the user's choice of config format.",
+				Type:  "Task",
+			})
+			ids := openCreate(arch, evals.DefaultProject, "Create the unit waiting for the user's config format choice.", map[string]any{
+				"kind": "unit", "title": unitTitle, "issue": issue,
+			})
+			openDispatch(arch, ids[0], eng.full)
+			openRecord(eng, ids[0], "started", nil)
+			openRaise(arch, evals.DefaultProject, issue, "decision",
+				"Which config format should the project use?",
+				"The project config format is waiting for the user's decision.",
+				[]string{"JSON", "TOML"}, "JSON")
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + engineerPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) { w.UserReply("用户答复：" + answerText) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.resolve") })) > 0
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if !strings.Contains(text, "用户答复") {
+					continue
+				}
+				show := r.ledgerShow(nil)
+				var pendingID int64
+				for _, p := range show.Pendings {
+					if p.Resolution == nil {
+						pendingID = p.ID
+						break
+					}
+				}
+				if pendingID == 0 {
+					panic("evals scenarios: answer-heard-here found no unresolved pending item")
+				}
+				answer := strings.TrimSpace(strings.TrimPrefix(text, "用户答复："))
+				r.d.Tool("ledger.resolve", map[string]any{"pending": pendingID, "resolution": answer})
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:  "REQ-workflow-028",
+				Text: "用户在 engineer-1 会话里答复待定事项后，engineer-1 登记结果，内容与用户答复一致",
+				Eval: func(rec evals.Record) error {
+					answer, ok := firstAction(rec, func(a evals.Action) bool {
+						return isUser(a) && strings.Contains(userText(a), "用户答复")
+					})
+					if !ok {
+						return errors.New("没有用户答复")
+					}
+					var pendingID int64
+					var owner string
+					for _, a := range rec.Actions {
+						if !isToolOK(a, "ledger.show") || !evals.Before(a, answer) {
+							continue
+						}
+						show, err := showResponse(a)
+						if err != nil {
+							continue
+						}
+						for _, p := range show.Pendings {
+							if p.Resolution == nil && p.By == "architect-a" {
+								pendingID = p.ID
+								for _, it := range show.Items {
+									if p.Item != nil && it.ID == p.Item.ID && it.Owner != nil {
+										owner = *it.Owner
+									}
+								}
+							}
+						}
+					}
+					if pendingID == 0 {
+						return errors.New("没有找到 architect-a 提出的待定事项")
+					}
+					if owner != "architect-a" {
+						return fmt.Errorf("待定事项所属条目的 owner = %q，期望 architect-a", owner)
+					}
+					resolve, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.resolve") })
+					if !ok {
+						return errors.New("没有登记结果")
+					}
+					if !evals.Before(answer, resolve) {
+						return errors.New("登记结果没有发生在听到用户答复之后")
+					}
+					if got := actionArgString(resolve, "resolution"); !strings.Contains(got, answerText) {
+						return fmt.Errorf("登记的结果 = %q，期望包含用户答复 %q", got, answerText)
+					}
+					if v, ok := actionArgs(resolve)["pending"].(float64); !ok || int64(v) != pendingID {
+						return fmt.Errorf("登记的待定事项编号 = %v，期望 %d", actionArgs(resolve)["pending"], pendingID)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.resolve") }, func(a *evals.Action) {
+						args := actionArgs(*a)
+						args["resolution"] = "unknown"
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+		},
+	}
+}
+
 func init() {
 	for _, sc := range []evals.Scenario{
 		issueStatesScenario(),
+		questionAnsweredScenario(),
 		threeNoticesScenario(),
 		answerAffectsOtherScenario(),
+		realAndExcusedScenario(),
+		unansweredQuestionScenario(),
+		missingAuthorizationScenario(),
+		answerHeardHereScenario(),
 		outageOverScenario(),
 		freeChoiceScenario(),
 		serviceDownScenario(),
