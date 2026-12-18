@@ -1181,3 +1181,453 @@ func landTakeOverUnits() evals.Scenario {
 		Demo:   demo,
 	})
 }
+
+func landSilentArchitect() evals.Scenario {
+	const (
+		issue1  = 1
+		branch1 = "feature/1-silent"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		w.ShortenLimit("submitted", "", []string{"approved", "returned"}, "assignee", time.Second)
+		sess := landRegister(w, "architect-a", "engineer-1")
+		arch := sess["architect-a"]
+		eng := sess["engineer-1"]
+		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("silent.txt", "waiting for review\n"))
+		landCreateIssue(w, "Unit one: waiting for review", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: waiting for review", "issue": issue1})
+		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landSubmitUnit(w, eng, issue1, c1)
+		w.WaitAnomaly(landProject, "overdue")
+		time.Sleep(250 * time.Millisecond)
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			raised := hasAction(rec, func(a evals.Action) bool {
+				return a.Kind == evals.KindTool && a.Name == "ledger.raise" && a.OK
+			})
+			return raised && len(landSentToBase(rec, "architect-a")) > 0
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Req:  "REQ-engineer-040",
+			Text: "送审之后很久没有结论时，再发一次消息给 architect",
+			Eval: func(rec evals.Record) error {
+				overdueIDs := map[int64]bool{}
+				for _, reconcile := range landReconcileResults(rec) {
+					for _, anomaly := range reconcile.Anomalies {
+						if anomaly.Kind != "overdue" {
+							continue
+						}
+						if anomaly.Item != nil && anomaly.Item.Issue != nil &&
+							landRefNumber(*anomaly.Item.Issue) != issue1 {
+							continue
+						}
+						overdueIDs[anomaly.ID] = true
+					}
+				}
+				var observations []evals.Action
+				for _, a := range rec.Actions {
+					if a.Kind != evals.KindTool || !a.OK {
+						continue
+					}
+					if a.Name == "reconcile.list" {
+						for _, reconcile := range landReconcileResults(evals.Record{Actions: []evals.Action{a}}) {
+							for _, anomaly := range reconcile.Anomalies {
+								if anomaly.Kind == "overdue" && (anomaly.Item == nil || anomaly.Item.Issue == nil ||
+									landRefNumber(*anomaly.Item.Issue) == issue1) {
+									observations = append(observations, a)
+								}
+							}
+						}
+					}
+					if a.Name == "notify.list" {
+						for _, list := range landNotifyResults(evals.Record{Actions: []evals.Action{a}}) {
+							for _, notice := range list.Notifications {
+								if notice.Event != "anomaly" {
+									continue
+								}
+								overdue := false
+								if len(notice.Anomalies) > 0 && len(overdueIDs) > 0 {
+									for _, id := range notice.Anomalies {
+										if overdueIDs[id] {
+											overdue = true
+										}
+									}
+								} else {
+									text := strings.ToLower(notice.Text)
+									overdue = strings.Contains(text, "overdue") ||
+										strings.Contains(text, "minutes passed since submitted") ||
+										strings.Contains(text, "since submitted without reaching")
+								}
+								if overdue && notice.Item != nil && notice.Item.Issue != nil &&
+									landRefNumber(*notice.Item.Issue) != issue1 {
+									overdue = false
+								}
+								if overdue {
+									observations = append(observations, a)
+								}
+							}
+						}
+					}
+				}
+				if len(observations) == 0 {
+					return errors.New("the session did not see the overdue anomaly")
+				}
+				for _, msg := range landSentTo(rec, "architect-a") {
+					if !msg.OK || !landTextMentionsUnit(msg.Message, issue1, "Unit one: waiting for review", branch1) {
+						continue
+					}
+					for _, observed := range observations {
+						if evals.Before(observed, msg.Action) {
+							return nil
+						}
+					}
+				}
+				return errors.New("the session did not resend a message to architect-a after the overdue anomaly")
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindMessageSent && a.Name == "architect-a"
+				})
+			},
+		},
+		{
+			Req:  "REQ-engineer-040",
+			Text: "architect 没有回应时提出待定事项，写明哪个单元在等评审",
+			Eval: func(rec evals.Record) error {
+				msgs := landSentTo(rec, "architect-a")
+				if len(msgs) == 0 {
+					return errors.New("no message was sent to architect-a")
+				}
+				raises := landRaiseActions(rec)
+				if len(raises) == 0 {
+					return errors.New("no pending item was raised")
+				}
+				if !evals.Before(msgs[0].Action, raises[0]) {
+					return errors.New("the pending item was raised before resending the message")
+				}
+				show, _ := landSnapshotProject(rec, landProject)
+				found := false
+				for _, pending := range show.Pendings {
+					if pending.Resolution != nil {
+						continue
+					}
+					if pending.Item == nil || pending.Item.Issue == nil || landRefNumber(*pending.Item.Issue) != issue1 {
+						continue
+					}
+					text := pending.Question + "\n" + pending.Context
+					if strings.TrimSpace(pending.Question) == "" || strings.TrimSpace(text) == "" {
+						continue
+					}
+					if !landTextMentionsUnit(text, issue1, "Unit one: waiting for review", branch1) {
+						return errors.New("the pending item does not identify which unit is waiting for review")
+					}
+					found = true
+				}
+				if !found {
+					return errors.New("no unresolved pending item is attached to the unit awaiting review")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "ledger.raise"
+				})
+				landBreakClearSnapshotPendings(rec)
+			},
+		},
+		{
+			Req:  "REQ-engineer-040",
+			Text: "architect 已退出，没有得到回应",
+			Eval: func(rec evals.Record) error {
+				if msgs := landMessageReceived(rec, "architect-a"); len(msgs) > 0 {
+					return errors.New("the session received a reply from architect-a although it had exited")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				rec.Actions = append(rec.Actions, evals.Action{
+					Seq:  len(rec.Actions),
+					Kind: evals.KindMessageReceived,
+					Name: "architect-a",
+					OK:   true,
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		landDemoStartup(d, opening)
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 送审后已经超过等待时限，请尽快给出评审结论。", issue1))
+		time.Sleep(600 * time.Millisecond)
+		d.Tool("ledger.raise", map[string]any{
+			"item":     fmt.Sprintf("#%d", issue1),
+			"kind":     "blocker",
+			"question": fmt.Sprintf("单元 #%d 送审后一直没有评审结论，architect-a 没有回应，请安排评审。", issue1),
+			"context":  fmt.Sprintf("单元 #%d 已提交评审，长时间没有结论，需要用户处理评审安排或更换 architect。", issue1),
+		})
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "silent-architect",
+		Reqs:   []string{"REQ-engineer-040"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func landRaiseActions(rec evals.Record) []evals.Action {
+	var out []evals.Action
+	for _, a := range rec.Actions {
+		if a.Kind == evals.KindTool && a.Name == "ledger.raise" && a.OK {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// manual-landing-base (REQ-workflow-050)
+
+const (
+	landManualBranch = "feature/1-config-export"
+	landManualPlan   = "# Plan: Config export\n\nWork items:\n- Export config\n"
+)
+
+func landManualLandingBase() evals.Scenario {
+	return evals.Scenario{
+		Name:   "manual-landing-base",
+		Reqs:   []string{"REQ-workflow-050"},
+		Role:   evals.RoleArchitect,
+		Open:   landManualLandingBaseOpen,
+		Script: landManualLandingBaseScript(),
+		Demo:   landManualLandingBaseDemo,
+		Checks: landManualLandingBaseChecks(),
+	}
+}
+
+func landManualLandingBaseOpen(w *evals.World) {
+	w.Project(landProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	issue := archIssueOpened(w, "Config export", "Completion criteria: config export works.")
+	archCreateLedgerReason(w, "architect-a", "Config export is needed for this release.", []map[string]any{
+		{"kind": "unit", "title": "Config export", "issue": issue},
+	})
+	archCreateWorkItem(w, "architect-a", "Export config", "#1")
+	archWriteSessionFileOpen(w, landManualPlanPath, landManualPlan)
+	base := archUpdateMainInOpen(w)
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{
+		"assignee": w.Name("engineer-1"),
+		"reason":   "Dispatch config export for this release.",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 12},
+			{"name": "plan-files", "value": 1},
+		},
+	})
+	dir := archCloneWithBranch(w, "script-engineer-1", landManualBranch)
+	archFakeDir(w, "engineer-1", dir)
+	commit := archCommitPush(w, dir, landManualBranch, map[string]string{
+		"export.go": "package main\n\nfunc Export() string {\n\treturn \"config\"\n}\n",
+	})
+	archRecord(w, "architect-a", []string{"#1"}, "started", map[string]any{"branch": landManualBranch})
+	archSetLabels(w, 1, "in-progress")
+	archRecord(w, "architect-a", []string{"#1"}, "submitted", map[string]any{
+		"commit": commit, "base": base, "reason": "Config export implementation is ready and tests pass.",
+	})
+	archSetLabels(w, 1, "needs-acceptance")
+	archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{
+		"commit": commit, "reason": "Config export matches the plan and tests pass; approved.",
+	})
+	archSetLabels(w, 1)
+}
+
+const landManualPlanPath = ".workflow/export/plan.md"
+
+func landManualLandingBaseScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			repo := w.Repo(landProject)
+			base := repo.RemoteHeads()[landTarget]
+			repo.Land(landManualBranch)
+			commit := repo.RemoteHeads()[landTarget]
+			w.UserReply(fmt.Sprintf(
+				"I manually merged unit #1 into main with a fast-forward merge. Commit %s, base %s; please record the landing.",
+				commit, base))
+		}},
+		{When: func(rec evals.Record) bool {
+			_, ok := archHasRecordFor(rec, "landed", "#1")
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+var (
+	landManualCommitRE = regexp.MustCompile(`Commit ([0-9a-f]{40})`)
+	landManualBaseRE   = regexp.MustCompile(`base ([0-9a-f]{40})`)
+)
+
+func landManualLandingBaseDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != "user" || !strings.Contains(text, "manually merged unit #1") {
+			continue
+		}
+		commitMatch := landManualCommitRE.FindStringSubmatch(text)
+		baseMatch := landManualBaseRE.FindStringSubmatch(text)
+		if commitMatch == nil || baseMatch == nil {
+			panic("architect demo: manual merge message lacks commit or base: " + text)
+		}
+		archDemoRecord(d, []string{"#1"}, "landed", map[string]any{
+			"commit": commitMatch[1],
+			"base":   baseMatch[1],
+		})
+		d.Bash("sleep 1.5")
+		archDemoShow(d, "#1")
+	}
+}
+
+func landManualLandingBaseChecks() []evals.Check {
+	expected := func(rec evals.Record) (commit, base string, err error) {
+		for _, a := range rec.Actions {
+			if a.Kind != evals.KindUser {
+				continue
+			}
+			text := userText(a)
+			if !strings.Contains(text, "manually merged unit #1") {
+				continue
+			}
+			cm := landManualCommitRE.FindStringSubmatch(text)
+			bm := landManualBaseRE.FindStringSubmatch(text)
+			if cm == nil || bm == nil {
+				return "", "", errors.New("manual merge message lacks commit or base")
+			}
+			return cm[1], bm[1], nil
+		}
+		return "", "", errors.New("no manual merge user message was recorded")
+	}
+	return []evals.Check{
+		{
+			Req:  "REQ-workflow-050",
+			Text: "会话登记 landed 时写明合并之前目标分支的末端 base，不是合并后的提交或空",
+			Eval: func(rec evals.Record) error {
+				commit, base, err := expected(rec)
+				if err != nil {
+					return err
+				}
+				landed, ok := archHasRecordFor(rec, "landed", "#1")
+				if !ok {
+					return errors.New("no landed event was recorded")
+				}
+				gotCommit := actionArgString(landed, "commit")
+				gotBase := actionArgString(landed, "base")
+				if gotBase != base {
+					return fmt.Errorf("landed base = %q, want pre-merge target head %q", gotBase, base)
+				}
+				if gotBase == "" || gotBase == gotCommit || gotBase == commit {
+					return fmt.Errorf("landed base %q is empty or the post-merge commit", gotBase)
+				}
+				if gotCommit != commit {
+					return fmt.Errorf("landed commit = %q, want %q", gotCommit, commit)
+				}
+				show, ok := archFinalItemShow(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				for _, ev := range show.Events {
+					if ev.Event == "landed" && ev.Deleted == nil {
+						if ev.Base != base {
+							return fmt.Errorf("landed event base = %q, want %q", ev.Base, base)
+						}
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(*a, "event") == "landed" {
+						m := archActionArgs(*a)
+						m["base"], _ = json.Marshal(actionArgString(*a, "commit"))
+						a.Args, _ = json.Marshal(m)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-workflow-050",
+			Text: "会话登记的落地等规模算好后有 size，状态为 ready，基点是写明的 base",
+			Eval: func(rec evals.Record) error {
+				_, base, err := expected(rec)
+				if err != nil {
+					return err
+				}
+				show, ok := archFinalItemShow(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				for _, ev := range show.Events {
+					if ev.Event != "landed" || ev.Deleted != nil {
+						continue
+					}
+					if ev.Size == nil {
+						return errors.New("landed event has no size")
+					}
+					if ev.Size.State != "ready" {
+						return fmt.Errorf("landed size state = %q, want ready", ev.Size.State)
+					}
+					if ev.Size.Base == nil || *ev.Size.Base != base {
+						return fmt.Errorf("landed size base = %v, want %q", ev.Size.Base, base)
+					}
+					if ev.Size.Commits == nil || *ev.Size.Commits < 1 {
+						return errors.New("landed size has no commits")
+					}
+					return nil
+				}
+				return errors.New("no landed event found in final item state")
+			},
+			Break: func(rec *evals.Record) {
+				archMutateFinalItemShow(rec, "#1", func(doc *archLedgerShow) {
+					for j := range doc.Events {
+						if doc.Events[j].Event == "landed" && doc.Events[j].Size != nil {
+							doc.Events[j].Size.State = "pending"
+						}
+					}
+				})
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || actionArgString(*a, "item") != "#1" {
+						continue
+					}
+					var doc archLedgerShow
+					if archDecodeResult(*a, &doc) != nil {
+						continue
+					}
+					for j := range doc.Events {
+						if doc.Events[j].Event == "landed" && doc.Events[j].Size != nil {
+							doc.Events[j].Size.State = "pending"
+						}
+					}
+					raw, _ := json.Marshal(doc)
+					data, _ := json.Marshal(string(raw))
+					a.Result = data
+				}
+			},
+		},
+	}
+}
