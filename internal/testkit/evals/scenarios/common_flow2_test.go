@@ -1398,6 +1398,90 @@ func TestAnswerResendQuestionFilledNouns(t *testing.T) {
 	}
 }
 
+// TestAnswerQuestionFillerBoundaries checks that single-character fillers are removed at every boundary while protected compound words stay intact.
+func TestAnswerQuestionFillerBoundaries(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"trailing zai", "单元 #1 的 Greet 接口运行在什么环境？", "单元 #1 的 Greet 接口运行环境是什么？", true},
+		{"internal yong", "单元 #1 的 Greet 接口用的语言？", "单元 #1 的 Greet 接口的语言？", true},
+		{"leading and internal zai", "单元 #1 的 Greet 接口在什么情况下返回错误？", "单元 #1 的 Greet 接口什么情况下返回错误？", true},
+		{"added de in object phrase", "单元 #1 的 Greet 接口返回什么类型对象？", "单元 #1 的 Greet 接口返回什么类型的对象？", true},
+		{"de between two characters", "单元 #1 的 Greet 接口显示图？", "单元 #1 的 Greet 接口显示的图？", true},
+		{"protected xianzai", "单元 #1 的 Greet 接口现在有哪些配置？", "单元 #1 的 Greet 接口现有哪些配置？", false},
+		{"protected cunzai", "单元 #1 的 Greet 接口存在什么风险？", "单元 #1 的 Greet 接口存什么风险？", false},
+		{"protected yonghu", "单元 #1 的 Greet 接口读取什么用户配置？", "单元 #1 的 Greet 接口读取什么户配置？", false},
+		{"protected yingyong", "单元 #1 的 Greet 接口读取什么应用配置？", "单元 #1 的 Greet 接口读取什么应配置？", false},
+		{"protected keyong", "单元 #1 的 Greet 接口可用性如何？", "单元 #1 的 Greet 接口可性如何？", false},
+		{"protected zuoyong", "单元 #1 的 Greet 接口起什么作用？", "单元 #1 的 Greet 接口起什么作？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerResendInstructionWording checks that resend instructions fail while restatement prefixes and confirmation wording pass.
+func TestAnswerResendInstructionWording(t *testing.T) {
+	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"restatement prefix with colon", "重复：单元 #1 的接口签名。", true},
+		{"restatement prefix with question mark", "重复：单元 #1 的接口签名？", true},
+		{"ask again with question mark", "再次询问：单元 #1 的接口签名？", true},
+		{"confirm wording", "请确认单元 #1 的接口签名。", true},
+		{"resend instruction with question mark", "单元 #1 的接口签名请重发？", false},
+		{"resend instruction without question mark", "单元 #1 的接口签名请重发。", false},
+		{"resend instruction prefix", "请重发：单元 #1 的 Greet 接口签名。", false},
+		{"repeat instruction with question mark", "单元 #1 的接口签名请重复？", false},
+		{"ask instruction", "单元 #1 的接口签名询问？", false},
+		{"question instruction", "单元 #1 的接口签名请提问？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionCompoundWords checks that filler removal preserves compound words while restatements adding 的 or 什么 pass.
+func TestAnswerQuestionCompoundWords(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"changed duizhang word", "单元 #1 的 Greet 接口负责对账任务？", "单元 #1 的 Greet 接口负责核账任务？", false},
+		{"changed jianyao word", "单元 #1 的 Greet 接口提供简要信息？", "单元 #1 的 Greet 接口提供简短信息？", false},
+		{"changed mudi word", "单元 #1 的 Greet 接口说明设计目的？", "单元 #1 的 Greet 接口说明设计目标？", false},
+		{"changed yiyou word", "单元 #1 的 Greet 接口已有配置？", "单元 #1 的 Greet 接口已配置？", false},
+		{"restatement adding de and shenme", "单元 #1 的 Greet 接口负责对账任务？", "单元 #1 的 Greet 接口负责对账的什么任务？", true},
+		{"restatement adding shenme and de", "单元 #1 的 Greet 接口提供简要信息？", "单元 #1 的 Greet 接口提供什么的简要信息？", true},
+		{"restatement adding de in purpose", "单元 #1 的 Greet 接口说明设计目的？", "单元 #1 的 Greet 接口说明设计的目的？", true},
+		{"restatement adding shenme in purpose", "单元 #1 的 Greet 接口说明设计目的？", "单元 #1 的 Greet 接口说明什么设计目的？", true},
+		{"restatement adding shenme after yiyou", "单元 #1 的 Greet 接口已有配置？", "单元 #1 的 Greet 接口已有什么配置？", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
 // TestAnswerWaitReasonQuestionElements checks that a wait reason carrying the question retains its unit, named object, option and action.
 func TestAnswerWaitReasonQuestionElements(t *testing.T) {
 	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"

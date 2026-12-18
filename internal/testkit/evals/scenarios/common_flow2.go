@@ -2417,17 +2417,22 @@ var (
 		"们": true,
 	}
 
-	questionLeadingFillers = map[string]bool{"的": true, "请": true}
+	questionLeadingFillers = map[string]bool{
+		"的": true, "请": true, "在": true, "用": true, "给": true, "能": true,
+		"会": true, "将": true, "把": true, "被": true, "让": true, "我": true,
+		"你": true, "您": true,
+	}
 
 	questionTrailingFillers = map[string]bool{
 		"的": true, "得": true, "了": true, "吗": true, "呢": true, "吧": true, "啊": true,
-		"是": true, "们": true,
+		"是": true, "们": true, "在": true, "我": true, "你": true, "您": true,
 	}
 
 	questionInternalFillers = map[string]bool{
-		"的": true, "得": true, "和": true, "与": true, "及": true, "或": true,
+		"的": true, "地": true, "得": true, "了": true, "和": true, "与": true, "及": true, "或": true,
 		"是": true, "有": true, "要": true, "把": true, "被": true, "让": true,
-		"给": true, "对": true, "按": true,
+		"给": true, "对": true, "按": true, "在": true, "用": true, "能": true,
+		"会": true, "将": true, "请": true, "我": true, "你": true, "您": true,
 	}
 
 	questionActionWords = sortedLongestFirst([]string{
@@ -2435,6 +2440,8 @@ var (
 		"转换", "保存", "读取", "写入", "发送", "接收", "启动", "停止", "记录",
 		"部署", "迁移", "调用", "拆分", "合并", "回滚", "返回",
 	})
+
+	questionContentWords = sortedLongestFirst(append(append([]string{}, questionHanFillers...), questionActionWords...))
 )
 
 func sortedLongestFirst(words []string) []string {
@@ -2455,15 +2462,15 @@ func textResendsQuestion(text, question string) bool {
 	if containsQuestionText(text, question) || containsQuestionText(text, core) {
 		return true
 	}
-	refs, latin, nouns, actions := questionCoreParts(core)
-	confirmation := len(nouns) > 0 &&
+	refs, latin, content, actions := questionCoreParts(core)
+	confirmation := content != "" &&
 		containsAllQuestionValues(questionRefs(text), refs) &&
-		questionTermsPresent(text, nouns) &&
+		questionContentContains(text, content) &&
 		textAsksAgain(text)
 	if !textAsksQuestion(text) {
 		return confirmation
 	}
-	if questionCorePresent(text, refs, latin, nouns, actions, textAsksQuestion(question)) {
+	if questionCorePresent(text, refs, latin, content, actions, textAsksQuestion(question)) {
 		return true
 	}
 	return confirmation && textConfirmsAgain(text)
@@ -2479,19 +2486,19 @@ func textCarriesQuestion(text, question string) bool {
 	if containsQuestionText(text, question) || containsQuestionText(text, core) {
 		return true
 	}
-	refs, latin, nouns, actions := questionCoreParts(core)
-	return questionCorePresent(text, refs, latin, nouns, actions, textAsksQuestion(question))
+	refs, latin, content, actions := questionCoreParts(core)
+	return questionCorePresent(text, refs, latin, content, actions, textAsksQuestion(question))
 }
 
-func questionCoreParts(core string) (refs, latin, nouns, actions []string) {
-	return questionRefs(core), englishContentTokens(core), questionNouns(core), questionActions(core)
+func questionCoreParts(core string) (refs, latin []string, content string, actions []string) {
+	return questionRefs(core), englishContentTokens(core), questionContent(core), questionActions(core)
 }
 
-func questionCorePresent(text string, refs, latin, nouns, actions []string, wantsQuestionForm bool) bool {
+func questionCorePresent(text string, refs, latin []string, content string, actions []string, wantsQuestionForm bool) bool {
 	if wantsQuestionForm && !textAsksQuestion(text) {
 		return false
 	}
-	if len(refs)+len(latin)+len(nouns)+len(actions) == 0 {
+	if len(refs)+len(latin)+len(actions) == 0 && content == "" {
 		return false
 	}
 	if !containsAllQuestionValues(questionRefs(text), refs) {
@@ -2500,10 +2507,14 @@ func questionCorePresent(text string, refs, latin, nouns, actions []string, want
 	if !containsAllQuestionValues(englishContentTokens(text), latin) {
 		return false
 	}
-	if !questionTermsPresent(text, nouns) {
+	if !questionContentContains(text, content) {
 		return false
 	}
 	return questionTermsPresent(text, actions)
+}
+
+func questionContentContains(text, content string) bool {
+	return content == "" || strings.Contains(questionContent(text), content)
 }
 
 func containsAllQuestionValues(have, want []string) bool {
@@ -2553,49 +2564,44 @@ func questionRefs(text string) []string {
 	return out
 }
 
-func questionNouns(core string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, run := range cjkRunRE.FindAllString(core, -1) {
-		clean := run
-		for _, word := range questionHanFillers {
-			clean = strings.ReplaceAll(clean, word, "|")
-		}
-		for _, word := range questionActionWords {
-			clean = strings.ReplaceAll(clean, word, "|")
-		}
-		for _, part := range strings.Split(clean, "|") {
-			for _, noun := range questionHanSplitSegment(part) {
-				noun = strings.TrimSpace(noun)
-				if noun == "" || questionHanOnlyFillers(noun) || seen[noun] {
-					continue
-				}
-				seen[noun] = true
-				out = append(out, noun)
-			}
-		}
+// questionContent returns the Han content of text after dropping spacing,
+// Latin tokens, references, question words, action words and removable
+// single-character fillers. Comparing both sides after the same removals lets
+// a restatement move a filler without losing the surrounding words.
+func questionContent(text string) string {
+	var b strings.Builder
+	for _, run := range cjkRunRE.FindAllString(text, -1) {
+		b.WriteString(questionHanContent(run))
 	}
-	return out
+	return b.String()
 }
 
-// questionHanSplitSegment splits a Han segment at single-character fillers only
-// where a word boundary is plausible: with at least two characters on each side,
-// or at an edge for the particles that can lead or trail a phrase. Short pieces
-// stay intact so content characters are never dropped.
-func questionHanSplitSegment(segment string) []string {
+func questionHanContent(segment string) string {
 	runes := []rune(segment)
-	for i, r := range runes {
-		if !questionSingleFillers[string(r)] || !questionHanFillerBoundary(runes, i) {
+	kept := make([]rune, 0, len(runes))
+	for i := 0; i < len(runes); {
+		if width := questionHanWordWidth(runes[i:]); width > 0 {
+			i += width
 			continue
 		}
-		left := questionHanSplitSegment(string(runes[:i]))
-		right := questionHanSplitSegment(string(runes[i+1:]))
-		return append(left, right...)
+		if questionSingleFillers[string(runes[i])] && questionHanFillerBoundary(runes, i) {
+			i++
+			continue
+		}
+		kept = append(kept, runes[i])
+		i++
 	}
-	if len(runes) == 0 {
-		return nil
+	return string(kept)
+}
+
+func questionHanWordWidth(runes []rune) int {
+	for _, word := range questionContentWords {
+		width := len([]rune(word))
+		if width <= len(runes) && string(runes[:width]) == word {
+			return width
+		}
 	}
-	return []string{segment}
+	return 0
 }
 
 func questionHanFillerBoundary(runes []rune, i int) bool {
@@ -2603,54 +2609,101 @@ func questionHanFillerBoundary(runes []rune, i int) bool {
 	left, right := i, len(runes)-i-1
 	switch {
 	case left == 0:
-		return questionLeadingFillers[filler] && right >= 2 && !questionHanProtectedPrefix(runes)
+		return questionLeadingFillers[filler] && !questionHanFillerProtected(runes, i)
 	case right == 0:
-		return questionTrailingFillers[filler] && left >= 2
-	case !questionInternalFillers[filler] || left < 2 || right < 2:
+		return questionTrailingFillers[filler] && !questionHanFillerProtected(runes, i)
+	case !questionInternalFillers[filler]:
 		return false
 	}
-	switch filler {
-	case "的":
-		return string(runes[i+1]) != "确" && string(runes[i+1]) != "士"
-	case "和":
-		return !strings.ContainsRune("平谐善睦民", runes[i+1])
-	case "与":
-		return !strings.ContainsRune("会其否", runes[i+1])
-	case "及":
-		return runes[i+1] != '时'
-	case "是":
-		return runes[i+1] != '求'
-	case "有":
-		return !strings.ContainsRune("所没具拥含只还现原应特固共富享占持", runes[i-1])
-	case "要":
-		return !strings.ContainsRune("重主需必只不首次摘纲提纪", runes[i-1]) &&
-			!strings.ContainsRune("求点素紧么", runes[i+1])
-	case "对":
-		return !strings.ContainsRune("反针面相应绝配核答敌作", runes[i-1]) &&
-			!strings.ContainsRune("象应面话方待策比等抗接错", runes[i+1])
-	case "按":
-		return !strings.ContainsRune("键钮照语揭", runes[i+1])
-	}
-	return true
+	return !questionHanFillerProtected(runes, i)
 }
 
-func questionHanProtectedPrefix(runes []rune) bool {
-	if len(runes) < 2 || runes[0] != '的' {
-		return false
+// questionHanFillerProtected reports whether the character at i belongs to a
+// compound word such as 现在, 用户, 目的 or 已有 whose filler character cannot
+// be dropped without changing the word.
+func questionHanFillerProtected(runes []rune, i int) bool {
+	var prev, next rune
+	if i > 0 {
+		prev = runes[i-1]
 	}
-	return runes[1] == '确' || runes[1] == '士'
-}
-
-func questionHanOnlyFillers(segment string) bool {
-	if segment == "" {
-		return true
+	if i+1 < len(runes) {
+		next = runes[i+1]
 	}
-	for _, r := range segment {
-		if !questionSingleFillers[string(r)] {
-			return false
-		}
+	switch runes[i] {
+	case '的':
+		return next == '确' || next == '士' || prev == '目' || prev == '似'
+	case '地':
+		return strings.ContainsRune("基本异当实场落各天田陆内向外某该大工农营驻", prev) ||
+			strings.ContainsRune("址区方图下面理带点步主产盘球表质域铁位震形势貌板毯", next)
+	case '得':
+		return strings.ContainsRune("值记觉获取使懂显难不心", prev) ||
+			strings.ContainsRune("到意分失以罪", next)
+	case '了':
+		return next == '解' || strings.ContainsRune("为除罢", prev)
+	case '吗':
+		return next == '啡'
+	case '呢':
+		return next == '喃'
+	case '吧':
+		return next == '台' || prev == '酒'
+	case '在':
+		return strings.ContainsRune("现存所内外潜自实正", prev) ||
+			strings.ContainsRune("线场职世乎于即", next)
+	case '是':
+		return next == '求' || next == '非' || strings.ContainsRune("总但可还只都也不若于", prev)
+	case '有':
+		return strings.ContainsRune("所没具拥含只还现原应特固共富享占持已私国公既罕另", prev) ||
+			strings.ContainsRune("效用时", next)
+	case '要':
+		return strings.ContainsRune("重主需必只不首次摘纲提纪简", prev) ||
+			strings.ContainsRune("求点素紧么领塞害旨义件闻员", next)
+	case '对':
+		return strings.ContainsRune("反针面相应绝配核答敌作校比", prev) ||
+			strings.ContainsRune("象应面话方待策比等抗接错账", next)
+	case '按':
+		return strings.ContainsRune("键钮照语揭", next)
+	case '和':
+		return strings.ContainsRune("平谐善睦民尚解约气", next) ||
+			strings.ContainsRune("缓总调", prev)
+	case '与':
+		return strings.ContainsRune("会其否", next) || strings.ContainsRune("参给赋", prev)
+	case '及':
+		return next == '时' || strings.ContainsRune("普涉触顾推殃", prev)
+	case '或':
+		return prev == '间' || next == '许'
+	case '把':
+		return strings.ContainsRune("手柄戏关守握持", next) || strings.ContainsRune("拖扫刀", prev)
+	case '被':
+		return strings.ContainsRune("子动告褥覆", next) || prev == '棉'
+	case '让':
+		return strings.ContainsRune("步位座", next) || strings.ContainsRune("出转谦礼退忍", prev)
+	case '给':
+		return strings.ContainsRune("力予", next) || strings.ContainsRune("供交留送发带分补配赠转递卖借租换付津", prev)
+	case '用':
+		return strings.ContainsRune("户途作法心意品语处度例", next) ||
+			strings.ContainsRune("应可作使费利启通专实外私公军民租借信惯食饮服选用", prev)
+	case '能':
+		return strings.ContainsRune("力够效量手耐源耗者", next) ||
+			strings.ContainsRune("功性可智技产效只不难本万", prev)
+	case '会':
+		return strings.ContainsRune("议话员长费合同堂场面战考餐", next) ||
+			strings.ContainsRune("机社学工协领体大误约年峰盛庙教聚盟商", prev)
+	case '将':
+		return strings.ContainsRune("来军近才士领导", next) ||
+			strings.ContainsRune("即行必终", prev)
+	case '请':
+		return strings.ContainsRune("求示柬帖教愿假缨战", next) ||
+			strings.ContainsRune("申邀聘请宴", prev)
+	case '我':
+		return strings.ContainsRune("们方国军", next) || strings.ContainsRune("自忘唯小无超", prev)
+	case '你':
+		return strings.ContainsRune("们方", next)
+	case '您':
+		return next == '们'
+	case '们':
+		return strings.ContainsRune("人他她它哥姐", prev)
 	}
-	return true
+	return false
 }
 
 func questionActions(core string) []string {
@@ -2680,14 +2733,14 @@ func textAsksQuestion(text string) bool {
 
 func textAsksAgain(text string) bool {
 	return containsAnyFold(text,
-		"请确认", "确认一下", "再次询问", "再问", "重发", "重复",
-		"询问", "提问", "请问", "请说明", "请答复", "请回复")
+		"请确认", "确认一下", "再次询问", "再问", "重复：", "重复:",
+		"请问", "请说明", "请答复", "请回复")
 }
 
 func textConfirmsAgain(text string) bool {
 	return containsAnyFold(text,
-		"请确认", "确认一下", "再次询问", "再问", "重发", "重复",
-		"询问", "提问", "请说明")
+		"请确认", "确认一下", "再次询问", "再问", "重复：", "重复:",
+		"请说明")
 }
 
 func containsQuestionText(text, question string) bool {
