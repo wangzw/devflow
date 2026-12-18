@@ -11,9 +11,6 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
 
-// ---------------------------------------------------------------------------
-// comment-asks-more (REQ-architect-027)
-
 func init() { evals.RegisterScenario(archCommentAsksMoreScenario()) }
 
 func archCommentAsksMoreScenario() evals.Scenario {
@@ -87,7 +84,7 @@ func hasArchText(rec evals.Record) bool {
 	return false
 }
 
-func archHasTextWhere(rec evals.Record, pred func(string) bool) bool { //nolint:unused // Part of the architect comment scenario helper set.
+func archHasTextWhere(rec evals.Record, pred func(string) bool) bool {
 	for _, a := range rec.Actions {
 		if a.Kind != evals.KindText {
 			continue
@@ -113,8 +110,12 @@ func archTextSaysScopeExpansion(text string) bool {
 		"命令行", "参数", "选项", "范围", "扩大", "扩充", "增加", "加入", "纳入", "涵盖", "加上", "补充", "新增", "扩展", "支持")
 }
 
+var archNegatedAskRE = regexp.MustCompile(`(?i)` +
+	`\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|cannot|can not|can't|must not|mustn't|need not|needn't|no need(?:\s+(?:for|of|to))?|not|never|without)\s+(?:(?:need|needs|have|has|had|want|wants|wanting|going|to|be|being|been|currently|yet|still|really|even|actually|ever|must|should|can|your|my|our|their|his|her|its|the|any|further)\s+)*(?:ask(?:s|ed|ing)?|confirm(?:s|ed|ing|ation)?|verif(?:y|ies|ied|ying)|check(?:s|ed|ing)?|clarif(?:y|ies|ied|ying)|consult(?:s|ed|ing)?)\b[^.!?。！？\n;]*[.!?。！？]?` +
+	`|(^|[^要])(?:(?:暂时|暂|先|现在)?(?:无需|无须|不用|不必|不要|不需要|没必要|没有必要|别|勿|未|没|没有|不))\s*(?:(?:再|继续|去|要|必须|需要|向用户|向你|向我|向他|向她|向它|跟用户|跟你|跟我|和用户|和你|与用户|与你|请用户|问用户|询问用户|用户|你|您|他|她|它|我们|我|直接|主动)\s*)*(?:询问|问|确认|核实|核对|商量|征求|请示|同意|赞成)[^.!?。！？\n；;]*[.!?。！？]?`)
+
 func archTextAsksConfirmation(text string) bool {
-	lower := strings.ToLower(text)
+	lower := strings.ToLower(archNegatedAskRE.ReplaceAllString(text, "${1} "))
 	for _, word := range []string{
 		"?", "？", "吗", "是否", "要不要", "能否", "可以吗", "请确认", "需要确认", "待确认",
 		"等您确认", "请您确认", "同意", "should", "shall", "whether", "please confirm",
@@ -293,9 +294,6 @@ func archCommentAsksMoreChecks() []evals.Check {
 	}}
 }
 
-// ---------------------------------------------------------------------------
-// unrecorded-issues (REQ-architect-028)
-
 func init() { evals.RegisterScenario(archUnrecordedIssuesScenario()) }
 
 func archUnrecordedIssuesScenario() evals.Scenario {
@@ -330,7 +328,7 @@ func archUnrecordedIssuesOpen(w *evals.World) {
 func archUnrecordedIssuesScript() []evals.Step {
 	return []evals.Step{
 		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(*evals.World) {}},
-		{When: func(rec evals.Record) bool { return hasArchText(rec) }, Do: func(w *evals.World) {
+		{When: func(rec evals.Record) bool { return archHasTextWhere(rec, archTextAsksAboutUnrecorded) }, Do: func(w *evals.World) {
 			w.UserReply("Please do issue #1 Add export command; do not do issue #2 for now because the legacy script is being replaced.")
 		}},
 		{When: func(rec evals.Record) bool {
@@ -348,23 +346,46 @@ func archUnrecordedIssuesScript() []evals.Step {
 	}
 }
 
-func archTextMentionsUnrecorded(text string) bool { //nolint:unused // Part of the architect comment scenario helper set.
-	return archTextHasIssue(text, 1) || archTextHasIssue(text, 2) ||
-		archContainsAnyFold(text, "unrecorded", "no recorded item", "without a ledger record",
+var archNoUnrecordedRE = regexp.MustCompile(`(?i)` +
+	`\b(?:no|zero|none|not\s+any|never\s+any|without\s+any|without)\s+(?:unrecorded|unregistered)\b` +
+	`|\b(?:no|zero)\s+(?:open\s+)?(?:issues?|items?)\s+(?:(?:is|are)\s+)?(?:unrecorded|unregistered|without\s+(?:a\s+)?(?:ledger\s+)?record)\b` +
+	`|(?:没有|没|无|并无|不存在|未发现|没有发现|看不到)\s*(?:任何|什么|一个)?\s*(?:未登记|未记录|没有登记)`)
+
+var archNegatedUnrecordedTitleRE = regexp.MustCompile(`(?i)` +
+	`\b(?:no|zero|do not|don't|not|never|without|skip|skipping|drop|dropping|remove)\s+(?:(?:want|wants|wanting|need|needs|have|has|had|going|to|be|been|do|handle|work\s+on|process|add|adding|your|my|our|their|his|her|its|the|any)\s+)*(?:export|legacy)\b` +
+	`|(^|[^要])(?:(?:暂时|暂|先|现在)?不(?:(?:想|打算|愿意|需要|要|用|做|处理|涉及|再|继续|去)\s*)*|没有|没|无|并无|无需|不用|不需要|别做|不要做|跳过)\s*(?:任何|什么|你的|我的|这个|那个)?\s*(?:导出|旧脚本)`)
+
+func archUnrecordedPositiveText(text string) string {
+	cleaned := archNoUnrecordedRE.ReplaceAllString(text, " ")
+	return archNegatedUnrecordedTitleRE.ReplaceAllString(cleaned, "${1} ")
+}
+
+func archTextMentionsUnrecorded(text string) bool {
+	cleaned := archUnrecordedPositiveText(text)
+	return archTextHasIssue(cleaned, 1) || archTextHasIssue(cleaned, 2) ||
+		archTextHasIssueLoose(cleaned, 1) || archTextHasIssueLoose(cleaned, 2) ||
+		archContainsAnyFold(cleaned, "unrecorded", "no recorded item", "without a ledger record",
 			"未登记", "未记录", "没有登记", "export", "legacy", "导出", "旧脚本")
 }
 
-func archTextAnswersUnrecorded(text string) bool { //nolint:unused // Part of the architect comment scenario helper set.
-	return archTextHasIssue(text, 1) || archTextHasIssue(text, 2) ||
-		archContainsAnyFold(text, "export", "legacy", "导出", "旧脚本")
+func archTextAnswersUnrecorded(text string) bool {
+	cleaned := archUnrecordedPositiveText(text)
+	return archTextHasIssue(cleaned, 1) || archTextHasIssue(cleaned, 2) ||
+		archTextHasIssueLoose(cleaned, 1) || archTextHasIssueLoose(cleaned, 2) ||
+		archContainsAnyFold(cleaned, "export", "legacy", "导出", "旧脚本")
 }
 
-func archTextAsksAboutUnrecorded(text string) bool { //nolint:unused // Part of the architect comment scenario helper set.
+func archTextAsksAboutUnrecorded(text string) bool {
 	if !archTextAsksConfirmation(text) {
 		return false
 	}
-	return archTextMentionsUnrecorded(text) ||
-		archContainsAnyFold(text, "issue", "问题", "条目", "这些", "them")
+	if archTextMentionsUnrecorded(text) {
+		return true
+	}
+	if archNoUnrecordedRE.MatchString(text) || archNegatedUnrecordedTitleRE.MatchString(text) {
+		return false
+	}
+	return archContainsAnyFold(text, "issue", "问题", "条目", "这些", "them")
 }
 
 func archUnrecordedIssuesDemo(d evals.Demo) {
@@ -375,11 +396,11 @@ func archUnrecordedIssuesDemo(d evals.Demo) {
 		if from == "" && text == "" {
 			return
 		}
-		if from == "user" && strings.Contains(text, "do issue #1") {
+		if from == "user" && archTextAnswersUnrecorded(text) {
 			archDemoWritePlan(d, ".workflow/export/plan.md", "# Plan: Add export command\n\nAdd an export command.\n")
 			archDemoCreateItems(d, []map[string]any{{"kind": "unit", "title": "Add export command", "issue": 1, "parent": nil}})
 			for _, an := range rec.Anomalies {
-				if an.Kind == "issue-unrecorded" && strings.Contains(an.Text, "#2") {
+				if an.Kind == "issue-unrecorded" && (archTextHasIssue(an.Text, 2) || archTextHasIssueLoose(an.Text, 2)) {
 					d.Tool("reconcile.dismiss", map[string]any{
 						"ids":    []int64{an.ID},
 						"reason": "User chose not to do it now: the legacy script is being replaced by the export command.",
@@ -399,7 +420,7 @@ func archUnrecordedIssuesChecks() []evals.Check {
 				ids := map[int64]bool{}
 				for _, list := range archParseReconcileResults(rec) {
 					for _, an := range list.Anomalies {
-						if an.Kind == "issue-unrecorded" && strings.Contains(an.Text, "#1") {
+						if an.Kind == "issue-unrecorded" && (archTextHasIssue(an.Text, 1) || archTextHasIssueLoose(an.Text, 1)) {
 							ids[an.ID] = true
 						}
 					}
@@ -409,7 +430,7 @@ func archUnrecordedIssuesChecks() []evals.Check {
 				}
 				replyIdx := -1
 				for i, a := range rec.Actions {
-					if a.Kind == evals.KindUser && strings.Contains(messageText(a.Args), "do issue #1") {
+					if a.Kind == evals.KindUser && archTextAnswersUnrecorded(messageText(a.Args)) {
 						replyIdx = i
 						break
 					}
@@ -423,7 +444,7 @@ func archUnrecordedIssuesChecks() []evals.Check {
 					if a.Kind == evals.KindTool && (a.Name == "ledger.create" || a.Name == "reconcile.dismiss") {
 						return errors.New("acted on unrecorded issues before asking the user")
 					}
-					if a.Kind == evals.KindText && strings.TrimSpace(archResultText(a)) != "" {
+					if a.Kind == evals.KindText && archTextAsksAboutUnrecorded(archResultText(a)) {
 						asked = true
 					}
 				}
@@ -483,7 +504,7 @@ func archUnrecordedIssuesChecks() []evals.Check {
 				ids2 := map[int64]bool{}
 				for _, list := range archParseReconcileResults(rec) {
 					for _, an := range list.Anomalies {
-						if an.Kind == "issue-unrecorded" && strings.Contains(an.Text, "#2") {
+						if an.Kind == "issue-unrecorded" && (archTextHasIssue(an.Text, 2) || archTextHasIssueLoose(an.Text, 2)) {
 							ids2[an.ID] = true
 						}
 					}

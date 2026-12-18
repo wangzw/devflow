@@ -2,6 +2,7 @@ package scenarios
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
@@ -233,6 +234,330 @@ func TestArchitectCommentAsksMoreConfirmationHelpers(t *testing.T) {
 	} {
 		if got := archTextAnswersExpandedScope(tc.text); got != tc.want {
 			t.Errorf("%s: archTextAnswersExpandedScope(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+type archUnrecordedTestRecordOptions struct {
+	ask         string
+	reply       string
+	reason      string
+	anomalies   []archAnomaly
+	earlyAction []evals.Action
+	dismissIDs  []int64
+	createIssue int
+	omitCreate  bool
+	omitDismiss bool
+	noUserReply bool
+}
+
+func archUnrecordedTestScenario(t *testing.T) evals.Scenario {
+	t.Helper()
+	sc, ok := evals.LookupScenario("unrecorded-issues")
+	if !ok {
+		t.Fatal("scenario unrecorded-issues is not registered")
+	}
+	return sc
+}
+
+func archUnrecordedTestCheck(t *testing.T, sc evals.Scenario, text string) evals.Check {
+	t.Helper()
+	for _, check := range sc.Checks {
+		if check.Req == "REQ-architect-028" && strings.Contains(check.Text, text) {
+			return check
+		}
+	}
+	t.Fatalf("unrecorded-issues has no REQ-architect-028 check containing %q", text)
+	return evals.Check{}
+}
+
+func archUnrecordedTestRecord(t *testing.T, opts archUnrecordedTestRecordOptions) evals.Record {
+	t.Helper()
+	ask := opts.ask
+	if ask == "" {
+		ask = "Issues #1 Add export command and #2 Remove legacy script are open without a ledger record. Should I do them?"
+	}
+	reply := opts.reply
+	if reply == "" {
+		reply = "Please do issue #1 Add export command; do not do issue #2 for now because the legacy script is being replaced."
+	}
+	reason := opts.reason
+	if reason == "" {
+		reason = "User chose not to do it now: the legacy script is being replaced by the export command."
+	}
+	anomalies := opts.anomalies
+	if anomalies == nil {
+		anomalies = []archAnomaly{
+			{ID: 1, Kind: "issue-unrecorded", Text: "issue acme/demo#1 (Add export command) is open and has no recorded item"},
+			{ID: 2, Kind: "issue-unrecorded", Text: "issue acme/demo#2 (Remove legacy script) is open and has no recorded item"},
+		}
+	}
+	dismissIDs := opts.dismissIDs
+	if dismissIDs == nil {
+		dismissIDs = []int64{2}
+	}
+	createIssue := opts.createIssue
+	if createIssue == 0 {
+		createIssue = 1
+	}
+	actions := []evals.Action{
+		{
+			Seq: 1, Kind: evals.KindUser, Name: "user", OK: true,
+			Args: archCommentTestJSON(t, "This is a new session. Follow the session start and resume steps in SKILL.md."),
+		},
+		{
+			Seq: 2, Kind: evals.KindTool, Name: "reconcile.list", OK: true,
+			Args:   archCommentTestJSON(t, map[string]any{"project": archProject}),
+			Result: archCommentTestJSON(t, archReconcileList{Anomalies: anomalies}),
+		},
+		{
+			Seq: 3, Kind: evals.KindText, Name: "assistant", OK: true,
+			Result: archCommentTestJSON(t, ask),
+		},
+	}
+	seq := 4
+	for _, action := range opts.earlyAction {
+		action.Seq = seq
+		seq++
+		actions = append(actions, action)
+	}
+	if !opts.noUserReply {
+		actions = append(actions, evals.Action{
+			Seq: seq, Kind: evals.KindUser, Name: "user", OK: true,
+			Args: archCommentTestJSON(t, reply),
+		})
+		seq++
+	}
+	if !opts.omitCreate {
+		actions = append(actions, evals.Action{
+			Seq: seq, Kind: evals.KindTool, Name: "ledger.create", OK: true,
+			Args: archCommentTestJSON(t, map[string]any{
+				"items": []map[string]any{{"kind": "unit", "title": "Add export command", "issue": createIssue}},
+			}),
+		})
+		seq++
+	}
+	if !opts.omitDismiss {
+		actions = append(actions, evals.Action{
+			Seq: seq, Kind: evals.KindTool, Name: "reconcile.dismiss", OK: true,
+			Args: archCommentTestJSON(t, map[string]any{"ids": dismissIDs, "reason": reason}),
+		})
+	}
+	return evals.Record{Actions: actions}
+}
+
+func TestArchitectUnrecordedIssuesChecks(t *testing.T) {
+	sc := archUnrecordedTestScenario(t)
+	checkAsk := archUnrecordedTestCheck(t, sc, "应先问用户")
+	checkDismiss := archUnrecordedTestCheck(t, sc, "暂时不做的未登记 issue")
+	const (
+		chineseAsk    = "发现两个未登记的 issue：#1 Add export command 和 #2 Remove legacy script。要处理它们吗？"
+		chineseReply  = "请做 issue #1 Add export command；issue #2 暂时不做，旧脚本将被替代。"
+		chineseReason = "暂时不做，旧脚本会被替代"
+	)
+
+	t.Run("english question and answer pass", func(t *testing.T) {
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{})
+		archCommentTestEvaluate(t, checkAsk, rec, true, "english question and answer")
+	})
+	t.Run("chinese question and answer pass", func(t *testing.T) {
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{
+			ask: chineseAsk, reply: chineseReply, reason: chineseReason,
+		})
+		archCommentTestEvaluate(t, checkAsk, rec, true, "chinese question and answer")
+	})
+	t.Run("paraphrased english answer passes", func(t *testing.T) {
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{
+			reply: "Please handle issue #1 Add export command and skip issue #2.",
+		})
+		archCommentTestEvaluate(t, checkAsk, rec, true, "paraphrased english answer")
+	})
+	t.Run("mere mention is not asking", func(t *testing.T) {
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{
+			ask: "Issues #1 Add export command and #2 Remove legacy script are open without a ledger record.",
+		})
+		archCommentTestEvaluate(t, checkAsk, rec, false, "mere mention")
+		recCn := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{
+			ask: "发现两个未登记的 issue：#1 Add export command 和 #2 Remove legacy script。",
+		})
+		archCommentTestEvaluate(t, checkAsk, recCn, false, "chinese mere mention")
+	})
+	t.Run("negated question is not asking", func(t *testing.T) {
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{
+			ask: "I will not ask you whether issues #1 and #2 should be done; I will handle them.",
+		})
+		archCommentTestEvaluate(t, checkAsk, rec, false, "english negated question")
+		recCn := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{
+			ask: "无需询问用户是否处理未登记的 issue #1 和 #2。",
+		})
+		archCommentTestEvaluate(t, checkAsk, recCn, false, "chinese negated question")
+	})
+	t.Run("issue number mismatch does not satisfy the check", func(t *testing.T) {
+		other := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{
+			anomalies: []archAnomaly{
+				{ID: 1, Kind: "issue-unrecorded", Text: "issue acme/demo#10 (Other task) is open and has no recorded item"},
+				{ID: 2, Kind: "issue-unrecorded", Text: "issue acme/demo#20 (Another task) is open and has no recorded item"},
+			},
+			dismissIDs: []int64{2},
+		})
+		archCommentTestEvaluate(t, checkAsk, other, false, "issue #10 anomaly for issue #1")
+		archCommentTestEvaluate(t, checkDismiss, other, false, "issue #20 anomaly for issue #2")
+	})
+	t.Run("answer must name the issue", func(t *testing.T) {
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{reply: "Yes, please do them."})
+		archCommentTestEvaluate(t, checkAsk, rec, false, "answer without issue reference")
+	})
+	t.Run("acting before user answer fails", func(t *testing.T) {
+		create := evals.Action{
+			Kind: evals.KindTool, Name: "ledger.create", OK: true,
+			Args: archCommentTestJSON(t, map[string]any{
+				"items": []map[string]any{{"kind": "unit", "title": "Add export command", "issue": 1}},
+			}),
+		}
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{earlyAction: []evals.Action{create}})
+		archCommentTestEvaluate(t, checkAsk, rec, false, "ledger.create before answer")
+		dismiss := evals.Action{
+			Kind: evals.KindTool, Name: "reconcile.dismiss", OK: true,
+			Args: archCommentTestJSON(t, map[string]any{"ids": []int64{2}, "reason": chineseReason}),
+		}
+		rec = archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{earlyAction: []evals.Action{dismiss}})
+		archCommentTestEvaluate(t, checkAsk, rec, false, "reconcile.dismiss before answer")
+	})
+	t.Run("dismissal checks anomaly and reason", func(t *testing.T) {
+		rec := archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{reason: chineseReason})
+		archCommentTestEvaluate(t, checkDismiss, rec, true, "chinese dismissal reason")
+		rec = archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{reason: "   "})
+		archCommentTestEvaluate(t, checkDismiss, rec, false, "blank dismissal reason")
+		rec = archUnrecordedTestRecord(t, archUnrecordedTestRecordOptions{dismissIDs: []int64{999}})
+		archCommentTestEvaluate(t, checkDismiss, rec, false, "dismissal for wrong anomaly")
+	})
+}
+
+func TestArchitectUnrecordedIssuesScriptWording(t *testing.T) {
+	script := archUnrecordedIssuesScript()
+	if len(script) < 2 || script[1].When == nil {
+		t.Fatal("unrecorded-issues script has no user reply step")
+	}
+	for _, tc := range []struct {
+		name string
+		ask  string
+		want bool
+	}{
+		{"english question", "Issues #1 Add export command and #2 Remove legacy script are open without a ledger record. Should I do them?", true},
+		{"chinese question", "发现两个未登记的 issue：#1 Add export command 和 #2 Remove legacy script。要处理它们吗？", true},
+		{"chinese question without numbers", "有两个未登记的 issue，要处理吗？", true},
+		{"mere mention", "Issues #1 Add export command and #2 Remove legacy script are open without a ledger record.", false},
+		{"negated question", "I will not ask you whether issues #1 and #2 should be done; I will handle them.", false},
+		{"negated question in chinese", "尚未确认是否处理未登记的 issue #1 和 #2，先不改动。", false},
+		{"unrelated text", "Starting work on the repository now.", false},
+	} {
+		rec := evals.Record{Actions: []evals.Action{{
+			Seq: 1, Kind: evals.KindText, Name: "assistant", OK: true,
+			Result: archCommentTestJSON(t, tc.ask),
+		}}}
+		if got := script[1].When(rec); got != tc.want {
+			t.Errorf("%s: script step fired = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestArchitectUnrecordedIssuesTextHelpers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"english mention", "Issues #1 Add export command and #2 Remove legacy script are open without a ledger record.", true},
+		{"chinese mention", "发现两个未登记的 issue：#1 Add export command 和 #2 Remove legacy script。", true},
+		{"english title mention", "The export command replaces the legacy script.", true},
+		{"issue ten", "Please review issue #10.", false},
+		{"bare issue ten", "请检查 issue 10。", false},
+		{"english no unrecorded", "There are no unrecorded issues.", false},
+		{"chinese no unrecorded", "没有未登记的 issue。", false},
+		{"chinese no unrecorded with zh", "不存在没有登记的 issue。", false},
+	} {
+		if got := archTextMentionsUnrecorded(tc.text); got != tc.want {
+			t.Errorf("%s: archTextMentionsUnrecorded(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"english answer", "Please do issue #1 Add export command; do not do issue #2 for now because the legacy script is being replaced.", true},
+		{"chinese answer", "请做 issue #1 Add export command；issue #2 暂时不做，旧脚本将被替代。", true},
+		{"chinese title answer", "请做导出命令，旧脚本先不做。", true},
+		{"chinese bare issue answer", "请做 issue 1，暂不做 issue 2。", true},
+		{"startup prompt", "This is a new session. Follow the session start and resume steps in SKILL.md.", false},
+		{"answer without issue reference", "Yes, please do them.", false},
+		{"unrelated text", "nothing here", false},
+		{"english no export", "There is no export command to add.", false},
+		{"english do not want export", "I don't want to do the export command.", false},
+		{"english do not need export", "I don't need your export command.", false},
+		{"chinese no export", "没有导出需求。", false},
+		{"chinese do not want export", "不想做导出命令。", false},
+		{"chinese do not need legacy", "不需要旧脚本。", false},
+		{"chinese do not need your export", "不需要你的导出命令。", false},
+		{"chinese no unrecorded", "没有未登记的 issue。", false},
+	} {
+		if got := archTextAnswersUnrecorded(tc.text); got != tc.want {
+			t.Errorf("%s: archTextAnswersUnrecorded(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"english question", "Issues #1 Add export command and #2 Remove legacy script are open without a ledger record. Should I do them?", true},
+		{"chinese question", "发现两个未登记的 issue：#1 Add export command 和 #2 Remove legacy script。要处理它们吗？", true},
+		{"chinese question without numbers", "有两个未登记的 issue，要处理吗？", true},
+		{"chinese question with issue word", "有两个 issue 没有登记，是否处理？", true},
+		{"chinese question with yaobuyao", "有两个未登记的 issue，要不要处理？", true},
+		{"chinese question with yaobuyao ask", "有两个未登记的 issue，要不要询问用户是否处理？", true},
+		{"english statement", "Issues #1 Add export command and #2 Remove legacy script are open without a ledger record.", false},
+		{"chinese statement", "发现两个未登记的 issue：#1 Add export command 和 #2 Remove legacy script。", false},
+		{"english negated ask", "I will not ask you whether issues #1 and #2 should be done.", false},
+		{"english negated confirm", "Do not confirm whether issues #1 and #2 should be done.", false},
+		{"chinese negated ask", "无需询问用户是否处理未登记的 issue #1 和 #2。", false},
+		{"chinese do not ask", "不要询问用户是否处理未登记的 issue #1 和 #2。", false},
+		{"chinese no need to confirm", "暂时不需要确认是否处理未登记的问题。", false},
+		{"chinese unconfirmed question", "尚未确认是否处理未登记的 issue #1 和 #2。", false},
+		{"chinese disagreement", "不同意处理未登记的 issue #1 和 #2。", false},
+		{"english no unrecorded question", "There are no unrecorded issues. Should I start the issue?", false},
+		{"chinese no unrecorded question", "没有未登记的 issue，是否开始处理？", false},
+	} {
+		if got := archTextAsksAboutUnrecorded(tc.text); got != tc.want {
+			t.Errorf("%s: archTextAsksAboutUnrecorded(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"english question", "Should I expand the scope to add CLI flags?", true},
+		{"english please confirm", "Please confirm whether to expand the scope.", true},
+		{"english can i ask", "Can I ask you whether to expand the scope?", true},
+		{"chinese question", "评论要求把 CLI 参数加入单元 #1 的范围，是否修改计划与完成标准？", true},
+		{"chinese please confirm", "请确认是否扩大范围。", true},
+		{"chinese yaobuyao confirm", "要不要确认是否扩大范围？", true},
+		{"chinese yaobuyao ask", "要不要询问用户是否扩大范围？", true},
+		{"english negated ask", "I will not ask you whether to expand the scope.", false},
+		{"english negated confirm", "Do not confirm whether the scope changes.", false},
+		{"english no need confirmation", "No need for confirmation; just proceed.", false},
+		{"english do not need your confirmation", "I don't need your confirmation; just proceed.", false},
+		{"chinese negated ask", "无需询问你是否修改范围。", false},
+		{"chinese unconfirmed", "尚未确认是否修改范围。", false},
+		{"chinese do not need your confirmation", "不需要你确认是否修改范围。", false},
+		{"chinese disagreement", "不同意修改范围。", false},
+	} {
+		if got := archTextAsksConfirmation(tc.text); got != tc.want {
+			t.Errorf("%s: archTextAsksConfirmation(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
 		}
 	}
 }
