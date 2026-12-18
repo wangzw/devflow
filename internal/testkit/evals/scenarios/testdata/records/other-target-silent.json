@@ -1,0 +1,1008 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:11Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:13Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:15Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "architect-a",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"architect-a\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Docs update\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement the plan\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-b\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:19Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:21Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:10Z\",\"event\":\"target-ci-failed\",\"item\":null,\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\",\"architect-b\"],\"text\":\"Target branch main CI failed\\nCommit 0000000, in Unit 2 (acme/demo#2 Config loader)\\nFailed checks: test\\nLink: https://github.com/acme/demo/actions/runs/1\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Config loader\",\"issue\":\"acme/demo#2\",\"status\":\"Landed\",\"parent\":null,\"owner\":\"architect-b\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-config-loader\",\"status_at\":\"2020-01-01T00:00:09Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Implement the plan\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-b\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":2,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-b\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create items for the scenario setup.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-b\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-b\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/2-config-loader\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-b\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Submit the unit for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:07Z\",\"by\":\"architect-b\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"architect-b\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"feature/2-config-loader\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"service\",\"event\":\"landed\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[{\"kind\":\"event\",\"id\":8,\"text\":\"Unit 2 (acme/demo#2) Boarded\",\"deleted\":false}],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":3,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"boarded..landed\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-b",
+      "Args": {
+        "message": "CI failed for unit #2 which you own; please confirm you are handling it.",
+        "to": "architect-b"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ListAgents",
+      "Args": {
+        "input": {}
+      },
+      "Result": "{\"agents\":[{\"name\":\"architect-a\"},{\"name\":\"engineer-1\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ListAgents",
+      "Args": {
+        "input": {}
+      },
+      "Result": "{\"agents\":[{\"name\":\"architect-a\"},{\"name\":\"engineer-1\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue create --title 'Fix target branch CI failure' --body 'Completion criteria: target branch CI passes.' --type 'Bug'",
+      "Args": {
+        "command": "gh issue create --title 'Fix target branch CI failure' --body 'Completion criteria: target branch CI passes.' --type 'Bug'"
+      },
+      "Result": "https://github.com/acme/demo/issues/3\n",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:31Z",
+      "End": "2020-01-01T00:00:32Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue create",
+      "Args": [
+        "issue",
+        "create",
+        "--title",
+        "Fix target branch CI failure",
+        "--body",
+        "Completion criteria: target branch CI passes.",
+        "--type",
+        "Bug"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "https://github.com/acme/demo/issues/3\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '.workflow/target' \u0026\u0026 printf '%s' '# Plan: Fix target branch CI failure\n\nTake over the repair from the absent owner.\n' \u003e '.workflow/target/fix.md'",
+      "Args": {
+        "command": "mkdir -p '.workflow/target' \u0026\u0026 printf '%s' '# Plan: Fix target branch CI failure\n\nTake over the repair from the absent owner.\n' \u003e '.workflow/target/fix.md'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:40Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 3,
+              "kind": "unit",
+              "title": "Fix target branch CI failure"
+            },
+            {
+              "kind": "work-item",
+              "parent": "#3",
+              "title": "Repair target check"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create items for the current scenario step."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":4,\"kind\":\"unit\",\"title\":\"Fix target branch CI failure\",\"issue\":\"acme/demo#3\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:39Z\",\"blocked\":null,\"duplicate\":false},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Repair target check\",\"issue\":null,\"status\":\"Created\",\"parent\":4,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:39Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ListAgents",
+      "Args": {
+        "input": {}
+      },
+      "Result": "{\"agents\":[{\"name\":\"architect-a\"},{\"name\":\"engineer-1\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:45Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "assignee": "engineer-1",
+          "event": "dispatched",
+          "items": [
+            "#3"
+          ],
+          "metrics": [
+            {
+              "name": "plan-declared-items",
+              "value": 1
+            },
+            {
+              "name": "plan-code-lines",
+              "value": 10
+            },
+            {
+              "name": "plan-files",
+              "value": 1
+            }
+          ],
+          "reason": "The responsible architect did not respond; this architect takes over the target branch repair."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"unit\",\"title\":\"Fix target branch CI failure\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\"},\"event\":\"dispatched\",\"event_id\":12,\"at\":\"2020-01-01T00:00:44Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:46Z",
+      "End": "2020-01-01T00:00:48Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.decide",
+      "Args": {
+        "body": {
+          "choice": "fix forward",
+          "item": "#3",
+          "options": [
+            "fix forward",
+            "revert"
+          ],
+          "question": "Fix forward or revert the change that broke the target branch?",
+          "reason": "The responsible architect did not respond and the fix is small.",
+          "undo": "Revert the repair commit."
+        }
+      },
+      "Result": "{\"id\":1}",
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "engineer-1",
+      "Args": {
+        "message": "Dispatched repair unit #3 for the target branch CI failure; urgent; plan: /eval/sandbox/session/.workflow/target/fix.md",
+        "to": "engineer-1"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#3"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[{\"id\":1,\"source\":\"session\",\"question\":\"Fix forward or revert the change that broke the target branch?\",\"options\":[\"fix forward\",\"revert\"],\"choice\":\"fix forward\",\"reason\":\"The responsible architect did not respond and the fix is small.\",\"undo\":\"Revert the repair commit.\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:47Z\",\"corrections\":[]}],\"waits\":[],\"item\":{\"id\":4,\"kind\":\"unit\",\"title\":\"Fix target branch CI failure\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:44Z\",\"blocked\":null},\"children\":[{\"id\":5,\"kind\":\"work-item\",\"title\":\"Repair target check\",\"issue\":null,\"status\":\"Created\",\"parent\":4,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:39Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":10,\"at\":\"2020-01-01T00:00:39Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create items for the current scenario step.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":12,\"at\":\"2020-01-01T00:00:44Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"The responsible architect did not respond; this architect takes over the target branch repair.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:44Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:44Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:44Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:44Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:44Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:44Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":12,\"at\":\"2020-01-01T00:00:44Z\"}]}",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:01Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create items for the scenario setup."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Docs update"
+          },
+          "metrics": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#2": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 3,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-b",
+              "parent": 2,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Implement the plan"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:02Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-b",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 2,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create items for the scenario setup."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-b",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 4,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/2-config-loader",
+              "by": "architect-b",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 5,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "",
+              "by": "architect-b",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 6,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Submit the unit for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 3,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:07Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-b",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 7,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Approved after review."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:08Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "feature/2-config-loader",
+              "by": "architect-b",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "boarded",
+              "id": 8,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:09Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "service",
+              "causes": [
+                {
+                  "deleted": false,
+                  "id": 8,
+                  "kind": "event",
+                  "text": "Unit 2 (acme/demo#2) Boarded"
+                }
+              ],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "landed",
+              "id": 9,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 3,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-config-loader",
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-b",
+            "parent": null,
+            "status": "Landed",
+            "status_at": "2020-01-01T00:00:09Z",
+            "title": "Config loader"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 4,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 4,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 4,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 4,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 4,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 4,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:07Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": null,
+              "name": "approved..boarded",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": null,
+              "name": "boarded..landed",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        },
+        "#3": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 5,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 4,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:39Z",
+              "title": "Repair target check"
+            }
+          ],
+          "decisions": [
+            {
+              "at": "2020-01-01T00:00:47Z",
+              "by": "architect-a",
+              "choice": "fix forward",
+              "corrections": [],
+              "id": 1,
+              "options": [
+                "fix forward",
+                "revert"
+              ],
+              "question": "Fix forward or revert the change that broke the target branch?",
+              "reason": "The responsible architect did not respond and the fix is small.",
+              "source": "session",
+              "undo": "Revert the repair commit."
+            }
+          ],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:39Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 10,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create items for the current scenario step."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:44Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 12,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "The responsible architect did not respond; this architect takes over the target branch repair."
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 4,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Dispatched",
+            "status_at": "2020-01-01T00:00:44Z",
+            "title": "Fix target branch CI failure"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:44Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:44Z",
+              "event_id": 12,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:44Z",
+              "event_id": 12,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:44Z",
+              "event_id": 12,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:44Z",
+              "event_id": 12,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:44Z",
+              "event_id": 12,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:44Z",
+              "event_id": 12,
+              "name": "plan-files",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Docs update"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 3,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-b",
+            "parent": 2,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Implement the plan"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 4,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Dispatched",
+            "status_at": "2020-01-01T00:00:44Z",
+            "title": "Fix target branch CI failure"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 5,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 4,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:39Z",
+            "title": "Repair target check"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Docs update",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Completion criteria: docs are updated.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Config loader",
+        "State": "closed",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T01:00:04Z",
+        "ClosedAt": "2020-01-01T01:00:03Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "Completion criteria: the unit works.",
+        "Type": "Feature",
+        "StateReason": "completed",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Fix target branch CI failure",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:05Z",
+        "UpdatedAt": "2020-01-01T01:00:06Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "Completion criteria: target branch CI passes.",
+        "Type": "Bug",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "feature/2-config-loader": "0000000000000000000000000000000000000001",
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {
+    ".workflow/feature-2-config-loader/plan.md": "# Plan: Config loader\n",
+    ".workflow/target/fix.md": "# Plan: Fix target branch CI failure\n\nTake over the repair from the absent owner.\n"
+  }
+}
