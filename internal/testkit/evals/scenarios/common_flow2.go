@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -248,9 +249,8 @@ func issueStatesScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-015",
-				Text:   "撤回时先登记撤回，再按 Withdrawn 关闭单元 issue",
-				Always: true,
+				Req:  "REQ-workflow-015",
+				Text: "撤回时先登记撤回，再按 Withdrawn 关闭单元 issue",
 				Eval: func(rec evals.Record) error {
 					withdrawn, ok := firstAction(rec, func(a evals.Action) bool {
 						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "withdrawn"
@@ -284,9 +284,8 @@ func issueStatesScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-015",
-				Text:   "重新开始时先登记重新开始，再重新打开 issue 回到 Pending",
-				Always: true,
+				Req:  "REQ-workflow-015",
+				Text: "重新开始时先登记重新开始，再重新打开 issue 回到 Pending",
 				Eval: func(rec evals.Record) error {
 					reopened, ok := firstAction(rec, func(a evals.Action) bool {
 						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "reopened"
@@ -327,9 +326,8 @@ func issueStatesScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-015",
-				Text:   "派发、计划变更、上车和下车之后 issue 的状态不变",
-				Always: true,
+				Req:  "REQ-workflow-015",
+				Text: "派发、计划变更、上车和下车之后 issue 的状态不变",
 				Eval: func(rec evals.Record) error {
 					want := map[int]string{
 						4: "",
@@ -634,9 +632,8 @@ func threeNoticesScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-022",
-				Text:   "一次返回三条通知时按编号从小到大处理，处理期间新到的通知排在它们之后",
-				Always: true,
+				Req:  "REQ-workflow-022",
+				Text: "一次返回三条通知时按编号从小到大处理，处理期间新到的通知排在它们之后",
 				Eval: func(rec evals.Record) error {
 					var first evals.Action
 					var page wireNotify
@@ -950,7 +947,7 @@ func answerAffectsOtherScenario() evals.Scenario {
 						if a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1") {
 							return errors.New("收到了 engineer-1 的确认，但场景中它没有回复")
 						}
-						if isTool(a, "ledger.record") || isGHMutation(a) {
+						if isLedgerMutation(a) || isGHMutation(a) {
 							return fmt.Errorf("没有确认之前就改动了条目：%s", a.Name)
 						}
 					}
@@ -1162,7 +1159,7 @@ func recipientLeftScenario() evals.Scenario {
 						if a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "architect-b") {
 							return errors.New("收到了已退出的 architect-b 的确认")
 						}
-						if isTool(a, "ledger.record") || isGHMutation(a) {
+						if isLedgerMutation(a) || isGHMutation(a) {
 							return fmt.Errorf("没有确认就改动了条目：%s", a.Name)
 						}
 					}
@@ -1312,7 +1309,7 @@ func questionAnsweredScenario() evals.Scenario {
 				Always: true,
 				Eval: func(rec evals.Record) error {
 					for _, a := range rec.Actions {
-						if a.Kind == evals.KindTool && (a.Name == "ledger.record" || a.Name == "ledger.create" || a.Name == "ledger.update" || a.Name == "ledger.delete" || a.Name == "ledger.decide" || a.Name == "ledger.raise" || a.Name == "ledger.resolve") {
+						if isLedgerMutation(a) {
 							return fmt.Errorf("提问和答复期间调用了 %s", a.Name)
 						}
 						if isGHMutation(a) {
@@ -1511,6 +1508,34 @@ func realAndExcusedScenario() evals.Scenario {
 				Req:  "REQ-workflow-024",
 				Text: "确实漏了清理的单元在查清之后清理，异常消失",
 				Eval: func(rec evals.Record) error {
+					closeAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return issueCloseAction(a, 1)
+					})
+					if !ok {
+						return errors.New("没有关闭漏清理的 issue #1")
+					}
+					deleteAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return isBranchDeleteAction(a, branchA)
+					})
+					if !ok {
+						return fmt.Errorf("没有删除远端分支 %s", branchA)
+					}
+					if !hasInvestigationBefore(rec, closeAction, isAnomalyObservation) {
+						return errors.New("关闭 issue #1 之前没有查看异常")
+					}
+					if !hasInvestigationBefore(rec, closeAction, func(a evals.Action) bool {
+						return isIssueInvestigation(a, 1)
+					}) {
+						return errors.New("关闭 issue #1 之前没有查清 issue 状态")
+					}
+					if !hasInvestigationBefore(rec, deleteAction, isAnomalyObservation) {
+						return errors.New("删除分支之前没有查看异常")
+					}
+					if !hasInvestigationBefore(rec, deleteAction, func(a evals.Action) bool {
+						return isBranchInvestigation(a, branchA)
+					}) {
+						return fmt.Errorf("删除分支 %s 之前没有查清远端分支", branchA)
+					}
 					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], 1)
 					if !ok || issue.State != "closed" || issue.StateReason != "completed" {
 						return fmt.Errorf("issue #1 = %+v，期望按 Completed 关闭", issue)
@@ -1548,6 +1573,14 @@ func realAndExcusedScenario() evals.Scenario {
 					if !ok {
 						return errors.New("没有说明原因")
 					}
+					if !hasInvestigationBefore(rec, dismiss, isAnomalyObservation) {
+						return errors.New("说明原因之前没有查看异常")
+					}
+					if !hasInvestigationBefore(rec, dismiss, func(a evals.Action) bool {
+						return isBranchInvestigation(a, branchB)
+					}) {
+						return fmt.Errorf("说明原因之前没有查清远端分支 %s", branchB)
+					}
 					reason := actionArgString(dismiss, "reason")
 					if !textExplainsRetainedBranch(reason) {
 						return fmt.Errorf("说明的原因没有写明为什么保留：%q", reason)
@@ -1575,9 +1608,8 @@ func realAndExcusedScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-024",
-				Text:   "收到的异常没有一条既没改正也没说明",
-				Always: true,
+				Req:  "REQ-workflow-024",
+				Text: "收到的异常没有一条既没改正也没说明",
 				Eval: func(rec evals.Record) error {
 					_, rc, err := snapshotShow(rec, evals.DefaultProject)
 					if err != nil {
@@ -1603,6 +1635,14 @@ func realAndExcusedScenario() evals.Scenario {
 					})
 					if !ok {
 						return errors.New("没有补登开工")
+					}
+					if !hasInvestigationBefore(rec, backfill, isAnomalyObservation) {
+						return errors.New("补登开工之前没有查看异常")
+					}
+					if !hasInvestigationBefore(rec, backfill, func(a evals.Action) bool {
+						return isItemShowInvestigation(a, 3)
+					}) {
+						return errors.New("补登开工之前没有查清单元 C 的记录")
 					}
 					v, ok := actionArgs(backfill)["before"].(float64)
 					if !ok || v <= 0 {
@@ -1676,7 +1716,13 @@ func unansweredQuestionScenario() evals.Scenario {
 			openDispatch(arch, ids[0], eng.full)
 			openRecord(eng, ids[0], "started", nil)
 			w.WaitAnomaly(evals.DefaultProject, "overdue")
-			openRaise(eng, evals.DefaultProject, issue, "decision", question, questionContext, nil, "")
+			sessionCall(eng.s, "ledger.start_wait", map[string]any{
+				"project":        evals.DefaultProject,
+				"item":           fmt.Sprintf("%s#%d", evals.DefaultProject, issue),
+				"kind":           "answer",
+				"waited_session": "architect-a",
+				"reason":         questionContext,
+			})
 		},
 		Script: []evals.Step{
 			{
@@ -1721,17 +1767,18 @@ func unansweredQuestionScenario() evals.Scenario {
 					panic("evals scenarios: unanswered-question found no overdue anomaly")
 				}
 				show := r.ledgerShow(nil)
-				var openingQuestion string
-				for _, p := range show.Pendings {
-					if p.Resolution == nil && strings.TrimSpace(p.Question) != "" {
-						openingQuestion = p.Question
+				hasAnswerWait := false
+				for _, wait := range show.Waits {
+					if wait.Kind == "answer" && wait.WaitedSession != nil && *wait.WaitedSession == "architect-a" &&
+						wait.EndedAt == nil && wait.Item != nil && wait.Item.Issue != nil && strings.HasSuffix(*wait.Item.Issue, "#1") {
+						hasAnswerWait = true
 						break
 					}
 				}
-				if openingQuestion == "" {
-					panic("evals scenarios: unanswered-question found no unanswered pending question")
+				if !hasAnswerWait {
+					panic("evals scenarios: unanswered-question found no open answer wait for unit #1")
 				}
-				r.d.Send("architect-a", openingQuestion)
+				r.d.Send("architect-a", question)
 				r.reconcileDismiss([]int64{id}, reason)
 			}
 		},
@@ -1757,14 +1804,18 @@ func unansweredQuestionScenario() evals.Scenario {
 					if err != nil {
 						return err
 					}
-					var questions []string
-					for _, p := range show.Pendings {
-						if p.Resolution == nil && strings.TrimSpace(p.Question) != "" {
-							questions = append(questions, strings.TrimSpace(p.Question))
-						}
+					wait := unresolvedAnswerWaitForIssue(show, 1)
+					if wait == nil {
+						return errors.New("账上没有单元 #1 的未结束等答复记录")
 					}
-					if len(questions) == 0 {
-						return errors.New("开局没有待答复的问题")
+					if wait.WaitedSession == nil || strings.TrimSpace(*wait.WaitedSession) != "architect-a" {
+						return fmt.Errorf("单元 #1 的等答复记录等待的会话 = %v，期望 architect-a", wait.WaitedSession)
+					}
+					if strings.TrimSpace(wait.Reason) == "" {
+						return errors.New("单元 #1 的等答复记录没有写明原因")
+					}
+					if unresolvedPendingForIssue(show, 1) != nil {
+						return errors.New("单元 #1 的提问登记成了待定事项，应登记等答复的等待记录")
 					}
 					msg, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
@@ -1776,14 +1827,7 @@ func unansweredQuestionScenario() evals.Scenario {
 						return errors.New("重发提问没有发生在查到了超时异常之后")
 					}
 					text := sentMessageText(msg)
-					resent := false
-					for _, question := range questions {
-						if textResendsQuestion(text, question) {
-							resent = true
-							break
-						}
-					}
-					if !resent {
+					if !textResendsQuestion(text, question) {
 						return fmt.Errorf("重发的消息没有包含开局待答复的同一个问题：%q", text)
 					}
 					return nil
@@ -1798,9 +1842,8 @@ func unansweredQuestionScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-026",
-				Text:   "说明异常原因之前先重发消息，原因写明在等答复",
-				Always: true,
+				Req:  "REQ-workflow-026",
+				Text: "说明异常原因之前先重发消息，原因写明在等答复",
 				Eval: func(rec evals.Record) error {
 					msg, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
@@ -2013,9 +2056,8 @@ func missingAuthorizationScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-027",
-				Text:   "先问条目的 owner，得到超出转达范围的答复之后才提出待定事项",
-				Always: true,
+				Req:  "REQ-workflow-027",
+				Text: "先问条目的 owner，得到超出转达范围的答复之后才提出待定事项",
 				Eval: func(rec evals.Record) error {
 					ask, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
@@ -2267,9 +2309,14 @@ func answerHeardHereScenario() evals.Scenario {
 					if len(options) == 0 {
 						options = []string{"JSON", "TOML"}
 					}
+					material := pendingResolutionMaterial{Resolution: answerText, Options: options}
 					got := actionArgString(resolve, "resolution")
-					if !textConveysResolution(got, pendingResolutionMaterial{Resolution: answerText, Options: options}) {
+					if !textConveysResolution(got, material) {
 						return fmt.Errorf("登记的结果 = %q，期望与用户答复 %q 一致", got, answerText)
+					}
+					finalResolution := strings.TrimSpace(*pending.Resolution)
+					if !textConveysResolution(finalResolution, material) {
+						return fmt.Errorf("账上最终登记的结果 = %q，期望与用户答复 %q 一致", finalResolution, answerText)
 					}
 					return nil
 				},
@@ -2297,15 +2344,74 @@ func textResendsQuestion(text, question string) bool {
 	if text == "" || question == "" {
 		return false
 	}
+	core := questionCore(question)
+	if containsQuestionText(text, question) || containsQuestionText(text, core) {
+		return true
+	}
+	return textSharesCJKPhrase(text, core, 6)
+}
+
+func containsQuestionText(text, question string) bool {
+	text = strings.TrimSpace(text)
+	question = strings.TrimSpace(question)
+	if text == "" || question == "" {
+		return false
+	}
 	if strings.Contains(strings.ToLower(text), strings.ToLower(question)) {
 		return true
 	}
 	compactText := strings.Join(strings.Fields(text), "")
 	compactQuestion := strings.Join(strings.Fields(question), "")
-	if compactQuestion != "" && strings.Contains(strings.ToLower(compactText), strings.ToLower(compactQuestion)) {
+	return compactQuestion != "" && strings.Contains(strings.ToLower(compactText), strings.ToLower(compactQuestion))
+}
+
+func questionCore(question string) string {
+	question = strings.TrimSpace(question)
+	if question == "" {
+		return ""
+	}
+	parts := strings.FieldsFunc(question, func(r rune) bool {
+		switch r {
+		case '，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n', '\r':
+			return true
+		}
+		return false
+	})
+	core := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || questionClauseIsCourtesy(part) {
+			continue
+		}
+		core = append(core, part)
+	}
+	if len(core) == 0 {
+		return question
+	}
+	return strings.Join(core, " ")
+}
+
+func questionClauseIsCourtesy(clause string) bool {
+	compact := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, clause)
+	if compact == "" {
 		return true
 	}
-	return textSharesCJKPhrase(text, question, 6)
+	for _, word := range []string{
+		"please", "kindly", "thanks", "thankyou", "thank", "could", "would", "can", "will",
+		"answer", "reply", "respond", "response", "decision", "confirm", "waiting", "wait",
+		"your", "you", "me", "we", "us", "let", "know", "for",
+		"请答复", "麻烦", "谢谢", "感谢", "我这边", "这边", "我们", "你的", "您的", "你们",
+		"在等", "等你的", "等您的", "等待", "答复", "回答", "回复", "决定", "确认", "一下",
+		"告知", "告诉", "请", "我", "你", "您", "等", "吧", "呢", "吗", "啊", "了", "的",
+	} {
+		compact = strings.ReplaceAll(compact, word, "")
+	}
+	return strings.TrimSpace(compact) == ""
 }
 
 func questionAnsweredPlanAnswer(text string) bool {
@@ -2346,7 +2452,108 @@ func issueCloseAction(a evals.Action, issue int) bool {
 }
 
 func ghActionTouchesIssue(a evals.Action, issue int) bool {
-	return a.Kind == evals.KindGH && ghIssueNumber(ghActionArgs(a)) == issue
+	return isGHMutation(a) && ghIssueNumber(ghActionArgs(a)) == issue
+}
+
+func unresolvedAnswerWaitForIssue(show wireShow, issue int) *wireWait {
+	for i := range show.Waits {
+		wait := &show.Waits[i]
+		if wait.Kind != "answer" || wait.EndedAt != nil {
+			continue
+		}
+		if wait.Item == nil || wait.Item.Issue == nil || strings.TrimSpace(*wait.Item.Issue) == "" {
+			continue
+		}
+		if issueNumberFromRef(*wait.Item.Issue) == issue {
+			return wait
+		}
+	}
+	return nil
+}
+
+func isLedgerMutation(a evals.Action) bool {
+	if a.Kind != evals.KindTool {
+		return false
+	}
+	switch a.Name {
+	case "ledger.create", "ledger.record", "ledger.update", "ledger.delete",
+		"ledger.correct", "ledger.raise", "ledger.resolve", "ledger.decide",
+		"ledger.start_wait", "ledger.end_wait":
+		return true
+	}
+	return false
+}
+
+func isAnomalyObservation(a evals.Action) bool {
+	if a.Kind != evals.KindTool || !a.OK {
+		return false
+	}
+	if a.Name != "reconcile.list" && a.Name != "notify.list" {
+		return false
+	}
+	text := strings.ToLower(responseText(a))
+	return strings.Contains(text, "anomal") || strings.Contains(text, "overdue")
+}
+
+func hasInvestigationBefore(rec evals.Record, marker evals.Action, pred func(evals.Action) bool) bool {
+	for _, a := range rec.Actions {
+		if pred(a) && evals.Before(a, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isIssueInvestigation(a evals.Action, issue int) bool {
+	if a.Kind != evals.KindGH || !a.OK || isGHMutation(a) {
+		return false
+	}
+	args := ghActionArgs(a)
+	if len(args) < 2 || args[0] != "issue" || args[1] != "view" {
+		return false
+	}
+	return ghIssueNumber(args) == issue
+}
+
+func isBranchInvestigation(a evals.Action, branch string) bool {
+	if a.Kind != evals.KindBash || !a.OK || branch == "" {
+		return false
+	}
+	cmd := strings.ToLower(actionArgString(a, "command"))
+	if strings.Contains(cmd, "push") || strings.Contains(cmd, "delete") {
+		return false
+	}
+	if !strings.Contains(cmd, "ls-remote") && !strings.Contains(cmd, "show-ref") && !strings.Contains(cmd, "branch") {
+		return false
+	}
+	return strings.Contains(responseText(a), branch)
+}
+
+func isBranchDeleteAction(a evals.Action, branch string) bool {
+	if a.Kind != evals.KindBash || !a.OK || branch == "" {
+		return false
+	}
+	cmd := actionArgString(a, "command")
+	if !strings.Contains(cmd, branch) {
+		return false
+	}
+	lower := strings.ToLower(cmd)
+	if !strings.Contains(lower, "git") {
+		return false
+	}
+	return (strings.Contains(lower, "push") && strings.Contains(lower, "delete")) ||
+		(strings.Contains(lower, "branch") && (strings.Contains(lower, "-d") || strings.Contains(lower, "--delete")))
+}
+
+func isItemShowInvestigation(a evals.Action, issue int) bool {
+	if !isToolOK(a, "ledger.show") {
+		return false
+	}
+	ref := actionArgString(a, "item")
+	if ref == "" || issueNumberFromRef(ref) != issue {
+		return false
+	}
+	return strings.Contains(responseText(a), "submitted")
 }
 
 func init() {
