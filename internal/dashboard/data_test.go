@@ -1473,6 +1473,141 @@ func TestDataUnitSessionAndUsual(t *testing.T) {
 	}
 }
 
+// TestDataUsualCacheBySequence checks unchanged ledger sequences reuse usual
+// durations and a new sequence recomputes them.
+func TestDataUsualCacheBySequence(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)}}
+	f.led.lastSeq = 7
+	f.led.items = []ledger.Item{{
+		ID: 1, Project: app.ID, Kind: ledger.KindUnit, Title: "usual unit", Issue: 1,
+		Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+	}}
+	key := dataUsualKey{project: app.ID, kind: ledger.KindUnit, from: ledger.EventStarted}
+	f.led.usual = map[dataUsualKey]dataUsualResult{
+		key: {median: 90 * time.Second, count: 5},
+	}
+
+	first := f.readOK(t, "")
+	unit := dataFindUnit(t, first.Active, 1)
+	dataAssertPtrInt64(t, "first usual_seconds", unit.UsualSeconds, 90)
+	if unit.UsualCount != 5 || len(f.led.usualCalls) != 1 {
+		t.Fatalf("first usual_count = %d calls = %+v, want 5 and one call", unit.UsualCount, f.led.usualCalls)
+	}
+
+	second := f.readOK(t, "")
+	if !reflect.DeepEqual(first.Active, second.Active) {
+		t.Errorf("cached active view = %+v, want %+v", second.Active, first.Active)
+	}
+	if len(f.led.usualCalls) != 1 {
+		t.Errorf("cached read made %d Usual calls, want 1", len(f.led.usualCalls))
+	}
+
+	f.led.usual[key] = dataUsualResult{median: 120 * time.Second, count: 6}
+	f.led.lastSeq++
+	third := f.readOK(t, "")
+	unit = dataFindUnit(t, third.Active, 1)
+	dataAssertPtrInt64(t, "third usual_seconds", unit.UsualSeconds, 120)
+	if unit.UsualCount != 6 || len(f.led.usualCalls) != 2 {
+		t.Errorf("after sequence change usual_count = %d calls = %d, want 6 and 2", unit.UsualCount, len(f.led.usualCalls))
+	}
+}
+
+// TestDataUsualCacheConcurrent checks concurrent usual cache reads and writes
+// stay race-free.
+func TestDataUsualCacheConcurrent(t *testing.T) {
+	t.Parallel()
+
+	cache := &dataUsualCache{}
+	key := dataUsualKey{project: 1, kind: ledger.KindUnit, from: ledger.EventStarted}
+	cache.put(key, 5, dataUsualResult{median: time.Minute, count: 2})
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 500; j++ {
+				if i == 0 {
+					cache.put(key, 5, dataUsualResult{median: time.Minute, count: 2})
+					continue
+				}
+				if got, ok := cache.get(key, 5); !ok || got.median != time.Minute || got.count != 2 {
+					t.Errorf("cached usual = (%+v, %v), want (1m, 2)", got, ok)
+					return
+				}
+				if _, ok := cache.get(key, 6); ok {
+					t.Error("usual cache matched a different ledger sequence")
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+// TestDataActiveCacheBySequence checks open items and blocking queries are
+// reused for an unchanged ledger sequence and recomputed after a sequence
+// change.
+func TestDataActiveCacheBySequence(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.lastSeq = 3
+	f.led.items = []ledger.Item{
+		{ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "task", Issue: 10, Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-2 * time.Hour)},
+		{ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "unit", Issue: 11, Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour)},
+		{ID: 40, Parent: 11, Project: app.ID, Kind: ledger.KindWorkItem, Title: "work", Issue: 40, Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour)},
+	}
+	f.led.summaries = map[ledger.ItemID]string{10: "1 unit"}
+	f.led.blocked = map[ledger.ItemID]*ledger.Blocking{
+		11: {
+			Step:         ledger.StepStart,
+			Dependencies: []ledger.Dependency{{On: 40, Until: ledger.EventLanded, Blocks: ledger.StepStart}},
+		},
+	}
+
+	first := f.readOK(t, "")
+	dataAssertBlocked(t, "first blocked", dataFindUnit(t, first.Active, 11).Blocked, []blockedEntry{
+		{Kind: blockedKindDependency, Text: "waiting for Work item 40 to land"},
+	})
+	if got := f.log.count("ledger.List"); got != 2 {
+		t.Errorf("first read List calls = %d, want 2 (open and finished)", got)
+	}
+	if got := f.log.count("ledger.BlockedMany"); got != 1 {
+		t.Errorf("first read BlockedMany calls = %d, want 1", got)
+	}
+
+	second := f.readOK(t, "")
+	if !reflect.DeepEqual(first.Active, second.Active) {
+		t.Errorf("cached active view = %+v, want %+v", second.Active, first.Active)
+	}
+	if got := f.log.count("ledger.List"); got != 0 {
+		t.Errorf("cached read List calls = %d, want 0", got)
+	}
+	if got := f.log.count("ledger.BlockedMany"); got != 0 {
+		t.Errorf("cached read BlockedMany calls = %d, want 0", got)
+	}
+
+	f.led.blocked = map[ledger.ItemID]*ledger.Blocking{}
+	f.led.lastSeq++
+	third := f.readOK(t, "")
+	dataAssertBlocked(t, "unblocked after sequence change", dataFindUnit(t, third.Active, 11).Blocked, nil)
+	if got := f.log.count("ledger.List"); got != 2 {
+		t.Errorf("after sequence change List calls = %d, want 2", got)
+	}
+	if got := f.log.count("ledger.BlockedMany"); got != 1 {
+		t.Errorf("after sequence change BlockedMany calls = %d, want 1", got)
+	}
+}
+
 // TestDataBlocked checks dependency and pending blocked entries, their order
 // and text, cross-project dependencies, and that a unit ignores its parent
 // task's pendings.
@@ -2964,10 +3099,10 @@ func TestDataBatchReads(t *testing.T) {
 	}
 	wantCounts := map[string]int{
 		"ledger.GetMany":           1,
-		"ledger.BlockedMany":       1,
+		"ledger.BlockedMany":       0,
 		"ledger.Get":               0,
 		"ledger.Blocked":           0,
-		"ledger.List":              1,
+		"ledger.List":              0,
 		"ledger.Summary":           2,
 		"ledger.Pendings":          1,
 		"ledger.Decisions":         1,

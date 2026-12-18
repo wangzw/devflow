@@ -31,6 +31,9 @@ type reader struct {
 	loc           *time.Location
 	finishedCache readerCache[wireSlice[finishedEntry]]
 	statsCache    readerCache[wireSlice[projectStats]]
+	activeCache   readerCache[[]ledger.Item]
+	blockingCache readerCache[map[ledger.ItemID]*ledger.Blocking]
+	usualCache    dataUsualCache
 }
 
 type dataCacheEntry[T any] struct {
@@ -105,7 +108,6 @@ type dataRead struct {
 	waits        []ledger.Wait
 	waitsByItem  map[ledger.ItemID][]ledger.Wait
 	waitsByStart map[session.SessionID][]ledger.Wait
-	usualCache   map[dataUsualKey]dataUsualResult
 	cacheProject string
 	cacheScope   string
 	cacheDay     string
@@ -122,6 +124,35 @@ type dataUsualKey struct {
 type dataUsualResult struct {
 	median time.Duration
 	count  int
+}
+
+type dataUsualCache struct {
+	mu      sync.Mutex
+	entries map[dataUsualKey]dataUsualCacheEntry
+}
+
+type dataUsualCacheEntry struct {
+	seq    int64
+	result dataUsualResult
+}
+
+func (c *dataUsualCache) get(key dataUsualKey, seq int64) (dataUsualResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || entry.seq != seq {
+		return dataUsualResult{}, false
+	}
+	return entry.result, true
+}
+
+func (c *dataUsualCache) put(key dataUsualKey, seq int64, result dataUsualResult) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[dataUsualKey]dataUsualCacheEntry)
+	}
+	c.entries[key] = dataUsualCacheEntry{seq: seq, result: result}
 }
 
 type dataActive struct {
@@ -154,7 +185,6 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 		projectNames: make(map[external.ProjectID]string, len(sortedProjects)),
 		items:        make(map[ledger.ItemID]ledger.Item),
 		sessionsByID: make(map[session.SessionID]session.Session),
-		usualCache:   make(map[dataUsualKey]dataUsualResult),
 	}
 	for _, p := range sortedProjects {
 		d.projectNames[p.ID] = p.Name
@@ -216,6 +246,11 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	}
 	d.indexPendings()
 
+	seq, err := r.ledger.LastSeq(tx)
+	if err != nil {
+		return response{}, err
+	}
+	d.seq = seq
 	activeItems, err := d.loadActiveItems()
 	if err != nil {
 		return response{}, err
@@ -233,11 +268,6 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 	if err = d.loadBlocking(activePlan.unfinishedUnits); err != nil {
 		return response{}, err
 	}
-	seq, err := r.ledger.LastSeq(tx)
-	if err != nil {
-		return response{}, err
-	}
-	d.seq = seq
 	finished, err := d.readFinished()
 	if err != nil {
 		return response{}, err
@@ -294,6 +324,10 @@ func (d *dataRead) indexPendings() {
 }
 
 func (d *dataRead) loadActiveItems() ([]ledger.Item, error) {
+	if items, ok := d.r.activeCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now); ok {
+		d.remember(items...)
+		return items, nil
+	}
 	var activeItems []ledger.Item
 	endedFalse := false
 	for _, p := range d.scope {
@@ -308,6 +342,7 @@ func (d *dataRead) loadActiveItems() ([]ledger.Item, error) {
 		d.remember(items...)
 		activeItems = append(activeItems, items...)
 	}
+	d.r.activeCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now, d.nextDay, activeItems)
 	return activeItems, nil
 }
 
@@ -371,6 +406,10 @@ func (d *dataRead) loadBlocking(units []ledger.Item) error {
 	if len(units) == 0 {
 		return nil
 	}
+	if blocking, ok := d.r.blockingCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now); ok {
+		d.blocking = blocking
+		return nil
+	}
 	ids := make([]ledger.ItemID, len(units))
 	for i, unit := range units {
 		ids[i] = unit.ID
@@ -379,6 +418,7 @@ func (d *dataRead) loadBlocking(units []ledger.Item) error {
 	if err != nil {
 		return err
 	}
+	d.r.blockingCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, "", "", "", d.now, d.nextDay, blocking)
 	d.blocking = blocking
 	return nil
 }
@@ -1065,7 +1105,7 @@ func (d *dataRead) projectItems(items []ledger.Item) wireSlice[projectItemView] 
 
 func (d *dataRead) usual(project external.ProjectID, kind ledger.Kind, from ledger.Event) (dataUsualResult, error) {
 	key := dataUsualKey{project: project, kind: kind, from: from}
-	if result, ok := d.usualCache[key]; ok {
+	if result, ok := d.r.usualCache.get(key, d.seq); ok {
 		return result, nil
 	}
 	median, count, err := d.r.ledger.Usual(d.tx, project, kind, from, nil)
@@ -1073,7 +1113,7 @@ func (d *dataRead) usual(project external.ProjectID, kind ledger.Kind, from ledg
 		return dataUsualResult{}, err
 	}
 	result := dataUsualResult{median: median, count: count}
-	d.usualCache[key] = result
+	d.r.usualCache.put(key, d.seq, result)
 	return result, nil
 }
 
