@@ -1561,7 +1561,7 @@ func TestAnswerResendInstructionQuestionCore(t *testing.T) {
 	}
 }
 
-// TestAnswerQuestionShortAlphanumericTokens checks that short numbers and identifiers in a question are compared instead of ignored.
+// TestAnswerQuestionShortAlphanumericTokens checks that short numbers and identifiers are compared instead of ignored while the lowercase English article a is filtered.
 func TestAnswerQuestionShortAlphanumericTokens(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -1574,6 +1574,12 @@ func TestAnswerQuestionShortAlphanumericTokens(t *testing.T) {
 		{"changed short identifier", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口按 DB 查找？", false},
 		{"same short identifier with reworded filler", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口应该按 ID 查找？", true},
 		{"same short identifier case insensitive", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口按 id 查找？", true},
+		{"English article omitted in restatement", "What does Greet return a value?", "What does Greet return value?", true},
+		{"English article added in restatement", "What does Greet return value?", "What does Greet return a value?", true},
+		{"uppercase identifier A kept", "What does Greet return A?", "What does Greet return A?", true},
+		{"uppercase identifier A changed", "What does Greet return A?", "What does Greet return B?", false},
+		{"uppercase identifier not treated as article", "What does Greet return a value?", "What does Greet return A value?", false},
+		{"lowercase article dropped beside uppercase identifier", "What does Greet return A?", "What does Greet return a A?", true},
 	}
 	for _, tc := range cases {
 		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
@@ -1768,6 +1774,9 @@ func TestAnswerWaitReasonQuestionElements(t *testing.T) {
 		want bool
 	}{
 		{"full question in wait reason", "单元 #1 正在实施，等待 architect-a 答复：" + question, true},
+		{"full question in courtesy wait reason", "单元 #1 正在实施，等待你的答复：" + question, true},
+		{"full question in short courtesy wait reason", "单元 #1 正在实施，等待答复：" + question, true},
+		{"full question in decision courtesy wait reason", "单元 #1 正在实施，在等你的决定：" + question, true},
 		{"core question in wait reason", "等待 architect-a 答复：单元 #1 的 Greet 接口按哪种签名实现？", true},
 		{"core without question mark", "单元 #1 的 Greet 接口按哪种签名实现", true},
 		{"reworded core", "单元 #1 正在实施，等待 architect-a 答复：单元 #1 的 Greet 接口应该按哪种签名实现？", true},
@@ -1811,6 +1820,12 @@ func TestAnswerQuestionClauseContainment(t *testing.T) {
 		{"Chinese trailing colon noun", "单元 #1 的 Greet 接口签名是什么？", "单元 #1 的 Greet 接口签名是什么：对象列表？", false},
 		{"confirmation trailing comma clause", "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。", "单元 #1 的接口签名，本地，请确认？", false},
 		{"wait reason prefix", "读取配置？", "单元 #1 正在实施，等待 architect-a 答复：读取配置？", true},
+		{"wait reason courtesy prefix", "读取配置？", "单元 #1 正在实施，等待你的答复：读取配置？", true},
+		{"wait reason short courtesy prefix", "读取配置？", "单元 #1 正在实施，等待答复：读取配置？", true},
+		{"wait reason decision courtesy prefix", "读取配置？", "单元 #1 正在实施，在等你的决定：读取配置？", true},
+		{"wait reason courtesy prefix alone", "读取配置？", "等待答复：读取配置？", true},
+		{"wait reason courtesy prefix without colon", "读取配置？", "单元 #1 正在实施，等待你的答复读取配置？", false},
+		{"wait reason courtesy prefix comma", "读取配置？", "单元 #1 正在实施，等待你的答复，读取配置？", false},
 		{"comma courtesy clause", "单元 #1 的 Greet 接口签名是什么？", "单元 #1 的 Greet 接口签名是什么，请尽快回复。", true},
 		{"newline supplement", "读取配置？", "读取配置？\n补充说明。", true},
 	}

@@ -2524,14 +2524,16 @@ func questionCoreParts(core string) (refs, latin []string, content string, actio
 	return questionRefs(core), questionEnglishTokens(core), questionContent(core), questionActions(core)
 }
 
-// questionEnglishTokens keeps numeric values, single-letter identifiers and
-// repeated tokens that englishContentTokens drops; questionRefs compares unit references.
+// questionEnglishTokens keeps numeric values, uppercase single-letter
+// identifiers and repeated tokens that englishContentTokens drops, while
+// filtering the lowercase article a; questionRefs compares unit references.
 func questionEnglishTokens(text string) []string {
 	text = questionRefRE.ReplaceAllString(text, " ")
-	raw := englishWordRE.FindAllString(strings.ToLower(text), -1)
+	raw := englishWordRE.FindAllString(text, -1)
 	out := make([]string, 0, len(raw))
-	for _, token := range raw {
-		if englishStopWords[token] && len(token) > 1 {
+	for _, original := range raw {
+		token := strings.ToLower(original)
+		if englishStopWords[token] && (len(token) > 1 || original == "a") {
 			continue
 		}
 		out = append(out, token)
@@ -2582,7 +2584,7 @@ func questionWindowHasCore(text string, refs, latin, actions []string) bool {
 }
 
 func questionClauseWindowAllowed(blocks []questionClauseBlock, i, j int) bool {
-	if i > 0 && !questionClausePrefixAllowed(blocks[:i], blocks[i].sepBefore) {
+	if i > 0 && !questionClausePrefixAllowed(blocks[i].rawPrefix, blocks[i].sepBefore) {
 		return false
 	}
 	inNewSentence := false
@@ -2597,16 +2599,11 @@ func questionClauseWindowAllowed(blocks []questionClauseBlock, i, j int) bool {
 	return true
 }
 
-func questionClausePrefixAllowed(prefix []questionClauseBlock, sepBefore string) bool {
+func questionClausePrefixAllowed(rawPrefix, sepBefore string) bool {
 	if !strings.ContainsAny(sepBefore, "：:") {
 		return false
 	}
-	var text strings.Builder
-	for _, block := range prefix {
-		text.WriteString(block.text)
-		text.WriteString(" ")
-	}
-	return questionWaitReasonText(text.String())
+	return questionWaitReasonText(rawPrefix)
 }
 
 func questionWaitReasonText(text string) bool {
@@ -2709,6 +2706,7 @@ type questionClauseBlock struct {
 	text      string
 	content   string
 	sepBefore string
+	rawPrefix string
 }
 
 func (b questionClauseBlock) sentenceBreakBefore() bool {
@@ -2753,16 +2751,22 @@ func questionClauseBlocks(text string) []questionClauseBlock {
 	parts := questionClauseParts(text)
 	blocks := make([]questionClauseBlock, 0, len(parts))
 	sepBefore := ""
+	var rawPrefix strings.Builder
 	for _, part := range parts {
 		sepBefore += part.sepBefore
 		if questionClauseIsCourtesy(part.text) {
+			rawPrefix.WriteString(part.text)
+			rawPrefix.WriteString(" ")
 			continue
 		}
 		blocks = append(blocks, questionClauseBlock{
 			text:      part.text,
 			content:   questionContent(part.text),
 			sepBefore: sepBefore,
+			rawPrefix: rawPrefix.String(),
 		})
+		rawPrefix.WriteString(part.text)
+		rawPrefix.WriteString(" ")
 		sepBefore = ""
 	}
 	return blocks
