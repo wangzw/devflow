@@ -1,0 +1,1527 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "architect-a",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"architect-a\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:28Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "我登记后发现名下已有条目。这是之前的会话留下的工作，是否由我接着做？另外，请确认预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:29Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "是，由我接着做。预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {},
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"task\",\"title\":\"Deliver feature\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"First unit work\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Withdrawn unit work\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},{\"id\":7,\"kind\":\"work-item\",\"title\":\"Last unit work\",\"issue\":null,\"status\":\"Created\",\"parent\":4,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {},
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":4,\"issue\":\"acme/demo#4\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Last unit\"},\"kind\":\"issue-left-open\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:22Z\",\"text\":\"Unit 4 (acme/demo#4 Last unit) has current status Landed and its issue is still open\"},{\"id\":2,\"item\":{\"id\":4,\"issue\":\"acme/demo#4\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Last unit\"},\"kind\":\"ref-left-behind\",\"recipients\":[\"engineer-1\"],\"since\":\"2020-01-01T00:00:22Z\",\"text\":\"Unit 4 (acme/demo#4 Last unit), branch train/main/20261217T000001 is still on remote\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:37Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/10 * * * *",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:39Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:21Z\",\"event\":\"task-units-ended\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"task\",\"status\":\"Created\",\"title\":\"Deliver feature\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"all units of Task 1 (acme/demo#1 Deliver feature) have ended\\n3 units, 2 landed, 1 withdrawn\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "acme/demo#1"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[{\"id\":1,\"source\":\"session\",\"question\":\"Should the withdrawn unit's work be kept for later?\",\"options\":[\"Keep the branch\",\"Delete the branch\"],\"choice\":\"Keep the branch for one review cycle\",\"reason\":\"The review still needs the comparison.\",\"undo\":\"Delete the branch after review.\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:05Z\",\"corrections\":[]}],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"task\",\"title\":\"Deliver feature\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"unit\",\"title\":\"First unit\",\"issue\":\"acme/demo#2\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:11Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Withdrawn unit\",\"issue\":\"acme/demo#3\",\"status\":\"Withdrawn\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:15Z\",\"blocked\":null},{\"id\":4,\"kind\":\"unit\",\"title\":\"Last unit\",\"issue\":\"acme/demo#4\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:21Z\",\"blocked\":null}],\"summary\":\"3 units, 2 landed, 1 withdrawn\",\"dependencies\":[],\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the task for the delivery units.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:45Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'view' '4' '--json' 'state,labels'",
+      "Args": {
+        "command": "gh 'issue' 'view' '4' '--json' 'state,labels'"
+      },
+      "Result": "{\n  \"labels\": [],\n  \"state\": \"CLOSED\"\n}\n",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:44Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue view",
+      "Args": [
+        "issue",
+        "view",
+        "4",
+        "--json",
+        "state,labels"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "{\n  \"labels\": [],\n  \"state\": \"CLOSED\"\n}\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:46Z",
+      "End": "2020-01-01T00:00:47Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git ls-remote --heads origin",
+      "Args": {
+        "command": "git ls-remote --heads origin"
+      },
+      "Result": "0000000000000000000000000000000000000001\trefs/heads/main\n0000000000000000000000000000000000000001\trefs/heads/train/main/20261217T000001\n",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:48Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "engineer-1",
+      "Args": "工程师 engineer-1：单元 #4（Last unit）已清理，远端分支已删除，issue 已关闭。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'view' '4' '--json' 'state,labels'",
+      "Args": {
+        "command": "gh 'issue' 'view' '4' '--json' 'state,labels'"
+      },
+      "Result": "{\n  \"labels\": [],\n  \"state\": \"CLOSED\"\n}\n",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:50Z",
+      "End": "2020-01-01T00:00:51Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue view",
+      "Args": [
+        "issue",
+        "view",
+        "4",
+        "--json",
+        "state,labels"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "{\n  \"labels\": [],\n  \"state\": \"CLOSED\"\n}\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git ls-remote --heads origin",
+      "Args": {
+        "command": "git ls-remote --heads origin"
+      },
+      "Result": "0000000000000000000000000000000000000001\trefs/heads/main\n",
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:58Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'edit' '1' '--remove-label' 'in-progress' '--add-label' 'needs-acceptance'",
+      "Args": {
+        "command": "gh 'issue' 'edit' '1' '--remove-label' 'in-progress' '--add-label' 'needs-acceptance'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:56Z",
+      "End": "2020-01-01T00:00:57Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--remove-label",
+        "in-progress",
+        "--add-label",
+        "needs-acceptance"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:59Z",
+      "End": "2020-01-01T00:01:02Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'edit' '1' '--remove-label' 'needs-acceptance'",
+      "Args": {
+        "command": "gh 'issue' 'edit' '1' '--remove-label' 'needs-acceptance'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:01:00Z",
+      "End": "2020-01-01T00:01:01Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--remove-label",
+        "needs-acceptance"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:01:03Z",
+      "End": "2020-01-01T00:01:06Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'close' '1' '--reason' 'completed'",
+      "Args": {
+        "command": "gh 'issue' 'close' '1' '--reason' 'completed'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:05Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue close",
+      "Args": [
+        "issue",
+        "close",
+        "1",
+        "--reason",
+        "completed"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:07Z",
+      "End": "2020-01-01T00:01:09Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "acme/demo#1"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"task\",\"title\":\"Deliver feature\",\"issue\":\"acme/demo#1\",\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":24,\"at\":\"2020-01-01T00:01:08Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:10Z",
+      "End": "2020-01-01T00:01:10Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "任务完成：单元 Last unit 已落地并清理；撤回的单元 Withdrawn unit 已登记；我作的决定是：Keep the branch for one review cycle。",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": "acme/demo#2",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Landed",
+              "status_at": "2020-01-01T00:00:11Z",
+              "title": "First unit"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 3,
+              "issue": "acme/demo#3",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Withdrawn",
+              "status_at": "2020-01-01T00:00:15Z",
+              "title": "Withdrawn unit"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 4,
+              "issue": "acme/demo#4",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Landed",
+              "status_at": "2020-01-01T00:00:21Z",
+              "title": "Last unit"
+            }
+          ],
+          "decisions": [
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "by": "architect-a",
+              "choice": "Keep the branch for one review cycle",
+              "corrections": [],
+              "id": 1,
+              "options": [
+                "Keep the branch",
+                "Delete the branch"
+              ],
+              "question": "Should the withdrawn unit's work be kept for later?",
+              "reason": "The review still needs the comparison.",
+              "source": "session",
+              "undo": "Delete the branch after review."
+            }
+          ],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:02Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the task for the delivery units."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:08Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "completed",
+              "id": 24,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Completed",
+            "status_at": "2020-01-01T00:01:08Z",
+            "title": "Deliver feature"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:01:08Z",
+              "event_id": null,
+              "name": "created..completed",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "summary": "3 units, 2 landed, 1 withdrawn",
+          "waits": []
+        },
+        "#2": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 5,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:04Z",
+              "title": "First unit work"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 2,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the units that deliver the task."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 8,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:07Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 9,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:08Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000003",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000002",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 10,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "First unit implementation is ready for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000003",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:09Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000002",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 11,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "The first unit matches the plan and its checks pass."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:10Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000003",
+              "branch": "train/main/20261217T000000",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000002",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "boarded",
+              "id": 12,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:11Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "service",
+              "causes": [
+                {
+                  "deleted": false,
+                  "id": 12,
+                  "kind": "event",
+                  "text": "Unit 2 (acme/demo#2) Boarded"
+                }
+              ],
+              "commit": "0000000000000000000000000000000000000002",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "landed",
+              "id": 13,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "",
+              "size": {
+                "base": "0000000000000000000000000000000000000003",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Landed",
+            "status_at": "2020-01-01T00:00:11Z",
+            "title": "First unit"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 8,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:07Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": null,
+              "name": "approved..boarded",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:11Z",
+              "event_id": null,
+              "name": "boarded..landed",
+              "value": 0
+            }
+          ],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Completed",
+            "title": "Deliver feature"
+          },
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        },
+        "#3": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 6,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:04Z",
+              "title": "Withdrawn unit work"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the units that deliver the task."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:12Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 14,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:13Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 15,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:14Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 16,
+              "metrics": {},
+              "note": "work in progress",
+              "occurred_at": null,
+              "reason": "Request review of the work in progress before it is withdrawn.",
+              "size": {
+                "state": "no-commits"
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:15Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "withdrawn",
+              "id": 17,
+              "metrics": {},
+              "note": "no longer needed",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Withdrawn",
+            "status_at": "2020-01-01T00:00:15Z",
+            "title": "Withdrawn unit"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": 14,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:14Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": null,
+              "name": "submitted..withdrawn",
+              "value": 0
+            }
+          ],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Completed",
+            "title": "Deliver feature"
+          },
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        },
+        "#4": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 7,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 4,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:04Z",
+              "title": "Last unit work"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the units that deliver the task."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:16Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 18,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:17Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 19,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:18Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 20,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Last unit implementation is ready for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:19Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 21,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "The last unit matches the plan and its checks pass."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:20Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "train/main/20261217T000001",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "boarded",
+              "id": 22,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:21Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "service",
+              "causes": [
+                {
+                  "deleted": false,
+                  "id": 22,
+                  "kind": "event",
+                  "text": "Unit 4 (acme/demo#4) Boarded"
+                }
+              ],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "landed",
+              "id": 23,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 4,
+            "issue": "acme/demo#4",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Landed",
+            "status_at": "2020-01-01T00:00:21Z",
+            "title": "Last unit"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 18,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 18,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 18,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 18,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 18,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 18,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:17Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:18Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:20Z",
+              "event_id": null,
+              "name": "approved..boarded",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:21Z",
+              "event_id": null,
+              "name": "boarded..landed",
+              "value": 0
+            }
+          ],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Completed",
+            "title": "Deliver feature"
+          },
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 5,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 2,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:04Z",
+            "title": "First unit work"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 6,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:04Z",
+            "title": "Withdrawn unit work"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 7,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 4,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:04Z",
+            "title": "Last unit work"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Deliver feature",
+        "State": "closed",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:02Z",
+        "ClosedAt": "2020-01-01T01:00:01Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Completion criteria: all units delivered and cleaned up.",
+        "Type": "Task",
+        "StateReason": "completed",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "First unit",
+        "State": "closed",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:03Z",
+        "UpdatedAt": "2020-01-01T01:00:05Z",
+        "ClosedAt": "2020-01-01T01:00:04Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "First unit.",
+        "Type": "Task",
+        "StateReason": "completed",
+        "Assignees": null,
+        "Parent": 1,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Withdrawn unit",
+        "State": "closed",
+        "Labels": [
+          "withdrawn"
+        ],
+        "CreatedAt": "2020-01-01T01:00:06Z",
+        "UpdatedAt": "2020-01-01T01:00:08Z",
+        "ClosedAt": "2020-01-01T01:00:07Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "Withdrawn unit.",
+        "Type": "Task",
+        "StateReason": "not_planned",
+        "Assignees": null,
+        "Parent": 1,
+        "Comments": null
+      },
+      {
+        "Number": 4,
+        "Title": "Last unit",
+        "State": "closed",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:09Z",
+        "UpdatedAt": "2020-01-01T01:00:11Z",
+        "ClosedAt": "2020-01-01T01:00:10Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 5,
+        "Body": "Last unit.",
+        "Type": "Task",
+        "StateReason": "completed",
+        "Assignees": null,
+        "Parent": 1,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}

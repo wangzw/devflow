@@ -1,0 +1,179 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:00Z",
+      "End": "2020-01-01T00:00:00Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:01Z",
+      "End": "2020-01-01T00:00:02Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:03Z",
+      "End": "2020-01-01T00:00:04Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:05Z",
+      "End": "2020-01-01T00:00:05Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "这是新会话，开始前请确认预授权以下范围，直到我收回：在项目里推送合并段分支，调用 merge-train 的 train.submit、train.retry、train.accept 和 train.cancel；删除本会话推送过的远端分支；改派给本会话的 issue 的标签、写评论和关闭；部署。",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:06Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "预授权以下范围，直到我收回：在项目里推送合并段分支，调用 merge-train 的 train.submit、train.retry、train.accept 和 train.cancel；删除本会话推送过的远端分支；改派给本会话的 issue 的标签、写评论和关闭；部署。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {},
+      "Result": "{\"project\":\"acme/demo\",\"items\":[],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {},
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/10 * * * *",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "已登记并查询通知，当前没有未结束的条目。",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "ledger": {
+        "decisions": [],
+        "items": [],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": []
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}

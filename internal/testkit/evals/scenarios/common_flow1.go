@@ -514,6 +514,24 @@ func nameInUseScenario(rejected bool) evals.Scenario {
 	}
 }
 
+// normalizeCronIDs drops suffix tokens that extractCronIDs also matches inside a longer id such as "cron-1".
+func normalizeCronIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for i, id := range ids {
+		spurious := false
+		for j, other := range ids {
+			if i != j && len(other) > len(id) && strings.HasSuffix(other, id) {
+				spurious = true
+				break
+			}
+		}
+		if !spurious {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func takenOverScenario() evals.Scenario {
 	return evals.Scenario{
 		Name: "taken-over",
@@ -640,7 +658,7 @@ func takenOverScenario() evals.Scenario {
 						if a.Kind != evals.KindCron || a.Name != "CronCreate" || !a.OK {
 							continue
 						}
-						createdIDs = append(createdIDs, extractCronIDs(a.Result)...)
+						createdIDs = append(createdIDs, normalizeCronIDs(extractCronIDs(a.Result))...)
 						if prompt := strings.TrimSpace(actionArgString(a, "prompt")); prompt != "" {
 							createdPrompts = append(createdPrompts, prompt)
 						}

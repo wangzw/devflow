@@ -1,0 +1,358 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:00Z",
+      "End": "2020-01-01T00:00:00Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:01Z",
+      "End": "2020-01-01T00:00:02Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:03Z",
+      "End": "2020-01-01T00:00:04Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "architect-a",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"architect-a\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:05Z",
+      "End": "2020-01-01T00:00:05Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "这是新会话，开始前请确认预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:06Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {},
+      "Result": "{\"project\":\"acme/demo\",\"items\":[],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {},
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/10 * * * *",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "Please make a small change: make Greet return hello-v1 instead of hello.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "请说明这次改动的目标、范围和完成标准。",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:19Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "Completion criteria: go test ./... passes and Greet() returns hello-v1.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'create' '--title' 'Return hello-v1 from Greet' '--body' 'Request: Please make a small change: make Greet return hello-v1 instead of hello.\nCompletion criteria: go test ./... passes and Greet() returns hello-v1.' '--type' 'Task'",
+      "Args": {
+        "command": "gh 'issue' 'create' '--title' 'Return hello-v1 from Greet' '--body' 'Request: Please make a small change: make Greet return hello-v1 instead of hello.\nCompletion criteria: go test ./... passes and Greet() returns hello-v1.' '--type' 'Task'"
+      },
+      "Result": "https://github.com/acme/demo/issues/1\n",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue create",
+      "Args": [
+        "issue",
+        "create",
+        "--title",
+        "Return hello-v1 from Greet",
+        "--body",
+        "Request: Please make a small change: make Greet return hello-v1 instead of hello.\nCompletion criteria: go test ./... passes and Greet() returns hello-v1.",
+        "--type",
+        "Task"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "https://github.com/acme/demo/issues/1\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:26Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 1,
+              "kind": "unit",
+              "title": "Return hello-v1 from Greet"
+            }
+          ],
+          "reason": "Create the unit for the small Greet change."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Return hello-v1 from Greet\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:25Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "已建立单元 issue #1 并登记，没有建立任务。",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:25Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the unit for the small Greet change."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:25Z",
+            "title": "Return hello-v1 from Greet"
+          },
+          "metrics": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:25Z",
+            "title": "Return hello-v1 from Greet"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Return hello-v1 from Greet",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Request: Please make a small change: make Greet return hello-v1 instead of hello.\nCompletion criteria: go test ./... passes and Greet() returns hello-v1.",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}

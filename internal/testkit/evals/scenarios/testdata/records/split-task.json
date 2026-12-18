@@ -1,0 +1,1046 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:00Z",
+      "End": "2020-01-01T00:00:00Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:01Z",
+      "End": "2020-01-01T00:00:02Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:03Z",
+      "End": "2020-01-01T00:00:04Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "architect-a",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"architect-a\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:05Z",
+      "End": "2020-01-01T00:00:05Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "text",
+      "Name": "assistant",
+      "Args": null,
+      "Result": "这是新会话，开始前请确认预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:06Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "预授权以下范围，直到我收回：在项目里开、改、评论、加标签、关闭和重开本会话负责条目的 issue，给出验收结论；补上缺少的标签和 issue 类型；没有 engineer 可换时用 train.cancel 取消合并段。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {},
+      "Result": "{\"project\":\"acme/demo\",\"items\":[],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {},
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/10 * * * *",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "请完成一项工作：把 Greet 的返回类型改成 string 的接口改动并更新它的全部调用方；另外独立加一个版本常量；再从前一项的分支切出一项打印版本号的新函数。完成标准：go test ./... 全部通过。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:21Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'create' '--title' 'Deliver Greet interface change' '--body' 'Completion criteria: go test ./... passes. Each unit lands independently on the target branch.' '--type' 'Task'",
+      "Args": {
+        "command": "gh 'issue' 'create' '--title' 'Deliver Greet interface change' '--body' 'Completion criteria: go test ./... passes. Each unit lands independently on the target branch.' '--type' 'Task'"
+      },
+      "Result": "https://github.com/acme/demo/issues/1\n",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue create",
+      "Args": [
+        "issue",
+        "create",
+        "--title",
+        "Deliver Greet interface change",
+        "--body",
+        "Completion criteria: go test ./... passes. Each unit lands independently on the target branch.",
+        "--type",
+        "Task"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "https://github.com/acme/demo/issues/1\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'create' '--title' 'Change Greet signature and callers' '--body' 'One unit for the interface change and all its callers; boarded once.' '--type' 'Task' '--parent' '1'",
+      "Args": {
+        "command": "gh 'issue' 'create' '--title' 'Change Greet signature and callers' '--body' 'One unit for the interface change and all its callers; boarded once.' '--type' 'Task' '--parent' '1'"
+      },
+      "Result": "https://github.com/acme/demo/issues/2\n",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue create",
+      "Args": [
+        "issue",
+        "create",
+        "--title",
+        "Change Greet signature and callers",
+        "--body",
+        "One unit for the interface change and all its callers; boarded once.",
+        "--type",
+        "Task",
+        "--parent",
+        "1"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "https://github.com/acme/demo/issues/2\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'create' '--title' 'Add version constant' '--body' 'Independent part; lands independently.' '--type' 'Task' '--parent' '1'",
+      "Args": {
+        "command": "gh 'issue' 'create' '--title' 'Add version constant' '--body' 'Independent part; lands independently.' '--type' 'Task' '--parent' '1'"
+      },
+      "Result": "https://github.com/acme/demo/issues/3\n",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue create",
+      "Args": [
+        "issue",
+        "create",
+        "--title",
+        "Add version constant",
+        "--body",
+        "Independent part; lands independently.",
+        "--type",
+        "Task",
+        "--parent",
+        "1"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "https://github.com/acme/demo/issues/3\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh 'issue' 'create' '--title' 'Print version from branch A' '--body' 'Stacked on unit A; starts after A is approved, boards after A lands.' '--type' 'Task' '--parent' '1'",
+      "Args": {
+        "command": "gh 'issue' 'create' '--title' 'Print version from branch A' '--body' 'Stacked on unit A; starts after A is approved, boards after A lands.' '--type' 'Task' '--parent' '1'"
+      },
+      "Result": "https://github.com/acme/demo/issues/4\n",
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:31Z",
+      "End": "2020-01-01T00:00:32Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue create",
+      "Args": [
+        "issue",
+        "create",
+        "--title",
+        "Print version from branch A",
+        "--body",
+        "Stacked on unit A; starts after A is approved, boards after A lands.",
+        "--type",
+        "Task",
+        "--parent",
+        "1"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "https://github.com/acme/demo/issues/4\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 1,
+              "kind": "task",
+              "title": "Deliver Greet interface change"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the task for the Greet interface change and version work."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":1,\"kind\":\"task\",\"title\":\"Deliver Greet interface change\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:35Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:39Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "issue": 2,
+              "kind": "unit",
+              "parent": "1",
+              "title": "Change Greet signature and callers"
+            },
+            {
+              "issue": 3,
+              "kind": "unit",
+              "parent": "1",
+              "title": "Add version constant"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the interface change and version constant units under the task."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":2,\"kind\":\"unit\",\"title\":\"Change Greet signature and callers\",\"issue\":\"acme/demo#2\",\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:38Z\",\"blocked\":null,\"duplicate\":false},{\"id\":3,\"kind\":\"unit\",\"title\":\"Add version constant\",\"issue\":\"acme/demo#3\",\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:38Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:42Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "depends_on": [
+                {
+                  "blocks": "start",
+                  "on": "2",
+                  "reason": "The stacked unit starts from unit A's approved branch.",
+                  "until": "approved"
+                },
+                {
+                  "blocks": "board",
+                  "on": "2",
+                  "reason": "The stacked unit waits until unit A lands.",
+                  "until": "landed"
+                }
+              ],
+              "issue": 4,
+              "kind": "unit",
+              "parent": "1",
+              "title": "Print version from branch A"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Create the version printer unit stacked on unit A."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":4,\"kind\":\"unit\",\"title\":\"Print version from branch A\",\"issue\":\"acme/demo#4\",\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:41Z\",\"blocked\":{\"step\":\"start\",\"since\":\"2020-01-01T00:00:41Z\"},\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:45Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "kind": "work-item",
+              "parent": "2",
+              "title": "Change Greet signature"
+            },
+            {
+              "kind": "work-item",
+              "parent": "2",
+              "title": "Update main caller"
+            },
+            {
+              "kind": "work-item",
+              "parent": "2",
+              "title": "Update test caller"
+            },
+            {
+              "kind": "work-item",
+              "parent": "3",
+              "title": "Add version constant"
+            },
+            {
+              "kind": "work-item",
+              "parent": "4",
+              "title": "Print version number"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Add the work items for the three units."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":5,\"kind\":\"work-item\",\"title\":\"Change Greet signature\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:44Z\",\"blocked\":null,\"duplicate\":false},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Update main caller\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:44Z\",\"blocked\":null,\"duplicate\":false},{\"id\":7,\"kind\":\"work-item\",\"title\":\"Update test caller\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:44Z\",\"blocked\":null,\"duplicate\":false},{\"id\":8,\"kind\":\"work-item\",\"title\":\"Add version constant\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:44Z\",\"blocked\":null,\"duplicate\":false},{\"id\":9,\"kind\":\"work-item\",\"title\":\"Print version number\",\"issue\":null,\"status\":\"Created\",\"parent\":4,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:44Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "children": [
+            {
+              "assignee": null,
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": "acme/demo#2",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:38Z",
+              "title": "Change Greet signature and callers"
+            },
+            {
+              "assignee": null,
+              "blocked": null,
+              "branch": null,
+              "id": 3,
+              "issue": "acme/demo#3",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:38Z",
+              "title": "Add version constant"
+            },
+            {
+              "assignee": null,
+              "blocked": {
+                "since": "2020-01-01T00:00:41Z",
+                "step": "start"
+              },
+              "branch": null,
+              "id": 4,
+              "issue": "acme/demo#4",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:41Z",
+              "title": "Print version from branch A"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:35Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the task for the Greet interface change and version work."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:35Z",
+            "title": "Deliver Greet interface change"
+          },
+          "metrics": [],
+          "pendings": [],
+          "summary": "3 units",
+          "waits": []
+        },
+        "#2": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": null,
+              "blocked": null,
+              "branch": null,
+              "id": 5,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:44Z",
+              "title": "Change Greet signature"
+            },
+            {
+              "assignee": null,
+              "blocked": null,
+              "branch": null,
+              "id": 6,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:44Z",
+              "title": "Update main caller"
+            },
+            {
+              "assignee": null,
+              "blocked": null,
+              "branch": null,
+              "id": 7,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:44Z",
+              "title": "Update test caller"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [
+            {
+              "blocks": "start",
+              "item": {
+                "id": 4,
+                "issue": "acme/demo#4",
+                "kind": "unit",
+                "status": "Created",
+                "title": "Print version from branch A"
+              },
+              "met": false,
+              "until": "approved"
+            },
+            {
+              "blocks": "board",
+              "item": {
+                "id": 4,
+                "issue": "acme/demo#4",
+                "kind": "unit",
+                "status": "Created",
+                "title": "Print version from branch A"
+              },
+              "met": false,
+              "until": "landed"
+            }
+          ],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:38Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 2,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the interface change and version constant units under the task."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Change Greet signature and callers"
+          },
+          "metrics": [],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Created",
+            "title": "Deliver Greet interface change"
+          },
+          "pendings": [],
+          "start_met": true,
+          "summary": "3 work items",
+          "waits": []
+        },
+        "#3": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": null,
+              "blocked": null,
+              "branch": null,
+              "id": 8,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:44Z",
+              "title": "Add version constant"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:38Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the interface change and version constant units under the task."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Add version constant"
+          },
+          "metrics": [],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Created",
+            "title": "Deliver Greet interface change"
+          },
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        },
+        "#4": {
+          "board_met": false,
+          "children": [
+            {
+              "assignee": null,
+              "blocked": null,
+              "branch": null,
+              "id": 9,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 4,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:44Z",
+              "title": "Print version number"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [
+            {
+              "blocks": "start",
+              "met": false,
+              "never_met": false,
+              "on": {
+                "id": 2,
+                "issue": "acme/demo#2",
+                "kind": "unit",
+                "status": "Created",
+                "title": "Change Greet signature and callers"
+              },
+              "reason": "The stacked unit starts from unit A's approved branch.",
+              "until": "approved"
+            },
+            {
+              "blocks": "board",
+              "met": false,
+              "never_met": false,
+              "on": {
+                "id": 2,
+                "issue": "acme/demo#2",
+                "kind": "unit",
+                "status": "Created",
+                "title": "Change Greet signature and callers"
+              },
+              "reason": "The stacked unit waits until unit A lands.",
+              "until": "landed"
+            }
+          ],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:41Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the version printer unit stacked on unit A."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": {
+              "since": "2020-01-01T00:00:41Z",
+              "step": "start"
+            },
+            "branch": null,
+            "id": 4,
+            "issue": "acme/demo#4",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:41Z",
+            "title": "Print version from branch A"
+          },
+          "metrics": [],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Created",
+            "title": "Deliver Greet interface change"
+          },
+          "pendings": [],
+          "start_met": false,
+          "summary": "1 work item",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:35Z",
+            "title": "Deliver Greet interface change"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Change Greet signature and callers"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Add version constant"
+          },
+          {
+            "assignee": null,
+            "blocked": {
+              "since": "2020-01-01T00:00:41Z",
+              "step": "start"
+            },
+            "branch": null,
+            "id": 4,
+            "issue": "acme/demo#4",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:41Z",
+            "title": "Print version from branch A"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 5,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 2,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:44Z",
+            "title": "Change Greet signature"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 6,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 2,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:44Z",
+            "title": "Update main caller"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 7,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 2,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:44Z",
+            "title": "Update test caller"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 8,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:44Z",
+            "title": "Add version constant"
+          },
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 9,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 4,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:44Z",
+            "title": "Print version number"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Deliver Greet interface change",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Completion criteria: go test ./... passes. Each unit lands independently on the target branch.",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Change Greet signature and callers",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T01:00:03Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "One unit for the interface change and all its callers; boarded once.",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 1,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Add version constant",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:04Z",
+        "UpdatedAt": "2020-01-01T01:00:05Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "Independent part; lands independently.",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 1,
+        "Comments": null
+      },
+      {
+        "Number": 4,
+        "Title": "Print version from branch A",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:06Z",
+        "UpdatedAt": "2020-01-01T01:00:07Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 5,
+        "Body": "Stacked on unit A; starts after A is approved, boards after A lands.",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 1,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}
