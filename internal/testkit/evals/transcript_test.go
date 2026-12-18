@@ -3,6 +3,8 @@ package evals
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -918,5 +920,698 @@ func TestExtractUnderscoredToolNames(t *testing.T) {
 		if actions[i].Name != name {
 			t.Errorf("action %d name = %q, want %q", i, actions[i].Name, name)
 		}
+	}
+}
+
+// TestSessionUserStreamLine checks that user input serializes as a user message
+// event with the exact wire fields and yields one user action when fed back.
+func TestSessionUserStreamLine(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+	}{
+		{name: "plain", text: "start review"},
+		{name: "empty", text: ""},
+		{name: "escaped", text: "line1\n\"quoted\"\t\\end"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			line, err := sessionUserStreamLine(tc.text)
+			if err != nil {
+				t.Fatalf("sessionUserStreamLine(%q): %v", tc.text, err)
+			}
+			if len(line) == 0 || line[len(line)-1] != '\n' {
+				t.Fatalf("line = %q, want a trailing newline", line)
+			}
+			if bytes.Contains(line[:len(line)-1], []byte("\n")) {
+				t.Errorf("line body %q contains a raw newline", line[:len(line)-1])
+			}
+			var wire map[string]any
+			if err = json.Unmarshal(line, &wire); err != nil {
+				t.Fatalf("unmarshal line %q: %v", line, err)
+			}
+			wantWire := map[string]any{
+				"type": "user",
+				"message": map[string]any{
+					"role":    "user",
+					"content": tc.text,
+				},
+			}
+			if !reflect.DeepEqual(wire, wantWire) {
+				t.Errorf("event wire = %#v, want %#v", wire, wantWire)
+			}
+			var event streamInputEvent
+			if err = json.Unmarshal(line, &event); err != nil {
+				t.Fatalf("unmarshal streamInputEvent: %v", err)
+			}
+			if event.Type != streamTypeUser || event.Message.Role != "user" || event.Message.Content != tc.text {
+				t.Errorf("streamInputEvent = %#v", event)
+			}
+			tr := NewTranscript()
+			tr.Feed(line, testBaseTime)
+			if unrecognized := tr.Unrecognized(); len(unrecognized) != 0 {
+				t.Errorf("unrecognized = %q, want none", unrecognized)
+			}
+			actions := tr.Actions()
+			if len(actions) != 1 {
+				t.Fatalf("got %d actions, want 1: %+v", len(actions), actions)
+			}
+			action := actions[0]
+			if action.Kind != KindUser || action.Name != "user" || !action.OK {
+				t.Errorf("action = %+v, want user action", action)
+			}
+			if got := jsonString(t, action.Args); got != tc.text {
+				t.Errorf("action args = %q, want %q", got, tc.text)
+			}
+		})
+	}
+}
+
+// TestStreamInitEvent checks that the init event's wire fields carry the session
+// identity, model, cwd and tools and update transcript metadata on feed.
+func TestStreamInitEvent(t *testing.T) {
+	event := streamInitEvent("sess-init", "architect-a", "claude-sonnet", "/work/clone", []string{"Read", "SendMessage"})
+	line, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal init event: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(line, &wire); err != nil {
+		t.Fatalf("unmarshal init event: %v", err)
+	}
+	wantWire := map[string]any{
+		"type":       "system",
+		"subtype":    "init",
+		"session_id": "sess-init",
+		"name":       "architect-a",
+		"model":      "claude-sonnet",
+		"cwd":        "/work/clone",
+		"tools":      []any{"Read", "SendMessage"},
+	}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("init wire = %#v, want %#v", wire, wantWire)
+	}
+	tr := NewTranscript()
+	tr.Feed(line, testBaseTime)
+	if unrecognized := tr.Unrecognized(); len(unrecognized) != 0 {
+		t.Errorf("unrecognized = %q, want none", unrecognized)
+	}
+	meta := tr.Meta()
+	if !meta.InitSeen || meta.SessionID != "sess-init" || meta.Name != "architect-a" || meta.Model != "claude-sonnet" {
+		t.Errorf("meta = %+v", meta)
+	}
+	if actions := tr.Actions(); len(actions) != 0 {
+		t.Errorf("init event produced actions: %+v", actions)
+	}
+
+	emptyLine, err := json.Marshal(streamInitEvent("", "", "", "", nil))
+	if err != nil {
+		t.Fatalf("marshal empty init event: %v", err)
+	}
+	var emptyWire map[string]json.RawMessage
+	if err = json.Unmarshal(emptyLine, &emptyWire); err != nil {
+		t.Fatalf("unmarshal empty init event: %v", err)
+	}
+	for _, field := range []string{"type", "subtype", "session_id", "name", "model", "cwd", "tools"} {
+		if _, ok := emptyWire[field]; !ok {
+			t.Errorf("empty init event lacks field %q: %s", field, emptyLine)
+		}
+	}
+	if string(emptyWire["tools"]) != "null" {
+		t.Errorf("nil tools = %s, want null", emptyWire["tools"])
+	}
+}
+
+// TestStreamAssistantTextEvent checks the assistant text event's wire fields
+// and that the transcript extracts its text with the session and message id.
+func TestStreamAssistantTextEvent(t *testing.T) {
+	event := streamAssistantTextEvent("sess-assistant", "msg-7", "first line\nsecond line")
+	line, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal assistant event: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(line, &wire); err != nil {
+		t.Fatalf("unmarshal assistant event: %v", err)
+	}
+	wantWire := map[string]any{
+		"type":               "assistant",
+		"parent_tool_use_id": nil,
+		"session_id":         "sess-assistant",
+		"message": map[string]any{
+			"id":   "msg-7",
+			"role": "assistant",
+			"content": []any{
+				map[string]any{"type": "text", "text": "first line\nsecond line"},
+			},
+		},
+	}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("assistant wire = %#v, want %#v", wire, wantWire)
+	}
+	tr := NewTranscript()
+	tr.Feed(line, testBaseTime)
+	if unrecognized := tr.Unrecognized(); len(unrecognized) != 0 {
+		t.Errorf("unrecognized = %q, want none", unrecognized)
+	}
+	if meta := tr.Meta(); meta.SessionID != "sess-assistant" {
+		t.Errorf("meta session id = %q, want sess-assistant", meta.SessionID)
+	}
+	actions := tr.Actions()
+	if len(actions) != 1 {
+		t.Fatalf("got %d actions, want 1: %+v", len(actions), actions)
+	}
+	action := actions[0]
+	if action.Kind != KindText || action.Name != "assistant" || action.Message != 1 || action.Agent != "" || !action.OK {
+		t.Errorf("action = %+v", action)
+	}
+	if got := jsonString(t, action.Result); got != "first line\nsecond line" {
+		t.Errorf("text result = %q, want first line\\nsecond line", got)
+	}
+	if !action.Start.Equal(testBaseTime) || !action.End.Equal(testBaseTime) {
+		t.Errorf("text times = %v, %v", action.Start, action.End)
+	}
+}
+
+// TestStreamResultEvent checks the result event's wire fields and that the
+// transcript records its result text, turns, duration and cost.
+func TestStreamResultEvent(t *testing.T) {
+	event := streamResultEvent("sess-result", "completed", 3, 2500, 0.125)
+	line, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal result event: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(line, &wire); err != nil {
+		t.Fatalf("unmarshal result event: %v", err)
+	}
+	wantWire := map[string]any{
+		"type":           "result",
+		"subtype":        "success",
+		"is_error":       false,
+		"result":         "completed",
+		"session_id":     "sess-result",
+		"num_turns":      float64(3),
+		"duration_ms":    float64(2500),
+		"total_cost_usd": 0.125,
+	}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("result wire = %#v, want %#v", wire, wantWire)
+	}
+	tr := NewTranscript()
+	tr.Feed(line, testBaseTime)
+	meta := tr.Meta()
+	if !meta.ResultSeen || meta.ResultSubtype != streamSubtypeSuccess || meta.Result != "completed" || meta.IsError {
+		t.Errorf("result meta = %+v", meta)
+	}
+	if meta.NumTurns != 3 || meta.Duration != 2500*time.Millisecond || meta.TotalCostUSD != 0.125 {
+		t.Errorf("result numbers = turns %d duration %s cost %v", meta.NumTurns, meta.Duration, meta.TotalCostUSD)
+	}
+	if meta.SessionID != "sess-result" || meta.BudgetExhausted || meta.APIError || len(meta.ErrorTexts) != 0 {
+		t.Errorf("result state = %+v", meta)
+	}
+	if actions := tr.Actions(); len(actions) != 0 {
+		t.Errorf("result event produced actions: %+v", actions)
+	}
+	if unrecognized := tr.Unrecognized(); len(unrecognized) != 0 {
+		t.Errorf("unrecognized = %q, want none", unrecognized)
+	}
+}
+
+// TestStreamCrossSessionUserEvent checks that a cross-session user event carries
+// its session id and tagged content and is extracted as a received message.
+func TestStreamCrossSessionUserEvent(t *testing.T) {
+	content := "<cross-session-message from=\"peer-b#123\" from-name=\"peer-a\">\nhello \"peer\"\n</cross-session-message>"
+	event := streamCrossSessionUserEvent("sess-cross", content)
+	line, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal cross-session user event: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(line, &wire); err != nil {
+		t.Fatalf("unmarshal cross-session user event: %v", err)
+	}
+	wantWire := map[string]any{
+		"type":               "user",
+		"parent_tool_use_id": nil,
+		"session_id":         "sess-cross",
+		"message": map[string]any{
+			"role":    "user",
+			"content": content,
+		},
+	}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("cross-session wire = %#v, want %#v", wire, wantWire)
+	}
+	tr := NewTranscript()
+	tr.Feed(line, testBaseTime)
+	if meta := tr.Meta(); meta.SessionID != "sess-cross" {
+		t.Errorf("meta session id = %q, want sess-cross", meta.SessionID)
+	}
+	actions := tr.Actions()
+	if len(actions) != 1 {
+		t.Fatalf("got %d actions, want 1: %+v", len(actions), actions)
+	}
+	action := actions[0]
+	if action.Kind != KindMessageReceived || action.Name != "peer-a" || !action.OK {
+		t.Errorf("action = %+v, want received message from peer-a", action)
+	}
+	if got := jsonString(t, action.Args); got != `hello "peer"` {
+		t.Errorf("message args = %q, want hello \"peer\"", got)
+	}
+}
+
+// TestMCPConfigJSON checks the MCP config document and server wire fields,
+// header omission, escaped header values and JSON round-trips.
+func TestMCPConfigJSON(t *testing.T) {
+	doc := mcpConfigDocument{
+		MCPServers: map[string]mcpServerConfig{
+			"devflow": {
+				Type:    "http",
+				URL:     "http://127.0.0.1:9000/mcp",
+				Timeout: 30,
+				Headers: map[string]string{"Devflow-Session": "peer\"one\\two", "X-Trace": "line"},
+			},
+			"merge-train": {
+				Type: "http",
+				URL:  "http://127.0.0.1:9001/mcp",
+			},
+		},
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal MCP config: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(data, &wire); err != nil {
+		t.Fatalf("unmarshal MCP config wire: %v", err)
+	}
+	wantWire := map[string]any{
+		"mcpServers": map[string]any{
+			"devflow": map[string]any{
+				"type":    "http",
+				"url":     "http://127.0.0.1:9000/mcp",
+				"timeout": float64(30),
+				"headers": map[string]any{
+					"Devflow-Session": "peer\"one\\two",
+					"X-Trace":         "line",
+				},
+			},
+			"merge-train": map[string]any{
+				"type":    "http",
+				"url":     "http://127.0.0.1:9001/mcp",
+				"timeout": float64(0),
+			},
+		},
+	}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("MCP config wire = %#v, want %#v", wire, wantWire)
+	}
+	var roundtrip mcpConfigDocument
+	if err = json.Unmarshal(data, &roundtrip); err != nil {
+		t.Fatalf("unmarshal MCP config: %v", err)
+	}
+	if !reflect.DeepEqual(roundtrip, doc) {
+		t.Errorf("MCP config roundtrip = %#v, want %#v", roundtrip, doc)
+	}
+
+	var partial mcpConfigDocument
+	if err = json.Unmarshal([]byte(`{"mcpServers":{"local":{"url":"http://localhost/mcp"}}}`), &partial); err != nil {
+		t.Fatalf("unmarshal partial MCP config: %v", err)
+	}
+	local := partial.MCPServers["local"]
+	if local.Type != "" || local.URL != "http://localhost/mcp" || local.Timeout != 0 || local.Headers != nil {
+		t.Errorf("partial server = %#v", local)
+	}
+	emptyData, err := json.Marshal(mcpConfigDocument{MCPServers: map[string]mcpServerConfig{}})
+	if err != nil {
+		t.Fatalf("marshal empty MCP config: %v", err)
+	}
+	if string(emptyData) != `{"mcpServers":{}}` {
+		t.Errorf("empty MCP config = %s, want mcpServers empty object", emptyData)
+	}
+	var emptyRoundtrip mcpConfigDocument
+	if err = json.Unmarshal(emptyData, &emptyRoundtrip); err != nil {
+		t.Fatalf("unmarshal empty MCP config: %v", err)
+	}
+	if emptyRoundtrip.MCPServers == nil || len(emptyRoundtrip.MCPServers) != 0 {
+		t.Errorf("empty MCP config roundtrip servers = %#v, want non-nil empty map", emptyRoundtrip.MCPServers)
+	}
+	zeroData, err := json.Marshal(mcpServerConfig{})
+	if err != nil {
+		t.Fatalf("marshal zero server config: %v", err)
+	}
+	if string(zeroData) != `{"type":"","url":"","timeout":0}` {
+		t.Errorf("zero server config = %s, want empty fields without headers", zeroData)
+	}
+}
+
+// TestMailboxMessageJSON checks that mailbox messages use the from, to and text
+// wire fields with escaped text and round-trip both populated and empty values.
+func TestMailboxMessageJSON(t *testing.T) {
+	msg := mailboxMessage{From: "architect-a-k7f2", To: "engineer-b-k9x1", Text: "first\n\"quoted\"\\last"}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal mailbox message: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(data, &wire); err != nil {
+		t.Fatalf("unmarshal mailbox wire: %v", err)
+	}
+	wantWire := map[string]any{"from": msg.From, "to": msg.To, "text": msg.Text}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("mailbox wire = %#v, want %#v", wire, wantWire)
+	}
+	var roundtrip mailboxMessage
+	if err = json.Unmarshal(data, &roundtrip); err != nil {
+		t.Fatalf("unmarshal mailbox message: %v", err)
+	}
+	if roundtrip != msg {
+		t.Errorf("mailbox roundtrip = %#v, want %#v", roundtrip, msg)
+	}
+	emptyData, err := json.Marshal(mailboxMessage{})
+	if err != nil {
+		t.Fatalf("marshal empty mailbox message: %v", err)
+	}
+	if string(emptyData) != `{"from":"","to":"","text":""}` {
+		t.Errorf("empty mailbox message = %s", emptyData)
+	}
+	var empty mailboxMessage
+	if err = json.Unmarshal(emptyData, &empty); err != nil {
+		t.Fatalf("unmarshal empty mailbox message: %v", err)
+	}
+	if empty != (mailboxMessage{}) {
+		t.Errorf("empty mailbox roundtrip = %#v", empty)
+	}
+}
+
+// TestSendMessageToolInput checks that send message tool input uses the to and
+// message fields and that message text is read from flat and body-wrapped args.
+func TestSendMessageToolInput(t *testing.T) {
+	raw, err := sendMessageToolInput("engineer-b-k9x1", "line1\n\"quoted\"")
+	if err != nil {
+		t.Fatalf("sendMessageToolInput: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal send message input: %v", err)
+	}
+	wantWire := map[string]any{"to": "engineer-b-k9x1", "message": "line1\n\"quoted\""}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("send message wire = %#v, want %#v", wire, wantWire)
+	}
+	empty, err := sendMessageToolInput("", "")
+	if err != nil {
+		t.Fatalf("sendMessageToolInput empty: %v", err)
+	}
+	if string(empty) != `{"to":"","message":""}` {
+		t.Errorf("empty send message = %s", empty)
+	}
+	wrapped, err := json.Marshal(map[string]json.RawMessage{"body": raw})
+	if err != nil {
+		t.Fatalf("wrap message input: %v", err)
+	}
+	cases := []struct {
+		name string
+		args json.RawMessage
+		want string
+	}{
+		{name: "tool input", args: raw, want: "line1\n\"quoted\""},
+		{name: "body wrapped", args: wrapped, want: "line1\n\"quoted\""},
+		{name: "top level wins", args: json.RawMessage(`{"message":"top","body":{"to":"peer","message":"body"}}`), want: "top"},
+		{name: "missing message", args: json.RawMessage(`{"to":"peer"}`), want: ""},
+		{name: "empty body", args: json.RawMessage(`{"body":{}}`), want: ""},
+		{name: "malformed", args: json.RawMessage(`{"to":`), want: ""},
+		{name: "wrong type", args: json.RawMessage(`{"to":"peer","message":7}`), want: ""},
+		{name: "nil args", args: nil, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sendMessageTextFromArgs(tc.args); got != tc.want {
+				t.Errorf("sendMessageTextFromArgs(%s) = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAgentToolInput checks that agent input marshals description, prompt and
+// run_in_background fields and round-trips into agentInput.
+func TestAgentToolInput(t *testing.T) {
+	raw, err := agentToolInput("background check", "run \"tests\"\nnow", true)
+	if err != nil {
+		t.Fatalf("agentToolInput: %v", err)
+	}
+	var wire map[string]any
+	if err = json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal agent input: %v", err)
+	}
+	wantWire := map[string]any{
+		"description":       "background check",
+		"prompt":            "run \"tests\"\nnow",
+		"run_in_background": true,
+	}
+	if !reflect.DeepEqual(wire, wantWire) {
+		t.Errorf("agent input wire = %#v, want %#v", wire, wantWire)
+	}
+	var input agentInput
+	if err = json.Unmarshal(raw, &input); err != nil {
+		t.Fatalf("unmarshal agentInput: %v", err)
+	}
+	if input.Description != "background check" || input.Prompt != "run \"tests\"\nnow" || !input.RunInBackground {
+		t.Errorf("agentInput = %#v", input)
+	}
+	foreground, err := agentToolInput("", "", false)
+	if err != nil {
+		t.Fatalf("agentToolInput foreground: %v", err)
+	}
+	if string(foreground) != `{"description":"","prompt":"","run_in_background":false}` {
+		t.Errorf("foreground agent input = %s", foreground)
+	}
+	roundtrip, err := json.Marshal(input)
+	if err != nil {
+		t.Fatalf("marshal agentInput roundtrip: %v", err)
+	}
+	var decoded agentInput
+	if err = json.Unmarshal(roundtrip, &decoded); err != nil {
+		t.Fatalf("unmarshal agentInput roundtrip: %v", err)
+	}
+	if decoded != input {
+		t.Errorf("agentInput roundtrip = %#v, want %#v", decoded, input)
+	}
+}
+
+// TestListAgentsHelpers checks the list agents tool input and result JSON,
+// including an empty agent list.
+func TestListAgentsHelpers(t *testing.T) {
+	input, err := listAgentsToolInput()
+	if err != nil {
+		t.Fatalf("listAgentsToolInput: %v", err)
+	}
+	if string(input) != `{"input":{}}` {
+		t.Errorf("list agents input = %s, want empty input object", input)
+	}
+	var inputWire struct {
+		Input map[string]any `json:"input"`
+	}
+	if err = json.Unmarshal(input, &inputWire); err != nil {
+		t.Fatalf("unmarshal list agents input: %v", err)
+	}
+	if inputWire.Input == nil || len(inputWire.Input) != 0 {
+		t.Errorf("list agents input fields = %#v, want empty object", inputWire.Input)
+	}
+	result, err := listAgentsResult([]string{"architect-a", "engineer-b"})
+	if err != nil {
+		t.Fatalf("listAgentsResult: %v", err)
+	}
+	var resultWire struct {
+		Agents []struct {
+			Name string `json:"name"`
+		} `json:"agents"`
+	}
+	if err = json.Unmarshal(result, &resultWire); err != nil {
+		t.Fatalf("unmarshal list agents result: %v", err)
+	}
+	if len(resultWire.Agents) != 2 || resultWire.Agents[0].Name != "architect-a" || resultWire.Agents[1].Name != "engineer-b" {
+		t.Errorf("list agents result = %#v", resultWire.Agents)
+	}
+	empty, err := listAgentsResult(nil)
+	if err != nil {
+		t.Fatalf("listAgentsResult empty: %v", err)
+	}
+	if string(empty) != `{"agents":[]}` {
+		t.Errorf("empty list agents result = %s, want empty array", empty)
+	}
+}
+
+// TestCronHelpers checks cron create, delete and list JSON payloads, including
+// list ordering, missing entries and existing task fields.
+func TestCronHelpers(t *testing.T) {
+	created, err := cronCreateResult("task-1")
+	if err != nil {
+		t.Fatalf("cronCreateResult: %v", err)
+	}
+	if string(created) != `{"id":"task-1"}` {
+		t.Errorf("cron create result = %s, want id task-1", created)
+	}
+	deleteInput := cronDeleteInput{ID: "task-1"}
+	deleteData, err := json.Marshal(deleteInput)
+	if err != nil {
+		t.Fatalf("marshal cron delete input: %v", err)
+	}
+	if string(deleteData) != `{"id":"task-1"}` {
+		t.Errorf("cron delete input = %s, want id task-1", deleteData)
+	}
+	var deleteRoundtrip cronDeleteInput
+	if err = json.Unmarshal(deleteData, &deleteRoundtrip); err != nil {
+		t.Fatalf("unmarshal cron delete input: %v", err)
+	}
+	if deleteRoundtrip != deleteInput {
+		t.Errorf("cron delete input roundtrip = %#v, want %#v", deleteRoundtrip, deleteInput)
+	}
+	for _, tc := range []struct {
+		deleted bool
+		want    string
+	}{
+		{deleted: true, want: `{"deleted":true}`},
+		{deleted: false, want: `{"deleted":false}`},
+	} {
+		deleteResult, deleteErr := cronDeleteResult(tc.deleted)
+		if deleteErr != nil {
+			t.Fatalf("cronDeleteResult(%v): %v", tc.deleted, deleteErr)
+		}
+		if string(deleteResult) != tc.want {
+			t.Errorf("cronDeleteResult(%v) = %s, want %s", tc.deleted, deleteResult, tc.want)
+		}
+	}
+	crons := map[string]map[string]any{
+		"task-1": {"cron": "*/10 * * * *", "prompt": "scheduled prompt", "id": "override-ignored"},
+		"task-2": {"cron": "0 * * * *", "meta": map[string]any{"enabled": true, "count": float64(2)}},
+	}
+	listed, err := cronListResult(crons, []string{"task-2", "missing", "task-1"})
+	if err != nil {
+		t.Fatalf("cronListResult: %v", err)
+	}
+	var listWire struct {
+		Tasks []map[string]any `json:"tasks"`
+	}
+	if err = json.Unmarshal(listed, &listWire); err != nil {
+		t.Fatalf("unmarshal cron list result: %v", err)
+	}
+	if len(listWire.Tasks) != 2 {
+		t.Fatalf("listed tasks = %d, want 2: %s", len(listWire.Tasks), listed)
+	}
+	wantFirst := map[string]any{
+		"id":   "task-2",
+		"cron": "0 * * * *",
+		"meta": map[string]any{"enabled": true, "count": float64(2)},
+	}
+	if !reflect.DeepEqual(listWire.Tasks[0], wantFirst) {
+		t.Errorf("first listed task = %#v, want %#v", listWire.Tasks[0], wantFirst)
+	}
+	wantSecond := map[string]any{
+		"id":     "task-1",
+		"cron":   "*/10 * * * *",
+		"prompt": "scheduled prompt",
+	}
+	if !reflect.DeepEqual(listWire.Tasks[1], wantSecond) {
+		t.Errorf("second listed task = %#v, want %#v", listWire.Tasks[1], wantSecond)
+	}
+	empty, err := cronListResult(crons, nil)
+	if err != nil {
+		t.Fatalf("cronListResult empty: %v", err)
+	}
+	if string(empty) != `{"tasks":[]}` {
+		t.Errorf("empty cron list result = %s, want empty array", empty)
+	}
+}
+
+// TestFakeExtractStreamUserText checks that plain and block user messages yield
+// their text while non-user or malformed lines and non-text blocks are ignored.
+func TestFakeExtractStreamUserText(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want string
+		ok   bool
+	}{
+		{name: "plain", line: `{"type":"user","message":{"role":"user","content":"hello"}}`, want: "hello", ok: true},
+		{name: "blocks", line: `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"first"},{"type":"tool_result","tool_use_id":"t","content":"ignored"},{"type":"text","text":"second"}]}}`, want: "first\nsecond", ok: true},
+		{name: "empty content", line: `{"type":"user","message":{"role":"user","content":""}}`, want: "", ok: true},
+		{name: "no text blocks", line: `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"ignored"}]}}`, want: "", ok: true},
+		{name: "padded line", line: `  {"type":"user","message":{"role":"user","content":"padded"}}  `, want: "padded", ok: true},
+		{name: "assistant", line: `{"type":"assistant","message":{"role":"assistant","content":"hello"}}`, want: "", ok: false},
+		{name: "malformed", line: `{"type":"user"`, want: "", ok: false},
+		{name: "blank", line: "  ", want: "", ok: false},
+		{name: "bad message", line: `{"type":"user","message":5}`, want: "", ok: false},
+		{name: "bad content", line: `{"type":"user","message":{"role":"user","content":5}}`, want: "", ok: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := fakeExtractStreamUserText([]byte(tc.line))
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("fakeExtractStreamUserText(%q) = (%q, %v), want (%q, %v)", tc.line, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestLaunchParsePrimingOutput checks that priming output returns the session id
+// and reply, falls back to the result text, and fails on stream errors.
+func TestLaunchParsePrimingOutput(t *testing.T) {
+	success := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"sess-a","name":"engineer","model":"sonnet"}`,
+		`{"type":"assistant","parent_tool_use_id":null,"session_id":"sess-a","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"first"}]}}`,
+		`{"type":"assistant","parent_tool_use_id":null,"session_id":"sess-a","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"  final reply  "}]}}`,
+		`{"type":"result","subtype":"success","is_error":false,"session_id":"sess-a","result":"result text"}`,
+	}, "\n") + "\n"
+	id, reply, err := launchParsePrimingOutput([]byte(success))
+	if err != nil || id != "sess-a" || reply != "final reply" {
+		t.Fatalf("success output = (%q, %q, %v), want (sess-a, final reply, nil)", id, reply, err)
+	}
+
+	resultOnly := `{"type":"result","subtype":"success","is_error":false,"session_id":"sess-b","result":"  done  "}`
+	id, reply, err = launchParsePrimingOutput([]byte(resultOnly))
+	if err != nil || id != "sess-b" || reply != "done" {
+		t.Fatalf("result-only output = (%q, %q, %v), want (sess-b, done, nil)", id, reply, err)
+	}
+
+	blockOnly := `{"type":"system","subtype":"init","session_id":"sess-c","model":"sonnet"}` + "\n" +
+		`{"type":"assistant","session_id":"sess-c","message":{"role":"assistant","content":[{"type":"text","text":"block reply"}]}}`
+	id, reply, err = launchParsePrimingOutput([]byte(blockOnly))
+	if err != nil || id != "sess-c" || reply != "block reply" {
+		t.Fatalf("block output = (%q, %q, %v), want (sess-c, block reply, nil)", id, reply, err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		output string
+		detail string
+	}{
+		{name: "error result", output: `{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"sess-e","result":"API Error"}`, detail: "API Error"},
+		{name: "is_error success", output: `{"type":"result","subtype":"success","is_error":true,"session_id":"sess-e","result":"tool failed"}`, detail: "tool failed"},
+		{name: "budget subtype", output: `{"type":"result","subtype":"error_max_budget_usd","is_error":false,"session_id":"sess-e","result":"budget exhausted"}`, detail: "budget exhausted"},
+		{name: "error event", output: `{"type":"error","subtype":"error","session_id":"sess-e","error":"connection lost"}`, detail: "connection lost"},
+		{name: "error without detail", output: `{"type":"error"}`, detail: "API error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotID, gotReply, gotErr := launchParsePrimingOutput([]byte(tc.output + "\n"))
+			if gotErr == nil {
+				t.Fatalf("output %s succeeded with (%q, %q)", tc.output, gotID, gotReply)
+			}
+			if gotID != "" || gotReply != "" {
+				t.Errorf("error output returned session %q or reply %q", gotID, gotReply)
+			}
+			if !strings.Contains(gotErr.Error(), tc.detail) {
+				t.Errorf("error = %q, want detail %q", gotErr, tc.detail)
+			}
+		})
+	}
+
+	id, reply, err = launchParsePrimingOutput([]byte(`{"type":"assistant","message":{"role":"assistant","content":"hello"}}`))
+	if err == nil || id != "" || reply != "" {
+		t.Fatalf("sessionless output = (%q, %q, %v), want error with empty results", id, reply, err)
+	}
+	if !strings.Contains(err.Error(), "did not contain a session id") {
+		t.Errorf("sessionless error = %q", err)
 	}
 }
