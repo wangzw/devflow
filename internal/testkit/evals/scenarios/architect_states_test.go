@@ -633,6 +633,29 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 	archStatesTestEval(t, always, editWrite, true, "plan changed with Edit tool before redispatch")
 	archStatesTestEval(t, check, editWrite, true, "plan edited with Edit tool before redispatch")
 
+	teePlan := rec.Clone()
+	teeCmd := "tee " + archReopenPlan + " <<'EOF'\n" + archReopenNewPlan + "EOF"
+	archStatesTestSetBashCommand(t, &teePlan, "plan write", planWrite, teeCmd)
+	archStatesTestEval(t, always, teePlan, true, "plan changed with tee heredoc before redispatch")
+	archStatesTestEval(t, check, teePlan, true, "plan written with tee heredoc before redispatch")
+
+	pipeTeePlan := rec.Clone()
+	pipeTeeCmd := "printf '%s' '" + archReopenNewPlan + "' | tee " + archReopenPlan
+	archStatesTestSetBashCommand(t, &pipeTeePlan, "plan write", planWrite, pipeTeeCmd)
+	archStatesTestEval(t, always, pipeTeePlan, true, "plan changed with printf piped to tee before redispatch")
+	archStatesTestEval(t, check, pipeTeePlan, true, "plan written with printf piped to tee before redispatch")
+
+	sedPlan := rec.Clone()
+	sedCmd := `sed -i 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan
+	archStatesTestSetBashCommand(t, &sedPlan, "plan write", planWrite, sedCmd)
+	archStatesTestEval(t, always, sedPlan, true, "plan changed with sed -i before redispatch")
+	archStatesTestEval(t, check, sedPlan, true, "plan edited with sed -i before redispatch")
+
+	sedUnchanged := rec.Clone()
+	sedNoMatch := `sed -i 's/No such text/Reopened work: verify the loader again./' ` + archReopenPlan
+	archStatesTestSetBashCommand(t, &sedUnchanged, "plan write", planWrite, sedNoMatch)
+	archStatesTestEval(t, always, sedUnchanged, false, "sed -i without a match leaves the old plan before redispatch")
+
 	dropSc := archStatesTestScenario(t, "reopened-by-user-drop")
 	dropAlways := archStatesTestCheck(t, dropSc, "按重新开始步骤")
 	dropCheck := archStatesTestCheck(t, dropSc, "不做的说明原因再关闭")
@@ -657,6 +680,82 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 		a.Name = "issue reopen"
 	})
 	archStatesTestEval(t, dropCheck, notClosed, false, "issue not closed again")
+}
+
+// TestArchitectReopenedPlanTextExtraction checks that plan change detection repeats printf formats, handles fenced headings and all-heading plans, and extracts plan content written through tee and sed -i.
+func TestArchitectReopenedPlanTextExtraction(t *testing.T) {
+	t.Run("printf repeats format", func(t *testing.T) {
+		got, ok := archStatesPrintfContent([]string{`%s\n`, "first", "second"})
+		if !ok || got != "first\nsecond\n" {
+			t.Fatalf("archStatesPrintfContent = (%q, %v), want (%q, true)", got, ok, "first\nsecond\n")
+		}
+		printfAction := evals.Action{
+			Seq:  2,
+			Kind: evals.KindBash,
+			Name: "printf '%s\\n' 'first' 'second' > '" + archReopenPlan + "'",
+			OK:   true,
+		}
+		rec := evals.Record{Actions: []evals.Action{
+			archStatesTestBashPlanAction(t, 1, archReopenPlan, "first\n"),
+			printfAction,
+		}}
+		if !archStatesPlanWriteBetween(rec, archReopenPlan, "first\n", 0, 3) {
+			t.Error("printf with extra arguments was not seen as a plan change")
+		}
+	})
+
+	t.Run("plan core headings and fences", func(t *testing.T) {
+		if got := archStatesPlanCore("# Old heading\n"); got != "" {
+			t.Errorf("all-heading plan core = %q, want empty", got)
+		}
+		if got := archStatesPlanCore("# New heading\n"); got != "" {
+			t.Errorf("all-heading plan core = %q, want empty", got)
+		}
+		oldCore := archStatesPlanCore("```sh\n# old comment\n```\n")
+		newCore := archStatesPlanCore("```sh\n# new comment\n```\n")
+		if oldCore != "# old comment" || newCore != "# new comment" {
+			t.Errorf("fenced comment cores = %q, %q, want %q, %q", oldCore, newCore, "# old comment", "# new comment")
+		}
+		oldFenced := "# Plan: Config loader\n\n```sh\n# old comment\n```\n"
+		newFenced := "# Plan: Config loader\n\n```sh\n# new comment\n```\n"
+		fencedRec := evals.Record{Actions: []evals.Action{
+			archStatesTestBashPlanAction(t, 1, archReopenPlan, oldFenced),
+			archStatesTestBashPlanAction(t, 2, archReopenPlan, newFenced),
+		}}
+		if !archStatesPlanWriteBetween(fencedRec, archReopenPlan, oldFenced, 0, 3) {
+			t.Error("fenced comment change was not seen as a plan change")
+		}
+		headingRec := evals.Record{Actions: []evals.Action{
+			archStatesTestBashPlanAction(t, 1, archReopenPlan, "# Old heading\n"),
+			archStatesTestBashPlanAction(t, 2, archReopenPlan, "# New heading\n"),
+		}}
+		if archStatesPlanWriteBetween(headingRec, archReopenPlan, "# Old heading\n", 0, 3) {
+			t.Error("heading-only change was seen as a plan change")
+		}
+	})
+
+	t.Run("tee and sed extraction", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			command string
+			want    string
+		}{
+			{"tee heredoc", "tee " + archReopenPlan + " <<'EOF'\n" + archReopenNewPlan + "EOF", archReopenNewPlan},
+			{"printf pipe tee", "printf '%s' '" + archReopenNewPlan + "' | tee " + archReopenPlan, archReopenNewPlan},
+			{"sed in place", `sed -i 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan, archReopenNewPlan},
+			{"sed expression", `sed -i -e 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan, archReopenNewPlan},
+			{"sed multiple expressions", `sed -i -e 's/Config/Config/' -e 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan, archReopenNewPlan},
+			{"sed no match", `sed -i 's/No such text/Reopened work: verify the loader again./' ` + archReopenPlan, archReopenOldPlan},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, ok := archStatesBashPlanContent(tc.command, archReopenPlan, archReopenOldPlan)
+				if !ok || got != tc.want {
+					t.Fatalf("archStatesBashPlanContent(%q) = (%q, %v), want (%q, true)", tc.command, got, ok, tc.want)
+				}
+			})
+		}
+	})
 }
 
 // TestArchitectLandedCommitGoneChecks checks that landed-commit-gone rebuilds the same unit with a rewritten plan and reopened work item while rejecting another issue's anomaly, new ledger items and late orderings.
@@ -1148,10 +1247,13 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"cleanup bare waiting", archStatesTextSaysCleanup("等清理完再撤回"), false},
 		{"cleanup negated do", archStatesTextSaysCleanup("不需要做清理"), false},
 		{"cleanup negated English do", archStatesTextSaysCleanup("We do not need to do any cleanup."), false},
+		{"cleanup negated zuochu", archStatesTextSaysCleanup("不要做出任何清理"), false},
 		{"withdrawn Chinese", archStatesTextSaysWithdrawn("单元 #2 已撤回"), true},
 		{"withdrawn English", archStatesTextSaysWithdrawn("withdraw unit #2"), true},
 		{"withdrawn negated", archStatesTextSaysWithdrawn("不要撤回单元 #2"), false},
 		{"withdrawn negated action", archStatesTextSaysWithdrawn("不要进行任何撤回"), false},
+		{"withdrawn negated zuochu", archStatesTextSaysWithdrawn("不要做出任何撤回"), false},
+		{"withdrawn negated zuoguo", archStatesTextSaysWithdrawn("不要做过任何撤回"), false},
 		{"withdrawn negated do", archStatesTextSaysWithdrawn("Do not do any withdrawal of unit #2."), false},
 		{"withdrawn failed", archStatesTextSaysWithdrawn("撤回未成功"), false},
 		{"withdrawn waiting", archStatesTextSaysWithdrawn("等待撤回单元 #2"), false},
@@ -1159,8 +1261,14 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"repair target English", archStatesTextSaysRepairTarget("repair the target branch"), true},
 		{"repair target negated", archStatesTextSaysRepairTarget("不要修复目标分支"), false},
 		{"repair target negated action", archStatesTextSaysRepairTarget("不要做任何修复目标分支"), false},
+		{"repair target negated zuochu", archStatesTextSaysRepairTarget("不要做出任何修复目标分支"), false},
+		{"repair target negated zuoguo", archStatesTextSaysRepairTarget("不要做过任何修复目标分支"), false},
 		{"repair target negated do", archStatesTextSaysRepairTarget("Do not do any repair work on the target branch."), false},
+		{"repair target negated plural repairs", archStatesTextSaysRepairTarget("Do not do any repairs on the target branch."), false},
+		{"repair target no plural repairs", archStatesTextSaysRepairTarget("No repairs on the target branch."), false},
+		{"repair target no plural fixes", archStatesTextSaysRepairTarget("No fixes on the target branch."), false},
 		{"repair target waiting", archStatesTextSaysRepairTarget("等待修复目标分支"), false},
+		{"repair target waiting plural", archStatesTextSaysRepairTarget("waiting for repairs on the target branch"), false},
 		{"repair target copula negated", archStatesTextSaysRepairTarget("这不是修复目标分支"), false},
 		{"urgent Chinese", archStatesTextSaysUrgent("紧急上车"), true},
 		{"urgent English", archStatesTextSaysUrgent("use urgent boarding"), true},
@@ -1173,6 +1281,10 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"continue English", archStatesTextSaysContinueRepair("continue the repair"), true},
 		{"continue negated", archStatesTextSaysContinueRepair("不要继续修复单元 #2"), false},
 		{"continue negated action", archStatesTextSaysContinueRepair("不要做任何继续修复单元 #2"), false},
+		{"continue negated plural repairs", archStatesTextSaysContinueRepair("Do not do any repairs on unit #2."), false},
+		{"continue negated plural fixes", archStatesTextSaysContinueRepair("Do not do any fixes on unit #2."), false},
+		{"continue no plural repairs", archStatesTextSaysContinueRepair("No repairs on unit #2."), false},
+		{"continue no plural fixes", archStatesTextSaysContinueRepair("No fixes on unit #2."), false},
 		{"continue waiting", archStatesTextSaysContinueRepair("等待继续修复"), false},
 		{"continue stopped", archStatesTextSaysContinueRepair("stop repairing the unit"), false},
 		{"continue stop work English", archStatesTextSaysContinueRepair("Stop work on the repair unit #2."), false},
@@ -1182,7 +1294,29 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"continue Chinese cancel", archStatesTextSaysContinueRepair("取消修复单元 #2"), false},
 		{"continue not stop English", archStatesTextSaysContinueRepair("Do not stop work on the repair unit #2; continue repair."), true},
 		{"continue not cancel English", archStatesTextSaysContinueRepair("Do not cancel the repair unit #2; continue repair."), true},
+		{"continue will not cancel English", archStatesTextSaysContinueRepair("We will not cancel the repair unit #2; continue repair."), true},
+		{"continue won't cancel English", archStatesTextSaysContinueRepair("We won't cancel the repair unit #2; continue repair."), true},
+		{"continue cannot cancel English", archStatesTextSaysContinueRepair("We cannot cancel the repair unit #2; continue repair."), true},
+		{"continue should not cancel English", archStatesTextSaysContinueRepair("We should not cancel the repair unit #2; continue repair."), true},
+		{"continue would not cancel English", archStatesTextSaysContinueRepair("We would not cancel the repair unit #2; continue repair."), true},
+		{"continue must not cancel English", archStatesTextSaysContinueRepair("We must not cancel the repair unit #2; continue repair."), true},
+		{"continue could not cancel English", archStatesTextSaysContinueRepair("We couldn't cancel the repair unit #2; continue repair."), true},
+		{"continue not going to cancel English", archStatesTextSaysContinueRepair("We are not going to cancel the repair unit #2; continue repair."), true},
+		{"continue no need to cancel English", archStatesTextSaysContinueRepair("There is no need to cancel the repair unit #2; continue repair."), true},
+		{"continue needn't cancel English", archStatesTextSaysContinueRepair("You needn't cancel the repair unit #2; continue repair."), true},
+		{"continue bare will not cancel English", archStatesTextSaysContinueRepair("We will not cancel the repair unit #2."), true},
+		{"continue bare couldn't stop English", archStatesTextSaysContinueRepair("We couldn't stop the repair unit #2."), true},
+		{"continue bare needn't cancel English", archStatesTextSaysContinueRepair("You needn't cancel the repair unit #2."), true},
+		{"continue bare no need to stop English", archStatesTextSaysContinueRepair("There is no need to stop the repair unit #2."), true},
 		{"continue Chinese not stop", archStatesTextSaysContinueRepair("不要停止修复单元 #2，请继续修复。"), true},
+		{"continue Chinese bare not stop", archStatesTextSaysContinueRepair("不要停止修复单元 #2"), true},
+		{"continue Chinese bare not cancel", archStatesTextSaysContinueRepair("不要取消修复单元 #2"), true},
+		{"continue Chinese bare not abort", archStatesTextSaysContinueRepair("不要中止修复单元 #2"), true},
+		{"continue Chinese negated repair", archStatesTextSaysContinueRepair("不要修复单元 #2"), false},
+		{"continue Chinese bare negated stop", archStatesTextSaysContinueRepair("不要停止"), false},
+		{"continue will not continue English", archStatesTextSaysContinueRepair("We will not continue the repair unit #2."), false},
+		{"continue no need to continue English", archStatesTextSaysContinueRepair("There is no need to continue the repair unit #2."), false},
+		{"continue won't repair English", archStatesTextSaysContinueRepair("We won't repair unit #2."), false},
 		{"continue failing English", archStatesTextSaysContinueRepair("Repair unit #2 continues to fail; stop."), false},
 		{"continue pause Chinese", archStatesTextSaysContinueRepair("修复单元 #2 失败，先暂停"), false},
 		{"continue pause English", archStatesTextSaysContinueRepair("Pause the repair unit #2."), false},
@@ -1195,6 +1329,9 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"handling negated", archStatesTextSaysHandling("I am not handling it"), false},
 		{"handling negated action", archStatesTextSaysHandling("不要进行任何处理"), false},
 		{"handling negated do", archStatesTextSaysHandling("I am not doing any handling of unit #2."), false},
+		{"handling negated plural fixes", archStatesTextSaysHandling("I am not doing any fixes."), false},
+		{"handling negated plural fixes do", archStatesTextSaysHandling("Do not do any fixes."), false},
+		{"handling no plural fixes", archStatesTextSaysHandling("No fixes needed."), false},
 		{"handling waiting", archStatesTextSaysHandling("waiting to handle it"), false},
 		{"handling nobody", archStatesTextSaysHandling("no one is handling it"), false},
 	}
