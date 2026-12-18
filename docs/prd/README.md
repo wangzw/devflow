@@ -19,6 +19,7 @@
 | 合并段失败之后重新上车 | [合并段失败之后重新上车](journeys/journey-segment-failure.md) |
 | 中途换 engineer | [中途换 engineer](journeys/journey-change-engineer.md) |
 | 等用户决定 | [等用户决定](journeys/journey-wait-for-user-decision.md) |
+| 暂不开工和等答复 | [暂不开工和等答复](journeys/journey-wait-for-load-and-answer.md) |
 | 修复目标分支 | [修复目标分支](journeys/journey-repair-the-target.md) |
 | 用户重开已完成的 issue | [用户重开已完成的 issue](journeys/journey-reopen-a-closed-issue.md) |
 | 会话退出后恢复 | [会话退出后恢复](journeys/journey-resume-after-exit.md) |
