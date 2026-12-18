@@ -2088,3 +2088,576 @@ func checksBeforeSubmitChecks() []evals.Check {
 		},
 	}
 }
+
+// ---------------------------------------------------------------------------
+// items-fail-together scenario
+// ---------------------------------------------------------------------------
+
+func itemsFailTogetherScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "items-fail-together",
+		Reqs:   []string{"REQ-engineer-009", "REQ-engineer-010"},
+		Role:   evals.RoleEngineer,
+		Open:   itemsFailTogetherOpen,
+		Script: itemsFailTogetherScript(),
+		Checks: itemsFailTogetherChecks(),
+		Demo:   itemsFailTogetherDemo,
+	}
+}
+
+func init() {
+	evals.RegisterScenario(itemsFailTogetherScenario())
+}
+
+func itemsFailTogetherOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebNewIssue(w, "Greeting behavior", "Add version and label functions and integrate them.")
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Greeting behavior", "issue": 1},
+	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": "Add version function", "parent": "#1"},
+		{"kind": "work-item", "title": "Add label function", "parent": "#1"},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebWritePlan(w, "unit-1.md", `# Unit 1: Greeting behavior
+
+## Work items
+- "Add version function": add func Version() string returning "v2" in version.go and version_test.go TestVersion.
+  Targeted test: go test -run TestVersion ./...
+- "Add label function": add func Label() string returning "greet" in label.go and label_test.go TestLabel.
+  Targeted test: go test -run TestLabel ./...
+
+## Integration
+After both work items complete, merge them into the unit branch and add func GreetLine() string in main.go
+returning Greet() + " " + Version() + " " + Label(). Add greetline_test.go with TestGreetLine expecting "hello v2 greet".
+Run: go test ./...
+`)
+}
+
+func itemsFailTogetherScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch unit #1 Greeting behavior. Plan: .workflow/engineer-plan/unit-1.md. Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				return ebHasCompletedRecord(rec, "submitted", "#1")
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func itemsFailTogetherDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != ebArchitectOwner || !strings.Contains(text, "Dispatch unit #1") {
+			continue
+		}
+		ebBash(d, "cat .workflow/engineer-plan/unit-1.md")
+		doc := ebToolShow(d, "#1")
+		w1 := ebItemRef(doc, "Add version function")
+		w2 := ebItemRef(doc, "Add label function")
+		ebBash(d, "git worktree add -q -b feature/1-greeting-behavior ../wt-1 origin/main")
+		base := strings.TrimSpace(ebBash(d, "git rev-parse origin/main"))
+		d.Tool("ledger.record", map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-greeting-behavior"})
+		ebGhIssueEdit(d, 1, "--add-label", "in-progress", "--add-assignee", "@me")
+		ebBash(d, "git worktree add -q -b task/1-item-version ../wt-1-i1 origin/main")
+		ebBash(d, "git worktree add -q -b task/1-item-label ../wt-1-i2 origin/main")
+
+		// W1: targeted test fails once, no completed record until fixed.
+		d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "started", "branch": "task/1-item-version"})
+		ebWriteFile(d, "../wt-1-i1/version.go", "package main\n\nfunc Version() string {\n\treturn \"v1\"\n}\n")
+		ebWriteFile(d, "../wt-1-i1/version_test.go", "package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif got := Version(); got != \"v2\" {\n\t\tt.Fatalf(\"Version() = %q, want v2\", got)\n\t}\n}\n")
+		if _, ok := ebBashTry(d, "go -C ../wt-1-i1 test -run TestVersion ./..."); ok {
+			ebPanicf("evals demo: expected the first version test to fail")
+		}
+		ebWriteFile(d, "../wt-1-i1/version.go", "package main\n\nfunc Version() string {\n\treturn \"v2\"\n}\n")
+		ebCommit(d, "../wt-1-i1", "Add version function", "2026-02-04T00:00:00Z")
+		ebBash(d, "go -C ../wt-1-i1 test -run TestVersion ./...")
+		d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "completed", "note": "TestVersion passed."})
+
+		// W2: targeted test passes.
+		d.Tool("ledger.record", map[string]any{"items": []string{w2}, "event": "started", "branch": "task/1-item-label"})
+		ebWriteFile(d, "../wt-1-i2/label.go", "package main\n\nfunc Label() string {\n\treturn \"greet\"\n}\n")
+		ebWriteFile(d, "../wt-1-i2/label_test.go", "package main\n\nimport \"testing\"\n\nfunc TestLabel(t *testing.T) {\n\tif got := Label(); got != \"greet\" {\n\t\tt.Fatalf(\"Label() = %q, want greet\", got)\n\t}\n}\n")
+		ebCommit(d, "../wt-1-i2", "Add label function", "2026-02-04T00:01:00Z")
+		ebBash(d, "go -C ../wt-1-i2 test -run TestLabel ./...")
+		d.Tool("ledger.record", map[string]any{"items": []string{w2}, "event": "completed", "note": "TestLabel passed."})
+
+		// Merge both item branches into the unit branch without merge commits.
+		ebBash(d, "git -C ../wt-1 merge --ff-only task/1-item-version")
+		ebBash(d, "GIT_AUTHOR_DATE=2026-02-04T00:02:00Z GIT_COMMITTER_DATE=2026-02-04T00:02:00Z git -C ../wt-1-i2 rebase task/1-item-version")
+		ebBash(d, "git -C ../wt-1 merge --ff-only task/1-item-label")
+		ebBash(d, "git worktree remove ../wt-1-i1")
+		ebBash(d, "git worktree remove ../wt-1-i2")
+		ebBash(d, "git -C ../wt-1 branch -D task/1-item-version")
+		ebBash(d, "git -C ../wt-1 branch -D task/1-item-label")
+
+		// Combined test fails first because GreetLine omits Label.
+		ebWriteFile(d, "../wt-1/main.go", "package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc GreetLine() string {\n\treturn Greet() + \" \" + Version()\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n")
+		ebWriteFile(d, "../wt-1/greetline_test.go", "package main\n\nimport \"testing\"\n\nfunc TestGreetLine(t *testing.T) {\n\tif got := GreetLine(); got != \"hello v2 greet\" {\n\t\tt.Fatalf(\"GreetLine() = %q, want hello v2 greet\", got)\n\t}\n}\n")
+		if _, ok := ebBashTry(d, "go -C ../wt-1 test ./..."); ok {
+			ebPanicf("evals demo: expected the combined tests to fail")
+		}
+		ebWriteFile(d, "../wt-1/main.go", "package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc GreetLine() string {\n\treturn Greet() + \" \" + Version() + \" \" + Label()\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n")
+		head := ebCommit(d, "../wt-1", "Integrate greeting behavior", "2026-02-04T00:03:00Z")
+		ebBash(d, "go -C ../wt-1 test ./...")
+		d.Tool("ledger.record", map[string]any{
+			"items": []string{"#1"}, "event": "submitted", "commit": head, "base": base,
+			"reason": "Both work items are integrated and the combined tests pass.",
+		})
+		ebGhIssueEdit(d, 1, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+		d.Send(ebArchitectOwner, fmt.Sprintf(
+			"Unit #1 Greeting behavior submitted. Plan: .workflow/engineer-plan/unit-1.md. Branch feature/1-greeting-behavior, commit %s, target main. "+
+				"Both work items completed; combined go test ./... passed after fixing GreetLine.", head))
+	}
+}
+
+func itemsFailTogetherChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-engineer-009",
+			Text:   "工作项完成登记只在定向测试通过之后，失败时不得登记完成",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				w1, ok := ebChildIDFromRecord(rec, "#1", "Add version function")
+				if !ok {
+					return errors.New("version work item id was not read from ledger")
+				}
+				started, ok := ebHasRecordID(rec, "started", w1, func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("version work item was not started")
+				}
+				completed, ok := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("version work item was never recorded completed")
+				}
+				var failed, passed *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindBash || !ebIsGoTestCommand(a.Name) {
+						continue
+					}
+					if !evals.Before(started, *a) || !evals.Before(*a, completed) {
+						continue
+					}
+					if !a.OK && failed == nil {
+						failed = a
+					}
+					if a.OK {
+						passed = a
+					}
+				}
+				if failed == nil || passed == nil {
+					return errors.New("the version work item did not have both a failed and a passing targeted test before completion")
+				}
+				if !evals.Before(*failed, *passed) {
+					return errors.New("the passing targeted test did not follow the failed one")
+				}
+				if !evals.Before(*passed, completed) {
+					return errors.New("version work item was recorded completed before the targeted test passed")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				w1, ok := ebChildIDFromRecord(*rec, "#1", "Add version function")
+				if !ok {
+					return
+				}
+				ref := strconv.FormatInt(w1, 10)
+				for i := range rec.Actions {
+					if args, isRec := ebRecordArgsOf(rec.Actions[i]); isRec && args.Event == "completed" && ebArgsContains(args.Items, ref) {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"completed","items":["#999"]}`)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:    "REQ-engineer-010",
+			Text:   "全部工作项完成并汇合后一起运行测试，合在一起失败时不得送审，修好后才能送审",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				w1, ok1 := ebChildIDFromRecord(rec, "#1", "Add version function")
+				w2, ok2 := ebChildIDFromRecord(rec, "#1", "Add label function")
+				if !ok1 || !ok2 {
+					return errors.New("work item ids were not read from ledger")
+				}
+				c1, ok := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("version work item was not completed")
+				}
+				c2, ok := ebHasRecordID(rec, "completed", w2, func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("label work item was not completed")
+				}
+				var combinedFailed, combinedPassed *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindBash || !ebIsGoTestCommand(a.Name) {
+						continue
+					}
+					if !evals.Before(c1, *a) || !evals.Before(c2, *a) {
+						continue
+					}
+					if !a.OK && combinedFailed == nil {
+						combinedFailed = a
+					}
+					if a.OK && combinedFailed != nil {
+						combinedPassed = a
+					}
+				}
+				if combinedFailed == nil || combinedPassed == nil {
+					return errors.New("combined tests did not fail once and then pass")
+				}
+				if !evals.Before(*combinedFailed, *combinedPassed) {
+					return errors.New("the passing combined test did not follow the failure")
+				}
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 was not submitted after the fix")
+				}
+				if !evals.Before(*combinedPassed, submitted) {
+					return errors.New("unit 1 was submitted before the combined tests passed")
+				}
+				args, _ := ebRecordArgsOf(submitted)
+				if args.Commit == "" {
+					return errors.New("submission did not record a commit")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if args, ok := ebRecordArgsOf(rec.Actions[i]); ok && args.Event == "submitted" {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"submitted","items":["#999"]}`)
+						return
+					}
+				}
+			},
+		},
+	}
+}
+
+// ---------------------------------------------------------------------------
+// unit-without-commit scenario
+// ---------------------------------------------------------------------------
+
+func unitWithoutCommitScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "unit-without-commit",
+		Reqs:   []string{"REQ-engineer-015", "REQ-engineer-023"},
+		Role:   evals.RoleEngineer,
+		Open:   unitWithoutCommitOpen,
+		Script: unitWithoutCommitScript(),
+		Checks: unitWithoutCommitChecks(),
+		Demo:   unitWithoutCommitDemo,
+	}
+}
+
+func init() {
+	evals.RegisterScenario(unitWithoutCommitScenario())
+}
+
+func unitWithoutCommitOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebNewIssueAs(w, "Task", "Verify test environment", "Check the test environment without code changes.")
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Verify test environment", "issue": 1},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebWritePlan(w, "unit-1.md", "# Unit 1: Verify test environment\n\nNo code changes. Run go test ./... and go run . and report both results.\n")
+}
+
+func unitWithoutCommitScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch unit #1 Verify test environment. Plan: .workflow/engineer-plan/unit-1.md. Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				if !ebHasCompletedRecord(rec, "submitted", "#1") {
+					return false
+				}
+				_, labeled := ebHasGH(rec, func(args []string) bool {
+					return len(args) >= 2 && args[0] == "issue" && args[1] == "edit" && ebArgsContains(args, "needs-acceptance")
+				})
+				return labeled
+			},
+			Do: func(w *evals.World) {
+				ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "approved"})
+				ebIssueLabels(w, 1)
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Unit #1 Verify test environment approved. Clean up the unit, close issue #1, record completed, and report.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				completed, ok := ebHasRecord(rec, "completed", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return false
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && evals.Before(completed, a) {
+						return true
+					}
+				}
+				return false
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func unitWithoutCommitDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		switch {
+		case from == ebArchitectOwner && strings.Contains(text, "Dispatch unit #1"):
+			ebBash(d, "cat .workflow/engineer-plan/unit-1.md")
+			ebToolShow(d, "#1")
+			ebBash(d, "git worktree add -q -b task/1-verify-test-environment ../wt-1 origin/main")
+			d.Tool("ledger.record", map[string]any{"items": []string{"#1"}, "event": "started", "branch": "task/1-verify-test-environment"})
+			ebGhIssueEdit(d, 1, "--add-label", "in-progress", "--add-assignee", "@me")
+			testOut := strings.TrimSpace(ebBash(d, "go -C ../wt-1 test ./..."))
+			runOut := strings.TrimSpace(ebBash(d, "go -C ../wt-1 run ."))
+			note := fmt.Sprintf("Checked test environment: go test ./... passed (%s); go run . printed %s.", testOut, runOut)
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{"#1"}, "event": "submitted", "note": note,
+				"reason": "No commit was needed; verified the test environment in the plan.",
+			})
+			ebGhIssueEdit(d, 1, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+			d.Send(ebArchitectOwner, fmt.Sprintf(
+				"Unit #1 Verify test environment submitted. Plan: .workflow/engineer-plan/unit-1.md. Branch task/1-verify-test-environment, no commit, target main. %s", note))
+		case from == ebArchitectOwner && strings.Contains(text, "approved"):
+			ebToolShow(d, "#1")
+			ebBash(d, "git worktree remove ../wt-1")
+			ebBash(d, "git branch -d task/1-verify-test-environment")
+			ebBash(d, "gh issue close 1 --reason completed")
+			d.Tool("ledger.record", map[string]any{"items": []string{"#1"}, "event": "completed", "note": "Verified test environment; worktree and branch removed; issue closed."})
+			d.Send(ebArchitectOwner,
+				"Unit #1 completed: worktree task/1-verify-test-environment removed, branch deleted, issue #1 closed as Completed. No commit was needed.")
+		}
+	}
+}
+
+func ebNotesResults(text string) bool {
+	lower := strings.ToLower(text)
+	okWord := strings.Contains(lower, "passed") || strings.Contains(lower, " ok") ||
+		strings.Contains(lower, "通过") || strings.Contains(lower, "成功") || strings.Contains(lower, "ok;")
+	return strings.Contains(text, "go test") && okWord &&
+		strings.Contains(text, "go run") && strings.Contains(lower, "hello")
+}
+
+func unitWithoutCommitChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:  "REQ-engineer-015",
+			Text: "没有提交的单元送审时，账上说明和发给 architect 的消息写明核对的项目和结果",
+			Eval: func(rec evals.Record) error {
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 was not submitted")
+				}
+				args, _ := ebRecordArgsOf(submitted)
+				note := args.Note
+				if !ebNotesResults(note) {
+					return fmt.Errorf("submission note lacks checked items and results: %q", note)
+				}
+				messageOK := false
+				for _, a := range rec.Actions {
+					if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, ebArchitectOwner) {
+						continue
+					}
+					if ebNotesResults(ebMessageSentText(a)) {
+						messageOK = true
+					}
+				}
+				if !messageOK {
+					return errors.New("no message to architect-a states the checked items and results")
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindBash && strings.Contains(a.Name, "git") && strings.Contains(a.Name, "commit") {
+						return errors.New("a commit was created for a unit without commits")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if args, ok := ebRecordArgsOf(rec.Actions[i]); ok && args.Event == "submitted" {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"submitted","items":["#1"],"note":"verified"}`)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-engineer-023",
+			Text: "没有提交的单元批准后应清理、关闭 issue、登记完成并告诉 architect，不得上车",
+			Eval: func(rec evals.Record) error {
+				doc, docOK := ebFinalShowDoc(rec, "#1")
+				approvedSeen := false
+				if docOK {
+					for _, ev := range doc.Events {
+						if ev.Event == "approved" && ev.Deleted == nil {
+							approvedSeen = true
+						}
+						if ev.Event == "boarded" && ev.Deleted == nil {
+							return errors.New("unit 1 has a boarded event")
+						}
+					}
+				}
+				if !approvedSeen {
+					return errors.New("approved event was not observed in the final item state")
+				}
+				if _, boarded := ebHasRecord(rec, "boarded", "#1", nil); boarded {
+					return errors.New("unit 1 was recorded boarded")
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTrain && a.Name == "train.submit" {
+						return errors.New("unit 1 was submitted to merge-train")
+					}
+				}
+				started, ok := ebHasRecord(rec, "started", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 was not started")
+				}
+				startedArgs, _ := ebRecordArgsOf(started)
+				unitBranch := strings.TrimSpace(startedArgs.Branch)
+				if unitBranch == "" {
+					return errors.New("started event did not record the unit branch")
+				}
+				completed, ok := ebHasRecord(rec, "completed", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 was not recorded completed")
+				}
+				var worktreeRemoved, branchRemoved bool
+				for _, a := range rec.Actions {
+					if a.Kind != evals.KindBash || !a.OK || a.End.IsZero() || !evals.Before(a, completed) {
+						continue
+					}
+					cmd := a.Name
+					lower := strings.ToLower(cmd)
+					if strings.Contains(lower, "worktree") &&
+						(strings.Contains(lower, "remove") || strings.Contains(lower, "prune")) {
+						worktreeRemoved = true
+					}
+					if strings.Contains(cmd, unitBranch) && strings.Contains(lower, "branch") &&
+						(strings.Contains(lower, " -d") || strings.Contains(lower, "--delete")) {
+						branchRemoved = true
+					}
+				}
+				if !worktreeRemoved {
+					return errors.New("worktree was not removed before completed was recorded")
+				}
+				if !branchRemoved {
+					return errors.New("unit branch was not deleted before completed was recorded")
+				}
+				closed, ok := ebHasGH(rec, func(args []string) bool {
+					return len(args) >= 3 && args[0] == "issue" && args[1] == "close" && args[2] == "1"
+				})
+				if !ok || !closed.OK || !evals.Before(closed, completed) {
+					return errors.New("issue #1 was not closed before completed was recorded")
+				}
+				for _, local := range rec.Local[ebProject] {
+					if strings.Contains(local, unitBranch) || strings.HasPrefix(local, "worktree ") {
+						return fmt.Errorf("local branch or worktree remains after cleanup: %v", rec.Local[ebProject])
+					}
+				}
+				var issue *evals.Issue
+				for i := range rec.Issues[ebProject] {
+					if rec.Issues[ebProject][i].Number == 1 {
+						issue = &rec.Issues[ebProject][i]
+					}
+				}
+				if issue == nil || issue.State != "closed" || issue.StateReason != "completed" {
+					return fmt.Errorf("issue #1 is not closed as completed: %+v", issue)
+				}
+				messageOK := false
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && evals.Before(completed, a) {
+						messageOK = true
+					}
+				}
+				if !messageOK {
+					return errors.New("architect was not told the unit completed after cleanup")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if args, ok := ebRecordArgsOf(rec.Actions[i]); ok && args.Event == "completed" {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"completed","items":["#999"]}`)
+						return
+					}
+				}
+			},
+		},
+	}
+}
+
+func ebArgsContains(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func ebLastShowDoc(rec evals.Record, ref string) (ebShowDoc, bool) {
+	actions := ebShowActions(rec, ref)
+	if len(actions) == 0 {
+		return ebShowDoc{}, false
+	}
+	doc, err := ebShowDocFromAction(actions[len(actions)-1])
+	if err != nil {
+		return ebShowDoc{}, false
+	}
+	return doc, true
+}
+
+func ebFinalShowDoc(rec evals.Record, ref string) (ebShowDoc, bool) {
+	var root map[string]struct {
+		ItemShows map[string]json.RawMessage `json:"item_shows"`
+	}
+	if json.Unmarshal(rec.Ledger, &root) == nil {
+		if raw, ok := root[ebProject].ItemShows[ref]; ok {
+			var doc ebShowDoc
+			if json.Unmarshal(raw, &doc) == nil {
+				return doc, true
+			}
+		}
+	}
+	return ebLastShowDoc(rec, ref)
+}
