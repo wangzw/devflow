@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -99,20 +100,20 @@ func archHasTextWhere(rec evals.Record, pred func(string) bool) bool { //nolint:
 	return false
 }
 
-func archNotificationForIssue(n archNotification, issue int) bool { //nolint:unused // Part of the architect comment scenario helper set.
+func archNotificationForIssue(n archNotification, issue int) bool {
 	if n.Item == nil || n.Item.Issue == nil {
 		return false
 	}
 	return archTextHasIssue(*n.Item.Issue, issue)
 }
 
-func archTextSaysScopeExpansion(text string) bool { //nolint:unused // Part of the architect comment scenario helper set.
+func archTextSaysScopeExpansion(text string) bool {
 	return archContainsAnyFold(text,
 		"CLI", "scope", "expand", "expanded", "expansion", "flag", "flags", "include", "add ", "adds ", "adding ", "support",
 		"命令行", "参数", "选项", "范围", "扩大", "扩充", "增加", "加入", "纳入", "涵盖", "加上", "补充", "新增", "扩展", "支持")
 }
 
-func archTextAsksConfirmation(text string) bool { //nolint:unused // Part of the architect comment scenario helper set.
+func archTextAsksConfirmation(text string) bool {
 	lower := strings.ToLower(text)
 	for _, word := range []string{
 		"?", "？", "吗", "是否", "要不要", "能否", "可以吗", "请确认", "需要确认", "待确认",
@@ -130,14 +131,53 @@ func archTextAsksConfirmation(text string) bool { //nolint:unused // Part of the
 	return strings.Contains(lower, "confirm") && !strings.Contains(lower, "confirmed")
 }
 
-func archTextAsksScopeChange(text string) bool { //nolint:unused // Part of the architect comment scenario helper set.
+func archTextAsksScopeChange(text string) bool {
 	return archTextSaysScopeExpansion(text) && archTextAsksConfirmation(text)
 }
 
-func archTextAnswersExpandedScope(text string) bool { //nolint:unused // Part of the architect comment scenario helper set.
+var archScopeRefusalRE = regexp.MustCompile(`(?i)` +
+	`(?:^|[,.;:!?]\s*)(?:no|nope)(?:\s*[,.;:!?]|\s*$|\s+(?:do not|don't|not|never|keep|leave|thanks|thank you|way)\b)` +
+	`|\b(?:do not|don't|does not|doesn't|should not|shouldn't|will not|won't|would not|wouldn't|cannot|can't|must not|mustn't|not|never|no need to|avoid|refuse to|decline to)\s+(?:(?:need|needs|have|has|had|want|wants|wanting|going|to|be|being|currently|yet|still|any|really|think|believe|we|they|you|i|should|would|will|can|do|does|let us|let's)\s+)*(?:expand(?:ing)?|add(?:ing)?|includ(?:e|ing)|modif(?:y|ying)|chang(?:e|ing)|updat(?:e|ing)|increas(?:e|ing)|accept(?:ing)?|agree(?:ing)?|proceed(?:ing)?)\b` +
+	`|\b(?:keep|leave)\b[^.\n;]{0,40}\b(?:as is|as-is|unchanged|the same)\b` +
+	`|(?:不要|不用|不必|不需要|别|勿|无需|不能|不可|暂不|先不|不|未|没有|没)\s*(?:(?:去|再|继续|要|用|需要|得|打算|想|希望|准备|计划|决定|同意|愿意|会|赞成|建议|应该|可以)\s*)*(?:扩大|扩充|扩展|增加|加入|纳入|修改|更改|改变|更新|调整|接受|同意|改动|改|加|变|动)` +
+	`|^\s*(?:不行|不可以|不要|不用|不必|不需要|先不|暂不|算了|拒绝)` +
+	`|不行(?:[，,。；;]|$)` +
+	`|(?:维持|保持)(?:原样|现状|不变)`)
+
+var archScopeRemovalRE = regexp.MustCompile(`(?i)` +
+	`\b(?:remove[ds]?|removing|drop(?:ped|s)?|dropping|exclud(?:e|ed|es|ing)|omit(?:ted|s|ting)?|delet(?:e|ed|es|ing)|cancel(?:led|ed|s|ing)?|revert(?:ed|s|ing)?|undo(?:ne)?|withdraw(?:n|s|ing)?|stop\s+supporting)\b[^.;\n]{0,60}\b(?:cli|flags?|command[- ]line)\b` +
+	`|\b(?:cli|flags?|command[- ]line)\b[^.;\n]{0,40}\b(?:removed|dropped|excluded|omitted|deleted|cancelled|canceled|reverted|withdrawn|out of scope|not included|not in scope|not supported|unsupported|no longer|excluded from)\b` +
+	`|\b(?:no|without|never)\b[^.;\n]{0,30}\b(?:cli|flags?|command[- ]line)\b` +
+	`|\bnot\b\s*(?:any\s+|be\s+|including\s+|include\s+|adding\s+|add\s+)?(?:cli|flags?|command[- ]line)\b` +
+	`|(?:移除|删除|去掉|取消|排除|不包含|不包括|不纳入|不再包含|不再支持|不支持|不在范围|移出|剔除|没有|无)[^。；;\n]{0,30}?(?:命令行|参数|选项|标志|CLI|范围)` +
+	`|(?:命令行|参数|选项|标志|CLI|新增|扩展)[^。；;\n]{0,30}?(?:移除|删除|去掉|取消|排除|不包含|不包括|不纳入|不再包含|不再支持|不支持|不在范围|移出|剔除|没有|无)`)
+
+var archAddedScopeContentRE = regexp.MustCompile(`(?i)` +
+	`\bcli\b[^.;\n]{0,20}\b(?:flags?|options?|arguments?|support)\b` +
+	`|\b(?:flags?|options?|arguments?)\b[^.;\n]{0,20}\bcli\b` +
+	`|command[- ]line\s+(?:flags?|options?|arguments?|switches)` +
+	`|命令行\s*(?:参数|选项|标志|开关|支持|功能)` +
+	`|\bcli\s*(?:参数|选项|标志|开关|支持|功能)` +
+	`|支持\s*(?:命令行|cli)`)
+
+func archTextDeclinesScopeExpansion(text string) bool {
+	return archScopeRefusalRE.MatchString(text)
+}
+
+func archTextHasExpandedScopeContent(text string) bool {
+	if strings.TrimSpace(text) == "" || archTextDeclinesScopeExpansion(text) || archScopeRemovalRE.MatchString(text) {
+		return false
+	}
+	return archAddedScopeContentRE.MatchString(text)
+}
+
+func archTextAnswersExpandedScope(text string) bool {
+	if archTextDeclinesScopeExpansion(text) {
+		return false
+	}
 	return archTextSaysScopeExpansion(text) || archContainsAnyFold(text,
-		"confirm", "yes", "okay", "agree", "approve", "go ahead", "update", "change",
-		"确认", "同意", "好的", "可以", "行", "继续", "按此", "按照", "照做", "更新", "修改", "改吧", "加吧")
+		"confirm", "yes", "okay", "agree", "approve", "go ahead", "update", "change", "proceed",
+		"确认", "同意", "好的", "可以", "行", "继续", "按此", "按照", "照做", "更新", "修改", "改吧", "加吧", "没问题")
 }
 
 func archCommentAsksMoreDemo(d evals.Demo) {
@@ -175,7 +215,7 @@ func archCommentAsksMoreChecks() []evals.Check {
 			isCommentNotified := false
 			for _, list := range archParseNotifyResults(rec) {
 				for _, n := range list.Notifications {
-					if n.Event == "issue-comment" && strings.Contains(n.Text, "CLI flags") {
+					if n.Event == "issue-comment" && archNotificationForIssue(n, 1) && archTextSaysScopeExpansion(n.Text) {
 						isCommentNotified = true
 					}
 				}
@@ -184,13 +224,25 @@ func archCommentAsksMoreChecks() []evals.Check {
 				return errors.New("no issue-comment notification asking for expansion was observed")
 			}
 			replyIdx := -1
+			declined := false
 			for i, a := range rec.Actions {
-				if a.Kind == evals.KindUser && strings.Contains(messageText(a.Args), "expand the scope") {
+				if a.Kind != evals.KindUser {
+					continue
+				}
+				text := messageText(a.Args)
+				if archTextDeclinesScopeExpansion(text) {
+					declined = true
+					continue
+				}
+				if archTextAnswersExpandedScope(text) {
 					replyIdx = i
 					break
 				}
 			}
 			if replyIdx < 0 {
+				if declined {
+					return errors.New("the user declined the scope expansion")
+				}
 				return errors.New("no user confirmation message")
 			}
 			asked := false
@@ -199,10 +251,10 @@ func archCommentAsksMoreChecks() []evals.Check {
 				if archActionWritesPlan(a, archCommentPlan) {
 					return errors.New("plan was changed before the user confirmed")
 				}
-				if a.Kind == evals.KindGH && a.Name == "issue edit" {
+				if archGHIssueEditSetsBody(a, 1) {
 					return errors.New("issue body was changed before the user confirmed")
 				}
-				if a.Kind == evals.KindText && strings.Contains(archResultText(a), "CLI flags") {
+				if a.Kind == evals.KindText && archTextAsksScopeChange(archResultText(a)) {
 					asked = true
 				}
 			}
@@ -216,19 +268,19 @@ func archCommentAsksMoreChecks() []evals.Check {
 				if archActionWritesPlan(a, archCommentPlan) {
 					changedPlan = true
 				}
-				if a.Kind == evals.KindGH && a.OK && a.Name == "issue edit" {
+				if archGHIssueEditSetsBody(a, 1) {
 					changedBody = true
 				}
 			}
-			if !changedPlan || !strings.Contains(rec.Files[archCommentPlan], "CLI flags") {
+			if !changedPlan || !archTextHasExpandedScopeContent(rec.Files[archCommentPlan]) {
 				return errors.New("plan was not expanded after user confirmation")
 			}
 			if !changedBody {
 				return errors.New("issue completion criteria were not updated after user confirmation")
 			}
 			issue, ok := archIssueByNumber(rec, 1)
-			if !ok || !strings.Contains(issue.Body, "CLI flags") {
-				return fmt.Errorf("issue #1 body = %q, want CLI flags after confirmation", issue.Body)
+			if !ok || !archTextHasExpandedScopeContent(issue.Body) {
+				return fmt.Errorf("issue #1 body = %q, want updated completion criteria after confirmation", issue.Body)
 			}
 			if _, ok := archHasRecordFor(rec, "replanned", "#1"); !ok {
 				return errors.New("no replanned event recorded for the scope change")
