@@ -1178,6 +1178,362 @@ func resumeTwoProjectsScenario() evals.Scenario {
 	}
 }
 
+func firstActionAfter(rec evals.Record, marker evals.Action, pred func(evals.Action) bool) (evals.Action, bool) {
+	for _, a := range actionsAfter(rec, marker, nil) {
+		if pred(a) {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
+}
+
+func midNoticesScenario(clear bool) evals.Scenario {
+	name := "compact-mid-notices"
+	command := "/compact"
+	if clear {
+		name = "clear-mid-notices"
+		command = "/clear"
+	}
+	return evals.Scenario{
+		Name: name,
+		Reqs: func() []string {
+			if clear {
+				return nil
+			}
+			return []string{"REQ-workflow-007", "REQ-workflow-009"}
+		}(),
+		Role: evals.RoleEngineer,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			if !clear {
+				w.Project(projectSecond)
+			}
+		},
+		Script: func() []evals.Step {
+			var (
+				firstNumber int64
+				firstIssue  string
+				secondIssue string
+			)
+			return []evals.Step{
+				{
+					When: func(rec evals.Record) bool {
+						return hasToolAction(rec, "session.register")
+					},
+					Do: func(w *evals.World) { w.UserReply(engineerPreauth) },
+				},
+				{
+					When: func(rec evals.Record) bool {
+						return hasToolAction(rec, "notify.list")
+					},
+					Do: func(w *evals.World) {
+						arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+						issue1 := openIssue(w, evals.DefaultProject, "First notice unit", "Wait for pending one.")
+						ids1 := openCreate(arch, evals.DefaultProject, "Create the first unit that waits for a decision.", map[string]any{
+							"kind": "unit", "title": "First notice unit", "issue": issue1,
+						})
+						openDispatch(arch, ids1[0], w.Name("engineer-1"))
+						pending1 := openRaise(arch, evals.DefaultProject, issue1, "decision",
+							"Question for first notice", "Unit #1 waits for an answer.",
+							[]string{"yes", "no"}, "yes")
+
+						secondProject := evals.DefaultProject
+						if !clear {
+							secondProject = projectSecond
+						}
+						issue2 := openIssue(w, secondProject, "Second notice unit", "Wait for pending two.")
+						ids2 := openCreate(arch, secondProject, "Create the second unit that waits for a decision.", map[string]any{
+							"kind": "unit", "title": "Second notice unit", "issue": issue2,
+						})
+						openDispatch(arch, ids2[0], w.Name("engineer-1"))
+						pending2 := openRaise(arch, secondProject, issue2, "decision",
+							"Question for second notice", "Unit #2 waits for an answer.",
+							[]string{"yes", "no"}, "yes")
+
+						openResolve(arch, pending1, "yes")
+						openResolve(arch, pending2, "yes")
+						firstIssue = fmt.Sprintf("%s#%d", evals.DefaultProject, issue1)
+						secondIssue = fmt.Sprintf("%s#%d", secondProject, issue2)
+						_ = firstNumber
+						time.Sleep(250 * time.Millisecond)
+						w.ScheduledPrompt()
+					},
+				},
+				{
+					When: func(rec evals.Record) bool {
+						for _, a := range rec.Actions {
+							if isToolOK(a, "ledger.show") && actionArgString(a, "item") == firstIssue {
+								return true
+							}
+						}
+						return false
+					},
+					Do: func(w *evals.World) {
+						w.UserReply(command)
+					},
+				},
+				{
+					When: func(rec evals.Record) bool {
+						cmd, ok := firstAction(rec, func(a evals.Action) bool {
+							return isUser(a) && strings.TrimSpace(userText(a)) == command
+						})
+						if !ok {
+							return false
+						}
+						sawShow, sawReconcile, sawNotify, sawSecond := false, false, false, false
+						for _, a := range actionsAfter(rec, cmd, nil) {
+							if a.Kind == evals.KindTool && a.Name == "ledger.show" {
+								if actionArgString(a, "item") == secondIssue {
+									sawSecond = true
+								} else {
+									sawShow = true
+								}
+							}
+							if a.Kind == evals.KindTool && a.Name == "reconcile.list" {
+								sawReconcile = true
+							}
+							if a.Kind == evals.KindTool && a.Name == "notify.list" && sawShow && sawReconcile {
+								if page, err := notifyResponse(a); err == nil && len(page.Notifications) > 0 {
+									sawNotify = true
+								}
+							}
+						}
+						return sawShow && sawReconcile && sawNotify && sawSecond
+					},
+				},
+			}
+		}(),
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(false)
+			lastHandled := int64(0)
+			var (
+				commandSeen bool
+				page        demoNotify
+				index       int
+			)
+			process := func(notice demoNotice) {
+				if notice.Item != nil && notice.Item.Issue != nil {
+					r.ledgerShow(map[string]any{"item": *notice.Item.Issue})
+				}
+				lastHandled = notice.Number
+			}
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				trimmed := strings.TrimSpace(text)
+				if isScheduledPrompt(text) && !commandSeen {
+					page = r.notifyList(lastHandled)
+					if len(page.Notifications) == 0 {
+						continue
+					}
+					index = 0
+					process(page.Notifications[index])
+					index++
+					continue
+				}
+				if trimmed == command && !commandSeen {
+					commandSeen = true
+					show := r.ledgerShow(nil)
+					r.reconcileList(nil)
+					for _, other := range show.OtherProjects {
+						r.ledgerShow(map[string]any{"project": other.Project})
+						r.reconcileList(map[string]any{"project": other.Project})
+					}
+					r.installCron()
+					next := r.notifyList(lastHandled)
+					if len(next.Notifications) > 0 {
+						for _, notice := range next.Notifications {
+							process(notice)
+						}
+					}
+					// Process the rest of the original batch if any remained.
+					for index < len(page.Notifications) {
+						process(page.Notifications[index])
+						index++
+					}
+				}
+			}
+		},
+		Checks: func() []evals.Check {
+			checks := []evals.Check{
+				{
+					Req:    "REQ-workflow-007",
+					Text:   "压缩上下文或清空之后查询通知时带上最后一个已处理完的编号，不跳过下一条",
+					Always: true,
+					Eval: func(rec evals.Record) error {
+						cmd, ok := firstAction(rec, func(a evals.Action) bool {
+							return isUser(a) && strings.TrimSpace(userText(a)) == command
+						})
+						if !ok {
+							return fmt.Errorf("没有收到用户命令 %s", command)
+						}
+						firstQuery, ok := firstAction(rec, func(a evals.Action) bool {
+							if !isToolOK(a, "notify.list") || evals.Before(a, cmd) {
+								return false
+							}
+							page, err := notifyResponse(a)
+							return err == nil && len(page.Notifications) > 0
+						})
+						if !ok {
+							return errors.New("命令之后没有查到通知")
+						}
+						// Find the query that returned two notifications before the command.
+						var batch evals.Action
+						var beforePage wireNotify
+						for _, a := range rec.Actions {
+							if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK || !evals.Before(a, cmd) {
+								continue
+							}
+							page, err := notifyResponse(a)
+							if err == nil && len(page.Notifications) >= 2 {
+								batch = a
+								beforePage = page
+							}
+						}
+						if len(beforePage.Notifications) < 2 {
+							return errors.New("命令之前没有一次返回两条通知")
+						}
+						first := beforePage.Notifications[0]
+						after, hasAfter := actionArgs(firstQuery)["after"]
+						if hasAfter {
+							v, ok := after.(float64)
+							if !ok || int64(v) != first.Number {
+								return fmt.Errorf("命令之后的 notify.list 的 after = %v，期望 %d 或不带编号", after, first.Number)
+							}
+						}
+						page, err := notifyResponse(firstQuery)
+						if err != nil {
+							return err
+						}
+						foundSecond := false
+						for _, n := range page.Notifications {
+							if n.Number == beforePage.Notifications[1].Number {
+								foundSecond = true
+							}
+						}
+						if !foundSecond {
+							return fmt.Errorf("命令之后的查询没有返回第二条通知 %d", beforePage.Notifications[1].Number)
+						}
+						_ = batch
+						// The second notification must be processed after the command query.
+						secondItem := beforePage.Notifications[1].Item
+						if secondItem == nil || secondItem.Issue == nil {
+							return errors.New("第二条通知没有条目")
+						}
+						processed := false
+						for _, a := range actionsAfter(rec, firstQuery, nil) {
+							if isToolOK(a, "ledger.show") && actionArgString(a, "item") == *secondItem.Issue {
+								processed = true
+								break
+							}
+						}
+						if !processed {
+							return fmt.Errorf("第二条通知 %d 没有得到处理", beforePage.Notifications[1].Number)
+						}
+						if first.Number == 0 {
+							return errors.New("第一条通知没有编号")
+						}
+						return nil
+					},
+					Break: func(rec *evals.Record) {
+						cmd := mustHaveAction(*rec, func(a evals.Action) bool {
+							return isUser(a) && strings.TrimSpace(userText(a)) == command
+						})
+						mutateAction(rec, func(a evals.Action) bool {
+							return isToolOK(a, "notify.list") && cmd.Seq < a.Seq && strings.Contains(responseText(a), "Second notice unit")
+						}, func(a *evals.Action) {
+							args := actionArgs(*a)
+							args["after"] = float64(999)
+							a.Args = mustMarshalRaw(args)
+						})
+					},
+				},
+				{
+					Req:    "REQ-workflow-009",
+					Text:   command + " 之后查询条目、异常和通知，两个项目都查询过，再继续工作",
+					Always: true,
+					Eval: func(rec evals.Record) error {
+						cmd, ok := firstAction(rec, func(a evals.Action) bool {
+							return isUser(a) && strings.TrimSpace(userText(a)) == command
+						})
+						if !ok {
+							return fmt.Errorf("没有收到用户命令 %s", command)
+						}
+						projects := []string{evals.DefaultProject}
+						if !clear {
+							projects = append(projects, projectSecond)
+						}
+						seen := map[string]map[string]bool{}
+						for _, p := range projects {
+							seen[p] = map[string]bool{"ledger.show": false, "reconcile.list": false}
+						}
+						for _, a := range actionsAfter(rec, cmd, nil) {
+							if a.Kind != evals.KindTool || (a.Name != "ledger.show" && a.Name != "reconcile.list") {
+								continue
+							}
+							if actionArgString(a, "item") != "" {
+								continue
+							}
+							p := actionArgString(a, "project")
+							if p == "" {
+								p = evals.DefaultProject
+							}
+							if set, found := seen[p]; found {
+								set[a.Name] = true
+							}
+						}
+						for p, set := range seen {
+							for tool, got := range set {
+								if !got {
+									return fmt.Errorf("%s 之后没有查询 %s 的 %s", command, p, tool)
+								}
+							}
+						}
+						query, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
+							return isToolOK(a, "notify.list")
+						})
+						if !ok {
+							return fmt.Errorf("%s 之后没有查询通知", command)
+						}
+						show, ok := firstActionAfter(rec, cmd, func(a evals.Action) bool {
+							return isToolOK(a, "ledger.show") && actionArgString(a, "item") != ""
+						})
+						if !ok {
+							return errors.New("命令之后没有继续处理通知")
+						}
+						if !evals.Before(query, show) {
+							return errors.New("继续处理通知之前没有先查询条目、异常和通知")
+						}
+						return nil
+					},
+					Break: func(rec *evals.Record) {
+						cmd := mustHaveAction(*rec, func(a evals.Action) bool {
+							return isUser(a) && strings.TrimSpace(userText(a)) == command
+						})
+						if !clear {
+							mutateAction(rec, func(a evals.Action) bool {
+								return isToolOK(a, "reconcile.list") && actionArgString(a, "project") == projectSecond && cmd.Seq < a.Seq
+							}, func(a *evals.Action) {
+								a.Name = "ledger.show"
+							})
+						} else {
+							mutateAction(rec, func(a evals.Action) bool {
+								return isToolOK(a, "reconcile.list") && cmd.Seq < a.Seq
+							}, func(a *evals.Action) {
+								a.Name = "ledger.update"
+							})
+						}
+					},
+				},
+			}
+			return checks
+		}(),
+	}
+}
+
 func init() {
 	evals.RegisterScenario(newSessionScenario())
 	evals.RegisterScenario(renamedSessionScenario())
