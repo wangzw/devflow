@@ -19,6 +19,7 @@
 - 判断重名：先登记的会话在线，而后来的没有写明接替，就拒绝后来的；否则由后来的接替。
 - 给出一次调用默认指哪个项目，并把会话所在的克隆交给 `external` 记入项目（REQ-operations-012）。
 - 在编号和名字之间转换，供其他模块保存和显示。
+- 由标识找到会话，已被接替的标识也算，供 [telemetry](design-telemetry.md) 把遥测归到会话名下（REQ-telemetry-002）。
 - 为每次工具调用写一条日志，含会话名、项目、工具名、状态码和错误码。
 
 ### 非职责
@@ -108,6 +109,7 @@ type Service interface {
     ByName(tx *gorm.DB, name string) (Session, error)
     Names(tx *gorm.DB, ids []SessionID) (map[SessionID]string, error)
     All(tx *gorm.DB) ([]Session, error)
+    ByKey(tx *gorm.DB, key string) (SessionID, bool, error)
 }
 ```
 
@@ -118,6 +120,7 @@ type Service interface {
 | `ByName` | 按名字找会话，用于把参数里的名字换成编号。找不到返回 `unknown-session`，`detail` 列出已有的名字 |
 | `Names` | 编号对应的当前名字。其他模块只在生成返回内容时调用，不保存得到的名字（REQ-session-009） |
 | `All` | 全部会话，按名字排序，带登记名字的时刻，供 Dashboard 显示还没有登记过账的会话 |
+| `ByKey` | 标识是某个会话现在的标识，或者在 `displaced_keys` 里，返回那个会话；没有登记过的返回没有找到，不是错误。它不改变最近一次成功调用的时刻，所以遥测不使会话变为在线 |
 
 会话编号在数据库里永不复用，会话记录不删除，其他模块可以长期保存编号。
 

@@ -79,6 +79,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 | 会话的身份、登记和改名 | [session](design-session.md) | 正文规定什么时候登记、什么时候改名、什么时候接替，登记时写明目录和项目，对不上时怎么办 |
 | 会话负责的条目还在哪些其他项目里 | [ledger](design-ledger.md#ledgershow) 的 `other_projects` | 启动、恢复、清空和压缩上下文之后，对列出的每个项目各查询一次条目和异常 |
 | 请求头 | 架构的[调用者和项目](../architecture.md#调用者和项目) | 启动脚本和 `assets/mcp.json` 提供 |
+| 遥测的地址和带会话标识的资源属性 | [telemetry](design-telemetry.md#接收地址) | 启动脚本导出到启动环境，并写进 `--settings` 的 `env` |
 
 发给一个角色的每一种通知和异常，在它的角色文件里都必须有一行处理办法。服务增加一种通知或异常，或者 `rules.yaml` 的 `tell` 增加一个接收者，角色文件在同一次修改里补上。读不到外部系统和规则文件无效这两种异常不能说明原因，处理办法写明告诉用户，恢复之后自动消失。
 
@@ -232,6 +233,25 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 
 执行脚本之前可以设定 `CR_CLAUDE`，写要执行的 `claude` 命令或路径，测试用它换成替身。会话所在的目录和项目不由脚本给出，由会话在登记名字时自己写明，服务核对。
 
+脚本还为会话打开[遥测](../../glossary.md)，发给服务的 `otel` 端点（REQ-telemetry-018）。下列变量同时设在两处：导出到启动 `claude` 的环境里，也放进传给它的 `--settings` 的 `env`。两处防的情况不同。总开关 `CLAUDE_CODE_ENABLE_TELEMETRY` 的说明只列了启动环境、用户设置和托管设置，没有提命令行，只放在 `--settings` 里可能不生效；设置文件的 `env` 按变量覆盖从启动环境继承的值（[REF-claude-code-env-vars](../../references.md)），只设在启动环境里，用户设置里同名的值会压过它，而 `--settings` 的优先级高于用户、项目和本地的设置，只低于托管设置（[REF-claude-code-settings](../../references.md)）。两处在实际的版本上是否都生效，由验收确认。值都是写好的字面值，Claude Code 不展开其中的变量（[REF-claude-code-monitoring](../../references.md)）。
+
+| 变量 | 取值 |
+|---|---|
+| `CLAUDE_CODE_ENABLE_TELEMETRY` | `1` |
+| `OTEL_METRICS_EXPORTER`、`OTEL_LOGS_EXPORTER` | `otlp` |
+| `OTEL_TRACES_EXPORTER` | `none` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`、`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | `DEVFLOW_URL` 加上 `/otel/v1/metrics`、`/otel/v1/logs` |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `delta`，服务把每个数据点直接加进汇总 |
+| `OTEL_LOG_USER_PROMPTS`、`OTEL_LOG_ASSISTANT_RESPONSES`、`OTEL_LOG_TOOL_DETAILS`、`OTEL_LOG_TOOL_CONTENT`、`OTEL_LOG_RAW_API_BODIES`、`OTEL_LOG_MANAGED_SETTINGS` | `0`，不导出提示词、回复、工具的参数和内容、请求和应答的原文（REQ-telemetry-020） |
+| `OTEL_METRICS_INCLUDE_ACCOUNT_UUID` | `false` |
+| `OTEL_METRICS_INCLUDE_VERSION` | `true` |
+| `OTEL_RESOURCE_ATTRIBUTES` | 执行脚本时已有的值后面加上 `devflow.session=<DEVFLOW_SESSION>`，没有已有的值就只有这一项 |
+
+执行脚本之前设了 `DEVFLOW_TELEMETRY=0` 的，这些变量两处都不设，会话照常工作，服务收不到它的遥测（REQ-telemetry-019）。会话标识是十六进制的，不含资源属性禁止的字符。Claude Code 不把 `OTEL_` 开头的变量传给它启动的命令、hook 和 MCP 服务。
+
+托管设置固定了遥测出口的机器上，这些变量压不过托管设置，服务收不到遥测，Dashboard 上与退出遥测的会话一样显示为没有收到遥测。用户设置里另配的出口则相反，被 `--settings` 压过，对用启动脚本启动的会话不起作用；所以要把遥测也发往别处的，不在 Claude Code 的设置里另配出口，而在本机装一个转发程序，由它分发（REQ-telemetry-021）。
+
 ### MCP 配置
 
 `assets/mcp.json` 的全部内容：
@@ -277,6 +297,7 @@ cr.sh <角色> --resume [会话名或会话编号] [claude 的其他参数]     
 - 子 agent 使用主会话的请求头，登记工作项时不需要另外登记名字。
 - 追加的系统提示在清空和压缩上下文之后仍然有效。
 - 会话之间能互发消息（[REF-claude-code-messaging](../../references.md)）。
+- 启动环境和 `--settings` 的 `env` 里的遥测变量生效，`OTEL_RESOURCE_ATTRIBUTES` 的键随每条遥测送出（[REF-claude-code-monitoring](../../references.md)）。遥测在后台导出，服务不可用时会话照常工作，这一点由验收确认。
 
 merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events` 的等待需要调用方，两种方式都叫不醒空闲的会话（[ADR-notify-polling](../../adr/adr-notify-polling.md)）。因此 engineer 仍派一个后台的 agent 等待合并段的结果：它用 `train.events` 带上位置反复等待，合并段落地、失败或作废时结束并交回结果，engineer 随之醒来。等待中断之后用原来的位置重新开始，中断期间的事件不会漏掉（REQ-engineer-027）。
 
@@ -373,7 +394,7 @@ D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点�
 
 ```text
 claude --mcp-config <skill 目录>/assets/mcp.json
-       --settings '{"permissions": {"allow": ["mcp__devflow"]}}'
+       --settings '{"permissions": {"allow": ["mcp__devflow"]}, "env": {<遥测的变量>}}'
        --append-system-prompt '<角色说明>'
        <用户写的参数>
        -- '<开场的话>'
@@ -383,7 +404,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 
 隔了很久再恢复一个长会话时，Claude Code 可能先问是接着原来的对话还是开始新的（[REF-claude-code-sessions](../../references.md)）。选哪一项都可以：开始新对话的，会话没有以前的上下文，照样登记原来的名字，再从账上核对现状。
 
-`--settings` 只放行 devflow 自己的工具，使登记和查询不请求授权。它只对这个会话生效，不写进设置文件。会话的其他设置由用户决定，脚本不改动。
+`--settings` 只放行 devflow 自己的工具，使登记和查询不请求授权，并带上[启动脚本](#启动脚本)一节的遥测变量；同一组变量也导出在执行 `claude` 的环境里。它只对这个会话生效，不写进设置文件。会话的其他设置由用户决定，脚本不改动。
 
 角色说明写明会话是哪个角色，以及每次启动、恢复、清空和压缩上下文之后，先读 devflow-workflow skill 和自己的角色文件。它不写会话名，因为名字会改。清空上下文之后，定时查询的提示仍会到来，会话靠角色说明知道自己该怎样做（REQ-workflow-009）。
 
@@ -524,7 +545,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 
 ### 项目的准备
 
-每台机器做一次的有安装 git 2.41 或更新的版本，安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
+每台机器做一次的有安装 git 2.41 或更新的版本，安装服务和 skill，并把服务的规则文件配置指向安装之后的 `rules.yaml`。`references/setup.md` 另外写明：用启动脚本启动的会话不在 Claude Code 的设置里另配遥测出口，要同时发往别处的在本机转发（REQ-telemetry-021）。每个项目还要准备以下各项，缺一项时的表现列在最后一列：
 
 | 准备 | 谁做 | 缺少时 |
 |---|---|---|
@@ -573,6 +594,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | `rules.yaml` 有错 | 服务沿用上一份有效的内容，并提出异常 | owner 告诉用户，修正文件；文件改好之后异常自动消失 |
 | 数据库损坏，用户从空的账重新开始（见 [host](design-host.md#数据库损坏)） | 登记过的会话得到 `not-registered` | 按“账重新建立之后”处理：重新登记名字，architect 按没有登记的 issue 和分支重新建立没有结束的条目，各会话补登现状。已经结束的条目、决策和统计信息不重建 |
 | 更新 skill 时会话还在运行 | 规则文件立即生效，会话仍按读过的旧步骤做 | 更新之后让会话重读 skill |
+| 会话没有发出遥测：用户退出了遥测，托管设置固定了出口，或者设置有误 | Dashboard 的 Sessions 在这个会话下写“No telemetry received”，会话照常工作 | 要遥测的，去掉退出开关之后恢复会话；托管设置固定了出口的，由管理托管设置的人修改；其余的用 `/status` 查设置的来源 |
 
 会话重复执行任何一步都是安全的：重复登记返回原来那条，重复改标签没有变化，重复查询最多重复收到通知。因此拿不准一步有没有做完时，先看现状，再补做。
 
@@ -597,4 +619,5 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 等待记录的登记和规则文件的等待时限 | 未实现 | — |
 | 自报内容的填写、更正和计划的留存 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/scripts/plan-history.sh` |
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
+| 启动脚本打开遥测，安装说明里的遥测出口 | 未实现 | — |
 | 项目的准备 | 已实现 | `skills/devflow-workflow/references/setup.md` |

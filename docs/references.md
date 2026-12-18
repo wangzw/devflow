@@ -10,6 +10,10 @@
 | REF-claude-code-sessions | Manage sessions | Claude Code 的官方文档，说明怎样命名、恢复和清空会话，以及重名和隔了很久再恢复时的表现 | https://code.claude.com/docs/en/sessions | 2026-12-16 查阅 |
 | REF-claude-code-scheduled-tasks | Run prompts on a schedule | Claude Code 的官方文档，说明会话内的定时任务怎样建立和触发、恢复会话时怎样还原，以及多久到期 | https://code.claude.com/docs/en/scheduled-tasks | 2026-12-17 查阅 |
 | REF-claude-code-messaging | Message your other Claude Code sessions | Claude Code 的官方文档，说明本机会话之间怎样列出和发送消息，以及收到的消息什么时候要由用户批准 | https://code.claude.com/docs/en/cross-session-messaging | 2026-12-16 查阅 |
+| REF-claude-code-monitoring | Monitoring | Claude Code 的官方文档，说明怎样用 OpenTelemetry 导出指标和事件，打开和关闭的环境变量，各指标和事件的名字与属性，哪些内容默认不导出，以及各处设置的优先级 | https://code.claude.com/docs/en/monitoring-usage | 2026-12-18 查阅 |
+| REF-claude-code-settings | Settings files and precedence | Claude Code 的官方文档，说明各个设置文件的范围、`--settings` 的用法，以及同一个键写在几处时用哪一处的值 | https://code.claude.com/docs/en/settings | 2026-12-18 查阅 |
+| REF-claude-code-env-vars | Environment variables | Claude Code 的官方文档，列出它读取的环境变量各自能设在哪里，以及设置文件的 `env` 与启动环境的同名变量谁优先 | https://code.claude.com/docs/en/env-vars | 2026-12-18 查阅 |
+| REF-otlp | OTLP Specification | OpenTelemetry 的传输协议规范，规定指标和日志经 HTTP 发送时的路径、编码、压缩、部分成功的应答和重试 | https://opentelemetry.io/docs/specs/otlp/ | 1.12.0 |
 | REF-github-cli | GitHub CLI manual | GitHub 命令行工具 `gh` 的手册，包括登录和取得凭据的 `gh auth token` | https://cli.github.com/manual | 2.87.3 |
 | REF-github-ssh-443 | Using SSH over the HTTPS port | GitHub 的官方文档，说明 22 端口不通时怎样让 SSH 走 443 端口，用的主机名是 `ssh.github.com` | https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port | 2026-12-16 查阅 |
 | REF-github-rate-limits | Rate limits for the REST API | GitHub 的官方文档，说明 REST API 每小时的配额、临时限流的条件，以及被限流之后要等多久 | https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api | 2022-11-28 |

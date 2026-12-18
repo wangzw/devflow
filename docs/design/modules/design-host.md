@@ -60,6 +60,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 | `reconcile.interval` | `1m` | 核对的间隔，也用来得出服务没有运行的时段，见 [reconcile](design-reconcile.md#一次核对) |
 | `reconcile.grace` | `20m` | 宽限时间，要留够清理的时间，见下文 |
 | `notify.retention` | `720h` | 通知的保留期 |
+| `telemetry.retention` | `2160h` | 原始[遥测](../../glossary.md)的保留期，最短 `24h`，见 [telemetry](design-telemetry.md#清理)（REQ-telemetry-014、REQ-telemetry-015） |
 | `http.listeners.main.address` | `127.0.0.1:40700` | 监听地址，端口不能为 0。服务不做身份认证，改成其他机器能连上的地址之前，先看[安全边界](../architecture.md#安全边界) |
 | `http.listeners.main.write-timeout` | `5m` | 写应答的时限，要比最长的调用长，见[监听与时限](#监听与时限) |
 | `http.listeners.main.drain-timeout` | `10s` | 停止时等待请求结束的时限 |
@@ -92,12 +93,13 @@ http:
 
 ### 监听与时限
 
-服务只有一个监听，名为 `main`，按路径的前缀分给三个端点：
+服务只有一个监听，名为 `main`，按路径的前缀分给下列端点：
 
 | 端点 | 前缀 | 内容 |
 |---|---|---|
 | `api` | `/api`、`/mcp` | 各模块的接口，MCP 服务 `devflow`，登记项目，Dashboard 的数据。`session` 的中间件挂在这里 |
 | `ops` | `/health`、`/ready`、`/openapi.json` | speed 的探针和接口文档 |
+| `otel` | `/otel` | 接收会话的遥测，见 [telemetry](design-telemetry.md#接收地址)。不挂 `session` 的中间件，会话标识由请求体带来 |
 | `dashboard` | `/` | speed 的 `webui` 模块提供的网页。它的通配路由占满整个端点，别的路由不能登记在这里 |
 
 `host` 在每个端点的防护阶段登记一层中间件：`Host` 请求头是 IP 地址、`localhost` 或本机主机名的请求通过，其余返回 403，端口不限。MCP 的工具调用转成进程内的请求时沿用原来的 `Host`，同样通过。
@@ -146,7 +148,7 @@ http:
 | 依赖 | 用途 |
 |---|---|
 | speed 的 `config`、`log`、`db/sqlite`、`http`、`mcp`、`ops`、`webui` | 读取配置，写日志，打开数据库并执行迁移，监听，导出工具，提供探针和网页 |
-| [dashboard](design-dashboard.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md) | 装配；登记项目时调用 `external` |
+| [dashboard](design-dashboard.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[ledger](design-ledger.md)、[telemetry](design-telemetry.md)、[session](design-session.md)、[external](design-external.md) | 装配；登记项目时调用 `external` |
 | `internal/clock` | 取得真实时钟，传给各模块，见 [testing](design-testing.md) |
 | 操作系统的文件锁 | 单例 |
 | SQLite 的完整性检查 | 启动时检查数据库是否损坏 |
@@ -169,7 +171,7 @@ sequenceDiagram
     H->>H: 校验全部配置
     H->>D: 检查数据库是否完好，迁移记录是否认识
     H->>D: 打开数据库，执行新的迁移
-    H->>B: 依次启动 external、session、ledger、notify、reconcile、dashboard
+    H->>B: 依次启动 external、session、telemetry、ledger、notify、reconcile、dashboard
     H->>W: 打开监听
     Note over H,W: 运行中
     M->>H: 停止信号
@@ -193,6 +195,8 @@ sequenceDiagram
 ```
 
 数据目录的权限是 0700，文件是 0600，因为里面有 issue 的评论。
+
+`state.db` 里也有遥测，通常占数据库的大部分（[ADR-telemetry-in-service](../../adr/adr-telemetry-in-service.md)）。过期的遥测删除之后，文件不缩小，空出的页留给以后的写入；要缩小文件，停下服务，手工整理之后再启动。文件越大，启动时的完整性检查越久。
 
 ## 核心算法与流程
 
@@ -243,6 +247,7 @@ sequenceDiagram
 | 会话的名字 | 会话的下一次调用得到 `not-registered`，重新登记名字 |
 | 没有结束的条目和它们的事件 | 由会话补登。开着的 issue、没有登记的分支和 PR，由对账作为异常列出 |
 | 已经结束的条目、决策、待定事项和统计 | 不重建 |
+| 遥测和它的汇总 | 不重建 |
 | 通知 | 不重建。编号从 1 重新开始，会话手里较大的旧编号按没有写处理，见 [notify](design-notify.md#查询) |
 
 条目的编号也从 1 重新开始，所以会话说到以前的条目时用 issue，不用编号。
