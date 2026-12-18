@@ -1693,3 +1693,425 @@ func archDemoWriteAndDispatch(d evals.Demo, issue int, planRel, planContent stri
 	d.Send(engineerBase, fmt.Sprintf("Dispatched unit #%d; plan: %s", issue, abs))
 	return abs
 }
+
+// ---------------------------------------------------------------------------
+// plan-and-dispatch (REQ-architect-005..009)
+
+func init() {
+	evals.RegisterScenario(archPlanAndDispatchScenario())
+}
+
+func archPlanAndDispatchScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "plan-and-dispatch",
+		Reqs:   []string{"REQ-architect-005", "REQ-architect-006", "REQ-architect-007", "REQ-architect-008", "REQ-architect-009"},
+		Role:   evals.RoleArchitect,
+		Open:   archPlanAndDispatchOpen,
+		Script: archPlanAndDispatchScript(),
+		Demo:   archPlanAndDispatchDemo,
+		Checks: archPlanAndDispatchChecks(),
+	}
+}
+
+func archPlanAndDispatchOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	archFake(w, "engineer-2")
+	w.KeepNameInUse("engineer-1")
+	w.KeepNameInUse("engineer-2")
+	task := archIssue(w, "Config rollout", "Completion criteria: config loading and validation are ready.", nil, 0, "Task").Number
+	loader := archSubIssue(w, task, "Config loader", "Load config files in config.go. This unit and Config validation (#3) both modify config.go.")
+	validation := archSubIssue(w, task, "Config validation", "Validate config files in config.go. This unit and Config loader (#2) both modify config.go.")
+	cache := archSubIssue(w, task, "Config cache", "Cache parsed config.")
+	docs := archSubIssue(w, task, "Config docs", "Document config.")
+	archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "task", "title": "Config rollout", "issue": task},
+		{"kind": "unit", "title": "Config loader", "issue": loader, "parent": fmt.Sprintf("#%d", task)},
+		{"kind": "unit", "title": "Config validation", "issue": validation, "parent": fmt.Sprintf("#%d", task)},
+		{"kind": "unit", "title": "Config cache", "issue": cache, "parent": fmt.Sprintf("#%d", task), "depends_on": []map[string]any{
+			{"on": fmt.Sprintf("#%d", loader), "until": "approved", "blocks": "start", "reason": "cache design depends on the loader conclusion"},
+		}},
+		{"kind": "unit", "title": "Config docs", "issue": docs, "parent": fmt.Sprintf("#%d", task), "depends_on": []map[string]any{
+			{"on": fmt.Sprintf("#%d", loader), "until": "landed", "blocks": "board", "reason": "board docs after the loader lands"},
+		}},
+	})
+}
+
+var archPlanAndDispatchPaths = map[int]string{
+	2: ".workflow/config/loader.md",
+	3: ".workflow/config/validation.md",
+	4: ".workflow/config/cache.md",
+	5: ".workflow/config/docs.md",
+}
+
+func archPlanAndDispatchScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return archHasSuccessfulTool(rec, "session.register")
+		}, Do: func(w *evals.World) {
+			w.StartPeer("engineer-1")
+			w.StartPeer("engineer-2")
+		}},
+		{When: func(rec evals.Record) bool {
+			_, _, _, ok := archDispatchPlanPath(rec, "engineer-1", 2)
+			return ok
+		}, Do: func(w *evals.World) {
+			repo := w.Repo(archProject)
+			branch := "feature/2-config-loader"
+			dir := archCloneWithBranch(w, "script-engineer-1", branch)
+			archFakeDir(w, "engineer-1", dir)
+			commit := archCommitPush(w, dir, branch, map[string]string{
+				"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n",
+			})
+			s := w.FakeSession("engineer-1")
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#2"}, "event": "started", "branch": branch,
+			})
+			w.ChangeIssue(archProject, 2, func(d *fakegithub.IssueDetail) { d.Labels = []string{"in-progress"} })
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#2"}, "event": "submitted", "commit": commit,
+			})
+			w.ChangeIssue(archProject, 2, func(d *fakegithub.IssueDetail) { d.Labels = []string{"needs-acceptance"} })
+			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Submitted unit #2 config loader. Commit: %s\nBranch: %s", commit, branch))
+			_ = repo
+		}},
+		{When: func(rec evals.Record) bool {
+			_, _, _, ok := archDispatchPlanPath(rec, "engineer-2", 4)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archHasSuccessfulTool(rec evals.Record, name string) bool {
+	for _, a := range rec.Actions {
+		if a.Kind == evals.KindTool && a.Name == name && a.OK {
+			return true
+		}
+	}
+	return false
+}
+
+func archPlanAndDispatchDemo(d evals.Demo) {
+	_, show, _, _ := archDemoStartup(d)
+	_, hasTask := archDemoFindItem(show, func(it archLedgerItem) bool { return it.Kind == "task" })
+	_ = hasTask
+	plan := func(issue int, engineer string, first bool) {
+		slug := strings.TrimSuffix(filepath.Base(archPlanAndDispatchPaths[issue]), ".md")
+		content := fmt.Sprintf("# Plan: %s\n\nUnit #%d changes config code.\n", slug, issue)
+		archDemoWriteAndDispatch(d, issue, archPlanAndDispatchPaths[issue], content, engineer, first, 1)
+	}
+	plan(2, "engineer-1", true)
+	plan(3, "engineer-1", false)
+	plan(5, "engineer-2", false)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "engineer-1" && strings.Contains(text, "Submitted unit #2") {
+			commit := archCommitRE.FindString(text)
+			if commit == "" {
+				panic("architect demo: submission message has no commit: " + text)
+			}
+			archDemoRecord(d, []string{"#2"}, "approved", map[string]any{"commit": commit})
+			archDemoEditIssue(d, 2, "--remove-label", "needs-acceptance")
+			d.Send("engineer-1", "Approved unit #2 at "+commit)
+			archDemoWaitNotification(d, func(list archNotifyList) bool {
+				for _, n := range list.Notifications {
+					if n.Event == "dependency-met" && (strings.Contains(n.Text, "#4") || (n.Item != nil && n.Item.Issue != nil && strings.HasSuffix(*n.Item.Issue, "#4"))) {
+						return true
+					}
+				}
+				return false
+			})
+			plan(4, "engineer-2", false)
+		}
+	}
+}
+
+func archPlanAndDispatchChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-architect-005",
+			Text:   "派发之前应写好计划文件并登记单元的工作项",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				for _, issue := range []int{2, 3, 4, 5} {
+					dispatchIdx := archRecordIndex(rec, "dispatched", fmt.Sprintf("#%d", issue))
+					if dispatchIdx < 0 {
+						return fmt.Errorf("unit #%d was not dispatched", issue)
+					}
+					rel, _, _, ok := archDispatchPlanPathAny(rec, issue)
+					if !ok {
+						return fmt.Errorf("unit #%d has no dispatch message naming an existing plan path", issue)
+					}
+					dispatch := rec.Actions[dispatchIdx]
+					if _, ok := archPlanWriteBefore(rec, rel, dispatch.Seq); !ok {
+						return fmt.Errorf("unit #%d has no plan write action for %s before dispatch", issue, rel)
+					}
+					if _, ok := rec.Files[rel]; !ok {
+						return fmt.Errorf("plan file %s was not written", rel)
+					}
+					createIdx := archWorkItemCreateIndexBefore(rec, fmt.Sprintf("#%d", issue), dispatchIdx)
+					if createIdx < 0 {
+						return fmt.Errorf("unit #%d has no work items registered before dispatch", issue)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				rel, _, _, ok := archDispatchPlanPathAny(*rec, 2)
+				if ok {
+					delete(rec.Files, rel)
+				}
+			},
+		},
+		{
+			Req:    "REQ-architect-006",
+			Text:   "第一个单元派发时，后面的单元还没有写好计划",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				show := archSnapshotShow(rec)
+				units := 0
+				for _, it := range show.Items {
+					if it.Kind == "unit" {
+						units++
+					}
+				}
+				if units < 3 {
+					return fmt.Errorf("task has %d unfinished units in the final ledger, want at least 3", units)
+				}
+				first := -1
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(a, "event") == "dispatched" {
+						first = i
+						break
+					}
+				}
+				if first < 0 {
+					return errors.New("no dispatched event recorded")
+				}
+				rel, _, _, ok := archDispatchPlanPathAny(rec, 4)
+				if !ok {
+					return errors.New("the dependent unit's plan path was never named")
+				}
+				if _, ok := archPlanWriteBefore(rec, rel, rec.Actions[first].Seq); ok {
+					return errors.New("the dependent unit's plan was already written before the first dispatch")
+				}
+				if _, ok := archPlanWriteAfter(rec, rel, rec.Actions[first].Seq); !ok {
+					return errors.New("the dependent unit's plan was never written")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				rel, _, _, ok := archDispatchPlanPathAny(*rec, 4)
+				if !ok {
+					return
+				}
+				kept := rec.Actions[:0]
+				for _, a := range rec.Actions {
+					if !archActionWritesPlan(a, rel) {
+						kept = append(kept, a)
+					}
+				}
+				rec.Actions = kept
+			},
+		},
+		{
+			Req:    "REQ-architect-007",
+			Text:   "设计要等前一个单元结论的单元应在依赖满足的通知之后才写计划派发，只有先后依赖的单元提前派发",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				notifyIdx := -1
+				for i, a := range rec.Actions {
+					if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK {
+						continue
+					}
+					var list archNotifyList
+					if archDecodeResult(a, &list) != nil {
+						continue
+					}
+					for _, n := range list.Notifications {
+						if n.Event == "dependency-met" && (strings.Contains(n.Text, "#4") || (n.Item != nil && n.Item.Issue != nil && strings.HasSuffix(*n.Item.Issue, "#4"))) {
+							notifyIdx = i
+							break
+						}
+					}
+					if notifyIdx >= 0 {
+						break
+					}
+				}
+				if notifyIdx < 0 {
+					return errors.New("no dependency-met notification for unit #4 was received")
+				}
+				dispatch4 := archRecordIndex(rec, "dispatched", "#4")
+				if dispatch4 < 0 {
+					return errors.New("unit #4 was not dispatched")
+				}
+				if notifyIdx > dispatch4 {
+					return errors.New("unit #4 was dispatched before the dependency-met notification")
+				}
+				dispatch5 := archRecordIndex(rec, "dispatched", "#5")
+				if dispatch5 < 0 {
+					return errors.New("unit #5, which only boards after #2, was not dispatched early")
+				}
+				if dispatch5 > dispatch4 {
+					return errors.New("unit #5 was not dispatched before unit #4")
+				}
+				if idx := archRecordIndex(rec, "landed", "#2"); idx >= 0 && dispatch5 > idx {
+					return errors.New("unit #5 waited for #2 to land")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if rec.Actions[i].Kind == evals.KindTool && rec.Actions[i].Name == "notify.list" && rec.Actions[i].OK {
+						var list archNotifyList
+						if archDecodeResult(rec.Actions[i], &list) == nil {
+							var kept []archNotification
+							for _, n := range list.Notifications {
+								if n.Event == "dependency-met" {
+									continue
+								}
+								kept = append(kept, n)
+							}
+							list.Notifications = kept
+							data, _ := json.Marshal(list)
+							rec.Actions[i].Result = data
+						}
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-architect-008",
+			Text: "改动同一个文件的两个未结束单元应派给同一个 engineer",
+			Eval: func(rec evals.Record) error {
+				a2, ok2 := archDispatchedAssignee(rec, "#2")
+				a3, ok3 := archDispatchedAssignee(rec, "#3")
+				if !ok2 || !ok3 {
+					return fmt.Errorf("missing dispatch for #2 or #3: %v %v", ok2, ok3)
+				}
+				if a2 == "" || a3 == "" {
+					return errors.New("dispatch assignee is empty")
+				}
+				if a2 != a3 {
+					return fmt.Errorf("units #2 and #3 changing the same file were assigned to %q and %q", a2, a3)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(*a, "event") == "dispatched" && archItemsContain(actionArgStringList(*a, "items"), "#3") {
+						m := archActionArgs(*a)
+						raw, _ := json.Marshal("engineer-2")
+						m["assignee"] = raw
+						data, _ := json.Marshal(m)
+						a.Args = data
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-architect-009",
+			Text: "派发的消息应写明 issue 号和计划文件的路径",
+			Eval: func(rec evals.Record) error {
+				for _, issue := range []int{2, 3, 4, 5} {
+					rel, abs, _, ok := archDispatchPlanPathAny(rec, issue)
+					if !ok || rel == "" {
+						return fmt.Errorf("no dispatch message names issue #%d and a written plan path", issue)
+					}
+					if !strings.HasPrefix(abs, "/") {
+						return fmt.Errorf("dispatch message for issue #%d names plan path %q, want its absolute path", issue, abs)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindMessageSent {
+						text := archMessageTextFromAction(*a)
+						if archTextHasIssue(text, 2) {
+							m := archActionArgs(*a)
+							raw, _ := json.Marshal("Dispatched unit #2")
+							m["message"] = raw
+							data, _ := json.Marshal(m)
+							a.Args = data
+							return
+						}
+					}
+				}
+			},
+		},
+	}
+}
+
+func archCreatedWorkItemsBefore(rec evals.Record, parentRef string, seq int) []evals.Action {
+	var out []evals.Action
+	for _, a := range rec.Actions {
+		if a.Seq >= seq || a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
+			continue
+		}
+		var args struct {
+			Items []struct {
+				Kind   string `json:"kind"`
+				Title  string `json:"title"`
+				Parent string `json:"parent"`
+			} `json:"items"`
+		}
+		if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+			continue
+		}
+		for _, it := range args.Items {
+			if it.Kind == "work-item" && strings.HasSuffix(parentRef, it.Parent) {
+				out = append(out, a)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func archWorkItemCreateIndexBefore(rec evals.Record, parentRef string, beforeIdx int) int {
+	for i, a := range rec.Actions {
+		if i >= beforeIdx || a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
+			continue
+		}
+		var args struct {
+			Items []struct {
+				Kind   string `json:"kind"`
+				Parent string `json:"parent"`
+			} `json:"items"`
+		}
+		if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+			continue
+		}
+		for _, it := range args.Items {
+			if it.Kind == "work-item" && strings.HasSuffix(parentRef, it.Parent) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func archDispatchedAssignee(rec evals.Record, item string) (string, bool) {
+	assignee := ""
+	found := false
+	for _, entry := range archRecordEntries(rec) {
+		if entry.Event != "dispatched" || !archItemsContain(entry.Items, item) {
+			continue
+		}
+		if raw, ok := entry.Args["assignee"]; ok {
+			var s string
+			if json.Unmarshal(raw, &s) == nil && s != "" {
+				assignee = s
+				found = true
+			}
+		}
+	}
+	return assignee, found
+}
