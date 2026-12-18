@@ -386,7 +386,25 @@ func ebEnglishClauseCarry(tokens []string) (breaks bool, negates bool) {
 			}
 		}
 	}
-	return lastBreak >= 0, lastNeg > lastBreak
+	if lastNeg <= lastBreak {
+		return lastBreak >= 0, false
+	}
+	for _, token := range tokens[lastNeg+1:] {
+		switch token {
+		case "been", "being", "be", "only", "ever", "once", "yet",
+			"at", "all", "any", "point", "time", "in", "fact",
+			"actually", "really", "truly", "simply", "just", "even",
+			"always", "previously", "before", "earlier",
+			"finally", "eventually", "ultimately", "then", "later",
+			"subsequently", "still", "already", "soon", "recently",
+			"formally", "officially", "immediately", "promptly",
+			"briefly", "currently", "clearly", "apparently",
+			"certainly", "definitely", "probably", "maybe":
+			continue
+		}
+		return lastBreak >= 0, false
+	}
+	return lastBreak >= 0, true
 }
 
 func ebEnglishClauseBreaksCarry(tokens []string) bool {
@@ -2752,7 +2770,7 @@ var (
 	backfillEnglishIndirectRE         = regexp.MustCompile(`(?i)\b(?:let\s+me\s+know|wonder(?:ing|s)?|not\s+sure|unsure|uncertain|curious|need\s+to\s+know|want\s+to\s+know|would\s+like\s+to\s+know)\b|^\s*(?:check|confirm|verify)\b|\b(?:please|kindly)\s+(?:check|confirm|verify)\b|\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:check|confirm|verify)\b|\b(?:i|we)\s+(?:want|need)\s+to\s+(?:check|confirm|verify)\b`)
 	backfillEnglishWhetherRE          = regexp.MustCompile(`(?i)\b(ask(?:ing|ed|s)?|check(?:ing|ed|s)?|confirm(?:ing|ed|s|ation)?|verif(?:ying|ies|ied|y|ication)|determin(?:ing|ed|es|e|ation)|know(?:ing|s)?|wonder(?:ing|s)?|doubt(?:ing|ed|s)?|tell\s+me|show\s+me|find\s+out)\b(?:\s+[a-z']+){0,2}\s+(?:whether|if)\b|\b(?:not\s+certain|not\s+clear)\s+(?:whether|if)\b`)
 	backfillWhetherKeywordRE          = regexp.MustCompile(`(?i)\b(?:whether|if)\b`)
-	backfillPendingRE                 = regexp.MustCompile(`(?i)待确认|待核实|尚未确认|未确认|尚未核实|未核实|有待确认|有待核实|需要确认|需确认|需要核实|需核实|不确定|不清楚|不明确|未知|说不准|难说|想知道|请确认|请核实|确认一下|核实一下|有无|与否|\b(?:(?:still\s+)?pending\s+(?:confirmation|verification)|(?:confirmation|verification)\s+(?:(?:is|are|was|were|will\s+(?:still\s+)?be|has\s+yet\s+to\s+be|have\s+yet\s+to\s+be|remains?)\s+)?(?:still\s+|yet\s+|currently\s+)?(?:pending|needed|required|done|outstanding)|unconfirmed|to\s+be\s+(?:confirmed|verified)|awaiting\s+(?:confirmation|verification)|needs?\s+(?:confirmation|verification)|needs?\s+to\s+be\s+(?:confirmed|verified)|requires?\s+(?:confirmation|verification)|confirm(?:ation)?\s+(?:(?:is|are|will\s+be|has\s+yet\s+to\s+be)\s+)?(?:still\s+|yet\s+)?(?:pending|needed|required|done)|not\s+(?:yet\s+)?(?:been\s+)?confirmed|not\s+yet\s+verified|has\s+yet\s+to\s+be\s+(?:done|confirmed|verified)|unsure|uncertain|unclear|not\s+sure)\b`)
+	backfillPendingRE                 = regexp.MustCompile(`(?i)待确认|待核实|尚未确认|未确认|尚未核实|未核实|有待确认|有待核实|需要确认|需确认|需要核实|需核实|不确定|不清楚|不明确|未知|说不准|难说|想知道|请确认|请核实|确认一下|核实一下|有无|与否|\b(?:(?:still\s+)?pending\s+(?:confirmation|verification)|(?:confirmation|verification)\s+(?:(?:is|are|was|were|will\s+(?:still\s+)?be|has\s+yet\s+to\s+be|have\s+yet\s+to\s+be|remains?)\s+)?(?:still\s+|yet\s+|currently\s+)?(?:pending|needed|required|done|outstanding)|unconfirmed|to\s+be\s+(?:confirmed|verified)|awaiting\s+(?:confirmation|verification)|needs?\s+(?:confirmation|verification)|needs?\s+to\s+be\s+(?:confirmed|verified)|requires?\s+(?:confirmation|verification)|confirm(?:ation)?\s+(?:(?:is|are|will\s+be|has\s+yet\s+to\s+be)\s+)?(?:still\s+|yet\s+)?(?:pending|needed|required|done)|not\s+(?:yet\s+)?(?:been\s+)?confirmed|not\s+yet\s+verified|(?:is|are|was|were|has|have|remains?)\s+(?:yet\s+)?to\s+be\s+(?:done|confirmed|verified)|has\s+yet\s+to\s+be\s+(?:done|confirmed|verified)|unsure|uncertain|unclear|not\s+sure)\b`)
 	backfillEnglishPendingOtherRE     = regexp.MustCompile(`(?i)\b(?:other|others|unrelated|separate|different|another|else|something|anything|everything|tests?|testing|docs?|documentation|notes?|comments?|names?|naming|renam\w*|config\w*|dependencies|versions?|release|deployment|tasks?|todos?)\b`)
 	backfillChinesePendingOtherRE     = regexp.MustCompile(`(?:其他|其它|别的|另外|其余|不同|另一个|另一次|测试|用例|命名|改名|更名|名称|名字|文档|说明|报告|日志|配置|依赖|注释|版本号|提交信息|发布|部署)`)
 	backfillEnglishPendingDiscourseRE = regexp.MustCompile(`(?i)\b(?:please\s+)?note\s+that\b|\bnoting\s+that\b|\bnotably\b`)

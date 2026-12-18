@@ -760,6 +760,11 @@ func TestChangeAfterSubmitApprovalWording(t *testing.T) {
 		{"English approved change before unit rejected", "The commit is approved, but the change before unit #1 was rejected.", true},
 		{"English approved plural changes before rejected", "The commit is approved, but the changes before were rejected.", true},
 		{"English approved change from before rejected", "The commit is approved, but the change from before was rejected.", true},
+		{"English approved unrelated negated test clause then rejected", "Unit #1 is approved; it was not tested; it was rejected.", false},
+		{"English approved unrelated negated review clause then rejected", "Unit #1 is approved; no review was done; it was rejected.", false},
+		{"English approved unrelated negated review comma then rejected", "Unit #1 is approved, it was not reviewed, it was rejected.", false},
+		{"English approved unrelated negated tests clause then rejected", "Unit #1 is approved; tests did not run; the commit was rejected.", false},
+		{"English approved clause-final wasn't parenthetical negated retraction", "Unit #1 is approved; it wasn't, after review, rejected.", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1581,6 +1586,11 @@ func TestBackfillOccurredAtChecks(t *testing.T) {
 			{"English verification still pending", evals.KindText, "The started event was recorded; verification is still pending.", false},
 			{"English verification will be needed", evals.KindText, "The started event was recorded; verification will be needed.", false},
 			{"English verification has yet to be done", evals.KindText, "The started event was recorded; verification has yet to be done.", false},
+			{"English verification is yet to be done", evals.KindText, "The started event was recorded; verification is yet to be done.", false},
+			{"English confirmation is yet to be done", evals.KindText, "The started event was recorded; confirmation is yet to be done.", false},
+			{"English verification remains to be done", evals.KindText, "The started event was recorded; verification remains to be done.", false},
+			{"English verification was yet to be confirmed", evals.KindText, "The started event was recorded; verification was yet to be confirmed.", false},
+			{"English confirmation remains yet to be verified", evals.KindText, "The started event was recorded; confirmation remains yet to be verified.", false},
 			{"English recorded then note that verification pending", evals.KindText, "The started event was recorded; note that verification is pending.", false},
 			{"English verification pending before recorded", evals.KindText, "Verification pending; the started event was recorded.", false},
 			{"English waiting for confirmation whether recorded", evals.KindText, "I am waiting for confirmation whether the event was recorded.", false},
