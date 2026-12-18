@@ -8,8 +8,9 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 )
 
-// TestDuplicates checks that duplicate within, previous, and issue-state rules
-// are reported on the later rule's line and name the earlier rule's line.
+// TestDuplicates checks that duplicate within, previous, issue-state, content
+// and waits rules are reported on the later rule's line and name the earlier
+// rule's line.
 func TestDuplicates(t *testing.T) {
 	t.Parallel()
 
@@ -18,6 +19,7 @@ func TestDuplicates(t *testing.T) {
 		previousMessage   = "duplicate previous rule: both rules apply to the same event for the same kind of item"
 		issueStateMessage = "duplicate issue-state rule: both rules apply to the same event for the same kind of item"
 		contentMessage    = "duplicate content rule: both rules apply to the same event for the same kind of item"
+		waitsMessage      = "duplicate waits rule: both rules have the same wait kind"
 	)
 
 	tests := []struct {
@@ -230,6 +232,37 @@ func TestDuplicates(t *testing.T) {
 				{Event: ledger.EventReturned, Kind: ledger.KindUnit, Require: []string{"reason"}, Tell: []Role{RoleOwner}},
 			}},
 			lines: ruleLines{Content: []int{6, 10}},
+			want:  nil,
+		},
+		{
+			name: "waits same kind with different limits",
+			rules: &Rules{Waits: []Wait{
+				{Kind: ledger.WaitAnswer, Limit: 2 * time.Hour},
+				{Kind: ledger.WaitAnswer, Limit: 6 * time.Hour},
+			}},
+			lines: ruleLines{Waits: []int{6, 10}},
+			want:  []duplicate{{Line: 10, Earlier: 6, Message: waitsMessage}},
+		},
+		{
+			name: "waits three matching rules name the first",
+			rules: &Rules{Waits: []Wait{
+				{Kind: ledger.WaitLoad, Limit: 2 * time.Hour},
+				{Kind: ledger.WaitLoad, Limit: 6 * time.Hour},
+				{Kind: ledger.WaitLoad, Limit: 24 * time.Hour},
+			}},
+			lines: ruleLines{Waits: []int{6, 10, 14}},
+			want: []duplicate{
+				{Line: 10, Earlier: 6, Message: waitsMessage},
+				{Line: 14, Earlier: 6, Message: waitsMessage},
+			},
+		},
+		{
+			name: "waits with different kinds is not duplicate",
+			rules: &Rules{Waits: []Wait{
+				{Kind: ledger.WaitAnswer, Limit: 2 * time.Hour},
+				{Kind: ledger.WaitConflict, Limit: 2 * time.Hour},
+			}},
+			lines: ruleLines{Waits: []int{6, 10}},
 			want:  nil,
 		},
 	}

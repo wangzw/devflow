@@ -24,15 +24,17 @@ const (
 	previousKey     = "previous"
 	issueStateKey   = "issue-state"
 	contentKey      = "content"
+	waitsKey        = "waits"
 )
 
 var (
 	requiredTopLevelKeys = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
-	topLevelKeys         = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey}
+	topLevelKeys         = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey}
 	withinKeys           = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
 	previousKeys         = []string{"event", "kind", "previous", "same-commit", "require", "tell"}
 	issueStateKeys       = []string{"event", "kind", "state", "by"}
 	contentKeys          = []string{"event", "kind", "require", "tell"}
+	waitKeys             = []string{"wait", "limit"}
 
 	contentFixedMetrics = map[string][]ledger.Event{
 		"tokens":              nil,
@@ -142,6 +144,7 @@ type ruleValidity struct {
 	Previous   []bool
 	IssueState []bool
 	Content    []bool
+	Waits      []bool
 }
 
 func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleLines) {
@@ -169,6 +172,12 @@ func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleL
 		if valid.Content[i] {
 			out.Content = append(out.Content, rule)
 			outLines.Content = append(outLines.Content, lines.Content[i])
+		}
+	}
+	for i, rule := range r.Waits {
+		if valid.Waits[i] {
+			out.Waits = append(out.Waits, rule)
+			outLines.Waits = append(outLines.Waits, lines.Waits[i])
 		}
 	}
 	return out, outLines
@@ -627,6 +636,25 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 				r.Content = append(r.Content, c)
 				lines.Content = append(lines.Content, m.Line)
 				valid.Content = append(valid.Content, ok)
+			}
+		}
+	}
+	if f, ok := fields[waitsKey]; ok {
+		if items, ok := p.sequenceItems(f.value, waitsKey); ok {
+			r.Waits = make([]Wait, 0, len(items))
+			for _, item := range items {
+				if isAliasNode(item) {
+					continue
+				}
+				m := item
+				if m == nil || m.Kind != yaml.MappingNode {
+					p.add(nodeLine(item), "list items of key '%s' must be mappings, but the current value is %s", waitsKey, describeValue(item))
+					continue
+				}
+				w, ok := p.parseWaitRule(m)
+				r.Waits = append(r.Waits, w)
+				lines.Waits = append(lines.Waits, m.Line)
+				valid.Waits = append(valid.Waits, ok)
 			}
 		}
 	}
@@ -1314,6 +1342,54 @@ func (p *parser) parseContentRule(m *yaml.Node) (Content, bool) {
 		c.Tell = roles
 	}
 	return c, compareOK
+}
+
+func (p *parser) parseWaitRule(m *yaml.Node) (Wait, bool) {
+	fields, hasMerge := p.collectFields(m, waitKeys)
+	var w Wait
+	compareOK := !hasMerge && !hasAlias(m)
+	if !hasMerge {
+		if _, ok := fields["wait"]; !ok {
+			p.add(m.Line, "missing key 'wait'")
+			compareOK = false
+		}
+		if _, ok := fields["limit"]; !ok {
+			p.add(m.Line, "missing key 'limit'")
+		}
+	}
+
+	if f, ok := fields["wait"]; ok {
+		if isAliasNode(f.value) {
+			compareOK = false
+		} else if s, ok := p.stringScalar(f.value, "wait"); ok {
+			switch s {
+			case ledger.WaitAnswer, ledger.WaitLoad, ledger.WaitConflict, ledger.WaitExternal:
+				w.Kind = s
+			default:
+				p.add(nodeLine(f.value), "key 'wait' value '%s' is unknown; it must be answer, load, conflict or external", s)
+				compareOK = false
+			}
+		} else {
+			compareOK = false
+		}
+	}
+
+	if f, ok := fields["limit"]; ok {
+		if !isAliasNode(f.value) {
+			if s, ok := p.stringValue(f.value, "limit", "must be a string: a positive Go duration (for example 2h)"); ok {
+				if strings.HasSuffix(s, "x") {
+					p.add(nodeLine(f.value), "key 'limit' value '%s' cannot be a multiple; it must be a positive Go duration, for example 2h", s)
+				} else if d, err := time.ParseDuration(s); err != nil {
+					p.add(nodeLine(f.value), "key 'limit' value '%s' is not a valid Go duration, for example 2h", s)
+				} else if d <= 0 {
+					p.add(nodeLine(f.value), "key 'limit' value '%s' must be greater than zero", s)
+				} else {
+					w.Limit = d
+				}
+			}
+		}
+	}
+	return w, compareOK
 }
 
 func (p *parser) validateContentRequire(item *yaml.Node, s string, eventValid bool, event ledger.Event) {

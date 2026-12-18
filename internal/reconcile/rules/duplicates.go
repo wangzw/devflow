@@ -12,6 +12,7 @@ type ruleLines struct {
 	Previous   []int
 	IssueState []int
 	Content    []int
+	Waits      []int
 }
 
 type duplicate struct {
@@ -29,6 +30,7 @@ func findDuplicates(r *Rules, lines ruleLines) []duplicate {
 	duplicates = append(duplicates, findPreviousDuplicates(r.Previous, lines.Previous)...)
 	duplicates = append(duplicates, findIssueStateDuplicates(r.IssueState, lines.IssueState)...)
 	duplicates = append(duplicates, findContentDuplicates(r.Content, lines.Content)...)
+	duplicates = append(duplicates, findWaitDuplicates(r.Waits, lines.Waits)...)
 	return duplicates
 }
 
@@ -141,6 +143,23 @@ func findContentDuplicates(rs []Content, lines []int) []duplicate {
 					Line:    lines[i],
 					Earlier: lines[j],
 					Message: "duplicate content rule: both rules apply to the same event for the same kind of item",
+				})
+				break
+			}
+		}
+	}
+	return duplicates
+}
+
+func findWaitDuplicates(rs []Wait, lines []int) []duplicate {
+	var duplicates []duplicate
+	for i := range rs {
+		for j := 0; j < i; j++ {
+			if rs[i].Kind == rs[j].Kind {
+				duplicates = append(duplicates, duplicate{
+					Line:    lines[i],
+					Earlier: lines[j],
+					Message: "duplicate waits rule: both rules have the same wait kind",
 				})
 				break
 			}

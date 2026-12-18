@@ -102,3 +102,10 @@ content:
   - {event: returned, require: [returned-items], tell: [owner]}
   - {event: approved, require: [reason], tell: [owner]}
   - {event: landed, require: [base], tell: [owner]}
+
+# How long a wait record of each kind may stay open.
+waits:
+  - {wait: answer, limit: 2h}
+  - {wait: load, limit: 6h}
+  - {wait: conflict, limit: 24h}
+  - {wait: external, limit: 168h}

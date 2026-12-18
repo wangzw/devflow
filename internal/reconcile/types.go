@@ -69,6 +69,13 @@ const (
 	// KindContentIncorrect is an event whose reported content is missing or
 	// contradicts the ledger or git.
 	KindContentIncorrect Kind = "content-incorrect"
+	// KindWaitConflictEnded is a conflict wait whose waited item has ended.
+	KindWaitConflictEnded Kind = "wait-conflict-ended"
+	// KindWaitLoadIdle is a load wait open while no unit or work item is in
+	// progress.
+	KindWaitLoadIdle Kind = "wait-load-idle"
+	// KindWaitOverdue is an open wait that exceeded the time limit for its kind.
+	KindWaitOverdue Kind = "wait-overdue"
 	// KindExternalUnreadable is an external source that cannot be read.
 	KindExternalUnreadable Kind = "external-unreadable"
 	// KindRulesInvalid is a project with an invalid rules file.

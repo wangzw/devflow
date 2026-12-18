@@ -263,6 +263,14 @@ content:
   - event: returned
     require: [returned-items]
     tell: [owner]
+
+# Form five: how long a wait record of one kind may stay open
+waits:
+  - wait: answer
+    limit: 2h
+
+  - wait: external
+    limit: 168h
 `
 	got, err := Parse([]byte(data))
 	if err != nil {
@@ -353,6 +361,16 @@ content:
 				Event:   ledger.EventReturned,
 				Require: []string{"returned-items"},
 				Tell:    []Role{RoleOwner},
+			},
+		},
+		Waits: []Wait{
+			{
+				Kind:  ledger.WaitAnswer,
+				Limit: 2 * time.Hour,
+			},
+			{
+				Kind:  ledger.WaitExternal,
+				Limit: 168 * time.Hour,
 			},
 		},
 	}
@@ -527,7 +545,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\nextra: []\n",
 		wantLineMarker: "extra: []",
-		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state, content"},
+		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state, content, waits"},
 	})
 	for _, tc := range []struct {
 		key string

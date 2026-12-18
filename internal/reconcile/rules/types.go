@@ -73,6 +73,12 @@ type Content struct {
 	Tell    []Role
 }
 
+// Wait sets the longest time a wait record of one kind may stay open.
+type Wait struct {
+	Kind  string        // ledger.WaitAnswer, ledger.WaitLoad, ledger.WaitConflict, or ledger.WaitExternal
+	Limit time.Duration // longest duration the wait may stay open; positive
+}
+
 // Rules is a parsed rules file.
 type Rules struct {
 	StatusLabels []string     // labels that indicate an issue status
@@ -80,4 +86,5 @@ type Rules struct {
 	Previous     []Previous   // previous rules
 	IssueState   []IssueState // issue-state rules
 	Content      []Content    // content rules; nil when the content key is absent
+	Waits        []Wait       // wait limit rules; nil when the waits key is absent
 }

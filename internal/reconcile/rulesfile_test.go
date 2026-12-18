@@ -128,6 +128,19 @@ var contentTable = []contentWant{
 	{ledger.EventLanded, []ledger.Kind{ledger.KindUnit}, []string{"base"}, []rules.Role{rules.RoleOwner}},
 }
 
+type waitWant struct {
+	kind  string
+	limit time.Duration
+}
+
+// waitsTable holds the wait limits in docs/design/modules/design-skill.md and REQ-workflow-056.
+var waitsTable = []waitWant{
+	{ledger.WaitAnswer, 2 * time.Hour},
+	{ledger.WaitLoad, 6 * time.Hour},
+	{ledger.WaitConflict, 24 * time.Hour},
+	{ledger.WaitExternal, 168 * time.Hour},
+}
+
 type rulesCheck struct {
 	name string
 	run  func(*rules.Rules) []string
@@ -141,10 +154,11 @@ var rulesFileChecks = []rulesCheck{
 	{"required conditions", checkRequiredConditions},
 	{"issue state table", checkIssueStateTable},
 	{"content table", checkContentTable},
+	{"waits table", checkWaitsTable},
 	{"unaccounted rules", checkNoUnaccountedRules},
 }
 
-// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037 and REQ-workflow-051.
+// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051 and REQ-workflow-056.
 func TestRulesFileContent(t *testing.T) {
 	t.Parallel()
 	r := loadRulesFile(t)
@@ -484,6 +498,37 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 					Require: []string{"reason"},
 					Tell:    []rules.Role{rules.RoleOwner},
 				})
+			},
+			checkNoUnaccountedRules,
+		},
+		{
+			"remove waits rule",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindWait(t, r, ledger.WaitAnswer)
+				r.Waits = slices.Delete(r.Waits, idx, idx+1)
+			},
+			checkWaitsTable,
+		},
+		{
+			"change waits limit",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindWait(t, r, ledger.WaitLoad)
+				r.Waits[idx].Limit = 7 * time.Hour
+			},
+			checkWaitsTable,
+		},
+		{
+			"duplicate waits kind",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindWait(t, r, ledger.WaitConflict)
+				r.Waits[idx].Kind = ledger.WaitExternal
+			},
+			checkWaitsTable,
+		},
+		{
+			"extra waits rule",
+			func(t *testing.T, r *rules.Rules) {
+				r.Waits = append(r.Waits, rules.Wait{Kind: "bogus", Limit: time.Hour})
 			},
 			checkNoUnaccountedRules,
 		},
@@ -836,7 +881,27 @@ func checkContentTable(r *rules.Rules) []string {
 	return problems
 }
 
-// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037 and REQ-workflow-051.
+func checkWaitsTable(r *rules.Rules) []string {
+	var problems []string
+	for _, want := range waitsTable {
+		var matches []int
+		for i, w := range r.Waits {
+			if w.Kind == want.kind {
+				matches = append(matches, i)
+			}
+		}
+		if len(matches) != 1 {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-056 rule wait=%s appears %d times, want 1", want.kind, len(matches)))
+			continue
+		}
+		if got := r.Waits[matches[0]].Limit; got != want.limit {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-056 rule wait=%s has limit %s, want %s", want.kind, got, want.limit))
+		}
+	}
+	return problems
+}
+
+// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051 and REQ-workflow-056.
 func checkNoUnaccountedRules(r *rules.Rules) []string {
 	var problems []string
 	for _, w := range r.Within {
@@ -857,6 +922,11 @@ func checkNoUnaccountedRules(r *rules.Rules) []string {
 	for _, c := range r.Content {
 		if !accountedContent(c) {
 			problems = append(problems, fmt.Sprintf("content rule event=%s kinds=%v require=%v tell=%v is not required", c.Event, contentKinds(c), c.Require, c.Tell))
+		}
+	}
+	for _, w := range r.Waits {
+		if !accountedWait(w) {
+			problems = append(problems, fmt.Sprintf("waits rule wait=%s limit=%s is not required", w.Kind, w.Limit))
 		}
 	}
 	return problems
@@ -912,6 +982,15 @@ func accountedContent(c rules.Content) bool {
 	return false
 }
 
+func accountedWait(w rules.Wait) bool {
+	for _, want := range waitsTable {
+		if w.Kind == want.kind && w.Limit == want.limit {
+			return true
+		}
+	}
+	return false
+}
+
 func matchingContent(list []rules.Content, want contentWant) []int {
 	var matches []int
 	for i, c := range list {
@@ -927,6 +1006,20 @@ func mustFindContent(t *testing.T, r *rules.Rules, want contentWant) int {
 	matches := matchingContent(r.Content, want)
 	if len(matches) != 1 {
 		t.Fatalf("content rule event=%s kinds=%v require=%v tell=%v matched %d rules", want.event, want.kinds, want.require, want.tell, len(matches))
+	}
+	return matches[0]
+}
+
+func mustFindWait(t *testing.T, r *rules.Rules, kind string) int {
+	t.Helper()
+	var matches []int
+	for i, w := range r.Waits {
+		if w.Kind == kind {
+			matches = append(matches, i)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("waits rule wait=%s matched %d rules", kind, len(matches))
 	}
 	return matches[0]
 }
@@ -1023,6 +1116,7 @@ func cloneRules(r *rules.Rules) *rules.Rules {
 		c.Tell = slices.Clone(c.Tell)
 		out.Content = append(out.Content, c)
 	}
+	out.Waits = slices.Clone(r.Waits)
 	return out
 }
 
