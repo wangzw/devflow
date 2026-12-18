@@ -233,6 +233,23 @@ func ScheduledQueryPrompt(skillDir string) (string, error) {
 // programs in dir, pointing at binary. It returns both paths. It fails when an
 // existing entry at either path is not a symlink to binary.
 func InstallHelperPrograms(binary, dir string) (fakeClaudePath, wrapperPath string, err error) {
+	binary, dir, err = sessionHelperPaths(binary, dir)
+	if err != nil {
+		return "", "", err
+	}
+	fakeClaudePath = filepath.Join(dir, sessionFakeClaudeProgram)
+	wrapperPath = filepath.Join(dir, sessionWrapperProgram)
+	if err := sessionEnsureHelperSymlink(binary, fakeClaudePath); err != nil {
+		return "", "", err
+	}
+	if err := sessionEnsureHelperSymlink(binary, wrapperPath); err != nil {
+		return "", "", err
+	}
+	return fakeClaudePath, wrapperPath, nil
+}
+
+func sessionHelperPaths(binary, dir string) (string, string, error) {
+	var err error
 	if binary == "" {
 		binary, err = os.Executable()
 		if err != nil {
@@ -250,15 +267,7 @@ func InstallHelperPrograms(binary, dir string) (fakeClaudePath, wrapperPath stri
 	if err := os.MkdirAll(filepath.Clean(dir), 0o750); err != nil {
 		return "", "", fmt.Errorf("evals: creating helper directory: %w", err)
 	}
-	fakeClaudePath = filepath.Join(dir, sessionFakeClaudeProgram)
-	wrapperPath = filepath.Join(dir, sessionWrapperProgram)
-	if err := sessionEnsureHelperSymlink(binary, fakeClaudePath); err != nil {
-		return "", "", err
-	}
-	if err := sessionEnsureHelperSymlink(binary, wrapperPath); err != nil {
-		return "", "", err
-	}
-	return fakeClaudePath, wrapperPath, nil
+	return binary, dir, nil
 }
 
 func sessionEnsureHelperSymlink(binary, link string) error {
@@ -415,7 +424,8 @@ func (s *Session) Wait() error {
 // Close closes standard input, waits up to the configured exit wait, and then
 // terminates the session's process group. It returns nil when the process
 // exited normally or after the forced termination, or the process error when
-// it failed before the wait expired.
+// it failed before the wait expired. Closing standard input unblocks a blocked
+// SendUser write without Close waiting for that write.
 func (s *Session) Close() error {
 	s.closeMux.Lock()
 	defer s.closeMux.Unlock()
@@ -426,9 +436,7 @@ func (s *Session) Close() error {
 		<-s.done
 		return nil
 	}
-	s.writeMu.Lock()
 	closeErr := s.stdin.Close()
-	s.writeMu.Unlock()
 	if closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
 		s.closeErr = fmt.Errorf("evals: closing session stdin: %w", closeErr)
 		return s.closeErr
@@ -714,17 +722,20 @@ func sessionEnsureHelpers(opts *LaunchOptions) (string, string, error) {
 	if fake != "" && wrapper != "" {
 		return fake, wrapper, nil
 	}
-	if fake == "" || wrapper == "" {
-		dir := filepath.Join(opts.TempDir, "helpers")
-		installedFake, installedWrapper, err := InstallHelperPrograms(opts.HelperBinary, dir)
-		if err != nil {
+	binary, dir, err := sessionHelperPaths(opts.HelperBinary, filepath.Join(opts.TempDir, "helpers"))
+	if err != nil {
+		return "", "", err
+	}
+	if fake == "" {
+		fake = filepath.Join(dir, sessionFakeClaudeProgram)
+		if err := sessionEnsureHelperSymlink(binary, fake); err != nil {
 			return "", "", err
 		}
-		if fake == "" {
-			fake = installedFake
-		}
-		if wrapper == "" {
-			wrapper = installedWrapper
+	}
+	if wrapper == "" {
+		wrapper = filepath.Join(dir, sessionWrapperProgram)
+		if err := sessionEnsureHelperSymlink(binary, wrapper); err != nil {
+			return "", "", err
 		}
 	}
 	return fake, wrapper, nil

@@ -1,10 +1,15 @@
 package evals
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func init() {
@@ -57,6 +62,16 @@ func TestLaunchSessionNamesAndPrompts(t *testing.T) {
 	}
 	if _, err := ScheduledQueryPrompt(missing); err == nil {
 		t.Fatal("ScheduledQueryPrompt succeeded without a 查询通知 quote")
+	}
+
+	noQuote := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noQuote, "SKILL.md"), []byte("## 查询通知\n\n这一段没有引用提示。\n\n## 别的\n\n> 不是那段\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ScheduledQueryPrompt(noQuote); err == nil {
+		t.Fatal("ScheduledQueryPrompt succeeded with a 查询通知 section that has no quote")
+	} else if !strings.Contains(err.Error(), "no quoted notification query prompt") {
+		t.Fatalf("missing-quote error = %q", err)
 	}
 
 	target, body, ok := fakeParsePeerForwardPrompt(fakePeerForwardPrompt("engineer-1-k7f2", "第一行\n第二行"))
@@ -184,4 +199,203 @@ func launchTestEnvValues(env []string) map[string]string {
 		}
 	}
 	return values
+}
+
+// TestSessionHelperOverridesIgnoreUnusedCollision checks that overriding one
+// helper path does not inspect or replace a conflicting entry at the other path.
+func TestSessionHelperOverridesIgnoreUnusedCollision(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	exe, err = filepath.Abs(exe)
+	if err != nil {
+		t.Fatalf("resolving test binary: %v", err)
+	}
+
+	t.Run("fake override", func(t *testing.T) {
+		tempDir := t.TempDir()
+		helperDir := filepath.Join(tempDir, "helpers")
+		if err := os.MkdirAll(helperDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(tempDir, "other-claude")
+		if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, filepath.Join(helperDir, sessionFakeClaudeProgram)); err != nil {
+			t.Fatal(err)
+		}
+		override := filepath.Join(tempDir, "custom-claude")
+		if err := os.WriteFile(override, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fake, wrapper, err := sessionEnsureHelpers(&LaunchOptions{TempDir: tempDir, FakeClaudePath: override})
+		if err != nil {
+			t.Fatalf("sessionEnsureHelpers with fake override: %v", err)
+		}
+		if fake != override {
+			t.Errorf("fake helper = %q, want %q", fake, override)
+		}
+		wantWrapper := filepath.Join(helperDir, sessionWrapperProgram)
+		if wrapper != wantWrapper {
+			t.Errorf("wrapper helper = %q, want %q", wrapper, wantWrapper)
+		}
+		target, err := os.Readlink(wrapper)
+		if err != nil || target != exe {
+			t.Errorf("wrapper symlink = %q (%v), want %q", target, err, exe)
+		}
+	})
+
+	t.Run("wrapper override", func(t *testing.T) {
+		tempDir := t.TempDir()
+		helperDir := filepath.Join(tempDir, "helpers")
+		if err := os.MkdirAll(helperDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(helperDir, sessionWrapperProgram), []byte("not a symlink"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		override := filepath.Join(tempDir, "custom-wrapper")
+		if err := os.WriteFile(override, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fake, wrapper, err := sessionEnsureHelpers(&LaunchOptions{TempDir: tempDir, WrapperPath: override})
+		if err != nil {
+			t.Fatalf("sessionEnsureHelpers with wrapper override: %v", err)
+		}
+		if wrapper != override {
+			t.Errorf("wrapper helper = %q, want %q", wrapper, override)
+		}
+		wantFake := filepath.Join(helperDir, sessionFakeClaudeProgram)
+		if fake != wantFake {
+			t.Errorf("fake helper = %q, want %q", fake, wantFake)
+		}
+		target, err := os.Readlink(fake)
+		if err != nil || target != exe {
+			t.Errorf("fake symlink = %q (%v), want %q", target, err, exe)
+		}
+	})
+
+	t.Run("launch fake override", func(t *testing.T) {
+		fixture := launchTestNewFixture(t, "launch-capture")
+		helperDir := filepath.Join(fixture.tempDir, "helpers")
+		if err := os.MkdirAll(helperDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(fixture.tempDir, "other-claude")
+		if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, filepath.Join(helperDir, sessionFakeClaudeProgram)); err != nil {
+			t.Fatal(err)
+		}
+		customDir := filepath.Join(fixture.tempDir, "custom-helpers")
+		if err := os.MkdirAll(customDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		override := filepath.Join(customDir, sessionFakeClaudeProgram)
+		if err := os.Symlink(exe, override); err != nil {
+			t.Fatal(err)
+		}
+		fixture.opts.FakeClaudePath = override
+		session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
+		if err != nil {
+			t.Fatalf("LaunchSession with fake override: %v", err)
+		}
+		reader := launchTestReadSession(t, session)
+		t.Cleanup(func() { _ = session.Close() })
+		launchTestWaitCapture(t, fixture.tempDir, "launch-capture", 10*time.Second, func(c launchTestCapture) bool {
+			return len(c.Inputs) >= 1
+		})
+		if err := session.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		reader.waitDone(t, 5*time.Second)
+	})
+}
+
+// TestSessionCloseUnblocksLargeInputWrite checks that Close closes stdin and
+// ends the process group while SendUser is blocked writing to a child that
+// never reads stdin.
+func TestSessionCloseUnblocksLargeInputWrite(t *testing.T) {
+	fixture := launchTestNewFixture(t, "launch-capture")
+	ready := filepath.Join(fixture.tempDir, "silent-ready")
+	script := filepath.Join(fixture.tempDir, "silent-claude.sh")
+	body := fmt.Sprintf("#!/bin/sh\nprintf ready > %q\nexec sleep 60\n", ready)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture.opts.FakeClaudePath = script
+	fixture.opts.ExitWait = 200 * time.Millisecond
+
+	session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sessionSignalGroup(session.cmd.Process, syscall.SIGKILL)
+		_ = session.stdin.Close()
+		select {
+		case <-session.Done():
+		case <-time.After(2 * time.Second):
+		}
+	})
+	launchTestWaitFile(t, ready, 5*time.Second)
+
+	sendErr := make(chan error, 1)
+	go func() { sendErr <- session.SendUser(strings.Repeat("x", 4<<20)) }()
+	sessionWaitBlockedWrite(t, session, 5*time.Second)
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- session.Close() }()
+	select {
+	case err := <-closeErr:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		_, stdinErr := session.stdin.Stat()
+		groupErr := syscall.Kill(-session.PID(), 0)
+		t.Fatalf("Close blocked while SendUser was writing; stdin stat %v, process group %v", stdinErr, groupErr)
+	}
+	if _, err := session.stdin.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("session stdin after Close: %v, want closed", err)
+	}
+	groupDeadline := time.Now().Add(2 * time.Second)
+	for {
+		err := syscall.Kill(-session.PID(), 0)
+		if errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(groupDeadline) {
+			t.Fatalf("session process group after Close: %v, want ESRCH", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-sendErr:
+		if err == nil {
+			t.Error("blocked SendUser succeeded after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("blocked SendUser did not return after Close")
+	}
+}
+
+func sessionWaitBlockedWrite(t *testing.T, s *Session, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		stack := string(buf[:n])
+		if strings.Contains(stack, "(*Session).SendUser") && strings.Contains(stack, "internal/poll.(*FD).Write") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("SendUser did not block in write before timeout; stack:\n%s", stack)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

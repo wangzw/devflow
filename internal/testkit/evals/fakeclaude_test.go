@@ -94,6 +94,9 @@ func fakeClaudeTestToolFailureDemo(d Demo) {
 			}
 		}()
 		d.Tool("ledger.show", map[string]any{"item": "#1"})
+		if rt, ok := d.(*fakeClaudeRuntime); ok {
+			rt.closeMCPSessions()
+		}
 		d.Tool("ledger.record", map[string]any{"event": "started"})
 	}()
 	capture.Extra = map[string]any{"failure": failure}
@@ -497,9 +500,9 @@ func TestFakeClaudeToolBodyWrapping(t *testing.T) {
 	}
 }
 
-// TestFakeClaudeToolFailureBodyShape checks that a tool call failing after the
-// server becomes unreachable still emits the body-wrapped arguments cached
-// from the earlier tool listing, matching real stream input shape.
+// TestFakeClaudeToolFailureBodyShape checks that a tool call whose MCP
+// connection fails before preparation still emits the body-wrapped arguments
+// cached from the earlier tool listing.
 func TestFakeClaudeToolFailureBodyShape(t *testing.T) {
 	var failed atomic.Bool
 	mcpServer := mcpsdk.NewServer(
@@ -556,8 +559,8 @@ func TestFakeClaudeToolFailureBodyShape(t *testing.T) {
 	capture := launchTestWaitCapture(t, fixture.tempDir, "fake-tool-failure", 10*time.Second, func(c launchTestCapture) bool {
 		return c.Extra != nil
 	})
-	if failure := fmt.Sprint(capture.Extra["failure"]); !strings.Contains(failure, "ledger.record") {
-		t.Errorf("demo failure = %q, want failed ledger.record", failure)
+	if failure := fmt.Sprint(capture.Extra["failure"]); !strings.Contains(failure, "ledger.record") || !strings.Contains(failure, "connecting to MCP server devflow") {
+		t.Errorf("demo failure = %q, want ledger.record failing to connect to MCP server devflow", failure)
 	}
 	if err := session.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -604,17 +607,28 @@ func TestFakeClaudeBashCronAndStream(t *testing.T) {
 	if got := fmt.Sprint(capture.Extra["listAfter"]); got != `{"tasks":[]}` {
 		t.Errorf("CronList after delete = %q", got)
 	}
-	beforeQuiet := len(reader.snapshot())
-	time.Sleep(150 * time.Millisecond)
-	if afterQuiet := len(reader.snapshot()); afterQuiet != beforeQuiet {
-		t.Fatalf("fake claude emitted %d lines while waiting, want none", afterQuiet-beforeQuiet)
+	const expectedLines = 14
+	lines := reader.waitForLine(t, 5*time.Second, func(lines []Line) bool {
+		return strings.Contains(launchTestLinesText(lines), "完成")
+	})
+	if len(lines) != expectedLines {
+		t.Fatalf("fake claude emitted %d lines before waiting, want %d", len(lines), expectedLines)
 	}
 
 	if err := session.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	reader.waitDone(t, 5*time.Second)
-	lines := reader.snapshot()
+	lines = reader.snapshot()
+	if len(lines) != expectedLines+1 {
+		t.Fatalf("fake claude emitted %d lines across the wait, want %d", len(lines), expectedLines+1)
+	}
+	var final struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(lines[len(lines)-1].Text, &final); err != nil || final.Type != "result" {
+		t.Fatalf("last output line = %q (%v), want result event", lines[len(lines)-1].Text, err)
+	}
 	actions, unrecognized := Extract(lines)
 	if len(unrecognized) != 0 {
 		t.Errorf("unrecognized output lines = %q", unrecognized)
