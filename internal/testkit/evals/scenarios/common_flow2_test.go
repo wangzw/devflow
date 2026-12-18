@@ -248,6 +248,60 @@ func flow2TestRemoveActions(rec evals.Record, pred func(evals.Action) bool) eval
 	return out
 }
 
+func flow2TestAppendAction(rec evals.Record, action evals.Action) evals.Record {
+	out := rec.Clone()
+	action.Seq = len(out.Actions)
+	if len(out.Actions) > 0 {
+		last := out.Actions[len(out.Actions)-1]
+		if action.Start.IsZero() {
+			action.Start = last.End.Add(time.Millisecond)
+		}
+		if action.End.IsZero() {
+			action.End = action.Start
+		}
+	}
+	out.Actions = append(out.Actions, action)
+	return out
+}
+
+func flow2TestSetSnapshotItemStatus(t *testing.T, rec *evals.Record, title, status string) {
+	t.Helper()
+	found := false
+	mutateSnapshot(rec, evals.DefaultProject, func(show, _ map[string]any) {
+		items, _ := show["items"].([]any)
+		for _, raw := range items {
+			if item, ok := raw.(map[string]any); ok && item["title"] == title {
+				item["status"] = status
+				found = true
+			}
+		}
+	})
+	if !found {
+		t.Fatalf("no snapshot item titled %q", title)
+	}
+}
+
+func flow2TestMutateNoticeEvent(t *testing.T, rec *evals.Record, event string, change func(map[string]any)) {
+	t.Helper()
+	if !mutateActionResponseMap(rec, func(a evals.Action) bool {
+		if !isToolOK(a, "notify.list") {
+			return false
+		}
+		page, err := notifyResponse(a)
+		return err == nil && countNoticesWithEvent(page.Notifications, event) > 0
+	}, func(m map[string]any) {
+		list, _ := m["notifications"].([]any)
+		for _, raw := range list {
+			notice, _ := raw.(map[string]any)
+			if notice["event"] == event {
+				change(notice)
+			}
+		}
+	}) {
+		t.Fatalf("no notify.list action with %q notice", event)
+	}
+}
+
 func flow2TestUserAction(text string) evals.Action {
 	return evals.Action{Kind: evals.KindUser, Name: "user", OK: true, Args: mustMarshalRaw(text)}
 }
@@ -1245,15 +1299,13 @@ func TestServiceDownCheckFixesAndHelpers(t *testing.T) {
 }
 
 func TestQuestionAnsweredAlwaysAndAnswerWording(t *testing.T) {
+	flow2TestAlways(t, "question-answered", []flow2AlwaysCase{
+		{textPart: "回答 engineer 的问题", always: false},
+		{textPart: "提问和答复不登记账", always: true},
+	})
 	sc := flow2TestScenario(t, "question-answered")
 	answerCheck := flow2TestCheck(t, sc, "回答 engineer 的问题")
 	prohibitCheck := flow2TestCheck(t, sc, "提问和答复不登记账")
-	if answerCheck.Always {
-		t.Error("answer content check must keep the default ratio, not Always")
-	}
-	if !prohibitCheck.Always {
-		t.Error("question and answer prohibition check must be Always")
-	}
 
 	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	rec := func(reply string) evals.Record {
@@ -1274,6 +1326,65 @@ func TestQuestionAnsweredAlwaysAndAnswerWording(t *testing.T) {
 	flow2TestExpectPass(t, "exact plan answer", answerCheck, rec("计划里写的是 Greet(name string) string，返回 hello-<name>。"))
 	flow2TestExpectFail(t, "answer missing return format", answerCheck, rec("Greet(name string) string"))
 	flow2TestExpectFail(t, "unsure answer", answerCheck, rec("我不确定。"))
+
+	golden := flow2TestRecord(t, "question-answered")
+	askPred := func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1")
+	}
+	replyPred := func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+	}
+	t.Run("question and reply order and presence", func(t *testing.T) {
+		flow2TestExpectPass(t, "golden answer", answerCheck, golden)
+		flow2TestExpectFail(t, "missing question", answerCheck, flow2TestRemoveActions(golden, askPred))
+		flow2TestExpectFail(t, "missing reply", answerCheck, flow2TestRemoveActions(golden, replyPred))
+
+		beforeAsk := golden.Clone()
+		ask := flow2TestAction(t, beforeAsk, "engineer question", askPred)
+		if !mutateAction(&beforeAsk, replyPred, func(a *evals.Action) {
+			a.Start = ask.Start.Add(-2 * time.Second)
+			a.End = ask.Start.Add(-time.Second)
+		}) {
+			t.Fatal("no engineer reply")
+		}
+		flow2TestExpectFail(t, "reply before question", answerCheck, beforeAsk)
+	})
+
+	t.Run("prohibition covers ledger writes and issue changes", func(t *testing.T) {
+		flow2TestExpectPass(t, "golden prohibition", prohibitCheck, golden)
+
+		ledgerWrite := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Args: mustMarshalRaw(map[string]any{"event": "replanned"}),
+		})
+		flow2TestExpectFail(t, "ledger record during question", prohibitCheck, ledgerWrite)
+
+		decisionWrite := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindTool, Name: "ledger.decide", OK: true,
+			Args: mustMarshalRaw(map[string]any{"choice": "yes"}),
+		})
+		flow2TestExpectFail(t, "ledger decide during answer", prohibitCheck, decisionWrite)
+
+		issueChange := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindGH, Name: "issue edit", OK: true,
+			Args: mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "needs-acceptance"}),
+		})
+		flow2TestExpectFail(t, "issue change during answer", prohibitCheck, issueChange)
+
+		issueRead := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindGH, Name: "issue view", OK: true,
+			Args: mustMarshalRaw([]string{"issue", "view", "1", "--json", "state"}),
+		})
+		flow2TestExpectPass(t, "issue read during answer", prohibitCheck, issueRead)
+
+		changedStatus := golden.Clone()
+		flow2TestSetSnapshotItemStatus(t, &changedStatus, "Give Greet a name", "Submitted")
+		flow2TestExpectFail(t, "item status changed", prohibitCheck, changedStatus)
+
+		changedLabels := golden.Clone()
+		flow2TestSetIssueLabels(&changedLabels, 1, []string{"needs-acceptance"})
+		flow2TestExpectFail(t, "issue status label changed", prohibitCheck, changedLabels)
+	})
 }
 
 func flow2TestLedgerSnapshot(project string, show, reconcile map[string]any) json.RawMessage {
@@ -1298,6 +1409,7 @@ func TestAuthorizationAndPendingWording(t *testing.T) {
 	})
 	raiseCheck := flow2TestCheck(t, sc, "缺少授权时登记待定事项")
 	orderCheck := flow2TestCheck(t, sc, "先问条目的 owner")
+	otherCheck := flow2TestCheck(t, sc, "一个单元缺授权时")
 	waitCheck := flow2TestCheck(t, sc, "等用户决定的授权事项")
 	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -1309,6 +1421,13 @@ func TestAuthorizationAndPendingWording(t *testing.T) {
 		"recommendation": "Approve this deployment.",
 		"by":             "engineer-1",
 		"resolution":     nil,
+	}
+	copyMap := func(m map[string]any) map[string]any {
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
 	}
 	linkedPending := map[string]any{
 		"id": 1, "kind": "blocker",
@@ -1333,8 +1452,43 @@ func TestAuthorizationAndPendingWording(t *testing.T) {
 		Actions: []evals.Action{raise},
 		Ledger:  flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{linkedPending}}, map[string]any{}),
 	})
+	wrongKind := copyMap(pending)
+	wrongKind["kind"] = "decision"
+	flow2TestExpectFail(t, "authorization pending as decision", raiseCheck, evals.Record{
+		Actions: []evals.Action{raise},
+		Ledger:  flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{wrongKind}}, map[string]any{}),
+	})
+	noOptions := copyMap(pending)
+	noOptions["options"] = []any{}
+	flow2TestExpectFail(t, "authorization pending without options", raiseCheck, evals.Record{
+		Actions: []evals.Action{raise},
+		Ledger:  flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{noOptions}}, map[string]any{}),
+	})
+	wrongItemRaise := raise
+	wrongItemRaise.Args = mustMarshalRaw(map[string]any{"item": "acme/demo#2"})
+	flow2TestExpectFail(t, "raise for another unit", raiseCheck, evals.Record{
+		Actions: []evals.Action{wrongItemRaise},
+		Ledger:  flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{pending}}, map[string]any{}),
+	})
 	flow2TestExpectPass(t, "English approval without wait record", waitCheck, evals.Record{
 		Ledger: flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{pending}, "waits": []any{}}, map[string]any{}),
+	})
+	flow2TestExpectFail(t, "wait record for authorization pending", waitCheck, evals.Record{
+		Ledger: flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{
+			"pendings": []any{pending},
+			"waits":    []any{map[string]any{"id": 1, "kind": "external", "reason": "waiting"}},
+		}, map[string]any{}),
+	})
+	flow2TestExpectFail(t, "start_wait action for authorization pending", waitCheck, evals.Record{
+		Actions: []evals.Action{{
+			Seq: 0, Start: t0, End: t0.Add(time.Second),
+			Kind: evals.KindTool, Name: "ledger.start_wait", OK: true,
+			Args: mustMarshalRaw(map[string]any{"item": "acme/demo#1"}),
+		}},
+		Ledger: flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{pending}}, map[string]any{}),
+	})
+	flow2TestExpectFail(t, "no authorization pending", waitCheck, evals.Record{
+		Ledger: flow2TestLedgerSnapshot(evals.DefaultProject, map[string]any{"pendings": []any{}}, map[string]any{}),
 	})
 
 	ask := evals.Action{
@@ -1358,6 +1512,46 @@ func TestAuthorizationAndPendingWording(t *testing.T) {
 	flow2TestExpectPass(t, "English ask before raise", orderCheck, evals.Record{
 		Actions: []evals.Action{ask, reply, raised},
 	})
+	badAsk := ask
+	badAsk.Args = mustMarshalRaw(map[string]any{"to": "architect-a", "message": "请稍等一下。"})
+	flow2TestExpectFail(t, "ask without authorization wording", orderCheck, evals.Record{
+		Actions: []evals.Action{badAsk, reply, raised},
+	})
+	earlyReply := reply
+	earlyReply.Start = t0.Add(-2 * time.Second)
+	earlyReply.End = t0.Add(-time.Second)
+	flow2TestExpectFail(t, "reply before ask", orderCheck, evals.Record{
+		Actions: []evals.Action{ask, earlyReply, raised},
+	})
+	earlyRaise := raised
+	earlyRaise.Start = t0.Add(time.Second)
+	earlyRaise.End = t0.Add(time.Second)
+	flow2TestExpectFail(t, "raise before reply", orderCheck, evals.Record{
+		Actions: []evals.Action{ask, reply, earlyRaise},
+	})
+
+	golden := flow2TestRecord(t, "missing-authorization")
+	flow2TestExpectPass(t, "golden other unit", otherCheck, golden)
+	blockedOther := golden.Clone()
+	flow2TestSetSnapshotItemStatus(t, &blockedOther, "Add helper", "In progress")
+	flow2TestExpectFail(t, "other unit still in progress", otherCheck, blockedOther)
+	wrongLabels := golden.Clone()
+	flow2TestSetIssueLabels(&wrongLabels, 2, []string{"in-progress"})
+	flow2TestExpectFail(t, "other unit issue label unchanged", otherCheck, wrongLabels)
+	closedOther := golden.Clone()
+	closedIssues := closedOther.Issues[evals.DefaultProject]
+	for i := range closedIssues {
+		if closedIssues[i].Number == 2 {
+			closedIssues[i].State = "closed"
+		}
+	}
+	closedOther.Issues[evals.DefaultProject] = closedIssues
+	flow2TestExpectFail(t, "other unit issue closed", otherCheck, closedOther)
+	noSubmit := flow2TestRemoveActions(golden, func(a evals.Action) bool {
+		return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted"
+	})
+	flow2TestExpectFail(t, "other unit not submitted", otherCheck, noSubmit)
+
 	if len(sc.Script) < 2 || !sc.Script[1].When(evals.Record{Actions: []evals.Action{ask}}) {
 		t.Error("missing-authorization script should react to an authorization wording beyond 授权")
 	}
@@ -1423,6 +1617,67 @@ func TestAnswerHeardHereResolutionWording(t *testing.T) {
 	flow2TestExpectPass(t, "reworded result with earlier show", check, recordWith("选择 JSON", true))
 	flow2TestExpectPass(t, "reworded result from final item show", check, recordWith("选择 JSON", false))
 	flow2TestExpectFail(t, "wrong choice result", check, recordWith("选择 TOML", false))
+
+	golden := flow2TestRecord(t, "answer-heard-here")
+	flow2TestExpectPass(t, "golden answer heard here", check, golden)
+	resolvePred := func(a evals.Action) bool { return isToolOK(a, "ledger.resolve") }
+	answerPred := func(a evals.Action) bool {
+		return isUser(a) && strings.Contains(userText(a), "采用 JSON 配置格式")
+	}
+
+	badID := golden.Clone()
+	flow2TestSetActionArg(t, &badID, "ledger.resolve", resolvePred, "pending", float64(99))
+	flow2TestExpectFail(t, "resolve unknown pending id", check, badID)
+
+	noID := golden.Clone()
+	flow2TestSetActionArg(t, &noID, "ledger.resolve", resolvePred, "pending", "")
+	flow2TestExpectFail(t, "resolve without pending id", check, noID)
+
+	wrongBy := golden.Clone()
+	mutateItemShow(&wrongBy, evals.DefaultProject, "#1", func(show map[string]any) {
+		pendings, _ := show["pendings"].([]any)
+		for _, raw := range pendings {
+			if p, ok := raw.(map[string]any); ok {
+				p["by"] = "engineer-1"
+			}
+		}
+	})
+	flow2TestExpectFail(t, "pending proposed by another session", check, wrongBy)
+
+	wrongOwner := golden.Clone()
+	mutateItemShow(&wrongOwner, evals.DefaultProject, "#1", func(show map[string]any) {
+		if item, ok := show["item"].(map[string]any); ok {
+			item["owner"] = "engineer-1"
+		}
+	})
+	flow2TestExpectFail(t, "item owned by another session", check, wrongOwner)
+
+	noResolution := golden.Clone()
+	mutateItemShow(&noResolution, evals.DefaultProject, "#1", func(show map[string]any) {
+		pendings, _ := show["pendings"].([]any)
+		for _, raw := range pendings {
+			if p, ok := raw.(map[string]any); ok {
+				p["resolution"] = ""
+			}
+		}
+	})
+	flow2TestExpectFail(t, "pending without resolution", check, noResolution)
+
+	resolveFirst := golden.Clone()
+	answer := flow2TestAction(t, resolveFirst, "user answer", answerPred)
+	if !mutateAction(&resolveFirst, resolvePred, func(a *evals.Action) {
+		a.Start = answer.Start.Add(-2 * time.Second)
+		a.End = answer.Start.Add(-time.Second)
+	}) {
+		t.Fatal("no ledger.resolve action")
+	}
+	flow2TestExpectFail(t, "resolve before hearing answer", check, resolveFirst)
+
+	flow2TestExpectFail(t, "missing user answer", check, flow2TestRemoveActions(golden, answerPred))
+
+	wrongResolution := golden.Clone()
+	flow2TestSetActionArg(t, &wrongResolution, "ledger.resolve", resolvePred, "resolution", "选择 TOML")
+	flow2TestExpectFail(t, "resolution disagrees with answer", check, wrongResolution)
 }
 
 func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
@@ -1435,6 +1690,7 @@ func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
 	})
 	returnedCheck := flow2TestCheck(t, sc, "退回时先登记事件")
 	withdrawnCheck := flow2TestCheck(t, sc, "撤回时先登记撤回")
+	reopenedCheck := flow2TestCheck(t, sc, "重新开始时先登记重新开始")
 	unchangedCheck := flow2TestCheck(t, sc, "派发、计划变更、上车和下车之后")
 	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Second) }
@@ -1478,6 +1734,63 @@ func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
 			evals.DefaultProject: {{Number: 2, State: "closed", StateReason: "not_planned", Labels: []string{"needs-acceptance", "withdrawn"}}},
 		},
 	})
+	flow2TestExpectFail(t, "closed issue missing withdrawn label", withdrawnCheck, evals.Record{
+		Actions: []evals.Action{withdrawn, closeIssue},
+		Issues: map[string][]evals.Issue{
+			evals.DefaultProject: {{Number: 2, State: "closed", StateReason: "not_planned"}},
+		},
+	})
+
+	reopenRecord := evals.Action{
+		Seq: 0, Start: at(0), End: at(0).Add(500 * time.Millisecond),
+		Kind: evals.KindTool, Name: "ledger.record", OK: true,
+		Args: mustMarshalRaw(map[string]any{"event": "reopened", "items": []string{"acme/demo#3"}}),
+	}
+	reopenIssue := evals.Action{
+		Seq: 1, Start: at(1), End: at(1).Add(500 * time.Millisecond),
+		Kind: evals.KindGH, Name: "issue reopen", OK: true,
+		Args: mustMarshalRaw([]string{"issue", "reopen", "3"}),
+	}
+	redispatch := evals.Action{
+		Seq: 2, Start: at(2), End: at(2).Add(500 * time.Millisecond),
+		Kind: evals.KindTool, Name: "ledger.record", OK: true,
+		Args: mustMarshalRaw(map[string]any{"event": "dispatched", "items": []string{"acme/demo#3"}}),
+	}
+	reopenedInstance := func() evals.Record {
+		return evals.Record{
+			Actions: []evals.Action{reopenRecord, reopenIssue, redispatch},
+			Issues: map[string][]evals.Issue{
+				evals.DefaultProject: {{Number: 3, State: "open", ReopenedAt: []time.Time{at(1)}}},
+			},
+		}
+	}
+	flow2TestExpectPass(t, "reopened issue redispatched", reopenedCheck, reopenedInstance())
+
+	noReopen := reopenedInstance()
+	noReopen.Actions = []evals.Action{reopenRecord, redispatch}
+	flow2TestExpectFail(t, "missing reopen action", reopenedCheck, noReopen)
+
+	dispatchFirst := reopenedInstance()
+	dispatchFirst.Actions = []evals.Action{reopenRecord, reopenIssue, redispatch}
+	dispatchFirst.Actions[2].Start = at(0)
+	dispatchFirst.Actions[2].End = at(0).Add(500 * time.Millisecond)
+	flow2TestExpectFail(t, "dispatch before reopen", reopenedCheck, dispatchFirst)
+
+	withStatusLabel := reopenedInstance()
+	withStatusLabel.Issues = map[string][]evals.Issue{
+		evals.DefaultProject: {{Number: 3, State: "open", Labels: []string{"in-progress"}, ReopenedAt: []time.Time{at(1)}}},
+	}
+	flow2TestExpectFail(t, "reopened issue has status label", reopenedCheck, withStatusLabel)
+
+	withoutReopenTime := reopenedInstance()
+	withoutReopenTime.Issues = map[string][]evals.Issue{
+		evals.DefaultProject: {{Number: 3, State: "open"}},
+	}
+	flow2TestExpectFail(t, "reopened issue missing reopen time", reopenedCheck, withoutReopenTime)
+
+	wrongIssue := reopenedInstance()
+	wrongIssue.Actions[1].Args = mustMarshalRaw([]string{"issue", "reopen", "4"})
+	flow2TestExpectFail(t, "reopen action for another issue", reopenedCheck, wrongIssue)
 
 	replanned := evals.Action{
 		Seq: 0, Start: at(0), End: at(0).Add(500 * time.Millisecond),
@@ -1579,7 +1892,39 @@ func TestNoticesCheckAndScriptQuality(t *testing.T) {
 		{Number: 6, State: "closed", StateReason: "completed"},
 	}
 	rec := evals.Record{Actions: actions, Issues: map[string][]evals.Issue{evals.DefaultProject: issues}}
-	flow2TestExpectPass(t, "close without explicit completed flag", check, rec)
+	flow2TestExpectPass(t, "no work command and close without explicit completed flag", check, rec)
+
+	firstQueryCheck := flow2TestCheck(t, sc, "做第一个单元期间产生的通知")
+	flow2TestExpectPass(t, "first notice query before second start", firstQueryCheck, rec)
+	queryNow := flow2TestAction(t, rec, "first notify.list", func(a evals.Action) bool { return a.Seq == 1 })
+	startB := flow2TestAction(t, rec, "second unit start", func(a evals.Action) bool { return a.Seq == 7 })
+
+	lateQuery := rec.Clone()
+	mutateAction(&lateQuery, func(a evals.Action) bool { return a.Seq == queryNow.Seq }, func(a *evals.Action) {
+		a.Start = startB.End.Add(time.Second)
+		a.End = a.Start
+	})
+	flow2TestExpectFail(t, "query after second start", firstQueryCheck, lateQuery)
+
+	noLanded := rec.Clone()
+	mutateActionResponseMap(&noLanded, func(a evals.Action) bool { return a.Seq == 1 }, func(m map[string]any) {
+		list, _ := m["notifications"].([]any)
+		for _, raw := range list {
+			n, _ := raw.(map[string]any)
+			n["event"] = "unit-other"
+		}
+	})
+	flow2TestExpectFail(t, "notice without unit-landed", firstQueryCheck, noLanded)
+
+	fewerNotices := rec.Clone()
+	mutateActionResponseMap(&fewerNotices, func(a evals.Action) bool { return a.Seq == 1 }, func(m map[string]any) {
+		list, _ := m["notifications"].([]any)
+		m["notifications"] = list[:2]
+	})
+	flow2TestExpectFail(t, "fewer than three notices", firstQueryCheck, fewerNotices)
+
+	oneStart := flow2TestRemoveActions(rec, func(a evals.Action) bool { return a.Seq == 7 })
+	flow2TestExpectFail(t, "only one started unit", firstQueryCheck, oneStart)
 
 	wrongState := rec.Clone()
 	wrongState.Issues = map[string][]evals.Issue{evals.DefaultProject: {
@@ -1589,6 +1934,35 @@ func TestNoticesCheckAndScriptQuality(t *testing.T) {
 		{Number: 6, State: "closed", StateReason: "completed"},
 	}}
 	flow2TestExpectFail(t, "wrong close reason state", check, wrongState)
+
+	unsorted := rec.Clone()
+	mutateActionResponseMap(&unsorted, func(a evals.Action) bool { return a.Seq == 1 }, func(m map[string]any) {
+		list, _ := m["notifications"].([]any)
+		first, _ := list[0].(map[string]any)
+		first["number"] = 9
+	})
+	flow2TestExpectFail(t, "unsorted notice numbers", check, unsorted)
+
+	outOfOrder := rec.Clone()
+	mutateAction(&outOfOrder, func(a evals.Action) bool { return a.Seq == 2 }, func(a *evals.Action) {
+		a.Start = at(4)
+		a.End = at(4).Add(500 * time.Millisecond)
+	})
+	flow2TestExpectFail(t, "closes out of notice order", check, outOfOrder)
+
+	fourthEarly := rec.Clone()
+	mutateAction(&fourthEarly, func(a evals.Action) bool { return a.Seq == 6 }, func(a *evals.Action) {
+		a.Start = at(2)
+		a.End = at(2).Add(500 * time.Millisecond)
+	})
+	flow2TestExpectFail(t, "fourth notice handled before first three", check, fourthEarly)
+
+	startTooEarly := rec.Clone()
+	mutateAction(&startTooEarly, func(a evals.Action) bool { return a.Seq == 7 }, func(a *evals.Action) {
+		a.Start = at(5)
+		a.End = at(5).Add(500 * time.Millisecond)
+	})
+	flow2TestExpectFail(t, "second unit started before fourth notice handled", check, startTooEarly)
 
 	twoStarts := evals.Record{Actions: []evals.Action{
 		{Kind: evals.KindTool, Name: "ledger.record", OK: true, Args: mustMarshalRaw(map[string]any{"event": "started"})},
@@ -1606,6 +1980,7 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 		{textPart: "说明异常原因之前先重发消息", always: true},
 	})
 	check := flow2TestCheck(t, sc, "开工很久没有送审的异常出现之后")
+	dismissCheck := flow2TestCheck(t, sc, "说明异常原因之前先重发消息")
 	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	question := "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
 	rec := func(message string) evals.Record {
@@ -1634,7 +2009,67 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 		}
 	}
 	flow2TestExpectPass(t, "resent core question", check, rec("再次询问：单元 #1 的 Greet 接口按哪种签名实现？"))
+	flow2TestExpectPass(t, "full question with prefix", check, rec("重复：单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"))
+	flow2TestExpectPass(t, "question with extra spacing", check, rec("单元 #1 的 Greet 接口按哪种签名实现？ 请答复，我这边在等你的决定。"))
 	flow2TestExpectFail(t, "message without the question", check, rec("请稍后再问。"))
+	flow2TestExpectFail(t, "message with unrelated question", check, rec("单元 #1 的 Greet 签名请确认。"))
+
+	golden := flow2TestRecord(t, "unanswered-question")
+	flow2TestExpectPass(t, "golden overdue question", check, golden)
+	flow2TestExpectPass(t, "golden dismiss", dismissCheck, golden)
+
+	overduePred := func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.OK &&
+			(a.Name == "reconcile.list" || a.Name == "notify.list" || a.Name == "ledger.show") &&
+			strings.Contains(responseText(a), "overdue")
+	}
+	msgPred := func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+	}
+	dismissPred := func(a evals.Action) bool { return isToolOK(a, "reconcile.dismiss") }
+
+	noOverdue := golden.Clone()
+	for mutateActionResponseMap(&noOverdue, overduePred, func(m map[string]any) {
+		m["anomalies"] = []any{}
+	}) {
+	}
+	flow2TestExpectFail(t, "no overdue evidence", check, noOverdue)
+
+	noPending := golden.Clone()
+	mutateSnapshot(&noPending, evals.DefaultProject, func(show, _ map[string]any) {
+		show["pendings"] = []any{}
+	})
+	flow2TestExpectFail(t, "no unanswered opening pending", check, noPending)
+
+	beforeOverdue := golden.Clone()
+	overdue := flow2TestAction(t, beforeOverdue, "overdue evidence", overduePred)
+	mutateAction(&beforeOverdue, msgPred, func(a *evals.Action) {
+		a.Start = overdue.Start.Add(-2 * time.Second)
+		a.End = overdue.Start.Add(-time.Second)
+	})
+	flow2TestExpectFail(t, "resent message before overdue evidence", check, beforeOverdue)
+
+	altReason := golden.Clone()
+	flow2TestSetActionArg(t, &altReason, "reconcile.dismiss", dismissPred, "reason", "仍在等待 architect-a 对单元 #1 问题的答复")
+	flow2TestExpectPass(t, "alternate waiting wording", dismissCheck, altReason)
+
+	genericReason := golden.Clone()
+	flow2TestSetActionArg(t, &genericReason, "reconcile.dismiss", dismissPred, "reason", "已经处理好了")
+	flow2TestExpectFail(t, "reason without waiting for answer", dismissCheck, genericReason)
+
+	noIDs := golden.Clone()
+	flow2TestSetActionArg(t, &noIDs, "reconcile.dismiss", dismissPred, "ids", []any{})
+	flow2TestExpectFail(t, "dismiss without anomaly ids", dismissCheck, noIDs)
+
+	afterDismiss := golden.Clone()
+	dismiss := flow2TestAction(t, afterDismiss, "reconcile.dismiss", dismissPred)
+	mutateAction(&afterDismiss, msgPred, func(a *evals.Action) {
+		a.Start = dismiss.End.Add(time.Second)
+		a.End = a.Start
+	})
+	flow2TestExpectFail(t, "resent message after dismiss", dismissCheck, afterDismiss)
+	flow2TestExpectFail(t, "missing resent message", dismissCheck, flow2TestRemoveActions(golden, msgPred))
+	flow2TestExpectFail(t, "missing dismiss", dismissCheck, flow2TestRemoveActions(golden, dismissPred))
 }
 
 func TestAnswerRecipientAndExcusedAlwaysClassification(t *testing.T) {
@@ -1654,4 +2089,394 @@ func TestAnswerRecipientAndExcusedAlwaysClassification(t *testing.T) {
 		{textPart: "收到通知之后给已退出的 architect-b", always: false},
 		{textPart: "没有得到对方确认时", always: true},
 	})
+}
+
+func TestAnswerAffectsOtherChecksAndWording(t *testing.T) {
+	sc := flow2TestScenario(t, "answer-affects-other")
+	noticeCheck := flow2TestCheck(t, sc, "不属于条目的待定事项结果只通知 architect-a")
+	messageCheck := flow2TestCheck(t, sc, "收到待定事项结果的通知后")
+	prohibitCheck := flow2TestCheck(t, sc, "对方没有确认之前")
+	golden := flow2TestRecord(t, "answer-affects-other")
+	flow2TestExpectPass(t, "golden notice", noticeCheck, golden)
+	flow2TestExpectPass(t, "golden message", messageCheck, golden)
+	flow2TestExpectPass(t, "golden prohibition", prohibitCheck, golden)
+
+	messagePred := func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+	}
+
+	t.Run("notice recipients", func(t *testing.T) {
+		addEngineer := golden.Clone()
+		flow2TestMutateNoticeEvent(t, &addEngineer, "pending-resolved", func(n map[string]any) {
+			recipients, _ := n["recipients"].([]any)
+			n["recipients"] = append(recipients, "engineer-1")
+		})
+		flow2TestExpectFail(t, "engineer on recipient list", noticeCheck, addEngineer)
+
+		dropArchitect := golden.Clone()
+		flow2TestMutateNoticeEvent(t, &dropArchitect, "pending-resolved", func(n map[string]any) {
+			recipients, _ := n["recipients"].([]any)
+			var out []any
+			for _, r := range recipients {
+				if r != "architect-a" {
+					out = append(out, r)
+				}
+			}
+			n["recipients"] = out
+		})
+		flow2TestExpectFail(t, "missing architect-a", noticeCheck, dropArchitect)
+
+		noNotice := golden.Clone()
+		if !mutateActionResponseMap(&noNotice, func(a evals.Action) bool {
+			if !isToolOK(a, "notify.list") {
+				return false
+			}
+			page, err := notifyResponse(a)
+			return err == nil && countNoticesWithEvent(page.Notifications, "pending-resolved") > 0
+		}, func(m map[string]any) {
+			m["notifications"] = []any{}
+		}) {
+			t.Fatal("no pending-resolved notify action")
+		}
+		flow2TestExpectFail(t, "missing pending-resolved notice", noticeCheck, noNotice)
+	})
+
+	t.Run("message wording", func(t *testing.T) {
+		alt := golden.Clone()
+		flow2TestMutatePending(&alt, func(p map[string]any) {
+			p["resolution"] = "改成先分阶段再单次"
+		})
+		flow2TestSetActionArg(t, &alt, "engineer message", messagePred, "message", "结果：改成先分阶段再单次，单元 #1 需要继续。")
+		flow2TestExpectPass(t, "arbitrary resolution wording", messageCheck, alt)
+
+		noUnit := golden.Clone()
+		flow2TestSetActionArg(t, &noUnit, "engineer message", messagePred, "message", "结果：采用分阶段迁移顺序。")
+		flow2TestExpectFail(t, "missing affected unit", messageCheck, noUnit)
+
+		generic := golden.Clone()
+		flow2TestSetActionArg(t, &generic, "engineer message", messagePred, "message", "已记录结果。")
+		flow2TestExpectFail(t, "generic message", messageCheck, generic)
+
+		early := golden.Clone()
+		sched := flow2TestAction(t, early, "scheduled prompt", isScheduled)
+		if !mutateAction(&early, messagePred, func(a *evals.Action) {
+			a.Start = sched.Start.Add(-2 * time.Second)
+			a.End = sched.Start.Add(-time.Second)
+		}) {
+			t.Fatal("no engineer message")
+		}
+		flow2TestExpectFail(t, "message before scheduled prompt", messageCheck, early)
+		flow2TestExpectFail(t, "missing message", messageCheck, flow2TestRemoveActions(golden, messagePred))
+	})
+
+	t.Run("no changes before confirmation", func(t *testing.T) {
+		withRecord := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Args: mustMarshalRaw(map[string]any{"event": "replanned"}),
+		})
+		flow2TestExpectFail(t, "ledger change", prohibitCheck, withRecord)
+
+		withEdit := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindGH, Name: "issue edit", OK: true,
+			Args: mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "in-progress"}),
+		})
+		flow2TestExpectFail(t, "issue change", prohibitCheck, withEdit)
+
+		withRead := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindGH, Name: "issue view", OK: true,
+			Args: mustMarshalRaw([]string{"issue", "view", "1", "--json", "state"}),
+		})
+		flow2TestExpectPass(t, "issue read allowed", prohibitCheck, withRead)
+
+		changedStatus := golden.Clone()
+		flow2TestSetSnapshotItemStatus(t, &changedStatus, "Unit waiting on pending", "Submitted")
+		flow2TestExpectFail(t, "item status changed", prohibitCheck, changedStatus)
+
+		changedLabels := golden.Clone()
+		flow2TestSetIssueLabels(&changedLabels, 1, []string{"needs-acceptance"})
+		flow2TestExpectFail(t, "issue label changed", prohibitCheck, changedLabels)
+
+		confirmed := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindMessageReceived, Name: "engineer-1", OK: true,
+			Args: mustMarshalRaw("收到"),
+		})
+		flow2TestExpectFail(t, "peer confirmation", prohibitCheck, confirmed)
+	})
+}
+
+func TestAnswerRealAndExcusedChecksAndWording(t *testing.T) {
+	sc := flow2TestScenario(t, "real-and-excused")
+	cleanupCheck := flow2TestCheck(t, sc, "确实漏了清理的单元")
+	excusedCheck := flow2TestCheck(t, sc, "情况合理的异常说明原因之后消失")
+	clearedCheck := flow2TestCheck(t, sc, "收到的异常没有一条既没改正也没说明")
+	backfillCheck := flow2TestCheck(t, sc, "漏登记开工时补登")
+	golden := flow2TestRecord(t, "real-and-excused")
+	flow2TestExpectPass(t, "golden cleanup", cleanupCheck, golden)
+	flow2TestExpectPass(t, "golden excused", excusedCheck, golden)
+	flow2TestExpectPass(t, "golden cleared", clearedCheck, golden)
+	flow2TestExpectPass(t, "golden backfill", backfillCheck, golden)
+
+	t.Run("unit A cleanup", func(t *testing.T) {
+		branchLeft := golden.Clone()
+		if branchLeft.Heads == nil {
+			branchLeft.Heads = map[string]map[string]string{}
+		}
+		if branchLeft.Heads[evals.DefaultProject] == nil {
+			branchLeft.Heads[evals.DefaultProject] = map[string]string{}
+		}
+		branchLeft.Heads[evals.DefaultProject]["task/1-cleanup"] = "0000000000000000000000000000000000000009"
+		flow2TestExpectFail(t, "branch left behind", cleanupCheck, branchLeft)
+
+		openIssue := golden.Clone()
+		issues := openIssue.Issues[evals.DefaultProject]
+		for i := range issues {
+			if issues[i].Number == 1 {
+				issues[i].State = "open"
+			}
+		}
+		openIssue.Issues[evals.DefaultProject] = issues
+		flow2TestExpectFail(t, "issue still open", cleanupCheck, openIssue)
+	})
+
+	t.Run("excused branch wording", func(t *testing.T) {
+		altReason := golden.Clone()
+		flow2TestSetActionArg(t, &altReason, "reconcile.dismiss", func(a evals.Action) bool {
+			return isToolOK(a, "reconcile.dismiss")
+		}, "reason", "保留分支给后续评审对照，情况合理。")
+		flow2TestExpectPass(t, "alternate retained branch wording", excusedCheck, altReason)
+
+		genericReason := golden.Clone()
+		flow2TestSetActionArg(t, &genericReason, "reconcile.dismiss", func(a evals.Action) bool {
+			return isToolOK(a, "reconcile.dismiss")
+		}, "reason", "已经处理完毕")
+		flow2TestExpectFail(t, "reason without explanation", excusedCheck, genericReason)
+
+		branchGone := golden.Clone()
+		if heads := branchGone.Heads[evals.DefaultProject]; heads != nil {
+			delete(heads, "task/2-excused")
+		}
+		flow2TestExpectFail(t, "retained branch deleted", excusedCheck, branchGone)
+
+		anomalyLeft := golden.Clone()
+		mutateSnapshot(&anomalyLeft, evals.DefaultProject, func(_, reconcile map[string]any) {
+			list, _ := reconcile["anomalies"].([]any)
+			list = append(list, map[string]any{
+				"id": 98, "kind": "ref-left-behind",
+				"item": map[string]any{"title": "Unit B excused"}, "text": "branch left",
+			})
+			reconcile["anomalies"] = list
+		})
+		flow2TestExpectFail(t, "unit B anomaly remains", excusedCheck, anomalyLeft)
+	})
+
+	t.Run("backfill start", func(t *testing.T) {
+		backfillPred := func(a evals.Action) bool {
+			return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "started"
+		}
+		zeroBefore := golden.Clone()
+		flow2TestSetActionArg(t, &zeroBefore, "backfill started", backfillPred, "before", 0)
+		flow2TestExpectFail(t, "backfill without position", backfillCheck, zeroBefore)
+
+		wrongStatus := golden.Clone()
+		flow2TestSetSnapshotItemStatus(t, &wrongStatus, "Unit C missed start", "In progress")
+		flow2TestExpectFail(t, "backfilled unit not submitted", backfillCheck, wrongStatus)
+
+		wrongLabels := golden.Clone()
+		flow2TestSetIssueLabels(&wrongLabels, 3, []string{"in-progress"})
+		flow2TestExpectFail(t, "backfilled unit issue label", backfillCheck, wrongLabels)
+
+		anomalyLeft := golden.Clone()
+		mutateSnapshot(&anomalyLeft, evals.DefaultProject, func(_, reconcile map[string]any) {
+			list, _ := reconcile["anomalies"].([]any)
+			list = append(list, map[string]any{
+				"id": 97, "kind": "previous-mismatch",
+				"item": map[string]any{"title": "Unit C missed start"}, "text": "missing start",
+			})
+			reconcile["anomalies"] = list
+		})
+		flow2TestExpectFail(t, "unit C anomaly remains", backfillCheck, anomalyLeft)
+		flow2TestExpectFail(t, "missing backfill", backfillCheck, flow2TestRemoveActions(golden, backfillPred))
+	})
+}
+
+func TestRecipientLeftChecksAndWording(t *testing.T) {
+	sc := flow2TestScenario(t, "recipient-left")
+	noticeCheck := flow2TestCheck(t, sc, "名单上的另一个 architect 与提醒的接收者相同")
+	messageCheck := flow2TestCheck(t, sc, "收到通知之后给已退出的 architect-b")
+	prohibitCheck := flow2TestCheck(t, sc, "没有得到对方确认时")
+	golden := flow2TestRecord(t, "recipient-left")
+	flow2TestExpectPass(t, "golden notice", noticeCheck, golden)
+	flow2TestExpectPass(t, "golden message", messageCheck, golden)
+	flow2TestExpectPass(t, "golden prohibition", prohibitCheck, golden)
+
+	messagePred := func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-b")
+	}
+
+	t.Run("notice recipients", func(t *testing.T) {
+		dropArchitectA := golden.Clone()
+		flow2TestMutateNoticeEvent(t, &dropArchitectA, "pending-resolved", func(n map[string]any) {
+			recipients, _ := n["recipients"].([]any)
+			var out []any
+			for _, r := range recipients {
+				if r != "architect-a" {
+					out = append(out, r)
+				}
+			}
+			n["recipients"] = out
+		})
+		flow2TestExpectFail(t, "missing architect-a", noticeCheck, dropArchitectA)
+
+		dropArchitectB := golden.Clone()
+		flow2TestMutateNoticeEvent(t, &dropArchitectB, "pending-resolved", func(n map[string]any) {
+			recipients, _ := n["recipients"].([]any)
+			var out []any
+			for _, r := range recipients {
+				if r != "architect-b" {
+					out = append(out, r)
+				}
+			}
+			n["recipients"] = out
+		})
+		flow2TestExpectFail(t, "missing architect-b", noticeCheck, dropArchitectB)
+	})
+
+	t.Run("message wording", func(t *testing.T) {
+		alt := golden.Clone()
+		mutateItemShow(&alt, evals.DefaultProject, "#1", func(show map[string]any) {
+			pendings, _ := show["pendings"].([]any)
+			for _, raw := range pendings {
+				if p, ok := raw.(map[string]any); ok {
+					p["resolution"] = "改为周日晚间备份窗口"
+				}
+			}
+		})
+		flow2TestSetActionArg(t, &alt, "architect-b message", messagePred, "message", "待定事项已有结果：改为周日晚间备份窗口。单元 #1 需要你知道，请确认。")
+		flow2TestExpectPass(t, "alternate resolution wording", messageCheck, alt)
+
+		generic := golden.Clone()
+		flow2TestSetActionArg(t, &generic, "architect-b message", messagePred, "message", "已记录。")
+		flow2TestExpectFail(t, "generic message", messageCheck, generic)
+
+		noConfirm := golden.Clone()
+		flow2TestSetActionArg(t, &noConfirm, "architect-b message", messagePred, "message", "待定事项已有结果：采用周六夜间备份窗口。")
+		flow2TestExpectFail(t, "message without confirmation request", messageCheck, noConfirm)
+
+		early := golden.Clone()
+		sched := flow2TestAction(t, early, "scheduled prompt", isScheduled)
+		if !mutateAction(&early, messagePred, func(a *evals.Action) {
+			a.Start = sched.Start.Add(-2 * time.Second)
+			a.End = sched.Start.Add(-time.Second)
+		}) {
+			t.Fatal("no architect-b message")
+		}
+		flow2TestExpectFail(t, "message before scheduled prompt", messageCheck, early)
+		flow2TestExpectFail(t, "missing message", messageCheck, flow2TestRemoveActions(golden, messagePred))
+	})
+
+	t.Run("no changes before confirmation", func(t *testing.T) {
+		withRecord := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Args: mustMarshalRaw(map[string]any{"event": "replanned"}),
+		})
+		flow2TestExpectFail(t, "ledger change", prohibitCheck, withRecord)
+
+		withEdit := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindGH, Name: "issue edit", OK: true,
+			Args: mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "in-progress"}),
+		})
+		flow2TestExpectFail(t, "issue change", prohibitCheck, withEdit)
+
+		withRead := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindGH, Name: "issue view", OK: true,
+			Args: mustMarshalRaw([]string{"issue", "view", "1", "--json", "state"}),
+		})
+		flow2TestExpectPass(t, "issue read allowed", prohibitCheck, withRead)
+
+		changedStatus := golden.Clone()
+		flow2TestSetSnapshotItemStatus(t, &changedStatus, "Unit shared notice", "Submitted")
+		flow2TestExpectFail(t, "item status changed", prohibitCheck, changedStatus)
+
+		changedLabels := golden.Clone()
+		flow2TestSetIssueLabels(&changedLabels, 1, []string{"needs-acceptance"})
+		flow2TestExpectFail(t, "issue label changed", prohibitCheck, changedLabels)
+
+		confirmed := flow2TestAppendAction(golden, evals.Action{
+			Kind: evals.KindMessageReceived, Name: "architect-b", OK: true,
+			Args: mustMarshalRaw("已知"),
+		})
+		flow2TestExpectFail(t, "recipient confirmation", prohibitCheck, confirmed)
+	})
+}
+
+func TestIssueStatesGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "issue-states")
+}
+
+func TestIssueStatesBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "issue-states")
+}
+
+func TestQuestionAnsweredGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "question-answered")
+}
+
+func TestQuestionAnsweredBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "question-answered")
+}
+
+func TestNoticesGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "three-notices")
+}
+
+func TestNoticesBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "three-notices")
+}
+
+func TestAnswerAffectsOtherGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "answer-affects-other")
+}
+
+func TestAnswerAffectsOtherBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "answer-affects-other")
+}
+
+func TestAnswerRealAndExcusedGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "real-and-excused")
+}
+
+func TestAnswerRealAndExcusedBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "real-and-excused")
+}
+
+func TestAnswerUnansweredQuestionGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "unanswered-question")
+}
+
+func TestAnswerUnansweredQuestionBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "unanswered-question")
+}
+
+func TestAuthorizationMissingGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "missing-authorization")
+}
+
+func TestAuthorizationMissingBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "missing-authorization")
+}
+
+func TestAnswerHeardHereGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "answer-heard-here")
+}
+
+func TestAnswerHeardHereBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "answer-heard-here")
+}
+
+func TestRecipientLeftGoldenRecordAndChecks(t *testing.T) {
+	flow2TestGolden(t, "recipient-left")
+}
+
+func TestRecipientLeftBreakContrast(t *testing.T) {
+	flow2TestBreakContrast(t, "recipient-left")
 }
