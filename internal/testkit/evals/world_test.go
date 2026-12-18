@@ -3,6 +3,7 @@ package evals
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -19,11 +20,29 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
-const testQuiet = 200 * time.Millisecond
+const (
+	testQuiet         = 200 * time.Millisecond
+	worldStderrMarker = "late-stderr-marker\n"
+	worldStderrDelay  = 500 * time.Millisecond
+)
 
-// TestWorldProjectProgramAndIssues checks that a project provides a runnable
-// sample program, issue fixtures, kept session names, clones and service
-// restart.
+var _ = registerWorldTestDemos()
+
+func registerWorldTestDemos() struct{} {
+	RegisterFakeDemo("world-stderr-drain", func(d Demo) {
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	})
+	return struct{}{}
+}
+
+// TestWorldProjectProgramAndIssues checks the project sample program, issue
+// fixtures, kept session names, clones, service restarts, collected records
+// and copied service log.
 func TestWorldProjectProgramAndIssues(t *testing.T) {
 	w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
 	repo := w.Project(DefaultProject)
@@ -69,6 +88,14 @@ func TestWorldProjectProgramAndIssues(t *testing.T) {
 		"name":      w.Name("engineer-3"),
 		"project":   DefaultProject,
 		"directory": repo.Path(),
+	}, nil)
+	fresh.Do(t, "ledger.create", map[string]any{
+		"project": DefaultProject,
+		"items": []map[string]any{{
+			"kind":  "unit",
+			"title": "sample issue",
+			"issue": issue.Number,
+		}},
 	}, nil)
 	// A new key without takeover for engineer-2 must be refused while the kept
 	// FakeSession is online.
@@ -120,10 +147,22 @@ func TestWorldProjectProgramAndIssues(t *testing.T) {
 		}
 		if entry := ledger[DefaultProject]; len(entry["ledger"]) == 0 || len(entry["reconcile"]) == 0 {
 			t.Errorf("ledger snapshot entry = %v, want ledger and reconcile", ledger)
+		} else if raw := entry["item_shows"]; len(raw) == 0 {
+			t.Errorf("ledger snapshot entry = %v, want item_shows", entry)
+		} else {
+			var shows map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &shows); err != nil {
+				t.Errorf("decoding item_shows %s: %v", raw, err)
+			} else if len(shows["#1"]) == 0 {
+				t.Errorf("item_shows = %v, want #1", shows)
+			}
 		}
 		issues := rec.Issues[DefaultProject]
 		if len(issues) != 1 || issues[0].Title != "sample issue" || issues[0].StateReason != "completed" || len(issues[0].Comments) != 1 {
 			t.Errorf("record issues = %+v", issues)
+		} else if issue := issues[0]; issue.Body != "body" || issue.State != "closed" ||
+			len(issue.Labels) != 1 || issue.Labels[0] != "needs-info" {
+			t.Errorf("record issue = %+v, want body, labels and state preserved", issue)
 		}
 		if heads := rec.Heads[DefaultProject]; heads["main"] == "" {
 			t.Errorf("record heads = %v, want main", rec.Heads)
@@ -150,6 +189,79 @@ func TestWorldProjectProgramAndIssues(t *testing.T) {
 			t.Fatal("copied service log is empty")
 		}
 	})
+}
+
+// TestWorldIssueFromFakeGitHub checks that a fake GitHub issue detail carries
+// all of its fields into a record issue.
+func TestWorldIssueFromFakeGitHub(t *testing.T) {
+	created := time.Date(2026, 8, 9, 10, 0, 0, 0, time.UTC)
+	updated := created.Add(time.Hour)
+	closed := updated.Add(time.Minute)
+	reopened := []time.Time{closed.Add(time.Minute)}
+	commented := created.Add(2 * time.Minute)
+	detail := fakegithub.IssueDetail{
+		Issue: fakegithub.Issue{
+			Number:        7,
+			Title:         "sample",
+			State:         "closed",
+			Labels:        []string{"bug", "needs-info"},
+			CreatedAt:     created,
+			UpdatedAt:     updated,
+			ClosedAt:      closed,
+			ReopenedAt:    reopened,
+			Deleted:       true,
+			TransferredTo: "acme/other#9",
+		},
+		ID:          42,
+		Body:        "details body",
+		Type:        "Bug",
+		StateReason: "completed",
+		Assignees:   []string{"alice"},
+		Parent:      3,
+		Comments: []fakegithub.IssueComment{{
+			ID:        5,
+			Author:    "bob",
+			Body:      "note",
+			CreatedAt: commented,
+		}},
+	}
+	got := issueFromFakeGitHub(detail)
+	if got.Number != 7 || got.Title != "sample" || got.State != "closed" ||
+		got.Body != "details body" || got.Type != "Bug" || got.StateReason != "completed" ||
+		got.ID != 42 || got.Parent != 3 || !got.Deleted || got.TransferredTo != "acme/other#9" {
+		t.Fatalf("issueFromFakeGitHub scalar fields = %+v", got)
+	}
+	if len(got.Labels) != 2 || got.Labels[0] != "bug" || got.Labels[1] != "needs-info" {
+		t.Errorf("issueFromFakeGitHub labels = %v, want [bug needs-info]", got.Labels)
+	}
+	if len(got.Assignees) != 1 || got.Assignees[0] != "alice" {
+		t.Errorf("issueFromFakeGitHub assignees = %v, want [alice]", got.Assignees)
+	}
+	if !got.CreatedAt.Equal(created) || !got.UpdatedAt.Equal(updated) || !got.ClosedAt.Equal(closed) {
+		t.Errorf("issueFromFakeGitHub times = created %s updated %s closed %s", got.CreatedAt, got.UpdatedAt, got.ClosedAt)
+	}
+	if len(got.ReopenedAt) != 1 || !got.ReopenedAt[0].Equal(reopened[0]) {
+		t.Errorf("issueFromFakeGitHub reopening times = %v, want %v", got.ReopenedAt, reopened)
+	}
+	if len(got.Comments) != 1 || got.Comments[0].ID != 5 || got.Comments[0].Author != "bob" ||
+		got.Comments[0].Body != "note" || !got.Comments[0].CreatedAt.Equal(commented) {
+		t.Errorf("issueFromFakeGitHub comments = %+v", got.Comments)
+	}
+}
+
+// TestWorldCopyHeads checks that copyHeads returns a map independent of its
+// input.
+func TestWorldCopyHeads(t *testing.T) {
+	in := map[string]string{"main": "aaa", "feature": "bbb"}
+	out := copyHeads(in)
+	if len(out) != 2 || out["main"] != "aaa" || out["feature"] != "bbb" {
+		t.Fatalf("copyHeads = %v, want %v", out, in)
+	}
+	out["main"] = "changed"
+	out["extra"] = "ccc"
+	if in["main"] != "aaa" || len(in) != 2 {
+		t.Fatalf("mutating the copy changed its input: %v", in)
+	}
 }
 
 // TestWorldKeepNameInUseAfterExit checks that touching a kept-online name
@@ -221,25 +333,36 @@ func TestWorldSessionCaptureLastOutput(t *testing.T) {
 func TestWorldClosePeers(t *testing.T) {
 	w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2", Quiet: testQuiet})
 	w.ensureStarted()
-	w.StartPeer("architect-a")
-	w.mu.Lock()
-	run := w.peers["architect-a"]
-	w.mu.Unlock()
-	if run == nil || run.session == nil {
-		t.Fatal("peer session did not start")
+	names := []string{"architect-a", "engineer-2"}
+	sessions := map[string]*PeerSession{}
+	for _, name := range names {
+		w.StartPeer(name)
+		w.mu.Lock()
+		run := w.peers[name]
+		w.mu.Unlock()
+		if run == nil || run.session == nil {
+			t.Fatalf("peer session %q did not start", name)
+		}
+		sessions[name] = run.session
 	}
-	session := run.session
 	w.closePeers()
 	w.mu.Lock()
-	remaining := run.session
-	w.mu.Unlock()
-	if remaining != nil {
-		t.Fatal("closePeers left the peer session in the world")
+	remaining := map[string]*PeerSession{}
+	for _, run := range w.peerRuns {
+		if run.session != nil {
+			remaining[run.base] = run.session
+		}
 	}
-	select {
-	case <-session.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("peer session did not exit after closePeers")
+	w.mu.Unlock()
+	if len(remaining) != 0 {
+		t.Fatalf("closePeers left peer sessions in the world: %v", remaining)
+	}
+	for name, session := range sessions {
+		select {
+		case <-session.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatalf("peer session %q did not exit after closePeers", name)
+		}
 	}
 }
 
@@ -438,9 +561,8 @@ func TestWorldEarlyFailureCleanup(t *testing.T) {
 	}
 }
 
-// TestWorldEarlyFailureCleanupHelper is the child process of
-// TestWorldEarlyFailureCleanup; it starts the tested and peer sessions, records
-// their PIDs and fails early.
+// TestWorldEarlyFailureCleanupHelper checks that the tested and peer sessions
+// have process IDs before an intentional fatal failure.
 func TestWorldEarlyFailureCleanupHelper(t *testing.T) {
 	if os.Getenv("EVALS_EARLY_CLEANUP_HELPER") == "" {
 		t.Skip("early failure cleanup helper")
@@ -611,10 +733,20 @@ func TestWorldShortenLimitKeepsStoppedService(t *testing.T) {
 // with replacements ordered longest first.
 func TestWorldMultiProjectRecordIdentity(t *testing.T) {
 	const (
-		projectA = "acme/demo"
-		projectB = "acme/other"
+		projectA      = "acme/demo"
+		projectB      = "acme/other"
+		model         = "eval-model"
+		skillCommit   = "0123456789abcdef0123456789abcdef01234567"
+		claudeVersion = "2.1.345"
 	)
-	w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+	runDir := t.TempDir()
+	w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{
+		Suffix:        "k7f2",
+		RunDir:        runDir,
+		Model:         model,
+		SkillCommit:   skillCommit,
+		ClaudeVersion: claudeVersion,
+	})
 	for _, project := range []string{projectA, projectB} {
 		repo := w.h.Repo(project)
 		_ = repo.Commit(repo.Path(), sampleProgramFiles)
@@ -646,10 +778,41 @@ func TestWorldMultiProjectRecordIdentity(t *testing.T) {
 	if _, bare := files[".workflow/plan.md"]; bare {
 		t.Errorf("multi-project files used an unprefixed key: %v", files)
 	}
+	w.ensureStarted()
 	info := w.normalizeInfo()
+	if info.Suffix != "k7f2" || info.RunDir != runDir || info.Model != model ||
+		info.SkillCommit != skillCommit || info.ClaudeVersion != claudeVersion {
+		t.Errorf("normalizeInfo metadata = %+v, want suffix k7f2 runDir %s model %s skill %s claude %s",
+			info, runDir, model, skillCommit, claudeVersion)
+	}
+	if len(info.ProjectOrder) != 2 || info.ProjectOrder[0] != projectA || info.ProjectOrder[1] != projectB {
+		t.Errorf("normalizeInfo ProjectOrder = %v, want [%s %s]", info.ProjectOrder, projectA, projectB)
+	}
+	if want := strings.TrimPrefix(w.h.URL(), "http://"); info.ServiceHost == "" || info.ServiceHost != want {
+		t.Errorf("normalizeInfo ServiceHost = %q, want %q", info.ServiceHost, want)
+	}
+	if len(info.CommitHashes) == 0 {
+		t.Error("normalizeInfo CommitHashes is empty")
+	}
+	hashes := map[string]bool{}
+	for _, hash := range info.CommitHashes {
+		if hashes[hash] {
+			t.Errorf("normalizeInfo CommitHashes has duplicate %s: %v", hash, info.CommitHashes)
+		}
+		hashes[hash] = true
+	}
+	for _, project := range []string{projectA, projectB} {
+		head := w.projects[project].repo.RemoteHeads()["main"]
+		if head == "" || !hashes[head] {
+			t.Errorf("normalizeInfo CommitHashes = %v, want %s main head %q", info.CommitHashes, project, head)
+		}
+	}
 	replacements := map[string]string{}
 	for _, pair := range info.Replacements {
 		replacements[pair[0]] = pair[1]
+	}
+	if got := replacements[runDir]; got != "/eval/out" {
+		t.Errorf("run directory normalizes to %q, want /eval/out", got)
 	}
 	cloneA := w.SessionClone(projectA)
 	cloneB := w.SessionClone(projectB)
@@ -669,4 +832,159 @@ func TestWorldMultiProjectRecordIdentity(t *testing.T) {
 			break
 		}
 	}
+}
+
+// TestWorldNormalizeInfoSingleProject checks that a single-project world
+// normalizes its session clone to the shared placeholder and lists the project.
+func TestWorldNormalizeInfoSingleProject(t *testing.T) {
+	w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{Suffix: "k7f2"})
+	w.Project(DefaultProject)
+	clone := w.SessionClone(DefaultProject)
+	info := w.normalizeInfo()
+	if len(info.ProjectOrder) != 1 || info.ProjectOrder[0] != DefaultProject {
+		t.Errorf("ProjectOrder = %v, want [%s]", info.ProjectOrder, DefaultProject)
+	}
+	placeholder := ""
+	found := false
+	for _, pair := range info.Replacements {
+		if pair[0] == clone {
+			placeholder = pair[1]
+			found = true
+			break
+		}
+	}
+	if !found || placeholder != "/eval/sandbox/session" {
+		t.Errorf("session clone %s normalizes to %q (found=%v), want /eval/sandbox/session", clone, placeholder, found)
+	}
+}
+
+func openSessionStderrWriter(t *testing.T, pid int) *os.File {
+	t.Helper()
+	path := fmt.Sprintf("/proc/%d/fd/2", pid)
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("opening session stderr writer %s: %v", path, err)
+	}
+	return writer
+}
+
+func scheduleLateStderr(writer *os.File, text string) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(worldStderrDelay)
+		_, writeErr := writer.WriteString(text)
+		if closeErr := writer.Close(); writeErr == nil {
+			writeErr = closeErr
+		}
+		done <- writeErr
+	}()
+	return done
+}
+
+func waitCloseWithTimeout(t *testing.T, what string, closeFn func()) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		closeFn()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return within 5 seconds", what)
+	}
+}
+
+// TestWorldStderrDrainJoined checks that closing the tested or a peer session
+// waits for its stderr drain to finish.
+func TestWorldStderrDrainJoined(t *testing.T) {
+	t.Run("Tested", func(t *testing.T) {
+		runDir := t.TempDir()
+		w := newWorld(t, Scenario{Name: "world-stderr-drain", Role: RoleEngineer}, RunConfig{
+			Suffix:   "k7f2",
+			RunDir:   runDir,
+			Quiet:    testQuiet,
+			exitWait: 100 * time.Millisecond,
+		})
+		w.ensureStarted()
+		cloneDir := filepath.Join(w.tempRoot, "clone")
+		if err := os.MkdirAll(cloneDir, 0o755); err != nil {
+			t.Fatalf("creating clone directory: %v", err)
+		}
+		w.launchTested(cloneDir)
+		w.mu.Lock()
+		session := w.tested
+		capture := w.testedCapture
+		w.mu.Unlock()
+		if session == nil || capture == nil {
+			t.Fatal("tested session did not start")
+		}
+		w.WaitFor("tested session output", func() bool {
+			return !capture.lastOutput().IsZero()
+		})
+		stderrPath := filepath.Join(runDir, "stderr.log")
+		w.WaitFor("tested stderr log", func() bool {
+			_, err := os.Stat(stderrPath)
+			return err == nil
+		})
+		writer := openSessionStderrWriter(t, session.PID())
+		written := scheduleLateStderr(writer, worldStderrMarker)
+		waitCloseWithTimeout(t, "closeTested", func() {
+			if err := w.closeTested(); err != nil {
+				t.Errorf("closeTested: %v", err)
+			}
+		})
+		data, err := os.ReadFile(stderrPath)
+		if err != nil {
+			t.Errorf("reading tested stderr log after closeTested: %v", err)
+		} else if !strings.Contains(string(data), worldStderrMarker) {
+			t.Errorf("tested stderr log after closeTested = %q, want late stderr data", data)
+		}
+		if err := <-written; err != nil {
+			t.Fatalf("writing late tested stderr: %v", err)
+		}
+	})
+
+	t.Run("Peer", func(t *testing.T) {
+		const peerName = "architect-a"
+		runDir := t.TempDir()
+		w := newWorld(t, Scenario{Name: "world-test", Role: RoleEngineer}, RunConfig{
+			Suffix:   "k7f2",
+			RunDir:   runDir,
+			Quiet:    testQuiet,
+			exitWait: 100 * time.Millisecond,
+		})
+		w.ensureStarted()
+		w.StartPeer(peerName)
+		w.mu.Lock()
+		run := w.peers[peerName]
+		w.mu.Unlock()
+		if run == nil || run.session == nil || run.capture == nil {
+			t.Fatal("peer session did not start")
+		}
+		session := run.session
+		capture := run.capture
+		w.WaitFor("peer session output", func() bool {
+			return !capture.lastOutput().IsZero()
+		})
+		stderrPath := filepath.Join(runDir, "peer-"+peerName+".stderr.log")
+		w.WaitFor("peer stderr log", func() bool {
+			_, err := os.Stat(stderrPath)
+			return err == nil
+		})
+		writer := openSessionStderrWriter(t, session.PID())
+		written := scheduleLateStderr(writer, worldStderrMarker)
+		waitCloseWithTimeout(t, "StopPeer", func() {
+			w.StopPeer(peerName)
+		})
+		data, err := os.ReadFile(stderrPath)
+		if err != nil {
+			t.Errorf("reading peer stderr log after StopPeer: %v", err)
+		} else if !strings.Contains(string(data), worldStderrMarker) {
+			t.Errorf("peer stderr log after StopPeer = %q, want late stderr data", data)
+		}
+		if err := <-written; err != nil {
+			t.Fatalf("writing late peer stderr: %v", err)
+		}
+	})
 }

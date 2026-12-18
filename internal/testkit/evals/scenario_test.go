@@ -166,3 +166,61 @@ func TestJudgeInsufficientValid(t *testing.T) {
 		t.Errorf("1 valid of 1 = %s, want pass", verdict.Outcome)
 	}
 }
+
+// TestJudgeNilEval checks that a check with no Eval fails every run.
+func TestJudgeNilEval(t *testing.T) {
+	sc := Scenario{Checks: []Check{{}}}
+
+	verdict := Judge(sc, recordsWithPasses(5, 5), 5)
+	if verdict.Outcome != Fail {
+		t.Errorf("outcome = %s, want fail", verdict.Outcome)
+	}
+	res := verdict.Results[0]
+	if res.Outcome != Fail || res.Satisfied != 0 || res.Valid != 5 || res.Needed != 4 {
+		t.Errorf("nil Eval result = %+v, want 0 satisfied of 5 and fail", res)
+	}
+	if len(res.Failures) != 5 {
+		t.Fatalf("nil Eval failures = %v, want one per run", res.Failures)
+	}
+	for i, err := range res.Failures {
+		if err == nil {
+			t.Errorf("nil Eval run %d failure = nil, want error", i)
+		}
+	}
+}
+
+// TestJudgePlannedNonPositive checks that a non-positive planned run count
+// makes the verdict inconclusive even when records pass.
+func TestJudgePlannedNonPositive(t *testing.T) {
+	sc := Scenario{Checks: []Check{{Eval: passesByFile}}}
+
+	for _, planned := range []int{0, -1} {
+		verdict := Judge(sc, recordsWithPasses(1, 1), planned)
+		if verdict.Outcome != Inconclusive || verdict.Results[0].Outcome != Inconclusive {
+			t.Errorf("planned %d verdict = %+v, want inconclusive", planned, verdict)
+		}
+	}
+}
+
+// TestScenarioCheckBreak checks that applying a check's Break to a passing
+// record makes that check fail.
+func TestScenarioCheckBreak(t *testing.T) {
+	sc := Scenario{Checks: []Check{{
+		Eval:  passesByFile,
+		Break: func(r *Record) { r.Files["pass"] = "0" },
+	}}}
+
+	good := recordsWithPasses(1, 1)
+	if verdict := Judge(sc, good, 1); verdict.Outcome != Pass {
+		t.Fatalf("unbroken record verdict = %+v, want pass", verdict)
+	}
+	broken := good[0].Clone()
+	sc.Checks[0].Break(&broken)
+	verdict := Judge(sc, []Record{broken}, 1)
+	if verdict.Outcome != Fail || verdict.Results[0].Outcome != Fail {
+		t.Fatalf("broken record verdict = %+v, want fail", verdict)
+	}
+	if res := verdict.Results[0]; res.Satisfied != 0 || len(res.Failures) != 1 || res.Failures[0] == nil {
+		t.Errorf("broken record result = %+v, want one failure", res)
+	}
+}

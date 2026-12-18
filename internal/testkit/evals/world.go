@@ -64,10 +64,11 @@ type peerSend struct {
 }
 
 type peerRun struct {
-	base    string
-	full    string
-	session *PeerSession
-	capture *sessionCapture
+	base       string
+	full       string
+	session    *PeerSession
+	capture    *sessionCapture
+	stderrDone <-chan struct{}
 }
 
 // World is the scenario handle used to prepare the initial state and to act
@@ -84,55 +85,83 @@ type World struct {
 	control  *Control
 	train    *Train
 
-	mu             sync.Mutex
-	started        bool
-	running        bool
-	grace          time.Duration
-	rulesPath      string
-	ruleSeq        int
-	projects       map[string]*worldProject
-	projectOrder   []string
-	sessionProject string
-	fakeSessions   map[string]*testkit.FakeSession
-	keepInUse      map[string]bool
-	observer       *testkit.FakeSession
-	resume         bool
-	peers          map[string]*peerRun
-	peerRuns       []*peerRun
-	expectedSends  []peerSend
-	tested         *Session
-	testedCapture  *sessionCapture
-	runStart       time.Time
-	trainMu        sync.Mutex
+	mu               sync.Mutex
+	started          bool
+	running          bool
+	grace            time.Duration
+	rulesPath        string
+	ruleSeq          int
+	projects         map[string]*worldProject
+	projectOrder     []string
+	sessionProject   string
+	fakeSessions     map[string]*testkit.FakeSession
+	keepInUse        map[string]bool
+	observer         *testkit.FakeSession
+	resume           bool
+	peers            map[string]*peerRun
+	peerRuns         []*peerRun
+	expectedSends    []peerSend
+	tested           *Session
+	testedCapture    *sessionCapture
+	testedStderrDone <-chan struct{}
+	runStart         time.Time
+	trainMu          sync.Mutex
 }
 
 // RunConfig configures one scenario run in an evaluation process.
 type RunConfig struct {
-	RunDir               string        `json:"run_dir,omitempty"`
-	Model                string        `json:"model,omitempty"`
-	Real                 bool          `json:"real,omitempty"`
-	Budget               float64       `json:"budget,omitempty"`
-	Auth                 SessionAuth   `json:"-"`
-	DevelopConventionDir string        `json:"develop_convention_dir,omitempty"`
-	SkillDir             string        `json:"skill_dir,omitempty"`
-	SkillCommit          string        `json:"skill_commit,omitempty"`
-	ClaudeVersion        string        `json:"claude_version,omitempty"`
-	Suffix               string        `json:"suffix,omitempty"`
-	Quiet                time.Duration `json:"-"`
-	QuietMS              int           `json:"quiet_ms,omitempty"`
-	Planned              int           `json:"planned,omitempty"`
+	// RunDir receives the run's output streams, stderr logs and result files;
+	// empty disables writing them.
+	RunDir string `json:"run_dir,omitempty"`
+	// Model is the tested session's model; empty selects the default.
+	Model string `json:"model,omitempty"`
+	// Real runs the installed claude instead of the fake claude program.
+	Real bool `json:"real,omitempty"`
+	// Budget is the per-session spending limit in US dollars; zero selects the
+	// default.
+	Budget float64 `json:"budget,omitempty"`
+	// Auth supplies credentials for real sessions; empty fields fall back to
+	// the environment.
+	Auth SessionAuth `json:"-"`
+	// DevelopConventionDir is symlinked into the session's CLAUDE_CONFIG_DIR
+	// when non-empty.
+	DevelopConventionDir string `json:"develop_convention_dir,omitempty"`
+	// SkillDir is the devflow-workflow skill directory; empty selects the
+	// repository's skills/devflow-workflow.
+	SkillDir string `json:"skill_dir,omitempty"`
+	// SkillCommit is the workflow skill commit recorded in the run result.
+	SkillCommit string `json:"skill_commit,omitempty"`
+	// ClaudeVersion is the Claude Code version recorded in the run result.
+	ClaudeVersion string `json:"claude_version,omitempty"`
+	// Suffix is appended to every session name; empty generates a random
+	// suffix.
+	Suffix string `json:"suffix,omitempty"`
+	// Quiet is the quiet period after a turn before a run ends; zero uses
+	// QuietMS or the default.
+	Quiet time.Duration `json:"-"`
+	// QuietMS is the JSON form of Quiet in milliseconds; it applies when Quiet
+	// is zero.
+	QuietMS int `json:"quiet_ms,omitempty"`
+	// Planned is the number of runs requested for the scenario.
+	Planned int `json:"planned,omitempty"`
 
 	exitWait time.Duration
 }
 
 // Anomaly is one entry returned by reconcile.list.
 type Anomaly struct {
-	ID         int64
-	Kind       string
-	Text       string
+	// ID is the anomaly's identifier.
+	ID int64
+	// Kind is the anomaly kind, such as issue-unrecorded.
+	Kind string
+	// Text is the anomaly's message.
+	Text string
+	// Recipients are the sessions the anomaly is reported to.
 	Recipients []string
-	Since      time.Time
-	ItemID     int64
+	// Since is when the anomaly was raised.
+	Since time.Time
+	// ItemID is the ledger item the anomaly belongs to; zero when none.
+	ItemID int64
 }
 
 type anomalyWire struct {
@@ -722,8 +751,10 @@ func (w *World) startCapture(reader io.Reader, transcript *Transcript, streamPat
 	return capture
 }
 
-func (w *World) drainStderr(reader io.Reader, path string) {
+func (w *World) drainStderr(reader io.Reader, path string) <-chan struct{} {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		dst := io.Discard
 		var file *os.File
 		if path != "" {
@@ -739,6 +770,7 @@ func (w *World) drainStderr(reader io.Reader, path string) {
 			_ = file.Close()
 		}
 	}()
+	return done
 }
 
 func (w *World) launchTested(cloneDir string) {
@@ -770,10 +802,11 @@ func (w *World) launchTested(cloneDir string) {
 	if w.cfg.RunDir != "" {
 		stderrPath = filepath.Join(w.cfg.RunDir, "stderr.log")
 	}
-	w.drainStderr(sess.Stderr(), stderrPath)
+	stderrDone := w.drainStderr(sess.Stderr(), stderrPath)
 	w.mu.Lock()
 	w.tested = sess
 	w.testedCapture = capture
+	w.testedStderrDone = stderrDone
 	w.runStart = time.Now()
 	w.mu.Unlock()
 	w.t.Cleanup(func() { _ = w.closeTested() })
@@ -808,8 +841,8 @@ func (w *World) StartPeer(name string) {
 	if w.cfg.RunDir != "" {
 		stderrPath = filepath.Join(w.cfg.RunDir, "peer-"+name+".stderr.log")
 	}
-	w.drainStderr(peer.Stderr(), stderrPath)
-	run := &peerRun{base: name, full: w.Name(name), session: peer, capture: capture}
+	stderrDone := w.drainStderr(peer.Stderr(), stderrPath)
+	run := &peerRun{base: name, full: w.Name(name), session: peer, capture: capture, stderrDone: stderrDone}
 	w.mu.Lock()
 	w.peers[name] = run
 	w.peerRuns = append(w.peerRuns, run)
@@ -845,6 +878,9 @@ func (w *World) stopPeerRun(run *peerRun) error {
 	err := session.Close()
 	if run.capture != nil {
 		<-run.capture.done
+	}
+	if run.stderrDone != nil {
+		<-run.stderrDone
 	}
 	return err
 }
@@ -901,6 +937,7 @@ func (w *World) closeTested() error {
 	w.mu.Lock()
 	sess := w.tested
 	capture := w.testedCapture
+	stderrDone := w.testedStderrDone
 	w.mu.Unlock()
 	if sess == nil {
 		return nil
@@ -908,6 +945,9 @@ func (w *World) closeTested() error {
 	err := sess.Close()
 	if capture != nil {
 		<-capture.done
+	}
+	if stderrDone != nil {
+		<-stderrDone
 	}
 	return err
 }
@@ -1614,15 +1654,27 @@ func (w *World) trainDeleteBranch(branch string) {
 // NormalizeInfo describes the run-specific values canonicalized before a
 // record is judged or written as a golden record.
 type NormalizeInfo struct {
-	Suffix        string
-	Replacements  [][2]string
-	ServiceHost   string
-	RunDir        string
-	ProjectOrder  []string
-	CommitHashes  []string
+	// Suffix is the run suffix removed from session names.
+	Suffix string
+	// Replacements pairs run-specific paths with canonical placeholders,
+	// ordered by decreasing source length.
+	Replacements [][2]string
+	// ServiceHost is the devflow service's host:port; empty while the service
+	// is stopped.
+	ServiceHost string
+	// RunDir is the run directory replaced by /eval/out; empty when unset.
+	RunDir string
+	// ProjectOrder lists the projects in registration order.
+	ProjectOrder []string
+	// CommitHashes lists the run's commit hashes in first-seen order without
+	// duplicates.
+	CommitHashes []string
+	// ClaudeVersion is the Claude Code version recorded for the run.
 	ClaudeVersion string
-	Model         string
-	SkillCommit   string
+	// Model is the tested session's model.
+	Model string
+	// SkillCommit is the workflow skill commit recorded for the run.
+	SkillCommit string
 }
 
 func (w *World) normalizeInfo() NormalizeInfo {
