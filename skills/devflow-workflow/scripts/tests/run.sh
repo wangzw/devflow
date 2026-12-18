@@ -10,11 +10,11 @@ work=$(CDPATH='' cd -- "$work" && pwd -P)
 passed=0
 failed=0
 
-# Stand-in: write each DEVFLOW_ environment variable and each argument on its own line; arguments do not contain newlines.
+# Stand-in: write each DEVFLOW_ environment variable, each telemetry environment variable and each argument on its own line; arguments do not contain newlines.
 cat >"$work/claude" <<'EOF'
 #!/usr/bin/env bash
 {
-  env | grep -E '^DEVFLOW_[A-Z]+='
+  env | grep -E '^(DEVFLOW_[A-Z]+|CLAUDE_CODE_ENABLE_TELEMETRY|OTEL_[A-Z0-9_]+)='
   for arg in "$@"; do printf 'arg:%s\n' "$arg"; done
 } >"$CR_TEST_OUT"
 EOF
@@ -43,14 +43,37 @@ for _ in $(seq 50); do
 done
 url=http://127.0.0.1:$(cat "$work/port")
 
-# run <directory> <args...>: run cr.sh in the directory; results go to status, err, and $work/out.<number>.
+telemetry_names=(
+  CLAUDE_CODE_ENABLE_TELEMETRY
+  OTEL_METRICS_EXPORTER
+  OTEL_LOGS_EXPORTER
+  OTEL_TRACES_EXPORTER
+  OTEL_EXPORTER_OTLP_PROTOCOL
+  OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+  OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+  OTEL_LOG_USER_PROMPTS
+  OTEL_LOG_ASSISTANT_RESPONSES
+  OTEL_LOG_TOOL_DETAILS
+  OTEL_LOG_TOOL_CONTENT
+  OTEL_LOG_RAW_API_BODIES
+  OTEL_LOG_MANAGED_SETTINGS
+  OTEL_METRICS_INCLUDE_ACCOUNT_UUID
+  OTEL_METRICS_INCLUDE_VERSION
+  OTEL_RESOURCE_ATTRIBUTES
+)
+mkdir -p "$work/home"
+run_path=${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+env_extra=()
+
+# run <directory> <args...>: run cr.sh in the directory with an empty environment apart from PATH, HOME and env_extra; results go to status, err, and $work/out.<number>.
 count=0
 run() {
   local dir=$1
   shift
   count=$((count + 1))
   out=$work/out.$count
-  err=$(CDPATH='' cd -- "$dir" && CR_CLAUDE=$work/claude CR_TEST_OUT=$out DEVFLOW_URL=${use_url-$url} bash "$cr" "$@" 2>&1 >/dev/null)
+  err=$(CDPATH='' cd -- "$dir" && env -i PATH="$run_path" HOME="$work/home" "${env_extra[@]}" CR_CLAUDE="$work/claude" CR_TEST_OUT="$out" DEVFLOW_URL="${use_url-$url}" bash "$cr" "$@" 2>&1 >/dev/null)
   status=$?
 }
 
@@ -66,6 +89,87 @@ bad() {
 # Compare one environment variable.
 env_is() {
   if grep -Fxq -- "$2=$3" "$out" 2>/dev/null; then ok; else bad "$1: $2 should be $3, got $(grep "^$2=" "$out" 2>/dev/null)"; fi
+}
+
+env_absent() {
+  if grep -q "^$2=" "$out" 2>/dev/null; then bad "$1: $2 should not be set, got $(grep "^$2=" "$out" 2>/dev/null)"; else ok; fi
+}
+
+# Compare the DEVFLOW_ and telemetry environment variable names recorded for the run.
+env_names_are() {
+  local label=$1 expected=$2 names
+  names=$(sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$out" | grep -E '^(DEVFLOW_|CLAUDE_CODE_ENABLE_TELEMETRY$|OTEL_)' | sort)
+  if [ "$names" = "$expected" ]; then ok; else bad "$label: environment variables set: $names"; fi
+}
+
+settings_of() {
+  grep -A1 -Fx 'arg:--settings' "$out" 2>/dev/null | tail -1 | sed 's/^arg://'
+}
+
+session_of() {
+  sed -n 's/^DEVFLOW_SESSION=//p' "$out"
+}
+
+# The telemetry environment expected for a session, one NAME<TAB>VALUE per line.
+telemetry_expected() {
+  local base_url=$1 session=$2 existing_attributes=${3:-} resource_attributes
+  if [ -n "$existing_attributes" ]; then
+    resource_attributes="$existing_attributes,devflow.session=$session"
+  else
+    resource_attributes="devflow.session=$session"
+  fi
+  printf '%s\t%s\n' \
+    CLAUDE_CODE_ENABLE_TELEMETRY 1 \
+    OTEL_METRICS_EXPORTER otlp \
+    OTEL_LOGS_EXPORTER otlp \
+    OTEL_TRACES_EXPORTER none \
+    OTEL_EXPORTER_OTLP_PROTOCOL http/protobuf \
+    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT "$base_url/otel/v1/metrics" \
+    OTEL_EXPORTER_OTLP_LOGS_ENDPOINT "$base_url/otel/v1/logs" \
+    OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE delta \
+    OTEL_LOG_USER_PROMPTS 0 \
+    OTEL_LOG_ASSISTANT_RESPONSES 0 \
+    OTEL_LOG_TOOL_DETAILS 0 \
+    OTEL_LOG_TOOL_CONTENT 0 \
+    OTEL_LOG_RAW_API_BODIES 0 \
+    OTEL_LOG_MANAGED_SETTINGS 0 \
+    OTEL_METRICS_INCLUDE_ACCOUNT_UUID false \
+    OTEL_METRICS_INCLUDE_VERSION true \
+    OTEL_RESOURCE_ATTRIBUTES "$resource_attributes"
+}
+
+# Check the same telemetry environment in both the launch environment and the --settings env.
+check_telemetry_env() {
+  local label=$1 session=$2 existing_attributes=${3:-} expected key value settings
+  expected=$(telemetry_expected "$url" "$session" "$existing_attributes")
+  while IFS=$'\t' read -r key value; do
+    env_is "$label launch env" "$key" "$value"
+  done <<<"$expected"
+  settings=$(settings_of)
+  if python3 -I - "$settings" "$expected" <<'PY'
+import json, sys
+try:
+    settings = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+expected = {}
+for line in sys.argv[2].splitlines():
+    key, value = line.split("\t", 1)
+    expected[key] = value
+if set(settings) != {"permissions", "env"}:
+    sys.exit(1)
+if settings["permissions"] != {"allow": ["mcp__devflow"]}:
+    sys.exit(1)
+if settings["env"] != expected:
+    sys.exit(1)
+PY
+  then ok; else bad "$label --settings env: $settings"; fi
+}
+
+check_settings_without_env() {
+  local label=$1 settings
+  settings=$(settings_of)
+  if python3 -I -c 'import json,sys; sys.exit(json.loads(sys.argv[1]) != {"permissions": {"allow": ["mcp__devflow"]}})' "$settings"; then ok; else bad "$label --settings: $settings"; fi
 }
 
 # Fail with an exit code, without starting claude; the error contains the expected text.
@@ -94,7 +198,8 @@ for name in $(grep -oE '[{][A-Z_]+[}]' "$here/../../assets/mcp.json" | tr -d '{}
   if grep -q "^$name=." "$out"; then ok; else bad "MCP config references unset variable $name"; fi
 done
 first=$(grep '^DEVFLOW_SESSION=' "$out")
-if [[ $first =~ ^DEVFLOW_SESSION=[0-9a-f]{32}$ ]]; then ok; else bad "session key format: $first"; fi
+session=$(session_of)
+if [[ $session =~ ^[0-9a-f]{32}$ ]]; then ok; else bad "session key format: $first"; fi
 args=$(sed -n 's/^arg://p' "$out")
 case $args in
   --mcp-config*/assets/mcp.json*--settings*mcp__devflow*--append-system-prompt*architect.md*"--name
@@ -105,15 +210,90 @@ opus
 This is a new session."*) ok ;;
   *) bad "new session arguments: $args" ;;
 esac
-# Only the devflow tools are allowed, without changing the session's other settings.
-settings=$(grep -A1 -Fx 'arg:--settings' "$out" | tail -1 | sed 's/^arg://')
-if python3 -I -c 'import json,sys; sys.exit(json.loads(sys.argv[1]) != {"permissions": {"allow": ["mcp__devflow"]}})' "$settings"; then ok; else bad "--settings content: $settings"; fi
+# Only the devflow tools are allowed, and the telemetry environment is set in both places.
+check_telemetry_env "new session" "$session"
+expected_names=$( { telemetry_expected "$url" "$session"; printf 'DEVFLOW_SESSION\t%s\nDEVFLOW_URL\t%s\n' "$session" "$url"; } | cut -f1 | sort)
+env_names_are "new session" "$expected_names"
 role_text() {
   grep -A1 -Fx 'arg:--append-system-prompt' "$out" 2>/dev/null | tail -1
 }
 if role_text | grep -q 'architect-a'; then bad "role prompt mentions session name"; else ok; fi
 # Only a resumed session takes over the original name directly.
 if role_text | grep -q 'set takeover to true'; then bad "new session role prompt mentions takeover"; else ok; fi
+
+# Telemetry endpoints use DEVFLOW_URL, including after removing a trailing slash.
+use_url=$url/
+run "$dir" engineer --name engineer-1
+use_url=$url
+env_is "trailing slash URL" DEVFLOW_URL "$url"
+check_telemetry_env "trailing slash URL" "$(session_of)"
+
+# Existing resource attributes are kept and devflow.session is appended.
+env_extra=('OTEL_RESOURCE_ATTRIBUTES=service.name=devflow,deployment.environment=test')
+run "$dir" architect --name architect-b
+env_extra=()
+check_telemetry_env "existing resource attributes" "$(session_of)" "service.name=devflow,deployment.environment=test"
+
+# Empty resource attributes get only the session item.
+env_extra=('OTEL_RESOURCE_ATTRIBUTES=')
+run "$dir" engineer --name engineer-2
+env_extra=()
+check_telemetry_env "empty resource attributes" "$(session_of)"
+
+# Control characters in environment values are escaped in the --settings JSON.
+control_attributes=$'a\bb\fc\x01d\ne\rf\tg"h\\i\x1fj'
+env_extra=("OTEL_RESOURCE_ATTRIBUTES=$control_attributes")
+run "$dir" architect --name architect-control
+env_extra=()
+if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "control characters: exit code ${status}, $err"; fi
+control_session=$(session_of)
+control_expected="${control_attributes},devflow.session=${control_session}"
+control_settings=$(settings_of)
+if python3 -I - "$control_settings" "$control_expected" <<'PY'
+import json, sys
+try:
+    settings = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+if set(settings) != {"permissions", "env"}:
+    sys.exit(1)
+if settings["permissions"] != {"allow": ["mcp__devflow"]}:
+    sys.exit(1)
+if settings["env"].get("OTEL_RESOURCE_ATTRIBUTES") != sys.argv[2]:
+    sys.exit(1)
+PY
+then ok; else bad "control characters --settings: $control_settings"; fi
+
+# Other OTEL variables supplied by the caller reach claude unchanged and are not added to the --settings env.
+env_extra=('OTEL_SERVICE_NAME=devflow-test' 'OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318')
+run "$dir" engineer --name engineer-otel
+env_extra=()
+env_is "inherited OTEL variables" OTEL_SERVICE_NAME devflow-test
+env_is "inherited OTEL variables" OTEL_EXPORTER_OTLP_ENDPOINT http://127.0.0.1:4318
+check_telemetry_env "inherited OTEL variables" "$(session_of)"
+otel_session=$(session_of)
+expected_names=$( { telemetry_expected "$url" "$otel_session"; printf 'DEVFLOW_SESSION\t%s\nDEVFLOW_URL\t%s\nOTEL_SERVICE_NAME\tdevflow-test\nOTEL_EXPORTER_OTLP_ENDPOINT\t%s\n' "$otel_session" "$url" http://127.0.0.1:4318; } | cut -f1 | sort)
+env_names_are "inherited OTEL variables" "$expected_names"
+
+# Variables in the test runner's environment do not leak into runs.
+OTEL_SERVICE_NAME=host-test run "$dir" engineer --name engineer-host-env
+env_absent "host environment isolation" OTEL_SERVICE_NAME
+expected_names=$( { telemetry_expected "$url" "$(session_of)"; printf 'DEVFLOW_SESSION\t%s\nDEVFLOW_URL\t%s\n' "$(session_of)" "$url"; } | cut -f1 | sort)
+env_names_are "host environment isolation" "$expected_names"
+
+# DEVFLOW_TELEMETRY=0 leaves telemetry variables out of both places.
+env_extra=(DEVFLOW_TELEMETRY=0)
+run "$dir" engineer --name engineer-3
+env_extra=()
+if [ "$status" -eq 0 ] && [ -e "$out" ]; then ok; else bad "telemetry off: exit code ${status}, $err"; fi
+for name in "${telemetry_names[@]}"; do
+  env_absent "telemetry off" "$name"
+done
+env_absent "telemetry off" DEVFLOW_TELEMETRY
+env_is "telemetry off" DEVFLOW_URL "$url"
+if [[ $(session_of) =~ ^[0-9a-f]{32}$ ]]; then ok; else bad "telemetry off session key: $(session_of)"; fi
+check_settings_without_env "telemetry off"
+env_names_are "telemetry off" "$(printf '%s\n' DEVFLOW_SESSION DEVFLOW_URL | sort)"
 
 # Session names can be any format and are passed to claude unchanged.
 for name in architect-a Engineer_1 "my session" backend; do
@@ -134,6 +314,7 @@ This is a resumed session."*) ok ;;
   *) bad "resume arguments: $args" ;;
 esac
 if [ "$(grep '^DEVFLOW_SESSION=' "$out")" != "$first" ]; then ok; else bad "session key did not change on resume"; fi
+check_telemetry_env "resume" "$(session_of)"
 if role_text | grep -q 'set takeover to true'; then ok; else bad "resumed role prompt does not mention takeover: $(role_text)"; fi
 run "$dir" engineer --resume
 args=$(sed -n 's/^arg://p' "$out")
@@ -156,6 +337,7 @@ engineer-1
 This is a new session."*) ok ;;
   *) bad "--fork-session arguments: $args" ;;
 esac
+check_telemetry_env "fork resume" "$(session_of)"
 if role_text | grep -q 'set takeover to true'; then bad "--fork-session role prompt mentions takeover"; else ok; fi
 
 # Run through a symlink.

@@ -23,6 +23,18 @@
    ln -s ~/.claude/skills/devflow-workflow/scripts/plan-history.sh ~/.local/bin/plan-history.sh
    ```
 
+### 遥测出口
+
+用 `cr.sh` 启动和恢复的会话默认打开遥测，发给 `DEVFLOW_URL` 的 `/otel/v1/metrics` 和 `/otel/v1/logs`。脚本把遥测变量同时放进启动环境和 `--settings` 的 `env`，不要为这些会话在 Claude Code 的设置里另配遥测出口。`--settings` 的优先级高于用户、项目和本地设置，用户设置里同名的遥测变量以 `--settings` 为准，因此另配的出口对用 `cr.sh` 启动的会话不起作用；用户的其他设置照常生效。要把遥测同时发往别处的，不在 Claude Code 的设置里另配出口，而在本机装一个转发程序，由它把遥测分发给 devflow 服务和别的去处。
+
+托管设置优先于 `--settings`。托管设置固定了遥测出口的机器上，脚本设的出口压不过托管设置，服务收不到遥测，Dashboard 把这个会话显示为没有收到遥测，会话照常工作；需要收到遥测的，由管理托管设置的人修改。
+
+执行 `cr.sh` 之前设 `DEVFLOW_TELEMETRY=0`，脚本不在启动环境和 `--settings` 的 `env` 里设遥测变量，会话照常工作，服务收不到它的遥测。例如：
+
+```sh
+DEVFLOW_TELEMETRY=0 cr.sh engineer --name engineer-1
+```
+
 ## 每个项目
 
 | 准备 | 谁做 | 缺少时 |

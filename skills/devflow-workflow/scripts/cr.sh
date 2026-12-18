@@ -14,8 +14,9 @@ Resume from the directory where the session was originally started. If you omit 
 Passing --name when resuming renames the session.
 
 Environment variables:
-  DEVFLOW_URL  address of the devflow service, default http://127.0.0.1:40700
-  CR_CLAUDE    claude command or path to run, without arguments, default claude
+  DEVFLOW_URL        address of the devflow service, default http://127.0.0.1:40700
+  DEVFLOW_TELEMETRY  set to 0 to turn off telemetry for the session, default on
+  CR_CLAUDE          claude command or path to run, without arguments, default claude
 EOF
 }
 
@@ -85,6 +86,54 @@ DEVFLOW_URL=${DEVFLOW_URL:-http://127.0.0.1:40700}
 DEVFLOW_URL=${DEVFLOW_URL%/}
 export DEVFLOW_SESSION DEVFLOW_URL
 
+telemetry_enabled=1
+if [ "${DEVFLOW_TELEMETRY:-}" = 0 ]; then
+  telemetry_enabled=0
+fi
+unset DEVFLOW_TELEMETRY
+
+telemetry_settings_env=
+append_telemetry() {
+  local name=$1 value=$2 escaped hex char n
+  export "$name=$value"
+  escaped=$value
+  escaped=${escaped//\\/\\\\}
+  escaped=${escaped//\"/\\\"}
+  for n in {1..31}; do
+    printf -v hex '%02x' "$n"
+    printf -v char '%b' "\\x$hex"
+    escaped=${escaped//"$char"/\\u00$hex}
+  done
+  if [ -n "$telemetry_settings_env" ]; then
+    telemetry_settings_env="${telemetry_settings_env}, "
+  fi
+  telemetry_settings_env="${telemetry_settings_env}\"${name}\": \"${escaped}\""
+}
+
+if [ "$telemetry_enabled" -eq 1 ]; then
+  resource_attributes="devflow.session=$DEVFLOW_SESSION"
+  if [ -n "${OTEL_RESOURCE_ATTRIBUTES:-}" ]; then
+    resource_attributes="${OTEL_RESOURCE_ATTRIBUTES},${resource_attributes}"
+  fi
+  append_telemetry CLAUDE_CODE_ENABLE_TELEMETRY 1
+  append_telemetry OTEL_METRICS_EXPORTER otlp
+  append_telemetry OTEL_LOGS_EXPORTER otlp
+  append_telemetry OTEL_TRACES_EXPORTER none
+  append_telemetry OTEL_EXPORTER_OTLP_PROTOCOL http/protobuf
+  append_telemetry OTEL_EXPORTER_OTLP_METRICS_ENDPOINT "$DEVFLOW_URL/otel/v1/metrics"
+  append_telemetry OTEL_EXPORTER_OTLP_LOGS_ENDPOINT "$DEVFLOW_URL/otel/v1/logs"
+  append_telemetry OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE delta
+  append_telemetry OTEL_LOG_USER_PROMPTS 0
+  append_telemetry OTEL_LOG_ASSISTANT_RESPONSES 0
+  append_telemetry OTEL_LOG_TOOL_DETAILS 0
+  append_telemetry OTEL_LOG_TOOL_CONTENT 0
+  append_telemetry OTEL_LOG_RAW_API_BODIES 0
+  append_telemetry OTEL_LOG_MANAGED_SETTINGS 0
+  append_telemetry OTEL_METRICS_INCLUDE_ACCOUNT_UUID false
+  append_telemetry OTEL_METRICS_INCLUDE_VERSION true
+  append_telemetry OTEL_RESOURCE_ATTRIBUTES "$resource_attributes"
+fi
+
 if ! curl --silent --fail --noproxy '*' --max-time 5 --output /dev/null "$DEVFLOW_URL/health"; then
   die "devflow service did not respond (${DEVFLOW_URL}). Start the service and run again" 1
 fi
@@ -98,10 +147,16 @@ else
   opening="This is a new session. Follow the session start and resume steps in SKILL.md."
 fi
 
+settings='{"permissions": {"allow": ["mcp__devflow"]}'
+if [ -n "$telemetry_settings_env" ]; then
+  settings="${settings}, \"env\": {${telemetry_settings_env}}"
+fi
+settings="${settings}}"
+
 # --mcp-config accepts multiple values and must be followed by another option; put the opening message last, separated by --
 exec "${CR_CLAUDE:-claude}" \
   --mcp-config "$skill_dir/assets/mcp.json" \
-  --settings '{"permissions": {"allow": ["mcp__devflow"]}}' \
+  --settings "$settings" \
   --append-system-prompt "$prompt" \
   "$@" \
   -- "$opening"
