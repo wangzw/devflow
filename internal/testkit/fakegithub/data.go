@@ -138,6 +138,7 @@ type repository struct {
 	closedEvents  map[int][]time.Time
 	comments      map[int][]comment
 	nextCommentID int64
+	issueExtras   map[int]issueExtra
 	pulls         map[int]PullRequest
 	runs          map[int64]WorkflowRun
 }

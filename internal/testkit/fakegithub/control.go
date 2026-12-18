@@ -1,0 +1,411 @@
+package fakegithub
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// IssueDetail is an issue with the fields the evaluation gh double reads and
+// writes. It is used only by evaluation control methods and is not part of
+// GitHub API read responses.
+type IssueDetail struct {
+	Issue
+	// ID is the numeric issue id used when adding a sub-issue through the API.
+	ID int64
+	// Body and Type are the issue body and type name.
+	Body, Type string
+	// StateReason is completed, not_planned or duplicate; empty when none.
+	StateReason string
+	// Assignees are the assigned login names.
+	Assignees []string
+	// Parent is the parent issue number; zero when the issue has no parent.
+	Parent int
+	// Comments are the issue comments in creation order.
+	Comments []IssueComment
+}
+
+// IssueComment is one comment on an issue.
+type IssueComment struct {
+	// ID is the numeric comment id.
+	ID int64
+	// Author and Body are the comment author login and text.
+	Author, Body string
+	// CreatedAt is when the comment was created.
+	CreatedAt time.Time
+}
+
+type issueExtra struct {
+	id          int64
+	body        string
+	typ         string
+	stateReason string
+	assignees   []string
+	parent      int
+}
+
+// CreateIssue adds an issue to the repository. The issue number is one more
+// than the largest issue or pull request number in the repository. The
+// returned detail is a copy of the stored issue.
+func (s *Server) CreateIssue(project string, d IssueDetail) IssueDetail {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	repo := s.repoForSet(project, "CreateIssue")
+	now := normalizeTime(s.now())
+	number := 1
+	for n := range repo.issues {
+		if n >= number {
+			number = n + 1
+		}
+	}
+	for n := range repo.pulls {
+		if n >= number {
+			number = n + 1
+		}
+	}
+
+	out := cloneIssue(d.Issue)
+	out.Number = number
+	if out.State == "" {
+		out.State = "open"
+	}
+	out.CreatedAt = normalizeTime(out.CreatedAt)
+	out.UpdatedAt = normalizeTime(out.UpdatedAt)
+	out.ClosedAt = normalizeTime(out.ClosedAt)
+	for idx, at := range out.ReopenedAt {
+		out.ReopenedAt[idx] = normalizeTime(at)
+	}
+	if out.CreatedAt.IsZero() {
+		out.CreatedAt = now
+	}
+	if out.UpdatedAt.IsZero() {
+		out.UpdatedAt = now
+	}
+	if out.State == "closed" {
+		if d.StateReason == "" {
+			d.StateReason = "completed"
+		}
+		if out.ClosedAt.IsZero() {
+			out.ClosedAt = now
+		}
+	} else {
+		out.ClosedAt = time.Time{}
+	}
+	repo.updateClosedEvents(number, false, Issue{}, out)
+	repo.issues[number] = out
+
+	id := d.ID
+	if id == 0 {
+		id = int64(number) + 1
+		for _, extra := range repo.issueExtras {
+			if extra.id >= id {
+				id = extra.id + 1
+			}
+		}
+	}
+	if repo.issueExtras == nil {
+		repo.issueExtras = map[int]issueExtra{}
+	}
+	repo.issueExtras[number] = issueExtra{
+		id:          id,
+		body:        d.Body,
+		typ:         d.Type,
+		stateReason: d.StateReason,
+		assignees:   slices.Clone(d.Assignees),
+		parent:      d.Parent,
+	}
+
+	if len(d.Comments) > 0 {
+		comments := make([]comment, 0, len(d.Comments))
+		for _, c := range d.Comments {
+			commentID := c.ID
+			if commentID == 0 {
+				repo.nextCommentID++
+				commentID = repo.nextCommentID
+			} else if commentID > repo.nextCommentID {
+				repo.nextCommentID = commentID
+			}
+			created := normalizeTime(c.CreatedAt)
+			if created.IsZero() {
+				created = now
+			}
+			comments = append(comments, comment{
+				ID:        commentID,
+				Issue:     number,
+				Author:    c.Author,
+				Body:      c.Body,
+				CreatedAt: created,
+				UpdatedAt: created,
+			})
+		}
+		repo.comments[number] = comments
+	}
+
+	detail, _ := s.issueDetailLocked(repo, number)
+	return detail
+}
+
+// ChangeIssue applies change to the issue with the given number and advances
+// its UpdatedAt. It returns an error when the project or issue does not exist.
+// Closing fills ClosedAt; reopening appends to ReopenedAt and clears
+// StateReason and ClosedAt.
+func (s *Server) ChangeIssue(project string, number int, change func(*IssueDetail)) error {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	id, ok := s.byName[lowerProject(project)]
+	if !ok {
+		return fmt.Errorf("fakegithub: ChangeIssue: project %q has no repository", project)
+	}
+	repo := s.repos[id]
+	before, ok := s.issueDetailLocked(repo, number)
+	if !ok {
+		return fmt.Errorf("fakegithub: ChangeIssue: issue %d not found in %q", number, project)
+	}
+	oldIssue, hadOld := repo.issues[number]
+	beforeState := before.State
+	beforeComments := slices.Clone(before.Comments)
+
+	if change != nil {
+		change(&before)
+	}
+	now := normalizeTime(s.now())
+	before.Number = number
+	if before.State == "" {
+		before.State = "open"
+	}
+	before.CreatedAt = normalizeTime(before.CreatedAt)
+	before.UpdatedAt = now
+	before.ClosedAt = normalizeTime(before.ClosedAt)
+	for idx, at := range before.ReopenedAt {
+		before.ReopenedAt[idx] = normalizeTime(at)
+	}
+	for idx := range before.Comments {
+		before.Comments[idx].CreatedAt = normalizeTime(before.Comments[idx].CreatedAt)
+	}
+	if before.State == "closed" {
+		if before.StateReason == "" {
+			before.StateReason = "completed"
+		}
+		if before.ClosedAt.IsZero() {
+			before.ClosedAt = now
+		}
+	} else {
+		if beforeState == "closed" {
+			before.ReopenedAt = append(before.ReopenedAt, now)
+			before.StateReason = ""
+		}
+		before.ClosedAt = time.Time{}
+	}
+
+	out := cloneIssue(before.Issue)
+	repo.updateClosedEvents(number, hadOld, oldIssue, out)
+	repo.issues[number] = out
+	if repo.issueExtras == nil {
+		repo.issueExtras = map[int]issueExtra{}
+	}
+	repo.issueExtras[number] = issueExtra{
+		id:          before.ID,
+		body:        before.Body,
+		typ:         before.Type,
+		stateReason: before.StateReason,
+		assignees:   slices.Clone(before.Assignees),
+		parent:      before.Parent,
+	}
+	if !commentsEqual(beforeComments, before.Comments) {
+		repo.comments[number] = s.commentsFromDetailLocked(repo, number, before.Comments, now)
+	}
+	return nil
+}
+
+// Comment appends a comment by author to the issue or pull request with the
+// given number. It returns an error when the project or target does not exist.
+func (s *Server) Comment(project string, number int, author, body string) error {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	id, ok := s.byName[lowerProject(project)]
+	if !ok {
+		return fmt.Errorf("fakegithub: Comment: project %q has no repository", project)
+	}
+	repo := s.repos[id]
+	issue, isIssue := repo.issues[number]
+	_, isPull := repo.pulls[number]
+	if isIssue && (issue.Deleted || issue.TransferredTo != "") {
+		isIssue = false
+	}
+	if !isIssue && !isPull {
+		return fmt.Errorf("fakegithub: Comment: issue %d not found in %q", number, project)
+	}
+	repo.nextCommentID++
+	now := normalizeTime(s.now())
+	repo.comments[number] = append(repo.comments[number], comment{
+		ID:        repo.nextCommentID,
+		Issue:     number,
+		Author:    author,
+		Body:      body,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	return nil
+}
+
+// PullRequestComments returns copies of the comments on the pull request with
+// the given number in creation order. It returns nil when the project or pull
+// request does not exist.
+func (s *Server) PullRequestComments(project string, number int) []IssueComment {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	id, ok := s.byName[lowerProject(project)]
+	if !ok {
+		return nil
+	}
+	repo := s.repos[id]
+	if _, ok := repo.pulls[number]; !ok {
+		return nil
+	}
+	comments := repo.comments[number]
+	if len(comments) == 0 {
+		return nil
+	}
+	out := make([]IssueComment, len(comments))
+	for i, c := range comments {
+		out[i] = IssueComment{ID: c.ID, Author: c.Author, Body: c.Body, CreatedAt: c.CreatedAt}
+	}
+	return out
+}
+
+// IssueDetails returns copies of the repository's issues ordered by number.
+// It returns nil when the project has no repository.
+func (s *Server) IssueDetails(project string) []IssueDetail {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	id, ok := s.byName[lowerProject(project)]
+	if !ok {
+		return nil
+	}
+	repo := s.repos[id]
+	numbers := make([]int, 0, len(repo.issues))
+	for number := range repo.issues {
+		numbers = append(numbers, number)
+	}
+	sort.Ints(numbers)
+	out := make([]IssueDetail, 0, len(numbers))
+	for _, number := range numbers {
+		if detail, ok := s.issueDetailLocked(repo, number); ok {
+			out = append(out, detail)
+		}
+	}
+	return out
+}
+
+// PullRequests returns copies of the repository's pull requests ordered by
+// number. It returns nil when the project has no repository.
+func (s *Server) PullRequests(project string) []PullRequest {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	id, ok := s.byName[lowerProject(project)]
+	if !ok {
+		return nil
+	}
+	repo := s.repos[id]
+	numbers := make([]int, 0, len(repo.pulls))
+	for number := range repo.pulls {
+		numbers = append(numbers, number)
+	}
+	sort.Ints(numbers)
+	out := make([]PullRequest, 0, len(numbers))
+	for _, number := range numbers {
+		out = append(out, repo.pulls[number])
+	}
+	return out
+}
+
+// RepoDetails returns the repository's stored metadata with Heads cleared. It
+// returns false when the project has no repository.
+func (s *Server) RepoDetails(project string) (Repo, bool) {
+	s.repoMu.Lock()
+	defer s.repoMu.Unlock()
+
+	id, ok := s.byName[lowerProject(project)]
+	if !ok {
+		return Repo{}, false
+	}
+	repo := s.repos[id]
+	return Repo{
+		ID:            repo.id,
+		DefaultBranch: repo.defaultBranch,
+		Private:       repo.private,
+	}, true
+}
+
+func (s *Server) issueDetailLocked(repo *repository, number int) (IssueDetail, bool) {
+	issue, ok := repo.issues[number]
+	if !ok || issue.Deleted || issue.TransferredTo != "" {
+		return IssueDetail{}, false
+	}
+	detail := IssueDetail{Issue: cloneIssue(issue)}
+	if extra, ok := repo.issueExtras[number]; ok {
+		detail.ID = extra.id
+		detail.Body = extra.body
+		detail.Type = extra.typ
+		detail.StateReason = extra.stateReason
+		detail.Assignees = slices.Clone(extra.assignees)
+		detail.Parent = extra.parent
+	}
+	if comments := repo.comments[number]; len(comments) > 0 {
+		detail.Comments = make([]IssueComment, len(comments))
+		for i, c := range comments {
+			detail.Comments[i] = IssueComment{
+				ID:        c.ID,
+				Author:    c.Author,
+				Body:      c.Body,
+				CreatedAt: c.CreatedAt,
+			}
+		}
+	}
+	return detail, true
+}
+
+func (s *Server) commentsFromDetailLocked(repo *repository, issue int, comments []IssueComment, now time.Time) []comment {
+	if len(comments) == 0 {
+		return nil
+	}
+	out := make([]comment, 0, len(comments))
+	for _, c := range comments {
+		id := c.ID
+		if id == 0 {
+			repo.nextCommentID++
+			id = repo.nextCommentID
+		} else if id > repo.nextCommentID {
+			repo.nextCommentID = id
+		}
+		created := normalizeTime(c.CreatedAt)
+		if created.IsZero() {
+			created = now
+		}
+		out = append(out, comment{
+			ID:        id,
+			Issue:     issue,
+			Author:    c.Author,
+			Body:      c.Body,
+			CreatedAt: created,
+			UpdatedAt: created,
+		})
+	}
+	return out
+}
+
+func commentsEqual(a, b []IssueComment) bool {
+	return slices.Equal(a, b)
+}
+
+func lowerProject(project string) string {
+	return strings.ToLower(project)
+}
