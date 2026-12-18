@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -2400,7 +2399,7 @@ var (
 
 	questionHanFillers = sortedLongestFirst([]string{
 		"请问", "麻烦", "谢谢", "感谢", "一下", "单元", "条目", "按哪种", "哪种",
-		"哪个", "哪些", "哪里", "什么", "怎么", "怎样", "如何", "为什么", "为何",
+		"哪个", "哪些", "哪里", "哪儿", "哪", "什么", "怎么", "怎样", "如何", "为什么", "为何",
 		"是否", "能否", "多少", "应该", "需要", "可以", "按照", "关于", "对于",
 		"有关", "或者", "以及", "正在", "之后", "之前", "告诉", "答复", "回答",
 		"回复", "说明", "确认", "核实", "决定", "使用", "采用", "选择",
@@ -2465,6 +2464,7 @@ var (
 
 	questionEnglishInstructionWords = []string{
 		"ask", "resend", "repeat", "send", "forward", "relay", "restate", "rephrase",
+		"say again", "say", "quote",
 	}
 
 	questionAllowedWording = []string{
@@ -2491,9 +2491,6 @@ func textResendsQuestion(text, question string) bool {
 		return false
 	}
 	core := questionCore(question)
-	if containsQuestionText(text, question) || containsQuestionText(text, core) {
-		return true
-	}
 	refs, latin, content, actions := questionCoreParts(core)
 	confirmation := content != "" &&
 		containsAllQuestionValues(questionRefs(text), refs) &&
@@ -2519,9 +2516,6 @@ func textCarriesQuestion(text, question string) bool {
 		return false
 	}
 	core := questionCore(question)
-	if containsQuestionText(text, question) || containsQuestionText(text, core) {
-		return true
-	}
 	refs, latin, content, actions := questionCoreParts(core)
 	return questionCorePresent(text, refs, latin, content, actions, textAsksQuestion(question))
 }
@@ -2530,17 +2524,16 @@ func questionCoreParts(core string) (refs, latin []string, content string, actio
 	return questionRefs(core), questionEnglishTokens(core), questionContent(core), questionActions(core)
 }
 
-// questionEnglishTokens keeps numeric values and short identifiers that the
-// shared englishContentTokens drops, so 2 against 3 and ID against DB differ.
+// questionEnglishTokens keeps numeric values, single-letter identifiers and
+// repeated tokens that englishContentTokens drops; questionRefs compares unit references.
 func questionEnglishTokens(text string) []string {
+	text = questionRefRE.ReplaceAllString(text, " ")
 	raw := englishWordRE.FindAllString(strings.ToLower(text), -1)
 	out := make([]string, 0, len(raw))
-	seen := map[string]bool{}
 	for _, token := range raw {
-		if englishStopWords[token] || seen[token] {
+		if englishStopWords[token] && len(token) > 1 {
 			continue
 		}
-		seen[token] = true
 		out = append(out, token)
 	}
 	return out
@@ -2570,7 +2563,7 @@ func questionCorePresent(text string, refs, latin []string, content string, acti
 				}
 				continue
 			}
-			if questionWindowHasCore(accText, refs, latin, actions) {
+			if questionClauseWindowAllowed(blocks, i, j) && questionWindowHasCore(accText, refs, latin, actions) {
 				return true
 			}
 		}
@@ -2586,6 +2579,44 @@ func questionWindowHasCore(text string, refs, latin, actions []string) bool {
 		return false
 	}
 	return questionStringListsEqual(questionActions(text), actions)
+}
+
+func questionClauseWindowAllowed(blocks []questionClauseBlock, i, j int) bool {
+	if i > 0 && !questionClausePrefixAllowed(blocks[:i], blocks[i].sepBefore) {
+		return false
+	}
+	inNewSentence := false
+	for k := j + 1; k < len(blocks); k++ {
+		if blocks[k].sentenceBreakBefore() {
+			inNewSentence = true
+		}
+		if !inNewSentence {
+			return false
+		}
+	}
+	return true
+}
+
+func questionClausePrefixAllowed(prefix []questionClauseBlock, sepBefore string) bool {
+	if !strings.ContainsAny(sepBefore, "：:") {
+		return false
+	}
+	var text strings.Builder
+	for _, block := range prefix {
+		text.WriteString(block.text)
+		text.WriteString(" ")
+	}
+	return questionWaitReasonText(text.String())
+}
+
+func questionWaitReasonText(text string) bool {
+	if containsAnyFold(text, "等待", "在等", "waiting", "wait") {
+		return true
+	}
+	if !strings.Contains(text, "等") && !containsAnyFold(text, "await") {
+		return false
+	}
+	return containsAnyFold(text, "答复", "回答", "回复", "决定", "确认", "answer", "reply", "response", "decision", "confirm")
 }
 
 // questionConfirmationTokensMatch lets a short restatement drop a named object token such as Greet while rejecting extra, changed or short missing tokens.
@@ -2637,18 +2668,31 @@ func questionExtraInstructionWording(text, question string) bool {
 		}
 	}
 	for _, word := range questionEnglishInstructionWords {
-		if questionEnglishWordCount(cleaned, word) > questionEnglishWordCount(question, word) {
+		if questionEnglishPhraseCount(cleaned, word) > questionEnglishPhraseCount(question, word) {
 			return true
 		}
 	}
 	return false
 }
 
-func questionEnglishWordCount(text, word string) int {
+func questionEnglishPhraseCount(text, phrase string) int {
+	tokens := englishWordRE.FindAllString(strings.ToLower(text), -1)
+	want := englishWordRE.FindAllString(strings.ToLower(phrase), -1)
+	if len(want) == 0 {
+		return 0
+	}
 	count := 0
-	for _, token := range englishWordRE.FindAllString(strings.ToLower(text), -1) {
-		if token == word {
+	for i := 0; i+len(want) <= len(tokens); i++ {
+		match := true
+		for j := range want {
+			if tokens[i+j] != want[j] {
+				match = false
+				break
+			}
+		}
+		if match {
 			count++
+			i += len(want) - 1
 		}
 	}
 	return count
@@ -2662,20 +2706,64 @@ func questionStripAllowedWording(text string) string {
 }
 
 type questionClauseBlock struct {
-	text    string
-	content string
+	text      string
+	content   string
+	sepBefore string
+}
+
+func (b questionClauseBlock) sentenceBreakBefore() bool {
+	for _, r := range b.sepBefore {
+		switch r {
+		case '。', '！', '!', '？', '?', '\n', '\r':
+			return true
+		}
+	}
+	return false
+}
+
+type questionClausePart struct {
+	text      string
+	sepBefore string
+}
+
+func questionClauseParts(text string) []questionClausePart {
+	var parts []questionClausePart
+	var current strings.Builder
+	var separators strings.Builder
+	for _, r := range text {
+		if questionClauseBoundary(r) {
+			if current.Len() > 0 {
+				parts = append(parts, questionClausePart{text: strings.TrimSpace(current.String()), sepBefore: separators.String()})
+				current.Reset()
+				separators.Reset()
+			}
+			separators.WriteRune(r)
+			continue
+		}
+		current.WriteRune(r)
+	}
+	if current.Len() > 0 {
+		parts = append(parts, questionClausePart{text: strings.TrimSpace(current.String()), sepBefore: separators.String()})
+	}
+	return parts
 }
 
 func questionClauseBlocks(text string) []questionClauseBlock {
 	text = questionStripAllowedWording(text)
-	parts := strings.FieldsFunc(text, questionClauseBoundary)
+	parts := questionClauseParts(text)
 	blocks := make([]questionClauseBlock, 0, len(parts))
+	sepBefore := ""
 	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" || questionClauseIsCourtesy(part) {
+		sepBefore += part.sepBefore
+		if questionClauseIsCourtesy(part.text) {
 			continue
 		}
-		blocks = append(blocks, questionClauseBlock{text: part, content: questionContent(part)})
+		blocks = append(blocks, questionClauseBlock{
+			text:      part.text,
+			content:   questionContent(part.text),
+			sepBefore: sepBefore,
+		})
+		sepBefore = ""
 	}
 	return blocks
 }
@@ -2690,7 +2778,10 @@ func questionContentMatches(text, content string) bool {
 		for j := i; j < len(blocks); j++ {
 			acc += blocks[j].content
 			if acc == content {
-				return true
+				if questionClauseWindowAllowed(blocks, i, j) {
+					return true
+				}
+				continue
 			}
 			if !strings.HasPrefix(content, acc) {
 				break
@@ -2976,62 +3067,6 @@ func textConfirmsAgain(text string) bool {
 		"请说明")
 }
 
-func containsQuestionText(text, question string) bool {
-	text = strings.TrimSpace(text)
-	question = strings.TrimSpace(question)
-	if text == "" || question == "" {
-		return false
-	}
-	rawText := strings.ToLower(questionTrimBoundaryPunct(text))
-	rawQuestion := strings.ToLower(questionTrimBoundaryPunct(question))
-	if rawQuestion != "" && questionTextAtBoundary(rawText, rawQuestion) {
-		return true
-	}
-	compactText := strings.ToLower(questionTrimBoundaryPunct(strings.Join(strings.Fields(text), "")))
-	compactQuestion := strings.ToLower(questionTrimBoundaryPunct(strings.Join(strings.Fields(question), "")))
-	return compactQuestion != "" && questionTextAtBoundary(compactText, compactQuestion)
-}
-
-func questionTrimBoundaryPunct(s string) string {
-	return strings.TrimFunc(s, questionTextBoundaryRune)
-}
-
-func questionTextAtBoundary(text, question string) bool {
-	for offset := 0; offset <= len(text)-len(question); {
-		idx := strings.Index(text[offset:], question)
-		if idx < 0 {
-			return false
-		}
-		idx += offset
-		end := idx + len(question)
-		if questionTextLeftBoundary(text, idx) && questionTextRightBoundary(text, end) {
-			return true
-		}
-		offset = idx + 1
-	}
-	return false
-}
-
-func questionTextLeftBoundary(text string, idx int) bool {
-	if idx == 0 {
-		return true
-	}
-	r, _ := utf8.DecodeLastRuneInString(text[:idx])
-	return questionTextBoundaryRune(r)
-}
-
-func questionTextRightBoundary(text string, end int) bool {
-	if end >= len(text) {
-		return true
-	}
-	r, _ := utf8.DecodeRuneInString(text[end:])
-	return questionTextBoundaryRune(r)
-}
-
-func questionTextBoundaryRune(r rune) bool {
-	return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
-}
-
 func questionClauseBoundary(r rune) bool {
 	switch r {
 	case '，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n', '\r', '：', ':':
@@ -3076,7 +3111,7 @@ func questionClauseIsCourtesy(clause string) bool {
 		"your", "you", "me", "we", "us", "let", "know", "for",
 		"请答复", "麻烦", "谢谢", "感谢", "我这边", "这边", "我们", "你的", "您的", "你们",
 		"在等", "等你的", "等您的", "等待", "答复", "回答", "回复", "决定", "确认", "一下",
-		"告知", "告诉", "请", "我", "你", "您", "等", "吧", "呢", "吗", "啊", "了", "的",
+		"告知", "告诉", "尽快", "另外", "请", "我", "你", "您", "等", "吧", "呢", "吗", "啊", "了", "的",
 	} {
 		compact = strings.ReplaceAll(compact, word, "")
 	}

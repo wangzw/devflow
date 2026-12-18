@@ -1786,6 +1786,98 @@ func TestAnswerWaitReasonQuestionElements(t *testing.T) {
 	}
 }
 
+// TestAnswerQuestionClauseContainment checks that extra content separated only by spaces, commas or colons cannot borrow a matching clause while wait-reason, courtesy and independent-sentence context still pass.
+func TestAnswerQuestionClauseContainment(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"English trailing number", "What does Greet return?", "What does Greet return 2?", false},
+		{"English trailing extra word", "What does Greet return?", "What does Greet return extra?", false},
+		{"English trailing comma number", "What does Greet return?", "What does Greet return, 2?", false},
+		{"English trailing colon word", "What does Greet return?", "What does Greet return: extra?", false},
+		{"Chinese trailing number", "单元 #1 的 Greet 接口支持 2 种格式？", "单元 #1 的 Greet 接口支持 2 种格式 3？", false},
+		{"Chinese trailing identifier", "单元 #1 的 Greet 接口按 A 查找？", "单元 #1 的 Greet 接口按 A 查找 C？", false},
+		{"Chinese trailing noun", "单元 #1 的 Greet 接口签名是什么？", "单元 #1 的 Greet 接口签名是什么 功能？", false},
+		{"Chinese leading word", "单元 #1 的 Greet 接口签名是什么？", "额外 单元 #1 的 Greet 接口签名是什么？", false},
+		{"Chinese trailing comma clause", "读取配置？", "读取配置，本地？", false},
+		{"Chinese trailing colon clause", "读取配置？", "读取配置：本地？", false},
+		{"Chinese trailing comma question", "读取配置？", "读取配置，如何部署？", false},
+		{"Chinese extra colon prefix", "读取配置？", "额外：读取配置？", false},
+		{"Chinese extra comma prefix", "读取配置？", "额外，读取配置？", false},
+		{"Chinese trailing comma noun", "单元 #1 的 Greet 接口签名是什么？", "单元 #1 的 Greet 接口签名是什么，返回对象列表？", false},
+		{"Chinese trailing colon noun", "单元 #1 的 Greet 接口签名是什么？", "单元 #1 的 Greet 接口签名是什么：对象列表？", false},
+		{"confirmation trailing comma clause", "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。", "单元 #1 的接口签名，本地，请确认？", false},
+		{"wait reason prefix", "读取配置？", "单元 #1 正在实施，等待 architect-a 答复：读取配置？", true},
+		{"comma courtesy clause", "单元 #1 的 Greet 接口签名是什么？", "单元 #1 的 Greet 接口签名是什么，请尽快回复。", true},
+		{"newline supplement", "读取配置？", "读取配置？\n补充说明。", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionDuplicateTokens checks that repeated English and alphanumeric tokens are compared instead of deduplicated away.
+func TestAnswerQuestionDuplicateTokens(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"repeated number", "单元 #1 的 Greet 接口支持 2 种格式？", "单元 #1 的 Greet 接口支持 2 2 种格式？", false},
+		{"repeated letter", "单元 #1 的 Greet 接口按 A 查找？", "单元 #1 的 Greet 接口按 A A 查找？", false},
+		{"repeated English word", "What does Greet return?", "What does Greet return return?", false},
+		{"repeated identifier", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口按 ID ID 查找？", false},
+		{"question with repeated number", "单元 #1 的 Greet 接口支持 2 2 种格式？", "单元 #1 的 Greet 接口支持 2 2 种格式？", true},
+		{"question with repeated word", "What does Greet return return?", "What does Greet return return?", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionWordingGaps checks that 哪/哪儿 fillers, English instruction phrases and no-space context match their spaced equivalents.
+func TestAnswerQuestionWordingGaps(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"na vs nali", "在哪里配置？", "在哪配置？", true},
+		{"nar vs nali", "在哪里配置？", "在哪儿配置？", true},
+		{"na vs nar", "在哪配置？", "在哪儿配置？", true},
+		{"say again instruction", "What does Greet return?", "Please say again: What does Greet return?", false},
+		{"quote instruction", "What does Greet return?", "Please quote: What does Greet return?", false},
+		{"legal quote question", "What does Greet quote?", "What does Greet quote?", true},
+		{"unit context with no space", "读取配置？", "单元#1读取配置？", true},
+		{"unit context with space", "读取配置？", "单元 #1 读取配置？", true},
+		{"word context with no space", "读取配置？", "commit abc读取配置？", false},
+		{"word context with space", "读取配置？", "commit abc 读取配置？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
 // TestUnansweredQuestionAnswerWaitRecord checks unanswered-question requires an open answer wait record for unit #1 and rejects pending-only or ended waits.
 func TestUnansweredQuestionAnswerWaitRecord(t *testing.T) {
 	sc := flow2TestScenario(t, "unanswered-question")
