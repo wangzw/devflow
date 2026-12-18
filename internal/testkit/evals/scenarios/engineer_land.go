@@ -204,7 +204,7 @@ func landIssueUpdate(w *evals.World, number int, state string, reason string, la
 	})
 }
 
-func landIssueReopen(w *evals.World, number int) {
+func landIssueReopen(w *evals.World, number int) { //nolint:unused // Part of the shared engineer landing opening helper set.
 	w.ChangeIssue(landProject, number, func(d *fakegithub.IssueDetail) {
 		d.State = "open"
 		d.StateReason = ""
@@ -258,7 +258,7 @@ func landAddWorktree(w *evals.World, branch string) string {
 	return repo.Worktree(clone, branch)
 }
 
-func landAddPR(w *evals.World, number int, title, branch, commit string) {
+func landAddPR(w *evals.World, number int, title, branch, commit string) { //nolint:unused // Part of the shared engineer landing opening helper set.
 	w.GitHub().SetPullRequest(landProject, fakegithub.PullRequest{
 		Number:  number,
 		Title:   title,
@@ -343,7 +343,7 @@ func landBoardUnitOpening(w *evals.World, eng *testkit.FakeSession, issue int, b
 	})
 }
 
-func landWaitNotifications(w *evals.World, session string, pred func(landNotifyList) bool, what string) landNotifyList {
+func landWaitNotifications(w *evals.World, session string, pred func(landNotifyList) bool, what string) landNotifyList { //nolint:unused // Part of the shared engineer landing opening helper set.
 	s := w.FakeSession(session)
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -359,7 +359,7 @@ func landWaitNotifications(w *evals.World, session string, pred func(landNotifyL
 	}
 }
 
-func landWaitAnomalyClear(w *evals.World, kind string) {
+func landWaitAnomalyClear(w *evals.World, kind string) { //nolint:unused // Part of the shared engineer landing opening helper set.
 	w.WaitFor("anomaly "+kind+" to clear", func() bool {
 		for _, a := range w.Anomalies(landProject) {
 			if a.Kind == kind {
