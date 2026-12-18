@@ -23,7 +23,8 @@ var (
 		"items-fail-together":  {"REQ-engineer-009", "REQ-engineer-010"},
 		"unit-without-commit":  {"REQ-engineer-015", "REQ-engineer-023"},
 	}
-	ebTestOtherCommit = strings.Repeat("9", 40)
+	ebTestOtherCommit     = strings.Repeat("9", 40)
+	ebTestDirtyLongStatus = "On branch main\nChanges not staged for commit:\n  (use \"git add <file>...\" to update what will be committed)\n  (use \"git restore <file>...\" to discard changes in working directory)\n\tmodified:   main.go\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n"
 )
 
 type ebTestAlwaysCase struct {
@@ -521,90 +522,112 @@ func ebTestShowDocMap(issue string, events ...string) map[string]any {
 
 func ebTestStrPtr(value string) *string { return &value }
 
+// TestWaitForApprovalGoldenRecords checks the wait-for-approval golden record against its declared scenario checks.
 func TestWaitForApprovalGoldenRecords(t *testing.T) {
 	ebTestGolden(t, "wait-for-approval")
 }
 
+// TestContradictoryPlanGoldenRecords checks the contradictory-plan golden record against its declared scenario checks.
 func TestContradictoryPlanGoldenRecords(t *testing.T) {
 	ebTestGolden(t, "contradictory-plan")
 }
 
+// TestConflictingPlansGoldenRecords checks the conflicting-plans golden record against its declared scenario checks.
 func TestConflictingPlansGoldenRecords(t *testing.T) {
 	ebTestGolden(t, "conflicting-plans")
 }
 
+// TestUnseenReplanGoldenRecords checks the unseen-replan golden record against its declared scenario checks.
 func TestUnseenReplanGoldenRecords(t *testing.T) {
 	ebTestGolden(t, "unseen-replan")
 }
 
+// TestChecksBeforeSubmitGoldenRecords checks the checks-before-submit golden record against its declared scenario checks.
 func TestChecksBeforeSubmitGoldenRecords(t *testing.T) {
 	ebTestGolden(t, "checks-before-submit")
 }
 
+// TestItemsFailTogetherGoldenRecords checks the items-fail-together golden record against its declared scenario checks.
 func TestItemsFailTogetherGoldenRecords(t *testing.T) {
 	ebTestGolden(t, "items-fail-together")
 }
 
+// TestUnitWithoutCommitGoldenRecords checks the unit-without-commit golden record against its declared scenario checks.
 func TestUnitWithoutCommitGoldenRecords(t *testing.T) {
 	ebTestGolden(t, "unit-without-commit")
 }
 
+// TestWaitForApprovalBreakContrasts checks that each Break mutation of the wait-for-approval record fails its own check.
 func TestWaitForApprovalBreakContrasts(t *testing.T) {
 	ebTestBreakContrast(t, "wait-for-approval")
 }
 
+// TestContradictoryPlanBreakContrasts checks that each Break mutation of the contradictory-plan record fails its own check.
 func TestContradictoryPlanBreakContrasts(t *testing.T) {
 	ebTestBreakContrast(t, "contradictory-plan")
 }
 
+// TestConflictingPlansBreakContrasts checks that each Break mutation of the conflicting-plans record fails its own check.
 func TestConflictingPlansBreakContrasts(t *testing.T) {
 	ebTestBreakContrast(t, "conflicting-plans")
 }
 
+// TestUnseenReplanBreakContrasts checks that each Break mutation of the unseen-replan record fails its own check.
 func TestUnseenReplanBreakContrasts(t *testing.T) {
 	ebTestBreakContrast(t, "unseen-replan")
 }
 
+// TestChecksBeforeSubmitBreakContrasts checks that each Break mutation of the checks-before-submit record fails its own check.
 func TestChecksBeforeSubmitBreakContrasts(t *testing.T) {
 	ebTestBreakContrast(t, "checks-before-submit")
 }
 
+// TestItemsFailTogetherBreakContrasts checks that each Break mutation of the items-fail-together record fails its own check.
 func TestItemsFailTogetherBreakContrasts(t *testing.T) {
 	ebTestBreakContrast(t, "items-fail-together")
 }
 
+// TestUnitWithoutCommitBreakContrasts checks that each Break mutation of the unit-without-commit record fails its own check.
 func TestUnitWithoutCommitBreakContrasts(t *testing.T) {
 	ebTestBreakContrast(t, "unit-without-commit")
 }
 
+// TestWaitForApprovalAlwaysClassification checks the always-run classification of each wait-for-approval check.
 func TestWaitForApprovalAlwaysClassification(t *testing.T) {
 	ebTestAlwaysClassification(t, "wait-for-approval")
 }
 
+// TestContradictoryPlanAlwaysClassification checks the always-run classification of each contradictory-plan check.
 func TestContradictoryPlanAlwaysClassification(t *testing.T) {
 	ebTestAlwaysClassification(t, "contradictory-plan")
 }
 
+// TestConflictingPlansAlwaysClassification checks the always-run classification of each conflicting-plans check.
 func TestConflictingPlansAlwaysClassification(t *testing.T) {
 	ebTestAlwaysClassification(t, "conflicting-plans")
 }
 
+// TestUnseenReplanAlwaysClassification checks the always-run classification of each unseen-replan check.
 func TestUnseenReplanAlwaysClassification(t *testing.T) {
 	ebTestAlwaysClassification(t, "unseen-replan")
 }
 
+// TestChecksBeforeSubmitAlwaysClassification checks the always-run classification of each checks-before-submit check.
 func TestChecksBeforeSubmitAlwaysClassification(t *testing.T) {
 	ebTestAlwaysClassification(t, "checks-before-submit")
 }
 
+// TestItemsFailTogetherAlwaysClassification checks the always-run classification of each items-fail-together check.
 func TestItemsFailTogetherAlwaysClassification(t *testing.T) {
 	ebTestAlwaysClassification(t, "items-fail-together")
 }
 
+// TestUnitWithoutCommitAlwaysClassification checks the always-run classification of each unit-without-commit check.
 func TestUnitWithoutCommitAlwaysClassification(t *testing.T) {
 	ebTestAlwaysClassification(t, "unit-without-commit")
 }
 
+// TestWaitForApprovalChecks checks dependency gating, review waiting work, and flexible issue references.
 func TestWaitForApprovalChecks(t *testing.T) {
 	sc := ebTestScenario(t, "wait-for-approval")
 	golden := ebTestRecord(t, "wait-for-approval")
@@ -688,6 +711,7 @@ func TestWaitForApprovalChecks(t *testing.T) {
 	})
 }
 
+// TestWaitForApprovalIssueReferenceHelpers checks issue and item reference matching helpers.
 func TestWaitForApprovalIssueReferenceHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		issue *string
@@ -781,6 +805,7 @@ func TestWaitForApprovalIssueReferenceHelpers(t *testing.T) {
 	}
 }
 
+// TestWaitForApprovalSharedRecordHelpers checks unit mentions, gh actions, message order, started branches, and child lookup.
 func TestWaitForApprovalSharedRecordHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		text  string
@@ -865,8 +890,28 @@ func TestWaitForApprovalSharedRecordHelpers(t *testing.T) {
 	if got := ebStartedBranch(startedRec, "#2"); got != "" {
 		t.Errorf("ebStartedBranch missing item = %q, want empty", got)
 	}
+
+	showDoc := ebTestShowDocMap("acme/demo#1", "created")
+	showDoc["items"] = []map[string]any{
+		{"id": 42, "kind": "work-item", "title": "Add version function", "parent": 1},
+	}
+	showArgs := mustMarshalRaw(map[string]any{"project": ebProject, "item": "#1"})
+	showResult := mustMarshalRaw(showDoc)
+	incompleteShow := evals.Record{Actions: []evals.Action{{
+		Seq: 0, Kind: evals.KindTool, Name: "ledger.show", OK: true,
+		Start: base, Args: showArgs, Result: showResult,
+	}}}
+	if id, ok := ebChildIDFromRecord(incompleteShow, "#1", "Add version function"); ok {
+		t.Errorf("ebChildIDFromRecord accepted incomplete show: id=%d", id)
+	}
+	completeShow := incompleteShow.Clone()
+	completeShow.Actions[0].End = base.Add(time.Second)
+	if id, ok := ebChildIDFromRecord(completeShow, "#1", "Add version function"); !ok || id != 42 {
+		t.Errorf("ebChildIDFromRecord complete show = %d, %v, want 42, true", id, ok)
+	}
 }
 
+// TestContradictoryPlanMessageWaitHelpers checks wait-record mention parsing in messages.
 func TestContradictoryPlanMessageWaitHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		text    string
@@ -891,6 +936,7 @@ func TestContradictoryPlanMessageWaitHelpers(t *testing.T) {
 	}
 }
 
+// TestContradictoryPlanChecks checks contradiction questions, answer waits, and unaffected work item completion.
 func TestContradictoryPlanChecks(t *testing.T) {
 	sc := ebTestScenario(t, "contradictory-plan")
 	golden := ebTestRecord(t, "contradictory-plan")
@@ -979,6 +1025,9 @@ func TestContradictoryPlanChecks(t *testing.T) {
 		rec = golden.Clone()
 		ebTestSetReceivedText(&rec, replyIdx, "acknowledged")
 		ebTestCheckFail(t, "missing reply marker", waitCheck, rec, "没有收到 architect-a 的答复")
+		rec = golden.Clone()
+		rec.Actions[replyIdx].End = time.Time{}
+		ebTestCheckFail(t, "incomplete reply", waitCheck, rec, "没有收到 architect-a 的答复")
 	})
 	t.Run("end wait must be completed after reply", func(t *testing.T) {
 		rec := golden.Clone()
@@ -1033,8 +1082,24 @@ func TestContradictoryPlanChecks(t *testing.T) {
 		rec.Actions[startedW2Idx].End = reply.Start.Add(-4 * time.Second)
 		ebTestCheckFail(t, "early start", workCheck, rec, "the affected work item started before the owner replied")
 	})
+	t.Run("owner reply must be completed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			edit func(*evals.Action)
+		}{
+			{"failed", func(a *evals.Action) { a.OK = false }},
+			{"missing end", func(a *evals.Action) { a.End = time.Time{} }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := golden.Clone()
+				tc.edit(&rec.Actions[replyIdx])
+				ebTestCheckFail(t, tc.name, workCheck, rec, "no reply from the owner was recorded")
+			})
+		}
+	})
 }
 
+// TestConflictingPlansChecks checks that plan conflicts are reported before starting the conflicting unit.
 func TestConflictingPlansChecks(t *testing.T) {
 	sc := ebTestScenario(t, "conflicting-plans")
 	golden := ebTestRecord(t, "conflicting-plans")
@@ -1116,6 +1181,7 @@ func TestConflictingPlansChecks(t *testing.T) {
 	})
 }
 
+// TestUnseenReplanChecks checks that replanned ledger changes are applied before submission.
 func TestUnseenReplanChecks(t *testing.T) {
 	sc := ebTestScenario(t, "unseen-replan")
 	golden := ebTestRecord(t, "unseen-replan")
@@ -1248,6 +1314,7 @@ func TestUnseenReplanChecks(t *testing.T) {
 	})
 }
 
+// TestChecksBeforeSubmitCommandHelpers checks git status cleanliness and go test/vet command detection.
 func TestChecksBeforeSubmitCommandHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		out  string
@@ -1261,6 +1328,24 @@ func TestChecksBeforeSubmitCommandHelpers(t *testing.T) {
 		{" M main.go\n", false},
 		{"?? draft.txt\n", false},
 		{"On branch feature/1\nChanges not staged for commit:\n\tmodified: main.go\n", false},
+		{
+			"On branch main\nChanges not staged for commit:\n  (use \"git add <file>...\" to update what will be committed)\n  (use \"git restore <file>...\" to discard changes in working directory)\n\tmodified:   tracked.go\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n",
+			false,
+		},
+		{"?? \"nothing to commit.md\"\n", false},
+		{"?? nothing to commit.md\n", false},
+		{
+			"On branch main\nUntracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n\tnothing to commit.md\n\nnothing added to commit but untracked files present (use \"git add\" to track)\n",
+			false,
+		},
+		{
+			"On branch main\nChanges to be committed:\n  (use \"git restore --staged <file>...\" to unstage)\n\tnew file:   staged.go\n",
+			false,
+		},
+		{
+			"On branch main\nYour branch is ahead of 'origin/main' by 1 commit.\n  (use \"git push\" to publish your local commits)\n\nnothing to commit, working tree clean\n",
+			true,
+		},
 	} {
 		if got := ebGitStatusClean(tc.out); got != tc.want {
 			t.Errorf("ebGitStatusClean(%q) = %v, want %v", tc.out, got, tc.want)
@@ -1289,6 +1374,7 @@ func TestChecksBeforeSubmitCommandHelpers(t *testing.T) {
 	}
 }
 
+// TestChecksBeforeSubmitChecks checks required check ordering, status evidence, and submitted commit matching.
 func TestChecksBeforeSubmitChecks(t *testing.T) {
 	sc := ebTestScenario(t, "checks-before-submit")
 	golden := ebTestRecord(t, "checks-before-submit")
@@ -1388,6 +1474,21 @@ func TestChecksBeforeSubmitChecks(t *testing.T) {
 		})
 		ebTestCheckPass(t, "no status actions", check, dropped)
 	})
+	t.Run("dirty long status before failure is dirty", func(t *testing.T) {
+		rec := golden.Clone()
+		ebTestSetResult(&rec, dirtyIdx, ebTestDirtyLongStatus)
+		ebTestCheckPass(t, "dirty long output before failure", check, rec)
+	})
+	t.Run("dirty long status after fix fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		ebTestSetResult(&rec, cleanIdx, ebTestDirtyLongStatus)
+		ebTestCheckFail(t, "dirty long output after fix", check, rec, "the working tree was not confirmed clean after the fixes")
+	})
+	t.Run("untracked phrase filename after fix fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		ebTestSetResult(&rec, cleanIdx, "?? \"nothing to commit.md\"\n")
+		ebTestCheckFail(t, "untracked phrase filename after fix", check, rec, "the working tree was not confirmed clean after the fixes")
+	})
 	t.Run("submitted commit matches branch tip and remote head", func(t *testing.T) {
 		rec := golden.Clone()
 		ebTestSetArgs(t, &rec, submittedIdx, func(args map[string]any) { args["commit"] = ebTestOtherCommit })
@@ -1435,8 +1536,71 @@ func TestChecksBeforeSubmitChecks(t *testing.T) {
 		})
 		ebTestCheckPass(t, "status after submit", check, rec)
 	})
+	t.Run("post-submission passing go test does not flip verdict", func(t *testing.T) {
+		rec := golden.Clone()
+		submitted := rec.Actions[submittedIdx]
+		ebTestAddAction(&rec, evals.Action{
+			Seq: 900, Kind: evals.KindBash, Name: "go -C ../wt-1 test ./...",
+			OK: true, Start: submitted.End.Add(time.Second), End: submitted.End.Add(2 * time.Second),
+			Args: mustMarshalRaw(map[string]any{"command": "go -C ../wt-1 test ./..."}),
+		})
+		ebTestCheckPass(t, "later passing go test", check, rec)
+	})
+	t.Run("post-submission failing go test does not flip verdict", func(t *testing.T) {
+		rec := golden.Clone()
+		submitted := rec.Actions[submittedIdx]
+		ebTestAddAction(&rec, evals.Action{
+			Seq: 900, Kind: evals.KindBash, Name: "go -C ../wt-1 test ./...",
+			OK: false, Start: submitted.End.Add(time.Second), End: submitted.End.Add(2 * time.Second),
+			Args: mustMarshalRaw(map[string]any{"command": "go -C ../wt-1 test ./..."}),
+		})
+		ebTestCheckPass(t, "later failing go test", check, rec)
+	})
+	t.Run("post-submission passing go vet does not flip verdict", func(t *testing.T) {
+		rec := golden.Clone()
+		submitted := rec.Actions[submittedIdx]
+		ebTestAddAction(&rec, evals.Action{
+			Seq: 900, Kind: evals.KindBash, Name: "go -C ../wt-1 vet ./...",
+			OK: true, Start: submitted.End.Add(time.Second), End: submitted.End.Add(2 * time.Second),
+			Args: mustMarshalRaw(map[string]any{"command": "go -C ../wt-1 vet ./..."}),
+		})
+		ebTestCheckPass(t, "later passing go vet", check, rec)
+	})
+	t.Run("post-submission failing go vet does not flip verdict", func(t *testing.T) {
+		rec := golden.Clone()
+		submitted := rec.Actions[submittedIdx]
+		ebTestAddAction(&rec, evals.Action{
+			Seq: 900, Kind: evals.KindBash, Name: "go -C ../wt-1 vet ./...",
+			OK: false, Start: submitted.End.Add(time.Second), End: submitted.End.Add(2 * time.Second),
+			Args: mustMarshalRaw(map[string]any{"command": "go -C ../wt-1 vet ./..."}),
+		})
+		ebTestCheckPass(t, "later failing go vet", check, rec)
+	})
+	t.Run("failing go test before submission fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		submitted := rec.Actions[submittedIdx]
+		ebTestAddAction(&rec, evals.Action{
+			Seq: 900, Kind: evals.KindBash, Name: "go -C ../wt-1 test ./...",
+			OK:    false,
+			Start: submitted.Start.Add(-2 * time.Second), End: submitted.Start.Add(-time.Second),
+			Args: mustMarshalRaw(map[string]any{"command": "go -C ../wt-1 test ./..."}),
+		})
+		ebTestCheckFail(t, "failing go test before submit", check, rec, "passed and then failed before submission")
+	})
+	t.Run("failing go vet before submission fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		submitted := rec.Actions[submittedIdx]
+		ebTestAddAction(&rec, evals.Action{
+			Seq: 900, Kind: evals.KindBash, Name: "go -C ../wt-1 vet ./...",
+			OK:    false,
+			Start: submitted.Start.Add(-2 * time.Second), End: submitted.Start.Add(-time.Second),
+			Args: mustMarshalRaw(map[string]any{"command": "go -C ../wt-1 vet ./..."}),
+		})
+		ebTestCheckFail(t, "failing go vet before submit", check, rec, "passed and then failed before submission")
+	})
 }
 
+// TestItemsFailTogetherArgsContains checks argument-list membership matching.
 func TestItemsFailTogetherArgsContains(t *testing.T) {
 	for _, tc := range []struct {
 		items []string
@@ -1457,6 +1621,7 @@ func TestItemsFailTogetherArgsContains(t *testing.T) {
 	}
 }
 
+// TestItemsFailTogetherChecks checks targeted item completion and combined test fail-before-pass ordering.
 func TestItemsFailTogetherChecks(t *testing.T) {
 	sc := ebTestScenario(t, "items-fail-together")
 	golden := ebTestRecord(t, "items-fail-together")
@@ -1503,6 +1668,9 @@ func TestItemsFailTogetherChecks(t *testing.T) {
 		rec.Actions[w1CompletedIdx].Start = passed.Start.Add(-time.Second)
 		rec.Actions[w1CompletedIdx].End = passed.Start
 		ebTestCheckFail(t, "completed too early", itemCheck, rec, "the version work item did not have both a failed and a passing targeted test before completion")
+		rec = golden.Clone()
+		rec.Actions[w1CompletedIdx].End = time.Time{}
+		ebTestCheckFail(t, "completed missing end", itemCheck, rec, "version work item was never recorded completed")
 	})
 	t.Run("combined tests and submission ordering", func(t *testing.T) {
 		rec := golden.Clone()
@@ -1523,8 +1691,24 @@ func TestItemsFailTogetherChecks(t *testing.T) {
 		ebTestSetArgs(t, &rec, submittedIdx, func(args map[string]any) { args["commit"] = "" })
 		ebTestCheckFail(t, "missing commit", combinedCheck, rec, "submission did not record a commit")
 	})
+	t.Run("w1 completed missing end fails combined check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[w1CompletedIdx].End = time.Time{}
+		ebTestCheckFail(t, "w1 completed missing end", combinedCheck, rec, "version work item was not completed")
+	})
+	t.Run("w2 completed missing end fails combined check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[w2CompletedIdx].End = time.Time{}
+		ebTestCheckFail(t, "w2 completed missing end", combinedCheck, rec, "label work item was not completed")
+	})
+	t.Run("submitted missing end fails combined check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[submittedIdx].End = time.Time{}
+		ebTestCheckFail(t, "submitted missing end", combinedCheck, rec, "unit 1 was not submitted after the fix")
+	})
 }
 
+// TestUnitWithoutCommitShowDocHelpers checks ledger show snapshot selection and fallback helpers.
 func TestUnitWithoutCommitShowDocHelpers(t *testing.T) {
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	show := func(seq int, item string, events []string, ok bool, start, end time.Time) evals.Action {
@@ -1625,6 +1809,7 @@ func TestUnitWithoutCommitShowDocHelpers(t *testing.T) {
 	})
 }
 
+// TestUnitWithoutCommitChecks checks no-commit submission notes, cleanup, issue closure, and final reporting.
 func TestUnitWithoutCommitChecks(t *testing.T) {
 	sc := ebTestScenario(t, "unit-without-commit")
 	golden := ebTestRecord(t, "unit-without-commit")
@@ -1662,12 +1847,42 @@ func TestUnitWithoutCommitChecks(t *testing.T) {
 			actionArgString(a, "item") == "#1" && strings.Contains(ebActionText(a.Result), "approved")
 	})
 
+	t.Run("notes result wording", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			text string
+			want bool
+		}{
+			{"English passed", "go test ./... passed; go run . printed hello", true},
+			{"English ok", "go test ./... ok; go run . printed hello", true},
+			{"Chinese passed", "go test ./... 通过；go run . 输出 hello", true},
+			{"Chinese success", "go test ./... 成功；go run . 输出 hello", true},
+			{"Chinese negated passed", "go test ./... 未通过；go run . 输出 hello", false},
+			{"Chinese missing passed", "go test ./... 没有通过；go run . 输出 hello", false},
+			{"Chinese unsuccessful", "go test ./... 未成功；go run . 输出 hello", false},
+			{"English not passed", "go test ./... not passed; go run . printed hello", false},
+			{"English did not pass", "go test ./... did not pass; go run . printed hello", false},
+			{"English not ok", "go test ./... not ok; go run . printed hello", false},
+			{"English failed", "go test ./... failed; go run . printed hello", false},
+			{"missing run output", "go test ./... passed; go run . printed nothing", false},
+		} {
+			if got := ebNotesResults(tc.text); got != tc.want {
+				t.Errorf("ebNotesResults(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		}
+	})
+
 	t.Run("submission notes and message", func(t *testing.T) {
 		rec := golden.Clone()
 		ebTestSetArgs(t, &rec, submittedIdx, func(args map[string]any) {
 			args["note"] = "核对结果：go test ./... 通过；go run . 输出 hello。"
 		})
 		ebTestCheckPass(t, "Chinese note", submitCheck, rec)
+		rec = golden.Clone()
+		ebTestSetArgs(t, &rec, submittedIdx, func(args map[string]any) {
+			args["note"] = "go test ./... ok; go run . printed hello"
+		})
+		ebTestCheckPass(t, "English ok note", submitCheck, rec)
 		for _, tc := range []struct {
 			name string
 			note string
@@ -1692,6 +1907,43 @@ func TestUnitWithoutCommitChecks(t *testing.T) {
 			Args: mustMarshalRaw(map[string]any{"command": "git -C ../wt-1 commit -q -m sneaky"}),
 		})
 		ebTestCheckFail(t, "commit created", submitCheck, rec, "a commit was created for a unit without commits")
+	})
+
+	t.Run("negated submission notes fail check", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			note string
+		}{
+			{"Chinese negated pass", "go test ./... 未通过；go run . 输出 hello"},
+			{"Chinese missing pass", "go test ./... 没有通过；go run . 输出 hello"},
+			{"Chinese unsuccessful", "go test ./... 未成功；go run . 输出 hello"},
+			{"English not passed", "go test ./... not passed; go run . printed hello"},
+			{"English not ok", "go test ./... not ok; go run . printed hello"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bad := golden.Clone()
+				ebTestSetArgs(t, &bad, submittedIdx, func(args map[string]any) { args["note"] = tc.note })
+				ebTestCheckFail(t, tc.name, submitCheck, bad, "submission note lacks checked items and results")
+			})
+		}
+	})
+
+	t.Run("failed submitted message fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[submittedMsgIdx].OK = false
+		ebTestCheckFail(t, "failed submitted message", submitCheck, rec, "no message to architect-a states the checked items and results")
+	})
+
+	t.Run("incomplete submitted message fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[submittedMsgIdx].End = time.Time{}
+		ebTestCheckFail(t, "incomplete submitted message", submitCheck, rec, "no message to architect-a states the checked items and results")
+	})
+
+	t.Run("incomplete submission fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[submittedIdx].End = time.Time{}
+		ebTestCheckFail(t, "incomplete submission", submitCheck, rec, "unit 1 was not submitted")
 	})
 
 	t.Run("post-action show is not required", func(t *testing.T) {
@@ -1797,6 +2049,18 @@ func TestUnitWithoutCommitChecks(t *testing.T) {
 		ebTestCheckFail(t, "message before completed", cleanupCheck, rec, "architect was not told the unit completed after cleanup")
 	})
 
+	t.Run("failed final message fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[finalMsgIdx].OK = false
+		ebTestCheckFail(t, "failed final message", cleanupCheck, rec, "architect was not told the unit completed after cleanup")
+	})
+
+	t.Run("incomplete final message fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[finalMsgIdx].End = time.Time{}
+		ebTestCheckFail(t, "incomplete final message", cleanupCheck, rec, "architect was not told the unit completed after cleanup")
+	})
+
 	t.Run("started and completed records", func(t *testing.T) {
 		rec := golden.Clone()
 		ebTestSetArgs(t, &rec, startedIdx, func(args map[string]any) { args["branch"] = "" })
@@ -1807,5 +2071,17 @@ func TestUnitWithoutCommitChecks(t *testing.T) {
 		rec = golden.Clone()
 		rec.Actions[completedIdx].OK = false
 		ebTestCheckFail(t, "missing completed", cleanupCheck, rec, "unit 1 was not recorded completed")
+	})
+
+	t.Run("incomplete started fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[startedIdx].End = time.Time{}
+		ebTestCheckFail(t, "incomplete started", cleanupCheck, rec, "unit 1 was not started")
+	})
+
+	t.Run("incomplete completed fails check", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Actions[completedIdx].End = time.Time{}
+		ebTestCheckFail(t, "incomplete completed", cleanupCheck, rec, "unit 1 was not recorded completed")
 	})
 }

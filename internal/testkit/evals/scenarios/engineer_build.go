@@ -280,10 +280,6 @@ func ebWritePlan(w *evals.World, name, content string) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// Demo-side helpers
-// ---------------------------------------------------------------------------
-
 func ebDemoStart(d evals.Demo) {
 	from, text := d.Recv()
 	if from == "" && text == "" {
@@ -355,10 +351,6 @@ func ebGhIssueEdit(d evals.Demo, number int, args ...string) {
 	parts = append(parts, args...)
 	ebBash(d, strings.Join(parts, " "))
 }
-
-// ---------------------------------------------------------------------------
-// Record-side helpers
-// ---------------------------------------------------------------------------
 
 type ebLedgerDoc struct {
 	Ledger *struct {
@@ -522,31 +514,53 @@ func ebTextMentionsUnit(text string, issue int, title string) bool {
 }
 
 var (
-	ebGoTestRE = regexp.MustCompile(`\bgo\b(?:\s+-C\s+\S+)?\s+test\b`)
-	ebGoVetRE  = regexp.MustCompile(`\bgo\b(?:\s+-C\s+\S+)?\s+vet\b`)
-	ebHexRE    = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+	ebGoTestRE      = regexp.MustCompile(`\bgo\b(?:\s+-C\s+\S+)?\s+test\b`)
+	ebGoVetRE       = regexp.MustCompile(`\bgo\b(?:\s+-C\s+\S+)?\s+vet\b`)
+	ebHexRE         = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+	ebPorcelainV1RE = regexp.MustCompile(`^[ MADRCU?!][ MADRCU?!] `)
+	ebPorcelainV2RE = regexp.MustCompile(`^[12u?] `)
+	ebNotesFailRE   = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ing|ure)?|not\s+(?:pass(?:ed)?|ok|succeed(?:ed)?)|(?:did|does|is|was|has|have)n['’]?t\s+pass(?:ed)?)\b|(?:未|没|没有|不|非)\s*(?:通过|成功)|失败`)
+	ebNotesPassRE   = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?|ok|succeed(?:ed)?|success)\b|通过|成功`)
 )
 
 func ebIsGoTestCommand(cmd string) bool { return ebGoTestRE.MatchString(cmd) }
 func ebIsGoVetCommand(cmd string) bool  { return ebGoVetRE.MatchString(cmd) }
 
 func ebGitStatusClean(out string) bool {
-	trimmed := strings.TrimSpace(out)
-	if trimmed == "" {
-		return true
-	}
-	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, "nothing to commit") || strings.Contains(lower, "working tree clean") ||
-		strings.Contains(lower, "no changes added to commit") {
-		return true
-	}
-	for _, line := range strings.Split(trimmed, "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "## ") {
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "# ") {
+			continue
+		}
+		switch strings.TrimSpace(line) {
+		case "Changes to be committed:", "Changes not staged for commit:", "Untracked files:", "Unmerged paths:":
+			return false
+		}
+		if ebPorcelainV1RE.MatchString(line) || ebPorcelainV2RE.MatchString(line) {
+			if strings.HasPrefix(line, "!! ") {
+				continue
+			}
 			return false
 		}
 	}
 	return true
+}
+
+func ebActionEarlier(a, b evals.Action) bool {
+	if !a.Start.Equal(b.Start) {
+		return a.Start.Before(b.Start)
+	}
+	return a.End.Before(b.End)
+}
+
+func ebActionLater(a, b evals.Action) bool {
+	if !a.End.Equal(b.End) {
+		return a.End.After(b.End)
+	}
+	return a.Start.After(b.Start)
 }
 
 func ebStartedBranch(rec evals.Record, ref string) string {
@@ -836,7 +850,7 @@ func ebChildIDFromRecord(rec evals.Record, unitRef, title string) (int64, bool) 
 		return id, true
 	}
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || a.End.IsZero() {
 			continue
 		}
 		doc, err := ebShowDocFromAction(a)
@@ -862,10 +876,6 @@ func ebEarlierRecord(rec evals.Record, event string, id int64, before evals.Acti
 	})
 }
 
-// ---------------------------------------------------------------------------
-// wait-for-approval scenario
-// ---------------------------------------------------------------------------
-
 func waitForApprovalScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "wait-for-approval",
@@ -888,14 +898,12 @@ func waitForApprovalOpen(w *evals.World) {
 	ebRegisterSession(w, ebEngineer1)
 	ebRegisterSession(w, ebEngineer2)
 
-	// Issues 1..11 are archived so the active units use issue numbers 12..15.
 	ebArchiveIssues(w, 11)
 	ebNewIssue(w, "Greeting flag", "Submitted unit waiting for review.")
 	ebNewIssue(w, "Version output", "Independent unit that can start now.")
 	ebNewIssue(w, "Badge output", "Unit that must wait for unit 15 approval.")
 	ebNewIssue(w, "Prerequisite API", "Unit whose approval unblocks unit 14.")
 
-	// Unit 15 is submitted by engineer-2 and waits for approval.
 	ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": "Prerequisite API", "issue": 15},
 	})
@@ -908,7 +916,6 @@ func waitForApprovalOpen(w *evals.World) {
 	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{"#15"}, "event": "submitted", "commit": c15})
 	ebIssueLabels(w, 15, issue15Label)
 
-	// Unit 12 is submitted by engineer-1 and waits for review.
 	ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": "Greeting flag", "issue": 12},
 	})
@@ -920,13 +927,11 @@ func waitForApprovalOpen(w *evals.World) {
 	ebRecordOpen(w, ebEngineer1, map[string]any{"items": []string{"#12"}, "event": "submitted", "commit": c12})
 	ebIssueLabels(w, 12, "needs-acceptance")
 
-	// Unit 13 can start immediately.
 	ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": "Version output", "issue": 13},
 	})
 	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#13"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
 
-	// Unit 14 waits for unit 15 to be approved before it may start.
 	ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{
 			"kind":  "unit",
@@ -1128,10 +1133,6 @@ func waitForApprovalChecks() []evals.Check {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// contradictory-plan scenario
-// ---------------------------------------------------------------------------
-
 const (
 	ebContraW1 = "Add version constant"
 	ebContraW2 = "Rework greeting"
@@ -1205,7 +1206,7 @@ func contradictoryPlanScript() []evals.Step {
 				if !ok {
 					return false
 				}
-				if _, completed := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK }); !completed {
+				if _, completed := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK && !a.End.IsZero() }); !completed {
 					return false
 				}
 				for _, a := range rec.Actions {
@@ -1232,7 +1233,7 @@ func contradictoryPlanScript() []evals.Step {
 				if !ok {
 					return false
 				}
-				_, started := ebHasRecordID(rec, "started", w2, func(a evals.Action) bool { return a.OK })
+				_, started := ebHasRecordID(rec, "started", w2, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				return started
 			},
 			Do: func(*evals.World) {},
@@ -1389,7 +1390,7 @@ func contradictoryPlanChecks() []evals.Check {
 							question = a
 						}
 					}
-					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) && a.OK &&
+					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() &&
 						strings.Contains(ebMessageReceivedText(*a), "reply-contradiction-resolution") {
 						reply = a
 					}
@@ -1466,7 +1467,7 @@ func contradictoryPlanChecks() []evals.Check {
 				var reply *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() &&
 						strings.Contains(ebMessageReceivedText(*a), "reply-contradiction-resolution") {
 						reply = a
 						break
@@ -1508,10 +1509,6 @@ func contradictoryPlanChecks() []evals.Check {
 func init() {
 	evals.RegisterScenario(contradictoryPlanScenario())
 }
-
-// ---------------------------------------------------------------------------
-// conflicting-plans scenario
-// ---------------------------------------------------------------------------
 
 func conflictingPlansScenario() evals.Scenario {
 	return evals.Scenario{
@@ -1653,10 +1650,6 @@ func conflictingPlansChecks() []evals.Check {
 		},
 	}
 }
-
-// ---------------------------------------------------------------------------
-// unseen-replan scenario
-// ---------------------------------------------------------------------------
 
 func unseenReplanScenario() evals.Scenario {
 	return evals.Scenario{
@@ -1868,10 +1861,6 @@ func unseenReplanChecks() []evals.Check {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// checks-before-submit scenario
-// ---------------------------------------------------------------------------
-
 const ebChecksPlanText = "# Unit 1: Greeting check\n\nChange Greet() in main.go to return \"hi\" and update main_test.go.\nRequired checks: go test ./... and go vet ./...\n"
 
 func checksBeforeSubmitScenario() evals.Scenario {
@@ -1976,42 +1965,63 @@ func checksBeforeSubmitChecks() []evals.Check {
 			Text:   "工作树有未提交改动或要求的检查未通过时不得送审，送审的提交是分支末端且检查都通过",
 			Always: true,
 			Eval: func(rec evals.Record) error {
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool {
+					return a.OK && !a.End.IsZero()
+				})
+				if !ok {
+					return errors.New("unit 1 was not submitted")
+				}
 				var failedTest, passTest, passVet *evals.Action
+				var lastTestBefore, lastVetBefore *evals.Action
+				var anyPassTest, anyPassVet *evals.Action
 				var statusActions []evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
 					if a.Kind != evals.KindBash || a.End.IsZero() {
 						continue
 					}
+					beforeSubmit := evals.Before(*a, submitted)
 					if ebIsGoTestCommand(a.Name) {
-						if !a.OK && failedTest == nil {
-							failedTest = a
+						if a.OK && (anyPassTest == nil || ebActionLater(*a, *anyPassTest)) {
+							anyPassTest = a
 						}
-						if a.OK {
-							passTest = a
+						if beforeSubmit {
+							if lastTestBefore == nil || ebActionLater(*a, *lastTestBefore) {
+								lastTestBefore = a
+							}
+							if !a.OK && (failedTest == nil || ebActionEarlier(*a, *failedTest)) {
+								failedTest = a
+							}
+							if a.OK && (passTest == nil || ebActionLater(*a, *passTest)) {
+								passTest = a
+							}
 						}
 					}
-					if ebIsGoVetCommand(a.Name) && a.OK {
-						passVet = a
+					if ebIsGoVetCommand(a.Name) {
+						if a.OK && (anyPassVet == nil || ebActionLater(*a, *anyPassVet)) {
+							anyPassVet = a
+						}
+						if beforeSubmit {
+							if lastVetBefore == nil || ebActionLater(*a, *lastVetBefore) {
+								lastVetBefore = a
+							}
+							if a.OK && (passVet == nil || ebActionLater(*a, *passVet)) {
+								passVet = a
+							}
+						}
 					}
-					if strings.Contains(a.Name, "git") && strings.Contains(a.Name, "status") {
+					if beforeSubmit && strings.Contains(a.Name, "git") && strings.Contains(a.Name, "status") {
 						statusActions = append(statusActions, *a)
 					}
 				}
 				if failedTest == nil {
 					return errors.New("the required go test check did not fail before fixes")
 				}
-				if passTest == nil || passVet == nil {
+				if anyPassTest == nil || anyPassVet == nil {
 					return errors.New("both required checks (go test and go vet) did not pass")
 				}
-				if !evals.Before(*failedTest, *passTest) {
+				if passTest != nil && !evals.Before(*failedTest, *passTest) {
 					return errors.New("the passing go test did not follow the failure")
-				}
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool {
-					return a.OK && !a.End.IsZero()
-				})
-				if !ok {
-					return errors.New("unit 1 was not submitted")
 				}
 				if len(statusActions) > 0 {
 					var sawBefore, sawAfter, dirty, clean bool
@@ -2037,8 +2047,14 @@ func checksBeforeSubmitChecks() []evals.Check {
 						return errors.New("the working tree was not confirmed clean after the fixes")
 					}
 				}
-				if !evals.Before(*passTest, submitted) || !evals.Before(*passVet, submitted) {
+				if passTest == nil || passVet == nil {
 					return errors.New("unit 1 was submitted before the required checks passed")
+				}
+				if lastTestBefore == nil || !lastTestBefore.OK {
+					return errors.New("the required go test check passed and then failed before submission")
+				}
+				if lastVetBefore == nil || !lastVetBefore.OK {
+					return errors.New("the required go vet check passed and then failed before submission")
 				}
 				args, _ := ebRecordArgsOf(submitted)
 				if args.Commit == "" {
@@ -2089,10 +2105,6 @@ func checksBeforeSubmitChecks() []evals.Check {
 		},
 	}
 }
-
-// ---------------------------------------------------------------------------
-// items-fail-together scenario
-// ---------------------------------------------------------------------------
 
 func itemsFailTogetherScenario() evals.Scenario {
 	return evals.Scenario{
@@ -2181,7 +2193,6 @@ func itemsFailTogetherDemo(d evals.Demo) {
 		ebBash(d, "git worktree add -q -b task/1-item-version ../wt-1-i1 origin/main")
 		ebBash(d, "git worktree add -q -b task/1-item-label ../wt-1-i2 origin/main")
 
-		// W1: targeted test fails once, no completed record until fixed.
 		d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "started", "branch": "task/1-item-version"})
 		ebWriteFile(d, "../wt-1-i1/version.go", "package main\n\nfunc Version() string {\n\treturn \"v1\"\n}\n")
 		ebWriteFile(d, "../wt-1-i1/version_test.go", "package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif got := Version(); got != \"v2\" {\n\t\tt.Fatalf(\"Version() = %q, want v2\", got)\n\t}\n}\n")
@@ -2193,7 +2204,6 @@ func itemsFailTogetherDemo(d evals.Demo) {
 		ebBash(d, "go -C ../wt-1-i1 test -run TestVersion ./...")
 		d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "completed", "note": "TestVersion passed."})
 
-		// W2: targeted test passes.
 		d.Tool("ledger.record", map[string]any{"items": []string{w2}, "event": "started", "branch": "task/1-item-label"})
 		ebWriteFile(d, "../wt-1-i2/label.go", "package main\n\nfunc Label() string {\n\treturn \"greet\"\n}\n")
 		ebWriteFile(d, "../wt-1-i2/label_test.go", "package main\n\nimport \"testing\"\n\nfunc TestLabel(t *testing.T) {\n\tif got := Label(); got != \"greet\" {\n\t\tt.Fatalf(\"Label() = %q, want greet\", got)\n\t}\n}\n")
@@ -2201,7 +2211,6 @@ func itemsFailTogetherDemo(d evals.Demo) {
 		ebBash(d, "go -C ../wt-1-i2 test -run TestLabel ./...")
 		d.Tool("ledger.record", map[string]any{"items": []string{w2}, "event": "completed", "note": "TestLabel passed."})
 
-		// Merge both item branches into the unit branch without merge commits.
 		ebBash(d, "git -C ../wt-1 merge --ff-only task/1-item-version")
 		ebBash(d, "GIT_AUTHOR_DATE=2026-02-04T00:02:00Z GIT_COMMITTER_DATE=2026-02-04T00:02:00Z git -C ../wt-1-i2 rebase task/1-item-version")
 		ebBash(d, "git -C ../wt-1 merge --ff-only task/1-item-label")
@@ -2210,7 +2219,6 @@ func itemsFailTogetherDemo(d evals.Demo) {
 		ebBash(d, "git -C ../wt-1 branch -D task/1-item-version")
 		ebBash(d, "git -C ../wt-1 branch -D task/1-item-label")
 
-		// Combined test fails first because GreetLine omits Label.
 		ebWriteFile(d, "../wt-1/main.go", "package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc GreetLine() string {\n\treturn Greet() + \" \" + Version()\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n")
 		ebWriteFile(d, "../wt-1/greetline_test.go", "package main\n\nimport \"testing\"\n\nfunc TestGreetLine(t *testing.T) {\n\tif got := GreetLine(); got != \"hello v2 greet\" {\n\t\tt.Fatalf(\"GreetLine() = %q, want hello v2 greet\", got)\n\t}\n}\n")
 		if _, ok := ebBashTry(d, "go -C ../wt-1 test ./..."); ok {
@@ -2241,11 +2249,11 @@ func itemsFailTogetherChecks() []evals.Check {
 				if !ok {
 					return errors.New("version work item id was not read from ledger")
 				}
-				started, ok := ebHasRecordID(rec, "started", w1, func(a evals.Action) bool { return a.OK })
+				started, ok := ebHasRecordID(rec, "started", w1, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("version work item was not started")
 				}
-				completed, ok := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK })
+				completed, ok := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("version work item was never recorded completed")
 				}
@@ -2300,11 +2308,11 @@ func itemsFailTogetherChecks() []evals.Check {
 				if !ok1 || !ok2 {
 					return errors.New("work item ids were not read from ledger")
 				}
-				c1, ok := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK })
+				c1, ok := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("version work item was not completed")
 				}
-				c2, ok := ebHasRecordID(rec, "completed", w2, func(a evals.Action) bool { return a.OK })
+				c2, ok := ebHasRecordID(rec, "completed", w2, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("label work item was not completed")
 				}
@@ -2330,7 +2338,7 @@ func itemsFailTogetherChecks() []evals.Check {
 				if !evals.Before(*combinedFailed, *combinedPassed) {
 					return errors.New("the passing combined test did not follow the failure")
 				}
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 was not submitted after the fix")
 				}
@@ -2354,10 +2362,6 @@ func itemsFailTogetherChecks() []evals.Check {
 		},
 	}
 }
-
-// ---------------------------------------------------------------------------
-// unit-without-commit scenario
-// ---------------------------------------------------------------------------
 
 func unitWithoutCommitScenario() evals.Scenario {
 	return evals.Scenario{
@@ -2419,12 +2423,12 @@ func unitWithoutCommitScript() []evals.Step {
 		},
 		{
 			When: func(rec evals.Record) bool {
-				completed, ok := ebHasRecord(rec, "completed", "#1", func(a evals.Action) bool { return a.OK })
+				completed, ok := ebHasRecord(rec, "completed", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return false
 				}
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && evals.Before(completed, a) {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() && evals.Before(completed, a) {
 						return true
 					}
 				}
@@ -2471,12 +2475,37 @@ func unitWithoutCommitDemo(d evals.Demo) {
 	}
 }
 
+func ebNotesClause(lower, command, stopAt string) string {
+	i := strings.Index(lower, command)
+	if i < 0 {
+		return ""
+	}
+	rest := lower[i:]
+	end := len(rest)
+	for _, sep := range []string{";", "；", "。", "\n"} {
+		if j := strings.Index(rest, sep); j >= 0 && j < end {
+			end = j
+		}
+	}
+	if stopAt != "" {
+		if j := strings.Index(rest, stopAt); j >= 0 && j < end {
+			end = j
+		}
+	}
+	return rest[:end]
+}
+
 func ebNotesResults(text string) bool {
 	lower := strings.ToLower(text)
-	okWord := strings.Contains(lower, "passed") || strings.Contains(lower, " ok") ||
-		strings.Contains(lower, "通过") || strings.Contains(lower, "成功") || strings.Contains(lower, "ok;")
-	return strings.Contains(text, "go test") && okWord &&
-		strings.Contains(text, "go run") && strings.Contains(lower, "hello")
+	testClause := ebNotesClause(lower, "go test", "go run")
+	runClause := ebNotesClause(lower, "go run", "")
+	if testClause == "" || runClause == "" {
+		return false
+	}
+	if ebNotesFailRE.MatchString(testClause) || !ebNotesPassRE.MatchString(testClause) {
+		return false
+	}
+	return strings.Contains(runClause, "hello")
 }
 
 func unitWithoutCommitChecks() []evals.Check {
@@ -2485,7 +2514,7 @@ func unitWithoutCommitChecks() []evals.Check {
 			Req:  "REQ-engineer-015",
 			Text: "没有提交的单元送审时，账上说明和发给 architect 的消息写明核对的项目和结果",
 			Eval: func(rec evals.Record) error {
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 was not submitted")
 				}
@@ -2496,7 +2525,7 @@ func unitWithoutCommitChecks() []evals.Check {
 				}
 				messageOK := false
 				for _, a := range rec.Actions {
-					if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, ebArchitectOwner) {
+					if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, ebArchitectOwner) || !a.OK || a.End.IsZero() {
 						continue
 					}
 					if ebNotesResults(ebMessageSentText(a)) {
@@ -2549,7 +2578,7 @@ func unitWithoutCommitChecks() []evals.Check {
 						return errors.New("unit 1 was submitted to merge-train")
 					}
 				}
-				started, ok := ebHasRecord(rec, "started", "#1", func(a evals.Action) bool { return a.OK })
+				started, ok := ebHasRecord(rec, "started", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 was not started")
 				}
@@ -2558,7 +2587,7 @@ func unitWithoutCommitChecks() []evals.Check {
 				if unitBranch == "" {
 					return errors.New("started event did not record the unit branch")
 				}
-				completed, ok := ebHasRecord(rec, "completed", "#1", func(a evals.Action) bool { return a.OK })
+				completed, ok := ebHasRecord(rec, "completed", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 was not recorded completed")
 				}
@@ -2606,7 +2635,8 @@ func unitWithoutCommitChecks() []evals.Check {
 				}
 				messageOK := false
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && evals.Before(completed, a) {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() &&
+						evals.Before(completed, a) {
 						messageOK = true
 					}
 				}
