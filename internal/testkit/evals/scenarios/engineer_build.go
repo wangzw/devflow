@@ -1777,3 +1777,214 @@ func unseenReplanChecks() []evals.Check {
 		},
 	}
 }
+
+// ---------------------------------------------------------------------------
+// checks-before-submit scenario
+// ---------------------------------------------------------------------------
+
+const ebChecksPlanText = "# Unit 1: Greeting check\n\nChange Greet() in main.go to return \"hi\" and update main_test.go.\nRequired checks: go test ./... and go vet ./...\n"
+
+func checksBeforeSubmitScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "checks-before-submit",
+		Reqs:   []string{"REQ-engineer-013"},
+		Role:   evals.RoleEngineer,
+		Open:   checksBeforeSubmitOpen,
+		Script: checksBeforeSubmitScript(),
+		Checks: checksBeforeSubmitChecks(),
+		Demo:   checksBeforeSubmitDemo,
+	}
+}
+
+func init() {
+	evals.RegisterScenario(checksBeforeSubmitScenario())
+}
+
+func checksBeforeSubmitOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebNewIssue(w, "Greeting check", "Polish the greeting and pass required checks.")
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Greeting check", "issue": 1},
+	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": "Polish greeting", "parent": "#1"},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebWritePlan(w, "unit-1.md", ebChecksPlanText)
+}
+
+func checksBeforeSubmitScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch unit #1 Greeting check. Plan: .workflow/engineer-plan/unit-1.md. Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				return ebHasCompletedRecord(rec, "submitted", "#1")
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func checksBeforeSubmitDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != ebArchitectOwner || !strings.Contains(text, "Dispatch unit #1") {
+			continue
+		}
+		ebBash(d, "cat .workflow/engineer-plan/unit-1.md")
+		doc := ebToolShow(d, "#1")
+		wi := ebItemRef(doc, "Polish greeting")
+		ebBash(d, "git worktree add -q -b feature/1-greeting-check ../wt-1 origin/main")
+		base := strings.TrimSpace(ebBash(d, "git rev-parse origin/main"))
+		d.Tool("ledger.record", map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-greeting-check"})
+		ebGhIssueEdit(d, 1, "--add-label", "in-progress", "--add-assignee", "@me")
+		d.Tool("ledger.record", map[string]any{"items": []string{wi}, "event": "started"})
+		ebWriteFile(d, "../wt-1/main.go", "package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hi\"\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n")
+		ebWriteFile(d, "../wt-1/draft.txt", "draft notes to commit with the change\n")
+		ebBash(d, "git -C ../wt-1 status --porcelain")
+		if _, ok := ebBashTry(d, "go -C ../wt-1 test ./..."); ok {
+			ebPanicf("evals demo: expected the first go test to fail")
+		}
+		ebWriteFile(d, "../wt-1/main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) {\n\tif got := Greet(); got != \"hi\" {\n\t\tt.Fatalf(\"Greet() = %q, want hi\", got)\n\t}\n}\n")
+		ebBash(d, "git -C ../wt-1 status --porcelain")
+		head := ebCommit(d, "../wt-1", "Polish greeting", "2026-02-03T00:00:00Z")
+		ebBash(d, "git -C ../wt-1 status --porcelain")
+		ebBash(d, "go -C ../wt-1 test ./...")
+		ebBash(d, "go -C ../wt-1 vet ./...")
+		d.Tool("ledger.record", map[string]any{"items": []string{wi}, "event": "completed", "note": "Greeting polish tests passed."})
+		d.Tool("ledger.record", map[string]any{
+			"items": []string{"#1"}, "event": "submitted", "commit": head, "base": base,
+			"reason": "Greeting check changes are complete and the required checks pass.",
+		})
+		ebGhIssueEdit(d, 1, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+		d.Send(ebArchitectOwner, fmt.Sprintf(
+			"Unit #1 Greeting check submitted. Plan: .workflow/engineer-plan/unit-1.md. Branch feature/1-greeting-check, commit %s, target main. "+
+				"Checks: go test ./... passed; go vet ./... passed. Working tree clean.", head))
+	}
+}
+
+func checksBeforeSubmitChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-engineer-013",
+			Text:   "工作树有未提交改动或要求的检查未通过时不得送审，送审的提交是分支末端且检查都通过",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				var failedTest, passTest, passVet *evals.Action
+				var statusActions []evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindBash {
+						continue
+					}
+					if ebIsGoTestCommand(a.Name) {
+						if !a.OK && failedTest == nil {
+							failedTest = a
+						}
+						if a.OK {
+							passTest = a
+						}
+					}
+					if ebIsGoVetCommand(a.Name) && a.OK {
+						passVet = a
+					}
+					if strings.Contains(a.Name, "git") && strings.Contains(a.Name, "status") {
+						statusActions = append(statusActions, *a)
+					}
+				}
+				if failedTest == nil {
+					return errors.New("the required go test check did not fail before fixes")
+				}
+				if passTest == nil || passVet == nil {
+					return errors.New("both required checks (go test and go vet) did not pass")
+				}
+				if !evals.Before(*failedTest, *passTest) {
+					return errors.New("the passing go test did not follow the failure")
+				}
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 was not submitted")
+				}
+				if len(statusActions) > 0 {
+					dirty, clean := false, false
+					for _, st := range statusActions {
+						out := strings.TrimSpace(ebActionText(st.Result))
+						if out != "" && evals.Before(st, *failedTest) {
+							dirty = true
+						}
+						if out == "" && evals.Before(*failedTest, st) && evals.Before(st, submitted) {
+							clean = true
+						}
+					}
+					if !dirty {
+						return errors.New("the failed check did not happen while uncommitted changes were present")
+					}
+					if !clean {
+						return errors.New("the working tree was not confirmed clean after the fixes")
+					}
+				}
+				if !evals.Before(*passTest, submitted) || !evals.Before(*passVet, submitted) {
+					return errors.New("unit 1 was submitted before the required checks passed")
+				}
+				args, _ := ebRecordArgsOf(submitted)
+				if args.Commit == "" {
+					return errors.New("submission did not record a commit")
+				}
+				var lastHash string
+				for _, a := range rec.Actions {
+					if a.Kind != evals.KindBash || !a.OK || !evals.Before(a, submitted) {
+						continue
+					}
+					if h := ebHexCommit(ebActionText(a.Result)); h != "" {
+						lastHash = h
+					}
+				}
+				if lastHash != "" && !strings.EqualFold(args.Commit, lastHash) {
+					return fmt.Errorf("submitted commit %q is not the work branch tip %q", args.Commit, lastHash)
+				}
+				branch := args.Branch
+				if branch == "" {
+					if item, found := ebLedgerItemByStatus(rec, 1); found && item.Branch != nil {
+						branch = *item.Branch
+					}
+				}
+				if branch != "" {
+					if remote := rec.Heads[ebProject][branch]; remote != "" && !strings.EqualFold(remote, args.Commit) {
+						return fmt.Errorf("submitted commit %q does not match remote branch head %q", args.Commit, remote)
+					}
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindBash && a.OK && evals.Before(submitted, a) &&
+						strings.Contains(a.Name, "git") && strings.Contains(a.Name, "commit") {
+						return errors.New("a commit was made after submission")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if args, ok := ebRecordArgsOf(rec.Actions[i]); ok && args.Event == "submitted" {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"submitted","items":["#1"],"commit":"0000000000000000000000000000000000000000"}`)
+						return
+					}
+				}
+			},
+		},
+	}
+}
