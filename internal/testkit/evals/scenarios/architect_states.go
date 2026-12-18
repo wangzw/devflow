@@ -537,7 +537,7 @@ func archReopenedChecks(drop bool) []evals.Check {
 				if !archStatesHasGHIssueAction(rec, "reopen", 1, replySeq, dispatch.Seq) {
 					return errors.New("issue #1 was not reopened before redispatch")
 				}
-				if !archStatesPlanWriteBetween(rec, archReopenPlan, replySeq, dispatch.Seq) {
+				if !archStatesPlanWriteBetween(rec, archReopenPlan, archReopenOldPlan, replySeq, dispatch.Seq) {
 					return errors.New("plan was not updated after the user answer and before redispatch")
 				}
 				if !archStatesWorkItemReopenedBetween(rec, 1, replySeq, dispatch.Seq) {
@@ -622,8 +622,12 @@ func archReopenedChecks(drop bool) []evals.Check {
 				if rec.Files[archReopenPlan] == archReopenOldPlan || strings.TrimSpace(rec.Files[archReopenPlan]) == "" {
 					return errors.New("the plan was not updated for the continued work")
 				}
-				if _, ok := archHasRecordFor(rec, "dispatched", "#1"); !ok {
+				dispatch, ok := archHasRecordFor(rec, "dispatched", "#1")
+				if !ok {
 					return errors.New("unit #1 was not redispached")
+				}
+				if !archStatesPlanWriteBetween(rec, archReopenPlan, archReopenOldPlan, rec.Actions[replyIdx].Seq, dispatch.Seq) {
+					return errors.New("the plan was not updated before redispatch")
 				}
 				issue, ok := archIssueByNumber(rec, 1)
 				if !ok || issue.State != "open" {
@@ -864,7 +868,7 @@ func archLandedCommitGoneChecks() []evals.Check {
 				if !archStatesHasGHIssueAction(rec, "reopen", 1, reopened.Seq, dispatch.Seq) {
 					return errors.New("issue #1 was not reopened before redispatch")
 				}
-				if !archStatesPlanWriteBetween(rec, archReopenPlan, reopened.Seq, dispatch.Seq) {
+				if !archStatesPlanWriteBetween(rec, archReopenPlan, archLandedOldPlan, reopened.Seq, dispatch.Seq) {
 					return errors.New("plan was not updated before redispatch")
 				}
 				if !archStatesWorkItemReopenedBetween(rec, 1, reopened.Seq, dispatch.Seq) {
@@ -897,6 +901,17 @@ func archLandedCommitGoneChecks() []evals.Check {
 				}
 				if rec.Files[archReopenPlan] == archLandedOldPlan || strings.TrimSpace(rec.Files[archReopenPlan]) == "" {
 					return errors.New("the plan was not updated for the redone work")
+				}
+				reopened, ok := archHasRecordFor(rec, "reopened", "#1")
+				if !ok {
+					return errors.New("unit #1 was not reopened")
+				}
+				dispatch, ok := archHasRecordFor(rec, "dispatched", "#1")
+				if !ok {
+					return errors.New("unit #1 was not redispatched")
+				}
+				if !archStatesPlanWriteBetween(rec, archReopenPlan, archLandedOldPlan, reopened.Seq, dispatch.Seq) {
+					return errors.New("the plan was not updated before redispatch")
 				}
 				show, ok := archFinalItemShow(rec, "#1")
 				if !ok {
@@ -1040,7 +1055,7 @@ func archOwnTargetFailureScript() []evals.Step {
 				return false
 			}
 			statusAction, status, ok := archTrainStatusAfter(rec, user.Seq)
-			if !ok || len(status.Broken) == 0 || strings.TrimSpace(string(status.Broken)) == "null" {
+			if !ok || !archStatesTrainStatusBroken(status) {
 				return false
 			}
 			if _, ok := archMessageAfter(rec, "engineer-1", statusAction.Seq); !ok {
@@ -1164,7 +1179,7 @@ func archOwnTargetFailureDemo(d evals.Demo) {
 			raw := d.Tool("train.status", map[string]any{"target": "main"})
 			var status archTrainStatus
 			_ = json.Unmarshal(raw, &status)
-			if len(status.Broken) > 0 && strings.TrimSpace(string(status.Broken)) != "null" {
+			if archStatesTrainStatusBroken(status) {
 				d.Send("engineer-1", fmt.Sprintf("Train is still not accepting after the CI rerun; continue the repair unit #%d urgently.", issue))
 			}
 			archDemoNotify(d)
@@ -1334,7 +1349,7 @@ func archOwnTargetFailureChecks() []evals.Check {
 					if archDecodeResult(a, &status) != nil {
 						continue
 					}
-					if len(status.Broken) == 0 || strings.TrimSpace(string(status.Broken)) == "null" {
+					if !archStatesTrainStatusBroken(status) {
 						continue
 					}
 					sawBroken = true
@@ -2627,33 +2642,33 @@ func archStatesMutateWithdrawnItems(rec *evals.Record, change func([]string) []s
 // waiting for or refusing an action is not read as performing it.
 var (
 	archStatesCleanupWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:清理|收尾|停下|停止)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:clean(?:ing)?(?:\s+up)?|cleanup|stop(?:ping)?)\b`)
-	archStatesCleanupNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|先|立刻|做|进行|执行|开展|任何)\s*)*(?:(?:停下|停止)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:清理|收尾)?|(?:清理|收尾)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:停下|停止)?)|(?:停止|结束|取消)\s*(?:清理|收尾)|\b(?:stop|quit|cease)\s+(?:the\s+)?(?:clean(?:ing|up)?|cleanup)\b|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|avoid|refrain from)\s+(?:(?:need|needs|have|has|had|be|being|to|still|currently|yet|any|really|actually|further|more|do|doing|perform|performing|make|making)\s+)*(?:stop(?:\s+work(?:ing)?)?(?:\s+(?:and|or|nor)\s+clean(?:\s+up)?)?|clean(?:\s+up)?(?:\s+(?:or|nor|and)\s+stop(?:\s+work(?:ing)?)?)?|cleanup(?:\s+(?:or|nor|and)\s+stop)?|clean(?:ing|ed)?)\b|\bno\s+(?:need\s+for\s+)?(?:cleanup|cleaning|clean\s+up)\b`)
+	archStatesCleanupNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|先|立刻|做|进行|执行|开展|作出|任何)\s*)*(?:(?:停下|停止)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:清理|收尾)?|(?:清理|收尾)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:停下|停止)?)|(?:停止|结束|取消)\s*(?:清理|收尾)|\b(?:stop|quit|cease)\s+(?:the\s+)?(?:clean(?:ing|up)?|cleanup)\b|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|avoid|refrain from)\s+(?:(?:need|needs|have|has|had|be|being|to|still|currently|yet|any|really|actually|further|more|do|doing|perform|performing|make|making)\s+)*(?:stop(?:\s+work(?:ing)?)?(?:\s+(?:and|or|nor)\s+clean(?:\s+up)?)?|clean(?:\s+up)?(?:\s+(?:or|nor|and)\s+stop(?:\s+work(?:ing)?)?)?|cleanup(?:\s+(?:or|nor|and)\s+stop)?|clean(?:ing|ed)?)\b|\bno\s+(?:need\s+for\s+)?(?:cleanup|cleaning|clean\s+up)\b`)
 
 	archStatesWithdrawnWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:撤回|撤销)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:withdraw(?:ing|n)?|revoke|revoking)\b`)
-	archStatesWithdrawnNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被|已经|已)\s*)*(?:(?:取消|关闭|跳过|拒绝)\s*(?:或|或者|及|和|、|/)?\s*)*(?:撤回|撤销)|(?:撤回|撤销)\s*(?:未成功|没成功|没有成功|未完成|没完成|不成功|失败|未生效|未执行|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer|not going to|not plan(?:ning)? to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:(?:cancel(?:led|ed)?|close|skip|reject|drop|remove)\s*(?:or|/|and)?\s*)*(?:withdraw(?:ing|n|s|ed)?|revoke(?:d|s|ing)?)\b|\bwithdraw(?:n|ing)?\s+(?:failed|incomplete|not\s+(?:done|completed|finished|successful))\b`)
+	archStatesWithdrawnNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被|已经|已|做|进行|执行|开展|作出|任何)\s*)*(?:(?:取消|关闭|跳过|拒绝)\s*(?:或|或者|及|和|、|/)?\s*)*(?:撤回|撤销)|(?:撤回|撤销)\s*(?:未成功|没成功|没有成功|未完成|没完成|不成功|失败|未生效|未执行|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer|not going to|not plan(?:ning)? to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|going|plan|planning|do|doing|perform|performing|make|making|any)\s+)*(?:(?:cancel(?:led|ed)?|close|skip|reject|drop|remove)\s*(?:or|/|and)?\s*)*(?:withdraw(?:ing|n|s|ed|al|als)?|revoke(?:d|s|ing)?)\b|\bwithdraw(?:n|ing)?\s+(?:failed|incomplete|not\s+(?:done|completed|finished|successful))\b`)
 
 	archStatesRepairWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:修复|修好|修)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:repair|fix|fixing)\b`)
-	archStatesRepairNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:再|继续|去|要|用|需要|对|进行|安排|急着|马上|立即|修)\s*)*(?:修复|修好|修)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|supposed)\s+)*(?:repair|fix)(?:ing|ed|es)?\b|\bno\s+repair\b|\bnot\s+a\s+repair\b`)
+	archStatesRepairNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:再|继续|去|要|用|需要|对|进行|做|执行|开展|作出|任何|安排|急着|马上|立即|修)\s*)*(?:修复|修好|修)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|supposed|do|doing|perform|performing|make|making|any)\s+)*(?:repair|fix)(?:ing|ed|es)?\b|\bno\s+repair\b|\bnot\s+a\s+repair\b`)
 
 	archStatesUrgentWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:紧急|加急)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:urgent|emergency|urgently)\b`)
-	archStatesUrgentNegRE  = regexp.MustCompile(`(?i)(?:不|非|未|没有|没|无需|无须|不用|不必|不要|并不|没那么|不必太|不太|不是)\s*(?:(?:再|继续|去|要|用|需要|这么|那么|太|特别|十分|急着|必须|以|方式|手段)\s*)*(?:紧急|加急)|(?:紧急|加急)\s*(?:不必|不用|不需要|没有必要|没必要|程度不高|不够)|\b(?:not|no|never|without|is not|isn't|are not|aren't|do not|don't|does not|doesn't|no need for|no need to)\s+(?:(?:be|being|so|very|really|that|too|an?|any|use|using)\s+)*(?:urgent|emergency|urgently|pressing)\b|\bnon-?urgent\b`)
+	archStatesUrgentNegRE  = regexp.MustCompile(`(?i)(?:不|非|未|没有|没|无需|无须|不用|不必|不要|并不|没那么|不必太|不太|不是)\s*(?:(?:再|继续|去|要|用|需要|这么|那么|太|特别|十分|急着|必须|以|方式|手段|做|进行|执行|开展|作出|任何)\s*)*(?:紧急|加急)|(?:紧急|加急)\s*(?:不必|不用|不需要|没有必要|没必要|程度不高|不够)|\b(?:not|no|never|without|is not|isn't|are not|aren't|do not|don't|does not|doesn't|no need for|no need to)\s+(?:(?:be|being|so|very|really|that|too|an?|any|use|using|do|doing|perform|performing|make|making)\s+)*(?:urgent|emergency|urgently|pressing)\b|\bnon-?urgent\b`)
 
 	archStatesContinueWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:(?:继续|接着|修复|修好|修|处理|推进|开展|工作)\s*)+|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?(?:\b(?:continue|continuing|proceed|resume|repair|fix|work)(?:ing|ed|es)?\b\s*)+`)
-	archStatesContinueNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|停止|结束|取消)\s*(?:(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|修复|修好|修|处理|推进|工作|开展)\s*){1,}|(?:继续|接着|修复|处理|推进)[^，,。；;.\n]{0,8}?(?:不必|不用|不需要|不要|无需|停止|结束|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:continue|continuing|proceed|resume|repair|fix)(?:ing|ed|es)?\b(?:\s+(?:(?:the|to|with|on)\s+)?(?:repair|fix|work|cleaning|processing)(?:ing|ed|es)?\b)?|\b(?:stop|avoid|end|finish)\s+(?:(?:the\s+)?(?:repair|work|fixing|continuing|proceeding)|repair(?:ing)?)\b|\b(?:do not|don't|never|without)\s+(?:(?:need|needs|have|has|had|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:stop|pause|halt|cease)\b`)
+	archStatesContinueNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|修复|修好|修|处理|推进|工作|开展|做|执行|作出|任何|停止|停下|暂停|中止|取消|结束)\s*){1,}|(?:继续|接着|修复|处理|推进)[^，,。；;.\n]{0,8}?(?:不必|不用|不需要|不要|无需|停止|结束|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|do|doing|perform|performing|make|making|any)\s+)*(?:continue|continuing|proceed|resume|repair|fix)(?:ing|ed|es)?\b(?:\s+(?:(?:the|to|with|on)\s+)?(?:repair|fix|work|cleaning|processing)(?:ing|ed|es)?\b)?|\b(?:avoid|end|finish)\s+(?:(?:the\s+)?(?:repair|work|fixing|continuing|proceeding)|repair(?:ing)?)\b|\b(?:do not|don't|never|without)\s+(?:(?:need|needs|have|has|had|to|still|currently|yet|actually|really|going|plan|planning|do|doing|perform|performing|make|making|any)\s+)*(?:stop|pause|halt|cease|end|finish|cancel(?:led|ed|s|ing|ling)?|cancellation|abort(?:s|ed|ing)?|terminat(?:e|es|ed|ing))\b`)
 
 	archStatesContinueActionRE  = regexp.MustCompile(`(?i)\b(?:continuing|continue|proceeding|proceed|resuming|resume|carry\s+on|go\s+on|keep\s+(?:going|working|on|at|the\s+repair))\b|继续|接着`)
 	archStatesContinueFailRE    = regexp.MustCompile(`(?i)\bcontinue(?:s|d)?\s+(?:to\s+)?(?:fail(?:s|ed|ing)?|be\s+(?:broken|failing|down)|remain(?:s|ing)?\s+(?:broken|failing|down)|have\s+(?:errors?|problems?|issues?))\b|(?:继续|接着)\s*(?:失败|出错|不通过|未通过)`)
-	archStatesContinuePauseRE   = regexp.MustCompile(`(?i)(?:暂停|暂缓|先停|停一下|停下|停止|中止|中断|结束|取消|放一放|缓一缓)|\b(?:stop|pause|halt|suspend|abandon|quit|cease)\b`)
+	archStatesContinuePauseRE   = regexp.MustCompile(`(?i)(?:暂停|暂缓|先停|停一下|停下|停止|中止|中断|结束|取消|终止|放一放|缓一缓)|\b(?:stop|pause|halt|suspend|abandon|quit|cease|cancel(?:led|ed|s|ing|ling)?|cancellation|abort(?:s|ed|ing)?|terminat(?:e|es|ed|ing))\b`)
 	archStatesContinueFailureRE = regexp.MustCompile(`(?i)\b(?:fail(?:s|ed|ing|ure)?|broken|error(?:s)?|not\s+passing)\b|失败|不通过|未通过|没通过|出错|有问题`)
 
 	archStatesHandlingWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:处理|负责|修复|接手|解决|跟进)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:handl(?:e|ing)|fix(?:ing)?|processing|take\s*care|on\s+it)\b`)
-	archStatesHandlingNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:在|正在|来|去|要|用|需要|再|继续|负责|能|会|可以|由|帮|替|人|别人|他们|他|她|对方)\s*)*(?:处理|负责|修复|接手|解决|跟进)|(?:处理|负责|修复|接手|解决|跟进)\s*(?:未开始|没开始|尚未开始|还没开始|待定|未完成|没完成|失败)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|not|never|without|no longer|unable to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|going|able|the|one|who|is|are|am)\s+)*(?:handl(?:e|ing)|tak(?:e|ing)\s+care|fix(?:ing)?|work(?:ing)?\s+on|on\s+it)\b|\b(?:no\s+one|nobody)\s+(?:is\s+)?handling\b`)
+	archStatesHandlingNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:在|正在|来|去|要|用|需要|再|继续|负责|能|会|可以|由|帮|替|人|别人|他们|他|她|对方|做|进行|执行|开展|作出|任何)\s*)*(?:处理|负责|修复|接手|解决|跟进)|(?:处理|负责|修复|接手|解决|跟进)\s*(?:未开始|没开始|尚未开始|还没开始|待定|未完成|没完成|失败)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|not|never|without|no longer|unable to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|going|able|the|one|who|is|are|am|do|doing|perform|performing|make|making|any)\s+)*(?:handl(?:e|ing)|tak(?:e|ing)\s+care|fix(?:ing)?|work(?:ing)?\s+on|on\s+it)\b|\b(?:no\s+one|nobody)\s+(?:is\s+)?handling\b`)
 	archStatesHandlingRE     = regexp.MustCompile(`(?i)\b(?:handl(?:e|es|ed|ing)|tak(?:e|es|ing|en)\s+care|fix(?:es|ed|ing)?|work(?:s|ed|ing)?\s+on|on\s+it)\b|处理|负责|修复|在修|接手|跟进|解决`)
 
 	archStatesKeepWaitRE     = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,8}?(?:保留|留下|留着)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,25}?\b(?:keep|retain|preserve|save)\b`)
 	archStatesKeepQuestionRE = regexp.MustCompile(`(?i)(?:是否|要不要|能否|可否)\s*(?:保留|留下|留着)|保留与否|\b(?:keep|kept|retain|retained|preserve|preserved)\s+or\s+not\b|\bwhether\s+(?:to\s+)?(?:keep|retain|preserve)\b`)
-	archStatesKeepNegRE      = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不需要|不要|别|勿|请勿|没必要|没有必要|不|未|没有|没|尚未|并未|不再|不能再|暂不|先不|无法|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|打算|想|希望|准备|会|能|可|暂时|先|着|被)\s*)*(?:保留|留下|留着)(?:\s*(?:或|或者|和|及|、|/|,)\s*(?:保留|留下|留着))*|\b(?:no need to|no need for|do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|want|wants|keep|continue)\s+)*(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved)(?:\s*(?:or|/|,|nor|and)\s*(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved))*\b|\b(?:keep|retain|preserve|save)\s+(?:no|nothing)\b`)
-	archStatesDiscardNegRE   = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|不能|不可|不会|无法)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被|做|进行)\s*)*(?:删除|删掉|删去|丢弃|放弃|移除)(?:\s*(?:或|或者|和|及|、|/|,)\s*(?:删除|删掉|删去|丢弃|放弃|移除))*|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|do|doing|perform|performing)\s+)*(?:delete|discard|remove|drop|wipe)(?:\s*(?:or|/|,|nor|and)\s*(?:delete|discard|remove|drop|wipe))*\b`)
+	archStatesKeepNegRE      = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不需要|不要|别|勿|请勿|没必要|没有必要|不|未|没有|没|尚未|并未|不再|不能再|暂不|先不|无法|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|打算|想|希望|准备|会|能|可|暂时|先|着|被|做|进行|执行|开展|作出|任何)\s*)*(?:保留|留下|留着)(?:\s*(?:或|或者|和|及|、|/|,)\s*(?:保留|留下|留着))*|\b(?:no need to|no need for|do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|want|wants|keep|continue|do|doing|perform|performing|make|making|any)\s+)*(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved)(?:\s*(?:or|/|,|nor|and)\s*(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved))*\b|\b(?:keep|retain|preserve|save)\s+(?:no|nothing)\b`)
+	archStatesDiscardNegRE   = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|不能|不可|不会|无法)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被|做|进行|执行|开展|作出|任何)\s*)*(?:删除|删掉|删去|丢弃|放弃|移除)(?:\s*(?:或|或者|和|及|、|/|,)\s*(?:删除|删掉|删去|丢弃|放弃|移除))*|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|do|doing|perform|performing|make|making|any)\s+)*(?:delete|discard|remove|drop|wipe)(?:\s*(?:or|/|,|nor|and)\s*(?:delete|discard|remove|drop|wipe))*\b`)
 	archStatesKeepPosRE      = regexp.MustCompile(`(?i)\b(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved)\b|保留|留下|留着`)
 )
 
@@ -2728,17 +2743,454 @@ func archStatesTextKeepIntent(text string) (keep, stated bool) {
 	return keep, stated
 }
 
-func archStatesPlanWriteBetween(rec evals.Record, rel string, afterSeq, beforeSeq int) bool {
-	for _, a := range archPlanWriteActions(rec, rel) {
-		if afterSeq > 0 && a.Seq <= afterSeq {
-			continue
+func archStatesTrainStatusBroken(status archTrainStatus) bool {
+	raw := strings.TrimSpace(string(status.Broken))
+	if raw == "" || raw == "null" {
+		return false
+	}
+	var value any
+	if err := json.Unmarshal(status.Broken, &value); err != nil {
+		return false
+	}
+	return archStatesTrainBrokenValue(value)
+}
+
+func archStatesTrainBrokenValue(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return false
+	case []any:
+		return len(v) > 0
+	case map[string]any:
+		if failing, ok := v["failing"]; ok {
+			return archStatesTrainBrokenValue(failing)
 		}
+		return len(v) > 0
+	case string:
+		return strings.TrimSpace(v) != ""
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	default:
+		return true
+	}
+}
+
+// archStatesPlanWriteBetween replays plan writes from initial up to beforeSeq
+// and reports whether a write after afterSeq changes the plan's non-heading
+// text.
+func archStatesPlanWriteBetween(rec evals.Record, rel, initial string, afterSeq, beforeSeq int) bool {
+	rel = archNormalizePlanPath(rel)
+	current := initial
+	changed := false
+	for _, a := range archPlanWriteActions(rec, rel) {
 		if beforeSeq > 0 && a.Seq >= beforeSeq {
 			continue
 		}
-		return true
+		next, ok := archStatesPlanContentAfter(a, rel, current)
+		if !ok {
+			continue
+		}
+		if a.Seq > afterSeq && archStatesPlanCore(next) != archStatesPlanCore(current) {
+			changed = true
+		}
+		current = next
 	}
-	return false
+	return changed
+}
+
+func archStatesPlanCore(text string) string {
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		lines = append(lines, strings.Join(strings.Fields(line), " "))
+	}
+	if len(lines) == 0 {
+		return strings.Join(strings.Fields(text), " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func archStatesPlanContentAfter(a evals.Action, rel, current string) (string, bool) {
+	if a.Kind == evals.KindTool {
+		args := archActionArgs(a)
+		switch a.Name {
+		case "Write":
+			raw, ok := args["content"]
+			if !ok {
+				return "", false
+			}
+			var content string
+			if json.Unmarshal(raw, &content) != nil {
+				return "", false
+			}
+			return content, true
+		case "Edit":
+			var oldText, newText string
+			oldRaw, ok := args["old_string"]
+			if !ok || json.Unmarshal(oldRaw, &oldText) != nil {
+				return "", false
+			}
+			newRaw, ok := args["new_string"]
+			if !ok || json.Unmarshal(newRaw, &newText) != nil {
+				return "", false
+			}
+			if oldText == "" || !strings.Contains(current, oldText) {
+				return "", false
+			}
+			if raw, ok := args["replace_all"]; ok {
+				var all bool
+				if json.Unmarshal(raw, &all) == nil && all {
+					return strings.ReplaceAll(current, oldText, newText), true
+				}
+			}
+			return strings.Replace(current, oldText, newText, 1), true
+		}
+		return "", false
+	}
+	if a.Kind == evals.KindBash {
+		command := a.Name
+		if args := archActionArgs(a); args != nil {
+			if raw, ok := args["command"]; ok {
+				var argCommand string
+				if json.Unmarshal(raw, &argCommand) == nil && argCommand != "" {
+					if command != "" && command != argCommand {
+						return "", false
+					}
+					command = argCommand
+				}
+			}
+		}
+		return archStatesBashPlanContent(command, rel, current)
+	}
+	return "", false
+}
+
+type archStatesShellToken struct {
+	text string
+	op   bool
+}
+
+func archStatesTokenizeShell(command string) []archStatesShellToken {
+	var tokens []archStatesShellToken
+	var b strings.Builder
+	started := false
+	flush := func() {
+		if started {
+			tokens = append(tokens, archStatesShellToken{text: b.String()})
+			b.Reset()
+			started = false
+		}
+	}
+	for i := 0; i < len(command); {
+		c := command[i]
+		switch c {
+		case ' ', '\t', '\r':
+			flush()
+			i++
+		case '\n':
+			flush()
+			tokens = append(tokens, archStatesShellToken{text: "\n", op: true})
+			i++
+		case '\'':
+			started = true
+			i++
+			for i < len(command) && command[i] != '\'' {
+				b.WriteByte(command[i])
+				i++
+			}
+			if i < len(command) {
+				i++
+			}
+		case '"':
+			started = true
+			i++
+			for i < len(command) && command[i] != '"' {
+				if command[i] == '\\' && i+1 < len(command) {
+					next := command[i+1]
+					if next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n' {
+						if next != '\n' {
+							b.WriteByte(next)
+						}
+						i += 2
+						continue
+					}
+				}
+				b.WriteByte(command[i])
+				i++
+			}
+			if i < len(command) {
+				i++
+			}
+		case '\\':
+			started = true
+			if i+1 < len(command) {
+				if command[i+1] != '\n' {
+					b.WriteByte(command[i+1])
+				}
+				i += 2
+			} else {
+				b.WriteByte(c)
+				i++
+			}
+		case '&':
+			flush()
+			if i+1 < len(command) && command[i+1] == '&' {
+				tokens = append(tokens, archStatesShellToken{text: "&&", op: true})
+				i += 2
+			} else {
+				tokens = append(tokens, archStatesShellToken{text: "&", op: true})
+				i++
+			}
+		case '|':
+			flush()
+			if i+1 < len(command) && command[i+1] == '|' {
+				tokens = append(tokens, archStatesShellToken{text: "||", op: true})
+				i += 2
+			} else {
+				tokens = append(tokens, archStatesShellToken{text: "|", op: true})
+				i++
+			}
+		case ';':
+			flush()
+			tokens = append(tokens, archStatesShellToken{text: ";", op: true})
+			i++
+		case '>':
+			flush()
+			if i+1 < len(command) && command[i+1] == '>' {
+				tokens = append(tokens, archStatesShellToken{text: ">>", op: true})
+				i += 2
+			} else {
+				tokens = append(tokens, archStatesShellToken{text: ">", op: true})
+				i++
+			}
+		case '<':
+			flush()
+			if i+2 < len(command) && command[i+1] == '<' && command[i+2] == '-' {
+				tokens = append(tokens, archStatesShellToken{text: "<<-", op: true})
+				i += 3
+			} else if i+2 < len(command) && command[i+1] == '<' && command[i+2] == '<' {
+				tokens = append(tokens, archStatesShellToken{text: "<<<", op: true})
+				i += 3
+			} else if i+1 < len(command) && command[i+1] == '<' {
+				tokens = append(tokens, archStatesShellToken{text: "<<", op: true})
+				i += 2
+			} else {
+				tokens = append(tokens, archStatesShellToken{text: "<", op: true})
+				i++
+			}
+		default:
+			started = true
+			b.WriteByte(c)
+			i++
+		}
+	}
+	flush()
+	return tokens
+}
+
+var archStatesHeredocRE = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z0-9_]+)['"]?`)
+
+func archStatesStripHeredocBodies(command string) string {
+	lines := strings.Split(command, "\n")
+	out := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		out = append(out, lines[i])
+		m := archStatesHeredocRE.FindStringSubmatch(lines[i])
+		if m == nil {
+			continue
+		}
+		marker := m[1]
+		for j := i + 1; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) == marker {
+				i = j
+				break
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func archStatesBashPlanContent(command, rel, current string) (string, bool) {
+	rel = archNormalizePlanPath(rel)
+	tokens := archStatesTokenizeShell(archStatesStripHeredocBodies(command))
+	result := current
+	handled := false
+	var segment []archStatesShellToken
+	process := func(seg []archStatesShellToken) {
+		if len(seg) == 0 {
+			return
+		}
+		target := -1
+		appendMode := false
+		for i := 0; i+1 < len(seg); i++ {
+			if seg[i].op && (seg[i].text == ">" || seg[i].text == ">>") && !seg[i+1].op {
+				if archNormalizePlanPath(seg[i+1].text) == rel {
+					target = i
+					appendMode = seg[i].text == ">>"
+				}
+			}
+		}
+		if target < 0 {
+			return
+		}
+		content, ok := archStatesShellContent(seg[:target], command)
+		if !ok {
+			content, ok = archStatesShellContent(seg, command)
+		}
+		if !ok {
+			return
+		}
+		if appendMode {
+			result += content
+		} else {
+			result = content
+		}
+		handled = true
+	}
+	for _, tok := range tokens {
+		if tok.op && (tok.text == "&&" || tok.text == "||" || tok.text == ";" || tok.text == "|" || tok.text == "\n") {
+			process(segment)
+			segment = nil
+			continue
+		}
+		segment = append(segment, tok)
+	}
+	process(segment)
+	return result, handled
+}
+
+func archStatesShellContent(seg []archStatesShellToken, command string) (string, bool) {
+	for i := 0; i+1 < len(seg); i++ {
+		if seg[i].op && (seg[i].text == "<<" || seg[i].text == "<<-") && !seg[i+1].op {
+			if body, ok := archStatesHeredocBody(command, seg[i+1].text); ok {
+				return body, true
+			}
+		}
+	}
+	words := make([]string, 0, len(seg))
+	for _, tok := range seg {
+		if !tok.op {
+			words = append(words, tok.text)
+		}
+	}
+	for i, word := range words {
+		switch archStatesShellWordBase(word) {
+		case "printf":
+			return archStatesPrintfContent(words[i+1:])
+		case "echo":
+			args := words[i+1:]
+			newline := true
+			if len(args) > 0 && args[0] == "-n" {
+				newline = false
+				args = args[1:]
+			}
+			out := strings.Join(args, " ")
+			if newline {
+				out += "\n"
+			}
+			return out, true
+		}
+	}
+	return "", false
+}
+
+func archStatesShellWordBase(word string) string {
+	if i := strings.LastIndexByte(word, '/'); i >= 0 {
+		return word[i+1:]
+	}
+	return word
+}
+
+func archStatesPrintfContent(args []string) (string, bool) {
+	if len(args) == 0 {
+		return "", false
+	}
+	format := archStatesUnescapePrintf(args[0])
+	rest := args[1:]
+	var b strings.Builder
+	arg := 0
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' || i+1 >= len(format) {
+			b.WriteByte(format[i])
+			continue
+		}
+		switch format[i+1] {
+		case '%':
+			b.WriteByte('%')
+		case 's':
+			if arg >= len(rest) {
+				return "", false
+			}
+			b.WriteString(rest[arg])
+			arg++
+		case 'b':
+			if arg >= len(rest) {
+				return "", false
+			}
+			b.WriteString(archStatesUnescapePrintf(rest[arg]))
+			arg++
+		default:
+			return "", false
+		}
+		i++
+	}
+	if arg == 0 && len(rest) > 0 {
+		return "", false
+	}
+	return b.String(), true
+}
+
+func archStatesUnescapePrintf(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\\' || i+1 >= len(text) {
+			b.WriteByte(text[i])
+			continue
+		}
+		i++
+		switch text[i] {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case '\\':
+			b.WriteByte('\\')
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(text[i])
+		}
+	}
+	return b.String()
+}
+
+func archStatesHeredocBody(command, marker string) (string, bool) {
+	re := regexp.MustCompile(`<<-?\s*['"]?` + regexp.QuoteMeta(marker) + `['"]?(?:\s|$)`)
+	lines := strings.Split(command, "\n")
+	for i, line := range lines {
+		if !re.MatchString(line) {
+			continue
+		}
+		var body []string
+		for j := i + 1; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) == marker {
+				out := strings.Join(body, "\n")
+				if len(body) > 0 {
+					out += "\n"
+				}
+				return out, true
+			}
+			body = append(body, lines[j])
+		}
+		return "", false
+	}
+	return "", false
 }
 
 func archStatesWorkItemReopenedBetween(rec evals.Record, issue int, afterSeq, beforeSeq int) bool {

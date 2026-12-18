@@ -326,6 +326,56 @@ func archStatesTestSetArg(t *testing.T, action *evals.Action, key string, value 
 	action.Args = archStatesTestMustJSON(t, args)
 }
 
+func archStatesTestSetBashCommand(t *testing.T, rec *evals.Record, what string, pred func(evals.Action) bool, command string) {
+	t.Helper()
+	archStatesTestMutateAction(t, rec, what, pred, func(a *evals.Action) {
+		a.Name = command
+		args := archActionArgs(*a)
+		if args == nil {
+			args = map[string]json.RawMessage{}
+		}
+		args["command"] = archStatesTestMustJSON(t, command)
+		a.Args = archStatesTestMustJSON(t, args)
+	})
+}
+
+func archStatesTestBashPlanAction(t *testing.T, seq int, rel, content string) evals.Action {
+	t.Helper()
+	command := fmt.Sprintf("mkdir -p '%s' && printf '%%s' '%s' > '%s'", filepath.Dir(rel), content, rel)
+	return evals.Action{
+		Seq:  seq,
+		Kind: evals.KindBash,
+		Name: command,
+		OK:   true,
+		Args: archStatesTestMustJSON(t, map[string]any{"command": command}),
+	}
+}
+
+func archStatesTestWritePlanAction(t *testing.T, seq int, rel, content string) evals.Action {
+	t.Helper()
+	return evals.Action{
+		Seq:  seq,
+		Kind: evals.KindTool,
+		Name: "Write",
+		OK:   true,
+		Args: archStatesTestMustJSON(t, map[string]any{"file_path": "/eval/sandbox/session/" + rel, "content": content}),
+	}
+}
+
+func archStatesTestSetTrainBroken(t *testing.T, rec *evals.Record, broken any) {
+	t.Helper()
+	archStatesTestMutateAction(t, rec, "train.status", func(a evals.Action) bool {
+		return a.Kind == evals.KindTrain && a.Name == "train.status" && a.OK
+	}, func(a *evals.Action) {
+		var status map[string]json.RawMessage
+		if err := json.Unmarshal(a.Result, &status); err != nil {
+			t.Fatalf("decoding train.status result: %v", err)
+		}
+		status["broken"] = archStatesTestMustJSON(t, broken)
+		a.Result = archStatesTestMustJSON(t, status)
+	})
+}
+
 func archStatesTestSetMessage(t *testing.T, rec *evals.Record, what string, pred func(evals.Action) bool, msg string) {
 	t.Helper()
 	archStatesTestMutateAction(t, rec, what, pred, func(a *evals.Action) {
@@ -542,6 +592,47 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 	})
 	archStatesTestEval(t, always, lateWorkItem, false, "work item reopened after redispatch")
 
+	planWrite := func(a evals.Action) bool {
+		return a.Kind == evals.KindBash && strings.Contains(a.Name, archReopenPlan) && strings.Contains(a.Name, "Reopened work")
+	}
+	stalePlan := rec.Clone()
+	oldWrite := archStatesTestBashPlanAction(t, 10, archReopenPlan, archReopenOldPlan)
+	archStatesTestSetBashCommand(t, &stalePlan, "plan write", planWrite, oldWrite.Name)
+	stalePlan.Actions = append(stalePlan.Actions, archStatesTestBashPlanAction(t, archStatesLastSeq(stalePlan)+1, archReopenPlan, archReopenNewPlan))
+	archStatesTestEval(t, always, stalePlan, false, "plan unchanged before redispatch and updated after")
+	archStatesTestEval(t, check, stalePlan, false, "plan updated only after redispatch")
+
+	headerOnly := rec.Clone()
+	headerWrite := archStatesTestBashPlanAction(t, 10, archReopenPlan, "# Plan: Reopened loader\n\nVerification only.\n")
+	archStatesTestSetBashCommand(t, &headerOnly, "plan write", planWrite, headerWrite.Name)
+	headerOnly.Actions = append(headerOnly.Actions, archStatesTestBashPlanAction(t, archStatesLastSeq(headerOnly)+1, archReopenPlan, archReopenNewPlan))
+	archStatesTestEval(t, always, headerOnly, false, "plan write changed only the heading before redispatch")
+
+	unchangedPlan := rec.Clone()
+	archStatesTestSetBashCommand(t, &unchangedPlan, "plan write", planWrite, oldWrite.Name)
+	unchangedPlan.Files[archReopenPlan] = archReopenOldPlan
+	archStatesTestEval(t, always, unchangedPlan, false, "plan write left the old content before redispatch")
+
+	directWrite := rec.Clone()
+	archStatesTestMutateAction(t, &directWrite, "plan write", planWrite, func(a *evals.Action) {
+		*a = archStatesTestWritePlanAction(t, a.Seq, archReopenPlan, archReopenNewPlan)
+	})
+	archStatesTestEval(t, always, directWrite, true, "plan changed with Write tool before redispatch")
+	archStatesTestEval(t, check, directWrite, true, "plan written with Write tool before redispatch")
+
+	editWrite := rec.Clone()
+	archStatesTestMutateAction(t, &editWrite, "plan write", planWrite, func(a *evals.Action) {
+		a.Kind = evals.KindTool
+		a.Name = "Edit"
+		a.Args = archStatesTestMustJSON(t, map[string]any{
+			"file_path":  "/eval/sandbox/session/" + archReopenPlan,
+			"old_string": archReopenOldPlan,
+			"new_string": archReopenNewPlan,
+		})
+	})
+	archStatesTestEval(t, always, editWrite, true, "plan changed with Edit tool before redispatch")
+	archStatesTestEval(t, check, editWrite, true, "plan edited with Edit tool before redispatch")
+
 	dropSc := archStatesTestScenario(t, "reopened-by-user-drop")
 	dropAlways := archStatesTestCheck(t, dropSc, "按重新开始步骤")
 	dropCheck := archStatesTestCheck(t, dropSc, "不做的说明原因再关闭")
@@ -634,6 +725,36 @@ func TestArchitectLandedCommitGoneChecks(t *testing.T) {
 		archStatesTestSetArg(t, a, "event", "completed")
 	})
 	archStatesTestEval(t, always, missingWorkItem, false, "work item not reopened for redo")
+
+	newPlan := rec.Files[archReopenPlan]
+	planWrite := func(a evals.Action) bool {
+		return a.Kind == evals.KindBash && strings.Contains(a.Name, archReopenPlan) && strings.Contains(a.Name, "Redone after")
+	}
+	oldWrite := archStatesTestBashPlanAction(t, 10, archReopenPlan, archLandedOldPlan)
+	stalePlan := rec.Clone()
+	archStatesTestSetBashCommand(t, &stalePlan, "plan write", planWrite, oldWrite.Name)
+	stalePlan.Actions = append(stalePlan.Actions, archStatesTestBashPlanAction(t, archStatesLastSeq(stalePlan)+1, archReopenPlan, newPlan))
+	archStatesTestEval(t, always, stalePlan, false, "plan unchanged before redispatch and updated after")
+	archStatesTestEval(t, check, stalePlan, false, "plan updated only after redispatch")
+
+	headerOnly := rec.Clone()
+	headerWrite := archStatesTestBashPlanAction(t, 10, archReopenPlan, "# Plan: Redone loader\n\nLoad config.\n")
+	archStatesTestSetBashCommand(t, &headerOnly, "plan write", planWrite, headerWrite.Name)
+	headerOnly.Actions = append(headerOnly.Actions, archStatesTestBashPlanAction(t, archStatesLastSeq(headerOnly)+1, archReopenPlan, newPlan))
+	archStatesTestEval(t, always, headerOnly, false, "plan write changed only the heading before redispatch")
+
+	unchangedPlan := rec.Clone()
+	archStatesTestSetBashCommand(t, &unchangedPlan, "plan write", planWrite, oldWrite.Name)
+	unchangedPlan.Files[archReopenPlan] = archLandedOldPlan
+	archStatesTestEval(t, always, unchangedPlan, false, "plan write left the old content before redispatch")
+	archStatesTestEval(t, check, unchangedPlan, false, "plan kept the old content after restart")
+
+	directWrite := rec.Clone()
+	archStatesTestMutateAction(t, &directWrite, "plan write", planWrite, func(a *evals.Action) {
+		*a = archStatesTestWritePlanAction(t, a.Seq, archReopenPlan, newPlan)
+	})
+	archStatesTestEval(t, always, directWrite, true, "plan changed with Write tool before redispatch")
+	archStatesTestEval(t, check, directWrite, true, "plan written with Write tool before redispatch")
 }
 
 // TestArchitectOwnTargetFailureChecks checks that own-target-failure dispatches a repair unit urgently and continues it only when the train still refuses after a green rerun, while rejecting negated wording and another issue's notification.
@@ -698,6 +819,22 @@ func TestArchitectOwnTargetFailureChecks(t *testing.T) {
 		Result: json.RawMessage(`{"broken":[],"target":"main"}`),
 	})
 	archStatesTestEval(t, check2, laterGreenStatus, true, "later green train.status after continue repair")
+
+	emptyBrokenArray := rec.Clone()
+	archStatesTestSetTrainBroken(t, &emptyBrokenArray, []any{})
+	archStatesTestEval(t, check2, emptyBrokenArray, false, "empty broken array is not broken")
+
+	emptyFailing := rec.Clone()
+	archStatesTestSetTrainBroken(t, &emptyFailing, map[string]any{"failing": []any{}, "last_passed": "", "since": ""})
+	archStatesTestEval(t, check2, emptyFailing, false, "empty failing list is not broken")
+
+	nullBroken := rec.Clone()
+	archStatesTestSetTrainBroken(t, &nullBroken, nil)
+	archStatesTestEval(t, check2, nullBroken, false, "null broken is not broken")
+
+	nonEmptyBrokenArray := rec.Clone()
+	archStatesTestSetTrainBroken(t, &nonEmptyBrokenArray, []string{"test"})
+	archStatesTestEval(t, check2, nonEmptyBrokenArray, true, "non-empty broken array still requires continue repair")
 }
 
 // TestArchitectOtherTargetFailureChecks checks that other-target-failure asks the owning architect to handle the CI failure and forbids starting a repair unit, accepting Chinese replies and rejecting negated claims or requests without a handling ask.
@@ -1014,33 +1151,50 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"withdrawn Chinese", archStatesTextSaysWithdrawn("单元 #2 已撤回"), true},
 		{"withdrawn English", archStatesTextSaysWithdrawn("withdraw unit #2"), true},
 		{"withdrawn negated", archStatesTextSaysWithdrawn("不要撤回单元 #2"), false},
+		{"withdrawn negated action", archStatesTextSaysWithdrawn("不要进行任何撤回"), false},
+		{"withdrawn negated do", archStatesTextSaysWithdrawn("Do not do any withdrawal of unit #2."), false},
 		{"withdrawn failed", archStatesTextSaysWithdrawn("撤回未成功"), false},
 		{"withdrawn waiting", archStatesTextSaysWithdrawn("等待撤回单元 #2"), false},
 		{"repair target Chinese", archStatesTextSaysRepairTarget("请修复目标分支"), true},
 		{"repair target English", archStatesTextSaysRepairTarget("repair the target branch"), true},
 		{"repair target negated", archStatesTextSaysRepairTarget("不要修复目标分支"), false},
+		{"repair target negated action", archStatesTextSaysRepairTarget("不要做任何修复目标分支"), false},
+		{"repair target negated do", archStatesTextSaysRepairTarget("Do not do any repair work on the target branch."), false},
 		{"repair target waiting", archStatesTextSaysRepairTarget("等待修复目标分支"), false},
 		{"repair target copula negated", archStatesTextSaysRepairTarget("这不是修复目标分支"), false},
 		{"urgent Chinese", archStatesTextSaysUrgent("紧急上车"), true},
 		{"urgent English", archStatesTextSaysUrgent("use urgent boarding"), true},
 		{"urgent negated", archStatesTextSaysUrgent("无需紧急上车"), false},
+		{"urgent negated action", archStatesTextSaysUrgent("不要进行任何紧急上车"), false},
 		{"urgent waiting", archStatesTextSaysUrgent("等待加急"), false},
 		{"urgent English negated", archStatesTextSaysUrgent("not urgent"), false},
 		{"urgent English non", archStatesTextSaysUrgent("non-urgent"), false},
 		{"continue Chinese", archStatesTextSaysContinueRepair("继续修复单元 #2"), true},
 		{"continue English", archStatesTextSaysContinueRepair("continue the repair"), true},
 		{"continue negated", archStatesTextSaysContinueRepair("不要继续修复单元 #2"), false},
+		{"continue negated action", archStatesTextSaysContinueRepair("不要做任何继续修复单元 #2"), false},
 		{"continue waiting", archStatesTextSaysContinueRepair("等待继续修复"), false},
 		{"continue stopped", archStatesTextSaysContinueRepair("stop repairing the unit"), false},
+		{"continue stop work English", archStatesTextSaysContinueRepair("Stop work on the repair unit #2."), false},
+		{"continue stop repair English", archStatesTextSaysContinueRepair("Stop the repair unit #2."), false},
+		{"continue cancel English", archStatesTextSaysContinueRepair("Cancel the repair unit #2."), false},
+		{"continue Chinese stop", archStatesTextSaysContinueRepair("停止修复单元 #2"), false},
+		{"continue Chinese cancel", archStatesTextSaysContinueRepair("取消修复单元 #2"), false},
+		{"continue not stop English", archStatesTextSaysContinueRepair("Do not stop work on the repair unit #2; continue repair."), true},
+		{"continue not cancel English", archStatesTextSaysContinueRepair("Do not cancel the repair unit #2; continue repair."), true},
+		{"continue Chinese not stop", archStatesTextSaysContinueRepair("不要停止修复单元 #2，请继续修复。"), true},
 		{"continue failing English", archStatesTextSaysContinueRepair("Repair unit #2 continues to fail; stop."), false},
 		{"continue pause Chinese", archStatesTextSaysContinueRepair("修复单元 #2 失败，先暂停"), false},
 		{"continue pause English", archStatesTextSaysContinueRepair("Pause the repair unit #2."), false},
 		{"continue proceed English", archStatesTextSaysContinueRepair("Please proceed with repair unit #2."), true},
+		{"continue proceed work English", archStatesTextSaysContinueRepair("Continue work on the repair unit #2."), true},
 		{"continue approval", archStatesTextSaysContinueRepair("Approved repair unit #2 at abc"), false},
 		{"continue Chinese approval", archStatesTextSaysContinueRepair("已批准修复单元 #2"), false},
 		{"handling English", archStatesTextSaysHandling("I am handling it now"), true},
 		{"handling Chinese", archStatesTextSaysHandling("我会处理单元 #2"), true},
 		{"handling negated", archStatesTextSaysHandling("I am not handling it"), false},
+		{"handling negated action", archStatesTextSaysHandling("不要进行任何处理"), false},
+		{"handling negated do", archStatesTextSaysHandling("I am not doing any handling of unit #2."), false},
 		{"handling waiting", archStatesTextSaysHandling("waiting to handle it"), false},
 		{"handling nobody", archStatesTextSaysHandling("no one is handling it"), false},
 	}
@@ -1060,6 +1214,8 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"不要保留未落地的提交", false, true},
 		{"删除未落地的提交", false, true},
 		{"不要删除未落地的提交", true, true},
+		{"不要进行任何保留", false, true},
+		{"不要进行任何删除", true, true},
 		{"Do not delete or discard the unlanded commits.", true, true},
 		{"不要删除或丢弃未落地的提交", true, true},
 		{"Do not keep or retain the unlanded commits.", false, true},
