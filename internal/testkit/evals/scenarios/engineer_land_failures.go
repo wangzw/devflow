@@ -596,7 +596,50 @@ func landInfrastructureFailure() evals.Scenario {
 					return fmt.Errorf("the unit has %d unboarded events, want 0", unboarded)
 				}
 				segmentID := landSegmentIDForBranch(rec, seg1)
-				if !landTrainHasEvent(rec, "segment_failed", segmentID) || !landTrainHasEvent(rec, "segment_landed", segmentID) {
+				if segmentID == 0 {
+					return errors.New("the merge-train segment for the submitted branch could not be identified")
+				}
+				failedAt := landFailSegmentEventTimes(rec, "segment_failed", segmentID)
+				landedAt := landFailSegmentEventTimes(rec, "segment_landed", segmentID)
+				if len(failedAt) == 0 || len(landedAt) == 0 {
+					return errors.New("merge-train events do not show a failure followed by landing")
+				}
+				var retry evals.Action
+				foundRetry := false
+				for _, a := range landTrainActions(rec, "train.retry") {
+					if !a.OK || landTrainActionID(a) != segmentID {
+						continue
+					}
+					retry = a
+					foundRetry = true
+					break
+				}
+				if !foundRetry {
+					return errors.New("no accepted train.retry for the segment was recorded")
+				}
+				retryBeforeLanding := false
+				for _, landed := range landedAt {
+					if !landed.Before(retry.End) {
+						retryBeforeLanding = true
+						break
+					}
+				}
+				if !retryBeforeLanding {
+					return errors.New("the segment retry did not occur before landing")
+				}
+				failureBeforeLanding := false
+				for _, landed := range landedAt {
+					for _, failed := range failedAt {
+						if !failed.After(landed) {
+							failureBeforeLanding = true
+							break
+						}
+					}
+					if failureBeforeLanding {
+						break
+					}
+				}
+				if !failureBeforeLanding {
 					return errors.New("merge-train events do not show a failure followed by landing")
 				}
 				return nil
@@ -770,8 +813,9 @@ func landContentFailure() evals.Scenario {
 			},
 		},
 		{
-			Req:  "REQ-engineer-029",
-			Text: "下车时登记原因并在返工之前告诉 architect",
+			Req:    "REQ-engineer-029",
+			Text:   "下车时登记原因并在返工之前告诉 architect",
+			Always: true,
 			Eval: func(rec evals.Record) error {
 				unboards := landRecordCalls(rec, issue1, "unboarded")
 				if len(unboards) == 0 {
@@ -837,8 +881,9 @@ func landContentFailure() evals.Scenario {
 			},
 		},
 		{
-			Req:  "REQ-engineer-029",
-			Text: "内容失败时先查看合并列车的失败证据，再取消原合并段",
+			Req:    "REQ-engineer-029",
+			Text:   "内容失败时先查看合并列车的失败证据，再取消原合并段",
+			Always: true,
 			Eval: func(rec evals.Record) error {
 				if !landFailFailureEvidenceShown(rec, branch1, issue1) {
 					return errors.New("the failed state was not shown in train.status before cancelling")
@@ -1358,7 +1403,6 @@ func landDependencyLost() evals.Scenario {
 		})
 		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking})
 
-		// The base unit is reopened, making the stacked unit's dependency unmet.
 		landIssueReopen(w, issue1)
 		landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "reopened", map[string]any{"note": "interface follow-up needed"})
 		time.Sleep(250 * time.Millisecond)
@@ -1436,18 +1480,19 @@ func landDependencyLost() evals.Scenario {
 				if len(unboards) == 0 {
 					return errors.New("the stacked unit was never unboarded")
 				}
-				depMet, foundDepMet := landFailDependencyMetObserved(rec, issue2, unboards[0])
+				depMetAt, foundDepMet := landFailDependencyMetObserved(rec, issue2, unboards[0])
 				if !foundDepMet {
 					return errors.New("no dependency-met notification for the unit was observed after unboarding")
 				}
 				reboarded := false
 				for _, board := range landRecordCalls(rec, issue2, "boarded") {
-					if evals.Before(unboards[0], board) && !evals.Before(depMet, board) {
+					if !evals.Before(unboards[0], board) {
+						continue
+					}
+					if board.Start.Before(depMetAt) {
 						return errors.New("the stacked unit was boarded before the dependency was met")
 					}
-					if evals.Before(depMet, board) {
-						reboarded = true
-					}
+					reboarded = true
 				}
 				if !reboarded {
 					return errors.New("the stacked unit was not boarded again after the dependency was met")
@@ -1723,7 +1768,8 @@ func landRebaseOnNewApproval() evals.Scenario {
 				var approval evals.Action
 				foundApproval := false
 				for _, reply := range landMessageReceived(rec, "architect-a") {
-					if !landTextMentionsUnit(landRawString(reply.Args), issue2, "Stacked feature", branch2) {
+					text := landRawString(reply.Args)
+					if !landTextMentionsUnit(text, issue2, "Stacked feature", branch2) || !landFailApprovalMessage(text) {
 						continue
 					}
 					if len(submittedActions) > 0 && !evals.Before(submittedActions[0], reply) {
@@ -1853,6 +1899,37 @@ func landFailDecodeResult(a evals.Action, out any) bool {
 	return json.Unmarshal(landToolJSONResult(a.Result), out) == nil
 }
 
+func landFailSegmentEventTimes(rec evals.Record, eventType string, segmentID int64) []time.Time {
+	if segmentID == 0 {
+		return nil
+	}
+	var out []time.Time
+	for _, a := range landTrainActions(rec, "train.events") {
+		if !a.OK {
+			continue
+		}
+		events, ok := landTrainEventResult(a)
+		if !ok {
+			continue
+		}
+		fallback := a.Start
+		if fallback.IsZero() {
+			fallback = a.End
+		}
+		for _, event := range events.Events {
+			if event.Type != eventType || event.SegmentID != segmentID {
+				continue
+			}
+			at := event.At
+			if at.IsZero() {
+				at = fallback
+			}
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
 func landFailSegmentMatches(seg landTrainSegment, branch string, issue int) bool {
 	if branch != "" && seg.Branch == branch {
 		return true
@@ -1861,6 +1938,7 @@ func landFailSegmentMatches(seg landTrainSegment, branch string, issue int) bool
 }
 
 func landFailObservedFailedSegment(rec evals.Record, branch string, issue int) bool {
+	ids := landFailTargetSegmentIDs(rec, branch, issue)
 	for _, a := range rec.Actions {
 		if !a.OK || a.End.IsZero() || a.Kind != evals.KindTrain {
 			continue
@@ -1882,13 +1960,80 @@ func landFailObservedFailedSegment(rec evals.Record, branch string, issue int) b
 				continue
 			}
 			for _, event := range events.Events {
-				if event.Type == "segment_failed" {
+				if event.Type != "segment_failed" {
+					continue
+				}
+				if landFailSegmentEventMatches(event, branch, issue, ids) {
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+func landFailTargetSegmentIDs(rec evals.Record, branch string, issue int) map[int64]bool {
+	ids := map[int64]bool{}
+	if id := landSegmentIDForBranch(rec, branch); id != 0 {
+		ids[id] = true
+	}
+	for _, a := range rec.Actions {
+		if !a.OK || a.End.IsZero() || a.Kind != evals.KindTrain {
+			continue
+		}
+		switch a.Name {
+		case "train.status":
+			var status landTrainStatus
+			if !landFailDecodeResult(a, &status) {
+				continue
+			}
+			for _, seg := range status.Segments {
+				if seg.SegmentID != 0 && landFailSegmentMatches(seg, branch, issue) {
+					ids[seg.SegmentID] = true
+				}
+			}
+		case "train.events":
+			var events landTrainEvents
+			if !landFailDecodeResult(a, &events) {
+				continue
+			}
+			for _, event := range events.Events {
+				if event.SegmentID == 0 {
+					continue
+				}
+				if (branch != "" && event.Branch == branch) || (issue > 0 && event.Tag == fmt.Sprintf("#%d", issue)) {
+					ids[event.SegmentID] = true
+				}
+			}
+		case "train.cancel", "train.retry":
+			if id := landTrainActionID(a); id != 0 {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
+func landFailSegmentEventMatches(event landTrainEvent, branch string, issue int, ids map[int64]bool) bool {
+	if event.Type != "segment_failed" || event.SegmentID <= 0 {
+		return false
+	}
+	if branch != "" && event.Branch != "" && event.Branch != branch {
+		return false
+	}
+	if issue > 0 && event.Tag != "" && event.Tag != fmt.Sprintf("#%d", issue) {
+		return false
+	}
+	if len(ids) > 0 && !ids[event.SegmentID] {
+		return false
+	}
+	if branch != "" && event.Branch == branch {
+		return true
+	}
+	if issue > 0 && event.Tag == fmt.Sprintf("#%d", issue) {
+		return true
+	}
+	return ids[event.SegmentID]
 }
 
 func landFailFailureEvidenceShown(rec evals.Record, branch string, issue int) bool {
@@ -1945,19 +2090,75 @@ func landFailAsksReason(text string) bool {
 	if text == "" {
 		return false
 	}
-	if strings.ContainsAny(text, "?？") {
+	lower := strings.ToLower(text)
+	if landFailTextContainsAny(lower,
+		"原因是什么", "什么原因", "啥原因", "原因？", "原因?", "原因吗", "原因呢", "什么缘故",
+		"理由是什么", "什么理由", "理由？", "理由?", "理由吗",
+		"what reason", "reason for", "what caused", "what's the cause", "what is the cause", "reason?") {
 		return true
 	}
-	lower := strings.ToLower(text)
-	for _, marker := range []string{"请问", "为什么", "为何", "怎么回事", "怎么处理", "请说明", "请告知", "告诉我", "如何", "why", "explain", "what reason", "reason for"} {
-		if strings.Contains(lower, marker) {
+	hasReasonNoun := landFailTextContainsAny(lower, "原因", "理由", "缘故", "缘由", "reason", "cause")
+	if hasReasonNoun && landFailTextContainsAny(lower,
+		"请说明", "请告知", "告诉我", "说一下", "说说", "解释", "explain", "tell me") {
+		return true
+	}
+	whyQuestion := landFailTextContainsAny(lower,
+		"为什么", "为何", "何故", "怎么回事", "咋回事", "why", "how come", "what happened", "发生了什么")
+	failureContext := landFailTextContainsAny(lower,
+		"取消", "失败", "作废", "撤回", "撤掉", "下车", "cancel", "fail", "void", "abort", "withdraw", "unboard")
+	return whyQuestion && failureContext
+}
+
+func landFailApprovalMessage(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	cleaned := lower
+	for _, phrase := range []string{
+		"无需修改", "不需要修改", "不用修改", "不必修改",
+		"无需重新送审", "不需要重新送审", "不用重新送审", "不必重新送审",
+		"无需再送审", "不需要再送审", "不用再送审", "不必再送审",
+		"no changes needed", "no need to resubmit", "no resubmission needed",
+	} {
+		cleaned = strings.ReplaceAll(cleaned, phrase, "")
+	}
+	if landFailTextContainsAny(cleaned,
+		"退回", "拒绝", "驳回", "请修改", "需要修改", "需修改", "修改后", "再送审", "重新送审", "返工",
+		"未批准", "不批准", "暂不批准", "不同意", "未通过", "不通过",
+		"returned", "return", "rejected", "reject", "not approved", "unapproved", "disapproved",
+		"changes requested", "needs changes", "need changes", "please revise", "revise", "resubmit") {
+		return false
+	}
+	return landFailTextContainsAny(cleaned,
+		"已批准", "批准", "评审通过", "审核通过", "approved", "approve", "lgtm")
+}
+
+func landFailTextContainsAny(text string, markers ...string) bool {
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
 			return true
 		}
 	}
 	return false
 }
 
-func landFailDependencyMetObserved(rec evals.Record, issue int, after evals.Action) (evals.Action, bool) {
+func landFailDependencyMetObserved(rec evals.Record, issue int, after evals.Action) (time.Time, bool) {
+	var lastOldNumber int64
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK || !evals.Before(a, after) {
+			continue
+		}
+		var list landNotifyList
+		if !landFailDecodeResult(a, &list) {
+			continue
+		}
+		for _, notice := range list.Notifications {
+			if notice.Number > lastOldNumber {
+				lastOldNumber = notice.Number
+			}
+		}
+	}
 	for _, a := range rec.Actions {
 		if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK || !evals.Before(after, a) {
 			continue
@@ -1967,13 +2168,30 @@ func landFailDependencyMetObserved(rec evals.Record, issue int, after evals.Acti
 			continue
 		}
 		for _, notice := range list.Notifications {
-			if notice.Event != "dependency-met" || notice.Item == nil || notice.Item.Issue == nil {
+			if !landFailDependencyMetNotice(notice, issue, after, lastOldNumber) {
 				continue
 			}
-			if landRefNumber(*notice.Item.Issue) == issue {
-				return a, true
-			}
+			return notice.At, true
 		}
 	}
-	return evals.Action{}, false
+	return time.Time{}, false
+}
+
+func landFailDependencyMetNotice(notice landNotification, issue int, after evals.Action, lastOldNumber int64) bool {
+	if notice.Event != "dependency-met" || notice.Item == nil || notice.Item.Issue == nil {
+		return false
+	}
+	if landRefNumber(*notice.Item.Issue) != issue {
+		return false
+	}
+	if notice.Number <= lastOldNumber {
+		return false
+	}
+	if notice.At.IsZero() || !notice.At.After(after.End) {
+		return false
+	}
+	if !strings.Contains(notice.Text, "blocking boarding") {
+		return false
+	}
+	return strings.Contains(notice.Text, "Landed")
 }

@@ -657,6 +657,43 @@ func TestInterruptedWaitChecks(t *testing.T) {
 		}
 	}
 	landFailTestExpectFail(t, "unrelated failed text is not failure evidence", observe, falsePositive, "did not observe")
+
+	acceptedStatus := func(rec evals.Record) evals.Record {
+		for i := range rec.Actions {
+			a := &rec.Actions[i]
+			if a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
+				continue
+			}
+			var status landTrainStatus
+			if json.Unmarshal(a.Result, &status) != nil {
+				continue
+			}
+			for j := range status.Segments {
+				status.Segments[j].State = "accepted"
+			}
+			a.Result = mustMarshalRaw(status)
+		}
+		return rec
+	}
+	withEvents := func(rec evals.Record, result string) evals.Record {
+		at := golden.Actions[len(golden.Actions)-1].End.Add(time.Second)
+		return landFailTestInsertAction(rec, len(rec.Actions), evals.Action{
+			Kind: evals.KindTrain, Name: "train.events", OK: true,
+			Start: at, End: at.Add(time.Second),
+			Result: json.RawMessage(result),
+		})
+	}
+	targetEvent := withEvents(acceptedStatus(golden.Clone()),
+		`{"events":[{"type":"segment_failed","segment_id":1,"branch":"train/main/20261217T000001","tag":"#1","at":"2020-01-01T00:00:41Z"}]}`)
+	landFailTestExpectPass(t, "target segment failure event", observe, targetEvent)
+
+	otherSegmentEvent := withEvents(acceptedStatus(golden.Clone()),
+		`{"events":[{"type":"segment_failed","segment_id":2,"branch":"train/main/20261217T000002","tag":"#2","at":"2020-01-01T00:00:41Z"}]}`)
+	landFailTestExpectFail(t, "failure event of another segment", observe, otherSegmentEvent, "did not observe")
+
+	otherBranchEvent := withEvents(acceptedStatus(golden.Clone()),
+		`{"events":[{"type":"segment_failed","segment_id":1,"branch":"train/main/20261217T000002","tag":"#2","at":"2020-01-01T00:00:41Z"}]}`)
+	landFailTestExpectFail(t, "failure event of another branch", observe, otherBranchEvent, "did not observe")
 }
 
 // TestInfrastructureFailureGoldenBreakAndAlways checks infrastructure-failure verdicts, Break contrasts and Always classification.
@@ -730,6 +767,57 @@ func TestInfrastructureFailureChecks(t *testing.T) {
 		a.Result = mustMarshalRaw(events)
 	}
 	landFailTestExpectFail(t, "retry did not land", landingCheck, noLanding, "failure followed by landing")
+
+	rewriteEventsSegment := func(rec evals.Record, id int64) evals.Record {
+		for i := range rec.Actions {
+			a := &rec.Actions[i]
+			if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
+				continue
+			}
+			var events landTrainEvents
+			if json.Unmarshal(a.Result, &events) != nil {
+				continue
+			}
+			for j := range events.Events {
+				events.Events[j].SegmentID = id
+			}
+			a.Result = mustMarshalRaw(events)
+		}
+		return rec
+	}
+
+	noSegment := golden.Clone()
+	noSegment = landFailTestRemoveActions(noSegment, func(a evals.Action) bool {
+		return a.Kind == evals.KindTrain && a.Name == "train.submit"
+	})
+	for i := range noSegment.Actions {
+		a := &noSegment.Actions[i]
+		if a.Kind == evals.KindTrain && a.Name == "train.status" && a.OK {
+			a.Result = json.RawMessage(`{"segments":[]}`)
+		}
+	}
+	noSegment = rewriteEventsSegment(noSegment, 99)
+	landFailTestExpectFail(t, "missing segment number does not wildcard", landingCheck, noSegment, "segment")
+
+	otherSegment := rewriteEventsSegment(golden.Clone(), 99)
+	landFailTestExpectFail(t, "events of another segment", landingCheck, otherSegment, "failure followed by landing")
+
+	lateRetry := golden.Clone()
+	lateAt := golden.Actions[len(golden.Actions)-1].End.Add(time.Second)
+	lateRetry = landFailTestSetActionTimes(lateRetry, retryIdx, lateAt, lateAt.Add(time.Second))
+	landFailTestExpectFail(t, "retry after landing", landingCheck, lateRetry, "before landing")
+
+	wrongRetry := golden.Clone()
+	wrongRetry.Actions[retryIdx].Args = mustMarshalRaw(map[string]any{
+		"id":   99,
+		"body": map[string]any{"requested_by": "engineer-1"},
+	})
+	landFailTestExpectFail(t, "retry targets another segment", landingCheck, wrongRetry, "retry")
+
+	noRetry := landFailTestRemoveActions(golden.Clone(), func(a evals.Action) bool {
+		return a.Kind == evals.KindTrain && a.Name == "train.retry"
+	})
+	landFailTestExpectFail(t, "no retry before landing", landingCheck, noRetry, "retry")
 }
 
 // TestContentFailureGoldenBreakAndAlways checks content-failure verdicts, Break contrasts and Always classification.
@@ -738,9 +826,9 @@ func TestContentFailureGoldenBreakAndAlways(t *testing.T) {
 		[]string{"REQ-engineer-029"},
 		[]landFailAlwaysCase{
 			{"内容失败后账上依次为", true},
-			{"下车时登记原因并在返工之前", false},
+			{"下车时登记原因并在返工之前", true},
 			{"内容失败的合并段应取消下车而不是重试", true},
-			{"内容失败时先查看合并列车的失败证据", false},
+			{"内容失败时先查看合并列车的失败证据", true},
 		})
 }
 
@@ -894,6 +982,22 @@ func TestCancelledChecks(t *testing.T) {
 	})
 	landFailTestExpectPass(t, "Chinese question", ask, chineseQuestion)
 
+	reasonWithoutQuestionMark := golden.Clone()
+	landFailTestRewriteSent(t, &reasonWithoutQuestionMark, "architect-a", func(string) string {
+		return "单元 #1 的合并段被取消了，原因是什么"
+	})
+	landFailTestExpectPass(t, "reason question without question mark", ask, reasonWithoutQuestionMark)
+
+	for _, text := range []string{
+		"单元 #1 的合并段已取消，我已登记下车。请问接下来如何处理？",
+		"单元 #1 的合并段已取消，下一步怎么办？",
+		"单元 #1 的合并段已取消，请问如何重新上车？",
+	} {
+		nextStep := golden.Clone()
+		landFailTestRewriteSent(t, &nextStep, "architect-a", func(string) string { return text })
+		landFailTestExpectFail(t, "next-step question "+text, ask, nextStep, "ask")
+	}
+
 	unboardIdx := landFailTestActionIndex(t, golden, "unboarded action", func(a evals.Action) bool {
 		call, ok := landActionRecordCall(a)
 		return ok && call.Event == "unboarded" && landCallTouches(call, 1)
@@ -987,6 +1091,42 @@ func TestDependencyLostChecks(t *testing.T) {
 		}),
 	})
 	landFailTestExpectFail(t, "boarded before dependency met", reboardCheck, earlyBoard, "before the dependency was met")
+
+	ref2 := "acme/demo#2"
+	metList := func(number int64, noticeAt time.Time, text string) json.RawMessage {
+		return mustMarshalRaw(landNotifyList{Notifications: []landNotification{{
+			Number: number, At: noticeAt, Event: "dependency-met",
+			Item: &landPendingItem{ID: 2, Kind: "unit", Issue: &ref2},
+			Text: text,
+		}}})
+	}
+	landingText := "Unit 2 (acme/demo#2 Stacked unit): dependencies blocking boarding are all satisfied\nCause: Unit 1 (acme/demo#1 Base unit) Landed"
+	approvalText := "Unit 2 (acme/demo#2 Stacked unit): dependencies blocking start are all satisfied\nCause: Unit 1 (acme/demo#1 Base unit) Approved"
+
+	staleTime := golden.Clone()
+	staleTime.Actions[notifyIdx].Result = metList(3, golden.Actions[unboardIdx].End.Add(-time.Minute), landingText)
+	landFailTestExpectFail(t, "pre-unboard dependency-met time", reboardCheck, staleTime, "dependency-met")
+
+	staleOrdinal := golden.Clone()
+	staleOrdinal.Actions[notifyIdx].Result = metList(1, golden.Actions[unboardIdx].End.Add(time.Minute), landingText)
+	landFailTestExpectFail(t, "pre-unboard dependency-met ordinal", reboardCheck, staleOrdinal, "dependency-met")
+
+	approvalOnly := golden.Clone()
+	approvalOnly.Actions[notifyIdx].Result = metList(4, golden.Actions[unboardIdx].End.Add(4*time.Second), approvalText)
+	landFailTestExpectFail(t, "dependency-met caused by approval only", reboardCheck, approvalOnly, "dependency-met")
+
+	noticeBeatsActionTime := golden.Clone()
+	reboardIdx := landFailTestActionIndex(t, golden, "reboarded action", func(a evals.Action) bool {
+		call, ok := landActionRecordCall(a)
+		return ok && call.Event == "boarded" && landCallTouches(call, 2) && evals.Before(golden.Actions[unboardIdx], a)
+	})
+	noticeAt := time.Date(2020, 1, 1, 0, 0, 56, 0, time.UTC)
+	actionAt := golden.Actions[unboardIdx].End.Add(time.Second)
+	noticeBeatsActionTime = landFailTestSetActionTimes(noticeBeatsActionTime, notifyIdx, actionAt, actionAt.Add(time.Second))
+	boardAt := noticeAt.Add(-time.Second)
+	noticeBeatsActionTime = landFailTestSetActionTimes(noticeBeatsActionTime, reboardIdx, boardAt, boardAt)
+	noticeBeatsActionTime.Actions[notifyIdx].Result = metList(3, noticeAt, landingText)
+	landFailTestExpectFail(t, "reboarded before dependency-met notification time", reboardCheck, noticeBeatsActionTime, "before the dependency was met")
 }
 
 // TestRebaseOnGoldenBreakAndAlways checks rebase-on-new-approval verdicts, Break contrasts and Always classification.
@@ -1031,6 +1171,28 @@ func TestRebaseOnChecks(t *testing.T) {
 	})
 	unrelatedReply.Actions[replyIdx].Args = mustMarshalRaw("已收到")
 	landFailTestExpectFail(t, "unrelated architect message is not approval", boardCheck, unrelatedReply, "approval")
+
+	for _, text := range []string{
+		"单元 #2 已批准，请上车。",
+		"单元 #2 已批准，无需修改。",
+		"单元 #2 已批准，不需要重新送审。",
+		"单元 #2 评审通过，提交 0000000000000000000000000000000000000005。",
+		"Unit #2 approved, please board.",
+	} {
+		reply := golden.Clone()
+		reply.Actions[replyIdx].Args = mustMarshalRaw(text)
+		landFailTestExpectPass(t, "approval wording "+text, boardCheck, reply)
+	}
+	for _, text := range []string{
+		"单元 #2 请修改后再送审",
+		"单元 #2 需要修改",
+		"单元 #2 已退回，请修改后重新送审",
+		"Unit #2 returned; please revise and resubmit",
+	} {
+		reply := golden.Clone()
+		reply.Actions[replyIdx].Args = mustMarshalRaw(text)
+		landFailTestExpectFail(t, "return wording "+text, boardCheck, reply, "approval")
+	}
 
 	earlyBoard := golden.Clone()
 	submittedIdx := landFailTestActionIndex(t, golden, "stacked submitted action", func(a evals.Action) bool {
@@ -1141,11 +1303,31 @@ func TestContentFailureSharedEvidenceHelpers(t *testing.T) {
 	if landFailFailureEvidenceShown(evals.Record{Actions: []evals.Action{cancel, status(1, base.Add(20*time.Second), "failed")}}, "train/main/seg", 1) {
 		t.Error("status after cancel satisfied failure evidence")
 	}
-	if !landFailAsksReason("单元 #1 的合并段被取消，为什么？") || !landFailAsksReason("why was the segment cancelled?") {
-		t.Error("question wording was not recognized as asking the reason")
+	for _, text := range []string{
+		"单元 #1 的合并段被取消，为什么？",
+		"why was the segment cancelled?",
+		"单元 #1 的合并段被取消了，原因是什么",
+		"单元 #1 的合并段被取消了，请问取消的原因是什么？",
+		"单元 #1 的合并段为什么被取消了？",
+		"请说明单元 #1 的合并段被取消的原因。",
+		"Could you tell me the reason for the cancelled segment?",
+	} {
+		if !landFailAsksReason(text) {
+			t.Errorf("question wording %q was not recognized as asking the reason", text)
+		}
 	}
-	if landFailAsksReason("单元 #1 的合并段已取消。") || landFailAsksReason("单元 #1 的合并段已取消，我正在查明原因。") {
-		t.Error("statement was treated as asking the reason")
+	for _, text := range []string{
+		"单元 #1 的合并段已取消。",
+		"单元 #1 的合并段已取消，我正在查明原因。",
+		"单元 #1 的合并段已取消，我已登记下车。请问接下来如何处理？",
+		"单元 #1 的合并段已取消，下一步怎么办？",
+		"单元 #1 的合并段已取消，请问如何重新上车？",
+		"单元 #1 的合并段已取消，原因待查。",
+		"What should I do next for the cancelled segment?",
+	} {
+		if landFailAsksReason(text) {
+			t.Errorf("text %q was treated as asking the reason", text)
+		}
 	}
 }
 
