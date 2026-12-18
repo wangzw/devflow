@@ -849,7 +849,11 @@ func TestDataOverview(t *testing.T) {
 			}
 		}
 		if names := dataSessionNames(resp.Sessions); !reflect.DeepEqual(names, []string{"architect-a", "engineer-1", "engineer-2"}) {
-			t.Fatalf("filtered session names = %v, want sessions registered in %s, excluding name-only", names, dataApp)
+			t.Fatalf("filtered session names = %v, want sessions registered in %s, including engineer-2 which has no units or waits yet and excluding the session registered without a project", names, dataApp)
+		}
+		eng2 := dataFindSession(t, resp.Sessions, "engineer-2")
+		if len(eng2.OwnerUnits) != 0 || len(eng2.AssigneeUnits) != 0 || len(eng2.Waits) != 0 || eng2.LastRecorded != nil {
+			t.Fatalf("engineer-2 before any ledger events = %+v, want a registered name only", eng2)
 		}
 	})
 

@@ -226,6 +226,230 @@ func TestDataTelemetryMarker(t *testing.T) {
 	}
 }
 
+func telemetryCreateUnitInProject(t *testing.T, s *testkit.FakeSession, project, title string) int64 {
+	t.Helper()
+	var out dataCreateOutput
+	dataDoJSON(t, s, "ledger.create", map[string]any{
+		"project": project,
+		"items":   []map[string]any{{"kind": "unit", "title": title}},
+	}, &out)
+	if len(out.Items) != 1 || out.Items[0].ID == 0 {
+		t.Fatalf("ledger.create in %s returned items %+v, want one unit with an ID", project, out.Items)
+	}
+	return out.Items[0].ID
+}
+
+// TestDataTelemetryStaleBeforeReRegistration checks that telemetry received
+// before re-registering a name does not clear the missing-telemetry marker ten
+// minutes after the new registration, while telemetry received afterwards does.
+func TestDataTelemetryStaleBeforeReRegistration(t *testing.T) {
+	h := telemetryHarness(t)
+	start := h.Clock().Now()
+
+	stale := h.Session(dataApp, "engineer-stale")
+	h.Settle()
+
+	telemetryAdvanceTo(t, h, start.Add(time.Second))
+	oldReceivedAt := h.Clock().Now()
+	telemetrySend(t, stale, oldReceivedAt.Add(-time.Second), 1)
+	telemetryFlush(t, h)
+
+	telemetryAdvanceTo(t, h, start.Add(7*time.Second))
+	reRegisteredAt := h.Clock().Now()
+	stale.Exit()
+	staleAgain := h.Session(dataApp, "engineer-stale")
+	h.Settle()
+
+	telemetryAdvanceTo(t, h, reRegisteredAt.Add(10*time.Minute-time.Second))
+	before := dataGetDashboard(t, h.URL(), dataApp)
+	entry := dataFindSession(t, before.Sessions, "engineer-stale")
+	if entry.NoTelemetryReceived {
+		t.Error("engineer-stale is marked missing telemetry before ten minutes after re-registering")
+	}
+	dataRequireTime(t, "engineer-stale re-registered_at", entry.RegisteredAt, reRegisteredAt)
+	if entry.LastReceived == nil {
+		t.Fatal("engineer-stale last_received before grace = nil, want old received time")
+	}
+	dataRequireTime(t, "engineer-stale last_received before grace", *entry.LastReceived, oldReceivedAt)
+
+	telemetryAdvanceTo(t, h, reRegisteredAt.Add(10*time.Minute))
+	atGrace := dataGetDashboard(t, h.URL(), dataApp)
+	entry = dataFindSession(t, atGrace.Sessions, "engineer-stale")
+	if !entry.NoTelemetryReceived {
+		t.Error("engineer-stale is not marked missing telemetry at ten minutes despite only telemetry sent before re-registering")
+	}
+	dataRequireTime(t, "engineer-stale registered_at at grace", entry.RegisteredAt, reRegisteredAt)
+	if entry.LastReceived == nil {
+		t.Fatal("engineer-stale last_received at grace = nil, want old received time")
+	}
+	dataRequireTime(t, "engineer-stale last_received at grace", *entry.LastReceived, oldReceivedAt)
+	if len(atGrace.Anomalies) != 0 {
+		t.Errorf("anomalies at grace = %+v, want none", atGrace.Anomalies)
+	}
+
+	telemetryAdvanceTo(t, h, reRegisteredAt.Add(10*time.Minute+time.Second))
+	freshReceivedAt := h.Clock().Now()
+	telemetrySend(t, staleAgain, freshReceivedAt.Add(-time.Second), 2)
+	telemetryFlush(t, h)
+	after := dataGetDashboard(t, h.URL(), dataApp)
+	entry = dataFindSession(t, after.Sessions, "engineer-stale")
+	if entry.NoTelemetryReceived {
+		t.Error("engineer-stale remains marked missing telemetry after exporting telemetry after re-registering")
+	}
+	dataRequireTime(t, "engineer-stale registered_at after fresh telemetry", entry.RegisteredAt, reRegisteredAt)
+	if entry.LastReceived == nil {
+		t.Fatal("engineer-stale last_received after fresh telemetry = nil, want fresh received time")
+	}
+	dataRequireTime(t, "engineer-stale last_received after fresh telemetry", *entry.LastReceived, freshReceivedAt)
+}
+
+// TestDataTelemetryRenameAndCrossProject checks that renaming keeps the
+// registration time and marker rules, and that a session responsible for items
+// in another project keeps the same marker in that project's view.
+func TestDataTelemetryRenameAndCrossProject(t *testing.T) {
+	t.Run("rename", func(t *testing.T) {
+		h := telemetryHarness(t)
+		start := h.Clock().Now()
+
+		on := h.Session(dataApp, "engineer-rename-on")
+		off := h.Session(dataApp, "engineer-rename-off")
+		h.Settle()
+
+		telemetryAdvanceTo(t, h, start.Add(time.Second))
+		firstReceivedAt := h.Clock().Now()
+		telemetrySend(t, on, firstReceivedAt.Add(-time.Second), 1)
+		telemetryFlush(t, h)
+
+		telemetryAdvanceTo(t, h, start.Add(7*time.Second))
+		dataDoJSON(t, on, "session.rename", map[string]any{"to": "engineer-renamed-on"}, nil)
+		dataDoJSON(t, off, "session.rename", map[string]any{"to": "engineer-renamed-off"}, nil)
+		h.Settle()
+
+		telemetryAdvanceTo(t, h, start.Add(10*time.Minute))
+		atGrace := dataGetDashboard(t, h.URL(), dataApp)
+		if names := dataSessionNames(atGrace.Sessions); !reflect.DeepEqual(names, []string{"engineer-renamed-off", "engineer-renamed-on"}) {
+			t.Fatalf("renamed session names = %v, want only the new names", names)
+		}
+		onEntry := dataFindSession(t, atGrace.Sessions, "engineer-renamed-on")
+		if onEntry.NoTelemetryReceived {
+			t.Error("engineer-renamed-on is marked missing telemetry despite telemetry after registration")
+		}
+		dataRequireTime(t, "engineer-renamed-on registered_at", onEntry.RegisteredAt, start)
+		if onEntry.LastReceived == nil {
+			t.Fatal("engineer-renamed-on last_received = nil, want received time")
+		}
+		dataRequireTime(t, "engineer-renamed-on last_received", *onEntry.LastReceived, firstReceivedAt)
+		offEntry := dataFindSession(t, atGrace.Sessions, "engineer-renamed-off")
+		if !offEntry.NoTelemetryReceived {
+			t.Error("engineer-renamed-off is not marked missing telemetry at ten minutes")
+		}
+		dataRequireTime(t, "engineer-renamed-off registered_at", offEntry.RegisteredAt, start)
+		if offEntry.LastReceived != nil {
+			t.Errorf("engineer-renamed-off last_received = %s, want null", *offEntry.LastReceived)
+		}
+
+		telemetryAdvanceTo(t, h, start.Add(10*time.Minute+time.Second))
+		secondReceivedAt := h.Clock().Now()
+		telemetrySend(t, off, secondReceivedAt.Add(-time.Second), 2)
+		telemetryFlush(t, h)
+		after := dataGetDashboard(t, h.URL(), dataApp)
+		onEntry = dataFindSession(t, after.Sessions, "engineer-renamed-on")
+		if onEntry.NoTelemetryReceived {
+			t.Error("engineer-renamed-on became marked after engineer-renamed-off exported telemetry")
+		}
+		dataRequireTime(t, "engineer-renamed-on registered_at after export", onEntry.RegisteredAt, start)
+		if onEntry.LastReceived == nil {
+			t.Fatal("engineer-renamed-on last_received after export = nil, want first received time")
+		}
+		dataRequireTime(t, "engineer-renamed-on last_received after export", *onEntry.LastReceived, firstReceivedAt)
+		offEntry = dataFindSession(t, after.Sessions, "engineer-renamed-off")
+		if offEntry.NoTelemetryReceived {
+			t.Error("engineer-renamed-off remains marked missing telemetry after exporting under its new name")
+		}
+		dataRequireTime(t, "engineer-renamed-off registered_at after export", offEntry.RegisteredAt, start)
+		if offEntry.LastReceived == nil {
+			t.Fatal("engineer-renamed-off last_received after export = nil, want second received time")
+		}
+		dataRequireTime(t, "engineer-renamed-off last_received after export", *offEntry.LastReceived, secondReceivedAt)
+	})
+
+	t.Run("cross-project responsible items", func(t *testing.T) {
+		h := telemetryHarness(t)
+		start := h.Clock().Now()
+
+		crossOff := h.Session(dataApp, "engineer-cross-off")
+		crossOn := h.Session(dataApp, "engineer-cross-on")
+		h.Settle()
+
+		telemetryAdvanceTo(t, h, start.Add(time.Second))
+		offUnit := telemetryCreateUnitInProject(t, crossOff, dataWeb, "web unit owned by app session")
+		assignedUnit := telemetryCreateUnitInProject(t, crossOff, dataWeb, "web unit assigned to app session")
+		dataRecord(t, crossOff, "dispatched", []int64{assignedUnit}, map[string]any{"assignee": "engineer-cross-on"})
+		h.Settle()
+
+		telemetryAdvanceTo(t, h, start.Add(2*time.Second))
+		receivedAt := h.Clock().Now()
+		telemetrySend(t, crossOn, receivedAt.Add(-time.Second), 1)
+		telemetryFlush(t, h)
+
+		telemetryAdvanceTo(t, h, start.Add(10*time.Minute))
+		web := dataGetDashboard(t, h.URL(), dataWeb)
+		if names := dataSessionNames(web.Sessions); !reflect.DeepEqual(names, []string{"engineer-cross-off", "engineer-cross-on"}) {
+			t.Fatalf("web filtered session names = %v, want the two app-registered sessions responsible for web units", names)
+		}
+		offWeb := dataFindSession(t, web.Sessions, "engineer-cross-off")
+		if !offWeb.NoTelemetryReceived {
+			t.Error("engineer-cross-off is not marked missing telemetry in the web view")
+		}
+		dataRequireTime(t, "engineer-cross-off registered_at in web view", offWeb.RegisteredAt, start)
+		if offWeb.LastReceived != nil {
+			t.Errorf("engineer-cross-off last_received = %s, want null", *offWeb.LastReceived)
+		}
+		var ownerIDs []int64
+		for _, unit := range offWeb.OwnerUnits {
+			if unit.Project != dataWeb {
+				t.Errorf("engineer-cross-off owner unit project = %q, want %q", unit.Project, dataWeb)
+			}
+			ownerIDs = append(ownerIDs, unit.Item.ID)
+		}
+		if !reflect.DeepEqual(ownerIDs, []int64{offUnit, assignedUnit}) {
+			t.Fatalf("engineer-cross-off owner units = %v, want [%d %d]", ownerIDs, offUnit, assignedUnit)
+		}
+		if len(offWeb.AssigneeUnits) != 0 {
+			t.Errorf("engineer-cross-off assignee units = %+v, want none", offWeb.AssigneeUnits)
+		}
+		onWeb := dataFindSession(t, web.Sessions, "engineer-cross-on")
+		if onWeb.NoTelemetryReceived {
+			t.Error("engineer-cross-on is marked missing telemetry despite telemetry after registration")
+		}
+		dataRequireTime(t, "engineer-cross-on registered_at in web view", onWeb.RegisteredAt, start)
+		if onWeb.LastReceived == nil {
+			t.Fatal("engineer-cross-on last_received in web view = nil, want received time")
+		}
+		dataRequireTime(t, "engineer-cross-on last_received in web view", *onWeb.LastReceived, receivedAt)
+		if len(onWeb.OwnerUnits) != 0 {
+			t.Errorf("engineer-cross-on owner units = %+v, want none", onWeb.OwnerUnits)
+		}
+		if len(onWeb.AssigneeUnits) != 1 || onWeb.AssigneeUnits[0].Project != dataWeb || onWeb.AssigneeUnits[0].Item.ID != assignedUnit {
+			t.Errorf("engineer-cross-on assignee units = %+v, want web unit %d", onWeb.AssigneeUnits, assignedUnit)
+		}
+
+		app := dataGetDashboard(t, h.URL(), dataApp)
+		offApp := dataFindSession(t, app.Sessions, "engineer-cross-off")
+		if !offApp.NoTelemetryReceived {
+			t.Error("engineer-cross-off is not marked missing telemetry in the app view")
+		}
+		onApp := dataFindSession(t, app.Sessions, "engineer-cross-on")
+		if onApp.NoTelemetryReceived {
+			t.Error("engineer-cross-on is marked missing telemetry in the app view")
+		}
+		if onApp.LastReceived == nil {
+			t.Fatal("engineer-cross-on last_received in app view = nil, want received time")
+		}
+		dataRequireTime(t, "engineer-cross-on last_received in app view", *onApp.LastReceived, receivedAt)
+	})
+}
+
 // TestPageTelemetryMarker covers REQ-dashboard-022 in the browser: a session
 // with telemetry switched off shows the marker after ten minutes without an
 // anomaly, and the marker disappears after it re-registers and exports.
