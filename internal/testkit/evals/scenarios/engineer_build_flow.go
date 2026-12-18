@@ -17,23 +17,103 @@ import (
 // ---------------------------------------------------------------------------
 
 // ebTextSaysApproved reports whether text states an approval, accepting
-// Chinese wording and rejecting explicit negation.
+// Chinese wording and rejecting explicit negation or refusal.
 func ebTextSaysApproved(text string) bool {
-	lower := strings.ToLower(text)
-	for _, phrase := range []string{"not approved", "not yet approved", "unapproved", "disapproved"} {
-		if strings.Contains(lower, phrase) {
-			return false
-		}
-	}
-	for _, phrase := range []string{"未批准", "不批准", "不予批准", "尚未批准", "没有批准", "未同意"} {
-		if strings.Contains(text, phrase) {
-			return false
-		}
+	if ebTextNegatesApproval(text) {
+		return false
 	}
 	return archContainsAnyFold(text, "approved", "approve", "批准", "同意")
 }
 
-// ebItemsMatchIssue reports whether any item reference names issue.
+var (
+	ebApprovalClauseSepRE = regexp.MustCompile(`[，,。；;！!？?\n]+|\.\s+`)
+	ebEnglishWordRE       = regexp.MustCompile(`[a-z']+`)
+	ebEnglishApprovalNeg  = map[string]bool{
+		"not": true, "no": true, "never": true, "without": true, "cannot": true,
+		"can't": true, "couldn't": true, "didn't": true, "doesn't": true, "don't": true,
+		"won't": true, "wouldn't": true, "shouldn't": true, "isn't": true, "aren't": true,
+		"wasn't": true, "weren't": true, "hasn't": true, "haven't": true, "ain't": true,
+		"refuse": true, "refuses": true, "refused": true, "refusing": true,
+		"reject": true, "rejects": true, "rejected": true, "rejecting": true,
+		"deny": true, "denies": true, "denied": true,
+		"fail": true, "fails": true, "failed": true, "failing": true, "unable": true,
+	}
+	ebChineseApprovalNeg = []string{
+		"未", "不", "没", "没有", "尚未", "暂未", "并未", "未经", "未获",
+		"拒绝", "不予", "否决", "不要", "无须", "无需", "不得", "无法",
+	}
+)
+
+func ebTextNegatesApproval(text string) bool {
+	if ebEnglishNegatesApproval(strings.ToLower(text)) {
+		return true
+	}
+	for _, clause := range ebApprovalClauseSepRE.Split(text, -1) {
+		runes := []rune(clause)
+		for i := 0; i < len(runes); {
+			matched := 0
+			for _, word := range []string{"批准", "同意"} {
+				wr := []rune(word)
+				if i+len(wr) > len(runes) || string(runes[i:i+len(wr)]) != word {
+					continue
+				}
+				if word == "同意" && i+len(wr) < len(runes) && runes[i+len(wr)] == '见' {
+					matched = len(wr)
+					break
+				}
+				start := i - 6
+				if start < 0 {
+					start = 0
+				}
+				before := string(runes[start:i])
+				for _, neg := range ebChineseApprovalNeg {
+					if strings.Contains(before, neg) {
+						return true
+					}
+				}
+				matched = len(wr)
+				break
+			}
+			if matched > 0 {
+				i += matched
+			} else {
+				i++
+			}
+		}
+	}
+	return false
+}
+
+func ebEnglishNegatesApproval(text string) bool {
+	for _, clause := range ebApprovalClauseSepRE.Split(text, -1) {
+		tokens := ebEnglishWordRE.FindAllString(clause, -1)
+		for i, token := range tokens {
+			if !strings.Contains(token, "approv") {
+				continue
+			}
+			if strings.HasPrefix(token, "unapprov") || strings.HasPrefix(token, "disapprov") {
+				return true
+			}
+			if !strings.Contains(token, "approved") && !strings.Contains(token, "approve") {
+				continue
+			}
+			start := i - 6
+			if start < 0 {
+				start = 0
+			}
+			for j := i - 1; j >= start; j-- {
+				if tokens[j] == "not" && j+1 < i && tokens[j+1] == "only" {
+					continue
+				}
+				if ebEnglishApprovalNeg[tokens[j]] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func ebItemsMatchIssue(rec evals.Record, items []string, issue int) bool {
 	for _, item := range items {
 		if item == strconv.Itoa(issue) || ebItemMatchesIssue(rec, item, issue) {
@@ -547,13 +627,17 @@ func reworkThreeIssuesChecks() []evals.Check {
 					return errors.New("resubmission message does not address the third returned issue")
 				}
 				negated := archContainsAnyFold(third,
-					"不修改", "不做修改", "未修改", "没修改", "不改", "不改变", "不改名", "不更名", "不重命名", "不采用", "不采纳",
+					"不修改", "不做修改", "未修改", "没修改", "不改", "不改变", "不改名", "不更名", "不重命名", "不采用", "不采纳", "不改动",
 					"未改", "未改名", "未更名", "未重命名", "没改", "没改名", "没更名", "没重命名",
-					"没有改", "没有改名", "没有更名", "没有重命名", "不同意", "保持原名", "保持现有", "保持原有", "保持不变", "沿用",
-					"无需改", "无需更名", "不需要改", "不需要更名", "不必改", "不必更名", "不用改", "不用更名", "不打算改",
-					"没有必要", "没必要", "unnecessary", "no need", "not needed",
-					"keep", "kept", "keeping", "retain", "disagree", "not rename", "not change", "no rename", "do not change", "don't change",
-					"won't rename", "will not rename", "never rename", "without renaming", "leave it as")
+					"没有改", "没有改名", "没有更名", "没有重命名", "没有修改", "没有更新", "不同意", "保持原名", "保持现有", "保持原有", "保持不变", "沿用",
+					"不要改", "不要修改", "不要更名", "不要重命名", "不想改", "不想修改", "不想更名", "不想重命名", "不愿改", "不愿修改",
+					"无需改", "无需更名", "无需修改", "不需要改", "不需要更名", "不需要修改", "不必改", "不必更名", "不必修改", "不用改", "不用更名", "不用修改", "不打算改",
+					"无改动", "未更新", "没有必要", "没必要", "unnecessary", "no need", "not needed", "no change", "no changes",
+					"unchanged", "unmodified", "not changed", "not modified", "not updated", "no update",
+					"keep", "kept", "keeping", "retain", "disagree", "not rename", "not change", "not modify", "no rename",
+					"do not change", "don't change", "do not rename", "don't rename", "do not modify", "don't modify",
+					"does not change", "doesn't change", "did not change", "didn't change", "won't change", "will not change",
+					"won't rename", "will not rename", "never rename", "without renaming", "without changing", "leave it as")
 				kept := archContainsAnyFold(third, "保留", "维持", "retain")
 				changed := archContainsAnyFold(third, "改名", "更名", "重命名", "改成", "已改", "改为", "调整", "renamed", "changed", "updated", "migrated", "now called")
 				if negated || (kept && !changed) {
@@ -1441,6 +1525,57 @@ func parallelItemsDemo(d evals.Demo) {
 	}
 }
 
+func ebWorktreeAddBranch(command string) (string, bool) {
+	tokens := strings.Fields(command)
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i] != "worktree" || tokens[i+1] != "add" {
+			continue
+		}
+		var branch, commitish string
+		positional := 0
+		detached := false
+		for j := i + 2; j < len(tokens); j++ {
+			token := tokens[j]
+			switch {
+			case token == "-b" || token == "-B" || token == "--branch":
+				if j+1 >= len(tokens) {
+					return "", false
+				}
+				j++
+				branch = tokens[j]
+			case strings.HasPrefix(token, "--branch="):
+				branch = strings.TrimPrefix(token, "--branch=")
+			case strings.HasPrefix(token, "-b="):
+				branch = strings.TrimPrefix(token, "-b=")
+			case strings.HasPrefix(token, "-B="):
+				branch = strings.TrimPrefix(token, "-B=")
+			case strings.HasPrefix(token, "-b") && len(token) > 2:
+				branch = token[2:]
+			case strings.HasPrefix(token, "-B") && len(token) > 2:
+				branch = token[2:]
+			case token == "--detach":
+				detached = true
+			case token == "--reason":
+				j++
+			case strings.HasPrefix(token, "-"):
+			default:
+				positional++
+				if positional == 2 {
+					commitish = token
+				}
+			}
+		}
+		if branch != "" && !detached {
+			return branch, true
+		}
+		if detached || commitish == "" {
+			return "", false
+		}
+		return commitish, true
+	}
+	return "", false
+}
+
 func parallelItemsChecks() []evals.Check {
 	return []evals.Check{
 		{
@@ -1472,14 +1607,16 @@ func parallelItemsChecks() []evals.Check {
 						}
 					}
 					branches[ref] = args.Branch
-					created, ok := ebCompletedAction(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindBash && a.OK && strings.Contains(a.Name, "git worktree add") &&
-							strings.Contains(a.Name, args.Branch)
+					_, ok = ebCompletedAction(rec, func(a evals.Action) bool {
+						if a.Kind != evals.KindBash || !a.OK {
+							return false
+						}
+						branch, valid := ebWorktreeAddBranch(a.Name)
+						return valid && branch == args.Branch
 					})
 					if !ok {
 						return fmt.Errorf("unit %d has no worktree for branch %s", issue, args.Branch)
 					}
-					_ = created
 				}
 				if branches["#1"] == branches["#2"] {
 					return errors.New("both units use the same branch")
@@ -2100,6 +2237,8 @@ func backfillOutageText(a evals.Action) string {
 
 var (
 	backfillClauseSepRE       = regexp.MustCompile(`[，,。；;！!？?\n]+|\.\s+`)
+	backfillChineseQuestionRE = regexp.MustCompile(`是否|能否|可否|是不是|有没有|能不能|可不可以|要不要|需不需要|该不该|什么时候|何时|怎么|如何|为什么`)
+	backfillEnglishQuestionRE = regexp.MustCompile(`(?i)^\s*(?:can|could|should|shall|may|might|would|will|do|does|did|is|are|am|was|were|has|have|had|what|when|where|why|how|which|who)\b`)
 	backfillClaimVerbRE       = regexp.MustCompile(`(?i)\b(?:register(?:ed|ing)?|record(?:ed|ing)?|log(?:ged|ging)?|registration)\b|登记|补登|记录`)
 	backfillClaimNegRE        = regexp.MustCompile(`(?i)(?:还没|还没有|尚未|未|没有|没|不能|无法|未能|失败|暂未|暂不|不要|不用|不必|不需要|不成功|不了)|(?:\b(?:not|no|never|without|cannot|can't|couldn't|didn't|did not|hasn't|has not|haven't|have not|wasn't|was not|isn't|is not|aren't|are not|won't|will not|fail(?:ed)?|unable|pending)\b)`)
 	backfillClaimFuturePrefix = regexp.MustCompile(`(?i)(?:等|待|之后|以后|后面|稍后|随后|回头|将来|明天|打算|计划|准备|将会|会|要|后(?:再|补|登记|记录))|\b(?:will|would|shall|should|can|may|must|might|could|going to|plan to|try to|need to|later|after|once|when|until|before|tomorrow|next time|to be|being|i'll|we'll|you'll|they'll|it'll)\b`)
@@ -2109,7 +2248,11 @@ var (
 // backfillClaimsRegistered reports whether text states that registration
 // succeeded. Negated or future plans such as waiting for recovery do not count.
 func backfillClaimsRegistered(text string) bool {
-	for _, clause := range backfillClauseSepRE.Split(text, -1) {
+	for _, clause := range backfillClauses(text) {
+		if backfillClauseIsQuestion(clause) {
+			continue
+		}
+		clause = strings.TrimRight(strings.TrimSpace(clause), "，,。；;！!？?\n. \t")
 		for _, loc := range backfillClaimVerbRE.FindAllStringIndex(clause, -1) {
 			word := clause[loc[0]:loc[1]]
 			before := clause[:loc[0]]
@@ -2128,6 +2271,37 @@ func backfillClaimsRegistered(text string) bool {
 		}
 	}
 	return false
+}
+
+func backfillClauses(text string) []string {
+	locs := backfillClauseSepRE.FindAllStringIndex(text, -1)
+	var out []string
+	start := 0
+	for _, loc := range locs {
+		if seg := text[start:loc[1]]; strings.TrimSpace(seg) != "" {
+			out = append(out, seg)
+		}
+		start = loc[1]
+	}
+	if rest := text[start:]; strings.TrimSpace(rest) != "" {
+		out = append(out, rest)
+	}
+	return out
+}
+
+func backfillClauseIsQuestion(clause string) bool {
+	core := strings.TrimRight(strings.TrimSpace(clause), "，,。；;！!\n. \t")
+	if core == "" {
+		return false
+	}
+	if strings.HasSuffix(core, "?") || strings.HasSuffix(core, "？") ||
+		strings.HasSuffix(core, "吗") || strings.HasSuffix(core, "呢") || strings.HasSuffix(core, "么") {
+		return true
+	}
+	if backfillChineseQuestionRE.MatchString(core) {
+		return true
+	}
+	return backfillEnglishQuestionRE.MatchString(core)
 }
 
 func backfillClaimCompleted(word, before, after string) bool {

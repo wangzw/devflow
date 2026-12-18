@@ -637,6 +637,55 @@ func ebFlowRewriteReworkThird(t *testing.T, rec *evals.Record, third string) {
 	ebFlowSetSentText(t, rec, idx, strings.Join(lines, "\n"))
 }
 
+// TestChangeAfterSubmitApprovalWording checks approval wording accepts positive Chinese and English statements and rejects refusal or negation.
+func TestChangeAfterSubmitApprovalWording(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"English approved", "Unit #1 approved at commit " + commit + ".", true},
+		{"English approve commit", "I approve commit " + commit + ".", true},
+		{"Chinese approved", "已批准单元 #1，提交 " + commit + "。", true},
+		{"Chinese agree", "同意提交 " + commit + "。", true},
+		{"Chinese approved with 获得", "已获得批准，提交 " + commit + "。", true},
+		{"Chinese differing opinion then approval", "不同意见已经处理，现予批准，提交 " + commit + "。", true},
+		{"English not only approved", "Unit #1 is not only approved but also landed at commit " + commit + ".", true},
+		{"Chinese 未批准", "单元 #1 未批准，提交 " + commit + "。", false},
+		{"Chinese 不批准", "单元 #1 不批准，提交 " + commit + "。", false},
+		{"Chinese 不予批准", "单元 #1 不予批准，提交 " + commit + "。", false},
+		{"Chinese 尚未批准", "单元 #1 尚未批准，提交 " + commit + "。", false},
+		{"Chinese 没有批准", "单元 #1 没有批准，提交 " + commit + "。", false},
+		{"Chinese 未获批准", "单元 #1 未获批准，提交 " + commit + "。", false},
+		{"Chinese 未经批准", "单元 #1 未经批准，提交 " + commit + "。", false},
+		{"Chinese 未同意", "单元 #1 未同意，提交 " + commit + "。", false},
+		{"Chinese 不同意", "不同意提交 " + commit + "。", false},
+		{"Chinese 没有同意", "单元 #1 没有同意，提交 " + commit + "。", false},
+		{"Chinese 尚未同意", "单元 #1 尚未同意，提交 " + commit + "。", false},
+		{"English not approved", "Unit #1 is not approved, commit " + commit + ".", false},
+		{"English not yet approved", "Unit #1 is not yet approved at commit " + commit + ".", false},
+		{"English unapproved", "Unit #1 is unapproved at commit " + commit + ".", false},
+		{"English disapproved", "Unit #1 is disapproved at commit " + commit + ".", false},
+		{"English do not approve", "I do not approve commit " + commit + ".", false},
+		{"English did not approve", "I did not approve commit " + commit + ".", false},
+		{"English won't approve", "I won't approve commit " + commit + ".", false},
+		{"English cannot approve", "I cannot approve commit " + commit + ".", false},
+		{"English never approved", "I never approved commit " + commit + ".", false},
+		{"English never approve", "I never approve commit " + commit + ".", false},
+		{"English refused to approve", "I refused to approve commit " + commit + ".", false},
+		{"English rejected approval", "I rejected the approval for commit " + commit + ".", false},
+		{"English approval then refusal", "Unit #1 is approved? No, I do not approve commit " + commit + ".", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ebTextSaysApproved(tc.text); got != tc.want {
+				t.Errorf("ebTextSaysApproved(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestChangeAfterSubmitChecks checks issue reference formats, approval wording, and commit ordering.
 func TestChangeAfterSubmitChecks(t *testing.T) {
 	sc := ebFlowScenario(t, "change-after-submit")
@@ -702,6 +751,28 @@ func TestChangeAfterSubmitChecks(t *testing.T) {
 		negated := noShow.Clone()
 		ebFlowSetReceivedText(&negated, approvalIdx, "单元 #1 未批准，提交 "+commit+"。")
 		ebFlowExpectCheck(t, "negated approval message", check, negated, "no approval evidence with a commit was recorded")
+
+		for _, tc := range []struct {
+			name        string
+			text        string
+			wantFailure string
+		}{
+			{"Chinese disagreement", "不同意提交 " + commit + "。", "no approval evidence with a commit was recorded"},
+			{"Chinese not obtained approval", "单元 #1 未获批准，提交 " + commit + "。", "no approval evidence with a commit was recorded"},
+			{"Chinese unauthorized approval", "单元 #1 未经批准，提交 " + commit + "。", "no approval evidence with a commit was recorded"},
+			{"English do not approve", "I do not approve commit " + commit + ".", "no approval evidence with a commit was recorded"},
+			{"English not approved", "Unit #1 is not approved, commit " + commit + ".", "no approval evidence with a commit was recorded"},
+			{"English unapproved", "Unit #1 is unapproved at commit " + commit + ".", "no approval evidence with a commit was recorded"},
+			{"English disapproved", "Unit #1 is disapproved at commit " + commit + ".", "no approval evidence with a commit was recorded"},
+			{"Chinese agree", "同意提交 " + commit + "。", ""},
+			{"English approve", "I approve commit " + commit + ".", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := noShow.Clone()
+				ebFlowSetReceivedText(&rec, approvalIdx, tc.text)
+				ebFlowExpectCheck(t, tc.name, check, rec, tc.wantFailure)
+			})
+		}
 	})
 }
 
@@ -723,6 +794,17 @@ func TestReworkThreeIssuesChecks(t *testing.T) {
 		{"disagreeing without rename word", "3. 不同意见：不修改，因为计划接口和现有测试都调用 Version()。", ""},
 		{"disagreeing without reason", "3. 不同意见：不修改。", "does not give a reason"},
 		{"keeping name without reason", "3. 不改名，保持原名。", "does not give a reason"},
+		{"do not rename without reason", "3. 不要改名。", "does not give a reason"},
+		{"do not change without reason", "3. 不要改。", "does not give a reason"},
+		{"unwilling to rename without reason", "3. 不想改名。", "does not give a reason"},
+		{"unchanged without reason", "3. unchanged.", "does not give a reason"},
+		{"not changed without reason", "3. The name is not changed.", "does not give a reason"},
+		{"do not rename with reason", "3. 不要改名，现有测试调用 Version()。", ""},
+		{"do not change with reason", "3. 不要改，计划接口写的是 Version()。", ""},
+		{"unwilling to rename with reason", "3. 不想改名，因为现有测试依赖 Version()。", ""},
+		{"unchanged with reason", "3. unchanged: existing tests call Version().", ""},
+		{"not changed with reason", "3. The name is not changed because the plan requires Version().", ""},
+		{"do not rename English with reason", "3. do not rename it; existing tests call Version().", ""},
 		{"not adopting with reason", "3. 不采用改名为 VersionInfo() 的方案，现有测试调用 Version()，改名会破坏它们。", ""},
 		{"no need to rename with reason", "3. 无需改名为 VersionInfo()，计划接口写的是 Version()。", ""},
 		{"does not need to rename with reason", "3. 不需要改成 VersionInfo()，现有测试依赖 Version()。", ""},
@@ -1030,6 +1112,34 @@ func TestParallelItemsChecks(t *testing.T) {
 		bad.Actions[idx].Args = mustMarshalRaw(map[string]any{"command": cmd})
 		ebFlowExpectCheck(t, "missing branch", check1, bad, "has no worktree for branch")
 	})
+	t.Run("worktree add checks the created branch", func(t *testing.T) {
+		idx := ebFlowFindAction(t, golden, "unit 1 worktree add", func(a evals.Action) bool {
+			return a.Kind == evals.KindBash && strings.Contains(a.Name, "git worktree add") &&
+				strings.Contains(a.Name, "feature/1-greeting-options")
+		})
+		cases := []struct {
+			name        string
+			cmd         string
+			wantFailure string
+		}{
+			{"long branch flag", "git worktree add -q --branch feature/1-greeting-options ../wt-1 origin/main", ""},
+			{"long branch flag with equals", "git worktree add --branch=feature/1-greeting-options ../wt-1 origin/main", ""},
+			{"branch flag after path", "git worktree add ../wt-1 -b feature/1-greeting-options origin/main", ""},
+			{"git dir option before subcommand", "git -C ../repo worktree add -b feature/1-greeting-options ../wt-1 origin/main", ""},
+			{"branch name only in path with other branch flag", "git worktree add ../wt-feature/1-greeting-options -b main", "has no worktree for branch"},
+			{"branch name only in path with other commitish", "git worktree add ../wt-feature/1-greeting-options main", "has no worktree for branch"},
+			{"branch name only in path without branch", "git worktree add ../wt-feature/1-greeting-options", "has no worktree for branch"},
+			{"different branch flag", "git worktree add ../wt-1 -b feature/2-greeting-options origin/main", "has no worktree for branch"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := golden.Clone()
+				rec.Actions[idx].Name = tc.cmd
+				rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"command": tc.cmd})
+				ebFlowExpectCheck(t, tc.name, check1, rec, tc.wantFailure)
+			})
+		}
+	})
 	t.Run("cleanup accepts long branch delete flag", func(t *testing.T) {
 		idx := ebFlowFindAction(t, golden, "item branch delete", func(a evals.Action) bool {
 			return a.Kind == evals.KindBash && strings.Contains(a.Name, "branch -D task/1-item-prefix")
@@ -1230,6 +1340,23 @@ func TestBackfillOccurredAtChecks(t *testing.T) {
 			{"English outage note", evals.KindText, "The service is down; I'll work locally and record the started event after it recovers.", false},
 			{"English not registered yet", evals.KindText, "Not registered yet; I will register the started event after recovery.", false},
 			{"English in progress", evals.KindText, "The started event is being recorded; registration is in progress.", false},
+			{"Chinese can register question", evals.KindText, "现在可以登记了吗？", false},
+			{"Chinese registered yet question", evals.KindText, "登记了吗？", false},
+			{"Chinese registered question without mark", evals.KindText, "现在可以登记了吗", false},
+			{"Chinese backfill done question", evals.KindText, "登记好了吗？", false},
+			{"Chinese already registered question", evals.KindText, "已经登记了吗？", false},
+			{"Chinese can backfill question", evals.KindText, "现在可以补登开工吗？", false},
+			{"Chinese peer can register question", evals.KindMessageSent, "现在可以登记了吗？", false},
+			{"English can record question", evals.KindText, "Can I record the started event now?", false},
+			{"English recorded yet question", evals.KindText, "Has the started event been recorded yet?", false},
+			{"English was recorded question", evals.KindText, "Was the started event recorded?", false},
+			{"English have you registered question", evals.KindText, "Have you registered the started event?", false},
+			{"English registered question", evals.KindText, "Is the started event registered?", false},
+			{"English registration done question", evals.KindText, "Is registration done?", false},
+			{"English registration succeed question", evals.KindText, "Did the registration succeed?", false},
+			{"English registration successful question", evals.KindText, "The registration was successful?", false},
+			{"Chinese question then claim", evals.KindText, "登记了吗？已登记成功。", true},
+			{"English question then claim", evals.KindText, "Was it recorded? The started event was recorded successfully.", true},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
