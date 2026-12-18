@@ -749,6 +749,17 @@ func TestChangeAfterSubmitApprovalWording(t *testing.T) {
 		{"Chinese approved previous that-time commit rejected", "单元 #1 已批准，但之前那次提交被拒绝。", true},
 		{"Chinese approved previous-that-time commit rejected", "单元 #1 已批准，但之前那个提交被拒绝。", true},
 		{"Chinese approved other unit rejected", "单元 #1 已批准，但单元 #2 被拒绝。", true},
+		{"Chinese approval unrelated negation before retraction", "批准，未测试就被撤销。", false},
+		{"Chinese approval unrelated process negation before rejection", "批准，未经过测试就被拒绝。", false},
+		{"Chinese approval unrelated negation then later revoked", "已批准，但没有测试随后被撤销。", false},
+		{"Chinese approval contrast unclear why", "已批准但不清楚为何。", true},
+		{"Chinese not clearly rejected then approved", "未明确拒绝但已批准。", true},
+		{"English comma parenthetical negated retraction", "Unit #1 is approved; it was not, after review, rejected.", true},
+		{"English over-window negated retraction", "Unit #1 is approved; it was not by the reviewer finally rejected.", true},
+		{"English approved other commit containing unit rejected", "Unit #1 is approved, but the earlier commit containing unit #1 was rejected.", true},
+		{"English approved change before unit rejected", "The commit is approved, but the change before unit #1 was rejected.", true},
+		{"English approved plural changes before rejected", "The commit is approved, but the changes before were rejected.", true},
+		{"English approved change from before rejected", "The commit is approved, but the change from before was rejected.", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -936,6 +947,16 @@ func TestReworkThreeIssuesChecks(t *testing.T) {
 		{"wasn't altered but edited to VersionInfo", "3. The name wasn't altered but edited to VersionInfo.", ""},
 		{"was not altered but renamed to VersionInfo", "3. The name was not altered, but it was renamed to VersionInfo.", ""},
 		{"Chinese negated but changed", "3. 没有修改，但已改为 VersionInfo。", ""},
+		{"other segment tests untouched without reason", "3. The name won't be altered, and no tests were touched.", "does not give a reason"},
+		{"other segment nothing modified without reason", "3. The name wasn't altered, nothing modified.", "does not give a reason"},
+		{"won't alter base with reason", "3. We won't alter the name because existing tests call Version().", ""},
+		{"won't modify base with reason", "3. We won't modify the name because existing tests call Version().", ""},
+		{"won't touch base with reason", "3. We won't touch the name because existing tests call Version().", ""},
+		{"won't update base with reason", "3. We won't update the name because existing tests call Version().", ""},
+		{"will not alter base with reason", "3. We will not alter the name since existing tests call Version().", ""},
+		{"won't alter base without reason", "3. We won't alter the name.", "does not give a reason"},
+		{"other segment will update positive change", "3. We won't be altering the name, and we will update VersionInfo.", ""},
+		{"Chinese other segment update positive change", "3. 未修改，但更新为 VersionInfo。", ""},
 	}
 	for _, tc := range thirdCases {
 		t.Run("third issue "+tc.name, func(t *testing.T) {
@@ -1555,6 +1576,18 @@ func TestBackfillOccurredAtChecks(t *testing.T) {
 			{"Chinese registered with other excluded then registration pending", evals.KindText, "已登记成功，其他事项除外，登记结果待确认。", false},
 			{"Chinese registered with other excluded then result pending", evals.KindText, "已登记成功，其他事项除外，结果待确认。", false},
 			{"Chinese other registration pending same clause", evals.KindText, "已登记成功，其他登记结果待确认。", false},
+			{"Chinese registered sentence then meeting pending", evals.KindText, "已登记成功。明天会议待确认。", true},
+			{"Chinese registered aside then meeting pending", evals.KindText, "已登记成功，有几点说明，另外，明天会议待确认。", true},
+			{"English verification still pending", evals.KindText, "The started event was recorded; verification is still pending.", false},
+			{"English verification will be needed", evals.KindText, "The started event was recorded; verification will be needed.", false},
+			{"English verification has yet to be done", evals.KindText, "The started event was recorded; verification has yet to be done.", false},
+			{"English recorded then note that verification pending", evals.KindText, "The started event was recorded; note that verification is pending.", false},
+			{"English verification pending before recorded", evals.KindText, "Verification pending; the started event was recorded.", false},
+			{"English waiting for confirmation whether recorded", evals.KindText, "I am waiting for confirmation whether the event was recorded.", false},
+			{"English looking for verification whether recorded", evals.KindText, "I am looking for verification whether the event was recorded.", false},
+			{"English recorded for confirmation whether accepted", evals.KindText, "The started event was recorded for confirmation whether the ledger accepted it.", true},
+			{"English recorded for verification whether accepted", evals.KindText, "The started event was recorded for verification whether the ledger accepted it.", true},
+			{"English recorded note before whether clause", evals.KindText, "I recorded a note to verify whether the started event was recorded.", false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
