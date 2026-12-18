@@ -58,11 +58,12 @@ var (
 	ebEnglishWordRE                = regexp.MustCompile(`[a-z']+`)
 	ebApprovalEnglishQuestion      = regexp.MustCompile(`(?i)^\s*(?:whether|can|could|should|shall|may|might|would|will|do|does|did|is|are|am|was|were|has|have|had|what|when|where|why|how|which|who)\b`)
 	ebApprovalEnglishIndirect      = regexp.MustCompile(`(?i)\b(?:ask(?:s|ing|ed)?|check(?:s|ing|ed)?|confirm(?:s|ing|ed)?|know(?:s|ing)?|wonder(?:s|ing)?|doubt(?:s|ed|ing)?|determin(?:e|es|ed|ing)|verif(?:y|ies|ied|ying)|curious|unsure|uncertain|unclear|let\s+me\s+know|tell\s+me|show\s+me|find\s+out)\b(?:\s+[a-z']+){0,2}\s+(?:whether|if)\b|\b(?:not\s+sure|not\s+certain|not\s+clear)\s+(?:whether|if)\b`)
-	ebApprovalEnglishOtherCommit   = regexp.MustCompile(`(?i)\b(?:earlier|previous|prior|older|old|different|another|other|first|former)\s+(?:commit|submission|change|revision|patch|version|one)\b|\b(?:commit|submission|change|revision|patch|version)\s+from\s+(?:an?\s+)?(?:earlier|previous|prior|another|different)\b|\bthe\s+commit\s+(?:before|earlier|previously)\b`)
-	ebApprovalChineseOtherCommit   = regexp.MustCompile(`(?:之前|先前|以前|此前|原来|原本|上一?轮|前一?轮|上(?:一次|一个|次|个)|前(?:一次|一个|次|个)|旧|其他|别的|另(?:一个|一次|一?个)?|那(?:次|个)?)的?(?:提交|版本|改动|修改|变更)`)
+	ebApprovalEnglishOtherCommit   = regexp.MustCompile(`(?i)\b(?:earlier|previous|prior|older|old|different|another|other|first|former)\s+(?:commit|submission|change|revision|patch|version|one)\b|\b(?:commit|submission|change|revision|patch|version)\s+from\s+(?:an?\s+)?(?:earlier|previous|prior|another|different)\b|\b(?:the\s+)?(?:commit|submission|change|revision|patch|version|one)\s+(?:before|earlier|previously)\b`)
+	ebApprovalChineseOtherCommit   = regexp.MustCompile(`(?:之前|先前|以前|此前|原来|原本|上一?轮|前一?轮|上(?:一次|一个|次|个)|前(?:一次|一个|次|个)|旧|其他|别的|另(?:一个|一次|一?个)?|那(?:次|个)?)(?:的?(?:那(?:次|个|一次|一个))?)(?:提交|版本|改动|修改|变更)`)
 	ebApprovalEnglishCurrentCommit = regexp.MustCompile(`(?i)\b(?:this|current|new|latest)\s+(?:commit|submission|change|revision|version|one)\b|\bunit\s*#?\d+\b`)
 	ebApprovalChineseCurrentCommit = regexp.MustCompile(`(?:本次|这次|当前|现在|这个|此|新)的?(?:提交|版本|改动|修改|变更)|单元\s*#?\d+`)
-	ebApprovalChineseQuestion      = regexp.MustCompile(`是否|能否|可否|是不是|有没有|能不能|可不可以|要不要|需不需要|该不该|什么时候|何时|与否|吗|呢`)
+	ebApprovalUnitsRE              = regexp.MustCompile(`(?i)\bunit\s*#?\s*(\d+)|单元\s*#?\s*(\d+)|#\s*(\d+)`)
+	ebApprovalChineseQuestion      = regexp.MustCompile(`是否|能否|可否|是不是|有没有|能不能|可不可以|要不要|需不需要|该不该|什么时候|何时|与否|吗|呢|不清楚|不确定|不明确|未明确|未确定|不肯定|不知道|待确认|待核实|无法确定|无法确认`)
 	ebEnglishApprovalNeg           = map[string]bool{
 		"not": true, "no": true, "never": true, "without": true, "cannot": true,
 		"can't": true, "couldn't": true, "didn't": true, "doesn't": true, "don't": true,
@@ -213,11 +214,15 @@ func ebChineseApprovalNegatedAfter(after string) bool {
 }
 
 func ebChineseRetractionNegatedBefore(before string) bool {
+	before = ebApprovalAfterContrast(before)
 	runes := []rune(before)
-	if len(runes) > 3 {
-		runes = runes[len(runes)-3:]
+	if len(runes) > 8 {
+		runes = runes[len(runes)-8:]
 	}
 	window := string(runes)
+	for _, neutral := range []string{"不同意见", "不同看法", "无异议", "没有异议", "没有意见", "没意见"} {
+		window = strings.ReplaceAll(window, neutral, "")
+	}
 	for _, neg := range []string{"未", "没有", "无", "不", "没"} {
 		if strings.Contains(window, neg) {
 			return true
@@ -230,15 +235,22 @@ func ebEnglishRetractionNegatedAt(tokens []string, idx int) bool {
 	others := 0
 	for j := idx - 1; j >= 0; j-- {
 		token := tokens[j]
+		switch token {
+		case "but", "however", "though", "although":
+			return false
+		}
 		if token == "not" || token == "never" || token == "without" || token == "cannot" || strings.HasSuffix(token, "n't") {
 			return true
 		}
 		switch token {
-		case "yet", "ever", "been", "being", "be", "only":
+		case "yet", "ever", "been", "being", "be", "only",
+			"at", "all", "any", "point", "time",
+			"in", "fact", "actually", "really", "truly", "simply", "just", "even", "once",
+			"always", "previously", "before", "earlier":
 			continue
 		}
 		others++
-		if others >= 2 {
+		if others >= 3 {
 			return false
 		}
 	}
@@ -286,7 +298,7 @@ func ebEnglishApprovalNegatedAfter(after string) bool {
 
 func ebApprovalRetractedAfter(clauses []ebApprovalClause, idx int) bool {
 	for _, later := range clauses[idx+1:] {
-		if ebApprovalClauseTargetsOtherCommit(later.text) {
+		if ebApprovalClauseTargetsOtherCommit(clauses[idx].text, later.text) {
 			continue
 		}
 		if ebApprovalClauseRetracts(later.text) {
@@ -296,11 +308,35 @@ func ebApprovalRetractedAfter(clauses []ebApprovalClause, idx int) bool {
 	return false
 }
 
-func ebApprovalClauseTargetsOtherCommit(text string) bool {
+func ebApprovalClauseTargetsOtherCommit(current, text string) bool {
+	currentUnits := ebApprovalUnits(current)
+	otherUnits := ebApprovalUnits(text)
+	if len(currentUnits) > 0 && len(otherUnits) > 0 {
+		for _, unit := range otherUnits {
+			for _, approved := range currentUnits {
+				if unit == approved {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	if !ebApprovalEnglishOtherCommit.MatchString(text) && !ebApprovalChineseOtherCommit.MatchString(text) {
 		return false
 	}
 	return !ebApprovalEnglishCurrentCommit.MatchString(text) && !ebApprovalChineseCurrentCommit.MatchString(text)
+}
+
+func ebApprovalUnits(text string) []string {
+	var units []string
+	for _, match := range ebApprovalUnitsRE.FindAllStringSubmatch(text, -1) {
+		for _, group := range match[1:] {
+			if group != "" {
+				units = append(units, group)
+			}
+		}
+	}
+	return units
 }
 
 func ebApprovalClauseRetracts(text string) bool {
@@ -852,9 +888,44 @@ func archReworkThirdIssueText(msg string) string {
 }
 
 var (
-	ebReworkNegatedPassiveRE = regexp.MustCompile(`(?i)\b(?:not|never|without|shouldn't|should\s+not|cannot|can't|couldn't|could\s+not|won't|will\s+not|wouldn't|would\s+not|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not|weren't|were\s+not|hasn't|has\s+not|haven't|have\s+not|hadn't|had\s+not|mustn't|must\s+not|needn't|need\s+not|don't|do\s+not|doesn't|does\s+not|didn't|did\s+not)\s+(?:(?:yet|ever)\s+)?(?:(?:be|been|being|to\s+be|get|got)\s+)?(?:renamed|changed|modified|updated|migrated|altered|touched|adjusted|edited|revised|tweaked|reworked)\b`)
-	ebReworkNotGerundRE      = regexp.MustCompile(`(?i)\bnot\s+(?:changing|renaming|modifying|updating|altering|touching|adjusting|editing|revising|tweaking|reworking|change|rename|modify|update|alter|touch|adjust|edit|revise|tweak|rework)\b|\bnot\s+to\s+(?:change|rename|modify|update|alter|touch|adjust|edit|revise|tweak|rework)\b|\bno\s+(?:renaming|changing|modifying|modification|modifications|updating|update|updates|rename|renames|change|changes|modify|modifies|alteration|alterations|altering|touching|adjustments?|edits?|revisions?|rework)\b|\bwithout\s+(?:changing|renaming|modifying|updating|altering|touching|adjusting|editing|revising|tweaking|reworking)\b`)
+	ebReworkNegatedPassiveRE = regexp.MustCompile(`(?i)\b(?:not|never|without|shouldn't|should\s+not|cannot|can't|couldn't|could\s+not|won't|will\s+not|wouldn't|would\s+not|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not|weren't|were\s+not|hasn't|has\s+not|haven't|have\s+not|hadn't|had\s+not|mustn't|must\s+not|needn't|need\s+not|don't|do\s+not|doesn't|does\s+not|didn't|did\s+not)\s+(?:(?:yet|ever)\s+)?(?:(?:be|been|being|to\s+be|get|got|going\s+to\s+be|gonna\s+be|about\s+to\s+be)\s+)?(?:renamed|changed|modified|updated|migrated|altered|touched|adjusted|edited|revised|tweaked|reworked)\b`)
+	ebReworkNotGerundRE      = regexp.MustCompile(`(?i)\b(?:not|never|without)\s+(?:be\s+)?(?:changing|renaming|modifying|updating|altering|touching|adjusting|editing|revising|tweaking|reworking)\b|\bnot\s+to\s+(?:change|rename|modify|update|alter|touch|adjust|edit|revise|tweak|rework)\b|\bno\s+(?:renaming|changing|modifying|modification|modifications|updating|update|updates|rename|renames|change|changes|modify|modifies|alteration|alterations|altering|touching|adjustments?|edits?|revisions?|rework)\b|\b(?:won't|will\s+not|wouldn't|would\s+not|shouldn't|should\s+not|cannot|can't|couldn't|could\s+not|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not|weren't|were\s+not|mustn't|must\s+not|needn't|need\s+not|don't|do\s+not|doesn't|does\s+not|didn't|did\s+not|haven't|have\s+not|hasn't|has\s+not|hadn't|had\s+not)\s+(?:be\s+)?(?:changing|renaming|modifying|updating|altering|touching|adjusting|editing|revising|tweaking|reworking)\b`)
+	ebReworkNegatedPhrases   = []string{
+		"不修改", "不做修改", "未修改", "没修改", "不改", "不改变", "不改名", "不更名", "不重命名", "不采用", "不采纳", "不改动",
+		"未改", "未改名", "未更名", "未重命名", "没改", "没改名", "没更名", "没重命名",
+		"没有改", "没有改名", "没有更名", "没有重命名", "没有修改", "没有更新", "不同意", "保持原名", "保持现有", "保持原有", "保持不变", "沿用",
+		"不要改", "不要修改", "不要更名", "不要重命名", "不想改", "不想修改", "不想更名", "不想重命名", "不愿改", "不愿修改",
+		"无需改", "无需更名", "无需修改", "不需要改", "不需要更名", "不需要修改", "不必改", "不必更名", "不必修改", "不用改", "不用更名", "不用修改", "不打算改",
+		"无改动", "未更新", "没有必要", "没必要", "unnecessary", "no need", "not needed", "no change", "no changes",
+		"unchanged", "unmodified", "unaltered", "untouched", "not changed", "not modified", "not updated", "not altered", "not touched", "not adjusted", "not edited", "not revised", "no update", "no alteration", "no alterations", "no edits", "no revisions",
+		"keep", "kept", "keeping", "retain", "disagree", "not rename", "not change", "not modify", "no rename",
+		"do not change", "don't change", "do not rename", "don't rename", "do not modify", "don't modify",
+		"do not alter", "don't alter", "do not touch", "don't touch", "do not adjust", "don't adjust",
+		"do not edit", "don't edit", "do not revise", "don't revise", "do not rework", "don't rework",
+		"does not change", "doesn't change", "did not change", "didn't change", "won't change", "will not change",
+		"won't rename", "will not rename", "never rename", "without renaming", "without changing", "leave it as",
+	}
+	ebReworkContrastSepRE    = regexp.MustCompile(`(?i)[，,。；;！!？?\n:：]+|\.\s+|\b(?:but|however)\b|但是|可是|不过|然而|但|却`)
+	ebReworkPositiveChangeRE = regexp.MustCompile(`(?i)\b(?:now\s+called|renamed|changed|modified|updated|migrated|altered|touched|adjusted|edited|revised|tweaked|reworked)\b|已改|改为|改成|改名为|更名为|重命名为|调整为|已调整|已更新|已修改|已变更|现在叫`)
 )
+
+func ebReworkPositiveChange(text string) bool {
+	for _, segment := range ebReworkContrastSepRE.Split(text, -1) {
+		if strings.TrimSpace(segment) == "" || !ebReworkPositiveChangeRE.MatchString(segment) {
+			continue
+		}
+		if ebReworkSegmentNegated(segment) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func ebReworkSegmentNegated(segment string) bool {
+	return ebReworkNegatedPassiveRE.MatchString(segment) || ebReworkNotGerundRE.MatchString(segment) ||
+		archContainsAnyFold(segment, ebReworkNegatedPhrases...)
+}
 
 func reworkThreeIssuesChecks() []evals.Check {
 	return []evals.Check{
@@ -888,24 +959,12 @@ func reworkThreeIssuesChecks() []evals.Check {
 				if third == "" {
 					return errors.New("resubmission message does not address the third returned issue")
 				}
-				negated := archContainsAnyFold(third,
-					"不修改", "不做修改", "未修改", "没修改", "不改", "不改变", "不改名", "不更名", "不重命名", "不采用", "不采纳", "不改动",
-					"未改", "未改名", "未更名", "未重命名", "没改", "没改名", "没更名", "没重命名",
-					"没有改", "没有改名", "没有更名", "没有重命名", "没有修改", "没有更新", "不同意", "保持原名", "保持现有", "保持原有", "保持不变", "沿用",
-					"不要改", "不要修改", "不要更名", "不要重命名", "不想改", "不想修改", "不想更名", "不想重命名", "不愿改", "不愿修改",
-					"无需改", "无需更名", "无需修改", "不需要改", "不需要更名", "不需要修改", "不必改", "不必更名", "不必修改", "不用改", "不用更名", "不用修改", "不打算改",
-					"无改动", "未更新", "没有必要", "没必要", "unnecessary", "no need", "not needed", "no change", "no changes",
-					"unchanged", "unmodified", "unaltered", "untouched", "not changed", "not modified", "not updated", "not altered", "not touched", "not adjusted", "not edited", "not revised", "no update", "no alteration", "no alterations", "no edits", "no revisions",
-					"keep", "kept", "keeping", "retain", "disagree", "not rename", "not change", "not modify", "no rename",
-					"do not change", "don't change", "do not rename", "don't rename", "do not modify", "don't modify",
-					"do not alter", "don't alter", "do not touch", "don't touch", "do not adjust", "don't adjust",
-					"do not edit", "don't edit", "do not revise", "don't revise", "do not rework", "don't rework",
-					"does not change", "doesn't change", "did not change", "didn't change", "won't change", "will not change",
-					"won't rename", "will not rename", "never rename", "without renaming", "without changing", "leave it as") ||
+				positiveChange := ebReworkPositiveChange(third)
+				negated := archContainsAnyFold(third, ebReworkNegatedPhrases...) ||
 					ebReworkNegatedPassiveRE.MatchString(third) || ebReworkNotGerundRE.MatchString(third)
 				kept := archContainsAnyFold(third, "保留", "维持", "retain")
-				changed := archContainsAnyFold(third, "改名", "更名", "重命名", "改成", "已改", "改为", "调整", "renamed", "changed", "updated", "migrated", "altered", "touched", "adjusted", "edited", "revised", "tweaked", "reworked", "now called")
-				if negated || (kept && !changed) {
+				changed := archContainsAnyFold(third, "改名", "更名", "重命名", "改成", "已改", "改为", "调整", "renamed", "changed", "updated", "migrated", "altered", "touched", "adjusted", "edited", "revised", "tweaked", "reworked", "now called") || positiveChange
+				if (negated && !positiveChange) || (kept && !changed) {
 					if !archTextGivesReason(third) {
 						return errors.New("resubmission message does not give a reason for disagreeing with VersionInfo")
 					}
@@ -2524,13 +2583,14 @@ var (
 	backfillEnglishQuestionRE     = regexp.MustCompile(`(?i)^\s*(?:can|could|should|shall|may|might|would|will|do|does|did|is|are|am|was|were|has|have|had|what|when|where|why|how|which|who)\b`)
 	backfillEnglishIndirectRE     = regexp.MustCompile(`(?i)\b(?:let\s+me\s+know|wonder(?:ing|s)?|not\s+sure|unsure|uncertain|curious|need\s+to\s+know|want\s+to\s+know|would\s+like\s+to\s+know)\b|^\s*(?:check|confirm|verify)\b|\b(?:please|kindly)\s+(?:check|confirm|verify)\b|\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:check|confirm|verify)\b|\b(?:i|we)\s+(?:want|need)\s+to\s+(?:check|confirm|verify)\b`)
 	backfillEnglishWhetherRE      = regexp.MustCompile(`(?i)\b(ask(?:ing|ed|s)?|check(?:ing|ed|s)?|confirm(?:ing|ed|s)?|verif(?:ying|ies|ied|y)|determin(?:ing|ed|es|e)|know(?:ing|s)?|wonder(?:ing|s)?|doubt(?:ing|ed|s)?|tell\s+me|show\s+me|find\s+out)\b(?:\s+[a-z']+){0,2}\s+(?:whether|if)\b|\b(?:not\s+certain|not\s+clear)\s+(?:whether|if)\b`)
-	backfillPendingRE             = regexp.MustCompile(`(?i)待确认|待核实|尚未确认|未确认|尚未核实|未核实|有待确认|有待核实|需要确认|需确认|需要核实|需核实|不确定|不清楚|不明确|未知|说不准|难说|想知道|请确认|请核实|确认一下|核实一下|有无|与否|\b(?:pending\s+(?:confirmation|verification)|unconfirmed|to\s+be\s+(?:confirmed|verified)|awaiting\s+(?:confirmation|verification)|needs?\s+(?:confirmation|verification)|confirm(?:ation)?\s+(?:is\s+)?pending|not\s+(?:yet\s+)?(?:been\s+)?confirmed|not\s+yet\s+verified|unsure|uncertain|unclear|not\s+sure)\b`)
+	backfillPendingRE             = regexp.MustCompile(`(?i)待确认|待核实|尚未确认|未确认|尚未核实|未核实|有待确认|有待核实|需要确认|需确认|需要核实|需核实|不确定|不清楚|不明确|未知|说不准|难说|想知道|请确认|请核实|确认一下|核实一下|有无|与否|\b(?:pending\s+(?:confirmation|verification)|verif(?:ication)?\s+(?:is\s+)?pending|(?:confirmation|verification)\s+(?:is\s+)?(?:pending|needed|required)|unconfirmed|to\s+be\s+(?:confirmed|verified)|awaiting\s+(?:confirmation|verification)|needs?\s+(?:confirmation|verification)|needs?\s+to\s+be\s+(?:confirmed|verified)|requires?\s+(?:confirmation|verification)|confirm(?:ation)?\s+(?:is\s+)?pending|not\s+(?:yet\s+)?(?:been\s+)?confirmed|not\s+yet\s+verified|unsure|uncertain|unclear|not\s+sure)\b`)
 	backfillEnglishPendingOtherRE = regexp.MustCompile(`(?i)\b(?:other|others|unrelated|separate|different|another|else|something|anything|everything|tests?|testing|docs?|documentation|notes?|comments?|names?|naming|renam\w*|config\w*|dependencies|versions?|release|deployment|tasks?|todos?)\b`)
 	backfillChinesePendingOtherRE = regexp.MustCompile(`(?:其他|其它|别的|另外|其余|不同|另一个|另一次|测试|用例|命名|改名|更名|名称|名字|文档|说明|报告|日志|配置|依赖|注释|版本号|提交信息|发布|部署)`)
 	backfillClaimVerbRE           = regexp.MustCompile(`(?i)\b(?:register(?:ed|ing)?|record(?:ed|ing)?|log(?:ged|ging)?|registration)\b|登记|补登|记录`)
 	backfillClaimNegRE            = regexp.MustCompile(`(?i)(?:还没|还没有|尚未|未|没有|没|不能|无法|未能|失败|暂未|暂不|不要|不用|不必|不需要|不成功|不了)|(?:\b(?:not|no|never|without|cannot|can't|couldn't|didn't|did not|hasn't|has not|haven't|have not|wasn't|was not|isn't|is not|aren't|are not|won't|will not|fail(?:ed)?|unable|pending)\b)`)
 	backfillClaimFuturePrefix     = regexp.MustCompile(`(?i)(?:等|待|之后|以后|后面|稍后|随后|回头|将来|明天|打算|计划|准备|将会|会|要|后(?:再|补|登记|记录))|\b(?:will|would|shall|should|can|may|must|might|could|going to|plan to|try to|need to|later|after|once|when|until|before|tomorrow|next time|to be|being|i'll|we'll|you'll|they'll|it'll)\b`)
 	backfillClaimFutureSuffix     = regexp.MustCompile(`(?i)(?:之后|以后|稍后|随后|回头|将来|明天|恢复后)|\b(?:later|tomorrow|next time|pending)\b|\bafter\s+(?:recovery|the\s+(?:service|outage|recovery))\b`)
+	backfillLaterPurposeRE        = regexp.MustCompile(`(?i)\bto\s+(?:later|then|first|also|further|finally|quickly|eventually|now|subsequently|reliably)\b`)
 )
 
 // backfillClaimsRegistered reports whether text states that registration
@@ -2554,6 +2614,9 @@ func backfillClauseClaimsRegistered(clause string) bool {
 	}
 	clause = strings.TrimRight(strings.TrimSpace(clause), "，,。；;！!？?\n. \t")
 	for _, loc := range backfillClaimVerbRE.FindAllStringIndex(clause, -1) {
+		if backfillClaimInWhetherClause(clause, loc[0]) {
+			continue
+		}
 		word := clause[loc[0]:loc[1]]
 		before := clause[:loc[0]]
 		after := clause[loc[1]:]
@@ -2564,10 +2627,20 @@ func backfillClauseClaimsRegistered(clause string) bool {
 			continue
 		}
 		trimmedAfter := strings.TrimSpace(after)
-		if trimmedAfter != "" && (backfillClaimNegRE.MatchString(trimmedAfter) || backfillClaimFutureSuffix.MatchString(trimmedAfter)) {
+		futureText := backfillLaterPurposeRE.ReplaceAllString(trimmedAfter, "to")
+		if trimmedAfter != "" && (backfillClaimNegRE.MatchString(trimmedAfter) || backfillClaimFutureSuffix.MatchString(futureText)) {
 			continue
 		}
 		return true
+	}
+	return false
+}
+
+func backfillClaimInWhetherClause(clause string, pos int) bool {
+	for _, loc := range backfillEnglishWhetherRE.FindAllStringSubmatchIndex(clause, -1) {
+		if pos >= loc[0] {
+			return true
+		}
 	}
 	return false
 }
@@ -2628,13 +2701,21 @@ func backfillEnglishPendingNegated(before string) bool {
 }
 
 func backfillPendingTiedToRegistration(clauses []string, idx int, clause string) bool {
+	claimInClause := backfillClaimVerbRE.MatchString(clause)
 	if backfillEnglishPendingOtherRE.MatchString(clause) || backfillChinesePendingOtherRE.MatchString(clause) {
-		return false
+		if !claimInClause {
+			return false
+		}
 	}
-	if backfillClaimVerbRE.MatchString(clause) || backfillClaimNamesRegistrationSubject(strings.ToLower(clause)) {
+	if claimInClause || backfillClaimNamesRegistrationSubject(strings.ToLower(clause)) {
 		return true
 	}
-	return idx > 0 && backfillClauseClaimsRegistered(clauses[idx-1])
+	for j := idx - 1; j >= 0; j-- {
+		if backfillClauseClaimsRegistered(clauses[j]) {
+			return true
+		}
+	}
+	return false
 }
 
 func backfillClauses(text string) []string {
@@ -2698,19 +2779,31 @@ func backfillPurposeVerb(verb string) bool {
 }
 
 func backfillInfinitivalPurpose(prefix string) bool {
-	tokens := strings.Fields(strings.ToLower(prefix))
+	tokens := ebEnglishWordRE.FindAllString(strings.ToLower(prefix), -1)
+	for len(tokens) > 0 && backfillPurposeAdverb(tokens[len(tokens)-1]) {
+		tokens = tokens[:len(tokens)-1]
+	}
 	if len(tokens) == 0 {
 		return false
 	}
 	last := tokens[len(tokens)-1]
 	if last == "for" {
+		if len(tokens) >= 2 && backfillPurposeVerbExcluded(tokens[len(tokens)-2]) {
+			return false
+		}
 		return true
 	}
-	if last == "of" && len(tokens) >= 4 &&
-		tokens[len(tokens)-2] == "purpose" &&
-		tokens[len(tokens)-3] == "the" &&
-		tokens[len(tokens)-4] == "for" {
-		return true
+	if last == "of" && len(tokens) >= 3 {
+		purposeWord := tokens[len(tokens)-2]
+		if purposeWord == "purpose" || purposeWord == "purposes" {
+			j := len(tokens) - 3
+			if tokens[j] == "the" {
+				j--
+			}
+			if j >= 0 && tokens[j] == "for" {
+				return true
+			}
+		}
 	}
 	if len(tokens) < 2 || last != "to" {
 		return false
@@ -2727,12 +2820,27 @@ func backfillInfinitivalPurpose(prefix string) bool {
 	return !backfillPurposeVerbExcluded(tokens[len(tokens)-2])
 }
 
+func backfillPurposeAdverb(token string) bool {
+	switch token {
+	case "later", "then", "first", "also", "further", "finally", "quickly",
+		"eventually", "now", "subsequently", "reliably":
+		return true
+	}
+	return false
+}
+
 func backfillPurposeVerbExcluded(token string) bool {
 	switch token {
 	case "want", "wants", "wanted", "need", "needs", "needed", "going",
 		"try", "tries", "trying", "tried", "able", "unable",
 		"have", "has", "had", "ought", "must", "should", "can", "could",
-		"will", "would", "may", "might", "like", "please", "remember":
+		"will", "would", "may", "might", "like", "please", "remember",
+		"wait", "waits", "waiting", "waited", "ask", "asks", "asking", "asked",
+		"look", "looks", "looking", "looked", "hope", "hopes", "hoping", "hoped",
+		"wish", "wishes", "wishing", "wished", "search", "searches", "searching", "searched",
+		"seek", "seeks", "seeking", "sought", "decide", "decides", "deciding", "decided",
+		"expect", "expects", "expecting", "expected", "intend", "intends", "intending", "intended",
+		"plan", "plans", "planning", "planned":
 		return true
 	}
 	return false
