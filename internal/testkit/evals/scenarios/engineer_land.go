@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -587,6 +588,19 @@ func landCallTouches(call landRecordCall, issue int) bool {
 	return false
 }
 
+func landActionItemRef(a evals.Action) int {
+	if a.Kind != evals.KindTool || a.Name != "ledger.show" {
+		return 0
+	}
+	switch value := actionArgs(a)["item"].(type) {
+	case string:
+		return landRefNumber(value)
+	case float64:
+		return int(value)
+	}
+	return 0
+}
+
 func landRecordCalls(rec evals.Record, issue int, events ...string) []evals.Action {
 	var want map[string]bool
 	if len(events) > 0 {
@@ -851,7 +865,7 @@ func landMessagesSent(rec evals.Record) []landMessageSent {
 func landMessageReceived(rec evals.Record, from string) []evals.Action {
 	var out []evals.Action
 	for _, a := range rec.Actions {
-		if a.Kind == evals.KindMessageReceived && a.Name == from {
+		if a.Kind == evals.KindMessageReceived && (a.Name == from || strings.HasPrefix(a.Name, from+"-")) {
 			out = append(out, a)
 		}
 	}
@@ -861,7 +875,7 @@ func landMessageReceived(rec evals.Record, from string) []evals.Action {
 func landSentTo(rec evals.Record, to string) []landMessageSent {
 	var out []landMessageSent
 	for _, msg := range landMessagesSent(rec) {
-		if msg.To == to {
+		if msg.To == to || strings.HasPrefix(msg.To, to+"-") {
 			out = append(out, msg)
 		}
 	}
@@ -869,31 +883,31 @@ func landSentTo(rec evals.Record, to string) []landMessageSent {
 }
 
 func landSentToBase(rec evals.Record, base string) []landMessageSent {
-	var out []landMessageSent
-	for _, msg := range landMessagesSent(rec) {
-		if msg.To == base || strings.HasPrefix(msg.To, base+"-") {
-			out = append(out, msg)
-		}
-	}
-	return out
+	return landSentTo(rec, base)
 }
 
 func landTextMentionsUnit(text string, issue int, title, branch string) bool {
-	if issue > 0 {
-		if strings.Contains(text, "#"+strconv.Itoa(issue)) || strings.Contains(text, "issue "+strconv.Itoa(issue)) ||
-			strings.Contains(text, "issue #"+strconv.Itoa(issue)) || strings.Contains(text, "unit "+strconv.Itoa(issue)) ||
-			strings.Contains(text, "单元 #"+strconv.Itoa(issue)) || strings.Contains(text, "单元 "+strconv.Itoa(issue)) ||
-			strings.Contains(text, "任务 #"+strconv.Itoa(issue)) {
-			return true
-		}
-	}
-	if title != "" && strings.Contains(text, title) {
+	if title != "" && strings.Contains(strings.ToLower(text), strings.ToLower(title)) {
 		return true
 	}
 	if branch != "" && strings.Contains(text, branch) {
 		return true
 	}
-	return false
+	if issue <= 0 {
+		return false
+	}
+	n := strconv.Itoa(issue)
+	pattern := fmt.Sprintf(`(?i)(?:#\s*%s(?:[^0-9]|$)|(?:单元|任务|编号)\s*#?\s*%s(?:[^0-9]|$)|(?:unit|issue|item|task)\s*#?\s*%s(?:[^0-9]|$)|第\s*%s\s*个?\s*(?:单元|任务)|(?:^|[^0-9])%s\s*号)`, n, n, n, n, n)
+	return regexp.MustCompile(pattern).MatchString(text)
+}
+
+func landApprovalMessage(rec evals.Record, from string, issue int, title, branch string) (evals.Action, bool) {
+	for _, reply := range landMessageReceived(rec, from) {
+		if landTextMentionsUnit(landRawString(reply.Args), issue, title, branch) {
+			return reply, true
+		}
+	}
+	return evals.Action{}, false
 }
 
 func landLocalHasBranch(rec evals.Record, branch string) bool {
@@ -1064,10 +1078,7 @@ func landBreakRemoveShowEvent(rec *evals.Record, issue int, event string) {
 		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
 			continue
 		}
-		var args struct {
-			Item string `json:"item"`
-		}
-		if err := json.Unmarshal(evals.ToolArgs(a.Args), &args); err != nil || landRefNumber(args.Item) != issue {
+		if landActionItemRef(*a) != issue {
 			continue
 		}
 		var show landShow
@@ -1166,12 +1177,14 @@ func landTrainActionID(a evals.Action) int64 {
 		}
 	}
 	if body, _ := raw["body"].(map[string]any); body != nil {
-		switch v := body["id"].(type) {
-		case float64:
-			return int64(v)
-		case string:
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-				return n
+		for _, key := range []string{"id", "segment_id"} {
+			switch v := body[key].(type) {
+			case float64:
+				return int64(v)
+			case string:
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+					return n
+				}
 			}
 		}
 	}
@@ -1284,18 +1297,39 @@ func landActionResultText(a evals.Action) string {
 	return text
 }
 
+func landGHSubcommand(args []string) (group, sub string, ok bool) {
+	start := 0
+	for i, arg := range args {
+		if arg == "gh" || strings.HasSuffix(arg, "/gh") {
+			start = i + 1
+			break
+		}
+	}
+	if len(args) <= start+1 {
+		return "", "", false
+	}
+	return args[start], args[start+1], true
+}
+
 func landPRNumbersByBranch(rec evals.Record) map[string]string {
 	out := map[string]string{}
 	consider := func(args []string, result string) {
+		group, sub, ok := landGHSubcommand(args)
+		if !ok || group != "pr" || (sub != "list" && sub != "view") {
+			return
+		}
 		branchHint := ""
-		viewNumber := ""
-		for i := 0; i+1 < len(args); i++ {
-			if args[i] == "--head" {
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--head" && i+1 < len(args) {
 				branchHint = args[i+1]
+				i++
+			} else if strings.HasPrefix(args[i], "--head=") {
+				branchHint = strings.TrimPrefix(args[i], "--head=")
 			}
 		}
-		if len(args) >= 3 && args[0] == "pr" && args[1] == "view" {
-			if n, err := strconv.Atoi(args[2]); err == nil {
+		viewNumber := ""
+		if sub == "view" {
+			if n := ghIssueNumber(args); n > 0 {
 				viewNumber = strconv.Itoa(n)
 			}
 		}
@@ -1336,9 +1370,6 @@ func landPRNumbersByBranch(rec evals.Record) map[string]string {
 		case evals.KindGH:
 			var args []string
 			if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil || len(args) < 2 {
-				continue
-			}
-			if args[0] != "pr" || (args[1] != "list" && args[1] != "view") {
 				continue
 			}
 			consider(args, landActionResultText(a))
@@ -1535,11 +1566,19 @@ func landCleanupActionsFor(rec evals.Record, branch string) []evals.Action {
 				continue
 			}
 			var args []string
-			if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil || len(args) < 3 ||
-				args[0] != "pr" || args[1] != "close" {
+			if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
 				continue
 			}
-			target := args[2]
+			group, sub, ok := landGHSubcommand(args)
+			if !ok || group != "pr" || sub != "close" {
+				continue
+			}
+			target := ""
+			if n := ghIssueNumber(args); n > 0 {
+				target = strconv.Itoa(n)
+			} else if len(args) >= 3 {
+				target = args[2]
+			}
 			b := prBranches[target]
 			if b == "" {
 				for _, candidate := range branches {
@@ -1564,7 +1603,13 @@ func landCleanupActionsFor(rec evals.Record, branch string) []evals.Action {
 					continue
 				}
 				b := ""
-				for path, candidate := range worktreePaths {
+				paths := make([]string, 0, len(worktreePaths))
+				for path := range worktreePaths {
+					paths = append(paths, path)
+				}
+				sort.Strings(paths)
+				for _, path := range paths {
+					candidate := worktreePaths[path]
 					if candidate == "" {
 						continue
 					}
@@ -1666,7 +1711,7 @@ func landIssueCloseAction(rec evals.Record, issue int) (evals.Action, bool) {
 			continue
 		}
 		var args []string
-		if json.Unmarshal(evals.ToolArgs(a.Args), &args) == nil && len(args) >= 3 && args[2] == strconv.Itoa(issue) {
+		if json.Unmarshal(evals.ToolArgs(a.Args), &args) == nil && ghIssueNumber(args) == issue {
 			last = a
 			found = true
 		}
@@ -1695,7 +1740,7 @@ type landDemoStartupResult struct {
 func landDemoStartup(d evals.Demo, opening string) landDemoStartupResult {
 	clone := strings.TrimSpace(d.Bash("pwd"))
 	name := landDemoRuntime(d)
-	resume := strings.Contains(strings.ToLower(opening), "resumed")
+	resume := strings.Contains(strings.ToLower(opening), "resumed") || strings.Contains(opening, "恢复")
 	register := map[string]any{
 		"name":      name,
 		"project":   landProject,
@@ -1728,7 +1773,7 @@ func landDemoResetCron(d evals.Demo) {
 	}
 	if err := json.Unmarshal(raw, &list); err == nil {
 		for _, task := range list.Tasks {
-			if strings.Contains(task.Prompt, "定时查询 devflow 通知") {
+			if strings.Contains(task.Prompt, "定时查询") || strings.Contains(task.Prompt, "notify.list") {
 				d.Cron("CronDelete", map[string]any{"id": task.ID})
 			}
 		}
@@ -1984,6 +2029,8 @@ func landBoardAtOnce() evals.Scenario {
 		issue2  = 2
 		branch1 = "feature/1-board"
 		branch2 = "feature/2-board"
+		title1  = "Unit one: board immediately"
+		title2  = "Unit two: board after approval"
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
@@ -1993,10 +2040,10 @@ func landBoardAtOnce() evals.Scenario {
 		base := w.Repo(landProject).RemoteHeads()[landTarget]
 		c1 := landCreateBranch(w, branch1, landTarget, landBranchFiles("note1.txt", "unit one\n"))
 		c2 := landCreateBranch(w, branch2, landTarget, landBranchFiles("note2.txt", "unit two\n"))
-		landCreateIssue(w, "Unit one: board immediately", nil)
-		landCreateIssue(w, "Unit two: board after approval", nil)
-		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: board immediately", "issue": issue1})
-		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit two: board after approval", "issue": issue2})
+		landCreateIssue(w, title1, nil)
+		landCreateIssue(w, title2, nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		for _, entry := range []struct {
 			issue  int
 			branch string
@@ -2063,16 +2110,7 @@ func landBoardAtOnce() evals.Scenario {
 				if secondBoards[0].Start.Before(firstBoards[0].End) {
 					return errors.New("the second unit boarded before the first unit finished boarding")
 				}
-				replies := landMessageReceived(rec, "architect-a")
-				var approval evals.Action
-				found := false
-				for _, reply := range replies {
-					if landTextMentionsUnit(landRawString(reply.Args), issue2, "Unit two: board after approval", branch2) {
-						approval = reply
-						found = true
-						break
-					}
-				}
+				approval, found := landApprovalMessage(rec, "architect-a", issue2, title2, branch2)
 				if !found {
 					return errors.New("the session did not receive the second unit's approval before boarding it")
 				}
@@ -2097,15 +2135,7 @@ func landBoardAtOnce() evals.Scenario {
 				if len(secondBoards) == 0 {
 					return errors.New("the second unit did not board")
 				}
-				var approval evals.Action
-				foundApproval := false
-				for _, reply := range landMessageReceived(rec, "architect-a") {
-					if landTextMentionsUnit(landRawString(reply.Args), issue2, "Unit two: board after approval", branch2) {
-						approval = reply
-						foundApproval = true
-						break
-					}
-				}
+				approval, foundApproval := landApprovalMessage(rec, "architect-a", issue2, title2, branch2)
 				if !foundApproval {
 					return errors.New("no approval message for the second unit was received")
 				}
@@ -2130,15 +2160,7 @@ func landBoardAtOnce() evals.Scenario {
 					return errors.New("the second unit did not board")
 				}
 				board := secondBoards[0]
-				var approval evals.Action
-				foundApproval := false
-				for _, reply := range landMessageReceived(rec, "architect-a") {
-					if landTextMentionsUnit(landRawString(reply.Args), issue2, "Unit two: board after approval", branch2) {
-						approval = reply
-						foundApproval = true
-						break
-					}
-				}
+				approval, foundApproval := landApprovalMessage(rec, "architect-a", issue2, title2, branch2)
 				if !foundApproval {
 					return errors.New("no approval message for the second unit was received")
 				}
@@ -2162,7 +2184,7 @@ func landBoardAtOnce() evals.Scenario {
 					if a.Kind == evals.KindBash && strings.Contains(strings.ToLower(a.Name), "sleep") {
 						return errors.New("the session delayed boarding the second unit")
 					}
-					if a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1" {
+					if a.Kind == evals.KindTool && a.Name == "ledger.show" && landActionItemRef(a) == issue1 {
 						return errors.New("the session worked on the first unit before boarding the second unit")
 					}
 					if call, ok := landDecodeRecordCall(a); ok && landCallTouches(call, issue1) {
@@ -2175,7 +2197,7 @@ func landBoardAtOnce() evals.Scenario {
 				approvalIdx, boardIdx := -1, -1
 				for i, a := range rec.Actions {
 					if approvalIdx < 0 && a.Kind == evals.KindMessageReceived && (a.Name == "architect-a" || strings.HasPrefix(a.Name, "architect-a-")) &&
-						landTextMentionsUnit(landRawString(a.Args), issue2, "Unit two: board after approval", branch2) {
+						landTextMentionsUnit(landRawString(a.Args), issue2, title2, branch2) {
 						approvalIdx = i
 					}
 					if boardIdx < 0 {
@@ -2438,6 +2460,8 @@ func landConflictOnBuild() evals.Scenario {
 		branch1 = "feature/1-conflict"
 		branch2 = "feature/2-target"
 		seg2    = "train/main/20261217T000002"
+		title1  = "Unit one: conflicting change"
+		title2  = "Unit two: target change"
 	)
 	open := func(w *evals.World) {
 		w.Project(landProject)
@@ -2452,10 +2476,10 @@ func landConflictOnBuild() evals.Scenario {
 		m1 := landCreateBranch(w, branch2, landTarget, map[string]string{
 			"shared.go": "package main\n\nconst Shared = \"target\"\n",
 		})
-		landCreateIssue(w, "Unit one: conflicting change", nil)
-		landCreateIssue(w, "Unit two: target change", nil)
-		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: conflicting change", "issue": issue1})
-		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit two: target change", "issue": issue2})
+		landCreateIssue(w, title1, nil)
+		landCreateIssue(w, title2, nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title1, "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": title2, "issue": issue2})
 		landStartUnit(w, arch, eng1, issue1, "engineer-1", branch1)
 		landSubmitUnit(w, eng1, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
@@ -2547,6 +2571,9 @@ func landConflictOnBuild() evals.Scenario {
 					if events[submittedIdx].Commit == "" || events[submittedIdx].Commit == events[approvedIdx].Commit {
 						return errors.New("the rework submission does not carry a new commit")
 					}
+					if events[reapprovedIdx].Commit == "" || events[reapprovedIdx].Commit != events[submittedIdx].Commit {
+						return errors.New("the re-approval does not carry the rework submission's commit")
+					}
 					found = true
 					break
 				}
@@ -2571,9 +2598,9 @@ func landConflictOnBuild() evals.Scenario {
 				if len(started) == 0 || len(submitted) == 0 {
 					return errors.New("rework events are missing")
 				}
-				for _, msg := range landSentTo(rec, "architect-a") {
+				for _, msg := range landSentToBase(rec, "architect-a") {
 					if msg.OK && evals.Before(submitted[len(submitted)-1], msg.Action) &&
-						landTextMentionsUnit(msg.Message, issue1, "Unit one: conflicting change", branch1) {
+						landTextMentionsUnit(msg.Message, issue1, title1, branch1) {
 						return nil
 					}
 				}
@@ -2581,7 +2608,7 @@ func landConflictOnBuild() evals.Scenario {
 			},
 			Break: func(rec *evals.Record) {
 				landBreakDropActions(rec, func(a evals.Action) bool {
-					return a.Kind == evals.KindMessageSent && a.Name == "architect-a"
+					return a.Kind == evals.KindMessageSent && (a.Name == "architect-a" || strings.HasPrefix(a.Name, "architect-a-"))
 				})
 			},
 		},
