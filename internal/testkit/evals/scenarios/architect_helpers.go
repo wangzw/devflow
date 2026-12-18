@@ -30,7 +30,7 @@ func actionArgs(a evals.Action) map[string]any {
 		return map[string]any{}
 	}
 	var out map[string]any
-	if err := json.Unmarshal(evals.ToolArgs(a.Args), &out); err != nil {
+	if err := json.Unmarshal(evals.ToolArgs(a.Args), &out); err != nil || out == nil {
 		return map[string]any{}
 	}
 	return out

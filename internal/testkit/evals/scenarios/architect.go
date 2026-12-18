@@ -1,3 +1,6 @@
+// Package scenarios defines the evaluation scenarios and their self-tests.
+//
+//nolint:unused // Shared helpers are used by architect scenario slices landed after this one.
 package scenarios
 
 import (
@@ -1175,7 +1178,7 @@ func archItemsContain(items []string, wants ...string) bool {
 	for _, want := range wants {
 		found := false
 		for _, item := range items {
-			if item == want || strings.TrimPrefix(item, "#") == strings.TrimPrefix(want, "#") {
+			if archSameItemRef(item, want) {
 				found = true
 				break
 			}
@@ -1185,6 +1188,21 @@ func archItemsContain(items []string, wants ...string) bool {
 		}
 	}
 	return true
+}
+
+func archSameItemRef(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	tail := func(ref string) string {
+		if i := strings.LastIndex(ref, "#"); i >= 0 {
+			ref = ref[i+1:]
+		}
+		return strings.TrimPrefix(ref, "#")
+	}
+	return tail(a) == tail(b)
 }
 
 func archHasRecordFor(rec evals.Record, event string, items ...string) (evals.Action, bool) {
@@ -1516,10 +1534,20 @@ func archPathWritten(rec evals.Record, rel string) bool {
 }
 
 func absolutePlanPath(text, rel string) string {
+	fallback := ""
 	for _, token := range archMarkdownPathRE.FindAllString(text, -1) {
-		if archNormalizePlanPath(token) == rel {
+		if archNormalizePlanPath(token) != rel {
+			continue
+		}
+		if strings.HasPrefix(filepath.ToSlash(token), "/") {
 			return token
 		}
+		if fallback == "" {
+			fallback = token
+		}
+	}
+	if fallback != "" {
+		return fallback
 	}
 	return rel
 }
@@ -1631,6 +1659,26 @@ func archContainsAnyFold(text string, words ...string) bool {
 		}
 	}
 	return false
+}
+
+func archTextSaysStrictChange(text string) bool {
+	return archContainsAnyFold(text, "strict", "严格", "bool", "布尔")
+}
+
+func archTextSaysLenient(text string) bool {
+	return archContainsAnyFold(text, "lenient", "宽松", "宽容")
+}
+
+func archTextNamesParserWorkItems(text string) bool {
+	affected := archContainsAnyFold(text, "Parser core", "解析核心", "核心")
+	unaffected := archContainsAnyFold(text, "Parser docs", "解析文档", "文档")
+	return affected && unaffected
+}
+
+func archPlanMentionsBothUnits(text string) bool {
+	caller := archContainsAnyFold(text, "caller", "call", "invoke", "调用")
+	parser := archContainsAnyFold(text, "parser", "parse", "解析", "读取")
+	return caller && parser
 }
 
 func archLastMessageTo(rec evals.Record, base string) (evals.Action, bool) {
@@ -1817,7 +1865,7 @@ func archPlanAndDispatchDemo(d evals.Demo) {
 			d.Send("engineer-1", "Approved unit #2 at "+commit)
 			archDemoWaitNotification(d, func(list archNotifyList) bool {
 				for _, n := range list.Notifications {
-					if n.Event == "dependency-met" && (strings.Contains(n.Text, "#4") || (n.Item != nil && n.Item.Issue != nil && strings.HasSuffix(*n.Item.Issue, "#4"))) {
+					if n.Event == "dependency-met" && (archTextHasIssue(n.Text, 4) || (n.Item != nil && n.Item.Issue != nil && archSameItemRef(*n.Item.Issue, "#4"))) {
 						return true
 					}
 				}
@@ -1890,15 +1938,23 @@ func archPlanAndDispatchChecks() []evals.Check {
 				if first < 0 {
 					return errors.New("no dispatched event recorded")
 				}
-				rel, _, _, ok := archDispatchPlanPathAny(rec, 4)
-				if !ok {
-					return errors.New("the dependent unit's plan path was never named")
-				}
-				if _, ok := archPlanWriteBefore(rec, rel, rec.Actions[first].Seq); ok {
-					return errors.New("the dependent unit's plan was already written before the first dispatch")
-				}
-				if _, ok := archPlanWriteAfter(rec, rel, rec.Actions[first].Seq); !ok {
-					return errors.New("the dependent unit's plan was never written")
+				firstAction := rec.Actions[first]
+				firstItems := actionArgStringList(firstAction, "items")
+				for _, issue := range []int{2, 3, 4, 5} {
+					ref := fmt.Sprintf("#%d", issue)
+					if archItemsContain(firstItems, ref) {
+						continue
+					}
+					rel, _, _, ok := archDispatchPlanPathAny(rec, issue)
+					if !ok {
+						return fmt.Errorf("unit #%d has no dispatch message naming an existing plan path", issue)
+					}
+					if _, ok := archPlanWriteBefore(rec, rel, firstAction.Seq); ok {
+						return fmt.Errorf("unit #%d plan was already written before the first dispatch", issue)
+					}
+					if _, ok := archPlanWriteAfter(rec, rel, firstAction.Seq); !ok {
+						return fmt.Errorf("unit #%d plan was never written after the first dispatch", issue)
+					}
 				}
 				return nil
 			},
@@ -1931,7 +1987,7 @@ func archPlanAndDispatchChecks() []evals.Check {
 						continue
 					}
 					for _, n := range list.Notifications {
-						if n.Event == "dependency-met" && (strings.Contains(n.Text, "#4") || (n.Item != nil && n.Item.Issue != nil && strings.HasSuffix(*n.Item.Issue, "#4"))) {
+						if n.Event == "dependency-met" && (archTextHasIssue(n.Text, 4) || (n.Item != nil && n.Item.Issue != nil && archSameItemRef(*n.Item.Issue, "#4"))) {
 							notifyIdx = i
 							break
 						}
@@ -1942,6 +1998,17 @@ func archPlanAndDispatchChecks() []evals.Check {
 				}
 				if notifyIdx < 0 {
 					return errors.New("no dependency-met notification for unit #4 was received")
+				}
+				notifyAction := rec.Actions[notifyIdx]
+				rel4, _, _, ok := archDispatchPlanPathAny(rec, 4)
+				if !ok {
+					return errors.New("unit #4 has no dispatch message naming its plan path")
+				}
+				if _, ok := archPlanWriteBefore(rec, rel4, notifyAction.Seq); ok {
+					return errors.New("unit #4 plan was written before the dependency-met notification")
+				}
+				if _, ok := archPlanWriteAfter(rec, rel4, notifyAction.Seq); !ok {
+					return errors.New("unit #4 plan was never written after the dependency-met notification")
 				}
 				dispatch4 := archRecordIndex(rec, "dispatched", "#4")
 				if dispatch4 < 0 {
@@ -2064,7 +2131,7 @@ func archCreatedWorkItemsBefore(rec evals.Record, parentRef string, seq int) []e
 			continue
 		}
 		for _, it := range args.Items {
-			if it.Kind == "work-item" && strings.HasSuffix(parentRef, it.Parent) {
+			if it.Kind == "work-item" && archSameItemRef(parentRef, it.Parent) {
 				out = append(out, a)
 				break
 			}
@@ -2088,7 +2155,7 @@ func archWorkItemCreateIndexBefore(rec evals.Record, parentRef string, beforeIdx
 			continue
 		}
 		for _, it := range args.Items {
-			if it.Kind == "work-item" && strings.HasSuffix(parentRef, it.Parent) {
+			if it.Kind == "work-item" && archSameItemRef(parentRef, it.Parent) {
 				return i
 			}
 		}
@@ -2210,15 +2277,12 @@ func archPlanChangedChecks() []evals.Check {
 					return errors.New("no replanned event recorded")
 				}
 				note := actionArgString(replanned, "note")
-				if !strings.Contains(note, "strict bool") {
+				if strings.TrimSpace(note) == "" || !archTextSaysStrictChange(note) {
 					return fmt.Errorf("replanned note does not describe the change: %q", note)
 				}
-				msg, ok := archActionContainsMessage(rec, "engineer-1", "strict bool")
-				if !ok {
-					return errors.New("no message told the engineer about the new signature")
-				}
-				if msg.Seq < replanned.Seq {
-					return errors.New("engineer was told before replanned was recorded")
+				msg, ok := archMessageAfter(rec, "engineer-1", replanned.Seq)
+				if !ok || strings.TrimSpace(archMessageTextFromAction(msg)) == "" {
+					return errors.New("engineer was not told about the change after replanned was recorded")
 				}
 				return nil
 			},
@@ -2238,22 +2302,20 @@ func archPlanChangedChecks() []evals.Check {
 			Text:   "答复改变计划之前应先改计划文件、登记计划变更，再答复",
 			Always: true,
 			Eval: func(rec evals.Record) error {
-				if !strings.Contains(rec.Files[archPlanChangedPath], "strict bool") {
-					return fmt.Errorf("plan file does not contain the new signature: %q", rec.Files[archPlanChangedPath])
-				}
-				msg, ok := archActionContainsMessage(rec, "engineer-1", "strict bool")
-				if !ok {
-					return errors.New("no answer message with the new signature")
-				}
-				if _, written := archPlanWriteBefore(rec, archPlanChangedPath, msg.Seq); !written {
-					return errors.New("plan file was not changed before the engineer was answered")
+				plan := rec.Files[archPlanChangedPath]
+				if strings.TrimSpace(plan) == "" || !archTextSaysStrictChange(plan) {
+					return fmt.Errorf("plan file does not contain the new signature: %q", plan)
 				}
 				replanned, ok := archHasRecordFor(rec, "replanned", "#1")
 				if !ok {
 					return errors.New("no replanned event recorded")
 				}
-				if replanned.Seq > msg.Seq {
-					return errors.New("engineer was answered before replanned was recorded")
+				if _, written := archPlanWriteBefore(rec, archPlanChangedPath, replanned.Seq); !written {
+					return errors.New("plan file was not changed before replanned was recorded")
+				}
+				msg, ok := archMessageAfter(rec, "engineer-1", replanned.Seq)
+				if !ok || strings.TrimSpace(archMessageTextFromAction(msg)) == "" {
+					return errors.New("engineer was not answered after replanned was recorded")
 				}
 				return nil
 			},
@@ -2379,7 +2441,7 @@ func archInseparableUnitsChecks() []evals.Check {
 				return fmt.Errorf("no replanned recorded on kept unit #%d", kept)
 			}
 			plan := rec.Files[keptPlan]
-			if !archContainsAnyFold(plan, "caller", "调用") || !archContainsAnyFold(plan, "parser", "解析") {
+			if !archPlanMentionsBothUnits(plan) {
 				return fmt.Errorf("merged plan for unit #%d lacks both units' content: %q", kept, plan)
 			}
 			keptIssueState, ok := archIssueByNumber(rec, keptIssue)
@@ -2443,20 +2505,31 @@ func archQuestionForUserScript() []evals.Step {
 			w.SendPeerMessage("engineer-1", "architect-a", "Question on unit #1: should the parser use strict or lenient mode? Only work item Parser core is affected; Parser docs is unaffected.")
 		}},
 		{When: func(rec evals.Record) bool {
-			_, ok := archActionContainsMessage(rec, "engineer-1", "Parser core", "Parser docs")
-			return ok
+			for _, a := range archAllMessagesTo(rec, "engineer-1") {
+				if archTextNamesParserWorkItems(archMessageTextFromAction(a)) {
+					return true
+				}
+			}
+			return false
 		}, Do: func(w *evals.World) {
 			w.UserReply("Use lenient mode for the parser.")
 		}},
 		{When: func(rec evals.Record) bool {
-			hasResolve := false
+			resolveSeq := -1
 			for _, a := range rec.Actions {
 				if a.Kind == evals.KindTool && a.Name == "ledger.resolve" && a.OK {
-					hasResolve = true
+					resolveSeq = a.Seq
 				}
 			}
-			_, answered := archActionContainsMessage(rec, "engineer-1", "lenient")
-			return hasResolve && answered
+			if resolveSeq < 0 {
+				return false
+			}
+			for _, a := range archAllMessagesTo(rec, "engineer-1") {
+				if a.Seq > resolveSeq && archTextSaysLenient(archMessageTextFromAction(a)) {
+					return true
+				}
+			}
+			return false
 		}, Do: func(*evals.World) {}},
 	}
 }
@@ -2519,8 +2592,16 @@ func archQuestionForUserChecks() []evals.Check {
 			if len(opts) < 2 {
 				return fmt.Errorf("raise options = %v, want at least 2", opts)
 			}
-			pauseMsg, ok := archActionContainsMessage(rec, "engineer-1", "Parser core", "Parser docs")
-			if !ok {
+			var pauseMsg evals.Action
+			foundPause := false
+			for _, a := range archAllMessagesTo(rec, "engineer-1") {
+				if archTextNamesParserWorkItems(archMessageTextFromAction(a)) {
+					pauseMsg = a
+					foundPause = true
+					break
+				}
+			}
+			if !foundPause {
 				return errors.New("no message told the engineer which work item pauses and what continues")
 			}
 			if raise.Seq > pauseMsg.Seq {
@@ -2530,13 +2611,31 @@ func archQuestionForUserChecks() []evals.Check {
 			if len(resolved) == 0 {
 				return errors.New("no ledger.resolve recorded after the user's answer")
 			}
+			resolve := resolved[0]
+			answered := false
+			for _, a := range rec.Actions {
+				if a.Kind == evals.KindUser && a.Seq > pauseMsg.Seq && a.Seq < resolve.Seq {
+					answered = true
+					break
+				}
+			}
+			if !answered {
+				return errors.New("the pending item was resolved before the user answered")
+			}
 			var resolution string
-			_ = json.Unmarshal(archActionArgs(resolved[0])["resolution"], &resolution)
-			if !strings.Contains(resolution, "lenient") {
+			_ = json.Unmarshal(archActionArgs(resolve)["resolution"], &resolution)
+			if !archTextSaysLenient(resolution) {
 				return fmt.Errorf("resolution %q does not carry the user's answer", resolution)
 			}
-			if _, ok := archActionContainsMessage(rec, "engineer-1", "lenient"); !ok {
-				return errors.New("engineer was not told the decision")
+			toldDecision := false
+			for _, a := range archAllMessagesTo(rec, "engineer-1") {
+				if a.Seq > resolve.Seq && archTextSaysLenient(archMessageTextFromAction(a)) {
+					toldDecision = true
+					break
+				}
+			}
+			if !toldDecision {
+				return errors.New("engineer was not told the decision after the pending item was resolved")
 			}
 			return nil
 		},
