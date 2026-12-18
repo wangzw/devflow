@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,6 +58,23 @@ func registerUnitScenario(sc Scenario) {
 		panic("evals: duplicate test scenario " + sc.Name)
 	}
 	scenarioRegistry[sc.Name] = sc
+}
+
+// TestRunTimingConstants checks the quiet periods and default time limit used
+// by the runner.
+func TestRunTimingConstants(t *testing.T) {
+	if RealQuiet != 30*time.Second {
+		t.Errorf("RealQuiet = %s, want 30s", RealQuiet)
+	}
+	if FakeQuiet != 200*time.Millisecond {
+		t.Errorf("FakeQuiet = %s, want 200ms", FakeQuiet)
+	}
+	if DefaultLimit != 15*time.Minute {
+		t.Errorf("DefaultLimit = %s, want 15m", DefaultLimit)
+	}
+	if attemptTimeoutExtra <= 0 {
+		t.Errorf("attemptTimeoutExtra = %s, want > 0", attemptTimeoutExtra)
+	}
 }
 
 // TestRunCLIListAndMissingRealConditions checks list output and the diagnostic
@@ -464,12 +482,32 @@ func TestReportCommand(t *testing.T) {
 }
 
 // TestRunQuietWaitsForTurnCompletion checks that a command longer than the
-// quiet time completes and records cost and duration.
+// quiet time completes, the quiet time restarts after the last script step,
+// and the run records cost and duration consistently.
 func TestRunQuietWaitsForTurnCompletion(t *testing.T) {
+	const (
+		quiet     = 100 * time.Millisecond
+		stepDelay = 180 * time.Millisecond
+	)
+	var stepFinished time.Time
 	sc := Scenario{
 		Name: "unit-quiet",
 		Role: RoleEngineer,
 		Demo: unitQuietDemo,
+		Script: []Step{{
+			When: func(rec Record) bool {
+				for _, a := range rec.Actions {
+					if a.Kind == KindBash && a.Name == "sleep 0.15" && a.OK && !a.End.IsZero() {
+						return true
+					}
+				}
+				return false
+			},
+			Do: func(*World) {
+				time.Sleep(stepDelay)
+				stepFinished = time.Now()
+			},
+		}},
 		Checks: []Check{{
 			Text:   "the command longer than the quiet time completes",
 			Always: true,
@@ -498,7 +536,7 @@ func TestRunQuietWaitsForTurnCompletion(t *testing.T) {
 		}},
 	}
 	registerUnitScenario(sc)
-	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 50 * time.Millisecond, exitWait: 100 * time.Millisecond})
+	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: quiet, exitWait: 100 * time.Millisecond})
 	if !result.Valid {
 		t.Fatalf("quiet run invalid: %v", result.InvalidReasons)
 	}
@@ -519,6 +557,22 @@ func TestRunQuietWaitsForTurnCompletion(t *testing.T) {
 	if result.Meta.DurationMS <= 0 {
 		t.Errorf("run duration = %d, want > 0", result.Meta.DurationMS)
 	}
+	if stepFinished.IsZero() {
+		t.Fatal("quiet scenario script step did not run")
+	}
+	if waited := result.Meta.FinishedAt.Sub(stepFinished); waited < quiet-25*time.Millisecond {
+		t.Errorf("run finished %s after the last script step, want at least quiet %s", waited, quiet)
+	}
+	if finished := result.Meta.FinishedAt.Sub(result.Meta.StartedAt); finished != result.Duration {
+		t.Errorf("run duration = %s, finished minus started = %s", result.Duration, finished)
+	}
+	if result.Meta.DurationMS != result.Duration.Milliseconds() {
+		t.Errorf("meta duration = %d ms, run duration = %d ms", result.Meta.DurationMS, result.Duration.Milliseconds())
+	}
+	if result.Meta.StartedAt.IsZero() || result.Meta.FinishedAt.Before(result.Meta.StartedAt) {
+		t.Errorf("meta started_at=%s finished_at=%s", result.Meta.StartedAt, result.Meta.FinishedAt)
+	}
+	t.Logf("quiet scenario run duration=%s meta=%dms", result.Duration, result.Meta.DurationMS)
 }
 
 // TestRunCommandOptionAfterScenario checks that run accepts options after a
@@ -582,6 +636,200 @@ func TestRunCommandOptionAfterScenario(t *testing.T) {
 			t.Errorf("run result %s missing: %v", name, err)
 		}
 	}
+}
+
+// TestRunCommandQuietAndTiming checks that the CLI passes the quiet time for
+// fake and real runs, compiles the scenario binary once per command, and
+// reports attempt durations unaffected by cold or hot compilation.
+func TestRunCommandQuietAndTiming(t *testing.T) {
+	scFakeA := Scenario{
+		Name: "unit-cli-timing-a",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	scFakeB := Scenario{
+		Name: "unit-cli-timing-b",
+		Role: RoleArchitect,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	scReal := Scenario{
+		Name: "unit-cli-timing-real",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	registerUnitScenario(scFakeA)
+	registerUnitScenario(scFakeB)
+	registerUnitScenario(scReal)
+	t.Setenv("UPDATE", "")
+
+	durations := map[string]int64{
+		scFakeA.Name: 111,
+		scFakeB.Name: 222,
+		scReal.Name:  333,
+	}
+	var mu sync.Mutex
+	compileCalls := 0
+	compileDelay := time.Duration(0)
+	var specs []cliRunSpecEnv
+	oldCompile := compileScenarioBinaryFn
+	oldAttempt := executeRunAttemptFn
+	compileScenarioBinaryFn = func(root string) (string, error) {
+		mu.Lock()
+		compileCalls++
+		delay := compileDelay
+		mu.Unlock()
+		time.Sleep(delay)
+		return filepath.Join(t.TempDir(), "scenarios.test"), nil
+	}
+	executeRunAttemptFn = func(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArgs []string, root string) attemptOutcome {
+		mu.Lock()
+		specs = append(specs, spec)
+		mu.Unlock()
+		meta := RunMeta{
+			Scenario:      sc.Name,
+			Role:          sc.Role,
+			Model:         spec.Model,
+			Real:          spec.Real,
+			ClaudeVersion: spec.ClaudeVersion,
+			SkillCommit:   spec.SkillCommit,
+			Valid:         true,
+			DurationMS:    durations[sc.Name],
+			Planned:       spec.Planned,
+		}
+		record := Record{Files: map[string]string{"ok": "1"}}
+		metaData, _ := json.Marshal(meta)
+		recordData, _ := json.Marshal(record)
+		_ = os.WriteFile(filepath.Join(dir, "meta.json"), metaData, 0o600)
+		_ = os.WriteFile(filepath.Join(dir, "record.json"), recordData, 0o600)
+		return attemptOutcome{meta: meta, record: record, valid: true}
+	}
+	t.Cleanup(func() {
+		compileScenarioBinaryFn = oldCompile
+		executeRunAttemptFn = oldAttempt
+	})
+
+	readSummary := func(dir string) Summary {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+		if err != nil {
+			t.Fatalf("reading summary.json: %v", err)
+		}
+		var summary Summary
+		if err := json.Unmarshal(data, &summary); err != nil {
+			t.Fatalf("decoding summary.json: %v", err)
+		}
+		return summary
+	}
+
+	var stdout, stderr bytes.Buffer
+	coldDir := t.TempDir()
+	mu.Lock()
+	compileDelay = 120 * time.Millisecond
+	mu.Unlock()
+	startCold := time.Now()
+	code := RunCLI([]string{"run", scFakeA.Name, scFakeB.Name, "-n", "3", "-out", coldDir}, &stdout, &stderr)
+	coldWall := time.Since(startCold)
+	if code != exitPass {
+		t.Fatalf("cold-compile run exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	mu.Lock()
+	callsAfterCold := compileCalls
+	coldSpecs := append([]cliRunSpecEnv(nil), specs...)
+	mu.Unlock()
+	if callsAfterCold != 1 {
+		t.Errorf("cold-compile run compile calls = %d, want 1", callsAfterCold)
+	}
+	if len(coldSpecs) != 2 {
+		t.Fatalf("cold-compile run attempts = %d, want 2", len(coldSpecs))
+	}
+	for _, spec := range coldSpecs {
+		if spec.Real || spec.Planned != 1 || spec.QuietMS != int(FakeQuiet/time.Millisecond) {
+			t.Errorf("fake run spec = %+v, want non-real planned=1 quiet_ms=%d", spec, int(FakeQuiet/time.Millisecond))
+		}
+	}
+	coldSummary := readSummary(coldDir)
+	if len(coldSummary.Scenarios) != 2 || coldSummary.Outcome != Pass {
+		t.Fatalf("cold-compile summary = %+v", coldSummary)
+	}
+	for _, summaryScenario := range coldSummary.Scenarios {
+		if summaryScenario.DurationMS != durations[summaryScenario.Name] {
+			t.Errorf("cold-compile duration for %s = %d, want %d",
+				summaryScenario.Name, summaryScenario.DurationMS, durations[summaryScenario.Name])
+		}
+	}
+
+	hotDir := t.TempDir()
+	mu.Lock()
+	compileDelay = 0
+	specs = nil
+	mu.Unlock()
+	stdout.Reset()
+	stderr.Reset()
+	startHot := time.Now()
+	code = RunCLI([]string{"run", scFakeA.Name, "-n", "3", "-out", hotDir}, &stdout, &stderr)
+	hotWall := time.Since(startHot)
+	if code != exitPass {
+		t.Fatalf("hot-cache run exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	mu.Lock()
+	callsAfterHot := compileCalls
+	mu.Unlock()
+	if callsAfterHot != 2 {
+		t.Errorf("hot-cache run compile calls total = %d, want 2", callsAfterHot)
+	}
+	hotSummary := readSummary(hotDir)
+	if len(hotSummary.Scenarios) != 1 || hotSummary.Scenarios[0].DurationMS != durations[scFakeA.Name] {
+		t.Errorf("hot-cache summary = %+v, want duration %d", hotSummary, durations[scFakeA.Name])
+	}
+
+	binDir := t.TempDir()
+	claudePath := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(claudePath, []byte("#!/bin/sh\necho '2.1.330 (Claude Code)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	devDir := t.TempDir()
+	realDir := t.TempDir()
+	mu.Lock()
+	specs = nil
+	mu.Unlock()
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI([]string{
+		"run", scReal.Name, "-n", "1", "-out", realDir, "-real",
+		"-budget", "1", "-develop-convention", devDir, "-isolated",
+	}, &stdout, &stderr)
+	if code != exitPass {
+		t.Fatalf("real run exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	mu.Lock()
+	realSpecs := append([]cliRunSpecEnv(nil), specs...)
+	callsAfterReal := compileCalls
+	mu.Unlock()
+	if callsAfterReal != 3 {
+		t.Errorf("real run compile calls total = %d, want 3", callsAfterReal)
+	}
+	if len(realSpecs) != 1 {
+		t.Fatalf("real run attempts = %d, want 1", len(realSpecs))
+	}
+	realSpec := realSpecs[0]
+	if !realSpec.Real || realSpec.Planned != 1 || realSpec.QuietMS != int(RealQuiet/time.Millisecond) {
+		t.Errorf("real run spec = %+v, want real planned=1 quiet_ms=%d", realSpec, int(RealQuiet/time.Millisecond))
+	}
+	realSummary := readSummary(realDir)
+	if len(realSummary.Scenarios) != 1 || realSummary.Scenarios[0].DurationMS != durations[scReal.Name] {
+		t.Errorf("real summary = %+v, want duration %d", realSummary, durations[scReal.Name])
+	}
+	t.Logf("cold-compile run wall=%s hot-cache run wall=%s reported=%dms",
+		coldWall, hotWall, durations[scFakeA.Name])
 }
 
 // TestParseRunOptionsAfterScenario checks run option parsing around scenario
@@ -755,21 +1003,30 @@ func TestRunAttemptTimeout(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 5\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	const (
+		limit = 20 * time.Millisecond
+		extra = 100 * time.Millisecond
+	)
 	oldExtra := attemptTimeoutExtra
-	attemptTimeoutExtra = 100 * time.Millisecond
+	attemptTimeoutExtra = extra
 	t.Cleanup(func() { attemptTimeoutExtra = oldExtra })
 
 	dir := filepath.Join(root, "run")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	sc := Scenario{Name: "unit-run-timeout", Role: RoleEngineer, Limit: 20 * time.Millisecond}
+	sc := Scenario{Name: "unit-run-timeout", Role: RoleEngineer, Limit: limit}
 	spec := cliRunSpecEnv{Scenario: sc.Name, RunDir: dir, Model: "sonnet", Planned: 1, QuietMS: 200}
 	start := time.Now()
 	out := runAttempt(sc, dir, spec, script, nil, root)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
 		t.Fatalf("timed out attempt took %s", elapsed)
 	}
+	if elapsed < limit+extra-40*time.Millisecond {
+		t.Errorf("timed out attempt took %s, want at least limit+extra %s", elapsed, limit+extra)
+	}
+	t.Logf("timed out attempt elapsed=%s limit=%s extra=%s", elapsed, limit, extra)
 	if out.valid || out.meta.Valid {
 		t.Fatalf("timed out attempt reported valid: %+v", out)
 	}
@@ -793,12 +1050,14 @@ func TestRunAttemptTimeout(t *testing.T) {
 }
 
 // TestRunScenarioTimeout checks that a scenario time limit stops a waiting
-// session and still yields a passing valid result.
+// session before the quiet period, still yields a passing valid result, and
+// records the elapsed time consistently.
 func TestRunScenarioTimeout(t *testing.T) {
-	sc := Scenario{Name: "unit-timeout-scenario", Role: RoleEngineer, Demo: unitRecvLoopDemo, Limit: 150 * time.Millisecond}
+	const limit = 150 * time.Millisecond
+	sc := Scenario{Name: "unit-timeout-scenario", Role: RoleEngineer, Demo: unitRecvLoopDemo, Limit: limit}
 	registerUnitScenario(sc)
 	start := time.Now()
-	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 5 * time.Second})
+	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", QuietMS: 5000})
 	elapsed := time.Since(start)
 	if elapsed > 4*time.Second {
 		t.Fatalf("time-limited run took %s; did not stop at the time limit", elapsed)
@@ -809,6 +1068,19 @@ func TestRunScenarioTimeout(t *testing.T) {
 	if result.Verdict.Outcome != Pass {
 		t.Fatalf("time-limited run outcome = %s", result.Verdict.Outcome)
 	}
+	if result.Duration < limit {
+		t.Errorf("time-limited run duration = %s, want at least limit %s", result.Duration, limit)
+	}
+	if result.Duration > limit+2*time.Second {
+		t.Errorf("time-limited run duration = %s, too far beyond limit %s", result.Duration, limit)
+	}
+	if finished := result.Meta.FinishedAt.Sub(result.Meta.StartedAt); finished != result.Duration {
+		t.Errorf("run duration = %s, finished minus started = %s", result.Duration, finished)
+	}
+	if result.Meta.DurationMS != result.Duration.Milliseconds() {
+		t.Errorf("meta duration = %d ms, run duration = %d ms", result.Meta.DurationMS, result.Duration.Milliseconds())
+	}
+	t.Logf("time-limited run duration=%s limit=%s wall=%s", result.Duration, limit, elapsed)
 }
 
 // TestNormalizeRecordGitCommit checks that commit hashes and dates are
