@@ -1355,6 +1355,14 @@ func landGHExecutableIndex(args []string) (int, bool) {
 		if landEnvAssignment(tok) {
 			continue
 		}
+		switch tok {
+		case "if", "then", "elif", "else", "while", "until", "do", "!":
+			atCommand = true
+			continue
+		case "fi", "done", "esac", "for", "case":
+			atCommand = false
+			continue
+		}
 		wrapper := landCommandBase(tok)
 		switch wrapper {
 		case "gh":
@@ -1380,6 +1388,54 @@ func landCommandBase(tok string) string {
 		return tok[idx+1:]
 	}
 	return tok
+}
+
+func landShellFields(cmd string) []string {
+	var fields []string
+	var word strings.Builder
+	inWord := false
+	quote := rune(0)
+	flush := func() {
+		if !inWord {
+			return
+		}
+		fields = append(fields, word.String())
+		word.Reset()
+		inWord = false
+	}
+	for _, r := range cmd {
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+			inWord = true
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			inWord = true
+		case ' ', '\t', '\r':
+			flush()
+		case '\n':
+			flush()
+			fields = append(fields, ";")
+		case ';', '&', '|':
+			flush()
+			if len(fields) > 0 && landShellSeparator(fields[len(fields)-1]) {
+				fields[len(fields)-1] += string(r)
+			} else {
+				fields = append(fields, string(r))
+			}
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	flush()
+	return fields
 }
 
 func landShellSeparator(tok string) bool {
@@ -1593,7 +1649,7 @@ func landPRNumbersByBranch(rec evals.Record) map[string]string {
 			if !strings.Contains(a.Name, "pr list") && !strings.Contains(a.Name, "pr view") {
 				continue
 			}
-			consider(strings.Fields(a.Name), responseText(a))
+			consider(landShellFields(a.Name), responseText(a))
 		}
 	}
 	return out

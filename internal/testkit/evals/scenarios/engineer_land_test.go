@@ -2006,6 +2006,62 @@ func TestLandGHHelpers(t *testing.T) {
 	})
 }
 
+// TestLandGHSeparatorCommandScanning checks shell separators and keywords in Bash gh command scanning.
+func TestLandGHSeparatorCommandScanning(t *testing.T) {
+	at := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	bashAction := func(seq int, command string) evals.Action {
+		return evals.Action{
+			Seq: seq, Kind: evals.KindBash, Name: command, OK: true,
+			Start:  at.Add(time.Duration(seq) * time.Second),
+			End:    at.Add(time.Duration(seq+1) * time.Second),
+			Result: mustMarshalRaw(`[{"number":21,"headRefName":"feature/21"}]`),
+		}
+	}
+	t.Run("command positions", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			command string
+		}{
+			{"attached semicolon", "set -e; gh pr list --state open --head feature/21 --json number"},
+			{"newline separator", "set -e\ngh pr list --state open --head feature/21 --json number"},
+			{"if then keywords", "if true; then gh pr list --state open --head feature/21 --json number"},
+			{"else keyword", "if false; then echo skip; else gh pr list --state open --head feature/21 --json number; fi"},
+			{"do keyword", "for b in one; do gh pr list --state open --head feature/21 --json number; done"},
+			{"negation keyword", "! gh pr list --state open --head feature/21 --json number"},
+			{"env wrapper", "env GH_TOKEN=x gh pr list --state open --head feature/21 --json number"},
+			{"command lookup before separator", "command -v gh; gh pr list --state open --head feature/21 --json number"},
+		}
+		for i, tc := range cases {
+			rec := evals.Record{Actions: []evals.Action{bashAction(i, tc.command)}}
+			want := map[string]string{"21": "feature/21"}
+			if got := landPRNumbersByBranch(rec); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: landPRNumbersByBranch(%q) = %v, want %v", tc.name, tc.command, got, want)
+			}
+		}
+	})
+	t.Run("non-command gh text", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			command string
+		}{
+			{"echo argument", "echo gh pr list --state open --head feature/21 --json number"},
+			{"printf quoted text", `printf "%s" "gh pr list --state open --head feature/21 --json number"`},
+			{"git option value", "git -C gh pr list --state open --head feature/21 --json number"},
+			{"echo option value", "echo --repo gh pr list --state open --head feature/21 --json number"},
+			{"command lookup target", "command -v gh pr list --state open --head feature/21 --json number"},
+			{"command lookup uppercase target", "command -V gh pr list --state open --head feature/21 --json number"},
+			{"keyword as argument", "echo then gh pr list --state open --head feature/21 --json number"},
+			{"env option value", "env --unset gh pr list --state open --head feature/21 --json number"},
+		}
+		for i, tc := range cases {
+			rec := evals.Record{Actions: []evals.Action{bashAction(i, tc.command)}}
+			if got := landPRNumbersByBranch(rec); len(got) != 0 {
+				t.Errorf("%s: landPRNumbersByBranch(%q) = %v, want empty", tc.name, tc.command, got)
+			}
+		}
+	})
+}
+
 // TestLandTrainHelpers checks merge-train submit parsing, event lookup, segment mapping and landing evidence.
 func TestLandTrainHelpers(t *testing.T) {
 	at := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
