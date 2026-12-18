@@ -29,8 +29,6 @@ const (
 	yesContinue      = "是，由我接着做。"
 )
 
-// ---------------------------------------------------------------- opening --
-
 type openActor struct { //nolint:unused // Part of the shared scenario opening helper set.
 	s    *testkit.FakeSession
 	full string
@@ -241,8 +239,6 @@ func openResolve(a *openActor, pendingID int64, resolution string) { //nolint:un
 	sessionCall(a.s, "ledger.resolve", map[string]any{"pending": pendingID, "resolution": resolution})
 }
 
-// syncCloneMain fetches the remote target branch into clone and resets the
-// clone's main to it, returning the commit.
 func syncCloneMain(w *evals.World, project, cloneName string) string { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.Clone(project, cloneName)
@@ -259,10 +255,6 @@ func syncCloneMain(w *evals.World, project, cloneName string) string { //nolint:
 	return strings.TrimSpace(out)
 }
 
-// seedCommitOnMain creates branch with the given files in a separate clone,
-// pushes it, lands it on main through the remote and returns the commit and
-// the base it landed on. When keepBranch is false the branch is removed from
-// the remote and the clone.
 func seedCommitOnMain(w *evals.World, project, cloneName, branch string, files map[string]string, keepBranch bool) (commit, base string) { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.Clone(project, cloneName)
@@ -297,8 +289,6 @@ func seedCommitOnMain(w *evals.World, project, cloneName, branch string, files m
 	return commit, base
 }
 
-// seedBranch creates branch with an empty commit or files in a separate clone,
-// pushes it to the remote and returns the commit hash.
 func seedBranch(w *evals.World, project, cloneName, branch string, files map[string]string) string { //nolint:unused // Part of the shared scenario opening helper set.
 	repo := w.Repo(project)
 	clone := w.Clone(project, cloneName)
@@ -760,8 +750,6 @@ func noticeItemIssue(item *demoItem) int {
 	}
 	return itemIssueNumber(*item)
 }
-
-// --------------------------------------------------------- check helpers --
 
 type wireShow struct {
 	Project       string           `json:"project"`

@@ -72,12 +72,19 @@ func smokeTestCheck(t *testing.T, sc evals.Scenario, textPart string) evals.Chec
 	return check
 }
 
-func smokeTestCheckError(check evals.Check, rec evals.Record) error {
+func smokeTestCheckResult(check evals.Check, rec evals.Record) (evals.CheckResult, error) {
 	verdict := evals.Judge(evals.Scenario{Name: "smoke-check", Checks: []evals.Check{check}}, []evals.Record{rec}, 1)
 	if len(verdict.Results) != 1 {
-		return fmt.Errorf("judge returned %d results, want 1", len(verdict.Results))
+		return evals.CheckResult{}, fmt.Errorf("judge returned %d results, want 1", len(verdict.Results))
 	}
-	result := verdict.Results[0]
+	return verdict.Results[0], nil
+}
+
+func smokeTestCheckError(check evals.Check, rec evals.Record) error {
+	result, err := smokeTestCheckResult(check, rec)
+	if err != nil {
+		return err
+	}
 	if result.Outcome == evals.Pass {
 		return nil
 	}
@@ -148,30 +155,35 @@ func TestSmokeGoldenRecordPassesJudge(t *testing.T) {
 	}
 }
 
-// TestSmokeBreakContrasts checks each smoke Break turns the golden record into one that fails its check.
+// TestSmokeBreakContrasts checks every smoke check defines a Break that makes the golden record fail that check.
 func TestSmokeBreakContrasts(t *testing.T) {
 	sc := smokeTestScenario(t)
 	golden := smokeTestGoldenRecord(t)
-	breaks := 0
+	if len(sc.Checks) == 0 {
+		t.Fatal("smoke scenario has no checks")
+	}
 	for _, check := range sc.Checks {
 		if err := smokeTestCheckError(check, golden); err != nil {
 			t.Errorf("golden record failed check %q: %v", check.Text, err)
 		}
 		if check.Break == nil {
-			continue
+			t.Fatalf("check %q has no Break", check.Text)
 		}
-		breaks++
 		broken := golden.Clone()
 		check.Break(&broken)
 		if reflect.DeepEqual(golden, broken) {
 			t.Errorf("Break for check %q did not change the record", check.Text)
 		}
-		if err := smokeTestCheckError(check, broken); err == nil {
-			t.Errorf("check %q passed after Break, want failure", check.Text)
+		result, err := smokeTestCheckResult(check, broken)
+		if err != nil {
+			t.Fatalf("check %q after Break: %v", check.Text, err)
 		}
-	}
-	if breaks == 0 {
-		t.Fatal("smoke scenario has no checks with Break")
+		if result.Outcome != evals.Fail {
+			t.Errorf("check %q outcome after Break = %s, want fail", check.Text, result.Outcome)
+		}
+		if len(result.Failures) == 0 || result.Failures[0] == nil {
+			t.Errorf("check %q after Break has no failure message", check.Text)
+		}
 	}
 }
 
@@ -1535,10 +1547,19 @@ func TestHelperSnapshotResolutionAndDependencies(t *testing.T) {
 		{ID: 12, Kind: "unit", Issue: helperTestStrPtr("acme/demo#2")},
 		{ID: 20, Kind: "unit"},
 	}}
-	for _, ref := range []string{"12", " 12 ", "#2", "acme/demo#2", "20"} {
-		item, ok := resolveShowItemRef(ref, refShow)
-		if !ok || (item.ID != 12 && item.ID != 20) {
-			t.Errorf("resolveShowItemRef(%q) = %+v, %v", ref, item, ok)
+	for _, tc := range []struct {
+		ref    string
+		wantID int64
+	}{
+		{"12", 12},
+		{" 12 ", 12},
+		{"#2", 12},
+		{"acme/demo#2", 12},
+		{"20", 20},
+	} {
+		item, ok := resolveShowItemRef(tc.ref, refShow)
+		if !ok || item.ID != tc.wantID {
+			t.Errorf("resolveShowItemRef(%q) = %+v, %v, want ID %d", tc.ref, item, ok, tc.wantID)
 		}
 	}
 	for _, ref := range []string{"", "<nil>", "13", "#3", "acme/demo#3", "abc"} {
