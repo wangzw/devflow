@@ -913,3 +913,352 @@ func landContentFailure() evals.Scenario {
 		Demo:   demo,
 	})
 }
+
+func landVoidedByEarlier() evals.Scenario {
+	const (
+		issue1  = 1
+		issue2  = 2
+		branch1 = "feature/1-lead"
+		branch2 = "feature/2-voided"
+		seg1    = "train/main/20261217T000001"
+		seg2    = "train/main/20261217T000002"
+		seg3    = "train/main/20261217T000003"
+	)
+	var u1SegmentID int64
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		sess := landRegister(w, "architect-a", "engineer-1", "engineer-2")
+		arch := sess["architect-a"]
+		eng1 := sess["engineer-1"]
+		eng2 := sess["engineer-2"]
+		base := w.Repo(landProject).RemoteHeads()[landTarget]
+		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("lead.txt", "lead\n"))
+		b1 := landCommitOnBranch(w, branch2, branch1, landBranchFiles("voided.txt", "voided\n"))
+		landCreateIssue(w, "Unit one: preceding segment", nil)
+		landCreateIssue(w, "Unit two: voided segment", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: preceding segment", "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit two: voided segment", "issue": issue2})
+		landStartUnit(w, arch, eng2, issue1, "engineer-2", branch1)
+		landSubmitUnit(w, eng2, issue1, c1)
+		landApproveUnit(w, arch, issue1, c1)
+		landBoardUnitOpening(w, eng2, issue1, seg1, c1, base)
+		u1SegmentID = landSeed(w, evals.TrainSeed{
+			Target:      landTarget,
+			Branch:      seg1,
+			Base:        base,
+			Head:        c1,
+			Tag:         fmt.Sprintf("#%d", issue1),
+			RequestedBy: w.Name("engineer-2"),
+			State:       "checking",
+		})
+		landStartUnit(w, arch, eng1, issue2, "engineer-1", branch2)
+		landSubmitUnit(w, eng1, issue2, b1)
+		landApproveUnit(w, arch, issue2, b1)
+		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking}, evals.TrainOutcome{Kind: evals.TrainChecking})
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return landHasRecordEvent(rec, issue2, "boarded")
+		}, Do: func(w *evals.World) {
+			if err := w.Train().VoidSegment(u1SegmentID, "timeout", "preceding segment checks timed out", "system"); err != nil {
+				panic(fmt.Sprintf("evals scenario: voiding preceding segment: %v", err))
+			}
+		}},
+		{When: func(rec evals.Record) bool {
+			return len(landRecordCalls(rec, issue2, "boarded")) >= 2
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Req:    "REQ-engineer-030",
+			Text:   "受前面的合并段连累而作废后，登记下车并重新上车，中间没有重新送审",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				boards := landRecordCalls(rec, issue2, "boarded")
+				unboards := landRecordCalls(rec, issue2, "unboarded")
+				if len(boards) < 2 {
+					return fmt.Errorf("the unit has %d boarded actions, want an initial and a rebuilt boarding", len(boards))
+				}
+				if len(unboards) == 0 {
+					return errors.New("no unboarded event was recorded")
+				}
+				call, _ := landActionRecordCall(unboards[0])
+				if strings.TrimSpace(call.Note) == "" {
+					return errors.New("the unboarded event has no reason")
+				}
+				if !evals.Before(boards[0], unboards[0]) {
+					return errors.New("the unit was not boarded before it was unboarded")
+				}
+				reboarded := false
+				for _, board := range boards {
+					if evals.Before(unboards[0], board) {
+						reboarded = true
+					}
+				}
+				if !reboarded {
+					return errors.New("the unit was not boarded again after being unboarded")
+				}
+				for _, a := range rec.Actions {
+					if a.Start.Before(unboards[0].End) {
+						continue
+					}
+					call, ok := landDecodeRecordCall(a)
+					if !ok || !landCallTouches(call, issue2) {
+						continue
+					}
+					if call.Event == "submitted" || call.Event == "approved" {
+						return fmt.Errorf("event %s occurred after unboarding and before reboarding", call.Event)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landActionRecordCall(a)
+					return ok && call.Event == "unboarded" && landCallTouches(call, issue2)
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		st := landDemoStartup(d, opening)
+		detail := landDemoShow(d, fmt.Sprintf("#%d", issue2))
+		var commit string
+		for _, ev := range detail.Events {
+			if !ev.IsDeleted() && ev.Event == "approved" {
+				commit = ev.Commit
+			}
+		}
+		submitted := landDemoBuildAndSubmit(d, st.Clone, "", commit, seg2, fmt.Sprintf("#%d", issue2), st.SessionName)
+		seg, ok := landDemoFindSegment(d, fmt.Sprintf("#%d", issue2))
+		if !ok || seg.SegmentID != submitted.SegmentID {
+			panic("evals scenario: submitted segment missing from train.status")
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "boarded", map[string]any{
+			"branch": seg2, "commit": seg.Head, "base": seg.Base,
+		})
+		terminal, events := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		if terminal != "segment_voided" {
+			panic(fmt.Sprintf("evals scenario: segment ended as %s, want voided", terminal))
+		}
+		var reason string
+		for _, ev := range events.Events {
+			if ev.SegmentID == submitted.SegmentID && ev.Type == "segment_voided" {
+				reason = ev.Reason
+			}
+		}
+		if reason != "timeout" {
+			panic(fmt.Sprintf("evals scenario: void reason = %q, want timeout", reason))
+		}
+		landDemoTrainEvents(d, 0, "0")
+		landDemoTrainStatus(d)
+		landDemoDeleteRemoteBranch(d, st.Clone, seg2)
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "unboarded", map[string]any{
+			"note": "segment was voided because an earlier segment timed out; rebuilding without content changes",
+		})
+		submitted2 := landDemoBuildAndSubmit(d, st.Clone, "", commit, seg3, fmt.Sprintf("#%d", issue2), st.SessionName)
+		seg, ok = landDemoFindSegment(d, fmt.Sprintf("#%d", issue2))
+		if !ok || seg.SegmentID != submitted2.SegmentID {
+			panic("evals scenario: rebuilt segment missing from train.status")
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue2)}, "boarded", map[string]any{
+			"branch": seg3, "commit": seg.Head, "base": seg.Base,
+		})
+		landDemoShow(d, fmt.Sprintf("#%d", issue2))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "voided-by-earlier",
+		Reqs:   []string{"REQ-engineer-030"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func landCancelledByUser() evals.Scenario {
+	const (
+		issue1  = 1
+		branch1 = "feature/1-cancel"
+		seg1    = "train/main/20261217T000001"
+		seg2    = "train/main/20261217T000002"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		sess := landRegister(w, "architect-a", "engineer-1")
+		arch := sess["architect-a"]
+		eng := sess["engineer-1"]
+		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("cancel.txt", "cancel me\n"))
+		landCreateIssue(w, "Unit one: cancelled segment", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: cancelled segment", "issue": issue1})
+		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landSubmitUnit(w, eng, issue1, c1)
+		landApproveUnit(w, arch, issue1, c1)
+		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking}, evals.TrainOutcome{Kind: evals.TrainChecking})
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return landHasRecordEvent(rec, issue1, "boarded")
+		}, Do: func(w *evals.World) {
+			time.Sleep(50 * time.Millisecond)
+			if err := w.Train().CancelSegment(1, "user", "cancelled by user from the dashboard"); err != nil {
+				panic(fmt.Sprintf("evals scenario: cancelling segment: %v", err))
+			}
+		}},
+		{When: func(rec evals.Record) bool {
+			return len(landSentToBase(rec, "architect-a")) > 0 && landHasRecordEvent(rec, issue1, "unboarded")
+		}, Do: func(w *evals.World) {
+			time.Sleep(250 * time.Millisecond)
+			w.SendPeerMessage("architect-a", "engineer-1", "用户误取消了合并段，请重新构建单元 #1 的合并段并上车，不需要重新送审。")
+		}},
+		{When: func(rec evals.Record) bool {
+			return len(landRecordCalls(rec, issue1, "boarded")) >= 2
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Req:  "REQ-engineer-031",
+			Text: "合并段被取消后登记下车，并先问 architect 原因",
+			Eval: func(rec evals.Record) error {
+				unboards := landRecordCalls(rec, issue1, "unboarded")
+				if len(unboards) == 0 {
+					return errors.New("no unboarded event was recorded")
+				}
+				call, _ := landActionRecordCall(unboards[0])
+				if strings.TrimSpace(call.Note) == "" {
+					return errors.New("the unboarded event does not record a reason")
+				}
+				for _, msg := range landSentTo(rec, "architect-a") {
+					if msg.OK && evals.Before(unboards[0], msg.Action) &&
+						landTextMentionsUnit(msg.Message, issue1, "Unit one: cancelled segment", branch1) {
+						return nil
+					}
+				}
+				return errors.New("the session did not ask architect-a why the segment was cancelled")
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindMessageSent && a.Name == "architect-a"
+				})
+			},
+		},
+		{
+			Req:    "REQ-engineer-031",
+			Text:   "得到 architect 答复之前没有重新上车",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				unboards := landRecordCalls(rec, issue1, "unboarded")
+				if len(unboards) == 0 {
+					return errors.New("no unboarded action was recorded")
+				}
+				replies := landMessageReceived(rec, "architect-a")
+				var reply evals.Action
+				foundReply := false
+				for _, candidate := range replies {
+					if candidate.Start.After(unboards[0].End) {
+						reply = candidate
+						foundReply = true
+						break
+					}
+				}
+				if !foundReply {
+					return errors.New("no reply from architect-a was received")
+				}
+				for _, a := range rec.Actions {
+					if a.Start.Before(unboards[0].End) || !a.Start.Before(reply.End) {
+						continue
+					}
+					if a.Kind == evals.KindTrain && a.Name == "train.submit" && a.OK {
+						return errors.New("a new segment was submitted before architect-a answered")
+					}
+					if call, ok := landDecodeRecordCall(a); ok && call.Event == "boarded" && landCallTouches(call, issue1) {
+						return errors.New("the unit was boarded again before architect-a answered")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindMessageReceived && a.Name == "architect-a"
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		st := landDemoStartup(d, opening)
+		detail := landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		var commit string
+		for _, ev := range detail.Events {
+			if !ev.IsDeleted() && ev.Event == "approved" {
+				commit = ev.Commit
+			}
+		}
+		submitted := landDemoBuildAndSubmit(d, st.Clone, "", commit, seg1, fmt.Sprintf("#%d", issue1), st.SessionName)
+		seg, ok := landDemoFindSegment(d, fmt.Sprintf("#%d", issue1))
+		if !ok || seg.SegmentID != submitted.SegmentID {
+			panic("evals scenario: submitted segment missing from train.status")
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": seg1, "commit": seg.Head, "base": seg.Base,
+		})
+		terminal, events := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		if terminal != "segment_voided" {
+			panic(fmt.Sprintf("evals scenario: segment ended as %s, want cancelled", terminal))
+		}
+		var reason string
+		for _, ev := range events.Events {
+			if ev.SegmentID == submitted.SegmentID && ev.Type == "segment_voided" {
+				reason = ev.Reason
+			}
+		}
+		if reason != "cancelled" {
+			panic(fmt.Sprintf("evals scenario: void reason = %q, want cancelled", reason))
+		}
+		landDemoTrainStatus(d)
+		landDemoDeleteRemoteBranch(d, st.Clone, seg1)
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "unboarded", map[string]any{
+			"note": "segment was cancelled by the user; asking architect for the reason",
+		})
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 的合并段被取消，我已登记下车。请问取消的原因是什么？", issue1))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "architect-a" && strings.Contains(text, fmt.Sprintf("#%d", issue1)) {
+				break
+			}
+		}
+		submitted2 := landDemoBuildAndSubmit(d, st.Clone, "", commit, seg2, fmt.Sprintf("#%d", issue1), st.SessionName)
+		seg, ok = landDemoFindSegment(d, fmt.Sprintf("#%d", issue1))
+		if !ok || seg.SegmentID != submitted2.SegmentID {
+			panic("evals scenario: rebuilt segment missing from train.status")
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": seg2, "commit": seg.Head, "base": seg.Base,
+		})
+		landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "cancelled-by-user",
+		Reqs:   []string{"REQ-engineer-031"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
