@@ -370,11 +370,11 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 接收地址、解码和应答 | 未实现 | — |
-| 认出会话和暂存 | 未实现 | — |
-| 白名单和限量 | 未实现 | — |
-| 批量写入和汇总 | 未实现 | — |
-| 清理 | 未实现 | — |
-| `LastReceived` | 未实现 | — |
+| 接收地址、解码和应答 | 已实现 | `internal/telemetry/receive.go`、`internal/telemetry/otlp.go`、`internal/telemetry/module.go`、`internal/host` |
+| 认出会话和暂存 | 已实现 | `internal/telemetry/receive.go`、`internal/telemetry/queue.go`、`internal/telemetry/writer.go` |
+| 白名单和限量 | 已实现 | `internal/telemetry/whitelist.go`、`internal/telemetry/queue.go`、`internal/telemetry/receive.go` |
+| 批量写入和汇总 | 已实现 | `internal/telemetry/writer.go`、`internal/telemetry/store.go` |
+| 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
+| `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
 | token 的归属和重新计算 | 未实现 | — |
 | 回放和统计的读取 | 未实现 | — |

@@ -378,7 +378,7 @@ flowchart TB
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
 | 评测与验收 | 未实现 | — |
-| 遥测的测试 | 未实现 | — |
+| 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
 | 回放的测试 | 未实现 | — |
 | 统计的测试 | 未实现 | — |
 | 引入于、代码追溯和缺陷来源的测试 | 未实现 | — |

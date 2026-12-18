@@ -397,7 +397,7 @@ flowchart LR
 | [stats](modules/design-stats.md) | 未实现 |
 | [reconcile](modules/design-reconcile.md) | 部分实现 |
 | [notify](modules/design-notify.md) | 已实现 |
-| [telemetry](modules/design-telemetry.md) | 未实现 |
+| [telemetry](modules/design-telemetry.md) | 已实现 |
 | [ledger](modules/design-ledger.md) | 部分实现 |
 | [session](modules/design-session.md) | 已实现 |
 | [external](modules/design-external.md) | 部分实现 |
