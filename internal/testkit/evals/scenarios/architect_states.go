@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -2683,8 +2684,18 @@ var (
 	archStatesNegPauseRE     = regexp.MustCompile(`(?i)` +
 		archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `)` +
 		`|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `)`)
+	archStatesNegPauseCoordCleanupRE = regexp.MustCompile(`(?i)(?:` +
+		archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `)` +
+		`|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `))` +
+		`(?:(?:\s+)(?:work|working|the\s+work)\b|\s*工作)?` +
+		`\s*(?:\b(?:and|or|nor)\b|(?:并且|以及|或者|并|和|及|或|、|/))\s*` +
+		`(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*` +
+		`(?:\b(?:clean(?:ing|s|ed)?(?:\s+up)?|cleanup)\b|清理|收尾)`)
 	archStatesContinuePauseNegRE = archStatesNegPauseRE
-	archStatesContrastRE         = regexp.MustCompile(`(?i)\b(?:but|however|yet|though|although|nevertheless|nonetheless|whereas)\b|(?:但是|然而|不过|可是|而是|但|却)`)
+	archStatesConcessiveClauseRE = regexp.MustCompile(`(?i)\b(?:although|though|even\s+though)\b[^,;.\n!?，；。！？:：]*|(?:虽然|虽说|即使|哪怕|即便)[^，,。；;.\n!?！？:：]*`)
+	archStatesContrastRE         = regexp.MustCompile(`(?i)\b(?:but|however|yet|nevertheless|nonetheless|whereas)\b|(?:但是|然而|不过|可是|而是|但|却)`)
+	archStatesContrastStateRE    = regexp.MustCompile(`(?i)(?:\b(?:is|are|was|were|remains?|remained|stays?|stayed|has\s+been|have\s+been|had\s+been|seems?|appears?)(?:n't)?\s+)?(?:(?:still|currently|already|just|now|also)\s+)*(?:(?:not|no\s+longer)\s+)?(?:\b(?:pending|needed|necessary|requested|asked|wanted|expected|planned|scheduled|awaiting|waiting|remaining|left|outstanding|unclear|unresolved|underway)\b|\bin\s+progress\b)|\b(?:not|no\s+longer|still|was|were|has\s+been|have\s+been|had\s+been)\s+required\b|\b(?:is|are|was|were|hasn't|haven't|hadn't|not)\s+(?:been\s+)?(?:done|completed|finished|started)\b|(?:仍然在|仍在|还在|尚在|正在)\s*(?:等待|等|待定|待处理|待办)|(?:等待中|进行中|处理中|待定|待处理|待办|未完成|未处理|未解决|悬而未决|尚未完成|尚未处理|未做完|未开始|没开始|尚未开始|还没开始)|(?:仍然需要|仍然要|仍需|还需要|仍需要|仍要)\s*(?:清理|收尾|撤回|撤销|修复|处理|继续|等待|等)?|(?:清理|收尾|撤回|撤销|修复|处理|继续)\s*(?:仍然|仍|还|尚)?(?:需要|待处理|待定|未完成|未处理)`)
+	archStatesContrastActionRE   = regexp.MustCompile(`(?i)\b(?:clean(?:\s+up)?|cleanup|clean(?:s|ed|ing)?|stop(?:s|ped|ping)?|pause(?:s|d|ing)?|halt(?:s|ed|ing)?|cease(?:s|d|ing)?|withdraw(?:s|n|ing|al|als)?|revoke(?:s|d|ing)?|revocation(?:s)?|repair(?:s|ed|ing)?|fix(?:es|ed|ing)?|handl(?:e|es|ed|ing)|tak(?:e|es|ing|en)\s+care|work(?:s|ed|ing)?\s+on|on\s+it|continu(?:e|es|ed|ing)|proceed(?:s|ed|ing)?|resum(?:e|es|ed|ing)|carry\s+on|go\s+on|keep\s+(?:going|working|on)|urgent(?:ly)?|emergency|pressing)\b|清理|收尾|停下|停止|暂停|中止|中断|取消|结束|终止|撤回|撤销|修复|修好|处理|负责|接手|跟进|解决|继续|接着|推进|开展|紧急|加急`)
 
 	archStatesContinueNegRE = regexp.MustCompile(`(?i)(?:` +
 		archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*\b` + archStatesEnContinueWords + `\b` +
@@ -2745,43 +2756,75 @@ func archStatesClauseEnd(text string, start int) int {
 	if start >= len(text) {
 		return len(text)
 	}
-	end := len(text)
-	if idx := strings.IndexAny(text[start:], ",;.\n!?，；。！？:："); idx >= 0 {
-		end = start + idx
-	}
+	end := archStatesClauseBoundary(text, start)
 	if loc := archStatesContrastRE.FindStringIndex(text[start:end]); loc != nil {
-		end = start + loc[0]
+		if archStatesContrastTailActionable(text[start+loc[1] : end]) {
+			return start + loc[0]
+		}
+	}
+	for end < len(text) {
+		_, size := utf8.DecodeRuneInString(text[end:])
+		next := end + size
+		nextEnd := archStatesClauseBoundary(text, next)
+		if !archStatesContrastStateRE.MatchString(text[next:nextEnd]) {
+			break
+		}
+		end = nextEnd
 	}
 	return end
 }
 
+func archStatesClauseBoundary(text string, start int) int {
+	if idx := strings.IndexAny(text[start:], ",;.\n!?，；。！？:："); idx >= 0 {
+		return start + idx
+	}
+	return len(text)
+}
+
+func archStatesContrastTailActionable(tail string) bool {
+	if archStatesContrastStateRE.MatchString(tail) {
+		return false
+	}
+	return archStatesContrastActionRE.MatchString(tail)
+}
+
+func archStatesStripConcessiveClauses(text string) string {
+	return archStatesConcessiveClauseRE.ReplaceAllString(text, " ")
+}
+
 func archStatesTextSaysCleanup(text string) bool {
-	cleaned := archStatesCleanupWaitRE.ReplaceAllString(text, " ")
+	cleaned := archStatesStripConcessiveClauses(text)
+	cleaned = archStatesCleanupWaitRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesNegPauseCoordCleanupRE)
 	cleaned = archStatesNegPauseRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesCleanupNegRE)
 	return archTextSaysCleanup(cleaned)
 }
 
 func archStatesTextSaysWithdrawn(text string) bool {
-	cleaned := archStatesWithdrawnWaitRE.ReplaceAllString(text, " ")
+	cleaned := archStatesStripConcessiveClauses(text)
+	cleaned = archStatesWithdrawnWaitRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesWithdrawnNegRE)
 	return archTextSaysWithdrawn(cleaned)
 }
 
 func archStatesTextSaysRepairTarget(text string) bool {
-	cleaned := archStatesRepairWaitRE.ReplaceAllString(text, " ")
+	cleaned := archStatesStripConcessiveClauses(text)
+	cleaned = archStatesRepairWaitRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesRepairNegRE)
 	return archTextSaysRepairTarget(cleaned)
 }
 
 func archStatesTextSaysUrgent(text string) bool {
-	cleaned := archStatesUrgentWaitRE.ReplaceAllString(text, " ")
+	cleaned := archStatesStripConcessiveClauses(text)
+	cleaned = archStatesUrgentWaitRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesUrgentNegRE)
 	return archTextSaysUrgent(cleaned)
 }
 
 func archStatesTextSaysContinueRepair(text string) bool {
-	cleaned := archStatesContinueWaitRE.ReplaceAllString(text, " ")
+	cleaned := archStatesStripConcessiveClauses(text)
+	cleaned = archStatesContinueWaitRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesContinuePauseNegRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesContinueNegRE)
 	failSeen := archStatesContinueFailRE.MatchString(cleaned)
@@ -2807,7 +2850,8 @@ func archStatesTextSaysContinueRepair(text string) bool {
 }
 
 func archStatesTextSaysHandling(text string) bool {
-	cleaned := archStatesHandlingWaitRE.ReplaceAllString(text, " ")
+	cleaned := archStatesStripConcessiveClauses(text)
+	cleaned = archStatesHandlingWaitRE.ReplaceAllString(cleaned, " ")
 	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesHandlingNegRE)
 	return archStatesHandlingRE.MatchString(cleaned)
 }

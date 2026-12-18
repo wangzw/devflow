@@ -1610,6 +1610,86 @@ func TestArchitectWithdrawTargetFailureTextHelpers(t *testing.T) {
 	archStatesTestTextHelpers(t)
 }
 
+// TestArchitectWithdrawCoordinatedNegationHelpers checks that a negated pause coordinated with cleanup is not read as an affirmative cleanup instruction.
+func TestArchitectWithdrawCoordinatedNegationHelpers(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"do not stop or clean up", "Do not stop or clean up.", false},
+		{"don't stop or clean up", "Don't stop or clean up.", false},
+		{"do not stop and clean up", "Do not stop and clean up.", false},
+		{"do not stop nor clean up", "Do not stop nor clean up.", false},
+		{"cannot stop or clean up", "We cannot stop or clean up.", false},
+		{"will not stop or clean up", "We will not stop or clean up.", false},
+		{"Chinese stop or clean up", "不要停止或清理", false},
+		{"Chinese stop or clean up variant", "不要停下或者清理", false},
+		{"Chinese stop work or clean up", "不要停止工作或清理", false},
+		{"English stop work or clean up", "Do not stop work or clean up.", false},
+		{"negated stop keeps later cleanup clause", "Do not stop or delay; clean up afterwards.", true},
+		{"negated stop keeps later cleanup after comma", "Do not stop working, and clean up afterwards.", true},
+		{"negated stop or pause keeps cleaning", "Do not stop or pause cleaning.", true},
+		{"negated stop or halt keeps cleaning", "Do not stop or halt cleaning.", true},
+		{"Chinese negated stop or pause keeps cleaning", "不要停止或暂停清理", true},
+		{"Chinese negated stop keeps later cleanup", "不要停止或延迟，随后清理", true},
+		{"stop and clean up remains affirmative", "Stop work and clean up.", true},
+		{"stop cleaning remains affirmative", "Do not stop cleaning.", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := archStatesTextSaysCleanup(tc.text); got != tc.want {
+				t.Errorf("archStatesTextSaysCleanup(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestArchitectWithdrawConcessiveContrastHelpers checks that concessive and state clauses do not turn a negated action into an affirmative one.
+func TestArchitectWithdrawConcessiveContrastHelpers(t *testing.T) {
+	tests := []struct {
+		name string
+		got  bool
+		want bool
+	}{
+		{"cleanup although pending", archStatesTextSaysCleanup("Do not clean up although cleanup is pending."), false},
+		{"cleanup though pending", archStatesTextSaysCleanup("Do not clean up though cleanup is pending."), false},
+		{"cleanup comma although pending", archStatesTextSaysCleanup("Do not clean up, although cleanup is pending."), false},
+		{"cleanup although pending before negation", archStatesTextSaysCleanup("Although cleanup is pending, do not clean up."), false},
+		{"cleanup yet pending", archStatesTextSaysCleanup("Do not clean up yet cleanup is pending."), false},
+		{"cleanup comma yet pending", archStatesTextSaysCleanup("Do not clean up, yet cleanup is pending."), false},
+		{"cleanup comma pending", archStatesTextSaysCleanup("Do not clean up, cleanup is pending."), false},
+		{"cleanup yet still required", archStatesTextSaysCleanup("Do not clean up yet cleanup is still required."), false},
+		{"cleanup yet has been done", archStatesTextSaysCleanup("Do not clean up yet cleanup hasn't been done."), false},
+		{"cleanup Chinese although pending", archStatesTextSaysCleanup("不要清理，虽然清理还在等待"), false},
+		{"cleanup Chinese although pending before negation", archStatesTextSaysCleanup("虽然清理还在等待，不要清理"), false},
+		{"cleanup Chinese yet still needed", archStatesTextSaysCleanup("不要清理，清理仍然需要"), false},
+		{"withdraw although needed", archStatesTextSaysWithdrawn("Do not withdraw unit #2 although the withdrawal is still needed."), false},
+		{"withdraw yet still needed", archStatesTextSaysWithdrawn("Do not withdraw unit #2 yet the withdrawal is still needed."), false},
+		{"handling although pending", archStatesTextSaysHandling("Do not handle unit #2 although handling is pending."), false},
+		{"handling yet pending", archStatesTextSaysHandling("Do not handle unit #2 yet handling is pending."), false},
+		{"urgent although requested", archStatesTextSaysUrgent("No urgent boarding is needed although urgent boarding was requested."), false},
+		{"urgent yet requested", archStatesTextSaysUrgent("No urgent boarding is needed yet urgent boarding was requested."), false},
+		{"continue although needed", archStatesTextSaysContinueRepair("Do not continue repair although repair is needed."), false},
+		{"continue yet needed", archStatesTextSaysContinueRepair("Do not continue repair yet repair is needed."), false},
+		{"repair target although pending", archStatesTextSaysRepairTarget("Do not repair the target branch although repair of the target branch is pending."), false},
+		{"cleanup yet affirmative action", archStatesTextSaysCleanup("Do not clean up yet stop work."), true},
+		{"cleanup although affirmative action", archStatesTextSaysCleanup("Although cleanup is pending, stop work."), true},
+		{"cleanup contrast affirmative stays true", archStatesTextSaysCleanup("Do not clean up but stop work."), true},
+		{"urgent yet required stays true", archStatesTextSaysUrgent("No urgent boarding is needed yet urgent boarding is required."), true},
+		{"urgent however required stays true", archStatesTextSaysUrgent("No urgent boarding is needed however urgent boarding is required."), true},
+		{"continue yet affirmative action", archStatesTextSaysContinueRepair("Repairs are not needed yet continue repair unit #2."), true},
+		{"continue yet state stays false", archStatesTextSaysContinueRepair("Do not continue repair yet tests pass."), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Errorf("%s = %v, want %v", tc.name, tc.got, tc.want)
+			}
+		})
+	}
+}
+
 // TestArchitectLandedCommitReferenceHelpers checks the reference, message and ordering helpers used by the reopened, landed-commit and withdrawal checks.
 func TestArchitectLandedCommitReferenceHelpers(t *testing.T) {
 	archStatesTestReferenceHelpers(t)
