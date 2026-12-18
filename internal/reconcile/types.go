@@ -86,6 +86,14 @@ type Anomaly struct {
 	Recipients []session.SessionID // derived at read time from the affected item's current owner and assignee, or all item owners in the project for project-wide kinds.
 }
 
+// Quality summarizes reported-content quality recorded at or after a time.
+type Quality struct {
+	Required   int // checks that should have passed.
+	Missing    int // required content still missing.
+	Mismatched int // reported content still inconsistent.
+	Corrected  int // corrections recorded in the window.
+}
+
 // Service is the in-process interface of the reconcile module.
 type Service interface {
 	// Current returns the current anomalies ordered by Since, earliest first.
@@ -93,4 +101,6 @@ type Service interface {
 	// projects; when item is nil it returns all anomalies of projects, or none
 	// when projects is empty.
 	Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
+	// ContentQuality returns the quality figures for events recorded at or after since and after the content baseline.
+	ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error)
 }
