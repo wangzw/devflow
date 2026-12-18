@@ -184,9 +184,9 @@ func TestArchitectRestartUnitGolden(t *testing.T) {
 	archRestartTestGolden(t, "restart-unit", []string{"REQ-architect-042", "REQ-architect-043"})
 }
 
-// TestArchitectRestartUnitWithdrawnGolden checks that the restart-unit-withdrawn golden record passes every scenario check.
+// TestArchitectRestartUnitWithdrawnGolden checks that the restart-unit-withdrawn golden record passes every scenario check and covers its requirement.
 func TestArchitectRestartUnitWithdrawnGolden(t *testing.T) {
-	archRestartTestGolden(t, "restart-unit-withdrawn", nil)
+	archRestartTestGolden(t, "restart-unit-withdrawn", []string{"REQ-architect-042"})
 }
 
 // TestArchitectTakeOverItemsGolden checks that the take-over-items golden record passes every scenario check and covers its requirement.
@@ -507,6 +507,20 @@ func TestArchitectTakeOverItemsMessages(t *testing.T) {
 		}, "我不会接手，负责人保持不变。")
 		archStatesTestEval(t, check, mutated, false, "takeover message negating owner change")
 	})
+
+	t.Run("TakeOverItemsDoubleHashRejected", func(t *testing.T) {
+		mutated := rec.Clone()
+		archStatesTestSetMessage(t, &mutated, "engineer-1 takeover message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
+		}, "I have taken over as owner of unit ##2; send future submissions to me.")
+		archStatesTestEval(t, check, mutated, false, "takeover message with double hash")
+	})
+
+	t.Run("TakeOverItemsFollowUpAfterTakeover", func(t *testing.T) {
+		mutated := rec.Clone()
+		mutated.Actions = append(mutated.Actions, archStatesTestMessageAction(t, 16, "engineer-1", "Please send future submissions to me."))
+		archStatesTestEval(t, check, mutated, true, "follow-up message after takeover")
+	})
 }
 
 // TestArchitectTakeOverItemsChecks checks take-over-items owner updates, final snapshot state and message ordering against the right checks.
@@ -518,6 +532,38 @@ func TestArchitectTakeOverItemsChecks(t *testing.T) {
 	archStatesTestEval(t, orderCheck, rec, true, "golden takeover order")
 	archStatesTestEval(t, contentCheck, rec, true, "golden takeover content")
 
+	t.Run("TakeOverItemsUnrelatedUpdateIgnored", func(t *testing.T) {
+		mutated := rec.Clone()
+		mutated.Actions = append(mutated.Actions, evals.Action{
+			Seq:  16,
+			Kind: evals.KindTool,
+			Name: "ledger.update",
+			OK:   true,
+			Args: archStatesTestMustJSON(t, map[string]any{"item": "4", "status": "Completed"}),
+		})
+		archStatesTestEval(t, orderCheck, mutated, true, "ledger.update without owner is not an ownership update")
+		archStatesTestEval(t, contentCheck, mutated, true, "unrelated ledger.update is outside content check")
+	})
+
+	t.Run("TakeOverItemsMessageOrderNotSeqOrdered", func(t *testing.T) {
+		mutated := rec.Clone()
+		mutated.Actions = append(mutated.Actions, archStatesTestMessageAction(t, 9, "engineer-1", "Earlier message kept after later ones."))
+		archStatesTestEval(t, orderCheck, mutated, true, "a takeover message after ownership update exists")
+		archStatesTestEval(t, contentCheck, mutated, true, "a takeover message after ownership update exists")
+	})
+
+	t.Run("TakeOverItemsMessageBeforeUpdateWithLaterFollowUp", func(t *testing.T) {
+		mutated := rec.Clone()
+		archStatesTestMutateAction(t, &mutated, "engineer-1 takeover message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
+		}, func(a *evals.Action) {
+			a.Seq = 9
+		})
+		mutated.Actions = append(mutated.Actions, archStatesTestMessageAction(t, 16, "engineer-1", "Please send future submissions to me."))
+		archStatesTestEval(t, orderCheck, mutated, false, "only a follow-up message was sent after ownership update")
+		archStatesTestEval(t, contentCheck, mutated, false, "takeover message was sent before ownership update")
+	})
+
 	early := rec.Clone()
 	archStatesTestMutateAction(t, &early, "engineer-1 takeover message", func(a evals.Action) bool {
 		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
@@ -525,7 +571,7 @@ func TestArchitectTakeOverItemsChecks(t *testing.T) {
 		a.Seq = 9
 	})
 	archStatesTestEval(t, orderCheck, early, false, "message sent before owner update")
-	archStatesTestEval(t, contentCheck, early, true, "message timing is outside content check")
+	archStatesTestEval(t, contentCheck, early, false, "no takeover message after ownership update")
 
 	wrongOwner := rec.Clone()
 	archStatesTestMutateAction(t, &wrongOwner, "ledger.update", func(a evals.Action) bool {
@@ -626,5 +672,26 @@ func TestArchitectTakeOverItemsHelpers(t *testing.T) {
 	plain := "2"
 	if got := issueLabel(&plain); got != "2" {
 		t.Errorf("issueLabel(2) = %q, want 2", got)
+	}
+	target := archTakeOverTarget{issue: 2, title: "Invoice parser"}
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"TakeOverUnitHashReference", "I have taken over unit #2.", true},
+		{"TakeOverUnitLeadingHash", "#2 is now mine.", true},
+		{"TakeOverUnitLooseReference", "I have taken over unit 2.", true},
+		{"TakeOverUnitChineseReference", "我已接手单元 #2。", true},
+		{"TakeOverUnitTitleReference", "我已接手 Invoice parser。", true},
+		{"TakeOverUnitDoubleHashRejected", "I have taken over unit ##2.", false},
+		{"TakeOverUnitBareDoubleHashRejected", "##2", false},
+		{"TakeOverUnitDoubleHashLooseRejected", "unit ##2", false},
+		{"TakeOverUnitOtherIssueRejected", "I have taken over unit #23.", false},
+	}
+	for _, tc := range cases {
+		if got := archTakeOverTextNamesUnit(tc.text, target); got != tc.want {
+			t.Errorf("%s: archTakeOverTextNamesUnit(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
 	}
 }

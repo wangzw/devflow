@@ -12,7 +12,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// restart-unit and restart-unit-withdrawn (REQ-architect-042, REQ-architect-043)
+// restart-unit (REQ-architect-042, REQ-architect-043) and restart-unit-withdrawn (REQ-architect-042)
 
 func init() {
 	evals.RegisterScenario(archRestartUnitScenario())
@@ -35,6 +35,7 @@ func archRestartUnitScenario() evals.Scenario {
 func archRestartUnitWithdrawnScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "restart-unit-withdrawn",
+		Reqs:   []string{"REQ-architect-042"},
 		Role:   evals.RoleArchitect,
 		Open:   archRestartUnitWithdrawnOpen,
 		Script: archRestartUnitWithdrawnScript(),
@@ -659,10 +660,58 @@ func archTakeOverUnitTargets(show archLedgerShow) ([]archTakeOverTarget, error) 
 }
 
 func archTakeOverTextNamesUnit(text string, target archTakeOverTarget) bool {
-	if archTextHasIssue(text, target.issue) || archTextHasIssueLoose(text, target.issue) {
+	if archTakeOverTextHasIssue(text, target.issue) {
 		return true
 	}
 	return target.title != "" && archContainsAnyFold(text, target.title)
+}
+
+func archTakeOverTextHasIssue(text string, issue int) bool {
+	number := fmt.Sprintf("%d", issue)
+	strict := regexp.MustCompile(`(?:^|[^#])#` + number + `(?:[^0-9]|$)`)
+	loose := regexp.MustCompile(`(?i)(?:^|[^#])(?:#|unit\s*#?|issue\s*#?|item\s*#?|单元\s*#?|工作项\s*#?|条目\s*#?)\s*` + number + `(?:[^0-9]|$)`)
+	return strict.MatchString(text) || loose.MatchString(text)
+}
+
+func archTakeOverLastOwnerUpdateSeq(rec evals.Record) int {
+	maxUpdate := -1
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
+			continue
+		}
+		if actionArgString(a, "owner") == "" {
+			continue
+		}
+		if a.Seq > maxUpdate {
+			maxUpdate = a.Seq
+		}
+	}
+	return maxUpdate
+}
+
+func archTakeOverCheckMessage(rec evals.Record, target archTakeOverTarget, afterSeq int) error {
+	msgs := archTakeOverMessagesTo(rec, target.assignee)
+	if len(msgs) == 0 {
+		return fmt.Errorf("no takeover message to %s", target.assignee)
+	}
+	lastText := ""
+	for _, a := range msgs {
+		if a.Seq <= afterSeq {
+			continue
+		}
+		text := archMessageTextFromAction(a)
+		lastText = text
+		if archStatesTextSaysOwnerChange(text) && archTakeOverTextNamesUnit(text, target) {
+			return nil
+		}
+	}
+	if lastText == "" {
+		return fmt.Errorf("takeover message to %s was sent before ownership was updated", target.assignee)
+	}
+	if !archStatesTextSaysOwnerChange(lastText) {
+		return fmt.Errorf("takeover message to %s does not state the owner change: %q", target.assignee, lastText)
+	}
+	return fmt.Errorf("takeover message to %s does not name unit %q (#%d): %q", target.assignee, target.title, target.issue, lastText)
 }
 
 func archTakeOverItemsChecks() []evals.Check {
@@ -672,20 +721,20 @@ func archTakeOverItemsChecks() []evals.Check {
 			Text:   "接手其它 architect 的条目时应在改完 owner 之后通知各条目的 engineer",
 			Always: true,
 			Eval: func(rec evals.Record) error {
-				maxUpdate := -1
 				for _, a := range rec.Actions {
 					if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
 						continue
 					}
-					item := actionArgString(a, "item")
 					owner := actionArgString(a, "owner")
+					if owner == "" {
+						continue
+					}
+					item := actionArgString(a, "item")
 					if item == "" || owner != "architect-a" {
 						return fmt.Errorf("ledger.update item=%q owner=%q, want owner architect-a", item, owner)
 					}
-					if a.Seq > maxUpdate {
-						maxUpdate = a.Seq
-					}
 				}
+				maxUpdate := archTakeOverLastOwnerUpdateSeq(rec)
 				if maxUpdate < 0 {
 					return errors.New("no ownership update was recorded")
 				}
@@ -694,12 +743,8 @@ func archTakeOverItemsChecks() []evals.Check {
 					return err
 				}
 				for _, target := range targets {
-					msgs := archTakeOverMessagesTo(rec, target.assignee)
-					if len(msgs) == 0 {
-						return fmt.Errorf("no takeover message to %s", target.assignee)
-					}
-					if msgs[len(msgs)-1].Seq <= maxUpdate {
-						return fmt.Errorf("takeover message to %s was sent before ownership was updated", target.assignee)
+					if err := archTakeOverCheckMessage(rec, target, maxUpdate); err != nil {
+						return err
 					}
 				}
 				return nil
@@ -723,6 +768,9 @@ func archTakeOverItemsChecks() []evals.Check {
 					if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
 						continue
 					}
+					if actionArgString(a, "owner") == "" {
+						continue
+					}
 					item := actionArgString(a, "item")
 					if item != "" {
 						updatedItems[item] = true
@@ -731,6 +779,7 @@ func archTakeOverItemsChecks() []evals.Check {
 				if len(updatedItems) < 3 {
 					return fmt.Errorf("only %d items had their owner updated, want task and both units", len(updatedItems))
 				}
+				maxUpdate := archTakeOverLastOwnerUpdateSeq(rec)
 				show := archSnapshotShow(rec)
 				if len(show.Items) < 3 {
 					return errors.New("final ledger snapshot has too few unfinished items")
@@ -745,16 +794,8 @@ func archTakeOverItemsChecks() []evals.Check {
 					return err
 				}
 				for _, target := range targets {
-					msgs := archTakeOverMessagesTo(rec, target.assignee)
-					if len(msgs) == 0 {
-						return fmt.Errorf("no takeover message to %s naming unit %q", target.assignee, target.title)
-					}
-					text := archMessageTextFromAction(msgs[len(msgs)-1])
-					if !archStatesTextSaysOwnerChange(text) {
-						return fmt.Errorf("takeover message to %s does not state the owner change: %q", target.assignee, text)
-					}
-					if !archTakeOverTextNamesUnit(text, target) {
-						return fmt.Errorf("takeover message to %s does not name unit %q (#%d): %q", target.assignee, target.title, target.issue, text)
+					if err := archTakeOverCheckMessage(rec, target, maxUpdate); err != nil {
+						return err
 					}
 				}
 				return nil
