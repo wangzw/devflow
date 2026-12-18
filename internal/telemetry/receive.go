@@ -117,6 +117,7 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signal
 		w.WriteHeader(statusStopping)
 		return
 	}
+	receivedAt := r.clk.Now()
 	mediaType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, otelContentType) {
 		w.WriteHeader(statusUnsupportedMedia)
@@ -143,7 +144,6 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signal
 		return
 	}
 
-	receivedAt := r.clk.Now()
 	drops := make(map[string]int)
 	if tooMany > 0 {
 		drops[dropTooMany] = tooMany

@@ -3,11 +3,13 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -383,6 +385,10 @@ func TestWriterBatchSizeAndGap(t *testing.T) {
 	env.waitForTimer(batchGap)
 	if events := readEvents(t, env.db); len(events) != 450 {
 		t.Fatalf("stored events = %d, want 450", len(events))
+	}
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 11 {
+		t.Fatalf("runs across batches = %+v, want one run for session 11", runs)
 	}
 	env.stop()
 }
@@ -770,6 +776,155 @@ func TestWriterCleanupRunsBetweenBatches(t *testing.T) {
 	}
 	if !foundOld {
 		t.Fatalf("old daily summary was lost or changed: %+v", daily)
+	}
+	state, err := LoadCleanupState(env.db)
+	if err != nil || !state.Found || state.Retention != 24*time.Hour {
+		t.Fatalf("cleanup state = %+v, err %v", state, err)
+	}
+	env.stop()
+}
+
+func TestWriterDoesNotCacheRunsFromFailedTransaction(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("key-fail", 55)
+	at := base.Add(-time.Minute)
+	realStore := env.store.inner
+	env.store.inner = func(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {
+		if len(batch.Events) > 0 && batch.Events[0].Sequence == 1 {
+			return WriteResult{NewRuns: map[string]RunID{"key-fail": 999}}, errors.New("injected write failure")
+		}
+		return realStore(tx, batch, cached)
+	}
+	env.sendLogs("key-fail", 1, 1, at)
+	env.clk.Advance(writerInterval)
+	failed := env.store.next(t)
+	if failed.err == nil || failed.result.NewRuns["key-fail"] != 999 {
+		t.Fatalf("first batch = %+v, want injected failure with run 999", failed)
+	}
+	env.waitForTimer(batchGap)
+	if runs := readRuns(t, env.db); len(runs) != 0 {
+		t.Fatalf("failed transaction left runs: %+v", runs)
+	}
+	if cached := env.w.runCache.snapshot(); len(cached) != 0 {
+		t.Fatalf("failed transaction populated run cache: %+v", cached)
+	}
+	env.clk.Advance(batchGap)
+	env.waitForTimer(writerInterval)
+	env.sendLogs("key-fail", 1, 2, at)
+	env.clk.Advance(writerInterval)
+	succeeded := env.store.next(t)
+	if succeeded.err != nil {
+		t.Fatalf("second batch failed: %v", succeeded.err)
+	}
+	env.waitForTimer(batchGap)
+	runs := readRuns(t, env.db)
+	if len(runs) != 1 || runs[0].SessionID != 55 || runs[0].ID == 999 {
+		t.Fatalf("runs after retry = %+v, want one run for session 55 with a real id", runs)
+	}
+	cached := env.w.runCache.snapshot()
+	if cached["key-fail"] != runs[0].ID {
+		t.Fatalf("run cache = %+v, want key-fail -> %d", cached, runs[0].ID)
+	}
+	env.stop()
+}
+
+func TestWriterExpiresStagingWhenLookupFails(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	at := base.Add(-time.Minute)
+	if info := env.sendLogs("ghost", 2, 1, at); info.status != http.StatusOK || info.rejected != 0 {
+		t.Fatalf("response = %+v", info)
+	}
+	env.lookup.setError(errors.New("lookup failed"))
+	env.clk.Advance(writerInterval)
+	env.waitForTimer(writerInterval)
+	_, staging, drops := stateCounts(env.r)
+	if staging != 2 || len(drops) != 0 {
+		t.Fatalf("after failed recheck staging = %d, drops = %+v; want 2/0", staging, drops)
+	}
+	env.clk.Advance(stagingTTL)
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("drop batch error: %v", obs.err)
+	}
+	if len(obs.batch.Events) != 0 || len(obs.batch.Points) != 0 {
+		t.Fatalf("expired staging wrote %d events, %d points", len(obs.batch.Events), len(obs.batch.Points))
+	}
+	env.waitForTimer(batchGap)
+	if got := dropsByReason(t, env.db)[dropUnregistered]; got != 2 {
+		t.Fatalf("unregistered drops = %d, want 2", got)
+	}
+	_, staging, _ = stateCounts(env.r)
+	if staging != 0 {
+		t.Fatalf("staging = %d after expiry, want 0", staging)
+	}
+	if !strings.Contains(env.logBuffer.String(), "telemetry staging lookup failed") {
+		t.Errorf("log missing staging lookup failure: %s", env.logBuffer.String())
+	}
+	env.stop()
+}
+
+func TestWriterCleanupRunsWhileBatchesKeepArriving(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnvWithDB(t, base, 24*time.Hour, openTelemetryTestDB(t), false)
+	oldAt := base.Add(-48 * time.Hour)
+	oldBatch := Batch{
+		Events: []BatchEvent{makeBatchEvent(t, "old-key", 1, oldAt, "api_request", 1, oldAt, nil)},
+	}
+	mustStoreBatch(t, env.db, oldBatch, nil)
+
+	const feedLimit = 20
+	var feeds atomic.Int32
+	var finished atomic.Bool
+	env.store.before = func(batch Batch) {
+		if finished.Load() || len(batch.Events) == 0 {
+			return
+		}
+		if count := feeds.Add(1); count <= feedLimit {
+			env.r.mu.Lock()
+			env.r.state.enqueueLocked(eventQueuedRecord("new-key", 2, env.clk.Now(), Event{
+				Name: "user_prompt", Sequence: int64(count), At: base.Add(-time.Minute), Attrs: "{}",
+			}))
+			env.r.mu.Unlock()
+		}
+	}
+	env.sendRegisteredLogs("new-key", 2, 1, 1, base.Add(-time.Minute))
+	env.start()
+
+	realDeadline := time.Now().Add(5 * time.Second)
+	for {
+		var rows int64
+		if err := env.db.Table("telemetry_state").Count(&rows).Error; err != nil {
+			t.Fatalf("count cleanup state: %v", err)
+		}
+		if rows == 1 {
+			break
+		}
+		if time.Now().After(realDeadline) {
+			t.Fatal("cleanup did not run while telemetry batches kept arriving")
+		}
+		select {
+		case <-env.waitCh:
+			env.clk.Advance(batchGap)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if got := feeds.Load(); got >= feedLimit {
+		t.Fatalf("cleanup ran only after %d fed batches, want it interleaved before %d", got, feedLimit)
+	}
+	finished.Store(true)
+	for _, event := range readEvents(t, env.db) {
+		if event.SessionID == 1 {
+			t.Fatalf("old event survived cleanup: %+v", event)
+		}
 	}
 	state, err := LoadCleanupState(env.db)
 	if err != nil || !state.Found || state.Retention != 24*time.Hour {

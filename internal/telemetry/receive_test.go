@@ -609,6 +609,52 @@ func TestRegisterRoutes(t *testing.T) {
 	}
 }
 
+type advancingBody struct {
+	reader  *bytes.Reader
+	clk     *testclock.Clock
+	advance time.Duration
+	read    bool
+}
+
+func (b *advancingBody) Read(p []byte) (int, error) {
+	if !b.read {
+		b.read = true
+		b.clk.Advance(b.advance)
+	}
+	return b.reader.Read(p)
+}
+
+func (*advancingBody) Close() error { return nil }
+
+func TestReceiveRecordsArrivalTimeBeforeReadingBody(t *testing.T) {
+	t.Parallel()
+	arrival := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	clk := testclock.New(arrival)
+	lookup := newFakeLookup()
+	lookup.set("key-arrival", 6)
+	r, _ := newTestReceiver(t, clk, lookup)
+	body := userPromptLogs(t, "key-arrival", 1, 1, arrival)
+	req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
+	req.Header.Set("Content-Type", otelContentType)
+	req.Body = &advancingBody{reader: bytes.NewReader(body), clk: clk, advance: 2 * time.Second}
+	recorder := httptest.NewRecorder()
+	r.serve(recorder, req, signalLogs)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	if got := clk.Now(); !got.Equal(arrival.Add(2 * time.Second)) {
+		t.Fatalf("clock = %v, want body read to advance it to %v", got, arrival.Add(2*time.Second))
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.state.queue) != 1 {
+		t.Fatalf("queue = %d, want 1", len(r.state.queue))
+	}
+	if got := r.state.queue[0].receivedAt; !got.Equal(arrival) {
+		t.Fatalf("receivedAt = %v, want request arrival %v", got, arrival)
+	}
+}
+
 func TestReceiveMetricsPartialSuccessField(t *testing.T) {
 	t.Parallel()
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))

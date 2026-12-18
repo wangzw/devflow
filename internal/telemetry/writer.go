@@ -53,6 +53,7 @@ type writer struct {
 	batchLimit int
 	fastRounds int
 
+	cleanupTurn   bool
 	cleanupLoaded bool
 	cleanupState  CleanupState
 	nextCleanupAt time.Time
@@ -224,11 +225,12 @@ func (w *writer) waitForWork() bool {
 	}
 }
 
+func (w *writer) cleanupDue(now time.Time) bool {
+	return w.cleanupRound != nil || (w.cleanupLoaded && !now.Before(w.nextCleanupAt))
+}
+
 func (w *writer) hasImmediateWork() bool {
-	if w.cleanupRound != nil {
-		return true
-	}
-	if w.cleanupLoaded && !w.clk.Now().Before(w.nextCleanupAt) {
+	if w.cleanupDue(w.clk.Now()) {
 		return true
 	}
 	w.receiver.mu.Lock()
@@ -240,13 +242,23 @@ func (w *writer) runRound(drain bool) bool {
 	if !drain {
 		w.ensureCleanupLoaded(w.clk.Now())
 		w.recheckStaging()
+		// Run at most one cleanup batch between telemetry batches so a steady
+		// stream of records cannot starve cleanup.
+		if w.cleanupDue(w.clk.Now()) && w.cleanupTurn {
+			w.cleanupTurn = false
+			return w.runCleanupStep()
+		}
 	}
 	records, drops := w.takeWork()
 	if len(records) > 0 || len(drops) > 0 {
 		w.writeWork(records, drops)
+		if !drain {
+			w.cleanupTurn = true
+		}
 		return true
 	}
 	if !drain {
+		w.cleanupTurn = false
 		return w.runCleanupStep()
 	}
 	return false
@@ -272,12 +284,15 @@ func (w *writer) recheckStaging() {
 		}
 		return nil
 	})
+	now := w.clk.Now()
+	w.receiver.mu.Lock()
 	if err != nil {
+		w.receiver.state.pruneStagingLocked(now)
+		w.receiver.mu.Unlock()
 		w.logger.Warn("telemetry staging lookup failed", "error", err)
 		return
 	}
-	w.receiver.mu.Lock()
-	w.receiver.state.resolveStagedLocked(w.clk.Now(), found)
+	w.receiver.state.resolveStagedLocked(now, found)
 	w.receiver.mu.Unlock()
 }
 
