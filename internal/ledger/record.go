@@ -33,7 +33,7 @@ type ledgerRecordInput struct {
 	Branch     string               `json:"branch" description:"Branch name"`
 	Note       string               `json:"note" description:"Note on the event; for returned, unboarded, withdrawn and reopened it is the reason"`
 	Reason     string               `json:"reason" description:"Why the event happened, one sentence"`
-	Causes     []ledgerCauseInput   `json:"causes" description:"What caused the event; each names an event, decision or pending item"`
+	Causes     []ledgerCauseInput   `json:"causes" description:"What caused the event; each names an event, decision, pending item or wait"`
 	OccurredAt string               `json:"occurred_at" description:"When the event occurred, as RFC 3339 with a time zone"`
 	Metrics    []ledgerRecordMetric `json:"metrics" description:"Metrics invisible to the service"`
 	Before     *int64               `json:"before" description:"For backfilling, the event it occurred before, as an event ID"`
@@ -284,7 +284,7 @@ func (s *service) prepareRecord(ctx context.Context, tx *gorm.DB, in ledgerRecor
 	if err != nil {
 		return nil, err
 	}
-	placement := causePlacement{item: targets[0].id, beforePos: beforePos}
+	placement := causePlacement{item: targets[0].id, beforePos: beforePos, eventAt: at}
 	if _, err := validateReportedCauses(tx, in.Causes, placement); err != nil {
 		return nil, err
 	}
@@ -611,7 +611,7 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 	var sharedCauses []Cause
 	if prep.before == 0 {
 		var causeErr error
-		sharedCauses, causeErr = validateReportedCauses(w.tx, prep.causes, causePlacement{})
+		sharedCauses, causeErr = validateReportedCauses(w.tx, prep.causes, causePlacement{eventAt: w.at})
 		if causeErr != nil {
 			return nil, causeErr
 		}
@@ -667,7 +667,7 @@ func (s *service) writeRecord(w *writer, prep *recordPrep, plans map[external.Pr
 			}
 			var causeErr error
 			causes, causeErr = validateReportedCauses(w.tx, prep.causes,
-				causePlacement{item: target.id, beforePos: rows[0].Position})
+				causePlacement{item: target.id, beforePos: rows[0].Position, eventAt: w.at})
 			if causeErr != nil {
 				return nil, causeErr
 			}

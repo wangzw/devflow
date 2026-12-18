@@ -159,6 +159,170 @@ func TestShowProjectOverview(t *testing.T) {
 	}
 }
 
+// TestShowProjectWaits checks REQ-ledger-079 and REQ-ledger-080 through real
+// wait records: an item query returns all its waits including a service-ended
+// one, while a project query returns only open waits including itemless ones.
+func TestShowProjectWaits(t *testing.T) {
+	h := startQueryHarness(t, appProject)
+	architect := h.Session(appProject, "architect-079")
+	engineer := h.Session(appProject, "engineer-079")
+	unit := createItems(t, architect, []map[string]any{
+		{"kind": "unit", "title": "Load and answer unit", "issue": 15},
+	}).Items[0].ID
+	recordEvents(t, architect, "dispatched", []int64{unit}, map[string]any{"assignee": "engineer-079"})
+
+	tLoadStart := advanceShowClock(t, h)
+	loadStarted := callWaitWrite(t, engineer, "ledger.start_wait", map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "load", "reason": "Waiting for local load",
+	})
+	if loadStarted.Duplicate || loadStarted.Wait.ID == 0 || loadStarted.Wait.Kind != "load" {
+		t.Fatalf("started load wait = %+v, want new load wait", loadStarted)
+	}
+	tLoadEnd := advanceShowClock(t, h)
+	recordEvents(t, engineer, "started", []int64{unit}, map[string]any{"branch": "work/waits-079"})
+
+	tAnswerStart := advanceShowClock(t, h)
+	answerStarted := callWaitWrite(t, engineer, "ledger.start_wait", map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "answer",
+		"waited_session": "architect-079", "reason": "Waiting for delivery decision",
+	})
+	if answerStarted.Duplicate || answerStarted.Wait.ID == 0 || answerStarted.Wait.Kind != "answer" {
+		t.Fatalf("started item answer wait = %+v, want new answer wait", answerStarted)
+	}
+	tItemlessStart := advanceShowClock(t, h)
+	itemlessStarted := callWaitWrite(t, engineer, "ledger.start_wait", map[string]any{
+		"kind": "answer", "waited_session": "architect-079", "reason": "Waiting for project answer",
+	})
+	if itemlessStarted.Duplicate || itemlessStarted.Wait.ID == 0 || itemlessStarted.Wait.Item != nil {
+		t.Fatalf("started itemless wait = %+v, want new itemless answer wait", itemlessStarted)
+	}
+
+	projectShow, projectRaw := showProject(t, architect)
+	root := assertKeys(t, "ledger.show project response", projectRaw,
+		"project", "items", "pendings", "decisions", "waits", "other_projects")
+	if len(projectShow.Waits) != 2 {
+		t.Fatalf("ledger.show project waits = %+v, want 2 open waits", projectShow.Waits)
+	}
+	if projectShow.Waits[0].ID != answerStarted.Wait.ID || projectShow.Waits[1].ID != itemlessStarted.Wait.ID {
+		t.Fatalf("ledger.show project waits = %+v, want open waits %d and %d",
+			projectShow.Waits, answerStarted.Wait.ID, itemlessStarted.Wait.ID)
+	}
+	projectWaitsRaw := rawArray(t, root["waits"])
+	assertWaitKeys(t, "ledgerWait item answer", projectWaitsRaw[0])
+	assertWaitKeys(t, "ledgerWait itemless answer", projectWaitsRaw[1])
+
+	itemAnswer := projectShow.Waits[0]
+	if itemAnswer.Item == nil || itemAnswer.Item.ID != unit || itemAnswer.Item.Kind != "unit" ||
+		itemAnswer.Item.Title != "Load and answer unit" || itemAnswer.Item.Status != "In progress" {
+		t.Fatalf("item answer wait item = %+v, want unit %d", itemAnswer.Item, unit)
+	}
+	requireStringPtr(t, "item answer item issue", itemAnswer.Item.Issue, "example/app#15")
+	if itemAnswer.Kind != "answer" || itemAnswer.Reason != "Waiting for delivery decision" ||
+		itemAnswer.StartedBy != "engineer-079" || itemAnswer.WaitedItem != nil ||
+		itemAnswer.StartOccurredAt != nil || itemAnswer.EndedAt != nil || itemAnswer.EndedBy != nil ||
+		itemAnswer.EndedHow != nil || itemAnswer.EndOccurredAt != nil {
+		t.Errorf("item answer wait = %+v, want open answer by engineer-079 with no end fields", itemAnswer)
+	}
+	requireStringPtr(t, "item answer waited_session", itemAnswer.WaitedSession, "architect-079")
+	requireSameLocalTime(t, "item answer started_at", itemAnswer.StartedAt, tAnswerStart)
+	itemAnswerObj := rawObject(t, projectWaitsRaw[0])
+	assertKeys(t, "ledgerWait item answer item", itemAnswerObj["item"], "id", "kind", "title", "issue", "status")
+	for _, key := range []string{"waited_item", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at"} {
+		assertNull(t, "item answer wait."+key, itemAnswerObj[key])
+	}
+
+	itemless := projectShow.Waits[1]
+	if itemless.Item != nil || itemless.Kind != "answer" || itemless.Reason != "Waiting for project answer" ||
+		itemless.StartedBy != "engineer-079" || itemless.WaitedItem != nil ||
+		itemless.StartOccurredAt != nil || itemless.EndedAt != nil || itemless.EndedBy != nil ||
+		itemless.EndedHow != nil || itemless.EndOccurredAt != nil {
+		t.Errorf("itemless wait = %+v, want open itemless answer by engineer-079", itemless)
+	}
+	requireStringPtr(t, "itemless waited_session", itemless.WaitedSession, "architect-079")
+	requireSameLocalTime(t, "itemless answer started_at", itemless.StartedAt, tItemlessStart)
+	itemlessObj := rawObject(t, projectWaitsRaw[1])
+	for _, key := range []string{"item", "waited_item", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at"} {
+		assertNull(t, "itemless wait."+key, itemlessObj[key])
+	}
+	for _, wait := range projectShow.Waits {
+		if wait.ID == loadStarted.Wait.ID {
+			t.Fatalf("project waits include service-ended load wait %d: %+v", loadStarted.Wait.ID, projectShow.Waits)
+		}
+	}
+
+	tItemlessEnd := advanceShowClock(t, h)
+	itemlessEnded := callWaitWrite(t, architect, "ledger.end_wait", map[string]any{"wait": itemlessStarted.Wait.ID})
+	if itemlessEnded.Duplicate || itemlessEnded.Wait.EndedAt == nil ||
+		!itemlessEnded.Wait.EndedAt.Equal(tItemlessEnd) ||
+		itemlessEnded.Wait.EndedBy == nil || *itemlessEnded.Wait.EndedBy != "architect-079" ||
+		itemlessEnded.Wait.EndedHow == nil || *itemlessEnded.Wait.EndedHow != "other" {
+		t.Errorf("ended itemless wait = %+v, want other by architect-079 at %v", itemlessEnded.Wait, tItemlessEnd)
+	}
+	afterShow, afterRaw := showProject(t, architect)
+	if len(afterShow.Waits) != 1 || afterShow.Waits[0].ID != answerStarted.Wait.ID {
+		t.Fatalf("ledger.show project waits after ending itemless = %+v, want only open wait %d",
+			afterShow.Waits, answerStarted.Wait.ID)
+	}
+	afterRoot := rawObject(t, afterRaw)
+	if got := len(rawArray(t, afterRoot["waits"])); got != 1 {
+		t.Fatalf("ledger.show project raw waits after ending itemless = %d, want 1", got)
+	}
+
+	itemShow, itemRaw := showItem(t, architect, strconv.FormatInt(unit, 10))
+	if len(itemShow.Waits) != 2 {
+		t.Fatalf("ledger.show item waits = %+v, want load and answer waits", itemShow.Waits)
+	}
+	if itemShow.Waits[0].ID != loadStarted.Wait.ID || itemShow.Waits[1].ID != answerStarted.Wait.ID {
+		t.Fatalf("ledger.show item waits = %+v, want waits %d and %d by ID",
+			itemShow.Waits, loadStarted.Wait.ID, answerStarted.Wait.ID)
+	}
+	itemWaitsRaw := rawArray(t, rawObject(t, itemRaw)["waits"])
+	assertWaitKeys(t, "ledgerWait item load", itemWaitsRaw[0])
+	assertWaitKeys(t, "ledgerWait item open answer", itemWaitsRaw[1])
+
+	loadWait := itemShow.Waits[0]
+	if loadWait.Item == nil || loadWait.Item.ID != unit || loadWait.Kind != "load" ||
+		loadWait.Reason != "Waiting for local load" || loadWait.StartedBy != "engineer-079" ||
+		loadWait.WaitedSession != nil || loadWait.WaitedItem != nil || loadWait.StartOccurredAt != nil ||
+		loadWait.EndOccurredAt != nil || loadWait.EndedBy != nil ||
+		loadWait.EndedHow == nil || *loadWait.EndedHow != "service" || loadWait.EndedAt == nil ||
+		!loadWait.EndedAt.Equal(tLoadEnd) {
+		t.Errorf("item load wait = %+v, want service-ended at %v", loadWait, tLoadEnd)
+	}
+	requireSameLocalTime(t, "item load started_at", loadWait.StartedAt, tLoadStart)
+	loadObj := rawObject(t, itemWaitsRaw[0])
+	assertNull(t, "service-ended load wait ended_by", loadObj["ended_by"])
+	if got := strings.TrimSpace(string(loadObj["ended_how"])); got != `"service"` {
+		t.Errorf("service-ended load wait ended_how = %s, want \"service\"", got)
+	}
+
+	openAnswer := itemShow.Waits[1]
+	if openAnswer.Item == nil || openAnswer.Item.ID != unit || openAnswer.Kind != "answer" ||
+		openAnswer.Reason != "Waiting for delivery decision" || openAnswer.StartedBy != "engineer-079" ||
+		openAnswer.WaitedItem != nil || openAnswer.StartOccurredAt != nil || openAnswer.EndedAt != nil ||
+		openAnswer.EndedBy != nil || openAnswer.EndedHow != nil || openAnswer.EndOccurredAt != nil {
+		t.Errorf("item open answer wait = %+v, want open answer", openAnswer)
+	}
+	requireStringPtr(t, "item open answer waited_session", openAnswer.WaitedSession, "architect-079")
+	requireSameLocalTime(t, "item open answer started_at", openAnswer.StartedAt, tAnswerStart)
+}
+
+func assertWaitKeys(t *testing.T, label string, raw json.RawMessage) map[string]json.RawMessage {
+	t.Helper()
+	return assertKeys(t, label, raw,
+		"id", "item", "kind", "waited_session", "waited_item", "reason",
+		"started_at", "started_by", "start_occurred_at",
+		"ended_at", "ended_by", "ended_how", "end_occurred_at")
+}
+
+func callWaitWrite(t *testing.T, s *testkit.FakeSession, tool string, args map[string]any) waitWriteResponse {
+	t.Helper()
+	r := callOK(t, s, tool, args)
+	var out waitWriteResponse
+	decodeResult(t, r, &out)
+	return out
+}
+
 func hasItemID(items []listItemWire, id int64) bool {
 	for _, item := range items {
 		if item.ID == id {

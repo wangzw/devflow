@@ -672,6 +672,7 @@ func ledgerTablesDump(t *testing.T, h *testkit.Harness) string {
 		"event_sizes":      true,
 		"decisions":        true,
 		"pending":          true,
+		"waits":            true,
 		"metrics":          true,
 		"segment_commits":  true,
 		"corrections":      true,

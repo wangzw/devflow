@@ -86,7 +86,117 @@ func (w *writer) compareAfter(tx *gorm.DB, ws *writeState) error {
 			return err
 		}
 	}
-	return w.writeEndedResults(tx, ws, after, ids)
+	if err := w.writeEndedResults(tx, ws, after, ids); err != nil {
+		return err
+	}
+	return w.endWaitsAfterWrite(ws, after, ids)
+}
+
+// endWaitsAfterWrite ends open waits that no longer hold for the ledger after
+// the event writes and deletions in this transaction. A started or boarded
+// event ends load, conflict and external waits on its item; an item that has
+// ended ends all waits on it; an ended unit also ends all waits on its
+// unfinished work items.
+func (w *writer) endWaitsAfterWrite(ws *writeState, after book, ids []ItemID) error {
+	startKinds := []string{WaitLoad, WaitConflict, WaitExternal}
+	for _, id := range ids {
+		change, ok := ws.changed[id]
+		if !ok || change.Event == "" {
+			continue
+		}
+		item, ok := after.Items[id]
+		if !ok {
+			continue
+		}
+		if !change.Deleted && (change.Event == EventStarted || change.Event == EventBoarded) {
+			if err := w.endServiceWaits([]ItemID{id}, startKinds); err != nil {
+				return err
+			}
+		}
+		if !deriveStatusEnded(deriveStatusScanItem(item).status) {
+			continue
+		}
+		if err := w.endServiceWaits([]ItemID{id}, nil); err != nil {
+			return err
+		}
+		if item.Kind != KindUnit {
+			continue
+		}
+		workItems, err := w.unfinishedWorkItems(id)
+		if err != nil {
+			return err
+		}
+		if err := w.endServiceWaits(workItems, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *writer) unfinishedWorkItems(unit ItemID) ([]ItemID, error) {
+	var rows []itemRow
+	if err := w.tx.Select("id").Where("parent = ? AND kind = ?", unit, KindWorkItem).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading work items of unit %d: %w", unit, err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	ids := make([]ItemID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	facts, err := loadStatusFacts(w.tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	unfinished := make([]ItemID, 0, len(ids))
+	for _, id := range ids {
+		if !deriveStatusEnded(facts[id].status) {
+			unfinished = append(unfinished, id)
+		}
+	}
+	return unfinished, nil
+}
+
+// waitEndTime returns the registration time to store when ending a wait that
+// started at startedAt. A recording time taken before the wait was stored is
+// raised to startedAt so an end never predates the wait it ends.
+func (w *writer) waitEndTime(startedAt time.Time) time.Time {
+	at := w.at.UTC()
+	started := startedAt.UTC()
+	if started.After(at) {
+		return started
+	}
+	return at
+}
+
+func (w *writer) endServiceWaits(itemIDs []ItemID, kinds []string) error {
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	query := w.tx.Select("id, started_at").Model(&waitRow{}).
+		Where("item_id IN ? AND ended_at IS NULL", writeIDValues(itemIDs))
+	if len(kinds) > 0 {
+		query = query.Where("kind IN ?", kinds)
+	}
+	var rows []waitRow
+	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+		return fmt.Errorf("ledger: loading service waits: %w", err)
+	}
+	for _, row := range rows {
+		if err := w.tx.Model(&waitRow{}).
+			Where("id = ?", row.ID).
+			Updates(map[string]any{
+				"ended_at":        w.waitEndTime(row.StartedAt),
+				"ended_by":        nil,
+				"ended_how":       "service",
+				"end_occurred_at": nil,
+			}).Error; err != nil {
+			return fmt.Errorf("ledger: ending service waits: %w", err)
+		}
+	}
+	return nil
 }
 
 func (w *writer) writeEndedResults(tx *gorm.DB, ws *writeState, after book, ids []ItemID) error {

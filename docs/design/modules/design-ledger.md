@@ -951,4 +951,4 @@ sequenceDiagram
 | 条目修改前后的内容 | 已实现 | `internal/ledger/history.go`、`internal/ledger/history_created.go`、`internal/ledger/history_update.go` |
 | 改动规模和计划规模 | 已实现 | `internal/ledger/sizes.go`、`internal/ledger/size_worker.go`、`internal/ledger/plan_size.go`、`internal/ledger/show.go`、`internal/ledger/landing.go` |
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
-| 等待记录 | 未实现 | — |
+| 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |

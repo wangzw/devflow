@@ -319,6 +319,7 @@ func validateEventCorrection(tx *gorm.DB, row eventRow, req correctionRequest) (
 			event:     row.ID,
 			eventPos:  row.Position,
 			beforePos: 0,
+			eventAt:   row.At.UTC(),
 		})
 		if err != nil {
 			return vals, err

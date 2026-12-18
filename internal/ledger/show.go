@@ -847,7 +847,7 @@ func showLedgerSizeLines(lines external.Lines) *ledgerSizeLines {
 func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent map[EventID][]Cause) (map[EventID][]ledgerCause, error) {
 	out := make(map[EventID][]ledgerCause, len(eventIDs))
 	unique := make(map[Cause]bool)
-	var targetEventIDs, targetDecisionIDs, targetPendingIDs []int64
+	var targetEventIDs, targetDecisionIDs, targetPendingIDs, targetWaitIDs []int64
 	for _, id := range eventIDs {
 		for _, cause := range causesByEvent[id] {
 			if unique[cause] {
@@ -861,6 +861,8 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 				targetDecisionIDs = append(targetDecisionIDs, cause.ID)
 			case causeKindPending:
 				targetPendingIDs = append(targetPendingIDs, cause.ID)
+			case causeKindWait:
+				targetWaitIDs = append(targetWaitIDs, cause.ID)
 			default:
 				return nil, fmt.Errorf("ledger: unknown cause kind %q", cause.Kind)
 			}
@@ -869,6 +871,7 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 	sort.Slice(targetEventIDs, func(i, j int) bool { return targetEventIDs[i] < targetEventIDs[j] })
 	sort.Slice(targetDecisionIDs, func(i, j int) bool { return targetDecisionIDs[i] < targetDecisionIDs[j] })
 	sort.Slice(targetPendingIDs, func(i, j int) bool { return targetPendingIDs[i] < targetPendingIDs[j] })
+	sort.Slice(targetWaitIDs, func(i, j int) bool { return targetWaitIDs[i] < targetWaitIDs[j] })
 
 	eventTargets := make(map[int64]eventRow, len(targetEventIDs))
 	if len(targetEventIDs) > 0 {
@@ -917,6 +920,16 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 		}
 		for _, row := range rows {
 			pendingTargets[int64(row.ID)] = row
+		}
+	}
+	waitTargets := make(map[int64]waitRow, len(targetWaitIDs))
+	if len(targetWaitIDs) > 0 {
+		var rows []waitRow
+		if err := tx.Select("id, kind, reason").Where("id IN ?", targetWaitIDs).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("ledger: loading cause waits: %w", err)
+		}
+		for _, row := range rows {
+			waitTargets[int64(row.ID)] = row
 		}
 	}
 
@@ -983,6 +996,16 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 				Kind: cause.Kind,
 				ID:   cause.ID,
 				Text: fmt.Sprintf("Pending %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
+			}
+		case causeKindWait:
+			target, ok := waitTargets[cause.ID]
+			if !ok {
+				return nil, fmt.Errorf("ledger: cause wait %d does not exist", cause.ID)
+			}
+			resolved[cause] = ledgerCause{
+				Kind: cause.Kind,
+				ID:   cause.ID,
+				Text: fmt.Sprintf("Wait %d: %s, %s", cause.ID, target.Kind, target.Reason),
 			}
 		}
 	}

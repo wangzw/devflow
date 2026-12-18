@@ -56,12 +56,12 @@
       "ledgerCauseInput": {
         "properties": {
           "id": {
-            "description": "ID of the causing event, decision or pending item",
+            "description": "ID of the causing event, decision, pending item or wait",
             "format": "int64",
             "type": "integer"
           },
           "kind": {
-            "description": "Cause kind: event, decision or pending",
+            "description": "Cause kind: event, decision, pending or wait",
             "type": "string"
           }
         },

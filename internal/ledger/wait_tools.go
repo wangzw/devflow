@@ -418,14 +418,15 @@ func (s *service) endWait(ctx context.Context, in ledgerEndWaitInput) (ledgerEnd
 		if parseErr != nil {
 			return parseErr
 		}
-		if !occurredAt.IsZero() && occurredAt.After(w.at) {
+		recordedAt := w.waitEndTime(row.StartedAt)
+		if !occurredAt.IsZero() && occurredAt.After(recordedAt) {
 			return apperr.New(apperr.InvalidArgument, "occurred_at cannot be later than the recording time")
 		}
 		start := row.StartedAt
 		if row.StartOccurredAt != nil && !row.StartOccurredAt.IsZero() {
 			start = *row.StartOccurredAt
 		}
-		end := w.at
+		end := recordedAt
 		if !occurredAt.IsZero() {
 			end = occurredAt
 		}
@@ -438,7 +439,7 @@ func (s *service) endWait(ctx context.Context, in ledgerEndWaitInput) (ledgerEnd
 			endedHow = "self"
 		}
 		updates := map[string]any{
-			"ended_at":  w.at,
+			"ended_at":  recordedAt,
 			"ended_by":  w.by,
 			"ended_how": endedHow,
 		}
@@ -448,7 +449,7 @@ func (s *service) endWait(ctx context.Context, in ledgerEndWaitInput) (ledgerEnd
 		if updateErr := w.tx.Model(&waitRow{}).Where("id = ?", row.ID).Updates(updates).Error; updateErr != nil {
 			return fmt.Errorf("ledger: ending wait %d: %w", row.ID, updateErr)
 		}
-		endedAt := w.at
+		endedAt := recordedAt
 		endedBy := w.by
 		how := endedHow
 		row.EndedAt = &endedAt

@@ -15,11 +15,12 @@ const (
 	causeKindEvent    = "event"
 	causeKindDecision = "decision"
 	causeKindPending  = "pending"
+	causeKindWait     = "wait"
 )
 
 type ledgerCauseInput struct {
-	Kind string `json:"kind" required:"true" description:"Cause kind: event, decision or pending"`
-	ID   int64  `json:"id" required:"true" description:"ID of the causing event, decision or pending item"`
+	Kind string `json:"kind" required:"true" description:"Cause kind: event, decision, pending or wait"`
+	ID   int64  `json:"id" required:"true" description:"ID of the causing event, decision, pending item or wait"`
 }
 
 func (c *ledgerCauseInput) UnmarshalJSON(data []byte) error {
@@ -40,6 +41,7 @@ type causePlacement struct {
 	event     EventID
 	eventPos  int
 	beforePos int
+	eventAt   time.Time
 }
 
 func validateReportedCauses(tx *gorm.DB, raw []ledgerCauseInput, placement causePlacement) ([]Cause, error) {
@@ -50,10 +52,10 @@ func validateReportedCauses(tx *gorm.DB, raw []ledgerCauseInput, placement cause
 	seen := make(map[Cause]bool, len(raw))
 	for i, input := range raw {
 		switch input.Kind {
-		case causeKindEvent, causeKindDecision, causeKindPending:
+		case causeKindEvent, causeKindDecision, causeKindPending, causeKindWait:
 		default:
 			return nil, apperr.New(apperr.InvalidArgument,
-				"cause %d: kind must be event, decision or pending, got %q", i+1, input.Kind)
+				"cause %d: kind must be event, decision, pending or wait, got %q", i+1, input.Kind)
 		}
 		cause := Cause(input)
 		if seen[cause] {
@@ -118,9 +120,26 @@ func checkReportedCause(tx *gorm.DB, cause Cause, number int, placement causePla
 			return apperr.New(apperr.NotFound, "cause %d: pending item %d does not exist", number, cause.ID)
 		}
 		return nil
+	case causeKindWait:
+		var rows []waitRow
+		err := tx.Select("id, started_at").Where("id = ?", cause.ID).Limit(1).Find(&rows).Error
+		if err != nil {
+			return fmt.Errorf("ledger: loading cause wait %d: %w", cause.ID, err)
+		}
+		if len(rows) == 0 {
+			return apperr.New(apperr.NotFound, "cause %d: wait %d does not exist", number, cause.ID)
+		}
+		if !placement.eventAt.IsZero() && rows[0].StartedAt.UTC().After(placement.eventAt.UTC()) {
+			return apperr.New(apperr.InvalidArgument,
+				"cause %d: wait %d started at %s, later than the event recorded at %s",
+				number, cause.ID,
+				rows[0].StartedAt.UTC().Format(time.RFC3339),
+				placement.eventAt.UTC().Format(time.RFC3339))
+		}
+		return nil
 	default:
 		return apperr.New(apperr.InvalidArgument,
-			"cause %d: kind must be event, decision or pending, got %q", number, cause.Kind)
+			"cause %d: kind must be event, decision, pending or wait, got %q", number, cause.Kind)
 	}
 }
 

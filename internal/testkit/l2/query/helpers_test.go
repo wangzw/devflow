@@ -160,29 +160,50 @@ type otherProjectWire struct {
 	Open    int    `json:"open"`
 }
 
+type waitWire struct {
+	ID              int64      `json:"id"`
+	Item            *itemWire  `json:"item"`
+	Kind            string     `json:"kind"`
+	WaitedSession   *string    `json:"waited_session"`
+	WaitedItem      *itemWire  `json:"waited_item"`
+	Reason          string     `json:"reason"`
+	StartedAt       time.Time  `json:"started_at"`
+	StartedBy       string     `json:"started_by"`
+	StartOccurredAt *time.Time `json:"start_occurred_at"`
+	EndedAt         *time.Time `json:"ended_at"`
+	EndedBy         *string    `json:"ended_by"`
+	EndedHow        *string    `json:"ended_how"`
+	EndOccurredAt   *time.Time `json:"end_occurred_at"`
+}
+
+type waitWriteResponse struct {
+	Wait      waitWire `json:"wait"`
+	Duplicate bool     `json:"duplicate"`
+}
+
 type showProjectResponse struct {
 	Project       string             `json:"project"`
 	Items         []listItemWire     `json:"items"`
 	Pendings      []pendingWire      `json:"pendings"`
 	Decisions     []decisionWire     `json:"decisions"`
-	Waits         []json.RawMessage  `json:"waits"`
+	Waits         []waitWire         `json:"waits"`
 	OtherProjects []otherProjectWire `json:"other_projects"`
 }
 
 type showItemResponse struct {
-	Item         listItemWire      `json:"item"`
-	Parent       *itemWire         `json:"parent"`
-	Children     []listItemWire    `json:"children"`
-	Summary      string            `json:"summary"`
-	Dependencies []dependencyWire  `json:"dependencies"`
-	StartMet     *bool             `json:"start_met"`
-	BoardMet     *bool             `json:"board_met"`
-	Dependents   []dependentWire   `json:"dependents"`
-	Events       []eventWire       `json:"events"`
-	Decisions    []decisionWire    `json:"decisions"`
-	Pendings     []pendingWire     `json:"pendings"`
-	Metrics      []metricWire      `json:"metrics"`
-	Waits        []json.RawMessage `json:"waits"`
+	Item         listItemWire     `json:"item"`
+	Parent       *itemWire        `json:"parent"`
+	Children     []listItemWire   `json:"children"`
+	Summary      string           `json:"summary"`
+	Dependencies []dependencyWire `json:"dependencies"`
+	StartMet     *bool            `json:"start_met"`
+	BoardMet     *bool            `json:"board_met"`
+	Dependents   []dependentWire  `json:"dependents"`
+	Events       []eventWire      `json:"events"`
+	Decisions    []decisionWire   `json:"decisions"`
+	Pendings     []pendingWire    `json:"pendings"`
+	Metrics      []metricWire     `json:"metrics"`
+	Waits        []waitWire       `json:"waits"`
 }
 
 type createItemWire struct {

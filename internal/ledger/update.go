@@ -212,6 +212,7 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	}
 
 	parentChanged := false
+	newParentEnded := false
 	var newParent ItemID
 	if in.Parent != nil {
 		switch item.Kind {
@@ -243,6 +244,7 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 			}
 			newParent = target.ID
 			parentChanged = newParent != item.Parent
+			newParentEnded = target.Ended
 		}
 	}
 
@@ -372,6 +374,12 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	}
 	if len(values) > 0 {
 		if err := w.tx.Model(&itemRow{}).Where("id = ?", item.ID).Updates(values).Error; err != nil {
+			return Item{}, err
+		}
+	}
+
+	if parentChanged && item.Kind == KindWorkItem && newParentEnded {
+		if err := w.endServiceWaits([]ItemID{item.ID}, nil); err != nil {
 			return Item{}, err
 		}
 	}
