@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/external"
 )
@@ -168,6 +171,16 @@ func TestWorkItemCounts(t *testing.T) {
 	f.event(t, "architect-a", newEvent{Item: reopened, Event: EventWithdrawn})
 	f.event(t, "architect-a", newEvent{Item: reopened, Event: EventReopened})
 
+	reinstated := create(project, KindWorkItem, &unitA, "withdrawal deleted")
+	f.event(t, "architect-a", newEvent{Item: reinstated, Event: EventCreated})
+	deletedWithdrawal := f.event(t, "architect-a", newEvent{Item: reinstated, Event: EventWithdrawn})
+	res := f.call(t, "architect-a", "delete", map[string]any{
+		"event": int64(deletedWithdrawal), "reason": "withdrawal recorded by mistake",
+	})
+	if res.Status != 200 {
+		t.Fatalf("delete withdrawn event %d: status %d body %s", deletedWithdrawal, res.Status, res.Body)
+	}
+
 	other := create(p2, KindWorkItem, &unitOther, "other work item")
 	f.event(t, "architect-a", newEvent{Item: other, Event: EventCreated})
 
@@ -175,8 +188,8 @@ func TestWorkItemCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WorkItemCounts: %v", err)
 	}
-	if got[unitA] != 2 {
-		t.Errorf("WorkItemCounts[%d] = %d, want 2 (started and reopened)", unitA, got[unitA])
+	if got[unitA] != 3 {
+		t.Errorf("WorkItemCounts[%d] = %d, want 3 (started, reopened and deleted withdrawal)", unitA, got[unitA])
 	}
 	if count, ok := got[unitB]; ok {
 		t.Errorf("WorkItemCounts[%d] = %d, want no entry for a unit without work items", unitB, count)
@@ -236,6 +249,9 @@ func TestSizeOfManyMatchesSizeOf(t *testing.T) {
 	setSize(noCommits, sizeRow{State: SizeNoCommits})
 	setSize(unavailable, sizeRow{State: SizeUnavailable})
 
+	emptyState := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: "a2a2a2a2"})
+	setSize(emptyState, sizeRow{})
+
 	approved := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
 	setSize(approved, sizeRow{State: SizeReady, Base: "ffff"})
 	returned := e.event("architect-a", newEvent{Item: unit, Event: EventReturned})
@@ -243,7 +259,7 @@ func TestSizeOfManyMatchesSizeOf(t *testing.T) {
 	deleted := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: "f1f1f1f1"})
 	e.delete("architect-a", deleted, "recorded by mistake")
 
-	input := []EventID{ready, landed, pending, noCommits, unavailable, approved, returned, deleted, 999999, ready, pending}
+	input := []EventID{ready, landed, pending, noCommits, unavailable, emptyState, approved, returned, deleted, 999999, ready, pending}
 	got := e.f.svc.SizeOfMany(e.f.db, input)
 	want := make(map[EventID]Size)
 	for _, id := range input {
@@ -271,7 +287,7 @@ func TestSizeOfManyMatchesSizeOf(t *testing.T) {
 			t.Errorf("SizeOfMany[%d].State = %q, want %q", tc.id, got[tc.id].State, tc.state)
 		}
 	}
-	for _, id := range []EventID{approved, returned, deleted, 999999} {
+	for _, id := range []EventID{emptyState, approved, returned, deleted, 999999} {
 		if size, ok := got[id]; ok {
 			t.Errorf("SizeOfMany[%d] = %+v, want no entry", id, size)
 		}
@@ -320,5 +336,96 @@ func TestSizeOfManyQueryFailureLogsError(t *testing.T) {
 	}
 	if text, _ := record["error"].(string); !strings.Contains(text, "context canceled") {
 		t.Errorf("SizeOfMany log error = %v, want context canceled", text)
+	}
+}
+
+func TestSizeOfManyKindQueryFailureLogsError(t *testing.T) {
+	t.Parallel()
+	e := newSizeEnv(t)
+	unit := e.item(KindUnit, "unit")
+	submitted := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: "c1c1c1c1"})
+
+	var logBuf bytes.Buffer
+	e.f.svc.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	sizeQueried, eventsQueried := false, false
+	const callbackName = "ledger-test-fail-size-many-kinds"
+	if err := e.f.db.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		switch tx.Statement.Table {
+		case "event_sizes":
+			sizeQueried = true
+		case "events":
+			eventsQueried = true
+			tx.AddError(errors.New("events read injected failure"))
+		}
+	}); err != nil {
+		t.Fatalf("registering events read failure: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
+			t.Errorf("removing events read failure: %v", err)
+		}
+	})
+
+	if got := e.f.svc.SizeOfMany(e.f.db, []EventID{submitted}); len(got) != 0 {
+		t.Errorf("SizeOfMany with failed kinds query = %+v, want empty", got)
+	}
+	if !sizeQueried || !eventsQueried {
+		t.Fatalf("queries run: event_sizes=%t events=%t, want both", sizeQueried, eventsQueried)
+	}
+	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != 1 || lines[0] == "" {
+		t.Fatalf("failed SizeOfMany log lines = %q, want one ERROR record", logBuf.String())
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
+		t.Fatalf("decoding SizeOfMany log %q: %v", lines[0], err)
+	}
+	if record["level"] != "ERROR" || record["msg"] != "ledger: loading change sizes failed" {
+		t.Errorf("SizeOfMany log = %v, want ERROR loading change sizes failed", record)
+	}
+	if got, ok := record["events"].(float64); !ok || got != 1 {
+		t.Errorf("SizeOfMany log events = %v, want 1", record["events"])
+	}
+	if text, _ := record["error"].(string); !strings.Contains(text, "events read injected failure") {
+		t.Errorf("SizeOfMany log error = %v, want events read injected failure", text)
+	}
+}
+
+func TestSizeOfManyCrossesChunkBoundary(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	item := itemRow{ProjectID: project, Kind: KindUnit, Title: "many events"}
+	sizeMust(t, f.db.Create(&item).Error, "creating item")
+
+	first := f.event(t, "", newEvent{Item: item.ID, Event: EventSubmitted, Commit: "c1c1c1c1"})
+	second := f.event(t, "", newEvent{Item: item.ID, Event: EventSubmitted, Commit: "c2c2c2c2"})
+	approved := f.event(t, "", newEvent{Item: item.ID, Event: EventApproved})
+	for _, id := range []EventID{first, second, approved} {
+		sizeMust(t, f.db.Exec(
+			"INSERT INTO event_sizes (event_id, state) VALUES (?, ?) "+
+				"ON CONFLICT(event_id) DO UPDATE SET state = excluded.state",
+			int64(id), string(SizeReady),
+		).Error, "setting ready size")
+	}
+
+	ids := make([]EventID, eventExtrasChunkSize+2)
+	for i := 0; i < eventExtrasChunkSize-1; i++ {
+		ids[i] = EventID(1_000_000 + i)
+	}
+	ids[eventExtrasChunkSize-1] = first
+	ids[eventExtrasChunkSize] = second
+	ids[eventExtrasChunkSize+1] = approved
+	got := f.svc.SizeOfMany(f.db, ids)
+	if len(got) != 2 {
+		t.Fatalf("SizeOfMany entries = %d, want 2", len(got))
+	}
+	for _, id := range []EventID{first, second} {
+		if size, ok := got[id]; !ok || size.State != SizeReady {
+			t.Errorf("SizeOfMany[%d] = (%+v, %v), want ready size", id, size, ok)
+		}
+	}
+	if size, ok := got[approved]; ok {
+		t.Errorf("SizeOfMany[%d] = %+v, want no entry for an approved event after the boundary", approved, size)
 	}
 }
