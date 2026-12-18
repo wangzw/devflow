@@ -4,18 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	speedconfig "github.com/vislake/speed/pkg/config"
-	jsonformat "github.com/vislake/speed/pkg/config/format/json"
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
 	speedhttp "github.com/vislake/speed/pkg/http"
@@ -116,145 +110,52 @@ func TestModuleInitRegistersRoutesThroughRegistry(t *testing.T) {
 	}
 }
 
-type drainConfigSource struct{ data []byte }
-
-func (drainConfigSource) Scheme() string { return "drain" }
-
-func (s drainConfigSource) Fetch(context.Context, *url.URL) ([]byte, string, error) {
-	return s.data, "json", nil
+type drainingContext struct {
+	context.Context
+	draining <-chan struct{}
 }
 
-// TestReceiveReturns503WhileDraining checks that a request whose speed HTTP
-// context starts draining receives 503 from the OTLP handler.
+func (c drainingContext) Value(key any) any {
+	if value := c.Context.Value(key); value != nil {
+		return value
+	}
+	return c.draining
+}
+
+// TestReceiveReturns503WhileDraining checks that a closed speed HTTP drain
+// signal makes the OTLP handler return 503 before reading the body, while an
+// open signal leaves handling unchanged.
 func TestReceiveReturns503WhileDraining(t *testing.T) {
 	t.Parallel()
-	port := freeLocalPort(t)
-	document := []byte(fmt.Sprintf(
-		`{"http":{"listeners":{"main":{"address":"127.0.0.1:%d","drain-timeout":"5s"}},"endpoints":{"otel":{"listener":"main","prefixes":["/otel"]}}}}`,
-		port,
-	))
-	address := fmt.Sprintf("127.0.0.1:%d", port)
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	r, _ := newTestReceiver(t, clk, newFakeLookup())
-	entered := make(chan struct{})
-	reg := core.New()
-	reg.Register(speedconfig.Module())
-	reg.Register(jsonformat.Module())
-	reg.Register(core.Module{
-		Name:      "drain-test-config-source",
-		Resources: []any{speedconfig.Source(drainConfigSource{data: document})},
-	})
-	reg.Register(speedhttp.Module())
-	reg.Register(core.Module{
-		Name:     "drain-test-route",
-		Requires: []core.Requirement{{Token: (*speedhttp.Router)(nil)}},
-		Init: func(_ context.Context, reg *core.Registry, _ any) error {
-			router, err := core.Resolve[speedhttp.Router](reg)
-			if err != nil {
-				return err
-			}
-			endpoint, err := router.Endpoint(otelEndpointName)
-			if err != nil {
-				return err
-			}
-			endpoint.Route(http.MethodPost, otelLogsPath, func(c *gin.Context) {
-				close(entered)
-				if draining := speedhttp.Draining(c.Request.Context()); draining != nil {
-					<-draining
-				}
-				r.serve(c.Writer, c.Request, signalLogs)
-			})
-			return nil
-		},
-	})
-	loaderCtx, loadCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer loadCancel()
-	reader, err := speedconfig.Load(loaderCtx, reg, []string{"--config", "drain:config"})
-	if err != nil {
-		t.Fatalf("loading drain test config: %v", err)
-	}
-	reg.Supply(reader, speedconfig.ModuleName)
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	result := make(chan error, 1)
-	go func() { result <- reg.Run(runCtx) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-result:
-		case <-time.After(5 * time.Second):
-		}
-	})
-	waitForTCP(t, address, result)
-
 	body := userPromptLogs(t, "key", 1, 1, clk.Now())
-	responseCh := make(chan int, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		req, reqErr := http.NewRequest(http.MethodPost, "http://"+address+otelLogsPath, bytes.NewReader(body))
-		if reqErr != nil {
-			errCh <- reqErr
-			return
-		}
+
+	t.Run("closed drain signal", func(t *testing.T) {
+		draining := make(chan struct{})
+		close(draining)
+		req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
 		req.Header.Set("Content-Type", otelContentType)
-		client := &http.Client{Timeout: 10 * time.Second}
-		resp, doErr := client.Do(req)
-		if doErr != nil {
-			errCh <- doErr
-			return
+		req = req.WithContext(drainingContext{Context: req.Context(), draining: draining})
+		recorder := httptest.NewRecorder()
+		r.serve(recorder, req, signalLogs)
+		if recorder.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status during draining = %d, want 503; body %s", recorder.Code, recorder.Body.String())
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		responseCh <- resp.StatusCode
-	}()
-	select {
-	case <-entered:
-	case err := <-errCh:
-		t.Fatalf("draining request failed before reaching the handler: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("draining request did not reach the handler")
-	}
-	cancel()
-	select {
-	case status := <-responseCh:
-		if status != http.StatusServiceUnavailable {
-			t.Fatalf("status during draining = %d, want 503", status)
+		if recorder.Body.Len() != 0 {
+			t.Errorf("503 body = %q, want empty", recorder.Body.String())
 		}
-	case err := <-errCh:
-		t.Fatalf("draining request failed: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("draining request did not finish")
-	}
-}
+	})
 
-func freeLocalPort(t *testing.T) int {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find a free port: %v", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		t.Fatalf("close port probe: %v", err)
-	}
-	return port
-}
-
-func waitForTCP(t *testing.T, address string, result <-chan error) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-result:
-			t.Fatalf("listener assembly stopped before serving: %v", err)
-		default:
+	t.Run("open drain signal", func(t *testing.T) {
+		draining := make(chan struct{})
+		req := httptest.NewRequest(http.MethodPost, otelLogsPath, nil)
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(drainingContext{Context: req.Context(), draining: draining})
+		recorder := httptest.NewRecorder()
+		r.serve(recorder, req, signalLogs)
+		if recorder.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("status with open drain signal = %d, want 415; body %s", recorder.Code, recorder.Body.String())
 		}
-		conn, err := net.DialTimeout("tcp", address, 50*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("listener %s did not accept connections", address)
+	})
 }

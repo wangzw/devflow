@@ -298,6 +298,19 @@ func TestTelemetryReceiveQueueFull(t *testing.T) {
 		}
 		totalRejected = result.PartialSuccess.Rejected
 	}
+	late := h.Session("", "engineer-queue-registration")
+	_ = late.Notifications(0)
+	lateResult := late.Export("logs", userPromptLogs(t, 1, 1, at), false)
+	if lateResult.Err != nil || lateResult.Status != http.StatusOK || lateResult.PartialSuccess == nil {
+		t.Fatalf("late export while queue full = %+v, want 200 with partial success", lateResult)
+	}
+	if lateResult.PartialSuccess.Rejected != 1 || !strings.Contains(lateResult.PartialSuccess.Message, "queue-full=1") {
+		t.Fatalf("late partial success = %+v, want queue-full=1", lateResult.PartialSuccess)
+	}
+	if strings.Contains(lateResult.PartialSuccess.Message, late.Key()) {
+		t.Errorf("partial success message contains session key: %q", lateResult.PartialSuccess.Message)
+	}
+	totalRejected += lateResult.PartialSuccess.Rejected
 	stopHarnessWithClock(t, h)
 	drops := telemetryDropCounts(t, h.DB())
 	if drops["queue-full"] != totalRejected {

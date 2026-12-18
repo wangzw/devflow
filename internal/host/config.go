@@ -29,6 +29,7 @@ const (
 	configDefaultRetention    = 720 * time.Hour
 	configDefaultTelemetry    = 2160 * time.Hour
 	configMinTelemetry        = 24 * time.Hour
+	configMinTelemetryText    = "24h"
 	configDefaultAddress      = "127.0.0.1:40700"
 	configDefaultWriteTimeout = 5 * time.Minute
 	configDefaultDrain        = 10 * time.Second
@@ -767,7 +768,7 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 		add("notify.retention: invalid value %s, must be greater than zero", configRawOr(tree, "notify.retention", c.Notify.Retention.String()))
 	}
 	if !normalized.invalid["telemetry"] && c.Telemetry.Retention < configMinTelemetry {
-		add("telemetry.retention: invalid value %s, must be at least %s", configRawOr(tree, "telemetry.retention", c.Telemetry.Retention.String()), configMinTelemetry)
+		add("telemetry.retention: invalid value %s, must be at least %s", configRawOr(tree, "telemetry.retention", c.Telemetry.Retention.String()), configMinTelemetryText)
 	}
 
 	if !normalized.invalid["log"] {

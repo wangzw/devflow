@@ -1,7 +1,11 @@
 package host
 
 import (
+	"context"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,18 +24,18 @@ import (
 )
 
 // TestDefaultModulesOrder checks that the production module list follows the
-// startup order external, session, telemetry, ledger, notify, reconcile,
-// dashboard and webui.
+// business dependency order external, session, ledger, notify, reconcile,
+// telemetry and dashboard, followed by webui.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	modules := DefaultModules(Config{}, clk)
 	want := []string{
 		external.ModuleName,
 		session.ModuleName,
-		telemetry.ModuleName,
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
+		telemetry.ModuleName,
 		dashboard.ModuleName,
 		speedwebui.ModuleName,
 	}
@@ -129,10 +133,10 @@ func TestDefaultModulesOptions(t *testing.T) {
 	wantNames := []string{
 		external.ModuleName,
 		session.ModuleName,
-		telemetry.ModuleName,
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
+		telemetry.ModuleName,
 		dashboard.ModuleName,
 		speedwebui.ModuleName,
 	}
@@ -207,5 +211,105 @@ func TestDefaultModulesOptions(t *testing.T) {
 	}
 	if string(gotIndex) != string(wantIndex) {
 		t.Error("webui file system does not serve dashboard.WebFS content")
+	}
+}
+
+func businessLifecycleEvents(events []string, stage string) []string {
+	business := []string{
+		external.ModuleName,
+		session.ModuleName,
+		ledger.ModuleName,
+		notify.ModuleName,
+		reconcile.ModuleName,
+		telemetry.ModuleName,
+		dashboard.ModuleName,
+	}
+	out := make([]string, 0, len(business))
+	for _, event := range events {
+		for _, name := range business {
+			if event == stage+" "+name {
+				out = append(out, event)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// TestDefaultModulesStartAndStopOrder checks the order speed drives the real
+// production modules through Start and Stop, derived from their Requires.
+func TestDefaultModulesStartAndStopOrder(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfg := startTestConfig(dir)
+	cfg.External.PollInterval = 24 * time.Hour
+	cfg.External.GitHubAPI = "http://127.0.0.1:1"
+	rulesPath := filepath.Join(dir, "rules.yaml")
+	if err := os.WriteFile(rulesPath, []byte("version: 1\n"), 0o600); err != nil {
+		t.Fatalf("write rules file: %v", err)
+	}
+	cfg.Reconcile.Rules = rulesPath
+	cfg.Reconcile.Interval = 24 * time.Hour
+	cfg.Reconcile.Grace = 20 * time.Minute
+	cfg.Notify.Retention = 720 * time.Hour
+	cfg.Telemetry.Retention = 2160 * time.Hour
+
+	recorder := &startTestRecorder{}
+	clk := testclock.New(startTestFixedTime)
+	modules := func(c Config) []core.Module {
+		list := DefaultModules(c, clk)
+		for i := range list {
+			name := list[i].Name
+			start, stop := list[i].Start, list[i].Stop
+			list[i].Start = func(ctx context.Context, reg *core.Registry, instance any) error {
+				recorder.add("start " + name)
+				if start != nil {
+					return start(ctx, reg, instance)
+				}
+				return nil
+			}
+			list[i].Stop = func(ctx context.Context, reg *core.Registry, instance any) error {
+				recorder.add("stop " + name)
+				if stop != nil {
+					return stop(ctx, reg, instance)
+				}
+				return nil
+			}
+		}
+		return list
+	}
+	opts := startTestOptions(dir, cfg, modules)
+	opts.Clock = clk
+	inst := startTestStart(t, context.Background(), opts)
+
+	wantStart := []string{
+		"start " + external.ModuleName,
+		"start " + session.ModuleName,
+		"start " + ledger.ModuleName,
+		"start " + notify.ModuleName,
+		"start " + reconcile.ModuleName,
+		"start " + telemetry.ModuleName,
+		"start " + dashboard.ModuleName,
+	}
+	if got := businessLifecycleEvents(recorder.snapshot(), "start"); !slices.Equal(got, wantStart) {
+		t.Fatalf("module start order = %v, want %v", got, wantStart)
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := inst.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	wantStop := []string{
+		"stop " + dashboard.ModuleName,
+		"stop " + telemetry.ModuleName,
+		"stop " + reconcile.ModuleName,
+		"stop " + notify.ModuleName,
+		"stop " + ledger.ModuleName,
+		"stop " + session.ModuleName,
+		"stop " + external.ModuleName,
+	}
+	if got := businessLifecycleEvents(recorder.snapshot(), "stop"); !slices.Equal(got, wantStop) {
+		t.Fatalf("module stop order = %v, want %v", got, wantStop)
 	}
 }

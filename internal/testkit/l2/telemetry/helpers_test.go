@@ -53,6 +53,26 @@ func flushTelemetry(t *testing.T, h *testkit.Harness) {
 	advanceTelemetry(t, h, 5*time.Second)
 }
 
+func flushTelemetryUntil(t *testing.T, h *testkit.Harness, what string, cond func() bool) {
+	t.Helper()
+	flushTelemetry(t, h)
+	if cond() {
+		return
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		h.Clock().Advance(100 * time.Millisecond)
+		h.Settle()
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func stopHarnessWithClock(t *testing.T, h *testkit.Harness) {
 	t.Helper()
 	done := make(chan struct{})
@@ -81,6 +101,14 @@ func anyString(value string) *commonv1.AnyValue {
 
 func anyInt(value int64) *commonv1.AnyValue {
 	return &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: value}}
+}
+
+func anyDouble(value float64) *commonv1.AnyValue {
+	return &commonv1.AnyValue{Value: &commonv1.AnyValue_DoubleValue{DoubleValue: value}}
+}
+
+func anyBool(value bool) *commonv1.AnyValue {
+	return &commonv1.AnyValue{Value: &commonv1.AnyValue_BoolValue{BoolValue: value}}
 }
 
 func keyValues(attrs map[string]*commonv1.AnyValue) []*commonv1.KeyValue {
@@ -143,31 +171,45 @@ func userPromptLogs(t *testing.T, count int, startSequence int64, at time.Time) 
 	return logsBody(t, resourceLogs(nil, userPromptRecords(count, startSequence, at)...))
 }
 
-func commitMetrics(t *testing.T, start, at time.Time, points int) []byte {
-	t.Helper()
-	dataPoints := make([]*metricsv1.NumberDataPoint, points)
-	for i := range dataPoints {
-		dataPoints[i] = &metricsv1.NumberDataPoint{
-			StartTimeUnixNano: uint64(start.UTC().UnixNano()),
-			TimeUnixNano:      uint64(at.UTC().UnixNano()),
-			Value:             &metricsv1.NumberDataPoint_AsDouble{AsDouble: float64(i + 1)},
-		}
+func resourceMetrics(attrs map[string]*commonv1.AnyValue, metrics ...*metricsv1.Metric) *metricsv1.ResourceMetrics {
+	return &metricsv1.ResourceMetrics{
+		Resource:     &resourcev1.Resource{Attributes: keyValues(attrs)},
+		ScopeMetrics: []*metricsv1.ScopeMetrics{{Metrics: metrics}},
 	}
-	data, err := proto.Marshal(&collectormetrics.ExportMetricsServiceRequest{
-		ResourceMetrics: []*metricsv1.ResourceMetrics{{
-			Resource: &resourcev1.Resource{},
-			ScopeMetrics: []*metricsv1.ScopeMetrics{{
-				Metrics: []*metricsv1.Metric{{
-					Name: "claude_code.commit.count",
-					Data: &metricsv1.Metric_Gauge{Gauge: &metricsv1.Gauge{DataPoints: dataPoints}},
-				}},
-			}},
-		}},
-	})
+}
+
+func gaugeMetric(name string, points ...*metricsv1.NumberDataPoint) *metricsv1.Metric {
+	return &metricsv1.Metric{
+		Name: name,
+		Data: &metricsv1.Metric_Gauge{Gauge: &metricsv1.Gauge{DataPoints: points}},
+	}
+}
+
+func numberDataPoint(start, at time.Time, value float64, attrs map[string]*commonv1.AnyValue) *metricsv1.NumberDataPoint {
+	return &metricsv1.NumberDataPoint{
+		StartTimeUnixNano: uint64(start.UTC().UnixNano()),
+		TimeUnixNano:      uint64(at.UTC().UnixNano()),
+		Value:             &metricsv1.NumberDataPoint_AsDouble{AsDouble: value},
+		Attributes:        keyValues(attrs),
+	}
+}
+
+func metricsBody(t *testing.T, resources ...*metricsv1.ResourceMetrics) []byte {
+	t.Helper()
+	data, err := proto.Marshal(&collectormetrics.ExportMetricsServiceRequest{ResourceMetrics: resources})
 	if err != nil {
 		t.Fatalf("marshal metrics request: %v", err)
 	}
 	return data
+}
+
+func commitMetrics(t *testing.T, start, at time.Time, points int) []byte {
+	t.Helper()
+	dataPoints := make([]*metricsv1.NumberDataPoint, points)
+	for i := range dataPoints {
+		dataPoints[i] = numberDataPoint(start, at, float64(i+1), nil)
+	}
+	return metricsBody(t, resourceMetrics(nil, gaugeMetric("claude_code.commit.count", dataPoints...)))
 }
 
 type rawResponse struct {
@@ -219,6 +261,7 @@ func telemetryDropCounts(t *testing.T, db *gorm.DB) map[string]int64 {
 
 type telemetryEventRow struct {
 	ID         int64
+	RunID      int64
 	SessionID  int64
 	Sequence   int64
 	ReceivedAt time.Time
@@ -228,9 +271,9 @@ type telemetryEventRow struct {
 func telemetryEvents(t *testing.T, db *gorm.DB, sessionID int64) []telemetryEventRow {
 	t.Helper()
 	var rows []telemetryEventRow
-	query := db.Raw(`SELECT id, session_id, sequence, received_at, at FROM telemetry_events`)
+	query := db.Raw(`SELECT id, run_id, session_id, sequence, received_at, at FROM telemetry_events`)
 	if sessionID != 0 {
-		query = db.Raw(`SELECT id, session_id, sequence, received_at, at FROM telemetry_events WHERE session_id = ? ORDER BY sequence`, sessionID)
+		query = db.Raw(`SELECT id, run_id, session_id, sequence, received_at, at FROM telemetry_events WHERE session_id = ? ORDER BY sequence`, sessionID)
 	}
 	if err := query.Scan(&rows).Error; err != nil {
 		t.Fatalf("read telemetry events: %v", err)

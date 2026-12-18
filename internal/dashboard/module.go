@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/telemetry"
 )
 
 const (
@@ -42,7 +43,7 @@ type module struct {
 }
 
 // Module returns the dashboard module descriptor. It requires the database,
-// the API router and the four lower services, and provides no capability.
+// the API router and the five lower services, and provides no capability.
 func Module(o Options) core.Module {
 	return core.Module{
 		Name: ModuleName,
@@ -53,6 +54,7 @@ func Module(o Options) core.Module {
 			{Token: (*session.Service)(nil)},
 			{Token: (*ledger.Service)(nil)},
 			{Token: (*reconcile.Service)(nil)},
+			{Token: (*telemetry.Service)(nil)},
 		},
 		New: func(_ context.Context, reg *core.Registry) (any, error) {
 			return newModule(o, reg)

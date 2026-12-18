@@ -108,6 +108,40 @@ func TestConfigDefaultsOnlyRules(t *testing.T) {
 	}
 }
 
+// TestConfigTelemetryRetentionMinimum checks that exactly 24h is accepted and
+// values below it are rejected with the design's 24h wording.
+func TestConfigTelemetryRetentionMinimum(t *testing.T) {
+	dir := t.TempDir()
+	rules := configTestRules(t, dir)
+	configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"),
+		fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: 24h\n", configTestQuote(rules)))
+	got, err := host.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig with 24h retention: %v", err)
+	}
+	if got.Telemetry.Retention != 24*time.Hour {
+		t.Errorf("telemetry retention = %s, want 24h", got.Telemetry.Retention)
+	}
+
+	for _, value := range []string{"23h59m59s", "23h", "0s", "-1h"} {
+		t.Run(value, func(t *testing.T) {
+			path := configTestWriteFile(t, filepath.Join(dir, "invalid.yaml"),
+				fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: %s\n", configTestQuote(rules), value))
+			_, err := host.LoadConfig(path)
+			if err == nil {
+				t.Fatalf("LoadConfig accepted telemetry retention %s", value)
+			}
+			message := err.Error()
+			if !strings.Contains(message, "telemetry.retention") || !strings.Contains(message, "at least 24h") {
+				t.Errorf("error %q does not name telemetry.retention and 24h", message)
+			}
+			if strings.Contains(message, "24h0m0s") {
+				t.Errorf("error %q spells the minimum as 24h0m0s", message)
+			}
+		})
+	}
+}
+
 // TestConfigEveryKeyTakesEffect checks that writing every key replaces its
 // default and appears in the returned Config.
 func TestConfigEveryKeyTakesEffect(t *testing.T) {
@@ -439,21 +473,24 @@ func TestConfigInvalidCases(t *testing.T) {
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: 23h\n", configTestQuote(rules))
 			},
-			wants: []string{"telemetry.retention", "23h", "at least", "24h"},
+			wants:  []string{"telemetry.retention", "23h", "at least 24h"},
+			forbid: []string{"24h0m0s"},
 		},
 		{
 			name: "telemetry retention zero",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: 0s\n", configTestQuote(rules))
 			},
-			wants: []string{"telemetry.retention", "0s", "at least", "24h"},
+			wants:  []string{"telemetry.retention", "0s", "at least 24h"},
+			forbid: []string{"24h0m0s"},
 		},
 		{
 			name: "telemetry retention negative",
 			content: func(_ *testing.T, _, rules string) string {
 				return fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: -25h\n", configTestQuote(rules))
 			},
-			wants: []string{"telemetry.retention", "-25h", "at least", "24h"},
+			wants:  []string{"telemetry.retention", "-25h", "at least 24h"},
+			forbid: []string{"24h0m0s"},
 		},
 		{
 			name: "telemetry retention wrong type",

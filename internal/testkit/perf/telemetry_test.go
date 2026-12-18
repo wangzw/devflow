@@ -17,8 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/devflow/internal/host"
-	"github.com/wangzw/devflow/internal/ledger"
-	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit"
 )
@@ -43,7 +42,7 @@ func TestTelemetryRegistrationLatency(t *testing.T) {
 	t.Logf("perf: machine: %d CPUs, %s/%s", runtime.NumCPU(), runtime.GOOS, runtime.GOARCH)
 	h := testkit.NewHarness(t,
 		testkit.WithRealClock(),
-		testkit.UpTo(ledger.ModuleName),
+		testkit.UpTo(telemetry.ModuleName),
 		testkit.WithTimeout(60*time.Second),
 		testkit.WithConfig(func(c *host.Config) {
 			c.External.PollInterval = 24 * time.Hour
@@ -66,16 +65,25 @@ func TestTelemetryRegistrationLatency(t *testing.T) {
 	baselineP99 := percentile(baselineSorted, 0.99)
 
 	stopSender := make(chan struct{})
+	senderReady := make(chan struct{})
 	senderDone := make(chan struct{})
 	senderErr := make(chan error, 1)
 	var sent atomic.Int64
-	go sendTelemetryAtRate(member, stopSender, senderDone, senderErr, &sent)
+	go sendTelemetryAtRate(member, stopSender, senderReady, senderDone, senderErr, &sent)
+	<-senderReady
 	loadStart := time.Now()
 	load := measureRecordingLatency(t, member, loadIDs, telemetryPerfPace)
 	loadElapsed := time.Since(loadStart)
 	close(stopSender)
 	<-senderDone
 	sentCount := sent.Load()
+	minimumSent := int64(float64(telemetryPerfLoadPerDay) * loadElapsed.Seconds() / (24 * 60 * 60))
+	if minimumSent > 1 {
+		minimumSent--
+	}
+	if minimumSent < 1 {
+		minimumSent = 1
+	}
 	select {
 	case err := <-senderErr:
 		t.Fatalf("perf: telemetry sender failed: %v", err)
@@ -87,8 +95,8 @@ func TestTelemetryRegistrationLatency(t *testing.T) {
 	loadMax := loadSorted[len(loadSorted)-1]
 	deltaP99 := loadP99 - baselineP99
 
-	t.Logf("perf: telemetry load: rate=10x %d records/day interval=%s sent=%d during %s",
-		telemetryPerfNormalPerDay, telemetryPerfRecordInterval, sentCount, loadElapsed)
+	t.Logf("perf: telemetry load: rate=10x %d records/day interval=%s sent=%d minimum=%d during %s",
+		telemetryPerfNormalPerDay, telemetryPerfRecordInterval, sentCount, minimumSent, loadElapsed)
 	t.Logf("perf: ledger.record baseline: P50=%s P95=%s P99=%s max=%s",
 		percentile(baselineSorted, 0.50), percentile(baselineSorted, 0.95), baselineP99, baselineSorted[len(baselineSorted)-1])
 	t.Logf("perf: ledger.record with telemetry: P50=%s P95=%s P99=%s max=%s",
@@ -96,8 +104,9 @@ func TestTelemetryRegistrationLatency(t *testing.T) {
 	t.Logf("perf: ledger.record P99 increase=%s limit=%s; single registration limit=%s",
 		deltaP99, telemetryPerfP99Limit, telemetryPerfSingleLimit)
 
-	if sentCount == 0 {
-		t.Fatal("perf: telemetry sender sent no records during the load phase")
+	if sentCount < minimumSent {
+		t.Errorf("perf: telemetry sender sent %d records during %s, want at least %d for ten times the normal daily rate (%d/day)",
+			sentCount, loadElapsed, minimumSent, telemetryPerfLoadPerDay)
 	}
 	if deltaP99 > telemetryPerfP99Limit {
 		t.Errorf("perf: registration P99 increased by %s, over limit %s", deltaP99, telemetryPerfP99Limit)
@@ -128,7 +137,7 @@ func TestTelemetryRegistrationLatency(t *testing.T) {
 func TestTelemetryModuleStartStop(t *testing.T) {
 	var baselineStart, baselineStop, withStart, withStop time.Duration
 	t.Run("without telemetry", func(t *testing.T) {
-		baselineStart, baselineStop = measureStartStop(t, session.ModuleName)
+		baselineStart, baselineStop = measureStartStop(t, reconcile.ModuleName)
 	})
 	t.Run("with telemetry", func(t *testing.T) {
 		withStart, withStop = measureStartStop(t, telemetry.ModuleName)
@@ -201,10 +210,11 @@ func sortedDurations(input []time.Duration) []time.Duration {
 	return out
 }
 
-func sendTelemetryAtRate(member *testkit.FakeSession, stop <-chan struct{}, done chan<- struct{}, errCh chan<- error, sent *atomic.Int64) {
+func sendTelemetryAtRate(member *testkit.FakeSession, stop <-chan struct{}, ready chan<- struct{}, done chan<- struct{}, errCh chan<- error, sent *atomic.Int64) {
 	defer close(done)
 	ticker := time.NewTicker(telemetryPerfRecordInterval)
 	defer ticker.Stop()
+	close(ready)
 	for {
 		select {
 		case <-stop:

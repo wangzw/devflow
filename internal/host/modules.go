@@ -38,8 +38,10 @@ var defaultModuleConstructors = moduleConstructors{
 	webui:     webui.New,
 }
 
-// DefaultModules returns the production modules in startup order: external,
-// session, telemetry, ledger, notify, reconcile, dashboard and webui.
+// DefaultModules returns the production modules. The business modules follow
+// the dependency order external, session, ledger, notify, reconcile, telemetry
+// and dashboard; speed derives the actual startup and stop order from each
+// module's Requires.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
@@ -54,10 +56,6 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		ctors.session(session.Options{
 			Clock: clk,
 		}),
-		ctors.telemetry(telemetry.Options{
-			Clock:     clk,
-			Retention: c.Telemetry.Retention,
-		}),
 		ctors.ledger(ledger.Options{
 			Clock: clk,
 		}),
@@ -70,6 +68,10 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 			Rules:    c.Reconcile.Rules,
 			Interval: c.Reconcile.Interval,
 			Grace:    c.Reconcile.Grace,
+		}),
+		ctors.telemetry(telemetry.Options{
+			Clock:     clk,
+			Retention: c.Telemetry.Retention,
 		}),
 		ctors.dashboard(dashboard.Options{
 			Clock: clk,

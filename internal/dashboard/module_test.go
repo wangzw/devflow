@@ -26,6 +26,7 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -293,6 +294,7 @@ func TestModuleDescriptor(t *testing.T) {
 		{Token: (*session.Service)(nil)},
 		{Token: (*ledger.Service)(nil)},
 		{Token: (*reconcile.Service)(nil)},
+		{Token: (*telemetry.Service)(nil)},
 	}
 	if !reflect.DeepEqual(desc.Requires, wantRequires) {
 		t.Errorf("Requires = %#v, want %#v", desc.Requires, wantRequires)
