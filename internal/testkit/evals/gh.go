@@ -2252,7 +2252,3 @@ func (c *Control) authToken(req ghControlRequest, args []string) ghRunResult {
 	}
 	return successResult(req.Token + "\n")
 }
-
-func (c *Control) executeAPI(_ ghControlRequest, _ []string) ghRunResult {
-	return unsupportedResult("command %q is not supported", "api")
-}

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
 type apiReply struct {
@@ -1090,4 +1092,116 @@ func (c *Control) apiDeleteSubIssue(project string, number int, id int64) apiRep
 		return apiNotFound()
 	}
 	return apiReply{status: 200, body: c.restIssueObject(project, updated)}
+}
+
+func (c *Control) dispatchAPIRepoLabels(req ghControlRequest, project, method string, tail []string, payload any) (apiReply, *ghRunResult) {
+	if len(tail) == 0 {
+		switch method {
+		case http.MethodGet:
+			labels := c.projectLabels(project)
+			items := make([]any, 0, len(labels))
+			for _, info := range labels {
+				items = append(items, c.restLabelObject(project, info.name))
+			}
+			return apiReply{status: 200, body: items}, nil
+		case http.MethodPost:
+			obj, ok := payloadObject(payload)
+			if !ok {
+				return apiValidation("request body must be a JSON object"), nil
+			}
+			name, _ := stringValue(obj, "name")
+			if strings.TrimSpace(name) == "" {
+				return apiValidation("name is required"), nil
+			}
+			color, _ := stringValue(obj, "color")
+			if color == "" {
+				color = "ededed"
+			}
+			if !validLabelColor(color) {
+				return apiValidation("invalid color"), nil
+			}
+			description, _ := stringValue(obj, "description")
+			key := strings.ToLower(project)
+			if c.labels[key] == nil {
+				c.labels[key] = map[string]ghLabel{}
+			}
+			if _, exists := c.labels[key][strings.ToLower(name)]; exists {
+				return apiValidation("already_exists"), nil
+			}
+			now := c.now()
+			info := ghLabel{name: name, description: description, color: color, createdAt: now, updatedAt: now}
+			c.labels[key][strings.ToLower(name)] = info
+			return apiReply{status: 201, body: c.restLabelObject(project, name)}, nil
+		default:
+			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		}
+	}
+	if len(tail) != 1 {
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+	}
+	name := tail[0]
+	key := strings.ToLower(project)
+	registry := c.labels[key]
+	switch method {
+	case http.MethodGet:
+		if info, ok := registry[strings.ToLower(name)]; ok {
+			return apiReply{status: 200, body: c.restLabelObject(project, info.name)}, nil
+		}
+		for _, info := range c.projectLabels(project) {
+			if strings.EqualFold(info.name, name) {
+				return apiReply{status: 200, body: c.restLabelObject(project, info.name)}, nil
+			}
+		}
+		return apiNotFound(), nil
+	case http.MethodPatch:
+		existing, ok := registry[strings.ToLower(name)]
+		if !ok {
+			return apiNotFound(), nil
+		}
+		obj, ok := payloadObject(payload)
+		if !ok {
+			return apiValidation("request body must be a JSON object"), nil
+		}
+		if value, present := obj["new_name"]; present {
+			if newName, ok := value.(string); ok && newName != "" {
+				delete(registry, strings.ToLower(existing.name))
+				existing.name = newName
+				existing.updatedAt = c.now()
+				registry[strings.ToLower(newName)] = existing
+			}
+		}
+		if value, present := obj["color"]; present {
+			if color, ok := value.(string); ok {
+				if !validLabelColor(color) {
+					return apiValidation("invalid color"), nil
+				}
+				existing.color = color
+				existing.updatedAt = c.now()
+			}
+		}
+		if value, present := obj["description"]; present {
+			if desc, ok := value.(string); ok {
+				existing.description = desc
+				existing.updatedAt = c.now()
+			}
+		}
+		registry[strings.ToLower(existing.name)] = existing
+		return apiReply{status: 200, body: c.restLabelObject(project, existing.name)}, nil
+	case http.MethodDelete:
+		existing, ok := registry[strings.ToLower(name)]
+		if !ok {
+			return apiNotFound(), nil
+		}
+		delete(registry, strings.ToLower(existing.name))
+		for _, detail := range c.gh.IssueDetails(project) {
+			if containsFold(detail.Labels, existing.name) {
+				_ = c.gh.ChangeIssue(project, detail.Number, func(d *fakegithub.IssueDetail) {
+					d.Labels = removeFold(d.Labels, []string{existing.name})
+				})
+			}
+		}
+		return apiReply{status: 204, noBody: true}, nil
+	default:
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+	}
 }
