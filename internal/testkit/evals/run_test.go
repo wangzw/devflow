@@ -2500,6 +2500,162 @@ func TestRunAttemptKillsWrapperProcessGroup(t *testing.T) {
 	}
 }
 
+// TestRunAttemptReapsExitedWrapperWithStdioHeld checks that an attempt whose
+// wrapper exits while a background child holds stdout and stderr returns
+// promptly as a normal exit and reaps the process group.
+func TestRunAttemptReapsExitedWrapperWithStdioHeld(t *testing.T) {
+	const (
+		limit = 100 * time.Millisecond
+		extra = 500 * time.Millisecond
+	)
+	oldExtra := attemptTimeoutExtra
+	attemptTimeoutExtra = extra
+	t.Cleanup(func() { attemptTimeoutExtra = oldExtra })
+
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "grandchild.pids")
+	wrapper := filepath.Join(root, "wrapper.sh")
+	script := "#!/bin/sh\n" +
+		"printf 'wrapper-done\\n'\n" +
+		"printf 'wrapper-err\\n' >&2\n" +
+		"sleep 60 &\n" +
+		"child=$!\n" +
+		"printf '%s %s\\n' \"$$\" \"$child\" > \"$EVALS_GRANDCHILD_PIDFILE\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EVALS_GRANDCHILD_PIDFILE", pidFile)
+	dir := filepath.Join(root, "run")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sc := Scenario{Name: "unit-wrapper-exit-pipe-hold", Role: RoleEngineer, Limit: limit}
+	spec := cliRunSpecEnv{Scenario: sc.Name, RunDir: dir, Model: "sonnet", Planned: 1, QuietMS: 200}
+	start := time.Now()
+	out := runAttempt(sc, dir, spec, filepath.Join(root, "unused-bin"), []string{wrapper}, root)
+	elapsed := time.Since(start)
+	pgid, child := waitForPIDs(t, pidFile, 2*time.Second)
+	t.Cleanup(func() {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = syscall.Kill(child, syscall.SIGKILL)
+	})
+
+	if elapsed >= limit+extra-50*time.Millisecond {
+		t.Errorf("attempt returned after %s, want well before timeout %s", elapsed, limit+extra)
+	}
+	reasons := strings.Join(out.meta.InvalidReasons, "\n")
+	if strings.Contains(reasons, "timed out") {
+		t.Errorf("attempt reported timeout: %v", out.meta.InvalidReasons)
+	}
+	if !strings.Contains(reasons, "run process failed: <nil>") {
+		t.Errorf("attempt did not record a normal exit: %v", out.meta.InvalidReasons)
+	}
+	if !attemptProcessGroupGone(pgid) {
+		t.Errorf("process group %d still running after attempt returned", pgid)
+	}
+	if !waitForProcessStop(child, 2*time.Second) {
+		t.Errorf("wrapper grandchild %d still running after attempt returned", child)
+	}
+	logData, err := os.ReadFile(filepath.Join(dir, "runner.log"))
+	if err != nil {
+		t.Fatalf("reading runner log: %v", err)
+	}
+	if !strings.Contains(string(logData), "wrapper-done") {
+		t.Errorf("runner.log = %q, want wrapper stdout", logData)
+	}
+	if !strings.Contains(string(logData), "wrapper-err") {
+		t.Errorf("runner.log = %q, want wrapper stderr", logData)
+	}
+}
+
+// TestRunAttemptEscalatesToSigkill checks that a timed-out attempt escalates
+// to SIGKILL after the grace period when a child in the process group ignores
+// SIGTERM, and reaps the whole group.
+func TestRunAttemptEscalatesToSigkill(t *testing.T) {
+	const (
+		limit = 100 * time.Millisecond
+		extra = 300 * time.Millisecond
+	)
+	oldExtra := attemptTimeoutExtra
+	attemptTimeoutExtra = extra
+	t.Cleanup(func() { attemptTimeoutExtra = oldExtra })
+
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "grandchild.pids")
+	wrapper := filepath.Join(root, "wrapper.sh")
+	script := "#!/bin/sh\n" +
+		"( trap '' TERM HUP; while :; do sleep 60; done ) &\n" +
+		"child=$!\n" +
+		"printf '%s %s\\n' \"$$\" \"$child\" > \"$EVALS_GRANDCHILD_PIDFILE\"\n" +
+		"wait \"$child\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EVALS_GRANDCHILD_PIDFILE", pidFile)
+	dir := filepath.Join(root, "run")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sc := Scenario{Name: "unit-wrapper-sigkill", Role: RoleEngineer, Limit: limit}
+	spec := cliRunSpecEnv{Scenario: sc.Name, RunDir: dir, Model: "sonnet", Planned: 1, QuietMS: 200}
+	start := time.Now()
+	done := make(chan attemptOutcome, 1)
+	go func() {
+		done <- runAttempt(sc, dir, spec, filepath.Join(root, "unused-bin"), []string{wrapper}, root)
+	}()
+	pgid, child := waitForPIDs(t, pidFile, 2*time.Second)
+	t.Cleanup(func() {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = syscall.Kill(child, syscall.SIGKILL)
+	})
+	const returnWait = limit + extra + attemptKillGrace + attemptGroupWait + 500*time.Millisecond
+	var out attemptOutcome
+	select {
+	case out = <-done:
+	case <-time.After(returnWait):
+		t.Fatalf("timed out attempt did not return within %s", returnWait)
+	}
+	elapsed := time.Since(start)
+
+	const minElapsed = limit + extra + attemptKillGrace - 40*time.Millisecond
+	if elapsed < minElapsed {
+		t.Errorf("timed out attempt returned after %s, want at least %s after the grace period", elapsed, minElapsed)
+	}
+	if elapsed > limit+extra+attemptKillGrace+2*time.Second {
+		t.Errorf("timed out attempt returned after %s, too slow", elapsed)
+	}
+	if joined := strings.Join(out.meta.InvalidReasons, "\n"); !strings.Contains(joined, "timed out") {
+		t.Errorf("timed out attempt did not report timeout: %v", out.meta.InvalidReasons)
+	}
+	if !attemptProcessGroupGone(pgid) {
+		t.Errorf("process group %d still running after SIGKILL escalation", pgid)
+	}
+	if !waitForProcessStop(child, 2*time.Second) {
+		t.Errorf("wrapper child %d still running after SIGKILL escalation", child)
+	}
+}
+
+func waitForPIDs(t *testing.T, path string, timeout time.Duration) (int, int) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			fields := strings.Fields(string(data))
+			if len(fields) == 2 {
+				first, errFirst := strconv.Atoi(fields[0])
+				second, errSecond := strconv.Atoi(fields[1])
+				if errFirst == nil && errSecond == nil && first > 0 && second > 0 {
+					return first, second
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("pid file %s was not written", path)
+	return 0, 0
+}
+
 func waitForPID(t *testing.T, path string, timeout time.Duration) int {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

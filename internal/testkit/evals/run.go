@@ -2385,9 +2385,7 @@ func runAttempt(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArg
 	cmd.Env = withoutEnv(os.Environ(), EnvRunSpecName)
 	cmd.Env = append(cmd.Env, EnvRunSpecName+"="+string(data))
 	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	cmdErr := runAttemptCommand(ctx, cmd)
+	cmdErr := runAttemptCommand(ctx, cmd, &output)
 	logPath := filepath.Join(dir, "runner.log")
 	_ = os.WriteFile(logPath, output.Bytes(), 0o600)
 	metaRaw, metaErr := os.ReadFile(filepath.Join(dir, "meta.json")) //nolint:gosec // Reads a file inside the run result directory.
@@ -2463,19 +2461,38 @@ const (
 	attemptPollStep  = 5 * time.Millisecond
 )
 
-func runAttemptCommand(ctx context.Context, cmd *exec.Cmd) error {
-	if err := cmd.Start(); err != nil {
+func runAttemptCommand(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
+	stdout, stdoutWriter, err := os.Pipe()
+	if err != nil {
 		return err
+	}
+	defer func() { _ = stdout.Close() }()
+	// The child writes through an *os.File so cmd.Wait returns at main process
+	// exit instead of waiting for descendants that still hold stdout or stderr.
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stdoutWriter
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		_, _ = io.Copy(output, stdout)
+	}()
+	startErr := cmd.Start()
+	_ = stdoutWriter.Close()
+	if startErr != nil {
+		<-copied
+		return startErr
 	}
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
+	var waitErr error
 	select {
-	case waitErr := <-waitCh:
+	case waitErr = <-waitCh:
 		stopAttemptProcessGroup(cmd.Process.Pid)
-		return waitErr
 	case <-ctx.Done():
-		return terminateAttemptProcessGroup(cmd.Process.Pid, waitCh)
+		waitErr = terminateAttemptProcessGroup(cmd.Process.Pid, waitCh)
 	}
+	<-copied
+	return waitErr
 }
 
 func terminateAttemptProcessGroup(pgid int, waitCh <-chan error) error {
