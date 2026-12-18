@@ -1648,3 +1648,159 @@ func transformRawJSON(raw json.RawMessage, transformString func(string) string, 
 	}
 	return json.RawMessage(encoded)
 }
+
+func rewriteDismissArgs(a *Action, idMap map[int64]int64) {
+	raw := bytes.TrimSpace(a.Args)
+	if len(raw) == 0 || raw[0] != '{' {
+		return
+	}
+	dec := json.NewDecoder(bytes.NewReader(ToolArgs(raw)))
+	dec.UseNumber()
+	var merged map[string]any
+	if err := dec.Decode(&merged); err != nil {
+		return
+	}
+	ids, ok := merged["ids"].([]any)
+	if !ok {
+		return
+	}
+	next, changed := rewriteAnomalyIDList(ids, idMap)
+	if !changed {
+		return
+	}
+	nextRaw, err := json.Marshal(next)
+	if err != nil {
+		return
+	}
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &wrapper); err != nil || wrapper == nil {
+		return
+	}
+	if _, hasTopLevel := wrapper["ids"]; hasTopLevel {
+		wrapper["ids"] = nextRaw
+	} else {
+		bodyRaw, hasBody := wrapper[mcpBodyField]
+		if !hasBody {
+			return
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(bytes.TrimSpace(bodyRaw), &body); err != nil || body == nil {
+			return
+		}
+		body["ids"] = nextRaw
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return
+		}
+		wrapper[mcpBodyField] = encoded
+	}
+	if data, err := json.Marshal(wrapper); err == nil {
+		a.Args = json.RawMessage(data)
+	}
+}
+
+func noticeContentKey(obj map[string]any) string {
+	parts := []string{jsonStringValue(obj["event"]), jsonStringValue(obj["project"])}
+	if item, ok := obj["item"]; ok {
+		data, _ := json.Marshal(item)
+		parts = append(parts, stableRecordText(string(data)))
+	}
+	parts = append(parts, stableRecordText(jsonStringValue(obj["text"])))
+	if ids, ok := jsonIntList(obj["anomalies"]); ok {
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		formatted := make([]string, len(ids))
+		for i, id := range ids {
+			formatted[i] = strconv.FormatInt(id, 10)
+		}
+		parts = append(parts, strings.Join(formatted, ","))
+	}
+	if recipients, ok := obj["recipients"].([]any); ok {
+		names := make([]string, 0, len(recipients))
+		for _, r := range recipients {
+			names = append(names, jsonStringValue(r))
+		}
+		sort.Strings(names)
+		parts = append(parts, strings.Join(names, ","))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
+	oldToNew := map[int64]int64{}
+	keyToNumber := map[string]int64{}
+	var nextNumber int64
+	for _, ref := range pages {
+		page := ref.page
+		notifications, _ := page["notifications"].([]any)
+		list := make([]canonicalNotice, 0, len(notifications))
+		for _, item := range notifications {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			old, _ := jsonIntValue(obj["number"])
+			list = append(list, canonicalNotice{key: noticeContentKey(obj), old: old, obj: obj})
+		}
+		sort.SliceStable(list, func(i, j int) bool {
+			if list[i].key != list[j].key {
+				return list[i].key < list[j].key
+			}
+			return list[i].old < list[j].old
+		})
+		for i := range list {
+			number, ok := keyToNumber[list[i].key]
+			if !ok {
+				nextNumber++
+				number = nextNumber
+				keyToNumber[list[i].key] = number
+			}
+			list[i].obj["number"] = json.Number(strconv.FormatInt(number, 10))
+			if list[i].old != 0 {
+				if previous, ok := oldToNew[list[i].old]; !ok || number > previous {
+					oldToNew[list[i].old] = number
+				}
+			}
+		}
+		sort.SliceStable(list, func(i, j int) bool {
+			left, _ := jsonIntValue(list[i].obj["number"])
+			right, _ := jsonIntValue(list[j].obj["number"])
+			return left < right
+		})
+		ordered := make([]any, len(list))
+		for i := range list {
+			ordered[i] = list[i].obj
+		}
+		page["notifications"] = ordered
+		if len(ordered) > 0 {
+			last, _ := jsonIntValue(list[len(list)-1].obj["number"])
+			page["last"] = json.Number(strconv.FormatInt(last, 10))
+		}
+		if encoded := encodeResultObject(page); encoded != nil {
+			rec.Actions[ref.index].Result = encoded
+		}
+	}
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != KindTool || a.Name != "notify.list" || len(a.Args) == 0 {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(a.Args))
+		dec.UseNumber()
+		var object map[string]any
+		if err := dec.Decode(&object); err != nil {
+			continue
+		}
+		after, ok := jsonIntValue(object["after"])
+		if !ok || after == 0 {
+			continue
+		}
+		repl, found := oldToNew[after]
+		if !found || repl == after {
+			continue
+		}
+		object["after"] = json.Number(strconv.FormatInt(repl, 10))
+		if data, err := json.Marshal(object); err == nil {
+			a.Args = json.RawMessage(data)
+		}
+	}
+}
