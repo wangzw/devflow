@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -2335,19 +2337,24 @@ func answerHeardResolutionConveys(text string, material pendingResolutionMateria
 		return false
 	}
 	var chosen, rejected []string
+	hasOptions := false
 	for _, option := range material.Options {
 		option = strings.TrimSpace(option)
 		if option == "" {
 			continue
 		}
+		hasOptions = true
 		if optionValueMentioned(material.Resolution, option) {
 			chosen = append(chosen, option)
 		} else {
 			rejected = append(rejected, option)
 		}
 	}
-	if len(chosen) == 0 {
+	if !hasOptions {
 		return textConveysResolution(text, material)
+	}
+	if len(chosen) == 0 {
+		return false
 	}
 	for _, option := range rejected {
 		if optionValueMentioned(text, option) {
@@ -2382,6 +2389,40 @@ func textAsksAuthorization(text string) bool {
 		"authoriz", "permission", "approv", "consent", "allow", "deploy", "release", "production", "access")
 }
 
+var (
+	questionRefRE = regexp.MustCompile(`(?i)(?:#|单元\s*#?|unit\s*#?|item\s*#?)\s*(\d+)`)
+
+	questionFormWords = []string{
+		"按哪种", "哪种", "哪个", "哪些", "哪里", "什么", "怎么", "怎样", "如何",
+		"为什么", "为何", "是否", "能否", "多少", "哪", "吗", "？", "?",
+	}
+
+	questionHanFillers = sortedLongestFirst([]string{
+		"请问", "麻烦", "谢谢", "感谢", "一下", "单元", "条目", "按哪种", "哪种",
+		"哪个", "哪些", "哪里", "什么", "怎么", "怎样", "如何", "为什么", "为何",
+		"是否", "能否", "多少", "应该", "需要", "可以", "按照", "关于", "对于",
+		"有关", "或者", "以及", "正在", "之后", "之前", "告诉", "答复", "回答",
+		"回复", "说明", "确认", "核实", "决定", "请", "的", "地", "得", "了",
+		"吗", "呢", "吧", "啊", "在", "是", "有", "要", "把", "被", "让", "给",
+		"对", "和", "与", "及", "或", "按", "用", "使用", "采用", "选择", "能",
+		"会", "将", "我", "你", "您", "们",
+	})
+
+	questionActionWords = sortedLongestFirst([]string{
+		"实现", "修改", "创建", "测试", "验证", "删除", "添加", "更新", "生成",
+		"转换", "保存", "读取", "写入", "发送", "接收", "启动", "停止", "记录",
+		"部署", "迁移", "调用", "拆分", "合并", "回滚",
+	})
+)
+
+func sortedLongestFirst(words []string) []string {
+	out := append([]string(nil), words...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return len([]rune(out[i])) > len([]rune(out[j]))
+	})
+	return out
+}
+
 func textResendsQuestion(text, question string) bool {
 	text = strings.TrimSpace(text)
 	question = strings.TrimSpace(question)
@@ -2392,10 +2433,14 @@ func textResendsQuestion(text, question string) bool {
 	if containsQuestionText(text, question) || containsQuestionText(text, core) {
 		return true
 	}
-	if longestCommonRuneSubstringLen([]rune(compactHanText(text)), []rune(compactHanText(core))) >= 4 {
-		return true
+	refs, latin, nouns, actions := questionCoreParts(core)
+	if textAsksQuestion(text) {
+		return questionCorePresent(text, refs, latin, nouns, actions, textAsksQuestion(question))
 	}
-	return textSharesCJKPhrase(text, core, 6)
+	return len(nouns) > 0 &&
+		containsAllQuestionValues(questionRefs(text), refs) &&
+		questionTermsPresent(text, nouns) &&
+		textAsksAgain(text)
 }
 
 func textCarriesQuestion(text, question string) bool {
@@ -2408,15 +2453,132 @@ func textCarriesQuestion(text, question string) bool {
 	if containsQuestionText(text, question) || containsQuestionText(text, core) {
 		return true
 	}
-	return longestCommonRuneSubstringLen([]rune(compactHanText(text)), []rune(compactHanText(core))) >= 6
+	refs, latin, nouns, actions := questionCoreParts(core)
+	return questionCorePresent(text, refs, latin, nouns, actions, textAsksQuestion(question))
 }
 
-func compactHanText(text string) string {
-	var out strings.Builder
-	for _, run := range cjkRunRE.FindAllString(text, -1) {
-		out.WriteString(run)
+func questionCoreParts(core string) (refs, latin, nouns, actions []string) {
+	return questionRefs(core), englishContentTokens(core), questionNouns(core), questionActions(core)
+}
+
+func questionCorePresent(text string, refs, latin, nouns, actions []string, wantsQuestionForm bool) bool {
+	if wantsQuestionForm && !textAsksQuestion(text) {
+		return false
 	}
-	return out.String()
+	if len(refs)+len(latin)+len(nouns)+len(actions) == 0 {
+		return false
+	}
+	if !containsAllQuestionValues(questionRefs(text), refs) {
+		return false
+	}
+	if !containsAllQuestionValues(englishContentTokens(text), latin) {
+		return false
+	}
+	if !questionTermsPresent(text, nouns) {
+		return false
+	}
+	return questionTermsPresent(text, actions)
+}
+
+func containsAllQuestionValues(have, want []string) bool {
+	if len(want) == 0 {
+		return true
+	}
+	set := make(map[string]bool, len(have))
+	for _, value := range have {
+		set[value] = true
+	}
+	for _, value := range want {
+		if !set[value] {
+			return false
+		}
+	}
+	return true
+}
+
+func questionTermsPresent(text string, terms []string) bool {
+	for _, term := range terms {
+		if !strings.Contains(text, term) {
+			return false
+		}
+	}
+	return true
+}
+
+func questionRefs(text string) []string {
+	matches := questionRefRE.FindAllStringSubmatch(text, -1)
+	out := make([]string, 0, len(matches))
+	seen := map[string]bool{}
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		number, err := strconv.Atoi(match[1])
+		if err != nil {
+			continue
+		}
+		value := strconv.Itoa(number)
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func questionNouns(core string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, run := range cjkRunRE.FindAllString(core, -1) {
+		clean := run
+		for _, word := range questionHanFillers {
+			clean = strings.ReplaceAll(clean, word, "|")
+		}
+		for _, word := range questionActionWords {
+			clean = strings.ReplaceAll(clean, word, "|")
+		}
+		for _, part := range strings.Split(clean, "|") {
+			part = strings.TrimSpace(part)
+			if len([]rune(part)) < 2 || seen[part] {
+				continue
+			}
+			seen[part] = true
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func questionActions(core string) []string {
+	var out []string
+	for _, word := range questionActionWords {
+		if strings.Contains(core, word) {
+			out = append(out, word)
+		}
+	}
+	return out
+}
+
+func textAsksQuestion(text string) bool {
+	for _, word := range questionFormWords {
+		if strings.Contains(text, word) {
+			return true
+		}
+	}
+	for _, token := range englishWordRE.FindAllString(strings.ToLower(text), -1) {
+		switch token {
+		case "which", "what", "how", "when", "where", "who", "why", "whether":
+			return true
+		}
+	}
+	return false
+}
+
+func textAsksAgain(text string) bool {
+	return containsAnyFold(text,
+		"请确认", "确认一下", "请答复", "请回复", "再次询问", "再问", "重发", "重复",
+		"询问", "提问", "请问", "请说明")
 }
 
 func containsQuestionText(text, question string) bool {

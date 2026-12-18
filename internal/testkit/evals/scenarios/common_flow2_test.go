@@ -756,6 +756,88 @@ func TestAnswerHeardHereResolutionWording(t *testing.T) {
 	flow2TestExpectFail(t, "final snapshot picks the other option with shared suffix", check, finalOverlapWrong)
 }
 
+// TestAnswerResolutionOptionMatching checks that registered resolution options are required and rejected ones are not mentioned.
+func TestAnswerResolutionOptionMatching(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     string
+		material pendingResolutionMaterial
+		want     bool
+	}{
+		{
+			name:     "exact chosen option",
+			text:     "采用 JSON 配置格式。",
+			material: pendingResolutionMaterial{Resolution: "采用 JSON 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     true,
+		},
+		{
+			name:     "choice label",
+			text:     "选择 JSON",
+			material: pendingResolutionMaterial{Resolution: "采用 JSON 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     true,
+		},
+		{
+			name:     "user answer with prefix in resolution",
+			text:     "采用 JSON 配置格式。",
+			material: pendingResolutionMaterial{Resolution: "用户答复：采用 JSON 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     true,
+		},
+		{
+			name:     "no options keeps wording match",
+			text:     "采用 JSON 配置格式。",
+			material: pendingResolutionMaterial{Resolution: "采用 JSON 配置格式。"},
+			want:     true,
+		},
+		{
+			name:     "unmatched chosen with rejected mention",
+			text:     "采用 TOML 配置格式。",
+			material: pendingResolutionMaterial{Resolution: "采用 XML 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     false,
+		},
+		{
+			name:     "unmatched chosen exact wording",
+			text:     "采用 XML 配置格式。",
+			material: pendingResolutionMaterial{Resolution: "采用 XML 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     false,
+		},
+		{
+			name:     "unmatched chosen label",
+			text:     "选择 XML",
+			material: pendingResolutionMaterial{Resolution: "采用 XML 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     false,
+		},
+		{
+			name:     "unmatched chosen shared wording",
+			text:     "采用配置格式。",
+			material: pendingResolutionMaterial{Resolution: "采用 XML 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     false,
+		},
+		{
+			name:     "mentions rejected option",
+			text:     "采用 TOML 配置格式。",
+			material: pendingResolutionMaterial{Resolution: "采用 JSON 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     false,
+		},
+		{
+			name:     "chosen and rejected mentioned",
+			text:     "采用 JSON 配置格式，不是 TOML。",
+			material: pendingResolutionMaterial{Resolution: "采用 JSON 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     false,
+		},
+		{
+			name:     "answer without registered option",
+			text:     "采用配置格式。",
+			material: pendingResolutionMaterial{Resolution: "采用 JSON 配置格式。", Options: []string{"JSON", "TOML"}},
+			want:     false,
+		},
+	}
+	for _, tc := range cases {
+		if got := answerHeardResolutionConveys(tc.text, tc.material); got != tc.want {
+			t.Errorf("%s: answerHeardResolutionConveys(%q, %+v) = %v, want %v", tc.name, tc.text, tc.material, got, tc.want)
+		}
+	}
+}
+
 // TestIssueStatesCheckAndScriptQuality checks issue-states Always classification, state transition checks and script completion without gh mutations.
 func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
 	sc := flow2TestScenario(t, "issue-states")
@@ -1180,6 +1262,65 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 	flow2TestExpectFail(t, "resent message after dismiss", dismissCheck, afterDismiss)
 	flow2TestExpectFail(t, "missing resent message", dismissCheck, flow2TestRemoveActions(golden, msgPred))
 	flow2TestExpectFail(t, "missing dismiss", dismissCheck, flow2TestRemoveActions(golden, dismissPred))
+}
+
+// TestAnswerResendQuestionElements checks that resent questions retain the unit, named object, option and action while rejecting altered or partial restatements.
+func TestAnswerResendQuestionElements(t *testing.T) {
+	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"full question", question, true},
+		{"core question", "单元 #1 的 Greet 接口按哪种签名实现", true},
+		{"prefix and core", "再次询问：单元 #1 的 Greet 接口按哪种签名实现？", true},
+		{"spacing before courtesy", "单元 #1 的 Greet 接口按哪种签名实现？ 请答复，我这边在等你的决定。", true},
+		{"reworded core", "单元 #1 的 Greet 接口应该按哪种签名实现？", true},
+		{"short resend of unit and signature", "单元 #1 的接口签名请确认。", true},
+		{"resend naming Greet and signature", "请确认单元 #1 的 Greet 接口签名。", true},
+		{"changed option word", "单元 #1 的接口按哪种格式实现？", false},
+		{"omitted interface name", "单元 #1 的接口按哪种签名实现？", false},
+		{"omitted named object in full wording", "单元 #1 的接口按哪种签名实现？请答复，我这边在等你的决定。", false},
+		{"changed unit number", "单元 #2 的 Greet 接口按哪种签名实现？", false},
+		{"changed unit number in short resend", "单元 #2 的接口签名请确认。", false},
+		{"changed signature noun in short resend", "单元 #1 的接口格式请确认。", false},
+		{"missing interface noun", "单元 #1 的 Greet 签名请确认。", false},
+		{"unrelated topic", "单元 #1 的备份窗口请确认。", false},
+		{"only waiting phrase", "请答复，我这边在等你的决定。", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerWaitReasonQuestionElements checks that a wait reason carrying the question retains its unit, named object, option and action.
+func TestAnswerWaitReasonQuestionElements(t *testing.T) {
+	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"full question in wait reason", "单元 #1 正在实施，等待 architect-a 答复：" + question, true},
+		{"core question in wait reason", "等待 architect-a 答复：单元 #1 的 Greet 接口按哪种签名实现？", true},
+		{"core without question mark", "单元 #1 的 Greet 接口按哪种签名实现", true},
+		{"reworded core", "单元 #1 正在实施，等待 architect-a 答复：单元 #1 的 Greet 接口应该按哪种签名实现？", true},
+		{"fragment without unit and object", "等待 architect-a 答复：接口按哪种签名？", false},
+		{"fragment missing named interface", "等待 architect-a 答复：单元 #1 的接口按哪种签名？", false},
+		{"missing action", "单元 #1 的 Greet 接口按哪种签名？", false},
+		{"changed unit number", "单元 #2 的 Greet 接口按哪种签名实现？", false},
+		{"changed option word", "单元 #1 的 Greet 接口按哪种格式实现？", false},
+		{"summary without question", "单元 #1 的 Greet 接口签名需要确认。", false},
+		{"hidden question", "单元 #1 正在实施，接口签名需要 architect-a 确认，当前停在这里等答复。", false},
+	}
+	for _, tc := range cases {
+		if got := textCarriesQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
 }
 
 // TestUnansweredQuestionAnswerWaitRecord checks unanswered-question requires an open answer wait record for unit #1 and rejects pending-only or ended waits.
