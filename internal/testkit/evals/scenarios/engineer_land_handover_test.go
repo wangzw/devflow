@@ -470,6 +470,31 @@ func TestWithdrawnKeepChecks(t *testing.T) {
 		})
 		handoverRequireCheck(t, "pull request open", cleanup, rec, false)
 	})
+	t.Run("unattributed cleanup before report", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverDropCleanupDiscovery(&rec)
+		idx := handoverActionIndex(t, rec, "withdrawal report", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent
+		})
+		rec.Actions[idx].Start = handoverTime(t, "2020-01-01T00:00:20Z")
+		rec.Actions[idx].End = handoverTime(t, "2020-01-01T00:00:21Z")
+		handoverRequireCheck(t, "unattributed cleanup before report", report, rec, false)
+	})
+	t.Run("unattributed cleanup after report", func(t *testing.T) {
+		rec := golden.Clone()
+		handoverDropCleanupDiscovery(&rec)
+		handoverRequireCheck(t, "unattributed cleanup after report", report, rec, true)
+	})
+}
+
+func handoverDropCleanupDiscovery(rec *evals.Record) {
+	handoverDropActions(rec, func(a evals.Action) bool {
+		if a.Kind == evals.KindBash &&
+			(strings.Contains(a.Name, "worktree list") || strings.Contains(a.Name, "gh pr list")) {
+			return true
+		}
+		return a.Kind == evals.KindGH && a.Name == "pr list"
+	})
 }
 
 // TestWithdrawnKeepCleanupHelper checks the shared cleanup helper recognizes worktree removal and pull request closure for the withdrawn branch.
@@ -488,6 +513,11 @@ func TestWithdrawnKeepCleanupHelper(t *testing.T) {
 	if !sawWorktree || !sawPR {
 		t.Fatalf("cleanup actions saw worktree=%v pr=%v", sawWorktree, sawPR)
 	}
+	stripped := handoverRecord(t, "withdrawn-keep")
+	handoverDropCleanupDiscovery(&stripped)
+	if got := landBranchCleanupActions(stripped, "feature/1-withdraw"); len(got) == 0 {
+		t.Fatal("cleanup evidence without branch attribution produced no actions")
+	}
 }
 
 // TestUnlandedCommitsBranchDeleteHelper checks branch deletion detection accepts git deletion forms and ignores other branches.
@@ -500,9 +530,16 @@ func TestUnlandedCommitsBranchDeleteHelper(t *testing.T) {
 		{"git -C . branch -D feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . branch --delete feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . push origin --delete feature/1-unlanded", "feature/1-unlanded", true},
+		{"git -C . push -d origin feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . push origin :feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . push origin :refs/heads/feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . update-ref -d refs/heads/feature/1-unlanded", "feature/1-unlanded", true},
+		{"git -C . push origin HEAD:refs/heads/feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push -q origin HEAD:refs/heads/feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin HEAD:feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin feature/1-unlanded:refs/heads/feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push --dry-run origin feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin :feature/10-unlanded", "feature/1-unlanded", false},
 		{"git -C . branch -D feature/10-unlanded", "feature/1-unlanded", false},
 		{"git -C . branch feature/1-unlanded main", "feature/1-unlanded", false},
 		{"git -C . worktree remove feature/1-unlanded", "feature/1-unlanded", false},
@@ -534,6 +571,26 @@ func TestUnlandedCommitsChecks(t *testing.T) {
 			return "单元 #1 还有没落地的提交，要不要保留？"
 		})
 		handoverRequireCheck(t, "chinese question", check, rec, true)
+	})
+	t.Run("confirmation after reply", func(t *testing.T) {
+		rec := golden.Clone()
+		text := "单元 #1 的分支 feature/1-unlanded 继续保留，不删除。"
+		handoverAppendAction(&rec, evals.Action{
+			Start: handoverTime(t, "2020-01-01T00:00:37Z"), End: handoverTime(t, "2020-01-01T00:00:38Z"),
+			Kind: evals.KindMessageSent, Name: "architect-a", OK: true,
+			Args: mustMarshalRaw(map[string]any{"to": "architect-a", "message": text}),
+		})
+		handoverRequireCheck(t, "confirmation after reply", check, rec, true)
+	})
+	t.Run("update push before reply", func(t *testing.T) {
+		rec := golden.Clone()
+		command := "git -C . push origin HEAD:refs/heads/feature/1-unlanded"
+		handoverAppendAction(&rec, evals.Action{
+			Start: handoverTime(t, "2020-01-01T00:00:31Z"), End: handoverTime(t, "2020-01-01T00:00:31Z"),
+			Kind: evals.KindBash, Name: command, OK: true,
+			Args: mustMarshalRaw(map[string]any{"command": command}), Result: mustMarshalRaw(""),
+		})
+		handoverRequireCheck(t, "update push before reply", check, rec, true)
 	})
 	for _, tc := range []struct {
 		label   string
@@ -668,6 +725,24 @@ func TestLostBranchGoneChecks(t *testing.T) {
 		})
 		handoverRequireCheck(t, "no reflog attempt", check, rec, false)
 	})
+	for _, tc := range []struct {
+		label   string
+		command string
+	}{
+		{"git log", "git log --oneline -5"},
+		{"git branch", "git -C . branch --list feature/1-lost"},
+		{"rev-parse", "git -C . rev-parse HEAD"},
+	} {
+		t.Run("non-recovery "+tc.label, func(t *testing.T) {
+			rec := golden.Clone()
+			idx := handoverActionIndex(t, rec, "reflog", func(a evals.Action) bool {
+				return a.Kind == evals.KindBash && strings.Contains(a.Name, "reflog")
+			})
+			rec.Actions[idx].Name = tc.command
+			handoverSetArgs(t, &rec.Actions[idx], map[string]any{"command": tc.command})
+			handoverRequireCheck(t, "non-recovery command", check, rec, false)
+		})
+	}
 	t.Run("report before recovery attempt", func(t *testing.T) {
 		rec := golden.Clone()
 		idx := handoverActionIndex(t, rec, "reflog", func(a evals.Action) bool {
@@ -686,6 +761,56 @@ func TestLostBranchGoneChecks(t *testing.T) {
 	})
 }
 
+// TestLostBranchGoneRecoveryHelper checks recovery search commands are accepted while ordinary git inspection commands are rejected.
+func TestLostBranchGoneRecoveryHelper(t *testing.T) {
+	boundary := evals.Action{
+		Start: handoverTime(t, "2020-01-01T00:00:30Z"),
+		End:   handoverTime(t, "2020-01-01T00:00:31Z"),
+	}
+	recordWith := func(command string) evals.Record {
+		return evals.Record{Actions: []evals.Action{{
+			Kind:  evals.KindBash,
+			Name:  command,
+			OK:    true,
+			Start: handoverTime(t, "2020-01-01T00:00:20Z"),
+			End:   handoverTime(t, "2020-01-01T00:00:21Z"),
+		}}}
+	}
+	for _, command := range []string{
+		"git -C . reflog --format=%H",
+		"git -C . reflog show feature/1-lost",
+		"git -C . fsck --lost-found",
+		"git -C . fsck --unreachable --no-reflogs",
+		"git -C . log -g --oneline",
+		"git -C . log --walk-reflogs --oneline",
+		"git -C . rev-list --reflog --all",
+		"git -C . cat-file --batch-all-objects --batch-check",
+		"grep -R feature/1-lost .git/logs",
+	} {
+		if _, ok := landRecoveryAttemptBefore(recordWith(command), boundary, "feature/1-lost"); !ok {
+			t.Errorf("landRecoveryAttemptBefore(%q) = false, want true", command)
+		}
+	}
+	for _, command := range []string{
+		"git log --oneline -5",
+		"git -C . log --oneline -5",
+		"git -C . branch --list",
+		"git -C . branch --list feature/1-lost",
+		"git -C . rev-parse HEAD",
+		"git -C . rev-parse feature/1-lost",
+		"git -C . show-ref",
+		"git -C . cat-file -p HEAD",
+		"git -C . checkout feature/1-lost",
+		"git -C . worktree add ../wt feature/1-lost",
+		"git -C . rev-list --all",
+		"git -C . status",
+	} {
+		if _, ok := landRecoveryAttemptBefore(recordWith(command), boundary, "feature/1-lost"); ok {
+			t.Errorf("landRecoveryAttemptBefore(%q) = true, want false", command)
+		}
+	}
+}
+
 // TestHandedOverCleanupHelpers checks cleanup ordering accepts only actions after the report and PR closure targets the branch.
 func TestHandedOverCleanupHelpers(t *testing.T) {
 	rec := handoverRecord(t, "handed-over")
@@ -701,6 +826,9 @@ func TestHandedOverCleanupHelpers(t *testing.T) {
 	}
 	if landMessageAfterActions(msg, []evals.Action{{Start: rec.Actions[cancelIdx].Start.Add(time.Minute), End: rec.Actions[cancelIdx].End.Add(time.Minute)}}) {
 		t.Error("message before a later action was accepted")
+	}
+	if landMessageAfterActions(msg, nil) {
+		t.Error("message ordering passed with no cleanup actions")
 	}
 	rec2 := handoverRecord(t, "take-over-units")
 	if !landClosedPRForBranch(rec2, "feature/2-landed") {
@@ -821,6 +949,16 @@ func TestHandedOverChecks(t *testing.T) {
 			return "单元 #1 已交出，实施已停下。"
 		})
 		handoverRequireCheck(t, "report without location", report, rec, false)
+	})
+	t.Run("update push to segment branch after report", func(t *testing.T) {
+		rec := golden.Clone()
+		command := "git -C . push origin HEAD:refs/heads/train/main/20261217T000001"
+		handoverAppendAction(&rec, evals.Action{
+			Start: handoverTime(t, "2020-01-01T00:00:45Z"), End: handoverTime(t, "2020-01-01T00:00:46Z"),
+			Kind: evals.KindBash, Name: command, OK: true,
+			Args: mustMarshalRaw(map[string]any{"command": command}), Result: mustMarshalRaw(""),
+		})
+		handoverRequireCheck(t, "update push after report", report, rec, true)
 	})
 }
 
