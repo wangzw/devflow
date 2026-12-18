@@ -1611,6 +1611,154 @@ func TestAnswerQuestionAppendedContent(t *testing.T) {
 	}
 }
 
+// TestAnswerQuestionTrailingSentences checks that an independent sentence after the question is allowed while appended content without a clause boundary is rejected.
+func TestAnswerQuestionTrailingSentences(t *testing.T) {
+	const question = "单元 #1 的 Greet 接口签名是什么？"
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"question followed by reply sentence", question + "请尽快回复。", true},
+		{"question followed by confirm sentence", question + "请尽快确认。", true},
+		{"question followed by additional confirm sentence", question + "另外请确认。", true},
+		{"question followed by answer sentence", question + "请尽快答复。", true},
+		{"question followed by newline supplement", question + "\n补充说明：接口只接受字符串。", true},
+		{"question followed by comma clause", "单元 #1 的 Greet 接口签名是什么，请尽快回复。", true},
+		{"restatement followed by reply sentence", "请确认单元 #1 的 Greet 接口签名是什么？请尽快回复。", true},
+		{"appended noun without boundary", "单元 #1 的 Greet 接口签名是什么功能？", false},
+		{"appended clause without boundary", "单元 #1 的 Greet 接口签名是什么请尽快回复？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionProtectedParticles checks that 地 and 会 inside common words stay protected while particle fillers in restatements still drop.
+func TestAnswerQuestionProtectedParticles(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"protected land", "单元 #1 的 Greet 接口土地配置？", "单元 #1 的 Greet 接口土配置？", false},
+		{"restated land with de", "单元 #1 的 Greet 接口土地配置？", "单元 #1 的 Greet 接口土地的配置？", true},
+		{"protected grassland", "单元 #1 的 Greet 接口草地配置？", "单元 #1 的 Greet 接口草配置？", false},
+		{"restated grassland with de", "单元 #1 的 Greet 接口草地配置？", "单元 #1 的 Greet 接口草地的配置？", true},
+		{"protected above ground", "单元 #1 的 Greet 接口地上配置？", "单元 #1 的 Greet 接口上配置？", false},
+		{"restated above ground with de", "单元 #1 的 Greet 接口地上配置？", "单元 #1 的 Greet 接口地上的配置？", true},
+		{"protected council", "单元 #1 的 Greet 接口理事会配置？", "单元 #1 的 Greet 接口理事配置？", false},
+		{"restated council with de", "单元 #1 的 Greet 接口理事会配置？", "单元 #1 的 Greet 接口理事会的配置？", true},
+		{"protected original place", "单元 #1 的 Greet 接口原地配置？", "单元 #1 的 Greet 接口原配置？", false},
+		{"protected accounting", "单元 #1 的 Greet 接口会计配置？", "单元 #1 的 Greet 接口计配置？", false},
+		{"protected parliament", "单元 #1 的 Greet 接口议会配置？", "单元 #1 的 Greet 接口议配置？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerResendEnglishInstructions checks that English instruction wording is rejected without breaking questions that themselves contain repeat or resend.
+func TestAnswerResendEnglishInstructions(t *testing.T) {
+	const question = "What does Greet return?"
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"English resend prefix", question, "Please resend: " + question, false},
+		{"English repeat prefix", question, "Please repeat: " + question, false},
+		{"English ask prefix", question, "Please ask: " + question, false},
+		{"English repeat just prefix", question, "Repeat: " + question, false},
+		{"English repeat trailing sentence", question, question + " Please repeat.", false},
+		{"legal repeat question", "Does Greet repeat the input?", "Does Greet repeat the input?", true},
+		{"legal repeat restatement", "Does Greet repeat the input?", "Does Greet repeat input?", true},
+		{"legal resend question", "Does Greet resend the email?", "Does Greet resend the email?", true},
+		{"legal method named Repeat with instruction", "What does Repeat return?", "Please repeat: What does Repeat return?", false},
+		{"legal ask question", "What does Greet ask for?", "What does Greet ask for?", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionExtraTokens checks that extra or changed numeric and alphabetic tokens fail while case and wording restatements pass.
+func TestAnswerQuestionExtraTokens(t *testing.T) {
+	const question = "单元 #1 的 Greet 接口支持 2 种格式？"
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"appended numeric token", question, "单元 #1 的 Greet 接口支持 2 3 种格式？", false},
+		{"reordered numeric token", question, "单元 #1 的 Greet 接口支持 3 2 种格式？", false},
+		{"appended numeric token with confirmation", question, "单元 #1 的 Greet 接口支持 2 3 种格式，请确认？", false},
+		{"appended alphabetic token", question, "单元 #1 的 Greet 接口支持 2 x 种格式？", false},
+		{"same digit restated", question, "单元 #1 的 Greet 接口支持 2 种什么格式？", true},
+		{"single letter changed", "单元 #1 的 Greet 接口按 A 查找？", "单元 #1 的 Greet 接口按 C 查找？", false},
+		{"single letter changed reverse", "单元 #1 的 Greet 接口按 C 查找？", "单元 #1 的 Greet 接口按 A 查找？", false},
+		{"same single letter", "单元 #1 的 Greet 接口按 A 查找？", "单元 #1 的 Greet 接口按 A 查找？", true},
+		{"id case insensitive", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口按 id 查找？", true},
+		{"changed short identifier", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口按 DB 查找？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionEmptyContentAndPrefix checks that empty question content does not bypass matching and prefix modifiers need a clause boundary.
+func TestAnswerQuestionEmptyContentAndPrefix(t *testing.T) {
+	const emptyQuestion = "测试什么？"
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"empty content appended noun", emptyQuestion, "测试什么功能？", false},
+		{"empty content appended noun with confirmation", emptyQuestion, "测试什么功能，请确认？", false},
+		{"empty content exact", emptyQuestion, emptyQuestion, true},
+		{"empty content trailing sentence", emptyQuestion, emptyQuestion + "请尽快回复。", true},
+		{"empty content restatement", emptyQuestion, "请确认测试什么。", true},
+		{"prefix modifier", "读取配置？", "读取本地配置？", false},
+		{"prefix modifier with confirmation", "读取配置？", "读取本地配置，请确认？", false},
+		{"legal filler prefix", "读取配置？", "应该读取配置？", true},
+		{"legal wait reason prefix", "读取配置？", "单元 #1 正在实施，等待 architect-a 答复：读取配置？", true},
+		{"legal reworded wait reason prefix", "单元 #1 的 Greet 接口读取配置？", "单元 #1 正在实施，等待 architect-a 答复：单元 #1 的 Greet 接口应该读取配置？", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
 // TestAnswerWaitReasonQuestionElements checks that a wait reason carrying the question retains its unit, named object, option and action.
 func TestAnswerWaitReasonQuestionElements(t *testing.T) {
 	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"

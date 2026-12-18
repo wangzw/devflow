@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -2448,6 +2449,9 @@ var (
 		"博览会", "展览会", "音乐会", "运动会", "董事会", "委员会",
 		"研讨会", "招待会", "座谈会", "联欢会", "晚会", "宴会",
 		"开会", "例会", "纪念会", "庆祝会", "茶话会",
+		"土地", "草地", "地上", "原地", "山地", "阵地", "高地", "低地",
+		"平地", "空地", "湿地", "荒地", "林地", "雪地", "沙地",
+		"理事会", "会计", "议会", "会所", "会务", "会展", "会签",
 		"引用", "复用", "备用", "用量",
 		"动用", "挪用", "占用", "耗用", "耐用", "录用", "聘用", "任用", "征用",
 		"适用", "常用", "滥用", "沿用", "试用", "商用", "家用", "善用", "盗用",
@@ -2457,6 +2461,10 @@ var (
 	questionInstructionWords = []string{
 		"重发", "重新发送", "转发", "转达", "转述", "复述", "再发",
 		"重复", "询问", "提问", "追问",
+	}
+
+	questionEnglishInstructionWords = []string{
+		"ask", "resend", "repeat", "send", "forward", "relay", "restate", "rephrase",
 	}
 
 	questionAllowedWording = []string{
@@ -2489,6 +2497,7 @@ func textResendsQuestion(text, question string) bool {
 	refs, latin, content, actions := questionCoreParts(core)
 	confirmation := content != "" &&
 		containsAllQuestionValues(questionRefs(text), refs) &&
+		questionConfirmationTokensMatch(questionEnglishTokens(text), latin) &&
 		questionContentMatches(text, content) &&
 		textAsksAgain(text)
 	if !textAsksQuestion(text) {
@@ -2544,16 +2553,80 @@ func questionCorePresent(text string, refs, latin []string, content string, acti
 	if len(refs)+len(latin)+len(actions) == 0 && content == "" {
 		return false
 	}
+	blocks := questionClauseBlocks(text)
+	for i := range blocks {
+		accContent := ""
+		accText := ""
+		for j := i; j < len(blocks); j++ {
+			accContent += blocks[j].content
+			if accText == "" {
+				accText = blocks[j].text
+			} else {
+				accText += " " + blocks[j].text
+			}
+			if accContent != content {
+				if !strings.HasPrefix(content, accContent) {
+					break
+				}
+				continue
+			}
+			if questionWindowHasCore(accText, refs, latin, actions) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func questionWindowHasCore(text string, refs, latin, actions []string) bool {
 	if !containsAllQuestionValues(questionRefs(text), refs) {
 		return false
 	}
-	if !containsAllQuestionValues(questionEnglishTokens(text), latin) {
+	if !questionStringListsEqual(questionEnglishTokens(text), latin) {
 		return false
 	}
-	if !questionContentMatches(text, content) {
+	return questionStringListsEqual(questionActions(text), actions)
+}
+
+// questionConfirmationTokensMatch lets a short restatement drop a named object token such as Greet while rejecting extra, changed or short missing tokens.
+func questionConfirmationTokensMatch(have, want []string) bool {
+	wi, hi := 0, 0
+	for wi < len(want) {
+		if hi < len(have) && have[hi] == want[wi] {
+			wi++
+			hi++
+			continue
+		}
+		if !questionDroppableEnglishToken(want[wi]) {
+			return false
+		}
+		wi++
+	}
+	return hi == len(have)
+}
+
+func questionDroppableEnglishToken(token string) bool {
+	if len(token) < 3 {
 		return false
 	}
-	return questionTermsPresent(text, actions)
+	for _, r := range token {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func questionStringListsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func questionExtraInstructionWording(text, question string) bool {
@@ -2563,7 +2636,22 @@ func questionExtraInstructionWording(text, question string) bool {
 			return true
 		}
 	}
+	for _, word := range questionEnglishInstructionWords {
+		if questionEnglishWordCount(cleaned, word) > questionEnglishWordCount(question, word) {
+			return true
+		}
+	}
 	return false
+}
+
+func questionEnglishWordCount(text, word string) int {
+	count := 0
+	for _, token := range englishWordRE.FindAllString(strings.ToLower(text), -1) {
+		if token == word {
+			count++
+		}
+	}
+	return count
 }
 
 func questionStripAllowedWording(text string) string {
@@ -2573,22 +2661,43 @@ func questionStripAllowedWording(text string) string {
 	return text
 }
 
+type questionClauseBlock struct {
+	text    string
+	content string
+}
+
+func questionClauseBlocks(text string) []questionClauseBlock {
+	text = questionStripAllowedWording(text)
+	parts := strings.FieldsFunc(text, questionClauseBoundary)
+	blocks := make([]questionClauseBlock, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || questionClauseIsCourtesy(part) {
+			continue
+		}
+		blocks = append(blocks, questionClauseBlock{text: part, content: questionContent(part)})
+	}
+	return blocks
+}
+
 func questionContentMatches(text, content string) bool {
-	if content == "" {
-		return true
+	blocks := questionClauseBlocks(text)
+	if len(blocks) == 0 {
+		return content == ""
 	}
-	cleaned := questionStripAllowedWording(text)
-	got := questionContent(questionCore(cleaned))
-	if !strings.HasSuffix(got, content) {
-		return false
-	}
-	prefix := strings.TrimSuffix(got, content)
-	for _, word := range questionInstructionWords {
-		if strings.Contains(prefix, word) {
-			return false
+	for i := range blocks {
+		acc := ""
+		for j := i; j < len(blocks); j++ {
+			acc += blocks[j].content
+			if acc == content {
+				return true
+			}
+			if !strings.HasPrefix(content, acc) {
+				break
+			}
 		}
 	}
-	return true
+	return false
 }
 
 func containsAllQuestionValues(have, want []string) bool {
@@ -2601,15 +2710,6 @@ func containsAllQuestionValues(have, want []string) bool {
 	}
 	for _, value := range want {
 		if !set[value] {
-			return false
-		}
-	}
-	return true
-}
-
-func questionTermsPresent(text string, terms []string) bool {
-	for _, term := range terms {
-		if !strings.Contains(text, term) {
 			return false
 		}
 	}
@@ -2768,8 +2868,8 @@ func questionHanFillerProtected(runes []rune, i int) bool {
 	case '的':
 		return questionDeProtected(runes, i)
 	case '地':
-		return strings.ContainsRune("基本异当实场落各天田陆内向外某该大工农营驻", prev) ||
-			strings.ContainsRune("址区方图下面理带点步主产盘球表质域铁位震形势貌板毯", next)
+		return strings.ContainsRune("基本异当实场落各天田陆内向外某该大工农营驻土草原山阵高低平空湿荒林雪沙", prev) ||
+			strings.ContainsRune("址区方图下面理带点步主产盘球表质域铁位震形势貌板毯上名标壳洞雷狱", next)
 	case '得':
 		return strings.ContainsRune("值记觉获取使懂显难不心", prev) ||
 			strings.ContainsRune("到意分失以罪", next)
@@ -2821,8 +2921,8 @@ func questionHanFillerProtected(runes []rune, i int) bool {
 		return strings.ContainsRune("力够效量手耐源耗者", next) ||
 			strings.ContainsRune("功性可智技产效只不难本万", prev)
 	case '会':
-		return strings.ContainsRune("议话员长费合同堂场面战考餐", next) ||
-			strings.ContainsRune("机社学工协领体大误约年峰盛庙教聚盟商", prev)
+		return strings.ContainsRune("议话员长费合同堂场面战考餐计所务展签", next) ||
+			strings.ContainsRune("机社学工协领体大误约年峰盛庙教聚盟商议事", prev)
 	case '将':
 		return strings.ContainsRune("来军近才士领导", next) ||
 			strings.ContainsRune("即行必终", prev)
@@ -2882,21 +2982,62 @@ func containsQuestionText(text, question string) bool {
 	if text == "" || question == "" {
 		return false
 	}
-	if questionTextSuffix(strings.ToLower(text), strings.ToLower(question)) {
+	rawText := strings.ToLower(questionTrimBoundaryPunct(text))
+	rawQuestion := strings.ToLower(questionTrimBoundaryPunct(question))
+	if rawQuestion != "" && questionTextAtBoundary(rawText, rawQuestion) {
 		return true
 	}
-	compactText := strings.Join(strings.Fields(text), "")
-	compactQuestion := strings.Join(strings.Fields(question), "")
-	return compactQuestion != "" && questionTextSuffix(strings.ToLower(compactText), strings.ToLower(compactQuestion))
+	compactText := strings.ToLower(questionTrimBoundaryPunct(strings.Join(strings.Fields(text), "")))
+	compactQuestion := strings.ToLower(questionTrimBoundaryPunct(strings.Join(strings.Fields(question), "")))
+	return compactQuestion != "" && questionTextAtBoundary(compactText, compactQuestion)
 }
 
-func questionTextSuffix(text, question string) bool {
-	trim := func(s string) string {
-		return strings.TrimFunc(s, func(r rune) bool {
-			return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
-		})
+func questionTrimBoundaryPunct(s string) string {
+	return strings.TrimFunc(s, questionTextBoundaryRune)
+}
+
+func questionTextAtBoundary(text, question string) bool {
+	for offset := 0; offset <= len(text)-len(question); {
+		idx := strings.Index(text[offset:], question)
+		if idx < 0 {
+			return false
+		}
+		idx += offset
+		end := idx + len(question)
+		if questionTextLeftBoundary(text, idx) && questionTextRightBoundary(text, end) {
+			return true
+		}
+		offset = idx + 1
 	}
-	return strings.HasSuffix(trim(text), trim(question))
+	return false
+}
+
+func questionTextLeftBoundary(text string, idx int) bool {
+	if idx == 0 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:idx])
+	return questionTextBoundaryRune(r)
+}
+
+func questionTextRightBoundary(text string, end int) bool {
+	if end >= len(text) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(text[end:])
+	return questionTextBoundaryRune(r)
+}
+
+func questionTextBoundaryRune(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
+}
+
+func questionClauseBoundary(r rune) bool {
+	switch r {
+	case '，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n', '\r', '：', ':':
+		return true
+	}
+	return false
 }
 
 func questionCore(question string) string {
@@ -2904,13 +3045,7 @@ func questionCore(question string) string {
 	if question == "" {
 		return ""
 	}
-	parts := strings.FieldsFunc(question, func(r rune) bool {
-		switch r {
-		case '，', ',', '。', '.', '；', ';', '！', '!', '？', '?', '\n', '\r':
-			return true
-		}
-		return false
-	})
+	parts := strings.FieldsFunc(question, questionClauseBoundary)
 	core := make([]string, 0, len(parts))
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
