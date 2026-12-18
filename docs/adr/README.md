@@ -10,3 +10,7 @@
 ## 落地
 
 - [按登记的合并段末端是否进入目标分支判定落地](adr-landing-from-target.md)
+
+## 数据的保存
+
+- [遥测由服务接收，存进服务的数据库](adr-telemetry-in-service.md)

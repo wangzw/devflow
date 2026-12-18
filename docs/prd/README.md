@@ -38,6 +38,7 @@
 | 对账 | [对账](features/prd-reconcile.md) |
 | Dashboard | [Dashboard](features/prd-dashboard.md) |
 | 运行与恢复 | [运行与恢复](features/prd-operations.md) |
+| 遥测 | [遥测](features/prd-telemetry.md) |
 | 两个角色共用的流程要求 | [两个角色共用的流程要求](features/prd-workflow.md) |
 | architect | [architect](features/prd-architect.md) |
 | engineer | [engineer](features/prd-engineer.md) |

@@ -1,12 +1,12 @@
 # 架构
 
-devflow 由一个本机常驻的服务和一份 skill 组成。服务记账、通知、对账，并提供只读的 Dashboard；skill 名为 devflow-workflow，规定 architect 和 engineer 两种会话的流程，并用规则文件把流程的预期交给服务。服务用 Go 编写，配置、日志、SQLite、HTTP、MCP 和探针都用 speed 的模块（[REF-speed](../references.md)）。会话通过 MCP 工具使用服务（[REF-mcp](../references.md)），人通过浏览器看 Dashboard。
+devflow 由一个本机常驻的服务和一份 skill 组成。服务记账、通知、对账，接收会话的遥测，并提供只读的 Dashboard；skill 名为 devflow-workflow，规定 architect 和 engineer 两种会话的流程，并用规则文件把流程的预期交给服务。服务用 Go 编写，配置、日志、SQLite、HTTP、MCP 和探针都用 speed 的模块（[REF-speed](../references.md)）。会话通过 MCP 工具使用服务（[REF-mcp](../references.md)），人通过浏览器看 Dashboard。
 
 ## 概览
 
 ### 核心概念
 
-本文用到的项目、条目、事件、通知和异常等词，含义见[术语表](../glossary.md)。
+本文用到的项目、条目、事件、通知、异常和遥测等词，含义见[术语表](../glossary.md)。
 
 ```mermaid
 block-beta
@@ -20,7 +20,7 @@ block-beta
     space:5
     dashboard["Dashboard"] space ledger["记账"] space notify["通知"]
     space:5
-    human(["人"]) space reconcile["对账"] space:2
+    human(["人"]) space reconcile["对账"] space telemetry["遥测"]
     space:5
     space:3 external["外部系统：GitHub、git、CI 等"]:2
 
@@ -37,6 +37,7 @@ block-beta
     external -- "实际情况" --> reconcile
     external -- "落地" --> ledger
     external -- "变化" --> notify
+    agents -- "Claude Code 发出" --> telemetry
 ```
 
 箭头是信息的去向。派发、送审、退回、提问这类交接由会话自己发消息，不经过服务；提问要等答复的，会话另在账上登记一条等待记录，只写谁在等谁、为什么。需要判断的事由会话或用户决定，服务只登记、通知和核对，不提示下一步，也不改正它发现的问题。
@@ -53,6 +54,7 @@ block-beta
 | 通知 | 由变化或异常产生，发给由条目得出的会话 | 保留期内可以重新取得 |
 | 异常 | 每次核对都重新得出，不属于账 | 从发现到情况消失或说明原因 |
 | 规则文件 | 由 skill 提供，对账照着它核对流程 | 随 skill 更新，改动后自动生效 |
+| 遥测 | 由 Claude Code 在后台发出，按会话标识归到会话名下；不属于账，不参与推导、通知和对账 | 原始遥测满保留期删除，每个会话每天的汇总长期保留；服务停着期间的丢失，不补收 |
 
 账保存会话登记的事实；外部情况保存服务自己看到的事实。两者分开存放，对账才有东西可以比对。会话填写的内容可能有错，所以能从 git 和账上得出的都由服务自己得出，只能由会话填写的尽量有另一个来源可以核对，没有的标明是哪个会话写的。异常不是事实，所以不记入账，只有说明原因时，原因作为决策记入账。
 
@@ -68,6 +70,7 @@ block-beta
 | 会话会漏做、做错或停住 | 定时把外部情况、账和规则文件相互比对，提出异常 | [reconcile](modules/design-reconcile.md) |
 | 会话停下来等别人或等条件时，账上只看到一段空白 | 会话登记等待记录，服务在条目开工、上车和结束时结束不再成立的，对账核对它是否还成立、开得是否太久 | [ledger](modules/design-ledger.md#等待记录)、[reconcile](modules/design-reconcile.md#等待记录) |
 | 流程改变时不改服务 | 流程的预期写在规则文件里，服务不认识流程 | [skill](modules/design-skill.md)、[reconcile](modules/design-reconcile.md) |
+| 账上看不到会话内部的经过，而遥测的量比账大得多 | 服务接收会话的遥测，存进同一个数据库（[ADR-telemetry-in-service](../adr/adr-telemetry-in-service.md)）；处理函数只放进队列，一个写者分批写入，不挡住记账 | [telemetry](modules/design-telemetry.md) |
 | 读不到外部系统时，看起来像一切正常 | 读不到本身就是一条异常，期间暂停依赖它的核对和计时 | 失败与降级 |
 
 ## 模块依赖图
@@ -79,6 +82,8 @@ graph TD
     reconcile --> notify["notify"]
     notify --> ledger["ledger"]
     ledger --> session["session"]
+    dashboard --> telemetry["telemetry"]
+    telemetry --> session
     session --> external["external"]
     host --> speed["speed 的模块"]
     external --> remote["GitHub 和 git 仓库"]
@@ -88,6 +93,8 @@ graph TD
 
 箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一访问 GitHub 和 git 的模块（REQ-operations-005）。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
 
+`telemetry` 不在这条链上：它只调用 `session`，只被 `dashboard` 调用，与 `ledger`、`notify` 和 `reconcile` 互不调用。`host` 按依赖把它排在 `session` 之后启动，这只是启动的次序，不是调用。
+
 上层需要下层的数据时直接调用；下层发生的变化由上层自己来取，下层不调用上层。
 
 ## 逻辑部署架构
@@ -96,6 +103,7 @@ graph TD
 graph TD
     subgraph machine["开发机"]
         sessions["Claude Code 会话"] -->|MCP| service["devflow 服务"]
+        sessions -->|OTLP，遥测| service
         browser["浏览器"] -->|HTTP，只读| service
         cli["devflow 命令行"] -->|HTTP，登记项目| service
         service --> data[("数据目录：数据库、日志")]
@@ -130,6 +138,9 @@ graph TD
 | `external` | 立即观察 | `reconcile` | 不等下一轮，马上重新读取一个项目 |
 | `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目 |
 | `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻 |
+| `session` | 由标识查会话 | `telemetry` | 标识属于哪个会话，已被接替的标识也算 |
+| `telemetry` | 最近收到遥测的时刻 | `dashboard` | 每个会话最近一次收到并写入的遥测是什么时候到达的 |
+| `telemetry` | 接收地址 | `host` | 挂在 `otel` 端点上的处理函数 |
 | `ledger` | 查询账 | `notify`、`reconcile`、`dashboard` | 条目和推导出来的当前状态、事件和它们的自报内容、改动规模、依赖是否满足、待定事项、决策、等待记录、统计信息，以及本机有没有进行中的工作 |
 | `ledger` | 账的变化 | `notify`、`reconcile` | 登记和更正的事件、得出的改动规模、依赖变为满足或不满足、任务的单元全部结束、待定事项有结果，按次序读取 |
 | `ledger` | 提交属于哪个单元 | `notify`、`reconcile` | 由登记过的合并段和落地提交得出 |
@@ -188,6 +199,9 @@ flowchart LR
     notifications --> list["会话用 notify.list 查询"]
     ledger --> page["Dashboard"]
     anomalies --> page
+    otlp["Claude Code 发出遥测"] --> queue["telemetry 的队列"]
+    queue -->|写者分批| tstore["原始遥测和汇总"]
+    tstore -->|最近收到的时刻| page
 ```
 
 通知有三个来源：
@@ -200,6 +214,8 @@ flowchart LR
 
 异常有两种触发方式：每个核对周期核对全部项目；账的变化里出现任务完成时，立即核对这个任务和它的单元。立即核对之前先重新观察一次外部系统，因为清理和关闭 issue 刚刚发生。
 
+遥测走另一条路：Claude Code 每隔几秒把一批指标和事件发到 `otel` 端点，`telemetry` 认出会话、筛掉不保存的内容之后放进内存里的队列，由它的写者分批写入。遥测不产生变化记录，不进入通知和对账，Dashboard 只用它判断会话有没有收到遥测。
+
 ## 跨切面设计
 
 ### 调用者和项目
@@ -211,6 +227,8 @@ flowchart LR
 | `Devflow-Session` | 会话标识 | 工具一律拒绝（REQ-session-003） |
 
 标识必须由请求头带：每次调用都要用到它，而会话压缩上下文之后可能忘记，子 agent 也不知道。会话所在的目录和项目只在登记名字时用一次，由会话作为参数传给 `session.register`，服务把它们与仓库的 `origin` 和以前的登记互相核对，对不上就拒绝，通过之后记在会话上。
+
+遥测不经过 MCP，不带这个请求头。启动脚本把同一个标识写进遥测的资源属性 `devflow.session`，`telemetry` 由它找到会话，见 [telemetry](modules/design-telemetry.md#会话标识)。
 
 哪些值按缺少处理见 [session](modules/design-session.md#请求头)。speed 的 MCP 模块把工具调用转成同一进程内的 HTTP 请求，请求头原样保留，所以 `session` 只在一处读取请求头。子 agent 的请求头与主会话相同，调用自然算在会话名下（REQ-session-013）。
 
@@ -253,6 +271,7 @@ flowchart LR
 - `Host` 请求头是别的域名的请求一律拒绝，恶意网页不能把自己的域名解析到服务的地址来访问它，见 [host](modules/design-host.md#监听与时限)。改变状态的工具都要求 `Devflow-Session`，网页的跨站请求带不上它。登记项目的接口由命令行调用，不要求会话标识，所以另外拒绝带 `Origin` 请求头的请求。
 - 读取 GitHub 使用 REST API（[REF-github-rest](../references.md)）和本机 GitHub CLI 的登录（[REF-github-cli](../references.md)）。凭据只在内存里，不写进数据库、配置和日志。
 - Dashboard 的路由只接受读取请求。
+- 接收遥测的地址同样没有认证，只保存带已知会话标识的记录，不认识的丢弃。监听地址不是本机回环时，会话标识随遥测和 MCP 请求一样在网络上明文传输。遥测里的提示词、回复、工具的参数和输出、费用、skill 名，以及账号和机器的信息都不保存，见 [telemetry](modules/design-telemetry.md#保存的内容)。
 - issue、评论和提交说明来自外部，通知和 Dashboard 只把它们当作文字展示。
 
 ### 数据一致性与事务边界
@@ -266,6 +285,7 @@ flowchart LR
 3. 处理一条变化得到的结果和前移的处理位置。崩溃之后，这条变化要么已经处理，要么重新处理，不会产生两份结果（REQ-notice-028）。任务完成引起的立即核对例外：它的位置只放在内存里，中途停止的不重做，由定时核对按宽限时间提出，见 [reconcile](modules/design-reconcile.md#并发与事务边界)。
 4. 新异常标为已通知和它的通知。
 5. 说明原因得到的决策和异常的去除。
+6. 一批原始遥测和由它更新的汇总。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表。
 
 访问 GitHub 和执行 git 命令都不得在事务里进行，否则会挡住其他写入。需要外部情况才能登记的，先查清，再开事务，在事务里重新检查账上的条件。
 
@@ -276,7 +296,8 @@ flowchart LR
 ### 并发模型
 
 - 工具调用并发处理。写事务由 SQLite 逐个执行，开始时就取得写锁，所以先检查后写入之间不会插入别的写入。
-- 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记和改动规模的计算、`notify` 的变化处理、`reconcile` 的核对。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
+- 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记和改动规模的计算、`notify` 的变化处理、`reconcile` 的核对、`telemetry` 的写入和清理。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
+- 接收遥测的处理函数并发执行，不写数据库，只把记录放进 `telemetry` 的队列。
 - `notify` 按次序处理变化，前一条提交之后才处理后一条，所以通知编号的次序就是处理的次序（REQ-notice-024）。账的变化和外部变化各有自己的次序，两者之间按发生时间先后处理。
 - 工具都在有限的时间内应答。要等外部系统的调用，在会话断开连接或者服务开始停止时立即结束等待。
 
@@ -297,6 +318,7 @@ flowchart LR
 | 落地 | 对全部登记过上车、之后没有下车和落地的合并段重新判断，不依赖停机期间的变化 |
 | 通知 | 从处理位置继续；没收到的由会话下一次查询取得 |
 | 对账 | 发现时间、已通知和已说明的记录保留；停机的时段不计时 |
+| 遥测 | 停机期间会话发出的遥测丢失，不补收；恢复之后照常接收，按会话标识归到原来的会话 |
 
 启动时先检查数据库，执行迁移，再启动各模块，最后打开监听。监听不等第一次观察完成，GitHub 读不到不影响启动。每个来源在启动之后第一次读成功之前，依赖它的核对暂不进行。
 
@@ -308,7 +330,7 @@ flowchart LR
 
 ### 可观测性
 
-- 日志写进数据目录，记录每次工具调用的会话、项目、工具名和错误码，由 `session` 写；还记录每轮观察和核对的用时，以及读外部系统的失败，由各模块写。会话标识和凭据不写进日志。
+- 日志写进数据目录，记录每次工具调用的会话、项目、工具名和错误码，由 `session` 写；还记录每轮观察和核对的用时，读外部系统的失败，以及遥测每批写入的用时和丢弃的条数，由各模块写。会话标识、凭据和遥测的内容不写进日志。
 - speed 的探针报告进程和数据库能否提供服务。读不到 GitHub 不影响探针，它由异常表示。
 - 工作的进展和异常在 Dashboard 上看，不另外提供指标接口。
 
@@ -317,11 +339,13 @@ flowchart LR
 - 会话登记之后 1 秒之内，接收者查询就能得到由它产生的通知。空闲的会话每 10 分钟查询一次，所以通知在大约 10 分钟之内到达。
 - 外部变化在一个观察间隔加一次读取的时间之内发现。
 - 查询工具和 Dashboard 的数据接口在 1 万个条目、10 万个事件的账上，P95 不超过 200 毫秒。
+- 遥测在接收时，会话登记的写入延迟 P99 比没有遥测时增加不超过 100 毫秒；正常情况下单次登记不超过 250 毫秒。
+- 遥测按几个项目、每个项目一个 architect 一个 engineer 加上它们派出的 agent 估计，平时每天 1 万到 3 万条、5 到 20 MB，忙的时候 5 万到 10 万条、30 到 60 MB；原始遥测保留 90 天时，数据库大约 0.5 到 2 GB。
 - 读取 GitHub 使用条件请求，没有变化的内容不消耗配额。剩余配额不足时拉长间隔，不影响其他程序使用同一个账号。
 
 ## 架构不变量
 
-1. 依赖只从上往下：`host`、`dashboard`、`reconcile`、`notify`、`ledger`、`session`、`external`。下层不调用上层。
+1. 依赖只从上往下：`host`、`dashboard`、`reconcile`、`notify`、`ledger`、`session`、`external`。`telemetry` 在 `dashboard` 之下、`session` 之上，只调用 `session`，只被 `dashboard` 调用。下层不调用上层。
 2. 服务对 GitHub 只读。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 访问 GitHub 和 git。
 4. 一张表只有一个模块写入。
@@ -331,6 +355,7 @@ flowchart LR
 8. 会话在账和通知里存编号，名字只存一份。
 9. 变化记录和处理结果同事务提交，事务里不访问外部系统。
 10. 数据库只由持有单例锁的进程打开。
+11. 接收遥测的处理函数不写数据库；遥测只由 `telemetry` 的一个写者分批写入。
 
 ## 实现状态
 
@@ -341,6 +366,7 @@ flowchart LR
 | [reconcile](modules/design-reconcile.md) | 部分实现 |
 | [notify](modules/design-notify.md) | 已实现 |
 | [ledger](modules/design-ledger.md) | 部分实现 |
+| [telemetry](modules/design-telemetry.md) | 未实现 |
 | [session](modules/design-session.md) | 已实现 |
 | [external](modules/design-external.md) | 部分实现 |
 | [skill](modules/design-skill.md) | 部分实现 |
