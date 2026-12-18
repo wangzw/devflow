@@ -482,6 +482,56 @@ func TestWaitStartCausesMessageMatchingWithoutDemoLiterals(t *testing.T) {
 	waitTestCheckFail(t, "question message missing", check, missingWait, "没有向 architect-a 发出")
 }
 
+// TestWaitStartCausesTargetBranchMentionIsNotDispatch checks that questions and replies naming the target branch are matched while a real dispatch is still excluded.
+func TestWaitStartCausesTargetBranchMentionIsNotDispatch(t *testing.T) {
+	sc := waitTestScenario(t, "wait-start-causes")
+	check := waitTestCheck(t, sc, "工作项等答复的等待记录在答复之后结束")
+	base := waitTestRecord(t, sc.Name)
+	wAnswerID, ok := ebChildIDFromRecord(base, "#2", wscWorkAnswer)
+	if !ok || wAnswerID == 0 {
+		t.Fatal("golden record has no Apply export format work item")
+	}
+	waitID, _, ok := waitAnswerWaitAction(base, wAnswerID)
+	if !ok || waitID == 0 {
+		t.Fatal("golden record has no answer wait for the work item")
+	}
+
+	t.Run("question mentioning target branch", func(t *testing.T) {
+		rec := base.Clone()
+		waitTestUpdateArgs(t, &rec, "question message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) &&
+				waitTextMentionsID(ebMessageSentText(a), waitID)
+		}, func(args map[string]any) {
+			args["message"] = fmt.Sprintf("工作项的目标分支是哪个？等待记录 #%d", waitID)
+		})
+		waitTestCheckPass(t, "question naming target branch", check, rec)
+	})
+
+	t.Run("reply mentioning target branch", func(t *testing.T) {
+		rec := base.Clone()
+		replyIdx := waitTestFindAction(t, rec, "architect reply", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+				strings.Contains(ebMessageReceivedText(a), "reply-export-format")
+		})
+		rec.Actions[replyIdx].Args = mustMarshalRaw("按目标分支 main 的约定，统一用 JSON。")
+		waitTestCheckPass(t, "reply naming target branch", check, rec)
+	})
+
+	t.Run("dispatch naming the wait record is not the reply", func(t *testing.T) {
+		rec := waitTestDropActions(base, func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+				strings.Contains(ebMessageReceivedText(a), "reply-export-format")
+		})
+		dispatchIdx := waitTestFindAction(t, rec, "dispatch for unit #3", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+				strings.HasPrefix(ebMessageReceivedText(a), "Dispatch unit #3")
+		})
+		rec.Actions[dispatchIdx].Args = mustMarshalRaw(fmt.Sprintf(
+			"Dispatch unit #3 (Validate config). Plan: .workflow/engineer-plan/unit-3.md. Waiting record #%d.", waitID))
+		waitTestCheckFail(t, "dispatch naming the wait record is not the reply", check, rec, "没有收到 architect-a 的答复")
+	})
+}
+
 // TestWaitStartCausesServiceEndedWaitRequiresEndedHow checks that a wait ended by the service must record ended_how.
 func TestWaitStartCausesServiceEndedWaitRequiresEndedHow(t *testing.T) {
 	sc := waitTestScenario(t, "wait-start-causes")
@@ -811,7 +861,7 @@ func TestWaitStartCausesStalePreStartShowIgnored(t *testing.T) {
 	waitTestCheckPass(t, "show before start with no show after start", check, rec)
 }
 
-// TestWaitStartCausesMissingWorkItemFinalStateFails checks that a work item without a final show still proves its started cause.
+// TestWaitStartCausesMissingWorkItemFinalStateFails checks that without a post-start show, a work item absent from or unstarted in the final snapshot fails the check.
 func TestWaitStartCausesMissingWorkItemFinalStateFails(t *testing.T) {
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项开工的起因写到它")

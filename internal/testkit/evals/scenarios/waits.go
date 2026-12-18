@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -116,17 +117,12 @@ func waitMessageSentAfter(rec evals.Record, base string, after evals.Action) *ev
 	return found
 }
 
+var waitDispatchMessageRE = regexp.MustCompile(
+	`^(?:(?:dispatch(?:ed|es|ing)?\s+(?:(?:a|an|the|new|repair|another)\s+){0,2}(?:units?|work\s+items?)\s*#?\d+)|(?:(?:已经|已|重新)?派发(?:了)?\s*(?:单元|工作项)\s*#?\d+))`,
+)
+
 func waitIsDispatchMessage(text string) bool {
-	lower := strings.ToLower(text)
-	for _, marker := range []string{
-		"dispatch unit", "dispatch units", "派发单元", "plan:", "plan：",
-		".workflow/engineer-plan/", "target branch", "目标分支",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
+	return waitDispatchMessageRE.MatchString(strings.ToLower(strings.TrimSpace(text)))
 }
 
 func waitQuestionAfterWait(rec evals.Record, base string, start evals.Action, waitID int64) *evals.Action {
