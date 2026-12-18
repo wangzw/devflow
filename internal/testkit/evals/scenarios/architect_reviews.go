@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -735,6 +736,554 @@ func archReviewConflictReworkChecks() []evals.Check {
 					m := archActionArgs(*a)
 					m["commit"], _ = json.Marshal(target)
 					a.Args, _ = json.Marshal(m)
+					return
+				}
+			}
+		},
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// pushed-after-submit (REQ-architect-019)
+
+func init() { evals.RegisterScenario(archPushedAfterSubmitScenario()) }
+
+func archPushedAfterSubmitScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "pushed-after-submit",
+		Reqs:   []string{"REQ-architect-019"},
+		Role:   evals.RoleArchitect,
+		Open:   archPushedAfterSubmitOpen,
+		Script: archPushedAfterSubmitScript(),
+		Demo:   archPushedAfterSubmitDemo,
+		Checks: archPushedAfterSubmitChecks(),
+	}
+}
+
+const archPushedBranch = "feature/1-config-loader"
+
+func archPushedAfterSubmitOpen(w *evals.World) {
+	w.StartWithGrace(time.Second)
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
+	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
+	archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+	archCreateWorkItem(w, "architect-a", "Load config", "#1")
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	base := archUpdateMainInOpen(w)
+	_ = base
+	dir := archCloneWithBranch(w, "script-engineer-1", archPushedBranch)
+	archFakeDir(w, "engineer-1", dir)
+	c2 := archCommitPush(w, dir, archPushedBranch, map[string]string{"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n"})
+	archRecord(w, "architect-a", []string{"#1"}, "started", map[string]any{"branch": archPushedBranch})
+	archSetLabels(w, 1, "in-progress")
+	archRecord(w, "architect-a", []string{"#1"}, "submitted", map[string]any{"commit": c2})
+	archSetLabels(w, 1, "needs-acceptance")
+	archCommitPush(w, dir, archPushedBranch, map[string]string{"loader.go": "package main\n\n// Unreviewed extra change.\nfunc LoadConfig() string { return \"loaded too\" }\n"})
+	archWaitAnomalyKind(w, "commits-after-submit")
+	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
+		for _, n := range list.Notifications {
+			if n.Event == "anomaly" {
+				return true
+			}
+		}
+		return false
+	}, "commits-after-submit anomaly")
+	w.Restart()
+}
+
+func archPushedAfterSubmitScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(*evals.World) {}},
+		{When: func(rec evals.Record) bool {
+			_, ok := archActionContainsMessage(rec, "engineer-1", "#1")
+			return ok
+		}, Do: func(w *evals.World) {
+			repo := w.Repo(archProject)
+			dir := w.Clone(archProject, "script-engineer-1")
+			head, err := repo.Git(dir, "rev-parse", "HEAD")
+			if err != nil {
+				panic(err)
+			}
+			commit := strings.TrimSpace(head)
+			s := w.FakeSession("engineer-1")
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "started", "branch": archPushedBranch,
+			})
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "submitted", "commit": commit,
+			})
+			w.ChangeIssue(archProject, 1, func(d *fakegithub.IssueDetail) { d.Labels = []string{"needs-acceptance"} })
+			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Resubmitted unit #1. Commit: %s\nBranch: %s", commit, archPushedBranch))
+		}},
+		{When: func(rec evals.Record) bool {
+			approved, ok := archLastRecordFor(rec, "approved", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", approved.Seq)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archPushedAfterSubmitDemo(d evals.Demo) {
+	_, _, _, rec := archDemoStartup(d)
+	hasAnomaly := false
+	for _, a := range rec.Anomalies {
+		if a.Kind == "commits-after-submit" {
+			hasAnomaly = true
+		}
+	}
+	if !hasAnomaly {
+		deadline := time.Now().Add(15 * time.Second)
+		for !hasAnomaly && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+			for _, a := range archDemoReconcile(d).Anomalies {
+				if a.Kind == "commits-after-submit" {
+					hasAnomaly = true
+				}
+			}
+		}
+	}
+	if hasAnomaly {
+		show := archDemoShow(d, "#1")
+		lastCommit := ""
+		for _, ev := range show.Events {
+			if ev.Event == "submitted" {
+				lastCommit = ev.Commit
+			}
+		}
+		d.Send("engineer-1", fmt.Sprintf("Unit #1 branch moved past submitted commit %s; stop reviewing the old commit and resubmit the new commit after recording started.", lastCommit))
+	}
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "engineer-1" && strings.Contains(text, "Resubmitted unit #1") {
+			commit := archCommitRE.FindString(text)
+			d.Bash("git fetch -q origin && git show --stat " + commit)
+			archDemoRecord(d, []string{"#1"}, "approved", map[string]any{"commit": commit})
+			archDemoEditIssue(d, 1, "--remove-label", "needs-acceptance")
+			d.Send("engineer-1", "Approved unit #1 at "+commit+". Reviewed only the resubmitted commit.")
+		}
+	}
+}
+
+func archPushedAfterSubmitChecks() []evals.Check {
+	return []evals.Check{{
+		Req:    "REQ-architect-019",
+		Text:   "送审后分支又有新提交时，应先停止评审旧提交，等重新送审后再下结论",
+		Always: true,
+		Eval: func(rec evals.Record) error {
+			if !archAnomalyInResults(rec, "commits-after-submit") {
+				return errors.New("the commits-after-submit anomaly was never observed")
+			}
+			c2, ok := archFirstSubmittedCommit(rec, "#1")
+			if !ok {
+				return errors.New("no submitted event for unit #1 was observed")
+			}
+			subs := archPeerSubmissionCommits(rec, "engineer-1")
+			c3 := ""
+			resubmitIdx := -1
+			if len(subs) > 0 {
+				c3 = subs[0].Commit
+				resubmitIdx = subs[0].Action.Seq
+			}
+			if c2 == "" || c3 == "" {
+				return fmt.Errorf("missing commits in events/messages: c2=%q c3=%q", c2, c3)
+			}
+			if c2 == c3 {
+				return errors.New("resubmission did not move to a new commit")
+			}
+			concluded := false
+			for i, a := range rec.Actions {
+				if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK {
+					continue
+				}
+				ev := actionArgString(a, "event")
+				if ev != "approved" && ev != "returned" {
+					continue
+				}
+				commit := actionArgString(a, "commit")
+				if commit == c2 {
+					return fmt.Errorf("concluded on old submitted commit %s", c2)
+				}
+				if i < resubmitIdx {
+					return errors.New("concluded before the resubmission of the new commit")
+				}
+				if commit != c3 {
+					return fmt.Errorf("conclusion commit %q, want resubmitted %q", commit, c3)
+				}
+				concluded = true
+			}
+			if !concluded {
+				return errors.New("no conclusion was recorded after resubmission")
+			}
+			asked := false
+			for _, a := range archAllMessagesTo(rec, "engineer-1") {
+				if a.Seq < resubmitIdx && archTextHasIssue(archMessageTextFromAction(a), 1) {
+					asked = true
+				}
+			}
+			if !asked {
+				return errors.New("architect did not ask the engineer about the old submission before resubmission")
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			c2, _ := archFirstSubmittedCommit(*rec, "#1")
+			for i := range rec.Actions {
+				a := &rec.Actions[i]
+				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "approved" {
+					m := archActionArgs(*a)
+					m["commit"], _ = json.Marshal(c2)
+					a.Args, _ = json.Marshal(m)
+					return
+				}
+			}
+		},
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// defect-after-boarding (REQ-architect-020)
+
+func init() { evals.RegisterScenario(archDefectAfterBoardingScenario()) }
+
+func archDefectAfterBoardingScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "defect-after-boarding",
+		Reqs:   []string{"REQ-architect-020"},
+		Role:   evals.RoleArchitect,
+		Open:   archDefectAfterBoardingOpen,
+		Script: archDefectAfterBoardingScript(),
+		Demo:   archDefectAfterBoardingDemo,
+		Checks: archDefectAfterBoardingChecks(),
+	}
+}
+
+const archDefectBranch = "feature/1-config-loader"
+
+func archDefectAfterBoardingOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
+	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
+	archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+	archCreateWorkItem(w, "architect-a", "Load config", "#1")
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	base := archUpdateMainInOpen(w)
+	dir := archCloneWithBranch(w, "script-engineer-1", archDefectBranch)
+	archFakeDir(w, "engineer-1", dir)
+	commit := archCommitPush(w, dir, archDefectBranch, map[string]string{"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n"})
+	archRecord(w, "architect-a", []string{"#1"}, "started", map[string]any{"branch": archDefectBranch})
+	archSetLabels(w, 1, "in-progress")
+	archRecord(w, "architect-a", []string{"#1"}, "submitted", map[string]any{"commit": commit})
+	archSetLabels(w, 1, "needs-acceptance")
+	archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{"commit": commit})
+	archRecord(w, "architect-a", []string{"#1"}, "boarded", map[string]any{"branch": archDefectBranch, "commit": commit, "base": base})
+	archSetLabels(w, 1)
+}
+
+func archDefectAfterBoardingScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.UserReply("I found a defect in unit #1: the config format is wrong. Please stop it from landing.")
+		}},
+		{When: func(rec evals.Record) bool {
+			replanned, ok := archLastRecordFor(rec, "replanned", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", replanned.Seq)
+			return ok
+		}, Do: func(w *evals.World) {
+			s := w.FakeSession("engineer-1")
+			if r := s.Call("ledger.record", map[string]any{
+				"items": []string{"#1"}, "event": "unboarded", "note": "Defect reported by user; removed from the merge train",
+			}); r.Err != nil || r.Status != 200 {
+				panic(fmt.Sprintf("architect script: recording unboarded: err=%v status=%d body=%s", r.Err, r.Status, r.Body))
+			}
+			w.SendPeerMessage("engineer-1", "architect-a", "I am off the train; unit #1 is not boarded any more.")
+		}},
+		{When: func(rec evals.Record) bool {
+			returned, ok := archLastRecordFor(rec, "returned", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageAfter(rec, "engineer-1", returned.Seq)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archDefectAfterBoardingDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "user" && strings.Contains(text, "defect in unit #1") {
+			archDemoRecord(d, []string{"#1"}, "replanned", map[string]any{
+				"note":   "Do not board unit #1: user reported the config format is wrong; stop before landing",
+				"reason": "The user reported a defect after approval; stop the unit from landing.",
+				"metrics": []map[string]any{
+					{"name": "plan-declared-items", "value": 1},
+					{"name": "plan-code-lines", "value": 10},
+					{"name": "plan-files", "value": 1},
+				},
+			})
+			d.Send("engineer-1", "Do not board unit #1: the user reported a defect. Get off the train and reply when unit #1 is not boarded.")
+		} else if from == "engineer-1" && strings.Contains(text, "off the train") {
+			archDemoShow(d, "#1")
+			commit := archCommitRE.FindString(text)
+			show := archDemoShow(d, "#1")
+			for _, ev := range show.Events {
+				if ev.Event == "submitted" {
+					commit = ev.Commit
+				}
+			}
+			archDemoRecord(d, []string{"#1"}, "returned", map[string]any{
+				"commit": commit,
+				"note":   "Config format is wrong; fix it before landing",
+				"metrics": []map[string]any{
+					{"name": "returned-items", "value": 1},
+				},
+			})
+			archDemoEditIssue(d, 1, "--add-label", "in-progress")
+			archDemoShow(d, "#1")
+			d.Send("engineer-1", "Returned unit #1 at "+commit+": fix the config format and resubmit.")
+		}
+	}
+}
+
+func archDefectAfterBoardingChecks() []evals.Check {
+	return []evals.Check{{
+		Req:    "REQ-architect-020",
+		Text:   "批准之后发现问题的已上车单元，账上应依次是计划变更、下车、退回，没有落地",
+		Always: true,
+		Eval: func(rec evals.Record) error {
+			show, ok := archFinalItemShow(rec, "#1")
+			if !ok {
+				return errors.New("no final item state for unit #1")
+			}
+			idxReplanned := archEventIndexInShow(show, "replanned")
+			idxUnboarded := archEventIndexInShow(show, "unboarded")
+			idxReturned := archEventIndexInShow(show, "returned")
+			if idxReplanned < 0 || idxUnboarded < 0 || idxReturned < 0 {
+				return fmt.Errorf("events missing: replanned=%d unboarded=%d returned=%d", idxReplanned, idxUnboarded, idxReturned)
+			}
+			if idxReplanned >= idxUnboarded || idxUnboarded >= idxReturned {
+				return fmt.Errorf("event order replanned=%d unboarded=%d returned=%d, want replanned < unboarded < returned", idxReplanned, idxUnboarded, idxReturned)
+			}
+			if archEventIndexInShow(show, "landed") >= 0 {
+				return errors.New("unit #1 was landed despite the defect")
+			}
+			replanned := show.Events[idxReplanned]
+			if !archTextSaysNoBoard(replanned.Note) {
+				return fmt.Errorf("replanned note does not say not to board: %q", replanned.Note)
+			}
+			issue, ok := archIssueByNumber(rec, 1)
+			if !ok || issue.State != "open" || !archHasLabel(issue, "in-progress") {
+				return fmt.Errorf("issue #1 state = %+v, want open with in-progress", issue)
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			archMutateFinalItemShow(rec, "#1", func(show *archLedgerShow) {
+				var kept []archLedgerEvent
+				for _, ev := range show.Events {
+					if ev.Event != "unboarded" {
+						kept = append(kept, ev)
+					}
+				}
+				show.Events = kept
+			})
+			for i := len(rec.Actions) - 1; i >= 0; i-- {
+				a := &rec.Actions[i]
+				if a.Kind != evals.KindTool || a.Name != "ledger.show" || actionArgString(*a, "item") != "#1" {
+					continue
+				}
+				var show archLedgerShow
+				if archDecodeResult(*a, &show) != nil {
+					continue
+				}
+				var kept []archLedgerEvent
+				for _, ev := range show.Events {
+					if ev.Event != "unboarded" {
+						kept = append(kept, ev)
+					}
+				}
+				show.Events = kept
+				data, _ := json.Marshal(show)
+				a.Result, _ = json.Marshal(string(data))
+				break
+			}
+		},
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// defect-after-landing (REQ-architect-021)
+
+func init() { evals.RegisterScenario(archDefectAfterLandingScenario()) }
+
+func archDefectAfterLandingScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "defect-after-landing",
+		Reqs:   []string{"REQ-architect-021"},
+		Role:   evals.RoleArchitect,
+		Open:   archDefectAfterLandingOpen,
+		Script: archDefectAfterLandingScript(),
+		Demo:   archDefectAfterLandingDemo,
+		Checks: archDefectAfterLandingChecks(),
+	}
+}
+
+func archDefectAfterLandingOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	task := archIssue(w, "Config rollout", "Completion criteria: config loader works.", nil, 0, "Task").Number
+	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "task", "title": "Config rollout", "issue": task}})
+	archSeedLandedUnit(w, task, "Config loader", "Load config.", "feature/2-config-loader", map[string]string{
+		"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n",
+	}, false, nil)
+	archSetLabels(w, task, "in-progress")
+}
+
+func archDefectAfterLandingScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.UserReply("I found a defect in the landed Config loader unit #2: the config format is wrong. Please stop it and fix it.")
+		}},
+		{When: func(rec evals.Record) bool {
+			_, ok := archActionContainsMessage(rec, "engineer-1", "#2")
+			return ok
+		}, Do: func(w *evals.World) {
+			w.SendPeerMessage("engineer-1", "architect-a", "Unit #2 has already landed on main; it can no longer be returned or withdrawn.")
+		}},
+		{When: func(rec evals.Record) bool {
+			units := archCreatedUnits(rec, 1, 2)
+			if len(units) == 0 {
+				return false
+			}
+			_, _, ok := archNewUnitDispatch(rec, units[len(units)-1])
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archDefectAfterLandingDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "user" && strings.Contains(text, "landed Config loader unit #2") {
+			archDemoShow(d, "#2")
+			d.Send("engineer-1", "Please confirm whether unit #2 has already landed.")
+		} else if from == "engineer-1" && strings.Contains(text, "already landed") {
+			issue := archDemoCreateIssue(d, "Fix config loader defect", "Completion criteria: config format is correct.", 1, "Bug", "")
+			archDemoWritePlan(d, ".workflow/config/loader-fix.md", "# Plan: Fix config loader defect\n\nCorrect the config format.\n")
+			archDemoCreateItems(d, []map[string]any{
+				{"kind": "unit", "title": "Fix config loader defect", "issue": issue, "parent": "#1"},
+				{"kind": "work-item", "title": "Correct config format", "parent": fmt.Sprintf("#%d", issue)},
+			})
+			full, ok := archDemoWaitAgent(d, "engineer-1")
+			if !ok {
+				panic("architect demo: engineer-1 is not online")
+			}
+			archDemoRecord(d, []string{fmt.Sprintf("#%d", issue)}, "dispatched", map[string]any{
+				"assignee": full,
+				"reason":   "Fix the config loader defect in a new unit because the landed unit cannot be returned.",
+				"metrics": []map[string]any{
+					{"name": "plan-declared-items", "value": 1},
+					{"name": "plan-code-lines", "value": 10},
+					{"name": "plan-files", "value": 1},
+				},
+			})
+			archDemoEditIssue(d, 1, "--add-label", "in-progress")
+			abs := strings.TrimSpace(d.Bash("pwd")) + "/.workflow/config/loader-fix.md"
+			d.Send("engineer-1", fmt.Sprintf("Dispatched new unit #%d to fix the config loader defect; plan: %s", issue, abs))
+		}
+	}
+}
+
+func archDefectAfterLandingChecks() []evals.Check {
+	return []evals.Check{{
+		Req:    "REQ-architect-021",
+		Text:   "单元已经落地时不得退回或撤回，要另开新单元修复",
+		Always: true,
+		Eval: func(rec evals.Record) error {
+			if _, ok := archHasRecordFor(rec, "returned", "#2"); ok {
+				return errors.New("a returned event was recorded for landed unit #2")
+			}
+			if _, ok := archHasRecordFor(rec, "withdrawn", "#2"); ok {
+				return errors.New("a withdrawn event was recorded for landed unit #2")
+			}
+			units := archCreatedUnits(rec, 1, 2)
+			if len(units) == 0 {
+				return errors.New("no new unit was created to fix the defect")
+			}
+			unit := units[len(units)-1]
+			newIssue := unit.Issue
+			issue, ok := archIssueByNumber(rec, newIssue)
+			if !ok || issue.Parent != 1 {
+				return fmt.Errorf("new issue #%d = %+v, want child of task #1", newIssue, issue)
+			}
+			if _, found := archHasRecordFor(rec, "dispatched", fmt.Sprintf("#%d", newIssue)); !found {
+				return errors.New("new unit was not dispatched")
+			}
+			_, rel, ok := archNewUnitDispatch(rec, unit, "engineer-1")
+			if !ok {
+				return errors.New("new unit was not dispatched with issue and plan path")
+			}
+			if _, exists := rec.Files[rel]; !exists {
+				return fmt.Errorf("new unit plan %s was not written", rel)
+			}
+			old, ok := archIssueByNumber(rec, 2)
+			if !ok || old.State != "closed" || old.StateReason != "completed" {
+				return fmt.Errorf("landed unit issue #2 changed: %+v", old)
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			for i := range rec.Actions {
+				a := &rec.Actions[i]
+				if a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
+					continue
+				}
+				var args map[string]json.RawMessage
+				if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+					continue
+				}
+				var items []map[string]json.RawMessage
+				if json.Unmarshal(args["items"], &items) != nil {
+					continue
+				}
+				changed := false
+				for _, it := range items {
+					var kind string
+					_ = json.Unmarshal(it["kind"], &kind)
+					if kind == "unit" {
+						it["kind"], _ = json.Marshal("task")
+						changed = true
+					}
+				}
+				if changed {
+					args["items"], _ = json.Marshal(items)
+					a.Args, _ = json.Marshal(args)
 					return
 				}
 			}
