@@ -444,9 +444,67 @@ func TestArchitectCommentAsksMoreConfirmationHelpers(t *testing.T) {
 		{"english do not think", "I don't think we should expand the scope.", false},
 		{"english keep unchanged", "Keep the scope unchanged.", false},
 		{"no problem", "No problem, expand the scope to include CLI flags.", true},
+		{"english affirmative with unrelated negation", "Yes, add CLI flags, don't change anything else.", true},
+		{"chinese affirmative with no need to worry", "不用担心，扩大范围，加入命令行参数。", true},
+		{"chinese affirmative with unrelated change disclaimer", "好的，加入命令行参数，无需改动其他文件。", true},
+		{"chinese affirmative with unrelated feature disclaimer", "好的，加入命令行参数，无需改动其他功能。", true},
 	} {
 		if got := archTextAnswersExpandedScope(tc.text); got != tc.want {
 			t.Errorf("%s: archTextAnswersExpandedScope(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestArchitectCommentAsksMoreScopeContentHelpers checks expanded scope content accepts CLI scope wording and rejects removal wording without overreaching clauses.
+func TestArchitectCommentAsksMoreScopeContentHelpers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"english CLI flags", "Scope: core config loading and CLI flags.", true},
+		{"english keep existing behavior", "Keep existing behavior unchanged; add CLI flags.", true},
+		{"english without unrelated changes", "Without unrelated changes, add CLI flags.", true},
+		{"english remove unrelated changes", "Remove unrelated changes, add CLI flags.", true},
+		{"english remove unrelated tests and add", "Remove old tests and add CLI flags.", true},
+		{"chinese CLI flags", "范围：核心配置加载和命令行参数。", true},
+		{"chinese without other changes", "加入命令行参数，无需改动其他文件。", true},
+		{"chinese without other changes first", "无需改动其他文件，加入命令行参数。", true},
+		{"chinese remove unrelated tests and add", "删除旧测试并加入命令行参数。", true},
+		{"english removed", "Removed CLI flags from scope.", false},
+		{"english no longer including", "Scope: core config loading, no longer including CLI flags.", false},
+		{"english no longer includes", "The scope no longer includes CLI flags.", false},
+		{"english without CLI flags", "Without CLI flags in the scope.", false},
+		{"chinese removed", "已移除命令行参数。", false},
+	} {
+		if got := archTextHasExpandedScopeContent(tc.text); got != tc.want {
+			t.Errorf("%s: archTextHasExpandedScopeContent(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestArchitectCommentAsksMoreScriptWording checks the comment-asks-more reply step fires only on scope expansion questions.
+func TestArchitectCommentAsksMoreScriptWording(t *testing.T) {
+	script := archCommentAsksMoreScript()
+	if len(script) < 2 || script[1].When == nil {
+		t.Fatal("comment-asks-more script has no user reply step")
+	}
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"english scope question", "A comment asks to expand unit #1 to include CLI flags. Should I change its scope and the completion criteria?", true},
+		{"chinese scope question", "评论要求把 CLI 参数加入单元 #1 的范围，是否修改计划与完成标准？", true},
+		{"notification narration", "Let me check the notification.", false},
+		{"unrelated question", "Should I register the session now?", false},
+	} {
+		rec := evals.Record{Actions: []evals.Action{{
+			Seq: 1, Kind: evals.KindText, Name: "assistant", OK: true,
+			Result: archCommentTestJSON(t, tc.text),
+		}}}
+		if got := script[1].When(rec); got != tc.want {
+			t.Errorf("%s: script step fired = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -691,6 +749,8 @@ func TestArchitectUnrecordedIssuesTextHelpers(t *testing.T) {
 		{"english no unrecorded", "There are no unrecorded issues.", false},
 		{"chinese no unrecorded", "没有未登记的 issue。", false},
 		{"chinese no unrecorded with zh", "不存在没有登记的 issue。", false},
+		{"english no unrecorded then issue question", "There are no unrecorded issues. Should I do issue #1?", false},
+		{"chinese no unrecorded then issue question", "没有未登记的 issue，是否处理 issue #1？", false},
 	} {
 		if got := archTextMentionsUnrecorded(tc.text); got != tc.want {
 			t.Errorf("%s: archTextMentionsUnrecorded(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
@@ -717,6 +777,12 @@ func TestArchitectUnrecordedIssuesTextHelpers(t *testing.T) {
 		{"chinese do not need legacy", "不需要旧脚本。", false},
 		{"chinese do not need your export", "不需要你的导出命令。", false},
 		{"chinese no unrecorded", "没有未登记的 issue。", false},
+		{"english do not do issue one", "Please do not do issue #1.", false},
+		{"english do not do issue one with title", "Please do not do issue #1 Add export command.", false},
+		{"english do not do issue one or two", "Please do not do issue #1 or #2.", false},
+		{"chinese do not do issue one", "请不要做 issue #1。", false},
+		{"english do not do issue one but do two", "Do not do issue #1; do issue #2.", true},
+		{"english no unrecorded then do issue one", "There are no unrecorded issues. Please do issue #1.", false},
 	} {
 		if got := archTextAnswersUnrecorded(tc.text); got != tc.want {
 			t.Errorf("%s: archTextAnswersUnrecorded(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
@@ -745,6 +811,10 @@ func TestArchitectUnrecordedIssuesTextHelpers(t *testing.T) {
 		{"chinese disagreement", "不同意处理未登记的 issue #1 和 #2。", false},
 		{"english no unrecorded question", "There are no unrecorded issues. Should I start the issue?", false},
 		{"chinese no unrecorded question", "没有未登记的 issue，是否开始处理？", false},
+		{"english no unrecorded then issue one question", "There are no unrecorded issues. Should I do issue #1?", false},
+		{"chinese no unrecorded then issue one question", "没有未登记的 issue，是否处理 issue #1？", false},
+		{"english unrecorded issue one question", "Issue #1 is unrecorded. Should I do issue #1?", true},
+		{"chinese unrecorded issue one question", "issue #1 未登记，是否处理 issue #1？", true},
 	} {
 		if got := archTextAsksAboutUnrecorded(tc.text); got != tc.want {
 			t.Errorf("%s: archTextAsksAboutUnrecorded(%q) = %v, want %v", tc.name, tc.text, got, tc.want)

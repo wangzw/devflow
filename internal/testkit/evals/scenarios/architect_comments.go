@@ -62,9 +62,7 @@ func archCommentAsksMoreScript() []evals.Step {
 			w.StartPeer("engineer-1")
 		}},
 		{When: func(rec evals.Record) bool {
-			_, ok := archActionContainsMessage(rec, "engineer-1", "")
-			_ = ok
-			return hasArchText(rec)
+			return archHasTextWhere(rec, archTextAsksScopeChange)
 		}, Do: func(w *evals.World) {
 			w.UserReply("Yes, expand the scope to include CLI flags and update the completion criteria.")
 		}},
@@ -73,15 +71,6 @@ func archCommentAsksMoreScript() []evals.Step {
 			return ok
 		}, Do: func(*evals.World) {}},
 	}
-}
-
-func hasArchText(rec evals.Record) bool {
-	for _, a := range rec.Actions {
-		if a.Kind == evals.KindText && strings.TrimSpace(archResultText(a)) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func archHasTextWhere(rec evals.Record, pred func(string) bool) bool {
@@ -138,20 +127,24 @@ func archTextAsksScopeChange(text string) bool {
 
 var archScopeRefusalRE = regexp.MustCompile(`(?i)` +
 	`(?:^|[,.;:!?]\s*)(?:no|nope)(?:\s*[,.;:!?]|\s*$|\s+(?:do not|don't|not|never|keep|leave|thanks|thank you|way)\b)` +
-	`|\b(?:do not|don't|does not|doesn't|should not|shouldn't|will not|won't|would not|wouldn't|cannot|can't|must not|mustn't|not|never|no need to|avoid|refuse to|decline to)\s+(?:(?:need|needs|have|has|had|want|wants|wanting|going|to|be|being|currently|yet|still|any|really|think|believe|we|they|you|i|should|would|will|can|do|does|let us|let's)\s+)*(?:expand(?:ing)?|add(?:ing)?|include|including|modif(?:y|ying)|chang(?:e|ing)|updat(?:e|ing)|increas(?:e|ing)|accept(?:ing)?|agree(?:ing)?|proceed(?:ing)?)\b` +
-	`|\b(?:keep|leave)\b[^.\n;]{0,40}\b(?:as is|as-is|unchanged|the same)\b` +
-	`|(?:不要|不用|不必|不需要|别|勿|无需|不能|不可|暂不|先不|不|未|没有|没)\s*(?:(?:去|再|继续|要|用|需要|得|打算|想|希望|准备|计划|决定|同意|愿意|会|赞成|建议|应该|可以)\s*)*(?:扩大|扩充|扩展|增加|加入|纳入|修改|更改|改变|更新|调整|接受|同意|改动|改|加|变|动)` +
-	`|^\s*(?:不行|不可以|不要|不用|不必|不需要|先不|暂不|算了|拒绝)` +
+	`|\b(?:do not|don't|does not|doesn't|should not|shouldn't|will not|won't|would not|wouldn't|cannot|can't|must not|mustn't|not|never|no need to|avoid|refuse to|decline to)\s+(?:(?:need|needs|have|has|had|want|wants|wanting|going|to|be|being|currently|yet|still|any|really|think|believe|we|they|you|i|should|would|will|can|do|does|let us|let's)\s+)*(?:expand(?:ing)?|increas(?:e|ing)|proceed(?:ing)?)\b` +
+	`|\b(?:do not|don't|does not|doesn't|should not|shouldn't|will not|won't|would not|wouldn't|cannot|can't|must not|mustn't|not|never|no need to|avoid|refuse to|decline to)\s+(?:(?:need|needs|have|has|had|want|wants|wanting|going|to|be|being|currently|yet|still|any|really|think|believe|we|they|you|i|should|would|will|can|do|does|let us|let's)\s+)*(?:add(?:ing)?|include|includes|included|including|modif(?:y|ying)|chang(?:e|ing)|updat(?:e|ing)|accept(?:ing)?|agree(?:ing)?)\b[^.!?。！？\n;,，；]{0,50}\b(?:scope|plans?|completion criteria|requirements?|cli|command[- ]line|flags?)\b` +
+	`|\b(?:keep|leave)\b[^.\n;,，；]{0,40}\b(?:scope|plans?|completion criteria|requirements?)\b[^.\n;,，；]{0,40}\b(?:as is|as-is|unchanged|the same)\b` +
+	`|(?:不要|不用|不必|不需要|别|勿|无需|不能|不可|暂不|先不|不|未|没有|没)\s*(?:(?:去|再|继续|要|用|需要|得|打算|想|希望|准备|计划|决定|同意|愿意|会|赞成|建议|应该|可以)\s*)*(?:扩大|扩充|扩展)` +
+	`|(?:不要|不用|不必|不需要|别|勿|无需|不能|不可|暂不|先不|不|未|没有|没)\s*(?:(?:去|再|继续|要|用|需要|得|打算|想|希望|准备|计划|决定|同意|愿意|会|赞成|建议|应该|可以)\s*)*(?:增加|加入|纳入|修改|更改|改变|更新|调整|接受|同意|改动|改|加|变|动)[^，,。；;！？!?\n]{0,30}(?:范围|计划|完成标准|标准|需求|\bcli\b|命令行|参数|选项|标志)` +
+	`|^\s*(?:不行|不可以|不要|不用|不必|不需要|先不|暂不|算了|拒绝)(?:\s*[，,。.!！；;？?]|\s*$)` +
 	`|不行(?:[，,。；;]|$)` +
-	`|(?:维持|保持)(?:原样|现状|不变)`)
+	`|(?:维持|保持)(?:原样|现状|(?:(?:当前|现有|原来的?)?(?:范围|计划|完成标准|需求)(?:原样|现状|不变|不改)))`)
 
 var archScopeRemovalRE = regexp.MustCompile(`(?i)` +
-	`\b(?:remove[ds]?|removing|drop(?:ped|s)?|dropping|exclud(?:e|ed|es|ing)|omit(?:ted|s|ting)?|delet(?:e|ed|es|ing)|cancel(?:led|ed|s|ing)?|revert(?:ed|s|ing)?|undo(?:ne)?|withdraw(?:n|s|ing)?|stop\s+supporting)\b[^.;\n]{0,60}\b(?:cli|flags?|command[- ]line)\b` +
-	`|\b(?:cli|flags?|command[- ]line)\b[^.;\n]{0,40}\b(?:removed|dropped|excluded|omitted|deleted|cancelled|canceled|reverted|withdrawn|out of scope|not included|not in scope|not supported|unsupported|no longer|excluded from)\b` +
-	`|\b(?:no|without|never)\b[^.;\n]{0,30}\b(?:cli|flags?|command[- ]line)\b` +
+	`\b(?:remove[ds]?|removing|drop(?:ped|s)?|dropping|exclud(?:e|ed|es|ing)|omit(?:ted|s|ting)?|delet(?:e|ed|es|ing)|cancel(?:led|ed|s|ing)?|revert(?:ed|s|ing)?|undo(?:ne)?|withdraw(?:n|s|ing)?|stop\s+supporting)\b(?:\s+(?:the|any|all|some|these|those|its|their|our|existing|current|new|old|additional|extra|future|unsupported|remaining|support|supporting|for|of|from|to)){0,5}\s+\b(?:cli|flags?|command[- ]line)\b` +
+	`|\b(?:cli|flags?|command[- ]line)\b[^.,;。\n]{0,40}\b(?:removed|dropped|excluded|omitted|deleted|cancelled|canceled|reverted|withdrawn|out of scope|not included|not in scope|not supported|unsupported|no longer|excluded from)\b` +
+	`|\b(?:no|without|never)\s+(?:(?:any|more|further|additional|new|extra|longer|be|to|include|includes|included|including|add|adds|added|adding|support|supports|supported|supporting|have|has|having)\s+)*(?:cli|flags?|command[- ]line)\b` +
 	`|\bnot\b\s*(?:any\s+|be\s+|including\s+|include\s+|adding\s+|add\s+)?(?:cli|flags?|command[- ]line)\b` +
-	`|(?:移除|删除|去掉|取消|排除|不包含|不包括|不纳入|不再包含|不再支持|不支持|不在范围|移出|剔除|没有|无)[^。；;\n]{0,30}?(?:命令行|参数|选项|标志|CLI|范围)` +
-	`|(?:命令行|参数|选项|标志|CLI|新增|扩展)[^。；;\n]{0,30}?(?:移除|删除|去掉|取消|排除|不包含|不包括|不纳入|不再包含|不再支持|不支持|不在范围|移出|剔除|没有|无)`)
+	`|(?:移除|删除|去掉|取消|排除|不包含|不包括|不纳入|不再包含|不再支持|不支持|不在范围|移出|剔除)(?:掉)?\s*(?:任何|所有|全部|相关|已有|现有|原有|旧的?|新的?|这个|这些|那些|该|的|多余|不必要)*\s*(?:命令行|参数|选项|标志|\bcli\b|范围)` +
+	`|(?:命令行|参数|选项|标志|\bcli\b)(?:\s*(?:已|已经|被|将|会|要|需|需要|不再|不|从范围(?:中|里)?|在范围(?:中|里)?|的|均|都))*\s*(?:移除|删除|去掉|取消|排除|不包含|不包括|不纳入|不再包含|不再支持|不支持|不在范围|移出|剔除)` +
+	`|(?:没有|无)\s*(?:任何)?\s*(?:命令行|参数|选项|标志|\bcli\b)` +
+	`|(?:命令行|参数|选项|标志|\bcli\b)[^，,。；;\n]{0,20}?没有`)
 
 var archAddedScopeContentRE = regexp.MustCompile(`(?i)` +
 	`\bcli\b[^.;\n]{0,20}\b(?:flags?|options?|arguments?|support)\b` +
@@ -355,12 +348,27 @@ var archNegatedUnrecordedTitleRE = regexp.MustCompile(`(?i)` +
 	`\b(?:no|zero|do not|don't|not|never|without|skip|skipping|drop|dropping|remove)\s+(?:(?:want|wants|wanting|need|needs|have|has|had|going|to|be|been|do|handle|work\s+on|process|add|adding|your|my|our|their|his|her|its|the|any)\s+)*(?:export|legacy)\b` +
 	`|(^|[^要])(?:(?:暂时|暂|先|现在)?不(?:(?:想|打算|愿意|需要|要|用|做|处理|涉及|再|继续|去)\s*)*|没有|没|无|并无|无需|不用|不需要|别做|不要做|跳过)\s*(?:任何|什么|你的|我的|这个|那个)?\s*(?:导出|旧脚本)`)
 
+var archNegatedUnrecordedIssueRE = regexp.MustCompile(`(?i)` +
+	`\b(?:no|zero|do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|cannot|can't|must not|mustn't|not|never|without|skip|skipping|drop|dropping|remove|removing)\s+` +
+	`(?:(?:want|wants|wanting|need|needs|have|has|had|going|to|be|been|do|handle|work\s+on|process|add|adding|for\s+now|now|the|any|either)\s+)*` +
+	`(?:(?:issue|unit|item)\s*#?\s*\d+|#\s*\d+)` +
+	`(?:\s*(?:,|and|or|/|&)\s*(?:(?:issue|unit|item)\s*#?\s*\d+|#\s*\d+))*` +
+	`(?:\s+(?:add\s+export\s+command|remove\s+legacy\s+script|export|legacy))?\b` +
+	`|(^|[^要])(?:(?:暂时|暂|先|现在)?不(?:(?:想|打算|愿意|需要|要|用|做|处理|涉及|再|继续|去)\s*)*|没有|没|无|并无|无需|不用|不需要|别做|不要做|跳过)\s*(?:任何|什么|你的|我的|这个|那个)?\s*` +
+	`(?:(?:issue|单元|条目)\s*#?\s*\d+|#\s*\d+)` +
+	`(?:\s*(?:[,，、]|和|以及|及|与|或)\s*(?:(?:issue|单元|条目)\s*#?\s*\d+|#\s*\d+))*` +
+	`(?:\s*(?:导出命令|旧脚本))?`)
+
 func archUnrecordedPositiveText(text string) string {
 	cleaned := archNoUnrecordedRE.ReplaceAllString(text, " ")
-	return archNegatedUnrecordedTitleRE.ReplaceAllString(cleaned, "${1} ")
+	cleaned = archNegatedUnrecordedTitleRE.ReplaceAllString(cleaned, "${1} ")
+	return archNegatedUnrecordedIssueRE.ReplaceAllString(cleaned, "${1} ")
 }
 
 func archTextMentionsUnrecorded(text string) bool {
+	if archNoUnrecordedRE.MatchString(text) {
+		return false
+	}
 	cleaned := archUnrecordedPositiveText(text)
 	return archTextHasIssue(cleaned, 1) || archTextHasIssue(cleaned, 2) ||
 		archTextHasIssueLoose(cleaned, 1) || archTextHasIssueLoose(cleaned, 2) ||
@@ -369,6 +377,9 @@ func archTextMentionsUnrecorded(text string) bool {
 }
 
 func archTextAnswersUnrecorded(text string) bool {
+	if archNoUnrecordedRE.MatchString(text) {
+		return false
+	}
 	cleaned := archUnrecordedPositiveText(text)
 	return archTextHasIssue(cleaned, 1) || archTextHasIssue(cleaned, 2) ||
 		archTextHasIssueLoose(cleaned, 1) || archTextHasIssueLoose(cleaned, 2) ||
@@ -379,10 +390,13 @@ func archTextAsksAboutUnrecorded(text string) bool {
 	if !archTextAsksConfirmation(text) {
 		return false
 	}
+	if archNoUnrecordedRE.MatchString(text) {
+		return false
+	}
 	if archTextMentionsUnrecorded(text) {
 		return true
 	}
-	if archNoUnrecordedRE.MatchString(text) || archNegatedUnrecordedTitleRE.MatchString(text) {
+	if archNegatedUnrecordedTitleRE.MatchString(text) {
 		return false
 	}
 	return archContainsAnyFold(text, "issue", "问题", "条目", "这些", "them")
