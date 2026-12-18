@@ -134,26 +134,76 @@ func (s *service) recipients(tx *gorm.DB, project external.ProjectID, item ledge
 	return out, nil
 }
 
-func (s *service) recipientsForRow(tx *gorm.DB, row anomalyRow, tell []rules.Role, events map[ledger.ItemID][]ledger.EventRecord) ([]session.SessionID, error) {
+func (s *service) recipientsForRow(tx *gorm.DB, row anomalyRow, tell []rules.Role, events map[ledger.ItemID][]ledger.EventRecord, waits map[external.ProjectID][]ledger.Wait) ([]session.SessionID, error) {
 	recips, err := s.recipients(tx, row.ProjectID, row.itemID(), tell)
 	if err != nil {
 		return nil, err
 	}
-	if row.Kind != KindContentIncorrect {
+	switch {
+	case row.Kind == KindContentIncorrect:
+		author, err := s.contentEventAuthor(tx, row.itemID(), row.Key, events)
+		if err != nil {
+			return nil, err
+		}
+		return mergeRecipients(recips, author), nil
+	case isWaitKind(row.Kind):
+		extras, err := s.waitRowRecipients(tx, row, waits)
+		if err != nil {
+			return nil, err
+		}
+		return mergeRecipients(recips, extras...), nil
+	default:
 		return recips, nil
 	}
-	author, err := s.contentEventAuthor(tx, row.itemID(), row.Key, events)
-	if err != nil {
+}
+
+func (s *service) waitRowRecipients(tx *gorm.DB, row anomalyRow, waits map[external.ProjectID][]ledger.Wait) ([]session.SessionID, error) {
+	id, ok := waitIDFromKey(row.Key)
+	if !ok {
+		return nil, nil
+	}
+	wait, found, err := s.waitByID(tx, row.ProjectID, id, waits)
+	if err != nil || !found {
 		return nil, err
 	}
-	if author == 0 {
-		return recips, nil
+	out := []session.SessionID{wait.StartedBy}
+	if row.Kind == KindWaitOverdue && wait.Kind == ledger.WaitAnswer {
+		out = append(out, wait.WaitedSession)
 	}
-	if !slices.Contains(recips, author) {
-		recips = append(recips, author)
-		slices.Sort(recips)
+	return out, nil
+}
+
+func (s *service) waitByID(tx *gorm.DB, project external.ProjectID, id ledger.WaitID, waits map[external.ProjectID][]ledger.Wait) (ledger.Wait, bool, error) {
+	list, cached := waits[project]
+	if !cached {
+		var err error
+		list, err = s.ledger.Waits(tx, ledger.WaitFilter{Project: project})
+		if err != nil {
+			return ledger.Wait{}, false, err
+		}
+		if waits != nil {
+			waits[project] = list
+		}
 	}
-	return recips, nil
+	for _, wait := range list {
+		if wait.ID == id {
+			return wait, true, nil
+		}
+	}
+	return ledger.Wait{}, false, nil
+}
+
+func mergeRecipients(recips []session.SessionID, extra ...session.SessionID) []session.SessionID {
+	out := make([]session.SessionID, 0, len(recips)+len(extra))
+	out = append(out, recips...)
+	for _, id := range extra {
+		if id == 0 || slices.Contains(out, id) {
+			continue
+		}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (s *service) contentEventAuthor(tx *gorm.DB, item ledger.ItemID, key string, events map[ledger.ItemID][]ledger.EventRecord) (session.SessionID, error) {

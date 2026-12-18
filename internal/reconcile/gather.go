@@ -155,6 +155,12 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		s.gatherContentSizes(tx, &in)
 	}
 
+	if !g.SkipTarget {
+		if err := s.gatherWaits(tx, g.Project.ID, &in); err != nil {
+			return gatherFail("waits", err)
+		}
+	}
+
 	if err := s.gatherDependencies(tx, &in); err != nil {
 		return gatherFail("dependencies", err)
 	}
@@ -378,6 +384,52 @@ func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
 		named[id] = true
 		return nil
 	}
+	addOther := func(id ledger.ItemID) error {
+		if id == 0 || known[id] {
+			return nil
+		}
+		item, err := s.ledger.Get(tx, id)
+		if err != nil {
+			return err
+		}
+		known[id] = true
+		if item.Project == in.Project.ID {
+			return nil
+		}
+		in.Others[id] = item
+		if nameErr := ensureName(item.Project); nameErr != nil {
+			return nameErr
+		}
+		if item.Kind != ledger.KindWorkItem || item.Parent == 0 || known[item.Parent] {
+			return nil
+		}
+		parent, err := s.ledger.Get(tx, item.Parent)
+		if err != nil {
+			return err
+		}
+		known[item.Parent] = true
+		if parent.Project == in.Project.ID {
+			return nil
+		}
+		in.Others[item.Parent] = parent
+		return ensureName(parent.Project)
+	}
+
+	waitItems := make([]ledger.ItemID, 0, len(in.Waits))
+	seenWaitItems := make(map[ledger.ItemID]bool, len(in.Waits))
+	for _, wait := range in.Waits {
+		if wait.WaitedItem == 0 || seenWaitItems[wait.WaitedItem] {
+			continue
+		}
+		seenWaitItems[wait.WaitedItem] = true
+		waitItems = append(waitItems, wait.WaitedItem)
+	}
+	sort.Slice(waitItems, func(i, j int) bool { return waitItems[i] < waitItems[j] })
+	for _, id := range waitItems {
+		if err := addOther(id); err != nil {
+			return err
+		}
+	}
 
 	depIDs := make([]ledger.ItemID, 0, len(in.Deps))
 	for id := range in.Deps {
@@ -389,31 +441,7 @@ func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
 			if dep.On == 0 || known[dep.On] {
 				continue
 			}
-			item, err := s.ledger.Get(tx, dep.On)
-			if err != nil {
-				return err
-			}
-			known[dep.On] = true
-			if item.Project == in.Project.ID {
-				continue
-			}
-			in.Others[dep.On] = item
-			if nameErr := ensureName(item.Project); nameErr != nil {
-				return nameErr
-			}
-			if item.Kind != ledger.KindWorkItem || item.Parent == 0 || known[item.Parent] {
-				continue
-			}
-			parent, err := s.ledger.Get(tx, item.Parent)
-			if err != nil {
-				return err
-			}
-			known[item.Parent] = true
-			if parent.Project == in.Project.ID {
-				continue
-			}
-			in.Others[item.Parent] = parent
-			if err := ensureName(parent.Project); err != nil {
+			if err := addOther(dep.On); err != nil {
 				return err
 			}
 		}
@@ -431,6 +459,31 @@ func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
 		}
 		in.Events[id] = events
 	}
+	return nil
+}
+
+func (s *service) gatherWaits(tx *gorm.DB, project external.ProjectID, in *judgeInput) error {
+	open := true
+	waits, err := s.ledger.Waits(tx, ledger.WaitFilter{Project: project, Open: &open})
+	if err != nil {
+		return err
+	}
+	in.Waits = waits
+	needProgress := false
+	for _, wait := range waits {
+		if wait.Kind == ledger.WaitLoad {
+			needProgress = true
+			break
+		}
+	}
+	if !needProgress {
+		return nil
+	}
+	progress, err := s.ledger.InProgress(tx)
+	if err != nil {
+		return err
+	}
+	in.InProgress = progress
 	return nil
 }
 

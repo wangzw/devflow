@@ -50,6 +50,7 @@ func (s *service) Current(tx *gorm.DB, projects []external.ProjectID, item *ledg
 
 	cache := make(map[recipientKey][]session.SessionID)
 	events := make(map[ledger.ItemID][]ledger.EventRecord)
+	waits := make(map[external.ProjectID][]ledger.Wait)
 	out := make([]Anomaly, 0, len(rows))
 	for _, row := range rows {
 		itemID := row.itemID()
@@ -60,7 +61,7 @@ func (s *service) Current(tx *gorm.DB, projects []external.ProjectID, item *ledg
 			if err != nil {
 				return nil, err
 			}
-			recips, err = s.recipientsForRow(tx, row, tell, events)
+			recips, err = s.recipientsForRow(tx, row, tell, events, waits)
 			if err != nil {
 				return nil, err
 			}

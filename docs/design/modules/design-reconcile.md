@@ -591,6 +591,6 @@ flowchart TB
 | 时限、次序和条件的核对 | 已实现 | `internal/reconcile/judge_flow.go`、`internal/reconcile/judge_timing.go`、`internal/reconcile/judge_order.go` |
 | 自报内容的核对和质量 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/judge_content.go`、`internal/reconcile/quality.go`、`internal/reconcile/content_position.go`、`internal/reconcile/list.go`、`internal/reconcile/service.go` |
 | 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
-| 等待记录的核对 | 未实现 | — |
+| 等待记录的核对 | 已实现 | `internal/reconcile/judge_waits.go`、`internal/reconcile/gather.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/service.go`、`internal/reconcile/list.go`、`internal/reconcile/current.go`、`internal/reconcile/check.go` |
 | 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |
 | `reconcile.list` 和 `reconcile.dismiss` | 已实现 | `internal/reconcile/tools.go` |

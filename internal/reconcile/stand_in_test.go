@@ -88,27 +88,30 @@ type fakeLedger struct {
 	unitOf       map[external.ProjectID]map[string]ledger.ItemID
 	sizes        map[ledger.EventID]ledger.Size
 	changes      []ledger.Change
+	waits        []ledger.Wait
+	inProgress   bool
 	failures     map[string]error
 	calls        []ledgerStandInCall
 	subscribers  []chan struct{}
 }
 
 type ledgerStandInCall struct {
-	Method  string
-	Tx      *gorm.DB
-	Project external.ProjectID
-	Item    ledger.ItemID
-	EventID ledger.EventID
-	Filter  ledger.Filter
-	Kind    ledger.Kind
-	From    ledger.Event
-	To      []ledger.Event
-	Step    ledger.Step
-	Since   time.Time
-	Commit  string
-	After   int64
-	Limit   int
-	Events  []ledger.Event
+	Method     string
+	Tx         *gorm.DB
+	Project    external.ProjectID
+	Item       ledger.ItemID
+	EventID    ledger.EventID
+	Filter     ledger.Filter
+	WaitFilter ledger.WaitFilter
+	Kind       ledger.Kind
+	From       ledger.Event
+	To         []ledger.Event
+	Step       ledger.Step
+	Since      time.Time
+	Commit     string
+	After      int64
+	Limit      int
+	Events     []ledger.Event
 }
 
 func (f *fakeLedger) failure(method string) error {
@@ -296,6 +299,18 @@ func (f *fakeLedger) putChanges(changes ...ledger.Change) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.changes = append([]ledger.Change(nil), changes...)
+}
+
+func (f *fakeLedger) putWaits(waits ...ledger.Wait) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waits = append([]ledger.Wait(nil), waits...)
+}
+
+func (f *fakeLedger) putInProgress(inProgress bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inProgress = inProgress
 }
 
 func (f *fakeLedger) failOn(method string, err error) {
@@ -527,6 +542,54 @@ func (f *fakeLedger) Changes(tx *gorm.DB, after int64, limit int) ([]ledger.Chan
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (f *fakeLedger) Waits(tx *gorm.DB, filter ledger.WaitFilter) ([]ledger.Wait, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "Waits", Tx: tx, Project: filter.Project, WaitFilter: filter})
+	if err := f.failure("Waits"); err != nil {
+		return nil, err
+	}
+	out := make([]ledger.Wait, 0, len(f.waits))
+	for _, wait := range f.waits {
+		if filter.Project != 0 && wait.Project != filter.Project {
+			continue
+		}
+		if filter.Item != 0 && wait.Item != filter.Item {
+			continue
+		}
+		if filter.Kind != "" && wait.Kind != filter.Kind {
+			continue
+		}
+		if filter.StartedBy != 0 && wait.StartedBy != filter.StartedBy {
+			continue
+		}
+		if filter.Open != nil && wait.EndedAt.IsZero() != *filter.Open {
+			continue
+		}
+		out = append(out, wait)
+	}
+	slices.SortFunc(out, func(a, b ledger.Wait) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	return out, nil
+}
+
+func (f *fakeLedger) InProgress(tx *gorm.DB) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "InProgress", Tx: tx})
+	if err := f.failure("InProgress"); err != nil {
+		return false, err
+	}
+	return f.inProgress, nil
 }
 
 func (f *fakeLedger) SizeOf(tx *gorm.DB, event ledger.EventID) ledger.Size {

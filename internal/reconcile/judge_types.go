@@ -74,4 +74,6 @@ type judgeInput struct {
 	Recheck         map[ledger.ItemID]bool         // items to check for order and conditions in addition to unfinished items: those changed since the last check and those with previous-mismatch, commit-mismatch or condition-unmet on the list
 	Sizes           map[ledger.EventID]ledger.Size // change sizes of checked events; a missing key or a state other than ready means not available
 	ContentBaseline ledger.EventID                 // content baseline; only events with a larger ID are checked, zero means no baseline yet
+	Waits           []ledger.Wait                  // open waits of the checked project ordered by ID
+	InProgress      bool                           // whether any unit or work item across all projects is in progress
 }

@@ -17,6 +17,7 @@ type checked struct {
 	Now     time.Time
 	Result  judgement
 	Scope   map[ledger.ItemID]bool
+	Waits   []ledger.Wait // open waits read for this check; nil loads from the ledger when resolving recipients
 }
 
 type listActionType int
@@ -357,6 +358,10 @@ func (s *service) currentToNotify(tx *gorm.DB, c checked) ([]Anomaly, error) {
 	}
 	out := make([]Anomaly, 0, len(rows))
 	events := make(map[ledger.ItemID][]ledger.EventRecord)
+	waits := make(map[external.ProjectID][]ledger.Wait)
+	if c.Waits != nil {
+		waits[c.Project] = c.Waits
+	}
 	for _, row := range rows {
 		if len(c.Scope) > 0 {
 			item := row.itemID()
@@ -368,7 +373,7 @@ func (s *service) currentToNotify(tx *gorm.DB, c checked) ([]Anomaly, error) {
 		if err != nil {
 			return nil, err
 		}
-		recipients, err := s.recipientsForRow(tx, row, tell, events)
+		recipients, err := s.recipientsForRow(tx, row, tell, events, waits)
 		if err != nil {
 			return nil, err
 		}

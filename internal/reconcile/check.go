@@ -115,6 +115,7 @@ func (s *service) saveCheck(ctx context.Context, r checkRequest, second gatherOu
 			Now:     r.Now,
 			Result:  result,
 			Scope:   second.scope,
+			Waits:   second.input.Waits,
 		})
 		if applyErr != nil {
 			return applyErr
