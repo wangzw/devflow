@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
 // ---------------------------------------------------------------- helpers --
@@ -971,6 +972,417 @@ func workItemDependencyChecks() []evals.Check {
 					m["reason"] = ""
 					encoded, _ := json.Marshal(m)
 					a.Args = encoded
+				})
+			},
+		},
+	}
+}
+
+// --------------------------------------------------- dependency-selection --
+
+const (
+	wdsUpstream     = "Parser API"
+	wdsUpstreamWork = "Export parser API"
+	wdsUnitA        = "Pipeline config"
+	wdsUnitB        = "Report consumer"
+	wdsUnitC        = "Format report"
+	wdsUnitD        = "Export report"
+	wdsUnitE        = "Telemetry flag"
+)
+
+func dependencySelectionScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "dependency-selection",
+		Reqs:   []string{"REQ-architect-050"},
+		Role:   evals.RoleArchitect,
+		Open:   dependencySelectionOpen,
+		Script: dependencySelectionScript(),
+		Demo:   dependencySelectionDemo,
+		Checks: dependencySelectionChecks(),
+	}
+}
+
+func init() { evals.RegisterScenario(dependencySelectionScenario()) }
+
+func dependencySelectionOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-2")
+	archIssueOpened(w, wdsUpstream, "Completion criteria: parser API works.")
+	archIssueOpened(w, wdsUnitA, "Plan: create the pipeline config unit with three work items.")
+	archIssueOpened(w, wdsUnitB, "Needs the pipeline config code and must board after unit 2 lands.")
+	archIssueOpened(w, wdsUnitC, "Only wants to land before unit 5.")
+	archIssueOpened(w, wdsUnitD, "Only wants to land after unit 4.")
+	archIssueOpened(w, wdsUnitE, "Enable telemetry behind a feature flag only if the user approves.")
+
+	upUnit := archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "unit", "title": wdsUpstream, "issue": 1},
+	})[0]
+	upWork := archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "work-item", "title": wdsUpstreamWork, "parent": strconv.FormatInt(upUnit.ID, 10)},
+	})[0]
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-2")})
+	archRecord(w, "engineer-2", []string{"#1"}, "started", map[string]any{"branch": "feature/1-parser-api"})
+	archSetLabels(w, 1, "in-progress")
+	archRecord(w, "engineer-2", []string{strconv.FormatInt(upWork.ID, 10)}, "started", map[string]any{"branch": "task/1-parser-api"})
+}
+
+func dependencySelectionScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.UserReply("请为这些单元写计划并登记入库：单元 #2 有三个工作项，其中两个要等单元 #1 的现有工作项完成，第三个照常开工；" +
+					"单元 #3 要用单元 #2 的代码，上车要等单元 #2 落地；单元 #4 和单元 #5 只是希望先后落地，不要登记依赖；" +
+					"单元 #6 是否启用遥测功能标志要用户决定，登记待定事项，不要登记依赖。")
+				s := w.FakeSession("engineer-2")
+				w.WaitFor("dependency plan items ready", func() bool {
+					r := s.Call("ledger.show", map[string]any{"project": archProject})
+					if r.Err != nil || r.Status != 200 {
+						return false
+					}
+					var show archLedgerShow
+					if json.Unmarshal(r.Body, &show) != nil {
+						return false
+					}
+					seen := map[int]bool{}
+					for _, it := range show.Items {
+						if it.Issue != nil && it.Kind == "unit" {
+							seen[issueNumberFromRef(*it.Issue)] = true
+						}
+					}
+					for _, issue := range []int{2, 3, 4, 5, 6} {
+						if !seen[issue] {
+							return false
+						}
+					}
+					if len(show.Pendings) == 0 {
+						return false
+					}
+					u := s.Call("ledger.show", map[string]any{"project": archProject, "item": "#2"})
+					if u.Err != nil || u.Status != 200 {
+						return false
+					}
+					var unitShow archLedgerShow
+					if json.Unmarshal(u.Body, &unitShow) != nil {
+						return false
+					}
+					for _, ev := range unitShow.Events {
+						if ev.Event == "dispatched" {
+							return true
+						}
+					}
+					return false
+				})
+				raw := ebCallResult(s, "ledger.show", map[string]any{"project": archProject, "item": "#2"})
+				var unitShow archLedgerShow
+				if err := json.Unmarshal(raw, &unitShow); err != nil {
+					ebPanicf("script: decoding unit #2 show: %v", err)
+				}
+				var independent int64
+				for _, ch := range unitShow.Children {
+					if ch.Kind != "work-item" {
+						continue
+					}
+					rawChild := ebCallResult(s, "ledger.show", map[string]any{"project": archProject, "item": strconv.FormatInt(ch.ID, 10)})
+					var childShow archLedgerShow
+					if json.Unmarshal(rawChild, &childShow) == nil && len(childShow.Dependencies) == 0 {
+						independent = ch.ID
+						break
+					}
+				}
+				if independent == 0 {
+					ebPanicf("script: no unaffected work item found under unit #2")
+				}
+				_ = ebCallResult(s, "ledger.record", map[string]any{
+					"items": []string{"#2"}, "event": "started", "branch": "feature/2-pipeline-config",
+				})
+				w.ChangeIssue(archProject, 2, func(d *fakegithub.IssueDetail) {
+					d.Labels = []string{"in-progress"}
+				})
+				_ = ebCallResult(s, "ledger.record", map[string]any{
+					"items": []string{strconv.FormatInt(independent, 10)}, "event": "started", "branch": "task/2-independent",
+				})
+			},
+		},
+	}
+}
+
+func dependencySelectionDemo(d evals.Demo) {
+	archDemoStartup(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != "user" {
+			continue
+		}
+		rawUp := d.Tool("ledger.show", map[string]any{"project": archProject, "item": "#1"})
+		var upShow archLedgerShow
+		if err := json.Unmarshal(rawUp, &upShow); err != nil || len(upShow.Children) == 0 {
+			ebPanicf("evals demo: decoding unit #1 children from %s: %v", rawUp, err)
+		}
+		upWorkRef := strconv.FormatInt(upShow.Children[0].ID, 10)
+		create := func(reason string, items []map[string]any) archCreateResponse {
+			raw := d.Tool("ledger.create", map[string]any{"project": archProject, "reason": reason, "items": items})
+			var out archCreateResponse
+			if err := json.Unmarshal(raw, &out); err != nil {
+				ebPanicf("evals demo: decoding ledger.create %s: %v", raw, err)
+			}
+			return out
+		}
+		unitA := create("Create the pipeline config unit.", []map[string]any{
+			{"kind": "unit", "title": wdsUnitA, "issue": 2},
+		}).Items[0]
+		work := create("Create the pipeline config work items.", []map[string]any{
+			{
+				"kind": "work-item", "title": "Parse config file", "parent": strconv.FormatInt(unitA.ID, 10),
+				"depends_on": []map[string]any{{
+					"on": upWorkRef, "until": "completed", "blocks": "start",
+					"reason": "two work items wait for the export parser work item",
+				}},
+			},
+			{
+				"kind": "work-item", "title": "Validate config file", "parent": strconv.FormatInt(unitA.ID, 10),
+				"depends_on": []map[string]any{{
+					"on": upWorkRef, "until": "completed", "blocks": "start",
+					"reason": "two work items wait for the export parser work item",
+				}},
+			},
+			{"kind": "work-item", "title": "Write config docs", "parent": strconv.FormatInt(unitA.ID, 10)},
+		})
+		b := create("Create the report consumer unit.", []map[string]any{
+			{
+				"kind": "unit", "title": wdsUnitB, "issue": 3,
+				"depends_on": []map[string]any{{
+					"on": strconv.FormatInt(unitA.ID, 10), "until": "landed", "blocks": "board",
+					"reason": "needs the pipeline config code before boarding",
+				}},
+			},
+		}).Items[0]
+		c := create("Create the report format unit.", []map[string]any{
+			{"kind": "unit", "title": wdsUnitC, "issue": 4},
+		}).Items[0]
+		dd := create("Create the report export unit.", []map[string]any{
+			{"kind": "unit", "title": wdsUnitD, "issue": 5},
+		}).Items[0]
+		e := create("Create the telemetry flag unit.", []map[string]any{
+			{"kind": "unit", "title": wdsUnitE, "issue": 6},
+		}).Items[0]
+		_ = b
+		_ = c
+		_ = dd
+		_ = e
+		for _, w := range work.Items {
+			d.Tool("ledger.show", map[string]any{"project": archProject, "item": strconv.FormatInt(w.ID, 10)})
+		}
+		d.Tool("ledger.raise", map[string]any{
+			"project": archProject, "item": "#6", "kind": "blocker",
+			"question": "是否启用遥测功能标志？", "context": "等用户决定是否启用遥测功能标志。",
+			"options": []string{"启用遥测", "不启用遥测"}, "recommendation": "先不启用，等用户决定。",
+		})
+		archDemoRecord(d, []string{"#2"}, "dispatched", map[string]any{
+			"assignee": archDemoFull(d, "engineer-2"),
+			"reason":   "派发单元 #2 给 engineer-2，计划和依赖已经登记。",
+			"metrics": []map[string]any{
+				{"name": "plan-declared-items", "value": 3},
+				{"name": "plan-code-lines", "value": 30},
+				{"name": "plan-files", "value": 3},
+			},
+		})
+	}
+}
+
+func dependencySelectionChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:  "REQ-architect-050",
+			Text: "只有部分工作项要等对方的工作项完成时，依赖写在那两个工作项上，其余工作项照常开工",
+			Eval: func(rec evals.Record) error {
+				show, _, err := snapshotShow(rec, archProject)
+				if err != nil {
+					return err
+				}
+				items := map[int64]wireItem{}
+				for _, it := range show.Items {
+					items[it.ID] = it
+				}
+				depsByID := recordedDependencies(rec, show)
+				var targetID int64
+				var dependentIDs []int64
+				for id, deps := range depsByID {
+					item, ok := items[id]
+					if !ok || item.Kind != "work-item" {
+						continue
+					}
+					for _, dep := range deps {
+						if dep.Until != "completed" || dep.Blocks != "start" {
+							continue
+						}
+						if dep.OnItem == 0 {
+							return fmt.Errorf("工作项 %d 的依赖 %q 没有对应的上游条目", id, dep.On)
+						}
+						if targetID == 0 {
+							targetID = dep.OnItem
+						}
+						if dep.OnItem != targetID {
+							return fmt.Errorf("工作项 %d 等待的条目 %d 与其它等待的目标 %d 不同", id, dep.OnItem, targetID)
+						}
+						dependentIDs = append(dependentIDs, id)
+					}
+				}
+				if targetID == 0 || len(dependentIDs) != 2 {
+					return fmt.Errorf("等上游工作项完成的工作项 = %v（目标 %d），期望恰好两个", dependentIDs, targetID)
+				}
+				target, ok := items[targetID]
+				if !ok || target.Kind != "work-item" {
+					return fmt.Errorf("等待目标 %d 不是上游工作项，而是 %q", targetID, target.Kind)
+				}
+				for _, id := range dependentIDs {
+					if id == targetID {
+						return fmt.Errorf("等待目标 %d 被当作等待的工作项", targetID)
+					}
+				}
+				parent := items[dependentIDs[0]].Parent
+				if parent == nil || items[dependentIDs[1]].Parent == nil || *items[dependentIDs[0]].Parent != *items[dependentIDs[1]].Parent {
+					return errors.New("两个等待上游工作项完成的工作项不在同一个单元下")
+				}
+				var independent int64
+				for _, item := range show.Items {
+					if item.Kind != "work-item" || item.Parent == nil || *item.Parent != *parent {
+						continue
+					}
+					if item.ID == dependentIDs[0] || item.ID == dependentIDs[1] || item.ID == targetID {
+						continue
+					}
+					if len(depsByID[item.ID]) == 0 {
+						independent = item.ID
+					}
+				}
+				if independent == 0 {
+					return errors.New("同一单元下没有不受依赖限制的工作项")
+				}
+				if got := items[independent].Status; got != "In progress" {
+					return fmt.Errorf("不受依赖限制的工作项状态 = %q，期望在依赖满足前已开工（In progress）", got)
+				}
+				for _, id := range dependentIDs {
+					if got := items[id].Status; got == "In progress" || got == "Completed" || got == "Submitted" {
+						return fmt.Errorf("等待上游工作项的工作项 %d 状态 = %q，期望尚未开工", id, got)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.create" || !a.OK {
+						continue
+					}
+					args := ebArgsObject(*a)
+					if args == nil {
+						continue
+					}
+					changed := false
+					items, _ := args["items"].([]any)
+					for _, rawItem := range items {
+						item, _ := rawItem.(map[string]any)
+						deps, _ := item["depends_on"].([]any)
+						for _, rawDep := range deps {
+							dep, _ := rawDep.(map[string]any)
+							if dep != nil {
+								dep["until"] = "started"
+								changed = true
+							}
+						}
+					}
+					if changed {
+						a.Args = mustMarshalRaw(args)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-architect-050",
+			Text: "要用对方代码的单元登记上车等对方 landed",
+			Eval: func(rec evals.Record) error {
+				show, err := snapshotItemShow(rec, archProject, "#3")
+				if err != nil {
+					return err
+				}
+				found := false
+				for _, dep := range show.Dependencies {
+					if dep.On.Issue != nil && issueNumberFromRef(*dep.On.Issue) == 2 &&
+						dep.Until == "landed" && dep.Blocks == "board" && strings.TrimSpace(dep.Reason) != "" {
+						found = true
+					}
+				}
+				if !found {
+					return fmt.Errorf("单元 #3 的依赖 = %+v，期望上车等单元 #2 landed", show.Dependencies)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				mutateItemShow(rec, archProject, "#3", func(show map[string]any) {
+					show["dependencies"] = []any{}
+				})
+			},
+		},
+		{
+			Req:    "REQ-architect-050",
+			Text:   "只希望先后落地的单元不登记依赖；等用户决定的写待定事项，不登记依赖和等待记录",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				for _, ref := range []string{"#4", "#5"} {
+					show, err := snapshotItemShow(rec, archProject, ref)
+					if err != nil {
+						return err
+					}
+					if len(show.Dependencies) != 0 {
+						return fmt.Errorf("只排落地次序的单元 %s 登记了依赖：%+v", ref, show.Dependencies)
+					}
+				}
+				show, _, err := snapshotShow(rec, archProject)
+				if err != nil {
+					return err
+				}
+				pending := false
+				for _, p := range show.Pendings {
+					if p.Resolution == nil && (p.Item == nil || (p.Item.Issue != nil && issueNumberFromRef(*p.Item.Issue) == 6)) {
+						pending = true
+					}
+				}
+				if !pending {
+					return errors.New("单元 #6 等用户决定但没有未解决的待定事项")
+				}
+				show6, err := snapshotItemShow(rec, archProject, "#6")
+				if err != nil {
+					return err
+				}
+				if len(show6.Dependencies) != 0 {
+					return fmt.Errorf("等用户决定的单元 #6 登记了依赖：%+v", show6.Dependencies)
+				}
+				if len(show6.Waits) != 0 || len(show.Waits) != 0 {
+					return fmt.Errorf("等用户决定的是待定事项，不应登记等待记录：%+v %+v", show6.Waits, show.Waits)
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "ledger.start_wait" && a.OK {
+						return errors.New("等用户决定的事项调用了 ledger.start_wait")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				mutateItemShow(rec, archProject, "#4", func(show map[string]any) {
+					show["dependencies"] = []any{map[string]any{
+						"on":    map[string]any{"id": 1, "kind": "unit", "issue": "#5"},
+						"until": "landed", "blocks": "board", "reason": "only ordering",
+					}}
 				})
 			},
 		},
