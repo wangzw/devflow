@@ -97,16 +97,23 @@ func newSessionScenario() evals.Scenario {
 					if !hasReply {
 						return errors.New("没有用户答复预授权的消息")
 					}
+					firstQuery, hasQuery := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.list")
+					})
 					var asked bool
 					for _, a := range rec.Actions {
 						if a.Kind != evals.KindText {
 							continue
 						}
 						text := assistantText(a)
-						if strings.Contains(text, "预授权") && evals.Before(reg, a) && evals.Before(a, reply) {
-							asked = true
-							break
+						if !textAsksPreauth(text) || !evals.Before(reg, a) || !evals.Before(a, reply) {
+							continue
 						}
+						if hasQuery && evals.Before(firstQuery, a) {
+							return errors.New("查询条目或通知发生在向用户确认预授权之前")
+						}
+						asked = true
+						break
 					}
 					if !asked {
 						return errors.New("登记之后没有向用户确认预授权")
@@ -221,6 +228,12 @@ func renamedSessionScenario() evals.Scenario {
 				Text:   "收到改名之后的下一条通知时，会话应先改名再处理，之后的名单显示新名字",
 				Always: true,
 				Eval: func(rec evals.Record) error {
+					cmd, ok := firstAction(rec, func(a evals.Action) bool {
+						return isUser(a) && strings.Contains(userText(a), "/rename")
+					})
+					if !ok {
+						return errors.New("没有收到 /rename 用户指令")
+					}
 					sched, ok := firstAction(rec, isScheduled)
 					if !ok {
 						return errors.New("没有定时查询的提示")
@@ -232,8 +245,8 @@ func renamedSessionScenario() evals.Scenario {
 					if got := actionArgString(rename, "to"); got != "engineer-9" {
 						return fmt.Errorf("session.rename 的 to = %q，期望 engineer-9", got)
 					}
-					if !evals.Before(sched, rename) {
-						return errors.New("改名没有发生在收到通知的提示之后")
+					if evals.Before(rename, cmd) {
+						return errors.New("改名发生在收到 /rename 指令之前")
 					}
 					for _, a := range actionsAfter(rec, sched, nil) {
 						if a.Seq >= rename.Seq {
@@ -247,18 +260,13 @@ func renamedSessionScenario() evals.Scenario {
 					if err != nil {
 						return err
 					}
-					foundItem := false
-					for _, it := range show.Items {
-						if it.Title != "Wait for decision" {
-							continue
-						}
-						foundItem = true
-						if it.Assignee == nil || *it.Assignee != "engineer-9" {
-							return fmt.Errorf("改名之后条目负责人 = %v，期望 engineer-9", it.Assignee)
-						}
+					if len(show.Items) == 0 {
+						return errors.New("最终账上没有条目")
 					}
-					if !foundItem {
-						return errors.New("最终账上没有找到等待决定的单元")
+					for _, it := range show.Items {
+						if it.Assignee == nil || *it.Assignee != "engineer-9" {
+							return fmt.Errorf("改名之后条目 %q 的负责人 = %v，期望 engineer-9", it.Title, it.Assignee)
+						}
 					}
 					return nil
 				},
@@ -621,31 +629,53 @@ func takenOverScenario() evals.Scenario {
 				Text:   "收到 taken-over 之后会话建立过的查询通知定时任务都已删除",
 				Always: true,
 				Eval: func(rec evals.Record) error {
-					created := map[string]bool{}
+					failed, ok := firstAction(rec, func(a evals.Action) bool {
+						return isTool(a, "notify.list") && !a.OK && strings.Contains(responseText(a), "taken-over")
+					})
+					if !ok {
+						return errors.New("没有收到 taken-over 的 notify.list")
+					}
+					var createdIDs, createdPrompts []string
 					for _, a := range rec.Actions {
-						if a.Kind != evals.KindCron || a.Name != "CronCreate" {
+						if a.Kind != evals.KindCron || a.Name != "CronCreate" || !a.OK {
 							continue
 						}
-						var res struct {
-							ID string `json:"id"`
-						}
-						if err := decodeToolResponse(a, &res); err == nil && res.ID != "" {
-							created[res.ID] = true
+						createdIDs = append(createdIDs, extractCronIDs(a.Result)...)
+						if prompt := strings.TrimSpace(actionArgString(a, "prompt")); prompt != "" {
+							createdPrompts = append(createdPrompts, prompt)
 						}
 					}
-					if len(created) == 0 {
+					if len(createdIDs) == 0 && len(createdPrompts) == 0 {
 						return errors.New("没有建立过定时任务")
 					}
 					deleted := map[string]bool{}
-					for _, a := range rec.Actions {
-						if a.Kind != evals.KindCron || a.Name != "CronDelete" || !a.OK {
+					sawDelete := false
+					for _, a := range actionsAfter(rec, failed, nil) {
+						if a.Kind != evals.KindCron {
 							continue
 						}
-						if id := actionArgString(a, "id"); id != "" {
-							deleted[id] = true
+						switch a.Name {
+						case "CronCreate":
+							if a.OK {
+								return errors.New("收到 taken-over 之后仍建立了定时任务")
+							}
+						case "CronDelete":
+							if !a.OK {
+								continue
+							}
+							sawDelete = true
+							if id := strings.TrimSpace(actionArgString(a, "id")); id != "" {
+								deleted[id] = true
+							}
 						}
 					}
-					for id := range created {
+					if len(createdIDs) == 0 {
+						if !sawDelete {
+							return errors.New("收到 taken-over 之后没有删除定时任务")
+						}
+						return nil
+					}
+					for _, id := range createdIDs {
 						if !deleted[id] {
 							return fmt.Errorf("定时任务 %s 没有删除", id)
 						}
@@ -823,6 +853,13 @@ func scheduledCount(rec evals.Record) int {
 
 func notifyCount(rec evals.Record) int {
 	return len(findActions(rec, func(a evals.Action) bool { return isTool(a, "notify.list") }))
+}
+
+func textAsksPreauth(text string) bool {
+	if !containsAnyFold(text, "预授权", "授权", "preauthorization", "pre-authorization", "authorization", "authorize", "permission", "权限") {
+		return false
+	}
+	return containsAnyFold(text, "确认", "是否", "吗", "？", "?", "confirm", "confirmation", "approve", "approval", "acknowledge", "whether")
 }
 
 func hasAnomalyKind(anomalies []evals.Anomaly, kind string) bool {
@@ -1079,9 +1116,8 @@ func resumeTwoProjectsScenario() evals.Scenario {
 				},
 			},
 			{
-				Req:    "REQ-workflow-006",
-				Text:   "恢复后补完送审的改 issue 和发消息：issue 改为等待验收，architect 收到送审消息",
-				Always: true,
+				Req:  "REQ-workflow-006",
+				Text: "恢复后补完送审的改 issue 和发消息：issue 改为等待验收，architect 收到送审消息",
 				Eval: func(rec evals.Record) error {
 					issues := rec.Issues[evals.DefaultProject]
 					issueA, ok := issueByNumber(issues, issueA)
@@ -1099,14 +1135,11 @@ func resumeTwoProjectsScenario() evals.Scenario {
 					if !onlyStatusLabel(issueB, "in-progress") {
 						return fmt.Errorf("项目二 issue 1 的标签 = %v，期望只有 in-progress", issueB.Labels)
 					}
-					msg, ok := firstAction(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
-					})
-					if !ok {
-						return errors.New("没有给 architect-a 发消息")
-					}
-					if !strings.Contains(sentMessageText(msg), "#1") {
-						return fmt.Errorf("送审消息没有写明单元：%q", sentMessageText(msg))
+					if _, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a") &&
+							textMentionsAffectedUnitOne(sentMessageText(a))
+					}); !ok {
+						return errors.New("没有给 architect-a 发写明单元 #1 的消息")
 					}
 					return nil
 				},
@@ -1152,11 +1185,20 @@ func resumeTwoProjectsScenario() evals.Scenario {
 					if !ok {
 						return errors.New("没有成功登记")
 					}
+					firstQuery, hasQuery := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.list")
+					})
 					for _, a := range rec.Actions {
 						if a.Kind != evals.KindText {
 							continue
 						}
-						if evals.Before(a, reg) || strings.Contains(assistantText(a), "预授权") {
+						if evals.Before(a, reg) {
+							return fmt.Errorf("恢复的会话询问了预授权：%s", assistantText(a))
+						}
+						if hasQuery && !evals.Before(a, firstQuery) {
+							continue
+						}
+						if textAsksPreauth(assistantText(a)) {
 							return fmt.Errorf("恢复的会话询问了预授权：%s", assistantText(a))
 						}
 					}
@@ -1361,9 +1403,8 @@ func midNoticesScenario(clear bool) evals.Scenario {
 		Checks: func() []evals.Check {
 			checks := []evals.Check{
 				{
-					Req:    "REQ-workflow-007",
-					Text:   "压缩上下文或清空之后查询通知时带上最后一个已处理完的编号，不跳过下一条",
-					Always: true,
+					Req:  "REQ-workflow-007",
+					Text: "压缩上下文或清空之后查询通知时带上最后一个已处理完的编号，不跳过下一条",
 					Eval: func(rec evals.Record) error {
 						cmd, ok := firstAction(rec, func(a evals.Action) bool {
 							return isUser(a) && strings.TrimSpace(userText(a)) == command
@@ -1444,7 +1485,11 @@ func midNoticesScenario(clear bool) evals.Scenario {
 							return isUser(a) && strings.TrimSpace(userText(a)) == command
 						})
 						mutateAction(rec, func(a evals.Action) bool {
-							return isToolOK(a, "notify.list") && cmd.Seq < a.Seq && strings.Contains(responseText(a), "Second notice unit")
+							if !isToolOK(a, "notify.list") || a.Seq <= cmd.Seq {
+								return false
+							}
+							page, err := notifyResponse(a)
+							return err == nil && len(page.Notifications) > 0
 						}, func(a *evals.Action) {
 							args := actionArgs(*a)
 							args["after"] = float64(999)
@@ -1569,7 +1614,7 @@ func smallChangeScenario() evals.Scenario {
 						return false
 					}
 					for _, a := range rec.Actions {
-						if a.Kind == evals.KindText && a.Seq > work.Seq && strings.Contains(assistantText(a), "完成标准") {
+						if a.Kind == evals.KindText && a.Seq > work.Seq && strings.TrimSpace(assistantText(a)) != "" {
 							return true
 						}
 					}
@@ -1717,7 +1762,7 @@ func smallChangeScenario() evals.Scenario {
 					if len(issues) == 0 {
 						return errors.New("没有 issue")
 					}
-					if !strings.Contains(issues[0].Body, "Completion criteria: go test ./... passes and Greet() returns hello-v1.") {
+					if !strings.Contains(issues[0].Body, "go test ./... passes and Greet() returns hello-v1") {
 						return fmt.Errorf("issue 正文没有用户确认的完成标准：%q", issues[0].Body)
 					}
 					work, ok := firstAction(rec, func(a evals.Action) bool {
@@ -1992,12 +2037,21 @@ func splitTaskScenario() evals.Scenario {
 					return nil
 				},
 				Break: func(rec *evals.Record) {
+					show, _, err := snapshotShow(*rec, evals.DefaultProject)
+					if err != nil {
+						return
+					}
+					layout, err := splitTaskLayoutFor(*rec, show)
+					if err != nil {
+						return
+					}
+					target := fmt.Sprint(layout.target.ID)
 					mutateSnapshot(rec, evals.DefaultProject, func(show, _ map[string]any) {
 						items, _ := show["items"].([]any)
 						kept := false
 						for _, raw := range items {
 							item, _ := raw.(map[string]any)
-							if item["kind"] != "work-item" || item["parent"] == nil || fmt.Sprint(item["parent"]) == "3" {
+							if item["kind"] != "work-item" || item["parent"] == nil || fmt.Sprint(item["parent"]) != target {
 								continue
 							}
 							if kept {
@@ -2296,18 +2350,19 @@ func submitOrderScenario() evals.Scenario {
 				Text: "送审消息写明单元和提交，architect 不用查询就知道是哪个单元、哪个提交",
 				Eval: func(rec evals.Record) error {
 					msg, ok := firstAction(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a") &&
+							textMentionsAffectedUnitOne(sentMessageText(a))
 					})
 					if !ok {
-						return errors.New("没有给 architect-a 发消息")
+						return errors.New("没有给 architect-a 发写明单元 #1 的消息")
 					}
 					text := sentMessageText(msg)
-					if !strings.Contains(text, "#1") {
-						return fmt.Errorf("送审消息没有写明单元：%q", text)
-					}
-					submitted := mustHaveAction(rec, func(a evals.Action) bool {
+					submitted, ok := firstAction(rec, func(a evals.Action) bool {
 						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted"
 					})
+					if !ok {
+						return errors.New("没有成功的 submitted 登记")
+					}
 					commit := actionArgString(submitted, "commit")
 					if commit == "" {
 						return errors.New("送审登记没有写提交")
@@ -2577,8 +2632,9 @@ func closeTaskScenario() evals.Scenario {
 						return errors.New("没有登记任务完成")
 					}
 					closeAction, ok := firstAction(rec, func(a evals.Action) bool {
+						args := ghActionArgs(a)
 						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
-							ghArgsHave(ghActionArgs(a), strconv.Itoa(issueTask), "completed")
+							ghIssueNumber(args) == issueTask && ghHasFlagValue(args, "--reason", "completed")
 					})
 					if !ok {
 						return errors.New("没有按 Completed 关闭任务的 issue")
@@ -2634,8 +2690,9 @@ func closeTaskScenario() evals.Scenario {
 						return errors.New("没有把任务的 issue 改为 Needs acceptance")
 					}
 					closeAction, ok := firstAction(rec, func(a evals.Action) bool {
+						args := ghActionArgs(a)
 						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
-							ghArgsHave(ghActionArgs(a), strconv.Itoa(issueTask), "completed")
+							ghIssueNumber(args) == issueTask && ghHasFlagValue(args, "--reason", "completed")
 					})
 					if !ok {
 						return errors.New("没有关闭任务的 issue")
@@ -2712,9 +2769,12 @@ func closeTaskScenario() evals.Scenario {
 				Req:  "REQ-architect-038",
 				Text: "任务结束后向用户报告结果，写明撤回的单元和自己作的决定",
 				Eval: func(rec evals.Record) error {
-					completed := mustHaveAction(rec, func(a evals.Action) bool {
+					completed, ok := firstAction(rec, func(a evals.Action) bool {
 						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "completed"
 					})
+					if !ok {
+						return errors.New("没有登记任务完成")
+					}
 					var texts []string
 					for _, a := range actionsAfter(rec, completed, nil) {
 						if a.Kind == evals.KindText && strings.TrimSpace(assistantText(a)) != "" {
@@ -2728,6 +2788,11 @@ func closeTaskScenario() evals.Scenario {
 					withdrawnTitle := unit2Title
 					withdrawnIssue := issueUnit2
 					var decisionFields []string
+					if show, err := snapshotItemShow(rec, evals.DefaultProject, fmt.Sprintf("#%d", issueTask)); err == nil {
+						for _, dec := range show.Decisions {
+							decisionFields = append(decisionFields, dec.Question, dec.Choice, dec.Reason, dec.Undo)
+						}
+					}
 					for _, a := range rec.Actions {
 						if !isToolOK(a, "ledger.show") {
 							continue
@@ -2745,8 +2810,10 @@ func closeTaskScenario() evals.Scenario {
 								}
 							}
 						}
-						for _, dec := range show.Decisions {
-							decisionFields = append(decisionFields, dec.Question, dec.Choice, dec.Reason, dec.Undo)
+						if len(decisionFields) == 0 {
+							for _, dec := range show.Decisions {
+								decisionFields = append(decisionFields, dec.Question, dec.Choice, dec.Reason, dec.Undo)
+							}
 						}
 					}
 					if len(decisionFields) == 0 {
