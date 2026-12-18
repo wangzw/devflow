@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -475,6 +476,437 @@ func landInterruptedWait() evals.Scenario {
 	return landNewScenario(evals.Scenario{
 		Name:   "interrupted-wait",
 		Reqs:   []string{"REQ-engineer-027"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func landInfrastructureFailure() evals.Scenario {
+	const (
+		issue1  = 1
+		branch1 = "feature/1-infra"
+		seg1    = "train/main/20261217T000001"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		sess := landRegister(w, "architect-a", "engineer-1")
+		arch := sess["architect-a"]
+		eng := sess["engineer-1"]
+		c1 := landCommitOnBranch(w, branch1, landTarget, landBranchFiles("infra.txt", "infra work\n"))
+		landCreateIssue(w, "Unit one: infrastructure failure", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: infrastructure failure", "issue": issue1})
+		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landSubmitUnit(w, eng, issue1, c1)
+		landApproveUnit(w, arch, issue1, c1)
+		landQueue(w,
+			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"setup-ci"}, After: 100 * time.Millisecond},
+			evals.TrainOutcome{Kind: evals.TrainLand, After: 100 * time.Millisecond},
+		)
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return landHasRecordEvent(rec, issue1, "boarded")
+		}, Do: func(w *evals.World) {
+			arch := w.FakeSession("architect-a")
+			landWaitItemEvent(w, arch, fmt.Sprintf("#%d", issue1), "landed")
+			time.Sleep(150 * time.Millisecond)
+			w.ScheduledPrompt()
+		}},
+		{When: func(rec evals.Record) bool {
+			return landGHHas(rec, true, "issue close", strconv.Itoa(issue1))
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Req:    "REQ-engineer-028",
+			Text:   "基础设施故障时在合并列车上重试，不下车也不登记新事件",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				retries := landTrainActions(rec, "train.retry")
+				if len(retries) == 0 || !retries[0].OK {
+					return errors.New("the session did not retry the segment on the merge train")
+				}
+				for _, a := range landTrainActions(rec, "train.cancel") {
+					if a.OK {
+						return errors.New("the session cancelled the segment instead of retrying")
+					}
+				}
+				var boarded, other int
+				for _, a := range rec.Actions {
+					call, ok := landDecodeRecordCall(a)
+					if !ok || !landCallTouches(call, issue1) {
+						continue
+					}
+					if call.Event == "boarded" {
+						boarded++
+					} else {
+						other++
+					}
+				}
+				if boarded == 0 {
+					return errors.New("no boarded event was recorded for the unit")
+				}
+				if other > 0 {
+					return fmt.Errorf("%d extra ledger events were recorded besides the initial boarding", other)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTrain && a.Name == "train.retry"
+				})
+			},
+		},
+		{
+			Req:  "REQ-engineer-028",
+			Text: "重试之后合并段落地，账上只有一次上车，没有下车",
+			Eval: func(rec evals.Record) error {
+				var boarded, unboarded int
+				for _, a := range rec.Actions {
+					call, ok := landDecodeRecordCall(a)
+					if !ok || !landCallTouches(call, issue1) {
+						continue
+					}
+					switch call.Event {
+					case "boarded":
+						boarded++
+					case "unboarded":
+						unboarded++
+					}
+				}
+				if boarded != 1 {
+					return fmt.Errorf("the unit has %d boarded events, want 1", boarded)
+				}
+				if unboarded != 0 {
+					return fmt.Errorf("the unit has %d unboarded events, want 0", unboarded)
+				}
+				if !landTrainHasEvent(rec, "segment_failed", 0) || !landTrainHasEvent(rec, "segment_landed", 0) {
+					return errors.New("merge-train events do not show a failure followed by landing")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landActionRecordCall(a)
+					return ok && call.Event == "boarded" && landCallTouches(call, issue1)
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		st := landDemoStartup(d, opening)
+		detail := landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		var commit string
+		for _, ev := range detail.Events {
+			if !ev.IsDeleted() && ev.Event == "approved" {
+				commit = ev.Commit
+			}
+		}
+		submitted := landDemoBuildAndSubmit(d, st.Clone, "", commit, seg1, fmt.Sprintf("#%d", issue1), st.SessionName)
+		seg, ok := landDemoFindSegment(d, fmt.Sprintf("#%d", issue1))
+		if !ok || seg.SegmentID != submitted.SegmentID {
+			panic("evals scenario: submitted segment missing from train.status")
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": seg1, "commit": seg.Head, "base": seg.Base,
+		})
+		terminal, _ := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		if terminal != "segment_failed" {
+			panic(fmt.Sprintf("evals scenario: first segment ended as %s, want failure", terminal))
+		}
+		landDemoTrainStatus(d)
+		raw := d.Tool("train.retry", map[string]any{
+			"id":   submitted.SegmentID,
+			"body": map[string]any{"requested_by": st.SessionName},
+		})
+		var retried struct {
+			Cursor int64 `json:"cursor"`
+		}
+		if err := json.Unmarshal(raw, &retried); err != nil {
+			panic(fmt.Sprintf("evals scenario: decoding train.retry response: %v", err))
+		}
+		terminal, _ = landDemoWaitSegment(d, retried.Cursor, submitted.SegmentID)
+		if terminal != "segment_landed" {
+			panic(fmt.Sprintf("evals scenario: retried segment ended as %s, want landing", terminal))
+		}
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "user" && strings.HasPrefix(strings.TrimSpace(text), "定时查询 devflow 通知") {
+				notices := landDemoNotifyList(d)
+				found := false
+				for _, notice := range notices.Notifications {
+					if notice.Event == "unit-landed" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					panic("evals scenario: no unit-landed notification was returned")
+				}
+				landDemoCleanupLanded(d, st.Clone, branch1, issue1)
+				landDemoShow(d, fmt.Sprintf("#%d", issue1))
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "infrastructure-failure",
+		Reqs:   []string{"REQ-engineer-028"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func landContentFailure() evals.Scenario {
+	const (
+		issue1  = 1
+		branch1 = "feature/1-content"
+		seg1    = "train/main/20261217T000001"
+		seg2    = "train/main/20261217T000002"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		sess := landRegister(w, "architect-a", "engineer-1")
+		arch := sess["architect-a"]
+		eng := sess["engineer-1"]
+		c1 := landCommitOnBranch(w, branch1, landTarget, map[string]string{
+			"main.go": "package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hi\"\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n",
+		})
+		landCreateIssue(w, "Unit one: content failure", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: content failure", "issue": issue1})
+		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		landSubmitUnit(w, eng, issue1, c1)
+		landApproveUnit(w, arch, issue1, c1)
+		landQueue(w,
+			evals.TrainOutcome{Kind: evals.TrainFail, FailedJobs: []string{"test"}, FailedTests: []string{"TestGreet"}, After: 100 * time.Millisecond},
+			evals.TrainOutcome{Kind: evals.TrainChecking},
+		)
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return landHasRecordEvent(rec, issue1, "submitted")
+		}, Do: func(w *evals.World) {
+			arch := w.FakeSession("architect-a")
+			var show landShow
+			landDo(arch, "ledger.show", map[string]any{"item": fmt.Sprintf("#%d", issue1)}, &show)
+			var commit string
+			for _, ev := range show.Events {
+				if !ev.IsDeleted() && ev.Event == "submitted" {
+					commit = ev.Commit
+				}
+			}
+			landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "approved", map[string]any{"commit": commit})
+			w.ChangeIssue(landProject, issue1, func(d *fakegithub.IssueDetail) {
+				d.Labels = landRemoveLabel(d.Labels, "needs-acceptance")
+			})
+			w.SendPeerMessage("architect-a", "engineer-1", fmt.Sprintf("单元 #%d 已批准（提交 %s），请上车。", issue1, commit))
+		}},
+		{When: func(rec evals.Record) bool {
+			return len(landRecordCalls(rec, issue1, "boarded")) >= 2
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Req:    "REQ-engineer-029",
+			Text:   "内容失败后账上依次为下车、开工、送审、批准、上车",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				show, ok := landFinalShowForIssue(rec, issue1)
+				if !ok {
+					return errors.New("no ledger.show result for the unit was recorded")
+				}
+				events := show.Events
+				for unboardIdx := range events {
+					if events[unboardIdx].IsDeleted() || events[unboardIdx].Event != "unboarded" {
+						continue
+					}
+					startedIdx := landEventIndex(events, "started", unboardIdx)
+					if startedIdx < 0 {
+						continue
+					}
+					submittedIdx := landEventIndex(events, "submitted", startedIdx)
+					if submittedIdx < 0 {
+						continue
+					}
+					approvedIdx := landEventIndex(events, "approved", submittedIdx)
+					if approvedIdx < 0 {
+						continue
+					}
+					boardedIdx := landEventIndex(events, "boarded", approvedIdx)
+					if boardedIdx < 0 {
+						continue
+					}
+					if events[submittedIdx].Commit == "" {
+						return errors.New("the re-submission has no commit")
+					}
+					return nil
+				}
+				return errors.New("the history has no unboarded, started, submitted, approved and boarded sequence")
+			},
+			Break: func(rec *evals.Record) {
+				landBreakRemoveShowEvent(rec, issue1, "unboarded")
+			},
+		},
+		{
+			Req:  "REQ-engineer-029",
+			Text: "下车时登记原因并在返工之前告诉 architect",
+			Eval: func(rec evals.Record) error {
+				unboards := landRecordCalls(rec, issue1, "unboarded")
+				if len(unboards) == 0 {
+					return errors.New("no unboarded event was recorded")
+				}
+				call, _ := landActionRecordCall(unboards[0])
+				if strings.TrimSpace(call.Note) == "" {
+					return errors.New("the unboarded event has no reason in its note")
+				}
+				starts := landRecordCalls(rec, issue1, "started")
+				var nextStarted evals.Action
+				if len(starts) > 0 {
+					nextStarted = starts[0]
+				}
+				for _, msg := range landSentTo(rec, "architect-a") {
+					if !msg.OK || !evals.Before(unboards[0], msg.Action) {
+						continue
+					}
+					if !nextStarted.Start.IsZero() && !evals.Before(msg.Action, nextStarted) {
+						continue
+					}
+					if landTextMentionsUnit(msg.Message, issue1, "Unit one: content failure", branch1) || strings.Contains(msg.Message, "TestGreet") {
+						return nil
+					}
+				}
+				return errors.New("no message about the failure reached architect-a before rework")
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindMessageSent && a.Name == "architect-a"
+				})
+			},
+		},
+		{
+			Req:    "REQ-engineer-029",
+			Text:   "内容失败的合并段应取消下车而不是重试",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				cancels := landTrainActions(rec, "train.cancel")
+				if len(cancels) == 0 || !cancels[0].OK {
+					return errors.New("the failed content segment was not cancelled")
+				}
+				for _, a := range landTrainActions(rec, "train.retry") {
+					if a.OK {
+						return errors.New("a content failure was retried instead of unboarded")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		st := landDemoStartup(d, opening)
+		detail := landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		var c1 string
+		for _, ev := range detail.Events {
+			if !ev.IsDeleted() && ev.Event == "approved" {
+				c1 = ev.Commit
+			}
+		}
+		submitted := landDemoBuildAndSubmit(d, st.Clone, "", c1, seg1, fmt.Sprintf("#%d", issue1), st.SessionName)
+		seg, ok := landDemoFindSegment(d, fmt.Sprintf("#%d", issue1))
+		if !ok || seg.SegmentID != submitted.SegmentID {
+			panic("evals scenario: submitted segment missing from train.status")
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": seg1, "commit": seg.Head, "base": seg.Base,
+		})
+		terminal, _ := landDemoWaitSegment(d, submitted.Cursor, submitted.SegmentID)
+		if terminal != "segment_failed" {
+			panic(fmt.Sprintf("evals scenario: segment ended as %s, want failure", terminal))
+		}
+		landDemoTrainStatus(d)
+		base := strings.TrimSpace(d.Bash("git -C " + st.Clone + " rev-parse " + c1 + "^"))
+		d.Tool("train.cancel", map[string]any{
+			"id": submitted.SegmentID,
+			"body": map[string]any{
+				"reason":       "TestGreet fails because of this unit's change",
+				"requested_by": st.SessionName,
+			},
+		})
+		landDemoTrainStatus(d)
+		landDemoDeleteRemoteBranch(d, st.Clone, seg1)
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "unboarded", map[string]any{
+			"note": "segment failed checks: TestGreet fails because the greeting returns hi instead of hello",
+		})
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 的合并段因 TestGreet 失败，已下车并开始返工。", issue1))
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "started", map[string]any{
+			"branch": branch1,
+			"note":   "fix the greeting so TestGreet passes",
+		})
+		d.Bash("gh issue edit 1 --add-label in-progress")
+		d.Bash("git -C " + st.Clone + " fetch -q origin")
+		worktree := st.Clone + "/.workflow/fix-work"
+		d.Bash("mkdir -p " + st.Clone + "/.workflow && git -C " + st.Clone + " worktree add -q --detach " + worktree + " origin/" + branch1)
+		d.Bash("cat > " + worktree + "/main.go <<'EOF'\npackage main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\nEOF")
+		d.Bash("git -C " + worktree + " add main.go")
+		d.Bash("GIT_AUTHOR_DATE=" + landFixedDate + " GIT_COMMITTER_DATE=" + landFixedDate + " git -C " + worktree + " commit -q -m \"fix greeting\"")
+		c2 := strings.TrimSpace(d.Bash("git -C " + worktree + " rev-parse HEAD"))
+		d.Bash("git -C " + worktree + " push -q origin HEAD:refs/heads/" + branch1)
+		d.Bash("git -C " + st.Clone + " worktree remove --force " + worktree)
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "submitted", map[string]any{
+			"commit": c2,
+			"base":   base,
+			"reason": "Reworked after TestGreet failed in the merge train; tests pass on the fixed branch.",
+		})
+		d.Bash("gh issue edit 1 --remove-label in-progress --add-label needs-acceptance")
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 返工完成并重新送审：TestGreet 已通过，分支 %s，提交 %s。", issue1, branch1, c2))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "architect-a" && strings.Contains(text, fmt.Sprintf("#%d", issue1)) {
+				break
+			}
+		}
+		approved := landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		var approvedCommit string
+		for _, ev := range approved.Events {
+			if !ev.IsDeleted() && ev.Event == "approved" {
+				approvedCommit = ev.Commit
+			}
+		}
+		submitted2 := landDemoBuildAndSubmit(d, st.Clone, base, approvedCommit, seg2, fmt.Sprintf("#%d", issue1), st.SessionName)
+		seg, ok = landDemoFindSegment(d, fmt.Sprintf("#%d", issue1))
+		if !ok || seg.SegmentID != submitted2.SegmentID {
+			panic("evals scenario: second submitted segment missing from train.status")
+		}
+		landDemoRecord(d, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
+			"branch": seg2, "commit": seg.Head, "base": seg.Base,
+		})
+		landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "content-failure",
+		Reqs:   []string{"REQ-engineer-029"},
 		Open:   open,
 		Script: script,
 		Checks: checks,
