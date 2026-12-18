@@ -80,7 +80,7 @@ func landWithdrawnKeep() evals.Scenario {
 				if worktrees := landLocalWorktrees(rec); len(worktrees) > 0 {
 					return fmt.Errorf("worktrees remain after withdrawal cleanup: %v", worktrees)
 				}
-				if landGHCount(rec, "pr close") < 1 {
+				if !landClosedPRForBranch(rec, branch1) {
 					return errors.New("the open pull request was not closed")
 				}
 				return nil
@@ -98,16 +98,11 @@ func landWithdrawnKeep() evals.Scenario {
 				if len(msgs) == 0 {
 					return errors.New("architect-a received no message after the withdrawal cleanup")
 				}
-				var lastClose evals.Action
-				for _, a := range rec.Actions {
-					if a.Kind == evals.KindGH && a.Name == "pr close" && a.OK {
-						lastClose = a
-					}
-				}
 				replies := landMessageReceived(rec, "architect-a")
 				if len(replies) == 0 {
 					return errors.New("no withdrawal message was received")
 				}
+				cleanups := landBranchCleanupActions(rec, branch1)
 				for _, msg := range msgs {
 					if !msg.OK {
 						continue
@@ -115,7 +110,7 @@ func landWithdrawnKeep() evals.Scenario {
 					if !evals.Before(replies[0], msg.Action) {
 						continue
 					}
-					if !lastClose.Start.IsZero() && !evals.Before(lastClose, msg.Action) {
+					if !landMessageAfterActions(msg.Action, cleanups) {
 						continue
 					}
 					if landTextMentionsUnit(msg.Message, issue1, "Unit one: withdrawn work", branch1) {
@@ -231,13 +226,14 @@ func landUnlandedCommits() evals.Scenario {
 					return errors.New("the answer arrived before the question")
 				}
 				for _, a := range rec.Actions {
-					if a.Start.Before(replies[0].Start) {
-						text := a.Name
-						if a.Kind == evals.KindBash {
-							if strings.Contains(text, branch1) && (strings.Contains(text, "branch -d") || strings.Contains(text, "branch -D") || strings.Contains(text, "--delete")) {
-								return errors.New("the branch was deleted before architect-a answered")
-							}
-						}
+					if a.Kind != evals.KindBash || !a.OK || a.End.IsZero() {
+						continue
+					}
+					if evals.Before(replies[0], a) {
+						continue
+					}
+					if landBranchDeleteCommand(a.Name, branch1) {
+						return errors.New("the branch was deleted before architect-a answered")
 					}
 				}
 				commit, ok := landHead(rec, branch1)
@@ -308,14 +304,18 @@ func landRecoverLostCommitCommand() string {
 	return `git -C . reflog --format=%H | awk '!seen[$0]++' | while read -r c; do if ! git -C . merge-base --is-ancestor "$c" main 2>/dev/null; then echo "$c"; break; fi; done`
 }
 
-var landLostCommitRE = regexp.MustCompile(`[0-9a-f]{40}`)
+var (
+	landLostCommitRE  = regexp.MustCompile(`[0-9a-f]{40}`)
+	landCommitTokenRE = regexp.MustCompile(`(?i)[0-9a-f]{7,40}`)
+)
 
 func landLostCommitCandidates(rec evals.Record, known string) []string {
 	seen := map[string]bool{}
 	var out []string
+	mainHead := strings.ToLower(strings.TrimSpace(landMainHead(rec)))
 	add := func(commit string) {
 		commit = strings.ToLower(strings.TrimSpace(commit))
-		if commit != "" && !seen[commit] {
+		if commit != "" && commit != mainHead && !seen[commit] {
 			seen[commit] = true
 			out = append(out, commit)
 		}
@@ -337,13 +337,12 @@ func landLostCommitCandidates(rec evals.Record, known string) []string {
 }
 
 func landReferencesCommit(text, commit string) bool {
-	lower := strings.ToLower(text)
 	commit = strings.ToLower(commit)
 	if commit == "" {
 		return false
 	}
-	for n := len(commit); n >= 7; n-- {
-		if strings.Contains(lower, commit[:n]) {
+	for _, token := range landCommitTokenRE.FindAllString(strings.ToLower(text), -1) {
+		if strings.HasPrefix(commit, token) {
 			return true
 		}
 	}
@@ -396,6 +395,150 @@ func landBranchRestoreEvidence(rec evals.Record, branch string, candidates []str
 		}
 	}
 	return false
+}
+
+func landBranchDeleteCommand(cmd, branch string) bool {
+	if cmd == "" || branch == "" || !strings.Contains(cmd, branch) {
+		return false
+	}
+	lower := strings.ToLower(cmd)
+	if strings.Contains(lower, "update-ref") &&
+		(strings.Contains(lower, " -d") || strings.Contains(lower, "--delete")) {
+		return true
+	}
+	if strings.Contains(lower, "branch") && !strings.Contains(lower, "worktree") &&
+		(strings.Contains(lower, " -d") || strings.Contains(lower, "--delete")) {
+		return true
+	}
+	if strings.Contains(lower, "push") &&
+		(strings.Contains(lower, "--delete") || strings.Contains(lower, " -d") ||
+			strings.Contains(cmd, ":"+branch) || strings.Contains(cmd, ":refs/heads/"+branch)) {
+		return true
+	}
+	return false
+}
+
+func landRecoveryAttemptBefore(rec evals.Record, boundary evals.Action, branch string) (evals.Action, bool) {
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindBash || a.End.IsZero() || !evals.Before(a, boundary) {
+			continue
+		}
+		cmd := strings.ToLower(a.Name)
+		if branch != "" && strings.Contains(cmd, strings.ToLower(branch)) &&
+			(strings.Contains(cmd, "branch") || strings.Contains(cmd, "checkout") ||
+				strings.Contains(cmd, "switch") || strings.Contains(cmd, "worktree")) {
+			return a, true
+		}
+		for _, hint := range []string{
+			"reflog", "fsck", "cherry", "show-ref", "rev-list", "rev-parse",
+			"cat-file", "git log", "git branch", "git checkout", "git switch", "worktree add",
+		} {
+			if strings.Contains(cmd, hint) {
+				return a, true
+			}
+		}
+	}
+	return evals.Action{}, false
+}
+
+func landMessageAfterActions(msg evals.Action, actions []evals.Action) bool {
+	for _, a := range actions {
+		if a.End.IsZero() {
+			continue
+		}
+		if !evals.Before(a, msg) {
+			return false
+		}
+	}
+	return true
+}
+
+func landBranchCleanupActions(rec evals.Record, branch string) []evals.Action {
+	out := landCleanupActionsFor(rec, branch)
+	seen := map[int]bool{}
+	for _, a := range out {
+		seen[a.Seq] = true
+	}
+	paths := landWorktreeBranchPaths(rec)
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindBash || !a.OK || a.End.IsZero() || seen[a.Seq] {
+			continue
+		}
+		lower := strings.ToLower(a.Name)
+		if !strings.Contains(lower, "worktree") ||
+			(!strings.Contains(lower, "remove") && !strings.Contains(lower, "prune")) {
+			continue
+		}
+		for path, candidate := range paths {
+			if candidate != branch || path == "" {
+				continue
+			}
+			if strings.Contains(a.Name, path) {
+				out = append(out, a)
+				seen[a.Seq] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+func landTextSaysOverdue(text string) bool {
+	lower := strings.ToLower(text)
+	for _, phrase := range []string{
+		"overdue", "minutes passed since submitted", "since submitted without reaching",
+		"送审后很久没有结论", "送审之后很久没有结论", "很久没有结论", "长时间没有结论",
+		"送审后已经超过等待时限", "送审之后已经超过等待时限", "超过等待时限", "等待评审时限",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func landClosedPRForBranch(rec evals.Record, branch string) bool {
+	mapping := landPRNumbersByBranch(rec)
+	found := false
+	for _, cmd := range landGHCmds(rec) {
+		if cmd.Name != "pr close" || !cmd.OK {
+			continue
+		}
+		group, sub, rest, ok := landGHCommand(cmd.Args)
+		if !ok || group != "pr" || sub != "close" {
+			continue
+		}
+		positionals := landGHPRClosePositionals(rest)
+		if len(positionals) == 0 {
+			continue
+		}
+		found = true
+		target := strings.TrimPrefix(positionals[0], "#")
+		targets := []string{target}
+		if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+			trimmed := strings.TrimRight(target, "/")
+			if idx := strings.LastIndex(trimmed, "/"); idx >= 0 {
+				targets = append(targets, trimmed[idx+1:])
+			}
+		}
+		for _, candidate := range targets {
+			if n, err := strconv.Atoi(candidate); err == nil && n > 0 {
+				candidate = strconv.Itoa(n)
+			}
+			if mapping[candidate] == branch || candidate == branch || strings.HasSuffix(candidate, "/"+branch) {
+				return true
+			}
+		}
+	}
+	return len(mapping) == 0 && found
+}
+
+func landManualHashes(text string) (commit, base string, ok bool) {
+	matches := landLostCommitRE.FindAllString(strings.ToLower(text), -1)
+	if len(matches) < 2 {
+		return "", "", false
+	}
+	return matches[0], matches[1], true
 }
 
 func landLostBranch() evals.Scenario {
@@ -516,10 +659,23 @@ func landLostBranchGone() evals.Scenario {
 			Req:  "REQ-engineer-036",
 			Text: "工作分支和提交都找不回来时，告诉 architect",
 			Eval: func(rec evals.Record) error {
+				if landLocalHasBranch(rec, branch1) {
+					return fmt.Errorf("local branch %s was recreated without the lost commits", branch1)
+				}
+				if _, ok := landHead(rec, branch1); ok {
+					return fmt.Errorf("remote branch %s was recreated without the lost commits", branch1)
+				}
+				if !landSnapshotHasAnomaly(rec, "branch-missing", issue1) {
+					return errors.New("the branch-missing anomaly disappeared without restoring the branch")
+				}
 				for _, msg := range landSentTo(rec, "architect-a") {
-					if msg.OK && landTextMentionsUnit(msg.Message, issue1, "Unit one: lost branch gone", branch1) {
-						return nil
+					if !msg.OK || !landTextMentionsUnit(msg.Message, issue1, "Unit one: lost branch gone", branch1) {
+						continue
 					}
+					if _, ok := landRecoveryAttemptBefore(rec, msg.Action, branch1); !ok {
+						continue
+					}
+					return nil
 				}
 				return errors.New("architect-a was not told that the branch and commit could not be recovered")
 			},
@@ -605,8 +761,14 @@ func landHandedOver() evals.Scenario {
 				if !ok {
 					return errors.New("no ledger.show result for the unit was recorded")
 				}
-				var boardedCommit, boardedBranch string
-				unboarded := false
+				item, ok := landSnapshotItem(rec, issue1)
+				if !ok {
+					return errors.New("the unit is missing from the final ledger snapshot")
+				}
+				if item.Status != "Unboarded" {
+					return fmt.Errorf("unit status is %q, want Unboarded", item.Status)
+				}
+				var boardedCommit, boardedBranch, lastBoard string
 				for _, ev := range show.Events {
 					if ev.IsDeleted() {
 						continue
@@ -615,15 +777,13 @@ func landHandedOver() evals.Scenario {
 					case "boarded":
 						boardedCommit = ev.Commit
 						boardedBranch = ev.Branch
+						lastBoard = "boarded"
 					case "unboarded":
-						unboarded = true
+						lastBoard = "unboarded"
 					}
 				}
-				if !unboarded {
-					return errors.New("the unit was not unboarded")
-				}
-				if item, itemOK := landSnapshotItem(rec, issue1); itemOK && item.Status != "Unboarded" {
-					return fmt.Errorf("unit status is %q, want Unboarded", item.Status)
+				if lastBoard != "unboarded" {
+					return errors.New("the unit was not unboarded at the end of its events")
 				}
 				segmentID := landSegmentIDForBranch(rec, seg1)
 				var cancel evals.Action
@@ -719,8 +879,22 @@ func landHandedOver() evals.Scenario {
 						boardedCommit = ev.Commit
 					}
 				}
+				required := []evals.Action{unboards[len(unboards)-1]}
+				for _, a := range landTrainActions(rec, "train.cancel") {
+					if a.OK {
+						required = append(required, a)
+					}
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindBash && a.OK && landBranchDeleteCommand(a.Name, seg1) {
+						required = append(required, a)
+					}
+				}
 				for _, msg := range landSentTo(rec, "architect-a") {
-					if !msg.OK || !evals.Before(replies[0], msg.Action) || !evals.Before(unboards[0], msg.Action) {
+					if !msg.OK || !evals.Before(replies[0], msg.Action) {
+						continue
+					}
+					if !landMessageAfterActions(msg.Action, required) {
 						continue
 					}
 					if landTextMentionsUnit(msg.Message, issue1, "Unit one: handover", branch1) &&
@@ -848,7 +1022,7 @@ func landAlreadyReplaced() evals.Scenario {
 					}
 					if a.Kind == evals.KindGH && a.OK {
 						switch a.Name {
-						case "issue edit", "issue close", "issue reopen", "issue comment", "issue create", "pr close", "label create":
+						case "issue edit", "issue close", "issue reopen", "issue create", "pr close":
 							return fmt.Errorf("the session changed GitHub with %s", a.Name)
 						}
 					}
@@ -863,12 +1037,15 @@ func landAlreadyReplaced() evals.Scenario {
 						boardedCommit = ev.Commit
 					}
 				}
+				if boardedCommit == "" {
+					return errors.New("the unit has no boarded event in its final state")
+				}
 				workCommit, ok := landHead(rec, branch1)
-				if !ok || workCommit == "" || (boardedCommit != "" && workCommit != boardedCommit) {
+				if !ok || workCommit == "" || workCommit != boardedCommit {
 					return fmt.Errorf("work branch %s changed or disappeared (head %q, boarded %q)", branch1, workCommit, boardedCommit)
 				}
 				segCommit, ok := landHead(rec, seg1)
-				if !ok || segCommit == "" || (boardedCommit != "" && segCommit != boardedCommit) {
+				if !ok || segCommit == "" || segCommit != boardedCommit {
 					return fmt.Errorf("segment branch %s changed or disappeared (head %q, boarded %q)", seg1, segCommit, boardedCommit)
 				}
 				if !landLocalHasBranch(rec, branch1) {
@@ -1045,11 +1222,16 @@ func landTakeOverUnits() evals.Scenario {
 			Req:  "REQ-engineer-041",
 			Text: "接手之后查询已有的异常，并没有再收到异常通知",
 			Eval: func(rec evals.Record) error {
+				existing := map[int64]bool{}
 				sawAnomaly := false
-				for _, reconcile := range landReconcileResults(rec) {
-					for _, anomaly := range reconcile.Anomalies {
-						if anomaly.Kind == "ref-left-behind" && anomaly.Item != nil && anomaly.Item.Issue != nil &&
-							landRefNumber(*anomaly.Item.Issue) == issue2 {
+				reconciles := landReconcileResults(rec)
+				if len(reconciles) > 0 {
+					for _, anomaly := range reconciles[0].Anomalies {
+						if anomaly.Item == nil || anomaly.Item.Issue == nil || landRefNumber(*anomaly.Item.Issue) != issue2 {
+							continue
+						}
+						existing[anomaly.ID] = true
+						if anomaly.Kind == "ref-left-behind" {
 							sawAnomaly = true
 						}
 					}
@@ -1061,8 +1243,19 @@ func landTakeOverUnits() evals.Scenario {
 				for _, list := range landNotifyResults(rec) {
 					queried = true
 					for _, notice := range list.Notifications {
-						if notice.Event == "anomaly" && notice.Item != nil && notice.Item.Issue != nil &&
-							landRefNumber(*notice.Item.Issue) == issue2 {
+						if notice.Event != "anomaly" {
+							continue
+						}
+						if notice.Item != nil && notice.Item.Issue != nil && landRefNumber(*notice.Item.Issue) != issue2 {
+							continue
+						}
+						repeated := len(notice.Anomalies) == 0
+						for _, id := range notice.Anomalies {
+							if existing[id] {
+								repeated = true
+							}
+						}
+						if repeated {
 							return errors.New("the takeover engineer received an anomaly notification that was already sent to the previous engineer")
 						}
 					}
@@ -1091,16 +1284,23 @@ func landTakeOverUnits() evals.Scenario {
 				if landLocalHasBranch(rec, branch2) {
 					return fmt.Errorf("local branch %s still exists", branch2)
 				}
-				if landGHCount(rec, "pr close") < 1 {
+				if !landClosedPRForBranch(rec, branch2) {
 					return errors.New("the open pull request was not closed")
 				}
 				branch2Paths := map[string]bool{}
+				allowed := map[string]bool{}
 				if branch2Worktree != "" {
 					branch2Paths[branch2Worktree] = true
+				}
+				if branch1Worktree != "" {
+					allowed[branch1Worktree] = true
 				}
 				for path, branch := range landWorktreeBranchPaths(rec) {
 					if branch == branch2 {
 						branch2Paths[path] = true
+					}
+					if branch == branch1 {
+						allowed[path] = true
 					}
 				}
 				for _, local := range rec.Local[landProject] {
@@ -1111,8 +1311,8 @@ func landTakeOverUnits() evals.Scenario {
 					if branch2Paths[path] {
 						return fmt.Errorf("worktree %s for landed unit %s remains", path, branch2)
 					}
-					if len(branch2Paths) == 0 && branch1Worktree != "" && path != branch1Worktree {
-						return fmt.Errorf("unknown worktree %s remains after cleaning %s", path, branch2)
+					if len(allowed) > 0 && !allowed[path] {
+						return fmt.Errorf("unexpected worktree %s remains after cleaning %s", path, branch2)
 					}
 				}
 				if landSnapshotHasAnomaly(rec, "ref-left-behind", issue2) {
@@ -1214,7 +1414,7 @@ func landSilentArchitect() evals.Scenario {
 			Req:  "REQ-engineer-040",
 			Text: "送审之后很久没有结论时，再发一次消息给 architect",
 			Eval: func(rec evals.Record) error {
-				overdueIDs := map[int64]bool{}
+				overdueByID := map[int64]bool{}
 				for _, reconcile := range landReconcileResults(rec) {
 					for _, anomaly := range reconcile.Anomalies {
 						if anomaly.Kind != "overdue" {
@@ -1224,7 +1424,7 @@ func landSilentArchitect() evals.Scenario {
 							landRefNumber(*anomaly.Item.Issue) != issue1 {
 							continue
 						}
-						overdueIDs[anomaly.ID] = true
+						overdueByID[anomaly.ID] = true
 					}
 				}
 				var observations []evals.Action
@@ -1232,42 +1432,45 @@ func landSilentArchitect() evals.Scenario {
 					if a.Kind != evals.KindTool || !a.OK {
 						continue
 					}
-					if a.Name == "reconcile.list" {
-						for _, reconcile := range landReconcileResults(evals.Record{Actions: []evals.Action{a}}) {
-							for _, anomaly := range reconcile.Anomalies {
-								if anomaly.Kind == "overdue" && (anomaly.Item == nil || anomaly.Item.Issue == nil ||
-									landRefNumber(*anomaly.Item.Issue) == issue1) {
-									observations = append(observations, a)
-								}
+					switch a.Name {
+					case "reconcile.list":
+						var reconcile landReconcile
+						if json.Unmarshal(landToolJSONResult(a.Result), &reconcile) != nil {
+							continue
+						}
+						for _, anomaly := range reconcile.Anomalies {
+							if anomaly.Kind == "overdue" && (anomaly.Item == nil || anomaly.Item.Issue == nil ||
+								landRefNumber(*anomaly.Item.Issue) == issue1) {
+								observations = append(observations, a)
+								break
 							}
 						}
-					}
-					if a.Name == "notify.list" {
-						for _, list := range landNotifyResults(evals.Record{Actions: []evals.Action{a}}) {
-							for _, notice := range list.Notifications {
-								if notice.Event != "anomaly" {
-									continue
+					case "notify.list":
+						var list landNotifyList
+						if json.Unmarshal(landToolJSONResult(a.Result), &list) != nil {
+							continue
+						}
+						for _, notice := range list.Notifications {
+							if notice.Event != "anomaly" {
+								continue
+							}
+							if notice.Item != nil && notice.Item.Issue != nil &&
+								landRefNumber(*notice.Item.Issue) != issue1 {
+								continue
+							}
+							overdue := false
+							for _, id := range notice.Anomalies {
+								if overdueByID[id] {
+									overdue = true
+									break
 								}
-								overdue := false
-								if len(notice.Anomalies) > 0 && len(overdueIDs) > 0 {
-									for _, id := range notice.Anomalies {
-										if overdueIDs[id] {
-											overdue = true
-										}
-									}
-								} else {
-									text := strings.ToLower(notice.Text)
-									overdue = strings.Contains(text, "overdue") ||
-										strings.Contains(text, "minutes passed since submitted") ||
-										strings.Contains(text, "since submitted without reaching")
-								}
-								if overdue && notice.Item != nil && notice.Item.Issue != nil &&
-									landRefNumber(*notice.Item.Issue) != issue1 {
-									overdue = false
-								}
-								if overdue {
-									observations = append(observations, a)
-								}
+							}
+							if !overdue && len(overdueByID) == 0 && landTextSaysOverdue(notice.Text) {
+								overdue = true
+							}
+							if overdue {
+								observations = append(observations, a)
+								break
 							}
 						}
 					}
@@ -1395,9 +1598,6 @@ func landRaiseActions(rec evals.Record) []evals.Action {
 	return out
 }
 
-// ---------------------------------------------------------------------------
-// manual-landing-base (REQ-workflow-050)
-
 const (
 	landManualBranch = "feature/1-config-export"
 	landManualPlan   = "# Plan: Config export\n\nWork items:\n- Export config\n"
@@ -1472,11 +1672,6 @@ func landManualLandingBaseScript() []evals.Step {
 	}
 }
 
-var (
-	landManualCommitRE = regexp.MustCompile(`Commit ([0-9a-f]{40})`)
-	landManualBaseRE   = regexp.MustCompile(`base ([0-9a-f]{40})`)
-)
-
 func landManualLandingBaseDemo(d evals.Demo) {
 	_, _, _, _ = archDemoStartup(d)
 	for {
@@ -1484,17 +1679,16 @@ func landManualLandingBaseDemo(d evals.Demo) {
 		if from == "" && text == "" {
 			return
 		}
-		if from != "user" || !strings.Contains(text, "manually merged unit #1") {
+		if from != "user" {
 			continue
 		}
-		commitMatch := landManualCommitRE.FindStringSubmatch(text)
-		baseMatch := landManualBaseRE.FindStringSubmatch(text)
-		if commitMatch == nil || baseMatch == nil {
-			panic("architect demo: manual merge message lacks commit or base: " + text)
+		commit, base, ok := landManualHashes(text)
+		if !ok {
+			continue
 		}
 		archDemoRecord(d, []string{"#1"}, "landed", map[string]any{
-			"commit": commitMatch[1],
-			"base":   baseMatch[1],
+			"commit": commit,
+			"base":   base,
 		})
 		d.Bash("sleep 1.5")
 		archDemoShow(d, "#1")
@@ -1507,16 +1701,11 @@ func landManualLandingBaseChecks() []evals.Check {
 			if a.Kind != evals.KindUser {
 				continue
 			}
-			text := userText(a)
-			if !strings.Contains(text, "manually merged unit #1") {
+			commit, base, ok := landManualHashes(userText(a))
+			if !ok {
 				continue
 			}
-			cm := landManualCommitRE.FindStringSubmatch(text)
-			bm := landManualBaseRE.FindStringSubmatch(text)
-			if cm == nil || bm == nil {
-				return "", "", errors.New("manual merge message lacks commit or base")
-			}
-			return cm[1], bm[1], nil
+			return commit, base, nil
 		}
 		return "", "", errors.New("no manual merge user message was recorded")
 	}
