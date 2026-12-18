@@ -554,16 +554,18 @@ func stringValue(obj map[string]any, key string) (string, bool) {
 	return s, ok
 }
 
-func typeFieldValue(value any) string {
+func typeFieldValue(value any) (string, bool) {
 	switch v := value.(type) {
+	case nil:
+		return "", true
 	case string:
-		return v
+		return v, true
 	case map[string]any:
 		if name, ok := v["name"].(string); ok {
-			return name
+			return name, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 func stringListValue(value any) ([]string, error) {
@@ -598,15 +600,15 @@ func stringListValue(value any) ([]string, error) {
 	}
 }
 
-func normalizeStateReason(raw string) string {
+func normalizeStateReason(raw string) (string, bool) {
 	raw = strings.ToLower(strings.TrimSpace(raw))
 	raw = strings.ReplaceAll(raw, " ", "_")
 	raw = strings.ReplaceAll(raw, "-", "_")
 	switch raw {
 	case "", "completed", "not_planned", "duplicate", "reopened":
-		return raw
+		return raw, true
 	default:
-		return raw
+		return "", false
 	}
 }
 
@@ -615,11 +617,30 @@ func (c *Control) apiCreateIssue(project string, payload any) apiReply {
 	if !ok {
 		return apiValidation("request body must be a JSON object")
 	}
-	title, _ := stringValue(obj, "title")
+	_, hasTitle := obj["title"]
+	title, titleIsString := stringValue(obj, "title")
+	if hasTitle && !titleIsString {
+		return apiValidation("invalid title")
+	}
 	if strings.TrimSpace(title) == "" {
 		return apiValidation("title is required")
 	}
-	body, _ := stringValue(obj, "body")
+	body := ""
+	if value, present := obj["body"]; present {
+		text, ok := value.(string)
+		if !ok {
+			return apiValidation("invalid body")
+		}
+		body = text
+	}
+	issueType := ""
+	if value, present := obj["type"]; present {
+		parsed, ok := typeFieldValue(value)
+		if !ok {
+			return apiValidation("invalid type")
+		}
+		issueType = parsed
+	}
 	labels, err := stringListValue(obj["labels"])
 	if err != nil {
 		return apiValidation("invalid labels")
@@ -631,7 +652,7 @@ func (c *Control) apiCreateIssue(project string, payload any) apiReply {
 	detail := fakegithub.IssueDetail{
 		Issue:     fakegithub.Issue{Title: title, Labels: labels},
 		Body:      body,
-		Type:      typeFieldValue(obj["type"]),
+		Type:      issueType,
 		Assignees: assignees,
 	}
 	created := c.gh.CreateIssue(project, detail)
@@ -675,13 +696,21 @@ func (c *Control) apiPatchIssue(project string, number int, payload any) apiRepl
 		case nil:
 			reason, hasReason = "", true
 		case string:
-			reason, hasReason = normalizeStateReason(v), true
+			normalized, valid := normalizeStateReason(v)
+			if !valid {
+				return apiValidation("invalid state_reason")
+			}
+			reason, hasReason = normalized, true
 		default:
 			return apiValidation("invalid state_reason")
 		}
 	}
 	if value, present := obj["type"]; present {
-		typ, hasType = typeFieldValue(value), true
+		parsed, valid := typeFieldValue(value)
+		if !valid {
+			return apiValidation("invalid type")
+		}
+		typ, hasType = parsed, true
 	}
 	if value, present := obj["labels"]; present {
 		list, err := stringListValue(value)
@@ -942,7 +971,14 @@ func (c *Control) apiIssueComments(req ghControlRequest, project string, number 
 		if !ok {
 			return apiValidation("request body must be a JSON object")
 		}
-		body, _ := stringValue(obj, "body")
+		body := ""
+		if value, present := obj["body"]; present {
+			text, isString := value.(string)
+			if !isString {
+				return apiValidation("invalid body")
+			}
+			body = text
+		}
 		if body == "" {
 			return apiValidation("body is required")
 		}
@@ -1037,6 +1073,13 @@ func (c *Control) apiSubIssues(project string, number int, method string, tail [
 			if child.Number == number {
 				return apiValidation("an issue cannot be its own sub-issue")
 			}
+			parents := make(map[int]int)
+			for _, detail := range c.gh.IssueDetails(project) {
+				parents[detail.Number] = detail.Parent
+			}
+			if parentChainHas(parents, number, child.Number) {
+				return apiValidation(fmt.Sprintf("issue #%d cannot be a sub-issue of #%d: would create a cycle", child.Number, number))
+			}
 			if err := c.gh.ChangeIssue(project, child.Number, func(d *fakegithub.IssueDetail) {
 				d.Parent = number
 			}); err != nil {
@@ -1109,24 +1152,43 @@ func (c *Control) dispatchAPIRepoLabels(req ghControlRequest, project, method st
 			if !ok {
 				return apiValidation("request body must be a JSON object"), nil
 			}
-			name, _ := stringValue(obj, "name")
+			_, hasName := obj["name"]
+			name, nameIsString := stringValue(obj, "name")
+			if hasName && !nameIsString {
+				return apiValidation("invalid name"), nil
+			}
 			if strings.TrimSpace(name) == "" {
 				return apiValidation("name is required"), nil
 			}
-			color, _ := stringValue(obj, "color")
-			if color == "" {
-				color = "ededed"
+			color := "ededed"
+			if value, present := obj["color"]; present {
+				text, isString := value.(string)
+				if !isString {
+					return apiValidation("invalid color"), nil
+				}
+				if text != "" {
+					color = text
+				}
 			}
 			if !validLabelColor(color) {
 				return apiValidation("invalid color"), nil
 			}
-			description, _ := stringValue(obj, "description")
+			description := ""
+			if value, present := obj["description"]; present {
+				text, isString := value.(string)
+				if !isString {
+					return apiValidation("invalid description"), nil
+				}
+				description = text
+			}
 			key := strings.ToLower(project)
+			for _, label := range c.projectLabels(project) {
+				if strings.EqualFold(label.name, name) {
+					return apiValidation("already_exists"), nil
+				}
+			}
 			if c.labels[key] == nil {
 				c.labels[key] = map[string]ghLabel{}
-			}
-			if _, exists := c.labels[key][strings.ToLower(name)]; exists {
-				return apiValidation("already_exists"), nil
 			}
 			now := c.now()
 			info := ghLabel{name: name, description: description, color: color, createdAt: now, updatedAt: now}

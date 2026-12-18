@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -840,6 +841,905 @@ func TestGHRepoViewAndAuth(t *testing.T) {
 	}
 }
 
+// TestGHAPI covers gh api issue creation and editing, labels, comments,
+// sub-issues, dependencies, input files and placeholders.
+func TestGHAPI(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	out, errOut, code := f.run("api", "repos/acme/demo/issues", "-f", "title=API issue", "-f", "body=Text", "-f", "type=Task")
+	if code != 0 || errOut != "" {
+		t.Fatalf("api create exit %d stderr %q", code, errOut)
+	}
+	var issue map[string]any
+	mustParseJSON(t, out, &issue)
+	if issue["number"] != float64(1) || issue["title"] != "API issue" || issue["body"] != "Text" {
+		t.Errorf("api created issue = %v", issue)
+	}
+	if issueType, _ := issue["type"].(map[string]any); issueType["name"] != "Task" {
+		t.Errorf("api created issue type = %v", issue["type"])
+	}
+	created := f.gh.IssueDetails(f.project)[0]
+	if created.ID == 0 || created.Body != "Text" || created.Type != "Task" {
+		t.Errorf("IssueDetails after api create = %+v", created)
+	}
+
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/1", "--jq", ".title"); code != 0 || errOut != "" {
+		t.Fatalf("api jq get exit %d stderr %q", code, errOut)
+	}
+	out, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/1", "-f", "type=Bug", "-f", "state=closed", "-f", "state_reason=not planned")
+	if code != 0 || errOut != "" {
+		t.Fatalf("api patch exit %d stderr %q", code, errOut)
+	}
+	var patched map[string]any
+	mustParseJSON(t, out, &patched)
+	if patched["state"] != "closed" || patched["state_reason"] != "not_planned" || patched["type"].(map[string]any)["name"] != "Bug" {
+		t.Errorf("api patched issue = %v", patched)
+	}
+	closed := f.gh.IssueDetails(f.project)[0]
+	if closed.State != "closed" || closed.StateReason != "not_planned" || closed.ClosedAt.IsZero() {
+		t.Errorf("IssueDetails after api patch = %+v", closed)
+	}
+	if _, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/1", "-f", "state=open"); code != 0 {
+		t.Fatalf("api reopen exit %d stderr %q", code, errOut)
+	}
+	reopened := f.gh.IssueDetails(f.project)[0]
+	if reopened.State != "open" || reopened.StateReason != "" || len(reopened.ReopenedAt) != 1 {
+		t.Errorf("IssueDetails after api reopen = %+v", reopened)
+	}
+
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/1/labels", "-f", "labels[]=a", "-f", "labels[]=b")
+	if code != 0 || errOut != "" {
+		t.Fatalf("api labels add exit %d stderr %q", code, errOut)
+	}
+	var labels []map[string]any
+	mustParseJSON(t, out, &labels)
+	if len(labels) != 2 || labels[0]["name"] != "a" || labels[1]["name"] != "b" {
+		t.Errorf("api added labels = %v", labels)
+	}
+	if got := f.gh.IssueDetails(f.project)[0].Labels; !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("IssueDetails labels after add = %v", got)
+	}
+	out, _, code = f.run("api", "-X", "DELETE", "repos/acme/demo/issues/1/labels/a")
+	if code != 0 {
+		t.Fatalf("api label delete exit %d", code)
+	}
+	mustParseJSON(t, out, &labels)
+	if len(labels) != 1 || labels[0]["name"] != "b" {
+		t.Errorf("api labels after delete = %v", labels)
+	}
+	out, _, code = f.run("api", "-X", "PUT", "repos/acme/demo/issues/1/labels", "-f", "labels=c,d")
+	if code != 0 {
+		t.Fatalf("api labels replace exit %d", code)
+	}
+	mustParseJSON(t, out, &labels)
+	if len(labels) != 2 || labels[0]["name"] != "c" || labels[1]["name"] != "d" {
+		t.Errorf("api labels after replace = %v", labels)
+	}
+	if _, errOut, code = f.run("api", "-X", "DELETE", "repos/acme/demo/issues/1/labels"); code != 0 {
+		t.Fatalf("api labels clear exit %d stderr %q", code, errOut)
+	}
+	if got := f.gh.IssueDetails(f.project)[0].Labels; len(got) != 0 {
+		t.Errorf("IssueDetails labels after clear = %v", got)
+	}
+
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/1/comments", "-f", "body=FirstComment")
+	if code != 0 || errOut != "" {
+		t.Fatalf("api comment create exit %d stderr %q", code, errOut)
+	}
+	var comment map[string]any
+	mustParseJSON(t, out, &comment)
+	if comment["body"] != "FirstComment" || comment["user"].(map[string]any)["login"] != testGHSession {
+		t.Errorf("api created comment = %v", comment)
+	}
+	if err := os.WriteFile(filepath.Join(f.cwd, "comment.txt"), []byte("From comment file"), 0o600); err != nil {
+		t.Fatalf("write comment file: %v", err)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/1/comments", "-F", "body=@comment.txt"); code != 0 {
+		t.Fatalf("api comment file exit %d stderr %q", code, errOut)
+	}
+	out, _, code = f.run("api", "repos/acme/demo/issues/1/comments")
+	if code != 0 {
+		t.Fatalf("api comments list exit %d", code)
+	}
+	var comments []map[string]any
+	mustParseJSON(t, out, &comments)
+	if len(comments) != 2 || comments[0]["body"] != "FirstComment" || comments[1]["body"] != "From comment file" {
+		t.Errorf("api comments = %v", comments)
+	}
+	if comments[0]["user"].(map[string]any)["login"] != testGHSession {
+		t.Errorf("api comment author = %v", comments[0]["user"])
+	}
+
+	if _, errOut, code = f.run("issue", "create", "--title", "Child", "--body", "child body"); code != 0 {
+		t.Fatalf("create child exit %d stderr %q", code, errOut)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/2", "--jq", ".id")
+	if code != 0 || errOut != "" {
+		t.Fatalf("api child id exit %d stderr %q", code, errOut)
+	}
+	childID := strings.TrimSpace(out)
+	if _, err := strconv.ParseInt(childID, 10, 64); err != nil {
+		t.Fatalf("child id %q is not numeric", childID)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/1/sub_issues", "-F", "sub_issue_id="+childID)
+	if code != 0 || errOut != "" {
+		t.Fatalf("api sub-issue add exit %d stderr %q", code, errOut)
+	}
+	var child map[string]any
+	mustParseJSON(t, out, &child)
+	if child["number"] != float64(2) {
+		t.Errorf("api sub-issue response = %v", child)
+	}
+	if got := f.gh.IssueDetails(f.project)[1].Parent; got != 1 {
+		t.Errorf("child parent = %d, want 1", got)
+	}
+	out, _, code = f.run("api", "repos/acme/demo/issues/1/sub_issues")
+	if code != 0 {
+		t.Fatalf("api sub-issues list exit %d", code)
+	}
+	var children []map[string]any
+	mustParseJSON(t, out, &children)
+	if len(children) != 1 || children[0]["number"] != float64(2) {
+		t.Errorf("api sub-issues = %v", children)
+	}
+	if _, errOut, code = f.run("api", "-X", "DELETE", "repos/acme/demo/issues/1/sub_issue", "-F", "sub_issue_id="+childID); code != 0 || errOut != "" {
+		t.Fatalf("api documented sub-issue delete exit %d stderr %q", code, errOut)
+	}
+	if got := f.gh.IssueDetails(f.project)[1].Parent; got != 0 {
+		t.Errorf("child parent after documented delete = %d, want 0", got)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/1/sub_issues", "-F", "sub_issue_id="+childID); code != 0 {
+		t.Fatalf("api sub-issue re-add exit %d stderr %q", code, errOut)
+	}
+	if _, errOut, code = f.run("api", "-X", "DELETE", "repos/acme/demo/issues/1/sub_issues/"+childID); code != 0 {
+		t.Fatalf("api sub-issue delete exit %d stderr %q", code, errOut)
+	}
+	if got := f.gh.IssueDetails(f.project)[1].Parent; got != 0 {
+		t.Errorf("child parent after delete = %d, want 0", got)
+	}
+	if _, errOut, code = f.run("api", "-X", "DELETE", "repos/acme/demo/issues/1/sub_issue"); code == 0 || errOut == "" {
+		t.Errorf("api documented sub-issue delete without body exit %d stderr %q", code, errOut)
+	}
+
+	out, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/2", "-f", "state=closed")
+	if code != 0 || errOut != "" {
+		t.Fatalf("api patch close without reason exit %d stderr %q", code, errOut)
+	}
+	var patchClosed map[string]any
+	mustParseJSON(t, out, &patchClosed)
+	if patchClosed["state"] != "closed" || patchClosed["state_reason"] != "completed" {
+		t.Errorf("api patch close without reason = %v, want completed", patchClosed)
+	}
+	if got := f.gh.IssueDetails(f.project)[1]; got.State != "closed" || got.StateReason != "completed" {
+		t.Errorf("IssueDetails after patch close without reason = %+v", got)
+	}
+	out, _, code = f.run("api", "repos/acme/demo/issues/2")
+	if code != 0 {
+		t.Fatalf("api read default closed issue exit %d", code)
+	}
+	var readClosed map[string]any
+	mustParseJSON(t, out, &readClosed)
+	if readClosed["state_reason"] != "completed" {
+		t.Errorf("api read default closed state_reason = %v, want completed", readClosed["state_reason"])
+	}
+
+	if _, errOut, code = f.run("api", "-X", "POST", "repos/acme/demo/issues/1/dependencies/blocked_by", "-f", "issue_id=2"); code != 0 {
+		t.Fatalf("api dependencies set exit %d stderr %q", code, errOut)
+	}
+	out, _, code = f.run("api", "repos/acme/demo/issues/1/dependencies")
+	if code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Errorf("api dependencies read exit %d stdout %q", code, out)
+	}
+	actions := f.ctrl.Actions()
+	foundDependency := 0
+	for _, action := range actions {
+		if action.Name == "api" && strings.Contains(string(action.Args), "/dependencies") && action.OK {
+			foundDependency++
+		}
+	}
+	if foundDependency != 2 {
+		t.Errorf("dependency API actions recorded = %d, want 2", foundDependency)
+	}
+
+	if err := os.WriteFile(filepath.Join(f.cwd, "patch.json"), []byte(`{"title":"From input","body":"file body"}`), 0o600); err != nil {
+		t.Fatalf("write input file: %v", err)
+	}
+	out, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/1", "--input", "patch.json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("api input exit %d stderr %q", code, errOut)
+	}
+	var inputPatched map[string]any
+	mustParseJSON(t, out, &inputPatched)
+	if inputPatched["title"] != "From input" || inputPatched["body"] != "file body" {
+		t.Errorf("api input patch = %v", inputPatched)
+	}
+	out, _, code = f.run("api", "repos/{owner}/{repo}/issues/1", "--jq", ".number")
+	if code != 0 || out != "1\n" {
+		t.Errorf("api placeholder exit %d stdout %q", code, out)
+	}
+	if _, errOut, code := f.run("api", "repos/acme/demo/issues/99"); code == 0 || !strings.Contains(errOut, "404") {
+		t.Errorf("api missing issue exit %d stderr %q", code, errOut)
+	}
+}
+
+func issueLabelNames(issue map[string]any) []string {
+	labels, _ := issue["labels"].([]any)
+	names := make([]string, 0, len(labels))
+	for _, label := range labels {
+		obj, ok := label.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, ok := obj["name"].(string)
+		if ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// TestGHAPIFields checks raw and typed field parsing, nested keys, arrays and
+// malformed field errors.
+func TestGHAPIFields(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("from file"), 0o600); err != nil {
+		t.Fatalf("write note file: %v", err)
+	}
+	req := ghControlRequest{Cwd: dir}
+	raw := []string{
+		"title=12",
+		"body=a=b",
+		"labels[]=raw-a",
+		"labels[]=raw-b",
+		"nested[inner]=value",
+		"empty[]",
+		"rawowner={owner}",
+	}
+	typed := []string{
+		"count=42",
+		"negative=-7",
+		"truthy=true",
+		"falsy=false",
+		"nothing=null",
+		"text=hello",
+		"file=@note.txt",
+		"list[]=one",
+		"list[]=two",
+		"meta[name]=Task",
+		"emptylist[]",
+		"owner={owner}",
+		"repo={repo}",
+		"branch={branch}",
+	}
+	fields, err := parseAPIFields(req, raw, typed, "acme/demo", "feature/fields")
+	if err != nil {
+		t.Fatalf("parseAPIFields: %v", err)
+	}
+	want := map[string]any{
+		"title":     "12",
+		"body":      "a=b",
+		"labels":    []any{"raw-a", "raw-b"},
+		"nested":    map[string]any{"inner": "value"},
+		"empty":     []any{},
+		"rawowner":  "{owner}",
+		"count":     int64(42),
+		"negative":  int64(-7),
+		"truthy":    true,
+		"falsy":     false,
+		"nothing":   nil,
+		"text":      "hello",
+		"file":      "from file",
+		"list":      []any{"one", "two"},
+		"meta":      map[string]any{"name": "Task"},
+		"emptylist": []any{},
+		"owner":     "acme",
+		"repo":      "demo",
+		"branch":    "feature/fields",
+	}
+	if len(fields) != len(want) {
+		t.Fatalf("fields = %#v, want %d entries", fields, len(want))
+	}
+	for key, expected := range want {
+		got, ok := fields[key]
+		if !ok {
+			t.Errorf("fields[%q] missing", key)
+			continue
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("fields[%q] = %#v (%T), want %#v (%T)", key, got, got, expected, expected)
+		}
+	}
+
+	errorCases := []struct {
+		name            string
+		raw             []string
+		typed           []string
+		project, branch string
+		want            string
+	}{
+		{"raw without equals", []string{"missingvalue"}, nil, "acme/demo", "main", "expected key=value"},
+		{"empty field name", []string{"=value"}, nil, "acme/demo", "main", "empty field name"},
+		{"unclosed bracket", []string{"a[b=value"}, nil, "acme/demo", "main", "invalid field name"},
+		{"trailing key", []string{"a[b]c=value"}, nil, "acme/demo", "main", "invalid field name"},
+		{"typed without equals", nil, []string{"missingvalue"}, "acme/demo", "main", "expected key=value"},
+		{"typed missing file", nil, []string{"file=@missing.txt"}, "acme/demo", "main", "read "},
+		{"typed branch without branch", nil, []string{"value={branch}"}, "acme/demo", "", "current branch not found"},
+		{"typed owner without project", nil, []string{"value={owner}"}, "", "main", "not a git repository"},
+	}
+	for _, tc := range errorCases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseAPIFields(req, tc.raw, tc.typed, tc.project, tc.branch)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("parseAPIFields error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestGHAPIRequestOptions checks raw and typed fields, nested and array
+// values, typed null and placeholder expansion through the command.
+func TestGHAPIRequestOptions(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	out, errOut, code := f.run("api", "repos/acme/demo/issues", "-f", "title=Raw issue", "-f", "body={owner}", "-f", "labels=one,two", "-f", "type=Task")
+	if code != 0 || errOut != "" {
+		t.Fatalf("raw create exit %d stderr %q", code, errOut)
+	}
+	var rawIssue map[string]any
+	mustParseJSON(t, out, &rawIssue)
+	if rawIssue["body"] != "{owner}" {
+		t.Errorf("raw field placeholder = %v, want literal {owner}", rawIssue["body"])
+	}
+	if names := issueLabelNames(rawIssue); !slices.Equal(names, []string{"one", "two"}) {
+		t.Errorf("raw labels = %v, want [one two]", names)
+	}
+	if issueType, _ := rawIssue["type"].(map[string]any); issueType["name"] != "Task" {
+		t.Errorf("raw type = %v", rawIssue["type"])
+	}
+
+	out, errOut, code = f.run("api", "repos/acme/demo/issues", "-F", "title=Typed issue", "-F", "body={owner}/{repo}", "-F", "labels[]=alpha", "-F", "labels[]=beta", "-F", "type[name]=Bug")
+	if code != 0 || errOut != "" {
+		t.Fatalf("typed create exit %d stderr %q", code, errOut)
+	}
+	var typedIssue map[string]any
+	mustParseJSON(t, out, &typedIssue)
+	if typedIssue["number"] != float64(2) || typedIssue["body"] != "acme/demo" {
+		t.Errorf("typed issue = %v", typedIssue)
+	}
+	if names := issueLabelNames(typedIssue); !slices.Equal(names, []string{"alpha", "beta"}) {
+		t.Errorf("typed labels = %v, want [alpha beta]", names)
+	}
+	if issueType, _ := typedIssue["type"].(map[string]any); issueType["name"] != "Bug" {
+		t.Errorf("typed nested type = %v", typedIssue["type"])
+	}
+
+	out, errOut, code = f.run("api", "repos/acme/demo/issues", "-f", "title=Empty labels", "-f", "labels[]")
+	if code != 0 || errOut != "" {
+		t.Fatalf("empty array create exit %d stderr %q", code, errOut)
+	}
+	var emptyIssue map[string]any
+	mustParseJSON(t, out, &emptyIssue)
+	if labels, _ := emptyIssue["labels"].([]any); len(labels) != 0 {
+		t.Errorf("empty array labels = %v, want []", emptyIssue["labels"])
+	}
+
+	out, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/2", "-F", "type=null")
+	if code != 0 || errOut != "" {
+		t.Fatalf("typed null patch exit %d stderr %q", code, errOut)
+	}
+	var cleared map[string]any
+	mustParseJSON(t, out, &cleared)
+	if cleared["type"] != nil {
+		t.Errorf("type after typed null = %v, want nil", cleared["type"])
+	}
+	if got := f.gh.IssueDetails(f.project)[1].Type; got != "" {
+		t.Errorf("IssueDetails type after typed null = %q, want empty", got)
+	}
+
+	repoDir := t.TempDir()
+	gitEnv := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + f.home,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		cmd.Env = gitEnv
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	runGit("init", "-q")
+	runGit("symbolic-ref", "HEAD", "refs/heads/feature/fields")
+	out, errOut, code = f.runIn(f.baseEnv, repoDir, "", "api", "repos/acme/demo/issues", "-F", "title=Branch placeholder", "-F", "body={branch}")
+	if code != 0 || errOut != "" {
+		t.Fatalf("branch placeholder exit %d stderr %q", code, errOut)
+	}
+	var branchIssue map[string]any
+	mustParseJSON(t, out, &branchIssue)
+	if branchIssue["body"] != "feature/fields" {
+		t.Errorf("branch placeholder body = %v, want feature/fields", branchIssue["body"])
+	}
+
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues", "-F", "title=No branch", "-F", "body={branch}"); code == 0 || !strings.Contains(errOut, "current branch not found") {
+		t.Errorf("missing branch placeholder exit %d stderr %q", code, errOut)
+	}
+	out, errOut, code = f.run("api", "--method", "PATCH", "repos/acme/demo/issues/1", "--raw-field", "title=Long flags", "--field", "labels[]=long")
+	if code != 0 || errOut != "" {
+		t.Fatalf("long field flags exit %d stderr %q", code, errOut)
+	}
+	var longPatched map[string]any
+	mustParseJSON(t, out, &longPatched)
+	if longPatched["title"] != "Long flags" {
+		t.Errorf("long flags title = %v, want Long flags", longPatched["title"])
+	}
+	if names := issueLabelNames(longPatched); !slices.Equal(names, []string{"long"}) {
+		t.Errorf("long flags labels = %v, want [long]", names)
+	}
+}
+
+// TestGHAPIInputAndList checks input payloads, stdin, list filtering and query
+// parameters supplied by field flags.
+func TestGHAPIInputAndList(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	for _, args := range [][]string{
+		{"api", "repos/acme/demo/issues", "-f", "title=First", "-f", "labels=keep"},
+		{"api", "repos/acme/demo/issues", "-f", "title=Second", "-f", "labels=keep,other"},
+		{"api", "repos/acme/demo/issues", "-f", "title=Third", "-f", "labels=other"},
+	} {
+		if _, errOut, code := f.run(args...); code != 0 {
+			t.Fatalf("%v exit %d stderr %q", args, code, errOut)
+		}
+	}
+	if _, errOut, code := f.run("api", "-X", "PATCH", "repos/acme/demo/issues/2", "-f", "state=closed", "-f", "state_reason=completed"); code != 0 {
+		t.Fatalf("close issue 2 exit %d stderr %q", code, errOut)
+	}
+	listNumbers := func(raw string) []int {
+		t.Helper()
+		var items []map[string]any
+		mustParseJSON(t, raw, &items)
+		numbers := make([]int, 0, len(items))
+		for _, item := range items {
+			numbers = append(numbers, int(item["number"].(float64)))
+		}
+		return numbers
+	}
+
+	out, errOut, code := f.run("api", "repos/acme/demo/issues")
+	if code != 0 || errOut != "" {
+		t.Fatalf("list open exit %d stderr %q", code, errOut)
+	}
+	if got := listNumbers(out); !slices.Equal(got, []int{3, 1}) {
+		t.Errorf("open issues = %v, want [3 1]", got)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/issues?state=all&labels=keep")
+	if code != 0 || errOut != "" {
+		t.Fatalf("list filtered exit %d stderr %q", code, errOut)
+	}
+	if got := listNumbers(out); !slices.Equal(got, []int{2, 1}) {
+		t.Errorf("state=all labels=keep issues = %v, want [2 1]", got)
+	}
+	out, errOut, code = f.run("api", "-X", "GET", "repos/acme/demo/issues", "-f", "state=closed", "-f", "labels=other")
+	if code != 0 || errOut != "" {
+		t.Fatalf("list GET fields exit %d stderr %q", code, errOut)
+	}
+	if got := listNumbers(out); !slices.Equal(got, []int{2}) {
+		t.Errorf("GET fields filtered issues = %v, want [2]", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(f.cwd, "patch.json"), []byte(`{"title":"From input","body":"file body","labels":["x","y"],"assignees":["reviewer"]}`), 0o600); err != nil {
+		t.Fatalf("write patch file: %v", err)
+	}
+	out, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/1", "--input", "patch.json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("input patch exit %d stderr %q", code, errOut)
+	}
+	var patched map[string]any
+	mustParseJSON(t, out, &patched)
+	if patched["title"] != "From input" || patched["body"] != "file body" {
+		t.Errorf("input patched issue = %v", patched)
+	}
+	if names := issueLabelNames(patched); !slices.Equal(names, []string{"x", "y"}) {
+		t.Errorf("input labels = %v, want [x y]", names)
+	}
+	assignees, _ := patched["assignees"].([]any)
+	if len(assignees) != 1 || assignees[0].(map[string]any)["login"] != "reviewer" {
+		t.Errorf("input assignees = %v, want reviewer", patched["assignees"])
+	}
+	detail := f.gh.IssueDetails(f.project)[0]
+	if detail.Title != "From input" || detail.Body != "file body" || !slices.Equal(detail.Labels, []string{"x", "y"}) || !slices.Equal(detail.Assignees, []string{"reviewer"}) {
+		t.Errorf("IssueDetails after input patch = %+v", detail)
+	}
+
+	out, errOut, code = f.runStdin(`{"title":"From stdin","body":"stdin body"}`, "api", "repos/acme/demo/issues", "--input", "-")
+	if code != 0 || errOut != "" {
+		t.Fatalf("stdin input exit %d stderr %q", code, errOut)
+	}
+	var stdinIssue map[string]any
+	mustParseJSON(t, out, &stdinIssue)
+	if stdinIssue["number"] != float64(4) || stdinIssue["title"] != "From stdin" || stdinIssue["body"] != "stdin body" {
+		t.Errorf("stdin created issue = %v", stdinIssue)
+	}
+
+	if err := os.WriteFile(filepath.Join(f.cwd, "empty.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatalf("write empty input: %v", err)
+	}
+	out, errOut, code = f.run("api", "-X", "GET", "repos/acme/demo/issues", "--input", "empty.json", "-f", "state=closed")
+	if code != 0 || errOut != "" {
+		t.Fatalf("input with query exit %d stderr %q", code, errOut)
+	}
+	if got := listNumbers(out); !slices.Equal(got, []int{2}) {
+		t.Errorf("input query filtered issues = %v, want [2]", got)
+	}
+
+	out, errOut, code = f.runStdin("stdin comment", "api", "repos/acme/demo/issues/1/comments", "-F", "body=@-")
+	if code != 0 || errOut != "" {
+		t.Fatalf("stdin field exit %d stderr %q", code, errOut)
+	}
+	var stdinComment map[string]any
+	mustParseJSON(t, out, &stdinComment)
+	if stdinComment["body"] != "stdin comment" {
+		t.Errorf("stdin comment = %v", stdinComment)
+	}
+	commentID := int64(stdinComment["id"].(float64))
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/comments/"+strconv.FormatInt(commentID, 10), "--jq", ".body")
+	if code != 0 || errOut != "" || out != "stdin comment\n" {
+		t.Errorf("comment by ID exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/comments/999999"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
+		t.Errorf("missing comment by ID exit %d stderr %q, want 404", code, errOut)
+	}
+
+	if err := os.WriteFile(filepath.Join(f.cwd, "bad.json"), []byte("{oops"), 0o600); err != nil {
+		t.Fatalf("write bad input: %v", err)
+	}
+	if _, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/1", "--input", "bad.json"); code == 0 || !strings.Contains(errOut, "invalid JSON input") {
+		t.Errorf("invalid JSON input exit %d stderr %q", code, errOut)
+	}
+	if err := os.WriteFile(filepath.Join(f.cwd, "array.json"), []byte(`[1,2]`), 0o600); err != nil {
+		t.Fatalf("write array input: %v", err)
+	}
+	if _, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/1", "--input", "array.json"); code == 0 || !strings.Contains(errOut, "request body must be a JSON object") {
+		t.Errorf("array input exit %d stderr %q", code, errOut)
+	}
+	if _, errOut, code = f.run("api", "-X", "PATCH", "repos/acme/demo/issues/1", "--input", "missing.json"); code == 0 || !strings.Contains(errOut, "read ") {
+		t.Errorf("missing input exit %d stderr %q", code, errOut)
+	}
+}
+
+// TestGHAPIJQAndSilent checks jq stdout, jq failures and --silent output.
+func TestGHAPIJQAndSilent(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	if _, errOut, code := f.run("api", "repos/acme/demo/issues", "-f", "title=JQ issue", "-f", "labels=one,two"); code != 0 {
+		t.Fatalf("create issue exit %d stderr %q", code, errOut)
+	}
+	out, errOut, code := f.run("api", "repos/acme/demo/issues/1", "--jq", ".title")
+	if code != 0 || errOut != "" || out != "JQ issue\n" {
+		t.Errorf("jq title exit %d stdout %q stderr %q, want JQ issue", code, out, errOut)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/1", "-q", ".labels | length")
+	if code != 0 || errOut != "" || out != "2\n" {
+		t.Errorf("jq label count exit %d stdout %q stderr %q, want 2", code, out, errOut)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/issues", "--jq", ".[].title")
+	if code != 0 || errOut != "" || out != "JQ issue\n" {
+		t.Errorf("jq list title exit %d stdout %q stderr %q, want JQ issue", code, out, errOut)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/1", "--jq", ".[")
+	if code == 0 || out != "" || errOut == "" || !strings.Contains(errOut, "jq:") {
+		t.Errorf("invalid jq exit %d stdout %q stderr %q, want jq error", code, out, errOut)
+	}
+	actions := f.ctrl.Actions()
+	if last := actions[len(actions)-1]; GHUnsupported(last) {
+		t.Errorf("invalid jq marked unsupported: %+v", last)
+	}
+
+	out, errOut, code = f.run("api", "--silent", "-X", "PATCH", "repos/acme/demo/issues/1", "-f", "title=Silent title")
+	if code != 0 || errOut != "" || out != "" {
+		t.Errorf("silent patch exit %d stdout %q stderr %q, want empty stdout", code, out, errOut)
+	}
+	if got := f.gh.IssueDetails(f.project)[0].Title; got != "Silent title" {
+		t.Errorf("IssueDetails title after silent patch = %q, want Silent title", got)
+	}
+	out, errOut, code = f.run("api", "--silent", "repos/acme/demo/issues/1")
+	if code != 0 || errOut != "" || out != "" {
+		t.Errorf("silent get exit %d stdout %q stderr %q, want empty stdout", code, out, errOut)
+	}
+}
+
+// TestGHAPIRepoLabels checks repository label listing and creation, implicit
+// issue labels and validation errors.
+func TestGHAPIRepoLabels(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	out, errOut, code := f.run("api", "repos/acme/demo/labels")
+	if code != 0 || errOut != "" || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("empty labels exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	out, errOut, code = f.run("api", "-X", "POST", "repos/acme/demo/labels", "-f", "name=bug", "-f", "color=ff0000", "-f", "description=Bug label")
+	if code != 0 || errOut != "" {
+		t.Fatalf("create label exit %d stderr %q", code, errOut)
+	}
+	var created map[string]any
+	mustParseJSON(t, out, &created)
+	if created["name"] != "bug" || created["color"] != "ff0000" || created["description"] != "Bug label" || created["default"] != false {
+		t.Errorf("created repo label = %v", created)
+	}
+	if err := os.WriteFile(filepath.Join(f.cwd, "label.json"), []byte(`{"name":"docs","color":"00ff00","description":"Docs label"}`), 0o600); err != nil {
+		t.Fatalf("write label input: %v", err)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/labels", "--input", "label.json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("input create label exit %d stderr %q", code, errOut)
+	}
+	var inputLabel map[string]any
+	mustParseJSON(t, out, &inputLabel)
+	if inputLabel["name"] != "docs" || inputLabel["color"] != "00ff00" || inputLabel["description"] != "Docs label" {
+		t.Errorf("input created repo label = %v", inputLabel)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/labels/bug")
+	if code != 0 || errOut != "" {
+		t.Fatalf("get label exit %d stderr %q", code, errOut)
+	}
+	var fetched map[string]any
+	mustParseJSON(t, out, &fetched)
+	if fetched["name"] != "bug" || fetched["color"] != "ff0000" || fetched["description"] != "Bug label" {
+		t.Errorf("fetched repo label = %v", fetched)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/labels", "--jq", `[.[].name] | sort | join(",")`)
+	if code != 0 || errOut != "" || out != "bug,docs\n" {
+		t.Errorf("repo labels list exit %d stdout %q stderr %q, want bug,docs", code, out, errOut)
+	}
+
+	if _, errOut, code = f.run("api", "-X", "POST", "repos/acme/demo/labels", "-f", "name=BUG", "-f", "color=ffffff"); code == 0 || !strings.Contains(errOut, "already_exists") || !strings.Contains(errOut, "HTTP 422") {
+		t.Errorf("duplicate repo label exit %d stderr %q, want already_exists HTTP 422", code, errOut)
+	}
+	if _, errOut, code = f.run("issue", "create", "--title", "Labeled", "--label", "from-issue"); code != 0 {
+		t.Fatalf("create labeled issue exit %d stderr %q", code, errOut)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/labels/from-issue")
+	if code != 0 || errOut != "" {
+		t.Fatalf("get implicit issue label exit %d stderr %q", code, errOut)
+	}
+	var implicit map[string]any
+	mustParseJSON(t, out, &implicit)
+	if implicit["name"] != "from-issue" {
+		t.Errorf("implicit issue label = %v", implicit)
+	}
+	if _, errOut, code = f.run("api", "-X", "POST", "repos/acme/demo/labels", "-f", "name=FROM-ISSUE", "-f", "color=ffffff"); code == 0 || !strings.Contains(errOut, "already_exists") || !strings.Contains(errOut, "HTTP 422") {
+		t.Errorf("implicit duplicate label exit %d stderr %q, want already_exists HTTP 422", code, errOut)
+	}
+
+	validation := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing name", []string{"api", "-X", "POST", "repos/acme/demo/labels", "-f", "color=ff0000"}, "name is required (HTTP 422)"},
+		{"invalid color", []string{"api", "-X", "POST", "repos/acme/demo/labels", "-f", "name=badcolor", "-f", "color=xyz"}, "invalid color (HTTP 422)"},
+		{"typed name", []string{"api", "-X", "POST", "repos/acme/demo/labels", "-F", "name=42"}, "invalid name (HTTP 422)"},
+		{"typed color", []string{"api", "-X", "POST", "repos/acme/demo/labels", "-F", "name=typedcolor", "-F", "color=42"}, "invalid color (HTTP 422)"},
+		{"typed description", []string{"api", "-X", "POST", "repos/acme/demo/labels", "-F", "name=typeddesc", "-F", "description=42"}, "invalid description (HTTP 422)"},
+	}
+	for _, tc := range validation {
+		_, errOut, code = f.run(tc.args...)
+		if code == 0 || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%s: exit %d stderr %q, want %q", tc.name, code, errOut, tc.want)
+		}
+		actions := f.ctrl.Actions()
+		if last := actions[len(actions)-1]; GHUnsupported(last) || strings.Contains(errOut, UnsupportedReason) {
+			t.Errorf("%s: validation failure marked unsupported: %+v", tc.name, last)
+		}
+	}
+	out, _, code = f.run("api", "repos/acme/demo/labels", "--jq", `[.[].name] | sort | join(",")`)
+	if code != 0 || out != "bug,docs,from-issue\n" {
+		t.Errorf("repo labels after invalid creates exit %d stdout %q, want bug,docs,from-issue", code, out)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/labels/missing"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
+		t.Errorf("missing label exit %d stderr %q, want 404", code, errOut)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/missing/labels"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
+		t.Errorf("missing repo labels exit %d stderr %q, want 404", code, errOut)
+	}
+}
+
+// TestGHAPISubIssueLookup checks sub-issue lookup by ID and number, parent
+// reads, cycle rejection and validation errors.
+func TestGHAPISubIssueLookup(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	for _, title := range []string{"one", "two", "three"} {
+		if _, errOut, code := f.run("issue", "create", "--title", title, "--body", "body"); code != 0 {
+			t.Fatalf("create %s exit %d stderr %q", title, code, errOut)
+		}
+	}
+	issueID := func(number int) string {
+		t.Helper()
+		out, errOut, code := f.run("api", "repos/acme/demo/issues/"+strconv.Itoa(number), "--jq", ".id")
+		if code != 0 || errOut != "" {
+			t.Fatalf("issue %d id exit %d stderr %q", number, code, errOut)
+		}
+		return strings.TrimSpace(out)
+	}
+	id1, id2, id3 := issueID(1), issueID(2), issueID(3)
+
+	out, errOut, code := f.run("api", "repos/acme/demo/issues/2/sub_issues", "-F", "sub_issue_id=1")
+	if code != 0 || errOut != "" {
+		t.Fatalf("sub-issue by number exit %d stderr %q", code, errOut)
+	}
+	var child map[string]any
+	mustParseJSON(t, out, &child)
+	if child["number"] != float64(1) {
+		t.Errorf("sub-issue by number response = %v", child)
+	}
+	if got := f.gh.IssueDetails(f.project)[0].Parent; got != 2 {
+		t.Errorf("parent after sub-issue by number = %d, want 2", got)
+	}
+	out, errOut, code = f.run("api", "repos/acme/demo/issues/1/parent", "--jq", ".number")
+	if code != 0 || errOut != "" || out != "2\n" {
+		t.Errorf("parent read exit %d stdout %q stderr %q, want 2", code, out, errOut)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/2/parent"); code == 0 || !strings.Contains(errOut, "Not Found (HTTP 404)") {
+		t.Errorf("parent read without parent exit %d stderr %q, want 404", code, errOut)
+	}
+	if _, errOut, code = f.run("api", "-X", "DELETE", "repos/acme/demo/issues/2/sub_issues/1"); code != 0 || errOut != "" {
+		t.Fatalf("sub-issue delete by number exit %d stderr %q", code, errOut)
+	}
+	if got := f.gh.IssueDetails(f.project)[0].Parent; got != 0 {
+		t.Errorf("parent after delete by number = %d, want 0", got)
+	}
+
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/2/sub_issues", "-F", "sub_issue_id="+id1); code != 0 || errOut != "" {
+		t.Fatalf("sub-issue by ID exit %d stderr %q", code, errOut)
+	}
+	if got := f.gh.IssueDetails(f.project)[0].Parent; got != 2 {
+		t.Errorf("parent after sub-issue by ID = %d, want 2", got)
+	}
+	if _, errOut, code = f.run("api", "-X", "DELETE", "repos/acme/demo/issues/2/sub_issue", "-F", "sub_issue_id="+id1); code != 0 || errOut != "" {
+		t.Fatalf("documented sub-issue delete by ID exit %d stderr %q", code, errOut)
+	}
+	if got := f.gh.IssueDetails(f.project)[0].Parent; got != 0 {
+		t.Errorf("parent after documented delete by ID = %d, want 0", got)
+	}
+
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/1/sub_issues", "-F", "sub_issue_id="+id1); code == 0 || !strings.Contains(errOut, "own sub-issue") || !strings.Contains(errOut, "HTTP 422") {
+		t.Errorf("self sub-issue exit %d stderr %q, want own sub-issue HTTP 422", code, errOut)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/1/sub_issues", "-F", "sub_issue_id="+id2); code != 0 || errOut != "" {
+		t.Fatalf("add issue 2 under issue 1 exit %d stderr %q", code, errOut)
+	}
+	if _, errOut, code = f.run("api", "repos/acme/demo/issues/2/sub_issues", "-F", "sub_issue_id="+id3); code != 0 || errOut != "" {
+		t.Fatalf("add issue 3 under issue 2 exit %d stderr %q", code, errOut)
+	}
+	setupParents := []int{0, 1, 2}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"two-node cycle", []string{"api", "repos/acme/demo/issues/2/sub_issues", "-F", "sub_issue_id=" + id1}},
+		{"ancestor cycle", []string{"api", "repos/acme/demo/issues/3/sub_issues", "-F", "sub_issue_id=" + id1}},
+		{"self sub-issue", []string{"api", "repos/acme/demo/issues/3/sub_issues", "-F", "sub_issue_id=" + id3}},
+	} {
+		_, errOut, code = f.run(tc.args...)
+		if code == 0 || !strings.Contains(errOut, "HTTP 422") {
+			t.Errorf("%s: exit %d stderr %q, want HTTP 422", tc.name, code, errOut)
+		}
+		actions := f.ctrl.Actions()
+		if last := actions[len(actions)-1]; GHUnsupported(last) || strings.Contains(errOut, UnsupportedReason) {
+			t.Errorf("%s: validation failure marked unsupported: %+v", tc.name, last)
+		}
+		details := f.gh.IssueDetails(f.project)
+		for i, want := range setupParents {
+			if details[i].Parent != want {
+				t.Errorf("%s: issue #%d parent = %d, want %d", tc.name, details[i].Number, details[i].Parent, want)
+			}
+		}
+	}
+
+	validation := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing sub_issue_id", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/sub_issues", "-f", "foo=bar"}, "sub_issue_id is required (HTTP 422)"},
+		{"invalid sub_issue_id", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/sub_issues", "-F", "sub_issue_id=true"}, "invalid sub_issue_id (HTTP 422)"},
+		{"missing child", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/sub_issues", "-f", "sub_issue_id=999"}, "Not Found (HTTP 404)"},
+		{"missing parent", []string{"api", "-X", "POST", "repos/acme/demo/issues/99/sub_issues", "-F", "sub_issue_id=" + id2}, "Not Found (HTTP 404)"},
+		{"missing documented id", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/1/sub_issue"}, "sub_issue_id is required (HTTP 422)"},
+		{"wrong parent delete", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/3/sub_issues/" + id2}, "Not Found (HTTP 404)"},
+		{"nonnumeric delete", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/1/sub_issues/abc"}, "Not Found (HTTP 404)"},
+		{"missing parent list", []string{"api", "repos/acme/demo/issues/99/sub_issues"}, "Not Found (HTTP 404)"},
+	}
+	for _, tc := range validation {
+		_, errOut, code = f.run(tc.args...)
+		if code == 0 || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%s: exit %d stderr %q, want %q", tc.name, code, errOut, tc.want)
+		}
+		actions := f.ctrl.Actions()
+		if last := actions[len(actions)-1]; GHUnsupported(last) || strings.Contains(errOut, UnsupportedReason) {
+			t.Errorf("%s: validation failure marked unsupported: %+v", tc.name, last)
+		}
+	}
+}
+
+// TestGHAPIValidationErrors checks malformed fields and payloads fail with
+// clear errors that are not recorded as unsupported and leave issues intact.
+func TestGHAPIValidationErrors(t *testing.T) {
+	t.Parallel()
+	f := newGHFixture(t)
+
+	if _, errOut, code := f.run("api", "repos/acme/demo/issues", "-f", "title=Existing"); code != 0 {
+		t.Fatalf("create issue exit %d stderr %q", code, errOut)
+	}
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no endpoint", []string{"api"}, "expected one API endpoint"},
+		{"two endpoints", []string{"api", "repos/acme/demo/issues", "repos/acme/demo/labels"}, "expected one API endpoint"},
+		{"missing title", []string{"api", "repos/acme/demo/issues", "-f", "body=text"}, "title is required (HTTP 422)"},
+		{"typed title", []string{"api", "repos/acme/demo/issues", "-F", "title=12"}, "invalid title (HTTP 422)"},
+		{"typed body", []string{"api", "repos/acme/demo/issues", "-F", "title=Bad body", "-F", "body=12"}, "invalid body (HTTP 422)"},
+		{"type number", []string{"api", "repos/acme/demo/issues", "-f", "title=Bad type", "-F", "type=12"}, "invalid type (HTTP 422)"},
+		{"labels element", []string{"api", "repos/acme/demo/issues", "-f", "title=Bad labels", "-F", "labels[]=1"}, "invalid labels (HTTP 422)"},
+		{"assignees element", []string{"api", "repos/acme/demo/issues", "-f", "title=Bad assignees", "-F", "assignees[]=true"}, "invalid assignees (HTTP 422)"},
+		{"field without value", []string{"api", "repos/acme/demo/issues", "-f", "title"}, "expected key=value"},
+		{"field without name", []string{"api", "repos/acme/demo/issues", "-f", "=text"}, "empty field name"},
+		{"field bracket", []string{"api", "repos/acme/demo/issues", "-f", "a[b=1"}, "invalid field name"},
+		{"missing method argument", []string{"api", "-X"}, "needs an argument"},
+		{"invalid state query", []string{"api", "repos/acme/demo/issues?state=merged"}, "invalid state (HTTP 422)"},
+		{"patch state", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1", "-f", "state=merged"}, "invalid state (HTTP 422)"},
+		{"patch state reason", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1", "-f", "state=closed", "-f", "state_reason=later"}, "invalid state_reason (HTTP 422)"},
+		{"patch state reason type", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1", "-F", "state_reason=true"}, "invalid state_reason (HTTP 422)"},
+		{"patch title type", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1", "-F", "title=false"}, "invalid title (HTTP 422)"},
+		{"patch body type", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1", "-F", "body=12"}, "invalid body (HTTP 422)"},
+		{"patch type type", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/1", "-F", "type=12"}, "invalid type (HTTP 422)"},
+		{"labels missing", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/labels", "-f", "foo=bar"}, "labels is required (HTTP 422)"},
+		{"labels replace missing", []string{"api", "-X", "PUT", "repos/acme/demo/issues/1/labels", "-f", "foo=bar"}, "labels is required (HTTP 422)"},
+		{"comment missing body", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/comments", "-f", "foo=bar"}, "body is required (HTTP 422)"},
+		{"comment body type", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/comments", "-F", "body=12"}, "invalid body (HTTP 422)"},
+		{"sub-issue missing id", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/sub_issues", "-f", "foo=bar"}, "sub_issue_id is required (HTTP 422)"},
+		{"sub-issue id type", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/sub_issues", "-F", "sub_issue_id=true"}, "invalid sub_issue_id (HTTP 422)"},
+		{"sub-issue missing child", []string{"api", "-X", "POST", "repos/acme/demo/issues/1/sub_issues", "-f", "sub_issue_id=99"}, "Not Found (HTTP 404)"},
+		{"sub-issue remove missing id", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/1/sub_issue"}, "sub_issue_id is required (HTTP 422)"},
+		{"missing issue", []string{"api", "repos/acme/demo/issues/99"}, "Not Found (HTTP 404)"},
+		{"missing issue patch", []string{"api", "-X", "PATCH", "repos/acme/demo/issues/99", "-f", "state=closed"}, "Not Found (HTTP 404)"},
+		{"missing repo", []string{"api", "repos/acme/missing/issues"}, "Not Found (HTTP 404)"},
+		{"invalid endpoint escape", []string{"api", "repos/acme/demo/issues/%zz"}, "invalid endpoint path segment"},
+	}
+	for _, tc := range cases {
+		_, errOut, code := f.run(tc.args...)
+		if code == 0 || !strings.Contains(errOut, tc.want) {
+			t.Errorf("%s: exit %d stderr %q, want %q", tc.name, code, errOut, tc.want)
+		}
+		actions := f.ctrl.Actions()
+		last := actions[len(actions)-1]
+		if GHUnsupported(last) || strings.Contains(errOut, UnsupportedReason) {
+			t.Errorf("%s: validation failure marked unsupported: %+v stderr %q", tc.name, last, errOut)
+		}
+	}
+	details := f.gh.IssueDetails(f.project)
+	if len(details) != 1 {
+		t.Fatalf("issues after validation failures = %+v, want one original", details)
+	}
+	if details[0].Title != "Existing" || details[0].State != "open" || details[0].StateReason != "" || details[0].Type != "" || details[0].Body != "" {
+		t.Errorf("issue changed by validation failures: %+v", details[0])
+	}
+}
+
 // TestGHUnsupported checks unsupported commands, flags, GraphQL and API
 // endpoints exit nonzero, name the limitation and record the unsupported mark.
 func TestGHUnsupported(t *testing.T) {
@@ -862,6 +1762,9 @@ func TestGHUnsupported(t *testing.T) {
 		{"api-delete-issue", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/1"}},
 		{"api-method-put-issue", []string{"api", "--method", "PUT", "repos/acme/demo/issues/1"}},
 		{"api-delete-comments", []string{"api", "-X", "DELETE", "repos/acme/demo/issues/1/comments"}},
+		{"api-labels-method", []string{"api", "-X", "PATCH", "repos/acme/demo/labels"}},
+		{"api-labels-extra", []string{"api", "repos/acme/demo/labels/bug/extra"}},
+		{"api-issue-subresource", []string{"api", "repos/acme/demo/issues/1/events"}},
 		{"issue-create-blocked-by", []string{"issue", "create", "--title", "x", "--blocked-by", "2"}},
 		{"issue-create-blocking", []string{"issue", "create", "--title", "x", "--blocking", "1"}},
 		{"issue-edit-add-blocked-by", []string{"issue", "edit", "1", "--add-blocked-by", "2"}},
