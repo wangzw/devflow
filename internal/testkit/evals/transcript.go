@@ -1083,21 +1083,12 @@ func shellCommandVariants(command string) [][]string {
 			return
 		}
 		variants = append(variants, tokens)
-		for i, token := range tokens {
-			if !isShellProgram(token) {
+		for _, i := range commandNameIndices(tokens) {
+			if !isShellProgram(tokens[i]) {
 				continue
 			}
-			for j := i + 1; j < len(tokens); j++ {
-				option := tokens[j]
-				if option == "--" || !strings.HasPrefix(option, "-") {
-					break
-				}
-				if strings.Contains(option[1:], "c") {
-					if j+1 < len(tokens) {
-						visit(tokens[j+1])
-					}
-					break
-				}
+			if nested, ok := shellCommandScript(tokens, i+1); ok {
+				visit(nested)
 			}
 		}
 	}
@@ -1105,12 +1096,186 @@ func shellCommandVariants(command string) [][]string {
 	return variants
 }
 
-func isShellProgram(token string) bool {
-	base := token
-	if index := strings.LastIndex(base, "/"); index >= 0 {
-		base = base[index+1:]
+func shellCommandScript(tokens []string, start int) (string, bool) {
+	for j := start; j < len(tokens); j++ {
+		token := tokens[j]
+		if token == "" {
+			return "", false
+		}
+		switch {
+		case token == "--" || token == "-" || token == "+":
+			return "", false
+		case strings.HasPrefix(token, "--"):
+			if shellLongOptionTakesArg(token) {
+				j++
+			}
+			continue
+		case strings.HasPrefix(token, "-"):
+			cluster := token[1:]
+			for k := 0; k < len(cluster); k++ {
+				switch cluster[k] {
+				case 'c':
+					if k+1 < len(cluster) {
+						return cluster[k+1:], true
+					}
+					if j+1 < len(tokens) {
+						return tokens[j+1], true
+					}
+					return "", false
+				case 'o', 'O':
+					if k+1 >= len(cluster) {
+						j++
+					}
+					k = len(cluster)
+				}
+			}
+			continue
+		case strings.HasPrefix(token, "+"):
+			cluster := token[1:]
+			for k := 0; k < len(cluster); k++ {
+				if cluster[k] == 'o' || cluster[k] == 'O' {
+					if k+1 >= len(cluster) {
+						j++
+					}
+					break
+				}
+			}
+			continue
+		default:
+			return "", false
+		}
 	}
-	switch base {
+	return "", false
+}
+
+func shellLongOptionTakesArg(option string) bool {
+	switch option {
+	case "--rcfile", "--init-file":
+		return true
+	default:
+		return false
+	}
+}
+
+func commandNameIndices(tokens []string) []int {
+	var indices []int
+	atCommandStart := true
+	for i := 0; i < len(tokens); i++ {
+		token := tokens[i]
+		if atCommandStart {
+			if isCommandSeparator(token) || isEnvAssignment(token) {
+				continue
+			}
+			if isEnvProgram(token) {
+				next := skipEnvWrapper(tokens, i+1)
+				if next >= len(tokens) {
+					return indices
+				}
+				token = tokens[next]
+				if isCommandSeparator(token) || isEnvAssignment(token) {
+					i = next - 1
+					continue
+				}
+				indices = append(indices, next)
+				i = next
+				atCommandStart = endsCommand(token)
+				continue
+			}
+			indices = append(indices, i)
+			atCommandStart = endsCommand(token)
+			continue
+		}
+		if endsCommand(token) {
+			atCommandStart = true
+		}
+	}
+	return indices
+}
+
+func skipEnvWrapper(tokens []string, start int) int {
+	for i := start; i < len(tokens); i++ {
+		token := tokens[i]
+		if isCommandSeparator(token) {
+			return i
+		}
+		if token == "--" {
+			return i + 1
+		}
+		if strings.HasPrefix(token, "-") {
+			if envOptionTakesArg(token) {
+				i++
+			}
+			continue
+		}
+		if isEnvAssignment(token) {
+			continue
+		}
+		return i
+	}
+	return len(tokens)
+}
+
+func envOptionTakesArg(option string) bool {
+	switch option {
+	case "-u", "-C", "-S", "--unset", "--chdir", "--split-string", "--argv0":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCommandSeparator(token string) bool {
+	switch token {
+	case "&&", "||", ";", ";;", "|", "|&", "&", "(", ")", "{", "}":
+		return true
+	default:
+		return false
+	}
+}
+
+func endsCommand(token string) bool {
+	if isCommandSeparator(token) {
+		return true
+	}
+	for _, suffix := range []string{";", "&&", "||", "|", "&"} {
+		if strings.HasSuffix(token, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEnvAssignment(token string) bool {
+	name, _, ok := strings.Cut(token, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+			continue
+		}
+		if i > 0 && c >= '0' && c <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isEnvProgram(token string) bool {
+	return programBase(token) == "env"
+}
+
+func programBase(token string) string {
+	if index := strings.LastIndex(token, "/"); index >= 0 {
+		return token[index+1:]
+	}
+	return token
+}
+
+func isShellProgram(token string) bool {
+	switch programBase(token) {
 	case "bash", "sh", "dash", "zsh", "ksh", "mksh", "ash":
 		return true
 	default:
@@ -1120,10 +1285,7 @@ func isShellProgram(token string) bool {
 
 func bashCommandHasGHArgs(command string, args []string) bool {
 	for _, tokens := range shellCommandVariants(command) {
-		for i, token := range tokens {
-			if token != "gh" && !strings.HasSuffix(token, "/gh") {
-				continue
-			}
+		for _, i := range ghCommandIndices(tokens) {
 			if i+1+len(args) <= len(tokens) && slices.Equal(tokens[i+1:i+1+len(args)], args) {
 				return true
 			}
@@ -1138,16 +1300,27 @@ func bashCommandHasGHName(command, name string) bool {
 		return false
 	}
 	for _, tokens := range shellCommandVariants(command) {
-		for i, token := range tokens {
-			if token != "gh" && !strings.HasSuffix(token, "/gh") {
-				continue
-			}
+		for _, i := range ghCommandIndices(tokens) {
 			if i+1+len(nameTokens) <= len(tokens) && slices.Equal(tokens[i+1:i+1+len(nameTokens)], nameTokens) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func ghCommandIndices(tokens []string) []int {
+	var indices []int
+	for _, i := range commandNameIndices(tokens) {
+		if isGHProgram(tokens[i]) {
+			indices = append(indices, i)
+		}
+	}
+	return indices
+}
+
+func isGHProgram(token string) bool {
+	return token == "gh" || strings.HasSuffix(token, "/gh")
 }
 
 func matchGHBash(args []string, gh Action, bashes []Action) (Action, bool) {
@@ -1275,12 +1448,14 @@ func decodeJSONValue(raw json.RawMessage) (any, bool) {
 	return value, true
 }
 
+var backgroundNoticeRE = regexp.MustCompile(`(?i)^(?:` +
+	`(?:[a-z][a-z0-9 _-]{0,40} )?(?:was moved to the background|is running in the background|running in the background) as task \S+?\.` +
+	`|command running in background with id: \S+?\.` +
+	`|async agent launched successfully\.` +
+	`)`)
+
 func isBackgroundNotice(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "moved to the background") ||
-		strings.Contains(lower, "running in the background as task") ||
-		strings.Contains(lower, "command running in background with id") ||
-		strings.Contains(lower, "async agent launched successfully")
+	return backgroundNoticeRE.MatchString(strings.TrimSpace(text))
 }
 
 func rawString(raw json.RawMessage) string {

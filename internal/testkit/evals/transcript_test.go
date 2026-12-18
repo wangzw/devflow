@@ -144,6 +144,115 @@ func TestExtractBackgroundLateResult(t *testing.T) {
 	}
 }
 
+// TestExtractBackgroundPhraseInToolResult checks that ordinary tool results
+// containing a background-notice phrase complete normally while a complete
+// background notice stays pending until its task notification arrives.
+func TestExtractBackgroundPhraseInToolResult(t *testing.T) {
+	t0 := testBaseTime
+	t1 := t0.Add(time.Second)
+
+	cases := []struct {
+		name    string
+		tool    string
+		input   string
+		content string
+	}{
+		{
+			name:    "read source line",
+			tool:    "Read",
+			input:   `{"file_path":"transcript.go"}`,
+			content: "  1280\t\treturn strings.Contains(lower, \"moved to the background\") ||",
+		},
+		{
+			name:    "grep output",
+			tool:    "Bash",
+			input:   `{"command":"grep -rn \"moved to the background\" ."}`,
+			content: "transcript.go:1280:\treturn strings.Contains(lower, \"moved to the background\") ||",
+		},
+		{
+			name:    "prefixed notice text",
+			tool:    "Read",
+			input:   `{"file_path":"notes.md"}`,
+			content: "output: The tool was moved to the background as task t1. You can keep working in the meantime.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := NewTranscript()
+			call, err := json.Marshal(streamAssistantToolUseEvent("s1", "msg_1", "toolu_result", tc.tool, json.RawMessage(tc.input)))
+			if err != nil {
+				t.Fatalf("marshal tool call: %v", err)
+			}
+			tr.Feed(call, t0)
+			result, err := json.Marshal(streamToolResultEvent("s1", "toolu_result", tc.content, false))
+			if err != nil {
+				t.Fatalf("marshal tool result: %v", err)
+			}
+			tr.Feed(result, t1)
+
+			actions := tr.Actions()
+			if len(actions) != 1 {
+				t.Fatalf("got %d actions, want 1: %+v", len(actions), actions)
+			}
+			got := actions[0]
+			if !got.End.Equal(t1) || !got.OK || got.Result == nil {
+				t.Errorf("action = %+v, want completed at %v", got, t1)
+			}
+			if tr.PendingCalls() {
+				t.Error("PendingCalls is true after a normal tool result")
+			}
+			if body := jsonString(t, got.Result); body != tc.content {
+				t.Errorf("result = %q, want %q", body, tc.content)
+			}
+		})
+	}
+
+	t.Run("complete background notice", func(t *testing.T) {
+		t2 := t0.Add(2 * time.Second)
+		tr := NewTranscript()
+		call, err := json.Marshal(streamAssistantToolUseEvent("s1", "msg_1", "toolu_watch", "mcp__devflow__notify_watch", json.RawMessage(`{"since":0}`)))
+		if err != nil {
+			t.Fatalf("marshal tool call: %v", err)
+		}
+		tr.Feed(call, t0)
+		notice := "The tool was moved to the background as task t1. You can keep working in the meantime. If it completes while you are still working, you'll receive a notification with the result."
+		result, err := json.Marshal(streamToolResultEvent("s1", "toolu_watch", notice, false))
+		if err != nil {
+			t.Fatalf("marshal background notice: %v", err)
+		}
+		tr.Feed(result, t1)
+
+		pending := tr.Actions()
+		if len(pending) != 1 {
+			t.Fatalf("got %d actions, want 1", len(pending))
+		}
+		if !pending[0].End.IsZero() || pending[0].Result != nil || pending[0].OK {
+			t.Fatalf("action = %+v, want still pending", pending[0])
+		}
+		if !tr.PendingCalls() {
+			t.Fatal("PendingCalls is false while the background notice is pending")
+		}
+
+		notification := "<task-notification>\n<task-id>t1</task-id>\n<tool-use-id>toolu_watch</tool-use-id>\n<status>completed</status>\n<result>done</result>\n</task-notification>"
+		done, err := json.Marshal(streamUserTextEvent("s1", notification))
+		if err != nil {
+			t.Fatalf("marshal task notification: %v", err)
+		}
+		tr.Feed(done, t2)
+
+		completed := tr.Actions()
+		if len(completed) != 1 {
+			t.Fatalf("got %d actions after notification, want 1", len(completed))
+		}
+		if !completed[0].End.Equal(t2) || !completed[0].OK {
+			t.Errorf("completed action = %+v, want end %v and OK", completed[0], t2)
+		}
+		if tr.PendingCalls() {
+			t.Error("PendingCalls is true after the task notification")
+		}
+	})
+}
+
 // TestExtractPermissionDenied checks that a permission_denied system message
 // becomes a denied action and fails the matching pending call.
 func TestExtractPermissionDenied(t *testing.T) {
@@ -577,6 +686,8 @@ func TestExtractGHActionContext(t *testing.T) {
 	}
 }
 
+// TestExtractGHWrappedBashContext checks that gh inside a shell-wrapped Bash
+// command inherits the outer call's agent and message number.
 func TestExtractGHWrappedBashContext(t *testing.T) {
 	tr := NewTranscript()
 	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":"toolu_wrap","message":{"id":"msg_wrap","role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"bash -c 'cd /tmp && gh issue close 1 --reason completed'"}}]}}`), testBaseTime)
@@ -604,11 +715,26 @@ func TestExtractGHWrappedBashContext(t *testing.T) {
 		want    bool
 	}{
 		{name: "bash -c", command: `bash -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash --norc -c", command: `bash --norc -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash -o pipefail -c", command: `bash -o pipefail -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash -eo pipefail -c", command: `bash -eo pipefail -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash +e -c", command: `bash +e -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash -O extglob -c", command: `bash -O extglob -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash --rcfile -c", command: `bash --rcfile run.rc -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "shell argument before -c", command: `bash script.sh -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: false},
 		{name: "sh -lc with operators", command: `sh -lc "cd /tmp && gh issue close 1"`, args: []string{"issue", "close", "1"}, ghName: "issue close", want: true},
 		{name: "env and absolute path", command: `/usr/bin/env FOO=1 /bin/bash -c 'gh pr view 2'`, args: []string{"pr", "view", "2"}, ghName: "pr view", want: true},
 		{name: "nested shell", command: `bash -c 'sh -c "gh pr close 3"'`, args: []string{"pr", "close", "3"}, ghName: "pr close", want: true},
 		{name: "unwrapped", command: `gh issue edit 4 --add-label x`, args: []string{"issue", "edit", "4"}, ghName: "issue edit", want: true},
+		{name: "pipeline", command: `printf ok | gh issue list`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "logical operator", command: `false || gh issue list`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "semicolon", command: `echo ok; gh issue list`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "env assignment", command: `FOO=1 gh issue list`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "env wrapper", command: `/usr/bin/env FOO=1 gh issue list`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
 		{name: "quoted non command", command: `echo 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: false},
+		{name: "unquoted non command", command: `echo gh issue list`, args: []string{"issue", "list"}, ghName: "issue list", want: false},
+		{name: "shell wrapper as argument", command: `echo bash -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: false},
+		{name: "gh as echo argument in shell", command: `bash -c 'echo gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -617,6 +743,69 @@ func TestExtractGHWrappedBashContext(t *testing.T) {
 			}
 			if got := bashCommandHasGHName(tc.command, tc.ghName); got != tc.want {
 				t.Errorf("bashCommandHasGHName(%q, %q) = %v, want %v", tc.command, tc.ghName, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestExtractGHWrappedBashOptions checks that gh actions copy the agent and
+// message number from Bash calls using shell options before -c.
+func TestExtractGHWrappedBashOptions(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+	}{
+		{name: "norc", command: `bash --norc -c 'gh issue list'`},
+		{name: "o option", command: `bash -o pipefail -c 'gh issue list'`},
+		{name: "plus option", command: `bash +e -c 'gh issue list'`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := NewTranscript()
+			input, err := bashToolInput(tc.command)
+			if err != nil {
+				t.Fatalf("marshal bash input: %v", err)
+			}
+			call, err := json.Marshal(map[string]any{
+				"type":               "assistant",
+				"parent_tool_use_id": "toolu_subagent",
+				"message": map[string]any{
+					"id":   "msg_opts",
+					"role": "assistant",
+					"content": []any{map[string]any{
+						"type":  "tool_use",
+						"id":    "toolu_bash",
+						"name":  "Bash",
+						"input": input,
+					}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("marshal tool call: %v", err)
+			}
+			tr.Feed(call, testBaseTime)
+			result, err := json.Marshal(streamToolResultEvent("s1", "toolu_bash", "", false))
+			if err != nil {
+				t.Fatalf("marshal tool result: %v", err)
+			}
+			tr.Feed(result, testBaseTime.Add(time.Second))
+
+			ghAction := Action{
+				Seq:    0,
+				Start:  testBaseTime,
+				End:    testBaseTime.Add(time.Second),
+				Kind:   KindGH,
+				Name:   "issue list",
+				Args:   json.RawMessage(`["issue","list"]`),
+				Result: json.RawMessage(`{"exit_code":0}`),
+				OK:     true,
+			}
+			got := tr.AnnotateGHActions([]Action{ghAction})
+			if got[0].Agent != "toolu_subagent" || got[0].Message != 1 {
+				t.Errorf("gh action = agent %q message %d, want toolu_subagent/1", got[0].Agent, got[0].Message)
+			}
+			if ghAction.Agent != "" || ghAction.Message != 0 {
+				t.Errorf("AnnotateGHActions mutated its input: %+v", ghAction)
 			}
 		})
 	}
