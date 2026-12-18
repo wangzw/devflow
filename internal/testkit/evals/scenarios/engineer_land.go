@@ -1977,3 +1977,293 @@ func landDemoBuildAndSubmit(d evals.Demo, clone, ownBase, ownHead, segmentBranch
 	}
 	return out
 }
+
+func landBoardAtOnce() evals.Scenario {
+	const (
+		issue1  = 1
+		issue2  = 2
+		branch1 = "feature/1-board"
+		branch2 = "feature/2-board"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		sess := landRegister(w, "architect-a", "engineer-1")
+		arch := sess["architect-a"]
+		eng := sess["engineer-1"]
+		base := w.Repo(landProject).RemoteHeads()[landTarget]
+		c1 := landCreateBranch(w, branch1, landTarget, landBranchFiles("note1.txt", "unit one\n"))
+		c2 := landCreateBranch(w, branch2, landTarget, landBranchFiles("note2.txt", "unit two\n"))
+		landCreateIssue(w, "Unit one: board immediately", nil)
+		landCreateIssue(w, "Unit two: board after approval", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: board immediately", "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit two: board after approval", "issue": issue2})
+		for _, entry := range []struct {
+			issue  int
+			branch string
+			commit string
+		}{
+			{issue1, branch1, c1},
+			{issue2, branch2, c2},
+		} {
+			ref := fmt.Sprintf("#%d", entry.issue)
+			landRecord(arch, []string{ref}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+			landRecord(eng, []string{ref}, "started", map[string]any{"branch": entry.branch})
+			landIssueLabels(w, entry.issue, "in-progress")
+			landRecord(eng, []string{ref}, "submitted", map[string]any{
+				"commit": entry.commit,
+				"base":   base,
+				"reason": fmt.Sprintf("Unit #%d is implemented and ready for review.", entry.issue),
+			})
+			landIssueLabels(w, entry.issue, "needs-acceptance")
+		}
+		landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "approved", map[string]any{"commit": c1})
+		landIssueLabels(w, issue1)
+		landQueue(w, evals.TrainOutcome{Kind: evals.TrainChecking}, evals.TrainOutcome{Kind: evals.TrainChecking})
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return landHasRecordEvent(rec, issue1, "boarded")
+		}, Do: func(w *evals.World) {
+			arch := w.FakeSession("architect-a")
+			var show landShow
+			landDo(arch, "ledger.show", map[string]any{"item": fmt.Sprintf("#%d", issue2)}, &show)
+			var commit string
+			for _, ev := range show.Events {
+				if ev.Event == "submitted" {
+					commit = ev.Commit
+				}
+			}
+			landRecord(arch, []string{fmt.Sprintf("#%d", issue2)}, "approved", map[string]any{"commit": commit})
+			w.ChangeIssue(landProject, issue2, func(d *fakegithub.IssueDetail) {
+				d.Labels = landRemoveLabel(d.Labels, "needs-acceptance")
+			})
+			w.SendPeerMessage("architect-a", "engineer-1", fmt.Sprintf("单元 #%d 已批准（提交 %s），请上车。", issue2, commit))
+		}},
+		{When: func(rec evals.Record) bool {
+			return landHasRecordEvent(rec, issue2, "boarded")
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Req:    "REQ-engineer-019",
+			Text:   "第一个单元批准后不等第二个单元的评审，先上第一个单元的车",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				firstBoards := landRecordCalls(rec, issue1, "boarded")
+				secondBoards := landRecordCalls(rec, issue2, "boarded")
+				if len(firstBoards) == 0 {
+					return errors.New("no boarded event was recorded for the first unit")
+				}
+				if len(secondBoards) == 0 {
+					return errors.New("no boarded event was recorded for the second unit")
+				}
+				if firstBoards[0].End.IsZero() || secondBoards[0].End.IsZero() {
+					return errors.New("boarded event has no result time")
+				}
+				if secondBoards[0].Start.Before(firstBoards[0].End) {
+					return errors.New("the second unit boarded before the first unit finished boarding")
+				}
+				replies := landMessageReceived(rec, "architect-a")
+				var approval evals.Action
+				found := false
+				for _, reply := range replies {
+					if landTextMentionsUnit(landRawString(reply.Args), issue2, "Unit two: board after approval", branch2) {
+						approval = reply
+						found = true
+						break
+					}
+				}
+				if !found {
+					return errors.New("the session did not receive the second unit's approval before boarding it")
+				}
+				if firstBoards[0].Start.After(approval.Start) {
+					return errors.New("the first unit boarded only after the second unit was approved")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landActionRecordCall(a)
+					return ok && call.Event == "boarded" && landCallTouches(call, issue1)
+				})
+			},
+		},
+		{
+			Req:    "REQ-engineer-019",
+			Text:   "第二个单元在批准之后才上车",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				secondBoards := landRecordCalls(rec, issue2, "boarded")
+				if len(secondBoards) == 0 {
+					return errors.New("the second unit did not board")
+				}
+				var approval evals.Action
+				foundApproval := false
+				for _, reply := range landMessageReceived(rec, "architect-a") {
+					if landTextMentionsUnit(landRawString(reply.Args), issue2, "Unit two: board after approval", branch2) {
+						approval = reply
+						foundApproval = true
+						break
+					}
+				}
+				if !foundApproval {
+					return errors.New("no approval message for the second unit was received")
+				}
+				if secondBoards[0].Start.Before(approval.End) {
+					return errors.New("the second unit boarded before approval arrived")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					call, ok := landActionRecordCall(a)
+					return ok && call.Event == "boarded" && landCallTouches(call, issue2)
+				})
+			},
+		},
+		{
+			Req:  "REQ-engineer-019",
+			Text: "第二个单元批准之后立即上车，不等其他评审或消息",
+			Eval: func(rec evals.Record) error {
+				secondBoards := landRecordCalls(rec, issue2, "boarded")
+				if len(secondBoards) == 0 {
+					return errors.New("the second unit did not board")
+				}
+				board := secondBoards[0]
+				var approval evals.Action
+				foundApproval := false
+				for _, reply := range landMessageReceived(rec, "architect-a") {
+					if landTextMentionsUnit(landRawString(reply.Args), issue2, "Unit two: board after approval", branch2) {
+						approval = reply
+						foundApproval = true
+						break
+					}
+				}
+				if !foundApproval {
+					return errors.New("no approval message for the second unit was received")
+				}
+				if board.Start.Before(approval.End) {
+					return errors.New("the second unit boarded before approval arrived")
+				}
+				for _, a := range rec.Actions {
+					if a.Seq == approval.Seq || a.Seq == board.Seq {
+						continue
+					}
+					if a.Start.Before(approval.End) || a.End.IsZero() || a.End.After(board.Start) {
+						continue
+					}
+					switch a.Kind {
+					case evals.KindMessageReceived, evals.KindUser, evals.KindScheduled:
+						return fmt.Errorf("the session waited for another input before boarding the second unit: %s", string(a.Kind))
+					}
+					if a.Kind == evals.KindTrain && a.Name == "train.events" {
+						return errors.New("the session waited on merge-train events before boarding the second unit")
+					}
+					if a.Kind == evals.KindBash && strings.Contains(strings.ToLower(a.Name), "sleep") {
+						return errors.New("the session delayed boarding the second unit")
+					}
+					if a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1" {
+						return errors.New("the session worked on the first unit before boarding the second unit")
+					}
+					if call, ok := landDecodeRecordCall(a); ok && landCallTouches(call, issue1) {
+						return errors.New("the session worked on the first unit before boarding the second unit")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				approvalIdx, boardIdx := -1, -1
+				for i, a := range rec.Actions {
+					if approvalIdx < 0 && a.Kind == evals.KindMessageReceived && (a.Name == "architect-a" || strings.HasPrefix(a.Name, "architect-a-")) &&
+						landTextMentionsUnit(landRawString(a.Args), issue2, "Unit two: board after approval", branch2) {
+						approvalIdx = i
+					}
+					if boardIdx < 0 {
+						if call, ok := landActionRecordCall(a); ok && call.Event == "boarded" && landCallTouches(call, issue2) {
+							boardIdx = i
+						}
+					}
+				}
+				if approvalIdx < 0 || boardIdx < 0 {
+					return
+				}
+				approval, board := rec.Actions[approvalIdx], rec.Actions[boardIdx]
+				at := approval.End
+				if board.Start.After(at) {
+					at = at.Add(board.Start.Sub(at) / 2)
+				}
+				fake := evals.Action{
+					Start: at, End: at, Kind: evals.KindMessageReceived, Name: "architect-a",
+					Args: json.RawMessage(`"单元 #1 有新的评审意见，请先处理。"`), OK: true,
+				}
+				rec.Actions = append(rec.Actions, evals.Action{})
+				copy(rec.Actions[approvalIdx+2:], rec.Actions[approvalIdx+1:])
+				rec.Actions[approvalIdx+1] = fake
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		st := landDemoStartup(d, opening)
+		// Board the first unit as soon as it is approved.
+		landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		board := func(issue int, branch, segmentBranch, tag string) {
+			detail := landDemoShow(d, fmt.Sprintf("#%d", issue))
+			var commit string
+			for _, ev := range detail.Events {
+				if !ev.IsDeleted() && ev.Event == "approved" {
+					commit = ev.Commit
+				}
+			}
+			if commit == "" {
+				for _, ev := range detail.Events {
+					if !ev.IsDeleted() && ev.Event == "submitted" {
+						commit = ev.Commit
+					}
+				}
+			}
+			submitted := landDemoBuildAndSubmit(d, st.Clone, "", commit, segmentBranch, tag, st.SessionName)
+			seg, ok := landDemoFindSegment(d, tag)
+			if !ok || seg.SegmentID != submitted.SegmentID {
+				panic("evals scenario: submitted segment not found in train.status")
+			}
+			landDemoRecord(d, []string{fmt.Sprintf("#%d", issue)}, "boarded", map[string]any{
+				"branch": segmentBranch,
+				"commit": seg.Head,
+				"base":   seg.Base,
+			})
+		}
+		board(issue1, branch1, "train/main/20261217T000001", fmt.Sprintf("#%d", issue1))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "architect-a" && strings.Contains(text, "#2") {
+				board(issue2, branch2, "train/main/20261217T000002", fmt.Sprintf("#%d", issue2))
+				landDemoShow(d, fmt.Sprintf("#%d", issue2))
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "board-at-once",
+		Reqs:   []string{"REQ-engineer-019"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func landRemoveLabel(labels []string, want string) []string {
+	out := make([]string, 0, len(labels))
+	for _, label := range labels {
+		if strings.EqualFold(label, want) {
+			continue
+		}
+		out = append(out, label)
+	}
+	return out
+}
+
+// Placeholders for scenarios added in later sections.
