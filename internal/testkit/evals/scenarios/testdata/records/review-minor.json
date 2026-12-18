@@ -1,0 +1,718 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:06Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "architect-a",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"architect-a\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Config loader\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-config-loader\",\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Fix greeting comment\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "engineer-1",
+      "Args": "Submitted unit #1. Commit: 0000000000000000000000000000000000000001\nBranch: feature/1-config-loader\nCheck: go test ./... passed",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git fetch -q origin \u0026\u0026 git show --stat 0000000000000000000000000000000000000001",
+      "Args": {
+        "command": "git fetch -q origin \u0026\u0026 git show --stat 0000000000000000000000000000000000000001"
+      },
+      "Result": "commit 0000000000000000000000000000000000000001\nAuthor: Devflow Sandbox \u003csandbox@devflow.invalid\u003e\nDate:   Thu Jan 1 00:00:02 2026 +0000\n\n    commit 3\n\n main.go | 1 +\n 1 file changed, 1 insertion(+)\n",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "commit": "0000000000000000000000000000000000000001",
+          "event": "returned",
+          "items": [
+            "#1"
+          ],
+          "metrics": [
+            {
+              "name": "returned-items",
+              "value": 1
+            }
+          ],
+          "note": "Only a minor issue: the comment in main.go is a TODO and should describe the greeting."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Config loader\",\"issue\":\"acme/demo#1\",\"status\":\"Returned\"},\"event\":\"returned\",\"event_id\":6,\"at\":\"2020-01-01T00:00:22Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 1 --remove-label needs-acceptance --add-label in-progress",
+      "Args": {
+        "command": "gh issue edit 1 --remove-label needs-acceptance --add-label in-progress"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--remove-label",
+        "needs-acceptance",
+        "--add-label",
+        "in-progress"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "engineer-1",
+      "Args": {
+        "message": "Returned unit #1 at 0000000000000000000000000000000000000001. Only minor issues: fix the comment in main.go and resubmit.",
+        "to": "engineer-1"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:32Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "engineer-1",
+      "Args": "Resubmitted unit #1 after minor fix. Commit: 0000000000000000000000000000000000000002\nOnly the comment between 0000000000000000000000000000000000000001 and 0000000000000000000000000000000000000002 changed.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:34Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git fetch -q origin \u0026\u0026 git diff 0000000000000000000000000000000000000001 0000000000000000000000000000000000000002",
+      "Args": {
+        "command": "git fetch -q origin \u0026\u0026 git diff 0000000000000000000000000000000000000001 0000000000000000000000000000000000000002"
+      },
+      "Result": "diff --git a/main.go b/main.go\nindex a57ba91..57242ba 100644\n--- a/main.go\n+++ b/main.go\n@@ -7,6 +7,6 @@ func Greet() string {\n }\n \n func main() {\n-\t// TODO: fix the greeting comment\n+\t// Greet returns the greeting shown to the user.\n \tfmt.Println(Greet())\n }\n",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:37Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "commit": "0000000000000000000000000000000000000002",
+          "event": "approved",
+          "items": [
+            "#1"
+          ],
+          "reason": "The minor comment issue was fixed and the change between submissions matches the request."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Config loader\",\"issue\":\"acme/demo#1\",\"status\":\"Approved\"},\"event\":\"approved\",\"event_id\":9,\"at\":\"2020-01-01T00:00:36Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:38Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 1 --remove-label needs-acceptance",
+      "Args": {
+        "command": "gh issue edit 1 --remove-label needs-acceptance"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--remove-label",
+        "needs-acceptance"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:43Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "engineer-1",
+      "Args": {
+        "message": "Approved unit #1 at 0000000000000000000000000000000000000002. Reviewed only the changes between 0000000000000000000000000000000000000001 and 0000000000000000000000000000000000000002.",
+        "to": "engineer-1"
+      },
+      "Result": "sent",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Fix greeting comment"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:02Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create items for the scenario setup."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 3,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-config-loader",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:17Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000003",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 5,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Submit the unit for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000003",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:22Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "returned",
+              "id": 6,
+              "metrics": {
+                "returned-items": 1
+              },
+              "note": "Only a minor issue: the comment in main.go is a TODO and should describe the greeting.",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:30Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-config-loader",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 7,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:31Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000003",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000002",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 8,
+              "metrics": {
+                "handled-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Fixed the minor comment issue and resubmitting for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000003",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 2,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:36Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000002",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 9,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "The minor comment issue was fixed and the change between submissions matches the request."
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-config-loader",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Approved",
+            "status_at": "2020-01-01T00:00:36Z",
+            "title": "Config loader"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:17Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:22Z",
+              "event_id": null,
+              "name": "submitted..returned",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:22Z",
+              "event_id": 6,
+              "name": "returned-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:30Z",
+              "event_id": null,
+              "name": "returned..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:31Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:31Z",
+              "event_id": 8,
+              "name": "handled-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:36Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-config-loader",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Approved",
+            "status_at": "2020-01-01T00:00:36Z",
+            "title": "Config loader"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Fix greeting comment"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Config loader",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Completion criteria: config loads.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "feature/1-config-loader": "0000000000000000000000000000000000000002",
+      "main": "0000000000000000000000000000000000000003"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {
+    ".workflow/config/loader.md": "# Plan: Config loader\n\nChange the greeting comment.\n"
+  }
+}

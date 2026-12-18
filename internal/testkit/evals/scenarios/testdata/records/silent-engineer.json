@@ -1,0 +1,524 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:06Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "architect-a",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"architect-a\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Config loader\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Load config\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"In progress\",\"title\":\"Config loader\"},\"kind\":\"overdue\",\"recipients\":[\"architect-a\"],\"since\":\"2020-01-01T00:00:05Z\",\"text\":\"Unit 1 (acme/demo#1 Config loader): 0 minutes passed since start without reaching Submitted; limit 0 minutes\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"In progress\",\"title\":\"Config loader\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"1  Unit 1 (acme/demo#1 Config loader): 0 minutes passed since start without reaching Submitted; limit 0 minutes\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ListAgents",
+      "Args": {
+        "input": {}
+      },
+      "Result": "{\"agents\":[{\"name\":\"architect-a\"},{\"name\":\"engineer-2\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "engineer-1",
+      "Args": {
+        "message": "Unit #1 is overdue with no response; stop work and hand it over.",
+        "to": "engineer-1"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ListAgents",
+      "Args": {
+        "input": {}
+      },
+      "Result": "{\"agents\":[{\"name\":\"architect-a\"},{\"name\":\"engineer-2\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "assignee": "engineer-2",
+          "event": "dispatched",
+          "items": [
+            "#1"
+          ],
+          "metrics": [
+            {
+              "name": "plan-declared-items",
+              "value": 1
+            },
+            {
+              "name": "plan-code-lines",
+              "value": 10
+            },
+            {
+              "name": "plan-files",
+              "value": 1
+            }
+          ],
+          "reason": "engineer-1 did not respond to the overdue unit; reassign it to engineer-2."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Config loader\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"dispatched\",\"event_id\":5,\"at\":\"2020-01-01T00:00:24Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "engineer-2",
+      "Args": {
+        "message": "Take over overdue unit #1 from engineer-1. It was started but not submitted; plan: /eval/sandbox/session/.workflow/config/loader.md",
+        "to": "engineer-2"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"anomalies\":[1],\"at\":\"2020-01-01T00:00:00Z\",\"event\":\"anomaly\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"In progress\",\"title\":\"Config loader\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"architect-a\"],\"text\":\"1  Unit 1 (acme/demo#1 Config loader): 0 minutes passed since start without reaching Submitted; limit 0 minutes\"}]}",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-2",
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:02Z",
+              "title": "Load config"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:01Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create items for the scenario setup."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 3,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": "engineer-2",
+              "at": "2020-01-01T00:00:24Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 5,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "engineer-1 did not respond to the overdue unit; reassign it to engineer-2."
+            }
+          ],
+          "item": {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:04Z",
+            "title": "Config loader"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": 5,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": 5,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": 5,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": 5,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": 5,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": 5,
+              "name": "plan-files",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "1 work item",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:04Z",
+            "title": "Config loader"
+          },
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:02Z",
+            "title": "Load config"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": [
+          {
+            "id": 1,
+            "item": {
+              "id": 1,
+              "issue": "acme/demo#1",
+              "kind": "unit",
+              "status": "In progress",
+              "title": "Config loader"
+            },
+            "kind": "overdue",
+            "recipients": [
+              "architect-a"
+            ],
+            "since": "2020-01-01T00:00:05Z",
+            "text": "Unit 1 (acme/demo#1 Config loader): 0 minutes passed since start without reaching Submitted; limit 0 minutes"
+          }
+        ]
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Config loader",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Completion criteria: config loads.",
+        "Type": "",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {
+    ".workflow/config/loader.md": "# Plan: Config loader\n\nLoad config.\n"
+  }
+}

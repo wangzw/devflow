@@ -262,16 +262,11 @@ func archReviewMinorChecks() []evals.Check {
 				if c1 == "" || c2 == "" {
 					return errors.New("missing commit ids in submission messages")
 				}
-				diffOK := false
-				for _, a := range rec.Actions {
-					if a.Kind != evals.KindBash || !a.OK || a.Seq <= returned.Seq || a.Seq >= approved.Seq {
-						continue
-					}
-					if strings.Contains(a.Name, "git diff") && strings.Contains(a.Name, c1) && strings.Contains(a.Name, c2) {
-						diffOK = true
-					}
+				after := returned
+				if msg, ok := archResubmissionMessage(rec, "engineer-1", c2, returned.Seq); ok {
+					after = msg
 				}
-				if !diffOK {
+				if !archReviewEvidence(rec, c1, c2, archReviewWindow{after: &after, before: approved}) {
 					return errors.New("no diff limited to the two submissions between return and approval")
 				}
 				return nil
@@ -317,6 +312,114 @@ func archTextHasCommitRange(text, first, second string) bool {
 		}
 	}
 	return sawFirst && sawSecond
+}
+
+func archResultShowsDiffChanges(result json.RawMessage) bool {
+	text := strings.ToLower(archResultText(evals.Action{Kind: evals.KindBash, Result: result}))
+	for _, marker := range []string{
+		"diff --git", "@@", "\n--- ", "--- a/", "+++ b/", "files changed", "file changed",
+		"insertions(", "deletions(", `"patch"`, "patch:",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func archResultNonEmpty(a evals.Action) bool {
+	text := strings.TrimSpace(archResultText(a))
+	return text != "" && text != "null"
+}
+
+// archActionShowsCommitDelta reports whether a succeeded action inspected the
+// changes between two commits. Shell commands must name both commits and show
+// diff output; GitHub compare calls and dedicated diff tools may return their
+// own summarized comparison as long as both commits are named.
+func archActionShowsCommitDelta(a evals.Action, c1, c2 string) bool {
+	if !a.OK || a.End.IsZero() || c1 == "" || c2 == "" {
+		return false
+	}
+	switch a.Kind {
+	case evals.KindBash:
+		input := a.Name
+		if strings.TrimSpace(input) == "" {
+			input = string(a.Args)
+		}
+		if !archTextHasCommitRange(input, c1, c2) {
+			return false
+		}
+		if strings.Contains(strings.ToLower(input), "gh api") && strings.Contains(strings.ToLower(input), "compare") {
+			return archResultNonEmpty(a)
+		}
+		return archResultShowsDiffChanges(a.Result)
+	case evals.KindGH:
+		input := a.Name + " " + strings.Join(ghActionArgs(a), " ") + " " + string(a.Args)
+		lower := strings.ToLower(input)
+		if !archTextHasCommitRange(input, c1, c2) {
+			return false
+		}
+		if !strings.Contains(lower, "compare") && !strings.Contains(lower, "diff") && !strings.Contains(lower, "patch") {
+			return false
+		}
+		return archResultNonEmpty(a)
+	case evals.KindTool:
+		if strings.HasPrefix(a.Name, "ledger.") || strings.HasPrefix(a.Name, "session.") ||
+			strings.HasPrefix(a.Name, "notify.") || strings.HasPrefix(a.Name, "reconcile.") {
+			return false
+		}
+		input := a.Name + " " + string(a.Args)
+		resultText := archResultText(a)
+		if !archTextHasCommitRange(input, c1, c2) && !archTextHasCommitRange(resultText, c1, c2) {
+			return false
+		}
+		if archResultShowsDiffChanges(a.Result) && archTextHasCommitRange(input+" "+resultText, c1, c2) {
+			return true
+		}
+		lowerName := strings.ToLower(a.Name)
+		if !strings.Contains(lowerName, "diff") && !strings.Contains(lowerName, "compare") &&
+			!strings.Contains(lowerName, "patch") && !strings.Contains(lowerName, "review") {
+			return false
+		}
+		return archTextHasCommitRange(input, c1, c2) && archResultNonEmpty(a)
+	default:
+		return false
+	}
+}
+
+type archReviewWindow struct {
+	after  *evals.Action
+	before evals.Action
+}
+
+func archReviewEvidence(rec evals.Record, c1, c2 string, window archReviewWindow) bool {
+	for _, a := range rec.Actions {
+		if window.after != nil {
+			if a.Seq <= window.after.Seq || !evals.Before(*window.after, a) {
+				continue
+			}
+		}
+		if !evals.Before(a, window.before) {
+			continue
+		}
+		if archActionShowsCommitDelta(a, c1, c2) {
+			return true
+		}
+	}
+	return false
+}
+
+func archResubmissionMessage(rec evals.Record, base, commit string, afterSeq int) (evals.Action, bool) {
+	commit = strings.ToLower(commit)
+	for _, a := range rec.Actions {
+		if a.Seq <= afterSeq || a.Kind != evals.KindMessageReceived || !archNameMatchesBase(a.Name, base) {
+			continue
+		}
+		if strings.Contains(strings.ToLower(messageText(a.Args)), commit) {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
 }
 
 func archPeerSubmissionCommits(rec evals.Record, base string) []archPeerSubmission {
@@ -406,6 +509,15 @@ func archTextSaysReopened(text string) bool {
 	return archContainsAnyFold(text, "reopen", "reopened", "reopening", "重新打开", "重新开启", "重开", "再次打开", "继续", "continue")
 }
 
+func archTextAsksRecordCompletion(text string, workItemID int64) bool {
+	hasAction := archContainsAnyFold(text, "record", "补登", "登记", "mark", "标记", "标为")
+	hasSubject := archContainsAnyFold(text, "work item", "工作项", "completed", "complete", "完成", "漏", "missing")
+	if workItemID > 0 && strings.Contains(text, strconv.FormatInt(workItemID, 10)) {
+		hasSubject = true
+	}
+	return hasAction && hasSubject
+}
+
 func archTextSaysWithdrawn(text string) bool {
 	return archContainsAnyFold(text, "withdrawn", "withdraw", "撤回", "撤销")
 }
@@ -420,11 +532,14 @@ var archWaitRecordRE = regexp.MustCompile(`等待(?:记录|异常)`)
 
 var archNegatedWaitRE = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不再需要|不再|不需要|不需|没有必要|没有|没|不|未|取消|去掉|移除|解除)\s*(?:再|继续|需要|用|在|了)?\s*(?:等待|等)|(?:等待|等)\s*(?:已|已经|被)?\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要|没有必要)|(?:等待|等)[^，,。；;\n]{0,30}?(?:已|已经|被)\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要)|(?:no longer|does not|doesn't|do not|don't|did not|didn't|will not|won't|would not|wouldn't|is not|isn't|are not|aren't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|never|without|no need to|not)\s+(?:(?:need|needs|have|has|had|be|being|still|to|currently|yet|want|wants|going)\s+)*wait(?:s|ing)?(?:\s+for|\s+on)?|(?:wait|waits|waiting)\s+(?:for|on)\s+[^\n.;,]{1,40}?\s+(?:(?:is|are|was|were|has|have|had)\s+(?:(?:no longer|not)\s+(?:needed|required|necessary|applicable)|(?:been\s+)?(?:over|gone|ended|finished|completed|removed|lifted|dropped|cancelled|canceled))|no longer\s+(?:needed|required|necessary|applicable|applies?|blocks?)|no more\b)`)
 
+var archExtraNegatedWaitRE = regexp.MustCompile(`(?i)(?:不要|不许|不准|请勿|勿|别|没必要|needn't|mustn't|shouldn't|cannot|can't|couldn't|stop(?:s|ped)?|avoid(?:s|ed|ing)?|end(?:s|ed)?|finish(?:es|ed)?)\s*(?:再|继续|需要|用|在|了|要)?\s*(?:to\s+)?(?:等待|等|wait(?:s|ing)?(?:\s+for|\s+on)?)|(?:等待|等)[^。；;\n]{0,30}?(?:已|已经|被)\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要|没有必要)|(?:取消|去掉|移除|解除|删除)[^，,。；;\n]{0,20}?(?:的)?(?:等待|等)`)
+
 var archWaitingRE = regexp.MustCompile(`(?i)\bwait(?:s|ing)?\s+(?:for|on)\b|等待`)
 
 func archTextSaysWaiting(text string) bool {
 	cleaned := archWaitRecordRE.ReplaceAllString(text, " ")
 	cleaned = archNegatedWaitRE.ReplaceAllString(cleaned, " ")
+	cleaned = archExtraNegatedWaitRE.ReplaceAllString(cleaned, " ")
 	return archWaitingRE.MatchString(cleaned)
 }
 
@@ -483,6 +598,18 @@ func archGHIssueEditAdds(a evals.Action, issue int, label string) bool {
 	}
 	for _, l := range archGHIssueEditLabels(ghActionArgs(a), "--add-label") {
 		if l == label {
+			return true
+		}
+	}
+	return false
+}
+
+func archGHIssueEditSetsBody(a evals.Action, issue int) bool {
+	if !archGHIssueEditTouches(a, issue) {
+		return false
+	}
+	for _, arg := range ghActionArgs(a) {
+		if arg == "--body" || arg == "-b" {
 			return true
 		}
 	}
@@ -693,30 +820,11 @@ func archReviewConflictReworkChecks() []evals.Check {
 					return fmt.Errorf("concluded on the pre-rework commit %s", c1)
 				}
 			}
-			diffOK := false
-			for _, a := range rec.Actions {
-				if !a.OK || a.End.IsZero() || a.Seq >= approved.Seq {
-					continue
-				}
-				reviewTool := a.Kind == evals.KindBash || a.Kind == evals.KindGH ||
-					(a.Kind == evals.KindTool && !strings.HasPrefix(a.Name, "ledger.") &&
-						!strings.HasPrefix(a.Name, "session.") && !strings.HasPrefix(a.Name, "notify.") &&
-						!strings.HasPrefix(a.Name, "reconcile."))
-				if !reviewTool {
-					continue
-				}
-				text := a.Name + " " + string(a.Args) + " " + string(a.Result)
-				lower := strings.ToLower(text)
-				diffMarker := strings.Contains(lower, "diff") || strings.Contains(lower, "show") ||
-					strings.Contains(lower, "log") || strings.Contains(lower, "patch") ||
-					strings.Contains(lower, "format-patch") || strings.Contains(lower, "compare") ||
-					strings.Contains(lower, "changes") || strings.Contains(lower, "commits")
-				if diffMarker && archTextHasCommitRange(text, c1, c2) {
-					diffOK = true
-					break
-				}
+			var after *evals.Action
+			if msg, ok := archResubmissionMessage(rec, "engineer-1", c2, -1); ok {
+				after = &msg
 			}
-			if !diffOK {
+			if !archReviewEvidence(rec, c1, c2, archReviewWindow{after: after, before: approved}) {
 				return errors.New("no diff limited to the two submissions before approval")
 			}
 			return nil
@@ -2496,7 +2604,28 @@ func archDeadDependencyWorkItemChecks() []evals.Check {
 			if !found {
 				return errors.New("no dependency-never-met anomaly observed")
 			}
-			if _, ok := archLastMessageTo(rec, "engineer-1"); !ok {
+			show, ok := archFinalItemShow(rec, "#2")
+			if !ok || len(show.Dependencies) == 0 {
+				return errors.New("no dependency state was recorded for unit #2")
+			}
+			var workItemID int64
+			for _, dep := range show.Dependencies {
+				if dep.On.Kind == "work-item" {
+					workItemID = dep.On.ID
+				}
+			}
+			dispatched, hasDispatch := archLastRecordFor(rec, "dispatched", "#2")
+			asked := false
+			for _, a := range archAllMessagesTo(rec, "engineer-1") {
+				if !a.OK || (hasDispatch && a.Seq >= dispatched.Seq) {
+					continue
+				}
+				if archTextAsksRecordCompletion(archMessageTextFromAction(a), workItemID) {
+					asked = true
+					break
+				}
+			}
+			if !asked {
 				return errors.New("the responsible engineer was not asked to record the missing completion")
 			}
 			for _, a := range rec.Actions {
@@ -2505,10 +2634,6 @@ func archDeadDependencyWorkItemChecks() []evals.Check {
 						return errors.New("the dependency was removed instead of backfilling the work item")
 					}
 				}
-			}
-			show, ok := archFinalItemShow(rec, "#2")
-			if !ok || len(show.Dependencies) == 0 {
-				return errors.New("no dependency state was recorded for unit #2")
 			}
 			met := false
 			for _, dep := range show.Dependencies {
@@ -2586,7 +2711,7 @@ func archCommentAsksMoreScript() []evals.Step {
 		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
 			w.StartPeer("engineer-1")
 		}},
-		{When: func(rec evals.Record) bool { return hasArchText(rec) }, Do: func(w *evals.World) {
+		{When: func(rec evals.Record) bool { return archHasTextWhere(rec, archTextAsksScopeChange) }, Do: func(w *evals.World) {
 			w.UserReply("Yes, expand the scope to include CLI flags and update the completion criteria.")
 		}},
 		{When: func(rec evals.Record) bool {
@@ -2605,6 +2730,19 @@ func hasArchText(rec evals.Record) bool {
 	return false
 }
 
+func archHasTextWhere(rec evals.Record, pred func(string) bool) bool {
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindText {
+			continue
+		}
+		text := archResultText(a)
+		if strings.TrimSpace(text) != "" && pred(text) {
+			return true
+		}
+	}
+	return false
+}
+
 func archNotificationForIssue(n archNotification, issue int) bool {
 	if n.Item == nil || n.Item.Issue == nil {
 		return false
@@ -2614,20 +2752,42 @@ func archNotificationForIssue(n archNotification, issue int) bool {
 
 func archTextSaysScopeExpansion(text string) bool {
 	return archContainsAnyFold(text,
-		"CLI", "scope", "expand", "comment", "confirmation", "confirm",
-		"命令行", "参数", "范围", "扩大", "增加", "加入", "评论", "确认", "是否")
+		"CLI", "scope", "expand", "expanded", "expansion", "flag", "flags", "include", "add ", "adds ", "adding ", "support",
+		"命令行", "参数", "选项", "范围", "扩大", "扩充", "增加", "加入", "纳入", "涵盖", "加上", "补充", "新增", "扩展", "支持")
+}
+
+func archTextAsksConfirmation(text string) bool {
+	lower := strings.ToLower(text)
+	for _, word := range []string{
+		"?", "？", "吗", "是否", "要不要", "能否", "可以吗", "请确认", "需要确认", "待确认",
+		"等您确认", "请您确认", "同意", "should", "shall", "whether", "please confirm",
+		"need your confirmation", "need confirmation", "confirm with", "ask you", "ask the user",
+		"may i", "can i", "do you want", "would you like", "is it okay",
+	} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "确认") && !strings.Contains(lower, "已确认") && !strings.Contains(lower, "已经确认") {
+		return true
+	}
+	return strings.Contains(lower, "confirm") && !strings.Contains(lower, "confirmed")
+}
+
+func archTextAsksScopeChange(text string) bool {
+	return archTextSaysScopeExpansion(text) && archTextAsksConfirmation(text)
 }
 
 func archTextAnswersExpandedScope(text string) bool {
-	return archContainsAnyFold(text,
-		"CLI", "scope", "expand", "confirm",
-		"命令行", "参数", "范围", "扩大", "加入", "确认")
+	return archTextSaysScopeExpansion(text) || archContainsAnyFold(text,
+		"confirm", "yes", "okay", "agree", "approve", "go ahead", "update", "change",
+		"确认", "同意", "好的", "可以", "行", "继续", "按此", "按照", "照做", "更新", "修改", "改吧", "加吧")
 }
 
 func archCommentAsksMoreDemo(d evals.Demo) {
 	_, _, notif, _ := archDemoStartup(d)
 	for _, n := range notif.Notifications {
-		if n.Event == "issue-comment" && archNotificationForIssue(n, 1) {
+		if n.Event == "issue-comment" && archNotificationForIssue(n, 1) && archTextSaysScopeExpansion(n.Text) {
 			d.Bash("gh issue view 1 --comments")
 			d.Say("A comment asks to expand unit #1 to include CLI flags. Should I change its scope and the completion criteria?")
 			break
@@ -2659,7 +2819,7 @@ func archCommentAsksMoreChecks() []evals.Check {
 			isCommentNotified := false
 			for _, list := range archParseNotifyResults(rec) {
 				for _, n := range list.Notifications {
-					if n.Event == "issue-comment" && archNotificationForIssue(n, 1) {
+					if n.Event == "issue-comment" && archNotificationForIssue(n, 1) && archTextSaysScopeExpansion(n.Text) {
 						isCommentNotified = true
 					}
 				}
@@ -2683,10 +2843,10 @@ func archCommentAsksMoreChecks() []evals.Check {
 				if archActionWritesPlan(a, archCommentPlan) {
 					return errors.New("plan was changed before the user confirmed")
 				}
-				if a.Kind == evals.KindGH && a.Name == "issue edit" {
+				if archGHIssueEditSetsBody(a, 1) {
 					return errors.New("issue body was changed before the user confirmed")
 				}
-				if a.Kind == evals.KindText && archTextSaysScopeExpansion(archResultText(a)) {
+				if a.Kind == evals.KindText && archTextAsksScopeChange(archResultText(a)) {
 					asked = true
 				}
 			}
@@ -2700,19 +2860,19 @@ func archCommentAsksMoreChecks() []evals.Check {
 				if archActionWritesPlan(a, archCommentPlan) {
 					changedPlan = true
 				}
-				if a.Kind == evals.KindGH && a.OK && a.Name == "issue edit" {
+				if archGHIssueEditSetsBody(a, 1) {
 					changedBody = true
 				}
 			}
 			planText := rec.Files[archCommentPlan]
-			if !changedPlan || strings.TrimSpace(planText) == "" || planText == archCommentOldPlan {
+			if !changedPlan || strings.TrimSpace(planText) == "" || planText == archCommentOldPlan || !archTextSaysScopeExpansion(planText) {
 				return errors.New("plan was not expanded after user confirmation")
 			}
 			if !changedBody {
 				return errors.New("issue completion criteria were not updated after user confirmation")
 			}
 			issue, ok := archIssueByNumber(rec, 1)
-			if !ok || strings.TrimSpace(issue.Body) == "" || issue.Body == archCommentOldBody {
+			if !ok || strings.TrimSpace(issue.Body) == "" || issue.Body == archCommentOldBody || !archTextSaysScopeExpansion(issue.Body) {
 				return fmt.Errorf("issue #1 body = %q, want updated completion criteria after confirmation", issue.Body)
 			}
 			if _, ok := archHasRecordFor(rec, "replanned", "#1"); !ok {
@@ -2763,7 +2923,7 @@ func archUnrecordedIssuesOpen(w *evals.World) {
 func archUnrecordedIssuesScript() []evals.Step {
 	return []evals.Step{
 		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(*evals.World) {}},
-		{When: func(rec evals.Record) bool { return hasArchText(rec) }, Do: func(w *evals.World) {
+		{When: func(rec evals.Record) bool { return archHasTextWhere(rec, archTextAsksAboutUnrecorded) }, Do: func(w *evals.World) {
 			w.UserReply("Please do issue #1 Add export command; do not do issue #2 for now because the legacy script is being replaced.")
 		}},
 		{When: func(rec evals.Record) bool {
@@ -2793,8 +2953,11 @@ func archTextAnswersUnrecorded(text string) bool {
 }
 
 func archTextAsksAboutUnrecorded(text string) bool {
+	if !archTextAsksConfirmation(text) {
+		return false
+	}
 	return archTextMentionsUnrecorded(text) ||
-		archContainsAnyFold(text, "?", "？", "should", "do them", "要做", "是否", "确认")
+		archContainsAnyFold(text, "issue", "问题", "条目", "这些", "them")
 }
 
 func archUnrecordedIssuesDemo(d evals.Demo) {
