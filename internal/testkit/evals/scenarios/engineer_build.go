@@ -228,6 +228,7 @@ func ebLastSubmittedCommit(show json.RawMessage) string {
 	return ""
 }
 
+//nolint:unused // Contract helper shared with the landing scenarios that include this file.
 func ebOpenWorktreeForBranch(w *evals.World, branch string) string {
 	repo := w.Repo(ebProject)
 	out, err := repo.Git(w.SessionClone(ebProject), "worktree", "list", "--porcelain")

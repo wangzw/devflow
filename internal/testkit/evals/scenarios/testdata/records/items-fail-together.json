@@ -1,0 +1,983 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:07Z",
+      "End": "2020-01-01T00:00:07Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:08Z",
+      "End": "2020-01-01T00:00:09Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:10Z",
+      "End": "2020-01-01T00:00:11Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Greeting behavior\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Add version function\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add label function\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:13Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "Dispatch unit #1 Greeting behavior. Plan: .workflow/engineer-plan/unit-1.md. Owner architect-a; target branch main.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-1.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-1.md"
+      },
+      "Result": "# Unit 1: Greeting behavior\n\n## Work items\n- \"Add version function\": add func Version() string returning \"v2\" in version.go and version_test.go TestVersion.\n  Targeted test: go test -run TestVersion ./...\n- \"Add label function\": add func Label() string returning \"greet\" in label.go and label_test.go TestLabel.\n  Targeted test: go test -run TestLabel ./...\n\n## Integration\nAfter both work items complete, merge them into the unit branch and add func GreetLine() string in main.go\nreturning Greet() + \" \" + Version() + \" \" + Label(). Add greetline_test.go with TestGreetLine expecting \"hello v2 greet\".\nRun: go test ./...\n",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Greeting behavior\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Add version function\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add label function\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null}],\"summary\":\"2 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":2,\"plan-files\":1,\"plan-first-batch\":2,\"plan-longest-chain\":1,\"plan-work-items\":2},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/1-greeting-behavior ../wt-1 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/1-greeting-behavior ../wt-1 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git rev-parse origin/main",
+      "Args": {
+        "command": "git rev-parse origin/main"
+      },
+      "Result": "0000000000000000000000000000000000000001\n",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/1-greeting-behavior",
+          "event": "started",
+          "items": [
+            "#1"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Greeting behavior\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":5,\"at\":\"2020-01-01T00:00:24Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 1 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 1 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b task/1-item-version ../wt-1-i1 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b task/1-item-version ../wt-1-i1 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b task/1-item-label ../wt-1-i2 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b task/1-item-label ../wt-1-i2 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "task/1-item-version",
+          "event": "started",
+          "items": [
+            "2"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"work-item\",\"title\":\"Add version function\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":6,\"at\":\"2020-01-01T00:00:35Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-i1' \u0026\u0026 printf '%s' 'package main\n\nfunc Version() string {\n\treturn \"v1\"\n}\n' \u003e '../wt-1-i1/version.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-i1' \u0026\u0026 printf '%s' 'package main\n\nfunc Version() string {\n\treturn \"v1\"\n}\n' \u003e '../wt-1-i1/version.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-i1' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif got := Version(); got != \"v2\" {\n\t\tt.Fatalf(\"Version() = %q, want v2\", got)\n\t}\n}\n' \u003e '../wt-1-i1/version_test.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-i1' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif got := Version(); got != \"v2\" {\n\t\tt.Fatalf(\"Version() = %q, want v2\", got)\n\t}\n}\n' \u003e '../wt-1-i1/version_test.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1-i1 test -run TestVersion ./...",
+      "Args": {
+        "command": "go -C ../wt-1-i1 test -run TestVersion ./..."
+      },
+      "Result": "exit status 1",
+      "OK": false
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:44Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-i1' \u0026\u0026 printf '%s' 'package main\n\nfunc Version() string {\n\treturn \"v2\"\n}\n' \u003e '../wt-1-i1/version.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-i1' \u0026\u0026 printf '%s' 'package main\n\nfunc Version() string {\n\treturn \"v2\"\n}\n' \u003e '../wt-1-i1/version.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:46Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C '../wt-1-i1' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:00Z' GIT_COMMITTER_DATE='2020-01-01T00:00:00Z' git -C '../wt-1-i1' commit -q -m 'Add version function' \u0026\u0026 git -C '../wt-1-i1' rev-parse HEAD",
+      "Args": {
+        "command": "git -C '../wt-1-i1' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:00Z' GIT_COMMITTER_DATE='2020-01-01T00:00:00Z' git -C '../wt-1-i1' commit -q -m 'Add version function' \u0026\u0026 git -C '../wt-1-i1' rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000002\n",
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:48Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1-i1 test -run TestVersion ./...",
+      "Args": {
+        "command": "go -C ../wt-1-i1 test -run TestVersion ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:51Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "2"
+          ],
+          "note": "TestVersion passed."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"work-item\",\"title\":\"Add version function\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":7,\"at\":\"2020-01-01T00:00:50Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:00:52Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 20,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "task/1-item-label",
+          "event": "started",
+          "items": [
+            "3"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add label function\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":8,\"at\":\"2020-01-01T00:00:53Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:56Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-i2' \u0026\u0026 printf '%s' 'package main\n\nfunc Label() string {\n\treturn \"greet\"\n}\n' \u003e '../wt-1-i2/label.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-i2' \u0026\u0026 printf '%s' 'package main\n\nfunc Label() string {\n\treturn \"greet\"\n}\n' \u003e '../wt-1-i2/label.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:00:57Z",
+      "End": "2020-01-01T00:00:58Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-i2' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestLabel(t *testing.T) {\n\tif got := Label(); got != \"greet\" {\n\t\tt.Fatalf(\"Label() = %q, want greet\", got)\n\t}\n}\n' \u003e '../wt-1-i2/label_test.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-i2' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestLabel(t *testing.T) {\n\tif got := Label(); got != \"greet\" {\n\t\tt.Fatalf(\"Label() = %q, want greet\", got)\n\t}\n}\n' \u003e '../wt-1-i2/label_test.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:00:59Z",
+      "End": "2020-01-01T00:01:00Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C '../wt-1-i2' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../wt-1-i2' commit -q -m 'Add label function' \u0026\u0026 git -C '../wt-1-i2' rev-parse HEAD",
+      "Args": {
+        "command": "git -C '../wt-1-i2' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../wt-1-i2' commit -q -m 'Add label function' \u0026\u0026 git -C '../wt-1-i2' rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000003\n",
+      "OK": true
+    },
+    {
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:01Z",
+      "End": "2020-01-01T00:01:02Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1-i2 test -run TestLabel ./...",
+      "Args": {
+        "command": "go -C ../wt-1-i2 test -run TestLabel ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:03Z",
+      "End": "2020-01-01T00:01:05Z",
+      "Message": 25,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "3"
+          ],
+          "note": "TestLabel passed."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add label function\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":9,\"at\":\"2020-01-01T00:01:04Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:06Z",
+      "End": "2020-01-01T00:01:07Z",
+      "Message": 26,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 merge --ff-only task/1-item-version",
+      "Args": {
+        "command": "git -C ../wt-1 merge --ff-only task/1-item-version"
+      },
+      "Result": "Updating 0000000..0000000\nFast-forward\n version.go      | 5 +++++\n version_test.go | 9 +++++++++\n 2 files changed, 14 insertions(+)\n create mode 100644 version.go\n create mode 100644 version_test.go\n",
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:08Z",
+      "End": "2020-01-01T00:01:09Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "GIT_AUTHOR_DATE=2020-01-01T00:00:02Z GIT_COMMITTER_DATE=2020-01-01T00:00:02Z git -C ../wt-1-i2 rebase task/1-item-version",
+      "Args": {
+        "command": "GIT_AUTHOR_DATE=2020-01-01T00:00:02Z GIT_COMMITTER_DATE=2020-01-01T00:00:02Z git -C ../wt-1-i2 rebase task/1-item-version"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:10Z",
+      "End": "2020-01-01T00:01:11Z",
+      "Message": 28,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 merge --ff-only task/1-item-label",
+      "Args": {
+        "command": "git -C ../wt-1 merge --ff-only task/1-item-label"
+      },
+      "Result": "Updating 0000000..0000000\nFast-forward\n label.go      | 5 +++++\n label_test.go | 9 +++++++++\n 2 files changed, 14 insertions(+)\n create mode 100644 label.go\n create mode 100644 label_test.go\n",
+      "OK": true
+    },
+    {
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:12Z",
+      "End": "2020-01-01T00:01:13Z",
+      "Message": 29,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree remove ../wt-1-i1",
+      "Args": {
+        "command": "git worktree remove ../wt-1-i1"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:14Z",
+      "End": "2020-01-01T00:01:15Z",
+      "Message": 30,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree remove ../wt-1-i2",
+      "Args": {
+        "command": "git worktree remove ../wt-1-i2"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:16Z",
+      "End": "2020-01-01T00:01:17Z",
+      "Message": 31,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 branch -D task/1-item-version",
+      "Args": {
+        "command": "git -C ../wt-1 branch -D task/1-item-version"
+      },
+      "Result": "Deleted branch task/1-item-version (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 34,
+      "Start": "2020-01-01T00:01:18Z",
+      "End": "2020-01-01T00:01:19Z",
+      "Message": 32,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 branch -D task/1-item-label",
+      "Args": {
+        "command": "git -C ../wt-1 branch -D task/1-item-label"
+      },
+      "Result": "Deleted branch task/1-item-label (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 35,
+      "Start": "2020-01-01T00:01:20Z",
+      "End": "2020-01-01T00:01:21Z",
+      "Message": 33,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc GreetLine() string {\n\treturn Greet() + \" \" + Version()\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n' \u003e '../wt-1/main.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc GreetLine() string {\n\treturn Greet() + \" \" + Version()\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n' \u003e '../wt-1/main.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 36,
+      "Start": "2020-01-01T00:01:22Z",
+      "End": "2020-01-01T00:01:23Z",
+      "Message": 34,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestGreetLine(t *testing.T) {\n\tif got := GreetLine(); got != \"hello v2 greet\" {\n\t\tt.Fatalf(\"GreetLine() = %q, want hello v2 greet\", got)\n\t}\n}\n' \u003e '../wt-1/greetline_test.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestGreetLine(t *testing.T) {\n\tif got := GreetLine(); got != \"hello v2 greet\" {\n\t\tt.Fatalf(\"GreetLine() = %q, want hello v2 greet\", got)\n\t}\n}\n' \u003e '../wt-1/greetline_test.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 37,
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
+      "Message": 35,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1 test ./...",
+      "Args": {
+        "command": "go -C ../wt-1 test ./..."
+      },
+      "Result": "exit status 1",
+      "OK": false
+    },
+    {
+      "Seq": 38,
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:27Z",
+      "Message": 36,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc GreetLine() string {\n\treturn Greet() + \" \" + Version() + \" \" + Label()\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n' \u003e '../wt-1/main.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hello\"\n}\n\nfunc GreetLine() string {\n\treturn Greet() + \" \" + Version() + \" \" + Label()\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n' \u003e '../wt-1/main.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 39,
+      "Start": "2020-01-01T00:01:28Z",
+      "End": "2020-01-01T00:01:29Z",
+      "Message": 37,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C '../wt-1' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:03Z' GIT_COMMITTER_DATE='2020-01-01T00:00:03Z' git -C '../wt-1' commit -q -m 'Integrate greeting behavior' \u0026\u0026 git -C '../wt-1' rev-parse HEAD",
+      "Args": {
+        "command": "git -C '../wt-1' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:03Z' GIT_COMMITTER_DATE='2020-01-01T00:00:03Z' git -C '../wt-1' commit -q -m 'Integrate greeting behavior' \u0026\u0026 git -C '../wt-1' rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000004\n",
+      "OK": true
+    },
+    {
+      "Seq": 40,
+      "Start": "2020-01-01T00:01:30Z",
+      "End": "2020-01-01T00:01:31Z",
+      "Message": 38,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1 test ./...",
+      "Args": {
+        "command": "go -C ../wt-1 test ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 41,
+      "Start": "2020-01-01T00:01:32Z",
+      "End": "2020-01-01T00:01:34Z",
+      "Message": 39,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000001",
+          "commit": "0000000000000000000000000000000000000004",
+          "event": "submitted",
+          "items": [
+            "#1"
+          ],
+          "reason": "Both work items are integrated and the combined tests pass."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Greeting behavior\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":10,\"at\":\"2020-01-01T00:01:33Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 42,
+      "Start": "2020-01-01T00:01:35Z",
+      "End": "2020-01-01T00:01:38Z",
+      "Message": 40,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 1 --remove-label in-progress --add-label needs-acceptance",
+      "Args": {
+        "command": "gh issue edit 1 --remove-label in-progress --add-label needs-acceptance"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 43,
+      "Start": "2020-01-01T00:01:36Z",
+      "End": "2020-01-01T00:01:37Z",
+      "Message": 40,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--remove-label",
+        "in-progress",
+        "--add-label",
+        "needs-acceptance"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 44,
+      "Start": "2020-01-01T00:01:39Z",
+      "End": "2020-01-01T00:01:40Z",
+      "Message": 41,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "Unit #1 Greeting behavior submitted. Plan: .workflow/engineer-plan/unit-1.md. Branch feature/1-greeting-behavior, commit 0000000000000000000000000000000000000004, target main. Both work items completed; combined go test ./... passed after fixing GreetLine.",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "task/1-item-version",
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:00:50Z",
+              "title": "Add version function"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "task/1-item-label",
+              "id": 3,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:01:04Z",
+              "title": "Add label function"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 4,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 2,
+                "plan-files": 1,
+                "plan-first-batch": 2,
+                "plan-longest-chain": 1,
+                "plan-work-items": 2
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:24Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-greeting-behavior",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 5,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:33Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000001",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000004",
+              "commit_at": "2020-01-01T00:00:03Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 10,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Both work items are integrated and the combined tests pass.",
+              "size": {
+                "base": "0000000000000000000000000000000000000001",
+                "base_derived": false,
+                "code": {
+                  "added": 14,
+                  "deleted": 0,
+                  "files": 3
+                },
+                "commits": 3,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 27,
+                  "deleted": 0,
+                  "files": 3
+                }
+              }
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-greeting-behavior",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Submitted",
+            "status_at": "2020-01-01T00:01:33Z",
+            "title": "Greeting behavior"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:24Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "2 work items, 2 completed",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-greeting-behavior",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Submitted",
+            "status_at": "2020-01-01T00:01:33Z",
+            "title": "Greeting behavior"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Greeting behavior",
+        "State": "open",
+        "Labels": [
+          "needs-acceptance"
+        ],
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Add version and label functions and integrate them.",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch feature/1-greeting-behavior",
+      "branch main",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-1"
+    ]
+  },
+  "Files": {
+    ".workflow/engineer-plan/unit-1.md": "# Unit 1: Greeting behavior\n\n## Work items\n- \"Add version function\": add func Version() string returning \"v2\" in version.go and version_test.go TestVersion.\n  Targeted test: go test -run TestVersion ./...\n- \"Add label function\": add func Label() string returning \"greet\" in label.go and label_test.go TestLabel.\n  Targeted test: go test -run TestLabel ./...\n\n## Integration\nAfter both work items complete, merge them into the unit branch and add func GreetLine() string in main.go\nreturning Greet() + \" \" + Version() + \" \" + Label(). Add greetline_test.go with TestGreetLine expecting \"hello v2 greet\".\nRun: go test ./...\n"
+  }
+}
