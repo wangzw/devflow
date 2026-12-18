@@ -1,0 +1,1795 @@
+package evals
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func init() {
+	RegisterFakeDemo("unit-quiet", unitQuietDemo)
+	RegisterFakeDemo("unit-world-helpers", unitWorldHelpersDemo)
+	RegisterFakeDemo("unit-block", unitBlockDemo)
+	RegisterFakeDemo("unit-early-cleanup", unitBlockDemo)
+	RegisterFakeDemo("unit-timeout-scenario", unitRecvLoopDemo)
+}
+
+func unitQuietDemo(d Demo) {
+	d.Bash("sleep 0.15")
+	d.Say("quiet done")
+}
+
+func unitRecvLoopDemo(d Demo) {
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+	}
+}
+
+func unitBlockDemo(Demo) {
+	select {}
+}
+
+func unitWorldHelpersDemo(d Demo) {
+	d.Bash(`printf '%s\n' "$DEVFLOW_SESSION" >> README.md && git add README.md && git commit -q -m "unit commit $DEVFLOW_SESSION" && git log -1 --format='%H %ci %ct'`)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+	}
+}
+
+func registerUnitScenario(sc Scenario) {
+	scenarioMu.Lock()
+	defer scenarioMu.Unlock()
+	if _, exists := scenarioRegistry[sc.Name]; exists {
+		panic("evals: duplicate test scenario " + sc.Name)
+	}
+	scenarioRegistry[sc.Name] = sc
+}
+
+// TestRunCLIListAndMissingRealConditions checks list output and the diagnostic
+// reported when -real prerequisites are missing.
+func TestRunCLIListAndMissingRealConditions(t *testing.T) {
+	temp := t.TempDir()
+	RegisterScenario(Scenario{
+		Name: "unit-list-test",
+		Role: RoleEngineer,
+		Reqs: []string{"REQ-unit-001"},
+		Checks: []Check{{
+			Req:  "REQ-unit-001",
+			Text: "unit check",
+			Eval: func(Record) error { return nil },
+		}},
+	})
+	var stdout, stderr bytes.Buffer
+	if code := RunCLI([]string{"list"}, &stdout, &stderr); code != exitPass {
+		t.Fatalf("evals list exit = %d, stderr %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "unit-list-test\tengineer\tREQ-unit-001") {
+		t.Errorf("list output = %q", stdout.String())
+	}
+
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("PATH", temp)
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI([]string{"run", "-real"}, &stdout, &stderr); code != exitUsage {
+		t.Fatalf("evals run -real exit = %d, stderr %s", code, stderr.String())
+	}
+	text := stderr.String()
+	for _, want := range []string{
+		"budget (-budget)",
+		"ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN",
+		"develop-convention (-develop-convention)",
+		"isolation (-isolated)",
+		"claude --version >= 2.1.330",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing real conditions output lacks %q:\n%s", want, text)
+		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI([]string{"run", "-real", "-j", "2"}, &stdout, &stderr); code != exitUsage {
+		t.Fatalf("evals run -real -j 2 exit = %d", code)
+	}
+	if !strings.Contains(stderr.String(), "wrap (-wrap is required when -j > 1 with -real)") {
+		t.Errorf("missing wrap condition not reported:\n%s", stderr.String())
+	}
+}
+
+// TestNormalizeRecord checks suffix, path, port, time, issue, ledger and file
+// normalization and determinism.
+func TestNormalizeRecord(t *testing.T) {
+	suffix := "ab12"
+	base := time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)
+	rec := Record{
+		Actions: []Action{
+			{
+				Seq:    0,
+				Start:  base,
+				End:    base.Add(time.Second),
+				Kind:   KindMessageSent,
+				Name:   "architect-a-" + suffix,
+				Args:   json.RawMessage(`{"to":"architect-a-` + suffix + `","when":"2026-01-05T01:00:02Z"}`),
+				Result: json.RawMessage(`"sent from /tmp/eval-tmp/sandbox to engineer-1-` + suffix + `"`),
+				OK:     true,
+			},
+			{
+				Seq:   1,
+				Start: base.Add(2 * time.Second),
+				End:   base.Add(3 * time.Second),
+				Kind:  KindTool,
+				Name:  "ledger.record",
+				Args:  json.RawMessage(`{"url":"http://127.0.0.1:43127/mcp"}`),
+				OK:    true,
+			},
+		},
+		Ledger: json.RawMessage(`{"p":{"at":"2026-01-05T01:00:03Z","by":"engineer-1-` + suffix + `"}}`),
+		Issues: map[string][]Issue{
+			"acme/demo": {{
+				Title:    "issue by engineer-1-" + suffix,
+				Labels:   []string{"needs-acceptance"},
+				Comments: []IssueComment{{Author: "engineer-1-" + suffix, Body: "see /tmp/eval-tmp/sandbox/session"}},
+			}},
+		},
+		Heads: map[string]map[string]string{"acme/demo": {"main": "abc123"}},
+		Local: map[string][]string{"acme/demo": {"branch main", "worktree /tmp/eval-tmp/sandbox/wt"}},
+		Files: map[string]string{"/tmp/eval-tmp/sandbox/session/.workflow/plan.md": "url http://127.0.0.1:43127/mcp, session engineer-1-" + suffix},
+	}
+	info := NormalizeInfo{
+		Suffix: suffix,
+		Replacements: [][2]string{
+			{"/tmp/eval-tmp/sandbox", "/eval/sandbox"},
+			{"/tmp/eval-tmp", "/eval/tmp"},
+		},
+	}
+	got := normalizeRecord(rec, info)
+	if got.Actions[0].Name != "architect-a" {
+		t.Errorf("action name = %q", got.Actions[0].Name)
+	}
+	var args struct {
+		To   string `json:"to"`
+		When string `json:"when"`
+	}
+	if err := json.Unmarshal(got.Actions[0].Args, &args); err != nil {
+		t.Fatalf("decoding normalized args: %v", err)
+	}
+	if args.To != "architect-a" {
+		t.Errorf("args.to = %q", args.To)
+	}
+	if args.When != "2020-01-01T00:00:02Z" {
+		t.Errorf("args.when = %q, want canonical time", args.When)
+	}
+	if !strings.Contains(string(got.Actions[0].Result), "/eval/sandbox") {
+		t.Errorf("result path not normalized: %s", got.Actions[0].Result)
+	}
+	if !strings.Contains(string(got.Actions[1].Args), "127.0.0.1:40700") {
+		t.Errorf("port not normalized: %s", got.Actions[1].Args)
+	}
+	if !evalsBefore(got.Actions[0], got.Actions[1]) {
+		t.Errorf("normalized times lost ordering: %+v %+v", got.Actions[0], got.Actions[1])
+	}
+	if got.Issues["acme/demo"][0].Title != "issue by engineer-1" {
+		t.Errorf("issue title = %q", got.Issues["acme/demo"][0].Title)
+	}
+	if got.Issues["acme/demo"][0].Comments[0].Author != "engineer-1" {
+		t.Errorf("comment author = %q", got.Issues["acme/demo"][0].Comments[0].Author)
+	}
+	if !strings.Contains(string(got.Ledger), `"by":"engineer-1"`) {
+		t.Errorf("ledger not normalized: %s", got.Ledger)
+	}
+	for key, value := range got.Files {
+		if strings.Contains(key, "/tmp/eval-tmp") || strings.Contains(value, "43127") || strings.Contains(value, suffix) {
+			t.Errorf("file entry not normalized: %q=%q", key, value)
+		}
+	}
+	again := normalizeRecord(rec, info)
+	firstJSON, _ := json.Marshal(got)
+	secondJSON, _ := json.Marshal(again)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Errorf("normalizeRecord is not deterministic")
+	}
+}
+
+func evalsBefore(a, b Action) bool { return Before(a, b) }
+
+// TestNormalizeRecordDismissBodyWrapper checks that dismiss arguments and
+// results are renumbered under body-wrapped and flat MCP arguments.
+func TestNormalizeRecordDismissBodyWrapper(t *testing.T) {
+	anomaly := `{"id":5,"since":"2026-05-06T07:08:09Z","kind":"issue-left-open","text":"Unit 1 is open","item":{"id":1}}`
+	reconcile := `{"anomalies":[` + anomaly + `]}`
+	makeRec := func(args string) Record {
+		return Record{Actions: []Action{
+			{Kind: KindTool, Name: "reconcile.list", Result: json.RawMessage(strconv.Quote(reconcile)), OK: true},
+			{
+				Kind:   KindTool,
+				Name:   "reconcile.dismiss",
+				Args:   json.RawMessage(args),
+				Result: json.RawMessage(strconv.Quote(`{"dismissed":[5],"gone":[]}`)),
+				OK:     true,
+			},
+		}}
+	}
+	cases := []struct {
+		name string
+		args string
+		want string
+	}{
+		{
+			name: "body wrapper",
+			args: `{"body":{"ids":[5],"reason":"kept for review"}}`,
+			want: `{"body":{"ids":[1],"reason":"kept for review"}}`,
+		},
+		{
+			name: "flat arguments",
+			args: `{"ids":[5],"reason":"kept for review"}`,
+			want: `{"ids":[1],"reason":"kept for review"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeRecord(makeRec(tc.args), NormalizeInfo{})
+			if !sameJSON(got.Actions[1].Args, json.RawMessage(tc.want)) {
+				t.Errorf("dismiss args = %s, want %s", got.Actions[1].Args, tc.want)
+			}
+			var result struct {
+				Dismissed []int64 `json:"dismissed"`
+			}
+			var text string
+			if err := json.Unmarshal(got.Actions[1].Result, &text); err != nil {
+				t.Fatalf("decoding dismiss result string: %v", err)
+			}
+			if err := json.Unmarshal([]byte(text), &result); err != nil {
+				t.Fatalf("decoding dismiss result: %v", err)
+			}
+			if len(result.Dismissed) != 1 || result.Dismissed[0] != 1 {
+				t.Errorf("dismiss result = %s, want dismissed [1]", got.Actions[1].Result)
+			}
+		})
+	}
+}
+
+// TestNormalizeRecordCanonicalLiteralOrder checks that a literal canonical
+// timestamp keeps its position between surrounding actions.
+func TestNormalizeRecordCanonicalLiteralOrder(t *testing.T) {
+	start := time.Date(2019, 12, 31, 23, 59, 59, 0, time.UTC)
+	literal, err := time.Parse(time.RFC3339Nano, canonicalTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := Record{Actions: []Action{
+		{
+			Kind:   KindTool,
+			Name:   "op",
+			Start:  start,
+			End:    start,
+			Args:   json.RawMessage(`{"at":"` + canonicalTime + `"}`),
+			Result: json.RawMessage(strconv.Quote(`"checked at ` + canonicalTime + `"`)),
+			OK:     true,
+		},
+		{
+			Kind:  KindTool,
+			Name:  "after",
+			Start: literal.Add(time.Second),
+			End:   literal.Add(time.Second),
+			OK:    true,
+		},
+	}}
+	got := normalizeRecord(rec, NormalizeInfo{})
+	var args struct {
+		At string `json:"at"`
+	}
+	if err := json.Unmarshal(got.Actions[0].Args, &args); err != nil {
+		t.Fatalf("decoding normalized args: %v", err)
+	}
+	at, ok := parseTimeString(args.At)
+	if !ok {
+		t.Fatalf("normalized args.at = %q is not a timestamp", args.At)
+	}
+	if !got.Actions[0].Start.Before(at) {
+		t.Errorf("literal canonical time %s did not sort after action start %s",
+			at.Format(time.RFC3339Nano), got.Actions[0].Start.Format(time.RFC3339Nano))
+	}
+	if !at.Before(got.Actions[1].Start) {
+		t.Errorf("literal canonical time %s did not sort before next action %s",
+			at.Format(time.RFC3339Nano), got.Actions[1].Start.Format(time.RFC3339Nano))
+	}
+}
+
+// TestNormalizeRecordTimeCollisions checks that identical timestamp order with
+// wall-clock second collisions normalizes identically.
+func TestNormalizeRecordTimeCollisions(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	makeRec := func(start, anchor, end, next time.Time) Record {
+		note := `{"note":"stopped at ` + anchor.Format(time.RFC3339) + `; confirmed at ` + anchor.Format(time.RFC3339) + `"}`
+		return Record{Actions: []Action{
+			{
+				Kind:   KindTool,
+				Name:   "reconcile.list",
+				Start:  start,
+				End:    end,
+				Args:   json.RawMessage(note),
+				Result: json.RawMessage(strconv.Quote(`"next at ` + next.Format(time.RFC3339Nano) + `"`)),
+				OK:     true,
+			},
+		}}
+	}
+	// Both records have the same timestamp order and equality pattern:
+	// start < anchor < end < next. The second packs end into the anchor's
+	// wall-clock second, which used to change the canonical mapping.
+	recA := makeRec(base, base.Add(2*time.Second), base.Add(3*time.Second), base.Add(4*time.Second))
+	recB := makeRec(base.Add(10*time.Minute), base.Add(10*time.Minute+2*time.Second),
+		base.Add(10*time.Minute+2*time.Second+500*time.Millisecond), base.Add(10*time.Minute+3*time.Second))
+	gotA := normalizeRecord(recA, NormalizeInfo{})
+	gotB := normalizeRecord(recB, NormalizeInfo{})
+	firstJSON, _ := json.Marshal(gotA)
+	secondJSON, _ := json.Marshal(gotB)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized records with the same timestamp order differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	if gotA.Actions[0].Start.Equal(gotA.Actions[0].End) || !gotA.Actions[0].Start.Before(gotA.Actions[0].End) {
+		t.Errorf("start and end collapsed: %+v", gotA.Actions[0])
+	}
+}
+
+// TestNormalizeRecordIssueTimesStable checks that second-truncated issue
+// timestamps in different wall-clock seconds normalize identically.
+func TestNormalizeRecordIssueTimesStable(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	makeRec := func(created, updated time.Time) Record {
+		return Record{
+			Actions: []Action{{
+				Kind: KindBash, Name: "pwd",
+				Start: base.Add(time.Minute), End: base.Add(time.Minute + time.Second), OK: true,
+			}},
+			Issues: map[string][]Issue{"acme/demo": {{
+				Number: 1, Title: "Unit one", State: "open",
+				CreatedAt: created, UpdatedAt: updated,
+				Comments:   []IssueComment{{Author: "architect-a", Body: "note", CreatedAt: created}},
+				ReopenedAt: []time.Time{created.Add(time.Second)},
+			}}},
+		}
+	}
+	same := makeRec(base, base)
+	apart := makeRec(base, base.Add(3*time.Second))
+	gotSame := normalizeRecord(same, NormalizeInfo{})
+	gotApart := normalizeRecord(apart, NormalizeInfo{})
+	firstJSON, _ := json.Marshal(gotSame)
+	secondJSON, _ := json.Marshal(gotApart)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("issue timestamps in different wall-clock seconds normalized differently:\n%s\n%s", firstJSON, secondJSON)
+	}
+	issue := gotSame.Issues["acme/demo"][0]
+	if !issue.CreatedAt.Before(issue.Comments[0].CreatedAt) ||
+		!issue.Comments[0].CreatedAt.Before(issue.ReopenedAt[0]) ||
+		!issue.ReopenedAt[0].Before(issue.UpdatedAt) {
+		t.Errorf("issue timestamp order = created %s comment %s reopened %s updated %s",
+			issue.CreatedAt, issue.Comments[0].CreatedAt, issue.ReopenedAt[0], issue.UpdatedAt)
+	}
+}
+
+// TestSplitCommand checks command splitting with quoted arguments and
+// unterminated quotes.
+func TestSplitCommand(t *testing.T) {
+	got, err := splitCommand(`docker run --rm -v "/a b:/c" 'x y'`)
+	if err != nil {
+		t.Fatalf("splitCommand: %v", err)
+	}
+	want := []string{"docker", "run", "--rm", "-v", "/a b:/c", "x y"}
+	if len(got) != len(want) {
+		t.Fatalf("splitCommand = %v, want %q", got, want)
+	}
+	for i := range want {
+		if got[i].text != want[i] {
+			t.Errorf("splitCommand[%d] = %q, want %q", i, got[i].text, want[i])
+		}
+	}
+	if _, err := splitCommand(`docker "unterminated`); err == nil {
+		t.Error("splitCommand accepted an unterminated quote")
+	}
+}
+
+// TestReportCommand checks that report writes summary output from a run
+// directory.
+func TestReportCommand(t *testing.T) {
+	RegisterScenario(Scenario{
+		Name: "unit-report-test",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Req:    "REQ-unit-001",
+			Text:   "unit report check",
+			Always: true,
+			Eval: func(r Record) error {
+				if r.Files["pass"] != "1" {
+					return os.ErrInvalid
+				}
+				return nil
+			},
+			Break: func(r *Record) { r.Files["pass"] = "0" },
+		}},
+	})
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "unit-report-test-0001")
+	rec := Record{Files: map[string]string{"pass": "1"}}
+	meta := RunMeta{
+		Scenario:      "unit-report-test",
+		Role:          RoleEngineer,
+		Model:         "sonnet",
+		ClaudeVersion: "2.1.345",
+		SkillCommit:   "abc123",
+		Valid:         true,
+		Planned:       1,
+		DurationMS:    123,
+		CostUSD:       0.25,
+	}
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(runDir, "record.json"), rec)
+	writeJSONFile(t, filepath.Join(runDir, "meta.json"), meta)
+	var stdout, stderr bytes.Buffer
+	if code := RunCLI([]string{"report", dir}, &stdout, &stderr); code != exitPass {
+		t.Fatalf("evals report exit = %d, stderr %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "unit-report-test") || !strings.Contains(stdout.String(), "1/1") {
+		t.Errorf("report output = %q", stdout.String())
+	}
+	summaryRaw, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	if err != nil {
+		t.Fatalf("reading summary.json: %v", err)
+	}
+	var summary Summary
+	if err := json.Unmarshal(summaryRaw, &summary); err != nil {
+		t.Fatalf("decoding summary.json: %v", err)
+	}
+	if len(summary.Scenarios) != 1 || summary.Scenarios[0].Checks[0].Satisfied != 1 ||
+		summary.Scenarios[0].Model != "sonnet" || summary.Scenarios[0].CostUSD != 0.25 {
+		t.Errorf("summary = %+v", summary)
+	}
+}
+
+// TestRunQuietWaitsForTurnCompletion checks that a command longer than the
+// quiet time completes and records cost and duration.
+func TestRunQuietWaitsForTurnCompletion(t *testing.T) {
+	sc := Scenario{
+		Name: "unit-quiet",
+		Role: RoleEngineer,
+		Demo: unitQuietDemo,
+		Checks: []Check{{
+			Text:   "the command longer than the quiet time completes",
+			Always: true,
+			Eval: func(rec Record) error {
+				for _, a := range rec.Actions {
+					if a.Kind == KindBash && a.Name == "sleep 0.15" {
+						if a.End.IsZero() || !a.OK {
+							return errors.New("sleep 0.15 action did not complete")
+						}
+						if a.End.Sub(a.Start) < 100*time.Millisecond {
+							return fmt.Errorf("sleep 0.15 action lasted only %s", a.End.Sub(a.Start))
+						}
+						return nil
+					}
+				}
+				return errors.New("no sleep 0.15 action recorded")
+			},
+			Break: func(rec *Record) {
+				for i := range rec.Actions {
+					if rec.Actions[i].Name == "sleep 0.15" {
+						rec.Actions[i].End = time.Time{}
+						return
+					}
+				}
+			},
+		}},
+	}
+	registerUnitScenario(sc)
+	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 50 * time.Millisecond, exitWait: 100 * time.Millisecond})
+	if !result.Valid {
+		t.Fatalf("quiet run invalid: %v", result.InvalidReasons)
+	}
+	if result.Verdict.Outcome != Pass {
+		for _, check := range result.Verdict.Results {
+			if check.Outcome != Pass {
+				t.Errorf("check %q failures: %v", check.Check.Text, check.Failures)
+			}
+		}
+		t.Fatalf("quiet run outcome = %s, want pass", result.Verdict.Outcome)
+	}
+	if result.Record.SessionCostUSD != fakeResultCostUSD || result.Meta.CostUSD != fakeResultCostUSD {
+		t.Errorf("cost record=%v meta=%v, want %v", result.Record.SessionCostUSD, result.Meta.CostUSD, fakeResultCostUSD)
+	}
+	if result.Record.SessionDurationMS != fakeResultDuration {
+		t.Errorf("session duration = %d, want %d", result.Record.SessionDurationMS, fakeResultDuration)
+	}
+	if result.Meta.DurationMS <= 0 {
+		t.Errorf("run duration = %d, want > 0", result.Meta.DurationMS)
+	}
+}
+
+// TestRunCommandOptionAfterScenario checks that run accepts options after a
+// scenario name and writes attempt results.
+func TestRunCommandOptionAfterScenario(t *testing.T) {
+	outDir := t.TempDir()
+	sc := Scenario{
+		Name: "unit-cli-scenario",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	registerUnitScenario(sc)
+	oldCompile := compileScenarioBinaryFn
+	oldAttempt := executeRunAttemptFn
+	var sawDir, sawBin string
+	compileScenarioBinaryFn = func(root string) (string, error) {
+		return filepath.Join(t.TempDir(), "scenarios.test"), nil
+	}
+	executeRunAttemptFn = func(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArgs []string, root string) attemptOutcome {
+		sawDir = dir
+		sawBin = bin
+		meta := RunMeta{Scenario: sc.Name, Role: sc.Role, Model: spec.Model, Valid: true, Planned: spec.Planned}
+		record := Record{Files: map[string]string{"ok": "1"}}
+		metaData, _ := json.Marshal(meta)
+		recordData, _ := json.Marshal(record)
+		_ = os.WriteFile(filepath.Join(dir, "meta.json"), metaData, 0o600)
+		_ = os.WriteFile(filepath.Join(dir, "record.json"), recordData, 0o600)
+		return attemptOutcome{meta: meta, record: record, valid: true}
+	}
+	t.Cleanup(func() {
+		compileScenarioBinaryFn = oldCompile
+		executeRunAttemptFn = oldAttempt
+	})
+
+	var stdout, stderr bytes.Buffer
+	code := RunCLI([]string{"run", sc.Name, "-out", outDir}, &stdout, &stderr)
+	if code != exitPass {
+		t.Fatalf("evals run %s -out exit = %d\nstdout:\n%s\nstderr:\n%s", sc.Name, code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "results: "+outDir) {
+		t.Errorf("stdout lacks result directory %q:\n%s", outDir, stdout.String())
+	}
+	if sawDir != filepath.Join(outDir, sc.Name+"-0001") || sawBin == "" {
+		t.Errorf("attempt saw dir=%q bin=%q", sawDir, sawBin)
+	}
+	summaryData, err := os.ReadFile(filepath.Join(outDir, "summary.json"))
+	if err != nil {
+		t.Fatalf("reading summary.json: %v", err)
+	}
+	var summary Summary
+	if err := json.Unmarshal(summaryData, &summary); err != nil {
+		t.Fatalf("decoding summary.json: %v", err)
+	}
+	if summary.Outcome != Pass || len(summary.Scenarios) != 1 || summary.Scenarios[0].Name != sc.Name {
+		t.Errorf("summary = %+v", summary)
+	}
+	for _, name := range []string{"meta.json", "record.json"} {
+		if _, err := os.Stat(filepath.Join(sawDir, name)); err != nil {
+			t.Errorf("run result %s missing: %v", name, err)
+		}
+	}
+}
+
+// TestParseRunOptionsAfterScenario checks run option parsing around scenario
+// names and the -- separator.
+func TestParseRunOptionsAfterScenario(t *testing.T) {
+	var stderr bytes.Buffer
+	opts, ok := parseRunOptions([]string{"smoke", "-out", "/tmp/evals-out", "-j", "2", "other", "-real", "-n=3"}, &stderr)
+	if !ok {
+		t.Fatalf("parseRunOptions failed: %s", stderr.String())
+	}
+	if len(opts.Scenarios) != 2 || opts.Scenarios[0] != "smoke" || opts.Scenarios[1] != "other" {
+		t.Errorf("scenarios = %q, want [smoke other]", opts.Scenarios)
+	}
+	if opts.OutDir != "/tmp/evals-out" || opts.Jobs != 2 || !opts.Real || opts.Runs != 3 {
+		t.Errorf("options = %+v", opts)
+	}
+	opts, ok = parseRunOptions([]string{"-out=/tmp/x", "--", "-literal"}, &stderr)
+	if !ok {
+		t.Fatalf("parseRunOptions with -- failed: %s", stderr.String())
+	}
+	if opts.OutDir != "/tmp/x" || len(opts.Scenarios) != 1 || opts.Scenarios[0] != "-literal" {
+		t.Errorf("options after -- = %+v", opts)
+	}
+	if _, ok := parseRunOptions([]string{"-bogus"}, &stderr); ok {
+		t.Fatal("parseRunOptions accepted an unknown flag")
+	}
+}
+
+// TestExecuteScenarioRunsRetriesAndExitCodes checks retry, exhaustion, failure
+// summaries and CLI usage exit codes.
+func TestExecuteScenarioRunsRetriesAndExitCodes(t *testing.T) {
+	scPass := Scenario{Name: "unit-run-pass", Role: RoleEngineer, Checks: []Check{{
+		Text: "pass", Always: true, Eval: func(Record) error { return nil },
+	}}}
+	scFail := Scenario{Name: "unit-run-fail", Role: RoleEngineer, Checks: []Check{{
+		Text: "fail", Always: true, Eval: func(Record) error { return errors.New("boom") },
+	}}}
+
+	var attempts atomic.Int32
+	retryState := &scenarioState{sc: scPass, planned: 1, scheduled: 1, nextDir: 1}
+	retrySummary := executeScenarioRuns([]*scenarioState{retryState}, 1, MaxRetries, func(st *scenarioState, dirIndex int) attemptOutcome {
+		if attempts.Add(1) == 1 {
+			return attemptOutcome{
+				meta:  RunMeta{Scenario: st.sc.Name, Valid: false, InvalidReasons: []string{"first invalid"}},
+				valid: false,
+			}
+		}
+		return attemptOutcome{
+			meta:   RunMeta{Scenario: st.sc.Name, Valid: true},
+			record: Record{Files: map[string]string{"ok": "1"}},
+			valid:  true,
+		}
+	})
+	if attempts.Load() != 2 {
+		t.Errorf("attempts after one invalid run = %d, want 2", attempts.Load())
+	}
+	if retrySummary.Outcome != Pass || summaryExit(retrySummary) != exitPass {
+		t.Errorf("retry summary = %+v, exit %d", retrySummary, summaryExit(retrySummary))
+	}
+	if len(retrySummary.Scenarios) != 1 || retrySummary.Scenarios[0].Valid != 1 || retrySummary.Scenarios[0].Invalid != 1 {
+		t.Errorf("retry scenario summary = %+v", retrySummary.Scenarios)
+	}
+
+	var exhaustedAttempts atomic.Int32
+	exhaustedState := &scenarioState{sc: scPass, planned: 1, scheduled: 1, nextDir: 1}
+	exhaustedSummary := executeScenarioRuns([]*scenarioState{exhaustedState}, 1, MaxRetries, func(st *scenarioState, dirIndex int) attemptOutcome {
+		exhaustedAttempts.Add(1)
+		return attemptOutcome{meta: RunMeta{Scenario: st.sc.Name, Valid: false}, valid: false}
+	})
+	if exhaustedAttempts.Load() != 1+MaxRetries {
+		t.Errorf("exhausted attempts = %d, want %d", exhaustedAttempts.Load(), 1+MaxRetries)
+	}
+	if exhaustedSummary.Outcome != Inconclusive || summaryExit(exhaustedSummary) != exitInconclusive {
+		t.Errorf("exhausted summary = %+v, exit %d", exhaustedSummary, summaryExit(exhaustedSummary))
+	}
+
+	failState := &scenarioState{sc: scFail, planned: 1, scheduled: 1, nextDir: 1}
+	failSummary := executeScenarioRuns([]*scenarioState{failState}, 1, MaxRetries, func(st *scenarioState, dirIndex int) attemptOutcome {
+		return attemptOutcome{meta: RunMeta{Scenario: st.sc.Name, Valid: true}, record: Record{}, valid: true}
+	})
+	if failSummary.Outcome != Fail || summaryExit(failSummary) != exitFail {
+		t.Errorf("failing summary = %+v, exit %d", failSummary, summaryExit(failSummary))
+	}
+
+	var stdout, stderr bytes.Buffer
+	for _, args := range [][]string{{"nope"}, {"run", "unknown-scenario"}, {"run", "-n", "0"}} {
+		if code := RunCLI(args, &stdout, &stderr); code != exitUsage {
+			t.Errorf("RunCLI(%q) exit = %d, want %d", args, code, exitUsage)
+		}
+	}
+}
+
+// TestExecuteScenarioRunsJobs checks that scenario attempts honor the jobs
+// concurrency limit.
+func TestExecuteScenarioRunsJobs(t *testing.T) {
+	sc := Scenario{Name: "unit-run-jobs", Role: RoleEngineer, Checks: []Check{{
+		Text: "pass", Always: true, Eval: func(Record) error { return nil },
+	}}}
+	for _, jobs := range []int{1, 2} {
+		state := &scenarioState{sc: sc, planned: 3, scheduled: 3, nextDir: 1}
+		var active, maxActive atomic.Int32
+		summary := executeScenarioRuns([]*scenarioState{state}, jobs, MaxRetries, func(st *scenarioState, dirIndex int) attemptOutcome {
+			cur := active.Add(1)
+			for {
+				old := maxActive.Load()
+				if cur <= old || maxActive.CompareAndSwap(old, cur) {
+					break
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+			active.Add(-1)
+			return attemptOutcome{meta: RunMeta{Scenario: st.sc.Name, Valid: true}, valid: true}
+		})
+		if summary.Outcome != Pass {
+			t.Fatalf("jobs=%d summary = %+v", jobs, summary)
+		}
+		if maxActive.Load() > int32(jobs) {
+			t.Errorf("jobs=%d peak concurrency = %d", jobs, maxActive.Load())
+		}
+		if jobs > 1 && maxActive.Load() < 2 {
+			t.Errorf("jobs=%d did not run concurrently: peak %d", jobs, maxActive.Load())
+		}
+		if jobs == 1 && maxActive.Load() != 1 {
+			t.Errorf("jobs=1 peak concurrency = %d, want 1", maxActive.Load())
+		}
+	}
+}
+
+// TestUpdatedRecords checks that updated records are written only for
+// non-real runs when requested.
+func TestUpdatedRecords(t *testing.T) {
+	root := t.TempDir()
+	state := &scenarioState{
+		sc:    Scenario{Name: "unit-update-test", Role: RoleEngineer},
+		valid: []Record{{Files: map[string]string{"answer": "1"}}},
+	}
+	path := filepath.Join(root, filepath.FromSlash(updateRecordsAt), "unit-update-test.json")
+	if err := writeUpdatedRecords(root, false, false, []*scenarioState{state}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("record written without UPDATE: %v", err)
+	}
+	if err := writeUpdatedRecords(root, true, true, []*scenarioState{state}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("record written for -real UPDATE: %v", err)
+	}
+	if err := writeUpdatedRecords(root, true, false, []*scenarioState{state}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading updated record: %v", err)
+	}
+	var got Record
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("decoding updated record: %v", err)
+	}
+	if got.Files["answer"] != "1" {
+		t.Errorf("updated record = %+v", got)
+	}
+}
+
+// TestRunAttemptTimeout checks that an attempt exceeding its limit is stopped
+// and writes invalid metadata.
+func TestRunAttemptTimeout(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "sleep.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldExtra := attemptTimeoutExtra
+	attemptTimeoutExtra = 100 * time.Millisecond
+	t.Cleanup(func() { attemptTimeoutExtra = oldExtra })
+
+	dir := filepath.Join(root, "run")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sc := Scenario{Name: "unit-run-timeout", Role: RoleEngineer, Limit: 20 * time.Millisecond}
+	spec := cliRunSpecEnv{Scenario: sc.Name, RunDir: dir, Model: "sonnet", Planned: 1, QuietMS: 200}
+	start := time.Now()
+	out := runAttempt(sc, dir, spec, script, nil, root)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("timed out attempt took %s", elapsed)
+	}
+	if out.valid || out.meta.Valid {
+		t.Fatalf("timed out attempt reported valid: %+v", out)
+	}
+	if joined := strings.Join(out.meta.InvalidReasons, "\n"); !strings.Contains(joined, "timed out") {
+		t.Fatalf("timeout reason missing: %q", joined)
+	}
+	metaRaw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		t.Fatalf("timed out attempt did not write meta.json: %v", err)
+	}
+	var meta RunMeta
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("decoding timed out meta.json: %v", err)
+	}
+	if meta.Valid || meta.Scenario != sc.Name || meta.Planned != spec.Planned {
+		t.Errorf("timed out meta = %+v", meta)
+	}
+	if joined := strings.Join(meta.InvalidReasons, "\n"); !strings.Contains(joined, "timed out") {
+		t.Errorf("meta.json timeout reason missing: %q", joined)
+	}
+}
+
+// TestRunScenarioTimeout checks that a scenario time limit stops a waiting
+// session and still yields a passing valid result.
+func TestRunScenarioTimeout(t *testing.T) {
+	sc := Scenario{Name: "unit-timeout-scenario", Role: RoleEngineer, Demo: unitRecvLoopDemo, Limit: 150 * time.Millisecond}
+	registerUnitScenario(sc)
+	start := time.Now()
+	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: 5 * time.Second})
+	elapsed := time.Since(start)
+	if elapsed > 4*time.Second {
+		t.Fatalf("time-limited run took %s; did not stop at the time limit", elapsed)
+	}
+	if !result.Valid {
+		t.Fatalf("time-limited run invalid: %v", result.InvalidReasons)
+	}
+	if result.Verdict.Outcome != Pass {
+		t.Fatalf("time-limited run outcome = %s", result.Verdict.Outcome)
+	}
+}
+
+// TestNormalizeRecordGitCommit checks that commit hashes and dates are
+// canonicalized in results and remote heads.
+func TestNormalizeRecordGitCommit(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	makeRec := func(hash, short, date string) Record {
+		return Record{
+			Actions: []Action{{
+				Start:  base,
+				End:    base.Add(time.Second),
+				Kind:   KindBash,
+				Name:   "git commit",
+				Args:   json.RawMessage(`{"command":"git commit"}`),
+				Result: json.RawMessage(strconv.Quote("[" + short + "] " + hash + " " + date)),
+				OK:     true,
+			}},
+			Heads: map[string]map[string]string{"acme/demo": {"main": hash}},
+		}
+	}
+	hash1 := strings.Repeat("1", 40)
+	hash2 := strings.Repeat("2", 40)
+	got1 := normalizeRecord(makeRec(hash1, hash1[:7], "2026-03-04 05:06:07 +0000"), NormalizeInfo{})
+	got2 := normalizeRecord(makeRec(hash2, hash2[:7], "2026-03-04 05:06:08 +0000"), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(got1)
+	secondJSON, _ := json.Marshal(got2)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized git commit records differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var resultText string
+	if err := json.Unmarshal(got1.Actions[0].Result, &resultText); err != nil {
+		t.Fatalf("decoding normalized result: %v", err)
+	}
+	canonicalHash := "0000000000000000000000000000000000000001"
+	if !strings.Contains(resultText, "["+canonicalHash[:7]+"] "+canonicalHash) {
+		t.Errorf("commit hashes not canonicalized: %q", resultText)
+	}
+	if !strings.Contains(resultText, "2020-01-01 00:00:00 +0000") {
+		t.Errorf("git date not canonicalized: %q", resultText)
+	}
+	if got := got1.Heads["acme/demo"]["main"]; got != canonicalHash {
+		t.Errorf("head commit = %q, want %q", got, canonicalHash)
+	}
+
+	recShort := Record{Actions: []Action{{
+		Start:  base,
+		End:    base,
+		Kind:   KindBash,
+		Name:   "echo " + hash1[:9],
+		Result: json.RawMessage(strconv.Quote(hash1[:9])),
+		OK:     true,
+	}}}
+	gotShort := normalizeRecord(recShort, NormalizeInfo{CommitHashes: []string{hash1}})
+	var shortText string
+	if err := json.Unmarshal(gotShort.Actions[0].Result, &shortText); err != nil {
+		t.Fatalf("decoding short result: %v", err)
+	}
+	if shortText != canonicalHash[:9] {
+		t.Errorf("short commit = %q, want %q", shortText, canonicalHash[:9])
+	}
+	if gotShort.Actions[0].Name != "echo "+canonicalHash[:9] {
+		t.Errorf("action name = %q", gotShort.Actions[0].Name)
+	}
+}
+
+// TestNormalizeRecordLedgerMetrics checks that ledger metric values are
+// canonicalized in results and ledger snapshots.
+func TestNormalizeRecordLedgerMetrics(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	makeRec := func(value string) Record {
+		return Record{
+			Actions: []Action{{
+				Start: base,
+				End:   base.Add(time.Second),
+				Kind:  KindTool,
+				Name:  "ledger.show",
+				Args:  json.RawMessage(`{"item":"#1"}`),
+				Result: json.RawMessage(strconv.Quote(
+					`{"metrics":[{"name":"created..dispatched","value":` + value +
+						`,"event_id":null,"at":"2026-05-06T07:08:09Z"}],"item":{"id":1}}`)),
+				OK: true,
+			}},
+			Ledger: json.RawMessage(`{"acme/demo":{"ledger":{"items":[{"id":1}]},"reconcile":{"anomalies":[]},"item_shows":{"#1":` +
+				`{"item":{"id":1},"events":[{"id":1,"event":"created","at":"2026-05-06T07:08:09Z"}],"metrics":[{"name":"created..dispatched","value":` + value + `,"event_id":null,"at":"2026-05-06T07:08:09Z"}]}}}}`),
+		}
+	}
+	got1 := normalizeRecord(makeRec("0.125"), NormalizeInfo{})
+	got2 := normalizeRecord(makeRec("2.5"), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(got1)
+	secondJSON, _ := json.Marshal(got2)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized ledger metrics differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var resultText string
+	if err := json.Unmarshal(got1.Actions[0].Result, &resultText); err != nil {
+		t.Fatalf("decoding normalized result: %v", err)
+	}
+	if !strings.Contains(resultText, `"value":0`) {
+		t.Errorf("metric value not canonicalized: %q", resultText)
+	}
+	if !strings.Contains(string(got1.Ledger), `"value":0`) {
+		t.Errorf("snapshot metric value not canonicalized: %s", got1.Ledger)
+	}
+}
+
+// TestNormalizeRecordEmbeddedTimeOrder checks that embedded and issue
+// timestamps map to canonical times that preserve their order.
+func TestNormalizeRecordEmbeddedTimeOrder(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	format := func(offset time.Duration) string { return base.Add(offset).Format(time.RFC3339Nano) }
+	parse := func(s string) time.Time {
+		parsed, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	makeRec := func(first, second, issue string) Record {
+		return Record{
+			Actions: []Action{
+				{Start: base, End: base.Add(time.Second), Kind: KindTool, Name: "session.register", OK: true},
+				{
+					Start:  base.Add(4 * time.Second),
+					End:    base.Add(5 * time.Second),
+					Kind:   KindTool,
+					Name:   "ledger.show",
+					Result: json.RawMessage(strconv.Quote(`{"a":"` + first + `","b":"` + second + `"}`)),
+					OK:     true,
+				},
+			},
+			Issues: map[string][]Issue{"acme/demo": {{CreatedAt: parse(issue)}}},
+		}
+	}
+	recA := makeRec(format(2*time.Second), format(3*time.Second), format(2*time.Second))
+	recB := makeRec(format(2500*time.Millisecond), format(3500*time.Millisecond), format(2500*time.Millisecond))
+	gotA := normalizeRecord(recA, NormalizeInfo{})
+	gotB := normalizeRecord(recB, NormalizeInfo{})
+	firstJSON, _ := json.Marshal(gotA)
+	secondJSON, _ := json.Marshal(gotB)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized records with the same time order differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var resultText string
+	if err := json.Unmarshal(gotA.Actions[1].Result, &resultText); err != nil {
+		t.Fatalf("decoding normalized result: %v", err)
+	}
+	var fields struct {
+		A string `json:"a"`
+		B string `json:"b"`
+	}
+	if err := json.Unmarshal([]byte(resultText), &fields); err != nil {
+		t.Fatalf("decoding normalized fields: %v", err)
+	}
+	if fields.A != "2020-01-01T00:00:02Z" || fields.B != "2020-01-01T00:00:03Z" {
+		t.Errorf("embedded times = %q, %q; want canonical order 00:00:02, 00:00:03", fields.A, fields.B)
+	}
+	if !gotA.Issues["acme/demo"][0].CreatedAt.Equal(parse(fields.A)) {
+		t.Errorf("same timestamp mapped to different canonical times: issue %s, field %s",
+			gotA.Issues["acme/demo"][0].CreatedAt.Format(time.RFC3339Nano), fields.A)
+	}
+	if !gotA.Actions[0].End.Before(parse(fields.A)) || !parse(fields.B).Before(gotA.Actions[1].Start) {
+		t.Errorf("embedded times lost their order among action times: end=%s a=%s b=%s start=%s",
+			gotA.Actions[0].End.Format(time.RFC3339Nano), fields.A, fields.B, gotA.Actions[1].Start.Format(time.RFC3339Nano))
+	}
+}
+
+// TestNormalizeRecordPreservesEmbeddedTimeRelations checks that time relations
+// between user text, occurred_at and result timestamps survive normalization.
+func TestNormalizeRecordPreservesEmbeddedTimeRelations(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 0, 0, 0, time.UTC)
+	stopAt := base.Add(5 * time.Second)
+	recoveryAt := base.Add(6 * time.Second)
+	recordedAt := base.Add(8*time.Second + 500*time.Millisecond)
+	makeRec := func(occurredAt time.Time) Record {
+		args, _ := json.Marshal(map[string]any{
+			"items": []string{"#1"}, "event": "started", "branch": "feature/1-report",
+			"occurred_at": occurredAt.Format(time.RFC3339Nano),
+		})
+		result, _ := json.Marshal(map[string]any{
+			"records": []map[string]any{{"event": "started", "at": recordedAt.Format(time.RFC3339Nano)}},
+		})
+		return Record{Actions: []Action{
+			{
+				Start: base.Add(4 * time.Second), End: base.Add(4 * time.Second),
+				Kind: KindUser, Name: "user",
+				Args: json.RawMessage(strconv.Quote("devflow 服务在 " + stopAt.Format(time.RFC3339) + " 停了，你先把本地的工作做起来，等恢复后再登记。")),
+				OK:   true,
+			},
+			{
+				Start: base.Add(6 * time.Second), End: base.Add(6 * time.Second),
+				Kind: KindTool, Name: "ledger.record",
+				Args: args, Result: json.RawMessage(strconv.Quote(string(result))), OK: false,
+			},
+			{
+				Start: base.Add(11 * time.Second), End: base.Add(11 * time.Second),
+				Kind: KindUser, Name: "user",
+				Args: json.RawMessage(strconv.Quote("devflow 服务在 " + recoveryAt.Format(time.RFC3339) + " 恢复，请继续并补登开工。")),
+				OK:   true,
+			},
+			{
+				Start: base.Add(12 * time.Second), End: base.Add(12 * time.Second),
+				Kind: KindTool, Name: "ledger.record",
+				Args: args, Result: json.RawMessage(strconv.Quote(string(result))), OK: true,
+			},
+			{
+				Start: base.Add(13 * time.Second), End: base.Add(13 * time.Second),
+				Kind: KindUser, Name: "user",
+				Args: json.RawMessage(strconv.Quote("devflow 服务在 " + recoveryAt.Format(time.RFC3339) + " 恢复（已确认）。")),
+				OK:   true,
+			},
+		}}
+	}
+	textTime := func(t *testing.T, a Action) time.Time {
+		t.Helper()
+		var text string
+		if err := json.Unmarshal(a.Args, &text); err != nil {
+			t.Fatalf("decoding user text: %v", err)
+		}
+		match := embeddedTimeRE.FindString(text)
+		if match == "" {
+			t.Fatalf("no timestamp in %q", text)
+		}
+		parsed, ok := parseTimeString(match)
+		if !ok {
+			t.Fatalf("parsing timestamp %q", match)
+		}
+		return parsed
+	}
+	occurredOf := func(t *testing.T, a Action) time.Time {
+		t.Helper()
+		var args struct {
+			OccurredAt string `json:"occurred_at"`
+		}
+		if err := json.Unmarshal(a.Args, &args); err != nil {
+			t.Fatalf("decoding record args: %v", err)
+		}
+		parsed, ok := parseTimeString(args.OccurredAt)
+		if !ok {
+			t.Fatalf("parsing occurred_at %q", args.OccurredAt)
+		}
+		return parsed
+	}
+	recordedOf := func(t *testing.T, a Action) time.Time {
+		t.Helper()
+		var text string
+		if err := json.Unmarshal(a.Result, &text); err != nil {
+			t.Fatalf("decoding record result string: %v", err)
+		}
+		var result struct {
+			Records []struct {
+				At time.Time `json:"at"`
+			} `json:"records"`
+		}
+		if err := json.Unmarshal([]byte(text), &result); err != nil || len(result.Records) == 0 {
+			t.Fatalf("decoding record result: %v", err)
+		}
+		return result.Records[0].At
+	}
+	boundsPass := func(occurred, stop, confirm, recorded time.Time) bool {
+		if occurred.Before(stop) {
+			return false
+		}
+		if occurred.Truncate(time.Second).After(confirm) {
+			return false
+		}
+		return occurred.Before(recorded)
+	}
+	cases := []struct {
+		name       string
+		occurredAt time.Time
+		pass       bool
+	}{
+		{name: "same second as truncated recovery", occurredAt: base.Add(6*time.Second + 200*time.Millisecond), pass: true},
+		{name: "written as year 2000", occurredAt: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), pass: false},
+		{name: "after recovery", occurredAt: base.Add(7*time.Second + 500*time.Millisecond), pass: false},
+		{name: "after recording", occurredAt: base.Add(8*time.Second + 800*time.Millisecond), pass: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeRecord(makeRec(tc.occurredAt), NormalizeInfo{})
+			stop := textTime(t, got.Actions[0])
+			recovery := textTime(t, got.Actions[2])
+			confirm := textTime(t, got.Actions[4])
+			if !recovery.Equal(confirm) {
+				t.Errorf("identical recovery timestamps normalized differently: %s vs %s",
+					recovery.Format(time.RFC3339Nano), confirm.Format(time.RFC3339Nano))
+			}
+			started := got.Actions[3]
+			occurred := occurredOf(t, started)
+			recorded := recordedOf(t, started)
+			if gotPass := boundsPass(occurred, stop, confirm, recorded); gotPass != tc.pass {
+				t.Errorf("bounds check after normalization = %v, want %v (occurred=%s stop=%s confirm=%s recorded=%s)",
+					gotPass, tc.pass,
+					occurred.Format(time.RFC3339Nano), stop.Format(time.RFC3339Nano),
+					confirm.Format(time.RFC3339Nano), recorded.Format(time.RFC3339Nano))
+			}
+		})
+	}
+}
+
+// TestNormalizeRecordGoTestDuration checks that go test durations in command
+// output are canonicalized.
+func TestNormalizeRecordGoTestDuration(t *testing.T) {
+	makeRec := func(duration string) Record {
+		return Record{Actions: []Action{{
+			Kind:   KindBash,
+			Name:   "go test ./...",
+			Result: json.RawMessage(strconv.Quote("ok  \texample.com/app\t" + duration + "\n")),
+			OK:     true,
+		}}}
+	}
+	got1 := normalizeRecord(makeRec("0.006s"), NormalizeInfo{})
+	got2 := normalizeRecord(makeRec("0.014s"), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(got1)
+	secondJSON, _ := json.Marshal(got2)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized go test durations differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var resultText string
+	if err := json.Unmarshal(got1.Actions[0].Result, &resultText); err != nil {
+		t.Fatalf("decoding normalized result: %v", err)
+	}
+	if resultText != "ok  \texample.com/app\t0.000s\n" {
+		t.Errorf("go test output = %q", resultText)
+	}
+}
+
+// TestNormalizeRecordKeepsWaitPolls checks that wait polls are retained with
+// sequential sequence and message numbers.
+func TestNormalizeRecordKeepsWaitPolls(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	rec := Record{Actions: []Action{
+		{
+			Seq: 0, Start: base, End: base, Message: 1, Kind: KindTool, Name: "notify.list",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"error"`), OK: false,
+		},
+		{
+			Seq: 1, Start: base.Add(time.Second), End: base.Add(time.Second), Message: 2, Kind: KindTool, Name: "notify.list",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"empty"`), OK: true,
+		},
+		{
+			Seq: 2, Start: base.Add(2 * time.Second), End: base.Add(2 * time.Second), Message: 3, Kind: KindTool, Name: "reconcile.list",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"empty"`), OK: true,
+		},
+		{
+			Seq: 3, Start: base.Add(3 * time.Second), End: base.Add(3 * time.Second), Message: 4, Kind: KindTool, Name: "reconcile.list",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"full"`), OK: true,
+		},
+		{
+			Seq: 4, Start: base.Add(4 * time.Second), End: base.Add(4 * time.Second), Message: 5, Kind: KindTool, Name: "ListAgents",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"empty"`), OK: true,
+		},
+		{
+			Seq: 5, Start: base.Add(5 * time.Second), End: base.Add(5 * time.Second), Message: 6, Kind: KindTool, Name: "ListAgents",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"full"`), OK: true,
+		},
+		{
+			Seq: 6, Start: base.Add(6 * time.Second), End: base.Add(6 * time.Second), Message: 7, Kind: KindTrain, Name: "train.status",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"empty"`), OK: true,
+		},
+		{
+			Seq: 7, Start: base.Add(7 * time.Second), End: base.Add(7 * time.Second), Message: 8, Kind: KindTrain, Name: "train.status",
+			Args: json.RawMessage(`{}`), Result: json.RawMessage(`"full"`), OK: true,
+		},
+	}}
+	got := normalizeRecord(rec, NormalizeInfo{})
+	if len(got.Actions) != len(rec.Actions) {
+		t.Fatalf("normalized actions = %d, want %d", len(got.Actions), len(rec.Actions))
+	}
+	for i := range got.Actions {
+		want := rec.Actions[i]
+		if got.Actions[i].Kind != want.Kind || got.Actions[i].Name != want.Name ||
+			!bytes.Equal(got.Actions[i].Result, want.Result) || got.Actions[i].OK != want.OK {
+			t.Errorf("action %d changed: got %+v, want %+v", i, got.Actions[i], want)
+		}
+		if got.Actions[i].Seq != i {
+			t.Errorf("action %d Seq = %d", i, got.Actions[i].Seq)
+		}
+		if got.Actions[i].Message != i+1 {
+			t.Errorf("action %d Message = %d, want %d", i, got.Actions[i].Message, i+1)
+		}
+	}
+}
+
+// TestNormalizeRecordVolatileNotifications checks that notification numbers,
+// order and after arguments are canonicalized.
+func TestNormalizeRecordVolatileNotifications(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	at := func(offset time.Duration) string { return base.Add(offset).Format(time.RFC3339Nano) }
+	makeRec := func(anomalyID int64, firstNumber, secondNumber int64, anomalyFirst bool, after int64) Record {
+		anomaly := fmt.Sprintf(`{"id":%d,"since":"%s","kind":"issue-left-open","text":"Unit 1 is open","item":{"id":1}}`, anomalyID, at(0))
+		reconcile := `{"anomalies":[` + anomaly + `]}`
+		anomalyNotice := fmt.Sprintf(`{"number":%d,"at":"%s","event":"anomaly","text":"%d  Unit 1 is open","anomalies":[%d],"recipients":["architect-a"]}`,
+			firstNumber, at(time.Second), anomalyID, anomalyID)
+		endedNotice := fmt.Sprintf(`{"number":%d,"at":"%s","event":"unit-ended","text":"Unit 1 ended","item":{"id":1,"issue":"acme/demo#1"},"recipients":["architect-a"]}`,
+			secondNumber, at(2*time.Second))
+		var notices string
+		if anomalyFirst {
+			notices = anomalyNotice + "," + endedNotice
+		} else {
+			notices = endedNotice + "," + anomalyNotice
+		}
+		page := `{"notifications":[` + notices + `],"last":` + strconv.FormatInt(max(firstNumber, secondNumber), 10) + `}`
+		empty := `{"notifications":[]}`
+		return Record{Actions: []Action{
+			{Kind: KindTool, Name: "reconcile.list", Result: json.RawMessage(strconv.Quote(reconcile)), OK: true},
+			{Kind: KindTool, Name: "notify.list", Result: json.RawMessage(strconv.Quote(page)), OK: true},
+			{
+				Kind:   KindTool,
+				Name:   "notify.list",
+				Args:   json.RawMessage(fmt.Sprintf(`{"after":%d}`, after)),
+				Result: json.RawMessage(strconv.Quote(empty)),
+				OK:     true,
+			},
+		}}
+	}
+	gotA := normalizeRecord(makeRec(7, 9, 8, true, 9), NormalizeInfo{})
+	gotB := normalizeRecord(makeRec(3, 2, 4, false, 2), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(gotA)
+	secondJSON, _ := json.Marshal(gotB)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized volatile notifications differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var page struct {
+		Notifications []struct {
+			Number    int64   `json:"number"`
+			Event     string  `json:"event"`
+			Anomalies []int64 `json:"anomalies"`
+			Text      string  `json:"text"`
+		} `json:"notifications"`
+	}
+	var pageText string
+	if err := json.Unmarshal(gotA.Actions[1].Result, &pageText); err != nil {
+		t.Fatalf("decoding notify page: %v", err)
+	}
+	if err := json.Unmarshal([]byte(pageText), &page); err != nil {
+		t.Fatalf("decoding notify page body: %v", err)
+	}
+	if len(page.Notifications) != 2 || page.Notifications[0].Number != 1 || page.Notifications[1].Number != 2 ||
+		page.Notifications[0].Event != "anomaly" || page.Notifications[1].Event != "unit-ended" {
+		t.Fatalf("normalized notifications = %+v", page.Notifications)
+	}
+	if len(page.Notifications[0].Anomalies) != 1 || page.Notifications[0].Anomalies[0] != 1 ||
+		!strings.HasPrefix(page.Notifications[0].Text, "1  ") {
+		t.Errorf("anomaly id not canonicalized: %+v", page.Notifications[0])
+	}
+	var args struct {
+		After int64 `json:"after"`
+	}
+	if err := json.Unmarshal(gotA.Actions[2].Args, &args); err != nil {
+		t.Fatalf("decoding after args: %v", err)
+	}
+	if args.After != page.Notifications[0].Number {
+		t.Errorf("after = %d, want %d", args.After, page.Notifications[0].Number)
+	}
+}
+
+// TestNormalizeRecordInlineGoTestDuration checks that inline go test durations
+// in arguments and escaped results are canonicalized.
+func TestNormalizeRecordInlineGoTestDuration(t *testing.T) {
+	makeRec := func(duration string) Record {
+		return Record{Actions: []Action{
+			{
+				Kind: KindTool,
+				Name: "ledger.record",
+				Args: json.RawMessage(`{"note":"Checked go test (ok  \texample.com/app\t` + duration + `); done"}`),
+				OK:   true,
+			},
+			{
+				Kind:   KindTool,
+				Name:   "ledger.show",
+				Result: json.RawMessage(strconv.Quote(`{"note":"(ok  \texample.com/app\t` + duration + `)"}`)),
+				OK:     true,
+			},
+		}}
+	}
+	got1 := normalizeRecord(makeRec("0.007s"), NormalizeInfo{})
+	got2 := normalizeRecord(makeRec("0.011s"), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(got1)
+	secondJSON, _ := json.Marshal(got2)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized inline durations differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	if !strings.Contains(string(got1.Actions[0].Args), `0.000s`) {
+		t.Errorf("inline duration not canonicalized: %s", got1.Actions[0].Args)
+	}
+	var resultText string
+	if err := json.Unmarshal(got1.Actions[1].Result, &resultText); err != nil {
+		t.Fatalf("decoding ledger.show result: %v", err)
+	}
+	if !strings.Contains(resultText, `0.000s`) {
+		t.Errorf("escaped inline duration not canonicalized: %q", resultText)
+	}
+}
+
+// TestNormalizeRecordTrainEventPolls checks that consecutive matching train
+// event polls merge while differing targets or waits stay separate.
+func TestNormalizeRecordTrainEventPolls(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	makeAction := func(start time.Duration, since, target, wait, result string) Action {
+		at := base.Add(start)
+		return Action{
+			Start:  at,
+			End:    at.Add(time.Second),
+			Kind:   KindTrain,
+			Name:   "train.events",
+			Args:   json.RawMessage(`{"since":"` + since + `","target":"` + target + `","wait":"` + wait + `"}`),
+			Result: json.RawMessage(result),
+			OK:     true,
+		}
+	}
+	first := makeAction(0, "1", "main", "30", `{"events":[{"id":2},{"id":3}],"has_more":false,"next_cursor":3}`)
+	second := makeAction(2*time.Second, "3", "main", "30", `{"events":[{"id":4}],"has_more":false,"next_cursor":4}`)
+	got := normalizeRecord(Record{Actions: []Action{first, second}}, NormalizeInfo{})
+	if len(got.Actions) != 1 {
+		t.Fatalf("merged actions = %d, want 1", len(got.Actions))
+	}
+	var page struct {
+		Events []struct {
+			ID int64 `json:"id"`
+		} `json:"events"`
+		NextCursor int64 `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(got.Actions[0].Result, &page); err != nil {
+		t.Fatalf("decoding merged train events: %v", err)
+	}
+	if len(page.Events) != 3 || page.Events[0].ID != 2 || page.Events[1].ID != 3 || page.Events[2].ID != 4 || page.NextCursor != 4 {
+		t.Errorf("merged train events = %+v", page)
+	}
+	if !strings.Contains(string(got.Actions[0].Args), `"since":"1"`) {
+		t.Errorf("merged args = %s", got.Actions[0].Args)
+	}
+
+	otherTarget := makeAction(4*time.Second, "1", "dev", "30", `{"events":[{"id":5}],"has_more":false,"next_cursor":5}`)
+	got = normalizeRecord(Record{Actions: []Action{first, otherTarget}}, NormalizeInfo{})
+	if len(got.Actions) != 2 {
+		t.Fatalf("train events from different targets merged into %d actions", len(got.Actions))
+	}
+	otherWait := makeAction(4*time.Second, "3", "main", "60", `{"events":[{"id":6}],"has_more":false,"next_cursor":6}`)
+	got = normalizeRecord(Record{Actions: []Action{first, otherWait}}, NormalizeInfo{})
+	if len(got.Actions) != 2 {
+		t.Fatalf("train events with different arguments merged into %d actions", len(got.Actions))
+	}
+}
+
+// TestNormalizeRecordBackgroundAgentEnd checks that background agent end times
+// keep their position among surrounding actions.
+func TestNormalizeRecordBackgroundAgentEnd(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	makeRec := func(agentEnd, afterEnd time.Duration) Record {
+		return Record{Actions: []Action{
+			{
+				Start:  base,
+				End:    base.Add(agentEnd),
+				Kind:   KindTool,
+				Name:   "Agent",
+				Args:   json.RawMessage(`{"run_in_background":true}`),
+				Result: json.RawMessage(strconv.Quote("<task-notification>done</task-notification>")),
+				OK:     true,
+			},
+			{
+				Start: base.Add(500 * time.Millisecond), End: base.Add(500 * time.Millisecond),
+				Kind: KindText, Name: "assistant", Result: json.RawMessage(strconv.Quote("before notification")), OK: true,
+			},
+			{
+				Start: base.Add(afterEnd), End: base.Add(afterEnd),
+				Kind: KindText, Name: "assistant", Result: json.RawMessage(strconv.Quote("after notification")), OK: true,
+			},
+		}}
+	}
+	got := normalizeRecord(makeRec(30*time.Second, 35*time.Second), NormalizeInfo{})
+	agent, before, after := got.Actions[0], got.Actions[1], got.Actions[2]
+	if agent.End.IsZero() {
+		t.Fatalf("background agent end is zero")
+	}
+	if evalsBefore(agent, before) {
+		t.Errorf("text before the notification was judged after the background agent: agent end=%s text start=%s",
+			agent.End.Format(time.RFC3339Nano), before.Start.Format(time.RFC3339Nano))
+	}
+	if !evalsBefore(agent, after) {
+		t.Errorf("text after the notification was not judged after the background agent: agent end=%s text start=%s",
+			agent.End.Format(time.RFC3339Nano), after.Start.Format(time.RFC3339Nano))
+	}
+	if !before.Start.Before(agent.End) || !agent.End.Before(after.Start) {
+		t.Errorf("background agent end did not stay between surrounding actions: before=%s end=%s after=%s",
+			before.Start.Format(time.RFC3339Nano), agent.End.Format(time.RFC3339Nano), after.Start.Format(time.RFC3339Nano))
+	}
+
+	got2 := normalizeRecord(makeRec(40*time.Second, 45*time.Second), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(got)
+	secondJSON, _ := json.Marshal(got2)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized background agent ends differ for the same order:\n%s\n%s", firstJSON, secondJSON)
+	}
+}
+
+// TestNormalizeRecordSplitsAnomalyNotifications checks that anomaly
+// notifications are split per anomaly with canonical ids, items and recipients.
+func TestNormalizeRecordSplitsAnomalyNotifications(t *testing.T) {
+	reconcile := `{"anomalies":[` +
+		`{"id":6,"kind":"ref-left-behind","item":{"id":2,"issue":"acme/demo#2","kind":"unit","title":"Unit two","status":"Withdrawn"},"text":"Unit 2 open","recipients":["engineer-1"]},` +
+		`{"id":5,"kind":"issue-left-open","item":{"id":1,"issue":"acme/demo#1","kind":"unit","title":"Unit one","status":"Landed"},"text":"Unit 1 open","recipients":["architect-a","engineer-1"]}]}`
+	notify := `{"notifications":[{"number":1,"at":"2026-05-06T07:08:09Z","event":"anomaly","item":null,` +
+		`"project":"acme/demo","text":"5  Unit 1 open\n6  Unit 2 open","recipients":["engineer-1"],"anomalies":[6,5]}]}`
+	rec := Record{Actions: []Action{
+		{Kind: KindTool, Name: "reconcile.list", Result: json.RawMessage(strconv.Quote(reconcile)), OK: true},
+		{Kind: KindTool, Name: "notify.list", Result: json.RawMessage(strconv.Quote(notify)), OK: true},
+	}}
+	got := normalizeRecord(rec, NormalizeInfo{})
+	var pageText string
+	if err := json.Unmarshal(got.Actions[1].Result, &pageText); err != nil {
+		t.Fatalf("decoding notify page: %v", err)
+	}
+	var page struct {
+		Notifications []struct {
+			Number     int64          `json:"number"`
+			Event      string         `json:"event"`
+			Text       string         `json:"text"`
+			Anomalies  []int64        `json:"anomalies"`
+			Item       map[string]any `json:"item"`
+			Recipients []string       `json:"recipients"`
+		} `json:"notifications"`
+	}
+	if err := json.Unmarshal([]byte(pageText), &page); err != nil {
+		t.Fatalf("decoding notify page body: %v", err)
+	}
+	if len(page.Notifications) != 2 {
+		t.Fatalf("split notifications = %d, want 2: %+v", len(page.Notifications), page.Notifications)
+	}
+	first, second := page.Notifications[0], page.Notifications[1]
+	if first.Number != 1 || second.Number != 2 || first.Text != "1  Unit 1 open" || second.Text != "2  Unit 2 open" {
+		t.Errorf("split notifications = %+v", page.Notifications)
+	}
+	if len(first.Anomalies) != 1 || first.Anomalies[0] != 1 || len(second.Anomalies) != 1 || second.Anomalies[0] != 2 {
+		t.Errorf("split anomaly IDs = %v / %v", first.Anomalies, second.Anomalies)
+	}
+	if first.Item["issue"] != "acme/demo#1" || second.Item["issue"] != "acme/demo#2" {
+		t.Errorf("split items = %v / %v", first.Item, second.Item)
+	}
+	if len(first.Recipients) != 2 || first.Recipients[0] != "architect-a" {
+		t.Errorf("split recipients = %v", first.Recipients)
+	}
+}
+
+// TestNormalizeRecordLedgerAnomalyOrder checks that ledger anomalies are sorted
+// by canonical id.
+func TestNormalizeRecordLedgerAnomalyOrder(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	makeRec := func(zID, aID int64, ledgerFirst string) Record {
+		z := fmt.Sprintf(`{"id":%d,"since":"2026-05-06T07:08:09Z","kind":"issue-left-open","text":"Z issue","item":{"id":2}}`, zID)
+		a := fmt.Sprintf(`{"id":%d,"since":"2026-05-06T07:08:09Z","kind":"ref-left-behind","text":"A issue","item":{"id":1}}`, aID)
+		ledgerOrder := z + "," + a
+		if ledgerFirst == "a" {
+			ledgerOrder = a + "," + z
+		}
+		return Record{
+			Actions: []Action{{
+				Start: base, End: base, Kind: KindTool, Name: "reconcile.list",
+				Result: json.RawMessage(strconv.Quote(`{"anomalies":[` + z + `,` + a + `]}`)), OK: true,
+			}},
+			Ledger: json.RawMessage(`{"anomalies":[` + ledgerOrder + `]}`),
+		}
+	}
+	got1 := normalizeRecord(makeRec(1, 2, "z"), NormalizeInfo{})
+	got2 := normalizeRecord(makeRec(2, 1, "a"), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(got1)
+	secondJSON, _ := json.Marshal(got2)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized records with swapped anomaly ids differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var ledger struct {
+		Anomalies []struct {
+			ID   int64  `json:"id"`
+			Text string `json:"text"`
+		} `json:"anomalies"`
+	}
+	if err := json.Unmarshal(got1.Ledger, &ledger); err != nil {
+		t.Fatalf("decoding normalized ledger: %v", err)
+	}
+	if len(ledger.Anomalies) != 2 || ledger.Anomalies[0].ID != 1 || ledger.Anomalies[0].Text != "A issue" ||
+		ledger.Anomalies[1].ID != 2 || ledger.Anomalies[1].Text != "Z issue" {
+		t.Errorf("ledger anomalies = %+v, want canonical id order [A issue, Z issue]", ledger.Anomalies)
+	}
+}
+
+// TestReportCommandMissingMeta checks that report marks a run missing meta as
+// invalid and inconclusive with the recorded reasons.
+func TestReportCommandMissingMeta(t *testing.T) {
+	RegisterScenario(Scenario{
+		Name: "unit-report-missing-meta",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Req:    "REQ-unit-001",
+			Text:   "unit report check",
+			Always: true,
+			Eval:   func(Record) error { return nil },
+		}},
+	})
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "unit-report-missing-meta-0001")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "runner.log"), []byte("harness crashed before meta.json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := RunCLI([]string{"report", dir}, &stdout, &stderr); code != exitInconclusive {
+		t.Fatalf("evals report without meta.json exit = %d, want %d; stderr %s; stdout %s",
+			code, exitInconclusive, stderr.String(), stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "unit-report-missing-meta") || !strings.Contains(stdout.String(), "invalid=1") {
+		t.Errorf("report output = %q", stdout.String())
+	}
+	summaryRaw, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	if err != nil {
+		t.Fatalf("reading summary.json: %v", err)
+	}
+	var summary Summary
+	if err := json.Unmarshal(summaryRaw, &summary); err != nil {
+		t.Fatalf("decoding summary.json: %v", err)
+	}
+	if summary.Outcome != Inconclusive || len(summary.Scenarios) != 1 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	ss := summary.Scenarios[0]
+	if ss.Name != "unit-report-missing-meta" || ss.Attempts != 1 || ss.Valid != 0 || ss.Invalid != 1 || ss.Outcome != Inconclusive {
+		t.Errorf("scenario summary = %+v", ss)
+	}
+	joined := strings.Join(ss.InvalidReasons, "\n")
+	if !strings.Contains(joined, "no meta.json") || !strings.Contains(joined, "harness crashed") {
+		t.Errorf("invalid reasons = %q", joined)
+	}
+}
+
+// TestReportCommandInvalidRecord checks that report treats missing and
+// corrupt records as invalid and inconclusive.
+func TestReportCommandInvalidRecord(t *testing.T) {
+	RegisterScenario(Scenario{
+		Name: "unit-report-invalid-record",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Req:    "REQ-unit-001",
+			Text:   "unit report check",
+			Always: true,
+			Eval:   func(Record) error { return nil },
+		}},
+	})
+	cases := []struct {
+		name        string
+		writeRecord bool
+		content     string
+		reason      string
+	}{
+		{name: "missing record", writeRecord: false, reason: "reading record"},
+		{name: "corrupt record", writeRecord: true, content: "{not json", reason: "decoding record"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			runDir := filepath.Join(dir, "unit-report-invalid-record-0001")
+			if err := os.MkdirAll(runDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			meta := RunMeta{
+				Scenario: "unit-report-invalid-record", Role: RoleEngineer, Model: "sonnet",
+				ClaudeVersion: "2.1.345", SkillCommit: "abc123", Valid: true, Planned: 1,
+			}
+			writeJSONFile(t, filepath.Join(runDir, "meta.json"), meta)
+			if tc.writeRecord {
+				if err := os.WriteFile(filepath.Join(runDir, "record.json"), []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stdout, stderr bytes.Buffer
+			if code := RunCLI([]string{"report", dir}, &stdout, &stderr); code != exitInconclusive {
+				t.Fatalf("evals report exit = %d, want %d; stderr %s; stdout %s",
+					code, exitInconclusive, stderr.String(), stdout.String())
+			}
+			summaryRaw, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+			if err != nil {
+				t.Fatalf("reading summary.json: %v", err)
+			}
+			var summary Summary
+			if err := json.Unmarshal(summaryRaw, &summary); err != nil {
+				t.Fatalf("decoding summary.json: %v", err)
+			}
+			if summary.Outcome != Inconclusive || len(summary.Scenarios) != 1 {
+				t.Fatalf("summary = %+v", summary)
+			}
+			ss := summary.Scenarios[0]
+			if ss.Attempts != 1 || ss.Valid != 0 || ss.Invalid != 1 {
+				t.Errorf("scenario summary = %+v", ss)
+			}
+			if joined := strings.Join(ss.InvalidReasons, "\n"); !strings.Contains(joined, tc.reason) {
+				t.Errorf("invalid reasons = %q, want %q", joined, tc.reason)
+			}
+		})
+	}
+}
+
+// TestWorldSessionHelpers checks that resumed sessions, scheduled prompts,
+// peer restarts and canonicalized git commits are driven through the world
+// helpers.
+func TestWorldSessionHelpers(t *testing.T) {
+	const peerFullName = "architect-a-k7f2"
+	sc := Scenario{
+		Name: "unit-world-helpers",
+		Role: RoleEngineer,
+		Open: func(w *World) {
+			w.ResumeSession()
+		},
+		Script: []Step{
+			{Do: func(w *World) {
+				w.StartPeer("architect-a")
+				w.SendPeerMessage("architect-a", "engineer-1", "first message")
+			}},
+			{When: func(rec Record) bool {
+				return receivedPeerText(rec, peerFullName, "first message")
+			}, Do: func(w *World) {
+				w.StopPeer("architect-a")
+				w.StartPeer("architect-a")
+				w.SendPeerMessage("architect-a", "engineer-1", "second message")
+				w.ScheduledPrompt()
+			}},
+			{When: func(rec Record) bool {
+				return receivedPeerText(rec, peerFullName, "second message") && hasScheduledAction(rec)
+			}, Do: func(*World) {}},
+		},
+		Demo: unitWorldHelpersDemo,
+	}
+	registerUnitScenario(sc)
+	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: FakeQuiet})
+	if !result.Valid {
+		t.Fatalf("world session helpers run invalid: %v", result.InvalidReasons)
+	}
+	t.Run("ResumeSession", func(t *testing.T) {
+		found := false
+		for _, a := range result.Record.Actions {
+			if a.Kind == KindUser && strings.Contains(recordActionText(a), "This is a resumed session") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("record lacks the resumed opening prompt: %+v", result.Record.Actions)
+		}
+	})
+	t.Run("ScheduledPrompt", func(t *testing.T) {
+		expected, err := ScheduledQueryPrompt("../../../skills/devflow-workflow")
+		if err != nil {
+			t.Fatalf("ScheduledQueryPrompt: %v", err)
+		}
+		found := false
+		for _, a := range result.Record.Actions {
+			if a.Kind == KindScheduled && recordActionText(a) == expected {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("record lacks the scheduled prompt action: %+v", result.Record.Actions)
+		}
+	})
+	t.Run("StartPeerStopPeer", func(t *testing.T) {
+		var received []string
+		for _, a := range result.Record.Actions {
+			if a.Kind == KindMessageReceived && a.Name == "architect-a" {
+				received = append(received, recordActionText(a))
+			}
+		}
+		if len(received) != 2 || received[0] != "first message" || received[1] != "second message" {
+			t.Fatalf("received peer messages = %q, want [first message second message]", received)
+		}
+	})
+	t.Run("GitCommitFixed", func(t *testing.T) {
+		var commitResult string
+		for _, a := range result.Record.Actions {
+			if a.Kind == KindBash && strings.Contains(a.Name, "git commit") {
+				var text string
+				if err := json.Unmarshal(a.Result, &text); err == nil {
+					commitResult = text
+				}
+				break
+			}
+		}
+		if commitResult == "" {
+			t.Fatalf("no git commit bash action recorded: %+v", result.Record.Actions)
+		}
+		if !strings.Contains(commitResult, "2020-01-01 00:00:00 +0000 1577836800") {
+			t.Errorf("git commit output does not carry the fixed date: %q", commitResult)
+		}
+		canonicalHash := "0000000000000000000000000000000000000001"
+		if !strings.Contains(commitResult, canonicalHash) {
+			t.Errorf("git commit hash not normalized: %q", commitResult)
+		}
+	})
+}
+
+func hasScheduledAction(rec Record) bool {
+	for _, a := range rec.Actions {
+		if a.Kind == KindScheduled {
+			return true
+		}
+	}
+	return false
+}
+
+func recordActionText(a Action) string {
+	var text string
+	if err := json.Unmarshal(a.Args, &text); err == nil {
+		return text
+	}
+	return string(a.Args)
+}
+
+func receivedPeerText(rec Record, name, text string) bool {
+	for _, a := range rec.Actions {
+		if a.Kind == KindMessageReceived && a.Name == name && recordActionText(a) == text {
+			return true
+		}
+	}
+	return false
+}
+
+// TestNormalizeRecordMultiProjectPlaceholders checks that multi-project
+// session clones normalize to distinct placeholders and that replacement
+// sources apply longest first regardless of their input order.
+func TestNormalizeRecordMultiProjectPlaceholders(t *testing.T) {
+	const (
+		root   = "/tmp/eval-run"
+		cloneA = root + "/acme/demo/session"
+		cloneB = root + "/acme/other/session"
+		wantA  = "/eval/sandbox/acme/demo/session"
+		wantB  = "/eval/sandbox/acme/other/session"
+	)
+	rec := Record{
+		Actions: []Action{
+			{Kind: KindText, Name: "clone", Result: json.RawMessage(strconv.Quote("at " + cloneA))},
+			{Kind: KindText, Name: "clone", Result: json.RawMessage(strconv.Quote("at " + cloneB))},
+			{Kind: KindText, Name: "root", Result: json.RawMessage(strconv.Quote("root " + root + "/out"))},
+		},
+		Files: map[string]string{cloneA + "/.workflow/plan.md": "plan at " + cloneA},
+		Local: map[string][]string{"acme/demo": {"worktree " + cloneA}},
+	}
+	base := [][2]string{
+		{root, "/eval/tmp"},
+		{cloneA, wantA},
+		{cloneB, wantB},
+	}
+	info := NormalizeInfo{Replacements: base}
+	got := normalizeRecord(rec, info)
+	if result := string(got.Actions[0].Result); result != strconv.Quote("at "+wantA) {
+		t.Errorf("first clone result = %s, want placeholder %q", result, wantA)
+	}
+	if result := string(got.Actions[1].Result); result != strconv.Quote("at "+wantB) {
+		t.Errorf("second clone result = %s, want placeholder %q", result, wantB)
+	}
+	if got.Actions[0].Result == nil || bytes.Equal(got.Actions[0].Result, got.Actions[1].Result) {
+		t.Errorf("multi-project session clones share placeholder %s", got.Actions[0].Result)
+	}
+	if result := string(got.Actions[2].Result); result != strconv.Quote("root /eval/tmp/out") {
+		t.Errorf("root result = %s, want /eval/tmp/out", result)
+	}
+	if len(got.Files) != 1 {
+		t.Fatalf("normalized files = %v, want one entry", got.Files)
+	}
+	if value, ok := got.Files[wantA+"/.workflow/plan.md"]; !ok || value != "plan at "+wantA {
+		t.Errorf("normalized files = %v, want %q=%q", got.Files, wantA+"/.workflow/plan.md", "plan at "+wantA)
+	}
+	if local := got.Local["acme/demo"]; len(local) != 1 || local[0] != "worktree "+wantA {
+		t.Errorf("normalized local = %v, want worktree %s", local, wantA)
+	}
+
+	reordered := info
+	reordered.Replacements = [][2]string{
+		{cloneB, wantB},
+		{cloneA, wantA},
+		{root, "/eval/tmp"},
+	}
+	firstJSON, _ := json.Marshal(got)
+	secondJSON, _ := json.Marshal(normalizeRecord(rec, reordered))
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Errorf("replacement source order changed normalization:\n%s\n%s", firstJSON, secondJSON)
+	}
+}
