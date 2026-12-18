@@ -75,6 +75,7 @@ block-beta
 | 落地不能依赖某个会话在场 | 服务观察目标分支，登记过的合并段末端进入目标分支就登记落地（[ADR-landing-from-target](../adr/adr-landing-from-target.md)） | [ledger](modules/design-ledger.md)、[external](modules/design-external.md) |
 | 服务随时可能停止，通知不能丢 | 变化先写进数据库，处理位置与处理结果在同一个事务里提交 | 数据流、数据一致性与事务边界 |
 | 会话会漏做、做错或停住 | 定时把外部情况、账和规则文件相互比对，提出异常 | [reconcile](modules/design-reconcile.md) |
+| 单元越做越大，一轮评审审不透，architect 自己不一定察觉 | 规则文件写出规模上限，对账拿账上的计划规模和改动规模比较，超过的提示 owner；只提示不拒绝，再拆还是说明原因由 owner 决定，说明之后不再提示 | [reconcile](modules/design-reconcile.md#规模上限) |
 | 会话停下来等别人或等条件时，账上只看到一段空白 | 会话登记等待记录，服务在条目开工、上车和结束时结束不再成立的，对账核对它是否还成立、开得是否太久 | [ledger](modules/design-ledger.md#等待记录)、[reconcile](modules/design-reconcile.md#等待记录) |
 | 流程改变时不改服务 | 流程的预期写在规则文件里，服务不认识流程 | [skill](modules/design-skill.md)、[reconcile](modules/design-reconcile.md) |
 | 账上看不到会话内部的经过，而遥测的量比账大得多 | 服务接收会话的遥测，存进同一个数据库（[ADR-telemetry-in-service](../adr/adr-telemetry-in-service.md)）；处理函数只放进队列，一个写者分批写入，不挡住记账 | [telemetry](modules/design-telemetry.md) |

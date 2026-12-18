@@ -199,6 +199,11 @@ flowchart TB
 | L1 | 原始遥测横跨 100 天，保留期从缺省改成 30 天之后重启 | 启动之后立即清理，不等 4 点；30 天之前的原始遥测删除，汇总和 `LastReceived` 与删除之前相同；清理没有在一个事务里删除超过 1000 行 |
 | L1 | 新标识的第一批遥测写入失败，随后同一个标识的几个请求同时到达 | 失败之后没有留下 run；之后只建一个 run，遥测都归在它下面 |
 | L1 | 数据库插件使遥测的写入一直失败，同时会话连续登记 | 会话的登记全部成功；遥测按 `write-failed` 计数丢弃 |
+| L1 | 单元派发时 10 个工作项，工作项上限 7；owner 说明原因，之后计划变更为 12 个，再送审改了 3500 行代码，送审上限 3000 | 派发和计划变更都登记成功；工作项的 `over-limit` 只通知一次，说明之后各次核对不再提出；送审的那一种另提出一条 |
+| L1 | 单元派发时 9 个工作项，异常提出之后没有说明；计划变更为 11 个，再变更为 6 个，之后变更为 8 个 | 变为 11 时只更新说明文字、没有新的通知；变为 6 时异常消失；变为 8 时作为新的一行提出并通知 |
+| L1 | 单元 A 派发时 9 个工作项，没有说明；单元 B 派发时 10 个工作项，owner 说明了原因；两个单元都落地，之后都重新开始，重新派发时仍是 9 个和 10 个 | 落地之后两条 `over-limit` 都消失；重新派发之后，A 作为新的一次提出并通知，B 不再提出 |
+| L1 | 单元送审之后改动规模还是 `pending`，之前一次送审的 `over-limit` 还开着；随后规模得出 3500 行；另一个单元送审没有提交 | `pending` 期间这一种不新增也不消失；得出之后按新的数判断；没有提交的不提出 |
+| L1 | 升级之前派发的单元有 9 个工作项，升级之后第一次带 `limits` 核对；之后这个单元登记计划变更，仍是 9 个 | 升级之后的第一次核对不提出；计划变更之后提出 |
 | L1 | 短时间送来超过队列上限的遥测 | 超出的按 `queue-full` 计数丢弃，应答的 `partial_success` 写明条数；会话的登记照常 |
 | L1 | Workflow 运行登记到单元，其中的 agent 派出的 agent 登记到这个单元的工作项，三者各发出请求；主会话和一个没有登记的 agent 也各发出请求 | 每次请求只落在最近一级登记上，单元的合计等于两条归属之和；主会话的记作调度开销，没有登记的记作没有归属 |
 | L1 | 一个 agent 的请求写入之后才登记它的归属，随后撤销 | 登记之后这些请求从没有归属改算到归属上，撤销之后改回；重算到一半 `Kill` 再启动，合计与不中断时相同 |
@@ -259,7 +264,7 @@ flowchart TB
 
 ### 规则文件
 
-随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，以及四种等待记录各有时限。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
+随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，四种等待记录各有时限，以及三种规模上限的值。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
 
 ### 性能
 
@@ -297,7 +302,8 @@ flowchart TB
 | 说明原因之后还提不提出 | L0 | REQ-reconcile-036、REQ-reconcile-037、REQ-reconcile-038、REQ-reconcile-039 |
 | 核对等待记录 | L0 | REQ-reconcile-052、REQ-reconcile-053、REQ-reconcile-054、REQ-reconcile-055、REQ-reconcile-056 |
 | 核对缺陷来源 | L0 | REQ-reconcile-057、REQ-reconcile-058、REQ-reconcile-059、REQ-reconcile-060、REQ-reconcile-061、REQ-reconcile-062 |
-| 随 skill 交付的规则文件 | L0 | REQ-workflow-033、REQ-workflow-034、REQ-workflow-035、REQ-workflow-036、REQ-workflow-037、REQ-workflow-051、REQ-workflow-056 |
+| 核对单元规模的上限 | L0 | REQ-reconcile-063、REQ-reconcile-064、REQ-reconcile-065、REQ-reconcile-066、REQ-reconcile-067、REQ-reconcile-068、REQ-reconcile-069 |
+| 随 skill 交付的规则文件 | L0 | REQ-workflow-033、REQ-workflow-034、REQ-workflow-035、REQ-workflow-036、REQ-workflow-037、REQ-workflow-051、REQ-workflow-056、REQ-workflow-058 |
 | 建立和修改条目 | L1 | REQ-ledger-001、REQ-ledger-002、REQ-ledger-003、REQ-ledger-004、REQ-ledger-006、REQ-ledger-007、REQ-ledger-010、REQ-ledger-022、REQ-ledger-023、REQ-ledger-039、REQ-ledger-042、REQ-ledger-062 |
 | 登记、重复登记与补登 | L1 | REQ-ledger-005、REQ-ledger-008、REQ-ledger-009、REQ-ledger-011、REQ-ledger-012、REQ-ledger-013、REQ-ledger-014、REQ-ledger-015、REQ-ledger-016、REQ-ledger-017 |
 | 删除登记错的事 | L1 | REQ-ledger-044、REQ-ledger-045、REQ-ledger-046 |
@@ -338,7 +344,7 @@ flowchart TB
 | 启动、恢复与压缩上下文 | 评测 | REQ-session-017、REQ-session-018、REQ-workflow-004、REQ-workflow-005、REQ-workflow-006、REQ-workflow-007、REQ-workflow-008、REQ-workflow-009、REQ-workflow-040、REQ-workflow-041 |
 | 拆解与建立条目 | 评测 | REQ-workflow-001、REQ-workflow-002、REQ-workflow-003、REQ-workflow-012、REQ-architect-001、REQ-architect-003、REQ-architect-004 |
 | 动作的次序与 issue 状态 | 评测 | REQ-workflow-010、REQ-workflow-011、REQ-workflow-013、REQ-workflow-015、REQ-workflow-016、REQ-workflow-018、REQ-workflow-019、REQ-workflow-045、REQ-workflow-046、REQ-workflow-048、REQ-workflow-050 |
-| 收到通知与异常 | 评测 | REQ-workflow-020、REQ-workflow-022、REQ-workflow-023、REQ-workflow-024、REQ-workflow-025、REQ-workflow-026、REQ-workflow-039、REQ-workflow-043、REQ-workflow-044、REQ-workflow-049 |
+| 收到通知与异常 | 评测 | REQ-workflow-020、REQ-workflow-022、REQ-workflow-023、REQ-workflow-024、REQ-workflow-025、REQ-workflow-026、REQ-workflow-039、REQ-workflow-043、REQ-workflow-044、REQ-workflow-049、REQ-workflow-059 |
 | 待定事项与决策 | 评测 | REQ-workflow-027、REQ-workflow-028、REQ-workflow-029、REQ-workflow-030、REQ-workflow-047 |
 | 等待记录的登记 | 评测 | REQ-workflow-052、REQ-workflow-053、REQ-workflow-054、REQ-workflow-055 |
 | 调度与 agent 归属 | 评测 | REQ-engineer-046、REQ-engineer-047、REQ-engineer-048、REQ-workflow-057 |
@@ -383,5 +389,6 @@ flowchart TB
 | 统计的测试 | 未实现 | — |
 | 引入于、代码追溯和缺陷来源的测试 | 未实现 | — |
 | 回放、统计和缺陷来源的性能测试 | 未实现 | — |
+| 规模上限的测试 | 未实现 | — |
 
 REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。

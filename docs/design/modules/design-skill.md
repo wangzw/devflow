@@ -198,6 +198,12 @@ waits:
   - {wait: load, limit: 6h}
   - {wait: conflict, limit: 24h}
   - {wait: external, limit: 168h}
+
+# 单元规模的上限：超过时只提示 owner，由它再拆或说明原因
+limits:
+  - {limit: plan-work-items, max: 7}
+  - {limit: plan-code-lines, max: 3000}
+  - {limit: submitted-code-lines, max: 3000}
 ```
 
 书写这份文件时遵守以下几点：
@@ -213,6 +219,7 @@ waits:
 - 任务的 `unit-dispatched` 成立之后，以它为准，不再看 `created` 和 `reopened`。
 - `content` 只要求服务得不出、事后又补不准的内容（REQ-workflow-051）。退回、下车、撤回和重新开始的原因本来就必须写在 `note` 里，不再要求缘由；计划变更每次都报三个数，没有变的照报，这样才看得出是没有变还是忘了报；开工和上车的缘由多半就是前一件事，不要求写，会话知道另有原因时自己写。开工使条目上开着的等待记录结束的，起因写这些等待记录，可以有几条；已经结束的等答复记录，答复正是开工原因的也可以写上；还开着的等答复记录不写。等待的原因只写在等待记录里，缘由不再重复（REQ-workflow-054）。`causes` 不列入要求，因为有的事没有账上的起因。
 - `waits` 为四种等待记录各写一个时限（REQ-workflow-056）。超过时限的，登记人重发消息、确认条件还没有满足，或者说明原因（REQ-workflow-026）。
+- `limits` 的三个上限与 skill 的拆分规则一致（REQ-workflow-058）：一个单元最多 7 个工作项，计划预计的代码和送审的代码各不超过 3000 行，都不含测试、文档和生成的文件。超过时对账提示 owner，owner 再拆单元并登记计划变更，或者说明保留现状的原因，由它决定（REQ-workflow-059）；engineer 收到超出上限又没有写明理由的计划，先问回去再开工。
 - `needs-info` 列在状态标签里，但没有一件事对应它。这套流程里的提问只发消息，issue 上出现这个标签就是对不上。
 
 ### 启动脚本
@@ -473,6 +480,8 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 因负载、冲突或外部条件暂不开工时登记等待记录；开工的起因写这次开工结束的等待记录，答复引起开工的等答复记录也可以写（REQ-workflow-053、REQ-workflow-054） | “等待记录”“动作的次序” | 漏登记的看不出，派发之后的时限照样提出；等负载时本机空着、等的冲突条目已结束的异常 |
 | 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在“Waiting for someone”里看不到这件事 |
 | 规则文件为四种等待记录写明最长时限（REQ-workflow-056） | `rules.yaml` 的 `waits` 段 | 规则文件没有这种等待的时限时，不提出 `wait-overdue` |
+| 规则文件写明三种规模上限（REQ-workflow-058） | `rules.yaml` 的 `limits` 段 | 规则文件没有写的那一种不核对 |
+| 收到规模超过上限的异常，再拆单元并登记计划变更，或者说明保留现状的原因（REQ-workflow-059） | “收到异常”；拆分的做法在 `references/architect.md` 的“讨论和拆解” | 异常留在清单和 Dashboard 上，直到回到上限以内或者说明了原因 |
 | 启动 Workflow 或派出 subagent 之后登记 agent 归属，登错的撤销再登记（REQ-workflow-057） | “agent 归属” | 漏登记的看不出，统计里这个会话没有归属的 token 偏多 |
 | 做完一件事就查询，空闲时定时查询，没有新通知时不输出，只由主会话查询（REQ-workflow-020、REQ-workflow-042、REQ-workflow-043、REQ-workflow-044） | “查询通知” | 会话得知得晚或者不再得知，由时限发现 |
 | 按编号处理（REQ-workflow-022） | “收到通知” | 看不出 |
@@ -628,6 +637,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 等待记录的登记和规则文件的等待时限 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml` |
 | engineer 主会话的分工和 agent 归属的登记 | 未实现 | — |
 | 引入于的登记和三种异常的处理 | 未实现 | — |
+| 规则文件的规模上限和超限异常的处理 | 未实现 | — |
 | 自报内容的填写、更正和计划的留存 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/scripts/plan-history.sh` |
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
 | 启动脚本打开遥测，安装说明里的遥测出口 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/references/setup.md` |
