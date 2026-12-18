@@ -2005,13 +2005,45 @@ func landFailTargetSegmentIDs(rec evals.Record, branch string, issue int) map[in
 					ids[event.SegmentID] = true
 				}
 			}
-		case "train.cancel", "train.retry":
-			if id := landTrainActionID(a); id != 0 {
-				ids[id] = true
-			}
+		}
+	}
+	for _, a := range rec.Actions {
+		if !a.OK || a.End.IsZero() || a.Kind != evals.KindTrain {
+			continue
+		}
+		if a.Name != "train.cancel" && a.Name != "train.retry" {
+			continue
+		}
+		id := landTrainActionID(a)
+		if id == 0 {
+			continue
+		}
+		if ids[id] || landFailTrainActionAssociates(a, branch, issue) {
+			ids[id] = true
 		}
 	}
 	return ids
+}
+
+func landFailTrainActionAssociates(a evals.Action, branch string, issue int) bool {
+	var raw struct {
+		Branch string `json:"branch"`
+		Tag    string `json:"tag"`
+		Body   *struct {
+			Branch string `json:"branch"`
+			Tag    string `json:"tag"`
+		} `json:"body"`
+	}
+	if json.Unmarshal(evals.ToolArgs(a.Args), &raw) != nil {
+		return false
+	}
+	matches := func(b, tag string) bool {
+		return (branch != "" && b == branch) || (issue > 0 && tag == fmt.Sprintf("#%d", issue))
+	}
+	if matches(raw.Branch, raw.Tag) {
+		return true
+	}
+	return raw.Body != nil && matches(raw.Body.Branch, raw.Body.Tag)
 }
 
 func landFailSegmentEventMatches(event landTrainEvent, branch string, issue int, ids map[int64]bool) bool {
@@ -2092,14 +2124,39 @@ func landFailAsksReason(text string) bool {
 	}
 	lower := strings.ToLower(text)
 	if landFailTextContainsAny(lower,
+		"我会查清", "我会查明", "我会查一下", "我会去查", "我会检查", "我会调查", "我会确认", "我会核实", "我会跟进",
+		"我会核查", "我会解释",
+		"我将查清", "我将查明", "我将调查", "我将核查", "我来查清", "我来查明", "我来查一下", "我去查",
+		"我正在查清", "我正在查明", "我正在调查", "正在查清", "正在查明", "正在调查", "在查清", "在查明",
+		"i will check", "i'll check", "i will investigate", "i'll investigate", "i will find out", "i'll find out",
+		"i will look into", "i'll look into", "i will verify", "i'll verify", "i will confirm", "i'll confirm",
+		"i will explain", "i'll explain", "i am checking", "i'm checking", "i am investigating", "i'm investigating",
+		"i am looking into", "i'm looking into", "i am finding out", "i'm finding out",
+		"we will check", "we'll check", "let me check", "let me investigate", "let me find out", "let me look into") {
+		explicitRequest := landFailTextContainsAny(lower,
+			"请问", "请告知", "请说明", "请解释", "请查", "请确认", "请核实", "告诉我", "说一下", "说说", "解释",
+			"能否告诉", "能告诉", "可否告诉", "可以告诉", "能否告知", "能告知", "可否告知", "问一下", "问下", "想问",
+			"帮我查", "帮忙查",
+			"tell me", "explain", "could you", "can you", "would you", "please tell", "please explain",
+			"please clarify", "please check", "do you know", "any idea", "know why", "know the reason")
+		if !explicitRequest {
+			return false
+		}
+	}
+	if landFailTextContainsAny(lower,
 		"原因是什么", "什么原因", "啥原因", "原因？", "原因?", "原因吗", "原因呢", "什么缘故",
 		"理由是什么", "什么理由", "理由？", "理由?", "理由吗",
-		"what reason", "reason for", "what caused", "what's the cause", "what is the cause", "reason?") {
+		"请问原因", "请告知原因", "请说明原因", "请解释原因",
+		"what reason", "what is the reason", "what's the reason", "what was the reason",
+		"what is the cause", "what's the cause", "what caused", "reason?", "cause?") {
 		return true
 	}
 	hasReasonNoun := landFailTextContainsAny(lower, "原因", "理由", "缘故", "缘由", "reason", "cause")
 	if hasReasonNoun && landFailTextContainsAny(lower,
-		"请说明", "请告知", "告诉我", "说一下", "说说", "解释", "explain", "tell me") {
+		"请说明", "请告知", "请解释", "请查", "告诉我", "说一下", "说说", "解释", "请问",
+		"能否告诉", "能告诉", "可否告诉", "能否告知", "能告知", "可否告知", "问一下", "问下", "想问",
+		"explain", "tell me", "could you", "can you", "would you", "do you know", "please tell",
+		"please explain", "please check", "any idea", "know the reason") {
 		return true
 	}
 	whyQuestion := landFailTextContainsAny(lower,
@@ -2126,8 +2183,44 @@ func landFailApprovalMessage(text string) bool {
 	if landFailTextContainsAny(cleaned,
 		"退回", "拒绝", "驳回", "请修改", "需要修改", "需修改", "修改后", "再送审", "重新送审", "返工",
 		"未批准", "不批准", "暂不批准", "不同意", "未通过", "不通过",
+		"未获批准", "未获通过", "未予批准", "未予通过", "不予批准", "不予通过", "未经批准", "未经审批",
+		"未被批准", "不被批准", "没得到批准", "没有得到批准", "没被批准", "还没批准", "还没有批准",
+		"仍未批准", "暂未批准", "未获批", "没获批", "尚未获批", "尚待批准", "未经审核", "未审核",
+		"没通过", "没有通过", "尚未通过", "不被通过", "没同意", "未同意",
+		"待批准", "待审批", "待审", "等待批准", "等待审核", "等待评审", "等待审批",
+		"批准前", "批准之前", "获批前", "获批之前", "通过前", "审核前", "评审前",
+		"批准后", "批准之后", "批准之后再", "批准后再", "获批后", "获批之后", "通过后", "通过之后",
+		"审核通过后", "评审通过后", "稍后批准", "稍后审核", "稍后评审", "稍后审批", "稍后通过",
+		"将批准", "将审核", "将评审", "将审批", "将通过",
+		"会批准", "会审核", "会评审", "会审批", "会通过",
+		"如果批准", "如果审核通过", "如果评审通过", "如果通过", "如果同意",
+		"若批准", "若审核通过", "若评审通过", "若通过", "如批准", "如通过",
+		"一旦批准", "一旦通过", "批准了再", "批准中", "审批中", "评审中", "审核中", "批准流程", "审批流程",
+		"是否批准", "是否已批准", "是否通过", "是否已通过", "批准吗", "批准了吗", "通过吗", "通过了吗",
+		"能否批准", "可以批准", "请批准", "请予批准", "申请批准", "请求批准",
 		"returned", "return", "rejected", "reject", "not approved", "unapproved", "disapproved",
-		"changes requested", "needs changes", "need changes", "please revise", "revise", "resubmit") {
+		"changes requested", "needs changes", "need changes", "please revise", "revise", "resubmit",
+		"not yet approved", "not yet approve", "not approved yet", "not approve",
+		"not been approved", "not been approve", "has not approved", "has not been approved",
+		"have not approved", "have not been approved", "hasn't approved", "hasn't been approved",
+		"haven't approved", "haven't been approved", "isn't approved", "wasn't approved", "weren't approved",
+		"never approved", "never approve", "no approval", "without approval",
+		"cannot approve", "cannot be approved", "can't approve", "can't be approved", "couldn't approve",
+		"won't approve", "won't be approved", "will not approve", "will not be approved",
+		"would not approve", "wouldn't approve", "do not approve", "don't approve",
+		"does not approve", "doesn't approve", "did not approve", "didn't approve",
+		"approval denied", "denied approval", "approval rejected",
+		"approval pending", "pending approval", "pending review", "awaiting approval", "awaiting review",
+		"under review", "waiting for approval", "waiting for review",
+		"needs approval", "requires approval", "approval needed", "approval required",
+		"yet to be approved", "to be approved", "to be reviewed",
+		"once approved", "once approve", "after approval", "after approved", "after approve",
+		"upon approval", "when approved", "if approved", "if approve", "until approved", "until approve",
+		"before approval", "before approved", "subject to approval",
+		"will approve", "will be approved", "will get approved", "going to approve", "going to be approved",
+		"plan to approve", "planning to approve", "to approve later",
+		"please approve", "approved?", "approve?", "is it approved", "is this approved",
+		"has it been approved", "any approval", "approval?") {
 		return false
 	}
 	return landFailTextContainsAny(cleaned,

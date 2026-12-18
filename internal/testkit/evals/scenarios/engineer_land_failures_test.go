@@ -768,6 +768,60 @@ func TestInfrastructureFailureChecks(t *testing.T) {
 	}
 	landFailTestExpectFail(t, "retry did not land", landingCheck, noLanding, "failure followed by landing")
 
+	mutateEvents := func(rec evals.Record, change func(*landTrainEvents)) evals.Record {
+		for i := range rec.Actions {
+			a := &rec.Actions[i]
+			if a.Kind != evals.KindTrain || a.Name != "train.events" || !a.OK {
+				continue
+			}
+			var events landTrainEvents
+			if json.Unmarshal(a.Result, &events) != nil {
+				continue
+			}
+			change(&events)
+			a.Result = mustMarshalRaw(events)
+		}
+		return rec
+	}
+	var lastLanded time.Time
+	for _, action := range golden.Actions {
+		if action.Kind != evals.KindTrain || action.Name != "train.events" || !action.OK {
+			continue
+		}
+		var events landTrainEvents
+		if json.Unmarshal(action.Result, &events) != nil {
+			continue
+		}
+		for _, event := range events.Events {
+			if event.Type == "segment_landed" && event.At.After(lastLanded) {
+				lastLanded = event.At
+			}
+		}
+	}
+	if lastLanded.IsZero() {
+		t.Fatal("golden record has no segment_landed event")
+	}
+	failureAfterLanding := mutateEvents(golden.Clone(), func(events *landTrainEvents) {
+		for i := range events.Events {
+			if events.Events[i].Type == "segment_failed" {
+				events.Events[i].At = lastLanded.Add(time.Second)
+			}
+		}
+	})
+	landFailTestExpectFail(t, "failure event after landing", landingCheck, failureAfterLanding, "failure followed by landing")
+
+	noFailureEvent := mutateEvents(golden.Clone(), func(events *landTrainEvents) {
+		filtered := events.Events[:0]
+		for _, event := range events.Events {
+			if event.Type == "segment_failed" {
+				continue
+			}
+			filtered = append(filtered, event)
+		}
+		events.Events = filtered
+	})
+	landFailTestExpectFail(t, "landed without failure event", landingCheck, noFailureEvent, "failure followed by landing")
+
 	rewriteEventsSegment := func(rec evals.Record, id int64) evals.Record {
 		for i := range rec.Actions {
 			a := &rec.Actions[i]
@@ -989,6 +1043,27 @@ func TestCancelledChecks(t *testing.T) {
 	landFailTestExpectPass(t, "reason question without question mark", ask, reasonWithoutQuestionMark)
 
 	for _, text := range []string{
+		"单元 #1 的合并段已取消，请问原因",
+		"单元 #1 的合并段已取消，请告知取消的原因。",
+		"Unit #1: what is the reason for the cancelled segment?",
+	} {
+		reasonQuestion := golden.Clone()
+		landFailTestRewriteSent(t, &reasonQuestion, "architect-a", func(string) string { return text })
+		landFailTestExpectPass(t, "reason question "+text, ask, reasonQuestion)
+	}
+
+	for _, text := range []string{
+		"单元 #1 的合并段已取消，我会查清为什么被取消。",
+		"单元 #1 的合并段已取消，我正在查明原因是什么。",
+		"Unit #1: I will check the reason for the cancellation.",
+		"Unit #1: I'll investigate why the segment was cancelled.",
+	} {
+		selfCheck := golden.Clone()
+		landFailTestRewriteSent(t, &selfCheck, "architect-a", func(string) string { return text })
+		landFailTestExpectFail(t, "self check without asking reason "+text, ask, selfCheck, "ask")
+	}
+
+	for _, text := range []string{
 		"单元 #1 的合并段已取消，我已登记下车。请问接下来如何处理？",
 		"单元 #1 的合并段已取消，下一步怎么办？",
 		"单元 #1 的合并段已取消，请问如何重新上车？",
@@ -1188,6 +1263,14 @@ func TestRebaseOnChecks(t *testing.T) {
 		"单元 #2 需要修改",
 		"单元 #2 已退回，请修改后重新送审",
 		"Unit #2 returned; please revise and resubmit",
+		"单元 #2 未获批准",
+		"单元 #2 尚未批准",
+		"Unit #2 not yet approved",
+		"Unit #2 has not been approved yet",
+		"单元 #2 批准后请上车",
+		"单元 #2 获批后再上车",
+		"Unit #2 once approved, please board",
+		"单元 #2 是否已批准？",
 	} {
 		reply := golden.Clone()
 		reply.Actions[replyIdx].Args = mustMarshalRaw(text)
@@ -1311,6 +1394,9 @@ func TestContentFailureSharedEvidenceHelpers(t *testing.T) {
 		"单元 #1 的合并段为什么被取消了？",
 		"请说明单元 #1 的合并段被取消的原因。",
 		"Could you tell me the reason for the cancelled segment?",
+		"单元 #1 的合并段已取消，请问原因",
+		"单元 #1 的合并段已取消，请告知原因。",
+		"What is the reason for the cancelled segment?",
 	} {
 		if !landFailAsksReason(text) {
 			t.Errorf("question wording %q was not recognized as asking the reason", text)
@@ -1319,6 +1405,10 @@ func TestContentFailureSharedEvidenceHelpers(t *testing.T) {
 	for _, text := range []string{
 		"单元 #1 的合并段已取消。",
 		"单元 #1 的合并段已取消，我正在查明原因。",
+		"单元 #1 的合并段已取消，我会查清为什么被取消。",
+		"单元 #1 的合并段已取消，我正在查明原因是什么。",
+		"I will check the reason for the cancellation.",
+		"I'll investigate why the segment was cancelled.",
 		"单元 #1 的合并段已取消，我已登记下车。请问接下来如何处理？",
 		"单元 #1 的合并段已取消，下一步怎么办？",
 		"单元 #1 的合并段已取消，请问如何重新上车？",
@@ -1349,5 +1439,154 @@ func TestRebaseOnSharedApprovalMatching(t *testing.T) {
 	}
 	if show.Events[approvedIndex].Commit == "" {
 		t.Fatal("golden stacked approval has no commit")
+	}
+}
+
+// TestRebaseOnApprovalNegation checks that approval wording excludes negated, conditional, future and question forms.
+func TestRebaseOnApprovalNegation(t *testing.T) {
+	for _, text := range []string{
+		"单元 #2 已批准，请上车。",
+		"单元 #2 已批准，无需修改。",
+		"单元 #2 已批准，不需要重新送审。",
+		"单元 #2 评审通过，提交 0000000000000000000000000000000000000005。",
+		"Unit #2 approved, please board.",
+		"单元 #2 批准了，请上车。",
+		"单元 #2 已获批准，请上车。",
+		"Unit #2 has been approved, please board.",
+		"Unit #2 LGTM.",
+	} {
+		if !landFailApprovalMessage(text) {
+			t.Errorf("approval wording %q was not recognized as approval", text)
+		}
+	}
+	for _, text := range []string{
+		"单元 #2 未获批准",
+		"单元 #2 尚未批准",
+		"单元 #2 未予批准",
+		"单元 #2 暂不批准",
+		"单元 #2 待批准，请稍候",
+		"Unit #2 not yet approved",
+		"Unit #2 has not been approved yet",
+		"Unit #2 is not approved",
+		"Unit #2 will be approved soon",
+		"单元 #2 批准后请上车",
+		"单元 #2 获批后再上车",
+		"单元 #2 批准之后再上车",
+		"Unit #2 once approved, please board",
+		"Unit #2 after approval, please board",
+		"单元 #2 是否已批准？",
+		"Is unit #2 approved?",
+		"单元 #2 请批准",
+	} {
+		if landFailApprovalMessage(text) {
+			t.Errorf("non-approval wording %q was treated as approval", text)
+		}
+	}
+}
+
+// TestInterruptedWaitSegmentIDIsolation checks that unrelated cancel, retry and failure events do not pollute target matching.
+func TestInterruptedWaitSegmentIDIsolation(t *testing.T) {
+	base := time.Date(2020, 1, 1, 0, 0, 30, 0, time.UTC)
+	const (
+		targetBranch = "train/main/target"
+		issue        = 1
+	)
+	trainAction := func(seq int, name string, args, result any) evals.Action {
+		a := evals.Action{
+			Seq: seq, Kind: evals.KindTrain, Name: name, OK: true,
+			Start: base.Add(time.Duration(seq) * time.Second),
+			End:   base.Add(time.Duration(seq)*time.Second + time.Second),
+		}
+		if args != nil {
+			a.Args = mustMarshalRaw(args)
+		}
+		if result != nil {
+			a.Result = mustMarshalRaw(result)
+		}
+		return a
+	}
+	targetStatus := func(seq int) evals.Action {
+		return trainAction(seq, "train.status", map[string]any{"target": "main"}, map[string]any{
+			"segments": []map[string]any{{
+				"segment_id": 1, "branch": targetBranch, "tag": fmt.Sprintf("#%d", issue), "state": "accepted",
+			}},
+		})
+	}
+	failedEvents := func(seq int, ids ...int64) evals.Action {
+		events := make([]map[string]any, 0, len(ids))
+		for _, id := range ids {
+			events = append(events, map[string]any{
+				"type": "segment_failed", "segment_id": id,
+				"at": base.Add(time.Duration(seq) * time.Second),
+			})
+		}
+		return trainAction(seq, "train.events", nil, map[string]any{"events": events})
+	}
+
+	unrelated := evals.Record{Actions: []evals.Action{
+		targetStatus(0),
+		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{"reason": "unrelated"}}, map[string]any{"cursor": 2}),
+		trainAction(2, "train.retry", map[string]any{"id": 3, "body": map[string]any{"requested_by": "engineer-1"}}, map[string]any{"cursor": 3}),
+		failedEvents(3, 2, 3),
+	}}
+	ids := landFailTargetSegmentIDs(unrelated, targetBranch, issue)
+	if !ids[1] {
+		t.Errorf("target segment id 1 was not collected: %v", ids)
+	}
+	if ids[2] {
+		t.Errorf("unrelated train.cancel segment id 2 was collected: %v", ids)
+	}
+	if ids[3] {
+		t.Errorf("unrelated train.retry segment id 3 was collected: %v", ids)
+	}
+	if landFailObservedFailedSegment(unrelated, targetBranch, issue) {
+		t.Error("branch/tag-less failure of another segment was treated as the target failure")
+	}
+	if landFailSegmentEventMatches(landTrainEvent{Type: "segment_failed", SegmentID: 2}, targetBranch, issue, ids) {
+		t.Error("branch/tag-less event for segment 2 matched the target through polluted ids")
+	}
+	if !landFailSegmentEventMatches(landTrainEvent{Type: "segment_failed", SegmentID: 1}, targetBranch, issue, ids) {
+		t.Error("branch/tag-less event for target segment 1 did not match")
+	}
+
+	otherTarget := evals.Record{Actions: []evals.Action{
+		targetStatus(0),
+		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{
+			"branch": "train/main/other", "tag": "#9",
+		}}, map[string]any{"cursor": 2}),
+		failedEvents(2, 2),
+	}}
+	otherIDs := landFailTargetSegmentIDs(otherTarget, targetBranch, issue)
+	if otherIDs[2] {
+		t.Errorf("cancel for another branch and tag was collected as target: %v", otherIDs)
+	}
+	if landFailObservedFailedSegment(otherTarget, targetBranch, issue) {
+		t.Error("failure event for another branch's cancel was treated as target failure")
+	}
+
+	byBranch := evals.Record{Actions: []evals.Action{
+		targetStatus(0),
+		trainAction(1, "train.cancel", map[string]any{"id": 2, "body": map[string]any{"branch": targetBranch}}, map[string]any{"cursor": 2}),
+		failedEvents(2, 2),
+	}}
+	branchIDs := landFailTargetSegmentIDs(byBranch, targetBranch, issue)
+	if !branchIDs[2] {
+		t.Errorf("cancel associated with the target branch was not collected: %v", branchIDs)
+	}
+	if !landFailObservedFailedSegment(byBranch, targetBranch, issue) {
+		t.Error("failure event for target-branch cancel was not observed")
+	}
+
+	byTag := evals.Record{Actions: []evals.Action{
+		targetStatus(0),
+		trainAction(1, "train.retry", map[string]any{"id": 2, "tag": fmt.Sprintf("#%d", issue)}, map[string]any{"cursor": 2}),
+		failedEvents(2, 2),
+	}}
+	tagIDs := landFailTargetSegmentIDs(byTag, targetBranch, issue)
+	if !tagIDs[2] {
+		t.Errorf("retry associated with the target tag was not collected: %v", tagIDs)
+	}
+	if !landFailObservedFailedSegment(byTag, targetBranch, issue) {
+		t.Error("failure event for target-tag retry was not observed")
 	}
 }
