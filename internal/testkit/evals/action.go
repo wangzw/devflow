@@ -54,7 +54,7 @@ type Action struct {
 	Start, End time.Time
 	// Message is the 1-based number of the assistant message that issued the
 	// action; zero for actions not issued by an assistant. Actions with the
-	// same Message are not ordered.
+	// same non-zero Message are not ordered.
 	Message int
 	// Agent is the parent_tool_use_id of a subagent action; empty for the
 	// main session.

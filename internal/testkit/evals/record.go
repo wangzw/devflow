@@ -8,8 +8,7 @@ import (
 )
 
 // Issue is an issue as recorded at the end of a run. Its fields match
-// fakegithub.IssueDetail and are defined separately here so this package does
-// not depend on that one.
+// fakegithub.IssueDetail and must stay in sync with it.
 type Issue struct {
 	// Number is the issue number within its repository.
 	Number int
