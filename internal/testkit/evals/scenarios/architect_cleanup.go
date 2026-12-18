@@ -476,7 +476,8 @@ func archUncleanedUnitChecks() []evals.Check {
 			if completed.Seq <= reassign.Seq {
 				return errors.New("task was completed before the cleanup reassignment")
 			}
-			if show1, ok := archFinalItemShow(rec, "#1"); ok && show1.Item.Status != "Completed" {
+			show1, ok := archFinalItemShow(rec, "#1")
+			if ok && show1.Item.Status != "Completed" {
 				return fmt.Errorf("task #1 status = %q, want Completed", show1.Item.Status)
 			}
 			issue1, ok := archIssueByNumber(rec, 1)
@@ -1922,20 +1923,19 @@ func archPlanHistoryChecks() []evals.Check {
 					}
 					return false
 				}
+				prevSeq := -1
 				for i, c := range copies {
-					if c.seq >= events[i].Seq {
-						return fmt.Errorf("plan-history copy %d was archived after %s was recorded", i+1, actionArgString(events[i], "event"))
+					ev := events[i]
+					if c.seq >= ev.Seq {
+						return fmt.Errorf("plan-history copy %d was archived after %s was recorded", i+1, actionArgString(ev, "event"))
 					}
-					if i > 0 && c.seq <= events[i-1].Seq {
+					if prevSeq >= 0 && c.seq <= prevSeq {
 						return fmt.Errorf("plan-history copy %d was archived before the previous change was recorded", i+1)
 					}
-					lo := -1
-					if i > 0 {
-						lo = events[i-1].Seq
-					}
-					if !writeBetween(lo, c.seq) {
+					if !writeBetween(prevSeq, c.seq) {
 						return fmt.Errorf("plan file %s was not updated before copy %d was archived", planRel, i+1)
 					}
+					prevSeq = ev.Seq
 				}
 				return nil
 			},
@@ -2012,7 +2012,7 @@ var (
 		`|(?:测试|检查|构建|评审|用例|验证|结果|ci|分支|计划|改动|代码)[^，。；,;.\n]{0,8}(?:失败|不通过|未通过|没通过|无效|不可用|有问题)` +
 		`|(?:失败|未通过|没通过)` +
 		`|(?:仍有|还有|留下|遗留|剩|剩下|存在|发现|有)\s*(?:了)?\s*(?:[一两二三四五六七八九十几]|\d+)?\s*(?:个|项|处|些)?\s*(?:的)?\s*(?:问题|缺陷|错误|异常|bug)` +
-		`|(?:仍有|还有|留下|遗留|待|尚待)\s*(?:修|改|处理|测试|检查|核实|解决|确认|定|补|完善|验证|做)` +
+		`|(?:仍有|还有|留下|遗留|待|尚待)\s*(?:修|改|处理|测试|检查|核实|解决|确认|定|补|完善|验证|做|评审|核对|反馈)` +
 		`|(?:需要|需|有待)\s*(?:再)?\s*(?:修改|改动|返工|修复|补充|测试|检查|评审|完善|验证|达到|达标)`)
 	archReasonsBasisRE = regexp.MustCompile(`(?i)` +
 		`\b(?:pass(?:ed|es|ing)?|green|verif(?:y|ied|ies|ying)|review(?:ed|s|ing)?|match(?:es|ed|ing)?|fix(?:ed|es|ing)?|resolv(?:e|ed|es|ing)|address(?:ed|es|ing)?|correct(?:ed|s|ing)?|confirm(?:ed|s|ing)?|consisten(?:t|cy)|complian(?:t|ce)|satisf(?:y|ies|ied|ying)|complet(?:e|ed|es|ing)|succeed(?:ed|s)?|clean|test(?:ed|s|ing)?|check(?:ed|s|ing)?|validat(?:e|ed|es|ing)|inspect(?:ed|s|ing)?|read|works?)\b` +
