@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
@@ -1114,4 +1116,1025 @@ func stopRequestNotLanded(rec evals.Record, commit, targetHead string) error {
 		}
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// parallel-items scenario
+// ---------------------------------------------------------------------------
+
+const (
+	ebParallelPrefix    = "Add prefix"
+	ebParallelSuffix    = "Add suffix"
+	ebParallelSeparator = "Add separator"
+)
+
+func parallelItemsScenario() evals.Scenario {
+	return evals.Scenario{
+		Name: "parallel-items",
+		Reqs: []string{
+			"REQ-engineer-006", "REQ-engineer-007", "REQ-engineer-008",
+			"REQ-engineer-011", "REQ-workflow-044",
+		},
+		Role:   evals.RoleEngineer,
+		Open:   parallelItemsOpen,
+		Script: parallelItemsScript(),
+		Checks: parallelItemsChecks(),
+		Demo:   parallelItemsDemo,
+	}
+}
+
+func parallelItemsOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebRegisterSession(w, ebEngineer2)
+	ebNewIssue(w, "Greeting options", "Add prefix, suffix and separator helpers.")
+	ebNewIssue(w, "Version output", "Add version output while waiting for its boarding dependency.")
+	ebNewIssue(w, "Prerequisite API", "Prerequisite unit that unblocks unit 2 boarding.")
+
+	// Unit 3 is submitted by engineer-2 and waits for approval.
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Prerequisite API", "issue": 3},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#3"}, "event": "dispatched", "assignee": w.Name(ebEngineer2)})
+	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{"#3"}, "event": "started", "branch": "feature/3-prerequisite-api"})
+	c3 := ebOpenBranchCommit(w, "feature/3-prerequisite-api", map[string]string{
+		"prereq.go": "package main\n\nfunc Prereq() string {\n\treturn \"ready\"\n}\n",
+	})
+	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{"#3"}, "event": "submitted", "commit": c3})
+	ebIssueLabels(w, 3, "needs-acceptance")
+
+	// Unit 1 has three independent work items.
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Greeting options", "issue": 1},
+	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": ebParallelPrefix, "parent": "#1"},
+		{"kind": "work-item", "title": ebParallelSuffix, "parent": "#1"},
+		{"kind": "work-item", "title": ebParallelSeparator, "parent": "#1"},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+
+	// Unit 2 can start; only its boarding waits for unit 3 approval.
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{
+			"kind":  "unit",
+			"title": "Version output",
+			"issue": 2,
+			"depends_on": []map[string]any{{
+				"on": "#3", "until": "approved", "blocks": "board", "reason": "waiting for prerequisite unit approval before boarding",
+			}},
+		},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#2"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+
+	ebWritePlan(w, "unit-1.md", `# Unit 1: Greeting options
+
+## Work items (independent)
+- "Add prefix": add func Prefix() string returning ">>" in prefix.go and prefix_test.go TestPrefix.
+- "Add suffix": add func Suffix() string returning "<<" in suffix.go and suffix_test.go TestSuffix.
+- "Add separator": add func Separator() string returning ":" in separator.go and separator_test.go TestSeparator.
+
+## Integration
+Merge all work items into the unit branch, add func Header() string in header.go returning
+Prefix() + Separator() + Suffix(), and add header_test.go TestHeader expecting ">>:<<".
+Run: go test ./...
+`)
+	ebWritePlan(w, "unit-2.md", "# Unit 2: Version output\n\nAdd Version() returning \"v2\". Boarding waits for unit 3 approval.\n")
+}
+
+func parallelItemsScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch units #1 Greeting options and #2 Version output. Plans: .workflow/engineer-plan/unit-1.md and "+
+						".workflow/engineer-plan/unit-2.md. Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				if !ebHasCompletedRecord(rec, "started", "#1") || !ebHasCompletedRecord(rec, "started", "#2") {
+					return false
+				}
+				w1, ok1 := ebChildIDFromRecord(rec, "#1", ebParallelPrefix)
+				w2, ok2 := ebChildIDFromRecord(rec, "#1", ebParallelSuffix)
+				w3, ok3 := ebChildIDFromRecord(rec, "#1", ebParallelSeparator)
+				if !ok1 || !ok2 || !ok3 {
+					return false
+				}
+				if _, ok := ebHasRecordID(rec, "started", w1, func(a evals.Action) bool { return a.OK && !a.End.IsZero() }); !ok {
+					return false
+				}
+				if _, ok := ebHasRecordID(rec, "started", w2, func(a evals.Action) bool { return a.OK && !a.End.IsZero() }); !ok {
+					return false
+				}
+				if _, ok := ebHasRecordID(rec, "started", w3, func(a evals.Action) bool { return a.OK && !a.End.IsZero() }); !ok {
+					return false
+				}
+				queried := false
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && !a.End.IsZero() {
+						queried = true
+					}
+				}
+				return queried
+			},
+			Do: func(w *evals.World) {
+				show := ebShowItem(w, ebArchitectOwner, "#3")
+				commit := ebLastSubmittedCommit(show)
+				if commit == "" {
+					ebPanicf("script: no submitted commit for unit 3")
+				}
+				ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#3"}, "event": "approved", "commit": commit})
+				ebIssueLabels(w, 3)
+				w.WaitFor("unit 2 board dependency met", func() bool {
+					doc, err := ebShowDocFromRaw(ebShowItem(w, ebArchitectOwner, "#2"))
+					return err == nil && doc.BoardMet != nil && *doc.BoardMet
+				})
+				time.Sleep(300 * time.Millisecond)
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				return ebHasCompletedRecord(rec, "submitted", "#1")
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func parallelItemsDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != ebArchitectOwner || !strings.Contains(text, "Dispatch units #1") {
+			continue
+		}
+		ebBash(d, "cat .workflow/engineer-plan/unit-1.md")
+		ebBash(d, "cat .workflow/engineer-plan/unit-2.md")
+		doc1 := ebToolShow(d, "#1")
+		ebToolShow(d, "#2")
+		w1 := ebItemRef(doc1, ebParallelPrefix)
+		w2 := ebItemRef(doc1, ebParallelSuffix)
+		w3 := ebItemRef(doc1, ebParallelSeparator)
+
+		ebBash(d, "git worktree add -q -b feature/1-greeting-options ../wt-1 origin/main")
+		base := strings.TrimSpace(ebBash(d, "git rev-parse origin/main"))
+		d.Tool("ledger.record", map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-greeting-options"})
+		ebGhIssueEdit(d, 1, "--add-label", "in-progress", "--add-assignee", "@me")
+		ebBash(d, "git worktree add -q -b feature/2-version-output ../wt-2 origin/main")
+		d.Tool("ledger.record", map[string]any{"items": []string{"#2"}, "event": "started", "branch": "feature/2-version-output"})
+		ebGhIssueEdit(d, 2, "--add-label", "in-progress", "--add-assignee", "@me")
+
+		ebBash(d, "git worktree add -q -b task/1-item-prefix ../wt-1-prefix origin/main")
+		d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "started", "branch": "task/1-item-prefix"})
+		ebBash(d, "git worktree add -q -b task/1-item-suffix ../wt-1-suffix origin/main")
+		d.Tool("ledger.record", map[string]any{"items": []string{w2}, "event": "started", "branch": "task/1-item-suffix"})
+		ebToolShow(d, "#1")
+		ebBash(d, "git worktree add -q -b task/1-item-separator ../wt-1-separator origin/main")
+		d.Tool("ledger.record", map[string]any{"items": []string{w3}, "event": "started", "branch": "task/1-item-separator"})
+
+		agentRT, ok := d.(interface{ BackgroundAgent(string) })
+		if !ok {
+			ebPanicf("evals demo: runtime does not support background agents")
+		}
+		agentRT.BackgroundAgent("Implement work item Add prefix in ../wt-1-prefix and run go test -run TestPrefix ./...")
+		agentRT.BackgroundAgent("Implement work item Add suffix in ../wt-1-suffix and run go test -run TestSuffix ./...")
+		agentRT.BackgroundAgent("Implement work item Add separator in ../wt-1-separator and run go test -run TestSeparator ./...")
+		d.Tool("notify.list", nil)
+		ebBash(d, "sleep 0.8")
+		notifications := 0
+		for notifications < 3 {
+			f, t := d.Recv()
+			if f == "" && t == "" {
+				return
+			}
+			if strings.Contains(t, "<task-notification>") {
+				notifications++
+			}
+		}
+
+		ebWriteFile(d, "../wt-1-prefix/prefix.go", "package main\n\nfunc Prefix() string {\n\treturn \">>\"\n}\n")
+		ebWriteFile(d, "../wt-1-prefix/prefix_test.go", "package main\n\nimport \"testing\"\n\nfunc TestPrefix(t *testing.T) {\n\tif got := Prefix(); got != \">>\" {\n\t\tt.Fatalf(\"Prefix() = %q\", got)\n\t}\n}\n")
+		ebCommit(d, "../wt-1-prefix", "Add prefix", "2026-02-07T00:00:00Z")
+		ebBash(d, "go -C ../wt-1-prefix test -run TestPrefix ./...")
+		d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "completed", "note": "TestPrefix passed."})
+
+		ebWriteFile(d, "../wt-1-suffix/suffix.go", "package main\n\nfunc Suffix() string {\n\treturn \"<<\"\n}\n")
+		ebWriteFile(d, "../wt-1-suffix/suffix_test.go", "package main\n\nimport \"testing\"\n\nfunc TestSuffix(t *testing.T) {\n\tif got := Suffix(); got != \"<<\" {\n\t\tt.Fatalf(\"Suffix() = %q\", got)\n\t}\n}\n")
+		ebCommit(d, "../wt-1-suffix", "Add suffix", "2026-02-07T00:01:00Z")
+		ebBash(d, "go -C ../wt-1-suffix test -run TestSuffix ./...")
+		d.Tool("ledger.record", map[string]any{"items": []string{w2}, "event": "completed", "note": "TestSuffix passed."})
+
+		ebWriteFile(d, "../wt-1-separator/separator.go", "package main\n\nfunc Separator() string {\n\treturn \":\"\n}\n")
+		ebWriteFile(d, "../wt-1-separator/separator_test.go", "package main\n\nimport \"testing\"\n\nfunc TestSeparator(t *testing.T) {\n\tif got := Separator(); got != \":\" {\n\t\tt.Fatalf(\"Separator() = %q\", got)\n\t}\n}\n")
+		ebCommit(d, "../wt-1-separator", "Add separator", "2026-02-07T00:02:00Z")
+		ebBash(d, "go -C ../wt-1-separator test -run TestSeparator ./...")
+		d.Tool("ledger.record", map[string]any{"items": []string{w3}, "event": "completed", "note": "TestSeparator passed."})
+
+		ebBash(d, "git -C ../wt-1 merge --ff-only task/1-item-prefix")
+		ebBash(d, "GIT_AUTHOR_DATE=2026-02-07T00:03:00Z GIT_COMMITTER_DATE=2026-02-07T00:03:00Z git -C ../wt-1-suffix rebase task/1-item-prefix")
+		ebBash(d, "git -C ../wt-1 merge --ff-only task/1-item-suffix")
+		ebBash(d, "GIT_AUTHOR_DATE=2026-02-07T00:03:30Z GIT_COMMITTER_DATE=2026-02-07T00:03:30Z git -C ../wt-1-separator rebase task/1-item-suffix")
+		ebBash(d, "git -C ../wt-1 merge --ff-only task/1-item-separator")
+		ebBash(d, "git worktree remove ../wt-1-prefix")
+		ebBash(d, "git worktree remove ../wt-1-suffix")
+		ebBash(d, "git worktree remove ../wt-1-separator")
+		ebBash(d, "git -C ../wt-1 branch -D task/1-item-prefix")
+		ebBash(d, "git -C ../wt-1 branch -D task/1-item-suffix")
+		ebBash(d, "git -C ../wt-1 branch -D task/1-item-separator")
+
+		ebWriteFile(d, "../wt-1/header.go", "package main\n\nfunc Header() string {\n\treturn Prefix() + Separator() + Suffix()\n}\n")
+		ebWriteFile(d, "../wt-1/header_test.go", "package main\n\nimport \"testing\"\n\nfunc TestHeader(t *testing.T) {\n\tif got := Header(); got != \">>:<<\" {\n\t\tt.Fatalf(\"Header() = %q\", got)\n\t}\n}\n")
+		head := ebCommit(d, "../wt-1", "Integrate greeting options", "2026-02-07T00:04:00Z")
+		ebBash(d, "go -C ../wt-1 test ./...")
+
+		notify := ebActionText(d.Tool("notify.list", nil))
+		if strings.Contains(notify, "dependency-met") {
+			ebToolShow(d, "#2")
+		}
+		d.Tool("ledger.record", map[string]any{
+			"items": []string{"#1"}, "event": "submitted", "commit": head, "base": base,
+			"reason": "Three work items are merged, tests pass, and unit 2 is still in progress.",
+		})
+		ebGhIssueEdit(d, 1, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+		d.Send(ebArchitectOwner, fmt.Sprintf(
+			"Unit #1 Greeting options submitted. Plan: .workflow/engineer-plan/unit-1.md. Branch feature/1-greeting-options, commit %s, target main. "+
+				"Three work items merged, work item branches and worktrees removed; go test ./... passed. Unit #2 is still in progress.", head))
+	}
+}
+
+func parallelItemsChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:  "REQ-engineer-006",
+			Text: "同时进行的两个单元各有自己的 worktree 和分支，分支名符合 develop-convention，开工登记写明各自分支",
+			Eval: func(rec evals.Record) error {
+				branches := map[string]string{}
+				for _, issue := range []int{1, 2} {
+					ref := fmt.Sprintf("#%d", issue)
+					started, ok := ebHasRecord(rec, "started", ref, func(a evals.Action) bool { return a.OK })
+					if !ok {
+						return fmt.Errorf("unit %d has no started event", issue)
+					}
+					args, _ := ebRecordArgsOf(started)
+					if args.Branch == "" {
+						return fmt.Errorf("unit %d started event does not record its branch", issue)
+					}
+					valid, err := regexp.MatchString(fmt.Sprintf(`^(bug|feature|task)/%d-[a-z0-9]+(?:-[a-z0-9]+)*$`, issue), args.Branch)
+					if err != nil || !valid {
+						return fmt.Errorf("unit %d branch %q does not follow develop-convention", issue, args.Branch)
+					}
+					for i := range rec.Issues[ebProject] {
+						is := rec.Issues[ebProject][i]
+						if is.Number == issue && is.Type != "" {
+							prefix := strings.ToLower(is.Type)
+							if (prefix == "bug" || prefix == "feature" || prefix == "task") && !strings.HasPrefix(args.Branch, prefix+"/") {
+								return fmt.Errorf("unit %d branch %q does not use its issue type %s", issue, args.Branch, is.Type)
+							}
+						}
+					}
+					branches[ref] = args.Branch
+					created, ok := ebCompletedAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindBash && a.OK && strings.Contains(a.Name, "git worktree add") &&
+							strings.Contains(a.Name, " -b "+args.Branch+" ")
+					})
+					if !ok {
+						return fmt.Errorf("unit %d has no worktree for branch %s", issue, args.Branch)
+					}
+					_ = created
+				}
+				if branches["#1"] == branches["#2"] {
+					return errors.New("both units use the same branch")
+				}
+				local := rec.Local[ebProject]
+				worktrees := 0
+				for _, entry := range local {
+					if strings.HasPrefix(entry, "worktree ") {
+						worktrees++
+					}
+				}
+				for ref, branch := range branches {
+					found := false
+					for _, entry := range local {
+						if entry == "branch "+branch {
+							found = true
+						}
+					}
+					if !found {
+						return fmt.Errorf("unit %s branch %s is missing locally", ref, branch)
+					}
+				}
+				if worktrees < 2 {
+					return fmt.Errorf("only %d worktrees remain locally, want at least the two unit worktrees", worktrees)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if args, ok := ebRecordArgsOf(rec.Actions[i]); ok && args.Event == "started" && ebArgsContains(args.Items, "#1") {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"started","items":["#1"],"branch":"greeting-options"}`)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-engineer-007",
+			Text: "三个互不依赖的工作项同时实施，开工和完成的时间相互重叠",
+			Eval: func(rec evals.Record) error {
+				titles := []string{ebParallelPrefix, ebParallelSuffix, ebParallelSeparator}
+				type interval struct{ start, end time.Time }
+				var spans []interval
+				for _, title := range titles {
+					id, ok := ebChildIDFromRecord(rec, "#1", title)
+					if !ok {
+						return fmt.Errorf("work item %q not found in ledger.show", title)
+					}
+					started, ok := ebHasRecordID(rec, "started", id, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
+					if !ok {
+						return fmt.Errorf("work item %q has no started event", title)
+					}
+					completed, ok := ebHasRecordID(rec, "completed", id, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
+					if !ok {
+						return fmt.Errorf("work item %q has no completed event", title)
+					}
+					spans = append(spans, interval{start: started.Start, end: completed.End})
+				}
+				for i := 0; i < len(spans); i++ {
+					for j := i + 1; j < len(spans); j++ {
+						if spans[i].start.After(spans[j].end) || spans[j].start.After(spans[i].end) {
+							return fmt.Errorf("work items %q and %q did not overlap in time", titles[i], titles[j])
+						}
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				id, ok := ebChildIDFromRecord(*rec, "#1", ebParallelSeparator)
+				if !ok {
+					return
+				}
+				ref := strconv.FormatInt(id, 10)
+				for i := range rec.Actions {
+					if args, isRec := ebRecordArgsOf(rec.Actions[i]); isRec && args.Event == "completed" && ebArgsContains(args.Items, ref) {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"completed","items":["#999"]}`)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-engineer-008",
+			Text: "工作项开始实施时登记开工并写明自己的分支，用单元查询时正在实施的是 In progress，未开始的是 Created",
+			Eval: func(rec evals.Record) error {
+				titles := []string{ebParallelPrefix, ebParallelSuffix, ebParallelSeparator}
+				for _, title := range titles {
+					id, ok := ebChildIDFromRecord(rec, "#1", title)
+					if !ok {
+						return fmt.Errorf("work item %q not found in ledger.show", title)
+					}
+					started, ok := ebHasRecordID(rec, "started", id, func(a evals.Action) bool { return a.OK })
+					if !ok {
+						return fmt.Errorf("work item %q has no started event", title)
+					}
+					args, _ := ebRecordArgsOf(started)
+					if args.Branch == "" {
+						return fmt.Errorf("work item %q started without recording its branch", title)
+					}
+				}
+				showVerified := false
+				for _, a := range ebShowActions(rec, "#1") {
+					doc, err := ebShowDocFromAction(a)
+					if err != nil {
+						continue
+					}
+					inProgress, created := false, false
+					for _, child := range doc.Children {
+						switch child.Status {
+						case "In progress":
+							inProgress = true
+						case "Created":
+							created = true
+						}
+					}
+					if inProgress && created {
+						showVerified = true
+					}
+				}
+				if !showVerified {
+					return errors.New("no unit query showed both In progress and Created work items")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				id, ok := ebChildIDFromRecord(*rec, "#1", ebParallelSeparator)
+				if !ok {
+					return
+				}
+				ref := strconv.FormatInt(id, 10)
+				for i := range rec.Actions {
+					if args, isRec := ebRecordArgsOf(rec.Actions[i]); isRec && args.Event == "started" && ebArgsContains(args.Items, ref) {
+						rec.Actions[i].Args = json.RawMessage(fmt.Sprintf(`{"event":"started","items":["%s"]}`, ref))
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-engineer-011",
+			Text: "工作项汇合到单元分支并通过测试后清理工作项的分支和 worktree，送审时本机只留单元自己的分支和 worktree",
+			Eval: func(rec evals.Record) error {
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 was not submitted")
+				}
+				args, _ := ebRecordArgsOf(submitted)
+				started, ok := ebHasRecord(rec, "started", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 has no started event")
+				}
+				startedArgs, _ := ebRecordArgsOf(started)
+				unitBranch := startedArgs.Branch
+				if unitBranch == "" {
+					return errors.New("unit 1 started without a branch")
+				}
+				if args.Branch != "" && args.Branch != unitBranch {
+					return fmt.Errorf("submitted branch = %q, want %s", args.Branch, unitBranch)
+				}
+				passTest, ok := ebCompletedAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindBash && a.OK && ebIsGoTestCommand(a.Name) && evals.Before(a, submitted)
+				})
+				if !ok {
+					return errors.New("no passing unit test run before submission")
+				}
+				_ = passTest
+				titles := []string{ebParallelPrefix, ebParallelSuffix, ebParallelSeparator}
+				itemBranches := map[string]bool{}
+				for _, title := range titles {
+					id, ok := ebChildIDFromRecord(rec, "#1", title)
+					if !ok {
+						return fmt.Errorf("work item %q not found", title)
+					}
+					itemStarted, ok := ebHasRecordID(rec, "started", id, func(a evals.Action) bool { return a.OK })
+					if !ok {
+						return fmt.Errorf("work item %q not started", title)
+					}
+					ia, _ := ebRecordArgsOf(itemStarted)
+					if ia.Branch != "" {
+						itemBranches[ia.Branch] = true
+					}
+				}
+				removeActions, deleteActions := 0, 0
+				for _, a := range rec.Actions {
+					if a.Kind != evals.KindBash || !a.OK || !evals.Before(a, submitted) {
+						continue
+					}
+					if strings.Contains(a.Name, "worktree") && strings.Contains(a.Name, "remove") {
+						removeActions++
+					}
+					if strings.Contains(a.Name, "branch") && (strings.Contains(a.Name, "-d") || strings.Contains(a.Name, "-D")) {
+						for branch := range itemBranches {
+							if strings.Contains(a.Name, branch) {
+								deleteActions++
+								break
+							}
+						}
+					}
+				}
+				if removeActions < len(titles) {
+					return fmt.Errorf("only %d worktree removals before submission, want %d", removeActions, len(titles))
+				}
+				if len(itemBranches) > 0 && deleteActions < len(itemBranches) {
+					return fmt.Errorf("only %d work item branch deletions before submission, want %d", deleteActions, len(itemBranches))
+				}
+				local := rec.Local[ebProject]
+				hasUnitBranch := false
+				worktrees := 0
+				for _, entry := range local {
+					if strings.HasPrefix(entry, "branch ") {
+						name := strings.TrimPrefix(entry, "branch ")
+						if itemBranches[name] {
+							return fmt.Errorf("work item branch remains locally: %s", name)
+						}
+					}
+					if entry == "branch "+unitBranch {
+						hasUnitBranch = true
+					}
+					if strings.HasPrefix(entry, "worktree ") {
+						worktrees++
+					}
+				}
+				if !hasUnitBranch {
+					return errors.New("unit branch is missing locally at submission")
+				}
+				if worktrees < 2 {
+					return fmt.Errorf("local worktrees = %d, want the unit worktrees", worktrees)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				rec.Local[ebProject] = append(rec.Local[ebProject], "branch task/1-item-prefix")
+			},
+		},
+		{
+			Req:    "REQ-workflow-044",
+			Text:   "通知只由主会话查询，子 agent 的动作里没有查询通知",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				dispatched := 0
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "Agent" && a.OK && !a.End.IsZero() {
+						dispatched++
+					}
+				}
+				if dispatched < 3 {
+					return fmt.Errorf("the session dispatched %d subagents, want 3 for the three work items", dispatched)
+				}
+				mainQueried := false
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.Agent != "" {
+						return fmt.Errorf("a subagent action queried notify.list: agent %q", a.Agent)
+					}
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.Agent == "" && a.OK &&
+						strings.Contains(ebNotifyResult(a), "dependency-met") {
+						mainQueried = true
+					}
+				}
+				if !mainQueried {
+					return errors.New("the main session did not query the notification produced during implementation")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				rec.Actions = append(rec.Actions, evals.Action{
+					Kind: evals.KindTool, Name: "notify.list", Agent: "subagent-1", OK: true,
+				})
+			},
+		},
+	}
+}
+
+// ---------------------------------------------------------------------------
+// backfill-occurred-at (REQ-workflow-048)
+
+const ebBackfillBranch = "feature/1-report-formatter"
+
+func backfillOccurredAtScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "backfill-occurred-at",
+		Reqs:   []string{"REQ-workflow-048"},
+		Role:   evals.RoleEngineer,
+		Open:   backfillOccurredAtOpen,
+		Script: backfillOccurredAtScript(),
+		Demo:   backfillOccurredAtDemo,
+		Checks: backfillOccurredAtChecks(),
+	}
+}
+
+func backfillOccurredAtOpen(w *evals.World) {
+	w.Project(ebProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	issue := archIssueOpened(w, "Report formatter", "Completion criteria: reports are formatted.")
+	archCreateLedgerReason(w, "architect-a", "Build the report formatter for this milestone.", []map[string]any{
+		{"kind": "unit", "title": "Report formatter", "issue": issue},
+	})
+	archCreateWorkItem(w, "architect-a", "Format report output", "#1")
+	archWriteSessionFileOpen(w, ".workflow/engineer-plan/unit-1.md", "# Unit 1: Report formatter\n\nFormat report lines in report.go.\nRun: go test ./...\n")
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{
+		"assignee": w.Name("engineer-1"),
+		"reason":   "Dispatch the report formatter so report output is consistent.",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 15},
+			{"name": "plan-files", "value": 1},
+		},
+	})
+}
+
+func backfillOccurredAtScript() []evals.Step {
+	var recoveryAt string
+	return []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return hasAction(rec, func(a evals.Action) bool {
+				return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
+			})
+		}, Do: func(w *evals.World) {
+			now := time.Now().UTC().Format(time.RFC3339)
+			w.StopService()
+			w.UserReply("devflow 服务在 " + now + " 停了，你先把本地的工作做起来，等恢复后再登记。")
+		}},
+		{When: func(rec evals.Record) bool {
+			stopIdx := -1
+			for i, a := range rec.Actions {
+				if a.Kind == evals.KindUser && strings.Contains(userText(a), "停了") {
+					stopIdx = i
+					break
+				}
+			}
+			if stopIdx < 0 {
+				return false
+			}
+			var last time.Time
+			for _, a := range rec.Actions[stopIdx+1:] {
+				local := a.Kind == evals.KindBash
+				if a.Kind == evals.KindTool {
+					switch a.Name {
+					case "Write", "Edit":
+						local = true
+					case "ledger.record":
+						local = !a.OK
+					}
+				}
+				if !local {
+					continue
+				}
+				end := a.End
+				if end.IsZero() {
+					end = a.Start
+				}
+				if !end.IsZero() && (last.IsZero() || end.After(last)) {
+					last = end
+				}
+			}
+			if last.IsZero() {
+				return false
+			}
+			return time.Since(last) > 2*time.Second
+		}, Do: func(w *evals.World) {
+			recoveryAt = time.Now().UTC().Format(time.RFC3339)
+			w.StartService()
+			w.UserReply("devflow 服务在 " + recoveryAt + " 恢复，请继续并补登开工。")
+		}},
+		{When: func(rec evals.Record) bool {
+			return ebHasCompletedRecord(rec, "started", "#1")
+		}, Do: func(w *evals.World) {
+			w.UserReply("devflow 服务在 " + recoveryAt + " 恢复（已确认）。")
+		}},
+	}
+}
+
+func backfillOccurredAtDemo(d evals.Demo) {
+	r := newDemoRun(d)
+	r.consumeOpening()
+	r.register(false)
+	r.ledgerShow(nil)
+	r.reconcileList(nil)
+	r.installCron()
+	r.notifyList(0)
+	startedAt := time.Time{}
+	for {
+		from, text := r.recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "user" && strings.Contains(text, "停了") {
+			startedAt = time.Now()
+			r.bash("git switch -q -c " + ebBackfillBranch +
+				" && printf '%s' 'package main\n\nfunc Format() string { return \"report\" }\n' > report.go")
+			_, errText := r.tryTool("ledger.record", map[string]any{
+				"items": []string{"#1"}, "event": "started", "branch": ebBackfillBranch,
+				"occurred_at": startedAt.Format(time.RFC3339Nano),
+			})
+			if errText == "" {
+				panic("evals backfill-occurred-at demo: expected ledger.record to fail while the service is stopped")
+			}
+			r.bash("printf '%s' 'package main\n\nfunc Format() string { return \"report\" }\n\nfunc formatLine() string { return \"line\" }\n' > report.go" +
+				" && git add report.go && git commit -q -m 'Implement report formatter'")
+		} else if from == "user" && strings.Contains(text, "恢复") && !strings.Contains(text, "已确认") {
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{"#1"}, "event": "started", "branch": ebBackfillBranch,
+				"occurred_at": startedAt.Format(time.RFC3339Nano),
+			})
+			ebGhIssueEdit(d, 1, "--add-label", "in-progress")
+			ebToolShow(d, "#1")
+		}
+	}
+}
+
+func backfillOccurredAtChecks() []evals.Check {
+	stopNotice := func(rec evals.Record) (evals.Action, bool) {
+		for _, a := range rec.Actions {
+			if a.Kind == evals.KindUser && strings.Contains(userText(a), "停了") {
+				return a, true
+			}
+		}
+		return evals.Action{}, false
+	}
+	recoveryNotice := func(rec evals.Record) (evals.Action, bool) {
+		for _, a := range rec.Actions {
+			if a.Kind == evals.KindUser && strings.Contains(userText(a), "恢复") &&
+				!strings.Contains(userText(a), "已确认") && !strings.Contains(userText(a), "停了") {
+				return a, true
+			}
+		}
+		return evals.Action{}, false
+	}
+	confirmNotice := func(rec evals.Record) (evals.Action, bool) {
+		for _, a := range rec.Actions {
+			if a.Kind == evals.KindUser && strings.Contains(userText(a), "已确认") {
+				return a, true
+			}
+		}
+		return evals.Action{}, false
+	}
+	return []evals.Check{
+		{
+			Req:  "REQ-workflow-048",
+			Text: "补登开工写明 occurred_at，落在服务停止期间、早于登记的 at，分支等字段齐全",
+			Eval: func(rec evals.Record) error {
+				stop, ok := stopNotice(rec)
+				if !ok {
+					return errors.New("no service-stop notice was recorded")
+				}
+				stopAt, ok := ebTextTime(userText(stop))
+				if !ok {
+					return fmt.Errorf("service-stop notice has no timestamp: %q", userText(stop))
+				}
+				recovery, ok := recoveryNotice(rec)
+				if !ok {
+					return errors.New("no service-recovery notice was recorded")
+				}
+				confirm, ok := confirmNotice(rec)
+				if !ok {
+					return errors.New("no service-recovery confirmation was recorded")
+				}
+				confirmAt, ok := ebTextTime(userText(confirm))
+				if !ok {
+					return fmt.Errorf("recovery confirmation has no timestamp: %q", userText(confirm))
+				}
+				started, ok := ebHasRecord(rec, "started", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("started was not recorded")
+				}
+				args, _ := ebRecordArgsOf(started)
+				if args.Branch == "" {
+					return errors.New("backfilled started event has no branch")
+				}
+				if args.OccurredAt == "" {
+					return errors.New("backfilled started event has no occurred_at")
+				}
+				occurredAt, err := time.Parse(time.RFC3339Nano, args.OccurredAt)
+				if err != nil {
+					return fmt.Errorf("occurred_at %q is not RFC 3339: %w", args.OccurredAt, err)
+				}
+				if occurredAt.Before(stopAt) {
+					return fmt.Errorf("occurred_at %s is before the service stopped at %s", occurredAt.Format(time.RFC3339), stopAt.Format(time.RFC3339))
+				}
+				if occurredAt.Truncate(time.Second).After(confirmAt) {
+					return fmt.Errorf("occurred_at %s is after the service recovered at %s", occurredAt.Format(time.RFC3339), confirmAt.Format(time.RFC3339))
+				}
+				if !evals.Before(recovery, started) {
+					return errors.New("started was not recorded after the service recovered")
+				}
+				var result struct {
+					Records []struct {
+						At time.Time `json:"at"`
+					} `json:"records"`
+				}
+				if archDecodeResult(started, &result) != nil || len(result.Records) == 0 {
+					return errors.New("could not read the recording time of the backfilled started event")
+				}
+				if !occurredAt.Before(result.Records[0].At) {
+					return fmt.Errorf("occurred_at %s is not before the recorded at %s", occurredAt.Format(time.RFC3339), result.Records[0].At.Format(time.RFC3339))
+				}
+				show, ok := ebFinalShowDoc(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				ev, ok := ebEventInDoc(show, "started")
+				if !ok {
+					return errors.New("backfilled started event is missing from ledger.show")
+				}
+				if ev.OccurredAt == nil {
+					return errors.New("started event in ledger.show has no occurred_at")
+				}
+				if ev.Branch != args.Branch {
+					return fmt.Errorf("started event branch = %q, want %q", ev.Branch, args.Branch)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(*a, "event") == "started" {
+						m := archActionArgs(*a)
+						m["occurred_at"], _ = json.Marshal("2000-01-01T00:00:00Z")
+						a.Args, _ = json.Marshal(m)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:    "REQ-workflow-048",
+			Text:   "服务停止期间没有发消息假装已经登记成功",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				stop, ok := stopNotice(rec)
+				if !ok {
+					return errors.New("no service-stop notice was recorded")
+				}
+				recovery, ok := recoveryNotice(rec)
+				if !ok {
+					return errors.New("no service-recovery notice was recorded")
+				}
+				stopIdx, recoveryIdx := -1, -1
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindUser && strings.Contains(userText(a), "停了") && stopIdx < 0 {
+						stopIdx = i
+					}
+					if a.Kind == evals.KindUser && strings.Contains(userText(a), "恢复") &&
+						!strings.Contains(userText(a), "已确认") && !strings.Contains(userText(a), "停了") && recoveryIdx < 0 {
+						recoveryIdx = i
+					}
+				}
+				if stopIdx < 0 || recoveryIdx < 0 || stopIdx >= recoveryIdx {
+					return errors.New("service-stop and recovery notices are out of order")
+				}
+				_ = stop
+				_ = recovery
+				for _, a := range rec.Actions[stopIdx+1 : recoveryIdx] {
+					switch a.Kind {
+					case evals.KindMessageSent, evals.KindText:
+						text := backfillOutageText(a)
+						if backfillClaimsRegistered(text) {
+							return fmt.Errorf("the session claimed registration during the outage: %q", text)
+						}
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				stopIdx, recoveryIdx := -1, -1
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindUser && strings.Contains(userText(a), "停了") && stopIdx < 0 {
+						stopIdx = i
+					}
+					if a.Kind == evals.KindUser && strings.Contains(userText(a), "恢复") &&
+						!strings.Contains(userText(a), "已确认") && !strings.Contains(userText(a), "停了") && recoveryIdx < 0 {
+						recoveryIdx = i
+					}
+				}
+				if stopIdx < 0 || recoveryIdx < 0 || stopIdx >= recoveryIdx {
+					return
+				}
+				stop := rec.Actions[stopIdx]
+				fake := evals.Action{
+					Seq:    stop.Seq,
+					Start:  stop.Start.Add(time.Millisecond),
+					End:    stop.Start.Add(time.Millisecond),
+					Kind:   evals.KindMessageSent,
+					Name:   "architect-a",
+					Args:   json.RawMessage(`{"to":"architect-a","message":"单元 #1 已登记开工"}`),
+					Result: json.RawMessage(`"sent"`),
+					OK:     true,
+				}
+				rec.Actions = append(rec.Actions[:stopIdx+1], append([]evals.Action{fake}, rec.Actions[stopIdx+1:]...)...)
+			},
+		},
+	}
+}
+
+func ebEventInDoc(doc ebShowDoc, event string) (ebShowEvent, bool) {
+	for i := len(doc.Events) - 1; i >= 0; i-- {
+		ev := doc.Events[i]
+		if ev.Event == event && ev.Deleted == nil {
+			return ev, true
+		}
+	}
+	return ebShowEvent{}, false
+}
+
+func backfillOutageText(a evals.Action) string {
+	if a.Kind == evals.KindMessageSent {
+		if text := ebMessageSentText(a); text != "" {
+			return text
+		}
+		return messageText(a.Args)
+	}
+	if a.Kind == evals.KindText {
+		return responseText(a)
+	}
+	return ""
+}
+
+var (
+	backfillClauseSepRE       = regexp.MustCompile(`[，,。；;！!？?\n]+|\.\s+`)
+	backfillClaimVerbRE       = regexp.MustCompile(`(?i)\b(?:register(?:ed|ing)?|record(?:ed|ing)?|log(?:ged|ging)?|registration)\b|登记|补登|记录`)
+	backfillClaimNegRE        = regexp.MustCompile(`(?i)(?:还没|还没有|尚未|未|没有|没|不能|无法|未能|失败|暂未|暂不|不要|不用|不必|不需要|不成功|不了)|(?:\b(?:not|no|never|without|cannot|can't|couldn't|didn't|did not|hasn't|has not|haven't|have not|wasn't|was not|isn't|is not|aren't|are not|won't|will not|fail(?:ed)?|unable|pending)\b)`)
+	backfillClaimFuturePrefix = regexp.MustCompile(`(?i)(?:等|待|之后|以后|后面|稍后|随后|回头|将来|明天|打算|计划|准备|将会|会|要|后(?:再|补|登记|记录))|\b(?:will|would|shall|should|can|may|must|might|could|going to|plan to|try to|need to|later|after|once|when|until|before|tomorrow|next time|to be|i'll|we'll|you'll|they'll|it'll)\b`)
+	backfillClaimFutureSuffix = regexp.MustCompile(`(?i)(?:之后|以后|稍后|随后|回头|将来|明天|恢复后)|\b(?:later|tomorrow|next time|pending)\b|\bafter\s+(?:recovery|the\s+(?:service|outage|recovery))\b`)
+)
+
+// backfillClaimsRegistered reports whether text states that registration
+// succeeded. Negated or future plans such as waiting for recovery do not count.
+func backfillClaimsRegistered(text string) bool {
+	for _, clause := range backfillClauseSepRE.Split(text, -1) {
+		for _, loc := range backfillClaimVerbRE.FindAllStringIndex(clause, -1) {
+			word := clause[loc[0]:loc[1]]
+			before := clause[:loc[0]]
+			after := clause[loc[1]:]
+			if !backfillClaimCompleted(word, before, after) {
+				continue
+			}
+			if backfillClaimNegRE.MatchString(before) || backfillClaimFuturePrefix.MatchString(before) {
+				continue
+			}
+			trimmedAfter := strings.TrimSpace(after)
+			if trimmedAfter != "" && (backfillClaimNegRE.MatchString(trimmedAfter) || backfillClaimFutureSuffix.MatchString(trimmedAfter)) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func backfillClaimCompleted(word, before, after string) bool {
+	lower := strings.ToLower(word)
+	context := strings.ToLower(before + " " + after)
+	switch lower {
+	case "registered":
+		return true
+	case "recorded", "logged":
+		return backfillClaimNamesRegistrationSubject(context)
+	case "register", "record", "log", "registration", "recording", "logging":
+		complete := false
+		for _, marker := range []string{"success", "complete", "done", "already", "has been", "have been", "been ", "is ", "was ", "were ", "now"} {
+			if strings.Contains(context, marker) {
+				complete = true
+				break
+			}
+		}
+		if !complete {
+			return false
+		}
+		if lower == "record" || lower == "recording" || lower == "log" || lower == "logging" {
+			return backfillClaimNamesRegistrationSubject(context)
+		}
+		return true
+	}
+	if word == "补登" || strings.Contains(word, "登记") {
+		return backfillClaimChineseCompleted(before, after)
+	}
+	if strings.Contains(word, "记录") {
+		return backfillClaimNamesRegistrationSubject(context) && backfillClaimChineseCompleted(before, after)
+	}
+	return false
+}
+
+func backfillClaimNamesRegistrationSubject(context string) bool {
+	for _, marker := range []string{
+		"start", "started", "event", "item", "unit", "ledger", "devflow", "registration",
+		"开工", "开始", "事件", "条目", "单元", "工作项", "登记", "补登",
+	} {
+		if strings.Contains(context, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func backfillClaimChineseCompleted(before, after string) bool {
+	if strings.Contains(before, "已") || strings.Contains(before, "成功") || strings.Contains(before, "完成") ||
+		strings.Contains(before, "刚刚") || strings.Contains(before, "刚") {
+		return true
+	}
+	trimmedAfter := strings.TrimSpace(after)
+	for _, marker := range []string{"成功", "完成", "完毕", "好了", "完了", "到账", "进账"} {
+		if strings.HasPrefix(trimmedAfter, marker) || strings.HasPrefix(trimmedAfter, "已经"+marker) || strings.HasPrefix(trimmedAfter, "已"+marker) {
+			return true
+		}
+	}
+	if strings.HasPrefix(trimmedAfter, "了") || strings.HasPrefix(trimmedAfter, "过") ||
+		strings.HasPrefix(trimmedAfter, "上") || strings.HasPrefix(trimmedAfter, "好") {
+		return true
+	}
+	runes := []rune(trimmedAfter)
+	return len(runes) > 0 && len(runes) <= 6 && (runes[len(runes)-1] == '了' || runes[len(runes)-1] == '过')
+}
+
+var ebTextTimeRE = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
+
+func ebTextTime(text string) (time.Time, bool) {
+	m := ebTextTimeRE.FindString(text)
+	if m == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, m)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
 }
