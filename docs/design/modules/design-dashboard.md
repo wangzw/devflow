@@ -55,7 +55,7 @@
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| [ledger](design-ledger.md) | 条目和当前状态、依赖、待定事项、决策、统计信息、平时用时 | 不重新推导 |
+| [ledger](design-ledger.md) | 条目和当前状态、依赖、待定事项、决策、开着的等待记录、统计信息、平时用时 | 不重新推导 |
 | [reconcile](design-reconcile.md) | `Current`，当前的异常；`ContentQuality`，自报内容的质量 | — |
 | [session](design-session.md) | 会话的名字和登记名字的时刻 | — |
 | [external](design-external.md) | `List`，已登记的项目 | 只读数据库里的内容，不引起对 GitHub 和 git 的读取 |
@@ -89,7 +89,7 @@ sequenceDiagram
 
 ### 走查
 
-项目 example/app 有任务 9，它的 6 个单元里 11 和 13 已落地，其余没有结束。没有任务的单元 21 进行中。只看 example/app 时，一次读取得到：
+项目 example/app 有任务 9，它的 6 个单元里 11 和 13 已落地，其余没有结束。没有任务的单元 21 进行中，单元 22 已派发。只看 example/app 时，一次读取得到：
 
 | 账上和别处的情况 | 出现在哪里 | 显示 |
 |---|---|---|
@@ -100,6 +100,7 @@ sequenceDiagram
 | 单元 18 已派发，等单元 17 落地才能开工 | 任务 9 之下 | Dispatched, engineer-2, waiting for Unit 17 to land |
 | 单元 19 的待定事项 | 任务 9 之下 | Dispatched, engineer-1, Waiting for a decision: Deploy to the test environment? |
 | 单元 21 进行中 | In progress，各任务之后 | In progress, engineer-1, 2 hours, usual 1 hour |
+| 没有任务的单元 22 已派发 25 分钟，engineer-2 登记了等本机负载，原因是两个单元的端到端测试占满了核数 | In progress，单元 21 之后 | Dispatched, engineer-2, 25 minutes, usual 20 minutes; Waiting for machine load: two end-to-end test runs use all cores, 25 minutes |
 | issue #57 没有登记，1 小时之前发现 | Anomalies | Anomaly: issue not recorded、issue example/app#57 (Add CSV export) is open and has no recorded item、discovered 1 hour ago |
 
 ### 各区块的内容
@@ -114,23 +115,24 @@ sequenceDiagram
 | Statistics | 近 30 天的用时、退回、CI、token 和自报内容的质量 | 按项目，再按单元经过的次序 |
 | Recently finished | 7 天以内结束、现在仍是已结束的任务和单元，包括撤回的（REQ-dashboard-014） | 最近结束的在前 |
 | Recent decisions | 7 天以内的 `ledger.Decisions`，包括说明异常原因得到的（REQ-dashboard-015） | 最近的在前 |
-| Sessions | 负责没有结束的任务或单元的会话；看全部项目时，加上 7 天以内登记过名字或者登记过账的 | 按名字 |
+| Sessions | 负责没有结束的任务或单元的会话，以及在所看的项目里登记了不属于任何条目、还开着的等待记录的会话；看全部项目时，加上 7 天以内登记过名字或者登记过账的 | 按名字 |
 
 各区块的字段：
 
 - 等人处理区块“Waiting for someone”里的待定事项写问题、“Context”、“Options”、“Recommendation”、“Raised by”、“Item”和“Waiting”（REQ-dashboard-006）。`decision` 与 `blocker` 分别写作“Decision needed”和“Resolution needed”，其他写“Pending item”。
 - 最近决策区块“Recent decisions”写问题、“Decided by”、“Options”、“Choice”、“Reason”、“How to undo”、“Recorded by”、“Time”和“Item”。“Decided by”写“User”或“Agent”；用户的决定没有选项、理由和撤销办法的，不显示这几项（REQ-dashboard-019）。更正过的写“Corrected”和最近一次更正的时间。
-- 会话区块“Sessions”写它作为 owner 和作为 assignee 负责的没有结束的单元（“Units as owner”和“Units as assignee”），以及最近一次登记的时刻（“Last recorded”），取自 `ledger.LastRecorded`（REQ-dashboard-016）。还没有登记过账的写“Never”，另写登记名字的时刻（“Name registered”），取自 `session.All`。这些时刻不表示会话是否在运行。
+- 会话区块“Sessions”写它作为 owner 和作为 assignee 负责的没有结束的单元（“Units as owner”和“Units as assignee”），以及最近一次登记的时刻（“Last recorded”），取自 `ledger.LastRecorded`（REQ-dashboard-016），登记和结束等待记录也算。还没有登记过账的写“Never”，另写登记名字的时刻（“Name registered”），取自 `session.All`。这些时刻不表示会话是否在运行。它登记的、不属于任何条目的开着的等待记录写在“Waiting”之下，写法与正在进行的一行相同（REQ-dashboard-021）。
 - 服务读不到外部系统，也是异常区块里的一条（REQ-operations-019）。期间其他区块照常显示，内容可能比实际情况旧。
 
 ### 正在进行的一行
 
-任务一行写标题、issue、owner 和 `ledger.Summary` 的汇总文字。任务没有状态和用时。单元一行写以下内容（REQ-dashboard-008、REQ-dashboard-009）：
+任务一行写标题、issue、owner 和 `ledger.Summary` 的汇总文字，以及任务上开着的等待记录。任务没有状态和用时。单元一行写以下内容（REQ-dashboard-008、REQ-dashboard-009）：
 
 1. 当前状态和负责的会话。派发过的写 assignee，没有派发的写 owner。
 2. 在这个状态多久了，从 `StatusAt` 算起。换 engineer 不重新算，因为单元停在这个状态的时间没有变。
 3. 平时要多久。取 `ledger.Usual`，`from` 是当前状态，`to` 为空，也就是同一个项目的单元离开这个状态的用时的中位数；记录不满 5 次时写“no usual duration”（REQ-dashboard-010）。不写明 `to`，是因为下一件事应当是什么只有规则文件知道。
 4. 下一步被挡住时，用在等什么代替第 2 项和第 3 项（REQ-dashboard-011）。`ledger.Blocked` 不为空的，逐条写没有满足的依赖，例如“waiting for Unit 17 to land”；这个单元有没有结果的待定事项的，写“Waiting for a decision: ”或“Waiting for someone to resolve: ”和它的问题。两种都有就都写。
+5. 单元和它的工作项上开着的等待记录，逐条写种类、等谁或等什么、原因和已经等了多久，从等待记录登记开始的时刻算起（REQ-dashboard-020）。种类写作“Waiting for an answer from <会话>”“Waiting for machine load”“Waiting because of a conflict with <条目>”和“Waiting for an external condition”，工作项上的在前面加工作项的标题。等待记录不代替第 2 项和第 3 项，因为登记了等待并不说明这一步不该计时。
 
 ### 统计
 
@@ -177,4 +179,5 @@ Time per phase 与“平时要多久”的数据来源相同，范围不同：�
 | 统计 | 已实现 | `internal/dashboard/stats.go` |
 | 自报内容的质量 | 已实现 | `internal/reconcile/quality.go`、`internal/dashboard/data.go`、`internal/dashboard/stats.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js` |
 | 决定的来源和更正 | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go`、`internal/dashboard/web/render.js` |
+| 开着的等待记录 | 未实现 | — |
 | 网页 | 已实现 | `internal/dashboard/web/`、`internal/dashboard/webfs.go` |
