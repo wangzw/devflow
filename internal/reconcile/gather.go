@@ -220,42 +220,53 @@ func (s *service) gatherScheduledRecheck(tx *gorm.DB, project external.ProjectID
 	if err != nil {
 		return nil, 0, err
 	}
-	parents := make(map[ledger.ItemID]ledger.ItemID)
-	for _, item := range items {
-		if item.Kind == ledger.KindWorkItem && item.Parent != 0 {
-			parents[item.ID] = item.Parent
-		}
-	}
 	recheck := make(map[ledger.ItemID]bool)
 	seq := position
-	cursor := position
-	for {
-		batch, changesErr := s.ledger.Changes(tx, cursor, gatherChangePageSize)
-		if changesErr != nil {
-			return nil, 0, changesErr
+	if position == 0 {
+		for _, item := range items {
+			recheck[item.ID] = true
 		}
-		if len(batch) == 0 {
-			break
+		lastSeq, lastErr := s.ledger.LastSeq(tx)
+		if lastErr != nil {
+			return nil, 0, lastErr
 		}
-		next := cursor
-		for _, change := range batch {
-			if change.Seq > next {
-				next = change.Seq
+		seq = lastSeq
+	} else {
+		parents := make(map[ledger.ItemID]ledger.ItemID)
+		for _, item := range items {
+			if item.Kind == ledger.KindWorkItem && item.Parent != 0 {
+				parents[item.ID] = item.Parent
 			}
-			if change.Seq > seq {
-				seq = change.Seq
+		}
+		cursor := position
+		for {
+			batch, changesErr := s.ledger.Changes(tx, cursor, gatherChangePageSize)
+			if changesErr != nil {
+				return nil, 0, changesErr
 			}
-			if change.Project == project && change.Item != 0 {
-				recheck[change.Item] = true
-				if parent := parents[change.Item]; parent != 0 {
-					recheck[parent] = true
+			if len(batch) == 0 {
+				break
+			}
+			next := cursor
+			for _, change := range batch {
+				if change.Seq > next {
+					next = change.Seq
+				}
+				if change.Seq > seq {
+					seq = change.Seq
+				}
+				if change.Project == project && change.Item != 0 {
+					recheck[change.Item] = true
+					if parent := parents[change.Item]; parent != 0 {
+						recheck[parent] = true
+					}
 				}
 			}
+			if next <= cursor {
+				break
+			}
+			cursor = next
 		}
-		if next <= cursor {
-			break
-		}
-		cursor = next
 	}
 
 	flow, err := s.flowItems(tx, project)
@@ -341,13 +352,15 @@ func gatherUsualKinds(after string) []ledger.Kind {
 
 func (s *service) gatherDependencies(tx *gorm.DB, in *judgeInput) error {
 	scope := make(map[ledger.ItemID]bool)
+	known := make(map[ledger.ItemID]bool, len(in.Items))
 	for _, item := range in.Items {
-		if !item.Ended || in.Recheck[item.ID] {
+		known[item.ID] = true
+		if !item.Ended || (in.Recheck[item.ID] && gatherDependencyFlags(in.Events[item.ID])) {
 			scope[item.ID] = true
 		}
 	}
 	for id, ok := range in.Recheck {
-		if ok && id != 0 {
+		if ok && id != 0 && !known[id] {
 			scope[id] = true
 		}
 	}
@@ -364,6 +377,15 @@ func (s *service) gatherDependencies(tx *gorm.DB, in *judgeInput) error {
 		in.Deps[id] = deps
 	}
 	return nil
+}
+
+func gatherDependencyFlags(events []ledger.EventRecord) bool {
+	for _, event := range events {
+		if (event.StartMet != nil && !*event.StartMet) || (event.BoardMet != nil && !*event.BoardMet) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
@@ -488,6 +510,19 @@ func (s *service) gatherWaits(tx *gorm.DB, project external.ProjectID, in *judge
 }
 
 func (s *service) gatherPerItem(tx *gorm.DB, in *judgeInput) error {
+	open := make([]ledger.ItemID, 0, len(in.Items))
+	for _, item := range in.Items {
+		if !item.Ended {
+			open = append(open, item.ID)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	blocking, err := s.ledger.BlockedMany(tx, open)
+	if err != nil {
+		return err
+	}
 	for _, item := range in.Items {
 		if item.Ended {
 			continue
@@ -499,11 +534,7 @@ func (s *service) gatherPerItem(tx *gorm.DB, in *judgeInput) error {
 		if len(pending) > 0 {
 			in.Pendings[item.ID] = pending
 		}
-		blocked, err := s.ledger.Blocked(tx, item.ID)
-		if err != nil {
-			return err
-		}
-		if blocked != nil {
+		if blocked := blocking[item.ID]; blocked != nil {
 			in.Blocking[item.ID] = blocked
 		}
 		if step, ok := gatherBlockedStep(item.Status); ok {

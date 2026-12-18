@@ -214,6 +214,9 @@ func TestGatherFields(t *testing.T) {
 	}
 	events14 := []ledger.EventRecord{{ID: 50, Item: 14, Event: ledger.EventCompleted, ChangesStatus: true}}
 	events16 := []ledger.EventRecord{{ID: 80, Item: 16, Event: ledger.EventWithdrawn, ChangesStatus: true}}
+	startMetFalse := false
+	events13[0].StartMet = &startMetFalse
+	events16[0].StartMet = &startMetFalse
 	events21 := []ledger.EventRecord{
 		{ID: 60, Item: 21, Event: ledger.EventCreated, ChangesStatus: true},
 		{ID: 61, Item: 21, Event: ledger.EventStarted, ChangesStatus: true},
@@ -455,8 +458,12 @@ func TestGatherFields(t *testing.T) {
 			t.Errorf("PendingSpans for %d since = %v, want zero", call.Item, call.Since)
 		}
 	}
-	if got := gatherCallItems(led.calls, "Blocked"); !slices.Equal(got, []ledger.ItemID{10, 11, 12}) {
-		t.Errorf("Blocked items = %v, want [10 11 12]", got)
+	if calls := gatherCallsByMethod(led.calls, "Blocked"); len(calls) != 0 {
+		t.Errorf("Blocked calls = %+v, want none", calls)
+	}
+	blockedManyCalls := gatherCallsByMethod(led.calls, "BlockedMany")
+	if len(blockedManyCalls) != 1 || !slices.Equal(blockedManyCalls[0].Items, []ledger.ItemID{10, 11, 12}) {
+		t.Errorf("BlockedMany calls = %+v, want one call for [10 11 12]", blockedManyCalls)
 	}
 	blockedCalls := gatherCallsByMethod(led.calls, "BlockedSpans")
 	if len(blockedCalls) != 2 {
@@ -554,7 +561,7 @@ func TestGatherEndedItemCallCounts(t *testing.T) {
 
 	first, firstSeq, firstTx := gatherRunTx(t, db, svc, req)
 	countsBefore := gatherCallCounts(led, ext)
-	for _, method := range []string{"ledger.List", "ledger.EventsSince", "ledger.Changes", "ledger.Dependencies", "ledger.Usual", "external.Facts"} {
+	for _, method := range []string{"ledger.List", "ledger.EventsSince", "ledger.LastSeq", "ledger.Dependencies", "ledger.Usual", "external.Facts"} {
 		if countsBefore[method] == 0 {
 			t.Fatalf("baseline did not call %s: %v", method, countsBefore)
 		}
@@ -727,9 +734,12 @@ func TestGatherRecheckAndScope(t *testing.T) {
 	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
 
-	t.Run("scheduled reads all pages from zero and filters by project", func(t *testing.T) {
+	t.Run("scheduled at zero rechecks all items without scanning changes", func(t *testing.T) {
 		t.Parallel()
 		db, led, _, svc := newGatherService(t, now)
+		for id := ledger.ItemID(1); id <= 4; id++ {
+			led.putItem(ledger.Item{ID: id, Project: 1, Kind: ledger.KindUnit, Status: ledger.EventStarted})
+		}
 		total := 2*gatherChangePageSize + 5
 		changes := make([]ledger.Change, 0, total)
 		for seq := 1; seq <= total; seq++ {
@@ -757,15 +767,11 @@ func TestGatherRecheckAndScope(t *testing.T) {
 		if !reflect.DeepEqual(in.Recheck, wantRecheck) {
 			t.Errorf("Recheck = %v, want %v", in.Recheck, wantRecheck)
 		}
-		calls := gatherCallsByMethod(led.calls, "Changes")
-		wantAfter := []int64{0, int64(gatherChangePageSize), int64(2 * gatherChangePageSize), int64(total)}
-		if len(calls) != len(wantAfter) {
-			t.Fatalf("Changes calls = %+v, want %d calls", calls, len(wantAfter))
+		if calls := gatherCallsByMethod(led.calls, "Changes"); len(calls) != 0 {
+			t.Errorf("Changes calls = %+v, want none at position zero", calls)
 		}
-		for i, after := range wantAfter {
-			if calls[i].After != after || calls[i].Limit != gatherChangePageSize {
-				t.Errorf("Changes call %d = after %d limit %d, want after %d limit %d", i, calls[i].After, calls[i].Limit, after, gatherChangePageSize)
-			}
+		if calls := gatherCallsByMethod(led.calls, "LastSeq"); len(calls) != 1 {
+			t.Errorf("LastSeq calls = %+v, want one at position zero", calls)
 		}
 		wantDeps := []ledger.ItemID{1, 2, 3, 4, 50}
 		if got := gatherCallItems(led.calls, "Dependencies"); !slices.Equal(got, wantDeps) {
@@ -860,11 +866,49 @@ func TestGatherRecheckAndScope(t *testing.T) {
 		if calls := gatherCallsByMethod(led.calls, "Changes"); len(calls) != 0 {
 			t.Errorf("Changes calls = %+v, want none for immediate gather", calls)
 		}
-		wantDeps := []ledger.ItemID{10, 11, 12, 13}
+		wantDeps := []ledger.ItemID{10, 11, 12}
 		if got := gatherCallItems(led.calls, "Dependencies"); !slices.Equal(got, wantDeps) {
 			t.Errorf("Dependencies items = %v, want %v", got, wantDeps)
 		}
 	})
+}
+
+// TestGatherDependenciesOnlyWhereNeeded checks ended items load dependencies only when rechecking a failed condition flag and recheck IDs outside the item list still load.
+func TestGatherDependenciesOnlyWhereNeeded(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
+	db, led, _, svc := newGatherService(t, now)
+	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
+	endedAt := now.Add(-time.Hour)
+	for _, item := range []ledger.Item{
+		{ID: 10, Project: 1, Kind: ledger.KindTask, Title: "open", Status: ledger.EventDispatched},
+		{ID: 11, Project: 1, Kind: ledger.KindUnit, Title: "ended changed", Status: ledger.EventLanded, Ended: true, EndedAt: endedAt},
+		{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "ended start not met", Status: ledger.EventLanded, Ended: true, EndedAt: endedAt},
+		{ID: 13, Project: 1, Kind: ledger.KindUnit, Title: "ended board not met", Status: ledger.EventLanded, Ended: true, EndedAt: endedAt},
+		{ID: 14, Project: 1, Kind: ledger.KindUnit, Title: "ended unchanged", Status: ledger.EventLanded, Ended: true, EndedAt: endedAt},
+		{ID: 15, Project: 1, Kind: ledger.KindUnit, Title: "ended not rechecked", Status: ledger.EventLanded, Ended: true, EndedAt: endedAt},
+		{ID: 16, Project: 1, Kind: ledger.KindUnit, Title: "ended flags met", Status: ledger.EventLanded, Ended: true, EndedAt: endedAt},
+	} {
+		led.putItem(item)
+	}
+	startFalse, boardFalse := false, false
+	startTrue, boardTrue := true, true
+	led.putEvents(12, ledger.EventRecord{ID: 120, Item: 12, Event: ledger.EventDispatched, StartMet: &startFalse})
+	led.putEvents(13, ledger.EventRecord{ID: 130, Item: 13, Event: ledger.EventApproved, BoardMet: &boardFalse})
+	led.putEvents(15, ledger.EventRecord{ID: 150, Item: 15, Event: ledger.EventDispatched, StartMet: &startFalse})
+	led.putEvents(16, ledger.EventRecord{ID: 160, Item: 16, Event: ledger.EventLanded, StartMet: &startTrue, BoardMet: &boardTrue})
+	scope := map[ledger.ItemID]bool{11: true, 12: true, 13: true, 16: true, 99: true}
+	in, _, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, Scope: scope})
+	wantDeps := []ledger.ItemID{10, 12, 13, 99}
+	if got := gatherCallItems(led.calls, "Dependencies"); !slices.Equal(got, wantDeps) {
+		t.Errorf("Dependencies items = %v, want %v", got, wantDeps)
+	}
+	for id := range map[ledger.ItemID]bool{11: true, 14: true, 15: true, 16: true} {
+		if _, ok := in.Deps[id]; ok {
+			t.Errorf("Deps unexpectedly contains ended item %d", id)
+		}
+	}
 }
 
 // TestGatherUsual checks usual durations are queried for each applicable kind and CI only when a CI rule needs it.
@@ -1119,13 +1163,13 @@ func TestGatherLowerMethodErrors(t *testing.T) {
 		{name: "Events", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Events", sentinel) }},
 		{name: "Dependencies", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Dependencies", sentinel) }},
 		{name: "PendingSpans", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("PendingSpans", sentinel) }},
-		{name: "Blocked", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Blocked", sentinel) }},
+		{name: "BlockedMany", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("BlockedMany", sentinel) }},
 		{name: "BlockedSpans", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("BlockedSpans", sentinel) }},
 		{name: "RegisteredBranches", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("RegisteredBranches", sentinel) }},
 		{name: "Usual", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Usual", sentinel) }},
 		{name: "UsualCI", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("UsualCI", sentinel) }},
 		{name: "UnitOf", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("UnitOf", sentinel) }},
-		{name: "Changes", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("Changes", sentinel) }},
+		{name: "LastSeq", set: func(led *fakeLedger, _ *fakeExternal) { led.failOn("LastSeq", sentinel) }},
 		{name: "ledger Get", set: func(led *fakeLedger, _ *fakeExternal) {
 			led.mu.Lock()
 			led.getFn = func(*gorm.DB, ledger.ItemID) (ledger.Item, error) {
@@ -1156,6 +1200,20 @@ func TestGatherLowerMethodErrors(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Changes after saved position", func(t *testing.T) {
+		t.Parallel()
+		db, led, ext, svc := newGatherService(t, now)
+		if err := db.Create(&positionRow{Name: positionNameFlow, ProjectID: 1, Seq: 1}).Error; err != nil {
+			t.Fatalf("insert position: %v", err)
+		}
+		req := gatherConfigureAllCalls(led, ext, now)
+		led.failOn("Changes", sentinel)
+		_, _, err := gatherTry(t, db, svc, req)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("gather error = %v, want wrapped stand-in failure", err)
+		}
+	})
 
 	t.Run("database reads fail together", func(t *testing.T) {
 		t.Parallel()

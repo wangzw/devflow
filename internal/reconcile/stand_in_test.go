@@ -100,6 +100,7 @@ type ledgerStandInCall struct {
 	Tx         *gorm.DB
 	Project    external.ProjectID
 	Item       ledger.ItemID
+	Items      []ledger.ItemID
 	EventID    ledger.EventID
 	Filter     ledger.Filter
 	WaitFilter ledger.WaitFilter
@@ -446,6 +447,20 @@ func (f *fakeLedger) Blocked(tx *gorm.DB, id ledger.ItemID) (*ledger.Blocking, e
 		return nil, err
 	}
 	return f.blocking[id], nil
+}
+
+func (f *fakeLedger) BlockedMany(tx *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID]*ledger.Blocking, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "BlockedMany", Tx: tx, Items: slices.Clone(ids)})
+	if err := f.failure("BlockedMany"); err != nil {
+		return nil, err
+	}
+	out := make(map[ledger.ItemID]*ledger.Blocking, len(ids))
+	for _, id := range ids {
+		out[id] = f.blocking[id]
+	}
+	return out, nil
 }
 
 func (f *fakeLedger) BlockedSpans(tx *gorm.DB, id ledger.ItemID, step ledger.Step, since time.Time) ([]ledger.Span, error) {

@@ -497,7 +497,10 @@ func TestContentBaselineGather(t *testing.T) {
 		led.putSize(102, ledger.Size{State: ledger.SizeUnavailable})
 		led.putSize(104, ledger.Size{State: ledger.SizePending})
 		led.putSize(105, ledger.Size{State: ledger.SizeReady})
-		led.putChanges(ledger.Change{Seq: 1, Project: 1, Item: 12, Kind: ledger.ChangeEvent})
+		if err := db.Create(&positionRow{Name: positionNameFlow, ProjectID: project.ID, Seq: 1}).Error; err != nil {
+			t.Fatalf("insert flow position: %v", err)
+		}
+		led.putChanges(ledger.Change{Seq: 2, Project: 1, Item: 12, Kind: ledger.ChangeEvent})
 
 		in, _, tx := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now, Rules: cpRuleSet()})
 		wantSizes := map[ledger.EventID]ledger.Size{
@@ -527,11 +530,14 @@ func TestContentRecheckTriggers(t *testing.T) {
 	now := time.Date(2026, 8, 10, 9, 10, 11, 0, time.UTC)
 	project := external.Project{ID: 1, Name: "example/app", Target: "main"}
 	db, led, _, svc := newGatherService(t, now)
+	if err := db.Create(&positionRow{Name: positionNameFlow, ProjectID: project.ID, Seq: 1}).Error; err != nil {
+		t.Fatalf("insert flow position: %v", err)
+	}
 	led.putChanges(
-		ledger.Change{Seq: 1, Project: 1, Item: 20, Kind: ledger.ChangeEventCorrected},
-		ledger.Change{Seq: 2, Project: 1, Item: 21, Kind: ledger.ChangeEventSized},
-		ledger.Change{Seq: 3, Project: 1, Item: 22, Kind: ledger.ChangeEventDeleted},
-		ledger.Change{Seq: 4, Project: 1, Item: 23, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 2, Project: 1, Item: 20, Kind: ledger.ChangeEventCorrected},
+		ledger.Change{Seq: 3, Project: 1, Item: 21, Kind: ledger.ChangeEventSized},
+		ledger.Change{Seq: 4, Project: 1, Item: 22, Kind: ledger.ChangeEventDeleted},
+		ledger.Change{Seq: 5, Project: 1, Item: 23, Kind: ledger.ChangeEvent},
 	)
 	raised := now.Add(-time.Hour)
 	dismissed := now.Add(-30 * time.Minute)
@@ -550,8 +556,8 @@ func TestContentRecheckTriggers(t *testing.T) {
 	}
 
 	in, seq, _ := gatherRunTx(t, db, svc, gatherRequest{Project: project, Now: now})
-	if seq != 4 {
-		t.Errorf("seq = %d, want 4", seq)
+	if seq != 5 {
+		t.Errorf("seq = %d, want 5", seq)
 	}
 	want := map[ledger.ItemID]bool{20: true, 21: true, 22: true, 23: true, 30: true, 31: true, 32: true, 34: true}
 	if !reflect.DeepEqual(in.Recheck, want) {
