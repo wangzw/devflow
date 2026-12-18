@@ -10,7 +10,9 @@ import (
 )
 
 // ContentQuality returns the quality figures for events recorded at or after
-// since and after the content baseline.
+// since and after the content baseline. It counts findings and does not return
+// their text, so a finding that names a foreign item outside the candidate set
+// still counts even when its description falls back to "unit <ID>".
 func (s *service) ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error) {
 	out := Quality{Corrected: s.ledger.Corrections(tx, project, since)}
 	r := s.activeRulesSnapshot()

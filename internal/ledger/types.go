@@ -366,6 +366,14 @@ type Service interface {
 	// events of those items keyed by item ID in Events order. Each item has
 	// its status derived from those events. Both results are empty when no
 	// item has such an event.
+	//
+	// The returned items guarantee that ID, Kind, Status, StatusAt, Ended,
+	// Title, Issue, Parent, and Project match List. The remaining derived
+	// fields (Assignee, Dispatched, StepStartedAt, and a work item's Owner
+	// looked up through its unit) are not guaranteed to match List. Because
+	// other items are not loaded, an early-base finding's description may fall
+	// back to "unit <ID>"; ContentQuality counts findings and does not emit
+	// their text.
 	ContentSnapshot(tx *gorm.DB, project external.ProjectID, after EventID) ([]Item, map[ItemID][]EventRecord, error)
 	// WorkItemCounts returns, for each requested parent ID, the number of work
 	// items whose parent is that ID and whose current status is not withdrawn.
@@ -437,8 +445,9 @@ type Service interface {
 	// query failure is logged.
 	SizeOf(tx *gorm.DB, event EventID) Size
 	// SizeOfMany returns the recorded change sizes of the given submitted or
-	// landed events. Events without a size row or of another kind have no
-	// entry; a query failure is logged and the affected events have no entry.
+	// landed events. Events without a size row, of another kind, or with an
+	// empty State have no entry; a query failure is logged and the affected
+	// events have no entry.
 	SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size
 	// LastRecorded returns the last time the session recorded or modified the
 	// ledger, including starting or ending a wait. A wait ended by the service

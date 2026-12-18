@@ -44,7 +44,8 @@ func (s *service) SizeOf(tx *gorm.DB, id EventID) Size {
 }
 
 // SizeOfMany returns the recorded change sizes of submitted or landed events
-// keyed by event ID. Missing rows and other event kinds have no entry.
+// keyed by event ID. Missing rows, other event kinds, and rows with an empty
+// State have no entry.
 func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size {
 	out := make(map[EventID]Size)
 	if len(events) == 0 {
