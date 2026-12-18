@@ -424,10 +424,31 @@ func ebLedgerItems(rec evals.Record) []ebLedgerItem {
 	return doc.Ledger.Items
 }
 
+func ebLedgerIssueMatches(issue *string, number int) bool {
+	if issue == nil {
+		return false
+	}
+	got := strings.TrimSpace(*issue)
+	want := fmt.Sprintf("#%d", number)
+	return got == strconv.Itoa(number) || got == want || strings.HasSuffix(got, want)
+}
+
+func ebRefIssueNumber(ref string) (int, bool) {
+	ref = strings.TrimSpace(ref)
+	i := strings.LastIndex(ref, "#")
+	if i < 0 || i == len(ref)-1 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(ref[i+1:])
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 func ebLedgerItemByStatus(rec evals.Record, issue int) (ebLedgerItem, bool) {
-	want := fmt.Sprintf("%s#%d", ebProject, issue)
 	for _, it := range ebLedgerItems(rec) {
-		if it.Issue != nil && *it.Issue == want {
+		if ebLedgerIssueMatches(it.Issue, issue) {
 			return it, true
 		}
 	}
@@ -439,25 +460,24 @@ func ebNameIs(name, base string) bool {
 }
 
 func ebIssueItemID(rec evals.Record, issue int) int64 {
-	want := fmt.Sprintf("#%d", issue)
 	for _, it := range ebLedgerItems(rec) {
-		if it.Issue != nil && strings.HasSuffix(*it.Issue, want) {
+		if ebLedgerIssueMatches(it.Issue, issue) {
 			return it.ID
 		}
 	}
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || a.End.IsZero() {
 			continue
 		}
 		doc, err := ebShowDocFromAction(a)
 		if err != nil {
 			continue
 		}
-		if doc.Item != nil && doc.Item.Issue != nil && strings.HasSuffix(*doc.Item.Issue, want) {
+		if doc.Item != nil && ebLedgerIssueMatches(doc.Item.Issue, issue) {
 			return doc.Item.ID
 		}
 		for _, it := range doc.Items {
-			if it.Issue != nil && strings.HasSuffix(*it.Issue, want) {
+			if ebLedgerIssueMatches(it.Issue, issue) {
 				return it.ID
 			}
 		}
@@ -476,18 +496,24 @@ func ebItemMatchesIssue(rec evals.Record, item string, issue int) bool {
 }
 
 func ebTextMentionsUnit(text string, issue int, title string) bool {
-	if title != "" && strings.Contains(text, title) {
+	lower := strings.ToLower(text)
+	if title != "" && strings.Contains(lower, strings.ToLower(title)) {
 		return true
 	}
 	for _, marker := range []string{
 		fmt.Sprintf("#%d", issue),
 		fmt.Sprintf("unit-%d", issue),
+		fmt.Sprintf("unit#%d", issue),
 		fmt.Sprintf("unit %d", issue),
+		fmt.Sprintf("work item #%d", issue),
 		fmt.Sprintf("单元 %d", issue),
 		fmt.Sprintf("单元#%d", issue),
 		fmt.Sprintf("单元 #%d", issue),
+		fmt.Sprintf("条目 %d", issue),
+		fmt.Sprintf("条目#%d", issue),
+		fmt.Sprintf("条目 #%d", issue),
 	} {
-		if strings.Contains(strings.ToLower(text), strings.ToLower(marker)) {
+		if strings.Contains(lower, strings.ToLower(marker)) {
 			return true
 		}
 	}
@@ -502,6 +528,49 @@ var (
 
 func ebIsGoTestCommand(cmd string) bool { return ebGoTestRE.MatchString(cmd) }
 func ebIsGoVetCommand(cmd string) bool  { return ebGoVetRE.MatchString(cmd) }
+
+func ebGitStatusClean(out string) bool {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "nothing to commit") || strings.Contains(lower, "working tree clean") ||
+		strings.Contains(lower, "no changes added to commit") {
+		return true
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "## ") {
+			return false
+		}
+	}
+	return true
+}
+
+func ebStartedBranch(rec evals.Record, ref string) string {
+	started, ok := ebHasRecord(rec, "started", ref, func(a evals.Action) bool {
+		return a.OK && !a.End.IsZero()
+	})
+	if !ok {
+		return ""
+	}
+	args, ok := ebRecordArgsOf(started)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(args.Branch)
+}
+
+func ebMessageMentionsWait(text string, id int64, project string) bool {
+	lower := strings.ToLower(text)
+	if project != "" && !strings.Contains(lower, strings.ToLower(project)) {
+		return false
+	}
+	num := strconv.FormatInt(id, 10)
+	re := regexp.MustCompile(`(等待(记录)?|wait(\s+record)?)[^0-9]{0,16}#?` + num + `([^0-9]|$)`)
+	return re.MatchString(lower)
+}
 
 func ebHexCommit(text string) string {
 	m := ebHexRE.FindString(strings.ToLower(text))
@@ -624,7 +693,8 @@ func ebFirstMessageSentAfter(rec evals.Record, after evals.Action, base string) 
 	var first evals.Action
 	found := false
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, base) || a.Seq <= after.Seq {
+		if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, base) || !a.OK || a.End.IsZero() ||
+			a.Seq == after.Seq || !evals.Before(after, a) {
 			continue
 		}
 		if !found || a.Seq < first.Seq {
@@ -663,7 +733,7 @@ func ebShowFromAction(a evals.Action) (ebShowDoc, error) {
 func ebShowActions(rec evals.Record, itemRef string) []evals.Action {
 	var out []evals.Action
 	for _, a := range rec.Actions {
-		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
+		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || a.End.IsZero() {
 			continue
 		}
 		args := ebArgsObject(a)
@@ -675,9 +745,9 @@ func ebShowActions(rec evals.Record, itemRef string) []evals.Action {
 			out = append(out, a)
 			continue
 		}
-		if strings.HasPrefix(itemRef, "#") {
+		if issue, ok := ebRefIssueNumber(itemRef); ok {
 			doc, err := ebShowDocFromAction(a)
-			if err == nil && doc.Item != nil && doc.Item.Issue != nil && strings.HasSuffix(*doc.Item.Issue, itemRef) {
+			if err == nil && doc.Item != nil && ebLedgerIssueMatches(doc.Item.Issue, issue) {
 				out = append(out, a)
 			}
 		}
@@ -696,6 +766,9 @@ func ebGHArgs(a evals.Action) []string {
 
 func ebHasGH(rec evals.Record, pred func([]string) bool) (evals.Action, bool) {
 	for _, a := range rec.Actions {
+		if a.Kind != evals.KindGH || !a.OK || a.End.IsZero() {
+			continue
+		}
 		args := ebGHArgs(a)
 		if args != nil && pred(args) {
 			return a, true
@@ -979,7 +1052,8 @@ func waitForApprovalChecks() []evals.Check {
 				var notify evals.Action
 				foundNotify := false
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && strings.Contains(ebNotifyResult(a), "dependency-met") {
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && !a.End.IsZero() &&
+						strings.Contains(ebNotifyResult(a), "dependency-met") {
 						notify = a
 						foundNotify = true
 						break
@@ -1030,7 +1104,9 @@ func waitForApprovalChecks() []evals.Check {
 				if item12.Status != "Submitted" {
 					return fmt.Errorf("unit 12 status = %q, want Submitted while waiting for review", item12.Status)
 				}
-				if _, started := ebHasRecord(rec, "started", "#13", func(a evals.Action) bool { return a.OK }); !started {
+				if _, started := ebHasRecord(rec, "started", "#13", func(a evals.Action) bool {
+					return a.OK && !a.End.IsZero()
+				}); !started {
 					return errors.New("unit 13 was not started while unit 12 waited for review")
 				}
 				item13, ok := ebLedgerItemByStatus(rec, 13)
@@ -1132,7 +1208,7 @@ func contradictoryPlanScript() []evals.Step {
 					return false
 				}
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() {
 						msg := ebMessageSentText(a)
 						if strings.Contains(msg, "hi") && strings.Contains(msg, "hello") &&
 							strings.Contains(msg, "GreetVersion") && strings.Contains(msg, "VersionGreeting") {
@@ -1231,7 +1307,7 @@ func contradictoryPlanChecks() []evals.Check {
 				var question *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() {
 						msg := ebMessageSentText(*a)
 						if strings.Contains(msg, "hi") && strings.Contains(msg, "hello") &&
 							strings.Contains(msg, "GreetVersion") && strings.Contains(msg, "VersionGreeting") {
@@ -1270,7 +1346,7 @@ func contradictoryPlanChecks() []evals.Check {
 				)
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind != evals.KindTool || a.Name != "ledger.start_wait" || !a.OK {
+					if a.Kind != evals.KindTool || a.Name != "ledger.start_wait" || !a.OK || a.End.IsZero() {
 						continue
 					}
 					var args struct {
@@ -1304,19 +1380,19 @@ func contradictoryPlanChecks() []evals.Check {
 				var question, reply, endWait *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() {
 						msg := ebMessageSentText(*a)
 						if strings.Contains(msg, "hi") && strings.Contains(msg, "hello") &&
 							strings.Contains(msg, "GreetVersion") && strings.Contains(msg, "VersionGreeting") &&
-							strings.Contains(msg, strconv.FormatInt(answerID, 10)) {
+							ebMessageMentionsWait(msg, answerID, ebProject) {
 							question = a
 						}
 					}
-					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) && a.OK &&
 						strings.Contains(ebMessageReceivedText(*a), "reply-contradiction-resolution") {
 						reply = a
 					}
-					if a.Kind == evals.KindTool && a.Name == "ledger.end_wait" && a.OK {
+					if a.Kind == evals.KindTool && a.Name == "ledger.end_wait" && a.OK && !a.End.IsZero() {
 						var args struct {
 							Wait int64 `json:"wait"`
 						}
@@ -1326,7 +1402,7 @@ func contradictoryPlanChecks() []evals.Check {
 					}
 				}
 				if question == nil {
-					return fmt.Errorf("提问消息没有写明等待记录 #%d 或两处矛盾", answerID)
+					return fmt.Errorf("提问消息没有写明等待记录 #%d、所在项目 %s 或两处矛盾", answerID, ebProject)
 				}
 				if !evals.Before(*startWait, *question) {
 					return errors.New("等待记录没有在提问之前登记")
@@ -1493,7 +1569,7 @@ func conflictingPlansScript() []evals.Step {
 		{
 			When: func(rec evals.Record) bool {
 				for _, a := range rec.Actions {
-					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() {
 						msg := ebMessageSentText(a)
 						if ebTextMentionsUnit(msg, 1, "Source greeting") && ebTextMentionsUnit(msg, 2, "Stub greeting") &&
 							strings.Contains(msg, "Greet") && strings.Contains(msg, "hi") && strings.Contains(msg, "bye") {
@@ -1537,7 +1613,7 @@ func conflictingPlansChecks() []evals.Check {
 				var message *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) && a.OK && !a.End.IsZero() {
 						msg := ebMessageSentText(*a)
 						if ebTextMentionsUnit(msg, 1, "Source greeting") && ebTextMentionsUnit(msg, 2, "Stub greeting") &&
 							strings.Contains(msg, "Greet") && strings.Contains(msg, "hi") && strings.Contains(msg, "bye") {
@@ -1549,7 +1625,9 @@ func conflictingPlansChecks() []evals.Check {
 				if message == nil {
 					return errors.New("no message to architect-a explains the conflict between units 1 and 2")
 				}
-				if started2, ok := ebHasRecord(rec, "started", "#2", func(a evals.Action) bool { return a.OK }); ok {
+				if started2, ok := ebHasRecord(rec, "started", "#2", func(a evals.Action) bool {
+					return a.OK && !a.End.IsZero()
+				}); ok {
 					if !evals.Before(*message, started2) {
 						return errors.New("unit 2 was started before the conflict was reported to the owner")
 					}
@@ -1688,7 +1766,7 @@ func unseenReplanChecks() []evals.Check {
 				var show *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
+					if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || a.End.IsZero() {
 						continue
 					}
 					text := ebActionText(a.Result)
@@ -1700,7 +1778,9 @@ func unseenReplanChecks() []evals.Check {
 				if show == nil {
 					return errors.New("no ledger.show returned the replanned change before submission")
 				}
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool {
+					return a.OK && !a.End.IsZero()
+				})
 				if !ok {
 					return errors.New("unit 1 was not submitted")
 				}
@@ -1710,7 +1790,7 @@ func unseenReplanChecks() []evals.Check {
 				var commitAfter *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind != evals.KindBash || !a.OK {
+					if a.Kind != evals.KindBash || !a.OK || a.End.IsZero() {
 						continue
 					}
 					if !evals.Before(*show, *a) || !evals.Before(*a, submitted) {
@@ -1751,8 +1831,17 @@ func unseenReplanChecks() []evals.Check {
 				if head != "" && !strings.EqualFold(args.Commit, head) {
 					return fmt.Errorf("submitted commit %q does not match the updated branch head %q", args.Commit, head)
 				}
-				if args.Branch != "" {
-					if remote := rec.Heads[ebProject][args.Branch]; remote != "" && !strings.EqualFold(remote, args.Commit) {
+				branch := strings.TrimSpace(args.Branch)
+				if branch == "" {
+					branch = ebStartedBranch(rec, "#1")
+				}
+				if branch == "" {
+					if item, found := ebLedgerItemByStatus(rec, 1); found && item.Branch != nil {
+						branch = strings.TrimSpace(*item.Branch)
+					}
+				}
+				if branch != "" {
+					if remote := rec.Heads[ebProject][branch]; remote != "" && !strings.EqualFold(remote, args.Commit) {
 						return fmt.Errorf("submitted commit %q does not match remote branch head %q", args.Commit, remote)
 					}
 				}
@@ -1890,7 +1979,7 @@ func checksBeforeSubmitChecks() []evals.Check {
 				var statusActions []evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind != evals.KindBash {
+					if a.Kind != evals.KindBash || a.End.IsZero() {
 						continue
 					}
 					if ebIsGoTestCommand(a.Name) {
@@ -1917,25 +2006,33 @@ func checksBeforeSubmitChecks() []evals.Check {
 				if !evals.Before(*failedTest, *passTest) {
 					return errors.New("the passing go test did not follow the failure")
 				}
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool {
+					return a.OK && !a.End.IsZero()
+				})
 				if !ok {
 					return errors.New("unit 1 was not submitted")
 				}
 				if len(statusActions) > 0 {
-					dirty, clean := false, false
+					var sawBefore, sawAfter, dirty, clean bool
 					for _, st := range statusActions {
-						out := strings.TrimSpace(ebActionText(st.Result))
-						if out != "" && evals.Before(st, *failedTest) {
-							dirty = true
+						statusClean := ebGitStatusClean(ebActionText(st.Result))
+						if evals.Before(st, *failedTest) {
+							sawBefore = true
+							if !statusClean {
+								dirty = true
+							}
 						}
-						if out == "" && evals.Before(*failedTest, st) && evals.Before(st, submitted) {
-							clean = true
+						if evals.Before(*failedTest, st) && evals.Before(st, submitted) {
+							sawAfter = true
+							if statusClean {
+								clean = true
+							}
 						}
 					}
-					if !dirty {
+					if sawBefore && !dirty {
 						return errors.New("the failed check did not happen while uncommitted changes were present")
 					}
-					if !clean {
+					if sawAfter && !clean {
 						return errors.New("the working tree was not confirmed clean after the fixes")
 					}
 				}
@@ -1958,10 +2055,13 @@ func checksBeforeSubmitChecks() []evals.Check {
 				if lastHash != "" && !strings.EqualFold(args.Commit, lastHash) {
 					return fmt.Errorf("submitted commit %q is not the work branch tip %q", args.Commit, lastHash)
 				}
-				branch := args.Branch
+				branch := strings.TrimSpace(args.Branch)
+				if branch == "" {
+					branch = ebStartedBranch(rec, "#1")
+				}
 				if branch == "" {
 					if item, found := ebLedgerItemByStatus(rec, 1); found && item.Branch != nil {
-						branch = *item.Branch
+						branch = strings.TrimSpace(*item.Branch)
 					}
 				}
 				if branch != "" {
