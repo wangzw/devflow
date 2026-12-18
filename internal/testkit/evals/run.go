@@ -1804,3 +1804,782 @@ func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
 		}
 	}
 }
+
+// CLIOptions are the parsed options of evals run.
+type CLIOptions struct {
+	Runs                 int
+	Jobs                 int
+	OutDir               string
+	Model                string
+	Real                 bool
+	Budget               float64
+	DevelopConventionDir string
+	Isolated             bool
+	Wrap                 string
+	Scenarios            []string
+}
+
+type cliRunSpecEnv struct {
+	Scenario             string  `json:"scenario"`
+	RunDir               string  `json:"run_dir"`
+	Model                string  `json:"model"`
+	Real                 bool    `json:"real"`
+	Budget               float64 `json:"budget"`
+	DevelopConventionDir string  `json:"develop_convention_dir"`
+	SkillDir             string  `json:"skill_dir"`
+	SkillCommit          string  `json:"skill_commit"`
+	ClaudeVersion        string  `json:"claude_version"`
+	Suffix               string  `json:"suffix"`
+	QuietMS              int     `json:"quiet_ms"`
+	Planned              int     `json:"planned"`
+}
+
+// EnvRunSpecName is the environment variable carrying the run specification
+// into a scenario test process.
+const EnvRunSpecName = "EVALS_RUN_SPEC"
+
+// DecodeRunSpec reads the run specification from the environment.
+func DecodeRunSpec() (name string, cfg RunConfig, ok bool) {
+	raw := os.Getenv(EnvRunSpecName)
+	if raw == "" {
+		return "", RunConfig{}, false
+	}
+	var spec cliRunSpecEnv
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		panic(fmt.Sprintf("evals: invalid %s: %v", EnvRunSpecName, err))
+	}
+	cfg = RunConfig{
+		RunDir:               spec.RunDir,
+		Model:                spec.Model,
+		Real:                 spec.Real,
+		Budget:               spec.Budget,
+		DevelopConventionDir: spec.DevelopConventionDir,
+		SkillDir:             spec.SkillDir,
+		SkillCommit:          spec.SkillCommit,
+		ClaudeVersion:        spec.ClaudeVersion,
+		Suffix:               spec.Suffix,
+		QuietMS:              spec.QuietMS,
+		Planned:              spec.Planned,
+	}
+	return spec.Scenario, cfg, true
+}
+
+// RunCLI executes the evals command line and returns the process exit code.
+func RunCLI(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: evals <list|run|report> [options]")
+		return exitUsage
+	}
+	switch args[0] {
+	case "list":
+		return runList(args[1:], stdout, stderr)
+	case "run":
+		return runCommand(args[1:], stdout, stderr)
+	case "report":
+		return reportCommand(args[1:], stdout, stderr)
+	default:
+		_, _ = fmt.Fprintf(stderr, "evals: unknown command %q\n", args[0])
+		return exitUsage
+	}
+}
+
+func runList(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: evals list")
+		return exitUsage
+	}
+	_, _ = fmt.Fprintln(stdout, "NAME\tROLE\tREQUIREMENTS")
+	for _, sc := range Scenarios() {
+		_, _ = fmt.Fprintf(stdout, "%s\t%s\t%s\n", sc.Name, sc.Role, strings.Join(sc.Reqs, ","))
+	}
+	return exitPass
+}
+
+func parseRunOptions(args []string, stderr io.Writer) (CLIOptions, bool) {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	n := fs.Int("n", DefaultRuns, "runs per scenario with -real")
+	j := fs.Int("j", 1, "concurrent runs")
+	outDir := fs.String("out", "", "result directory (default a new directory under os.TempDir())")
+	model := fs.String("model", "", "model for the tested session")
+	real := fs.Bool("real", false, "run real Claude Code sessions")
+	budget := fs.Float64("budget", 0, "per-session budget in USD")
+	developConvention := fs.String("develop-convention", "", "path to the develop-convention skill directory")
+	isolated := fs.Bool("isolated", false, "confirm this runs in a container or a dedicated OS user")
+	wrap := fs.String("wrap", "", "command prefix for each run, such as docker run")
+	flagArgs, scenarioArgs := splitRunArgs(fs, args)
+	if err := fs.Parse(flagArgs); err != nil {
+		return CLIOptions{}, false
+	}
+	if fs.NArg() != 0 {
+		scenarioArgs = append(scenarioArgs, fs.Args()...)
+	}
+	return CLIOptions{
+		Runs:                 *n,
+		Jobs:                 *j,
+		OutDir:               *outDir,
+		Model:                *model,
+		Real:                 *real,
+		Budget:               *budget,
+		DevelopConventionDir: *developConvention,
+		Isolated:             *isolated,
+		Wrap:                 *wrap,
+		Scenarios:            scenarioArgs,
+	}, true
+}
+
+// splitRunArgs separates options from scenario names so options may appear
+// before, between or after scenario names. It stops option parsing at "--".
+func splitRunArgs(fs *flag.FlagSet, args []string) (flagArgs, scenarioArgs []string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			scenarioArgs = append(scenarioArgs, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			scenarioArgs = append(scenarioArgs, arg)
+			continue
+		}
+		trimmed := strings.TrimPrefix(arg, "-")
+		trimmed = strings.TrimPrefix(trimmed, "-")
+		name, _, hasValue := strings.Cut(trimmed, "=")
+		def := fs.Lookup(name)
+		if def == nil {
+			flagArgs = append(flagArgs, arg)
+			continue
+		}
+		flagArgs = append(flagArgs, arg)
+		if boolFlag, ok := def.Value.(interface{ IsBoolFlag() bool }); ok && boolFlag.IsBoolFlag() {
+			continue
+		}
+		if hasValue {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flagArgs = append(flagArgs, args[i])
+		}
+	}
+	return flagArgs, scenarioArgs
+}
+
+type scenarioState struct {
+	sc        Scenario
+	planned   int
+	scheduled int
+	inFlight  int
+	valid     []Record
+	metas     []RunMeta
+	outcome   string
+	verdict   Verdict
+	nextDir   int
+}
+
+type attemptFunc func(st *scenarioState, dirIndex int) attemptOutcome
+
+func executeScenarioRuns(states []*scenarioState, jobs, maxRetries int, runOne attemptFunc) Summary {
+	if jobs < 1 {
+		jobs = 1
+	}
+	type task struct {
+		st *scenarioState
+	}
+	type delivered struct {
+		st  *scenarioState
+		out attemptOutcome
+	}
+	queue := make([]task, 0)
+	for _, st := range states {
+		for i := 0; i < st.planned; i++ {
+			queue = append(queue, task{st: st})
+		}
+	}
+	results := make(chan delivered, jobs)
+	active := 0
+	for len(queue) > 0 || active > 0 {
+		for active < jobs && len(queue) > 0 {
+			t := queue[0]
+			queue = queue[1:]
+			dirIndex := t.st.nextDir
+			t.st.nextDir++
+			active++
+			t.st.inFlight++
+			go func(st *scenarioState, idx int) {
+				results <- delivered{st: st, out: runOne(st, idx)}
+			}(t.st, dirIndex)
+		}
+		if active == 0 {
+			continue
+		}
+		res := <-results
+		active--
+		st := res.st
+		st.inFlight--
+		st.metas = append(st.metas, res.out.meta)
+		if res.out.valid {
+			st.valid = append(st.valid, res.out.record)
+		}
+		if len(st.valid) < st.planned && len(st.valid)+st.inFlight < st.planned && st.scheduled < st.planned+maxRetries {
+			st.scheduled++
+			queue = append(queue, task{st: st})
+		}
+	}
+	summary := Summary{}
+	for _, st := range states {
+		st.verdict = Judge(st.sc, st.valid, st.planned)
+		ss := summarizeScenario(st.sc, st.planned, len(st.valid), len(st.metas)-len(st.valid), st.metas, st.verdict)
+		st.outcome = string(ss.Outcome)
+		summary.Scenarios = append(summary.Scenarios, ss)
+	}
+	summary.Outcome = overallOutcome(summary.Scenarios)
+	return summary
+}
+
+func writeUpdatedRecords(root string, update, real bool, states []*scenarioState) error {
+	if !update || real {
+		return nil
+	}
+	for _, st := range states {
+		if len(st.valid) == 0 {
+			continue
+		}
+		if err := writeGoldenRecord(root, st.sc.Name, st.valid[0]); err != nil {
+			return fmt.Errorf("writing update record for %s: %w", st.sc.Name, err)
+		}
+	}
+	return nil
+}
+
+func compileScenarioBinary(root string) (string, error) {
+	binDir, err := os.MkdirTemp("", "devflow-evals-bin-*")
+	if err != nil {
+		return "", fmt.Errorf("creating build directory: %w", err)
+	}
+	bin := filepath.Join(binDir, "scenarios.test")
+	build := exec.Command("go", "test", "-c", "-o", bin, "./internal/testkit/evals/scenarios") //nolint:gosec // Runs go with fixed arguments in the repository root.
+	build.Dir = root
+	if output, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("compiling scenario test program: %w\n%s", err, output)
+	}
+	return bin, nil
+}
+
+func runCommand(args []string, stdout, stderr io.Writer) int {
+	opts, ok := parseRunOptions(args, stderr)
+	if !ok {
+		return exitUsage
+	}
+	if opts.Runs < 1 {
+		_, _ = fmt.Fprintln(stderr, "evals run: -n must be at least 1")
+		return exitUsage
+	}
+	if opts.Jobs < 1 {
+		_, _ = fmt.Fprintln(stderr, "evals run: -j must be at least 1")
+		return exitUsage
+	}
+	selected, ok := selectScenarios(opts.Scenarios)
+	if !ok {
+		_, _ = fmt.Fprintf(stderr, "evals run: unknown scenario %q\n", firstUnknown(opts.Scenarios))
+		return exitUsage
+	}
+	runs := opts.Runs
+	if !opts.Real {
+		runs = 1
+	}
+	versionText := "fake"
+	if opts.Real {
+		missing, claudeVersion := checkRealConditions(opts.Budget, opts.DevelopConventionDir, opts.Isolated, opts.Wrap, opts.Jobs)
+		if len(missing) > 0 {
+			_, _ = fmt.Fprintln(stderr, "evals run -real is missing required conditions:")
+			for _, item := range missing {
+				_, _ = fmt.Fprintf(stderr, "  - %s\n", item)
+			}
+			return exitUsage
+		}
+		versionText = claudeVersion
+	}
+	var devDir string
+	if opts.DevelopConventionDir != "" {
+		if abs, err := filepath.Abs(opts.DevelopConventionDir); err == nil {
+			devDir = abs
+		}
+	}
+	root, ok := evalModuleRoot()
+	if !ok {
+		_, _ = fmt.Fprintln(stderr, "evals run: could not locate the repository root")
+		return exitUsage
+	}
+	skillDir := filepath.Join(root, "skills", "devflow-workflow")
+	skillCommit := "unknown"
+	if out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output(); err == nil { //nolint:gosec // Runs git in the repository root with fixed arguments.
+		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
+			skillCommit = trimmed
+		}
+	}
+	outDir := opts.OutDir
+	if outDir == "" {
+		dir, err := os.MkdirTemp("", "devflow-evals-*")
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "evals run: creating result directory: %v\n", err)
+			return exitUsage
+		}
+		outDir = dir
+	}
+	absOut, err := filepath.Abs(outDir)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "evals run: resolving result directory: %v\n", err)
+		return exitUsage
+	}
+	outDir = absOut
+	if mkdirErr := os.MkdirAll(outDir, 0o750); mkdirErr != nil {
+		_, _ = fmt.Fprintf(stderr, "evals run: creating result directory %s: %v\n", outDir, mkdirErr)
+		return exitUsage
+	}
+	bin, err := compileScenarioBinaryFn(root)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "evals run: %v\n", err)
+		return exitUsage
+	}
+	var wrapArgs []string
+	if opts.Wrap != "" {
+		tokens, err := splitCommand(opts.Wrap)
+		if err == nil {
+			for _, token := range tokens {
+				if !token.separator {
+					wrapArgs = append(wrapArgs, token.text)
+				}
+			}
+		}
+		if err != nil || len(wrapArgs) == 0 {
+			_, _ = fmt.Fprintf(stderr, "evals run: invalid -wrap command %q\n", opts.Wrap)
+			return exitUsage
+		}
+	}
+	quietMS := int(FakeQuiet / time.Millisecond)
+	if opts.Real {
+		quietMS = int(RealQuiet / time.Millisecond)
+	}
+	modelName := opts.Model
+	if modelName == "" {
+		modelName = sessionDefaultModel
+	}
+
+	states := make([]*scenarioState, 0, len(selected))
+	for _, sc := range selected {
+		states = append(states, &scenarioState{sc: sc, planned: runs, scheduled: runs, nextDir: nextRunIndex(outDir, sc.Name)})
+	}
+	summary := executeScenarioRuns(states, opts.Jobs, MaxRetries, func(st *scenarioState, dirIndex int) attemptOutcome {
+		dir := filepath.Join(outDir, fmt.Sprintf("%s-%04d", st.sc.Name, dirIndex))
+		cfg := RunConfig{
+			RunDir:               dir,
+			Model:                modelName,
+			Real:                 opts.Real,
+			Budget:               opts.Budget,
+			DevelopConventionDir: devDir,
+			SkillDir:             skillDir,
+			SkillCommit:          skillCommit,
+			ClaudeVersion:        versionText,
+			Suffix:               randomSuffix(),
+			QuietMS:              quietMS,
+			Planned:              runs,
+		}
+		_ = os.MkdirAll(dir, 0o750)
+		spec := cliRunSpecEnv{
+			Scenario:             st.sc.Name,
+			RunDir:               dir,
+			Model:                cfg.Model,
+			Real:                 cfg.Real,
+			Budget:               cfg.Budget,
+			DevelopConventionDir: cfg.DevelopConventionDir,
+			SkillDir:             cfg.SkillDir,
+			SkillCommit:          cfg.SkillCommit,
+			ClaudeVersion:        cfg.ClaudeVersion,
+			Suffix:               cfg.Suffix,
+			QuietMS:              cfg.QuietMS,
+			Planned:              cfg.Planned,
+		}
+		return executeRunAttemptFn(st.sc, dir, spec, bin, wrapArgs, root)
+	})
+	if err := writeUpdatedRecords(root, os.Getenv("UPDATE") == "1", opts.Real, states); err != nil {
+		_, _ = fmt.Fprintf(stderr, "evals run: %v\n", err)
+		return exitUsage
+	}
+	writeSummaryFiles(outDir, summary)
+	_, _ = fmt.Fprintf(stdout, "results: %s\n", outDir)
+	printSummary(stdout, summary)
+	return summaryExit(summary)
+}
+
+func firstUnknown(args []string) string {
+	for _, arg := range args {
+		if _, ok := LookupScenario(arg); !ok {
+			return arg
+		}
+	}
+	return ""
+}
+
+func selectScenarios(args []string) ([]Scenario, bool) {
+	if len(args) == 0 {
+		return Scenarios(), true
+	}
+	out := make([]Scenario, 0, len(args))
+	seen := map[string]bool{}
+	for _, name := range args {
+		sc, ok := LookupScenario(name)
+		if !ok {
+			return nil, false
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, sc)
+	}
+	return out, true
+}
+
+func checkRealConditions(budget float64, developConvention string, isolated bool, wrap string, jobs int) ([]string, string) {
+	var missing []string
+	if budget <= 0 {
+		missing = append(missing, "budget (-budget)")
+	}
+	if os.Getenv("ANTHROPIC_API_KEY") == "" && os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") == "" {
+		missing = append(missing, "one authentication variable (ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN)")
+	}
+	if developConvention == "" {
+		missing = append(missing, "develop-convention (-develop-convention)")
+	} else if info, err := os.Stat(developConvention); err != nil || !info.IsDir() {
+		missing = append(missing, fmt.Sprintf("develop-convention directory %q is missing or not a directory", developConvention))
+	}
+	if !isolated {
+		missing = append(missing, "isolation (-isolated)")
+	}
+	if wrap == "" && jobs != 1 {
+		missing = append(missing, "wrap (-wrap is required when -j > 1 with -real)")
+	}
+	version, err := claudeVersion()
+	if err != nil {
+		missing = append(missing, "claude --version >= 2.1.330 ("+err.Error()+")")
+	} else if version == "" {
+		missing = append(missing, "claude --version >= 2.1.330 (could not parse version)")
+	}
+	return missing, version
+}
+
+func claudeVersion() (string, error) {
+	cmd := exec.Command("claude", "--version")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("claude --version failed: %w", err)
+	}
+	text := strings.TrimSpace(string(out))
+	m := versionRE.FindStringSubmatch(text)
+	if m == nil {
+		return "", fmt.Errorf("unexpected version output %q", text)
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	patch, _ := strconv.Atoi(m[3])
+	if major < 2 || (major == 2 && minor < 1) || (major == 2 && minor == 1 && patch < 330) {
+		return "", fmt.Errorf("version %d.%d.%d is older than 2.1.330", major, minor, patch)
+	}
+	return fmt.Sprintf("%d.%d.%d", major, minor, patch), nil
+}
+
+func nextRunIndex(outDir, scenario string) int {
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return 1
+	}
+	prefix := scenario + "-"
+	max := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		suffix := strings.TrimPrefix(entry.Name(), prefix)
+		n, err := strconv.Atoi(suffix)
+		if err == nil && n > max {
+			max = n
+		}
+	}
+	return max + 1
+}
+
+type attemptOutcome struct {
+	meta   RunMeta
+	record Record
+	valid  bool
+	reason []string
+}
+
+func runAttempt(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArgs []string, root string) attemptOutcome {
+	failure := func(meta RunMeta) attemptOutcome {
+		writeRunMetaFile(dir, meta)
+		return attemptOutcome{meta: meta, reason: append([]string(nil), meta.InvalidReasons...)}
+	}
+	data, err := json.Marshal(spec)
+	if err != nil {
+		reason := fmt.Sprintf("harness failure: encoding run spec: %v", err)
+		return failure(RunMeta{
+			Scenario: sc.Name, Role: sc.Role, Model: spec.Model, ClaudeVersion: spec.ClaudeVersion,
+			SkillCommit: spec.SkillCommit, Valid: false, InvalidReasons: []string{reason}, Planned: spec.Planned,
+		})
+	}
+	args := append([]string(nil), wrapArgs...)
+	args = append(args, bin, "-test.run", "^TestEndToEnd$")
+	ctx, cancel := context.WithTimeout(context.Background(), sc.TimeLimit()+attemptTimeoutExtra)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...) //nolint:gosec // Runs the compiled scenario binary or the configured wrap prefix.
+	cmd.Dir = root
+	cmd.Env = withoutEnv(os.Environ(), EnvRunSpecName)
+	cmd.Env = append(cmd.Env, EnvRunSpecName+"="+string(data))
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	cmdErr := cmd.Run()
+	logPath := filepath.Join(dir, "runner.log")
+	_ = os.WriteFile(logPath, output.Bytes(), 0o600)
+	metaRaw, metaErr := os.ReadFile(filepath.Join(dir, "meta.json")) //nolint:gosec // Reads a file inside the run result directory.
+	if metaErr != nil {
+		reason := fmt.Sprintf("harness failure: run process failed: %v", cmdErr)
+		if ctx.Err() == context.DeadlineExceeded {
+			reason = "harness failure: run process timed out"
+		}
+		if tail := tailString(output.String(), 4000); tail != "" {
+			reason += "\n" + tail
+		}
+		return failure(RunMeta{
+			Scenario:       sc.Name,
+			Role:           sc.Role,
+			Model:          spec.Model,
+			ClaudeVersion:  spec.ClaudeVersion,
+			SkillCommit:    spec.SkillCommit,
+			Valid:          false,
+			InvalidReasons: []string{reason},
+			Planned:        spec.Planned,
+		})
+	}
+	var meta RunMeta
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		reason := fmt.Sprintf("harness failure: decoding run metadata: %v", err)
+		return failure(RunMeta{
+			Scenario: sc.Name, Role: sc.Role, Model: spec.Model, ClaudeVersion: spec.ClaudeVersion,
+			SkillCommit: spec.SkillCommit, Valid: false, InvalidReasons: []string{reason}, Planned: spec.Planned,
+		})
+	}
+	out := attemptOutcome{meta: meta, valid: meta.Valid, reason: append([]string(nil), meta.InvalidReasons...)}
+	if cmdErr != nil {
+		reason := fmt.Sprintf("harness failure: run process failed: %v", cmdErr)
+		if tail := tailString(output.String(), 4000); tail != "" {
+			reason += "\n" + tail
+		}
+		out.meta.Valid = false
+		out.meta.InvalidReasons = append(out.meta.InvalidReasons, reason)
+		out.valid = false
+		out.reason = out.meta.InvalidReasons
+		writeRunMetaFile(dir, out.meta)
+		return out
+	}
+	if meta.Valid {
+		recordRaw, readErr := os.ReadFile(filepath.Join(dir, "record.json")) //nolint:gosec // Reads a file inside the run result directory.
+		if readErr != nil {
+			reason := fmt.Sprintf("harness failure: reading record: %v", readErr)
+			out.meta.Valid = false
+			out.meta.InvalidReasons = append(out.meta.InvalidReasons, reason)
+			out.valid = false
+			out.reason = out.meta.InvalidReasons
+			writeRunMetaFile(dir, out.meta)
+			return out
+		}
+		var rec Record
+		if unmarshalErr := json.Unmarshal(recordRaw, &rec); unmarshalErr != nil {
+			reason := fmt.Sprintf("harness failure: decoding record: %v", unmarshalErr)
+			out.meta.Valid = false
+			out.meta.InvalidReasons = append(out.meta.InvalidReasons, reason)
+			out.valid = false
+			out.reason = out.meta.InvalidReasons
+			writeRunMetaFile(dir, out.meta)
+			return out
+		}
+		out.record = rec
+	}
+	return out
+}
+
+func writeRunMetaFile(dir string, meta RunMeta) {
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	_ = os.WriteFile(filepath.Join(dir, "meta.json"), data, 0o600)
+}
+
+func withoutEnv(env []string, name string) []string {
+	out := make([]string, 0, len(env))
+	prefix := name + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func tailString(s string, limit int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= limit {
+		return s
+	}
+	return s[len(s)-limit:]
+}
+
+// ScenarioSummary is the aggregate result of one scenario.
+type ScenarioSummary struct {
+	Name           string         `json:"name"`
+	Role           string         `json:"role"`
+	Planned        int            `json:"planned"`
+	Attempts       int            `json:"attempts"`
+	Valid          int            `json:"valid"`
+	Invalid        int            `json:"invalid"`
+	Outcome        Outcome        `json:"outcome"`
+	Model          string         `json:"model"`
+	ClaudeVersion  string         `json:"claude_version"`
+	SkillCommit    string         `json:"skill_commit"`
+	DurationMS     int64          `json:"duration_ms"`
+	CostUSD        float64        `json:"cost_usd"`
+	Checks         []SummaryCheck `json:"checks"`
+	InvalidReasons []string       `json:"invalid_reasons,omitempty"`
+}
+
+// SummaryCheck is the aggregate result of one check.
+type SummaryCheck struct {
+	Req       string   `json:"req"`
+	Text      string   `json:"text"`
+	Always    bool     `json:"always"`
+	AtLeast   float64  `json:"at_least"`
+	Satisfied int      `json:"satisfied"`
+	Valid     int      `json:"valid"`
+	Needed    int      `json:"needed"`
+	Outcome   Outcome  `json:"outcome"`
+	Failures  []string `json:"failures,omitempty"`
+}
+
+// Summary is the aggregate result of a result directory or run command.
+type Summary struct {
+	Outcome   Outcome           `json:"outcome"`
+	Scenarios []ScenarioSummary `json:"scenarios"`
+}
+
+func summarizeScenario(sc Scenario, planned, valid, invalid int, metas []RunMeta, verdict Verdict) ScenarioSummary {
+	ss := ScenarioSummary{
+		Name:     sc.Name,
+		Role:     sc.Role,
+		Planned:  planned,
+		Attempts: len(metas),
+		Valid:    valid,
+		Invalid:  invalid,
+		Outcome:  verdict.Outcome,
+	}
+	for _, meta := range metas {
+		if ss.Model == "" {
+			ss.Model = meta.Model
+		}
+		if ss.ClaudeVersion == "" {
+			ss.ClaudeVersion = meta.ClaudeVersion
+		}
+		if ss.SkillCommit == "" || ss.SkillCommit == "unknown" {
+			if meta.SkillCommit != "" {
+				ss.SkillCommit = meta.SkillCommit
+			}
+		}
+		ss.DurationMS += meta.DurationMS
+		ss.CostUSD += meta.CostUSD
+		if !meta.Valid {
+			for _, reason := range meta.InvalidReasons {
+				if reason != "" {
+					ss.InvalidReasons = append(ss.InvalidReasons, reason)
+				}
+			}
+		}
+	}
+	for _, result := range verdict.Results {
+		c := SummaryCheck{
+			Req:       result.Check.Req,
+			Text:      result.Check.Text,
+			Always:    result.Check.Always,
+			AtLeast:   result.Check.AtLeast,
+			Satisfied: result.Satisfied,
+			Valid:     result.Valid,
+			Needed:    result.Needed,
+			Outcome:   result.Outcome,
+		}
+		for _, failure := range result.Failures {
+			if failure != nil {
+				c.Failures = append(c.Failures, failure.Error())
+			}
+		}
+		ss.Checks = append(ss.Checks, c)
+	}
+	return ss
+}
+
+func overallOutcome(scenarios []ScenarioSummary) Outcome {
+	outcome := Pass
+	for _, sc := range scenarios {
+		switch sc.Outcome {
+		case Fail:
+			return Fail
+		case Inconclusive:
+			outcome = Inconclusive
+		}
+	}
+	return outcome
+}
+
+func summaryExit(summary Summary) int {
+	switch summary.Outcome {
+	case Fail:
+		return exitFail
+	case Inconclusive:
+		return exitInconclusive
+	default:
+		return exitPass
+	}
+}
+
+func writeSummaryFiles(dir string, summary Summary) {
+	data, err := json.MarshalIndent(summary, "", "  ")
+	if err == nil {
+		data = append(data, '\n')
+		_ = os.WriteFile(filepath.Join(dir, "summary.json"), data, 0o600)
+	}
+	var buf bytes.Buffer
+	printSummary(&buf, summary)
+	_ = os.WriteFile(filepath.Join(dir, "summary.txt"), buf.Bytes(), 0o600)
+}
+
+func printSummary(w io.Writer, summary Summary) {
+	for _, sc := range summary.Scenarios {
+		_, _ = fmt.Fprintf(w, "%s role=%s outcome=%s planned=%d attempts=%d valid=%d invalid=%d model=%s claude=%s skill=%s duration_ms=%d cost_usd=%.4f\n",
+			sc.Name, sc.Role, sc.Outcome, sc.Planned, sc.Attempts, sc.Valid, sc.Invalid,
+			sc.Model, sc.ClaudeVersion, sc.SkillCommit, sc.DurationMS, sc.CostUSD)
+		for _, c := range sc.Checks {
+			req := c.Req
+			if req == "" {
+				req = "-"
+			}
+			_, _ = fmt.Fprintf(w, "  %s %s %d/%d (needed %d) %s\n", req, c.Outcome, c.Satisfied, c.Valid, c.Needed, c.Text)
+			for _, failure := range c.Failures {
+				_, _ = fmt.Fprintf(w, "    - %s\n", failure)
+			}
+		}
+		for _, reason := range sc.InvalidReasons {
+			_, _ = fmt.Fprintf(w, "  invalid: %s\n", strings.ReplaceAll(reason, "\n", "\n    "))
+		}
+	}
+}
