@@ -50,6 +50,8 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 | `assets/mcp.json` | 会话连接服务的 MCP 配置 | Claude Code，由启动脚本传入 |
 | `scripts/cr.sh` | 启动和恢复会话 | 用户执行 |
 | `scripts/tests/run.sh` | 启动脚本的测试 | 修改启动脚本之后执行 |
+| `scripts/plan-history.sh` | 留存每一版计划 | architect 在派发和计划变更后执行 |
+| `scripts/tests/plan-history.sh` | 计划归档脚本的测试 | 修改计划归档脚本之后执行 |
 
 两个角色共用的规则只写在 `SKILL.md` 里，角色文件引用它。会话不读对方的角色文件，因此一步需要对方配合的，两份文件各写自己的一半。
 
@@ -578,6 +580,6 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 |---|---|---|
 | 共用流程和角色流程 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 规则文件 | 已实现 | `skills/devflow-workflow/rules.yaml` |
-| 自报内容的填写、更正和计划的留存 | 未实现 | — |
+| 自报内容的填写、更正和计划的留存 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/scripts/plan-history.sh` |
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
 | 项目的准备 | 已实现 | `skills/devflow-workflow/references/setup.md` |
