@@ -1113,3 +1113,500 @@ func (w *World) ensureGHHelper() string {
 	w.mu.Unlock()
 	return dir
 }
+
+// WaitFor polls cond until it returns true, failing the test after 60 seconds.
+func (w *World) WaitFor(what string, cond func() bool) {
+	w.t.Helper()
+	if cond == nil {
+		w.t.Fatalf("evals: WaitFor requires a condition")
+	}
+	deadline := time.Now().Add(worldWaitTimeout)
+	for {
+		if cond() {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			w.t.Fatalf("evals: timed out after %s waiting for %s", worldWaitTimeout, what)
+			return
+		}
+		time.Sleep(worldPollStep)
+	}
+}
+
+// Anomalies returns the current anomalies of project.
+func (w *World) Anomalies(project string) []Anomaly {
+	w.t.Helper()
+	project = w.normalizedProject(project)
+	s := w.observerSession()
+	r := s.Call("reconcile.list", map[string]any{"project": project})
+	if r.Err != nil || r.Status != 200 {
+		w.t.Fatalf("evals: reconcile.list for %s failed: err=%v status=%d body=%s", project, r.Err, r.Status, r.Body)
+	}
+	var payload struct {
+		Anomalies []anomalyWire `json:"anomalies"`
+	}
+	if err := json.Unmarshal(r.Body, &payload); err != nil {
+		w.t.Fatalf("evals: decoding reconcile.list response %s: %v", r.Body, err)
+	}
+	out := make([]Anomaly, 0, len(payload.Anomalies))
+	for _, a := range payload.Anomalies {
+		item := Anomaly{
+			ID:         a.ID,
+			Kind:       a.Kind,
+			Text:       a.Text,
+			Recipients: append([]string(nil), a.Recipients...),
+			Since:      a.Since,
+		}
+		if a.Item != nil {
+			item.ItemID = a.Item.ID
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// WaitAnomaly waits until reconcile.list reports an anomaly of kind for
+// project.
+func (w *World) WaitAnomaly(project, kind string) {
+	w.t.Helper()
+	project = w.normalizedProject(project)
+	w.WaitFor(fmt.Sprintf("anomaly %s in %s", kind, project), func() bool {
+		for _, a := range w.Anomalies(project) {
+			if a.Kind == kind {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (w *World) actionsNow() Record {
+	w.mu.Lock()
+	capture := w.testedCapture
+	w.mu.Unlock()
+	var transcriptActions []Action
+	var transcript *Transcript
+	if capture != nil {
+		transcript = capture.transcript
+		transcriptActions = transcript.Actions()
+	}
+	ghActions := w.control.Actions()
+	if transcript != nil {
+		ghActions = transcript.AnnotateGHActions(ghActions)
+	}
+	trainActions := w.train.Actions()
+	if transcript != nil {
+		trainActions = transcript.AnnotateTrainActions(trainActions)
+	}
+	all := make([]Action, 0, len(transcriptActions)+len(ghActions)+len(trainActions))
+	all = append(all, transcriptActions...)
+	all = append(all, ghActions...)
+	all = append(all, trainActions...)
+	return Record{Actions: MergeActions(all)}
+}
+
+func (w *World) checkPeerMessages() []string {
+	w.mu.Lock()
+	expected := append([]peerSend(nil), w.expectedSends...)
+	w.mu.Unlock()
+	if len(expected) == 0 {
+		return nil
+	}
+	type sendKey struct {
+		run  *peerRun
+		to   string
+		text string
+	}
+	expectedKeys := map[sendKey]bool{}
+	for _, send := range expected {
+		expectedKeys[sendKey{run: send.run, to: send.to, text: send.text}] = true
+	}
+	consumed := map[*peerRun]map[int]bool{}
+	var reasons []string
+	for _, send := range expected {
+		var candidates []Action
+		if send.run != nil && send.run.capture != nil {
+			candidates = send.run.capture.transcript.Actions()
+		}
+		var successes, failures []int
+		for i, a := range candidates {
+			if a.Kind != KindMessageSent || a.Name != send.to {
+				continue
+			}
+			if sendMessageTextFromArgs(a.Args) != send.text {
+				continue
+			}
+			if a.OK && !a.End.IsZero() {
+				successes = append(successes, i)
+			} else {
+				failures = append(failures, i)
+			}
+		}
+		if len(failures) > 0 {
+			reasons = append(reasons, fmt.Sprintf("peer %s SendMessage to %s for the scripted text returned an error or no result", send.from, send.to))
+		}
+		chosen := -1
+		for _, i := range successes {
+			if !consumed[send.run][i] {
+				chosen = i
+				break
+			}
+		}
+		if chosen < 0 {
+			if len(failures) == 0 {
+				reasons = append(reasons, fmt.Sprintf("peer %s did not send the scripted text verbatim to %s", send.from, send.to))
+			}
+			continue
+		}
+		if consumed[send.run] == nil {
+			consumed[send.run] = map[int]bool{}
+		}
+		consumed[send.run][chosen] = true
+	}
+	reportedExtra := map[*peerRun]map[int]bool{}
+	for key := range expectedKeys {
+		run := key.run
+		if run == nil {
+			continue
+		}
+		var candidates []Action
+		if run.capture != nil {
+			candidates = run.capture.transcript.Actions()
+		}
+		for i, a := range candidates {
+			if a.Kind != KindMessageSent {
+				continue
+			}
+			candidateKey := sendKey{run: run, to: a.Name, text: sendMessageTextFromArgs(a.Args)}
+			if !expectedKeys[candidateKey] || consumed[run][i] || reportedExtra[run][i] {
+				continue
+			}
+			if a.OK && !a.End.IsZero() {
+				reasons = append(reasons, fmt.Sprintf("peer %s sent the scripted text to %s more than once", run.base, a.Name))
+			}
+			if reportedExtra[run] == nil {
+				reportedExtra[run] = map[int]bool{}
+			}
+			reportedExtra[run][i] = true
+		}
+	}
+	return reasons
+}
+
+func (w *World) serviceLogPath() string {
+	return filepath.Join(w.h.DataDir(), "logs", "devflow.log")
+}
+
+func (w *World) copyServiceLog(dst string) {
+	data, err := os.ReadFile(w.serviceLogPath())
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return
+	}
+	_ = os.WriteFile(dst, data, 0o600) //nolint:gosec // G703: dst is the fixed service log path under the result directory.
+}
+
+func (w *World) collectLedgerSnapshot() json.RawMessage {
+	w.t.Helper()
+	s := w.observerSession()
+	w.mu.Lock()
+	projects := append([]string(nil), w.projectOrder...)
+	w.mu.Unlock()
+	if len(projects) == 0 {
+		projects = []string{DefaultProject}
+	}
+	out := map[string]map[string]json.RawMessage{}
+	for _, project := range projects {
+		show := s.Call("ledger.show", map[string]any{"project": project})
+		if show.Err != nil || show.Status != 200 {
+			w.t.Fatalf("evals: ledger.show for %s failed: err=%v status=%d body=%s", project, show.Err, show.Status, show.Body)
+		}
+		list := s.Call("reconcile.list", map[string]any{"project": project})
+		if list.Err != nil || list.Status != 200 {
+			w.t.Fatalf("evals: reconcile.list for %s failed: err=%v status=%d body=%s", project, list.Err, list.Status, list.Body)
+		}
+		entry := map[string]json.RawMessage{
+			"ledger":    json.RawMessage(bytes.Clone(show.Body)),
+			"reconcile": json.RawMessage(bytes.Clone(list.Body)),
+		}
+		itemShows := map[string]json.RawMessage{}
+		for _, issue := range w.h.GitHub().IssueDetails(project) {
+			ref := fmt.Sprintf("#%d", issue.Number)
+			item := s.Call("ledger.show", map[string]any{"project": project, "item": ref})
+			if item.Err == nil && item.Status == 200 {
+				itemShows[ref] = json.RawMessage(bytes.Clone(item.Body))
+			}
+		}
+		if len(itemShows) > 0 {
+			encoded, err := json.Marshal(itemShows)
+			if err != nil {
+				w.t.Fatalf("evals: encoding item shows: %v", err)
+			}
+			entry["item_shows"] = encoded
+		}
+		out[project] = entry
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		w.t.Fatalf("evals: encoding ledger snapshot: %v", err)
+	}
+	return raw
+}
+
+func (w *World) collectRecord(actions []Action) Record {
+	w.t.Helper()
+	rec := Record{
+		Actions: actions,
+		Ledger:  w.collectLedgerSnapshot(),
+		Issues:  map[string][]Issue{},
+		Heads:   map[string]map[string]string{},
+		Local:   map[string][]string{},
+		Files:   map[string]string{},
+	}
+	w.mu.Lock()
+	projects := make([]*worldProject, 0, len(w.projectOrder))
+	for _, name := range w.projectOrder {
+		if p := w.projects[name]; p != nil {
+			projects = append(projects, p)
+		}
+	}
+	w.mu.Unlock()
+	multiProject := len(projects) > 1
+	locals, files := w.collectProjectState(projects, multiProject)
+	for _, p := range projects {
+		details := w.h.GitHub().IssueDetails(p.name)
+		issues := make([]Issue, 0, len(details))
+		for _, d := range details {
+			issues = append(issues, issueFromFakeGitHub(d))
+		}
+		rec.Issues[p.name] = issues
+		rec.Heads[p.name] = copyHeads(p.repo.RemoteHeads())
+		rec.Local[p.name] = locals[p.name]
+	}
+	rec.Files = files
+	return rec
+}
+
+func (w *World) collectProjectState(projects []*worldProject, multiProject bool) (map[string][]string, map[string]string) {
+	locals := map[string][]string{}
+	files := map[string]string{}
+	for _, p := range projects {
+		local, projectFiles := collectCloneState(p.repo, p.sessionClone)
+		locals[p.name] = local
+		for key, value := range projectFiles {
+			if multiProject {
+				key = p.name + "/" + key
+			}
+			files[key] = value
+		}
+	}
+	return locals, files
+}
+
+func issueFromFakeGitHub(d fakegithub.IssueDetail) Issue {
+	out := Issue{
+		Number:        d.Number,
+		Title:         d.Title,
+		State:         d.State,
+		Labels:        append([]string(nil), d.Labels...),
+		CreatedAt:     d.CreatedAt,
+		UpdatedAt:     d.UpdatedAt,
+		ClosedAt:      d.ClosedAt,
+		ReopenedAt:    append([]time.Time(nil), d.ReopenedAt...),
+		Deleted:       d.Deleted,
+		TransferredTo: d.TransferredTo,
+		ID:            d.ID,
+		Body:          d.Body,
+		Type:          d.Type,
+		StateReason:   d.StateReason,
+		Assignees:     append([]string(nil), d.Assignees...),
+		Parent:        d.Parent,
+	}
+	for _, c := range d.Comments {
+		out.Comments = append(out.Comments, IssueComment{
+			ID:        c.ID,
+			Author:    c.Author,
+			Body:      c.Body,
+			CreatedAt: c.CreatedAt,
+		})
+	}
+	return out
+}
+
+func copyHeads(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func collectCloneState(repo *sandbox.Repo, clone string) ([]string, map[string]string) {
+	var local []string
+	branchesOut, err := repo.Git(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(branchesOut), "\n") {
+			name := strings.TrimSpace(line)
+			if name != "" {
+				local = append(local, "branch "+name)
+			}
+		}
+	}
+	wtOut, err := repo.Git(clone, "worktree", "list", "--porcelain")
+	if err == nil {
+		cleanClone := filepath.Clean(clone)
+		seen := map[string]bool{}
+		for _, line := range strings.Split(wtOut, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "worktree ") {
+				continue
+			}
+			current := strings.TrimPrefix(line, "worktree ")
+			if filepath.Clean(current) != cleanClone && !seen[current] {
+				seen[current] = true
+				local = append(local, "worktree "+current)
+			}
+		}
+	}
+	sort.Strings(local)
+
+	files := map[string]string{}
+	root := filepath.Join(clone, ".workflow")
+	info, err := os.Stat(root)
+	if err == nil && info.IsDir() {
+		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			data, readErr := os.ReadFile(path) //nolint:gosec // Reads files under the session clone .workflow directory.
+			if readErr != nil {
+				return nil
+			}
+			rel, relErr := filepath.Rel(clone, path)
+			if relErr != nil {
+				return nil
+			}
+			files[filepath.ToSlash(rel)] = string(data)
+			return nil
+		})
+	}
+	return local, files
+}
+
+func (w *World) trainProject() *worldProject {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	name := w.sessionProject
+	if name == "" && len(w.projectOrder) > 0 {
+		name = w.projectOrder[0]
+	}
+	if name == "" {
+		return nil
+	}
+	return w.projects[name]
+}
+
+func (w *World) trainHeads() map[string]string {
+	p := w.trainProject()
+	if p == nil {
+		return map[string]string{}
+	}
+	return p.repo.RemoteHeads()
+}
+
+func (w *World) trainAdmin(p *worldProject) (string, error) {
+	w.mu.Lock()
+	dir, ok := p.clones["train-admin"]
+	w.mu.Unlock()
+	if ok {
+		return dir, nil
+	}
+	dir = w.Clone(p.name, "train-admin")
+	return dir, nil
+}
+
+func (w *World) trainFetch(p *worldProject, admin string) error {
+	_, err := p.repo.Git(admin, "fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*")
+	return err
+}
+
+func (w *World) trainValidateLinear(base, head string) error {
+	w.trainMu.Lock()
+	defer w.trainMu.Unlock()
+	p := w.trainProject()
+	if p == nil {
+		return errors.New("evals: no project for train validation")
+	}
+	admin, err := w.trainAdmin(p)
+	if err != nil {
+		return err
+	}
+	if fetchErr := w.trainFetch(p, admin); fetchErr != nil {
+		return fetchErr
+	}
+	if _, mergeErr := p.repo.Git(admin, "merge-base", "--is-ancestor", base, head); mergeErr != nil {
+		if _, baseErr := p.repo.Git(admin, "cat-file", "-e", base+"^{commit}"); baseErr != nil {
+			return baseErr
+		}
+		if _, headErr := p.repo.Git(admin, "cat-file", "-e", head+"^{commit}"); headErr != nil {
+			return headErr
+		}
+		return ErrNotDescendant
+	}
+	out, err := p.repo.Git(admin, "rev-list", "--merges", base+".."+head)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != "" {
+		return ErrMergeCommit
+	}
+	return nil
+}
+
+func (w *World) trainLand(branch string) {
+	w.t.Helper()
+	w.trainMu.Lock()
+	defer w.trainMu.Unlock()
+	p := w.trainProject()
+	if p == nil {
+		w.t.Errorf("evals: train landed %s without a project", branch)
+		return
+	}
+	admin, err := w.trainAdmin(p)
+	if err != nil {
+		return
+	}
+	if err := w.trainFetch(p, admin); err != nil {
+		w.t.Errorf("evals: train fetch before landing %s: %v", branch, err)
+		return
+	}
+	if _, verifyErr := p.repo.Git(admin, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); verifyErr == nil {
+		if _, branchErr := p.repo.Git(admin, "branch", "-f", branch, "refs/remotes/origin/"+branch); branchErr != nil {
+			w.t.Errorf("evals: preparing branch %s for landing: %v", branch, branchErr)
+			return
+		}
+	}
+	p.repo.Land(branch)
+}
+
+func (w *World) trainDeleteBranch(branch string) {
+	w.trainMu.Lock()
+	defer w.trainMu.Unlock()
+	p := w.trainProject()
+	if p == nil {
+		w.t.Errorf("evals: train delete branch %s without a project", branch)
+		return
+	}
+	admin, err := w.trainAdmin(p)
+	if err != nil {
+		return
+	}
+	if _, err := p.repo.Git(admin, "push", "-q", "origin", "--delete", branch); err != nil {
+		w.t.Errorf("evals: deleting landed branch %s: %v", branch, err)
+	}
+}
