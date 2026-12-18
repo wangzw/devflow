@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -51,13 +52,35 @@ func unitWorldHelpersDemo(d Demo) {
 	}
 }
 
-func registerUnitScenario(sc Scenario) {
+func registerUnitScenario(t *testing.T, sc Scenario) {
+	t.Helper()
 	scenarioMu.Lock()
-	defer scenarioMu.Unlock()
 	if _, exists := scenarioRegistry[sc.Name]; exists {
+		scenarioMu.Unlock()
 		panic("evals: duplicate test scenario " + sc.Name)
 	}
 	scenarioRegistry[sc.Name] = sc
+	scenarioMu.Unlock()
+	t.Cleanup(func() {
+		scenarioMu.Lock()
+		delete(scenarioRegistry, sc.Name)
+		scenarioMu.Unlock()
+	})
+}
+
+func registerScenarioForTest(t *testing.T, sc Scenario) {
+	t.Helper()
+	RegisterScenario(sc)
+	t.Cleanup(func() {
+		scenarioMu.Lock()
+		delete(scenarioRegistry, sc.Name)
+		scenarioMu.Unlock()
+		if sc.Demo != nil {
+			fakeDemoMu.Lock()
+			delete(fakeDemos, sc.Name)
+			fakeDemoMu.Unlock()
+		}
+	})
 }
 
 // TestRunTimingConstants checks the quiet periods and default time limit used
@@ -81,7 +104,7 @@ func TestRunTimingConstants(t *testing.T) {
 // reported when -real prerequisites are missing.
 func TestRunCLIListAndMissingRealConditions(t *testing.T) {
 	temp := t.TempDir()
-	RegisterScenario(Scenario{
+	registerScenarioForTest(t, Scenario{
 		Name: "unit-list-test",
 		Role: RoleEngineer,
 		Reqs: []string{"REQ-unit-001"},
@@ -347,9 +370,9 @@ func TestNormalizeRecordTimeCollisions(t *testing.T) {
 			},
 		}}
 	}
-	// Both records have the same timestamp order and equality pattern:
-	// start < anchor < end < next. The second packs end into the anchor's
-	// wall-clock second, which used to change the canonical mapping.
+	// Both records have the same timestamp order and equality pattern
+	// (start < anchor < end < next); in the second, end shares the anchor's
+	// wall-clock second.
 	recA := makeRec(base, base.Add(2*time.Second), base.Add(3*time.Second), base.Add(4*time.Second))
 	recB := makeRec(base.Add(10*time.Minute), base.Add(10*time.Minute+2*time.Second),
 		base.Add(10*time.Minute+2*time.Second+500*time.Millisecond), base.Add(10*time.Minute+3*time.Second))
@@ -425,7 +448,7 @@ func TestSplitCommand(t *testing.T) {
 // TestReportCommand checks that report writes summary output from a run
 // directory.
 func TestReportCommand(t *testing.T) {
-	RegisterScenario(Scenario{
+	registerScenarioForTest(t, Scenario{
 		Name: "unit-report-test",
 		Role: RoleEngineer,
 		Checks: []Check{{
@@ -535,7 +558,7 @@ func TestRunQuietWaitsForTurnCompletion(t *testing.T) {
 			},
 		}},
 	}
-	registerUnitScenario(sc)
+	registerUnitScenario(t, sc)
 	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: quiet, exitWait: 100 * time.Millisecond})
 	if !result.Valid {
 		t.Fatalf("quiet run invalid: %v", result.InvalidReasons)
@@ -586,7 +609,7 @@ func TestRunCommandOptionAfterScenario(t *testing.T) {
 			Text: "pass", Always: true, Eval: func(Record) error { return nil },
 		}},
 	}
-	registerUnitScenario(sc)
+	registerUnitScenario(t, sc)
 	oldCompile := compileScenarioBinaryFn
 	oldAttempt := executeRunAttemptFn
 	var sawDir, sawBin string
@@ -663,9 +686,9 @@ func TestRunCommandQuietAndTiming(t *testing.T) {
 			Text: "pass", Always: true, Eval: func(Record) error { return nil },
 		}},
 	}
-	registerUnitScenario(scFakeA)
-	registerUnitScenario(scFakeB)
-	registerUnitScenario(scReal)
+	registerUnitScenario(t, scFakeA)
+	registerUnitScenario(t, scFakeB)
+	registerUnitScenario(t, scReal)
 	t.Setenv("UPDATE", "")
 
 	durations := map[string]int64{
@@ -1055,7 +1078,7 @@ func TestRunAttemptTimeout(t *testing.T) {
 func TestRunScenarioTimeout(t *testing.T) {
 	const limit = 150 * time.Millisecond
 	sc := Scenario{Name: "unit-timeout-scenario", Role: RoleEngineer, Demo: unitRecvLoopDemo, Limit: limit}
-	registerUnitScenario(sc)
+	registerUnitScenario(t, sc)
 	start := time.Now()
 	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", QuietMS: 5000})
 	elapsed := time.Since(start)
@@ -1769,7 +1792,7 @@ func TestNormalizeRecordLedgerAnomalyOrder(t *testing.T) {
 // TestReportCommandMissingMeta checks that report marks a run missing meta as
 // invalid and inconclusive with the recorded reasons.
 func TestReportCommandMissingMeta(t *testing.T) {
-	RegisterScenario(Scenario{
+	registerScenarioForTest(t, Scenario{
 		Name: "unit-report-missing-meta",
 		Role: RoleEngineer,
 		Checks: []Check{{
@@ -1819,7 +1842,7 @@ func TestReportCommandMissingMeta(t *testing.T) {
 // TestReportCommandInvalidRecord checks that report treats missing and
 // corrupt records as invalid and inconclusive.
 func TestReportCommandInvalidRecord(t *testing.T) {
-	RegisterScenario(Scenario{
+	registerScenarioForTest(t, Scenario{
 		Name: "unit-report-invalid-record",
 		Role: RoleEngineer,
 		Checks: []Check{{
@@ -1912,7 +1935,7 @@ func TestWorldSessionHelpers(t *testing.T) {
 		},
 		Demo: unitWorldHelpersDemo,
 	}
-	registerUnitScenario(sc)
+	registerUnitScenario(t, sc)
 	result := RunScenario(t, sc, RunConfig{Suffix: "k7f2", Quiet: FakeQuiet})
 	if !result.Valid {
 		t.Fatalf("world session helpers run invalid: %v", result.InvalidReasons)
@@ -2064,4 +2087,442 @@ func TestNormalizeRecordMultiProjectPlaceholders(t *testing.T) {
 	if !bytes.Equal(firstJSON, secondJSON) {
 		t.Errorf("replacement source order changed normalization:\n%s\n%s", firstJSON, secondJSON)
 	}
+}
+
+// TestExecuteScenarioRunsRetryDoesNotOversubscribe checks that a retry queued
+// while planned runs remain cannot push valid runs past the planned count.
+func TestExecuteScenarioRunsRetryDoesNotOversubscribe(t *testing.T) {
+	sc := Scenario{Name: "unit-retry-order", Role: RoleEngineer, Checks: []Check{{
+		Text: "pass", Always: true, Eval: func(Record) error { return nil },
+	}}}
+	state := &scenarioState{sc: sc, planned: 2, scheduled: 2, nextDir: 1}
+	var attempts atomic.Int32
+	summary := executeScenarioRuns([]*scenarioState{state}, 1, MaxRetries, func(st *scenarioState, dirIndex int) attemptOutcome {
+		if attempts.Add(1) == 1 {
+			return attemptOutcome{
+				meta:  RunMeta{Scenario: st.sc.Name, Valid: false, InvalidReasons: []string{"first invalid"}, Planned: 2},
+				valid: false,
+			}
+		}
+		return attemptOutcome{
+			meta:   RunMeta{Scenario: st.sc.Name, Valid: true, Planned: 2},
+			record: Record{Files: map[string]string{"ok": "1"}},
+			valid:  true,
+		}
+	})
+	if attempts.Load() != 3 {
+		t.Errorf("attempts = %d, want 3", attempts.Load())
+	}
+	if state.scheduled != 3 {
+		t.Errorf("scheduled runs = %d, want 3", state.scheduled)
+	}
+	if len(summary.Scenarios) != 1 {
+		t.Fatalf("scenario summaries = %+v", summary.Scenarios)
+	}
+	ss := summary.Scenarios[0]
+	if ss.Valid > ss.Planned {
+		t.Errorf("valid = %d exceeds planned = %d", ss.Valid, ss.Planned)
+	}
+	if ss.Planned != 2 || ss.Valid != 2 || ss.Attempts != 3 || ss.Invalid != 1 {
+		t.Errorf("scenario summary = %+v", ss)
+	}
+}
+
+func expectPanic(t *testing.T, want string, fn func()) {
+	t.Helper()
+	defer func() {
+		got := recover()
+		if got == nil {
+			t.Fatalf("expected panic containing %q", want)
+		}
+		if text := fmt.Sprint(got); !strings.Contains(text, want) {
+			t.Errorf("panic = %q, want substring %q", text, want)
+		}
+	}()
+	fn()
+}
+
+// TestRegisterScenarioPanicsOnInvalidName checks that an invalid scenario name
+// is rejected.
+func TestRegisterScenarioPanicsOnInvalidName(t *testing.T) {
+	expectPanic(t, "invalid scenario name", func() {
+		RegisterScenario(Scenario{Name: "Invalid Name", Role: RoleEngineer})
+	})
+}
+
+// TestRegisterScenarioPanicsOnInvalidRole checks that an unknown scenario role
+// is rejected.
+func TestRegisterScenarioPanicsOnInvalidRole(t *testing.T) {
+	expectPanic(t, "invalid role", func() {
+		RegisterScenario(Scenario{Name: "unit-invalid-role", Role: "reviewer"})
+	})
+}
+
+// TestRegisterScenarioPanicsOnDuplicateName checks that registering a scenario
+// name twice panics.
+func TestRegisterScenarioPanicsOnDuplicateName(t *testing.T) {
+	sc := Scenario{Name: "unit-duplicate-name", Role: RoleEngineer}
+	registerScenarioForTest(t, sc)
+	expectPanic(t, "duplicate scenario "+sc.Name, func() {
+		RegisterScenario(sc)
+	})
+}
+
+func writeAttemptResult(sc Scenario, dir string, spec cliRunSpecEnv) attemptOutcome {
+	meta := RunMeta{Scenario: sc.Name, Role: sc.Role, Model: spec.Model, Valid: true, Planned: spec.Planned}
+	record := Record{Files: map[string]string{"ok": "1"}}
+	metaData, _ := json.Marshal(meta)
+	recordData, _ := json.Marshal(record)
+	_ = os.WriteFile(filepath.Join(dir, "meta.json"), metaData, 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "record.json"), recordData, 0o600)
+	return attemptOutcome{meta: meta, record: record, valid: true}
+}
+
+// TestRunCommandWrapUsesSplitCommand checks that -wrap is split with quoting
+// and separator tokens dropped before it reaches an attempt.
+func TestRunCommandWrapUsesSplitCommand(t *testing.T) {
+	sc := Scenario{
+		Name: "unit-wrap-parse",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	registerUnitScenario(t, sc)
+	oldCompile := compileScenarioBinaryFn
+	oldAttempt := executeRunAttemptFn
+	compileScenarioBinaryFn = func(string) (string, error) {
+		return filepath.Join(t.TempDir(), "scenarios.test"), nil
+	}
+	var gotWrap []string
+	executeRunAttemptFn = func(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArgs []string, root string) attemptOutcome {
+		gotWrap = append([]string(nil), wrapArgs...)
+		return writeAttemptResult(sc, dir, spec)
+	}
+	t.Cleanup(func() {
+		compileScenarioBinaryFn = oldCompile
+		executeRunAttemptFn = oldAttempt
+	})
+
+	var stdout, stderr bytes.Buffer
+	code := RunCLI([]string{
+		"run", sc.Name, "-out", t.TempDir(),
+		"-wrap", "docker run\n--label 'a b'\n-v /x:/y",
+	}, &stdout, &stderr)
+	if code != exitPass {
+		t.Fatalf("evals run with -wrap exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	want := []string{"docker", "run", "--label", "a b", "-v", "/x:/y"}
+	if len(gotWrap) != len(want) {
+		t.Fatalf("wrap args = %q, want %q", gotWrap, want)
+	}
+	for i := range want {
+		if gotWrap[i] != want[i] {
+			t.Errorf("wrap args = %q, want %q", gotWrap, want)
+			break
+		}
+	}
+}
+
+// TestRunCommandRejectsEmptyWrap checks that a -wrap value that yields no
+// command arguments exits with usage.
+func TestRunCommandRejectsEmptyWrap(t *testing.T) {
+	sc := Scenario{
+		Name: "unit-wrap-empty",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	registerUnitScenario(t, sc)
+	oldCompile := compileScenarioBinaryFn
+	oldAttempt := executeRunAttemptFn
+	compileScenarioBinaryFn = func(string) (string, error) {
+		return filepath.Join(t.TempDir(), "scenarios.test"), nil
+	}
+	executeRunAttemptFn = func(Scenario, string, cliRunSpecEnv, string, []string, string) attemptOutcome {
+		t.Error("attempt ran with an invalid -wrap")
+		return attemptOutcome{}
+	}
+	t.Cleanup(func() {
+		compileScenarioBinaryFn = oldCompile
+		executeRunAttemptFn = oldAttempt
+	})
+	for _, wrap := range []string{"   ", "\n\t\n", `docker "unterminated`} {
+		var stdout, stderr bytes.Buffer
+		code := RunCLI([]string{"run", sc.Name, "-out", t.TempDir(), "-wrap", wrap}, &stdout, &stderr)
+		if code != exitUsage {
+			t.Errorf("-wrap %q exit = %d, want %d", wrap, code, exitUsage)
+		}
+		if !strings.Contains(stderr.String(), "invalid -wrap command") {
+			t.Errorf("-wrap %q stderr = %q, want invalid -wrap command", wrap, stderr.String())
+		}
+	}
+}
+
+// TestCompileScenarioBinaryRemovesFailedBuildDir checks that a failed compile
+// leaves no temporary build directory behind.
+func TestCompileScenarioBinaryRemovesFailedBuildDir(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/evals-broken\n\ngo 1.27\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scenariosDir := filepath.Join(root, "internal", "testkit", "evals", "scenarios")
+	if err := os.MkdirAll(scenariosDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scenariosDir, "broken_test.go"), []byte("package scenarios\nfunc broken( {\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buildTemp := t.TempDir()
+	t.Setenv("TMPDIR", buildTemp)
+	if _, err := compileScenarioBinary(root); err == nil {
+		t.Fatal("compileScenarioBinary succeeded on a broken scenario package")
+	}
+	entries, err := os.ReadDir(buildTemp)
+	if err != nil {
+		t.Fatalf("reading build temp: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "devflow-evals-bin-") {
+			t.Errorf("failed compile left build directory %s", entry.Name())
+		}
+	}
+}
+
+// TestRunCommandRemovesCompileDirectoryOnSuccess checks that a successful run
+// removes the compiled binary directory.
+func TestRunCommandRemovesCompileDirectoryOnSuccess(t *testing.T) {
+	sc := Scenario{
+		Name: "unit-compile-cleanup",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	registerUnitScenario(t, sc)
+	oldCompile := compileScenarioBinaryFn
+	oldAttempt := executeRunAttemptFn
+	buildDir := filepath.Join(t.TempDir(), "build")
+	compileScenarioBinaryFn = func(string) (string, error) {
+		if err := os.MkdirAll(buildDir, 0o750); err != nil {
+			return "", err
+		}
+		bin := filepath.Join(buildDir, "scenarios.test")
+		if err := os.WriteFile(bin, []byte("binary"), 0o700); err != nil {
+			return "", err
+		}
+		return bin, nil
+	}
+	executeRunAttemptFn = func(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArgs []string, root string) attemptOutcome {
+		return writeAttemptResult(sc, dir, spec)
+	}
+	t.Cleanup(func() {
+		compileScenarioBinaryFn = oldCompile
+		executeRunAttemptFn = oldAttempt
+	})
+	outDir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	if code := RunCLI([]string{"run", sc.Name, "-out", outDir}, &stdout, &stderr); code != exitPass {
+		t.Fatalf("evals run exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(buildDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("compile directory after success: stat err = %v, want not exist", err)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "summary.json")); err != nil {
+		t.Errorf("result summary missing: %v", err)
+	}
+}
+
+// TestRunCommandCompileFailureLeavesNoResultDir checks that a compile failure
+// leaves no explicit or default result directory.
+func TestRunCommandCompileFailureLeavesNoResultDir(t *testing.T) {
+	sc := Scenario{
+		Name: "unit-compile-failure",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	registerUnitScenario(t, sc)
+	oldCompile := compileScenarioBinaryFn
+	oldAttempt := executeRunAttemptFn
+	compileScenarioBinaryFn = func(string) (string, error) {
+		return "", errors.New("compile failed")
+	}
+	executeRunAttemptFn = func(Scenario, string, cliRunSpecEnv, string, []string, string) attemptOutcome {
+		t.Error("attempt ran after a compile failure")
+		return attemptOutcome{}
+	}
+	t.Cleanup(func() {
+		compileScenarioBinaryFn = oldCompile
+		executeRunAttemptFn = oldAttempt
+	})
+
+	t.Run("explicit out dir", func(t *testing.T) {
+		outDir := filepath.Join(t.TempDir(), "results")
+		var stdout, stderr bytes.Buffer
+		if code := RunCLI([]string{"run", sc.Name, "-out", outDir}, &stdout, &stderr); code != exitUsage {
+			t.Fatalf("evals run exit = %d, want %d", code, exitUsage)
+		}
+		if !strings.Contains(stderr.String(), "compile failed") {
+			t.Errorf("stderr = %q, want compile failure", stderr.String())
+		}
+		if _, err := os.Stat(outDir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("compile failure created result directory: stat err = %v", err)
+		}
+	})
+	t.Run("default out dir", func(t *testing.T) {
+		temp := t.TempDir()
+		t.Setenv("TMPDIR", temp)
+		var stdout, stderr bytes.Buffer
+		if code := RunCLI([]string{"run", sc.Name}, &stdout, &stderr); code != exitUsage {
+			t.Fatalf("evals run exit = %d, want %d", code, exitUsage)
+		}
+		entries, err := os.ReadDir(temp)
+		if err != nil {
+			t.Fatalf("reading temp directory: %v", err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "devflow-evals-") {
+				t.Errorf("compile failure left result directory %s", entry.Name())
+			}
+		}
+	})
+}
+
+// TestRunCommandValidatesWrapBeforeCreatingArtifacts checks that an invalid
+// -wrap exits before compiling or creating the result directory.
+func TestRunCommandValidatesWrapBeforeCreatingArtifacts(t *testing.T) {
+	sc := Scenario{
+		Name: "unit-wrap-artifacts",
+		Role: RoleEngineer,
+		Checks: []Check{{
+			Text: "pass", Always: true, Eval: func(Record) error { return nil },
+		}},
+	}
+	registerUnitScenario(t, sc)
+	oldCompile := compileScenarioBinaryFn
+	oldAttempt := executeRunAttemptFn
+	compileCalls := 0
+	buildDir := filepath.Join(t.TempDir(), "build")
+	compileScenarioBinaryFn = func(string) (string, error) {
+		compileCalls++
+		if err := os.MkdirAll(buildDir, 0o750); err != nil {
+			return "", err
+		}
+		bin := filepath.Join(buildDir, "scenarios.test")
+		if err := os.WriteFile(bin, []byte("binary"), 0o700); err != nil {
+			return "", err
+		}
+		return bin, nil
+	}
+	executeRunAttemptFn = func(Scenario, string, cliRunSpecEnv, string, []string, string) attemptOutcome {
+		t.Error("attempt ran with an invalid -wrap")
+		return attemptOutcome{}
+	}
+	t.Cleanup(func() {
+		compileScenarioBinaryFn = oldCompile
+		executeRunAttemptFn = oldAttempt
+	})
+	outDir := filepath.Join(t.TempDir(), "results")
+	var stdout, stderr bytes.Buffer
+	code := RunCLI([]string{"run", sc.Name, "-out", outDir, "-wrap", " \n "}, &stdout, &stderr)
+	if code != exitUsage {
+		t.Fatalf("evals run with invalid -wrap exit = %d, want %d", code, exitUsage)
+	}
+	if !strings.Contains(stderr.String(), "invalid -wrap command") {
+		t.Errorf("stderr = %q, want invalid -wrap command", stderr.String())
+	}
+	if compileCalls != 0 {
+		t.Errorf("compile calls = %d, want 0", compileCalls)
+	}
+	if _, err := os.Stat(outDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("invalid -wrap created result directory: stat err = %v", err)
+	}
+	if _, err := os.Stat(buildDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("invalid -wrap created build directory: stat err = %v", err)
+	}
+}
+
+// TestRunAttemptKillsWrapperProcessGroup checks that a timeout and a finished
+// wrapper both stop descendants the wrapper started.
+func TestRunAttemptKillsWrapperProcessGroup(t *testing.T) {
+	const (
+		limit = 100 * time.Millisecond
+		extra = 300 * time.Millisecond
+	)
+	oldExtra := attemptTimeoutExtra
+	attemptTimeoutExtra = extra
+	t.Cleanup(func() { attemptTimeoutExtra = oldExtra })
+
+	for _, tc := range []struct {
+		name      string
+		waitChild bool
+	}{
+		{name: "timeout", waitChild: true},
+		{name: "wrapper exit", waitChild: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			pidFile := filepath.Join(root, "grandchild.pid")
+			wrapper := filepath.Join(root, "wrapper.sh")
+			script := "#!/bin/sh\n" +
+				"sleep 60 </dev/null >/dev/null 2>&1 &\n" +
+				"child=$!\n" +
+				"printf '%s\\n' \"$child\" > \"$EVALS_GRANDCHILD_PIDFILE\"\n"
+			if tc.waitChild {
+				script += "wait \"$child\"\n"
+			}
+			if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("EVALS_GRANDCHILD_PIDFILE", pidFile)
+			dir := filepath.Join(root, "run")
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			sc := Scenario{Name: "unit-wrapper-group", Role: RoleEngineer, Limit: limit}
+			spec := cliRunSpecEnv{Scenario: sc.Name, RunDir: dir, Model: "sonnet", Planned: 1, QuietMS: 200}
+			start := time.Now()
+			_ = runAttempt(sc, dir, spec, filepath.Join(root, "unused-bin"), []string{wrapper}, root)
+			if tc.waitChild && time.Since(start) < limit+extra-40*time.Millisecond {
+				t.Errorf("timed out attempt returned after %s, want at least %s", time.Since(start), limit+extra)
+			}
+			pid := waitForPID(t, pidFile, 2*time.Second)
+			t.Cleanup(func() {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			})
+			if !waitForProcessStop(pid, 2*time.Second) {
+				t.Errorf("wrapper grandchild %d still running after runAttempt returned", pid)
+			}
+		})
+	}
+}
+
+func waitForPID(t *testing.T, path string, timeout time.Duration) int {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid > 0 {
+				return pid
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("pid file %s was not written", path)
+	return 0
+}
+
+func waitForProcessStop(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }

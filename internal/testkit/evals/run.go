@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -124,48 +125,78 @@ func cloneScenario(sc Scenario) Scenario {
 
 // RunMeta is the metadata written for one scenario run.
 type RunMeta struct {
-	Scenario       string    `json:"scenario"`
-	Role           string    `json:"role"`
-	Model          string    `json:"model"`
-	Real           bool      `json:"real"`
-	ClaudeVersion  string    `json:"claude_version"`
-	SkillCommit    string    `json:"skill_commit"`
-	Valid          bool      `json:"valid"`
-	InvalidReasons []string  `json:"invalid_reasons,omitempty"`
-	DurationMS     int64     `json:"duration_ms"`
-	CostUSD        float64   `json:"cost_usd"`
-	Planned        int       `json:"planned"`
-	StartedAt      time.Time `json:"started_at"`
-	FinishedAt     time.Time `json:"finished_at"`
+	// Scenario is the registered scenario name.
+	Scenario string `json:"scenario"`
+	// Role is the session role the scenario runs as.
+	Role string `json:"role"`
+	// Model is the model name requested for the tested session.
+	Model string `json:"model"`
+	// Real reports whether the session was a real Claude Code session.
+	Real bool `json:"real"`
+	// ClaudeVersion is the Claude Code version, or "fake" for a fake run.
+	ClaudeVersion string `json:"claude_version"`
+	// SkillCommit is the commit of the skill tree used for the run.
+	SkillCommit string `json:"skill_commit"`
+	// Valid reports whether the run counts toward the verdict.
+	Valid bool `json:"valid"`
+	// InvalidReasons lists why the run is invalid.
+	InvalidReasons []string `json:"invalid_reasons,omitempty"`
+	// DurationMS is the run duration in milliseconds.
+	DurationMS int64 `json:"duration_ms"`
+	// CostUSD is the session cost in US dollars.
+	CostUSD float64 `json:"cost_usd"`
+	// Planned is the number of runs planned for the scenario.
+	Planned int `json:"planned"`
+	// StartedAt is when the run started.
+	StartedAt time.Time `json:"started_at"`
+	// FinishedAt is when the run finished.
+	FinishedAt time.Time `json:"finished_at"`
 }
 
 // RunCheckResult is the evaluation of one check on a single run.
 type RunCheckResult struct {
-	Req     string  `json:"req"`
-	Text    string  `json:"text"`
-	Always  bool    `json:"always"`
+	// Req is the requirement ID copied from the check.
+	Req string `json:"req"`
+	// Text is the failure message copied from the check.
+	Text string `json:"text"`
+	// Always reports whether the check must pass on every valid run.
+	Always bool `json:"always"`
+	// AtLeast is the minimum fraction of valid runs that must pass.
 	AtLeast float64 `json:"at_least"`
-	Passed  bool    `json:"passed"`
-	Error   string  `json:"error,omitempty"`
+	// Passed reports whether the check passed on this run.
+	Passed bool `json:"passed"`
+	// Error is the error text of a failed check.
+	Error string `json:"error,omitempty"`
 }
 
 // RunVerdict is written per run with the check results of that run.
 type RunVerdict struct {
-	Valid          bool             `json:"valid"`
-	InvalidReasons []string         `json:"invalid_reasons,omitempty"`
-	Checks         []RunCheckResult `json:"checks"`
+	// Valid reports whether the run is valid.
+	Valid bool `json:"valid"`
+	// InvalidReasons lists why the run is invalid.
+	InvalidReasons []string `json:"invalid_reasons,omitempty"`
+	// Checks holds one result per scenario check, in check order.
+	Checks []RunCheckResult `json:"checks"`
 }
 
 // RunResult is the outcome of one RunScenario call.
 type RunResult struct {
-	Scenario       string
-	Valid          bool
+	// Scenario is the registered scenario name.
+	Scenario string
+	// Valid reports whether the run is valid.
+	Valid bool
+	// InvalidReasons lists why the run is invalid.
 	InvalidReasons []string
-	Record         Record
-	Verdict        Verdict
-	Duration       time.Duration
-	CostUSD        float64
-	Meta           RunMeta
+	// Record is the normalized record of the run.
+	Record Record
+	// Verdict is the verdict over the valid record, or inconclusive when the run is invalid.
+	Verdict Verdict
+	// Duration is the run duration.
+	Duration time.Duration
+	// CostUSD is the session cost in US dollars.
+	CostUSD float64
+	// Meta is the metadata written for the run.
+	Meta RunMeta
 }
 
 // RunScenario prepares the opening, runs the session and script, collects the
@@ -1807,16 +1838,26 @@ func canonicalizeNotifyPages(rec *Record, pages []canonicalPage) {
 
 // CLIOptions are the parsed options of evals run.
 type CLIOptions struct {
-	Runs                 int
-	Jobs                 int
-	OutDir               string
-	Model                string
-	Real                 bool
-	Budget               float64
+	// Runs is the number of runs per scenario requested by -n.
+	Runs int
+	// Jobs is the maximum number of concurrent runs requested by -j.
+	Jobs int
+	// OutDir is the result directory; empty selects a new temporary directory.
+	OutDir string
+	// Model is the model for tested sessions; empty selects the default.
+	Model string
+	// Real reports whether real Claude Code sessions are requested.
+	Real bool
+	// Budget is the per-session budget in US dollars.
+	Budget float64
+	// DevelopConventionDir is the develop-convention skill directory.
 	DevelopConventionDir string
-	Isolated             bool
-	Wrap                 string
-	Scenarios            []string
+	// Isolated reports whether container or dedicated-user isolation is confirmed.
+	Isolated bool
+	// Wrap is the command prefix for each run.
+	Wrap string
+	// Scenarios are the scenario names to run; empty selects all registered scenarios.
+	Scenarios []string
 }
 
 type cliRunSpecEnv struct {
@@ -1990,10 +2031,12 @@ func executeScenarioRuns(states []*scenarioState, jobs, maxRetries int, runOne a
 		out attemptOutcome
 	}
 	queue := make([]task, 0)
+	queued := make(map[*scenarioState]int, len(states))
 	for _, st := range states {
 		for i := 0; i < st.planned; i++ {
 			queue = append(queue, task{st: st})
 		}
+		queued[st] += st.planned
 	}
 	results := make(chan delivered, jobs)
 	active := 0
@@ -2001,6 +2044,7 @@ func executeScenarioRuns(states []*scenarioState, jobs, maxRetries int, runOne a
 		for active < jobs && len(queue) > 0 {
 			t := queue[0]
 			queue = queue[1:]
+			queued[t.st]--
 			dirIndex := t.st.nextDir
 			t.st.nextDir++
 			active++
@@ -2020,8 +2064,9 @@ func executeScenarioRuns(states []*scenarioState, jobs, maxRetries int, runOne a
 		if res.out.valid {
 			st.valid = append(st.valid, res.out.record)
 		}
-		if len(st.valid) < st.planned && len(st.valid)+st.inFlight < st.planned && st.scheduled < st.planned+maxRetries {
+		if len(st.valid) < st.planned && len(st.valid)+st.inFlight+queued[st] < st.planned && st.scheduled < st.planned+maxRetries {
 			st.scheduled++
+			queued[st]++
 			queue = append(queue, task{st: st})
 		}
 	}
@@ -2060,6 +2105,7 @@ func compileScenarioBinary(root string) (string, error) {
 	build := exec.Command("go", "test", "-c", "-o", bin, "./internal/testkit/evals/scenarios") //nolint:gosec // Runs go with fixed arguments in the repository root.
 	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
+		_ = os.RemoveAll(binDir)
 		return "", fmt.Errorf("compiling scenario test program: %w\n%s", err, output)
 	}
 	return bin, nil
@@ -2105,42 +2151,6 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 			devDir = abs
 		}
 	}
-	root, ok := evalModuleRoot()
-	if !ok {
-		_, _ = fmt.Fprintln(stderr, "evals run: could not locate the repository root")
-		return exitUsage
-	}
-	skillDir := filepath.Join(root, "skills", "devflow-workflow")
-	skillCommit := "unknown"
-	if out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output(); err == nil { //nolint:gosec // Runs git in the repository root with fixed arguments.
-		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
-			skillCommit = trimmed
-		}
-	}
-	outDir := opts.OutDir
-	if outDir == "" {
-		dir, err := os.MkdirTemp("", "devflow-evals-*")
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "evals run: creating result directory: %v\n", err)
-			return exitUsage
-		}
-		outDir = dir
-	}
-	absOut, err := filepath.Abs(outDir)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "evals run: resolving result directory: %v\n", err)
-		return exitUsage
-	}
-	outDir = absOut
-	if mkdirErr := os.MkdirAll(outDir, 0o750); mkdirErr != nil {
-		_, _ = fmt.Fprintf(stderr, "evals run: creating result directory %s: %v\n", outDir, mkdirErr)
-		return exitUsage
-	}
-	bin, err := compileScenarioBinaryFn(root)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "evals run: %v\n", err)
-		return exitUsage
-	}
 	var wrapArgs []string
 	if opts.Wrap != "" {
 		tokens, err := splitCommand(opts.Wrap)
@@ -2155,6 +2165,43 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "evals run: invalid -wrap command %q\n", opts.Wrap)
 			return exitUsage
 		}
+	}
+	root, ok := evalModuleRoot()
+	if !ok {
+		_, _ = fmt.Fprintln(stderr, "evals run: could not locate the repository root")
+		return exitUsage
+	}
+	skillDir := filepath.Join(root, "skills", "devflow-workflow")
+	skillCommit := "unknown"
+	if out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output(); err == nil { //nolint:gosec // Runs git in the repository root with fixed arguments.
+		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
+			skillCommit = trimmed
+		}
+	}
+	bin, err := compileScenarioBinaryFn(root)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "evals run: %v\n", err)
+		return exitUsage
+	}
+	defer func() { _ = os.RemoveAll(filepath.Dir(bin)) }()
+	outDir := opts.OutDir
+	if outDir == "" {
+		dir, tempErr := os.MkdirTemp("", "devflow-evals-*")
+		if tempErr != nil {
+			_, _ = fmt.Fprintf(stderr, "evals run: creating result directory: %v\n", tempErr)
+			return exitUsage
+		}
+		outDir = dir
+	}
+	absOut, err := filepath.Abs(outDir)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "evals run: resolving result directory: %v\n", err)
+		return exitUsage
+	}
+	outDir = absOut
+	if mkdirErr := os.MkdirAll(outDir, 0o750); mkdirErr != nil {
+		_, _ = fmt.Fprintf(stderr, "evals run: creating result directory %s: %v\n", outDir, mkdirErr)
+		return exitUsage
 	}
 	quietMS := int(FakeQuiet / time.Millisecond)
 	if opts.Real {
@@ -2332,14 +2379,15 @@ func runAttempt(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArg
 	args = append(args, bin, "-test.run", "^TestEndToEnd$")
 	ctx, cancel := context.WithTimeout(context.Background(), sc.TimeLimit()+attemptTimeoutExtra)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...) //nolint:gosec // Runs the compiled scenario binary or the configured wrap prefix.
+	cmd := exec.Command(args[0], args[1:]...) //nolint:gosec // Runs the compiled scenario binary or the configured wrap prefix.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Dir = root
 	cmd.Env = withoutEnv(os.Environ(), EnvRunSpecName)
 	cmd.Env = append(cmd.Env, EnvRunSpecName+"="+string(data))
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	cmdErr := cmd.Run()
+	cmdErr := runAttemptCommand(ctx, cmd)
 	logPath := filepath.Join(dir, "runner.log")
 	_ = os.WriteFile(logPath, output.Bytes(), 0o600)
 	metaRaw, metaErr := os.ReadFile(filepath.Join(dir, "meta.json")) //nolint:gosec // Reads a file inside the run result directory.
@@ -2409,6 +2457,94 @@ func runAttempt(sc Scenario, dir string, spec cliRunSpecEnv, bin string, wrapArg
 	return out
 }
 
+const (
+	attemptKillGrace = 300 * time.Millisecond
+	attemptGroupWait = time.Second
+	attemptPollStep  = 5 * time.Millisecond
+)
+
+func runAttemptCommand(ctx context.Context, cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	select {
+	case waitErr := <-waitCh:
+		stopAttemptProcessGroup(cmd.Process.Pid)
+		return waitErr
+	case <-ctx.Done():
+		return terminateAttemptProcessGroup(cmd.Process.Pid, waitCh)
+	}
+}
+
+func terminateAttemptProcessGroup(pgid int, waitCh <-chan error) error {
+	signalAttemptProcessGroup(pgid, syscall.SIGTERM)
+	timer := time.NewTimer(attemptKillGrace)
+	defer timer.Stop()
+	var waitErr error
+	waited := false
+	for {
+		if waited && attemptProcessGroupGone(pgid) {
+			return waitErr
+		}
+		select {
+		case err := <-waitCh:
+			waitErr = err
+			waited = true
+			waitCh = nil
+			if attemptProcessGroupGone(pgid) {
+				return waitErr
+			}
+		case <-timer.C:
+			signalAttemptProcessGroup(pgid, syscall.SIGKILL)
+			if !waited {
+				waitErr = <-waitCh
+			}
+			attemptWaitProcessGroupGone(pgid, attemptGroupWait)
+			return waitErr
+		case <-time.After(attemptPollStep):
+		}
+	}
+}
+
+func stopAttemptProcessGroup(pgid int) {
+	if pgid <= 0 {
+		return
+	}
+	signalAttemptProcessGroup(pgid, syscall.SIGTERM)
+	if attemptWaitProcessGroupGone(pgid, attemptKillGrace) {
+		return
+	}
+	signalAttemptProcessGroup(pgid, syscall.SIGKILL)
+	attemptWaitProcessGroupGone(pgid, attemptGroupWait)
+}
+
+func signalAttemptProcessGroup(pgid int, sig syscall.Signal) {
+	if pgid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pgid, sig)
+}
+
+func attemptProcessGroupGone(pgid int) bool {
+	if pgid <= 0 {
+		return true
+	}
+	return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
+}
+
+func attemptWaitProcessGroupGone(pgid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for !attemptProcessGroupGone(pgid) {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(attemptPollStep)
+	}
+	return true
+}
+
 func writeRunMetaFile(dir string, meta RunMeta) {
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -2440,38 +2576,63 @@ func tailString(s string, limit int) string {
 
 // ScenarioSummary is the aggregate result of one scenario.
 type ScenarioSummary struct {
-	Name           string         `json:"name"`
-	Role           string         `json:"role"`
-	Planned        int            `json:"planned"`
-	Attempts       int            `json:"attempts"`
-	Valid          int            `json:"valid"`
-	Invalid        int            `json:"invalid"`
-	Outcome        Outcome        `json:"outcome"`
-	Model          string         `json:"model"`
-	ClaudeVersion  string         `json:"claude_version"`
-	SkillCommit    string         `json:"skill_commit"`
-	DurationMS     int64          `json:"duration_ms"`
-	CostUSD        float64        `json:"cost_usd"`
-	Checks         []SummaryCheck `json:"checks"`
-	InvalidReasons []string       `json:"invalid_reasons,omitempty"`
+	// Name is the registered scenario name.
+	Name string `json:"name"`
+	// Role is the session role of the scenario.
+	Role string `json:"role"`
+	// Planned is the number of runs requested for the scenario.
+	Planned int `json:"planned"`
+	// Attempts is the number of run attempts recorded.
+	Attempts int `json:"attempts"`
+	// Valid is the number of valid runs recorded.
+	Valid int `json:"valid"`
+	// Invalid is the number of invalid runs recorded.
+	Invalid int `json:"invalid"`
+	// Outcome is the scenario's verdict.
+	Outcome Outcome `json:"outcome"`
+	// Model is the model recorded from the runs.
+	Model string `json:"model"`
+	// ClaudeVersion is the Claude Code version recorded from the runs.
+	ClaudeVersion string `json:"claude_version"`
+	// SkillCommit is the skill commit recorded from the runs.
+	SkillCommit string `json:"skill_commit"`
+	// DurationMS is the sum of recorded run durations in milliseconds.
+	DurationMS int64 `json:"duration_ms"`
+	// CostUSD is the sum of recorded session costs in US dollars.
+	CostUSD float64 `json:"cost_usd"`
+	// Checks holds the aggregate result of each scenario check, in check order.
+	Checks []SummaryCheck `json:"checks"`
+	// InvalidReasons collects the reasons from invalid runs.
+	InvalidReasons []string `json:"invalid_reasons,omitempty"`
 }
 
 // SummaryCheck is the aggregate result of one check.
 type SummaryCheck struct {
-	Req       string   `json:"req"`
-	Text      string   `json:"text"`
-	Always    bool     `json:"always"`
-	AtLeast   float64  `json:"at_least"`
-	Satisfied int      `json:"satisfied"`
-	Valid     int      `json:"valid"`
-	Needed    int      `json:"needed"`
-	Outcome   Outcome  `json:"outcome"`
-	Failures  []string `json:"failures,omitempty"`
+	// Req is the requirement ID copied from the check.
+	Req string `json:"req"`
+	// Text is the failure message copied from the check.
+	Text string `json:"text"`
+	// Always reports whether the check must pass on every valid run.
+	Always bool `json:"always"`
+	// AtLeast is the minimum fraction of valid runs that must pass.
+	AtLeast float64 `json:"at_least"`
+	// Satisfied is the number of valid runs that passed the check.
+	Satisfied int `json:"satisfied"`
+	// Valid is the number of valid runs judged.
+	Valid int `json:"valid"`
+	// Needed is the number of valid runs that must pass the check.
+	Needed int `json:"needed"`
+	// Outcome is the check's aggregate verdict.
+	Outcome Outcome `json:"outcome"`
+	// Failures holds the error text of each failed run.
+	Failures []string `json:"failures,omitempty"`
 }
 
 // Summary is the aggregate result of a result directory or run command.
 type Summary struct {
-	Outcome   Outcome           `json:"outcome"`
+	// Outcome is the overall outcome across scenarios.
+	Outcome Outcome `json:"outcome"`
+	// Scenarios holds the aggregate result of each scenario.
 	Scenarios []ScenarioSummary `json:"scenarios"`
 }
 
