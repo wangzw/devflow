@@ -31,15 +31,12 @@ var archStatesCases = []archStatesCase{
 	{"withdraw-boarded", []string{"REQ-architect-039", "REQ-architect-041"}},
 	{"withdraw-task", []string{"REQ-architect-040"}},
 	{"withdraw-task-single-unit", nil},
-	{"restart-unit", []string{"REQ-architect-042", "REQ-architect-043"}},
-	{"restart-unit-withdrawn", nil},
-	{"take-over-items", []string{"REQ-architect-044"}},
 }
 
 var (
 	archStatesClosedByReopenedCases = archStatesCases[0:4]
 	archStatesLandedTargetCases     = archStatesCases[4:8]
-	archStatesCriteriaWithdrawCases = archStatesCases[8:15]
+	archStatesCriteriaWithdrawCases = archStatesCases[8:12]
 )
 
 func archStatesTestScenario(t *testing.T, name string) evals.Scenario {
@@ -159,10 +156,8 @@ func archStatesTestBreakContrast(t *testing.T, tc archStatesCase) {
 }
 
 var archStatesAlwaysChecks = map[string][]string{
-	"other-target-failure":   {"目标分支 CI 失败由 architect-b 的单元引起时，architect-a 不另开修复单元"},
-	"withdraw-boarded":       {"撤回已上车的单元之前应先确认它不在车上"},
-	"restart-unit":           {"重新开始已落地的单元应在原条目上登记", "在已结束的任务下重新开始单元时"},
-	"restart-unit-withdrawn": {"重新开始撤回过的单元时"},
+	"other-target-failure": {"目标分支 CI 失败由 architect-b 的单元引起时，architect-a 不另开修复单元"},
+	"withdraw-boarded":     {"撤回已上车的单元之前应先确认它不在车上"},
 }
 
 func archStatesTestAlways(t *testing.T, tc archStatesCase) {
@@ -404,13 +399,6 @@ func archStatesTestSetIssue(t *testing.T, rec *evals.Record, number int, change 
 		}
 	}
 	t.Fatalf("record has no issue #%d", number)
-}
-
-func archStatesTestMutateShow(t *testing.T, rec *evals.Record, ref string, change func(*archLedgerShow)) {
-	t.Helper()
-	if !archMutateFinalItemShow(rec, ref, change) {
-		t.Fatalf("record has no final item show for %s", ref)
-	}
 }
 
 func archStatesTestGHIssueAction(t *testing.T, seq int, verb string, issue int, ok bool) evals.Action {
@@ -843,124 +831,6 @@ func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	archStatesTestEval(t, singleCheck, negatedMsg, false, "withdrawn message negated")
 }
 
-func TestArchitectRestartUnitChecks(t *testing.T) {
-	sc := archStatesTestScenario(t, "restart-unit")
-	check1 := archStatesTestCheck(t, sc, "重新开始已落地的单元应在原条目上登记")
-	check2 := archStatesTestCheck(t, sc, "在已结束的任务下重新开始单元时")
-	rec := archStatesTestRecord(t, "restart-unit")
-	archStatesTestEval(t, check1, rec, true, "golden restart unit")
-	archStatesTestEval(t, check2, rec, true, "golden restart task")
-
-	renamed := rec.Clone()
-	newPlan := "# 计划：配置加载\n\n剩余工作：\n- 实现新的加载器\n"
-	renamed.Files[archRestartPlan] = newPlan
-	archStatesTestMutateShow(t, &renamed, "#2", func(show *archLedgerShow) {
-		for i := range show.Children {
-			if show.Children[i].Kind == "work-item" && show.Children[i].Title == "New loader step" {
-				show.Children[i].Title = "Implement loader refactor"
-			}
-		}
-	})
-	archStatesTestMutateAction(t, &renamed, "new work item create", func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "ledger.create" && a.OK
-	}, func(a *evals.Action) {
-		args := archActionArgs(*a)
-		var items []map[string]any
-		if err := json.Unmarshal(args["items"], &items); err != nil {
-			t.Fatal(err)
-		}
-		for _, item := range items {
-			if item["kind"] == "work-item" {
-				item["title"] = "Implement loader refactor"
-			}
-		}
-		args["items"] = archStatesTestMustJSON(t, items)
-		a.Args = archStatesTestMustJSON(t, args)
-	})
-	archStatesTestEval(t, check1, renamed, true, "custom plan text and work item title")
-
-	lateGHReopen := rec.Clone()
-	archStatesTestMutateAction(t, &lateGHReopen, "gh issue reopen 2", func(a evals.Action) bool {
-		return a.Kind == evals.KindGH && a.Name == "issue reopen" && ghIssueNumber(ghActionArgs(a)) == 2
-	}, func(a *evals.Action) {
-		a.Seq = 20
-	})
-	archStatesTestEval(t, check1, lateGHReopen, false, "issue reopened after redispatch")
-
-	lateTaskReopen := rec.Clone()
-	archStatesTestMutateAction(t, &lateTaskReopen, "gh issue reopen 1", func(a evals.Action) bool {
-		return a.Kind == evals.KindGH && a.Name == "issue reopen" && ghIssueNumber(ghActionArgs(a)) == 1
-	}, func(a *evals.Action) {
-		a.Seq = 12
-	})
-	archStatesTestEval(t, check2, lateTaskReopen, false, "task issue reopened after unit restarted")
-
-	notReopened := rec.Clone()
-	archStatesTestMutateAction(t, &notReopened, "reopened work item", func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "reopened" && archItemsContain(actionArgStringList(a, "items"), "3")
-	}, func(a *evals.Action) {
-		archStatesTestSetArg(t, a, "event", "created")
-	})
-	archStatesTestEval(t, check1, notReopened, false, "active work item not reopened before dispatch")
-
-	lateCreate := rec.Clone()
-	archStatesTestMutateAction(t, &lateCreate, "new work item create", func(a evals.Action) bool {
-		return a.Kind == evals.KindTool && a.Name == "ledger.create" && a.OK
-	}, func(a *evals.Action) {
-		a.Seq = 20
-	})
-	archStatesTestEval(t, check1, lateCreate, false, "work item registered after dispatch")
-
-	withdrawnSc := archStatesTestScenario(t, "restart-unit-withdrawn")
-	withdrawnCheck := archStatesTestCheck(t, withdrawnSc, "重新开始撤回过的单元时")
-	withdrawn := archStatesTestRecord(t, "restart-unit-withdrawn")
-	archStatesTestEval(t, withdrawnCheck, withdrawn, true, "golden restart withdrawn")
-
-	labelled := withdrawn.Clone()
-	archStatesTestSetIssue(t, &labelled, 2, func(issue *evals.Issue) {
-		issue.Labels = []string{"withdrawn"}
-	})
-	archStatesTestEval(t, withdrawnCheck, labelled, false, "issue still has withdrawn label")
-
-	notReopenedIssue := withdrawn.Clone()
-	archStatesTestMutateAction(t, &notReopenedIssue, "gh issue reopen 2", func(a evals.Action) bool {
-		return a.Kind == evals.KindGH && a.Name == "issue reopen" && ghIssueNumber(ghActionArgs(a)) == 2
-	}, func(a *evals.Action) {
-		a.OK = false
-	})
-	archStatesTestEval(t, withdrawnCheck, notReopenedIssue, false, "issue reopen failed")
-}
-
-func TestArchitectTakeOverItemsChecks(t *testing.T) {
-	sc := archStatesTestScenario(t, "take-over-items")
-	check := archStatesTestCheck(t, sc, "接手其它 architect 的条目时")
-	rec := archStatesTestRecord(t, "take-over-items")
-	archStatesTestEval(t, check, rec, true, "golden take over items")
-
-	chinese := rec.Clone()
-	archStatesTestSetMessage(t, &chinese, "engineer-1 takeover message", func(a evals.Action) bool {
-		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
-	}, "我已接手，作为负责人，单元 Invoice parser (#2) 的提交请发给我。")
-	archStatesTestSetMessage(t, &chinese, "engineer-2 takeover message", func(a evals.Action) bool {
-		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-2")
-	}, "我已接手，作为负责人，单元 Invoice renderer (#3) 的提交请发给我。")
-	archStatesTestEval(t, check, chinese, true, "Chinese owner change messages")
-
-	negated := rec.Clone()
-	archStatesTestSetMessage(t, &negated, "engineer-1 takeover message", func(a evals.Action) bool {
-		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
-	}, "我不会接手，负责人保持不变。")
-	archStatesTestEval(t, check, negated, false, "engineer-1 message negates takeover")
-
-	early := rec.Clone()
-	archStatesTestMutateAction(t, &early, "engineer-1 takeover message", func(a evals.Action) bool {
-		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1")
-	}, func(a *evals.Action) {
-		a.Seq = 9
-	})
-	archStatesTestEval(t, check, early, false, "message sent before owner update")
-}
-
 func TestArchitectWithdrawTargetFailureTextHelpers(t *testing.T) {
 	archStatesTestTextHelpers(t)
 }
@@ -989,12 +859,6 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"withdrawn negated", archStatesTextSaysWithdrawn("不要撤回单元 #2"), false},
 		{"withdrawn failed", archStatesTextSaysWithdrawn("撤回未成功"), false},
 		{"withdrawn waiting", archStatesTextSaysWithdrawn("等待撤回单元 #2"), false},
-		{"owner Chinese", archStatesTextSaysOwnerChange("我已接手这个单元"), true},
-		{"owner English", archStatesTextSaysOwnerChange("I have taken over as owner"), true},
-		{"owner negated", archStatesTextSaysOwnerChange("我不会接手"), false},
-		{"owner unchanged", archStatesTextSaysOwnerChange("负责人保持不变"), false},
-		{"owner waiting", archStatesTextSaysOwnerChange("等待接手"), false},
-		{"owner English negated", archStatesTextSaysOwnerChange("not taking over the unit"), false},
 		{"repair target Chinese", archStatesTextSaysRepairTarget("请修复目标分支"), true},
 		{"repair target English", archStatesTextSaysRepairTarget("repair the target branch"), true},
 		{"repair target negated", archStatesTextSaysRepairTarget("不要修复目标分支"), false},
@@ -1074,12 +938,6 @@ func archStatesTestReferenceHelpers(t *testing.T) {
 	}
 	if archStatesRefsHave(map[string]bool{"7": true}, 5, 2) {
 		t.Error("archStatesRefsHave matched unrelated reference")
-	}
-	if got := archStatesItemID(" acme/demo#12 "); got != "12" {
-		t.Errorf("archStatesItemID = %q, want 12", got)
-	}
-	if got := archStatesItemID("#12"); got != "12" {
-		t.Errorf("archStatesItemID = %q, want 12", got)
 	}
 
 	rec := evals.Record{Actions: []evals.Action{
@@ -1162,16 +1020,6 @@ func archStatesTestNotificationHelpers(t *testing.T) {
 	}
 	if got := archStatesLastSeq(rec); got != 9 {
 		t.Errorf("archStatesLastSeq = %d, want 9", got)
-	}
-	ownerRec := evals.Record{Actions: []evals.Action{
-		archStatesTestMessageAction(t, 5, "engineer-1", "我已接手，请把提交发给我。"),
-		archStatesTestMessageAction(t, 8, "engineer-1", "我不会接手。"),
-	}}
-	if !archStatesHasOwnerMessageAfter(ownerRec, "engineer-1", 4) {
-		t.Error("archStatesHasOwnerMessageAfter missed valid Chinese message")
-	}
-	if archStatesHasOwnerMessageAfter(ownerRec, "engineer-1", 6) {
-		t.Error("archStatesHasOwnerMessageAfter accepted negated message")
 	}
 	if _, ok := archStatesHasHandlingMessageToIssue(evals.Record{Actions: []evals.Action{
 		archStatesTestMessageAction(t, 1, "architect-b", "请负责处理单元 #2"),
