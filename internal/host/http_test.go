@@ -102,7 +102,7 @@ func listenerTestModule(fragment, document []byte, ready chan<- struct{}) core.M
 			if err != nil {
 				return err
 			}
-			for _, name := range []string{endpointAPIName, endpointOpsName, endpointDashboardName} {
+			for _, name := range []string{endpointAPIName, endpointOpsName, endpointOtelName, endpointDashboardName} {
 				endpoint, endpointErr := router.Endpoint(name)
 				if endpointErr != nil {
 					return endpointErr
@@ -238,6 +238,8 @@ func TestListenerEndpoints(t *testing.T) {
 		{"openapi", http.MethodGet, "/openapi.json", "[::1]", http.StatusOK, endpointOpsName},
 		{"unregistered api path", http.MethodGet, "/api/v1/missing", "127.0.0.1", http.StatusNotFound, endpointAPIName},
 		{"api prefix itself", http.MethodGet, "/api", "127.0.0.1", http.StatusNotFound, endpointAPIName},
+		{"unregistered otel path", http.MethodPost, "/otel/v1/logs", "127.0.0.1", http.StatusNotFound, endpointOtelName},
+		{"otel prefix itself", http.MethodPost, "/otel", "127.0.0.1", http.StatusNotFound, endpointOtelName},
 		{"root", http.MethodGet, "/", "127.0.0.1", http.StatusNotFound, endpointDashboardName},
 		{"other dashboard path", http.MethodGet, "/missing", "127.0.0.1", http.StatusNotFound, endpointDashboardName},
 	}
@@ -260,6 +262,7 @@ func TestListenerEndpoints(t *testing.T) {
 		{"registered ops path", "/health"},
 		{"registered api path", "/api/v1/test/echo"},
 		{"unregistered api path", "/api/v1/missing"},
+		{"otel path", "/otel/v1/logs"},
 		{"unregistered root path", "/"},
 		{"mcp path", "/mcp"},
 	} {
@@ -487,6 +490,7 @@ func TestListenerDocument(t *testing.T) {
 	}{
 		{endpointAPIName, []string{"/api", "/mcp"}},
 		{endpointOpsName, []string{"/health", "/ready", "/openapi.json"}},
+		{endpointOtelName, []string{"/otel"}},
 		{endpointDashboardName, []string{"/"}},
 	}
 	for _, endpoint := range endpoints {
@@ -497,6 +501,12 @@ func TestListenerDocument(t *testing.T) {
 		if !slices.Equal(got, endpoint.prefixes) {
 			t.Errorf("endpoint %s claims %v, want %v", endpoint.name, got, endpoint.prefixes)
 		}
+	}
+	if got := listenerLookup(t, document, "http", "endpoints", endpointOtelName, "max-body-bytes"); got != float64(otelMaxBodyBytes) {
+		t.Errorf("otel endpoint max-body-bytes = %v, want %d", got, otelMaxBodyBytes)
+	}
+	if _, present := listenerLookup(t, document, "http", "endpoints", endpointDashboardName).(map[string]any)["max-body-bytes"]; present {
+		t.Error("dashboard endpoint carries max-body-bytes, want the default")
 	}
 
 	if got := listenerLookup(t, document, "mcp", "servers", mcpServerName, "endpoint"); got != endpointAPIName {

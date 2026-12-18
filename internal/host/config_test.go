@@ -99,6 +99,7 @@ func TestConfigDefaultsOnlyRules(t *testing.T) {
 	want.Reconcile.Interval = time.Minute
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
+	want.Telemetry.Retention = 2160 * time.Hour
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
 	}
@@ -124,6 +125,8 @@ reconcile:
   grace: 25m
 notify:
   retention: 48h
+telemetry:
+  retention: 30h
 http:
   listeners:
     main:
@@ -152,6 +155,7 @@ log:
 	want.Reconcile.Interval = 2 * time.Minute
 	want.Reconcile.Grace = 25 * time.Minute
 	want.Notify.Retention = 48 * time.Hour
+	want.Telemetry.Retention = 30 * time.Hour
 	if got != want {
 		t.Errorf("LoadConfig = %+v, want %+v", got, want)
 	}
@@ -222,6 +226,8 @@ reconcile:
   grace: null
 notify:
   retention: null
+telemetry:
+  retention: null
 http:
   listeners: null
 log:
@@ -246,6 +252,7 @@ log:
 	want.Reconcile.Interval = time.Minute
 	want.Reconcile.Grace = 20 * time.Minute
 	want.Notify.Retention = 720 * time.Hour
+	want.Telemetry.Retention = 2160 * time.Hour
 	if got != want {
 		t.Errorf("LoadConfig with nulls = %+v, want %+v", got, want)
 	}
@@ -426,6 +433,34 @@ func TestConfigInvalidCases(t *testing.T) {
 				return fmt.Sprintf("reconcile:\n  rules: %s\nnotify:\n  retention: \"10\"\n", configTestQuote(rules))
 			},
 			wants: []string{"notify.retention", "10", "5m"},
+		},
+		{
+			name: "telemetry retention below minimum",
+			content: func(_ *testing.T, _, rules string) string {
+				return fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: 23h\n", configTestQuote(rules))
+			},
+			wants: []string{"telemetry.retention", "23h", "at least", "24h"},
+		},
+		{
+			name: "telemetry retention zero",
+			content: func(_ *testing.T, _, rules string) string {
+				return fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: 0s\n", configTestQuote(rules))
+			},
+			wants: []string{"telemetry.retention", "0s", "at least", "24h"},
+		},
+		{
+			name: "telemetry retention negative",
+			content: func(_ *testing.T, _, rules string) string {
+				return fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: -25h\n", configTestQuote(rules))
+			},
+			wants: []string{"telemetry.retention", "-25h", "at least", "24h"},
+		},
+		{
+			name: "telemetry retention wrong type",
+			content: func(_ *testing.T, _, rules string) string {
+				return fmt.Sprintf("reconcile:\n  rules: %s\ntelemetry:\n  retention: 24\n", configTestQuote(rules))
+			},
+			wants: []string{"telemetry.retention", "24", "5m"},
 		},
 		{
 			name: "duration zero without unit",
@@ -660,6 +695,8 @@ reconcile:
   grace: 0s
 notify:
   retention: -1h
+telemetry:
+  retention: 12h
 http:
   listeners:
     main:
@@ -680,6 +717,7 @@ log:
 		"reconcile.interval:",
 		"reconcile.grace:",
 		"notify.retention:",
+		"telemetry.retention:",
 		"log.level:",
 		"http.listeners.main.address:",
 		"http.listeners.main.write-timeout:",
@@ -695,7 +733,7 @@ log:
 	}
 	for _, want := range []string{
 		"relative/data", "0s", "ftp://example.com",
-		"-1m", "-1h", "127.0.0.1:0", "trace", "missing",
+		"-1m", "-1h", "12h", "127.0.0.1:0", "trace", "missing",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
@@ -947,7 +985,7 @@ func TestConfigNullSections(t *testing.T) {
 	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
-	for _, section := range []string{"host", "external", "notify", "http", "log"} {
+	for _, section := range []string{"host", "external", "notify", "telemetry", "http", "log"} {
 		t.Run(section, func(t *testing.T) {
 			configPath := configTestWriteFile(t, filepath.Join(dir, "null-"+section+".yaml"),
 				fmt.Sprintf("%s: null\nreconcile:\n  rules: %s\n", section, configTestQuote(rules)))
@@ -969,6 +1007,7 @@ func TestConfigNullSections(t *testing.T) {
 			want.Reconcile.Interval = time.Minute
 			want.Reconcile.Grace = 20 * time.Minute
 			want.Notify.Retention = 720 * time.Hour
+			want.Telemetry.Retention = 2160 * time.Hour
 			if got != want {
 				t.Errorf("LoadConfig with %s: null = %+v, want %+v", section, got, want)
 			}
@@ -983,7 +1022,7 @@ func TestConfigNullSections(t *testing.T) {
 
 // TestConfigSectionMappings checks that a scalar or list at a section is reported as a mapping error.
 func TestConfigSectionMappings(t *testing.T) {
-	for _, section := range []string{"host", "external", "reconcile", "notify", "http", "log"} {
+	for _, section := range []string{"host", "external", "reconcile", "notify", "telemetry", "http", "log"} {
 		for _, form := range []struct {
 			name  string
 			value string
@@ -1087,6 +1126,12 @@ func TestConfigListTypeErrors(t *testing.T) {
 			content: fmt.Sprintf("notify:\n  retention: [1m]\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
 			wants:   []string{`key "notify.retention": value [1m]`, "invalid syntax"},
 			forbid:  []string{"notify.retention.", "has the wrong type"},
+		},
+		{
+			name:    "telemetry retention list",
+			content: fmt.Sprintf("telemetry:\n  retention: [1m]\nreconcile:\n  rules: %s\n", configTestQuote(rules)),
+			wants:   []string{`key "telemetry.retention": value [1m]`, "invalid syntax"},
+			forbid:  []string{"telemetry.retention.", "has the wrong type"},
 		},
 		{
 			name:    "host data dir list",

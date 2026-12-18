@@ -33,6 +33,7 @@ const guardTestDocument = `{
     "endpoints": {
       "api": {"listener": "main", "prefixes": ["/api", "/mcp"]},
       "ops": {"listener": "main", "prefixes": ["/health", "/ready", "/openapi.json"]},
+      "otel": {"listener": "main", "prefixes": ["/otel"]},
       "dashboard": {"listener": "main", "prefixes": ["/"]}
     }
   }
@@ -76,7 +77,7 @@ func newGuardAssembly(t *testing.T, hostname string) *guardAssembly {
 				return err
 			}
 			guard := hostGuard(hostname)
-			for _, name := range []string{"api", "ops", "dashboard"} {
+			for _, name := range []string{"api", "ops", "otel", "dashboard"} {
 				endpoint, endpointErr := router.Endpoint(name)
 				if endpointErr != nil {
 					return endpointErr
@@ -97,6 +98,11 @@ func newGuardAssembly(t *testing.T, hostname string) *guardAssembly {
 				return err
 			}
 			ops.Route(http.MethodGet, "/health", guardProbe)
+			otel, err := router.Endpoint("otel")
+			if err != nil {
+				return err
+			}
+			otel.Route(http.MethodPost, "/otel/v1/logs", guardProbe)
 			dashboard, err := router.Endpoint("dashboard")
 			if err != nil {
 				return err
@@ -202,7 +208,12 @@ func guardProbe(c *gin.Context) {
 
 func (a *guardAssembly) request(t *testing.T, endpoint, path, host string) guardResponse {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, path, nil)
+	return a.requestMethod(t, endpoint, http.MethodGet, path, host)
+}
+
+func (a *guardAssembly) requestMethod(t *testing.T, endpoint, method, path, host string) guardResponse {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
 	req.Host = host
 	recorder := httptest.NewRecorder()
 	if err := a.dispatcher.Dispatch(req.Context(), endpoint, recorder, req); err != nil {
@@ -354,8 +365,8 @@ func TestGuardRefusesForeignAndMalformedHosts(t *testing.T) {
 	}
 }
 
-// TestGuardAppliesToAllEndpoints checks that each of the three endpoints refuses
-// a foreign Host on both a registered and an unregistered path.
+// TestGuardAppliesToAllEndpoints checks that each endpoint refuses a foreign
+// Host on both a registered and an unregistered path.
 func TestGuardAppliesToAllEndpoints(t *testing.T) {
 	t.Parallel()
 	assembly := newGuardAssembly(t, guardTestHostname)
@@ -363,22 +374,25 @@ func TestGuardAppliesToAllEndpoints(t *testing.T) {
 	cases := []struct {
 		name          string
 		endpoint      string
+		method        string
 		path          string
 		allowedStatus int
 	}{
-		{"api route", "api", "/api/v1/guard-probe", http.StatusNoContent},
-		{"ops route", "ops", "/health", http.StatusNoContent},
-		{"dashboard route", "dashboard", "/", http.StatusNoContent},
-		{"api unmatched", "api", "/api/v1/missing", http.StatusNotFound},
-		{"ops unmatched", "ops", "/ready", http.StatusNotFound},
-		{"dashboard unmatched", "dashboard", "/missing", http.StatusNotFound},
+		{"api route", "api", http.MethodGet, "/api/v1/guard-probe", http.StatusNoContent},
+		{"ops route", "ops", http.MethodGet, "/health", http.StatusNoContent},
+		{"otel route", "otel", http.MethodPost, "/otel/v1/logs", http.StatusNoContent},
+		{"dashboard route", "dashboard", http.MethodGet, "/", http.StatusNoContent},
+		{"api unmatched", "api", http.MethodGet, "/api/v1/missing", http.StatusNotFound},
+		{"ops unmatched", "ops", http.MethodGet, "/ready", http.StatusNotFound},
+		{"otel unmatched", "otel", http.MethodPost, "/otel/v1/missing", http.StatusNotFound},
+		{"dashboard unmatched", "dashboard", http.MethodGet, "/missing", http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			refused := assembly.request(t, tc.endpoint, tc.path, "evil.example")
+			refused := assembly.requestMethod(t, tc.endpoint, tc.method, tc.path, "evil.example")
 			guardAssertRefusal(t, refused, "evil.example", true)
 
-			allowed := assembly.request(t, tc.endpoint, tc.path, "127.0.0.1")
+			allowed := assembly.requestMethod(t, tc.endpoint, tc.method, tc.path, "127.0.0.1")
 			if allowed.status != tc.allowedStatus {
 				t.Fatalf("with an accepted Host the status is %d, want %d; body %s",
 					allowed.status, tc.allowedStatus, allowed.body)
@@ -404,12 +418,15 @@ func TestGuardWithoutHostname(t *testing.T) {
 	hostnameResponse := assembly.request(t, "api", "/api/v1/guard-probe", guardTestHostname)
 	guardAssertRefusal(t, hostnameResponse, guardTestHostname, false)
 
-	for _, endpoint := range []string{"ops", "dashboard"} {
-		path := "/health"
-		if endpoint == "dashboard" {
+	for _, endpoint := range []string{"ops", "otel", "dashboard"} {
+		method, path := http.MethodGet, "/health"
+		switch endpoint {
+		case "otel":
+			method, path = http.MethodPost, "/otel/v1/logs"
+		case "dashboard":
 			path = "/"
 		}
-		response := assembly.request(t, endpoint, path, "localhost")
+		response := assembly.requestMethod(t, endpoint, method, path, "localhost")
 		if response.status != http.StatusNoContent {
 			t.Fatalf("%s with Host localhost: status is %d, want 204", endpoint, response.status)
 		}

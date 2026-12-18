@@ -15,17 +15,20 @@ import (
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
 // TestDefaultModulesOrder checks that the production module list follows the
-// startup order external, session, ledger, notify, reconcile, dashboard and webui.
+// startup order external, session, telemetry, ledger, notify, reconcile,
+// dashboard and webui.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	modules := DefaultModules(Config{}, clk)
 	want := []string{
 		external.ModuleName,
 		session.ModuleName,
+		telemetry.ModuleName,
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
@@ -55,6 +58,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 	wantInterval := 23 * time.Second
 	wantGrace := 29 * time.Minute
 	wantRetention := 31 * time.Hour
+	wantTelemetryRetention := 43 * time.Hour
 
 	c := Config{}
 	c.External.PollInterval = wantPollInterval
@@ -63,9 +67,11 @@ func TestDefaultModulesOptions(t *testing.T) {
 	c.Reconcile.Interval = wantInterval
 	c.Reconcile.Grace = wantGrace
 	c.Notify.Retention = wantRetention
+	c.Telemetry.Retention = wantTelemetryRetention
 
 	var gotExternal external.Options
 	var gotSession session.Options
+	var gotTelemetry telemetry.Options
 	var gotLedger ledger.Options
 	var gotNotify notify.Options
 	var gotReconcile reconcile.Options
@@ -82,6 +88,11 @@ func TestDefaultModulesOptions(t *testing.T) {
 			calls["session"]++
 			gotSession = o
 			return core.Module{Name: session.ModuleName}
+		},
+		telemetry: func(o telemetry.Options) core.Module {
+			calls["telemetry"]++
+			gotTelemetry = o
+			return core.Module{Name: telemetry.ModuleName}
 		},
 		ledger: func(o ledger.Options) core.Module {
 			calls["ledger"]++
@@ -118,6 +129,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 	wantNames := []string{
 		external.ModuleName,
 		session.ModuleName,
+		telemetry.ModuleName,
 		ledger.ModuleName,
 		notify.ModuleName,
 		reconcile.ModuleName,
@@ -151,6 +163,12 @@ func TestDefaultModulesOptions(t *testing.T) {
 
 	if gotSession.Clock != clock.Clock(clk) {
 		t.Errorf("session.Clock is not the supplied clock")
+	}
+	if gotTelemetry.Clock != clock.Clock(clk) {
+		t.Errorf("telemetry.Clock is not the supplied clock")
+	}
+	if gotTelemetry.Retention != wantTelemetryRetention {
+		t.Errorf("telemetry.Retention = %s, want %s", gotTelemetry.Retention, wantTelemetryRetention)
 	}
 	if gotLedger.Clock != clock.Clock(clk) {
 		t.Errorf("ledger.Clock is not the supplied clock")

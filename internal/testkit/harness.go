@@ -412,6 +412,7 @@ func (h *Harness) defaultConfig(o options, port int) host.Config {
 	c.Reconcile.Interval = time.Minute
 	c.Reconcile.Grace = 20 * time.Minute
 	c.Notify.Retention = 720 * time.Hour
+	c.Telemetry.Retention = 2160 * time.Hour
 	if o.config != nil {
 		o.config(&c)
 	}

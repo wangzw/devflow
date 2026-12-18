@@ -27,6 +27,8 @@ const (
 	configDefaultInterval     = time.Minute
 	configDefaultGrace        = 20 * time.Minute
 	configDefaultRetention    = 720 * time.Hour
+	configDefaultTelemetry    = 2160 * time.Hour
+	configMinTelemetry        = 24 * time.Hour
 	configDefaultAddress      = "127.0.0.1:40700"
 	configDefaultWriteTimeout = 5 * time.Minute
 	configDefaultDrain        = 10 * time.Second
@@ -66,6 +68,9 @@ type Config struct {
 	}
 	Notify struct {
 		Retention time.Duration // notify.retention
+	}
+	Telemetry struct {
+		Retention time.Duration // telemetry.retention
 	}
 }
 
@@ -186,6 +191,9 @@ type configCarrier struct {
 	Notify struct {
 		Retention time.Duration `config:"retention"`
 	} `config:"notify"`
+	Telemetry struct {
+		Retention time.Duration `config:"retention"`
+	} `config:"telemetry"`
 	HTTP struct {
 		Listeners map[string]configListener `config:"listeners"`
 	} `config:"http"`
@@ -202,6 +210,7 @@ func defaultConfigCarrier() configCarrier {
 	c.Reconcile.Interval = configDefaultInterval
 	c.Reconcile.Grace = configDefaultGrace
 	c.Notify.Retention = configDefaultRetention
+	c.Telemetry.Retention = configDefaultTelemetry
 	c.Log.Level = configDefaultLogLevel
 	return c
 }
@@ -216,6 +225,7 @@ func configSchema() config.Schema {
 		"reconcile.interval",
 		"reconcile.grace",
 		"notify.retention",
+		"telemetry.retention",
 		"http.listeners",
 		"log.level",
 	}
@@ -295,7 +305,7 @@ func configInvalidError(filePath, line string) error {
 	return fmt.Errorf("invalid configuration file %s:\n%s", filePath, line)
 }
 
-var configSections = []string{"host", "external", "reconcile", "notify", "http", "log"}
+var configSections = []string{"host", "external", "reconcile", "notify", "telemetry", "http", "log"}
 
 var configListenerDottedKeys = []string{
 	"http.listeners.main",
@@ -530,6 +540,7 @@ func configTypeMismatchDetail(tree map[string]any) string {
 		{"reconcile.interval", expectDuration},
 		{"reconcile.grace", expectDuration},
 		{"notify.retention", expectDuration},
+		{"telemetry.retention", expectDuration},
 	}
 	for _, item := range ordered {
 		value, found := configLookupRaw(tree, item.path)
@@ -702,6 +713,7 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 	out.Reconcile.Interval = c.Reconcile.Interval
 	out.Reconcile.Grace = c.Reconcile.Grace
 	out.Notify.Retention = c.Notify.Retention
+	out.Telemetry.Retention = c.Telemetry.Retention
 
 	if !normalized.invalid["host"] {
 		if resolved, err := configExpandPath(c.Host.DataDir); err != nil {
@@ -753,6 +765,9 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 	}
 	if !normalized.invalid["notify"] && c.Notify.Retention <= 0 {
 		add("notify.retention: invalid value %s, must be greater than zero", configRawOr(tree, "notify.retention", c.Notify.Retention.String()))
+	}
+	if !normalized.invalid["telemetry"] && c.Telemetry.Retention < configMinTelemetry {
+		add("telemetry.retention: invalid value %s, must be at least %s", configRawOr(tree, "telemetry.retention", c.Telemetry.Retention.String()), configMinTelemetry)
 	}
 
 	if !normalized.invalid["log"] {

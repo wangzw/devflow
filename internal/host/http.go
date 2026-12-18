@@ -19,11 +19,13 @@ const (
 	mainListenerName          = "main"
 	endpointAPIName           = "api"
 	endpointOpsName           = "ops"
+	endpointOtelName          = "otel"
 	endpointDashboardName     = "dashboard"
 	mcpServerName             = "devflow"
 	mcpServerPath             = "/mcp"
 	hostGuardLayerName        = "host-guard"
 	dashboardHeadersLayerName = "dashboard-headers"
+	otelMaxBodyBytes          = int64(4 << 20)
 )
 
 // httpSections takes writeTimeout and drain from host.Config.WriteTimeout and host.Config.Drain.
@@ -45,6 +47,11 @@ func httpSections(address string, writeTimeout, drain time.Duration) map[string]
 				endpointOpsName: map[string]any{
 					"listener": mainListenerName,
 					"prefixes": []string{"/health", "/ready", "/openapi.json"},
+				},
+				endpointOtelName: map[string]any{
+					"listener":       mainListenerName,
+					"prefixes":       []string{"/otel"},
+					"max-body-bytes": otelMaxBodyBytes,
 				},
 				endpointDashboardName: map[string]any{
 					"listener": mainListenerName,
@@ -93,7 +100,7 @@ func webModule(withDashboardHeaders bool) core.Module {
 			}
 			guard := hostGuard(hostname)
 			var api speedhttp.Endpoint
-			for _, name := range []string{endpointAPIName, endpointOpsName, endpointDashboardName} {
+			for _, name := range []string{endpointAPIName, endpointOpsName, endpointOtelName, endpointDashboardName} {
 				endpoint, endpointErr := router.Endpoint(name)
 				if endpointErr != nil {
 					return endpointErr
