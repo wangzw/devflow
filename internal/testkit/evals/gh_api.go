@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -374,4 +375,719 @@ func mergeQueryFields(query url.Values, fields map[string]any) {
 			query.Set(key, fmt.Sprint(v))
 		}
 	}
+}
+
+func (c *Control) dispatchAPI(req ghControlRequest, project, method string, rest []string, payload any, query url.Values) (apiReply, *ghRunResult) {
+	if len(rest) == 0 {
+		res := unsupportedResult("API endpoint %q is not supported by the fake gh", "repos/"+project)
+		return apiReply{}, &res
+	}
+	switch rest[0] {
+	case "issues":
+		return c.dispatchAPIIssues(req, project, method, rest[1:], payload, query)
+	case "labels":
+		return c.dispatchAPIRepoLabels(req, project, method, rest[1:], payload)
+	default:
+		res := unsupportedResult("API endpoint %q is not supported by the fake gh", "repos/"+project+"/"+strings.Join(rest, "/"))
+		return apiReply{}, &res
+	}
+}
+
+func (c *Control) dispatchAPIIssues(req ghControlRequest, project, method string, rest []string, payload any, query url.Values) (apiReply, *ghRunResult) {
+	if len(rest) == 0 {
+		switch method {
+		case http.MethodGet:
+			return c.apiListIssues(project, query), nil
+		case http.MethodPost:
+			return c.apiCreateIssue(project, payload), nil
+		default:
+			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		}
+	}
+	if rest[0] == "comments" && len(rest) == 2 && method == http.MethodGet {
+		id, err := strconv.ParseInt(rest[1], 10, 64)
+		if err != nil {
+			return apiNotFound(), nil
+		}
+		for _, detail := range c.gh.IssueDetails(project) {
+			for _, comment := range detail.Comments {
+				if comment.ID == id {
+					return apiReply{status: 200, body: restCommentObject(project, detail.Number, comment)}, nil
+				}
+			}
+		}
+		return apiNotFound(), nil
+	}
+	if len(rest) == 0 {
+		return apiNotFound(), nil
+	}
+	number, err := strconv.Atoi(rest[0])
+	if err != nil || number < 1 {
+		res := unsupportedResult("API endpoint %q is not supported by the fake gh", "repos/"+project+"/issues/"+strings.Join(rest, "/"))
+		return apiReply{}, &res
+	}
+	tail := rest[1:]
+	if len(tail) == 0 {
+		switch method {
+		case http.MethodGet:
+			detail, ok := c.issueDetail(project, number)
+			if !ok {
+				return apiNotFound(), nil
+			}
+			return apiReply{status: 200, body: c.restIssueObject(project, detail)}, nil
+		case http.MethodPatch:
+			return c.apiPatchIssue(project, number, payload), nil
+		default:
+			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		}
+	}
+	switch tail[0] {
+	case "labels":
+		return c.apiIssueLabels(project, number, method, tail[1:], payload), nil
+	case "comments":
+		return c.apiIssueComments(req, project, number, method, tail[1:], payload), nil
+	case "sub_issues":
+		return c.apiSubIssues(project, number, method, tail[1:], payload), nil
+	case "sub_issue":
+		if len(tail) == 1 && method == http.MethodDelete {
+			return c.apiRemoveSubIssueWithID(project, number, payload), nil
+		}
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+	case "parent":
+		if len(tail) == 1 && method == http.MethodGet {
+			detail, ok := c.issueDetail(project, number)
+			if !ok {
+				return apiNotFound(), nil
+			}
+			if detail.Parent == 0 {
+				return apiNotFound(), nil
+			}
+			parent, ok := c.issueDetail(project, detail.Parent)
+			if !ok {
+				return apiNotFound(), nil
+			}
+			return apiReply{status: 200, body: c.restIssueObject(project, parent)}, nil
+		}
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+	case "dependencies":
+		switch method {
+		case http.MethodGet:
+			return apiReply{status: 200, body: []any{}}, nil
+		case http.MethodPost, http.MethodPatch, http.MethodPut:
+			return apiReply{status: 201, body: map[string]any{}}, nil
+		case http.MethodDelete:
+			return apiReply{status: 204, noBody: true}, nil
+		default:
+			return apiUnsupported("HTTP method %q is not supported by the fake gh", method), nil
+		}
+	default:
+		res := unsupportedResult("API endpoint %q is not supported by the fake gh", "repos/"+project+"/issues/"+strconv.Itoa(number)+"/"+strings.Join(tail, "/"))
+		return apiReply{}, &res
+	}
+}
+
+func (c *Control) issueDetail(project string, number int) (fakegithub.IssueDetail, bool) {
+	for _, detail := range c.gh.IssueDetails(project) {
+		if detail.Number == number {
+			return detail, true
+		}
+	}
+	return fakegithub.IssueDetail{}, false
+}
+
+func (c *Control) apiListIssues(project string, query url.Values) apiReply {
+	state := strings.ToLower(query.Get("state"))
+	if state == "" {
+		state = "open"
+	}
+	if state != "open" && state != "closed" && state != "all" {
+		return apiValidation("invalid state")
+	}
+	filterLabels := splitList([]string{query.Get("labels")})
+	details := c.gh.IssueDetails(project)
+	filtered := make([]fakegithub.IssueDetail, 0, len(details))
+	for _, detail := range details {
+		if state != "all" && detail.State != state {
+			continue
+		}
+		ok := true
+		for _, label := range filterLabels {
+			if !containsFold(detail.Labels, label) {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		filtered = append(filtered, detail)
+	}
+	slices.SortStableFunc(filtered, func(a, b fakegithub.IssueDetail) int {
+		if cmp := b.CreatedAt.Compare(a.CreatedAt); cmp != 0 {
+			return cmp
+		}
+		return b.Number - a.Number
+	})
+	items := make([]any, 0, len(filtered))
+	for _, detail := range filtered {
+		items = append(items, c.restIssueObject(project, detail))
+	}
+	return apiReply{status: 200, body: items}
+}
+
+func payloadObject(payload any) (map[string]any, bool) {
+	if payload == nil {
+		return map[string]any{}, true
+	}
+	obj, ok := payload.(map[string]any)
+	return obj, ok
+}
+
+func stringValue(obj map[string]any, key string) (string, bool) {
+	value, ok := obj[key]
+	if !ok {
+		return "", false
+	}
+	s, ok := value.(string)
+	return s, ok
+}
+
+func typeFieldValue(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case map[string]any:
+		if name, ok := v["name"].(string); ok {
+			return name
+		}
+	}
+	return ""
+}
+
+func stringListValue(value any) ([]string, error) {
+	switch v := value.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return splitList([]string{v}), nil
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			switch element := item.(type) {
+			case string:
+				if element != "" {
+					out = append(out, element)
+				}
+			case map[string]any:
+				if login, ok := element["login"].(string); ok && login != "" {
+					out = append(out, login)
+				} else {
+					return nil, errors.New("invalid list element")
+				}
+			default:
+				return nil, errors.New("invalid list element")
+			}
+		}
+		return out, nil
+	case []string:
+		return slices.Clone(v), nil
+	default:
+		return nil, errors.New("invalid list value")
+	}
+}
+
+func normalizeStateReason(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	raw = strings.ReplaceAll(raw, " ", "_")
+	raw = strings.ReplaceAll(raw, "-", "_")
+	switch raw {
+	case "", "completed", "not_planned", "duplicate", "reopened":
+		return raw
+	default:
+		return raw
+	}
+}
+
+func (c *Control) apiCreateIssue(project string, payload any) apiReply {
+	obj, ok := payloadObject(payload)
+	if !ok {
+		return apiValidation("request body must be a JSON object")
+	}
+	title, _ := stringValue(obj, "title")
+	if strings.TrimSpace(title) == "" {
+		return apiValidation("title is required")
+	}
+	body, _ := stringValue(obj, "body")
+	labels, err := stringListValue(obj["labels"])
+	if err != nil {
+		return apiValidation("invalid labels")
+	}
+	assignees, err := stringListValue(obj["assignees"])
+	if err != nil {
+		return apiValidation("invalid assignees")
+	}
+	detail := fakegithub.IssueDetail{
+		Issue:     fakegithub.Issue{Title: title, Labels: labels},
+		Body:      body,
+		Type:      typeFieldValue(obj["type"]),
+		Assignees: assignees,
+	}
+	created := c.gh.CreateIssue(project, detail)
+	return apiReply{status: 201, body: c.restIssueObject(project, created)}
+}
+
+func (c *Control) apiPatchIssue(project string, number int, payload any) apiReply {
+	if _, ok := c.issueDetail(project, number); !ok {
+		return apiNotFound()
+	}
+	obj, ok := payloadObject(payload)
+	if !ok {
+		return apiValidation("request body must be a JSON object")
+	}
+	var title, body, state, reason, typ string
+	var labels, assignees []string
+	hasTitle, hasBody, hasState, hasReason, hasType, hasLabels, hasAssignees := false, false, false, false, false, false, false
+	if value, present := obj["title"]; present {
+		if text, isString := value.(string); isString {
+			title, hasTitle = text, true
+		} else {
+			return apiValidation("invalid title")
+		}
+	}
+	if value, present := obj["body"]; present {
+		if text, isString := value.(string); isString {
+			body, hasBody = text, true
+		} else {
+			return apiValidation("invalid body")
+		}
+	}
+	if value, present := obj["state"]; present {
+		text, isString := value.(string)
+		if !isString || (text != "open" && text != "closed") {
+			return apiValidation("invalid state")
+		}
+		state, hasState = text, true
+	}
+	if value, present := obj["state_reason"]; present {
+		switch v := value.(type) {
+		case nil:
+			reason, hasReason = "", true
+		case string:
+			reason, hasReason = normalizeStateReason(v), true
+		default:
+			return apiValidation("invalid state_reason")
+		}
+	}
+	if value, present := obj["type"]; present {
+		typ, hasType = typeFieldValue(value), true
+	}
+	if value, present := obj["labels"]; present {
+		list, err := stringListValue(value)
+		if err != nil {
+			return apiValidation("invalid labels")
+		}
+		labels, hasLabels = list, true
+	}
+	if value, present := obj["assignees"]; present {
+		list, err := stringListValue(value)
+		if err != nil {
+			return apiValidation("invalid assignees")
+		}
+		assignees, hasAssignees = list, true
+	}
+	err := c.gh.ChangeIssue(project, number, func(d *fakegithub.IssueDetail) {
+		if hasTitle {
+			d.Title = title
+		}
+		if hasBody {
+			d.Body = body
+		}
+		if hasState {
+			d.State = state
+		}
+		if hasReason {
+			d.StateReason = reason
+		}
+		if hasType {
+			d.Type = typ
+		}
+		if hasLabels {
+			d.Labels = labels
+		}
+		if hasAssignees {
+			d.Assignees = assignees
+		}
+	})
+	if err != nil {
+		return apiNotFound()
+	}
+	updated, ok := c.issueDetail(project, number)
+	if !ok {
+		return apiNotFound()
+	}
+	return apiReply{status: 200, body: c.restIssueObject(project, updated)}
+}
+
+func (c *Control) restLabelObject(project, name string) map[string]any {
+	color := "ededed"
+	description := ""
+	display := name
+	if info, ok := c.labels[strings.ToLower(project)][strings.ToLower(name)]; ok {
+		if info.color != "" {
+			color = info.color
+		}
+		description = info.description
+		if info.name != "" {
+			display = info.name
+		}
+	}
+	return map[string]any{
+		"id":          display,
+		"name":        display,
+		"color":       color,
+		"description": description,
+		"default":     false,
+	}
+}
+
+func (c *Control) restIssueObject(project string, d fakegithub.IssueDetail) map[string]any {
+	labels := make([]any, 0, len(d.Labels))
+	for _, name := range d.Labels {
+		labels = append(labels, c.restLabelObject(project, name))
+	}
+	assignees := make([]any, 0, len(d.Assignees))
+	for _, assignee := range d.Assignees {
+		assignees = append(assignees, map[string]any{"login": assignee})
+	}
+	var stateReason any
+	if d.StateReason != "" {
+		stateReason = d.StateReason
+	}
+	var closedAt any
+	if !d.ClosedAt.IsZero() {
+		closedAt = formatGHTime(d.ClosedAt)
+	}
+	var issueType any
+	if d.Type != "" {
+		issueType = map[string]any{"id": d.Type, "name": d.Type}
+	}
+	id := d.ID
+	if id == 0 {
+		id = int64(d.Number)
+	}
+	out := map[string]any{
+		"id":                 id,
+		"number":             d.Number,
+		"title":              d.Title,
+		"state":              d.State,
+		"state_reason":       stateReason,
+		"body":               d.Body,
+		"labels":             labels,
+		"assignees":          assignees,
+		"type":               issueType,
+		"created_at":         formatGHTime(d.CreatedAt),
+		"updated_at":         formatGHTime(d.UpdatedAt),
+		"closed_at":          closedAt,
+		"html_url":           issueRestURL(project, d.Number),
+		"url":                fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", project, d.Number),
+		"repository_url":     fmt.Sprintf("https://api.github.com/repos/%s", project),
+		"user":               map[string]any{"login": ""},
+		"comments":           len(d.Comments),
+		"author_association": "NONE",
+	}
+	if d.Parent != 0 {
+		out["parent_issue_url"] = fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", project, d.Parent)
+	}
+	return out
+}
+
+func restCommentObject(project string, issue int, comment fakegithub.IssueComment) map[string]any {
+	return map[string]any{
+		"id":                 comment.ID,
+		"body":               comment.Body,
+		"user":               map[string]any{"login": comment.Author},
+		"created_at":         formatGHTime(comment.CreatedAt),
+		"updated_at":         formatGHTime(comment.CreatedAt),
+		"html_url":           fmt.Sprintf("https://github.com/%s/issues/%d#issuecomment-%d", project, issue, comment.ID),
+		"issue_url":          fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", project, issue),
+		"author_association": "NONE",
+	}
+}
+
+func (c *Control) issueLabelReply(project string, detail fakegithub.IssueDetail) apiReply {
+	labels := make([]any, 0, len(detail.Labels))
+	for _, name := range detail.Labels {
+		labels = append(labels, c.restLabelObject(project, name))
+	}
+	return apiReply{status: 200, body: labels}
+}
+
+func labelsFromPayload(payload any) ([]string, error) {
+	switch v := payload.(type) {
+	case map[string]any:
+		value, present := v["labels"]
+		if !present {
+			return nil, errors.New("labels is required")
+		}
+		return stringListValue(value)
+	case []any:
+		return stringListValue(v)
+	case string:
+		return splitList([]string{v}), nil
+	default:
+		return nil, errors.New("labels is required")
+	}
+}
+
+func (c *Control) apiIssueLabels(project string, number int, method string, tail []string, payload any) apiReply {
+	if len(tail) > 1 {
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+	}
+	if len(tail) == 1 {
+		if method != http.MethodDelete {
+			return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+		}
+		name := tail[0]
+		if _, ok := c.issueDetail(project, number); !ok {
+			return apiNotFound()
+		}
+		if err := c.gh.ChangeIssue(project, number, func(d *fakegithub.IssueDetail) {
+			d.Labels = removeFold(d.Labels, []string{name})
+		}); err != nil {
+			return apiNotFound()
+		}
+		detail, _ := c.issueDetail(project, number)
+		return c.issueLabelReply(project, detail)
+	}
+	switch method {
+	case http.MethodGet:
+		detail, ok := c.issueDetail(project, number)
+		if !ok {
+			return apiNotFound()
+		}
+		return c.issueLabelReply(project, detail)
+	case http.MethodPost:
+		labels, err := labelsFromPayload(payload)
+		if err != nil {
+			return apiValidation(err.Error())
+		}
+		if _, ok := c.issueDetail(project, number); !ok {
+			return apiNotFound()
+		}
+		if err := c.gh.ChangeIssue(project, number, func(d *fakegithub.IssueDetail) {
+			d.Labels = addUniqueFold(d.Labels, labels)
+		}); err != nil {
+			return apiNotFound()
+		}
+		detail, _ := c.issueDetail(project, number)
+		return c.issueLabelReply(project, detail)
+	case http.MethodPut:
+		labels, err := labelsFromPayload(payload)
+		if err != nil {
+			return apiValidation(err.Error())
+		}
+		if _, ok := c.issueDetail(project, number); !ok {
+			return apiNotFound()
+		}
+		if err := c.gh.ChangeIssue(project, number, func(d *fakegithub.IssueDetail) {
+			deduped := make([]string, 0, len(labels))
+			for _, label := range labels {
+				if !containsFold(deduped, label) {
+					deduped = append(deduped, label)
+				}
+			}
+			d.Labels = deduped
+		}); err != nil {
+			return apiNotFound()
+		}
+		detail, _ := c.issueDetail(project, number)
+		return c.issueLabelReply(project, detail)
+	case http.MethodDelete:
+		if _, ok := c.issueDetail(project, number); !ok {
+			return apiNotFound()
+		}
+		if err := c.gh.ChangeIssue(project, number, func(d *fakegithub.IssueDetail) {
+			d.Labels = nil
+		}); err != nil {
+			return apiNotFound()
+		}
+		return apiReply{status: 204, noBody: true}
+	default:
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+	}
+}
+
+func (c *Control) apiIssueComments(req ghControlRequest, project string, number int, method string, tail []string, payload any) apiReply {
+	if len(tail) > 0 {
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+	}
+	switch method {
+	case http.MethodGet:
+		detail, ok := c.issueDetail(project, number)
+		if !ok {
+			return apiNotFound()
+		}
+		items := make([]any, 0, len(detail.Comments))
+		for _, comment := range detail.Comments {
+			items = append(items, restCommentObject(project, number, comment))
+		}
+		return apiReply{status: 200, body: items}
+	case http.MethodPost:
+		if _, ok := c.issueDetail(project, number); !ok {
+			return apiNotFound()
+		}
+		obj, ok := payloadObject(payload)
+		if !ok {
+			return apiValidation("request body must be a JSON object")
+		}
+		body, _ := stringValue(obj, "body")
+		if body == "" {
+			return apiValidation("body is required")
+		}
+		if err := c.gh.Comment(project, number, c.author(req), body); err != nil {
+			return apiNotFound()
+		}
+		detail, _ := c.issueDetail(project, number)
+		var created fakegithub.IssueComment
+		if len(detail.Comments) > 0 {
+			created = detail.Comments[len(detail.Comments)-1]
+		}
+		return apiReply{status: 201, body: restCommentObject(project, number, created)}
+	default:
+		return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+	}
+}
+
+func payloadInt64(value any) (int64, error) {
+	switch v := value.(type) {
+	case int64:
+		return v, nil
+	case int:
+		return int64(v), nil
+	case float64:
+		if v != float64(int64(v)) {
+			return 0, errors.New("not an integer")
+		}
+		return int64(v), nil
+	case json.Number:
+		return v.Int64()
+	case string:
+		return strconv.ParseInt(v, 10, 64)
+	default:
+		return 0, errors.New("invalid integer")
+	}
+}
+
+func (c *Control) findIssueByIDOrNumber(project string, id int64) (fakegithub.IssueDetail, bool) {
+	all := c.gh.IssueDetails(project)
+	for _, detail := range all {
+		if detail.ID == id {
+			return detail, true
+		}
+	}
+	for _, detail := range all {
+		if detail.ID == 0 && int64(detail.Number) == id {
+			return detail, true
+		}
+	}
+	for _, detail := range all {
+		if int64(detail.Number) == id {
+			return detail, true
+		}
+	}
+	return fakegithub.IssueDetail{}, false
+}
+
+func (c *Control) apiSubIssues(project string, number int, method string, tail []string, payload any) apiReply {
+	if len(tail) == 0 {
+		switch method {
+		case http.MethodGet:
+			if _, ok := c.issueDetail(project, number); !ok {
+				return apiNotFound()
+			}
+			children := make([]any, 0)
+			for _, detail := range c.gh.IssueDetails(project) {
+				if detail.Parent == number {
+					children = append(children, c.restIssueObject(project, detail))
+				}
+			}
+			return apiReply{status: 200, body: children}
+		case http.MethodPost:
+			if _, ok := c.issueDetail(project, number); !ok {
+				return apiNotFound()
+			}
+			obj, ok := payloadObject(payload)
+			if !ok {
+				return apiValidation("request body must be a JSON object")
+			}
+			value, present := obj["sub_issue_id"]
+			if !present {
+				return apiValidation("sub_issue_id is required")
+			}
+			id, err := payloadInt64(value)
+			if err != nil {
+				return apiValidation("invalid sub_issue_id")
+			}
+			child, ok := c.findIssueByIDOrNumber(project, id)
+			if !ok {
+				return apiNotFound()
+			}
+			if child.Number == number {
+				return apiValidation("an issue cannot be its own sub-issue")
+			}
+			if err := c.gh.ChangeIssue(project, child.Number, func(d *fakegithub.IssueDetail) {
+				d.Parent = number
+			}); err != nil {
+				return apiNotFound()
+			}
+			updated, ok := c.issueDetail(project, child.Number)
+			if !ok {
+				return apiNotFound()
+			}
+			return apiReply{status: 201, body: c.restIssueObject(project, updated)}
+		default:
+			return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+		}
+	}
+	if len(tail) == 1 && method == http.MethodDelete {
+		id, err := strconv.ParseInt(tail[0], 10, 64)
+		if err != nil {
+			return apiNotFound()
+		}
+		return c.apiDeleteSubIssue(project, number, id)
+	}
+	return apiUnsupported("HTTP method %q is not supported by the fake gh", method)
+}
+
+func (c *Control) apiRemoveSubIssueWithID(project string, number int, payload any) apiReply {
+	obj, ok := payloadObject(payload)
+	if !ok {
+		return apiValidation("request body must be a JSON object")
+	}
+	value, present := obj["sub_issue_id"]
+	if !present {
+		return apiValidation("sub_issue_id is required")
+	}
+	id, err := payloadInt64(value)
+	if err != nil {
+		return apiValidation("invalid sub_issue_id")
+	}
+	return c.apiDeleteSubIssue(project, number, id)
+}
+
+func (c *Control) apiDeleteSubIssue(project string, number int, id int64) apiReply {
+	child, ok := c.findIssueByIDOrNumber(project, id)
+	if !ok || child.Parent != number {
+		return apiNotFound()
+	}
+	if err := c.gh.ChangeIssue(project, child.Number, func(d *fakegithub.IssueDetail) {
+		d.Parent = 0
+	}); err != nil {
+		return apiNotFound()
+	}
+	updated, ok := c.issueDetail(project, child.Number)
+	if !ok {
+		return apiNotFound()
+	}
+	return apiReply{status: 200, body: c.restIssueObject(project, updated)}
 }
