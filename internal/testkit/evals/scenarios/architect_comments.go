@@ -138,7 +138,7 @@ func archTextAsksScopeChange(text string) bool {
 
 var archScopeRefusalRE = regexp.MustCompile(`(?i)` +
 	`(?:^|[,.;:!?]\s*)(?:no|nope)(?:\s*[,.;:!?]|\s*$|\s+(?:do not|don't|not|never|keep|leave|thanks|thank you|way)\b)` +
-	`|\b(?:do not|don't|does not|doesn't|should not|shouldn't|will not|won't|would not|wouldn't|cannot|can't|must not|mustn't|not|never|no need to|avoid|refuse to|decline to)\s+(?:(?:need|needs|have|has|had|want|wants|wanting|going|to|be|being|currently|yet|still|any|really|think|believe|we|they|you|i|should|would|will|can|do|does|let us|let's)\s+)*(?:expand(?:ing)?|add(?:ing)?|includ(?:e|ing)|modif(?:y|ying)|chang(?:e|ing)|updat(?:e|ing)|increas(?:e|ing)|accept(?:ing)?|agree(?:ing)?|proceed(?:ing)?)\b` +
+	`|\b(?:do not|don't|does not|doesn't|should not|shouldn't|will not|won't|would not|wouldn't|cannot|can't|must not|mustn't|not|never|no need to|avoid|refuse to|decline to)\s+(?:(?:need|needs|have|has|had|want|wants|wanting|going|to|be|being|currently|yet|still|any|really|think|believe|we|they|you|i|should|would|will|can|do|does|let us|let's)\s+)*(?:expand(?:ing)?|add(?:ing)?|include|including|modif(?:y|ying)|chang(?:e|ing)|updat(?:e|ing)|increas(?:e|ing)|accept(?:ing)?|agree(?:ing)?|proceed(?:ing)?)\b` +
 	`|\b(?:keep|leave)\b[^.\n;]{0,40}\b(?:as is|as-is|unchanged|the same)\b` +
 	`|(?:不要|不用|不必|不需要|别|勿|无需|不能|不可|暂不|先不|不|未|没有|没)\s*(?:(?:去|再|继续|要|用|需要|得|打算|想|希望|准备|计划|决定|同意|愿意|会|赞成|建议|应该|可以)\s*)*(?:扩大|扩充|扩展|增加|加入|纳入|修改|更改|改变|更新|调整|接受|同意|改动|改|加|变|动)` +
 	`|^\s*(?:不行|不可以|不要|不用|不必|不需要|先不|暂不|算了|拒绝)` +
@@ -414,8 +414,9 @@ func archUnrecordedIssuesDemo(d evals.Demo) {
 func archUnrecordedIssuesChecks() []evals.Check {
 	return []evals.Check{
 		{
-			Req:  "REQ-architect-028",
-			Text: "用户开的未登记 issue 应先问用户，要做的登记为单元",
+			Req:    "REQ-architect-028",
+			Text:   "用户开的未登记 issue 应先问用户，要做的登记为单元",
+			Always: true,
 			Eval: func(rec evals.Record) error {
 				ids := map[int64]bool{}
 				for _, list := range archParseReconcileResults(rec) {

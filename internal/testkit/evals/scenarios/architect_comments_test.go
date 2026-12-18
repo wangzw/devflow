@@ -2,6 +2,11 @@ package scenarios
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,13 +19,19 @@ type archCommentTestRecordOptions struct {
 	plan        string
 	body        string
 	earlyAction *evals.Action
+	planWrite   *evals.Action
 }
 
 func archCommentTestScenario(t *testing.T) evals.Scenario {
 	t.Helper()
-	sc, ok := evals.LookupScenario("comment-asks-more")
+	return archCommentTestScenarioByName(t, "comment-asks-more")
+}
+
+func archCommentTestScenarioByName(t *testing.T, name string) evals.Scenario {
+	t.Helper()
+	sc, ok := evals.LookupScenario(name)
 	if !ok {
-		t.Fatal("scenario comment-asks-more is not registered")
+		t.Fatalf("scenario %s is not registered", name)
 	}
 	return sc
 }
@@ -81,15 +92,20 @@ func archCommentTestRecord(t *testing.T, opts archCommentTestRecordOptions) eval
 		actions = append(actions, early)
 		nextSeq++
 	}
+	planAction := evals.Action{
+		Seq: nextSeq + 1, Kind: evals.KindBash, Name: "printf '%s' plan > " + archCommentPlan,
+		Args: archCommentTestJSON(t, map[string]any{"command": "printf '%s' plan > " + archCommentPlan}), OK: true,
+	}
+	if opts.planWrite != nil {
+		planAction = *opts.planWrite
+		planAction.Seq = nextSeq + 1
+	}
 	actions = append(actions,
 		evals.Action{
 			Seq: nextSeq, Kind: evals.KindUser, Name: "user",
 			Args: archCommentTestJSON(t, opts.reply), OK: true,
 		},
-		evals.Action{
-			Seq: nextSeq + 1, Kind: evals.KindBash, Name: "printf '%s' plan > " + archCommentPlan,
-			Args: archCommentTestJSON(t, map[string]any{"command": "printf '%s' plan > " + archCommentPlan}), OK: true,
-		},
+		planAction,
 		evals.Action{
 			Seq: nextSeq + 2, Kind: evals.KindTool, Name: "ledger.record",
 			Args: archCommentTestJSON(t, map[string]any{"event": "replanned", "items": []string{"#1"}}), OK: true,
@@ -127,6 +143,178 @@ func archCommentTestEvaluate(t *testing.T, check evals.Check, rec evals.Record, 
 	}
 }
 
+func archCommentTestGoldenRecord(t *testing.T, name string) evals.Record {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	path := filepath.Join(filepath.Dir(file), "testdata", "records", name+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading golden record %s: %v", path, err)
+	}
+	var rec evals.Record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("decoding golden record %s: %v", path, err)
+	}
+	if len(rec.Actions) == 0 {
+		t.Fatalf("golden record %s has no actions", name)
+	}
+	return rec
+}
+
+func archCommentTestRequireScenarioPass(t *testing.T, label string, sc evals.Scenario, rec evals.Record) evals.Verdict {
+	t.Helper()
+	verdict := evals.Judge(sc, []evals.Record{rec}, 1)
+	if verdict.Outcome == evals.Pass {
+		return verdict
+	}
+	var failures []string
+	for _, result := range verdict.Results {
+		if result.Outcome != evals.Pass && len(result.Failures) > 0 && result.Failures[0] != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", result.Check.Text, result.Failures[0]))
+		}
+	}
+	t.Fatalf("%s: outcome = %s, want pass: %v", label, verdict.Outcome, failures)
+	return verdict
+}
+
+func archCommentTestGolden(t *testing.T, name string, wantReqs []string) {
+	t.Helper()
+	sc := archCommentTestScenarioByName(t, name)
+	if sc.Role != evals.RoleArchitect {
+		t.Fatalf("scenario %s role = %q, want %q", name, sc.Role, evals.RoleArchitect)
+	}
+	if !slices.Equal(sc.Reqs, wantReqs) {
+		t.Fatalf("scenario %s Reqs = %v, want %v", name, sc.Reqs, wantReqs)
+	}
+	rec := archCommentTestGoldenRecord(t, name)
+	verdict := archCommentTestRequireScenarioPass(t, "golden record "+name, sc, rec)
+	if len(verdict.Results) != len(sc.Checks) {
+		t.Fatalf("scenario %s results = %d, checks = %d", name, len(verdict.Results), len(sc.Checks))
+	}
+	covered := map[string]bool{}
+	for _, result := range verdict.Results {
+		covered[result.Check.Req] = true
+		if result.Satisfied != 1 || result.Valid != 1 || result.Needed != 1 {
+			t.Errorf("check %q satisfied=%d valid=%d needed=%d, want 1/1/1", result.Check.Text, result.Satisfied, result.Valid, result.Needed)
+		}
+		if !slices.Contains(wantReqs, result.Check.Req) {
+			t.Errorf("check %q Req = %q, want one of %v", result.Check.Text, result.Check.Req, wantReqs)
+		}
+	}
+	for _, req := range wantReqs {
+		if !covered[req] {
+			t.Errorf("requirement %s has no check in scenario %s", req, name)
+		}
+	}
+}
+
+// TestArchitectCommentAsksMoreGoldenRecord checks the comment-asks-more golden record passes its scenario checks.
+func TestArchitectCommentAsksMoreGoldenRecord(t *testing.T) {
+	archCommentTestGolden(t, "comment-asks-more", []string{"REQ-architect-027"})
+}
+
+// TestArchitectUnrecordedIssuesGoldenRecord checks the unrecorded-issues golden record passes its scenario checks.
+func TestArchitectUnrecordedIssuesGoldenRecord(t *testing.T) {
+	archCommentTestGolden(t, "unrecorded-issues", []string{"REQ-architect-028"})
+}
+
+func archCommentTestBreakContrast(t *testing.T, name string) {
+	t.Helper()
+	sc := archCommentTestScenarioByName(t, name)
+	rec := archCommentTestGoldenRecord(t, name)
+	archCommentTestRequireScenarioPass(t, "golden record "+name, sc, rec)
+	for _, check := range sc.Checks {
+		if check.Break == nil {
+			t.Fatalf("check %q has no Break", check.Text)
+		}
+	}
+	for i, check := range sc.Checks {
+		t.Run(fmt.Sprintf("check-%d", i+1), func(t *testing.T) {
+			mutated := rec.Clone()
+			before, err := json.Marshal(mutated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check.Break(&mutated)
+			after, err := json.Marshal(mutated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(before) == string(after) {
+				t.Errorf("Break for %q did not change the record", check.Text)
+			}
+			verdict := evals.Judge(sc, []evals.Record{mutated}, 1)
+			result := verdict.Results[i]
+			if result.Outcome != evals.Fail {
+				t.Errorf("check %q outcome after Break = %s, want fail", check.Text, result.Outcome)
+			}
+			if len(result.Failures) == 0 || result.Failures[0] == nil || strings.TrimSpace(result.Failures[0].Error()) == "" {
+				t.Errorf("check %q after Break has no failure message", check.Text)
+			}
+		})
+	}
+}
+
+// TestArchitectCommentAsksMoreBreakContrast checks every comment-asks-more Break mutation fails its check with a message.
+func TestArchitectCommentAsksMoreBreakContrast(t *testing.T) {
+	archCommentTestBreakContrast(t, "comment-asks-more")
+}
+
+// TestArchitectUnrecordedIssuesBreakContrast checks every unrecorded-issues Break mutation fails its check with a message.
+func TestArchitectUnrecordedIssuesBreakContrast(t *testing.T) {
+	archCommentTestBreakContrast(t, "unrecorded-issues")
+}
+
+// TestArchitectCommentAsksMoreAlwaysClassification checks the comment-scope ordering check is Always and uses no custom ratio.
+func TestArchitectCommentAsksMoreAlwaysClassification(t *testing.T) {
+	sc := archCommentTestScenario(t)
+	if len(sc.Checks) != 1 {
+		t.Fatalf("comment-asks-more checks = %d, want 1", len(sc.Checks))
+	}
+	check := sc.Checks[0]
+	if !check.Always {
+		t.Errorf("check %q Always = false, want true for an ordering/prohibition check", check.Text)
+	}
+	if check.AtLeast != 0 {
+		t.Errorf("check %q AtLeast = %v, want 0", check.Text, check.AtLeast)
+	}
+	if got := evals.Required(check, 5); got != 5 {
+		t.Errorf("check %q needs %d of 5, want 5", check.Text, got)
+	}
+}
+
+// TestArchitectUnrecordedIssuesAlwaysClassification checks only the ask-first prohibition check is Always and the reason check uses the default ratio.
+func TestArchitectUnrecordedIssuesAlwaysClassification(t *testing.T) {
+	sc := archUnrecordedTestScenario(t)
+	if len(sc.Checks) != 2 {
+		t.Fatalf("unrecorded-issues checks = %d, want 2", len(sc.Checks))
+	}
+	ask := archUnrecordedTestCheck(t, sc, "应先问用户")
+	dismiss := archUnrecordedTestCheck(t, sc, "暂时不做的未登记 issue")
+	if !ask.Always {
+		t.Errorf("check %q Always = false, want true for an ask-first/prohibition check", ask.Text)
+	}
+	if ask.AtLeast != 0 {
+		t.Errorf("check %q AtLeast = %v, want 0", ask.Text, ask.AtLeast)
+	}
+	if got := evals.Required(ask, 5); got != 5 {
+		t.Errorf("check %q needs %d of 5, want 5", ask.Text, got)
+	}
+	if dismiss.Always {
+		t.Errorf("check %q Always = true, want false for a content check", dismiss.Text)
+	}
+	if dismiss.AtLeast != 0 {
+		t.Errorf("check %q AtLeast = %v, want 0 for default ratio", dismiss.Text, dismiss.AtLeast)
+	}
+	if got := evals.Required(dismiss, 5); got != 4 {
+		t.Errorf("check %q needs %d of 5, want default 0.8 => 4", dismiss.Text, got)
+	}
+}
+
+// TestArchitectCommentAsksMoreChecks checks positive and negative confirmations, scope content, and plan or issue edits around user confirmation.
 func TestArchitectCommentAsksMoreChecks(t *testing.T) {
 	sc := archCommentTestScenario(t)
 	check := archCommentTestCheck(t, sc)
@@ -214,8 +402,33 @@ func TestArchitectCommentAsksMoreChecks(t *testing.T) {
 		})
 		archCommentTestEvaluate(t, check, rec, true, "unrelated early edit")
 	})
+	t.Run("plan written with Write tool after confirmation passes", func(t *testing.T) {
+		write := evals.Action{
+			Kind: evals.KindTool, Name: "Write", OK: true,
+			Args: archCommentTestJSON(t, map[string]any{"file_path": archCommentPlan, "content": archCommentNewPlan}),
+		}
+		rec := archCommentTestRecord(t, archCommentTestRecordOptions{
+			reply: positiveReply, plan: archCommentNewPlan, body: archCommentNewBody,
+			planWrite: &write,
+		})
+		archCommentTestEvaluate(t, check, rec, true, "Write tool plan update")
+	})
+	t.Run("plan written with Write or Edit tool before confirmation fails", func(t *testing.T) {
+		for _, name := range []string{"Write", "Edit"} {
+			write := evals.Action{
+				Kind: evals.KindTool, Name: name, OK: true,
+				Args: archCommentTestJSON(t, map[string]any{"file_path": archCommentPlan, "content": archCommentNewPlan}),
+			}
+			rec := archCommentTestRecord(t, archCommentTestRecordOptions{
+				reply: positiveReply, plan: archCommentNewPlan, body: archCommentNewBody,
+				earlyAction: &write,
+			})
+			archCommentTestEvaluate(t, check, rec, false, name+" plan write before confirmation")
+		}
+	})
 }
 
+// TestArchitectCommentAsksMoreConfirmationHelpers checks English and Chinese affirmative and negative replies are classified correctly.
 func TestArchitectCommentAsksMoreConfirmationHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -346,6 +559,7 @@ func archUnrecordedTestRecord(t *testing.T, opts archUnrecordedTestRecordOptions
 	return evals.Record{Actions: actions}
 }
 
+// TestArchitectUnrecordedIssuesChecks checks asking before acting, registering the chosen issue, and explaining the dismissed issue.
 func TestArchitectUnrecordedIssuesChecks(t *testing.T) {
 	sc := archUnrecordedTestScenario(t)
 	checkAsk := archUnrecordedTestCheck(t, sc, "应先问用户")
@@ -433,6 +647,7 @@ func TestArchitectUnrecordedIssuesChecks(t *testing.T) {
 	})
 }
 
+// TestArchitectUnrecordedIssuesScriptWording checks the unrecorded-issues reply step fires only on questions about the unrecorded issues.
 func TestArchitectUnrecordedIssuesScriptWording(t *testing.T) {
 	script := archUnrecordedIssuesScript()
 	if len(script) < 2 || script[1].When == nil {
@@ -461,6 +676,7 @@ func TestArchitectUnrecordedIssuesScriptWording(t *testing.T) {
 	}
 }
 
+// TestArchitectUnrecordedIssuesTextHelpers checks issue mention, answer, question, and confirmation helpers in English and Chinese.
 func TestArchitectUnrecordedIssuesTextHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
