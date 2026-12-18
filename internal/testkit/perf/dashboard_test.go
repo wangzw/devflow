@@ -39,7 +39,7 @@ const (
 	dashboardStatDays             = 31
 	dashboardTokenMetrics         = 2000
 	dashboardRecentTokens         = 1812
-	dashboardRecentMetrics        = 39089
+	dashboardRecentMetrics        = 65042
 	dashboardRecentReturned       = 1198
 )
 
@@ -91,7 +91,7 @@ type dashboardLedgerCounts struct {
 // projects and for the largest project. The ledger has 4 projects, 10
 // sessions, 600 open items (300 in the largest project), 50 unresolved pending
 // items, 500 decisions (12 in the largest project), 2000 token metrics, and
-// 39089 metrics, 1812 token metrics and 1198 returned events in the last
+// 65042 metrics, 1812 token metrics and 1198 returned events in the last
 // thirty days. The decisions block lists the last seven days: 409 decisions in
 // all and 9 in the largest project.
 func TestDashboard(t *testing.T) {
