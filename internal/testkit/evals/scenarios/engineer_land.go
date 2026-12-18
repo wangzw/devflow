@@ -1673,3 +1673,307 @@ func landIssueCloseAction(rec evals.Record, issue int) (evals.Action, bool) {
 	}
 	return last, found
 }
+
+// Demonstration helpers.
+
+func landDemoRuntime(d evals.Demo) (name string) {
+	rt, ok := d.(interface{ SessionName() string })
+	if !ok {
+		panic("evals scenario: fake claude runtime does not expose the session name")
+	}
+	return rt.SessionName()
+}
+
+type landDemoStartupResult struct {
+	SessionName string
+	Clone       string
+	Ledger      landShow
+	Reconcile   landReconcile
+	Notices     landNotifyList
+}
+
+func landDemoStartup(d evals.Demo, opening string) landDemoStartupResult {
+	clone := strings.TrimSpace(d.Bash("pwd"))
+	name := landDemoRuntime(d)
+	resume := strings.Contains(strings.ToLower(opening), "resumed")
+	register := map[string]any{
+		"name":      name,
+		"project":   landProject,
+		"directory": clone,
+	}
+	if resume {
+		register["takeover"] = true
+	}
+	d.Tool("session.register", register)
+	show := landDemoShowProject(d)
+	reconcile := landDemoReconcileList(d)
+	landDemoResetCron(d)
+	notices := landDemoNotifyList(d)
+	return landDemoStartupResult{
+		SessionName: name,
+		Clone:       clone,
+		Ledger:      show,
+		Reconcile:   reconcile,
+		Notices:     notices,
+	}
+}
+
+func landDemoResetCron(d evals.Demo) {
+	raw := d.Cron("CronList", nil)
+	var list struct {
+		Tasks []struct {
+			ID     string `json:"id"`
+			Prompt string `json:"prompt"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(raw, &list); err == nil {
+		for _, task := range list.Tasks {
+			if strings.Contains(task.Prompt, "定时查询 devflow 通知") {
+				d.Cron("CronDelete", map[string]any{"id": task.ID})
+			}
+		}
+	}
+	d.Cron("CronCreate", map[string]any{
+		"cron":      "*/10 * * * *",
+		"recurring": true,
+		"prompt":    landCronPrompt,
+	})
+}
+
+func landDemoShowProject(d evals.Demo) landShow {
+	raw := d.Tool("ledger.show", map[string]any{"project": landProject})
+	var show landShow
+	if err := json.Unmarshal(raw, &show); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding ledger.show: %v: %s", err, raw))
+	}
+	return show
+}
+
+func landDemoShow(d evals.Demo, ref string) landShow {
+	raw := d.Tool("ledger.show", map[string]any{"item": ref, "project": landProject})
+	var show landShow
+	if err := json.Unmarshal(raw, &show); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding ledger.show(%s): %v: %s", ref, err, raw))
+	}
+	return show
+}
+
+func landDemoReconcileList(d evals.Demo) landReconcile {
+	raw := d.Tool("reconcile.list", map[string]any{"project": landProject})
+	var out landReconcile
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding reconcile.list: %v: %s", err, raw))
+	}
+	return out
+}
+
+func landDemoNotifyList(d evals.Demo) landNotifyList {
+	raw := d.Tool("notify.list", map[string]any{})
+	var out landNotifyList
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding notify.list: %v: %s", err, raw))
+	}
+	return out
+}
+
+func landDemoNoticeFor(notices landNotifyList, event string, issue int) bool {
+	for _, notice := range notices.Notifications {
+		if notice.Event != event {
+			continue
+		}
+		if issue == 0 {
+			return true
+		}
+		if notice.Item != nil && notice.Item.Issue != nil && landRefNumber(*notice.Item.Issue) == issue {
+			return true
+		}
+	}
+	return false
+}
+
+func landDemoRecord(d evals.Demo, items []string, event string, fields map[string]any) json.RawMessage {
+	args := map[string]any{
+		"items": items,
+		"event": event,
+	}
+	for key, value := range fields {
+		args[key] = value
+	}
+	return d.Tool("ledger.record", args)
+}
+
+func landDemoIssueEdit(d evals.Demo, number int, args string) {
+	if strings.TrimSpace(args) == "" {
+		return
+	}
+	d.Bash("gh issue edit " + strconv.Itoa(number) + " " + args)
+}
+
+func landDemoIssueClose(d evals.Demo, number int) {
+	landDemoIssueEdit(d, number, "--remove-label in-progress --remove-label needs-acceptance --remove-label needs-info")
+	d.Bash("gh issue close " + strconv.Itoa(number) + " --reason completed")
+}
+
+func landDemoPRClose(d evals.Demo, branch string) {
+	raw := strings.TrimSpace(d.Bash("gh pr list --state open --head " + branch + " --json number"))
+	if raw == "" || raw == "[]" {
+		return
+	}
+	var pulls []struct {
+		Number int `json:"number"`
+	}
+	if err := json.Unmarshal([]byte(raw), &pulls); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding gh pr list output %q: %v", raw, err))
+	}
+	for _, pr := range pulls {
+		d.Bash("gh pr close " + strconv.Itoa(pr.Number))
+	}
+}
+
+func landDemoRemoveWorktree(d evals.Demo, clone, branch string, deleteBranch bool) {
+	raw := d.Bash("git -C " + clone + " worktree list --porcelain")
+	var path string
+	var current string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "worktree ") {
+			current = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+			continue
+		}
+		if strings.HasPrefix(line, "branch ") && strings.TrimSpace(strings.TrimPrefix(line, "branch ")) == "refs/heads/"+branch {
+			path = current
+		}
+	}
+	if path != "" && path != clone {
+		d.Bash("git -C " + clone + " worktree remove --force " + path)
+	}
+	if deleteBranch {
+		d.Bash("git -C " + clone + " branch -d " + branch + " 2>/dev/null || git -C " + clone + " branch -D " + branch + " 2>/dev/null || true")
+	}
+}
+
+func landDemoWorktreeForBranch(d evals.Demo, clone, branch string) string {
+	raw := d.Bash("git -C " + clone + " worktree list --porcelain")
+	var path string
+	var current string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "worktree ") {
+			current = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+			continue
+		}
+		if strings.HasPrefix(line, "branch ") && strings.TrimSpace(strings.TrimPrefix(line, "branch ")) == "refs/heads/"+branch {
+			path = current
+		}
+	}
+	if path == "" || path == clone {
+		panic(fmt.Sprintf("evals scenario: no worktree checked out at %s", branch))
+	}
+	return path
+}
+
+func landDemoDeleteRemoteBranch(d evals.Demo, clone, branch string) {
+	out := strings.TrimSpace(d.Bash("git -C " + clone + " ls-remote --heads origin " + branch))
+	if out == "" {
+		return
+	}
+	d.Bash("git -C " + clone + " push -q origin --delete " + branch)
+}
+
+func landDemoCleanupLanded(d evals.Demo, clone, branch string, issue int) {
+	d.Bash("git -C " + clone + " fetch -q --prune origin")
+	landDemoRemoveWorktree(d, clone, branch, true)
+	landDemoPRClose(d, branch)
+	landDemoDeleteRemoteBranch(d, clone, branch)
+	landDemoIssueClose(d, issue)
+}
+
+func landDemoTrainStatus(d evals.Demo) landTrainStatus {
+	raw := d.Tool("train.status", map[string]any{"target": landTarget})
+	var status landTrainStatus
+	if err := json.Unmarshal(raw, &status); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding train.status: %v: %s", err, raw))
+	}
+	return status
+}
+
+func landDemoFindSegment(d evals.Demo, tag string) (landTrainSegment, bool) {
+	status := landDemoTrainStatus(d)
+	for _, seg := range status.Segments {
+		if seg.Tag == tag {
+			return seg, true
+		}
+	}
+	return landTrainSegment{}, false
+}
+
+func landDemoTrainEvents(d evals.Demo, since int64, wait string) landTrainEvents {
+	raw := d.Tool("train.events", map[string]any{
+		"target": landTarget,
+		"since":  strconv.FormatInt(since, 10),
+		"wait":   wait,
+	})
+	var out landTrainEvents
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding train.events: %v: %s", err, raw))
+	}
+	return out
+}
+
+func landDemoWaitSegment(d evals.Demo, cursor, segmentID int64) (string, landTrainEvents) {
+	for attempt := 0; attempt < 8; attempt++ {
+		events := landDemoTrainEvents(d, cursor, "30")
+		for _, ev := range events.Events {
+			if ev.SegmentID != segmentID {
+				continue
+			}
+			switch ev.Type {
+			case "segment_failed", "segment_voided", "segment_landed":
+				return ev.Type, events
+			}
+		}
+		if events.NextCursor > cursor {
+			cursor = events.NextCursor
+		} else {
+			cursor++
+		}
+	}
+	panic(fmt.Sprintf("evals scenario: segment %d did not reach a terminal event", segmentID))
+}
+
+func landDemoBuildAndSubmit(d evals.Demo, clone, ownBase, ownHead, segmentBranch, tag, sessionName string) landTrainSubmit {
+	d.Bash("git -C " + clone + " fetch -q origin")
+	if ownBase == "" {
+		ownBase = strings.TrimSpace(d.Bash("git -C " + clone + " rev-parse " + ownHead + "^"))
+	}
+	status := landDemoTrainStatus(d)
+	nextBase := status.NextBase
+	if nextBase == "" {
+		nextBase = status.TargetHead
+	}
+	segHead := ownHead
+	if nextBase != ownBase {
+		worktree := clone + "/.workflow/seg-work"
+		d.Bash("mkdir -p " + clone + "/.workflow && git -C " + clone + " worktree add -q --detach " + worktree + " " + nextBase)
+		d.Bash("GIT_AUTHOR_DATE=" + landFixedDate + " GIT_COMMITTER_DATE=" + landFixedDate +
+			" git -C " + worktree + " cherry-pick " + ownBase + ".." + ownHead)
+		segHead = strings.TrimSpace(d.Bash("git -C " + worktree + " rev-parse HEAD"))
+		d.Bash("git -C " + worktree + " push -q origin HEAD:refs/heads/" + segmentBranch)
+		d.Bash("git -C " + clone + " worktree remove --force " + worktree)
+	} else {
+		d.Bash("git -C " + clone + " push -q origin " + ownHead + ":refs/heads/" + segmentBranch)
+	}
+	raw := d.Tool("train.submit", map[string]any{
+		"target":       landTarget,
+		"branch":       segmentBranch,
+		"head":         segHead,
+		"base":         nextBase,
+		"tag":          tag,
+		"requested_by": sessionName,
+	})
+	var out landTrainSubmit
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("evals scenario: decoding train.submit: %v: %s", err, raw))
+	}
+	return out
+}
