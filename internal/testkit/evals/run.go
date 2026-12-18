@@ -429,3 +429,1222 @@ func uniqueStrings(in []string) []string {
 	}
 	return out
 }
+
+func parseTimeString(s string) (time.Time, bool) {
+	if !timeStringRE.MatchString(s) {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed.UTC(), true
+}
+
+func normalizeRecord(rec Record, info NormalizeInfo) Record {
+	out := rec.Clone()
+	out.Actions = collapseWaitPolls(out.Actions)
+	messageNumbers := map[int]int{}
+	nextMessage := 0
+	for i := range out.Actions {
+		out.Actions[i].Seq = i
+		if message := out.Actions[i].Message; message != 0 {
+			number, ok := messageNumbers[message]
+			if !ok {
+				nextMessage++
+				number = nextMessage
+				messageNumbers[message] = number
+			}
+			out.Actions[i].Message = number
+		}
+	}
+	canonicalizeVolatileRecords(&out)
+	repls := append([][2]string(nil), info.Replacements...)
+	sort.SliceStable(repls, func(i, j int) bool { return len(repls[i][0]) > len(repls[j][0]) })
+
+	base, _ := time.Parse(time.RFC3339Nano, canonicalTime)
+	canonicalTimes := canonicalTimeMap(out, base)
+	mapTime := func(t time.Time) time.Time {
+		if t.IsZero() {
+			return t
+		}
+		u := t.UTC()
+		if mapped, ok := canonicalTimes[u.UnixNano()]; ok {
+			return mapped
+		}
+		return u
+	}
+
+	var commitHashes []string
+	seenHash := map[string]bool{}
+	addHash := func(token string) {
+		if len(token) != 40 || seenHash[token] {
+			return
+		}
+		for i := 0; i < len(token); i++ {
+			c := token[i]
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return
+			}
+		}
+		seenHash[token] = true
+		commitHashes = append(commitHashes, token)
+	}
+	walkRecordStrings(out, func(s string) {
+		for _, match := range fullHashRE.FindAllString(s, -1) {
+			addHash(match)
+		}
+	})
+	for _, hash := range info.CommitHashes {
+		addHash(strings.TrimSpace(hash))
+	}
+	hashMap := make(map[string]string, len(commitHashes))
+	for i, hash := range commitHashes {
+		hashMap[hash] = fmt.Sprintf("%040x", i+1)
+	}
+	canonicalHashes := func(s string) string {
+		if len(commitHashes) == 0 {
+			return s
+		}
+		return hashTokenRE.ReplaceAllStringFunc(s, func(token string) string {
+			if repl, ok := hashMap[token]; ok {
+				return repl
+			}
+			for _, full := range commitHashes {
+				if len(token) <= len(full) && strings.HasPrefix(full, token) {
+					return hashMap[full][:len(token)]
+				}
+			}
+			return token
+		})
+	}
+	canonicalString := func(s string) string {
+		for _, pair := range repls {
+			if pair[0] != "" {
+				s = strings.ReplaceAll(s, pair[0], pair[1])
+			}
+		}
+		if info.Suffix != "" {
+			s = strings.ReplaceAll(s, "-"+info.Suffix, "")
+		}
+		s = portRE.ReplaceAllString(s, "${1}:"+fixedPort)
+		return canonicalHashes(s)
+	}
+	replaceEmbeddedTimes := func(s string) string {
+		s = embeddedTimeRE.ReplaceAllStringFunc(s, func(match string) string {
+			parsed, ok := parseTimeString(match)
+			if !ok {
+				return match
+			}
+			return mapTime(parsed).Format(time.RFC3339Nano)
+		})
+		s = gitDateRE.ReplaceAllStringFunc(s, func(match string) string {
+			parsed, err := time.Parse(gitDateLayout, match)
+			if err != nil {
+				return match
+			}
+			return mapTime(parsed).UTC().Format(gitDateLayout)
+		})
+		return s
+	}
+	transformString := func(s string) string {
+		if parsed, ok := parseTimeString(s); ok {
+			return mapTime(parsed).Format(time.RFC3339Nano)
+		}
+		s = canonicalString(replaceEmbeddedTimes(s))
+		return goTestTimeRE.ReplaceAllString(s, `${1}${2}0.000s`)
+	}
+
+	for i := range out.Actions {
+		a := &out.Actions[i]
+		a.Start = mapTime(a.Start)
+		a.End = mapTime(a.End)
+		a.Name = transformString(a.Name)
+		a.Args = transformRawJSON(a.Args, transformString, transformString)
+		resultTransform := transformString
+		if a.Kind == KindTool && a.Name == "ledger.show" {
+			resultTransform = func(s string) string {
+				return canonicalizeMetricValues(transformString(s))
+			}
+		}
+		a.Result = transformRawJSON(a.Result, resultTransform, transformString)
+		if a.Kind == KindTool && a.Name == "ledger.show" {
+			a.Result = canonicalizeRawMetricValues(a.Result)
+		}
+	}
+	out.Ledger = transformRawJSON(out.Ledger, transformString, transformString)
+	out.Ledger = canonicalizeRawMetricValues(out.Ledger)
+	issueTimes := newCanonicalIssueTimes(base)
+	for _, project := range sortedRecordKeys(out.Issues) {
+		issues := out.Issues[project]
+		for i := range issues {
+			issue := &issues[i]
+			issue.Title = transformString(issue.Title)
+			issue.State = transformString(issue.State)
+			issue.Body = transformString(issue.Body)
+			issue.Type = transformString(issue.Type)
+			issue.StateReason = transformString(issue.StateReason)
+			issue.TransferredTo = transformString(issue.TransferredTo)
+			for j := range issue.Labels {
+				issue.Labels[j] = transformString(issue.Labels[j])
+			}
+			for j := range issue.Assignees {
+				issue.Assignees[j] = transformString(issue.Assignees[j])
+			}
+			issue.CreatedAt = issueTimes.mapTime(issue.CreatedAt, canonicalTimes)
+			for j := range issue.Comments {
+				issue.Comments[j].Author = transformString(issue.Comments[j].Author)
+				issue.Comments[j].Body = transformString(issue.Comments[j].Body)
+				issue.Comments[j].CreatedAt = issueTimes.mapTime(issue.Comments[j].CreatedAt, canonicalTimes)
+			}
+			for j := range issue.ReopenedAt {
+				issue.ReopenedAt[j] = issueTimes.mapTime(issue.ReopenedAt[j], canonicalTimes)
+			}
+			issue.ClosedAt = issueTimes.mapTime(issue.ClosedAt, canonicalTimes)
+			issue.UpdatedAt = issueTimes.mapTime(issue.UpdatedAt, canonicalTimes)
+		}
+		out.Issues[project] = issues
+	}
+	for _, project := range sortedRecordKeys(out.Heads) {
+		heads := out.Heads[project]
+		for _, branch := range sortedRecordKeys(heads) {
+			commit := heads[branch]
+			delete(heads, branch)
+			heads[canonicalString(branch)] = canonicalString(commit)
+		}
+		out.Heads[project] = heads
+	}
+	for _, project := range sortedRecordKeys(out.Local) {
+		local := out.Local[project]
+		for i := range local {
+			local[i] = transformString(local[i])
+		}
+		out.Local[project] = local
+	}
+	files := make(map[string]string, len(out.Files))
+	for _, key := range sortedRecordKeys(out.Files) {
+		files[transformString(key)] = transformString(out.Files[key])
+	}
+	out.Files = files
+	return out
+}
+
+// Issue times are truncated to seconds by the GitHub double; assigning fixed
+// positions keeps repeated runs identical when truncated values collide, while
+// a value that also appears in an action or result keeps that canonical time.
+type canonicalIssueTimes struct {
+	next time.Time
+}
+
+func newCanonicalIssueTimes(base time.Time) *canonicalIssueTimes {
+	return &canonicalIssueTimes{next: base.Add(time.Hour)}
+}
+
+func (s *canonicalIssueTimes) mapTime(at time.Time, known map[int64]time.Time) time.Time {
+	if at.IsZero() {
+		return time.Time{}
+	}
+	out := s.next
+	s.next = s.next.Add(time.Second)
+	if mapped, ok := known[at.UTC().UnixNano()]; ok {
+		return mapped
+	}
+	return out
+}
+
+// canonicalTimeMap maps distinct record timestamps to canonical seconds in
+// sorted timestamp order. A whole-second timestamp written in a user message
+// has only second precision; every timestamp in that wall-clock interval maps
+// into the same canonical second in timestamp order, so checks that compare
+// truncated timestamps keep their meaning. Other timestamps map in sorted
+// timestamp order regardless of wall-clock second boundaries or collisions.
+func canonicalTimeMap(rec Record, base time.Time) map[int64]time.Time {
+	times := map[int64]time.Time{}
+	userCoarseSeconds := map[int64]bool{}
+	addTime := func(t time.Time) {
+		if t.IsZero() {
+			return
+		}
+		u := t.UTC()
+		times[u.UnixNano()] = u
+	}
+	addString := func(s string, userMessage bool) {
+		for _, match := range embeddedTimeRE.FindAllString(s, -1) {
+			parsed, ok := parseTimeString(match)
+			if !ok {
+				continue
+			}
+			addTime(parsed)
+			if userMessage && parsed.Nanosecond() == 0 {
+				userCoarseSeconds[parsed.UTC().Truncate(time.Second).UnixNano()] = true
+			}
+		}
+		for _, match := range gitDateRE.FindAllString(s, -1) {
+			if parsed, err := time.Parse(gitDateLayout, match); err == nil {
+				addTime(parsed)
+			}
+		}
+	}
+	for _, a := range rec.Actions {
+		addTime(a.Start)
+		addTime(a.End)
+		addString(a.Name, false)
+		if len(a.Args) > 0 {
+			addString(string(a.Args), a.Kind == KindUser)
+		}
+		if len(a.Result) > 0 {
+			addString(string(a.Result), false)
+		}
+	}
+	if len(rec.Ledger) > 0 {
+		addString(string(rec.Ledger), false)
+	}
+	for _, project := range sortedRecordKeys(rec.Issues) {
+		for _, issue := range rec.Issues[project] {
+			for _, comment := range issue.Comments {
+				addString(comment.Author, false)
+				addString(comment.Body, false)
+			}
+			for _, s := range []string{issue.Title, issue.State, issue.Body, issue.Type, issue.StateReason, issue.TransferredTo} {
+				addString(s, false)
+			}
+			for _, label := range issue.Labels {
+				addString(label, false)
+			}
+			for _, assignee := range issue.Assignees {
+				addString(assignee, false)
+			}
+		}
+	}
+	for _, project := range sortedRecordKeys(rec.Local) {
+		for _, item := range rec.Local[project] {
+			addString(item, false)
+		}
+	}
+	for _, key := range sortedRecordKeys(rec.Files) {
+		addString(key, false)
+		addString(rec.Files[key], false)
+	}
+	keys := make([]int64, 0, len(times))
+	for key := range times {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	type timeGroup struct {
+		coarse bool
+		second int64
+		keys   []int64
+	}
+	groups := make([]timeGroup, 0, len(keys))
+	for _, key := range keys {
+		second := times[key].Truncate(time.Second).UnixNano()
+		coarse := userCoarseSeconds[second]
+		if coarse && len(groups) > 0 && groups[len(groups)-1].coarse && groups[len(groups)-1].second == second {
+			groups[len(groups)-1].keys = append(groups[len(groups)-1].keys, key)
+			continue
+		}
+		groups = append(groups, timeGroup{coarse: coarse, second: second, keys: []int64{key}})
+	}
+	mapped := make(map[int64]time.Time, len(keys))
+	for groupIndex, group := range groups {
+		for rank, key := range group.keys {
+			mapped[key] = base.Add(time.Duration(groupIndex)*time.Second + time.Duration(rank)*time.Nanosecond)
+		}
+	}
+	return mapped
+}
+
+func collapseWaitPolls(actions []Action) []Action {
+	out := make([]Action, 0, len(actions))
+	for i := 0; i < len(actions); {
+		if actions[i].Kind == KindTrain && actions[i].Name == "train.events" {
+			j := i + 1
+			for j < len(actions) && sameTrainEventStream(actions[i], actions[j]) {
+				j++
+			}
+			if j-i > 1 {
+				if merged, ok := mergeTrainEventPolls(actions[i:j]); ok {
+					out = append(out, merged)
+					i = j
+					continue
+				}
+			}
+		}
+		out = append(out, actions[i])
+		i++
+	}
+	return out
+}
+
+func sameTrainEventStream(a, b Action) bool {
+	if a.Kind != b.Kind || a.Name != b.Name || a.Agent != b.Agent {
+		return false
+	}
+	return sameJSON(withoutJSONKey(a.Args, "since"), withoutJSONKey(b.Args, "since"))
+}
+
+func withoutJSONKey(raw json.RawMessage, key string) json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var object map[string]any
+	if err := dec.Decode(&object); err != nil {
+		return raw
+	}
+	delete(object, key)
+	data, err := json.Marshal(object)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(data)
+}
+
+func mergeTrainEventPolls(polls []Action) (Action, bool) {
+	events := map[int64]any{}
+	var last map[string]any
+	var maxCursor int64
+	var sawCursor bool
+	for _, poll := range polls {
+		if !poll.OK {
+			return Action{}, false
+		}
+		page, ok := decodeRawResultObject(poll.Result)
+		if !ok {
+			return Action{}, false
+		}
+		last = page
+		if cursor, ok := jsonIntValue(page["next_cursor"]); ok {
+			if !sawCursor || cursor > maxCursor {
+				maxCursor = cursor
+				sawCursor = true
+			}
+		}
+		list, _ := page["events"].([]any)
+		for _, item := range list {
+			id, ok := eventObjectID(item)
+			if !ok {
+				return Action{}, false
+			}
+			events[id] = item
+		}
+	}
+	if last == nil {
+		return Action{}, false
+	}
+	ids := make([]int64, 0, len(events))
+	for id := range events {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	mergedEvents := make([]any, len(ids))
+	for i, id := range ids {
+		mergedEvents[i] = events[id]
+	}
+	last["events"] = mergedEvents
+	if sawCursor {
+		last["next_cursor"] = json.Number(strconv.FormatInt(maxCursor, 10))
+	}
+	merged := polls[0]
+	merged.End = polls[len(polls)-1].End
+	merged.Result = encodeRawResultObject(last)
+	merged.OK = true
+	return merged, true
+}
+
+var anomalyTextLineRE = regexp.MustCompile(`^(\d+)(  )(.*)$`)
+
+type canonicalPage struct {
+	index int
+	page  map[string]any
+}
+
+type canonicalNotice struct {
+	key string
+	old int64
+	obj map[string]any
+}
+
+func canonicalizeVolatileRecords(rec *Record) {
+	var reconcilePages, notifyPages []canonicalPage
+	anomalySignatures := map[int64]string{}
+	anomalyMeta := map[int64]map[string]any{}
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != KindTool {
+			continue
+		}
+		switch a.Name {
+		case "reconcile.list":
+			page, ok := decodeResultObject(a.Result)
+			if !ok {
+				continue
+			}
+			collectReconcileAnomalies(page, anomalySignatures, anomalyMeta)
+			reconcilePages = append(reconcilePages, canonicalPage{index: i, page: page})
+		case "notify.list":
+			page, ok := decodeResultObject(a.Result)
+			if !ok {
+				continue
+			}
+			collectNotifyAnomalies(page, anomalySignatures, anomalyMeta)
+			notifyPages = append(notifyPages, canonicalPage{index: i, page: page})
+		case "train.events":
+			page, ok := decodeRawResultObject(a.Result)
+			if !ok {
+				continue
+			}
+			sortTrainEventPage(page)
+			if encoded := encodeRawResultObject(page); encoded != nil {
+				rec.Actions[i].Result = encoded
+			}
+		}
+	}
+	idMap := anomalyIDMapping(anomalySignatures)
+	canonicalMeta := canonicalAnomalyMeta(anomalyMeta, idMap)
+	rewrittenDismiss := map[int]bool{}
+	if len(idMap) > 0 {
+		for _, ref := range reconcilePages {
+			rewriteAnomalyIDs(ref.page, idMap)
+		}
+		for _, ref := range notifyPages {
+			rewriteNotifyAnomalyIDs(ref.page, idMap, canonicalMeta)
+		}
+		for i := range rec.Actions {
+			a := &rec.Actions[i]
+			if a.Kind != KindTool || a.Name != "reconcile.dismiss" {
+				continue
+			}
+			rewriteDismissArgs(a, idMap)
+			if page, ok := decodeResultObject(a.Result); ok {
+				rewriteAnomalyIDs(page, idMap)
+				if encoded := encodeResultObject(page); encoded != nil {
+					a.Result = encoded
+				}
+				rewrittenDismiss[i] = true
+			}
+		}
+	}
+	if len(rec.Ledger) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(rec.Ledger))
+		dec.UseNumber()
+		var ledger any
+		if dec.Decode(&ledger) == nil {
+			changed := false
+			if len(idMap) > 0 && rewriteAnomalyIDs(ledger, idMap) {
+				changed = true
+			}
+			if sortAnomalyArrays(ledger) {
+				changed = true
+			}
+			if changed {
+				if data, err := json.Marshal(ledger); err == nil {
+					rec.Ledger = json.RawMessage(data)
+				}
+			}
+		}
+	}
+	for _, ref := range reconcilePages {
+		sortReconcileAnomalies(ref.page)
+		if encoded := encodeResultObject(ref.page); encoded != nil {
+			rec.Actions[ref.index].Result = encoded
+		}
+	}
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind == KindTool && a.Name == "reconcile.dismiss" && !rewrittenDismiss[i] {
+			if page, ok := decodeResultObject(a.Result); ok {
+				if encoded := encodeResultObject(page); encoded != nil {
+					a.Result = encoded
+				}
+			}
+		}
+	}
+	canonicalizeNotifyPages(rec, notifyPages)
+}
+
+func canonicalAnomalyMeta(meta map[int64]map[string]any, idMap map[int64]int64) map[int64]map[string]any {
+	out := map[int64]map[string]any{}
+	for old, canon := range idMap {
+		fields := meta[old]
+		if len(fields) == 0 {
+			continue
+		}
+		merged := out[canon]
+		if merged == nil {
+			merged = map[string]any{}
+			out[canon] = merged
+		}
+		for _, key := range []string{"kind", "text", "item", "recipients"} {
+			if _, exists := merged[key]; exists {
+				continue
+			}
+			if value, ok := fields[key]; ok && value != nil {
+				merged[key] = value
+			}
+		}
+	}
+	return out
+}
+
+func sortAnomalyArrays(value any) bool {
+	changed := false
+	switch t := value.(type) {
+	case map[string]any:
+		if anomalies, ok := t["anomalies"].([]any); ok && len(anomalies) > 0 {
+			if _, ok := anomalies[0].(map[string]any); ok {
+				sort.SliceStable(anomalies, func(i, j int) bool {
+					left, leftOK := anomalyObjectID(anomalies[i])
+					right, rightOK := anomalyObjectID(anomalies[j])
+					if leftOK && rightOK {
+						return left < right
+					}
+					return false
+				})
+				t["anomalies"] = anomalies
+				changed = true
+			}
+		}
+		for _, item := range t {
+			if sortAnomalyArrays(item) {
+				changed = true
+			}
+		}
+	case []any:
+		for _, item := range t {
+			if sortAnomalyArrays(item) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func sortReconcileAnomalies(page map[string]any) {
+	anomalies, ok := page["anomalies"].([]any)
+	if !ok || len(anomalies) == 0 {
+		return
+	}
+	sort.SliceStable(anomalies, func(i, j int) bool {
+		left, leftOK := anomalyObjectID(anomalies[i])
+		right, rightOK := anomalyObjectID(anomalies[j])
+		if leftOK && rightOK {
+			return left < right
+		}
+		leftJSON, _ := json.Marshal(anomalies[i])
+		rightJSON, _ := json.Marshal(anomalies[j])
+		return string(leftJSON) < string(rightJSON)
+	})
+	page["anomalies"] = anomalies
+}
+
+func anomalyObjectID(value any) (int64, bool) {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	return jsonIntValue(object["id"])
+}
+
+func decodeResultObject(raw json.RawMessage) (map[string]any, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, false
+	}
+	object, ok := value.(map[string]any)
+	return object, ok
+}
+
+func decodeRawResultObject(raw json.RawMessage) (map[string]any, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, false
+	}
+	if trimmed[0] == '"' {
+		return decodeResultObject(raw)
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, false
+	}
+	object, ok := value.(map[string]any)
+	return object, ok
+}
+
+func encodeRawResultObject(object map[string]any) json.RawMessage {
+	data, err := json.Marshal(object)
+	if err != nil {
+		return nil
+	}
+	return json.RawMessage(data)
+}
+
+func encodeResultObject(object map[string]any) json.RawMessage {
+	data, err := json.Marshal(object)
+	if err != nil {
+		return nil
+	}
+	outer, err := json.Marshal(string(data))
+	if err != nil {
+		return nil
+	}
+	return json.RawMessage(outer)
+}
+
+func sortTrainEventPage(page map[string]any) {
+	events, ok := page["events"].([]any)
+	if !ok || len(events) == 0 {
+		return
+	}
+	sort.SliceStable(events, func(i, j int) bool {
+		left, _ := eventObjectID(events[i])
+		right, _ := eventObjectID(events[j])
+		return left < right
+	})
+	page["events"] = events
+}
+
+func eventObjectID(value any) (int64, bool) {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	return jsonIntValue(object["id"])
+}
+
+func jsonIntValue(value any) (int64, bool) {
+	switch t := value.(type) {
+	case json.Number:
+		n, err := t.Int64()
+		return n, err == nil
+	case float64:
+		return int64(t), true
+	case int64:
+		return t, true
+	case int:
+		return int64(t), true
+	default:
+		return 0, false
+	}
+}
+
+func jsonStringValue(value any) string {
+	s, _ := value.(string)
+	return s
+}
+
+func stableRecordText(s string) string {
+	s = embeddedTimeRE.ReplaceAllString(s, "<time>")
+	s = gitDateRE.ReplaceAllString(s, "<time>")
+	s = fullHashRE.ReplaceAllString(s, "<hash>")
+	s = portRE.ReplaceAllString(s, "<host>:<port>")
+	return s
+}
+
+func anomalySignature(obj map[string]any) string {
+	text := jsonStringValue(obj["text"])
+	if strings.TrimSpace(text) == "" {
+		item, _ := json.Marshal(obj["item"])
+		text = jsonStringValue(obj["kind"]) + "\x00" + string(item)
+	}
+	return stableRecordText(text)
+}
+
+func addAnomalySignature(signatures map[int64]string, id int64, sig string) {
+	if id == 0 {
+		return
+	}
+	if prev, ok := signatures[id]; !ok || (prev == "" && sig != "") {
+		signatures[id] = sig
+	}
+}
+
+func collectReconcileAnomalies(page map[string]any, signatures map[int64]string, meta map[int64]map[string]any) {
+	anomalies, _ := page["anomalies"].([]any)
+	for _, item := range anomalies {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, ok := jsonIntValue(obj["id"])
+		if !ok {
+			continue
+		}
+		addAnomalySignature(signatures, id, anomalySignature(obj))
+		fields := meta[id]
+		if fields == nil {
+			fields = map[string]any{}
+			meta[id] = fields
+		}
+		for _, key := range []string{"kind", "text", "item", "recipients"} {
+			if value, ok := obj[key]; ok && value != nil {
+				fields[key] = value
+			}
+		}
+	}
+}
+
+func anomalyTextSegments(text string) map[int64]string {
+	segments := map[int64]string{}
+	lines := strings.Split(text, "\n")
+	var current int64
+	var parts []string
+	flush := func() {
+		if current != 0 {
+			segments[current] = stableRecordText(strings.Join(parts, "\n"))
+		}
+	}
+	for _, line := range lines {
+		if match := anomalyTextLineRE.FindStringSubmatch(line); match != nil {
+			if id, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+				flush()
+				current = id
+				parts = []string{match[3]}
+				continue
+			}
+		}
+		if current != 0 {
+			parts = append(parts, line)
+		}
+	}
+	flush()
+	return segments
+}
+
+func collectNotifyAnomalies(page map[string]any, signatures map[int64]string, meta map[int64]map[string]any) {
+	notifications, _ := page["notifications"].([]any)
+	for _, item := range notifications {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ids, _ := jsonIntList(obj["anomalies"])
+		event := jsonStringValue(obj["event"])
+		if event != "anomaly" && len(ids) == 0 {
+			continue
+		}
+		text := jsonStringValue(obj["text"])
+		segments := anomalyTextSegments(text)
+		rawSegments := anomalyTextRawSegments(text)
+		for _, id := range ids {
+			sig := segments[id]
+			if sig == "" {
+				sig = stableRecordText(strings.TrimSpace(text))
+			}
+			addAnomalySignature(signatures, id, sig)
+			fields := meta[id]
+			if fields == nil {
+				fields = map[string]any{}
+				meta[id] = fields
+			}
+			for _, key := range []string{"text", "item", "recipients"} {
+				if _, exists := fields[key]; exists {
+					continue
+				}
+				if key == "text" {
+					if seg := rawSegments[id]; seg != "" {
+						fields[key] = seg
+					} else if text != "" {
+						fields[key] = strings.TrimSpace(text)
+					}
+					continue
+				}
+				if value, ok := obj[key]; ok && value != nil {
+					fields[key] = value
+				}
+			}
+		}
+		for id, sig := range segments {
+			addAnomalySignature(signatures, id, sig)
+		}
+	}
+}
+
+func anomalyTextRawSegments(text string) map[int64]string {
+	segments := map[int64]string{}
+	lines := strings.Split(text, "\n")
+	var current int64
+	var parts []string
+	flush := func() {
+		if current != 0 {
+			segments[current] = strings.Join(parts, "\n")
+		}
+	}
+	for _, line := range lines {
+		if match := anomalyTextLineRE.FindStringSubmatch(line); match != nil {
+			if id, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+				flush()
+				current = id
+				parts = []string{match[3]}
+				continue
+			}
+		}
+		if current != 0 {
+			parts = append(parts, line)
+		}
+	}
+	flush()
+	return segments
+}
+
+func jsonIntList(value any) ([]int64, bool) {
+	array, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	ids := make([]int64, 0, len(array))
+	for _, item := range array {
+		id, ok := jsonIntValue(item)
+		if !ok {
+			return nil, false
+		}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+func anomalyIDMapping(signatures map[int64]string) map[int64]int64 {
+	if len(signatures) == 0 {
+		return nil
+	}
+	type entry struct {
+		sig string
+		id  int64
+	}
+	entries := make([]entry, 0, len(signatures))
+	for id, sig := range signatures {
+		entries = append(entries, entry{sig: sig, id: id})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].sig != entries[j].sig {
+			return entries[i].sig < entries[j].sig
+		}
+		return entries[i].id < entries[j].id
+	})
+	idMap := make(map[int64]int64, len(entries))
+	for i, item := range entries {
+		idMap[item.id] = int64(i + 1)
+	}
+	return idMap
+}
+
+func rewriteAnomalyIDList(array []any, idMap map[int64]int64) ([]any, bool) {
+	ids, ok := jsonIntList(array)
+	if !ok || len(ids) == 0 {
+		return array, false
+	}
+	changed := false
+	for i, id := range ids {
+		if repl, found := idMap[id]; found && repl != id {
+			ids[i] = repl
+			changed = true
+		}
+	}
+	if !changed {
+		return array, false
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]any, len(ids))
+	for i, id := range ids {
+		out[i] = json.Number(strconv.FormatInt(id, 10))
+	}
+	return out, true
+}
+
+func rewriteAnomalyIDs(value any, idMap map[int64]int64) bool {
+	changed := false
+	switch t := value.(type) {
+	case map[string]any:
+		if _, hasSince := t["since"]; hasSince {
+			if _, hasKind := t["kind"]; hasKind {
+				if id, ok := jsonIntValue(t["id"]); ok {
+					if repl, found := idMap[id]; found && repl != id {
+						t["id"] = json.Number(strconv.FormatInt(repl, 10))
+						changed = true
+					}
+				}
+			}
+		}
+		for _, key := range []string{"anomalies", "dismissed", "gone"} {
+			if array, ok := t[key].([]any); ok {
+				if next, ch := rewriteAnomalyIDList(array, idMap); ch {
+					t[key] = next
+					changed = true
+				}
+			}
+		}
+		for _, item := range t {
+			if rewriteAnomalyIDs(item, idMap) {
+				changed = true
+			}
+		}
+	case []any:
+		for _, item := range t {
+			if rewriteAnomalyIDs(item, idMap) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func rewriteAnomalyTextPrefixes(text string, idMap map[int64]int64) string {
+	lines := strings.Split(text, "\n")
+	changed := false
+	for i, line := range lines {
+		match := anomalyTextLineRE.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		id, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		if repl, found := idMap[id]; found && repl != id {
+			lines[i] = strconv.FormatInt(repl, 10) + match[2] + match[3]
+			changed = true
+		}
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(lines, "\n")
+}
+
+func rewriteNotifyAnomalyIDs(page map[string]any, idMap map[int64]int64, meta map[int64]map[string]any) {
+	notifications, _ := page["notifications"].([]any)
+	out := make([]any, 0, len(notifications))
+	for _, item := range notifications {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		rewriteAnomalyIDs(obj, idMap)
+		text := jsonStringValue(obj["text"])
+		text = rewriteAnomalyTextPrefixes(text, idMap)
+		obj["text"] = text
+		if jsonStringValue(obj["event"]) != "anomaly" {
+			out = append(out, obj)
+			continue
+		}
+		ids, _ := jsonIntList(obj["anomalies"])
+		segments := anomalyTextRawSegments(text)
+		if len(ids) == 0 && len(segments) > 0 {
+			for id := range segments {
+				ids = append(ids, id)
+			}
+			sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		}
+		if len(ids) == 0 {
+			out = append(out, obj)
+			continue
+		}
+		for _, id := range ids {
+			notice := map[string]any{
+				"at":        canonicalTime,
+				"event":     "anomaly",
+				"anomalies": []any{json.Number(strconv.FormatInt(id, 10))},
+			}
+			if value, ok := obj["number"]; ok {
+				notice["number"] = value
+			}
+			if value, ok := obj["project"]; ok {
+				notice["project"] = value
+			}
+			fields := meta[id]
+			segment := segments[id]
+			if segment == "" && fields != nil {
+				segment = jsonStringValue(fields["text"])
+			}
+			notice["text"] = strconv.FormatInt(id, 10) + "  " + segment
+			if fields != nil {
+				if itemValue, ok := fields["item"]; ok && itemValue != nil {
+					notice["item"] = itemValue
+				}
+				if recipients, ok := fields["recipients"]; ok && recipients != nil {
+					notice["recipients"] = recipients
+				}
+			}
+			if _, ok := notice["item"]; !ok {
+				if value, ok := obj["item"]; ok && value != nil {
+					notice["item"] = value
+				}
+			}
+			if _, ok := notice["recipients"]; !ok {
+				if value, ok := obj["recipients"]; ok && value != nil {
+					notice["recipients"] = value
+				}
+			}
+			out = append(out, notice)
+		}
+	}
+	page["notifications"] = out
+}
+
+func canonicalizeMetricValues(s string) string {
+	return metricsArrayRE.ReplaceAllStringFunc(s, func(array string) string {
+		return metricValueRE.ReplaceAllString(array, `"value":0`)
+	})
+}
+
+func canonicalizeRawMetricValues(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] == '"' {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	data, err := json.Marshal(zeroRawMetricValues(v))
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(data)
+}
+
+func zeroRawMetricValues(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, item := range t {
+			if k == "metrics" {
+				if metrics, ok := item.([]any); ok {
+					for _, metric := range metrics {
+						if object, ok := metric.(map[string]any); ok {
+							if _, has := object["value"]; has {
+								object["value"] = json.Number("0")
+							}
+						}
+					}
+				}
+			}
+			t[k] = zeroRawMetricValues(item)
+		}
+		return t
+	case []any:
+		for i := range t {
+			t[i] = zeroRawMetricValues(t[i])
+		}
+		return t
+	default:
+		return v
+	}
+}
+
+// walkRecordStrings visits record strings in a deterministic order.
+func walkRecordStrings(rec Record, visit func(string)) {
+	for _, a := range rec.Actions {
+		visit(a.Name)
+		if len(a.Args) > 0 {
+			visit(string(a.Args))
+		}
+		if len(a.Result) > 0 {
+			visit(string(a.Result))
+		}
+	}
+	if len(rec.Ledger) > 0 {
+		visit(string(rec.Ledger))
+	}
+	for _, project := range sortedRecordKeys(rec.Issues) {
+		for _, issue := range rec.Issues[project] {
+			visit(issue.Title)
+			visit(issue.State)
+			visit(issue.Body)
+			visit(issue.Type)
+			visit(issue.StateReason)
+			visit(issue.TransferredTo)
+			for _, label := range issue.Labels {
+				visit(label)
+			}
+			for _, assignee := range issue.Assignees {
+				visit(assignee)
+			}
+			for _, comment := range issue.Comments {
+				visit(comment.Author)
+				visit(comment.Body)
+			}
+		}
+	}
+	for _, project := range sortedRecordKeys(rec.Heads) {
+		heads := rec.Heads[project]
+		for _, branch := range sortedRecordKeys(heads) {
+			visit(branch)
+			visit(heads[branch])
+		}
+	}
+	for _, project := range sortedRecordKeys(rec.Local) {
+		for _, item := range rec.Local[project] {
+			visit(item)
+		}
+	}
+	for _, key := range sortedRecordKeys(rec.Files) {
+		visit(key)
+		visit(rec.Files[key])
+	}
+}
+
+func sortedRecordKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func transformRawJSON(raw json.RawMessage, transformString func(string) string, plain func(string) string) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(plain(string(raw)))
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return json.RawMessage(plain(string(raw)))
+	}
+	var walk func(any) any
+	walk = func(value any) any {
+		switch t := value.(type) {
+		case string:
+			return transformString(t)
+		case []any:
+			for i := range t {
+				t[i] = walk(t[i])
+			}
+			return t
+		case map[string]any:
+			out := make(map[string]any, len(t))
+			for _, k := range sortedRecordKeys(t) {
+				out[transformString(k)] = walk(t[k])
+			}
+			return out
+		default:
+			return value
+		}
+	}
+	v = walk(v)
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(encoded)
+}
