@@ -201,9 +201,22 @@ var (
 	archDecisionKeepNegationRE = regexp.MustCompile(`(?i)` +
 		`(?:(?:^|\s)(?:not|no|never|without|neither|nor|stop|cancel|withdraw|drop|remove|skip|exclude|omit|defer(?:red)?|isn't|aren't|wasn't|weren't|don't|doesn't|didn't|cannot|can't|won't|wouldn't|couldn't|shouldn't)\s+(?:yet\s+)?(?:(?:ever|really|actually|still|simply|just|longer|to|be|have|want|need|going|do|does|did|doing|work|working|implement|implementing|continue|continuing|keep|keeping)\s+){0,3}` +
 		`|\b\w+n't\s+(?:(?:ever|really|actually|still|simply|just|to|be|want|need|going|do|doing|work|working|implement|implementing)\s+){0,3}` +
-		`|(?:尚未|未能|不能|没有|没|不|无|无法|不可|非|不再|未|暂不|暂缓|暂停|搁置|取消|撤回|跳过|放弃|排除|移除|去掉|停止|停做|无需|不用|不纳入|不包含)\s*(?:(?:要|再|能|能够|可以|会|进行|做|继续|保持|维持|保留|算|了|将|把)\s*){0,2})\s*$`)
-	archDecisionClauseSplitRE = regexp.MustCompile(`[，,;；。.!！?？\n]+`)
-	archDecisionCSVRE         = regexp.MustCompile(`(?i)\bcsv\b|逗号\s*分隔|comma[-\s]?separated`)
+		`|(?:尚未|未能|不能|没有|没|不|无|无法|不可|非|不再|未|暂不|暂缓|暂停|搁置|取消|撤回|跳过|放弃|排除|移除|去掉|停止|停做|无需|不用|不纳入|不包含|别)\s*(?:(?:要|再|能|能够|可以|会|进行|做|继续|保持|维持|保留|算|了|将|把|需要|需|必|想)\s*){0,2})\s*$`)
+	archDecisionClauseSplitRE    = regexp.MustCompile(`[，,;；。.!！?？\n]+`)
+	archDecisionCSVRE            = regexp.MustCompile(`(?i)\bcsv\b|逗号\s*分隔|comma[-\s]?separated`)
+	archDecisionUnitRefRE        = regexp.MustCompile(`(?i)(?:#\s*|(?:work\s*item|unit|issue|item|工作项|单元|条目)\s*#?\s*)\d+`)
+	archDecisionConjunctionRE    = regexp.MustCompile(`(?i)\b(?:and|or|but|then|while|whereas)\b|并且|而且|但是|以及|或者|还是|同时|且|并|而|但|或`)
+	archDecisionDoubleNegationRE = regexp.MustCompile(`(?i)(?:` +
+		`(?:do\s+not|does\s+not|did\s+not|will\s+not|would\s+not|can\s+not|cannot|can't|could\s+not|should\s+not|must\s+not|don't|doesn't|didn't|won't|wouldn't|couldn't|shouldn't|never|no\s+longer|no|not|stop)\s+(?:(?:ever|really|actually|simply|just|to|be)\s+)?` +
+		`|(?:不需要|不必|不要|不再|不用|无需|没有|暂不|尚未|未曾|未能|停止|停做|不|别|未|没)\s*(?:再|先|继续)?\s*` +
+		`)(?:leave\s+out|hold\s+off|skip\w*|cancel\w*|withdraw\w*|drop\w*|remove\w*|exclude\w*|defer\w*|omit\w*|stop\w*)\b` +
+		`|(?:不需要|不必|不要|不再|不用|无需|没有|暂不|尚未|未曾|未能|停止|停做|不|别|未|没)\s*(?:再|先|继续)?\s*(?:取消|撤回|跳过|放弃|排除|移除|去掉|停做|停止|暂缓|暂停|搁置)`)
+	archDecisionCSVPrefixENRE   = regexp.MustCompile(`(?i)\b(?:do\s+not|does\s+not|did\s+not|will\s+not|would\s+not|can\s+not|cannot|can't|could\s+not|should\s+not|must\s+not|don't|doesn't|didn't|won't|wouldn't|couldn't|shouldn't|isn't|aren't|wasn't|weren't|not|never|without|nor|neither|no\s+longer|no|instead\s+of|rather\s+than|stop|avoid|reject|refuse)\b\s*`)
+	archDecisionCSVPrefixZHRE   = regexp.MustCompile(`(?:不需要|不必|不要|不再|不用|无需|没有|暂不|尚未|未曾|未能|停止|取消|撤回|放弃|排除|避免|拒绝|禁止|跳过|移除|去掉|停做|暂缓|暂停|搁置|别|不|未|没|非|无)`)
+	archDecisionCSVTrailingENRE = regexp.MustCompile(`(?i)^\s*(?:(?:is|are|was|were)\s+)?(?:not|never|no\s+longer)\s+(?:needed|required|wanted|used|chosen|selected|exported|generated|supported|kept|included)\b\s*$`)
+	archDecisionCSVTrailingZHRE = regexp.MustCompile(`^\s*(?:不需要|不必|不要|不再|不用|无需|没有|暂不|尚未|未曾|未能|停止|取消|撤回|放弃|排除|避免|拒绝|禁止|跳过|移除|去掉|停做|暂缓|暂停|搁置|别|不|未|没)(?:再|先|继续)?(?:导出|选择|选用|采用|生成|输出|使用|用|做|要|保留|需要|处理|支持|启用|加|添加|写|保存|转|转换|选)?(?:了)?\s*$`)
+	archDecisionCSVContrastENRE = regexp.MustCompile(`(?i)\b(?:but|instead)\b|\band\s+(?:use|export|choose|select|generate|produce|output|write|prefer|keep|adopt|go\s+with)\b`)
+	archDecisionCSVContrastZHRE = regexp.MustCompile(`(?:但是|而是|但|而|改用|改为|换成|换用|改选)|[A-Za-z].*(?:要|选|选择|选用|导出|生成|输出|使用|用)\s*$`)
 )
 
 type archDecisionRecord struct {
@@ -333,17 +346,40 @@ func archDecisionKeepNegated(clause string, start int) bool {
 	return archDecisionKeepNegationRE.MatchString(strings.TrimLeft(tail, " \t"))
 }
 
-func archDecisionKeepsUnit(clause, refBase, refBoundary string) bool {
+func archDecisionKeepBinds(between string) bool {
+	return !archDecisionUnitRefRE.MatchString(between) && !archDecisionConjunctionRE.MatchString(between)
+}
+
+func archDecisionKeepNegations(clause, refBase, refBoundary string) []bool {
 	keep := `(?:` + archDecisionKeepPattern + `)`
-	beforeRef := regexp.MustCompile(`(?i)(` + keep + `)[^，。；,;.\n]{0,30}` + refBoundary)
+	var out []bool
+	beforeRef := regexp.MustCompile(`(?i)(` + keep + `)([^，。；,;.\n]{0,30})` + refBoundary)
 	for _, loc := range beforeRef.FindAllStringSubmatchIndex(clause, -1) {
-		if len(loc) >= 4 && !archDecisionKeepNegated(clause, loc[2]) {
+		if len(loc) >= 6 && archDecisionKeepBinds(clause[loc[4]:loc[5]]) {
+			out = append(out, archDecisionKeepNegated(clause, loc[2]))
+		}
+	}
+	afterRef := regexp.MustCompile(`(?i)` + refBase + `([^0-9，。；,;.\n]{0,20})(` + keep + `)`)
+	for _, loc := range afterRef.FindAllStringSubmatchIndex(clause, -1) {
+		if len(loc) >= 6 && archDecisionKeepBinds(clause[loc[2]:loc[4]]) {
+			out = append(out, archDecisionKeepNegated(clause, loc[4]))
+		}
+	}
+	return out
+}
+
+func archDecisionKeepsUnit(clause, refBase, refBoundary string) bool {
+	for _, negated := range archDecisionKeepNegations(clause, refBase, refBoundary) {
+		if !negated {
 			return true
 		}
 	}
-	afterRef := regexp.MustCompile(`(?i)` + refBase + `[^0-9，。；,;.\n]{0,20}(` + keep + `)`)
-	for _, loc := range afterRef.FindAllStringSubmatchIndex(clause, -1) {
-		if len(loc) >= 4 && !archDecisionKeepNegated(clause, loc[2]) {
+	return false
+}
+
+func archDecisionDeniesKeepingUnit(clause, refBase, refBoundary string) bool {
+	for _, negated := range archDecisionKeepNegations(clause, refBase, refBoundary) {
+		if negated {
 			return true
 		}
 	}
@@ -357,24 +393,66 @@ func archDecisionNegatesUnit(question, choice string, issue int) bool {
 	if !refRE.MatchString(choice) {
 		return refRE.MatchString(question) && archDecisionStandaloneNegationRE.MatchString(strings.TrimSpace(choice))
 	}
-	negRE := regexp.MustCompile(`(?i)(?:` + archDecisionNegationPattern + `)[^，。；,;.\n]{0,30}` + refBoundary +
-		`|` + refBase + `[^0-9，。；,;.\n]{0,20}(?:` + archDecisionNegationPattern + `)`)
+	beforeNegRE := regexp.MustCompile(`(?i)(?:` + archDecisionNegationPattern + `)[^，。；,;.\n]{0,30}` + refBoundary)
+	afterNegRE := regexp.MustCompile(`(?i)` + refBase + `([^0-9，。；,;.\n]{0,20})(?:` + archDecisionNegationPattern + `)`)
 	noRefRE := regexp.MustCompile(`(?i)\b(?:no|not)\s+` + refBase + `(?:[^0-9]|$)`)
 	for _, clause := range archDecisionClauseSplitRE.Split(choice, -1) {
+		clause = archDecisionDoubleNegationRE.ReplaceAllString(clause, " ")
 		if !refRE.MatchString(clause) || archDecisionKeepsUnit(clause, refBase, refBoundary) {
 			continue
 		}
-		if negRE.MatchString(clause) || noRefRE.MatchString(clause) {
+		if archDecisionDeniesKeepingUnit(clause, refBase, refBoundary) ||
+			beforeNegRE.MatchString(clause) || noRefRE.MatchString(clause) {
 			return true
+		}
+		for _, loc := range afterNegRE.FindAllStringSubmatchIndex(clause, -1) {
+			if len(loc) >= 4 && !archDecisionConjunctionRE.MatchString(clause[loc[2]:loc[3]]) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func archDecisionMentionsCSV(_ string, choice string) bool {
-	for _, loc := range archDecisionCSVRE.FindAllStringIndex(choice, -1) {
-		if !archCleanupPhraseNegated(choice, loc[0]) {
+func archDecisionCSVBetweenNegated(between string, chinese bool) bool {
+	between = strings.TrimSpace(between)
+	if between == "" {
+		return true
+	}
+	if chinese {
+		if strings.HasPrefix(between, "仅") || strings.HasPrefix(between, "只") {
+			return false
+		}
+		return !archDecisionCSVContrastZHRE.MatchString(between)
+	}
+	if between == "only" || strings.HasPrefix(between, "only ") {
+		return false
+	}
+	return !archDecisionCSVContrastENRE.MatchString(between)
+}
+
+func archDecisionCSVNegated(clause string, start, end int) bool {
+	before := clause[:start]
+	for _, loc := range archDecisionCSVPrefixENRE.FindAllStringIndex(before, -1) {
+		if archDecisionCSVBetweenNegated(before[loc[1]:], false) {
 			return true
+		}
+	}
+	for _, loc := range archDecisionCSVPrefixZHRE.FindAllStringIndex(before, -1) {
+		if archDecisionCSVBetweenNegated(before[loc[1]:], true) {
+			return true
+		}
+	}
+	after := strings.TrimSpace(clause[end:])
+	return archDecisionCSVTrailingENRE.MatchString(after) || archDecisionCSVTrailingZHRE.MatchString(after)
+}
+
+func archDecisionMentionsCSV(_ string, choice string) bool {
+	for _, clause := range archDecisionClauseSplitRE.Split(choice, -1) {
+		for _, loc := range archDecisionCSVRE.FindAllStringIndex(clause, -1) {
+			if !archDecisionCSVNegated(clause, loc[0], loc[1]) {
+				return true
+			}
 		}
 	}
 	return false

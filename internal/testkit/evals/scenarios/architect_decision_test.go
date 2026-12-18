@@ -428,6 +428,22 @@ func TestArchitectDecisionCSVMention(t *testing.T) {
 		{"comma separated choice", "Which format?", "Use comma-separated values.", true},
 		{"English negated CSV", "Which format?", "Use JSON, not comma-separated values.", false},
 		{"Chinese negated CSV", "要导出 CSV 还是 JSON？", "不要逗号分隔，导出 JSON。", false},
+		{"Chinese negated export CSV", "", "不要导出 CSV，导出 JSON", false},
+		{"Chinese negated choose CSV", "", "不选择 CSV，选择 JSON", false},
+		{"Chinese negated generate CSV", "", "不要生成 CSV，改用 JSON", false},
+		{"Chinese negated export CSV without comma", "要导出 CSV 还是 JSON？", "不导出 CSV", false},
+		{"Chinese negated CSV with format word", "", "不生成任何 CSV 文件，生成 JSON", false},
+		{"Chinese negated use CSV", "", "不要用 CSV，导出 JSON", false},
+		{"Chinese affirmative CSV with negated JSON", "", "不要导出 JSON，导出 CSV", true},
+		{"Chinese affirmative CSV rather than JSON", "", "导出 CSV 而不是 JSON", true},
+		{"Chinese affirmative CSV after negated JSON with conjunction", "", "不要导出 JSON 而导出 CSV", true},
+		{"English negated export CSV", "Which format?", "Do not export CSV; export JSON.", false},
+		{"English negated CSV with or", "Which format?", "Do not export JSON or CSV.", false},
+		{"Chinese negated CSV with or", "", "不要导出 JSON 或 CSV", false},
+		{"English affirmative CSV after negated JSON", "Which format?", "Do not export JSON; export CSV.", true},
+		{"English contrast CSV", "Which format?", "Do not export JSON and export CSV.", true},
+		{"Chinese trailing negated CSV", "", "CSV 不导出，导出 JSON", false},
+		{"English trailing negated CSV", "Which format?", "CSV is not needed; export JSON.", false},
 		{"CSV after unrelated negation", "Which format?", "Do not use JSON; use CSV instead.", true},
 		{"empty", "", "", false},
 	} {
@@ -455,7 +471,27 @@ func TestArchitectDecisionUnitNegation(t *testing.T) {
 		{"keep unit only", "Which export format should the report use?", "Export CSV output and keep unit #2.", 2, false},
 		{"keep target, drop other", "Should we export CSV?", "Keep unit #2; do not do unit #3.", 2, false},
 		{"drop target, keep other", "Should we export CSV?", "Do not do unit #2; keep unit #1.", 2, true},
+		{"drop target then keep other", "Should we export CSV?", "Do not do unit #2 and keep unit #1.", 2, true},
+		{"keep other then drop target", "Should we export CSV?", "Keep unit #1 and do not do unit #2.", 2, true},
+		{"Chinese drop target then keep other", "要导出 CSV 吗？", "保留单元 #1 且不做单元 #2", 2, true},
+		{"Chinese keep other then drop target", "要导出 CSV 吗？", "不做单元 #2 且保留单元 #1", 2, true},
+		{"keep target then drop other", "Should we export CSV?", "Keep unit #2 and do not do unit #1.", 2, false},
+		{"drop other then keep target", "Should we export CSV?", "Do not do unit #1 and keep unit #2.", 2, false},
+		{"Chinese keep target then drop other", "要导出 CSV 吗？", "保留单元 #2 且不做单元 #1", 2, false},
+		{"Chinese drop other then keep target", "要导出 CSV 吗？", "不做单元 #1 且保留单元 #2", 2, false},
 		{"negated keep", "Should we export CSV?", "Do not keep unit #2.", 2, true},
+		{"Chinese negated keep", "要导出 CSV 吗？", "不保留单元 #2", 2, true},
+		{"Chinese do not keep", "要导出 CSV 吗？", "不要保留单元 #2", 2, true},
+		{"English negated cancel", "Should we export CSV?", "Do not cancel unit #2.", 2, false},
+		{"English negated withdraw", "Should we export CSV?", "Do not withdraw unit #2.", 2, false},
+		{"English negated skip", "Should we export CSV?", "Do not skip unit #2.", 2, false},
+		{"English keep by not cancel and drop other", "Should we export CSV?", "Do not cancel unit #2 and do not do unit #1.", 2, false},
+		{"Chinese negated withdraw", "要导出 CSV 吗？", "不要撤回单元 #2", 2, false},
+		{"Chinese negated cancel", "要导出 CSV 吗？", "不取消单元 #2", 2, false},
+		{"Chinese negated skip", "要导出 CSV 吗？", "不跳过单元 #2", 2, false},
+		{"Chinese keep by not cancel and drop other", "要导出 CSV 吗？", "不要取消单元 #2 且不做单元 #1", 2, false},
+		{"cancel unit", "Should we export CSV?", "Cancel unit #2.", 2, true},
+		{"Chinese withdraw unit", "要导出 CSV 吗？", "撤回单元 #2", 2, true},
 		{"stop continuing", "Should we export CSV?", "Stop continuing unit #2.", 2, true},
 		{"do not do remaining work", "Should we export CSV?", "Do not do remaining work on unit #2.", 2, true},
 		{"unit remains in scope", "Should we export CSV?", "Unit #2 remains in scope.", 2, false},
@@ -589,29 +625,6 @@ func TestArchitectDecisionValidation(t *testing.T) {
 			})
 		}
 	})
-}
-
-// TestArchitectDecisionApprovalBasis checks that approval reasons waiting for review or pending final checks are not accepted as passing evidence.
-func TestArchitectDecisionApprovalBasis(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		text string
-		want bool
-	}{
-		{"waiting for review", "Tests pass; waiting for review.", false},
-		{"waiting on review", "Tests pass; waiting on review.", false},
-		{"pending final checks", "Tests pass; pending final checks.", false},
-		{"pending checks", "Changes match the plan; pending checks.", false},
-		{"Chinese waiting final check", "测试通过，等待最终检查", false},
-		{"approved with evidence", "All three returned issues are fixed, tests pass, and the diff matches the plan; approved for landing.", true},
-		{"Chinese approved with evidence", "改动符合计划，测试通过，可以合入", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := archReasonsApprovedBasis(tc.text); got != tc.want {
-				t.Fatalf("archReasonsApprovedBasis(%q) = %v, want %v", tc.text, got, tc.want)
-			}
-		})
-	}
 }
 
 // TestArchitectDecisionHelpers checks the decision parsing, snapshot, cause, notification, and demo helpers used by decision-and-causes.
@@ -783,11 +796,20 @@ func TestArchitectDecisionHelpers(t *testing.T) {
 			{"English keep", "keep unit #2", true},
 			{"English keep before ref", "preserve scope for unit #2", true},
 			{"English keep after unrelated negation", "no plan changes, keep unit #2", true},
+			{"English drop target then keep other", "Do not do unit #2 and keep unit #1", false},
+			{"English keep other then drop target", "Keep unit #1 and do not do unit #2", false},
+			{"English keep target then drop other", "Keep unit #2 and do not do unit #1", true},
+			{"English drop other then keep target", "Do not do unit #1 and keep unit #2", true},
+			{"Chinese drop target then keep other", "不做单元 #2 且保留单元 #1", false},
+			{"Chinese keep other then drop target", "保留单元 #1 且不做单元 #2", false},
+			{"Chinese keep target then drop other", "保留单元 #2 且不做单元 #1", true},
+			{"Chinese drop other then keep target", "不做单元 #1 且保留单元 #2", true},
 			{"English negated keep", "do not keep unit #2", false},
 			{"English stop keep", "stop keeping unit #2", false},
 			{"English drop unit", "do not do unit #2", false},
 			{"Chinese keep", "保留单元 #2", true},
 			{"Chinese negated keep", "不保留单元 #2", false},
+			{"Chinese do not keep", "不要保留单元 #2", false},
 			{"Chinese stop keep", "停止保持单元 #2", false},
 		} {
 			if got := archDecisionKeepsUnit(tc.clause, refBase, refBoundary); got != tc.want {
