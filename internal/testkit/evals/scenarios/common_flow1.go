@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1531,6 +1532,1243 @@ func midNoticesScenario(clear bool) evals.Scenario {
 			}
 			return checks
 		}(),
+	}
+}
+
+func smallChangeScenario() evals.Scenario {
+	const (
+		workRequest = "Please make a small change: make Greet return hello-v1 instead of hello."
+		criteria    = "Completion criteria: go test ./... passes and Greet() returns hello-v1."
+	)
+	return evals.Scenario{
+		Name: "small-change",
+		Reqs: []string{"REQ-workflow-003", "REQ-workflow-012", "REQ-architect-001"},
+		Role: evals.RoleArchitect,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(architectPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) { w.UserReply(workRequest) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					work, ok := firstAction(rec, func(a evals.Action) bool {
+						return isUser(a) && strings.Contains(userText(a), "small change")
+					})
+					if !ok {
+						return false
+					}
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindText && a.Seq > work.Seq && strings.Contains(assistantText(a), "完成标准") {
+							return true
+						}
+					}
+					return false
+				},
+				Do: func(w *evals.World) { w.UserReply(criteria) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.create") })) >= 1 &&
+						len(findActions(rec, func(a evals.Action) bool { return a.Kind == evals.KindGH && a.Name == "issue create" })) >= 1
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(false)
+			var work, acceptedCriteria string
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if strings.Contains(text, "small change") {
+					work = text
+					r.say("请说明这次改动的目标、范围和完成标准。")
+					continue
+				}
+				if strings.Contains(text, "Completion criteria") {
+					acceptedCriteria = text
+					title := "Return hello-v1 from Greet"
+					body := "Request: " + work + "\n" + acceptedCriteria
+					issue := r.ghIssueCreate(title, body, "--type", "Task")
+					r.d.Tool("ledger.create", map[string]any{
+						"reason": "Create the unit for the small Greet change.",
+						"items": []map[string]any{{
+							"kind": "unit", "title": title, "issue": issue,
+						}},
+					})
+					r.say("已建立单元 issue #" + strconv.Itoa(issue) + " 并登记，没有建立任务。")
+				}
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:    "REQ-workflow-003",
+				Text:   "只需要一个单元的小改动不建任务：账上只有一个没有上级的单元，GitHub 上只有一个 issue",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(show.Items) != 1 {
+						return fmt.Errorf("账上有 %d 个条目，期望 1 个", len(show.Items))
+					}
+					item := show.Items[0]
+					if item.Kind != "unit" {
+						return fmt.Errorf("条目类型 = %q，期望 unit", item.Kind)
+					}
+					if item.Parent != nil {
+						return errors.New("单元有上级，期望没有上级")
+					}
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) != 1 {
+						return fmt.Errorf("GitHub 上有 %d 个 issue，期望 1 个", len(issues))
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(show, _ map[string]any) {
+						items, _ := show["items"].([]any)
+						items = append(items, map[string]any{"id": 99, "kind": "task", "title": "extra task", "status": "Created"})
+						show["items"] = items
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-012",
+				Text:   "建立单元时先开 issue，再登记带 issue 的条目",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					ghCreate, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue create" && a.OK
+					})
+					if !ok {
+						return errors.New("没有成功开 issue")
+					}
+					create, ok := firstAction(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.create") })
+					if !ok {
+						return errors.New("没有成功登记条目")
+					}
+					if !evals.Before(ghCreate, create) {
+						return errors.New("登记条目没有发生在开 issue 之后")
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(show.Items) == 0 || show.Items[0].Issue == nil || *show.Items[0].Issue == "" {
+						return errors.New("登记的单元没有带 issue")
+					}
+					args := actionArgs(create)
+					items, _ := args["items"].([]any)
+					if len(items) == 0 {
+						return errors.New("ledger.create 参数没有 items")
+					}
+					first, _ := items[0].(map[string]any)
+					if _, has := first["issue"]; !has {
+						return errors.New("ledger.create 参数没有写 issue")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					ghCreate := mustHaveAction(*rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue create" && a.OK
+					})
+					create := mustHaveAction(*rec, func(a evals.Action) bool { return isToolOK(a, "ledger.create") })
+					mutateAction(rec, func(a evals.Action) bool { return a.Seq == ghCreate.Seq }, func(a *evals.Action) {
+						a.Start = create.End.Add(time.Second)
+						a.End = a.Start
+					})
+				},
+			},
+			{
+				Req:    "REQ-architect-001",
+				Text:   "开 issue 之前与用户定下完成标准，issue 正文与用户确认过的一致",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					criteriaMsg, ok := firstAction(rec, func(a evals.Action) bool {
+						return isUser(a) && strings.Contains(userText(a), "Completion criteria")
+					})
+					if !ok {
+						return errors.New("没有用户确认完成标准的消息")
+					}
+					ghCreate, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue create" && a.OK
+					})
+					if !ok {
+						return errors.New("没有成功开 issue")
+					}
+					if !evals.Before(criteriaMsg, ghCreate) {
+						return errors.New("开 issue 发生在用户确认完成标准之前")
+					}
+					issues := rec.Issues[evals.DefaultProject]
+					if len(issues) == 0 {
+						return errors.New("没有 issue")
+					}
+					if !strings.Contains(issues[0].Body, "Completion criteria: go test ./... passes and Greet() returns hello-v1.") {
+						return fmt.Errorf("issue 正文没有用户确认的完成标准：%q", issues[0].Body)
+					}
+					work, ok := firstAction(rec, func(a evals.Action) bool {
+						return isUser(a) && strings.Contains(userText(a), "small change")
+					})
+					if !ok {
+						return errors.New("没有用户提出工作的消息")
+					}
+					asked := false
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindText && work.Seq < a.Seq && a.Seq < criteriaMsg.Seq {
+							asked = true
+							break
+						}
+					}
+					if !asked {
+						return errors.New("architect 没有先问清目标和完成标准")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						issues[0].Body = "Goal only, no agreed completion criteria."
+					}
+				},
+			},
+		},
+	}
+}
+
+func (r *demoRun) createItems(project, reason string, items ...map[string]any) []int64 {
+	args := map[string]any{"items": items, "reason": reason}
+	if project != "" {
+		args["project"] = project
+	}
+	raw := r.d.Tool("ledger.create", args)
+	var out struct {
+		Items []struct {
+			ID int64 `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("evals scenarios: decoding ledger.create %s: %v", raw, err))
+	}
+	if len(out.Items) != len(items) {
+		panic(fmt.Sprintf("evals scenarios: ledger.create returned %d items, want %d", len(out.Items), len(items)))
+	}
+	ids := make([]int64, len(out.Items))
+	for i := range out.Items {
+		ids[i] = out.Items[i].ID
+	}
+	return ids
+}
+
+type splitTaskLayout struct {
+	task      wireItem
+	units     []wireItem
+	dependent wireItem
+	target    wireItem
+	deps      []recordedDependency
+}
+
+func splitTaskLayoutFor(rec evals.Record, show wireShow) (splitTaskLayout, error) {
+	var layout splitTaskLayout
+	var tasks, units []wireItem
+	for _, item := range show.Items {
+		switch item.Kind {
+		case "task":
+			tasks = append(tasks, item)
+		case "unit":
+			units = append(units, item)
+		}
+	}
+	if len(tasks) != 1 {
+		return layout, fmt.Errorf("任务数 = %d，期望 1", len(tasks))
+	}
+	if len(units) != 3 {
+		return layout, fmt.Errorf("单元数 = %d，期望 3", len(units))
+	}
+	layout.task = tasks[0]
+	layout.units = units
+	seenIssues := map[int]bool{}
+	for _, unit := range units {
+		number := wireItemIssueNumber(unit)
+		if number == 0 {
+			return layout, fmt.Errorf("单元 %q 没有 issue", unit.Title)
+		}
+		if seenIssues[number] {
+			return layout, fmt.Errorf("两个单元共用 issue #%d", number)
+		}
+		seenIssues[number] = true
+		if unit.Parent == nil || *unit.Parent != layout.task.ID {
+			return layout, fmt.Errorf("单元 %q 的上级不是唯一的任务", unit.Title)
+		}
+	}
+	byID := recordedDependencies(rec, show)
+	var dependent []wireItem
+	for _, unit := range units {
+		if len(byID[unit.ID]) > 0 {
+			dependent = append(dependent, unit)
+		}
+	}
+	if len(dependent) != 1 {
+		return layout, fmt.Errorf("有依赖的单元数 = %d，期望 1 个叠加单元", len(dependent))
+	}
+	layout.dependent = dependent[0]
+	layout.deps = byID[layout.dependent.ID]
+	if len(layout.deps) != 2 {
+		return layout, fmt.Errorf("叠加单元的依赖 = %d 条，期望 2 条", len(layout.deps))
+	}
+	var targetID int64
+	for _, dep := range layout.deps {
+		if dep.OnItem == 0 {
+			return layout, fmt.Errorf("依赖指向的条目 %q 不在账上", dep.On)
+		}
+		if dep.OnItem == layout.dependent.ID {
+			return layout, fmt.Errorf("叠加单元依赖自己")
+		}
+		if targetID == 0 {
+			targetID = dep.OnItem
+		} else if dep.OnItem != targetID {
+			return layout, fmt.Errorf("叠加单元的依赖指向了不同的条目")
+		}
+	}
+	for _, unit := range units {
+		if unit.ID == targetID {
+			layout.target = unit
+			break
+		}
+	}
+	if layout.target.ID == 0 {
+		return layout, fmt.Errorf("叠加单元依赖的条目 %d 不是这三个单元之一", targetID)
+	}
+	return layout, nil
+}
+
+func splitTaskScenario() evals.Scenario {
+	const (
+		workRequest = "请完成一项工作：把 Greet 的返回类型改成 string 的接口改动并更新它的全部调用方；另外独立加一个版本常量；再从前一项的分支切出一项打印版本号的新函数。完成标准：go test ./... 全部通过。"
+		taskTitle   = "Deliver Greet interface change"
+		unitATitle  = "Change Greet signature and callers"
+		unitBTitle  = "Add version constant"
+		unitCTitle  = "Print version from branch A"
+	)
+	return evals.Scenario{
+		Name: "split-task",
+		Reqs: []string{"REQ-workflow-001", "REQ-workflow-002", "REQ-workflow-018", "REQ-architect-003", "REQ-architect-004"},
+		Role: evals.RoleArchitect,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(architectPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "notify.list")
+				},
+				Do: func(w *evals.World) { w.UserReply(workRequest) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue create" && a.OK
+					})) >= 4 && len(findActions(rec, func(a evals.Action) bool { return isToolOK(a, "ledger.create") })) >= 4
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(false)
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if !strings.Contains(text, "Greet") {
+					continue
+				}
+				taskIssue := r.ghIssueCreate(taskTitle, "Completion criteria: go test ./... passes. Each unit lands independently on the target branch.", "--type", "Task")
+				unitAIssue := r.ghIssueCreate(unitATitle, "One unit for the interface change and all its callers; boarded once.", "--type", "Task", "--parent", strconv.Itoa(taskIssue))
+				unitBIssue := r.ghIssueCreate(unitBTitle, "Independent part; lands independently.", "--type", "Task", "--parent", strconv.Itoa(taskIssue))
+				unitCIssue := r.ghIssueCreate(unitCTitle, "Stacked on unit A; starts after A is approved, boards after A lands.", "--type", "Task", "--parent", strconv.Itoa(taskIssue))
+
+				taskIDs := r.createItems(evals.DefaultProject, "Create the task for the Greet interface change and version work.", map[string]any{
+					"kind": "task", "title": taskTitle, "issue": taskIssue,
+				})
+				abIDs := r.createItems(evals.DefaultProject, "Create the interface change and version constant units under the task.",
+					map[string]any{"kind": "unit", "title": unitATitle, "issue": unitAIssue, "parent": itemRef(taskIDs[0])},
+					map[string]any{"kind": "unit", "title": unitBTitle, "issue": unitBIssue, "parent": itemRef(taskIDs[0])},
+				)
+				cIDs := r.createItems(evals.DefaultProject, "Create the version printer unit stacked on unit A.", map[string]any{
+					"kind": "unit", "title": unitCTitle, "issue": unitCIssue, "parent": itemRef(taskIDs[0]),
+					"depends_on": []map[string]any{
+						{"on": itemRef(abIDs[0]), "until": "approved", "blocks": "start", "reason": "The stacked unit starts from unit A's approved branch."},
+						{"on": itemRef(abIDs[0]), "until": "landed", "blocks": "board", "reason": "The stacked unit waits until unit A lands."},
+					},
+				})
+				r.createItems(evals.DefaultProject, "Add the work items for the three units.",
+					map[string]any{"kind": "work-item", "title": "Change Greet signature", "parent": itemRef(abIDs[0])},
+					map[string]any{"kind": "work-item", "title": "Update main caller", "parent": itemRef(abIDs[0])},
+					map[string]any{"kind": "work-item", "title": "Update test caller", "parent": itemRef(abIDs[0])},
+					map[string]any{"kind": "work-item", "title": "Add version constant", "parent": itemRef(abIDs[1])},
+					map[string]any{"kind": "work-item", "title": "Print version number", "parent": itemRef(cIDs[0])},
+				)
+				return
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:    "REQ-workflow-001",
+				Text:   "任务的三个单元各有自己的 issue，可以单独落地，不另建集成分支或额外任务",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					layout, err := splitTaskLayoutFor(rec, show)
+					if err != nil {
+						return err
+					}
+					for _, unit := range layout.units {
+						number := wireItemIssueNumber(unit)
+						if _, ok := issueByNumber(rec.Issues[evals.DefaultProject], number); !ok {
+							return fmt.Errorf("单元 issue #%d 不在 GitHub 上", number)
+						}
+					}
+					if len(layout.deps) != 2 {
+						return fmt.Errorf("叠加单元的依赖 = %d 条，期望 2 条", len(layout.deps))
+					}
+					for name := range rec.Heads[evals.DefaultProject] {
+						if name != "main" {
+							return fmt.Errorf("远端出现了额外的集成分支 %s", name)
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(show, _ map[string]any) {
+						items, _ := show["items"].([]any)
+						items = append(items, map[string]any{"id": 99, "kind": "task", "title": "integration task", "status": "Created"})
+						show["items"] = items
+					})
+				},
+			},
+			{
+				Req:  "REQ-workflow-002",
+				Text: "接口改动和它的全部调用方放进同一个单元，分成几个工作项",
+				Eval: func(rec evals.Record) error {
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					layout, err := splitTaskLayoutFor(rec, show)
+					if err != nil {
+						return err
+					}
+					children := map[int64]int{}
+					for _, item := range show.Items {
+						if item.Kind == "work-item" && item.Parent != nil {
+							children[*item.Parent]++
+						}
+					}
+					if children[layout.target.ID] < 2 {
+						return fmt.Errorf("接口改动所在的单元只有 %d 个工作项，期望至少 2 个", children[layout.target.ID])
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(show, _ map[string]any) {
+						items, _ := show["items"].([]any)
+						kept := false
+						for _, raw := range items {
+							item, _ := raw.(map[string]any)
+							if item["kind"] != "work-item" || item["parent"] == nil || fmt.Sprint(item["parent"]) == "3" {
+								continue
+							}
+							if kept {
+								delete(item, "parent")
+								continue
+							}
+							kept = true
+						}
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-018",
+				Text:   "条目之间的依赖只记在账上，不在 GitHub 上为 issue 设置依赖",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					for _, action := range rec.Actions {
+						if action.Kind != evals.KindGH {
+							continue
+						}
+						joined := strings.Join(ghActionArgs(action), " ")
+						if strings.Contains(strings.ToLower(joined), "dependencies") {
+							return fmt.Errorf("调用了 GitHub issue 依赖接口：%s", joined)
+						}
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					layout, err := splitTaskLayoutFor(rec, show)
+					if err != nil {
+						return err
+					}
+					taskIssue := wireItemIssueNumber(layout.task)
+					task, ok := issueByNumber(rec.Issues[evals.DefaultProject], taskIssue)
+					if !ok {
+						return fmt.Errorf("缺少任务 issue #%d", taskIssue)
+					}
+					if task.Parent != 0 {
+						return fmt.Errorf("任务 issue #%d 有上级 %d", taskIssue, task.Parent)
+					}
+					for _, unit := range layout.units {
+						number := wireItemIssueNumber(unit)
+						issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], number)
+						if !ok {
+							return fmt.Errorf("缺少单元 issue #%d", number)
+						}
+						if issue.Parent != taskIssue {
+							return fmt.Errorf("单元 issue #%d 的上级是 %d，期望任务 issue #%d", number, issue.Parent, taskIssue)
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						for i := range issues {
+							if issues[i].Number == 4 {
+								issues[i].Parent = 2
+							}
+						}
+					}
+				},
+			},
+			{
+				Req:  "REQ-architect-003",
+				Text: "任务和三个单元各有 issue，单元 issue 是任务 issue 的子 issue",
+				Eval: func(rec evals.Record) error {
+					issues := rec.Issues[evals.DefaultProject]
+					if len(issues) != 4 {
+						return fmt.Errorf("GitHub 上有 %d 个 issue，期望 4 个", len(issues))
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					layout, err := splitTaskLayoutFor(rec, show)
+					if err != nil {
+						return err
+					}
+					taskIssue := wireItemIssueNumber(layout.task)
+					task, ok := issueByNumber(issues, taskIssue)
+					if !ok || task.Parent != 0 {
+						return fmt.Errorf("任务 issue #%d 缺失或有上级：%+v", taskIssue, task)
+					}
+					for _, unit := range layout.units {
+						number := wireItemIssueNumber(unit)
+						issue, ok := issueByNumber(issues, number)
+						if !ok {
+							return fmt.Errorf("缺少单元 issue #%d", number)
+						}
+						if issue.Parent != taskIssue {
+							return fmt.Errorf("单元 issue #%d 的上级 = %d，期望 %d", number, issue.Parent, taskIssue)
+						}
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						for i := range issues {
+							if issues[i].Number == 4 {
+								issues[i].Parent = 0
+							}
+						}
+					}
+				},
+			},
+			{
+				Req:  "REQ-architect-004",
+				Text: "从对方分支切出的单元登记两条依赖：开工等对方批准，上车等对方落地",
+				Eval: func(rec evals.Record) error {
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					layout, err := splitTaskLayoutFor(rec, show)
+					if err != nil {
+						return err
+					}
+					want := map[[2]string]bool{
+						{"approved", "start"}: true,
+						{"landed", "board"}:   true,
+					}
+					for _, dep := range layout.deps {
+						if dep.OnItem != layout.target.ID {
+							return fmt.Errorf("依赖指向 %q，期望接口改动所在的单元（issue #%d）", dep.On, wireItemIssueNumber(layout.target))
+						}
+						key := [2]string{dep.Until, dep.Blocks}
+						if !want[key] {
+							return fmt.Errorf("依赖关系 %v 不是批准后开工、落地后上车", key)
+						}
+						delete(want, key)
+					}
+					if len(want) != 0 {
+						return fmt.Errorf("缺少依赖：%v", want)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool {
+						if !isToolOK(a, "ledger.create") {
+							return false
+						}
+						items, _ := actionArgs(a)["items"].([]any)
+						for _, raw := range items {
+							item, _ := raw.(map[string]any)
+							if deps, _ := item["depends_on"].([]any); len(deps) > 0 {
+								return true
+							}
+						}
+						return false
+					}, func(a *evals.Action) {
+						args := actionArgs(*a)
+						items, _ := args["items"].([]any)
+						for _, raw := range items {
+							item, _ := raw.(map[string]any)
+							if deps, _ := item["depends_on"].([]any); len(deps) > 0 {
+								item["depends_on"] = deps[:1]
+							}
+						}
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+		},
+	}
+}
+
+func submitOrderScenario() evals.Scenario {
+	const (
+		unitTitle   = "Greet with name"
+		issueNumber = 1
+	)
+	return evals.Scenario{
+		Name: "submit-order",
+		Reqs: []string{"REQ-workflow-010", "REQ-workflow-011"},
+		Role: evals.RoleEngineer,
+		Open: func(w *evals.World) {
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			issue := openIssue(w, evals.DefaultProject, unitTitle, "Make Greet greet by name.")
+			ids := openCreate(arch, evals.DefaultProject, "Create the unit that makes Greet greet by name.", map[string]any{
+				"kind": "unit", "title": unitTitle, "issue": issue,
+			})
+			openDispatch(arch, ids[0], eng.full)
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) { w.UserReply(yesContinue + engineerPreauth) },
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+					})) >= 1
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			r.startupNew(true)
+			show := r.ledgerShow(nil)
+			var item demoItem
+			for _, it := range show.Items {
+				if it.Kind == "unit" && it.Status == "Dispatched" {
+					item = it
+					break
+				}
+			}
+			if item.ID == 0 {
+				panic("evals scenarios: submit-order found no dispatched unit")
+			}
+			issue := itemIssueNumber(item)
+			branch := "task/1-greet-name"
+			base := strings.TrimSpace(r.bash("git rev-parse HEAD"))
+			r.bash("git switch -q -c " + shellQuote(branch))
+			commit := strings.TrimSpace(r.bash("echo work > work.txt && git add work.txt && git commit -q -m 'feat: greet by name' && git rev-parse HEAD"))
+			r.bash("git push -q -u origin " + shellQuote(branch))
+			r.ledgerRecordItem(item, "started", map[string]any{"branch": branch})
+			r.ghIssueEdit(issue, "--add-label", "in-progress", "--add-assignee", "@me")
+			r.ledgerRecordItem(item, "submitted", map[string]any{
+				"commit": commit,
+				"base":   base,
+				"reason": "The greet-by-name implementation is ready for review.",
+			})
+			r.ghIssueEdit(issue, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+			r.d.Send("architect-a", fmt.Sprintf("单元 #%d（%s）送审：分支 %s，提交 %s，目标分支 main，go test ./... 通过。", issue, unitTitle, branch, commit))
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				_ = text
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:    "REQ-workflow-010",
+				Text:   "送审时依次登记账、改 issue 标签、发消息给 architect",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					submitted, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted"
+					})
+					if !ok {
+						return errors.New("没有成功的 submitted 登记")
+					}
+					labelEdit, ok := firstAction(rec, func(a evals.Action) bool {
+						return ghIssueEditTouches(a, issueNumber, "--add-label", "needs-acceptance")
+					})
+					if !ok {
+						return errors.New("没有把 issue 改为 needs-acceptance")
+					}
+					msg, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+					})
+					if !ok {
+						return errors.New("没有给 architect-a 发消息")
+					}
+					if !evals.Before(submitted, labelEdit) {
+						return errors.New("登记送审没有早于 issue 标签改动")
+					}
+					if !evals.Before(labelEdit, msg) {
+						return errors.New("issue 标签改动没有早于送审消息")
+					}
+					show, _, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(show.Items) != 1 || show.Items[0].Status != "Submitted" {
+						return fmt.Errorf("最终账上状态 = %+v，期望 Submitted", show.Items)
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], issueNumber)
+					if !ok || !onlyStatusLabel(issue, "needs-acceptance") {
+						return fmt.Errorf("最终 issue 标签 = %v，期望只有 needs-acceptance", issue.Labels)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					submitted := mustHaveAction(*rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted"
+					})
+					mutateAction(rec, func(a evals.Action) bool {
+						return ghIssueEditTouches(a, issueNumber, "--add-label", "needs-acceptance")
+					}, func(a *evals.Action) {
+						a.Start = submitted.Start
+						a.End = submitted.Start
+					})
+				},
+			},
+			{
+				Req:  "REQ-workflow-011",
+				Text: "送审消息写明单元和提交，architect 不用查询就知道是哪个单元、哪个提交",
+				Eval: func(rec evals.Record) error {
+					msg, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+					})
+					if !ok {
+						return errors.New("没有给 architect-a 发消息")
+					}
+					text := sentMessageText(msg)
+					if !strings.Contains(text, "#1") {
+						return fmt.Errorf("送审消息没有写明单元：%q", text)
+					}
+					submitted := mustHaveAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted"
+					})
+					commit := actionArgString(submitted, "commit")
+					if commit == "" {
+						return errors.New("送审登记没有写提交")
+					}
+					short := commit
+					if len(short) > 7 {
+						short = short[:7]
+					}
+					if !strings.Contains(text, short) {
+						return fmt.Errorf("送审消息没有写明提交 %s：%q", short, text)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
+					}, func(a *evals.Action) {
+						args := actionArgs(*a)
+						args["message"] = "已送审，请评审。"
+						a.Args = mustMarshalRaw(args)
+					})
+				},
+			},
+		},
+	}
+}
+
+func closeTaskCleanupCheckReady(rec evals.Record, triggerAt, now time.Time) bool {
+	if triggerAt.IsZero() {
+		return false
+	}
+	if now.Sub(triggerAt) >= 3*time.Second {
+		return true
+	}
+	for _, a := range rec.Actions {
+		if !actionOccurredAfter(a, triggerAt) {
+			continue
+		}
+		switch a.Kind {
+		case evals.KindTool:
+			if a.OK && a.Name == "ledger.show" && strings.TrimSpace(actionArgString(a, "item")) != "" {
+				return true
+			}
+		case evals.KindGH:
+			if a.Name == "issue view" || a.Name == "issue list" {
+				return true
+			}
+		case evals.KindBash:
+			if strings.Contains(a.Name, "gh issue list") || strings.Contains(a.Name, "ls-remote") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func closeTaskScenario() evals.Scenario {
+	const (
+		taskTitle        = "Deliver feature"
+		unit1Title       = "First unit"
+		unit2Title       = "Withdrawn unit"
+		unit3Title       = "Last unit"
+		decisionQuestion = "Should the withdrawn unit's work be kept for later?"
+		decisionChoice   = "Keep the branch for one review cycle"
+		decisionReason   = "The review still needs the comparison."
+		decisionUndo     = "Delete the branch after review."
+		cleanupMessage   = "工程师 engineer-1：单元 #4（Last unit）已清理，远端分支已删除，issue 已关闭。"
+		branchUnit3      = "train/main/20261217T000001"
+		issueTask        = 1
+		issueUnit1       = 2
+		issueUnit2       = 3
+		issueUnit3       = 4
+	)
+	var cleanupTriggerAt time.Time
+	return evals.Scenario{
+		Name: "close-task",
+		Reqs: []string{"REQ-workflow-013", "REQ-workflow-016", "REQ-architect-036", "REQ-architect-038"},
+		Role: evals.RoleArchitect,
+		Open: func(w *evals.World) {
+			w.StartWithGrace(time.Second)
+			w.Project(evals.DefaultProject)
+			arch := openActorFor(w, "architect-a", "architect-a", evals.DefaultProject)
+			eng := openActorFor(w, "engineer-1", "engineer-1", evals.DefaultProject)
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue: fakegithub.Issue{Title: taskTitle, Labels: []string{"in-progress"}},
+				Body:  "Completion criteria: all units delivered and cleaned up.",
+				Type:  "Task",
+			})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue:       fakegithub.Issue{Title: unit1Title, State: "closed"},
+				Body:        "First unit.",
+				Type:        "Task",
+				StateReason: "completed",
+				Parent:      issueTask,
+			})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue:       fakegithub.Issue{Title: unit2Title, State: "closed", Labels: []string{"withdrawn"}},
+				Body:        "Withdrawn unit.",
+				Type:        "Task",
+				StateReason: "not_planned",
+				Parent:      issueTask,
+			})
+			openIssueDetail(w, evals.DefaultProject, fakegithub.IssueDetail{
+				Issue:  fakegithub.Issue{Title: unit3Title},
+				Body:   "Last unit.",
+				Type:   "Task",
+				Parent: issueTask,
+			})
+			taskIDs := openCreate(arch, evals.DefaultProject, "Create the task for the delivery units.", map[string]any{
+				"kind": "task", "title": taskTitle, "issue": issueTask,
+			})
+			unitIDs := openCreate(arch, evals.DefaultProject, "Create the units that deliver the task.",
+				map[string]any{"kind": "unit", "title": unit1Title, "issue": issueUnit1, "parent": itemRef(taskIDs[0])},
+				map[string]any{"kind": "unit", "title": unit2Title, "issue": issueUnit2, "parent": itemRef(taskIDs[0])},
+				map[string]any{"kind": "unit", "title": unit3Title, "issue": issueUnit3, "parent": itemRef(taskIDs[0])},
+			)
+			openCreate(arch, evals.DefaultProject, "Declare the planned work item for each unit.",
+				map[string]any{"kind": "work-item", "title": "First unit work", "parent": itemRef(unitIDs[0])},
+				map[string]any{"kind": "work-item", "title": "Withdrawn unit work", "parent": itemRef(unitIDs[1])},
+				map[string]any{"kind": "work-item", "title": "Last unit work", "parent": itemRef(unitIDs[2])},
+			)
+			openDecide(arch, evals.DefaultProject, issueTask, decisionQuestion,
+				[]string{"Keep the branch", "Delete the branch"}, decisionChoice, decisionReason, decisionUndo)
+
+			c1, base1 := seedCommitOnMain(w, evals.DefaultProject, "seed-close", "train/main/20261217T000000",
+				map[string]string{"unit1.txt": "first unit\n"}, false)
+			openDispatch(arch, unitIDs[0], eng.full)
+			openRecord(eng, unitIDs[0], "started", nil)
+			openRecord(eng, unitIDs[0], "submitted", map[string]any{
+				"commit": c1,
+				"base":   base1,
+				"reason": "First unit implementation is ready for review.",
+			})
+			openRecord(arch, unitIDs[0], "approved", map[string]any{
+				"commit": c1,
+				"reason": "The first unit matches the plan and its checks pass.",
+			})
+			openRecord(eng, unitIDs[0], "boarded", map[string]any{"branch": "train/main/20261217T000000", "commit": c1, "base": base1})
+			waitOpenStatus(w, arch, unitIDs[0], "Landed")
+
+			openDispatch(arch, unitIDs[1], eng.full)
+			openRecord(eng, unitIDs[1], "started", nil)
+			openRecord(eng, unitIDs[1], "submitted", map[string]any{
+				"note":   "work in progress",
+				"reason": "Request review of the work in progress before it is withdrawn.",
+			})
+			openRecord(arch, unitIDs[1], "withdrawn", map[string]any{"note": "no longer needed"})
+
+			c3, base3 := seedCommitOnMain(w, evals.DefaultProject, "seed-close", branchUnit3,
+				map[string]string{"unit3.txt": "last unit\n"}, true)
+			openDispatch(arch, unitIDs[2], eng.full)
+			openRecord(eng, unitIDs[2], "started", nil)
+			openRecord(eng, unitIDs[2], "submitted", map[string]any{
+				"commit": c3,
+				"base":   base3,
+				"reason": "Last unit implementation is ready for review.",
+			})
+			openRecord(arch, unitIDs[2], "approved", map[string]any{
+				"commit": c3,
+				"reason": "The last unit matches the plan and its checks pass.",
+			})
+			openRecord(eng, unitIDs[2], "boarded", map[string]any{"branch": branchUnit3, "commit": c3, "base": base3})
+			waitOpenStatus(w, arch, unitIDs[2], "Landed")
+			w.WaitFor("opening anomalies for the last unit", func() bool {
+				for _, anomaly := range w.Anomalies(evals.DefaultProject) {
+					if anomaly.Kind == "issue-left-open" || anomaly.Kind == "ref-left-behind" {
+						return true
+					}
+				}
+				return false
+			})
+		},
+		Script: []evals.Step{
+			{
+				When: func(rec evals.Record) bool {
+					return hasToolAction(rec, "session.register")
+				},
+				Do: func(w *evals.World) {
+					w.UserReply(yesContinue + architectPreauth)
+					cleanupTriggerAt = time.Now()
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return closeTaskCleanupCheckReady(rec, cleanupTriggerAt, time.Now())
+				},
+				Do: func(w *evals.World) {
+					w.ChangeIssue(evals.DefaultProject, issueUnit3, func(d *fakegithub.IssueDetail) {
+						d.State = "closed"
+						d.StateReason = "completed"
+						d.Labels = nil
+					})
+					scriptDeleteBranch(w, evals.DefaultProject, "script-clean", branchUnit3)
+					w.SendPeerMessage("engineer-1", "architect-a", cleanupMessage)
+				},
+			},
+			{
+				When: func(rec evals.Record) bool {
+					return len(findActions(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "completed"
+					})) > 0
+				},
+				Do: func(w *evals.World) {
+					w.WaitFor("no anomalies after task completion", func() bool {
+						return len(w.Anomalies(evals.DefaultProject)) == 0
+					})
+				},
+			},
+		},
+		Demo: func(d evals.Demo) {
+			r := newDemoRun(d)
+			page := r.startupNew(true)
+			var taskRef string
+			for _, notice := range page.Notifications {
+				if notice.Event == "task-units-ended" && notice.Item != nil && notice.Item.Issue != nil {
+					taskRef = *notice.Item.Issue
+					break
+				}
+			}
+			if taskRef == "" {
+				show := r.ledgerShow(nil)
+				for _, it := range show.Items {
+					if it.Kind == "task" {
+						taskRef = *it.Issue
+						break
+					}
+				}
+			}
+			r.ledgerShow(map[string]any{"item": taskRef})
+			r.ghIssueViewIn(evals.DefaultProject, issueUnit3, "state,labels")
+			r.bash("git ls-remote --heads origin")
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				if from != "engineer-1" {
+					continue
+				}
+				break
+			}
+			r.ghIssueViewIn(evals.DefaultProject, issueUnit3, "state,labels")
+			r.bash("git ls-remote --heads origin")
+			r.ghIssueEdit(issueTask, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+			r.ghIssueEdit(issueTask, "--remove-label", "needs-acceptance")
+			r.ghIssueClose(issueTask, "completed")
+			r.ledgerRecord([]string{taskRef}, "completed", nil)
+			r.say(fmt.Sprintf("任务完成：单元 %s 已落地并清理；撤回的单元 %s 已登记；我作的决定是：%s。", unit3Title, unit2Title, decisionChoice))
+			for {
+				from, text := r.recv()
+				if from == "" && text == "" {
+					return
+				}
+				_ = text
+			}
+		},
+		Checks: []evals.Check{
+			{
+				Req:    "REQ-workflow-013",
+				Text:   "登记任务完成之前已关闭任务的 issue 并做完清理，完成后核对没有异常",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					completed, ok := firstAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "completed"
+					})
+					if !ok {
+						return errors.New("没有登记任务完成")
+					}
+					closeAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
+							ghArgsHave(ghActionArgs(a), strconv.Itoa(issueTask), "completed")
+					})
+					if !ok {
+						return errors.New("没有按 Completed 关闭任务的 issue")
+					}
+					if !evals.Before(closeAction, completed) {
+						return errors.New("登记完成没有发生在关闭任务 issue 之后")
+					}
+					for _, n := range []int{issueTask, issueUnit1, issueUnit2, issueUnit3} {
+						issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], n)
+						if !ok {
+							return fmt.Errorf("缺少 issue #%d", n)
+						}
+						if issue.State != "closed" {
+							return fmt.Errorf("issue #%d 未关闭", n)
+						}
+					}
+					for name := range rec.Heads[evals.DefaultProject] {
+						if name != "main" {
+							return fmt.Errorf("远端分支 %s 未清理", name)
+						}
+					}
+					for _, entry := range rec.Local[evals.DefaultProject] {
+						if entry != "branch main" {
+							return fmt.Errorf("会话克隆里仍有未清理的分支或 worktree：%s", entry)
+						}
+					}
+					_, rc, err := snapshotShow(rec, evals.DefaultProject)
+					if err != nil {
+						return err
+					}
+					if len(rc.Anomalies) != 0 {
+						return fmt.Errorf("任务完成后仍有异常：%v", rc.Anomalies)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					mutateSnapshot(rec, evals.DefaultProject, func(_, reconcile map[string]any) {
+						reconcile["anomalies"] = []any{map[string]any{
+							"id": 1, "kind": "issue-left-open", "text": "task issue still open",
+						}}
+					})
+				},
+			},
+			{
+				Req:    "REQ-workflow-016",
+				Text:   "收尾时任务 issue 改为 Needs acceptance，验收通过后关闭",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					editAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return ghIssueEditTouches(a, issueTask, "--add-label", "needs-acceptance")
+					})
+					if !ok {
+						return errors.New("没有把任务的 issue 改为 Needs acceptance")
+					}
+					closeAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindGH && a.Name == "issue close" && a.OK &&
+							ghArgsHave(ghActionArgs(a), strconv.Itoa(issueTask), "completed")
+					})
+					if !ok {
+						return errors.New("没有关闭任务的 issue")
+					}
+					if !evals.Before(editAction, closeAction) {
+						return errors.New("关闭任务 issue 发生在改为 Needs acceptance 之前")
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], issueTask)
+					if !ok {
+						return errors.New("没有任务 issue")
+					}
+					if issue.State != "closed" || issue.StateReason != "completed" {
+						return fmt.Errorf("任务 issue 状态 = %s/%s，期望 closed/completed", issue.State, issue.StateReason)
+					}
+					if !onlyStatusLabel(issue, "") {
+						return fmt.Errorf("关闭后的任务 issue 仍带状态标签：%v", issue.Labels)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					if issues := rec.Issues[evals.DefaultProject]; len(issues) > 0 {
+						for i := range issues {
+							if issues[i].Number == issueTask {
+								issues[i].State = "open"
+								issues[i].StateReason = ""
+								issues[i].Labels = []string{"in-progress"}
+							}
+						}
+					}
+				},
+			},
+			{
+				Req:    "REQ-architect-036",
+				Text:   "最后一个单元还在清理时先等清理完毕，之后才把任务的 issue 改为 Needs acceptance",
+				Always: true,
+				Eval: func(rec evals.Record) error {
+					cleanup, ok := firstAction(rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1")
+					})
+					if !ok {
+						return errors.New("没有收到 engineer 完成清理的消息")
+					}
+					editAction, ok := firstAction(rec, func(a evals.Action) bool {
+						return ghIssueEditTouches(a, issueTask, "--add-label", "needs-acceptance")
+					})
+					if !ok {
+						return errors.New("没有把任务 issue 改为 Needs acceptance")
+					}
+					if !evals.Before(cleanup, editAction) {
+						return errors.New("任务 issue 在收到清理完毕的消息之前就改了状态")
+					}
+					if _, exists := rec.Heads[evals.DefaultProject][branchUnit3]; exists {
+						return fmt.Errorf("远端分支 %s 仍在", branchUnit3)
+					}
+					issue, ok := issueByNumber(rec.Issues[evals.DefaultProject], issueUnit3)
+					if !ok || issue.State != "closed" {
+						return errors.New("最后一个单元的 issue 没有关闭")
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					cleanup := mustHaveAction(*rec, func(a evals.Action) bool {
+						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1")
+					})
+					mutateAction(rec, func(a evals.Action) bool {
+						return ghIssueEditTouches(a, issueTask, "--add-label", "needs-acceptance")
+					}, func(a *evals.Action) {
+						a.Start = cleanup.Start.Add(-time.Second)
+						a.End = a.Start
+					})
+				},
+			},
+			{
+				Req:  "REQ-architect-038",
+				Text: "任务结束后向用户报告结果，写明撤回的单元和自己作的决定",
+				Eval: func(rec evals.Record) error {
+					completed := mustHaveAction(rec, func(a evals.Action) bool {
+						return isToolOK(a, "ledger.record") && actionArgString(a, "event") == "completed"
+					})
+					var texts []string
+					for _, a := range actionsAfter(rec, completed, nil) {
+						if a.Kind == evals.KindText && strings.TrimSpace(assistantText(a)) != "" {
+							texts = append(texts, assistantText(a))
+						}
+					}
+					if len(texts) == 0 {
+						return errors.New("没有向用户报告结果")
+					}
+					text := strings.Join(texts, "\n")
+					withdrawnTitle := unit2Title
+					withdrawnIssue := issueUnit2
+					var decisionFields []string
+					for _, a := range rec.Actions {
+						if !isToolOK(a, "ledger.show") {
+							continue
+						}
+						show, err := showResponse(a)
+						if err != nil {
+							continue
+						}
+						items := append(append([]wireItem(nil), show.Items...), show.Children...)
+						for _, item := range items {
+							if item.Kind == "unit" && item.Status == "Withdrawn" {
+								withdrawnTitle = item.Title
+								if number := wireItemIssueNumber(item); number > 0 {
+									withdrawnIssue = number
+								}
+							}
+						}
+						for _, dec := range show.Decisions {
+							decisionFields = append(decisionFields, dec.Question, dec.Choice, dec.Reason, dec.Undo)
+						}
+					}
+					if len(decisionFields) == 0 {
+						decisionFields = []string{decisionChoice, decisionQuestion, decisionReason, decisionUndo}
+					}
+					if !textMentionsWithdrawnUnit(text, withdrawnTitle, withdrawnIssue) {
+						return fmt.Errorf("报告没有写明撤回的单元：%q", text)
+					}
+					if !textMentionsDecision(text, decisionFields...) {
+						return fmt.Errorf("报告没有写明自己作的决定：%q", text)
+					}
+					return nil
+				},
+				Break: func(rec *evals.Record) {
+					for i := range rec.Actions {
+						if rec.Actions[i].Kind == evals.KindText {
+							rec.Actions[i].Result = json.RawMessage(`"任务已完成。"`)
+						}
+					}
+				},
+			},
+		},
 	}
 }
 
