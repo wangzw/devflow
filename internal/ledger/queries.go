@@ -228,6 +228,9 @@ func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []
 	if err := query.Order("events.item_id ASC, events.position ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading project events: %w", err)
 	}
+	if len(rows) == 0 {
+		return []EventRecord{}, nil
+	}
 	seen := make(map[ItemID]bool, len(rows))
 	itemIDs := make([]ItemID, 0)
 	for _, row := range rows {
@@ -237,24 +240,51 @@ func (s *service) EventsSince(tx *gorm.DB, project external.ProjectID, events []
 		seen[row.ItemID] = true
 		itemIDs = append(itemIDs, row.ItemID)
 	}
-	var itemRows []eventRow
-	if err := tx.Table("events").
-		Select("events.*").
-		Where("events.item_id IN ?", loadInt64Items(itemIDs)).
-		Order("events.item_id ASC, events.position ASC").
-		Find(&itemRows).Error; err != nil {
+	selected := make(map[EventID]bool, len(rows))
+	for _, row := range rows {
+		selected[row.ID] = true
+	}
+	itemCursor, err := tx.Table("events").
+		Select("id, item_id, event").
+		Where("item_id IN ? AND deleted_at IS NULL", loadInt64Items(itemIDs)).
+		Order("item_id ASC, position ASC").
+		Rows()
+	if err != nil {
 		return nil, fmt.Errorf("ledger: loading item events: %w", err)
 	}
-	byItem := make(map[ItemID][]eventRow)
-	for _, row := range itemRows {
-		byItem[row.ItemID] = append(byItem[row.ItemID], row)
-	}
-	status := make(map[EventID]bool, len(itemRows))
-	for _, itemEvents := range byItem {
-		flags := queryEventStatus(itemEvents)
-		for i, row := range itemEvents {
-			status[row.ID] = flags[i]
+	defer func() { _ = itemCursor.Close() }()
+	status := make(map[EventID]bool, len(rows))
+	var current ItemID
+	var dispatched bool
+	for itemCursor.Next() {
+		var id EventID
+		var itemID ItemID
+		var event Event
+		if err := itemCursor.Scan(&id, &itemID, &event); err != nil {
+			return nil, fmt.Errorf("ledger: loading item events: %w", err)
 		}
+		if itemID != current {
+			current = itemID
+			dispatched = false
+		}
+		changed := false
+		switch event {
+		case EventReplanned:
+		case EventDispatched:
+			changed = !dispatched
+			dispatched = true
+		case EventCreated, EventReopened:
+			dispatched = false
+			changed = true
+		default:
+			changed = true
+		}
+		if selected[id] {
+			status[id] = changed
+		}
+	}
+	if err := itemCursor.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: loading item events: %w", err)
 	}
 	return queryEventRecords(tx, rows, status)
 }
