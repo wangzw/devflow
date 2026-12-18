@@ -171,6 +171,16 @@ func (f *fakeSessions) Names(tx *gorm.DB, ids []session.SessionID) (map[session.
 	return out, nil
 }
 
+func (f *fakeSessions) ByKey(tx *gorm.DB, key string) (session.SessionID, bool, error) {
+	f.mu.Lock()
+	s, ok := f.byName[key]
+	f.mu.Unlock()
+	if !ok {
+		return 0, false, nil
+	}
+	return s.ID, true, nil
+}
+
 func (f *fakeSessions) All(tx *gorm.DB) ([]session.Session, error) {
 	f.mu.Lock()
 	out := make([]session.Session, 0, len(f.byID))

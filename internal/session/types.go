@@ -39,4 +39,7 @@ type Service interface {
 	Names(tx *gorm.DB, ids []SessionID) (map[SessionID]string, error)
 	// All returns all sessions in name order.
 	All(tx *gorm.DB) ([]Session, error)
+	// ByKey returns the session that owns key or previously owned it in displaced_keys.
+	// It returns false when key was never registered and does not update the last call time.
+	ByKey(tx *gorm.DB, key string) (SessionID, bool, error)
 }

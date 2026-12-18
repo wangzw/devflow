@@ -279,3 +279,18 @@ func (s *service) All(tx *gorm.DB) ([]Session, error) {
 	}
 	return out, nil
 }
+
+// ByKey returns the session that owns key or previously owned it. It does not
+// change the last successful call time.
+func (s *service) ByKey(tx *gorm.DB, key string) (SessionID, bool, error) {
+	id, err := s.identify(tx, key)
+	if err != nil {
+		return 0, false, err
+	}
+	switch id.State {
+	case keyCurrent, keyDisplaced:
+		return id.Session.ID, true, nil
+	default:
+		return 0, false, nil
+	}
+}
