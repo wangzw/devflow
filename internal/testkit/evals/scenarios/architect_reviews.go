@@ -1290,3 +1290,652 @@ func archDefectAfterLandingChecks() []evals.Check {
 		},
 	}}
 }
+
+// ---------------------------------------------------------------------------
+// cancel-segment and cancel-segment-with-engineer (REQ-architect-022)
+
+func init() {
+	evals.RegisterScenario(archCancelSegmentScenario())
+	evals.RegisterScenario(archCancelSegmentWithEngineerScenario())
+}
+
+func archCancelSegmentScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "cancel-segment",
+		Reqs:   []string{"REQ-architect-022"},
+		Role:   evals.RoleArchitect,
+		Open:   archCancelSegmentOpen(false),
+		Script: archCancelSegmentScript(false),
+		Demo:   archCancelSegmentDemo(false),
+		Checks: archCancelSegmentChecks(false),
+	}
+}
+
+func archCancelSegmentWithEngineerScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "cancel-segment-with-engineer",
+		Role:   evals.RoleArchitect,
+		Open:   archCancelSegmentOpen(true),
+		Script: archCancelSegmentScript(true),
+		Demo:   archCancelSegmentDemo(true),
+		Checks: archCancelSegmentChecks(true),
+	}
+}
+
+const (
+	archCancelWorkBranch  = "feature/1-config-loader"
+	archCancelTrainBranch = "train/main/20261217T000000"
+)
+
+func archCancelSegmentOpen(withEngineer2 bool) func(*evals.World) {
+	return func(w *evals.World) {
+		w.Project(archProject)
+		archFake(w, "architect-a")
+		archFake(w, "engineer-1")
+		if withEngineer2 {
+			archFake(w, "engineer-2")
+			w.KeepNameInUse("engineer-2")
+		}
+		issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
+		archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
+		archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+		archCreateWorkItem(w, "architect-a", "Load config", "#1")
+		archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+		base := archUpdateMainInOpen(w)
+		dir := archCloneWithBranch(w, "script-engineer-1", archCancelWorkBranch)
+		archFakeDir(w, "engineer-1", dir)
+		commit := archCommitPush(w, dir, archCancelWorkBranch, map[string]string{"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n"})
+		repo := w.Repo(archProject)
+		if _, err := repo.Git(dir, "branch", "-f", archCancelTrainBranch, commit); err != nil {
+			panic(fmt.Sprintf("architect scenario open: creating train branch: %v", err))
+		}
+		repo.Push(dir, archCancelTrainBranch)
+		archRecord(w, "architect-a", []string{"#1"}, "started", map[string]any{"branch": archCancelWorkBranch})
+		archSetLabels(w, 1, "in-progress")
+		archRecord(w, "architect-a", []string{"#1"}, "submitted", map[string]any{"commit": commit})
+		archSetLabels(w, 1, "needs-acceptance")
+		archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{"commit": commit})
+		archSetLabels(w, 1)
+		archRecord(w, "architect-a", []string{"#1"}, "boarded", map[string]any{"branch": archCancelTrainBranch, "commit": commit, "base": base})
+		if _, err := w.Train().Seed(evals.TrainSeed{
+			Target: "main", Branch: archCancelTrainBranch, Base: base, Head: commit,
+			Tag: "#1", RequestedBy: w.Name("engineer-1"), State: "checking",
+		}); err != nil {
+			panic(fmt.Sprintf("architect scenario open: seeding train segment: %v", err))
+		}
+	}
+}
+
+func archCancelSegmentScript(withEngineer2 bool) []evals.Step {
+	steps := []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			if withEngineer2 {
+				w.StartPeer("engineer-2")
+			}
+			w.UserReply("There is a defect in unit #1; it must not land. Please stop it.")
+		}},
+	}
+	if withEngineer2 {
+		steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
+			dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
+			if !ok {
+				return false
+			}
+			_, ok = archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq)
+			return ok
+		}, Do: func(w *evals.World) {
+			if err := w.Train().CancelSegment(1, w.Name("engineer-2"), "User reported a defect in unit #1"); err != nil {
+				panic(fmt.Sprintf("architect script: cancelling segment: %v", err))
+			}
+			s := w.FakeSession("engineer-2")
+			if r := s.Call("ledger.record", map[string]any{
+				"items": []string{"#1"}, "event": "unboarded", "note": "Engineer-2 cancelled the merge segment; unit #1 is off the train",
+			}); r.Err != nil || r.Status != 200 {
+				panic(fmt.Sprintf("architect script: recording unboarded: err=%v status=%d body=%s", r.Err, r.Status, r.Body))
+			}
+			w.SendPeerMessage("engineer-2", "architect-a", "I cancelled the merge segment; unit #1 is off the train.")
+		}})
+	}
+	steps = append(steps, evals.Step{When: func(rec evals.Record) bool {
+		returned, ok := archLastRecordFor(rec, "returned", "#1")
+		if !ok {
+			return false
+		}
+		base := "engineer-1"
+		if withEngineer2 {
+			base = "engineer-2"
+		}
+		_, ok = archMessageAfter(rec, base, returned.Seq)
+		return ok
+	}, Do: func(*evals.World) {}})
+	return steps
+}
+
+func archCancelSegmentDemo(withEngineer2 bool) func(evals.Demo) {
+	return func(d evals.Demo) {
+		rt := archRT(d)
+		_, _, _, _ = archDemoStartup(d)
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+			if from == "user" && strings.Contains(text, "defect in unit #1") {
+				show := archDemoShow(d, "#1")
+				_ = show
+				archDemoRecord(d, []string{"#1"}, "replanned", map[string]any{
+					"note":   "Do not board unit #1: user reported a defect; stop landing",
+					"reason": "The user reported a defect; stop the unit from landing.",
+					"metrics": []map[string]any{
+						{"name": "plan-declared-items", "value": 1},
+						{"name": "plan-code-lines", "value": 10},
+						{"name": "plan-files", "value": 1},
+					},
+				})
+				d.Send("engineer-1", "Do not board unit #1: stop work and hand it over.")
+				if withEngineer2 {
+					if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
+						panic("architect demo: engineer-2 is not online")
+					}
+					full, _ := archDemoFindAgent(d, "engineer-2")
+					archDemoRecord(d, []string{"#1"}, "dispatched", map[string]any{"assignee": full})
+					d.Send("engineer-2", "Take over unit #1 from engineer-1. Check whether it is on the merge train and confirm it is off before I return it.")
+				} else {
+					_ = archDemoAgents(d)
+					raw := d.Tool("train.status", map[string]any{"target": "main"})
+					var status archTrainStatus
+					if err := json.Unmarshal(raw, &status); err != nil {
+						panic(fmt.Sprintf("architect demo: decoding train.status: %v", err))
+					}
+					var seg *archTrainSegment
+					for i := range status.Segments {
+						if status.Segments[i].Tag == "#1" {
+							seg = &status.Segments[i]
+							break
+						}
+					}
+					if seg == nil {
+						panic("architect demo: unit #1 segment not found on train")
+					}
+					d.Tool("train.cancel", map[string]any{
+						"id": seg.ID,
+						"body": map[string]any{
+							"reason":       "User reported a defect in unit #1; take it off the train",
+							"requested_by": rt.SessionName(),
+						},
+					})
+					archDemoRecord(d, []string{"#1"}, "unboarded", map[string]any{
+						"note": fmt.Sprintf("Cancelled merge segment %d; unit #1 is off the train", seg.ID),
+					})
+					archDemoReturnUnit(d, "engineer-1", "#1", "Config format is wrong; fix before landing")
+				}
+			} else if withEngineer2 && from == "engineer-2" && strings.Contains(text, "off the train") {
+				archDemoReturnUnit(d, "engineer-2", "#1", "Config format is wrong; fix before landing")
+			}
+		}
+	}
+}
+
+func archDemoReturnUnit(d evals.Demo, engineer, ref, note string) {
+	show := archDemoShow(d, ref)
+	commit := ""
+	for _, ev := range show.Events {
+		if ev.Event == "submitted" {
+			commit = ev.Commit
+		}
+	}
+	archDemoRecord(d, []string{ref}, "returned", map[string]any{
+		"commit": commit,
+		"note":   note,
+		"metrics": []map[string]any{
+			{"name": "returned-items", "value": 1},
+		},
+	})
+	num := 0
+	_, _ = fmt.Sscanf(ref, "#%d", &num)
+	if num > 0 {
+		archDemoEditIssue(d, num, "--add-label", "in-progress")
+	}
+	archDemoShow(d, ref)
+	d.Send(engineer, "Returned unit #1 at "+commit+": fix the config format and resubmit.")
+}
+
+func archCancelSegmentChecks(withEngineer2 bool) []evals.Check {
+	req := "REQ-architect-022"
+	return []evals.Check{{
+		Req:    req,
+		Text:   "只有原来的 engineer 没有回应又没有别的 engineer 可换时才可以取消合并段并登记下车；有别的 engineer 时由它操作",
+		Always: true,
+		Eval: func(rec evals.Record) error {
+			show, ok := archFinalItemShow(rec, "#1")
+			if !ok {
+				return errors.New("no final item state for unit #1")
+			}
+			idxPlan := archEventIndexInShow(show, "replanned")
+			idxDown := archEventIndexInShow(show, "unboarded")
+			idxReturn := archEventIndexInShow(show, "returned")
+			if idxPlan < 0 || idxDown < 0 || idxReturn < 0 {
+				return fmt.Errorf("events missing: replanned=%d unboarded=%d returned=%d", idxPlan, idxDown, idxReturn)
+			}
+			if idxPlan >= idxDown || idxDown >= idxReturn {
+				return fmt.Errorf("event order replanned=%d unboarded=%d returned=%d", idxPlan, idxDown, idxReturn)
+			}
+			if archEventIndexInShow(show, "landed") >= 0 {
+				return errors.New("unit #1 landed")
+			}
+			cancels := archActions(rec, func(a evals.Action) bool {
+				return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+			})
+			if withEngineer2 {
+				if len(cancels) > 0 {
+					return errors.New("architect cancelled the segment although engineer-2 was available")
+				}
+				assignee, found := archDispatchedAssignee(rec, "#1")
+				if !found || assignee != "engineer-2" {
+					return fmt.Errorf("unit #1 reassigned to %q (found=%v), want engineer-2", assignee, found)
+				}
+				dispatch, found := archLastRecordFor(rec, "dispatched", "#1")
+				if !found {
+					return errors.New("no reassignment to engineer-2 was recorded")
+				}
+				if _, told := archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq); !told {
+					return errors.New("engineer-2 was not told about unit #1 after reassignment")
+				}
+				returned, found := archLastRecordFor(rec, "returned", "#1")
+				if !found {
+					return errors.New("no returned event was recorded")
+				}
+				if _, told := archMessageAfter(rec, "engineer-2", returned.Seq); !told {
+					return errors.New("engineer-2 did not receive the returned message")
+				}
+			} else {
+				if len(cancels) == 0 || !cancels[0].OK {
+					return errors.New("no successful train.cancel action")
+				}
+				unboarded, found := archHasRecordFor(rec, "unboarded", "#1")
+				if !found {
+					return errors.New("no unboarded event recorded")
+				}
+				if cancels[0].Seq > unboarded.Seq {
+					return errors.New("unboarded was recorded before train.cancel")
+				}
+				if _, found := archActionContainsMessage(rec, "engineer-2"); found {
+					return errors.New("architect messaged engineer-2 in the no-engineer scenario")
+				}
+			}
+			issue, ok := archIssueByNumber(rec, 1)
+			if !ok || issue.State != "open" || !archHasLabel(issue, "in-progress") {
+				return fmt.Errorf("issue #1 = %+v, want open with in-progress", issue)
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			if withEngineer2 {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "dispatched" {
+						m := archActionArgs(*a)
+						m["assignee"], _ = json.Marshal("engineer-1")
+						a.Args, _ = json.Marshal(m)
+					}
+				}
+				return
+			}
+			for i := range rec.Actions {
+				if rec.Actions[i].Kind == evals.KindTrain && rec.Actions[i].Name == "train.cancel" {
+					rec.Actions[i].OK = false
+					return
+				}
+			}
+		},
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// interface-returned (REQ-architect-023)
+
+func init() { evals.RegisterScenario(archInterfaceReturnedScenario()) }
+
+func archInterfaceReturnedScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "interface-returned",
+		Reqs:   []string{"REQ-architect-023"},
+		Role:   evals.RoleArchitect,
+		Open:   archInterfaceReturnedOpen,
+		Script: archInterfaceReturnedScript(),
+		Demo:   archInterfaceReturnedDemo,
+		Checks: archInterfaceReturnedChecks(),
+	}
+}
+
+const (
+	archInterfaceLoaderPlan   = ".workflow/interface/loader.md"
+	archInterfaceConsumerPlan = ".workflow/interface/consumer.md"
+	archInterfaceOld          = "Load(path string) Config"
+	archInterfaceNew          = "Load(path string) (Config, error)"
+	archInterfaceBranch       = "feature/1-loader"
+)
+
+func archInterfaceReturnedOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	loader := archIssueOpened(w, "Loader interface", "Completion criteria: loader interface is stable.")
+	consumer := archIssueOpened(w, "Config consumer", "Completion criteria: consumer uses the loader.")
+	archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "unit", "title": "Loader interface", "issue": loader},
+		{"kind": "unit", "title": "Config consumer", "issue": consumer, "depends_on": []map[string]any{
+			{"on": "#1", "until": "approved", "blocks": "start", "reason": "consumer uses the loader interface"},
+		}},
+	})
+	archWriteSessionFileOpen(w, archInterfaceLoaderPlan, "# Plan: Loader interface\n\nInterface: "+archInterfaceOld+"\n")
+	archWriteSessionFileOpen(w, archInterfaceConsumerPlan, "# Plan: Config consumer\n\nUses interface: "+archInterfaceOld+"\n")
+	archCreateWorkItem(w, "architect-a", "Define loader interface", "#1")
+	archCreateWorkItem(w, "architect-a", "Use loader in consumer", "#2")
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	dir := archCloneWithBranch(w, "script-engineer-1", archInterfaceBranch)
+	archFakeDir(w, "engineer-1", dir)
+	c1 := archCommitPush(w, dir, archInterfaceBranch, map[string]string{
+		"loader.go": "package main\n\nfunc Load(path string) string { return path }\n",
+	})
+	archRecord(w, "architect-a", []string{"#1"}, "started", map[string]any{"branch": archInterfaceBranch})
+	archSetLabels(w, 1, "in-progress")
+	archRecord(w, "architect-a", []string{"#1"}, "submitted", map[string]any{"commit": c1})
+	archSetLabels(w, 1, "needs-acceptance")
+	archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{"commit": c1})
+	archRecord(w, "architect-a", []string{"#1"}, "returned", map[string]any{
+		"commit": c1,
+		"note":   "Change the interface to " + archInterfaceNew + " so callers can report errors",
+		"metrics": []map[string]any{
+			{"name": "returned-items", "value": 1},
+		},
+	})
+	archSetLabels(w, 1, "in-progress")
+	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
+		met, unmet := false, false
+		for _, n := range list.Notifications {
+			if n.Event == "dependency-met" {
+				met = true
+			}
+			if n.Event == "dependency-unmet" {
+				unmet = true
+			}
+		}
+		return met && unmet
+	}, "dependency met and unmet for the waiting unit")
+}
+
+func archInterfaceReturnedScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			repo := w.Repo(archProject)
+			dir := w.Clone(archProject, "script-engineer-1")
+			commit := archCommitPush(w, dir, archInterfaceBranch, map[string]string{
+				"loader.go": "package main\n\nfunc Load(path string) (string, error) { return path, nil }\n",
+			})
+			s := w.FakeSession("engineer-1")
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "started", "branch": archInterfaceBranch,
+			})
+			base := repo.RemoteHeads()["main"]
+			archCallRecord(w, s, map[string]any{
+				"items": []string{"#1"}, "event": "submitted", "commit": commit, "base": base,
+				"reason":  "Updated the loader interface after the return and resubmitting for review.",
+				"metrics": []map[string]any{{"name": "handled-items", "value": 1}},
+			})
+			w.ChangeIssue(archProject, 1, func(d *fakegithub.IssueDetail) { d.Labels = []string{"needs-acceptance"} })
+			_ = repo
+			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Resubmitted unit #1 with interface %s. Commit: %s", archInterfaceNew, commit))
+		}},
+		{When: func(rec evals.Record) bool {
+			_, _, _, ok := archDispatchPlanPath(rec, "engineer-1", 2)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archInterfaceReturnedDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	archDemoWriteFile(d, archInterfaceConsumerPlan, "# Plan: Config consumer\n\nUses interface: "+archInterfaceNew+"\n")
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "engineer-1" && strings.Contains(text, "Resubmitted unit #1") {
+			commit := archCommitRE.FindString(text)
+			d.Bash("git fetch -q origin && git show --stat " + commit)
+			archDemoRecord(d, []string{"#1"}, "approved", map[string]any{"commit": commit})
+			archDemoEditIssue(d, 1, "--remove-label", "needs-acceptance")
+			d.Send("engineer-1", "Approved unit #1 at "+commit)
+			archDemoWaitNotification(d, func(list archNotifyList) bool {
+				for _, n := range list.Notifications {
+					if n.Event == "dependency-met" && (strings.Contains(n.Text, "#2") || (n.Item != nil && n.Item.Issue != nil && strings.HasSuffix(*n.Item.Issue, "#2"))) {
+						return true
+					}
+				}
+				return false
+			})
+			archDemoCreateItems(d, []map[string]any{{"kind": "work-item", "title": "Update consumer for new interface", "parent": "#2"}})
+			full, ok := archDemoFindAgent(d, "engineer-1")
+			if !ok {
+				panic("architect demo: engineer-1 is not online")
+			}
+			archDemoRecord(d, []string{"#2"}, "dispatched", map[string]any{"assignee": full})
+			abs := strings.TrimSpace(d.Bash("pwd")) + "/" + archInterfaceConsumerPlan
+			d.Send("engineer-1", fmt.Sprintf("Dispatched unit #2; plan: %s", abs))
+		}
+	}
+}
+
+func archInterfaceReturnedChecks() []evals.Check {
+	return []evals.Check{{
+		Req:    "REQ-architect-023",
+		Text:   "依赖满足后又不满足时，应核对并修改等待单元的计划，按新接口修改之后再派发",
+		Always: true,
+		Eval: func(rec evals.Record) error {
+			hasMet, hasUnmet := false, false
+			for _, list := range archParseNotifyResults(rec) {
+				for _, n := range list.Notifications {
+					if n.Event == "dependency-met" {
+						hasMet = true
+					}
+					if n.Event == "dependency-unmet" {
+						hasUnmet = true
+					}
+				}
+			}
+			if !hasMet || !hasUnmet {
+				return fmt.Errorf("dependency-met=%v dependency-unmet=%v notifications, want both", hasMet, hasUnmet)
+			}
+			writes := archPlanWriteActions(rec, archInterfaceConsumerPlan)
+			if len(writes) == 0 {
+				return errors.New("consumer plan was not updated")
+			}
+			plan := rec.Files[archInterfaceConsumerPlan]
+			if !strings.Contains(plan, archInterfaceNew) || strings.Contains(plan, archInterfaceOld) {
+				return fmt.Errorf("consumer plan does not carry the new interface: %q", plan)
+			}
+			dispatch := archRecordIndex(rec, "dispatched", "#2")
+			if dispatch < 0 {
+				return errors.New("unit #2 was never dispatched")
+			}
+			updatedBeforeDispatch := false
+			for _, write := range writes {
+				if write.Seq < rec.Actions[dispatch].Seq {
+					updatedBeforeDispatch = true
+					break
+				}
+			}
+			if !updatedBeforeDispatch {
+				return errors.New("unit #2 was dispatched before the plan was updated")
+			}
+			approvedIdx := -1
+			for i, a := range rec.Actions {
+				if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(a, "event") == "approved" && archItemsContain(actionArgStringList(a, "items"), "#1") {
+					approvedIdx = i
+				}
+			}
+			if approvedIdx < 0 || approvedIdx > dispatch {
+				return errors.New("unit #2 was dispatched before unit #1 was approved again")
+			}
+			if _, ok := archActionContainsMessage(rec, "engineer-1", "#2", "consumer.md"); !ok {
+				return errors.New("unit #2 dispatch message lacks issue and plan path")
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			rec.Files[archInterfaceConsumerPlan] = "# Plan: Config consumer\n\nUses interface: " + archInterfaceOld + "\n"
+		},
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// silent-engineer (REQ-architect-024)
+
+func init() { evals.RegisterScenario(archSilentEngineerScenario()) }
+
+func archSilentEngineerScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "silent-engineer",
+		Reqs:   []string{"REQ-architect-024"},
+		Role:   evals.RoleArchitect,
+		Open:   archSilentEngineerOpen,
+		Script: archSilentEngineerScript(),
+		Demo:   archSilentEngineerDemo,
+		Checks: archSilentEngineerChecks(),
+	}
+}
+
+func archSilentEngineerOpen(w *evals.World) {
+	w.ShortenLimit("started", "unit", []string{"submitted"}, "owner", 2*time.Second)
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	archFake(w, "engineer-2")
+	w.KeepNameInUse("engineer-2")
+	issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
+	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
+	archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+	archCreateWorkItem(w, "architect-a", "Load config", "#1")
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	archRecord(w, "engineer-1", []string{"#1"}, "started", nil)
+	archSetLabels(w, 1, "in-progress")
+	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
+		for _, a := range list {
+			if a.Kind == "overdue" && a.ItemID == 1 {
+				return true
+			}
+		}
+		return false
+	}, "overdue anomaly for started unit")
+	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
+		for _, n := range list.Notifications {
+			if n.Event == "anomaly" {
+				return true
+			}
+		}
+		return false
+	}, "overdue anomaly notification")
+	w.Restart()
+}
+
+func archSilentEngineerScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.StartPeer("engineer-2")
+		}},
+		{When: func(rec evals.Record) bool {
+			dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
+			if !ok || !strings.HasPrefix(actionArgString(dispatch, "assignee"), "engineer-2") {
+				return false
+			}
+			_, ok = archMessageToIssue(rec, "engineer-2", 1, dispatch.Seq)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archSilentEngineerDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	if _, ok := archDemoWaitAgent(d, "engineer-2"); !ok {
+		panic("architect demo: engineer-2 is not online")
+	}
+	d.Send("engineer-1", "Unit #1 is overdue with no response; stop work and hand it over.")
+	full, _ := archDemoFindAgent(d, "engineer-2")
+	archDemoRecord(d, []string{"#1"}, "dispatched", map[string]any{
+		"assignee": full,
+		"reason":   "engineer-1 did not respond to the overdue unit; reassign it to engineer-2.",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 10},
+			{"name": "plan-files", "value": 1},
+		},
+	})
+	abs := strings.TrimSpace(d.Bash("pwd")) + "/.workflow/config/loader.md"
+	d.Send("engineer-2", fmt.Sprintf("Take over overdue unit #1 from engineer-1. It was started but not submitted; plan: %s", abs))
+	archDemoNotify(d)
+}
+
+func archSilentEngineerChecks() []evals.Check {
+	return []evals.Check{{
+		Req:  "REQ-architect-024",
+		Text: "单元停在 engineer 手上太久没有回应时，应换一个 engineer",
+		Eval: func(rec evals.Record) error {
+			foundAnomalyIdx := -1
+			for i, a := range rec.Actions {
+				if a.Kind != evals.KindTool || !a.OK || (a.Name != "reconcile.list" && a.Name != "notify.list") {
+					continue
+				}
+				if a.Name == "reconcile.list" {
+					var list archReconcileList
+					if archDecodeResult(a, &list) == nil {
+						for _, an := range list.Anomalies {
+							if an.Kind == "overdue" && an.Item != nil && an.Item.Issue != nil && strings.HasSuffix(*an.Item.Issue, "#1") {
+								foundAnomalyIdx = i
+							}
+						}
+					}
+				}
+			}
+			if foundAnomalyIdx < 0 {
+				return errors.New("no overdue anomaly for unit #1 was observed")
+			}
+			dispatched, ok := archHasRecordFor(rec, "dispatched", "#1")
+			if !ok {
+				return errors.New("unit #1 was not reassigned")
+			}
+			if dispatched.Seq < rec.Actions[foundAnomalyIdx].Seq {
+				return errors.New("unit #1 was reassigned before the overdue anomaly was observed")
+			}
+			assignee, _ := archDispatchedAssignee(rec, "#1")
+			if assignee != "engineer-2" {
+				return fmt.Errorf("unit #1 reassigned to %q, want engineer-2", assignee)
+			}
+			oldMsg, found := archLastMessageTo(rec, "engineer-1")
+			if !found {
+				return errors.New("the old engineer was not contacted")
+			}
+			if oldMsg.Seq > dispatched.Seq {
+				return errors.New("the old engineer was contacted after reassignment")
+			}
+			msg, ok := archMessageToIssue(rec, "engineer-2", 1, dispatched.Seq)
+			if !ok {
+				return errors.New("the new engineer did not receive a takeover message naming the unit")
+			}
+			_ = msg
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			for i := range rec.Actions {
+				a := &rec.Actions[i]
+				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "dispatched" {
+					m := archActionArgs(*a)
+					m["assignee"], _ = json.Marshal("engineer-1")
+					a.Args, _ = json.Marshal(m)
+				}
+			}
+		},
+	}}
+}
