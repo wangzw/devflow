@@ -914,6 +914,57 @@ func TestDecisionsFilters(t *testing.T) {
 	}
 }
 
+// TestDecisionsSinceFiltersInSQL checks Decisions applies the Since filter in
+// the query rather than after loading every matching row.
+func TestDecisionsSinceFiltersInSQL(t *testing.T) {
+	t.Parallel()
+	e := newDecEnv(t)
+	e.session("architect-a")
+	t0 := e.f.clock.Now()
+	oldID, err := e.addDecision(Decision{Project: e.project, Question: "old", At: t0})
+	if err != nil {
+		t.Fatalf("AddDecision old: %v", err)
+	}
+	e.f.clock.Advance(time.Hour)
+	cutoff := e.f.clock.Now()
+	newID, err := e.addDecision(Decision{Project: e.project, Question: "new", At: cutoff})
+	if err != nil {
+		t.Fatalf("AddDecision new: %v", err)
+	}
+
+	var statements []string
+	const callbackName = "ledger-test-decisions-since-sql"
+	if err := e.f.db.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+		statements = append(statements, tx.Statement.SQL.String())
+	}); err != nil {
+		t.Fatalf("registering query capture: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := e.f.db.Callback().Query().Remove(callbackName); err != nil {
+			t.Errorf("removing query capture: %v", err)
+		}
+	})
+
+	got := decIDs(e.decisions(Filter{Project: e.project, Since: cutoff}))
+	if !slices.Equal(got, []DecisionID{newID}) {
+		t.Errorf("Decisions since cutoff IDs = %v, want [%d] (not old %d)", got, newID, oldID)
+	}
+	found := false
+	for _, statement := range statements {
+		if !strings.Contains(statement, "decisions") {
+			continue
+		}
+		if !strings.Contains(statement, "at >= ?") {
+			t.Errorf("Decisions query does not filter Since in SQL: %s", statement)
+		} else {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("captured decisions queries = %v, want one with an at range", statements)
+	}
+}
+
 // TestAddDecision checks AddDecision stores every field, skips duplicate checks, and validates the item project.
 func TestAddDecision(t *testing.T) {
 	t.Parallel()

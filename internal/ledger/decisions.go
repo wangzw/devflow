@@ -214,6 +214,9 @@ func (s *service) Decisions(tx *gorm.DB, f Filter) ([]Decision, error) {
 	if f.Item != 0 {
 		query = query.Where("item_id = ?", f.Item)
 	}
+	if !f.Since.IsZero() {
+		query = query.Where("at >= ?", f.Since.UTC())
+	}
 	var rows []decisionRow
 	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
@@ -224,9 +227,6 @@ func (s *service) Decisions(tx *gorm.DB, f Filter) ([]Decision, error) {
 		decision, err := row.decision()
 		if err != nil {
 			return nil, err
-		}
-		if !f.Since.IsZero() && decision.At.Before(f.Since) {
-			continue
 		}
 		out = append(out, decision)
 		ids = append(ids, decision.ID)
