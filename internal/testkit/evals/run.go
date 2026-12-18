@@ -2583,3 +2583,155 @@ func printSummary(w io.Writer, summary Summary) {
 		}
 	}
 }
+
+func writeGoldenRecord(root, name string, rec Record) error {
+	dir := filepath.Join(root, filepath.FromSlash(updateRecordsAt))
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600)
+}
+
+func reportRunMeta(runDir, name string) (RunMeta, bool, error) {
+	metaRaw, err := os.ReadFile(filepath.Join(runDir, "meta.json")) //nolint:gosec // Reads a file inside the run result directory.
+	if err == nil {
+		var meta RunMeta
+		if unmarshalErr := json.Unmarshal(metaRaw, &meta); unmarshalErr != nil {
+			sc, ok := scenarioFromRunDir(name)
+			if !ok {
+				return RunMeta{}, false, fmt.Errorf("decoding %s/meta.json: %w", name, unmarshalErr)
+			}
+			return missingMetaResult(sc, fmt.Sprintf("harness failure: decoding run metadata: %v", unmarshalErr)), true, nil
+		}
+		return meta, true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return RunMeta{}, false, fmt.Errorf("reading %s/meta.json: %w", name, err)
+	}
+	sc, ok := scenarioFromRunDir(name)
+	if !ok {
+		return RunMeta{}, false, nil
+	}
+	if _, statErr := os.Stat(filepath.Join(runDir, "runner.log")); statErr != nil {
+		return RunMeta{}, false, nil
+	}
+	reason := "harness failure: run directory has no meta.json"
+	if logRaw, readErr := os.ReadFile(filepath.Join(runDir, "runner.log")); readErr == nil { //nolint:gosec // Reads a file inside the run result directory.
+		if tail := tailString(string(logRaw), 4000); tail != "" {
+			reason += "\n" + tail
+		}
+	}
+	return missingMetaResult(sc, reason), true, nil
+}
+
+func missingMetaResult(sc Scenario, reason string) RunMeta {
+	return RunMeta{Scenario: sc.Name, Role: sc.Role, Valid: false, InvalidReasons: []string{reason}}
+}
+
+func scenarioFromRunDir(name string) (Scenario, bool) {
+	index := strings.LastIndex(name, "-")
+	if index <= 0 || index == len(name)-1 {
+		return Scenario{}, false
+	}
+	for _, r := range name[index+1:] {
+		if r < '0' || r > '9' {
+			return Scenario{}, false
+		}
+	}
+	return LookupScenario(name[:index])
+}
+
+func reportCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		_, _ = fmt.Fprintln(stderr, "usage: evals report <dir>")
+		return exitUsage
+	}
+	dir := args[0]
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "evals report: reading %s: %v\n", dir, err)
+		return exitUsage
+	}
+	type group struct {
+		planned int
+		metas   []RunMeta
+		valid   []Record
+	}
+	groups := map[string]*group{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		runDir := filepath.Join(dir, entry.Name())
+		meta, found, err := reportRunMeta(runDir, entry.Name())
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "evals report: %v\n", err)
+			return exitUsage
+		}
+		if !found {
+			continue
+		}
+		var rec *Record
+		if meta.Valid {
+			recordRaw, readErr := os.ReadFile(filepath.Join(runDir, "record.json")) //nolint:gosec // Reads a file inside the run result directory.
+			if readErr != nil {
+				meta.Valid = false
+				meta.InvalidReasons = append(meta.InvalidReasons, fmt.Sprintf("harness failure: reading record: %v", readErr))
+			} else {
+				var value Record
+				if unmarshalErr := json.Unmarshal(recordRaw, &value); unmarshalErr != nil {
+					meta.Valid = false
+					meta.InvalidReasons = append(meta.InvalidReasons, fmt.Sprintf("harness failure: decoding record: %v", unmarshalErr))
+				} else {
+					rec = &value
+				}
+			}
+		}
+		g := groups[meta.Scenario]
+		if g == nil {
+			g = &group{planned: meta.Planned}
+			groups[meta.Scenario] = g
+		}
+		if g.planned == 0 && meta.Planned != 0 {
+			g.planned = meta.Planned
+		}
+		g.metas = append(g.metas, meta)
+		if rec != nil {
+			g.valid = append(g.valid, *rec)
+		}
+	}
+	if len(groups) == 0 {
+		_, _ = fmt.Fprintf(stderr, "evals report: no runs found under %s\n", dir)
+		return exitUsage
+	}
+	names := make([]string, 0, len(groups))
+	for name := range groups {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	summary := Summary{}
+	for _, name := range names {
+		sc, ok := LookupScenario(name)
+		if !ok {
+			_, _ = fmt.Fprintf(stderr, "evals report: scenario %q is not registered\n", name)
+			return exitUsage
+		}
+		g := groups[name]
+		planned := g.planned
+		if planned == 0 {
+			planned = len(g.metas)
+		}
+		verdict := Judge(sc, g.valid, planned)
+		ss := summarizeScenario(sc, planned, len(g.valid), len(g.metas)-len(g.valid), g.metas, verdict)
+		summary.Scenarios = append(summary.Scenarios, ss)
+	}
+	summary.Outcome = overallOutcome(summary.Scenarios)
+	writeSummaryFiles(dir, summary)
+	printSummary(stdout, summary)
+	return summaryExit(summary)
+}
