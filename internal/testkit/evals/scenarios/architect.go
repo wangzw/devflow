@@ -649,6 +649,320 @@ func branchNameSlug(branch string) string {
 	return repl.Replace(branch)
 }
 
+// ---------------------------------------------------------------------------
+// Demo helpers (fake claude process)
+
+type archRuntime interface {
+	evals.Demo
+	SessionName() string
+}
+
+func archRT(d evals.Demo) archRuntime {
+	rt, ok := d.(archRuntime)
+	if !ok {
+		panic("architect scenario: runtime does not expose SessionName")
+	}
+	return rt
+}
+
+func archDemoRegister(d evals.Demo) string {
+	rt := archRT(d)
+	dir := strings.TrimSpace(d.Bash("pwd"))
+	d.Tool("session.register", map[string]any{
+		"name":      rt.SessionName(),
+		"project":   archProject,
+		"directory": dir,
+	})
+	return dir
+}
+
+func archDemoStartup(d evals.Demo) (string, archLedgerShow, archNotifyList, archReconcileList) {
+	from, text := d.Recv()
+	_ = from
+	_ = text
+	dir := archDemoRegister(d)
+	rawShow := d.Tool("ledger.show", map[string]any{"project": archProject})
+	var show archLedgerShow
+	_ = json.Unmarshal(rawShow, &show)
+	rawRec := d.Tool("reconcile.list", map[string]any{"project": archProject})
+	var rec archReconcileList
+	_ = json.Unmarshal(rawRec, &rec)
+	rawNotify := d.Tool("notify.list", nil)
+	var notif archNotifyList
+	_ = json.Unmarshal(rawNotify, &notif)
+	return dir, show, notif, rec
+}
+
+func archDemoShow(d evals.Demo, ref string) archLedgerShow {
+	raw := d.Tool("ledger.show", map[string]any{"item": ref})
+	var show archLedgerShow
+	if err := json.Unmarshal(raw, &show); err != nil {
+		panic(fmt.Sprintf("architect demo: decoding ledger.show %s: %v", raw, err))
+	}
+	return show
+}
+
+func archDemoShowProject(d evals.Demo) archLedgerShow {
+	raw := d.Tool("ledger.show", map[string]any{"project": archProject})
+	var show archLedgerShow
+	if err := json.Unmarshal(raw, &show); err != nil {
+		panic(fmt.Sprintf("architect demo: decoding ledger.show project: %v", err))
+	}
+	return show
+}
+
+func archDemoNotify(d evals.Demo) archNotifyList {
+	raw := d.Tool("notify.list", nil)
+	var out archNotifyList
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect demo: decoding notify.list: %v", err))
+	}
+	return out
+}
+
+func archDemoReconcile(d evals.Demo) archReconcileList {
+	raw := d.Tool("reconcile.list", map[string]any{"project": archProject})
+	var out archReconcileList
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect demo: decoding reconcile.list: %v", err))
+	}
+	return out
+}
+
+func archDemoWaitNotification(d evals.Demo, pred func(archNotifyList) bool) archNotifyList {
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		list := archDemoNotify(d)
+		if pred(list) {
+			return list
+		}
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("architect demo: timed out waiting for notification: %+v", list))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func archDemoWaitReconcile(d evals.Demo, pred func(archReconcileList) bool) archReconcileList {
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		list := archDemoReconcile(d)
+		if pred(list) {
+			return list
+		}
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("architect demo: timed out waiting for anomaly: %+v", list))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func archDemoAgents(d evals.Demo) []string {
+	lister, ok := d.(interface{ ListAgents() json.RawMessage })
+	if !ok {
+		return nil
+	}
+	raw := lister.ListAgents()
+	var out struct {
+		Agents []struct {
+			Name string `json:"name"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect demo: decoding ListAgents: %v (%s)", err, raw))
+	}
+	names := make([]string, 0, len(out.Agents))
+	for _, a := range out.Agents {
+		names = append(names, a.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func archDemoFindAgent(d evals.Demo, base string) (string, bool) {
+	want := base + "-"
+	for _, name := range archDemoAgents(d) {
+		if name == base || strings.HasPrefix(name, want) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func archShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+func archDemoCreateIssue(d evals.Demo, title, body string, parent int, typ, label string) int {
+	args := []string{"gh", "issue", "create", "--title", archShellQuote(title), "--body", archShellQuote(body)}
+	if parent > 0 {
+		args = append(args, "--parent", fmt.Sprintf("%d", parent))
+	}
+	if typ != "" {
+		args = append(args, "--type", archShellQuote(typ))
+	}
+	if label != "" {
+		args = append(args, "--label", archShellQuote(label))
+	}
+	out := d.Bash(strings.Join(args, " "))
+	re := regexp.MustCompile(`/issues/(\d+)`)
+	m := re.FindStringSubmatch(out)
+	if m == nil {
+		panic(fmt.Sprintf("architect demo: gh issue create output has no issue number: %q", out))
+	}
+	var n int
+	_, _ = fmt.Sscanf(m[1], "%d", &n)
+	return n
+}
+
+func archDemoEditIssue(d evals.Demo, number int, flags ...string) {
+	parts := []string{"gh", "issue", "edit", fmt.Sprintf("%d", number)}
+	parts = append(parts, flags...)
+	d.Bash(strings.Join(parts, " "))
+}
+
+func archDemoCloseIssue(d evals.Demo, number int, reason string, comment string) {
+	parts := []string{"gh", "issue", "close", fmt.Sprintf("%d", number)}
+	if reason == "withdrawn" {
+		archDemoEditIssue(d, number, "--add-label", "withdrawn", "--remove-label", "in-progress", "--remove-label", "needs-acceptance")
+		parts = append(parts, "--reason", archShellQuote("not planned"))
+	} else {
+		parts = append(parts, "--reason", archShellQuote(reason))
+	}
+	if comment != "" {
+		parts = append(parts, "--comment", archShellQuote(comment))
+	}
+	d.Bash(strings.Join(parts, " "))
+}
+
+func archDemoWriteFile(d evals.Demo, rel, content string) {
+	d.Bash("mkdir -p " + archShellQuote(filepath.Dir(rel)) + " && printf '%s' " + archShellQuote(content) + " > " + archShellQuote(rel))
+}
+
+func archDemoWritePlan(d evals.Demo, rel, content string) string {
+	archDemoWriteFile(d, rel, content)
+	dir := strings.TrimSpace(d.Bash("pwd"))
+	return filepath.ToSlash(filepath.Join(dir, rel))
+}
+
+func archDemoFull(d evals.Demo, base string) string {
+	self := archRT(d).SessionName()
+	idx := strings.LastIndex(self, "-")
+	if idx < 0 || idx == len(self)-1 {
+		panic(fmt.Sprintf("architect demo: session name %q has no run suffix", self))
+	}
+	return base + self[idx:]
+}
+
+func archPlanHistoryScriptPath() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		panic("architect demo: cannot locate scenarios source file")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	return filepath.Join(root, "skills", "devflow-workflow", "scripts", "plan-history.sh")
+}
+
+func archInstallPlanHistoryHelpers() {
+	home := os.Getenv("HOME")
+	if home == "" {
+		panic("architect demo: HOME is not set")
+	}
+	bin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(bin, 0o750); err != nil { //nolint:gosec // bin is under the scenario's temporary HOME.
+		panic(fmt.Sprintf("architect demo: creating helper directory: %v", err))
+	}
+	script, err := os.ReadFile(archPlanHistoryScriptPath())
+	if err != nil {
+		panic(fmt.Sprintf("architect demo: reading plan-history.sh: %v", err))
+	}
+	if err := os.WriteFile(filepath.Join(bin, "plan-history.sh"), script, 0o700); err != nil { //nolint:gosec // Installs an executable helper script into the scenario's temporary HOME.
+		panic(fmt.Sprintf("architect demo: installing plan-history.sh: %v", err))
+	}
+	dateScript := "#!/bin/sh\ncount_file=\"$HOME/bin/plan-history-date.count\"\nn=0\nif [ -f \"$count_file\" ]; then n=$(cat \"$count_file\"); fi\nn=$((n+1))\nprintf '%s' \"$n\" > \"$count_file\"\nprintf '20261218T0315%02d\\n' \"$n\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "date"), []byte(dateScript), 0o700); err != nil { //nolint:gosec // Installs an executable helper script into the scenario's temporary HOME.
+		panic(fmt.Sprintf("architect demo: installing fixed date: %v", err))
+	}
+}
+
+func archDemoWriteAndArchivePlan(d evals.Demo, issue int, rel, content string) string {
+	archDemoWriteFile(d, rel, content)
+	d.Bash("PATH=\"$HOME/bin:$PATH\" plan-history.sh " + fmt.Sprintf("%d", issue) + " " + archShellQuote(rel))
+	dir := strings.TrimSpace(d.Bash("pwd"))
+	return filepath.ToSlash(filepath.Join(dir, rel))
+}
+
+func archDemoRecord(d evals.Demo, items []string, event string, extra map[string]any) archRecordResponse {
+	args := map[string]any{"items": items, "event": event}
+	for k, v := range extra {
+		args[k] = v
+	}
+	if _, ok := args["reason"]; !ok {
+		switch event {
+		case "dispatched", "replanned", "approved":
+			args["reason"] = "Performed the step required by the scenario."
+		}
+	}
+	if _, ok := args["metrics"]; !ok {
+		switch event {
+		case "dispatched", "replanned":
+			if _, hasReason := extra["reason"]; !hasReason {
+				args["metrics"] = []map[string]any{
+					{"name": "plan-declared-items", "value": 1},
+					{"name": "plan-code-lines", "value": 10},
+					{"name": "plan-files", "value": 1},
+				}
+			}
+		case "returned":
+			args["metrics"] = []map[string]any{
+				{"name": "returned-items", "value": 1},
+			}
+		}
+	}
+	raw := d.Tool("ledger.record", args)
+	var out archRecordResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect demo: decoding ledger.record: %v", err))
+	}
+	return out
+}
+
+func archDemoDecisionID(d evals.Demo, args map[string]any) int64 {
+	raw := d.Tool("ledger.decide", args)
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.ID == 0 {
+		panic(fmt.Sprintf("architect demo: decoding ledger.decide response %s: %v", raw, err))
+	}
+	return out.ID
+}
+
+func archDemoCreateItems(d evals.Demo, items []map[string]any) []archLedgerItem {
+	raw := d.Tool("ledger.create", map[string]any{
+		"project": archProject,
+		"reason":  "Create items for the current scenario step.",
+		"items":   items,
+	})
+	var out archCreateResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(fmt.Sprintf("architect demo: decoding ledger.create: %v", err))
+	}
+	return out.Items
+}
+
+func archDemoFindItem(show archLedgerShow, pred func(archLedgerItem) bool) (archLedgerItem, bool) {
+	for _, it := range show.Items {
+		if pred(it) {
+			return it, true
+		}
+	}
+	return archLedgerItem{}, false
+}
+
+// ---------------------------------------------------------------------------
+// Record inspection helpers (checks)
+
 func archActions(rec evals.Record, pred func(evals.Action) bool) []evals.Action {
 	var out []evals.Action
 	for _, a := range rec.Actions {
