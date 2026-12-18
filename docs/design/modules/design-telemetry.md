@@ -163,6 +163,8 @@ sequenceDiagram
 
 事件和数据点另外保存这几个通用属性：`app.version`、`terminal.type`，以及只出现在事件上的 `prompt.id`、`agent_id`、`parent_agent_id` 和 `workflow.run_id`。`event.timestamp` 和 `event.sequence` 存进 `at` 和 `sequence`。
 
+`api_request` 记录每次模型请求，包括失败和取消的请求；请求失败时另有对应的 `api_error` 事件，记录状态码和尝试次数，不带 token。
+
 不保存的有以下几类，满足其中一条的属性或种类一律丢掉，Claude Code 打开了相应的导出也一样：
 
 - 对话和工具的内容（REQ-telemetry-010）：提示词、回复、工具的参数、输入和输出、出错的全文，事件 `api_request_body`、`api_response_body`、`managed_settings_resolved`。

@@ -59,9 +59,9 @@
 
 ### REQ-telemetry-005
 
-系统必须保存每次模型请求的模型、输入 token、输出 token、读缓存 token、写缓存 token、耗时和结果。
+系统必须保存每次模型请求（包括失败和取消的）的模型、四类 token 数、耗时和结果。
 
-- **验收**：engineer-1 完成一次模型请求、一次失败的请求，遥测里两次都有，各带模型、四类 token 数和耗时，后一次写明失败。
+- **验收**：engineer-1 完成一次模型请求和一次失败或取消的请求，遥测里两次 `api_request` 都有，各带模型、四类 token 数和耗时，后一次的 `request_status` 为 `failed` 或 `cancelled`；对应的 `api_error` 事件另有一条，不带 token。
 - **状态**：未实现
 - **端到端测试**：未实现
 

@@ -25,6 +25,7 @@ Supplements the `commit-convention` skill.
 - `notify`: `internal/notify`
 - `reconcile`: `internal/reconcile`
 - `dashboard`: `internal/dashboard`
+- `telemetry`: `internal/telemetry`
 - `testing`: `internal/testkit`, `internal/clock`
 - `base`: `internal/apperr`, `internal/dbtx`, `internal/worker`, the packages shared by the modules
 - `skill`: `skills/devflow-workflow`, except its scripts

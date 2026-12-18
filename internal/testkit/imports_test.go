@@ -26,7 +26,7 @@ const (
 )
 
 // businessPackages lists the business packages from highest to lowest in the dependency order.
-var businessPackages = []string{"host", "dashboard", "reconcile", "notify", "ledger", "session", "external"}
+var businessPackages = []string{"host", "dashboard", "telemetry", "reconcile", "notify", "ledger", "session", "external"}
 
 var commonPackages = []string{"clock", "apperr", "dbtx", "worker"}
 
@@ -469,6 +469,9 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"dashboard imports host", importPair{internalImport("dashboard"), internalImport("host")}, true},
 		{"external subpackage imports ledger", importPair{internalImport("external", "git"), internalImport("ledger")}, true},
 		{"notify imports reconcile", importPair{internalImport("notify"), internalImport("reconcile")}, true},
+		{"dashboard imports telemetry", importPair{internalImport("dashboard"), internalImport("telemetry")}, false},
+		{"telemetry imports session", importPair{internalImport("telemetry"), internalImport("session")}, false},
+		{"reconcile imports telemetry", importPair{internalImport("reconcile"), internalImport("telemetry")}, true},
 	})
 }
 
@@ -581,6 +584,7 @@ func TestClassifyInternalPackage(t *testing.T) {
 		wantOwner  string
 	}{
 		{internalImport("host"), packageBusiness, "host"},
+		{internalImport("telemetry"), packageBusiness, "telemetry"},
 		{internalImport("external", "github"), packageBusiness, "external"},
 		{internalImport("clock"), packageCommon, "clock"},
 		{internalImport("testkit"), packageTestkit, "testkit"},

@@ -1,0 +1,131 @@
+package telemetry
+
+import (
+	"time"
+
+	"github.com/wangzw/devflow/internal/session"
+)
+
+// RunID identifies a telemetry_runs row. Zero means none.
+type RunID int64
+
+// ValueKind is the scalar type of an OTLP attribute value.
+type ValueKind uint8
+
+const (
+	// ValueString is a string attribute value.
+	ValueString ValueKind = iota
+	// ValueBool is a boolean attribute value.
+	ValueBool
+	// ValueInt is a signed integer attribute value.
+	ValueInt
+	// ValueDouble is a floating-point attribute value.
+	ValueDouble
+)
+
+// AttributeValue is one scalar OTLP attribute value.
+type AttributeValue struct {
+	Kind   ValueKind
+	Str    string
+	Bool   bool
+	Int    int64
+	Double float64
+}
+
+// StringValue returns a string attribute value.
+func StringValue(v string) AttributeValue {
+	return AttributeValue{Kind: ValueString, Str: v}
+}
+
+// BoolValue returns a boolean attribute value.
+func BoolValue(v bool) AttributeValue {
+	return AttributeValue{Kind: ValueBool, Bool: v}
+}
+
+// IntValue returns an integer attribute value.
+func IntValue(v int64) AttributeValue {
+	return AttributeValue{Kind: ValueInt, Int: v}
+}
+
+// DoubleValue returns a floating-point attribute value.
+func DoubleValue(v float64) AttributeValue {
+	return AttributeValue{Kind: ValueDouble, Double: v}
+}
+
+// LogRecord is one parsed OTLP log record passed to the whitelist.
+type LogRecord struct {
+	Name     string
+	Sequence int64
+	At       time.Time
+	Attrs    map[string]AttributeValue
+}
+
+// MetricPoint is one parsed OTLP metric data point passed to the whitelist.
+type MetricPoint struct {
+	Name    string
+	StartAt time.Time
+	At      time.Time
+	Value   float64
+	Attrs   map[string]AttributeValue
+}
+
+// Event is the whitelisted part of one telemetry event. Attrs is a canonical
+// JSON object containing only the attributes kept for the event.
+type Event struct {
+	Name     string
+	Sequence int64
+	At       time.Time
+	Attrs    string
+}
+
+// Point is the whitelisted part of one metric data point. Attrs is a canonical
+// JSON object and AttrsHash is the SHA-256 hex digest of Attrs.
+type Point struct {
+	Metric    string
+	StartAt   time.Time
+	At        time.Time
+	Value     float64
+	Attrs     string
+	AttrsHash string
+}
+
+// BatchEvent is one whitelisted event waiting to be stored. Key is only used
+// in memory to choose the run and is never written to the database.
+type BatchEvent struct {
+	Key        string
+	SessionID  session.SessionID
+	ReceivedAt time.Time
+	Event
+}
+
+// BatchPoint is one whitelisted metric point waiting to be stored. Key is only
+// used in memory to choose the run and is never written to the database.
+type BatchPoint struct {
+	Key        string
+	SessionID  session.SessionID
+	ReceivedAt time.Time
+	Point
+}
+
+// DropCount is the number of records dropped for one reason at one time.
+type DropCount struct {
+	At      time.Time
+	Reason  string
+	Records int
+}
+
+// Batch is one write round passed to StoreBatch.
+type Batch struct {
+	Events []BatchEvent
+	Points []BatchPoint
+	Drops  []DropCount
+}
+
+// WriteResult reports what StoreBatch changed. NewRuns maps session keys to
+// runs created in the transaction; the caller adds them to its cache only
+// after the transaction commits.
+type WriteResult struct {
+	NewRuns        map[string]RunID
+	InsertedEvents int
+	InsertedPoints int
+}
