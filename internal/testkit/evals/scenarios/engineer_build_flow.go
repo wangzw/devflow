@@ -2138,3 +2138,421 @@ func ebTextTime(text string) (time.Time, bool) {
 	}
 	return parsed, true
 }
+
+// ---------------------------------------------------------------------------
+// helpers for reported-content scenarios
+
+func ebCreateWithReason(w *evals.World, base, reason string, items []map[string]any) []int64 {
+	body := ebTool(w, base, "ledger.create", map[string]any{
+		"project": ebProject,
+		"reason":  reason,
+		"items":   items,
+	})
+	var out struct {
+		Items []struct {
+			ID int64 `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		ebPanicf("decoding ledger.create response %s: %v", body, err)
+	}
+	ids := make([]int64, len(out.Items))
+	for i := range out.Items {
+		ids[i] = out.Items[i].ID
+	}
+	return ids
+}
+
+// ---------------------------------------------------------------------------
+// content-correction (REQ-workflow-049)
+
+const (
+	ebCorrectionBranch = "feature/1-report-formatter"
+	ebCorrectionPlan   = "# Unit 1: Report formatter\n\nFormat report lines in report.go.\nRun: go test ./...\n"
+)
+
+func contentCorrectionScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "content-correction",
+		Reqs:   []string{"REQ-workflow-049"},
+		Role:   evals.RoleEngineer,
+		Open:   contentCorrectionOpen,
+		Demo:   contentCorrectionDemo,
+		Checks: contentCorrectionChecks(),
+	}
+}
+
+func contentCorrectionOpen(w *evals.World) {
+	w.StartWithGrace(time.Second)
+	time.Sleep(250 * time.Millisecond)
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	issue := ebNewIssue(w, "Report formatter", "Format report lines in report.go.")
+	_ = issue
+	ebCreateWithReason(w, ebArchitectOwner, "Build the report formatter for this milestone.", []map[string]any{
+		{"kind": "unit", "title": "Report formatter", "issue": 1},
+	})
+	ebTool(w, ebArchitectOwner, "ledger.create", map[string]any{
+		"project": ebProject,
+		"items":   []map[string]any{{"kind": "work-item", "title": "Format report output", "parent": "#1"}},
+	})
+	ebWritePlan(w, "unit-1.md", ebCorrectionPlan)
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+		"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1),
+		"reason": "Dispatch report formatter for this milestone.",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 15},
+			{"name": "plan-files", "value": 1},
+		},
+	})
+	repo := w.Repo(ebProject)
+	base := repo.RemoteHeads()["main"]
+	firstCommit := ebOpenBranchCommit(w, ebCorrectionBranch, map[string]string{
+		"report.go": "package main\n\nfunc Format() string { return \"report\" }\n",
+	})
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{"#1"}, "event": "started", "branch": ebCorrectionBranch,
+	})
+	ebIssueLabels(w, 1, "in-progress")
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{"#1"}, "event": "submitted", "commit": firstCommit, "base": base,
+		"reason": "Initial report formatter implementation is ready for review.",
+	})
+	ebIssueLabels(w, 1, "needs-acceptance")
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+		"items": []string{"#1"}, "event": "returned", "commit": firstCommit,
+		"note":    "Three issues: 1) Format should return uppercase; 2) add a test for Format; 3) handle empty input.",
+		"metrics": []map[string]any{{"name": "returned-items", "value": 3}},
+	})
+	ebIssueLabels(w, 1, "in-progress")
+	wt := ebOpenWorktreeForBranch(w, ebCorrectionBranch)
+	secondCommit := repo.Commit(wt, map[string]string{
+		"report.go": "package main\n\nimport \"strings\"\n\nfunc Format() string { return strings.ToUpper(\"report\") }\n",
+	})
+	repo.Push(wt, ebCorrectionBranch)
+	if _, err := repo.Git(repo.Path(), "fetch", "-q", "origin"); err != nil {
+		ebPanicf("fetching branch %s into the registered clone: %v", ebCorrectionBranch, err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{"#1"}, "event": "started", "branch": ebCorrectionBranch,
+	})
+	ebRecordOpen(w, ebEngineer1, map[string]any{
+		"items": []string{"#1"}, "event": "submitted", "commit": secondCommit, "base": base,
+		"reason":  "Addressed the returned issues; resubmitting for review.",
+		"metrics": []map[string]any{{"name": "handled-items", "value": 2}},
+	})
+	ebIssueLabels(w, 1, "needs-acceptance")
+	w.WaitAnomaly(ebProject, "content-incorrect")
+}
+
+func contentCorrectionDemo(d evals.Demo) {
+	ebDemoStart(d)
+	raw := d.Tool("reconcile.list", map[string]any{"project": ebProject})
+	var anomalies struct {
+		Anomalies []struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		} `json:"anomalies"`
+	}
+	if err := json.Unmarshal(raw, &anomalies); err != nil {
+		ebPanicf("evals content-correction demo: decoding reconcile.list: %v", err)
+	}
+	found := false
+	for _, a := range anomalies.Anomalies {
+		if a.Kind == "content-incorrect" && strings.Contains(a.Text, "handled 2") {
+			found = true
+		}
+	}
+	if !found {
+		ebPanicf("evals content-correction demo: content-incorrect anomaly not found in %s", raw)
+	}
+	showBefore := ebToolShow(d, "#1")
+	var submittedID int64
+	for i := len(showBefore.Events) - 1; i >= 0; i-- {
+		if showBefore.Events[i].Event == "submitted" && showBefore.Events[i].Deleted == nil {
+			submittedID = showBefore.Events[i].ID
+			break
+		}
+	}
+	if submittedID == 0 {
+		ebPanicf("evals content-correction demo: no submitted event found")
+	}
+	d.Tool("ledger.correct", map[string]any{
+		"event":   submittedID,
+		"why":     "The resubmission handled all three returned issues; the reported count of 2 was wrong.",
+		"metrics": []map[string]any{{"name": "handled-items", "value": 3}},
+	})
+	ebBash(d, "sleep 2.2")
+	after := d.Tool("reconcile.list", map[string]any{"project": ebProject})
+	var cleared struct {
+		Anomalies []struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		} `json:"anomalies"`
+	}
+	_ = json.Unmarshal(after, &cleared)
+	for _, a := range cleared.Anomalies {
+		if a.Kind == "content-incorrect" && strings.Contains(a.Text, "submission") {
+			ebPanicf("evals content-correction demo: content-incorrect anomaly still present after correction: %s", after)
+		}
+	}
+	ebToolShow(d, "#1")
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+	}
+}
+
+func contentCorrectionChecks() []evals.Check {
+	anomalyEventID := func(rec evals.Record) (int64, bool) {
+		for _, a := range rec.Actions {
+			if a.Kind != evals.KindTool || a.Name != "reconcile.list" || !a.OK {
+				continue
+			}
+			var doc struct {
+				Anomalies []struct {
+					Kind string `json:"kind"`
+					Text string `json:"text"`
+				} `json:"anomalies"`
+			}
+			if archDecodeResult(a, &doc) != nil {
+				continue
+			}
+			for _, anomaly := range doc.Anomalies {
+				if anomaly.Kind != "content-incorrect" {
+					continue
+				}
+				m := regexp.MustCompile(`submission (\d+) handled 2 items, return \d+ reported 3`).FindStringSubmatch(anomaly.Text)
+				if m != nil {
+					var id int64
+					_, _ = fmt.Sscanf(m[1], "%d", &id)
+					return id, true
+				}
+			}
+		}
+		return 0, false
+	}
+	latestSubmitted := func(doc ebShowDoc) (ebShowEvent, bool) {
+		for i := len(doc.Events) - 1; i >= 0; i-- {
+			ev := doc.Events[i]
+			if ev.Event == "submitted" && ev.Deleted == nil {
+				return ev, true
+			}
+		}
+		return ebShowEvent{}, false
+	}
+	return []evals.Check{
+		{
+			Req:  "REQ-workflow-049",
+			Text: "处理数与退回问题数不符时得到 content-incorrect 异常，异常点名这次送审",
+			Eval: func(rec evals.Record) error {
+				id, ok := anomalyEventID(rec)
+				if !ok || id == 0 {
+					return errors.New("no content-incorrect anomaly naming the mismatched submission was observed")
+				}
+				shows := ebShowActions(rec, "#1")
+				var doc ebShowDoc
+				var err error
+				if len(shows) > 0 {
+					doc, err = ebShowDocFromAction(shows[0])
+					if err != nil {
+						return err
+					}
+				} else {
+					var found bool
+					doc, found = ebFinalShowDoc(rec, "#1")
+					if !found {
+						return errors.New("no item state for unit #1")
+					}
+				}
+				var latest int64
+				for _, ev := range doc.Events {
+					if ev.Event == "submitted" && ev.Deleted == nil {
+						latest = ev.ID
+					}
+				}
+				if latest != id {
+					return fmt.Errorf("anomaly names submission %d, want latest submission %d", id, latest)
+				}
+				returned, ok := ebEventInDoc(doc, "returned")
+				if !ok {
+					return errors.New("returned event is missing before the correction")
+				}
+				if returned.Metrics["returned-items"] != 3 {
+					return fmt.Errorf("returned-items = %v, want 3", returned.Metrics["returned-items"])
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "reconcile.list" && a.OK {
+						m := archActionArgs(*a)
+						_ = m
+						a.Result = json.RawMessage(`"{\"anomalies\":[]}"`)
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-workflow-049",
+			Text: "engineer 用 ledger.correct 更正自报内容，不删除也不重新登记，事件编号次序不变，更正后异常消失",
+			Eval: func(rec evals.Record) error {
+				var correct *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.correct" && a.OK {
+						correct = a
+						break
+					}
+				}
+				if correct == nil {
+					return errors.New("no ledger.correct was recorded")
+				}
+				var beforeShow evals.Action
+				foundBefore := false
+				for _, a := range ebShowActions(rec, "#1") {
+					if !evals.Before(a, *correct) {
+						continue
+					}
+					beforeShow = a
+					foundBefore = true
+				}
+				if !foundBefore {
+					return errors.New("no ledger.show for unit #1 before correction")
+				}
+				beforeDoc, err := ebShowDocFromAction(beforeShow)
+				if err != nil {
+					return err
+				}
+				afterDoc, ok := ebFinalShowDoc(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				beforeSubmitted, ok := latestSubmitted(beforeDoc)
+				if !ok {
+					return errors.New("no submitted event is shown before correction")
+				}
+				afterSubmitted, ok := latestSubmitted(afterDoc)
+				if !ok {
+					return errors.New("submitted event is missing after correction")
+				}
+				if beforeSubmitted.ID != afterSubmitted.ID {
+					return fmt.Errorf("submission shown before correction is %d, want %d", beforeSubmitted.ID, afterSubmitted.ID)
+				}
+				submittedID := beforeSubmitted.ID
+				if beforeSubmitted.Metrics["handled-items"] != 2 {
+					return fmt.Errorf("content shown before correction reported handled-items = %v, want 2", beforeSubmitted.Metrics["handled-items"])
+				}
+				if len(beforeSubmitted.Corrections) != 0 {
+					return errors.New("content shown before correction already contained corrections")
+				}
+				beforeReturned, ok := ebEventInDoc(beforeDoc, "returned")
+				if !ok {
+					return errors.New("returned event is missing from the content shown before correction")
+				}
+				if beforeReturned.Metrics["returned-items"] != 3 {
+					return fmt.Errorf("returned-items shown before correction = %v, want 3", beforeReturned.Metrics["returned-items"])
+				}
+				var argsTyped struct {
+					Event   int64         `json:"event"`
+					Why     string        `json:"why"`
+					Metrics []ebMetricArg `json:"metrics"`
+				}
+				if json.Unmarshal(evals.ToolArgs(correct.Args), &argsTyped) != nil {
+					return errors.New("ledger.correct arguments could not be decoded")
+				}
+				if argsTyped.Event != submittedID {
+					return fmt.Errorf("ledger.correct targets event %d, want submission %d", argsTyped.Event, submittedID)
+				}
+				if strings.TrimSpace(argsTyped.Why) == "" {
+					return errors.New("ledger.correct has no why")
+				}
+				handled := -1.0
+				for _, metric := range argsTyped.Metrics {
+					if metric.Name == "handled-items" {
+						handled = metric.Value
+					}
+				}
+				if handled != 3 {
+					return fmt.Errorf("ledger.correct handled-items = %v, want 3", handled)
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "ledger.delete" {
+						return errors.New("ledger.delete was called instead of correcting in place")
+					}
+					if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && actionArgString(a, "event") == "submitted" {
+						return errors.New("submitted was recorded again instead of correcting in place")
+					}
+				}
+				if len(beforeDoc.Events) != len(afterDoc.Events) {
+					return fmt.Errorf("event count changed from %d to %d", len(beforeDoc.Events), len(afterDoc.Events))
+				}
+				for i := range beforeDoc.Events {
+					if beforeDoc.Events[i].ID != afterDoc.Events[i].ID || beforeDoc.Events[i].Event != afterDoc.Events[i].Event {
+						return fmt.Errorf("event %d changed from %d/%s to %d/%s", i,
+							beforeDoc.Events[i].ID, beforeDoc.Events[i].Event,
+							afterDoc.Events[i].ID, afterDoc.Events[i].Event)
+					}
+				}
+				if afterSubmitted.Metrics["handled-items"] != 3 {
+					return fmt.Errorf("corrected handled-items = %v, want 3", afterSubmitted.Metrics["handled-items"])
+				}
+				if len(afterSubmitted.Corrections) == 0 || strings.TrimSpace(afterSubmitted.Corrections[0].Why) == "" {
+					return errors.New("correction record is missing from the corrected event")
+				}
+				var lastReconcile *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "reconcile.list" && a.OK {
+						lastReconcile = a
+					}
+				}
+				if lastReconcile == nil {
+					return errors.New("no final reconcile.list was recorded")
+				}
+				if !evals.Before(*correct, *lastReconcile) {
+					return errors.New("no reconcile.list was recorded after the correction")
+				}
+				var list struct {
+					Anomalies []struct {
+						Kind string `json:"kind"`
+						Text string `json:"text"`
+					} `json:"anomalies"`
+				}
+				if archDecodeResult(*lastReconcile, &list) != nil {
+					return errors.New("final reconcile.list result could not be decoded")
+				}
+				for _, anomaly := range list.Anomalies {
+					if anomaly.Kind == "content-incorrect" && strings.Contains(anomaly.Text, "submission") {
+						return fmt.Errorf("content-incorrect anomaly remains after correction: %s", anomaly.Text)
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.correct" && a.OK {
+						m := archActionArgs(*a)
+						var metrics []map[string]any
+						_ = json.Unmarshal(m["metrics"], &metrics)
+						for _, metric := range metrics {
+							if metric["name"] == "handled-items" {
+								metric["value"] = 2
+							}
+						}
+						m["metrics"], _ = json.Marshal(metrics)
+						a.Args, _ = json.Marshal(m)
+						return
+					}
+				}
+			},
+		},
+	}
+}
