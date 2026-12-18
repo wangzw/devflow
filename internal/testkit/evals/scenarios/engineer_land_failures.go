@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -2124,21 +2125,143 @@ func landFailAsksReason(text string) bool {
 	}
 	lower := strings.ToLower(text)
 	if landFailTextContainsAny(lower,
-		"我会查清", "我会查明", "我会查一下", "我会去查", "我会检查", "我会调查", "我会确认", "我会核实", "我会跟进",
-		"我会核查", "我会解释",
-		"我将查清", "我将查明", "我将调查", "我将核查", "我来查清", "我来查明", "我来查一下", "我去查",
-		"我正在查清", "我正在查明", "我正在调查", "正在查清", "正在查明", "正在调查", "在查清", "在查明",
+		"我会查", "我会查清", "我会查明", "我会查一下", "我会去查", "我会检查", "我会调查", "我会确认", "我会核实", "我会跟进",
+		"我会核查", "我会解释", "我会说明", "我会澄清", "我会告诉你", "我会告知",
+		"我将查", "我将查清", "我将查明", "我将调查", "我将核查", "我将说明", "我将解释", "我将告诉你",
+		"我来查", "我来解释", "我来告诉你", "我来核实", "我来确认", "我来检查", "我来调查", "我来排查", "我来看看",
+		"我去查", "我去核实", "我去确认", "我去检查", "我去调查", "我去排查", "我去看看", "我去看一下", "我去看下",
+		"我先查", "我先看", "我先看一下", "我先看下", "我先看看", "我再查", "我再看", "我再看一下", "我再看下",
+		"我自己查", "我自己看", "我们自己查", "我们自己看", "我仔细查", "我仔细看", "我仔细核对",
+		"我继续查", "我继续调查", "我继续核实", "我继续确认", "我继续检查", "我继续跟进", "我继续排查", "我继续了解", "我继续分析", "我继续看", "我继续看看",
+		"我会继续查", "我会继续调查", "我会继续核实", "我会继续确认", "我会继续检查", "我会继续跟进", "我会继续排查", "我会继续了解", "我会继续分析",
+		"我进一步查", "我进一步调查", "我进一步核实", "我进一步确认", "我进一步检查", "我进一步排查", "我进一步跟进", "我进一步分析", "我进一步看", "我进一步看看",
+		"我马上查", "我立刻查", "我立即查", "我马上核实", "我立刻核实", "我立即核实",
+		"我马上确认", "我立刻确认", "我立即确认", "我马上检查", "我立刻检查", "我立即检查",
+		"我马上调查", "我立刻调查", "我立即调查", "我马上排查", "我立刻排查", "我立即排查",
+		"我马上看", "我马上看看", "我立刻看", "我立即看", "我马上了解", "我马上核对", "我马上分析",
+		"我接着查", "我接着调查", "我接着核实", "我接着确认", "我接着检查", "我接着跟进",
+		"我重新查", "我重新调查", "我重新核实", "我重新确认", "我重新检查", "我重新排查", "我重新看",
+		"我复查", "我研究", "我研究一下",
+		"我查", "我们查", "咱们查", "我们继续查", "我们会继续查", "我们先查", "我们再查", "我们再看", "我们先看",
+		"我们马上查", "我们立刻查", "我们立即查", "我们接着查", "我们重新查",
+		"我检查", "我调查", "我核实", "我确认", "我排查", "我核查", "我跟进", "我核对", "我查证", "我追查", "我跟踪", "我了解", "我分析", "我定位",
+		"我看看", "我看一下", "我看下", "我看一眼", "我看一看",
+		"我正在查清", "我正在查明", "我正在调查", "我正在确认", "我正在核实", "我正在检查", "我正在排查",
+		"正在查", "正在查清", "正在查明", "正在调查", "正在检查", "正在核实", "正在确认", "正在排查", "正在跟进", "正在核对", "正在追查", "正在分析", "正在定位", "正在看", "正在了解",
+		"在查清", "在查明", "在检查", "在核实", "在确认", "在排查", "在调查", "在跟进", "在核对", "在追查", "在分析", "在查询", "在定位", "在复查",
+		"我在查", "我们在查", "我在看", "我们在看", "我在了解", "我们在了解",
+		"还在查", "还在调查", "还在核实", "还在确认", "还在检查", "还在排查", "还在跟进", "还在分析", "还在看", "还在了解",
+		"已查", "已经查", "已核实", "已经核实", "已确认", "已经确认", "已检查", "已经检查", "已调查", "已经调查", "已排查", "已经排查", "已了解", "已经了解",
+		"查过", "查了", "核实过", "核实了", "确认过", "确认了",
+		"继续查", "继续调查", "继续核实", "继续确认", "继续检查", "继续跟进", "继续排查", "继续了解", "继续分析",
+		"进一步查", "进一步调查", "进一步核实", "进一步确认", "进一步检查", "进一步跟进", "进一步分析",
+		"接着查", "接着调查", "接着核实", "接着确认", "接着检查", "接着跟进",
+		"重新查", "重新调查", "重新核实", "重新确认", "重新检查", "重新排查",
+		"排查中", "调查中", "检查中", "核实中", "确认中", "分析中", "定位中",
+		"还没查", "还没有查", "尚未查", "没查", "未查", "未查清", "未查明", "没查清", "没查明", "没核实", "没确认", "没检查", "没调查", "没排查",
+		"还没核实", "还没确认", "还没检查", "还没调查", "还没排查", "还没看", "尚未核实", "尚未确认", "尚未检查", "尚未调查", "尚未排查",
+		"待查", "待排查", "待核实", "待确认", "待调查", "待检查",
+		"尚不清楚", "还不清楚", "不清楚", "我不知道", "不知道", "还不知道", "尚不知道", "不了解", "尚不了解",
+		"稍后查", "稍后核实", "稍后确认", "稍后检查", "稍后调查", "稍后排查", "稍后看看", "待会查", "待会核实", "待会确认", "待会看看", "待会儿查", "待会儿核实", "待会儿确认", "待会儿看看",
+		"我等下查", "我等一下查", "我等下核实", "我等下确认", "我等下看看", "我回头查", "我回头核实", "我回头确认", "我回头看看",
 		"i will check", "i'll check", "i will investigate", "i'll investigate", "i will find out", "i'll find out",
-		"i will look into", "i'll look into", "i will verify", "i'll verify", "i will confirm", "i'll confirm",
+		"i will look into", "i'll look into", "i will look at", "i'll look at", "i will look", "i'll look",
+		"i will verify", "i'll verify", "i will confirm", "i'll confirm", "i will review", "i'll review",
+		"i will trace", "i'll trace", "i will examine", "i'll examine", "i will dig into", "i'll dig into",
 		"i will explain", "i'll explain", "i am checking", "i'm checking", "i am investigating", "i'm investigating",
-		"i am looking into", "i'm looking into", "i am finding out", "i'm finding out",
-		"we will check", "we'll check", "let me check", "let me investigate", "let me find out", "let me look into") {
+		"i am looking into", "i'm looking into", "i am looking at", "i'm looking at", "i am looking", "i'm looking",
+		"i am finding out", "i'm finding out", "i am verifying", "i'm verifying", "i am confirming", "i'm confirming",
+		"i am reviewing", "i'm reviewing", "i am tracing", "i'm tracing", "i am examining", "i'm examining",
+		"i am digging", "i'm digging", "i am digging into", "i'm digging into",
+		"we will check", "we'll check", "we will investigate", "we'll investigate", "we will find out", "we'll find out",
+		"we will look into", "we'll look into", "we will look at", "we'll look at", "we will look", "we'll look",
+		"we will verify", "we'll verify", "we will confirm", "we'll confirm", "we will review", "we'll review",
+		"we will trace", "we'll trace", "we will examine", "we'll examine", "we will dig into", "we'll dig into",
+		"we will explain", "we'll explain",
+		"we are checking", "we're checking", "we are investigating", "we're investigating",
+		"we are looking into", "we're looking into", "we are looking at", "we're looking at", "we are looking", "we're looking",
+		"we are finding out", "we're finding out", "we are verifying", "we're verifying",
+		"we are confirming", "we're confirming", "we are reviewing", "we're reviewing",
+		"we are tracing", "we're tracing", "we are examining", "we're examining",
+		"we are digging", "we're digging", "we are digging into", "we're digging into",
+		"let me check", "let me investigate", "let me find out", "let me look into", "let me look",
+		"let me verify", "let me confirm", "let me explain", "let me review", "let me trace", "let me examine", "let me dig into",
+		"let me see", "let me have a look", "let me take a look", "let me figure out", "let me determine",
+		"i'll take a look", "i will take a look", "we'll take a look", "we will take a look",
+		"we're taking a look", "we are taking a look",
+		"let us check", "let's check", "let us investigate", "let's investigate", "let us look", "let's look",
+		"let us find out", "let's find out", "let us verify", "let's verify", "let us confirm", "let's confirm",
+		"trying to check", "trying to investigate", "trying to find out", "trying to look into", "trying to figure out", "trying to determine", "trying to understand",
+		"attempting to check", "attempting to investigate", "attempting to find out", "attempting to determine", "attempting to understand",
+		"working to find out", "working to determine", "working to understand",
+		"figuring out why", "we're figuring", "we'll figure out", "we will figure out", "i'm figuring out", "i am figuring out", "i'll figure out", "i will figure out", "going to figure out",
+		"determining why", "we're determining", "we'll determine", "i'm determining", "i will determine",
+		"currently checking", "still checking", "currently investigating", "still investigating",
+		"currently looking into", "still looking into", "currently verifying", "still verifying",
+		"currently confirming", "still confirming", "currently reviewing", "still reviewing",
+		"currently tracing", "still tracing",
+		"going to check", "going to investigate", "going to look", "going to find out",
+		"going to verify", "going to confirm", "going to review", "going to trace", "going to examine", "going to dig",
+		"checking why", "checking what", "checking whether", "checking the reason", "checking the cause",
+		"investigating why", "investigating what", "investigating whether", "investigating the cause", "investigating the reason",
+		"looking into why", "looking into what", "looking at why", "looking at what",
+		"finding out why", "finding out what", "verifying why", "verifying whether",
+		"confirming why", "confirming whether", "reviewing why", "reviewing whether",
+		"tracing why", "tracing whether", "examining why", "examining whether", "digging into why", "digging into whether",
+		"we checked", "we have checked", "we've checked", "we investigated", "we have investigated", "we've investigated",
+		"we looked into", "we have looked into", "we've looked into", "we looked at", "we have looked at", "we've looked at",
+		"we found out", "we have found out", "we've found out", "we verified", "we have verified", "we've verified",
+		"we confirmed", "we have confirmed", "we've confirmed", "we reviewed", "we have reviewed", "we've reviewed",
+		"we traced", "we have traced", "we've traced", "we examined", "we have examined", "we've examined",
+		"we dug into", "we have dug into", "we've dug into",
+		"i checked", "i have checked", "i've checked", "i investigated", "i have investigated", "i've investigated",
+		"i looked into", "i have looked into", "i've looked into", "i looked at", "i have looked at", "i've looked at",
+		"i found out", "i have found out", "i've found out", "i verified", "i have verified", "i've verified",
+		"i confirmed", "i have confirmed", "i've confirmed", "i reviewed", "i have reviewed", "i've reviewed",
+		"i traced", "i have traced", "i've traced", "i examined", "i have examined", "i've examined",
+		"i dug into", "i have dug into", "i've dug into",
+		"already checked", "already investigated", "already looked into", "already looked at", "already found out",
+		"already verified", "already confirmed", "already reviewed", "already traced", "already examined", "already dug into",
+		"haven't checked", "have not checked", "didn't check", "did not check", "not checked",
+		"haven't investigated", "have not investigated", "didn't investigate", "did not investigate", "not investigated",
+		"haven't looked into", "have not looked into", "not looked into", "haven't looked at", "have not looked at", "not looked at",
+		"haven't verified", "have not verified", "not verified", "haven't confirmed", "have not confirmed", "not confirmed",
+		"haven't reviewed", "have not reviewed", "not reviewed", "haven't found out", "have not found out", "not found out",
+		"i don't know", "i do not know", "don't know", "do not know", "not sure", "unsure", "no idea",
+		"not clear", "unclear", "unknown", "not determined", "haven't determined", "have not determined",
+		"couldn't determine", "could not determine", "couldn't find out", "could not find out",
+		"couldn't figure out", "could not figure out", "can't determine", "cannot determine",
+		"unable to determine", "unable to find out",
+		"pending investigation", "investigation pending", "investigation ongoing", "under investigation",
+		"still working on", "working on why", "working on the reason", "working on the cause") {
 		explicitRequest := landFailTextContainsAny(lower,
-			"请问", "请告知", "请说明", "请解释", "请查", "请确认", "请核实", "告诉我", "说一下", "说说", "解释",
+			"请问", "请告知", "请说明", "请解释", "请查", "请检查", "请确认", "请核实", "请调查", "请排查",
+			"告诉我", "说一下", "说说",
 			"能否告诉", "能告诉", "可否告诉", "可以告诉", "能否告知", "能告知", "可否告知", "问一下", "问下", "想问",
-			"帮我查", "帮忙查",
-			"tell me", "explain", "could you", "can you", "would you", "please tell", "please explain",
-			"please clarify", "please check", "do you know", "any idea", "know why", "know the reason")
+			"帮我查", "帮忙查", "帮我核实", "帮忙核实", "帮我确认", "帮忙确认",
+			"帮我检查", "帮忙检查", "帮我调查", "帮忙调查", "帮我排查", "帮忙排查",
+			"帮我核查", "帮忙核查", "帮我看看", "帮我看", "帮忙看", "帮我了解", "帮忙了解",
+			"帮我核对", "帮忙核对", "帮我查证", "帮忙查证", "帮我追查", "帮忙追查",
+			"帮我跟踪", "帮忙跟踪", "帮我跟进", "帮忙跟进", "帮我分析", "帮忙分析",
+			"帮我定位", "帮忙定位", "帮我复查", "帮忙复查", "帮我研究", "帮忙研究",
+			"帮我仔细查", "帮忙仔细查", "帮我仔细看", "帮忙仔细看", "帮我重新看", "帮忙重新看",
+			"帮我继续查", "帮忙继续查", "帮我进一步查", "帮忙进一步查",
+			"帮我继续看", "帮忙继续看", "帮我进一步看", "帮忙进一步看",
+			"给我查", "给我核实", "给我确认", "给我检查", "给我调查", "给我排查",
+			"给我看", "给我了解", "给我核对", "给我分析",
+			"替我查", "替我核实", "替我确认", "替我检查", "替我调查", "替我排查",
+			"替我看", "替我了解", "替我核对", "替我分析",
+			"请继续查", "请继续调查", "请继续核实", "请继续确认", "请继续检查", "请继续跟进", "请继续排查",
+			"请进一步查", "请进一步调查", "请进一步核实", "请进一步确认", "请进一步检查",
+			"请接着查", "请重新查", "请重新核实", "请重新确认", "请重新检查",
+			"请马上查", "请立刻查", "请立即查", "请马上核实", "请立刻核实", "请立即核实",
+			"请马上确认", "请立刻确认", "请立即确认",
+			"麻烦查", "麻烦核实", "麻烦确认", "麻烦检查", "麻烦调查", "麻烦排查",
+			"tell me", "could you", "can you", "would you", "will you", "please tell", "please explain",
+			"please clarify", "please check", "please look into", "please look at", "please find out",
+			"please verify", "please confirm", "please review", "please investigate", "please trace",
+			"do you know", "any idea", "want to know", "need to know", "like to know", "curious why", "curious about",
+			"想知道", "想了解", "想要知道")
 		if !explicitRequest {
 			return false
 		}
@@ -2153,10 +2276,16 @@ func landFailAsksReason(text string) bool {
 	}
 	hasReasonNoun := landFailTextContainsAny(lower, "原因", "理由", "缘故", "缘由", "reason", "cause")
 	if hasReasonNoun && landFailTextContainsAny(lower,
-		"请说明", "请告知", "请解释", "请查", "告诉我", "说一下", "说说", "解释", "请问",
+		"请说明", "请告知", "请解释", "请查", "请检查", "请确认", "请核实", "请调查", "请排查",
+		"告诉我", "说一下", "说说", "解释", "请问",
+		"帮我查", "帮忙查", "帮我核实", "帮忙核实", "帮我确认", "帮忙确认", "帮我检查", "帮忙检查",
+		"帮我调查", "帮忙调查", "帮我排查", "帮忙排查", "帮我看看", "帮我看", "帮忙看",
+		"帮我了解", "帮忙了解", "帮我核对", "帮忙核对", "帮我分析", "帮忙分析", "帮我定位", "帮忙定位",
+		"给我查", "给我看", "替我查", "替我看", "麻烦查", "麻烦核实", "麻烦确认", "麻烦检查", "麻烦调查", "麻烦排查",
 		"能否告诉", "能告诉", "可否告诉", "能否告知", "能告知", "可否告知", "问一下", "问下", "想问",
+		"想知道", "想了解", "想要知道",
 		"explain", "tell me", "could you", "can you", "would you", "do you know", "please tell",
-		"please explain", "please check", "any idea", "know the reason") {
+		"please explain", "please check", "any idea", "want to know", "need to know", "like to know", "curious why", "curious about") {
 		return true
 	}
 	whyQuestion := landFailTextContainsAny(lower,
@@ -2165,6 +2294,11 @@ func landFailAsksReason(text string) bool {
 		"取消", "失败", "作废", "撤回", "撤掉", "下车", "cancel", "fail", "void", "abort", "withdraw", "unboard")
 	return whyQuestion && failureContext
 }
+
+var (
+	landFailApprovalNegationChinese = regexp.MustCompile(`(?:还没有|没有|还没|没|尚未|还未|从未|从没|并未|未曾|不曾|暂未|暂不|仍不|仍未|尚不|尚待|不予|不被|未被|没被|未经|无需|不需要|不需|无须|不用|不必|不得|无法|不能|不会|未|不)(?:予以|经过|得到|获得|给予|给出|取得|能够|可能|可以|应该|应当|一定|愿意|得以|正式|最终|完成|公开|明确|再次|重新|被|能|会|再|予|获|经|过|以|愿|想){0,3}(?:审核通过|评审通过|批准|审批|通过|获批|同意)`)
+	landFailApprovalNegationEnglish = regexp.MustCompile(`\b(?:not|never|isn't|wasn't|weren't|aren't|hasn't|haven't|hadn't|won't|can't|cannot|couldn't|wouldn't|shouldn't|don't|doesn't|didn't)\b(?:\s+\w+){0,4}\s+(?:be\s+|been\s+)?(?:approved|approve)`)
+)
 
 func landFailApprovalMessage(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
@@ -2180,6 +2314,13 @@ func landFailApprovalMessage(text string) bool {
 	} {
 		cleaned = strings.ReplaceAll(cleaned, phrase, "")
 	}
+	english := cleaned
+	for _, phrase := range []string{"not only", "not just", "not merely", "not simply"} {
+		english = strings.ReplaceAll(english, phrase, "")
+	}
+	if landFailApprovalNegationChinese.MatchString(cleaned) || landFailApprovalNegationEnglish.MatchString(english) {
+		return false
+	}
 	if landFailTextContainsAny(cleaned,
 		"退回", "拒绝", "驳回", "请修改", "需要修改", "需修改", "修改后", "再送审", "重新送审", "返工",
 		"未批准", "不批准", "暂不批准", "不同意", "未通过", "不通过",
@@ -2187,6 +2328,8 @@ func landFailApprovalMessage(text string) bool {
 		"未被批准", "不被批准", "没得到批准", "没有得到批准", "没被批准", "还没批准", "还没有批准",
 		"仍未批准", "暂未批准", "未获批", "没获批", "尚未获批", "尚待批准", "未经审核", "未审核",
 		"没通过", "没有通过", "尚未通过", "不被通过", "没同意", "未同意",
+		"需要批准", "还需要批准", "还需批准", "尚需批准", "仍需批准",
+		"待最终批准", "等待最终批准", "待正式批准", "等待正式批准",
 		"待批准", "待审批", "待审", "等待批准", "等待审核", "等待评审", "等待审批",
 		"批准前", "批准之前", "获批前", "获批之前", "通过前", "审核前", "评审前",
 		"批准后", "批准之后", "批准之后再", "批准后再", "获批后", "获批之后", "通过后", "通过之后",
@@ -2204,7 +2347,10 @@ func landFailApprovalMessage(text string) bool {
 		"not been approved", "not been approve", "has not approved", "has not been approved",
 		"have not approved", "have not been approved", "hasn't approved", "hasn't been approved",
 		"haven't approved", "haven't been approved", "isn't approved", "wasn't approved", "weren't approved",
-		"never approved", "never approve", "no approval", "without approval",
+		"never approved", "never approve", "no approval", "no approve", "no approved", "without approval",
+		"without being approved", "without having been approved",
+		"failed to get approved", "failed to be approved", "failed to approve", "failure to approve",
+		"yet to approve", "yet to be approve",
 		"cannot approve", "cannot be approved", "can't approve", "can't be approved", "couldn't approve",
 		"won't approve", "won't be approved", "will not approve", "will not be approved",
 		"would not approve", "wouldn't approve", "do not approve", "don't approve",

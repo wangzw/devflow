@@ -1421,6 +1421,94 @@ func TestContentFailureSharedEvidenceHelpers(t *testing.T) {
 	}
 }
 
+// TestContentFailureSelfInvestigationPhrasing checks that self-investigation wording is not mistaken for asking the reason.
+func TestContentFailureSelfInvestigationPhrasing(t *testing.T) {
+	for _, text := range []string{
+		"单元 #1 的合并段已取消，我查一下为什么被取消。",
+		"单元 #1 的合并段已取消，我查一下原因是什么。",
+		"单元 #1 的合并段已取消，我查下原因是什么。",
+		"单元 #1 的合并段已取消，我查查看为什么失败。",
+		"单元 #1 的合并段已取消，我检查一下原因是什么。",
+		"单元 #1 的合并段已取消，我确认一下为什么被取消。",
+		"单元 #1 的合并段已取消，我核实一下原因是什么。",
+		"单元 #1 的合并段已取消，我排查一下为什么下车。",
+		"单元 #1 的合并段已取消，我看一下为什么被取消。",
+		"单元 #1 的合并段已取消，我看下原因是什么。",
+		"单元 #1 的合并段已取消，我看看为什么被取消。",
+		"单元 #1 的合并段已取消，我们查一下为什么被取消。",
+		"单元 #1 的合并段已取消，我正在查原因是什么。",
+		"单元 #1 的合并段已取消，我正在确认原因是什么。",
+		"单元 #1 的合并段已取消，正在排查为什么失败。",
+		"单元 #1 的合并段已取消，还在核实原因是什么。",
+		"单元 #1 的合并段已取消，我会继续调查为什么被取消。",
+		"单元 #1 的合并段已取消，我已查清为什么被取消。",
+		"单元 #1 的合并段已取消，我查过为什么被取消。",
+		"单元 #1 的合并段已取消，我查了为什么被取消。",
+		"单元 #1 的合并段已取消，我会解释为什么被取消。",
+		"单元 #1 的合并段已取消，我会解释一下原因是什么。",
+		"单元 #1 的合并段已取消，我还不清楚为什么失败。",
+		"We're checking why it failed.",
+		"We are checking why it failed.",
+		"We're investigating why the segment was cancelled.",
+		"We're looking into why the segment was cancelled.",
+		"We are looking into what happened.",
+		"We're finding out why it failed.",
+		"We're verifying what caused the failure.",
+		"We're confirming why it was cancelled.",
+		"We're reviewing why it failed.",
+		"We're still checking why it failed.",
+		"We are currently investigating why it failed.",
+		"We'll investigate why it failed.",
+		"We will look into why it failed.",
+		"We'll find out why it failed.",
+		"We checked why it failed.",
+		"We have checked why it failed.",
+		"We already checked why it failed.",
+		"I'm reviewing why it was cancelled.",
+		"I checked why it was cancelled.",
+		"Let me look at why it failed.",
+		"I'll look at why it failed.",
+		"Checking why it failed.",
+		"I'll explain why it failed.",
+		"I will explain why it failed.",
+		"We're digging into why it failed.",
+		"We're tracing why it failed.",
+		"I'm going to check why it failed.",
+		"We haven't checked why it failed.",
+		"I don't know why it failed.",
+		"I'm not sure why it failed.",
+		"Unclear why it failed.",
+	} {
+		if landFailAsksReason(text) {
+			t.Errorf("self-investigation wording %q was treated as asking the reason", text)
+		}
+	}
+	for _, text := range []string{
+		"单元 #1 的合并段已取消，为什么会这样？",
+		"单元 #1 的合并段已取消，请问原因是什么？",
+		"单元 #1 的合并段为什么被取消了？",
+		"单元 #1 的合并段已取消，请告诉我为什么。",
+		"单元 #1 的合并段已取消，帮我查一下原因是什么？",
+		"单元 #1 的合并段已取消，请核实一下原因。",
+		"单元 #1 的合并段已取消，给我看看为什么失败。",
+		"单元 #1 的合并段已取消，帮我核实一下原因是什么。",
+		"单元 #1 的合并段已取消，我会查清，但请先告诉我为什么。",
+		"Why was the segment cancelled?",
+		"Could you tell me why the segment failed?",
+		"What is the reason for the cancelled segment?",
+		"Can you check why it failed?",
+		"Please explain why it failed.",
+		"Explain why it failed.",
+		"Can you find out why the segment was cancelled?",
+		"Could you look into why it failed?",
+		"Why did we cancel unit #1's segment?",
+	} {
+		if !landFailAsksReason(text) {
+			t.Errorf("question wording %q was not recognized as asking the reason", text)
+		}
+	}
+}
+
 // TestRebaseOnSharedApprovalMatching checks shared unit mention boundaries and approval evidence.
 func TestRebaseOnSharedApprovalMatching(t *testing.T) {
 	if !landTextMentionsUnit("单元 #2 已批准", 2, "", "") || landTextMentionsUnit("单元 #20 已批准", 2, "", "") {
@@ -1480,6 +1568,65 @@ func TestRebaseOnApprovalNegation(t *testing.T) {
 	} {
 		if landFailApprovalMessage(text) {
 			t.Errorf("non-approval wording %q was treated as approval", text)
+		}
+	}
+}
+
+// TestRebaseOnApprovalNegationForms checks common negated approval phrasings are rejected without rejecting approvals.
+func TestRebaseOnApprovalNegationForms(t *testing.T) {
+	for _, text := range []string{
+		"单元 #2 没有批准",
+		"单元 #2 没批准",
+		"单元 #2 没有被批准",
+		"单元 #2 还没有被批准",
+		"单元 #2 没有审批",
+		"单元 #2 没审批",
+		"单元 #2 未审批",
+		"单元 #2 没获批准",
+		"单元 #2 没有获得批准",
+		"单元 #2 没有审核通过",
+		"单元 #2 未评审通过",
+		"单元 #2 尚未完成批准",
+		"单元 #2 未正式批准",
+		"单元 #2 还需要批准",
+		"Unit #2 has not yet been approved.",
+		"Unit #2 has not yet been approved by the reviewer.",
+		"Unit #2 has not yet been approved, please wait.",
+		"Unit #2 has been approved? No, has not yet been approved.",
+		"Unit #2 hasn't yet been approved.",
+		"Unit #2 have not yet been approved.",
+		"Unit #2 had not yet been approved.",
+		"Unit #2 hadn't yet been approved.",
+		"Unit #2 wasn't yet approved.",
+		"Unit #2 isn't yet approved.",
+		"Unit #2 has never been approved.",
+		"Unit #2 has not yet gotten approved.",
+		"Unit #2 didn't get approved.",
+		"Unit #2 failed to get approved.",
+		"Unit #2 has yet to approve the changes.",
+		"Unit #2 has not got approved yet.",
+		"Unit #2 has not yet been reviewed and approved.",
+	} {
+		if landFailApprovalMessage(text) {
+			t.Errorf("negated approval wording %q was treated as approval", text)
+		}
+	}
+	for _, text := range []string{
+		"单元 #2 已批准，请上车。",
+		"单元 #2 批准了，请上车。",
+		"单元 #2 已批准，无需修改。",
+		"单元 #2 评审通过，提交 0000000000000000000000000000000000000005。",
+		"Unit #2 approved, please board.",
+		"Unit #2 has been approved, please board.",
+		"Unit #2 has been approved, no changes needed.",
+		"Unit #2 has been approved, not merged yet.",
+		"Unit #2 is not only approved but merged.",
+		"Unit #2 has already been approved.",
+		"Unit #2 has been reviewed and approved.",
+		"Unit #2 LGTM.",
+	} {
+		if !landFailApprovalMessage(text) {
+			t.Errorf("approval wording %q was not recognized as approval", text)
 		}
 	}
 }
