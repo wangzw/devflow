@@ -3,7 +3,6 @@ package telemetry
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +20,7 @@ const (
 	batchFastRounds      = 3
 	batchGap             = 100 * time.Millisecond
 	stopDrainLimit       = 5 * time.Second
+	stopFinalWriteBudget = 500 * time.Millisecond
 	cleanupStateReadWait = 5 * time.Second
 )
 
@@ -45,10 +45,16 @@ type writer struct {
 	started     bool
 	stopped     bool
 	exited      bool
+	running     bool
+	waitUntil   time.Time
+	waitingGap  bool
 
 	stopOnce     sync.Once
 	stopMu       sync.Mutex
 	stopDeadline time.Time
+	stopTimer    <-chan time.Time
+	stopCtx      context.Context
+	stopCancel   context.CancelFunc
 
 	batchLimit int
 	fastRounds int
@@ -65,6 +71,7 @@ func newWriter(r *receiver, retention time.Duration) *writer {
 	if retention <= 0 {
 		retention = DefaultRetention
 	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	w := &writer{
 		receiver:   r,
 		db:         r.db,
@@ -77,6 +84,8 @@ func newWriter(r *receiver, retention time.Duration) *writer {
 		stopCh:     make(chan struct{}),
 		done:       make(chan struct{}),
 		batchLimit: batchMaxRecords,
+		stopCtx:    stopCtx,
+		stopCancel: stopCancel,
 	}
 	r.attachWriter(w)
 	return w
@@ -96,6 +105,7 @@ func (w *writer) Start(ctx context.Context) {
 	if w.stopped {
 		w.exited = true
 		close(w.done)
+		w.stopCancel()
 		w.stateMu.Unlock()
 		return
 	}
@@ -103,6 +113,7 @@ func (w *writer) Start(ctx context.Context) {
 	w.stateMu.Unlock()
 
 	go w.loop()
+	go w.watchStopDeadline()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -110,6 +121,25 @@ func (w *writer) Start(ctx context.Context) {
 		case <-w.done:
 		}
 	}()
+}
+
+func (w *writer) watchStopDeadline() {
+	select {
+	case <-w.stopCh:
+	case <-w.done:
+		return
+	}
+	w.stopMu.Lock()
+	timer := w.stopTimer
+	w.stopMu.Unlock()
+	if timer == nil {
+		return
+	}
+	select {
+	case <-timer:
+		w.stopCancel()
+	case <-w.done:
+	}
 }
 
 // Stop asks the writer to drain queued telemetry for at most five seconds and
@@ -137,6 +167,7 @@ func (w *writer) requestStop() {
 	w.stopOnce.Do(func() {
 		w.stopMu.Lock()
 		w.stopDeadline = w.clk.Now().Add(stopDrainLimit)
+		w.stopTimer = w.clk.After(stopDrainLimit)
 		w.stopMu.Unlock()
 		w.stateMu.Lock()
 		w.stopped = true
@@ -157,6 +188,50 @@ func (w *writer) deadline() time.Time {
 	return w.stopDeadline
 }
 
+func (w *writer) drainDeadline() time.Time {
+	return w.deadline().Add(-stopFinalWriteBudget)
+}
+
+func (w *writer) setRunning(running bool) {
+	w.stateMu.Lock()
+	w.running = running
+	w.stateMu.Unlock()
+}
+
+func (w *writer) setWaiting(until time.Time, gap bool) {
+	w.stateMu.Lock()
+	w.waitUntil = until
+	w.waitingGap = gap
+	w.stateMu.Unlock()
+}
+
+// Idle reports whether the writer has no work that can run immediately.
+func (w *writer) Idle() bool {
+	w.stateMu.Lock()
+	started, stopped, exited, running := w.started, w.stopped, w.exited, w.running
+	waitUntil, waitingGap := w.waitUntil, w.waitingGap
+	w.stateMu.Unlock()
+	if !started || exited {
+		return true
+	}
+	if running || stopped {
+		return false
+	}
+	if waitUntil.IsZero() || !waitUntil.After(w.clk.Now()) {
+		return false
+	}
+	if waitingGap {
+		return true
+	}
+	select {
+	case <-w.wakeCh:
+		w.wake()
+		return false
+	default:
+		return true
+	}
+}
+
 func (w *writer) wake() {
 	select {
 	case w.wakeCh <- struct{}{}:
@@ -170,13 +245,20 @@ func (w *writer) loop() {
 		w.exited = true
 		w.stateMu.Unlock()
 		close(w.done)
+		w.stopCancel()
 	}()
 	for {
 		if w.stopping() {
 			w.drain()
 			return
 		}
+		w.setRunning(true)
 		wrote := w.runRound(false)
+		w.setRunning(false)
+		if w.stopping() {
+			w.drain()
+			return
+		}
 		if wrote && !w.waitGap() {
 			w.drain()
 			return
@@ -202,7 +284,9 @@ func (w *writer) noteWait(d time.Duration) {
 }
 
 func (w *writer) waitGap() bool {
+	now := w.clk.Now()
 	timer := w.clk.After(batchGap)
+	w.setWaiting(now.Add(batchGap), true)
 	w.noteWait(batchGap)
 	select {
 	case <-w.stopCh:
@@ -213,7 +297,9 @@ func (w *writer) waitGap() bool {
 }
 
 func (w *writer) waitForWork() bool {
+	now := w.clk.Now()
 	timer := w.clk.After(writerInterval)
+	w.setWaiting(now.Add(writerInterval), false)
 	w.noteWait(writerInterval)
 	select {
 	case <-w.stopCh:
@@ -251,7 +337,7 @@ func (w *writer) runRound(drain bool) bool {
 	}
 	records, drops := w.takeWork()
 	if len(records) > 0 || len(drops) > 0 {
-		w.writeWork(records, drops)
+		w.writeWork(context.Background(), records, drops)
 		if !drain {
 			w.cleanupTurn = true
 		}
@@ -289,7 +375,7 @@ func (w *writer) recheckStaging() {
 	if err != nil {
 		w.receiver.state.pruneStagingLocked(now)
 		w.receiver.mu.Unlock()
-		w.logger.Warn("telemetry staging lookup failed", "error", err)
+		w.logger.Warn("telemetry staging lookup failed", "error", redactSessionKeys(err.Error(), keys))
 		return
 	}
 	w.receiver.state.resolveStagedLocked(now, found)
@@ -304,12 +390,12 @@ func (w *writer) takeWork() ([]queuedRecord, []DropCount) {
 	return records, drops
 }
 
-func (w *writer) writeWork(records []queuedRecord, drops []DropCount) {
+func (w *writer) writeWork(ctx context.Context, records []queuedRecord, drops []DropCount) {
 	batch := batchFromRecords(records, drops)
 	cached := w.runCache.snapshot()
 	start := w.clk.Now()
 	var result WriteResult
-	err := dbtx.Write(context.Background(), w.db, func(tx *gorm.DB) error {
+	err := dbtx.Write(ctx, w.db, func(tx *gorm.DB) error {
 		var storeErr error
 		result, storeErr = w.store(tx, batch, cached)
 		return storeErr
@@ -342,12 +428,7 @@ func (w *writer) recordFailure(batch Batch, elapsed time.Duration, err error) {
 	if failed > 0 {
 		summary[dropWriteFailed] += failed
 	}
-	safeErr := err.Error()
-	for _, key := range batchKeys(batch) {
-		if key != "" {
-			safeErr = strings.ReplaceAll(safeErr, key, "[session]")
-		}
-	}
+	safeErr := redactSessionKeys(err.Error(), batchKeys(batch))
 	w.logger.Warn("telemetry batch write failed",
 		"events", len(batch.Events),
 		"points", len(batch.Points),
@@ -484,9 +565,12 @@ func (w *writer) runCleanupStep() bool {
 }
 
 func (w *writer) drain() {
+	w.setRunning(true)
+	defer w.setRunning(false)
+	deadline := w.drainDeadline()
 	for {
 		now := w.clk.Now()
-		if !now.Before(w.deadline()) {
+		if !now.Before(deadline) || w.stopCtx.Err() != nil {
 			break
 		}
 		if !w.hasQueuedRecords() {
@@ -496,11 +580,11 @@ func (w *writer) drain() {
 		if len(records) == 0 && len(drops) == 0 {
 			break
 		}
-		w.writeWork(records, drops)
+		w.writeWork(w.stopCtx, records, drops)
 		if !w.hasQueuedRecords() {
 			break
 		}
-		remaining := w.deadline().Sub(w.clk.Now())
+		remaining := deadline.Sub(w.clk.Now())
 		if remaining <= 0 {
 			break
 		}
@@ -508,9 +592,13 @@ func (w *writer) drain() {
 		if remaining < wait {
 			wait = remaining
 		}
-		<-w.clk.After(wait)
+		timer := w.clk.After(wait)
+		select {
+		case <-w.stopCtx.Done():
+		case <-timer:
+		}
 	}
-	w.finishStopped()
+	w.finishStopped(w.stopCtx)
 }
 
 func (w *writer) hasQueuedRecords() bool {
@@ -519,7 +607,7 @@ func (w *writer) hasQueuedRecords() bool {
 	return len(w.receiver.state.queue) > 0
 }
 
-func (w *writer) finishStopped() {
+func (w *writer) finishStopped(ctx context.Context) {
 	now := w.clk.Now()
 	w.receiver.mu.Lock()
 	remaining := w.receiver.state.dropAllLocked(now)
@@ -531,23 +619,28 @@ func (w *writer) finishStopped() {
 	if len(drops) == 0 {
 		return
 	}
+	summary := dropSummary(drops)
+	if !now.Before(w.deadline()) || ctx.Err() != nil {
+		w.logger.Warn("telemetry stop drop count skipped after deadline", "drops", summary)
+		return
+	}
 	batch := Batch{Drops: drops}
 	cached := w.runCache.snapshot()
 	start := w.clk.Now()
-	err := dbtx.Write(context.Background(), w.db, func(tx *gorm.DB) error {
+	err := dbtx.Write(ctx, w.db, func(tx *gorm.DB) error {
 		_, storeErr := w.store(tx, batch, cached)
 		return storeErr
 	})
 	elapsed := w.clk.Now().Sub(start)
 	if err != nil {
 		w.logger.Warn("telemetry stop drop count write failed",
-			"drops", dropSummary(drops), "duration", elapsed, "error", err)
+			"drops", summary, "duration", elapsed, "error", redactSessionKeys(err.Error(), nil))
 		return
 	}
 	w.logger.Info("telemetry batch written",
 		"events", 0,
 		"points", 0,
-		"drops", dropSummary(drops),
+		"drops", summary,
 		"duration", elapsed,
 	)
 }

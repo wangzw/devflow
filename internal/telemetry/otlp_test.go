@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -162,6 +163,143 @@ func TestParseMetricsRequest(t *testing.T) {
 	}
 	if records[3].hasKey || !records[3].supported || records[3].point.Value != 1 {
 		t.Errorf("resource without key record = %+v, want missing key, supported, value 1", records[3])
+	}
+}
+
+// TestParseMetricsRequestSumExponentialHistogramAndSummary checks Sum number
+// points and unsupported ExponentialHistogram and Summary point counting.
+func TestParseMetricsRequestSumExponentialHistogramAndSummary(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	at := start.Add(time.Minute)
+	sumPoint := numberDataPoint(start, at, 4.5, map[string]*commonv1.AnyValue{"type": anyString("added")})
+	expHistogram := &metricsv1.Metric{
+		Name: "claude_code.token.usage",
+		Data: &metricsv1.Metric_ExponentialHistogram{ExponentialHistogram: &metricsv1.ExponentialHistogram{
+			DataPoints: []*metricsv1.ExponentialHistogramDataPoint{{TimeUnixNano: uint64(at.UnixNano())}},
+		}},
+	}
+	summary := &metricsv1.Metric{
+		Name: "claude_code.cost.usage",
+		Data: &metricsv1.Metric_Summary{Summary: &metricsv1.Summary{
+			DataPoints: []*metricsv1.SummaryDataPoint{{TimeUnixNano: uint64(at.UnixNano())}},
+		}},
+	}
+	sum := &metricsv1.Metric{
+		Name: "claude_code.lines_of_code.count",
+		Data: &metricsv1.Metric_Sum{Sum: &metricsv1.Sum{DataPoints: []*metricsv1.NumberDataPoint{sumPoint}}},
+	}
+	raw := metricsRequestBytes(t, resourceMetrics(resourceWithAttrs(map[string]*commonv1.AnyValue{
+		"devflow.session": anyString("key-sum"),
+	}), sum, expHistogram, summary))
+	records, tooMany, err := parseMetricsRequest(raw)
+	if err != nil {
+		t.Fatalf("parseMetricsRequest: %v", err)
+	}
+	if tooMany != 0 || len(records) != 3 {
+		t.Fatalf("parseMetricsRequest = %d records, tooMany %d; want 3, 0", len(records), tooMany)
+	}
+	if !records[0].supported || records[0].kind != recordPoint || records[0].point.Value != 4.5 ||
+		records[0].point.Name != "claude_code.lines_of_code.count" ||
+		!records[0].point.StartAt.Equal(start) || !records[0].point.At.Equal(at) ||
+		records[0].point.Attrs["type"] != StringValue("added") {
+		t.Errorf("sum record = %+v", records[0])
+	}
+	for i, record := range records[1:] {
+		if record.supported || !record.hasKey || record.key != "key-sum" || record.kind != recordPoint {
+			t.Errorf("non-number metric %d record = %+v, want unsupported point with key", i, record)
+		}
+	}
+}
+
+// TestEventSequenceDoubleOverflow checks double sequence conversion and
+// out-of-range values falling back to zero.
+func TestEventSequenceDoubleOverflow(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		value *commonv1.AnyValue
+		want  int64
+	}{
+		{"fractional double", anyDouble(3.9), 3},
+		{"negative double", anyDouble(-4.7), -4},
+		{"min int64 double", anyDouble(-math.Exp2(63)), math.MinInt64},
+		{"max representing double", anyDouble(math.Exp2(63) - 1024), math.MaxInt64 - 1023},
+		{"max int64 boundary overflow", anyDouble(math.Exp2(63)), 0},
+		{"large positive overflow", anyDouble(math.MaxFloat64), 0},
+		{"large negative overflow", anyDouble(-math.MaxFloat64), 0},
+		{"positive infinity", anyDouble(math.Inf(1)), 0},
+		{"negative infinity", anyDouble(math.Inf(-1)), 0},
+		{"not a number", anyDouble(math.NaN()), 0},
+		{"string overflow", anyString("9223372036854775808"), 0},
+		{"string negative", anyString("-5"), -5},
+		{"int", anyInt(math.MaxInt64), math.MaxInt64},
+		{"bool", anyBool(true), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			record := testLogRecord("user_prompt", 0, at, map[string]*commonv1.AnyValue{
+				"event.sequence": tc.value,
+			})
+			raw := logsRequestBytes(t, resourceLogs(resourceWithAttrs(nil), record))
+			records, _, err := parseLogsRequest(raw)
+			if err != nil {
+				t.Fatalf("parseLogsRequest: %v", err)
+			}
+			if len(records) != 1 {
+				t.Fatalf("records = %d, want 1", len(records))
+			}
+			if got := records[0].event.Sequence; got != tc.want {
+				t.Errorf("event sequence = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestEventTimeFallbacks checks event timestamp parsing and the fallback order
+// through record time, observed time and zero.
+func TestEventTimeFallbacks(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 18, 10, 20, 30, 123, time.UTC)
+	observed := at.Add(time.Second)
+	cases := []struct {
+		name       string
+		attrs      map[string]*commonv1.AnyValue
+		recordTime uint64
+		observed   uint64
+		want       time.Time
+	}{
+		{"timestamp attribute", map[string]*commonv1.AnyValue{"event.timestamp": anyString(at.Format(time.RFC3339Nano))}, 0, 0, at},
+		{"nanos string attribute", map[string]*commonv1.AnyValue{"event.timestamp": anyString("1700000000000000000")}, 0, 0, time.Unix(0, 1700000000000000000).UTC()},
+		{"nanos int attribute", map[string]*commonv1.AnyValue{"event.timestamp": anyInt(1700000000000000000)}, 0, 0, time.Unix(0, 1700000000000000000).UTC()},
+		{"invalid timestamp falls back to record time", map[string]*commonv1.AnyValue{"event.timestamp": anyString("not-a-time")}, uint64(at.UnixNano()), 0, at},
+		{"negative timestamp falls back to record time", map[string]*commonv1.AnyValue{"event.timestamp": anyInt(-1)}, uint64(at.UnixNano()), 0, at},
+		{"unsupported timestamp type falls back to record time", map[string]*commonv1.AnyValue{"event.timestamp": anyDouble(1)}, uint64(at.UnixNano()), 0, at},
+		{"missing timestamp uses record time", nil, uint64(at.UnixNano()), uint64(observed.UnixNano()), at},
+		{"missing record time uses observed time", nil, 0, uint64(observed.UnixNano()), observed},
+		{"missing both times yields zero", nil, 0, 0, time.Time{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			record := &logsv1.LogRecord{
+				EventName:            "user_prompt",
+				TimeUnixNano:         tc.recordTime,
+				ObservedTimeUnixNano: tc.observed,
+				Attributes:           keyValues(tc.attrs),
+			}
+			raw := logsRequestBytes(t, resourceLogs(resourceWithAttrs(nil), record))
+			records, _, err := parseLogsRequest(raw)
+			if err != nil {
+				t.Fatalf("parseLogsRequest: %v", err)
+			}
+			if len(records) != 1 {
+				t.Fatalf("records = %d, want 1", len(records))
+			}
+			if got := records[0].event.At; !got.Equal(tc.want) {
+				t.Errorf("event at = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -177,7 +179,7 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request, signal signal
 	}
 
 	if acceptErr := r.accept(req.Context(), kept, receivedAt, drops); acceptErr != nil {
-		r.logger.Error("telemetry session lookup failed", "error", acceptErr)
+		r.logger.Error("telemetry session lookup failed", "error", redactSessionKeys(acceptErr.Error(), keptRecordKeys(kept)))
 		w.WriteHeader(statusInternalError)
 		return
 	}
@@ -309,6 +311,10 @@ func readRequestPayload(req *http.Request) ([]byte, int) {
 	if req.Body != nil {
 		body, err := io.ReadAll(io.LimitReader(req.Body, maxRequestBodyBytes+1))
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				return nil, http.StatusRequestEntityTooLarge
+			}
 			return nil, http.StatusBadRequest
 		}
 		if len(body) > maxRequestBodyBytes {
@@ -337,6 +343,50 @@ func readRequestPayload(req *http.Request) ([]byte, int) {
 	default:
 		return nil, http.StatusBadRequest
 	}
+}
+
+func keptRecordKeys(records []keptRecord) []string {
+	keys := make([]string, 0, len(records))
+	seen := make(map[string]struct{}, len(records))
+	for _, record := range records {
+		if record.key == "" {
+			continue
+		}
+		if _, ok := seen[record.key]; ok {
+			continue
+		}
+		seen[record.key] = struct{}{}
+		keys = append(keys, record.key)
+	}
+	return keys
+}
+
+func redactSessionKeys(text string, keys []string) string {
+	ordered := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		ordered = append(ordered, key)
+	}
+	slices.SortFunc(ordered, func(a, b string) int {
+		if len(a) > len(b) {
+			return -1
+		}
+		if len(a) < len(b) {
+			return 1
+		}
+		return 0
+	})
+	for _, key := range ordered {
+		text = strings.ReplaceAll(text, key, "[session]")
+	}
+	return text
 }
 
 func dropMessage(partial map[string]int, total int) string {

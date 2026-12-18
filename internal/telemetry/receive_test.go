@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -100,6 +101,17 @@ func TestReceiveContentTypeBodyLimitsAndDecoding(t *testing.T) {
 	t.Run("raw body over 4 MiB", func(t *testing.T) {
 		body := bytes.Repeat([]byte{'a'}, maxRequestBodyBytes+1)
 		recorder := postOTLP(t, r, otelLogsPath, signalLogs, body, nil)
+		if recorder.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 413", recorder.Code)
+		}
+	})
+	t.Run("body rejected by endpoint body limit", func(t *testing.T) {
+		body := bytes.Repeat([]byte{'a'}, 64)
+		req := httptest.NewRequest(http.MethodPost, otelLogsPath, bytes.NewReader(body))
+		req.Header.Set("Content-Type", otelContentType)
+		req.Body = http.MaxBytesReader(httptest.NewRecorder(), io.NopCloser(bytes.NewReader(body)), 16)
+		recorder := httptest.NewRecorder()
+		r.serve(recorder, req, signalLogs)
 		if recorder.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("status = %d, want 413", recorder.Code)
 		}
@@ -506,7 +518,7 @@ func TestReceiveLookupError(t *testing.T) {
 	t.Parallel()
 	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
 	lookup := newFakeLookup()
-	lookup.setError(fmt.Errorf("boom"))
+	lookup.setError(fmt.Errorf("lookup for secret-key failed"))
 	var logBuffer bytes.Buffer
 	handle := openTelemetryTestDB(t)
 	r := newReceiver(handle, lookup, clk, slog.New(slog.NewTextHandler(&logBuffer, nil)))
@@ -514,8 +526,12 @@ func TestReceiveLookupError(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", recorder.Code)
 	}
-	if strings.Contains(logBuffer.String(), "secret-key") {
-		t.Errorf("log contains session key: %s", logBuffer.String())
+	logs := logBuffer.String()
+	if strings.Contains(logs, "secret-key") {
+		t.Errorf("log contains session key: %s", logs)
+	}
+	if !strings.Contains(logs, "[session]") || !strings.Contains(logs, "telemetry session lookup failed") {
+		t.Errorf("log missing redacted lookup failure: %s", logs)
 	}
 	queue, staging, _ := stateCounts(r)
 	if queue != 0 || staging != 0 {

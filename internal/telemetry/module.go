@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/worker"
 )
 
 // ModuleName is the telemetry module's registered name.
@@ -35,7 +36,15 @@ type module struct {
 	writer   *writer
 }
 
-var _ Service = (*module)(nil)
+var (
+	_ Service      = (*module)(nil)
+	_ worker.Idler = (*module)(nil)
+)
+
+// Idle reports whether the writer has no immediately runnable work.
+func (m *module) Idle() bool {
+	return m.writer.Idle()
+}
 
 // Module returns the telemetry module declaration.
 func Module(o Options) core.Module {
@@ -57,6 +66,7 @@ func Module(o Options) core.Module {
 		},
 		Provides: []core.Provision{
 			{Token: (*Service)(nil)},
+			{Token: (*worker.Idler)(nil)},
 		},
 		Resources: []any{
 			db.Migrations{FS: migrationFS()},

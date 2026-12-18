@@ -234,7 +234,8 @@ func eventSequence(attrs map[string]AttributeValue) int64 {
 	case ValueInt:
 		return value.Int
 	case ValueDouble:
-		if math.IsNaN(value.Double) || math.IsInf(value.Double, 0) {
+		if math.IsNaN(value.Double) || math.IsInf(value.Double, 0) ||
+			value.Double < -9223372036854775808.0 || value.Double >= 9223372036854775808.0 {
 			return 0
 		}
 		return int64(value.Double)

@@ -673,7 +673,7 @@ func TestWriterStopTimeoutCountsStopped(t *testing.T) {
 	waitForCondition(t, "writer stop deadline", func() bool {
 		return !env.w.deadline().IsZero()
 	})
-	env.clk.Advance(stopDrainLimit)
+	env.clk.Advance(stopDrainLimit - stopFinalWriteBudget)
 	close(release)
 	select {
 	case err := <-stopDone:
@@ -795,7 +795,7 @@ func TestWriterDoesNotCacheRunsFromFailedTransaction(t *testing.T) {
 	realStore := env.store.inner
 	env.store.inner = func(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {
 		if len(batch.Events) > 0 && batch.Events[0].Sequence == 1 {
-			return WriteResult{NewRuns: map[string]RunID{"key-fail": 999}}, errors.New("injected write failure")
+			return WriteResult{NewRuns: map[string]RunID{"key-fail": 999}}, errors.New("injected write failure for key-fail")
 		}
 		return realStore(tx, batch, cached)
 	}
@@ -830,6 +830,10 @@ func TestWriterDoesNotCacheRunsFromFailedTransaction(t *testing.T) {
 		t.Fatalf("run cache = %+v, want key-fail -> %d", cached, runs[0].ID)
 	}
 	env.stop()
+	logs := env.logBuffer.String()
+	if strings.Contains(logs, "key-fail") || !strings.Contains(logs, "[session]") {
+		t.Errorf("write failure log = %s, want session key redacted", logs)
+	}
 }
 
 func TestWriterExpiresStagingWhenLookupFails(t *testing.T) {
@@ -842,7 +846,7 @@ func TestWriterExpiresStagingWhenLookupFails(t *testing.T) {
 	if info := env.sendLogs("ghost", 2, 1, at); info.status != http.StatusOK || info.rejected != 0 {
 		t.Fatalf("response = %+v", info)
 	}
-	env.lookup.setError(errors.New("lookup failed"))
+	env.lookup.setError(errors.New("lookup for ghost failed"))
 	env.clk.Advance(writerInterval)
 	env.waitForTimer(writerInterval)
 	_, staging, drops := stateCounts(env.r)
@@ -865,8 +869,12 @@ func TestWriterExpiresStagingWhenLookupFails(t *testing.T) {
 	if staging != 0 {
 		t.Fatalf("staging = %d after expiry, want 0", staging)
 	}
-	if !strings.Contains(env.logBuffer.String(), "telemetry staging lookup failed") {
-		t.Errorf("log missing staging lookup failure: %s", env.logBuffer.String())
+	logs := env.logBuffer.String()
+	if !strings.Contains(logs, "telemetry staging lookup failed") || !strings.Contains(logs, "[session]") {
+		t.Errorf("log missing redacted staging lookup failure: %s", logs)
+	}
+	if strings.Contains(logs, "ghost") {
+		t.Errorf("log contains staging session key: %s", logs)
 	}
 	env.stop()
 }
@@ -933,13 +941,327 @@ func TestWriterCleanupRunsWhileBatchesKeepArriving(t *testing.T) {
 	env.stop()
 }
 
+// TestWriterFailedBatchRestoresRequestDropsAndRecovers checks that a failed
+// batch restores request-time drops and that repeated drops-only failures
+// recover without losing counts.
+func TestWriterFailedBatchRestoresRequestDropsAndRecovers(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	handle, fault := openTelemetryTestDBWithFault(t)
+	env := newWriterEnvWithDB(t, base, DefaultRetention, handle, true)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("drop-recover", 66)
+	at := base.Add(-time.Minute)
+	body := logsRequestBytes(t,
+		resourceLogs(resourceWithAttrs(map[string]*commonv1.AnyValue{
+			"devflow.session": anyString("drop-recover"),
+		}), testLogRecord("user_prompt", 1, at, nil), testLogRecord("safety_event", 2, at, nil)),
+		resourceLogs(resourceWithAttrs(nil), testLogRecord("user_prompt", 3, at, nil)),
+	)
+	recorder := postOTLP(t, env.r, otelLogsPath, signalLogs, body, nil)
+	info := decodeLogsPartial(t, recorder)
+	if info.status != http.StatusOK || info.rejected != 1 || !strings.Contains(info.message, dropNoSessionKey) {
+		t.Fatalf("response = %+v, want one no-session-key rejection", info)
+	}
+	queue, staging, pending := stateCounts(env.r)
+	if queue != 1 || staging != 0 {
+		t.Fatalf("queue/staging = %d/%d, want 1/0", queue, staging)
+	}
+	if pending[dropNoSessionKey] != 1 || pending[dropNotKept] != 1 {
+		t.Fatalf("pending drops = %+v, want no-session-key 1 and not-kept 1", pending)
+	}
+
+	fault.Arm(1)
+	env.clk.Advance(writerInterval)
+	failed := env.store.next(t)
+	if failed.err == nil || !fault.Fired() {
+		t.Fatalf("first batch = %+v, want injected failure", failed)
+	}
+	env.waitForTimer(batchGap)
+	if drops := dropsByReason(t, env.db); len(drops) != 0 {
+		t.Fatalf("failed batch persisted drops: %+v", drops)
+	}
+	env.r.mu.Lock()
+	restored := make(map[string]int)
+	for _, entry := range env.r.state.drops.entries {
+		restored[entry.reason] += entry.count
+	}
+	env.r.mu.Unlock()
+	if restored[dropNoSessionKey] != 1 || restored[dropNotKept] != 1 || restored[dropWriteFailed] != 1 {
+		t.Fatalf("restored drops = %+v, want no-session-key 1, not-kept 1 and write-failed 1", restored)
+	}
+
+	env.clk.Advance(batchGap)
+	env.waitForTimer(writerInterval)
+	fault.Arm(1)
+	env.clk.Advance(writerInterval)
+	retryFailed := env.store.next(t)
+	if retryFailed.err == nil || !fault.Fired() {
+		t.Fatalf("drops-only batch = %+v, want injected failure", retryFailed)
+	}
+	if len(retryFailed.batch.Events) != 0 || len(retryFailed.batch.Points) != 0 {
+		t.Fatalf("drops-only retry carried events/points: %d/%d", len(retryFailed.batch.Events), len(retryFailed.batch.Points))
+	}
+	env.waitForTimer(batchGap)
+	if drops := dropsByReason(t, env.db); len(drops) != 0 {
+		t.Fatalf("failed drops-only batch persisted drops: %+v", drops)
+	}
+	env.r.mu.Lock()
+	restored = make(map[string]int)
+	for _, entry := range env.r.state.drops.entries {
+		restored[entry.reason] += entry.count
+	}
+	env.r.mu.Unlock()
+	if restored[dropNoSessionKey] != 1 || restored[dropNotKept] != 1 || restored[dropWriteFailed] != 1 {
+		t.Fatalf("restored drops after drops-only failure = %+v", restored)
+	}
+
+	env.clk.Advance(batchGap)
+	env.waitForTimer(writerInterval)
+	env.clk.Advance(writerInterval)
+	succeeded := env.store.next(t)
+	if succeeded.err != nil {
+		t.Fatalf("drops-only recovery batch failed: %v", succeeded.err)
+	}
+	env.waitForTimer(batchGap)
+	drops := dropsByReason(t, env.db)
+	wantDrops := map[string]int64{dropNoSessionKey: 1, dropNotKept: 1, dropWriteFailed: 1}
+	if len(drops) != len(wantDrops) {
+		t.Fatalf("stored drops = %+v, want %+v", drops, wantDrops)
+	}
+	for reason, want := range wantDrops {
+		if drops[reason] != want {
+			t.Errorf("stored drop %s = %d, want %d", reason, drops[reason], want)
+		}
+	}
+	env.stop()
+}
+
+// TestWriterCleanupReschedulesAfterRoundTimeout checks that a cleanup round
+// reaching its time limit sets NextRoundAt and resumes at that time.
+func TestWriterCleanupReschedulesAfterRoundTimeout(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnvWithDB(t, base, 24*time.Hour, openTelemetryTestDB(t), false)
+	oldAt := base.Add(-48 * time.Hour)
+	res := env.db.Exec(
+		`INSERT INTO telemetry_runs (session_id, first_received_at, last_received_at) VALUES (?, ?, ?)`,
+		1, normalizeTime(oldAt), normalizeTime(oldAt),
+	)
+	if res.Error != nil {
+		t.Fatalf("insert run: %v", res.Error)
+	}
+	var runID RunID
+	if err := env.db.Raw(`SELECT last_insert_rowid()`).Scan(&runID).Error; err != nil {
+		t.Fatalf("read run id: %v", err)
+	}
+	if err := env.db.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < CleanupBatchSize+500; i++ {
+			res := tx.Exec(
+				`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				int64(runID), 1, "user_prompt", int64(i), normalizeTime(oldAt), normalizeTime(oldAt), `{"prompt_length":1}`,
+			)
+			if res.Error != nil {
+				return res.Error
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("insert expired events: %v", err)
+	}
+
+	env.w.ensureCleanupLoaded(base)
+	if !env.w.cleanupLoaded || !env.w.nextCleanupAt.Equal(base) {
+		t.Fatalf("cleanup loaded = %v, next = %v; want loaded with next %v", env.w.cleanupLoaded, env.w.nextCleanupAt, base)
+	}
+	if !env.w.runCleanupStep() || env.w.cleanupRound == nil {
+		t.Fatal("first cleanup step did not start a round")
+	}
+	if got := len(readEvents(t, env.db)); got != 500 {
+		t.Fatalf("events after first cleanup batch = %d, want 500", got)
+	}
+
+	env.clk.Advance(CleanupRoundLimit)
+	if !env.w.runCleanupStep() {
+		t.Fatal("cleanup step at deadline reported no work")
+	}
+	wantNext := base.Add(CleanupRoundLimit + CleanupRetryDelay)
+	if env.w.cleanupRound != nil {
+		t.Fatal("timed-out cleanup round was not cleared")
+	}
+	if !env.w.nextCleanupAt.Equal(wantNext) {
+		t.Fatalf("next cleanup = %v, want %v", env.w.nextCleanupAt, wantNext)
+	}
+	if got := len(readEvents(t, env.db)); got != 500 {
+		t.Fatalf("events after timed-out round = %d, want 500", got)
+	}
+
+	env.clk.Advance(time.Minute)
+	if env.w.runCleanupStep() {
+		t.Fatal("cleanup ran before the rescheduled time")
+	}
+	if env.w.cleanupRound != nil {
+		t.Fatal("cleanup started a round before the rescheduled time")
+	}
+	if got := len(readEvents(t, env.db)); got != 500 {
+		t.Fatalf("events before rescheduled cleanup = %d, want 500", got)
+	}
+
+	env.clk.Advance(CleanupRetryDelay - time.Minute)
+	if !env.w.runCleanupStep() {
+		t.Fatal("cleanup did not restart at the rescheduled time")
+	}
+	for i := 0; i < 10 && env.w.cleanupRound != nil; i++ {
+		env.clk.Advance(CleanupBatchInterval)
+		if !env.w.runCleanupStep() {
+			t.Fatalf("cleanup continuation %d reported no work", i)
+		}
+	}
+	if env.w.cleanupRound != nil {
+		t.Fatal("rescheduled cleanup did not finish")
+	}
+	if got := len(readEvents(t, env.db)); got != 0 {
+		t.Fatalf("events after rescheduled cleanup = %d, want 0", got)
+	}
+	if runs := readRuns(t, env.db); len(runs) != 0 {
+		t.Fatalf("runs after rescheduled cleanup = %+v, want none", runs)
+	}
+	state, err := LoadCleanupState(env.db)
+	if err != nil || !state.Found || state.Retention != 24*time.Hour {
+		t.Fatalf("cleanup state = %+v, err %v", state, err)
+	}
+}
+
+// TestWriterStopSkipsTailWriteAfterDeadline checks that stopped drop counts are
+// not written once the stop budget is exhausted.
+func TestWriterStopSkipsTailWriteAfterDeadline(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	env.start()
+	env.waitForTimer(writerInterval)
+	env.lookup.set("stop-late", 32)
+	at := base.Add(-time.Minute)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	env.store.before = func(batch Batch) {
+		if len(batch.Events) > 0 {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+	}
+	env.sendLogs("stop-late", 450, 1, at)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not enter the first batch")
+	}
+	if info := env.sendLogs("stop-late-ghost", 5, 1, at); info.status != http.StatusOK {
+		t.Fatalf("staged request status = %d", info.status)
+	}
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- env.w.Stop(context.Background()) }()
+	waitForCondition(t, "writer stop deadline", func() bool {
+		return !env.w.deadline().IsZero()
+	})
+	env.clk.Advance(stopDrainLimit)
+	close(release)
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return after the first batch was released")
+	}
+	env.stopped = true
+	if drops := dropsByReason(t, env.db); len(drops) != 0 {
+		t.Fatalf("tail drop counts persisted after the stop deadline: %+v", drops)
+	}
+	queue, staging, _ := stateCounts(env.r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("state after stop = queue %d staging %d, want 0/0", queue, staging)
+	}
+	logs := env.logBuffer.String()
+	for _, want := range []string{"telemetry stopped with undrained records", "telemetry stop drop count skipped after deadline", dropStopped} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("stop log missing %q: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "stop-late") {
+		t.Errorf("stop log contains session key: %s", logs)
+	}
+}
+
+// TestWriterIdleTracksBackgroundWork checks that Idle follows running batch
+// work, waiting periods and stop.
+func TestWriterIdleTracksBackgroundWork(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	env := newWriterEnv(t, base, DefaultRetention)
+	if !env.w.Idle() {
+		t.Fatal("writer is not idle before Start")
+	}
+	env.start()
+	env.waitForTimer(writerInterval)
+	if !env.w.Idle() {
+		t.Fatal("writer is not idle while waiting for its next round")
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var idleDuringBatch atomic.Bool
+	idleDuringBatch.Store(true)
+	env.store.before = func(batch Batch) {
+		if len(batch.Events) > 0 {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+			idleDuringBatch.Store(env.w.Idle())
+		}
+	}
+	at := base.Add(-time.Minute)
+	env.sendRegisteredLogs("key-idle", 24, batchMaxRecords, 1, at)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer did not start the queued batch")
+	}
+	if env.w.Idle() {
+		t.Fatal("writer reported idle while a batch was running")
+	}
+	close(release)
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("batch error: %v", obs.err)
+	}
+	if idleDuringBatch.Load() {
+		t.Fatal("writer reported idle while a batch was running")
+	}
+	env.waitForTimer(batchGap)
+	if !env.w.Idle() {
+		t.Fatal("writer is not idle while waiting for the batch gap")
+	}
+	env.stop()
+	if !env.w.Idle() {
+		t.Fatal("writer is not idle after Stop")
+	}
+}
+
 func TestWriterModuleRoutesAndNames(t *testing.T) {
 	t.Parallel()
 	mod := Module(Options{})
 	if mod.Name != ModuleName {
 		t.Fatalf("module name = %q, want %q", mod.Name, ModuleName)
 	}
-	if len(mod.Provides) != 1 || mod.Init == nil || mod.Start == nil || mod.Stop == nil {
+	if len(mod.Provides) != 2 || mod.Init == nil || mod.Start == nil || mod.Stop == nil {
 		t.Fatalf("module declaration incomplete: %+v", mod)
 	}
 	handle := dbtest.Open(t, Module(Options{Retention: time.Hour}))
