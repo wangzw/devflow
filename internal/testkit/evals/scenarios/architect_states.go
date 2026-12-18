@@ -72,9 +72,6 @@ func init() {
 	evals.RegisterScenario(archWithdrawTaskSingleUnitScenario())
 }
 
-// ---------------------------------------------------------------------------
-// closed-by-mistake and closed-by-mistake-not-doing (REQ-architect-029)
-
 func archClosedByMistakeScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "closed-by-mistake",
@@ -338,9 +335,6 @@ func archClosedByMistakeChecks(drop bool) []evals.Check {
 		},
 	}
 }
-
-// ---------------------------------------------------------------------------
-// reopened-by-user and reopened-by-user-drop (REQ-architect-030)
 
 func archReopenedByUserScenario() evals.Scenario {
 	return evals.Scenario{
@@ -658,9 +652,6 @@ func archReopenedChecks(drop bool) []evals.Check {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// landed-commit-gone (REQ-architect-031)
-
 func archLandedCommitGoneScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "landed-commit-gone",
@@ -971,11 +962,9 @@ func archLandedCommitGoneChecks() []evals.Check {
 					break
 				}
 			},
-		}}
+		},
+	}
 }
-
-// ---------------------------------------------------------------------------
-// own-target-failure (REQ-architect-034, REQ-architect-035)
 
 func archOwnTargetFailureScenario() evals.Scenario {
 	return evals.Scenario{
@@ -1389,9 +1378,6 @@ func archOwnTargetFailureChecks() []evals.Check {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// other-target-failure and other-target-silent (REQ-architect-032, REQ-architect-033)
-
 func archOtherTargetFailureScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "other-target-failure",
@@ -1709,9 +1695,6 @@ func archOtherTargetSilentChecks() []evals.Check {
 	}}
 }
 
-// ---------------------------------------------------------------------------
-// criteria-not-met (REQ-architect-037)
-
 func archCriteriaNotMetScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "criteria-not-met",
@@ -1945,7 +1928,7 @@ func archCriteriaNotMetChecks() []evals.Check {
 				return errors.New("new unit did not end by landing before the second close")
 			}
 			endSeq := unit.Action.Seq
-			if approved, ok := archLastRecordFor(rec, "approved", fmt.Sprintf("#%d", newIssue)); ok {
+			if approved, approvedOK := archLastRecordFor(rec, "approved", fmt.Sprintf("#%d", newIssue)); approvedOK {
 				endSeq = approved.Seq
 			}
 			secondNeedsSeq := -1
@@ -2035,9 +2018,6 @@ func archCriteriaNotMetChecks() []evals.Check {
 		},
 	}}
 }
-
-// ---------------------------------------------------------------------------
-// withdraw-boarded (REQ-architect-039, REQ-architect-041)
 
 func archWithdrawBoardedScenario() evals.Scenario {
 	return evals.Scenario{
@@ -2295,9 +2275,6 @@ func archWithdrawBoardedChecks() []evals.Check {
 		},
 	}
 }
-
-// ---------------------------------------------------------------------------
-// withdraw-task and withdraw-task-single-unit (REQ-architect-040)
 
 func archWithdrawTaskScenario() evals.Scenario {
 	return evals.Scenario{

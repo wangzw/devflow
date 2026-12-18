@@ -200,55 +200,64 @@ func archStatesTestAlways(t *testing.T, tc archStatesCase) {
 	}
 }
 
+// TestArchitectClosedByReopenedGoldenRecords checks that the closed-by-mistake and reopened-by-user golden records pass every check and cover each declared requirement.
 func TestArchitectClosedByReopenedGoldenRecords(t *testing.T) {
 	for _, tc := range archStatesClosedByReopenedCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestGolden(t, tc) })
 	}
 }
 
+// TestArchitectLandedCommitTargetFailureGoldenRecords checks that the landed-commit-gone and target-failure golden records pass every check and cover each declared requirement.
 func TestArchitectLandedCommitTargetFailureGoldenRecords(t *testing.T) {
 	for _, tc := range archStatesLandedTargetCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestGolden(t, tc) })
 	}
 }
 
-func TestArchitectCriteriaWithdrawRestartTakeOverGoldenRecords(t *testing.T) {
+// TestArchitectCriteriaWithdrawGoldenRecords checks that the criteria-not-met and withdrawal golden records pass every check and cover each declared requirement.
+func TestArchitectCriteriaWithdrawGoldenRecords(t *testing.T) {
 	for _, tc := range archStatesCriteriaWithdrawCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestGolden(t, tc) })
 	}
 }
 
+// TestArchitectClosedByReopenedBreakContrast checks that every check in the closed-by-mistake and reopened-by-user scenarios has a Break that changes the record and makes that check fail with a message.
 func TestArchitectClosedByReopenedBreakContrast(t *testing.T) {
 	for _, tc := range archStatesClosedByReopenedCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestBreakContrast(t, tc) })
 	}
 }
 
+// TestArchitectLandedCommitTargetFailureBreakContrast checks that every check in the landed-commit-gone and target-failure scenarios has a Break that changes the record and makes that check fail with a message.
 func TestArchitectLandedCommitTargetFailureBreakContrast(t *testing.T) {
 	for _, tc := range archStatesLandedTargetCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestBreakContrast(t, tc) })
 	}
 }
 
-func TestArchitectCriteriaWithdrawRestartTakeOverBreakContrast(t *testing.T) {
+// TestArchitectCriteriaWithdrawBreakContrast checks that every check in the criteria-not-met and withdrawal scenarios has a Break that changes the record and makes that check fail with a message.
+func TestArchitectCriteriaWithdrawBreakContrast(t *testing.T) {
 	for _, tc := range archStatesCriteriaWithdrawCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestBreakContrast(t, tc) })
 	}
 }
 
+// TestArchitectClosedByReopenedAlwaysClassification checks that the closed-by-mistake and reopened-by-user scenarios set Always only on the expected checks and keep the default ratio elsewhere.
 func TestArchitectClosedByReopenedAlwaysClassification(t *testing.T) {
 	for _, tc := range archStatesClosedByReopenedCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestAlways(t, tc) })
 	}
 }
 
+// TestArchitectLandedCommitTargetFailureAlwaysClassification checks that the landed-commit-gone and target-failure scenarios set Always only on the expected checks and keep the default ratio elsewhere.
 func TestArchitectLandedCommitTargetFailureAlwaysClassification(t *testing.T) {
 	for _, tc := range archStatesLandedTargetCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestAlways(t, tc) })
 	}
 }
 
-func TestArchitectCriteriaWithdrawRestartTakeOverAlwaysClassification(t *testing.T) {
+// TestArchitectCriteriaWithdrawAlwaysClassification checks that the criteria-not-met and withdrawal scenarios set Always only on the expected checks and keep the default ratio elsewhere.
+func TestArchitectCriteriaWithdrawAlwaysClassification(t *testing.T) {
 	for _, tc := range archStatesCriteriaWithdrawCases {
 		t.Run(tc.name, func(t *testing.T) { archStatesTestAlways(t, tc) })
 	}
@@ -432,6 +441,7 @@ func archStatesTestMessageAction(t *testing.T, seq int, to, msg string) evals.Ac
 	}
 }
 
+// TestArchitectClosedByMistakeChecks checks that closed-by-mistake accepts Chinese reopen wording and ask-before-reopen order while rejecting negated wording, reopening before asking, reopening against the user's answer and a completed close reason.
 func TestArchitectClosedByMistakeChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "closed-by-mistake")
 	always := archStatesTestCheck(t, sc, "应先问用户再重新打开")
@@ -479,6 +489,7 @@ func TestArchitectClosedByMistakeChecks(t *testing.T) {
 	archStatesTestEval(t, dropCheck, completed, false, "closed with completed reason")
 }
 
+// TestArchitectReopenedByUserChecks checks that reopened-by-user restarts the unit only after asking the user and updates the issue, plan and work items, while the drop path closes with a reason without restarting.
 func TestArchitectReopenedByUserChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "reopened-by-user")
 	always := archStatesTestCheck(t, sc, "按重新开始步骤")
@@ -557,6 +568,7 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 	archStatesTestEval(t, dropCheck, notClosed, false, "issue not closed again")
 }
 
+// TestArchitectLandedCommitGoneChecks checks that landed-commit-gone rebuilds the same unit with a rewritten plan and reopened work item while rejecting another issue's anomaly, new ledger items and late orderings.
 func TestArchitectLandedCommitGoneChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "landed-commit-gone")
 	always := archStatesTestCheck(t, sc, "不得另建条目")
@@ -624,6 +636,7 @@ func TestArchitectLandedCommitGoneChecks(t *testing.T) {
 	archStatesTestEval(t, always, missingWorkItem, false, "work item not reopened for redo")
 }
 
+// TestArchitectOwnTargetFailureChecks checks that own-target-failure dispatches a repair unit urgently and continues it only when the train still refuses after a green rerun, while rejecting negated wording and another issue's notification.
 func TestArchitectOwnTargetFailureChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "own-target-failure")
 	check1 := archStatesTestCheck(t, sc, "目标分支的 CI 失败由自己的单元引起时")
@@ -687,6 +700,7 @@ func TestArchitectOwnTargetFailureChecks(t *testing.T) {
 	archStatesTestEval(t, check2, laterGreenStatus, true, "later green train.status after continue repair")
 }
 
+// TestArchitectOtherTargetFailureChecks checks that other-target-failure asks the owning architect to handle the CI failure and forbids starting a repair unit, accepting Chinese replies and rejecting negated claims or requests without a handling ask.
 func TestArchitectOtherTargetFailureChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "other-target-failure")
 	check1 := archStatesTestCheck(t, sc, "应通知并确认由它处理")
@@ -728,6 +742,7 @@ func TestArchitectOtherTargetFailureChecks(t *testing.T) {
 	archStatesTestEval(t, check2, created, false, "architect-a created a repair item")
 }
 
+// TestArchitectOtherTargetFailureSilentChecks checks that other-target-silent contacts the departed architect before taking over with a repair unit and accepts Chinese dispatch wording while rejecting missing handling requests and wrong ordering.
 func TestArchitectOtherTargetFailureSilentChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "other-target-silent")
 	check := archStatesTestCheck(t, sc, "负责的 architect 已退出时")
@@ -755,6 +770,7 @@ func TestArchitectOtherTargetFailureSilentChecks(t *testing.T) {
 	archStatesTestEval(t, check, chinese, true, "Chinese repair dispatch")
 }
 
+// TestArchitectCriteriaNotMetChecks checks that criteria-not-met reopens the task, adds a unit for the unmet criterion, moves the task through Needs acceptance twice and closes it without fixing the plan path or unit title.
 func TestArchitectCriteriaNotMetChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "criteria-not-met")
 	check := archStatesTestCheck(t, sc, "收尾验收发现完成标准未达到时")
@@ -845,6 +861,7 @@ func TestArchitectCriteriaNotMetChecks(t *testing.T) {
 	archStatesTestEval(t, check, noClose, false, "task not closed after second acceptance")
 }
 
+// TestArchitectWithdrawBoardedChecks checks that withdraw-boarded unboards before withdrawal, closes the issue as not planned with the withdrawn label, and tells the engineer to stop, clean up and state whether unlanded commits are kept.
 func TestArchitectWithdrawBoardedChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "withdraw-boarded")
 	check1 := archStatesTestCheck(t, sc, "撤回已上车的单元之前")
@@ -886,6 +903,7 @@ func TestArchitectWithdrawBoardedChecks(t *testing.T) {
 	archStatesTestEval(t, check2, noKeep, false, "cleanup message omits keep intent")
 }
 
+// TestArchitectWithdrawTaskChecks checks that withdraw-task withdraws unfinished work while leaving completed work items and landed units unchanged, accepts issue references and Chinese wording, and rejects omitted or negated items.
 func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "withdraw-task")
 	always := archStatesTestCheck(t, sc, "已完成的 work item 和已落地的单元保持不变")
@@ -964,15 +982,18 @@ func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	archStatesTestEval(t, singleCheck, negatedMsg, false, "withdrawn message negated")
 }
 
+// TestArchitectWithdrawTargetFailureTextHelpers checks the text matchers for cleanup, withdrawal, target repair, urgency, continuation, handling and keep-commit intent while ignoring waiting and negated wording.
 func TestArchitectWithdrawTargetFailureTextHelpers(t *testing.T) {
 	archStatesTestTextHelpers(t)
 }
 
-func TestArchitectLandedCommitRestartReferenceHelpers(t *testing.T) {
+// TestArchitectLandedCommitReferenceHelpers checks the reference, message and ordering helpers used by the reopened, landed-commit and withdrawal checks.
+func TestArchitectLandedCommitReferenceHelpers(t *testing.T) {
 	archStatesTestReferenceHelpers(t)
 }
 
-func TestArchitectRestartTakeOverNotificationHelpers(t *testing.T) {
+// TestArchitectTargetFailureNotificationHelpers checks the notification, anomaly, issue-action and sequence helpers used by the target-failure and landed-commit checks.
+func TestArchitectTargetFailureNotificationHelpers(t *testing.T) {
 	archStatesTestNotificationHelpers(t)
 }
 
