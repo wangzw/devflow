@@ -266,6 +266,8 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 
 对象是工作项的等待异常，`owner` 指所属单元的 `owner`，由它和 engineer 一起处理；尚未交出的，engineer 在等待结束后再交给 agent。换 architect 或换 engineer 之后接手的会话，用 `reconcile.list` 查这个条目已有的等待异常并处理，已经提出的不会重新通知。
 
+收到 `over-limit` 异常时，再拆这个单元并登记计划变更，或者用 `reconcile.dismiss` 说明保留现状的原因；服务只提示、不拒绝登记，同一件事不重复提示，拆还是不拆由 architect 决定。
+
 ## 收尾
 
 收到“任务的单元全部结束”之后：
