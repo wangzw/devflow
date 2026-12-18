@@ -353,6 +353,117 @@ func TestControlEventsTimesAndReadBack(t *testing.T) {
 	}
 }
 
+// TestControlNormalizesNonUTCTimes checks that control writes normalize
+// non-UTC clock and supplied times to UTC seconds in reads and HTTP responses.
+func TestControlNormalizesNonUTCTimes(t *testing.T) {
+	t.Parallel()
+
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	base := time.Date(2026, 5, 6, 15, 4, 5, 987654321, zone)
+	clk := newTestClock(base)
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 1})
+	trunc := func(at time.Time) time.Time { return at.UTC().Truncate(time.Second) }
+	checkTime := func(label string, got, want time.Time) {
+		t.Helper()
+		if !got.Equal(want) || got.Location() != time.UTC || got.Nanosecond() != 0 {
+			t.Errorf("%s = %v (location %s, ns %d), want %v", label, got, got.Location(), got.Nanosecond(), want)
+		}
+	}
+	checkRaw := func(label string, value any, want time.Time) {
+		t.Helper()
+		if got, expected := issuesString(t, label, value), trunc(want).Format(time.RFC3339); got != expected {
+			t.Errorf("%s = %q, want %q", label, got, expected)
+		}
+	}
+	getIssue := func(number int) map[string]any {
+		t.Helper()
+		resp, body := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues/"+strconv.Itoa(number), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET issue %d status = %d body %s", number, resp.StatusCode, body)
+		}
+		return decodeIssuesObject(t, "issue "+strconv.Itoa(number), body)
+	}
+
+	created := s.CreateIssue("acme/repo", IssueDetail{Issue: Issue{Title: "clocked"}})
+	checkTime("created.CreatedAt", created.CreatedAt, trunc(base))
+	checkTime("created.UpdatedAt", created.UpdatedAt, trunc(base))
+	if err := s.Comment("acme/repo", created.Number, "engineer-1", "note"); err != nil {
+		t.Fatalf("Comment: %v", err)
+	}
+	details := s.IssueDetails("acme/repo")
+	if len(details) != 1 || len(details[0].Comments) != 1 {
+		t.Fatalf("IssueDetails after create/comment = %+v", details)
+	}
+	checkTime("comment.CreatedAt", details[0].Comments[0].CreatedAt, trunc(base))
+
+	closedAt := clk.Advance(time.Minute + 700*time.Millisecond)
+	if err := s.ChangeIssue("acme/repo", created.Number, func(d *IssueDetail) { d.State = "closed" }); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	closed := s.IssueDetails("acme/repo")[0]
+	checkTime("closed.ClosedAt", closed.ClosedAt, trunc(closedAt))
+	checkTime("closed.UpdatedAt", closed.UpdatedAt, trunc(closedAt))
+	closedHTTP := getIssue(created.Number)
+	checkRaw("closed issue created_at", closedHTTP["created_at"], base)
+	checkRaw("closed issue updated_at", closedHTTP["updated_at"], closedAt)
+	checkRaw("closed issue closed_at", closedHTTP["closed_at"], closedAt)
+
+	reopenedAt := clk.Advance(time.Minute + 200*time.Millisecond)
+	if err := s.ChangeIssue("acme/repo", created.Number, func(d *IssueDetail) { d.State = "open" }); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	reopened := s.IssueDetails("acme/repo")[0]
+	if len(reopened.ReopenedAt) != 1 {
+		t.Fatalf("ReopenedAt = %v, want one entry", reopened.ReopenedAt)
+	}
+	checkTime("reopened.ReopenedAt[0]", reopened.ReopenedAt[0], trunc(reopenedAt))
+	checkTime("reopened.UpdatedAt", reopened.UpdatedAt, trunc(reopenedAt))
+	reopenedHTTP := getIssue(created.Number)
+	checkRaw("reopened issue created_at", reopenedHTTP["created_at"], base)
+	checkRaw("reopened issue updated_at", reopenedHTTP["updated_at"], reopenedAt)
+	if reopenedHTTP["closed_at"] != nil {
+		t.Errorf("reopened issue closed_at = %v, want null", reopenedHTTP["closed_at"])
+	}
+
+	resp, body := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues/"+strconv.Itoa(created.Number)+"/events", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET events status = %d body %s", resp.StatusCode, body)
+	}
+	events := decodeIssuesArray(t, "events", body)
+	if len(events) != 2 {
+		t.Fatalf("events = %v, want 2", events)
+	}
+	checkRaw("event 0 created_at", events[0]["created_at"], closedAt)
+	checkRaw("event 1 created_at", events[1]["created_at"], reopenedAt)
+
+	suppliedAt := time.Date(2026, 5, 7, 1, 2, 3, 456789012, zone)
+	supplied := s.CreateIssue("acme/repo", IssueDetail{
+		Issue:    Issue{Title: "supplied", CreatedAt: suppliedAt, UpdatedAt: suppliedAt},
+		Comments: []IssueComment{{Author: "architect-1", Body: "seeded", CreatedAt: suppliedAt}},
+	})
+	checkTime("supplied.CreatedAt", supplied.CreatedAt, trunc(suppliedAt))
+	checkTime("supplied.UpdatedAt", supplied.UpdatedAt, trunc(suppliedAt))
+	if len(supplied.Comments) != 1 {
+		t.Fatalf("supplied comments = %+v", supplied.Comments)
+	}
+	checkTime("supplied comment.CreatedAt", supplied.Comments[0].CreatedAt, trunc(suppliedAt))
+	suppliedHTTP := getIssue(supplied.Number)
+	checkRaw("supplied issue created_at", suppliedHTTP["created_at"], suppliedAt)
+	checkRaw("supplied issue updated_at", suppliedHTTP["updated_at"], suppliedAt)
+
+	resp, body = request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues/comments?sort=created&direction=asc", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET comments status = %d body %s", resp.StatusCode, body)
+	}
+	comments := decodeIssuesArray(t, "comments", body)
+	if len(comments) != 2 {
+		t.Fatalf("comments = %v, want 2", comments)
+	}
+	checkRaw("comment 0 created_at", comments[0]["created_at"], base)
+	checkRaw("comment 1 created_at", comments[1]["created_at"], suppliedAt)
+}
+
 func detailNumbers(details []IssueDetail) []int {
 	out := make([]int, len(details))
 	for i, d := range details {
