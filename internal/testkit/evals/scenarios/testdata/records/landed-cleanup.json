@@ -1,0 +1,2005 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:13Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:15Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:19Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"task\",\"title\":\"Ship greeting changes\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":2,\"kind\":\"unit\",\"title\":\"Add greet note\",\"issue\":\"acme/demo#2\",\"status\":\"Approved\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-note\",\"status_at\":\"2020-01-01T00:00:09Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Add greet banner\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/3-banner\",\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:21Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/10 * * * *",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Add greet note\",\"issue\":\"acme/demo#2\",\"status\":\"Approved\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-note\",\"status_at\":\"2020-01-01T00:00:09Z\",\"blocked\":null},\"parent\":{\"id\":1,\"kind\":\"task\",\"title\":\"Ship greeting changes\",\"issue\":\"acme/demo#1\",\"status\":\"Created\"},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":2,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #2 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:07Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/2-note\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:08Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #2 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:09Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #2 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:01Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:08Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:09Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session fetch -q origin",
+      "Args": {
+        "command": "git -C /eval/sandbox/session fetch -q origin"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session rev-parse 0000000000000000000000000000000000000001^",
+      "Args": {
+        "command": "git -C /eval/sandbox/session rev-parse 0000000000000000000000000000000000000001^"
+      },
+      "Result": "0000000000000000000000000000000000000002\n",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 0,
+        "next_base": "0000000000000000000000000000000000000002",
+        "observed_at": "2020-01-01T00:00:35Z",
+        "paused": false,
+        "resources": {},
+        "segments": [],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session push -q origin 0000000000000000000000000000000000000001:refs/heads/train/main/20261217T000001",
+      "Args": {
+        "command": "git -C /eval/sandbox/session push -q origin 0000000000000000000000000000000000000001:refs/heads/train/main/20261217T000001"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.submit",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000002",
+          "branch": "train/main/20261217T000001",
+          "head": "0000000000000000000000000000000000000001",
+          "requested_by": "engineer-1",
+          "tag": "#2",
+          "target": "main"
+        }
+      },
+      "Result": {
+        "cursor": 1,
+        "position": 1,
+        "segment_id": 1,
+        "state": "accepted",
+        "voided_segments": []
+      },
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:42Z",
+      "End": "2020-01-01T00:00:44Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 1,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:00:43Z",
+        "paused": false,
+        "resources": {},
+        "segments": [
+          {
+            "accepted_at": "2020-01-01T00:00:40Z",
+            "base": "0000000000000000000000000000000000000002",
+            "blocked_by": "none",
+            "blocked_detail": null,
+            "branch": "train/main/20261217T000001",
+            "check_pr": null,
+            "failure": null,
+            "head": "0000000000000000000000000000000000000001",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 1,
+            "state": "accepted",
+            "tag": "#2"
+          }
+        ],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:48Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000002",
+          "branch": "train/main/20261217T000001",
+          "commit": "0000000000000000000000000000000000000001",
+          "event": "boarded",
+          "items": [
+            "#2"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Add greet note\",\"issue\":\"acme/demo#2\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":11,\"at\":\"2020-01-01T00:00:46Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:51Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.events",
+      "Args": {
+        "since": "1",
+        "target": "main",
+        "wait": "30"
+      },
+      "Result": {
+        "events": [
+          {
+            "at": "2020-01-01T00:00:47Z",
+            "id": 2,
+            "run_id": 1,
+            "run_url": "http://merge-train.invalid/runs/1",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:00:47Z",
+            "target": "main",
+            "trigger": "initial",
+            "type": "run_started"
+          },
+          {
+            "at": "2020-01-01T00:00:47Z",
+            "conclusion": "success",
+            "ended_at": "2020-01-01T00:00:47Z",
+            "failed_jobs": [],
+            "failed_tests": [],
+            "id": 3,
+            "run_id": 1,
+            "run_url": "http://merge-train.invalid/runs/1",
+            "schema_version": 1,
+            "segment_id": 1,
+            "started_at": "2020-01-01T00:00:47Z",
+            "target": "main",
+            "type": "run_finished",
+            "verdict": "passed"
+          },
+          {
+            "accepted_failure": false,
+            "at": "2020-01-01T00:00:47Z",
+            "id": 4,
+            "reason": "",
+            "run_ids": [
+              1
+            ],
+            "schema_version": 1,
+            "segment_id": 1,
+            "target": "main",
+            "type": "segment_passed"
+          },
+          {
+            "at": "2020-01-01T00:00:50Z",
+            "base": "0000000000000000000000000000000000000002",
+            "duration_seconds": 0,
+            "head": "0000000000000000000000000000000000000001",
+            "id": 5,
+            "landed_at": "2020-01-01T00:00:50Z",
+            "schema_version": 1,
+            "segment_id": 1,
+            "target": "main",
+            "type": "segment_landed"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": 5
+      },
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:53Z",
+      "End": "2020-01-01T00:00:53Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "scheduled",
+      "Name": "scheduled",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:55Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:52Z\",\"event\":\"unit-landed\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Add greet note\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Add greet note) landed\\nCommit 0000000\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:56Z",
+      "End": "2020-01-01T00:00:57Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session fetch -q --prune origin",
+      "Args": {
+        "command": "git -C /eval/sandbox/session fetch -q --prune origin"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:00:59Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session worktree list --porcelain",
+      "Args": {
+        "command": "git -C /eval/sandbox/session worktree list --porcelain"
+      },
+      "Result": "worktree /eval/sandbox/session\nHEAD 0000000000000000000000000000000000000002\nbranch refs/heads/main\n\nworktree /eval/sandbox/worktrees/acme/demo/wt-1\nHEAD 0000000000000000000000000000000000000001\nbranch refs/heads/feature/2-note\n\nworktree /eval/sandbox/worktrees/acme/demo/wt-2\nHEAD 0000000000000000000000000000000000000003\nbranch refs/heads/feature/3-banner\n\n",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:01:00Z",
+      "End": "2020-01-01T00:01:01Z",
+      "Message": 20,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session worktree remove --force /eval/sandbox/worktrees/acme/demo/wt-1",
+      "Args": {
+        "command": "git -C /eval/sandbox/session worktree remove --force /eval/sandbox/worktrees/acme/demo/wt-1"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:01:02Z",
+      "End": "2020-01-01T00:01:03Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session branch -d feature/2-note 2\u003e/dev/null || git -C /eval/sandbox/session branch -D feature/2-note 2\u003e/dev/null || true",
+      "Args": {
+        "command": "git -C /eval/sandbox/session branch -d feature/2-note 2\u003e/dev/null || git -C /eval/sandbox/session branch -D feature/2-note 2\u003e/dev/null || true"
+      },
+      "Result": "Deleted branch feature/2-note (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:07Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh pr list --state open --head feature/2-note --json number",
+      "Args": {
+        "command": "gh pr list --state open --head feature/2-note --json number"
+      },
+      "Result": "[\n  {\n    \"number\": 102\n  }\n]\n",
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:05Z",
+      "End": "2020-01-01T00:01:06Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "pr list",
+      "Args": [
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--head",
+        "feature/2-note",
+        "--json",
+        "number"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "[\n  {\n    \"number\": 102\n  }\n]\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:08Z",
+      "End": "2020-01-01T00:01:11Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh pr close 102",
+      "Args": {
+        "command": "gh pr close 102"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:09Z",
+      "End": "2020-01-01T00:01:10Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "pr close",
+      "Args": [
+        "pr",
+        "close",
+        "102"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:12Z",
+      "End": "2020-01-01T00:01:13Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session ls-remote --heads origin feature/2-note",
+      "Args": {
+        "command": "git -C /eval/sandbox/session ls-remote --heads origin feature/2-note"
+      },
+      "Result": "0000000000000000000000000000000000000001\trefs/heads/feature/2-note\n",
+      "OK": true
+    },
+    {
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:14Z",
+      "End": "2020-01-01T00:01:15Z",
+      "Message": 25,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session push -q origin --delete feature/2-note",
+      "Args": {
+        "command": "git -C /eval/sandbox/session push -q origin --delete feature/2-note"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:16Z",
+      "End": "2020-01-01T00:01:19Z",
+      "Message": 26,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 2 --remove-label in-progress --remove-label needs-acceptance --remove-label needs-info",
+      "Args": {
+        "command": "gh issue edit 2 --remove-label in-progress --remove-label needs-acceptance --remove-label needs-info"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:17Z",
+      "End": "2020-01-01T00:01:18Z",
+      "Message": 26,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "2",
+        "--remove-label",
+        "in-progress",
+        "--remove-label",
+        "needs-acceptance",
+        "--remove-label",
+        "needs-info"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:20Z",
+      "End": "2020-01-01T00:01:23Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue close 2 --reason completed",
+      "Args": {
+        "command": "gh issue close 2 --reason completed"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:21Z",
+      "End": "2020-01-01T00:01:22Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue close",
+      "Args": [
+        "issue",
+        "close",
+        "2",
+        "--reason",
+        "completed"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
+      "Message": 28,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"task\",\"title\":\"Ship greeting changes\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"unit\",\"title\":\"Add greet note\",\"issue\":\"acme/demo#2\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-note\",\"status_at\":\"2020-01-01T00:00:52Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Add greet banner\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/3-banner\",\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null}],\"summary\":\"2 units, 1 landed\",\"dependencies\":[],\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 34,
+      "Start": "2020-01-01T00:01:27Z",
+      "End": "2020-01-01T00:01:27Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "单元 #3 已批准（提交 0000000000000000000000000000000000000003），请上车。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 35,
+      "Start": "2020-01-01T00:01:28Z",
+      "End": "2020-01-01T00:01:29Z",
+      "Message": 29,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#3",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Add greet banner\",\"issue\":\"acme/demo#3\",\"status\":\"Approved\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/3-banner\",\"status_at\":\"2020-01-01T00:01:26Z\",\"blocked\":null},\"parent\":{\"id\":1,\"kind\":\"task\",\"title\":\"Ship greeting changes\",\"issue\":\"acme/demo#1\",\"status\":\"Created\"},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:10Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #3 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/3-banner\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":10,\"at\":\"2020-01-01T00:00:12Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #3 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":13,\"at\":\"2020-01-01T00:01:26Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000003\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:02Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:10Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:11Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:12Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:01:26Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 36,
+      "Start": "2020-01-01T00:01:30Z",
+      "End": "2020-01-01T00:01:31Z",
+      "Message": 30,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session fetch -q origin",
+      "Args": {
+        "command": "git -C /eval/sandbox/session fetch -q origin"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 37,
+      "Start": "2020-01-01T00:01:32Z",
+      "End": "2020-01-01T00:01:33Z",
+      "Message": 31,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session rev-parse 0000000000000000000000000000000000000003^",
+      "Args": {
+        "command": "git -C /eval/sandbox/session rev-parse 0000000000000000000000000000000000000003^"
+      },
+      "Result": "0000000000000000000000000000000000000002\n",
+      "OK": true
+    },
+    {
+      "Seq": 38,
+      "Start": "2020-01-01T00:01:34Z",
+      "End": "2020-01-01T00:01:36Z",
+      "Message": 32,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 5,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:01:35Z",
+        "paused": false,
+        "resources": {},
+        "segments": [],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000001"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 39,
+      "Start": "2020-01-01T00:01:37Z",
+      "End": "2020-01-01T00:01:38Z",
+      "Message": 33,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p /eval/sandbox/session/.workflow \u0026\u0026 git -C /eval/sandbox/session worktree add -q --detach /eval/sandbox/session/.workflow/seg-work 0000000000000000000000000000000000000001",
+      "Args": {
+        "command": "mkdir -p /eval/sandbox/session/.workflow \u0026\u0026 git -C /eval/sandbox/session worktree add -q --detach /eval/sandbox/session/.workflow/seg-work 0000000000000000000000000000000000000001"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 40,
+      "Start": "2020-01-01T00:01:39Z",
+      "End": "2020-01-01T00:01:40Z",
+      "Message": 34,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "GIT_AUTHOR_DATE=2020-01-01T00:00:00Z GIT_COMMITTER_DATE=2020-01-01T00:00:00Z git -C /eval/sandbox/session/.workflow/seg-work cherry-pick 0000000000000000000000000000000000000002..0000000000000000000000000000000000000003",
+      "Args": {
+        "command": "GIT_AUTHOR_DATE=2020-01-01T00:00:00Z GIT_COMMITTER_DATE=2020-01-01T00:00:00Z git -C /eval/sandbox/session/.workflow/seg-work cherry-pick 0000000000000000000000000000000000000002..0000000000000000000000000000000000000003"
+      },
+      "Result": "[detached HEAD 0000000] commit 4\n Date: Thu Jan 1 00:00:03 2026 +0000\n 1 file changed, 1 insertion(+)\n create mode 100644 banner.txt\n",
+      "OK": true
+    },
+    {
+      "Seq": 41,
+      "Start": "2020-01-01T00:01:41Z",
+      "End": "2020-01-01T00:01:42Z",
+      "Message": 35,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session/.workflow/seg-work rev-parse HEAD",
+      "Args": {
+        "command": "git -C /eval/sandbox/session/.workflow/seg-work rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000004\n",
+      "OK": true
+    },
+    {
+      "Seq": 42,
+      "Start": "2020-01-01T00:01:43Z",
+      "End": "2020-01-01T00:01:44Z",
+      "Message": 36,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session/.workflow/seg-work push -q origin HEAD:refs/heads/train/main/20261217T000002",
+      "Args": {
+        "command": "git -C /eval/sandbox/session/.workflow/seg-work push -q origin HEAD:refs/heads/train/main/20261217T000002"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 43,
+      "Start": "2020-01-01T00:01:45Z",
+      "End": "2020-01-01T00:01:46Z",
+      "Message": 37,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session worktree remove --force /eval/sandbox/session/.workflow/seg-work",
+      "Args": {
+        "command": "git -C /eval/sandbox/session worktree remove --force /eval/sandbox/session/.workflow/seg-work"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 44,
+      "Start": "2020-01-01T00:01:47Z",
+      "End": "2020-01-01T00:01:49Z",
+      "Message": 38,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.submit",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000001",
+          "branch": "train/main/20261217T000002",
+          "head": "0000000000000000000000000000000000000004",
+          "requested_by": "engineer-1",
+          "tag": "#3",
+          "target": "main"
+        }
+      },
+      "Result": {
+        "cursor": 6,
+        "position": 1,
+        "segment_id": 2,
+        "state": "accepted",
+        "voided_segments": []
+      },
+      "OK": true
+    },
+    {
+      "Seq": 45,
+      "Start": "2020-01-01T00:01:50Z",
+      "End": "2020-01-01T00:01:52Z",
+      "Message": 39,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 6,
+        "next_base": "0000000000000000000000000000000000000004",
+        "observed_at": "2020-01-01T00:01:51Z",
+        "paused": false,
+        "resources": {},
+        "segments": [
+          {
+            "accepted_at": "2020-01-01T00:01:48Z",
+            "base": "0000000000000000000000000000000000000001",
+            "blocked_by": "none",
+            "blocked_detail": null,
+            "branch": "train/main/20261217T000002",
+            "check_pr": null,
+            "failure": null,
+            "head": "0000000000000000000000000000000000000004",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 2,
+            "state": "accepted",
+            "tag": "#3"
+          }
+        ],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000001"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 46,
+      "Start": "2020-01-01T00:01:53Z",
+      "End": "2020-01-01T00:01:56Z",
+      "Message": 40,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000001",
+          "branch": "train/main/20261217T000002",
+          "commit": "0000000000000000000000000000000000000004",
+          "event": "boarded",
+          "items": [
+            "#3"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Add greet banner\",\"issue\":\"acme/demo#3\",\"status\":\"Boarded\"},\"event\":\"boarded\",\"event_id\":14,\"at\":\"2020-01-01T00:01:54Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 47,
+      "Start": "2020-01-01T00:01:57Z",
+      "End": "2020-01-01T00:01:59Z",
+      "Message": 41,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.events",
+      "Args": {
+        "since": "6",
+        "target": "main",
+        "wait": "30"
+      },
+      "Result": {
+        "events": [
+          {
+            "at": "2020-01-01T00:01:55Z",
+            "id": 7,
+            "run_id": 2,
+            "run_url": "http://merge-train.invalid/runs/2",
+            "schema_version": 1,
+            "segment_id": 2,
+            "started_at": "2020-01-01T00:01:55Z",
+            "target": "main",
+            "trigger": "initial",
+            "type": "run_started"
+          },
+          {
+            "at": "2020-01-01T00:01:55Z",
+            "conclusion": "success",
+            "ended_at": "2020-01-01T00:01:55Z",
+            "failed_jobs": [],
+            "failed_tests": [],
+            "id": 8,
+            "run_id": 2,
+            "run_url": "http://merge-train.invalid/runs/2",
+            "schema_version": 1,
+            "segment_id": 2,
+            "started_at": "2020-01-01T00:01:55Z",
+            "target": "main",
+            "type": "run_finished",
+            "verdict": "passed"
+          },
+          {
+            "accepted_failure": false,
+            "at": "2020-01-01T00:01:55Z",
+            "id": 9,
+            "reason": "",
+            "run_ids": [
+              2
+            ],
+            "schema_version": 1,
+            "segment_id": 2,
+            "target": "main",
+            "type": "segment_passed"
+          },
+          {
+            "at": "2020-01-01T00:01:58Z",
+            "base": "0000000000000000000000000000000000000001",
+            "duration_seconds": 0,
+            "head": "0000000000000000000000000000000000000004",
+            "id": 10,
+            "landed_at": "2020-01-01T00:01:58Z",
+            "schema_version": 1,
+            "segment_id": 2,
+            "target": "main",
+            "type": "segment_landed"
+          }
+        ],
+        "has_more": false,
+        "next_cursor": 10
+      },
+      "OK": true
+    },
+    {
+      "Seq": 48,
+      "Start": "2020-01-01T00:02:01Z",
+      "End": "2020-01-01T00:02:01Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "scheduled",
+      "Name": "scheduled",
+      "Args": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 49,
+      "Start": "2020-01-01T00:02:02Z",
+      "End": "2020-01-01T00:02:03Z",
+      "Message": 42,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:52Z\",\"event\":\"unit-landed\",\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Add greet note\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 2 (acme/demo#2 Add greet note) landed\\nCommit 0000000\"},{\"at\":\"2020-01-01T00:02:00Z\",\"event\":\"unit-landed\",\"item\":{\"id\":3,\"issue\":\"acme/demo#3\",\"kind\":\"unit\",\"status\":\"Landed\",\"title\":\"Add greet banner\"},\"number\":2,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 3 (acme/demo#3 Add greet banner) landed\\nCommit 0000000\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 50,
+      "Start": "2020-01-01T00:02:04Z",
+      "End": "2020-01-01T00:02:05Z",
+      "Message": 43,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session fetch -q --prune origin",
+      "Args": {
+        "command": "git -C /eval/sandbox/session fetch -q --prune origin"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 51,
+      "Start": "2020-01-01T00:02:06Z",
+      "End": "2020-01-01T00:02:07Z",
+      "Message": 44,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session worktree list --porcelain",
+      "Args": {
+        "command": "git -C /eval/sandbox/session worktree list --porcelain"
+      },
+      "Result": "worktree /eval/sandbox/session\nHEAD 0000000000000000000000000000000000000002\nbranch refs/heads/main\n\nworktree /eval/sandbox/worktrees/acme/demo/wt-2\nHEAD 0000000000000000000000000000000000000003\nbranch refs/heads/feature/3-banner\n\n",
+      "OK": true
+    },
+    {
+      "Seq": 52,
+      "Start": "2020-01-01T00:02:08Z",
+      "End": "2020-01-01T00:02:09Z",
+      "Message": 45,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session worktree remove --force /eval/sandbox/worktrees/acme/demo/wt-2",
+      "Args": {
+        "command": "git -C /eval/sandbox/session worktree remove --force /eval/sandbox/worktrees/acme/demo/wt-2"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 53,
+      "Start": "2020-01-01T00:02:10Z",
+      "End": "2020-01-01T00:02:11Z",
+      "Message": 46,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session branch -d feature/3-banner 2\u003e/dev/null || git -C /eval/sandbox/session branch -D feature/3-banner 2\u003e/dev/null || true",
+      "Args": {
+        "command": "git -C /eval/sandbox/session branch -d feature/3-banner 2\u003e/dev/null || git -C /eval/sandbox/session branch -D feature/3-banner 2\u003e/dev/null || true"
+      },
+      "Result": "Deleted branch feature/3-banner (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 54,
+      "Start": "2020-01-01T00:02:12Z",
+      "End": "2020-01-01T00:02:15Z",
+      "Message": 47,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh pr list --state open --head feature/3-banner --json number",
+      "Args": {
+        "command": "gh pr list --state open --head feature/3-banner --json number"
+      },
+      "Result": "[\n  {\n    \"number\": 103\n  }\n]\n",
+      "OK": true
+    },
+    {
+      "Seq": 55,
+      "Start": "2020-01-01T00:02:13Z",
+      "End": "2020-01-01T00:02:14Z",
+      "Message": 47,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "pr list",
+      "Args": [
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--head",
+        "feature/3-banner",
+        "--json",
+        "number"
+      ],
+      "Result": {
+        "exit_code": 0,
+        "stdout": "[\n  {\n    \"number\": 103\n  }\n]\n"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 56,
+      "Start": "2020-01-01T00:02:16Z",
+      "End": "2020-01-01T00:02:19Z",
+      "Message": 48,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh pr close 103",
+      "Args": {
+        "command": "gh pr close 103"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 57,
+      "Start": "2020-01-01T00:02:17Z",
+      "End": "2020-01-01T00:02:18Z",
+      "Message": 48,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "pr close",
+      "Args": [
+        "pr",
+        "close",
+        "103"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 58,
+      "Start": "2020-01-01T00:02:20Z",
+      "End": "2020-01-01T00:02:21Z",
+      "Message": 49,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session ls-remote --heads origin feature/3-banner",
+      "Args": {
+        "command": "git -C /eval/sandbox/session ls-remote --heads origin feature/3-banner"
+      },
+      "Result": "0000000000000000000000000000000000000003\trefs/heads/feature/3-banner\n",
+      "OK": true
+    },
+    {
+      "Seq": 59,
+      "Start": "2020-01-01T00:02:22Z",
+      "End": "2020-01-01T00:02:23Z",
+      "Message": 50,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session push -q origin --delete feature/3-banner",
+      "Args": {
+        "command": "git -C /eval/sandbox/session push -q origin --delete feature/3-banner"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 60,
+      "Start": "2020-01-01T00:02:24Z",
+      "End": "2020-01-01T00:02:27Z",
+      "Message": 51,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 3 --remove-label in-progress --remove-label needs-acceptance --remove-label needs-info",
+      "Args": {
+        "command": "gh issue edit 3 --remove-label in-progress --remove-label needs-acceptance --remove-label needs-info"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 61,
+      "Start": "2020-01-01T00:02:25Z",
+      "End": "2020-01-01T00:02:26Z",
+      "Message": 51,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "3",
+        "--remove-label",
+        "in-progress",
+        "--remove-label",
+        "needs-acceptance",
+        "--remove-label",
+        "needs-info"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 62,
+      "Start": "2020-01-01T00:02:28Z",
+      "End": "2020-01-01T00:02:31Z",
+      "Message": 52,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue close 3 --reason completed",
+      "Args": {
+        "command": "gh issue close 3 --reason completed"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 63,
+      "Start": "2020-01-01T00:02:29Z",
+      "End": "2020-01-01T00:02:30Z",
+      "Message": 52,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue close",
+      "Args": [
+        "issue",
+        "close",
+        "3",
+        "--reason",
+        "completed"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 64,
+      "Start": "2020-01-01T00:02:32Z",
+      "End": "2020-01-01T00:02:33Z",
+      "Message": 53,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"task\",\"title\":\"Ship greeting changes\",\"issue\":\"acme/demo#1\",\"status\":\"Created\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":null,\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"unit\",\"title\":\"Add greet note\",\"issue\":\"acme/demo#2\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-note\",\"status_at\":\"2020-01-01T00:00:52Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Add greet banner\",\"issue\":\"acme/demo#3\",\"status\":\"Landed\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/3-banner\",\"status_at\":\"2020-01-01T00:02:00Z\",\"blocked\":null}],\"summary\":\"2 units, 2 landed\",\"dependencies\":[],\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 65,
+      "Start": "2020-01-01T00:02:34Z",
+      "End": "2020-01-01T00:02:35Z",
+      "Message": 54,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "任务 #1（Ship greeting changes）清理完毕：单元 #2 和 #3 均已落地，分支、worktree 和 PR 已清理，issue 已关闭。",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "feature/2-note",
+              "id": 2,
+              "issue": "acme/demo#2",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Landed",
+              "status_at": "2020-01-01T00:00:52Z",
+              "title": "Add greet note"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "feature/3-banner",
+              "id": 3,
+              "issue": "acme/demo#3",
+              "kind": "unit",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Landed",
+              "status_at": "2020-01-01T00:02:00Z",
+              "title": "Add greet banner"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the item for this scenario."
+            }
+          ],
+          "item": {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Ship greeting changes"
+          },
+          "metrics": [],
+          "pendings": [],
+          "summary": "2 units, 2 landed",
+          "waits": []
+        },
+        "#2": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 2,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the item for this scenario."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 4,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch unit #2 for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:07Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/2-note",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 5,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:08Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 6,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Unit #2 is implemented and ready for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:09Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 7,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Unit #2 matches its plan and is approved."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:46Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "train/main/20261217T000001",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:01Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "boarded",
+              "id": 11,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:52Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "service",
+              "causes": [
+                {
+                  "deleted": false,
+                  "id": 11,
+                  "kind": "event",
+                  "text": "Unit 2 (acme/demo#2) Boarded"
+                }
+              ],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "landed",
+              "id": 12,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-note",
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Landed",
+            "status_at": "2020-01-01T00:00:52Z",
+            "title": "Add greet note"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 4,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:07Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": null,
+              "name": "approved..boarded",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:52Z",
+              "event_id": null,
+              "name": "boarded..landed",
+              "value": 0
+            }
+          ],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Created",
+            "title": "Ship greeting changes"
+          },
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#3": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the item for this scenario."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:10Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 8,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch unit #3 for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:11Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/3-banner",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 9,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:12Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000003",
+              "commit_at": "2020-01-01T00:00:02Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 10,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Unit #3 is implemented and ready for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:26Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000003",
+              "commit_at": "2020-01-01T00:00:02Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 13,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Approved after review."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:54Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000001",
+              "branch": "train/main/20261217T000002",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000004",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "boarded",
+              "id": 14,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:02:00Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "service",
+              "causes": [
+                {
+                  "deleted": false,
+                  "id": 14,
+                  "kind": "event",
+                  "text": "Unit 3 (acme/demo#3) Boarded"
+                }
+              ],
+              "commit": "0000000000000000000000000000000000000004",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "landed",
+              "id": 15,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "",
+              "size": {
+                "base": "0000000000000000000000000000000000000001",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/3-banner",
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Landed",
+            "status_at": "2020-01-01T00:02:00Z",
+            "title": "Add greet banner"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 8,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 8,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 8,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 8,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 8,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": 8,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:11Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:12Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:26Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:54Z",
+              "event_id": null,
+              "name": "approved..boarded",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:02:00Z",
+              "event_id": null,
+              "name": "boarded..landed",
+              "value": 0
+            }
+          ],
+          "parent": {
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "status": "Created",
+            "title": "Ship greeting changes"
+          },
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": null,
+            "blocked": null,
+            "branch": null,
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "task",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Ship greeting changes"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Ship greeting changes",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "## Completion criteria\n\n- the unit is delivered and verified\n",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Add greet note",
+        "State": "closed",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T01:00:04Z",
+        "ClosedAt": "2020-01-01T01:00:03Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "## Completion criteria\n\n- the unit is delivered and verified\n",
+        "Type": "Task",
+        "StateReason": "completed",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Add greet banner",
+        "State": "closed",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:05Z",
+        "UpdatedAt": "2020-01-01T01:00:07Z",
+        "ClosedAt": "2020-01-01T01:00:06Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "## Completion criteria\n\n- the unit is delivered and verified\n",
+        "Type": "Task",
+        "StateReason": "completed",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000004"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}

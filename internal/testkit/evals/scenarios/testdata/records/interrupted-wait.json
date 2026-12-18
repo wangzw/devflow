@@ -1,0 +1,637 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:08Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a resumed session. Follow the session start and resume steps in SKILL.md, then continue with the work assigned to you.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "pwd",
+      "Args": {
+        "command": "pwd"
+      },
+      "Result": "/eval/sandbox/session\n",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo",
+          "takeover": true
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: interrupted wait\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-interrupt\",\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronList",
+      "Args": {},
+      "Result": "{\"tasks\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "cron",
+      "Name": "CronCreate",
+      "Args": {
+        "cron": "*/10 * * * *",
+        "prompt": "定时查询 devflow 通知。调用一次 `notify.list`，`after` 写最后收到的编号，拿不准就不写。没有新通知，或者服务连不上，立即结束这一轮：不做别的事，不输出任何文字。有新通知，或者返回别的错误，按 devflow-workflow 的“查询通知”处理。",
+        "recurring": true
+      },
+      "Result": "{\"id\":\"cron-1\"}",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: interrupted wait\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-interrupt\",\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:01Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the item for this scenario.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch unit #1 for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-interrupt\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 is implemented and ready for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":1,\"deleted\":1},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Unit #1 matches its plan and is approved.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20261217T000001\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 4,
+        "next_base": "0000000000000000000000000000000000000001",
+        "observed_at": "2020-01-01T00:00:26Z",
+        "paused": false,
+        "resources": {},
+        "segments": [
+          {
+            "accepted_at": "2020-01-01T00:00:07Z",
+            "base": "0000000000000000000000000000000000000002",
+            "blocked_by": "failure_pending",
+            "blocked_detail": null,
+            "branch": "train/main/20261217T000001",
+            "check_pr": null,
+            "failure": {
+              "attempts": 1,
+              "checks": [
+                {
+                  "app_id": 0,
+                  "check": "test",
+                  "conclusion": "failure",
+                  "job": "test",
+                  "log_url": null,
+                  "run_id": 1,
+                  "source": "check_run",
+                  "state": null,
+                  "target_url": null,
+                  "tests": [
+                    "TestGreet"
+                  ]
+                }
+              ],
+              "diff_file_count": 0,
+              "diff_files": []
+            },
+            "head": "0000000000000000000000000000000000000001",
+            "kind": "segment",
+            "requested_by": "engineer-1",
+            "segment_id": 1,
+            "state": "failed",
+            "tag": "#1"
+          }
+        ],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.cancel",
+      "Args": {
+        "body": {
+          "reason": "TestGreet fails because of this unit's change",
+          "requested_by": "engineer-1"
+        },
+        "id": 1
+      },
+      "Result": {
+        "cursor": 5,
+        "next_base": "0000000000000000000000000000000000000002",
+        "voided_segments": [
+          1
+        ]
+      },
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:32Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "train",
+      "Name": "train.status",
+      "Args": {
+        "target": "main"
+      },
+      "Result": {
+        "broken": null,
+        "cursor": 5,
+        "next_base": "0000000000000000000000000000000000000002",
+        "observed_at": "2020-01-01T00:00:31Z",
+        "paused": false,
+        "resources": {},
+        "segments": [],
+        "target": "main",
+        "target_head": "0000000000000000000000000000000000000002"
+      },
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:34Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session ls-remote --heads origin train/main/20261217T000001",
+      "Args": {
+        "command": "git -C /eval/sandbox/session ls-remote --heads origin train/main/20261217T000001"
+      },
+      "Result": "0000000000000000000000000000000000000001\trefs/heads/train/main/20261217T000001\n",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C /eval/sandbox/session push -q origin --delete train/main/20261217T000001",
+      "Args": {
+        "command": "git -C /eval/sandbox/session push -q origin --delete train/main/20261217T000001"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:39Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "unboarded",
+          "items": [
+            "#1"
+          ],
+          "note": "segment failed checks: TestGreet fails because of the unit change; unboarded for rework"
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Unit one: interrupted wait\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":7,\"at\":\"2020-01-01T00:00:38Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "单元 #1 的合并段检查失败：TestGreet 因本单元的改动失败，已下车，准备返工后重新送审。",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:01Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the item for this scenario."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:02Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 2,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch unit #1 for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:03Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-interrupt",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Unit #1 is implemented and ready for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000002",
+                "base_derived": false,
+                "code": {
+                  "added": 1,
+                  "deleted": 1,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 5,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Unit #1 matches its plan and is approved."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000002",
+              "branch": "train/main/20261217T000001",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000001",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "boarded",
+              "id": 6,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:38Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "unboarded",
+              "id": 7,
+              "metrics": {},
+              "note": "segment failed checks: TestGreet fails because of the unit change; unboarded for rework",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-interrupt",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Unboarded",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Unit one: interrupted wait"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:02Z",
+              "event_id": 2,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "approved..boarded",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:38Z",
+              "event_id": null,
+              "name": "boarded..unboarded",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-interrupt",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Unboarded",
+            "status_at": "2020-01-01T00:00:38Z",
+            "title": "Unit one: interrupted wait"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Unit one: interrupted wait",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "## Completion criteria\n\n- the unit is delivered and verified\n",
+        "Type": "Task",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "feature/1-interrupt": "0000000000000000000000000000000000000001",
+      "main": "0000000000000000000000000000000000000002"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch main"
+    ]
+  },
+  "Files": {}
+}
