@@ -109,11 +109,11 @@ flowchart TB
 
 1. 用 `ledger.show` 看这个单元，有没处理过的 `replanned` 或 `withdrawn`，先处理。对方的消息可能没有送到。
 2. 确认工作分支干净，计划写明的检查都已通过。
-3. 登记 `submitted`，写明提交。知道这一轮派出的 agent 一共用了多少 token 的，在 `metrics` 里附上，`name` 写 `tokens`。
+3. 登记 `submitted`，写明提交和这一轮改动的基点 `base`：从目标分支切出的，写分开的位置；叠加的单元，写切出时上游单元的提交。写明 `reason`，说清这次送审的缘由；补登或者晚登记，而知道实际发生时间的，写 `occurred_at`。知道这一轮派出的 agent 一共用了多少 token 的，在 `metrics` 里附上，`name` 写 `tokens`。退回之后再次送审的，`reason` 写明重新送审的缘由，还要在 `metrics` 里写 `handled-items`，值是这次退回的问题处理了几个，说明了理由而不改的也算。
 4. issue 改为 Needs acceptance。
 5. 发消息给 architect，写明工作分支、提交、目标分支和检查结果。
 
-没有提交的单元，送审时用 `note` 写明做了什么、结果是什么，消息里也写。
+没有提交的单元，送审时不写提交和 `base`，用 `note` 写明做了什么、结果是什么，消息里也写；`reason` 照样写，退回之后再次送审照样报 `handled-items`。
 
 送审之后不再改动工作分支。确实要改的，先按返工登记 `started`，改完重新送审。
 
@@ -127,7 +127,7 @@ flowchart TB
 
 1. 登记 `started`。issue 已由 architect 改为 In progress；自己要返工的由自己改。
 2. 逐条修复退回的问题。对问题有不同意见的，发消息给 architect 说明。
-3. 重新送审，逐条写明怎样处理的。
+3. 重新送审，按“送审”登记，写清新一轮的 `base` 和重新送审的 `reason`，在 `metrics` 里报 `handled-items`，值是这次退回的问题一共处理了几个，包括说明了理由而不改的。逐条写明每个问题怎样处理了。
 
 返工换了工作分支的，登记新的 `started` 之后、重新送审之前，删除旧的工作分支和它的 worktree，还开着的 PR 也关掉；旧分支上还有没落地的提交时先问 architect（照“清理的办法”第 4 步）。
 
@@ -267,6 +267,7 @@ merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events`
 | `overdue`：下车之后很久没有动 | 返工或重新上车；在等 architect 登记退回或撤回的，再问它一次 |
 | `overdue`：依赖等得太久 | 认为这条依赖不需要的，告诉 architect |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 architect 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
+| `content-incorrect`：自报内容漏写或写错 | 先核对自己填写的内容，写错的用 `ledger.correct` 更正并写明 `why`，不删除重新登记。问题数对不上的，先和 architect 对照退回和送审的消息，确实漏改的改完重新送审；写得没有错的说明原因 |
 
 ## 收到撤回
 

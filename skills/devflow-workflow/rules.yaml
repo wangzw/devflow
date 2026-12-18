@@ -91,3 +91,14 @@ issue-state:
   - {event: created, kind: task, state: [none], by: owner}
   - {event: reopened, kind: task, state: [none], by: owner}
   - {event: unit-dispatched, kind: task, state: [in-progress, needs-acceptance], by: owner}
+
+# What self-reported content each event must include, and who to tell when it is missing.
+content:
+  - {event: created, kind: task, require: [reason], tell: [owner]}
+  - {event: created, kind: unit, require: [reason], tell: [owner]}
+  - {event: dispatched, require: [plan-declared-items, plan-code-lines, plan-files], tell: [owner]}
+  - {event: replanned, require: [reason, plan-declared-items, plan-code-lines, plan-files], tell: [owner]}
+  - {event: submitted, require: [reason, base], tell: [assignee]}
+  - {event: returned, require: [returned-items], tell: [owner]}
+  - {event: approved, require: [reason], tell: [owner]}
+  - {event: landed, require: [base], tell: [owner]}

@@ -107,6 +107,8 @@ flowchart TB
 
 计划放在 `.workflow/<主题>/` 下，一个单元一份。写到接口为止，不写代码骨架，不复述设计文档，只写出处。私有函数、内部数据结构、内部命名和测试用例由实施的 agent 定。一个工作项通常几行到十几行，出现成块的代码就是写过头了。
 
+每一版计划都原样留存一份。派发时和每次改计划之后，在项目根目录运行 `plan-history.sh <issue 号> <计划文件>`，把计划复制到 `.workflow/plan-history/<issue 号>/<UTC 时间>-<摘要>.md`。时间写成 `20261218T031500`，摘要是文件内容的 SHA-256 前 8 位，同一秒的两版不会重名；与这个 issue 最近一版摘要相同的不另存，重复执行没有影响。`.workflow/` 由 git 忽略，副本只留在本机。计划的正文只留在这里，不记进账；账上只有计划规模和会话报的三个预计的数。
+
 engineer 在实施时，architect 除了评审和答复就是写后面的计划。能写的计划都尽早写，一次起草几份，不因为上游没有落地或没有评审而等。只有两种情况先不写：要等探查的结论，或者要等还没有作出的决定。
 
 计划的内容：
@@ -135,20 +137,21 @@ engineer 在实施时，architect 除了评审和答复就是写后面的计划�
 1. 为单元写计划，写明各工作项。
 2. 用 `ledger.create` 登记单元的工作项，上级是这个单元。
 3. 选定由哪个 engineer 实施。先用 `ledger.show` 对照未结束的单元，改动有重叠的派给同一个 engineer，因为几个 engineer 互相看不到对方手上的计划。会话名看不出角色，哪些会话是 engineer，看账上以前的 `assignee`，看不出来的问用户。派发之前确认它在线；不在线的派给别的，没有别的先问用户。
-4. 登记 `dispatched`，`assignee` 写这个 engineer 的会话名。返回 `unknown-session` 的，说明名字写错了或者对方还没有登记，按 `detail` 列出的名字核对，没有登记的先发消息请它登记。
-5. 任务建立或重新开始之后，第一次派发单元时，把任务的 issue 改为 In progress。
-6. 发消息给它，写明 issue 号和计划文件的绝对路径，关键路径上的写明优先。
+4. 在项目根目录运行 `plan-history.sh <issue 号> <计划文件>`，留存这一版计划。
+5. 登记 `dispatched`，`assignee` 写这个 engineer 的会话名；在 `metrics` 里报 `plan-declared-items`、`plan-code-lines` 和 `plan-files`；写明 `reason`，知道起因的写 `causes`，晚登记且知道实际发生时间的写 `occurred_at`。返回 `unknown-session` 的，说明名字写错了或者对方还没有登记，按 `detail` 列出的名字核对，没有登记的先发消息请它登记。
+6. 任务建立或重新开始之后，第一次派发单元时，把任务的 issue 改为 In progress。
+7. 发消息给它，写明 issue 号和计划文件的绝对路径，关键路径上的写明优先。
 
 依赖还没有满足的单元也可以先派发，engineer 等依赖满足之后开工。要用依赖的结果才能写计划的，等收到依赖满足的通知再写。
 
 几个单元之间的先后、同时做几个、用多少资源，由 engineer 定。看到风险时给它实测的数字，由它决定。不要求它按次序提交合并段、隔开提交或一次只提交一个，真实的次序登记为依赖。
 
-派发之后改了计划的，登记 `replanned`，写明改了什么，再发消息给 engineer。改了接口的，当场找出用到它的其他计划：没有派发的直接改，已经派发的改了之后同样登记和通知。
+派发之后改了计划的，先改计划文件，再在项目根目录运行 `plan-history.sh <issue 号> <计划文件>` 留存新的一版。登记 `replanned`，写明改了什么和 `reason`，在 `metrics` 里报最新的 `plan-declared-items`、`plan-code-lines` 和 `plan-files`，没有变也照报；知道起因的写 `causes`，晚登记且知道实际发生时间的写 `occurred_at`，再发消息给 engineer。改了接口的，当场找出用到它的其他计划：没有派发的直接改，已经派发的改了之后同样留存、登记和通知。
 
 换 engineer：
 
 1. 发消息让原来的 engineer 停下并交出，已经上车的要下车。
-2. 它答复之后，再登记一次 `dispatched`，`assignee` 写新的会话。它没有回应的，不再等，直接登记。单元的状态不变。
+2. 它答复之后，再登记一次 `dispatched`，`assignee` 写新的会话。它没有回应的，不再等，直接登记。单元的状态不变。登记时写明 `reason`，知道起因的写 `causes`，晚登记且知道实际发生时间的写 `occurred_at`；单元最近一次建立或重新开始之后已经派发并报过计划数，同一轮里换人、计划没有变的，不用再报 `plan-declared-items`、`plan-code-lines` 和 `plan-files`，也不用再留存计划。单元重新开始之后的首次派发，计划没有变也要重报这三个数。
 3. 发消息给新的 engineer，写明是接手，以及原来的做到哪里。
 
 ## 答复提问
@@ -165,10 +168,12 @@ engineer 说工作项还要再拆、一个 agent 做不完或要作跨工作项�
 
 | 结论 | 登记 | issue | 发消息给 engineer |
 |---|---|---|---|
-| 批准 | `approved`，写明提交 | 去掉 `needs-acceptance` | 已批准 |
-| 退回 | `returned`，写明提交和原因 | 改为 `in-progress` | 逐条列出要改的问题 |
+| 批准 | `approved`，写明提交和 `reason` | 去掉 `needs-acceptance` | 已批准 |
+| 退回 | `returned`，写明提交和原因，在 `metrics` 里报 `returned-items` | 改为 `in-progress` | 逐条列出要改的问题 |
 
 只有小问题的也按退回处理，在消息里写明都是小问题。engineer 修完重新送审，只评审改动的部分。批准的总是最后要落地的内容。没有提交的单元，两种结论都不写提交，对照它写明的做法和结果。
+
+`approved` 的 `reason` 写清凭什么通过。`returned` 在 `metrics` 里写 `returned-items`，值是这次指出的问题个数，与消息里列的一致。没有经过合并列车、由会话登记的 `landed`，写明合并之前目标分支的末端 `base`；用户手工合并一个单元的，登记 `landed`，写目标分支上的提交和这个 `base`。
 
 ### 怎样评审
 
@@ -229,7 +234,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `issue-left-open`：任务或撤回的单元已结束，issue 一直没有关 | 按对应表写的原因关闭 |
 | `issue-reopened`：条目已结束，issue 又被打开 | 问用户要不要继续做：要做的按“重新开始”处理，不做的说明原因再关闭 |
 | `issue-state-mismatch`：issue 的状态对不上 | 按对应表改正 |
-| `target-commit-unrecorded`：目标分支上有不属于任何单元的新提交 | 查明来历。经合并列车落地而漏登记上车的，请 engineer 补登 `boarded`。用户手工合并了一个单元的，登记 `landed`，一次带来几个提交的写明 `base`。人直接推送、不属于任何单元的，说明原因 |
+| `target-commit-unrecorded`：目标分支上有不属于任何单元的新提交 | 查明来历。经合并列车落地而漏登记上车的，请 engineer 补登 `boarded`。用户手工合并了一个单元的，登记 `landed`，写明目标分支上的提交和合并之前目标分支的末端 `base`。人直接推送、不属于任何单元的，说明原因 |
 | `external-unreadable`：服务读不到 GitHub 或本机仓库 | 查明原因，只有用户能解决的告诉用户。不能说明原因，恢复之后自动消失 |
 | `rules-invalid`：规则文件无效 | 告诉用户文件里哪一处不对，由用户修正。同样不能说明原因 |
 | `ref-unrecorded`：有分支、worktree 或 PR，没有对应的条目 | 查清是谁的：engineer 留下的让它清理，人自己建的说明原因。名字以 `train/` 开头的，多半是提交被拒绝之后留下的合并段分支，让推送它的 engineer 清理 |
@@ -245,6 +250,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `overdue`：目标分支的 CI 很久没有结束 | 查看这次 CI，卡住的处理掉 |
 | `overdue`：目标分支的 CI 失败之后很久没有恢复 | 问负责的 architect 进展；没有人在处理的，自己接手 |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 engineer 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
+| `content-incorrect`：自报内容漏写或写错 | 先核对自己填写的内容，写错的用 `ledger.correct` 更正并写明 `why`，不删除重新登记。问题数对不上的，先和 engineer 对照退回和送审的消息，确实漏改的由 engineer 改完重新送审；写得没有错的说明原因 |
 
 ## 收尾
 

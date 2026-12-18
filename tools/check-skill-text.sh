@@ -412,12 +412,13 @@ check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table
   issue-unrecorded issue-closed-early issue-left-open issue-reopened \
   issue-state-mismatch ref-unrecorded target-commit-unrecorded \
   commits-after-submit landed-commit-missing dependency-never-met overdue \
-  previous-mismatch commit-mismatch condition-unmet external-unreadable rules-invalid
+  previous-mismatch commit-mismatch condition-unmet content-incorrect \
+  external-unreadable rules-invalid
 
 check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table" \
   issue-left-open issue-state-mismatch ref-left-behind commits-after-submit \
   branch-missing landed-commit-missing overdue previous-mismatch \
-  commit-mismatch condition-unmet
+  commit-mismatch condition-unmet content-incorrect
 
 if [ "${#errors[@]}" -gt 0 ]; then
   printf 'Skill text check found %d problem(s):\n' "${#errors[@]}" >&2

@@ -121,6 +121,14 @@ new_case architect-anomaly-row
 sed -i "/^|[[:space:]]*${tick}external-unreadable${tick}${colon}/d" "$case_dir/references/architect.md"
 expect_failure "deleted anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing external-unreadable"
 
+new_case engineer-content-anomaly-row
+sed -i "/^|[[:space:]]*${tick}content-incorrect${tick}${colon}/d" "$case_dir/references/engineer.md"
+expect_failure "deleted content anomaly row in engineer file" "$case_dir/references/engineer.md" "anomaly table is missing content-incorrect"
+
+new_case architect-content-anomaly-row
+sed -i "/^|[[:space:]]*${tick}content-incorrect${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted content anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing content-incorrect"
+
 new_case docs-text
 printf '\n%s\n' "${data[docs_text]}" >> "$case_dir/SKILL.md"
 expect_failure "docs/ text without a link" "$case_dir/SKILL.md" "forbidden reference docs/"

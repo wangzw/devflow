@@ -18,6 +18,7 @@ check: check-skill check-docs check-repo check-go
 
 check-skill:
 	skills/devflow-workflow/scripts/tests/run.sh
+	skills/devflow-workflow/scripts/tests/plan-history.sh
 	yq eval '.' skills/devflow-workflow/rules.yaml >/dev/null
 	python3 -I -m json.tool skills/devflow-workflow/assets/mcp.json >/dev/null
 	tools/check-skill-text.sh
@@ -27,7 +28,7 @@ check-docs:
 	tools/check-mermaid.sh docs skills
 
 check-repo:
-	shellcheck skills/devflow-workflow/scripts/cr.sh skills/devflow-workflow/scripts/tests/run.sh tools/*.sh
+	shellcheck skills/devflow-workflow/scripts/cr.sh skills/devflow-workflow/scripts/plan-history.sh skills/devflow-workflow/scripts/tests/run.sh skills/devflow-workflow/scripts/tests/plan-history.sh tools/*.sh
 	tools/build-release-test.sh
 	tools/release-test.sh
 	actionlint -ignore 'label "ubuntu-26.04" is unknown'

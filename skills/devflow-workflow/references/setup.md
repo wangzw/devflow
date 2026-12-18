@@ -15,7 +15,13 @@
    ```
 
 3. 运行 `devflow serve`，让它开机之后一直在运行。
-4. 把这个 skill 的 `scripts/cr.sh` 放到方便执行的地方，建符号链接就行。服务换过监听地址的，执行它之前设定 `DEVFLOW_URL`，例如 `http://127.0.0.1:40800`。
+4. 把这个 skill 的 `scripts/cr.sh` 和 `scripts/plan-history.sh` 放到 PATH 上方便执行的地方，例如 `~/.local/bin`，建符号链接就行。两个脚本在安装目录里已经有执行权限，符号链接沿用这个权限；复制而不建符号链接时，用 `install -m 0755` 保留执行权限。`~/.local/bin` 不在 PATH 里时，先把它加进去，architect 在项目根目录运行 `plan-history.sh` 时靠它找到脚本。服务换过监听地址的，执行 `cr.sh` 之前设定 `DEVFLOW_URL`，例如 `http://127.0.0.1:40800`。
+
+   ```sh
+   mkdir -p ~/.local/bin
+   ln -s ~/.claude/skills/devflow-workflow/scripts/cr.sh ~/.local/bin/cr.sh
+   ln -s ~/.claude/skills/devflow-workflow/scripts/plan-history.sh ~/.local/bin/plan-history.sh
+   ```
 
 ## 每个项目
 
