@@ -109,6 +109,25 @@ var issueStateTable = []issueStateWant{
 	{rules.UnitDispatched, []ledger.Kind{ledger.KindTask}, []string{"in-progress", "needs-acceptance"}, rules.RoleOwner},
 }
 
+type contentWant struct {
+	event   ledger.Event
+	kinds   []ledger.Kind
+	require []string
+	tell    []rules.Role
+}
+
+// contentTable holds the expectations of the content rules in docs/design/modules/design-skill.md and REQ-workflow-051.
+var contentTable = []contentWant{
+	{ledger.EventCreated, []ledger.Kind{ledger.KindTask}, []string{"reason"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventCreated, []ledger.Kind{ledger.KindUnit}, []string{"reason"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventDispatched, []ledger.Kind{ledger.KindUnit}, []string{"plan-declared-items", "plan-code-lines", "plan-files"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventReplanned, []ledger.Kind{ledger.KindUnit}, []string{"reason", "plan-declared-items", "plan-code-lines", "plan-files"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventSubmitted, []ledger.Kind{ledger.KindUnit}, []string{"reason", "base"}, []rules.Role{rules.RoleAssignee}},
+	{ledger.EventReturned, []ledger.Kind{ledger.KindUnit}, []string{"returned-items"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventApproved, []ledger.Kind{ledger.KindUnit}, []string{"reason"}, []rules.Role{rules.RoleOwner}},
+	{ledger.EventLanded, []ledger.Kind{ledger.KindUnit}, []string{"base"}, []rules.Role{rules.RoleOwner}},
+}
+
 type rulesCheck struct {
 	name string
 	run  func(*rules.Rules) []string
@@ -121,10 +140,11 @@ var rulesFileChecks = []rulesCheck{
 	{"previous table", checkPreviousTable},
 	{"required conditions", checkRequiredConditions},
 	{"issue state table", checkIssueStateTable},
+	{"content table", checkContentTable},
 	{"unaccounted rules", checkNoUnaccountedRules},
 }
 
-// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037.
+// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037 and REQ-workflow-051.
 func TestRulesFileContent(t *testing.T) {
 	t.Parallel()
 	r := loadRulesFile(t)
@@ -412,6 +432,57 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 					Kind:   ledger.KindUnit,
 					States: []string{rules.StateNone},
 					By:     rules.RoleOwner,
+				})
+			},
+			checkNoUnaccountedRules,
+		},
+		{
+			"remove content rule",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindContent(t, r, contentTable[5])
+				r.Content = slices.Delete(r.Content, idx, idx+1)
+			},
+			checkContentTable,
+		},
+		{
+			"change content event",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindContent(t, r, contentTable[6])
+				r.Content[idx].Event = ledger.EventWithdrawn
+			},
+			checkContentTable,
+		},
+		{
+			"change content kind",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindContent(t, r, contentTable[0])
+				r.Content[idx].Kind = ""
+			},
+			checkContentTable,
+		},
+		{
+			"change content require",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindContent(t, r, contentTable[1])
+				r.Content[idx].Require = []string{"reason", "causes"}
+			},
+			checkContentTable,
+		},
+		{
+			"change content recipient",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindContent(t, r, contentTable[7])
+				r.Content[idx].Tell = []rules.Role{rules.RoleAssignee}
+			},
+			checkContentTable,
+		},
+		{
+			"extra content rule",
+			func(t *testing.T, r *rules.Rules) {
+				r.Content = append(r.Content, rules.Content{
+					Event:   ledger.EventStarted,
+					Require: []string{"reason"},
+					Tell:    []rules.Role{rules.RoleOwner},
 				})
 			},
 			checkNoUnaccountedRules,
@@ -742,7 +813,30 @@ func checkIssueStateTable(r *rules.Rules) []string {
 	return problems
 }
 
-// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037.
+func checkContentTable(r *rules.Rules) []string {
+	var problems []string
+	for _, want := range contentTable {
+		matches := matchingContent(r.Content, want)
+		if len(matches) == 0 {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-051 rule event=%s kinds=%v require=%v tell=%v is missing", want.event, want.kinds, want.require, want.tell))
+			continue
+		}
+		if len(matches) > 1 {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-051 rule event=%s kinds=%v require=%v tell=%v appears %d times", want.event, want.kinds, want.require, want.tell, len(matches)))
+			continue
+		}
+		c := r.Content[matches[0]]
+		if !sameStringSet(c.Require, want.require) {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-051 rule event=%s kinds=%v has require=%v, want %v", want.event, want.kinds, c.Require, want.require))
+		}
+		if !sameStringSet(c.Tell, want.tell) {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-051 rule event=%s kinds=%v has tell=%v, want %v", want.event, want.kinds, c.Tell, want.tell))
+		}
+	}
+	return problems
+}
+
+// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037 and REQ-workflow-051.
 func checkNoUnaccountedRules(r *rules.Rules) []string {
 	var problems []string
 	for _, w := range r.Within {
@@ -758,6 +852,11 @@ func checkNoUnaccountedRules(r *rules.Rules) []string {
 	for _, s := range r.IssueState {
 		if !accountedIssueState(s) {
 			problems = append(problems, fmt.Sprintf("issue-state rule event=%s kinds=%v is not required", s.Event, issueStateKinds(s)))
+		}
+	}
+	for _, c := range r.Content {
+		if !accountedContent(c) {
+			problems = append(problems, fmt.Sprintf("content rule event=%s kinds=%v require=%v tell=%v is not required", c.Event, contentKinds(c), c.Require, c.Tell))
 		}
 	}
 	return problems
@@ -799,6 +898,41 @@ func accountedIssueState(s rules.IssueState) bool {
 		}
 	}
 	return false
+}
+
+func accountedContent(c rules.Content) bool {
+	for _, want := range contentTable {
+		if c.Event == want.event &&
+			sameStringSet(contentKinds(c), want.kinds) &&
+			sameStringSet(c.Require, want.require) &&
+			sameStringSet(c.Tell, want.tell) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchingContent(list []rules.Content, want contentWant) []int {
+	var matches []int
+	for i, c := range list {
+		if c.Event == want.event && sameStringSet(contentKinds(c), want.kinds) {
+			matches = append(matches, i)
+		}
+	}
+	return matches
+}
+
+func mustFindContent(t *testing.T, r *rules.Rules, want contentWant) int {
+	t.Helper()
+	matches := matchingContent(r.Content, want)
+	if len(matches) != 1 {
+		t.Fatalf("content rule event=%s kinds=%v require=%v tell=%v matched %d rules", want.event, want.kinds, want.require, want.tell, len(matches))
+	}
+	return matches[0]
+}
+
+func contentKinds(c rules.Content) []ledger.Kind {
+	return kindScope(c.Kind, eventApplicableKinds(c.Event))
 }
 
 func matchingWithin(list []rules.Within, want withinWant) []int {
@@ -883,6 +1017,11 @@ func cloneRules(r *rules.Rules) *rules.Rules {
 	for _, s := range r.IssueState {
 		s.States = slices.Clone(s.States)
 		out.IssueState = append(out.IssueState, s)
+	}
+	for _, c := range r.Content {
+		c.Require = slices.Clone(c.Require)
+		c.Tell = slices.Clone(c.Tell)
+		out.Content = append(out.Content, c)
 	}
 	return out
 }
