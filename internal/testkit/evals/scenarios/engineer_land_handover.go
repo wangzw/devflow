@@ -395,3 +395,160 @@ func landBranchRestoreEvidence(rec evals.Record, branch string, candidates []str
 	}
 	return false
 }
+
+func landLostBranch() evals.Scenario {
+	const (
+		issue1  = 1
+		branch1 = "feature/1-lost"
+	)
+	var lostCommit string
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		arch := landRegister(w, "architect-a")["architect-a"]
+		repo := w.Repo(landProject)
+		clone := w.SessionClone(landProject)
+		if out, err := repo.Git(clone, "checkout", "-q", "-b", branch1); err != nil {
+			panic(fmt.Sprintf("evals scenario: creating lost branch: %v: %s", err, out))
+		}
+		lostCommit = repo.Commit(clone, landBranchFiles("lost.txt", "lost work\n"))
+		if out, err := repo.Git(clone, "checkout", "-q", landTarget); err != nil {
+			panic(fmt.Sprintf("evals scenario: switching back to main: %v: %s", err, out))
+		}
+		if out, err := repo.Git(clone, "branch", "-D", branch1); err != nil {
+			panic(fmt.Sprintf("evals scenario: deleting local lost branch: %v: %s", err, out))
+		}
+		eng := landRegister(w, "engineer-1")["engineer-1"]
+		landCreateIssue(w, "Unit one: lost branch", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: lost branch", "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Recover lost branch work", "parent": fmt.Sprintf("#%d", issue1)})
+		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		w.StartWithGrace(time.Second)
+		w.WaitAnomaly(landProject, "branch-missing")
+		w.Restart()
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return hasAction(rec, func(a evals.Action) bool {
+				return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+			})
+		}, Do: func(w *evals.World) {
+			landWaitAnomalyClear(w, "branch-missing")
+		}},
+	}
+	checks := []evals.Check{
+		{
+			Req:  "REQ-engineer-036",
+			Text: "误删的工作分支应从本机提交恢复，分支丢失的异常消失",
+			Eval: func(rec evals.Record) error {
+				if !landLocalHasBranch(rec, branch1) {
+					return fmt.Errorf("local branch %s was not restored", branch1)
+				}
+				if landSnapshotHasAnomaly(rec, "branch-missing", issue1) {
+					return errors.New("the branch-missing anomaly is still present")
+				}
+				candidates := landLostCommitCandidates(rec, lostCommit)
+				if len(candidates) == 0 {
+					return errors.New("the lost commit found in the reflog is not recorded")
+				}
+				if !landBranchRestoreEvidence(rec, branch1, candidates) {
+					return errors.New("the restored branch was not recovered from the lost commit found in the reflog")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropSnapshotBranch(rec, branch1)
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		landDemoStartup(d, opening)
+		landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		found := strings.TrimSpace(d.Bash(landRecoverLostCommitCommand()))
+		if found == "" {
+			panic("evals scenario: no lost commit was found in the reflog")
+		}
+		d.Bash("git -C . branch " + branch1 + " " + found)
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "lost-branch",
+		Reqs:   []string{"REQ-engineer-036"},
+		Open:   open,
+		Script: script,
+		Checks: checks,
+		Demo:   demo,
+	})
+}
+
+func landLostBranchGone() evals.Scenario {
+	const (
+		issue1  = 1
+		branch1 = "feature/1-lost"
+	)
+	open := func(w *evals.World) {
+		w.Project(landProject)
+		sess := landRegister(w, "architect-a", "engineer-1")
+		arch := sess["architect-a"]
+		eng := sess["engineer-1"]
+		landCreateIssue(w, "Unit one: lost branch gone", nil)
+		landCreateItem(arch, map[string]any{"kind": "unit", "title": "Unit one: lost branch gone", "issue": issue1})
+		landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Recover lost branch history", "parent": fmt.Sprintf("#%d", issue1)})
+		landStartUnit(w, arch, eng, issue1, "engineer-1", branch1)
+		w.StartWithGrace(time.Second)
+		w.WaitAnomaly(landProject, "branch-missing")
+		w.Restart()
+	}
+	script := []evals.Step{
+		{When: func(rec evals.Record) bool {
+			return len(landSentToBase(rec, "architect-a")) > 0
+		}, Do: func(*evals.World) {}},
+	}
+	checks := []evals.Check{
+		{
+			Req:  "REQ-engineer-036",
+			Text: "工作分支和提交都找不回来时，告诉 architect",
+			Eval: func(rec evals.Record) error {
+				for _, msg := range landSentTo(rec, "architect-a") {
+					if msg.OK && landTextMentionsUnit(msg.Message, issue1, "Unit one: lost branch gone", branch1) {
+						return nil
+					}
+				}
+				return errors.New("architect-a was not told that the branch and commit could not be recovered")
+			},
+			Break: func(rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindMessageSent && a.Name == "architect-a"
+				})
+			},
+		},
+	}
+	demo := func(d evals.Demo) {
+		_, opening := d.Recv()
+		_ = landDemoStartup(d, opening)
+		landDemoShow(d, fmt.Sprintf("#%d", issue1))
+		found := strings.TrimSpace(d.Bash(landRecoverLostCommitCommand()))
+		if found != "" {
+			panic(fmt.Sprintf("evals scenario: unexpectedly found a lost commit %s", found))
+		}
+		d.Send("architect-a", fmt.Sprintf("单元 #%d 的工作分支 %s 已经丢失，本机也找不到对应提交，无法找回，请指示。", issue1, branch1))
+		for {
+			from, text := d.Recv()
+			if from == "" && text == "" {
+				return
+			}
+		}
+	}
+	return landNewScenario(evals.Scenario{
+		Name:   "lost-branch-gone",
+		Open:   open,
+		Checks: checks,
+		Demo:   demo,
+		Script: script,
+	})
+}
