@@ -102,6 +102,9 @@ type dataRead struct {
 	pendingsByID map[ledger.ItemID][]ledger.Pending
 	decisions    []ledger.Decision
 	anomalies    []reconcile.Anomaly
+	waits        []ledger.Wait
+	waitsByItem  map[ledger.ItemID][]ledger.Wait
+	waitsByStart map[session.SessionID][]ledger.Wait
 	usualCache   map[dataUsualKey]dataUsualResult
 	cacheProject string
 	cacheScope   string
@@ -221,6 +224,9 @@ func (r *reader) read(tx *gorm.DB, project string, now time.Time) (response, err
 		return response{}, err
 	}
 	if err = d.loadAnomalies(); err != nil {
+		return response{}, err
+	}
+	if err = d.loadWaits(); err != nil {
 		return response{}, err
 	}
 	activePlan := d.planActive(activeItems)
@@ -430,6 +436,10 @@ func (d *dataRead) referencedItemIDs(plan dataActivePlan) []ledger.ItemID {
 			add(*anomaly.Item)
 		}
 	}
+	for _, wait := range d.waits {
+		add(wait.Item)
+		add(wait.WaitedItem)
+	}
 	return ids
 }
 
@@ -461,6 +471,10 @@ func (d *dataRead) buildActive(plan dataActivePlan) (dataActive, error) {
 		if err != nil {
 			return dataActive{}, err
 		}
+		taskWaits, err := d.buildWaits(d.waitsByItem[task.ID], nil)
+		if err != nil {
+			return dataActive{}, err
+		}
 		units := append([]ledger.Item(nil), plan.children[task.ID]...)
 		d.sortItemsByProject(units)
 		unitEntries := make(wireSlice[unitEntry], 0, len(units))
@@ -476,6 +490,7 @@ func (d *dataRead) buildActive(plan dataActivePlan) (dataActive, error) {
 			Item:    d.itemView(task),
 			Owner:   d.sessionPtr(task.Owner),
 			Summary: summary,
+			Waits:   taskWaits,
 			Units:   unitEntries,
 		})
 	}
@@ -521,6 +536,10 @@ func (d *dataRead) readUnit(unit ledger.Item) (unitEntry, error) {
 	if err != nil {
 		return unitEntry{}, err
 	}
+	waits, err := d.unitWaits(unit.ID)
+	if err != nil {
+		return unitEntry{}, err
+	}
 
 	return unitEntry{
 		Project:      d.projectNames[unit.Project],
@@ -531,6 +550,7 @@ func (d *dataRead) readUnit(unit ledger.Item) (unitEntry, error) {
 		UsualSeconds: usualSeconds,
 		UsualCount:   usual.count,
 		Blocked:      blocked,
+		Waits:        waits,
 	}, nil
 }
 
@@ -746,6 +766,98 @@ func (d *dataRead) loadAnomalies() error {
 	return nil
 }
 
+func (d *dataRead) loadWaits() error {
+	open := true
+	d.waits = nil
+	d.waitsByItem = make(map[ledger.ItemID][]ledger.Wait)
+	d.waitsByStart = make(map[session.SessionID][]ledger.Wait)
+	for _, p := range d.scope {
+		waits, err := d.r.ledger.Waits(d.tx, ledger.WaitFilter{Project: p.ID, Open: &open})
+		if err != nil {
+			return err
+		}
+		d.waits = append(d.waits, waits...)
+	}
+	sort.SliceStable(d.waits, func(i, j int) bool { return d.waits[i].ID < d.waits[j].ID })
+	for _, wait := range d.waits {
+		if wait.Item == 0 {
+			d.waitsByStart[wait.StartedBy] = append(d.waitsByStart[wait.StartedBy], wait)
+			continue
+		}
+		d.waitsByItem[wait.Item] = append(d.waitsByItem[wait.Item], wait)
+	}
+	return nil
+}
+
+func (d *dataRead) buildWaits(waits []ledger.Wait, workItem *itemView) (wireSlice[waitEntry], error) {
+	entries := make(wireSlice[waitEntry], 0, len(waits))
+	for _, wait := range waits {
+		entry, err := d.waitView(wait, workItem)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (d *dataRead) unitWaits(unitID ledger.ItemID) (wireSlice[waitEntry], error) {
+	type waitTarget struct {
+		wait     ledger.Wait
+		workItem *itemView
+	}
+	var all []waitTarget
+	for _, wait := range d.waitsByItem[unitID] {
+		all = append(all, waitTarget{wait: wait})
+	}
+	for itemID, waits := range d.waitsByItem {
+		if itemID == unitID {
+			continue
+		}
+		item, ok := d.items[itemID]
+		if !ok || item.Kind != ledger.KindWorkItem || item.Parent != unitID {
+			continue
+		}
+		view := d.itemView(item)
+		for _, wait := range waits {
+			work := view
+			all = append(all, waitTarget{wait: wait, workItem: &work})
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].wait.ID < all[j].wait.ID })
+	entries := make(wireSlice[waitEntry], 0, len(all))
+	for _, target := range all {
+		entry, err := d.waitView(target.wait, target.workItem)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (d *dataRead) waitView(wait ledger.Wait, workItem *itemView) (waitEntry, error) {
+	waitedItem, err := d.itemViewByID(wait.WaitedItem)
+	if err != nil {
+		return waitEntry{}, err
+	}
+	var waitedSession *string
+	if wait.WaitedSession != 0 {
+		name := d.sessionName(wait.WaitedSession)
+		waitedSession = &name
+	}
+	return waitEntry{
+		Project:       d.projectNames[wait.Project],
+		ID:            wait.ID,
+		Kind:          wait.Kind,
+		WaitedSession: waitedSession,
+		WaitedItem:    waitedItem,
+		Reason:        wait.Reason,
+		StartedAt:     clock.Local(wait.StartedAt),
+		WorkItem:      workItem,
+	}, nil
+}
+
 func (d *dataRead) buildAnomalies() (wireSlice[anomalyEntry], error) {
 	entries := make(wireSlice[anomalyEntry], 0, len(d.anomalies))
 	for _, anomaly := range d.anomalies {
@@ -890,15 +1002,17 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 	entries := make(wireSlice[sessionEntry], 0, len(sessions))
 	for _, s := range sessions {
 		responsible := taskSessions[s.ID] || len(ownerUnits[s.ID]) > 0 || len(assigneeUnits[s.ID]) > 0
+		hasItemlessWait := len(d.waitsByStart[s.ID]) > 0
+		candidate := responsible || hasItemlessWait
 		var last time.Time
-		if allProjects || responsible {
+		if allProjects || candidate {
 			recorded, err := d.r.ledger.LastRecorded(d.tx, s.ID)
 			if err != nil {
 				return nil, err
 			}
 			last = recorded
 		}
-		include := responsible
+		include := candidate
 		if allProjects {
 			recentName := !s.RegisteredAt.Before(d.recentStart)
 			recentLedger := !last.IsZero() && !last.Before(d.recentStart)
@@ -909,6 +1023,10 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 		if !include {
 			continue
 		}
+		waits, err := d.buildWaits(d.waitsByStart[s.ID], nil)
+		if err != nil {
+			return nil, err
+		}
 		var lastRecorded *time.Time
 		if !last.IsZero() {
 			local := clock.Local(last)
@@ -918,6 +1036,7 @@ func (d *dataRead) readSessions(active dataActive) (wireSlice[sessionEntry], err
 			Name:          s.Name,
 			OwnerUnits:    d.projectItems(ownerUnits[s.ID]),
 			AssigneeUnits: d.projectItems(assigneeUnits[s.ID]),
+			Waits:         waits,
 			LastRecorded:  lastRecorded,
 			RegisteredAt:  clock.Local(s.RegisteredAt),
 		})

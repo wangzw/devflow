@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/devflow/internal/ledger"
 )
 
 // TestContractPageSamples checks that every page sample decodes strictly into
@@ -50,6 +52,18 @@ func TestContractPageSamples(t *testing.T) {
 						path, got.Decisions[i].ID, got.Decisions[i].At, got.Decisions[i-1].ID, got.Decisions[i-1].At)
 				}
 			}
+			for _, task := range got.Active.Tasks {
+				contractCheckWaits(t, path, "task", task.Waits)
+				for _, unit := range task.Units {
+					contractCheckWaits(t, path, "unit", unit.Waits)
+				}
+			}
+			for _, unit := range got.Active.Units {
+				contractCheckWaits(t, path, "unit", unit.Waits)
+			}
+			for _, session := range got.Sessions {
+				contractCheckWaits(t, path, "session", session.Waits)
+			}
 			encoded, err := json.Marshal(got)
 			if err != nil {
 				t.Fatalf("%s: marshaling response: %v", path, err)
@@ -69,6 +83,23 @@ func TestContractPageSamples(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatalf("no page samples in %s", dir)
+	}
+}
+
+func contractCheckWaits(t *testing.T, path, owner string, entries []waitEntry) {
+	t.Helper()
+	seen := make(map[ledger.WaitID]bool, len(entries))
+	for i, entry := range entries {
+		if entry.ID == 0 || entry.Project == "" || entry.Kind == "" || entry.Reason == "" || entry.StartedAt.IsZero() {
+			t.Errorf("%s: %s wait %d is missing required fields: %+v", path, owner, entry.ID, entry)
+		}
+		if seen[entry.ID] {
+			t.Errorf("%s: %s repeats wait id %d", path, owner, entry.ID)
+		}
+		seen[entry.ID] = true
+		if i > 0 && entry.ID < entries[i-1].ID {
+			t.Errorf("%s: %s wait %d is out of id order after %d", path, owner, entry.ID, entries[i-1].ID)
+		}
 	}
 }
 

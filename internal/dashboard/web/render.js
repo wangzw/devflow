@@ -26,6 +26,9 @@ const ANOMALY_KIND_NAMES = {
   "content-incorrect": "reported content incorrect",
   "external-unreadable": "cannot read external system",
   "rules-invalid": "invalid rules file",
+  "wait-conflict-ended": "waiting for a conflicting item that has ended",
+  "wait-load-idle": "waiting for machine load with nothing in progress",
+  "wait-overdue": "waiting longer than the time limit",
 };
 
 const SECTOR_QUERY = "main section";
@@ -347,6 +350,83 @@ function plural(count, unit) {
   return count === 1 ? unit : `${unit}s`;
 }
 
+function itemText(item) {
+  if (item === null || item === undefined || typeof item !== "object") {
+    return "No item";
+  }
+  const kind = KIND_NAMES[item.kind] || fallbackText(item.kind, "Item");
+  const id = attrValue(item.id, "?");
+  let text = `${kind} ${id}`;
+  const title = textOf(item.title);
+  if (title !== "") {
+    text += ` ${title}`;
+  }
+  const issue = textOf(item.issue);
+  if (issue !== "") {
+    text += ` ${issue}`;
+  }
+  return text;
+}
+
+function waitLine(wait, nowParsed) {
+  const kind = textOf(wait.kind);
+  let phrase;
+  if (kind === "answer") {
+    phrase = `Waiting for an answer from ${fallbackText(wait.waited_session, "No session")}`;
+  } else if (kind === "load") {
+    phrase = "Waiting for machine load";
+  } else if (kind === "conflict") {
+    phrase = `Waiting because of a conflict with ${itemText(wait.waited_item)}`;
+  } else if (kind === "external") {
+    phrase = "Waiting for an external condition";
+  } else {
+    phrase = `Waiting (${fallbackText(wait.kind, "unknown kind")})`;
+  }
+  let prefix = "";
+  const workItem = wait.work_item;
+  if (workItem !== null && workItem !== undefined && typeof workItem === "object") {
+    const title = textOf(workItem.title);
+    prefix = title === "" ? `${itemText(workItem)}: ` : `${title}: `;
+  }
+  const reason = fallbackText(wait.reason, "No reason");
+  const elapsed = elapsedSeconds(nowParsed, wait.started_at);
+  const duration = elapsed === null ? "Time unknown" : formatDuration(elapsed);
+  return `${prefix}${phrase}: ${reason}, ${duration}`;
+}
+
+function waitsNode(waitsValue, nowParsed) {
+  const waits = validItems(waitsValue);
+  if (waits.length === 0) {
+    return null;
+  }
+  const list = makeElement("div", "waits");
+  for (const wait of waits) {
+    const line = makeElement("p", "wait multiline", waitLine(wait, nowParsed));
+    setData(line, "waitId", wait.id);
+    list.append(line);
+  }
+  return list;
+}
+
+function appendWaits(container, waitsValue, nowParsed) {
+  const node = waitsNode(waitsValue, nowParsed);
+  if (node !== null) {
+    container.append(node);
+  }
+}
+
+function sessionWaiting(session, nowParsed) {
+  const group = makeElement("div", "session-waits");
+  group.append(makeElement("h4", "", "Waiting"));
+  const node = waitsNode(session.waits, nowParsed);
+  if (node === null) {
+    group.append(makeElement("p", "waits-none", "None"));
+  } else {
+    group.append(node);
+  }
+  return group;
+}
+
 function renderWaiting(body, entries, nowParsed) {
   const items = validItems(entries);
   if (items.length === 0) {
@@ -407,6 +487,7 @@ function renderTask(task, nowParsed) {
   article.append(meta);
   article.append(makeElement("p", "owner multiline", `owner: ${fallbackText(task.owner, "Unspecified")}`));
   article.append(makeElement("p", "summary multiline", fallbackText(task.summary, "None")));
+  appendWaits(article, task.waits, nowParsed);
   const units = validItems(task.units);
   if (units.length > 0) {
     const box = makeElement("div", "units");
@@ -428,6 +509,7 @@ function renderUnit(unit, fallbackProject, nowParsed) {
   appendItem(meta, unit.item);
   article.append(meta);
   article.append(makeElement("p", "line multiline", unitLine(unit, nowParsed)));
+  appendWaits(article, unit.waits, nowParsed);
   return article;
 }
 
@@ -747,6 +829,7 @@ function renderSessions(body, entries, nowParsed) {
     article.append(
       unitGroup("assignee", "Units as assignee", session.assignee_units, session.name),
     );
+    article.append(sessionWaiting(session, nowParsed));
     body.append(article);
   }
 }

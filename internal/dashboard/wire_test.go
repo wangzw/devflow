@@ -61,6 +61,23 @@ func TestWireFilledResponse(t *testing.T) {
 	correctedAt := clock.Local(time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC))
 	lastRecorded := time.Date(2026, 12, 17, 9, 55, 0, 0, loc)
 	registeredAt := time.Date(2026, 12, 16, 9, 0, 0, 0, loc)
+	waitTaskAt := time.Date(2026, 12, 17, 9, 30, 0, 0, loc)
+	waitLoadAt := time.Date(2026, 12, 17, 9, 35, 0, 0, loc)
+	waitWorkAt := time.Date(2026, 12, 17, 9, 40, 0, 0, loc)
+	waitSessionAt := time.Date(2026, 12, 17, 9, 45, 0, 0, loc)
+	workItemView := itemView{
+		ID:    ledger.ItemID(15),
+		Kind:  ledger.KindWorkItem,
+		Title: "Export CSV",
+		Issue: nil,
+	}
+	conflictItem := itemView{
+		ID:     ledger.ItemID(12),
+		Kind:   ledger.KindUnit,
+		Title:  "Embed web files",
+		Issue:  wirePtr("example/app#12"),
+		Status: ledger.EventApproved.Label(),
+	}
 
 	filled := response{
 		Now:      now,
@@ -95,6 +112,14 @@ func TestWireFilledResponse(t *testing.T) {
 				},
 				Owner:   wirePtr("architect"),
 				Summary: "6 units, 2 landed",
+				Waits: wireSlice[waitEntry]{{
+					Project:       "example/app",
+					ID:            ledger.WaitID(1),
+					Kind:          ledger.WaitAnswer,
+					WaitedSession: wirePtr("architect"),
+					Reason:        "Which page layout?",
+					StartedAt:     waitTaskAt,
+				}},
 				Units: wireSlice[unitEntry]{{
 					Project: "example/app",
 					Item: itemView{
@@ -112,6 +137,24 @@ func TestWireFilledResponse(t *testing.T) {
 					Blocked: wireSlice[blockedEntry]{
 						{Kind: blockedKindDependency, Text: "waiting for Unit 17 to land"},
 						{Kind: blockedKindPending, Text: "Waiting for a decision: Deploy to the test environment?"},
+					},
+					Waits: wireSlice[waitEntry]{
+						{
+							Project:   "example/app",
+							ID:        ledger.WaitID(2),
+							Kind:      ledger.WaitLoad,
+							Reason:    "two end-to-end test runs use all cores",
+							StartedAt: waitLoadAt,
+						},
+						{
+							Project:       "example/app",
+							ID:            ledger.WaitID(3),
+							Kind:          ledger.WaitAnswer,
+							WaitedSession: wirePtr("architect"),
+							Reason:        "Which columns?",
+							StartedAt:     waitWorkAt,
+							WorkItem:      &workItemView,
+						},
 					},
 				}},
 			}},
@@ -238,6 +281,14 @@ func TestWireFilledResponse(t *testing.T) {
 					Status: ledger.EventApproved.Label(),
 				},
 			}},
+			Waits: wireSlice[waitEntry]{{
+				Project:    "example/app",
+				ID:         ledger.WaitID(4),
+				Kind:       ledger.WaitConflict,
+				WaitedItem: &conflictItem,
+				Reason:     "Conflicting deployment",
+				StartedAt:  waitSessionAt,
+			}},
 			LastRecorded: wirePtr(lastRecorded),
 			RegisteredAt: registeredAt,
 		}},
@@ -257,12 +308,23 @@ func TestWireFilledResponse(t *testing.T) {
       "project": "example/app",
       "item": {"id": 9, "kind": "task", "title": "Deliver the Dashboard web page", "issue": "example/app#9", "status": "Created"},
       "owner": "architect", "summary": "6 units, 2 landed",
+      "waits": [{
+        "project": "example/app", "id": 1, "kind": "answer", "waited_session": "architect", "waited_item": null,
+        "reason": "Which page layout?", "started_at": "2026-12-17T09:30:00+08:00", "work_item": null
+      }],
       "units": [{
         "project": "example/app",
         "item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
         "session": "engineer-1", "session_role": "assignee",
         "status_at": "2026-12-17T09:20:00+08:00", "usual_seconds": 2700, "usual_count": 7,
-        "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land"}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?"}]
+        "blocked": [{"kind": "dependency", "text": "waiting for Unit 17 to land"}, {"kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?"}],
+        "waits": [
+          {"project": "example/app", "id": 2, "kind": "load", "waited_session": null, "waited_item": null,
+           "reason": "two end-to-end test runs use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": null},
+          {"project": "example/app", "id": 3, "kind": "answer", "waited_session": "architect", "waited_item": null,
+           "reason": "Which columns?", "started_at": "2026-12-17T09:40:00+08:00",
+           "work_item": {"id": 15, "kind": "work-item", "title": "Export CSV", "issue": null, "status": ""}}
+        ]
       }]
     }],
     "units": [{
@@ -270,7 +332,7 @@ func TestWireFilledResponse(t *testing.T) {
       "item": {"id": 21, "kind": "unit", "title": "Complete end-to-end tests", "issue": "example/app#21", "status": "In progress"},
       "session": "engineer-2", "session_role": "owner",
       "status_at": "2026-12-17T08:00:00+08:00", "usual_seconds": 3600, "usual_count": 8,
-      "blocked": []
+      "blocked": [], "waits": []
     }]
   },
   "anomalies": [{
@@ -303,6 +365,11 @@ func TestWireFilledResponse(t *testing.T) {
     "name": "engineer-1",
     "owner_units": [{"project": "example/app", "item": {"id": 21, "kind": "unit", "title": "Complete end-to-end tests", "issue": "example/app#21", "status": "In progress"}}],
     "assignee_units": [{"project": "example/app", "item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"}}],
+    "waits": [{
+      "project": "example/app", "id": 4, "kind": "conflict", "waited_session": null,
+      "waited_item": {"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Approved"},
+      "reason": "Conflicting deployment", "started_at": "2026-12-17T09:45:00+08:00", "work_item": null
+    }],
     "last_recorded": "2026-12-17T09:55:00+08:00", "registered_at": "2026-12-16T09:00:00+08:00"
   }]
 }`
@@ -368,7 +435,7 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "taskEntry",
 			value: taskEntry{},
-			want:  `{"project": "", "item": ` + zeroItem + `, "owner": null, "summary": "", "units": []}`,
+			want:  `{"project": "", "item": ` + zeroItem + `, "owner": null, "summary": "", "waits": [], "units": []}`,
 		},
 		{
 			name:  "unitEntry",
@@ -376,13 +443,21 @@ func TestWireZeroValues(t *testing.T) {
 			want: `{
   "project": "", "item": ` + zeroItem + `,
   "session": null, "session_role": "", "status_at": "` + zeroTime + `",
-  "usual_seconds": null, "usual_count": 0, "blocked": []
+  "usual_seconds": null, "usual_count": 0, "blocked": [], "waits": []
 }`,
 		},
 		{
 			name:  "blockedEntry",
 			value: blockedEntry{},
 			want:  `{"kind": "", "text": ""}`,
+		},
+		{
+			name:  "waitEntry",
+			value: waitEntry{},
+			want: `{
+  "project": "", "id": 0, "kind": "", "waited_session": null, "waited_item": null,
+  "reason": "", "started_at": "` + zeroTime + `", "work_item": null
+}`,
 		},
 		{
 			name:  "anomalyEntry",
@@ -467,7 +542,7 @@ func TestWireZeroValues(t *testing.T) {
 			name:  "sessionEntry",
 			value: sessionEntry{},
 			want: `{
-  "name": "", "owner_units": [], "assignee_units": [],
+  "name": "", "owner_units": [], "assignee_units": [], "waits": [],
   "last_recorded": null, "registered_at": "` + zeroTime + `"
 }`,
 		},
@@ -512,6 +587,7 @@ func TestWireLocalTimes(t *testing.T) {
 		}},
 		Active: activeView{
 			Tasks: wireSlice[taskEntry]{{
+				Waits: wireSlice[waitEntry]{{StartedAt: local}},
 				Units: wireSlice[unitEntry]{{StatusAt: local}},
 			}},
 			Units: wireSlice[unitEntry]{{StatusAt: local}},
@@ -547,7 +623,7 @@ func TestWireLocalTimes(t *testing.T) {
 	}
 	walk(wireDecodeJSON(t, got))
 
-	const wantCount = 10
+	const wantCount = 11
 	if len(times) != wantCount {
 		t.Fatalf("found %d RFC 3339 strings, want %d: %v", len(times), wantCount, times)
 	}

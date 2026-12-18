@@ -34,6 +34,18 @@
         },
         "owner": "architect",
         "summary": "6 units, 2 landed",
+        "waits": [
+          {
+            "project": "example/app",
+            "id": 30,
+            "kind": "answer",
+            "waited_session": "architect",
+            "waited_item": null,
+            "reason": "Which deployment environment?",
+            "started_at": "2026-12-17T09:40:00+08:00",
+            "work_item": null
+          }
+        ],
         "units": [
           {
             "project": "example/app",
@@ -49,7 +61,8 @@
             "status_at": "2026-12-17T09:20:00+08:00",
             "usual_seconds": 2700,
             "usual_count": 7,
-            "blocked": []
+            "blocked": [],
+            "waits": []
           },
           {
             "project": "example/app",
@@ -65,7 +78,8 @@
             "status_at": "2026-12-17T08:40:00+08:00",
             "usual_seconds": null,
             "usual_count": 3,
-            "blocked": []
+            "blocked": [],
+            "waits": []
           },
           {
             "project": "example/app",
@@ -83,7 +97,8 @@
             "usual_count": 5,
             "blocked": [
               { "kind": "dependency", "text": "waiting for Unit 17 to land" }
-            ]
+            ],
+            "waits": []
           },
           {
             "project": "example/app",
@@ -101,6 +116,24 @@
             "usual_count": 2,
             "blocked": [
               { "kind": "pending", "text": "Waiting for a decision: Deploy to the test environment?" }
+            ],
+            "waits": [
+              {
+                "project": "example/app",
+                "id": 32,
+                "kind": "answer",
+                "waited_session": "architect",
+                "waited_item": null,
+                "reason": "Which environment to verify?",
+                "started_at": "2026-12-17T09:45:00+08:00",
+                "work_item": {
+                  "id": 40,
+                  "kind": "work-item",
+                  "title": "Verify deployment checklist",
+                  "issue": null,
+                  "status": "In progress"
+                }
+              }
             ]
           }
         ]
@@ -121,7 +154,19 @@
         "status_at": "2026-12-17T08:00:00+08:00",
         "usual_seconds": 3600,
         "usual_count": 8,
-        "blocked": []
+        "blocked": [],
+        "waits": [
+          {
+            "project": "example/app",
+            "id": 33,
+            "kind": "load",
+            "waited_session": null,
+            "waited_item": null,
+            "reason": "two end-to-end test runs use all cores",
+            "started_at": "2026-12-17T09:35:00+08:00",
+            "work_item": null
+          }
+        ]
       }
     ]
   },
@@ -371,6 +416,7 @@
         }
       ],
       "assignee_units": [],
+      "waits": [],
       "last_recorded": "2026-12-17T09:30:00+08:00",
       "registered_at": "2026-12-16T08:30:00+08:00"
     },
@@ -409,6 +455,18 @@
           }
         }
       ],
+      "waits": [
+        {
+          "project": "example/app",
+          "id": 31,
+          "kind": "answer",
+          "waited_session": "architect",
+          "waited_item": null,
+          "reason": "Which deployment window should we use?",
+          "started_at": "2026-12-17T09:30:00+08:00",
+          "work_item": null
+        }
+      ],
       "last_recorded": "2026-12-17T09:55:00+08:00",
       "registered_at": "2026-12-16T09:00:00+08:00"
     },
@@ -437,6 +495,7 @@
           }
         }
       ],
+      "waits": [],
       "last_recorded": "2026-12-17T09:50:00+08:00",
       "registered_at": "2026-12-16T09:30:00+08:00"
     }

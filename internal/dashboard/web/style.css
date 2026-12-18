@@ -311,6 +311,7 @@ ol.options li {
 .no-options,
 .empty,
 .units-none,
+.waits-none,
 .stat-none {
   color: var(--muted);
 }
@@ -335,6 +336,19 @@ ol.options li {
 
 .line {
   font-weight: 500;
+}
+
+.waits,
+.session-waits {
+  margin-top: 0.35rem;
+}
+
+.wait {
+  font-weight: 500;
+}
+
+.session-waits > h4 {
+  margin-top: 0.5rem;
 }
 
 .summary {

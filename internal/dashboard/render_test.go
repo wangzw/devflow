@@ -175,6 +175,7 @@ func TestRenderWalkthrough(t *testing.T) {
 	for _, want := range []string{
 		"Task 9", "Deliver the Dashboard web page", "example/app#9",
 		"owner: architect", "6 units, 2 landed",
+		"Waiting for an answer from architect: Which deployment environment?, 20 minutes",
 	} {
 		assertContains(t, task, want, "Task 9")
 	}
@@ -196,8 +197,11 @@ func TestRenderWalkthrough(t *testing.T) {
 	assertNotContains(t, unit18, "minute", "Unit 18")
 	assertNotContains(t, unit18, "hour", "Unit 18")
 
+	unit19 := queryText(t, ctx, `#active [data-id="19"]`)
+	assertContains(t, unit19, "Verify deployment checklist: Waiting for an answer from architect: Which environment to verify?, 15 minutes", "Unit 19 wait")
 	unit21 := queryText(t, ctx, `#active [data-id="21"]`)
 	assertContains(t, unit21, "In progress, engineer-1, 2 hours, usual 1 hour", "Unit 21")
+	assertContains(t, unit21, "Waiting for machine load: two end-to-end test runs use all cores, 25 minutes", "Unit 21 wait")
 	afterTasks := evalValue[bool](t, ctx, `(() => {
 		const task = document.querySelector('#active [data-id="9"]');
 		const unit = document.querySelector('#active [data-id="21"]');
@@ -250,6 +254,7 @@ func TestRenderWalkthrough(t *testing.T) {
 		"engineer-1", "2026-12-17 09:55:00", "2026-12-16 09:00:00",
 		"Units as owner (0)", "Units as assignee (3)",
 		"Unit 12", "Unit 19", "Unit 21",
+		"Waiting for an answer from architect: Which deployment window should we use?, 30 minutes",
 	} {
 		assertContains(t, session, want, "session engineer-1")
 	}
@@ -273,6 +278,117 @@ func TestRenderBoardedUnit(t *testing.T) {
 	for _, forbidden := range []string{"merge train", "queue", "check result", "merge-train"} {
 		assertNotContains(t, unit, forbidden, "boarded unit")
 	}
+}
+
+// TestRenderWaitLines checks that task, unit, work-item and session waits show
+// their kind, waited target, reason and duration without replacing the unit line.
+func TestRenderWaitLines(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	unitItem := map[string]any{"id": 12, "kind": "unit", "title": "Waiting unit", "issue": "example/app#12", "status": "In progress"}
+	data := map[string]any{
+		"now":      "2026-12-17T10:00:00+08:00",
+		"projects": []any{"example/app"},
+		"waiting":  []any{},
+		"active": map[string]any{
+			"tasks": []any{map[string]any{
+				"project": "example/app",
+				"item":    map[string]any{"id": 9, "kind": "task", "title": "Waiting task", "issue": "example/app#9", "status": "In progress"},
+				"owner":   "architect-a", "summary": "1 unit, 0 landed",
+				"waits": []any{map[string]any{
+					"project": "example/app", "id": 1, "kind": "answer",
+					"waited_session": "architect-a", "waited_item": nil,
+					"reason": "Which deployment window?", "started_at": "2026-12-17T09:40:00+08:00", "work_item": nil,
+				}},
+				"units": []any{map[string]any{
+					"project": "example/app", "item": unitItem,
+					"session": "engineer-1", "session_role": "assignee",
+					"status_at": "2026-12-17T08:40:00+08:00", "usual_seconds": 3600, "usual_count": 5,
+					"blocked": []any{},
+					"waits": []any{
+						map[string]any{
+							"project": "example/app", "id": 2, "kind": "load",
+							"waited_session": nil, "waited_item": nil,
+							"reason": "two end-to-end tests use all cores", "started_at": "2026-12-17T09:35:00+08:00", "work_item": nil,
+						},
+						map[string]any{
+							"project": "example/app", "id": 3, "kind": "answer",
+							"waited_session": "architect-a", "waited_item": nil,
+							"reason": "Which environment?", "started_at": "2026-12-17T09:45:00+08:00",
+							"work_item": map[string]any{"id": 40, "kind": "work-item", "title": "Verify deployment checklist", "issue": nil, "status": "In progress"},
+						},
+						map[string]any{
+							"project": "example/app", "id": 4, "kind": "conflict",
+							"waited_session": nil,
+							"waited_item":    map[string]any{"id": 12, "kind": "unit", "title": "Embed web files", "issue": "example/app#12", "status": "Dispatched"},
+							"reason":         "Conflicting deployment", "started_at": "2026-12-17T09:30:00+08:00", "work_item": nil,
+						},
+						map[string]any{
+							"project": "example/app", "id": 5, "kind": "external",
+							"waited_session": nil, "waited_item": nil,
+							"reason": "Waiting for the CI window", "started_at": "2026-12-17T09:50:00+08:00", "work_item": nil,
+						},
+					},
+				}},
+			}},
+			"units": []any{},
+		},
+		"anomalies": []any{},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions": []any{
+			map[string]any{
+				"name": "engineer-wait", "owner_units": []any{}, "assignee_units": []any{},
+				"waits": []any{map[string]any{
+					"project": "example/app", "id": 6, "kind": "answer",
+					"waited_session": "architect-a", "waited_item": nil,
+					"reason": "Itemless question", "started_at": "2026-12-17T09:55:00+08:00", "work_item": nil,
+				}},
+				"last_recorded": nil, "registered_at": "2026-12-16T09:00:00+08:00",
+			},
+			map[string]any{
+				"name": "engineer-idle", "owner_units": []any{}, "assignee_units": []any{},
+				"waits": []any{}, "last_recorded": nil, "registered_at": "2026-12-16T09:00:00+08:00",
+			},
+		},
+	}
+	renderValue(t, ctx, data, "example/app")
+
+	wantLines := map[string]string{
+		`#active [data-id="9"] .wait`:  "Waiting for an answer from architect-a: Which deployment window?, 20 minutes",
+		`#active [data-id="12"] .line`: "In progress, engineer-1, 1 hour 20 minutes, usual 1 hour",
+	}
+	for selector, want := range wantLines {
+		if got := queryText(t, ctx, selector); got != want {
+			t.Errorf("%s = %q, want %q", selector, got, want)
+		}
+	}
+	unitWaits := attrTexts(t, ctx, `#active [data-id="12"] .waits .wait`)
+	wantUnitWaits := []string{
+		"Waiting for machine load: two end-to-end tests use all cores, 25 minutes",
+		"Verify deployment checklist: Waiting for an answer from architect-a: Which environment?, 15 minutes",
+		"Waiting because of a conflict with Unit 12 Embed web files example/app#12: Conflicting deployment, 30 minutes",
+		"Waiting for an external condition: Waiting for the CI window, 10 minutes",
+	}
+	if !slices.Equal(unitWaits, wantUnitWaits) {
+		t.Errorf("unit waits = %v, want %v", unitWaits, wantUnitWaits)
+	}
+	if got := attrValues(t, ctx, `#active [data-id="12"] .waits .wait`, "waitId"); !slices.Equal(got, []string{"2", "3", "4", "5"}) {
+		t.Errorf("unit wait ids = %v, want [2 3 4 5]", got)
+	}
+	sessionWait := queryText(t, ctx, `#sessions [data-name="engineer-wait"] .session-waits .wait`)
+	const wantSessionWait = "Waiting for an answer from architect-a: Itemless question, 5 minutes"
+	if sessionWait != wantSessionWait {
+		t.Errorf("session wait = %q, want %q", sessionWait, wantSessionWait)
+	}
+	if got := queryText(t, ctx, `#sessions [data-name="engineer-wait"] .session-waits h4`); got != "Waiting" {
+		t.Errorf("session waiting heading = %q, want Waiting", got)
+	}
+	if got := queryText(t, ctx, `#sessions [data-name="engineer-idle"] .session-waits .waits-none`); got != "None" {
+		t.Errorf("session without waits = %q, want None", got)
+	}
+	assertNoNullish(t, ctx)
 }
 
 // TestRenderEmptyBlocks checks that every block of an empty response shows a
@@ -431,6 +547,12 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 					"status_at":     "2026-12-17T09:00:00+08:00",
 					"usual_seconds": 3600, "usual_count": 5,
 					"blocked": []any{map[string]any{"kind": "dependency", "text": evilImg}},
+					"waits": []any{map[string]any{
+						"project": "example/app", "id": 2, "kind": "answer",
+						"waited_session": evilScript, "waited_item": nil,
+						"reason": evilImg, "started_at": "2026-12-17T09:00:00+08:00",
+						"work_item": map[string]any{"id": 40, "kind": "work-item", "title": quoted, "issue": nil, "status": "In progress"},
+					}},
 				}},
 			}},
 			"units": []any{},
@@ -451,7 +573,13 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 		"sessions": []any{map[string]any{
 			"name": evilScript, "owner_units": []any{},
 			"assignee_units": []any{map[string]any{"project": "example/app", "item": unitItem(21, evilImg)}},
-			"last_recorded":  nil, "registered_at": "2026-12-16T09:00:00+08:00",
+			"waits": []any{map[string]any{
+				"project": "example/app", "id": 3, "kind": "conflict",
+				"waited_session": nil,
+				"waited_item":    unitItem(22, evilScript),
+				"reason":         evilImg, "started_at": "2026-12-17T09:00:00+08:00", "work_item": nil,
+			}},
+			"last_recorded": nil, "registered_at": "2026-12-16T09:00:00+08:00",
 		}},
 	}
 	renderValue(t, ctx, data, "example/app")
@@ -471,6 +599,14 @@ func TestRenderEscapesUntrustedText(t *testing.T) {
 	}
 	if got := queryText(t, ctx, "#waiting .context"); got != evilImg+"\nsecond line" {
 		t.Errorf("context displayed literally = %q, want %q", got, evilImg+"\nsecond line")
+	}
+	unitWait := queryText(t, ctx, `#active [data-id="12"] .waits .wait`)
+	for _, want := range []string{evilScript, evilImg, quoted} {
+		assertContains(t, unitWait, want, "unit wait text")
+	}
+	sessionWait := queryText(t, ctx, `#sessions article.session .session-waits .wait`)
+	for _, want := range []string{evilScript, evilImg} {
+		assertContains(t, sessionWait, want, "session wait text")
 	}
 }
 
@@ -1619,6 +1755,49 @@ func TestRenderContentIncorrectAnomaly(t *testing.T) {
 		t.Errorf("content-incorrect label = %q, want Anomaly: reported content incorrect", label)
 	}
 	assertNotContains(t, label, "content-incorrect", "content-incorrect anomaly")
+}
+
+// TestRenderWaitAnomalyLabels checks that the three wait anomaly kinds show
+// readable labels rather than their raw kind names, and unknown kinds fall back.
+func TestRenderWaitAnomalyLabels(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	kinds := []string{"wait-conflict-ended", "wait-load-idle", "wait-overdue", "wait-unknown"}
+	anomalies := make([]any, 0, len(kinds))
+	for i, kind := range kinds {
+		anomalies = append(anomalies, map[string]any{
+			"project": "example/app", "id": i + 1, "kind": kind, "item": nil,
+			"text":       "wait anomaly " + kind,
+			"since":      "2026-12-17T09:00:00+08:00",
+			"recipients": []any{"architect"},
+		})
+	}
+	renderValue(t, ctx, map[string]any{
+		"now": "2026-12-17T10:00:00+08:00", "projects": []any{"example/app"},
+		"waiting": []any{}, "active": map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": anomalies, "stats": []any{}, "finished": []any{},
+		"decisions": []any{}, "sessions": []any{},
+	}, "example/app")
+
+	want := []string{
+		"Anomaly: waiting for a conflicting item that has ended",
+		"Anomaly: waiting for machine load with nothing in progress",
+		"Anomaly: waiting longer than the time limit",
+		"Anomaly: wait-unknown",
+	}
+	for i, label := range want {
+		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .kind-tag`, i+1)
+		if got := queryText(t, ctx, selector); got != label {
+			t.Errorf("anomaly %s label = %q, want %q", kinds[i], got, label)
+		}
+		if i < 3 {
+			raw := "Anomaly: " + kinds[i]
+			if label == raw {
+				t.Errorf("anomaly %s label is the raw kind name", kinds[i])
+			}
+		}
+	}
+	assertNoNullish(t, ctx)
 }
 
 // TestRenderStatsWithoutCI checks that a missing CI median shows None.

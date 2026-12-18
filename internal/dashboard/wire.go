@@ -70,6 +70,7 @@ type taskEntry struct {
 	Item    itemView             `json:"item"`
 	Owner   *string              `json:"owner"`
 	Summary string               `json:"summary"`
+	Waits   wireSlice[waitEntry] `json:"waits"`
 	Units   wireSlice[unitEntry] `json:"units"`
 }
 
@@ -82,6 +83,18 @@ type unitEntry struct {
 	UsualSeconds *int64                  `json:"usual_seconds"`
 	UsualCount   int                     `json:"usual_count"`
 	Blocked      wireSlice[blockedEntry] `json:"blocked"`
+	Waits        wireSlice[waitEntry]    `json:"waits"`
+}
+
+type waitEntry struct {
+	Project       string        `json:"project"`
+	ID            ledger.WaitID `json:"id"`
+	Kind          string        `json:"kind"`
+	WaitedSession *string       `json:"waited_session"`
+	WaitedItem    *itemView     `json:"waited_item"`
+	Reason        string        `json:"reason"`
+	StartedAt     time.Time     `json:"started_at"`
+	WorkItem      *itemView     `json:"work_item"`
 }
 
 type blockedEntry struct {
@@ -187,6 +200,7 @@ type sessionEntry struct {
 	Name          string                     `json:"name"`
 	OwnerUnits    wireSlice[projectItemView] `json:"owner_units"`
 	AssigneeUnits wireSlice[projectItemView] `json:"assignee_units"`
+	Waits         wireSlice[waitEntry]       `json:"waits"`
 	LastRecorded  *time.Time                 `json:"last_recorded"`
 	RegisteredAt  time.Time                  `json:"registered_at"`
 }

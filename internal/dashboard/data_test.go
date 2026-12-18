@@ -208,6 +208,7 @@ type dataFakeLedger struct {
 	blocked        map[ledger.ItemID]*ledger.Blocking
 	pendings       []ledger.Pending
 	decisions      []ledger.Decision
+	waits          []ledger.Wait
 	metrics        []dataFakeMetric
 	usual          map[dataUsualKey]dataUsualResult
 	lastRecorded   map[session.SessionID]time.Time
@@ -219,6 +220,7 @@ type dataFakeLedger struct {
 	errBlockedMany error
 	errPendings    error
 	errDecisions   error
+	errWaits       error
 	errMetrics     error
 	errUsual       error
 	errLastRecord  error
@@ -227,6 +229,7 @@ type dataFakeLedger struct {
 	listFilters       []ledger.Filter
 	pendingFilters    []ledger.Filter
 	decisionFilters   []ledger.Filter
+	waitFilters       []ledger.WaitFilter
 	metricFilters     []ledger.Filter
 	eventsSinceCalls  []dataEventsSinceCall
 	usualCalls        []dataUsualCall
@@ -427,6 +430,34 @@ func (f *dataFakeLedger) Decisions(tx *gorm.DB, filter ledger.Filter) ([]ledger.
 			continue
 		}
 		out = append(out, decision)
+	}
+	return out, nil
+}
+
+func (f *dataFakeLedger) Waits(tx *gorm.DB, filter ledger.WaitFilter) ([]ledger.Wait, error) {
+	f.log.add("ledger.Waits", tx)
+	f.waitFilters = append(f.waitFilters, filter)
+	if f.errWaits != nil {
+		return nil, f.errWaits
+	}
+	var out []ledger.Wait
+	for _, wait := range f.waits {
+		if filter.Project != 0 && wait.Project != filter.Project {
+			continue
+		}
+		if filter.Item != 0 && wait.Item != filter.Item {
+			continue
+		}
+		if filter.Kind != "" && wait.Kind != filter.Kind {
+			continue
+		}
+		if filter.StartedBy != 0 && wait.StartedBy != filter.StartedBy {
+			continue
+		}
+		if filter.Open != nil && wait.EndedAt.IsZero() != *filter.Open {
+			continue
+		}
+		out = append(out, wait)
 	}
 	return out, nil
 }
@@ -2179,6 +2210,247 @@ func TestDataSessions(t *testing.T) {
 	})
 }
 
+func dataFindWait(t *testing.T, entries wireSlice[waitEntry], id ledger.WaitID) waitEntry {
+	t.Helper()
+	for _, entry := range entries {
+		if entry.ID == id {
+			return entry
+		}
+	}
+	t.Fatalf("wait %d not found in %+v", id, entries)
+	return waitEntry{}
+}
+
+func dataWaitIDs(entries wireSlice[waitEntry]) []ledger.WaitID {
+	out := make([]ledger.WaitID, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.ID)
+	}
+	return out
+}
+
+// TestDataWaits checks open waits on tasks, units and work items, cross-project
+// waited items, filter usage, and that itemless waits list their session.
+func TestDataWaits(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{other, app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 3, Name: "itemless-holder", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.lastRecorded = map[session.SessionID]time.Time{
+		3: dataNow.Add(-2 * time.Hour),
+	}
+	f.led.items = []ledger.Item{
+		{
+			ID: 10, Project: app.ID, Kind: ledger.KindTask, Title: "app task", Issue: 10,
+			Owner: 1, Status: ledger.EventCreated, StatusAt: dataNow.Add(-4 * time.Hour),
+		},
+		{
+			ID: 11, Parent: 10, Project: app.ID, Kind: ledger.KindUnit, Title: "app unit", Issue: 11,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-3 * time.Hour),
+		},
+		{
+			ID: 40, Parent: 11, Project: app.ID, Kind: ledger.KindWorkItem, Title: "work item 40",
+			Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-2 * time.Hour),
+		},
+		{
+			ID: 200, Project: other.ID, Kind: ledger.KindUnit, Title: "other target", Issue: 200,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: dataNow.Add(-3 * time.Hour),
+		},
+	}
+	f.led.pendings = []ledger.Pending{{
+		ID: 5, Project: app.ID, Item: 11, Kind: ledger.PendingDecision,
+		Question: "Blocked question", RaisedBy: 1, RaisedAt: dataNow.Add(-time.Hour),
+	}}
+	f.led.waits = []ledger.Wait{
+		{
+			ID: 5, Project: app.ID, Item: 10, Kind: ledger.WaitAnswer,
+			WaitedSession: 1, Reason: "task reason", StartedAt: dataNow.Add(-time.Hour), StartedBy: 2,
+		},
+		{
+			ID: 10, Project: app.ID, Item: 11, Kind: ledger.WaitLoad,
+			Reason: "two end-to-end test runs use all cores", StartedAt: dataNow.Add(-40 * time.Minute), StartedBy: 2,
+		},
+		{
+			ID: 11, Project: app.ID, Item: 11, Kind: ledger.WaitConflict,
+			WaitedItem: 200, Reason: "conflict reason", StartedAt: dataNow.Add(-35 * time.Minute), StartedBy: 2,
+		},
+		{
+			ID: 12, Project: app.ID, Item: 11, Kind: ledger.WaitAnswer,
+			WaitedSession: 1, Reason: "unit answer", StartedAt: dataNow.Add(-30 * time.Minute), StartedBy: 2,
+		},
+		{
+			ID: 13, Project: app.ID, Item: 11, Kind: ledger.WaitExternal,
+			Reason: "external reason", StartedAt: dataNow.Add(-25 * time.Minute), StartedBy: 2,
+		},
+		{
+			ID: 20, Project: app.ID, Item: 40, Kind: ledger.WaitAnswer,
+			WaitedSession: 1, Reason: "work item answer", StartedAt: dataNow.Add(-20 * time.Minute), StartedBy: 2,
+		},
+		{
+			ID: 30, Project: app.ID, Kind: ledger.WaitAnswer,
+			WaitedSession: 1, Reason: "itemless reason", StartedAt: dataNow.Add(-50 * time.Minute), StartedBy: 3,
+		},
+		{
+			ID: 40, Project: app.ID, Item: 11, Kind: ledger.WaitLoad,
+			Reason: "ended wait", StartedAt: dataNow.Add(-time.Hour), StartedBy: 2,
+			EndedAt: dataNow.Add(-10 * time.Minute), EndedBy: 2, EndedHow: "self",
+		},
+		{
+			ID: 50, Project: other.ID, Item: 200, Kind: ledger.WaitLoad,
+			Reason: "other load", StartedAt: dataNow.Add(-30 * time.Minute), StartedBy: 2,
+		},
+	}
+
+	resp := f.readOK(t, "example/app")
+	if len(f.led.waitFilters) != 1 {
+		t.Fatalf("Waits calls = %+v, want one project call", f.led.waitFilters)
+	}
+	filter := f.led.waitFilters[0]
+	if filter.Project != app.ID || filter.Item != 0 || filter.Kind != "" || filter.StartedBy != 0 ||
+		filter.Open == nil || !*filter.Open {
+		t.Errorf("Waits filter = %+v, want open app waits", filter)
+	}
+	if got := f.log.count("ledger.Get"); got != 0 {
+		t.Errorf("Get calls = %d, want 0", got)
+	}
+	if len(f.led.getManyCalls) != 1 {
+		t.Fatalf("GetMany calls = %+v, want one", f.led.getManyCalls)
+	}
+	if got, want := dataSortedIDs(dataRequestedIDs(f.led.getManyCalls)), []ledger.ItemID{40, 200}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetMany ids = %v, want work item and cross-project waited item %v", got, want)
+	}
+
+	task := dataFindTask(t, resp.Active, 10)
+	if got := dataWaitIDs(task.Waits); !reflect.DeepEqual(got, []ledger.WaitID{5}) {
+		t.Fatalf("task waits = %v, want [5]", got)
+	}
+	taskWait := dataFindWait(t, task.Waits, 5)
+	if taskWait.Project != "example/app" || taskWait.Kind != ledger.WaitAnswer || taskWait.Reason != "task reason" ||
+		taskWait.WaitedItem != nil || taskWait.WorkItem != nil {
+		t.Errorf("task wait = %+v", taskWait)
+	}
+	dataAssertPtrString(t, "task wait waited_session", taskWait.WaitedSession, "architect")
+	dataAssertTime(t, "task wait started_at", taskWait.StartedAt, dataNow.Add(-time.Hour))
+
+	unit := dataFindUnit(t, resp.Active, 11)
+	if got := dataWaitIDs(unit.Waits); !reflect.DeepEqual(got, []ledger.WaitID{10, 11, 12, 13, 20}) {
+		t.Fatalf("unit waits = %v, want [10 11 12 13 20]", got)
+	}
+	loadWait := dataFindWait(t, unit.Waits, 10)
+	if loadWait.Kind != ledger.WaitLoad || loadWait.Reason != "two end-to-end test runs use all cores" ||
+		loadWait.WaitedSession != nil || loadWait.WaitedItem != nil || loadWait.WorkItem != nil {
+		t.Errorf("load wait = %+v", loadWait)
+	}
+	dataAssertTime(t, "load wait started_at", loadWait.StartedAt, dataNow.Add(-40*time.Minute))
+
+	conflictWait := dataFindWait(t, unit.Waits, 11)
+	if conflictWait.Kind != ledger.WaitConflict || conflictWait.Project != "example/app" ||
+		conflictWait.WaitedSession != nil || conflictWait.WaitedItem == nil || conflictWait.WorkItem != nil {
+		t.Errorf("conflict wait = %+v", conflictWait)
+	}
+	dataAssertItem(t, "conflict waited item", *conflictWait.WaitedItem, itemView{
+		ID: 200, Kind: ledger.KindUnit, Title: "other target", Issue: dataStrPtr("owner/other#200"), Status: "In progress",
+	})
+
+	answerWait := dataFindWait(t, unit.Waits, 12)
+	if answerWait.Kind != ledger.WaitAnswer || answerWait.WaitedItem != nil || answerWait.WorkItem != nil {
+		t.Errorf("answer wait = %+v", answerWait)
+	}
+	dataAssertPtrString(t, "answer wait waited_session", answerWait.WaitedSession, "architect")
+
+	externalWait := dataFindWait(t, unit.Waits, 13)
+	if externalWait.Kind != ledger.WaitExternal || externalWait.WaitedSession != nil ||
+		externalWait.WaitedItem != nil || externalWait.WorkItem != nil {
+		t.Errorf("external wait = %+v", externalWait)
+	}
+
+	workWait := dataFindWait(t, unit.Waits, 20)
+	if workWait.Kind != ledger.WaitAnswer || workWait.WorkItem == nil || workWait.Reason != "work item answer" {
+		t.Errorf("work item wait = %+v", workWait)
+	}
+	dataAssertPtrString(t, "work item wait waited_session", workWait.WaitedSession, "architect")
+	dataAssertItem(t, "work item wait work_item", *workWait.WorkItem, itemView{
+		ID: 40, Kind: ledger.KindWorkItem, Title: "work item 40", Issue: nil, Status: "In progress",
+	})
+	dataAssertTime(t, "work item wait started_at", workWait.StartedAt, dataNow.Add(-20*time.Minute))
+
+	itemlessSession := dataFindSession(t, resp.Sessions, "itemless-holder")
+	if len(itemlessSession.OwnerUnits) != 0 || len(itemlessSession.AssigneeUnits) != 0 {
+		t.Errorf("itemless session units = %+v / %+v, want none", itemlessSession.OwnerUnits, itemlessSession.AssigneeUnits)
+	}
+	dataAssertPtrTime(t, "itemless session last_recorded", itemlessSession.LastRecorded, dataNow.Add(-2*time.Hour))
+	if got := dataWaitIDs(itemlessSession.Waits); !reflect.DeepEqual(got, []ledger.WaitID{30}) {
+		t.Fatalf("itemless session waits = %v, want [30]", got)
+	}
+	itemlessWait := dataFindWait(t, itemlessSession.Waits, 30)
+	if itemlessWait.Project != "example/app" || itemlessWait.Kind != ledger.WaitAnswer ||
+		itemlessWait.Reason != "itemless reason" || itemlessWait.WaitedItem != nil || itemlessWait.WorkItem != nil {
+		t.Errorf("itemless wait = %+v", itemlessWait)
+	}
+	dataAssertPtrString(t, "itemless wait waited_session", itemlessWait.WaitedSession, "architect")
+	dataAssertTime(t, "itemless wait started_at", itemlessWait.StartedAt, dataNow.Add(-50*time.Minute))
+
+	for _, entry := range resp.Sessions {
+		if entry.Name == "engineer" {
+			if got := dataWaitIDs(entry.Waits); len(got) != 0 {
+				t.Errorf("engineer session waits = %v, want none", got)
+			}
+		}
+	}
+
+	f.led.waitFilters = nil
+	all := f.readOK(t, "")
+	if len(f.led.waitFilters) != 2 {
+		t.Fatalf("all-project Waits calls = %+v, want one per project", f.led.waitFilters)
+	}
+	for _, filter := range f.led.waitFilters {
+		if filter.Project == 0 || filter.Open == nil || !*filter.Open {
+			t.Errorf("all-project Waits filter = %+v, want open filtered by project", filter)
+		}
+	}
+	otherUnit := dataFindUnit(t, all.Active, 200)
+	if got := dataWaitIDs(otherUnit.Waits); !reflect.DeepEqual(got, []ledger.WaitID{50}) {
+		t.Fatalf("other unit waits = %v, want [50]", got)
+	}
+	if got := dataFindWait(t, otherUnit.Waits, 50); got.Project != "owner/other" || got.Kind != ledger.WaitLoad {
+		t.Errorf("other wait = %+v", got)
+	}
+}
+
+// TestDataEndedItemlessWaitDropsSession checks that an ended itemless wait does
+// not keep a session in a project-filtered Sessions block.
+func TestDataEndedItemlessWaitDropsSession(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "wait-holder", RegisteredAt: dataNow.Add(-30 * 24 * time.Hour)},
+	}
+	f.led.lastRecorded = map[session.SessionID]time.Time{
+		2: dataNow.Add(-10 * time.Minute),
+	}
+	f.led.waits = []ledger.Wait{{
+		ID: 1, Project: app.ID, Kind: ledger.WaitAnswer, WaitedSession: 1,
+		Reason: "finished wait", StartedAt: dataNow.Add(-time.Hour), StartedBy: 2,
+		EndedAt: dataNow.Add(-10 * time.Minute), EndedBy: 2, EndedHow: "self",
+	}}
+
+	resp := f.readOK(t, "example/app")
+	if len(resp.Sessions) != 0 {
+		t.Errorf("sessions = %+v, want none without open itemless wait", resp.Sessions)
+	}
+}
+
 // TestDataStats checks that stats queries carry the thirty-day cutoff and
 // pass metrics and returned events to buildStats.
 func TestDataStats(t *testing.T) {
@@ -2514,6 +2786,10 @@ func dataErrorFixture(t *testing.T) *dataFixture {
 		ID: 1, Project: app.ID, Item: 90, Question: "D",
 		Options: []string{"x"}, By: 1, At: dataNow.Add(-time.Hour),
 	}}
+	f.led.waits = []ledger.Wait{{
+		ID: 1, Project: app.ID, Item: 11, Kind: ledger.WaitLoad,
+		Reason: "load", StartedAt: dataNow.Add(-time.Hour), StartedBy: 2,
+	}}
 	f.rec.anomalies = []reconcile.Anomaly{{
 		ID: 1, Project: app.ID, Kind: reconcile.KindOverdue,
 		Text: "A", Since: dataNow.Add(-time.Hour),
@@ -2695,6 +2971,7 @@ func TestDataBatchReads(t *testing.T) {
 		"ledger.Summary":           2,
 		"ledger.Pendings":          1,
 		"ledger.Decisions":         1,
+		"ledger.Waits":             1,
 		"ledger.Metrics":           0,
 		"ledger.EventsSince":       0,
 		"reconcile.ContentQuality": 1,
@@ -2726,6 +3003,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.BlockedMany", func(f *dataFixture, err error) { f.led.errBlockedMany = err }},
 		{"ledger.Pendings", func(f *dataFixture, err error) { f.led.errPendings = err }},
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
+		{"ledger.Waits", func(f *dataFixture, err error) { f.led.errWaits = err }},
 		{"ledger.Metrics", func(f *dataFixture, err error) { f.led.errMetrics = err }},
 		{"ledger.Usual", func(f *dataFixture, err error) { f.led.errUsual = err }},
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},

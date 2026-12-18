@@ -49,6 +49,17 @@ type dataBlockedEntry struct {
 	Text string `json:"text"`
 }
 
+type dataWaitEntry struct {
+	Project       string        `json:"project"`
+	ID            int64         `json:"id"`
+	Kind          string        `json:"kind"`
+	WaitedSession *string       `json:"waited_session"`
+	WaitedItem    *dataItemView `json:"waited_item"`
+	Reason        string        `json:"reason"`
+	StartedAt     time.Time     `json:"started_at"`
+	WorkItem      *dataItemView `json:"work_item"`
+}
+
 type dataUnitEntry struct {
 	Project      string             `json:"project"`
 	Item         dataItemView       `json:"item"`
@@ -58,6 +69,7 @@ type dataUnitEntry struct {
 	UsualSeconds *int64             `json:"usual_seconds"`
 	UsualCount   int                `json:"usual_count"`
 	Blocked      []dataBlockedEntry `json:"blocked"`
+	Waits        []dataWaitEntry    `json:"waits"`
 }
 
 type dataTaskEntry struct {
@@ -65,6 +77,7 @@ type dataTaskEntry struct {
 	Item    dataItemView    `json:"item"`
 	Owner   *string         `json:"owner"`
 	Summary string          `json:"summary"`
+	Waits   []dataWaitEntry `json:"waits"`
 	Units   []dataUnitEntry `json:"units"`
 }
 
@@ -176,6 +189,7 @@ type dataSessionEntry struct {
 	Name          string            `json:"name"`
 	OwnerUnits    []dataProjectItem `json:"owner_units"`
 	AssigneeUnits []dataProjectItem `json:"assignee_units"`
+	Waits         []dataWaitEntry   `json:"waits"`
 	LastRecorded  *time.Time        `json:"last_recorded"`
 	RegisteredAt  time.Time         `json:"registered_at"`
 }
