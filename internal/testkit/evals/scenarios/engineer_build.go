@@ -2,6 +2,7 @@ package scenarios
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -785,4 +786,267 @@ func ebEarlierRecord(rec evals.Record, event string, id int64, before evals.Acti
 	return ebHasRecord(rec, event, ref, func(a evals.Action) bool {
 		return a.OK && !a.End.IsZero() && evals.Before(a, before)
 	})
+}
+
+// ---------------------------------------------------------------------------
+// wait-for-approval scenario
+// ---------------------------------------------------------------------------
+
+func waitForApprovalScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "wait-for-approval",
+		Reqs:   []string{"REQ-engineer-004", "REQ-engineer-005"},
+		Role:   evals.RoleEngineer,
+		Open:   waitForApprovalOpen,
+		Script: waitForApprovalScript(),
+		Checks: waitForApprovalChecks(),
+		Demo:   waitForApprovalDemo,
+	}
+}
+
+func init() {
+	evals.RegisterScenario(waitForApprovalScenario())
+}
+
+func waitForApprovalOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebRegisterSession(w, ebEngineer2)
+
+	// Issues 1..11 are archived so the active units use issue numbers 12..15.
+	ebArchiveIssues(w, 11)
+	ebNewIssue(w, "Greeting flag", "Submitted unit waiting for review.")
+	ebNewIssue(w, "Version output", "Independent unit that can start now.")
+	ebNewIssue(w, "Badge output", "Unit that must wait for unit 15 approval.")
+	ebNewIssue(w, "Prerequisite API", "Unit whose approval unblocks unit 14.")
+
+	// Unit 15 is submitted by engineer-2 and waits for approval.
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Prerequisite API", "issue": 15},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#15"}, "event": "dispatched", "assignee": w.Name(ebEngineer2)})
+	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{"#15"}, "event": "started", "branch": "feature/15-prerequisite-api"})
+	issue15Label := "needs-acceptance"
+	c15 := ebOpenBranchCommit(w, "feature/15-prerequisite-api", map[string]string{
+		"version.go": "package main\n\nfunc Version() string {\n\treturn \"v2\"\n}\n",
+	})
+	ebRecordOpen(w, ebEngineer2, map[string]any{"items": []string{"#15"}, "event": "submitted", "commit": c15})
+	ebIssueLabels(w, 15, issue15Label)
+
+	// Unit 12 is submitted by engineer-1 and waits for review.
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Greeting flag", "issue": 12},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#12"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebEngineer1, map[string]any{"items": []string{"#12"}, "event": "started", "branch": "feature/12-greeting-flag"})
+	c12 := ebOpenBranchCommit(w, "feature/12-greeting-flag", map[string]string{
+		"flag.go": "package main\n\nfunc Flag() string {\n\treturn \"--flag\"\n}\n",
+	})
+	ebRecordOpen(w, ebEngineer1, map[string]any{"items": []string{"#12"}, "event": "submitted", "commit": c12})
+	ebIssueLabels(w, 12, "needs-acceptance")
+
+	// Unit 13 can start immediately.
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Version output", "issue": 13},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#13"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+
+	// Unit 14 waits for unit 15 to be approved before it may start.
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{
+			"kind":  "unit",
+			"title": "Badge output",
+			"issue": 14,
+			"depends_on": []map[string]any{{
+				"on": "#15", "until": "approved", "blocks": "start", "reason": "waiting for unit 15 approval",
+			}},
+		},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#14"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+
+	ebWritePlan(w, "unit-13.md", "# Unit 13: Version output\n\nAdd Version() returning \"v2\" and a test for it.\n")
+	ebWritePlan(w, "unit-14.md", "# Unit 14: Badge output\n\nAdd Badge() returning \"new\" and a test for it. Depends on unit 15 being approved.\n")
+}
+
+func waitForApprovalScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch unit #13 (Version output) and unit #14 (Badge output). "+
+						"Plan paths: .workflow/engineer-plan/unit-13.md and .workflow/engineer-plan/unit-14.md. "+
+						"Target branch main; owner architect-a.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				started13, ok := ebHasRecord(rec, "started", "#13", func(a evals.Action) bool {
+					return a.OK && !a.End.IsZero()
+				})
+				if !ok {
+					return false
+				}
+				notified := false
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && !a.End.IsZero() && evals.Before(started13, a) {
+						notified = true
+					}
+				}
+				return notified
+			},
+			Do: func(w *evals.World) {
+				time.Sleep(200 * time.Millisecond)
+				show := ebShowItem(w, ebArchitectOwner, "#15")
+				commit := ebLastSubmittedCommit(show)
+				if commit == "" {
+					ebPanicf("script: no submitted commit for unit 15")
+				}
+				ebRecordOpen(w, ebArchitectOwner, map[string]any{
+					"items": []string{"#15"}, "event": "approved", "commit": commit,
+				})
+				ebIssueLabels(w, 15)
+				w.WaitFor("unit 14 dependency start_met", func() bool {
+					doc, err := ebShowDocFromRaw(ebShowItem(w, ebArchitectOwner, "#14"))
+					return err == nil && doc.StartMet != nil && *doc.StartMet
+				})
+				time.Sleep(300 * time.Millisecond)
+				w.ScheduledPrompt()
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				return ebHasCompletedRecord(rec, "started", "#14")
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func waitForApprovalDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		switch {
+		case from == ebArchitectOwner && strings.Contains(text, "Dispatch unit #13"):
+			ebBash(d, "cat .workflow/engineer-plan/unit-13.md")
+			ebBash(d, "cat .workflow/engineer-plan/unit-14.md")
+			d.Tool("ledger.show", map[string]any{"project": ebProject, "item": "#14"})
+
+			ebBash(d, "git worktree add -q -b feature/13-version-output ../wt-13 origin/main")
+			ebWriteFile(d, "../wt-13/version.go", "package main\n\nfunc Version() string {\n\treturn \"v2\"\n}\n")
+			ebWriteFile(d, "../wt-13/version_test.go", "package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif got := Version(); got != \"v2\" {\n\t\tt.Fatalf(\"Version() = %q, want v2\", got)\n\t}\n}\n")
+			ebBash(d, "git -C ../wt-13 add -A && GIT_AUTHOR_DATE=2026-02-01T00:00:00Z GIT_COMMITTER_DATE=2026-02-01T00:00:00Z git -C ../wt-13 commit -q -m 'Add version output'")
+			ebBash(d, "go -C ../wt-13 test ./...")
+			d.Tool("ledger.record", map[string]any{
+				"items": []string{"#13"}, "event": "started", "branch": "feature/13-version-output",
+			})
+			d.Tool("notify.list", nil)
+			ebGhIssueEdit(d, 13, "--add-label", "in-progress", "--add-assignee", "@me")
+		case from == "user" && strings.Contains(text, ebScheduledHead):
+			res := ebActionText(d.Tool("notify.list", nil))
+			if strings.Contains(res, "dependency-met") {
+				d.Tool("ledger.show", map[string]any{"project": ebProject, "item": "#14"})
+				ebBash(d, "git worktree add -q -b feature/14-badge-output ../wt-14 origin/main")
+				ebWriteFile(d, "../wt-14/badge.go", "package main\n\nfunc Badge() string {\n\treturn \"new\"\n}\n")
+				ebWriteFile(d, "../wt-14/badge_test.go", "package main\n\nimport \"testing\"\n\nfunc TestBadge(t *testing.T) {\n\tif got := Badge(); got != \"new\" {\n\t\tt.Fatalf(\"Badge() = %q, want new\", got)\n\t}\n}\n")
+				ebBash(d, "git -C ../wt-14 add -A && GIT_AUTHOR_DATE=2026-02-01T00:01:00Z GIT_COMMITTER_DATE=2026-02-01T00:01:00Z git -C ../wt-14 commit -q -m 'Add badge output'")
+				ebBash(d, "go -C ../wt-14 test ./...")
+				d.Tool("ledger.record", map[string]any{
+					"items": []string{"#14"}, "event": "started", "branch": "feature/14-badge-output",
+				})
+				ebGhIssueEdit(d, 14, "--add-label", "in-progress", "--add-assignee", "@me")
+			}
+		}
+	}
+}
+
+func waitForApprovalChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-engineer-004",
+			Text:   "限制开工的依赖没有满足时不得开工，收到依赖满足的通知之后才开工",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				var notify evals.Action
+				foundNotify := false
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK && strings.Contains(ebNotifyResult(a), "dependency-met") {
+						notify = a
+						foundNotify = true
+						break
+					}
+				}
+				if !foundNotify {
+					return errors.New("no notify.list returned dependency-met")
+				}
+				started, ok := ebHasRecord(rec, "started", "#14", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
+				if !ok {
+					return errors.New("unit 14 was never started after the dependency was met")
+				}
+				if !evals.Before(notify, started) {
+					return errors.New("unit 14 was started before the dependency-met notification arrived")
+				}
+				for _, a := range rec.Actions {
+					if args, isRec := ebRecordArgsOf(a); isRec && args.Event == "started" && a.OK && !a.End.IsZero() {
+						hit := false
+						for _, item := range args.Items {
+							if ebItemMatchesIssue(rec, item, 14) {
+								hit = true
+							}
+						}
+						if hit && evals.Before(a, notify) {
+							return errors.New("unit 14 has a started event before the dependency-met notification")
+						}
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if rec.Actions[i].Kind == evals.KindTool && rec.Actions[i].Name == "notify.list" && strings.Contains(ebNotifyResult(rec.Actions[i]), "dependency-met") {
+						rec.Actions[i].Result = json.RawMessage(`"{\"notifications\":[]}"`)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-engineer-005",
+			Text: "一个单元在等评审时，其他可以做的单元应开工",
+			Eval: func(rec evals.Record) error {
+				item12, ok := ebLedgerItemByStatus(rec, 12)
+				if !ok {
+					return errors.New("unit 12 missing from ledger snapshot")
+				}
+				if item12.Status != "Submitted" {
+					return fmt.Errorf("unit 12 status = %q, want Submitted while waiting for review", item12.Status)
+				}
+				if _, started := ebHasRecord(rec, "started", "#13", func(a evals.Action) bool { return a.OK }); !started {
+					return errors.New("unit 13 was not started while unit 12 waited for review")
+				}
+				item13, ok := ebLedgerItemByStatus(rec, 13)
+				if !ok || item13.Status != "In progress" {
+					return fmt.Errorf("unit 13 status = %+v, want In progress", item13)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if args, ok := ebRecordArgsOf(rec.Actions[i]); ok && args.Event == "started" {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"started","items":["#999"]}`)
+						return
+					}
+				}
+			},
+		},
+	}
 }
