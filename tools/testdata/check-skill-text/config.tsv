@@ -1,5 +1,6 @@
 # Headings and punctuation from the Chinese skill documents that check-skill-text.sh checks.
 section_start	会话启动和恢复
+section_waits	等待记录
 section_notice	收到通知
 section_anomaly	收到异常
 colon	：

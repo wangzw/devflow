@@ -109,6 +109,10 @@ new_case notification-row
 sed -i "/^|[[:space:]]*${tick}unit-ended${tick}${colon}/d" "$case_dir/references/architect.md"
 expect_failure "deleted notification row in architect file" "$case_dir/references/architect.md" "notification table is missing unit-ended"
 
+new_case wait-row
+sed -i "/^|[[:space:]]*${tick}load${tick}[[:space:]]*|/d" "$case_dir/SKILL.md"
+expect_failure "deleted wait row in skill file" "$case_dir/SKILL.md" "wait table is missing load"
+
 new_case engineer-notification-row
 sed -i "/^|[[:space:]]*${tick}unit-landed${tick}${colon}/d" "$case_dir/references/engineer.md"
 expect_failure "deleted notification row in engineer file" "$case_dir/references/engineer.md" "notification table is missing unit-landed"
@@ -128,6 +132,30 @@ expect_failure "deleted content anomaly row in engineer file" "$case_dir/referen
 new_case architect-content-anomaly-row
 sed -i "/^|[[:space:]]*${tick}content-incorrect${tick}${colon}/d" "$case_dir/references/architect.md"
 expect_failure "deleted content anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing content-incorrect"
+
+new_case architect-wait-conflict-ended-anomaly-row
+sed -i "/^|[[:space:]]*${tick}wait-conflict-ended${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted wait-conflict-ended anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing wait-conflict-ended"
+
+new_case architect-wait-load-idle-anomaly-row
+sed -i "/^|[[:space:]]*${tick}wait-load-idle${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted wait-load-idle anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing wait-load-idle"
+
+new_case architect-wait-overdue-anomaly-row
+sed -i "/^|[[:space:]]*${tick}wait-overdue${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted wait-overdue anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing wait-overdue"
+
+new_case engineer-wait-conflict-ended-anomaly-row
+sed -i "/^|[[:space:]]*${tick}wait-conflict-ended${tick}${colon}/d" "$case_dir/references/engineer.md"
+expect_failure "deleted wait-conflict-ended anomaly row in engineer file" "$case_dir/references/engineer.md" "anomaly table is missing wait-conflict-ended"
+
+new_case engineer-wait-load-idle-anomaly-row
+sed -i "/^|[[:space:]]*${tick}wait-load-idle${tick}${colon}/d" "$case_dir/references/engineer.md"
+expect_failure "deleted wait-load-idle anomaly row in engineer file" "$case_dir/references/engineer.md" "anomaly table is missing wait-load-idle"
+
+new_case engineer-wait-overdue-anomaly-row
+sed -i "/^|[[:space:]]*${tick}wait-overdue${tick}${colon}/d" "$case_dir/references/engineer.md"
+expect_failure "deleted wait-overdue anomaly row in engineer file" "$case_dir/references/engineer.md" "anomaly table is missing wait-overdue"
 
 new_case docs-text
 printf '\n%s\n' "${data[docs_text]}" >> "$case_dir/SKILL.md"

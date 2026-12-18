@@ -399,6 +399,10 @@ check_table_names "$skill_md" "${text_data[section_start]}" "startup error table
   not-registered name-in-use taken-over already-registered \
   no-session-key project-mismatch unknown-project unknown-session
 
+# Wait kinds come from the ledger.start_wait section of docs/design/modules/design-ledger.md.
+check_table_names "$skill_md" "${text_data[section_waits]}" "wait table" \
+  answer load conflict external
+
 # Notification kinds come from the events and recipients section of docs/design/modules/design-notify.md.
 check_table_names "$architect_md" "${text_data[section_notice]}" "notification table" \
   dependency-met dependency-unmet task-units-ended unit-ended issue-comment \
@@ -411,14 +415,16 @@ check_table_names "$engineer_md" "${text_data[section_notice]}" "notification ta
 check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table" \
   issue-unrecorded issue-closed-early issue-left-open issue-reopened \
   issue-state-mismatch ref-unrecorded target-commit-unrecorded \
-  commits-after-submit landed-commit-missing dependency-never-met overdue \
+  commits-after-submit landed-commit-missing dependency-never-met \
+  wait-conflict-ended wait-load-idle wait-overdue overdue \
   previous-mismatch commit-mismatch condition-unmet content-incorrect \
   external-unreadable rules-invalid
 
 check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table" \
   issue-left-open issue-state-mismatch ref-left-behind commits-after-submit \
-  branch-missing landed-commit-missing overdue previous-mismatch \
-  commit-mismatch condition-unmet content-incorrect
+  branch-missing landed-commit-missing \
+  wait-conflict-ended wait-load-idle wait-overdue overdue \
+  previous-mismatch commit-mismatch condition-unmet content-incorrect
 
 if [ "${#errors[@]}" -gt 0 ]; then
   printf 'Skill text check found %d problem(s):\n' "${#errors[@]}" >&2

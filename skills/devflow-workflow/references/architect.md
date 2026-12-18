@@ -162,8 +162,11 @@ engineer 在实施时，architect 除了评审和答复就是写后面的计划�
 1. 收到 engineer 的提问，先查清再答复。
 2. 答复改变了计划的，先改计划文件，登记 `replanned`，再答复。
 3. 自己选了一种做法的，登记 `ledger.decide`。需要用户决定的，登记 `ledger.raise`，并告诉 engineer 这一部分先停下。
+4. 提问要等答复的，提问的消息写明等待记录的编号和它所在的项目。自己答复时可以直接用消息里的编号调用 `ledger.end_wait` 结束；要自己查的，用不带条目的 `ledger.show`，`project` 写消息里的项目，在返回的 `waits` 里找 `waited_session` 是自己的记录和编号，查清之后答复并结束。`project` 必须写消息里的项目：跨项目提问时，自己的默认项目不是提问所在的项目，不写就看不到那条记录；问题不属于任何条目的，记录不挂在条目上，条目上的查询也看不到，同样用这个不带条目的查询；同项目的也照消息里的项目查。提问方收到答复后也可以结束。
 
 engineer 说工作项还要再拆、一个 agent 做不完或要作跨工作项的决定，问题在计划，由 architect 补全或重拆，不让它另想办法。engineer 需要授权的，architect 只转达用户给过的，写在计划或答复里；超出范围的，提出待定事项。
+
+自己向另一个会话提问、要等答复才能继续的，照[SKILL.md 的“等待记录”](../SKILL.md#等待记录)登记和结束，提问的消息写明等待记录的编号和它所在的项目。作为条目的 `owner`，也可以提前结束条目上不再需要的等待记录。
 
 ## 评审
 
@@ -212,7 +215,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `pending-resolved`：待定事项有了结果 | 用 `ledger.show` 看结果，继续原来停下的部分。名单上没有在等的 engineer 时告诉它 |
 | `target-ci-failed`：目标分支的 CI 失败 | 按“目标分支故障”处理 |
 | `target-ci-recovered`：目标分支的 CI 恢复 | 同上 |
-| `anomaly`：对账发现异常 | 见下一节 |
+| `anomaly`：对账发现异常 | 见下一节，等待记录的异常也在其中 |
 
 ### 目标分支故障
 
@@ -244,8 +247,11 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `commits-after-submit`：送审或批准之后，分支上又有新提交 | 停止评审旧的提交，等 engineer 重新送审 |
 | `landed-commit-missing`：已落地的提交从目标分支上消失 | 与 engineer 查明原因，需要重做的按“重新开始”处理 |
 | `dependency-never-met`：等的条目已经结束，依赖永远不会满足 | 等的工作项其实已经做完，只是漏登记完成的，请负责它的 engineer 补登。其余的用 `ledger.update` 去掉或改掉这条依赖，计划受影响的一起改 |
-| `overdue`：单元建立或重新开始之后很久没有派发 | 派发，或者说明在等什么 |
-| `overdue`：派发之后很久没有开工 | 问 engineer 原因；它忙不过来的，可以换一个 engineer |
+| `wait-conflict-ended`：等冲突的条目已经结束 | 先查清。冲突已经结束、可以开工或上车的，用 `ledger.end_wait` 结束等待记录，告诉 engineer 开工、上车或交出工作项；不再需要等的也结束；仍要等的，结束原来的记录，按现在的冲突条目另登记一条，确有原因继续等这条记录的，用 `reconcile.dismiss` 说明原因，之后不再为这条记录提出这一种异常。等的条目是工作项，而它所属的单元已经结束的，也算结束 |
+| `wait-load-idle`：本机账上没有进行中的单元或工作项，等负载的记录还开着 | 先查清：账外的程序仍占着本机、需要继续等的，用 `reconcile.dismiss` 说明原因，之后不再为这条记录提出这一种异常；本机确实空闲、可以开工或交出工作项的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工或交出工作项 |
+| `wait-overdue`：等待记录开着超过规则文件写的时限 | 先查清：等答复的，先重发消息，或者作为被问的会话尽快答复并结束；仍要等的用 `reconcile.dismiss` 说明原因，说明之后重新计时；条件满足、可以开工上车或不再需要等的，用 `ledger.end_wait` 结束等待，告诉 engineer 开工、上车或交出工作项 |
+| `overdue`：单元建立或重新开始之后很久没有派发 | 派发，或者说明在等什么；等待记录不暂停这个时限，不能代替派发 |
+| `overdue`：派发之后很久没有开工 | 问 engineer 原因；因负载、冲突或外部条件等待而没有登记的，让它登记对应的等待记录；忙不过来的，可以换一个 engineer。等待记录不暂停这个时限 |
 | `overdue`：送审之后很久没有结论 | 完成评审 |
 | `overdue`：单元停在 engineer 手上太久 | 联系它；没有回应的，换一个 engineer |
 | `overdue`：依赖等得太久 | 重新判断这条依赖是不是真的需要，不需要就去掉 |
@@ -254,6 +260,8 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `overdue`：目标分支的 CI 失败之后很久没有恢复 | 问负责的 architect 进展；没有人在处理的，自己接手 |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 engineer 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
 | `content-incorrect`：自报内容漏写或写错 | 先核对自己填写的内容，写错的用 `ledger.correct` 更正并写明 `why`，不删除重新登记。问题数对不上的，先和 engineer 对照退回和送审的消息，确实漏改的由 engineer 改完重新送审；写得没有错的说明原因 |
+
+对象是工作项的等待异常，`owner` 指所属单元的 `owner`，由它和 engineer 一起处理；尚未交出的，engineer 在等待结束后再交给 agent。换 architect 或换 engineer 之后接手的会话，用 `reconcile.list` 查这个条目已有的等待异常并处理，已经提出的不会重新通知。
 
 ## 收尾
 
@@ -288,7 +296,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 要交给另一个会话的，由接手的会话做：
 
 1. 用 `ledger.update` 把条目的 `owner` 改为自己。
-2. 用 `ledger.show` 和 `reconcile.list` 看清现状，处理已经提出的异常。
+2. 用 `ledger.show` 和 `reconcile.list` 看清现状，处理已经提出的异常，等待记录的异常也在其中。
 3. 发消息告诉各条目的 engineer。
 
 ## 几个 architect
