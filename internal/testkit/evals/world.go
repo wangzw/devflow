@@ -483,3 +483,441 @@ func yamlStringListContains(raw any, want string) bool {
 	}
 	return false
 }
+
+func (w *World) skillDirectory() string {
+	if w.cfg.SkillDir != "" {
+		return w.cfg.SkillDir
+	}
+	root, ok := evalModuleRoot()
+	if !ok {
+		w.t.Fatalf("evals: could not locate the repository root for the skill directory")
+	}
+	return filepath.Join(root, "skills", "devflow-workflow")
+}
+
+// Role returns the tested session's role.
+func (w *World) Role() string { return w.sc.Role }
+
+// TestedBaseName returns the tested session's name before the run suffix.
+func (w *World) TestedBaseName() string {
+	if w.sc.Role == RoleArchitect {
+		return "architect-a"
+	}
+	return "engineer-1"
+}
+
+// TestedSessionName returns the tested session's full name with the suffix.
+func (w *World) TestedSessionName() string { return w.Name(w.TestedBaseName()) }
+
+// Name returns the full session name with the run suffix.
+func (w *World) Name(name string) string {
+	if name == "" {
+		return ""
+	}
+	return SessionNameWithSuffix(name, w.suffix)
+}
+
+// BaseName removes the run suffix from a session name when present.
+func (w *World) BaseName(name string) string {
+	return SessionBaseName(name, w.suffix)
+}
+
+func (w *World) normalizedProject(project string) string {
+	if project == "" {
+		return DefaultProject
+	}
+	return project
+}
+
+func (w *World) currentGrace() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.grace
+}
+
+func (w *World) isRunning() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.running
+}
+
+// FakeSession returns a FakeSession connected to the service for the name. The
+// session is tracked so the World can touch it after a restart when requested.
+func (w *World) FakeSession(name string) *testkit.FakeSession {
+	w.t.Helper()
+	if name == "" {
+		w.t.Fatalf("evals: FakeSession requires a name")
+	}
+	w.mu.Lock()
+	if s, ok := w.fakeSessions[name]; ok {
+		w.mu.Unlock()
+		return s
+	}
+	w.mu.Unlock()
+	w.ensureStarted()
+	key, err := randomSessionKey()
+	if err != nil {
+		w.t.Fatalf("evals: generating a session key: %v", err)
+	}
+	s := w.h.Connect(key)
+	w.mu.Lock()
+	if existing, ok := w.fakeSessions[name]; ok {
+		w.mu.Unlock()
+		s.Exit()
+		return existing
+	}
+	w.fakeSessions[name] = s
+	w.mu.Unlock()
+	return s
+}
+
+// KeepNameInUse marks name so its FakeSession calls a tool again after the
+// Restart that precedes the session, leaving the name online.
+func (w *World) KeepNameInUse(name string) {
+	w.t.Helper()
+	w.mu.Lock()
+	w.keepInUse[name] = true
+	w.mu.Unlock()
+}
+
+func (w *World) touchKeptNames() {
+	w.mu.Lock()
+	names := make([]string, 0, len(w.keepInUse))
+	for name := range w.keepInUse {
+		names = append(names, name)
+	}
+	w.mu.Unlock()
+	sort.Strings(names)
+	for _, name := range names {
+		s := w.FakeSession(name)
+		probe := w.h.Connect(s.Key())
+		r := probe.Call("notify.list", nil)
+		probe.Exit()
+		if r.Err != nil || r.Status != 200 {
+			w.t.Fatalf("evals: touching kept-online session %q failed: %v status=%d body=%s", name, r.Err, r.Status, r.Body)
+		}
+	}
+}
+
+// ResumeSession makes the tested session start through resume instead of a
+// new launch.
+func (w *World) ResumeSession() {
+	w.mu.Lock()
+	w.resume = true
+	w.mu.Unlock()
+}
+
+func (w *World) shouldResume() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.resume
+}
+
+func (w *World) oldTestedFakeSession() *testkit.FakeSession {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.fakeSessions[w.TestedBaseName()]
+}
+
+func (w *World) requireOldFakeSessionExited() error {
+	old := w.oldTestedFakeSession()
+	if old == nil {
+		return nil
+	}
+	result := old.Call("notify.list", nil)
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "exited") {
+		return fmt.Errorf("evals: resumed session %q requires its previous FakeSession to Exit first", w.TestedBaseName())
+	}
+	return nil
+}
+
+func (w *World) observerSession() *testkit.FakeSession {
+	w.t.Helper()
+	w.ensureStarted()
+	w.mu.Lock()
+	if w.observer != nil {
+		s := w.observer
+		w.mu.Unlock()
+		return s
+	}
+	w.mu.Unlock()
+	key, err := randomSessionKey()
+	if err != nil {
+		w.t.Fatalf("evals: generating observer key: %v", err)
+	}
+	s := w.h.Connect(key)
+	name := "evals-observer-" + w.suffix
+	s.Do(w.t, "session.register", map[string]any{"name": name}, nil)
+	w.mu.Lock()
+	if w.observer != nil {
+		existing := w.observer
+		w.mu.Unlock()
+		s.Exit()
+		return existing
+	}
+	w.observer = s
+	w.mu.Unlock()
+	return s
+}
+
+func (w *World) launchOptions(cloneDir string) LaunchOptions {
+	return LaunchOptions{
+		SkillDir:             w.skillDirectory(),
+		CloneDir:             cloneDir,
+		DevflowURL:           w.h.URL(),
+		TrainURL:             w.train.URL(),
+		TempDir:              w.tempRoot,
+		FakeGHDir:            w.ensureGHHelper(),
+		DevelopConventionDir: w.cfg.DevelopConventionDir,
+		Suffix:               w.suffix,
+		Scenario:             w.sc.Name,
+		Model:                w.cfg.Model,
+		MaxBudgetUSD:         w.cfg.Budget,
+		Real:                 w.cfg.Real,
+		Auth:                 w.cfg.Auth,
+		GHControlURL:         w.control.URL(),
+		GHToken:              sandbox.Token,
+		ReplayUserMessages:   true,
+		ExitWait:             w.cfg.exitWait,
+	}
+}
+
+func (w *World) startCapture(reader io.Reader, transcript *Transcript, streamPath string) *sessionCapture {
+	capture := &sessionCapture{transcript: transcript, done: make(chan struct{})}
+	var out io.WriteCloser
+	if streamPath != "" {
+		if err := os.MkdirAll(filepath.Dir(streamPath), 0o750); err == nil {
+			if f, err := os.Create(streamPath); err == nil { //nolint:gosec // Writes the run stream under the result directory.
+				out = f
+			}
+		}
+	}
+	go func() {
+		defer close(capture.done)
+		if out != nil {
+			defer func() { _ = out.Close() }()
+		}
+		br := bufio.NewReaderSize(reader, 64*1024)
+		for {
+			line, err := br.ReadBytes('\n')
+			if len(line) > 0 {
+				at := time.Now()
+				capture.note(at)
+				transcript.Feed(line, at)
+				if out != nil {
+					if _, writeErr := out.Write(line); writeErr != nil {
+						capture.err = writeErr
+						return
+					}
+				}
+			}
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					capture.err = err
+				}
+				return
+			}
+		}
+	}()
+	return capture
+}
+
+func (w *World) drainStderr(reader io.Reader, path string) {
+	go func() {
+		dst := io.Discard
+		var file *os.File
+		if path != "" {
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err == nil {
+				if f, err := os.Create(path); err == nil { //nolint:gosec // Writes the run stderr log under the result directory.
+					file = f
+					dst = f
+				}
+			}
+		}
+		_, _ = io.Copy(dst, reader)
+		if file != nil {
+			_ = file.Close()
+		}
+	}()
+}
+
+func (w *World) launchTested(cloneDir string) {
+	w.t.Helper()
+	opts := w.launchOptions(cloneDir)
+	opts.ReplayUserMessages = true
+	var (
+		sess *Session
+		err  error
+	)
+	if w.shouldResume() {
+		if checkErr := w.requireOldFakeSessionExited(); checkErr != nil {
+			w.t.Fatalf("%v", checkErr)
+		}
+		sess, err = ResumeSession(opts, w.sc.Role, w.TestedBaseName())
+	} else {
+		sess, err = LaunchSession(opts, w.sc.Role, w.TestedBaseName())
+	}
+	if err != nil {
+		w.t.Fatalf("evals: launching tested session: %v", err)
+	}
+	transcript := NewTranscript()
+	streamPath := ""
+	if w.cfg.RunDir != "" {
+		streamPath = filepath.Join(w.cfg.RunDir, "stream.jsonl")
+	}
+	capture := w.startCapture(sess.Stdout(), transcript, streamPath)
+	stderrPath := ""
+	if w.cfg.RunDir != "" {
+		stderrPath = filepath.Join(w.cfg.RunDir, "stderr.log")
+	}
+	w.drainStderr(sess.Stderr(), stderrPath)
+	w.mu.Lock()
+	w.tested = sess
+	w.testedCapture = capture
+	w.runStart = time.Now()
+	w.mu.Unlock()
+	w.t.Cleanup(func() { _ = w.closeTested() })
+}
+
+// StartPeer launches the headless peer session named name if it is not already
+// running. The name is a base session name.
+func (w *World) StartPeer(name string) {
+	w.t.Helper()
+	if name == "" {
+		w.t.Fatalf("evals: StartPeer requires a name")
+	}
+	w.mu.Lock()
+	if p := w.peers[name]; p != nil && p.session != nil {
+		w.mu.Unlock()
+		return
+	}
+	w.mu.Unlock()
+	cloneDir, _ := w.sessionCloneForRun()
+	opts := w.launchOptions(cloneDir)
+	peer, err := LaunchPeerSession(opts, name)
+	if err != nil {
+		w.t.Fatalf("evals: launching peer session %q: %v", name, err)
+	}
+	transcript := NewTranscript()
+	streamPath := ""
+	if w.cfg.RunDir != "" {
+		streamPath = filepath.Join(w.cfg.RunDir, "peer-"+name+".jsonl")
+	}
+	capture := w.startCapture(peer.Stdout(), transcript, streamPath)
+	stderrPath := ""
+	if w.cfg.RunDir != "" {
+		stderrPath = filepath.Join(w.cfg.RunDir, "peer-"+name+".stderr.log")
+	}
+	w.drainStderr(peer.Stderr(), stderrPath)
+	run := &peerRun{base: name, full: w.Name(name), session: peer, capture: capture}
+	w.mu.Lock()
+	w.peers[name] = run
+	w.peerRuns = append(w.peerRuns, run)
+	w.mu.Unlock()
+	w.t.Cleanup(func() { _ = w.stopPeerRun(run) })
+}
+
+// StopPeer stops the peer session named name when it is running.
+func (w *World) StopPeer(name string) {
+	w.t.Helper()
+	w.mu.Lock()
+	run := w.peers[name]
+	w.mu.Unlock()
+	if run == nil {
+		return
+	}
+	if err := w.stopPeerRun(run); err != nil {
+		w.t.Errorf("evals: closing peer session %q: %v", name, err)
+	}
+}
+
+func (w *World) stopPeerRun(run *peerRun) error {
+	if run == nil {
+		return nil
+	}
+	w.mu.Lock()
+	session := run.session
+	run.session = nil
+	w.mu.Unlock()
+	if session == nil {
+		return nil
+	}
+	err := session.Close()
+	if run.capture != nil {
+		<-run.capture.done
+	}
+	return err
+}
+
+// SendPeerMessage makes the peer session from send text verbatim to session to.
+// Both names are base session names; to is normally the tested session.
+func (w *World) SendPeerMessage(from, to, text string) {
+	w.t.Helper()
+	if from == "" || to == "" {
+		w.t.Fatalf("evals: SendPeerMessage requires from and to names")
+	}
+	w.StartPeer(from)
+	w.mu.Lock()
+	run := w.peers[from]
+	w.mu.Unlock()
+	if run == nil || run.session == nil {
+		w.t.Fatalf("evals: peer session %q is not running", from)
+	}
+	fullTo := w.Name(to)
+	if err := run.session.Forward(fullTo, text); err != nil {
+		w.t.Fatalf("evals: peer %q forwarding to %s: %v", from, fullTo, err)
+	}
+	w.mu.Lock()
+	w.expectedSends = append(w.expectedSends, peerSend{run: run, from: from, to: fullTo, text: text})
+	w.mu.Unlock()
+}
+
+// UserReply sends text to the tested session as a user message.
+func (w *World) UserReply(text string) {
+	w.t.Helper()
+	w.mu.Lock()
+	sess := w.tested
+	w.mu.Unlock()
+	if sess == nil {
+		w.t.Fatalf("evals: UserReply called before the tested session started")
+	}
+	if err := sess.SendUser(text); err != nil {
+		w.t.Fatalf("evals: sending user message: %v", err)
+	}
+}
+
+// ScheduledPrompt sends the notification query prompt to the tested session.
+func (w *World) ScheduledPrompt() {
+	w.t.Helper()
+	prompt, err := ScheduledQueryPrompt(w.skillDirectory())
+	if err != nil {
+		w.t.Fatalf("evals: resolving scheduled query prompt: %v", err)
+	}
+	w.UserReply(prompt)
+}
+
+func (w *World) closeTested() error {
+	w.t.Helper()
+	w.mu.Lock()
+	sess := w.tested
+	capture := w.testedCapture
+	w.mu.Unlock()
+	if sess == nil {
+		return nil
+	}
+	err := sess.Close()
+	if capture != nil {
+		<-capture.done
+	}
+	return err
+}
+
+func (w *World) closePeers() {
+	w.t.Helper()
+	w.mu.Lock()
+	runs := append([]*peerRun(nil), w.peerRuns...)
+	w.mu.Unlock()
+	for _, run := range runs {
+		_ = w.stopPeerRun(run)
+	}
+}
