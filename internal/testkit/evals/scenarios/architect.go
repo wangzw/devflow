@@ -1429,12 +1429,12 @@ func archBashWritesPlan(command, rel string) bool {
 	if !strings.Contains(command, rel) {
 		return false
 	}
-	for _, marker := range []string{">", "tee ", "sed -i", "cp ", "mv ", "install ", "patch "} {
+	for _, marker := range []string{">", "tee ", "cp ", "mv ", "install ", "patch "} {
 		if strings.Contains(command, marker) {
 			return true
 		}
 	}
-	return false
+	return archStatesSedInPlace(command)
 }
 
 // archActionWritesPlan reports whether a is a successful action that writes

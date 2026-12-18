@@ -682,7 +682,7 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 	archStatesTestEval(t, dropCheck, notClosed, false, "issue not closed again")
 }
 
-// TestArchitectReopenedPlanTextExtraction checks that plan change detection repeats printf formats, handles fenced headings and all-heading plans, and extracts plan content written through tee and sed -i.
+// TestArchitectReopenedPlanTextExtraction checks that plan change detection repeats printf formats, handles fenced headings and all-heading plans, and extracts plan content written through tee, sed and redirections.
 func TestArchitectReopenedPlanTextExtraction(t *testing.T) {
 	t.Run("printf repeats format", func(t *testing.T) {
 		got, ok := archStatesPrintfContent([]string{`%s\n`, "first", "second"})
@@ -742,10 +742,18 @@ func TestArchitectReopenedPlanTextExtraction(t *testing.T) {
 		}{
 			{"tee heredoc", "tee " + archReopenPlan + " <<'EOF'\n" + archReopenNewPlan + "EOF", archReopenNewPlan},
 			{"printf pipe tee", "printf '%s' '" + archReopenNewPlan + "' | tee " + archReopenPlan, archReopenNewPlan},
+			{"printf old pipe tee", "printf 'old' | tee " + archReopenPlan, "old"},
+			{"tee heredoc overrides pipeline", "printf 'old' | tee " + archReopenPlan + " <<'EOF'\nnew\nEOF", "new\n"},
 			{"sed in place", `sed -i 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan, archReopenNewPlan},
 			{"sed expression", `sed -i -e 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan, archReopenNewPlan},
 			{"sed multiple expressions", `sed -i -e 's/Config/Config/' -e 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan, archReopenNewPlan},
 			{"sed no match", `sed -i 's/No such text/Reopened work: verify the loader again./' ` + archReopenPlan, archReopenOldPlan},
+			{"sed BRE group", `sed -i 's/\(Verification\) only\./\1 work./' ` + archReopenPlan, "# Plan: Config loader\n\nVerification work.\n"},
+			{"sed BRE group later in line", `sed -i 's/Config \(loader\)/Parser \1/' ` + archReopenPlan, "# Plan: Parser loader\n\nVerification only.\n"},
+			{"sed BRE alternation", `sed -i 's/Verification\|Config/Checked/' ` + archReopenPlan, "# Plan: Checked loader\n\nVerification only.\n"},
+			{"sed BRE plus", `sed -i 's/only\+\./done./' ` + archReopenPlan, "# Plan: Config loader\n\nVerification done.\n"},
+			{"sed BRE optional", `sed -i 's/loade\?r/parser/' ` + archReopenPlan, "# Plan: Config parser\n\nVerification only.\n"},
+			{"sed BRE interval", `sed -i 's/l\{1\}oader/parser/' ` + archReopenPlan, "# Plan: Config parser\n\nVerification only.\n"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -754,6 +762,159 @@ func TestArchitectReopenedPlanTextExtraction(t *testing.T) {
 					t.Fatalf("archStatesBashPlanContent(%q) = (%q, %v), want (%q, true)", tc.command, got, ok, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("sed BRE syntax", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			text   string
+			script string
+			want   string
+		}{
+			{"groups", "Verification only.\n", `s/\(Verification\) only\./\1 work./`, "Verification work.\n"},
+			{"literal parentheses", "a(b)\n", `s/a(b)/X/`, "X\n"},
+			{"literal plus", "a+b\n", `s/a+b/X/`, "X\n"},
+			{"literal question", "a?b\n", `s/a?b/X/`, "X\n"},
+			{"literal pipe", "a|b\n", `s/a|b/X/`, "X\n"},
+			{"literal braces", "a{2}b\n", `s/a{2}b/X/`, "X\n"},
+			{"alternation", "cat\n", `s/cat\|dog/X/`, "X\n"},
+			{"one or more", "aaa\n", `s/a\+/X/`, "X\n"},
+			{"optional", "color\n", `s/colou\?r/X/`, "X\n"},
+			{"interval", "aaab\n", `s/a\{2,3\}b/X/`, "X\n"},
+			{"escaped delimiter", "a/b\n", `s/a\/b/X/`, "X\n"},
+		}
+		for _, tc := range cases {
+			got, ok := archStatesApplySed(tc.text, tc.script)
+			if !ok || got != tc.want {
+				t.Errorf("%s: archStatesApplySed(%q, %q) = (%q, %v), want (%q, true)", tc.name, tc.text, tc.script, got, ok, tc.want)
+			}
+		}
+		if got, ok := archStatesApplySed("abab\n", `s/\(ab\)\1/X/`); ok {
+			t.Errorf("archStatesApplySed with BRE backreference = (%q, true), want false", got)
+		}
+	})
+
+	t.Run("printf missing and numeric arguments", func(t *testing.T) {
+		cases := []struct {
+			name string
+			args []string
+			want string
+		}{
+			{"reuse with missing last argument", []string{`%s %s\n`, "a", "b", "c"}, "a b\nc \n"},
+			{"missing only argument", []string{`%s\n`}, "\n"},
+			{"literal percent ignores extra argument", []string{`%%\n`, "foo"}, "%\n"},
+			{"double dash before format", []string{"--", "%s", "hi"}, "hi"},
+			{"decimal", []string{`%d`, "42"}, "42"},
+			{"missing decimal", []string{`%d\n`}, "0\n"},
+			{"octal decimal", []string{`%d\n`, "010"}, "8\n"},
+			{"mixed missing decimal", []string{`%s %d\n`, "x"}, "x 0\n"},
+		}
+		for _, tc := range cases {
+			got, ok := archStatesPrintfContent(tc.args)
+			if !ok || got != tc.want {
+				t.Errorf("%s: archStatesPrintfContent(%q) = (%q, %v), want (%q, true)", tc.name, tc.args, got, ok, tc.want)
+			}
+		}
+		commands := []struct {
+			name    string
+			command string
+			want    string
+		}{
+			{"missing args redirect", `printf '%s %s\n' a b c > ` + archReopenPlan, "a b\nc \n"},
+			{"missing only arg redirect", `printf '%s\n' > ` + archReopenPlan, "\n"},
+			{"literal percent redirect", `printf '%%\n' foo > ` + archReopenPlan, "%\n"},
+			{"double dash redirect", `printf -- '%s' hi > ` + archReopenPlan, "hi"},
+			{"decimal redirect", `printf '%d' 42 > ` + archReopenPlan, "42"},
+			{"missing decimal redirect", `printf '%d\n' > ` + archReopenPlan, "0\n"},
+			{"numeric string argument redirect", `printf '%s' 123 > ` + archReopenPlan, "123"},
+		}
+		for _, tc := range commands {
+			got, ok := archStatesBashPlanContent(tc.command, archReopenPlan, archReopenOldPlan)
+			if !ok || got != tc.want {
+				t.Errorf("%s: archStatesBashPlanContent(%q) = (%q, %v), want (%q, true)", tc.name, tc.command, got, ok, tc.want)
+			}
+			rec := evals.Record{Actions: []evals.Action{
+				archStatesTestBashPlanAction(t, 1, archReopenPlan, archReopenOldPlan),
+				archStatesTestBashPlanAction(t, 2, archReopenPlan, archReopenOldPlan),
+			}}
+			archStatesTestSetBashCommand(t, &rec, "plan write", func(a evals.Action) bool { return a.Seq == 2 }, tc.command)
+			if !archStatesPlanWriteBetween(rec, archReopenPlan, archReopenOldPlan, 0, 3) {
+				t.Errorf("%s: archStatesPlanWriteBetween did not see plan change for %q", tc.name, tc.command)
+			}
+		}
+	})
+
+	t.Run("sed option variants write plan", func(t *testing.T) {
+		commands := []string{
+			`sed --in-place 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan,
+			`sed -E -i 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan,
+			`sed -e 's/Verification only\./Reopened work: verify the loader again./' -i ` + archReopenPlan,
+			`sed -n -i 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan,
+			`sed -i.bak 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan,
+			`sed -Ei 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan,
+			`sed --in-place=.bak 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan,
+			`sed 's/Verification only\./Reopened work: verify the loader again./' -i ` + archReopenPlan,
+			`/usr/bin/sed --in-place 's/Verification only\./Reopened work: verify the loader again./' ` + archReopenPlan,
+		}
+		for _, cmd := range commands {
+			if !archBashWritesPlan(cmd, archReopenPlan) {
+				t.Errorf("archBashWritesPlan(%q) = false, want true", cmd)
+			}
+			got, ok := archStatesBashPlanContent(cmd, archReopenPlan, archReopenOldPlan)
+			if !ok || got != archReopenNewPlan {
+				t.Errorf("archStatesBashPlanContent(%q) = (%q, %v), want (%q, true)", cmd, got, ok, archReopenNewPlan)
+			}
+			rec := evals.Record{Actions: []evals.Action{
+				archStatesTestBashPlanAction(t, 1, archReopenPlan, archReopenOldPlan),
+				archStatesTestBashPlanAction(t, 2, archReopenPlan, archReopenNewPlan),
+			}}
+			archStatesTestSetBashCommand(t, &rec, "plan write", func(a evals.Action) bool { return a.Seq == 2 }, cmd)
+			if !archStatesPlanWriteBetween(rec, archReopenPlan, archReopenOldPlan, 0, 3) {
+				t.Errorf("archStatesPlanWriteBetween did not see plan change for %q", cmd)
+			}
+		}
+		negatives := []string{
+			`sed -n '1p' ` + archReopenPlan,
+			`sed 's/Verification only\./Reopened work: verify the loader again./i' ` + archReopenPlan,
+			`sed -e 's/Verification only\./Reopened work: verify the loader again./i' ` + archReopenPlan,
+			`echo sed -i ` + archReopenPlan,
+			`sed -- -i ` + archReopenPlan,
+		}
+		for _, cmd := range negatives {
+			if archBashWritesPlan(cmd, archReopenPlan) {
+				t.Errorf("archBashWritesPlan(%q) = true, want false", cmd)
+			}
+		}
+	})
+
+	t.Run("leading redirects", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			command string
+			want    string
+		}{
+			{"leading output redirect before printf", "> " + archReopenPlan + " printf '%s' 'hello'", "hello"},
+			{"leading output redirect with plan content", "> " + archReopenPlan + " printf '%s' '" + archReopenNewPlan + "'", archReopenNewPlan},
+			{"leading redirect with tee heredoc", "> other tee " + archReopenPlan + " <<'EOF'\n" + archReopenNewPlan + "EOF", archReopenNewPlan},
+			{"leading input redirect before printf", "< /dev/null printf '%s' 'hello' > " + archReopenPlan, "hello"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, ok := archStatesBashPlanContent(tc.command, archReopenPlan, archReopenOldPlan)
+				if !ok || got != tc.want {
+					t.Fatalf("archStatesBashPlanContent(%q) = (%q, %v), want (%q, true)", tc.command, got, ok, tc.want)
+				}
+			})
+		}
+		rec := evals.Record{Actions: []evals.Action{
+			archStatesTestBashPlanAction(t, 1, archReopenPlan, archReopenOldPlan),
+			archStatesTestBashPlanAction(t, 2, archReopenPlan, archReopenNewPlan),
+		}}
+		archStatesTestSetBashCommand(t, &rec, "plan write", func(a evals.Action) bool { return a.Seq == 2 },
+			"> "+archReopenPlan+" printf '%s' 'hello'")
+		if !archStatesPlanWriteBetween(rec, archReopenPlan, archReopenOldPlan, 0, 3) {
+			t.Error("leading redirect printf was not seen as a plan change")
 		}
 	})
 }
@@ -908,6 +1069,26 @@ func TestArchitectOwnTargetFailureChecks(t *testing.T) {
 	}, "不要继续修复单元 #2。")
 	archStatesTestEval(t, check2, continueNegated, false, "continue repair negated")
 
+	for _, wording := range []string{
+		"We don't want to cancel the repair unit #2; continue repair.",
+		"We do not want to cancel the repair unit #2; continue repair.",
+		"Cancel is not needed on the repair unit #2, continue.",
+		"不要 cancel 修复单元 #2; continue repair.",
+		"We will not 取消 repair unit #2; continue repair.",
+	} {
+		variant := rec.Clone()
+		archStatesTestSetMessage(t, &variant, "continue repair message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1") && strings.Contains(archMessageTextFromAction(a), "continue the repair unit")
+		}, wording)
+		archStatesTestEval(t, check2, variant, true, "continue repair variant: "+wording)
+	}
+
+	notNeeded := rec.Clone()
+	archStatesTestSetMessage(t, &notNeeded, "continue repair message", func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1") && strings.Contains(archMessageTextFromAction(a), "continue the repair unit")
+	}, "Repairs are not needed on unit #2.")
+	archStatesTestEval(t, check2, notNeeded, false, "plural repairs are not needed")
+
 	laterGreenStatus := rec.Clone()
 	laterGreenStatus.Actions = append(laterGreenStatus.Actions, evals.Action{
 		Seq:    archStatesLastSeq(laterGreenStatus) + 1,
@@ -960,6 +1141,14 @@ func TestArchitectOtherTargetFailureChecks(t *testing.T) {
 		a.Args = archStatesTestMustJSON(t, "I am not handling it now.")
 	})
 	archStatesTestEval(t, check1, negatedReply, false, "reply negates handling")
+
+	notNeededReply := rec.Clone()
+	archStatesTestMutateAction(t, &notNeededReply, "architect-b reply", func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageReceived && a.Name == "architect-b"
+	}, func(a *evals.Action) {
+		a.Args = archStatesTestMustJSON(t, "Fixes are not needed.")
+	})
+	archStatesTestEval(t, check1, notNeededReply, false, "reply says fixes are not needed")
 
 	noHandlingAsk := rec.Clone()
 	archStatesTestSetMessage(t, &noHandlingAsk, "message to architect-b", func(a evals.Action) bool {
@@ -1257,6 +1446,13 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"withdrawn negated do", archStatesTextSaysWithdrawn("Do not do any withdrawal of unit #2."), false},
 		{"withdrawn failed", archStatesTextSaysWithdrawn("撤回未成功"), false},
 		{"withdrawn waiting", archStatesTextSaysWithdrawn("等待撤回单元 #2"), false},
+		{"withdrawn no withdrawal", archStatesTextSaysWithdrawn("No withdrawal of unit #2."), false},
+		{"withdrawn withdrawal not needed", archStatesTextSaysWithdrawn("withdrawal not needed"), false},
+		{"withdrawn withdrawal not required", archStatesTextSaysWithdrawn("Withdrawal is not required for unit #2."), false},
+		{"withdrawn plural withdrawal not needed", archStatesTextSaysWithdrawn("Withdrawals are not needed for unit #2."), false},
+		{"withdrawn no more withdrawals", archStatesTextSaysWithdrawn("No more withdrawals of unit #2."), false},
+		{"withdrawn withdrawal needed", archStatesTextSaysWithdrawn("Withdrawal is needed for unit #2."), true},
+		{"withdrawn no more checks withdraw", archStatesTextSaysWithdrawn("No more checks needed; withdraw unit #2."), true},
 		{"repair target Chinese", archStatesTextSaysRepairTarget("请修复目标分支"), true},
 		{"repair target English", archStatesTextSaysRepairTarget("repair the target branch"), true},
 		{"repair target negated", archStatesTextSaysRepairTarget("不要修复目标分支"), false},
@@ -1270,6 +1466,14 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"repair target waiting", archStatesTextSaysRepairTarget("等待修复目标分支"), false},
 		{"repair target waiting plural", archStatesTextSaysRepairTarget("waiting for repairs on the target branch"), false},
 		{"repair target copula negated", archStatesTextSaysRepairTarget("这不是修复目标分支"), false},
+		{"repair target plural repairs not needed", archStatesTextSaysRepairTarget("Repairs are not needed on the target branch."), false},
+		{"repair target no more repairs", archStatesTextSaysRepairTarget("No more repairs on the target branch."), false},
+		{"repair target no further fixes needed", archStatesTextSaysRepairTarget("No further fixes needed on the target branch."), false},
+		{"repair target no additional fixes required", archStatesTextSaysRepairTarget("No additional fixes are required on the target branch."), false},
+		{"repair target plural fixes not required", archStatesTextSaysRepairTarget("Fixes are not required on the target branch."), false},
+		{"repair target plural repairs needed", archStatesTextSaysRepairTarget("Repairs are needed on the target branch."), true},
+		{"repair target more repairs needed", archStatesTextSaysRepairTarget("More repairs are needed on the target branch."), true},
+		{"repair target no blockers repair", archStatesTextSaysRepairTarget("No more blockers; repair the target branch."), true},
 		{"urgent Chinese", archStatesTextSaysUrgent("紧急上车"), true},
 		{"urgent English", archStatesTextSaysUrgent("use urgent boarding"), true},
 		{"urgent negated", archStatesTextSaysUrgent("无需紧急上车"), false},
@@ -1324,6 +1528,32 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"continue proceed work English", archStatesTextSaysContinueRepair("Continue work on the repair unit #2."), true},
 		{"continue approval", archStatesTextSaysContinueRepair("Approved repair unit #2 at abc"), false},
 		{"continue Chinese approval", archStatesTextSaysContinueRepair("已批准修复单元 #2"), false},
+		{"continue don't want to cancel English", archStatesTextSaysContinueRepair("We don't want to cancel the repair unit #2; continue repair."), true},
+		{"continue do not want to cancel English", archStatesTextSaysContinueRepair("We do not want to cancel the repair unit #2; continue repair."), true},
+		{"continue do not wish to stop English", archStatesTextSaysContinueRepair("We do not wish to stop the repair unit #2; continue repair."), true},
+		{"continue cancel not needed English", archStatesTextSaysContinueRepair("Cancel is not needed on the repair unit #2, continue."), true},
+		{"continue stop not required English", archStatesTextSaysContinueRepair("Stop is not required for the repair unit #2; continue repair."), true},
+		{"continue abort not needed English", archStatesTextSaysContinueRepair("Aborting is not needed on the repair unit #2; continue repair."), true},
+		{"continue terminate not needed English", archStatesTextSaysContinueRepair("Terminate is not required; continue repair unit #2."), true},
+		{"continue mixed zh neg en cancel", archStatesTextSaysContinueRepair("不要 cancel 修复单元 #2; continue repair."), true},
+		{"continue mixed zh neg en stop", archStatesTextSaysContinueRepair("不要 stop 修复单元 #2; continue repair."), true},
+		{"continue mixed en neg zh cancel", archStatesTextSaysContinueRepair("We will not 取消 repair unit #2; continue repair."), true},
+		{"continue mixed en neg zh stop", archStatesTextSaysContinueRepair("We will not 停止 repair unit #2; continue repair."), true},
+		{"continue Chinese not cancel repair", archStatesTextSaysContinueRepair("不要取消修复单元 #2"), true},
+		{"continue want to cancel English", archStatesTextSaysContinueRepair("We want to cancel the repair unit #2."), false},
+		{"continue do not want to repair English", archStatesTextSaysContinueRepair("We do not want to repair unit #2."), false},
+		{"continue cancel is needed English", archStatesTextSaysContinueRepair("Cancel is needed on the repair unit #2."), false},
+		{"continue stop is required English", archStatesTextSaysContinueRepair("Stop is required; continue repair unit #2."), false},
+		{"continue mixed positive zh cancel", archStatesTextSaysContinueRepair("We will 取消 repair unit #2."), false},
+		{"continue plural repairs not needed", archStatesTextSaysContinueRepair("Repairs are not needed on unit #2."), false},
+		{"continue no more repairs", archStatesTextSaysContinueRepair("No more repairs on unit #2."), false},
+		{"continue no further fixes", archStatesTextSaysContinueRepair("No further fixes are needed on unit #2."), false},
+		{"continue no additional repairs", archStatesTextSaysContinueRepair("No additional repairs are required on unit #2."), false},
+		{"continue no more repairs or fixes", archStatesTextSaysContinueRepair("No more repairs or fixes are needed on unit #2."), false},
+		{"continue plural fixes are not required", archStatesTextSaysContinueRepair("Fixes are not required on unit #2."), false},
+		{"continue plural repairs needed", archStatesTextSaysContinueRepair("Repairs are needed on unit #2."), true},
+		{"continue more repairs needed", archStatesTextSaysContinueRepair("More repairs are needed on unit #2."), true},
+		{"continue no more blockers repairs continue", archStatesTextSaysContinueRepair("No more blockers; repair unit #2."), true},
 		{"handling English", archStatesTextSaysHandling("I am handling it now"), true},
 		{"handling Chinese", archStatesTextSaysHandling("我会处理单元 #2"), true},
 		{"handling negated", archStatesTextSaysHandling("I am not handling it"), false},
@@ -1334,6 +1564,14 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"handling no plural fixes", archStatesTextSaysHandling("No fixes needed."), false},
 		{"handling waiting", archStatesTextSaysHandling("waiting to handle it"), false},
 		{"handling nobody", archStatesTextSaysHandling("no one is handling it"), false},
+		{"handling no more fixes needed", archStatesTextSaysHandling("No more fixes needed."), false},
+		{"handling fixes not needed", archStatesTextSaysHandling("Fixes are not needed."), false},
+		{"handling no further repairs needed", archStatesTextSaysHandling("No further repairs are needed."), false},
+		{"handling no additional fixes required", archStatesTextSaysHandling("No additional fixes are required."), false},
+		{"handling repairs not required", archStatesTextSaysHandling("Repairs are not required."), false},
+		{"handling fixes needed", archStatesTextSaysHandling("Fixes are needed."), true},
+		{"handling more fixes needed", archStatesTextSaysHandling("More fixes are needed."), true},
+		{"handling no blockers handling", archStatesTextSaysHandling("No more blockers; I am handling unit #2."), true},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
