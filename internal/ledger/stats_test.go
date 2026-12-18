@@ -630,6 +630,38 @@ func TestStatsLastRecordedUsesByAtIndexes(t *testing.T) {
 	}
 }
 
+// TestMetricsSinceUsesProjectAtIndex checks a project-since Metrics query scans
+// the project-at index in order without a temporary sort.
+func TestMetricsSinceUsesProjectAtIndex(t *testing.T) {
+	t.Parallel()
+	e := newStatsEnv(t)
+	p := e.project("example/app")
+	unit := e.item(p, KindUnit, 0, "unit")
+	now := e.f.clock.Now()
+	e.addMetric(metricRow{ProjectID: p, ItemID: &unit, Name: "started..submitted", Value: 10, At: now})
+
+	captured := statsCaptureStatements(t, e.f.db, func() {
+		_ = statsMetrics(t, e.f, Filter{Project: p, Since: now.Add(-time.Hour)})
+	})
+	found := false
+	for _, stmt := range captured {
+		if !strings.Contains(stmt.sql, "metrics.at >=") {
+			continue
+		}
+		found = true
+		plan := statsExplain(t, e.f.db, stmt.sql, stmt.vars...)
+		if !strings.Contains(plan, "idx_metrics_project_at") {
+			t.Errorf("Metrics plan does not use idx_metrics_project_at: %s", plan)
+		}
+		if strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("Metrics plan uses TEMP B-TREE: %s", plan)
+		}
+	}
+	if !found {
+		t.Errorf("Metrics did not query metrics.at with a lower bound: %v", captured)
+	}
+}
+
 // TestStatsPrefixQueriesUseNameRange checks Usual and Metrics prefix filters use a name range condition.
 func TestStatsPrefixQueriesUseNameRange(t *testing.T) {
 	t.Parallel()

@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"database/sql"
 	"fmt"
 	"math"
 	"strings"
@@ -43,37 +44,41 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 			query = query.Where("metrics.name = ?", f.MetricName)
 		}
 	}
-	var rows []metricListRow
-	err := query.Order("metrics.at ASC, metrics.rowid ASC").Scan(&rows).Error
+	sqlRows, err := query.Order("metrics.at ASC, metrics.rowid ASC").Rows()
 	if err != nil {
 		return nil, fmt.Errorf("ledger: loading metrics: %w", err)
 	}
-	out := make([]Metric, 0, len(rows))
-	for _, row := range rows {
+	defer func() { _ = sqlRows.Close() }()
+	out := make([]Metric, 0)
+	for sqlRows.Next() {
+		var (
+			itemID, eventID sql.NullInt64
+			kind            string
+			name            string
+			value           float64
+			at              time.Time
+		)
+		if err := sqlRows.Scan(&itemID, &eventID, &name, &value, &at, &kind); err != nil {
+			return nil, fmt.Errorf("ledger: loading metrics: %w", err)
+		}
 		metric := Metric{
-			Kind:  row.Kind,
-			Name:  row.Name,
-			Value: row.Value,
-			At:    row.At.UTC(),
+			Kind:  Kind(kind),
+			Name:  name,
+			Value: value,
+			At:    at.UTC(),
 		}
-		if row.ItemID != nil {
-			metric.Item = *row.ItemID
+		if itemID.Valid {
+			metric.Item = ItemID(itemID.Int64)
 		}
-		if row.EventID != nil {
-			metric.Event = *row.EventID
+		if eventID.Valid {
+			metric.Event = EventID(eventID.Int64)
 		}
 		out = append(out, metric)
 	}
+	if err := sqlRows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: loading metrics: %w", err)
+	}
 	return out, nil
-}
-
-type metricListRow struct {
-	ItemID  *ItemID   `gorm:"column:item_id"`
-	EventID *EventID  `gorm:"column:event_id"`
-	Kind    Kind      `gorm:"column:kind"`
-	Name    string    `gorm:"column:name"`
-	Value   float64   `gorm:"column:value"`
-	At      time.Time `gorm:"column:at"`
 }
 
 // Usual returns the median and count of recorded durations in the project from
