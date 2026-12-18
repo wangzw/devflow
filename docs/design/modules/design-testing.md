@@ -282,9 +282,15 @@ flowchart TB
 
 同一个开局运行几次，次序和禁止性的要求每次都要满足，其余按场景写明的比例判断。skill 修改之后和更换模型时重新运行。
 
+评测用 `make evals` 运行，不在必需检查里。缺省用一个假的 claude 程序照场景给出的示范执行，只检查装置和判定本身；`make check` 另外检查每个场景的正确记录都能通过，违反任何一条要求的记录都通不过。用真实的会话运行要写明 `-real` 和金额上限，并在容器或专用的系统用户里进行，因为会话能执行任意命令，也能看到同一个系统用户的其他会话。第一次先运行 `smoke`，它核对装置所依据的 Claude Code 行为，不对应需求。
+
+被测会话用启动脚本启动，以无头方式运行（[REF-claude-code-headless](../../references.md)），用户的答复和定时查询通知的提示由脚本送入。对方会话是另一个无头会话，只照脚本把给定的文字原样发出，收到的消息不处理。判定只看动作、账、issue 和仓库，消息的内容只做确定性的检查：必须出现的编号、提交、路径和名字或关键词，以及归属是否写明这样的简单判断（含否定句），不用模型评分。
+
+没有写明比例的要求，每个场景运行 5 次至少满足 4 次。接口报错、消息没有照原文发出、用到替身没有实现的命令，这样的一次不计入，另外补跑；有效的次数不够时，这个场景没有结论。
+
 ### 验收
 
-在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和 subagent 的调用，以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
+在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和 subagent 的调用（[REF-claude-code-slash-commands](../../references.md)），以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
 
 下面几件关于遥测的也只能在这一层验证：用启动脚本启动的会话、它的 subagent 和恢复之后的会话发出的遥测都归到同一个会话名下，保存的遥测里没有提示词和命令；停下服务时会话照常工作，恢复之后遥测照常到达；用户设置的 `env` 里没有遥测变量时、有同名变量时，以及另配了遥测出口时，服务都收到遥测；设了 `DEVFLOW_TELEMETRY=0` 的会话，Dashboard 标出没有收到遥测。
 
@@ -332,7 +338,7 @@ flowchart TB
 | 几个项目同时使用 | L2 | REQ-operations-002 |
 | Dashboard 的数据 | L2 | REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-006、REQ-dashboard-008、REQ-dashboard-009、REQ-dashboard-010、REQ-dashboard-011、REQ-dashboard-012、REQ-dashboard-013、REQ-dashboard-014、REQ-dashboard-015、REQ-dashboard-016、REQ-dashboard-020、REQ-dashboard-021、REQ-dashboard-022、REQ-dashboard-023、REQ-operations-019 |
 | 遥测的接收 | L2 | REQ-telemetry-001、REQ-telemetry-002、REQ-telemetry-003、REQ-telemetry-004 |
-| Dashboard 的页面 | L2 | REQ-dashboard-001、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-017、REQ-dashboard-019 |
+| Dashboard 的页面 | L2 | REQ-dashboard-001、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-017、REQ-dashboard-018、REQ-dashboard-019 |
 | 回放的数据 | L2 | REQ-replay-002、REQ-replay-003、REQ-replay-009、REQ-replay-012、REQ-replay-013、REQ-replay-014、REQ-replay-016、REQ-replay-017、REQ-replay-018、REQ-replay-021 |
 | 回放的页面 | L2 | REQ-replay-001、REQ-replay-004、REQ-replay-005、REQ-replay-006、REQ-replay-007、REQ-replay-008、REQ-replay-010、REQ-replay-011、REQ-replay-015、REQ-replay-019、REQ-replay-020 |
 | 统计的数据 | L2 | REQ-stats-001、REQ-stats-002、REQ-stats-003、REQ-stats-004、REQ-stats-005、REQ-stats-006、REQ-stats-007、REQ-stats-008、REQ-stats-009、REQ-stats-010、REQ-stats-013 |
@@ -358,7 +364,6 @@ flowchart TB
 | engineer 的送审与返工 | 评测 | REQ-engineer-012、REQ-engineer-013、REQ-engineer-015、REQ-engineer-016、REQ-engineer-017、REQ-engineer-018、REQ-engineer-042、REQ-engineer-043 |
 | engineer 的上车、落地与失败 | 评测 | REQ-engineer-019、REQ-engineer-021、REQ-engineer-022、REQ-engineer-023、REQ-engineer-024、REQ-engineer-025、REQ-engineer-026、REQ-engineer-027、REQ-engineer-028、REQ-engineer-029、REQ-engineer-030、REQ-engineer-031 |
 | engineer 的依赖变化、撤回与换人 | 评测 | REQ-engineer-032、REQ-engineer-033、REQ-engineer-034、REQ-engineer-035、REQ-engineer-036、REQ-engineer-037、REQ-engineer-038、REQ-engineer-039、REQ-engineer-040、REQ-engineer-041 |
-| 纠正填错的内容 | 评测 | REQ-dashboard-018 |
 | 空闲时的定时查询、名字与上下文 | 验收 | REQ-session-002、REQ-session-012、REQ-session-013、REQ-workflow-042 |
 | 安装和更新 skill | 验收 | REQ-workflow-038、REQ-telemetry-021 |
 
@@ -383,7 +388,8 @@ flowchart TB
 | 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
-| 评测与验收 | 未实现 | — |
+| 评测 | 部分实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
+| 验收 | 未实现 | — |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
 | 回放的测试 | 未实现 | — |
 | 统计的测试 | 未实现 | — |

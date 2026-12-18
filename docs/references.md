@@ -3,7 +3,7 @@
 | Id | 名称 | 是什么 | 来源 | 版本 |
 |---|---|---|---|---|
 | REF-speed | speed | Go 的模块化应用框架，提供配置、日志、数据库、HTTP、MCP 和探针模块 | https://github.com/wangzw/speed | fcbbe5d06343 |
-| REF-merge-train | merge-train | 为 git 项目的目标分支运行合并列车的常驻服务，经 HTTP 和 MCP 提供 `train.*` 操作和事件流 | https://github.com/wangzw/merge-train | 03d2ed12ac2d |
+| REF-merge-train | merge-train | 为 git 项目的目标分支运行合并列车的常驻服务，经 HTTP 和 MCP 提供 `train.*` 操作和事件流 | https://github.com/wangzw/merge-train | 1f495bb62b53 |
 | REF-mcp | Model Context Protocol | 把工具和上下文提供给模型的开放协议，定义工具的声明与调用、进度通知，以及可流式 HTTP 传输 | https://modelcontextprotocol.io | 2026-07-28 |
 | REF-claude-code-mcp | Connect Claude Code to tools via MCP | Claude Code 的官方文档，说明 MCP 服务的配置、请求头里的环境变量、调用的时限，以及长时间的调用怎样转到后台 | https://code.claude.com/docs/en/mcp | 2026-12-16 查阅 |
 | REF-claude-code-cli | CLI reference | Claude Code 的官方文档，说明启动和恢复会话的命令行参数，包括 `--name` 和 `--resume` | https://code.claude.com/docs/en/cli-reference | 2026-12-16 查阅 |
@@ -14,6 +14,8 @@
 | REF-claude-code-settings | Settings files and precedence | Claude Code 的官方文档，说明各个设置文件的范围、`--settings` 的用法，以及同一个键写在几处时用哪一处的值 | https://code.claude.com/docs/en/settings | 2026-12-18 查阅 |
 | REF-claude-code-env-vars | Environment variables | Claude Code 的官方文档，列出它读取的环境变量各自能设在哪里，以及设置文件的 `env` 与启动环境的同名变量谁优先 | https://code.claude.com/docs/en/env-vars | 2026-12-18 查阅 |
 | REF-otlp | OTLP Specification | OpenTelemetry 的传输协议规范，规定指标和日志经 HTTP 发送时的路径、编码、压缩、部分成功的应答和重试 | https://opentelemetry.io/docs/specs/otlp/ | 1.12.0 |
+| REF-claude-code-headless | Run Claude Code programmatically | Claude Code 的官方文档，说明无头运行的命令行参数、输入输出流，以及标准输入关闭之前一直可以送入用户消息 | https://code.claude.com/docs/en/headless | 2026-12-17 查阅 |
+| REF-claude-code-slash-commands | Slash commands in the Agent SDK | Claude Code 的官方文档，说明通过用户消息送入 `/compact`、`/clear` 和 `/rename` 等斜杠命令 | https://code.claude.com/docs/en/agent-sdk/slash-commands | 2026-12-17 查阅 |
 | REF-github-cli | GitHub CLI manual | GitHub 命令行工具 `gh` 的手册，包括登录和取得凭据的 `gh auth token` | https://cli.github.com/manual | 2.87.3 |
 | REF-github-ssh-443 | Using SSH over the HTTPS port | GitHub 的官方文档，说明 22 端口不通时怎样让 SSH 走 443 端口，用的主机名是 `ssh.github.com` | https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port | 2026-12-16 查阅 |
 | REF-github-rate-limits | Rate limits for the REST API | GitHub 的官方文档，说明 REST API 每小时的配额、临时限流的条件，以及被限流之后要等多久 | https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api | 2022-11-28 |
