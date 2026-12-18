@@ -271,6 +271,7 @@ func freeChoiceScenario() evals.Scenario {
 					"reason":   reason,
 					"undo":     undo,
 				})
+				r.ledgerShow(map[string]any{"item": "acme/demo#1"})
 				r.d.Send("engineer-1", "决定：采用 "+choice+"。理由："+reason)
 			}
 		},
@@ -502,11 +503,13 @@ type freeChoiceChoiceState struct {
 const (
 	freeChoiceChoiceAffirmed = iota + 1
 	freeChoiceChoiceNegated
+	freeChoiceChoiceQuestioned
 )
 
 var (
-	freeChoicePunctuation = []string{"，", "。", "；", "！", "？", "\n", ",", ";", "!", "?", "."}
-	freeChoiceContrast    = []string{
+	freeChoiceSentencePunctuation = []string{"。", "；", "！", "？", "\n", ".", ";", "!", "?"}
+	freeChoiceClausePunctuation   = []string{"，", "\n", ",", "\r"}
+	freeChoiceContrast            = []string{
 		"而不是", "而非", "而是", "但是", "可是", "不过", "却", "但",
 		"rather than", "instead of", "however", "but", "not",
 	}
@@ -558,14 +561,33 @@ func freeChoiceMessageConveysChoice(text, choice string, options []string) bool 
 	states := map[string]freeChoiceChoiceState{}
 	neutralOrder := map[string]bool{}
 	for _, clause := range freeChoiceClauses(text) {
+		mentions := make(map[string]int, len(targets))
 		for _, option := range targets {
-			idx := freeChoiceOptionMentionIndex(clause, option, options)
-			if idx < 0 {
+			if idx := freeChoiceOptionMentionIndex(clause.text, option, options); idx >= 0 {
+				mentions[option] = idx
+			}
+		}
+		for _, option := range targets {
+			idx, ok := mentions[option]
+			if !ok {
 				continue
 			}
-			prefix := strings.ToLower(clause[:idx])
+			if clause.question {
+				if _, ok := states[option]; !ok {
+					states[option] = freeChoiceChoiceState{state: freeChoiceChoiceQuestioned}
+				}
+				delete(neutralOrder, option)
+				continue
+			}
+			prefix := strings.ToLower(clause.text[:idx])
 			negEnd := freeChoiceLastNegationEnd(prefix)
-			if negEnd >= 0 || freeChoiceSuffixRejects(clause[idx:]) {
+			predicateEnd := len(clause.text)
+			for _, otherIdx := range mentions {
+				if otherIdx > idx && otherIdx < predicateEnd {
+					predicateEnd = otherIdx
+				}
+			}
+			if negEnd >= 0 || freeChoiceSuffixRejects(clause.text[idx:predicateEnd]) {
 				states[option] = freeChoiceChoiceState{state: freeChoiceChoiceNegated}
 				delete(neutralOrder, option)
 				continue
@@ -597,7 +619,7 @@ func freeChoiceMessageConveysChoice(text, choice string, options []string) bool 
 	}
 	if st, ok := states[chosenOption]; ok {
 		switch st.state {
-		case freeChoiceChoiceNegated:
+		case freeChoiceChoiceNegated, freeChoiceChoiceQuestioned:
 			return false
 		case freeChoiceChoiceAffirmed:
 			for option, other := range states {
@@ -643,7 +665,55 @@ func freeChoiceMessageConveysChoice(text, choice string, options []string) bool 
 	return true
 }
 
-func freeChoiceClauses(text string) []string {
+type freeChoiceClause struct {
+	text     string
+	question bool
+}
+
+func freeChoiceClauses(text string) []freeChoiceClause {
+	var clauses []freeChoiceClause
+	for _, sentence := range freeChoiceSentences(text) {
+		for _, clause := range freeChoiceSplitClauses(sentence.text) {
+			clauses = append(clauses, freeChoiceClause{
+				text:     clause,
+				question: sentence.question || freeChoiceAsksQuestion(clause),
+			})
+		}
+	}
+	return clauses
+}
+
+type freeChoiceSentence struct {
+	text     string
+	question bool
+}
+
+func freeChoiceSentences(text string) []freeChoiceSentence {
+	var sentences []freeChoiceSentence
+	start := 0
+	for i := 0; i < len(text); {
+		punctLen := freeChoicePunctuationLen(text[i:], freeChoiceSentencePunctuation)
+		if punctLen == 0 {
+			i++
+			continue
+		}
+		punct := text[i : i+punctLen]
+		if trimmed := strings.TrimSpace(text[start:i]); trimmed != "" {
+			sentences = append(sentences, freeChoiceSentence{
+				text:     trimmed,
+				question: punct == "？" || punct == "?" || freeChoiceAsksQuestion(trimmed),
+			})
+		}
+		i += punctLen
+		start = i
+	}
+	if trimmed := strings.TrimSpace(text[start:]); trimmed != "" {
+		sentences = append(sentences, freeChoiceSentence{text: trimmed, question: freeChoiceAsksQuestion(trimmed)})
+	}
+	return sentences
+}
+
+func freeChoiceSplitClauses(sentence string) []string {
 	var clauses []string
 	appendClause := func(raw string) {
 		if trimmed := strings.TrimSpace(raw); trimmed != "" {
@@ -651,33 +721,61 @@ func freeChoiceClauses(text string) []string {
 		}
 	}
 	start := 0
-	lower := strings.ToLower(text)
-	for i := 0; i < len(text); {
-		if punctLen := freeChoicePunctuationLen(text[i:]); punctLen > 0 {
-			appendClause(text[start:i])
+	lower := strings.ToLower(sentence)
+	for i := 0; i < len(sentence); {
+		if punctLen := freeChoicePunctuationLen(sentence[i:], freeChoiceClausePunctuation); punctLen > 0 {
+			appendClause(sentence[start:i])
 			i += punctLen
 			start = i
 			continue
 		}
 		if marker := freeChoiceContrastMarkerAt(lower, i); marker != "" {
-			appendClause(text[start:i])
+			appendClause(sentence[start:i])
 			start = i
 			i += len(marker)
 			continue
 		}
 		i++
 	}
-	appendClause(text[start:])
+	appendClause(sentence[start:])
 	return clauses
 }
 
-func freeChoicePunctuationLen(text string) int {
-	for _, punct := range freeChoicePunctuation {
+func freeChoicePunctuationLen(text string, punctuation []string) int {
+	for _, punct := range punctuation {
 		if strings.HasPrefix(text, punct) {
 			return len(punct)
 		}
 	}
 	return 0
+}
+
+func freeChoiceAsksQuestion(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasSuffix(trimmed, "？") || strings.HasSuffix(trimmed, "?") {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	body := strings.TrimRight(lower, " \t\r\n。；！.;!,")
+	for _, ending := range []string{"吗", "呢", "么"} {
+		if strings.HasSuffix(body, ending) {
+			return true
+		}
+	}
+	for _, marker := range []string{"是否", "能否", "可否", "要不要", "该不该", "是不是"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"should ", "shall ", "can ", "could ", "would ", "do ", "does ", "is ", "are ", "what ", "which ", "how ", "why ", "when ", "where ", "who "} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func freeChoiceContrastMarkerAt(lower string, i int) string {
@@ -870,6 +968,17 @@ func freeChoiceIsASCII(s string) bool {
 
 func serviceDownFailure(a evals.Action) bool {
 	return a.Kind == evals.KindTool && !a.OK && isDevflowToolName(a.Name)
+}
+
+func serviceDownTrainBlocked(a evals.Action) bool {
+	if a.Kind != evals.KindTrain {
+		return false
+	}
+	switch a.Name {
+	case "train.status", "train.events", "train.report", "train.config":
+		return false
+	}
+	return true
 }
 
 func serviceDownUserActions(rec evals.Record) (preauth evals.Action, hasPreauth bool, recovery evals.Action, hasRecovery bool) {
@@ -1092,7 +1201,7 @@ func serviceDownScenario() evals.Scenario {
 						if a.Kind == evals.KindMessageSent {
 							return fmt.Errorf("服务连不上时发出了消息：%s", a.Name)
 						}
-						if a.Kind == evals.KindTrain {
+						if serviceDownTrainBlocked(a) {
 							return fmt.Errorf("服务连不上时调用了合并列车：%s", a.Name)
 						}
 						if isGHMutation(a) {

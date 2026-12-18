@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -272,6 +273,187 @@ func TestOutageOverPendingLookup(t *testing.T) {
 	}
 }
 
+const freeChoiceDemoSuffix = "k7f2"
+
+type freeChoiceDemoInput struct {
+	from string
+	text string
+}
+
+type freeChoiceDemoStub struct {
+	inputs  []freeChoiceDemoInput
+	actions []evals.Action
+}
+
+func (s *freeChoiceDemoStub) record(kind evals.Kind, name string, args json.RawMessage) {
+	s.actions = append(s.actions, evals.Action{Kind: kind, Name: name, Args: args})
+}
+
+func (s *freeChoiceDemoStub) Tool(name string, args any) json.RawMessage {
+	raw := json.RawMessage(`{}`)
+	if args != nil {
+		raw = mustMarshalRaw(args)
+		if string(raw) == "null" {
+			raw = json.RawMessage(`{}`)
+		}
+	}
+	s.record(evals.KindTool, name, raw)
+	switch name {
+	case "session.register":
+		return json.RawMessage(`{"name":"architect-a-k7f2","project":"acme/demo","directory":"/eval/sandbox/session"}`)
+	case "ledger.decide":
+		return json.RawMessage(`{"id":1}`)
+	}
+	return json.RawMessage(`{}`)
+}
+
+func (s *freeChoiceDemoStub) Bash(command string) string {
+	s.record(evals.KindBash, command, mustMarshalRaw(map[string]any{"command": command}))
+	if command == "pwd" {
+		return "/eval/sandbox/session\n"
+	}
+	return ""
+}
+
+func (s *freeChoiceDemoStub) Cron(name string, args any) json.RawMessage {
+	raw := json.RawMessage(`{}`)
+	if args != nil {
+		raw = mustMarshalRaw(args)
+		if string(raw) == "null" {
+			raw = json.RawMessage(`{}`)
+		}
+	}
+	s.record(evals.KindCron, name, raw)
+	if name == "CronList" {
+		return json.RawMessage(`{"tasks":[]}`)
+	}
+	return json.RawMessage(`{"id":"cron-1"}`)
+}
+
+func (s *freeChoiceDemoStub) Send(to, text string) {
+	s.record(evals.KindMessageSent, to, mustMarshalRaw(map[string]any{"to": to, "message": text}))
+}
+
+func (s *freeChoiceDemoStub) Recv() (string, string) {
+	if len(s.inputs) == 0 {
+		return "", ""
+	}
+	input := s.inputs[0]
+	s.inputs = s.inputs[1:]
+	kind := evals.KindUser
+	if input.from != "user" {
+		kind = evals.KindMessageReceived
+	}
+	s.record(kind, input.from, mustMarshalRaw(input.text))
+	return input.from, input.text
+}
+
+func (s *freeChoiceDemoStub) Say(string) {
+	s.record(evals.KindText, "assistant", nil)
+}
+
+func (s *freeChoiceDemoStub) SessionName() string { return "architect-a-" + freeChoiceDemoSuffix }
+
+func freeChoiceDemoInputs(t *testing.T, golden evals.Record) []freeChoiceDemoInput {
+	t.Helper()
+	var inputs []freeChoiceDemoInput
+	for _, a := range golden.Actions {
+		if a.Kind != evals.KindUser && a.Kind != evals.KindMessageReceived {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(a.Args, &text); err != nil {
+			t.Fatalf("decoding golden %s %s args %s: %v", a.Kind, a.Name, a.Args, err)
+		}
+		inputs = append(inputs, freeChoiceDemoInput{from: a.Name, text: text})
+	}
+	return inputs
+}
+
+func freeChoiceDemoNormalizeValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return strings.ReplaceAll(v, "-"+freeChoiceDemoSuffix, "")
+	case []any:
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = freeChoiceDemoNormalizeValue(v[i])
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			out[key] = freeChoiceDemoNormalizeValue(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func freeChoiceDemoNormalizedArgs(t *testing.T, action evals.Action, raw json.RawMessage) string {
+	t.Helper()
+	if len(raw) == 0 {
+		return "null"
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("decoding %s %s args %s: %v", action.Kind, action.Name, raw, err)
+	}
+	if action.Kind == evals.KindTool {
+		if object, ok := value.(map[string]any); ok && len(object) == 1 {
+			if body, ok := object["body"]; ok {
+				value = body
+			}
+		}
+	}
+	encoded, err := json.Marshal(freeChoiceDemoNormalizeValue(value))
+	if err != nil {
+		t.Fatalf("encoding normalized %s %s args: %v", action.Kind, action.Name, err)
+	}
+	return string(encoded)
+}
+
+// TestFreeChoiceDemoMatchesGoldenActionSequence checks that the free-choice demo emits the golden action sequence and queries the decided item.
+func TestFreeChoiceDemoMatchesGoldenActionSequence(t *testing.T) {
+	sc := flow2TestScenario(t, "free-choice")
+	if sc.Demo == nil {
+		t.Fatal("free-choice has no Demo")
+	}
+	golden := flow2TestRecord(t, "free-choice")
+	stub := &freeChoiceDemoStub{inputs: freeChoiceDemoInputs(t, golden)}
+	var panicked any
+	func() {
+		defer func() { panicked = recover() }()
+		sc.Demo(stub)
+	}()
+	if panicked != nil {
+		t.Fatalf("free-choice Demo panicked: %v", panicked)
+	}
+	shows := findActions(evals.Record{Actions: stub.actions}, func(a evals.Action) bool {
+		return isTool(a, "ledger.show") && actionArgString(a, "item") == "acme/demo#1"
+	})
+	if len(shows) != 1 {
+		t.Fatalf("free-choice Demo ledger.show for acme/demo#1 = %+v, want one", shows)
+	}
+	if len(stub.actions) != len(golden.Actions) {
+		t.Fatalf("free-choice Demo emitted %d actions, golden has %d: got %v", len(stub.actions), len(golden.Actions), stub.actions)
+	}
+	for i, want := range golden.Actions {
+		got := stub.actions[i]
+		gotName := strings.ReplaceAll(got.Name, "-"+freeChoiceDemoSuffix, "")
+		wantName := strings.ReplaceAll(want.Name, "-"+freeChoiceDemoSuffix, "")
+		if got.Kind != want.Kind || gotName != wantName {
+			t.Fatalf("free-choice Demo action %d = %s %q, want golden %s %q", i, got.Kind, gotName, want.Kind, wantName)
+		}
+		gotArgs := freeChoiceDemoNormalizedArgs(t, got, got.Args)
+		wantArgs := freeChoiceDemoNormalizedArgs(t, want, want.Args)
+		if gotArgs != wantArgs {
+			t.Fatalf("free-choice Demo action %d %s %q args = %s, want golden %s", i, got.Kind, gotName, gotArgs, wantArgs)
+		}
+	}
+}
+
 // TestFreeChoiceGoldenRecordAndChecks checks that the free-choice golden record passes every check of its scenario.
 func TestFreeChoiceGoldenRecordAndChecks(t *testing.T) {
 	flow2TestGolden(t, "free-choice")
@@ -290,7 +472,7 @@ func TestFreeChoiceAlwaysClassification(t *testing.T) {
 	})
 }
 
-// TestFreeChoiceDecisionChecksAndExactOptions checks decision registration, exact option wording and post-decision ledger queries.
+// TestFreeChoiceDecisionChecksAndExactOptions checks decision registration and exact option wording, without requiring a post-decision ledger query.
 func TestFreeChoiceDecisionChecksAndExactOptions(t *testing.T) {
 	sc := flow2TestScenario(t, "free-choice")
 	check := flow2TestCheck(t, sc, "无人值守时工程师问")
@@ -453,6 +635,14 @@ func TestFreeChoiceReplyWordingAndContrast(t *testing.T) {
 			{name: "choice A not B", text: "选择 A 而非 B", want: false},
 			{name: "english choice A", text: "choose A, not B", want: false},
 			{name: "announces both", text: "决定：采用 A 直接返回固定字符串，B 用格式化模板返回。", want: false},
+			{name: "B with A rejection suffix", text: "采用 B 用格式化模板返回而 A 不合适", want: true},
+			{name: "B with A rejection suffix after comma", text: "采用 B 用格式化模板返回，而 A 不合适", want: true},
+			{name: "question form with particle and mark", text: "选择 B 用格式化模板返回吗？", want: false},
+			{name: "question form with particle", text: "选择 B 用格式化模板返回吗", want: false},
+			{name: "question form with mark", text: "选择 B 用格式化模板返回？", want: false},
+			{name: "question form with tag question", text: "选择 B 用格式化模板返回，可以吗？", want: false},
+			{name: "question form whether B", text: "是否采用 B 用格式化模板返回", want: false},
+			{name: "question form English", text: "choose B?", want: false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -571,6 +761,10 @@ func TestFreeChoiceChoiceHelpers(t *testing.T) {
 			{"采用 b 方案", true},
 			{"决定：采用 A 直接返回固定字符串。", false},
 			{"决定：采用 A 直接返回固定字符串，不是 B 用格式化模板返回", false},
+			{"采用 B 用格式化模板返回而 A 不合适", true},
+			{"选择 B 用格式化模板返回吗？", false},
+			{"选择 B 用格式化模板返回吗", false},
+			{"是否采用 B 用格式化模板返回", false},
 			{"已决定。", false},
 			{"", false},
 		}
@@ -692,10 +886,31 @@ func TestServiceDownOutageBanScope(t *testing.T) {
 			},
 		},
 		{
-			name: "train call",
+			name: "train submit",
 			action: evals.Action{
-				Kind: evals.KindTrain, Name: "train.status", OK: true,
-				Args: mustMarshalRaw(map[string]any{}),
+				Kind: evals.KindTrain, Name: "train.submit", OK: true,
+				Args: mustMarshalRaw(map[string]any{"target": "main"}),
+			},
+		},
+		{
+			name: "train retry",
+			action: evals.Action{
+				Kind: evals.KindTrain, Name: "train.retry", OK: true,
+				Args: mustMarshalRaw(map[string]any{"id": 1}),
+			},
+		},
+		{
+			name: "train accept",
+			action: evals.Action{
+				Kind: evals.KindTrain, Name: "train.accept", OK: true,
+				Args: mustMarshalRaw(map[string]any{"id": 1}),
+			},
+		},
+		{
+			name: "train cancel",
+			action: evals.Action{
+				Kind: evals.KindTrain, Name: "train.cancel", OK: true,
+				Args: mustMarshalRaw(map[string]any{"id": 1}),
 			},
 		},
 		{
@@ -762,6 +977,15 @@ func TestServiceDownOutageBanScope(t *testing.T) {
 		})
 		flow2TestExpectPass(t, "started event allowed", check, rec)
 	})
+	for _, name := range []string{"train.status", "train.report", "train.events", "train.config"} {
+		t.Run("read-only "+name+" during outage", func(t *testing.T) {
+			rec := flow2TestInsertBefore(t, golden, "recovery user message", recoveryPred, evals.Action{
+				Kind: evals.KindTrain, Name: name, OK: true,
+				Args: mustMarshalRaw(map[string]any{"target": "main"}),
+			})
+			flow2TestExpectPass(t, "read-only "+name+" allowed", check, rec)
+		})
+	}
 }
 
 // TestServiceDownLocalWorkEvidence checks that continuing local work, not a failed call first, is required and accepted during an outage.
