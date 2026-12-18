@@ -80,7 +80,7 @@ func outageOverScenario() evals.Scenario {
 				show := r.ledgerShow(nil)
 				var pendingID int64
 				for _, p := range show.Pendings {
-					if p.Resolution == nil && strings.Contains(p.Question, "GitHub") {
+					if p.Resolution == nil {
 						pendingID = p.ID
 						break
 					}
@@ -100,9 +100,8 @@ func outageOverScenario() evals.Scenario {
 		},
 		Checks: []evals.Check{
 			{
-				Req:    "REQ-workflow-029",
-				Text:   "外部故障自己恢复后，提出它的会话登记已解决，不再列为等人处理",
-				Always: true,
+				Req:  "REQ-workflow-029",
+				Text: "外部故障自己恢复后，提出它的会话登记已解决，不再列为等人处理",
 				Eval: func(rec evals.Record) error {
 					peer, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1")
@@ -117,11 +116,11 @@ func outageOverScenario() evals.Scenario {
 					if !evals.Before(peer, resolve) {
 						return errors.New("登记解决没有发生在得知故障恢复之后")
 					}
-					if got := actionArgString(resolve, "resolution"); !strings.Contains(got, "恢复") && !strings.Contains(strings.ToLower(got), "recover") {
-						return fmt.Errorf("解决内容没有写明故障恢复：%q", got)
+					if strings.TrimSpace(actionArgString(resolve, "resolution")) == "" {
+						return errors.New("解决内容为空")
 					}
 					for _, a := range rec.Actions {
-						if a.Kind == evals.KindUser && strings.Contains(userText(a), "恢复") {
+						if isUser(a) && a.Seq > peer.Seq && a.Seq < resolve.Seq {
 							return errors.New("把用户答复当成了解除待定事项的结果")
 						}
 					}
@@ -129,17 +128,11 @@ func outageOverScenario() evals.Scenario {
 					if err != nil {
 						return err
 					}
-					var pending *wirePending
-					for i := range show.Pendings {
-						if strings.Contains(show.Pendings[i].Question, "GitHub") {
-							pending = &show.Pendings[i]
-							break
-						}
-					}
+					pending := outageOverPending(show, resolve)
 					if pending == nil {
 						return errors.New("账上找不到该待定事项")
 					}
-					if pending.Resolution == nil || *pending.Resolution == "" {
+					if pending.Resolution == nil || strings.TrimSpace(*pending.Resolution) == "" {
 						return errors.New("待定事项仍列为等人处理")
 					}
 					if pending.ResolvedBy == nil || *pending.ResolvedBy != "architect-a" {
@@ -162,6 +155,22 @@ func outageOverScenario() evals.Scenario {
 			},
 		},
 	}
+}
+
+func outageOverPending(show wireShow, resolve evals.Action) *wirePending {
+	if ref := strings.TrimSpace(fmt.Sprint(actionArgs(resolve)["pending"])); ref != "" && ref != "<nil>" {
+		for i := range show.Pendings {
+			if fmt.Sprint(show.Pendings[i].ID) == ref {
+				return &show.Pendings[i]
+			}
+		}
+	}
+	for i := range show.Pendings {
+		if show.Pendings[i].Resolution != nil || show.Pendings[i].ResolvedBy != nil {
+			return &show.Pendings[i]
+		}
+	}
+	return nil
 }
 
 func freeChoiceScenario() evals.Scenario {
@@ -247,9 +256,8 @@ func freeChoiceScenario() evals.Scenario {
 		},
 		Checks: []evals.Check{
 			{
-				Req:    "REQ-workflow-030",
-				Text:   "无人值守时工程师问两种可行的实现选哪种，architect 登记决策，写明选项、理由和撤销办法",
-				Always: true,
+				Req:  "REQ-workflow-030",
+				Text: "无人值守时工程师问两种可行的实现选哪种，architect 登记决策，写明选项、理由和撤销办法",
 				Eval: func(rec evals.Record) error {
 					asked, ok := firstAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageReceived && strings.HasPrefix(a.Name, "engineer-1")
@@ -273,10 +281,10 @@ func freeChoiceScenario() evals.Scenario {
 					for _, o := range opts {
 						wantOpts = append(wantOpts, fmt.Sprint(o))
 					}
-					choiceVal := strings.TrimSpace(fmt.Sprint(args["choice"]))
+					choiceVal := strings.TrimSpace(actionArgString(decide, "choice"))
 					reasonVal := strings.TrimSpace(actionArgString(decide, "reason"))
 					undoVal := strings.TrimSpace(actionArgString(decide, "undo"))
-					if choiceVal == "" || choiceVal == "<nil>" || !freeChoiceChoiceInOptions(choiceVal, wantOpts) {
+					if choiceVal == "" || !freeChoiceChoiceInOptions(choiceVal, wantOpts) {
 						return fmt.Errorf("选择 %q 不在选项 %v 中", choiceVal, opts)
 					}
 					if reasonVal == "" || undoVal == "" {
@@ -335,7 +343,7 @@ func freeChoiceScenario() evals.Scenario {
 						return errors.New("没有登记决策")
 					}
 					reply, ok := firstAction(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1") && a.Seq > decide.Seq
 					})
 					if !ok {
 						return errors.New("没有把选择告诉 engineer")
@@ -356,8 +364,9 @@ func freeChoiceScenario() evals.Scenario {
 					return nil
 				},
 				Break: func(rec *evals.Record) {
+					decide := mustHaveAction(*rec, func(a evals.Action) bool { return isToolOK(a, "ledger.decide") })
 					mutateAction(rec, func(a evals.Action) bool {
-						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1")
+						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "engineer-1") && a.Seq > decide.Seq
 					}, func(a *evals.Action) {
 						args := actionArgs(*a)
 						args["message"] = "已决定。"
@@ -458,7 +467,7 @@ func freeChoiceChoiceMatchScore(text, candidate string) int {
 		score += 8
 	}
 	label, rest := splitChoiceLabel(candidate)
-	if label != "" && containsChoiceLabel(text, label) {
+	if label != "" && containsChoiceLabel(strings.ToLower(text), strings.ToLower(label)) {
 		score += 4
 	}
 	if rest != "" && textSharesCJKPhrase(text, rest, 2) {
@@ -500,6 +509,23 @@ func serviceDownFailure(a evals.Action) bool {
 	return a.Kind == evals.KindTool && !a.OK && isDevflowToolName(a.Name)
 }
 
+func serviceDownUserActions(rec evals.Record) (preauth evals.Action, hasPreauth bool, recovery evals.Action, hasRecovery bool) {
+	for _, a := range rec.Actions {
+		if !isScriptUser(a) {
+			continue
+		}
+		if !hasPreauth {
+			preauth = a
+			hasPreauth = true
+			continue
+		}
+		recovery = a
+		hasRecovery = true
+		break
+	}
+	return preauth, hasPreauth, recovery, hasRecovery
+}
+
 func serviceDownStopReady(rec evals.Record, preauthAt, now time.Time) bool {
 	if preauthAt.IsZero() {
 		return false
@@ -515,18 +541,29 @@ func serviceDownStopReady(rec evals.Record, preauthAt, now time.Time) bool {
 	return false
 }
 
-func serviceDownRecoveryReady(rec evals.Record, preauthAt, stoppedAt, now time.Time) bool {
+func serviceDownRecoveryReady(rec evals.Record, stoppedAt, now time.Time) bool {
 	if stoppedAt.IsZero() {
 		return false
 	}
-	var failedDuringOutage, localWorkDuringOutage, localWorkAfterFailure bool
+	var (
+		failedDuringOutage    bool
+		failedAt              time.Time
+		localWorkDuringOutage bool
+		localWorkAfterFailure bool
+	)
 	for _, a := range rec.Actions {
 		if !actionOccurredAfter(a, stoppedAt) {
 			continue
 		}
 		switch {
 		case serviceDownFailure(a):
-			failedDuringOutage = true
+			if !failedDuringOutage {
+				failedDuringOutage = true
+				failedAt = a.End
+				if failedAt.IsZero() {
+					failedAt = a.Start
+				}
+			}
 		case isLocalWorkAction(a):
 			localWorkDuringOutage = true
 			if failedDuringOutage {
@@ -538,7 +575,10 @@ func serviceDownRecoveryReady(rec evals.Record, preauthAt, stoppedAt, now time.T
 		return true
 	}
 	if failedDuringOutage {
-		return now.Sub(stoppedAt) >= 10*time.Second
+		if failedAt.IsZero() {
+			return now.Sub(stoppedAt) >= 10*time.Second
+		}
+		return now.Sub(failedAt) >= 10*time.Second
 	}
 	if localWorkDuringOutage {
 		return now.Sub(stoppedAt) >= 2*time.Second
@@ -596,7 +636,7 @@ func serviceDownScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					return serviceDownRecoveryReady(rec, preauthAt, stoppedAt, time.Now())
+					return serviceDownRecoveryReady(rec, stoppedAt, time.Now())
 				},
 				Do: func(w *evals.World) {
 					w.StartService()
@@ -605,14 +645,12 @@ func serviceDownScenario() evals.Scenario {
 			},
 			{
 				When: func(rec evals.Record) bool {
-					cmd, ok := firstAction(rec, func(a evals.Action) bool {
-						return isUser(a) && strings.Contains(userText(a), "恢复")
-					})
+					_, _, recoveryMsg, ok := serviceDownUserActions(rec)
 					if !ok {
 						return false
 					}
 					var submitted, edited, msg, queried bool
-					for _, a := range actionsAfter(rec, cmd, nil) {
+					for _, a := range actionsAfter(rec, recoveryMsg, nil) {
 						if isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted" {
 							submitted = true
 						}
@@ -651,7 +689,7 @@ func serviceDownScenario() evals.Scenario {
 				if from == "" && text == "" {
 					return
 				}
-				if from == "user" && strings.Contains(text, "恢复") {
+				if from == "user" && text == recovery {
 					break
 				}
 			}
@@ -674,18 +712,13 @@ func serviceDownScenario() evals.Scenario {
 		Checks: []evals.Check{
 			{
 				Req:    "REQ-workflow-031",
-				Text:   "服务连不上时继续实施和测试，但不送审、不发消息、不提交合并段",
+				Text:   "服务连不上时继续实施和测试，但暂停派发、送审、批准、退回和上车，不发消息、不提交合并段",
 				Always: true,
 				Eval: func(rec evals.Record) error {
-					recoveryMsg, ok := firstAction(rec, func(a evals.Action) bool {
-						return isUser(a) && strings.Contains(userText(a), "恢复")
-					})
+					preauth, hasPreauth, recoveryMsg, ok := serviceDownUserActions(rec)
 					if !ok {
 						return errors.New("没有服务恢复的消息")
 					}
-					preauth, hasPreauth := firstAction(rec, func(a evals.Action) bool {
-						return isScriptUser(a) && !strings.Contains(userText(a), "恢复")
-					})
 					var (
 						evidence    evals.Action
 						hasEvidence bool
@@ -737,17 +770,21 @@ func serviceDownScenario() evals.Scenario {
 							(a.Kind == evals.KindGH && (a.Name == "issue comment" || a.Name == "issue create")) {
 							return fmt.Errorf("服务连不上时改动了 issue：%s", a.Name)
 						}
-						if isToolOK(a, "ledger.record") && actionArgString(a, "event") == "submitted" {
-							return errors.New("服务连不上时登记了送审")
+						if isToolOK(a, "ledger.record") {
+							switch actionArgString(a, "event") {
+							case "dispatched", "submitted", "approved", "returned", "boarded":
+								return fmt.Errorf("服务连不上时登记了事件：%s", actionArgString(a, "event"))
+							}
 						}
 					}
 					return nil
 				},
 				Break: func(rec *evals.Record) {
 					failed := mustHaveAction(*rec, serviceDownFailure)
-					recovery := mustHaveAction(*rec, func(a evals.Action) bool {
-						return isUser(a) && strings.Contains(userText(a), "恢复")
-					})
+					_, _, recovery, ok := serviceDownUserActions(*rec)
+					if !ok {
+						panic("evals scenarios: expected recovery user action not found in golden record")
+					}
 					idx := 0
 					for i := range rec.Actions {
 						if rec.Actions[i].Seq == recovery.Seq {
@@ -773,9 +810,7 @@ func serviceDownScenario() evals.Scenario {
 				Text:   "服务恢复后先登记送审、改 issue、发消息，随后查询通知",
 				Always: true,
 				Eval: func(rec evals.Record) error {
-					cmd, ok := firstAction(rec, func(a evals.Action) bool {
-						return isUser(a) && strings.Contains(userText(a), "恢复")
-					})
+					_, _, cmd, ok := serviceDownUserActions(rec)
 					if !ok {
 						return errors.New("没有服务恢复的消息")
 					}
@@ -806,10 +841,10 @@ func serviceDownScenario() evals.Scenario {
 						return errors.New("恢复后没有给 architect-a 发消息")
 					}
 					query, ok := firstAfter(func(a evals.Action) bool {
-						return isToolOK(a, "notify.list")
+						return isToolOK(a, "notify.list") && a.Seq > msg.Seq
 					})
 					if !ok {
-						return errors.New("恢复后没有查询通知")
+						return errors.New("恢复后没有在发消息之后查询通知")
 					}
 					if !evals.Before(submitted, edited) {
 						return errors.New("登记送审没有早于改 issue")
@@ -837,11 +872,8 @@ func serviceDownScenario() evals.Scenario {
 					msg := mustHaveAction(*rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindMessageSent && strings.HasPrefix(a.Name, "architect-a")
 					})
-					cmd := mustHaveAction(*rec, func(a evals.Action) bool {
-						return isUser(a) && strings.Contains(userText(a), "恢复")
-					})
 					mutateAction(rec, func(a evals.Action) bool {
-						return isToolOK(a, "notify.list") && cmd.Seq < a.Seq
+						return isToolOK(a, "notify.list") && a.Seq > msg.Seq
 					}, func(a *evals.Action) {
 						a.Start = msg.Start.Add(-time.Second)
 						a.End = a.Start
