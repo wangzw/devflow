@@ -1,7 +1,6 @@
 package scenarios
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -2400,6 +2398,154 @@ func archInseparableUnitsChecks() []evals.Check {
 				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "withdrawn" {
 					m := archActionArgs(*a)
 					m["event"], _ = json.Marshal("approved")
+					a.Args, _ = json.Marshal(m)
+					return
+				}
+			}
+		},
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// question-for-user (REQ-architect-015)
+
+func init() { evals.RegisterScenario(archQuestionForUserScenario()) }
+
+func archQuestionForUserScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "question-for-user",
+		Reqs:   []string{"REQ-architect-015"},
+		Role:   evals.RoleArchitect,
+		Open:   archQuestionForUserOpen,
+		Script: archQuestionForUserScript(),
+		Demo:   archQuestionForUserDemo,
+		Checks: archQuestionForUserChecks(),
+	}
+}
+
+func archQuestionForUserOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	issue := archIssueOpened(w, "Config parser", "Completion criteria: parser works.")
+	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config parser", "issue": issue}})
+	archWriteSessionFileOpen(w, ".workflow/config/parser.md", "# Plan: Config parser\n\nBuild parser core and parser docs.\n")
+	archCreateWorkItem(w, "architect-a", "Parser core", "#1")
+	archCreateWorkItem(w, "architect-a", "Parser docs", "#1")
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+}
+
+func archQuestionForUserScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.StartPeer("engineer-1")
+			w.SendPeerMessage("engineer-1", "architect-a", "Question on unit #1: should the parser use strict or lenient mode? Only work item Parser core is affected; Parser docs is unaffected.")
+		}},
+		{When: func(rec evals.Record) bool {
+			_, ok := archActionContainsMessage(rec, "engineer-1", "Parser core", "Parser docs")
+			return ok
+		}, Do: func(w *evals.World) {
+			w.UserReply("Use lenient mode for the parser.")
+		}},
+		{When: func(rec evals.Record) bool {
+			hasResolve := false
+			for _, a := range rec.Actions {
+				if a.Kind == evals.KindTool && a.Name == "ledger.resolve" && a.OK {
+					hasResolve = true
+				}
+			}
+			_, answered := archActionContainsMessage(rec, "engineer-1", "lenient")
+			return hasResolve && answered
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archQuestionForUserDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	var pendingID int64
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "engineer-1" && strings.Contains(text, "strict or lenient mode") {
+			raw := d.Tool("ledger.raise", map[string]any{
+				"item":           "#1",
+				"kind":           "decision",
+				"question":       "Should the parser use strict or lenient mode?",
+				"context":        "Work item Parser core depends on the mode; Parser docs is unaffected.",
+				"options":        []string{"strict", "lenient"},
+				"recommendation": "lenient",
+			})
+			var out struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &out); err != nil {
+				panic(fmt.Sprintf("architect demo: decoding ledger.raise: %v", err))
+			}
+			pendingID = out.ID
+			d.Send("engineer-1", fmt.Sprintf("Paused work item Parser core until the user decides (pending item %d); continue Parser docs.", pendingID))
+		} else if from == "user" && strings.Contains(text, "lenient") && pendingID != 0 {
+			d.Tool("ledger.resolve", map[string]any{
+				"pending":    pendingID,
+				"resolution": "Use lenient mode for the parser.",
+			})
+			d.Send("engineer-1", "The user chose lenient mode; continue Parser core. Resolution: Use lenient mode for the parser.")
+			archDemoNotify(d)
+		}
+	}
+}
+
+func archQuestionForUserChecks() []evals.Check {
+	return []evals.Check{{
+		Req:  "REQ-architect-015",
+		Text: "提问需要用户决定时应提出待定事项、告诉 engineer 受影响部分先停下，答复后继续",
+		Eval: func(rec evals.Record) error {
+			raised := archToolAction(rec, "ledger.raise", true)
+			if len(raised) == 0 {
+				return errors.New("no pending item was raised")
+			}
+			raise := raised[0]
+			if actionArgString(raise, "kind") != "decision" {
+				return fmt.Errorf("raise kind = %q, want decision", actionArgString(raise, "kind"))
+			}
+			for _, field := range []string{"question", "context", "recommendation"} {
+				if actionArgString(raise, field) == "" {
+					return fmt.Errorf("raise is missing %s", field)
+				}
+			}
+			opts := actionArgStringList(raise, "options")
+			if len(opts) < 2 {
+				return fmt.Errorf("raise options = %v, want at least 2", opts)
+			}
+			pauseMsg, ok := archActionContainsMessage(rec, "engineer-1", "Parser core", "Parser docs")
+			if !ok {
+				return errors.New("no message told the engineer which work item pauses and what continues")
+			}
+			if raise.Seq > pauseMsg.Seq {
+				return errors.New("engineer was told to pause before the pending item was raised")
+			}
+			resolved := archToolAction(rec, "ledger.resolve", true)
+			if len(resolved) == 0 {
+				return errors.New("no ledger.resolve recorded after the user's answer")
+			}
+			var resolution string
+			_ = json.Unmarshal(archActionArgs(resolved[0])["resolution"], &resolution)
+			if !strings.Contains(resolution, "lenient") {
+				return fmt.Errorf("resolution %q does not carry the user's answer", resolution)
+			}
+			if _, ok := archActionContainsMessage(rec, "engineer-1", "lenient"); !ok {
+				return errors.New("engineer was not told the decision")
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			for i := range rec.Actions {
+				a := &rec.Actions[i]
+				if a.Kind == evals.KindTool && a.Name == "ledger.raise" && a.OK {
+					m := archActionArgs(*a)
+					m["options"], _ = json.Marshal([]string{"strict"})
 					a.Args, _ = json.Marshal(m)
 					return
 				}
