@@ -976,10 +976,10 @@ func (t *Train) previousOpenHeadLocked(tg *trainTarget, id int64, targetHead str
 	if previous != nil {
 		return previous.head
 	}
-	if tg.lastLanded != "" {
-		return tg.lastLanded
+	if targetHead != "" {
+		return targetHead
 	}
-	return targetHead
+	return tg.lastLanded
 }
 
 func (t *Train) appendEventLocked(tg *trainTarget, ev trainEvent) int64 {
@@ -2105,6 +2105,9 @@ func (t *Train) handleCancel(_ context.Context, args json.RawMessage) (any, *tra
 	}
 	if input.Body == nil {
 		return nil, newTrainInvalidRequest("body is required", nil)
+	}
+	if prob := requireTrainField("body.reason", input.Body.Reason); prob != nil {
+		return nil, prob
 	}
 	if prob := requireTrainField("body.requested_by", input.Body.RequestedBy); prob != nil {
 		return nil, prob

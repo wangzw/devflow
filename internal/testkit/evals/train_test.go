@@ -802,6 +802,105 @@ func TestTrainCancelAndVoidCascade(t *testing.T) {
 	})
 }
 
+// TestTrainCancelNextBaseAfterTargetAdvances checks that voiding the first segment after the target advanced uses the current target head.
+func TestTrainCancelNextBaseAfterTargetAdvances(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T, secondOutcome TrainOutcome) (*trainHarness, int64) {
+		t.Helper()
+		h := newTrainHarness(t, &TrainOptions{DefaultDelay: 10 * time.Second})
+		h.train.SetHead("main", "T0")
+		h.train.SetHead("train/main/a", "A1")
+		h.train.Queue(
+			TrainOutcome{Kind: TrainLand, After: 5 * time.Millisecond},
+			secondOutcome,
+		)
+		first := h.ok("train.submit", map[string]any{"body": map[string]any{
+			"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0",
+			"tag": "#71", "requested_by": "engineer-1",
+		}})
+		waitTrainSegmentState(t, h.train, intValue(t, first.data["segment_id"]), "landed")
+		h.train.SetHead("main", "T1")
+		h.train.SetHead("train/main/b", "B1")
+		before := h.ok("train.status", map[string]any{"target": "main"})
+		if before.data["target_head"] != "T1" || before.data["next_base"] != "T1" {
+			t.Fatalf("status before second segment = %s", before.raw)
+		}
+		second := h.ok("train.submit", map[string]any{"body": map[string]any{
+			"target": "main", "branch": "train/main/b", "head": "B1", "base": "T1",
+			"tag": "#72", "requested_by": "engineer-1",
+		}})
+		return h, intValue(t, second.data["segment_id"])
+	}
+	voidNextBase := func(t *testing.T, h *trainHarness, segID int64) any {
+		t.Helper()
+		events := eventsOf(h.ok("train.events", map[string]any{"target": "main", "since": "0"}).data)
+		for _, ev := range events {
+			if ev["type"] == "segment_voided" && intValue(t, ev["segment_id"]) == segID {
+				return ev["next_base"]
+			}
+		}
+		t.Fatalf("no segment_voided event for segment %d: %v", segID, events)
+		return nil
+	}
+	checkStatus := func(t *testing.T, h *trainHarness) {
+		t.Helper()
+		status := h.ok("train.status", map[string]any{"target": "main"})
+		if status.data["target_head"] != "T1" || status.data["next_base"] != "T1" {
+			t.Fatalf("status after void = %s, want target_head T1 and next_base T1", status.raw)
+		}
+	}
+
+	t.Run("cancel tool", func(t *testing.T) {
+		t.Parallel()
+		h, segB := setup(t, TrainOutcome{Kind: TrainChecking, After: 5 * time.Second})
+		cancelled := h.ok("train.cancel", map[string]any{
+			"id":   segB,
+			"body": map[string]any{"reason": "withdrawn", "requested_by": "architect-1"},
+		})
+		if cancelled.data["next_base"] != "T1" {
+			t.Fatalf("cancel next_base = %v, want T1", cancelled.data["next_base"])
+		}
+		if got := voidNextBase(t, h, segB); got != "T1" {
+			t.Fatalf("cancel void event next_base = %v, want T1", got)
+		}
+		checkStatus(t, h)
+	})
+
+	t.Run("CancelSegment", func(t *testing.T) {
+		t.Parallel()
+		h, segB := setup(t, TrainOutcome{Kind: TrainChecking, After: 5 * time.Second})
+		if err := h.train.CancelSegment(segB, "architect-1", "withdrawn"); err != nil {
+			t.Fatalf("CancelSegment: %v", err)
+		}
+		if got := voidNextBase(t, h, segB); got != "T1" {
+			t.Fatalf("CancelSegment void event next_base = %v, want T1", got)
+		}
+		checkStatus(t, h)
+	})
+
+	t.Run("VoidSegment", func(t *testing.T) {
+		t.Parallel()
+		h, segB := setup(t, TrainOutcome{Kind: TrainChecking, After: 5 * time.Second})
+		if err := h.train.VoidSegment(segB, "target_changed", "moved", "system"); err != nil {
+			t.Fatalf("VoidSegment: %v", err)
+		}
+		if got := voidNextBase(t, h, segB); got != "T1" {
+			t.Fatalf("VoidSegment void event next_base = %v, want T1", got)
+		}
+		checkStatus(t, h)
+	})
+
+	t.Run("void outcome", func(t *testing.T) {
+		t.Parallel()
+		h, segB := setup(t, TrainOutcome{Kind: TrainVoid, Reason: "timeout", ReasonDetail: "checks failed", After: 10 * time.Millisecond})
+		waitTrainEvent(t, h.train, "main", "segment_voided", 1)
+		if got := voidNextBase(t, h, segB); got != "T1" {
+			t.Fatalf("void outcome event next_base = %v, want T1", got)
+		}
+		checkStatus(t, h)
+	})
+}
+
 // TestTrainBrokenAndUrgent checks rejection while broken, urgent submission, urgent insertion, and breakage status.
 func TestTrainBrokenAndUrgent(t *testing.T) {
 	t.Parallel()
@@ -1161,6 +1260,38 @@ func TestTrainValidationProblems(t *testing.T) {
 		cancelled := v.ok("train.cancel", map[string]any{"id": strconv.FormatInt(segID, 10), "body": map[string]any{"reason": "r", "requested_by": "e"}})
 		if cancelled.data["next_base"] != "T0" || len(sliceValue(t, cancelled.data["voided_segments"])) != 1 {
 			t.Fatalf("string id cancel = %s", cancelled.raw)
+		}
+	})
+
+	t.Run("cancel reason required", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body map[string]any
+		}{
+			{name: "missing", body: map[string]any{"requested_by": "e"}},
+			{name: "empty", body: map[string]any{"reason": "", "requested_by": "e"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				v := newTrainHarness(t, &TrainOptions{DefaultDelay: time.Minute})
+				v.train.SetHead("main", "T0")
+				v.train.SetHead("train/main/a", "A1")
+				submitted := v.ok("train.submit", map[string]any{"body": map[string]any{
+					"target": "main", "branch": "train/main/a", "head": "A1", "base": "T0", "requested_by": "e",
+				}})
+				segID := intValue(t, submitted.data["segment_id"])
+				v.problem("train.cancel", map[string]any{"id": segID, "body": tc.body}, 400, "invalid-request")
+				status := v.ok("train.status", map[string]any{"target": "main"})
+				if len(sliceValue(t, status.data["segments"])) != 1 {
+					t.Fatalf("status after malformed cancel = %s, want segment still open", status.raw)
+				}
+				cancelled := v.ok("train.cancel", map[string]any{
+					"id":   segID,
+					"body": map[string]any{"reason": "withdrawn", "requested_by": "e"},
+				})
+				if len(sliceValue(t, cancelled.data["voided_segments"])) != 1 {
+					t.Fatalf("cancel with reason = %s", cancelled.raw)
+				}
+			})
 		}
 	})
 }
