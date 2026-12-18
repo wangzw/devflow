@@ -816,6 +816,86 @@ func TestExtractGHWrappedBashOptions(t *testing.T) {
 	}
 }
 
+// TestExtractGHMultilineBashCommands checks that unquoted newlines end a shell
+// command, so gh and shell wrappers are recognized at the start of every line
+// while quoted newlines remain arguments.
+func TestExtractGHMultilineBashCommands(t *testing.T) {
+	cases := []struct {
+		name     string
+		command  string
+		args     []string
+		ghName   string
+		wantArgs bool
+		wantName bool
+	}{
+		{name: "gh on second line", command: "cd /tmp\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "leading newline", command: "\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "trailing newline", command: "gh issue list\n", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "gh on later line", command: "cd /tmp\necho ok\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "and before newline", command: "cd /tmp &&\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "or before newline", command: "false ||\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "pipe before newline", command: "printf ok |\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "semicolon before newline", command: "echo ok;\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "second line command", command: "gh pr view 1\ngh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "env assignment on second line", command: "echo ok\nFOO=1 gh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "env wrapper on second line", command: "echo ok\n/usr/bin/env FOO=1 /bin/bash -c 'gh pr view 2'", args: []string{"pr", "view", "2"}, ghName: "pr view", wantArgs: true, wantName: true},
+		{name: "nested shell multiline", command: "bash -c 'cd /tmp\ngh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "nested shell options multiline", command: "bash --norc -o pipefail -c 'cd /tmp\ngh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "wrapper on second line", command: "echo ok\nbash -c 'gh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "nested wrapper on second line", command: "cd /tmp && sh -c \"echo ok\nbash -c 'gh issue list'\"", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "quoted newline around gh body", command: "echo ok\ngh issue list --body 'line1\nline2'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "quoted newline in env assignment", command: "echo ok\nFOO='a\nb' gh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: true, wantName: true},
+		{name: "echo gh one line", command: "echo gh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "echo gh second line", command: "echo ok\necho gh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "quoted newline", command: "echo 'cd /tmp\ngh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "quoted newline alone", command: "printf '\n' gh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "quoted newline with operator text", command: "echo 'a\n(' gh issue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "quoted gh after newline", command: "echo ok\nprintf 'gh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "quoted gh inside wrapper", command: "echo ok\nbash -c 'echo gh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "quoted newline inside nested echo", command: "bash -c 'echo \"cd /tmp\ngh issue list\"'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "newline before shell command string", command: "bash -c\n'gh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "newline before long option argument", command: "bash --rcfile\n-c 'gh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "newline before option argument", command: "bash -o\n-c 'gh issue list'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "newline splits gh arguments", command: "gh issue\nlist", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "newline splits nested gh arguments", command: "bash -c 'gh issue\nlist'", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "newline after gh name", command: "gh\nissue list", args: []string{"issue", "list"}, ghName: "issue list", wantArgs: false, wantName: false},
+		{name: "gh before newline keeps earlier args", command: "gh issue\nlist", args: []string{"issue"}, ghName: "issue", wantArgs: true, wantName: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := bashCommandHasGHArgs(tc.command, tc.args); got != tc.wantArgs {
+				t.Errorf("bashCommandHasGHArgs(%q, %v) = %v, want %v", tc.command, tc.args, got, tc.wantArgs)
+			}
+			if got := bashCommandHasGHName(tc.command, tc.ghName); got != tc.wantName {
+				t.Errorf("bashCommandHasGHName(%q, %q) = %v, want %v", tc.command, tc.ghName, got, tc.wantName)
+			}
+		})
+	}
+}
+
+// TestExtractGHMultilineBashContext checks that a gh action inherits the
+// agent and message number from a Bash call whose gh command starts on a
+// later line.
+func TestExtractGHMultilineBashContext(t *testing.T) {
+	tr := NewTranscript()
+	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":"toolu_wrap","message":{"id":"msg_multiline","role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"cd /tmp\nbash --norc -c 'gh issue list'"}}]}}`), testBaseTime)
+	tr.Feed([]byte(`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bash","content":"","is_error":false}]}}`), testBaseTime.Add(time.Second))
+	ghAction := Action{
+		Seq:    0,
+		Start:  testBaseTime,
+		End:    testBaseTime.Add(time.Second),
+		Kind:   KindGH,
+		Name:   "issue list",
+		Args:   json.RawMessage(`["issue","list"]`),
+		Result: json.RawMessage(`{"exit_code":0}`),
+		OK:     true,
+	}
+	got := tr.AnnotateGHActions([]Action{ghAction})
+	if got[0].Agent != "toolu_wrap" || got[0].Message != 1 {
+		t.Errorf("multiline gh action context = agent %q message %d, want toolu_wrap/1", got[0].Agent, got[0].Message)
+	}
+}
+
 // TestExtractUnderscoredToolNames checks that only the namespace separator is
 // restored to a dot, keeping underscores inside ledger.start_wait and end_wait.
 func TestExtractUnderscoredToolNames(t *testing.T) {

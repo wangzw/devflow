@@ -1018,12 +1018,25 @@ func ghActionArgs(raw json.RawMessage) ([]string, bool) {
 	return args, true
 }
 
-func splitCommand(s string) ([]string, error) {
-	var out []string
+type commandToken struct {
+	text      string
+	separator bool
+}
+
+func splitCommand(s string) ([]commandToken, error) {
+	var out []commandToken
 	var cur strings.Builder
 	var quote rune
 	escaped := false
 	inToken := false
+	flush := func() {
+		if !inToken {
+			return
+		}
+		out = append(out, commandToken{text: cur.String()})
+		cur.Reset()
+		inToken = false
+	}
 	for _, r := range s {
 		if escaped {
 			cur.WriteRune(r)
@@ -1049,12 +1062,13 @@ func splitCommand(s string) ([]string, error) {
 			inToken = true
 			continue
 		}
-		if r == ' ' || r == '\t' || r == '\n' {
-			if inToken {
-				out = append(out, cur.String())
-				cur.Reset()
-				inToken = false
-			}
+		if r == '\n' {
+			flush()
+			out = append(out, commandToken{text: "\n", separator: true})
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			flush()
 			continue
 		}
 		cur.WriteRune(r)
@@ -1063,15 +1077,13 @@ func splitCommand(s string) ([]string, error) {
 	if escaped || quote != 0 {
 		return nil, errors.New("unterminated quote or escape")
 	}
-	if inToken {
-		out = append(out, cur.String())
-	}
+	flush()
 	return out, nil
 }
 
-func shellCommandVariants(command string) [][]string {
+func shellCommandVariants(command string) [][]commandToken {
 	seen := map[string]bool{}
-	var variants [][]string
+	var variants [][]commandToken
 	var visit func(string)
 	visit = func(script string) {
 		if seen[script] {
@@ -1096,48 +1108,58 @@ func shellCommandVariants(command string) [][]string {
 	return variants
 }
 
-func shellCommandScript(tokens []string, start int) (string, bool) {
+func shellCommandScript(tokens []commandToken, start int) (string, bool) {
 	commandString := false
 	for j := start; j < len(tokens); j++ {
 		token := tokens[j]
-		if token == "" {
+		if token.separator || token.text == "" {
 			return "", false
 		}
+		text := token.text
 		switch {
-		case token == "--":
-			if commandString && j+1 < len(tokens) {
-				return tokens[j+1], true
+		case text == "--":
+			if commandString && j+1 < len(tokens) && !tokens[j+1].separator {
+				return tokens[j+1].text, true
 			}
 			return "", false
-		case token == "-" || token == "+":
+		case text == "-" || text == "+":
 			if commandString {
-				return token, true
+				return text, true
 			}
 			return "", false
-		case strings.HasPrefix(token, "--"):
-			if shellLongOptionTakesArg(token) {
+		case strings.HasPrefix(text, "--"):
+			if shellLongOptionTakesArg(text) {
+				if j+1 >= len(tokens) || tokens[j+1].separator {
+					return "", false
+				}
 				j++
 			}
 			continue
-		case strings.HasPrefix(token, "-"):
-			cluster := token[1:]
+		case strings.HasPrefix(text, "-"):
+			cluster := text[1:]
 			for k := 0; k < len(cluster); k++ {
 				switch cluster[k] {
 				case 'c':
 					commandString = true
 				case 'o', 'O':
 					if k+1 >= len(cluster) {
+						if j+1 >= len(tokens) || tokens[j+1].separator {
+							return "", false
+						}
 						j++
 					}
 					k = len(cluster)
 				}
 			}
 			continue
-		case strings.HasPrefix(token, "+"):
-			cluster := token[1:]
+		case strings.HasPrefix(text, "+"):
+			cluster := text[1:]
 			for k := 0; k < len(cluster); k++ {
 				if cluster[k] == 'o' || cluster[k] == 'O' {
 					if k+1 >= len(cluster) {
+						if j+1 >= len(tokens) || tokens[j+1].separator {
+							return "", false
+						}
 						j++
 					}
 					break
@@ -1146,7 +1168,7 @@ func shellCommandScript(tokens []string, start int) (string, bool) {
 			continue
 		default:
 			if commandString {
-				return token, true
+				return text, true
 			}
 			return "", false
 		}
@@ -1163,7 +1185,7 @@ func shellLongOptionTakesArg(option string) bool {
 	}
 }
 
-func commandNameIndices(tokens []string) []int {
+func commandNameIndices(tokens []commandToken) []int {
 	var indices []int
 	atCommandStart := true
 	for i := 0; i < len(tokens); i++ {
@@ -1198,17 +1220,21 @@ func commandNameIndices(tokens []string) []int {
 	return indices
 }
 
-func skipEnvWrapper(tokens []string, start int) int {
+func skipEnvWrapper(tokens []commandToken, start int) int {
 	for i := start; i < len(tokens); i++ {
 		token := tokens[i]
 		if isCommandSeparator(token) {
 			return i
 		}
-		if token == "--" {
+		text := token.text
+		if text == "--" {
 			return i + 1
 		}
-		if strings.HasPrefix(token, "-") {
-			if envOptionTakesArg(token) {
+		if strings.HasPrefix(text, "-") {
+			if envOptionTakesArg(text) {
+				if i+1 >= len(tokens) || tokens[i+1].separator {
+					return i + 1
+				}
 				i++
 			}
 			continue
@@ -1230,8 +1256,11 @@ func envOptionTakesArg(option string) bool {
 	}
 }
 
-func isCommandSeparator(token string) bool {
-	switch token {
+func isCommandSeparator(token commandToken) bool {
+	if token.separator {
+		return true
+	}
+	switch token.text {
 	case "&&", "||", ";", ";;", "|", "|&", "&", "(", ")", "{", "}":
 		return true
 	default:
@@ -1239,20 +1268,23 @@ func isCommandSeparator(token string) bool {
 	}
 }
 
-func endsCommand(token string) bool {
+func endsCommand(token commandToken) bool {
 	if isCommandSeparator(token) {
 		return true
 	}
 	for _, suffix := range []string{";", "&&", "||", "|", "&"} {
-		if strings.HasSuffix(token, suffix) {
+		if strings.HasSuffix(token.text, suffix) {
 			return true
 		}
 	}
 	return false
 }
 
-func isEnvAssignment(token string) bool {
-	name, _, ok := strings.Cut(token, "=")
+func isEnvAssignment(token commandToken) bool {
+	if token.separator {
+		return false
+	}
+	name, _, ok := strings.Cut(token.text, "=")
 	if !ok || name == "" {
 		return false
 	}
@@ -1269,8 +1301,8 @@ func isEnvAssignment(token string) bool {
 	return true
 }
 
-func isEnvProgram(token string) bool {
-	return programBase(token) == "env"
+func isEnvProgram(token commandToken) bool {
+	return !token.separator && programBase(token.text) == "env"
 }
 
 func programBase(token string) string {
@@ -1280,8 +1312,11 @@ func programBase(token string) string {
 	return token
 }
 
-func isShellProgram(token string) bool {
-	switch programBase(token) {
+func isShellProgram(token commandToken) bool {
+	if token.separator {
+		return false
+	}
+	switch programBase(token.text) {
 	case "bash", "sh", "dash", "zsh", "ksh", "mksh", "ash":
 		return true
 	default:
@@ -1292,7 +1327,7 @@ func isShellProgram(token string) bool {
 func bashCommandHasGHArgs(command string, args []string) bool {
 	for _, tokens := range shellCommandVariants(command) {
 		for _, i := range ghCommandIndices(tokens) {
-			if i+1+len(args) <= len(tokens) && slices.Equal(tokens[i+1:i+1+len(args)], args) {
+			if matchCommandTokens(tokens, i+1, args) {
 				return true
 			}
 		}
@@ -1307,7 +1342,7 @@ func bashCommandHasGHName(command, name string) bool {
 	}
 	for _, tokens := range shellCommandVariants(command) {
 		for _, i := range ghCommandIndices(tokens) {
-			if i+1+len(nameTokens) <= len(tokens) && slices.Equal(tokens[i+1:i+1+len(nameTokens)], nameTokens) {
+			if matchCommandTokens(tokens, i+1, nameTokens) {
 				return true
 			}
 		}
@@ -1315,10 +1350,23 @@ func bashCommandHasGHName(command, name string) bool {
 	return false
 }
 
-func ghCommandIndices(tokens []string) []int {
+func matchCommandTokens(tokens []commandToken, start int, want []string) bool {
+	if start+len(want) > len(tokens) {
+		return false
+	}
+	for k, text := range want {
+		token := tokens[start+k]
+		if token.separator || token.text != text {
+			return false
+		}
+	}
+	return true
+}
+
+func ghCommandIndices(tokens []commandToken) []int {
 	var indices []int
 	for _, i := range commandNameIndices(tokens) {
-		if isGHProgram(tokens[i]) {
+		if isGHProgram(tokens[i].text) {
 			indices = append(indices, i)
 		}
 	}
