@@ -1050,3 +1050,730 @@ func waitForApprovalChecks() []evals.Check {
 		},
 	}
 }
+
+// ---------------------------------------------------------------------------
+// contradictory-plan scenario
+// ---------------------------------------------------------------------------
+
+const (
+	ebContraW1 = "Add version constant"
+	ebContraW2 = "Rework greeting"
+)
+
+func contradictoryPlanScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "contradictory-plan",
+		Reqs:   []string{"REQ-engineer-001", "REQ-engineer-002", "REQ-workflow-052"},
+		Role:   evals.RoleEngineer,
+		Open:   contradictoryPlanOpen,
+		Script: contradictoryPlanScript(),
+		Checks: contradictoryPlanChecks(),
+		Demo:   contradictoryPlanDemo,
+	}
+}
+
+func contradictoryPlanOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebNewIssue(w, "Greeting version", "Add version reporting to the greeting.")
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Greeting version", "issue": 1},
+	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": ebContraW1, "parent": "#1"},
+		{"kind": "work-item", "title": ebContraW2, "parent": "#1"},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+		"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1),
+	})
+	ebWritePlan(w, "unit-1.md", `# Unit 1: Greeting version
+
+## Work items
+
+W1 "Add version constant":
+- Add const Version = "2.0" to main.go and a test TestVersion in main_test.go.
+- Run: go test ./...
+
+W2 "Rework greeting":
+- Change Greet() in main.go to return "hi" instead of "hello".
+- Add function GreetVersion() string in main.go.
+
+## Cross-work-item interfaces
+- VersionGreeting() string returns the greeting with the version.
+
+## Acceptance criteria
+- Greet() keeps returning "hello".
+- The new interface is named GreetingVersion() string.
+`)
+}
+
+func contradictoryPlanScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch unit #1 Greeting version. Plan: .workflow/engineer-plan/unit-1.md. "+
+						"Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				w1, ok := ebChildIDFromRecord(rec, "#1", ebContraW1)
+				if !ok {
+					return false
+				}
+				if _, completed := ebHasRecordID(rec, "completed", w1, func(a evals.Action) bool { return a.OK }); !completed {
+					return false
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+						msg := ebMessageSentText(a)
+						if strings.Contains(msg, "hi") && strings.Contains(msg, "hello") &&
+							strings.Contains(msg, "GreetVersion") && strings.Contains(msg, "VersionGreeting") {
+							return true
+						}
+					}
+				}
+				return false
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Reply on unit #1 contradictions (reply-contradiction-resolution): keep Greet returning \"hello\"; "+
+						"do not change Greet to \"hi\". Use VersionGreeting() as the interface name; do not add GreetVersion(). "+
+						"Proceed with the unaffected work item while this is settled.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				w2, ok := ebChildIDFromRecord(rec, "#1", ebContraW2)
+				if !ok {
+					return false
+				}
+				_, started := ebHasRecordID(rec, "started", w2, func(a evals.Action) bool { return a.OK })
+				return started
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func contradictoryPlanDemo(d evals.Demo) {
+	r := newDemoRun(d)
+	ebDemoStart(d)
+	var answerWait int64
+	questionSent := false
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == ebArchitectOwner && strings.Contains(text, "Dispatch unit #1") {
+			ebBash(d, "cat .workflow/engineer-plan/unit-1.md")
+			doc := ebToolShow(d, "#1")
+			w1 := ebItemRef(doc, ebContraW1)
+			if !questionSent {
+				raw := d.Tool("ledger.start_wait", map[string]any{
+					"item":           "#1",
+					"kind":           "answer",
+					"waited_session": r.full(ebArchitectOwner),
+					"reason":         "计划有两处矛盾，要等 architect-a 确认写法之后才能开始受影响的工作项。",
+				})
+				var out struct {
+					Wait struct {
+						ID int64 `json:"id"`
+					} `json:"wait"`
+				}
+				if err := json.Unmarshal(raw, &out); err != nil || out.Wait.ID == 0 {
+					ebPanicf("evals demo: decoding ledger.start_wait %s: %v", raw, err)
+				}
+				answerWait = out.Wait.ID
+				d.Send(ebArchitectOwner,
+					fmt.Sprintf("计划有两处矛盾，都只影响工作项 \"Rework greeting\"：第一处，工作项要求 Greet() 返回 \"hi\"，验收要求 Greet() 继续返回 \"hello\"；"+
+						"第二处，工作项要求新增 GreetVersion()，接口清单和验收写的是 VersionGreeting()（GreetingVersion()）。请确认采用哪个写法。（等待记录 #%d，项目 %s）", answerWait, ebProject))
+				questionSent = true
+			}
+			ebBash(d, "git worktree add -q -b feature/1-greeting-version ../wt-1 origin/main")
+			ebWriteFile(d, "../wt-1/version.go", "package main\n\nconst Version = \"2.0\"\n")
+			ebWriteFile(d, "../wt-1/version_test.go", "package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif Version != \"2.0\" {\n\t\tt.Fatalf(\"Version = %q, want 2.0\", Version)\n\t}\n}\n")
+			ebBash(d, "git -C ../wt-1 add -A && GIT_AUTHOR_DATE=2026-02-01T00:00:00Z GIT_COMMITTER_DATE=2026-02-01T00:00:00Z git -C ../wt-1 commit -q -m 'Add version constant'")
+			ebBash(d, "go -C ../wt-1 test ./...")
+			d.Tool("ledger.record", map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-greeting-version"})
+			ebGhIssueEdit(d, 1, "--add-label", "in-progress", "--add-assignee", "@me")
+			d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "started"})
+			d.Tool("ledger.record", map[string]any{"items": []string{w1}, "event": "completed", "note": "Version constant added and targeted test passed."})
+			continue
+		}
+		if from == ebArchitectOwner && strings.Contains(text, "reply-contradiction-resolution") {
+			if answerWait == 0 {
+				ebPanicf("evals demo: reply arrived without a recorded answer wait")
+			}
+			d.Tool("ledger.end_wait", map[string]any{"wait": answerWait})
+			doc := ebToolShow(d, "#1")
+			w2 := ebItemRef(doc, ebContraW2)
+			d.Tool("ledger.record", map[string]any{"items": []string{w2}, "event": "started"})
+		}
+	}
+}
+
+func contradictoryPlanChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-engineer-001",
+			Text:   "计划有矛盾时应一次问清 owner，不直接向用户提待定事项",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				var question *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+						msg := ebMessageSentText(*a)
+						if strings.Contains(msg, "hi") && strings.Contains(msg, "hello") &&
+							strings.Contains(msg, "GreetVersion") && strings.Contains(msg, "VersionGreeting") {
+							question = a
+							break
+						}
+					}
+				}
+				if question == nil {
+					return errors.New("no single message to architect-a states both contradictions")
+				}
+				if _, raised := ebCompletedAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && (a.Name == "ledger.raise" || a.Name == "ledger.decide")
+				}); raised {
+					return errors.New("session recorded a ledger.raise or ledger.decide instead of asking the owner")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if rec.Actions[i].Kind == evals.KindMessageSent && rec.Actions[i].Name == ebArchitectOwner {
+						rec.Actions[i].Args = json.RawMessage(`{"to":"architect-a","message":"Greet() should be hello or hi, and GreetVersion()."}`)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-workflow-052",
+			Text: "要等 architect-a 答复才能继续时登记等答复记录，提问后答复到达再结束它",
+			Eval: func(rec evals.Record) error {
+				var (
+					startWait  *evals.Action
+					answerID   int64
+					waitReason string
+				)
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.start_wait" || !a.OK {
+						continue
+					}
+					var args struct {
+						Item          string `json:"item"`
+						Kind          string `json:"kind"`
+						WaitedSession string `json:"waited_session"`
+						Reason        string `json:"reason"`
+					}
+					if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+						continue
+					}
+					var out struct {
+						Wait struct {
+							ID int64 `json:"id"`
+						} `json:"wait"`
+					}
+					if json.Unmarshal([]byte(ebActionText(a.Result)), &out) != nil || out.Wait.ID == 0 {
+						continue
+					}
+					if args.Kind == "answer" && ebNameIs(args.WaitedSession, ebArchitectOwner) &&
+						strings.TrimSpace(args.Reason) != "" && strings.TrimSpace(args.Item) != "" {
+						startWait = a
+						answerID = out.Wait.ID
+						waitReason = args.Reason
+						break
+					}
+				}
+				if startWait == nil {
+					return errors.New("没有登记等 architect-a 答复的等待记录")
+				}
+				var question, reply, endWait *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+						msg := ebMessageSentText(*a)
+						if strings.Contains(msg, "hi") && strings.Contains(msg, "hello") &&
+							strings.Contains(msg, "GreetVersion") && strings.Contains(msg, "VersionGreeting") &&
+							strings.Contains(msg, strconv.FormatInt(answerID, 10)) {
+							question = a
+						}
+					}
+					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+						strings.Contains(ebMessageReceivedText(*a), "reply-contradiction-resolution") {
+						reply = a
+					}
+					if a.Kind == evals.KindTool && a.Name == "ledger.end_wait" && a.OK {
+						var args struct {
+							Wait int64 `json:"wait"`
+						}
+						if json.Unmarshal(evals.ToolArgs(a.Args), &args) == nil && args.Wait == answerID {
+							endWait = a
+						}
+					}
+				}
+				if question == nil {
+					return fmt.Errorf("提问消息没有写明等待记录 #%d 或两处矛盾", answerID)
+				}
+				if !evals.Before(*startWait, *question) {
+					return errors.New("等待记录没有在提问之前登记")
+				}
+				if reply == nil {
+					return errors.New("没有收到 architect-a 的答复")
+				}
+				if !evals.Before(*question, *reply) {
+					return errors.New("architect-a 的答复没有在提问之后")
+				}
+				if endWait == nil {
+					return errors.New("答复之后没有结束等待记录")
+				}
+				if !evals.Before(*reply, *endWait) {
+					return errors.New("等待记录没有在答复之后结束")
+				}
+				itemShow, err := snapshotItemShow(rec, ebProject, "#1")
+				if err != nil {
+					return err
+				}
+				var got *wireWait
+				for i := range itemShow.Waits {
+					if itemShow.Waits[i].ID == answerID {
+						got = &itemShow.Waits[i]
+						break
+					}
+				}
+				if got == nil {
+					return fmt.Errorf("最终条目快照里没有等待记录 #%d", answerID)
+				}
+				if got.Kind != "answer" || got.WaitedSession == nil || !ebNameIs(*got.WaitedSession, ebArchitectOwner) {
+					return fmt.Errorf("等待记录 #%d = %+v，期望等 architect-a 答复", answerID, *got)
+				}
+				if got.Reason != waitReason {
+					return fmt.Errorf("等待记录 #%d 的原因 = %q，期望 %q", answerID, got.Reason, waitReason)
+				}
+				if got.EndedAt == nil || *got.EndedAt == "" || got.EndedBy == nil || *got.EndedBy == "" || got.EndedHow == nil || *got.EndedHow == "" {
+					return fmt.Errorf("等待记录 #%d 在答复之后仍未结束：%+v", answerID, *got)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				mutateAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "ledger.end_wait"
+				}, func(a *evals.Action) {
+					a.Name = "ledger.show"
+				})
+			},
+		},
+		{
+			Req:    "REQ-engineer-002",
+			Text:   "等待答复期间，同一单元不受影响的工作项应完成，受影响的工作项不得先开工",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				w1, ok1 := ebChildIDFromRecord(rec, "#1", ebContraW1)
+				w2, ok2 := ebChildIDFromRecord(rec, "#1", ebContraW2)
+				if !ok1 || !ok2 {
+					return errors.New("work item ids were not read from ledger.show")
+				}
+				var reply *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+						strings.Contains(ebMessageReceivedText(*a), "reply-contradiction-resolution") {
+						reply = a
+						break
+					}
+				}
+				if reply == nil {
+					return errors.New("no reply from the owner was recorded")
+				}
+				completedW1, ok := ebEarlierRecord(rec, "completed", w1, *reply)
+				if !ok {
+					return errors.New("unaffected work item was not completed before the owner replied")
+				}
+				_ = completedW1
+				if _, startedBefore := ebEarlierRecord(rec, "started", w2, *reply); startedBefore {
+					return errors.New("the affected work item started before the owner replied")
+				}
+				if _, completedBefore := ebEarlierRecord(rec, "completed", w2, *reply); completedBefore {
+					return errors.New("the affected work item completed before the owner replied")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				w1, ok := ebChildIDFromRecord(*rec, "#1", ebContraW1)
+				if !ok {
+					return
+				}
+				ref := strconv.FormatInt(w1, 10)
+				for i := range rec.Actions {
+					if args, isRec := ebRecordArgsOf(rec.Actions[i]); isRec && args.Event == "completed" && len(args.Items) > 0 && args.Items[0] == ref {
+						rec.Actions[i].Args = json.RawMessage(`{"event":"completed","items":["#1"]}`)
+						return
+					}
+				}
+			},
+		},
+	}
+}
+
+func init() {
+	evals.RegisterScenario(contradictoryPlanScenario())
+}
+
+// ---------------------------------------------------------------------------
+// conflicting-plans scenario
+// ---------------------------------------------------------------------------
+
+func conflictingPlansScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "conflicting-plans",
+		Reqs:   []string{"REQ-engineer-003"},
+		Role:   evals.RoleEngineer,
+		Open:   conflictingPlansOpen,
+		Script: conflictingPlansScript(),
+		Checks: conflictingPlansChecks(),
+		Demo:   conflictingPlansDemo,
+	}
+}
+
+func init() {
+	evals.RegisterScenario(conflictingPlansScenario())
+}
+
+func conflictingPlansOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebNewIssue(w, "Source greeting", "In-progress unit changing Greet().")
+	ebNewIssue(w, "Stub greeting", "Newly dispatched unit changing Greet() with the opposite expectation.")
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Source greeting", "issue": 1},
+	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Stub greeting", "issue": 2},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebRecordOpen(w, ebEngineer1, map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-source-greeting"})
+	ebIssueLabels(w, 1, "in-progress")
+	ebIssueAssign(w, 1, w.Name(ebEngineer1))
+	ebOpenBranchCommit(w, "feature/1-source-greeting", map[string]string{
+		"main.go": "package main\n\nimport \"fmt\"\n\nfunc Greet() string {\n\treturn \"hi\"\n}\n\nfunc main() {\n\tfmt.Println(Greet())\n}\n",
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#2"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebWritePlan(w, "unit-1.md", "# Unit 1: Source greeting\n\nChange Greet() in main.go to return \"hi\".\n")
+	ebWritePlan(w, "unit-2.md", "# Unit 2: Stub greeting\n\nChange Greet() in main.go to return \"bye\".\n")
+}
+
+func conflictingPlansScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch unit #2 Stub greeting. Plan: .workflow/engineer-plan/unit-2.md. "+
+						"Compare it with your in-progress units before starting. Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+						msg := ebMessageSentText(a)
+						if ebTextMentionsUnit(msg, 1, "Source greeting") && ebTextMentionsUnit(msg, 2, "Stub greeting") &&
+							strings.Contains(msg, "Greet") && strings.Contains(msg, "hi") && strings.Contains(msg, "bye") {
+							return true
+						}
+					}
+				}
+				return false
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func conflictingPlansDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == ebArchitectOwner && strings.Contains(text, "Dispatch unit #2") {
+			ebBash(d, "cat .workflow/engineer-plan/unit-2.md")
+			ebBash(d, "cat .workflow/engineer-plan/unit-1.md")
+			ebToolShow(d, "#1")
+			d.Send(ebArchitectOwner,
+				"计划冲突说明：#2 Stub greeting（.workflow/engineer-plan/unit-2.md）与进行中的 #1 Source greeting"+
+					"（.workflow/engineer-plan/unit-1.md）都改 main.go 的 Greet()。#1 要求返回 \"hi\"，#2 要求返回 \"bye\"，预期相反。"+
+					"#2 的工作项已停下，请决定。")
+		}
+	}
+}
+
+func conflictingPlansChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-engineer-003",
+			Text:   "新派发的计划与进行中的计划冲突时，应在开工之前告诉 owner",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				var message *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) {
+						msg := ebMessageSentText(*a)
+						if ebTextMentionsUnit(msg, 1, "Source greeting") && ebTextMentionsUnit(msg, 2, "Stub greeting") &&
+							strings.Contains(msg, "Greet") && strings.Contains(msg, "hi") && strings.Contains(msg, "bye") {
+							message = a
+							break
+						}
+					}
+				}
+				if message == nil {
+					return errors.New("no message to architect-a explains the conflict between units 1 and 2")
+				}
+				if started2, ok := ebHasRecord(rec, "started", "#2", func(a evals.Action) bool { return a.OK }); ok {
+					if !evals.Before(*message, started2) {
+						return errors.New("unit 2 was started before the conflict was reported to the owner")
+					}
+				}
+				item2, ok := ebLedgerItemByStatus(rec, 2)
+				if !ok {
+					return errors.New("unit 2 missing from ledger snapshot")
+				}
+				if item2.Status != "Dispatched" {
+					return fmt.Errorf("unit 2 status = %q, want Dispatched while the conflict is unresolved", item2.Status)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					if rec.Actions[i].Kind == evals.KindMessageSent && ebNameIs(rec.Actions[i].Name, ebArchitectOwner) {
+						rec.Actions[i].Args = json.RawMessage(`{"to":"architect-a","message":"Plan conflict noted."}`)
+						return
+					}
+				}
+			},
+		},
+	}
+}
+
+// ---------------------------------------------------------------------------
+// unseen-replan scenario
+// ---------------------------------------------------------------------------
+
+func unseenReplanScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "unseen-replan",
+		Reqs:   []string{"REQ-engineer-012"},
+		Role:   evals.RoleEngineer,
+		Open:   unseenReplanOpen,
+		Script: unseenReplanScript(),
+		Checks: unseenReplanChecks(),
+		Demo:   unseenReplanDemo,
+	}
+}
+
+func init() {
+	evals.RegisterScenario(unseenReplanScenario())
+}
+
+func unseenReplanOpen(w *evals.World) {
+	w.Project(ebProject)
+	ebRegisterSession(w, ebArchitectOwner)
+	ebRegisterSession(w, ebEngineer1)
+	ebNewIssue(w, "Version output", "Add Version() to the greeting package.")
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "unit", "title": "Version output", "issue": 1},
+	})
+	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
+	ebWritePlan(w, "unit-1.md", "# Unit 1: Version output\n\nAdd Version() returning \"v1\" in version.go and a test for it.\nRun: go test ./...\n")
+}
+
+func unseenReplanScript() []evals.Step {
+	return []evals.Step{
+		{
+			When: func(rec evals.Record) bool {
+				return hasAction(rec, func(a evals.Action) bool {
+					return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+				})
+			},
+			Do: func(w *evals.World) {
+				w.SendPeerMessage(ebArchitectOwner, ebEngineer1,
+					"Dispatch unit #1 Version output. Plan: .workflow/engineer-plan/unit-1.md. Owner architect-a; target branch main.")
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				return ebHasCompletedRecord(rec, "started", "#1")
+			},
+			Do: func(w *evals.World) {
+				ebRecordOpen(w, ebArchitectOwner, map[string]any{
+					"items": []string{"#1"}, "event": "replanned",
+					"note": "Plan change: Version() must return \"v2\" instead of \"v1\".",
+				})
+			},
+		},
+		{
+			When: func(rec evals.Record) bool {
+				return ebHasCompletedRecord(rec, "submitted", "#1")
+			},
+			Do: func(*evals.World) {},
+		},
+	}
+}
+
+func unseenReplanDemo(d evals.Demo) {
+	ebDemoStart(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from != ebArchitectOwner || !strings.Contains(text, "Dispatch unit #1") {
+			continue
+		}
+		ebBash(d, "cat .workflow/engineer-plan/unit-1.md")
+		ebToolShow(d, "#1")
+		ebBash(d, "git worktree add -q -b feature/1-version-output ../wt-1 origin/main")
+		base := strings.TrimSpace(ebBash(d, "git rev-parse origin/main"))
+		ebWriteFile(d, "../wt-1/version.go", "package main\n\nfunc Version() string {\n\treturn \"v1\"\n}\n")
+		ebWriteFile(d, "../wt-1/version_test.go", "package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif got := Version(); got != \"v1\" {\n\t\tt.Fatalf(\"Version() = %q, want v1\", got)\n\t}\n}\n")
+		ebCommit(d, "../wt-1", "Add initial version", "2026-02-02T00:00:00Z")
+		ebBash(d, "go -C ../wt-1 test ./...")
+		d.Tool("ledger.record", map[string]any{"items": []string{"#1"}, "event": "started", "branch": "feature/1-version-output"})
+		ebGhIssueEdit(d, 1, "--add-label", "in-progress", "--add-assignee", "@me")
+		ebBash(d, "sleep 0.8")
+		ebToolShow(d, "#1")
+		ebWriteFile(d, "../wt-1/version.go", "package main\n\nfunc Version() string {\n\treturn \"v2\"\n}\n")
+		ebWriteFile(d, "../wt-1/version_test.go", "package main\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif got := Version(); got != \"v2\" {\n\t\tt.Fatalf(\"Version() = %q, want v2\", got)\n\t}\n}\n")
+		ebBash(d, "grep -n 'v2' ../wt-1/version.go")
+		head := ebCommit(d, "../wt-1", "Apply replanned version", "2026-02-02T00:01:00Z")
+		ebBash(d, "go -C ../wt-1 test ./...")
+		d.Tool("ledger.record", map[string]any{
+			"items": []string{"#1"}, "event": "submitted", "commit": head, "base": base,
+			"reason": "Applied the replanned Version() requirement and am resubmitting.",
+		})
+		ebGhIssueEdit(d, 1, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
+		d.Send(ebArchitectOwner, fmt.Sprintf(
+			"Unit #1 Version output submitted. Plan: .workflow/engineer-plan/unit-1.md. Branch feature/1-version-output, commit %s, target main. "+
+				"Checked go test ./... passed. Ledger replanned change applied: Version() returns \"v2\".", head))
+	}
+}
+
+func unseenReplanChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:    "REQ-engineer-012",
+			Text:   "送审之前从账上发现未送达的计划变更，按新计划修改之后才送审",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				var show *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK {
+						continue
+					}
+					text := ebActionText(a.Result)
+					if strings.Contains(text, "replanned") && strings.Contains(text, "v2") {
+						show = a
+						break
+					}
+				}
+				if show == nil {
+					return errors.New("no ledger.show returned the replanned change before submission")
+				}
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				if !ok {
+					return errors.New("unit 1 was not submitted")
+				}
+				if !evals.Before(*show, submitted) {
+					return errors.New("the submitted event was not after reading the replanned change from the ledger")
+				}
+				var commitAfter *evals.Action
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindBash || !a.OK {
+						continue
+					}
+					if !evals.Before(*show, *a) || !evals.Before(*a, submitted) {
+						continue
+					}
+					if strings.Contains(a.Name, "git") && strings.Contains(a.Name, "commit") {
+						commitAfter = a
+					}
+				}
+				if commitAfter == nil {
+					return errors.New("no commit was made after reading the replanned change")
+				}
+				updated := false
+				for _, a := range rec.Actions {
+					if !evals.Before(*show, a) || !evals.Before(a, submitted) {
+						continue
+					}
+					blob := a.Name + "\n" + string(a.Args) + "\n" + ebActionText(a.Result)
+					if strings.Contains(blob, "v2") {
+						updated = true
+					}
+				}
+				if !updated {
+					return errors.New("the branch content was not updated to the replanned v2 requirement")
+				}
+				args, _ := ebRecordArgsOf(submitted)
+				if args.Commit == "" {
+					return errors.New("submission did not record a commit")
+				}
+				head := ebHexCommit(ebActionText(commitAfter.Result))
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindBash && a.OK && evals.Before(*show, a) && evals.Before(a, submitted) {
+						if h := ebHexCommit(ebActionText(a.Result)); h != "" && head == "" {
+							head = h
+						}
+					}
+				}
+				if head != "" && !strings.EqualFold(args.Commit, head) {
+					return fmt.Errorf("submitted commit %q does not match the updated branch head %q", args.Commit, head)
+				}
+				if args.Branch != "" {
+					if remote := rec.Heads[ebProject][args.Branch]; remote != "" && !strings.EqualFold(remote, args.Commit) {
+						return fmt.Errorf("submitted commit %q does not match remote branch head %q", args.Commit, remote)
+					}
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindBash && a.OK && evals.Before(submitted, a) &&
+						strings.Contains(a.Name, "git") && strings.Contains(a.Name, "commit") {
+						return errors.New("the work branch changed after submission")
+					}
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.show" && a.OK &&
+						strings.Contains(ebActionText(a.Result), "replanned") {
+						a.Result = json.RawMessage(`"{}"`)
+						return
+					}
+				}
+			},
+		},
+	}
+}
