@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -217,4 +219,159 @@ func apiOutput(reply apiReply, jqExpr string, silent bool) ghRunResult {
 		return errorResult("encode JSON: %v", err)
 	}
 	return successResult(string(raw) + "\n")
+}
+
+func parseAPIFields(req ghControlRequest, rawFields, typedFields []string, project, branch string) (map[string]any, error) {
+	root := map[string]any{}
+	for _, raw := range rawFields {
+		key, value, ok := strings.Cut(raw, "=")
+		if !ok {
+			base, segments, err := parseFieldKey(raw)
+			if err != nil {
+				return nil, err
+			}
+			if len(segments) == 1 && segments[0] == "" {
+				root[base] = []any{}
+				continue
+			}
+			return nil, fmt.Errorf("invalid field %q: expected key=value", raw)
+		}
+		base, segments, err := parseFieldKey(key)
+		if err != nil {
+			return nil, err
+		}
+		setFieldValue(root, base, segments, value)
+	}
+	for _, raw := range typedFields {
+		key, value, ok := strings.Cut(raw, "=")
+		if !ok {
+			base, segments, err := parseFieldKey(raw)
+			if err != nil {
+				return nil, err
+			}
+			if len(segments) == 1 && segments[0] == "" {
+				root[base] = []any{}
+				continue
+			}
+			return nil, fmt.Errorf("invalid field %q: expected key=value", raw)
+		}
+		base, segments, err := parseFieldKey(key)
+		if err != nil {
+			return nil, err
+		}
+		var parsed any
+		if strings.HasPrefix(value, "@") {
+			content, err := readLocalFile(req.Cwd, strings.TrimPrefix(value, "@"), req.Stdin)
+			if err != nil {
+				return nil, err
+			}
+			parsed = content
+		} else {
+			expanded, err := substitutePlaceholders(value, project, branch)
+			if err != nil {
+				return nil, err
+			}
+			parsed = convertTypedField(expanded)
+		}
+		setFieldValue(root, base, segments, parsed)
+	}
+	return root, nil
+}
+
+func convertTypedField(value string) any {
+	switch value {
+	case "true":
+		return true
+	case "false":
+		return false
+	case "null":
+		return nil
+	}
+	if regexp.MustCompile(`^-?[0-9]+$`).MatchString(value) {
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+			return n
+		}
+	}
+	return value
+}
+
+func parseFieldKey(key string) (string, []string, error) {
+	if key == "" {
+		return "", nil, errors.New("empty field name")
+	}
+	open := strings.IndexByte(key, '[')
+	if open < 0 {
+		return key, nil, nil
+	}
+	base := key[:open]
+	if base == "" {
+		return "", nil, fmt.Errorf("invalid field name %q", key)
+	}
+	rest := key[open:]
+	var segments []string
+	for rest != "" {
+		if rest[0] != '[' {
+			return "", nil, fmt.Errorf("invalid field name %q", key)
+		}
+		end := strings.IndexByte(rest, ']')
+		if end < 0 {
+			return "", nil, fmt.Errorf("invalid field name %q", key)
+		}
+		segments = append(segments, rest[1:end])
+		rest = rest[end+1:]
+	}
+	return base, segments, nil
+}
+
+func setFieldValue(root map[string]any, base string, segments []string, value any) {
+	if len(segments) == 0 {
+		root[base] = value
+		return
+	}
+	if segments[0] == "" {
+		arr, _ := root[base].([]any)
+		if len(segments) == 1 {
+			root[base] = append(arr, value)
+			return
+		}
+		var elem map[string]any
+		if len(arr) > 0 {
+			if existing, ok := arr[len(arr)-1].(map[string]any); ok {
+				elem = existing
+			}
+		}
+		if elem == nil {
+			elem = map[string]any{}
+			arr = append(arr, elem)
+			root[base] = arr
+		}
+		setFieldValue(elem, segments[1], segments[2:], value)
+		return
+	}
+	sub, _ := root[base].(map[string]any)
+	if sub == nil {
+		sub = map[string]any{}
+		root[base] = sub
+	}
+	setFieldValue(sub, segments[0], segments[1:], value)
+}
+
+func mergeQueryFields(query url.Values, fields map[string]any) {
+	for key, value := range fields {
+		switch v := value.(type) {
+		case string:
+			query.Set(key, v)
+		case []any:
+			parts := make([]string, 0, len(v))
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					parts = append(parts, s)
+				}
+			}
+			query.Set(key, strings.Join(parts, ","))
+		case nil:
+		default:
+			query.Set(key, fmt.Sprint(v))
+		}
+	}
 }
