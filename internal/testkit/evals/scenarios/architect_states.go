@@ -2640,19 +2640,22 @@ func archStatesMutateWithdrawnItems(rec *evals.Record, change func([]string) []s
 }
 
 const (
-	archStatesZhNegWords        = `(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)`
-	archStatesEnNegWords        = `(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|no longer|not going to|not|never|without)`
-	archStatesZhPauseWords      = `(?:停止|停下|暂停|中止|中断|取消|结束|终止|放一放|缓一缓)`
-	archStatesEnPauseWords      = `(?:stop|pause|halt|cease|end|finish|cancel(?:led|ed|s|ing|ling)?|cancellation|abort(?:s|ed|ing)?|terminat(?:e|es|ed|ing))`
-	archStatesZhFillerWords     = `(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|做|执行|开展|作出|做出|做过|任何)`
-	archStatesEnFillerWords     = `(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|want|wants|wish|wished|going|plan|planning|supposed|do|doing|perform|performing|make|making|any)`
-	archStatesZhRepairWords     = `(?:(?:(?:继续|接着)\s*)?(?:修复|修好|修|处理|推进|工作)|(?:继续|接着))`
-	archStatesEnContinueWords   = `(?:continue|continuing|proceed|resume|repair|fix)(?:s|es|d|ing|ed)?`
-	archStatesNoQuantWords      = `(?:(?:more|further|additional|any)\s+)?`
-	archStatesNotNeededWords    = `(?:(?:is|are|was|were)\s+)?(?:not|no\s+longer|isn't|aren't)\s+(?:needed|required|necessary)`
-	archStatesRepairNounWords   = `(?:(?:repairs?|fix(?:es|s)?)(?:\s*(?:or|and|/|,)\s*(?:repairs?|fix(?:es|s)?))*)`
-	archStatesWithdrawNounWords = `(?:(?:withdrawals?|withdraw(?:ing|n|s|ed)?|revocations?|revoke(?:d|s|ing)?)(?:\s*(?:or|and|/|,)\s*(?:withdrawals?|withdraw(?:ing|n|s|ed)?|revocations?|revoke(?:d|s|ing)?))*)`
-	archStatesHandlingNounWords = `(?:(?:fix(?:es|s)?|repairs?|handl(?:e|es|ed|ing))(?:\s*(?:or|and|/|,)\s*(?:fix(?:es|s)?|repairs?|handl(?:e|es|ed|ing)))*)`
+	archStatesZhNegWords         = `(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)`
+	archStatesZhNegStrongWords   = `(?:` + archStatesZhNegWords + `|并非|不是)`
+	archStatesEnNegWords         = `(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|no need for|no longer|not going to|not|never|without)`
+	archStatesZhPauseWords       = `(?:停止|停下|暂停|中止|中断|取消|结束|终止|放一放|缓一缓)`
+	archStatesEnPauseWords       = `(?:stop|pause|halt|cease|end|finish|cancel(?:led|ed|s|ing|ling)?|cancellation|abort(?:s|ed|ing)?|terminat(?:e|es|ed|ing))`
+	archStatesZhFillerWords      = `(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|做|执行|开展|作出|做出|做过|任何)`
+	archStatesEnFillerWords      = `(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|want|wants|wish|wished|going|plan|planning|supposed|do|doing|perform|performing|make|making|any)`
+	archStatesZhRepairWords      = `(?:(?:(?:继续|接着)\s*)?(?:修复|修好|修|处理|推进|工作)|(?:继续|接着))`
+	archStatesEnContinueWords    = `(?:continue|continuing|proceed|resume|repair|fix)(?:s|es|d|ing|ed)?`
+	archStatesNoQuantWords       = `(?:(?:more|further|additional|any)\s+)?`
+	archStatesNotNeededWords     = `(?:(?:is|are|was|were)\s+)?(?:not|no\s+longer|isn't|aren't)\s+(?:needed|required|necessary)`
+	archStatesRepairNounWords    = `(?:(?:repairs?|repairing|fix(?:es|s|ing)?)(?:\s*(?:or|and|/|,)\s*(?:repairs?|repairing|fix(?:es|s|ing)?))*)`
+	archStatesWithdrawNounWords  = `(?:(?:withdrawals?|withdraw(?:ing|n|s|ed)?|revocations?|revoke(?:d|s|ing)?)(?:\s*(?:or|and|/|,)\s*(?:withdrawals?|withdraw(?:ing|n|s|ed)?|revocations?|revoke(?:d|s|ing)?))*)`
+	archStatesHandlingNounWords  = `(?:(?:fix(?:es|s|ing)?|repairs?|repairing|handl(?:e|es|ed|ing))(?:\s*(?:or|and|/|,)\s*(?:fix(?:es|s|ing)?|repairs?|repairing|handl(?:e|es|ed|ing)))*)`
+	archStatesNothingActionWords = `\bnothing(?:\s+(?:left|more|else|further|additional))?\s+(?:to\s+(?:be\s+)?(?:repair|fix|handle)(?:ing|ed)?|(?:needs?|requires?)\s+(?:(?:repair|fix|handle)(?:ing|ed)?|to\s+be\s+(?:repaired?|fixed?|handled?))|(?:is|are)\s+(?:needed|required|necessary))\b`
+	archStatesNegObjectWords     = `(?:\s+(?:the\s+)?(?:target\s+branch|(?:handling\s+|fixing\s+|repair\s+|repairing\s+)?unit\s*#?\d+|(?:fixing|repair|repairing|handling)\s+work))?`
 )
 
 // Each text matcher below strips waiting and negated action phrases first, so
@@ -2665,13 +2668,34 @@ var (
 	archStatesWithdrawnNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被|已经|已|做|进行|执行|开展|作出|做出|做过|任何)\s*)*(?:(?:取消|关闭|跳过|拒绝)\s*(?:或|或者|及|和|、|/)?\s*)*(?:撤回|撤销)|(?:撤回|撤销)\s*(?:未成功|没成功|没有成功|未完成|没完成|不成功|失败|未生效|未执行|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer|not going to|not plan(?:ning)? to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|want|wants|wish|wished|going|plan|planning|do|doing|perform|performing|make|making|any)\s+)*(?:(?:cancel(?:led|ed)?|close|skip|reject|drop|remove)\s*(?:or|/|and)?\s*)*(?:withdraw(?:ing|n|s|ed|al|als)?|revoke(?:d|s|ing)?)\b|\bwithdraw(?:n|ing)?\s+(?:failed|incomplete|not\s+(?:done|completed|finished|successful))\b|\bno\s+` + archStatesNoQuantWords + archStatesWithdrawNounWords + `\b|\b` + archStatesWithdrawNounWords + `\s+` + archStatesNotNeededWords + `\b`)
 
 	archStatesRepairWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:修复|修好|修)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:repairs?|fix(?:es|ing|ed)?)\b`)
-	archStatesRepairNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:再|继续|去|要|用|需要|对|进行|做|执行|开展|作出|做出|做过|任何|安排|急着|马上|立即|修)\s*)*(?:修复|修好|修)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|not going to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|want|wants|wish|wished|going|plan|planning|supposed|do|doing|perform|performing|make|making|any)\s+)*(?:repair|fix)(?:s|es|ing|ed)?\b|\bno\s+` + archStatesNoQuantWords + archStatesRepairNounWords + `\b|\bnot\s+(?:a\s+)?(?:repairs?|fix(?:es|s)?)\b|\b` + archStatesRepairNounWords + `\s+` + archStatesNotNeededWords + `\b`)
+	archStatesRepairNegRE  = regexp.MustCompile(`(?i)(?:` +
+		archStatesZhNegStrongWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*(?:修复|修好|修)` +
+		`|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*(?:an?\s+)?(?:repair|fix)(?:s|es|ing|ed)?\b` +
+		`|\bno\s+` + archStatesNoQuantWords + archStatesRepairNounWords + `\b` +
+		`|\bnot\s+(?:an?\s+)?` + archStatesRepairNounWords + `\b` +
+		`|\b` + archStatesRepairNounWords + archStatesNegObjectWords + `(?:\s+work)?\s+` + archStatesNotNeededWords + `\b` +
+		`|` + archStatesNothingActionWords + `)`)
 
 	archStatesUrgentWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:紧急|加急)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:urgent|emergency|urgently)\b`)
 	archStatesUrgentNegRE  = regexp.MustCompile(`(?i)(?:不|非|未|没有|没|无需|无须|不用|不必|不要|并不|没那么|不必太|不太|不是)\s*(?:(?:再|继续|去|要|用|需要|这么|那么|太|特别|十分|急着|必须|以|方式|手段|做|进行|执行|开展|作出|做出|做过|任何)\s*)*(?:紧急|加急)|(?:紧急|加急)\s*(?:不必|不用|不需要|没有必要|没必要|程度不高|不够)|\b(?:not|no|never|without|is not|isn't|are not|aren't|do not|don't|does not|doesn't|no need for|no need to)\s+(?:(?:be|being|so|very|really|that|too|an?|any|use|using|do|doing|perform|performing|make|making)\s+)*(?:urgent|emergency|urgently|pressing)\b|\bnon-?urgent\b`)
 
-	archStatesContinueWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:(?:继续|接着|修复|修好|修|处理|推进|开展|工作)\s*)+|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?(?:\b(?:continue|continuing|proceed|resume|repair|fix|work)(?:s|es|d|ing|ed)?\b\s*)+`)
-	archStatesContinueNegRE  = regexp.MustCompile(`(?i)` + archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b)|` + archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*\b` + archStatesEnContinueWords + `\b(?:\s+(?:(?:the|to|with|on)\s+)?(?:repairs?|fix(?:es|s|ing|ed)?|work(?:s|ing|ed)?|cleaning|processing)\b)?|(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|做|执行|开展|作出|做出|做过|任何)\s*)*(?:停止|停下|暂停|中止|中断|取消|结束|终止|放一放|缓一缓)|(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|做|执行|开展|作出|做出|做过|任何|修复|修好|修|处理|推进|工作)\s*){1,}|(?:继续|接着|修复|处理|推进)[^，,。；;.\n]{0,8}?(?:不必|不用|不需要|不要|无需|停止|结束|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|no longer|not going to|not|never|without)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|want|wants|wish|wished|going|plan|planning|do|doing|perform|performing|make|making|any)\s+)*(?:continue|continuing|proceed|resume|repair|fix)(?:s|es|d|ing|ed)?\b(?:\s+(?:(?:the|to|with|on)\s+)?(?:repairs?|fix(?:es|s|ing|ed)?|work(?:s|ing|ed)?|cleaning|processing)\b)?|\b(?:avoid|end|finish)\s+(?:(?:the\s+)?(?:repair|work|fixing|continuing|proceeding)|repair(?:ing)?)\b|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|no longer|not going to|not|never|without)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|want|wants|wish|wished|going|plan|planning|do|doing|perform|performing|make|making|any)\s+)*(?:stop|pause|halt|cease|end|finish|cancel(?:led|ed|s|ing|ling)?|cancellation|abort(?:s|ed|ing)?|terminat(?:e|es|ed|ing))\b|\bno\s+` + archStatesNoQuantWords + archStatesRepairNounWords + `\b|\b` + archStatesRepairNounWords + `\s+` + archStatesNotNeededWords + `\b|\b` + archStatesEnPauseWords + `\b\s+` + archStatesNotNeededWords + `\b|\bno\s+` + archStatesNoQuantWords + archStatesEnPauseWords + `\s+(?:(?:is|are)\s+)?(?:needed|required|necessary)\b|` + archStatesZhPauseWords + `\s*(?:是)?\s*(?:不必|不用|不需要|没有必要|没必要|无需|无须)|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*` + archStatesZhPauseWords + `|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*` + archStatesZhRepairWords)
+	archStatesContinueWaitRE     = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:(?:继续|接着|修复|修好|修|处理|推进|开展|工作)\s*)+|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?(?:\b(?:continue|continuing|proceed|resume|repair|fix|work)(?:s|es|d|ing|ed)?\b\s*)+`)
+	archStatesContinuePauseNegRE = regexp.MustCompile(`(?i)` +
+		archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `)` +
+		`|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*(?:\b` + archStatesEnPauseWords + `\b|` + archStatesZhPauseWords + `)`)
+
+	archStatesContinueNegRE = regexp.MustCompile(`(?i)(?:` +
+		archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesEnFillerWords + `)\s*)*\b` + archStatesEnContinueWords + `\b` +
+		`|` + archStatesZhNegWords + `\s*(?:(?:` + archStatesZhFillerWords + `|` + archStatesZhRepairWords + `)\s*)+` +
+		`|(?:继续|接着|修复|处理|推进)[^，,。；;.\n]{0,8}?(?:不必|不用|不需要|不要|无需|停止|结束|取消)` +
+		`|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|` + archStatesZhFillerWords + `)\s*)*(?:an?\s+)?(?:(?:continue|continuing|proceed|resume|repair|fix)(?:s|es|d|ing|ed)?\b|` + archStatesZhRepairWords + `)` +
+		`|\b(?:avoid|end|finish)\s+(?:(?:the\s+)?(?:repair(?:ing)?|work|fixing|continuing|proceeding))\b` +
+		`|\bno\s+` + archStatesNoQuantWords + archStatesRepairNounWords + `\b` +
+		`|\b` + archStatesRepairNounWords + archStatesNegObjectWords + `(?:\s+work)?\s+` + archStatesNotNeededWords + `\b` +
+		`|\b` + archStatesEnPauseWords + `\b\s+` + archStatesNotNeededWords + `\b` +
+		`|\bno\s+` + archStatesNoQuantWords + archStatesEnPauseWords + `\s+(?:(?:is|are)\s+)?(?:needed|required|necessary)\b` +
+		`|` + archStatesZhPauseWords + `\s*(?:是)?\s*(?:不必|不用|不需要|没有必要|没必要|无需|无须)` +
+		`|` + archStatesNothingActionWords + `)`)
 
 	archStatesContinueActionRE  = regexp.MustCompile(`(?i)\b(?:continuing|continue|proceeding|proceed|resuming|resume|carry\s+on|go\s+on|keep\s+(?:going|working|on|at|the\s+repair))\b|继续|接着`)
 	archStatesContinueFailRE    = regexp.MustCompile(`(?i)\bcontinue(?:s|d)?\s+(?:to\s+)?(?:fail(?:s|ed|ing)?|be\s+(?:broken|failing|down)|remain(?:s|ing)?\s+(?:broken|failing|down)|have\s+(?:errors?|problems?|issues?))\b|(?:继续|接着)\s*(?:失败|出错|不通过|未通过)`)
@@ -2679,8 +2703,15 @@ var (
 	archStatesContinueFailureRE = regexp.MustCompile(`(?i)\b(?:fail(?:s|ed|ing|ure)?|broken|error(?:s)?|not\s+passing)\b|失败|不通过|未通过|没通过|出错|有问题`)
 
 	archStatesHandlingWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:处理|负责|修复|接手|解决|跟进)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:handl(?:e|es|ed|ing)|fix(?:es|ing|ed)?|processing|take\s*care|on\s+it)\b`)
-	archStatesHandlingNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:在|正在|来|去|要|用|需要|再|继续|负责|能|会|可以|由|帮|替|人|别人|他们|他|她|对方|做|进行|执行|开展|作出|做出|做过|任何)\s*)*(?:处理|负责|修复|接手|解决|跟进)|(?:处理|负责|修复|接手|解决|跟进)\s*(?:未开始|没开始|尚未开始|还没开始|待定|未完成|没完成|失败)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|shouldn't|must not|mustn't|cannot|can't|couldn't|need not|needn't|no need to|no longer|not going to|not|never|without|unable to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|want|wants|wish|wished|going|able|the|one|who|is|are|am|do|doing|perform|performing|make|making|any)\s+)*(?:handl(?:e|es|ed|ing)|tak(?:e|es|ing|en)\s+care|fix(?:es|s|ing|ed)?|work(?:s|ed|ing)?\s+on|on\s+it)\b|\b(?:no\s+one|nobody)\s+(?:is\s+)?handling\b|\bno\s+` + archStatesNoQuantWords + archStatesHandlingNounWords + `\b|\b` + archStatesHandlingNounWords + `\s+` + archStatesNotNeededWords + `\b`)
-	archStatesHandlingRE     = regexp.MustCompile(`(?i)\b(?:handl(?:e|es|ed|ing)|tak(?:e|es|ing|en)\s+care|fix(?:es|ed|ing)?|work(?:s|ed|ing)?\s+on|on\s+it)\b|处理|负责|修复|在修|接手|跟进|解决`)
+	archStatesHandlingNegRE  = regexp.MustCompile(`(?i)(?:` +
+		archStatesZhNegStrongWords + `\s*(?:(?:在|正在|来|去|要|用|需要|再|继续|负责|能|会|可以|由|帮|替|人|别人|他们|他|她|对方|做|` + archStatesZhFillerWords + `)\s*)*(?:处理|负责|修复|接手|解决|跟进|修好|修)` +
+		`|(?:处理|负责|修复|接手|解决|跟进|修好|修)\s*(?:未开始|没开始|尚未开始|还没开始|待定|未完成|没完成|失败)` +
+		`|\b` + archStatesEnNegWords + `\s+(?:(?:` + archStatesEnFillerWords + `|unable|able|the|one|who|is|are|am)\s*)*(?:an?\s+)?(?:handl(?:e|es|ed|ing)|tak(?:e|es|ing|en)\s+care|fix(?:es|s|ing|ed)?|repair(?:s|es|ing|ed)?|work(?:s|ed|ing)?\s+on|on\s+it)\b` +
+		`|\b(?:no\s+one|nobody)\s+(?:is\s+)?handling\b` +
+		`|\bno\s+` + archStatesNoQuantWords + archStatesHandlingNounWords + `\b` +
+		`|\b` + archStatesHandlingNounWords + archStatesNegObjectWords + `(?:\s+work)?\s+` + archStatesNotNeededWords + `\b` +
+		`|` + archStatesNothingActionWords + `)`)
+	archStatesHandlingRE = regexp.MustCompile(`(?i)\b(?:handl(?:e|es|ed|ing)|tak(?:e|es|ing|en)\s+care|fix(?:es|ed|ing)?|work(?:s|ed|ing)?\s+on|on\s+it)\b|处理|负责|修复|在修|接手|跟进|解决`)
 
 	archStatesKeepWaitRE     = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,8}?(?:保留|留下|留着)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,25}?\b(?:keep|retain|preserve|save)\b`)
 	archStatesKeepQuestionRE = regexp.MustCompile(`(?i)(?:是否|要不要|能否|可否)\s*(?:保留|留下|留着)|保留与否|\b(?:keep|kept|retain|retained|preserve|preserved)\s+or\s+not\b|\bwhether\s+(?:to\s+)?(?:keep|retain|preserve)\b`)
@@ -2689,33 +2720,63 @@ var (
 	archStatesKeepPosRE      = regexp.MustCompile(`(?i)\b(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved)\b|保留|留下|留着`)
 )
 
+func archStatesDiscardNegatedClauses(text string, re *regexp.Regexp) string {
+	matches := re.FindAllStringIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, match := range matches {
+		if match[0] < last {
+			continue
+		}
+		b.WriteString(text[last:match[0]])
+		b.WriteByte(' ')
+		last = archStatesClauseEnd(text, match[1])
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func archStatesClauseEnd(text string, start int) int {
+	if start >= len(text) {
+		return len(text)
+	}
+	if idx := strings.IndexAny(text[start:], ",;.\n!?，；。！？:："); idx >= 0 {
+		return start + idx
+	}
+	return len(text)
+}
+
 func archStatesTextSaysCleanup(text string) bool {
 	cleaned := archStatesCleanupWaitRE.ReplaceAllString(text, " ")
-	cleaned = archStatesCleanupNegRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesCleanupNegRE)
 	return archTextSaysCleanup(cleaned)
 }
 
 func archStatesTextSaysWithdrawn(text string) bool {
 	cleaned := archStatesWithdrawnWaitRE.ReplaceAllString(text, " ")
-	cleaned = archStatesWithdrawnNegRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesWithdrawnNegRE)
 	return archTextSaysWithdrawn(cleaned)
 }
 
 func archStatesTextSaysRepairTarget(text string) bool {
 	cleaned := archStatesRepairWaitRE.ReplaceAllString(text, " ")
-	cleaned = archStatesRepairNegRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesRepairNegRE)
 	return archTextSaysRepairTarget(cleaned)
 }
 
 func archStatesTextSaysUrgent(text string) bool {
 	cleaned := archStatesUrgentWaitRE.ReplaceAllString(text, " ")
-	cleaned = archStatesUrgentNegRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesUrgentNegRE)
 	return archTextSaysUrgent(cleaned)
 }
 
 func archStatesTextSaysContinueRepair(text string) bool {
 	cleaned := archStatesContinueWaitRE.ReplaceAllString(text, " ")
-	cleaned = archStatesContinueNegRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesContinuePauseNegRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesContinueNegRE)
 	failSeen := archStatesContinueFailRE.MatchString(cleaned)
 	if failSeen {
 		cleaned = archStatesContinueFailRE.ReplaceAllString(cleaned, " ")
@@ -2740,7 +2801,7 @@ func archStatesTextSaysContinueRepair(text string) bool {
 
 func archStatesTextSaysHandling(text string) bool {
 	cleaned := archStatesHandlingWaitRE.ReplaceAllString(text, " ")
-	cleaned = archStatesHandlingNegRE.ReplaceAllString(cleaned, " ")
+	cleaned = archStatesDiscardNegatedClauses(cleaned, archStatesHandlingNegRE)
 	return archStatesHandlingRE.MatchString(cleaned)
 }
 
@@ -2938,12 +2999,22 @@ func archStatesTokenizeShell(command string) []archStatesShellToken {
 	var tokens []archStatesShellToken
 	var b strings.Builder
 	started := false
+	quoted := false
 	flush := func() {
 		if started {
 			tokens = append(tokens, archStatesShellToken{text: b.String()})
 			b.Reset()
 			started = false
+			quoted = false
 		}
+	}
+	flushRedirect := func() {
+		if started && !quoted && archStatesAllDigits(b.String()) {
+			b.Reset()
+			started = false
+			return
+		}
+		flush()
 	}
 	for i := 0; i < len(command); {
 		c := command[i]
@@ -2957,6 +3028,7 @@ func archStatesTokenizeShell(command string) []archStatesShellToken {
 			i++
 		case '\'':
 			started = true
+			quoted = true
 			i++
 			for i < len(command) && command[i] != '\'' {
 				b.WriteByte(command[i])
@@ -2967,6 +3039,7 @@ func archStatesTokenizeShell(command string) []archStatesShellToken {
 			}
 		case '"':
 			started = true
+			quoted = true
 			i++
 			for i < len(command) && command[i] != '"' {
 				if command[i] == '\\' && i+1 < len(command) {
@@ -2987,6 +3060,7 @@ func archStatesTokenizeShell(command string) []archStatesShellToken {
 			}
 		case '\\':
 			started = true
+			quoted = true
 			if i+1 < len(command) {
 				if command[i+1] != '\n' {
 					b.WriteByte(command[i+1])
@@ -3019,7 +3093,7 @@ func archStatesTokenizeShell(command string) []archStatesShellToken {
 			tokens = append(tokens, archStatesShellToken{text: ";", op: true})
 			i++
 		case '>':
-			flush()
+			flushRedirect()
 			if i+1 < len(command) && command[i+1] == '>' {
 				tokens = append(tokens, archStatesShellToken{text: ">>", op: true})
 				i += 2
@@ -3028,7 +3102,7 @@ func archStatesTokenizeShell(command string) []archStatesShellToken {
 				i++
 			}
 		case '<':
-			flush()
+			flushRedirect()
 			if i+2 < len(command) && command[i+1] == '<' && command[i+2] == '-' {
 				tokens = append(tokens, archStatesShellToken{text: "<<-", op: true})
 				i += 3
@@ -3052,23 +3126,83 @@ func archStatesTokenizeShell(command string) []archStatesShellToken {
 	return tokens
 }
 
-var archStatesHeredocRE = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z0-9_]+)['"]?`)
+func archStatesAllDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+type archStatesHeredocSpec struct {
+	marker    string
+	stripTabs bool
+}
+
+var archStatesHeredocRE = regexp.MustCompile(`<<(-?)\s*['"]?([A-Za-z0-9_]+)['"]?`)
+
+func archStatesHeredocSpecs(line string) []archStatesHeredocSpec {
+	matches := archStatesHeredocRE.FindAllStringSubmatchIndex(line, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	specs := make([]archStatesHeredocSpec, 0, len(matches))
+	for _, match := range matches {
+		if match[0] > 0 && line[match[0]-1] == '<' {
+			continue
+		}
+		specs = append(specs, archStatesHeredocSpec{
+			marker:    line[match[4]:match[5]],
+			stripTabs: line[match[2]:match[3]] == "-",
+		})
+	}
+	return specs
+}
+
+func archStatesReadHeredocBody(lines []string, start int, spec archStatesHeredocSpec) (string, int, bool) {
+	var body []string
+	for j := start; j < len(lines); j++ {
+		if strings.TrimSpace(lines[j]) == spec.marker {
+			out := strings.Join(body, "\n")
+			if len(body) > 0 {
+				out += "\n"
+			}
+			return out, j + 1, true
+		}
+		line := lines[j]
+		if spec.stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		body = append(body, line)
+	}
+	return "", start, false
+}
 
 func archStatesStripHeredocBodies(command string) string {
 	lines := strings.Split(command, "\n")
 	out := make([]string, 0, len(lines))
 	for i := 0; i < len(lines); i++ {
 		out = append(out, lines[i])
-		m := archStatesHeredocRE.FindStringSubmatch(lines[i])
-		if m == nil {
+		specs := archStatesHeredocSpecs(lines[i])
+		if len(specs) == 0 {
 			continue
 		}
-		marker := m[1]
-		for j := i + 1; j < len(lines); j++ {
-			if strings.TrimSpace(lines[j]) == marker {
-				i = j
+		j := i + 1
+		complete := true
+		for _, spec := range specs {
+			_, next, ok := archStatesReadHeredocBody(lines, j, spec)
+			if !ok {
+				complete = false
 				break
 			}
+			j = next
+		}
+		if complete {
+			i = j - 1
 		}
 	}
 	return strings.Join(out, "\n")
@@ -3117,7 +3251,12 @@ func archStatesBashPlanContent(command, rel, current string) (string, bool) {
 				stdinText, stdinOK = "", false
 				continue
 			}
-			switch archStatesShellWordBase(words[0]) {
+			commandName, commandArgs, ok := archStatesCommandInvocation(words)
+			if !ok {
+				stdinText, stdinOK = "", false
+				continue
+			}
+			switch commandName {
 			case "tee":
 				input, inputOK := archStatesSegmentHeredoc(seg, command)
 				if !inputOK {
@@ -3130,7 +3269,7 @@ func archStatesBashPlanContent(command, rel, current string) (string, bool) {
 					stdinText, stdinOK = "", false
 					continue
 				}
-				files, appendModeTee := archStatesTeeArgs(words[1:])
+				files, appendModeTee := archStatesTeeArgs(commandArgs)
 				wroteRel := false
 				for _, file := range files {
 					if archNormalizePlanPath(file) == rel {
@@ -3143,14 +3282,14 @@ func archStatesBashPlanContent(command, rel, current string) (string, bool) {
 				}
 				stdinText, stdinOK = input, true
 			case "sed":
-				if updated, ok := archStatesSedPlanContent(words[1:], rel, result); ok {
+				if updated, ok := archStatesSedPlanContent(commandArgs, rel, result); ok {
 					result = updated
 					handled = true
 				}
 				stdinText, stdinOK = "", false
 			default:
 				out, outOK := archStatesShellContent(archStatesSegmentSource(seg), command)
-				if !outOK && archStatesShellWordBase(words[0]) == "cat" && stdinOK {
+				if !outOK && commandName == "cat" && stdinOK {
 					out, outOK = stdinText, true
 				}
 				if target >= 0 && outOK {
@@ -3186,6 +3325,11 @@ func archStatesSegmentSource(seg []archStatesShellToken) []archStatesShellToken 
 		if seg[i].op && (seg[i].text == ">" || seg[i].text == ">>") {
 			if i+1 < len(seg) && !seg[i+1].op {
 				i++
+			} else if i+1 < len(seg) && seg[i+1].op && seg[i+1].text == "&" {
+				i++
+				if i+1 < len(seg) && !seg[i+1].op {
+					i++
+				}
 			}
 			continue
 		}
@@ -3211,6 +3355,10 @@ func archStatesCommandWords(seg []archStatesShellToken) []string {
 			}
 			continue
 		}
+		if i == 0 && archStatesAllDigits(tok.text) && len(seg) > 1 && seg[1].op &&
+			(seg[1].text == ">" || seg[1].text == ">>" || seg[1].text == "<" || seg[1].text == "<<" || seg[1].text == "<<-" || seg[1].text == "<<<") {
+			continue
+		}
 		words = append(words, tok.text)
 	}
 	return words
@@ -3225,6 +3373,11 @@ func archStatesSedInPlace(command string) bool {
 	}
 	for _, tok := range tokens {
 		if tok.op && (tok.text == "|" || tok.text == "||" || tok.text == "&&" || tok.text == ";" || tok.text == "\n" || tok.text == "&") {
+			if tok.text == "&" && len(segment) > 0 && segment[len(segment)-1].op &&
+				(segment[len(segment)-1].text == ">" || segment[len(segment)-1].text == ">>" || segment[len(segment)-1].text == "<") {
+				segment = append(segment, tok)
+				continue
+			}
 			if check(segment) {
 				return true
 			}
@@ -3237,16 +3390,113 @@ func archStatesSedInPlace(command string) bool {
 }
 
 func archStatesSedCommandArgs(words []string) ([]string, bool) {
-	for i, word := range words {
-		if archStatesEnvAssignment(word) || word == "sudo" || word == "command" || word == "exec" || word == "env" || word == "time" {
-			continue
-		}
-		if archStatesShellWordBase(word) == "sed" {
-			return words[i+1:], true
-		}
+	name, args, ok := archStatesCommandInvocation(words)
+	if !ok || name != "sed" {
 		return nil, false
 	}
-	return nil, false
+	return args, true
+}
+
+func archStatesCommandInvocation(words []string) (string, []string, bool) {
+	for i := 0; i < len(words); {
+		word := words[i]
+		if word == "--" || archStatesEnvAssignment(word) {
+			i++
+			continue
+		}
+		name := archStatesShellWordBase(word)
+		if !archStatesWrapperCommand(name) {
+			return name, words[i+1:], true
+		}
+		i = archStatesSkipWrapperArgs(name, words, i+1)
+	}
+	return "", nil, false
+}
+
+func archStatesWrapperCommand(name string) bool {
+	switch name {
+	case "sudo", "env", "command", "exec", "time":
+		return true
+	}
+	return false
+}
+
+func archStatesSkipWrapperArgs(name string, words []string, i int) int {
+	for i < len(words) {
+		word := words[i]
+		if word == "--" {
+			return i + 1
+		}
+		if archStatesEnvAssignment(word) {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(word, "-") || word == "-" {
+			return i
+		}
+		if strings.HasPrefix(word, "--") {
+			if !strings.Contains(word, "=") && archStatesWrapperLongOptionTakesArg(name, word) {
+				i++
+			}
+			i++
+			continue
+		}
+		consumedNext := false
+		for j := 1; j < len(word); j++ {
+			if !archStatesWrapperShortOptionTakesArg(name, word[j]) {
+				continue
+			}
+			if j == len(word)-1 {
+				consumedNext = true
+			}
+			break
+		}
+		i++
+		if consumedNext && i < len(words) {
+			i++
+		}
+	}
+	return i
+}
+
+func archStatesWrapperShortOptionTakesArg(name string, opt byte) bool {
+	switch name {
+	case "sudo":
+		switch opt {
+		case 'u', 'g', 'p', 'C', 'r', 't', 'T', 'U', 'D', 'R', 'h', 'c':
+			return true
+		}
+	case "env":
+		switch opt {
+		case 'u', 'C', 'S':
+			return true
+		}
+	case "exec":
+		return opt == 'a'
+	case "time":
+		return opt == 'f' || opt == 'o'
+	}
+	return false
+}
+
+func archStatesWrapperLongOptionTakesArg(name, word string) bool {
+	switch name {
+	case "sudo":
+		switch word {
+		case "--user", "--group", "--prompt", "--close-from", "--host", "--role", "--type", "--other-user", "--chdir", "--chroot", "--command-timeout":
+			return true
+		}
+	case "env":
+		switch word {
+		case "--unset", "--chdir", "--block-signal", "--default-signal", "--ignore-signal":
+			return true
+		}
+	case "exec":
+		return word == "--argv0"
+	case "time":
+		return word == "--format" || word == "--output"
+	}
+	return false
 }
 
 func archStatesEnvAssignment(word string) bool {
@@ -3327,66 +3577,101 @@ func archStatesTeeArgs(args []string) (files []string, appendMode bool) {
 
 func archStatesSedPlanContent(args []string, rel, current string) (string, bool) {
 	inPlace := false
-	scriptSet := false
-	var scripts, files []string
+	extended := false
+	externalScript := false
+	var inlineScripts, operands []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case arg == "--":
-			for _, rest := range args[i+1:] {
-				if !scriptSet && len(scripts) == 0 {
-					scripts = append(scripts, rest)
-					scriptSet = true
-				} else {
-					files = append(files, rest)
-				}
-			}
+			operands = append(operands, args[i+1:]...)
 			i = len(args)
 		case arg == "--in-place" || strings.HasPrefix(arg, "--in-place="):
 			inPlace = true
+		case arg == "--regexp-extended":
+			extended = true
+		case arg == "--quiet" || arg == "--silent":
 		case strings.HasPrefix(arg, "--expression="):
-			scripts = append(scripts, strings.TrimPrefix(arg, "--expression="))
-			scriptSet = true
-		case arg == "--expression" || arg == "-e":
+			inlineScripts = append(inlineScripts, strings.TrimPrefix(arg, "--expression="))
+		case arg == "--expression":
 			if i+1 >= len(args) {
 				return "", false
 			}
 			i++
-			scripts = append(scripts, args[i])
-			scriptSet = true
-		case strings.HasPrefix(arg, "-e") && len(arg) > 2 && !strings.HasPrefix(arg, "--"):
-			scripts = append(scripts, arg[2:])
-			scriptSet = true
-		case arg == "-i":
-			inPlace = true
-			if i+1 < len(args) && args[i+1] == "" {
-				i++
+			inlineScripts = append(inlineScripts, args[i])
+		case strings.HasPrefix(arg, "--file="):
+			externalScript = true
+		case arg == "--file":
+			if i+1 >= len(args) {
+				return "", false
 			}
-		case strings.HasPrefix(arg, "-i") && len(arg) > 2 && !strings.HasPrefix(arg, "--"):
-			inPlace = true
-		case arg == "--regexp-extended" || arg == "--quiet" || arg == "--silent" || arg == "-E" || arg == "-r" || arg == "-n":
-		case strings.HasPrefix(arg, "-") && len(arg) > 1 && !strings.HasPrefix(arg, "--"):
-			for _, ch := range arg[1:] {
-				switch ch {
+			i++
+			externalScript = true
+		case strings.HasPrefix(arg, "--line-length="):
+		case arg == "--line-length":
+			if i+1 >= len(args) {
+				return "", false
+			}
+			i++
+		case strings.HasPrefix(arg, "--"):
+			return "", false
+		case arg == "-":
+			return "", false
+		case strings.HasPrefix(arg, "-"):
+			for j := 1; j < len(arg); j++ {
+				switch arg[j] {
 				case 'i':
 					inPlace = true
-				case 'n', 'E', 'r':
+					if j < len(arg)-1 {
+						j = len(arg)
+					} else if i+1 < len(args) && args[i+1] == "" {
+						i++
+					}
+				case 'n':
+				case 'E', 'r':
+					extended = true
+				case 'e', 'f', 'l':
+					var value string
+					if j < len(arg)-1 {
+						value = arg[j+1:]
+					} else {
+						if i+1 >= len(args) {
+							return "", false
+						}
+						i++
+						value = args[i]
+					}
+					switch arg[j] {
+					case 'e':
+						inlineScripts = append(inlineScripts, value)
+					case 'f':
+						externalScript = true
+					}
+					j = len(arg)
 				default:
 					return "", false
 				}
 			}
-		case strings.HasPrefix(arg, "-"):
-			return "", false
 		default:
-			if !scriptSet && len(scripts) == 0 {
-				scripts = append(scripts, arg)
-				scriptSet = true
-			} else {
-				files = append(files, arg)
-			}
+			operands = append(operands, arg)
 		}
 	}
-	if !inPlace || len(scripts) == 0 {
+	scripts := append([]string(nil), inlineScripts...)
+	files := operands
+	if len(inlineScripts) == 0 {
+		if externalScript {
+			if len(operands) >= 2 {
+				if _, ok := archStatesApplySed(current, operands[0], extended); ok {
+					scripts = append(scripts, operands[0])
+					files = operands[1:]
+				}
+			}
+		} else if len(operands) > 0 {
+			scripts = append(scripts, operands[0])
+			files = operands[1:]
+		}
+	}
+	if !inPlace {
 		return "", false
 	}
 	target := false
@@ -3399,9 +3684,15 @@ func archStatesSedPlanContent(args []string, rel, current string) (string, bool)
 	if !target {
 		return "", false
 	}
+	if len(scripts) == 0 {
+		if externalScript {
+			return current, true
+		}
+		return "", false
+	}
 	result := current
 	for _, script := range scripts {
-		next, ok := archStatesApplySed(result, script)
+		next, ok := archStatesApplySed(result, script, extended)
 		if !ok {
 			return "", false
 		}
@@ -3410,7 +3701,7 @@ func archStatesSedPlanContent(args []string, rel, current string) (string, bool)
 	return result, true
 }
 
-func archStatesApplySed(text, script string) (string, bool) {
+func archStatesApplySed(text, script string, extended bool) (string, bool) {
 	result := text
 	i := 0
 	for i < len(script) {
@@ -3457,7 +3748,7 @@ func archStatesApplySed(text, script string) (string, bool) {
 			}
 			i++
 		}
-		next, ok := archStatesSedReplace(result, pattern, replacement, global, caseInsensitive, multiline)
+		next, ok := archStatesSedReplace(result, pattern, replacement, global, caseInsensitive, multiline, extended)
 		if !ok {
 			return "", false
 		}
@@ -3501,10 +3792,14 @@ func archStatesReadSedPart(script string, start int, delim byte, isPattern bool)
 	return "", i, false
 }
 
-func archStatesSedReplace(text, pattern, replacement string, global, caseInsensitive, multiline bool) (string, bool) {
-	translated, ok := archStatesSedBREToRE2(pattern)
-	if !ok {
-		return "", false
+func archStatesSedReplace(text, pattern, replacement string, global, caseInsensitive, multiline, extended bool) (string, bool) {
+	translated := pattern
+	if !extended {
+		var ok bool
+		translated, ok = archStatesSedBREToRE2(pattern)
+		if !ok {
+			return "", false
+		}
 	}
 	prefix := ""
 	if caseInsensitive {
@@ -3622,9 +3917,9 @@ func archStatesExpandSedReplacement(replacement, src string, match []int) string
 }
 
 func archStatesSegmentHeredoc(seg []archStatesShellToken, command string) (string, bool) {
-	for i := 0; i+1 < len(seg); i++ {
+	for i := len(seg) - 2; i >= 0; i-- {
 		if seg[i].op && (seg[i].text == "<<" || seg[i].text == "<<-") && !seg[i+1].op {
-			if body, ok := archStatesHeredocBody(command, seg[i+1].text); ok {
+			if body, ok := archStatesHeredocBody(command, seg[i+1].text, seg[i].text == "<<-"); ok {
 				return body, true
 			}
 		}
@@ -3755,23 +4050,32 @@ func archStatesUnescapePrintf(text string) string {
 	return b.String()
 }
 
-func archStatesHeredocBody(command, marker string) (string, bool) {
-	re := regexp.MustCompile(`<<-?\s*['"]?` + regexp.QuoteMeta(marker) + `['"]?(?:\s|$)`)
+func archStatesHeredocBody(command, marker string, stripTabs bool) (string, bool) {
 	lines := strings.Split(command, "\n")
 	for i, line := range lines {
-		if !re.MatchString(line) {
+		specs := archStatesHeredocSpecs(line)
+		if len(specs) == 0 {
 			continue
 		}
-		var body []string
-		for j := i + 1; j < len(lines); j++ {
-			if strings.TrimSpace(lines[j]) == marker {
-				out := strings.Join(body, "\n")
-				if len(body) > 0 {
-					out += "\n"
-				}
-				return out, true
+		target := -1
+		for k, spec := range specs {
+			if spec.marker == marker && spec.stripTabs == stripTabs {
+				target = k
 			}
-			body = append(body, lines[j])
+		}
+		if target < 0 {
+			continue
+		}
+		j := i + 1
+		for k, spec := range specs {
+			body, next, ok := archStatesReadHeredocBody(lines, j, spec)
+			if !ok {
+				return "", false
+			}
+			if k == target {
+				return body, true
+			}
+			j = next
 		}
 		return "", false
 	}
