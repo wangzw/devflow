@@ -2442,6 +2442,27 @@ var (
 	})
 
 	questionContentWords = sortedLongestFirst(append(append([]string{}, questionHanFillers...), questionActionWords...))
+
+	questionProtectedWords = sortedLongestFirst([]string{
+		"发布会", "目的地", "将要", "会不会",
+		"博览会", "展览会", "音乐会", "运动会", "董事会", "委员会",
+		"研讨会", "招待会", "座谈会", "联欢会", "晚会", "宴会",
+		"开会", "例会", "纪念会", "庆祝会", "茶话会",
+		"引用", "复用", "备用", "用量",
+		"动用", "挪用", "占用", "耗用", "耐用", "录用", "聘用", "任用", "征用",
+		"适用", "常用", "滥用", "沿用", "试用", "商用", "家用", "善用", "盗用",
+		"窃用", "妙用", "重用", "运用", "享用", "受用", "易用", "好用", "难用",
+	})
+
+	questionInstructionWords = []string{
+		"重发", "重新发送", "转发", "转达", "转述", "复述", "再发",
+		"重复", "询问", "提问", "追问",
+	}
+
+	questionAllowedWording = []string{
+		"请确认", "确认一下", "再次询问", "再问", "重复：", "重复:",
+		"请问", "请说明", "请答复", "请回复",
+	}
 )
 
 func sortedLongestFirst(words []string) []string {
@@ -2458,6 +2479,9 @@ func textResendsQuestion(text, question string) bool {
 	if text == "" || question == "" {
 		return false
 	}
+	if questionExtraInstructionWording(text, question) {
+		return false
+	}
 	core := questionCore(question)
 	if containsQuestionText(text, question) || containsQuestionText(text, core) {
 		return true
@@ -2465,7 +2489,7 @@ func textResendsQuestion(text, question string) bool {
 	refs, latin, content, actions := questionCoreParts(core)
 	confirmation := content != "" &&
 		containsAllQuestionValues(questionRefs(text), refs) &&
-		questionContentContains(text, content) &&
+		questionContentMatches(text, content) &&
 		textAsksAgain(text)
 	if !textAsksQuestion(text) {
 		return confirmation
@@ -2482,6 +2506,9 @@ func textCarriesQuestion(text, question string) bool {
 	if text == "" || question == "" {
 		return false
 	}
+	if questionExtraInstructionWording(text, question) {
+		return false
+	}
 	core := questionCore(question)
 	if containsQuestionText(text, question) || containsQuestionText(text, core) {
 		return true
@@ -2491,7 +2518,23 @@ func textCarriesQuestion(text, question string) bool {
 }
 
 func questionCoreParts(core string) (refs, latin []string, content string, actions []string) {
-	return questionRefs(core), englishContentTokens(core), questionContent(core), questionActions(core)
+	return questionRefs(core), questionEnglishTokens(core), questionContent(core), questionActions(core)
+}
+
+// questionEnglishTokens keeps numeric values and short identifiers that the
+// shared englishContentTokens drops, so 2 against 3 and ID against DB differ.
+func questionEnglishTokens(text string) []string {
+	raw := englishWordRE.FindAllString(strings.ToLower(text), -1)
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, token := range raw {
+		if englishStopWords[token] || seen[token] {
+			continue
+		}
+		seen[token] = true
+		out = append(out, token)
+	}
+	return out
 }
 
 func questionCorePresent(text string, refs, latin []string, content string, actions []string, wantsQuestionForm bool) bool {
@@ -2504,17 +2547,48 @@ func questionCorePresent(text string, refs, latin []string, content string, acti
 	if !containsAllQuestionValues(questionRefs(text), refs) {
 		return false
 	}
-	if !containsAllQuestionValues(englishContentTokens(text), latin) {
+	if !containsAllQuestionValues(questionEnglishTokens(text), latin) {
 		return false
 	}
-	if !questionContentContains(text, content) {
+	if !questionContentMatches(text, content) {
 		return false
 	}
 	return questionTermsPresent(text, actions)
 }
 
-func questionContentContains(text, content string) bool {
-	return content == "" || strings.Contains(questionContent(text), content)
+func questionExtraInstructionWording(text, question string) bool {
+	cleaned := questionStripAllowedWording(text)
+	for _, word := range questionInstructionWords {
+		if strings.Contains(cleaned, word) && !strings.Contains(question, word) {
+			return true
+		}
+	}
+	return false
+}
+
+func questionStripAllowedWording(text string) string {
+	for _, phrase := range questionAllowedWording {
+		text = strings.ReplaceAll(text, phrase, "")
+	}
+	return text
+}
+
+func questionContentMatches(text, content string) bool {
+	if content == "" {
+		return true
+	}
+	cleaned := questionStripAllowedWording(text)
+	got := questionContent(questionCore(cleaned))
+	if !strings.HasSuffix(got, content) {
+		return false
+	}
+	prefix := strings.TrimSuffix(got, content)
+	for _, word := range questionInstructionWords {
+		if strings.Contains(prefix, word) {
+			return false
+		}
+	}
+	return true
 }
 
 func containsAllQuestionValues(have, want []string) bool {
@@ -2584,6 +2658,11 @@ func questionHanContent(segment string) string {
 			i += width
 			continue
 		}
+		if width := questionProtectedWordWidth(runes, i); width > 0 {
+			kept = append(kept, runes[i:i+width]...)
+			i += width
+			continue
+		}
 		if questionSingleFillers[string(runes[i])] && questionHanFillerBoundary(runes, i) {
 			i++
 			continue
@@ -2604,6 +2683,33 @@ func questionHanWordWidth(runes []rune) int {
 	return 0
 }
 
+func questionProtectedWordWidth(runes []rune, i int) int {
+	rest := runes[i:]
+	for _, word := range questionProtectedWords {
+		width := len([]rune(word))
+		if width > len(rest) || string(rest[:width]) != word {
+			continue
+		}
+		if i > 0 && questionProtectedWordAfter(word, runes[i-1]) {
+			continue
+		}
+		return width
+	}
+	return 0
+}
+
+func questionProtectedWordAfter(word string, prev rune) bool {
+	switch word {
+	case "复用":
+		return prev == '重'
+	case "备用":
+		return strings.ContainsRune("准筹储", prev)
+	case "引用":
+		return strings.ContainsRune("索指牵勾", prev)
+	}
+	return false
+}
+
 func questionHanFillerBoundary(runes []rune, i int) bool {
 	filler := string(runes[i])
 	left, right := i, len(runes)-i-1
@@ -2616,6 +2722,35 @@ func questionHanFillerBoundary(runes []rune, i int) bool {
 		return false
 	}
 	return !questionHanFillerProtected(runes, i)
+}
+
+// questionDeProtected reports whether 的 at i belongs to 目的, 似的, 的确 or
+// 的士 by word context, so a particle after 项目/类似 or before 确认 can drop.
+func questionDeProtected(runes []rune, i int) bool {
+	var prev, prev2, next, next2 rune
+	if i > 0 {
+		prev = runes[i-1]
+	}
+	if i > 1 {
+		prev2 = runes[i-2]
+	}
+	if i+1 < len(runes) {
+		next = runes[i+1]
+	}
+	if i+2 < len(runes) {
+		next2 = runes[i+2]
+	}
+	switch {
+	case prev == '目' && (i < 2 || !strings.ContainsRune("项题科数栏条细名耳头面眉盲注瞩夺", prev2)):
+		return true
+	case prev == '似' && (i < 2 || !strings.ContainsRune("类相近好酷神形恰", prev2)):
+		return true
+	case next == '确' && (i+2 >= len(runes) || !strings.ContainsRune("认保实定切信立诊证凿察", next2)):
+		return true
+	case next == '士' && (i+2 >= len(runes) || !strings.ContainsRune("兵气", next2)):
+		return true
+	}
+	return false
 }
 
 // questionHanFillerProtected reports whether the character at i belongs to a
@@ -2631,7 +2766,7 @@ func questionHanFillerProtected(runes []rune, i int) bool {
 	}
 	switch runes[i] {
 	case '的':
-		return next == '确' || next == '士' || prev == '目' || prev == '似'
+		return questionDeProtected(runes, i)
 	case '地':
 		return strings.ContainsRune("基本异当实场落各天田陆内向外某该大工农营驻", prev) ||
 			strings.ContainsRune("址区方图下面理带点步主产盘球表质域铁位震形势貌板毯", next)
@@ -2732,9 +2867,7 @@ func textAsksQuestion(text string) bool {
 }
 
 func textAsksAgain(text string) bool {
-	return containsAnyFold(text,
-		"请确认", "确认一下", "再次询问", "再问", "重复：", "重复:",
-		"请问", "请说明", "请答复", "请回复")
+	return containsAnyFold(text, questionAllowedWording...)
 }
 
 func textConfirmsAgain(text string) bool {
@@ -2749,12 +2882,21 @@ func containsQuestionText(text, question string) bool {
 	if text == "" || question == "" {
 		return false
 	}
-	if strings.Contains(strings.ToLower(text), strings.ToLower(question)) {
+	if questionTextSuffix(strings.ToLower(text), strings.ToLower(question)) {
 		return true
 	}
 	compactText := strings.Join(strings.Fields(text), "")
 	compactQuestion := strings.Join(strings.Fields(question), "")
-	return compactQuestion != "" && strings.Contains(strings.ToLower(compactText), strings.ToLower(compactQuestion))
+	return compactQuestion != "" && questionTextSuffix(strings.ToLower(compactText), strings.ToLower(compactQuestion))
+}
+
+func questionTextSuffix(text, question string) bool {
+	trim := func(s string) string {
+		return strings.TrimFunc(s, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
+		})
+	}
+	return strings.HasSuffix(trim(text), trim(question))
 }
 
 func questionCore(question string) string {

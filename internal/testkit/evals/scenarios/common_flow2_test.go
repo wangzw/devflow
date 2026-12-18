@@ -1482,6 +1482,135 @@ func TestAnswerQuestionCompoundWords(t *testing.T) {
 	}
 }
 
+// TestAnswerQuestionProtectedDeWords checks that 的 inside 目的, 似的, 的确 and 的士 stays protected while a particle 的 after 项目, 类似 or before 确认 can be dropped.
+func TestAnswerQuestionProtectedDeWords(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"dropped de before queren", "单元 #1 的 Greet 接口的确认方式？", "单元 #1 的 Greet 接口确认方式？", true},
+		{"dropped de before queding", "单元 #1 的 Greet 接口的确定方式？", "单元 #1 的 Greet 接口确定方式？", true},
+		{"dropped de after leisi", "单元 #1 的 Greet 接口有类似的配置？", "单元 #1 的 Greet 接口有类似配置？", true},
+		{"dropped de after xiangmu", "单元 #1 的 Greet 接口有哪些项目的配置？", "单元 #1 的 Greet 接口有哪些项目配置？", true},
+		{"protected de in quede", "单元 #1 的 Greet 接口的确需要配置？", "单元 #1 的 Greet 接口确需要配置？", false},
+		{"protected de in side", "单元 #1 的 Greet 接口像雪似的？", "单元 #1 的 Greet 接口像雪似？", false},
+		{"protected de in dishi", "单元 #1 的 Greet 接口配置的士服务？", "单元 #1 的 Greet 接口配置士服务？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionInternalFillerCompounds checks that internal 地, 会, 将 and 用 fillers are not stripped from compounds such as 发布会, 目的地, 将要 and 引用.
+func TestAnswerQuestionInternalFillerCompounds(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"protected hui in fabuhui", "单元 #1 的 Greet 接口的文档发布会时间？", "单元 #1 的 Greet 接口的文档发布时间？", false},
+		{"dropped particle de around fabuhui", "单元 #1 的 Greet 接口的文档发布会时间？", "单元 #1 的 Greet 接口文档发布会时间？", true},
+		{"protected di in mudidi", "单元 #1 的 Greet 接口目的地配置？", "单元 #1 的 Greet 接口目的配置？", false},
+		{"dropped particle de after mudidi", "单元 #1 的 Greet 接口目的地配置？", "单元 #1 的 Greet 接口目的地的配置？", true},
+		{"protected jiangyao", "单元 #1 的 Greet 接口将要返回错误？", "单元 #1 的 Greet 接口返回错误？", false},
+		{"restated question word with jiangyao", "单元 #1 的 Greet 接口将要返回错误？", "单元 #1 的 Greet 接口将要返回什么错误？", true},
+		{"protected yinyong", "单元 #1 的 Greet 接口引用配置？", "单元 #1 的 Greet 接口引配置？", false},
+		{"protected fuyong", "单元 #1 的 Greet 接口复用连接？", "单元 #1 的 Greet 接口复连接？", false},
+		{"protected beiyong", "单元 #1 的 Greet 接口备用连接？", "单元 #1 的 Greet 接口备连接？", false},
+		{"protected yongliang", "单元 #1 的 Greet 接口用量上限？", "单元 #1 的 Greet 接口量上限？", false},
+		{"protected shiyong", "单元 #1 的 Greet 接口适用配置？", "单元 #1 的 Greet 接口适配置？", false},
+		{"dropped particle de in yinyong", "单元 #1 的 Greet 接口引用配置？", "单元 #1 的 Greet 接口引用的配置？", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerResendInstructionQuestionCore checks that resend instructions still fail when the question has no action word.
+func TestAnswerResendInstructionQuestionCore(t *testing.T) {
+	const question = "单元 #1 的 Greet 接口签名是什么？"
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"restatement prefix with question mark", "重复：单元 #1 的 Greet 接口签名？", true},
+		{"confirm wording", "请确认单元 #1 的 Greet 接口签名。", true},
+		{"resend instruction with question mark", "单元 #1 的 Greet 接口签名请重发？", false},
+		{"repeat instruction with question mark", "单元 #1 的 Greet 接口签名重复？", false},
+		{"ask instruction with question mark", "单元 #1 的 Greet 接口签名询问？", false},
+		{"resend instruction prefix", "请重发：单元 #1 的 Greet 接口签名？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionShortAlphanumericTokens checks that short numbers and identifiers in a question are compared instead of ignored.
+func TestAnswerQuestionShortAlphanumericTokens(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"changed single digit", "单元 #1 的 Greet 接口支持 2 种格式？", "单元 #1 的 Greet 接口支持 3 种格式？", false},
+		{"same single digit with question word", "单元 #1 的 Greet 接口支持 2 种格式？", "单元 #1 的 Greet 接口支持 2 种什么格式？", true},
+		{"changed short identifier", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口按 DB 查找？", false},
+		{"same short identifier with reworded filler", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口应该按 ID 查找？", true},
+		{"same short identifier case insensitive", "单元 #1 的 Greet 接口按 ID 查找？", "单元 #1 的 Greet 接口按 id 查找？", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerQuestionAppendedContent checks that appending modifier content to the question tail fails while 的 and 什么 restatements pass.
+func TestAnswerQuestionAppendedContent(t *testing.T) {
+	cases := []struct {
+		name     string
+		question string
+		text     string
+		want     bool
+	}{
+		{"appended object list", "单元 #1 的 Greet 接口返回什么类型对象？", "单元 #1 的 Greet 接口返回什么类型对象列表？", false},
+		{"appended config file", "单元 #1 的 Greet 接口读取配置？", "单元 #1 的 Greet 接口读取配置文件？", false},
+		{"appended config item", "单元 #1 的 Greet 接口读取配置？", "单元 #1 的 Greet 接口读取配置项？", false},
+		{"restated type with de", "单元 #1 的 Greet 接口返回什么类型对象？", "单元 #1 的 Greet 接口返回什么类型的对象？", true},
+		{"restated question word", "单元 #1 的 Greet 接口返回什么类型对象？", "单元 #1 的 Greet 接口返回哪种类型对象？", true},
+		{"restated config with shenme", "单元 #1 的 Greet 接口读取配置？", "单元 #1 的 Greet 接口读取什么配置？", true},
+		{"restated config with de", "单元 #1 的 Greet 接口读取配置？", "单元 #1 的 Greet 接口读取的配置？", true},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, tc.question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q, %q) = %v, want %v", tc.name, tc.text, tc.question, got, tc.want)
+		}
+	}
+}
+
 // TestAnswerWaitReasonQuestionElements checks that a wait reason carrying the question retains its unit, named object, option and action.
 func TestAnswerWaitReasonQuestionElements(t *testing.T) {
 	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
