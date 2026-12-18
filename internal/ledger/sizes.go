@@ -46,6 +46,10 @@ func (s *service) SizeOf(tx *gorm.DB, id EventID) Size {
 	return size
 }
 
+// sizeQueryChunkSize bounds each SizeOfMany query because SQLite's
+// bound-variable preparation cost grows faster than linearly.
+const sizeQueryChunkSize = 250
+
 // SizeOfMany returns the recorded change sizes of submitted or landed events
 // keyed by event ID. Missing rows, other event kinds, and rows with an empty
 // State have no entry.
@@ -63,8 +67,8 @@ func (s *service) SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size {
 		seen[id] = true
 		unique = append(unique, id)
 	}
-	for start := 0; start < len(unique); start += eventExtrasChunkSize {
-		end := min(start+eventExtrasChunkSize, len(unique))
+	for start := 0; start < len(unique); start += sizeQueryChunkSize {
+		end := min(start+sizeQueryChunkSize, len(unique))
 		values := make([]int64, end-start)
 		for i, id := range unique[start:end] {
 			values[i] = int64(id)
@@ -135,20 +139,20 @@ func (s *service) SizeFingerprint(tx *gorm.DB, project external.ProjectID) strin
 	h := sha256.New()
 	for _, row := range rows {
 		derived := row.BaseDerived != nil && *row.BaseDerived
-		fmt.Fprintf(h, "%d\x00%q\x00%t\x00%d", row.EventID, row.Base, derived, sizeInt(row.Commits))
+		_, _ = fmt.Fprintf(h, "%d\x00%q\x00%t\x00%d", row.EventID, row.Base, derived, sizeInt(row.Commits))
 		for _, value := range []*int{
 			row.CodeFiles, row.CodeAdded, row.CodeDeleted,
 			row.TestFiles, row.TestAdded, row.TestDeleted,
 			row.DocsFiles, row.DocsAdded, row.DocsDeleted,
 			row.GeneratedFiles, row.GeneratedAdded, row.GeneratedDeleted,
 		} {
-			fmt.Fprintf(h, "\x00%d", sizeInt(value))
+			_, _ = fmt.Fprintf(h, "\x00%d", sizeInt(value))
 		}
 		var foreign int64
 		if row.ForeignItem != nil {
 			foreign = int64(*row.ForeignItem)
 		}
-		fmt.Fprintf(h, "\x00%d\n", foreign)
+		_, _ = fmt.Fprintf(h, "\x00%d\n", foreign)
 	}
 	return fmt.Sprintf("sizes:%x", h.Sum(nil))
 }

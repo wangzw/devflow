@@ -962,7 +962,8 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	}
 	qualities := make(map[external.ProjectID]reconcile.Quality, len(d.scope))
 	for _, p := range d.scope {
-		quality, err := d.r.reconcile.ContentQuality(d.tx, p.ID, d.statsStart)
+		var quality reconcile.Quality
+		quality, err = d.r.reconcile.ContentQuality(d.tx, p.ID, d.statsStart)
 		if err != nil {
 			return nil, err
 		}
@@ -971,11 +972,13 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	entries := make(wireSlice[projectStats], 0, len(d.scope))
 	validUntil := d.nextDay
 	for _, p := range d.scope {
-		metrics, err := d.r.ledger.Metrics(d.tx, ledger.Filter{Project: p.ID, Since: d.statsStart})
+		var metrics []ledger.Metric
+		metrics, err = d.r.ledger.Metrics(d.tx, ledger.Filter{Project: p.ID, Since: d.statsStart})
 		if err != nil {
 			return nil, err
 		}
-		returned, err := d.r.ledger.EventsSince(d.tx, p.ID, []ledger.Event{ledger.EventReturned}, d.statsStart)
+		var returned []ledger.EventRecord
+		returned, err = d.r.ledger.EventsSince(d.tx, p.ID, []ledger.Event{ledger.EventReturned}, d.statsStart)
 		if err != nil {
 			return nil, err
 		}

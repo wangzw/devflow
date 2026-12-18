@@ -391,8 +391,15 @@ func TestSizeOfManyKindQueryFailureLogsError(t *testing.T) {
 	}
 }
 
+// TestSizeOfManyCrossesChunkBoundary checks SizeOfMany handles more than
+// eventExtrasChunkSize IDs and returns rows on both sides of that boundary and
+// the sizeQueryChunkSize batch boundary at the same offset.
 func TestSizeOfManyCrossesChunkBoundary(t *testing.T) {
 	t.Parallel()
+	if eventExtrasChunkSize%sizeQueryChunkSize != 0 {
+		t.Fatalf("eventExtrasChunkSize %d is not a multiple of sizeQueryChunkSize %d",
+			eventExtrasChunkSize, sizeQueryChunkSize)
+	}
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
 	item := itemRow{ProjectID: project, Kind: KindUnit, Title: "many events"}

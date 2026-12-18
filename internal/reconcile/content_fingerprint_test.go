@@ -220,12 +220,12 @@ func TestContentQualityFingerprintEmptyInputs(t *testing.T) {
 		fingerprintGet(t, f, []external.ProjectID{1}, since))
 
 	t.Run("baseline absent", func(t *testing.T) {
-		f := newFingerprintFixture(t, now)
-		f.setRules(&rules.Rules{Content: []rules.Content{{Event: ledger.EventSubmitted, Require: []string{"reason"}}}})
-		fingerprintInsertEvent(t, f.db, 1, now.Add(-30*time.Minute), false)
-		absent := fingerprintGet(t, f, []external.ProjectID{1}, since)
-		fingerprintSetBaseline(t, f.db, 0)
-		fingerprintAssertChanged(t, "baseline added", absent, fingerprintGet(t, f, []external.ProjectID{1}, since))
+		sub := newFingerprintFixture(t, now)
+		sub.setRules(&rules.Rules{Content: []rules.Content{{Event: ledger.EventSubmitted, Require: []string{"reason"}}}})
+		fingerprintInsertEvent(t, sub.db, 1, now.Add(-30*time.Minute), false)
+		absent := fingerprintGet(t, sub, []external.ProjectID{1}, since)
+		fingerprintSetBaseline(t, sub.db, 0)
+		fingerprintAssertChanged(t, "baseline added", absent, fingerprintGet(t, sub, []external.ProjectID{1}, since))
 	})
 
 	t.Run("last sequence failure", func(t *testing.T) {
