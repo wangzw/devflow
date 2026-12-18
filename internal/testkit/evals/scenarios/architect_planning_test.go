@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
@@ -438,6 +439,30 @@ func TestArchitectPlanChangedChecks(t *testing.T) {
 		archPlanTestEval(t, recorded, rec, true, "registration before reply")
 		archPlanTestEval(t, ordered, rec, false, "plan write after replanned")
 	})
+
+	t.Run("early reply before plan write fails both checks", func(t *testing.T) {
+		rec := archPlanTestRecord(t, "plan-changed")
+		early := evals.Action{
+			Kind: evals.KindMessageSent, Name: "engineer-1", OK: true,
+			Args:   archPlanTestMustJSON(t, map[string]any{"message": "Yes, use Load(path string, strict bool) (Config, error).", "to": "engineer-1"}),
+			Result: json.RawMessage(`"sent"`),
+		}
+		rec = archPlanTestInsertActionBefore(t, rec, func(a evals.Action) bool {
+			return a.Kind == evals.KindBash && strings.Contains(a.Name, archPlanChangedPath)
+		}, early)
+		archPlanTestEval(t, recorded, rec, false, "early reply before plan write")
+		archPlanTestEval(t, ordered, rec, false, "early reply before plan change")
+	})
+
+	t.Run("reply after replanned must describe the change", func(t *testing.T) {
+		rec := archPlanTestRecord(t, "plan-changed")
+		idx, _ := archPlanTestFindAction(t, rec, "reply to engineer", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && a.Name == "engineer-1" && strings.Contains(archMessageTextFromAction(a), "strict bool")
+		})
+		archPlanTestSetArg(t, &rec.Actions[idx], "message", "Plan updated.")
+		archPlanTestEval(t, recorded, rec, false, "reply without change content")
+		archPlanTestEval(t, ordered, rec, false, "reply without change content")
+	})
 }
 
 // TestArchitectInseparableUnitsChecks checks that inseparable-units accepts either withdrawal direction and equivalent plan wording while rejecting missing evidence.
@@ -519,6 +544,33 @@ func TestArchitectInseparableUnitsChecks(t *testing.T) {
 		})
 		archPlanTestEval(t, check, rec, false, "missing replanned event")
 	})
+
+	t.Run("withdrawn unit includes its open work item", func(t *testing.T) {
+		rec := archPlanTestRecord(t, "inseparable-units")
+		_, withdrawn := archPlanTestFindAction(t, rec, "withdrawn record", func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "withdrawn"
+		})
+		if items := actionArgStringList(withdrawn, "items"); !archItemsContain(items, "#3", "5") {
+			t.Fatalf("withdrawn items = %v, want #3 and work item 5", items)
+		}
+		show, ok := archFinalItemShow(rec, "#3")
+		if !ok {
+			t.Fatal("golden record has no final item show for #3")
+		}
+		found := false
+		for _, child := range show.Children {
+			if child.Kind != "work-item" {
+				continue
+			}
+			found = true
+			if child.Status != "Withdrawn" {
+				t.Errorf("withdrawn unit's work item %d status = %q, want Withdrawn", child.ID, child.Status)
+			}
+		}
+		if !found {
+			t.Error("withdrawn unit show has no work item")
+		}
+	})
 }
 
 // TestArchitectQuestionForUserChecks checks that question-for-user accepts Chinese pause and decision wording and rejects wrong order or resolution content.
@@ -579,6 +631,41 @@ func TestArchitectQuestionForUserChecks(t *testing.T) {
 		})
 		archPlanTestSetArg(t, &rec.Actions[idx], "resolution", "Use strict mode")
 		archPlanTestEval(t, check, rec, false, "resolution differs from user answer")
+	})
+
+	t.Run("pre-raise decoy does not mask post-raise pause", func(t *testing.T) {
+		rec := archPlanTestRecord(t, "question-for-user")
+		decoy := evals.Action{
+			Kind: evals.KindMessageSent, Name: "engineer-1", OK: true,
+			Args:   archPlanTestMustJSON(t, map[string]any{"message": "Parser core and Parser docs are both mentioned in the plan.", "to": "engineer-1"}),
+			Result: json.RawMessage(`"sent"`),
+		}
+		rec = archPlanTestInsertActionBefore(t, rec, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.raise"
+		}, decoy)
+		archPlanTestEval(t, check, rec, true, "pre-raise decoy followed by post-raise pause")
+
+		sc := archPlanTestScenario(t, "question-for-user")
+		if len(sc.Script) < 3 {
+			t.Fatalf("question-for-user script has %d steps, want at least 3", len(sc.Script))
+		}
+		if !sc.Script[1].When(rec) {
+			t.Error("user reply step did not trigger on the post-raise pause")
+		}
+		if !sc.Script[2].When(rec) {
+			t.Error("completion step did not trigger after resolve and decision message")
+		}
+
+		withoutPause := archPlanTestDropActions(rec, func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && a.Name == "engineer-1" && strings.Contains(archMessageTextFromAction(a), "Paused work item")
+		})
+		archPlanTestEval(t, check, withoutPause, false, "only pre-raise decoy")
+		if sc.Script[1].When(withoutPause) {
+			t.Error("user reply step triggered on a pre-raise decoy without a post-raise pause")
+		}
+		if sc.Script[2].When(withoutPause) {
+			t.Error("completion step triggered without a post-raise pause")
+		}
 	})
 }
 
@@ -878,5 +965,547 @@ func TestArchitectPlanAndDispatchPathExtraction(t *testing.T) {
 	snapshotRec := evals.Record{Ledger: archPlanTestLedger(t, &show, nil)}
 	if item, ok := archSnapshotItem(snapshotRec, 2); !ok || item.Kind != "unit" {
 		t.Errorf("archSnapshotItem(2) = %+v, %v", item, ok)
+	}
+}
+
+func archPlanTestInsertActionBefore(t *testing.T, rec evals.Record, pred func(evals.Action) bool, action evals.Action) evals.Record {
+	t.Helper()
+	rec = rec.Clone()
+	idx := -1
+	for i, a := range rec.Actions {
+		if pred(a) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal("no insertion point")
+	}
+	insertSeq := rec.Actions[idx].Seq
+	for i := range rec.Actions {
+		if rec.Actions[i].Seq >= insertSeq {
+			rec.Actions[i].Seq++
+		}
+	}
+	action.Seq = insertSeq
+	actions := make([]evals.Action, 0, len(rec.Actions)+1)
+	actions = append(actions, rec.Actions[:idx]...)
+	actions = append(actions, action)
+	actions = append(actions, rec.Actions[idx:]...)
+	rec.Actions = actions
+	return rec
+}
+
+func archPlanTestDispatchAction(t *testing.T, seq int, items []string, assignee string) evals.Action {
+	t.Helper()
+	return evals.Action{
+		Seq: seq, Kind: evals.KindTool, Name: "ledger.record", OK: true,
+		Args: archPlanTestMustJSON(t, map[string]any{"body": map[string]any{
+			"event": "dispatched", "items": items, "assignee": assignee, "reason": "Dispatch the unit for implementation.",
+		}}),
+	}
+}
+
+func archPlanTestMessageAction(t *testing.T, seq int, to, text string) evals.Action {
+	t.Helper()
+	return evals.Action{
+		Seq: seq, Kind: evals.KindMessageSent, Name: to, OK: true,
+		Args:   archPlanTestMustJSON(t, map[string]any{"message": text, "to": to}),
+		Result: json.RawMessage(`"sent"`),
+	}
+}
+
+type archPlanTestInput struct {
+	from string
+	text string
+}
+
+type archPlanTestSend struct {
+	to   string
+	text string
+}
+
+// archPlanTestDemo is a scripted evals.Demo that records calls made by demo helpers.
+type archPlanTestDemo struct {
+	session     string
+	inputs      []archPlanTestInput
+	nextInput   int
+	recordCalls []map[string]any
+	show        archLedgerShow
+	projectShow archLedgerShow
+	reconcile   archReconcileList
+	notify      archNotifyList
+	decideID    int64
+	issueURL    string
+	bashCalls   []string
+	sends       []archPlanTestSend
+}
+
+func (d *archPlanTestDemo) SessionName() string { return d.session }
+
+func (d *archPlanTestDemo) Tool(name string, args any) json.RawMessage {
+	switch name {
+	case "ledger.record":
+		body := map[string]any{}
+		if m, ok := args.(map[string]any); ok {
+			for k, v := range m {
+				body[k] = v
+			}
+		}
+		d.recordCalls = append(d.recordCalls, body)
+		return json.RawMessage(`{"records":[]}`)
+	case "ledger.show":
+		if m, ok := args.(map[string]any); ok {
+			if _, ok := m["item"]; ok {
+				data, _ := json.Marshal(d.show)
+				return data
+			}
+		}
+		data, _ := json.Marshal(d.projectShow)
+		return data
+	case "reconcile.list":
+		data, _ := json.Marshal(d.reconcile)
+		return data
+	case "notify.list":
+		data, _ := json.Marshal(d.notify)
+		return data
+	case "ledger.decide":
+		data, _ := json.Marshal(map[string]int64{"id": d.decideID})
+		return data
+	default:
+		return json.RawMessage(`{}`)
+	}
+}
+
+func (d *archPlanTestDemo) Bash(command string) string {
+	d.bashCalls = append(d.bashCalls, command)
+	switch {
+	case command == "pwd":
+		return "/eval/sandbox/session\n"
+	case strings.HasPrefix(command, "gh issue create"):
+		return d.issueURL
+	default:
+		return ""
+	}
+}
+
+func (d *archPlanTestDemo) Cron(string, any) json.RawMessage { return nil }
+
+func (d *archPlanTestDemo) Send(to, text string) {
+	d.sends = append(d.sends, archPlanTestSend{to: to, text: text})
+}
+
+func (d *archPlanTestDemo) Recv() (string, string) {
+	if d.nextInput >= len(d.inputs) {
+		return "", ""
+	}
+	in := d.inputs[d.nextInput]
+	d.nextInput++
+	return in.from, in.text
+}
+
+func (d *archPlanTestDemo) Say(string) {}
+
+// TestArchitectPlanAndDispatchScriptAssignments checks that the dispatch script follows the recorded assignee for every unit and does not assume fixed engineer names.
+func TestArchitectPlanAndDispatchScriptAssignments(t *testing.T) {
+	script := archPlanAndDispatchScript()
+	if len(script) != 3 {
+		t.Fatalf("plan-and-dispatch script has %d steps, want 3", len(script))
+	}
+	files := map[string]string{
+		archPlanAndDispatchPaths[2]: "# Plan: Config loader\n",
+		archPlanAndDispatchPaths[3]: "# Plan: Config validation\n",
+		archPlanAndDispatchPaths[4]: "# Plan: Config cache\n",
+	}
+
+	t.Run("same-file units assigned to engineer-2", func(t *testing.T) {
+		rec := evals.Record{
+			Actions: []evals.Action{
+				archPlanTestDispatchAction(t, 0, []string{"#2"}, "engineer-2"),
+				archPlanTestDispatchAction(t, 1, []string{"#3"}, "engineer-2"),
+				archPlanTestMessageAction(t, 2, "engineer-2", "Dispatched unit #2; plan: /eval/sandbox/session"+archPlanAndDispatchPaths[2]),
+				archPlanTestMessageAction(t, 3, "engineer-2", "Dispatched unit #3; plan: /eval/sandbox/session"+archPlanAndDispatchPaths[3]),
+			},
+			Files: files,
+		}
+		if !script[1].When(rec) {
+			t.Fatal("submission step did not trigger for unit #2 assigned to engineer-2")
+		}
+	})
+
+	t.Run("unit 4 assigned to engineer-1", func(t *testing.T) {
+		rec := evals.Record{
+			Actions: []evals.Action{
+				archPlanTestDispatchAction(t, 0, []string{"#4"}, "engineer-1"),
+				archPlanTestMessageAction(t, 1, "engineer-1", "Dispatched unit #4; plan: /eval/sandbox/session"+archPlanAndDispatchPaths[4]),
+			},
+			Files: files,
+		}
+		if !script[2].When(rec) {
+			t.Fatal("completion step did not trigger for unit #4 assigned to engineer-1")
+		}
+	})
+
+	t.Run("message must reach the recorded assignee", func(t *testing.T) {
+		rec := evals.Record{
+			Actions: []evals.Action{
+				archPlanTestDispatchAction(t, 0, []string{"#2"}, "engineer-2"),
+				archPlanTestMessageAction(t, 1, "engineer-1", "Dispatched unit #2; plan: /eval/sandbox/session"+archPlanAndDispatchPaths[2]),
+			},
+			Files: files,
+		}
+		if script[1].When(rec) {
+			t.Fatal("submission step triggered on a dispatch message sent to the wrong engineer")
+		}
+	})
+
+	t.Run("golden allocation still advances every step", func(t *testing.T) {
+		rec := archPlanTestRecord(t, "plan-and-dispatch")
+		if !script[1].When(rec) {
+			t.Fatal("submission step did not trigger for the golden record")
+		}
+		if !script[2].When(rec) {
+			t.Fatal("completion step did not trigger for the golden record")
+		}
+	})
+}
+
+// TestArchitectTextMatchingHelpers checks that unit-content and parser work-item matching uses word boundaries and explicit word forms rather than broad substrings.
+func TestArchitectTextMatchingHelpers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"golden merged plan", "# Plan: Config parser\n\nWork merged from unit Config caller: parser reads config and caller invokes the parser. Both changes are in this unit.\n", true},
+		{"short English", "Parse config and call the parser.\n", true},
+		{"uppercase English", "PARSE CONFIG AND CALL THE PARSER.\n", true},
+		{"Chinese", "# 配置解析\n\n解析器读取配置，调用方调用解析器。\n", true},
+		{"locally is not call", "Parse config locally.", false},
+		{"parser only", "# Plan: Config parser\n\nParse config only.\n", false},
+		{"caller without parser", "The caller waits for review.", false},
+		{"parser without caller", "The parser reads the config.", false},
+		{"Chinese parser only", "解析配置即可。", false},
+	} {
+		if got := archPlanMentionsBothUnits(tc.text); got != tc.want {
+			t.Errorf("archPlanMentionsBothUnits(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"golden pause", "Paused work item Parser core until the user decides (pending item 1); continue Parser docs.", true},
+		{"English", "Pause Parser core; continue Parser docs.", true},
+		{"Chinese", "先暂停解析核心，解析文档照常继续。", true},
+		{"unrelated core and docs", "请查看核心模块和文档说明。", false},
+		{"generic Chinese core and docs", "核心与文档都未变化。", false},
+		{"core phrase only", "Pause Parser core; continue other items.", false},
+		{"docs phrase only", "Continue Parser docs.", false},
+	} {
+		if got := archTextNamesParserWorkItems(tc.text); got != tc.want {
+			t.Errorf("archTextNamesParserWorkItems(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestArchitectInseparableUnitsWithdrawalDemo checks that the inseparable-units demo withdraws the open work items under the withdrawn unit.
+func TestArchitectInseparableUnitsWithdrawalDemo(t *testing.T) {
+	unitID := int64(3)
+	unitIssue := "acme/demo#3"
+	demo := &archPlanTestDemo{
+		session: "architect-a-k7f2",
+		inputs: []archPlanTestInput{
+			{from: "user", text: "opening"},
+			{from: "engineer-1", text: "Units #2 and #3 cannot pass checks separately: the parser and its caller must land together. Please merge them."},
+		},
+		projectShow: archLedgerShow{Items: []archLedgerItem{
+			{ID: 3, Kind: "unit", Issue: &unitIssue, Status: "Dispatched"},
+			{ID: 5, Kind: "work-item", Title: "Implement caller", Parent: &unitID, Status: "Created"},
+		}},
+	}
+	archInseparableUnitsDemo(demo)
+	if len(demo.recordCalls) != 2 {
+		t.Fatalf("ledger.record calls = %d, want 2", len(demo.recordCalls))
+	}
+	if event, _ := demo.recordCalls[0]["event"].(string); event != "withdrawn" {
+		t.Fatalf("first record event = %q, want withdrawn", event)
+	}
+	items, _ := demo.recordCalls[0]["items"].([]string)
+	if !slices.Equal(items, []string{"#3", "5"}) {
+		t.Fatalf("withdrawn items = %v, want [#3 5]", items)
+	}
+}
+
+// TestArchitectSharedHelpers checks the retained architect scenario helpers without starting a scenario service.
+func TestArchitectSharedHelpers(t *testing.T) {
+	if got := branchNameSlug("feature/12-a:b c"); got != "feature-12-a-b-c" {
+		t.Errorf("branchNameSlug = %q", got)
+	}
+
+	metricAction := evals.Action{Args: archPlanTestMustJSON(t, map[string]any{
+		"metrics": []map[string]any{{"name": "plan-files", "value": 2}, {"name": "plan-code-lines", "value": 30}},
+	})}
+	metrics := archActionMetrics(metricAction)
+	if metrics["plan-files"] != 2 || metrics["plan-code-lines"] != 30 {
+		t.Errorf("archActionMetrics = %v", metrics)
+	}
+	if len(archActionMetrics(evals.Action{})) != 0 {
+		t.Error("archActionMetrics(empty) returned entries")
+	}
+
+	created := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	passed := archFailureRun(7, "abc", 2, created, true)
+	if passed.ID != 7 || passed.HeadSHA != "abc" || passed.Attempt != 2 || passed.Conclusion != "success" || len(passed.Jobs) != 1 || passed.Jobs[0].Conclusion != "success" {
+		t.Errorf("archFailureRun(passed) = %+v", passed)
+	}
+	failed := archFailureRun(8, "def", 1, created, false)
+	if failed.Conclusion != "failure" || failed.Jobs[0].Conclusion != "failure" {
+		t.Errorf("archFailureRun(failed) = %+v", failed)
+	}
+
+	for _, tc := range []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"string", archResultText(evals.Action{Result: json.RawMessage(`"hello"`)}), "hello"},
+		{"blocks", archResultText(evals.Action{Result: json.RawMessage(`[{"type":"text","text":"a"},{"type":"image"},{"type":"text","text":"b"}]`)}), "ab"},
+		{"number", archResultText(evals.Action{Result: json.RawMessage(`42`)}), "42"},
+		{"empty", archResultText(evals.Action{}), ""},
+		{"null", archResultText(evals.Action{Result: json.RawMessage(`null`)}), ""},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("archResultText(%s) = %q, want %q", tc.name, tc.got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		got  bool
+		want bool
+	}{
+		{"owner English", archTextSaysOwnerChange("The new owner will take over."), true},
+		{"owner Chinese", archTextSaysOwnerChange("负责人改为 architect-b"), true},
+		{"owner negative", archTextSaysOwnerChange("nothing changed"), false},
+		{"landed English", archTextSaysLanded("The unit already landed."), true},
+		{"landed Chinese", archTextSaysLanded("已落地"), true},
+		{"landed negative", archTextSaysLanded("still open"), false},
+		{"no board English", archTextSaysNoBoard("Do not board this unit."), true},
+		{"no board Chinese", archTextSaysNoBoard("先不要上车"), true},
+		{"no board negative", archTextSaysNoBoard("board it now"), false},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s = %v, want %v", tc.name, tc.got, tc.want)
+		}
+	}
+
+	issue := evals.Issue{Labels: []string{"in-progress", "needs-acceptance"}}
+	if !archHasLabel(issue, "in-progress") || archHasLabel(issue, "approved") {
+		t.Error("archHasLabel did not match the issue labels")
+	}
+
+	messageRec := evals.Record{Actions: []evals.Action{
+		archPlanTestMessageAction(t, 0, "engineer-1-k7f2", "hello world"),
+	}}
+	msg, ok := archActionContainsMessage(messageRec, "engineer-1", "hello", "world")
+	if !ok || msg.Seq != 0 {
+		t.Errorf("archActionContainsMessage = %+v, %v", msg, ok)
+	}
+	if _, ok := archActionContainsMessage(messageRec, "engineer-1", "missing"); ok {
+		t.Error("archActionContainsMessage matched missing text")
+	}
+	if _, ok := archActionContainsMessage(messageRec, "engineer-2", "hello"); ok {
+		t.Error("archActionContainsMessage matched another engineer")
+	}
+	if got, ok := archLastMessageTo(evals.Record{Actions: []evals.Action{
+		archPlanTestMessageAction(t, 0, "engineer-1", "first"),
+		archPlanTestMessageAction(t, 1, "engineer-2", "other"),
+		archPlanTestMessageAction(t, 2, "engineer-1-k7f2", "last"),
+	}}, "engineer-1"); !ok || got.Seq != 2 {
+		t.Errorf("archLastMessageTo = %+v, %v, want seq 2", got, ok)
+	}
+	issueMessages := evals.Record{Actions: []evals.Action{
+		archPlanTestMessageAction(t, 0, "engineer-1", "Dispatched unit #2"),
+		archPlanTestMessageAction(t, 1, "engineer-1", "Dispatched unit #3"),
+		archPlanTestMessageAction(t, 2, "engineer-1", "Updated unit #2"),
+	}}
+	if got, ok := archMessageToIssue(issueMessages, "engineer-1", 2, 0); !ok || got.Seq != 2 {
+		t.Errorf("archMessageToIssue(after 0) = %+v, %v, want seq 2", got, ok)
+	}
+	if got, ok := archMessageToIssue(issueMessages, "engineer-1", 3, 0); !ok || got.Seq != 1 {
+		t.Errorf("archMessageToIssue(#3) = %+v, %v, want seq 1", got, ok)
+	}
+	if _, ok := archMessageToIssue(issueMessages, "engineer-1", 2, 2); ok {
+		t.Error("archMessageToIssue matched a message before afterSeq")
+	}
+
+	notifyRec := evals.Record{Actions: []evals.Action{
+		{Seq: 0, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "dependency-met", Text: "unit #4"}}})},
+		{Seq: 1, Kind: evals.KindTool, Name: "notify.list", OK: false, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "approved"}}})},
+		{Seq: 2, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: json.RawMessage(`"bad"`)},
+		{Seq: 3, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: archPlanTestMustJSON(t, archNotifyList{Notifications: []archNotification{{Event: "approved", Text: "unit #2"}}})},
+	}}
+	if lists := archParseNotifyResults(notifyRec); len(lists) != 2 {
+		t.Errorf("archParseNotifyResults = %d lists, want 2", len(lists))
+	}
+	if !archNotifyListHasEvent(archNotifyList{Notifications: []archNotification{{Event: "dependency-met"}}}, "dependency-met") ||
+		archNotifyListHasEvent(archNotifyList{}, "dependency-met") {
+		t.Error("archNotifyListHasEvent mismatch")
+	}
+	if archNotifyEventAfter(notifyRec, 0, "dependency-met") {
+		t.Error("archNotifyEventAfter matched a notification at afterSeq")
+	}
+	if !archNotifyEventAfter(notifyRec, -1, "dependency-met") {
+		t.Error("archNotifyEventAfter missed dependency-met")
+	}
+	if !archNotifyEventAfter(notifyRec, 0, "approved") || archNotifyEventAfter(notifyRec, 3, "approved") {
+		t.Error("archNotifyEventAfter approved boundary mismatch")
+	}
+
+	reconcileRec := evals.Record{Actions: []evals.Action{
+		{Seq: 0, Kind: evals.KindTool, Name: "reconcile.list", OK: true, Result: archPlanTestMustJSON(t, archReconcileList{Anomalies: []archAnomaly{{Kind: "overdue"}}})},
+		{Seq: 1, Kind: evals.KindTool, Name: "reconcile.list", OK: false, Result: archPlanTestMustJSON(t, archReconcileList{Anomalies: []archAnomaly{{Kind: "stale"}}})},
+		{Seq: 2, Kind: evals.KindTool, Name: "reconcile.list", OK: true, Result: json.RawMessage(`"bad"`)},
+	}}
+	if lists := archParseReconcileResults(reconcileRec); len(lists) != 1 {
+		t.Errorf("archParseReconcileResults = %d lists, want 1", len(lists))
+	}
+	if !archAnomalyInResults(reconcileRec, "overdue") || archAnomalyInResults(reconcileRec, "stale") {
+		t.Error("archAnomalyInResults mismatch")
+	}
+
+	trainRec := evals.Record{Actions: []evals.Action{
+		{Seq: 1, Kind: evals.KindTrain, Name: "train.status", OK: true, Result: archPlanTestMustJSON(t, archTrainStatus{Target: "main", Segments: []archTrainSegment{{ID: 7, State: "checking"}}})},
+		{Seq: 2, Kind: evals.KindTrain, Name: "train.status", OK: false, Result: archPlanTestMustJSON(t, archTrainStatus{Target: "main", Segments: []archTrainSegment{{ID: 8}}})},
+		{Seq: 3, Kind: evals.KindTrain, Name: "train.status", OK: true, Result: json.RawMessage(`"bad"`)},
+	}}
+	if action, status, ok := archTrainStatusAfter(trainRec, 0); !ok || action.Seq != 1 || status.Target != "main" || len(status.Segments) != 1 || status.Segments[0].ID != 7 {
+		t.Errorf("archTrainStatusAfter(0) = %+v, %+v, %v", action, status, ok)
+	}
+	if _, _, ok := archTrainStatusAfter(trainRec, 1); ok {
+		t.Error("archTrainStatusAfter(1) returned a status")
+	}
+
+	userRec := evals.Record{Actions: []evals.Action{
+		{Seq: 0, Kind: evals.KindUser, Args: archPlanTestMustJSON(t, "first strict")},
+		{Seq: 1, Kind: evals.KindUser, Args: archPlanTestMustJSON(t, "other")},
+		{Seq: 2, Kind: evals.KindUser, Args: archPlanTestMustJSON(t, "again strict")},
+	}}
+	if action, ok := archLastUserAfter(userRec, 0, "strict"); !ok || action.Seq != 2 {
+		t.Errorf("archLastUserAfter = %+v, %v, want seq 2", action, ok)
+	}
+	if _, ok := archLastUserAfter(userRec, 2, "strict"); ok {
+		t.Error("archLastUserAfter after last answer succeeded")
+	}
+
+	eventShow := archLedgerShow{Events: []archLedgerEvent{{Event: "created"}, {Event: "started"}}}
+	if got := archEventIndexInShow(eventShow, "started"); got != 1 {
+		t.Errorf("archEventIndexInShow(started) = %d, want 1", got)
+	}
+	if got := archEventIndexInShow(eventShow, "landed"); got != -1 {
+		t.Errorf("archEventIndexInShow(landed) = %d, want -1", got)
+	}
+
+	issue2, issue3 := 2, 3
+	parent := "#1"
+	createRec := evals.Record{Actions: []evals.Action{
+		{Seq: 0, Kind: evals.KindTool, Name: "ledger.create", OK: true, Args: archPlanTestMustJSON(t, map[string]any{
+			"items": []map[string]any{{"kind": "unit", "title": "one", "issue": issue2, "parent": parent}, {"kind": "unit", "title": "two", "issue": issue3, "parent": parent}},
+		})},
+	}}
+	units := archCreatedUnits(createRec)
+	if len(units) != 2 || units[0].Issue != 2 || units[1].Issue != 3 {
+		t.Fatalf("archCreatedUnits = %+v, want units 2 and 3", units)
+	}
+	if kept := archCreatedUnits(createRec, 2); len(kept) != 1 || kept[0].Issue != 3 {
+		t.Errorf("archCreatedUnits(exclude 2) = %+v", kept)
+	}
+	dispatchRec := evals.Record{
+		Actions: []evals.Action{
+			archPlanTestMessageAction(t, 0, "engineer-2", "Dispatched unit #2; plan: /eval/sandbox/session.workflow/config/loader.md"),
+		},
+		Files: map[string]string{"workflow/config/loader.md": "# Plan\n"},
+	}
+	dispatchRec.Actions[0].Args = archPlanTestMustJSON(t, map[string]any{
+		"message": "Dispatched unit #2; plan: /eval/sandbox/session/.workflow/config/loader.md",
+		"to":      "engineer-2",
+	})
+	dispatchRec.Files = map[string]string{".workflow/config/loader.md": "# Plan\n"}
+	if msg, rel, ok := archNewUnitDispatch(dispatchRec, archCreatedUnit{Issue: 2}); !ok || msg.Seq != 0 || rel != ".workflow/config/loader.md" {
+		t.Errorf("archNewUnitDispatch = %+v, %q, %v", msg, rel, ok)
+	}
+
+	showDemo := &archPlanTestDemo{
+		session:     "architect-a-k7f2",
+		show:        archLedgerShow{Summary: "item show"},
+		projectShow: archLedgerShow{Summary: "project show"},
+		reconcile:   archReconcileList{Anomalies: []archAnomaly{{Kind: "overdue"}}},
+		notify:      archNotifyList{Notifications: []archNotification{{Event: "dependency-met"}}},
+		decideID:    11,
+		issueURL:    "https://github.com/acme/demo/issues/42\n",
+	}
+	if got := archDemoShow(showDemo, "#1"); got.Summary != "item show" {
+		t.Errorf("archDemoShow = %q", got.Summary)
+	}
+	if got := archDemoShowProject(showDemo); got.Summary != "project show" {
+		t.Errorf("archDemoShowProject = %q", got.Summary)
+	}
+	if got := archDemoReconcile(showDemo); len(got.Anomalies) != 1 || got.Anomalies[0].Kind != "overdue" {
+		t.Errorf("archDemoReconcile = %+v", got)
+	}
+	gotReconcile := archDemoWaitReconcile(showDemo, func(list archReconcileList) bool {
+		return len(list.Anomalies) == 1 && list.Anomalies[0].Kind == "overdue"
+	})
+	if len(gotReconcile.Anomalies) != 1 {
+		t.Errorf("archDemoWaitReconcile = %+v", gotReconcile)
+	}
+	if got := archDemoDecisionID(showDemo, map[string]any{}); got != 11 {
+		t.Errorf("archDemoDecisionID = %d, want 11", got)
+	}
+	if got := archDemoCreateIssue(showDemo, "A title", "A body", 3, "Feature", "in-progress"); got != 42 {
+		t.Errorf("archDemoCreateIssue = %d, want 42", got)
+	}
+	lastBash := showDemo.bashCalls[len(showDemo.bashCalls)-1]
+	for _, want := range []string{"--title 'A title'", "--body 'A body'", "--parent 3", "--type 'Feature'", "--label 'in-progress'"} {
+		if !strings.Contains(lastBash, want) {
+			t.Errorf("archDemoCreateIssue command %q lacks %q", lastBash, want)
+		}
+	}
+	if got := archDemoFull(showDemo, "engineer-1"); got != "engineer-1-k7f2" {
+		t.Errorf("archDemoFull = %q, want engineer-1-k7f2", got)
+	}
+	if got := archDemoWriteAndArchivePlan(showDemo, 7, ".workflow/config/loader.md", "# Plan\n"); got != "/eval/sandbox/session/.workflow/config/loader.md" {
+		t.Errorf("archDemoWriteAndArchivePlan = %q", got)
+	}
+	archived := false
+	for _, command := range showDemo.bashCalls {
+		if strings.Contains(command, "plan-history.sh 7") && strings.Contains(command, ".workflow/config/loader.md") {
+			archived = true
+		}
+	}
+	if !archived {
+		t.Errorf("archDemoWriteAndArchivePlan did not archive through plan-history.sh: %v", showDemo.bashCalls)
+	}
+	scriptPath := archPlanHistoryScriptPath()
+	if filepath.Base(scriptPath) != "plan-history.sh" {
+		t.Errorf("archPlanHistoryScriptPath = %q", scriptPath)
+	}
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Errorf("archPlanHistoryScriptPath target: %v", err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	archInstallPlanHistoryHelpers()
+	for _, name := range []string{"plan-history.sh", "date"} {
+		info, err := os.Stat(filepath.Join(home, "bin", name))
+		if err != nil {
+			t.Errorf("installed helper %s: %v", name, err)
+			continue
+		}
+		if info.Mode()&0o111 == 0 {
+			t.Errorf("installed helper %s is not executable: %v", name, info.Mode())
+		}
 	}
 }

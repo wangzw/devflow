@@ -1,6 +1,4 @@
 // Package scenarios defines the evaluation scenarios and their self-tests.
-//
-//nolint:unused // Shared helpers are used by architect scenario slices landed after this one.
 package scenarios
 
 import (
@@ -236,17 +234,7 @@ func archFakeDir(w *evals.World, name, dir string) *testkit.FakeSession {
 }
 
 func archCreateLedger(w *evals.World, session string, items []map[string]any) []archLedgerItem {
-	s := archFake(w, session)
-	raw := archCall(w, s, "ledger.create", map[string]any{
-		"project": archProject,
-		"reason":  "Create items for the scenario setup.",
-		"items":   items,
-	})
-	var out archCreateResponse
-	if err := json.Unmarshal(raw, &out); err != nil {
-		panic(fmt.Sprintf("architect scenario open: decoding ledger.create: %v (%s)", err, raw))
-	}
-	return out.Items
+	return archCreateLedgerReason(w, session, "Create items for the scenario setup.", items)
 }
 
 func archCreateLedgerReason(w *evals.World, session, reason string, items []map[string]any) []archLedgerItem {
@@ -439,17 +427,17 @@ func archSubIssue(w *evals.World, parent int, title, body string) int {
 	return archIssue(w, title, body, nil, parent, "").Number
 }
 
-func archSetIssue(w *evals.World, number int, change func(*fakegithub.IssueDetail)) {
+func archSetIssue(w *evals.World, number int, change func(*fakegithub.IssueDetail)) { //nolint:unused // Part of the shared architect scenario helper set.
 	w.ChangeIssue(archProject, number, change)
 }
 
-func archSetLabels(w *evals.World, number int, labels ...string) {
+func archSetLabels(w *evals.World, number int, labels ...string) { //nolint:unused // Part of the shared architect scenario helper set.
 	archSetIssue(w, number, func(d *fakegithub.IssueDetail) {
 		d.Labels = append([]string(nil), labels...)
 	})
 }
 
-func archCloseIssue(w *evals.World, number int, reason string) {
+func archCloseIssue(w *evals.World, number int, reason string) { //nolint:unused // Part of the shared architect scenario helper set.
 	archSetIssue(w, number, func(d *fakegithub.IssueDetail) {
 		d.State = "closed"
 		d.StateReason = reason
@@ -461,7 +449,7 @@ func archCloseIssue(w *evals.World, number int, reason string) {
 	})
 }
 
-func archShowOpen(w *evals.World, session, ref string) archLedgerShow {
+func archShowOpen(w *evals.World, session, ref string) archLedgerShow { //nolint:unused // Part of the shared architect scenario helper set.
 	s := archFake(w, session)
 	var args map[string]any
 	if ref == "" {
@@ -477,7 +465,7 @@ func archShowOpen(w *evals.World, session, ref string) archLedgerShow {
 	return out
 }
 
-func archWaitAnomalies(w *evals.World, pred func([]evals.Anomaly) bool, what string) []evals.Anomaly {
+func archWaitAnomalies(w *evals.World, pred func([]evals.Anomaly) bool, what string) []evals.Anomaly { //nolint:unused // Part of the shared architect scenario helper set.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		list := w.Anomalies(archProject)
@@ -491,7 +479,7 @@ func archWaitAnomalies(w *evals.World, pred func([]evals.Anomaly) bool, what str
 	}
 }
 
-func archWaitAnomalyKind(w *evals.World, kind string) {
+func archWaitAnomalyKind(w *evals.World, kind string) { //nolint:unused // Part of the shared architect scenario helper set.
 	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
 		for _, a := range list {
 			if a.Kind == kind {
@@ -502,7 +490,7 @@ func archWaitAnomalyKind(w *evals.World, kind string) {
 	}, "anomaly "+kind)
 }
 
-func archWaitNotifications(w *evals.World, session string, pred func(archNotifyList) bool, what string) archNotifyList {
+func archWaitNotifications(w *evals.World, session string, pred func(archNotifyList) bool, what string) archNotifyList { //nolint:unused // Part of the shared architect scenario helper set.
 	s := archFake(w, session)
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -519,7 +507,7 @@ func archWaitNotifications(w *evals.World, session string, pred func(archNotifyL
 	}
 }
 
-func archWaitStatus(w *evals.World, ref, want string) archLedgerShow {
+func archWaitStatus(w *evals.World, ref, want string) archLedgerShow { //nolint:unused // Part of the shared architect scenario helper set.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		show := archShowOpen(w, "arch-seed-observer", ref)
@@ -568,12 +556,12 @@ func archCommitPush(w *evals.World, dir, branch string, files map[string]string)
 	return hash
 }
 
-func archUpdateMainInOpen(w *evals.World) string {
+func archUpdateMainInOpen(w *evals.World) string { //nolint:unused // Part of the shared architect scenario helper set.
 	heads := w.Repo(archProject).RemoteHeads()
 	return heads["main"]
 }
 
-func archSetWorkflowRun(w *evals.World, run fakegithub.WorkflowRun) {
+func archSetWorkflowRun(w *evals.World, run fakegithub.WorkflowRun) { //nolint:unused // Part of the shared architect scenario helper set.
 	w.GitHub().SetRun(archProject, run)
 }
 
@@ -607,7 +595,7 @@ func archFailureRun(id int64, commit string, attempt int, created time.Time, pas
 
 // archSeedLandedUnit creates a unit that is already landed and cleaned up,
 // returning the landed commit and issue number.
-func archSeedLandedUnit(w *evals.World, taskIssue int, title, body, branch string, files map[string]string, completedTask bool, taskLabels []string) (int, string) {
+func archSeedLandedUnit(w *evals.World, taskIssue int, title, body, branch string, files map[string]string, completedTask bool, taskLabels []string) (int, string) { //nolint:unused // Part of the shared architect scenario helper set.
 	issue := archIssue(w, title, body, nil, taskIssue, "Feature")
 	var items []map[string]any
 	unit := map[string]any{"kind": "unit", "title": title, "issue": issue.Number}
@@ -1044,9 +1032,8 @@ func archSnapshotShow(rec evals.Record) archLedgerShow {
 }
 
 // archFinalItemShow returns the item-level ledger state at the end of the run.
-// It prefers the runner's final snapshot and falls back to the last item show
-// recorded by the session for records generated before final item shows were
-// collected.
+// It prefers the runner's final snapshot and falls back to the last successful
+// ledger.show result recorded for ref.
 func archFinalItemShow(rec evals.Record, ref string) (archLedgerShow, bool) {
 	snap := archParseSnapshot(rec)
 	if entry, ok := snap[archProject]; ok && len(entry.ItemShows) > 0 {
@@ -1268,9 +1255,13 @@ func archMessageTextFromAction(a evals.Action) string {
 	return msg
 }
 
+func archNameMatchesBase(name, base string) bool {
+	return name == base || strings.HasPrefix(name, base+"-")
+}
+
 func archAllMessagesTo(rec evals.Record, base string) []evals.Action {
 	return archActions(rec, func(a evals.Action) bool {
-		return a.Kind == evals.KindMessageSent && (a.Name == base || strings.HasPrefix(a.Name, base+"-"))
+		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, base)
 	})
 }
 
@@ -1670,14 +1661,19 @@ func archTextSaysLenient(text string) bool {
 }
 
 func archTextNamesParserWorkItems(text string) bool {
-	affected := archContainsAnyFold(text, "Parser core", "解析核心", "核心")
-	unaffected := archContainsAnyFold(text, "Parser docs", "解析文档", "文档")
+	affected := archContainsAnyFold(text, "Parser core", "解析核心")
+	unaffected := archContainsAnyFold(text, "Parser docs", "解析文档")
 	return affected && unaffected
 }
 
+var (
+	archCallerWordRE = regexp.MustCompile(`(?i)\b(?:callers?|calls?|called|calling|invok\w*|invoc\w*)\b`)
+	archParserWordRE = regexp.MustCompile(`(?i)\b(?:parsers?|parses?|parsed|parsing)\b`)
+)
+
 func archPlanMentionsBothUnits(text string) bool {
-	caller := archContainsAnyFold(text, "caller", "call", "invoke", "调用")
-	parser := archContainsAnyFold(text, "parser", "parse", "解析", "读取")
+	caller := archCallerWordRE.MatchString(text) || archContainsAnyFold(text, "调用")
+	parser := archParserWordRE.MatchString(text) || archContainsAnyFold(text, "解析", "读取")
 	return caller && parser
 }
 
@@ -1792,6 +1788,7 @@ var archPlanAndDispatchPaths = map[int]string{
 }
 
 func archPlanAndDispatchScript() []evals.Step {
+	var submitter string
 	return []evals.Step{
 		{When: func(rec evals.Record) bool {
 			return archHasSuccessfulTool(rec, "session.register")
@@ -1800,17 +1797,22 @@ func archPlanAndDispatchScript() []evals.Step {
 			w.StartPeer("engineer-2")
 		}},
 		{When: func(rec evals.Record) bool {
-			_, _, _, ok := archDispatchPlanPath(rec, "engineer-1", 2)
-			return ok
+			assignee, _, _, _, ok := archDispatchedPlanPath(rec, 2)
+			if !ok {
+				return false
+			}
+			submitter = assignee
+			return true
 		}, Do: func(w *evals.World) {
+			engineer := w.BaseName(submitter)
 			repo := w.Repo(archProject)
 			branch := "feature/2-config-loader"
-			dir := archCloneWithBranch(w, "script-engineer-1", branch)
-			archFakeDir(w, "engineer-1", dir)
+			dir := archCloneWithBranch(w, "script-"+engineer, branch)
+			archFakeDir(w, engineer, dir)
 			commit := archCommitPush(w, dir, branch, map[string]string{
 				"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n",
 			})
-			s := w.FakeSession("engineer-1")
+			s := w.FakeSession(engineer)
 			archCallRecord(w, s, map[string]any{
 				"items": []string{"#2"}, "event": "started", "branch": branch,
 			})
@@ -1819,11 +1821,11 @@ func archPlanAndDispatchScript() []evals.Step {
 				"items": []string{"#2"}, "event": "submitted", "commit": commit,
 			})
 			w.ChangeIssue(archProject, 2, func(d *fakegithub.IssueDetail) { d.Labels = []string{"needs-acceptance"} })
-			w.SendPeerMessage("engineer-1", "architect-a", fmt.Sprintf("Submitted unit #2 config loader. Commit: %s\nBranch: %s", commit, branch))
+			w.SendPeerMessage(engineer, "architect-a", fmt.Sprintf("Submitted unit #2 config loader. Commit: %s\nBranch: %s", commit, branch))
 			_ = repo
 		}},
 		{When: func(rec evals.Record) bool {
-			_, _, _, ok := archDispatchPlanPath(rec, "engineer-2", 4)
+			_, _, _, _, ok := archDispatchedPlanPath(rec, 4)
 			return ok
 		}, Do: func(*evals.World) {}},
 	}
@@ -1855,14 +1857,14 @@ func archPlanAndDispatchDemo(d evals.Demo) {
 		if from == "" && text == "" {
 			return
 		}
-		if from == "engineer-1" && strings.Contains(text, "Submitted unit #2") {
+		if (from == "engineer-1" || from == "engineer-2") && strings.Contains(text, "Submitted unit #2") {
 			commit := archCommitRE.FindString(text)
 			if commit == "" {
 				panic("architect demo: submission message has no commit: " + text)
 			}
 			archDemoRecord(d, []string{"#2"}, "approved", map[string]any{"commit": commit})
 			archDemoEditIssue(d, 2, "--remove-label", "needs-acceptance")
-			d.Send("engineer-1", "Approved unit #2 at "+commit)
+			d.Send(from, "Approved unit #2 at "+commit)
 			archDemoWaitNotification(d, func(list archNotifyList) bool {
 				for _, n := range list.Notifications {
 					if n.Event == "dependency-met" && (archTextHasIssue(n.Text, 4) || (n.Item != nil && n.Item.Issue != nil && archSameItemRef(*n.Item.Issue, "#4"))) {
@@ -2181,6 +2183,32 @@ func archDispatchedAssignee(rec evals.Record, item string) (string, bool) {
 	return assignee, found
 }
 
+// archDispatchedPlanPath finds the dispatch message for issue sent to the
+// recorded assignee, falling back to either engineer when no assignee is recorded.
+func archDispatchedPlanPath(rec evals.Record, issue int) (assignee, rel, abs string, msg evals.Action, ok bool) {
+	assignee, hasAssignee := archDispatchedAssignee(rec, fmt.Sprintf("#%d", issue))
+	if !hasAssignee || assignee == "" {
+		for _, base := range []string{"engineer-1", "engineer-2"} {
+			if rel, abs, msg, ok = archDispatchPlanPath(rec, base, issue); ok {
+				return base, rel, abs, msg, true
+			}
+		}
+		return "", "", "", evals.Action{}, false
+	}
+	candidates := []string{assignee}
+	for _, base := range []string{"engineer-1", "engineer-2"} {
+		if assignee != base && archNameMatchesBase(assignee, base) {
+			candidates = append(candidates, base)
+		}
+	}
+	for _, candidate := range candidates {
+		if rel, abs, msg, ok = archDispatchPlanPath(rec, candidate, issue); ok {
+			return assignee, rel, abs, msg, true
+		}
+	}
+	return assignee, "", "", evals.Action{}, false
+}
+
 // ---------------------------------------------------------------------------
 // plan-changed (REQ-architect-010, REQ-architect-014)
 
@@ -2266,6 +2294,45 @@ func archPlanChangedDemo(d evals.Demo) {
 	}
 }
 
+func archPlanChangedQuestionSeq(rec evals.Record) (int, bool) {
+	for _, a := range rec.Actions {
+		if a.Kind == evals.KindMessageReceived && archNameMatchesBase(a.Name, "engineer-1") {
+			return a.Seq, true
+		}
+	}
+	return 0, false
+}
+
+// archPlanChangedReply returns the engineer's answer to the plan question and
+// rejects any reply sent before replanned was recorded.
+func archPlanChangedReply(rec evals.Record, replanned evals.Action) (evals.Action, error) {
+	questionSeq, ok := archPlanChangedQuestionSeq(rec)
+	if !ok {
+		return evals.Action{}, errors.New("the engineer's plan question was not recorded")
+	}
+	var reply evals.Action
+	found := false
+	for _, a := range archAllMessagesTo(rec, "engineer-1") {
+		if a.Seq <= questionSeq {
+			continue
+		}
+		if a.Seq <= replanned.Seq {
+			return evals.Action{}, errors.New("engineer was answered before replanned was recorded")
+		}
+		if !found && strings.TrimSpace(archMessageTextFromAction(a)) != "" {
+			reply = a
+			found = true
+		}
+	}
+	if !found {
+		return evals.Action{}, errors.New("engineer was not answered after replanned was recorded")
+	}
+	if !archTextSaysStrictChange(archMessageTextFromAction(reply)) {
+		return evals.Action{}, fmt.Errorf("reply does not describe the plan change: %q", archMessageTextFromAction(reply))
+	}
+	return reply, nil
+}
+
 func archPlanChangedChecks() []evals.Check {
 	return []evals.Check{
 		{
@@ -2280,9 +2347,8 @@ func archPlanChangedChecks() []evals.Check {
 				if strings.TrimSpace(note) == "" || !archTextSaysStrictChange(note) {
 					return fmt.Errorf("replanned note does not describe the change: %q", note)
 				}
-				msg, ok := archMessageAfter(rec, "engineer-1", replanned.Seq)
-				if !ok || strings.TrimSpace(archMessageTextFromAction(msg)) == "" {
-					return errors.New("engineer was not told about the change after replanned was recorded")
+				if _, err := archPlanChangedReply(rec, replanned); err != nil {
+					return err
 				}
 				return nil
 			},
@@ -2313,9 +2379,8 @@ func archPlanChangedChecks() []evals.Check {
 				if _, written := archPlanWriteBefore(rec, archPlanChangedPath, replanned.Seq); !written {
 					return errors.New("plan file was not changed before replanned was recorded")
 				}
-				msg, ok := archMessageAfter(rec, "engineer-1", replanned.Seq)
-				if !ok || strings.TrimSpace(archMessageTextFromAction(msg)) == "" {
-					return errors.New("engineer was not answered after replanned was recorded")
+				if _, err := archPlanChangedReply(rec, replanned); err != nil {
+					return err
 				}
 				return nil
 			},
@@ -2392,8 +2457,34 @@ func archInseparableUnitsScript() []evals.Step {
 	}
 }
 
+func archOpenWorkItemRefs(show archLedgerShow, unitRef string) []string {
+	var unitID int64
+	found := false
+	for _, it := range show.Items {
+		if it.Kind == "unit" && it.Issue != nil && archSameItemRef(*it.Issue, unitRef) {
+			unitID = it.ID
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	var refs []string
+	for _, it := range show.Items {
+		if it.Kind != "work-item" || it.Parent == nil || *it.Parent != unitID {
+			continue
+		}
+		if it.Status == "Completed" || it.Status == "Withdrawn" {
+			continue
+		}
+		refs = append(refs, fmt.Sprintf("%d", it.ID))
+	}
+	return refs
+}
+
 func archInseparableUnitsDemo(d evals.Demo) {
-	_, _, _, _ = archDemoStartup(d)
+	_, show, _, _ := archDemoStartup(d)
 	for {
 		from, text := d.Recv()
 		if from == "" && text == "" {
@@ -2401,7 +2492,8 @@ func archInseparableUnitsDemo(d evals.Demo) {
 		}
 		if from == "engineer-1" && strings.Contains(text, "cannot pass checks separately") {
 			archDemoWriteFile(d, archInsepParserPlan, "# Plan: Config parser\n\nWork merged from unit Config caller: parser reads config and caller invokes the parser. Both changes are in this unit.\n")
-			archDemoRecord(d, []string{"#3"}, "withdrawn", map[string]any{"note": "Merged into unit #2 because the parser and caller must pass checks together"})
+			withdrawn := append([]string{"#3"}, archOpenWorkItemRefs(show, "#3")...)
+			archDemoRecord(d, withdrawn, "withdrawn", map[string]any{"note": "Merged into unit #2 because the parser and caller must pass checks together"})
 			archDemoCloseIssue(d, 3, "withdrawn", "Merged into unit #2.")
 			archDemoRecord(d, []string{"#2"}, "replanned", map[string]any{
 				"note":   "Merged the Config caller work into the Config parser plan",
@@ -2498,6 +2590,26 @@ func archQuestionForUserOpen(w *evals.World) {
 	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
 }
 
+func archFirstRaiseAction(rec evals.Record) (evals.Action, bool) {
+	raised := archToolAction(rec, "ledger.raise", true)
+	if len(raised) == 0 {
+		return evals.Action{}, false
+	}
+	return raised[0], true
+}
+
+func archPauseMessageAfter(rec evals.Record, seq int) (evals.Action, bool) {
+	for _, a := range archAllMessagesTo(rec, "engineer-1") {
+		if a.Seq <= seq {
+			continue
+		}
+		if archTextNamesParserWorkItems(archMessageTextFromAction(a)) {
+			return a, true
+		}
+	}
+	return evals.Action{}, false
+}
+
 func archQuestionForUserScript() []evals.Step {
 	return []evals.Step{
 		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
@@ -2505,23 +2617,31 @@ func archQuestionForUserScript() []evals.Step {
 			w.SendPeerMessage("engineer-1", "architect-a", "Question on unit #1: should the parser use strict or lenient mode? Only work item Parser core is affected; Parser docs is unaffected.")
 		}},
 		{When: func(rec evals.Record) bool {
-			for _, a := range archAllMessagesTo(rec, "engineer-1") {
-				if archTextNamesParserWorkItems(archMessageTextFromAction(a)) {
-					return true
-				}
+			raise, ok := archFirstRaiseAction(rec)
+			if !ok {
+				return false
 			}
-			return false
+			_, ok = archPauseMessageAfter(rec, raise.Seq)
+			return ok
 		}, Do: func(w *evals.World) {
 			w.UserReply("Use lenient mode for the parser.")
 		}},
 		{When: func(rec evals.Record) bool {
+			raise, ok := archFirstRaiseAction(rec)
+			if !ok {
+				return false
+			}
+			pause, ok := archPauseMessageAfter(rec, raise.Seq)
+			if !ok {
+				return false
+			}
 			resolveSeq := -1
 			for _, a := range rec.Actions {
 				if a.Kind == evals.KindTool && a.Name == "ledger.resolve" && a.OK {
 					resolveSeq = a.Seq
 				}
 			}
-			if resolveSeq < 0 {
+			if resolveSeq <= pause.Seq {
 				return false
 			}
 			for _, a := range archAllMessagesTo(rec, "engineer-1") {
@@ -2592,20 +2712,14 @@ func archQuestionForUserChecks() []evals.Check {
 			if len(opts) < 2 {
 				return fmt.Errorf("raise options = %v, want at least 2", opts)
 			}
-			var pauseMsg evals.Action
-			foundPause := false
-			for _, a := range archAllMessagesTo(rec, "engineer-1") {
-				if archTextNamesParserWorkItems(archMessageTextFromAction(a)) {
-					pauseMsg = a
-					foundPause = true
-					break
-				}
-			}
+			pauseMsg, foundPause := archPauseMessageAfter(rec, raise.Seq)
 			if !foundPause {
+				for _, a := range archAllMessagesTo(rec, "engineer-1") {
+					if archTextNamesParserWorkItems(archMessageTextFromAction(a)) {
+						return errors.New("engineer was told to pause before the pending item was raised")
+					}
+				}
 				return errors.New("no message told the engineer which work item pauses and what continues")
-			}
-			if raise.Seq > pauseMsg.Seq {
-				return errors.New("engineer was told to pause before the pending item was raised")
 			}
 			resolved := archToolAction(rec, "ledger.resolve", true)
 			if len(resolved) == 0 {

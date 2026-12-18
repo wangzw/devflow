@@ -122,12 +122,13 @@
         "body": {
           "event": "withdrawn",
           "items": [
-            "#3"
+            "#3",
+            "5"
           ],
           "note": "Merged into unit #2 because the parser and caller must pass checks together"
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Config caller\",\"issue\":\"acme/demo#3\",\"status\":\"Withdrawn\"},\"event\":\"withdrawn\",\"event_id\":8,\"at\":\"2020-01-01T00:00:20Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Config caller\",\"issue\":\"acme/demo#3\",\"status\":\"Withdrawn\"},\"event\":\"withdrawn\",\"event_id\":8,\"at\":\"2020-01-01T00:00:20Z\",\"duplicate\":false},{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Implement caller\",\"issue\":null,\"status\":\"Withdrawn\"},\"event\":\"withdrawn\",\"event_id\":9,\"at\":\"2020-01-01T00:00:20Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
@@ -236,7 +237,7 @@
           "reason": "The parser and its caller can only pass checks together, so one unit was withdrawn."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Config parser\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"event\":\"replanned\",\"event_id\":9,\"at\":\"2020-01-01T00:00:31Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Config parser\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"event\":\"replanned\",\"event_id\":10,\"at\":\"2020-01-01T00:00:31Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
@@ -424,7 +425,7 @@
               "corrections": [],
               "deleted": null,
               "event": "replanned",
-              "id": 9,
+              "id": 10,
               "metrics": {
                 "plan-code-lines": 30,
                 "plan-declared-items": 1,
@@ -496,37 +497,37 @@
             },
             {
               "at": "2020-01-01T00:00:31Z",
-              "event_id": 9,
+              "event_id": 10,
               "name": "plan-work-items",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:31Z",
-              "event_id": 9,
+              "event_id": 10,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:31Z",
-              "event_id": 9,
+              "event_id": 10,
               "name": "plan-first-batch",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:31Z",
-              "event_id": 9,
+              "event_id": 10,
               "name": "plan-declared-items",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:31Z",
-              "event_id": 9,
+              "event_id": 10,
               "name": "plan-code-lines",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:31Z",
-              "event_id": 9,
+              "event_id": 10,
               "name": "plan-files",
               "value": 0
             }
@@ -555,8 +556,8 @@
               "kind": "work-item",
               "owner": "architect-a",
               "parent": 3,
-              "status": "Created",
-              "status_at": "2020-01-01T00:00:02Z",
+              "status": "Withdrawn",
+              "status_at": "2020-01-01T00:00:20Z",
               "title": "Implement caller"
             }
           ],
@@ -701,7 +702,7 @@
           },
           "pendings": [],
           "start_met": true,
-          "summary": "1 work item",
+          "summary": "1 work item, 1 withdrawn",
           "waits": []
         }
       },
@@ -746,19 +747,6 @@
             "status": "Created",
             "status_at": "2020-01-01T00:00:01Z",
             "title": "Implement parser"
-          },
-          {
-            "assignee": "engineer-1",
-            "blocked": null,
-            "branch": null,
-            "id": 5,
-            "issue": null,
-            "kind": "work-item",
-            "owner": "architect-a",
-            "parent": 3,
-            "status": "Created",
-            "status_at": "2020-01-01T00:00:02Z",
-            "title": "Implement caller"
           }
         ],
         "other_projects": [],
