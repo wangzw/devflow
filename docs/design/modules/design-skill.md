@@ -17,7 +17,7 @@ skill 模块是名为 devflow-workflow 的 skill，源文件在 `skills/devflow-
 
 ## 职责
 
-- 规定任务、单元和工作项怎样划分：每个单元能单独落地，分不开的改动放进同一个单元，只需要一个单元的工作不建任务（REQ-workflow-001、REQ-workflow-002、REQ-workflow-003）。
+- 规定任务、单元和工作项怎样划分：每个单元能单独落地，分不开的改动放进同一个单元，只需要一个单元的工作不建任务；单元的工作项数和预计代码行数有上限，完成标准覆盖整个领域的 issue 是任务，先拆成单元再派发（REQ-workflow-001、REQ-workflow-002、REQ-workflow-003、REQ-architect-054、REQ-architect-055、REQ-architect-056、REQ-architect-058）。
 - 规定 architect 和 engineer 各自的步骤，以及登记、改 issue、发消息的次序。
 - 规定会话启动、恢复、清空和压缩上下文之后怎样核对现状。
 - 规定会话什么时候查询通知，以及空闲时怎样定时查询。
@@ -219,7 +219,7 @@ limits:
 - 任务的 `unit-dispatched` 成立之后，以它为准，不再看 `created` 和 `reopened`。
 - `content` 只要求服务得不出、事后又补不准的内容（REQ-workflow-051）。退回、下车、撤回和重新开始的原因本来就必须写在 `note` 里，不再要求缘由；计划变更每次都报三个数，没有变的照报，这样才看得出是没有变还是忘了报；开工和上车的缘由多半就是前一件事，不要求写，会话知道另有原因时自己写。开工使条目上开着的等待记录结束的，起因写这些等待记录，可以有几条；已经结束的等答复记录，答复正是开工原因的也可以写上；还开着的等答复记录不写。等待的原因只写在等待记录里，缘由不再重复（REQ-workflow-054）。`causes` 不列入要求，因为有的事没有账上的起因。
 - `waits` 为四种等待记录各写一个时限（REQ-workflow-056）。超过时限的，登记人重发消息、确认条件还没有满足，或者说明原因（REQ-workflow-026）。
-- `limits` 的三个上限与 skill 的拆分规则一致（REQ-workflow-058）：一个单元最多 7 个工作项，计划预计的代码和送审的代码各不超过 3000 行，都不含测试、文档和生成的文件。超过时对账提示 owner，owner 再拆单元并登记计划变更，或者说明保留现状的原因，由它决定（REQ-workflow-059）；engineer 收到超出上限又没有写明理由的计划，先问回去再开工。
+- `limits` 的三个上限与 skill 的拆分规则一致（REQ-workflow-058）：一个单元最多 7 个工作项，计划预计的代码和送审的代码各不超过 3000 行，都不含测试、文档和生成的文件。超过时对账提示 owner，owner 再拆单元并登记计划变更，或者说明保留现状的原因，由它决定（REQ-workflow-059）；engineer 收到超出上限又没有写明理由的计划，先问回去再开工（REQ-engineer-049）。
 - `needs-info` 列在状态标签里，但没有一件事对应它。这套流程里的提问只发消息，issue 上出现这个标签就是对不上。
 
 ### 启动脚本
@@ -529,6 +529,12 @@ architect 的要求，章节名指 `references/architect.md`：
 | 重新开始之后重新派发，任务先重新开始（REQ-architect-042、REQ-architect-043） | “撤回和重新开始” | 次序的异常 |
 | 接手时改 owner 并告诉 engineer（REQ-architect-044） | “换 architect” | 通知仍发给原来的会话 |
 | 待定事项的结果转告在等的 engineer（REQ-architect-045） | “收到通知” | 受影响的单元超过时限 |
+| 每个单元最多 7 个工作项，预计代码行数不超过 3,000 行，超过时再拆或写明不能拆的理由（REQ-architect-054） | “讨论和拆解” | 评审时发现 |
+| 要等未落地单元的工作项单独成单元，其余部分先评审、先落地（REQ-architect-055） | “讨论和拆解” | 看不出 |
+| 完成标准覆盖整个领域的 issue 是任务，先拆成单元再派发（REQ-architect-056） | “讨论和拆解” | 收尾时发现 |
+| 派发后新增需求或范围默认另开单元，只有属于已有工作项且加完仍在上限内才可加入；每次计划变更按两个上限重新核对（REQ-architect-057） | “计划和派发” | 评审时发现 |
+| 单元间依赖链超过 3 个（跨任务一起算）先定接口并行，或写明不能拆的理由（REQ-architect-058） | “讨论和拆解” | 看不出 |
+| 送审改动超过 2,000 行代码时按工作项分段评审，每千行返回不到 2 项时换未参与 agent 重审，机械改动豁免（REQ-architect-059） | “怎样评审” | 看不出 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
@@ -559,6 +565,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 工作分支丢失时找回（REQ-engineer-036） | “收到异常” | 登记的分支不在的异常 |
 | 换下时交出提交，已经换人的不再改动；接手的按账上的状态做（REQ-engineer-037、REQ-engineer-038、REQ-engineer-039） | “换 engineer” | 接手的 engineer 发现提交缺失 |
 | 接手时查询单元已有的异常并处理（REQ-engineer-041） | “换 engineer” | 异常留在清单和 Dashboard 上 |
+| 计划有 8 个或更多工作项，或者预计超过 3,000 行且没写不拆理由时先问 owner，计划变更后同样核对（REQ-engineer-049） | “收到派发” | 评审时发现 |
 
 ### 项目的准备
 
@@ -582,8 +589,8 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 放进 | 取自 develop-workflow 的内容 |
 |---|---|
 | `SKILL.md` | 会话开始时的预授权，一个会话管几个仓库，工作文件的位置，与 develop-convention 的对应 |
-| `references/architect.md` | 职责和限制，交互和无人值守两种模式，拆解的方法，提前写计划，计划的写法，评审的范围和结论，目标分支故障，几个 architect 的协调 |
-| `references/engineer.md` | 职责和限制，决定的来源，计划之间的冲突，工作项的调度，可以不开工的理由，交给 agent 的内容，送审前的自查，判断合并段失败的原因，目标分支故障，清理的检查，向 architect 报告的内容 |
+| `references/architect.md` | 职责和限制，交互和无人值守两种模式，拆解的方法和规模上限，提前写计划，计划的写法，评审的分段、范围和结论，目标分支故障，几个 architect 的协调 |
+| `references/engineer.md` | 职责和限制，决定的来源，计划之间的冲突，收到超限计划先回问，工作项的调度，可以不开工的理由，交给 agent 的内容，送审前的自查，判断合并段失败的原因，目标分支故障，清理的检查，向 architect 报告的内容 |
 | `references/setup.md` | 工作目录、对外命令的清单和 develop-convention 的准备 |
 
 取来的内容只留两种角色怎样协作的部分。一个 agent 独自工作时同样成立的做法，别的规范已经规定的，以及属于用户设置的，都不取，需要时写一句引用。
