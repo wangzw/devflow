@@ -715,6 +715,9 @@ func TestExtractGHWrappedBashContext(t *testing.T) {
 		want    bool
 	}{
 		{name: "bash -c", command: `bash -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash -cl cluster", command: `bash -cl 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash -c then option", command: `bash -c -e 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
+		{name: "bash -co option", command: `bash -co pipefail 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
 		{name: "bash --norc -c", command: `bash --norc -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
 		{name: "bash -o pipefail -c", command: `bash -o pipefail -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
 		{name: "bash -eo pipefail -c", command: `bash -eo pipefail -c 'gh issue list'`, args: []string{"issue", "list"}, ghName: "issue list", want: true},
@@ -749,7 +752,7 @@ func TestExtractGHWrappedBashContext(t *testing.T) {
 }
 
 // TestExtractGHWrappedBashOptions checks that gh actions copy the agent and
-// message number from Bash calls using shell options before -c.
+// message number from Bash calls with shell options around -c.
 func TestExtractGHWrappedBashOptions(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -758,6 +761,8 @@ func TestExtractGHWrappedBashOptions(t *testing.T) {
 		{name: "norc", command: `bash --norc -c 'gh issue list'`},
 		{name: "o option", command: `bash -o pipefail -c 'gh issue list'`},
 		{name: "plus option", command: `bash +e -c 'gh issue list'`},
+		{name: "cluster option", command: `bash -cl 'gh issue list'`},
+		{name: "option after c", command: `bash -c -e 'gh issue list'`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

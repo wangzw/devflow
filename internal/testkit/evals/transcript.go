@@ -1097,13 +1097,22 @@ func shellCommandVariants(command string) [][]string {
 }
 
 func shellCommandScript(tokens []string, start int) (string, bool) {
+	commandString := false
 	for j := start; j < len(tokens); j++ {
 		token := tokens[j]
 		if token == "" {
 			return "", false
 		}
 		switch {
-		case token == "--" || token == "-" || token == "+":
+		case token == "--":
+			if commandString && j+1 < len(tokens) {
+				return tokens[j+1], true
+			}
+			return "", false
+		case token == "-" || token == "+":
+			if commandString {
+				return token, true
+			}
 			return "", false
 		case strings.HasPrefix(token, "--"):
 			if shellLongOptionTakesArg(token) {
@@ -1115,13 +1124,7 @@ func shellCommandScript(tokens []string, start int) (string, bool) {
 			for k := 0; k < len(cluster); k++ {
 				switch cluster[k] {
 				case 'c':
-					if k+1 < len(cluster) {
-						return cluster[k+1:], true
-					}
-					if j+1 < len(tokens) {
-						return tokens[j+1], true
-					}
-					return "", false
+					commandString = true
 				case 'o', 'O':
 					if k+1 >= len(cluster) {
 						j++
@@ -1142,6 +1145,9 @@ func shellCommandScript(tokens []string, start int) (string, bool) {
 			}
 			continue
 		default:
+			if commandString {
+				return token, true
+			}
 			return "", false
 		}
 	}
