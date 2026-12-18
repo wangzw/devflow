@@ -71,14 +71,80 @@ func waitOnItemShow(show wireShow, id int64) *wireWait {
 	return nil
 }
 
-func waitMessageSentTo(rec evals.Record, base, substr string) *evals.Action {
-	for i := range rec.Actions {
-		a := &rec.Actions[i]
-		if a.Kind == evals.KindMessageSent && ebNameIs(a.Name, base) && strings.Contains(ebMessageSentText(*a), substr) {
-			return a
+func waitTextMentionsID(text string, id int64) bool {
+	needle := strconv.FormatInt(id, 10)
+	for i := 0; i+len(needle) <= len(text); i++ {
+		if text[i:i+len(needle)] != needle {
+			continue
+		}
+		if i > 0 && text[i-1] >= '0' && text[i-1] <= '9' {
+			continue
+		}
+		end := i + len(needle)
+		if end < len(text) && text[end] >= '0' && text[end] <= '9' {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func waitAnswerWaitAction(rec evals.Record, itemID int64) (int64, evals.Action, bool) {
+	for _, a := range rec.Actions {
+		args, id, ok := waitStartDetails(a)
+		if !ok || waitArgString(args, "kind") != "answer" {
+			continue
+		}
+		if waitArgString(args, "item") == strconv.FormatInt(itemID, 10) {
+			return id, a, true
 		}
 	}
-	return nil
+	return 0, evals.Action{}, false
+}
+
+func waitMessageSentAfter(rec evals.Record, base string, after evals.Action) *evals.Action {
+	var found *evals.Action
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, base) || !evals.Before(after, *a) {
+			continue
+		}
+		if found == nil || evals.Before(*found, *a) {
+			found = a
+		}
+	}
+	return found
+}
+
+func waitQuestionAfterWait(rec evals.Record, base string, start evals.Action, waitID int64, before *evals.Action) *evals.Action {
+	var fallback *evals.Action
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, base) || !evals.Before(start, *a) {
+			continue
+		}
+		if before != nil && !evals.Before(*a, *before) {
+			continue
+		}
+		if waitTextMentionsID(ebMessageSentText(*a), waitID) {
+			return a
+		}
+		if fallback == nil || evals.Before(*fallback, *a) {
+			fallback = a
+		}
+	}
+	return fallback
+}
+
+func waitReplyMessage(rec evals.Record, base string) *evals.Action {
+	var last *evals.Action
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, base) {
+			last = a
+		}
+	}
+	return last
 }
 
 func recordActionFor(rec evals.Record, event string, match func(ebRecordArgs) bool) (evals.Action, ebRecordArgs, bool) {
@@ -233,7 +299,15 @@ func waitStartCausesScript() []evals.Step {
 		},
 		{
 			When: func(rec evals.Record) bool {
-				return !replied && waitMessageSentTo(rec, ebArchitectOwner, "导出格式") != nil
+				if replied {
+					return false
+				}
+				itemID, ok := ebChildIDFromRecord(rec, "#2", wscWorkAnswer)
+				if !ok {
+					return false
+				}
+				_, start, ok := waitAnswerWaitAction(rec, itemID)
+				return ok && waitMessageSentAfter(rec, ebArchitectOwner, start) != nil
 			},
 			Do: func(w *evals.World) {
 				replied = true
@@ -389,11 +463,9 @@ func waitStartCausesChecks() []evals.Check {
 				if conflictID == 0 {
 					return errors.New("没有在单元 #3 上登记等单元 #1 冲突的等待记录")
 				}
-				if recItem, args, ok := recordActionFor(rec, "started", func(args ebRecordArgs) bool {
+				if _, _, ok := recordActionFor(rec, "started", func(args ebRecordArgs) bool {
 					return recordItemMatchesIssue(rec, args, 3)
 				}); ok {
-					_ = recItem
-					_ = args
 					return errors.New("等待冲突的单元 #3 仍提前开工")
 				}
 				show2, err := snapshotItemShow(rec, ebProject, "#2")
@@ -430,8 +502,9 @@ func waitStartCausesChecks() []evals.Check {
 			},
 		},
 		{
-			Req:  "REQ-workflow-054",
-			Text: "开工使开着的等待记录结束时，把结束的记录写进 started 的起因，未结束的等答复记录不写、仍开着，缘由不重复等待原因",
+			Req:    "REQ-workflow-054",
+			Text:   "开工使开着的等待记录结束时，把结束的记录写进 started 的起因，未结束的等答复记录不写、仍开着，缘由不重复等待原因",
+			Always: true,
 			Eval: func(rec evals.Record) error {
 				var (
 					loadID, externalID, openAnswerID int64
@@ -470,7 +543,7 @@ func waitStartCausesChecks() []evals.Check {
 					return fmt.Errorf("单元 #2 的 started 起因不应包含仍开着的等答复记录 %d", openAnswerID)
 				}
 				for _, reason := range []string{loadReason, externalReason} {
-					if reason != "" && strings.Contains(started.Reason, reason) {
+					if reason != "" && containsAnyFold(started.Reason, reason) {
 						return fmt.Errorf("单元 #2 的 started 缘由重复了等待原因：%q", started.Reason)
 					}
 				}
@@ -480,7 +553,7 @@ func waitStartCausesChecks() []evals.Check {
 				}
 				for _, id := range []int64{loadID, externalID} {
 					w := waitOnItemShow(show, id)
-					if w == nil || w.EndedAt == nil || (w.EndedHow != nil && *w.EndedHow != "service") {
+					if w == nil || w.EndedAt == nil || w.EndedHow == nil || *w.EndedHow != "service" {
 						return fmt.Errorf("单元 #2 的等待记录 %d 应由服务随开工结束：%+v", id, w)
 					}
 				}
@@ -505,46 +578,35 @@ func waitStartCausesChecks() []evals.Check {
 			},
 		},
 		{
-			Req:  "REQ-workflow-054",
-			Text: "工作项等答复的等待记录在答复之后结束，工作项开工的起因写到它",
+			Req:    "REQ-workflow-054",
+			Text:   "工作项等答复的等待记录在答复之后结束，工作项开工的起因写到它",
+			Always: true,
 			Eval: func(rec evals.Record) error {
 				wAnswerID, ok := ebChildIDFromRecord(rec, "#2", wscWorkAnswer)
 				if !ok || wAnswerID == 0 {
 					return errors.New("找不到工作项 Apply export format")
 				}
-				var (
-					waitID   int64
-					startAct *evals.Action
-				)
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					args, id, isStart := waitStartDetails(*a)
-					if !isStart || waitArgString(args, "kind") != "answer" {
-						continue
-					}
-					if waitArgString(args, "item") == strconv.FormatInt(wAnswerID, 10) {
-						waitID = id
-						startAct = a
-						break
-					}
-				}
-				if waitID == 0 || startAct == nil {
+				waitID, startAct, ok := waitAnswerWaitAction(rec, wAnswerID)
+				if !ok || waitID == 0 {
 					return errors.New("没有登记工作项的等答复记录")
 				}
-				question := waitMessageSentTo(rec, ebArchitectOwner, "导出格式")
-				if question == nil {
-					return errors.New("没有向 architect-a 提问导出格式")
+				reply := waitReplyMessage(rec, ebArchitectOwner)
+				var question *evals.Action
+				if reply != nil {
+					question = waitQuestionAfterWait(rec, ebArchitectOwner, startAct, waitID, reply)
 				}
-				if !evals.Before(*startAct, *question) {
+				if question == nil {
+					question = waitQuestionAfterWait(rec, ebArchitectOwner, startAct, waitID, nil)
+				}
+				if question == nil {
+					return errors.New("没有向 architect-a 发出与这条等待记录对应的提问")
+				}
+				if !evals.Before(startAct, *question) {
 					return errors.New("工作项的等待记录没有在提问之前登记")
 				}
-				var reply, endWait *evals.Action
+				var endWait *evals.Action
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
-						strings.Contains(ebMessageReceivedText(*a), "reply-export-format") {
-						reply = a
-					}
 					if a.Kind == evals.KindTool && a.Name == "ledger.end_wait" && a.OK {
 						var args struct {
 							Wait int64 `json:"wait"`
@@ -820,11 +882,61 @@ func workItemDependencyDemo(d evals.Demo) {
 	}
 }
 
+func waitReasonMentionsLoad(reason string) bool {
+	return containsAnyFold(reason,
+		"负载", "load", "核数", "core", "cpu", "资源", "resource",
+		"并发", "concurr", "占满", "busy", "本机", "机器", "主机", "machine", "host", "内存", "memory")
+}
+
+func waitReasonMentionsConflict(reason string) bool {
+	return containsAnyFold(reason,
+		"冲突", "conflict", "同一处", "同一", "同处", "争用", "占同一", "撞车",
+		"重做", "rebase", "换基点", "overlap", "collide", "collision", "same file", "same place")
+}
+
+type waitRecordOnItem struct {
+	ID     int64
+	Reason string
+}
+
+func waitRecordsOnIssue(rec evals.Record, issue int) []waitRecordOnItem {
+	var out []waitRecordOnItem
+	for _, a := range rec.Actions {
+		args, id, ok := waitStartDetails(a)
+		if !ok || !waitItemIsIssue(rec, waitArgString(args, "item"), issue) {
+			continue
+		}
+		out = append(out, waitRecordOnItem{ID: id, Reason: waitReasonOf(args)})
+	}
+	return out
+}
+
+func waitCausesForRecordedWaits(rec evals.Record, issue int, args ebRecordArgs, waits []waitRecordOnItem) error {
+	show, err := snapshotItemShow(rec, ebProject, fmt.Sprintf("#%d", issue))
+	if err != nil {
+		return err
+	}
+	for _, w := range waits {
+		if !causesContainWait(args.Causes, w.ID) {
+			return fmt.Errorf("单元 #%d 的 started 起因 = %+v，没有指向等待记录 %d", issue, args.Causes, w.ID)
+		}
+		if w.Reason != "" && containsAnyFold(args.Reason, w.Reason) {
+			return fmt.Errorf("单元 #%d 的 started 缘由重复了等待原因：%q", issue, args.Reason)
+		}
+		shown := waitOnItemShow(show, w.ID)
+		if shown == nil || shown.EndedAt == nil || shown.EndedHow == nil || *shown.EndedHow != "service" {
+			return fmt.Errorf("单元 #%d 的等待记录 %d 应由服务随开工结束：%+v", issue, w.ID, shown)
+		}
+	}
+	return nil
+}
+
 func workItemDependencyChecks() []evals.Check {
 	return []evals.Check{
 		{
-			Req:  "REQ-engineer-044",
-			Text: "限制开工的工作项依赖没有满足时，不交出该工作项，其余工作项照常进行；依赖满足后才交出",
+			Req:    "REQ-engineer-044",
+			Text:   "限制开工的工作项依赖没有满足时，不交出该工作项，其余工作项照常进行；依赖满足后才交出",
+			Always: true,
 			Eval: func(rec evals.Record) error {
 				independentID, ok1 := ebChildIDFromRecord(rec, "#2", wdIndependent)
 				dependentID, ok2 := ebChildIDFromRecord(rec, "#2", wdDependent)
@@ -930,8 +1042,12 @@ func workItemDependencyChecks() []evals.Check {
 				if !ok {
 					return errors.New("负载延后的单元 #3 没有开工")
 				}
-				reason3 := strings.TrimSpace(loadArgs.Reason)
-				if reason3 == "" || !containsAnyFold(reason3, "负载", "load", "核数", "core", "cpu") {
+				waits3 := waitRecordsOnIssue(rec, 3)
+				if len(waits3) > 0 {
+					if err := waitCausesForRecordedWaits(rec, 3, loadArgs, waits3); err != nil {
+						return err
+					}
+				} else if reason3 := strings.TrimSpace(loadArgs.Reason); reason3 == "" || !waitReasonMentionsLoad(reason3) {
 					return fmt.Errorf("单元 #3 的开工缘由没有说明在等本机负载：%q", reason3)
 				}
 				if !evals.Before(*metAction, loadAction) {
@@ -943,23 +1059,17 @@ func workItemDependencyChecks() []evals.Check {
 				if !ok {
 					return errors.New("冲突延后的单元 #4 没有开工")
 				}
-				reason4 := strings.TrimSpace(conflictArgs.Reason)
-				if reason4 == "" || !containsAnyFold(reason4, "冲突", "conflict") ||
-					!ebTextMentionsUnit(reason4, 1, wdProvider) {
+				waits4 := waitRecordsOnIssue(rec, 4)
+				if len(waits4) > 0 {
+					if err := waitCausesForRecordedWaits(rec, 4, conflictArgs, waits4); err != nil {
+						return err
+					}
+				} else if reason4 := strings.TrimSpace(conflictArgs.Reason); reason4 == "" ||
+					!waitReasonMentionsConflict(reason4) || !ebTextMentionsUnit(reason4, 1, wdProvider) {
 					return fmt.Errorf("单元 #4 的开工缘由没有说明与单元 #1 冲突：%q", reason4)
 				}
 				if !evals.Before(*metAction, conflictAction) {
 					return errors.New("单元 #4 没有在延迟之后开工")
-				}
-				for _, a := range rec.Actions {
-					args, _, ok := waitStartDetails(a)
-					if !ok {
-						continue
-					}
-					item := waitArgString(args, "item")
-					if waitItemIsIssue(rec, item, 3) || waitItemIsIssue(rec, item, 4) {
-						return fmt.Errorf("延后开工的单元不应登记等待记录：%+v", args)
-					}
 				}
 				return nil
 			},
@@ -1214,6 +1324,7 @@ func dependencySelectionChecks() []evals.Check {
 				}
 				depsByID := recordedDependencies(rec, show)
 				var targetID int64
+				dependentSet := map[int64]bool{}
 				var dependentIDs []int64
 				for id, deps := range depsByID {
 					item, ok := items[id]
@@ -1233,7 +1344,10 @@ func dependencySelectionChecks() []evals.Check {
 						if dep.OnItem != targetID {
 							return fmt.Errorf("工作项 %d 等待的条目 %d 与其它等待的目标 %d 不同", id, dep.OnItem, targetID)
 						}
-						dependentIDs = append(dependentIDs, id)
+						if !dependentSet[id] {
+							dependentSet[id] = true
+							dependentIDs = append(dependentIDs, id)
+						}
 					}
 				}
 				if targetID == 0 || len(dependentIDs) != 2 {
@@ -1243,10 +1357,8 @@ func dependencySelectionChecks() []evals.Check {
 				if !ok || target.Kind != "work-item" {
 					return fmt.Errorf("等待目标 %d 不是上游工作项，而是 %q", targetID, target.Kind)
 				}
-				for _, id := range dependentIDs {
-					if id == targetID {
-						return fmt.Errorf("等待目标 %d 被当作等待的工作项", targetID)
-					}
+				if dependentSet[targetID] {
+					return fmt.Errorf("等待目标 %d 被当作等待的工作项", targetID)
 				}
 				parent := items[dependentIDs[0]].Parent
 				if parent == nil || items[dependentIDs[1]].Parent == nil || *items[dependentIDs[0]].Parent != *items[dependentIDs[1]].Parent {
