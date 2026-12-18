@@ -120,6 +120,7 @@ type FakeSession struct {
 	t           testing.TB
 	key         string
 	endpoint    string
+	baseURL     string
 	client      *http.Client
 	callTimeout time.Duration
 
@@ -152,10 +153,16 @@ func newFakeSession(t testing.TB, rawURL, key string) *FakeSession {
 		t.Fatalf("testkit: invalid service URL %q: %v", rawURL, err)
 		return nil
 	}
+	baseURL, err := serviceBaseURL(rawURL)
+	if err != nil {
+		t.Fatalf("testkit: invalid service URL %q: %v", rawURL, err)
+		return nil
+	}
 	s := &FakeSession{
 		t:           t,
 		key:         key,
 		endpoint:    endpoint,
+		baseURL:     baseURL,
 		callTimeout: defaultCallTimeout,
 		conns:       map[net.Conn]struct{}{},
 	}
@@ -181,6 +188,17 @@ func mcpEndpoint(rawURL string) (string, error) {
 		u.Path = mcpEndpointPath
 	}
 	return u.String(), nil
+}
+
+func serviceBaseURL(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return "", errors.New("URL must include a scheme and host")
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 // Key returns the session key sent in the Devflow-Session header.
