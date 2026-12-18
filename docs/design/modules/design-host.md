@@ -12,7 +12,7 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 
 ## 职责
 
-- 解析命令行，执行 `serve`、`project add` 和 `version`。
+- 解析命令行，执行 `serve`、`project add`、`stats`、`stats origins` 和 `version`。
 - 读取并校验配置，补上缺省值，交给各模块；不合法时指出是哪个键，拒绝启动（REQ-operations-014）。
 - 用文件锁保证同一个数据目录只有一个服务进程（REQ-operations-001）。
 - 启动时检查数据库，损坏的和由更新的版本写入的都拒绝启动；完好的执行新的迁移，原来的内容不变（REQ-operations-024、REQ-operations-029）。
@@ -37,6 +37,8 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 |---|---|---|
 | `devflow serve` | `--config` | 在前台运行服务，收到停止信号之后有序停止 |
 | `devflow project add <路径>` | `--target <分支>`、`--config` | 登记或更新一个项目，输出项目名和目标分支 |
+| `devflow stats` | `--project <全名>`、`--from <日期>`、`--to <日期>`、`--format table\|json\|csv`、`--table units\|summary\|sessions`、`--config` | 输出一个项目在日期范围里的统计（REQ-stats-001） |
+| `devflow stats origins` | `--project <全名>`、`--from <日期>`、`--to <日期>`、`--format table\|json\|csv`、`--config` | 输出日期范围里落地的 [Bug 修复单元](../../glossary.md)的缺陷来源（REQ-stats-014） |
 | `devflow version` | 无 | 输出版本号 |
 
 发布的程序在构建时写入版本号，与标签去掉开头的 `v` 相同。自己从源码构建的，版本取自 Go 的构建信息。
@@ -46,6 +48,8 @@ speed（[REF-speed](../../references.md)）的模块在装配时一次读完配�
 `--target` 不写时，新项目用 GitHub 的默认分支，已登记的项目保留原来的目标分支（REQ-operations-025、REQ-operations-026）。
 
 `project add` 把路径变成绝对路径，从配置里读出监听地址，调用正在运行的服务；监听全部地址（`0.0.0.0` 或 `::`）时用本机地址。服务没有运行时失败，不自己打开数据库。仓库改名之后再执行一次，就更新项目名（REQ-operations-010）。一个服务管理全部项目，登记新的项目不需要改配置，也不需要重启（REQ-operations-002）。
+
+`stats` 和 `stats origins` 同样从配置里读出监听地址，调用 [stats](design-stats.md) 的只读接口，不打开数据库。`--project` 必须写；日期写作 `YYYY-MM-DD`，范围由服务按 [stats](design-stats.md#外部接口契约) 的规则补齐。`--format` 缺省为 `table`：`table` 和 `json` 输出整份结果，`json` 把应答原样写到标准输出，`table` 和 `csv` 用 `stats` 的渲染函数生成。`csv` 一次输出一张表，`stats` 用 `--table` 选，缺省为 `units`；`--table` 与 `table`、`json` 一起写，或者写在 `stats origins` 上，按参数不合法以退出码 2 结束，写明它只用于 `stats` 的 `csv`。服务没有运行时以退出码 1 结束，标准错误写明连不上的地址（REQ-stats-012）；服务以 `invalid-argument` 拒绝时，退出码是 2。
 
 ### 配置
 
@@ -97,7 +101,7 @@ http:
 
 | 端点 | 前缀 | 内容 |
 |---|---|---|
-| `api` | `/api`、`/mcp` | 各模块的接口，MCP 服务 `devflow`，登记项目，Dashboard 的数据。`session` 的中间件挂在这里 |
+| `api` | `/api`、`/mcp` | 各模块的接口，MCP 服务 `devflow`，登记项目，Dashboard 和回放的数据，统计。`session` 的中间件挂在这里 |
 | `ops` | `/health`、`/ready`、`/openapi.json` | speed 的探针和接口文档 |
 | `otel` | `/otel` | 接收会话的遥测，见 [telemetry](design-telemetry.md#接收地址)。不挂 `session` 的中间件，会话标识由请求体带来 |
 | `dashboard` | `/` | speed 的 `webui` 模块提供的网页。它的通配路由占满整个端点，别的路由不能登记在这里 |
@@ -148,7 +152,7 @@ http:
 | 依赖 | 用途 |
 |---|---|
 | speed 的 `config`、`log`、`db/sqlite`、`http`、`mcp`、`ops`、`webui` | 读取配置，写日志，打开数据库并执行迁移，监听，导出工具，提供探针和网页 |
-| [dashboard](design-dashboard.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[ledger](design-ledger.md)、[telemetry](design-telemetry.md)、[session](design-session.md)、[external](design-external.md) | 装配；登记项目时调用 `external` |
+| [dashboard](design-dashboard.md)、[stats](design-stats.md)、[reconcile](design-reconcile.md)、[notify](design-notify.md)、[telemetry](design-telemetry.md)、[ledger](design-ledger.md)、[session](design-session.md)、[external](design-external.md) | 装配；登记项目时调用 `external`；统计命令用 `stats` 的渲染函数 |
 | `internal/clock` | 取得真实时钟，传给各模块，见 [testing](design-testing.md) |
 | 操作系统的文件锁 | 单例 |
 | SQLite 的完整性检查 | 启动时检查数据库是否损坏 |
@@ -171,7 +175,7 @@ sequenceDiagram
     H->>H: 校验全部配置
     H->>D: 检查数据库是否完好，迁移记录是否认识
     H->>D: 打开数据库，执行新的迁移
-    H->>B: 依次启动 external、session、telemetry、ledger、notify、reconcile、dashboard
+    H->>B: 依次启动 external、session、ledger、telemetry、notify、reconcile、stats、dashboard
     H->>W: 打开监听
     Note over H,W: 运行中
     M->>H: 停止信号
@@ -283,3 +287,4 @@ sequenceDiagram
 | 单例锁、启动与停止 | 已实现 | `internal/host` |
 | 监听、时限与登记项目的接口 | 已实现 | `internal/host` |
 | 数据库的检查与升级 | 已实现 | `internal/host` |
+| 统计命令 | 未实现 | — |

@@ -1,6 +1,6 @@
 # reconcile 模块
 
-`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)、会话填写的[自报内容](../../glossary.md)与账和 git、开着的[等待记录](../../glossary.md)与账，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
+`reconcile` 找出对不上的地方：外部系统与账、工作的进展与[规则文件](../../glossary.md)、会话填写的[自报内容](../../glossary.md)与账和 git、开着的[等待记录](../../glossary.md)与账、[Bug 修复单元](../../glossary.md)登记的[引入于](../../glossary.md)与[代码追溯](../../glossary.md)，以及服务自己的故障，例如读不到外部系统。它在 [notify](design-notify.md) 之上、[stats](design-stats.md) 和 [dashboard](design-dashboard.md) 之下，保存[异常](../../glossary.md)的清单，把新出现的交给 `notify` 通知，并提供查看和说明原因两个工具。它不改正任何东西，也不知道流程应当怎样走。心智模型是：每次核对都从头算出当前有哪些对不上，再与清单比较，决定哪些要提出、哪些已经消失。
 
 首次阅读依次看核心概念、状态一览和走查。规则文件的格式、内置的核对、时限的计算、自报内容和等待记录的核对用于查阅。
 
@@ -18,9 +18,10 @@
 - 读取规则文件，检查它的格式，改动之后自动采用新内容；照着它核对时限、次序、条件和 issue 的状态。
 - 核对自报内容有没有漏写，与另一个会话填的、账上的和 git 里的是否一致；计算近一段时间里的漏写、不一致和更正各有多少。
 - 核对开着的等待记录：等的冲突条目是否已经结束，等负载时本机是否还有进行中的工作，开着是否超过规则文件的时限。
+- 核对 Bug 修复单元的引入于：是否登记，送审时是否还是未查明，是否与代码追溯一致；告诉 `stats` 冲突的异常是否说明过原因（REQ-reconcile-057 至 REQ-reconcile-062、REQ-stats-020）。
 - 任务登记完成时，立即核对这个任务和它的单元。
 - 把读不到外部系统和规则文件无效作为异常提出，期间暂停依赖它们的核对。
-- 保管异常从发现到消失的全过程，新出现的只通知一次。
+- 保管异常从发现到消失的全过程，新出现的只通知一次；给回放提供异常的历史和服务没有运行的时段（REQ-replay-014、REQ-replay-016）。
 - 提供 `reconcile.list` 和 `reconcile.dismiss`，说明的原因作为决策记入账。
 
 ### 非职责
@@ -98,9 +99,41 @@ type Quality struct {
 
 // ContentQuality 返回 since 之后登记的事件的自报内容质量，算法见“自报内容”。
 func (s *Service) ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error)
+
+type AnomalyRecord struct {
+    ID                               AnomalyID
+    Kind                             Kind
+    Item                             *ledger.ItemID
+    Text                             string
+    Recipients                       []session.SessionID // 提出时的接收者
+    RaisedAt, DismissedAt, ClearedAt time.Time          // 没有发生的为空
+    DismissReason                    string
+    DismissDecision                  ledger.DecisionID   // 说明原因时记入账的决策，没有说明的为零
+}
+
+// History 返回在 [from, to) 里成为异常、或者那时仍是异常的全部异常，按 RaisedAt 排列，供回放使用。
+func (s *Service) History(tx *gorm.DB, project external.ProjectID, from, to time.Time) ([]AnomalyRecord, error)
+
+// Gaps 返回与 [from, to) 有重叠的服务没有运行的时段，按开始的时刻排列。
+func (s *Service) Gaps(tx *gorm.DB, from, to time.Time) ([]ledger.Span, error)
+
+type OriginConflict struct {
+    Anomaly        AnomalyID
+    DismissedAt    time.Time // 没有说明原因时为空
+    Reason         string
+    DismissedBasis string    // 说明时的依据，没有说明时为空
+}
+
+// OriginConflicts 返回这些单元现在没有消失的 origin-conflict，按单元索引，没有的不在结果里。
+func (s *Service) OriginConflicts(tx *gorm.DB, items []ledger.ItemID) (map[ledger.ItemID]OriginConflict, error)
+
+// OriginBasis 返回 origin-conflict 的依据：引入于最近一次登记的时刻，传入的追溯所属落地的事件编号，以及这份追溯得出结果的时刻。对账传入当前的那份追溯。
+func OriginBasis(o ledger.DefectOrigin, t ledger.OriginTrace) string
 ```
 
-`Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
+`OriginConflicts` 只含已经提出的，供 [stats](design-stats.md#缺陷来源) 写明冲突是否说明过原因。统计列出的是当前那次落地的追溯时，用 `OriginBasis` 由现在的引入于和这份追溯算出依据，与 `DismissedBasis` 相同才算已说明；不同的，是说明之后引入于或追溯又变了而下一次核对还没有轮到，按没有说明处理。统计的结论是冲突而这里没有这条异常的，可能是冲突出现之后还没有核对过，也可能是 `github` 读不到、这种核对正在冻结，都按没有说明处理。统计列出的是较早一次落地的追溯时，对账不核对它，统计一律写没有说明，不计算依据。`History` 只含成为过异常的行；宽限时间之内就对上、已经删除的不在里面，因为它们没有对外显示过。说明原因的决策在账上，回放另从 `ledger.Decisions` 读取，按 `DismissDecision` 与这里的异常对应，几条异常一起说明原因的共用一条决策。`AnomalyRecord.Recipients` 取自 `raised_to`，是提出时的接收者。`Gaps` 取自 `reconcile_gaps`，最近一次核对之后还在进行的停机不在其中。
+
+`Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
 
 ### 规则文件的格式
 
@@ -241,7 +274,7 @@ waits:
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知 | 名单为空时不产生通知 |
-| [ledger](design-ledger.md) | 条目、事件和它们的自报内容、改动规模、依赖、暂停的时段、平时用时、登记过的分支和提交，开着的等待记录，本机有没有进行中的工作，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
+| [ledger](design-ledger.md) | 条目、事件和它们的自报内容、改动规模、依赖、暂停的时段、平时用时、登记过的分支和提交，开着的等待记录，本机有没有进行中的工作，引入于、代码追溯的结果和缺陷来源的起点，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
 | [session](design-session.md) | 识别调用者，把会话编号换成名字 | 两个工具都先调用 `Require` |
 | [external](design-external.md) | 外部情况、读不到的时段、提交之间的关系、立即观察 | 查询提交和立即观察不在事务里调用 |
 | `internal/clock` | 当前时间、核对的间隔和立即核对之前的等待 | 测试时替换 |
@@ -273,14 +306,14 @@ stateDiagram-v2
 
 | 表 | 一行是什么 | 字段 |
 |---|---|---|
-| `anomalies` | 一条异常，或者一处还在宽限时间之内的不一致 | `id`、`project_id`、`kind`、`key`、`item_id`、`since`、`text`、`tell`、`basis`、`raised_at`、`notified_at`、`dismissed_at`、`dismissed_basis`、`cleared_at` |
+| `anomalies` | 一条异常，或者一处还在宽限时间之内的不一致 | `id`、`project_id`、`kind`、`key`、`item_id`、`since`、`text`、`tell`、`basis`、`raised_at`、`notified_at`、`dismissed_at`、`dismissed_basis`、`dismiss_reason`、`dismiss_decision`、`raised_to`、`cleared_at` |
 | `reconcile_gaps` | 一段服务没有运行的时间 | `from`、`to` |
 | `reconcile_positions` | 一个处理位置或时刻 | 定时核对处理到的账的变化；最近一次记下服务在运行的时刻；自报内容从哪一件事开始核对 |
 
 - `key` 由种类和对象拼成，在没有消失的行里唯一。各种异常的对象见[异常的种类](#异常的种类)。
-- `since` 是第一次看到的时刻，`raised_at` 是成为异常的时刻，`notified_at` 是通知发出的时刻。
+- `since` 是第一次看到的时刻，`raised_at` 是成为异常的时刻，`notified_at` 是通知发出的时刻。`raised_to` 是成为异常时按接收者规则得出的会话，与通知的名单相同；那时名单为空、以后才通知的，写通知时的名单。回放按它把这条异常的提出、说明原因和消失归到会话上。
 - `tell` 写明接收者是条目的 owner、assignee、两者，还是本项目所有条目的 owner；`content-incorrect` 另外含登记这件事的会话，取自事件的登记人；等待记录的三种发给条目的 owner、assignee 和等待记录的登记人，`answer` 的 `wait-overdue` 另外发给被问的会话；不属于任何条目的 `answer` 只发给登记人和被问的会话。具体的会话在通知和查询时得出。
-- `basis` 随每次核对更新。说明原因时把它复制到 `dismissed_basis`，所以说明只覆盖清单上已经写出的情况，不覆盖还没核对到的变化。
+- `basis` 随每次核对更新。说明原因时把它复制到 `dismissed_basis`，原因写进 `dismiss_reason`，与账上那条决策的理由相同，所以说明只覆盖清单上已经写出的情况，不覆盖还没核对到的变化。
 - 已消失的行长期保留，`reconcile.dismiss` 靠它区分 `gone` 和不存在的编号。宽限时间之内就对上的行直接删除，它的编号没有对外显示过，按不存在处理。
 
 ### 状态一览
@@ -369,7 +402,7 @@ flowchart TB
 - 第 10 种对落地和完成的单元，用重开的时刻与使它结束的那件事的前一件改变状态的事比较，取它的登记时刻；补登的跳过，再往前取，因为补登的时刻不是发生的时刻。不与结束的时刻比较，是因为结束可能登记得晚，用户在登记之前就已经重开，例如服务停止期间。按规定的次序，issue 在上车或批准之后才会关闭，晚于那件事的重开就不是忘了关。上车之后误关又重开、落地之后忘了关的，也归到第 10 种，由 owner 先问清楚。
 - 完成的任务也是先关 issue 再登记完成，所以用重开的时刻与它的单元全部结束的时刻比较，取法与[时限](#时限)里 `children-ended` 的起点相同；没有单元的，取最近一次建立或重新开始的登记时刻。不与任务的前一件事比较，是因为重新开始任务时先登记、后打开 issue，那次重开总是晚于登记，会把忘了关的也当成又被打开。重新开始之后没有再做单元就完成的任务仍会这样，由 owner 先问清楚。
 
-外部系统与账不一致的和自报内容有误的都有宽限时间（REQ-reconcile-004），`wait-load-idle` 也有。下表是全部种类的标识、依据和依赖的来源：
+外部系统与账不一致的和自报内容有误的都有宽限时间（REQ-reconcile-004），`wait-load-idle`、`origin-unrecorded` 和 `origin-unknown` 也有。下表是全部种类的标识、依据和依赖的来源：
 
 | 种类 | 对象 | 说明之后，什么变了才重新提出 | 来源 |
 |---|---|---|---|
@@ -388,6 +421,9 @@ flowchart TB
 | `content-incorrect` | 受核对的那件事 | 这件事多出一处说明时没有的不对；只是少了几处的不算 | — |
 | `wait-conflict-ended`、`wait-load-idle` | 等待记录 | 不再为这条等待记录提出（REQ-reconcile-056） | — |
 | `wait-overdue` | 等待记录 | 从说明的时刻起又满一个时限（REQ-reconcile-038） | — |
+| `origin-conflict` | 单元 | `OriginBasis`：引入于最近一次登记的时刻，当前落地的事件编号和它的追溯得出结果的时刻（REQ-reconcile-058） | `github` |
+| `origin-unrecorded` | 单元 | 不再提出 | `github` |
+| `origin-unknown` | 单元 | 未查明的原因 | `github` |
 | `external-unreadable` | 项目、来源和开始读不到的时刻 | 不能说明 | — |
 | `rules-invalid` | 项目 | 不能说明 | — |
 
@@ -530,6 +566,24 @@ flowchart TB
 
 说明文字写明是哪条等待记录、等的是什么和对不上的事实，例如“Wait 8 (Unit 15, example/app#44 Export to CSV): waiting for an answer for 2 hours 5 minutes; limit 2 hours”“Wait 9 (Unit 16, example/app#45 Import from CSV): waiting because of a conflict with Unit 12 (example/app#41), which has Landed”。
 
+### 缺陷来源
+
+只核对编号大于 `ledger.OriginsFrom` 的 [Bug 修复单元](../../glossary.md)，也就是启用这项功能之后建立、issue 在快照里类型是 Bug 的单元（REQ-reconcile-062）。已撤回的单元不核对 `origin-unrecorded` 和 `origin-unknown`（REQ-reconcile-060、REQ-reconcile-061），`origin-conflict` 照常核对（REQ-reconcile-057），因为撤回之前的落地仍可能与登记的引入于冲突。类型取自 `github` 来源，读不到时这三种冻结。每次核对检查全部这样的单元，个数只随 Bug 修复单元增长。引入于和追溯结果用 `ledger.Origins` 和 `ledger.Traces` 读取，追溯只看 `current` 的那一次。
+
+| 种类 | 什么时候成立 | 宽限时间 | 接收者 |
+|---|---|---|---|
+| `origin-conflict` | 引入于写了单元，最近一次落地的追溯是 `ready` 而且对到了单元，两边没有共同的单元（REQ-reconcile-057） | 没有 | owner |
+| `origin-unrecorded` | 单元没有撤回，也没有登记引入于（REQ-reconcile-060） | 有 | owner |
+| `origin-unknown` | 单元没有撤回，引入于是未查明，而单元在最近一次建立或重新开始之后登记过 `submitted`（REQ-reconcile-061） | 有 | owner |
+
+判断的细节：
+
+- 三种都只发给 owner，因为引入于按流程由 architect 登记和修改。服务不检查修改引入于的是哪个会话，与其他登记一样。按[接收者](#核心数据结构)的现有规则，owner 换人之后接手的会话收到。
+- 追溯是 `pending` 或 `unavailable`，还没有追溯，或者 `ready` 而只追溯到对不上单元的提交，都不提出冲突（REQ-reconcile-059）：没有可以比较的单元，算不上冲突。
+- `origin-conflict` 没有宽限时间，因为两边都是存好的结果，不会因为两步之间的间隔暂时对不上。引入于改到与追溯有共同的单元，或者改为未查明，下一次核对冲突消失（REQ-reconcile-058）。
+- `origin-unrecorded` 有宽限时间，因为建立单元和登记引入于可以是先后两次调用。`origin-unknown` 从送审算起，给 architect 留出评审之前补上的时间。
+- 说明文字写两边和证据，例如“Unit 75 (example/app#65 Fix export rounding): introduced by Unit 18 (example/app#47); code trace of fix 1d0: 6 lines from 77e of Unit 12 (example/app#41)”。几个修复提交、几个单元的，逐个写出，写入的提交最多列出 10 个，其余写明还有几个（REQ-reconcile-057）。另两种写成“Unit 72 (example/app#62 Fix import encoding): bug-fix unit has no introduced-by record”“Unit 71 (example/app#61 Fix date parsing): submitted while introduced-by is unknown: logs incomplete”。
+
 ### 读不到外部系统
 
 一个来源有下列任一情况时，依赖它的核对冻结（REQ-operations-020）：
@@ -559,7 +613,7 @@ flowchart TB
 1. 查出全部编号。有不存在的返回 `not-found`，有不能说明的返回 `not-dismissible`，整批不生效。
 2. 已消失的放进 `gone`。
 3. 其余的按项目和条目分组，每组调用一次 `ledger.AddDecision`。决策的问题写这一组异常的说明文字，选项是处理和不处理，选择是不处理，理由是 `reason`，撤销的办法写改正之后不需要撤销。
-4. 记下说明的时刻和依据，这些异常立即离开清单。
+4. 记下说明的时刻、原因、依据和这一组的决策编号，这些异常立即离开清单。
 
 ## 错误与失败语义
 
@@ -592,5 +646,7 @@ flowchart TB
 | 自报内容的核对和质量 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/judge_content.go`、`internal/reconcile/quality.go`、`internal/reconcile/content_position.go`、`internal/reconcile/list.go`、`internal/reconcile/service.go` |
 | 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
 | 等待记录的核对 | 已实现 | `internal/reconcile/judge_waits.go`、`internal/reconcile/gather.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/service.go`、`internal/reconcile/list.go`、`internal/reconcile/current.go`、`internal/reconcile/check.go` |
+| `History` 和 `Gaps` | 未实现 | — |
+| 缺陷来源的核对和 `OriginConflicts` | 未实现 | — |
 | 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |
 | `reconcile.list` 和 `reconcile.dismiss` | 已实现 | `internal/reconcile/tools.go` |

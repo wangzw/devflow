@@ -121,9 +121,9 @@
 
 ### REQ-session-013
 
-子 agent 的调用，系统必须算在它所属的会话名下。
+subagent 的调用，系统必须算在它所属的会话名下。
 
-- **验收**：engineer-1 的子 agent 登记工作项完成，登记人是 engineer-1。
+- **验收**：engineer-1 的 subagent 登记工作项完成，登记人是 engineer-1。
 - **状态**：未实现
 - **端到端测试**：未实现
 

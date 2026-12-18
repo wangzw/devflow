@@ -1,6 +1,6 @@
 # ledger 模块
 
-`ledger` 保存[账](../../glossary.md)：条目、依赖、事件、决策、待定事项、等待记录和统计信息。它在 [session](design-session.md) 和 [external](design-external.md) 之上，[notify](design-notify.md)、[reconcile](design-reconcile.md) 和 [dashboard](design-dashboard.md) 都从它读取。它登记已经发生的事，由此推导当前状态和依赖是否满足；它不判断流程对不对，不通知会话，也不改动 GitHub 和 git。心智模型是：事件记的是发生过的事，其余的都由事件算出来。
+`ledger` 保存[账](../../glossary.md)：条目、依赖、事件、决策、待定事项、等待记录、agent 归属、[引入于](../../glossary.md)、[代码追溯](../../glossary.md)的结果和统计信息。它在 [session](design-session.md) 和 [external](design-external.md) 之上，[telemetry](design-telemetry.md)、[notify](design-notify.md)、[reconcile](design-reconcile.md)、[stats](design-stats.md) 和 [dashboard](design-dashboard.md) 都从它读取。它登记已经发生的事，由此推导当前状态和依赖是否满足；它不判断流程对不对，不通知会话，也不改动 GitHub 和 git。心智模型是：事件记的是发生过的事，其余的都由事件算出来。
 
 首次阅读先看核心概念、职责和走查，再看“核心算法与流程”。“外部接口契约”“核心数据结构”和“错误与失败语义”供查阅。
 
@@ -22,6 +22,8 @@
 - 推导条目的当前状态、是否已结束、依赖是否满足、正被哪一步的依赖挡住。
 - 登记决策、待定事项和待定事项的结果。
 - 登记和结束会话的[等待记录](../../glossary.md)；条目开工、上车或结束时，在同一个事务里结束其中不再成立的。
+- 登记和撤销 [agent 归属](../../glossary.md)，供 [telemetry](design-telemetry.md) 把 token 算到单元上。
+- 登记和修改 [Bug 修复单元](../../glossary.md)的引入于；Bug 修复单元落地之后做一次代码追溯，把结果连同证据保存下来（REQ-ledger-088 至 REQ-ledger-097）。
 - 观察到登记过的合并段进入目标分支时登记落地，写入 CI 的耗时（[ADR-landing-from-target](../../adr/adr-landing-from-target.md)）。
 - 在登记事件时写入各段用时，计算平时用时。
 - 送审和落地之后得出改动规模，派发和计划变更时得出计划规模，都记在这件事上。
@@ -38,6 +40,7 @@
 - 推断缘由和起因（REQ-ledger-050）。服务只写自己确知的一种：它登记的落地由哪次上车引起（REQ-ledger-051）。
 - 判断自报内容有没有漏写、前后是否一致，由 [reconcile](design-reconcile.md#自报内容) 负责。
 - 判断开着的等待记录是否还成立、开得是否太久，由 [reconcile](design-reconcile.md#等待记录) 负责。
+- 判断引入于是否登记、是否与代码追溯一致，由 [reconcile](design-reconcile.md#缺陷来源) 负责；按日期列出缺陷来源，由 [stats](design-stats.md#缺陷来源) 负责。
 - 记录会话之间提问和答复的内容、issue 的打开和关闭、分支和 worktree 的清理、CI 的结果。要等答复的提问只有一条等待记录，写明谁在等谁、为什么。
 
 ## 外部接口契约
@@ -76,6 +79,7 @@
 | `items[].parent` | 工作项必填 | 上级条目 |
 | `items[].issue` | 否 | issue 的编号，整数。工作项不能写 |
 | `items[].depends_on[]` | 否 | 依赖，见下表。只有单元和工作项能写 |
+| `items[].introduced_by` | 否 | [引入于](#引入于)，`{items[], unknown}`：`items[]` 是引入缺陷的单元，`unknown` 是未查明的原因，两者恰好写一个。只有单元能写 |
 
 | 依赖的字段 | 含义 |
 |---|---|
@@ -98,7 +102,7 @@
 - 任务和单元的 owner 是调用者（REQ-ledger-004）。工作项不保存 owner 和 assignee，读取时用所属单元的（REQ-ledger-006）。
 - 每个条目同时得到一条 `created` 事件（REQ-ledger-010）。
 - 任务没有开工和上车，依赖限制不了它的任何一步，所以等待的一方只能是单元或工作项（REQ-ledger-042）。给任务写了依赖的，返回 `invalid-argument`，`detail` 写明是哪个条目，以及依赖要写在它的单元上。任务可以是被等的一方。
-- `parent` 和 `on` 可以写同一批里另一个条目的 issue 号，与它们在数组里的先后无关。
+- `parent`、`on` 和 `introduced_by.items[]` 可以写同一批里另一个条目的 issue 号，与它们在数组里的先后无关。
 - 同一批里有两项的 `kind`、`title` 和上级都相同，而且都没有 issue 的，返回 `invalid-argument`，不合成一个。
 - issue 已经对应另一个条目时返回 `issue-taken`，`detail` 写明是哪个条目，不论它有没有结束（REQ-ledger-039）。issue 在 GitHub 上是否存在不检查。
 
@@ -117,6 +121,7 @@
 | `owner` | 否 | 新的 owner，写会话名。工作项不能写 |
 | `add_dependencies[]` | 否 | 加上的依赖，字段与 `depends_on` 相同 |
 | `remove_dependencies[]` | 否 | 去掉的依赖：`on` 必填，`until` 和 `blocks` 可以不写，不写就匹配全部 |
+| `introduced_by` | 否 | 新的引入于，写法与 `ledger.create` 相同，整份替换。只有单元能写，不能去掉 |
 
 加上的依赖按 `ledger.create` 的规则检查，任务同样不能加。改一条依赖，是在同一次调用里去掉旧的、加上新的。`on`、`until` 和 `blocks` 都相同的依赖只存一条，再次加上只更新理由。去掉不存在的依赖不算错误。assignee 只能由 `dispatched` 改变。
 
@@ -191,7 +196,7 @@
 
 | 名字 | 用于 | 下限 | 含义 |
 |---|---|---|---|
-| `tokens` | 全部 | 0 | token 用量 |
+| `tokens` | 全部 | 0 | token 用量。服务照收照存，统计和 Dashboard 不用它，单元的 token 由遥测按 agent 归属得出（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)） |
 | `plan-declared-items` | `dispatched`、`replanned` | 1 | 计划里写了几个工作项 |
 | `plan-code-lines` | `dispatched`、`replanned` | 0 | 预计增加和删除的代码行数，不含测试、文档和生成的文件 |
 | `plan-files` | `dispatched`、`replanned` | 0 | 预计涉及几个文件 |
@@ -335,6 +340,42 @@
 
 返回 `{wait, duplicate}`。已经结束的，不论原来由谁、怎样结束，都直接返回原来的结果，`duplicate` 为真，不改写，也不再检查调用者和时间（REQ-ledger-071）。会话与服务同时结束同一条时，后到的一方因此得到先结束的结果。
 
+### `ledger.link_agent`
+
+`POST /api/v1/ledger/link_agent`，登记一条 [agent 归属](../../glossary.md)：会话启动的一个 Workflow 运行，或者派出的一个 subagent，为哪个单元或工作项工作（REQ-ledger-081）。
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `item` | 是 | 单元或工作项 |
+| `kind` | 是 | `workflow` 是 Workflow 运行，`agent` 是 subagent |
+| `ref` | 是 | Claude Code 给出的编号。Workflow 运行以 `wf_` 开头，subagent 以 `a` 开头，其余只有字母、数字、`_` 和 `-`，最长 64 个字符 |
+
+| 检查 | 返回 |
+|---|---|
+| 条目是任务，或者编号的写法不符合 `kind`（REQ-ledger-082） | `invalid-argument` |
+| 同一个 `kind` 和 `ref` 已经登记到另一个条目，没有撤销（REQ-ledger-083） | `invalid-argument`，`detail` 写明已登记在哪个条目上 |
+| 条目不存在，issue 没有登记 | `not-found`、`not-recorded` |
+
+条目已经结束的照样登记（REQ-ledger-086），因为 agent 可能在条目结束之前就已工作，只是登记晚了。归属登记在条目上，与登记它的会话现在用哪个标识无关：会话恢复、换了标识之后，以前登记的照样有效；新进程启动的 Workflow 和 subagent 另行登记。编号的写法以 Claude Code 给出的为准（[REF-claude-code-monitoring](../../references.md)），服务只检查前缀和字符，不检查这个运行或 agent 是否存在。
+
+返回 `{link, duplicate}`，`link` 的字段与 `ledger.show` 的 `agents[]` 相同。同一个 `kind` 和 `ref` 已经登记到同一个条目、没有撤销的，返回原来那条，`duplicate` 为真（REQ-ledger-084）。登记追加一条 `agent-linked` 变化。
+
+### `ledger.unlink_agent`
+
+`POST /api/v1/ledger/unlink_agent`，撤销一条登记错的 agent 归属（REQ-ledger-085）。
+
+| 字段 | 必填 | 含义 |
+|---|---|---|
+| `link` | 是 | agent 归属的编号 |
+| `reason` | 是 | 为什么撤销，不能为空 |
+
+| 检查 | 返回 |
+|---|---|
+| 编号不存在 | `not-found` |
+| `reason` 为空 | `invalid-argument` |
+
+撤销写上时刻、会话和原因，不删除这一行，追加一条 `agent-unlinked` 变化。返回 `{link, duplicate}`；已经撤销的，直接返回原来的结果，`duplicate` 为真，不改写。撤销之后，同一个编号可以再登记到正确的条目上。任何登记过名字的会话都可以撤销，撤销的会话记在 `removed_by`。
+
 ### `ledger.show`
 
 `GET /api/v1/ledger/show`，参数是 `item` 和 `project`，都可以不写。
@@ -370,8 +411,26 @@
 | `events[]` | 按次序排列，`{id, at, by, event, commit, commit_at, base, branch, assignee, note, reason, causes, occurred_at, size, metrics, corrections, backfilled, deleted}`。`deleted` 在删除过的事件上是 `{at, by, reason}`，其余为空 |
 | `decisions[]`、`pendings[]`、`metrics[]` | 这个条目的决策、待定事项和统计信息 |
 | `waits[]` | 这个条目的全部等待记录，包括已结束的，不含它下一层条目的（REQ-ledger-079） |
+| `agents[]` | 登记在这个条目上的全部 agent 归属，包括撤销了的，不含它下一层条目的（REQ-ledger-087） |
+| `introduced_by` | 只在单元上有。`{items[], unknown, at, by, history[]}`：现在的引入于，最近一次登记的时刻和会话；`history[]` 是以前的内容，按修改的次序，每一项 `{items[], unknown, at, by}`。没有登记时为空（REQ-ledger-097） |
+| `origin_traces[]` | 只在单元上有。各次落地的代码追溯，按落地的次序，写法见下（REQ-ledger-097） |
 
 等待记录写成 `{id, item, kind, waited_session, waited_item, reason, started_at, started_by, start_occurred_at, ended_at, ended_by, ended_how, end_occurred_at}`。`item` 和 `waited_item` 是条目，会话写当前的名字；开着的后四项为空，服务结束的 `ended_by` 为空，没有写发生时间的对应字段为空。
+
+agent 归属写成 `{id, item, kind, ref, at, by, removed_at, removed_by, remove_reason}`，没有撤销的后三项为空。
+
+代码追溯写成 `{event, current, state, detail, traced_at, fixes[], units[], unmatched[]}`，各字段的取值：
+
+| 字段 | `ready` | `unavailable` | `pending` |
+|---|---|---|---|
+| `event`、`current` | 落地的事件编号；是不是单元按次序最近一次落地，读取时得出 | 同左 | 同左 |
+| `detail` | 空 | 英文写明原因 | 英文写明还要再算的原因，分三种情况：修复提交还没有定出的写“fix commits not known yet”；有待算的修复提交的，取第一个待算的提交的原因；其余只剩未尝试的，写“not traced yet” |
+| `traced_at` | 得出结果的时刻 | 得出结果的时刻 | 最近一次尝试的时刻，还没有尝试过的为空 |
+| `fixes[]` | 每个[修复提交](../../glossary.md)一项，`{commit, state, detail, traced_at}`，各自的状态、原因和最近一次尝试的时刻；`state` 另有 `untried`，表示还没有尝试，`detail` 和 `traced_at` 为空；算不出的提交照列 | 同左 | 同左，已经算好的提交也照列；修复提交还没有定出的为空 |
+| `units[]` | `{item, lines, commits[]}`，`commits[]` 是 `{fix, commit, lines}` | 空 | 空，整次算好之前不列出部分结果 |
+| `unmatched[]` | 对不上单元的写入提交，`{fix, commit, lines}` | 空 | 空 |
+
+这一项在登记落地时就有，见[代码追溯](#代码追溯)；只在单元的编号大于 `OriginsFrom`、issue 在快照里类型是 Bug 时列出。
 
 事件里这几项的写法：
 
@@ -406,6 +465,7 @@ type Item struct {
 type EventRecord struct {
     ID                            EventID
     Item                          ItemID
+    Position                      int // 在条目内的次序，从 1 起
     At                            time.Time
     By                            SessionID // 为零表示服务登记
     Event                         Event
@@ -415,6 +475,7 @@ type EventRecord struct {
     Causes                        []Cause
     OccurredAt                    time.Time // 没有写时为空
     CommitAt                      time.Time // 所写提交的提交时间，没有提交或没能补全时为空
+    CorrectedAt                   time.Time // 最近一次更正的时刻，没有更正过时为空
     Metrics                       map[string]float64
     Backfilled                    bool
     ChangesStatus                 bool
@@ -422,8 +483,10 @@ type EventRecord struct {
 }
 
 type Cause struct {
-    Kind string // event、decision、pending、wait
-    ID   int64
+    Kind    string // event、decision、pending、wait
+    ID      int64
+    Text    string // 写法与 ledger.show 的 causes 相同，只由 EventsBetween 填写
+    Deleted bool   // 指向的事件已经删除，只由 EventsBetween 填写
 }
 
 type Wait struct {
@@ -441,6 +504,51 @@ type Wait struct {
     EndedBy         SessionID // 开着或服务结束时为零
     EndedHow        string    // self、other、service，开着时为空
     EndOccurredAt   time.Time
+}
+
+type AgentLink struct {
+    ID           LinkID
+    Project      ProjectID
+    Item         ItemID
+    Kind         string // workflow、agent
+    Ref          string // Claude Code 给出的编号
+    At           time.Time
+    By           SessionID
+    RemovedAt    time.Time // 没有撤销时为空
+    RemovedBy    SessionID
+    RemoveReason string
+}
+
+type DefectOrigin struct {
+    Item    ItemID
+    Items   []ItemID // 引入缺陷的单元，按编号排列，未查明时为空
+    Unknown string   // 未查明的原因，写了单元时为空
+    At      time.Time
+    By      SessionID
+}
+
+type OriginTrace struct {
+    Event    EventID // 落地的事件
+    Item     ItemID
+    Current  bool      // 是不是单元按次序最近一次落地的，读取时得出
+    State    string    // ready、pending、unavailable
+    Detail   string    // ready 为空
+    TracedAt time.Time // ready 和 unavailable 是得出结果的时刻，pending 是最近一次尝试的时刻，没有尝试过的为空
+    Fixes    []TraceFix
+    Lines    []TraceLine // 只在 ready 时有
+}
+
+type TraceFix struct {
+    Commit   string
+    State    string    // untried、ready、pending、unavailable
+    Detail   string    // untried 和 ready 为空
+    TracedAt time.Time // 最近一次尝试的时刻，untried 为空
+}
+
+type TraceLine struct {
+    Fix, Commit string // 修复提交，在它之前写入这些行的提交
+    Unit        ItemID // 对不上单元时为零
+    Lines       int
 }
 
 type Size struct {
@@ -473,6 +581,37 @@ type Dependency struct {
     Met, NeverMet bool
 }
 
+type Filter struct {
+    Project                ProjectID
+    Kinds                  []Kind
+    Parent, Item           ItemID
+    Ended                  *bool
+    EndedSince, EndedUntil time.Time
+    Pending                PendingID
+    Since                  time.Time
+    From, To               time.Time
+    Owner, Assignee        SessionID
+    Unresolved             bool
+    MetricName             string
+}
+
+type WaitFilter struct {
+    Project   ProjectID
+    Item      ItemID
+    Kind      string
+    StartedBy SessionID
+    Open      *bool
+    From, To  time.Time
+}
+
+type LinkFilter struct {
+    Project   ProjectID
+    Items     []ItemID
+    Kind, Ref string
+    ID        LinkID
+    Active    bool
+}
+
 type Blocking struct {
     Step         Step
     Dependencies []Dependency // 没有满足的
@@ -480,12 +619,49 @@ type Blocking struct {
 }
 ```
 
+三种筛选条件的字段都是零值不筛选，`From` 和 `To` 要么都写、要么都不写，时间段是 `[From, To)`。
+
+`Filter` 供 `List`、`Pendings`、`Decisions` 和 `Metrics` 共用：
+
+| 字段 | 用于 | 含义 |
+|---|---|---|
+| `Project` | 全部 | 项目 |
+| `Kinds` | `List`、`Metrics` | 条目的种类 |
+| `Parent` | `List` | 上级条目 |
+| `Item` | `Pendings`、`Decisions`、`Metrics` | 所属的条目 |
+| `Ended` | `List` | 是否已结束 |
+| `EndedSince`、`EndedUntil` | `List` | 最近一次结束的时刻，前者含、后者不含；写了任何一个就只取已结束的 |
+| `Pending` | `Pendings` | 一个待定事项的编号 |
+| `Since` | `Pendings`、`Decisions`、`Metrics` | 提出或写入的时刻不早于它 |
+| `From`、`To` | `Pendings`、`Decisions`、`Metrics` | 待定事项取提出到有结果的区间与时间段重叠的，没有结果的区间算到现在；决策和统计信息取时刻落在时间段里的 |
+| `Owner`、`Assignee` | `List` | 负责的会话 |
+| `Unresolved` | `Pendings` | 只取没有结果的 |
+| `MetricName` | `Metrics` | 统计信息的名字；以 `..` 结尾的匹配这个前缀的全部用时 |
+
+`WaitFilter` 供 `Waits` 使用：
+
+| 字段 | 含义 |
+|---|---|
+| `Project`、`Item`、`Kind`、`StartedBy` | 项目、所属的条目、种类、登记人 |
+| `Open` | 为空取全部，为真只取开着的，为假只取已结束的 |
+| `From`、`To` | 取起止区间与时间段重叠的。区间的两头用显示时刻：写了发生时间的用发生时间，没有写的用登记的时刻，与回放相同；开着的区间算到现在 |
+
+`LinkFilter` 供 `AgentLinks` 使用：
+
+| 字段 | 含义 |
+|---|---|
+| `Project` | 项目 |
+| `Items` | 登记到这些条目上的 |
+| `Kind`、`Ref` | Workflow 运行或 subagent，以及 Claude Code 给出的编号 |
+| `ID` | agent 归属的编号 |
+| `Active` | 只取没有撤销的 |
+
 | 方法 | 结果 |
 |---|---|
 | `ResolveItem(ctx, tx, ref, project string) (Item, error)` | 按“条目的写法”找到条目，其他模块的工具也用它 |
 | `Get(tx, ItemID)`、`ByIssue(tx, ProjectID, number)` | 一个条目 |
 | `GetMany(tx, []ItemID) map[ItemID]Item` | 一次读多个条目，按编号索引；加入调用方的只读事务，不写库；空列表返回空 map；重复编号合并；有不存在的编号时返回 `not-found`，不返回部分结果 |
-| `List(tx, Filter)` | 条目列表，`Filter` 有 `Project`、`Kinds`、`Parent`、`Ended *bool`、`EndedSince`、`Owner` 和 `Assignee`，按编号排列 |
+| `List(tx, Filter)` | 条目列表，按编号排列 |
 | `Summary(tx, ItemID) string` | `ledger.show` 里的汇总文字 |
 | `Events(tx, ItemID) []EventRecord` | 全部事件，按次序，不含删除的 |
 | `EventsSince(tx, ProjectID, []Event, since) []EventRecord` | 项目里 `since` 之后登记的几种事件，例如用来统计退回次数 |
@@ -495,9 +671,9 @@ type Blocking struct {
 | `Blocked(tx, ItemID) *Blocking` | 正被哪一步的依赖挡住，没有就为空 |
 | `BlockedMany(tx, []ItemID) map[ItemID]*Blocking` | 一次求多个条目当前被什么挡住，按编号索引；每个存在的编号都有值，没有被挡住时值为空；加入调用方的只读事务，不写库；空列表返回空 map；重复编号合并；有不存在的编号时返回 `not-found`，不返回部分结果 |
 | `BlockedSpans(tx, ItemID, Step, since) []Span`、`PendingSpans(tx, ItemID, since) []Span` | 从 `since` 起，这一步被依赖挡住、条目有待定事项没有结果的时段，`Span` 是 `{From, To}`，`To` 为空表示还没有结束；按时间排列，互不重叠 |
-| `Pendings(tx, Filter)`、`Decisions(tx, Filter) []Decision`、`Metrics(tx, Filter)` | 待定事项、决策和统计信息，可以按项目、条目和时间筛选，统计信息另可以按名字，待定事项另可以只取没有结果的 |
+| `Pendings(tx, Filter)`、`Decisions(tx, Filter) []Decision`、`Metrics(tx, Filter)` | 待定事项、决策和统计信息，按编号排列 |
 | `AddDecision(tx, Decision) (DecisionID, error)` | 登记决策，供 `reconcile` 在自己的事务里记入说明的原因，不判断重复 |
-| `Waits(tx, WaitFilter) []Wait` | 等待记录，可以按项目、条目、种类和登记人筛选，可以只取开着的，按编号排列 |
+| `Waits(tx, WaitFilter) []Wait` | 等待记录，按编号排列。时间段按显示时刻筛选，供回放使用；[reconcile](design-reconcile.md#等待记录) 计时仍用登记的时刻 |
 | `InProgress(tx) bool` | 本机全部项目里，有没有当前状态是“In progress”、没有结束的单元或工作项。所属单元已结束的工作项不算 |
 | `Owners(tx, ProjectID) []SessionID` | 项目全部条目的 owner，去掉重复的，包括已结束的条目 |
 | `Usual(tx, ProjectID, Kind, from Event, to []Event) (median, count)` | 平时用时和记录的次数。`to` 为空时取离开 `from` 的全部用时，不含撤回 |
@@ -505,8 +681,14 @@ type Blocking struct {
 | `RegisteredBranches(tx, ProjectID)` | 登记过的分支 `{Item, Event, Branch, Use}`，`Use` 取 `work` 或 `segment`，前者来自开工，后者来自上车 |
 | `UnitOf(tx, ProjectID, commit) (ItemID, bool)` | 目标分支上的提交属于哪个单元 |
 | `SizeOf(tx, EventID) Size` | 一件送审或落地的改动规模 |
+| `Origins(tx, []ItemID) map[ItemID]DefectOrigin` | 一次读多个单元的引入于，没有登记的不在结果里 |
+| `Traces(tx, []ItemID) map[ItemID][]OriginTrace` | 一次读多个单元已经写入的代码追溯，按落地的次序 |
+| `OriginsFrom(tx) ItemID` | 缺陷来源从哪个条目编号之后算起，见[代码追溯](#代码追溯) |
 | `Corrections(tx, ProjectID, since) int` | 项目里 `since` 之后更正过几次 |
 | `LastRecorded(tx, SessionID) time.Time` | 会话最近一次登记或修改账的时刻，登记和结束等待记录也算；服务结束的等待记录不算在任何会话名下 |
+| `AgentLinks(tx, LinkFilter) []AgentLink` | agent 归属，按编号排列 |
+| `EventsBetween(tx, ProjectID, from, to, after *Cursor, limit) ([]EventRecord, *Cursor)` | 项目里显示时刻在 `[from, to)` 的事件，按显示时刻和编号排列，从游标 `after` 之后取最多 `limit` 件；还有没取完的，返回下一页的游标，否则为空。显示时刻是写了发生时间的用发生时间，没有写的用登记时刻；游标是 `{显示时刻, 编号}`。返回的事件的起因带着 `Text` 和 `Deleted`，写法与 `ledger.show` 的 `causes` 相同，指向的事件在时间段之外的也写出 |
+| `StatusAt(tx, ProjectID, t) []ItemState` | 项目里在时刻 `t` 已经建立、还没有结束的条目，各自那时的当前状态和进入它的显示时刻。每个条目只取显示时刻早于 `t` 的事件，按 `{显示时刻, 编号}` 排列之后推导，与 `EventsBetween` 的次序相同，推导规则与 `Events` 相同；`ItemState` 另写明那时是不是返工：当前状态是 Returned，或者是 In progress 而最近一次建立或重新开始之后登记过 `submitted` 或 `approved`。发生时间写得与账上的次序不一致时，`t` 之后的状态可能与按次序推导的当前状态不同，回放以显示时刻为准，账以次序为准 |
 | `SameCommit(a, b string) bool` | 两个提交是否相同，允许其中一个是缩写 |
 | `Changes(tx, after, limit)`、`Subscribe()` | 账的变化，见下一节 |
 
@@ -518,7 +700,7 @@ type Blocking struct {
 
 | `Kind` | 什么时候追加 | `Item` | `Ref` | `Data` |
 |---|---|---|---|---|
-| `event` | 登记一件事，包括 `created` 和补登的 | 这个条目 | 事件编号 | `{event, backfilled}`，`created` 另有 `item`，是建立时的标题、种类、上级、issue、owner 和依赖 |
+| `event` | 登记一件事，包括 `created` 和补登的 | 这个条目 | 事件编号 | `{event, backfilled}`，`created` 另有 `item`，是建立时的标题、种类、上级、issue、owner、依赖和引入于 |
 | `event-corrected` | 更正一件事 | 这个条目 | 事件编号 | `{fields}` |
 | `event-sized` | 得出一件送审或落地的改动规模，包括更正基点之后重新得出 | 这个条目 | 事件编号 | — |
 | `decision-corrected` | 更正用户的一个决定 | 所属的条目，可以为空 | 决策编号 | `{fields}` |
@@ -526,11 +708,14 @@ type Blocking struct {
 | `dependency-met`、`dependency-unmet` | 条目某一步的依赖变为全部满足，或者不再全部满足 | 等待的条目 | — | `{step, caused_by_item, caused_by_event, deleted}` |
 | `children-ended` | 任务的单元由没有全部结束变为全部结束 | 任务 | — | — |
 | `pending-raised`、`pending-resolved` | 提出待定事项，登记结果 | 所属的条目，可以为空 | 待定事项编号 | — |
-| `item-updated` | 修改了条目 | 这个条目 | — | `{fields, before, after}`，改了依赖时 `fields` 含 `dependencies`。`before` 和 `after` 只含改了的字段，依赖写修改之前和之后的整份列表（REQ-ledger-062） |
+| `item-updated` | 修改了条目 | 这个条目 | — | `{fields, before, after}`，改了依赖时 `fields` 含 `dependencies`，改了引入于时含 `introduced_by`。`before` 和 `after` 只含改了的字段，依赖写修改之前和之后的整份列表（REQ-ledger-062） |
+| `agent-linked`、`agent-unlinked` | 登记和撤销一条 agent 归属 | 登记到的条目 | agent 归属的编号 | `{kind, ref}` |
 
 `event-corrected`、`event-sized` 和 `decision-corrected` 供 `reconcile` 使用，`notify` 不为它们产生通知。
 
 等待记录的登记和结束不追加变化：它们不改变推导的结果，不产生通知，`reconcile` 每次核对都直接读取开着的等待记录。服务结束等待记录时，引起它的那件事已经追加了自己的变化。
+
+`agent-linked` 和 `agent-unlinked` 供 [telemetry](design-telemetry.md#token-的归属) 按次序读取，据此把已经收到的请求改算到新的归属上；`notify` 和 `reconcile` 不处理这两种。
 
 依赖因为 `ledger.update` 而变化时，`caused_by_item` 是条目自己，`caused_by_event` 为空。因为删除而变化时，`caused_by_event` 是删除的那件事，`deleted` 为真。同一次调用追加的次序是：先是各条目的 `event`、`event-deleted` 或 `item-updated`，再是依赖的变化，最后是 `children-ended`。
 
@@ -539,7 +724,7 @@ type Blocking struct {
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [session](design-session.md) | 识别调用者，得出项目，编号与名字互换 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
-| [external](design-external.md) | 查找项目，查提交，计算改动规模，读外部变化 | 访问 git 的方法在事务之外调用 |
+| [external](design-external.md) | 查找项目，查提交，计算改动规模，读外部变化；快照里 issue 的类型，代码追溯的 `Blame` | 访问 git 的方法在事务之外调用 |
 | `internal/clock` | 登记的时刻 | 测试时换成可控的时钟 |
 | speed（[REF-speed](../../references.md)） | 声明工具，访问数据库，后台任务的启动和停止 | 写事务开始时就取得写锁 |
 | merge-train（[REF-merge-train](../../references.md)） | 合并段由它落地 | 运行时不调用它，只依靠它用快进方式更新目标分支、提交编号不变 |
@@ -566,6 +751,13 @@ erDiagram
     sessions |o--o{ items : "owner、assignee"
     sessions |o--o{ events : "登记人"
     sessions |o--o{ waits : "登记人、被问的会话"
+    items ||--o{ agent_links : "为它工作的 Workflow 运行和 subagent"
+    items ||--o| defect_origins : "引入于"
+    defect_origins ||--o{ defect_origin_units : "引入缺陷的单元"
+    events ||--o| origin_traces : "落地的代码追溯"
+    origin_traces ||--o{ origin_trace_fixes : "每个修复提交"
+    origin_trace_fixes ||--o{ origin_trace_lines : "证据"
+    sessions |o--o{ agent_links : "登记人、撤销人"
 ```
 
 三层条目放在同一张表里，`parent` 指向上级，依赖、事件和统计信息可以指向任何一层。`decisions`、`pending`、`waits` 和 `metrics` 可以不属于任何条目，所以另存项目。一条依赖指向两个条目，等待的一方和被等的一方。一条等待记录最多指向两个条目，所属的条目和冲突的条目，后者可以属于其他项目。`sessions` 属于 `session` 模块，这里只保存它的编号。
@@ -636,6 +828,12 @@ sequenceDiagram
 | `decisions` | `id`、`project_id`、`item_id`、`at`、`by`、`source`、`question`、`options`、`choice`、`reason`、`undo` | — |
 | `pending` | `id`、`project_id`、`item_id`、`kind`、`question`、`context`、`options`、`recommendation`、`raised_at`、`raised_by`、`resolution`、`resolved_at`、`resolved_by` | — |
 | `waits` | `id`、`project_id`、`item_id`、`kind`、`waited_session_id`、`waited_item_id`、`reason`、`started_at`、`started_by`、`start_occurred_at`、`ended_at`、`ended_by`、`ended_how`、`end_occurred_at` | 开着的行里，登记人、项目、条目、种类和等待对象都相同的最多一行，登记时在写事务里检查 |
+| `agent_links` | `id`、`project_id`、`item_id`、`kind`、`ref`、`at`、`by`、`removed_at`、`removed_by`、`remove_reason` | 没有撤销的行里，`kind` 和 `ref` 相同的最多一行，登记时在写事务里检查 |
+| `defect_origins` | `item_id`、`unknown`、`at`、`by` | 每个单元最多一行；`unknown` 为空时至少有一行 `defect_origin_units` |
+| `defect_origin_units` | `item_id`、`origin_item_id` | 两个字段一起唯一 |
+| `origin_traces` | `event_id`、`item_id`、`state`、`detail`、`traced_at` | 每件落地最多一行，在登记落地的写事务里写入 |
+| `origin_trace_fixes` | `event_id`、`fix_commit`、`state`、`detail`、`timeouts`、`traced_at` | `(event_id, fix_commit)` 唯一；`timeouts` 是尚未被算好清零的超时次数 |
+| `origin_trace_lines` | `event_id`、`fix_commit`、`commit`、`origin_item_id`、`lines` | `(event_id, fix_commit, commit)` 唯一；只为算好的修复提交写入；`origin_item_id` 在对不上单元时为空 |
 | `metrics` | `project_id`、`item_id`、`event_id`、`name`、`value`、`at` | `event_id` 只在随事件上报时有 |
 | `segment_commits` | `event_id`、`commit` | 两个字段一起唯一 |
 | `ledger_changes` | `seq`、`project_id`、`item_id`、`kind`、`ref`、`at`、`by`、`data` | 长期保留 |
@@ -648,6 +846,8 @@ sequenceDiagram
 - `decisions`、`pending`、`waits`、`event_causes`、`event_sizes` 和 `corrections` 同条目一样长期保留，供事后审计和还原经过。
 - `waits` 的 `started_at` 和 `ended_at` 是登记的时刻，计时都用它们；`start_occurred_at` 和 `end_occurred_at` 是会话写明的发生时间，只用来还原经过，与事件的 `at` 和 `occurred_at` 相同。等待记录不存消息的内容，结束之后除了不能再结束，没有别的修改。
 - 计划规模不另建表，作为服务写入的三个统计信息记在派发或计划变更上。
+- 引入于和代码追溯的五张表同条目一样长期保留。引入于的修改不另建表，修改之前和之后的内容在 `item-updated` 里，`ledger.show` 的 `history[]` 由它得出。
+- `agent_links` 同条目一样长期保留。撤销只写上时刻、会话和原因，不删除这一行，所以单元的 token 用到过哪些归属、哪些撤销了，事后都查得到。
 
 ### 状态一览
 
@@ -711,15 +911,15 @@ sequenceDiagram
 2. 在事务之外调用 `external.ResolveCommit` 补全 `commit` 和 `base`，同时得到提交时间。结果是 `missing` 的拒绝，是 `unknown` 的照写。登记 `boarded` 的，或者登记 `landed` 而且写了 `base` 的，再算出它包含的提交。
 3. 开写事务，重新读取条目和事件。是重复登记的，返回原来那条，附带的统计信息也不再写入。
 4. 记下受影响的依赖和任务现在的推导结果。
-5. 插入事件、起因和登记时的条件，更新 `items` 的 `branch`、`assignee`，写入用时和会话上报的统计信息。派发和计划变更另外写入[计划规模](#计划规模)，送审和落地写入一行还没有得出的改动规模。
+5. 插入事件、起因和登记时的条件，更新 `items` 的 `branch`、`assignee`，写入用时和会话上报的统计信息。派发和计划变更另外写入[计划规模](#计划规模)，送审和落地写入一行还没有得出的改动规模，落地另外写入[代码追溯](#代码追溯)的行。
 6. 重新推导，与第 4 步比较，追加变化。按[等待记录](#等待记录)的规则结束不再成立的等待记录。
-7. 提交之后唤醒订阅者。登记了 `boarded`、`submitted` 或 `landed` 的，另外唤醒后台的执行者。
+7. 提交之后唤醒订阅者。登记了 `boarded`、`submitted` 或 `landed` 的，另外唤醒后台的执行者；登记了 `landed` 的，还唤醒[代码追溯](#代码追溯)的执行者。
 
 `at` 取服务收到调用的时刻，登记人取自请求头（REQ-ledger-012）。几个条目一起登记时，第 4 步和第 6 步对整次调用只做一次，所以任务和它的单元一起撤回时，任务已经结束，不追加 `children-ended`（REQ-notice-005）。
 
 ### 次序和补登
 
-`position` 在一个条目内从 1 开始连续编号。普通的登记排在最后。补登的事放在 `before` 指的那件事紧前面，它和后面的各加一。几件事先后以同一个 `before` 补登时，先登记的在前。
+`position` 在一个条目内从 1 开始连续编号，读取的方法都在 `EventRecord.Position` 里给出。普通的登记排在最后。补登的事放在 `before` 指的那件事紧前面，它和后面的各加一。几件事先后以同一个 `before` 补登时，先登记的在前。`backfilled` 只在带 `before` 插入时为真；只写了发生时间、发生时间早于登记时刻而排在最后的，`backfilled` 为假，回放另按发生时间标明补登；更正发生时间不改变 `backfilled`。
 
 当前状态由次序得出，所以 `before` 那件事或它之后有改变状态的事时，补登不影响当前状态。之后只有计划变更或再次派发的，补登的就成为最近一件改变状态的事，当前状态随之更新。
 
@@ -729,7 +929,7 @@ sequenceDiagram
 
 1. 检查参数和事件。已经删除的，直接返回。
 2. 开写事务，记下受影响的依赖和任务现在的推导结果，与登记时相同。
-3. 写上删除的时刻、会话和原因。删去它的 `segment_commits` 和改动规模，以及记在它上面的统计信息。缘由、起因和更正的记录保留，用来查看误登记的经过。
+3. 写上删除的时刻、会话和原因。删去它的 `segment_commits`、改动规模和代码追溯，以及记在它上面的统计信息。删除的是 `boarded`，而有落地由它引起、这件落地的追溯还没有修复提交的，先在同一个写事务里处理：这次 `boarded` 的 `segment_commits` 已经算出的，把它写进那件落地的 `origin_trace_fixes`，都是未尝试，`origin_traces.detail` 改为“not traced yet”，再删去；还没有算出的，那件落地的追溯记为 `unavailable`，原因是“fix commits unknown: boarding deleted”，因为基点随这次 `boarded` 一起删去，以后再也定不出修复提交。缘由、起因和更正的记录保留，用来查看误登记的经过。
 4. 按剩下的事件重新得出 `items` 的 `branch` 和 `assignee`，重新计算这个条目的全部[用时](#用时)。
 5. 重新推导，追加变化。删除之后条目已结束的，按[等待记录](#等待记录)的规则结束它上面开着的等待记录；删除之后单元已结束的，同样结束它下面没有结束的工作项上的全部等待记录，与登记时的规则一致。已经结束的等待记录不重新打开。删除使条目由已结束变为没有结束时，这个条目的“之前”用条目结束那一刻记下的开工依赖、上车依赖和任务单元是否全部结束，而不用第 2 步记下的结果；“之后”是删除之后的账。不一致的补上对应的依赖变化或 `children-ended`，一致的不补；补的变化记在恢复的那一刻，`blocked.since` 因此从这一刻算起，不往回推。其他条目仍与第 2 步记下的结果比较。
 6. 提交之后唤醒订阅者和落地登记。
@@ -792,6 +992,7 @@ sequenceDiagram
 | 决策 | 同一个会话登记的决策 | 全部内容相同，更正过的与最初登记的版本比较 |
 | 待定事项 | 同一个会话提出、还没有结果的待定事项 | 全部内容相同 |
 | 等待记录 | 同一个会话登记、还开着的等待记录 | 项目、条目、种类、被问的会话和冲突的条目都相同；原因和发生时间不参加比较 |
+| agent 归属 | 没有撤销的 agent 归属，不论哪个会话登记的 | 条目、`kind` 和 `ref` 都相同 |
 
 - 更正过的事件或决策，重复登记时与最初登记的版本比较，不看更正后的内容；多次更正也一样。
 - 缘由、起因、发生时间、上报的数值和送审的 `base` 不参加比较。它们与原来不同的，仍返回原来那条，不改变它，要改用 `ledger.correct`。
@@ -821,8 +1022,8 @@ sequenceDiagram
 
 1. 从 `ledger_positions` 的位置继续读取 `external.Changes`。遇到 `target-ci-finished`，而且 `attempt` 是第一次的，写入统计信息 `target-ci`，值是结束减去开始（REQ-ledger-031）。重跑的耗时不记，因为它只运行失败的部分。其他种类跳过。
 2. 对每个登记过 `boarded` 的单元，按次序取最近一次 `boarded`。它之后没有 `unboarded` 和 `landed` 的，不论当前状态是什么，用它的提交调用 `external.OnTarget`。登记时没能补全的提交，先补全再查，仍然补不全的留到下一次。
-3. 在目标分支上的，开写事务，重新检查最近一次 `boarded` 仍是那一次，而且它之后仍没有 `unboarded` 和 `landed`，再登记 `landed`：提交是合并段末端，没有登记人，起因是这次 `boarded`（REQ-ledger-051），用时、变化和[等待记录](#等待记录)的结束与会话登记时相同（REQ-ledger-033）。
-4. 对 `boarded` 和写了 `base` 的 `landed`，还没有算出 `segment_commits` 的，重新计算。
+3. 在目标分支上的，开写事务，重新检查最近一次 `boarded` 仍是那一次，而且它之后仍没有 `unboarded` 和 `landed`，再登记 `landed`：提交是合并段末端，没有登记人，起因是这次 `boarded`（REQ-ledger-051），用时、变化、[等待记录](#等待记录)的结束和[代码追溯](#代码追溯)的行与会话登记时相同（REQ-ledger-033）。
+4. 对 `boarded` 和写了 `base` 的 `landed`，还没有算出 `segment_commits` 的，重新计算。算出之后，在同一个写事务里为用到这些提交、还没有修复提交的落地写入 `origin_trace_fixes`，见[代码追溯](#代码追溯)。
 5. 对 `event_sizes` 里还是 `pending` 的，计算[改动规模](#改动规模)。
 
 没有下车就登记了退回、开工或撤回的，合并段仍可能落地。第 2 步不看当前状态，落地照样登记，单元变为“Landed”，次序不对由对账提出。
@@ -877,9 +1078,76 @@ sequenceDiagram
 
 1. 检查参数。改了 `base` 的，在事务之外用 `external.ResolveCommit` 补全，落地的另外算出它包含的提交。
 2. 开写事务，重新读取事件或决策，校验新的内容。与现在的完全相同的，直接返回。
-3. 把要改的字段原来的内容写进 `corrections`，再改成新的。改了 `base` 的，把改动规模恢复为 `pending`。改了会话登记的 `landed` 的 `base` 的，用第 1 步算出的提交在同一个写事务里替换这件事的 `segment_commits`，不保留旧的提交；算不出新提交时先清空，由后台的执行者补上。
+3. 把要改的字段原来的内容写进 `corrections`，再改成新的。改了 `base` 的，把改动规模恢复为 `pending`。改了会话登记的 `landed` 的 `base` 的，用第 1 步算出的提交在同一个写事务里替换这件事的 `segment_commits`，不保留旧的提交；算不出新提交时先清空，由后台的执行者补上。同一个写事务里删去这件落地在 `origin_traces`、`origin_trace_fixes` 和 `origin_trace_lines` 里的全部行，再按登记落地时的做法重新建行，修复提交取新的 `segment_commits`，都是未尝试，由追溯的执行者重新处理。
 4. 事件追加 `event-corrected`，决策追加 `decision-corrected`。不比较推导的结果，因为自报内容不参与推导。
 5. 提交之后唤醒订阅者，改了 `base` 的另外唤醒后台的执行者。
+
+### 引入于
+
+[引入于](../../glossary.md)在 `ledger.create` 和 `ledger.update` 的写事务里登记，只读写账，不访问外部系统，GitHub 和 git 读不到时照常登记（REQ-ledger-088、REQ-ledger-091）。
+
+引入于登记在账上，不从 Bug issue 正文的 Introduced by 一节解析：正文是人写的自由文字，写法不一，读取还要 GitHub 可读；账上的登记有固定的写法，写错的单元当场拒绝，修改有前后的记录，对账和统计读到的都是同一份。issue 上的那一节由 architect 照账上的内容写，供人阅读。
+
+| 检查 | 返回 |
+|---|---|
+| 写在任务或工作项上；`items[]` 里有不是单元的条目，或者有单元自己；`items[]` 为空而 `unknown` 也为空；两者都写了（REQ-ledger-089） | `invalid-argument`，`detail` 写明是哪一项 |
+| `items[]` 里的条目不存在，issue 没有登记 | `not-found`、`not-recorded` |
+
+- 引入缺陷的单元可以属于其他项目，写作 `example/lib#8`，通常已经结束。服务不检查它是否在这个单元之前落地，也不检查这个单元的 issue 是不是 Bug：类型只取自快照，登记时快照可能还没有这个 issue。
+- `ledger.update` 写了 `introduced_by` 的整份替换，与现在的相同时不算修改。修改追加 `item-updated`，`before` 和 `after` 写整份引入于（REQ-ledger-090）。引入于不能去掉，只能改成别的单元或未查明。
+- 单元结束之后照样登记和修改（REQ-ledger-090），因为查清来源可能在落地之后。
+- `items[]` 按编号排列，重复的只存一个。
+
+### 代码追溯
+
+[Bug 修复单元](../../glossary.md)落地之后，服务对这次落地的[修复提交](../../glossary.md)做一次[代码追溯](../../glossary.md)，结果存进 `origin_traces`、`origin_trace_fixes` 和 `origin_trace_lines`（REQ-ledger-092）。只做一次：结果长期保留，统计和对账只读存好的，以后不再追溯，返工改写历史、清理分支之后也不受影响（REQ-ledger-094）。
+
+服务第一次以有这项功能的版本启动时，把账上最大的条目编号记进 `ledger_positions`，作为 `OriginsFrom`，新装的服务记为零。只有编号更大的单元参加追溯和[对账](design-reconcile.md#缺陷来源)（REQ-ledger-096）：之前建立的单元没有登记引入于，追溯了也无从比较。
+
+登记 `landed` 的写事务里，不论是会话登记还是服务登记，单元的编号大于 `OriginsFrom`、有 issue 的，就为这次落地写一行 `origin_traces`，状态是 `pending`，并把修复提交逐个写进 `origin_trace_fixes`，状态是 `untried`。修复提交这样定出：
+
+| 落地 | 修复提交 |
+|---|---|
+| 服务登记的 | 引起它的那次 `boarded` 的 `segment_commits` |
+| 会话登记、写了 `base` 的 | 这件落地自己的 `segment_commits` |
+| 会话登记、没有写 `base` 的 | 落地写的那一个提交 |
+
+`origin_traces.detail` 在修复提交已经定出时是“not traced yet”，否则是“fix commits not known yet”。合并段的提交那时还没有算出的，先只写 `origin_traces`，修复提交在后台执行者补上 `segment_commits` 的同一个写事务里写入，`detail` 同时改为“not traced yet”。修复提交在建行时抄下一份，之后删除那次 `boarded`，追溯不受影响。建行时不看 issue 的类型，因为类型取自快照，登记落地时快照里可能还没有这个 issue；类型不是 Bug 的单元的行不会被追溯，查询和统计也不列出。
+
+追溯由单独的一个后台执行者负责，不与登记落地的执行者共用，因为追溯可能要几分钟，不能推迟落地的登记。它在启动时、登记了 `landed` 之后和每分钟各运行一次：
+
+1. 开只读事务，取状态是 `pending`、已经有修复提交的 `origin_traces`，按事件编号排列。用 `external.Facts` 取快照里 issue 的类型，只处理类型是 Bug 的单元的；快照里还没有这个 issue 的，留到以后。
+2. 在事务之外，对一件落地的修复提交逐个调用 `external.Blame`：先是 `untried` 的，再是 `pending` 的，后者按上一次尝试的时刻从早到晚，所以排在后面的提交不会一直轮不到。每次最长 30 秒；一件落地每一轮合计最长 2 分钟，到时还没有轮到的提交保持原来的状态，不算超时。
+3. 开写事务，重新检查这件落地没有删除、它的修复提交在这期间没有重建，有变化的结果作废。按第一张表写入这一轮每个修复提交的结果和尝试的时刻，再按第二张表得出整件落地的结果。
+4. 一件落地失败不影响其他落地，下一轮照常处理。
+
+每个修复提交的状态（REQ-ledger-093）：
+
+| 情况 | 这个修复提交 | `detail` |
+|---|---|---|
+| 还没有调用过 `Blame` | `untried` | 空 |
+| `Blame` 返回写入的提交，可以是空列表 | `ready`，`timeouts` 清零 | 空 |
+| `invalid-argument`，合并提交 | `unavailable` | “merge commit” |
+| `invalid-argument`，提交确定已不在 | `unavailable` | “commit no longer exists” |
+| 超时 | `pending`，`timeouts` 加一；加到 3 的改为 `unavailable` | “timed out (30 seconds)”，改为 `unavailable` 时是“timed out 3 times” |
+| 登记的克隆历史不完整，读不到外部系统，git 失败 | `pending`，`timeouts` 不变 | git 给出的原因 |
+
+`timeouts` 是尚未被算好清零的超时次数：同一修复提交累计第三次超时改为算不出；非超时的待算不计也不清零；算好清零。
+
+整件落地的结果由各修复提交得出：
+
+| 各修复提交 | 整件落地 | `detail` |
+|---|---|---|
+| 修复提交还没有写入，或者有 `untried` 或 `pending` 的 | `pending`，在全部修复提交都有结果之前一直如此 | 第一个 `pending` 的提交的原因；只剩 `untried` 的写“not traced yet”；还没有修复提交的写“fix commits not known yet” |
+| 都是 `unavailable` | `unavailable` | 各提交的原因，例如“merge commit” |
+| 都有结果，`ready` 的提交的 `Blame` 都返回空列表 | `unavailable` | “no changed or deleted lines”，没有改掉或删掉的行 |
+| 都有结果，有 `ready` 的提交返回了写入的提交 | 把这些写入的提交用 `UnitOf` 对到单元，去掉对到单元自己的行，那是同一个合并段里后面的提交改了前面提交的行，不是缺陷的来源。还有行的为 `ready`；没有行的为 `unavailable` | `ready` 为空；`unavailable` 是“all changed lines were written by this unit”，改删的行都由本单元写入 |
+
+整件是 `ready` 时，`unavailable` 的提交连同原因照列在 `fixes[]` 里，单元只由 `ready` 的提交得出。整件的 `traced_at` 在得出 `ready` 或 `unavailable` 时写入得出的时刻，`pending` 时写入最近一次尝试的时刻，还没有尝试过的为空。
+
+`ready` 和 `unavailable` 不再改变，只有两种情况例外：删除这件落地的，它在三张表里的行一起删去；更正会话登记的落地的 `base` 的，修复提交变了，见[更正](#更正)，删去三张表里的旧行，按登记落地时的做法重新建行。单元的其他落地都不受影响。
+
+单元重新开始之后再次落地的，每次落地各有一份追溯，以前的保留（REQ-ledger-095）。`current` 不保存，读取时取单元按次序最近一次落地的那一份。对账用 `current` 的那一份；统计按期间里最近一次落地取对应的那一份，它不一定是 `current`。删除较晚的那次落地之后，较早的一份自动成为当前的，它的结果不受影响；能删除的只有会话登记的落地，服务登记的不能删除（REQ-ledger-046）。重新开始而还没有再次落地的，当前的仍是原来那一次。
 
 ### 等待记录
 
@@ -918,10 +1186,10 @@ sequenceDiagram
 
 | 错误码 | 什么时候 |
 |---|---|
-| `invalid-argument` | 缺少必填的参数，写了这种事件或条目用不到的参数，取值不在范围内，上下级不符合三层关系，给任务写了依赖，`until` 或 `blocks` 用在不适用的条目上，`base` 不是 `commit` 的祖先，起因不可能成立，发生时间晚于登记的时刻，固定名字的数值用错了地方或者超出范围，同一批里有两项相同的条目，要删除的事件不能删除，要更正的内容不能更正；等待记录挂在不适用的条目或状态上，等待对象是自己，结束的时间早于开始，调用者不能结束这条等待记录 |
+| `invalid-argument` | 缺少必填的参数，写了这种事件或条目用不到的参数，取值不在范围内，上下级不符合三层关系，给任务写了依赖，`until` 或 `blocks` 用在不适用的条目上，`base` 不是 `commit` 的祖先，起因不可能成立，发生时间晚于登记的时刻，固定名字的数值用错了地方或者超出范围，同一批里有两项相同的条目，要删除的事件不能删除，要更正的内容不能更正；等待记录挂在不适用的条目或状态上，等待对象是自己，结束的时间早于开始，调用者不能结束这条等待记录；agent 归属登记到任务上，编号的写法不对，编号已登记到另一个条目，撤销没有写原因；引入于写在任务或工作项上，写的条目不是单元或者是单元自己，单元和未查明都没有写或者都写了 |
 | `issue-taken` | 建立或修改时，issue 已对应另一个条目，同一批里两个条目写了同一个 issue 也算 |
 | `dependency-cycle` | 建立或修改之后会互相等待 |
-| `not-found` | 条目、事件、决策、待定事项或等待记录的编号不存在 |
+| `not-found` | 条目、事件、决策、待定事项、等待记录或 agent 归属的编号不存在 |
 | `already-resolved` | 待定事项已经有另一个结果 |
 
 - 失败的调用不留下任何内容。没有得到应答的，用同样的参数重试。
@@ -932,9 +1200,11 @@ sequenceDiagram
 
 - 登记、修改、更正、落地登记和写入改动规模各用一个写事务。条件在事务里重新检查，事务之外得到的只有提交是否存在、合并段包含哪些提交和改动有多大。
 - 等待记录的登记和结束各用一个写事务。服务结束等待记录与引起它的登记或删除在同一个写事务里，所以条目开工之后，查询不会看到它上面还开着等负载的记录。
+- agent 归属的登记和撤销各用一个写事务，与它追加的变化一起提交。同一个编号的两次登记同时到达时，后取得写锁的一方看到先登记的那条，按重复或登记到另一个条目处理。
 - 同一个条目的两次登记先后执行，次序由取得写锁的先后决定，不比较 `at`。`at` 早于前一件事时，用时记为零。
 - 查询在只读事务里执行，一次返回的内容是同一时刻的。
 - 落地登记和改动规模由同一个执行者处理，不与自己并发。计算规模期间这件事删除或者又更正了基点的，结果作废，按现在的内容重算。它与会话的登记并发时，以事务里重新检查的结果为准。
+- 代码追溯由自己的执行者逐件落地处理，不与自己并发。`Blame` 在事务之外调用，写入之前在写事务里重新检查落地和修复提交，所以与删除、更正同时发生时，以写事务里看到的为准。
 - `AddDecision` 和全部读取方法加入调用方的事务，不自行提交。`AddDecision` 不追加变化。
 
 ## 实现状态
@@ -952,3 +1222,6 @@ sequenceDiagram
 | 改动规模和计划规模 | 已实现 | `internal/ledger/sizes.go`、`internal/ledger/size_worker.go`、`internal/ledger/plan_size.go`、`internal/ledger/show.go`、`internal/ledger/landing.go` |
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
 | 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |
+| agent 归属 | 未实现 | — |
+| 引入于和代码追溯 | 未实现 | — |
+| 回放和统计用的读取：`EventsBetween`、`StatusAt`，`Waits` 和 `Pendings` 的时间段，按结束时刻筛选的 `List`，事件的更正时刻 | 未实现 | — |

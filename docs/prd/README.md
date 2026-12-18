@@ -27,6 +27,7 @@
 | 纠正漏掉的步骤 | [纠正漏掉的步骤](journeys/journey-correct-a-missed-step.md) |
 | 纠正填错的内容 | [纠正填错的内容](journeys/journey-correct-reported-content.md) |
 | 服务中断和 GitHub 登录失效 | [服务中断和 GitHub 登录失效](journeys/journey-recover-from-outage.md) |
+| 复盘一段时间的开发 | [复盘一段时间的开发](journeys/journey-review-a-period.md) |
 
 ### 能力
 
@@ -39,6 +40,8 @@
 | Dashboard | [Dashboard](features/prd-dashboard.md) |
 | 运行与恢复 | [运行与恢复](features/prd-operations.md) |
 | 遥测 | [遥测](features/prd-telemetry.md) |
+| 回放 | [回放](features/prd-replay.md) |
+| 统计 | [统计](features/prd-stats.md) |
 | 两个角色共用的流程要求 | [两个角色共用的流程要求](features/prd-workflow.md) |
 | architect | [architect](features/prd-architect.md) |
 | engineer | [engineer](features/prd-engineer.md) |

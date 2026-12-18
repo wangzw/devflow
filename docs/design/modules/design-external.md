@@ -28,6 +28,7 @@
 - 判断目标分支 CI 的开始、结束、失败和恢复（REQ-ledger-031、REQ-notice-010）。
 - 回答关于提交的问题：是否存在，是否在目标分支上，一个合并段含哪些提交（REQ-ledger-013、REQ-ledger-033、REQ-reconcile-015）。
 - 计算一段改动有多大，分代码、测试、文档和生成的文件（REQ-ledger-055、REQ-ledger-059）。
+- 找出一个提交改掉和删掉的行由哪些提交写入，供代码追溯使用（REQ-ledger-092）。
 - 记录每个来源读不到的时段和原因（REQ-operations-018、REQ-operations-020）。
 
 ### 非职责
@@ -102,6 +103,8 @@ type Issue struct {
     Title       string
     Open        bool
     StateLabels []string  // issue 上的全部标签
+    Type        string    // issue 类型的名字，例如 Bug；没有类型时为空
+    CreatedAt   time.Time // 提出的时间
     ClosedAt    time.Time // 开着时为空
     ReopenedAt  time.Time // 最近一次重开的时间，没有重开过时为空
 }
@@ -160,6 +163,7 @@ type Outage struct {
 
 - `Issues` 是仓库的全部 issue，不含 PR，包括已关闭的。删除或转走的 issue 不在其中。
 - `StateLabels` 是 issue 上的全部标签，不作筛选，哪些算状态标签由使用方按规则文件判断。
+- `Type` 和 `CreatedAt` 取自同一个列表请求，不另发请求，正文不保存。`ledger` 和 `reconcile` 用 `Type` 判断单元是不是 [Bug 修复单元](../../glossary.md)，`stats` 显示 `CreatedAt`（REQ-ledger-092、REQ-reconcile-062、REQ-stats-014）。
 - `Branches` 把同名的分支合成一个，`Places` 列出它在哪些地方、各在哪个提交。它含目标分支，不含远端跟踪分支。
 - `AppearedAt` 是分支从哪里都没有变为有的时刻，第一次看到时也算。分支在一处删除、别处还有，不改变它。worktree 按路径和分支同样处理，PR 关闭之后又打开的也是重新出现。说明过原因的异常靠它和 `ReopenedAt` 判断要不要重新提出（REQ-reconcile-036）。
 - `Worktrees` 不含克隆的主工作树，也不含目录已经不在的。正在变基的 worktree，git 显示为没有检出分支，`Branch` 写正在变基的那个分支，否则解决冲突期间它会被当成没有对应的条目。其余没有检出分支的，`Branch` 为空。
@@ -211,6 +215,26 @@ type Lines struct {
 | `Refresh` | 立即进行一轮观察，返回时结果已经写入。任何来源失败都返回错误，成功的来源照常写入 |
 
 `Refresh` 和 `ResolveCommit` 的抓取必须在调用之后才开始。已经在进行的那一次可能在调用方推送之前就读过远端，所以只能等它结束，再由等待的调用共用新的一次。
+
+### 写入的提交
+
+```go
+type Blamed struct {
+    Commit string // 写入这些行的提交
+    Lines  int
+}
+
+func Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
+```
+
+`Blame` 返回 `commit` 改掉和删掉的行在它的父提交上由哪些提交写入，每个提交几行，按行数从多到少排列；只增加了行的返回空列表。做法见[代码追溯](#代码追溯)。只在登记的克隆里执行只读的 git 命令，不抓取，不访问 GitHub，供 [ledger](design-ledger.md#代码追溯) 在单元落地之后调用。
+
+| 情况 | 返回 |
+|---|---|
+| `commit` 有几个父提交 | `invalid-argument`，`detail` 是“merge commit” |
+| `commit` 确定已不在：登记的克隆有目标分支的全部历史，全部克隆都读得到，都没有这个提交 | `invalid-argument`，`detail` 是“commit no longer exists” |
+| 登记的克隆历史不完整（浅克隆），有克隆打不开或读不到，git 失败 | `external-unavailable`，调用方以后重试 |
+| 30 秒之内没有完成 | 超时的错误，写“timed out (30 seconds)”，调用方能与上一行区分 |
 
 ### 外部变化
 
@@ -284,7 +308,7 @@ stateDiagram-v2
 |---|---|---|
 | `projects` | 一个项目 | `id`、`repo_id`（GitHub 的仓库编号，唯一）、`name`、`target`、`baseline`、`clone`（登记的克隆）、`registered_at` |
 | `clones` | 项目的一个本机克隆 | `project_id`、`path`（主工作树的绝对路径，裸仓库是它自己，子模块是主仓库下的 `.git/modules/<名字>`）、`registered_by_user` |
-| `external_issues` | 一个 issue | 编号、标题、是否开着、标签、关闭和最近一次重开的时间 |
+| `external_issues` | 一个 issue | 编号、标题、是否开着、标签、类型、提出的时间、关闭和最近一次重开的时间 |
 | `external_branches` | 一个分支在一处的末端 | 项目、分支名、克隆（远端为空）、提交、末端变为这个提交的时刻、分支出现的时刻 |
 | `external_worktrees` | 一个 worktree | 项目、克隆、路径、分支、提交、出现的时刻 |
 | `external_pull_requests` | 一个开着的 PR | 编号、标题、分支、提交、打开的时间、出现的时刻 |
@@ -292,7 +316,7 @@ stateDiagram-v2
 | `external_target_ci` | 目标分支上一个提交的一轮 CI | 提交、`attempt`、这一轮最小的 run 编号、创建时间、起止时间、结果、失败的 job、链接、已经追加过 `target-ci-finished` 的最大 `attempt` |
 | `external_outages` | 一段读不到的时段 | `project_id`、`source`、`detail`、`started_at`、`ended_at` |
 | `external_changes` | 一条外部变化 | `seq`、`project_id`、`kind`、`at`、`data` |
-| `external_positions` | 一个项目的一个来源读到哪里 | 最近读成功的那一轮开始的时刻、连续失败的次数和第一次失败的时刻、增量读取的起点、目标分支的末端、CI 是否正在失败和从何时开始、已经判断过的 CI 轮的次序 |
+| `external_positions` | 一个项目的一个来源读到哪里 | 最近读成功的那一轮开始的时刻、连续失败的次数和第一次失败的时刻、增量读取的起点、issue 的类型和提出时间是否已经补齐、目标分支的末端、CI 是否正在失败和从何时开始、已经判断过的 CI 轮的次序 |
 
 `ReadAt` 也存在数据库里，与快照在同一个事务里更新，服务启动时清空。连续失败的次数也这样保存和清空。核对在一个只读事务里读到的快照和 `ReadAt` 因此总是同一次观察的。每次写入读取结果时，同一事务里先把该项目该来源晚于现在的时刻收回到现在：已结束而起点晚于现在的时段删去，结束晚于现在的截到现在，还开着而起点晚于现在的起点改为现在，已有起点相同的行就合并成一行；`first_failure_at` 晚于现在的也改为现在，`read_at` 晚于现在的清空。这样时钟拨回不会让外部核对停到未来的时刻。
 
@@ -350,7 +374,7 @@ stateDiagram-v2
 
 | 部分 | 怎样读 | 怎样写入 |
 |---|---|---|
-| issue | 第一次按创建时间读取全部。之后只读更新时间在起点之后的，起点是已读到的最晚更新时间减 5 分钟 | 更新或新增对应的行，跳过 PR |
+| issue | 第一次按创建时间读取全部。之后只读更新时间在起点之后的，起点是已读到的最晚更新时间减 5 分钟。升级之后类型和提出时间还没有补齐的项目，下一轮先把全部 issue 读一遍，否则升级之前提出、之后没有改动过的 Bug issue 认不出类型 | 更新或新增对应的行，跳过 PR；补齐之后记下已经补齐，再照增量读取 |
 | 评论 | 读取整个仓库更新时间在起点之后的 issue 评论，起点同上，但不早于项目登记的时刻 | 新评论各追加一条 `issue-comment` |
 | PR | 读取全部开着的 | 新增和更新，去掉不在列表里的 |
 | CI | 读取目标分支上由 `push` 触发的最近 100 个 workflow run | 见[目标分支的 CI](#目标分支的-ci) |
@@ -468,6 +492,16 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 仓库标记按 git 的布尔属性取值：真值为标记，假值或写成 `-属性` 为取消，未指定按未标记处理。标记写成取消的，例如 `-linguist-generated`，跳过内置规则里同一种分类。内置分类规则的版本初值为 1。第 4 行到第 6 行的内容改变时，`Rules` 加一，使用方由此知道两次结果按不同的规则得出。
 
+### 代码追溯
+
+`Blame` 照 SZZ 的办法（[REF-szz](../../references.md)），在登记的克隆里执行只读的 git 命令：
+
+1. 用 `git diff -U0 -w -M` 比较父提交和 `commit`，得到修改之前一侧的各段行号。只增加行的段没有修改之前的行，跳过；只改了空白的行不出现在比较的结果里。二进制文件和子模块跳过。改名或移动的文件用修改之前的路径。
+2. 每个文件用一次 `git blame -w --porcelain`，带上这些段的 `-L`，在父提交上查出每一行最后由哪个提交写入。
+3. 按写入的提交合计行数。
+
+不按行数设上限：大面积重写的修复会得到很多候选，照实返回各自的行数，由使用方列出，用户判断。
+
 ### GitHub 的配额
 
 - 每个 GET 都带上次得到的 `ETag`，没有变化时 GitHub 返回 304，不消耗配额。起点不变时请求的地址也不变，空闲的项目因此几乎不消耗配额。304 带 `Link` 头时下一页取自它，不带时沿用上一次保存的。
@@ -496,7 +530,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 `Outages` 的 `detail` 是最近一次失败的原因，用英文写明读不到什么，不出现内部错误码和只供日志的底层原因，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
 
-后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable`、`SegmentCommits` 和 `ChangeSize` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“timed out (30 seconds)”或“timed out (2 minutes)”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
+后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable`、`SegmentCommits`、`ChangeSize` 和 `Blame` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“timed out (30 seconds)”或“timed out (2 minutes)”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
 
 全部读取都可以重复。
 
@@ -517,5 +551,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 目标分支的 CI | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 查提交和合并段 | 已实现 | `internal/external/resolve.go`、`internal/external/commits.go`、`internal/external/fetch.go` |
 | 改动规模 | 已实现 | `internal/external/size.go`、`internal/external/size_rules.go`、`internal/external/git/size.go` |
+| issue 的类型和提出时间 | 未实现 | — |
+| 写入的提交（`Blame`） | 未实现 | — |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
 | 读不到的记录 | 已实现 | `internal/external/outages.go`、`internal/external/round.go` |

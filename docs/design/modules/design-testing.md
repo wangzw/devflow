@@ -7,7 +7,7 @@
 ## 职责
 
 - 定义时钟接口，给生产代码提供真实时钟，给测试提供手动推进的时钟。
-- 提供 `FakeGitHub`，保存测试设定的 issue、评论、PR 和 CI，记录收到的每个请求，并能模拟故障。
+- 提供 `FakeGitHub`，保存测试设定的 issue（包括类型和正文）、评论、PR 和 CI，记录收到的每个请求，并能模拟故障。
 - 提供 `SandboxRepo`，用真实 git 建立远端、几个克隆和 worktree，模拟落地、强制更新和直接推送。
 - 提供 `FakeSession`，作为 MCP 客户端带着请求头调用工具，包括查询[通知](../../glossary.md)。
 - 提供 `Harness`，装配服务的全部或一部分，能中断之后用同一个数据目录重新启动。
@@ -200,7 +200,40 @@ flowchart TB
 | L1 | 新标识的第一批遥测写入失败，随后同一个标识的几个请求同时到达 | 失败之后没有留下 run；之后只建一个 run，遥测都归在它下面 |
 | L1 | 数据库插件使遥测的写入一直失败，同时会话连续登记 | 会话的登记全部成功；遥测按 `write-failed` 计数丢弃 |
 | L1 | 短时间送来超过队列上限的遥测 | 超出的按 `queue-full` 计数丢弃，应答的 `partial_success` 写明条数；会话的登记照常 |
+| L1 | Workflow 运行登记到单元，其中的 agent 派出的 agent 登记到这个单元的工作项，三者各发出请求；主会话和一个没有登记的 agent 也各发出请求 | 每次请求只落在最近一级登记上，单元的合计等于两条归属之和；主会话的记作调度开销，没有登记的记作没有归属 |
+| L1 | 一个 agent 的请求写入之后才登记它的归属，随后撤销 | 登记之后这些请求从没有归属改算到归属上，撤销之后改回；重算到一半 `Kill` 再启动，合计与不中断时相同 |
+| L1 | 原始遥测横跨 100 天，补登一个 100 天之前的 agent 的归属；另一个单元落地 100 天之后，撤销它的一条归属 | 还在保留期里的请求改算，已经删除的保持没有归属；撤销之后那个单元的 token 合计不变，与会话按天记下的算到归属上的 token 一致 |
+| L1 | Bug 修复单元的合并段有两个提交，后一个改了前一个写的行和单元 15 写的行；另一个单元的合并段只有一个合并提交；第三个的修复只增加了行；第四个落地时登记的克隆打不开；第五个落地时登记的克隆是浅克隆；第六个的修复提交在目标分支改写之后确定已不在 | 第一个只列出单元 15 和它的行数，不含单元自己；第二个、第三个和第六个是算不出，写明原因，不推测；第四个和第五个是待算，克隆恢复、补全历史之后自动算好 |
+| L1 | 一个修复提交的 `Blame` 三次超时，期间另一个单元落地；另一个修复提交超时一次，接着克隆读不到一次，再超时两次；一件落地有两个修复提交，其中一个是合并提交 | 第一个前两次是待算，累计第三次超时改为算不出，原因是超时，另一个单元的落地登记没有推迟；第二个读不到的那次不计也不清零，累计第三次超时时改为算不出；第三件整次算好，单元只由另一个提交得出，合并提交连同原因列在 `fixes[]` 里 |
+| L1 | 一件落地有 8 个修复提交，每次 `Blame` 都接近 30 秒，一轮的 2 分钟只够 4 个；其中一个提交一直读不到 | 落地的写事务里已有 8 个未尝试的修复提交；每轮先处理未尝试的，再按上一次尝试的时刻处理待算的，每个提交都轮得到；全部有结果之前整件一直是待算 |
+| L1 | 一个单元两次落地都是手工合并之后由会话登记的 `landed`，都在服务第一次追溯之前；之后更正较早那次的基点；再删除较晚的那次；另有一个服务登记的落地，删除引起它的 `boarded` | 两次落地登记时各建好一份追溯，`current` 在后一份；更正之后较早那份在三张表里的旧行删去，按新的修复提交重建为未尝试，重新追溯，当前的一份不变；删除之后较晚的一份一起删去，较早的一份成为当前的，结果不变；删除 `boarded` 之后，服务登记的那次落地的修复提交和追溯不变 |
+| L1 | 升级之前建立的 Bug 修复单元在升级之后落地；类型是 Task 的单元落地；GitHub 和 git 都读不到时建立 Bug 修复单元并登记引入于 | 前两个没有追溯，也没有缺陷来源的异常；第三个登记成功，GitHub 恢复之后照常核对 |
+| L1 | 一个 Bug 修复单元没有登记引入于就撤回；另一个登记未查明、送审之后撤回；第三个落地之后引入于与追溯冲突，重新开始之后撤回 | 前两个都不提出没有登记引入于和送审时仍未查明的异常，撤回之前已经提出的，下一次核对消失；第三个的冲突照常提出 |
+| L1 | 服务登记的落地引用的 `boarded` 合并段的提交还没有算出时，删除这次 `boarded`；另一件落地用 `dbtest` 直接造出合并段已经算出、追溯行只有 `origin_traces` 而没有修复提交的状态，再删除它的 `boarded`。正常流程里两者在同一个写事务里写入，这一例检查数据不一致时的处理 | 前一件落地的追溯记为算不出，原因写明上车已删除；后一件在删除之前写入修复提交，之后照常追溯 |
+| L1 | 落地时合并段的提交还没有算出，之后算出，再之后追溯 | `ledger.show` 和统计的 `detail` 先是“fix commits not known yet”，再是“not traced yet”，两处取值相同 |
+| L1 | 引入于写另一个项目的单元，改为未查明再改回；写任务、工作项、单元自己，未查明不写原因，两者都写 | 前几次登记成功，`item-updated` 记下每次修改前后的整份引入于，`ledger.show` 的 `history[]` 与之一致；后几次都被拒绝，账不变 |
+| L1 | 统计期间落地 6 个 Bug 修复单元，覆盖五种结论和一条说明过原因的冲突；统计时断开 `FakeGitHub` 和 `SandboxRepo` | 结论和是否说明过原因与 reconcile 的异常一致；统计期间没有访问 GitHub 和 git |
+| L1 | 期间里一个 Bug 修复单元落地两次；另一个落地之后重新开始，现在没有结束；第三个落地之后撤回；第四个在期间之后又落地一次 | 四个都列出；第一个按第二次落地和它的追溯；第四个按期间里那次落地，冲突的说明按没有说明 |
+| L1 | 一个单元期间里先登记一次落地，之后又用 `before` 补登一次更早的落地 | 缺陷来源列出的是 `position` 较大的那次，也就是先登记的那次，以及它的追溯 |
+| L1 | 单元 75 的冲突说明过原因之后，引入于从单元 18 改为单元 19，追溯仍是单元 12，在下一次核对之前运行统计 | 结论是冲突，写没有说明；下一次核对之后，原来的异常消失，新的冲突随即提出 |
+| L1 | 单元先登记派发，再登记开工并写明开工发生在派发登记之前；`StatusAt` 取两件事之后的时刻 | 按 `{显示时刻, 编号}` 推导，与 `EventsBetween` 的次序一致，状态是派发；账按次序推导的当前状态仍是进行中 |
+| L1 | 等待记录和待定事项各有三条：在时间段之前结束的，跨过时间段开头的，在时间段里开始、现在还开着的；另有一条等待记录在时间段之后才登记，写明开始和结束都发生在时间段里 | `Waits` 和 `Pendings` 按时间段只返回每种的后两条，开着的区间算到现在；那条补登的等待记录按显示时刻也返回 |
 | L2 | 用 gzip 压缩的请求、错误的 `Content-Type`、超过 4 MiB 的请求体、解不开的请求体、不带 `devflow.session` 的请求 | 依次得到 200、415、413、400，以及写明丢弃条数的部分成功 |
+| L2 | 回放的时间段跨过原始遥测保留期的边界，中间有一段服务没有运行，事件超过一页的上限，有 25 个会话 | 不早于 `raw_since` 的部分是按段的活动，整天早于它的日子是每日汇总，每天一份；`raw_since` 所在那天早于它的部分标原始遥测已删除，不画数，不重复计算；停机的那段在 `gaps` 里；事件和会话分页续取之后不重不漏，不分页的字段只在第一页 |
+| L2 | `raw_since` 是 9 月 19 日 15:00，时间段先是当天 16:00 到 18:00，再是当天 9:00 到 18:00，再是 9 月 18 日 0:00 到 19 日 18:00 | 前一次全部按段，没有 `days[]`；后一次 9:00 到 15:00 标原始遥测已删除，15:00 起按段，`days[]` 为空；第三次 `days[]` 只有 9 月 18 日一份 |
+| L2 | 保留期 90 天的服务清理过一次，改成 180 天之后重启，回放 100 天之前的一天 | `raw_since` 仍是原来的清理水位，那一天只有每日汇总 |
+| L2 | 旧版按 90 天清理过，升级到有清理水位的版本，保留期改为 180 天并重启，回放 100 天之前的一天；第二个库的旧版保留期是 100 天，一轮清理在事件表已经删到截止、数据点表还留着更早的数据点时中断，升级之后保留期设为 180 天并重启，回放 100 天之前的那一天；第三个库的原始遥测已经全部删除；第四个库旧版的事件表已经删空，数据点表还落在后面 | 前一个的水位是三个时刻中最晚的，那一天只有每日汇总；第二个的水位是事件表最老一条剩余的时刻，它不早于那一轮的截止，晚于数据点表最老剩余的时刻，那一天早于水位的部分标原始遥测已删除，晚于水位的部分按段画；第三个的水位取 `last_cleanup_at` 减 `last_retention`；第四个的水位取数据点表最新一条的时刻，此前的日子不按段画 |
+| L2 | 单元 18 的开工没有写起因，它等的单元 17 两分钟之前落地；单元 17 的落地由服务登记；单元 20 的开工写了起因，指向时间段之前的一件事，那件事后来删除了；任务 9 登记完成没有写起因 | 单元 18 的开工和任务 9 的完成写明没有起因；单元 17 的落地起因是那次上车；单元 20 的起因照登记的显示，`text` 写明那件事，`deleted` 为真；查询账，没有起因的仍为空 |
+| L2 | 单元 23 的开工起因是一条用户的决定，单元 24 的开工起因是一个有了结果的待定事项，单元 15 的开工起因是一条等负载的等待记录 | 三件开工的 `causes` 分别写明那条决策、那个待定事项和那条等待记录，`text` 的写法与 `ledger.show` 相同 |
+| L2 | 单元 21 送审之后没有退回，engineer 自己要改而再次开工；单元 22 批准之后又开工 | 两段都是返工；时间段从它们返工的时候开始时，`initial` 的 `rework` 为真；计数里单元 22 从已批准移到在实施 |
+| L2 | 一个会话连续 10 段活跃时长都满，其中 3 段的模型请求和工具调用是其余段的三倍；另一个会话只有一段有记录，是一次上下文压缩，活跃秒数、模型请求和工具调用三项都为零 | 页面上前一个会话那 3 段是第五档，其余 7 段是第三档，仍是忙；后一个会话那一段是最浅的第一档 |
+| L2 | 事件的缘由都很长，2000 件会超过 1 MiB；会话的段也很多；另有一件事的缘由本身超过 1 MiB | 每页的 `events[]` 和 `sessions[]` 序列化之后各不超过 1 MiB，只有那件本身超过 1 MiB 的事例外，它所在那一页的 `events[]` 只有它；事件和会话按游标续取之后不重不漏 |
+| L2 | 一个会话一天里有 1200 条 `api_request`、`api_error` 和 `tool_result` 事件，另有上下文压缩、权限决定等别的事件和许多指标数据点 | 遥测明细接口每页 500 条，用 `next` 续取三页取完 1200 条，不重不漏，结果里只有这三种事件 |
+| L2 | 回放的数据接口不带 `project`；另一次带一个没有登记的项目 | 前一次 `invalid-argument`，后一次 `unknown-project`，两次的应答都带 `projects[]` |
+| L2 | 时间段里，会话甲只登记了一条等待记录，后来由会话乙结束；会话丙登记的另一条由服务结束；会话丁只提出了待定事项，会话戊只答复过它；会话己只登记了一条不属于任何条目的决策；会话庚只结束过别人的一条不属于任何条目的等待记录；会话辛只是一条异常提出时的接收者。这些会话都没有登记事件，也不是条目的 owner 或 assignee | 八个会话都在 `sessions[]` 里，服务结束的那条按登记人丙计入 |
+| L2 | engineer-1 在 11:00 到 11:30 开着一条等答复的记录，这段时间它仍有模型请求和工具调用 | 等待段画成 11:00 到 11:30 的一段，与忙的段叠在一起，没有被遥测盖住；经过里有它的开始和结束 |
+| L2 | 一个单元在时间段开始之前已经开工；一件开工在时间段之后用 `before` 补登，写明发生在时间段里；一件送审排在最后，写明的发生时间早于登记时刻；一条等答复的记录在时间段里开始，现在已经结束；时间段里还有待定事项的提出和结果、一条决策，以及一条异常的提出、说明原因和消失 | 单元从开头就是实现中并计入开头的计数；补登的开工和那件送审都按发生时间出现，都标明补登；等答复的那一段画在提问的会话一行上，按记录的起止区间，不看现在的状态，写明种类、等谁和原因；经过里有等待的开始和结束、待定事项的提出和结果、决策，以及异常的三条，说明原因的那条决策不另列；按会话筛选时，等待的开始归登记人，结束归结束它的会话，服务结束的归登记人，待定事项的两条归提出人和答复人，决策归登记人，异常的三条归提出时的接收者 |
+| L3 | `devflow stats` 的会话表分别以表格、JSON 和 CSV 输出 | 表格里每个会话只有四个 token 合计；JSON 里四组各有输入、输出、读缓存、写缓存和合计；CSV 的会话表有二十个 token 列，每个数与 JSON 相同 |
 | L3 | 破坏 `state.db` 的内容之后启动；移走它和 WAL 再启动，会话带着以前较大的通知编号查询 | 前一次拒绝启动，写明文件的位置，文件不变；后一次账是空的，重新登记项目和名字之后，会话收到 1 号通知 |
 | L3 | 数据库的迁移记录里多一个程序不认识的文件 | 拒绝启动，写明要用新版本，数据库不变 |
 
@@ -234,6 +267,8 @@ flowchart TB
 
 遥测的影响在同一套测量里比较：以平时 10 倍的速率持续送遥测，同时连续登记事件，会话登记的写入延迟 P99 与不送遥测时相比，增加不超过[性能目标](../architecture.md#性能与容量目标)写的 100 毫秒，单次登记不超过 250 毫秒。
 
+回放和统计在同一套账上另造 30 天、每天 3 万条的遥测，分给 30 个会话，测量回放的数据接口时间段一天和 31 天、统计接口 30 天的 P95，以及每页应答的大小，与[性能目标](../architecture.md#性能与容量目标)比较。缺陷来源在同一套账上造 200 个已经追溯好的 Bug 修复单元，测量 30 天的 P95。代码追溯用 `SandboxRepo` 造一个大面积重写的修复，确认 2 分钟到期时记为待算，同时进行的落地登记不受影响。这几项同样由 `make perf` 运行。
+
 查询的测量由 `make perf` 运行，不在必需检查里；GitHub 上用手动触发的 `perf` workflow。造账的代码在必需检查里用小的规模、不带竞态检测运行，`Measure` 的自测带竞态运行，免得它们过时。`make perf` 的测试超时是 45 分钟，`perf` workflow 的 job 超时是 60 分钟；同一性能包里为后续测量的完整造账共用这个上限。造账结束时记录装配全部模块后第一次 `Settle` 的用时，也就是首次核对整本账的用时。
 
 ### 评测
@@ -244,9 +279,9 @@ flowchart TB
 
 ### 验收
 
-在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和子 agent 的调用，以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
+在一个测试仓库里用启动脚本启动真实的会话，配合真实的 devflow、merge-train 和 GitHub，走完各个[旅程](../../prd/README.md#旅程)。下面几件只能这样验证：空闲的会话每 10 分钟自己查询一次，没有新通知时不输出文字，有通知时开始处理；名单上的名字与 Claude Code 里的会话名一致；`/clear`、压缩上下文和 subagent 的调用，以及清空和压缩之后定时任务只有一个，是新建立的；电脑休眠和服务停几小时之后，会话照常定时查询；恢复一个会话，包括改过名的、从选择列表里选中的和隔了很久的长会话，它带着新标识和正确的项目，自己接替原来的名字，查询通知，定时任务只有一个，是新建立的。
 
-下面几件关于遥测的也只能在这一层验证：用启动脚本启动的会话、它的子 agent 和恢复之后的会话发出的遥测都归到同一个会话名下，保存的遥测里没有提示词和命令；停下服务时会话照常工作，恢复之后遥测照常到达；用户设置的 `env` 里没有遥测变量时、有同名变量时，以及另配了遥测出口时，服务都收到遥测；设了 `DEVFLOW_TELEMETRY=0` 的会话，Dashboard 标出没有收到遥测。
+下面几件关于遥测的也只能在这一层验证：用启动脚本启动的会话、它的 subagent 和恢复之后的会话发出的遥测都归到同一个会话名下，保存的遥测里没有提示词和命令；停下服务时会话照常工作，恢复之后遥测照常到达；用户设置的 `env` 里没有遥测变量时、有同名变量时，以及另配了遥测出口时，服务都收到遥测；设了 `DEVFLOW_TELEMETRY=0` 的会话，Dashboard 标出没有收到遥测。
 
 ### 覆盖映射
 
@@ -261,6 +296,7 @@ flowchart TB
 | 核对自报内容 | L0 | REQ-reconcile-043、REQ-reconcile-044、REQ-reconcile-045、REQ-reconcile-046、REQ-reconcile-047、REQ-reconcile-048、REQ-reconcile-049、REQ-reconcile-051 |
 | 说明原因之后还提不提出 | L0 | REQ-reconcile-036、REQ-reconcile-037、REQ-reconcile-038、REQ-reconcile-039 |
 | 核对等待记录 | L0 | REQ-reconcile-052、REQ-reconcile-053、REQ-reconcile-054、REQ-reconcile-055、REQ-reconcile-056 |
+| 核对缺陷来源 | L0 | REQ-reconcile-057、REQ-reconcile-058、REQ-reconcile-059、REQ-reconcile-060、REQ-reconcile-061、REQ-reconcile-062 |
 | 随 skill 交付的规则文件 | L0 | REQ-workflow-033、REQ-workflow-034、REQ-workflow-035、REQ-workflow-036、REQ-workflow-037、REQ-workflow-051、REQ-workflow-056 |
 | 建立和修改条目 | L1 | REQ-ledger-001、REQ-ledger-002、REQ-ledger-003、REQ-ledger-004、REQ-ledger-006、REQ-ledger-007、REQ-ledger-010、REQ-ledger-022、REQ-ledger-023、REQ-ledger-039、REQ-ledger-042、REQ-ledger-062 |
 | 登记、重复登记与补登 | L1 | REQ-ledger-005、REQ-ledger-008、REQ-ledger-009、REQ-ledger-011、REQ-ledger-012、REQ-ledger-013、REQ-ledger-014、REQ-ledger-015、REQ-ledger-016、REQ-ledger-017 |
@@ -273,22 +309,31 @@ flowchart TB
 | 遥测保存的内容 | L1 | REQ-telemetry-005、REQ-telemetry-006、REQ-telemetry-007、REQ-telemetry-008、REQ-telemetry-009、REQ-telemetry-010、REQ-telemetry-011、REQ-telemetry-012 |
 | 遥测的汇总与保留 | L1 | REQ-telemetry-013、REQ-telemetry-014、REQ-telemetry-015、REQ-telemetry-016 |
 | 遥测不挡住记账 | L1 | REQ-telemetry-017 |
+| token 的归属 | L1 | REQ-telemetry-022、REQ-telemetry-023、REQ-telemetry-024、REQ-telemetry-025、REQ-telemetry-026、REQ-telemetry-027、REQ-telemetry-028 |
+| agent 归属的登记与撤销 | L1 | REQ-ledger-081、REQ-ledger-082、REQ-ledger-083、REQ-ledger-084、REQ-ledger-085、REQ-ledger-086 |
+| 引入于的登记 | L1 | REQ-ledger-088、REQ-ledger-089、REQ-ledger-090、REQ-ledger-091、REQ-ledger-097 |
+| 代码追溯 | L1 | REQ-ledger-092、REQ-ledger-093、REQ-ledger-094、REQ-ledger-095、REQ-ledger-096 |
+| 缺陷来源的统计 | L1 | REQ-stats-014、REQ-stats-015、REQ-stats-016、REQ-stats-017、REQ-stats-018、REQ-stats-019、REQ-stats-020 |
 | 登记项目与全部克隆 | L1 | REQ-operations-006、REQ-operations-007、REQ-operations-008、REQ-operations-009、REQ-operations-010、REQ-operations-011、REQ-operations-025、REQ-operations-026 |
 | 对外部系统只读 | L1 | REQ-operations-005 |
 | 读不到外部系统 | L1 | REQ-operations-018、REQ-operations-020、REQ-operations-021 |
 | 外部变化到通知 | L1 | REQ-notice-007、REQ-notice-010、REQ-notice-014、REQ-notice-017 |
 | 通知的保存与内容 | L1 | REQ-notice-011、REQ-notice-020、REQ-notice-021、REQ-notice-022、REQ-notice-023、REQ-notice-024、REQ-notice-028 |
 | 异常的提出、消失与说明 | L1 | REQ-reconcile-001、REQ-reconcile-002、REQ-reconcile-003、REQ-reconcile-004、REQ-reconcile-016、REQ-reconcile-017、REQ-reconcile-018、REQ-reconcile-031、REQ-reconcile-032、REQ-reconcile-033、REQ-reconcile-035、REQ-reconcile-040、REQ-reconcile-050 |
-| 查询与条目的写法 | L2 | REQ-ledger-035、REQ-ledger-036、REQ-ledger-037、REQ-ledger-038、REQ-ledger-040、REQ-ledger-041、REQ-ledger-043、REQ-ledger-079、REQ-ledger-080、REQ-reconcile-034 |
+| 查询与条目的写法 | L2 | REQ-ledger-035、REQ-ledger-036、REQ-ledger-037、REQ-ledger-038、REQ-ledger-040、REQ-ledger-041、REQ-ledger-043、REQ-ledger-079、REQ-ledger-080、REQ-ledger-087、REQ-reconcile-034 |
 | 会话的识别、登记与改名 | L2 | REQ-session-001、REQ-session-003、REQ-session-004、REQ-session-005、REQ-session-006、REQ-session-007、REQ-session-008、REQ-session-009、REQ-session-010、REQ-session-011、REQ-session-014、REQ-session-019、REQ-session-020、REQ-session-021、REQ-operations-012 |
 | 查询通知 | L2 | REQ-notice-001、REQ-notice-025、REQ-notice-026、REQ-notice-027、REQ-notice-030 |
 | 几个项目同时使用 | L2 | REQ-operations-002 |
-| Dashboard 的数据 | L2 | REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-006、REQ-dashboard-008、REQ-dashboard-009、REQ-dashboard-010、REQ-dashboard-011、REQ-dashboard-012、REQ-dashboard-013、REQ-dashboard-014、REQ-dashboard-015、REQ-dashboard-016、REQ-dashboard-020、REQ-dashboard-021、REQ-dashboard-022、REQ-operations-019 |
+| Dashboard 的数据 | L2 | REQ-dashboard-002、REQ-dashboard-003、REQ-dashboard-006、REQ-dashboard-008、REQ-dashboard-009、REQ-dashboard-010、REQ-dashboard-011、REQ-dashboard-012、REQ-dashboard-013、REQ-dashboard-014、REQ-dashboard-015、REQ-dashboard-016、REQ-dashboard-020、REQ-dashboard-021、REQ-dashboard-022、REQ-dashboard-023、REQ-operations-019 |
 | 遥测的接收 | L2 | REQ-telemetry-001、REQ-telemetry-002、REQ-telemetry-003、REQ-telemetry-004 |
 | Dashboard 的页面 | L2 | REQ-dashboard-001、REQ-dashboard-004、REQ-dashboard-005、REQ-dashboard-017、REQ-dashboard-019 |
+| 回放的数据 | L2 | REQ-replay-002、REQ-replay-003、REQ-replay-009、REQ-replay-012、REQ-replay-013、REQ-replay-014、REQ-replay-016、REQ-replay-017、REQ-replay-018、REQ-replay-021 |
+| 回放的页面 | L2 | REQ-replay-001、REQ-replay-004、REQ-replay-005、REQ-replay-006、REQ-replay-007、REQ-replay-008、REQ-replay-010、REQ-replay-011、REQ-replay-015、REQ-replay-019、REQ-replay-020 |
+| 统计的数据 | L2 | REQ-stats-001、REQ-stats-002、REQ-stats-003、REQ-stats-004、REQ-stats-005、REQ-stats-006、REQ-stats-007、REQ-stats-008、REQ-stats-009、REQ-stats-010、REQ-stats-013 |
 | 单例、配置与监听 | L3 | REQ-operations-001、REQ-operations-013、REQ-operations-014 |
 | 停止、重启与崩溃 | L3 | REQ-operations-003、REQ-operations-015、REQ-operations-016、REQ-operations-017 |
 | 升级与数据损坏 | L3 | REQ-operations-024、REQ-operations-029 |
+| 统计命令 | L3 | REQ-stats-011、REQ-stats-012 |
 | 启动脚本 | 脚本测试 | REQ-session-015、REQ-session-016、REQ-telemetry-018、REQ-telemetry-019、REQ-telemetry-020 |
 | 启动、恢复与压缩上下文 | 评测 | REQ-session-017、REQ-session-018、REQ-workflow-004、REQ-workflow-005、REQ-workflow-006、REQ-workflow-007、REQ-workflow-008、REQ-workflow-009、REQ-workflow-040、REQ-workflow-041 |
 | 拆解与建立条目 | 评测 | REQ-workflow-001、REQ-workflow-002、REQ-workflow-003、REQ-workflow-012、REQ-architect-001、REQ-architect-003、REQ-architect-004 |
@@ -296,8 +341,10 @@ flowchart TB
 | 收到通知与异常 | 评测 | REQ-workflow-020、REQ-workflow-022、REQ-workflow-023、REQ-workflow-024、REQ-workflow-025、REQ-workflow-026、REQ-workflow-039、REQ-workflow-043、REQ-workflow-044、REQ-workflow-049 |
 | 待定事项与决策 | 评测 | REQ-workflow-027、REQ-workflow-028、REQ-workflow-029、REQ-workflow-030、REQ-workflow-047 |
 | 等待记录的登记 | 评测 | REQ-workflow-052、REQ-workflow-053、REQ-workflow-054、REQ-workflow-055 |
+| 调度与 agent 归属 | 评测 | REQ-engineer-046、REQ-engineer-047、REQ-engineer-048、REQ-workflow-057 |
 | 服务停着时的工作 | 评测 | REQ-workflow-031、REQ-workflow-032 |
 | architect 的计划、派发与答复 | 评测 | REQ-architect-005、REQ-architect-006、REQ-architect-007、REQ-architect-008、REQ-architect-009、REQ-architect-010、REQ-architect-011、REQ-architect-012、REQ-architect-013、REQ-architect-014、REQ-architect-015、REQ-architect-047、REQ-architect-049、REQ-architect-050 |
+| architect 登记和改正引入于 | 评测 | REQ-architect-051、REQ-architect-052、REQ-architect-053 |
 | architect 的评审 | 评测 | REQ-architect-016、REQ-architect-017、REQ-architect-018、REQ-architect-019、REQ-architect-020、REQ-architect-021、REQ-architect-022、REQ-architect-048 |
 | architect 处理通知与异常 | 评测 | REQ-architect-023、REQ-architect-024、REQ-architect-025、REQ-architect-026、REQ-architect-027、REQ-architect-028、REQ-architect-029、REQ-architect-030、REQ-architect-031、REQ-architect-032、REQ-architect-033、REQ-architect-034、REQ-architect-035、REQ-architect-045 |
 | architect 的收尾、撤回、重新开始与接手 | 评测 | REQ-architect-036、REQ-architect-037、REQ-architect-038、REQ-architect-039、REQ-architect-040、REQ-architect-041、REQ-architect-042、REQ-architect-043、REQ-architect-044、REQ-architect-046 |
@@ -332,5 +379,9 @@ flowchart TB
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
 | 评测与验收 | 未实现 | — |
 | 遥测的测试 | 未实现 | — |
+| 回放的测试 | 未实现 | — |
+| 统计的测试 | 未实现 | — |
+| 引入于、代码追溯和缺陷来源的测试 | 未实现 | — |
+| 回放、统计和缺陷来源的性能测试 | 未实现 | — |
 
 REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。

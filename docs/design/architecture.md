@@ -1,6 +1,6 @@
 # 架构
 
-devflow 由一个本机常驻的服务和一份 skill 组成。服务记账、通知、对账，接收会话的遥测，并提供只读的 Dashboard；skill 名为 devflow-workflow，规定 architect 和 engineer 两种会话的流程，并用规则文件把流程的预期交给服务。服务用 Go 编写，配置、日志、SQLite、HTTP、MCP 和探针都用 speed 的模块（[REF-speed](../references.md)）。会话通过 MCP 工具使用服务（[REF-mcp](../references.md)），人通过浏览器看 Dashboard。
+devflow 由一个本机常驻的服务和一份 skill 组成。服务记账、通知、对账，接收会话的遥测，提供只读的 Dashboard 和回放，并为统计命令提供只读的数据；skill 名为 devflow-workflow，规定 architect 和 engineer 两种会话的流程，并用规则文件把流程的预期交给服务。服务用 Go 编写，配置、日志、SQLite、HTTP、MCP 和探针都用 speed 的模块（[REF-speed](../references.md)）。会话通过 MCP 工具使用服务（[REF-mcp](../references.md)），人通过浏览器看 Dashboard。
 
 ## 概览
 
@@ -22,7 +22,7 @@ block-beta
     space:5
     human(["人"]) space reconcile["对账"] space telemetry["遥测"]
     space:5
-    space:3 external["外部系统：GitHub、git、CI 等"]:2
+    stats["统计"] space external["外部系统：GitHub、git、CI 等"]:3
 
     engineer --> architect
     architect -- "互发消息" --> engineer
@@ -38,6 +38,11 @@ block-beta
     external -- "落地" --> ledger
     external -- "变化" --> notify
     agents -- "Claude Code 发出" --> telemetry
+    ledger -- "agent 归属" --> telemetry
+    ledger -- "经过" --> stats
+    telemetry -- "token" --> stats
+    reconcile -- "冲突的说明" --> stats
+    stats -- "统计命令" --> human
 ```
 
 箭头是信息的去向。派发、送审、退回、提问这类交接由会话自己发消息，不经过服务；提问要等答复的，会话另在账上登记一条等待记录，只写谁在等谁、为什么。需要判断的事由会话或用户决定，服务只登记、通知和核对，不提示下一步，也不改正它发现的问题。
@@ -46,15 +51,17 @@ block-beta
 |---|---|---|
 | 项目 | 对应一个 GitHub 仓库和它在本机的几个克隆，条目都属于某个项目 | 登记一次；仓库改名后重新登记，编号不变 |
 | 会话 | 登记人、owner、assignee 和通知的接收者都指向它 | 名字不变就是同一个会话；标识每次启动都换 |
-| 条目 | 依赖、事件、决策、待定事项、等待记录和统计信息都指向它 | 长期保留，结束之后可以重新开始 |
+| 条目 | 依赖、事件、决策、待定事项、等待记录、agent 归属、引入于和统计信息都指向它 | 长期保留，结束之后可以重新开始 |
 | 事件 | 属于一个条目，条目的当前状态和依赖是否满足都由它推导；另外带着为什么做、做了多少 | 影响推导的内容登记之后不修改，登记错的可以删除，删除之后不参与推导，但仍能查到；自报内容可以更正，更正之前的保留 |
 | 等待记录 | 由会话登记，属于一个条目或只属于项目，写明谁在等谁或等什么；不参与推导，也不暂停计时 | 长期保留；会话结束它，条目开工、上车或结束时服务结束其中不再成立的，结束之后不再打开 |
+| agent 归属 | 由会话登记，把一个 Workflow 运行或 subagent 对到一个单元或工作项；遥测据此把 token 算到单元 | 长期保留；登记错的撤销，撤销留痕 |
+| 引入于和代码追溯 | 引入于由 architect 登记在 Bug 修复单元上，写引入缺陷的单元或未查明；代码追溯由服务在单元落地之后算一次，结果连同证据保存 | 长期保留；引入于可以修改，保留修改前后的内容；每次落地一份追溯 |
 | 外部情况 | 服务最近一次读到的 issue、分支、worktree、PR、目标分支和 CI | 每次观察之后更新，可以随时重新读取 |
 | 变化记录 | 账和外部情况每发生一次别的模块关心的变化就追加一条，通知和对账按次序处理 | 追加之后不修改；服务重启之后从上次处理到的地方继续 |
 | 通知 | 由变化或异常产生，发给由条目得出的会话 | 保留期内可以重新取得 |
 | 异常 | 每次核对都重新得出，不属于账 | 从发现到情况消失或说明原因 |
 | 规则文件 | 由 skill 提供，对账照着它核对流程 | 随 skill 更新，改动后自动生效 |
-| 遥测 | 由 Claude Code 在后台发出，按会话标识归到会话名下；不属于账，不参与推导、通知和对账 | 原始遥测满保留期删除，每个会话每天的汇总长期保留；服务停着期间的丢失，不补收 |
+| 遥测 | 由 Claude Code 在后台发出，按会话标识归到会话名下，模型请求的 token 按 agent 归属算到单元；不属于账，不参与推导、通知和对账 | 原始遥测满保留期删除；每个会话每天的汇总，每个会话每天的调度开销、算到归属上的和没有归属的 token，以及单元的 token 长期保留；服务停着期间的丢失，不补收 |
 
 账保存会话登记的事实；外部情况保存服务自己看到的事实。两者分开存放，对账才有东西可以比对。会话填写的内容可能有错，所以能从 git 和账上得出的都由服务自己得出，只能由会话填写的尽量有另一个来源可以核对，没有的标明是哪个会话写的。异常不是事实，所以不记入账，只有说明原因时，原因作为决策记入账。
 
@@ -71,6 +78,9 @@ block-beta
 | 会话停下来等别人或等条件时，账上只看到一段空白 | 会话登记等待记录，服务在条目开工、上车和结束时结束不再成立的，对账核对它是否还成立、开得是否太久 | [ledger](modules/design-ledger.md#等待记录)、[reconcile](modules/design-reconcile.md#等待记录) |
 | 流程改变时不改服务 | 流程的预期写在规则文件里，服务不认识流程 | [skill](modules/design-skill.md)、[reconcile](modules/design-reconcile.md) |
 | 账上看不到会话内部的经过，而遥测的量比账大得多 | 服务接收会话的遥测，存进同一个数据库（[ADR-telemetry-in-service](../adr/adr-telemetry-in-service.md)）；处理函数只放进队列，一个写者分批写入，不挡住记账 | [telemetry](modules/design-telemetry.md) |
+| 一个会话同时做几个单元，遥测分不出 token 花在哪个单元上 | 会话登记它启动的 Workflow 和派出的 subagent 为哪个条目工作，写者顺着请求带的 agent 编号找到最近一级登记（[ADR-tokens-by-agent-link](../adr/adr-tokens-by-agent-link.md)） | [telemetry](modules/design-telemetry.md#token-的归属)、[ledger](modules/design-ledger.md#ledgerlink_agent) |
+| 用户要看清一段时间里的经过，改进流程 | 回放把账、等待、异常和遥测按时间放在一起播放；统计命令按项目和日期给出单元和会话的数字，以及缺陷出自哪些单元 | [dashboard](modules/design-dashboard.md#回放)、[stats](modules/design-stats.md) |
+| 缺陷来源每次统计都重新追溯是浪费，提交也可能已经清除 | architect 建立 Bug 修复单元时登记引入于；单元落地之后服务追溯一次并保存，对账比较两处，统计只读存好的结果 | [ledger](modules/design-ledger.md#代码追溯)、[reconcile](modules/design-reconcile.md#缺陷来源)、[stats](modules/design-stats.md#缺陷来源) |
 | 读不到外部系统时，看起来像一切正常 | 读不到本身就是一条异常，期间暂停依赖它的核对和计时 | 失败与降级 |
 
 ## 模块依赖图
@@ -78,12 +88,15 @@ block-beta
 ```mermaid
 graph TD
     host["host"] --> dashboard["dashboard"]
+    host --> stats["stats"]
     dashboard --> reconcile["reconcile"]
     reconcile --> notify["notify"]
     notify --> ledger["ledger"]
     ledger --> session["session"]
     dashboard --> telemetry["telemetry"]
-    telemetry --> session
+    stats --> reconcile
+    stats --> telemetry
+    telemetry --> ledger
     session --> external["external"]
     host --> speed["speed 的模块"]
     external --> remote["GitHub 和 git 仓库"]
@@ -93,7 +106,7 @@ graph TD
 
 箭头从依赖的一方指向它依赖的一方。图中只画相邻的依赖，每个模块可以依赖它下面的任何一个业务模块，不能依赖上面的。业务模块都使用 speed 的 HTTP 和数据库模块，图中只画出由 `host` 装配。`external` 是唯一访问 GitHub 和 git 的模块（REQ-operations-005）。`reconcile` 只读取 skill 的规则文件，服务的代码不依赖 skill。`testing` 用虚线，表示只在测试中装配。
 
-`telemetry` 不在这条链上：它只调用 `session`，只被 `dashboard` 调用，与 `ledger`、`notify` 和 `reconcile` 互不调用。`host` 按依赖把它排在 `session` 之后启动，这只是启动的次序，不是调用。
+`telemetry` 在 `ledger` 之上：它调用 `ledger` 读 agent 归属，调用 `session` 认出会话，被 `dashboard` 和 `stats` 调用，与 `notify` 和 `reconcile` 互不调用。`stats` 只被 `host` 调用，读取 `reconcile`、`ledger`、`telemetry`、`session` 和 `external`，与 `dashboard` 和 `notify` 互不调用；它从 `reconcile` 只读冲突的异常是否说明过原因。`host` 按依赖把 `telemetry` 排在 `ledger` 之后启动，`stats` 排在 `reconcile` 之后，这只是启动的次序，不是调用。
 
 上层需要下层的数据时直接调用；下层发生的变化由上层自己来取，下层不调用上层。
 
@@ -105,7 +118,7 @@ graph TD
         sessions["Claude Code 会话"] -->|MCP| service["devflow 服务"]
         sessions -->|OTLP，遥测| service
         browser["浏览器"] -->|HTTP，只读| service
-        cli["devflow 命令行"] -->|HTTP，登记项目| service
+        cli["devflow 命令行"] -->|HTTP，登记项目、只读的统计| service
         service --> data[("数据目录：数据库、日志")]
         service -->|读取，抓取目标分支| clones["本机的克隆和 worktree"]
         service -->|只读| rules["skill 的 rules.yaml"]
@@ -131,25 +144,32 @@ graph TD
 |---|---|---|---|
 | `external` | 登记项目、加入克隆 | `host`、`session` | 按本机路径登记或更新项目；由会话所在的目录得出克隆和项目，把克隆记入项目 |
 | `external` | 查项目 | 全部业务模块 | 按名字、不分大小写地找到项目；没有登记的报错并列出已登记的 |
-| `external` | 外部情况 | `notify`、`reconcile` | 最近一次观察的结果，以及每个来源最近读成功的那一轮开始的时刻和读不到的时段 |
+| `external` | 外部情况 | `ledger`、`notify`、`reconcile`、`stats` | 最近一次观察的结果，以及每个来源最近读成功的那一轮开始的时刻和读不到的时段 |
 | `external` | 外部变化 | `ledger`、`notify` | 新评论、目标分支移动、目标分支 CI 的结束、失败和恢复，按次序读取 |
 | `external` | 查提交 | `ledger`、`reconcile` | 提交是否存在、是否在目标分支上，哪些提交从某个提交不可达，一个合并段含哪些提交 |
 | `external` | 改动规模 | `ledger` | 一段改动有几个提交，代码、测试、文档和生成的文件各增加、删除多少行 |
 | `external` | 立即观察 | `reconcile` | 不等下一轮，马上重新读取一个项目 |
+| `external` | 写入的提交 | `ledger` | 一个提交改掉和删掉的行在它之前由哪些提交写入，供代码追溯 |
 | `session` | 识别调用者 | 全部提供工具的模块 | 一次请求来自哪个会话、默认指哪个项目 |
-| `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻 |
+| `session` | 查会话 | `ledger`、`notify`、`reconcile`、`dashboard`、`stats` | 名字与会话编号互查，编号用于保存，名字用于显示；最近一次登记名字的时刻 |
 | `session` | 由标识查会话 | `telemetry` | 标识属于哪个会话，已被接替的标识也算 |
 | `telemetry` | 最近收到遥测的时刻 | `dashboard` | 每个会话最近一次收到并写入的遥测是什么时候到达的 |
+| `telemetry` | 回放的活动和明细 | `dashboard` | 会话按时间段的活动、每日汇总、原始的明细、每天丢弃的条数，以及原始遥测从什么时候起还在 |
+| `telemetry` | token 和会话的用量 | `dashboard`、`stats` | 每条 agent 归属的 token，以及按天的合计；会话按天的调度开销、算到归属上的和没有归属的 token、请求次数和按工具名的调用 |
 | `telemetry` | 接收地址 | `host` | 挂在 `otel` 端点上的处理函数 |
-| `ledger` | 查询账 | `notify`、`reconcile`、`dashboard` | 条目和推导出来的当前状态、事件和它们的自报内容、改动规模、依赖是否满足、待定事项、决策、等待记录、统计信息，以及本机有没有进行中的工作 |
-| `ledger` | 账的变化 | `notify`、`reconcile` | 登记和更正的事件、得出的改动规模、依赖变为满足或不满足、任务的单元全部结束、待定事项有结果，按次序读取 |
-| `ledger` | 提交属于哪个单元 | `notify`、`reconcile` | 由登记过的合并段和落地提交得出 |
+| `ledger` | 查询账 | `notify`、`reconcile`、`dashboard`、`stats` | 条目和推导出来的当前状态、事件和它们的自报内容、改动规模、依赖是否满足、待定事项、决策、等待记录、agent 归属、引入于和代码追溯的结果、统计信息，以及本机有没有进行中的工作 |
+| `ledger` | 一段时间的经过 | `dashboard`、`stats` | 时间段里的事件和它们登记的起因，某一时刻各条目的状态，按结束的时刻选出的条目 |
+| `ledger` | 账的变化 | `notify`、`reconcile`、`telemetry` | 登记和更正的事件、得出的改动规模、依赖变为满足或不满足、任务的单元全部结束、待定事项有结果、agent 归属的登记和撤销，按次序读取 |
+| `ledger` | 提交属于哪个单元 | `notify`、`reconcile`、`stats` | 由登记过的合并段和落地提交得出 |
 | `ledger` | 条目的写法 | `reconcile` | 把条目编号和 issue 的写法换成条目 |
 | `ledger` | 登记决策 | `reconcile` | 说明异常的原因时，在同一个事务里记入账 |
 | `notify` | 发出通知 | `reconcile` | 在同一个事务里，把一组同类异常作为一条通知保存下来 |
 | `reconcile` | 当前的异常 | `dashboard` | 异常清单，包括服务自己的故障 |
 | `reconcile` | 自报内容的质量 | `dashboard` | 近一段时间应当写的、漏写的、不一致的处数和更正的次数 |
+| `reconcile` | 异常的历史和停机的时段 | `dashboard` | 一段时间里成为过异常的全部异常，以及服务没有运行的时段 |
+| `reconcile` | 冲突的说明 | `stats` | Bug 修复单元的引入于与代码追溯冲突的异常是否说明过原因，以及原因 |
 | `dashboard` | 网页文件 | `host` | 用来装配网页的端点 |
+| `stats` | 统计接口和渲染 | `host` | 两个只读接口挂在 `api` 端点上；命令行用它的渲染函数输出表格和 CSV |
 
 推导只做一次：当前状态、是否已结束、依赖是否满足、正被哪一步的依赖挡住和平时用时都由 `ledger` 算出，其他模块不从事件重新推导。
 
@@ -201,7 +221,15 @@ flowchart LR
     anomalies --> page
     otlp["Claude Code 发出遥测"] --> queue["telemetry 的队列"]
     queue -->|写者分批| tstore["原始遥测和汇总"]
+    lchanges -->|agent 归属| tstore
     tstore -->|最近收到的时刻| page
+    ledger --> replay["回放"]
+    anomalies --> replay
+    tstore -->|活动和明细| replay
+    ledger --> statsn["统计命令"]
+    tstore -->|token 和用量| statsn
+    facts -->|issue 的类型| statsn
+    anomalies -->|冲突的说明| statsn
 ```
 
 通知有三个来源：
@@ -214,7 +242,7 @@ flowchart LR
 
 异常有两种触发方式：每个核对周期核对全部项目；账的变化里出现任务完成时，立即核对这个任务和它的单元。立即核对之前先重新观察一次外部系统，因为清理和关闭 issue 刚刚发生。
 
-遥测走另一条路：Claude Code 每隔几秒把一批指标和事件发到 `otel` 端点，`telemetry` 认出会话、筛掉不保存的内容之后放进内存里的队列，由它的写者分批写入。遥测不产生变化记录，不进入通知和对账，Dashboard 只用它判断会话有没有收到遥测。
+遥测走另一条路：Claude Code 每隔几秒把一批指标和事件发到 `otel` 端点，`telemetry` 认出会话、筛掉不保存的内容之后放进内存里的队列，由它的写者分批写入，写入时按账上的 agent 归属把模型请求的 token 算到单元。遥测不产生变化记录，不进入通知和对账。Dashboard 用它判断会话有没有收到遥测，统计里的 Token usage 用它算单元的 token，回放用它画会话的忙闲，统计命令用它算单元和会话的 token。
 
 ## 跨切面设计
 
@@ -226,11 +254,11 @@ flowchart LR
 |---|---|---|
 | `Devflow-Session` | 会话标识 | 工具一律拒绝（REQ-session-003） |
 
-标识必须由请求头带：每次调用都要用到它，而会话压缩上下文之后可能忘记，子 agent 也不知道。会话所在的目录和项目只在登记名字时用一次，由会话作为参数传给 `session.register`，服务把它们与仓库的 `origin` 和以前的登记互相核对，对不上就拒绝，通过之后记在会话上。
+标识必须由请求头带：每次调用都要用到它，而会话压缩上下文之后可能忘记，subagent 也不知道。会话所在的目录和项目只在登记名字时用一次，由会话作为参数传给 `session.register`，服务把它们与仓库的 `origin` 和以前的登记互相核对，对不上就拒绝，通过之后记在会话上。
 
 遥测不经过 MCP，不带这个请求头。启动脚本把同一个标识写进遥测的资源属性 `devflow.session`，`telemetry` 由它找到会话，见 [telemetry](modules/design-telemetry.md#会话标识)。
 
-哪些值按缺少处理见 [session](modules/design-session.md#请求头)。speed 的 MCP 模块把工具调用转成同一进程内的 HTTP 请求，请求头原样保留，所以 `session` 只在一处读取请求头。子 agent 的请求头与主会话相同，调用自然算在会话名下（REQ-session-013）。
+哪些值按缺少处理见 [session](modules/design-session.md#请求头)。speed 的 MCP 模块把工具调用转成同一进程内的 HTTP 请求，请求头原样保留，所以 `session` 只在一处读取请求头。subagent 的请求头与主会话相同，调用自然算在会话名下（REQ-session-013）。
 
 一次调用指哪个项目，依次由参数里带项目的条目写法、参数 `project`、会话登记时的项目决定（REQ-session-014）。三处都只接受全名，由 `external` 统一查找。
 
@@ -253,7 +281,7 @@ flowchart LR
 | `unknown-project` | 404 | 项目没有登记 |
 | `unknown-session` | 404 | 没有这个名字的会话 |
 | `not-recorded` | 404 | issue 没有登记过 |
-| `not-found` | 404 | 条目、事件、决策、待定事项、等待记录或异常的编号不存在 |
+| `not-found` | 404 | 条目、事件、决策、待定事项、等待记录、agent 归属或异常的编号不存在 |
 | `commit-not-found` | 422 | 全部克隆和远端都没有这个提交 |
 | `issue-taken` | 409 | issue 已经对应另一个条目 |
 | `dependency-cycle` | 409 | 依赖成环 |
@@ -270,7 +298,7 @@ flowchart LR
 - 服务不做身份认证，也不加密。缺省监听 `127.0.0.1`，只有本机能连上；用户可以改成别的地址，这时能连上的人都能看到全部内容，也能登记和删除，开放给谁由用户决定。会话标识只用来区分会话，不是密码。
 - `Host` 请求头是别的域名的请求一律拒绝，恶意网页不能把自己的域名解析到服务的地址来访问它，见 [host](modules/design-host.md#监听与时限)。改变状态的工具都要求 `Devflow-Session`，网页的跨站请求带不上它。登记项目的接口由命令行调用，不要求会话标识，所以另外拒绝带 `Origin` 请求头的请求。
 - 读取 GitHub 使用 REST API（[REF-github-rest](../references.md)）和本机 GitHub CLI 的登录（[REF-github-cli](../references.md)）。凭据只在内存里，不写进数据库、配置和日志。
-- Dashboard 的路由只接受读取请求。
+- Dashboard 的路由只接受读取请求。回放和统计的接口同样只读，不要求会话标识，不导出为 MCP 工具；能连上监听地址的人都能看到会话的用量和缺陷来源。
 - 接收遥测的地址同样没有认证，只保存带已知会话标识的记录，不认识的丢弃。监听地址不是本机回环时，会话标识随遥测和 MCP 请求一样在网络上明文传输。遥测里的提示词、回复、工具的参数和输出、费用、skill 名，以及账号和机器的信息都不保存，见 [telemetry](modules/design-telemetry.md#保存的内容)。
 - issue、评论和提交说明来自外部，通知和 Dashboard 只把它们当作文字展示。
 
@@ -285,7 +313,7 @@ flowchart LR
 3. 处理一条变化得到的结果和前移的处理位置。崩溃之后，这条变化要么已经处理，要么重新处理，不会产生两份结果（REQ-notice-028）。任务完成引起的立即核对例外：它的位置只放在内存里，中途停止的不重做，由定时核对按宽限时间提出，见 [reconcile](modules/design-reconcile.md#并发与事务边界)。
 4. 新异常标为已通知和它的通知。
 5. 说明原因得到的决策和异常的去除。
-6. 一批原始遥测和由它更新的汇总。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表。
+6. 一批原始遥测和由它更新的汇总、token 的归属合计。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表；遥测的写者读 agent 归属和账的变化用单独的只读事务，处理到的位置与重新计算的结果同事务提交。
 
 访问 GitHub 和执行 git 命令都不得在事务里进行，否则会挡住其他写入。需要外部情况才能登记的，先查清，再开事务，在事务里重新检查账上的条件。
 
@@ -296,7 +324,7 @@ flowchart LR
 ### 并发模型
 
 - 工具调用并发处理。写事务由 SQLite 逐个执行，开始时就取得写锁，所以先检查后写入之间不会插入别的写入。
-- 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记和改动规模的计算、`notify` 的变化处理、`reconcile` 的核对、`telemetry` 的写入和清理。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
+- 业务模块的后台工作有：`external` 的观察、`ledger` 的落地登记和改动规模的计算、`ledger` 的代码追溯、`notify` 的变化处理、`reconcile` 的核对、`telemetry` 的写入、归属的重新计算和清理。每个只有一个执行者；观察可以同时进行几个项目，同一个项目不重叠。
 - 接收遥测的处理函数并发执行，不写数据库，只把记录放进 `telemetry` 的队列。
 - `notify` 按次序处理变化，前一条提交之后才处理后一条，所以通知编号的次序就是处理的次序（REQ-notice-024）。账的变化和外部变化各有自己的次序，两者之间按发生时间先后处理。
 - 工具都在有限的时间内应答。要等外部系统的调用，在会话断开连接或者服务开始停止时立即结束等待。
@@ -341,17 +369,20 @@ flowchart LR
 - 查询工具和 Dashboard 的数据接口在 1 万个条目、10 万个事件的账上，P95 不超过 200 毫秒。
 - 遥测在接收时，会话登记的写入延迟 P99 比没有遥测时增加不超过 100 毫秒；正常情况下单次登记不超过 250 毫秒。
 - 遥测按几个项目、每个项目一个 architect 一个 engineer 加上它们派出的 agent 估计，平时每天 1 万到 3 万条、5 到 20 MB，忙的时候 5 万到 10 万条、30 到 60 MB；原始遥测保留 90 天时，数据库大约 0.5 到 2 GB。
+- 回放的数据接口在上述的账、外加 30 天每天 3 万条遥测的数据库上：时间段一天的 P95 不超过 500 毫秒，31 天的不超过 2 秒；事件和会话各自分页，每页最多 2000 件事、20 个会话，事件列表和会话列表各自序列化之后最多 1 MiB，多的续取；一件事本身超过 1 MiB 的是例外，这一页的事件只有它。条目、等待记录、待定事项和异常这些不分页的列表只在第一页返回，受项目和时间段限制，不计入分页的上限。
+- 统计接口统计 30 天，在同样的数据库上 P95 不超过 1 秒。缺陷来源只读存好的结果，30 天里有 200 个 Bug 修复单元时 P95 不超过 500 毫秒。
+- 代码追溯在单元落地之后由后台的执行者进行，每次 `Blame` 最长 30 秒，一件落地每一轮最长 2 分钟，没有追溯完的以后再算，不推迟落地的登记。
 - 读取 GitHub 使用条件请求，没有变化的内容不消耗配额。剩余配额不足时拉长间隔，不影响其他程序使用同一个账号。
 
 ## 架构不变量
 
-1. 依赖只从上往下：`host`、`dashboard`、`reconcile`、`notify`、`ledger`、`session`、`external`。`telemetry` 在 `dashboard` 之下、`session` 之上，只调用 `session`，只被 `dashboard` 调用。下层不调用上层。
+1. 依赖只从上往下：`host`、`dashboard`、`stats`、`reconcile`、`notify`、`telemetry`、`ledger`、`session`、`external`。`telemetry` 只调用 `ledger` 和 `session`，只被 `dashboard` 和 `stats` 调用；`stats` 只被 `host` 调用。下层不调用上层。
 2. 服务对 GitHub 只读。在用户的 git 仓库里只读取和抓取目标分支，不创建提交，不改动分支和工作区。
 3. 只有 `external` 访问 GitHub 和 git。
 4. 一张表只有一个模块写入。
 5. 当前状态、是否已结束和依赖是否满足不保存，只由 `ledger` 从事件推导。
 6. 服务的代码里没有流程的次序、时限和 issue 应有的状态，这些只出现在规则文件里。
-7. 工具和 Dashboard 的内容里没有下一步该做什么。
+7. 工具、Dashboard、回放和统计的内容里没有下一步该做什么。
 8. 会话在账和通知里存编号，名字只存一份。
 9. 变化记录和处理结果同事务提交，事务里不访问外部系统。
 10. 数据库只由持有单例锁的进程打开。
@@ -361,12 +392,13 @@ flowchart LR
 
 | 模块 | 状态 |
 |---|---|
-| [host](modules/design-host.md) | 已实现 |
+| [host](modules/design-host.md) | 部分实现 |
 | [dashboard](modules/design-dashboard.md) | 部分实现 |
+| [stats](modules/design-stats.md) | 未实现 |
 | [reconcile](modules/design-reconcile.md) | 部分实现 |
 | [notify](modules/design-notify.md) | 已实现 |
-| [ledger](modules/design-ledger.md) | 部分实现 |
 | [telemetry](modules/design-telemetry.md) | 未实现 |
+| [ledger](modules/design-ledger.md) | 部分实现 |
 | [session](modules/design-session.md) | 已实现 |
 | [external](modules/design-external.md) | 部分实现 |
 | [skill](modules/design-skill.md) | 部分实现 |

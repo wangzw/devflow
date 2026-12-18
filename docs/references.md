@@ -18,4 +18,5 @@
 | REF-github-ssh-443 | Using SSH over the HTTPS port | GitHub 的官方文档，说明 22 端口不通时怎样让 SSH 走 443 端口，用的主机名是 `ssh.github.com` | https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port | 2026-12-16 查阅 |
 | REF-github-rate-limits | Rate limits for the REST API | GitHub 的官方文档，说明 REST API 每小时的配额、临时限流的条件，以及被限流之后要等多久 | https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api | 2022-11-28 |
 | REF-github-rest | GitHub REST API | GitHub 的仓库、issue、评论、pull request 和 Actions 接口 | https://docs.github.com/en/rest | 2022-11-28 |
+| REF-szz | When Do Changes Induce Fixes? | Śliwerski、Zimmermann 和 Zeller 的论文，提出从修复缺陷的提交出发，用版本历史找出引入缺陷的提交，这一办法后来称为 SZZ 算法 | https://doi.org/10.1145/1083142.1083147 | MSR 2005 |
 | REF-linguist | Linguist overrides | GitHub 识别仓库语言的开源库 Linguist 的文档，说明怎样在 `.gitattributes` 里用 `linguist-generated` 和 `linguist-documentation` 标记文件 | https://github.com/github-linguist/linguist/blob/main/docs/overrides.md | 2026-12-18 查阅 |

@@ -1,8 +1,8 @@
 # telemetry 模块
 
-`telemetry` 位于 `internal/telemetry`。它只调用 [session](design-session.md)，只被 [dashboard](design-dashboard.md) 调用，与 [ledger](design-ledger.md)、[notify](design-notify.md) 和 [reconcile](design-reconcile.md) 互不调用。它接收用启动脚本启动的会话由 Claude Code 发出的[遥测](../../glossary.md)（[REF-claude-code-monitoring](../../references.md)），按资源属性里的会话标识认出会话，只留下白名单里的内容，分批写进数据库，并维护每个会话每天的汇总和原始遥测的保留期。它不认识条目和事件，不提供 MCP 工具，除了“有没有收到”之外不向 Dashboard 提供遥测的内容。可以把它看成一间只收熟人来信的收发室：信先放进筐里，每隔几秒整批归档，归档时顺手记进每天的流水账，原件存满保留期就销毁，流水账一直留着。
+`telemetry` 位于 `internal/telemetry`。它调用 [ledger](design-ledger.md) 和 [session](design-session.md)，被 [dashboard](design-dashboard.md) 和 [stats](design-stats.md) 调用，与 [notify](design-notify.md) 和 [reconcile](design-reconcile.md) 互不调用。它接收用启动脚本启动的会话由 Claude Code 发出的[遥测](../../glossary.md)（[REF-claude-code-monitoring](../../references.md)），按资源属性里的会话标识认出会话，只留下白名单里的内容，分批写进数据库，并维护每个会话每天的汇总和原始遥测的保留期。它还按账上的 [agent 归属](../../glossary.md)把模型请求的 token 算到单元上，并给回放和统计提供读取的方法。它不推导条目的状态，不提供 MCP 工具。可以把它看成一间只收熟人来信的收发室：信先放进筐里，每隔几秒整批归档，归档时顺手记进每天的流水账，按信封上写的部门记进各部门的账页，原件存满保留期就销毁，流水账和账页一直留着。
 
-先读核心概念、[保存的内容](#保存的内容)和走查；接收地址、表和错误供查阅。
+先读核心概念、[保存的内容](#保存的内容)和走查，再读 [token 的归属](#token-的归属)；接收地址、表和错误供查阅。
 
 ## 核心概念
 
@@ -11,6 +11,8 @@
 遥测是尽力而为的。队列满了、标识对不上、服务停着，遥测就丢，只按天和原因记下丢了多少。工作的事实仍以账和[等待记录](../../glossary.md)为准；以后回放时，丢弃的计数和 [reconcile](design-reconcile.md) 记下的服务没有运行的时段，说明哪一段的遥测不全。
 
 保存的内容是白名单：只有[保存的内容](#保存的内容)列出的指标、事件和属性才写入，其余一律丢掉，Claude Code 以后增加的种类和属性也一样，要保存就先改这张表。
+
+模型请求的事件带着发出它的 agent、上级 agent 和所在 Workflow 运行的编号，但不带单元。会话启动 Workflow 或派出 subagent 之后，把编号登记为 agent 归属；写者写入一次请求时，顺着这几个编号找最近一级登记过的，把 token 算到那条归属上，找不到的分成主会话的[调度开销](../../glossary.md)和[没有归属的 token](../../glossary.md)（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)）。归属登记得晚、或者撤销了，写者按账的变化把原始遥测还在的请求重新算一遍。按归属和按天的合计长期保留，原始遥测删除之后单元的 token 仍在。
 
 ## 职责
 
@@ -21,13 +23,17 @@
 - 每天删除超过保留期的原始遥测，汇总不删（REQ-telemetry-014、REQ-telemetry-015、REQ-telemetry-016）。
 - 队列满或写入失败时丢弃遥测并计数，不挡住记账（REQ-telemetry-017）。
 - 给 Dashboard 提供每个会话最近一次收到遥测的时刻（REQ-dashboard-022）。
+- 把每次模型请求的 token 算到最近一级登记了 agent 归属的条目上，主会话自己的记作调度开销，其余记作没有归属的 token（REQ-telemetry-022、REQ-telemetry-023、REQ-telemetry-024）。
+- 按归属和按会话每天长期保存这些合计（REQ-telemetry-025）；归属补登或撤销之后，重新计算原始遥测还在的请求（REQ-telemetry-026、REQ-telemetry-027、REQ-telemetry-028）。
+- 给回放提供会话按时间段的活动、每天的汇总、明细和丢弃的计数，给统计提供每条归属的 token 和会话的用量。
 
 ### 非职责
 
 - 打开遥测，设定出口和带会话标识的资源属性，由启动脚本负责，见 [skill](design-skill.md#启动脚本)（REQ-telemetry-018、REQ-telemetry-019、REQ-telemetry-020）。
 - 认出标识属于哪个会话，会话的登记、接替和改名，由 [session](design-session.md) 负责。
+- 登记和撤销 agent 归属，由 [ledger](design-ledger.md#ledgerlink_agent) 负责。
 - 监听、端点的前缀和 `Host` 请求头的检查，由 [host](design-host.md) 负责。
-- 用遥测回放和统计。
+- 回放的页面和统计的计算，由 [dashboard](design-dashboard.md) 和 [stats](design-stats.md) 负责。
 - 接收 trace，接收没有经过启动脚本启动的会话的遥测，补收服务停止期间的遥测。
 
 ## 外部接口契约
@@ -59,18 +65,81 @@
 ### 供其他模块调用
 
 ```go
+type Tokens struct{ Input, Output, CacheRead, CacheCreation int64 }
+
+type Day string // 本机日期，写作 YYYY-MM-DD
+
+type DaySummary struct {
+    Day                                       Day
+    ActiveSeconds                             float64
+    Requests, Errors, ToolCalls, ToolFailures int
+    Compactions, Subagents                    int
+    Tokens                                    Tokens
+}
+
+type DayDrops struct {
+    Day    Day
+    Reason string // 丢弃的原因，例如 queue-full、write-failed、unregistered
+    Count  int
+}
+
+type Record struct {
+    ID    int64          // telemetry_events 的编号
+    Name  string         // api_request、api_error 或 tool_result
+    At    time.Time      // 事件的 event.timestamp
+    Attrs map[string]any // 保存的内容里的属性
+}
+
+type Cursor struct {
+    At time.Time // 上一页最后一条的时刻
+    ID int64     // 上一页最后一条的编号
+}
+
+type Bucket struct {
+    Start                                       time.Time
+    ActiveSeconds                               float64 // claude_code.active_time.total 落在这一段的值
+    Requests, Errors, ToolCalls, ToolFailures   int
+    Compactions, Subagents                      int
+    Tokens                                      Tokens // 由模型请求的事件相加
+}
+
+type Usage struct {
+    Overhead, Attributed, Unattributed Tokens
+    Requests                           int
+    Tools                              []ToolUse // {Name, Calls, Failures}
+}
+
 type Service interface {
     // 每个会话最近一次收到、并已写入的遥测的接收时刻，取自长期保留的 telemetry_sessions；没有的不在结果里
     LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
+    // 原始遥测从这个时刻起还在：“现在减保留期”和清理水位中较晚的一个
+    RawSince() time.Time
+    // 会话在 [from, to) 里按 width 切分的各段；没有任何记录的段不在结果里
+    Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error)
+    // 会话在这几天的每日汇总，即 telemetry_daily 和按天的 token
+    Daily(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID][]DaySummary, error)
+    // 一个会话在 [from, to) 里的 api_request、api_error 和 tool_result 事件，按时刻和编号排列，从游标 after 之后取最多 limit 条；还有更多时返回下一页的游标
+    Details(tx *gorm.DB, s session.SessionID, from, to time.Time, after *Cursor, limit int) ([]Record, *Cursor, error)
+    // 这几天每种原因丢弃的条数
+    Drops(tx *gorm.DB, from, to Day) ([]DayDrops, error)
+    // 每条 agent 归属算得的 token 合计，没有请求的为零
+    LinkTokens(tx *gorm.DB, links []ledger.LinkID) (map[ledger.LinkID]Tokens, error)
+    // 这些归属在这几天里每天的 token 合计，没有请求的日子不在结果里
+    LinkTokensByDay(tx *gorm.DB, links []ledger.LinkID, from, to Day) (map[Day]Tokens, error)
+    // 会话在这几天的调度开销、算到归属上的、没有归属的 token，请求次数和按工具名的调用
+    SessionUsage(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID]Usage, error)
 }
 ```
 
-接收时刻是请求到达服务的时刻，取自服务的时钟，先暂存、后归属的遥测也用它到达的时刻。`dashboard` 用它判断会话登记之后有没有收到遥测。原始遥测和汇总的表只由本模块读写，以后的回放和统计通过本模块另加的接口读取。
+接收时刻是请求到达服务的时刻，取自服务的时钟，先暂存、后归属的遥测也用它到达的时刻。`dashboard` 用 `LastReceived` 判断会话登记之后有没有收到遥测，用 `LinkTokensByDay` 得出统计里的 Token usage，用 `RawSince`、`Buckets`、`Daily`、`Details` 和 `Drops` 回放；`stats` 用 `LinkTokens` 和 `SessionUsage` 统计。原始遥测和汇总的表只由本模块读写。
+
+`RawSince` 取“现在减保留期”和清理水位 `cleaned_until` 中较晚的一个。保留期改长之后，“现在减保留期”变早，而那段时间的原始遥测已经删掉，水位使它不被当成还在：例如保留期从 90 天改成 180 天并重启，100 天之前的日子仍只有每日汇总。`Buckets` 与 `Details` 只读原始遥测，所以 `from` 早于 `RawSince` 的部分没有结果，调用方改用 `Daily`。`Details` 只查 `api_request`、`api_error` 和 `tool_result` 三种事件，也就是模型请求和工具调用，其他事件和指标的数据点都不返回。`Record` 是一条事件的名字、时刻和[保存的内容](#保存的内容)里的属性，不含任何不保存的内容（REQ-replay-018）。
 
 ## 依赖
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
+| [ledger](design-ledger.md) | `AgentLinks`，没有撤销的 agent 归属；`Changes`，按次序读取 `agent-linked` 和 `agent-unlinked` | 只在写事务之外的只读事务里读取，写事务不涉及账的表 |
 | [session](design-session.md) | `ByKey`，由标识找到会话，包括已被接替的标识 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
 | `internal/clock` | 接收时刻、批写的间隔、暂存的到期、每天清理的时刻 | 测试时换成可控的时钟 |
 | speed（[REF-speed](../../references.md)） | 登记路由，访问数据库，写日志 | 处理函数只开只读事务 |
@@ -110,21 +179,27 @@ sequenceDiagram
 | 表 | 一行是什么 | 字段 |
 |---|---|---|
 | `telemetry_runs` | 一个会话标识送来的遥测。会话每启动或恢复一次换一个标识，所以一行大致对应 Claude Code 的一个进程 | `id`、`session_id`、`first_received_at`、`last_received_at` |
-| `telemetry_events` | 一条事件 | `id`、`run_id`、`session_id`、`name`、`sequence`、`at`、`received_at`、`attrs`。`run_id` 和 `sequence` 一起唯一 |
+| `telemetry_events` | 一条事件 | `id`、`run_id`、`session_id`、`name`、`sequence`、`at`、`received_at`、`attrs`、`agent_id`、`workflow_run_id`、`attributed`、`link_id`。`run_id` 和 `sequence` 一起唯一 |
+| `telemetry_agents` | 一个进程里出现过的一个 agent | `run_id`、`agent_id`、`parent_agent_id`、`workflow_run_id`，`run_id` 和 `agent_id` 一起唯一 |
 | `telemetry_points` | 一个指标的一个数据点 | `id`、`run_id`、`session_id`、`metric`、`start_at`、`at`、`value`、`attrs`、`attrs_hash`。`run_id`、`metric`、`attrs_hash`、`start_at` 和 `at` 一起唯一 |
 | `telemetry_daily` | 一个会话一天的汇总 | `session_id`、`day`，以及下文的各个数 |
 | `telemetry_daily_tokens` | 一个会话一天里一个模型一类 token 的合计 | `session_id`、`day`、`model`、`type`、`tokens` |
 | `telemetry_daily_tools` | 一个会话一天里一个工具的调用 | `session_id`、`day`、`tool_name`、`calls`、`failures`、`duration_ms` |
 | `telemetry_sessions` | 一个会话最近一次收到遥测的时刻 | `session_id`、`last_received_at` |
+| `telemetry_link_tokens` | 一条 agent 归属在一个会话一天里的一类 token | `link_id`、`session_id`、`day`、`type`、`tokens`、`requests` |
+| `telemetry_daily_split` | 一个会话一天里调度开销、算到归属上的、没有归属的一类 token | `session_id`、`day`、`attributed`、`type`、`tokens`、`requests` |
 | `telemetry_drops` | 一天里一种原因丢弃的条数 | `day`、`reason`、`records` |
-| `telemetry_state` | 清理的进度 | `last_cleanup_at`、`last_retention` |
+| `telemetry_state` | 清理的进度，读到的账的变化的位置 | `last_cleanup_at`、`last_retention`、`cleaned_until`、`ledger_seq` |
 
 - 会话标识不写进任何一张表。标识到会话编号、标识到 `telemetry_runs` 的对应都只在内存里，服务重启之后，同一个标识再送来遥测就得到新的一行 run。
 - `sequence` 是事件的 `event.sequence`，Claude Code 在每个进程里递增；`at` 是事件的 `event.timestamp`，数据点的 `at` 是它的结束时刻，`start_at` 是开始时刻。`attrs` 是白名单里的属性，JSON 对象。
 - `day` 是 `at` 在本机时区的日期。
-- `telemetry_daily` 的数：最早和最晚的 `at`，启动次数，按 `user` 和 `cli` 分的活跃秒数，模型请求数、请求出错数、拒绝数、重试用尽数，工具调用数和失败数，权限决定的接受数和拒绝数，增加和删除的代码行数，提交数，PR 数，上下文压缩的次数和压缩前后 token 的合计，子 agent 的个数和总耗时，提示的次数和长度的合计。
+- `telemetry_daily` 的数：最早和最晚的 `at`，启动次数，按 `user` 和 `cli` 分的活跃秒数，模型请求数、请求出错数、拒绝数、重试用尽数，工具调用数和失败数，权限决定的接受数和拒绝数，增加和删除的代码行数，提交数，PR 数，上下文压缩的次数和压缩前后 token 的合计，subagent 的个数和总耗时，提示的次数和长度的合计。
 - token 的合计取自指标 `claude_code.token.usage`，不从请求事件相加，因为 Claude Code 说明 token 的合计以这个指标为准（[REF-claude-code-monitoring](../../references.md)）。启动脚本要求按增量报告这个指标，所以每个数据点直接加进合计。
-- `telemetry_runs`、`telemetry_events` 和 `telemetry_points` 按保留期删除；`telemetry_daily`、`telemetry_daily_tokens`、`telemetry_daily_tools`、`telemetry_sessions` 和 `telemetry_drops` 长期保留，所以过了保留期，`LastReceived` 仍有结果。
+- `telemetry_events` 的 `agent_id` 和 `workflow_run_id` 从 `attrs` 抄出，供按编号查找；`attributed` 和 `link_id` 只写在 `api_request` 上，`attributed` 取 `overhead`、`link` 或 `unattributed`，是 `link` 时 `link_id` 是 agent 归属的编号。按 `(session_id, at)` 和 `(agent_id)`、`(workflow_run_id)` 建索引。
+- `telemetry_agents` 由带 `agent_id` 的事件写入，记下它的上级和所在的 Workflow 运行，供顺着上级查找归属。
+- `telemetry_link_tokens` 和 `telemetry_daily_split` 的 token 由 `api_request` 的四类 token 相加，与取自指标的 `telemetry_daily_tokens` 来源不同，两者可能对不上（[ADR-tokens-by-agent-link](../../adr/adr-tokens-by-agent-link.md)）。
+- `telemetry_runs`、`telemetry_events`、`telemetry_points` 和 `telemetry_agents` 按保留期删除；`telemetry_daily`、`telemetry_daily_tokens`、`telemetry_daily_tools`、`telemetry_sessions`、`telemetry_link_tokens`、`telemetry_daily_split` 和 `telemetry_drops` 长期保留，所以过了保留期，`LastReceived`、`LinkTokens` 和 `SessionUsage` 仍有结果（REQ-telemetry-025）。
 
 ### 保存的内容
 
@@ -214,10 +289,11 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 写者每 5 秒醒来一次，队列攒满 200 条或 256 KiB 时提前醒来。每一轮：
 
 1. 重查暂存，见[认出会话](#认出会话)第 4 步。
-2. 从队列取出最多 200 条、256 KiB。
-3. 开一个写事务：给这一批里写者缓存中没有的标识建 `telemetry_runs` 的行；逐条插入原始遥测，与已有的重复时不插入；只为真正插入的记录更新汇总；更新 run 和 `telemetry_sessions` 的最近收到时刻；把这一轮的丢弃计数加进 `telemetry_drops`。
-4. 事务超过 50 毫秒的，下一轮的批量减半，不少于 20 条；连续三轮不超过的，逐步恢复到 200 条。
-5. 至少等 100 毫秒再开下一个事务，让记账的写事务先取得写锁。
+2. 开一个只读事务，从 `ledger_seq` 之后读出 `agent-linked` 和 `agent-unlinked`，更新内存里的归属表，见 [token 的归属](#token-的归属)。
+3. 从队列取出最多 200 条、256 KiB。
+4. 开一个写事务：给这一批里写者缓存中没有的标识建 `telemetry_runs` 的行；逐条插入原始遥测，与已有的重复时不插入；带 `agent_id` 的事件写进 `telemetry_agents`；只为真正插入的记录更新汇总，`api_request` 另外按归属加进 `telemetry_link_tokens` 或 `telemetry_daily_split`；更新 run 和 `telemetry_sessions` 的最近收到时刻；把这一轮的丢弃计数加进 `telemetry_drops`。
+5. 事务超过 50 毫秒的，下一轮的批量减半，不少于 20 条；连续三轮不超过的，逐步恢复到 200 条。
+6. 至少等 100 毫秒再开下一个事务，让记账的写事务先取得写锁。
 
 写事务失败的，例如等锁超过 5 秒或磁盘写满，这一批丢弃，原因记为 `write-failed`，写一条警告日志，不重试，免得积压越滚越大。
 
@@ -225,12 +301,50 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 
 重复送来的同一条由唯一约束挡住：事件按 run 和序号，数据点按 run、指标、属性和起止时刻。服务重启之后，或者写者的缓存去掉了这个标识之后，同一个标识对应新的 run，所以恰好跨越这一刻的重发会再算一次。
 
+### token 的归属
+
+写者在内存里保存一张归属表：没有撤销的 agent 归属，由 `kind` 和 `ref` 查到归属的编号。服务启动时用 `ledger.AgentLinks` 读入全部没有撤销的，之后每一轮读 `ledger_seq` 之后的 `agent-linked` 和 `agent-unlinked` 来更新（[写入](#写入)第 2 步）。
+
+写入一条 `api_request` 时，按下面的次序找归属，找到第一个就停（REQ-telemetry-022）：
+
+1. 事件的 `agent_id` 登记了 `agent` 归属的，归到它。
+2. 顺着 `telemetry_agents` 从这个 agent 往上找，哪一级的上级登记了 `agent` 归属，就归到它；最多找 16 级，遇到找过的编号就停。
+3. 事件的 `workflow_run_id`，或者找过的各级 agent 记下的所在 Workflow 运行，登记了 `workflow` 归属的，归到它。
+4. 事件没有 `agent_id` 的是主会话自己的请求，记作调度开销（REQ-telemetry-023）。
+5. 其余记作没有归属的 token（REQ-telemetry-024）。
+
+一次请求只落在一处，所以几级嵌套的 agent 都登记了，也不会重复计数。找到归属的，四类 token 加进 `telemetry_link_tokens` 这条归属、这个会话、这一天的行；调度开销和没有归属的加进 `telemetry_daily_split`；算到归属上的也在 `telemetry_daily_split` 里按会话和天记一份，`SessionUsage` 直接读它。事件的 `attributed` 和 `link_id` 记下这次的结果。单元的合计由 `stats` 把单元和它的工作项上的归属相加，本模块不认识单元，所以单元重新开始之后新登记的归属照样加到同一个单元上（REQ-telemetry-028）。
+
+上级关系来自同一个进程里先到的事件。一个 agent 的请求比它的上级关系先到的，这次请求按当时知道的找，之后上级关系到了也不重算。
+
+读到 `agent-linked` 或 `agent-unlinked` 之后，写者重新计算原始遥测里受影响的请求（REQ-telemetry-026、REQ-telemetry-027）：
+
+1. 更新归属表。
+2. 找出 `agent_id` 或 `workflow_run_id` 等于这个编号的 `api_request`，以及 `telemetry_agents` 里以这个 agent 为各级上级的 agent 发出的 `api_request`。
+3. 对每一条按上面的次序重新找归属。与 `attributed`、`link_id` 不同的，从原来的合计减去、加进新的合计，再改写这两列。每个写事务最多改 1000 条，两个写事务之间与写入一样至少等 100 毫秒。
+4. 全部改完，在最后一个写事务里把 `ledger_seq` 前移到这条变化。
+
+重新计算只看原始遥测还在的请求，过了保留期的保持原来的结果。所以一条撤销了的归属，在 `telemetry_link_tokens` 里可能还留着过了保留期的那部分，`LinkTokens` 和 `LinkTokensByDay` 照样给出；使用方把单元上的全部归属、包括撤销了的相加，单元的合计才与会话按天记下的算到归属上的 token 一致（REQ-telemetry-027）。重新计算到一半服务停止的，下次启动从 `ledger_seq` 重新处理这条变化；已经改过的请求再找一次得到同样的结果，不会重复加减。
+
+例如 engineer-1 的会话编号是 2：
+
+| 时刻 | 发生了什么 | 写入之后 |
+|---|---|---|
+| 10:00 | engineer-1 启动 Workflow 运行 `wf_3a9c`，登记到单元 15，得到归属 7 | 归属表多 `wf_3a9c`，没有要重算的请求 |
+| 10:01 | 运行里的 `a41c` 发出请求，1000 token，带 `workflow.run_id` | `a41c` 没有登记，也没有上级，找到 `wf_3a9c`：归属 7 多 1000 |
+| 10:02 | `a41c` 派出 `a5d0`，`a5d0` 的请求 500 token | `telemetry_agents` 记下 `a5d0` 的上级是 `a41c`；往上找到 `wf_3a9c`，归属 7 多 500 |
+| 10:05 | engineer-1 把 `a5d0` 登记到工作项 41，得到归属 8 | 重算 10:02 那条：归属 7 减 500，归属 8 加 500 |
+| 10:06 | 主会话自己的请求 300 token | 会话 2 当天的调度开销多 300 |
+| 10:07 | engineer-1 派出 `a9b1`，没有登记，它的请求 200 token | 会话 2 当天没有归属的 token 多 200 |
+
+单元 15 的 token 是归属 7 和归属 8 的合计 1500。
+
 ### 清理
 
 每天本机时间 4 点清理一次。服务启动时，`last_cleanup_at` 早于 24 小时之前的，或者配置的保留期比 `last_retention` 短的，立即在后台补做一次，不挡启动和 `/ready`；所以保留期改短之后重启，不用等到 4 点（REQ-telemetry-015）。清理由写者在两批之间执行：
 
-1. 删除 `at` 早于“现在减保留期”的原始事件和数据点，每次最多 1000 行，各用一个写事务，之间至少等 100 毫秒。
-2. 删除已经没有原始遥测、最晚收到早于“现在减保留期”的 `telemetry_runs`。
+1. 先把这一轮的截止时刻“现在减保留期”写进清理水位 `cleaned_until`，比已有的早时不改，所以水位只前进不后退；再按 `at` 从早到晚删除早于截止时刻的原始事件和数据点，两张表都删到同一个截止时刻，每次最多 1000 行，各用一个写事务，之间至少等 100 毫秒。水位在删除之前写入，删到一半停下时，水位之前的原始遥测已经不完整，`RawSince` 也不会早于它。清理按 `at` 从早到晚删除，所以删到一半停下时，剩下的原始遥测从最老一条起仍是连续的。升级到有水位的版本之后第一次启动时，不论保留期改没改、上次清理是什么时候，先无条件初始化一次水位，取下面三个时刻中最晚的一个：事件表最老一条剩余的时刻，数据点表最老一条剩余的时刻，以及有 `last_cleanup_at` 和 `last_retention` 时前者减后者。空的表不参与比较；但一张表空、另一张不空的，说明空的那张已经删过、删到哪里不知道，用另一张表最新一条的时刻代替它参与比较。三个都没有的，按没有清理过处理，水位留空，`RawSince` 就是“现在减保留期”。取最晚的，是因为旧版的一轮清理可能在事件表已经删到截止、数据点表还落在后面时中断，只看一张表会把已经删掉的时段当成还在。之后每轮清理都在开始删除之前记下这一轮的水位。所以旧版按 90 天清理过、升级之后保留期改为 180 天并重启，100 天之前的日子仍只有每日汇总。
+2. 删除已经没有原始遥测、最晚收到早于“现在减保留期”的 `telemetry_runs`，连同它在 `telemetry_agents` 里的行。
 3. 一轮最多 10 分钟，没有删完的，10 分钟之后再做一轮，直到删完。删完之后写 `last_cleanup_at` 和这次用的保留期 `last_retention`。
 
 汇总在写入原始遥测的同一个事务里更新，删除时不用重算，汇总因此不受删除影响（REQ-telemetry-016）。保留期是配置项 `telemetry.retention`，见 [host](design-host.md#配置)（REQ-telemetry-014、REQ-telemetry-015）。
@@ -247,7 +361,8 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 ## 并发与事务边界
 
 - 接收的处理函数并发执行，只开只读事务，不写数据库。处理函数的标识到会话的缓存、暂存和队列在内存里，由一把锁保护，持锁时不访问数据库。标识到 run 的缓存只由写者使用。
-- 写者是遥测各表唯一的写入者，写入和清理不同时进行。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表。
+- 写者是遥测各表唯一的写入者，写入、归属的重新计算和清理不同时进行。遥测的写事务不涉及账的表，账的写事务也不涉及遥测的表；写者读 agent 归属和账的变化用单独的只读事务，在写事务之前。
+- 回放和统计的读取方法在调用方的只读事务里执行，与写者并行。归属正在重新计算时，读到的是已经提交的那几批，一次统计里单元和会话的数可能差着还没改完的那部分。
 - 写事务开始时取得写锁，与其他模块一样等锁最多 5 秒。
 - 停止时，`host` 先不再接收请求；写者再把队列里剩下的写完，最多 5 秒，没有写完的和暂存里的按 `stopped` 计数丢弃。
 
@@ -261,3 +376,5 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 批量写入和汇总 | 未实现 | — |
 | 清理 | 未实现 | — |
 | `LastReceived` | 未实现 | — |
+| token 的归属和重新计算 | 未实现 | — |
+| 回放和统计的读取 | 未实现 | — |
