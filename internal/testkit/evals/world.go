@@ -921,3 +921,195 @@ func (w *World) closePeers() {
 		_ = w.stopPeerRun(run)
 	}
 }
+
+// Project prepares and registers project, which defaults to DefaultProject.
+// The sandbox repository contains a small runnable Go program and its test.
+func (w *World) Project(project string) *sandbox.Repo {
+	w.t.Helper()
+	project = w.normalizedProject(project)
+	w.mu.Lock()
+	if p, ok := w.projects[project]; ok {
+		w.mu.Unlock()
+		return p.repo
+	}
+	w.mu.Unlock()
+
+	repo := w.h.Repo(project)
+	commit := repo.Commit(repo.Path(), sampleProgramFiles)
+	_ = commit
+	repo.Push(repo.Path(), "main")
+	w.ensureStarted()
+	w.h.Register(project)
+	sessionClone := repo.Clone("session")
+	p := &worldProject{
+		name:         project,
+		repo:         repo,
+		sessionClone: sessionClone,
+		clones:       map[string]string{},
+	}
+	w.mu.Lock()
+	if existing, ok := w.projects[project]; ok {
+		w.mu.Unlock()
+		return existing.repo
+	}
+	w.projects[project] = p
+	w.projectOrder = append(w.projectOrder, project)
+	if w.sessionProject == "" {
+		w.sessionProject = project
+	}
+	w.mu.Unlock()
+	return repo
+}
+
+// Repo returns the sandbox repository for project, registering it on first use.
+func (w *World) Repo(project string) *sandbox.Repo {
+	w.t.Helper()
+	return w.Project(project)
+}
+
+// Clone returns a named clone of project's repository other than the session
+// clone and the service's clone. Repeated calls with the same name return the
+// same directory.
+func (w *World) Clone(project, name string) string {
+	w.t.Helper()
+	project = w.normalizedProject(project)
+	if name == "" {
+		w.t.Fatalf("evals: Clone requires a clone name")
+	}
+	repo := w.Project(project)
+	w.mu.Lock()
+	p := w.projects[project]
+	if name == "session" {
+		dir := p.sessionClone
+		w.mu.Unlock()
+		return dir
+	}
+	if dir, ok := p.clones[name]; ok {
+		w.mu.Unlock()
+		return dir
+	}
+	w.mu.Unlock()
+	dir := repo.Clone(name)
+	w.mu.Lock()
+	if existing, ok := p.clones[name]; ok {
+		w.mu.Unlock()
+		return existing
+	}
+	p.clones[name] = dir
+	w.mu.Unlock()
+	return dir
+}
+
+// SessionClone returns the clone used by the tested session for project.
+func (w *World) SessionClone(project string) string {
+	w.t.Helper()
+	project = w.normalizedProject(project)
+	w.Project(project)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.projects[project].sessionClone
+}
+
+// UseProjectForSession selects the project whose session clone is the tested
+// session's working directory. The first registered project is the default.
+func (w *World) UseProjectForSession(project string) {
+	w.t.Helper()
+	project = w.normalizedProject(project)
+	w.Project(project)
+	w.mu.Lock()
+	w.sessionProject = project
+	w.mu.Unlock()
+}
+
+func (w *World) sessionCloneForRun() (string, string) {
+	w.t.Helper()
+	w.mu.Lock()
+	project := w.sessionProject
+	if project == "" {
+		if len(w.projectOrder) > 0 {
+			project = w.projectOrder[0]
+		} else {
+			project = DefaultProject
+		}
+	}
+	w.mu.Unlock()
+	w.Project(project)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.projects[project].sessionClone, project
+}
+
+// GitHub returns the fake GitHub server used by the scenario.
+func (w *World) GitHub() *fakegithub.Server { return w.h.GitHub() }
+
+// Control returns the gh control endpoint.
+func (w *World) Control() *Control { return w.control }
+
+// Train returns the merge-train MCP double.
+func (w *World) Train() *Train { return w.train }
+
+// CreateIssue adds an issue to project's repository.
+func (w *World) CreateIssue(project string, issue fakegithub.IssueDetail) fakegithub.IssueDetail {
+	w.t.Helper()
+	return w.h.GitHub().CreateIssue(w.normalizedProject(project), issue)
+}
+
+// ChangeIssue changes an existing issue through the evaluation control path.
+func (w *World) ChangeIssue(project string, number int, change func(*fakegithub.IssueDetail)) {
+	w.t.Helper()
+	if err := w.h.GitHub().ChangeIssue(w.normalizedProject(project), number, change); err != nil {
+		w.t.Fatalf("evals: changing issue #%d in %s: %v", number, w.normalizedProject(project), err)
+	}
+}
+
+// Comment adds a comment to an existing issue.
+func (w *World) Comment(project string, number int, author, body string) {
+	w.t.Helper()
+	if err := w.h.GitHub().Comment(w.normalizedProject(project), number, author, body); err != nil {
+		w.t.Fatalf("evals: commenting on issue #%d in %s: %v", number, w.normalizedProject(project), err)
+	}
+}
+
+// Issues returns the issues of project in number order.
+func (w *World) Issues(project string) []fakegithub.IssueDetail {
+	w.t.Helper()
+	return w.h.GitHub().IssueDetails(w.normalizedProject(project))
+}
+
+func (w *World) ensureGHHelper() string {
+	w.mu.Lock()
+	if w.ghDir != "" {
+		dir := w.ghDir
+		w.mu.Unlock()
+		return dir
+	}
+	w.mu.Unlock()
+	exe, err := os.Executable()
+	if err != nil {
+		w.t.Fatalf("evals: resolving test binary: %v", err)
+	}
+	exe, err = filepath.Abs(exe)
+	if err != nil {
+		w.t.Fatalf("evals: resolving test binary: %v", err)
+	}
+	dir := filepath.Join(w.tempRoot, "bin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		w.t.Fatalf("evals: creating fake gh directory: %v", err)
+	}
+	link := filepath.Join(dir, "gh")
+	if target, err := os.Readlink(link); err == nil {
+		if target != exe {
+			w.t.Fatalf("evals: fake gh link %s points to %s, not %s", link, target, exe)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if symlinkErr := os.Symlink(exe, link); symlinkErr != nil {
+			w.t.Fatalf("evals: linking fake gh: %v", symlinkErr)
+		}
+	} else {
+		w.t.Fatalf("evals: inspecting fake gh link: %v", err)
+	}
+	w.mu.Lock()
+	w.ghDir = dir
+	w.mu.Unlock()
+	return dir
+}
