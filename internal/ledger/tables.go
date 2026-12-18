@@ -142,6 +142,25 @@ type pendingRow struct {
 
 func (pendingRow) TableName() string { return "pending" }
 
+type waitRow struct {
+	ID              WaitID             `gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID       external.ProjectID `gorm:"column:project_id"`
+	ItemID          *ItemID            `gorm:"column:item_id"`
+	Kind            string             `gorm:"column:kind"`
+	WaitedSessionID *session.SessionID `gorm:"column:waited_session_id"`
+	WaitedItemID    *ItemID            `gorm:"column:waited_item_id"`
+	Reason          string             `gorm:"column:reason"`
+	StartedAt       time.Time          `gorm:"column:started_at"`
+	StartedBy       session.SessionID  `gorm:"column:started_by"`
+	StartOccurredAt *time.Time         `gorm:"column:start_occurred_at"`
+	EndedAt         *time.Time         `gorm:"column:ended_at"`
+	EndedBy         *session.SessionID `gorm:"column:ended_by"`
+	EndedHow        *string            `gorm:"column:ended_how"`
+	EndOccurredAt   *time.Time         `gorm:"column:end_occurred_at"`
+}
+
+func (waitRow) TableName() string { return "waits" }
+
 type metricRow struct {
 	ProjectID external.ProjectID `gorm:"column:project_id"`
 	ItemID    *ItemID            `gorm:"column:item_id"`
@@ -286,6 +305,64 @@ func (r pendingRow) pending() (Pending, error) {
 		p.ResolvedBy = *r.ResolvedBy
 	}
 	return p, nil
+}
+
+func (r waitRow) wait() Wait {
+	w := Wait{
+		ID:            r.ID,
+		Project:       r.ProjectID,
+		Item:          loadItemIDValue(r.ItemID),
+		Kind:          r.Kind,
+		WaitedSession: loadSessionIDValue(r.WaitedSessionID),
+		WaitedItem:    loadItemIDValue(r.WaitedItemID),
+		Reason:        r.Reason,
+		StartedAt:     r.StartedAt.UTC(),
+		StartedBy:     r.StartedBy,
+	}
+	if r.StartOccurredAt != nil {
+		w.StartOccurredAt = r.StartOccurredAt.UTC()
+	}
+	if r.EndedAt != nil {
+		w.EndedAt = r.EndedAt.UTC()
+	}
+	if r.EndedBy != nil {
+		w.EndedBy = *r.EndedBy
+	}
+	if r.EndedHow != nil {
+		w.EndedHow = *r.EndedHow
+	}
+	if r.EndOccurredAt != nil {
+		w.EndOccurredAt = r.EndOccurredAt.UTC()
+	}
+	return w
+}
+
+// waitRowFromWait builds an open wait row from an open Wait.
+func waitRowFromWait(w Wait) waitRow {
+	row := waitRow{
+		ProjectID: w.Project,
+		Kind:      w.Kind,
+		Reason:    w.Reason,
+		StartedAt: w.StartedAt.UTC(),
+		StartedBy: w.StartedBy,
+	}
+	if w.Item != 0 {
+		value := w.Item
+		row.ItemID = &value
+	}
+	if w.WaitedSession != 0 {
+		value := w.WaitedSession
+		row.WaitedSessionID = &value
+	}
+	if w.WaitedItem != 0 {
+		value := w.WaitedItem
+		row.WaitedItemID = &value
+	}
+	if !w.StartOccurredAt.IsZero() {
+		value := w.StartOccurredAt.UTC()
+		row.StartOccurredAt = &value
+	}
+	return row
 }
 
 func decodeOptions(raw string) ([]string, error) {

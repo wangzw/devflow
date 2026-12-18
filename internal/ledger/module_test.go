@@ -109,7 +109,7 @@ func TestTablesBuilt(t *testing.T) {
 	}
 	wantTables := []string{
 		"corrections", "decisions", "dependencies", "event_causes", "event_sizes", "events", "items",
-		"ledger_changes", "ledger_positions", "metrics", "pending", "segment_commits",
+		"ledger_changes", "ledger_positions", "metrics", "pending", "segment_commits", "waits",
 	}
 	if !reflect.DeepEqual(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
@@ -148,6 +148,11 @@ func TestTablesBuilt(t *testing.T) {
 		"pending": {
 			"id", "project_id", "item_id", "kind", "question", "context", "options",
 			"recommendation", "raised_at", "raised_by", "resolution", "resolved_at", "resolved_by",
+		},
+		"waits": {
+			"id", "project_id", "item_id", "kind", "waited_session_id", "waited_item_id",
+			"reason", "started_at", "started_by", "start_occurred_at",
+			"ended_at", "ended_by", "ended_how", "end_occurred_at",
 		},
 		"metrics": {
 			"project_id", "item_id", "event_id", "name", "value", "at",
@@ -261,6 +266,20 @@ func TestTablesAutoIncrement(t *testing.T) {
 					return 0, 0, err
 				}
 				second, err := execInsert(tx, "INSERT INTO pending (project_id, kind, question, raised_at) VALUES (1, 'blocker', 'q2', ?)", at)
+				return first, second, err
+			},
+		},
+		{
+			name: "waits",
+			run: func(tx *gorm.DB) (int64, int64, error) {
+				first, err := execInsert(tx, "INSERT INTO waits (project_id, kind, reason, started_at, started_by) VALUES (1, 'load', 'first', ?, 1)", at)
+				if err != nil {
+					return 0, 0, err
+				}
+				if err = tx.Exec("DELETE FROM waits WHERE id = ?", first).Error; err != nil {
+					return 0, 0, err
+				}
+				second, err := execInsert(tx, "INSERT INTO waits (project_id, kind, reason, started_at, started_by) VALUES (1, 'load', 'second', ?, 1)", at)
 				return first, second, err
 			},
 		},

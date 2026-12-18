@@ -1000,6 +1000,72 @@ func loadDecisionCorrectedAt(tx *gorm.DB, ids []DecisionID) (map[DecisionID]time
 	return out, nil
 }
 
+// loadWaitRows returns the waits matching f ordered by ID.
+func loadWaitRows(tx *gorm.DB, f WaitFilter) ([]waitRow, error) {
+	query := waitFilterQuery(tx, f)
+	var rows []waitRow
+	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading waits: %w", err)
+	}
+	return rows, nil
+}
+
+func waitFilterQuery(tx *gorm.DB, f WaitFilter) *gorm.DB {
+	query := tx.Model(&waitRow{})
+	if f.Project != 0 {
+		query = query.Where("project_id = ?", f.Project)
+	}
+	if f.Item != 0 {
+		query = query.Where("item_id = ?", f.Item)
+	}
+	if f.Kind != "" {
+		query = query.Where("kind = ?", f.Kind)
+	}
+	if f.StartedBy != 0 {
+		query = query.Where("started_by = ?", f.StartedBy)
+	}
+	if f.Open != nil {
+		if *f.Open {
+			query = query.Where("ended_at IS NULL")
+		} else {
+			query = query.Where("ended_at IS NOT NULL")
+		}
+	}
+	return query
+}
+
+// loadOpenWait returns the earliest open wait matching w's identity: the same
+// starter, project, item, kind, waited session, and waited item. Reason and
+// occurrence times do not take part in the match.
+func loadOpenWait(tx *gorm.DB, w Wait) (waitRow, bool, error) {
+	query := tx.Model(&waitRow{}).
+		Where("ended_at IS NULL AND started_by = ? AND project_id = ? AND kind = ?",
+			w.StartedBy, w.Project, w.Kind)
+	if w.Item != 0 {
+		query = query.Where("item_id = ?", w.Item)
+	} else {
+		query = query.Where("item_id IS NULL")
+	}
+	if w.WaitedSession != 0 {
+		query = query.Where("waited_session_id = ?", w.WaitedSession)
+	} else {
+		query = query.Where("waited_session_id IS NULL")
+	}
+	if w.WaitedItem != 0 {
+		query = query.Where("waited_item_id = ?", w.WaitedItem)
+	} else {
+		query = query.Where("waited_item_id IS NULL")
+	}
+	var rows []waitRow
+	if err := query.Order("id ASC").Limit(1).Find(&rows).Error; err != nil {
+		return waitRow{}, false, fmt.Errorf("ledger: finding open wait: %w", err)
+	}
+	if len(rows) == 0 {
+		return waitRow{}, false, nil
+	}
+	return rows[0], true, nil
+}
+
 func loadUniqueIDs(ids []ItemID) []ItemID {
 	seen := make(map[ItemID]bool, len(ids))
 	out := make([]ItemID, 0, len(ids))

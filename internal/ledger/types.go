@@ -23,6 +23,9 @@ type DecisionID int64
 // PendingID identifies a pending item. The zero value means no pending item.
 type PendingID int64
 
+// WaitID identifies a wait. The zero value means no wait.
+type WaitID int64
+
 // Kind identifies the kind of an item.
 type Kind string
 
@@ -180,6 +183,42 @@ type Pending struct {
 	Resolution     string             // resolution; empty while unresolved.
 	ResolvedBy     session.SessionID  // session that resolved it.
 	ResolvedAt     time.Time          // zero means unresolved.
+}
+
+// Wait kinds.
+const (
+	WaitAnswer   = "answer"
+	WaitLoad     = "load"
+	WaitConflict = "conflict"
+	WaitExternal = "external"
+)
+
+// Wait is a period during which a session is waiting for something.
+type Wait struct {
+	ID              WaitID             // wait ID.
+	Project         external.ProjectID // project the wait belongs to.
+	Item            ItemID             // item the wait belongs to; zero when none.
+	Kind            string             // WaitAnswer, WaitLoad, WaitConflict, or WaitExternal.
+	WaitedSession   session.SessionID  // session waited on; only for WaitAnswer.
+	WaitedItem      ItemID             // item conflicted with; only for WaitConflict.
+	Reason          string             // why the session is waiting.
+	StartedAt       time.Time          // when the wait was recorded; UTC.
+	StartedBy       session.SessionID  // session that recorded the wait.
+	StartOccurredAt time.Time          // when the wait started; zero when not recorded.
+	EndedAt         time.Time          // when the wait ended; zero while open.
+	EndedBy         session.SessionID  // session that ended the wait; zero while open or ended by the service.
+	EndedHow        string             // self, other, or service; empty while open.
+	EndOccurredAt   time.Time          // when the wait ended; zero when not recorded.
+}
+
+// WaitFilter selects waits. Zero-value fields do not filter; a zero Project
+// selects all projects.
+type WaitFilter struct {
+	Project   external.ProjectID // project to match; zero selects all projects.
+	Item      ItemID             // item the wait belongs to; zero does not filter.
+	Kind      string             // wait kind; empty does not filter.
+	StartedBy session.SessionID  // session that recorded the wait; zero does not filter.
+	Open      *bool              // nil selects all, true only open, false only ended.
 }
 
 // Metric is a recorded numeric measurement.
@@ -349,6 +388,13 @@ type Service interface {
 	PendingSpans(tx *gorm.DB, id ItemID, since time.Time) ([]Span, error)
 	// Pendings returns the pending items matching f.
 	Pendings(tx *gorm.DB, f Filter) ([]Pending, error)
+	// Waits returns the waits matching f ordered by ID. It returns an empty
+	// slice rather than nil when none match.
+	Waits(tx *gorm.DB, f WaitFilter) ([]Wait, error)
+	// InProgress reports whether any unit or work item across all projects is
+	// currently in progress and not ended. A work item whose unit has ended
+	// does not count.
+	InProgress(tx *gorm.DB) (bool, error)
 	// Decisions returns the decisions matching f.
 	Decisions(tx *gorm.DB, f Filter) ([]Decision, error)
 	// Metrics returns the metrics matching f.
@@ -381,8 +427,9 @@ type Service interface {
 	// query failure is logged.
 	SizeOf(tx *gorm.DB, event EventID) Size
 	// LastRecorded returns the last time the session recorded or modified the
-	// ledger. It returns the zero time and a nil error when the session has
-	// never recorded or modified anything.
+	// ledger, including starting or ending a wait. A wait ended by the service
+	// counts under no session. It returns the zero time and a nil error when
+	// the session has never recorded or modified anything.
 	LastRecorded(tx *gorm.DB, id session.SessionID) (time.Time, error)
 	// Changes returns up to limit changes after the given sequence in ascending
 	// Seq order.

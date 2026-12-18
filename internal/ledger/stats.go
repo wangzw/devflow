@@ -174,8 +174,10 @@ func (s *service) RegisteredBranches(tx *gorm.DB, project external.ProjectID) ([
 	return out, nil
 }
 
-// LastRecorded returns the latest time the session recorded a change or a
-// decision. It returns the zero time when the session recorded neither.
+// LastRecorded returns the latest time the session recorded a change, a
+// decision, or the start or end of a wait. Waits ended by the service have no
+// ending session and count under no session. It returns the zero time when the
+// session recorded none of them.
 func (s *service) LastRecorded(tx *gorm.DB, id session.SessionID) (time.Time, error) {
 	var latest time.Time
 	// Order by at DESC rather than MAX: SQLite's MAX drops the column type and scanning a time fails.
@@ -194,6 +196,22 @@ func (s *service) LastRecorded(tx *gorm.DB, id session.SessionID) (time.Time, er
 	}
 	if len(decisions) > 0 && decisions[0].At.After(latest) {
 		latest = decisions[0].At
+	}
+	var waitStarts []waitRow
+	err = tx.Select("started_at").Where("started_by = ?", id).Order("started_at DESC").Limit(1).Find(&waitStarts).Error
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ledger: loading last wait start: %w", err)
+	}
+	if len(waitStarts) > 0 && waitStarts[0].StartedAt.After(latest) {
+		latest = waitStarts[0].StartedAt
+	}
+	var waitEnds []waitRow
+	err = tx.Select("ended_at").Where("ended_by = ?", id).Order("ended_at DESC").Limit(1).Find(&waitEnds).Error
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ledger: loading last wait end: %w", err)
+	}
+	if len(waitEnds) > 0 && waitEnds[0].EndedAt != nil && waitEnds[0].EndedAt.After(latest) {
+		latest = *waitEnds[0].EndedAt
 	}
 	if latest.IsZero() {
 		return time.Time{}, nil

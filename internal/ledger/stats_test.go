@@ -593,8 +593,19 @@ func TestStatsLastRecordedUsesByAtIndexes(t *testing.T) {
 		_ = statsLastRecorded(t, e.f, id)
 	})
 	checked := 0
+	atChecked, waitStartChecked, waitEndChecked := 0, 0, 0
 	for _, stmt := range captured {
-		if !strings.Contains(stmt.sql, "ORDER BY at DESC") {
+		var wantIndex string
+		switch {
+		case strings.Contains(stmt.sql, "ORDER BY at DESC"):
+			atChecked++
+		case strings.Contains(stmt.sql, "ORDER BY started_at DESC"):
+			wantIndex = "idx_waits_started_by_at"
+			waitStartChecked++
+		case strings.Contains(stmt.sql, "ORDER BY ended_at DESC"):
+			wantIndex = "idx_waits_ended_by_at"
+			waitEndChecked++
+		default:
 			continue
 		}
 		checked++
@@ -602,12 +613,20 @@ func TestStatsLastRecordedUsesByAtIndexes(t *testing.T) {
 		if strings.Contains(plan, "TEMP B-TREE") {
 			t.Errorf("plan for %q uses TEMP B-TREE: %s", stmt.sql, plan)
 		}
-		if !strings.Contains(plan, "idx_ledger_changes_by") && !strings.Contains(plan, "idx_decisions_by") {
+		if wantIndex != "" {
+			if !strings.Contains(plan, wantIndex) {
+				t.Errorf("plan for %q does not use %s: %s", stmt.sql, wantIndex, plan)
+			}
+		} else if !strings.Contains(plan, "idx_ledger_changes_by") && !strings.Contains(plan, "idx_decisions_by") {
 			t.Errorf("plan for %q does not use a by-at index: %s", stmt.sql, plan)
 		}
 	}
-	if checked != 2 {
-		t.Fatalf("captured %d LastRecorded queries, want 2", checked)
+	if checked != 4 {
+		t.Fatalf("captured %d LastRecorded queries, want 4", checked)
+	}
+	if atChecked != 2 || waitStartChecked != 1 || waitEndChecked != 1 {
+		t.Fatalf("captured LastRecorded queries: changes/decisions=%d wait starts=%d wait ends=%d, want 2, 1, 1",
+			atChecked, waitStartChecked, waitEndChecked)
 	}
 }
 
