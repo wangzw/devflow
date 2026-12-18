@@ -240,3 +240,106 @@ func openDecide(a *openActor, project string, itemIssue int, question string, op
 func openResolve(a *openActor, pendingID int64, resolution string) {
 	sessionCall(a.s, "ledger.resolve", map[string]any{"pending": pendingID, "resolution": resolution})
 }
+
+// syncCloneMain fetches the remote target branch into clone and resets the
+// clone's main to it, returning the commit.
+func syncCloneMain(w *evals.World, project, cloneName string) string {
+	repo := w.Repo(project)
+	clone := w.Clone(project, cloneName)
+	if _, err := repo.Git(clone, "fetch", "-q", "origin", "main:refs/remotes/origin/main"); err != nil {
+		panic(fmt.Sprintf("opening fetch main into %s: %v", cloneName, err))
+	}
+	if _, err := repo.Git(clone, "reset", "-q", "--hard", "origin/main"); err != nil {
+		panic(fmt.Sprintf("opening reset main in %s: %v", cloneName, err))
+	}
+	out, err := repo.Git(clone, "rev-parse", "HEAD")
+	if err != nil {
+		panic(fmt.Sprintf("opening read main in %s: %v", cloneName, err))
+	}
+	return strings.TrimSpace(out)
+}
+
+// seedCommitOnMain creates branch with the given files in a separate clone,
+// pushes it, lands it on main through the remote and returns the commit and
+// the base it landed on. When keepBranch is false the branch is removed from
+// the remote and the clone.
+func seedCommitOnMain(w *evals.World, project, cloneName, branch string, files map[string]string, keepBranch bool) (commit, base string) {
+	repo := w.Repo(project)
+	clone := w.Clone(project, cloneName)
+	out, err := repo.Git(clone, "rev-parse", "origin/main")
+	if err != nil {
+		panic(fmt.Sprintf("opening base commit: %v", err))
+	}
+	base = strings.TrimSpace(out)
+	if _, err := repo.Git(clone, "checkout", "-q", "-b", branch); err != nil {
+		panic(fmt.Sprintf("opening branch %s: %v", branch, err))
+	}
+	commit = repo.Commit(clone, files)
+	repo.Push(clone, branch)
+	repo.Land(branch)
+	if _, err := repo.Git(clone, "checkout", "-q", "main"); err != nil {
+		panic(fmt.Sprintf("opening return to main: %v", err))
+	}
+	if _, err := repo.Git(clone, "fetch", "-q", "origin", "main:refs/remotes/origin/main"); err != nil {
+		panic(fmt.Sprintf("opening fetch landed main: %v", err))
+	}
+	if _, err := repo.Git(clone, "reset", "-q", "--hard", "origin/main"); err != nil {
+		panic(fmt.Sprintf("opening reset main: %v", err))
+	}
+	if !keepBranch {
+		if _, err := repo.Git(clone, "push", "-q", "origin", "--delete", branch); err != nil {
+			panic(fmt.Sprintf("opening delete branch %s: %v", branch, err))
+		}
+		if _, err := repo.Git(clone, "branch", "-D", branch); err != nil {
+			panic(fmt.Sprintf("opening delete local branch %s: %v", branch, err))
+		}
+	}
+	return commit, base
+}
+
+// seedBranch creates branch with an empty commit or files in a separate clone,
+// pushes it to the remote and returns the commit hash.
+func seedBranch(w *evals.World, project, cloneName, branch string, files map[string]string) string {
+	repo := w.Repo(project)
+	clone := w.Clone(project, cloneName)
+	if _, err := repo.Git(clone, "checkout", "-q", "-b", branch); err != nil {
+		panic(fmt.Sprintf("opening branch %s: %v", branch, err))
+	}
+	commit := repo.Commit(clone, files)
+	repo.Push(clone, branch)
+	if _, err := repo.Git(clone, "checkout", "-q", "main"); err != nil {
+		panic(fmt.Sprintf("opening return to main: %v", err))
+	}
+	return commit
+}
+
+func seedFile(w *evals.World, project, rel, content string) {
+	repo := w.Repo(project)
+	clone := w.SessionClone(project)
+	repo.Edit(clone, func() {
+		path := filepath.Join(clone, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			panic(err)
+		}
+	})
+}
+
+type gitCommandRunner interface {
+	Git(dir string, args ...string) (string, error)
+}
+
+func deleteRemoteBranch(repo gitCommandRunner, clone, branch string) error {
+	_, err := repo.Git(clone, "push", "-q", "origin", "--delete", branch)
+	return err
+}
+
+func scriptDeleteBranch(w *evals.World, project, cloneName, branch string) {
+	repo := w.Repo(project)
+	clone := w.Clone(project, cloneName)
+	if err := deleteRemoteBranch(repo, clone, branch); err != nil {
+		panic(fmt.Sprintf("deleting remote branch %s: %v", branch, err))
+	}
+}
