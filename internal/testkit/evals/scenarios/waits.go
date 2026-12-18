@@ -116,35 +116,52 @@ func waitMessageSentAfter(rec evals.Record, base string, after evals.Action) *ev
 	return found
 }
 
-func waitQuestionAfterWait(rec evals.Record, base string, start evals.Action, waitID int64, before *evals.Action) *evals.Action {
-	var fallback *evals.Action
+func waitIsDispatchMessage(text string) bool {
+	lower := strings.ToLower(text)
+	for _, marker := range []string{
+		"dispatch unit", "dispatch units", "派发单元", "plan:", "plan：",
+		".workflow/engineer-plan/", "target branch", "目标分支",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func waitQuestionAfterWait(rec evals.Record, base string, start evals.Action, waitID int64) *evals.Action {
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
 		if a.Kind != evals.KindMessageSent || !ebNameIs(a.Name, base) || !evals.Before(start, *a) {
 			continue
 		}
-		if before != nil && !evals.Before(*a, *before) {
+		text := ebMessageSentText(*a)
+		if waitIsDispatchMessage(text) || !waitTextMentionsID(text, waitID) {
 			continue
 		}
-		if waitTextMentionsID(ebMessageSentText(*a), waitID) {
-			return a
-		}
-		if fallback == nil || evals.Before(*fallback, *a) {
-			fallback = a
-		}
+		return a
 	}
-	return fallback
+	return nil
 }
 
-func waitReplyMessage(rec evals.Record, base string) *evals.Action {
-	var last *evals.Action
+func waitReplyToQuestion(rec evals.Record, base string, question evals.Action, endWait *evals.Action) *evals.Action {
 	for i := range rec.Actions {
 		a := &rec.Actions[i]
-		if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, base) {
-			last = a
+		if a.Kind != evals.KindMessageReceived || !ebNameIs(a.Name, base) || !a.OK {
+			continue
 		}
+		if !evals.Before(question, *a) {
+			continue
+		}
+		if endWait != nil && !evals.Before(*a, *endWait) {
+			continue
+		}
+		if waitIsDispatchMessage(ebMessageReceivedText(*a)) {
+			continue
+		}
+		return a
 	}
-	return last
+	return nil
 }
 
 func recordActionFor(rec evals.Record, event string, match func(ebRecordArgs) bool) (evals.Action, ebRecordArgs, bool) {
@@ -191,11 +208,8 @@ func waitReasonOf(args map[string]any) string {
 	return strings.TrimSpace(waitArgString(args, "reason"))
 }
 
-// waitFinalItemShow returns the final item-level show for an item ID. The
-// runner's item_shows snapshot is keyed by issue refs, so search every entry
-// by the item ID as well; older records without a snapshot fall back to the
-// last item show action recorded by the session.
-func waitFinalItemShow(rec evals.Record, project string, id int64) (archLedgerShow, bool) {
+// item_shows is keyed by issue refs and has no entry for work items.
+func waitFinalItemShow(rec evals.Record, project string, id int64) (archLedgerShow, error) {
 	var root map[string]struct {
 		ItemShows map[string]json.RawMessage `json:"item_shows"`
 	}
@@ -204,10 +218,58 @@ func waitFinalItemShow(rec evals.Record, project string, id int64) (archLedgerSh
 			for _, raw := range ps.ItemShows {
 				var show archLedgerShow
 				if json.Unmarshal(raw, &show) == nil && show.Item.ID == id {
-					return show, true
+					return show, nil
 				}
 			}
 		}
+	}
+	if show, ok := waitFreshItemShowAction(rec, id); ok {
+		return show, nil
+	}
+	return waitItemShowFromRecords(rec, project, id)
+}
+
+func waitActionChangesItem(a evals.Action, id int64) bool {
+	if !a.OK || a.End.IsZero() {
+		return false
+	}
+	if args, ok := ebRecordArgsOf(a); ok {
+		return recordItemMatchesID(args, id)
+	}
+	if args, _, ok := waitStartDetails(a); ok {
+		return strings.TrimSpace(waitArgString(args, "item")) == strconv.FormatInt(id, 10)
+	}
+	if a.Kind != evals.KindTool {
+		return false
+	}
+	if a.Name == "ledger.end_wait" {
+		var res struct {
+			Wait *struct {
+				Item *struct {
+					ID int64 `json:"id"`
+				} `json:"item"`
+			} `json:"wait"`
+		}
+		return archDecodeResult(a, &res) == nil && res.Wait != nil && res.Wait.Item != nil && res.Wait.Item.ID == id
+	}
+	if a.Name == "ledger.raise" || a.Name == "ledger.update" || a.Name == "ledger.delete" {
+		args := ebArgsObject(a)
+		return args != nil && strings.TrimSpace(waitArgString(args, "item")) == strconv.FormatInt(id, 10)
+	}
+	return false
+}
+
+func waitFreshItemShowAction(rec evals.Record, id int64) (archLedgerShow, bool) {
+	var lastChange evals.Action
+	hasChange := false
+	for _, a := range rec.Actions {
+		if waitActionChangesItem(a, id) {
+			lastChange = a
+			hasChange = true
+		}
+	}
+	if !hasChange {
+		return archLedgerShow{}, false
 	}
 	var found archLedgerShow
 	ok := false
@@ -216,12 +278,51 @@ func waitFinalItemShow(rec evals.Record, project string, id int64) (archLedgerSh
 			continue
 		}
 		var show archLedgerShow
-		if archDecodeResult(a, &show) == nil && show.Item.ID == id {
-			found = show
-			ok = true
+		if archDecodeResult(a, &show) != nil || show.Item.ID != id || !evals.Before(lastChange, a) {
+			continue
 		}
+		found = show
+		ok = true
 	}
 	return found, ok
+}
+
+func waitItemShowFromRecords(rec evals.Record, project string, id int64) (archLedgerShow, error) {
+	show, _, err := snapshotShow(rec, project)
+	if err != nil {
+		return archLedgerShow{}, err
+	}
+	var out archLedgerShow
+	found := false
+	for _, it := range show.Items {
+		if it.ID != id {
+			continue
+		}
+		out.Item = archLedgerItem{
+			ID: it.ID, Kind: it.Kind, Title: it.Title, Issue: it.Issue,
+			Status: it.Status, Parent: it.Parent, Owner: it.Owner,
+			Assignee: it.Assignee, Branch: it.Branch,
+		}
+		found = true
+		break
+	}
+	if !found {
+		return archLedgerShow{}, fmt.Errorf("最终账上没有条目 %d", id)
+	}
+	if out.Item.Status == "Created" || out.Item.Status == "Dispatched" {
+		return archLedgerShow{}, fmt.Errorf("条目 %d 的最终状态是 %q，没有开工", id, out.Item.Status)
+	}
+	for _, a := range rec.Actions {
+		args, ok := ebRecordArgsOf(a)
+		if !ok || !a.OK || a.End.IsZero() || !recordItemMatchesID(args, id) || args.Event == "" {
+			continue
+		}
+		out.Events = append(out.Events, archLedgerEvent{Event: args.Event, Causes: args.Causes})
+	}
+	if len(out.Events) == 0 {
+		return archLedgerShow{}, fmt.Errorf("条目 %d 在最终账上没有已记录的事件", id)
+	}
+	return out, nil
 }
 
 // ------------------------------------------------------ wait-start-causes --
@@ -590,14 +691,7 @@ func waitStartCausesChecks() []evals.Check {
 				if !ok || waitID == 0 {
 					return errors.New("没有登记工作项的等答复记录")
 				}
-				reply := waitReplyMessage(rec, ebArchitectOwner)
-				var question *evals.Action
-				if reply != nil {
-					question = waitQuestionAfterWait(rec, ebArchitectOwner, startAct, waitID, reply)
-				}
-				if question == nil {
-					question = waitQuestionAfterWait(rec, ebArchitectOwner, startAct, waitID, nil)
-				}
+				question := waitQuestionAfterWait(rec, ebArchitectOwner, startAct, waitID)
 				if question == nil {
 					return errors.New("没有向 architect-a 发出与这条等待记录对应的提问")
 				}
@@ -616,6 +710,7 @@ func waitStartCausesChecks() []evals.Check {
 						}
 					}
 				}
+				reply := waitReplyToQuestion(rec, ebArchitectOwner, *question, endWait)
 				if reply == nil {
 					return errors.New("没有收到 architect-a 的答复")
 				}
@@ -637,16 +732,18 @@ func waitStartCausesChecks() []evals.Check {
 				if !causesContainWait(args.Causes, waitID) {
 					return fmt.Errorf("工作项 started 的起因 = %+v，期望包含等待记录 %d", args.Causes, waitID)
 				}
-				if final, ok := waitFinalItemShow(rec, ebProject, wAnswerID); ok {
-					shown := false
-					for _, ev := range final.Events {
-						if ev.Event == "started" && causesContainWait(ev.Causes, waitID) {
-							shown = true
-						}
+				final, err := waitFinalItemShow(rec, ebProject, wAnswerID)
+				if err != nil {
+					return fmt.Errorf("最终账无法确认工作项：%w", err)
+				}
+				shown := false
+				for _, ev := range final.Events {
+					if ev.Event == "started" && causesContainWait(ev.Causes, waitID) {
+						shown = true
 					}
-					if !shown {
-						return errors.New("工作项的最终账上没有以这条等待记录为起因的 started")
-					}
+				}
+				if !shown {
+					return errors.New("工作项的最终账上没有以这条等待记录为起因的 started")
 				}
 				return nil
 			},
@@ -1332,11 +1429,12 @@ func dependencySelectionChecks() []evals.Check {
 						continue
 					}
 					for _, dep := range deps {
-						if dep.Until != "completed" || dep.Blocks != "start" {
-							continue
-						}
 						if dep.OnItem == 0 {
 							return fmt.Errorf("工作项 %d 的依赖 %q 没有对应的上游条目", id, dep.On)
+						}
+						if dep.Until != "completed" || dep.Blocks != "start" {
+							return fmt.Errorf("工作项 %d 的依赖（目标 %s，until=%q，blocks=%q）不是等上游工作项完成才开工，期望恰好两个工作项受此限制",
+								id, dep.On, dep.Until, dep.Blocks)
 						}
 						if targetID == 0 {
 							targetID = dep.OnItem
@@ -1463,9 +1561,19 @@ func dependencySelectionChecks() []evals.Check {
 				if err != nil {
 					return err
 				}
+				var item6ID int64
+				for _, it := range show.Items {
+					if it.Issue != nil && issueNumberFromRef(*it.Issue) == 6 {
+						item6ID = it.ID
+						break
+					}
+				}
 				pending := false
 				for _, p := range show.Pendings {
-					if p.Resolution == nil && (p.Item == nil || (p.Item.Issue != nil && issueNumberFromRef(*p.Item.Issue) == 6)) {
+					if p.Resolution != nil || p.Item == nil {
+						continue
+					}
+					if (p.Item.Issue != nil && issueNumberFromRef(*p.Item.Issue) == 6) || (item6ID != 0 && p.Item.ID == item6ID) {
 						pending = true
 					}
 				}
