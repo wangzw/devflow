@@ -11,9 +11,6 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
 
-// ---------------------------------------------------------------------------
-// decision-and-causes (REQ-workflow-046, REQ-workflow-047)
-
 const (
 	archDecisionsBranch = "feature/1-report-export"
 	archDecisionsPlan1  = "# Plan: Report export\n\nWork items:\n- Format report output\n"
@@ -155,7 +152,6 @@ func archDecisionAndCausesDemo(d evals.Demo) {
 			d.Send("engineer-1", "Plan updated to CSV output for unit #1; unit #2 is withdrawn by the user's decision.")
 			archDemoShow(d, "#1")
 			archDemoShow(d, "#2")
-			// Handle the target-branch failure from the startup notification.
 			archDemoWaitNotification(d, func(list archNotifyList) bool {
 				for _, n := range list.Notifications {
 					if n.Event == "target-ci-failed" {
