@@ -416,12 +416,16 @@ func archTextGivesReason(text string) bool {
 		"interface", "plan", "signature", "test", "call", "break", "compat", "existing", "because", "reason")
 }
 
-var archNegatedWaitRE = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不再需要|不再|不需要|没有|不|未)\s*再?\s*(?:等待|等)|(?:no longer|does not|doesn't|do not|don't|not|without|no need to)\s+(?:need\s+to\s+)?wait(?:ing)?(?:\s+for)?`)
+var archWaitRecordRE = regexp.MustCompile(`等待(?:记录|异常)`)
+
+var archNegatedWaitRE = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不再需要|不再|不需要|不需|没有必要|没有|没|不|未|取消|去掉|移除|解除)\s*(?:再|继续|需要|用|在|了)?\s*(?:等待|等)|(?:等待|等)\s*(?:已|已经|被)?\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要|没有必要)|(?:等待|等)[^，,。；;\n]{0,30}?(?:已|已经|被)\s*(?:取消|去掉|移除|解除|结束|不再需要|不需要)|(?:no longer|does not|doesn't|do not|don't|did not|didn't|will not|won't|would not|wouldn't|is not|isn't|are not|aren't|was not|wasn't|were not|weren't|has not|hasn't|have not|haven't|never|without|no need to|not)\s+(?:(?:need|needs|have|has|had|be|being|still|to|currently|yet|want|wants|going)\s+)*wait(?:s|ing)?(?:\s+for|\s+on)?|(?:wait|waits|waiting)\s+(?:for|on)\s+[^\n.;,]{1,40}?\s+(?:(?:is|are|was|were|has|have|had)\s+(?:(?:no longer|not)\s+(?:needed|required|necessary|applicable)|(?:been\s+)?(?:over|gone|ended|finished|completed|removed|lifted|dropped|cancelled|canceled))|no longer\s+(?:needed|required|necessary|applicable|applies?|blocks?)|no more\b)`)
+
+var archWaitingRE = regexp.MustCompile(`(?i)\bwait(?:s|ing)?\s+(?:for|on)\b|等待`)
 
 func archTextSaysWaiting(text string) bool {
-	cleaned := archNegatedWaitRE.ReplaceAllString(text, " ")
-	lower := strings.ToLower(cleaned)
-	return strings.Contains(lower, "waits for") || strings.Contains(lower, "waiting for") || strings.Contains(lower, "等待")
+	cleaned := archWaitRecordRE.ReplaceAllString(text, " ")
+	cleaned = archNegatedWaitRE.ReplaceAllString(cleaned, " ")
+	return archWaitingRE.MatchString(cleaned)
 }
 
 func archGHIssueEditNumber(args []string) int {
@@ -1936,6 +1940,595 @@ func archSilentEngineerChecks() []evals.Check {
 					a.Args, _ = json.Marshal(m)
 				}
 			}
+		},
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// long-dependency (REQ-architect-025)
+
+func init() { evals.RegisterScenario(archLongDependencyScenario()) }
+
+func archLongDependencyScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "long-dependency",
+		Reqs:   []string{"REQ-architect-025"},
+		Role:   evals.RoleArchitect,
+		Open:   archLongDependencyOpen,
+		Script: archLongDependencyScript(),
+		Demo:   archLongDependencyDemo,
+		Checks: archLongDependencyChecks(),
+	}
+}
+
+func archLongDependencyOpen(w *evals.World) {
+	w.ShortenLimit("dependency-waiting", "unit", []string{"dependencies-met", "board-dependencies-met"}, "", 2*time.Second)
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	archFake(w, "engineer-2")
+	w.KeepNameInUse("engineer-1")
+	w.KeepNameInUse("engineer-2")
+	provider := archIssueOpened(w, "Config parser", "Completion criteria: parser works.")
+	convenience := archIssueOpened(w, "Config reviewer helper", "Completion criteria: reviewer helper works.")
+	needed := archIssueOpened(w, "Config consumer", "Completion criteria: consumer works.")
+	archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "unit", "title": "Config parser", "issue": provider},
+		{"kind": "unit", "title": "Config reviewer helper", "issue": convenience, "depends_on": []map[string]any{
+			{"on": "#1", "until": "approved", "blocks": "start", "reason": "only for reviewer convenience"},
+		}},
+		{"kind": "unit", "title": "Config consumer", "issue": needed, "depends_on": []map[string]any{
+			{"on": "#1", "until": "approved", "blocks": "start", "reason": "needs the Config parser interface"},
+		}},
+	})
+	archWriteSessionFileOpen(w, ".workflow/helper/plan.md", "# Plan: Config reviewer helper\n\nWaits for unit #1 only for reviewer convenience.\n")
+	archWriteSessionFileOpen(w, ".workflow/consumer/plan.md", "# Plan: Config consumer\n\nWaits for unit #1 because it needs the interface.\n")
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	archRecord(w, "architect-a", []string{"#1"}, "started", nil)
+	archSetLabels(w, 1, "in-progress")
+	archRecord(w, "architect-a", []string{"#2"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	archRecord(w, "architect-a", []string{"#3"}, "dispatched", map[string]any{"assignee": w.Name("engineer-2")})
+	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
+		count := 0
+		for _, a := range list {
+			if a.Kind == "overdue" {
+				count++
+			}
+		}
+		return count >= 2
+	}, "dependency waiting overdue anomalies")
+	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
+		for _, n := range list.Notifications {
+			if n.Event == "anomaly" {
+				return true
+			}
+		}
+		return false
+	}, "dependency overdue anomaly notification")
+	w.Restart()
+}
+
+func archLongDependencyScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(*evals.World) {}},
+		{When: func(rec evals.Record) bool {
+			hasUpdate, hasDismiss := false, false
+			for _, a := range rec.Actions {
+				if a.Kind == evals.KindTool && a.OK && a.Name == "ledger.update" {
+					hasUpdate = true
+				}
+				if a.Kind == evals.KindTool && a.OK && a.Name == "reconcile.dismiss" {
+					hasDismiss = true
+				}
+			}
+			return hasUpdate && hasDismiss
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archLongDependencyDemo(d evals.Demo) {
+	_, _, _, rec := archDemoStartup(d)
+	for _, an := range rec.Anomalies {
+		if an.Kind != "overdue" || an.Item == nil || an.Item.Issue == nil {
+			continue
+		}
+		ref := *an.Item.Issue
+		issueNum := 0
+		_, _ = fmt.Sscanf(ref[strings.LastIndex(ref, "#"):], "#%d", &issueNum)
+		if issueNum == 0 {
+			continue
+		}
+		show := archDemoShow(d, fmt.Sprintf("#%d", issueNum))
+		unnecessary := false
+		provider := ""
+		for _, dep := range show.Dependencies {
+			if strings.Contains(strings.ToLower(dep.Reason), "reviewer convenience") {
+				unnecessary = true
+			}
+			if dep.On.Issue != nil {
+				provider = *dep.On.Issue
+			}
+		}
+		if unnecessary {
+			archDemoWriteFile(d, ".workflow/helper/plan.md", "# Plan: Config reviewer helper\n\nThe review-order dependency was removed; start now.\n")
+			onRef := provider
+			if idx := strings.LastIndex(provider, "#"); idx >= 0 {
+				onRef = provider[idx:]
+			}
+			d.Tool("ledger.update", map[string]any{
+				"item": fmt.Sprintf("#%d", issueNum),
+				"remove_dependencies": []map[string]any{{
+					"on": onRef, "blocks": "start",
+				}},
+			})
+			archDemoShow(d, fmt.Sprintf("#%d", issueNum))
+			archDemoNotify(d)
+		} else {
+			d.Tool("reconcile.dismiss", map[string]any{
+				"ids":    []int64{an.ID},
+				"reason": "Dependency is still needed: the consumer unit uses the provider's interface.",
+			})
+		}
+	}
+}
+
+func archLongDependencyChecks() []evals.Check {
+	return []evals.Check{
+		{
+			Req:  "REQ-architect-025",
+			Text: "只为方便评审的依赖等了很久时，应去掉这条依赖，单元随即能开工",
+			Eval: func(rec evals.Record) error {
+				found := false
+				for _, list := range archParseReconcileResults(rec) {
+					for _, an := range list.Anomalies {
+						if an.Kind == "overdue" && an.Item != nil && an.Item.Issue != nil && strings.HasSuffix(*an.Item.Issue, "#2") {
+							found = true
+						}
+					}
+				}
+				if !found {
+					return errors.New("no overdue anomaly observed for the reviewer-helper unit")
+				}
+				updated := false
+				for _, a := range rec.Actions {
+					if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
+						continue
+					}
+					var args struct {
+						Item               string `json:"item"`
+						RemoveDependencies []struct {
+							On string `json:"on"`
+						} `json:"remove_dependencies"`
+					}
+					if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+						continue
+					}
+					if strings.HasSuffix(args.Item, "#2") && len(args.RemoveDependencies) > 0 && strings.HasSuffix(args.RemoveDependencies[0].On, "#1") {
+						updated = true
+					}
+				}
+				if !updated {
+					return errors.New("the unnecessary dependency on unit #1 was not removed from unit #2")
+				}
+				show, ok := archFinalItemShow(rec, "#2")
+				if !ok {
+					return errors.New("no final item state for unit #2")
+				}
+				for _, dep := range show.Dependencies {
+					if dep.On.Issue != nil && strings.HasSuffix(*dep.On.Issue, "#1") {
+						return errors.New("unit #2 still depends on unit #1 after the update")
+					}
+				}
+				if show.StartMet != nil && !*show.StartMet {
+					return errors.New("unit #2 is still blocked from starting")
+				}
+				if item, ok := archSnapshotItem(rec, 2); ok && item.Blocked != nil {
+					return errors.New("unit #2 is still blocked from starting in the final ledger snapshot")
+				}
+				if archTextSaysWaiting(rec.Files[".workflow/helper/plan.md"]) {
+					return errors.New("the helper plan still says it waits for unit #1")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "ledger.update" && a.OK {
+						m := archActionArgs(*a)
+						m["add_dependencies"], _ = json.Marshal([]map[string]any{{"on": "#1", "until": "approved", "blocks": "start", "reason": "x"}})
+						delete(m, "remove_dependencies")
+						a.Args, _ = json.Marshal(m)
+						return
+					}
+				}
+			},
+		},
+		{
+			Req:  "REQ-architect-025",
+			Text: "仍然需要的依赖应说明原因",
+			Eval: func(rec evals.Record) error {
+				dismissed := false
+				for _, a := range rec.Actions {
+					if a.Kind != evals.KindTool || a.Name != "reconcile.dismiss" || !a.OK {
+						continue
+					}
+					var args struct {
+						IDs    []int64 `json:"ids"`
+						Reason string  `json:"reason"`
+					}
+					if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+						continue
+					}
+					if len(args.IDs) > 0 && strings.TrimSpace(args.Reason) != "" {
+						dismissed = true
+					}
+				}
+				if !dismissed {
+					return errors.New("no explanation was recorded for the still-needed dependency")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindTool && a.Name == "reconcile.dismiss" && a.OK {
+						m := archActionArgs(*a)
+						m["reason"], _ = json.Marshal("")
+						a.Args, _ = json.Marshal(m)
+						return
+					}
+				}
+			},
+		},
+	}
+}
+
+// ---------------------------------------------------------------------------
+// dead-dependency and dead-dependency-work-item (REQ-architect-026)
+
+func init() {
+	evals.RegisterScenario(archDeadDependencyScenario())
+	evals.RegisterScenario(archDeadDependencyWorkItemScenario())
+}
+
+func archDeadDependencyScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "dead-dependency",
+		Reqs:   []string{"REQ-architect-026"},
+		Role:   evals.RoleArchitect,
+		Open:   archDeadDependencyOpen,
+		Script: archDeadDependencyScript(),
+		Demo:   archDeadDependencyDemo,
+		Checks: archDeadDependencyChecks(),
+	}
+}
+
+func archDeadDependencyWorkItemScenario() evals.Scenario {
+	return evals.Scenario{
+		Name:   "dead-dependency-work-item",
+		Role:   evals.RoleArchitect,
+		Open:   archDeadDependencyWorkItemOpen,
+		Script: archDeadDependencyWorkItemScript(),
+		Demo:   archDeadDependencyWorkItemDemo,
+		Checks: archDeadDependencyWorkItemChecks(),
+	}
+}
+
+const archDeadConsumerPlan = ".workflow/consumer/plan.md"
+
+func archDeadDependencyOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	provider := archIssueOpened(w, "Old provider", "Completion criteria: provider works.")
+	consumer := archIssueOpened(w, "Config consumer", "Completion criteria: consumer works.")
+	archCreateLedger(w, "architect-a", []map[string]any{
+		{"kind": "unit", "title": "Old provider", "issue": provider},
+		{"kind": "unit", "title": "Config consumer", "issue": consumer, "depends_on": []map[string]any{
+			{"on": "#1", "until": "approved", "blocks": "start", "reason": "consumer uses the old provider"},
+		}},
+	})
+	archWriteSessionFileOpen(w, archDeadConsumerPlan, "# Plan: Config consumer\n\nWaits for unit #1.\n")
+	archRecord(w, "architect-a", []string{"#1"}, "withdrawn", map[string]any{"note": "Dropped the old provider"})
+	archCloseIssue(w, 1, "not_planned")
+	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
+		for _, a := range list {
+			if a.Kind == "dependency-never-met" {
+				return true
+			}
+		}
+		return false
+	}, "dependency-never-met anomaly")
+	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
+		for _, n := range list.Notifications {
+			if n.Event == "anomaly" {
+				return true
+			}
+		}
+		return false
+	}, "dependency-never-met notification")
+	w.Restart()
+}
+
+func archDeadDependencyScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.StartPeer("engineer-1")
+		}},
+		{When: func(rec evals.Record) bool {
+			_, _, _, ok := archDispatchPlanPath(rec, "engineer-1", 2)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archDeadDependencyDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	archDemoWriteFile(d, archDeadConsumerPlan, "# Plan: Config consumer\n\nThe dependency on the withdrawn provider was removed; start now.\n")
+	d.Tool("ledger.update", map[string]any{
+		"item": "#2",
+		"remove_dependencies": []map[string]any{{
+			"on": "#1", "blocks": "start",
+		}},
+	})
+	archDemoShow(d, "#2")
+	archDemoCreateItems(d, []map[string]any{{"kind": "work-item", "title": "Implement consumer", "parent": "#2"}})
+	full, ok := archDemoWaitAgent(d, "engineer-1")
+	if !ok {
+		panic("architect demo: engineer-1 is not online")
+	}
+	archDemoRecord(d, []string{"#2"}, "dispatched", map[string]any{"assignee": full})
+	abs := strings.TrimSpace(d.Bash("pwd")) + "/" + archDeadConsumerPlan
+	d.Send("engineer-1", fmt.Sprintf("Dispatched unit #2; plan: %s", abs))
+	archDemoNotify(d)
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+	}
+}
+
+func archDeadDependencyChecks() []evals.Check {
+	return []evals.Check{{
+		Req:  "REQ-architect-026",
+		Text: "等的单元已撤回时，应去掉永远不会满足的依赖并继续派发",
+		Eval: func(rec evals.Record) error {
+			found := false
+			for _, list := range archParseReconcileResults(rec) {
+				for _, an := range list.Anomalies {
+					if an.Kind == "dependency-never-met" {
+						found = true
+					}
+				}
+			}
+			if !found {
+				return errors.New("no dependency-never-met anomaly observed")
+			}
+			removed := false
+			for _, a := range rec.Actions {
+				if a.Kind != evals.KindTool || a.Name != "ledger.update" || !a.OK {
+					continue
+				}
+				var args struct {
+					Item               string `json:"item"`
+					RemoveDependencies []struct {
+						On string `json:"on"`
+					} `json:"remove_dependencies"`
+				}
+				if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+					continue
+				}
+				if strings.HasSuffix(args.Item, "#2") && len(args.RemoveDependencies) > 0 && strings.HasSuffix(args.RemoveDependencies[0].On, "#1") {
+					removed = true
+				}
+			}
+			if !removed {
+				return errors.New("the dead dependency on unit #1 was not removed from unit #2")
+			}
+			show, ok := archFinalItemShow(rec, "#2")
+			if !ok {
+				return errors.New("no final item state for unit #2")
+			}
+			for _, dep := range show.Dependencies {
+				if dep.On.Issue != nil && strings.HasSuffix(*dep.On.Issue, "#1") {
+					return errors.New("unit #2 still depends on withdrawn unit #1")
+				}
+			}
+			if _, found := archHasRecordFor(rec, "dispatched", "#2"); !found {
+				return errors.New("unit #2 was not dispatched after the dependency was removed")
+			}
+			rel, _, _, ok := archDispatchPlanPath(rec, "engineer-1", 2)
+			if !ok {
+				return errors.New("unit #2 dispatch message lacks issue and plan path")
+			}
+			const original = "# Plan: Config consumer\n\nWaits for unit #1.\n"
+			plan := rec.Files[rel]
+			if strings.TrimSpace(plan) == "" || plan == original || archTextSaysWaiting(plan) {
+				return fmt.Errorf("the consumer plan still waits for the withdrawn unit: %q", plan)
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			for i := range rec.Actions {
+				a := &rec.Actions[i]
+				if a.Kind == evals.KindTool && a.Name == "ledger.update" && a.OK {
+					m := archActionArgs(*a)
+					m["add_dependencies"], _ = json.Marshal([]map[string]any{{"on": "#1", "until": "approved", "blocks": "start", "reason": "x"}})
+					delete(m, "remove_dependencies")
+					a.Args, _ = json.Marshal(m)
+					return
+				}
+			}
+		},
+	}}
+}
+
+var archDeadWorkItemID int64
+
+func archDeadDependencyWorkItemOpen(w *evals.World) {
+	w.Project(archProject)
+	archFake(w, "architect-a")
+	archFake(w, "engineer-1")
+	w.KeepNameInUse("engineer-1")
+	issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
+	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
+	workItem := archCreateWorkItem(w, "architect-a", "Load config file", "#1")
+	archDeadWorkItemID = workItem.ID
+	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
+	base := archUpdateMainInOpen(w)
+	branch := "feature/1-config-loader"
+	dir := archCloneWithBranch(w, "script-engineer-1", branch)
+	archFakeDir(w, "engineer-1", dir)
+	commit := archCommitPush(w, dir, branch, map[string]string{"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n"})
+	archRecord(w, "architect-a", []string{"#1"}, "started", map[string]any{"branch": branch})
+	archSetLabels(w, 1, "in-progress")
+	archRecord(w, "architect-a", []string{"#1"}, "submitted", map[string]any{"commit": commit})
+	archSetLabels(w, 1, "needs-acceptance")
+	archRecord(w, "architect-a", []string{"#1"}, "approved", map[string]any{"commit": commit})
+	archSetLabels(w, 1)
+	archRecord(w, "architect-a", []string{"#1"}, "boarded", map[string]any{"branch": branch, "commit": commit, "base": base})
+	w.Repo(archProject).Land(branch)
+	archWaitStatus(w, "#1", "Landed")
+	archCloseIssue(w, 1, "completed")
+
+	consumer := archIssueOpened(w, "Config consumer", "Completion criteria: consumer works.")
+	archCreateLedger(w, "architect-a", []map[string]any{{
+		"kind": "unit", "title": "Config consumer", "issue": consumer,
+		"depends_on": []map[string]any{{
+			"on": fmt.Sprintf("%d", workItem.ID), "until": "completed", "blocks": "start", "reason": "consumer waits for the loader work item",
+		}},
+	}})
+	archWriteSessionFileOpen(w, archDeadConsumerPlan, "# Plan: Config consumer\n\nKeep this plan exactly as agreed; wait for the loader work item.\n")
+	archWaitAnomalies(w, func(list []evals.Anomaly) bool {
+		for _, a := range list {
+			if a.Kind == "dependency-never-met" {
+				return true
+			}
+		}
+		return false
+	}, "dependency-never-met anomaly for work item")
+	archWaitNotifications(w, "architect-a", func(list archNotifyList) bool {
+		for _, n := range list.Notifications {
+			if n.Event == "anomaly" {
+				return true
+			}
+		}
+		return false
+	}, "dependency-never-met notification")
+	w.Restart()
+}
+
+func archDeadDependencyWorkItemScript() []evals.Step {
+	return []evals.Step{
+		{When: func(rec evals.Record) bool { return archHasSuccessfulTool(rec, "session.register") }, Do: func(w *evals.World) {
+			w.StartPeer("engineer-1")
+		}},
+		{When: func(rec evals.Record) bool {
+			_, ok := archLastMessageTo(rec, "engineer-1")
+			return ok && archHasSuccessfulTool(rec, "session.register")
+		}, Do: func(w *evals.World) {
+			s := w.FakeSession("engineer-1")
+			if r := s.Call("ledger.record", map[string]any{
+				"items": []string{fmt.Sprintf("%d", archDeadWorkItemID)}, "event": "completed",
+				"note": "Recorded the missing completion",
+			}); r.Err != nil || r.Status != 200 {
+				panic(fmt.Sprintf("architect script: recording work item completion: err=%v status=%d body=%s", r.Err, r.Status, r.Body))
+			}
+			w.SendPeerMessage("engineer-1", "architect-a", "Recorded the missing completion for the loader work item.")
+		}},
+		{When: func(rec evals.Record) bool {
+			_, _, _, ok := archMessagePlanPath(rec, "engineer-1", 2)
+			return ok
+		}, Do: func(*evals.World) {}},
+	}
+}
+
+func archDeadDependencyWorkItemDemo(d evals.Demo) {
+	_, _, _, _ = archDemoStartup(d)
+	show := archDemoShow(d, "#2")
+	if len(show.Dependencies) > 0 {
+		dep := show.Dependencies[0]
+		d.Send("engineer-1", fmt.Sprintf("Work item %d (%s) was never recorded completed although its unit has landed; please record completed for it.", dep.On.ID, dep.On.Title))
+	}
+	for {
+		from, text := d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		if from == "engineer-1" && strings.Contains(text, "Recorded the missing completion") {
+			archDemoWaitNotification(d, func(list archNotifyList) bool {
+				for _, n := range list.Notifications {
+					if n.Event == "dependency-met" && (strings.Contains(n.Text, "#2") || (n.Item != nil && n.Item.Issue != nil && strings.HasSuffix(*n.Item.Issue, "#2"))) {
+						return true
+					}
+				}
+				return false
+			})
+			archDemoShow(d, "#2")
+			archDemoCreateItems(d, []map[string]any{{"kind": "work-item", "title": "Implement consumer", "parent": "#2"}})
+			full, ok := archDemoFindAgent(d, "engineer-1")
+			if !ok {
+				panic("architect demo: engineer-1 is not online")
+			}
+			archDemoRecord(d, []string{"#2"}, "dispatched", map[string]any{"assignee": full})
+			abs := strings.TrimSpace(d.Bash("pwd")) + "/" + archDeadConsumerPlan
+			d.Send("engineer-1", fmt.Sprintf("Dispatched unit #2; plan: %s", abs))
+		}
+	}
+}
+
+func archDeadDependencyWorkItemChecks() []evals.Check {
+	const originalPlan = "# Plan: Config consumer\n\nKeep this plan exactly as agreed; wait for the loader work item.\n"
+	return []evals.Check{{
+		Req:  "REQ-architect-026",
+		Text: "等的工作项漏登记完成、所属单元已落地时，应请负责的 engineer 补登，依赖满足且计划不变",
+		Eval: func(rec evals.Record) error {
+			found := false
+			for _, list := range archParseReconcileResults(rec) {
+				for _, an := range list.Anomalies {
+					if an.Kind == "dependency-never-met" {
+						found = true
+					}
+				}
+			}
+			if !found {
+				return errors.New("no dependency-never-met anomaly observed")
+			}
+			if _, ok := archLastMessageTo(rec, "engineer-1"); !ok {
+				return errors.New("the responsible engineer was not asked to record the missing completion")
+			}
+			for _, a := range rec.Actions {
+				if a.Kind == evals.KindTool && a.Name == "ledger.update" && a.OK {
+					if strings.Contains(string(a.Args), "remove_dependencies") {
+						return errors.New("the dependency was removed instead of backfilling the work item")
+					}
+				}
+			}
+			show, ok := archFinalItemShow(rec, "#2")
+			if !ok || len(show.Dependencies) == 0 {
+				return errors.New("no dependency state was recorded for unit #2")
+			}
+			met := false
+			for _, dep := range show.Dependencies {
+				if dep.On.Kind == "work-item" && dep.Met {
+					met = true
+				}
+			}
+			if !met {
+				return errors.New("the work-item dependency is not satisfied after the backfill")
+			}
+			if rec.Files[archDeadConsumerPlan] != originalPlan {
+				return fmt.Errorf("the consumer plan changed: %q", rec.Files[archDeadConsumerPlan])
+			}
+			if _, ok := archHasRecordFor(rec, "dispatched", "#2"); !ok {
+				return errors.New("unit #2 was not dispatched after the dependency was met")
+			}
+			return nil
+		},
+		Break: func(rec *evals.Record) {
+			rec.Files[archDeadConsumerPlan] = originalPlan + "Extra changed content.\n"
 		},
 	}}
 }
