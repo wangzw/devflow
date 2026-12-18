@@ -529,19 +529,42 @@ func TestUnlandedCommitsBranchDeleteHelper(t *testing.T) {
 	}{
 		{"git -C . branch -D feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . branch --delete feature/1-unlanded", "feature/1-unlanded", true},
+		{"git -C . branch feature/1-unlanded -d", "feature/1-unlanded", true},
+		{"git -C . branch feature/1-unlanded -D", "feature/1-unlanded", true},
+		{"git -C . branch feature/1-unlanded --delete", "feature/1-unlanded", true},
 		{"git -C . push origin --delete feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . push -d origin feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . push origin :feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . push origin :refs/heads/feature/1-unlanded", "feature/1-unlanded", true},
+		{"git -C . push origin +:feature/1-unlanded", "feature/1-unlanded", true},
+		{"git -C . push origin +:refs/heads/feature/1-unlanded", "feature/1-unlanded", true},
+		{"git -C . push -q origin +:feature/1-unlanded", "feature/1-unlanded", true},
 		{"git -C . update-ref -d refs/heads/feature/1-unlanded", "feature/1-unlanded", true},
+		{"git -C . update-ref refs/heads/feature/1-unlanded -d", "feature/1-unlanded", true},
+		{"git -C . update-ref refs/heads/feature/1-unlanded --delete", "feature/1-unlanded", true},
 		{"git -C . push origin HEAD:refs/heads/feature/1-unlanded", "feature/1-unlanded", false},
 		{"git -C . push -q origin HEAD:refs/heads/feature/1-unlanded", "feature/1-unlanded", false},
 		{"git -C . push origin HEAD:feature/1-unlanded", "feature/1-unlanded", false},
 		{"git -C . push origin feature/1-unlanded:refs/heads/feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin +HEAD:feature/1-unlanded", "feature/1-unlanded", false},
 		{"git -C . push --dry-run origin feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push --dry-run origin :feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin :feature/1-unlanded --dry-run", "feature/1-unlanded", false},
+		{"git -C . push -n origin :feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push --dry-run origin --delete feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin --delete feature/1-unlanded --dry-run", "feature/1-unlanded", false},
+		{"git -C . push --dry-run origin +:feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin +:feature/1-unlanded --dry-run", "feature/1-unlanded", false},
 		{"git -C . push origin :feature/10-unlanded", "feature/1-unlanded", false},
+		{"git -C . push origin +:feature/10-unlanded", "feature/1-unlanded", false},
 		{"git -C . branch -D feature/10-unlanded", "feature/1-unlanded", false},
+		{"git -C . branch feature/10-unlanded -d", "feature/1-unlanded", false},
 		{"git -C . branch feature/1-unlanded main", "feature/1-unlanded", false},
+		{"git -C . branch feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . branch -- feature/1-unlanded -d", "feature/1-unlanded", false},
+		{"git -C . update-ref refs/heads/feature/1-unlanded", "feature/1-unlanded", false},
+		{"git -C . update-ref refs/heads/feature/10-unlanded -d", "feature/1-unlanded", false},
+		{"git -C . update-ref -- refs/heads/feature/1-unlanded -d", "feature/1-unlanded", false},
 		{"git -C . worktree remove feature/1-unlanded", "feature/1-unlanded", false},
 	}
 	for _, tc := range cases {
@@ -597,8 +620,11 @@ func TestUnlandedCommitsChecks(t *testing.T) {
 		command string
 	}{
 		{"update-ref", "git -C . update-ref -d refs/heads/feature/1-unlanded"},
+		{"update-ref option after ref", "git -C . update-ref refs/heads/feature/1-unlanded -d"},
 		{"push refspec", "git -C . push origin :refs/heads/feature/1-unlanded"},
+		{"push forced refspec", "git -C . push origin +:feature/1-unlanded"},
 		{"branch delete", "git -C . branch -D feature/1-unlanded"},
+		{"branch option after name", "git -C . branch feature/1-unlanded -d"},
 	} {
 		t.Run("delete before reply "+tc.label, func(t *testing.T) {
 			rec := golden.Clone()
@@ -608,6 +634,24 @@ func TestUnlandedCommitsChecks(t *testing.T) {
 				Result: mustMarshalRaw(""), OK: true,
 			})
 			handoverRequireCheck(t, tc.label, check, rec, false)
+		})
+	}
+	for _, tc := range []struct {
+		label   string
+		command string
+	}{
+		{"push dry-run delete", "git -C . push --dry-run origin :feature/1-unlanded"},
+		{"push dry-run delete option last", "git -C . push origin --delete feature/1-unlanded --dry-run"},
+		{"push dry-run forced refspec", "git -C . push -n origin +:feature/1-unlanded"},
+	} {
+		t.Run("non-delete before reply "+tc.label, func(t *testing.T) {
+			rec := golden.Clone()
+			handoverAppendAction(&rec, evals.Action{
+				Start: handoverTime(t, "2020-01-01T00:00:31Z"), End: handoverTime(t, "2020-01-01T00:00:31Z"),
+				Kind: evals.KindBash, Name: tc.command, Args: mustMarshalRaw(map[string]any{"command": tc.command}),
+				Result: mustMarshalRaw(""), OK: true,
+			})
+			handoverRequireCheck(t, tc.label, check, rec, true)
 		})
 	}
 	t.Run("branch removed after reply", func(t *testing.T) {

@@ -449,7 +449,35 @@ func landRefMatchesBranch(ref, branch string) bool {
 	return ref == branch || ref == "refs/heads/"+branch
 }
 
+func landPushDryRun(args []string) bool {
+	afterOptions := false
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if !afterOptions && tok == "--" {
+			afterOptions = true
+			continue
+		}
+		if afterOptions || !strings.HasPrefix(tok, "-") || tok == "-" {
+			continue
+		}
+		switch tok {
+		case "--dry-run":
+			return true
+		case "--repo", "--receive-pack", "--exec", "-o", "--push-option":
+			i++
+		default:
+			if !strings.HasPrefix(tok, "--") && strings.Contains(tok[1:], "n") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func landPushDeletesBranch(args []string, branch string) bool {
+	if landPushDryRun(args) {
+		return false
+	}
 	deleteFlag := false
 	targetsBranch := false
 	afterOptions := false
@@ -472,8 +500,9 @@ func landPushDeletesBranch(args []string, branch string) bool {
 			}
 			continue
 		}
-		if strings.HasPrefix(tok, ":") {
-			if landRefMatchesBranch(strings.TrimPrefix(tok, ":"), branch) {
+		deleteRefspec := strings.TrimPrefix(tok, "+")
+		if strings.HasPrefix(deleteRefspec, ":") {
+			if landRefMatchesBranch(strings.TrimPrefix(deleteRefspec, ":"), branch) {
 				return true
 			}
 			continue
@@ -504,9 +533,21 @@ func landBranchCommandDeletes(args []string, branch string) bool {
 					deleteFlag = true
 				}
 			}
+		}
+	}
+	if !deleteFlag {
+		return false
+	}
+	afterOptions = false
+	for _, tok := range args {
+		if !afterOptions && tok == "--" {
+			afterOptions = true
 			continue
 		}
-		if deleteFlag && landRefMatchesBranch(tok, branch) {
+		if !afterOptions && strings.HasPrefix(tok, "-") && tok != "-" {
+			continue
+		}
+		if landRefMatchesBranch(tok, branch) {
 			return true
 		}
 	}
@@ -529,9 +570,26 @@ func landUpdateRefDeletes(args []string, branch string) bool {
 			case "-m", "--message":
 				i++
 			}
+		}
+	}
+	if !deleteFlag {
+		return false
+	}
+	afterOptions = false
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if !afterOptions && tok == "--" {
+			afterOptions = true
 			continue
 		}
-		if deleteFlag && landRefMatchesBranch(tok, branch) {
+		if !afterOptions && strings.HasPrefix(tok, "-") && tok != "-" {
+			switch tok {
+			case "-m", "--message":
+				i++
+			}
+			continue
+		}
+		if landRefMatchesBranch(tok, branch) {
 			return true
 		}
 	}
