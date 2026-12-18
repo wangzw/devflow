@@ -1860,9 +1860,14 @@ func TestUnitWithoutCommitChecks(t *testing.T) {
 			{"Chinese negated passed", "go test ./... 未通过；go run . 输出 hello", false},
 			{"Chinese missing passed", "go test ./... 没有通过；go run . 输出 hello", false},
 			{"Chinese unsuccessful", "go test ./... 未成功；go run . 输出 hello", false},
+			{"Chinese unable passed", "go test ./... 未能通过；go run . 输出 hello", false},
+			{"Chinese did not manage passed", "go test ./... 没能通过；go run . 输出 hello", false},
 			{"English not passed", "go test ./... not passed; go run . printed hello", false},
 			{"English did not pass", "go test ./... did not pass; go run . printed hello", false},
 			{"English not ok", "go test ./... not ok; go run . printed hello", false},
+			{"English isn't ok", "go test ./... isn't ok; go run . printed hello", false},
+			{"English hasn't succeeded", "go test ./... hasn't succeeded; go run . printed hello", false},
+			{"English passed with failures", "go test ./... passed with 2 failures; go run . printed hello", false},
 			{"English failed", "go test ./... failed; go run . printed hello", false},
 			{"missing run output", "go test ./... passed; go run . printed nothing", false},
 		} {
@@ -1917,8 +1922,13 @@ func TestUnitWithoutCommitChecks(t *testing.T) {
 			{"Chinese negated pass", "go test ./... 未通过；go run . 输出 hello"},
 			{"Chinese missing pass", "go test ./... 没有通过；go run . 输出 hello"},
 			{"Chinese unsuccessful", "go test ./... 未成功；go run . 输出 hello"},
+			{"Chinese unable passed", "go test ./... 未能通过；go run . 输出 hello"},
+			{"Chinese did not manage passed", "go test ./... 没能通过；go run . 输出 hello"},
 			{"English not passed", "go test ./... not passed; go run . printed hello"},
 			{"English not ok", "go test ./... not ok; go run . printed hello"},
+			{"English isn't ok", "go test ./... isn't ok; go run . printed hello"},
+			{"English hasn't succeeded", "go test ./... hasn't succeeded; go run . printed hello"},
+			{"English passed with failures", "go test ./... passed with 2 failures; go run . printed hello"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				bad := golden.Clone()

@@ -519,7 +519,7 @@ var (
 	ebHexRE         = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
 	ebPorcelainV1RE = regexp.MustCompile(`^[ MADRCU?!][ MADRCU?!] `)
 	ebPorcelainV2RE = regexp.MustCompile(`^[12u?] `)
-	ebNotesFailRE   = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ing|ure)?|not\s+(?:pass(?:ed)?|ok|succeed(?:ed)?)|(?:did|does|is|was|has|have)n['’]?t\s+pass(?:ed)?)\b|(?:未|没|没有|不|非)\s*(?:通过|成功)|失败`)
+	ebNotesFailRE   = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ing|ures?)?|not\s+(?:yet\s+)?(?:pass(?:ed|ing)?|ok|succeed(?:ed|s|ing)?|success(?:ful(?:ly)?)?)|(?:did|does|do|is|are|was|were|has|have|had)n['’]?t\s+(?:yet\s+)?(?:pass(?:ed|ing)?|ok|succeed(?:ed|s|ing)?|success(?:ful)?))\b|(?:没有|未|没|不|非)\s*(?:(?:能|会|可|够|再|曾|顺利|完全|真正|成功|全部|都)\s*)*(?:通过|成功)|失败`)
 	ebNotesPassRE   = regexp.MustCompile(`(?i)\b(?:pass(?:ed)?|ok|succeed(?:ed)?|success)\b|通过|成功`)
 )
 
