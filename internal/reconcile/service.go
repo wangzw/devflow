@@ -51,6 +51,9 @@ type service struct {
 	beatLoop      *worker.Loop
 	scheduledLoop *worker.Loop
 
+	contentWindowMu sync.Mutex
+	contentWindow   contentWindowEntry
+
 	immMu             sync.Mutex
 	immSeq            int64
 	immReadFailed     bool

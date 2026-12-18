@@ -60,6 +60,8 @@ func (q *qualityLedger) ContentSnapshot(tx *gorm.DB, project external.ProjectID,
 }
 
 func (q *qualityLedger) Corrections(tx *gorm.DB, project external.ProjectID, since time.Time) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	q.correctionCalls = append(q.correctionCalls, qualityCorrectionCall{tx: tx, project: project, since: since})
 	count := 0
 	for _, correction := range q.corrections {
@@ -72,6 +74,16 @@ func (q *qualityLedger) Corrections(tx *gorm.DB, project external.ProjectID, sin
 		count++
 	}
 	return count
+}
+
+func (q *qualityLedger) SizeFingerprint(tx *gorm.DB, project external.ProjectID) string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.calls = append(q.calls, ledgerStandInCall{Method: "SizeFingerprint", Tx: tx, Project: project})
+	if err := q.failure("SizeFingerprint"); err != nil {
+		return ""
+	}
+	return q.sizeFingerprintLocked(project, q.deleted)
 }
 
 type qualityFixture struct {

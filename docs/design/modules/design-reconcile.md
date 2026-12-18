@@ -129,11 +129,16 @@ func (s *Service) OriginConflicts(tx *gorm.DB, items []ledger.ItemID) (map[ledge
 
 // OriginBasis 返回 origin-conflict 的依据：引入于最近一次登记的时刻，传入的追溯所属落地的事件编号，以及这份追溯得出结果的时刻。对账传入当前的那份追溯。
 func OriginBasis(o ledger.DefectOrigin, t ledger.OriginTrace) string
+
+// ContentQualityFingerprint 返回 projects 在 since 窗口下自报内容质量的指纹，不计算检查结果。
+func (s *Service) ContentQualityFingerprint(tx *gorm.DB, projects []external.ProjectID, since time.Time) (string, error)
 ```
 
 `OriginConflicts` 只含已经提出的，供 [stats](design-stats.md#缺陷来源) 写明冲突是否说明过原因。统计列出的是当前那次落地的追溯时，用 `OriginBasis` 由现在的引入于和这份追溯算出依据，与 `DismissedBasis` 相同才算已说明；不同的，是说明之后引入于或追溯又变了而下一次核对还没有轮到，按没有说明处理。统计的结论是冲突而这里没有这条异常的，可能是冲突出现之后还没有核对过，也可能是 `github` 读不到、这种核对正在冻结，都按没有说明处理。统计列出的是较早一次落地的追溯时，对账不核对它，统计一律写没有说明，不计算依据。`History` 只含成为过异常的行；宽限时间之内就对上、已经删除的不在里面，因为它们没有对外显示过。说明原因的决策在账上，回放另从 `ledger.Decisions` 读取，按 `DismissDecision` 与这里的异常对应，几条异常一起说明原因的共用一条决策。`AnomalyRecord.Recipients` 取自 `raised_to`，是提出时的接收者。`Gaps` 取自 `reconcile_gaps`，最近一次核对之后还在进行的停机不在其中。
 
 `Anomaly.Recipients` 在读取时按条目现在的 owner 和 assignee 得出，换人之后查到的是新的会话；它只用于 `Current` 和 `reconcile.list`，与 `AnomalyRecord` 的提出时接收者不同。等待记录的异常另外加上等待记录的登记人，`answer` 超时的再加上被问的会话，这两个取自等待记录，重复的只算一次。
+
+`ContentQualityFingerprint` 汇总影响 `ContentQuality` 结果的全部输入：账的最大变化序号、当前规则快照、内容基线、全部项目中窗口内最早的非删除候选事件、各项目的更正次数和非删除事件中状态为就绪的改动规模。输入不变时 `ContentQuality` 返回相同的 `Quality`。读取账序号、内容基线或窗口边界失败时返回错误；改动规模查询失败按 `SizeOfMany` 的约定记日志并计入空指纹。
 
 ### 规则文件的格式
 

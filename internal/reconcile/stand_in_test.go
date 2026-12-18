@@ -3,8 +3,10 @@ package reconcile
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -298,6 +300,12 @@ func (f *fakeLedger) putSize(event ledger.EventID, size ledger.Size) {
 	f.sizes[event] = size
 }
 
+func (f *fakeLedger) removeSize(event ledger.EventID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.sizes, event)
+}
+
 func (f *fakeLedger) putChanges(changes ...ledger.Change) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -497,6 +505,41 @@ func (f *fakeLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) map[ledger
 		}
 	}
 	return out
+}
+
+func (f *fakeLedger) SizeFingerprint(tx *gorm.DB, project external.ProjectID) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "SizeFingerprint", Tx: tx, Project: project})
+	if err := f.failure("SizeFingerprint"); err != nil {
+		return ""
+	}
+	return f.sizeFingerprintLocked(project, nil)
+}
+
+func (f *fakeLedger) sizeFingerprintLocked(project external.ProjectID, skip map[ledger.EventID]bool) string {
+	var ids []ledger.EventID
+	seen := make(map[ledger.EventID]bool)
+	for itemID, item := range f.items {
+		if item.Project != project {
+			continue
+		}
+		for _, event := range f.events[itemID] {
+			if seen[event.ID] || skip[event.ID] {
+				continue
+			}
+			if size, ok := f.sizes[event.ID]; ok && size.State == ledger.SizeReady {
+				seen[event.ID] = true
+				ids = append(ids, event.ID)
+			}
+		}
+	}
+	slices.Sort(ids)
+	h := sha256.New()
+	for _, id := range ids {
+		fmt.Fprintf(h, "%d:%+v\n", id, f.sizes[id])
+	}
+	return fmt.Sprintf("sizes:%x", h.Sum(nil))
 }
 
 func (f *fakeLedger) Dependencies(tx *gorm.DB, id ledger.ItemID) ([]ledger.Dependency, error) {

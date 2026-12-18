@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/testkit"
@@ -228,4 +229,183 @@ func TestDashboardConcurrentRequests(t *testing.T) {
 	}
 	round("cold", true)
 	round("warm", false)
+}
+
+func cacheProjectID(t *testing.T, h *testkit.Harness, name string) int64 {
+	t.Helper()
+	var id int64
+	err := dbtx.Read(t.Context(), h.DB(), func(tx *gorm.DB) error {
+		return tx.Raw("SELECT id FROM projects WHERE name = ?", name).Row().Scan(&id)
+	})
+	if err != nil {
+		t.Fatalf("reading project %q: %v", name, err)
+	}
+	return id
+}
+
+func cacheQualityFingerprint(t *testing.T, h *testkit.Harness, project int64, since time.Time) string {
+	t.Helper()
+	rec := testkit.Resolve[reconcile.Service](h)
+	var got string
+	err := dbtx.Read(t.Context(), h.DB(), func(tx *gorm.DB) error {
+		var readErr error
+		got, readErr = rec.ContentQualityFingerprint(tx, []external.ProjectID{external.ProjectID(project)}, since)
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("ContentQualityFingerprint: %v", err)
+	}
+	return got
+}
+
+// TestReportedContentFingerprintInputs checks the real SQL fingerprint follows
+// rules reloads, baseline writes, change sizes, ledger writes and the since
+// boundary.
+func TestReportedContentFingerprintInputs(t *testing.T) {
+	const bothRules = "  - {event: submitted, require: [reason], tell: [assignee]}\n" +
+		"  - {event: approved, require: [reason], tell: [owner]}\n"
+	const submittedOnly = "  - {event: submitted, require: [reason], tell: [assignee]}\n"
+	rules := filepath.Join(t.TempDir(), "rules.yaml")
+	reportedWriteRules(t, rules, bothRules)
+	h := reportedNewHarness(t, rules)
+	h.Settle()
+	h.Register(dataApp)
+	h.Settle()
+
+	arch := h.Session(dataApp, "arch-fp")
+	eng := h.Session(dataApp, "eng-fp")
+	cacheSetBaseline(t, h, 0)
+	unit := dataCreateItem(t, arch, map[string]any{"kind": "unit", "title": "fingerprint unit"})
+	dataAdvance(t, h, time.Minute)
+	submittedAt := h.Clock().Now()
+	submitted := reportedRecord(t, eng, "submitted", []int64{unit}, map[string]any{
+		"note":   "submitted for fingerprint",
+		"reason": "submitted for fingerprint",
+	})
+	h.Settle()
+
+	project := cacheProjectID(t, h, dataApp)
+	since := submittedAt.Add(-30 * 24 * time.Hour)
+	base := cacheQualityFingerprint(t, h, project, since)
+	if again := cacheQualityFingerprint(t, h, project, since); again != base {
+		t.Fatalf("fingerprint changed on repeat: %q -> %q", base, again)
+	}
+
+	reportedWriteRules(t, rules, submittedOnly)
+	dataAdvance(t, h, time.Minute)
+	if got := cacheQualityFingerprint(t, h, project, since); got == base {
+		t.Error("rules reload did not change fingerprint")
+	}
+	reportedWriteRules(t, rules, bothRules)
+	dataAdvance(t, h, time.Minute)
+
+	cacheExec(t, h, "DELETE FROM reconcile_positions WHERE name = ? AND project_id = ?", "content", 0)
+	if got := cacheQualityFingerprint(t, h, project, since); got == base {
+		t.Error("removing the content baseline did not change fingerprint")
+	}
+	cacheSetBaseline(t, h, 0)
+	if got := cacheQualityFingerprint(t, h, project, since); got != base {
+		t.Errorf("restoring the content baseline changed fingerprint: %q -> %q", base, got)
+	}
+
+	cacheExec(t, h, "UPDATE event_sizes SET state = ?, base = ? WHERE event_id = ?",
+		string(ledger.SizeReady), "1111111", submitted)
+	ready := cacheQualityFingerprint(t, h, project, since)
+	if ready == base {
+		t.Error("making a size ready did not change fingerprint")
+	}
+	cacheExec(t, h, "DELETE FROM event_sizes WHERE event_id = ?", submitted)
+	if got := cacheQualityFingerprint(t, h, project, since); got == ready {
+		t.Error("deleting a size did not change fingerprint")
+	}
+
+	beforeWrite := cacheQualityFingerprint(t, h, project, since)
+	reportedRecord(t, arch, "approved", []int64{unit}, map[string]any{
+		"note":   "approved for fingerprint",
+		"reason": "approved for fingerprint",
+	})
+	h.Settle()
+	if got := cacheQualityFingerprint(t, h, project, since); got == beforeWrite {
+		t.Error("ledger write did not change fingerprint")
+	}
+
+	atBoundary := cacheQualityFingerprint(t, h, project, submittedAt)
+	afterBoundary := cacheQualityFingerprint(t, h, project, submittedAt.Add(time.Second))
+	if atBoundary == afterBoundary {
+		t.Error("moving since past the earliest candidate event did not change fingerprint")
+	}
+}
+
+// TestReportedContentCacheConcurrentInvalidation checks concurrent dashboard
+// reads stay consistent while the fingerprint and stats cache are refreshed.
+func TestReportedContentCacheConcurrentInvalidation(t *testing.T) {
+	const rulesText = "  - {event: submitted, require: [reason], tell: [assignee]}\n"
+	rules := filepath.Join(t.TempDir(), "rules.yaml")
+	reportedWriteRules(t, rules, rulesText)
+	h := reportedNewHarness(t, rules)
+	h.Settle()
+	h.Register(dataApp)
+	h.Settle()
+
+	arch := h.Session(dataApp, "arch-conc-fp")
+	eng := h.Session(dataApp, "eng-conc-fp")
+	cacheSetBaseline(t, h, 0)
+	unit := dataCreateItem(t, arch, map[string]any{"kind": "unit", "title": "concurrent fingerprint unit"})
+	dataAdvance(t, h, time.Minute)
+	reportedRecord(t, eng, "submitted", []int64{unit}, map[string]any{
+		"note":   "submitted for concurrent cache",
+		"reason": "submitted for concurrent cache",
+	})
+	h.Settle()
+	want := cacheRawGet(t, h.URL()+"/api/v1/dashboard")
+
+	cacheExec(t, h, "UPDATE event_sizes SET state = ? WHERE event_id = (SELECT MAX(id) FROM events WHERE event = ?)",
+		string(ledger.SizeReady), string(ledger.EventSubmitted))
+	updated := cacheRawGet(t, h.URL()+"/api/v1/dashboard")
+	if bytes.Equal(updated, want) {
+		t.Fatal("size change did not update dashboard response")
+	}
+
+	const workers = 8
+	const iterations = 8
+	errs := make(chan error, workers*iterations)
+	results := make([][][]byte, workers)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				resp, err := http.Get(h.URL() + "/api/v1/dashboard")
+				if err != nil {
+					errs <- err
+					return
+				}
+				body, readErr := io.ReadAll(resp.Body)
+				closeErr := resp.Body.Close()
+				if combined := errors.Join(readErr, closeErr); combined != nil {
+					errs <- combined
+					return
+				}
+				if resp.StatusCode != http.StatusOK {
+					errs <- fmt.Errorf("status %d", resp.StatusCode)
+					return
+				}
+				results[w] = append(results[w], body)
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	for w := range results {
+		for i, body := range results[w] {
+			if !bytes.Equal(body, updated) {
+				t.Errorf("worker %d request %d differs from updated response", w, i)
+				return
+			}
+		}
+	}
 }

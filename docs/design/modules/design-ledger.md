@@ -685,6 +685,7 @@ type Blocking struct {
 | `Traces(tx, []ItemID) map[ItemID][]OriginTrace` | 一次读多个单元已经写入的代码追溯，按落地的次序 |
 | `OriginsFrom(tx) ItemID` | 缺陷来源从哪个条目编号之后算起，见[代码追溯](#代码追溯) |
 | `SizeOfMany(tx, []EventID) map[EventID]Size` | 一批送审或落地事件的改动规模；没有规模行、事件种类不符或 `State` 为空的都不出现，查询失败记日志 |
+| `SizeFingerprint(tx, ProjectID) string` | 项目里未删除事件中状态为就绪的改动规模指纹，包含 `Size` 给出的字段；查询失败记日志并返回空串 |
 | `ContentSnapshot(tx, ProjectID, after EventID) ([]Item, map[ItemID][]EventRecord)` | 项目里至少有一件编号大于 `after` 的未删除事件的条目，连同这些条目的全部未删除事件；条目按编号排列、带按事件得出的状态，事件按 `Events` 的次序排列。条目只保证 `ID`、`Kind`、`Status`、`StatusAt`、`Ended`、`Title`、`Issue`、`Parent`、`Project` 和与状态相关的字段与 `List` 一致，`Assignee`、`Dispatched`、`StepStartedAt` 和跨父条目的工作项 `Owner` 不保证。`ContentQuality` 只用这些保证的字段并且只计数；早交 base 的说明文字可能因此把 `ForeignItem` 写成 `unit %d`，不为此扩大加载 |
 | `WorkItemCounts(tx, []ItemID) map[ItemID]int` | 按父条目编号统计当前状态不是 withdrawn 的工作项个数，没有这类工作项的父条目不出现 |
 | `Corrections(tx, ProjectID, since) int` | 项目里 `since` 之后更正过几次 |

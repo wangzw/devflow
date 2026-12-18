@@ -110,4 +110,10 @@ type Service interface {
 	Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
 	// ContentQuality returns the quality figures for events recorded at or after since and after the content baseline.
 	ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error)
+	// ContentQualityFingerprint returns a value that changes whenever the
+	// ContentQuality results for the given projects and since can change. It
+	// covers the ledger sequence, content baseline, active rules snapshot, the
+	// earliest candidate event in the window across projects, and each
+	// project's corrections and ready change sizes, without computing findings.
+	ContentQualityFingerprint(tx *gorm.DB, projects []external.ProjectID, since time.Time) (string, error)
 }

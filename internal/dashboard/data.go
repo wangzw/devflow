@@ -74,6 +74,9 @@ func (c *readerCache[T]) put(project string, seq int64, day, scope, window, metr
 	if c.entries == nil {
 		c.entries = make(map[string]dataCacheEntry[T])
 	}
+	if entry, ok := c.entries[project]; ok && entry.seq > seq {
+		return
+	}
 	c.entries[project] = dataCacheEntry[T]{
 		at:         now,
 		seq:        seq,
@@ -151,6 +154,9 @@ func (c *dataUsualCache) put(key dataUsualKey, seq int64, result dataUsualResult
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[dataUsualKey]dataUsualCacheEntry)
+	}
+	if entry, ok := c.entries[key]; ok && entry.seq > seq {
+		return
 	}
 	c.entries[key] = dataUsualCacheEntry{seq: seq, result: result}
 }
@@ -936,16 +942,13 @@ func (d *dataRead) buildAnomalies() (wireSlice[anomalyEntry], error) {
 }
 
 func (d *dataRead) readStats() (wireSlice[projectStats], error) {
-	qualities := make(map[external.ProjectID]reconcile.Quality, len(d.scope))
-	var qualityVersion strings.Builder
-	for _, p := range d.scope {
-		quality, err := d.r.reconcile.ContentQuality(d.tx, p.ID, d.statsStart)
-		if err != nil {
-			return nil, err
-		}
-		qualities[p.ID] = quality
-		fmt.Fprintf(&qualityVersion, "%d:%d:%d:%d:%d\x00",
-			p.ID, quality.Required, quality.Missing, quality.Mismatched, quality.Corrected)
+	projectIDs := make([]external.ProjectID, len(d.scope))
+	for i, p := range d.scope {
+		projectIDs[i] = p.ID
+	}
+	qualityVersion, err := d.r.reconcile.ContentQualityFingerprint(d.tx, projectIDs, d.statsStart)
+	if err != nil {
+		return nil, err
 	}
 	// Keep the stats window-start local date in the key: DST can change it within one local day.
 	statsStartDay := d.statsStart.In(d.loc).Format("2006-01-02")
@@ -954,8 +957,16 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		return nil, err
 	}
 	if entries, ok := d.r.statsCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope,
-		statsStartDay, metricsVersion, qualityVersion.String(), d.now); ok {
+		statsStartDay, metricsVersion, qualityVersion, d.now); ok {
 		return entries, nil
+	}
+	qualities := make(map[external.ProjectID]reconcile.Quality, len(d.scope))
+	for _, p := range d.scope {
+		quality, err := d.r.reconcile.ContentQuality(d.tx, p.ID, d.statsStart)
+		if err != nil {
+			return nil, err
+		}
+		qualities[p.ID] = quality
 	}
 	entries := make(wireSlice[projectStats], 0, len(d.scope))
 	validUntil := d.nextDay
@@ -981,8 +992,14 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		entries = append(entries, buildStats(p.Name, metrics, returned, qualities[p.ID], d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
-	d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, statsStartDay, metricsVersion,
-		qualityVersion.String(), d.now, validUntil, entries)
+	qualityAfter, err := d.r.reconcile.ContentQualityFingerprint(d.tx, projectIDs, d.statsStart)
+	if err != nil {
+		return nil, err
+	}
+	if qualityAfter == qualityVersion {
+		d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, statsStartDay, metricsVersion,
+			qualityVersion, d.now, validUntil, entries)
+	}
 	return entries, nil
 }
 

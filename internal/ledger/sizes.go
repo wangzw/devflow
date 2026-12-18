@@ -1,11 +1,14 @@
 package ledger
 
 import (
+	"crypto/sha256"
 	"fmt"
 
 	"gorm.io/gorm"
 
 	"github.com/vislake/speed/pkg/log"
+
+	"github.com/wangzw/devflow/internal/external"
 )
 
 func (w *writer) initEventSize(eventID EventID) error {
@@ -108,6 +111,46 @@ func (s *service) logSizeOfManyFailure(events int, err error) {
 		logger = log.Default()
 	}
 	logger.Error("ledger: loading change sizes failed", "events", events, "error", err)
+}
+
+// SizeFingerprint fingerprints every ready size row of the project's
+// non-deleted events, including the fields Size exposes.
+func (s *service) SizeFingerprint(tx *gorm.DB, project external.ProjectID) string {
+	var rows []sizeRow
+	err := tx.Model(&sizeRow{}).
+		Joins("JOIN events ON events.id = event_sizes.event_id").
+		Joins("JOIN items ON items.id = events.item_id").
+		Where("event_sizes.state = ? AND events.deleted_at IS NULL AND items.project_id = ?",
+			string(SizeReady), project).
+		Order("event_sizes.event_id ASC").
+		Find(&rows).Error
+	if err != nil {
+		logger := s.logger
+		if logger == nil {
+			logger = log.Default()
+		}
+		logger.Error("ledger: fingerprinting change sizes failed", "project", project, "error", err)
+		return ""
+	}
+	h := sha256.New()
+	for _, row := range rows {
+		derived := row.BaseDerived != nil && *row.BaseDerived
+		fmt.Fprintf(h, "%d\x00%q\x00%t\x00%d", row.EventID, row.Base, derived, sizeInt(row.Commits))
+		for _, value := range []*int{
+			row.CodeFiles, row.CodeAdded, row.CodeDeleted,
+			row.TestFiles, row.TestAdded, row.TestDeleted,
+			row.DocsFiles, row.DocsAdded, row.DocsDeleted,
+			row.GeneratedFiles, row.GeneratedAdded, row.GeneratedDeleted,
+		} {
+			fmt.Fprintf(h, "\x00%d", sizeInt(value))
+		}
+		var foreign int64
+		if row.ForeignItem != nil {
+			foreign = int64(*row.ForeignItem)
+		}
+		fmt.Fprintf(h, "\x00%d\n", foreign)
+	}
+	return fmt.Sprintf("sizes:%x", h.Sum(nil))
 }
 
 func (s *service) resetSizeForBaseChange(tx *gorm.DB, id EventID) error {

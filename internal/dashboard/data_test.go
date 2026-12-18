@@ -3,6 +3,7 @@ package dashboard
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"sort"
@@ -124,20 +125,29 @@ func (f *dataFakeSession) All(tx *gorm.DB) ([]session.Session, error) {
 
 type dataFakeReconcile struct {
 	reconcile.Service
-	log             *dataCallLog
-	anomalies       []reconcile.Anomaly
-	errCurrent      error
-	currentProjects [][]external.ProjectID
-	currentItems    []*ledger.ItemID
-	qualities       map[external.ProjectID]reconcile.Quality
-	qualityFn       func(external.ProjectID, time.Time) reconcile.Quality
-	errQuality      error
-	qualityCalls    []dataQualityCall
+	log              *dataCallLog
+	anomalies        []reconcile.Anomaly
+	errCurrent       error
+	currentProjects  [][]external.ProjectID
+	currentItems     []*ledger.ItemID
+	qualities        map[external.ProjectID]reconcile.Quality
+	qualityFn        func(external.ProjectID, time.Time) reconcile.Quality
+	errQuality       error
+	qualityCalls     []dataQualityCall
+	fingerprints     map[external.ProjectID]string
+	fingerprintFn    func([]external.ProjectID, time.Time) string
+	errFingerprint   error
+	fingerprintCalls []dataFingerprintCall
 }
 
 type dataQualityCall struct {
 	project external.ProjectID
 	since   time.Time
+}
+
+type dataFingerprintCall struct {
+	projects []external.ProjectID
+	since    time.Time
 }
 
 func (f *dataFakeReconcile) Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]reconcile.Anomaly, error) {
@@ -174,6 +184,35 @@ func (f *dataFakeReconcile) ContentQuality(tx *gorm.DB, project external.Project
 		return f.qualityFn(project, since), nil
 	}
 	return f.qualities[project], nil
+}
+
+func (f *dataFakeReconcile) ContentQualityFingerprint(tx *gorm.DB, projects []external.ProjectID, since time.Time) (string, error) {
+	f.log.add("reconcile.ContentQualityFingerprint", tx)
+	f.fingerprintCalls = append(f.fingerprintCalls, dataFingerprintCall{
+		projects: append([]external.ProjectID(nil), projects...),
+		since:    since,
+	})
+	if f.errFingerprint != nil {
+		return "", f.errFingerprint
+	}
+	if f.fingerprintFn != nil {
+		return f.fingerprintFn(projects, since), nil
+	}
+	var b strings.Builder
+	for _, project := range projects {
+		if version, ok := f.fingerprints[project]; ok {
+			fmt.Fprintf(&b, "%d:%s;", project, version)
+			continue
+		}
+		var quality reconcile.Quality
+		if f.qualityFn != nil {
+			quality = f.qualityFn(project, since)
+		} else {
+			quality = f.qualities[project]
+		}
+		fmt.Fprintf(&b, "%d:%d:%d:%d:%d;", project, quality.Required, quality.Missing, quality.Mismatched, quality.Corrected)
+	}
+	return b.String(), nil
 }
 
 type dataFakeEvent struct {
@@ -1548,6 +1587,75 @@ func TestDataUsualCacheConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
+// TestDataCachePutKeepsNewerSequence checks an older sequence arriving late
+// does not overwrite a newer cached entry, while equal or newer sequences do.
+func TestDataCachePutKeepsNewerSequence(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+	day := "2026-12-17"
+	scope := "1:example/app\x00"
+
+	t.Run("reader cache", func(t *testing.T) {
+		t.Parallel()
+		cache := &readerCache[string]{}
+		cache.put("all", 7, day, scope, "", "", "", now, now.Add(time.Hour), "seven")
+		cache.put("all", 6, day, scope, "", "", "", now, now.Add(time.Hour), "six")
+		if got, ok := cache.get("all", 7, day, scope, "", "", "", now); !ok || got != "seven" {
+			t.Fatalf("after stale put get = (%q, %v), want (seven, true)", got, ok)
+		}
+		cache.put("all", 7, day, scope, "", "", "", now, now.Add(time.Hour), "seven-updated")
+		if got, ok := cache.get("all", 7, day, scope, "", "", "", now); !ok || got != "seven-updated" {
+			t.Fatalf("equal-sequence put get = (%q, %v), want (seven-updated, true)", got, ok)
+		}
+		cache.put("all", 8, day, scope, "", "", "", now, now.Add(time.Hour), "eight")
+		if got, ok := cache.get("all", 8, day, scope, "", "", "", now); !ok || got != "eight" {
+			t.Fatalf("newer put get = (%q, %v), want (eight, true)", got, ok)
+		}
+	})
+
+	t.Run("usual cache", func(t *testing.T) {
+		t.Parallel()
+		cache := &dataUsualCache{}
+		key := dataUsualKey{project: 1, kind: ledger.KindUnit, from: ledger.EventStarted}
+		cache.put(key, 7, dataUsualResult{median: 7 * time.Minute, count: 7})
+		cache.put(key, 6, dataUsualResult{median: 6 * time.Minute, count: 6})
+		if got, ok := cache.get(key, 7); !ok || got.count != 7 || got.median != 7*time.Minute {
+			t.Fatalf("after stale put get = (%+v, %v), want (7m, 7)", got, ok)
+		}
+		cache.put(key, 7, dataUsualResult{median: 8 * time.Minute, count: 8})
+		if got, ok := cache.get(key, 7); !ok || got.count != 8 {
+			t.Fatalf("equal-sequence put get = (%+v, %v), want count 8", got, ok)
+		}
+		cache.put(key, 9, dataUsualResult{median: 9 * time.Minute, count: 9})
+		if got, ok := cache.get(key, 9); !ok || got.count != 9 {
+			t.Fatalf("newer put get = (%+v, %v), want count 9", got, ok)
+		}
+	})
+
+	t.Run("concurrent stale puts", func(t *testing.T) {
+		t.Parallel()
+		cache := &readerCache[string]{}
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				for j := 0; j < 500; j++ {
+					if i%2 == 0 {
+						cache.put("all", 10, day, scope, "", "", "", now, now.Add(time.Hour), "new")
+					} else {
+						cache.put("all", 9, day, scope, "", "", "", now, now.Add(time.Hour), "old")
+					}
+				}
+			}(i)
+		}
+		wg.Wait()
+		if got, ok := cache.get("all", 10, day, scope, "", "", "", now); !ok || got != "new" {
+			t.Errorf("after concurrent stale puts get = (%q, %v), want (new, true)", got, ok)
+		}
+	})
+}
+
 // TestDataActiveCacheBySequence checks open items and blocking queries are
 // reused for an unchanged ledger sequence and recomputed after a sequence
 // change.
@@ -2810,8 +2918,8 @@ func TestDataReportedContent(t *testing.T) {
 			t.Errorf("unchanged quality did not reuse stats cache: Metrics %d->%d EventsSince %d->%d",
 				metricsBefore, len(f.led.metricFilters), eventsBefore, len(f.led.eventsSinceCalls))
 		}
-		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
-			t.Errorf("ContentQuality calls = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore+1)
+		if len(f.rec.qualityCalls) != qualitiesBefore {
+			t.Errorf("cached read ContentQuality calls = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore)
 		}
 		if !reflect.DeepEqual(first.Stats, second.Stats) {
 			t.Errorf("cached stats = %+v, want %+v", second.Stats, first.Stats)
@@ -2826,9 +2934,96 @@ func TestDataReportedContent(t *testing.T) {
 			t.Errorf("quality change did not invalidate stats cache: Metrics %d->%d EventsSince %d->%d",
 				metricsBefore, len(f.led.metricFilters), eventsBefore, len(f.led.eventsSinceCalls))
 		}
+		if len(f.rec.qualityCalls) != qualitiesBefore+1 {
+			t.Errorf("ContentQuality calls after fingerprint change = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore+1)
+		}
 		want := reportedContentStats{Required: 41, Missing: 2, Mismatched: 1, Corrected: 6}
 		if len(third.Stats) != 1 || third.Stats[0].ReportedContent != want || third.Stats[0].Tokens.Sum != 100 {
 			t.Errorf("stats after quality change = %+v, want reported_content %+v", third.Stats, want)
+		}
+	})
+
+	t.Run("fingerprint change invalidates cache per project", func(t *testing.T) {
+		t.Parallel()
+		f := dataNewFixture(t, []external.Project{other, app})
+		f.now = time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		f.led.lastSeq = 35
+		f.rec.qualities = map[external.ProjectID]reconcile.Quality{
+			app.ID:   {Required: 3, Corrected: 1},
+			other.ID: {Required: 2},
+		}
+		f.rec.fingerprints = map[external.ProjectID]string{app.ID: "a1", other.ID: "b1"}
+		f.led.metrics = []dataFakeMetric{
+			{project: app.ID, metric: ledger.Metric{Item: 1, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: f.now.Add(-time.Hour)}},
+			{project: other.ID, metric: ledger.Metric{Item: 2, Kind: ledger.KindUnit, Name: "tokens", Value: 200, At: f.now.Add(-time.Hour)}},
+		}
+
+		first := f.readOK(t, "")
+		if len(first.Stats) != 2 {
+			t.Fatalf("initial stats = %+v, want 2 projects", first.Stats)
+		}
+		if appOnly := f.readOK(t, app.Name); len(appOnly.Stats) != 1 {
+			t.Fatalf("initial app stats = %+v, want 1 project", appOnly.Stats)
+		}
+		qualityBefore := len(f.rec.qualityCalls)
+		metricsBefore := len(f.led.metricFilters)
+		second := f.readOK(t, "")
+		if len(f.rec.qualityCalls) != qualityBefore {
+			t.Errorf("cached all read called ContentQuality %d times, want %d", len(f.rec.qualityCalls), qualityBefore)
+		}
+		if len(f.led.metricFilters) != metricsBefore {
+			t.Errorf("cached all read called Metrics %d times, want %d", len(f.led.metricFilters), metricsBefore)
+		}
+		if len(second.Stats) != 2 || second.Stats[0].ReportedContent.Required != 3 {
+			t.Errorf("cached stats = %+v, want app required 3 first", second.Stats)
+		}
+		f.readOK(t, app.Name)
+		if len(f.rec.qualityCalls) != qualityBefore || len(f.led.metricFilters) != metricsBefore {
+			t.Errorf("cached app read did not reuse stats: quality %d->%d metrics %d->%d",
+				qualityBefore, len(f.rec.qualityCalls), metricsBefore, len(f.led.metricFilters))
+		}
+
+		f.rec.fingerprints[other.ID] = "b2"
+		eventsBefore := len(f.led.eventsSinceCalls)
+		appResp := f.readOK(t, app.Name)
+		if len(appResp.Stats) != 1 || appResp.Stats[0].Project != app.Name || len(f.led.eventsSinceCalls) != eventsBefore {
+			t.Errorf("app-only read after other project fingerprint change recomputed: stats=%+v EventsSince %d->%d",
+				appResp.Stats, eventsBefore, len(f.led.eventsSinceCalls))
+		}
+		allResp := f.readOK(t, "")
+		if len(allResp.Stats) != 2 || len(f.led.eventsSinceCalls) != eventsBefore+2 {
+			t.Errorf("all-projects read after fingerprint change did not recompute both: stats=%+v EventsSince %d->%d",
+				allResp.Stats, eventsBefore, len(f.led.eventsSinceCalls))
+		}
+	})
+
+	t.Run("fingerprint change without quality map change", func(t *testing.T) {
+		t.Parallel()
+		f := dataNewFixture(t, []external.Project{app})
+		f.now = time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		f.led.lastSeq = 36
+		f.rec.qualities = map[external.ProjectID]reconcile.Quality{app.ID: {Required: 1}}
+		f.rec.fingerprints = map[external.ProjectID]string{app.ID: "v1"}
+		f.led.metrics = []dataFakeMetric{{
+			project: app.ID,
+			metric:  ledger.Metric{Item: 1, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: f.now.Add(-time.Hour)},
+		}}
+		f.readOK(t, "")
+		qualityBefore := len(f.rec.qualityCalls)
+		metricsBefore := len(f.led.metricFilters)
+		f.readOK(t, "")
+		if len(f.rec.qualityCalls) != qualityBefore || len(f.led.metricFilters) != metricsBefore {
+			t.Fatalf("cached read did not reuse stats: quality %d->%d metrics %d->%d",
+				qualityBefore, len(f.rec.qualityCalls), metricsBefore, len(f.led.metricFilters))
+		}
+		f.rec.fingerprints[app.ID] = "v2"
+		next := f.readOK(t, "")
+		if len(f.rec.qualityCalls) != qualityBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
+			t.Errorf("fingerprint change did not recompute: quality %d->%d metrics %d->%d",
+				qualityBefore, len(f.rec.qualityCalls), metricsBefore, len(f.led.metricFilters))
+		}
+		if len(next.Stats) != 1 || next.Stats[0].ReportedContent.Required != 1 {
+			t.Errorf("stats after fingerprint change = %+v, want required 1", next.Stats)
 		}
 	})
 }
@@ -3098,18 +3293,19 @@ func TestDataBatchReads(t *testing.T) {
 		t.Errorf("warm read = %+v, want same content as first read %+v", warm, resp)
 	}
 	wantCounts := map[string]int{
-		"ledger.GetMany":           1,
-		"ledger.BlockedMany":       0,
-		"ledger.Get":               0,
-		"ledger.Blocked":           0,
-		"ledger.List":              0,
-		"ledger.Summary":           2,
-		"ledger.Pendings":          1,
-		"ledger.Decisions":         1,
-		"ledger.Waits":             1,
-		"ledger.Metrics":           0,
-		"ledger.EventsSince":       0,
-		"reconcile.ContentQuality": 1,
+		"ledger.GetMany":                      1,
+		"ledger.BlockedMany":                  0,
+		"ledger.Get":                          0,
+		"ledger.Blocked":                      0,
+		"ledger.List":                         0,
+		"ledger.Summary":                      2,
+		"ledger.Pendings":                     1,
+		"ledger.Decisions":                    1,
+		"ledger.Waits":                        1,
+		"ledger.Metrics":                      0,
+		"ledger.EventsSince":                  0,
+		"reconcile.ContentQuality":            0,
+		"reconcile.ContentQualityFingerprint": 1,
 	}
 	counts := f.log.counts()
 	for method, want := range wantCounts {
@@ -3145,6 +3341,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.LastSeq", func(f *dataFixture, err error) { f.led.errLastSeq = err }},
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
 		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
+		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 	}
 
 	base := dataErrorFixture(t)

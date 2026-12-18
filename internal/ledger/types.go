@@ -449,6 +449,10 @@ type Service interface {
 	// empty State have no entry; a query failure is logged and the affected
 	// events have no entry.
 	SizeOfMany(tx *gorm.DB, events []EventID) map[EventID]Size
+	// SizeFingerprint returns a deterministic fingerprint of the ready change
+	// sizes of the project's non-deleted events. A query failure is logged and
+	// reported as an empty string.
+	SizeFingerprint(tx *gorm.DB, project external.ProjectID) string
 	// LastRecorded returns the last time the session recorded or modified the
 	// ledger, including starting or ending a wait. A wait ended by the service
 	// counts under no session. It returns the zero time and a nil error when
