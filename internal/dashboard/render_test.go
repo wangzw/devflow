@@ -391,6 +391,236 @@ func TestRenderWaitLines(t *testing.T) {
 	assertNoNullish(t, ctx)
 }
 
+type renderedWaitLine struct {
+	Project *string `json:"project"`
+	Text    string  `json:"text"`
+}
+
+func renderedWaitLines(t *testing.T, ctx context.Context, selector string) []renderedWaitLine {
+	t.Helper()
+	expr := fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => {
+			const project = node.querySelector(':scope > .project');
+			return { project: project ? (project.textContent || '') : null, text: (node.textContent || '') };
+		})`,
+		jsLiteral(selector),
+	)
+	return evalValue[[]renderedWaitLine](t, ctx, expr)
+}
+
+// TestRenderWaitProjectLabels checks that wait lines show their project label
+// in the all-projects view or when the wait project differs from the selected
+// project, and omit it when the selected project is the same.
+func TestRenderWaitProjectLabels(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	data := map[string]any{
+		"now":      "2026-12-17T10:00:00+08:00",
+		"projects": []any{"example/app", "example/web"},
+		"waiting":  []any{},
+		"active": map[string]any{
+			"tasks": []any{
+				map[string]any{
+					"project": "example/app",
+					"item":    map[string]any{"id": 9, "kind": "task", "title": "App task", "issue": nil, "status": "In progress"},
+					"owner":   "architect-a", "summary": "App task summary",
+					"waits": []any{map[string]any{
+						"project": "example/app", "id": 1, "kind": "answer",
+						"waited_session": "architect-a", "waited_item": nil,
+						"reason": "App task wait", "started_at": "2026-12-17T09:40:00+08:00", "work_item": nil,
+					}},
+					"units": []any{map[string]any{
+						"project": "example/app",
+						"item":    map[string]any{"id": 12, "kind": "unit", "title": "App unit", "issue": nil, "status": "In progress"},
+						"session": "engineer-a", "session_role": "assignee",
+						"status_at": "2026-12-17T08:40:00+08:00", "usual_seconds": 3600, "usual_count": 5,
+						"blocked": []any{},
+						"waits": []any{
+							map[string]any{
+								"project": "example/app", "id": 2, "kind": "load",
+								"waited_session": nil, "waited_item": nil,
+								"reason": "Unit load", "started_at": "2026-12-17T09:35:00+08:00", "work_item": nil,
+							},
+							map[string]any{
+								"project": "example/app", "id": 3, "kind": "answer",
+								"waited_session": "architect-a", "waited_item": nil,
+								"reason": "Which column?", "started_at": "2026-12-17T09:45:00+08:00",
+								"work_item": map[string]any{"id": 40, "kind": "work-item", "title": "App work item", "issue": nil, "status": "In progress"},
+							},
+						},
+					}},
+				},
+				map[string]any{
+					"project": "example/web",
+					"item":    map[string]any{"id": 19, "kind": "task", "title": "Web task", "issue": nil, "status": "In progress"},
+					"owner":   "architect-w", "summary": "Web task summary",
+					"waits": []any{map[string]any{
+						"project": "example/web", "id": 4, "kind": "external",
+						"waited_session": nil, "waited_item": nil,
+						"reason": "Web task wait", "started_at": "2026-12-17T09:50:00+08:00", "work_item": nil,
+					}},
+					"units": []any{},
+				},
+			},
+			"units": []any{map[string]any{
+				"project": "example/web",
+				"item":    map[string]any{"id": 22, "kind": "unit", "title": "Web unit", "issue": nil, "status": "In progress"},
+				"session": "engineer-w", "session_role": "assignee",
+				"status_at": "2026-12-17T08:40:00+08:00", "usual_seconds": 3600, "usual_count": 5,
+				"blocked": []any{},
+				"waits": []any{map[string]any{
+					"project": "example/web", "id": 7, "kind": "load",
+					"waited_session": nil, "waited_item": nil,
+					"reason": "Web unit load", "started_at": "2026-12-17T09:52:00+08:00", "work_item": nil,
+				}},
+			}},
+		},
+		"anomalies": []any{},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions": []any{
+			map[string]any{
+				"name": "engineer-app", "owner_units": []any{}, "assignee_units": []any{},
+				"waits": []any{map[string]any{
+					"project": "example/app", "id": 5, "kind": "answer",
+					"waited_session": "architect-a", "waited_item": nil,
+					"reason": "App session wait", "started_at": "2026-12-17T09:55:00+08:00", "work_item": nil,
+				}},
+				"last_recorded": nil, "registered_at": "2026-12-16T09:00:00+08:00",
+			},
+			map[string]any{
+				"name": "engineer-web", "owner_units": []any{}, "assignee_units": []any{},
+				"waits": []any{map[string]any{
+					"project": "example/web", "id": 6, "kind": "answer",
+					"waited_session": "architect-w", "waited_item": nil,
+					"reason": "Web session wait", "started_at": "2026-12-17T09:57:00+08:00", "work_item": nil,
+				}},
+				"last_recorded": nil, "registered_at": "2026-12-16T09:00:00+08:00",
+			},
+		},
+	}
+
+	checkWaitLabels := func(what, selector string, wantProjects, wantTexts []string) {
+		t.Helper()
+		lines := renderedWaitLines(t, ctx, selector)
+		gotProjects := make([]string, 0, len(lines))
+		gotTexts := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if line.Project == nil {
+				t.Errorf("%s: a wait line has no project label: %q", what, line.Text)
+				gotProjects = append(gotProjects, "")
+			} else {
+				gotProjects = append(gotProjects, *line.Project)
+			}
+			gotTexts = append(gotTexts, line.Text)
+		}
+		if !slices.Equal(gotProjects, wantProjects) {
+			t.Errorf("%s project labels = %v, want %v", what, gotProjects, wantProjects)
+		}
+		if !slices.Equal(gotTexts, wantTexts) {
+			t.Errorf("%s wait lines = %v, want %v", what, gotTexts, wantTexts)
+		}
+	}
+	checkNoWaitLabels := func(what, selector string, wantTexts []string) {
+		t.Helper()
+		lines := renderedWaitLines(t, ctx, selector)
+		gotTexts := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if line.Project != nil {
+				t.Errorf("%s: wait %q shows project label %q", what, line.Text, *line.Project)
+			}
+			gotTexts = append(gotTexts, line.Text)
+		}
+		if !slices.Equal(gotTexts, wantTexts) {
+			t.Errorf("%s wait lines = %v, want %v", what, gotTexts, wantTexts)
+		}
+	}
+
+	renderValue(t, ctx, data, "")
+	checkWaitLabels(
+		"all-project task wait", `#active article.task[data-id="9"] > .waits > .wait`,
+		[]string{"example/app"},
+		[]string{"example/app Waiting for an answer from architect-a: App task wait, 20 minutes"},
+	)
+	checkWaitLabels(
+		"all-project other-project task wait", `#active article.task[data-id="19"] > .waits > .wait`,
+		[]string{"example/web"},
+		[]string{"example/web Waiting for an external condition: Web task wait, 10 minutes"},
+	)
+	checkWaitLabels(
+		"all-project unit waits", `#active article.unit[data-id="12"] > .waits > .wait`,
+		[]string{"example/app", "example/app"},
+		[]string{
+			"example/app Waiting for machine load: Unit load, 25 minutes",
+			"example/app App work item: Waiting for an answer from architect-a: Which column?, 15 minutes",
+		},
+	)
+	checkWaitLabels(
+		"all-project other-project unit wait", `#active article.unit[data-id="22"] > .waits > .wait`,
+		[]string{"example/web"},
+		[]string{"example/web Waiting for machine load: Web unit load, 8 minutes"},
+	)
+	checkWaitLabels(
+		"all-project session wait", `#sessions article.session[data-name="engineer-app"] .session-waits .wait`,
+		[]string{"example/app"},
+		[]string{"example/app Waiting for an answer from architect-a: App session wait, 5 minutes"},
+	)
+	checkWaitLabels(
+		"all-project other-project session wait", `#sessions article.session[data-name="engineer-web"] .session-waits .wait`,
+		[]string{"example/web"},
+		[]string{"example/web Waiting for an answer from architect-w: Web session wait, 3 minutes"},
+	)
+
+	renderValue(t, ctx, data, "example/app")
+	checkNoWaitLabels(
+		"selected-project task wait", `#active article.task[data-id="9"] > .waits > .wait`,
+		[]string{"Waiting for an answer from architect-a: App task wait, 20 minutes"},
+	)
+	checkNoWaitLabels(
+		"selected-project unit waits", `#active article.unit[data-id="12"] > .waits > .wait`,
+		[]string{
+			"Waiting for machine load: Unit load, 25 minutes",
+			"App work item: Waiting for an answer from architect-a: Which column?, 15 minutes",
+		},
+	)
+	checkNoWaitLabels(
+		"selected-project session wait", `#sessions article.session[data-name="engineer-app"] .session-waits .wait`,
+		[]string{"Waiting for an answer from architect-a: App session wait, 5 minutes"},
+	)
+	checkWaitLabels(
+		"selected-project other-project task wait", `#active article.task[data-id="19"] > .waits > .wait`,
+		[]string{"example/web"},
+		[]string{"example/web Waiting for an external condition: Web task wait, 10 minutes"},
+	)
+	checkWaitLabels(
+		"selected-project other-project unit wait", `#active article.unit[data-id="22"] > .waits > .wait`,
+		[]string{"example/web"},
+		[]string{"example/web Waiting for machine load: Web unit load, 8 minutes"},
+	)
+	checkWaitLabels(
+		"selected-project other-project session wait", `#sessions article.session[data-name="engineer-web"] .session-waits .wait`,
+		[]string{"example/web"},
+		[]string{"example/web Waiting for an answer from architect-w: Web session wait, 3 minutes"},
+	)
+
+	renderValue(t, ctx, data, "EXAMPLE/APP")
+	checkNoWaitLabels(
+		"case-insensitive selected-project task wait", `#active article.task[data-id="9"] > .waits > .wait`,
+		[]string{"Waiting for an answer from architect-a: App task wait, 20 minutes"},
+	)
+	checkNoWaitLabels(
+		"case-insensitive selected-project session wait", `#sessions article.session[data-name="engineer-app"] .session-waits .wait`,
+		[]string{"Waiting for an answer from architect-a: App session wait, 5 minutes"},
+	)
+	checkWaitLabels(
+		"case-insensitive other-project session wait", `#sessions article.session[data-name="engineer-web"] .session-waits .wait`,
+		[]string{"example/web"},
+		[]string{"example/web Waiting for an answer from architect-w: Web session wait, 3 minutes"},
+	)
+	assertNoNullish(t, ctx)
+}
+
 // TestRenderEmptyBlocks checks that every block of an empty response shows a
 // heading and the empty marker without any item.
 func TestRenderEmptyBlocks(t *testing.T) {

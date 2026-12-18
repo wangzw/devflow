@@ -18,6 +18,11 @@ import (
 	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
+type pageWaitLine struct {
+	Project string `json:"project"`
+	Text    string `json:"text"`
+}
+
 type waitsWriteResponse struct {
 	Wait struct {
 		ID        int64      `json:"id"`
@@ -431,6 +436,9 @@ func TestPageWaits(t *testing.T) {
 	if n := pageEval[int](t, ctx, `document.querySelectorAll('#sessions article.item.session[data-name="engineer-web-itemless"]').length`); n != 0 {
 		t.Errorf("filtered page lists %d web itemless sessions, want 0", n)
 	}
+	if n := pageEval[int](t, ctx, `document.querySelectorAll(".wait > .project").length`); n != 0 {
+		t.Errorf("single-project page shows %d project labels on wait lines, want 0", n)
+	}
 
 	pageWait(t, ctx, 10*time.Second, "wait anomaly labels", `document.querySelectorAll("#anomalies .anomaly .kind-tag").length >= 3`)
 	labels := pageEval[[]string](t, ctx, `Array.from(document.querySelectorAll("#anomalies .anomaly .kind-tag")).map((node) => (node.textContent || "").trim())`)
@@ -448,5 +456,72 @@ func TestPageWaits(t *testing.T) {
 		if !slices.Contains(labels, want) {
 			t.Errorf("anomaly labels = %v, want %q", labels, want)
 		}
+	}
+
+	pageNavigate(t, ctx, h.URL()+"/")
+	pageWaitStatus(t, ctx, 10*time.Second, "ok")
+	pageWait(t, ctx, 10*time.Second, "all-project web itemless session wait",
+		`document.querySelectorAll('#sessions article.item.session[data-name="engineer-web-itemless"] .session-waits .wait').length === 1`)
+
+	allWaitLines := pageEval[[]pageWaitLine](t, ctx, `Array.from(document.querySelectorAll('#active .waits > .wait, #sessions .session-waits .wait')).map((node) => {
+		const project = node.querySelector(':scope > .project');
+		return { project: project ? (project.textContent || '').trim() : '', text: (node.textContent || '').trim() };
+	})`)
+	if len(allWaitLines) == 0 {
+		t.Fatal("all-project page shows no wait lines")
+	}
+	for _, line := range allWaitLines {
+		if line.Project != dataApp && line.Project != dataWeb {
+			t.Errorf("all-project wait line has project label %q: %q", line.Project, line.Text)
+		}
+	}
+
+	allTaskWaitSelector := taskSelector + " > .waits > .wait"
+	const wantAllTaskWait = dataApp + " " + wantTaskWait
+	pageWaitTextContains(t, ctx, 10*time.Second, "all-project task wait", allTaskWaitSelector, wantAllTaskWait)
+	if got := strings.TrimSpace(pageText(t, ctx, allTaskWaitSelector+" > .project")); got != dataApp {
+		t.Errorf("all-project task wait project label = %q, want %q", got, dataApp)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, allTaskWaitSelector)); got != wantAllTaskWait {
+		t.Errorf("all-project task wait line = %q, want %q", got, wantAllTaskWait)
+	}
+
+	allUnitWaits := pageEval[[]pageWaitLine](t, ctx, fmt.Sprintf(
+		`Array.from(document.querySelectorAll(%s)).map((node) => {
+			const project = node.querySelector(':scope > .project');
+			return { project: project ? (project.textContent || '').trim() : '', text: (node.textContent || '').trim() };
+		})`,
+		pageJS(unitSelector+" > .waits > .wait"),
+	))
+	if len(allUnitWaits) != len(wantUnitWaits) {
+		t.Fatalf("all-project unit wait line count = %d, want %d", len(allUnitWaits), len(wantUnitWaits))
+	}
+	for i, line := range allUnitWaits {
+		if line.Project != dataApp {
+			t.Errorf("all-project unit wait %d project label = %q, want %q", i, line.Project, dataApp)
+		}
+		want := dataApp + " " + wantUnitWaits[i]
+		if line.Text != want {
+			t.Errorf("all-project unit wait %d = %q, want %q", i, line.Text, want)
+		}
+	}
+
+	allItemlessSelector := sessionSelector + " .session-waits .wait"
+	const wantAllItemlessWait = dataApp + " " + wantSessionWait
+	if got := strings.TrimSpace(pageText(t, ctx, allItemlessSelector+" > .project")); got != dataApp {
+		t.Errorf("all-project itemless session wait project label = %q, want %q", got, dataApp)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, allItemlessSelector)); got != wantAllItemlessWait {
+		t.Errorf("all-project itemless session wait = %q, want %q", got, wantAllItemlessWait)
+	}
+
+	const webSessionSelector = `#sessions article.item.session[data-name="engineer-web-itemless"]`
+	const webSessionWaitSelector = webSessionSelector + " .session-waits .wait"
+	const wantWebSessionWait = "Waiting for an answer from architect-web-waits: Web project question, 13 minutes"
+	if got := strings.TrimSpace(pageText(t, ctx, webSessionWaitSelector+" > .project")); got != dataWeb {
+		t.Errorf("all-project web itemless session wait project label = %q, want %q", got, dataWeb)
+	}
+	if got := strings.TrimSpace(pageText(t, ctx, webSessionWaitSelector)); got != dataWeb+" "+wantWebSessionWait {
+		t.Errorf("all-project web itemless session wait = %q, want %q", got, dataWeb+" "+wantWebSessionWait)
 	}
 }

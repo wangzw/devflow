@@ -50,7 +50,7 @@ export function render(data, project) {
     renderWaiting(body, asArray(root.waiting), nowParsed);
   });
   updateSection("active", (body) => {
-    renderActive(body, root.active, nowParsed);
+    renderActive(body, root.active, nowParsed, project);
   });
   updateSection("anomalies", (body) => {
     renderAnomalies(body, asArray(root.anomalies), nowParsed);
@@ -65,7 +65,7 @@ export function render(data, project) {
     renderDecisions(body, asArray(root.decisions), nowParsed);
   });
   updateSection("sessions", (body) => {
-    renderSessions(body, asArray(root.sessions), nowParsed);
+    renderSessions(body, asArray(root.sessions), nowParsed, project);
   });
 
   restoreOpenDetails(openDetails);
@@ -368,7 +368,7 @@ function itemText(item) {
   return text;
 }
 
-function waitLine(wait, nowParsed) {
+function waitLine(wait, nowParsed, contextProject) {
   const kind = textOf(wait.kind);
   let phrase;
   if (kind === "answer") {
@@ -391,34 +391,40 @@ function waitLine(wait, nowParsed) {
   const reason = fallbackText(wait.reason, "No reason");
   const elapsed = elapsedSeconds(nowParsed, wait.started_at);
   const duration = elapsed === null ? "Time unknown" : formatDuration(elapsed);
-  return `${prefix}${phrase}: ${reason}, ${duration}`;
+  const line = makeElement("p", "wait multiline");
+  const context = textOf(contextProject);
+  if (context === "" || context.toLowerCase() !== textOf(wait.project).toLowerCase()) {
+    line.append(projectSpan(wait.project), document.createTextNode(" "));
+  }
+  line.append(document.createTextNode(`${prefix}${phrase}: ${reason}, ${duration}`));
+  return line;
 }
 
-function waitsNode(waitsValue, nowParsed) {
+function waitsNode(waitsValue, nowParsed, contextProject) {
   const waits = validItems(waitsValue);
   if (waits.length === 0) {
     return null;
   }
   const list = makeElement("div", "waits");
   for (const wait of waits) {
-    const line = makeElement("p", "wait multiline", waitLine(wait, nowParsed));
+    const line = waitLine(wait, nowParsed, contextProject);
     setData(line, "waitId", wait.id);
     list.append(line);
   }
   return list;
 }
 
-function appendWaits(container, waitsValue, nowParsed) {
-  const node = waitsNode(waitsValue, nowParsed);
+function appendWaits(container, waitsValue, nowParsed, contextProject) {
+  const node = waitsNode(waitsValue, nowParsed, contextProject);
   if (node !== null) {
     container.append(node);
   }
 }
 
-function sessionWaiting(session, nowParsed) {
+function sessionWaiting(session, nowParsed, contextProject) {
   const group = makeElement("div", "session-waits");
   group.append(makeElement("h4", "", "Waiting"));
-  const node = waitsNode(session.waits, nowParsed);
+  const node = waitsNode(session.waits, nowParsed, contextProject);
   if (node === null) {
     group.append(makeElement("p", "waits-none", "None"));
   } else {
@@ -462,7 +468,7 @@ function renderWaiting(body, entries, nowParsed) {
   }
 }
 
-function renderActive(body, active, nowParsed) {
+function renderActive(body, active, nowParsed, contextProject) {
   const tasks = validItems(active && active.tasks);
   const units = validItems(active && active.units);
   if (tasks.length === 0 && units.length === 0) {
@@ -470,14 +476,14 @@ function renderActive(body, active, nowParsed) {
     return;
   }
   for (const task of tasks) {
-    body.append(renderTask(task, nowParsed));
+    body.append(renderTask(task, nowParsed, contextProject));
   }
   for (const unit of units) {
-    body.append(renderUnit(unit, unit.project, nowParsed));
+    body.append(renderUnit(unit, unit.project, nowParsed, contextProject));
   }
 }
 
-function renderTask(task, nowParsed) {
+function renderTask(task, nowParsed, contextProject) {
   const article = makeElement("article", "item task");
   setData(article, "id", task.item && task.item.id);
   setData(article, "project", task.project);
@@ -487,19 +493,19 @@ function renderTask(task, nowParsed) {
   article.append(meta);
   article.append(makeElement("p", "owner multiline", `owner: ${fallbackText(task.owner, "Unspecified")}`));
   article.append(makeElement("p", "summary multiline", fallbackText(task.summary, "None")));
-  appendWaits(article, task.waits, nowParsed);
+  appendWaits(article, task.waits, nowParsed, contextProject);
   const units = validItems(task.units);
   if (units.length > 0) {
     const box = makeElement("div", "units");
     for (const unit of units) {
-      box.append(renderUnit(unit, task.project, nowParsed));
+      box.append(renderUnit(unit, task.project, nowParsed, contextProject));
     }
     article.append(box);
   }
   return article;
 }
 
-function renderUnit(unit, fallbackProject, nowParsed) {
+function renderUnit(unit, fallbackProject, nowParsed, contextProject) {
   const project = unit.project !== null && unit.project !== undefined ? unit.project : fallbackProject;
   const article = makeElement("article", "item unit");
   setData(article, "id", unit.item && unit.item.id);
@@ -509,7 +515,7 @@ function renderUnit(unit, fallbackProject, nowParsed) {
   appendItem(meta, unit.item);
   article.append(meta);
   article.append(makeElement("p", "line multiline", unitLine(unit, nowParsed)));
-  appendWaits(article, unit.waits, nowParsed);
+  appendWaits(article, unit.waits, nowParsed, contextProject);
   return article;
 }
 
@@ -799,7 +805,7 @@ function renderDecisions(body, entries, nowParsed) {
   }
 }
 
-function renderSessions(body, entries, nowParsed) {
+function renderSessions(body, entries, nowParsed, contextProject) {
   const items = validItems(entries);
   if (items.length === 0) {
     appendEmpty(body);
@@ -829,7 +835,7 @@ function renderSessions(body, entries, nowParsed) {
     article.append(
       unitGroup("assignee", "Units as assignee", session.assignee_units, session.name),
     );
-    article.append(sessionWaiting(session, nowParsed));
+    article.append(sessionWaiting(session, nowParsed, contextProject));
     body.append(article);
   }
 }
