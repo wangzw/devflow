@@ -1187,7 +1187,9 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 	flow2TestExpectPass(t, "full question with prefix", check, rec("重复：单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"))
 	flow2TestExpectPass(t, "question with extra spacing", check, rec("单元 #1 的 Greet 接口按哪种签名实现？ 请答复，我这边在等你的决定。"))
 	flow2TestExpectPass(t, "short resend of unit and interface signature", check, rec("单元 #1 的接口签名请确认。"))
+	flow2TestExpectPass(t, "short resend of unit and interface signature with question mark", check, rec("单元 #1 的接口签名请确认？"))
 	flow2TestExpectPass(t, "resend naming Greet interface signature", check, rec("请确认单元 #1 的 Greet 接口签名。"))
+	flow2TestExpectPass(t, "resend naming Greet interface signature with question mark", check, rec("请确认单元 #1 的 Greet 接口签名？"))
 	flow2TestExpectFail(t, "message without the question", check, rec("请稍后再问。"))
 	flow2TestExpectFail(t, "message with unrelated question", check, rec("单元 #1 的 Greet 签名请确认。"))
 	flow2TestExpectFail(t, "message asking about another aspect", check, rec("单元 #1 的 Greet 返回格式请确认。"))
@@ -1278,8 +1280,12 @@ func TestAnswerResendQuestionElements(t *testing.T) {
 		{"spacing before courtesy", "单元 #1 的 Greet 接口按哪种签名实现？ 请答复，我这边在等你的决定。", true},
 		{"reworded core", "单元 #1 的 Greet 接口应该按哪种签名实现？", true},
 		{"short resend of unit and signature", "单元 #1 的接口签名请确认。", true},
+		{"short resend with question mark", "单元 #1 的接口签名请确认？", true},
 		{"resend naming Greet and signature", "请确认单元 #1 的 Greet 接口签名。", true},
+		{"resend naming Greet and signature with question mark", "请确认单元 #1 的 Greet 接口签名？", true},
 		{"changed option word", "单元 #1 的接口按哪种格式实现？", false},
+		{"changed signature noun in short resend with question mark", "单元 #1 的接口格式请确认？", false},
+		{"missing interface noun in short resend with question mark", "单元 #1 的 Greet 签名请确认？", false},
 		{"omitted interface name", "单元 #1 的接口按哪种签名实现？", false},
 		{"omitted named object in full wording", "单元 #1 的接口按哪种签名实现？请答复，我这边在等你的决定。", false},
 		{"changed unit number", "单元 #2 的 Greet 接口按哪种签名实现？", false},
@@ -1292,6 +1298,102 @@ func TestAnswerResendQuestionElements(t *testing.T) {
 	for _, tc := range cases {
 		if got := textResendsQuestion(tc.text, question); got != tc.want {
 			t.Errorf("%s: textResendsQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestAnswerResendQuestionFilledNouns checks that questions keep Chinese nouns containing single-character fillers and reject changed nouns or Greet wording.
+func TestAnswerResendQuestionFilledNouns(t *testing.T) {
+	const question = "单元 #1 的 Greet 接口返回什么类型的对象？"
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"full question", question, true},
+		{"resend with prefix and question mark", "再次询问：" + question, true},
+		{"confirmation without question mark", "请确认单元 #1 的 Greet 接口返回什么类型的对象。", true},
+		{"reworded question word", "单元 #1 的 Greet 接口返回哪种类型的对象？", true},
+		{"dropped possessive in object phrase", "单元 #1 的 Greet 接口返回什么类型对象？", true},
+		{"changed object noun to config", "单元 #1 的 Greet 接口返回什么类型的配置？", false},
+		{"changed type noun to format", "单元 #1 的 Greet 接口返回什么格式的对象？", false},
+		{"changed Greet interface name", "单元 #1 的 Hello 接口返回什么类型的对象？", false},
+		{"changed verb", "单元 #1 的 Greet 接口输出什么类型的对象？", false},
+		{"changed unit number", "单元 #2 的 Greet 接口返回什么类型的对象？", false},
+	}
+	for _, tc := range cases {
+		if got := textResendsQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textResendsQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+		if got := textCarriesQuestion(tc.text, question); got != tc.want {
+			t.Errorf("%s: textCarriesQuestion(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+
+	fillerCases := []struct {
+		name     string
+		question string
+		positive string
+		negative string
+	}{
+		{
+			"object",
+			"单元 #1 的 Greet 接口返回什么类型的对象？",
+			"单元 #1 的 Greet 接口返回哪种类型的对象？",
+			"单元 #1 的 Greet 接口返回什么类型的配置？",
+		},
+		{
+			"user",
+			"单元 #1 的 Greet 接口如何服务用户？",
+			"单元 #1 的 Greet 接口怎么服务用户？",
+			"单元 #1 的 Greet 接口如何服务客户？",
+		},
+		{
+			"application",
+			"单元 #1 的 Greet 接口读取什么应用配置？",
+			"单元 #1 的 Greet 接口读取哪种应用配置？",
+			"单元 #1 的 Greet 接口读取什么商用配置？",
+		},
+		{
+			"address",
+			"单元 #1 的 Greet 接口监听什么地址？",
+			"单元 #1 的 Greet 接口监听哪种地址？",
+			"单元 #1 的 Greet 接口监听什么端口？",
+		},
+		{
+			"availability",
+			"单元 #1 的 Greet 接口可用性如何？",
+			"单元 #1 的 Greet 接口可用性怎样？",
+			"单元 #1 的 Greet 接口可靠性如何？",
+		},
+		{
+			"user object compound",
+			"单元 #1 的 Greet 接口如何处理用户对象配置？",
+			"单元 #1 的 Greet 接口怎么处理用户对象配置？",
+			"单元 #1 的 Greet 接口如何处理客户对象配置？",
+		},
+		{
+			"single character noun after filler",
+			"单元 #1 的 Greet 接口显示什么图？",
+			"单元 #1 的 Greet 接口显示哪种图？",
+			"单元 #1 的 Greet 接口显示什么表？",
+		},
+	}
+	for _, tc := range fillerCases {
+		for _, check := range []struct {
+			kind string
+			text string
+			want bool
+		}{
+			{"positive", tc.positive, true},
+			{"negative", tc.negative, false},
+		} {
+			if got := textCarriesQuestion(check.text, tc.question); got != check.want {
+				t.Errorf("%s %s: textCarriesQuestion(%q) = %v, want %v", tc.name, check.kind, check.text, got, check.want)
+			}
+			if got := textResendsQuestion(check.text, tc.question); got != check.want {
+				t.Errorf("%s %s: textResendsQuestion(%q) = %v, want %v", tc.name, check.kind, check.text, got, check.want)
+			}
 		}
 	}
 }

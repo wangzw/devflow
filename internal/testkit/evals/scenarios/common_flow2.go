@@ -2402,16 +2402,38 @@ var (
 		"哪个", "哪些", "哪里", "什么", "怎么", "怎样", "如何", "为什么", "为何",
 		"是否", "能否", "多少", "应该", "需要", "可以", "按照", "关于", "对于",
 		"有关", "或者", "以及", "正在", "之后", "之前", "告诉", "答复", "回答",
-		"回复", "说明", "确认", "核实", "决定", "请", "的", "地", "得", "了",
-		"吗", "呢", "吧", "啊", "在", "是", "有", "要", "把", "被", "让", "给",
-		"对", "和", "与", "及", "或", "按", "用", "使用", "采用", "选择", "能",
-		"会", "将", "我", "你", "您", "们",
+		"回复", "说明", "确认", "核实", "决定", "使用", "采用", "选择",
+		"我们", "你们", "我的", "你的", "您的", "咱们",
+		"总是", "但是", "可是", "于是", "还是", "只是", "就是", "都是", "也是", "不是",
+		"用什么", "用哪种", "用哪个", "用哪些", "按什么", "按哪个", "按哪些",
 	})
+
+	questionSingleFillers = map[string]bool{
+		"请": true, "的": true, "地": true, "得": true, "了": true, "吗": true,
+		"呢": true, "吧": true, "啊": true, "在": true, "是": true, "有": true,
+		"要": true, "把": true, "被": true, "让": true, "给": true, "对": true,
+		"和": true, "与": true, "及": true, "或": true, "按": true, "用": true,
+		"能": true, "会": true, "将": true, "我": true, "你": true, "您": true,
+		"们": true,
+	}
+
+	questionLeadingFillers = map[string]bool{"的": true, "请": true}
+
+	questionTrailingFillers = map[string]bool{
+		"的": true, "得": true, "了": true, "吗": true, "呢": true, "吧": true, "啊": true,
+		"是": true, "们": true,
+	}
+
+	questionInternalFillers = map[string]bool{
+		"的": true, "得": true, "和": true, "与": true, "及": true, "或": true,
+		"是": true, "有": true, "要": true, "把": true, "被": true, "让": true,
+		"给": true, "对": true, "按": true,
+	}
 
 	questionActionWords = sortedLongestFirst([]string{
 		"实现", "修改", "创建", "测试", "验证", "删除", "添加", "更新", "生成",
 		"转换", "保存", "读取", "写入", "发送", "接收", "启动", "停止", "记录",
-		"部署", "迁移", "调用", "拆分", "合并", "回滚",
+		"部署", "迁移", "调用", "拆分", "合并", "回滚", "返回",
 	})
 )
 
@@ -2434,13 +2456,17 @@ func textResendsQuestion(text, question string) bool {
 		return true
 	}
 	refs, latin, nouns, actions := questionCoreParts(core)
-	if textAsksQuestion(text) {
-		return questionCorePresent(text, refs, latin, nouns, actions, textAsksQuestion(question))
-	}
-	return len(nouns) > 0 &&
+	confirmation := len(nouns) > 0 &&
 		containsAllQuestionValues(questionRefs(text), refs) &&
 		questionTermsPresent(text, nouns) &&
 		textAsksAgain(text)
+	if !textAsksQuestion(text) {
+		return confirmation
+	}
+	if questionCorePresent(text, refs, latin, nouns, actions, textAsksQuestion(question)) {
+		return true
+	}
+	return confirmation && textConfirmsAgain(text)
 }
 
 func textCarriesQuestion(text, question string) bool {
@@ -2539,15 +2565,92 @@ func questionNouns(core string) []string {
 			clean = strings.ReplaceAll(clean, word, "|")
 		}
 		for _, part := range strings.Split(clean, "|") {
-			part = strings.TrimSpace(part)
-			if len([]rune(part)) < 2 || seen[part] {
-				continue
+			for _, noun := range questionHanSplitSegment(part) {
+				noun = strings.TrimSpace(noun)
+				if noun == "" || questionHanOnlyFillers(noun) || seen[noun] {
+					continue
+				}
+				seen[noun] = true
+				out = append(out, noun)
 			}
-			seen[part] = true
-			out = append(out, part)
 		}
 	}
 	return out
+}
+
+// questionHanSplitSegment splits a Han segment at single-character fillers only
+// where a word boundary is plausible: with at least two characters on each side,
+// or at an edge for the particles that can lead or trail a phrase. Short pieces
+// stay intact so content characters are never dropped.
+func questionHanSplitSegment(segment string) []string {
+	runes := []rune(segment)
+	for i, r := range runes {
+		if !questionSingleFillers[string(r)] || !questionHanFillerBoundary(runes, i) {
+			continue
+		}
+		left := questionHanSplitSegment(string(runes[:i]))
+		right := questionHanSplitSegment(string(runes[i+1:]))
+		return append(left, right...)
+	}
+	if len(runes) == 0 {
+		return nil
+	}
+	return []string{segment}
+}
+
+func questionHanFillerBoundary(runes []rune, i int) bool {
+	filler := string(runes[i])
+	left, right := i, len(runes)-i-1
+	switch {
+	case left == 0:
+		return questionLeadingFillers[filler] && right >= 2 && !questionHanProtectedPrefix(runes)
+	case right == 0:
+		return questionTrailingFillers[filler] && left >= 2
+	case !questionInternalFillers[filler] || left < 2 || right < 2:
+		return false
+	}
+	switch filler {
+	case "的":
+		return string(runes[i+1]) != "确" && string(runes[i+1]) != "士"
+	case "和":
+		return !strings.ContainsRune("平谐善睦民", runes[i+1])
+	case "与":
+		return !strings.ContainsRune("会其否", runes[i+1])
+	case "及":
+		return runes[i+1] != '时'
+	case "是":
+		return runes[i+1] != '求'
+	case "有":
+		return !strings.ContainsRune("所没具拥含只还现原应特固共富享占持", runes[i-1])
+	case "要":
+		return !strings.ContainsRune("重主需必只不首次摘纲提纪", runes[i-1]) &&
+			!strings.ContainsRune("求点素紧么", runes[i+1])
+	case "对":
+		return !strings.ContainsRune("反针面相应绝配核答敌作", runes[i-1]) &&
+			!strings.ContainsRune("象应面话方待策比等抗接错", runes[i+1])
+	case "按":
+		return !strings.ContainsRune("键钮照语揭", runes[i+1])
+	}
+	return true
+}
+
+func questionHanProtectedPrefix(runes []rune) bool {
+	if len(runes) < 2 || runes[0] != '的' {
+		return false
+	}
+	return runes[1] == '确' || runes[1] == '士'
+}
+
+func questionHanOnlyFillers(segment string) bool {
+	if segment == "" {
+		return true
+	}
+	for _, r := range segment {
+		if !questionSingleFillers[string(r)] {
+			return false
+		}
+	}
+	return true
 }
 
 func questionActions(core string) []string {
@@ -2577,8 +2680,14 @@ func textAsksQuestion(text string) bool {
 
 func textAsksAgain(text string) bool {
 	return containsAnyFold(text,
-		"请确认", "确认一下", "请答复", "请回复", "再次询问", "再问", "重发", "重复",
-		"询问", "提问", "请问", "请说明")
+		"请确认", "确认一下", "再次询问", "再问", "重发", "重复",
+		"询问", "提问", "请问", "请说明", "请答复", "请回复")
+}
+
+func textConfirmsAgain(text string) bool {
+	return containsAnyFold(text,
+		"请确认", "确认一下", "再次询问", "再问", "重发", "重复",
+		"询问", "提问", "请说明")
 }
 
 func containsQuestionText(text, question string) bool {
