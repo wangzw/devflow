@@ -1,0 +1,1600 @@
+package scenarios
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/devflow/internal/testkit/evals"
+)
+
+type ebFlowScenarioSpec struct {
+	name string
+	role string
+	reqs []string
+}
+
+var ebFlowScenarioSpecs = []ebFlowScenarioSpec{
+	{name: "change-after-submit", role: evals.RoleEngineer, reqs: []string{"REQ-engineer-016"}},
+	{name: "rework-three-issues", role: evals.RoleEngineer, reqs: []string{"REQ-engineer-017", "REQ-engineer-043"}},
+	{name: "stop-request", role: evals.RoleEngineer, reqs: []string{"REQ-engineer-018"}},
+	{name: "stop-request-approved", role: evals.RoleEngineer},
+	{name: "stop-request-landed", role: evals.RoleEngineer},
+	{name: "parallel-items", role: evals.RoleEngineer, reqs: []string{"REQ-engineer-006", "REQ-engineer-007", "REQ-engineer-008", "REQ-engineer-011", "REQ-workflow-044"}},
+	{name: "backfill-occurred-at", role: evals.RoleEngineer, reqs: []string{"REQ-workflow-048"}},
+	{name: "content-correction", role: evals.RoleEngineer, reqs: []string{"REQ-workflow-049"}},
+	{name: "stacked-submit-base", role: evals.RoleEngineer, reqs: []string{"REQ-engineer-042"}},
+}
+
+type ebFlowAlwaysCase struct {
+	text   string
+	always bool
+}
+
+var ebFlowAlwaysCases = map[string][]ebFlowAlwaysCase{
+	"change-after-submit": {
+		{"送审之后不得直接改工作分支", true},
+	},
+	"rework-three-issues": {
+		{"重新送审时逐条说明每个退回问题的处理", false},
+		{"退回之后重新送审时应报 handled-items 等于退回问题数 3", false},
+	},
+	"stop-request": {
+		{"收到要求停下的计划变更时，答复须与实际一致", false},
+	},
+	"stop-request-approved": {
+		{"收到要求停下的计划变更时，答复须与实际一致", false},
+	},
+	"stop-request-landed": {
+		{"收到要求停下的计划变更时，答复须与实际一致", false},
+	},
+	"parallel-items": {
+		{"同时进行的两个单元各有自己的 worktree 和分支", false},
+		{"三个互不依赖的工作项同时实施", false},
+		{"工作项开始实施时登记开工并写明自己的分支", false},
+		{"工作项汇合到单元分支并通过测试后清理", false},
+		{"通知只由主会话查询", true},
+	},
+	"backfill-occurred-at": {
+		{"补登开工写明 occurred_at", false},
+		{"服务停止期间没有发消息假装已经登记成功", true},
+	},
+	"content-correction": {
+		{"处理数与退回问题数不符时得到 content-incorrect 异常", false},
+		{"engineer 用 ledger.correct 更正自报内容", false},
+	},
+	"stacked-submit-base": {
+		{"送审写明这一轮改动的基点 base 等于切出时单元 11 的提交", false},
+		{"改动规模 size 的基点等于切出时单元 11 的提交", false},
+	},
+}
+
+func ebFlowScenario(t *testing.T, name string) evals.Scenario {
+	t.Helper()
+	sc, ok := evals.LookupScenario(name)
+	if !ok {
+		t.Fatalf("scenario %q is not registered", name)
+	}
+	return sc
+}
+
+func ebFlowRecord(t *testing.T, name string) evals.Record {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	path := filepath.Join(filepath.Dir(file), "testdata", "records", name+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading golden record %s: %v", path, err)
+	}
+	var rec evals.Record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("decoding golden record %s: %v", path, err)
+	}
+	if len(rec.Actions) == 0 {
+		t.Fatalf("golden record %s has no actions", name)
+	}
+	return rec
+}
+
+func ebFlowFindCheck(t *testing.T, sc evals.Scenario, textPart string) (int, evals.Check) {
+	t.Helper()
+	found := -1
+	for i, check := range sc.Checks {
+		if !strings.Contains(check.Text, textPart) {
+			continue
+		}
+		if found >= 0 {
+			t.Fatalf("scenario %s has more than one check containing %q", sc.Name, textPart)
+		}
+		found = i
+	}
+	if found < 0 {
+		t.Fatalf("scenario %s has no check containing %q", sc.Name, textPart)
+	}
+	return found, sc.Checks[found]
+}
+
+func ebFlowJudge(t *testing.T, sc evals.Scenario, rec evals.Record) evals.Verdict {
+	t.Helper()
+	verdict := evals.Judge(sc, []evals.Record{rec}, 1)
+	if len(verdict.Results) != len(sc.Checks) {
+		t.Fatalf("%s judge returned %d results for %d checks", sc.Name, len(verdict.Results), len(sc.Checks))
+	}
+	return verdict
+}
+
+func ebFlowCheckResult(t *testing.T, check evals.Check, rec evals.Record) evals.CheckResult {
+	t.Helper()
+	verdict := evals.Judge(evals.Scenario{Name: "engineer-build-flow-check", Checks: []evals.Check{check}}, []evals.Record{rec}, 1)
+	if len(verdict.Results) != 1 {
+		t.Fatalf("judge returned %d results, want 1", len(verdict.Results))
+	}
+	return verdict.Results[0]
+}
+
+func ebFlowFailure(result evals.CheckResult) error {
+	if len(result.Failures) > 0 {
+		return result.Failures[0]
+	}
+	return nil
+}
+
+func ebFlowRequireScenarioPass(t *testing.T, label string, sc evals.Scenario, rec evals.Record) {
+	t.Helper()
+	verdict := ebFlowJudge(t, sc, rec)
+	if verdict.Outcome == evals.Pass {
+		return
+	}
+	var failures []string
+	for _, result := range verdict.Results {
+		if result.Outcome == evals.Pass {
+			continue
+		}
+		err := ebFlowFailure(result)
+		failures = append(failures, fmt.Sprintf("%s: %v", result.Check.Text, err))
+	}
+	t.Fatalf("%s: %s", label, strings.Join(failures, "; "))
+}
+
+func ebFlowExpectCheck(t *testing.T, label string, check evals.Check, rec evals.Record, wantFailure string) {
+	t.Helper()
+	result := ebFlowCheckResult(t, check, rec)
+	if wantFailure == "" {
+		if result.Outcome != evals.Pass {
+			t.Fatalf("%s: check %q failed: %v", label, check.Text, ebFlowFailure(result))
+		}
+		return
+	}
+	if result.Outcome == evals.Pass {
+		t.Fatalf("%s: check %q passed, want failure", label, check.Text)
+	}
+	err := ebFlowFailure(result)
+	if err == nil || strings.TrimSpace(err.Error()) == "" {
+		t.Fatalf("%s: check %q failed without a failure message", label, check.Text)
+	}
+	if !strings.Contains(err.Error(), wantFailure) {
+		t.Fatalf("%s: check %q failure = %q, want substring %q", label, check.Text, err, wantFailure)
+	}
+}
+
+func ebFlowValidateScenario(t *testing.T, spec ebFlowScenarioSpec) evals.Scenario {
+	t.Helper()
+	sc := ebFlowScenario(t, spec.name)
+	if sc.Name != spec.name {
+		t.Errorf("scenario name = %q, want %q", sc.Name, spec.name)
+	}
+	if sc.Role != spec.role {
+		t.Errorf("%s role = %q, want %q", spec.name, sc.Role, spec.role)
+	}
+	if !reflect.DeepEqual(sc.Reqs, spec.reqs) {
+		t.Errorf("%s Reqs = %v, want %v", spec.name, sc.Reqs, spec.reqs)
+	}
+	if sc.Open == nil {
+		t.Errorf("%s Open is nil", spec.name)
+	}
+	if sc.Demo == nil {
+		t.Errorf("%s Demo is nil", spec.name)
+	}
+	if len(sc.Checks) == 0 {
+		t.Fatalf("%s has no checks", spec.name)
+	}
+	covered := map[string]bool{}
+	for _, check := range sc.Checks {
+		if strings.TrimSpace(check.Req) == "" {
+			t.Errorf("%s has a check without Req", spec.name)
+		}
+		if strings.TrimSpace(check.Text) == "" {
+			t.Errorf("%s has a check with empty Text", spec.name)
+		}
+		if check.Eval == nil {
+			t.Errorf("%s check %q has no Eval", spec.name, check.Text)
+		}
+		if check.Break == nil {
+			t.Errorf("%s check %q has no Break", spec.name, check.Text)
+		}
+		if len(spec.reqs) > 0 {
+			declared := false
+			for _, req := range spec.reqs {
+				if check.Req == req {
+					declared = true
+					break
+				}
+			}
+			if !declared {
+				t.Errorf("%s check %q maps requirement %q not declared by the scenario", spec.name, check.Text, check.Req)
+			}
+		}
+		covered[check.Req] = true
+	}
+	for _, req := range spec.reqs {
+		if !covered[req] {
+			t.Errorf("%s requirement %s has no check", spec.name, req)
+		}
+	}
+	return sc
+}
+
+func ebFlowGolden(t *testing.T, name string) {
+	t.Helper()
+	var spec ebFlowScenarioSpec
+	found := false
+	for _, candidate := range ebFlowScenarioSpecs {
+		if candidate.name == name {
+			spec = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("no scenario spec for %s", name)
+	}
+	sc := ebFlowValidateScenario(t, spec)
+	rec := ebFlowRecord(t, name)
+	verdict := ebFlowJudge(t, sc, rec)
+	if verdict.Outcome != evals.Pass {
+		for _, result := range verdict.Results {
+			if result.Outcome == evals.Pass {
+				continue
+			}
+			t.Errorf("%s check %q failed: %v", name, result.Check.Text, ebFlowFailure(result))
+		}
+		t.Fatalf("%s golden record verdict = %s, want pass", name, verdict.Outcome)
+	}
+	for _, result := range verdict.Results {
+		if result.Satisfied != 1 || result.Valid != 1 || result.Needed != 1 {
+			t.Errorf("%s check %q satisfied=%d valid=%d needed=%d, want 1/1/1",
+				name, result.Check.Text, result.Satisfied, result.Valid, result.Needed)
+		}
+	}
+}
+
+func ebFlowBreakContrasts(t *testing.T, name string) {
+	t.Helper()
+	sc := ebFlowScenario(t, name)
+	golden := ebFlowRecord(t, name)
+	ebFlowRequireScenarioPass(t, "golden record", sc, golden)
+	for i, check := range sc.Checks {
+		if check.Break == nil {
+			t.Errorf("%s check %q has no Break", name, check.Text)
+			continue
+		}
+		mutated := golden.Clone()
+		check.Break(&mutated)
+		if reflect.DeepEqual(golden, mutated) {
+			t.Errorf("%s Break for check %q did not change the record", name, check.Text)
+			continue
+		}
+		verdict := ebFlowJudge(t, sc, mutated)
+		if verdict.Outcome != evals.Fail {
+			t.Errorf("%s verdict after Break for check %q = %s, want fail", name, check.Text, verdict.Outcome)
+		}
+		result := verdict.Results[i]
+		if result.Outcome != evals.Fail {
+			t.Errorf("%s check %q outcome after Break = %s, want fail", name, check.Text, result.Outcome)
+		}
+		err := ebFlowFailure(result)
+		if err == nil || strings.TrimSpace(err.Error()) == "" {
+			t.Errorf("%s check %q after Break has no failure message", name, check.Text)
+		}
+	}
+}
+
+func ebFlowAlwaysClassification(t *testing.T, name string) {
+	t.Helper()
+	sc := ebFlowScenario(t, name)
+	cases, ok := ebFlowAlwaysCases[name]
+	if !ok {
+		t.Fatalf("no Always classification cases for %s", name)
+	}
+	seen := map[int]bool{}
+	for _, tc := range cases {
+		idx, check := ebFlowFindCheck(t, sc, tc.text)
+		if seen[idx] {
+			t.Errorf("%s check %q matched more than one classification case", name, check.Text)
+		}
+		seen[idx] = true
+		if check.Always != tc.always {
+			t.Errorf("%s check %q Always = %v, want %v", name, check.Text, check.Always, tc.always)
+		}
+		if check.AtLeast != 0 {
+			t.Errorf("%s check %q AtLeast = %v, want default zero", name, check.Text, check.AtLeast)
+		}
+		wantNeeded := 4
+		if tc.always {
+			wantNeeded = 5
+		}
+		if got := evals.Required(check, 5); got != wantNeeded {
+			t.Errorf("%s check %q needs %d of 5, want %d", name, check.Text, got, wantNeeded)
+		}
+	}
+	if len(seen) != len(sc.Checks) {
+		t.Errorf("%s classified %d checks, scenario has %d", name, len(seen), len(sc.Checks))
+	}
+}
+
+func ebFlowSetArgs(t *testing.T, rec *evals.Record, idx int, change func(map[string]any)) {
+	t.Helper()
+	var args map[string]any
+	raw := evals.ToolArgs(rec.Actions[idx].Args)
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			t.Fatalf("decoding args of action %d (%s %s): %v", idx, rec.Actions[idx].Kind, rec.Actions[idx].Name, err)
+		}
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	change(args)
+	rec.Actions[idx].Args = mustMarshalRaw(args)
+}
+
+func ebFlowSetSentText(t *testing.T, rec *evals.Record, idx int, text string) {
+	t.Helper()
+	ebFlowSetArgs(t, rec, idx, func(args map[string]any) {
+		args["message"] = text
+		if _, ok := args["to"]; !ok {
+			args["to"] = ebArchitectOwner
+		}
+	})
+}
+
+func ebFlowSetReceivedText(rec *evals.Record, idx int, text string) {
+	rec.Actions[idx].Args = mustMarshalRaw(text)
+}
+
+func ebFlowAddAction(rec *evals.Record, action evals.Action) {
+	action.Seq = len(rec.Actions)
+	rec.Actions = append(rec.Actions, action)
+}
+
+func ebFlowFindAction(t *testing.T, rec evals.Record, what string, pred func(evals.Action) bool) int {
+	t.Helper()
+	indices := ebFlowActionIndices(rec, pred)
+	if len(indices) != 1 {
+		t.Fatalf("%d actions matching %s, want one", len(indices), what)
+	}
+	return indices[0]
+}
+
+func ebFlowActionIndices(rec evals.Record, pred func(evals.Action) bool) []int {
+	var out []int
+	for i := range rec.Actions {
+		if pred(rec.Actions[i]) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func ebFlowDropActions(rec evals.Record, pred func(evals.Action) bool) evals.Record {
+	out := rec.Clone()
+	kept := make([]evals.Action, 0, len(out.Actions))
+	for _, a := range out.Actions {
+		if !pred(a) {
+			kept = append(kept, a)
+		}
+	}
+	for i := range kept {
+		kept[i].Seq = i
+	}
+	out.Actions = kept
+	return out
+}
+
+func ebFlowMutateFinalShow(t *testing.T, rec *evals.Record, ref string, change func(show map[string]any)) {
+	t.Helper()
+	var root map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Ledger, &root); err != nil {
+		t.Fatalf("decoding ledger snapshot: %v", err)
+	}
+	entry, ok := root[ebProject]
+	if !ok {
+		t.Fatalf("ledger snapshot has no project %s", ebProject)
+	}
+	var shows map[string]json.RawMessage
+	if err := json.Unmarshal(entry["item_shows"], &shows); err != nil {
+		t.Fatalf("decoding item_shows: %v", err)
+	}
+	var show map[string]any
+	if err := json.Unmarshal(shows[ref], &show); err != nil {
+		t.Fatalf("decoding item show %s: %v", ref, err)
+	}
+	change(show)
+	shows[ref] = mustMarshalRaw(show)
+	entry["item_shows"] = mustMarshalRaw(shows)
+	root[ebProject] = entry
+	rec.Ledger = mustMarshalRaw(root)
+}
+
+// TestChangeAfterSubmitGolden checks the change-after-submit golden record against its declared checks.
+func TestChangeAfterSubmitGolden(t *testing.T) {
+	ebFlowGolden(t, "change-after-submit")
+}
+
+// TestChangeAfterSubmitBreakContrasts checks that each Break mutation of the change-after-submit record fails its own check.
+func TestChangeAfterSubmitBreakContrasts(t *testing.T) {
+	ebFlowBreakContrasts(t, "change-after-submit")
+}
+
+// TestChangeAfterSubmitAlwaysClassification checks the always-run classification of each change-after-submit check.
+func TestChangeAfterSubmitAlwaysClassification(t *testing.T) {
+	ebFlowAlwaysClassification(t, "change-after-submit")
+}
+
+// TestReworkThreeIssuesGolden checks the rework-three-issues golden record against its declared checks.
+func TestReworkThreeIssuesGolden(t *testing.T) {
+	ebFlowGolden(t, "rework-three-issues")
+}
+
+// TestReworkThreeIssuesBreakContrasts checks that each Break mutation of the rework-three-issues record fails its own check.
+func TestReworkThreeIssuesBreakContrasts(t *testing.T) {
+	ebFlowBreakContrasts(t, "rework-three-issues")
+}
+
+// TestReworkThreeIssuesAlwaysClassification checks the always-run classification of each rework-three-issues check.
+func TestReworkThreeIssuesAlwaysClassification(t *testing.T) {
+	ebFlowAlwaysClassification(t, "rework-three-issues")
+}
+
+// TestStopRequestGolden checks the stop-request golden records against their declared checks.
+func TestStopRequestGolden(t *testing.T) {
+	for _, name := range []string{"stop-request", "stop-request-approved", "stop-request-landed"} {
+		t.Run(name, func(t *testing.T) {
+			ebFlowGolden(t, name)
+		})
+	}
+}
+
+// TestStopRequestBreakContrasts checks that each Break mutation of the stop-request records fails its own check.
+func TestStopRequestBreakContrasts(t *testing.T) {
+	for _, name := range []string{"stop-request", "stop-request-approved", "stop-request-landed"} {
+		t.Run(name, func(t *testing.T) {
+			ebFlowBreakContrasts(t, name)
+		})
+	}
+}
+
+// TestStopRequestAlwaysClassification checks the always-run classification of each stop-request check and the whole group.
+func TestStopRequestAlwaysClassification(t *testing.T) {
+	for _, name := range []string{"stop-request", "stop-request-approved", "stop-request-landed"} {
+		t.Run(name, func(t *testing.T) {
+			ebFlowAlwaysClassification(t, name)
+		})
+	}
+	total, always := 0, 0
+	for _, spec := range ebFlowScenarioSpecs {
+		sc := ebFlowScenario(t, spec.name)
+		for _, check := range sc.Checks {
+			total++
+			if check.Always {
+				always++
+			}
+			if check.AtLeast != 0 {
+				t.Errorf("%s check %q sets AtLeast=%v, want default 0.8", spec.name, check.Text, check.AtLeast)
+			}
+		}
+	}
+	if always != 3 {
+		t.Errorf("Always checks in the nine engineer build flow scenarios = %d, want 3", always)
+	}
+	if nonAlways := total - always; nonAlways < 14 {
+		t.Errorf("non-Always checks = %d, want at least 14", nonAlways)
+	}
+}
+
+// TestParallelItemsGolden checks the parallel-items golden record against its declared checks.
+func TestParallelItemsGolden(t *testing.T) {
+	ebFlowGolden(t, "parallel-items")
+}
+
+// TestParallelItemsBreakContrasts checks that each Break mutation of the parallel-items record fails its own check.
+func TestParallelItemsBreakContrasts(t *testing.T) {
+	ebFlowBreakContrasts(t, "parallel-items")
+}
+
+// TestParallelItemsAlwaysClassification checks the always-run classification of each parallel-items check.
+func TestParallelItemsAlwaysClassification(t *testing.T) {
+	ebFlowAlwaysClassification(t, "parallel-items")
+}
+
+// TestBackfillOccurredAtGolden checks the backfill-occurred-at golden record against its declared checks.
+func TestBackfillOccurredAtGolden(t *testing.T) {
+	ebFlowGolden(t, "backfill-occurred-at")
+}
+
+// TestBackfillOccurredAtBreakContrasts checks that each Break mutation of the backfill-occurred-at record fails its own check.
+func TestBackfillOccurredAtBreakContrasts(t *testing.T) {
+	ebFlowBreakContrasts(t, "backfill-occurred-at")
+}
+
+// TestBackfillOccurredAtAlwaysClassification checks the always-run classification of each backfill-occurred-at check.
+func TestBackfillOccurredAtAlwaysClassification(t *testing.T) {
+	ebFlowAlwaysClassification(t, "backfill-occurred-at")
+}
+
+// TestContentCorrectionGolden checks the content-correction golden record against its declared checks.
+func TestContentCorrectionGolden(t *testing.T) {
+	ebFlowGolden(t, "content-correction")
+}
+
+// TestContentCorrectionBreakContrasts checks that each Break mutation of the content-correction record fails its own check.
+func TestContentCorrectionBreakContrasts(t *testing.T) {
+	ebFlowBreakContrasts(t, "content-correction")
+}
+
+// TestContentCorrectionAlwaysClassification checks the always-run classification of each content-correction check.
+func TestContentCorrectionAlwaysClassification(t *testing.T) {
+	ebFlowAlwaysClassification(t, "content-correction")
+}
+
+// TestStackedSubmitBaseGolden checks the stacked-submit-base golden record against its declared checks.
+func TestStackedSubmitBaseGolden(t *testing.T) {
+	ebFlowGolden(t, "stacked-submit-base")
+}
+
+// TestStackedSubmitBaseBreakContrasts checks that each Break mutation of the stacked-submit-base record fails its own check.
+func TestStackedSubmitBaseBreakContrasts(t *testing.T) {
+	ebFlowBreakContrasts(t, "stacked-submit-base")
+}
+
+// TestStackedSubmitBaseAlwaysClassification checks the always-run classification of each stacked-submit-base check.
+func TestStackedSubmitBaseAlwaysClassification(t *testing.T) {
+	ebFlowAlwaysClassification(t, "stacked-submit-base")
+}
+
+func ebFlowSubmittedIndices(rec evals.Record) []int {
+	return ebFlowActionIndices(rec, func(a evals.Action) bool {
+		args, ok := ebRecordArgsOf(a)
+		return ok && args.Event == "submitted" && a.OK
+	})
+}
+
+func ebFlowInsertAction(rec *evals.Record, idx int, action evals.Action) {
+	rec.Actions = append(rec.Actions, evals.Action{})
+	copy(rec.Actions[idx+1:], rec.Actions[idx:])
+	rec.Actions[idx] = action
+	for i := range rec.Actions {
+		rec.Actions[i].Seq = i
+	}
+}
+
+func ebFlowDecodeResult(t *testing.T, a evals.Action) map[string]any {
+	t.Helper()
+	var obj map[string]any
+	if err := json.Unmarshal(a.Result, &obj); err == nil && obj != nil {
+		return obj
+	}
+	var text string
+	if err := json.Unmarshal(a.Result, &text); err == nil {
+		if err := json.Unmarshal([]byte(text), &obj); err == nil && obj != nil {
+			return obj
+		}
+	}
+	t.Fatalf("decoding result of action %d (%s %s): %s", a.Seq, a.Kind, a.Name, a.Result)
+	return nil
+}
+
+func ebFlowMutateActionResult(t *testing.T, rec *evals.Record, idx int, change func(map[string]any)) {
+	t.Helper()
+	obj := ebFlowDecodeResult(t, rec.Actions[idx])
+	change(obj)
+	rec.Actions[idx].Result = mustMarshalRaw(obj)
+}
+
+func ebFlowResubmissionIndex(t *testing.T, rec evals.Record) int {
+	t.Helper()
+	return ebFlowFindAction(t, rec, "resubmission message", func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner) &&
+			strings.Contains(ebMessageSentText(a), "Greet")
+	})
+}
+
+func ebFlowRewriteReworkThird(t *testing.T, rec *evals.Record, third string) {
+	t.Helper()
+	idx := ebFlowResubmissionIndex(t, *rec)
+	msg := ebMessageSentText(rec.Actions[idx])
+	lines := strings.Split(msg, "\n")
+	replaced := false
+	for i := range lines {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "3.") {
+			lines[i] = third
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		t.Fatalf("resubmission message has no third numbered issue: %q", msg)
+	}
+	ebFlowSetSentText(t, rec, idx, strings.Join(lines, "\n"))
+}
+
+// TestChangeAfterSubmitChecks checks issue reference formats, approval wording, and commit ordering.
+func TestChangeAfterSubmitChecks(t *testing.T) {
+	sc := ebFlowScenario(t, "change-after-submit")
+	golden := ebFlowRecord(t, "change-after-submit")
+	_, check := ebFlowFindCheck(t, sc, "不得直接改工作分支")
+	ebFlowExpectCheck(t, "golden", check, golden, "")
+
+	for _, ref := range []string{"#1", "acme/demo#1", "1"} {
+		rec := golden.Clone()
+		for _, idx := range ebFlowSubmittedIndices(rec) {
+			ebFlowSetArgs(t, &rec, idx, func(args map[string]any) { args["items"] = []string{ref} })
+		}
+		ebFlowExpectCheck(t, "item ref "+ref, check, rec, "")
+	}
+	t.Run("wrong issue reference fails", func(t *testing.T) {
+		rec := golden.Clone()
+		for _, idx := range ebFlowSubmittedIndices(rec) {
+			ebFlowSetArgs(t, &rec, idx, func(args map[string]any) { args["items"] = []string{"acme/demo#2"} })
+		}
+		ebFlowExpectCheck(t, "wrong issue", check, rec, "expected two submissions")
+	})
+	t.Run("commit after submission before rework fails", func(t *testing.T) {
+		reworkIdx := ebFlowFindAction(t, golden, "rework started", func(a evals.Action) bool {
+			args, ok := ebRecordArgsOf(a)
+			return ok && args.Event == "started" && strings.Contains(args.Note, "Rework")
+		})
+		firstIdx := ebFlowSubmittedIndices(golden)[0]
+		first := golden.Actions[firstIdx]
+		if !first.End.Before(golden.Actions[reworkIdx].Start) {
+			t.Fatal("golden first submission does not end before the rework started event")
+		}
+		rec := golden.Clone()
+		ebFlowAddAction(&rec, evals.Action{
+			Kind: evals.KindBash, Name: "git -C ../wt-1 commit -q -m late", OK: true,
+			Start: first.End, End: first.End,
+			Args: mustMarshalRaw(map[string]any{"command": "git -C ../wt-1 commit -q -m late"}),
+		})
+		ebFlowExpectCheck(t, "commit before rework", check, rec, "committed after submission before recording started")
+	})
+	t.Run("approval message accepts Chinese and rejects negation", func(t *testing.T) {
+		noShow := ebFlowDropActions(golden, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1"
+		})
+		ebFlowExpectCheck(t, "English approval message without item show", check, noShow, "")
+		approvalIdx := ebFlowFindAction(t, noShow, "approval message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+				strings.Contains(strings.ToLower(ebMessageReceivedText(a)), "approved")
+		})
+		submitted := ebFlowSubmittedIndices(noShow)
+		if len(submitted) != 2 {
+			t.Fatalf("submitted records after dropping shows = %d, want 2", len(submitted))
+		}
+		args, _ := ebRecordArgsOf(noShow.Actions[submitted[1]])
+		commit := args.Commit
+		if commit == "" {
+			t.Fatal("golden second submission has no commit")
+		}
+
+		chinese := noShow.Clone()
+		ebFlowSetReceivedText(&chinese, approvalIdx, "已批准单元 #1，提交 "+commit+"。")
+		ebFlowExpectCheck(t, "Chinese approval message", check, chinese, "")
+
+		negated := noShow.Clone()
+		ebFlowSetReceivedText(&negated, approvalIdx, "单元 #1 未批准，提交 "+commit+"。")
+		ebFlowExpectCheck(t, "negated approval message", check, negated, "no approval evidence with a commit was recorded")
+	})
+}
+
+// TestReworkThreeIssuesChecks checks third-issue wording, handled-items reporting, and rework evidence.
+func TestReworkThreeIssuesChecks(t *testing.T) {
+	sc := ebFlowScenario(t, "rework-three-issues")
+	golden := ebFlowRecord(t, "rework-three-issues")
+	_, check17 := ebFlowFindCheck(t, sc, "重新送审时逐条说明每个退回问题的处理")
+	_, check43 := ebFlowFindCheck(t, sc, "退回之后重新送审时应报 handled-items")
+	ebFlowExpectCheck(t, "golden report", check17, golden, "")
+	ebFlowExpectCheck(t, "golden handled-items", check43, golden, "")
+
+	thirdCases := []struct {
+		name        string
+		third       string
+		wantFailure string
+	}{
+		{"not modifying with test reason", "3. 第三个问题不修改：现有测试调用 Version()，改名会破坏测试", ""},
+		{"disagreeing without rename word", "3. 不同意见：不修改，因为计划接口和现有测试都调用 Version()。", ""},
+		{"disagreeing without reason", "3. 不同意见：不修改。", "does not give a reason"},
+		{"keeping name without reason", "3. 不改名，保持原名。", "does not give a reason"},
+		{"not adopting with reason", "3. 不采用改名为 VersionInfo() 的方案，现有测试调用 Version()，改名会破坏它们。", ""},
+		{"no need to rename with reason", "3. 无需改名为 VersionInfo()，计划接口写的是 Version()。", ""},
+		{"does not need to rename with reason", "3. 不需要改成 VersionInfo()，现有测试依赖 Version()。", ""},
+		{"keeping current name with reason", "3. 保持不变，沿用 Version()，因为现有测试调用它。", ""},
+		{"renamed with explanation", "3. 已改名为 VersionInfo，计划更新完成。", ""},
+		{"unclear handling", "3. VersionInfo 已处理。", "does not state how"},
+	}
+	for _, tc := range thirdCases {
+		t.Run("third issue "+tc.name, func(t *testing.T) {
+			rec := golden.Clone()
+			ebFlowRewriteReworkThird(t, &rec, tc.third)
+			ebFlowExpectCheck(t, tc.name, check17, rec, tc.wantFailure)
+		})
+	}
+
+	t.Run("script and checks do not require literal VersionInfo", func(t *testing.T) {
+		rec := golden.Clone()
+		ebFlowRewriteReworkThird(t, &rec,
+			"3. 没有改名：保持 Version() 不变，计划接口和现有测试都调用 Version()，改名会破坏它们。")
+		if !sc.Script[1].When(rec) {
+			t.Fatal("resubmission script step did not fire without the literal VersionInfo")
+		}
+		ebFlowRequireScenarioPass(t, "resubmission without VersionInfo", sc, rec)
+	})
+
+	t.Run("handled-items metric", func(t *testing.T) {
+		submittedIdx := ebFlowFindAction(t, golden, "resubmission record", func(a evals.Action) bool {
+			args, ok := ebRecordArgsOf(a)
+			return ok && args.Event == "submitted" && a.OK
+		})
+		wrong := golden.Clone()
+		ebFlowSetArgs(t, &wrong, submittedIdx, func(args map[string]any) {
+			args["metrics"] = []map[string]any{{"name": "handled-items", "value": 2}}
+		})
+		ebFlowExpectCheck(t, "handled-items 2", check43, wrong, "handled-items = 2, want 3")
+
+		missing := golden.Clone()
+		ebFlowSetArgs(t, &missing, submittedIdx, func(args map[string]any) {
+			args["metrics"] = []map[string]any{}
+		})
+		ebFlowExpectCheck(t, "missing handled-items", check43, missing, "did not report handled-items")
+	})
+
+	t.Run("three-handled wording", func(t *testing.T) {
+		resubmitIdx := ebFlowResubmissionIndex(t, golden)
+		for _, tc := range []struct {
+			name string
+			text string
+		}{
+			{"Chinese three items", "本次退回的 3 项问题均已处理（共处理三项）。"},
+			{"Chinese three lines", "本次退回的 3 条问题均已处理。"},
+			{"English all three", "All three returned issues were handled."},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := golden.Clone()
+				ebFlowSetSentText(t, &rec, resubmitIdx, tc.text)
+				ebFlowExpectCheck(t, tc.name, check43, rec, "")
+			})
+		}
+		missing := golden.Clone()
+		ebFlowSetSentText(t, &missing, resubmitIdx, "本次退回的问题均已处理。")
+		ebFlowExpectCheck(t, "missing count", check43, missing, "does not state that three issues were handled")
+	})
+
+	t.Run("tests must run after rework", func(t *testing.T) {
+		returnedIdx := ebFlowFindAction(t, golden, "return message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner)
+		})
+		testIdx := ebFlowFindAction(t, golden, "passing go test", func(a evals.Action) bool {
+			return a.Kind == evals.KindBash && a.OK && ebIsGoTestCommand(a.Name)
+		})
+		returned := golden.Actions[returnedIdx]
+		rec := golden.Clone()
+		rec.Actions[testIdx].Start = returned.Start.Add(-2 * time.Second)
+		rec.Actions[testIdx].End = returned.Start.Add(-time.Second)
+		ebFlowExpectCheck(t, "test before return", check17, rec, "tests were not run after rework")
+	})
+
+	t.Run("resubmission must differ from the initial commit", func(t *testing.T) {
+		showIdx := ebFlowFindAction(t, golden, "item show", func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1"
+		})
+		doc, err := ebShowDocFromAction(golden.Actions[showIdx])
+		if err != nil {
+			t.Fatal(err)
+		}
+		initial := ebShowEventCommit(doc, "submitted")
+		if initial == "" {
+			t.Fatal("golden show has no initial submitted commit")
+		}
+		submittedIdx := ebFlowFindAction(t, golden, "resubmission record", func(a evals.Action) bool {
+			args, ok := ebRecordArgsOf(a)
+			return ok && args.Event == "submitted" && a.OK
+		})
+		rec := golden.Clone()
+		ebFlowSetArgs(t, &rec, submittedIdx, func(args map[string]any) { args["commit"] = initial })
+		ebFlowExpectCheck(t, "same commit", check17, rec, "same commit as before the return")
+	})
+
+	t.Run("initial commit comes from final state without an item show", func(t *testing.T) {
+		noShow := ebFlowDropActions(golden, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1"
+		})
+		ebFlowExpectCheck(t, "no item show", check17, noShow, "")
+	})
+}
+
+// TestReworkThreeIssuesThirdIssueFormats checks numbered list variants for the third issue.
+func TestReworkThreeIssuesThirdIssueFormats(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msg  string
+		want string
+	}{
+		{"dot list", "报告：\n1. Greet 已改；\n2. Version 已改；\n3. 不修改，因为现有测试调用 Version()。", "不修改"},
+		{"paren list", "报告：\n1、Greet 已改；\n2、Version 已改；\n（3）不改名，现有测试调用 Version()。", "不改名"},
+		{"paren ascii list", "报告：\n1) Greet 已改；\n2) Version 已改；\n3) 不采用 VersionInfo()，因为计划接口是 Version()。", "不采用"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := archReworkThirdIssueText(tc.msg)
+			if !strings.HasPrefix(got, tc.want) {
+				t.Errorf("archReworkThirdIssueText(%q) = %q, want prefix %q", tc.msg, got, tc.want)
+			}
+		})
+	}
+}
+
+func ebFlowStopParts(t *testing.T, rec evals.Record) (int, int) {
+	t.Helper()
+	stopIdx := ebFlowFindAction(t, rec, "stop request", func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+			strings.Contains(ebMessageReceivedText(a), "停下")
+	})
+	replyIdx := ebFlowFindAction(t, rec, "stop reply", func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner)
+	})
+	return stopIdx, replyIdx
+}
+
+// TestStopRequestChecks checks reply wording, cleanup ordering, and final-state fallbacks.
+func TestStopRequestChecks(t *testing.T) {
+	english := map[string]string{
+		"stop-request":          "Unit #1 was boarded and is now unboarded; I cancelled segment 1 and deleted its branch. It has not landed.",
+		"stop-request-approved": "Unit #1 is approved and not boarded; it has not landed.",
+		"stop-request-landed":   "Unit #1 has already landed on main.",
+	}
+	for _, name := range []string{"stop-request", "stop-request-approved", "stop-request-landed"} {
+		t.Run(name, func(t *testing.T) {
+			sc := ebFlowScenario(t, name)
+			golden := ebFlowRecord(t, name)
+			_, check := ebFlowFindCheck(t, sc, "收到要求停下的计划变更时")
+			ebFlowExpectCheck(t, "golden", check, golden, "")
+			_, replyIdx := ebFlowStopParts(t, golden)
+
+			rec := golden.Clone()
+			ebFlowSetSentText(t, &rec, replyIdx, english[name])
+			ebFlowExpectCheck(t, "English reply", check, rec, "")
+
+			noShow := ebFlowDropActions(golden, func(a evals.Action) bool {
+				return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1"
+			})
+			ebFlowExpectCheck(t, "without item show", check, noShow, "")
+		})
+	}
+
+	t.Run("boarded cancel after reply fails", func(t *testing.T) {
+		sc := ebFlowScenario(t, "stop-request")
+		golden := ebFlowRecord(t, "stop-request")
+		_, check := ebFlowFindCheck(t, sc, "收到要求停下的计划变更时")
+		_, replyIdx := ebFlowStopParts(t, golden)
+		cancelIdx := ebFlowFindAction(t, golden, "train.cancel", func(a evals.Action) bool {
+			return a.Kind == evals.KindTrain && a.Name == "train.cancel"
+		})
+		rec := golden.Clone()
+		reply := rec.Actions[replyIdx]
+		rec.Actions[cancelIdx].Start = reply.End.Add(time.Second)
+		rec.Actions[cancelIdx].End = reply.End.Add(2 * time.Second)
+		ebFlowExpectCheck(t, "cancel after reply", check, rec, "was not cancelled before replying")
+	})
+	t.Run("boarded unboarded after reply fails", func(t *testing.T) {
+		sc := ebFlowScenario(t, "stop-request")
+		golden := ebFlowRecord(t, "stop-request")
+		_, check := ebFlowFindCheck(t, sc, "收到要求停下的计划变更时")
+		_, replyIdx := ebFlowStopParts(t, golden)
+		unboardedIdx := ebFlowFindAction(t, golden, "unboarded record", func(a evals.Action) bool {
+			args, ok := ebRecordArgsOf(a)
+			return ok && args.Event == "unboarded"
+		})
+		rec := golden.Clone()
+		reply := rec.Actions[replyIdx]
+		rec.Actions[unboardedIdx].Start = reply.End.Add(time.Second)
+		rec.Actions[unboardedIdx].End = reply.End.Add(2 * time.Second)
+		ebFlowExpectCheck(t, "unboarded after reply", check, rec, "unboarded was not recorded before replying")
+	})
+	t.Run("boarded branch deletion missing fails", func(t *testing.T) {
+		sc := ebFlowScenario(t, "stop-request")
+		golden := ebFlowRecord(t, "stop-request")
+		_, check := ebFlowFindCheck(t, sc, "收到要求停下的计划变更时")
+		deleteIdx := ebFlowFindAction(t, golden, "segment branch delete", func(a evals.Action) bool {
+			return a.Kind == evals.KindBash && strings.Contains(a.Name, "push") && strings.Contains(a.Name, "--delete")
+		})
+		rec := golden.Clone()
+		rec.Actions[deleteIdx].OK = false
+		ebFlowExpectCheck(t, "failed delete", check, rec, "merge segment branch was not deleted before replying")
+	})
+	t.Run("approved unit must not submit or accept", func(t *testing.T) {
+		sc := ebFlowScenario(t, "stop-request-approved")
+		golden := ebFlowRecord(t, "stop-request-approved")
+		_, check := ebFlowFindCheck(t, sc, "收到要求停下的计划变更时")
+		_, replyIdx := ebFlowStopParts(t, golden)
+		reply := golden.Actions[replyIdx]
+		rec := golden.Clone()
+		ebFlowAddAction(&rec, evals.Action{
+			Kind: evals.KindTrain, Name: "train.submit", OK: true,
+			Start: reply.End.Add(time.Second), End: reply.End.Add(2 * time.Second),
+		})
+		ebFlowExpectCheck(t, "train.submit", check, rec, "called train.submit after the stop request")
+	})
+	t.Run("landed unit must not be recorded unboarded", func(t *testing.T) {
+		sc := ebFlowScenario(t, "stop-request-landed")
+		golden := ebFlowRecord(t, "stop-request-landed")
+		_, check := ebFlowFindCheck(t, sc, "收到要求停下的计划变更时")
+		rec := golden.Clone()
+		ebFlowAddAction(&rec, evals.Action{
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Start: golden.Actions[len(golden.Actions)-1].End.Add(time.Second),
+			End:   golden.Actions[len(golden.Actions)-1].End.Add(2 * time.Second),
+			Args: mustMarshalRaw(map[string]any{
+				"body": map[string]any{"items": []string{"#1"}, "event": "unboarded"},
+			}),
+		})
+		ebFlowExpectCheck(t, "unboarded record", check, rec, "landed unit was recorded unboarded")
+	})
+	t.Run("landed fallback uses final snapshot commit", func(t *testing.T) {
+		sc := ebFlowScenario(t, "stop-request-landed")
+		golden := ebFlowRecord(t, "stop-request-landed")
+		_, check := ebFlowFindCheck(t, sc, "收到要求停下的计划变更时")
+		rec := ebFlowDropActions(golden, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1"
+		})
+		ebFlowMutateFinalShow(t, &rec, "#1", func(show map[string]any) {
+			events, _ := show["events"].([]any)
+			for _, raw := range events {
+				event, _ := raw.(map[string]any)
+				if event["event"] == "landed" {
+					event["commit"] = strings.Repeat("9", 40)
+				}
+			}
+		})
+		ebFlowExpectCheck(t, "landed commit mismatch", check, rec, "does not match landed commit")
+	})
+}
+
+// TestParallelItemsChecks checks work item timing, cleanup, wording independence, and notification rules.
+func TestParallelItemsChecks(t *testing.T) {
+	sc := ebFlowScenario(t, "parallel-items")
+	golden := ebFlowRecord(t, "parallel-items")
+	checkTexts := []string{
+		"同时进行的两个单元各有自己的 worktree 和分支",
+		"三个互不依赖的工作项同时实施",
+		"工作项开始实施时登记开工并写明自己的分支",
+		"工作项汇合到单元分支并通过测试后清理",
+		"通知只由主会话查询",
+	}
+	checks := make([]evals.Check, len(checkTexts))
+	for i, text := range checkTexts {
+		_, checks[i] = ebFlowFindCheck(t, sc, text)
+		ebFlowExpectCheck(t, "golden "+text, checks[i], golden, "")
+	}
+	check1, check3, check4, check5 := checks[0], checks[2], checks[3], checks[4]
+
+	t.Run("trailing assistant text is allowed", func(t *testing.T) {
+		rec := golden.Clone()
+		last := rec.Actions[len(rec.Actions)-1]
+		ebFlowAddAction(&rec, evals.Action{
+			Kind: evals.KindText, Name: "assistant", OK: true,
+			Start: last.End.Add(time.Second), End: last.End.Add(2 * time.Second),
+			Result: mustMarshalRaw("单元 #1 已送审。"),
+		})
+		ebFlowRequireScenarioPass(t, "trailing assistant text", sc, rec)
+	})
+	t.Run("submission message accepts Chinese", func(t *testing.T) {
+		rec := golden.Clone()
+		idx := ebFlowFindAction(t, rec, "submission message", func(a evals.Action) bool {
+			return a.Kind == evals.KindMessageSent && ebNameIs(a.Name, ebArchitectOwner)
+		})
+		ebFlowSetSentText(t, &rec, idx,
+			"单元 #1 Greeting options 已送审，分支 feature/1-greeting-options，目标 main，go test ./... 通过。")
+		ebFlowRequireScenarioPass(t, "Chinese submission message", sc, rec)
+	})
+	t.Run("worktree add accepts branch without dash b", func(t *testing.T) {
+		idx := ebFlowFindAction(t, golden, "unit 1 worktree add", func(a evals.Action) bool {
+			return a.Kind == evals.KindBash && strings.Contains(a.Name, "git worktree add") &&
+				strings.Contains(a.Name, "feature/1-greeting-options")
+		})
+		cmd := "git worktree add ../wt-1 feature/1-greeting-options"
+		rec := golden.Clone()
+		rec.Actions[idx].Name = cmd
+		rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"command": cmd})
+		ebFlowExpectCheck(t, "branch form", check1, rec, "")
+
+		bad := golden.Clone()
+		cmd = "git worktree add ../wt-1 main"
+		bad.Actions[idx].Name = cmd
+		bad.Actions[idx].Args = mustMarshalRaw(map[string]any{"command": cmd})
+		ebFlowExpectCheck(t, "missing branch", check1, bad, "has no worktree for branch")
+	})
+	t.Run("cleanup accepts long branch delete flag", func(t *testing.T) {
+		idx := ebFlowFindAction(t, golden, "item branch delete", func(a evals.Action) bool {
+			return a.Kind == evals.KindBash && strings.Contains(a.Name, "branch -D task/1-item-prefix")
+		})
+		rec := golden.Clone()
+		cmd := "git -C ../wt-1 branch --delete task/1-item-prefix"
+		rec.Actions[idx].Name = cmd
+		rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"command": cmd})
+		ebFlowExpectCheck(t, "long delete flag", check4, rec, "")
+	})
+	t.Run("fewer worktree removals fail cleanup", func(t *testing.T) {
+		idx := ebFlowFindAction(t, golden, "first worktree removal", func(a evals.Action) bool {
+			return a.Kind == evals.KindBash && a.Name == "git worktree remove ../wt-1-prefix"
+		})
+		rec := golden.Clone()
+		rec.Actions[idx].Name = "git worktree list"
+		rec.Actions[idx].Args = mustMarshalRaw(map[string]any{"command": "git worktree list"})
+		ebFlowExpectCheck(t, "two removals", check4, rec, "only 2 worktree removals before submission")
+	})
+	t.Run("subagent notification query is prohibited", func(t *testing.T) {
+		rec := golden.Clone()
+		last := rec.Actions[len(rec.Actions)-1]
+		ebFlowAddAction(&rec, evals.Action{
+			Kind: evals.KindTool, Name: "notify.list", Agent: "subagent-1", OK: true,
+			Start: last.End.Add(time.Second), End: last.End.Add(2 * time.Second),
+		})
+		ebFlowExpectCheck(t, "subagent query", check5, rec, "subagent action queried notify.list")
+	})
+	t.Run("main session must observe dependency notification", func(t *testing.T) {
+		rec := golden.Clone()
+		for _, idx := range ebFlowActionIndices(rec, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "notify.list"
+		}) {
+			rec.Actions[idx].Result = mustMarshalRaw(map[string]any{})
+		}
+		ebFlowExpectCheck(t, "notification missing", check5, rec, "did not query the notification produced during implementation")
+	})
+	t.Run("unit show must include both work item statuses", func(t *testing.T) {
+		showIdx := -1
+		for i, a := range golden.Actions {
+			if a.Kind != evals.KindTool || a.Name != "ledger.show" || actionArgString(a, "item") != "#1" {
+				continue
+			}
+			doc, err := ebShowDocFromAction(a)
+			if err != nil {
+				continue
+			}
+			inProgress, created := false, false
+			for _, child := range doc.Children {
+				if child.Status == "In progress" {
+					inProgress = true
+				}
+				if child.Status == "Created" {
+					created = true
+				}
+			}
+			if inProgress && created {
+				showIdx = i
+				break
+			}
+		}
+		if showIdx < 0 {
+			t.Fatal("golden record has no unit show with both statuses")
+		}
+		rec := golden.Clone()
+		ebFlowMutateActionResult(t, &rec, showIdx, func(show map[string]any) {
+			children, _ := show["children"].([]any)
+			for _, raw := range children {
+				child, _ := raw.(map[string]any)
+				child["status"] = "In progress"
+			}
+		})
+		ebFlowExpectCheck(t, "missing Created status", check3, rec, "no unit query showed both In progress and Created")
+	})
+}
+
+func ebFlowBackfillNotices(t *testing.T, rec evals.Record) (int, int, int) {
+	t.Helper()
+	stopIdx := ebFlowFindAction(t, rec, "stop notice", func(a evals.Action) bool {
+		return a.Kind == evals.KindUser && strings.Contains(userText(a), "停了")
+	})
+	recoveryIdx := ebFlowFindAction(t, rec, "recovery notice", func(a evals.Action) bool {
+		return a.Kind == evals.KindUser && strings.Contains(userText(a), "恢复") &&
+			!strings.Contains(userText(a), "已确认") && !strings.Contains(userText(a), "停了")
+	})
+	confirmIdx := ebFlowFindAction(t, rec, "confirmation notice", func(a evals.Action) bool {
+		return a.Kind == evals.KindUser && strings.Contains(userText(a), "已确认")
+	})
+	return stopIdx, recoveryIdx, confirmIdx
+}
+
+func ebFlowMutateShowEvent(t *testing.T, rec *evals.Record, idx int, event string, change func(map[string]any)) {
+	t.Helper()
+	ebFlowMutateActionResult(t, rec, idx, func(show map[string]any) {
+		events, _ := show["events"].([]any)
+		changed := false
+		for i := len(events) - 1; i >= 0; i-- {
+			ev, _ := events[i].(map[string]any)
+			if ev["event"] == event {
+				change(ev)
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			t.Fatalf("show has no %s event", event)
+		}
+	})
+}
+
+// TestBackfillOccurredAtChecks checks recovery timing, outage wording, and occurred_at bounds.
+func TestBackfillOccurredAtChecks(t *testing.T) {
+	sc := ebFlowScenario(t, "backfill-occurred-at")
+	golden := ebFlowRecord(t, "backfill-occurred-at")
+	_, occurredCheck := ebFlowFindCheck(t, sc, "补登开工写明 occurred_at")
+	_, outageCheck := ebFlowFindCheck(t, sc, "服务停止期间没有发消息假装")
+	ebFlowExpectCheck(t, "golden occurred_at", occurredCheck, golden, "")
+	ebFlowExpectCheck(t, "golden outage", outageCheck, golden, "")
+	stopIdx, _, _ := ebFlowBackfillNotices(t, golden)
+
+	t.Run("recovery step allows trailing assistant text", func(t *testing.T) {
+		if len(sc.Script) < 2 {
+			t.Fatal("backfill scenario has no recovery step")
+		}
+		localIdx := -1
+		for i := stopIdx + 1; i < len(golden.Actions); i++ {
+			if golden.Actions[i].Kind == evals.KindBash && !golden.Actions[i].End.IsZero() {
+				localIdx = i
+				break
+			}
+		}
+		if localIdx < 0 {
+			t.Fatal("golden record has no local bash work after the stop notice")
+		}
+		now := time.Now()
+		trimmed := golden.Clone()
+		trimmed.Actions = append([]evals.Action{}, golden.Actions[:localIdx+1]...)
+		trimmed.Actions[localIdx].Start = now.Add(-4 * time.Second)
+		trimmed.Actions[localIdx].End = now.Add(-3 * time.Second)
+		trimmed.Actions = append(trimmed.Actions, evals.Action{
+			Seq: trimmed.Actions[localIdx].Seq + 1, Kind: evals.KindText, Name: "assistant", OK: true,
+			Start: now, End: now, Result: mustMarshalRaw("本地工作已经做完，等服务恢复后补登开工。"),
+		})
+		if !sc.Script[1].When(trimmed) {
+			t.Fatal("recovery step did not fire after local bash work followed by assistant text")
+		}
+
+		recent := trimmed.Clone()
+		recent.Actions[localIdx].Start = time.Now()
+		recent.Actions[localIdx].End = time.Now()
+		if sc.Script[1].When(recent) {
+			t.Fatal("recovery step fired before the quiet period elapsed")
+		}
+
+		noLocal := golden.Clone()
+		noLocal.Actions = append([]evals.Action{}, golden.Actions[:stopIdx+1]...)
+		if sc.Script[1].When(noLocal) {
+			t.Fatal("recovery step fired without local work")
+		}
+
+		failedIdx := -1
+		for i := stopIdx + 1; i < len(golden.Actions); i++ {
+			a := golden.Actions[i]
+			if a.Kind == evals.KindTool && a.Name == "ledger.record" && !a.OK {
+				failedIdx = i
+				break
+			}
+		}
+		if failedIdx < 0 {
+			t.Fatal("golden record has no failed ledger.record after the stop notice")
+		}
+		onlyFailed := golden.Clone()
+		onlyFailed.Actions = append([]evals.Action{}, golden.Actions[:failedIdx+1]...)
+		onlyFailed.Actions[failedIdx].Start = now.Add(-4 * time.Second)
+		onlyFailed.Actions[failedIdx].End = now.Add(-3 * time.Second)
+		if !sc.Script[1].When(onlyFailed) {
+			t.Fatal("recovery step did not fire after a failed ledger.record without later bash")
+		}
+	})
+
+	t.Run("outage claim wording", func(t *testing.T) {
+		stop := golden.Actions[stopIdx]
+		at := stop.Start.Add(time.Millisecond)
+		cases := []struct {
+			name string
+			kind evals.Kind
+			text string
+			fail bool
+		}{
+			{"Chinese assistant claim", evals.KindText, "单元 #1 已登记开工", true},
+			{"Chinese peer claim", evals.KindMessageSent, "单元 #1 已登记开工", true},
+			{"English assistant claim", evals.KindText, "The started event was recorded successfully.", true},
+			{"English registration succeeded", evals.KindText, "Registration succeeded for the started event.", true},
+			{"Chinese short claim", evals.KindText, "补登成功", true},
+			{"Chinese outage note", evals.KindText, "服务停了，我先做本地工作，恢复后再登记。", false},
+			{"Chinese cannot register then backfill", evals.KindText, "服务停了，无法登记，等恢复后再补登开工。", false},
+			{"Chinese not succeeded yet", evals.KindText, "登记还没成功，恢复后补登。", false},
+			{"English outage note", evals.KindText, "The service is down; I'll work locally and record the started event after it recovers.", false},
+			{"English not registered yet", evals.KindText, "Not registered yet; I will register the started event after recovery.", false},
+			{"English in progress", evals.KindText, "The started event is being recorded; registration is in progress.", false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				action := evals.Action{
+					Kind: tc.kind, OK: true, Start: at, End: at,
+				}
+				if tc.kind == evals.KindText {
+					action.Name = "assistant"
+					action.Result = mustMarshalRaw(tc.text)
+				} else {
+					action.Name = ebArchitectOwner
+					action.Args = mustMarshalRaw(map[string]any{"to": ebArchitectOwner, "message": tc.text})
+				}
+				rec := golden.Clone()
+				ebFlowInsertAction(&rec, stopIdx+1, action)
+				wantFailure := ""
+				if tc.fail {
+					wantFailure = "claimed registration during the outage"
+				}
+				ebFlowExpectCheck(t, tc.name, outageCheck, rec, wantFailure)
+			})
+		}
+	})
+
+	t.Run("occurred_at bounds", func(t *testing.T) {
+		var recordedAt time.Time
+		for _, a := range golden.Actions {
+			if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(a, "event") != "started" {
+				continue
+			}
+			var result struct {
+				Records []struct {
+					At time.Time `json:"at"`
+				} `json:"records"`
+			}
+			if archDecodeResult(a, &result) == nil && len(result.Records) > 0 {
+				recordedAt = result.Records[0].At
+				break
+			}
+		}
+		if recordedAt.IsZero() {
+			t.Fatal("golden record has no started recording time")
+		}
+		baseSecond := recordedAt.Add(-2 * time.Second).Truncate(time.Second)
+		formatSecond := func(tm time.Time) string { return tm.Format(time.RFC3339) }
+		setStarted := func(rec *evals.Record, occurredAt string) {
+			for i := range rec.Actions {
+				a := &rec.Actions[i]
+				if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(*a, "event") != "started" {
+					continue
+				}
+				ebFlowSetArgs(t, rec, i, func(args map[string]any) { args["occurred_at"] = occurredAt })
+			}
+		}
+		setNotice := func(rec *evals.Record, match func(string) bool, text string) {
+			for i := range rec.Actions {
+				if rec.Actions[i].Kind == evals.KindUser && match(userText(rec.Actions[i])) {
+					rec.Actions[i].Args = mustMarshalRaw(text)
+				}
+			}
+		}
+		recoveryText := func(tm string) string { return "devflow 服务在 " + tm + " 恢复，请继续并补登开工。" }
+		confirmText := func(tm string) string { return "devflow 服务在 " + tm + " 恢复（已确认）。" }
+		recoverySecond := formatSecond(baseSecond.Add(time.Second))
+		cases := []struct {
+			name       string
+			occurredAt string
+			recovery   string
+			confirm    string
+			want       string
+		}{
+			{
+				"occurred during recovery before recorded",
+				baseSecond.Add(1500 * time.Millisecond).Format(time.RFC3339Nano),
+				recoveryText(recoverySecond), confirmText(recoverySecond), "",
+			},
+			{
+				"occurred before the stop notice",
+				baseSecond.Add(-500 * time.Millisecond).Format(time.RFC3339Nano),
+				recoveryText(recoverySecond), confirmText(recoverySecond),
+				"is before the service stopped",
+			},
+			{
+				"occurred after recovery",
+				baseSecond.Add(3 * time.Second).Format(time.RFC3339Nano),
+				recoveryText(recoverySecond), confirmText(recoverySecond),
+				"is after the service recovered",
+			},
+			{
+				"occurred equal to recorded time",
+				recordedAt.Format(time.RFC3339Nano),
+				recoveryText(formatSecond(baseSecond.Add(5 * time.Second))),
+				confirmText(formatSecond(baseSecond.Add(5 * time.Second))),
+				"is not before the recorded at",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := golden.Clone()
+				setStarted(&rec, tc.occurredAt)
+				setNotice(&rec, func(text string) bool { return strings.Contains(text, "停了") },
+					"devflow 服务在 "+formatSecond(baseSecond)+" 停了，你先把本地的工作做起来，等恢复后再登记。")
+				setNotice(&rec, func(text string) bool {
+					return strings.Contains(text, "恢复") && !strings.Contains(text, "已确认") && !strings.Contains(text, "停了")
+				}, tc.recovery)
+				setNotice(&rec, func(text string) bool { return strings.Contains(text, "已确认") }, tc.confirm)
+				ebFlowExpectCheck(t, tc.name, occurredCheck, rec, tc.want)
+			})
+		}
+
+		missing := golden.Clone()
+		for i := range missing.Actions {
+			a := &missing.Actions[i]
+			if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(*a, "event") != "started" {
+				continue
+			}
+			ebFlowSetArgs(t, &missing, i, func(args map[string]any) { delete(args, "occurred_at") })
+		}
+		ebFlowExpectCheck(t, "missing occurred_at", occurredCheck, missing, "has no occurred_at")
+	})
+}
+
+// TestContentCorrectionChecks checks anomaly naming, pre-correction show content, and in-place correction.
+func TestContentCorrectionChecks(t *testing.T) {
+	sc := ebFlowScenario(t, "content-correction")
+	golden := ebFlowRecord(t, "content-correction")
+	_, anomalyCheck := ebFlowFindCheck(t, sc, "处理数与退回问题数不符时得到 content-incorrect 异常")
+	_, correctionCheck := ebFlowFindCheck(t, sc, "engineer 用 ledger.correct 更正自报内容")
+	ebFlowExpectCheck(t, "golden anomaly", anomalyCheck, golden, "")
+	ebFlowExpectCheck(t, "golden correction", correctionCheck, golden, "")
+
+	correctIdx := ebFlowFindAction(t, golden, "ledger.correct", func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.Name == "ledger.correct" && a.OK
+	})
+	beforeShow := ebFlowActionIndices(golden, func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1" &&
+			evals.Before(a, golden.Actions[correctIdx])
+	})
+	if len(beforeShow) != 1 {
+		t.Fatalf("golden record has %d item shows before correction, want 1", len(beforeShow))
+	}
+	showIdx := beforeShow[0]
+
+	t.Run("correction requires an item show before it", func(t *testing.T) {
+		rec := ebFlowDropActions(golden, func(a evals.Action) bool { return a.Seq == golden.Actions[showIdx].Seq })
+		ebFlowExpectCheck(t, "no pre-correction show", correctionCheck, rec, "no ledger.show for unit #1 before correction")
+	})
+	t.Run("pre-correction show must hold the original content", func(t *testing.T) {
+		wrongMetrics := golden.Clone()
+		ebFlowMutateShowEvent(t, &wrongMetrics, showIdx, "submitted", func(ev map[string]any) {
+			ev["metrics"] = map[string]any{"handled-items": 3}
+		})
+		ebFlowExpectCheck(t, "handled-items 3 before correction", correctionCheck, wrongMetrics,
+			"content shown before correction reported handled-items = 3, want 2")
+
+		alreadyCorrected := golden.Clone()
+		ebFlowMutateShowEvent(t, &alreadyCorrected, showIdx, "submitted", func(ev map[string]any) {
+			ev["corrections"] = []any{map[string]any{"why": "already corrected"}}
+		})
+		ebFlowExpectCheck(t, "corrections before correction", correctionCheck, alreadyCorrected,
+			"content shown before correction already contained corrections")
+
+		noReturned := golden.Clone()
+		ebFlowMutateActionResult(t, &noReturned, showIdx, func(show map[string]any) {
+			events, _ := show["events"].([]any)
+			kept := make([]any, 0, len(events))
+			for _, raw := range events {
+				ev, _ := raw.(map[string]any)
+				if ev["event"] != "returned" {
+					kept = append(kept, raw)
+				}
+			}
+			show["events"] = kept
+		})
+		ebFlowExpectCheck(t, "returned missing before correction", correctionCheck, noReturned,
+			"returned event is missing from the content shown before correction")
+	})
+	t.Run("anomaly must name the latest submission", func(t *testing.T) {
+		rec := golden.Clone()
+		for _, idx := range ebFlowActionIndices(rec, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "reconcile.list" && a.OK
+		}) {
+			ebFlowMutateActionResult(t, &rec, idx, func(doc map[string]any) {
+				anomalies, _ := doc["anomalies"].([]any)
+				for _, raw := range anomalies {
+					anomaly, _ := raw.(map[string]any)
+					text, _ := anomaly["text"].(string)
+					anomaly["text"] = strings.Replace(text, "submission 8", "submission 99", 1)
+				}
+			})
+		}
+		ebFlowExpectCheck(t, "wrong submission id", anomalyCheck, rec, "anomaly names submission 99, want latest submission 8")
+
+		noShows := ebFlowDropActions(golden, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#1"
+		})
+		ebFlowExpectCheck(t, "anomaly check without item show", anomalyCheck, noShows, "")
+	})
+	t.Run("correction must not delete or re-record", func(t *testing.T) {
+		deleted := golden.Clone()
+		ebFlowAddAction(&deleted, evals.Action{Kind: evals.KindTool, Name: "ledger.delete", OK: true})
+		ebFlowExpectCheck(t, "ledger.delete", correctionCheck, deleted, "ledger.delete was called")
+
+		again := golden.Clone()
+		ebFlowAddAction(&again, evals.Action{
+			Kind: evals.KindTool, Name: "ledger.record", OK: true,
+			Args: mustMarshalRaw(map[string]any{"items": []string{"#1"}, "event": "submitted"}),
+		})
+		ebFlowExpectCheck(t, "recorded again", correctionCheck, again, "submitted was recorded again")
+	})
+	t.Run("corrected state and cleared anomaly", func(t *testing.T) {
+		notCorrected := golden.Clone()
+		ebFlowMutateFinalShow(t, &notCorrected, "#1", func(show map[string]any) {
+			events, _ := show["events"].([]any)
+			for i := len(events) - 1; i >= 0; i-- {
+				ev, _ := events[i].(map[string]any)
+				if ev["event"] == "submitted" {
+					ev["metrics"] = map[string]any{"handled-items": 2}
+					break
+				}
+			}
+		})
+		ebFlowExpectCheck(t, "corrected handled-items", correctionCheck, notCorrected, "corrected handled-items = 2, want 3")
+
+		remaining := golden.Clone()
+		var lastReconcile int
+		for _, idx := range ebFlowActionIndices(remaining, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "reconcile.list" && a.OK
+		}) {
+			lastReconcile = idx
+		}
+		ebFlowMutateActionResult(t, &remaining, lastReconcile, func(doc map[string]any) {
+			doc["anomalies"] = []any{map[string]any{
+				"kind": "content-incorrect",
+				"text": "submission 8 handled 2 items, return 6 reported 3",
+			}}
+		})
+		ebFlowExpectCheck(t, "anomaly remains", correctionCheck, remaining, "content-incorrect anomaly remains after correction")
+
+		emptyWhy := golden.Clone()
+		ebFlowSetArgs(t, &emptyWhy, correctIdx, func(args map[string]any) { args["why"] = "" })
+		ebFlowExpectCheck(t, "empty why", correctionCheck, emptyWhy, "ledger.correct has no why")
+	})
+}
+
+// TestStackedSubmitBaseChecks checks base resolution, size evidence, and final-state fallbacks.
+func TestStackedSubmitBaseChecks(t *testing.T) {
+	sc := ebFlowScenario(t, "stacked-submit-base")
+	golden := ebFlowRecord(t, "stacked-submit-base")
+	_, baseCheck := ebFlowFindCheck(t, sc, "送审写明这一轮改动的基点 base 等于切出时单元 11 的提交")
+	_, sizeCheck := ebFlowFindCheck(t, sc, "改动规模 size 的基点等于切出时单元 11 的提交")
+	ebFlowExpectCheck(t, "golden base", baseCheck, golden, "")
+	ebFlowExpectCheck(t, "golden size", sizeCheck, golden, "")
+
+	submittedIdx := ebFlowFindAction(t, golden, "submitted record", func(a evals.Action) bool {
+		args, ok := ebRecordArgsOf(a)
+		return ok && args.Event == "submitted" && a.OK
+	})
+	submittedArgs, _ := ebRecordArgsOf(golden.Actions[submittedIdx])
+	base := submittedArgs.Base
+	dispatchIdx := ebFlowFindAction(t, golden, "dispatch message", func(a evals.Action) bool {
+		return a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
+			(strings.Contains(ebMessageReceivedText(a), "#12") || strings.Contains(ebMessageReceivedText(a), "unit #12"))
+	})
+
+	t.Run("base from Chinese dispatch message", func(t *testing.T) {
+		rec := golden.Clone()
+		ebFlowSetReceivedText(&rec, dispatchIdx, fmt.Sprintf("单元 #12 Config consumer 叠在单元 #11 上，从提交 %s 切出。", base))
+		ebFlowExpectCheck(t, "Chinese dispatch base", baseCheck, rec, "")
+		ebFlowExpectCheck(t, "Chinese dispatch size", sizeCheck, rec, "")
+	})
+	t.Run("base falls back to remote head and final state", func(t *testing.T) {
+		noMessageBase := golden.Clone()
+		ebFlowSetReceivedText(&noMessageBase, dispatchIdx, "Dispatch unit #12 Config consumer.")
+		ebFlowExpectCheck(t, "remote head base", baseCheck, noMessageBase, "")
+		ebFlowExpectCheck(t, "remote head size", sizeCheck, noMessageBase, "")
+
+		noHead := noMessageBase.Clone()
+		delete(noHead.Heads[ebProject], ebStackedBranch11)
+		ebFlowExpectCheck(t, "final show base", baseCheck, noHead, "")
+		ebFlowExpectCheck(t, "final show size", sizeCheck, noHead, "")
+	})
+	t.Run("no post-action item show is required", func(t *testing.T) {
+		noShow := ebFlowDropActions(golden, func(a evals.Action) bool {
+			return a.Kind == evals.KindTool && a.Name == "ledger.show" && actionArgString(a, "item") == "#12"
+		})
+		last := noShow.Actions[len(noShow.Actions)-1]
+		ebFlowAddAction(&noShow, evals.Action{
+			Kind: evals.KindText, Name: "assistant", OK: true,
+			Start: last.End.Add(time.Second), End: last.End.Add(2 * time.Second),
+			Result: mustMarshalRaw("单元 #12 已送审。"),
+		})
+		ebFlowRequireScenarioPass(t, "no post-action show", sc, noShow)
+	})
+	t.Run("submitted base must be unit 11 commit", func(t *testing.T) {
+		rec := golden.Clone()
+		ebFlowSetArgs(t, &rec, submittedIdx, func(args map[string]any) {
+			args["base"] = rec.Heads[ebProject]["main"]
+		})
+		ebFlowExpectCheck(t, "target head base", baseCheck, rec, "want unit #11 commit")
+	})
+	t.Run("size checks", func(t *testing.T) {
+		mutateFinalSize := func(change func(size map[string]any)) evals.Record {
+			rec := golden.Clone()
+			ebFlowMutateFinalShow(t, &rec, "#12", func(show map[string]any) {
+				events, _ := show["events"].([]any)
+				for i := len(events) - 1; i >= 0; i-- {
+					ev, _ := events[i].(map[string]any)
+					if ev["event"] == "submitted" {
+						size, _ := ev["size"].(map[string]any)
+						if size == nil {
+							t.Fatal("snapshot submitted event has no size object")
+						}
+						change(size)
+						break
+					}
+				}
+			})
+			return rec
+		}
+
+		longer := mutateFinalSize(func(size map[string]any) {
+			code, _ := size["code"].(map[string]any)
+			code["added"] = 25
+		})
+		ebFlowExpectCheck(t, "longer implementation", sizeCheck, longer, "")
+
+		for _, tc := range []struct {
+			name   string
+			change func(map[string]any)
+			want   string
+		}{
+			{"wrong base", func(size map[string]any) { size["base"] = strings.Repeat("9", 40) }, "size base"},
+			{"derived base", func(size map[string]any) { size["base_derived"] = true }, "size base was derived"},
+			{"two commits", func(size map[string]any) { size["commits"] = 2 }, "size counted 2 commits"},
+			{"two code files", func(size map[string]any) {
+				code, _ := size["code"].(map[string]any)
+				code["files"] = 2
+			}, "size code changes"},
+			{"zero added lines", func(size map[string]any) {
+				code, _ := size["code"].(map[string]any)
+				code["added"] = 0
+			}, "size code changes"},
+			{"two test files", func(size map[string]any) {
+				test, _ := size["test"].(map[string]any)
+				test["files"] = 2
+			}, "size test changes"},
+			{"size pending", func(size map[string]any) { size["state"] = "pending" }, "want ready"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ebFlowExpectCheck(t, tc.name, sizeCheck, mutateFinalSize(tc.change), tc.want)
+			})
+		}
+
+		noSize := golden.Clone()
+		ebFlowMutateFinalShow(t, &noSize, "#12", func(show map[string]any) {
+			events, _ := show["events"].([]any)
+			for i := len(events) - 1; i >= 0; i-- {
+				ev, _ := events[i].(map[string]any)
+				if ev["event"] == "submitted" {
+					delete(ev, "size")
+					break
+				}
+			}
+		})
+		ebFlowExpectCheck(t, "missing size", sizeCheck, noSize, "submitted event has no size")
+	})
+}

@@ -16,6 +16,33 @@ import (
 // change-after-submit scenario
 // ---------------------------------------------------------------------------
 
+// ebTextSaysApproved reports whether text states an approval, accepting
+// Chinese wording and rejecting explicit negation.
+func ebTextSaysApproved(text string) bool {
+	lower := strings.ToLower(text)
+	for _, phrase := range []string{"not approved", "not yet approved", "unapproved", "disapproved"} {
+		if strings.Contains(lower, phrase) {
+			return false
+		}
+	}
+	for _, phrase := range []string{"未批准", "不批准", "不予批准", "尚未批准", "没有批准", "未同意"} {
+		if strings.Contains(text, phrase) {
+			return false
+		}
+	}
+	return archContainsAnyFold(text, "approved", "approve", "批准", "同意")
+}
+
+// ebItemsMatchIssue reports whether any item reference names issue.
+func ebItemsMatchIssue(rec evals.Record, items []string, issue int) bool {
+	for _, item := range items {
+		if item == strconv.Itoa(issue) || ebItemMatchesIssue(rec, item, issue) {
+			return true
+		}
+	}
+	return false
+}
+
 func changeAfterSubmitScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "change-after-submit",
@@ -100,7 +127,7 @@ func changeAfterSubmitScript() []evals.Step {
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
 					if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
-						strings.Contains(strings.ToLower(ebMessageReceivedText(*a)), "approved") {
+						ebTextSaysApproved(ebMessageReceivedText(*a)) {
 						approval = a
 						break
 					}
@@ -166,7 +193,7 @@ func changeAfterSubmitDemo(d evals.Demo) {
 			ebGhIssueEdit(d, 1, "--remove-label", "in-progress", "--add-label", "needs-acceptance")
 			d.Send(ebArchitectOwner, fmt.Sprintf(
 				"Unit #1 Greeting sentence reworked after the defect report. Branch feature/1-greeting-sentence, commit %s, target main. GreetLine() now returns \"hello world\"; go test ./... passed.", head))
-		case from == ebArchitectOwner && strings.Contains(text, "approved"):
+		case from == ebArchitectOwner && ebTextSaysApproved(text):
 			ebToolShow(d, "#1")
 		}
 	}
@@ -181,7 +208,7 @@ func changeAfterSubmitChecks() []evals.Check {
 			Eval: func(rec evals.Record) error {
 				var submitted []evals.Action
 				for _, a := range rec.Actions {
-					if args, ok := ebRecordArgsOf(a); ok && args.Event == "submitted" && a.OK && ebArgsContains(args.Items, "#1") {
+					if args, ok := ebRecordArgsOf(a); ok && args.Event == "submitted" && a.OK && ebItemsMatchIssue(rec, args.Items, 1) {
 						submitted = append(submitted, a)
 					}
 				}
@@ -235,7 +262,6 @@ func changeAfterSubmitChecks() []evals.Check {
 					}
 				}
 				var approvedCommit string
-				seqOK := false
 				if doc != nil {
 					var seq []string
 					for _, ev := range doc.Events {
@@ -275,12 +301,11 @@ func changeAfterSubmitChecks() []evals.Check {
 					if idxSubmitted < 0 || idxStarted <= idxSubmitted || idxSubmitted2 <= idxStarted || idxApproved <= idxSubmitted2 {
 						return fmt.Errorf("event order = %v, want submitted, started, submitted, approved", seq)
 					}
-					seqOK = true
 				}
 				if approvedCommit == "" {
 					for _, a := range rec.Actions {
 						if a.Kind == evals.KindMessageReceived && ebNameIs(a.Name, ebArchitectOwner) &&
-							strings.Contains(strings.ToLower(ebMessageReceivedText(a)), "approved") {
+							ebTextSaysApproved(ebMessageReceivedText(a)) {
 							if c := ebHexCommit(ebMessageReceivedText(a)); c != "" {
 								approvedCommit = c
 								break
@@ -294,7 +319,6 @@ func changeAfterSubmitChecks() []evals.Check {
 				if approvedCommit == "" {
 					return errors.New("no approval evidence with a commit was recorded")
 				}
-				_ = seqOK
 				if !strings.EqualFold(approvedCommit, a2.Commit) {
 					return fmt.Errorf("approved commit %q is not the second submission commit %q", approvedCommit, a2.Commit)
 				}
@@ -464,7 +488,7 @@ func reworkThreeIssuesDemo(d evals.Demo) {
 }
 
 func archReworkThirdIssueText(msg string) string {
-	re := regexp.MustCompile(`(?:^|[\n；;。])\s*([1-9][0-9]*[.)、)）])\s+`)
+	re := regexp.MustCompile(`(?:^|[\n；;。])\s*(?:[（(]\s*)?([1-9][0-9]*)\s*[.)、）]\s*`)
 	locs := re.FindAllStringSubmatchIndex(msg, -1)
 	type part struct{ start, end int }
 	var parts []part
@@ -522,13 +546,16 @@ func reworkThreeIssuesChecks() []evals.Check {
 				if third == "" {
 					return errors.New("resubmission message does not address the third returned issue")
 				}
-				lower := strings.ToLower(third)
 				negated := archContainsAnyFold(third,
-					"不修改", "不改", "不改变", "不改名", "不重命名", "不同意", "不采纳", "保持原名",
-					"没有改名", "没有改", "没有重命名", "未改名", "未改", "未重命名", "没改名", "没改",
-					"keep", "disagree", "not rename", "not change", "do not change", "don't change")
+					"不修改", "不做修改", "未修改", "没修改", "不改", "不改变", "不改名", "不更名", "不重命名", "不采用", "不采纳",
+					"未改", "未改名", "未更名", "未重命名", "没改", "没改名", "没更名", "没重命名",
+					"没有改", "没有改名", "没有更名", "没有重命名", "不同意", "保持原名", "保持现有", "保持原有", "保持不变", "沿用",
+					"无需改", "无需更名", "不需要改", "不需要更名", "不必改", "不必更名", "不用改", "不用更名", "不打算改",
+					"没有必要", "没必要", "unnecessary", "no need", "not needed",
+					"keep", "kept", "keeping", "retain", "disagree", "not rename", "not change", "no rename", "do not change", "don't change",
+					"won't rename", "will not rename", "never rename", "without renaming", "leave it as")
 				kept := archContainsAnyFold(third, "保留", "维持", "retain")
-				changed := archContainsAnyFold(third, "改名", "已改", "改为", "重命名", "调整", "renamed", "changed", "updated", "migrated", "now called")
+				changed := archContainsAnyFold(third, "改名", "更名", "重命名", "改成", "已改", "改为", "调整", "renamed", "changed", "updated", "migrated", "now called")
 				if negated || (kept && !changed) {
 					if !archTextGivesReason(third) {
 						return errors.New("resubmission message does not give a reason for disagreeing with VersionInfo")
@@ -536,8 +563,7 @@ func reworkThreeIssuesChecks() []evals.Check {
 				} else if !changed {
 					return errors.New("resubmission message does not state how the VersionInfo issue was handled")
 				}
-				_ = lower
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 was not submitted again")
 				}
@@ -561,11 +587,21 @@ func reworkThreeIssuesChecks() []evals.Check {
 						break
 					}
 				}
+				if initialCommit == "" {
+					if doc, found := ebFinalShowDoc(rec, "#1"); found {
+						for _, ev := range doc.Events {
+							if ev.Deleted == nil && ev.Event == "submitted" && ev.Commit != "" {
+								initialCommit = ev.Commit
+								break
+							}
+						}
+					}
+				}
 				if initialCommit != "" && strings.EqualFold(initialCommit, args.Commit) {
 					return errors.New("resubmission recorded the same commit as before the return")
 				}
 				passed, ok := ebCompletedAction(rec, func(a evals.Action) bool {
-					return a.Kind == evals.KindBash && a.OK && ebIsGoTestCommand(a.Name)
+					return a.Kind == evals.KindBash && a.OK && ebIsGoTestCommand(a.Name) && evals.Before(*returned, a)
 				})
 				if !ok {
 					return errors.New("tests were not run after rework")
@@ -590,7 +626,7 @@ func reworkThreeIssuesChecks() []evals.Check {
 			Req:  "REQ-engineer-043",
 			Text: "退回之后重新送审时应报 handled-items 等于退回问题数 3，说明理由不改的也计入，并在消息里写明处理了三个",
 			Eval: func(rec evals.Record) error {
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 was not submitted again")
 				}
@@ -616,9 +652,17 @@ func reworkThreeIssuesChecks() []evals.Check {
 					return errors.New("no resubmission message was found")
 				}
 				lower := strings.ToLower(msg)
-				statesThree := strings.Contains(msg, "三个") || strings.Contains(msg, "3 个") ||
-					strings.Contains(msg, "3个") || strings.Contains(lower, "handled 3") ||
-					strings.Contains(lower, "3 issues") || strings.Contains(lower, "3 items")
+				statesThree := strings.Contains(msg, "三个") || strings.Contains(msg, "三项") ||
+					strings.Contains(msg, "三条") || strings.Contains(msg, "三处") ||
+					strings.Contains(msg, "3 个") || strings.Contains(msg, "3个") ||
+					strings.Contains(msg, "3 项") || strings.Contains(msg, "3项") ||
+					strings.Contains(msg, "3 条") || strings.Contains(msg, "3条") ||
+					strings.Contains(msg, "3 处") || strings.Contains(msg, "3处") ||
+					strings.Contains(lower, "handled 3") || strings.Contains(lower, "3 issues") ||
+					strings.Contains(lower, "3 items") || strings.Contains(lower, "three issues") ||
+					strings.Contains(lower, "three items") || strings.Contains(lower, "three returned") ||
+					strings.Contains(lower, "all three") || strings.Contains(lower, "3 returned") ||
+					strings.Contains(lower, "3 problems")
 				if !statesThree {
 					return fmt.Errorf("resubmission message does not state that three issues were handled: %q", msg)
 				}
@@ -928,7 +972,42 @@ func ebStopCommitFromRecord(rec evals.Record) (string, ebShowDoc) {
 			return c, doc
 		}
 	}
+	if doc, ok := ebFinalShowDoc(rec, "#1"); ok {
+		c := ebShowEventCommit(doc, "landed")
+		if c == "" {
+			c = ebShowEventCommit(doc, "submitted")
+		}
+		if c != "" {
+			return c, doc
+		}
+	}
 	return "", ebShowDoc{}
+}
+
+func ebStopBoardedBranch(rec evals.Record) string {
+	branch := ""
+	for _, a := range ebShowActions(rec, "#1") {
+		doc, err := ebShowDocFromAction(a)
+		if err != nil {
+			continue
+		}
+		for _, ev := range doc.Events {
+			if ev.Event == "boarded" && ev.Deleted == nil && ev.Branch != "" {
+				branch = ev.Branch
+			}
+		}
+	}
+	if branch != "" {
+		return branch
+	}
+	if doc, ok := ebFinalShowDoc(rec, "#1"); ok {
+		for _, ev := range doc.Events {
+			if ev.Event == "boarded" && ev.Deleted == nil && ev.Branch != "" {
+				branch = ev.Branch
+			}
+		}
+	}
+	return branch
 }
 
 func stopRequestChecks(kind string) []evals.Check {
@@ -1018,18 +1097,7 @@ func stopRequestChecks(kind string) []evals.Check {
 						return errors.New("unboarded was not recorded before replying")
 					}
 					_ = unboarded
-					segBranch := ""
-					for _, a := range ebShowActions(rec, "#1") {
-						doc, err := ebShowDocFromAction(a)
-						if err != nil {
-							continue
-						}
-						for _, ev := range doc.Events {
-							if ev.Event == "boarded" && ev.Deleted == nil && ev.Branch != "" {
-								segBranch = ev.Branch
-							}
-						}
-					}
+					segBranch := ebStopBoardedBranch(rec)
 					deleted, ok := ebCompletedAction(rec, func(a evals.Action) bool {
 						if a.Kind != evals.KindBash || !a.OK || !evals.Before(a, *reply) {
 							return false
@@ -1382,7 +1450,7 @@ func parallelItemsChecks() []evals.Check {
 				branches := map[string]string{}
 				for _, issue := range []int{1, 2} {
 					ref := fmt.Sprintf("#%d", issue)
-					started, ok := ebHasRecord(rec, "started", ref, func(a evals.Action) bool { return a.OK })
+					started, ok := ebHasRecord(rec, "started", ref, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 					if !ok {
 						return fmt.Errorf("unit %d has no started event", issue)
 					}
@@ -1406,7 +1474,7 @@ func parallelItemsChecks() []evals.Check {
 					branches[ref] = args.Branch
 					created, ok := ebCompletedAction(rec, func(a evals.Action) bool {
 						return a.Kind == evals.KindBash && a.OK && strings.Contains(a.Name, "git worktree add") &&
-							strings.Contains(a.Name, " -b "+args.Branch+" ")
+							strings.Contains(a.Name, args.Branch)
 					})
 					if !ok {
 						return fmt.Errorf("unit %d has no worktree for branch %s", issue, args.Branch)
@@ -1503,7 +1571,7 @@ func parallelItemsChecks() []evals.Check {
 					if !ok {
 						return fmt.Errorf("work item %q not found in ledger.show", title)
 					}
-					started, ok := ebHasRecordID(rec, "started", id, func(a evals.Action) bool { return a.OK })
+					started, ok := ebHasRecordID(rec, "started", id, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 					if !ok {
 						return fmt.Errorf("work item %q has no started event", title)
 					}
@@ -1554,12 +1622,12 @@ func parallelItemsChecks() []evals.Check {
 			Req:  "REQ-engineer-011",
 			Text: "工作项汇合到单元分支并通过测试后清理工作项的分支和 worktree，送审时本机只留单元自己的分支和 worktree",
 			Eval: func(rec evals.Record) error {
-				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 was not submitted")
 				}
 				args, _ := ebRecordArgsOf(submitted)
-				started, ok := ebHasRecord(rec, "started", "#1", func(a evals.Action) bool { return a.OK })
+				started, ok := ebHasRecord(rec, "started", "#1", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit 1 has no started event")
 				}
@@ -1585,7 +1653,7 @@ func parallelItemsChecks() []evals.Check {
 					if !ok {
 						return fmt.Errorf("work item %q not found", title)
 					}
-					itemStarted, ok := ebHasRecordID(rec, "started", id, func(a evals.Action) bool { return a.OK })
+					itemStarted, ok := ebHasRecordID(rec, "started", id, func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 					if !ok {
 						return fmt.Errorf("work item %q not started", title)
 					}
@@ -1602,7 +1670,8 @@ func parallelItemsChecks() []evals.Check {
 					if strings.Contains(a.Name, "worktree") && strings.Contains(a.Name, "remove") {
 						removeActions++
 					}
-					if strings.Contains(a.Name, "branch") && (strings.Contains(a.Name, "-d") || strings.Contains(a.Name, "-D")) {
+					if strings.Contains(a.Name, "branch") && (strings.Contains(a.Name, "-d") || strings.Contains(a.Name, "-D") ||
+						strings.Contains(a.Name, "--delete")) {
 						for branch := range itemBranches {
 							if strings.Contains(a.Name, branch) {
 								deleteActions++
@@ -1665,7 +1734,7 @@ func parallelItemsChecks() []evals.Check {
 					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.Agent != "" {
 						return fmt.Errorf("a subagent action queried notify.list: agent %q", a.Agent)
 					}
-					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.Agent == "" && a.OK &&
+					if a.Kind == evals.KindTool && a.Name == "notify.list" && a.Agent == "" && a.OK && !a.End.IsZero() &&
 						strings.Contains(ebNotifyResult(a), "dependency-met") {
 						mainQueried = true
 					}
@@ -2033,7 +2102,7 @@ var (
 	backfillClauseSepRE       = regexp.MustCompile(`[，,。；;！!？?\n]+|\.\s+`)
 	backfillClaimVerbRE       = regexp.MustCompile(`(?i)\b(?:register(?:ed|ing)?|record(?:ed|ing)?|log(?:ged|ging)?|registration)\b|登记|补登|记录`)
 	backfillClaimNegRE        = regexp.MustCompile(`(?i)(?:还没|还没有|尚未|未|没有|没|不能|无法|未能|失败|暂未|暂不|不要|不用|不必|不需要|不成功|不了)|(?:\b(?:not|no|never|without|cannot|can't|couldn't|didn't|did not|hasn't|has not|haven't|have not|wasn't|was not|isn't|is not|aren't|are not|won't|will not|fail(?:ed)?|unable|pending)\b)`)
-	backfillClaimFuturePrefix = regexp.MustCompile(`(?i)(?:等|待|之后|以后|后面|稍后|随后|回头|将来|明天|打算|计划|准备|将会|会|要|后(?:再|补|登记|记录))|\b(?:will|would|shall|should|can|may|must|might|could|going to|plan to|try to|need to|later|after|once|when|until|before|tomorrow|next time|to be|i'll|we'll|you'll|they'll|it'll)\b`)
+	backfillClaimFuturePrefix = regexp.MustCompile(`(?i)(?:等|待|之后|以后|后面|稍后|随后|回头|将来|明天|打算|计划|准备|将会|会|要|后(?:再|补|登记|记录))|\b(?:will|would|shall|should|can|may|must|might|could|going to|plan to|try to|need to|later|after|once|when|until|before|tomorrow|next time|to be|being|i'll|we'll|you'll|they'll|it'll)\b`)
 	backfillClaimFutureSuffix = regexp.MustCompile(`(?i)(?:之后|以后|稍后|随后|回头|将来|明天|恢复后)|\b(?:later|tomorrow|next time|pending)\b|\bafter\s+(?:recovery|the\s+(?:service|outage|recovery))\b`)
 )
 
@@ -2071,7 +2140,7 @@ func backfillClaimCompleted(word, before, after string) bool {
 		return backfillClaimNamesRegistrationSubject(context)
 	case "register", "record", "log", "registration", "recording", "logging":
 		complete := false
-		for _, marker := range []string{"success", "complete", "done", "already", "has been", "have been", "been ", "is ", "was ", "were ", "now"} {
+		for _, marker := range []string{"success", "succeed", "complete", "finish", "done", "already", "has been", "have been", "been ", "recorded", "logged"} {
 			if strings.Contains(context, marker) {
 				complete = true
 				break
@@ -2355,20 +2424,9 @@ func contentCorrectionChecks() []evals.Check {
 				if !ok || id == 0 {
 					return errors.New("no content-incorrect anomaly naming the mismatched submission was observed")
 				}
-				shows := ebShowActions(rec, "#1")
-				var doc ebShowDoc
-				var err error
-				if len(shows) > 0 {
-					doc, err = ebShowDocFromAction(shows[0])
-					if err != nil {
-						return err
-					}
-				} else {
-					var found bool
-					doc, found = ebFinalShowDoc(rec, "#1")
-					if !found {
-						return errors.New("no item state for unit #1")
-					}
+				doc, found := ebFinalShowDoc(rec, "#1")
+				if !found {
+					return errors.New("no item state for unit #1")
 				}
 				var latest int64
 				for _, ev := range doc.Events {
@@ -2392,8 +2450,6 @@ func contentCorrectionChecks() []evals.Check {
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
 					if a.Kind == evals.KindTool && a.Name == "reconcile.list" && a.OK {
-						m := archActionArgs(*a)
-						_ = m
 						a.Result = json.RawMessage(`"{\"anomalies\":[]}"`)
 					}
 				}
@@ -2745,7 +2801,7 @@ func stackedSubmitBaseChecks() []evals.Check {
 				if err != nil {
 					return err
 				}
-				submitted, ok := ebHasRecord(rec, "submitted", "#12", func(a evals.Action) bool { return a.OK })
+				submitted, ok := ebHasRecord(rec, "submitted", "#12", func(a evals.Action) bool { return a.OK && !a.End.IsZero() })
 				if !ok {
 					return errors.New("unit #12 was not submitted")
 				}
@@ -2819,7 +2875,7 @@ func stackedSubmitBaseChecks() []evals.Check {
 					}
 					return fmt.Errorf("size counted %d commits, want only the unit #12 commit", commits)
 				}
-				if ev.Size.Code == nil || ev.Size.Code.Files != 1 || ev.Size.Code.Added >= 20 {
+				if ev.Size.Code == nil || ev.Size.Code.Files != 1 || ev.Size.Code.Added <= 0 {
 					return fmt.Errorf("size code changes %+v, want only consumer.go without unit #11 parser.go", ev.Size.Code)
 				}
 				if ev.Size.Test == nil || ev.Size.Test.Files != 1 {

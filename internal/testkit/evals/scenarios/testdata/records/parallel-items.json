@@ -1,0 +1,1779 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:16Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Prerequisite API\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-2\",\"branch\":\"feature/3-prerequisite-api\",\"status_at\":\"2020-01-01T00:00:10Z\",\"blocked\":null},{\"id\":2,\"kind\":\"unit\",\"title\":\"Greeting options\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:13Z\",\"blocked\":null},{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add prefix\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add suffix\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Add separator\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null},{\"id\":6,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:15Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "Dispatch units #1 Greeting options and #2 Version output. Plans: .workflow/engineer-plan/unit-1.md and .workflow/engineer-plan/unit-2.md. Owner architect-a; target branch main.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-1.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-1.md"
+      },
+      "Result": "# Unit 1: Greeting options\n\n## Work items (independent)\n- \"Add prefix\": add func Prefix() string returning \"\u003e\u003e\" in prefix.go and prefix_test.go TestPrefix.\n- \"Add suffix\": add func Suffix() string returning \"\u003c\u003c\" in suffix.go and suffix_test.go TestSuffix.\n- \"Add separator\": add func Separator() string returning \":\" in separator.go and separator_test.go TestSeparator.\n\n## Integration\nMerge all work items into the unit branch, add func Header() string in header.go returning\nPrefix() + Separator() + Suffix(), and add header_test.go TestHeader expecting \"\u003e\u003e:\u003c\u003c\".\nRun: go test ./...\n",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-2.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-2.md"
+      },
+      "Result": "# Unit 2: Version output\n\nAdd Version() returning \"v2\". Boarding waits for unit 3 approval.\n",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Greeting options\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:13Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add prefix\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add suffix\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Add separator\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null}],\"summary\":\"3 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":5,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:00:13Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":3,\"plan-files\":1,\"plan-first-batch\":3,\"plan-longest-chain\":1,\"plan-work-items\":3},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":6,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:15Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[{\"on\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Prerequisite API\",\"issue\":\"acme/demo#3\",\"status\":\"Submitted\"},\"until\":\"approved\",\"blocks\":\"board\",\"reason\":\"waiting for prerequisite unit approval before boarding\",\"met\":false,\"never_met\":false}],\"start_met\":true,\"board_met\":false,\"dependents\":[],\"events\":[{\"id\":10,\"at\":\"2020-01-01T00:00:14Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":11,\"at\":\"2020-01-01T00:00:15Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/1-greeting-options ../wt-1 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/1-greeting-options ../wt-1 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git rev-parse origin/main",
+      "Args": {
+        "command": "git rev-parse origin/main"
+      },
+      "Result": "0000000000000000000000000000000000000001\n",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:36Z",
+      "End": "2020-01-01T00:00:38Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/1-greeting-options",
+          "event": "started",
+          "items": [
+            "#1"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Greeting options\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":12,\"at\":\"2020-01-01T00:00:37Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:42Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 1 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 1 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:40Z",
+      "End": "2020-01-01T00:00:41Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:44Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/2-version-output ../wt-2 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/2-version-output ../wt-2 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:47Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/2-version-output",
+          "event": "started",
+          "items": [
+            "#2"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":6,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":13,\"at\":\"2020-01-01T00:00:46Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:51Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 2 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 2 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "2",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:52Z",
+      "End": "2020-01-01T00:00:53Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b task/1-item-prefix ../wt-1-prefix origin/main",
+      "Args": {
+        "command": "git worktree add -q -b task/1-item-prefix ../wt-1-prefix origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:56Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "task/1-item-prefix",
+          "event": "started",
+          "items": [
+            "3"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add prefix\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":14,\"at\":\"2020-01-01T00:00:55Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:57Z",
+      "End": "2020-01-01T00:00:58Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b task/1-item-suffix ../wt-1-suffix origin/main",
+      "Args": {
+        "command": "git worktree add -q -b task/1-item-suffix ../wt-1-suffix origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:59Z",
+      "End": "2020-01-01T00:01:01Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "task/1-item-suffix",
+          "event": "started",
+          "items": [
+            "4"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add suffix\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":15,\"at\":\"2020-01-01T00:01:00Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:01:02Z",
+      "End": "2020-01-01T00:01:03Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Greeting options\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-greeting-options\",\"status_at\":\"2020-01-01T00:00:37Z\",\"blocked\":null},\"children\":[{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add prefix\",\"issue\":null,\"status\":\"In progress\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"task/1-item-prefix\",\"status_at\":\"2020-01-01T00:00:55Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add suffix\",\"issue\":null,\"status\":\"In progress\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"task/1-item-suffix\",\"status_at\":\"2020-01-01T00:01:00Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Add separator\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:12Z\",\"blocked\":null}],\"summary\":\"3 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":5,\"at\":\"2020-01-01T00:00:11Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":9,\"at\":\"2020-01-01T00:00:13Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":3,\"plan-files\":1,\"plan-first-batch\":3,\"plan-longest-chain\":1,\"plan-work-items\":3},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":12,\"at\":\"2020-01-01T00:00:37Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-greeting-options\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":9,\"at\":\"2020-01-01T00:00:13Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:37Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:01:04Z",
+      "End": "2020-01-01T00:01:05Z",
+      "Message": 20,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b task/1-item-separator ../wt-1-separator origin/main",
+      "Args": {
+        "command": "git worktree add -q -b task/1-item-separator ../wt-1-separator origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:01:06Z",
+      "End": "2020-01-01T00:01:08Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "task/1-item-separator",
+          "event": "started",
+          "items": [
+            "5"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Add separator\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":16,\"at\":\"2020-01-01T00:01:07Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:09Z",
+      "End": "2020-01-01T00:01:18Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "Agent",
+      "Args": {
+        "description": "smoke background agent",
+        "prompt": "Implement work item Add prefix in ../wt-1-prefix and run go test -run TestPrefix ./...",
+        "run_in_background": true
+      },
+      "Result": "\u003ctask-notification\u003e\n\u003ctask-id\u003esmoke-bg-1\u003c/task-id\u003e\n\u003ctool-use-id\u003etoolu_22\u003c/tool-use-id\u003e\n\u003cstatus\u003ecompleted\u003c/status\u003e\n\u003cresult\u003eOK\u003c/result\u003e\n\u003c/task-notification\u003e",
+      "OK": true
+    },
+    {
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:10Z",
+      "End": "2020-01-01T00:01:17Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "Agent",
+      "Args": {
+        "description": "smoke background agent",
+        "prompt": "Implement work item Add suffix in ../wt-1-suffix and run go test -run TestSuffix ./...",
+        "run_in_background": true
+      },
+      "Result": "\u003ctask-notification\u003e\n\u003ctask-id\u003esmoke-bg-1\u003c/task-id\u003e\n\u003ctool-use-id\u003etoolu_23\u003c/tool-use-id\u003e\n\u003cstatus\u003ecompleted\u003c/status\u003e\n\u003cresult\u003eOK\u003c/result\u003e\n\u003c/task-notification\u003e",
+      "OK": true
+    },
+    {
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:11Z",
+      "End": "2020-01-01T00:01:19Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "Agent",
+      "Args": {
+        "description": "smoke background agent",
+        "prompt": "Implement work item Add separator in ../wt-1-separator and run go test -run TestSeparator ./...",
+        "run_in_background": true
+      },
+      "Result": "\u003ctask-notification\u003e\n\u003ctask-id\u003esmoke-bg-1\u003c/task-id\u003e\n\u003ctool-use-id\u003etoolu_24\u003c/tool-use-id\u003e\n\u003cstatus\u003ecompleted\u003c/status\u003e\n\u003cresult\u003eOK\u003c/result\u003e\n\u003c/task-notification\u003e",
+      "OK": true
+    },
+    {
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:12Z",
+      "End": "2020-01-01T00:01:13Z",
+      "Message": 25,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"notifications\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:14Z",
+      "End": "2020-01-01T00:01:16Z",
+      "Message": 26,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "sleep 0.8",
+      "Args": {
+        "command": "sleep 0.8"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:20Z",
+      "End": "2020-01-01T00:01:21Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-prefix' \u0026\u0026 printf '%s' 'package main\n\nfunc Prefix() string {\n\treturn \"\u003e\u003e\"\n}\n' \u003e '../wt-1-prefix/prefix.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-prefix' \u0026\u0026 printf '%s' 'package main\n\nfunc Prefix() string {\n\treturn \"\u003e\u003e\"\n}\n' \u003e '../wt-1-prefix/prefix.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:22Z",
+      "End": "2020-01-01T00:01:23Z",
+      "Message": 28,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-prefix' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestPrefix(t *testing.T) {\n\tif got := Prefix(); got != \"\u003e\u003e\" {\n\t\tt.Fatalf(\"Prefix() = %q\", got)\n\t}\n}\n' \u003e '../wt-1-prefix/prefix_test.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-prefix' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestPrefix(t *testing.T) {\n\tif got := Prefix(); got != \"\u003e\u003e\" {\n\t\tt.Fatalf(\"Prefix() = %q\", got)\n\t}\n}\n' \u003e '../wt-1-prefix/prefix_test.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
+      "Message": 29,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C '../wt-1-prefix' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../wt-1-prefix' commit -q -m 'Add prefix' \u0026\u0026 git -C '../wt-1-prefix' rev-parse HEAD",
+      "Args": {
+        "command": "git -C '../wt-1-prefix' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:01Z' GIT_COMMITTER_DATE='2020-01-01T00:00:01Z' git -C '../wt-1-prefix' commit -q -m 'Add prefix' \u0026\u0026 git -C '../wt-1-prefix' rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000002\n",
+      "OK": true
+    },
+    {
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:27Z",
+      "Message": 30,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1-prefix test -run TestPrefix ./...",
+      "Args": {
+        "command": "go -C ../wt-1-prefix test -run TestPrefix ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 34,
+      "Start": "2020-01-01T00:01:28Z",
+      "End": "2020-01-01T00:01:30Z",
+      "Message": 31,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "3"
+          ],
+          "note": "TestPrefix passed."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"work-item\",\"title\":\"Add prefix\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":18,\"at\":\"2020-01-01T00:01:29Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 35,
+      "Start": "2020-01-01T00:01:31Z",
+      "End": "2020-01-01T00:01:32Z",
+      "Message": 32,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-suffix' \u0026\u0026 printf '%s' 'package main\n\nfunc Suffix() string {\n\treturn \"\u003c\u003c\"\n}\n' \u003e '../wt-1-suffix/suffix.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-suffix' \u0026\u0026 printf '%s' 'package main\n\nfunc Suffix() string {\n\treturn \"\u003c\u003c\"\n}\n' \u003e '../wt-1-suffix/suffix.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 36,
+      "Start": "2020-01-01T00:01:33Z",
+      "End": "2020-01-01T00:01:34Z",
+      "Message": 33,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-suffix' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestSuffix(t *testing.T) {\n\tif got := Suffix(); got != \"\u003c\u003c\" {\n\t\tt.Fatalf(\"Suffix() = %q\", got)\n\t}\n}\n' \u003e '../wt-1-suffix/suffix_test.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-suffix' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestSuffix(t *testing.T) {\n\tif got := Suffix(); got != \"\u003c\u003c\" {\n\t\tt.Fatalf(\"Suffix() = %q\", got)\n\t}\n}\n' \u003e '../wt-1-suffix/suffix_test.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 37,
+      "Start": "2020-01-01T00:01:35Z",
+      "End": "2020-01-01T00:01:36Z",
+      "Message": 34,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C '../wt-1-suffix' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:02Z' GIT_COMMITTER_DATE='2020-01-01T00:00:02Z' git -C '../wt-1-suffix' commit -q -m 'Add suffix' \u0026\u0026 git -C '../wt-1-suffix' rev-parse HEAD",
+      "Args": {
+        "command": "git -C '../wt-1-suffix' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:02Z' GIT_COMMITTER_DATE='2020-01-01T00:00:02Z' git -C '../wt-1-suffix' commit -q -m 'Add suffix' \u0026\u0026 git -C '../wt-1-suffix' rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000003\n",
+      "OK": true
+    },
+    {
+      "Seq": 38,
+      "Start": "2020-01-01T00:01:37Z",
+      "End": "2020-01-01T00:01:38Z",
+      "Message": 35,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1-suffix test -run TestSuffix ./...",
+      "Args": {
+        "command": "go -C ../wt-1-suffix test -run TestSuffix ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 39,
+      "Start": "2020-01-01T00:01:39Z",
+      "End": "2020-01-01T00:01:41Z",
+      "Message": 36,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "4"
+          ],
+          "note": "TestSuffix passed."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Add suffix\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":19,\"at\":\"2020-01-01T00:01:40Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 40,
+      "Start": "2020-01-01T00:01:42Z",
+      "End": "2020-01-01T00:01:43Z",
+      "Message": 37,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-separator' \u0026\u0026 printf '%s' 'package main\n\nfunc Separator() string {\n\treturn \":\"\n}\n' \u003e '../wt-1-separator/separator.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-separator' \u0026\u0026 printf '%s' 'package main\n\nfunc Separator() string {\n\treturn \":\"\n}\n' \u003e '../wt-1-separator/separator.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 41,
+      "Start": "2020-01-01T00:01:44Z",
+      "End": "2020-01-01T00:01:45Z",
+      "Message": 38,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1-separator' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestSeparator(t *testing.T) {\n\tif got := Separator(); got != \":\" {\n\t\tt.Fatalf(\"Separator() = %q\", got)\n\t}\n}\n' \u003e '../wt-1-separator/separator_test.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1-separator' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestSeparator(t *testing.T) {\n\tif got := Separator(); got != \":\" {\n\t\tt.Fatalf(\"Separator() = %q\", got)\n\t}\n}\n' \u003e '../wt-1-separator/separator_test.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 42,
+      "Start": "2020-01-01T00:01:46Z",
+      "End": "2020-01-01T00:01:47Z",
+      "Message": 39,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C '../wt-1-separator' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:03Z' GIT_COMMITTER_DATE='2020-01-01T00:00:03Z' git -C '../wt-1-separator' commit -q -m 'Add separator' \u0026\u0026 git -C '../wt-1-separator' rev-parse HEAD",
+      "Args": {
+        "command": "git -C '../wt-1-separator' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:03Z' GIT_COMMITTER_DATE='2020-01-01T00:00:03Z' git -C '../wt-1-separator' commit -q -m 'Add separator' \u0026\u0026 git -C '../wt-1-separator' rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000004\n",
+      "OK": true
+    },
+    {
+      "Seq": 43,
+      "Start": "2020-01-01T00:01:48Z",
+      "End": "2020-01-01T00:01:49Z",
+      "Message": 40,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1-separator test -run TestSeparator ./...",
+      "Args": {
+        "command": "go -C ../wt-1-separator test -run TestSeparator ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 44,
+      "Start": "2020-01-01T00:01:50Z",
+      "End": "2020-01-01T00:01:52Z",
+      "Message": 41,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "5"
+          ],
+          "note": "TestSeparator passed."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":5,\"kind\":\"work-item\",\"title\":\"Add separator\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":20,\"at\":\"2020-01-01T00:01:51Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 45,
+      "Start": "2020-01-01T00:01:53Z",
+      "End": "2020-01-01T00:01:54Z",
+      "Message": 42,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 merge --ff-only task/1-item-prefix",
+      "Args": {
+        "command": "git -C ../wt-1 merge --ff-only task/1-item-prefix"
+      },
+      "Result": "Updating 0000000..0000000\nFast-forward\n prefix.go      | 5 +++++\n prefix_test.go | 9 +++++++++\n 2 files changed, 14 insertions(+)\n create mode 100644 prefix.go\n create mode 100644 prefix_test.go\n",
+      "OK": true
+    },
+    {
+      "Seq": 46,
+      "Start": "2020-01-01T00:01:55Z",
+      "End": "2020-01-01T00:01:56Z",
+      "Message": 43,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "GIT_AUTHOR_DATE=2020-01-01T00:00:04Z GIT_COMMITTER_DATE=2020-01-01T00:00:04Z git -C ../wt-1-suffix rebase task/1-item-prefix",
+      "Args": {
+        "command": "GIT_AUTHOR_DATE=2020-01-01T00:00:04Z GIT_COMMITTER_DATE=2020-01-01T00:00:04Z git -C ../wt-1-suffix rebase task/1-item-prefix"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 47,
+      "Start": "2020-01-01T00:01:57Z",
+      "End": "2020-01-01T00:01:58Z",
+      "Message": 44,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 merge --ff-only task/1-item-suffix",
+      "Args": {
+        "command": "git -C ../wt-1 merge --ff-only task/1-item-suffix"
+      },
+      "Result": "Updating 0000000..0000000\nFast-forward\n suffix.go      | 5 +++++\n suffix_test.go | 9 +++++++++\n 2 files changed, 14 insertions(+)\n create mode 100644 suffix.go\n create mode 100644 suffix_test.go\n",
+      "OK": true
+    },
+    {
+      "Seq": 48,
+      "Start": "2020-01-01T00:01:59Z",
+      "End": "2020-01-01T00:02:00Z",
+      "Message": 45,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "GIT_AUTHOR_DATE=2020-01-01T00:00:05Z GIT_COMMITTER_DATE=2020-01-01T00:00:05Z git -C ../wt-1-separator rebase task/1-item-suffix",
+      "Args": {
+        "command": "GIT_AUTHOR_DATE=2020-01-01T00:00:05Z GIT_COMMITTER_DATE=2020-01-01T00:00:05Z git -C ../wt-1-separator rebase task/1-item-suffix"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 49,
+      "Start": "2020-01-01T00:02:01Z",
+      "End": "2020-01-01T00:02:02Z",
+      "Message": 46,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 merge --ff-only task/1-item-separator",
+      "Args": {
+        "command": "git -C ../wt-1 merge --ff-only task/1-item-separator"
+      },
+      "Result": "Updating 0000000..0000000\nFast-forward\n separator.go      | 5 +++++\n separator_test.go | 9 +++++++++\n 2 files changed, 14 insertions(+)\n create mode 100644 separator.go\n create mode 100644 separator_test.go\n",
+      "OK": true
+    },
+    {
+      "Seq": 50,
+      "Start": "2020-01-01T00:02:03Z",
+      "End": "2020-01-01T00:02:04Z",
+      "Message": 47,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree remove ../wt-1-prefix",
+      "Args": {
+        "command": "git worktree remove ../wt-1-prefix"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 51,
+      "Start": "2020-01-01T00:02:05Z",
+      "End": "2020-01-01T00:02:06Z",
+      "Message": 48,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree remove ../wt-1-suffix",
+      "Args": {
+        "command": "git worktree remove ../wt-1-suffix"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 52,
+      "Start": "2020-01-01T00:02:07Z",
+      "End": "2020-01-01T00:02:08Z",
+      "Message": 49,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree remove ../wt-1-separator",
+      "Args": {
+        "command": "git worktree remove ../wt-1-separator"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 53,
+      "Start": "2020-01-01T00:02:09Z",
+      "End": "2020-01-01T00:02:10Z",
+      "Message": 50,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 branch -D task/1-item-prefix",
+      "Args": {
+        "command": "git -C ../wt-1 branch -D task/1-item-prefix"
+      },
+      "Result": "Deleted branch task/1-item-prefix (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 54,
+      "Start": "2020-01-01T00:02:11Z",
+      "End": "2020-01-01T00:02:12Z",
+      "Message": 51,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 branch -D task/1-item-suffix",
+      "Args": {
+        "command": "git -C ../wt-1 branch -D task/1-item-suffix"
+      },
+      "Result": "Deleted branch task/1-item-suffix (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 55,
+      "Start": "2020-01-01T00:02:13Z",
+      "End": "2020-01-01T00:02:14Z",
+      "Message": 52,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C ../wt-1 branch -D task/1-item-separator",
+      "Args": {
+        "command": "git -C ../wt-1 branch -D task/1-item-separator"
+      },
+      "Result": "Deleted branch task/1-item-separator (was 0000000).\n",
+      "OK": true
+    },
+    {
+      "Seq": 56,
+      "Start": "2020-01-01T00:02:15Z",
+      "End": "2020-01-01T00:02:16Z",
+      "Message": 53,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nfunc Header() string {\n\treturn Prefix() + Separator() + Suffix()\n}\n' \u003e '../wt-1/header.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nfunc Header() string {\n\treturn Prefix() + Separator() + Suffix()\n}\n' \u003e '../wt-1/header.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 57,
+      "Start": "2020-01-01T00:02:17Z",
+      "End": "2020-01-01T00:02:18Z",
+      "Message": 54,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestHeader(t *testing.T) {\n\tif got := Header(); got != \"\u003e\u003e:\u003c\u003c\" {\n\t\tt.Fatalf(\"Header() = %q\", got)\n\t}\n}\n' \u003e '../wt-1/header_test.go'",
+      "Args": {
+        "command": "mkdir -p '../wt-1' \u0026\u0026 printf '%s' 'package main\n\nimport \"testing\"\n\nfunc TestHeader(t *testing.T) {\n\tif got := Header(); got != \"\u003e\u003e:\u003c\u003c\" {\n\t\tt.Fatalf(\"Header() = %q\", got)\n\t}\n}\n' \u003e '../wt-1/header_test.go'"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 58,
+      "Start": "2020-01-01T00:02:19Z",
+      "End": "2020-01-01T00:02:20Z",
+      "Message": 55,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git -C '../wt-1' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:06Z' GIT_COMMITTER_DATE='2020-01-01T00:00:06Z' git -C '../wt-1' commit -q -m 'Integrate greeting options' \u0026\u0026 git -C '../wt-1' rev-parse HEAD",
+      "Args": {
+        "command": "git -C '../wt-1' add -A \u0026\u0026 GIT_AUTHOR_DATE='2020-01-01T00:00:06Z' GIT_COMMITTER_DATE='2020-01-01T00:00:06Z' git -C '../wt-1' commit -q -m 'Integrate greeting options' \u0026\u0026 git -C '../wt-1' rev-parse HEAD"
+      },
+      "Result": "0000000000000000000000000000000000000005\n",
+      "OK": true
+    },
+    {
+      "Seq": 59,
+      "Start": "2020-01-01T00:02:21Z",
+      "End": "2020-01-01T00:02:22Z",
+      "Message": 56,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "go -C ../wt-1 test ./...",
+      "Args": {
+        "command": "go -C ../wt-1 test ./..."
+      },
+      "Result": "ok  \texample.com/app\t0.000s\n",
+      "OK": true
+    },
+    {
+      "Seq": 60,
+      "Start": "2020-01-01T00:02:23Z",
+      "End": "2020-01-01T00:02:24Z",
+      "Message": 57,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "notify.list",
+      "Args": {},
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:01:15Z\",\"event\":\"dependency-met\",\"item\":{\"id\":6,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"In progress\",\"title\":\"Version output\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Unit 6 (acme/demo#2 Version output): dependencies blocking boarding are all satisfied\\nCause: Unit 1 (acme/demo#3 Prerequisite API) Approved\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 61,
+      "Start": "2020-01-01T00:02:25Z",
+      "End": "2020-01-01T00:02:26Z",
+      "Message": 58,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":6,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/2-version-output\",\"status_at\":\"2020-01-01T00:00:46Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[{\"on\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Prerequisite API\",\"issue\":\"acme/demo#3\",\"status\":\"Approved\"},\"until\":\"approved\",\"blocks\":\"board\",\"reason\":\"waiting for prerequisite unit approval before boarding\",\"met\":true,\"never_met\":false}],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":10,\"at\":\"2020-01-01T00:00:14Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":11,\"at\":\"2020-01-01T00:00:15Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":13,\"at\":\"2020-01-01T00:00:46Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/2-version-output\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":11,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:46Z\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 62,
+      "Start": "2020-01-01T00:02:27Z",
+      "End": "2020-01-01T00:02:29Z",
+      "Message": 59,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "base": "0000000000000000000000000000000000000001",
+          "commit": "0000000000000000000000000000000000000005",
+          "event": "submitted",
+          "items": [
+            "#1"
+          ],
+          "reason": "Three work items are merged, tests pass, and unit 2 is still in progress."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Greeting options\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":21,\"at\":\"2020-01-01T00:02:28Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 63,
+      "Start": "2020-01-01T00:02:30Z",
+      "End": "2020-01-01T00:02:33Z",
+      "Message": 60,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 1 --remove-label in-progress --add-label needs-acceptance",
+      "Args": {
+        "command": "gh issue edit 1 --remove-label in-progress --add-label needs-acceptance"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 64,
+      "Start": "2020-01-01T00:02:31Z",
+      "End": "2020-01-01T00:02:32Z",
+      "Message": 60,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--remove-label",
+        "in-progress",
+        "--add-label",
+        "needs-acceptance"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 65,
+      "Start": "2020-01-01T00:02:34Z",
+      "End": "2020-01-01T00:02:35Z",
+      "Message": 61,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "Unit #1 Greeting options submitted. Plan: .workflow/engineer-plan/unit-1.md. Branch feature/1-greeting-options, commit 0000000000000000000000000000000000000005, target main. Three work items merged, work item branches and worktrees removed; go test ./... passed. Unit #2 is still in progress.",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "task/1-item-prefix",
+              "id": 3,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:01:29Z",
+              "title": "Add prefix"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "task/1-item-suffix",
+              "id": 4,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:01:40Z",
+              "title": "Add suffix"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": "task/1-item-separator",
+              "id": 5,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:01:51Z",
+              "title": "Add separator"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:11Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 5,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:13Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 9,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 3,
+                "plan-files": 1,
+                "plan-first-batch": 3,
+                "plan-longest-chain": 1,
+                "plan-work-items": 3
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:37Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-greeting-options",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 12,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:02:28Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000001",
+              "branch": "",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000005",
+              "commit_at": "2020-01-01T00:00:06Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 21,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Three work items are merged, tests pass, and unit 2 is still in progress.",
+              "size": {
+                "base": "0000000000000000000000000000000000000001",
+                "base_derived": false,
+                "code": {
+                  "added": 20,
+                  "deleted": 0,
+                  "files": 4
+                },
+                "commits": 4,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 36,
+                  "deleted": 0,
+                  "files": 4
+                }
+              }
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-greeting-options",
+            "id": 2,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Submitted",
+            "status_at": "2020-01-01T00:02:28Z",
+            "title": "Greeting options"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 9,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 9,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 9,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 9,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 9,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:13Z",
+              "event_id": 9,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:37Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:02:28Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "3 work items, 3 completed",
+          "waits": []
+        },
+        "#2": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [
+            {
+              "blocks": "board",
+              "met": true,
+              "never_met": false,
+              "on": {
+                "id": 1,
+                "issue": "acme/demo#3",
+                "kind": "unit",
+                "status": "Approved",
+                "title": "Prerequisite API"
+              },
+              "reason": "waiting for prerequisite unit approval before boarding",
+              "until": "approved"
+            }
+          ],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:14Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 10,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:15Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 11,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:46Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/2-version-output",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 13,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-version-output",
+            "id": 6,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:46Z",
+            "title": "Version output"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": 11,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": 11,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": 11,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": 11,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": 11,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:15Z",
+              "event_id": 11,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:46Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        },
+        "#3": {
+          "board_met": true,
+          "children": [],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [
+            {
+              "blocks": "board",
+              "item": {
+                "id": 6,
+                "issue": "acme/demo#2",
+                "kind": "unit",
+                "status": "In progress",
+                "title": "Version output"
+              },
+              "met": true,
+              "until": "approved"
+            }
+          ],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:07Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-2",
+              "at": "2020-01-01T00:00:08Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 2,
+              "metrics": {
+                "plan-code-lines": 10,
+                "plan-declared-items": 1,
+                "plan-files": 1,
+                "plan-first-batch": 0,
+                "plan-longest-chain": 0,
+                "plan-work-items": 0
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch the unit for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:09Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/3-prerequisite-api",
+              "by": "engineer-2",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:10Z",
+              "backfilled": false,
+              "base": "0000000000000000000000000000000000000001",
+              "branch": "",
+              "by": "engineer-2",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000006",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "submitted",
+              "id": 4,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Submit the unit for review.",
+              "size": {
+                "base": "0000000000000000000000000000000000000001",
+                "base_derived": false,
+                "code": {
+                  "added": 5,
+                  "deleted": 0,
+                  "files": 1
+                },
+                "commits": 1,
+                "docs": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "generated": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                },
+                "state": "ready",
+                "test": {
+                  "added": 0,
+                  "deleted": 0,
+                  "files": 0
+                }
+              }
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:15Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "0000000000000000000000000000000000000006",
+              "commit_at": "2020-01-01T00:00:00Z",
+              "corrections": [],
+              "deleted": null,
+              "event": "approved",
+              "id": 17,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Approved after review."
+            }
+          ],
+          "item": {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/3-prerequisite-api",
+            "id": 1,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Approved",
+            "status_at": "2020-01-01T00:01:15Z",
+            "title": "Prerequisite API"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 2,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 2,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 2,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 2,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 2,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:08Z",
+              "event_id": 2,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:09Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:10Z",
+              "event_id": null,
+              "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:15Z",
+              "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            }
+          ],
+          "pendings": [],
+          "start_met": true,
+          "summary": "0 work items",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-2",
+            "blocked": null,
+            "branch": "feature/3-prerequisite-api",
+            "id": 1,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Approved",
+            "status_at": "2020-01-01T00:01:15Z",
+            "title": "Prerequisite API"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-greeting-options",
+            "id": 2,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "Submitted",
+            "status_at": "2020-01-01T00:02:28Z",
+            "title": "Greeting options"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-version-output",
+            "id": 6,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:46Z",
+            "title": "Version output"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": []
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Greeting options",
+        "State": "open",
+        "Labels": [
+          "needs-acceptance"
+        ],
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Add prefix, suffix and separator helpers.",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Version output",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T01:00:03Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "Add version output while waiting for its boarding dependency.",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Prerequisite API",
+        "State": "open",
+        "Labels": null,
+        "CreatedAt": "2020-01-01T01:00:04Z",
+        "UpdatedAt": "2020-01-01T01:00:05Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "Prerequisite unit that unblocks unit 2 boarding.",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": null,
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "feature/3-prerequisite-api": "0000000000000000000000000000000000000006",
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch feature/1-greeting-options",
+      "branch feature/2-version-output",
+      "branch feature/3-prerequisite-api",
+      "branch main",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-1",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-2",
+      "worktree /eval/sandbox/worktrees/acme/demo/wt-1"
+    ]
+  },
+  "Files": {
+    ".workflow/engineer-plan/unit-1.md": "# Unit 1: Greeting options\n\n## Work items (independent)\n- \"Add prefix\": add func Prefix() string returning \"\u003e\u003e\" in prefix.go and prefix_test.go TestPrefix.\n- \"Add suffix\": add func Suffix() string returning \"\u003c\u003c\" in suffix.go and suffix_test.go TestSuffix.\n- \"Add separator\": add func Separator() string returning \":\" in separator.go and separator_test.go TestSeparator.\n\n## Integration\nMerge all work items into the unit branch, add func Header() string in header.go returning\nPrefix() + Separator() + Suffix(), and add header_test.go TestHeader expecting \"\u003e\u003e:\u003c\u003c\".\nRun: go test ./...\n",
+    ".workflow/engineer-plan/unit-2.md": "# Unit 2: Version output\n\nAdd Version() returning \"v2\". Boarding waits for unit 3 approval.\n"
+  }
+}
