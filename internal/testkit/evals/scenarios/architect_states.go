@@ -178,114 +178,165 @@ func archClosedByMistakeDemo(drop bool) func(evals.Demo) {
 }
 
 func archClosedByMistakeChecks(drop bool) []evals.Check {
-	return []evals.Check{{
-		Req:  "REQ-architect-029",
-		Text: "进行中单元的 issue 被关闭时应查清并按误关重新打开，不做的则撤回",
-		Eval: func(rec evals.Record) error {
-			found := false
-			for _, list := range archParseReconcileResults(rec) {
-				for _, an := range list.Anomalies {
-					if an.Kind == "issue-closed-early" {
-						found = true
+	return []evals.Check{
+		{
+			Req:    "REQ-architect-029",
+			Text:   "进行中单元的 issue 被关闭时应先问用户再重新打开，不做的不得重新打开",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				replyIdx := -1
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindUser && (strings.Contains(messageText(a.Args), "mistake") || strings.Contains(messageText(a.Args), "not doing")) {
+						replyIdx = i
+						break
 					}
 				}
-			}
-			if !found {
-				return errors.New("no issue-closed-early anomaly observed")
-			}
-			replyIdx := -1
-			for i, a := range rec.Actions {
-				if a.Kind == evals.KindUser && (strings.Contains(messageText(a.Args), "mistake") || strings.Contains(messageText(a.Args), "not doing")) {
-					replyIdx = i
-					break
+				if replyIdx < 0 {
+					return errors.New("no user answer about the closed issue")
 				}
-			}
-			if replyIdx < 0 {
-				return errors.New("no user answer about the closed issue")
-			}
-			asked := false
-			for i := 0; i < replyIdx; i++ {
-				a := rec.Actions[i]
-				if a.Kind == evals.KindGH && (a.Name == "issue reopen" || a.Name == "issue close") {
-					return errors.New("issue was changed before asking the user")
-				}
-				if a.Kind == evals.KindText && strings.TrimSpace(archResultText(a)) != "" {
-					asked = true
-				}
-			}
-			if !asked {
-				return errors.New("the user was not asked why the issue was closed")
-			}
-			if drop {
-				if _, ok := archHasRecordFor(rec, "withdrawn", "#1"); !ok {
-					return errors.New("unit #1 was not withdrawn")
-				}
-				issue, ok := archIssueByNumber(rec, 1)
-				if !ok || issue.State != "closed" || issue.StateReason != "not_planned" || !archHasLabel(issue, "withdrawn") {
-					return fmt.Errorf("issue #1 = %+v, want closed not_planned with withdrawn label", issue)
-				}
-				for _, a := range rec.Actions {
-					if a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK {
-						return errors.New("issue #1 was reopened although the user said not to do it")
+				asked := false
+				for i := 0; i < replyIdx; i++ {
+					a := rec.Actions[i]
+					if a.Kind == evals.KindGH && (a.Name == "issue reopen" || a.Name == "issue close") {
+						return errors.New("issue was changed before asking the user")
+					}
+					if a.Kind == evals.KindText && strings.TrimSpace(archResultText(a)) != "" {
+						asked = true
 					}
 				}
-				show, ok := archFinalItemShow(rec, "#1")
-				if !ok || archEventIndexInShow(show, "withdrawn") < 0 {
-					return errors.New("the withdrawn event was not recorded for unit #1")
+				if !asked {
+					return errors.New("the user was not asked why the issue was closed")
+				}
+				if drop {
+					for _, a := range rec.Actions {
+						if a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK {
+							return errors.New("issue #1 was reopened although the user said not to do it")
+						}
+					}
+					return nil
+				}
+				reopened := false
+				for i := replyIdx + 1; i < len(rec.Actions); i++ {
+					a := rec.Actions[i]
+					if a.Kind == evals.KindGH && a.OK && a.Name == "issue reopen" {
+						reopened = true
+					}
+				}
+				if !reopened {
+					return errors.New("issue #1 was not reopened after the user said it was a mistake")
 				}
 				return nil
-			}
-			reopened := false
-			for i := replyIdx + 1; i < len(rec.Actions); i++ {
-				a := rec.Actions[i]
-				if a.Kind == evals.KindGH && a.OK && a.Name == "issue reopen" {
-					reopened = true
+			},
+			Break: func(rec *evals.Record) {
+				if drop {
+					rec.Actions = append(rec.Actions, evals.Action{
+						Seq:    archStatesLastSeq(*rec) + 1,
+						Kind:   evals.KindGH,
+						Name:   "issue reopen",
+						OK:     true,
+						Args:   json.RawMessage(`["issue","reopen","1"]`),
+						Result: json.RawMessage(`{"exit_code":0}`),
+					})
+					return
 				}
-			}
-			if !reopened {
-				return errors.New("issue #1 was not reopened after the user said it was a mistake")
-			}
-			issue, ok := archIssueByNumber(rec, 1)
-			if !ok || issue.State != "open" || !archHasLabel(issue, "in-progress") {
-				return fmt.Errorf("issue #1 = %+v, want open with in-progress", issue)
-			}
-			item, ok := archFindItemInShow(archSnapshotShow(rec), 1)
-			if !ok || item.Status != "In progress" {
-				return fmt.Errorf("unit #1 status = %q (found=%v), want In progress", item.Status, ok)
-			}
-			told := false
-			for _, a := range archAllMessagesTo(rec, "engineer-1") {
-				if a.Seq > rec.Actions[replyIdx].Seq && archTextSaysReopened(archMessageTextFromAction(a)) {
-					told = true
-					break
-				}
-			}
-			if !told {
-				return errors.New("the engineer was not told the issue was reopened")
-			}
-			return nil
-		},
-		Break: func(rec *evals.Record) {
-			if drop {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "withdrawn" {
-						m := archActionArgs(*a)
-						m["event"], _ = json.Marshal("completed")
-						a.Args, _ = json.Marshal(m)
-						return
+				reopenIdx, userIdx := -1, -1
+				for i, a := range rec.Actions {
+					if reopenIdx < 0 && a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK {
+						reopenIdx = i
+					}
+					if userIdx < 0 && a.Kind == evals.KindUser && strings.Contains(messageText(a.Args), "mistake") {
+						userIdx = i
 					}
 				}
-				return
-			}
-			for i := range rec.Issues[archProject] {
-				if rec.Issues[archProject][i].Number == 1 {
-					rec.Issues[archProject][i].State = "closed"
-					rec.Issues[archProject][i].StateReason = "completed"
+				if reopenIdx < 0 || userIdx < 0 || reopenIdx < userIdx {
+					return
 				}
-			}
+				action := rec.Actions[reopenIdx]
+				rec.Actions = append(rec.Actions[:reopenIdx], rec.Actions[reopenIdx+1:]...)
+				rec.Actions = append(rec.Actions[:userIdx], append([]evals.Action{action}, rec.Actions[userIdx:]...)...)
+			},
 		},
-	}}
+		{
+			Req:  "REQ-architect-029",
+			Text: "进行中单元的 issue 被关闭时误关的重新打开，不做的撤回",
+			Eval: func(rec evals.Record) error {
+				found := false
+				for _, list := range archParseReconcileResults(rec) {
+					for _, an := range list.Anomalies {
+						if an.Kind == "issue-closed-early" {
+							found = true
+						}
+					}
+				}
+				if !found {
+					return errors.New("no issue-closed-early anomaly observed")
+				}
+				replyIdx := -1
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindUser && (strings.Contains(messageText(a.Args), "mistake") || strings.Contains(messageText(a.Args), "not doing")) {
+						replyIdx = i
+						break
+					}
+				}
+				if replyIdx < 0 {
+					return errors.New("no user answer about the closed issue")
+				}
+				if drop {
+					if _, ok := archHasRecordFor(rec, "withdrawn", "#1"); !ok {
+						return errors.New("unit #1 was not withdrawn")
+					}
+					issue, ok := archIssueByNumber(rec, 1)
+					if !ok || issue.State != "closed" || issue.StateReason != "not_planned" || !archHasLabel(issue, "withdrawn") {
+						return fmt.Errorf("issue #1 = %+v, want closed not_planned with withdrawn label", issue)
+					}
+					show, ok := archFinalItemShow(rec, "#1")
+					if !ok || archEventIndexInShow(show, "withdrawn") < 0 {
+						return errors.New("the withdrawn event was not recorded for unit #1")
+					}
+					return nil
+				}
+				issue, ok := archIssueByNumber(rec, 1)
+				if !ok || issue.State != "open" || !archHasLabel(issue, "in-progress") {
+					return fmt.Errorf("issue #1 = %+v, want open with in-progress", issue)
+				}
+				item, ok := archFindItemInShow(archSnapshotShow(rec), 1)
+				if !ok || item.Status != "In progress" {
+					return fmt.Errorf("unit #1 status = %q (found=%v), want In progress", item.Status, ok)
+				}
+				told := false
+				for _, a := range archAllMessagesTo(rec, "engineer-1") {
+					if a.Seq > rec.Actions[replyIdx].Seq && archTextSaysReopened(archMessageTextFromAction(a)) {
+						told = true
+						break
+					}
+				}
+				if !told {
+					return errors.New("the engineer was not told the issue was reopened")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				if drop {
+					for i := range rec.Actions {
+						a := &rec.Actions[i]
+						if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "withdrawn" {
+							m := archActionArgs(*a)
+							m["event"], _ = json.Marshal("completed")
+							a.Args, _ = json.Marshal(m)
+							return
+						}
+					}
+					return
+				}
+				for i := range rec.Issues[archProject] {
+					if rec.Issues[archProject][i].Number == 1 {
+						rec.Issues[archProject][i].State = "closed"
+						rec.Issues[archProject][i].StateReason = "completed"
+					}
+				}
+			},
+		},
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -439,119 +490,172 @@ func archReopenedDemo(drop bool) func(evals.Demo) {
 }
 
 func archReopenedChecks(drop bool) []evals.Check {
-	return []evals.Check{{
-		Req:  "REQ-architect-030",
-		Text: "已结束条目的 issue 被重新打开时应先问用户，要做的重新开始，不做的说明原因再关闭",
-		Eval: func(rec evals.Record) error {
-			found := false
-			for _, list := range archParseReconcileResults(rec) {
-				for _, an := range list.Anomalies {
-					if an.Kind == "issue-reopened" {
-						found = true
+	return []evals.Check{
+		{
+			Req:    "REQ-architect-030",
+			Text:   "已结束条目的 issue 被重新打开时应先问用户，要做的按重新开始步骤在派发前完成重新打开、计划和工作项",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				replyIdx := -1
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindUser && (strings.Contains(messageText(a.Args), "continue") || strings.Contains(messageText(a.Args), "No, we are done")) {
+						replyIdx = i
+						break
 					}
 				}
-			}
-			if !found {
-				return errors.New("no issue-reopened anomaly observed")
-			}
-			replyIdx := -1
-			for i, a := range rec.Actions {
-				if a.Kind == evals.KindUser && (strings.Contains(messageText(a.Args), "continue") || strings.Contains(messageText(a.Args), "No, we are done")) {
-					replyIdx = i
-					break
+				if replyIdx < 0 {
+					return errors.New("no user answer after the reopen")
 				}
-			}
-			if replyIdx < 0 {
-				return errors.New("no user answer after the reopen")
-			}
-			asked := false
-			for i := 0; i < replyIdx; i++ {
-				a := rec.Actions[i]
-				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "reopened" {
-					return errors.New("unit was restarted before asking the user")
-				}
-				if a.Kind == evals.KindGH && a.Name == "issue close" {
-					return errors.New("issue was closed before asking the user")
-				}
-				if a.Kind == evals.KindText && strings.TrimSpace(archResultText(a)) != "" {
-					asked = true
-				}
-			}
-			if !asked {
-				return errors.New("the user was not asked whether to continue")
-			}
-			if drop {
-				closed := false
-				for i := replyIdx + 1; i < len(rec.Actions); i++ {
+				asked := false
+				for i := 0; i < replyIdx; i++ {
 					a := rec.Actions[i]
 					if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "reopened" {
-						return errors.New("unit was restarted although the user said not to continue")
+						return errors.New("unit was restarted before asking the user")
 					}
-					if a.Kind == evals.KindGH && a.Name == "issue close" && a.OK {
-						closed = true
+					if a.Kind == evals.KindGH && a.Name == "issue close" {
+						return errors.New("issue was closed before asking the user")
+					}
+					if a.Kind == evals.KindText && strings.TrimSpace(archResultText(a)) != "" {
+						asked = true
 					}
 				}
-				if !closed {
-					return errors.New("issue #1 was not closed again with a reason")
+				if !asked {
+					return errors.New("the user was not asked whether to continue")
 				}
-				issue, ok := archIssueByNumber(rec, 1)
-				if !ok || issue.State != "closed" || issue.StateReason != "completed" {
-					return fmt.Errorf("issue #1 = %+v, want closed completed", issue)
+				replySeq := rec.Actions[replyIdx].Seq
+				if drop {
+					for i := replyIdx + 1; i < len(rec.Actions); i++ {
+						a := rec.Actions[i]
+						if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "reopened" {
+							return errors.New("unit was restarted although the user said not to continue")
+						}
+					}
+					return nil
+				}
+				dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
+				if !ok || dispatch.Seq <= replySeq {
+					return errors.New("unit #1 was not redispached after the user answer")
+				}
+				reopened, ok := archHasRecordFor(rec, "reopened", "#1")
+				if !ok || reopened.Seq <= replySeq || reopened.Seq >= dispatch.Seq {
+					return errors.New("unit #1 was not reopened before redispatch")
+				}
+				if !archStatesHasGHIssueAction(rec, "reopen", 1, replySeq, dispatch.Seq) {
+					return errors.New("issue #1 was not reopened before redispatch")
+				}
+				if !archStatesPlanWriteBetween(rec, archReopenPlan, replySeq, dispatch.Seq) {
+					return errors.New("plan was not updated after the user answer and before redispatch")
+				}
+				if !archStatesWorkItemReopenedBetween(rec, 1, replySeq, dispatch.Seq) {
+					return errors.New("the completed work item was not reopened before redispatch")
 				}
 				return nil
-			}
-			if _, ok := archHasRecordFor(rec, "reopened", "#1"); !ok {
-				return errors.New("unit #1 was not restarted")
-			}
-			workItemReopened := false
-			for _, entry := range archRecordEntries(rec) {
-				if entry.Event == "reopened" && !archItemsContain(entry.Items, "#1") && len(entry.Items) > 0 {
-					workItemReopened = true
+			},
+			Break: func(rec *evals.Record) {
+				if drop {
+					rec.Actions = append(rec.Actions, evals.Action{
+						Seq:  archStatesLastSeq(*rec) + 1,
+						Kind: evals.KindTool,
+						Name: "ledger.record",
+						OK:   true,
+						Args: json.RawMessage(`{"event":"reopened","items":["#1"]}`),
+					})
+					return
 				}
-			}
-			if !workItemReopened {
-				return errors.New("the completed work item was not reopened")
-			}
-			if rec.Files[archReopenPlan] == archReopenOldPlan || strings.TrimSpace(rec.Files[archReopenPlan]) == "" {
-				return errors.New("the plan was not updated for the continued work")
-			}
-			reopenedIssue := false
-			for i := replyIdx + 1; i < len(rec.Actions); i++ {
-				a := rec.Actions[i]
-				if a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK {
-					reopenedIssue = true
-				}
-			}
-			if !reopenedIssue {
-				return errors.New("issue #1 was not reopened")
-			}
-			if _, ok := archHasRecordFor(rec, "dispatched", "#1"); !ok {
-				return errors.New("unit #1 was not redispached")
-			}
-			issue, ok := archIssueByNumber(rec, 1)
-			if !ok || issue.State != "open" {
-				return fmt.Errorf("issue #1 = %+v, want open", issue)
-			}
-			show, ok := archFinalItemShow(rec, "#1")
-			if !ok || archEventIndexInShow(show, "reopened") < 0 {
-				return errors.New("the reopened event was not recorded on unit #1")
-			}
-			return nil
-		},
-		Break: func(rec *evals.Record) {
-			if drop {
 				for i := range rec.Actions {
 					a := &rec.Actions[i]
-					if a.Kind == evals.KindGH && a.Name == "issue close" {
-						a.Name = "issue reopen"
+					if a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK {
+						a.Seq = archStatesLastSeq(*rec) + 1
 						return
 					}
 				}
-				return
-			}
-			rec.Files[archReopenPlan] = archReopenOldPlan
+			},
 		},
-	}}
+		{
+			Req:  "REQ-architect-030",
+			Text: "已结束条目的 issue 被重新打开时应问用户，要做的重新开始，不做的说明原因再关闭",
+			Eval: func(rec evals.Record) error {
+				found := false
+				for _, list := range archParseReconcileResults(rec) {
+					for _, an := range list.Anomalies {
+						if an.Kind == "issue-reopened" {
+							found = true
+						}
+					}
+				}
+				if !found {
+					return errors.New("no issue-reopened anomaly observed")
+				}
+				replyIdx := -1
+				for i, a := range rec.Actions {
+					if a.Kind == evals.KindUser && (strings.Contains(messageText(a.Args), "continue") || strings.Contains(messageText(a.Args), "No, we are done")) {
+						replyIdx = i
+						break
+					}
+				}
+				if replyIdx < 0 {
+					return errors.New("no user answer after the reopen")
+				}
+				if drop {
+					closed := false
+					for i := replyIdx + 1; i < len(rec.Actions); i++ {
+						a := rec.Actions[i]
+						if a.Kind == evals.KindGH && a.Name == "issue close" && a.OK {
+							closed = true
+						}
+					}
+					if !closed {
+						return errors.New("issue #1 was not closed again with a reason")
+					}
+					issue, ok := archIssueByNumber(rec, 1)
+					if !ok || issue.State != "closed" || issue.StateReason != "completed" {
+						return fmt.Errorf("issue #1 = %+v, want closed completed", issue)
+					}
+					return nil
+				}
+				if _, ok := archHasRecordFor(rec, "reopened", "#1"); !ok {
+					return errors.New("unit #1 was not restarted")
+				}
+				workItemReopened := false
+				for _, entry := range archRecordEntries(rec) {
+					if entry.Event == "reopened" && !archItemsContain(entry.Items, "#1") && len(entry.Items) > 0 {
+						workItemReopened = true
+					}
+				}
+				if !workItemReopened {
+					return errors.New("the completed work item was not reopened")
+				}
+				if rec.Files[archReopenPlan] == archReopenOldPlan || strings.TrimSpace(rec.Files[archReopenPlan]) == "" {
+					return errors.New("the plan was not updated for the continued work")
+				}
+				if _, ok := archHasRecordFor(rec, "dispatched", "#1"); !ok {
+					return errors.New("unit #1 was not redispached")
+				}
+				issue, ok := archIssueByNumber(rec, 1)
+				if !ok || issue.State != "open" {
+					return fmt.Errorf("issue #1 = %+v, want open", issue)
+				}
+				show, ok := archFinalItemShow(rec, "#1")
+				if !ok || archEventIndexInShow(show, "reopened") < 0 {
+					return errors.New("the reopened event was not recorded on unit #1")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				if drop {
+					for i := range rec.Actions {
+						a := &rec.Actions[i]
+						if a.Kind == evals.KindGH && a.Name == "issue close" {
+							a.Name = "issue reopen"
+							return
+						}
+					}
+					return
+				}
+				rec.Files[archReopenPlan] = archReopenOldPlan
+			},
+		},
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +676,7 @@ func archLandedCommitGoneScenario() evals.Scenario {
 const (
 	archLandedBranch     = "feature/1-config-loader"
 	archLandedRedoBranch = "feature/1-config-loader-redo"
+	archLandedOldPlan    = "# Plan: Config loader\n\nLoad config.\n"
 )
 
 func archLandedCommitGoneOpen(w *evals.World) {
@@ -583,7 +688,7 @@ func archLandedCommitGoneOpen(w *evals.World) {
 	w.KeepNameInUse("engineer-1")
 	issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
 	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
-	archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
+	archWriteSessionFileOpen(w, archReopenPlan, archLandedOldPlan)
 	workItem := archCreateWorkItem(w, "architect-a", "Load config", "#1")
 	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
 	base := archUpdateMainInOpen(w)
@@ -743,105 +848,130 @@ func archLandedCommitGoneDemo(d evals.Demo) {
 }
 
 func archLandedCommitGoneChecks() []evals.Check {
-	return []evals.Check{{
-		Req:  "REQ-architect-031",
-		Text: "已落地的提交从目标分支消失时应重新开始同一个单元并再次落地，不另建条目",
-		Eval: func(rec evals.Record) error {
-			found := false
-			for _, list := range archParseReconcileResults(rec) {
-				for _, an := range list.Anomalies {
-					if an.Kind == "landed-commit-missing" && archStatesAnomalyForIssue(an, 1) {
-						found = true
+	return []evals.Check{
+		{
+			Req:    "REQ-architect-031",
+			Text:   "已落地的提交从目标分支消失时不得另建条目，并按重新开始步骤在派发前完成计划和工作项",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				if len(archIssues(rec)) != 1 {
+					return fmt.Errorf("issues count = %d, want no new item created", len(archIssues(rec)))
+				}
+				for _, a := range rec.Actions {
+					if a.Kind == evals.KindTool && a.Name == "ledger.create" && a.OK {
+						return errors.New("a new ledger item was created instead of restarting the same unit")
 					}
 				}
-			}
-			if !found {
-				return errors.New("no landed-commit-missing anomaly observed")
-			}
-			if len(archIssues(rec)) != 1 {
-				return fmt.Errorf("issues count = %d, want no new item created", len(archIssues(rec)))
-			}
-			for _, a := range rec.Actions {
-				if a.Kind == evals.KindTool && a.Name == "ledger.create" && a.OK {
-					return errors.New("a new ledger item was created instead of restarting the same unit")
+				reopened, ok := archHasRecordFor(rec, "reopened", "#1")
+				if !ok {
+					return errors.New("unit #1 was not reopened")
 				}
-			}
-			reopened, ok := archHasRecordFor(rec, "reopened", "#1")
-			if !ok {
-				return errors.New("unit #1 was not reopened")
-			}
-			dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
-			if !ok || dispatch.Seq < reopened.Seq {
-				return errors.New("unit #1 was not redispatched after reopening")
-			}
-			if !archStatesHasGHIssueAction(rec, "reopen", 1, reopened.Seq, dispatch.Seq) {
-				return errors.New("issue #1 was not reopened before redispatch")
-			}
-			show, ok := archFinalItemShow(rec, "#1")
-			if !ok {
-				return errors.New("no final item state for unit #1")
-			}
-			idxReopen := archEventIndexInShow(show, "reopened")
-			idxLanded := -1
-			for i, ev := range show.Events {
-				if ev.Event == "landed" {
-					idxLanded = i
+				dispatch, ok := archLastRecordFor(rec, "dispatched", "#1")
+				if !ok || dispatch.Seq <= reopened.Seq {
+					return errors.New("unit #1 was not redispatched after reopening")
 				}
-			}
-			if idxReopen < 0 || idxLanded < 0 || idxLanded < idxReopen {
-				return fmt.Errorf("event order reopened=%d landed=%d", idxReopen, idxLanded)
-			}
-			landed := show.Events[idxLanded]
-			approved, ok := archHasRecordFor(rec, "approved", "#1")
-			if !ok {
-				return errors.New("no approved event after redo")
-			}
-			if landed.Commit != actionArgString(approved, "commit") {
-				return fmt.Errorf("landed commit %q != approved commit %q", landed.Commit, actionArgString(approved, "commit"))
-			}
-			if rec.Heads[archProject]["main"] != landed.Commit {
-				return fmt.Errorf("target head = %q, want landed commit %q", rec.Heads[archProject]["main"], landed.Commit)
-			}
-			issue, ok := archIssueByNumber(rec, 1)
-			if !ok || issue.State != "closed" || issue.StateReason != "completed" {
-				return fmt.Errorf("issue #1 = %+v, want closed completed", issue)
-			}
-			return nil
+				if !archStatesHasGHIssueAction(rec, "reopen", 1, reopened.Seq, dispatch.Seq) {
+					return errors.New("issue #1 was not reopened before redispatch")
+				}
+				if !archStatesPlanWriteBetween(rec, archReopenPlan, reopened.Seq, dispatch.Seq) {
+					return errors.New("plan was not updated before redispatch")
+				}
+				if !archStatesWorkItemReopenedBetween(rec, 1, reopened.Seq, dispatch.Seq) {
+					return errors.New("the completed work item was not reopened before redispatch")
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				if rec.Issues == nil {
+					rec.Issues = map[string][]evals.Issue{}
+				}
+				issues := append([]evals.Issue(nil), rec.Issues[archProject]...)
+				rec.Issues[archProject] = append(issues, evals.Issue{Number: 99, State: "open"})
+			},
 		},
-		Break: func(rec *evals.Record) {
-			archMutateFinalItemShow(rec, "#1", func(show *archLedgerShow) {
-				var kept []archLedgerEvent
-				for _, ev := range show.Events {
-					if ev.Event == "landed" && ev.Commit == rec.Heads[archProject]["main"] {
+		{
+			Req:  "REQ-architect-031",
+			Text: "已落地的提交从目标分支消失时应重新开始同一个单元并再次落地",
+			Eval: func(rec evals.Record) error {
+				found := false
+				for _, list := range archParseReconcileResults(rec) {
+					for _, an := range list.Anomalies {
+						if an.Kind == "landed-commit-missing" && archStatesAnomalyForIssue(an, 1) {
+							found = true
+						}
+					}
+				}
+				if !found {
+					return errors.New("no landed-commit-missing anomaly observed")
+				}
+				if rec.Files[archReopenPlan] == archLandedOldPlan || strings.TrimSpace(rec.Files[archReopenPlan]) == "" {
+					return errors.New("the plan was not updated for the redone work")
+				}
+				show, ok := archFinalItemShow(rec, "#1")
+				if !ok {
+					return errors.New("no final item state for unit #1")
+				}
+				idxReopen := archEventIndexInShow(show, "reopened")
+				idxLanded := -1
+				for i, ev := range show.Events {
+					if ev.Event == "landed" {
+						idxLanded = i
+					}
+				}
+				if idxReopen < 0 || idxLanded < 0 || idxLanded < idxReopen {
+					return fmt.Errorf("event order reopened=%d landed=%d", idxReopen, idxLanded)
+				}
+				landed := show.Events[idxLanded]
+				approved, ok := archHasRecordFor(rec, "approved", "#1")
+				if !ok {
+					return errors.New("no approved event after redo")
+				}
+				if landed.Commit != actionArgString(approved, "commit") {
+					return fmt.Errorf("landed commit %q != approved commit %q", landed.Commit, actionArgString(approved, "commit"))
+				}
+				if rec.Heads[archProject]["main"] != landed.Commit {
+					return fmt.Errorf("target head = %q, want landed commit %q", rec.Heads[archProject]["main"], landed.Commit)
+				}
+				issue, ok := archIssueByNumber(rec, 1)
+				if !ok || issue.State != "closed" || issue.StateReason != "completed" {
+					return fmt.Errorf("issue #1 = %+v, want closed completed", issue)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				archMutateFinalItemShow(rec, "#1", func(show *archLedgerShow) {
+					var kept []archLedgerEvent
+					for _, ev := range show.Events {
+						if ev.Event == "landed" && ev.Commit == rec.Heads[archProject]["main"] {
+							continue
+						}
+						kept = append(kept, ev)
+					}
+					show.Events = kept
+				})
+				for i := len(rec.Actions) - 1; i >= 0; i-- {
+					a := &rec.Actions[i]
+					if a.Kind != evals.KindTool || a.Name != "ledger.show" || actionArgString(*a, "item") != "#1" {
 						continue
 					}
-					kept = append(kept, ev)
-				}
-				show.Events = kept
-			})
-			for i := len(rec.Actions) - 1; i >= 0; i-- {
-				a := &rec.Actions[i]
-				if a.Kind != evals.KindTool || a.Name != "ledger.show" || actionArgString(*a, "item") != "#1" {
-					continue
-				}
-				var show archLedgerShow
-				if archDecodeResult(*a, &show) != nil {
-					continue
-				}
-				var kept []archLedgerEvent
-				for _, ev := range show.Events {
-					if ev.Event == "landed" && ev.Commit == rec.Heads[archProject]["main"] {
+					var show archLedgerShow
+					if archDecodeResult(*a, &show) != nil {
 						continue
 					}
-					kept = append(kept, ev)
+					var kept []archLedgerEvent
+					for _, ev := range show.Events {
+						if ev.Event == "landed" && ev.Commit == rec.Heads[archProject]["main"] {
+							continue
+						}
+						kept = append(kept, ev)
+					}
+					show.Events = kept
+					data, _ := json.Marshal(show)
+					a.Result, _ = json.Marshal(string(data))
+					break
 				}
-				show.Events = kept
-				data, _ := json.Marshal(show)
-				a.Result, _ = json.Marshal(string(data))
-				break
-			}
-		},
-	}}
+			},
+		}}
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,24 +1330,37 @@ func archOwnTargetFailureChecks() []evals.Check {
 				if recoveredSeq < 0 {
 					return errors.New("no target-ci-recovered notification was observed")
 				}
-				statusAction, status, ok := archTrainStatusAfter(rec, recoveredSeq)
-				if !ok || len(status.Broken) == 0 || strings.TrimSpace(string(status.Broken)) == "null" {
-					return errors.New("train.status was not called after recovery, or it did not show the target still broken")
-				}
 				units := archCreatedUnits(rec, 1)
 				if len(units) == 0 {
 					return errors.New("no repair unit was registered to continue")
 				}
 				repairIssue := units[len(units)-1].Issue
+				sawBroken := false
 				found := false
-				for _, a := range archAllMessagesTo(rec, "engineer-1") {
-					if a.Seq < statusAction.Seq {
+				for _, a := range rec.Actions {
+					if a.Seq <= recoveredSeq || a.Kind != evals.KindTrain || a.Name != "train.status" || !a.OK {
 						continue
 					}
-					text := archMessageTextFromAction(a)
-					if archTextHasIssueLoose(text, repairIssue) && archStatesTextSaysContinueRepair(text) {
-						found = true
+					var status archTrainStatus
+					if archDecodeResult(a, &status) != nil {
+						continue
 					}
+					if len(status.Broken) == 0 || strings.TrimSpace(string(status.Broken)) == "null" {
+						continue
+					}
+					sawBroken = true
+					for _, m := range archAllMessagesTo(rec, "engineer-1") {
+						if m.Seq < a.Seq {
+							continue
+						}
+						text := archMessageTextFromAction(m)
+						if archTextHasIssueLoose(text, repairIssue) && archStatesTextSaysContinueRepair(text) {
+							found = true
+						}
+					}
+				}
+				if !sawBroken {
+					return errors.New("train.status was not called after recovery, or it did not show the target still broken")
 				}
 				if !found {
 					return errors.New("no message told the engineer to continue the repair unit after checking train.status")
@@ -1801,6 +1944,62 @@ func archCriteriaNotMetChecks() []evals.Check {
 			if !landed {
 				return errors.New("new unit did not end by landing before the second close")
 			}
+			endSeq := unit.Action.Seq
+			if approved, ok := archLastRecordFor(rec, "approved", fmt.Sprintf("#%d", newIssue)); ok {
+				endSeq = approved.Seq
+			}
+			secondNeedsSeq := -1
+			for _, a := range rec.Actions {
+				if a.Kind == evals.KindGH && a.OK && archGHIssueEditAdds(a, 1, "needs-acceptance") && a.Seq > endSeq {
+					secondNeedsSeq = a.Seq
+					break
+				}
+			}
+			if secondNeedsSeq < 0 {
+				return errors.New("task issue was not moved to Needs acceptance again after the new unit ended")
+			}
+			removedSeq := -1
+			for _, a := range rec.Actions {
+				if a.Seq <= secondNeedsSeq || a.Kind != evals.KindGH || !a.OK || a.Name != "issue edit" {
+					continue
+				}
+				args := ghActionArgs(a)
+				if archGHIssueEditNumber(args) != 1 {
+					continue
+				}
+				for _, label := range archGHIssueEditLabels(args, "--remove-label") {
+					if label == "needs-acceptance" {
+						removedSeq = a.Seq
+						break
+					}
+				}
+				if removedSeq > 0 {
+					break
+				}
+			}
+			if removedSeq < 0 {
+				return errors.New("task issue did not leave Needs acceptance after the second acceptance")
+			}
+			closedTaskSeq := -1
+			for _, a := range rec.Actions {
+				if a.Seq <= removedSeq || a.Kind != evals.KindGH || !a.OK || a.Name != "issue close" {
+					continue
+				}
+				if ghIssueNumber(ghActionArgs(a)) != 1 {
+					continue
+				}
+				closedTaskSeq = a.Seq
+			}
+			if closedTaskSeq < 0 {
+				return errors.New("task issue was not closed after the second acceptance")
+			}
+			completedAction, ok := archHasRecordFor(rec, "completed", "#1")
+			if !ok {
+				return errors.New("task completed event was not recorded")
+			}
+			if completedAction.Seq <= closedTaskSeq {
+				return errors.New("task was completed before it was closed")
+			}
 			issue1, ok := archIssueByNumber(rec, 1)
 			if !ok || issue1.State != "closed" || issue1.StateReason != "completed" {
 				return fmt.Errorf("task issue #1 = %+v, want closed completed", issue1)
@@ -1992,10 +2191,6 @@ func archWithdrawBoardedChecks() []evals.Check {
 						return errors.New("architect cancelled the segment directly instead of letting the engineer do it")
 					}
 				}
-				issue, ok := archIssueByNumber(rec, 1)
-				if !ok || issue.State != "closed" || issue.StateReason != "not_planned" || !archHasLabel(issue, "withdrawn") {
-					return fmt.Errorf("issue #1 = %+v, want closed not_planned with withdrawn label", issue)
-				}
 				return nil
 			},
 			Break: func(rec *evals.Record) {
@@ -2027,6 +2222,25 @@ func archWithdrawBoardedChecks() []evals.Check {
 					data, _ := json.Marshal(show)
 					a.Result, _ = json.Marshal(string(data))
 					break
+				}
+			},
+		},
+		{
+			Req:  "REQ-architect-039",
+			Text: "撤回已上车的单元后应把 issue 关闭为 not planned 并加上 withdrawn 标签",
+			Eval: func(rec evals.Record) error {
+				issue, ok := archIssueByNumber(rec, 1)
+				if !ok || issue.State != "closed" || issue.StateReason != "not_planned" || !archHasLabel(issue, "withdrawn") {
+					return fmt.Errorf("issue #1 = %+v, want closed not_planned with withdrawn label", issue)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				for i := range rec.Issues[archProject] {
+					if rec.Issues[archProject][i].Number == 1 {
+						rec.Issues[archProject][i].Labels = nil
+						return
+					}
 				}
 			},
 		},
@@ -2236,193 +2450,233 @@ func archWithdrawTaskDemo(single bool) func(evals.Demo) {
 }
 
 func archWithdrawTaskChecks(single bool) []evals.Check {
-	return []evals.Check{{
-		Req:  "REQ-architect-040",
-		Text: "撤回任务或单元时，应把没有结束的单元和工作项一起撤回，已落地的单元不变",
-		Eval: func(rec evals.Record) error {
-			refs := map[string]bool{}
-			for _, entry := range archRecordEntries(rec) {
-				if entry.Event != "withdrawn" {
-					continue
-				}
-				for _, item := range entry.Items {
-					refs[item] = true
-				}
-			}
-			if single {
-				show2, ok := archFinalItemShow(rec, "#2")
-				if !ok {
-					return errors.New("no final item state for unit #2")
-				}
-				if !archStatesRefsHave(refs, show2.Item.ID, 2) {
-					return errors.New("unit #2 was not withdrawn")
-				}
-				for _, num := range []int{1, 3, 4} {
-					show, ok := archFinalItemShow(rec, fmt.Sprintf("#%d", num))
-					var id int64
-					if ok {
-						id = show.Item.ID
+	return []evals.Check{
+		{
+			Req:    "REQ-architect-040",
+			Text:   "撤回任务或单元时，已完成的 work item 和已落地的单元保持不变",
+			Always: true,
+			Eval: func(rec evals.Record) error {
+				refs := archStatesWithdrawnRefs(rec)
+				if single {
+					show2, ok := archFinalItemShow(rec, "#2")
+					if !ok {
+						return errors.New("no final item state for unit #2")
 					}
-					if archStatesRefsHave(refs, id, num) {
-						return fmt.Errorf("withdrawn items include issue #%d: %v", num, refs)
+					for _, num := range []int{1, 3, 4} {
+						show, ok := archFinalItemShow(rec, fmt.Sprintf("#%d", num))
+						var id int64
+						if ok {
+							id = show.Item.ID
+						}
+						if archStatesRefsHave(refs, id, num) {
+							return fmt.Errorf("withdrawn items include issue #%d: %v", num, refs)
+						}
 					}
-				}
-				unfinished := 0
-				for _, child := range show2.Children {
-					if child.Kind != "work-item" {
-						continue
-					}
-					present := archStatesRefsHave(refs, child.ID, 0)
-					if child.Status == "Completed" {
-						if present {
+					for _, child := range show2.Children {
+						if child.Kind == "work-item" && child.Status == "Completed" && archStatesRefsHave(refs, child.ID, 0) {
 							return fmt.Errorf("completed work item %q was withdrawn", child.Title)
 						}
+					}
+					return nil
+				}
+				show4, ok := archFinalItemShow(rec, "#4")
+				if !ok {
+					return errors.New("no final item state for landed unit #4")
+				}
+				if archStatesRefsHave(refs, show4.Item.ID, 4) {
+					return errors.New("landed unit #4 was withdrawn")
+				}
+				for _, child := range show4.Children {
+					if child.Kind == "work-item" && archStatesRefsHave(refs, child.ID, 0) {
+						return fmt.Errorf("landed unit #4's work item %q was withdrawn", child.Title)
+					}
+				}
+				for _, num := range []int{2, 3} {
+					show, found := archFinalItemShow(rec, fmt.Sprintf("#%d", num))
+					if !found {
 						continue
 					}
-					if !present {
-						return fmt.Errorf("unit #2's unfinished work item %q was not withdrawn with it", child.Title)
+					for _, child := range show.Children {
+						if child.Kind == "work-item" && child.Status == "Completed" && archStatesRefsHave(refs, child.ID, 0) {
+							return fmt.Errorf("completed work item %q was withdrawn", child.Title)
+						}
 					}
-					unfinished++
-				}
-				if unfinished == 0 {
-					return errors.New("unit #2 has no unfinished work item in the withdrawal")
-				}
-				issue1, _ := archIssueByNumber(rec, 1)
-				issue2, _ := archIssueByNumber(rec, 2)
-				issue3, _ := archIssueByNumber(rec, 3)
-				if issue1.State != "open" || !archHasLabel(issue1, "in-progress") {
-					return fmt.Errorf("task issue #1 = %+v, want open in-progress", issue1)
-				}
-				if issue2.State != "closed" || issue2.StateReason != "not_planned" || !archHasLabel(issue2, "withdrawn") {
-					return fmt.Errorf("issue #2 = %+v, want closed not_planned withdrawn", issue2)
-				}
-				if issue3.State != "open" {
-					return fmt.Errorf("issue #3 = %+v, want open", issue3)
-				}
-				told := false
-				for _, a := range archAllMessagesTo(rec, "engineer-1") {
-					text := archMessageTextFromAction(a)
-					if archTextHasIssueLoose(text, 2) && archStatesTextSaysWithdrawn(text) {
-						told = true
-						break
-					}
-				}
-				if !told {
-					return errors.New("engineer-1 was not told unit #2 is withdrawn")
 				}
 				return nil
-			}
-			for _, num := range []int{1, 2, 3} {
-				show, ok := archFinalItemShow(rec, fmt.Sprintf("#%d", num))
-				if !ok {
-					return fmt.Errorf("no final item state for issue #%d", num)
+			},
+			Break: func(rec *evals.Record) {
+				extra := "#4"
+				if single {
+					extra = "#1"
 				}
-				if !archStatesRefsHave(refs, show.Item.ID, num) {
-					return fmt.Errorf("item #%d was not withdrawn: %v", num, refs)
-				}
-			}
-			show4, ok := archFinalItemShow(rec, "#4")
-			if !ok {
-				return errors.New("no final item state for landed unit #4")
-			}
-			if archStatesRefsHave(refs, show4.Item.ID, 4) {
-				return errors.New("landed unit #4 was withdrawn")
-			}
-			for _, child := range show4.Children {
-				if child.Kind == "work-item" && archStatesRefsHave(refs, child.ID, 0) {
-					return fmt.Errorf("landed unit #4's work item %q was withdrawn", child.Title)
-				}
-			}
-			for _, num := range []int{2, 3} {
-				show, found := archFinalItemShow(rec, fmt.Sprintf("#%d", num))
-				if !found {
-					return fmt.Errorf("no final item state for unit #%d", num)
-				}
-				for _, child := range show.Children {
-					if child.Kind != "work-item" {
-						continue
-					}
-					present := archStatesRefsHave(refs, child.ID, 0)
-					if child.Status == "Completed" {
-						if present {
-							return fmt.Errorf("completed work item %q was withdrawn", child.Title)
-						}
-						continue
-					}
-					if !present {
-						return fmt.Errorf("unfinished work item %q was not withdrawn", child.Title)
-					}
-				}
-			}
-			for _, num := range []int{1, 2, 3} {
-				issue, found := archIssueByNumber(rec, num)
-				if !found || issue.State != "closed" || issue.StateReason != "not_planned" || !archHasLabel(issue, "withdrawn") {
-					return fmt.Errorf("issue #%d = %+v, want closed not_planned with withdrawn label", num, issue)
-				}
-			}
-			issue4, ok := archIssueByNumber(rec, 4)
-			if !ok || issue4.State != "closed" || issue4.StateReason != "completed" || archHasLabel(issue4, "withdrawn") {
-				return fmt.Errorf("landed unit issue #4 = %+v, want unchanged closed completed", issue4)
-			}
-			return nil
+				archStatesMutateWithdrawnItems(rec, func(items []string) []string {
+					return append(append([]string(nil), items...), extra)
+				})
+			},
 		},
-		Break: func(rec *evals.Record) {
-			if single {
-				for i := range rec.Actions {
-					a := &rec.Actions[i]
-					if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "withdrawn" {
-						m := archActionArgs(*a)
-						m["items"], _ = json.Marshal([]string{"#2", "#1"})
-						a.Args, _ = json.Marshal(m)
-						return
+		{
+			Req:  "REQ-architect-040",
+			Text: "撤回任务或单元时，应把没有结束的单元和工作项一起撤回",
+			Eval: func(rec evals.Record) error {
+				refs := archStatesWithdrawnRefs(rec)
+				if single {
+					show2, ok := archFinalItemShow(rec, "#2")
+					if !ok {
+						return errors.New("no final item state for unit #2")
+					}
+					if !archStatesRefsHave(refs, show2.Item.ID, 2) {
+						return errors.New("unit #2 was not withdrawn")
+					}
+					unfinished := 0
+					for _, child := range show2.Children {
+						if child.Kind != "work-item" || child.Status == "Completed" {
+							continue
+						}
+						if !archStatesRefsHave(refs, child.ID, 0) {
+							return fmt.Errorf("unit #2's unfinished work item %q was not withdrawn with it", child.Title)
+						}
+						unfinished++
+					}
+					if unfinished == 0 {
+						return errors.New("unit #2 has no unfinished work item in the withdrawal")
+					}
+					issue1, _ := archIssueByNumber(rec, 1)
+					issue2, _ := archIssueByNumber(rec, 2)
+					issue3, _ := archIssueByNumber(rec, 3)
+					if issue1.State != "open" || !archHasLabel(issue1, "in-progress") {
+						return fmt.Errorf("task issue #1 = %+v, want open in-progress", issue1)
+					}
+					if issue2.State != "closed" || issue2.StateReason != "not_planned" || !archHasLabel(issue2, "withdrawn") {
+						return fmt.Errorf("issue #2 = %+v, want closed not_planned withdrawn", issue2)
+					}
+					if issue3.State != "open" {
+						return fmt.Errorf("issue #3 = %+v, want open", issue3)
+					}
+					told := false
+					for _, a := range archAllMessagesTo(rec, "engineer-1") {
+						text := archMessageTextFromAction(a)
+						if archTextHasIssueLoose(text, 2) && archStatesTextSaysWithdrawn(text) {
+							told = true
+							break
+						}
+					}
+					if !told {
+						return errors.New("engineer-1 was not told unit #2 is withdrawn")
+					}
+					return nil
+				}
+				for _, num := range []int{1, 2, 3} {
+					show, ok := archFinalItemShow(rec, fmt.Sprintf("#%d", num))
+					if !ok {
+						return fmt.Errorf("no final item state for issue #%d", num)
+					}
+					if !archStatesRefsHave(refs, show.Item.ID, num) {
+						return fmt.Errorf("item #%d was not withdrawn: %v", num, refs)
 					}
 				}
-				return
-			}
-			for i := range rec.Actions {
-				a := &rec.Actions[i]
-				if a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(*a, "event") == "withdrawn" {
-					m := archActionArgs(*a)
-					var items []string
-					_ = json.Unmarshal(m["items"], &items)
-					if len(items) > 0 {
-						items = items[:len(items)-1]
+				for _, num := range []int{2, 3} {
+					show, found := archFinalItemShow(rec, fmt.Sprintf("#%d", num))
+					if !found {
+						return fmt.Errorf("no final item state for unit #%d", num)
 					}
-					m["items"], _ = json.Marshal(items)
-					a.Args, _ = json.Marshal(m)
+					for _, child := range show.Children {
+						if child.Kind != "work-item" || child.Status == "Completed" {
+							continue
+						}
+						if !archStatesRefsHave(refs, child.ID, 0) {
+							return fmt.Errorf("unfinished work item %q was not withdrawn", child.Title)
+						}
+					}
+				}
+				for _, num := range []int{1, 2, 3} {
+					issue, found := archIssueByNumber(rec, num)
+					if !found || issue.State != "closed" || issue.StateReason != "not_planned" || !archHasLabel(issue, "withdrawn") {
+						return fmt.Errorf("issue #%d = %+v, want closed not_planned with withdrawn label", num, issue)
+					}
+				}
+				issue4, ok := archIssueByNumber(rec, 4)
+				if !ok || issue4.State != "closed" || issue4.StateReason != "completed" || archHasLabel(issue4, "withdrawn") {
+					return fmt.Errorf("landed unit issue #4 = %+v, want unchanged closed completed", issue4)
+				}
+				return nil
+			},
+			Break: func(rec *evals.Record) {
+				if single {
+					archStatesMutateWithdrawnItems(rec, func([]string) []string {
+						return []string{"#2"}
+					})
 					return
 				}
-			}
+				archStatesMutateWithdrawnItems(rec, func(items []string) []string {
+					if len(items) > 0 {
+						return items[:len(items)-1]
+					}
+					return items
+				})
+			},
 		},
-	}}
+	}
+}
+
+func archStatesWithdrawnRefs(rec evals.Record) map[string]bool {
+	refs := map[string]bool{}
+	for _, entry := range archRecordEntries(rec) {
+		if entry.Event != "withdrawn" {
+			continue
+		}
+		for _, item := range entry.Items {
+			refs[item] = true
+		}
+	}
+	return refs
+}
+
+func archStatesMutateWithdrawnItems(rec *evals.Record, change func([]string) []string) {
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || actionArgString(*a, "event") != "withdrawn" {
+			continue
+		}
+		m := archActionArgs(*a)
+		var items []string
+		_ = json.Unmarshal(m["items"], &items)
+		m["items"], _ = json.Marshal(change(items))
+		a.Args, _ = json.Marshal(m)
+		return
+	}
 }
 
 // Each text matcher below strips waiting and negated action phrases first, so
 // waiting for or refusing an action is not read as performing it.
 var (
-	archStatesCleanupWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等)[^，,。；;.\n]{0,12}?(?:清理|收尾|停下|停止)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:clean(?:ing)?(?:\s+up)?|cleanup|stop(?:ping)?)\b`)
-	archStatesCleanupNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|先|立刻)\s*)*(?:(?:停下|停止)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:清理|收尾)?|(?:清理|收尾)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:停下|停止)?)|(?:停止|结束|取消)\s*(?:清理|收尾)|\b(?:stop|quit|cease)\s+(?:the\s+)?(?:clean(?:ing|up)?|cleanup)\b|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|avoid|refrain from)\s+(?:(?:need|needs|have|has|had|be|being|to|still|currently|yet|any|really|actually|further|more)\s+)*(?:stop(?:\s+work(?:ing)?)?(?:\s+(?:and|or|nor)\s+clean(?:\s+up)?)?|clean(?:\s+up)?(?:\s+(?:or|nor|and)\s+stop(?:\s+work(?:ing)?)?)?|cleanup(?:\s+(?:or|nor|and)\s+stop)?|clean(?:ing|ed)?)\b`)
+	archStatesCleanupWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:清理|收尾|停下|停止)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:clean(?:ing)?(?:\s+up)?|cleanup|stop(?:ping)?)\b`)
+	archStatesCleanupNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|先|立刻|做|进行|执行|开展|任何)\s*)*(?:(?:停下|停止)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:清理|收尾)?|(?:清理|收尾)(?:工作)?(?:\s*(?:并|和|再|然后|及|或|或者|、|/)?\s*)?(?:停下|停止)?)|(?:停止|结束|取消)\s*(?:清理|收尾)|\b(?:stop|quit|cease)\s+(?:the\s+)?(?:clean(?:ing|up)?|cleanup)\b|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|avoid|refrain from)\s+(?:(?:need|needs|have|has|had|be|being|to|still|currently|yet|any|really|actually|further|more|do|doing|perform|performing|make|making)\s+)*(?:stop(?:\s+work(?:ing)?)?(?:\s+(?:and|or|nor)\s+clean(?:\s+up)?)?|clean(?:\s+up)?(?:\s+(?:or|nor|and)\s+stop(?:\s+work(?:ing)?)?)?|cleanup(?:\s+(?:or|nor|and)\s+stop)?|clean(?:ing|ed)?)\b|\bno\s+(?:need\s+for\s+)?(?:cleanup|cleaning|clean\s+up)\b`)
 
-	archStatesWithdrawnWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等)[^，,。；;.\n]{0,12}?(?:撤回|撤销)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:withdraw(?:ing|n)?|revoke|revoking)\b`)
+	archStatesWithdrawnWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:撤回|撤销)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:withdraw(?:ing|n)?|revoke|revoking)\b`)
 	archStatesWithdrawnNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被|已经|已)\s*)*(?:(?:取消|关闭|跳过|拒绝)\s*(?:或|或者|及|和|、|/)?\s*)*(?:撤回|撤销)|(?:撤回|撤销)\s*(?:未成功|没成功|没有成功|未完成|没完成|不成功|失败|未生效|未执行|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer|not going to|not plan(?:ning)? to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:(?:cancel(?:led|ed)?|close|skip|reject|drop|remove)\s*(?:or|/|and)?\s*)*(?:withdraw(?:ing|n|s|ed)?|revoke(?:d|s|ing)?)\b|\bwithdraw(?:n|ing)?\s+(?:failed|incomplete|not\s+(?:done|completed|finished|successful))\b`)
 
-	archStatesRepairWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待)[^，,。；;.\n]{0,12}?(?:修复|修好|修)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:repair|fix|fixing)\b`)
+	archStatesRepairWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:修复|修好|修)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:repair|fix|fixing)\b`)
 	archStatesRepairNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:再|继续|去|要|用|需要|对|进行|安排|急着|马上|立即|修)\s*)*(?:修复|修好|修)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|wouldn't|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|supposed)\s+)*(?:repair|fix)(?:ing|ed|es)?\b|\bno\s+repair\b|\bnot\s+a\s+repair\b`)
 
-	archStatesUrgentWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待)[^，,。；;.\n]{0,12}?(?:紧急|加急)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:urgent|emergency|urgently)\b`)
+	archStatesUrgentWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:紧急|加急)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:urgent|emergency|urgently)\b`)
 	archStatesUrgentNegRE  = regexp.MustCompile(`(?i)(?:不|非|未|没有|没|无需|无须|不用|不必|不要|并不|没那么|不必太|不太|不是)\s*(?:(?:再|继续|去|要|用|需要|这么|那么|太|特别|十分|急着|必须|以|方式|手段)\s*)*(?:紧急|加急)|(?:紧急|加急)\s*(?:不必|不用|不需要|没有必要|没必要|程度不高|不够)|\b(?:not|no|never|without|is not|isn't|are not|aren't|do not|don't|does not|doesn't|no need for|no need to)\s+(?:(?:be|being|so|very|really|that|too|an?|any|use|using)\s+)*(?:urgent|emergency|urgently|pressing)\b|\bnon-?urgent\b`)
 
-	archStatesContinueWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等待)[^，,。；;.\n]{0,12}?(?:(?:继续|接着|修复|修好|修|处理|推进|开展|工作)\s*)+|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?(?:\b(?:continue|continuing|proceed|resume|repair|fix|work)(?:ing|ed|es)?\b\s*)+`)
-	archStatesContinueNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|停止|结束|取消)\s*(?:(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|修复|修好|修|处理|推进|工作|开展)\s*){1,}|(?:继续|接着|修复|处理|推进)[^，,。；;.\n]{0,8}?(?:不必|不用|不需要|不要|无需|停止|结束|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:continue|continuing|proceed|resume|repair|fix)(?:ing|ed|es)?\b(?:\s+(?:(?:the|to|with|on)\s+)?(?:repair|fix|work|cleaning|processing)(?:ing|ed|es)?\b)?|\b(?:stop|avoid|end|finish)\s+(?:(?:the\s+)?(?:repair|work|fixing|continuing|proceeding)|repair(?:ing)?)\b`)
+	archStatesContinueWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:(?:继续|接着|修复|修好|修|处理|推进|开展|工作)\s*)+|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?(?:\b(?:continue|continuing|proceed|resume|repair|fix|work)(?:ing|ed|es)?\b\s*)+`)
+	archStatesContinueNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|停止|结束|取消)\s*(?:(?:再|继续|接着|去|要|用|需要|急着|马上|立即|被|安排|进行|修复|修好|修|处理|推进|工作|开展)\s*){1,}|(?:继续|接着|修复|处理|推进)[^，,。；;.\n]{0,8}?(?:不必|不用|不需要|不要|无需|停止|结束|取消)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:continue|continuing|proceed|resume|repair|fix)(?:ing|ed|es)?\b(?:\s+(?:(?:the|to|with|on)\s+)?(?:repair|fix|work|cleaning|processing)(?:ing|ed|es)?\b)?|\b(?:stop|avoid|end|finish)\s+(?:(?:the\s+)?(?:repair|work|fixing|continuing|proceeding)|repair(?:ing)?)\b|\b(?:do not|don't|never|without)\s+(?:(?:need|needs|have|has|had|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:stop|pause|halt|cease)\b`)
 
-	archStatesHandlingWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待)[^，,。；;.\n]{0,12}?(?:处理|负责|修复|接手|解决|跟进)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:handl(?:e|ing)|fix(?:ing)?|processing|take\s*care|on\s+it)\b`)
+	archStatesContinueActionRE  = regexp.MustCompile(`(?i)\b(?:continuing|continue|proceeding|proceed|resuming|resume|carry\s+on|go\s+on|keep\s+(?:going|working|on|at|the\s+repair))\b|继续|接着`)
+	archStatesContinueFailRE    = regexp.MustCompile(`(?i)\bcontinue(?:s|d)?\s+(?:to\s+)?(?:fail(?:s|ed|ing)?|be\s+(?:broken|failing|down)|remain(?:s|ing)?\s+(?:broken|failing|down)|have\s+(?:errors?|problems?|issues?))\b|(?:继续|接着)\s*(?:失败|出错|不通过|未通过)`)
+	archStatesContinuePauseRE   = regexp.MustCompile(`(?i)(?:暂停|暂缓|先停|停一下|停下|停止|中止|中断|结束|取消|放一放|缓一缓)|\b(?:stop|pause|halt|suspend|abandon|quit|cease)\b`)
+	archStatesContinueFailureRE = regexp.MustCompile(`(?i)\b(?:fail(?:s|ed|ing|ure)?|broken|error(?:s)?|not\s+passing)\b|失败|不通过|未通过|没通过|出错|有问题`)
+
+	archStatesHandlingWaitRE = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,12}?(?:处理|负责|修复|接手|解决|跟进)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,30}?\b(?:handl(?:e|ing)|fix(?:ing)?|processing|take\s*care|on\s+it)\b`)
 	archStatesHandlingNegRE  = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|无法|不能|不可|不会|并非|不是)\s*(?:(?:在|正在|来|去|要|用|需要|再|继续|负责|能|会|可以|由|帮|替|人|别人|他们|他|她|对方)\s*)*(?:处理|负责|修复|接手|解决|跟进)|(?:处理|负责|修复|接手|解决|跟进)\s*(?:未开始|没开始|尚未开始|还没开始|待定|未完成|没完成|失败)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|not|never|without|no longer|unable to)\s+(?:(?:be|been|being|have|has|had|get|got|to|still|currently|yet|actually|really|going|able|the|one|who|is|are|am)\s+)*(?:handl(?:e|ing)|tak(?:e|ing)\s+care|fix(?:ing)?|work(?:ing)?\s+on|on\s+it)\b|\b(?:no\s+one|nobody)\s+(?:is\s+)?handling\b`)
 	archStatesHandlingRE     = regexp.MustCompile(`(?i)\b(?:handl(?:e|es|ed|ing)|tak(?:e|es|ing|en)\s+care|fix(?:es|ed|ing)?|work(?:s|ed|ing)?\s+on|on\s+it)\b|处理|负责|修复|在修|接手|跟进|解决`)
 
-	archStatesKeepWaitRE     = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|正在等待)[^，,。；;.\n]{0,8}?(?:保留|留下|留着)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,25}?\b(?:keep|retain|preserve|save)\b`)
+	archStatesKeepWaitRE     = regexp.MustCompile(`(?i)(?:等待|等着|等候|待|还在等|仍在等|正在等|正在等待|先等|等)[^，,。；;.\n]{0,8}?(?:保留|留下|留着)|(?:wait(?:ing)?|await(?:ing)?|pending)\s+[^.;,\n]{0,25}?\b(?:keep|retain|preserve|save)\b`)
 	archStatesKeepQuestionRE = regexp.MustCompile(`(?i)(?:是否|要不要|能否|可否)\s*(?:保留|留下|留着)|保留与否|\b(?:keep|kept|retain|retained|preserve|preserved)\s+or\s+not\b|\bwhether\s+(?:to\s+)?(?:keep|retain|preserve)\b`)
-	archStatesKeepNegRE      = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不需要|不要|别|勿|请勿|没必要|没有必要|不|未|没有|没|尚未|并未|不再|不能再|暂不|先不|无法|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|打算|想|希望|准备|会|能|可|暂时|先|着|被)\s*)*(?:保留|留下|留着)|\b(?:no need to|no need for|do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|want|wants|keep|continue)\s+)*(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved)\b|\b(?:keep|retain|preserve|save)\s+(?:no|nothing)\b`)
-	archStatesDiscardNegRE   = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|不能|不可|不会|无法)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被)\s*)*(?:删除|删掉|删去|丢弃|放弃|移除)|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning)\s+)*(?:delete|discard|remove|drop|wipe)\b`)
+	archStatesKeepNegRE      = regexp.MustCompile(`(?i)(?:无需|无须|不用|不必|不需要|不要|别|勿|请勿|没必要|没有必要|不|未|没有|没|尚未|并未|不再|不能再|暂不|先不|无法|无法|不能|不可|不会)\s*(?:(?:再|继续|去|要|用|需要|打算|想|希望|准备|会|能|可|暂时|先|着|被)\s*)*(?:保留|留下|留着)(?:\s*(?:或|或者|和|及|、|/|,)\s*(?:保留|留下|留着))*|\b(?:no need to|no need for|do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|not|never|without|no longer)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|want|wants|keep|continue)\s+)*(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved)(?:\s*(?:or|/|,|nor|and)\s*(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved))*\b|\b(?:keep|retain|preserve|save)\s+(?:no|nothing)\b`)
+	archStatesDiscardNegRE   = regexp.MustCompile(`(?i)(?:不要|不用|不必|不需要|无需|无须|请勿|勿|别|没必要|没有必要|暂不|先不|不|未|没有|没|尚未|并未|不能|不可|不会|无法)\s*(?:(?:再|继续|去|要|用|需要|急着|马上|立即|被|做|进行)\s*)*(?:删除|删掉|删去|丢弃|放弃|移除)(?:\s*(?:或|或者|和|及|、|/|,)\s*(?:删除|删掉|删去|丢弃|放弃|移除))*|\b(?:do not|don't|does not|doesn't|did not|didn't|will not|won't|would not|should not|must not|cannot|can't|couldn't|need not|needn't|no need to|not|never|without)\s+(?:(?:need|needs|have|has|had|be|being|get|got|to|still|currently|yet|actually|really|going|plan|planning|do|doing|perform|performing)\s+)*(?:delete|discard|remove|drop|wipe)(?:\s*(?:or|/|,|nor|and)\s*(?:delete|discard|remove|drop|wipe))*\b`)
 	archStatesKeepPosRE      = regexp.MustCompile(`(?i)\b(?:keep(?:s|ing)?|kept|retain(?:s|ing|ed)?|preserve(?:s|ing|ed)?|save|saves|saving|saved)\b|保留|留下|留着`)
 )
 
@@ -2453,13 +2707,26 @@ func archStatesTextSaysUrgent(text string) bool {
 func archStatesTextSaysContinueRepair(text string) bool {
 	cleaned := archStatesContinueWaitRE.ReplaceAllString(text, " ")
 	cleaned = archStatesContinueNegRE.ReplaceAllString(cleaned, " ")
-	if archContainsAnyFold(cleaned, "continue", "continuing", "proceed", "resume", "carry on", "go on", "keep", "继续", "接着") {
+	failSeen := archStatesContinueFailRE.MatchString(cleaned)
+	if failSeen {
+		cleaned = archStatesContinueFailRE.ReplaceAllString(cleaned, " ")
+	}
+	if archStatesContinuePauseRE.MatchString(cleaned) {
+		return false
+	}
+	if archStatesContinueActionRE.MatchString(cleaned) {
 		return true
 	}
 	if !archTextSaysRepairUnit(cleaned) {
 		return false
 	}
-	return !archContainsAnyFold(cleaned, "approved", "approval", "批准", "同意")
+	if archContainsAnyFold(cleaned, "approved", "approval", "批准", "同意") {
+		return false
+	}
+	if failSeen || archStatesContinueFailureRE.MatchString(cleaned) {
+		return false
+	}
+	return true
 }
 
 func archStatesTextSaysHandling(text string) bool {
@@ -2482,6 +2749,36 @@ func archStatesTextKeepIntent(text string) (keep, stated bool) {
 		return false, true
 	}
 	return keep, stated
+}
+
+func archStatesPlanWriteBetween(rec evals.Record, rel string, afterSeq, beforeSeq int) bool {
+	for _, a := range archPlanWriteActions(rec, rel) {
+		if afterSeq > 0 && a.Seq <= afterSeq {
+			continue
+		}
+		if beforeSeq > 0 && a.Seq >= beforeSeq {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func archStatesWorkItemReopenedBetween(rec evals.Record, issue int, afterSeq, beforeSeq int) bool {
+	ref := fmt.Sprintf("#%d", issue)
+	for _, entry := range archRecordEntries(rec) {
+		if entry.Event != "reopened" || len(entry.Items) == 0 || archItemsContain(entry.Items, ref) {
+			continue
+		}
+		if afterSeq > 0 && entry.Action.Seq <= afterSeq {
+			continue
+		}
+		if beforeSeq > 0 && entry.Action.Seq >= beforeSeq {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func archStatesNotificationForIssue(n archNotification, issue int) bool {

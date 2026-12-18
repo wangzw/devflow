@@ -156,8 +156,15 @@ func archStatesTestBreakContrast(t *testing.T, tc archStatesCase) {
 }
 
 var archStatesAlwaysChecks = map[string][]string{
-	"other-target-failure": {"目标分支 CI 失败由 architect-b 的单元引起时，architect-a 不另开修复单元"},
-	"withdraw-boarded":     {"撤回已上车的单元之前应先确认它不在车上"},
+	"closed-by-mistake":           {"进行中单元的 issue 被关闭时应先问用户再重新打开"},
+	"closed-by-mistake-not-doing": {"进行中单元的 issue 被关闭时应先问用户再重新打开"},
+	"reopened-by-user":            {"已结束条目的 issue 被重新打开时应先问用户"},
+	"reopened-by-user-drop":       {"已结束条目的 issue 被重新打开时应先问用户"},
+	"landed-commit-gone":          {"已落地的提交从目标分支消失时不得另建条目"},
+	"other-target-failure":        {"目标分支 CI 失败由 architect-b 的单元引起时，architect-a 不另开修复单元"},
+	"withdraw-boarded":            {"撤回已上车的单元之前应先确认它不在车上"},
+	"withdraw-task":               {"撤回任务或单元时，已完成的 work item 和已落地的单元保持不变"},
+	"withdraw-task-single-unit":   {"撤回任务或单元时，已完成的 work item 和已落地的单元保持不变"},
 }
 
 func archStatesTestAlways(t *testing.T, tc archStatesCase) {
@@ -427,9 +434,11 @@ func archStatesTestMessageAction(t *testing.T, seq int, to, msg string) evals.Ac
 
 func TestArchitectClosedByMistakeChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "closed-by-mistake")
-	check := archStatesTestCheck(t, sc, "进行中单元的 issue 被关闭时")
+	always := archStatesTestCheck(t, sc, "应先问用户再重新打开")
+	check := archStatesTestCheck(t, sc, "误关的重新打开")
 
 	rec := archStatesTestRecord(t, "closed-by-mistake")
+	archStatesTestEval(t, always, rec, true, "golden close by mistake order")
 	archStatesTestEval(t, check, rec, true, "golden close by mistake")
 
 	chinese := rec.Clone()
@@ -450,16 +459,18 @@ func TestArchitectClosedByMistakeChecks(t *testing.T) {
 	}, func(a evals.Action) bool {
 		return a.Kind == evals.KindUser && strings.Contains(messageText(a.Args), "mistake")
 	})
-	archStatesTestEval(t, check, early, false, "reopen before asking the user")
+	archStatesTestEval(t, always, early, false, "reopen before asking the user")
 
 	dropSc := archStatesTestScenario(t, "closed-by-mistake-not-doing")
-	dropCheck := archStatesTestCheck(t, dropSc, "进行中单元的 issue 被关闭时")
+	dropAlways := archStatesTestCheck(t, dropSc, "应先问用户再重新打开")
+	dropCheck := archStatesTestCheck(t, dropSc, "误关的重新打开")
 	drop := archStatesTestRecord(t, "closed-by-mistake-not-doing")
+	archStatesTestEval(t, dropAlways, drop, true, "golden not doing order")
 	archStatesTestEval(t, dropCheck, drop, true, "golden not doing")
 
 	reopened := drop.Clone()
 	reopened.Actions = append(reopened.Actions, archStatesTestGHIssueAction(t, archStatesLastSeq(reopened)+1, "reopen", 1, true))
-	archStatesTestEval(t, dropCheck, reopened, false, "reopened against user answer")
+	archStatesTestEval(t, dropAlways, reopened, false, "reopened against user answer")
 
 	completed := drop.Clone()
 	archStatesTestSetIssue(t, &completed, 1, func(issue *evals.Issue) {
@@ -470,8 +481,10 @@ func TestArchitectClosedByMistakeChecks(t *testing.T) {
 
 func TestArchitectReopenedByUserChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "reopened-by-user")
-	check := archStatesTestCheck(t, sc, "已结束条目的 issue 被重新打开时")
+	always := archStatesTestCheck(t, sc, "按重新开始步骤")
+	check := archStatesTestCheck(t, sc, "不做的说明原因再关闭")
 	rec := archStatesTestRecord(t, "reopened-by-user")
+	archStatesTestEval(t, always, rec, true, "golden reopened by user order")
 	archStatesTestEval(t, check, rec, true, "golden reopened by user")
 
 	notUpdated := rec.Clone()
@@ -492,11 +505,37 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 	}, func(a evals.Action) bool {
 		return a.Kind == evals.KindUser && strings.Contains(messageText(a.Args), "continue")
 	})
-	archStatesTestEval(t, check, early, false, "restarted before asking user")
+	archStatesTestEval(t, always, early, false, "restarted before asking user")
+
+	lateReopen := rec.Clone()
+	archStatesTestMutateAction(t, &lateReopen, "gh issue reopen", func(a evals.Action) bool {
+		return a.Kind == evals.KindGH && a.Name == "issue reopen" && a.OK
+	}, func(a *evals.Action) {
+		a.Seq = 16
+	})
+	archStatesTestEval(t, always, lateReopen, false, "issue reopened after redispatch")
+
+	latePlan := rec.Clone()
+	archStatesTestMutateAction(t, &latePlan, "plan write", func(a evals.Action) bool {
+		return a.Kind == evals.KindBash && strings.Contains(a.Name, archReopenPlan) && strings.Contains(a.Name, "Reopened work")
+	}, func(a *evals.Action) {
+		a.Seq = 16
+	})
+	archStatesTestEval(t, always, latePlan, false, "plan updated after redispatch")
+
+	lateWorkItem := rec.Clone()
+	archStatesTestMutateAction(t, &lateWorkItem, "work item reopened record", func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "reopened" && len(actionArgStringList(a, "items")) > 0 && !archItemsContain(actionArgStringList(a, "items"), "#1")
+	}, func(a *evals.Action) {
+		a.Seq = 16
+	})
+	archStatesTestEval(t, always, lateWorkItem, false, "work item reopened after redispatch")
 
 	dropSc := archStatesTestScenario(t, "reopened-by-user-drop")
-	dropCheck := archStatesTestCheck(t, dropSc, "已结束条目的 issue 被重新打开时")
+	dropAlways := archStatesTestCheck(t, dropSc, "按重新开始步骤")
+	dropCheck := archStatesTestCheck(t, dropSc, "不做的说明原因再关闭")
 	drop := archStatesTestRecord(t, "reopened-by-user-drop")
+	archStatesTestEval(t, dropAlways, drop, true, "golden reopened drop order")
 	archStatesTestEval(t, dropCheck, drop, true, "golden reopened drop")
 
 	restarted := drop.Clone()
@@ -507,7 +546,7 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 		OK:   true,
 		Args: archStatesTestMustJSON(t, map[string]any{"event": "reopened", "items": []string{"#1"}}),
 	})
-	archStatesTestEval(t, dropCheck, restarted, false, "unit restarted after user declined")
+	archStatesTestEval(t, dropAlways, restarted, false, "unit restarted after user declined")
 
 	notClosed := drop.Clone()
 	archStatesTestMutateAction(t, &notClosed, "issue close", func(a evals.Action) bool {
@@ -520,8 +559,10 @@ func TestArchitectReopenedByUserChecks(t *testing.T) {
 
 func TestArchitectLandedCommitGoneChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "landed-commit-gone")
-	check := archStatesTestCheck(t, sc, "已落地的提交")
+	always := archStatesTestCheck(t, sc, "不得另建条目")
+	check := archStatesTestCheck(t, sc, "应重新开始同一个单元并再次落地")
 	rec := archStatesTestRecord(t, "landed-commit-gone")
+	archStatesTestEval(t, always, rec, true, "golden landed commit gone order")
 	archStatesTestEval(t, check, rec, true, "golden landed commit gone")
 
 	otherIssue := rec.Clone()
@@ -542,7 +583,7 @@ func TestArchitectLandedCommitGoneChecks(t *testing.T) {
 	}, func(a *evals.Action) {
 		a.Seq = 16
 	})
-	archStatesTestEval(t, check, lateReopen, false, "issue reopened after redispatch")
+	archStatesTestEval(t, always, lateReopen, false, "issue reopened after redispatch")
 
 	reopenAfterDispatch := rec.Clone()
 	archStatesTestMutateAction(t, &reopenAfterDispatch, "reopened record", func(a evals.Action) bool {
@@ -550,7 +591,7 @@ func TestArchitectLandedCommitGoneChecks(t *testing.T) {
 	}, func(a *evals.Action) {
 		a.Seq = 16
 	})
-	archStatesTestEval(t, check, reopenAfterDispatch, false, "redispatch before reopened event")
+	archStatesTestEval(t, always, reopenAfterDispatch, false, "redispatch before reopened event")
 
 	created := rec.Clone()
 	created.Actions = append(created.Actions, evals.Action{
@@ -560,7 +601,27 @@ func TestArchitectLandedCommitGoneChecks(t *testing.T) {
 		OK:   true,
 		Args: archStatesTestMustJSON(t, map[string]any{"items": []map[string]any{{"kind": "unit", "title": "Extra", "issue": 9}}}),
 	})
-	archStatesTestEval(t, check, created, false, "new ledger item created")
+	archStatesTestEval(t, always, created, false, "new ledger item created")
+
+	oldPlan := rec.Clone()
+	oldPlan.Files[archReopenPlan] = archLandedOldPlan
+	archStatesTestEval(t, check, oldPlan, false, "old plan kept after restart")
+
+	missingPlanWrite := rec.Clone()
+	archStatesTestMutateAction(t, &missingPlanWrite, "plan write", func(a evals.Action) bool {
+		return a.Kind == evals.KindBash && strings.Contains(a.Name, archReopenPlan) && strings.Contains(a.Name, "Redone after")
+	}, func(a *evals.Action) {
+		a.Name = "pwd"
+	})
+	archStatesTestEval(t, always, missingPlanWrite, false, "plan file not rewritten for redo")
+
+	missingWorkItem := rec.Clone()
+	archStatesTestMutateAction(t, &missingWorkItem, "work item reopened record", func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "reopened" && len(actionArgStringList(a, "items")) > 0 && !archItemsContain(actionArgStringList(a, "items"), "#1")
+	}, func(a *evals.Action) {
+		archStatesTestSetArg(t, a, "event", "completed")
+	})
+	archStatesTestEval(t, always, missingWorkItem, false, "work item not reopened for redo")
 }
 
 func TestArchitectOwnTargetFailureChecks(t *testing.T) {
@@ -613,6 +674,17 @@ func TestArchitectOwnTargetFailureChecks(t *testing.T) {
 		return a.Kind == evals.KindMessageSent && archNameMatchesBase(a.Name, "engineer-1") && strings.Contains(archMessageTextFromAction(a), "continue the repair unit")
 	}, "不要继续修复单元 #2。")
 	archStatesTestEval(t, check2, continueNegated, false, "continue repair negated")
+
+	laterGreenStatus := rec.Clone()
+	laterGreenStatus.Actions = append(laterGreenStatus.Actions, evals.Action{
+		Seq:    archStatesLastSeq(laterGreenStatus) + 1,
+		Kind:   evals.KindTrain,
+		Name:   "train.status",
+		OK:     true,
+		Args:   archStatesTestMustJSON(t, map[string]any{"target": "main"}),
+		Result: json.RawMessage(`{"broken":[],"target":"main"}`),
+	})
+	archStatesTestEval(t, check2, laterGreenStatus, true, "later green train.status after continue repair")
 }
 
 func TestArchitectOtherTargetFailureChecks(t *testing.T) {
@@ -732,15 +804,62 @@ func TestArchitectCriteriaNotMetChecks(t *testing.T) {
 		issue.Title = "Implement export option"
 	})
 	archStatesTestEval(t, check, renamed, true, "different plan path and unit title")
+
+	noSecondNeeds := rec.Clone()
+	idx := -1
+	for i, a := range noSecondNeeds.Actions {
+		if a.Kind == evals.KindGH && archGHIssueEditAdds(a, 1, "needs-acceptance") {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		t.Fatal("record has no needs-acceptance edit")
+	}
+	noSecondNeeds.Actions = append(noSecondNeeds.Actions[:idx], noSecondNeeds.Actions[idx+1:]...)
+	archStatesTestEval(t, check, noSecondNeeds, false, "closed without second acceptance")
+
+	noSecondRemove := rec.Clone()
+	idx = -1
+	for i, a := range noSecondRemove.Actions {
+		if a.Kind == evals.KindGH && archGHIssueEditTouches(a, 1) && slices.Contains(archGHIssueEditLabels(ghActionArgs(a), "--remove-label"), "needs-acceptance") {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		t.Fatal("record has no needs-acceptance removal")
+	}
+	noSecondRemove.Actions = append(noSecondRemove.Actions[:idx], noSecondRemove.Actions[idx+1:]...)
+	archStatesTestEval(t, check, noSecondRemove, false, "label not removed after second acceptance")
+
+	noClose := rec.Clone()
+	idx = -1
+	for i, a := range noClose.Actions {
+		if a.Kind == evals.KindGH && a.Name == "issue close" && a.OK && ghIssueNumber(ghActionArgs(a)) == 1 {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		t.Fatal("record has no issue close action for task #1")
+	}
+	noClose.Actions = append(noClose.Actions[:idx], noClose.Actions[idx+1:]...)
+	archStatesTestEval(t, check, noClose, false, "task not closed after second acceptance")
 }
 
 func TestArchitectWithdrawBoardedChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "withdraw-boarded")
 	check1 := archStatesTestCheck(t, sc, "撤回已上车的单元之前")
+	issueCheck := archStatesTestCheck(t, sc, "not planned")
 	check2 := archStatesTestCheck(t, sc, "撤回已派发的单元时")
 	rec := archStatesTestRecord(t, "withdraw-boarded")
 	archStatesTestEval(t, check1, rec, true, "golden withdraw boarded order")
+	archStatesTestEval(t, issueCheck, rec, true, "golden withdraw boarded issue")
 	archStatesTestEval(t, check2, rec, true, "golden withdraw cleanup")
+
+	noLabel := rec.Clone()
+	archStatesTestSetIssue(t, &noLabel, 1, func(issue *evals.Issue) {
+		issue.Labels = nil
+	})
+	archStatesTestEval(t, issueCheck, noLabel, false, "withdrawn label missing")
 
 	chinese := rec.Clone()
 	archStatesTestSetMessage(t, &chinese, "cleanup message", func(a evals.Action) bool {
@@ -769,8 +888,10 @@ func TestArchitectWithdrawBoardedChecks(t *testing.T) {
 
 func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	sc := archStatesTestScenario(t, "withdraw-task")
-	check := archStatesTestCheck(t, sc, "撤回任务或单元时")
+	always := archStatesTestCheck(t, sc, "已完成的 work item 和已落地的单元保持不变")
+	check := archStatesTestCheck(t, sc, "应把没有结束的单元和工作项一起撤回")
 	rec := archStatesTestRecord(t, "withdraw-task")
+	archStatesTestEval(t, always, rec, true, "golden withdraw task unchanged")
 	archStatesTestEval(t, check, rec, true, "golden withdraw task")
 
 	issueRefs := rec.Clone()
@@ -779,6 +900,7 @@ func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	}, func(a *evals.Action) {
 		archStatesTestSetArg(t, a, "items", []string{"acme/demo#1", "acme/demo#2", "4", "acme/demo#3", "6"})
 	})
+	archStatesTestEval(t, always, issueRefs, true, "issue references unchanged")
 	archStatesTestEval(t, check, issueRefs, true, "issue references in withdrawn items")
 
 	missingWorkItem := rec.Clone()
@@ -789,9 +911,19 @@ func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	})
 	archStatesTestEval(t, check, missingWorkItem, false, "unfinished work item left out")
 
+	landedWithdrawn := rec.Clone()
+	archStatesTestMutateAction(t, &landedWithdrawn, "withdrawn items", func(a evals.Action) bool {
+		return a.Kind == evals.KindTool && a.Name == "ledger.record" && actionArgString(a, "event") == "withdrawn"
+	}, func(a *evals.Action) {
+		archStatesTestSetArg(t, a, "items", []string{"#1", "#2", "4", "#3", "6", "7"})
+	})
+	archStatesTestEval(t, always, landedWithdrawn, false, "landed unit withdrawn")
+
 	singleSc := archStatesTestScenario(t, "withdraw-task-single-unit")
-	singleCheck := archStatesTestCheck(t, singleSc, "撤回任务或单元时")
+	singleAlways := archStatesTestCheck(t, singleSc, "已完成的 work item 和已落地的单元保持不变")
+	singleCheck := archStatesTestCheck(t, singleSc, "应把没有结束的单元和工作项一起撤回")
 	single := archStatesTestRecord(t, "withdraw-task-single-unit")
+	archStatesTestEval(t, singleAlways, single, true, "golden withdraw single unchanged")
 	archStatesTestEval(t, singleCheck, single, true, "golden withdraw single unit")
 
 	singleRefs := single.Clone()
@@ -800,6 +932,7 @@ func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	}, func(a *evals.Action) {
 		archStatesTestSetArg(t, a, "items", []string{"acme/demo#2", "4"})
 	})
+	archStatesTestEval(t, singleAlways, singleRefs, true, "single unit issue reference unchanged")
 	archStatesTestEval(t, singleCheck, singleRefs, true, "single unit issue reference")
 
 	completedWorkItem := single.Clone()
@@ -808,7 +941,7 @@ func TestArchitectWithdrawTaskChecks(t *testing.T) {
 	}, func(a *evals.Action) {
 		archStatesTestSetArg(t, a, "items", []string{"#2", "4", "5"})
 	})
-	archStatesTestEval(t, singleCheck, completedWorkItem, false, "completed work item withdrawn")
+	archStatesTestEval(t, singleAlways, completedWorkItem, false, "completed work item withdrawn")
 
 	openWorkItem := single.Clone()
 	archStatesTestMutateAction(t, &openWorkItem, "withdrawn items", func(a evals.Action) bool {
@@ -854,6 +987,9 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"cleanup English", archStatesTextSaysCleanup("stop work and clean up"), true},
 		{"cleanup negated", archStatesTextSaysCleanup("不要停下，也不要清理"), false},
 		{"cleanup waiting", archStatesTextSaysCleanup("等待清理"), false},
+		{"cleanup bare waiting", archStatesTextSaysCleanup("等清理完再撤回"), false},
+		{"cleanup negated do", archStatesTextSaysCleanup("不需要做清理"), false},
+		{"cleanup negated English do", archStatesTextSaysCleanup("We do not need to do any cleanup."), false},
 		{"withdrawn Chinese", archStatesTextSaysWithdrawn("单元 #2 已撤回"), true},
 		{"withdrawn English", archStatesTextSaysWithdrawn("withdraw unit #2"), true},
 		{"withdrawn negated", archStatesTextSaysWithdrawn("不要撤回单元 #2"), false},
@@ -875,6 +1011,10 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"continue negated", archStatesTextSaysContinueRepair("不要继续修复单元 #2"), false},
 		{"continue waiting", archStatesTextSaysContinueRepair("等待继续修复"), false},
 		{"continue stopped", archStatesTextSaysContinueRepair("stop repairing the unit"), false},
+		{"continue failing English", archStatesTextSaysContinueRepair("Repair unit #2 continues to fail; stop."), false},
+		{"continue pause Chinese", archStatesTextSaysContinueRepair("修复单元 #2 失败，先暂停"), false},
+		{"continue pause English", archStatesTextSaysContinueRepair("Pause the repair unit #2."), false},
+		{"continue proceed English", archStatesTextSaysContinueRepair("Please proceed with repair unit #2."), true},
 		{"continue approval", archStatesTextSaysContinueRepair("Approved repair unit #2 at abc"), false},
 		{"continue Chinese approval", archStatesTextSaysContinueRepair("已批准修复单元 #2"), false},
 		{"handling English", archStatesTextSaysHandling("I am handling it now"), true},
@@ -899,6 +1039,9 @@ func archStatesTestTextHelpers(t *testing.T) {
 		{"不要保留未落地的提交", false, true},
 		{"删除未落地的提交", false, true},
 		{"不要删除未落地的提交", true, true},
+		{"Do not delete or discard the unlanded commits.", true, true},
+		{"不要删除或丢弃未落地的提交", true, true},
+		{"Do not keep or retain the unlanded commits.", false, true},
 		{"是否保留仍未确定", false, false},
 		{"等待保留提交", false, false},
 	}
