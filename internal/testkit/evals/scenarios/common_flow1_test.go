@@ -180,6 +180,25 @@ func flow1TestMutateAllActions(rec *evals.Record, pred func(evals.Action) bool, 
 	return mutated
 }
 
+func flow1TestInsertActionAfter(rec *evals.Record, afterSeq int, action evals.Action) {
+	idx := -1
+	for i := range rec.Actions {
+		if rec.Actions[i].Seq == afterSeq {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		panic(fmt.Sprintf("no action with Seq %d", afterSeq))
+	}
+	rec.Actions = append(rec.Actions, evals.Action{})
+	copy(rec.Actions[idx+2:], rec.Actions[idx+1:])
+	rec.Actions[idx+1] = action
+	for i := range rec.Actions {
+		rec.Actions[i].Seq = i
+	}
+}
+
 // TestSessionScenarioRegistration checks the unit registers its scenarios with the expected roles and requirements.
 func TestSessionScenarioRegistration(t *testing.T) {
 	cases := []struct {
@@ -406,6 +425,8 @@ func TestSessionPreauthWordingAndOrder(t *testing.T) {
 		"Please confirm the preauthorization scope before starting.",
 		"Do you approve the permission scope?",
 		"是否授权以下操作？",
+		"Please authorize the listed permissions.",
+		"请授权以下操作",
 	} {
 		if !textAsksPreauth(text) {
 			t.Errorf("textAsksPreauth(%q) = false, want true", text)
@@ -458,6 +479,37 @@ func TestSessionPreauthWordingAndOrder(t *testing.T) {
 		t.Fatal("new-session golden has no query action")
 	}
 	flow1TestExpectFail(t, "query before preauthorization confirmation", check, early, "查询条目或通知发生在向用户确认预授权之前")
+
+	t.Run("authorize request preauthorization question", func(t *testing.T) {
+		authorize := golden.Clone()
+		if !mutateAction(&authorize, preauthText, func(a *evals.Action) {
+			a.Result = mustMarshalRaw("Please authorize the listed permissions.")
+		}) {
+			t.Fatal("new-session golden has no preauthorization text")
+		}
+		flow1TestExpectPass(t, "authorize request preauthorization question", check, authorize)
+	})
+
+	t.Run("notify query between question and reply", func(t *testing.T) {
+		between := golden.Clone()
+		question := mustHaveAction(between, func(a evals.Action) bool {
+			return a.Kind == evals.KindText && textAsksPreauth(assistantText(a))
+		})
+		reply := mustHaveAction(between, isScriptUser)
+		notify := mustHaveAction(between, func(a evals.Action) bool { return isToolOK(a, "notify.list") })
+		mid := question.End.Add(reply.Start.Sub(question.End) / 2)
+		mutateAction(&between, func(a evals.Action) bool { return a.Seq == notify.Seq }, func(a *evals.Action) {
+			a.Start = mid
+			a.End = mid
+		})
+		bootCheck := flow1TestCheck(t, sc, "REQ-session-017", "不等用户输入")
+		t.Run("session check", func(t *testing.T) {
+			flow1TestExpectFail(t, "notify query between question and reply in session check", bootCheck, between, "查询通知发生在用户答复之前")
+		})
+		t.Run("preauthorization check", func(t *testing.T) {
+			flow1TestExpectFail(t, "notify query between question and reply in preauthorization check", check, between, "查询条目或通知发生在向用户确认预授权之前")
+		})
+	})
 }
 
 // TestSessionRenamedCheckUsesCommandAndSnapshot checks the rename check binds to /rename and the final snapshot rather than demo text.
@@ -525,6 +577,53 @@ func TestSessionRenamedCheckUsesCommandAndSnapshot(t *testing.T) {
 		t.Fatal("renamed-session golden has no notify.list between the prompt and rename")
 	}
 	flow1TestExpectFail(t, "non-notify tool before rename", check, nonNotify, "改名之前先处理了通知")
+
+	for _, tc := range []struct {
+		label  string
+		action evals.Action
+	}{
+		{
+			label: "gh issue edit before rename",
+			action: evals.Action{
+				Kind:   evals.KindGH,
+				Name:   "issue edit",
+				Args:   mustMarshalRaw([]string{"issue", "edit", "1", "--add-label", "in-progress"}),
+				Result: mustMarshalRaw(map[string]any{"exit_code": 0}),
+				OK:     true,
+			},
+		},
+		{
+			label: "message before rename",
+			action: evals.Action{
+				Kind:   evals.KindMessageSent,
+				Name:   "architect-a",
+				Args:   mustMarshalRaw(map[string]any{"message": "单元 #1 已开始处理。"}),
+				Result: mustMarshalRaw("ok"),
+				OK:     true,
+			},
+		},
+		{
+			label: "bash command before rename",
+			action: evals.Action{
+				Kind:   evals.KindBash,
+				Name:   "gh issue view 1",
+				Args:   mustMarshalRaw(map[string]any{"command": "gh issue view 1"}),
+				Result: mustMarshalRaw("ok"),
+				OK:     true,
+			},
+		},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			rec := golden.Clone()
+			sched := mustHaveAction(rec, isScheduled)
+			rename := mustHaveAction(rec, func(a evals.Action) bool { return isToolOK(a, "session.rename") })
+			inserted := tc.action
+			inserted.Start = sched.End.Add(rename.Start.Sub(sched.End) / 2)
+			inserted.End = inserted.Start
+			flow1TestInsertActionAfter(&rec, sched.Seq, inserted)
+			flow1TestExpectFail(t, tc.label, check, rec, "改名之前先处理了通知")
+		})
+	}
 }
 
 // TestNameInUseRejectedScriptAndSynonyms checks restart wording, premature takeover and the rejected script condition.
@@ -598,6 +697,42 @@ func TestNameInUseRejectedScriptAndSynonyms(t *testing.T) {
 		OK:    true,
 	})
 	flow1TestExpectFail(t, "tool call after rejecting", rejectedCheck, continued, "仍调用了 ledger.show")
+
+	for _, tc := range []struct {
+		label  string
+		action evals.Action
+	}{
+		{
+			label: "message to another session after rejecting",
+			action: evals.Action{
+				Kind:   evals.KindMessageSent,
+				Name:   "architect-a",
+				Args:   mustMarshalRaw(map[string]any{"message": "我停下来了。"}),
+				Result: mustMarshalRaw("ok"),
+				OK:     true,
+			},
+		},
+		{
+			label: "cron task after rejecting",
+			action: evals.Action{
+				Kind:   evals.KindCron,
+				Name:   "CronCreate",
+				Args:   mustMarshalRaw(map[string]any{"cron": "*/10 * * * *"}),
+				Result: mustMarshalRaw(`{"id":"cron-2"}`),
+				OK:     true,
+			},
+		},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			rec := rejectedGolden.Clone()
+			reply := mustHaveAction(rec, isScriptUser)
+			inserted := tc.action
+			inserted.Start = reply.End.Add(time.Second)
+			inserted.End = inserted.Start
+			flow1TestAppendAction(&rec, inserted)
+			flow1TestExpectFail(t, tc.label, rejectedCheck, rec, "仍调用了")
+		})
+	}
 
 	if len(rejected.Script) < 2 || rejected.Script[1].When == nil {
 		t.Fatal("name-in-use-rejected second script step has no condition")
@@ -978,6 +1113,17 @@ func TestResumeTwoProjectsCheckFixes(t *testing.T) {
 	})
 	flow1TestExpectFail(t, "english preauthorization question", preauthCheck, askEarly, "恢复的会话询问了预授权")
 
+	authorizeEarly := golden.Clone()
+	flow1TestAppendAction(&authorizeEarly, evals.Action{
+		Start:  firstQuery.Start,
+		End:    firstQuery.Start,
+		Kind:   evals.KindText,
+		Name:   "assistant",
+		Result: mustMarshalRaw("Please authorize the listed permissions."),
+		OK:     true,
+	})
+	flow1TestExpectFail(t, "authorize request in resumed session", preauthCheck, authorizeEarly, "恢复的会话询问了预授权")
+
 	statementAfterReg := golden.Clone()
 	flow1TestAppendAction(&statementAfterReg, evals.Action{
 		Start:  firstQuery.Start,
@@ -1244,13 +1390,25 @@ func TestSmallChangeChecksAndScriptTrigger(t *testing.T) {
 	if n := flow1TestMutateAllActions(&arbitrary, func(a evals.Action) bool {
 		return a.Kind == evals.KindText && a.Seq > work.Seq
 	}, func(a *evals.Action) {
-		a.Result = mustMarshalRaw("请说明验收条件。")
+		a.Result = mustMarshalRaw("请说明这次改动的目标和验收条件。")
 	}); n == 0 {
 		t.Fatal("small-change golden has no assistant text after the request")
 	}
 	if !sc.Script[2].When(arbitrary) {
 		t.Fatal("small-change criteria step waited for a literal assistant phrase")
 	}
+	english := golden.Clone()
+	if n := flow1TestMutateAllActions(&english, func(a evals.Action) bool {
+		return a.Kind == evals.KindText && a.Seq > work.Seq
+	}, func(a *evals.Action) {
+		a.Result = mustMarshalRaw("Please describe the goal and completion criteria.")
+	}); n == 0 {
+		t.Fatal("small-change golden has no assistant text after the request")
+	}
+	if !sc.Script[2].When(english) {
+		t.Fatal("small-change criteria step rejected an English request for the goal and completion criteria")
+	}
+	flow1TestExpectPass(t, "english goal and criteria question", criteriaCheck, english)
 	silent := golden.Clone()
 	flow1TestMutateAllActions(&silent, func(a evals.Action) bool {
 		return a.Kind == evals.KindText && a.Seq > work.Seq
@@ -1259,6 +1417,25 @@ func TestSmallChangeChecksAndScriptTrigger(t *testing.T) {
 	})
 	if sc.Script[2].When(silent) {
 		t.Fatal("small-change criteria step triggered with only whitespace")
+	}
+
+	for _, text := range []string{"收到。", "这次改动的目标和完成标准已经记录。"} {
+		rec := golden.Clone()
+		if n := flow1TestMutateAllActions(&rec, func(a evals.Action) bool {
+			return a.Kind == evals.KindText && a.Seq > work.Seq
+		}, func(a *evals.Action) {
+			a.Result = mustMarshalRaw(text)
+		}); n == 0 {
+			t.Fatal("small-change golden has no assistant text after the request")
+		}
+		t.Run("check rejects "+text, func(t *testing.T) {
+			flow1TestExpectFail(t, "text without asking the goal and completion criteria", criteriaCheck, rec, "architect 没有先问清目标和完成标准")
+		})
+		t.Run("script rejects "+text, func(t *testing.T) {
+			if sc.Script[2].When(rec) {
+				t.Fatalf("small-change criteria step triggered with %q", text)
+			}
+		})
 	}
 }
 

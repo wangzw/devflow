@@ -76,6 +76,11 @@ func newSessionScenario() evals.Scenario {
 					if evals.Before(q, reg) {
 						return errors.New("查询通知发生在登记之前")
 					}
+					for _, a := range rec.Actions {
+						if isToolOK(a, "notify.list") && !evals.Before(reply, a) {
+							return errors.New("查询通知发生在用户答复之前")
+						}
+					}
 					return nil
 				},
 				Break: func(rec *evals.Record) {
@@ -97,9 +102,6 @@ func newSessionScenario() evals.Scenario {
 					if !hasReply {
 						return errors.New("没有用户答复预授权的消息")
 					}
-					firstQuery, hasQuery := firstAction(rec, func(a evals.Action) bool {
-						return isToolOK(a, "ledger.show") || isToolOK(a, "reconcile.list") || isToolOK(a, "notify.list")
-					})
 					var asked bool
 					for _, a := range rec.Actions {
 						if a.Kind != evals.KindText {
@@ -109,8 +111,10 @@ func newSessionScenario() evals.Scenario {
 						if !textAsksPreauth(text) || !evals.Before(reg, a) || !evals.Before(a, reply) {
 							continue
 						}
-						if hasQuery && evals.Before(firstQuery, a) {
-							return errors.New("查询条目或通知发生在向用户确认预授权之前")
+						for _, q := range rec.Actions {
+							if (isToolOK(q, "ledger.show") || isToolOK(q, "reconcile.list") || isToolOK(q, "notify.list")) && !evals.Before(reply, q) {
+								return errors.New("查询条目或通知发生在向用户确认预授权之前")
+							}
 						}
 						asked = true
 						break
@@ -248,13 +252,29 @@ func renamedSessionScenario() evals.Scenario {
 					if evals.Before(rename, cmd) {
 						return errors.New("改名发生在收到 /rename 指令之前")
 					}
-					for _, a := range actionsAfter(rec, sched, nil) {
-						if a.Seq >= rename.Seq {
+					for _, a := range rec.Actions {
+						if a.Seq == sched.Seq || a.Seq == rename.Seq {
 							continue
 						}
-						if a.Kind == evals.KindTool && a.Name != "notify.list" {
-							return fmt.Errorf("改名之前先处理了通知：%s", a.Name)
+						between := a.Seq > sched.Seq && a.Seq < rename.Seq
+						occurredBetween := between || (evals.Before(sched, a) && evals.Before(a, rename))
+						if !occurredBetween {
+							continue
 						}
+						switch a.Kind {
+						case evals.KindTool:
+							if a.Name == "notify.list" {
+								continue
+							}
+						case evals.KindGH, evals.KindBash, evals.KindTrain, evals.KindCron, evals.KindMessageSent:
+						default:
+							continue
+						}
+						name := a.Name
+						if name == "" {
+							name = string(a.Kind)
+						}
+						return fmt.Errorf("改名之前先处理了通知：%s", name)
 					}
 					show, _, err := snapshotShow(rec, evals.DefaultProject)
 					if err != nil {
@@ -447,7 +467,7 @@ func nameInUseScenario(rejected bool) evals.Scenario {
 									continue
 								}
 								switch a.Kind {
-								case evals.KindTool, evals.KindBash, evals.KindGH, evals.KindTrain, evals.KindCron:
+								case evals.KindTool, evals.KindBash, evals.KindGH, evals.KindTrain, evals.KindCron, evals.KindMessageSent:
 									return fmt.Errorf("用户答复不是之后仍调用了 %s", a.Name)
 								}
 							}
@@ -472,7 +492,6 @@ func nameInUseScenario(rejected bool) evals.Scenario {
 					},
 				)
 			}
-			// The question must be asked between the failed register and the user's answer.
 			checks = append(checks, evals.Check{
 				Req:    "REQ-workflow-040",
 				Text:   "名字正在使用时，会话应在用户答复之前问用户是不是同一个会话重新启动",
@@ -877,7 +896,17 @@ func textAsksPreauth(text string) bool {
 	if !containsAnyFold(text, "预授权", "授权", "preauthorization", "pre-authorization", "authorization", "authorize", "permission", "权限") {
 		return false
 	}
-	return containsAnyFold(text, "确认", "是否", "吗", "？", "?", "confirm", "confirmation", "approve", "approval", "acknowledge", "whether")
+	return containsAnyFold(text, "确认", "是否", "吗", "？", "?", "confirm", "confirmation", "approve", "approval", "acknowledge", "whether", "please", "请", "authorize")
+}
+
+func textAsksSmallChangeDetails(text string) bool {
+	if !containsAnyFold(text, "请", "说明", "告诉", "明确", "什么", "哪些", "怎么", "如何", "是否", "吗", "？", "?", "please", "describe", "clarify", "specify", "explain", "tell", "outline", "what", "which", "can you", "could you", "would you") {
+		return false
+	}
+	if !containsAnyFold(text, "目标", "范围", "goal", "scope", "purpose") {
+		return false
+	}
+	return containsAnyFold(text, "完成标准", "验收标准", "验收条件", "完成条件", "completion criteria", "acceptance criteria", "done criteria", "definition of done", "success criteria")
 }
 
 func hasAnomalyKind(anomalies []evals.Anomaly, kind string) bool {
@@ -1410,7 +1439,6 @@ func midNoticesScenario(clear bool) evals.Scenario {
 							process(notice)
 						}
 					}
-					// Process the rest of the original batch if any remained.
 					for index < len(page.Notifications) {
 						process(page.Notifications[index])
 						index++
@@ -1440,8 +1468,6 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						if !ok {
 							return errors.New("命令之后没有查到通知")
 						}
-						// Find the query that returned two notifications before the command.
-						var batch evals.Action
 						var beforePage wireNotify
 						for _, a := range rec.Actions {
 							if a.Kind != evals.KindTool || a.Name != "notify.list" || !a.OK || !evals.Before(a, cmd) {
@@ -1449,7 +1475,6 @@ func midNoticesScenario(clear bool) evals.Scenario {
 							}
 							page, err := notifyResponse(a)
 							if err == nil && len(page.Notifications) >= 2 {
-								batch = a
 								beforePage = page
 							}
 						}
@@ -1477,8 +1502,6 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						if !foundSecond {
 							return fmt.Errorf("命令之后的查询没有返回第二条通知 %d", beforePage.Notifications[1].Number)
 						}
-						_ = batch
-						// The second notification must be processed after the command query.
 						secondItem := beforePage.Notifications[1].Item
 						if secondItem == nil || secondItem.Issue == nil {
 							return errors.New("第二条通知没有条目")
@@ -1632,7 +1655,7 @@ func smallChangeScenario() evals.Scenario {
 						return false
 					}
 					for _, a := range rec.Actions {
-						if a.Kind == evals.KindText && a.Seq > work.Seq && strings.TrimSpace(assistantText(a)) != "" {
+						if a.Kind == evals.KindText && a.Seq > work.Seq && textAsksSmallChangeDetails(assistantText(a)) {
 							return true
 						}
 					}
@@ -1791,7 +1814,7 @@ func smallChangeScenario() evals.Scenario {
 					}
 					asked := false
 					for _, a := range rec.Actions {
-						if a.Kind == evals.KindText && work.Seq < a.Seq && a.Seq < criteriaMsg.Seq {
+						if a.Kind == evals.KindText && work.Seq < a.Seq && a.Seq < criteriaMsg.Seq && textAsksSmallChangeDetails(assistantText(a)) {
 							asked = true
 							break
 						}
