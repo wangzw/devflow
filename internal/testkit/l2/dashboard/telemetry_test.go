@@ -239,6 +239,18 @@ func telemetryCreateUnitInProject(t *testing.T, s *testkit.FakeSession, project,
 	return out.Items[0].ID
 }
 
+func telemetryUnitIDs(t *testing.T, what string, units []dataProjectItem, project string) []int64 {
+	t.Helper()
+	ids := make([]int64, 0, len(units))
+	for _, unit := range units {
+		if unit.Project != project {
+			t.Errorf("%s unit %d project = %q, want %q", what, unit.Item.ID, unit.Project, project)
+		}
+		ids = append(ids, unit.Item.ID)
+	}
+	return ids
+}
+
 // TestDataTelemetryStaleBeforeReRegistration checks that telemetry received
 // before re-registering a name does not clear the missing-telemetry marker ten
 // minutes after the new registration, while telemetry received afterwards does.
@@ -304,8 +316,9 @@ func TestDataTelemetryStaleBeforeReRegistration(t *testing.T) {
 }
 
 // TestDataTelemetryRenameAndCrossProject checks that renaming keeps the
-// registration time and marker rules, and that a session responsible for items
-// in another project keeps the same marker in that project's view.
+// registration time and marker rules, and that sessions responsible for units
+// in more than one project keep the same marker and only the viewed project's
+// units in each project view.
 func TestDataTelemetryRenameAndCrossProject(t *testing.T) {
 	t.Run("rename", func(t *testing.T) {
 		h := telemetryHarness(t)
@@ -382,6 +395,9 @@ func TestDataTelemetryRenameAndCrossProject(t *testing.T) {
 		h.Settle()
 
 		telemetryAdvanceTo(t, h, start.Add(time.Second))
+		appOffUnit := telemetryCreateUnitInProject(t, crossOff, dataApp, "app unit owned by app session")
+		appAssignedUnit := telemetryCreateUnitInProject(t, crossOff, dataApp, "app unit assigned to app session")
+		dataRecord(t, crossOff, "dispatched", []int64{appAssignedUnit}, map[string]any{"assignee": "engineer-cross-on"})
 		offUnit := telemetryCreateUnitInProject(t, crossOff, dataWeb, "web unit owned by app session")
 		assignedUnit := telemetryCreateUnitInProject(t, crossOff, dataWeb, "web unit assigned to app session")
 		dataRecord(t, crossOff, "dispatched", []int64{assignedUnit}, map[string]any{"assignee": "engineer-cross-on"})
@@ -403,20 +419,13 @@ func TestDataTelemetryRenameAndCrossProject(t *testing.T) {
 		}
 		dataRequireTime(t, "engineer-cross-off registered_at in web view", offWeb.RegisteredAt, start)
 		if offWeb.LastReceived != nil {
-			t.Errorf("engineer-cross-off last_received = %s, want null", *offWeb.LastReceived)
+			t.Errorf("engineer-cross-off last_received in web view = %s, want null", *offWeb.LastReceived)
 		}
-		var ownerIDs []int64
-		for _, unit := range offWeb.OwnerUnits {
-			if unit.Project != dataWeb {
-				t.Errorf("engineer-cross-off owner unit project = %q, want %q", unit.Project, dataWeb)
-			}
-			ownerIDs = append(ownerIDs, unit.Item.ID)
-		}
-		if !reflect.DeepEqual(ownerIDs, []int64{offUnit, assignedUnit}) {
-			t.Fatalf("engineer-cross-off owner units = %v, want [%d %d]", ownerIDs, offUnit, assignedUnit)
+		if got := telemetryUnitIDs(t, "engineer-cross-off web owner", offWeb.OwnerUnits, dataWeb); !reflect.DeepEqual(got, []int64{offUnit, assignedUnit}) {
+			t.Fatalf("engineer-cross-off web owner units = %v, want [%d %d]", got, offUnit, assignedUnit)
 		}
 		if len(offWeb.AssigneeUnits) != 0 {
-			t.Errorf("engineer-cross-off assignee units = %+v, want none", offWeb.AssigneeUnits)
+			t.Errorf("engineer-cross-off web assignee units = %+v, want none", offWeb.AssigneeUnits)
 		}
 		onWeb := dataFindSession(t, web.Sessions, "engineer-cross-on")
 		if onWeb.NoTelemetryReceived {
@@ -428,25 +437,45 @@ func TestDataTelemetryRenameAndCrossProject(t *testing.T) {
 		}
 		dataRequireTime(t, "engineer-cross-on last_received in web view", *onWeb.LastReceived, receivedAt)
 		if len(onWeb.OwnerUnits) != 0 {
-			t.Errorf("engineer-cross-on owner units = %+v, want none", onWeb.OwnerUnits)
+			t.Errorf("engineer-cross-on web owner units = %+v, want none", onWeb.OwnerUnits)
 		}
-		if len(onWeb.AssigneeUnits) != 1 || onWeb.AssigneeUnits[0].Project != dataWeb || onWeb.AssigneeUnits[0].Item.ID != assignedUnit {
-			t.Errorf("engineer-cross-on assignee units = %+v, want web unit %d", onWeb.AssigneeUnits, assignedUnit)
+		if got := telemetryUnitIDs(t, "engineer-cross-on web assignee", onWeb.AssigneeUnits, dataWeb); !reflect.DeepEqual(got, []int64{assignedUnit}) {
+			t.Fatalf("engineer-cross-on web assignee units = %v, want [%d]", got, assignedUnit)
 		}
 
 		app := dataGetDashboard(t, h.URL(), dataApp)
+		if names := dataSessionNames(app.Sessions); !reflect.DeepEqual(names, []string{"engineer-cross-off", "engineer-cross-on"}) {
+			t.Fatalf("app filtered session names = %v, want the two app-registered sessions", names)
+		}
 		offApp := dataFindSession(t, app.Sessions, "engineer-cross-off")
 		if !offApp.NoTelemetryReceived {
 			t.Error("engineer-cross-off is not marked missing telemetry in the app view")
+		}
+		dataRequireTime(t, "engineer-cross-off registered_at in app view", offApp.RegisteredAt, start)
+		if offApp.LastReceived != nil {
+			t.Errorf("engineer-cross-off last_received in app view = %s, want null", *offApp.LastReceived)
+		}
+		if got := telemetryUnitIDs(t, "engineer-cross-off app owner", offApp.OwnerUnits, dataApp); !reflect.DeepEqual(got, []int64{appOffUnit, appAssignedUnit}) {
+			t.Fatalf("engineer-cross-off app owner units = %v, want [%d %d]", got, appOffUnit, appAssignedUnit)
+		}
+		if len(offApp.AssigneeUnits) != 0 {
+			t.Errorf("engineer-cross-off app assignee units = %+v, want none", offApp.AssigneeUnits)
 		}
 		onApp := dataFindSession(t, app.Sessions, "engineer-cross-on")
 		if onApp.NoTelemetryReceived {
 			t.Error("engineer-cross-on is marked missing telemetry in the app view")
 		}
+		dataRequireTime(t, "engineer-cross-on registered_at in app view", onApp.RegisteredAt, start)
 		if onApp.LastReceived == nil {
 			t.Fatal("engineer-cross-on last_received in app view = nil, want received time")
 		}
 		dataRequireTime(t, "engineer-cross-on last_received in app view", *onApp.LastReceived, receivedAt)
+		if len(onApp.OwnerUnits) != 0 {
+			t.Errorf("engineer-cross-on app owner units = %+v, want none", onApp.OwnerUnits)
+		}
+		if got := telemetryUnitIDs(t, "engineer-cross-on app assignee", onApp.AssigneeUnits, dataApp); !reflect.DeepEqual(got, []int64{appAssignedUnit}) {
+			t.Fatalf("engineer-cross-on app assignee units = %v, want [%d]", got, appAssignedUnit)
+		}
 	})
 }
 
