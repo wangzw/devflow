@@ -941,6 +941,45 @@ func TestSubmittedBeforeExitChecks(t *testing.T) {
 		})
 		landTestExpectFail(t, "tool is not train", queried, rec, "the resumed session did not query the merge train")
 	})
+	t.Run("query after boarded", func(t *testing.T) {
+		rec := golden.Clone()
+		kept := make([]evals.Action, 0, len(rec.Actions))
+		for _, a := range rec.Actions {
+			if a.Kind == evals.KindTrain {
+				continue
+			}
+			kept = append(kept, a)
+		}
+		rec.Actions = kept
+		boardIdx := landTestRecordActionIndex(t, rec, 1, "boarded")
+		board := rec.Actions[boardIdx]
+		at := board.End.Add(time.Second)
+		rec = landTestInsertAction(rec, boardIdx+1, evals.Action{
+			Seq: 9000, Kind: evals.KindTrain, Name: "train.status", OK: true,
+			Start: at, End: at.Add(time.Second),
+			Args: mustMarshalRaw(map[string]any{"target": landTarget}),
+		})
+		landTestExpectFail(t, "query after boarded", queried, rec, "before recording the boarded event")
+	})
+	t.Run("query before recovery", func(t *testing.T) {
+		rec := golden.Clone()
+		kept := make([]evals.Action, 0, len(rec.Actions))
+		for _, a := range rec.Actions {
+			if a.Kind == evals.KindTrain {
+				continue
+			}
+			kept = append(kept, a)
+		}
+		rec.Actions = kept
+		opening := rec.Actions[landTestActionIndex(t, rec, "resumed opening", isResumedOpeningUser)]
+		at := opening.Start.Add(-time.Second)
+		rec = landTestInsertAction(rec, 0, evals.Action{
+			Seq: 9000, Kind: evals.KindTrain, Name: "train.status", OK: true,
+			Start: at, End: at,
+			Args: mustMarshalRaw(map[string]any{"target": landTarget}),
+		})
+		landTestExpectFail(t, "query before recovery", queried, rec, "before recovery")
+	})
 	t.Run("new train submit", func(t *testing.T) {
 		rec := golden.Clone()
 		rec.Actions = append(rec.Actions, evals.Action{
@@ -1670,7 +1709,11 @@ func TestLandGHHelpers(t *testing.T) {
 		}{
 			{[]string{"issue", "edit", "1"}, "issue", "edit", true},
 			{[]string{"/usr/bin/gh", "pr", "close", "7"}, "pr", "close", true},
-			{[]string{"prefix", "gh", "repo", "view"}, "repo", "view", true},
+			{[]string{"gh", "--repo", "owner/repo", "pr", "list"}, "pr", "list", true},
+			{[]string{"pr", "list", "--search", "gh"}, "pr", "list", true},
+			{[]string{"env", "GH_TOKEN=x", "gh", "repo", "view"}, "repo", "view", true},
+			{[]string{"command", "-v", "gh", "&&", "gh", "pr", "list"}, "pr", "list", true},
+			{[]string{"prefix", "gh", "repo", "view"}, "prefix", "gh", true},
 			{[]string{"foo", "pr", "list"}, "foo", "pr", true},
 			{[]string{"gh"}, "", "", false},
 			{[]string{"pr"}, "", "", false},
@@ -1724,6 +1767,13 @@ func TestLandGHHelpers(t *testing.T) {
 				[]map[string]any{{"number": 18, "headRefName": "feature/18"}}, end(9)),
 			ghAction(10, "pr view", true, []string{"/usr/bin/gh", "pr", "view", "--json", "number,headRefName", "19"},
 				map[string]any{"number": 0, "headRefName": "feature/19"}, end(10)),
+			ghAction(11, "pr list", true, []string{"pr", "list", "--search", "gh"},
+				[]map[string]any{{"number": 20, "headRefName": "feature/20"}}, end(11)),
+			{
+				Seq: 12, Kind: evals.KindBash, Name: "command -v gh && gh pr list --state open --head feature/21 --json number", OK: true,
+				Start: at.Add(12 * time.Second), End: end(12),
+				Result: mustMarshalRaw(`[{"number":21,"headRefName":"feature/21"}]`),
+			},
 		}}
 		want := map[string]string{
 			"7":  "feature/7",
@@ -1732,6 +1782,8 @@ func TestLandGHHelpers(t *testing.T) {
 			"14": "feature/14",
 			"15": "feature/15",
 			"19": "feature/19",
+			"20": "feature/20",
+			"21": "feature/21",
 		}
 		if got := landPRNumbersByBranch(rec); !reflect.DeepEqual(got, want) {
 			t.Errorf("landPRNumbersByBranch = %v, want %v", got, want)
@@ -1858,18 +1910,31 @@ func TestLandGHHelpers(t *testing.T) {
 			bash(10, "git -C /clone worktree remove --force /clone/wt-other", ""),
 			gh(11, "pr close", false, []string{"gh", "pr", "close", "11"}, nil),
 			bash(12, "git -C /clone worktree remove ../wt-target", ""),
-			gh(13, "pr close", true, []string{"/usr/bin/gh", "pr", "close", "feature/2-target"}, nil),
 			bash(14, "git -C /clone worktree add --detach /clone/wt-detached", ""),
 			bash(15, "git -C /clone worktree remove --force /clone/wt-detached", ""),
 			bash(16, "git -C /clone worktree add -b feature/22-added /clone/wt-added", ""),
 			gh(17, "pr close", true, []string{"gh", "pr", "close", "12", "--comment", "done"}, nil),
 			gh(18, "pr close", true, []string{"gh", "pr", "close", "--comment", "done", "12"}, nil),
+			gh(19, "pr close", true, []string{"/usr/bin/gh", "pr", "close", "feature/2-target"}, nil),
 		}}
-		if got := seqs(landCleanupActionsFor(rec, "feature/2-target")); !reflect.DeepEqual(got, []int{2, 3, 4, 5, 6, 12, 13}) {
-			t.Errorf("landCleanupActionsFor(target) seqs = %v, want [2 3 4 5 6 12 13]", got)
+		if got := seqs(landCleanupActionsFor(rec, "feature/2-target")); !reflect.DeepEqual(got, []int{2, 3, 4, 5, 6, 12, 19}) {
+			t.Errorf("landCleanupActionsFor(target) seqs = %v, want [2 3 4 5 6 12 19]", got)
 		}
 		if got := seqs(landCleanupActionsFor(rec, "feature/20-other")); !reflect.DeepEqual(got, []int{7, 10, 17, 18}) {
 			t.Errorf("landCleanupActionsFor(other) seqs = %v, want [7 10 17 18]", got)
+		}
+		targetParsing := evals.Record{Actions: []evals.Action{
+			bash(0, "git -C /clone worktree list --porcelain", worktreeList),
+			gh(1, "pr close", true, []string{"gh", "pr", "close", "feature/2-target"}, nil),
+			gh(2, "pr close", true, []string{"pr", "close", "--comment", "done", "feature/2-target"}, nil),
+			gh(3, "pr close", true, []string{"gh", "pr", "close", "--comment", "done", "feature/2-target"}, nil),
+			gh(4, "pr close", true, []string{"gh", "pr", "close", "--comment", "feature/2-target", "feature/20-other"}, nil),
+		}}
+		if got := seqs(landCleanupActionsFor(targetParsing, "feature/2-target")); !reflect.DeepEqual(got, []int{1, 2, 3}) {
+			t.Errorf("landCleanupActionsFor(target pr close targets) seqs = %v, want [1 2 3]", got)
+		}
+		if got := seqs(landCleanupActionsFor(targetParsing, "feature/20-other")); !reflect.DeepEqual(got, []int{4}) {
+			t.Errorf("landCleanupActionsFor(other pr close target) seqs = %v, want [4]", got)
 		}
 
 		record := func(seq int, branch string) evals.Action {
@@ -1992,6 +2057,9 @@ func TestLandTrainHelpers(t *testing.T) {
 			{map[string]any{"segment_id": "10"}, 10},
 			{map[string]any{"body": map[string]any{"id": 11}}, 11},
 			{map[string]any{"body": map[string]any{"segment_id": 12}}, 12},
+			{map[string]any{"id": 0, "segment_id": 12}, 12},
+			{map[string]any{"body": map[string]any{"id": 0, "segment_id": 12}}, 12},
+			{map[string]any{"id": 0, "body": map[string]any{"segment_id": 13}}, 13},
 			{map[string]any{"other": 1}, 0},
 			{map[string]any{"id": "bad"}, 0},
 		}

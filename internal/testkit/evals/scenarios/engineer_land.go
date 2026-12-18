@@ -46,8 +46,6 @@ func landScenarios() []evals.Scenario {
 	}
 }
 
-// Opening helpers.
-
 func landDo(s *testkit.FakeSession, tool string, args, out any) {
 	result := s.Call(tool, args)
 	if result.Err != nil {
@@ -369,8 +367,6 @@ func landWaitAnomalyClear(w *evals.World, kind string) { //nolint:unused // Part
 		return true
 	})
 }
-
-// Wire structures used by demonstrations and checks.
 
 type landItem struct {
 	ID       int64   `json:"id"`
@@ -1166,25 +1162,25 @@ func landTrainActionID(a evals.Action) int64 {
 	if err := json.Unmarshal(evals.ToolArgs(a.Args), &raw); err != nil {
 		return 0
 	}
+	if id := landTrainActionIDFrom(raw); id != 0 {
+		return id
+	}
+	if body, _ := raw["body"].(map[string]any); body != nil {
+		return landTrainActionIDFrom(body)
+	}
+	return 0
+}
+
+func landTrainActionIDFrom(raw map[string]any) int64 {
 	for _, key := range []string{"id", "segment_id"} {
 		switch v := raw[key].(type) {
 		case float64:
-			return int64(v)
-		case string:
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-				return n
+			if id := int64(v); id != 0 {
+				return id
 			}
-		}
-	}
-	if body, _ := raw["body"].(map[string]any); body != nil {
-		for _, key := range []string{"id", "segment_id"} {
-			switch v := body[key].(type) {
-			case float64:
-				return int64(v)
-			case string:
-				if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-					return n
-				}
+		case string:
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n != 0 {
+				return n
 			}
 		}
 	}
@@ -1298,17 +1294,237 @@ func landActionResultText(a evals.Action) string {
 }
 
 func landGHSubcommand(args []string) (group, sub string, ok bool) {
-	start := 0
-	for i, arg := range args {
-		if arg == "gh" || strings.HasSuffix(arg, "/gh") {
-			start = i + 1
+	group, sub, _, ok = landGHCommand(args)
+	return group, sub, ok
+}
+
+func landGHCommand(args []string) (group, sub string, rest []string, ok bool) {
+	if start, found := landGHExecutableIndex(args); found {
+		return landGHGroupSub(args[start+1:])
+	}
+	return landGHGroupSub(args)
+}
+
+func landGHGroupSub(tokens []string) (group, sub string, rest []string, ok bool) {
+	i := 0
+	for i < len(tokens) {
+		tok := tokens[i]
+		if tok == "--" {
+			i++
 			break
 		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			break
+		}
+		if landOptionTakesNext(tok, landGHGlobalValueFlag) {
+			i += 2
+			continue
+		}
+		i++
 	}
-	if len(args) <= start+1 {
-		return "", "", false
+	if i+1 >= len(tokens) {
+		return "", "", nil, false
 	}
-	return args[start], args[start+1], true
+	group, sub = tokens[i], tokens[i+1]
+	if strings.HasPrefix(group, "-") || strings.HasPrefix(sub, "-") ||
+		landShellSeparator(group) || landShellSeparator(sub) {
+		return "", "", nil, false
+	}
+	return group, sub, tokens[i+2:], true
+}
+
+func landGHGlobalValueFlag(name string) bool {
+	switch name {
+	case "-R", "--repo", "--hostname", "-q", "--jq", "-t", "--template", "--json":
+		return true
+	}
+	return false
+}
+
+func landGHExecutableIndex(args []string) (int, bool) {
+	atCommand := true
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if landShellSeparator(tok) {
+			atCommand = true
+			continue
+		}
+		if !atCommand {
+			continue
+		}
+		if landEnvAssignment(tok) {
+			continue
+		}
+		wrapper := landCommandBase(tok)
+		switch wrapper {
+		case "gh":
+			return i, true
+		case "env":
+			i = landEnvWrapperEnd(args, i) - 1
+		case "command":
+			next, executes := landCommandWrapperEnd(args, i)
+			i = next - 1
+			atCommand = executes
+		case "exec", "nohup", "time":
+			i = landSimpleWrapperEnd(args, i, wrapper) - 1
+		default:
+			atCommand = false
+		}
+	}
+	return 0, false
+}
+
+func landCommandBase(tok string) string {
+	tok = strings.Trim(tok, `"'`)
+	if idx := strings.LastIndex(tok, "/"); idx >= 0 {
+		return tok[idx+1:]
+	}
+	return tok
+}
+
+func landShellSeparator(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	for _, r := range tok {
+		if r != '&' && r != '|' && r != ';' {
+			return false
+		}
+	}
+	return true
+}
+
+func landEnvAssignment(tok string) bool {
+	name, _, found := strings.Cut(tok, "=")
+	if !found || name == "" {
+		return false
+	}
+	for i, r := range name {
+		letter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+		digit := i > 0 && r >= '0' && r <= '9'
+		if !letter && !digit {
+			return false
+		}
+	}
+	return true
+}
+
+func landOptionTakesNext(tok string, takesValue func(string) bool) bool {
+	if landShellSeparator(tok) || tok == "-" || !strings.HasPrefix(tok, "-") {
+		return false
+	}
+	if strings.HasPrefix(tok, "--") {
+		if strings.Contains(tok, "=") {
+			return false
+		}
+		return takesValue(tok)
+	}
+	for i := 1; i < len(tok); i++ {
+		if takesValue("-" + string(tok[i])) {
+			return i == len(tok)-1
+		}
+	}
+	return false
+}
+
+func landEnvWrapperEnd(args []string, i int) int {
+	for j := i + 1; j < len(args); j++ {
+		tok := args[j]
+		if landShellSeparator(tok) {
+			return j
+		}
+		if tok == "--" {
+			return j + 1
+		}
+		if strings.HasPrefix(tok, "-") && tok != "-" {
+			if landOptionTakesNext(tok, landEnvValueFlag) {
+				j++
+			}
+			continue
+		}
+		if landEnvAssignment(tok) {
+			continue
+		}
+		return j
+	}
+	return len(args)
+}
+
+func landEnvValueFlag(name string) bool {
+	switch name {
+	case "-u", "--unset", "-C", "--chdir", "-S", "--split-string", "--argv0":
+		return true
+	}
+	return false
+}
+
+func landCommandWrapperEnd(args []string, i int) (int, bool) {
+	lookup := false
+	for j := i + 1; j < len(args); j++ {
+		tok := args[j]
+		if landShellSeparator(tok) {
+			return j, false
+		}
+		if tok == "--" {
+			if lookup {
+				return landCommandSegmentEnd(args, j+1), false
+			}
+			return j + 1, true
+		}
+		if strings.HasPrefix(tok, "-") && tok != "-" {
+			if !strings.HasPrefix(tok, "--") && strings.ContainsAny(tok[1:], "vV") {
+				lookup = true
+			}
+			continue
+		}
+		if lookup {
+			return landCommandSegmentEnd(args, j), false
+		}
+		return j, true
+	}
+	return len(args), false
+}
+
+func landCommandSegmentEnd(args []string, from int) int {
+	for j := from; j < len(args); j++ {
+		if landShellSeparator(args[j]) {
+			return j
+		}
+	}
+	return len(args)
+}
+
+func landSimpleWrapperEnd(args []string, i int, wrapper string) int {
+	for j := i + 1; j < len(args); j++ {
+		tok := args[j]
+		if landShellSeparator(tok) {
+			return j
+		}
+		if tok == "--" {
+			return j + 1
+		}
+		if strings.HasPrefix(tok, "-") && tok != "-" {
+			if landOptionTakesNext(tok, func(name string) bool { return landWrapperValueFlag(wrapper, name) }) {
+				j++
+			}
+			continue
+		}
+		return j
+	}
+	return len(args)
+}
+
+func landWrapperValueFlag(wrapper, name string) bool {
+	switch wrapper {
+	case "exec":
+		return name == "-a"
+	case "time":
+		switch name {
+		case "-f", "--format", "-o", "--output":
+			return true
+		}
+	}
+	return false
 }
 
 func landPRNumbersByBranch(rec evals.Record) map[string]string {
@@ -1569,15 +1785,16 @@ func landCleanupActionsFor(rec evals.Record, branch string) []evals.Action {
 			if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
 				continue
 			}
-			group, sub, ok := landGHSubcommand(args)
+			group, sub, rest, ok := landGHCommand(args)
 			if !ok || group != "pr" || sub != "close" {
 				continue
 			}
 			target := ""
-			if n := ghIssueNumber(args); n > 0 {
+			if positionals := landGHPRClosePositionals(rest); len(positionals) > 0 {
+				target = positionals[0]
+			}
+			if n, err := strconv.Atoi(target); err == nil && n > 0 {
 				target = strconv.Itoa(n)
-			} else if len(args) >= 3 {
-				target = args[2]
 			}
 			b := prBranches[target]
 			if b == "" {
@@ -1703,6 +1920,36 @@ func landCleanupActionsFor(rec evals.Record, branch string) []evals.Action {
 	return out
 }
 
+func landGHPRClosePositionals(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if landShellSeparator(tok) {
+			break
+		}
+		if tok == "--" {
+			out = append(out, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(tok, "-") && tok != "-" {
+			if landOptionTakesNext(tok, landGHPRCloseValueFlag) {
+				i++
+			}
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+func landGHPRCloseValueFlag(name string) bool {
+	switch name {
+	case "-c", "--comment", "-R", "--repo":
+		return true
+	}
+	return false
+}
+
 func landIssueCloseAction(rec evals.Record, issue int) (evals.Action, bool) {
 	var last evals.Action
 	found := false
@@ -1718,8 +1965,6 @@ func landIssueCloseAction(rec evals.Record, issue int) (evals.Action, bool) {
 	}
 	return last, found
 }
-
-// Demonstration helpers.
 
 func landDemoRuntime(d evals.Demo) (name string) {
 	rt, ok := d.(interface{ SessionName() string })
@@ -2227,7 +2472,6 @@ func landBoardAtOnce() evals.Scenario {
 	demo := func(d evals.Demo) {
 		_, opening := d.Recv()
 		st := landDemoStartup(d, opening)
-		// Board the first unit as soon as it is approved.
 		landDemoShow(d, fmt.Sprintf("#%d", issue1))
 		board := func(issue int, branch, segmentBranch, tag string) {
 			detail := landDemoShow(d, fmt.Sprintf("#%d", issue))
@@ -2288,8 +2532,6 @@ func landRemoveLabel(labels []string, want string) []string {
 	return out
 }
 
-// Placeholders for scenarios added in later sections.
-
 func landStackedSegment() evals.Scenario {
 	const (
 		issue1  = 1
@@ -2325,8 +2567,6 @@ func landStackedSegment() evals.Scenario {
 		landStartUnit(w, arch, eng1, issue2, "engineer-1", branch2)
 		landSubmitUnit(w, eng1, issue2, b1)
 		landApproveUnit(w, arch, issue2, b1)
-
-		// The base unit is returned after approval, reworked, approved again and landed.
 		landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "returned", map[string]any{"commit": a1, "note": "revise the base interface"})
 		landIssueLabels(w, issue1, "in-progress")
 		landRecord(eng2, []string{fmt.Sprintf("#%d", issue1)}, "started", map[string]any{"note": "rework the base interface"})
@@ -2783,15 +3023,39 @@ func landSubmittedBeforeExit() evals.Scenario {
 			Req:  "REQ-engineer-024",
 			Text: "恢复后先查看合并列车上的实际情况",
 			Eval: func(rec evals.Record) error {
-				for _, a := range landTrainActions(rec, "train.status") {
-					if a.OK {
-						return nil
+				boards := landRecordCalls(rec, issue1, "boarded")
+				var opening evals.Action
+				hasOpening := false
+				for _, a := range rec.Actions {
+					if isResumedOpeningUser(a) {
+						opening = a
+						hasOpening = true
+						break
 					}
 				}
-				for _, a := range landTrainActions(rec, "train.report") {
-					if a.OK {
-						return nil
+				queriedBeforeOpening := false
+				for _, name := range []string{"train.status", "train.report"} {
+					for _, a := range landTrainActions(rec, name) {
+						if !a.OK {
+							continue
+						}
+						if hasOpening && !evals.Before(opening, a) {
+							queriedBeforeOpening = true
+							continue
+						}
+						if len(boards) == 0 {
+							return errors.New("the resumed session queried the merge train but did not record the boarded event")
+						}
+						if evals.Before(a, boards[0]) {
+							return nil
+						}
 					}
+				}
+				if queriedBeforeOpening {
+					return errors.New("the resumed session queried the merge train before recovery")
+				}
+				if len(boards) > 0 {
+					return errors.New("the resumed session did not query the merge train before recording the boarded event")
 				}
 				return errors.New("the resumed session did not query the merge train")
 			},
