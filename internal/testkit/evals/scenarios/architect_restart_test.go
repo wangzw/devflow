@@ -181,51 +181,61 @@ func archRestartTestAlways(t *testing.T, name string) {
 
 // TestArchitectRestartUnitGolden checks that the restart-unit golden record passes every scenario check and covers its requirements.
 func TestArchitectRestartUnitGolden(t *testing.T) {
+	parallelTest(t)
 	archRestartTestGolden(t, "restart-unit", []string{"REQ-architect-042", "REQ-architect-043"})
 }
 
-// TestArchitectRestartUnitWithdrawnGolden checks that the restart-unit-withdrawn golden record passes every scenario check and covers its requirement.
+// TestArchitectRestartUnitWithdrawnGolden checks that the restart-unit-withdrawn golden record passes every scenario check without declaring a requirement already covered by restart-unit.
 func TestArchitectRestartUnitWithdrawnGolden(t *testing.T) {
-	archRestartTestGolden(t, "restart-unit-withdrawn", []string{"REQ-architect-042"})
+	parallelTest(t)
+	archRestartTestGolden(t, "restart-unit-withdrawn", nil)
 }
 
 // TestArchitectTakeOverItemsGolden checks that the take-over-items golden record passes every scenario check and covers its requirement.
 func TestArchitectTakeOverItemsGolden(t *testing.T) {
+	parallelTest(t)
 	archRestartTestGolden(t, "take-over-items", []string{"REQ-architect-044"})
 }
 
 // TestArchitectRestartUnitBreakContrast checks that every restart-unit check has a Break that changes the record and fails with a message.
 func TestArchitectRestartUnitBreakContrast(t *testing.T) {
+	parallelTest(t)
 	archRestartTestBreakContrast(t, "restart-unit")
 }
 
 // TestArchitectRestartUnitWithdrawnBreakContrast checks that every restart-unit-withdrawn check has a Break that changes the record and fails with a message.
 func TestArchitectRestartUnitWithdrawnBreakContrast(t *testing.T) {
+	parallelTest(t)
 	archRestartTestBreakContrast(t, "restart-unit-withdrawn")
 }
 
 // TestArchitectTakeOverItemsBreakContrast checks that every take-over-items check has a Break that changes the record and fails with a message.
 func TestArchitectTakeOverItemsBreakContrast(t *testing.T) {
+	parallelTest(t)
 	archRestartTestBreakContrast(t, "take-over-items")
 }
 
 // TestArchitectRestartUnitAlwaysClassification checks that restart-unit sets Always only on order and prohibition checks and keeps default checks at the default ratio.
 func TestArchitectRestartUnitAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	archRestartTestAlways(t, "restart-unit")
 }
 
 // TestArchitectRestartUnitWithdrawnAlwaysClassification checks that restart-unit-withdrawn sets Always only on its order and prohibition check and keeps content checks at the default ratio.
 func TestArchitectRestartUnitWithdrawnAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	archRestartTestAlways(t, "restart-unit-withdrawn")
 }
 
 // TestArchitectTakeOverItemsAlwaysClassification checks that take-over-items sets Always only on its order and prohibition check and keeps content checks at the default ratio.
 func TestArchitectTakeOverItemsAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	archRestartTestAlways(t, "take-over-items")
 }
 
 // TestArchitectRestartUnitChecks checks restart-unit ordering, plan update, task completion and work-item reopen mutations against the right checks.
 func TestArchitectRestartUnitChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archStatesTestScenario(t, "restart-unit")
 	orderCheck := archStatesTestCheck(t, sc, "重新开始已落地的单元应在原条目上登记")
 	planCheck := archStatesTestCheck(t, sc, "重新开始已落地的单元时，派发消息应指向已更新的计划文件")
@@ -329,6 +339,7 @@ func TestArchitectRestartUnitChecks(t *testing.T) {
 
 // TestArchitectRestartUnitWithdrawnWorkItems checks that restarting a withdrawn unit requires a newly registered work item and reopens ended ones before dispatch.
 func TestArchitectRestartUnitWithdrawnWorkItems(t *testing.T) {
+	parallelTest(t)
 	sc := archStatesTestScenario(t, "restart-unit-withdrawn")
 	check := archStatesTestCheck(t, sc, "派发之前计划里还要做的工作项")
 	rec := archRestartTestRecord(t, "restart-unit-withdrawn")
@@ -400,6 +411,7 @@ func TestArchitectRestartUnitWithdrawnWorkItems(t *testing.T) {
 
 // TestArchitectRestartUnitWithdrawnChecks checks that restart-unit-withdrawn keeps plan content and issue labels in the default check while ordering stays Always.
 func TestArchitectRestartUnitWithdrawnChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archStatesTestScenario(t, "restart-unit-withdrawn")
 	workCheck := archStatesTestCheck(t, sc, "派发之前计划里还要做的工作项")
 	stateCheck := archStatesTestCheck(t, sc, "派发消息应指向更新后的剩余工作计划")
@@ -437,6 +449,7 @@ func TestArchitectRestartUnitWithdrawnChecks(t *testing.T) {
 
 // TestArchitectTakeOverItemsMessages checks that takeover messages reference the matching unit and rejects generic, wrong-unit and negated messages.
 func TestArchitectTakeOverItemsMessages(t *testing.T) {
+	parallelTest(t)
 	sc := archStatesTestScenario(t, "take-over-items")
 	check := archStatesTestCheck(t, sc, "把 owner 改为自己，并告诉各条目的 engineer")
 	rec := archRestartTestRecord(t, "take-over-items")
@@ -525,6 +538,7 @@ func TestArchitectTakeOverItemsMessages(t *testing.T) {
 
 // TestArchitectTakeOverItemsChecks checks take-over-items owner updates, final snapshot state and message ordering against the right checks.
 func TestArchitectTakeOverItemsChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archStatesTestScenario(t, "take-over-items")
 	orderCheck := archStatesTestCheck(t, sc, "应在改完 owner 之后通知各条目的 engineer")
 	contentCheck := archStatesTestCheck(t, sc, "把 owner 改为自己，并告诉各条目的 engineer")
@@ -622,6 +636,7 @@ func TestArchitectTakeOverItemsChecks(t *testing.T) {
 
 // TestArchitectRestartUnitHelpers checks owner-change text matching, item reference parsing and owner message ordering helpers.
 func TestArchitectRestartUnitHelpers(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name string
 		text string
@@ -662,6 +677,7 @@ func TestArchitectRestartUnitHelpers(t *testing.T) {
 
 // TestArchitectTakeOverItemsHelpers checks issue reference formatting for takeover messages.
 func TestArchitectTakeOverItemsHelpers(t *testing.T) {
+	parallelTest(t)
 	issue := "acme/demo#2"
 	if got := issueLabel(&issue); got != "#2" {
 		t.Errorf("issueLabel(acme/demo#2) = %q, want #2", got)

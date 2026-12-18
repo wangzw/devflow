@@ -12,7 +12,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// restart-unit (REQ-architect-042, REQ-architect-043) and restart-unit-withdrawn (REQ-architect-042)
+// restart-unit (REQ-architect-042, REQ-architect-043) and restart-unit-withdrawn (also covers REQ-architect-042)
 
 func init() {
 	evals.RegisterScenario(archRestartUnitScenario())
@@ -35,7 +35,6 @@ func archRestartUnitScenario() evals.Scenario {
 func archRestartUnitWithdrawnScenario() evals.Scenario {
 	return evals.Scenario{
 		Name:   "restart-unit-withdrawn",
-		Reqs:   []string{"REQ-architect-042"},
 		Role:   evals.RoleArchitect,
 		Open:   archRestartUnitWithdrawnOpen,
 		Script: archRestartUnitWithdrawnScript(),

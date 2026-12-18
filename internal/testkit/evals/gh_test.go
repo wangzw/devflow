@@ -140,11 +140,21 @@ func (f *ghFixture) runStdin(stdin string, args ...string) (string, string, int)
 
 func (f *ghFixture) runIn(env []string, cwd, stdin string, args ...string) (string, string, int) {
 	f.t.Helper()
-	stdout, stderr, code, err := execFakeGH(f.bin, env, cwd, stdin, args...)
-	if err != nil {
-		f.t.Fatalf("running fake gh %v: %v", args, err)
+	var stdout, stderr bytes.Buffer
+	getenv := func(key string) string {
+		value := ""
+		for _, entry := range env {
+			name, entryValue, ok := strings.Cut(entry, "=")
+			if ok && name == key {
+				value = entryValue
+			}
+		}
+		return value
 	}
-	return stdout, stderr, code
+	code := ghMain(args, strings.NewReader(stdin), &stdout, &stderr, getenv, func() (string, error) {
+		return cwd, nil
+	})
+	return stdout.String(), stderr.String(), code
 }
 
 func execFakeGH(bin string, env []string, cwd, stdin string, args ...string) (string, string, int, error) {

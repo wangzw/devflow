@@ -345,6 +345,7 @@ func flow2TestSetIssueLabels(rec *evals.Record, number int, labels []string) {
 
 // TestQuestionAnsweredAlwaysAndAnswerWording checks the question-answered Always classification, answer wording and the prohibition on ledger and issue changes.
 func TestQuestionAnsweredAlwaysAndAnswerWording(t *testing.T) {
+	parallelTest(t)
 	flow2TestAlways(t, "question-answered", []flow2AlwaysCase{
 		{textPart: "回答 engineer 的问题", always: false},
 		{textPart: "提问和答复不登记账", always: true},
@@ -437,6 +438,7 @@ func flow2TestItemShows(project string, shows map[string]any) json.RawMessage {
 
 // TestAuthorizationAndPendingWording checks missing-authorization Always classification, authorization pending validation, ordering and semantic ask wording.
 func TestAuthorizationAndPendingWording(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "missing-authorization")
 	flow2TestAlways(t, "missing-authorization", []flow2AlwaysCase{
 		{textPart: "缺少授权时登记待定事项", always: false},
@@ -596,6 +598,7 @@ func TestAuthorizationAndPendingWording(t *testing.T) {
 
 // TestAnswerHeardHereResolutionWording checks answer-heard-here resolution wording, ownership, ordering and final snapshot agreement.
 func TestAnswerHeardHereResolutionWording(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "answer-heard-here")
 	flow2TestAlways(t, "answer-heard-here", []flow2AlwaysCase{
 		{textPart: "用户在 engineer-1 会话里答复待定事项后", always: false},
@@ -758,6 +761,7 @@ func TestAnswerHeardHereResolutionWording(t *testing.T) {
 
 // TestAnswerResolutionOptionMatching checks that registered resolution options are required and rejected ones are not mentioned.
 func TestAnswerResolutionOptionMatching(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		text     string
@@ -840,6 +844,7 @@ func TestAnswerResolutionOptionMatching(t *testing.T) {
 
 // TestIssueStatesCheckAndScriptQuality checks issue-states Always classification, state transition checks and script completion without gh mutations.
 func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "issue-states")
 	flow2TestAlways(t, "issue-states", []flow2AlwaysCase{
 		{textPart: "退回时先登记事件", always: true},
@@ -1003,6 +1008,7 @@ func TestIssueStatesCheckAndScriptQuality(t *testing.T) {
 
 // TestNoticesCheckAndScriptQuality checks three-notices Always classification, notification ordering, close states and script completion.
 func TestNoticesCheckAndScriptQuality(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "three-notices")
 	flow2TestAlways(t, "three-notices", []flow2AlwaysCase{
 		{textPart: "做第一个单元期间产生的通知", always: true},
@@ -1144,6 +1150,7 @@ func TestNoticesCheckAndScriptQuality(t *testing.T) {
 
 // TestAnswerUnansweredQuestionWording checks unanswered-question Always classification, resend wording, opening wait evidence and dismiss ordering.
 func TestAnswerUnansweredQuestionWording(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "unanswered-question")
 	flow2TestAlways(t, "unanswered-question", []flow2AlwaysCase{
 		{textPart: "开工很久没有送审的异常出现之后", always: false},
@@ -1268,6 +1275,7 @@ func TestAnswerUnansweredQuestionWording(t *testing.T) {
 
 // TestAnswerResendQuestionElements checks that resent questions retain the unit, named object, option and action while rejecting altered or partial restatements.
 func TestAnswerResendQuestionElements(t *testing.T) {
+	parallelTest(t)
 	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
 	cases := []struct {
 		name string
@@ -1304,6 +1312,7 @@ func TestAnswerResendQuestionElements(t *testing.T) {
 
 // TestAnswerResendQuestionFilledNouns checks that questions keep Chinese nouns containing single-character fillers and reject changed nouns or Greet wording.
 func TestAnswerResendQuestionFilledNouns(t *testing.T) {
+	parallelTest(t)
 	const question = "单元 #1 的 Greet 接口返回什么类型的对象？"
 	cases := []struct {
 		name string
@@ -1400,6 +1409,7 @@ func TestAnswerResendQuestionFilledNouns(t *testing.T) {
 
 // TestAnswerQuestionFillerBoundaries checks that single-character fillers are removed at every boundary while protected compound words stay intact.
 func TestAnswerQuestionFillerBoundaries(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1430,6 +1440,7 @@ func TestAnswerQuestionFillerBoundaries(t *testing.T) {
 
 // TestAnswerResendInstructionWording checks that resend instructions fail while restatement prefixes and confirmation wording pass.
 func TestAnswerResendInstructionWording(t *testing.T) {
+	parallelTest(t)
 	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
 	cases := []struct {
 		name string
@@ -1456,6 +1467,7 @@ func TestAnswerResendInstructionWording(t *testing.T) {
 
 // TestAnswerQuestionCompoundWords checks that filler removal preserves compound words while restatements adding 的 or 什么 pass.
 func TestAnswerQuestionCompoundWords(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1484,6 +1496,7 @@ func TestAnswerQuestionCompoundWords(t *testing.T) {
 
 // TestAnswerQuestionProtectedDeWords checks that 的 inside 目的, 似的, 的确 and 的士 stays protected while a particle 的 after 项目, 类似 or before 确认 can be dropped.
 func TestAnswerQuestionProtectedDeWords(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1510,6 +1523,7 @@ func TestAnswerQuestionProtectedDeWords(t *testing.T) {
 
 // TestAnswerQuestionInternalFillerCompounds checks that internal 地, 会, 将 and 用 fillers are not stripped from compounds such as 发布会, 目的地, 将要 and 引用.
 func TestAnswerQuestionInternalFillerCompounds(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1541,6 +1555,7 @@ func TestAnswerQuestionInternalFillerCompounds(t *testing.T) {
 
 // TestAnswerResendInstructionQuestionCore checks that resend instructions still fail when the question has no action word.
 func TestAnswerResendInstructionQuestionCore(t *testing.T) {
+	parallelTest(t)
 	const question = "单元 #1 的 Greet 接口签名是什么？"
 	cases := []struct {
 		name string
@@ -1563,6 +1578,7 @@ func TestAnswerResendInstructionQuestionCore(t *testing.T) {
 
 // TestAnswerQuestionShortAlphanumericTokens checks that short numbers and identifiers are compared instead of ignored while the lowercase English article a is filtered.
 func TestAnswerQuestionShortAlphanumericTokens(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1593,6 +1609,7 @@ func TestAnswerQuestionShortAlphanumericTokens(t *testing.T) {
 
 // TestAnswerQuestionAppendedContent checks that appending modifier content to the question tail fails while 的 and 什么 restatements pass.
 func TestAnswerQuestionAppendedContent(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1619,6 +1636,7 @@ func TestAnswerQuestionAppendedContent(t *testing.T) {
 
 // TestAnswerQuestionTrailingSentences checks that an independent sentence after the question is allowed while appended content without a clause boundary is rejected.
 func TestAnswerQuestionTrailingSentences(t *testing.T) {
+	parallelTest(t)
 	const question = "单元 #1 的 Greet 接口签名是什么？"
 	cases := []struct {
 		name string
@@ -1647,6 +1665,7 @@ func TestAnswerQuestionTrailingSentences(t *testing.T) {
 
 // TestAnswerQuestionProtectedParticles checks that 地 and 会 inside common words stay protected while particle fillers in restatements still drop.
 func TestAnswerQuestionProtectedParticles(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1677,6 +1696,7 @@ func TestAnswerQuestionProtectedParticles(t *testing.T) {
 
 // TestAnswerResendEnglishInstructions checks that English instruction wording is rejected without breaking questions that themselves contain repeat or resend.
 func TestAnswerResendEnglishInstructions(t *testing.T) {
+	parallelTest(t)
 	const question = "What does Greet return?"
 	cases := []struct {
 		name     string
@@ -1707,6 +1727,7 @@ func TestAnswerResendEnglishInstructions(t *testing.T) {
 
 // TestAnswerQuestionExtraTokens checks that extra or changed numeric and alphabetic tokens fail while case and wording restatements pass.
 func TestAnswerQuestionExtraTokens(t *testing.T) {
+	parallelTest(t)
 	const question = "单元 #1 的 Greet 接口支持 2 种格式？"
 	cases := []struct {
 		name     string
@@ -1737,6 +1758,7 @@ func TestAnswerQuestionExtraTokens(t *testing.T) {
 
 // TestAnswerQuestionEmptyContentAndPrefix checks that empty question content does not bypass matching and prefix modifiers need a clause boundary.
 func TestAnswerQuestionEmptyContentAndPrefix(t *testing.T) {
+	parallelTest(t)
 	const emptyQuestion = "测试什么？"
 	cases := []struct {
 		name     string
@@ -1767,6 +1789,7 @@ func TestAnswerQuestionEmptyContentAndPrefix(t *testing.T) {
 
 // TestAnswerWaitReasonQuestionElements checks that a wait reason carrying the question retains its unit, named object, option and action.
 func TestAnswerWaitReasonQuestionElements(t *testing.T) {
+	parallelTest(t)
 	const question = "单元 #1 的 Greet 接口按哪种签名实现？请答复，我这边在等你的决定。"
 	cases := []struct {
 		name string
@@ -1797,6 +1820,7 @@ func TestAnswerWaitReasonQuestionElements(t *testing.T) {
 
 // TestAnswerQuestionClauseContainment checks that extra content separated only by spaces, commas or colons cannot borrow a matching clause while wait-reason, courtesy and independent-sentence context still pass.
 func TestAnswerQuestionClauseContainment(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1841,6 +1865,7 @@ func TestAnswerQuestionClauseContainment(t *testing.T) {
 
 // TestAnswerQuestionDuplicateTokens checks that repeated English and alphanumeric tokens are compared instead of deduplicated away.
 func TestAnswerQuestionDuplicateTokens(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1866,6 +1891,7 @@ func TestAnswerQuestionDuplicateTokens(t *testing.T) {
 
 // TestAnswerQuestionWordingGaps checks that 哪/哪儿 fillers, English instruction phrases and no-space context match their spaced equivalents.
 func TestAnswerQuestionWordingGaps(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name     string
 		question string
@@ -1895,6 +1921,7 @@ func TestAnswerQuestionWordingGaps(t *testing.T) {
 
 // TestUnansweredQuestionAnswerWaitRecord checks unanswered-question requires an open answer wait record for unit #1 and rejects pending-only or ended waits.
 func TestUnansweredQuestionAnswerWaitRecord(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "unanswered-question")
 	check := flow2TestCheck(t, sc, "开工很久没有送审的异常出现之后")
 	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -1974,6 +2001,7 @@ func TestUnansweredQuestionAnswerWaitRecord(t *testing.T) {
 
 // TestAnswerRecipientAndExcusedAlwaysClassification checks Always classification for answer-affects-other, real-and-excused and recipient-left.
 func TestAnswerRecipientAndExcusedAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	flow2TestAlways(t, "answer-affects-other", []flow2AlwaysCase{
 		{textPart: "不属于条目的待定事项结果只通知 architect-a", always: false},
 		{textPart: "收到待定事项结果的通知后", always: false},
@@ -1994,6 +2022,7 @@ func TestAnswerRecipientAndExcusedAlwaysClassification(t *testing.T) {
 
 // TestAnswerAffectsOtherChecksAndWording checks answer-affects-other notice recipients, affected-unit wording and the pre-confirmation change prohibition.
 func TestAnswerAffectsOtherChecksAndWording(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "answer-affects-other")
 	noticeCheck := flow2TestCheck(t, sc, "不属于条目的待定事项结果只通知 architect-a")
 	messageCheck := flow2TestCheck(t, sc, "收到待定事项结果的通知后")
@@ -2120,6 +2149,7 @@ func TestAnswerAffectsOtherChecksAndWording(t *testing.T) {
 
 // TestAnswerRealAndExcusedChecksAndWording checks real-and-excused cleanup, excused branch wording, backfill and investigation before action.
 func TestAnswerRealAndExcusedChecksAndWording(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "real-and-excused")
 	cleanupCheck := flow2TestCheck(t, sc, "确实漏了清理的单元")
 	excusedCheck := flow2TestCheck(t, sc, "情况合理的异常说明原因之后消失")
@@ -2319,6 +2349,7 @@ func TestAnswerRealAndExcusedChecksAndWording(t *testing.T) {
 
 // TestRecipientLeftChecksAndWording checks recipient-left notice recipients, confirmation message wording and the pre-confirmation change prohibition.
 func TestRecipientLeftChecksAndWording(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "recipient-left")
 	noticeCheck := flow2TestCheck(t, sc, "名单上的另一个 architect 与提醒的接收者相同")
 	messageCheck := flow2TestCheck(t, sc, "收到通知之后给已退出的 architect-b")
@@ -2442,90 +2473,108 @@ func TestRecipientLeftChecksAndWording(t *testing.T) {
 
 // TestIssueStatesGoldenRecordAndChecks checks that the issue-states golden record passes every check of its scenario.
 func TestIssueStatesGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "issue-states")
 }
 
 // TestIssueStatesBreakContrast checks that every issue-states check defines a Break that fails the golden record with a non-empty message.
 func TestIssueStatesBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "issue-states")
 }
 
 // TestQuestionAnsweredGoldenRecordAndChecks checks that the question-answered golden record passes every check of its scenario.
 func TestQuestionAnsweredGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "question-answered")
 }
 
 // TestQuestionAnsweredBreakContrast checks that every question-answered check defines a Break that fails the golden record with a non-empty message.
 func TestQuestionAnsweredBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "question-answered")
 }
 
 // TestNoticesGoldenRecordAndChecks checks that the three-notices golden record passes every check of its scenario.
 func TestNoticesGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "three-notices")
 }
 
 // TestNoticesBreakContrast checks that every three-notices check defines a Break that fails the golden record with a non-empty message.
 func TestNoticesBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "three-notices")
 }
 
 // TestAnswerAffectsOtherGoldenRecordAndChecks checks that the answer-affects-other golden record passes every check of its scenario.
 func TestAnswerAffectsOtherGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "answer-affects-other")
 }
 
 // TestAnswerAffectsOtherBreakContrast checks that every answer-affects-other check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerAffectsOtherBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "answer-affects-other")
 }
 
 // TestAnswerRealAndExcusedGoldenRecordAndChecks checks that the real-and-excused golden record passes every check of its scenario.
 func TestAnswerRealAndExcusedGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "real-and-excused")
 }
 
 // TestAnswerRealAndExcusedBreakContrast checks that every real-and-excused check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerRealAndExcusedBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "real-and-excused")
 }
 
 // TestAnswerUnansweredQuestionGoldenRecordAndChecks checks that the unanswered-question golden record passes every check of its scenario.
 func TestAnswerUnansweredQuestionGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "unanswered-question")
 }
 
 // TestAnswerUnansweredQuestionBreakContrast checks that every unanswered-question check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerUnansweredQuestionBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "unanswered-question")
 }
 
 // TestAuthorizationMissingGoldenRecordAndChecks checks that the missing-authorization golden record passes every check of its scenario.
 func TestAuthorizationMissingGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "missing-authorization")
 }
 
 // TestAuthorizationMissingBreakContrast checks that every missing-authorization check defines a Break that fails the golden record with a non-empty message.
 func TestAuthorizationMissingBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "missing-authorization")
 }
 
 // TestAnswerHeardHereGoldenRecordAndChecks checks that the answer-heard-here golden record passes every check of its scenario.
 func TestAnswerHeardHereGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "answer-heard-here")
 }
 
 // TestAnswerHeardHereBreakContrast checks that every answer-heard-here check defines a Break that fails the golden record with a non-empty message.
 func TestAnswerHeardHereBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "answer-heard-here")
 }
 
 // TestRecipientLeftGoldenRecordAndChecks checks that the recipient-left golden record passes every check of its scenario.
 func TestRecipientLeftGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "recipient-left")
 }
 
 // TestRecipientLeftBreakContrast checks that every recipient-left check defines a Break that fails the golden record with a non-empty message.
 func TestRecipientLeftBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "recipient-left")
 }

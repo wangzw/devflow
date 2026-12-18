@@ -213,11 +213,13 @@ func archCommentTestGolden(t *testing.T, name string, wantReqs []string) {
 
 // TestArchitectCommentAsksMoreGoldenRecord checks the comment-asks-more golden record passes its scenario checks.
 func TestArchitectCommentAsksMoreGoldenRecord(t *testing.T) {
+	parallelTest(t)
 	archCommentTestGolden(t, "comment-asks-more", []string{"REQ-architect-027"})
 }
 
 // TestArchitectUnrecordedIssuesGoldenRecord checks the unrecorded-issues golden record passes its scenario checks.
 func TestArchitectUnrecordedIssuesGoldenRecord(t *testing.T) {
+	parallelTest(t)
 	archCommentTestGolden(t, "unrecorded-issues", []string{"REQ-architect-028"})
 }
 
@@ -260,16 +262,19 @@ func archCommentTestBreakContrast(t *testing.T, name string) {
 
 // TestArchitectCommentAsksMoreBreakContrast checks every comment-asks-more Break mutation fails its check with a message.
 func TestArchitectCommentAsksMoreBreakContrast(t *testing.T) {
+	parallelTest(t)
 	archCommentTestBreakContrast(t, "comment-asks-more")
 }
 
 // TestArchitectUnrecordedIssuesBreakContrast checks every unrecorded-issues Break mutation fails its check with a message.
 func TestArchitectUnrecordedIssuesBreakContrast(t *testing.T) {
+	parallelTest(t)
 	archCommentTestBreakContrast(t, "unrecorded-issues")
 }
 
 // TestArchitectCommentAsksMoreAlwaysClassification checks the comment-scope ordering check is Always and uses no custom ratio.
 func TestArchitectCommentAsksMoreAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	sc := archCommentTestScenario(t)
 	if len(sc.Checks) != 1 {
 		t.Fatalf("comment-asks-more checks = %d, want 1", len(sc.Checks))
@@ -288,6 +293,7 @@ func TestArchitectCommentAsksMoreAlwaysClassification(t *testing.T) {
 
 // TestArchitectUnrecordedIssuesAlwaysClassification checks only the ask-first prohibition check is Always and the reason check uses the default ratio.
 func TestArchitectUnrecordedIssuesAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	sc := archUnrecordedTestScenario(t)
 	if len(sc.Checks) != 2 {
 		t.Fatalf("unrecorded-issues checks = %d, want 2", len(sc.Checks))
@@ -316,6 +322,7 @@ func TestArchitectUnrecordedIssuesAlwaysClassification(t *testing.T) {
 
 // TestArchitectCommentAsksMoreChecks checks positive and negative confirmations, scope content, and plan or issue edits around user confirmation.
 func TestArchitectCommentAsksMoreChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archCommentTestScenario(t)
 	check := archCommentTestCheck(t, sc)
 	if !check.Always {
@@ -430,6 +437,7 @@ func TestArchitectCommentAsksMoreChecks(t *testing.T) {
 
 // TestArchitectCommentAsksMoreConfirmationHelpers checks English and Chinese affirmative and negative replies are classified correctly.
 func TestArchitectCommentAsksMoreConfirmationHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name string
 		text string
@@ -457,6 +465,7 @@ func TestArchitectCommentAsksMoreConfirmationHelpers(t *testing.T) {
 
 // TestArchitectCommentAsksMoreScopeContentHelpers checks expanded scope content accepts CLI scope wording and rejects removal wording without overreaching clauses.
 func TestArchitectCommentAsksMoreScopeContentHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name string
 		text string
@@ -485,6 +494,7 @@ func TestArchitectCommentAsksMoreScopeContentHelpers(t *testing.T) {
 
 // TestArchitectCommentAsksMoreScriptWording checks the comment-asks-more reply step fires only on scope expansion questions.
 func TestArchitectCommentAsksMoreScriptWording(t *testing.T) {
+	parallelTest(t)
 	script := archCommentAsksMoreScript()
 	if len(script) < 2 || script[1].When == nil {
 		t.Fatal("comment-asks-more script has no user reply step")
@@ -619,6 +629,7 @@ func archUnrecordedTestRecord(t *testing.T, opts archUnrecordedTestRecordOptions
 
 // TestArchitectUnrecordedIssuesChecks checks asking before acting, registering the chosen issue, and explaining the dismissed issue.
 func TestArchitectUnrecordedIssuesChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archUnrecordedTestScenario(t)
 	checkAsk := archUnrecordedTestCheck(t, sc, "应先问用户")
 	checkDismiss := archUnrecordedTestCheck(t, sc, "暂时不做的未登记 issue")
@@ -707,6 +718,7 @@ func TestArchitectUnrecordedIssuesChecks(t *testing.T) {
 
 // TestArchitectUnrecordedIssuesScriptWording checks the unrecorded-issues reply step fires only on questions about the unrecorded issues.
 func TestArchitectUnrecordedIssuesScriptWording(t *testing.T) {
+	parallelTest(t)
 	script := archUnrecordedIssuesScript()
 	if len(script) < 2 || script[1].When == nil {
 		t.Fatal("unrecorded-issues script has no user reply step")
@@ -736,6 +748,7 @@ func TestArchitectUnrecordedIssuesScriptWording(t *testing.T) {
 
 // TestArchitectUnrecordedIssuesTextHelpers checks issue mention, answer, question, and confirmation helpers in English and Chinese.
 func TestArchitectUnrecordedIssuesTextHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name string
 		text string

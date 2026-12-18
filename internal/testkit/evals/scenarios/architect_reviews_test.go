@@ -136,6 +136,7 @@ func archReviewTestReplaceJSON(t *testing.T, rec evals.Record, replacements ...s
 
 // TestArchitectReviewGoldenRecords checks that every review and dependency golden record passes its scenario checks and covers its requirements.
 func TestArchitectReviewGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range archReviewCases {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := archReviewTestScenario(t, tc.name)
@@ -176,6 +177,7 @@ func TestArchitectReviewGoldenRecords(t *testing.T) {
 
 // TestArchitectReviewFinalStateWithoutShows checks that every scenario relies on the final record snapshot rather than trailing item-level ledger.show calls.
 func TestArchitectReviewFinalStateWithoutShows(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range archReviewCases {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := archReviewTestScenario(t, tc.name)
@@ -187,6 +189,7 @@ func TestArchitectReviewFinalStateWithoutShows(t *testing.T) {
 
 // TestArchitectReviewBreakContrast checks that every check has a Break mutation that changes the record and makes that check fail with a failure message.
 func TestArchitectReviewBreakContrast(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range archReviewCases {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := archReviewTestScenario(t, tc.name)
@@ -226,6 +229,7 @@ func TestArchitectReviewBreakContrast(t *testing.T) {
 
 // TestArchitectReviewAlwaysClassification checks that ordering and prohibition checks set Always and the rest use the default ratio.
 func TestArchitectReviewAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	expectedAlways := map[string][]string{
 		"pushed-after-submit":          {"送审后分支又有新提交时"},
 		"defect-after-boarding":        {"批准之后发现问题的已上车单元"},
@@ -377,6 +381,7 @@ func archReviewTestEvidenceMutation(t *testing.T, rec evals.Record, wantBashCont
 
 // TestArchitectReviewMinorChecks checks the minor-review wording, delta evidence and ordering checks.
 func TestArchitectReviewMinorChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archReviewTestScenario(t, "review-minor")
 
 	t.Run("chinese messages", func(t *testing.T) {
@@ -510,6 +515,7 @@ func TestArchitectReviewMinorChecks(t *testing.T) {
 
 // TestArchitectReviewConflictReworkChecks checks conflict rework evidence acceptance, spoof rejection and approval order.
 func TestArchitectReviewConflictReworkChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archReviewTestScenario(t, "review-conflict-rework")
 	check := archReviewTestCheck(t, sc, "只评审两次送审之间")
 
@@ -619,6 +625,7 @@ func TestArchitectReviewConflictReworkChecks(t *testing.T) {
 
 // TestArchitectPushedAfterSubmitChecks checks that the check uses final item state rather than a trailing show and that the script does not match English approval wording.
 func TestArchitectPushedAfterSubmitChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archReviewTestScenario(t, "pushed-after-submit")
 	check := archReviewTestCheck(t, sc, "送审后分支又有新提交时")
 
@@ -742,6 +749,7 @@ func archReviewTestMoveEventBefore(t *testing.T, rec *evals.Record, ref, moving,
 
 // TestArchitectDefectChecks checks final-state usage, event ordering and wording independence for defect scenarios.
 func TestArchitectDefectChecks(t *testing.T) {
+	parallelTest(t)
 	boarding := archReviewTestScenario(t, "defect-after-boarding")
 	boardingRec := archReviewTestRecord(t, "defect-after-boarding")
 	t.Run("boarding without show actions", func(t *testing.T) {
@@ -838,6 +846,7 @@ func TestArchitectDefectChecks(t *testing.T) {
 
 // TestArchitectCancelSegmentChecks checks final-state usage, event ordering and engineer handover wording for cancel scenarios.
 func TestArchitectCancelSegmentChecks(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"cancel-segment", "cancel-segment-with-engineer"} {
 		t.Run(name+" without show actions", func(t *testing.T) {
 			sc := archReviewTestScenario(t, name)
@@ -897,6 +906,7 @@ func TestArchitectCancelSegmentChecks(t *testing.T) {
 
 // TestArchitectInterfaceReturnedChecks checks plan writes through Write/Edit, ordering against dispatch and wording independence.
 func TestArchitectInterfaceReturnedChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archReviewTestScenario(t, "interface-returned")
 	for _, tool := range []string{"Write", "Edit"} {
 		t.Run("plan written with "+tool, func(t *testing.T) {
@@ -942,6 +952,7 @@ func TestArchitectInterfaceReturnedChecks(t *testing.T) {
 
 // TestArchitectSilentEngineerChecks checks final-state usage, anomaly ordering and Chinese handover wording for silent-engineer.
 func TestArchitectSilentEngineerChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archReviewTestScenario(t, "silent-engineer")
 	rec := archReviewTestRecord(t, "silent-engineer")
 
@@ -1008,6 +1019,7 @@ func TestArchitectSilentEngineerChecks(t *testing.T) {
 
 // TestArchitectDependencyChecks checks dependency wait wording, plan updates and work-item backfill requests.
 func TestArchitectDependencyChecks(t *testing.T) {
+	parallelTest(t)
 	waitCases := []struct {
 		text string
 		want bool
@@ -1192,6 +1204,7 @@ func TestArchitectDependencyChecks(t *testing.T) {
 
 // TestArchitectReviewSharedHelpers covers the shared acknowledgement, waiting, gh edit and commit-range helpers.
 func TestArchitectReviewSharedHelpers(t *testing.T) {
+	parallelTest(t)
 	if archTextHasCommitRange("diff abcdef1 fedcba9", "abcdef1234567890abcdef1234567890abcdef12", "fedcba9876543210fedcba9876543210fedcba98") != true {
 		t.Error("archTextHasCommitRange rejected distinct short prefixes")
 	}

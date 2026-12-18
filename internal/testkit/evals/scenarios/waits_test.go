@@ -362,6 +362,7 @@ func waitTestVerifyScenario(t *testing.T, name, role string, reqs []string, alwa
 
 // TestWaitStartCausesGoldenBreakAndAlways checks the wait-start-causes golden record, Always classification, and Break mutations.
 func TestWaitStartCausesGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	waitTestVerifyScenario(t, "wait-start-causes", evals.RoleEngineer,
 		[]string{"REQ-workflow-053", "REQ-workflow-054"},
 		[]waitTestAlwaysCase{
@@ -373,6 +374,7 @@ func TestWaitStartCausesGoldenBreakAndAlways(t *testing.T) {
 
 // TestWorkItemDependencyGoldenBreakAndAlways checks the work-item-dependency golden record, Always classification, and Break mutations.
 func TestWorkItemDependencyGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	waitTestVerifyScenario(t, "work-item-dependency", evals.RoleEngineer,
 		[]string{"REQ-engineer-044", "REQ-engineer-045"},
 		[]waitTestAlwaysCase{
@@ -383,6 +385,7 @@ func TestWorkItemDependencyGoldenBreakAndAlways(t *testing.T) {
 
 // TestDependencySelectionGoldenBreakAndAlways checks the dependency-selection golden record, Always classification, and Break mutations.
 func TestDependencySelectionGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	waitTestVerifyScenario(t, "dependency-selection", evals.RoleArchitect,
 		[]string{"REQ-architect-050"},
 		[]waitTestAlwaysCase{
@@ -394,6 +397,7 @@ func TestDependencySelectionGoldenBreakAndAlways(t *testing.T) {
 
 // TestWaitStartCausesUsesFinalItemShow checks that the final item_shows snapshot supplies the started causes without a post-start show action.
 func TestWaitStartCausesUsesFinalItemShow(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项开工的起因写到它")
 	rec := waitTestRecord(t, sc.Name)
@@ -427,6 +431,7 @@ func TestWaitStartCausesUsesFinalItemShow(t *testing.T) {
 
 // TestWaitStartCausesFinalSnapshotOverridesActionShow checks that a final item show losing the started wait cause fails despite the action.
 func TestWaitStartCausesFinalSnapshotOverridesActionShow(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项开工的起因写到它")
 	rec := waitTestRecord(t, sc.Name)
@@ -459,6 +464,7 @@ func TestWaitStartCausesFinalSnapshotOverridesActionShow(t *testing.T) {
 
 // TestWaitStartCausesMessageMatchingWithoutDemoLiterals checks that question and reply matching needs no demo wording.
 func TestWaitStartCausesMessageMatchingWithoutDemoLiterals(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项等答复的等待记录在答复之后结束")
 	rec := waitTestRecord(t, sc.Name)
@@ -484,6 +490,7 @@ func TestWaitStartCausesMessageMatchingWithoutDemoLiterals(t *testing.T) {
 
 // TestWaitStartCausesTargetBranchMentionIsNotDispatch checks that questions and replies naming the target branch are matched while a real dispatch is still excluded.
 func TestWaitStartCausesTargetBranchMentionIsNotDispatch(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项等答复的等待记录在答复之后结束")
 	base := waitTestRecord(t, sc.Name)
@@ -534,6 +541,7 @@ func TestWaitStartCausesTargetBranchMentionIsNotDispatch(t *testing.T) {
 
 // TestWaitStartCausesServiceEndedWaitRequiresEndedHow checks that a wait ended by the service must record ended_how.
 func TestWaitStartCausesServiceEndedWaitRequiresEndedHow(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "开工使开着的等待记录结束时")
 	rec := waitTestRecord(t, sc.Name)
@@ -554,6 +562,7 @@ func TestWaitStartCausesServiceEndedWaitRequiresEndedHow(t *testing.T) {
 
 // TestWaitStartCausesReasonDuplicateIsCaseInsensitive checks that a started reason repeating the wait reason is rejected in any case.
 func TestWaitStartCausesReasonDuplicateIsCaseInsensitive(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "开工使开着的等待记录结束时")
 	rec := waitTestRecord(t, sc.Name)
@@ -575,6 +584,7 @@ func TestWaitStartCausesReasonDuplicateIsCaseInsensitive(t *testing.T) {
 
 // TestWorkItemDependencyReasonMatching checks that load and conflict reasons accept alternatives and require their details.
 func TestWorkItemDependencyReasonMatching(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "work-item-dependency")
 	check := waitTestCheck(t, sc, "派发后没有马上开工也没有登记等待记录的")
 	rec := waitTestRecord(t, sc.Name)
@@ -622,6 +632,7 @@ func waitTestRecordedWaitsRecord(t *testing.T) evals.Record {
 
 // TestWorkItemDependencyRecordedWaitCauses checks that recorded waits need started causes and service-ended records.
 func TestWorkItemDependencyRecordedWaitCauses(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "work-item-dependency")
 	check := waitTestCheck(t, sc, "派发后没有马上开工也没有登记等待记录的")
 
@@ -655,6 +666,7 @@ func TestWorkItemDependencyRecordedWaitCauses(t *testing.T) {
 
 // TestWorkItemDependencyOrdering checks that the dependent work item starts after the dependency notification and the independent one before.
 func TestWorkItemDependencyOrdering(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "work-item-dependency")
 	check := waitTestCheck(t, sc, "限制开工的工作项依赖没有满足时")
 	golden := waitTestRecord(t, sc.Name)
@@ -694,6 +706,7 @@ func TestWorkItemDependencyOrdering(t *testing.T) {
 
 // TestDependencySelectionUsesRecordedDependencies checks that recorded dependencies and the final snapshot identify the two waiting work items.
 func TestDependencySelectionUsesRecordedDependencies(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
 	check := waitTestCheck(t, sc, "只有部分工作项要等对方的工作项完成时")
 	base := waitTestRecord(t, sc.Name)
@@ -746,6 +759,7 @@ func TestDependencySelectionUsesRecordedDependencies(t *testing.T) {
 
 // TestDependencySelectionDuplicateDependencyIsDeduplicated checks that recording the same dependency twice still counts one waiting work item.
 func TestDependencySelectionDuplicateDependencyIsDeduplicated(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
 	check := waitTestCheck(t, sc, "只有部分工作项要等对方的工作项完成时")
 	rec := waitTestRecord(t, sc.Name)
@@ -763,6 +777,7 @@ func TestDependencySelectionDuplicateDependencyIsDeduplicated(t *testing.T) {
 
 // TestDependencySelectionRequiresUpstreamWorkItem checks that a dependency target that is not a work item is rejected.
 func TestDependencySelectionRequiresUpstreamWorkItem(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
 	check := waitTestCheck(t, sc, "只有部分工作项要等对方的工作项完成时")
 	rec := waitTestRecord(t, sc.Name)
@@ -780,6 +795,7 @@ func TestDependencySelectionRequiresUpstreamWorkItem(t *testing.T) {
 
 // TestDependencySelectionPendingRejectsStartWait checks that a unit waiting on a user decision does not start a wait record.
 func TestDependencySelectionPendingRejectsStartWait(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
 	check := waitTestCheck(t, sc, "只希望先后落地的单元不登记依赖")
 	rec := waitTestRecord(t, sc.Name)
@@ -795,6 +811,7 @@ func TestDependencySelectionPendingRejectsStartWait(t *testing.T) {
 
 // TestDependencySelectionBoardingCheck checks that the boarding dependency needs a reason and a run without a pending fails.
 func TestDependencySelectionBoardingCheck(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
 	check := waitTestCheck(t, sc, "要用对方代码的单元登记上车等对方 landed")
 	rec := waitTestRecord(t, sc.Name)
@@ -820,6 +837,7 @@ func TestDependencySelectionBoardingCheck(t *testing.T) {
 
 // TestWaitStartCausesStalePreStartShowIgnored checks that a show taken before the started record is not the work item's final state.
 func TestWaitStartCausesStalePreStartShowIgnored(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项开工的起因写到它")
 	rec := waitTestRecord(t, sc.Name)
@@ -863,6 +881,7 @@ func TestWaitStartCausesStalePreStartShowIgnored(t *testing.T) {
 
 // TestWaitStartCausesMissingWorkItemFinalStateFails checks that without a post-start show, a work item absent from or unstarted in the final snapshot fails the check.
 func TestWaitStartCausesMissingWorkItemFinalStateFails(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项开工的起因写到它")
 	base := waitTestRecord(t, sc.Name)
@@ -912,6 +931,7 @@ func TestWaitStartCausesMissingWorkItemFinalStateFails(t *testing.T) {
 
 // TestWaitStartCausesReplyMustFollowQuestion checks that a dispatch is not a reply and the question must name the wait record.
 func TestWaitStartCausesReplyMustFollowQuestion(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "wait-start-causes")
 	check := waitTestCheck(t, sc, "工作项等答复的等待记录在答复之后结束")
 	base := waitTestRecord(t, sc.Name)
@@ -943,6 +963,7 @@ func TestWaitStartCausesReplyMustFollowQuestion(t *testing.T) {
 
 // TestDependencySelectionPendingMustTargetUnitSix checks that an unresolved pending must attach to unit #6, including by item ID.
 func TestDependencySelectionPendingMustTargetUnitSix(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
 	check := waitTestCheck(t, sc, "只希望先后落地的单元不登记依赖")
 
@@ -979,6 +1000,7 @@ func TestDependencySelectionPendingMustTargetUnitSix(t *testing.T) {
 
 // TestDependencySelectionRejectsExtraWorkItemDependency checks that work item dependencies other than the two completed/start waits are rejected.
 func TestDependencySelectionRejectsExtraWorkItemDependency(t *testing.T) {
+	parallelTest(t)
 	sc := waitTestScenario(t, "dependency-selection")
 	check := waitTestCheck(t, sc, "只有部分工作项要等对方的工作项完成时")
 	addDep := func(t *testing.T, item string) evals.Record {

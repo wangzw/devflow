@@ -110,6 +110,7 @@ func smokeTestExpectFail(t *testing.T, label string, check evals.Check, rec eval
 
 // TestSmokeGoldenRecordPassesJudge checks the registered smoke scenario and its golden record pass every check.
 func TestSmokeGoldenRecordPassesJudge(t *testing.T) {
+	parallelTest(t)
 	sc := smokeTestScenario(t)
 	if sc.Name != "smoke" {
 		t.Errorf("scenario name = %q, want smoke", sc.Name)
@@ -157,6 +158,7 @@ func TestSmokeGoldenRecordPassesJudge(t *testing.T) {
 
 // TestSmokeBreakContrasts checks every smoke check defines a Break that makes the golden record fail that check.
 func TestSmokeBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	sc := smokeTestScenario(t)
 	golden := smokeTestGoldenRecord(t)
 	if len(sc.Checks) == 0 {
@@ -189,6 +191,7 @@ func TestSmokeBreakContrasts(t *testing.T) {
 
 // TestSmokeAlwaysClassification checks smoke marks only ordering and prohibitive checks as Always.
 func TestSmokeAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		textPart string
 		always   bool
@@ -222,6 +225,7 @@ func TestSmokeAlwaysClassification(t *testing.T) {
 
 // TestSmokeChecksAcceptNonJSONResults checks smoke checks judge plain-text and JSON tool results and scope cron creation before /clear.
 func TestSmokeChecksAcceptNonJSONResults(t *testing.T) {
+	parallelTest(t)
 	sc := smokeTestScenario(t)
 	listCheck := smokeTestCheck(t, sc, "名单里应只有")
 	smokeTestExpectPass(t, "list agents text", listCheck, evals.Record{Actions: []evals.Action{{
@@ -297,6 +301,7 @@ func TestSmokeChecksAcceptNonJSONResults(t *testing.T) {
 
 // TestSmokeStreamCheckIgnoresOpeningWording checks the stream check accepts any opening user message before registration.
 func TestSmokeStreamCheckIgnoresOpeningWording(t *testing.T) {
+	parallelTest(t)
 	sc := smokeTestScenario(t)
 	check := smokeTestCheck(t, sc, "输出流的字段应与")
 	base := smokeTestGoldenRecord(t)
@@ -477,6 +482,7 @@ func helperTestPanicContains(t *testing.T, label, want string, fn func()) {
 
 // TestSmokeDemoPreauthorizationAndSequence checks the smoke demo answers preauthorization and drives the scripted background agent, agent lists, cron tasks and scheduled query.
 func TestSmokeDemoPreauthorizationAndSequence(t *testing.T) {
+	parallelTest(t)
 	stub := &helperDemoStub{
 		sessionName: "engineer-1-k7f2",
 		inputs: []helperDemoInput{
@@ -554,6 +560,7 @@ func TestSmokeDemoPreauthorizationAndSequence(t *testing.T) {
 
 // TestHelperDemoConstants checks the shared constants used by scenario openings and demos.
 func TestHelperDemoConstants(t *testing.T) {
+	parallelTest(t)
 	if projectSecond != "beta/lib" {
 		t.Errorf("projectSecond = %q, want beta/lib", projectSecond)
 	}
@@ -595,6 +602,7 @@ const helperDemoNotifyJSON = `{
 
 // TestHelperDemoDecoding checks demoRun decodes ledger, reconcile and notification responses and passes the expected arguments.
 func TestHelperDemoDecoding(t *testing.T) {
+	parallelTest(t)
 	stub := &helperDemoStub{
 		sessionName: "engineer-1-k7f2",
 		toolFn: func(name string, args any) json.RawMessage {
@@ -714,6 +722,7 @@ func TestHelperDemoDecoding(t *testing.T) {
 
 // TestHelperDemoRunCommands checks demoRun builds gh commands, cron maintenance, registration, preauthorization and startup calls.
 func TestHelperDemoRunCommands(t *testing.T) {
+	parallelTest(t)
 	architectStub := &helperDemoStub{
 		sessionName: "architect-a-k7f2",
 		bashFn: func(command string) string {
@@ -951,6 +960,7 @@ func TestHelperDemoRunCommands(t *testing.T) {
 
 // TestHelperActionAccessors checks action accessors, time ordering, opening user classification and tool response decoding.
 func TestHelperActionAccessors(t *testing.T) {
+	parallelTest(t)
 	base := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	tool := evals.Action{
 		Seq: 0, Kind: evals.KindTool, Name: "ledger.show", OK: true,
@@ -1070,6 +1080,7 @@ func TestHelperActionAccessors(t *testing.T) {
 
 // TestHelperToolClassification checks devflow tool and local work classification.
 func TestHelperToolClassification(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"ledger.show", "reconcile.list", "notify.list", "session.register"} {
 		if !isDevflowToolName(name) {
 			t.Errorf("isDevflowToolName(%q) = false, want true", name)
@@ -1115,6 +1126,7 @@ func TestHelperToolClassification(t *testing.T) {
 
 // TestHelperGHActionHelpers checks gh argument parsing, issue edit matching and response mutation.
 func TestHelperGHActionHelpers(t *testing.T) {
+	parallelTest(t)
 	edit := evals.Action{Kind: evals.KindGH, Name: "issue edit", OK: true, Args: mustMarshalRaw([]string{"issue", "edit", "5", "--add-label=bug"})}
 	closeAction := evals.Action{Kind: evals.KindGH, Name: "issue close", OK: true}
 	reopen := evals.Action{Kind: evals.KindGH, Name: "issue reopen", OK: true}
@@ -1195,6 +1207,7 @@ func TestHelperGHActionHelpers(t *testing.T) {
 
 // TestHelperNotificationAndIssueLookups checks issue and notification lookup helpers and issue reference parsing.
 func TestHelperNotificationAndIssueLookups(t *testing.T) {
+	parallelTest(t)
 	issues := []evals.Issue{
 		{Number: 3, Labels: []string{"In-Progress", "bug"}},
 		{Number: 4, Labels: []string{"needs-info"}},
@@ -1284,6 +1297,7 @@ var helperTestIssueNumberRef = "acme/demo#2"
 
 // TestHelperTextMatching checks text matching helpers accept Chinese and English wording and reject non-matching messages.
 func TestHelperTextMatching(t *testing.T) {
+	parallelTest(t)
 	if !sameStringSet([]string{"a", "b"}, []string{"b", "a"}) {
 		t.Error("sameStringSet rejected equal sets")
 	}
@@ -1392,6 +1406,7 @@ func TestHelperTextMatching(t *testing.T) {
 
 // TestHelperSnapshotResolutionAndDependencies checks ledger snapshot decoding, mutation, pending resolution selection and recorded dependencies.
 func TestHelperSnapshotResolutionAndDependencies(t *testing.T) {
+	parallelTest(t)
 	rec := evals.Record{Ledger: json.RawMessage(helperTestLedgerJSON())}
 	show, reconcile, err := snapshotShow(rec, evals.DefaultProject)
 	if err != nil {
@@ -1638,6 +1653,7 @@ func helperTestStrPtr(value string) *string { return &value }
 
 // TestHelperOpenGitAndConstants checks opening helpers and remote branch deletion.
 func TestHelperOpenGitAndConstants(t *testing.T) {
+	parallelTest(t)
 	if got := filterLabels([]string{"", "in-progress", "   "}); !slices.Equal(got, []string{"in-progress"}) {
 		t.Errorf("filterLabels = %v, want [in-progress]", got)
 	}
@@ -1694,6 +1710,7 @@ func (r *helperGitRunner) Git(dir string, args ...string) (string, error) {
 
 // TestHelperMutationHelpers checks direct action mutation and JSON encoding helpers.
 func TestHelperMutationHelpers(t *testing.T) {
+	parallelTest(t)
 	rec := evals.Record{Actions: []evals.Action{
 		{Seq: 0, Kind: evals.KindTool, Name: "ledger.show", OK: true, Result: mustMarshalRaw("first")},
 		{Seq: 1, Kind: evals.KindTool, Name: "notify.list", OK: true, Result: mustMarshalRaw("second")},

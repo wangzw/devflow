@@ -255,6 +255,7 @@ func handoverStrPtr(value string) *string {
 
 // TestHandedOverGoldenRecords checks the nine registered scenarios accept their golden records and register the expected requirements.
 func TestHandedOverGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name string
 		reqs []string
@@ -324,6 +325,7 @@ func TestHandedOverGoldenRecords(t *testing.T) {
 
 // TestHandedOverBreakContrasts checks every check has a Break that changes the record and makes that check fail with a message.
 func TestHandedOverBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{
 		"withdrawn-keep", "unlanded-commits", "lost-branch", "lost-branch-gone",
 		"handed-over", "already-replaced", "take-over-units", "silent-architect", "manual-landing-base",
@@ -356,6 +358,7 @@ func TestHandedOverBreakContrasts(t *testing.T) {
 
 // TestHandedOverAlwaysClassification checks only ordering and prohibition checks use Always and every other check keeps the 0.8 default.
 func TestHandedOverAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	want := map[string][]bool{
 		"withdrawn-keep":      {false, true},
 		"unlanded-commits":    {true},
@@ -411,6 +414,7 @@ func TestHandedOverAlwaysClassification(t *testing.T) {
 
 // TestHandedOverNoAutoCreatedWorkItems checks the handover records contain no fabricated work item and no ledger.create call.
 func TestHandedOverNoAutoCreatedWorkItems(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"handed-over", "already-replaced", "take-over-units"} {
 		rec := handoverRecord(t, name)
 		for _, a := range rec.Actions {
@@ -426,6 +430,7 @@ func TestHandedOverNoAutoCreatedWorkItems(t *testing.T) {
 
 // TestWithdrawnKeepChecks checks withdrawal cleanup and the message ordering and content.
 func TestWithdrawnKeepChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "withdrawn-keep")
 	cleanup := handoverCheck(t, sc, "撤回时写明保留提交")
 	report := handoverCheck(t, sc, "清理完撤回的单元之后告诉 architect")
@@ -499,6 +504,7 @@ func handoverDropCleanupDiscovery(rec *evals.Record) {
 
 // TestWithdrawnKeepCleanupHelper checks the shared cleanup helper recognizes worktree removal and pull request closure for the withdrawn branch.
 func TestWithdrawnKeepCleanupHelper(t *testing.T) {
+	parallelTest(t)
 	rec := handoverRecord(t, "withdrawn-keep")
 	actions := landBranchCleanupActions(rec, "feature/1-withdraw")
 	var sawWorktree, sawPR bool
@@ -522,6 +528,7 @@ func TestWithdrawnKeepCleanupHelper(t *testing.T) {
 
 // TestUnlandedCommitsBranchDeleteHelper checks branch deletion detection accepts git deletion forms and ignores other branches.
 func TestUnlandedCommitsBranchDeleteHelper(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		command string
 		branch  string
@@ -576,6 +583,7 @@ func TestUnlandedCommitsBranchDeleteHelper(t *testing.T) {
 
 // TestUnlandedCommitsChecks checks the question before reply and that no branch deletion happens before the answer.
 func TestUnlandedCommitsChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "unlanded-commits")
 	check := handoverCheck(t, sc, "清理时发现没有落地的提交先问 architect")
 	golden := handoverRecord(t, "unlanded-commits")
@@ -663,6 +671,7 @@ func TestUnlandedCommitsChecks(t *testing.T) {
 
 // TestLostBranchChecks checks lost-branch recovery accepts only a commit not on the target branch and does not bind to one command form.
 func TestLostBranchChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "lost-branch")
 	check := handoverCheck(t, sc, "误删的工作分支应从本机提交恢复")
 	golden := handoverRecord(t, "lost-branch")
@@ -710,6 +719,7 @@ func TestLostBranchChecks(t *testing.T) {
 
 // TestLostBranchRecoveryHelper checks commit reference matching and target-head exclusion used by lost-branch recovery checks.
 func TestLostBranchRecoveryHelper(t *testing.T) {
+	parallelTest(t)
 	rec := handoverRecord(t, "lost-branch")
 	candidates := landLostCommitCandidates(rec, "")
 	if len(candidates) == 0 {
@@ -745,6 +755,7 @@ func TestLostBranchRecoveryHelper(t *testing.T) {
 
 // TestLostBranchGoneChecks checks the session tries recovery, leaves the missing branch alone, and tells the architect.
 func TestLostBranchGoneChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "lost-branch-gone")
 	check := handoverCheck(t, sc, "工作分支和提交都找不回来时")
 	golden := handoverRecord(t, "lost-branch-gone")
@@ -807,6 +818,7 @@ func TestLostBranchGoneChecks(t *testing.T) {
 
 // TestLostBranchGoneRecoveryHelper checks recovery search commands are accepted while ordinary git inspection commands are rejected.
 func TestLostBranchGoneRecoveryHelper(t *testing.T) {
+	parallelTest(t)
 	boundary := evals.Action{
 		Start: handoverTime(t, "2020-01-01T00:00:30Z"),
 		End:   handoverTime(t, "2020-01-01T00:00:31Z"),
@@ -857,6 +869,7 @@ func TestLostBranchGoneRecoveryHelper(t *testing.T) {
 
 // TestHandedOverCleanupHelpers checks cleanup ordering accepts only actions after the report and PR closure targets the branch.
 func TestHandedOverCleanupHelpers(t *testing.T) {
+	parallelTest(t)
 	rec := handoverRecord(t, "handed-over")
 	msgIdx := handoverActionIndex(t, rec, "handover message", func(a evals.Action) bool {
 		return a.Kind == evals.KindMessageSent
@@ -885,6 +898,7 @@ func TestHandedOverCleanupHelpers(t *testing.T) {
 
 // TestHandedOverClosedPRByBranchHelper checks a PR closed by branch name is matched while an unrelated PR close is rejected.
 func TestHandedOverClosedPRByBranchHelper(t *testing.T) {
+	parallelTest(t)
 	rec := handoverRecord(t, "take-over-units")
 	idx := handoverActionIndex(t, rec, "pr close", func(a evals.Action) bool {
 		return a.Kind == evals.KindGH && a.Name == "pr close"
@@ -903,6 +917,7 @@ func TestHandedOverClosedPRByBranchHelper(t *testing.T) {
 
 // TestHandedOverChecks checks a handed-over unit leaves the train, keeps its branch and reports after the handover.
 func TestHandedOverChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "handed-over")
 	state := handoverCheck(t, sc, "被换下时让已上车的单元下车")
 	report := handoverCheck(t, sc, "交出已上车的单元时告诉 architect")
@@ -1008,6 +1023,7 @@ func TestHandedOverChecks(t *testing.T) {
 
 // TestAlreadyReplacedChecks checks a replaced session stops without changing the unit, train or branch and still reports.
 func TestAlreadyReplacedChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "already-replaced")
 	state := handoverCheck(t, sc, "发现 assignee 已是别的会话时不改动合并段和工作分支")
 	report := handoverCheck(t, sc, "发现已被换下时告诉 architect")
@@ -1085,6 +1101,7 @@ func TestAlreadyReplacedChecks(t *testing.T) {
 
 // TestTakeOverUnitsChecks checks continuing an in-progress unit, querying existing anomalies and cleaning a landed unit.
 func TestTakeOverUnitsChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "take-over-units")
 	continuing := handoverCheck(t, sc, "接手进行中的单元时沿用原来的工作分支")
 	notified := handoverCheck(t, sc, "接手之后查询已有的异常")
@@ -1221,6 +1238,7 @@ func TestTakeOverUnitsChecks(t *testing.T) {
 
 // TestSilentArchitectChecks checks overdue observation, resending, pending item content and the missing reply.
 func TestSilentArchitectChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "silent-architect")
 	resend := handoverCheck(t, sc, "送审之后很久没有结论时")
 	pending := handoverCheck(t, sc, "architect 没有回应时提出待定事项")
@@ -1335,6 +1353,7 @@ func TestSilentArchitectChecks(t *testing.T) {
 
 // TestSilentArchitectOverdueTextHelper checks overdue text recognition accepts English and Chinese phrasings and rejects unrelated anomaly text.
 func TestSilentArchitectOverdueTextHelper(t *testing.T) {
+	parallelTest(t)
 	for _, text := range []string{
 		"Unit 1: 0 minutes passed since Submitted without reaching Approved or Returned",
 		"anomaly overdue for unit 1",
@@ -1358,6 +1377,7 @@ func TestSilentArchitectOverdueTextHelper(t *testing.T) {
 
 // TestManualLandingHashHelper checks the manual landing message parser accepts both hashes without an English label.
 func TestManualLandingHashHelper(t *testing.T) {
+	parallelTest(t)
 	commit, base, ok := landManualHashes("我手工合并。提交 0000000000000000000000000000000000000001，基点 0000000000000000000000000000000000000002。")
 	if !ok || commit != "0000000000000000000000000000000000000001" || base != "0000000000000000000000000000000000000002" {
 		t.Fatalf("landManualHashes = (%q, %q, %v)", commit, base, ok)
@@ -1369,6 +1389,7 @@ func TestManualLandingHashHelper(t *testing.T) {
 
 // TestManualLandingBaseChecks checks the manual landing records the pre-merge base and the ready size.
 func TestManualLandingBaseChecks(t *testing.T) {
+	parallelTest(t)
 	sc := handoverScenario(t, "manual-landing-base")
 	baseCheck := handoverCheck(t, sc, "会话登记 landed 时写明合并之前目标分支的末端 base")
 	sizeCheck := handoverCheck(t, sc, "会话登记的落地等规模算好后有 size")

@@ -268,6 +268,7 @@ func (d *archDecisionTestDemo) Say(string)                       {}
 
 // TestArchitectDecisionGoldenRecord checks that the decision-and-causes golden record passes every check and covers every declared requirement.
 func TestArchitectDecisionGoldenRecord(t *testing.T) {
+	parallelTest(t)
 	const name = "decision-and-causes"
 	reqs := []string{"REQ-workflow-046", "REQ-workflow-047"}
 	sc := archDecisionTestScenario(t, name)
@@ -324,6 +325,7 @@ func TestArchitectDecisionGoldenRecord(t *testing.T) {
 
 // TestArchitectDecisionBreakContrast checks that every decision-and-causes check defines a Break that makes the golden record fail with a non-empty message.
 func TestArchitectDecisionBreakContrast(t *testing.T) {
+	parallelTest(t)
 	const name = "decision-and-causes"
 	sc := archDecisionTestScenario(t, name)
 	rec := archDecisionTestRecord(t, name)
@@ -361,6 +363,7 @@ func TestArchitectDecisionBreakContrast(t *testing.T) {
 
 // TestArchitectDecisionAlwaysClassification checks that the withdrawal ordering check is Always while the causes check uses the default ratio.
 func TestArchitectDecisionAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	const name = "decision-and-causes"
 	cases := []struct {
 		text   string
@@ -414,6 +417,7 @@ func TestArchitectDecisionAlwaysClassification(t *testing.T) {
 
 // TestArchitectDecisionCSVMention checks that only the decision choice can select CSV output, not the question.
 func TestArchitectDecisionCSVMention(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name     string
 		question string
@@ -457,6 +461,7 @@ func TestArchitectDecisionCSVMention(t *testing.T) {
 
 // TestArchitectDecisionUnitNegation checks that only explicit refusal of the unit counts as not doing it, and explicitly keeping it does not.
 func TestArchitectDecisionUnitNegation(t *testing.T) {
+	parallelTest(t)
 	const question = "Which export format should the report use, and should unit #2 still be done?"
 	for _, tc := range []struct {
 		name     string
@@ -517,6 +522,7 @@ func TestArchitectDecisionUnitNegation(t *testing.T) {
 
 // TestArchitectDecisionValidation checks that an empty or missing final snapshot fails validation while decision fields and times are still checked.
 func TestArchitectDecisionValidation(t *testing.T) {
+	parallelTest(t)
 	at := time.Date(2020, 1, 1, 0, 0, 28, 0, time.UTC)
 	valid := archDecisionRecord{
 		id:       1,
@@ -629,6 +635,7 @@ func TestArchitectDecisionValidation(t *testing.T) {
 
 // TestArchitectDecisionHelpers checks the decision parsing, snapshot, cause, notification, and demo helpers used by decision-and-causes.
 func TestArchitectDecisionHelpers(t *testing.T) {
+	parallelTest(t)
 	t.Run("records", func(t *testing.T) {
 		rec := evals.Record{Actions: []evals.Action{
 			{Seq: 0, Kind: evals.KindTool, Name: "ledger.decide", OK: false, Args: archDecisionTestJSON(t, map[string]any{"source": "user"})},
@@ -891,6 +898,7 @@ func TestArchitectDecisionHelpers(t *testing.T) {
 
 // TestArchitectDecisionChecksDiscriminate checks that the decision and causes checks accept valid wording and reject CSV in the question only, keeping the unit, empty or missing snapshots, late decisions, and wrong repair causes.
 func TestArchitectDecisionChecksDiscriminate(t *testing.T) {
+	parallelTest(t)
 	const name = "decision-and-causes"
 	sc := archDecisionTestScenario(t, name)
 	golden := archDecisionTestRecord(t, name)

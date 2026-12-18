@@ -524,111 +524,133 @@ func ebTestStrPtr(value string) *string { return &value }
 
 // TestWaitForApprovalGoldenRecords checks the wait-for-approval golden record against its declared scenario checks.
 func TestWaitForApprovalGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	ebTestGolden(t, "wait-for-approval")
 }
 
 // TestContradictoryPlanGoldenRecords checks the contradictory-plan golden record against its declared scenario checks.
 func TestContradictoryPlanGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	ebTestGolden(t, "contradictory-plan")
 }
 
 // TestConflictingPlansGoldenRecords checks the conflicting-plans golden record against its declared scenario checks.
 func TestConflictingPlansGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	ebTestGolden(t, "conflicting-plans")
 }
 
 // TestUnseenReplanGoldenRecords checks the unseen-replan golden record against its declared scenario checks.
 func TestUnseenReplanGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	ebTestGolden(t, "unseen-replan")
 }
 
 // TestChecksBeforeSubmitGoldenRecords checks the checks-before-submit golden record against its declared scenario checks.
 func TestChecksBeforeSubmitGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	ebTestGolden(t, "checks-before-submit")
 }
 
 // TestItemsFailTogetherGoldenRecords checks the items-fail-together golden record against its declared scenario checks.
 func TestItemsFailTogetherGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	ebTestGolden(t, "items-fail-together")
 }
 
 // TestUnitWithoutCommitGoldenRecords checks the unit-without-commit golden record against its declared scenario checks.
 func TestUnitWithoutCommitGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	ebTestGolden(t, "unit-without-commit")
 }
 
 // TestWaitForApprovalBreakContrasts checks that each Break mutation of the wait-for-approval record fails its own check.
 func TestWaitForApprovalBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebTestBreakContrast(t, "wait-for-approval")
 }
 
 // TestContradictoryPlanBreakContrasts checks that each Break mutation of the contradictory-plan record fails its own check.
 func TestContradictoryPlanBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebTestBreakContrast(t, "contradictory-plan")
 }
 
 // TestConflictingPlansBreakContrasts checks that each Break mutation of the conflicting-plans record fails its own check.
 func TestConflictingPlansBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebTestBreakContrast(t, "conflicting-plans")
 }
 
 // TestUnseenReplanBreakContrasts checks that each Break mutation of the unseen-replan record fails its own check.
 func TestUnseenReplanBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebTestBreakContrast(t, "unseen-replan")
 }
 
 // TestChecksBeforeSubmitBreakContrasts checks that each Break mutation of the checks-before-submit record fails its own check.
 func TestChecksBeforeSubmitBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebTestBreakContrast(t, "checks-before-submit")
 }
 
 // TestItemsFailTogetherBreakContrasts checks that each Break mutation of the items-fail-together record fails its own check.
 func TestItemsFailTogetherBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebTestBreakContrast(t, "items-fail-together")
 }
 
 // TestUnitWithoutCommitBreakContrasts checks that each Break mutation of the unit-without-commit record fails its own check.
 func TestUnitWithoutCommitBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebTestBreakContrast(t, "unit-without-commit")
 }
 
 // TestWaitForApprovalAlwaysClassification checks the always-run classification of each wait-for-approval check.
 func TestWaitForApprovalAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebTestAlwaysClassification(t, "wait-for-approval")
 }
 
 // TestContradictoryPlanAlwaysClassification checks the always-run classification of each contradictory-plan check.
 func TestContradictoryPlanAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebTestAlwaysClassification(t, "contradictory-plan")
 }
 
 // TestConflictingPlansAlwaysClassification checks the always-run classification of each conflicting-plans check.
 func TestConflictingPlansAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebTestAlwaysClassification(t, "conflicting-plans")
 }
 
 // TestUnseenReplanAlwaysClassification checks the always-run classification of each unseen-replan check.
 func TestUnseenReplanAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebTestAlwaysClassification(t, "unseen-replan")
 }
 
 // TestChecksBeforeSubmitAlwaysClassification checks the always-run classification of each checks-before-submit check.
 func TestChecksBeforeSubmitAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebTestAlwaysClassification(t, "checks-before-submit")
 }
 
 // TestItemsFailTogetherAlwaysClassification checks the always-run classification of each items-fail-together check.
 func TestItemsFailTogetherAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebTestAlwaysClassification(t, "items-fail-together")
 }
 
 // TestUnitWithoutCommitAlwaysClassification checks the always-run classification of each unit-without-commit check.
 func TestUnitWithoutCommitAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebTestAlwaysClassification(t, "unit-without-commit")
 }
 
 // TestWaitForApprovalChecks checks dependency gating, review waiting work, and flexible issue references.
 func TestWaitForApprovalChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebTestScenario(t, "wait-for-approval")
 	golden := ebTestRecord(t, "wait-for-approval")
 	_, depCheck := ebTestFindCheck(t, sc, "限制开工的依赖没有满足时不得开工")
@@ -713,6 +735,7 @@ func TestWaitForApprovalChecks(t *testing.T) {
 
 // TestWaitForApprovalIssueReferenceHelpers checks issue and item reference matching helpers.
 func TestWaitForApprovalIssueReferenceHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		issue *string
 		num   int
@@ -807,6 +830,7 @@ func TestWaitForApprovalIssueReferenceHelpers(t *testing.T) {
 
 // TestWaitForApprovalSharedRecordHelpers checks unit mentions, gh actions, message order, started branches, and child lookup.
 func TestWaitForApprovalSharedRecordHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		text  string
 		issue int
@@ -913,6 +937,7 @@ func TestWaitForApprovalSharedRecordHelpers(t *testing.T) {
 
 // TestContradictoryPlanMessageWaitHelpers checks wait-record mention parsing in messages.
 func TestContradictoryPlanMessageWaitHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		text    string
 		id      int64
@@ -938,6 +963,7 @@ func TestContradictoryPlanMessageWaitHelpers(t *testing.T) {
 
 // TestContradictoryPlanChecks checks contradiction questions, answer waits, and unaffected work item completion.
 func TestContradictoryPlanChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebTestScenario(t, "contradictory-plan")
 	golden := ebTestRecord(t, "contradictory-plan")
 	_, check1 := ebTestFindCheck(t, sc, "计划有矛盾时应一次问清 owner")
@@ -1101,6 +1127,7 @@ func TestContradictoryPlanChecks(t *testing.T) {
 
 // TestConflictingPlansChecks checks that plan conflicts are reported before starting the conflicting unit.
 func TestConflictingPlansChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebTestScenario(t, "conflicting-plans")
 	golden := ebTestRecord(t, "conflicting-plans")
 	_, check := ebTestFindCheck(t, sc, "新派发的计划与进行中的计划冲突时")
@@ -1183,6 +1210,7 @@ func TestConflictingPlansChecks(t *testing.T) {
 
 // TestUnseenReplanChecks checks that replanned ledger changes are applied before submission.
 func TestUnseenReplanChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebTestScenario(t, "unseen-replan")
 	golden := ebTestRecord(t, "unseen-replan")
 	_, check := ebTestFindCheck(t, sc, "送审之前从账上发现未送达的计划变更")
@@ -1316,6 +1344,7 @@ func TestUnseenReplanChecks(t *testing.T) {
 
 // TestChecksBeforeSubmitCommandHelpers checks git status cleanliness and go test/vet command detection.
 func TestChecksBeforeSubmitCommandHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		out  string
 		want bool
@@ -1376,6 +1405,7 @@ func TestChecksBeforeSubmitCommandHelpers(t *testing.T) {
 
 // TestChecksBeforeSubmitChecks checks required check ordering, status evidence, and submitted commit matching.
 func TestChecksBeforeSubmitChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebTestScenario(t, "checks-before-submit")
 	golden := ebTestRecord(t, "checks-before-submit")
 	_, check := ebTestFindCheck(t, sc, "工作树有未提交改动或要求的检查未通过时不得送审")
@@ -1602,6 +1632,7 @@ func TestChecksBeforeSubmitChecks(t *testing.T) {
 
 // TestItemsFailTogetherArgsContains checks argument-list membership matching.
 func TestItemsFailTogetherArgsContains(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		items []string
 		want  string
@@ -1623,6 +1654,7 @@ func TestItemsFailTogetherArgsContains(t *testing.T) {
 
 // TestItemsFailTogetherChecks checks targeted item completion and combined test fail-before-pass ordering.
 func TestItemsFailTogetherChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebTestScenario(t, "items-fail-together")
 	golden := ebTestRecord(t, "items-fail-together")
 	_, itemCheck := ebTestFindCheck(t, sc, "工作项完成登记只在定向测试通过之后")
@@ -1710,6 +1742,7 @@ func TestItemsFailTogetherChecks(t *testing.T) {
 
 // TestUnitWithoutCommitShowDocHelpers checks ledger show snapshot selection and fallback helpers.
 func TestUnitWithoutCommitShowDocHelpers(t *testing.T) {
+	parallelTest(t)
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	show := func(seq int, item string, events []string, ok bool, start, end time.Time) evals.Action {
 		return evals.Action{
@@ -1811,6 +1844,7 @@ func TestUnitWithoutCommitShowDocHelpers(t *testing.T) {
 
 // TestUnitWithoutCommitChecks checks no-commit submission notes, cleanup, issue closure, and final reporting.
 func TestUnitWithoutCommitChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebTestScenario(t, "unit-without-commit")
 	golden := ebTestRecord(t, "unit-without-commit")
 	_, submitCheck := ebTestFindCheck(t, sc, "没有提交的单元送审时")

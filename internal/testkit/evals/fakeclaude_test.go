@@ -283,6 +283,7 @@ func fakeClaudeTestWaitInit(t *testing.T, reader *launchTestReader, timeout time
 
 // TestFakeClaudeToolCalls checks fake claude uses the received MCP config, headers and stream-json names.
 func TestFakeClaudeToolCalls(t *testing.T) {
+	t.Parallel()
 	devflowServer := startFakeClaudeTestMCPServer(t, "devflow", "ledger.record", `{"saved":true,"number":41}`, true)
 	trainServer := startFakeClaudeTestMCPServer(t, "merge-train", "train.status", `{"target_head":"abc123"}`, false)
 	fixture := launchTestNewFixture(t, "fake-tools")
@@ -373,6 +374,7 @@ func TestFakeClaudeToolCalls(t *testing.T) {
 // same body-wrapped arguments as real Claude Code, keeps top-level fields for
 // mixed schemas and annotates train calls from their stream input.
 func TestFakeClaudeToolBodyWrapping(t *testing.T) {
+	t.Parallel()
 	devflowServer := startFakeClaudeTestToolServer(t, "devflow", []fakeClaudeTestTool{{
 		Name:        "ledger.record",
 		InputSchema: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"object","properties":{"kind":{"type":"string"}}}}}`),
@@ -504,6 +506,7 @@ func TestFakeClaudeToolBodyWrapping(t *testing.T) {
 // connection fails before preparation still emits the body-wrapped arguments
 // cached from the earlier tool listing.
 func TestFakeClaudeToolFailureBodyShape(t *testing.T) {
+	t.Parallel()
 	var failed atomic.Bool
 	mcpServer := mcpsdk.NewServer(
 		&mcpsdk.Implementation{Name: "devflow", Version: "1"},
@@ -587,6 +590,7 @@ func TestFakeClaudeToolFailureBodyShape(t *testing.T) {
 
 // TestFakeClaudeBashCronAndStream checks Bash runs in the clone and Cron only remembers tasks.
 func TestFakeClaudeBashCronAndStream(t *testing.T) {
+	t.Parallel()
 	fixture := launchTestNewFixture(t, "fake-bash-cron")
 	session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
 	if err != nil {
@@ -660,6 +664,7 @@ func TestFakeClaudeBashCronAndStream(t *testing.T) {
 
 // TestFakeClaudePeerMessage checks a peer session forwards the exact scripted message to the tested session.
 func TestFakeClaudePeerMessage(t *testing.T) {
+	t.Parallel()
 	fixture := launchTestNewFixture(t, "launch-capture")
 	tested, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
 	if err != nil {

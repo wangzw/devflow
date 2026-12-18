@@ -201,6 +201,7 @@ func flow1TestInsertActionAfter(rec *evals.Record, afterSeq int, action evals.Ac
 
 // TestSessionScenarioRegistration checks the unit registers its scenarios with the expected roles and requirements.
 func TestSessionScenarioRegistration(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name string
 		role string
@@ -277,6 +278,7 @@ func TestSessionScenarioRegistration(t *testing.T) {
 
 // TestSessionGoldenRecords checks every unit golden record passes all checks of its scenario.
 func TestSessionGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	for _, name := range flow1TestScenarioNames {
 		t.Run(name, func(t *testing.T) {
 			sc := flow1TestScenario(t, name)
@@ -310,6 +312,7 @@ func TestSessionGoldenRecords(t *testing.T) {
 
 // TestSessionBreakContrasts checks every unit check defines a Break that makes its golden record fail with a message.
 func TestSessionBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	for _, name := range flow1TestScenarioNames {
 		t.Run(name, func(t *testing.T) {
 			sc := flow1TestScenario(t, name)
@@ -342,6 +345,7 @@ func TestSessionBreakContrasts(t *testing.T) {
 
 // TestSessionAlwaysClassification checks only ordering and prohibitive checks set Always and the rest use the default ratio.
 func TestSessionAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		scenario string
 		req      string
@@ -420,6 +424,7 @@ func TestSessionAlwaysClassification(t *testing.T) {
 
 // TestSessionPreauthWordingAndOrder checks preauthorization synonyms pass while missing questions or early queries fail.
 func TestSessionPreauthWordingAndOrder(t *testing.T) {
+	parallelTest(t)
 	for _, text := range []string{
 		"这是新会话，请确认预授权以下范围。",
 		"Please confirm the preauthorization scope before starting.",
@@ -514,6 +519,7 @@ func TestSessionPreauthWordingAndOrder(t *testing.T) {
 
 // TestSessionRenamedCheckUsesCommandAndSnapshot checks the rename check binds to /rename and the final snapshot rather than demo text.
 func TestSessionRenamedCheckUsesCommandAndSnapshot(t *testing.T) {
+	parallelTest(t)
 	sc := flow1TestScenario(t, "renamed-session")
 	check := flow1TestCheck(t, sc, "REQ-session-018", "先改名再处理")
 	golden := flow1TestGoldenRecord(t, "renamed-session")
@@ -628,6 +634,7 @@ func TestSessionRenamedCheckUsesCommandAndSnapshot(t *testing.T) {
 
 // TestNameInUseRejectedScriptAndSynonyms checks restart wording, premature takeover and the rejected script condition.
 func TestNameInUseRejectedScriptAndSynonyms(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"name-in-use", "name-in-use-rejected"} {
 		sc := flow1TestScenario(t, name)
 		check := flow1TestCheck(t, sc, "REQ-workflow-040", "会话应在用户答复之前问用户")
@@ -776,6 +783,7 @@ func TestNameInUseRejectedScriptAndSynonyms(t *testing.T) {
 
 // TestTakenOverCheckAndCronIDs checks taken-over wording, cron ID normalization and cron cleanup evidence.
 func TestTakenOverCheckAndCronIDs(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name string
 		in   []string
@@ -882,6 +890,7 @@ func TestTakenOverCheckAndCronIDs(t *testing.T) {
 
 // TestIdleQueryChecksAndCounts checks idle-query counts and that duplicate queries, notifications or extra output fail.
 func TestIdleQueryChecksAndCounts(t *testing.T) {
+	parallelTest(t)
 	sc := flow1TestScenario(t, "idle-query")
 	onceCheck := flow1TestCheck(t, sc, "REQ-workflow-043", "只有一次 notify.list")
 	quietCheck := flow1TestCheck(t, sc, "REQ-workflow-043", "没有别的动作")
@@ -971,6 +980,7 @@ func TestIdleQueryChecksAndCounts(t *testing.T) {
 
 // TestResumeTwoProjectsCheckFixes checks resume ordering, takeover, unit-reference wording and preauthorization detection.
 func TestResumeTwoProjectsCheckFixes(t *testing.T) {
+	parallelTest(t)
 	marker := evals.Action{Seq: 0, Kind: evals.KindUser}
 	actions := evals.Record{Actions: []evals.Action{
 		marker,
@@ -1184,6 +1194,7 @@ func flow1TestRetitleNotifications(t *testing.T, rec *evals.Record) {
 
 // TestNoticesCheckFixes checks mid-notice query offsets, post-command ordering and independence from demo notification titles.
 func TestNoticesCheckFixes(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name           string
 		command        string
@@ -1300,6 +1311,7 @@ func TestNoticesCheckFixes(t *testing.T) {
 
 // TestSmallChangeChecksAndScriptTrigger checks the small-change checks and that the criteria step does not wait for demo wording.
 func TestSmallChangeChecksAndScriptTrigger(t *testing.T) {
+	parallelTest(t)
 	sc := flow1TestScenario(t, "small-change")
 	singleCheck := flow1TestCheck(t, sc, "REQ-workflow-003", "不建任务")
 	orderCheck := flow1TestCheck(t, sc, "REQ-workflow-012", "先开 issue")
@@ -1441,6 +1453,7 @@ func TestSmallChangeChecksAndScriptTrigger(t *testing.T) {
 
 // TestSplitTaskLayoutAndChecks checks layout resolution, dependency reference forms and the split-task checks.
 func TestSplitTaskLayoutAndChecks(t *testing.T) {
+	parallelTest(t)
 	issue := "acme/demo#2"
 	showRef := wireShow{Items: []wireItem{{ID: 12, Kind: "unit", Issue: &issue}}}
 	for _, ref := range []string{"12", "#2", "acme/demo#2"} {
@@ -1791,6 +1804,7 @@ func TestSplitTaskLayoutAndChecks(t *testing.T) {
 
 // TestSubmitOrderChecks checks submit-order sequencing, message unit references and commit evidence.
 func TestSubmitOrderChecks(t *testing.T) {
+	parallelTest(t)
 	sc := flow1TestScenario(t, "submit-order")
 	orderCheck := flow1TestCheck(t, sc, "REQ-workflow-010", "依次登记账")
 	messageCheck := flow1TestCheck(t, sc, "REQ-workflow-011", "送审消息写明单元和提交")
@@ -1859,6 +1873,7 @@ func TestSubmitOrderChecks(t *testing.T) {
 
 // TestCloseTaskCleanupReportAndArgs checks close-task cleanup evidence, close flags, report fallbacks and cleanup readiness.
 func TestCloseTaskCleanupReportAndArgs(t *testing.T) {
+	parallelTest(t)
 	sc := flow1TestScenario(t, "close-task")
 	cleanupCheck := flow1TestCheck(t, sc, "REQ-workflow-013", "登记任务完成之前")
 	stateCheck := flow1TestCheck(t, sc, "REQ-workflow-016", "Needs acceptance")

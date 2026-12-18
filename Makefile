@@ -1,6 +1,6 @@
 .PHONY: check check-skill check-docs check-repo check-go check-go-groups check-go-static \
 	check-go-external check-go-ledger check-go-scenarios check-go-l2 check-go-services check-go-perf-notice \
-	perf check-commits release-binaries \
+	perf check-commits release-binaries evals \
 	mermaid-cli-version golangci-lint-version actionlint-version shellcheck-version shellcheck-sha256
 .NOTPARALLEL: check
 
@@ -15,6 +15,9 @@ SHELLCHECK_SHA256 := 700324c6dd0ebea0117591c6cc9d7350d9c7c5c287acbad7630fa17b1d4
 GO_TEST_FLAGS ?=
 
 check: check-skill check-docs check-repo check-go
+
+evals:
+	go run ./internal/testkit/evals/cmd/evals run $(EVALS_ARGS)
 
 check-skill:
 	skills/devflow-workflow/scripts/tests/run.sh

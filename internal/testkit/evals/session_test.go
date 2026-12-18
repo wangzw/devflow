@@ -204,6 +204,7 @@ func launchTestEnvValues(env []string) map[string]string {
 // TestSessionHelperOverridesIgnoreUnusedCollision checks that overriding one
 // helper path does not inspect or replace a conflicting entry at the other path.
 func TestSessionHelperOverridesIgnoreUnusedCollision(t *testing.T) {
+	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)

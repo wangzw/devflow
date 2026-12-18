@@ -764,7 +764,9 @@
               "deleted": null,
               "event": "submitted",
               "id": 11,
-              "metrics": {},
+              "metrics": {
+                "handled-items": 1
+              },
               "note": "",
               "occurred_at": null,
               "reason": "Unit #1 is implemented and ready for review.",

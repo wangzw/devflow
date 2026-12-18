@@ -722,6 +722,7 @@ func TestLaunchPrimingOutput(t *testing.T) {
 
 // TestLaunchWrapperRequiresTarget checks that the wrapper fails without a target file and never runs PATH's claude.
 func TestLaunchWrapperRequiresTarget(t *testing.T) {
+	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -802,6 +803,7 @@ func TestLaunchWrapperRequiresTarget(t *testing.T) {
 
 // TestLaunchCloseWaitsThenSignalsOnlyOwnProcess checks Close waits before signalling and leaves other processes alone.
 func TestLaunchCloseWaitsThenSignalsOnlyOwnProcess(t *testing.T) {
+	t.Parallel()
 	fixture := launchTestNewFixture(t, "launch-block")
 	fixture.opts.ExitWait = 200 * time.Millisecond
 	if sessionExitWait != 10*time.Second {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -32,17 +33,48 @@ type trainCallResult struct {
 	isError bool
 }
 
-func loadTrainTestDeclarations(t *testing.T) []trainToolDeclaration {
-	t.Helper()
+var (
+	trainTestSchemasOnce sync.Once
+	trainTestSchemas     map[string]*jsonschema.Resolved
+	trainTestDecls       map[string]trainToolDeclaration
+	trainTestSchemasErr  error
+)
+
+func loadTrainTestSchemas() (map[string]*jsonschema.Resolved, map[string]trainToolDeclaration, error) {
 	data, err := os.ReadFile("testdata/train-tools.json")
 	if err != nil {
-		t.Fatalf("reading testdata: %v", err)
+		return nil, nil, fmt.Errorf("reading testdata: %w", err)
 	}
 	var doc trainToolsDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("decoding testdata: %v", err)
+		return nil, nil, fmt.Errorf("decoding testdata: %w", err)
 	}
-	return doc.Tools
+	schemas := make(map[string]*jsonschema.Resolved, len(doc.Tools))
+	declMap := make(map[string]trainToolDeclaration, len(doc.Tools))
+	for _, decl := range doc.Tools {
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(decl.OutputSchema, &schema); err != nil {
+			return nil, nil, fmt.Errorf("decoding output schema of %s: %w", decl.Name, err)
+		}
+		resolved, err := schema.Resolve(nil)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolving output schema of %s: %w", decl.Name, err)
+		}
+		schemas[decl.Name] = resolved
+		declMap[decl.Name] = decl
+	}
+	return schemas, declMap, nil
+}
+
+func trainTestToolSchemas(t *testing.T) (map[string]*jsonschema.Resolved, map[string]trainToolDeclaration) {
+	t.Helper()
+	trainTestSchemasOnce.Do(func() {
+		trainTestSchemas, trainTestDecls, trainTestSchemasErr = loadTrainTestSchemas()
+	})
+	if trainTestSchemasErr != nil {
+		t.Fatalf("loading train test schemas: %v", trainTestSchemasErr)
+	}
+	return trainTestSchemas, trainTestDecls
 }
 
 func newTrainHarness(t *testing.T, opts *TrainOptions) *trainHarness {
@@ -52,22 +84,7 @@ func newTrainHarness(t *testing.T, opts *TrainOptions) *trainHarness {
 		t.Fatalf("NewTrain: %v", err)
 	}
 	t.Cleanup(func() { _ = train.Close() })
-	decls := loadTrainTestDeclarations(t)
-	schemas := make(map[string]*jsonschema.Resolved, len(decls))
-	declMap := make(map[string]trainToolDeclaration, len(decls))
-	for _, decl := range decls {
-		var schema jsonschema.Schema
-		if err = json.Unmarshal(decl.OutputSchema, &schema); err != nil {
-			t.Fatalf("decoding output schema of %s: %v", decl.Name, err)
-		}
-		var resolved *jsonschema.Resolved
-		resolved, err = schema.Resolve(nil)
-		if err != nil {
-			t.Fatalf("resolving output schema of %s: %v", decl.Name, err)
-		}
-		schemas[decl.Name] = resolved
-		declMap[decl.Name] = decl
-	}
+	schemas, declMap := trainTestToolSchemas(t)
 	client := mcpsdk.NewClient(
 		&mcpsdk.Implementation{Name: "evals-train-test", Version: "1"},
 		&mcpsdk.ClientOptions{},

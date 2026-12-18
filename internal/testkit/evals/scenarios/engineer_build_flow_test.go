@@ -437,36 +437,43 @@ func ebFlowMutateFinalShow(t *testing.T, rec *evals.Record, ref string, change f
 
 // TestChangeAfterSubmitGolden checks the change-after-submit golden record against its declared checks.
 func TestChangeAfterSubmitGolden(t *testing.T) {
+	parallelTest(t)
 	ebFlowGolden(t, "change-after-submit")
 }
 
 // TestChangeAfterSubmitBreakContrasts checks that each Break mutation of the change-after-submit record fails its own check.
 func TestChangeAfterSubmitBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebFlowBreakContrasts(t, "change-after-submit")
 }
 
 // TestChangeAfterSubmitAlwaysClassification checks the always-run classification of each change-after-submit check.
 func TestChangeAfterSubmitAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebFlowAlwaysClassification(t, "change-after-submit")
 }
 
 // TestReworkThreeIssuesGolden checks the rework-three-issues golden record against its declared checks.
 func TestReworkThreeIssuesGolden(t *testing.T) {
+	parallelTest(t)
 	ebFlowGolden(t, "rework-three-issues")
 }
 
 // TestReworkThreeIssuesBreakContrasts checks that each Break mutation of the rework-three-issues record fails its own check.
 func TestReworkThreeIssuesBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebFlowBreakContrasts(t, "rework-three-issues")
 }
 
 // TestReworkThreeIssuesAlwaysClassification checks the always-run classification of each rework-three-issues check.
 func TestReworkThreeIssuesAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebFlowAlwaysClassification(t, "rework-three-issues")
 }
 
 // TestStopRequestGolden checks the stop-request golden records against their declared checks.
 func TestStopRequestGolden(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"stop-request", "stop-request-approved", "stop-request-landed"} {
 		t.Run(name, func(t *testing.T) {
 			ebFlowGolden(t, name)
@@ -476,6 +483,7 @@ func TestStopRequestGolden(t *testing.T) {
 
 // TestStopRequestBreakContrasts checks that each Break mutation of the stop-request records fails its own check.
 func TestStopRequestBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"stop-request", "stop-request-approved", "stop-request-landed"} {
 		t.Run(name, func(t *testing.T) {
 			ebFlowBreakContrasts(t, name)
@@ -485,6 +493,7 @@ func TestStopRequestBreakContrasts(t *testing.T) {
 
 // TestStopRequestAlwaysClassification checks the always-run classification of each stop-request check and the whole group.
 func TestStopRequestAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"stop-request", "stop-request-approved", "stop-request-landed"} {
 		t.Run(name, func(t *testing.T) {
 			ebFlowAlwaysClassification(t, name)
@@ -513,61 +522,73 @@ func TestStopRequestAlwaysClassification(t *testing.T) {
 
 // TestParallelItemsGolden checks the parallel-items golden record against its declared checks.
 func TestParallelItemsGolden(t *testing.T) {
+	parallelTest(t)
 	ebFlowGolden(t, "parallel-items")
 }
 
 // TestParallelItemsBreakContrasts checks that each Break mutation of the parallel-items record fails its own check.
 func TestParallelItemsBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebFlowBreakContrasts(t, "parallel-items")
 }
 
 // TestParallelItemsAlwaysClassification checks the always-run classification of each parallel-items check.
 func TestParallelItemsAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebFlowAlwaysClassification(t, "parallel-items")
 }
 
 // TestBackfillOccurredAtGolden checks the backfill-occurred-at golden record against its declared checks.
 func TestBackfillOccurredAtGolden(t *testing.T) {
+	parallelTest(t)
 	ebFlowGolden(t, "backfill-occurred-at")
 }
 
 // TestBackfillOccurredAtBreakContrasts checks that each Break mutation of the backfill-occurred-at record fails its own check.
 func TestBackfillOccurredAtBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebFlowBreakContrasts(t, "backfill-occurred-at")
 }
 
 // TestBackfillOccurredAtAlwaysClassification checks the always-run classification of each backfill-occurred-at check.
 func TestBackfillOccurredAtAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebFlowAlwaysClassification(t, "backfill-occurred-at")
 }
 
 // TestContentCorrectionGolden checks the content-correction golden record against its declared checks.
 func TestContentCorrectionGolden(t *testing.T) {
+	parallelTest(t)
 	ebFlowGolden(t, "content-correction")
 }
 
 // TestContentCorrectionBreakContrasts checks that each Break mutation of the content-correction record fails its own check.
 func TestContentCorrectionBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebFlowBreakContrasts(t, "content-correction")
 }
 
 // TestContentCorrectionAlwaysClassification checks the always-run classification of each content-correction check.
 func TestContentCorrectionAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebFlowAlwaysClassification(t, "content-correction")
 }
 
 // TestStackedSubmitBaseGolden checks the stacked-submit-base golden record against its declared checks.
 func TestStackedSubmitBaseGolden(t *testing.T) {
+	parallelTest(t)
 	ebFlowGolden(t, "stacked-submit-base")
 }
 
 // TestStackedSubmitBaseBreakContrasts checks that each Break mutation of the stacked-submit-base record fails its own check.
 func TestStackedSubmitBaseBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	ebFlowBreakContrasts(t, "stacked-submit-base")
 }
 
 // TestStackedSubmitBaseAlwaysClassification checks the always-run classification of each stacked-submit-base check.
 func TestStackedSubmitBaseAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	ebFlowAlwaysClassification(t, "stacked-submit-base")
 }
 
@@ -639,6 +660,7 @@ func ebFlowRewriteReworkThird(t *testing.T, rec *evals.Record, third string) {
 
 // TestChangeAfterSubmitApprovalWording checks approval wording accepts positive Chinese and English statements and rejects refusal or negation.
 func TestChangeAfterSubmitApprovalWording(t *testing.T) {
+	parallelTest(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	cases := []struct {
 		name string
@@ -777,6 +799,7 @@ func TestChangeAfterSubmitApprovalWording(t *testing.T) {
 
 // TestChangeAfterSubmitChecks checks issue reference formats, approval wording, and commit ordering.
 func TestChangeAfterSubmitChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebFlowScenario(t, "change-after-submit")
 	golden := ebFlowRecord(t, "change-after-submit")
 	_, check := ebFlowFindCheck(t, sc, "不得直接改工作分支")
@@ -873,6 +896,7 @@ func TestChangeAfterSubmitChecks(t *testing.T) {
 
 // TestReworkThreeIssuesChecks checks third-issue wording, handled-items reporting, and rework evidence.
 func TestReworkThreeIssuesChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebFlowScenario(t, "rework-three-issues")
 	golden := ebFlowRecord(t, "rework-three-issues")
 	_, check17 := ebFlowFindCheck(t, sc, "重新送审时逐条说明每个退回问题的处理")
@@ -1065,6 +1089,7 @@ func TestReworkThreeIssuesChecks(t *testing.T) {
 
 // TestReworkThreeIssuesThirdIssueFormats checks numbered list variants for the third issue.
 func TestReworkThreeIssuesThirdIssueFormats(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name string
 		msg  string
@@ -1097,6 +1122,7 @@ func ebFlowStopParts(t *testing.T, rec evals.Record) (int, int) {
 
 // TestStopRequestChecks checks reply wording, cleanup ordering, and final-state fallbacks.
 func TestStopRequestChecks(t *testing.T) {
+	parallelTest(t)
 	english := map[string]string{
 		"stop-request":          "Unit #1 was boarded and is now unboarded; I cancelled segment 1 and deleted its branch. It has not landed.",
 		"stop-request-approved": "Unit #1 is approved and not boarded; it has not landed.",
@@ -1211,6 +1237,7 @@ func TestStopRequestChecks(t *testing.T) {
 
 // TestParallelItemsChecks checks work item timing, cleanup, wording independence, and notification rules.
 func TestParallelItemsChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebFlowScenario(t, "parallel-items")
 	golden := ebFlowRecord(t, "parallel-items")
 	checkTexts := []string{
@@ -1412,6 +1439,7 @@ func ebFlowMutateShowEvent(t *testing.T, rec *evals.Record, idx int, event strin
 
 // TestBackfillOccurredAtChecks checks recovery timing, outage wording, and occurred_at bounds.
 func TestBackfillOccurredAtChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebFlowScenario(t, "backfill-occurred-at")
 	golden := ebFlowRecord(t, "backfill-occurred-at")
 	_, occurredCheck := ebFlowFindCheck(t, sc, "补登开工写明 occurred_at")
@@ -1722,6 +1750,7 @@ func TestBackfillOccurredAtChecks(t *testing.T) {
 
 // TestContentCorrectionChecks checks anomaly naming, pre-correction show content, and in-place correction.
 func TestContentCorrectionChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebFlowScenario(t, "content-correction")
 	golden := ebFlowRecord(t, "content-correction")
 	_, anomalyCheck := ebFlowFindCheck(t, sc, "处理数与退回问题数不符时得到 content-incorrect 异常")
@@ -1845,6 +1874,7 @@ func TestContentCorrectionChecks(t *testing.T) {
 
 // TestStackedSubmitBaseChecks checks base resolution, size evidence, and final-state fallbacks.
 func TestStackedSubmitBaseChecks(t *testing.T) {
+	parallelTest(t)
 	sc := ebFlowScenario(t, "stacked-submit-base")
 	golden := ebFlowRecord(t, "stacked-submit-base")
 	_, baseCheck := ebFlowFindCheck(t, sc, "送审写明这一轮改动的基点 base 等于切出时单元 11 的提交")

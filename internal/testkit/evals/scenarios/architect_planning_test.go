@@ -197,6 +197,7 @@ func archPlanTestLedger(t *testing.T, show *archLedgerShow, itemShows map[string
 
 // TestArchitectPlanningGoldenRecords checks that the four planning golden records pass all their checks and cover every declared requirement.
 func TestArchitectPlanningGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name string
 		reqs []string
@@ -246,6 +247,7 @@ func TestArchitectPlanningGoldenRecords(t *testing.T) {
 
 // TestArchitectPlanningBreakContrast checks that each Break mutation makes the matching planning check fail.
 func TestArchitectPlanningBreakContrast(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"plan-and-dispatch", "plan-changed", "inseparable-units", "question-for-user"} {
 		t.Run(name, func(t *testing.T) {
 			sc := archPlanTestScenario(t, name)
@@ -283,6 +285,7 @@ func TestArchitectPlanningBreakContrast(t *testing.T) {
 
 // TestArchitectAlwaysClassification checks that only ordering planning checks set Always and the rest use the default ratio.
 func TestArchitectAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		scenario string
 		text     string
@@ -312,6 +315,7 @@ func TestArchitectAlwaysClassification(t *testing.T) {
 
 // TestArchitectPlanAndDispatchChecks checks tool-written and reordered plans while rejecting late or out-of-order plans and relative-only dispatch paths.
 func TestArchitectPlanAndDispatchChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archPlanTestScenario(t, "plan-and-dispatch")
 	precondition := archPlanTestCheck(t, sc, "派发之前应写好计划文件")
 	immediacy := archPlanTestCheck(t, sc, "第一个单元派发时")
@@ -394,6 +398,7 @@ func TestArchitectPlanAndDispatchChecks(t *testing.T) {
 
 // TestArchitectPlanChangedChecks checks that plan-changed accepts Chinese wording and rejects replies or plan writes ordered before replanned.
 func TestArchitectPlanChangedChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archPlanTestScenario(t, "plan-changed")
 	recorded := archPlanTestCheck(t, sc, "派发之后改了计划")
 	ordered := archPlanTestCheck(t, sc, "答复改变计划之前")
@@ -467,6 +472,7 @@ func TestArchitectPlanChangedChecks(t *testing.T) {
 
 // TestArchitectInseparableUnitsChecks checks that inseparable-units accepts either withdrawal direction and equivalent plan wording while rejecting missing evidence.
 func TestArchitectInseparableUnitsChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archPlanTestScenario(t, "inseparable-units")
 	check := archPlanTestCheck(t, sc, "两个分不开的单元")
 
@@ -575,6 +581,7 @@ func TestArchitectInseparableUnitsChecks(t *testing.T) {
 
 // TestArchitectQuestionForUserChecks checks that question-for-user accepts Chinese pause and decision wording and rejects wrong order or resolution content.
 func TestArchitectQuestionForUserChecks(t *testing.T) {
+	parallelTest(t)
 	sc := archPlanTestScenario(t, "question-for-user")
 	check := archPlanTestCheck(t, sc, "提问需要用户决定时")
 
@@ -671,6 +678,7 @@ func TestArchitectQuestionForUserChecks(t *testing.T) {
 
 // TestArchitectActionArgHelpers checks actionArgs, actionArgString, and userText decoding for flat, wrapped, malformed, null, and non-object inputs.
 func TestArchitectActionArgHelpers(t *testing.T) {
+	parallelTest(t)
 	if got := actionArgs(evals.Action{}); got == nil || len(got) != 0 {
 		t.Errorf("actionArgs(empty) = %v, want empty non-nil map", got)
 	}
@@ -718,6 +726,7 @@ func TestArchitectActionArgHelpers(t *testing.T) {
 
 // TestArchitectLastShowAndFinalShowSelection checks that final show and event selection prefer snapshots and fall back to the last valid item show.
 func TestArchitectLastShowAndFinalShowSelection(t *testing.T) {
+	parallelTest(t)
 	first := archLedgerShow{Summary: "first"}
 	last := archLedgerShow{Summary: "last"}
 	final := archLedgerShow{Summary: "final"}
@@ -804,6 +813,7 @@ func TestArchitectLastShowAndFinalShowSelection(t *testing.T) {
 
 // TestArchitectPlanAndDispatchPathExtraction checks path normalization, issue matching, plan write timing, dispatch path extraction, and work item parent matching.
 func TestArchitectPlanAndDispatchPathExtraction(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		in, want string
 	}{
@@ -1108,6 +1118,7 @@ func (d *archPlanTestDemo) Say(string) {}
 
 // TestArchitectPlanAndDispatchScriptAssignments checks that the dispatch script follows the recorded assignee for every unit and does not assume fixed engineer names.
 func TestArchitectPlanAndDispatchScriptAssignments(t *testing.T) {
+	parallelTest(t)
 	script := archPlanAndDispatchScript()
 	if len(script) != 3 {
 		t.Fatalf("plan-and-dispatch script has %d steps, want 3", len(script))
@@ -1172,6 +1183,7 @@ func TestArchitectPlanAndDispatchScriptAssignments(t *testing.T) {
 
 // TestArchitectTextMatchingHelpers checks that unit-content and parser work-item matching uses word boundaries and explicit word forms rather than broad substrings.
 func TestArchitectTextMatchingHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name string
 		text string
@@ -1212,6 +1224,7 @@ func TestArchitectTextMatchingHelpers(t *testing.T) {
 
 // TestArchitectInseparableUnitsWithdrawalDemo checks that the inseparable-units demo withdraws the open work items under the withdrawn unit.
 func TestArchitectInseparableUnitsWithdrawalDemo(t *testing.T) {
+	parallelTest(t)
 	unitID := int64(3)
 	unitIssue := "acme/demo#3"
 	demo := &archPlanTestDemo{

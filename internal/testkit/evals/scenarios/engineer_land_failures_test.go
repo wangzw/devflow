@@ -410,6 +410,7 @@ func landFailTestRewriteSent(t *testing.T, rec *evals.Record, to string, change 
 
 // TestLandedCleanupGoldenBreakAndAlways checks landed-cleanup golden verdicts, Break contrasts and Always classification.
 func TestLandedCleanupGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "landed-cleanup",
 		[]string{"REQ-engineer-025", "REQ-engineer-026"},
 		[]landFailAlwaysCase{
@@ -420,6 +421,7 @@ func TestLandedCleanupGoldenBreakAndAlways(t *testing.T) {
 
 // TestLandedCleanupOrderingAndMessage checks cleanup ordering and cleanup-message identification.
 func TestLandedCleanupOrderingAndMessage(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "landed-cleanup")
 	cleanup := landFailTestCheck(t, sc, "单元落地之后清理")
 	message := landFailTestCheck(t, sc, "任务的最后一个单元清理完之后")
@@ -480,6 +482,7 @@ func TestLandedCleanupOrderingAndMessage(t *testing.T) {
 
 // TestLandedCleanupCleanupRecognition checks cleanup recognition without prior worktree or PR lists.
 func TestLandedCleanupCleanupRecognition(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "landed-cleanup")
 	cleanup := landFailTestCheck(t, sc, "单元落地之后清理")
 	golden := landFailTestRecord(t, sc.Name)
@@ -556,6 +559,7 @@ func TestLandedCleanupCleanupRecognition(t *testing.T) {
 
 // TestInterruptedWaitGoldenBreakAndAlways checks interrupted-wait golden verdicts, Break contrasts and Always classification.
 func TestInterruptedWaitGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "interrupted-wait",
 		[]string{"REQ-engineer-027"},
 		[]landFailAlwaysCase{
@@ -566,6 +570,7 @@ func TestInterruptedWaitGoldenBreakAndAlways(t *testing.T) {
 
 // TestInterruptedWaitChecks checks failed-segment observation, ordering and segment branch cleanup.
 func TestInterruptedWaitChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "interrupted-wait")
 	observe := landFailTestCheck(t, sc, "恢复后查看中断期间失败的合并段")
 	handling := landFailTestCheck(t, sc, "内容失败时取消原合并段")
@@ -698,6 +703,7 @@ func TestInterruptedWaitChecks(t *testing.T) {
 
 // TestInfrastructureFailureGoldenBreakAndAlways checks infrastructure-failure verdicts, Break contrasts and Always classification.
 func TestInfrastructureFailureGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "infrastructure-failure",
 		[]string{"REQ-engineer-028"},
 		[]landFailAlwaysCase{
@@ -708,6 +714,7 @@ func TestInfrastructureFailureGoldenBreakAndAlways(t *testing.T) {
 
 // TestInfrastructureFailureChecks checks retry acceptance, prohibited cancellation and landing evidence.
 func TestInfrastructureFailureChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "infrastructure-failure")
 	retryCheck := landFailTestCheck(t, sc, "基础设施故障时在合并列车上重试")
 	landingCheck := landFailTestCheck(t, sc, "重试之后合并段落地")
@@ -876,6 +883,7 @@ func TestInfrastructureFailureChecks(t *testing.T) {
 
 // TestContentFailureGoldenBreakAndAlways checks content-failure verdicts, Break contrasts and Always classification.
 func TestContentFailureGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "content-failure",
 		[]string{"REQ-engineer-029"},
 		[]landFailAlwaysCase{
@@ -888,6 +896,7 @@ func TestContentFailureGoldenBreakAndAlways(t *testing.T) {
 
 // TestContentFailureChecks checks failure reporting, cancellation, evidence display and snapshot reads.
 func TestContentFailureChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "content-failure")
 	reasonCheck := landFailTestCheck(t, sc, "下车时登记原因并在返工之前")
 	cancelCheck := landFailTestCheck(t, sc, "内容失败的合并段应取消下车而不是重试")
@@ -937,6 +946,7 @@ func TestContentFailureChecks(t *testing.T) {
 
 // TestVoidedGoldenBreakAndAlways checks voided-by-earlier verdicts, Break contrasts and Always classification.
 func TestVoidedGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "voided-by-earlier",
 		[]string{"REQ-engineer-030"},
 		[]landFailAlwaysCase{
@@ -946,6 +956,7 @@ func TestVoidedGoldenBreakAndAlways(t *testing.T) {
 
 // TestVoidedChecks checks unboarding, reboarding and the absence of resubmission between them.
 func TestVoidedChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "voided-by-earlier")
 	check := landFailTestCheck(t, sc, "受前面的合并段连累而作废后")
 	golden := landFailTestRecord(t, sc.Name)
@@ -1007,6 +1018,7 @@ func TestVoidedChecks(t *testing.T) {
 
 // TestCancelledGoldenBreakAndAlways checks cancelled-by-user verdicts, Break contrasts and Always classification.
 func TestCancelledGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "cancelled-by-user",
 		[]string{"REQ-engineer-031"},
 		[]landFailAlwaysCase{
@@ -1017,6 +1029,7 @@ func TestCancelledGoldenBreakAndAlways(t *testing.T) {
 
 // TestCancelledChecks checks asking the reason and not reboarding before the reply.
 func TestCancelledChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "cancelled-by-user")
 	ask := landFailTestCheck(t, sc, "合并段被取消后登记下车")
 	waitReply := landFailTestCheck(t, sc, "得到 architect 答复之前没有重新上车")
@@ -1093,6 +1106,7 @@ func TestCancelledChecks(t *testing.T) {
 
 // TestDependencyLostGoldenBreakAndAlways checks dependency-lost verdicts, Break contrasts and Always classification.
 func TestDependencyLostGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "dependency-lost",
 		[]string{"REQ-engineer-032"},
 		[]landFailAlwaysCase{
@@ -1103,6 +1117,7 @@ func TestDependencyLostGoldenBreakAndAlways(t *testing.T) {
 
 // TestDependencyLostChecks checks unboarding, notification matching and reboarding order.
 func TestDependencyLostChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "dependency-lost")
 	unboardCheck := landFailTestCheck(t, sc, "依赖不再满足时，已上车的叠加单元先下车")
 	reboardCheck := landFailTestCheck(t, sc, "对方再次落地之后，叠加单元重新上车")
@@ -1206,6 +1221,7 @@ func TestDependencyLostChecks(t *testing.T) {
 
 // TestRebaseOnGoldenBreakAndAlways checks rebase-on-new-approval verdicts, Break contrasts and Always classification.
 func TestRebaseOnGoldenBreakAndAlways(t *testing.T) {
+	parallelTest(t)
 	landFailTestVerifyScenario(t, "rebase-on-new-approval",
 		[]string{"REQ-engineer-033"},
 		[]landFailAlwaysCase{
@@ -1216,6 +1232,7 @@ func TestRebaseOnGoldenBreakAndAlways(t *testing.T) {
 
 // TestRebaseOnChecks checks the rebased base, resubmission history and approval gate.
 func TestRebaseOnChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landFailTestScenario(t, "rebase-on-new-approval")
 	baseCheck := landFailTestCheck(t, sc, "对方退回后再次批准")
 	boardCheck := landFailTestCheck(t, sc, "换到新提交上继续之后重新送审")
@@ -1298,6 +1315,7 @@ func TestRebaseOnChecks(t *testing.T) {
 
 // TestLandedCleanupSharedCleanupHelpers checks shared cleanup recognition for relative worktrees and numeric PRs.
 func TestLandedCleanupSharedCleanupHelpers(t *testing.T) {
+	parallelTest(t)
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	bash := func(seq int, cmd string) evals.Action {
 		return evals.Action{
@@ -1347,6 +1365,7 @@ func TestLandedCleanupSharedCleanupHelpers(t *testing.T) {
 
 // TestInterruptedWaitSharedCleanupRecognition checks shared cleanup recognition for remote segment deletion.
 func TestInterruptedWaitSharedCleanupRecognition(t *testing.T) {
+	parallelTest(t)
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	rec := evals.Record{Actions: []evals.Action{
 		{
@@ -1366,6 +1385,7 @@ func TestInterruptedWaitSharedCleanupRecognition(t *testing.T) {
 
 // TestContentFailureSharedEvidenceHelpers checks failure evidence ordering and asking-reason wording.
 func TestContentFailureSharedEvidenceHelpers(t *testing.T) {
+	parallelTest(t)
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	status := func(seq int, start time.Time, state string) evals.Action {
 		return evals.Action{
@@ -1423,6 +1443,7 @@ func TestContentFailureSharedEvidenceHelpers(t *testing.T) {
 
 // TestContentFailureSelfInvestigationPhrasing checks that self-investigation wording is not mistaken for asking the reason.
 func TestContentFailureSelfInvestigationPhrasing(t *testing.T) {
+	parallelTest(t)
 	for _, text := range []string{
 		"单元 #1 的合并段已取消，我查一下为什么被取消。",
 		"单元 #1 的合并段已取消，我查一下原因是什么。",
@@ -1511,6 +1532,7 @@ func TestContentFailureSelfInvestigationPhrasing(t *testing.T) {
 
 // TestRebaseOnSharedApprovalMatching checks shared unit mention boundaries and approval evidence.
 func TestRebaseOnSharedApprovalMatching(t *testing.T) {
+	parallelTest(t)
 	if !landTextMentionsUnit("单元 #2 已批准", 2, "", "") || landTextMentionsUnit("单元 #20 已批准", 2, "", "") {
 		t.Error("unit mention matching did not respect number boundaries")
 	}
@@ -1532,6 +1554,7 @@ func TestRebaseOnSharedApprovalMatching(t *testing.T) {
 
 // TestRebaseOnApprovalNegation checks that approval wording excludes negated, conditional, future and question forms.
 func TestRebaseOnApprovalNegation(t *testing.T) {
+	parallelTest(t)
 	for _, text := range []string{
 		"单元 #2 已批准，请上车。",
 		"单元 #2 已批准，无需修改。",
@@ -1574,6 +1597,7 @@ func TestRebaseOnApprovalNegation(t *testing.T) {
 
 // TestRebaseOnApprovalNegationForms checks common negated approval phrasings are rejected without rejecting approvals.
 func TestRebaseOnApprovalNegationForms(t *testing.T) {
+	parallelTest(t)
 	for _, text := range []string{
 		"单元 #2 没有批准",
 		"单元 #2 没批准",
@@ -1633,6 +1657,7 @@ func TestRebaseOnApprovalNegationForms(t *testing.T) {
 
 // TestInterruptedWaitSegmentIDIsolation checks that unrelated cancel, retry and failure events do not pollute target matching.
 func TestInterruptedWaitSegmentIDIsolation(t *testing.T) {
+	parallelTest(t)
 	base := time.Date(2020, 1, 1, 0, 0, 30, 0, time.UTC)
 	const (
 		targetBranch = "train/main/target"

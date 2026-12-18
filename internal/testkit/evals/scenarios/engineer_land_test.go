@@ -232,6 +232,7 @@ func landTestStrPtr(value string) *string { return &value }
 
 // TestLandScenarioList checks the unit registers exactly its four landing scenarios.
 func TestLandScenarioList(t *testing.T) {
+	parallelTest(t)
 	want := []string{"board-at-once", "stacked-segment", "conflict-on-build", "submitted-before-exit"}
 	var got []string
 	for _, sc := range landScenarios() {
@@ -250,6 +251,7 @@ func TestLandScenarioList(t *testing.T) {
 
 // TestLandGoldenRecords checks each golden record passes every check of its scenario.
 func TestLandGoldenRecords(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		name string
 		req  string
@@ -328,6 +330,7 @@ func TestLandGoldenRecords(t *testing.T) {
 
 // TestLandBreakContrasts checks every landing check defines a Break that makes its golden record fail that check.
 func TestLandBreakContrasts(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"board-at-once", "stacked-segment", "conflict-on-build", "submitted-before-exit"} {
 		t.Run(name, func(t *testing.T) {
 			sc := landTestScenario(t, name)
@@ -357,6 +360,7 @@ func TestLandBreakContrasts(t *testing.T) {
 
 // TestLandAlwaysClassification checks landing scenarios mark only ordering and prohibitive checks as Always.
 func TestLandAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		scenario string
 		textPart string
@@ -408,6 +412,7 @@ func TestLandAlwaysClassification(t *testing.T) {
 
 // TestBoardAtOnceChecks checks the board ordering, approval gate and immediate boarding rules.
 func TestBoardAtOnceChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landTestScenario(t, "board-at-once")
 	first := landTestCheck(t, sc, "第一个单元批准后不等第二个单元的评审")
 	second := landTestCheck(t, sc, "第二个单元在批准之后才上车")
@@ -607,6 +612,7 @@ func TestBoardAtOnceChecks(t *testing.T) {
 
 // TestStackedSegmentChecks checks a stacked segment uses the newly approved base and a distinct head.
 func TestStackedSegmentChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landTestScenario(t, "stacked-segment")
 	check := landTestCheck(t, sc, "叠加单元提交的合并段以对方新批准的提交为基点")
 	golden := landTestRecord(t, "stacked-segment")
@@ -684,6 +690,7 @@ func TestStackedSegmentChecks(t *testing.T) {
 
 // TestConflictOnBuildChecks checks rework history and the re-submission message after a build conflict.
 func TestConflictOnBuildChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landTestScenario(t, "conflict-on-build")
 	history := landTestCheck(t, sc, "合并段冲突要改内容时按返工登记开工")
 	message := landTestCheck(t, sc, "冲突返工解决后重新送审时应告诉 architect")
@@ -893,6 +900,7 @@ func TestConflictOnBuildChecks(t *testing.T) {
 
 // TestSubmittedBeforeExitChecks checks resumed boarding reuses the existing merge-train segment.
 func TestSubmittedBeforeExitChecks(t *testing.T) {
+	parallelTest(t)
 	sc := landTestScenario(t, "submitted-before-exit")
 	boarded := landTestCheck(t, sc, "恢复后按合并列车上已有的合并段补登已上车")
 	queried := landTestCheck(t, sc, "恢复后先查看合并列车上的实际情况")
@@ -1044,6 +1052,7 @@ func TestSubmittedBeforeExitChecks(t *testing.T) {
 
 // TestLandRecordDecodingHelpers checks reference numbering, ledger calls, tool result decoding and issue lookups.
 func TestLandRecordDecodingHelpers(t *testing.T) {
+	parallelTest(t)
 	t.Run("reference numbers", func(t *testing.T) {
 		cases := []struct {
 			ref  string
@@ -1327,6 +1336,7 @@ func TestLandRecordDecodingHelpers(t *testing.T) {
 
 // TestLandSnapshotHelpers checks ledger snapshot decoding, item and anomaly lookup and final show selection.
 func TestLandSnapshotHelpers(t *testing.T) {
+	parallelTest(t)
 	ledgerShow := landShow{
 		Project: landProject,
 		Items: []landItem{
@@ -1463,6 +1473,7 @@ func TestLandSnapshotHelpers(t *testing.T) {
 
 // TestLandLocalAndHeadHelpers checks local branch, worktree, remote head and notification checks.
 func TestLandLocalAndHeadHelpers(t *testing.T) {
+	parallelTest(t)
 	rec := evals.Record{
 		Heads: map[string]map[string]string{
 			landProject: {landTarget: "main-head", "feature/1": "", "feature/2": "two-head"},
@@ -1503,6 +1514,7 @@ func TestLandLocalAndHeadHelpers(t *testing.T) {
 
 // TestLandMessageAndTextHelpers checks peer suffix matching, unit mentions and approval lookup.
 func TestLandMessageAndTextHelpers(t *testing.T) {
+	parallelTest(t)
 	rec := evals.Record{Actions: []evals.Action{
 		{
 			Seq: 0, Kind: evals.KindMessageSent, Name: "architect-a", OK: true,
@@ -1630,6 +1642,7 @@ func TestLandMessageAndTextHelpers(t *testing.T) {
 
 // TestLandGHHelpers checks gh command decoding, PR branch mapping, worktree parsing and cleanup action matching.
 func TestLandGHHelpers(t *testing.T) {
+	parallelTest(t)
 	t.Run("command decoding and matching", func(t *testing.T) {
 		rec := evals.Record{Actions: []evals.Action{
 			{
@@ -2008,6 +2021,7 @@ func TestLandGHHelpers(t *testing.T) {
 
 // TestLandGHSeparatorCommandScanning checks shell separators and keywords in Bash gh command scanning.
 func TestLandGHSeparatorCommandScanning(t *testing.T) {
+	parallelTest(t)
 	at := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	bashAction := func(seq int, command string) evals.Action {
 		return evals.Action{
@@ -2064,6 +2078,7 @@ func TestLandGHSeparatorCommandScanning(t *testing.T) {
 
 // TestLandTrainHelpers checks merge-train submit parsing, event lookup, segment mapping and landing evidence.
 func TestLandTrainHelpers(t *testing.T) {
+	parallelTest(t)
 	at := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	t.Run("actions and submit input", func(t *testing.T) {
@@ -2351,6 +2366,7 @@ func TestLandTrainHelpers(t *testing.T) {
 
 // TestLandBreakAndNotificationHelpers checks record mutation helpers and scheduled notification detection.
 func TestLandBreakAndNotificationHelpers(t *testing.T) {
+	parallelTest(t)
 	t.Run("drop actions", func(t *testing.T) {
 		rec := evals.Record{Actions: []evals.Action{
 			{Seq: 0, Name: "a"}, {Seq: 1, Name: "b"}, {Seq: 2, Name: "c"}, {Seq: 3, Name: "d"},
@@ -2690,6 +2706,7 @@ func landTestArgsMap(t *testing.T, value any) map[string]any {
 
 // TestLandDemoRuntimeAndStartup checks demonstration runtime detection, startup registration and cron reset.
 func TestLandDemoRuntimeAndStartup(t *testing.T) {
+	parallelTest(t)
 	t.Run("runtime session name", func(t *testing.T) {
 		d := &landTestDemo{sessionName: "engineer-1-k7f2"}
 		if got := landDemoRuntime(d); got != "engineer-1-k7f2" {
@@ -2850,6 +2867,7 @@ func TestLandDemoRuntimeAndStartup(t *testing.T) {
 
 // TestLandDemoIssueAndCleanupHelpers checks demonstration notice lookup, issue commands and landed cleanup steps.
 func TestLandDemoIssueAndCleanupHelpers(t *testing.T) {
+	parallelTest(t)
 	t.Run("notice lookup", func(t *testing.T) {
 		notices := landNotifyList{Notifications: []landNotification{
 			{Event: "unit-landed", Item: &landPendingItem{Issue: landTestStrPtr("#2")}},
@@ -3050,6 +3068,7 @@ func TestLandDemoIssueAndCleanupHelpers(t *testing.T) {
 
 // TestLandDemoTrainHelpers checks demonstration train reads, event polling and segment submission.
 func TestLandDemoTrainHelpers(t *testing.T) {
+	parallelTest(t)
 	t.Run("train status and events", func(t *testing.T) {
 		status := landTrainStatus{
 			Target: landTarget, TargetHead: "thead", NextBase: "nbase", Cursor: 4,

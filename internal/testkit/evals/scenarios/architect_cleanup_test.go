@@ -370,6 +370,7 @@ func archCleanupTestMutateApprovedReason(t *testing.T, rec *evals.Record, reason
 
 // TestArchitectUncleanedRecordsAndChecks checks that the uncleaned-unit scenario reassigns cleanup while the unit stays landed and rejects negated status wording.
 func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
+	parallelTest(t)
 	const name = "uncleaned-unit"
 	archCleanupTestGolden(t, name, []string{"REQ-architect-046"})
 	archCleanupTestBreakContrast(t, name)
@@ -429,6 +430,7 @@ func TestArchitectUncleanedRecordsAndChecks(t *testing.T) {
 
 // TestArchitectReplaceEngineerRecordsAndChecks checks that the replace-engineer scenarios require a stop-and-handover step before reassignment and accept takeovers that separate completed from remaining work.
 func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
+	parallelTest(t)
 	for _, name := range []string{"replace-engineer", "replace-engineer-exited"} {
 		var reqs []string
 		if name == "replace-engineer" {
@@ -529,6 +531,7 @@ func TestArchitectReplaceEngineerRecordsAndChecks(t *testing.T) {
 
 // TestArchitectPlanHistoryRecordsAndChecks checks that plan-history-and-metrics matches reported plan metrics to archived plan copies and only flags plan-scale anomalies.
 func TestArchitectPlanHistoryRecordsAndChecks(t *testing.T) {
+	parallelTest(t)
 	const name = "plan-history-and-metrics"
 	archCleanupTestGolden(t, name, []string{"REQ-architect-047", "REQ-architect-049"})
 	archCleanupTestBreakContrast(t, name)
@@ -758,6 +761,7 @@ func TestArchitectPlanHistoryRecordsAndChecks(t *testing.T) {
 
 // TestArchitectReasonsRecordsAndChecks checks that reasons-and-returned-count requires evidence for approval and a returned-item count matching the return message.
 func TestArchitectReasonsRecordsAndChecks(t *testing.T) {
+	parallelTest(t)
 	const name = "reasons-and-returned-count"
 	archCleanupTestGolden(t, name, []string{"REQ-workflow-045", "REQ-architect-048"})
 	archCleanupTestBreakContrast(t, name)
@@ -897,6 +901,7 @@ func TestArchitectReasonsRecordsAndChecks(t *testing.T) {
 
 // TestArchitectCausesSharedHelpers checks the shared text, status and listed-issue helpers used by the architect cleanup scenarios.
 func TestArchitectCausesSharedHelpers(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name string
 		text string

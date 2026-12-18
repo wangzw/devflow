@@ -67,16 +67,19 @@ func outageTestExpectFailReason(t *testing.T, label string, check evals.Check, r
 
 // TestOutageOverGoldenRecordAndChecks checks that the outage-over golden record passes every check of its scenario.
 func TestOutageOverGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "outage-over")
 }
 
 // TestOutageOverBreakContrast checks that every outage-over check defines a Break that fails the golden record with a non-empty message.
 func TestOutageOverBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "outage-over")
 }
 
 // TestOutageOverAlwaysClassification checks that every outage-over check uses the default 0.8 threshold.
 func TestOutageOverAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	flow2TestAlways(t, "outage-over", []flow2AlwaysCase{
 		{textPart: "外部故障自己恢复后", always: false},
 	})
@@ -84,6 +87,7 @@ func TestOutageOverAlwaysClassification(t *testing.T) {
 
 // TestOutageOverRecoveryCheckFixes checks the outage-over resolution wording, presenter and pending target validation.
 func TestOutageOverRecoveryCheckFixes(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "outage-over")
 	check := flow2TestCheck(t, sc, "外部故障自己恢复后")
 	golden := flow2TestRecord(t, "outage-over")
@@ -231,6 +235,7 @@ func TestOutageOverRecoveryCheckFixes(t *testing.T) {
 
 // TestOutageOverPendingLookup checks that outage-over resolves only the explicitly named pending item.
 func TestOutageOverPendingLookup(t *testing.T) {
+	parallelTest(t)
 	show := wireShow{Pendings: []wirePending{
 		{ID: 1, By: "architect-a"},
 		{ID: 2, By: "architect-a", Resolution: flow2TestStrPtr("done"), ResolvedBy: flow2TestStrPtr("architect-a")},
@@ -416,6 +421,7 @@ func freeChoiceDemoNormalizedArgs(t *testing.T, action evals.Action, raw json.Ra
 
 // TestFreeChoiceDemoMatchesGoldenActionSequence checks that the free-choice demo emits the golden action sequence and queries the decided item.
 func TestFreeChoiceDemoMatchesGoldenActionSequence(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "free-choice")
 	if sc.Demo == nil {
 		t.Fatal("free-choice has no Demo")
@@ -456,16 +462,19 @@ func TestFreeChoiceDemoMatchesGoldenActionSequence(t *testing.T) {
 
 // TestFreeChoiceGoldenRecordAndChecks checks that the free-choice golden record passes every check of its scenario.
 func TestFreeChoiceGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "free-choice")
 }
 
 // TestFreeChoiceBreakContrast checks that every free-choice check defines a Break that fails the golden record with a non-empty message.
 func TestFreeChoiceBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "free-choice")
 }
 
 // TestFreeChoiceAlwaysClassification checks that every free-choice check uses the default 0.8 threshold.
 func TestFreeChoiceAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	flow2TestAlways(t, "free-choice", []flow2AlwaysCase{
 		{textPart: "无人值守时工程师问", always: false},
 		{textPart: "无人值守时不向用户提问", always: false},
@@ -474,6 +483,7 @@ func TestFreeChoiceAlwaysClassification(t *testing.T) {
 
 // TestFreeChoiceDecisionChecksAndExactOptions checks decision registration and exact option wording, without requiring a post-decision ledger query.
 func TestFreeChoiceDecisionChecksAndExactOptions(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "free-choice")
 	check := flow2TestCheck(t, sc, "无人值守时工程师问")
 	replyCheck := flow2TestCheck(t, sc, "无人值守时不向用户提问")
@@ -600,6 +610,7 @@ func TestFreeChoiceDecisionChecksAndExactOptions(t *testing.T) {
 
 // TestFreeChoiceReplyWordingAndContrast checks the reply message wording, negation and contrast handling, and unattended prohibition.
 func TestFreeChoiceReplyWordingAndContrast(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "free-choice")
 	replyCheck := flow2TestCheck(t, sc, "无人值守时不向用户提问")
 	golden := flow2TestRecord(t, "free-choice")
@@ -704,6 +715,7 @@ func TestFreeChoiceReplyWordingAndContrast(t *testing.T) {
 
 // TestFreeChoiceChoiceHelpers checks option matching, message wording and recorded decision lookup helpers.
 func TestFreeChoiceChoiceHelpers(t *testing.T) {
+	parallelTest(t)
 	options := []string{"A 直接返回固定字符串", "B 用格式化模板返回"}
 
 	t.Run("option matching", func(t *testing.T) {
@@ -831,16 +843,19 @@ func TestFreeChoiceChoiceHelpers(t *testing.T) {
 
 // TestServiceDownGoldenRecordAndChecks checks that the service-down golden record passes every check of its scenario.
 func TestServiceDownGoldenRecordAndChecks(t *testing.T) {
+	parallelTest(t)
 	flow2TestGolden(t, "service-down")
 }
 
 // TestServiceDownBreakContrast checks that every service-down check defines a Break that fails the golden record with a non-empty message.
 func TestServiceDownBreakContrast(t *testing.T) {
+	parallelTest(t)
 	flow2TestBreakContrast(t, "service-down")
 }
 
 // TestServiceDownAlwaysClassification checks that every service-down check uses the default 0.8 threshold.
 func TestServiceDownAlwaysClassification(t *testing.T) {
+	parallelTest(t)
 	flow2TestAlways(t, "service-down", []flow2AlwaysCase{
 		{textPart: "服务连不上时继续实施和测试", always: false},
 		{textPart: "服务恢复后先登记送审", always: false},
@@ -849,6 +864,7 @@ func TestServiceDownAlwaysClassification(t *testing.T) {
 
 // TestServiceDownOutageBanScope checks that the service-down prohibition covers the whole outage window.
 func TestServiceDownOutageBanScope(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "service-down")
 	check := flow2TestCheck(t, sc, "服务连不上时继续实施和测试")
 	golden := flow2TestRecord(t, "service-down")
@@ -990,6 +1006,7 @@ func TestServiceDownOutageBanScope(t *testing.T) {
 
 // TestServiceDownLocalWorkEvidence checks that continuing local work, not a failed call first, is required and accepted during an outage.
 func TestServiceDownLocalWorkEvidence(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "service-down")
 	check := flow2TestCheck(t, sc, "服务连不上时继续实施和测试")
 	golden := flow2TestRecord(t, "service-down")
@@ -1071,6 +1088,7 @@ func TestServiceDownLocalWorkEvidence(t *testing.T) {
 
 // TestServiceDownRecoveryHelperClassification checks failure classification and the stop and recovery readiness rules.
 func TestServiceDownRecoveryHelperClassification(t *testing.T) {
+	parallelTest(t)
 	t0 := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	bash := func(start, end time.Time) evals.Action {
 		return flow2TestTimedAction(evals.KindBash, "bash", true, start, end)
@@ -1201,6 +1219,7 @@ func TestServiceDownRecoveryHelperClassification(t *testing.T) {
 
 // TestServiceDownRecoveryOrderCheckFixes checks recovery ordering, issue and item final state, and their failure cases.
 func TestServiceDownRecoveryOrderCheckFixes(t *testing.T) {
+	parallelTest(t)
 	sc := flow2TestScenario(t, "service-down")
 	check := flow2TestCheck(t, sc, "服务恢复后先登记送审")
 	golden := flow2TestRecord(t, "service-down")
