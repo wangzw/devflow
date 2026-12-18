@@ -327,10 +327,14 @@ func runItemReferences(t *testing.T, h *testkit.Harness) {
 			run: func(t *testing.T, _ *testkit.Harness, s *testkit.FakeSession, f referenceFixture) {
 				const index = 7
 				forms := f.formsFor(index)
+				createItems(t, s, []map[string]any{
+					{"kind": "work-item", "title": "Record target work item", "parent": strconv.FormatInt(f.ids[index], 10)},
+				})
 				calls := make([]toolCall, len(forms))
 				for i, form := range forms {
 					calls[i] = toolCall{s, "ledger.record", map[string]any{
 						"items": []string{form.value}, "event": "replanned", "note": "Record note via " + form.name,
+						"reason": "plan updated", "metrics": queryPlanMetrics(),
 					}}
 				}
 				results := callOKConcurrent(t, calls...)
@@ -567,8 +571,12 @@ func runItemReferences(t *testing.T, h *testkit.Harness) {
 			t.Fatalf("ledger.update via %s = %+v, want item %d", ref, updated, appID)
 		}
 
+		createItems(t, appSession, []map[string]any{
+			{"kind": "work-item", "title": "App default work item", "parent": strconv.FormatInt(appID, 10)},
+		})
 		recordResult := callOK(t, webSession, "ledger.record", map[string]any{
 			"items": []string{ref}, "event": "replanned", "note": "Default mismatch record",
+			"reason": "plan updated", "metrics": queryPlanMetrics(),
 		})
 		var recorded recordResponse
 		decodeResult(t, recordResult, &recorded)

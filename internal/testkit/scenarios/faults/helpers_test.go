@@ -342,6 +342,7 @@ func createItemREST(t testing.TB, h *testkit.Harness, s *testkit.FakeSession, pr
 	t.Helper()
 	res := callTool(t, s, "ledger.create", map[string]any{
 		"project": project,
+		"reason":  "create fixture item",
 		"items":   []map[string]any{item},
 	})
 	if err := toolCallError("ledger.create", res); err != nil {

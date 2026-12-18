@@ -258,6 +258,22 @@ func createLedgerItem(t *testing.T, h *testkit.Harness, project string, s *testk
 	return strconv.FormatInt(out.Items[0].ID, 10)
 }
 
+// createLedgerItemWithReason creates one item with the reason the shipped
+// content rules require on task and unit creations.
+func createLedgerItemWithReason(t *testing.T, h *testkit.Harness, project string, s *testkit.FakeSession, item map[string]any) string {
+	t.Helper()
+	var out createOutput
+	callRaw(t, s, "ledger.create", map[string]any{
+		"project": project,
+		"reason":  "create fixture item",
+		"items":   []map[string]any{item},
+	}, true, &out)
+	if len(out.Items) == 0 {
+		t.Fatalf("ledger.create returned no item")
+	}
+	return strconv.FormatInt(out.Items[0].ID, 10)
+}
+
 type recordOutput struct {
 	Records []struct {
 		EventID int64 `json:"event_id"`

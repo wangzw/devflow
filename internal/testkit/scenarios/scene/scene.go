@@ -30,6 +30,11 @@ type Options struct {
 	// DiscardUnlanded lets cleanup delete branches with commits not on the
 	// target; without it such deletion fails instead.
 	DiscardUnlanded bool
+	// PlanDeclaredItems is the work item count reported in the plan metrics of
+	// dispatched and replanned events. When zero, the scene creates one default
+	// work item and reports 1; callers that create their own work items set the
+	// count here so the scene does not add another.
+	PlanDeclaredItems int
 }
 
 // Unit is a unit, its issue, work branch and merge segment.
@@ -58,10 +63,12 @@ type Unit struct {
 	segments     []string // merge segment branches awaiting cleanup
 	usedSegments []string // every merge segment name this unit has used
 
-	hasIssue        bool
-	issue           fakegithub.Issue
-	statusLabel     string
-	nonStatusLabels []string
+	hasIssue          bool
+	issue             fakegithub.Issue
+	statusLabel       string
+	nonStatusLabels   []string
+	reported          map[string]any
+	planDeclaredItems int
 }
 
 // Anomaly is one entry returned by reconcile.list.
@@ -100,6 +107,7 @@ func Task(t testing.TB, h *testkit.Harness, project string, owner *testkit.FakeS
 	var out ledgerCreateOutput
 	owner.Do(t, "ledger.create", map[string]any{
 		"project": project,
+		"reason":  "create task " + title,
 		"items": []map[string]any{{
 			"kind":  "task",
 			"title": title,
@@ -158,6 +166,7 @@ func NewUnit(t testing.TB, h *testkit.Harness, project string, owner, assignee *
 	var out ledgerCreateOutput
 	owner.Do(t, "ledger.create", map[string]any{
 		"project": project,
+		"reason":  "create unit " + o.Title,
 		"items":   []map[string]any{item},
 	}, &out)
 	if len(out.Items) == 0 {
@@ -165,23 +174,39 @@ func NewUnit(t testing.TB, h *testkit.Harness, project string, owner, assignee *
 		return nil
 	}
 
+	planDeclaredItems := o.PlanDeclaredItems
+	if planDeclaredItems == 0 {
+		planDeclaredItems = 1
+	}
 	u := &Unit{
-		ID:              strconv.FormatInt(out.Items[0].ID, 10),
-		Issue:           issue,
-		t:               t,
-		h:               h,
-		itemID:          ledger.ItemID(out.Items[0].ID),
-		project:         project,
-		projectID:       projectID,
-		owner:           owner,
-		assignee:        assignee,
-		parent:          o.Parent,
-		dir:             dir,
-		target:          target,
-		discardUnlanded: o.DiscardUnlanded,
-		state:           ledger.EventCreated,
-		hasIssue:        !o.NoIssue,
-		nonStatusLabels: nil,
+		ID:                strconv.FormatInt(out.Items[0].ID, 10),
+		Issue:             issue,
+		t:                 t,
+		h:                 h,
+		itemID:            ledger.ItemID(out.Items[0].ID),
+		project:           project,
+		projectID:         projectID,
+		owner:             owner,
+		assignee:          assignee,
+		parent:            o.Parent,
+		dir:               dir,
+		target:            target,
+		discardUnlanded:   o.DiscardUnlanded,
+		planDeclaredItems: planDeclaredItems,
+		state:             ledger.EventCreated,
+		hasIssue:          !o.NoIssue,
+		nonStatusLabels:   nil,
+	}
+	if o.PlanDeclaredItems == 0 {
+		owner.Do(t, "ledger.create", map[string]any{
+			"project": project,
+			"reason":  "plan work item for " + o.Title,
+			"items": []map[string]any{{
+				"kind":   "work-item",
+				"title":  "Work item for " + o.Title,
+				"parent": u.ID,
+			}},
+		}, nil)
 	}
 	if u.hasIssue {
 		u.issue = fakegithub.Issue{

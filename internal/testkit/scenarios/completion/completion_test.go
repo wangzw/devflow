@@ -133,14 +133,29 @@ func unitStart(t *testing.T, h *testkit.Harness, project string, assignee *testk
 
 func unitSubmit(t *testing.T, h *testkit.Harness, project string, assignee *testkit.FakeSession, u *scene.Unit) {
 	t.Helper()
-	record(t, assignee, u.ID, ledger.EventSubmitted, map[string]any{"note": "no commits; verified in place"})
+	record(t, assignee, u.ID, ledger.EventSubmitted, map[string]any{
+		"note":   "no commits; verified in place",
+		"reason": "ready for acceptance",
+	})
 	setStatusLabel(t, h, project, u.Issue, "needs-acceptance")
 }
 
 func unitApprove(t *testing.T, h *testkit.Harness, project string, owner *testkit.FakeSession, u *scene.Unit) {
 	t.Helper()
-	record(t, owner, u.ID, ledger.EventApproved, nil)
+	record(t, owner, u.ID, ledger.EventApproved, map[string]any{"reason": "accepted"})
 	setStatusLabel(t, h, project, u.Issue, "")
+}
+
+func createWorkItem(t *testing.T, s *testkit.FakeSession, project, parent, title string) {
+	t.Helper()
+	s.Do(t, "ledger.create", map[string]any{
+		"project": project,
+		"items": []map[string]any{{
+			"kind":   "work-item",
+			"title":  title,
+			"parent": parent,
+		}},
+	}, nil)
 }
 
 func unitComplete(t *testing.T, h *testkit.Harness, project string, assignee *testkit.FakeSession, u *scene.Unit) {
@@ -350,10 +365,12 @@ func TestDowntimeAndRestartedTaskCompletionChecks(t *testing.T) {
 
 	restartedTask, restartedTaskIssue := scene.Task(t, h, project, owner, "Restarted task")
 	restartedUnit := scene.NewUnit(t, h, project, owner, assignee, scene.Options{
-		Title:  "Unit that ends twice",
-		Parent: restartedTask,
-		Until:  ledger.EventDispatched,
+		Title:             "Unit that ends twice",
+		Parent:            restartedTask,
+		Until:             ledger.EventDispatched,
+		PlanDeclaredItems: 1,
 	})
+	createWorkItem(t, owner, project, restartedUnit.ID, "Restarted unit work item")
 	unitStart(t, h, project, assignee, restartedUnit)
 	unitSubmit(t, h, project, assignee, restartedUnit)
 	unitApprove(t, h, project, owner, restartedUnit)
@@ -442,7 +459,15 @@ func TestDowntimeAndRestartedTaskCompletionChecks(t *testing.T) {
 	reopenIssue(t, h, project, restartedUnit.Issue, "")
 	h.Clock().Advance(2 * time.Second)
 	h.Settle()
-	record(t, assignee, restartedUnit.ID, ledger.EventDispatched, map[string]any{"assignee": "engineer-1"})
+	record(t, assignee, restartedUnit.ID, ledger.EventDispatched, map[string]any{
+		"assignee": "engineer-1",
+		"reason":   "dispatched again after reopening",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 0},
+			{"name": "plan-files", "value": 0},
+		},
+	})
 	setStatusLabel(t, h, project, restartedTaskIssue, "in-progress")
 	unitStart(t, h, project, assignee, restartedUnit)
 	unitSubmit(t, h, project, assignee, restartedUnit)

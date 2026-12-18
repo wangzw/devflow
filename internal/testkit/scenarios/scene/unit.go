@@ -3,6 +3,7 @@ package scene
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -162,7 +163,58 @@ func isOpenUnitState(event ledger.Event) bool {
 
 func (u *Unit) record(s *testkit.FakeSession, args map[string]any) {
 	args["items"] = []string{u.ID}
+	for key, value := range u.reported {
+		if _, exists := args[key]; !exists {
+			args[key] = value
+		}
+	}
 	s.Do(u.t, "ledger.record", args, nil)
+}
+
+// recordWithDefaults fills the self-reported content the shipped rules require
+// while letting explicit step fields and ToWithReported override them.
+func (u *Unit) recordWithDefaults(s *testkit.FakeSession, defaults, args map[string]any) {
+	merged := make(map[string]any, len(defaults)+len(u.reported)+len(args))
+	for key, value := range defaults {
+		merged[key] = value
+	}
+	for key, value := range u.reported {
+		merged[key] = value
+	}
+	for key, value := range args {
+		merged[key] = value
+	}
+	u.record(s, merged)
+}
+
+func (u *Unit) planMetrics() []map[string]any {
+	return []map[string]any{
+		{"name": "plan-declared-items", "value": u.planDeclaredItems},
+		{"name": "plan-code-lines", "value": 0},
+		{"name": "plan-files", "value": 0},
+	}
+}
+
+func (u *Unit) submissionBase() string {
+	if u.Commit == "" {
+		return ""
+	}
+	if out, err := u.repo().Git(u.dir, "rev-parse", u.Commit+"^"); err == nil {
+		if base := strings.TrimSpace(out); base != "" {
+			return base
+		}
+	}
+	return u.Base
+}
+
+// ToWithReported advances the unit like To and merges reported self-reported
+// content fields into the recorded event.
+func (u *Unit) ToWithReported(event ledger.Event, reported map[string]any) {
+	u.t.Helper()
+	previous := u.reported
+	u.reported = reported
+	defer func() { u.reported = previous }()
+	u.To(event)
 }
 
 func (u *Unit) requireAssignee() *testkit.FakeSession {
@@ -186,7 +238,9 @@ func (u *Unit) stepDispatched(from ledger.Event) error {
 	if err != nil {
 		return err
 	}
-	u.record(u.owner, map[string]any{
+	u.recordWithDefaults(u.owner, map[string]any{
+		"metrics": u.planMetrics(),
+	}, map[string]any{
 		"event":    string(ledger.EventDispatched),
 		"assignee": name,
 	})
@@ -292,7 +346,11 @@ func (u *Unit) stepSubmitted() error {
 	if u.Commit == "" {
 		return fmt.Errorf("submitting needs a commit on the work branch")
 	}
-	u.record(u.assignee, map[string]any{
+	u.recordWithDefaults(u.assignee, map[string]any{
+		"reason":  "submitted by scene",
+		"base":    u.submissionBase(),
+		"metrics": []map[string]any{{"name": "handled-items", "value": 1}},
+	}, map[string]any{
 		"event":  string(ledger.EventSubmitted),
 		"commit": u.Commit,
 	})
@@ -305,7 +363,9 @@ func (u *Unit) stepApproved() error {
 	if u.Commit == "" {
 		return fmt.Errorf("approving needs the submitted commit")
 	}
-	u.record(u.owner, map[string]any{
+	u.recordWithDefaults(u.owner, map[string]any{
+		"reason": "approved by scene",
+	}, map[string]any{
 		"event":  string(ledger.EventApproved),
 		"commit": u.Commit,
 	})
@@ -322,7 +382,9 @@ func (u *Unit) stepReturned() error {
 	if u.Commit != "" {
 		args["commit"] = u.Commit
 	}
-	u.record(u.owner, args)
+	u.recordWithDefaults(u.owner, map[string]any{
+		"metrics": []map[string]any{{"name": "returned-items", "value": 1}},
+	}, args)
 	u.state = ledger.EventReturned
 	u.setStatusLabel("in-progress")
 	return nil
@@ -429,7 +491,10 @@ func (u *Unit) stepReopened() error {
 }
 
 func (u *Unit) stepReplanned() error {
-	u.record(u.owner, map[string]any{
+	u.recordWithDefaults(u.owner, map[string]any{
+		"reason":  "replanned by scene",
+		"metrics": u.planMetrics(),
+	}, map[string]any{
 		"event": string(ledger.EventReplanned),
 		"note":  "replanned",
 	})

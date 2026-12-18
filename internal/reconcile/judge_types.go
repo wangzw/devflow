@@ -49,27 +49,29 @@ type usual struct {
 }
 
 type judgeInput struct {
-	Now       time.Time
-	Project   external.Project
-	Facts     external.Facts
-	Target    []external.TargetCommit
-	UnitOf    map[string]ledger.ItemID // unit of each Target commit from ledger.UnitOf; absent means no unit
-	Outages   []external.Outage
-	Gaps      []ledger.Span // periods the service was not running
-	Interval  time.Duration
-	Items     []ledger.Item                          // all items of the project, including ended ones
-	Others    map[ledger.ItemID]ledger.Item          // items of other projects referenced by Deps and their parents; not checked against external state
-	Names     map[external.ProjectID]string          // full names of the projects in Others, for text
-	Events    map[ledger.ItemID][]ledger.EventRecord // includes items in Others
-	Deps      map[ledger.ItemID][]ledger.Dependency
-	Branches  []ledger.RegisteredBranch
-	Pendings  map[ledger.ItemID][]ledger.Span
-	Blocking  map[ledger.ItemID]*ledger.Blocking              // ledger.Blocked results; dependency time limits start from Since
-	Blocked   map[ledger.ItemID]map[ledger.Step][]ledger.Span // ledger.BlockedSpans results; used only to subtract untimed periods
-	Usual     map[usualKey]usual                              // filled by the caller for rules written as multiples; a missing key counts as zero records
-	UsualCI   usual
-	Reach     map[reachKey]bool          // true when Commit is reachable from From; absent means unknown and freezes checks that need it
-	Dismissed map[candidateKey]time.Time // most recent dismissal time, for restarting time limits
-	Rules     *rules.Rules               // nil when there is no valid rules file
-	Recheck   map[ledger.ItemID]bool     // items to check for order and conditions in addition to unfinished items: those changed since the last check and those with previous-mismatch, commit-mismatch or condition-unmet on the list
+	Now             time.Time
+	Project         external.Project
+	Facts           external.Facts
+	Target          []external.TargetCommit
+	UnitOf          map[string]ledger.ItemID // unit of each Target commit from ledger.UnitOf; absent means no unit
+	Outages         []external.Outage
+	Gaps            []ledger.Span // periods the service was not running
+	Interval        time.Duration
+	Items           []ledger.Item                          // all items of the project, including ended ones
+	Others          map[ledger.ItemID]ledger.Item          // items of other projects referenced by Deps and their parents; not checked against external state
+	Names           map[external.ProjectID]string          // full names of the projects in Others, for text
+	Events          map[ledger.ItemID][]ledger.EventRecord // includes items in Others
+	Deps            map[ledger.ItemID][]ledger.Dependency
+	Branches        []ledger.RegisteredBranch
+	Pendings        map[ledger.ItemID][]ledger.Span
+	Blocking        map[ledger.ItemID]*ledger.Blocking              // ledger.Blocked results; dependency time limits start from Since
+	Blocked         map[ledger.ItemID]map[ledger.Step][]ledger.Span // ledger.BlockedSpans results; used only to subtract untimed periods
+	Usual           map[usualKey]usual                              // filled by the caller for rules written as multiples; a missing key counts as zero records
+	UsualCI         usual
+	Reach           map[reachKey]bool              // true when Commit is reachable from From; absent means unknown and freezes checks that need it
+	Dismissed       map[candidateKey]time.Time     // most recent dismissal time, for restarting time limits
+	Rules           *rules.Rules                   // nil when there is no valid rules file
+	Recheck         map[ledger.ItemID]bool         // items to check for order and conditions in addition to unfinished items: those changed since the last check and those with previous-mismatch, commit-mismatch or condition-unmet on the list
+	Sizes           map[ledger.EventID]ledger.Size // change sizes of checked events; a missing key or a state other than ready means not available
+	ContentBaseline ledger.EventID                 // content baseline; only events with a larger ID are checked, zero means no baseline yet
 }

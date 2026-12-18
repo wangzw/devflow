@@ -66,7 +66,12 @@ func TestReconcileList(t *testing.T) {
 	})
 	unit41 := created.Items[1].ID
 	unit42 := created.Items[2].ID
-	recordEvents(t, architect, "dispatched", []int64{unit41, unit42}, map[string]any{"assignee": "engineer-034"})
+	createItems(t, architect, []map[string]any{
+		{"kind": "work-item", "title": "Work item for approved unit 034", "parent": strconv.FormatInt(unit41, 10)},
+		{"kind": "work-item", "title": "Work item for returned unit 034", "parent": strconv.FormatInt(unit42, 10)},
+	})
+	recordEvents(t, architect, "dispatched", []int64{unit41}, map[string]any{"assignee": "engineer-034"})
+	recordEvents(t, architect, "dispatched", []int64{unit42}, map[string]any{"assignee": "engineer-034"})
 
 	h.Elapse(time.Minute)
 	t1 := h.Clock().Now()
@@ -76,10 +81,11 @@ func TestReconcileList(t *testing.T) {
 
 	itemEvents := callOKConcurrent(t,
 		toolCall{architect, "ledger.record", map[string]any{
-			"items": []string{"#41"}, "event": "approved",
+			"items": []string{"#41"}, "event": "approved", "reason": "Looks good",
 		}},
 		toolCall{architect, "ledger.record", map[string]any{
 			"items": []string{"#42"}, "event": "returned", "note": "Revise the implementation",
+			"metrics": []map[string]any{{"name": "returned-items", "value": 1}},
 		}},
 	)
 	for _, r := range itemEvents {

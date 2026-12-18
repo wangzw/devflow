@@ -66,6 +66,9 @@ const (
 	// KindConditionUnmet is an event whose required condition did not hold when
 	// it was recorded and still does not hold now.
 	KindConditionUnmet Kind = "condition-unmet"
+	// KindContentIncorrect is an event whose reported content is missing or
+	// contradicts the ledger or git.
+	KindContentIncorrect Kind = "content-incorrect"
 	// KindExternalUnreadable is an external source that cannot be read.
 	KindExternalUnreadable Kind = "external-unreadable"
 	// KindRulesInvalid is a project with an invalid rules file.

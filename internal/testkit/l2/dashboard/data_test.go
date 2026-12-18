@@ -1533,8 +1533,25 @@ func TestDataAnomalies(t *testing.T) {
 	architect := h.Session(dataApp, "architect-a")
 	engineer := h.Session(dataApp, "engineer-1")
 
-	activeUnit := dataCreateItem(t, architect, map[string]any{"kind": "unit", "title": "active outage unit"})
-	dataRecord(t, architect, "dispatched", []int64{activeUnit}, map[string]any{"assignee": "engineer-1"})
+	var created dataCreateOutput
+	dataDoJSON(t, architect, "ledger.create", map[string]any{
+		"reason": "track the active outage unit",
+		"items":  []map[string]any{{"kind": "unit", "title": "active outage unit"}},
+	}, &created)
+	activeUnit := created.Items[0].ID
+	dataCreateItem(t, architect, map[string]any{
+		"kind":   "work-item",
+		"title":  "active outage work item",
+		"parent": strconv.FormatInt(activeUnit, 10),
+	})
+	dataRecord(t, architect, "dispatched", []int64{activeUnit}, map[string]any{
+		"assignee": "engineer-1",
+		"metrics": []map[string]any{
+			{"name": "plan-declared-items", "value": 1},
+			{"name": "plan-code-lines", "value": 0},
+			{"name": "plan-files", "value": 0},
+		},
+	})
 	dataRecord(t, engineer, "started", []int64{activeUnit}, nil)
 	dataRaise(t, architect, map[string]any{
 		"item":           strconv.FormatInt(activeUnit, 10),

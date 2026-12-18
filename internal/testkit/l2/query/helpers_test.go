@@ -343,7 +343,7 @@ func startQueryHarness(t *testing.T, projects ...string) *testkit.Harness {
 
 func createItems(t *testing.T, s *testkit.FakeSession, items []map[string]any) createResponse {
 	t.Helper()
-	r := callOK(t, s, "ledger.create", map[string]any{"items": items})
+	r := callOK(t, s, "ledger.create", map[string]any{"reason": "create fixture item", "items": items})
 	var out createResponse
 	decodeStrict(t, r.Body, &out)
 	if len(out.Items) != len(items) {
@@ -362,7 +362,7 @@ func createItems(t *testing.T, s *testkit.FakeSession, items []map[string]any) c
 
 func createItemsInProject(t *testing.T, s *testkit.FakeSession, project string, items []map[string]any) createResponse {
 	t.Helper()
-	r := callOK(t, s, "ledger.create", map[string]any{"project": project, "items": items})
+	r := callOK(t, s, "ledger.create", map[string]any{"project": project, "reason": "create fixture item", "items": items})
 	var out createResponse
 	decodeStrict(t, r.Body, &out)
 	if len(out.Items) != len(items) {
@@ -379,6 +379,36 @@ func createItemsInProject(t *testing.T, s *testkit.FakeSession, project string, 
 	return out
 }
 
+func queryPlanMetrics() []map[string]any {
+	return []map[string]any{
+		{"name": "plan-declared-items", "value": 1},
+		{"name": "plan-code-lines", "value": 0},
+		{"name": "plan-files", "value": 0},
+	}
+}
+
+func addQueryContentDefaults(args map[string]any, event string, single bool) {
+	if _, ok := args["reason"]; !ok {
+		switch event {
+		case "replanned", "submitted", "approved":
+			args["reason"] = event + " by fixture"
+		}
+	}
+	if !single {
+		return
+	}
+	if _, ok := args["metrics"]; !ok {
+		switch event {
+		case "dispatched", "replanned":
+			args["metrics"] = queryPlanMetrics()
+		case "submitted":
+			args["metrics"] = []map[string]any{{"name": "handled-items", "value": 1}}
+		case "returned":
+			args["metrics"] = []map[string]any{{"name": "returned-items", "value": 1}}
+		}
+	}
+}
+
 func recordEvents(t *testing.T, s *testkit.FakeSession, event string, ids []int64, extra map[string]any) recordResponse {
 	t.Helper()
 	refs := make([]string, len(ids))
@@ -389,6 +419,7 @@ func recordEvents(t *testing.T, s *testkit.FakeSession, event string, ids []int6
 	for key, value := range extra {
 		args[key] = value
 	}
+	addQueryContentDefaults(args, event, len(ids) == 1)
 	r := callOK(t, s, "ledger.record", args)
 	var out recordResponse
 	decodeStrict(t, r.Body, &out)

@@ -323,7 +323,7 @@ func TestJudgeFlowDependencyNeverMet(t *testing.T) {
 	})
 }
 
-// TestJudgeFlowRulesNil checks that a missing rules file freezes the four rule
+// TestJudgeFlowRulesNil checks that a missing rules file freezes the five rule
 // kinds while dependency-never-met is still judged.
 func TestJudgeFlowRulesNil(t *testing.T) {
 	t.Parallel()
@@ -346,6 +346,7 @@ func TestJudgeFlowRulesNil(t *testing.T) {
 	wantFrozen := []candidateKey{
 		{Kind: KindCommitMismatch},
 		{Kind: KindConditionUnmet},
+		{Kind: KindContentIncorrect},
 		{Kind: KindOverdue},
 		{Kind: KindPreviousMismatch},
 	}

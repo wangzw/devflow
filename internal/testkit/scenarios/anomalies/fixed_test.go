@@ -115,9 +115,10 @@ func TestFixedSharedHarness(t *testing.T) {
 		assigneeMail := newMailbox(assignee)
 		repo := h.Repo(p)
 		u := scene.NewUnit(t, h, p, owner, assignee, scene.Options{
-			Title:           "Unit with started work items",
-			Until:           ledger.EventStarted,
-			DiscardUnlanded: true,
+			Title:             "Unit with started work items",
+			Until:             ledger.EventStarted,
+			DiscardUnlanded:   true,
+			PlanDeclaredItems: 2,
 		})
 		w1 := createLedgerItem(t, h, p, owner, map[string]any{
 			"kind":   "work-item",
@@ -199,12 +200,15 @@ func TestFixedSharedHarness(t *testing.T) {
 		if got := listAnomalies(t, owner, p); len(got) != 0 {
 			t.Fatalf("anomalies after initial submit = %+v, want none", got)
 		}
-		u.To(ledger.EventReturned)
+		u.ToWithReported(ledger.EventReturned, map[string]any{
+			"metrics": []map[string]any{{"name": "returned-items", "value": 1}},
+		})
 		baseOut, err := repo.Git(repo.Path(), "rev-parse", originalHead+"^")
 		if err != nil {
 			t.Fatalf("reading parent of %s: %v", originalHead, err)
 		}
-		if _, err := repo.Git(repo.Path(), "reset", "--hard", strings.TrimSpace(baseOut)); err != nil {
+		rewriteBase := strings.TrimSpace(baseOut)
+		if _, err := repo.Git(repo.Path(), "reset", "--hard", rewriteBase); err != nil {
 			t.Fatalf("rewriting work branch: %v", err)
 		}
 		rewrittenHead := repo.Commit(repo.Path(), map[string]string{"rewritten.txt": "rewrite\n"})
@@ -212,7 +216,11 @@ func TestFixedSharedHarness(t *testing.T) {
 			t.Fatalf("rewritten commit equals original commit %s", originalHead)
 		}
 		u.To(ledger.EventStarted)
-		u.To(ledger.EventSubmitted)
+		u.ToWithReported(ledger.EventSubmitted, map[string]any{
+			"reason":  "resubmitted after rewriting history",
+			"base":    rewriteBase,
+			"metrics": []map[string]any{{"name": "handled-items", "value": 1}},
+		})
 		if u.Commit != rewrittenHead {
 			t.Fatalf("resubmitted commit = %s, want rewritten head %s", u.Commit, rewrittenHead)
 		}

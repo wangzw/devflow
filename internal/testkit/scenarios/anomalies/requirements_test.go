@@ -83,7 +83,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		if got := listAnomalies(t, owner, p); len(got) != 0 {
 			t.Fatalf("anomalies while both issues watch = %+v, want none", got)
 		}
-		createLedgerItem(t, h, p, owner, map[string]any{
+		createLedgerItemWithReason(t, h, p, owner, map[string]any{
 			"kind":  "unit",
 			"title": "Registered within grace",
 			"issue": 501,
@@ -353,7 +353,7 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		}
 		requireAnomaly(t, got, "landed-commit-missing", landed.ID, "")
 		requireAnomaly(t, got, "issue-unrecorded", "", "504")
-		createLedgerItem(t, h, p, owner, map[string]any{
+		createLedgerItemWithReason(t, h, p, owner, map[string]any{
 			"kind":  "unit",
 			"title": "Backfilled issue",
 			"issue": 504,
@@ -435,8 +435,9 @@ func TestRequirementsSharedHarness(t *testing.T) {
 			}},
 		})
 		parent := scene.NewUnit(t, h, withdrawnProject, ownerA, assigneeA, scene.Options{
-			Title: "Unit owning the work item",
-			Until: ledger.EventBoarded,
+			Title:             "Unit owning the work item",
+			Until:             ledger.EventBoarded,
+			PlanDeclaredItems: 1,
 		})
 		workItem := createLedgerItem(t, h, withdrawnProject, ownerA, map[string]any{
 			"kind":   "work-item",
@@ -511,15 +512,27 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		const p = "req040/app"
 		owner, assignee := projectSessions(t, h, p, "architect-040", "engineer-040")
 		openIssue(t, h, p, 910, "Unclosed issue for a day")
-		u := createLedgerItem(t, h, p, owner, map[string]any{
+		u := createLedgerItemWithReason(t, h, p, owner, map[string]any{
 			"kind":  "unit",
 			"title": "Unclosed issue for a day",
 			"issue": 910,
 		})
-		recordLedgerEvent(t, h, owner, u, map[string]any{"event": "dispatched", "assignee": "engineer-040"})
+		createLedgerItem(t, h, p, owner, map[string]any{
+			"kind":   "work-item",
+			"title":  "Work item for unclosed issue",
+			"parent": u,
+		})
+		recordLedgerEvent(t, h, owner, u, map[string]any{
+			"event": "dispatched", "assignee": "engineer-040",
+			"metrics": []map[string]any{
+				{"name": "plan-declared-items", "value": 1},
+				{"name": "plan-code-lines", "value": 0},
+				{"name": "plan-files", "value": 0},
+			},
+		})
 		recordLedgerEvent(t, h, owner, u, map[string]any{"event": "started"})
-		recordLedgerEvent(t, h, owner, u, map[string]any{"event": "submitted", "note": "submitted"})
-		recordLedgerEvent(t, h, owner, u, map[string]any{"event": "approved", "note": "approved"})
+		recordLedgerEvent(t, h, owner, u, map[string]any{"event": "submitted", "note": "submitted", "reason": "ready for review"})
+		recordLedgerEvent(t, h, owner, u, map[string]any{"event": "approved", "note": "approved", "reason": "approved by owner"})
 		recordLedgerEvent(t, h, owner, u, map[string]any{"event": "completed"})
 		refreshProject(t, h, p)
 		advanceChunks(t, h, 5*time.Minute, 14*time.Minute)
