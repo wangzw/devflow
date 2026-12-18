@@ -1654,6 +1654,33 @@ func TestDataCachePutKeepsNewerSequence(t *testing.T) {
 			t.Errorf("after concurrent stale puts get = (%q, %v), want (new, true)", got, ok)
 		}
 	})
+
+	t.Run("concurrent usual stale puts", func(t *testing.T) {
+		t.Parallel()
+		cache := &dataUsualCache{}
+		key := dataUsualKey{project: 1, kind: ledger.KindUnit, from: ledger.EventStarted}
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				for j := 0; j < 500; j++ {
+					if i%2 == 0 {
+						cache.put(key, 10, dataUsualResult{median: 10 * time.Minute, count: 10})
+					} else {
+						cache.put(key, 9, dataUsualResult{median: 9 * time.Minute, count: 9})
+					}
+				}
+			}(i)
+		}
+		wg.Wait()
+		if got, ok := cache.get(key, 10); !ok || got.count != 10 || got.median != 10*time.Minute {
+			t.Errorf("after concurrent usual stale puts get = (%+v, %v), want (10m, 10)", got, ok)
+		}
+		if _, ok := cache.get(key, 9); ok {
+			t.Error("usual cache matched a stale sequence after concurrent puts")
+		}
+	})
 }
 
 // TestDataActiveCacheBySequence checks open items and blocking queries are
@@ -3433,6 +3460,10 @@ func dataCacheFixture(t *testing.T, now time.Time) (*dataFixture, external.Proje
 	other := external.Project{ID: 2, Name: "owner/other"}
 	f := dataNewFixture(t, []external.Project{app, other})
 	f.now = now
+	f.sess.sessions = []session.Session{
+		{ID: 1, Name: "architect", RegisteredAt: now.Add(-30 * 24 * time.Hour)},
+		{ID: 2, Name: "engineer", RegisteredAt: now.Add(-30 * 24 * time.Hour)},
+	}
 	f.led.lastSeq = 41
 	f.led.items = []ledger.Item{
 		{
@@ -3441,9 +3472,19 @@ func dataCacheFixture(t *testing.T, now time.Time) (*dataFixture, external.Proje
 			StatusAt: now.Add(-time.Hour), Ended: true, EndedAt: now.Add(-time.Hour),
 		},
 		{
+			ID: 102, Project: app.ID, Kind: ledger.KindUnit, Title: "active app unit", Issue: 102,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: now.Add(-30 * time.Minute),
+		},
+		{
 			ID: 201, Project: other.ID, Kind: ledger.KindUnit, Title: "recent other unit", Issue: 201,
 			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventLanded,
 			StatusAt: now.Add(-2 * time.Hour), Ended: true, EndedAt: now.Add(-2 * time.Hour),
+		},
+		{
+			ID: 202, Project: other.ID, Kind: ledger.KindUnit, Title: "active other unit", Issue: 202,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: now.Add(-90 * time.Minute),
 		},
 	}
 	f.led.metrics = []dataFakeMetric{
@@ -3457,6 +3498,20 @@ func dataCacheFixture(t *testing.T, now time.Time) (*dataFixture, external.Proje
 	return f, app, other
 }
 
+func dataListCalls(filters []ledger.Filter) int {
+	return len(filters)
+}
+
+func dataOpenListCalls(filters []ledger.Filter) int {
+	count := 0
+	for _, filter := range filters {
+		if filter.Ended != nil && !*filter.Ended {
+			count++
+		}
+	}
+	return count
+}
+
 func dataEndedListCalls(filters []ledger.Filter) int {
 	count := 0
 	for _, filter := range filters {
@@ -3465,6 +3520,10 @@ func dataEndedListCalls(filters []ledger.Filter) int {
 		}
 	}
 	return count
+}
+
+func dataBlockedManyCalls(calls [][]ledger.ItemID) int {
+	return len(calls)
 }
 
 // TestDataCacheReuse checks unchanged ledgers reuse cached finished and
@@ -3478,15 +3537,20 @@ func TestDataCacheReuse(t *testing.T) {
 		t.Parallel()
 		f, _, _ := dataCacheFixture(t, now)
 		first := f.readOK(t, "")
+		if got := dataUnitIDs(first.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102, 202}) {
+			t.Fatalf("active units = %v, want [102 202]", got)
+		}
 		eventsBefore := len(f.led.eventsSinceCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
 
 		second := f.readOK(t, "")
 		if !reflect.DeepEqual(first.Finished, second.Finished) ||
-			!reflect.DeepEqual(first.Stats, second.Stats) {
-			t.Fatalf("second response changed:\nfinished %+v -> %+v\nstats %+v -> %+v",
-				first.Finished, second.Finished, first.Stats, second.Stats)
+			!reflect.DeepEqual(first.Stats, second.Stats) ||
+			!reflect.DeepEqual(first.Active, second.Active) {
+			t.Fatalf("second response changed:\nfinished %+v -> %+v\nstats %+v -> %+v\nactive %+v -> %+v",
+				first.Finished, second.Finished, first.Stats, second.Stats, first.Active, second.Active)
 		}
 		if len(f.led.eventsSinceCalls) != eventsBefore {
 			t.Errorf("EventsSince calls after cached read = %d, want %d", len(f.led.eventsSinceCalls), eventsBefore)
@@ -3494,8 +3558,17 @@ func TestDataCacheReuse(t *testing.T) {
 		if len(f.led.metricFilters) != metricsBefore {
 			t.Errorf("Metrics calls after cached read = %d, want %d", len(f.led.metricFilters), metricsBefore)
 		}
+		if got := dataListCalls(f.led.listFilters[listsBefore:]); got != 0 {
+			t.Errorf("cached read made %d List calls, want 0", got)
+		}
+		if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 0 {
+			t.Errorf("cached read made %d open List calls, want 0", got)
+		}
 		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 0 {
 			t.Errorf("cached read made %d finished List calls, want 0", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 0 {
+			t.Errorf("cached read made %d BlockedMany calls, want 0", got)
 		}
 		if f.led.lastSeqCalls != 2 {
 			t.Errorf("LastSeq calls = %d, want 2", f.led.lastSeqCalls)
@@ -3506,9 +3579,13 @@ func TestDataCacheReuse(t *testing.T) {
 		t.Parallel()
 		f, app, _ := dataCacheFixture(t, now)
 		all := f.readOK(t, "")
+		if got := dataUnitIDs(all.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102, 202}) {
+			t.Fatalf("all active units = %v, want [102 202]", got)
+		}
 		eventsBefore := len(f.led.eventsSinceCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
 
 		appResp := f.readOK(t, app.Name)
 		if len(appResp.Stats) != 1 || appResp.Stats[0].Project != app.Name || appResp.Stats[0].Tokens.Sum != 100 {
@@ -3517,27 +3594,41 @@ func TestDataCacheReuse(t *testing.T) {
 		if len(appResp.Finished) != 1 || appResp.Finished[0].Project != app.Name || appResp.Finished[0].Item.ID != 101 {
 			t.Fatalf("app finished = %+v, want only app unit 101", appResp.Finished)
 		}
+		if got := dataUnitIDs(appResp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102}) {
+			t.Fatalf("app active units = %v, want [102]", got)
+		}
 		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 ||
-			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 1 {
-			t.Errorf("app query did not compute its own stats and finished: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 1 ||
+			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 1 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
+			t.Errorf("app query did not compute its own stats, finished and active blocks: EventsSince %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
 				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
-				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
+		}
+		if got, want := dataSortedIDs(f.led.blockedManyCalls[len(f.led.blockedManyCalls)-1]), []ledger.ItemID{102}; !reflect.DeepEqual(got, want) {
+			t.Errorf("app BlockedMany ids = %v, want %v", got, want)
 		}
 
 		eventsBefore = len(f.led.eventsSinceCalls)
 		metricsBefore = len(f.led.metricFilters)
 		listsBefore = len(f.led.listFilters)
+		blockedBefore = len(f.led.blockedManyCalls)
 		allAgain := f.readOK(t, "")
 		appAgain := f.readOK(t, app.Name)
 		if !reflect.DeepEqual(all.Finished, allAgain.Finished) || !reflect.DeepEqual(all.Stats, allAgain.Stats) ||
-			!reflect.DeepEqual(appResp.Finished, appAgain.Finished) || !reflect.DeepEqual(appResp.Stats, appAgain.Stats) {
+			!reflect.DeepEqual(all.Active, allAgain.Active) ||
+			!reflect.DeepEqual(appResp.Finished, appAgain.Finished) || !reflect.DeepEqual(appResp.Stats, appAgain.Stats) ||
+			!reflect.DeepEqual(appResp.Active, appAgain.Active) {
 			t.Errorf("repeated responses differ for all or app project")
 		}
 		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
-			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 0 {
-			t.Errorf("cached all and app reads queried blocks: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+			dataListCalls(f.led.listFilters[listsBefore:]) != 0 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 0 {
+			t.Errorf("cached all and app reads queried blocks: EventsSince %d->%d Metrics %d->%d Lists %d BlockedMany %d",
 				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
-				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+				dataListCalls(f.led.listFilters[listsBefore:]),
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
 	})
 
@@ -3555,6 +3646,7 @@ func TestDataCacheReuse(t *testing.T) {
 		eventsBefore := len(f.led.eventsSinceCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
 
 		all := f.readOK(t, "")
 		if len(all.Stats) != 3 {
@@ -3564,24 +3656,29 @@ func TestDataCacheReuse(t *testing.T) {
 			t.Errorf("second stats project = %q, want %q", all.Stats[1].Project, web.Name)
 		}
 		if len(f.led.eventsSinceCalls) != eventsBefore+3 || len(f.led.metricFilters) != metricsBefore+3 ||
-			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 3 {
-			t.Errorf("scope change did not recompute all projects: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 3 ||
+			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 3 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
+			t.Errorf("scope change did not recompute all projects: EventsSince %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
 				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
-				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
 
 		eventsBefore = len(f.led.eventsSinceCalls)
 		metricsBefore = len(f.led.metricFilters)
 		listsBefore = len(f.led.listFilters)
+		blockedBefore = len(f.led.blockedManyCalls)
 		appAgain := f.readOK(t, app.Name)
 		if len(appAgain.Stats) != 1 || appAgain.Stats[0].Project != app.Name {
 			t.Errorf("app stats after registering another project = %+v, want app only", appAgain.Stats)
 		}
 		if len(f.led.eventsSinceCalls) != eventsBefore || len(f.led.metricFilters) != metricsBefore ||
-			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 0 {
-			t.Errorf("unchanged app scope missed its cache: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+			dataListCalls(f.led.listFilters[listsBefore:]) != 0 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 0 {
+			t.Errorf("unchanged app scope missed its cache: EventsSince %d->%d Metrics %d->%d Lists %d BlockedMany %d",
 				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
-				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+				dataListCalls(f.led.listFilters[listsBefore:]), dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
 	})
 
@@ -3597,6 +3694,7 @@ func TestDataCacheReuse(t *testing.T) {
 		eventsBefore := len(f.led.eventsSinceCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
 
 		second := f.readOK(t, "")
 		if len(second.Stats) != 2 || second.Stats[0].Project != renamed {
@@ -3617,12 +3715,339 @@ func TestDataCacheReuse(t *testing.T) {
 		if !found {
 			t.Errorf("finished after rename is missing item 101: %+v", second.Finished)
 		}
-		if len(f.led.eventsSinceCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
-			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 {
-			t.Errorf("rename did not recompute all projects: EventsSince %d->%d Metrics %d->%d finished Lists %d",
-				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
-				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+		for _, entry := range second.Active.Units {
+			if entry.Project == "example/app" {
+				t.Errorf("active unit after rename still has old project name: %+v", entry)
+			}
 		}
+		if len(f.led.eventsSinceCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 ||
+			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 2 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
+			t.Errorf("rename did not recompute all projects: EventsSince %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
+				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
+				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
+		}
+	})
+}
+
+// TestDataActiveBlockingCacheScopeAndDay checks active and blocking cache keys
+// across projects, scopes, local days and ledger sequences.
+func TestDataActiveBlockingCacheScopeAndDay(t *testing.T) {
+	t.Parallel()
+
+	t.Run("multi project isolation and request scope", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		f, app, other := dataCacheFixture(t, now)
+
+		first := f.readOK(t, "")
+		if got := dataUnitIDs(first.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102, 202}) {
+			t.Fatalf("all active units = %v, want [102 202]", got)
+		}
+		if got := dataOpenListCalls(f.led.listFilters); got != 2 {
+			t.Errorf("first all open List calls = %d, want 2", got)
+		}
+		if got := dataEndedListCalls(f.led.listFilters); got != 2 {
+			t.Errorf("first all ended List calls = %d, want 2", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls); got != 1 {
+			t.Fatalf("first all BlockedMany calls = %d, want 1", got)
+		}
+		if got := dataSortedIDs(f.led.blockedManyCalls[0]); !reflect.DeepEqual(got, []ledger.ItemID{102, 202}) {
+			t.Errorf("first all BlockedMany ids = %v, want [102 202]", got)
+		}
+
+		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
+		second := f.readOK(t, "")
+		if !reflect.DeepEqual(first.Active, second.Active) {
+			t.Errorf("cached active view = %+v, want %+v", second.Active, first.Active)
+		}
+		if dataListCalls(f.led.listFilters[listsBefore:]) != 0 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 0 {
+			t.Errorf("cached all read queried Lists %d BlockedMany %d, want 0 and 0",
+				dataListCalls(f.led.listFilters[listsBefore:]),
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
+		}
+
+		for _, tc := range []struct {
+			name    string
+			project string
+			unitIDs []ledger.ItemID
+		}{
+			{"app", app.Name, []ledger.ItemID{102}},
+			{"other", other.Name, []ledger.ItemID{202}},
+		} {
+			listsBefore = len(f.led.listFilters)
+			blockedBefore = len(f.led.blockedManyCalls)
+			resp := f.readOK(t, tc.project)
+			if got := dataUnitIDs(resp.Active.Units); !reflect.DeepEqual(got, tc.unitIDs) {
+				t.Errorf("%s active units = %v, want %v", tc.name, got, tc.unitIDs)
+			}
+			if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 1 {
+				t.Errorf("%s open List calls = %d, want 1", tc.name, got)
+			}
+			if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 1 {
+				t.Errorf("%s ended List calls = %d, want 1", tc.name, got)
+			}
+			if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 1 {
+				t.Fatalf("%s BlockedMany calls = %d, want 1", tc.name, got)
+			}
+			if got := dataSortedIDs(f.led.blockedManyCalls[len(f.led.blockedManyCalls)-1]); !reflect.DeepEqual(got, tc.unitIDs) {
+				t.Errorf("%s BlockedMany ids = %v, want %v", tc.name, got, tc.unitIDs)
+			}
+
+			listsBefore = len(f.led.listFilters)
+			blockedBefore = len(f.led.blockedManyCalls)
+			repeat := f.readOK(t, tc.project)
+			if !reflect.DeepEqual(resp.Active, repeat.Active) {
+				t.Errorf("%s repeated active view = %+v, want %+v", tc.name, repeat.Active, resp.Active)
+			}
+			if dataListCalls(f.led.listFilters[listsBefore:]) != 0 ||
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 0 {
+				t.Errorf("%s cached read queried Lists %d BlockedMany %d, want 0 and 0", tc.name,
+					dataListCalls(f.led.listFilters[listsBefore:]),
+					dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
+			}
+		}
+	})
+
+	t.Run("sequence blocking data and scope changes", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		f, app, _ := dataCacheFixture(t, now)
+		f.readOK(t, "")
+
+		f.led.blocked = map[ledger.ItemID]*ledger.Blocking{
+			102: {
+				Step: ledger.StepStart,
+				Dependencies: []ledger.Dependency{{
+					On: 101, Until: ledger.EventLanded, Blocks: ledger.StepStart,
+				}},
+			},
+		}
+		f.led.lastSeq++
+		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
+		blocked := f.readOK(t, "")
+		if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 2 {
+			t.Errorf("open List calls after sequence change = %d, want 2", got)
+		}
+		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 2 {
+			t.Errorf("ended List calls after sequence change = %d, want 2", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 1 {
+			t.Fatalf("BlockedMany calls after sequence change = %d, want 1", got)
+		}
+		dataAssertBlocked(t, "unit 102 blocked", dataFindUnit(t, blocked.Active, 102).Blocked, []blockedEntry{
+			{Kind: blockedKindDependency, Text: "waiting for Unit 101 to land"},
+		})
+
+		listsBefore = len(f.led.listFilters)
+		blockedBefore = len(f.led.blockedManyCalls)
+		appResp := f.readOK(t, app.Name)
+		if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 1 {
+			t.Errorf("app open List calls = %d, want 1", got)
+		}
+		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 1 {
+			t.Errorf("app ended List calls = %d, want 1", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 1 {
+			t.Fatalf("app BlockedMany calls = %d, want 1", got)
+		}
+		dataAssertBlocked(t, "app unit 102 blocked", dataFindUnit(t, appResp.Active, 102).Blocked, []blockedEntry{
+			{Kind: blockedKindDependency, Text: "waiting for Unit 101 to land"},
+		})
+
+		web := external.Project{ID: 3, Name: "example/web"}
+		f.ext.projects = append(f.ext.projects, web)
+		f.led.items = append(f.led.items, ledger.Item{
+			ID: 302, Project: web.ID, Kind: ledger.KindUnit, Title: "active web unit", Issue: 302,
+			Owner: 1, Assignee: 2, Dispatched: true, Status: ledger.EventStarted,
+			StatusAt: now.Add(-20 * time.Minute),
+		})
+		listsBefore = len(f.led.listFilters)
+		blockedBefore = len(f.led.blockedManyCalls)
+		withWeb := f.readOK(t, "")
+		if got := dataUnitIDs(withWeb.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102, 302, 202}) {
+			t.Errorf("active units after registering web = %v, want [102 302 202]", got)
+		}
+		if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 3 {
+			t.Errorf("scope change open List calls = %d, want 3", got)
+		}
+		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 3 {
+			t.Errorf("scope change ended List calls = %d, want 3", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 1 {
+			t.Fatalf("scope change BlockedMany calls = %d, want 1", got)
+		}
+		if got := dataSortedIDs(f.led.blockedManyCalls[len(f.led.blockedManyCalls)-1]); !reflect.DeepEqual(got, []ledger.ItemID{102, 202, 302}) {
+			t.Errorf("scope change BlockedMany ids = %v, want [102 202 302]", got)
+		}
+
+		listsBefore = len(f.led.listFilters)
+		blockedBefore = len(f.led.blockedManyCalls)
+		appAgain := f.readOK(t, app.Name)
+		if got := dataUnitIDs(appAgain.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102}) {
+			t.Errorf("app active units after scope change = %v, want [102]", got)
+		}
+		if dataListCalls(f.led.listFilters[listsBefore:]) != 0 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 0 {
+			t.Errorf("app cache disturbed by other project scope change: Lists %d BlockedMany %d",
+				dataListCalls(f.led.listFilters[listsBefore:]),
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
+		}
+
+		f.ext.projects[0].Name = "example/renamed"
+		listsBefore = len(f.led.listFilters)
+		blockedBefore = len(f.led.blockedManyCalls)
+		renamed := f.readOK(t, "")
+		if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 3 {
+			t.Errorf("rename open List calls = %d, want 3", got)
+		}
+		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 3 {
+			t.Errorf("rename ended List calls = %d, want 3", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 1 {
+			t.Fatalf("rename BlockedMany calls = %d, want 1", got)
+		}
+		if unit := dataFindUnit(t, renamed.Active, 102); unit.Project != "example/renamed" {
+			t.Errorf("renamed active unit project = %q, want example/renamed", unit.Project)
+		}
+
+		listsBefore = len(f.led.listFilters)
+		blockedBefore = len(f.led.blockedManyCalls)
+		renamedApp := f.readOK(t, "example/renamed")
+		if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 1 {
+			t.Errorf("renamed app open List calls = %d, want 1", got)
+		}
+		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 1 {
+			t.Errorf("renamed app ended List calls = %d, want 1", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 1 {
+			t.Errorf("renamed app BlockedMany calls = %d, want 1", got)
+		}
+		if got := dataUnitIDs(renamedApp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{102}) {
+			t.Errorf("renamed app active units = %v, want [102]", got)
+		}
+	})
+
+	t.Run("cross-day invalidation keeps usual cache", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 23, 59, 30, 0, time.Local)
+		f, app, other := dataCacheFixture(t, now)
+		keyApp := dataUsualKey{project: app.ID, kind: ledger.KindUnit, from: ledger.EventStarted}
+		keyOther := dataUsualKey{project: other.ID, kind: ledger.KindUnit, from: ledger.EventStarted}
+		f.led.usual = map[dataUsualKey]dataUsualResult{
+			keyApp:   {median: 90 * time.Second, count: 5},
+			keyOther: {median: 120 * time.Second, count: 6},
+		}
+
+		first := f.readOK(t, "")
+		if len(f.led.usualCalls) != 2 {
+			t.Fatalf("first usual calls = %+v, want two project calls", f.led.usualCalls)
+		}
+		dataAssertPtrInt64(t, "unit 102 usual_seconds", dataFindUnit(t, first.Active, 102).UsualSeconds, 90)
+		dataAssertPtrInt64(t, "unit 202 usual_seconds", dataFindUnit(t, first.Active, 202).UsualSeconds, 120)
+
+		f.now = now.Add(30 * time.Second)
+		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
+		usualBefore := len(f.led.usualCalls)
+		nextDay := f.readOK(t, "")
+		if got := dataOpenListCalls(f.led.listFilters[listsBefore:]); got != 2 {
+			t.Errorf("cross-day open List calls = %d, want 2", got)
+		}
+		if got := dataEndedListCalls(f.led.listFilters[listsBefore:]); got != 2 {
+			t.Errorf("cross-day ended List calls = %d, want 2", got)
+		}
+		if got := dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]); got != 1 {
+			t.Fatalf("cross-day BlockedMany calls = %d, want 1", got)
+		}
+		if got := len(f.led.usualCalls); got != usualBefore {
+			t.Errorf("cross-day usual calls = %d, want cached %d", got, usualBefore)
+		}
+		dataAssertPtrInt64(t, "cross-day unit 102 usual_seconds", dataFindUnit(t, nextDay.Active, 102).UsualSeconds, 90)
+
+		f.led.lastSeq++
+		f.led.usual[keyApp] = dataUsualResult{median: 150 * time.Second, count: 7}
+		f.led.usual[keyOther] = dataUsualResult{median: 180 * time.Second, count: 8}
+		third := f.readOK(t, "")
+		if got := len(f.led.usualCalls); got != usualBefore+2 {
+			t.Errorf("usual calls after sequence change = %d, want %d", got, usualBefore+2)
+		}
+		dataAssertPtrInt64(t, "updated unit 102 usual_seconds", dataFindUnit(t, third.Active, 102).UsualSeconds, 150)
+		dataAssertPtrInt64(t, "updated unit 202 usual_seconds", dataFindUnit(t, third.Active, 202).UsualSeconds, 180)
+	})
+
+	t.Run("usual cache keys project and source status", func(t *testing.T) {
+		t.Parallel()
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local)
+		app := external.Project{ID: 1, Name: "example/app"}
+		other := external.Project{ID: 2, Name: "owner/other"}
+		f := dataNewFixture(t, []external.Project{app, other})
+		f.now = now
+		f.led.lastSeq = 8
+		f.led.items = []ledger.Item{
+			{ID: 1, Project: app.ID, Kind: ledger.KindUnit, Title: "app created", Owner: 1, Status: ledger.EventCreated, StatusAt: now.Add(-time.Hour)},
+			{ID: 2, Project: app.ID, Kind: ledger.KindUnit, Title: "app started", Owner: 1, Status: ledger.EventStarted, StatusAt: now.Add(-time.Hour)},
+			{ID: 3, Project: other.ID, Kind: ledger.KindUnit, Title: "other started", Owner: 2, Status: ledger.EventStarted, StatusAt: now.Add(-time.Hour)},
+		}
+		createdKey := dataUsualKey{project: app.ID, kind: ledger.KindUnit, from: ledger.EventCreated}
+		startedAppKey := dataUsualKey{project: app.ID, kind: ledger.KindUnit, from: ledger.EventStarted}
+		startedOtherKey := dataUsualKey{project: other.ID, kind: ledger.KindUnit, from: ledger.EventStarted}
+		dispatchedKey := dataUsualKey{project: app.ID, kind: ledger.KindUnit, from: ledger.EventDispatched}
+		f.led.usual = map[dataUsualKey]dataUsualResult{
+			createdKey:      {median: 30 * time.Second, count: 5},
+			startedAppKey:   {median: 60 * time.Second, count: 6},
+			startedOtherKey: {median: 90 * time.Second, count: 7},
+		}
+
+		first := f.readOK(t, "")
+		counts := make(map[dataUsualKey]int)
+		for _, call := range f.led.usualCalls {
+			counts[dataUsualKey{project: call.project, kind: call.kind, from: call.from}]++
+		}
+		wantCounts := map[dataUsualKey]int{createdKey: 1, startedAppKey: 1, startedOtherKey: 1}
+		if !reflect.DeepEqual(counts, wantCounts) {
+			t.Fatalf("usual keys = %v, want %v", counts, wantCounts)
+		}
+		dataAssertPtrInt64(t, "app created usual_seconds", dataFindUnit(t, first.Active, 1).UsualSeconds, 30)
+		dataAssertPtrInt64(t, "app started usual_seconds", dataFindUnit(t, first.Active, 2).UsualSeconds, 60)
+		dataAssertPtrInt64(t, "other started usual_seconds", dataFindUnit(t, first.Active, 3).UsualSeconds, 90)
+
+		f.readOK(t, "")
+		if len(f.led.usualCalls) != 3 {
+			t.Errorf("cached all read usual calls = %d, want 3", len(f.led.usualCalls))
+		}
+		appResp := f.readOK(t, app.Name)
+		if got := dataUnitIDs(appResp.Active.Units); !reflect.DeepEqual(got, []ledger.ItemID{1, 2}) {
+			t.Errorf("app active units = %v, want [1 2]", got)
+		}
+		if len(f.led.usualCalls) != 3 {
+			t.Errorf("project-scoped read recomputed usual calls = %d, want 3", len(f.led.usualCalls))
+		}
+
+		f.led.items[0].Status = ledger.EventDispatched
+		f.led.lastSeq++
+		f.led.usual[dispatchedKey] = dataUsualResult{median: 45 * time.Second, count: 8}
+		third := f.readOK(t, "")
+		if len(f.led.usualCalls) != 6 {
+			t.Fatalf("usual calls after status change = %d, want 6: %+v", len(f.led.usualCalls), f.led.usualCalls)
+		}
+		recomputed := make(map[dataUsualKey]int)
+		for _, call := range f.led.usualCalls[3:] {
+			recomputed[dataUsualKey{project: call.project, kind: call.kind, from: call.from}]++
+		}
+		wantRecomputed := map[dataUsualKey]int{dispatchedKey: 1, startedAppKey: 1, startedOtherKey: 1}
+		if !reflect.DeepEqual(recomputed, wantRecomputed) {
+			t.Errorf("usual keys recomputed after status change = %v, want %v", recomputed, wantRecomputed)
+		}
+		dataAssertPtrInt64(t, "dispatched usual_seconds", dataFindUnit(t, third.Active, 1).UsualSeconds, 45)
+		dataAssertPtrInt64(t, "cached app started usual_seconds", dataFindUnit(t, third.Active, 2).UsualSeconds, 60)
+		dataAssertPtrInt64(t, "cached other started usual_seconds", dataFindUnit(t, third.Active, 3).UsualSeconds, 90)
 	})
 }
 
@@ -3705,6 +4130,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		eventsBefore := len(f.led.eventsSinceCalls)
 		metricsBefore := len(f.led.metricFilters)
 		listsBefore := len(f.led.listFilters)
+		blockedBefore := len(f.led.blockedManyCalls)
 
 		second := f.readOK(t, "")
 		found := false
@@ -3726,10 +4152,13 @@ func TestDataCacheInvalidation(t *testing.T) {
 			t.Fatalf("app stats = %+v, want tokens 600 and returned 2", second.Stats)
 		}
 		if len(f.led.eventsSinceCalls) != eventsBefore+2 || len(f.led.metricFilters) != metricsBefore+2 ||
-			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 {
-			t.Errorf("new sequence did not recompute both projects: EventsSince %d->%d Metrics %d->%d finished Lists %d",
+			dataEndedListCalls(f.led.listFilters[listsBefore:]) != 2 ||
+			dataOpenListCalls(f.led.listFilters[listsBefore:]) != 2 ||
+			dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]) != 1 {
+			t.Errorf("new sequence did not recompute both projects: EventsSince %d->%d Metrics %d->%d ended Lists %d open Lists %d BlockedMany %d",
 				eventsBefore, len(f.led.eventsSinceCalls), metricsBefore, len(f.led.metricFilters),
-				dataEndedListCalls(f.led.listFilters[listsBefore:]))
+				dataEndedListCalls(f.led.listFilters[listsBefore:]), dataOpenListCalls(f.led.listFilters[listsBefore:]),
+				dataBlockedManyCalls(f.led.blockedManyCalls[blockedBefore:]))
 		}
 	})
 
