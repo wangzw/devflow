@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    name: checks
+  repo-checks:
+    name: repo-checks
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -472,7 +472,7 @@ jobs:
   check:
     name: check
     needs:
-      - checks
+      - repo-checks
       - go-static
       - go-test-external
       - go-test-ledger
