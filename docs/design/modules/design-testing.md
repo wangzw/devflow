@@ -391,7 +391,7 @@ flowchart TB
 | 评测 | 已实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
 | 验收 | 未实现 | — |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
-| 回放的测试 | 未实现 | — |
+| 回放的测试 | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard` |
 | 统计的测试 | 已实现 | `internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/host/l3` |
 | 引入于、代码追溯和缺陷来源的测试 | 已实现 | `internal/ledger`、`internal/reconcile`、`internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 | 回放、统计和缺陷来源的性能测试 | 未实现 | — |

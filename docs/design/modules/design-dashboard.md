@@ -293,5 +293,5 @@ Time per phase 与“平时要多久”的数据来源相同，范围不同：�
 | 开着的等待记录 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/dashboard/web/style.css` |
 | 网页 | 已实现 | `internal/dashboard/web/`、`internal/dashboard/webfs.go` |
 | 统计里按 agent 归属的 Token usage | 已实现 | `internal/dashboard/stats.go`、`internal/dashboard/data.go`、`internal/dashboard/web/render.js` |
-| 回放页面 | 未实现 | — |
+| 回放页面 | 已实现 | `internal/dashboard/web/index.html`、`internal/dashboard/web/app.js`、`internal/dashboard/web/replay/`、`internal/host/replay_page.go` |
 | 回放的数据接口和遥测明细接口 | 已实现 | `internal/dashboard/module.go`、`internal/dashboard/replay.go`、`internal/dashboard/replay_wire.go`、`internal/dashboard/replay_telemetry.go` |
