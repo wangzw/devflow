@@ -110,7 +110,8 @@ func TestTablesBuilt(t *testing.T) {
 	wantTables := []string{
 		"agent_links", "corrections", "decisions", "defect_origin_units", "defect_origins", "dependencies",
 		"event_causes", "event_sizes", "events", "items",
-		"ledger_changes", "ledger_positions", "metrics", "pending", "segment_commits", "waits",
+		"ledger_changes", "ledger_positions", "metrics", "origin_trace_fixes", "origin_trace_lines",
+		"origin_traces", "pending", "segment_commits", "waits",
 	}
 	if !reflect.DeepEqual(tables, wantTables) {
 		t.Fatalf("tables = %v, want %v", tables, wantTables)
@@ -170,6 +171,15 @@ func TestTablesBuilt(t *testing.T) {
 		},
 		"segment_commits": {
 			"event_id", "commit",
+		},
+		"origin_traces": {
+			"event_id", "item_id", "state", "detail", "traced_at",
+		},
+		"origin_trace_fixes": {
+			"event_id", "fix_commit", "state", "detail", "timeouts", "traced_at",
+		},
+		"origin_trace_lines": {
+			"event_id", "fix_commit", "commit", "origin_item_id", "lines",
 		},
 		"ledger_changes": {
 			"seq", "project_id", "item_id", "kind", "ref", "at", "by", "data",

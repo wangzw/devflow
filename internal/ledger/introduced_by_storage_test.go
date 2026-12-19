@@ -128,8 +128,8 @@ func TestIntroducedByTablesAndConstraints(t *testing.T) {
 	if got := (defectOriginUnitRow{}).TableName(); got != "defect_origin_units" {
 		t.Fatalf("defectOriginUnitRow table name = %q, want defect_origin_units", got)
 	}
-	if applied := ibTestAppliedMigrations(t, f.db); !reflect.DeepEqual(applied[len(applied)-1], "0008_introduced_by.sql") {
-		t.Fatalf("last applied migration = %q, want 0008_introduced_by.sql", applied[len(applied)-1])
+	if applied := ibTestAppliedMigrations(t, f.db); !reflect.DeepEqual(applied[len(applied)-1], "0009_origin_traces.sql") {
+		t.Fatalf("last applied migration = %q, want 0009_origin_traces.sql", applied[len(applied)-1])
 	}
 
 	originColumns := ibTestTableColumns(t, f.db, "defect_origins")

@@ -192,6 +192,37 @@ type agentLinkRow struct {
 
 func (agentLinkRow) TableName() string { return "agent_links" }
 
+type originTraceRow struct {
+	EventID  EventID    `gorm:"column:event_id;primaryKey"`
+	ItemID   ItemID     `gorm:"column:item_id"`
+	State    string     `gorm:"column:state"`
+	Detail   string     `gorm:"column:detail"`
+	TracedAt *time.Time `gorm:"column:traced_at"`
+}
+
+func (originTraceRow) TableName() string { return "origin_traces" }
+
+type originTraceFixRow struct {
+	EventID   EventID    `gorm:"column:event_id"`
+	FixCommit string     `gorm:"column:fix_commit"`
+	State     string     `gorm:"column:state"`
+	Detail    string     `gorm:"column:detail"`
+	Timeouts  int        `gorm:"column:timeouts"`
+	TracedAt  *time.Time `gorm:"column:traced_at"`
+}
+
+func (originTraceFixRow) TableName() string { return "origin_trace_fixes" }
+
+type originTraceLineRow struct {
+	EventID      EventID `gorm:"column:event_id"`
+	FixCommit    string  `gorm:"column:fix_commit"`
+	Commit       string  `gorm:"column:commit"`
+	OriginItemID *ItemID `gorm:"column:origin_item_id"`
+	Lines        int     `gorm:"column:lines"`
+}
+
+func (originTraceLineRow) TableName() string { return "origin_trace_lines" }
+
 type metricRow struct {
 	ProjectID external.ProjectID `gorm:"column:project_id"`
 	ItemID    *ItemID            `gorm:"column:item_id"`

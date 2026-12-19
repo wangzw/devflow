@@ -224,6 +224,41 @@ type DefectOrigin struct {
 	By      session.SessionID // session that recorded it; zero means the service.
 }
 
+// Origin trace and fix states.
+const (
+	TraceReady       = "ready"
+	TracePending     = "pending"
+	TraceUnavailable = "unavailable"
+	TraceFixUntried  = "untried"
+)
+
+// OriginTrace is the recorded code trace of one landing event.
+type OriginTrace struct {
+	Event    EventID   // landing event ID.
+	Item     ItemID    // unit of the landing.
+	Current  bool      // whether this is the unit's latest non-deleted landing by position.
+	State    string    // TraceReady, TracePending, or TraceUnavailable.
+	Detail   string    // reason; empty when State is TraceReady.
+	TracedAt time.Time // result time for terminal states, latest attempt time for pending; zero when untried.
+	Fixes    []TraceFix
+	Lines    []TraceLine // only populated when State is TraceReady.
+}
+
+// TraceFix is the trace state of one fix commit of a landing.
+type TraceFix struct {
+	Commit   string    // fix commit.
+	State    string    // TraceFixUntried, TraceReady, TracePending, or TraceUnavailable.
+	Detail   string    // reason; empty when State is untried or ready.
+	TracedAt time.Time // latest attempt time; zero when untried.
+}
+
+// TraceLine counts lines of a fix commit written by another commit.
+type TraceLine struct {
+	Fix, Commit string // fix commit and the earlier commit that wrote lines it changed or deleted.
+	Unit        ItemID // unit of Commit; zero when unmatched.
+	Lines       int    // number of lines.
+}
+
 // WaitFilter selects waits. Zero-value fields do not filter; a zero Project
 // selects all projects.
 type WaitFilter struct {
@@ -501,6 +536,17 @@ type Service interface {
 	// entry, duplicate IDs are merged, and an empty IDs slice returns an empty
 	// map. It joins the caller's transaction and never commits.
 	Origins(tx *gorm.DB, ids []ItemID) (map[ItemID]DefectOrigin, error)
+	// Traces returns the recorded origin traces of the given units keyed by item
+	// ID, ordered by landing position. Units without a trace and IDs that do not
+	// exist have no entry, duplicate IDs are merged, and an empty IDs slice
+	// returns an empty map. A query failure returns no partial result. Current
+	// marks the trace of the unit's latest non-deleted landed event. It joins
+	// the caller's transaction and never commits.
+	Traces(tx *gorm.DB, ids []ItemID) (map[ItemID][]OriginTrace, error)
+	// OriginsFrom returns the largest item ID existing when origin tracing was
+	// introduced, or 0 when none existed. It joins the caller's transaction and
+	// never writes.
+	OriginsFrom(tx *gorm.DB) (ItemID, error)
 	// SizeOf returns the recorded change size of a submitted or landed event. A
 	// missing row, another event kind or a query failure gives the zero Size; a
 	// query failure is logged.
