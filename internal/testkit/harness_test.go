@@ -400,6 +400,9 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 		c.External.PollInterval = 5 * time.Minute
 		c.Notify.Retention = 12 * time.Hour
 	}))
+	if got := h.Config(); got != (host.Config{}) {
+		t.Fatalf("Config before Start = %+v, want zero Config", got)
+	}
 	h.Start()
 
 	if len(seen) != 1 {
@@ -439,6 +442,9 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	if cfg.Reconcile.Interval != time.Minute || cfg.Reconcile.Grace != 20*time.Minute {
 		t.Fatalf("reconcile defaults changed: interval=%s grace=%s", cfg.Reconcile.Interval, cfg.Reconcile.Grace)
 	}
+	if got := h.Config(); got != seen[0] {
+		t.Fatalf("Config after Start = %+v, want started config %+v", got, seen[0])
+	}
 	clockBefore := h.Clock()
 
 	secondRules := filepath.Join(t.TempDir(), "second-rules.yaml")
@@ -468,6 +474,9 @@ func TestHarnessRestartChangesOptions(t *testing.T) {
 	}
 	if cfg.Address != strings.TrimPrefix(h.URL(), "http://") {
 		t.Fatalf("Restart config Address = %q, want %q", cfg.Address, strings.TrimPrefix(h.URL(), "http://"))
+	}
+	if got := h.Config(); got != seen[1] {
+		t.Fatalf("Config after Restart = %+v, want restarted config %+v", got, seen[1])
 	}
 	if h.Clock() != clockBefore || !h.Clock().Now().Equal(time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)) {
 		t.Fatalf("Restart changed the manual clock")

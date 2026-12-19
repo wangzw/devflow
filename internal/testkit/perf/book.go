@@ -66,7 +66,7 @@ const (
 // the service tools. The item count is exact, the event count is between
 // s.Events and 101% of s.Events including deleted events, and the returned
 // Harness has every module assembled and settled with a sixty-second timeout.
-func Build(t *testing.T, s Size) *Book {
+func Build(t testing.TB, s Size) *Book {
 	t.Helper()
 	start := time.Now()
 	rng := rand.New(rand.NewSource(buildSeed)) //nolint:gosec // Deterministic fixture generation uses a fixed seed.
@@ -1079,7 +1079,7 @@ func openItemTarget(project int, scale float64) int {
 }
 
 type ledgerBuilder struct {
-	t               *testing.T
+	t               testing.TB
 	h               *testkit.Harness
 	plan            *bookPlan
 	sessions        []*testkit.FakeSession

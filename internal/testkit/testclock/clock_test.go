@@ -38,6 +38,40 @@ func TestNewNormalizesStart(t *testing.T) {
 	}
 }
 
+// TestResetSetsTimeAndDiscardsWaiters checks that Reset normalizes the reset time and drops pending After waiters.
+func TestResetSetsTimeAndDiscardsWaiters(t *testing.T) {
+	t.Parallel()
+
+	c := testclock.New(testOrigin)
+	stale := c.After(10 * time.Second)
+
+	reset := time.Date(2026, 5, 6, 7, 8, 9, 123, time.FixedZone("UTC+2", 2*3600))
+	c.Reset(reset)
+	got := c.Now()
+	if got.Location() != time.UTC || !got.Equal(reset) || got != got.Round(0) {
+		t.Fatalf("Now() after Reset = %v in %v, want %v in UTC without monotonic clock", got, got.Location(), reset)
+	}
+	if waiters := c.Waiters(); waiters != 0 {
+		t.Fatalf("Waiters() after Reset = %d, want 0", waiters)
+	}
+
+	fresh := c.After(5 * time.Second)
+	c.Advance(5 * time.Second)
+	select {
+	case tm := <-fresh:
+		if !tm.Equal(reset.Add(5 * time.Second)) {
+			t.Fatalf("fresh After delivered %v, want %v", tm, reset.Add(5*time.Second))
+		}
+	default:
+		t.Fatal("fresh After did not fire at its deadline")
+	}
+	select {
+	case tm := <-stale:
+		t.Fatalf("stale After waiter fired with %v after Reset", tm)
+	default:
+	}
+}
+
 // TestAfterNonPositive checks that zero and negative durations are ready immediately and register no waiter.
 func TestAfterNonPositive(t *testing.T) {
 	t.Parallel()

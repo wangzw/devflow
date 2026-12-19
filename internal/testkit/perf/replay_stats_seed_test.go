@@ -204,7 +204,7 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 			State:     "open",
 			Type:      "Bug",
 			CreatedAt: plan.IssueCreatedAt,
-			UpdatedAt: plan.IssueCreatedAt,
+			UpdatedAt: now,
 		})
 	}
 	ext := testkit.Resolve[external.Service](h)

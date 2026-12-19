@@ -47,7 +47,7 @@ var (
 func TestReplayStats(t *testing.T) {
 	totalStart := time.Now()
 	t.Logf("perf: machine: %d CPUs, %s/%s", runtime.NumCPU(), runtime.GOOS, runtime.GOARCH)
-	book := Build(t, Full)
+	book := sharedFullBook(t)
 	seedStart := time.Now()
 	res := seedFullReplayStats(t, book)
 	t.Logf("perf: replay stats seed: project=%s sessions=%d telemetry_days=%d telemetry_rows=%d point_rows=%d bug_units=%d now=%s took=%s",
@@ -172,7 +172,10 @@ func measureReplayWindow(t *testing.T, client *http.Client, baseURL, project str
 	t.Logf("perf: replay %s target: P95 <= %s", label, limit)
 
 	expectedEvents := replayPerfExpectedEvents(t, db, projectID, from, to)
-	walkReplayPerfEvents(t, client, baseURL, params, first, label, expectedEvents)
+	eventWalk := walkReplayPerfEvents(t, client, baseURL, params, first, label, expectedEvents)
+	if label == "31d" && eventWalk.Ties.Boundaries == 0 {
+		t.Fatalf("perf: replay %s event walk has no same-display_at page boundary, want at least one", label)
+	}
 	replayPerfCheckEventTieBoundary(t, client, baseURL, params, expectedEvents, label)
 	walkReplayPerfSessions(t, client, baseURL, params, first, label, expectedSessions)
 

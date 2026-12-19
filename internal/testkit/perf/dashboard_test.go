@@ -77,14 +77,119 @@ type dashboardStatsView struct {
 		Trend         []json.RawMessage `json:"trend"`
 	} `json:"ci"`
 	Tokens struct {
-		Sum   int64             `json:"sum"`
-		Trend []json.RawMessage `json:"trend"`
+		Sum           int64                     `json:"sum"`
+		Input         int64                     `json:"input"`
+		Output        int64                     `json:"output"`
+		CacheRead     int64                     `json:"cache_read"`
+		CacheCreation int64                     `json:"cache_creation"`
+		Trend         []dashboardTokenPointView `json:"trend"`
 	} `json:"tokens"`
+}
+
+type dashboardTokenPointView struct {
+	Date          string `json:"date"`
+	Sum           int64  `json:"sum"`
+	Input         int64  `json:"input"`
+	Output        int64  `json:"output"`
+	CacheRead     int64  `json:"cache_read"`
+	CacheCreation int64  `json:"cache_creation"`
 }
 
 type dashboardLedgerCounts struct {
 	recentReturned map[string]int
-	recentTokens   map[string]int64
+	attributed     map[string]int64
+	tokenDays      map[string]map[string]dashboardTokenDayExpectation
+}
+
+type dashboardSeedLink struct {
+	linkID int64
+	day    string
+	value  int64
+}
+
+type dashboardTokenDayExpectation struct {
+	Input         int64
+	Output        int64
+	CacheRead     int64
+	CacheCreation int64
+}
+
+func (d dashboardTokenDayExpectation) sum() int64 {
+	return d.Input + d.Output + d.CacheRead + d.CacheCreation
+}
+
+type dashboardTokenDays struct {
+	Today       dashboardTokenDayExpectation
+	Yesterday   dashboardTokenDayExpectation
+	RemovedLink dashboardTokenDayExpectation
+}
+
+var dashboardTokenTotalsByProject = map[string]int64{
+	"perf/project-1": 40_000,
+	"perf/project-2": 80_000,
+	"perf/project-3": 120_000,
+	"perf/project-4": 160_000,
+}
+
+var dashboardTokenDaysByProject = map[string]dashboardTokenDays{
+	"perf/project-1": {
+		Today:       dashboardTokenDayExpectation{Input: 4_000, Output: 2_000, CacheRead: 3_000, CacheCreation: 1_000},
+		Yesterday:   dashboardTokenDayExpectation{Input: 8_000, Output: 4_000, CacheRead: 6_000, CacheCreation: 2_000},
+		RemovedLink: dashboardTokenDayExpectation{Input: 4_000, Output: 2_000, CacheRead: 3_000, CacheCreation: 1_000},
+	},
+	"perf/project-2": {
+		Today:       dashboardTokenDayExpectation{Input: 8_000, Output: 4_000, CacheRead: 6_000, CacheCreation: 2_000},
+		Yesterday:   dashboardTokenDayExpectation{Input: 16_000, Output: 8_000, CacheRead: 12_000, CacheCreation: 4_000},
+		RemovedLink: dashboardTokenDayExpectation{Input: 8_000, Output: 4_000, CacheRead: 6_000, CacheCreation: 2_000},
+	},
+	"perf/project-3": {
+		Today:       dashboardTokenDayExpectation{Input: 12_000, Output: 6_000, CacheRead: 9_000, CacheCreation: 3_000},
+		Yesterday:   dashboardTokenDayExpectation{Input: 24_000, Output: 12_000, CacheRead: 18_000, CacheCreation: 6_000},
+		RemovedLink: dashboardTokenDayExpectation{Input: 12_000, Output: 6_000, CacheRead: 9_000, CacheCreation: 3_000},
+	},
+	"perf/project-4": {
+		Today:       dashboardTokenDayExpectation{Input: 16_000, Output: 8_000, CacheRead: 12_000, CacheCreation: 4_000},
+		Yesterday:   dashboardTokenDayExpectation{Input: 32_000, Output: 16_000, CacheRead: 24_000, CacheCreation: 8_000},
+		RemovedLink: dashboardTokenDayExpectation{Input: 16_000, Output: 8_000, CacheRead: 12_000, CacheCreation: 4_000},
+	},
+}
+
+// TestDashboardTokenExpectations checks that the literal project token tables
+// have three positive days including the removed link day ten days ago and sum
+// to the literal project totals.
+func TestDashboardTokenExpectations(t *testing.T) {
+	now := time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)
+	seedDays := dashboardSeedDays(now)
+	if len(dashboardTokenTotalsByProject) != dashboardProjects {
+		t.Fatalf("literal token totals cover %d projects, want %d", len(dashboardTokenTotalsByProject), dashboardProjects)
+	}
+	for project, wantTotal := range dashboardTokenTotalsByProject {
+		days := dashboardExpectedTokenDays(project, now)
+		if len(days) != 3 {
+			t.Fatalf("expected token days of %q = %d, want 3", project, len(days))
+		}
+		if _, ok := days[seedDays[2]]; !ok {
+			t.Fatalf("expected token days of %q lack removed link day %s", project, seedDays[2])
+		}
+		var total int64
+		for _, date := range seedDays {
+			day, ok := days[date]
+			if !ok {
+				t.Fatalf("expected token days of %q lack day %s", project, date)
+			}
+			if day.sum() <= 0 {
+				t.Fatalf("expected token day %s of %q has non-positive total %d", date, project, day.sum())
+			}
+			total += day.sum()
+		}
+		if total != wantTotal {
+			t.Fatalf("literal token days of %q sum to %d, want %d", project, total, wantTotal)
+		}
+	}
+	if got, want := dashboardTokenDaysByProject["perf/project-1"].RemovedLink,
+		(dashboardTokenDayExpectation{Input: 4_000, Output: 2_000, CacheRead: 3_000, CacheCreation: 1_000}); got != want {
+		t.Fatalf("removed link day token classes = %+v, want %+v", got, want)
+	}
 }
 
 // TestDashboard measures GET /api/v1/dashboard on the full ledger for all
@@ -92,12 +197,14 @@ type dashboardLedgerCounts struct {
 // sessions, 600 open items (300 in the largest project), 50 unresolved pending
 // items, 500 decisions (12 in the largest project), 2000 token metrics, and
 // 65042 metrics, 1812 token metrics and 1198 returned events in the last
-// thirty days. The decisions block lists the last seven days: 409 decisions in
-// all and 9 in the largest project.
+// thirty days. Each project has seeded agent links with attributed telemetry
+// link tokens on three days. The decisions block lists the last seven days:
+// 409 decisions in all and 9 in the largest project.
 func TestDashboard(t *testing.T) {
 	t.Logf("perf: machine: %d CPUs, %s/%s", runtime.NumCPU(), runtime.GOOS, runtime.GOARCH)
-	book := Build(t, Full)
+	book := sharedFullBook(t)
 	checkFullBook(t, book)
+	seedDashboardTokenAttribution(t, book)
 	counts := checkDashboardLedger(t, book)
 
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -119,7 +226,7 @@ func TestDashboard(t *testing.T) {
 			name:   "project " + largest,
 			target: base + "?project=" + url.QueryEscape(largest),
 			check: func(t *testing.T, data dashboardData) {
-				checkDashboardProjectResponse(t, data, largest)
+				checkDashboardProjectResponse(t, data, largest, counts)
 			},
 		},
 	}
@@ -266,8 +373,11 @@ func checkDashboardLedger(t *testing.T, book *Book) dashboardLedgerCounts {
 
 	counts := dashboardLedgerCounts{
 		recentReturned: make(map[string]int, len(projects)),
-		recentTokens:   make(map[string]int64, len(projects)),
+		attributed:     make(map[string]int64, len(projects)),
+		tokenDays:      make(map[string]map[string]dashboardTokenDayExpectation, len(projects)),
 	}
+	now := book.H.Clock().Now()
+	seedDays := dashboardSeedDays(now)
 	recentTokensCount := 0
 	recentReturnedTotal := 0
 	for _, project := range projects {
@@ -283,11 +393,27 @@ func checkDashboardLedger(t *testing.T, book *Book) dashboardLedgerCounts {
 		if len(tokens) == 0 {
 			t.Fatalf("perf: project %q has no token metrics in the last thirty days", project.Name)
 		}
-		var sum int64
-		for _, metric := range tokens {
-			sum += int64(metric.Value)
+
+		expectedTotal, ok := dashboardTokenTotalsByProject[project.Name]
+		if !ok {
+			t.Fatalf("perf: project %q has no literal token total expectation", project.Name)
 		}
-		counts.recentTokens[project.Name] = sum
+		days := dashboardExpectedTokenDays(project.Name, now)
+		if len(days) != 3 {
+			t.Fatalf("perf: expected token days of %q = %d, want 3", project.Name, len(days))
+		}
+		if _, ok := days[seedDays[2]]; !ok {
+			t.Fatalf("perf: expected token days of %q lack removed link day %s", project.Name, seedDays[2])
+		}
+		var dayTotal int64
+		for _, day := range days {
+			dayTotal += day.sum()
+		}
+		if dayTotal != expectedTotal {
+			t.Fatalf("perf: literal token days of %q sum to %d, want %d", project.Name, dayTotal, expectedTotal)
+		}
+		counts.attributed[project.Name] = expectedTotal
+		counts.tokenDays[project.Name] = days
 
 		returned, returnedErr := led.EventsSince(tx, project.ID, []ledger.Event{ledger.EventReturned}, cutoff)
 		if returnedErr != nil {
@@ -304,11 +430,111 @@ func checkDashboardLedger(t *testing.T, book *Book) dashboardLedgerCounts {
 		t.Fatalf("perf: returned events in the last thirty days = %d, want %d",
 			recentReturnedTotal, dashboardRecentReturned)
 	}
-	t.Logf("perf: dashboard ledger counts: projects=%d sessions=%d open=%d (first=%d) pendings=%d decisions=%d (recent=%d, first=%d) tokens=%d (recent=%d) recent metrics=%d recent returned=%d",
+	t.Logf("perf: dashboard ledger counts: projects=%d sessions=%d open=%d (first=%d) pendings=%d decisions=%d (recent=%d, first=%d) tokens=%d (recent=%d) attributed_tokens=%v recent metrics=%d recent returned=%d",
 		len(projects), len(registered), len(openItems), openFirst, len(pendings),
 		len(decisions), len(recentDecisions), recentDecisionsFirst,
-		len(allTokens), recentTokensCount, len(recentMetrics), recentReturnedTotal)
+		len(allTokens), recentTokensCount, counts.attributed, len(recentMetrics), recentReturnedTotal)
 	return counts
+}
+
+func dashboardSeedDays(now time.Time) [3]string {
+	localNow := now.In(time.Local)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+	return [3]string{
+		today.Format("2006-01-02"),
+		today.AddDate(0, 0, -1).Format("2006-01-02"),
+		today.AddDate(0, 0, -10).Format("2006-01-02"),
+	}
+}
+
+func dashboardExpectedTokenDays(project string, now time.Time) map[string]dashboardTokenDayExpectation {
+	expected, ok := dashboardTokenDaysByProject[project]
+	if !ok {
+		return nil
+	}
+	days := dashboardSeedDays(now)
+	return map[string]dashboardTokenDayExpectation{
+		days[0]: expected.Today,
+		days[1]: expected.Yesterday,
+		days[2]: expected.RemovedLink,
+	}
+}
+
+func seedDashboardTokenAttribution(t *testing.T, book *Book) {
+	t.Helper()
+	tx := book.H.DB()
+	now := book.H.Clock().Now()
+	days := dashboardSeedDays(now)
+	var sessionID int64
+	if err := tx.Raw(`SELECT id FROM sessions ORDER BY id ASC LIMIT 1`).Scan(&sessionID).Error; err != nil {
+		t.Fatalf("perf: finding a session for dashboard tokens: %v", err)
+	}
+	if sessionID == 0 {
+		t.Fatal("perf: ledger has no session for dashboard tokens")
+	}
+	projects, err := testkit.Resolve[external.Service](book.H).List(tx)
+	if err != nil {
+		t.Fatalf("perf: listing projects for dashboard tokens: %v", err)
+	}
+	var seeded []dashboardSeedLink
+	for i, project := range projects {
+		var itemID int64
+		if err := tx.Raw(`SELECT id FROM items WHERE project_id = ? AND kind IN ('unit', 'work-item') ORDER BY id ASC LIMIT 1`, project.ID).Scan(&itemID).Error; err != nil {
+			t.Fatalf("perf: finding an item of %q for dashboard tokens: %v", project.Name, err)
+		}
+		if itemID == 0 {
+			t.Fatalf("perf: project %q has no item for dashboard tokens", project.Name)
+		}
+		var activeID int64
+		if err := tx.Raw(
+			`INSERT INTO agent_links (project_id, item_id, kind, ref, at, "by")
+			 VALUES (?, ?, 'workflow', ?, ?, ?) RETURNING id`,
+			project.ID, itemID, fmt.Sprintf("wf_dashboard_%d", i+1), now.Add(-2*time.Hour).UTC(), sessionID,
+		).Scan(&activeID).Error; err != nil {
+			t.Fatalf("perf: inserting dashboard workflow link of %q: %v", project.Name, err)
+		}
+		if activeID == 0 {
+			t.Fatalf("perf: inserting dashboard workflow link of %q returned zero ID", project.Name)
+		}
+		var removedID int64
+		if err := tx.Raw(
+			`INSERT INTO agent_links (project_id, item_id, kind, ref, at, "by", removed_at, removed_by, remove_reason)
+			 VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?) RETURNING id`,
+			project.ID, itemID, fmt.Sprintf("adashboard_%d", i+1),
+			now.Add(-3*time.Hour).UTC(), sessionID, now.Add(-time.Hour).UTC(), sessionID, "dashboard attribution fixture",
+		).Scan(&removedID).Error; err != nil {
+			t.Fatalf("perf: inserting dashboard removed link of %q: %v", project.Name, err)
+		}
+		if removedID == 0 {
+			t.Fatalf("perf: inserting dashboard removed link of %q returned zero ID", project.Name)
+		}
+		base := int64((i + 1) * 1000)
+		seeded = append(seeded,
+			dashboardSeedLink{linkID: activeID, day: days[0], value: base},
+			dashboardSeedLink{linkID: activeID, day: days[1], value: 2 * base},
+			dashboardSeedLink{linkID: removedID, day: days[2], value: base},
+		)
+	}
+	for _, link := range seeded {
+		for _, tokenType := range []struct {
+			name  string
+			value int64
+		}{
+			{"input", 4 * link.value},
+			{"output", 2 * link.value},
+			{"cache_read", 3 * link.value},
+			{"cache_creation", link.value},
+		} {
+			if err := tx.Exec(
+				`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests)
+				 VALUES (?, ?, ?, ?, ?, ?)`,
+				link.linkID, sessionID, link.day, tokenType.name, tokenType.value, 3,
+			).Error; err != nil {
+				t.Fatalf("perf: inserting dashboard link tokens: %v", err)
+			}
+		}
+	}
+	book.H.Settle()
 }
 
 func checkDashboardAllResponse(t *testing.T, data dashboardData, counts dashboardLedgerCounts) {
@@ -336,19 +562,19 @@ func checkDashboardAllResponse(t *testing.T, data dashboardData, counts dashboar
 		t.Fatalf("perf: dashboard stats = %d, want %d", len(data.Stats), dashboardProjects)
 	}
 	for _, stats := range data.Stats {
-		checkDashboardStats(t, stats)
+		checkDashboardStats(t, stats, counts.tokenDays[stats.Project])
 		if stats.Returned.Count != counts.recentReturned[stats.Project] {
 			t.Fatalf("perf: dashboard returned count of %q = %d, want %d",
 				stats.Project, stats.Returned.Count, counts.recentReturned[stats.Project])
 		}
-		if stats.Tokens.Sum != counts.recentTokens[stats.Project] {
+		if stats.Tokens.Sum != counts.attributed[stats.Project] {
 			t.Fatalf("perf: dashboard token sum of %q = %d, want %d",
-				stats.Project, stats.Tokens.Sum, counts.recentTokens[stats.Project])
+				stats.Project, stats.Tokens.Sum, counts.attributed[stats.Project])
 		}
 	}
 }
 
-func checkDashboardProjectResponse(t *testing.T, data dashboardData, project string) {
+func checkDashboardProjectResponse(t *testing.T, data dashboardData, project string, counts dashboardLedgerCounts) {
 	t.Helper()
 	if len(data.Projects) != dashboardProjects {
 		t.Fatalf("perf: dashboard projects = %d, want %d", len(data.Projects), dashboardProjects)
@@ -369,11 +595,18 @@ func checkDashboardProjectResponse(t *testing.T, data dashboardData, project str
 	if len(data.Stats) != 1 || data.Stats[0].Project != project {
 		t.Fatalf("perf: dashboard stats entries = %d, want only %q", len(data.Stats), project)
 	}
-	checkDashboardStats(t, data.Stats[0])
+	checkDashboardStats(t, data.Stats[0], counts.tokenDays[project])
+	if data.Stats[0].Tokens.Sum != counts.attributed[project] {
+		t.Fatalf("perf: dashboard token sum of %q = %d, want %d",
+			project, data.Stats[0].Tokens.Sum, counts.attributed[project])
+	}
 }
 
-func checkDashboardStats(t *testing.T, stats dashboardStatsView) {
+func checkDashboardStats(t *testing.T, stats dashboardStatsView, expectedDays map[string]dashboardTokenDayExpectation) {
 	t.Helper()
+	if len(expectedDays) != 3 {
+		t.Fatalf("perf: expected token days of %q = %d, want 3", stats.Project, len(expectedDays))
+	}
 	if len(stats.Phases) == 0 {
 		t.Fatalf("perf: dashboard stats of %q have no phases", stats.Project)
 	}
@@ -387,6 +620,47 @@ func checkDashboardStats(t *testing.T, stats dashboardStatsView) {
 	}
 	if stats.Tokens.Sum <= 0 {
 		t.Fatalf("perf: dashboard token sum of %q = %d, want positive", stats.Project, stats.Tokens.Sum)
+	}
+	if stats.Tokens.Sum != stats.Tokens.Input+stats.Tokens.Output+stats.Tokens.CacheRead+stats.Tokens.CacheCreation {
+		t.Fatalf("perf: dashboard token sum of %q = %d, want input+output+cache_read+cache_creation",
+			stats.Project, stats.Tokens.Sum)
+	}
+	var expectedTotal, expectedInput, expectedOutput, expectedCacheRead, expectedCacheCreation int64
+	for _, day := range expectedDays {
+		expectedTotal += day.sum()
+		expectedInput += day.Input
+		expectedOutput += day.Output
+		expectedCacheRead += day.CacheRead
+		expectedCacheCreation += day.CacheCreation
+	}
+	if stats.Tokens.Sum != expectedTotal {
+		t.Fatalf("perf: dashboard token sum of %q = %d, want attributed %d",
+			stats.Project, stats.Tokens.Sum, expectedTotal)
+	}
+	if stats.Tokens.Input != expectedInput || stats.Tokens.Output != expectedOutput ||
+		stats.Tokens.CacheRead != expectedCacheRead || stats.Tokens.CacheCreation != expectedCacheCreation {
+		t.Fatalf("perf: dashboard token classes of %q = (input %d, output %d, cache_read %d, cache_creation %d), want (%d, %d, %d, %d)",
+			stats.Project, stats.Tokens.Input, stats.Tokens.Output, stats.Tokens.CacheRead, stats.Tokens.CacheCreation,
+			expectedInput, expectedOutput, expectedCacheRead, expectedCacheCreation)
+	}
+	seen := make(map[string]bool, len(expectedDays))
+	positiveDays := 0
+	for _, point := range stats.Tokens.Trend {
+		want := expectedDays[point.Date]
+		if point.Sum != want.sum() || point.Input != want.Input || point.Output != want.Output ||
+			point.CacheRead != want.CacheRead || point.CacheCreation != want.CacheCreation {
+			t.Fatalf("perf: dashboard token trend of %q on %s = (sum %d, input %d, output %d, cache_read %d, cache_creation %d), want (%d, %d, %d, %d, %d)",
+				stats.Project, point.Date, point.Sum, point.Input, point.Output, point.CacheRead, point.CacheCreation,
+				want.sum(), want.Input, want.Output, want.CacheRead, want.CacheCreation)
+		}
+		if point.Sum > 0 {
+			seen[point.Date] = true
+			positiveDays++
+		}
+	}
+	if positiveDays != len(expectedDays) || len(seen) != len(expectedDays) {
+		t.Fatalf("perf: dashboard token trend of %q has %d positive days matching %d seeded days; want exactly %d positive days",
+			stats.Project, positiveDays, len(expectedDays), len(expectedDays))
 	}
 }
 

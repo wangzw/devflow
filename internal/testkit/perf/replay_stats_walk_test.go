@@ -392,6 +392,9 @@ func replayEventTieSummaryOf(expected []replayExpectedEvent, pageStarts []int) r
 	return summary
 }
 
+// TestReplayEventWalkCompletesTieBoundary checks that walking event pages
+// across a same-display_at tie follows the continuation cursor and collects
+// every event.
 func TestReplayEventWalkCompletesTieBoundary(t *testing.T) {
 	base := time.Date(2026, 3, 5, 10, 0, 0, 0, time.UTC)
 	expected := []replayExpectedEvent{
@@ -437,6 +440,8 @@ func TestReplayEventWalkCompletesTieBoundary(t *testing.T) {
 	}
 }
 
+// TestReplayEventWalkRejectsIncompleteTraversal checks that event page walks
+// reject an early null continuation, dropped events and repeated events.
 func TestReplayEventWalkRejectsIncompleteTraversal(t *testing.T) {
 	base := time.Date(2026, 3, 5, 10, 0, 0, 0, time.UTC)
 	expected := []replayExpectedEvent{
@@ -526,6 +531,9 @@ func TestReplayEventWalkRejectsIncompleteTraversal(t *testing.T) {
 	}
 }
 
+// TestReplayEventWalkRequiresFirstPageContinuationForLargeWindow checks that a
+// first page for more events than one page holds requires a continuation
+// cursor.
 func TestReplayEventWalkRequiresFirstPageContinuationForLargeWindow(t *testing.T) {
 	base := time.Date(2026, 3, 5, 10, 0, 0, 0, time.UTC)
 	expected := make([]replayExpectedEvent, replayPerfMaxEvents+1)
@@ -546,6 +554,8 @@ func TestReplayEventWalkRequiresFirstPageContinuationForLargeWindow(t *testing.T
 	}
 }
 
+// TestReplaySessionWalkRequiresExactSessionSet checks that session page walks
+// follow sessions_next and collect exactly the expected session set.
 func TestReplaySessionWalkRequiresExactSessionSet(t *testing.T) {
 	expected := make([]string, 30)
 	for i := range expected {
@@ -587,6 +597,8 @@ func TestReplaySessionWalkRequiresExactSessionSet(t *testing.T) {
 	}
 }
 
+// TestReplaySessionWalkRejectsIncompleteTraversal checks that session page
+// walks reject missing or extra continuations and unexpected sessions.
 func TestReplaySessionWalkRejectsIncompleteTraversal(t *testing.T) {
 	expected := make([]string, 30)
 	for i := range expected {

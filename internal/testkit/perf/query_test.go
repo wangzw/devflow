@@ -56,7 +56,7 @@ const (
 // with five thousand target commits.
 func TestQueries(t *testing.T) {
 	t.Logf("perf: machine: %d CPUs, %s/%s", runtime.NumCPU(), runtime.GOOS, runtime.GOARCH)
-	book := Build(t, Full)
+	book := sharedFullBook(t)
 	checkFullBook(t, book)
 	largest := book.Projects[0]
 	session := book.Sessions[0]

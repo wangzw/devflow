@@ -45,6 +45,15 @@ func (c *Clock) After(d time.Duration) <-chan time.Time {
 	return ch
 }
 
+// Reset sets the clock to t in UTC without a monotonic clock reading and discards pending After waiters.
+// Safe for concurrent use.
+func (c *Clock) Reset(t time.Time) {
+	c.mu.Lock()
+	c.now = t.UTC().Round(0)
+	c.waiters = nil
+	c.mu.Unlock()
+}
+
 // Advance moves time forward by d and delivers the advanced time to each due After channel in deadline order, returning after all deliveries.
 // Delivery does not wait for a receiver. It panics if d is negative.
 func (c *Clock) Advance(d time.Duration) {

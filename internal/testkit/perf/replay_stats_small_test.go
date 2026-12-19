@@ -4,6 +4,7 @@ package perf
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,9 +18,11 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/host"
 	statsapi "github.com/wangzw/devflow/internal/stats"
 	"github.com/wangzw/devflow/internal/testkit"
+	"github.com/wangzw/devflow/internal/testkit/fakegithub"
 )
 
 const (
@@ -209,6 +212,54 @@ func TestReplayStatsSeedLocalMidnight(t *testing.T) {
 	wantEvents := smallReplayStatsSeedConfig.BugUnits * replayStatsBugEventCount
 	if len(replay.Events) != wantEvents {
 		t.Fatalf("midnight replay events = %d, want %d", len(replay.Events), wantEvents)
+	}
+}
+
+// TestReplayStatsSeedRefreshesBugIssuesAfterEarlierRefresh checks that seeding
+// replay stats refreshes seeded Bug issue types after an earlier refresh
+// advanced external facts.
+func TestReplayStatsSeedRefreshesBugIssuesAfterEarlierRefresh(t *testing.T) {
+	book := newReplayStatsSmallBook(t)
+	previousAt := book.H.Clock().Now()
+	book.H.GitHub().SetIssue(replayStatsSmallProject, fakegithub.Issue{
+		Number:    99,
+		Title:     "previous issue",
+		State:     "open",
+		CreatedAt: previousAt,
+		UpdatedAt: previousAt,
+	})
+	ext := testkit.Resolve[external.Service](book.H)
+	project, err := ext.Find(book.H.DB(), replayStatsSmallProject)
+	if err != nil {
+		t.Fatalf("finding small project: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	if err = ext.Refresh(ctx, project.ID); err != nil {
+		cancel()
+		t.Fatalf("refreshing previous issue: %v", err)
+	}
+	cancel()
+	book.H.Settle()
+	book.H.Clock().Advance(31 * time.Minute)
+
+	res := seedReplayStats(t, book, smallReplayStatsSeedConfig)
+	facts, err := ext.Facts(book.H.DB(), project.ID)
+	if err != nil {
+		t.Fatalf("reading external facts after seed: %v", err)
+	}
+	issues := make(map[int]external.Issue, len(facts.Issues))
+	for _, issue := range facts.Issues {
+		issues[issue.Number] = issue
+	}
+	for _, bug := range res.BugUnits {
+		issue, ok := issues[bug.Issue]
+		if !ok {
+			t.Errorf("seeded bug issue %d is missing from external facts after incremental refresh", bug.Issue)
+			continue
+		}
+		if issue.Type != "Bug" {
+			t.Errorf("seeded bug issue %d type = %q, want Bug", bug.Issue, issue.Type)
+		}
 	}
 }
 

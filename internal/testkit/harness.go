@@ -120,7 +120,7 @@ func (b *lockedBuffer) String() string {
 // NewHarness creates a Harness with the sandbox environment, fake GitHub and
 // data directory prepared but the service not yet started; call Start to start
 // it. Options are applied before the first Start.
-func NewHarness(t *testing.T, opts ...Option) *Harness {
+func NewHarness(t testing.TB, opts ...Option) *Harness {
 	t.Helper()
 	return newHarness(t, opts...)
 }
@@ -550,6 +550,14 @@ func (h *Harness) URL() string {
 // DataDir returns the service data directory, from which database and log
 // paths are derived.
 func (h *Harness) DataDir() string { return h.dataDir }
+
+// Config returns the configuration used by the most recent Start, or the zero
+// Config before the first Start.
+func (h *Harness) Config() host.Config {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.config
+}
 
 // Clock returns the manual clock starting at 2026-01-05 01:00:00 UTC. Call
 // Settle before calling Advance directly: modules measure external and git
