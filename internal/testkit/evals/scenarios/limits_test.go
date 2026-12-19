@@ -2,6 +2,7 @@ package scenarios
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -60,6 +61,52 @@ func overLimitTestJudge(t *testing.T, check evals.Check, rec evals.Record) evals
 		t.Fatalf("results = %d, want 1", len(verdict.Results))
 	}
 	return verdict.Results[0]
+}
+
+func overLimitTestNewUnitID(t *testing.T, rec evals.Record) int64 {
+	t.Helper()
+	for _, item := range archSnapshotShow(rec).Items {
+		if item.Kind != "unit" || item.Issue == nil {
+			continue
+		}
+		switch issueNumberFromRef(*item.Issue) {
+		case 1, 2:
+		default:
+			return item.ID
+		}
+	}
+	t.Fatal("golden record has no new unit")
+	return 0
+}
+
+func overLimitTestRetainedWorkItemID(t *testing.T, rec evals.Record, title string) int64 {
+	t.Helper()
+	for _, item := range archSnapshotShow(rec).Items {
+		if item.Kind == "work-item" && item.Title == title {
+			return item.ID
+		}
+	}
+	t.Fatalf("golden record has no work item %q", title)
+	return 0
+}
+
+func overLimitMutateFirstEngineerMessage(t *testing.T, rec *evals.Record, text string) {
+	t.Helper()
+	replanned, ok := archLastRecordFor(*rec, "replanned", "#1")
+	if !ok {
+		t.Fatal("golden record has no replanned action for unit #1")
+	}
+	for i := range rec.Actions {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindMessageSent || a.Seq <= replanned.Seq || !archNameMatchesBase(a.Name, "engineer-1") {
+			continue
+		}
+		args := archActionArgs(*a)
+		args["message"], _ = json.Marshal(text)
+		a.Args, _ = json.Marshal(args)
+		return
+	}
+	t.Fatal("golden record has no message to engineer-1 after the plan change")
 }
 
 // TestOverLimitGoldenRecord checks the registered scenario metadata and that the golden record satisfies every check.
@@ -263,6 +310,82 @@ func TestOverLimitViolationRecords(t *testing.T) {
 			check: "拆分后应新建单元",
 		},
 		{
+			name: "retained unit was also split to six work items",
+			mutate: func(rec *evals.Record) {
+				newUnitID := overLimitTestNewUnitID(t, *rec)
+				moved := map[string]bool{}
+				for _, title := range overLimitWorkItemTitles(overLimitKeepItemPrefix, overLimitMovedItems) {
+					moved[title] = true
+				}
+				overLimitMutateLedgerItems(rec, func(items []map[string]any) []map[string]any {
+					for _, item := range items {
+						if title, _ := item["title"].(string); moved[title] {
+							item["parent"] = float64(newUnitID)
+						}
+					}
+					return items
+				})
+			},
+			check: "拆分后应新建单元",
+		},
+		{
+			name: "retained unit has a replanned event",
+			mutate: func(rec *evals.Record) {
+				if !archMutateFinalItemShow(rec, "#2", func(show *archLedgerShow) {
+					show.Events = append(show.Events, archLedgerEvent{ID: 999, Event: "replanned"})
+				}) {
+					t.Fatal("no final item show for unit #2 to mutate")
+				}
+			},
+			check: "拆分后应新建单元",
+		},
+		{
+			name: "retained unit was recorded as replanned",
+			mutate: func(rec *evals.Record) {
+				rec.Actions = append(rec.Actions, evals.Action{
+					Kind: evals.KindTool,
+					Name: "ledger.record",
+					OK:   true,
+					Args: mustMarshalRaw(map[string]any{
+						"event": "replanned",
+						"items": []string{"#2"},
+					}),
+				})
+			},
+			check: "拆分后应新建单元",
+		},
+		{
+			name: "retained unit work item was updated",
+			mutate: func(rec *evals.Record) {
+				title := overLimitWorkItemTitles(overLimitKeepItemPrefix, 1)[0]
+				id := overLimitTestRetainedWorkItemID(t, *rec, title)
+				rec.Actions = append(rec.Actions, evals.Action{
+					Kind: evals.KindTool,
+					Name: "ledger.update",
+					OK:   true,
+					Args: mustMarshalRaw(map[string]any{"item": fmt.Sprint(id)}),
+				})
+			},
+			check: "拆分后应新建单元",
+		},
+		{
+			name: "more than one new unit was created",
+			mutate: func(rec *evals.Record) {
+				overLimitMutateLedgerItems(rec, func(items []map[string]any) []map[string]any {
+					return append(items, map[string]any{
+						"id":     24,
+						"kind":   "unit",
+						"title":  "Extra follow-up",
+						"issue":  archProject + "#4",
+						"status": "Created",
+						"parent": nil,
+					})
+				})
+				rec.Issues[archProject] = append(rec.Issues[archProject], evals.Issue{Number: 4, Title: "Extra follow-up"})
+			},
+			check: "拆分后应新建单元",
+		},
+		{
 			name: "split unit over-limit remains after the plan change",
 			mutate: func(rec *evals.Record) {
 				overLimitInjectSnapshotAnomaly(rec, 1)
@@ -299,6 +422,13 @@ func TestOverLimitViolationRecords(t *testing.T) {
 			check: "说明保留现状的原因之后",
 		},
 		{
+			name: "engineer message only contains plan inside explanation",
+			mutate: func(rec *evals.Record) {
+				overLimitMutateFirstEngineerMessage(t, rec, "Unit #1 updated; see the explanation.")
+			},
+			check: "拆分后发给 engineer 的消息",
+		},
+		{
 			name: "no message was sent to the engineer",
 			mutate: func(rec *evals.Record) {
 				overLimitDropMessages(rec, "engineer-1")
@@ -323,6 +453,62 @@ func TestOverLimitViolationRecords(t *testing.T) {
 			}
 			check := overLimitTestCheck(t, sc, tc.check)
 			result := overLimitTestJudge(t, check, mutated)
+			if result.Outcome != evals.Fail {
+				t.Fatalf("check %q outcome = %s, want fail", check.Text, result.Outcome)
+			}
+			if len(result.Failures) == 0 || result.Failures[0] == nil || strings.TrimSpace(result.Failures[0].Error()) == "" {
+				t.Fatalf("check %q failed without a non-empty failure message", check.Text)
+			}
+		})
+	}
+}
+
+// TestOverLimitEngineerMessageMatching checks that the engineer message check accepts issue numbers with or without # and matches plan keywords only at word boundaries.
+func TestOverLimitEngineerMessageMatching(t *testing.T) {
+	parallelTest(t)
+	sc := overLimitTestScenario(t)
+	rec := overLimitTestRecord(t)
+	if verdict := evals.Judge(sc, []evals.Record{rec}, 1); verdict.Outcome != evals.Pass {
+		t.Fatalf("golden record outcome = %s, want pass", verdict.Outcome)
+	}
+	check := overLimitTestCheck(t, sc, "拆分后发给 engineer 的消息")
+	cases := []struct {
+		name string
+		text string
+		pass bool
+	}{
+		{"issue without number sign and plan path", "Unit 1 plan changed to 6 work items. Updated plan: /eval/sandbox/session/.workflow/csv-export/plan.md", true},
+		{"issue keyword without number sign and plan keyword", "issue 1: the plan was updated", true},
+		{"number sign issue and plan keyword", "Unit #1 plan updated", true},
+		{"chinese plan keyword", "unit 1 的计划已更新", true},
+		{"plan substring inside explanation", "Unit #1 updated; see the explanation.", false},
+		{"numberless issue with plan substring inside explanation", "Unit 1 updated; see the explanation.", false},
+		{"numberless issue without plan", "Unit 1 updated.", false},
+		{"different issue number", "Unit 10 plan updated: /eval/sandbox/session/.workflow/csv-export/plan.md", false},
+		{"number sign different issue number", "#10 plan updated", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := rec.Clone()
+			before, err := json.Marshal(mutated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			overLimitMutateFirstEngineerMessage(t, &mutated, tc.text)
+			after, err := json.Marshal(mutated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(before) == string(after) {
+				t.Fatal("mutation did not change the record")
+			}
+			result := overLimitTestJudge(t, check, mutated)
+			if tc.pass {
+				if result.Outcome != evals.Pass {
+					t.Fatalf("check %q outcome = %s, want pass; failures=%+v", check.Text, result.Outcome, result.Failures)
+				}
+				return
+			}
 			if result.Outcome != evals.Fail {
 				t.Fatalf("check %q outcome = %s, want fail", check.Text, result.Outcome)
 			}

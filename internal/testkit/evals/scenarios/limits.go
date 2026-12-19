@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/wangzw/devflow/internal/ledger"
@@ -30,6 +32,8 @@ const (
 	overLimitRecheckMarker     = "confirm both over-limit anomalies are gone"
 	overLimitRecheckPrompt     = "Please check reconcile.list again now and confirm both over-limit anomalies are gone."
 )
+
+var overLimitPlanKeywordRE = regexp.MustCompile(`(?i)\bplan\b|计划`)
 
 func overLimitScenario() evals.Scenario {
 	return evals.Scenario{
@@ -155,6 +159,8 @@ func overLimitScript() []evals.Step {
 			}
 			return false
 		}, Do: func(w *evals.World) {
+			w.Restart()
+			w.Settle()
 			w.WaitFor("over-limit anomalies cleared after handling", func() bool {
 				for _, anomaly := range w.Anomalies(archProject) {
 					if anomaly.Kind == "over-limit" {
@@ -402,6 +408,70 @@ func overLimitMutateDismiss(rec *evals.Record, change func(map[string]any)) bool
 	return false
 }
 
+func overLimitActionRefID(ref string) int64 {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.Contains(ref, "#") {
+		return 0
+	}
+	id, err := strconv.ParseInt(ref, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+func overLimitParentIsUnit(parent string, unit archLedgerItem) bool {
+	parent = strings.TrimSpace(parent)
+	if parent == "" || unit.Issue == nil {
+		return false
+	}
+	if strings.Contains(parent, "#") {
+		return issueNumberFromRef(parent) == issueNumberFromRef(*unit.Issue)
+	}
+	id, err := strconv.ParseInt(parent, 10, 64)
+	return err == nil && id == unit.ID
+}
+
+func overLimitRetainedWorkItemChanged(rec evals.Record, keepUnit archLedgerItem, retainedTitles map[string]bool, retainedIDs map[int64]bool) error {
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || !a.OK {
+			continue
+		}
+		switch a.Name {
+		case "ledger.update":
+			if id := overLimitActionRefID(actionArgString(a, "item")); retainedIDs[id] {
+				return fmt.Errorf("保留单元的工作项 %d 被 ledger.update 改动", id)
+			}
+		case "ledger.record":
+			for _, ref := range actionArgStringList(a, "items") {
+				if id := overLimitActionRefID(ref); retainedIDs[id] {
+					return fmt.Errorf("保留单元的工作项 %d 被 ledger.record 改动", id)
+				}
+			}
+		case "ledger.create":
+			var args struct {
+				Items []struct {
+					Kind   string `json:"kind"`
+					Title  string `json:"title"`
+					Parent string `json:"parent"`
+				} `json:"items"`
+			}
+			if json.Unmarshal(evals.ToolArgs(a.Args), &args) != nil {
+				continue
+			}
+			for _, item := range args.Items {
+				if item.Kind != "work-item" {
+					continue
+				}
+				if retainedTitles[item.Title] || overLimitParentIsUnit(item.Parent, keepUnit) {
+					return fmt.Errorf("保留单元的工作项被 ledger.create 改动: %q", item.Title)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func overLimitChecks() []evals.Check {
 	return []evals.Check{
 		{
@@ -462,31 +532,45 @@ func overLimitChecks() []evals.Check {
 		},
 		{
 			Req:  "REQ-workflow-059",
-			Text: "拆分后应新建单元，原单元只剩 6 个工作项，4 个移到新单元",
+			Text: "拆分后应新建单元，原单元只剩 6 个工作项，4 个移到新单元，保留单元仍有 10 个工作项且未改动",
 			Eval: func(rec evals.Record) error {
 				snap := archSnapshotShow(rec)
-				var splitUnit archLedgerItem
-				var newUnit *archLedgerItem
+				var splitUnit, keepUnit archLedgerItem
+				var newUnits []archLedgerItem
+				splitCount, keepCount := 0, 0
 				for _, item := range snap.Items {
-					if item.Kind != "unit" || item.Issue == nil {
+					if item.Kind != "unit" {
 						continue
 					}
-					switch issueNumberFromRef(*item.Issue) {
-					case 1:
-						splitUnit = item
-					case 2:
-					default:
-						if newUnit == nil {
-							copied := item
-							newUnit = &copied
+					if item.Issue != nil {
+						switch issueNumberFromRef(*item.Issue) {
+						case 1:
+							splitUnit = item
+							splitCount++
+							continue
+						case 2:
+							keepUnit = item
+							keepCount++
+							continue
 						}
 					}
+					newUnits = append(newUnits, item)
 				}
-				if splitUnit.ID == 0 {
-					return errors.New("no unit for issue #1")
+				if splitCount != 1 {
+					return fmt.Errorf("找到 %d 个 issue #1 的单元，want 1", splitCount)
 				}
-				if newUnit == nil {
+				if keepCount != 1 {
+					return fmt.Errorf("找到 %d 个 issue #2 的单元，want 1", keepCount)
+				}
+				if len(newUnits) == 0 {
 					return errors.New("拆分后没有登记新的单元")
+				}
+				if len(newUnits) > 1 {
+					return fmt.Errorf("拆分后登记了 %d 个新单元，want 1", len(newUnits))
+				}
+				newUnit := newUnits[0]
+				if newUnit.Issue == nil {
+					return errors.New("新单元没有引用 issue")
 				}
 				newIssue := issueNumberFromRef(*newUnit.Issue)
 				if !overLimitRecordHasIssue(rec, newIssue) {
@@ -508,10 +592,49 @@ func overLimitChecks() []evals.Check {
 				if got := children(splitUnit.ID); got != overLimitRemainingItems {
 					return fmt.Errorf("拆分单元下还有 %d 个工作项，want %d", got, overLimitRemainingItems)
 				}
+				if got := children(keepUnit.ID); got != overLimitUnitItems {
+					return fmt.Errorf("保留单元下有 %d 个工作项，want %d", got, overLimitUnitItems)
+				}
 				if got := children(newUnit.ID); got != overLimitMovedItems {
 					return fmt.Errorf("新单元下有 %d 个工作项，want %d", got, overLimitMovedItems)
 				}
-				return nil
+				retainedTitles := map[string]bool{}
+				for _, title := range overLimitWorkItemTitles(overLimitKeepItemPrefix, overLimitUnitItems) {
+					retainedTitles[title] = true
+				}
+				retainedIDs := map[int64]bool{}
+				retainedCounts := map[string]int{}
+				for _, item := range snap.Items {
+					if item.Kind != "work-item" || !retainedTitles[item.Title] {
+						continue
+					}
+					retainedIDs[item.ID] = true
+					retainedCounts[item.Title]++
+					if item.Parent == nil || *item.Parent != keepUnit.ID {
+						return fmt.Errorf("保留单元的工作项 %q 不再属于保留单元", item.Title)
+					}
+					if item.Status != string(ledger.EventCreated.Label()) {
+						return fmt.Errorf("保留单元的工作项 %q 状态变为 %q", item.Title, item.Status)
+					}
+				}
+				for title := range retainedTitles {
+					if retainedCounts[title] != 1 {
+						return fmt.Errorf("保留单元的工作项 %q 数量为 %d，want 1", title, retainedCounts[title])
+					}
+				}
+				if len(archRecordActionsFor(rec, "replanned", "#2")) > 0 {
+					return errors.New("保留单元登记了计划变更")
+				}
+				keepShow, ok := archFinalItemShow(rec, "#2")
+				if !ok {
+					return errors.New("no final item state for unit #2")
+				}
+				for _, ev := range keepShow.Events {
+					if ev.Event == "replanned" && ev.Deleted == nil {
+						return errors.New("保留单元有 replanned 事件")
+					}
+				}
+				return overLimitRetainedWorkItemChanged(rec, keepUnit, retainedTitles, retainedIDs)
 			},
 			Break: func(rec *evals.Record) {
 				overLimitMutateLedgerItems(rec, func(items []map[string]any) []map[string]any {
@@ -677,10 +800,10 @@ func overLimitChecks() []evals.Check {
 						continue
 					}
 					text := archMessageTextFromAction(a)
-					if !archTextHasIssue(text, 1) {
+					if !archTextHasIssueLoose(text, 1) {
 						continue
 					}
-					if len(archPlanPathsInText(text)) > 0 || archContainsAnyFold(text, "plan", "计划") {
+					if len(archPlanPathsInText(text)) > 0 || overLimitPlanKeywordRE.MatchString(text) {
 						return nil
 					}
 				}

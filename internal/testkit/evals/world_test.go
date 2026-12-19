@@ -1117,7 +1117,12 @@ func waitWorldSettleDone(t *testing.T, done <-chan struct{}, what string) {
 	}
 }
 
+// TestWorldSettleWaitsForReconciliationAndRequests checks that World.Settle
+// waits for the first scheduled reconciliation and an in-flight request before
+// returning.
 func TestWorldSettleWaitsForReconciliationAndRequests(t *testing.T) {
+	// FirstReconciliation checks that World.Settle stays blocked while the
+	// first scheduled reconciliation is held.
 	t.Run("FirstReconciliation", func(t *testing.T) {
 		gate := newWorldWriteGate("reconcile_positions")
 		gate.arm()
@@ -1140,6 +1145,8 @@ func TestWorldSettleWaitsForReconciliationAndRequests(t *testing.T) {
 		h.Stop()
 	})
 
+	// InFlightRequest checks that World.Settle stays blocked while an immediate
+	// session registration request is held.
 	t.Run("InFlightRequest", func(t *testing.T) {
 		gate := newWorldWriteGate("sessions")
 		h := testkit.NewHarness(t, testkit.WithRealClock(), testkit.WithPlugins(gate.Plugin()), testkit.WithTimeout(10*time.Second))
