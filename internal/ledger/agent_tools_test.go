@@ -492,6 +492,8 @@ func TestLinkAgentValidationAndErrors(t *testing.T) {
 		{"agent non ascii", "engineer-1", map[string]any{"item": fmt.Sprint(unit), "kind": LinkAgent, "ref": "aé"}, apperr.InvalidArgument, []string{"ref"}},
 		{"workflow too long", "engineer-1", map[string]any{"item": fmt.Sprint(unit), "kind": LinkWorkflow, "ref": "wf_" + strings.Repeat("x", 62)}, apperr.InvalidArgument, []string{"ref"}},
 		{"agent too long", "engineer-1", map[string]any{"item": fmt.Sprint(unit), "kind": LinkAgent, "ref": "a" + strings.Repeat("x", 64)}, apperr.InvalidArgument, []string{"ref"}},
+		{"task and unknown kind", "engineer-1", map[string]any{"item": fmt.Sprint(task), "kind": "deploy", "ref": "wf_abc"}, apperr.InvalidArgument, []string{"kind", "deploy"}},
+		{"task and invalid ref", "engineer-1", map[string]any{"item": fmt.Sprint(task), "kind": LinkWorkflow, "ref": "a_bad"}, apperr.InvalidArgument, []string{"ref", "wf_"}},
 		{"task rejected", "engineer-1", map[string]any{"item": fmt.Sprint(task), "kind": LinkWorkflow, "ref": "wf_task9"}, apperr.InvalidArgument, []string{"task", "unit or work item"}},
 		{"missing item id", "engineer-1", map[string]any{"item": "99999", "kind": LinkWorkflow, "ref": "wf_missing"}, apperr.NotFound, []string{"99999"}},
 		{"missing issue", "engineer-1", map[string]any{"item": "#99999", "kind": LinkWorkflow, "ref": "wf_issue"}, apperr.NotRecorded, []string{"#99999"}},
@@ -499,6 +501,7 @@ func TestLinkAgentValidationAndErrors(t *testing.T) {
 		{"unknown project", "engineer-1", map[string]any{"item": "unknown/project#1", "kind": LinkWorkflow, "ref": "wf_unknown"}, apperr.UnknownProject, []string{"unknown/project"}},
 		{"no default project", "no-project", map[string]any{"item": "#15", "kind": LinkWorkflow, "ref": "wf_noproj"}, apperr.InvalidArgument, []string{"default project"}},
 		{"missing session", "", map[string]any{"item": fmt.Sprint(unit), "kind": LinkWorkflow, "ref": "wf_nosession"}, apperr.NoSessionKey, nil},
+		{"missing session and fields", "", map[string]any{}, apperr.NoSessionKey, nil},
 		{"unregistered session", "nobody", map[string]any{"item": fmt.Sprint(unit), "kind": LinkWorkflow, "ref": "wf_nobody"}, apperr.NotRegistered, nil},
 	}
 	for _, tc := range cases {
@@ -514,7 +517,6 @@ func TestLinkAgentValidationAndErrors(t *testing.T) {
 		})
 	}
 
-	// An undescribed project field is refused by request binding.
 	res := e.f.call(t, "engineer-1", "ledger.link_agent", map[string]any{
 		"item": fmt.Sprint(unit), "kind": LinkWorkflow, "ref": "wf_project",
 		"project": "example/app",
@@ -526,7 +528,6 @@ func TestLinkAgentValidationAndErrors(t *testing.T) {
 		t.Errorf("project field call left %d agent rows, want 0", got)
 	}
 
-	// Exactly 64 characters and the full allowed character set are accepted.
 	maxWorkflow := "wf_" + strings.Repeat("a", 61)
 	maxAgent := "a" + strings.Repeat("b", 63)
 	if len(maxWorkflow) != 64 || len(maxAgent) != 64 {
@@ -550,14 +551,23 @@ func TestLinkAgentValidationAndErrors(t *testing.T) {
 		}
 	}
 
-	// A session with no default project can still use an explicit item reference form.
-	noProject := e.f.sessions.add("no-project-explicit", e.app)
-	_ = noProject
-	explicit, _ := atLinkOK(t, e, "no-project-explicit", map[string]any{
+	explicit, _ := atLinkOK(t, e, "no-project", map[string]any{
 		"item": "example/app#15", "kind": LinkWorkflow, "ref": "wf_explicit",
 	})
 	if explicit.Link.Item.ID != int64(unit) {
 		t.Errorf("explicit project reference item = %+v, want unit %d", explicit.Link.Item, unit)
+	}
+	otherDefault, _ := atLinkOK(t, e, "web-architect", map[string]any{
+		"item": "example/app#15", "kind": LinkWorkflow, "ref": "wf_other_default",
+	})
+	if otherDefault.Link.Item.ID != int64(unit) {
+		t.Errorf("explicit project reference with another default project item = %+v, want unit %d", otherDefault.Link.Item, unit)
+	}
+	defaultRef, _ := atLinkOK(t, e, "engineer-1", map[string]any{
+		"item": "#15", "kind": LinkWorkflow, "ref": "wf_session_default",
+	})
+	if defaultRef.Link.Item.ID != int64(unit) {
+		t.Errorf("session default project reference item = %+v, want unit %d", defaultRef.Link.Item, unit)
 	}
 }
 
@@ -565,6 +575,9 @@ func TestLinkAgentValidationAndErrors(t *testing.T) {
 func TestLinkAgentConflictNamesOriginalItem(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
+	task := e.create("engineer-1", "", map[string]any{
+		"kind": "task", "title": "Task 9", "issue": 9,
+	})[0]
 	unit := e.create("engineer-1", "", map[string]any{
 		"kind": "unit", "title": "Unit 15", "issue": 15,
 	})[0]
@@ -574,6 +587,7 @@ func TestLinkAgentConflictNamesOriginalItem(t *testing.T) {
 	work42 := e.create("engineer-1", "", map[string]any{
 		"kind": "work-item", "title": "Work item 42", "parent": fmt.Sprint(unit),
 	})[0]
+	libUnit := queryAddItem(t, e.f, itemRow{ProjectID: e.lib, Kind: KindUnit, Title: "Lib unit"})
 	first, _ := atLinkOK(t, e, "engineer-1", map[string]any{
 		"item": fmt.Sprint(work41), "kind": LinkAgent, "ref": "a7f20e",
 	})
@@ -586,17 +600,37 @@ func TestLinkAgentConflictNamesOriginalItem(t *testing.T) {
 			t.Errorf("conflict detail %q does not contain %q", detail, want)
 		}
 	}
+	taskDetail := wtFail(t, e, "engineer-1", "ledger.link_agent", map[string]any{
+		"item": fmt.Sprint(task), "kind": LinkAgent, "ref": "a7f20e",
+	}, apperr.InvalidArgument, "task")
+	if strings.Contains(taskDetail, "a7f20e") || strings.Contains(taskDetail, "Work item 41") {
+		t.Errorf("task item error %q reports the active link conflict before rejecting the task", taskDetail)
+	}
+	crossDetail := wtFail(t, e, "web-architect", "ledger.link_agent", map[string]any{
+		"item": fmt.Sprint(libUnit), "kind": LinkAgent, "ref": "a7f20e",
+	}, apperr.InvalidArgument, fmt.Sprint(work41), "Work item")
+	for _, want := range []string{"a7f20e", "Work item 41"} {
+		if !strings.Contains(crossDetail, want) {
+			t.Errorf("cross-project conflict detail %q does not contain %q", crossDetail, want)
+		}
+	}
 	if got := len(atChanges(t, e)); got != baseline {
-		t.Errorf("conflict added changes: %d, want %d", got, baseline)
+		t.Errorf("conflicts added changes: %d, want %d", got, baseline)
 	}
 	rows := agentLinksQuery(t, e.f, LinkFilter{Ref: "a7f20e"})
 	if len(rows) != 1 || int64(rows[0].ID) != first.Link.ID || rows[0].Item != work41 ||
-		!rows[0].RemovedAt.IsZero() {
-		t.Errorf("conflict changed agent rows: %+v", rows)
+		rows[0].Project != e.app || !rows[0].RemovedAt.IsZero() {
+		t.Errorf("conflicts changed agent rows: %+v", rows)
+	}
+	active := agentLinksQuery(t, e.f, LinkFilter{Kind: LinkAgent, Ref: "a7f20e", Active: true})
+	if len(active) != 1 || int64(active[0].ID) != first.Link.ID || active[0].Item != work41 ||
+		active[0].Project != e.app {
+		t.Errorf("active links for a7f20e after cross-project conflict = %+v, want only %d on %d in project %d",
+			active, first.Link.ID, work41, e.app)
 	}
 }
 
-// TestUnlinkAgentLifecycleAndReuse checks unlink acceptance, duplicates, reuse, current names, changes and LastRecorded.
+// TestUnlinkAgentLifecycleAndReuse checks unlink acceptance, duplicate repeats with an empty reason, reuse, current names, changes and LastRecorded.
 func TestUnlinkAgentLifecycleAndReuse(t *testing.T) {
 	t.Parallel()
 	e := newShowEnv(t)
@@ -630,14 +664,19 @@ func TestUnlinkAgentLifecycleAndReuse(t *testing.T) {
 	wtRenameSession(t, e, "engineer-1", "engineer-renamed")
 	wtRenameSession(t, e, "architect", "architect-renamed")
 
-	// Missing and malformed link IDs, unknown IDs and blank reasons fail without changes.
 	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"reason": "wrong"}, apperr.InvalidArgument, "link")
+	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"reason": "   "}, apperr.InvalidArgument, "link")
 	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": 0, "reason": "wrong"}, apperr.InvalidArgument, "link")
+	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": 0, "reason": "   "}, apperr.InvalidArgument, "link")
 	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": -3, "reason": "wrong"}, apperr.InvalidArgument, "link")
+	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": -3, "reason": "   "}, apperr.InvalidArgument, "link")
 	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": 99999, "reason": "wrong"}, apperr.NotFound, "99999")
+	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": 99999, "reason": "   "}, apperr.NotFound, "99999")
 	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": first.Link.ID, "reason": "   "}, apperr.InvalidArgument, "reason")
 	wtFail(t, e, "architect-renamed", "ledger.unlink_agent", map[string]any{"link": first.Link.ID}, apperr.InvalidArgument, "reason")
 	wtFail(t, e, "", "ledger.unlink_agent", map[string]any{"link": first.Link.ID, "reason": "wrong"}, apperr.NoSessionKey)
+	wtFail(t, e, "", "ledger.unlink_agent", map[string]any{}, apperr.NoSessionKey)
+	wtFail(t, e, "", "ledger.unlink_agent", map[string]any{"link": 0, "reason": "   "}, apperr.NoSessionKey)
 	if got := len(atChanges(t, e)); got != baseline+1 {
 		t.Errorf("failed unlink added changes: %d, want %d", got, baseline+1)
 	}
@@ -683,7 +722,6 @@ func TestUnlinkAgentLifecycleAndReuse(t *testing.T) {
 		t.Errorf("agent-unlinked data = %s", unlinked.Data)
 	}
 
-	// The row is kept with only the removal fields changed.
 	rows := atAgentRows(t, e)
 	if len(rows) != 1 {
 		t.Fatalf("agent rows after unlink = %+v, want one", rows)
@@ -697,7 +735,6 @@ func TestUnlinkAgentLifecycleAndReuse(t *testing.T) {
 		t.Errorf("stored row after unlink = %+v", stored)
 	}
 
-	// Repeating the unlink returns the original result without checking the reason or rewriting.
 	e.f.clock.Advance(time.Minute)
 	lastSequences := len(atChanges(t, e))
 	again, againRaw := atUnlinkOK(t, e, "engineer-renamed", map[string]any{
@@ -719,7 +756,6 @@ func TestUnlinkAgentLifecycleAndReuse(t *testing.T) {
 		t.Errorf("duplicate unlink changed LastRecorded(engineer) to %v, want %v", got, linkAt)
 	}
 
-	// After removal the same kind and ref can be linked to the right item.
 	e.f.clock.Advance(time.Minute)
 	relinkAt := e.f.clock.Now()
 	relinked, _ := atLinkOK(t, e, "engineer-renamed", map[string]any{
@@ -740,13 +776,12 @@ func TestUnlinkAgentLifecycleAndReuse(t *testing.T) {
 		t.Errorf("all links for a7f20e = %+v, want removed %d then active %d", all, first.Link.ID, relinked.Link.ID)
 	}
 
-	// Removing a session that was never the recorder works and records the current name.
 	e.f.clock.Advance(time.Minute)
-	removedAgain, _ := atUnlinkOK(t, e, "engineer-renamed", map[string]any{
+	removedAgain, _ := atUnlinkOK(t, e, "engineer-2", map[string]any{
 		"link": relinked.Link.ID, "reason": "moved",
 	})
 	if removedAgain.Link.ID != relinked.Link.ID || removedAgain.Link.RemovedBy == nil ||
-		*removedAgain.Link.RemovedBy != "engineer-renamed" || removedAgain.Link.RemoveReason == nil ||
+		*removedAgain.Link.RemovedBy != "engineer-2" || removedAgain.Link.RemoveReason == nil ||
 		*removedAgain.Link.RemoveReason != "moved" {
 		t.Errorf("unlink by another session = %+v", removedAgain)
 	}
