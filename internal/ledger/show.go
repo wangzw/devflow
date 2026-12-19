@@ -48,6 +48,8 @@ type ledgerShowOutput struct {
 	Agents       []ledgerAgent      `json:"agents,omitzero" description:"Agent links registered on the item, including removed ones, ordered by ID"`
 
 	IntroducedBy *ledgerIntroducedBy `json:"introduced_by" nullable:"true" description:"Introduced by of a unit; null when the unit has no introduced_by recorded, and absent for tasks and work items"`
+
+	OriginTraces []ledgerOriginTrace `json:"origin_traces,omitzero" description:"Code traces for each landing of a unit, ordered by landing; empty array when none, absent for tasks and work items"`
 }
 
 // MarshalJSON omits introduced_by for items that do not carry it while still
@@ -531,6 +533,11 @@ func (s *service) showItem(ctx context.Context, tx *gorm.DB, in ledgerShowInput)
 			return ledgerShowOutput{}, introErr
 		}
 		out.IntroducedBy = introducedBy
+		originTraces, traceErr := s.showOriginTraces(tx, item)
+		if traceErr != nil {
+			return ledgerShowOutput{}, traceErr
+		}
+		out.OriginTraces = originTraces
 	}
 
 	waitRows, err := s.Waits(tx, WaitFilter{Item: item.ID})

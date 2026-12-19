@@ -89,8 +89,9 @@ func TestShowItemAgents(t *testing.T) {
 	unitRaw := e.rawOK("engineer-2", map[string]string{"item": fmt.Sprint(unit)})
 	showAssertKeys(t, "unit item response", unitRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by", "origin_traces")
 	unitMap := showObject(t, unitRaw)
+	showAssertEmptyArray(t, "unit origin_traces", unitMap["origin_traces"])
 	unitAgents := showArray(t, unitMap["agents"])
 	if len(unitAgents) != 2 {
 		t.Fatalf("unit agents = %d, want 2: %s", len(unitAgents), unitMap["agents"])
@@ -244,7 +245,7 @@ func TestShowItemAgentsEndedAndOpenAPI(t *testing.T) {
 	atAssertProperties(t, "ledgerShowOutput", output.Properties,
 		"project", "items", "pendings", "decisions", "waits", "other_projects",
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "metrics", "agents", "introduced_by")
+		"dependents", "events", "metrics", "agents", "introduced_by", "origin_traces")
 	agentsRaw, ok := output.Properties["agents"]
 	if !ok {
 		t.Fatal("ledgerShowOutput lacks agents")

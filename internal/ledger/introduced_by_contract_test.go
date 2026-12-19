@@ -291,8 +291,9 @@ func TestIntroducedByContractShowKeySets(t *testing.T) {
 	unitRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(unit))})
 	showAssertKeys(t, "unit response", unitRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by", "origin_traces")
 	unitMap := showObject(t, unitRaw)
+	showAssertEmptyArray(t, "unit origin_traces", unitMap["origin_traces"])
 	introMap := showObject(t, unitMap["introduced_by"])
 	showAssertKeys(t, "introduced_by", unitMap["introduced_by"], "items", "unknown", "at", "by", "history")
 	history := showArray(t, introMap["history"])
@@ -312,8 +313,9 @@ func TestIntroducedByContractShowKeySets(t *testing.T) {
 	plainRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(unregistered))})
 	showAssertKeys(t, "plain unit response", plainRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by", "origin_traces")
 	showAssertNull(t, "plain unit introduced_by", showObject(t, plainRaw)["introduced_by"])
+	showAssertEmptyArray(t, "plain unit origin_traces", showObject(t, plainRaw)["origin_traces"])
 
 	taskRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(task))})
 	showAssertKeys(t, "task response", taskRaw,

@@ -538,6 +538,57 @@
         },
         "type": "object"
       },
+      "ledgerOriginTrace": {
+        "properties": {
+          "current": {
+            "description": "Whether this is the unit's latest landing in order, derived when read",
+            "type": "boolean"
+          },
+          "detail": {
+            "description": "Explanation of the state; empty when ready",
+            "type": "string"
+          },
+          "event": {
+            "description": "Event ID of the landing",
+            "format": "int64",
+            "type": "integer"
+          },
+          "fixes": {
+            "description": "Fix commits in ascending commit order; empty array when not determined yet",
+            "items": {
+              "$ref": "#/components/schemas/ledgerTraceFix"
+            },
+            "type": "array"
+          },
+          "state": {
+            "description": "Trace state: ready, pending or unavailable",
+            "type": "string"
+          },
+          "traced_at": {
+            "description": "Time the result was obtained, or the latest attempt time while pending; null when never attempted",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "units": {
+            "description": "Write commits grouped by unit, ordered by unit ID; empty array unless ready",
+            "items": {
+              "$ref": "#/components/schemas/ledgerTraceUnit"
+            },
+            "type": "array"
+          },
+          "unmatched": {
+            "description": "Write commits that did not match a unit, ordered by fix commit and commit; empty array unless ready",
+            "items": {
+              "$ref": "#/components/schemas/ledgerTraceLine"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ledgerOtherProject": {
         "properties": {
           "open": {
@@ -703,6 +754,13 @@
             },
             "type": "array"
           },
+          "origin_traces": {
+            "description": "Code traces for each landing of a unit, ordered by landing; empty array when none, absent for tasks and work items",
+            "items": {
+              "$ref": "#/components/schemas/ledgerOriginTrace"
+            },
+            "type": "array"
+          },
           "other_projects": {
             "description": "Other projects with items owned by the caller, ordered by project name",
             "items": {
@@ -792,6 +850,68 @@
           },
           "files": {
             "description": "Number of files",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerTraceFix": {
+        "properties": {
+          "commit": {
+            "description": "Fix commit",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Explanation when the fix commit was not traced; empty when untried or ready",
+            "type": "string"
+          },
+          "state": {
+            "description": "Fix commit state: untried, ready, pending or unavailable",
+            "type": "string"
+          },
+          "traced_at": {
+            "description": "Latest attempt time; null when never attempted",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ledgerTraceLine": {
+        "properties": {
+          "commit": {
+            "description": "Commit that wrote the changed or deleted lines",
+            "type": "string"
+          },
+          "fix": {
+            "description": "Fix commit whose trace produced the line",
+            "type": "string"
+          },
+          "lines": {
+            "description": "Number of changed or deleted lines",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerTraceUnit": {
+        "properties": {
+          "commits": {
+            "description": "Write commits for the unit in ascending fix commit and commit order",
+            "items": {
+              "$ref": "#/components/schemas/ledgerTraceLine"
+            },
+            "type": "array"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ledgerItem",
+            "description": "Unit that wrote the lines"
+          },
+          "lines": {
+            "description": "Total lines written by the unit across its commits",
             "type": "integer"
           }
         },

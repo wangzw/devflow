@@ -1314,9 +1314,10 @@ func TestShowJSONShapes(t *testing.T) {
 	unitRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
 	showAssertKeys(t, "item response", unitRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by", "origin_traces")
 	unitMap := showObject(t, unitRaw)
 	showAssertNull(t, "item introduced_by", unitMap["introduced_by"])
+	showAssertEmptyArray(t, "item origin_traces", unitMap["origin_traces"])
 	showAssertKeys(t, "item.item", unitMap["item"],
 		"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
 	showAssertKeys(t, "item.parent", unitMap["parent"], "id", "kind", "title", "issue", "status")
@@ -1425,6 +1426,9 @@ func TestShowJSONShapes(t *testing.T) {
 	if _, ok := taskMap["board_met"]; ok {
 		t.Error("task response writes board_met")
 	}
+	if _, ok := taskMap["origin_traces"]; ok {
+		t.Error("task response writes origin_traces")
+	}
 
 	workRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(work), 10)})
 	showAssertKeys(t, "work response", workRaw,
@@ -1438,6 +1442,9 @@ func TestShowJSONShapes(t *testing.T) {
 	}
 	if _, ok := workMap["board_met"]; ok {
 		t.Error("work response writes board_met")
+	}
+	if _, ok := workMap["origin_traces"]; ok {
+		t.Error("work response writes origin_traces")
 	}
 }
 
@@ -1480,6 +1487,7 @@ func TestShowEmptyLists(t *testing.T) {
 	showAssertEmptyArray(t, "unit.pendings", unitMap["pendings"])
 	showAssertEmptyArray(t, "unit.metrics", unitMap["metrics"])
 	showAssertEmptyArray(t, "unit.waits", unitMap["waits"])
+	showAssertEmptyArray(t, "unit.origin_traces", unitMap["origin_traces"])
 	unitOut := showDecode(t, unitRaw)
 	if unitOut.Summary != "0 work items" {
 		t.Errorf("empty unit summary = %q, want 0 work items", unitOut.Summary)

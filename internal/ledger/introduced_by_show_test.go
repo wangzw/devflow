@@ -254,9 +254,10 @@ func TestIntroducedByShowUnregisteredAndKinds(t *testing.T) {
 	plainRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(plain))})
 	showAssertKeys(t, "plain unit response", plainRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by", "origin_traces")
 	plainMap := showObject(t, plainRaw)
 	showAssertNull(t, "plain unit introduced_by", plainMap["introduced_by"])
+	showAssertEmptyArray(t, "plain unit origin_traces", plainMap["origin_traces"])
 
 	regRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(registered))})
 	ibsRequireIntroducedBy(t, "registered unit introduced_by", showObject(t, regRaw)["introduced_by"],

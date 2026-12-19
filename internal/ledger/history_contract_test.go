@@ -30,7 +30,7 @@ var (
 	hcListItemKeys          = []string{"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked"}
 	hcShowEventRequiredKeys = []string{"id", "at", "by", "event", "commit", "base", "branch", "assignee", "note", "backfilled", "deleted"}
 	hcShowProjectKeys       = []string{"project", "items", "pendings", "decisions", "waits", "other_projects"}
-	hcShowItemKeys          = []string{"item", "parent", "children", "summary", "dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by"}
+	hcShowItemKeys          = []string{"item", "parent", "children", "summary", "dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by", "origin_traces"}
 	hcShowWorkKeys          = []string{"item", "parent", "start_met", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits", "agents"}
 	hcLedgerItemKeys        = []string{"id", "kind", "title", "issue", "status"}
 	hcDependencyKeys        = []string{"on", "until", "blocks", "reason", "met", "never_met"}
@@ -560,6 +560,7 @@ func (f *hcFlow) verifyShowBeforeUpdate() {
 	itemRes := f.env.showItem("architect", f.unitA)
 	itemMap := hcAssertKeys(t, "show unit A response", itemRes.Body, hcShowItemKeys...)
 	hcAssertNullRaw(t, "show unit A introduced_by", itemMap["introduced_by"])
+	hcAssertEmptyArray(t, "show unit A origin_traces", itemMap["origin_traces"])
 	hcAssertKeys(t, "show unit A item", itemMap["item"], hcListItemKeys...)
 	hcAssertKeys(t, "show unit A parent", itemMap["parent"], hcLedgerItemKeys...)
 	var parent ledgerItem
@@ -796,6 +797,7 @@ func (f *hcFlow) verifyShowAfterUpdate() {
 	itemRes := f.env.showItem("architect", f.unitA)
 	itemMap := hcAssertKeys(t, "show unit A response after update", itemRes.Body, hcShowItemKeys...)
 	hcAssertNullRaw(t, "show unit A introduced_by after update", itemMap["introduced_by"])
+	hcAssertEmptyArray(t, "show unit A origin_traces after update", itemMap["origin_traces"])
 	hcAssertKeys(t, "show unit A item after update", itemMap["item"], hcListItemKeys...)
 	hcAssertKeys(t, "show unit A parent after update", itemMap["parent"], hcLedgerItemKeys...)
 	hcAssertListItemKeys(t, "show unit A children after update", itemMap["children"])
@@ -978,6 +980,7 @@ func (f *hcFlow) verifyShowAfterDispatch(baseline int64) {
 	itemRes := f.env.showItem("architect", f.unitA)
 	itemMap := hcAssertKeys(t, "show unit A response after dispatch", itemRes.Body, hcShowItemKeys...)
 	hcAssertNullRaw(t, "show unit A introduced_by after dispatch", itemMap["introduced_by"])
+	hcAssertEmptyArray(t, "show unit A origin_traces after dispatch", itemMap["origin_traces"])
 	hcAssertKeys(t, "show unit A item after dispatch", itemMap["item"], hcListItemKeys...)
 	hcAssertEmptyArray(t, "show unit A dependencies after dispatch", itemMap["dependencies"])
 	events := hcRequireShowEvents(t, "show unit A events after dispatch", itemMap["events"], EventCreated, EventDispatched)
