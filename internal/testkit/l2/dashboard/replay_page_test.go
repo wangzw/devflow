@@ -101,6 +101,7 @@ type replayPageOverlapView struct {
 	BusyStart     string         `json:"busyStart"`
 	BusyEnd       string         `json:"busyEnd"`
 	BusyRect      replayPageRect `json:"busyRect"`
+	BusyZIndex    string         `json:"busyZIndex"`
 	OverlapWidth  float64        `json:"overlapWidth"`
 	OverlapHeight float64        `json:"overlapHeight"`
 	HitKind       string         `json:"hitKind"`
@@ -109,15 +110,18 @@ type replayPageOverlapView struct {
 }
 
 type replayPageTrackGeometry struct {
-	Track      replayPageRect          `json:"track"`
-	WaitRect   replayPageRect          `json:"waitRect"`
-	Position   string                  `json:"position"`
-	Visibility string                  `json:"visibility"`
-	Opacity    string                  `json:"opacity"`
-	Display    string                  `json:"display"`
-	ZIndex     string                  `json:"zIndex"`
-	WaitID     string                  `json:"waitId"`
-	Overlaps   []replayPageOverlapView `json:"overlaps"`
+	Track           replayPageRect          `json:"track"`
+	WaitRect        replayPageRect          `json:"waitRect"`
+	Position        string                  `json:"position"`
+	Visibility      string                  `json:"visibility"`
+	Opacity         string                  `json:"opacity"`
+	Display         string                  `json:"display"`
+	ZIndex          string                  `json:"zIndex"`
+	PointerEvents   string                  `json:"pointerEvents"`
+	BackgroundColor string                  `json:"backgroundColor"`
+	BorderTopWidth  string                  `json:"borderTopWidth"`
+	WaitID          string                  `json:"waitId"`
+	Overlaps        []replayPageOverlapView `json:"overlaps"`
 }
 
 const replayPageTrackGeometryScript = `((session, waitId) => (async () => {
@@ -138,6 +142,7 @@ const replayPageTrackGeometryScript = `((session, waitId) => (async () => {
   const style = getComputedStyle(wait);
   const overlaps = Array.from(row.querySelectorAll('[data-kind="busy"]')).map((busy) => {
     const busyRect = rect(busy);
+    const busyStyle = getComputedStyle(busy);
     const left = Math.max(waitRect.left, busyRect.left);
     const right = Math.min(waitRect.right, busyRect.right);
     const top = Math.max(waitRect.top, busyRect.top);
@@ -150,6 +155,7 @@ const replayPageTrackGeometryScript = `((session, waitId) => (async () => {
       busyStart: busy.dataset.start || "",
       busyEnd: busy.dataset.end || "",
       busyRect: busyRect,
+      busyZIndex: busyStyle.zIndex,
       overlapWidth: Math.max(0, right - left),
       overlapHeight: Math.max(0, bottom - top),
       hitKind: hit && hit.dataset ? (hit.dataset.kind || "") : "",
@@ -165,6 +171,9 @@ const replayPageTrackGeometryScript = `((session, waitId) => (async () => {
     opacity: style.opacity,
     display: style.display,
     zIndex: style.zIndex,
+    pointerEvents: style.pointerEvents,
+    backgroundColor: style.backgroundColor,
+    borderTopWidth: style.borderTopWidth,
     waitId: wait.dataset.waitId || "",
     overlaps: overlaps,
   };
@@ -1110,8 +1119,8 @@ func TestReplayPageBusyLevelsSample(t *testing.T) {
 }
 
 // TestReplayPageWaitOverlay covers design-testing.md fixed case 239: an open
-// answer wait over active telemetry is drawn as one span overlapping busy
-// segments, and its start and end appear in the events list.
+// answer wait over active telemetry is drawn as one visible click-through span
+// overlapping busy segments, and its start and end appear in the events list.
 func TestReplayPageWaitOverlay(t *testing.T) {
 	h := replayPageHarness(t, dataApp)
 	architect := h.Session(dataApp, "architect-a")
@@ -1223,8 +1232,25 @@ func TestReplayPageWaitOverlay(t *testing.T) {
 	if geometry.Position != "absolute" {
 		t.Errorf("wait segment position = %q, want absolute inside the session track", geometry.Position)
 	}
-	if geometry.Visibility != "visible" || geometry.Display == "none" || geometry.Opacity == "0" {
-		t.Errorf("wait segment visibility=%q display=%q opacity=%q, want visible", geometry.Visibility, geometry.Display, geometry.Opacity)
+	if geometry.Visibility != "visible" || geometry.Display == "none" || geometry.Display == "" {
+		t.Errorf("wait segment visibility=%q display=%q, want a visible box", geometry.Visibility, geometry.Display)
+	}
+	if opacity, err := strconv.ParseFloat(geometry.Opacity, 64); err != nil || opacity <= 0 {
+		t.Errorf("wait segment opacity = %q, want a visible overlay", geometry.Opacity)
+	}
+	if geometry.PointerEvents != "none" {
+		t.Errorf("wait segment pointer-events = %q, want none so covered busy segments stay clickable", geometry.PointerEvents)
+	}
+	if geometry.BackgroundColor == "" || geometry.BackgroundColor == "transparent" ||
+		geometry.BackgroundColor == "rgba(0, 0, 0, 0)" {
+		t.Errorf("wait segment background = %q, want a visible overlay fill", geometry.BackgroundColor)
+	}
+	if borderWidth, err := strconv.ParseFloat(strings.TrimSuffix(geometry.BorderTopWidth, "px"), 64); err != nil || borderWidth <= 0 {
+		t.Errorf("wait segment border width = %q, want a visible overlay border", geometry.BorderTopWidth)
+	}
+	waitZIndex, zIndexErr := strconv.Atoi(geometry.ZIndex)
+	if zIndexErr != nil {
+		t.Errorf("wait segment z-index = %q, want an integer", geometry.ZIndex)
 	}
 	if geometry.Track.Width <= 0 || geometry.WaitRect.Width <= 0 || geometry.WaitRect.Height <= 0 {
 		t.Fatalf("track/wait rectangles are empty: track=%+v wait=%+v", geometry.Track, geometry.WaitRect)
@@ -1248,8 +1274,14 @@ func TestReplayPageWaitOverlay(t *testing.T) {
 			t.Errorf("busy span %s..%s does not overlap wait rect: width=%v height=%v", overlap.BusyStart, overlap.BusyEnd, overlap.OverlapWidth, overlap.OverlapHeight)
 			continue
 		}
-		if overlap.HitKind != "wait" || overlap.HitWaitID != waitIDText {
-			t.Errorf("at busy %s..%s overlap point elementFromPoint = tag %q kind %q wait %q, want wait %s on top",
+		busyZIndex, busyErr := strconv.Atoi(overlap.BusyZIndex)
+		if busyErr != nil {
+			t.Errorf("busy span %s..%s z-index = %q, want an integer", overlap.BusyStart, overlap.BusyEnd, overlap.BusyZIndex)
+		} else if zIndexErr == nil && waitZIndex <= busyZIndex {
+			t.Errorf("wait z-index %d is not above busy %s..%s z-index %d", waitZIndex, overlap.BusyStart, overlap.BusyEnd, busyZIndex)
+		}
+		if overlap.HitKind != "busy" || overlap.HitWaitID != "" {
+			t.Errorf("at busy %s..%s overlap point elementFromPoint = tag %q kind %q wait %q, want busy click-through under wait %s",
 				overlap.BusyStart, overlap.BusyEnd, overlap.HitTag, overlap.HitKind, overlap.HitWaitID, waitIDText)
 		}
 	}
