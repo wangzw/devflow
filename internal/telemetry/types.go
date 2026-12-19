@@ -16,6 +16,33 @@ type Service interface {
 	LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
 }
 
+// Tokens holds token counts for the four token classes.
+type Tokens struct {
+	Input         int64
+	Output        int64
+	CacheRead     int64
+	CacheCreation int64
+}
+
+// Day is a calendar date in the local time zone formatted as YYYY-MM-DD.
+type Day string
+
+// ToolUse counts calls and failures of one tool.
+type ToolUse struct {
+	Name     string
+	Calls    int
+	Failures int
+}
+
+// Usage holds one session's token attribution, request count and tool uses.
+type Usage struct {
+	Overhead     Tokens
+	Attributed   Tokens
+	Unattributed Tokens
+	Requests     int
+	Tools        []ToolUse
+}
+
 // RunID identifies a telemetry_runs row. Zero means none.
 type RunID int64
 
@@ -129,6 +156,8 @@ type Batch struct {
 	Events []BatchEvent
 	Points []BatchPoint
 	Drops  []DropCount
+	// Links maps active agent-link keys to link IDs for request attribution.
+	Links linkTable
 }
 
 // WriteResult reports what StoreBatch changed. NewRuns maps session keys to
