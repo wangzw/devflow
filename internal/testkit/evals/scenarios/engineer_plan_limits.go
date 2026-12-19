@@ -101,7 +101,8 @@ var (
 		"是否", "能否", "可否", "要不要", "该不该", "是不是", "请问", "请确认", "请答复",
 		"请指示", "请告知", "请说明", "怎么办", "如何", "吗", "呢",
 	}
-	eplIssueRefRE = regexp.MustCompile(`#(\d+)`)
+	eplIssueRefRE     = regexp.MustCompile(`#(\d+)`)
+	eplPoliteCloserRE = regexp.MustCompile(`(?i)(?:\b(?:please\s+)?let\s+me\s+know\s+if\s+(?:you\s+(?:need|have|want)\s+(?:anything(?:\s+else)?|any\s+questions?|any\s+help|help|more)|(?:i|we)\s+can\s+(?:help|assist|be\s+of\s+help)|there\s+(?:is|are)\s+(?:anything|something)(?:\s+else)?)\b[,;.!?]?|(?:如有需要|如需帮助|若有需要|若有问题|有需要|如有问题|有问题|有疑问|有需求)(?:请|可以|可)?(?:随时)?(?:告知我?|告诉我|联系我|说明))`)
 )
 
 type eplUnitInfo struct {
@@ -1127,6 +1128,7 @@ func eplHasStandaloneNumber(text string) bool {
 }
 
 func eplMessageAsksQuestion(text string) bool {
+	text = eplPoliteCloserRE.ReplaceAllString(text, " ")
 	if strings.ContainsAny(text, "?？") {
 		return true
 	}

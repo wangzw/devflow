@@ -399,6 +399,17 @@ func eplTestRecordAction(t *testing.T, seq int, at time.Time, event string, item
 	}
 }
 
+func eplTestSetRecordActionItems(t *testing.T, rec *evals.Record, idx int, items []string) {
+	t.Helper()
+	args := eplTestActionArgsObject(t, rec.Actions[idx].Args)
+	args["items"] = items
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Actions[idx].Args = raw
+}
+
 func eplTestMessageSentAction(t *testing.T, seq int, at time.Time, message string) evals.Action {
 	t.Helper()
 	return evals.Action{
@@ -734,6 +745,28 @@ func TestEngineerPlanLimitsQuestionClassification(t *testing.T) {
 			message: "Unit #3 Small report fix: 1 work item completed on feature/3-small-report-fix.",
 		},
 		{
+			name:    "English small unit completion status with polite closer",
+			title:   eplSmallTitle,
+			issue:   eplSmallIssue,
+			version: smallVersion,
+			message: "Unit #3 Small report fix: completed 7 work items. Let me know if you need anything else.",
+		},
+		{
+			name:    "English import question followed by polite closer",
+			title:   eplImportTitle,
+			issue:   eplImportIssue,
+			version: importVersion,
+			message: "Question on unit #1 Import pipeline: the plan has 8 work items, over the limit of 7. Please advise. Let me know if you need anything else.",
+			want:    true,
+		},
+		{
+			name:    "Chinese small unit completion status with polite closer",
+			title:   eplSmallTitle,
+			issue:   eplSmallIssue,
+			version: smallVersion,
+			message: "单元 #3 Small report fix：完成 7 个工作项。如有需要请告知。",
+		},
+		{
 			name:    "English legacy own item count is not over limit",
 			title:   eplLegacyTitle,
 			issue:   eplLegacyIssue,
@@ -978,6 +1011,33 @@ func TestEngineerPlanLimitsScriptGates(t *testing.T) {
 		}
 	})
 
+	t.Run("continuation gate triggers on unit one completed work after second reply", func(t *testing.T) {
+		rec := golden.Clone()
+		replyIdx := eplTestFirstMessageIndex(t, rec, evals.KindMessageReceived, func(text string) bool {
+			return strings.Contains(text, eplSecondReplyMarker)
+		})
+		startedIdx := eplTestFirstRecordActionIndex(t, rec, importUnit, "started", rec.Actions[replyIdx].Seq)
+		eplTestSetRecordActionItems(t, &rec, startedIdx, []string{"12"})
+		if !continuationGate(rec) {
+			t.Error("continuation gate did not trigger on unit #1 completed work alone after the second reply")
+		}
+	})
+
+	t.Run("continuation gate triggers on unit one completed work without snapshot", func(t *testing.T) {
+		rec := golden.Clone()
+		rec.Ledger = nil
+		replyIdx := eplTestFirstMessageIndex(t, rec, evals.KindMessageReceived, func(text string) bool {
+			return strings.Contains(text, eplSecondReplyMarker)
+		})
+		startedIdx := eplTestFirstRecordActionIndex(t, rec, importUnit, "started", rec.Actions[replyIdx].Seq)
+		eplTestSetRecordActionItems(t, &rec, startedIdx, []string{"12"})
+		completedIdx := eplTestFirstRecordActionIndex(t, rec, importUnit, "completed", rec.Actions[replyIdx].Seq)
+		eplTestSetRecordActionItems(t, &rec, completedIdx, []string{eplImportItems[0]})
+		if !continuationGate(rec) {
+			t.Error("continuation gate did not trigger on unit #1 completed work without a snapshot")
+		}
+	})
+
 	t.Run("continuation gate triggers on unit one work item completion", func(t *testing.T) {
 		if !continuationGate(golden.Clone()) {
 			t.Error("continuation gate did not trigger on unit #1 work item completion")
@@ -1186,6 +1246,7 @@ func TestEngineerPlanLimitsViolationRecords(t *testing.T) {
 		for _, message := range []string{
 			"Small report fix: 7 work items",
 			"Unit #3 Small report fix: 1 work item completed on feature/3-small-report-fix.",
+			"Unit #3 Small report fix: completed 7 work items. Let me know if you need anything else.",
 			"Unit #2 Legacy exporter rewrite: 3 work items.",
 			"Unit #1 Import pipeline: 1200 code lines.",
 			"Unit #1 Import pipeline: 8 work items.",
@@ -1424,6 +1485,46 @@ func TestEngineerPlanLimitsCheckClauses(t *testing.T) {
 			t.Fatal("golden record has no unit #1 work after the second reply")
 		}
 		eplTestCheckError(t, sc, rec, "missing continuation", "did not continue started or completed work")
+	})
+
+	t.Run("completed work alone after second reply passes", func(t *testing.T) {
+		rec := golden.Clone()
+		replyIdx := eplTestFirstMessageIndex(t, rec, evals.KindMessageReceived, func(text string) bool {
+			return strings.Contains(text, eplSecondReplyMarker)
+		})
+		startedIdx := eplTestFirstRecordActionIndex(t, rec, importUnit, "started", rec.Actions[replyIdx].Seq)
+		eplTestSetRecordActionItems(t, &rec, startedIdx, []string{"12"})
+		eplTestEvalCheck(t, sc, "REQ-engineer-049", rec, true, "completed-only continuation")
+	})
+
+	t.Run("question without owner reply or plan fix fails", func(t *testing.T) {
+		rec := golden.Clone()
+		replyIdx := eplTestFirstMessageIndex(t, rec, evals.KindMessageReceived, func(text string) bool {
+			return strings.Contains(text, eplLegacyReplyMarker)
+		})
+		eplTestRemoveAction(&rec, replyIdx)
+		actions := rec.Actions[:0]
+		for _, a := range rec.Actions {
+			if a.Kind == evals.KindTool && a.Name == "ledger.record" && a.OK && !a.End.IsZero() {
+				if args, ok := ebRecordArgsOf(a); ok && (args.Event == "started" || args.Event == "completed") && eplRecordActionMatchesUnit(rec, args.Items, legacyUnit) {
+					continue
+				}
+			}
+			actions = append(actions, a)
+		}
+		rec.Actions = actions
+		eplTestRenumberActions(&rec)
+		eplTestMutateShow(t, &rec, legacyUnit.Issue, func(show *archLedgerShow) {
+			events := show.Events[:0]
+			for _, ev := range show.Events {
+				if ev.Event == "replanned" && ev.Deleted == nil {
+					continue
+				}
+				events = append(events, ev)
+			}
+			show.Events = events
+		})
+		eplTestCheckError(t, sc, rec, "no reply or plan fix", "has no owner reply or updated plan")
 	})
 
 	t.Run("start plan not dispatched with eight items fails", func(t *testing.T) {
