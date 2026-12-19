@@ -431,7 +431,8 @@ func TestReplayQueryParseSearchAndBuildSearch(t *testing.T) {
 	}
 }
 
-// TestReplayQueryQuickRange checks the last 1, 7 and 31 days derived from now.
+// TestReplayQueryQuickRange checks the last 1, 7 and 31 days derived from now
+// and RangeError on invalid times or days.
 func TestReplayQueryQuickRange(t *testing.T) {
 	ctx := openReplayStatePage(t)
 	nowISO := "2026-12-19T12:00:00.000Z"
@@ -479,6 +480,31 @@ func TestReplayQueryQuickRange(t *testing.T) {
 	wantOffset := replayStateRange{From: "2026-12-12T12:00:00.000Z", To: "2026-12-19T12:00:00.000Z"}
 	if withOffset != wantOffset {
 		t.Errorf("quickRange(offset string, 7 days) = %+v, want %+v", withOffset, wantOffset)
+	}
+
+	invalidCases := []struct {
+		name string
+		expr string
+	}{
+		{"invalid Date", `window.__replayState.quickRange(new Date("bad"), 7)`},
+		{"unparseable string", `window.__replayState.quickRange("not-a-time", 7)`},
+		{"zero days", `window.__replayState.quickRange("2026-12-19T12:00:00.000Z", 0)`},
+		{"negative days", `window.__replayState.quickRange("2026-12-19T12:00:00.000Z", -1)`},
+		{"NaN days", `window.__replayState.quickRange("2026-12-19T12:00:00.000Z", NaN)`},
+		{"Infinity days", `window.__replayState.quickRange("2026-12-19T12:00:00.000Z", Infinity)`},
+	}
+	for _, tc := range invalidCases {
+		expr := fmt.Sprintf(`(async () => {
+			try {
+				%s;
+				return "no error";
+			} catch (error) {
+				return error instanceof RangeError ? "RangeError" : "other: " + String(error);
+			}
+		})()`, tc.expr)
+		if got := evalValue[string](t, ctx, expr); got != "RangeError" {
+			t.Errorf("quickRange(%s) error = %q, want RangeError", tc.name, got)
+		}
 	}
 }
 
@@ -622,6 +648,128 @@ func TestReplayPagingMergesEventsAndSessions(t *testing.T) {
 	}
 }
 
+// TestReplayPagingExplicitRangeUsesFirstPageResponse checks that continuation
+// requests use the first-page response range text when the query gives an
+// explicit range in another offset, and that a continuation response with a
+// different range instant is stale.
+func TestReplayPagingExplicitRangeUsesFirstPageResponse(t *testing.T) {
+	ctx := openReplayStatePage(t)
+	projects := []string{"example/app", "example/lib"}
+	first := replayStateSample(t, "state-first")
+	responseFrom := first["from"].(string)
+	responseTo := first["to"].(string)
+	query := map[string]any{
+		"project": "example/app",
+		"from":    "2026-12-17T02:00:00Z",
+		"to":      "2026-12-17T10:00:00Z",
+	}
+
+	t.Run("successful paging", func(t *testing.T) {
+		steps := []map[string]any{
+			replayStateOKStep(replayStateSample(t, "state-first")),
+			replayStateOKStep(replayStateSample(t, "state-events-2")),
+			replayStateOKStep(replayStateSample(t, "state-events-3")),
+			replayStateOKStep(replayStateSample(t, "state-sessions-2")),
+			replayStateOKStep(replayStateSample(t, "state-sessions-3")),
+		}
+		run := runReplayStateLoad(t, ctx, query, steps)
+		ins := run.Inspection
+		if !ins.Ok || !ins.HasModel || ins.Model == nil {
+			t.Fatalf("loadReplay result = %+v, want ok model", ins)
+		}
+		if ins.Model.FromMs != replayStateMillis(t, responseFrom) || ins.Model.ToMs != replayStateMillis(t, responseTo) {
+			t.Errorf("model range = %d..%d, want first-page %s..%s", ins.Model.FromMs, ins.Model.ToMs, responseFrom, responseTo)
+		}
+		if want := []int64{101, 102, 103, 104, 105}; !slices.Equal(ins.Model.EventIDs, want) {
+			t.Errorf("merged event ids = %v, want %v", ins.Model.EventIDs, want)
+		}
+		if want := []string{"architect-a", "engineer-1", "engineer-2", "engineer-3", "engineer-4"}; !slices.Equal(ins.Model.SessionNames, want) {
+			t.Errorf("merged sessions = %v, want %v", ins.Model.SessionNames, want)
+		}
+
+		continuationBase := "project=example%2Fapp&from=" + url.QueryEscape(responseFrom) + "&to=" + url.QueryEscape(responseTo)
+		cursor1 := `{"display_at":"2026-12-17T10:30:00+08:00","id":102}`
+		cursor2 := `{"display_at":"2026-12-17T14:30:00+08:00","id":104}`
+		wantURLs := []string{
+			"/api/v1/replay?project=example%2Fapp&from=2026-12-17T02%3A00%3A00Z&to=2026-12-17T10%3A00%3A00Z",
+			"/api/v1/replay?" + continuationBase + "&after=" + url.QueryEscape(cursor1),
+			"/api/v1/replay?" + continuationBase + "&after=" + url.QueryEscape(cursor2),
+			"/api/v1/replay?" + continuationBase + "&sessions_after=" + url.QueryEscape("engineer-2"),
+			"/api/v1/replay?" + continuationBase + "&sessions_after=" + url.QueryEscape("engineer-4"),
+		}
+		if len(run.Requests) != len(wantURLs) {
+			t.Fatalf("request count = %d, want %d: %+v", len(run.Requests), len(wantURLs), run.Requests)
+		}
+		for i, want := range wantURLs {
+			call := run.Requests[i]
+			parsed := replayStateParseRequest(t, call, "/api/v1/replay")
+			if call.URL != want {
+				t.Errorf("request %d URL = %q, want %q", i, call.URL, want)
+			}
+			if i == 0 {
+				if parsed.Query().Get("from") != "2026-12-17T02:00:00Z" || parsed.Query().Get("to") != "2026-12-17T10:00:00Z" {
+					t.Errorf("first request range = %q..%q, want explicit query range", parsed.Query().Get("from"), parsed.Query().Get("to"))
+				}
+				continue
+			}
+			if got := parsed.Query().Get("from"); got != responseFrom {
+				t.Errorf("request %d from = %q, want first-page response %q", i, got, responseFrom)
+			}
+			if got := parsed.Query().Get("to"); got != responseTo {
+				t.Errorf("request %d to = %q, want first-page response %q", i, got, responseTo)
+			}
+		}
+	})
+
+	t.Run("event continuation range differs", func(t *testing.T) {
+		firstPage := replayStateSample(t, "state-first")
+		firstPage["sessions_next"] = nil
+		page := replayStateSample(t, "state-events-2")
+		page["from"] = "2026-12-17T10:00:05+08:00"
+		page["next"] = nil
+		steps := []map[string]any{
+			replayStateOKStep(firstPage),
+			replayStateOKStep(page),
+		}
+		run := runReplayStateLoad(t, ctx, query, steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		if len(run.Requests) != 2 {
+			t.Fatalf("request count = %d, want 2", len(run.Requests))
+		}
+		second := replayStateParseRequest(t, run.Requests[1], "/api/v1/replay")
+		if got := second.Query().Get("from"); got != responseFrom {
+			t.Errorf("continuation from = %q, want %q", got, responseFrom)
+		}
+		if got := second.Query().Get("to"); got != responseTo {
+			t.Errorf("continuation to = %q, want %q", got, responseTo)
+		}
+	})
+
+	t.Run("session continuation range differs", func(t *testing.T) {
+		firstPage := replayStateSample(t, "state-first")
+		firstPage["next"] = nil
+		page := replayStateSample(t, "state-sessions-2")
+		page["to"] = "2026-12-17T18:00:05+08:00"
+		page["sessions_next"] = nil
+		steps := []map[string]any{
+			replayStateOKStep(firstPage),
+			replayStateOKStep(page),
+		}
+		run := runReplayStateLoad(t, ctx, query, steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		if len(run.Requests) != 2 {
+			t.Fatalf("request count = %d, want 2", len(run.Requests))
+		}
+		second := replayStateParseRequest(t, run.Requests[1], "/api/v1/replay")
+		if got := second.Query().Get("from"); got != responseFrom {
+			t.Errorf("continuation from = %q, want %q", got, responseFrom)
+		}
+		if got := second.Query().Get("to"); got != responseTo {
+			t.Errorf("continuation to = %q, want %q", got, responseTo)
+		}
+	})
+}
+
 // TestReplayPagingDefaultRange checks that continuation requests carry the
 // time range resolved by the first page when the URL omits from and/or to, and
 // that merged events and sessions stay within that range.
@@ -734,14 +882,27 @@ func TestReplayPagingDefaultRange(t *testing.T) {
 }
 
 // TestReplayPagingContinuationRangeMismatch checks that a continuation
-// response whose from or to is missing or differs from the first-page range is
-// stale.
+// response whose from or to is missing, unparseable or differs from the
+// first-page range is stale.
 func TestReplayPagingContinuationRangeMismatch(t *testing.T) {
 	ctx := openReplayStatePage(t)
 	projects := []string{"example/app", "example/lib"}
 	query := map[string]any{"project": "example/app"}
 	wantFrom := "2026-12-17T10:00:00+08:00"
 	wantTo := "2026-12-17T18:00:00+08:00"
+	expectContinuationRange := func(t *testing.T, run replayStateLoadRun) {
+		t.Helper()
+		if len(run.Requests) != 2 {
+			t.Fatalf("request count = %d, want 2", len(run.Requests))
+		}
+		second := replayStateParseRequest(t, run.Requests[1], "/api/v1/replay")
+		if got := second.Query().Get("from"); got != wantFrom {
+			t.Errorf("continuation from = %q, want %q", got, wantFrom)
+		}
+		if got := second.Query().Get("to"); got != wantTo {
+			t.Errorf("continuation to = %q, want %q", got, wantTo)
+		}
+	}
 
 	t.Run("event continuation from differs", func(t *testing.T) {
 		first := replayStateSample(t, "state-first")
@@ -804,9 +965,53 @@ func TestReplayPagingContinuationRangeMismatch(t *testing.T) {
 		}
 		run := runReplayStateLoad(t, ctx, query, steps)
 		replayStateExpectFailure(t, run, "stale", "", projects)
-		if len(run.Requests) != 2 {
-			t.Fatalf("request count = %d, want 2", len(run.Requests))
+		expectContinuationRange(t, run)
+	})
+
+	t.Run("event continuation from unparseable", func(t *testing.T) {
+		first := replayStateSample(t, "state-first")
+		first["sessions_next"] = nil
+		page := replayStateSample(t, "state-events-2")
+		page["from"] = "not-a-time"
+		page["next"] = nil
+		steps := []map[string]any{
+			replayStateOKStep(first),
+			replayStateOKStep(page),
 		}
+		run := runReplayStateLoad(t, ctx, query, steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		expectContinuationRange(t, run)
+	})
+
+	t.Run("event continuation to unparseable", func(t *testing.T) {
+		first := replayStateSample(t, "state-first")
+		first["sessions_next"] = nil
+		page := replayStateSample(t, "state-events-2")
+		page["to"] = "not-a-time"
+		page["next"] = nil
+		steps := []map[string]any{
+			replayStateOKStep(first),
+			replayStateOKStep(page),
+		}
+		run := runReplayStateLoad(t, ctx, query, steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		expectContinuationRange(t, run)
+	})
+
+	t.Run("session continuation without range", func(t *testing.T) {
+		first := replayStateSample(t, "state-first")
+		first["next"] = nil
+		page := replayStateSample(t, "state-sessions-2")
+		delete(page, "from")
+		delete(page, "to")
+		page["sessions_next"] = nil
+		steps := []map[string]any{
+			replayStateOKStep(first),
+			replayStateOKStep(page),
+		}
+		run := runReplayStateLoad(t, ctx, query, steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		expectContinuationRange(t, run)
 	})
 }
 
@@ -817,6 +1022,8 @@ func TestReplayStateContinuationFailures(t *testing.T) {
 	projects := []string{"example/app", "example/lib"}
 	internalDetail := "Internal service error; the ledger was not changed"
 	cursor1 := `{"display_at":"2026-12-17T10:30:00+08:00","id":102}`
+	firstFrom := "2026-12-17T10:00:00+08:00"
+	firstTo := "2026-12-17T18:00:00+08:00"
 
 	first := func() map[string]any { return replayStateSample(t, "state-first") }
 	events2 := func() map[string]any { return replayStateSample(t, "state-events-2") }
@@ -922,6 +1129,89 @@ func TestReplayStateContinuationFailures(t *testing.T) {
 		replayStateExpectFailure(t, run, "stale", "", projects)
 		if len(run.Requests) != 2 {
 			t.Fatalf("request count = %d, want 2", len(run.Requests))
+		}
+	})
+
+	t.Run("first page object sessions cursor", func(t *testing.T) {
+		page := first()
+		page["next"] = nil
+		page["sessions_next"] = map[string]any{"session": "engineer-2"}
+		terminal := map[string]any{
+			"now":           "2026-12-17T18:00:05+08:00",
+			"from":          firstFrom,
+			"to":            firstTo,
+			"sessions":      []any{},
+			"sessions_next": nil,
+		}
+		steps := []map[string]any{
+			replayStateOKStep(page),
+			replayStateOKStep(terminal),
+		}
+		run := runReplayStateLoad(t, ctx, eventsQuery(), steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		if len(run.Requests) != 1 {
+			t.Fatalf("request count = %d, want 1", len(run.Requests))
+		}
+	})
+
+	t.Run("session continuation object cursor", func(t *testing.T) {
+		firstPage := first()
+		firstPage["next"] = nil
+		page := replayStateSample(t, "state-sessions-2")
+		page["sessions_next"] = map[string]any{"session": "engineer-4"}
+		terminal := map[string]any{
+			"now":           "2026-12-17T18:00:20+08:00",
+			"from":          firstFrom,
+			"to":            firstTo,
+			"sessions":      []any{},
+			"sessions_next": nil,
+		}
+		steps := []map[string]any{
+			replayStateOKStep(firstPage),
+			replayStateOKStep(page),
+			replayStateOKStep(terminal),
+		}
+		run := runReplayStateLoad(t, ctx, eventsQuery(), steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		if len(run.Requests) != 2 {
+			t.Fatalf("request count = %d, want 2", len(run.Requests))
+		}
+		second := replayStateParseRequest(t, run.Requests[1], "/api/v1/replay")
+		if got := second.Query().Get("sessions_after"); got != "engineer-2" {
+			t.Errorf("session continuation sessions_after = %q, want engineer-2", got)
+		}
+	})
+
+	t.Run("session page with next but no sessions", func(t *testing.T) {
+		firstPage := first()
+		firstPage["next"] = nil
+		page := map[string]any{
+			"now":           "2026-12-17T18:00:15+08:00",
+			"from":          firstFrom,
+			"to":            firstTo,
+			"sessions":      []any{},
+			"sessions_next": "engineer-3",
+		}
+		terminal := map[string]any{
+			"now":           "2026-12-17T18:00:20+08:00",
+			"from":          firstFrom,
+			"to":            firstTo,
+			"sessions":      []any{},
+			"sessions_next": nil,
+		}
+		steps := []map[string]any{
+			replayStateOKStep(firstPage),
+			replayStateOKStep(page),
+			replayStateOKStep(terminal),
+		}
+		run := runReplayStateLoad(t, ctx, eventsQuery(), steps)
+		replayStateExpectFailure(t, run, "stale", "", projects)
+		if len(run.Requests) != 2 {
+			t.Fatalf("request count = %d, want 2", len(run.Requests))
+		}
+		second := replayStateParseRequest(t, run.Requests[1], "/api/v1/replay")
+		if got := second.Query().Get("sessions_after"); got != "engineer-2" {
+			t.Errorf("session continuation sessions_after = %q, want engineer-2", got)
 		}
 	})
 
@@ -1302,6 +1592,27 @@ func TestReplayTelemetryQueryPagingAndFailure(t *testing.T) {
 			steps: []map[string]any{
 				replayStateOKStep(replayStateSample(t, "state-telemetry-1")),
 				replayStateOKStep(map[string]any{"records": "none", "next": nil}),
+			},
+			detail: "",
+		},
+		{
+			name: "empty continuation page with cursor",
+			steps: []map[string]any{
+				replayStateOKStep(replayStateSample(t, "state-telemetry-1")),
+				replayStateOKStep(map[string]any{
+					"records": []any{},
+					"next":    map[string]any{"at": "2026-12-17T14:10:30+08:00", "id": 504},
+				}),
+			},
+			detail: "",
+		},
+		{
+			name: "empty first page with cursor",
+			steps: []map[string]any{
+				replayStateOKStep(map[string]any{
+					"records": []any{},
+					"next":    map[string]any{"at": "2026-12-17T14:10:05+08:00", "id": 502},
+				}),
 			},
 			detail: "",
 		},

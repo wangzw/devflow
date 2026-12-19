@@ -266,7 +266,7 @@ function parseFirstPage(body) {
   if (typeof body.bucket_seconds !== "number" || !Number.isFinite(body.bucket_seconds)) {
     return null;
   }
-  if (!validCursorValue(body.next) || !validCursorValue(body.sessions_next)) {
+  if (!validCursorValue(body.next) || !validSessionCursorValue(body.sessions_next)) {
     return null;
   }
   for (const item of body.items) {
@@ -331,7 +331,7 @@ function parseSessionsPage(body) {
   if (!isObject(body) || !Array.isArray(body.sessions)) {
     return null;
   }
-  if (!validCursorValue(body.sessions_next)) {
+  if (!validSessionCursorValue(body.sessions_next)) {
     return null;
   }
   for (const session of body.sessions) {
@@ -364,6 +364,10 @@ function validCursorValue(value) {
     typeof value === "string" ||
     isObject(value)
   );
+}
+
+function validSessionCursorValue(value) {
+  return value === null || value === undefined || typeof value === "string";
 }
 
 function replayURL(query) {
@@ -438,8 +442,8 @@ function normalizeReplayQuery(query) {
 function continuationQuery(query, parsed) {
   return {
     project: query.project,
-    from: query.from !== "" ? query.from : parsed.fromText,
-    to: query.to !== "" ? query.to : parsed.toText,
+    from: parsed.fromText,
+    to: parsed.toText,
   };
 }
 
