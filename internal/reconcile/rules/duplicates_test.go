@@ -8,9 +8,9 @@ import (
 	"github.com/wangzw/devflow/internal/ledger"
 )
 
-// TestDuplicates checks that duplicate within, previous, issue-state, content
-// and waits rules are reported on the later rule's line and name the earlier
-// rule's line.
+// TestDuplicates checks that duplicate within, previous, issue-state, content,
+// waits and limits rules are reported on the later rule's line and name the
+// earlier rule's line.
 func TestDuplicates(t *testing.T) {
 	t.Parallel()
 
@@ -20,6 +20,7 @@ func TestDuplicates(t *testing.T) {
 		issueStateMessage = "duplicate issue-state rule: both rules apply to the same event for the same kind of item"
 		contentMessage    = "duplicate content rule: both rules apply to the same event for the same kind of item"
 		waitsMessage      = "duplicate waits rule: both rules have the same wait kind"
+		limitsMessage     = "duplicate limits rule: both rules have the same limit name"
 	)
 
 	tests := []struct {
@@ -263,6 +264,55 @@ func TestDuplicates(t *testing.T) {
 				{Kind: ledger.WaitConflict, Limit: 2 * time.Hour},
 			}},
 			lines: ruleLines{Waits: []int{6, 10}},
+			want:  nil,
+		},
+		{
+			name: "limits same name with different max",
+			rules: &Rules{Limits: []SizeLimit{
+				{Limit: LimitPlanWorkItems, Max: 7},
+				{Limit: LimitPlanWorkItems, Max: 3000},
+			}},
+			lines: ruleLines{Limits: []int{6, 10}},
+			want:  []duplicate{{Line: 10, Earlier: 6, Message: limitsMessage}},
+		},
+		{
+			name: "limits three matching rules name the first",
+			rules: &Rules{Limits: []SizeLimit{
+				{Limit: LimitPlanCodeLines, Max: 1000},
+				{Limit: LimitPlanCodeLines, Max: 2000},
+				{Limit: LimitPlanCodeLines, Max: 3000},
+			}},
+			lines: ruleLines{Limits: []int{6, 10, 14}},
+			want: []duplicate{
+				{Line: 10, Earlier: 6, Message: limitsMessage},
+				{Line: 14, Earlier: 6, Message: limitsMessage},
+			},
+		},
+		{
+			name: "limits with different names is not duplicate",
+			rules: &Rules{Limits: []SizeLimit{
+				{Limit: LimitPlanWorkItems, Max: 7},
+				{Limit: LimitPlanCodeLines, Max: 7},
+			}},
+			lines: ruleLines{Limits: []int{6, 10}},
+			want:  nil,
+		},
+		{
+			name: "limits with misspelled names is not duplicate",
+			rules: &Rules{Limits: []SizeLimit{
+				{Limit: "plan-files", Max: 7},
+				{Limit: "plan-files", Max: 8},
+			}},
+			lines: ruleLines{Limits: []int{6, 10}},
+			want:  nil,
+		},
+		{
+			name: "limits with missing names is not duplicate",
+			rules: &Rules{Limits: []SizeLimit{
+				{Max: 7},
+				{Max: 8},
+			}},
+			lines: ruleLines{Limits: []int{6, 10}},
 			want:  nil,
 		},
 	}

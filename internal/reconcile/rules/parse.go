@@ -25,16 +25,18 @@ const (
 	issueStateKey   = "issue-state"
 	contentKey      = "content"
 	waitsKey        = "waits"
+	limitsKey       = "limits"
 )
 
 var (
 	requiredTopLevelKeys = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
-	topLevelKeys         = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey}
+	topLevelKeys         = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey, limitsKey}
 	withinKeys           = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
 	previousKeys         = []string{"event", "kind", "previous", "same-commit", "require", "tell"}
 	issueStateKeys       = []string{"event", "kind", "state", "by"}
 	contentKeys          = []string{"event", "kind", "require", "tell"}
 	waitKeys             = []string{"wait", "limit"}
+	limitsKeys           = []string{"limit", "max"}
 
 	contentFixedMetrics = map[string][]ledger.Event{
 		"tokens":              nil,
@@ -82,6 +84,7 @@ var (
 	}
 
 	positiveMultipleRE = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+	decimalDigitsRE    = regexp.MustCompile(`^[0-9]+$`)
 )
 
 func init() {
@@ -145,6 +148,7 @@ type ruleValidity struct {
 	IssueState []bool
 	Content    []bool
 	Waits      []bool
+	Limits     []bool
 }
 
 func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleLines) {
@@ -178,6 +182,12 @@ func comparedRules(r *Rules, lines ruleLines, valid ruleValidity) (*Rules, ruleL
 		if valid.Waits[i] {
 			out.Waits = append(out.Waits, rule)
 			outLines.Waits = append(outLines.Waits, lines.Waits[i])
+		}
+	}
+	for i, rule := range r.Limits {
+		if valid.Limits[i] {
+			out.Limits = append(out.Limits, rule)
+			outLines.Limits = append(outLines.Limits, lines.Limits[i])
 		}
 	}
 	return out, outLines
@@ -655,6 +665,25 @@ func (p *parser) parseDocument(doc *yaml.Node) (*Rules, ruleLines, ruleValidity)
 				r.Waits = append(r.Waits, w)
 				lines.Waits = append(lines.Waits, m.Line)
 				valid.Waits = append(valid.Waits, ok)
+			}
+		}
+	}
+	if f, ok := fields[limitsKey]; ok {
+		if items, ok := p.sequenceItems(f.value, limitsKey); ok {
+			r.Limits = make([]SizeLimit, 0, len(items))
+			for _, item := range items {
+				if isAliasNode(item) {
+					continue
+				}
+				m := item
+				if m == nil || m.Kind != yaml.MappingNode {
+					p.add(nodeLine(item), "list items of key '%s' must be mappings, but the current value is %s", limitsKey, describeValue(item))
+					continue
+				}
+				l, ok := p.parseSizeLimitRule(m)
+				r.Limits = append(r.Limits, l)
+				lines.Limits = append(lines.Limits, m.Line)
+				valid.Limits = append(valid.Limits, ok)
 			}
 		}
 	}
@@ -1390,6 +1419,73 @@ func (p *parser) parseWaitRule(m *yaml.Node) (Wait, bool) {
 		}
 	}
 	return w, compareOK
+}
+
+func isSizeLimitName(s string) bool {
+	switch s {
+	case LimitPlanWorkItems, LimitPlanCodeLines, LimitSubmittedCodeLines:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *parser) parseSizeLimitMax(n *yaml.Node) (int, bool) {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!int" {
+		p.add(nodeLine(n), "key 'max' must be a positive integer, but the current value is %s", describeValue(n))
+		return 0, false
+	}
+	if !decimalDigitsRE.MatchString(n.Value) {
+		p.add(nodeLine(n), "key 'max' value '%s' must be a positive decimal integer", n.Value)
+		return 0, false
+	}
+	v, err := strconv.Atoi(n.Value)
+	if err != nil {
+		p.add(nodeLine(n), "key 'max' value '%s' is out of range; it must be a positive decimal integer", n.Value)
+		return 0, false
+	}
+	if v <= 0 {
+		p.add(nodeLine(n), "key 'max' value '%s' must be greater than zero", n.Value)
+		return 0, false
+	}
+	return v, true
+}
+
+func (p *parser) parseSizeLimitRule(m *yaml.Node) (SizeLimit, bool) {
+	fields, hasMerge := p.collectFields(m, limitsKeys)
+	var l SizeLimit
+	compareOK := !hasMerge && !hasAlias(m)
+	if !hasMerge {
+		if _, ok := fields["limit"]; !ok {
+			p.add(m.Line, "missing key 'limit'")
+		}
+		if _, ok := fields["max"]; !ok {
+			p.add(m.Line, "missing key 'max'")
+		}
+	}
+
+	nameValid := false
+	if f, ok := fields["limit"]; ok {
+		if !isAliasNode(f.value) {
+			if s, ok := p.stringValue(f.value, "limit", "must be a string: plan-work-items, plan-code-lines or submitted-code-lines"); ok {
+				if isSizeLimitName(s) {
+					l.Limit = s
+					nameValid = true
+				} else {
+					p.add(nodeLine(f.value), "key 'limit' value '%s' is unknown; it must be plan-work-items, plan-code-lines or submitted-code-lines", s)
+				}
+			}
+		}
+	}
+
+	if f, ok := fields["max"]; ok {
+		if !isAliasNode(f.value) {
+			if v, ok := p.parseSizeLimitMax(f.value); ok {
+				l.Max = v
+			}
+		}
+	}
+	return l, nameValid && compareOK
 }
 
 func (p *parser) validateContentRequire(item *yaml.Node, s string, eventValid bool, event ledger.Event) {

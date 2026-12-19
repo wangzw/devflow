@@ -271,6 +271,14 @@ waits:
 
   - wait: external
     limit: 168h
+
+# Form six: the unit size limits
+limits:
+  - limit: plan-work-items
+    max: 7
+
+  - limit: submitted-code-lines
+    max: 3000
 `
 	got, err := Parse([]byte(data))
 	if err != nil {
@@ -372,6 +380,10 @@ waits:
 				Kind:  ledger.WaitExternal,
 				Limit: 168 * time.Hour,
 			},
+		},
+		Limits: []SizeLimit{
+			{Limit: LimitPlanWorkItems, Max: 7},
+			{Limit: LimitSubmittedCodeLines, Max: 3000},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -545,7 +557,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "issue-state: []\n",
 		new:            "issue-state: []\nextra: []\n",
 		wantLineMarker: "extra: []",
-		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state, content, waits"},
+		want:           []string{"unknown key 'extra'", "status-labels, within, previous, issue-state, content, waits, limits"},
 	})
 	for _, tc := range []struct {
 		key string

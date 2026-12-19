@@ -28,6 +28,13 @@ const (
 	TargetCIRecovered    = "target-ci-recovered"
 )
 
+// Size limit names a limits rule can use.
+const (
+	LimitPlanWorkItems      = "plan-work-items"
+	LimitPlanCodeLines      = "plan-code-lines"
+	LimitSubmittedCodeLines = "submitted-code-lines"
+)
+
 // StateNone matches an issue with no status label.
 const StateNone = "none"
 
@@ -79,6 +86,12 @@ type Wait struct {
 	Limit time.Duration // longest duration the wait may stay open; positive
 }
 
+// SizeLimit sets the largest allowed value of one unit size limit.
+type SizeLimit struct {
+	Limit string // limit name: plan-work-items, plan-code-lines or submitted-code-lines
+	Max   int    // largest allowed value; equal to it is not over the limit
+}
+
 // Rules is a parsed rules file.
 type Rules struct {
 	StatusLabels []string     // labels that indicate an issue status
@@ -87,4 +100,5 @@ type Rules struct {
 	IssueState   []IssueState // issue-state rules
 	Content      []Content    // content rules; nil when the content key is absent
 	Waits        []Wait       // wait limit rules; nil when the waits key is absent
+	Limits       []SizeLimit  // size limit rules; nil when the limits key is absent
 }
