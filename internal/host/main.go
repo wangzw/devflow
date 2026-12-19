@@ -30,10 +30,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	reg := core.New()
 	reg.Register(config.Module())
 	app := config.NewApp(reg).WithArgs(args...).WithStreams(&speedOut, &speedErr).WithoutCompletion()
-	addCommands(app.Root(), state, stdout, stderr, args)
+	addCommands(app.Root(), state, stdout, stderr, args, cliStatsOriginsSelection(args))
 
 	err := app.Execute(context.Background())
 	if err != nil {
+		if message, handled := cliStatsArgumentError(args, err); handled {
+			_, _ = fmt.Fprintln(stderr, message)
+			return cliExitUsage
+		}
 		code, message := cliFailure(err)
 		if message != "" {
 			_, _ = fmt.Fprintln(stderr, message)
