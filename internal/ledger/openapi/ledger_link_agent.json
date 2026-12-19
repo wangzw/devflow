@@ -1,0 +1,285 @@
+{
+  "components": {
+    "schemas": {
+      "Problem": {
+        "description": "An RFC 9457 problem document. This is the entry point's default error shape, which a host-supplied ErrorResponder may replace.",
+        "properties": {
+          "detail": {
+            "description": "A longer explanation of this occurrence, present only when the answering module has one to give. It may be a sentence rendered in the request language or a language-neutral token such as \"forbidden\", so clients must not parse it.",
+            "type": "string"
+          },
+          "instance": {
+            "description": "A URI identifying this occurrence; absent when there is none to give.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code the response is written with, repeated from the status line.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the kind of problem. A module that sets none gets the standard English status text for the status code.",
+            "type": "string"
+          },
+          "type": {
+            "description": "The machine-readable code identifying the kind of problem. A module that sets none gets the RFC 9457 default about:blank; codes this platform defines are URNs of the form urn:speed:<capability>:<code>.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ledgerAgent": {
+        "properties": {
+          "at": {
+            "description": "Time the link was recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "description": "Session name that recorded the link",
+            "type": "string"
+          },
+          "id": {
+            "description": "Agent link ID",
+            "format": "int64",
+            "type": "integer"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ledgerItem",
+            "description": "Item the link belongs to"
+          },
+          "kind": {
+            "description": "Agent link kind: workflow or agent",
+            "type": "string"
+          },
+          "ref": {
+            "description": "Identifier given by Claude Code",
+            "type": "string"
+          },
+          "remove_reason": {
+            "description": "Why the link was removed; null while active",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "removed_at": {
+            "description": "Time the link was removed; null while active",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "removed_by": {
+            "description": "Session name that removed the link; null while active",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ledgerItem": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "issue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerLinkAgentBody": {
+        "additionalProperties": false,
+        "properties": {
+          "item": {
+            "description": "Item to link, a unit or work item, written as an item reference (such as 12, #41 or example/app#41); #41 refers to the session's default project",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Agent link kind: workflow (a Workflow run) or agent (a subagent)",
+            "type": "string"
+          },
+          "ref": {
+            "description": "Identifier given by Claude Code: a Workflow run starts with wf_, a subagent starts with a, followed by ASCII letters, digits, _ or - and at most 64 characters in total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "kind",
+          "ref"
+        ],
+        "type": "object"
+      },
+      "ledgerLinkAgentOutput": {
+        "properties": {
+          "duplicate": {
+            "description": "True when an existing active link was returned and nothing was added",
+            "type": "boolean"
+          },
+          "link": {
+            "$ref": "#/components/schemas/ledgerAgent",
+            "description": "Agent link"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "devflow",
+    "version": "v1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ledger/link_agent": {
+      "post": {
+        "description": "Record that a Workflow run or subagent works on a unit or work item. Linking the same kind and ref to the same item again returns the original link; linking it to another item while active is rejected.",
+        "operationId": "ledger.link_agent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ledgerLinkAgentBody"
+              }
+            }
+          },
+          "description": "Agent link to record.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ledgerLinkAgentOutput"
+                }
+              }
+            },
+            "description": "Agent link and whether it was an existing one."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request parameters or format"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing session identifier or unregistered identifier"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The requested object does not exist"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request conflicts with the current state"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request body is over the endpoint's limit"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Commit does not exist"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal service error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "External system unavailable"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The service is stopping"
+          }
+        },
+        "security": [],
+        "summary": "Link an agent to an item",
+        "x-speed-mcp": {
+          "destructive": false,
+          "idempotent": false,
+          "read_only": false,
+          "servers": [
+            "devflow"
+          ]
+        }
+      }
+    }
+  }
+}
