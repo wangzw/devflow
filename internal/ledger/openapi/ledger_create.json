@@ -178,6 +178,10 @@
             },
             "type": "array"
           },
+          "introduced_by": {
+            "$ref": "#/components/schemas/ledgerIntroducedByInput",
+            "description": "Introduced by, written as {items[], unknown}: units that introduced the defect, or the reason it is unknown; write exactly one; only units can write it"
+          },
           "issue": {
             "description": "Issue number as an integer; not allowed for work items",
             "type": "integer"
@@ -238,6 +242,22 @@
           "blocks",
           "reason"
         ],
+        "type": "object"
+      },
+      "ledgerIntroducedByInput": {
+        "properties": {
+          "items": {
+            "description": "Units that introduced the defect, written as item references (such as 12, #41 or example/app#41)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unknown": {
+            "description": "Reason the unit that introduced the defect is unknown; write either items or unknown",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     }

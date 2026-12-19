@@ -136,6 +136,13 @@ func hcAssertEmptyArray(t *testing.T, label string, raw json.RawMessage) {
 	}
 }
 
+func hcAssertNullRaw(t *testing.T, label string, raw json.RawMessage) {
+	t.Helper()
+	if got := strings.TrimSpace(string(raw)); got != "null" {
+		t.Errorf("%s = %s, want null", label, got)
+	}
+}
+
 func hcAssertStringPtr(t *testing.T, label string, got *string, want string) {
 	t.Helper()
 	if got == nil {
@@ -552,6 +559,7 @@ func (f *hcFlow) verifyShowBeforeUpdate() {
 
 	itemRes := f.env.showItem("architect", f.unitA)
 	itemMap := hcAssertKeys(t, "show unit A response", itemRes.Body, hcShowItemKeys...)
+	hcAssertNullRaw(t, "show unit A introduced_by", itemMap["introduced_by"])
 	hcAssertKeys(t, "show unit A item", itemMap["item"], hcListItemKeys...)
 	hcAssertKeys(t, "show unit A parent", itemMap["parent"], hcLedgerItemKeys...)
 	var parent ledgerItem
@@ -787,6 +795,7 @@ func (f *hcFlow) verifyShowAfterUpdate() {
 
 	itemRes := f.env.showItem("architect", f.unitA)
 	itemMap := hcAssertKeys(t, "show unit A response after update", itemRes.Body, hcShowItemKeys...)
+	hcAssertNullRaw(t, "show unit A introduced_by after update", itemMap["introduced_by"])
 	hcAssertKeys(t, "show unit A item after update", itemMap["item"], hcListItemKeys...)
 	hcAssertKeys(t, "show unit A parent after update", itemMap["parent"], hcLedgerItemKeys...)
 	hcAssertListItemKeys(t, "show unit A children after update", itemMap["children"])
@@ -968,6 +977,7 @@ func (f *hcFlow) verifyShowAfterDispatch(baseline int64) {
 
 	itemRes := f.env.showItem("architect", f.unitA)
 	itemMap := hcAssertKeys(t, "show unit A response after dispatch", itemRes.Body, hcShowItemKeys...)
+	hcAssertNullRaw(t, "show unit A introduced_by after dispatch", itemMap["introduced_by"])
 	hcAssertKeys(t, "show unit A item after dispatch", itemMap["item"], hcListItemKeys...)
 	hcAssertEmptyArray(t, "show unit A dependencies after dispatch", itemMap["dependencies"])
 	events := hcRequireShowEvents(t, "show unit A events after dispatch", itemMap["events"], EventCreated, EventDispatched)

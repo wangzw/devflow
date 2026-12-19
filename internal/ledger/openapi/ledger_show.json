@@ -369,6 +369,63 @@
         },
         "type": "object"
       },
+      "ledgerIntroducedBy": {
+        "properties": {
+          "at": {
+            "description": "Time the latest introduced_by was recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "description": "Session name that recorded the latest introduced_by",
+            "type": "string"
+          },
+          "history": {
+            "description": "Earlier introduced_by values, ordered by the time they were changed; empty array when none",
+            "items": {
+              "$ref": "#/components/schemas/ledgerIntroducedByHistory"
+            },
+            "type": "array"
+          },
+          "items": {
+            "description": "Units that introduced the defect, ordered by ID; empty array when unknown is written",
+            "items": {
+              "$ref": "#/components/schemas/ledgerItem"
+            },
+            "type": "array"
+          },
+          "unknown": {
+            "description": "Reason the unit that introduced the defect is unknown; empty string when items are written",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ledgerIntroducedByHistory": {
+        "properties": {
+          "at": {
+            "description": "Time this introduced_by was recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "description": "Session name that recorded it",
+            "type": "string"
+          },
+          "items": {
+            "description": "Units that introduced the defect, ordered by ID; empty array when unknown is written",
+            "items": {
+              "$ref": "#/components/schemas/ledgerItem"
+            },
+            "type": "array"
+          },
+          "unknown": {
+            "description": "Reason the unit that introduced the defect is unknown; empty string when items are written",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ledgerItem": {
         "properties": {
           "id": {
@@ -616,6 +673,10 @@
               "$ref": "#/components/schemas/ledgerEvent"
             },
             "type": "array"
+          },
+          "introduced_by": {
+            "$ref": "#/components/schemas/ledgerIntroducedBy",
+            "description": "Introduced by of a unit; null when the unit has no introduced_by recorded, and absent for tasks and work items"
           },
           "item": {
             "$ref": "#/components/schemas/ledgerListItem",

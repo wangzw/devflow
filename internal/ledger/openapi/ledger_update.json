@@ -70,6 +70,22 @@
         ],
         "type": "object"
       },
+      "ledgerIntroducedByInput": {
+        "properties": {
+          "items": {
+            "description": "Units that introduced the defect, written as item references (such as 12, #41 or example/app#41)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unknown": {
+            "description": "Reason the unit that introduced the defect is unknown; write either items or unknown",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ledgerListItem": {
         "properties": {
           "assignee": {
@@ -141,6 +157,10 @@
               "$ref": "#/components/schemas/ledgerDependencyInput"
             },
             "type": "array"
+          },
+          "introduced_by": {
+            "$ref": "#/components/schemas/ledgerIntroducedByInput",
+            "description": "New introduced by, written as {items[], unknown}, replacing the current value; only units can write it, and it cannot be removed"
           },
           "issue": {
             "description": "New issue number; 0 removes it",
