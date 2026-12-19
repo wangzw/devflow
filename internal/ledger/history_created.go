@@ -46,5 +46,14 @@ func (w *writer) createdItemSnapshot(item itemRow) (*ItemSnapshot, error) {
 		issue := *item.Issue
 		snapshot.Issue = &issue
 	}
+	if item.Kind == KindUnit {
+		origins, err := loadDefectOrigins(w.tx, []ItemID{item.ID})
+		if err != nil {
+			return nil, err
+		}
+		if origin, ok := origins[item.ID]; ok {
+			snapshot.IntroducedBy = defectOriginSnapshot(origin)
+		}
+	}
 	return snapshot, nil
 }

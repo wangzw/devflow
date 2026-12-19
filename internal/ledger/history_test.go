@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/devflow/internal/session"
 )
@@ -90,7 +91,7 @@ func TestHistoryEventDataItemJSON(t *testing.T) {
 	})
 }
 
-// TestHistoryItemSnapshotJSON checks ItemSnapshot encodes null optional fields and [] dependencies and round-trips complete values.
+// TestHistoryItemSnapshotJSON checks ItemSnapshot encodes null optional fields and [] dependencies, and round-trips complete values including introduced_by.
 func TestHistoryItemSnapshotJSON(t *testing.T) {
 	t.Run("empty optional fields", func(t *testing.T) {
 		value := ItemSnapshot{Kind: KindTask, Title: "task", Dependencies: []DependencySnapshot{}}
@@ -98,7 +99,7 @@ func TestHistoryItemSnapshotJSON(t *testing.T) {
 		if err != nil {
 			t.Fatalf("json.Marshal: %v", err)
 		}
-		wantKeys := []string{"dependencies", "issue", "kind", "owner", "parent", "title"}
+		wantKeys := []string{"dependencies", "introduced_by", "issue", "kind", "owner", "parent", "title"}
 		if got := historyObjectKeys(t, data); !slices.Equal(got, wantKeys) {
 			t.Errorf("keys = %v, want %v", got, wantKeys)
 		}
@@ -106,7 +107,7 @@ func TestHistoryItemSnapshotJSON(t *testing.T) {
 		if err := json.Unmarshal(data, &fields); err != nil {
 			t.Fatalf("json.Unmarshal: %v", err)
 		}
-		for _, key := range []string{"issue", "owner", "parent"} {
+		for _, key := range []string{"introduced_by", "issue", "owner", "parent"} {
 			if got := string(fields[key]); got != "null" {
 				t.Errorf("%s = %s, want null", key, got)
 			}
@@ -143,10 +144,55 @@ func TestHistoryItemSnapshotJSON(t *testing.T) {
 			Issue:        &issue,
 			Owner:        &owner,
 			Dependencies: deps,
+			IntroducedBy: &DefectOriginSnapshot{
+				Items:   []ItemID{4, 9},
+				Unknown: "",
+				At:      time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC),
+				By:      session.SessionID(11),
+			},
 		}
 		data, err := json.Marshal(value)
 		if err != nil {
 			t.Fatalf("json.Marshal: %v", err)
+		}
+		var decoded ItemSnapshot
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+		if !reflect.DeepEqual(decoded, value) {
+			t.Errorf("round trip = %#v, want %#v", decoded, value)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+		var intro map[string]json.RawMessage
+		if err := json.Unmarshal(fields["introduced_by"], &intro); err != nil {
+			t.Fatalf("json.Unmarshal introduced_by: %v", err)
+		}
+		if got, want := historyObjectKeys(t, fields["introduced_by"]), []string{"at", "by", "items", "unknown"}; !slices.Equal(got, want) {
+			t.Errorf("introduced_by keys = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("unknown introduced_by", func(t *testing.T) {
+		value := ItemSnapshot{
+			Kind:         KindUnit,
+			Title:        "unit",
+			Dependencies: []DependencySnapshot{},
+			IntroducedBy: &DefectOriginSnapshot{
+				Items:   []ItemID{},
+				Unknown: "日志不全",
+				At:      time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC),
+				By:      session.SessionID(12),
+			},
+		}
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		if !strings.Contains(string(data), `"items":[]`) {
+			t.Errorf("json = %s, want empty items array", data)
 		}
 		var decoded ItemSnapshot
 		if err := json.Unmarshal(data, &decoded); err != nil {

@@ -28,11 +28,12 @@ type ledgerCreateInput struct {
 }
 
 type ledgerCreateItemInput struct {
-	Kind      string                   `json:"kind" required:"true" description:"Item kind: task, unit or work-item"`
-	Title     string                   `json:"title" required:"true" description:"Title"`
-	Parent    *string                  `json:"parent" description:"Parent item, written as an item reference (such as 12, #41 or example/app#41); required for work items; #41 refers to the project given in project for this call, or the session's default project when project is not given or omitted"`
-	Issue     *int                     `json:"issue" description:"Issue number as an integer; not allowed for work items"`
-	DependsOn *[]ledgerDependencyInput `json:"depends_on" description:"Dependencies; only units and work items can have them"`
+	Kind         string                   `json:"kind" required:"true" description:"Item kind: task, unit or work-item"`
+	Title        string                   `json:"title" required:"true" description:"Title"`
+	Parent       *string                  `json:"parent" description:"Parent item, written as an item reference (such as 12, #41 or example/app#41); required for work items; #41 refers to the project given in project for this call, or the session's default project when project is not given or omitted"`
+	Issue        *int                     `json:"issue" description:"Issue number as an integer; not allowed for work items"`
+	DependsOn    *[]ledgerDependencyInput `json:"depends_on" description:"Dependencies; only units and work items can have them"`
+	IntroducedBy *ledgerIntroducedByInput `json:"introduced_by" description:"Introduced by, written as {items[], unknown}: units that introduced the defect, or the reason it is unknown; write exactly one; only units can write it"`
 }
 
 type ledgerCreateOutput struct {
@@ -78,7 +79,7 @@ func rejectUnknownJSONFields(data []byte, allowed ...string) error {
 }
 
 func (in *ledgerCreateItemInput) UnmarshalJSON(data []byte) error {
-	if err := rejectUnknownJSONFields(data, "kind", "title", "parent", "issue", "depends_on"); err != nil {
+	if err := rejectUnknownJSONFields(data, "kind", "title", "parent", "issue", "depends_on", "introduced_by"); err != nil {
 		return err
 	}
 	type plain ledgerCreateItemInput
@@ -153,13 +154,14 @@ type createRefTarget struct {
 }
 
 type createItem struct {
-	kind        Kind
-	title       string
-	parent      *string
-	issue       *int
-	issueValue  int
-	deps        []dependencyInput
-	depsPresent bool
+	kind         Kind
+	title        string
+	parent       *string
+	issue        *int
+	issueValue   int
+	deps         []dependencyInput
+	depsPresent  bool
+	introducedBy *ledgerIntroducedByInput
 
 	parentTarget createRefTarget
 	hasParent    bool
@@ -170,6 +172,9 @@ type createItem struct {
 	existingItem Item
 	id           ItemID
 	isNew        bool
+
+	origin    introducedByValue
+	hasOrigin bool
 }
 
 type resolvedCreateDep struct {
@@ -251,8 +256,9 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 	batchByIssue := make(map[int]int)
 	for i, raw := range in.Items {
 		it := createItem{
-			parent: raw.Parent,
-			issue:  raw.Issue,
+			parent:       raw.Parent,
+			issue:        raw.Issue,
+			introducedBy: raw.IntroducedBy,
 		}
 		kind, ok := parseCreateKind(raw.Kind)
 		if !ok {
@@ -501,6 +507,33 @@ func (s *service) createInTx(ctx context.Context, w *writer, in ledgerCreateInpu
 		}
 		if err := w.tx.Model(&itemRow{}).Where("id = ?", it.id).Update("parent", parent).Error; err != nil {
 			return ledgerCreateOutput{}, fmt.Errorf("ledger: setting item parent: %w", err)
+		}
+	}
+
+	resolveIntroducedBy := s.createIntroducedByResolver(w.tx, project, batchByIssue, items)
+	for i := range items {
+		it := &items[i]
+		if it.introducedBy == nil {
+			continue
+		}
+		owner := Item{ID: it.id, Kind: it.kind, Title: it.title, Project: project.ID}
+		if it.duplicate {
+			owner = it.existingItem
+		}
+		value, err := parseIntroducedBy(owner, it.introducedBy, resolveIntroducedBy)
+		if err != nil {
+			return ledgerCreateOutput{}, appendErrorPrefix(err, createItemPrefix(i)+" ")
+		}
+		it.origin = value
+		it.hasOrigin = true
+	}
+	for i := range items {
+		it := &items[i]
+		if !it.isNew || !it.hasOrigin {
+			continue
+		}
+		if err := insertIntroducedBy(w.tx, it.id, it.origin, w.at, w.by); err != nil {
+			return ledgerCreateOutput{}, err
 		}
 	}
 
