@@ -73,9 +73,20 @@ func rfFillReach(f *judgeFixture, h *rfHistory) {
 
 func rfJudgeAtCurrent(f *judgeFixture, h *rfHistory) rfJudgement {
 	rfFillReach(f, h)
+	in := f.in
+	if in.Sizes == nil {
+		in.Sizes = make(map[ledger.EventID]ledger.Size)
+		for _, evs := range in.Events {
+			for _, e := range evs {
+				if e.Event == ledger.EventSubmitted {
+					in.Sizes[e.ID] = ledger.Size{State: ledger.SizeReady}
+				}
+			}
+		}
+	}
 	return rfJudgement{
-		External: judgeExternal(f.in),
-		Flow:     judgeFlow(f.in),
+		External: judgeExternal(in),
+		Flow:     judgeFlow(in),
 	}
 }
 

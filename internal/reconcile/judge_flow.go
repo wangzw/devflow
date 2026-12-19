@@ -26,11 +26,15 @@ func judgeFlow(in judgeInput) judgement {
 	waits := judgeWaits(in, x)
 	found = append(found, waits.Found...)
 
+	limits := judgeLimits(in, x)
+	found = append(found, limits.Found...)
+
 	var frozen []candidateKey
 	frozen = append(frozen, timing.Frozen...)
 	frozen = append(frozen, order.Frozen...)
 	frozen = append(frozen, content.Frozen...)
 	frozen = append(frozen, waits.Frozen...)
+	frozen = append(frozen, limits.Frozen...)
 
 	flowSortCandidates(found)
 	flowSortKeys(frozen)
