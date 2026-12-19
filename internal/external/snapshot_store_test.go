@@ -231,7 +231,7 @@ func TestSnapshotMigrationUpgrade(t *testing.T) {
 	if err := db.Raw(`SELECT file FROM db_migrations WHERE module = ? ORDER BY file`, ModuleName).Scan(&files).Error; err != nil {
 		t.Fatalf("read migration records: %v", err)
 	}
-	wantFiles := []string{"0001_projects.sql", "0002_observation.sql"}
+	wantFiles := []string{"0001_projects.sql", "0002_observation.sql", "0003_issue_metadata.sql"}
 	if !slices.Equal(files, wantFiles) {
 		t.Errorf("migration files = %v, want %v", files, wantFiles)
 	}

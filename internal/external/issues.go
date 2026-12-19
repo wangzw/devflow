@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	issueSinceKey  = "issues.since"
-	issueFullKey   = "issues.full_at"
-	issueBackoff   = 5 * time.Minute
-	issueFullEvery = 24 * time.Hour
+	issueSinceKey      = "issues.since"
+	issueFullKey       = "issues.full_at"
+	issueMetadataKey   = "issues.metadata"
+	issueMetadataValue = "1"
+	issueBackoff       = 5 * time.Minute
+	issueFullEvery     = 24 * time.Hour
 )
 
 type issueAPI struct {
@@ -29,6 +31,8 @@ type issueAPI struct {
 	State         string               `json:"state"`
 	StateReason   *string              `json:"state_reason"`
 	Labels        []issueAPILabel      `json:"labels"`
+	Type          *issueAPIType        `json:"type"`
+	CreatedAt     time.Time            `json:"created_at"`
 	ClosedAt      *time.Time           `json:"closed_at"`
 	UpdatedAt     time.Time            `json:"updated_at"`
 	RepositoryURL string               `json:"repository_url"`
@@ -36,6 +40,10 @@ type issueAPI struct {
 }
 
 type issueAPILabel struct {
+	Name string `json:"name"`
+}
+
+type issueAPIType struct {
 	Name string `json:"name"`
 }
 
@@ -83,8 +91,10 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 	deletions := make([]int, 0)
 
 	first := in.Positions.Get(issueSinceKey) == ""
+	backfill := !first && in.Positions.Get(issueMetadataKey) == ""
 	fullDue := false
 	setSince := false
+	markMetadata := false
 	var since time.Time
 
 	if first {
@@ -95,12 +105,29 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 		items = dedupIssues(items)
 		addRaw(items)
 		setSince = true
+		markMetadata = true
 		if hasIssue(items) {
 			if latest, ok := latestEntryUpdated(items); ok {
 				since = issueSinceAfter(latest, startedAt)
 			}
 		}
 		fullDue = true
+	} else if backfill {
+		items, err := listAll[issueAPI](ctx, m.gh, listPath, issueListQuery("all", "created"))
+		if err != nil {
+			return nil, readFailed("issue", err)
+		}
+		items = dedupIssues(items)
+		addRaw(items)
+		markMetadata = true
+		fullDue = issueFullDue(startedAt, in.Positions.Get(issueFullKey))
+		if fullDue {
+			removed, err := m.compareOpenIssues(ctx, in, listPath, addRaw)
+			if err != nil {
+				return nil, readFailed("issue", err)
+			}
+			deletions = removed
+		}
 	} else {
 		previous, err := parseIssueTime(in.Positions.Get(issueSinceKey))
 		if err != nil {
@@ -143,6 +170,10 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 			Title:       raw.Title,
 			Open:        raw.State == "open",
 			StateLabels: labels,
+			CreatedAt:   raw.CreatedAt.UTC(),
+		}
+		if raw.Type != nil {
+			issue.Type = raw.Type.Name
 		}
 		if !issue.Open && raw.ClosedAt != nil {
 			issue.ClosedAt = raw.ClosedAt.UTC()
@@ -217,6 +248,11 @@ func (m *module) readIssues(ctx context.Context, in roundInput) (apply, error) {
 		}
 		if fullDue {
 			if err := w.SetPosition(issueFullKey, formatIssueFullAt(fullAt)); err != nil {
+				return err
+			}
+		}
+		if markMetadata {
+			if err := w.SetPosition(issueMetadataKey, issueMetadataValue); err != nil {
 				return err
 			}
 		}

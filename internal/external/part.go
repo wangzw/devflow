@@ -161,6 +161,8 @@ type issueRow struct {
 	title      string
 	open       int
 	labels     string
+	issueType  string
+	createdAt  string
 	closedAt   string
 	reopenedAt string
 }
@@ -175,6 +177,8 @@ func makeIssueRow(issue Issue) (issueRow, error) {
 		title:      issue.Title,
 		open:       boolInt(issue.Open),
 		labels:     labels,
+		issueType:  issue.Type,
+		createdAt:  timeText(issue.CreatedAt),
 		closedAt:   timeText(issue.ClosedAt),
 		reopenedAt: timeText(issue.ReopenedAt),
 	}, nil
@@ -182,6 +186,10 @@ func makeIssueRow(issue Issue) (issueRow, error) {
 
 func (r issueRow) issue() (Issue, error) {
 	labels, err := decodeStrings(r.labels)
+	if err != nil {
+		return Issue{}, err
+	}
+	createdAt, err := parseTimeText(r.createdAt)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -198,6 +206,8 @@ func (r issueRow) issue() (Issue, error) {
 		Title:       r.title,
 		Open:        r.open != 0,
 		StateLabels: labels,
+		Type:        r.issueType,
+		CreatedAt:   createdAt,
 		ClosedAt:    closedAt,
 		ReopenedAt:  reopenedAt,
 	}, nil
@@ -205,7 +215,7 @@ func (r issueRow) issue() (Issue, error) {
 
 func loadIssueRows(tx *gorm.DB, id ProjectID) (map[int]issueRow, error) {
 	rows, err := tx.Raw(
-		`SELECT number, title, is_open, state_labels, closed_at, reopened_at
+		`SELECT number, title, is_open, state_labels, type, created_at, closed_at, reopened_at
 		 FROM external_issues WHERE project_id = ? ORDER BY number`, id,
 	).Rows()
 	if err != nil {
@@ -216,10 +226,11 @@ func loadIssueRows(tx *gorm.DB, id ProjectID) (map[int]issueRow, error) {
 	out := make(map[int]issueRow)
 	for rows.Next() {
 		var row issueRow
-		var closedAt, reopenedAt sql.NullString
-		if err := rows.Scan(&row.number, &row.title, &row.open, &row.labels, &closedAt, &reopenedAt); err != nil {
+		var createdAt, closedAt, reopenedAt sql.NullString
+		if err := rows.Scan(&row.number, &row.title, &row.open, &row.labels, &row.issueType, &createdAt, &closedAt, &reopenedAt); err != nil {
 			return nil, err
 		}
+		row.createdAt = validText(createdAt)
 		row.closedAt = validText(closedAt)
 		row.reopenedAt = validText(reopenedAt)
 		out[row.number] = row
@@ -289,17 +300,18 @@ func (w *snapshotWriter) PutIssues(in []Issue) error {
 		end := min(start+batchSize, len(changed))
 		chunk := changed[start:end]
 		var query strings.Builder
-		query.WriteString(`INSERT INTO external_issues (project_id, number, title, is_open, state_labels, closed_at, reopened_at) VALUES `)
-		args := make([]any, 0, len(chunk)*7)
+		query.WriteString(`INSERT INTO external_issues (project_id, number, title, is_open, state_labels, type, created_at, closed_at, reopened_at) VALUES `)
+		args := make([]any, 0, len(chunk)*9)
 		for i, row := range chunk {
 			if i > 0 {
 				query.WriteString(", ")
 			}
-			query.WriteString("(?, ?, ?, ?, ?, ?, ?)")
-			args = append(args, w.project, row.number, row.title, row.open, row.labels, nullableText(row.closedAt), nullableText(row.reopenedAt))
+			query.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?)")
+			args = append(args, w.project, row.number, row.title, row.open, row.labels, row.issueType, nullableText(row.createdAt), nullableText(row.closedAt), nullableText(row.reopenedAt))
 		}
 		query.WriteString(` ON CONFLICT (project_id, number) DO UPDATE SET
 			title = excluded.title, is_open = excluded.is_open, state_labels = excluded.state_labels,
+			type = excluded.type, created_at = excluded.created_at,
 			closed_at = excluded.closed_at, reopened_at = excluded.reopened_at`)
 		if err := w.tx.Exec(query.String(), args...).Error; err != nil {
 			return err

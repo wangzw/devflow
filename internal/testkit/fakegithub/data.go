@@ -32,6 +32,8 @@ type Issue struct {
 	State string
 	// Labels are the names of labels attached to the issue.
 	Labels []string
+	// Type is the issue type name, such as Bug; empty means the issue has no type.
+	Type string
 	// CreatedAt and UpdatedAt are when the issue was created and last changed;
 	// an empty CreatedAt reuses the previous issue's value and UpdatedAt means now.
 	// Read times are UTC with second precision.

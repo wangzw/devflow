@@ -25,6 +25,7 @@ type issueResponse struct {
 	State         string                `json:"state"`
 	StateReason   *string               `json:"state_reason"`
 	Labels        []issueLabel          `json:"labels"`
+	Type          *issueTypeResponse    `json:"type,omitempty"`
 	CreatedAt     time.Time             `json:"created_at"`
 	UpdatedAt     time.Time             `json:"updated_at"`
 	ClosedAt      *time.Time            `json:"closed_at"`
@@ -33,6 +34,10 @@ type issueResponse struct {
 }
 
 type issueLabel struct {
+	Name string `json:"name"`
+}
+
+type issueTypeResponse struct {
 	Name string `json:"name"`
 }
 
@@ -69,6 +74,7 @@ type issueListEntry struct {
 	title       string
 	state       string
 	labels      []string
+	typ         string
 	createdAt   time.Time
 	updatedAt   time.Time
 	closedAt    time.Time
@@ -380,6 +386,7 @@ func issueListEntryFromIssue(issue Issue) issueListEntry {
 		title:     issue.Title,
 		state:     issue.State,
 		labels:    slices.Clone(issue.Labels),
+		typ:       issue.Type,
 		createdAt: issue.CreatedAt,
 		updatedAt: issue.UpdatedAt,
 		closedAt:  issue.ClosedAt,
@@ -414,6 +421,10 @@ func issueResponseFromEntry(r *repository, entry issueListEntry) issueResponse {
 	if !entry.closedAt.IsZero() {
 		closedAt = &entry.closedAt
 	}
+	var typ *issueTypeResponse
+	if entry.typ != "" {
+		typ = &issueTypeResponse{Name: entry.typ}
+	}
 	var pullLink *issuePullRequestLink
 	if entry.pull != nil {
 		pullLink = &issuePullRequestLink{
@@ -426,6 +437,7 @@ func issueResponseFromEntry(r *repository, entry issueListEntry) issueResponse {
 		State:         entry.state,
 		StateReason:   entry.stateReason,
 		Labels:        labels,
+		Type:          typ,
 		CreatedAt:     entry.createdAt,
 		UpdatedAt:     entry.updatedAt,
 		ClosedAt:      closedAt,

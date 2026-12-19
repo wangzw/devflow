@@ -1499,3 +1499,119 @@ func TestCommentTimesNormalizedAndSecondOrder(t *testing.T) {
 		t.Errorf("comments since base+1s = %v, want [1 3]", got)
 	}
 }
+
+// TestIssueTypeResponses checks that issue lists, single reads and control
+// methods agree on the issue type for typed, untyped and updated issues.
+func TestIssueTypeResponses(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
+	clk := newTestClock(base)
+	s := New(t, clk.Now)
+	s.SetRepo("acme/repo", Repo{ID: 21})
+	at := base.Add(time.Hour)
+	s.SetIssue("acme/repo", Issue{Number: 1, Title: "typed", Type: "Bug", CreatedAt: at, UpdatedAt: at})
+	s.SetIssue("acme/repo", Issue{Number: 2, Title: "untyped", CreatedAt: at, UpdatedAt: at})
+
+	assertType := func(label string, item map[string]any, want string) {
+		t.Helper()
+		if want == "" {
+			if value, exists := item["type"]; exists {
+				t.Errorf("%s type = %v, want omitted", label, value)
+			}
+		} else {
+			raw, exists := item["type"]
+			if !exists {
+				t.Errorf("%s has no type, want %q", label, want)
+				return
+			}
+			obj, ok := raw.(map[string]any)
+			if !ok {
+				t.Errorf("%s type = %v, want object", label, raw)
+				return
+			}
+			assertIssuesFields(t, label+" type", obj, "name")
+			if got := issuesString(t, label+" type.name", obj["name"]); got != want {
+				t.Errorf("%s type.name = %q, want %q", label, got, want)
+			}
+		}
+		raw := issuesString(t, label+" created_at", item["created_at"])
+		if !strings.HasSuffix(raw, "Z") || !issuesTime(t, label+" created_at", item["created_at"]).Equal(at) {
+			t.Errorf("%s created_at = %q, want %v in UTC", label, raw, at)
+		}
+	}
+	checkListAndSingle := func(number int, want string) {
+		t.Helper()
+		resp, body := request(t, nil, http.MethodGet, s.URL()+"/repos/acme/repo/issues?state=all&sort=created&direction=asc", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list issues: status = %d, want 200 (body %s)", resp.StatusCode, body)
+		}
+		items := decodeIssuesArray(t, "list issues", body)
+		item := issuesItemByNumber(t, "list issues", items, number)
+		wantFields := issueFieldsWanted()
+		if want != "" {
+			wantFields = issueFieldsWanted("type")
+		}
+		assertIssuesFields(t, fmt.Sprintf("list issue %d", number), item, wantFields...)
+		assertType(fmt.Sprintf("list issue %d", number), item, want)
+
+		resp, body = request(t, nil, http.MethodGet, fmt.Sprintf("%s/repos/acme/repo/issues/%d", s.URL(), number), nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("single issue %d: status = %d, want 200 (body %s)", number, resp.StatusCode, body)
+		}
+		single := decodeIssuesObject(t, fmt.Sprintf("single issue %d", number), body)
+		assertIssuesFields(t, fmt.Sprintf("single issue %d", number), single, wantFields...)
+		assertType(fmt.Sprintf("single issue %d", number), single, want)
+	}
+	checkListAndSingle(1, "Bug")
+	checkListAndSingle(2, "")
+
+	s.SetIssue("acme/repo", Issue{Number: 3, Title: "set typed", Type: "Feature", CreatedAt: at, UpdatedAt: at})
+	checkListAndSingle(3, "Feature")
+	stored := s.Issues("acme/repo")
+	if len(stored) != 3 || stored[2].Number != 3 || stored[2].Type != "Feature" {
+		t.Errorf("Issues = %+v, want issue 3 with type Feature", stored)
+	}
+	details := s.IssueDetails("acme/repo")
+	if len(details) != 3 || details[2].Type != "Feature" || details[2].Issue.Type != "Feature" {
+		t.Errorf("IssueDetails[2] = %+v, want type Feature on detail and issue", details[2])
+	}
+
+	clk.Advance(time.Hour)
+	created := s.CreateIssue("acme/repo", IssueDetail{
+		Issue: Issue{Title: "created"},
+		Type:  "Task",
+	})
+	if created.Type != "Task" || created.Issue.Type != "Task" {
+		t.Errorf("CreateIssue type = %q/%q, want Task/Task", created.Type, created.Issue.Type)
+	}
+	checkListAndSingle(created.Number, "Task")
+
+	embedded := s.CreateIssue("acme/repo", IssueDetail{Issue: Issue{Title: "embedded", Type: "Bug"}})
+	if embedded.Type != "Bug" || embedded.Issue.Type != "Bug" {
+		t.Errorf("CreateIssue embedded type = %q/%q, want Bug/Bug", embedded.Type, embedded.Issue.Type)
+	}
+	checkListAndSingle(embedded.Number, "Bug")
+
+	if err := s.ChangeIssue("acme/repo", created.Number, func(d *IssueDetail) { d.Type = "Bug" }); err != nil {
+		t.Fatalf("ChangeIssue type: %v", err)
+	}
+	checkListAndSingle(created.Number, "Bug")
+	details = s.IssueDetails("acme/repo")
+	if found := details[len(details)-2]; found.Number != created.Number || found.Type != "Bug" || found.Issue.Type != "Bug" {
+		t.Errorf("IssueDetails after ChangeIssue = %+v, want Bug", found)
+	}
+
+	if err := s.ChangeIssue("acme/repo", created.Number, func(d *IssueDetail) { d.Issue.Type = "Task" }); err != nil {
+		t.Fatalf("ChangeIssue embedded type: %v", err)
+	}
+	checkListAndSingle(created.Number, "Task")
+
+	if err := s.ChangeIssue("acme/repo", created.Number, func(d *IssueDetail) { d.Type = "" }); err != nil {
+		t.Fatalf("ChangeIssue clear type: %v", err)
+	}
+	checkListAndSingle(created.Number, "")
+
+	s.SetIssue("acme/repo", Issue{Number: 1, Title: "typed", CreatedAt: at, UpdatedAt: at})
+	checkListAndSingle(1, "")
+}

@@ -51,6 +51,8 @@ type Issue struct {
 	Title       string    // issue title.
 	Open        bool      // whether the issue is open.
 	StateLabels []string  // all labels on the issue.
+	Type        string    // issue type name, such as Bug; empty when the issue has no type.
+	CreatedAt   time.Time // when the issue was created, in UTC; zero before backfill.
 	ClosedAt    time.Time // zero while open.
 	ReopenedAt  time.Time // most recent reopening; zero if never reopened.
 }

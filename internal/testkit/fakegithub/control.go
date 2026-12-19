@@ -40,7 +40,6 @@ type IssueComment struct {
 type issueExtra struct {
 	id          int64
 	body        string
-	typ         string
 	stateReason string
 	assignees   []string
 	parent      int
@@ -69,6 +68,9 @@ func (s *Server) CreateIssue(project string, d IssueDetail) IssueDetail {
 
 	out := cloneIssue(d.Issue)
 	out.Number = number
+	if d.Type != "" {
+		out.Type = d.Type
+	}
 	if out.State == "" {
 		out.State = "open"
 	}
@@ -112,7 +114,6 @@ func (s *Server) CreateIssue(project string, d IssueDetail) IssueDetail {
 	repo.issueExtras[number] = issueExtra{
 		id:          id,
 		body:        d.Body,
-		typ:         d.Type,
 		stateReason: d.StateReason,
 		assignees:   slices.Clone(d.Assignees),
 		parent:      d.Parent,
@@ -201,7 +202,12 @@ func (s *Server) ChangeIssue(project string, number int, change func(*IssueDetai
 		before.ClosedAt = time.Time{}
 	}
 
+	issueType := before.Type
+	if issueType == oldIssue.Type && before.Issue.Type != oldIssue.Type {
+		issueType = before.Issue.Type
+	}
 	out := cloneIssue(before.Issue)
+	out.Type = issueType
 	repo.updateClosedEvents(number, hadOld, oldIssue, out)
 	repo.issues[number] = out
 	if repo.issueExtras == nil {
@@ -210,7 +216,6 @@ func (s *Server) ChangeIssue(project string, number int, change func(*IssueDetai
 	repo.issueExtras[number] = issueExtra{
 		id:          before.ID,
 		body:        before.Body,
-		typ:         before.Type,
 		stateReason: before.StateReason,
 		assignees:   slices.Clone(before.Assignees),
 		parent:      before.Parent,
@@ -351,10 +356,10 @@ func (s *Server) issueDetailLocked(repo *repository, number int) (IssueDetail, b
 		return IssueDetail{}, false
 	}
 	detail := IssueDetail{Issue: cloneIssue(issue)}
+	detail.Type = issue.Type
 	if extra, ok := repo.issueExtras[number]; ok {
 		detail.ID = extra.id
 		detail.Body = extra.body
-		detail.Type = extra.typ
 		detail.StateReason = extra.stateReason
 		detail.Assignees = slices.Clone(extra.assignees)
 		detail.Parent = extra.parent
