@@ -1029,6 +1029,45 @@ func TestReplaySessionsPriority(t *testing.T) {
 	}
 }
 
+// TestReplaySessionsPartialBucket checks that a window end inside a bucket
+// truncates the final grid cell's data-end to the window end.
+func TestReplaySessionsPartialBucket(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-partial")
+	snapshot := replaySessionsRender(t, ctx, "")
+	if len(snapshot.Rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(snapshot.Rows))
+	}
+	row := replaySessionsRowOf(t, snapshot, "alice")
+	base := time.Date(2026, 12, 17, 10, 0, 0, 0, replayTestLoc)
+	to := time.Date(2026, 12, 17, 10, 12, 30, 0, replayTestLoc)
+	got := replaySessionsGrid(t, row, base)
+	if len(got) != 13 {
+		t.Fatalf("grid cells = %d, want 13", len(got))
+	}
+	for index := 0; index <= 12; index++ {
+		element, ok := got[index]
+		if !ok {
+			t.Errorf("minute %d missing", index)
+			continue
+		}
+		if element.Kind != "no-telemetry" {
+			t.Errorf("minute %d kind = %q, want no-telemetry", index, element.Kind)
+		}
+	}
+	last, ok := got[12]
+	if !ok {
+		t.Fatal("final grid cell missing")
+	}
+	if gotStart, wantStart := replaySessionsParseTime(t, last.Start), time.Date(2026, 12, 17, 10, 12, 0, 0, replayTestLoc); !gotStart.Equal(wantStart) {
+		t.Errorf("final grid cell start = %v, want %v", gotStart, wantStart)
+	}
+	if gotEnd, wantEnd := replaySessionsParseTime(t, last.End), to; !gotEnd.Equal(wantEnd) {
+		t.Errorf("final grid cell end = %v, want window end %v", gotEnd, wantEnd)
+	}
+	replaySessionsAssertGridEnds(t, row, to)
+}
+
 // TestReplaySessionsIntervals checks that wait segments use occurrence times
 // clipped to the window and that resolved pendings stop explaining cells.
 func TestReplaySessionsIntervals(t *testing.T) {
