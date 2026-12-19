@@ -70,6 +70,8 @@ func (m *module) blameGitError(parent, limited context.Context, set cloneSet, co
 	switch {
 	case errors.Is(err, git.ErrMergeCommit):
 		return apperr.New(apperr.InvalidArgument, "merge commit")
+	case errors.Is(err, git.ErrAmbiguousCommit):
+		return apperr.New(apperr.InvalidArgument, "ambiguous commit id")
 	case errors.Is(err, git.ErrMissing):
 		return m.blameMissingCommit(parent, limited, set, commit)
 	default:

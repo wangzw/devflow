@@ -444,6 +444,26 @@ func TestBlameRejectionsAndRoot(t *testing.T) {
 	})
 }
 
+// TestBlameAmbiguousPrefix checks that an abbreviated commit ID matching
+// several commits reports an ambiguous commit ID instead of a missing commit.
+func TestBlameAmbiguousPrefix(t *testing.T) {
+	f := newFixture(t)
+	const name = "example/blame-ambiguous"
+	repo := f.Repo(name)
+	project := f.Register(name)
+	clone := repo.Path()
+	first, second, prefix := resolveCollisionForTest(t, repo, clone)
+	if len(prefix) != 7 || first[:7] != prefix || second[:7] != prefix || first == second {
+		t.Fatalf("collision helper returned %s, %s, prefix %q; want two commits sharing a 7-character prefix", first, second, prefix)
+	}
+
+	_, err := f.M.Blame(t.Context(), project.ID, prefix)
+	appErr := originRequireCode(t, err, apperr.InvalidArgument)
+	if appErr.Detail != "ambiguous commit id" {
+		t.Errorf("detail = %q, want %q", appErr.Detail, "ambiguous commit id")
+	}
+}
+
 // TestBlameAlternateObjects checks that a commit only in another complete clone is blamed through its object store.
 func TestBlameAlternateObjects(t *testing.T) {
 	f := newFixture(t)

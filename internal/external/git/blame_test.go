@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -234,6 +235,81 @@ func TestBlameParentsRootAndMerge(t *testing.T) {
 	}
 	if _, err := runner.Blame(ctx, clone, []string{t.TempDir()}, root); !errors.Is(err, ErrNotRepo) {
 		t.Errorf("Blame(bad alternate) error = %v, want ErrNotRepo", err)
+	}
+}
+
+func blameCollidingCommits(t *testing.T, repo *sandbox.Repo, dir string) (string, string, string) {
+	t.Helper()
+	tree := commitsRepo(t, repo, dir, "rev-parse", "HEAD^{tree}")
+	parent := commitsRepo(t, repo, dir, "rev-parse", "HEAD")
+	type candidate struct {
+		body string
+		full string
+	}
+	seen := make(map[string]candidate)
+	for i := 0; i < 1<<20; i++ {
+		timestamp := int64(1767225600 + i)
+		body := fmt.Sprintf(
+			"tree %s\nparent %s\nauthor Blame Tester <blame@example.com> %d +0000\ncommitter Blame Tester <blame@example.com> %d +0000\n\nblame collision %d\n",
+			tree, parent, timestamp, timestamp, i,
+		)
+		data := append([]byte(fmt.Sprintf("commit %d\x00", len(body))), body...)
+		sum := sha1.Sum(data)
+		full := hex.EncodeToString(sum[:])
+		prefix := full[:7]
+		if previous, ok := seen[prefix]; ok && previous.full != full {
+			first := blameWriteCommitObject(t, repo, dir, previous.body)
+			second := blameWriteCommitObject(t, repo, dir, body)
+			if first != previous.full || second != full {
+				t.Fatalf("written commit IDs = %s, %s; want %s, %s", first, second, previous.full, full)
+			}
+			return first, second, prefix
+		}
+		seen[prefix] = candidate{body: body, full: full}
+	}
+	t.Fatal("no colliding 7-character commit prefix found")
+	return "", "", ""
+}
+
+func blameWriteCommitObject(t *testing.T, repo *sandbox.Repo, dir, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "commit-object")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write commit object: %v", err)
+	}
+	out, err := repo.Git(dir, "hash-object", "-t", "commit", "-w", path)
+	if err != nil {
+		t.Fatalf("hash commit object: %v", err)
+	}
+	return strings.TrimSpace(out)
+}
+
+// TestBlameAmbiguousPrefix checks that an abbreviated commit ID matching
+// several commits returns an ambiguity error while other lookups report it missing.
+func TestBlameAmbiguousPrefix(t *testing.T) {
+	repo, clone := blameNewClone(t)
+	first, second, prefix := blameCollidingCommits(t, repo, clone)
+	if len(prefix) != 7 || first[:7] != prefix || second[:7] != prefix || first == second {
+		t.Fatalf("collision helper returned %s, %s, prefix %q; want two commits sharing a 7-character prefix", first, second, prefix)
+	}
+	ctx := context.Background()
+	runner := New(Options{})
+
+	got, err := runner.Blame(ctx, clone, nil, prefix)
+	if err == nil {
+		t.Fatalf("Blame(ambiguous) = %+v, want ambiguity error", got)
+	}
+	if errors.Is(err, ErrMissing) {
+		t.Errorf("Blame(ambiguous) error = %v, want ErrAmbiguousCommit rather than ErrMissing", err)
+	}
+	if !errors.Is(err, ErrAmbiguousCommit) {
+		t.Errorf("Blame(ambiguous) error = %v, want ErrAmbiguousCommit", err)
+	}
+	if got != nil {
+		t.Errorf("Blame(ambiguous) = %+v, want nil", got)
+	}
+	if _, err := runner.Parents(ctx, clone, nil, prefix); !errors.Is(err, ErrMissing) {
+		t.Errorf("Parents(ambiguous) error = %v, want ErrMissing", err)
 	}
 }
 

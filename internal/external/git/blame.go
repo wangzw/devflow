@@ -19,6 +19,9 @@ type Blamed struct {
 // ErrMergeCommit reports a merge commit whose changed lines Blame will not attribute.
 var ErrMergeCommit = errors.New("merge commit")
 
+// ErrAmbiguousCommit reports an abbreviated commit ID that matches more than one commit.
+var ErrAmbiguousCommit = errors.New("ambiguous commit")
+
 // Parents returns the full lowercase commit IDs of commit's parents in order.
 // It accepts abbreviated hexadecimal commit IDs and returns an empty slice for
 // a root commit. Missing commits return ErrMissing and an unusable dir or
@@ -78,8 +81,9 @@ func (r *Runner) parentsOf(ctx context.Context, dir string, env []string, full s
 // Blame returns the writer commits of the parent lines commit changed or
 // deleted, summed per writer and ordered by line count descending, then commit
 // ID ascending. Root commits return an empty slice, merge commits
-// ErrMergeCommit, missing commits ErrMissing and an unusable repository
-// ErrNotRepo; binary and submodule changes are skipped.
+// ErrMergeCommit, missing commits ErrMissing, abbreviated IDs matching several
+// commits ErrAmbiguousCommit and an unusable repository ErrNotRepo; binary and
+// submodule changes are skipped.
 func (r *Runner) Blame(ctx context.Context, dir string, alternates []string, commit string) ([]Blamed, error) {
 	if err := validateCommitIDs([]string{commit}); err != nil {
 		return nil, err
@@ -96,8 +100,16 @@ func (r *Runner) Blame(ctx context.Context, dir string, alternates []string, com
 	if err != nil {
 		return nil, err
 	}
-	if err = missingCommitError([]string{commit}, resolved); err != nil {
-		return nil, err
+	if resolved[0] == "" {
+		var ambiguous bool
+		ambiguous, err = r.ambiguousCommitPrefix(ctx, dir, env, commit)
+		if err != nil {
+			return nil, err
+		}
+		if ambiguous {
+			return nil, ErrAmbiguousCommit
+		}
+		return nil, fmt.Errorf("%w: %s", ErrMissing, commit)
 	}
 	full := resolved[0]
 	parents, err := r.parentsOf(ctx, dir, env, full)
@@ -175,6 +187,35 @@ func (r *Runner) Blame(ctx context.Context, dir string, alternates []string, com
 	}
 	sortBlamed(result)
 	return result, nil
+}
+
+func (r *Runner) ambiguousCommitPrefix(ctx context.Context, dir string, env []string, commit string) (bool, error) {
+	if len(commit) < 4 {
+		return false, nil
+	}
+	out, err := r.run(ctx, call{
+		dir:  dir,
+		args: []string{"rev-parse", "--disambiguate=" + strings.ToLower(commit)},
+		env:  env,
+	})
+	if err != nil {
+		return false, err
+	}
+	candidates := splitOutputLines(out)
+	if len(candidates) < 2 {
+		return false, nil
+	}
+	resolved, err := r.resolveCommits(ctx, dir, env, candidates)
+	if err != nil {
+		return false, err
+	}
+	commits := 0
+	for _, full := range resolved {
+		if full != "" {
+			commits++
+		}
+	}
+	return commits > 1, nil
 }
 
 func sortBlamed(result []Blamed) {
