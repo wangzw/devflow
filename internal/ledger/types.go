@@ -91,11 +91,13 @@ type Item struct {
 type EventRecord struct {
 	ID                                EventID            // event ID.
 	Item                              ItemID             // item the event belongs to.
+	Position                          int                // position within the item, starting from 1.
 	At                                time.Time          // when the event was recorded.
 	By                                session.SessionID  // zero means recorded by the service.
 	Event                             Event              // event name.
 	Commit                            string             // commit recorded by the event; empty when none.
 	CommitAt                          time.Time          // committer date of Commit; zero when none or unreadable.
+	CorrectedAt                       time.Time          // latest correction time; zero when never corrected.
 	Base                              string             // merge base recorded by the event; empty when none.
 	Branch                            string             // branch recorded by the event; empty when none.
 	Note                              string             // note recorded by the event; empty when none.
@@ -107,6 +109,20 @@ type EventRecord struct {
 	Backfilled                        bool               // whether the event was backfilled later.
 	ChangesStatus                     bool               // whether the event changed the item's status.
 	StartMet, BoardMet, ChildrenEnded *bool              // conditions at recording time; nil when not applicable or backfilled
+}
+
+// Cursor resumes EventsBetween after the last event of the previous page.
+type Cursor struct {
+	At time.Time // display time (UTC) of the last returned event.
+	ID EventID   // ID of the last returned event.
+}
+
+// ItemState is an item's status at a point in time.
+type ItemState struct {
+	Item   ItemID    // item ID.
+	Status Event     // status at that time.
+	Since  time.Time // display time (UTC) when the item entered Status.
+	Rework bool      // whether the item was reworking at that time.
 }
 
 // Dependency is an item's dependency on another item.
@@ -449,6 +465,18 @@ type Service interface {
 	// or after since, ordered by item ID and, within an item, in the order
 	// Events returns them. An empty events selects every kind.
 	EventsSince(tx *gorm.DB, project external.ProjectID, events []Event, since time.Time) ([]EventRecord, error)
+	// EventsBetween returns non-deleted events of the project whose display
+	// time falls in [from, to), ordered by display time and ID, after the given
+	// cursor, up to limit events. Display time is OccurredAt when recorded,
+	// otherwise At. When more events remain, it returns the cursor of the last
+	// event returned. Causes include the display text and deletion flag matching
+	// ledger.show. Limit must be positive.
+	EventsBetween(tx *gorm.DB, project external.ProjectID, from, to time.Time, after *Cursor, limit int) ([]EventRecord, *Cursor, error)
+	// StatusAt returns the project items established and not ended at t, with
+	// their status and rework state derived from non-deleted events whose
+	// display time is strictly before t, ordered by the display time and ID of
+	// the event that set the current status.
+	StatusAt(tx *gorm.DB, project external.ProjectID, t time.Time) ([]ItemState, error)
 	// ContentSnapshot returns the project items that have a non-deleted event
 	// with ID greater than after, ordered by ID, together with all non-deleted
 	// events of those items keyed by item ID in Events order. Each item has

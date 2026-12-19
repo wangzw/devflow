@@ -883,7 +883,26 @@ func showLedgerSizeLines(lines external.Lines) *ledgerSizeLines {
 }
 
 func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent map[EventID][]Cause) (map[EventID][]ledgerCause, error) {
+	resolved, err := s.resolveEventCauses(tx, eventIDs, causesByEvent)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[EventID][]ledgerCause, len(eventIDs))
+	for _, id := range eventIDs {
+		list := make([]ledgerCause, 0, len(causesByEvent[id]))
+		for _, cause := range causesByEvent[id] {
+			shown, ok := resolved[cause]
+			if !ok {
+				return nil, fmt.Errorf("ledger: cause %s %d was not resolved", cause.Kind, cause.ID)
+			}
+			list = append(list, ledgerCause(shown))
+		}
+		out[id] = list
+	}
+	return out, nil
+}
+
+func (s *service) resolveEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent map[EventID][]Cause) (map[Cause]Cause, error) {
 	unique := make(map[Cause]bool)
 	var targetEventIDs, targetDecisionIDs, targetPendingIDs, targetWaitIDs []int64
 	for _, id := range eventIDs {
@@ -993,7 +1012,7 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 		}
 	}
 
-	resolved := make(map[Cause]ledgerCause, len(unique))
+	resolved := make(map[Cause]Cause, len(unique))
 	for cause := range unique {
 		switch cause.Kind {
 		case causeKindEvent:
@@ -1009,7 +1028,7 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 			if item.Issue != nil && *item.Issue != 0 {
 				location = fmt.Sprintf("%s#%d", location, *item.Issue)
 			}
-			resolved[cause] = ledgerCause{
+			resolved[cause] = Cause{
 				Kind:    cause.Kind,
 				ID:      cause.ID,
 				Text:    fmt.Sprintf("%s %d (%s) %s", item.Kind.Label(), int64(item.ID), location, target.Event.Label()),
@@ -1020,7 +1039,7 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 			if !ok {
 				return nil, fmt.Errorf("ledger: cause decision %d does not exist", cause.ID)
 			}
-			resolved[cause] = ledgerCause{
+			resolved[cause] = Cause{
 				Kind: cause.Kind,
 				ID:   cause.ID,
 				Text: fmt.Sprintf("Decision %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
@@ -1030,7 +1049,7 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 			if !ok {
 				return nil, fmt.Errorf("ledger: cause pending item %d does not exist", cause.ID)
 			}
-			resolved[cause] = ledgerCause{
+			resolved[cause] = Cause{
 				Kind: cause.Kind,
 				ID:   cause.ID,
 				Text: fmt.Sprintf("Pending %d (%s): %s", cause.ID, names[target.ProjectID], target.Question),
@@ -1040,25 +1059,14 @@ func (s *service) showEventCauses(tx *gorm.DB, eventIDs []EventID, causesByEvent
 			if !ok {
 				return nil, fmt.Errorf("ledger: cause wait %d does not exist", cause.ID)
 			}
-			resolved[cause] = ledgerCause{
+			resolved[cause] = Cause{
 				Kind: cause.Kind,
 				ID:   cause.ID,
 				Text: fmt.Sprintf("Wait %d: %s, %s", cause.ID, target.Kind, target.Reason),
 			}
 		}
 	}
-	for _, id := range eventIDs {
-		list := make([]ledgerCause, 0, len(causesByEvent[id]))
-		for _, cause := range causesByEvent[id] {
-			shown, ok := resolved[cause]
-			if !ok {
-				return nil, fmt.Errorf("ledger: cause %s %d was not resolved", cause.Kind, cause.ID)
-			}
-			list = append(list, shown)
-		}
-		out[id] = list
-	}
-	return out, nil
+	return resolved, nil
 }
 
 func showLocalTimePtr(value *time.Time) *time.Time {

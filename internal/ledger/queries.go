@@ -596,13 +596,17 @@ func queryEventRecords(tx *gorm.DB, rows []eventRow, changesStatus map[EventID]b
 	if err != nil {
 		return nil, err
 	}
+	correctedAt, err := loadEventCorrectedAt(tx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for _, row := range rows {
-		out = append(out, queryEventRecord(row, changesStatus[row.ID], causes[row.ID], metrics[row.ID]))
+		out = append(out, queryEventRecord(row, changesStatus[row.ID], causes[row.ID], metrics[row.ID], correctedAt[row.ID]))
 	}
 	return out, nil
 }
 
-func queryEventRecord(row eventRow, changesStatus bool, causes []Cause, metrics map[string]float64) EventRecord {
+func queryEventRecord(row eventRow, changesStatus bool, causes []Cause, metrics map[string]float64, correctedAt time.Time) EventRecord {
 	if causes == nil {
 		causes = []Cause{}
 	}
@@ -612,11 +616,13 @@ func queryEventRecord(row eventRow, changesStatus bool, causes []Cause, metrics 
 	return EventRecord{
 		ID:            row.ID,
 		Item:          row.ItemID,
+		Position:      row.Position,
 		At:            row.At.UTC(),
 		By:            loadSessionIDValue(row.By),
 		Event:         row.Event,
 		Commit:        row.Commit,
 		CommitAt:      queryTimeValue(row.CommitAt),
+		CorrectedAt:   correctedAt,
 		Base:          row.Base,
 		Branch:        row.Branch,
 		Note:          row.Note,

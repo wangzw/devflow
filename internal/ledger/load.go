@@ -987,6 +987,37 @@ func loadEventExtras(tx *gorm.DB, ids []EventID) (map[EventID][]Cause, map[Event
 	return causes, metrics, nil
 }
 
+func loadEventCorrectedAt(tx *gorm.DB, ids []EventID) (map[EventID]time.Time, error) {
+	out := make(map[EventID]time.Time, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	values := make([]int64, len(ids))
+	for i, id := range ids {
+		values[i] = int64(id)
+	}
+	for start := 0; start < len(values); start += eventExtrasChunkSize {
+		end := min(start+eventExtrasChunkSize, len(values))
+		var rows []struct {
+			EventID EventID   `gorm:"column:event_id"`
+			At      time.Time `gorm:"column:at"`
+		}
+		if err := tx.Model(&correctionRow{}).
+			Select("event_id, at").
+			Where("event_id IN ?", values[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("ledger: loading event corrections: %w", err)
+		}
+		for _, row := range rows {
+			at := row.At.UTC()
+			if at.After(out[row.EventID]) {
+				out[row.EventID] = at
+			}
+		}
+	}
+	return out, nil
+}
+
 func loadDecisionCorrectedAt(tx *gorm.DB, ids []DecisionID) (map[DecisionID]time.Time, error) {
 	out := make(map[DecisionID]time.Time, len(ids))
 	if len(ids) == 0 {
