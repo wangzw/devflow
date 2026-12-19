@@ -26,8 +26,10 @@ const (
 	// ModuleName is the dashboard module's name in the speed registry.
 	ModuleName = "dashboard"
 
-	dashboardPath = "/api/v1/dashboard"
-	apiEndpoint   = "api"
+	dashboardPath       = "/api/v1/dashboard"
+	replayPath          = "/api/v1/replay"
+	replayTelemetryPath = "/api/v1/replay/telemetry"
+	apiEndpoint         = "api"
 )
 
 // Options configures the dashboard module.
@@ -122,6 +124,8 @@ func initModule(reg *core.Registry, instance any) error {
 		return err
 	}
 	endpoint.Route(http.MethodGet, dashboardPath, m.handle)
+	endpoint.Route(http.MethodGet, replayPath, m.handleReplay)
+	endpoint.Route(http.MethodGet, replayTelemetryPath, m.handleReplayTelemetry)
 	return nil
 }
 

@@ -324,7 +324,8 @@ func TestModuleDescriptor(t *testing.T) {
 }
 
 // TestModuleCallbacks checks New resolves the seven dependencies and Init
-// registers GET /api/v1/dashboard on the api endpoint.
+// registers GET /api/v1/dashboard, GET /api/v1/replay and
+// GET /api/v1/replay/telemetry on the api endpoint.
 func TestModuleCallbacks(t *testing.T) {
 	t.Parallel()
 
@@ -363,15 +364,32 @@ func TestModuleCallbacks(t *testing.T) {
 	if err := desc.Init(t.Context(), reg, instance); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if len(api.routes) != 1 {
-		t.Fatalf("registered routes = %d, want 1", len(api.routes))
+	wantRoutes := map[string]bool{
+		http.MethodGet + " " + "/api/v1/dashboard":        true,
+		http.MethodGet + " " + "/api/v1/replay":           true,
+		http.MethodGet + " " + "/api/v1/replay/telemetry": true,
 	}
-	route := api.routes[0]
-	if route.method != http.MethodGet || route.path != "/api/v1/dashboard" {
-		t.Errorf("route = %s %s, want GET /api/v1/dashboard", route.method, route.path)
+	if len(api.routes) != len(wantRoutes) {
+		t.Fatalf("registered routes = %d, want %d: %+v", len(api.routes), len(wantRoutes), api.routes)
 	}
-	if len(route.handlers) != 1 || route.handlers[0] == nil {
-		t.Errorf("route handlers = %#v, want one non-nil handler", route.handlers)
+	seen := make(map[string]bool, len(api.routes))
+	for _, route := range api.routes {
+		key := route.method + " " + route.path
+		if !wantRoutes[key] {
+			t.Errorf("unexpected route %s", key)
+		}
+		if seen[key] {
+			t.Errorf("duplicate route %s", key)
+		}
+		seen[key] = true
+		if len(route.handlers) != 1 || route.handlers[0] == nil {
+			t.Errorf("route %s handlers = %#v, want one non-nil handler", key, route.handlers)
+		}
+	}
+	for key := range wantRoutes {
+		if !seen[key] {
+			t.Errorf("route %s is missing", key)
+		}
 	}
 
 	t.Run("nil clock uses the real clock", func(t *testing.T) {
