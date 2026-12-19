@@ -1597,6 +1597,103 @@ func TestReplayRawSinceDSTServiceOffset(t *testing.T) {
 	}
 }
 
+// TestReplayRawSinceDSTOffsetSampling checks that differing offsets use the
+// preceding day's last offset only when the sampled days are adjacent.
+func TestReplayRawSinceDSTOffsetSampling(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+
+	t.Run("adjacent sampled days", func(t *testing.T) {
+		replaySessionsLoad(t, ctx, "sessions-raw-dst")
+		snapshot := replaySessionsRender(t, ctx, "")
+		row := replaySessionsRowOf(t, snapshot, "engineer-1")
+		days := replaySessionsKind(row, "day-summary")
+		if len(days) != 2 || days[1].Day != "2026-11-01" {
+			t.Fatalf("day summaries = %+v, want 2026-10-31 and 2026-11-01", days)
+		}
+		if got, want := replaySessionsParseTime(t, days[1].Start), time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("2026-11-01 day start = %v, want preceding day offset start %v", got, want)
+		}
+		if got, want := replaySessionsParseTime(t, days[1].End), time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("2026-11-01 day end = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("non-adjacent sampled days", func(t *testing.T) {
+		replaySessionsLoad(t, ctx, "sessions-raw-dst-sparse")
+		snapshot := replaySessionsRender(t, ctx, "")
+		row := replaySessionsRowOf(t, snapshot, "engineer-1")
+
+		days := replaySessionsKind(row, "day-summary")
+		if len(days) != 2 {
+			t.Fatalf("day summaries = %d, want 2", len(days))
+		}
+		wantDays := []struct {
+			day              string
+			start, end       time.Time
+			requests, tokens string
+			toolCalls        string
+		}{
+			{
+				day:       "2026-10-31",
+				start:     time.Date(2026, 10, 31, 7, 0, 0, 0, time.UTC),
+				end:       time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+				requests:  "11",
+				tokens:    "110",
+				toolCalls: "2",
+			},
+			{
+				day:       "2026-11-01",
+				start:     time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+				end:       time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC),
+				requests:  "22",
+				tokens:    "220",
+				toolCalls: "3",
+			},
+		}
+		for i, want := range wantDays {
+			got := days[i]
+			if got.Day != want.day || got.Requests != want.requests ||
+				got.Tokens != want.tokens || got.ToolCalls != want.toolCalls {
+				t.Errorf("day summary %d = %+v, want %+v", i, got, want)
+			}
+			if start := replaySessionsParseTime(t, got.Start); !start.Equal(want.start) {
+				t.Errorf("day summary %s start = %v, want %v", want.day, start, want.start)
+			}
+			if end := replaySessionsParseTime(t, got.End); !end.Equal(want.end) {
+				t.Errorf("day summary %s end = %v, want %v", want.day, end, want.end)
+			}
+		}
+
+		deleted := replaySessionsKind(row, "raw-deleted")
+		if len(deleted) != 1 {
+			t.Fatalf("raw-deleted segments = %d, want 1", len(deleted))
+		}
+		if got, want := replaySessionsParseTime(t, deleted[0].Start), time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("raw-deleted start = %v, want %v", got, want)
+		}
+		if got, want := replaySessionsParseTime(t, deleted[0].End), time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("raw-deleted end = %v, want %v", got, want)
+		}
+
+		busy := replaySessionsKind(row, "busy")
+		if len(busy) != 1 {
+			t.Fatalf("busy segments = %d, want 1", len(busy))
+		}
+		if got, want := replaySessionsParseTime(t, busy[0].Start), time.Date(2026, 11, 2, 9, 30, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("busy start = %v, want %v", got, want)
+		}
+		if got, want := replaySessionsParseTime(t, busy[0].End), time.Date(2026, 11, 2, 9, 35, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("busy end = %v, want %v", got, want)
+		}
+		if noTelemetry := replaySessionsKind(row, "no-telemetry"); len(noTelemetry) != 23 {
+			t.Errorf("no-telemetry segments = %d, want 23", len(noTelemetry))
+		}
+		if len(row.Elements) != 27 {
+			t.Errorf("engineer-1 elements = %d, want 27", len(row.Elements))
+		}
+	})
+}
+
 // TestReplayRawDrops checks that dropped telemetry is listed per day above the
 // session rows and is not restricted by the session filter.
 func TestReplayRawDrops(t *testing.T) {

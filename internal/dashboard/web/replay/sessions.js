@@ -1002,7 +1002,7 @@ function offsetForDateStart(dateKey, serviceDays) {
       const previousLast = latestLocalSample(serviceDays.byDate.get(previousDate));
       if (
         previousLast.offsetMinutes !== first.offsetMinutes &&
-        dayDifference(previousDate, dateKey) <= 1
+        dayDifference(dateKey, previousDate) <= 1
       ) {
         return previousLast.offsetMinutes;
       }
