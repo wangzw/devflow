@@ -207,7 +207,11 @@ export function createPlayback(model, options = {}) {
 
   function destroy() {
     stopTimer();
+    if (!controller.playing) {
+      return;
+    }
     controller.playing = false;
+    notify();
   }
 
   return controller;
@@ -386,53 +390,73 @@ function buildTrace(item, initialEntry, events, fromMs, toMs) {
       continue;
     }
     const name = event.event;
+    let changed = false;
     let nextStatus = state.status;
     let nextSent = state.sentForReview;
+    let nextDispatched = state.dispatched;
+    let nextPhase = activePhase;
     switch (name) {
       case "created":
       case "reopened":
+        changed = true;
         nextStatus = name;
         nextSent = false;
-        changePhase(null, at);
+        nextDispatched = false;
+        nextPhase = null;
         break;
       case "dispatched":
-        nextStatus = name;
-        changePhase(null, at);
+        changed = !state.dispatched;
+        nextDispatched = true;
+        if (changed) {
+          nextStatus = name;
+          nextPhase = null;
+        }
         break;
       case "started":
+        changed = true;
         nextStatus = name;
-        changePhase(nextSent ? "rework" : "in-progress", at);
+        nextPhase = nextSent ? "rework" : "in-progress";
         break;
       case "submitted":
+        changed = true;
         nextStatus = name;
         nextSent = true;
-        changePhase("review", at);
+        nextPhase = "review";
         break;
       case "returned":
+        changed = true;
         nextStatus = name;
-        nextSent = true;
-        changePhase("rework", at);
+        nextPhase = "rework";
         break;
       case "approved":
-      case "boarded":
-      case "unboarded":
+        changed = true;
         nextStatus = name;
         nextSent = true;
-        changePhase("approved", at);
+        nextPhase = "approved";
+        break;
+      case "boarded":
+      case "unboarded":
+        changed = true;
+        nextStatus = name;
+        nextPhase = "approved";
         break;
       case "landed":
       case "completed":
       case "withdrawn":
+        changed = true;
         nextStatus = name;
-        changePhase(null, at);
+        nextPhase = null;
         markers.push({ marker: name, at });
         break;
       case "replanned":
       default:
         continue;
     }
-    state = { status: nextStatus, sentForReview: nextSent };
-    steps.push({ at, category: countCategory(nextStatus) });
+    changePhase(nextPhase, at);
+    state = { status: nextStatus, sentForReview: nextSent, dispatched: nextDispatched };
+    if (changed) {
+      steps.push({ at, category: countCategory(nextStatus) });
+    }
   }
 
   if (activePhase !== null && phaseStart !== null && toMs > phaseStart) {
@@ -455,20 +479,27 @@ function initialState(entry) {
     entry && typeof entry.status === "string" ? entry.status : "";
   let phase = null;
   let sentForReview = false;
+  let dispatched = false;
   if (status === "started") {
+    dispatched = true;
     sentForReview = Boolean(entry && entry.rework);
     phase = sentForReview ? "rework" : "in-progress";
   } else if (status === "returned") {
-    sentForReview = true;
+    dispatched = true;
+    sentForReview = Boolean(entry && entry.rework);
     phase = "rework";
   } else if (status === "submitted") {
+    dispatched = true;
     sentForReview = true;
     phase = "review";
   } else if (status === "approved" || status === "boarded" || status === "unboarded") {
+    dispatched = true;
     sentForReview = true;
     phase = "approved";
+  } else if (status === "dispatched") {
+    dispatched = true;
   }
-  return { status, phase, sentForReview };
+  return { status, phase, sentForReview, dispatched };
 }
 
 function stateInitialCategory(entry) {

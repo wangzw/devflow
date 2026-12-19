@@ -94,6 +94,11 @@ type replayTimelineStep struct {
 	TimeMs int64  `json:"timeMs"`
 }
 
+type replayTimelineCountCase struct {
+	At   string
+	Want replayTimelineCountsView
+}
+
 const replayTimelineHarnessScript = `(() => {
   const modelFromWire = (sample) => ({
     now: new Date(sample.now),
@@ -294,6 +299,42 @@ func replayTimelinePlaybackState(t *testing.T, ctx context.Context) replayTimeli
 	})()`)
 }
 
+func replayTimelineExpectRows(t *testing.T, got, want []replayTimelineRowInspect) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("buildUnitRows returned %d rows, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func replayTimelineCheckCounts(t *testing.T, ctx context.Context, sample map[string]any, cases []replayTimelineCountCase) {
+	t.Helper()
+	for _, tc := range cases {
+		got := replayTimelineCountsAt(t, ctx, sample, replayTimelineMillis(t, tc.At))
+		if got != tc.Want {
+			t.Errorf("countsAt(%s) = %+v, want %+v", tc.At, got, tc.Want)
+		}
+	}
+}
+
+func replayTimelineExpectPlayback(t *testing.T, ctx context.Context, label string, want replayTimelinePlaybackSnapshot, wantChanges int) {
+	t.Helper()
+	state := replayTimelinePlaybackState(t, ctx)
+	if state.TimeMs != want.TimeMs || state.Playing != want.Playing || state.SpeedMinutes != want.SpeedMinutes {
+		t.Errorf("%s: state = %+v, want timeMs %d playing %t speed %d", label, state, want.TimeMs, want.Playing, want.SpeedMinutes)
+	}
+	if len(state.Changes) != wantChanges {
+		t.Fatalf("%s: onChange count = %d, want %d: %+v", label, len(state.Changes), wantChanges, state.Changes)
+	}
+	if last := state.Changes[wantChanges-1]; last != want {
+		t.Errorf("%s: last onChange = %+v, want %+v", label, last, want)
+	}
+}
+
 func replayTimelineWantRowPhase(t *testing.T, phase, start, end string) replayTimelineRowPhase {
 	t.Helper()
 	return replayTimelineRowPhase{
@@ -355,8 +396,7 @@ func replayTimelineExpectCurrent(t *testing.T, view replayTimelineRenderView, at
 }
 
 // TestReplayTimelineUnitRows checks phase sequences, initial in-progress rows,
-// rework without returns, removed statuses and landed, completed and withdrawn
-// markers.
+// rework without returns, removed statuses and landed and withdrawn markers.
 func TestReplayTimelineUnitRows(t *testing.T) {
 	t.Parallel()
 	ctx := openReplayTimelinePage(t)
@@ -439,6 +479,380 @@ func TestReplayTimelineUnitRows(t *testing.T) {
 		if !reflect.DeepEqual(rows[i], want) {
 			t.Errorf("row %d = %+v, want %+v", i, rows[i], want)
 		}
+	}
+}
+
+// TestReplayTimelineRedispatch checks that dispatched changes state only once
+// per created or reopened segment, so a second dispatch neither closes the
+// current phase nor drops the unit from counts, including when from starts
+// after the first dispatch.
+func TestReplayTimelineRedispatch(t *testing.T) {
+	t.Parallel()
+	ctx := openReplayTimelinePage(t)
+	sample := replayTimelineSample(t, "timeline-redispatch")
+
+	rows := replayTimelineRows(t, ctx, sample)
+	wantRows := []replayTimelineRowInspect{
+		{
+			ID:       18,
+			Title:    "Unit 18",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       19,
+			Title:    "Unit 19",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T10:20:00+08:00"),
+				replayTimelineWantRowPhase(t, "review", "2026-12-17T10:20:00+08:00", "2026-12-17T11:00:00+08:00"),
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T11:00:00+08:00", "2026-12-17T12:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{
+				replayTimelineWantRowMarker(t, "landed", "2026-12-17T12:00:00+08:00"),
+			},
+		},
+	}
+	replayTimelineExpectRows(t, rows, wantRows)
+
+	replayTimelineCheckCounts(t, ctx, sample, []replayTimelineCountCase{
+		{At: "2026-12-17T10:10:00+08:00", Want: replayTimelineCountsView{InProgress: 2}},
+		{At: "2026-12-17T10:20:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Review: 1}},
+		{At: "2026-12-17T10:30:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Review: 1}},
+		{At: "2026-12-17T10:40:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Review: 1}},
+		{At: "2026-12-17T11:00:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Approved: 1}},
+		{At: "2026-12-17T11:15:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Approved: 1}},
+		{At: "2026-12-17T11:30:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Approved: 1}},
+		{At: "2026-12-17T12:00:00+08:00", Want: replayTimelineCountsView{InProgress: 1}},
+	})
+
+	t.Run("from starts at a re-dispatch", func(t *testing.T) {
+		from := "2026-12-17T10:30:00+08:00"
+		fromMs := replayTimelineMillis(t, from)
+		windowed := replayTimelineSample(t, "timeline-redispatch")
+		windowed["from"] = from
+		windowed["initial"] = []any{
+			map[string]any{
+				"item":   map[string]any{"id": 18, "kind": "unit", "title": "Unit 18", "issue": nil, "status": "started"},
+				"status": "started",
+				"since":  "2026-12-17T10:10:00+08:00",
+				"rework": false,
+			},
+			map[string]any{
+				"item":   map[string]any{"id": 19, "kind": "unit", "title": "Unit 19", "issue": nil, "status": "submitted"},
+				"status": "submitted",
+				"since":  "2026-12-17T10:20:00+08:00",
+				"rework": false,
+			},
+		}
+		rawEvents, ok := windowed["events"].([]any)
+		if !ok {
+			t.Fatalf("timeline-redispatch events = %T, want array", windowed["events"])
+		}
+		kept := make([]any, 0, len(rawEvents))
+		for _, raw := range rawEvents {
+			event, ok := raw.(map[string]any)
+			if !ok {
+				t.Fatalf("timeline-redispatch event = %T, want object", raw)
+			}
+			shown, ok := event["display_at"].(string)
+			if !ok {
+				t.Fatalf("timeline-redispatch event %v has no display_at", event["id"])
+			}
+			if replayTimelineMillis(t, shown) >= fromMs {
+				kept = append(kept, event)
+			}
+		}
+		windowed["events"] = kept
+
+		windowedRows := replayTimelineRows(t, ctx, windowed)
+		wantWindowed := []replayTimelineRowInspect{
+			{
+				ID:       18,
+				Title:    "Unit 18",
+				ItemKind: "unit",
+				Phases: []replayTimelineRowPhase{
+					replayTimelineWantRowPhase(t, "in-progress", from, "2026-12-17T18:00:00+08:00"),
+				},
+				Markers: []replayTimelineRowMarker{},
+			},
+			{
+				ID:       19,
+				Title:    "Unit 19",
+				ItemKind: "unit",
+				Phases: []replayTimelineRowPhase{
+					replayTimelineWantRowPhase(t, "review", from, "2026-12-17T11:00:00+08:00"),
+					replayTimelineWantRowPhase(t, "approved", "2026-12-17T11:00:00+08:00", "2026-12-17T12:00:00+08:00"),
+				},
+				Markers: []replayTimelineRowMarker{
+					replayTimelineWantRowMarker(t, "landed", "2026-12-17T12:00:00+08:00"),
+				},
+			},
+		}
+		replayTimelineExpectRows(t, windowedRows, wantWindowed)
+
+		replayTimelineCheckCounts(t, ctx, windowed, []replayTimelineCountCase{
+			{At: "2026-12-17T10:40:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Review: 1}},
+			{At: "2026-12-17T11:15:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Approved: 1}},
+			{At: "2026-12-17T11:30:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Approved: 1}},
+			{At: "2026-12-17T12:00:00+08:00", Want: replayTimelineCountsView{InProgress: 1}},
+		})
+	})
+}
+
+// TestReplayTimelineRework checks initial rework, submitted, approved and
+// returned phases, approved-to-started and unboarded-to-started rework, and
+// that returned, boarded and unboarded do not mark later starts as rework.
+func TestReplayTimelineRework(t *testing.T) {
+	t.Parallel()
+	ctx := openReplayTimelinePage(t)
+	sample := replayTimelineSample(t, "timeline-rework")
+
+	rows := replayTimelineRows(t, ctx, sample)
+	wantRows := []replayTimelineRowInspect{
+		{
+			ID:       20,
+			Title:    "Unit 20",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "rework", "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       21,
+			Title:    "Unit 21",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "review", "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       22,
+			Title:    "Unit 22",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       23,
+			Title:    "Unit 23",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "rework", "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       24,
+			Title:    "Unit 24",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       25,
+			Title:    "Unit 25",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T10:20:00+08:00"),
+				replayTimelineWantRowPhase(t, "review", "2026-12-17T10:20:00+08:00", "2026-12-17T11:00:00+08:00"),
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T11:00:00+08:00", "2026-12-17T12:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{
+				replayTimelineWantRowMarker(t, "landed", "2026-12-17T12:00:00+08:00"),
+			},
+		},
+		{
+			ID:       26,
+			Title:    "Unit 26",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T10:30:00+08:00"),
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T10:30:00+08:00", "2026-12-17T10:40:00+08:00"),
+				replayTimelineWantRowPhase(t, "rework", "2026-12-17T10:40:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       27,
+			Title:    "Unit 27",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T10:20:00+08:00"),
+				replayTimelineWantRowPhase(t, "review", "2026-12-17T10:20:00+08:00", "2026-12-17T10:30:00+08:00"),
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T10:30:00+08:00", "2026-12-17T10:50:00+08:00"),
+				replayTimelineWantRowPhase(t, "rework", "2026-12-17T10:50:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       28,
+			Title:    "Unit 28",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "rework", "2026-12-17T10:10:00+08:00", "2026-12-17T10:20:00+08:00"),
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:20:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       29,
+			Title:    "Unit 29",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T10:10:00+08:00", "2026-12-17T10:20:00+08:00"),
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:20:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       31,
+			Title:    "Unit 31",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+		{
+			ID:       32,
+			Title:    "Unit 32",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+	}
+	replayTimelineExpectRows(t, rows, wantRows)
+
+	replayTimelineCheckCounts(t, ctx, sample, []replayTimelineCountCase{
+		{At: "2026-12-17T10:00:00+08:00", Want: replayTimelineCountsView{InProgress: 1, Review: 1, Approved: 3}},
+		{At: "2026-12-17T10:10:00+08:00", Want: replayTimelineCountsView{InProgress: 5, Review: 1, Approved: 4}},
+		{At: "2026-12-17T10:20:00+08:00", Want: replayTimelineCountsView{InProgress: 5, Review: 3, Approved: 3}},
+		{At: "2026-12-17T10:30:00+08:00", Want: replayTimelineCountsView{InProgress: 4, Review: 2, Approved: 5}},
+		{At: "2026-12-17T10:40:00+08:00", Want: replayTimelineCountsView{InProgress: 6, Review: 2, Approved: 4}},
+		{At: "2026-12-17T10:50:00+08:00", Want: replayTimelineCountsView{InProgress: 7, Review: 2, Approved: 3}},
+		{At: "2026-12-17T11:00:00+08:00", Want: replayTimelineCountsView{InProgress: 7, Review: 1, Approved: 4}},
+		{At: "2026-12-17T11:15:00+08:00", Want: replayTimelineCountsView{InProgress: 7, Review: 1, Approved: 4}},
+		{At: "2026-12-17T11:30:00+08:00", Want: replayTimelineCountsView{InProgress: 7, Review: 1, Approved: 4}},
+		{At: "2026-12-17T12:00:00+08:00", Want: replayTimelineCountsView{InProgress: 7, Review: 1, Approved: 3}},
+	})
+}
+
+// TestReplayTimelineBackfillTimes checks that backfilled events use their
+// earlier display time for phases, counts and playback jumps.
+func TestReplayTimelineBackfillTimes(t *testing.T) {
+	t.Parallel()
+	ctx := openReplayTimelinePage(t)
+	sample := replayTimelineSample(t, "timeline-backfill")
+
+	rows := replayTimelineRows(t, ctx, sample)
+	wantRows := []replayTimelineRowInspect{
+		{
+			ID:       30,
+			Title:    "Unit 30",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T10:30:00+08:00"),
+				replayTimelineWantRowPhase(t, "review", "2026-12-17T10:30:00+08:00", "2026-12-17T11:00:00+08:00"),
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T11:00:00+08:00", "2026-12-17T18:00:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{},
+		},
+	}
+	replayTimelineExpectRows(t, rows, wantRows)
+
+	replayTimelineCheckCounts(t, ctx, sample, []replayTimelineCountCase{
+		{At: "2026-12-17T10:20:00+08:00", Want: replayTimelineCountsView{InProgress: 1}},
+		{At: "2026-12-17T10:30:00+08:00", Want: replayTimelineCountsView{Review: 1}},
+		{At: "2026-12-17T10:40:00+08:00", Want: replayTimelineCountsView{Review: 1}},
+		{At: "2026-12-17T11:00:00+08:00", Want: replayTimelineCountsView{Approved: 1}},
+		{At: "2026-12-17T12:05:00+08:00", Want: replayTimelineCountsView{Approved: 1}},
+	})
+
+	encoded, err := json.Marshal(sample)
+	if err != nil {
+		t.Fatalf("encode sample: %v", err)
+	}
+	steps := evalValue[[]replayTimelineStep](t, ctx, fmt.Sprintf(`(() => {
+		const model = window.__replayTimelineTest.modelFromWire(%s);
+		const pb = window.__replayTimeline.createPlayback(model, {});
+		const out = [];
+		const jump = (step, move) => { move(); out.push({ step, timeMs: pb.timeMs }); };
+		jump("next from 10:00", () => pb.next());
+		jump("next from 10:05", () => pb.next());
+		jump("next from 10:10", () => pb.next());
+		jump("next from 10:30", () => pb.next());
+		jump("prev from 11:00", () => pb.prev());
+		jump("prev from 10:30", () => pb.prev());
+		return out;
+	})()`, string(encoded)))
+	want := []replayTimelineStep{
+		{"next from 10:00", replayTimelineMillis(t, "2026-12-17T10:05:00+08:00")},
+		{"next from 10:05", replayTimelineMillis(t, "2026-12-17T10:10:00+08:00")},
+		{"next from 10:10", replayTimelineMillis(t, "2026-12-17T10:30:00+08:00")},
+		{"next from 10:30", replayTimelineMillis(t, "2026-12-17T11:00:00+08:00")},
+		{"prev from 11:00", replayTimelineMillis(t, "2026-12-17T10:30:00+08:00")},
+		{"prev from 10:30", replayTimelineMillis(t, "2026-12-17T10:10:00+08:00")},
+	}
+	if !reflect.DeepEqual(steps, want) {
+		t.Errorf("prev/next steps = %+v, want %+v", steps, want)
+	}
+}
+
+// TestReplayTimelineCompletedMarker checks an approved piece marked completed
+// in rows and rendering, with no phase after completion.
+func TestReplayTimelineCompletedMarker(t *testing.T) {
+	t.Parallel()
+	ctx := openReplayTimelinePage(t)
+	sample := replayTimelineSample(t, "timeline-completed")
+
+	rows := replayTimelineRows(t, ctx, sample)
+	wantRows := []replayTimelineRowInspect{
+		{
+			ID:       40,
+			Title:    "Unit 40",
+			ItemKind: "unit",
+			Phases: []replayTimelineRowPhase{
+				replayTimelineWantRowPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T10:30:00+08:00"),
+				replayTimelineWantRowPhase(t, "review", "2026-12-17T10:30:00+08:00", "2026-12-17T10:50:00+08:00"),
+				replayTimelineWantRowPhase(t, "approved", "2026-12-17T10:50:00+08:00", "2026-12-17T11:30:00+08:00"),
+			},
+			Markers: []replayTimelineRowMarker{
+				replayTimelineWantRowMarker(t, "completed", "2026-12-17T11:30:00+08:00"),
+			},
+		},
+	}
+	replayTimelineExpectRows(t, rows, wantRows)
+
+	view := replayTimelineRenderAt(t, ctx, sample, "document", "2026-12-17T12:00:00+08:00")
+	if view.Counts != (replayTimelineCountsView{}) {
+		t.Errorf("12:00 counts = %+v, want zero", view.Counts)
+	}
+	unit := replayTimelineUnit(t, view, "40")
+	wantPhases := []replayTimelinePhaseView{
+		replayTimelineWantPhase(t, "in-progress", "2026-12-17T10:10:00+08:00", "2026-12-17T10:30:00+08:00", "In progress"),
+		replayTimelineWantPhase(t, "review", "2026-12-17T10:30:00+08:00", "2026-12-17T10:50:00+08:00", "Waiting for review"),
+		replayTimelineWantPhase(t, "approved", "2026-12-17T10:50:00+08:00", "2026-12-17T11:30:00+08:00", "Approved, waiting to land"),
+	}
+	if !reflect.DeepEqual(unit.Phases, wantPhases) {
+		t.Errorf("12:00 unit 40 phases = %+v, want %+v", unit.Phases, wantPhases)
+	}
+	wantMarkers := []replayTimelineMarkerView{
+		replayTimelineWantMarker(t, "completed", "2026-12-17T11:30:00+08:00", "Completed"),
+	}
+	if !reflect.DeepEqual(unit.Markers, wantMarkers) {
+		t.Errorf("12:00 unit 40 markers = %+v, want %+v", unit.Markers, wantMarkers)
 	}
 }
 
@@ -642,6 +1056,102 @@ func TestReplayPlaybackPrevNextEvents(t *testing.T) {
 	if !reflect.DeepEqual(steps, want) {
 		t.Errorf("prev/next steps = %+v, want %+v", steps, want)
 	}
+}
+
+// TestReplayPlaybackOnChange checks that play, setSpeed, pause, seek, prev and
+// next each notify onChange once with the controller's new state, and that
+// advancing while paused notifies nothing.
+func TestReplayPlaybackOnChange(t *testing.T) {
+	t.Parallel()
+	ctx := openReplayTimelinePage(t)
+	sample := replayTimelineSample(t, "timeline-playback")
+	fromMs := replayTimelineMillis(t, "2026-12-17T10:00:00+08:00")
+
+	replayTimelineNewPlayback(t, ctx, sample)
+	initial := replayTimelinePlaybackState(t, ctx)
+	if initial.TimeMs != fromMs || initial.Playing || initial.SpeedMinutes != 1 || len(initial.Changes) != 0 {
+		t.Fatalf("initial playback state = %+v, want from, paused, speed 1 and no changes", initial)
+	}
+
+	replayTimelinePlaybackCall(t, ctx, `pb.setSpeed(3);`)
+	replayTimelineExpectPlayback(t, ctx, "setSpeed", replayTimelinePlaybackSnapshot{
+		TimeMs: fromMs, Playing: false, SpeedMinutes: 3,
+	}, 1)
+
+	replayTimelinePlaybackCall(t, ctx, `pb.play();`)
+	replayTimelineExpectPlayback(t, ctx, "play", replayTimelinePlaybackSnapshot{
+		TimeMs: fromMs, Playing: true, SpeedMinutes: 3,
+	}, 2)
+
+	if err := browser.Advance(ctx, time.Second); err != nil {
+		t.Fatalf("advance one second: %v", err)
+	}
+	afterTick := replayTimelineMillis(t, "2026-12-17T10:03:00+08:00")
+	replayTimelineExpectPlayback(t, ctx, "tick", replayTimelinePlaybackSnapshot{
+		TimeMs: afterTick, Playing: true, SpeedMinutes: 3,
+	}, 3)
+
+	replayTimelinePlaybackCall(t, ctx, `pb.pause();`)
+	replayTimelineExpectPlayback(t, ctx, "pause", replayTimelinePlaybackSnapshot{
+		TimeMs: afterTick, Playing: false, SpeedMinutes: 3,
+	}, 4)
+
+	if err := browser.Advance(ctx, 2*time.Second); err != nil {
+		t.Fatalf("advance while paused: %v", err)
+	}
+	replayTimelineExpectPlayback(t, ctx, "advance while paused", replayTimelinePlaybackSnapshot{
+		TimeMs: afterTick, Playing: false, SpeedMinutes: 3,
+	}, 4)
+
+	seekMs := replayTimelineMillis(t, "2026-12-17T14:30:00+08:00")
+	replayTimelinePlaybackCall(t, ctx, fmt.Sprintf(`pb.seek(%d);`, seekMs))
+	replayTimelineExpectPlayback(t, ctx, "seek", replayTimelinePlaybackSnapshot{
+		TimeMs: seekMs, Playing: false, SpeedMinutes: 3,
+	}, 5)
+
+	replayTimelinePlaybackCall(t, ctx, `pb.next();`)
+	nextMs := replayTimelineMillis(t, "2026-12-17T14:47:00+08:00")
+	replayTimelineExpectPlayback(t, ctx, "next", replayTimelinePlaybackSnapshot{
+		TimeMs: nextMs, Playing: false, SpeedMinutes: 3,
+	}, 6)
+
+	replayTimelinePlaybackCall(t, ctx, `pb.prev();`)
+	prevMs := replayTimelineMillis(t, "2026-12-17T14:12:00+08:00")
+	replayTimelineExpectPlayback(t, ctx, "prev", replayTimelinePlaybackSnapshot{
+		TimeMs: prevMs, Playing: false, SpeedMinutes: 3,
+	}, 7)
+}
+
+// TestReplayPlaybackDestroy checks that destroying a playing controller stops
+// the timer, reports playing false once and leaves the time and change count
+// fixed afterwards.
+func TestReplayPlaybackDestroy(t *testing.T) {
+	t.Parallel()
+	ctx := openReplayTimelinePage(t)
+	sample := replayTimelineSample(t, "timeline-playback")
+	fromMs := replayTimelineMillis(t, "2026-12-17T10:00:00+08:00")
+
+	replayTimelineNewPlayback(t, ctx, sample)
+	replayTimelinePlaybackCall(t, ctx, `pb.play();`)
+	if err := browser.Advance(ctx, time.Second); err != nil {
+		t.Fatalf("advance one second: %v", err)
+	}
+	afterOne := fromMs + int64(time.Minute/time.Millisecond)
+	replayTimelineExpectPlayback(t, ctx, "after one second", replayTimelinePlaybackSnapshot{
+		TimeMs: afterOne, Playing: true, SpeedMinutes: 1,
+	}, 2)
+
+	replayTimelinePlaybackCall(t, ctx, `pb.destroy();`)
+	replayTimelineExpectPlayback(t, ctx, "after destroy", replayTimelinePlaybackSnapshot{
+		TimeMs: afterOne, Playing: false, SpeedMinutes: 1,
+	}, 3)
+
+	if err := browser.Advance(ctx, 5*time.Second); err != nil {
+		t.Fatalf("advance after destroy: %v", err)
+	}
+	replayTimelineExpectPlayback(t, ctx, "after advancing destroyed", replayTimelinePlaybackSnapshot{
+		TimeMs: afterOne, Playing: false, SpeedMinutes: 1,
+	}, 3)
 }
 
 // TestReplayTimelineRender checks rendered counts, unit phases, markers and the
