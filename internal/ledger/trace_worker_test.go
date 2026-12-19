@@ -3,8 +3,11 @@ package ledger
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
 
 type traceWorkerEnv struct {
@@ -67,9 +71,13 @@ func (e *traceWorkerEnv) unit(label, landingCommit string) (ItemID, EventID) {
 }
 
 func (e *traceWorkerEnv) unitWithIssue(issue int, label, landingCommit string) (ItemID, EventID) {
+	return e.unitInProject(e.project, issue, label, landingCommit)
+}
+
+func (e *traceWorkerEnv) unitInProject(project external.ProjectID, issue int, label, landingCommit string) (ItemID, EventID) {
 	e.t.Helper()
 	item := queryAddItem(e.t, e.f, itemRow{
-		ProjectID: e.project, Kind: KindUnit, Title: label, Issue: &issue,
+		ProjectID: project, Kind: KindUnit, Title: label, Issue: &issue,
 	})
 	e.f.event(e.t, "", newEvent{Item: item, Event: EventCreated})
 	landed := e.f.event(e.t, "", newEvent{Item: item, Event: EventLanded, Commit: landingCommit})
@@ -496,6 +504,124 @@ func TestTraceWorkerMixedUnavailableReady(t *testing.T) {
 	if !reflect.DeepEqual(gotTraces[0].Lines, wantLines) {
 		t.Errorf("Traces Lines = %+v, want %+v", gotTraces[0].Lines, wantLines)
 	}
+}
+
+// TestTraceWorkerAllUnavailableDetail checks all-unavailable traces join
+// distinct fix reasons in fix-commit order.
+func TestTraceWorkerAllUnavailableDetail(t *testing.T) {
+	t.Parallel()
+	e := newTraceWorkerEnv(t)
+	unit, landed := e.unit("unit", "landing")
+	e.addTrace(landed, unit, "a-merge", "b-gone", "c-merge")
+	e.f.external.BlameFn = func(_ context.Context, _ external.ProjectID, commit string) ([]external.Blamed, error) {
+		switch commit {
+		case "a-merge", "c-merge":
+			return nil, apperr.New(apperr.InvalidArgument, "merge commit")
+		case "b-gone":
+			return nil, apperr.New(apperr.InvalidArgument, "commit no longer exists")
+		default:
+			return nil, errors.New("unexpected commit " + commit)
+		}
+	}
+	at := e.f.clock.Now()
+	e.run()
+
+	trace := traceWorkerTraceRow(t, e.f, landed)
+	if trace.State != TraceUnavailable || trace.Detail != "merge commit; commit no longer exists" {
+		t.Errorf("trace = %+v, want unavailable with ordered deduplicated reasons", trace)
+	}
+	traceWorkerAssertPtrTime(t, "trace TracedAt", trace.TracedAt, at)
+	for _, tc := range []struct {
+		commit string
+		detail string
+	}{
+		{commit: "a-merge", detail: "merge commit"},
+		{commit: "b-gone", detail: "commit no longer exists"},
+		{commit: "c-merge", detail: "merge commit"},
+	} {
+		fix := traceWorkerFixRow(t, e.f, landed, tc.commit)
+		if fix.State != TraceUnavailable || fix.Detail != tc.detail {
+			t.Errorf("fix %s = %+v, want unavailable detail %q", tc.commit, fix, tc.detail)
+		}
+	}
+}
+
+// TestTraceWorkerPendingDetailAndOrder checks pending fix details follow attempt
+// time and the next Blame calls retry in that order.
+func TestTraceWorkerPendingDetailAndOrder(t *testing.T) {
+	t.Parallel()
+	e := newTraceWorkerEnv(t)
+	unit, landed := e.unit("unit", "landing")
+	e.addTrace(landed, unit, "a-fix", "b-fix")
+
+	start := e.f.clock.Now()
+	if err := dbtx.Write(e.t.Context(), e.f.db, func(tx *gorm.DB) error {
+		for _, fix := range []struct {
+			commit   string
+			detail   string
+			tracedAt time.Time
+		}{
+			{commit: "a-fix", detail: "seed a", tracedAt: start.Add(-time.Minute)},
+			{commit: "b-fix", detail: "seed b", tracedAt: start.Add(-2 * time.Minute)},
+		} {
+			if err := tx.Model(&originTraceFixRow{}).
+				Where("event_id = ? AND fix_commit = ?", landed, fix.commit).
+				Updates(map[string]any{
+					"state": TracePending, "detail": fix.detail,
+					"timeouts": 1, "traced_at": fix.tracedAt.UTC(),
+				}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seeding pending fixes: %v", err)
+	}
+
+	var log traceBlameLog
+	e.f.external.BlameFn = func(_ context.Context, _ external.ProjectID, commit string) ([]external.Blamed, error) {
+		log.add(commit)
+		switch commit {
+		case "a-fix":
+			e.f.clock.Advance(30 * time.Second)
+			return nil, apperr.New(apperr.ExternalUnavailable, "git blame failed")
+		case "b-fix":
+			return nil, apperr.New(apperr.ExternalUnavailable, "clone history is incomplete")
+		default:
+			return nil, errors.New("unexpected commit " + commit)
+		}
+	}
+
+	e.run()
+	if got := log.snapshot(); !reflect.DeepEqual(got, []string{"b-fix", "a-fix"}) {
+		t.Fatalf("first round Blame calls = %v, want [b-fix a-fix]", got)
+	}
+	trace := traceWorkerTraceRow(t, e.f, landed)
+	if trace.State != TracePending || trace.Detail != "clone history is incomplete" {
+		t.Fatalf("after first round trace = %+v, want earlier pending reason", trace)
+	}
+	traceWorkerAssertPtrTime(t, "first round trace TracedAt", trace.TracedAt, start.Add(30*time.Second))
+	aFix := traceWorkerFixRow(t, e.f, landed, "a-fix")
+	if aFix.State != TracePending || aFix.Detail != "git blame failed" || aFix.Timeouts != 1 {
+		t.Errorf("a-fix = %+v, want pending git blame failed with timeouts 1", aFix)
+	}
+	traceWorkerAssertPtrTime(t, "a-fix TracedAt", aFix.TracedAt, start.Add(30*time.Second))
+	bFix := traceWorkerFixRow(t, e.f, landed, "b-fix")
+	if bFix.State != TracePending || bFix.Detail != "clone history is incomplete" || bFix.Timeouts != 1 {
+		t.Errorf("b-fix = %+v, want pending clone history incomplete with timeouts 1", bFix)
+	}
+	traceWorkerAssertPtrTime(t, "b-fix TracedAt", bFix.TracedAt, start)
+
+	before := len(log.snapshot())
+	e.run()
+	if got := log.snapshot()[before:]; !reflect.DeepEqual(got, []string{"b-fix", "a-fix"}) {
+		t.Fatalf("second round Blame calls = %v, want [b-fix a-fix]", got)
+	}
+	trace = traceWorkerTraceRow(t, e.f, landed)
+	if trace.State != TracePending || trace.Detail != "clone history is incomplete" {
+		t.Errorf("after second round trace = %+v, want earlier pending reason", trace)
+	}
+	traceWorkerAssertPtrTime(t, "second round trace TracedAt", trace.TracedAt, start.Add(time.Minute))
 }
 
 // TestTraceWorkerNoLinesAndSelfLines checks empty blame results, self-only
@@ -952,6 +1078,154 @@ func TestTraceWorkerFailureIsolation(t *testing.T) {
 	if traceB.State != TraceReady || traceB.Detail != "" {
 		t.Errorf("traceB = %+v, want ready after A failed", traceB)
 	}
+}
+
+// TestTraceWorkerRunFailureIsolation checks a failed landing write is logged
+// while the next landing continues, and a Facts failure keeps that project for
+// the next round while another project proceeds.
+func TestTraceWorkerRunFailureIsolation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("landing write error", func(t *testing.T) {
+		t.Parallel()
+		e := newTraceWorkerEnv(t)
+		e.factsBugIssues(42, 43)
+		unitA, landedA := e.unitWithIssue(42, "unit A", "landingA")
+		unitB, landedB := e.unitWithIssue(43, "unit B", "landingB")
+		e.addTrace(landedA, unitA, "fixA")
+		e.addTrace(landedB, unitB, "fixB")
+		var log traceBlameLog
+		e.f.external.BlameFn = func(_ context.Context, _ external.ProjectID, commit string) ([]external.Blamed, error) {
+			log.add(commit)
+			return []external.Blamed{{Commit: "writer-" + commit, Lines: 2}}, nil
+		}
+		e.f.fault.Arm(1)
+		logs := &landingCheckLog{}
+		if err := e.runErr(landingCheckContext(e.t.Context(), logs)); err != nil {
+			t.Fatalf("trace worker run returned error: %v", err)
+		}
+		if !e.f.fault.Fired() {
+			t.Fatal("write fault did not fire during the first landing write")
+		}
+		if got := log.snapshot(); !reflect.DeepEqual(got, []string{"fixA", "fixB"}) {
+			t.Fatalf("Blame calls = %v, want [fixA fixB]", got)
+		}
+		traceA := traceWorkerTraceRow(t, e.f, landedA)
+		if traceA.State != TracePending || traceA.Detail != traceDetailNotTraced {
+			t.Errorf("traceA = %+v, want pending unchanged after failed write", traceA)
+		}
+		if fixA := traceWorkerFixRow(t, e.f, landedA, "fixA"); fixA.State != TraceFixUntried ||
+			fixA.Detail != "" || fixA.Timeouts != 0 || fixA.TracedAt != nil {
+			t.Errorf("fixA = %+v, want untried unchanged after failed write", fixA)
+		}
+		if lines := traceWorkerLineRows(t, e.f, landedA); len(lines) != 0 {
+			t.Errorf("lines for failed landing = %+v, want none", lines)
+		}
+		traceB := traceWorkerTraceRow(t, e.f, landedB)
+		if traceB.State != TraceReady || traceB.Detail != "" {
+			t.Errorf("traceB = %+v, want ready after A failed", traceB)
+		}
+		if fixB := traceWorkerFixRow(t, e.f, landedB, "fixB"); fixB.State != TraceReady {
+			t.Errorf("fixB = %+v, want ready after A failed", fixB)
+		}
+		var errorRecords []landingCheckRecord
+		for _, rec := range logs.snapshot() {
+			if rec.level == slog.LevelError {
+				errorRecords = append(errorRecords, rec)
+			}
+		}
+		if len(errorRecords) != 1 {
+			t.Fatalf("error log records = %d, want 1: %+v", len(errorRecords), errorRecords)
+		}
+		if errorRecords[0].message != "ledger: leaving origin trace for the next run" {
+			t.Errorf("error log message = %q, want leaving origin trace for the next run", errorRecords[0].message)
+		}
+		if got := landingCheckAttr(errorRecords[0], "event"); got != fmt.Sprint(landedA) {
+			t.Errorf("error log event = %q, want %d", got, landedA)
+		}
+		if got := landingCheckAttr(errorRecords[0], "reason"); !strings.Contains(got, dbtest.ErrInjected.Error()) {
+			t.Errorf("error log reason = %q, want it to contain %q", got, dbtest.ErrInjected.Error())
+		}
+	})
+
+	t.Run("facts failure", func(t *testing.T) {
+		t.Parallel()
+		e := newTraceWorkerEnv(t)
+		projectA := e.project
+		projectB := e.f.external.addProject("example/other")
+		unitA, landedA := e.unit("unit A", "landingA")
+		unitB, landedB := e.unitInProject(projectB, 43, "unit B", "landingB")
+		e.addTrace(landedA, unitA, "fixA")
+		e.addTrace(landedB, unitB, "fixB")
+
+		var log traceBlameLog
+		e.f.external.BlameFn = func(_ context.Context, _ external.ProjectID, commit string) ([]external.Blamed, error) {
+			log.add(commit)
+			return []external.Blamed{{Commit: "writer-" + commit, Lines: 2}}, nil
+		}
+		facts := func(failA bool) {
+			e.f.external.FactsFn = func(_ *gorm.DB, id external.ProjectID) (external.Facts, error) {
+				switch id {
+				case projectA:
+					if failA {
+						return external.Facts{}, errors.New("github unavailable")
+					}
+					return external.Facts{Issues: []external.Issue{{Number: 42, Type: "Bug"}}}, nil
+				case projectB:
+					return external.Facts{Issues: []external.Issue{{Number: 43, Type: "Bug"}}}, nil
+				default:
+					return external.Facts{}, nil
+				}
+			}
+		}
+		facts(true)
+		logs := &landingCheckLog{}
+		if err := e.runErr(landingCheckContext(e.t.Context(), logs)); err != nil {
+			t.Fatalf("trace worker run returned error: %v", err)
+		}
+		if got := log.snapshot(); !reflect.DeepEqual(got, []string{"fixB"}) {
+			t.Fatalf("first round Blame calls = %v, want [fixB]", got)
+		}
+		traceA := traceWorkerTraceRow(t, e.f, landedA)
+		if traceA.State != TracePending || traceA.Detail != traceDetailNotTraced {
+			t.Errorf("traceA = %+v, want pending unchanged for next round", traceA)
+		}
+		if fixA := traceWorkerFixRow(t, e.f, landedA, "fixA"); fixA.State != TraceFixUntried || fixA.TracedAt != nil {
+			t.Errorf("fixA = %+v, want untried unchanged for next round", fixA)
+		}
+		traceB := traceWorkerTraceRow(t, e.f, landedB)
+		if traceB.State != TraceReady || traceB.Detail != "" {
+			t.Errorf("traceB = %+v, want ready for other project", traceB)
+		}
+		if fixB := traceWorkerFixRow(t, e.f, landedB, "fixB"); fixB.State != TraceReady {
+			t.Errorf("fixB = %+v, want ready for other project", fixB)
+		}
+		var warnings []landingCheckRecord
+		for _, rec := range logs.snapshot() {
+			if rec.level == slog.LevelWarn {
+				warnings = append(warnings, rec)
+			}
+		}
+		if len(warnings) != 1 || warnings[0].message != "ledger: leaving origin traces for the next run" ||
+			!strings.Contains(landingCheckAttr(warnings[0], "reason"), "github unavailable") ||
+			landingCheckAttr(warnings[0], "project") != fmt.Sprint(projectA) {
+			t.Errorf("warnings after facts failure = %+v, want one warning for project %d", warnings, projectA)
+		}
+
+		before := len(log.snapshot())
+		facts(false)
+		e.run()
+		if got := log.snapshot()[before:]; !reflect.DeepEqual(got, []string{"fixA"}) {
+			t.Fatalf("second round Blame calls = %v, want [fixA]", got)
+		}
+		traceA = traceWorkerTraceRow(t, e.f, landedA)
+		if traceA.State != TraceReady || traceA.Detail != "" {
+			t.Errorf("traceA after recovery = %+v, want ready", traceA)
+		}
+		if fixA := traceWorkerFixRow(t, e.f, landedA, "fixA"); fixA.State != TraceReady {
+			t.Errorf("fixA after recovery = %+v, want ready", fixA)
+		}
+	})
 }
 
 // TestTraceWorkerBlameOutsideWrite checks Blame runs without holding a write

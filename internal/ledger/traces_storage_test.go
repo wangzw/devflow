@@ -657,6 +657,56 @@ func TestTracesReadOrderCurrentAndLines(t *testing.T) {
 	}
 }
 
+// TestTracesSoftDeleteLaterLanding checks Traces hides a soft-deleted later
+// landing and makes the earlier landing current.
+func TestTracesSoftDeleteLaterLanding(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	item := traceTestItem(t, f, project, KindUnit, 61)
+	traceTestEvent(t, f, newEvent{Item: item, Event: EventCreated})
+	first := traceTestEvent(t, f, newEvent{Item: item, Event: EventLanded, Commit: "first"})
+	second := traceTestEvent(t, f, newEvent{Item: item, Event: EventLanded, Commit: "second"})
+	at := f.clock.Now()
+	traceTestTraceRow(t, f, first, item, TracePending, traceDetailNotTraced, nil)
+	traceTestFixRow(t, f, first, "fix-first", TraceFixUntried, "", 0, nil)
+	traceTestTraceRow(t, f, second, item, TraceReady, "", &at)
+	traceTestFixRow(t, f, second, "fix-second", TraceReady, "", 0, &at)
+
+	readTraces := func() []OriginTrace {
+		t.Helper()
+		var out map[ItemID][]OriginTrace
+		if err := dbtx.Read(t.Context(), f.db, func(tx *gorm.DB) error {
+			var err error
+			out, err = f.svc.Traces(tx, []ItemID{item})
+			return err
+		}); err != nil {
+			t.Fatalf("Traces: %v", err)
+		}
+		return out[item]
+	}
+
+	before := readTraces()
+	if len(before) != 2 || before[0].Event != first || before[0].Current ||
+		before[1].Event != second || !before[1].Current {
+		t.Fatalf("traces before soft delete = %+v, want first not current and second current", before)
+	}
+	if err := traceTestExec(t, f.db, `UPDATE events SET deleted_at = ? WHERE id = ?`, at.Add(time.Minute), second); err != nil {
+		t.Fatalf("soft-deleting later landing: %v", err)
+	}
+	if got := traceTestRows(t, f.db, "origin_traces", second); got != 1 {
+		t.Fatalf("origin_traces rows for soft-deleted event %d = %d, want 1", second, got)
+	}
+	after := readTraces()
+	if len(after) != 1 || after[0].Event != first || !after[0].Current {
+		t.Fatalf("traces after soft delete = %+v, want only current landing %d", after, first)
+	}
+	if after[0].State != TracePending || after[0].Detail != traceDetailNotTraced || len(after[0].Fixes) != 1 ||
+		after[0].Fixes[0].Commit != "fix-first" || after[0].Fixes[0].State != TraceFixUntried {
+		t.Errorf("earlier trace after soft delete = %+v, want unchanged pending trace", after[0])
+	}
+}
+
 // TestTracesFixTableQueryFailure checks a failure after traces load leaves no
 // partial result.
 func TestTracesFixTableQueryFailure(t *testing.T) {
