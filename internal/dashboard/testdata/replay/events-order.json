@@ -1,0 +1,201 @@
+{
+  "now": "2026-12-17T18:00:00+08:00",
+  "from": "2026-12-17T10:00:00+08:00",
+  "to": "2026-12-17T18:00:00+08:00",
+  "projects": ["example/app"],
+  "bucket_seconds": 60,
+  "raw_since": "2026-09-19T15:00:00+08:00",
+  "items": [
+    {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress", "parent": null},
+    {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "In progress", "parent": null}
+  ],
+  "initial": [],
+  "events": [
+    {
+      "id": 50,
+      "at": "2026-12-17T10:00:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T10:00:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress"},
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "At the lower bound",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 20,
+      "at": "2026-12-17T12:00:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:00:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress"},
+      "event": "submitted",
+      "commit": "",
+      "note": "",
+      "reason": "Same-time event 20",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 10,
+      "at": "2026-12-17T12:00:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:00:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress"},
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "Same-time event 10",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 52,
+      "at": "2026-12-17T09:59:59+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T09:59:59+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "Created"},
+      "event": "created",
+      "commit": "",
+      "note": "",
+      "reason": "Before from",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 53,
+      "at": "2026-12-17T12:30:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:30:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "Approved"},
+      "event": "approved",
+      "commit": "",
+      "note": "",
+      "reason": "At the current time",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 54,
+      "at": "2026-12-17T13:00:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T13:00:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "Landed"},
+      "event": "landed",
+      "commit": "",
+      "note": "",
+      "reason": "After the current time",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 51,
+      "at": "2026-12-17T18:00:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T18:00:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "Approved"},
+      "event": "approved",
+      "commit": "",
+      "note": "",
+      "reason": "At the upper bound",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    }
+  ],
+  "next": null,
+  "waits": [
+    {
+      "id": 7,
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress"},
+      "kind": "load",
+      "waited_session": null,
+      "waited_item": null,
+      "reason": "Same-time wait 7",
+      "started_at": "2026-12-17T12:00:00+08:00",
+      "started_by": "engineer-1",
+      "start_occurred_at": null,
+      "ended_at": "2026-12-17T12:00:00+08:00",
+      "ended_by": "engineer-1",
+      "ended_how": "self",
+      "end_occurred_at": null
+    },
+    {
+      "id": 3,
+      "item": {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "In progress"},
+      "kind": "load",
+      "waited_session": null,
+      "waited_item": null,
+      "reason": "Same-time wait 3",
+      "started_at": "2026-12-17T12:00:00+08:00",
+      "started_by": "engineer-1",
+      "start_occurred_at": null,
+      "ended_at": null,
+      "ended_by": null,
+      "ended_how": null,
+      "end_occurred_at": null
+    }
+  ],
+  "pendings": [
+    {
+      "id": 4,
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress"},
+      "kind": "decision",
+      "question": "Same-time pending?",
+      "context": "",
+      "options": [],
+      "recommendation": "",
+      "by": "architect-a",
+      "at": "2026-12-17T12:00:00+08:00",
+      "resolution": "Yes",
+      "resolved_by": "engineer-1",
+      "resolved_at": "2026-12-17T12:00:00+08:00"
+    }
+  ],
+  "decisions": [
+    {
+      "id": 2,
+      "source": "user",
+      "question": "Same-time decision?",
+      "options": [],
+      "choice": "Yes",
+      "reason": "Same-time decision 2",
+      "undo": "",
+      "by": "architect-a",
+      "at": "2026-12-17T12:00:00+08:00",
+      "corrections": []
+    }
+  ],
+  "anomalies": [
+    {
+      "id": 1,
+      "kind": "overdue",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress"},
+      "text": "Same-time anomaly",
+      "recipients": ["engineer-1"],
+      "raised_at": "2026-12-17T12:00:00+08:00",
+      "dismissed_at": "2026-12-17T12:00:00+08:00",
+      "dismiss_reason": "Same-time dismissal",
+      "dismiss_decision": null,
+      "cleared_at": "2026-12-17T12:00:00+08:00"
+    }
+  ],
+  "gaps": [],
+  "sessions": [],
+  "sessions_next": null,
+  "drops": []
+}
