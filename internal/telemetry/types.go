@@ -18,6 +18,21 @@ type Service interface {
 	// RawSince returns the later of now minus retention and the stored cleanup
 	// watermark.
 	RawSince() time.Time
+	// Buckets returns each session's aligned activity segments in [from, to)
+	// from raw telemetry, omitting segments with no raw records. Segments start
+	// at from and advance by width; rows before RawSince are excluded.
+	Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error)
+	// Daily returns each session's daily summaries from telemetry_daily and
+	// telemetry_daily_tokens over the inclusive day range from through to.
+	Daily(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID][]DaySummary, error)
+	// Details returns at most limit api_request, api_error and tool_result
+	// records for one session in [from, to), ordered by at and event ID and
+	// continuing strictly after after. It truncates rows before RawSince and
+	// returns a next cursor only when more records remain.
+	Details(tx *gorm.DB, s session.SessionID, from, to time.Time, after *Cursor, limit int) ([]Record, *Cursor, error)
+	// Drops returns drop counts by day and reason over the inclusive day range
+	// from through to, sorted by day and reason.
+	Drops(tx *gorm.DB, from, to Day) ([]DayDrops, error)
 	// LinkTokens returns the total tokens attributed to each link ID across all
 	// sessions and days, read from telemetry_link_tokens. Links without requests
 	// have the zero value, and empty input returns an empty map.
@@ -59,6 +74,45 @@ type Usage struct {
 	Unattributed Tokens
 	Requests     int
 	Tools        []ToolUse
+}
+
+// DaySummary is one session's daily summary for replay.
+type DaySummary struct {
+	Day                                       Day
+	ActiveSeconds                             float64
+	Requests, Errors, ToolCalls, ToolFailures int
+	Compactions, Subagents                    int
+	Tokens                                    Tokens
+}
+
+// DayDrops is the number of records dropped for one reason on one day.
+type DayDrops struct {
+	Day    Day
+	Reason string
+	Count  int
+}
+
+// Record is one replay detail event with its saved attributes.
+type Record struct {
+	ID    int64
+	Name  string
+	At    time.Time
+	Attrs map[string]any
+}
+
+// Cursor identifies the last detail record returned on a page.
+type Cursor struct {
+	At time.Time
+	ID int64
+}
+
+// Bucket is one aligned activity segment for a session.
+type Bucket struct {
+	Start                                     time.Time
+	ActiveSeconds                             float64
+	Requests, Errors, ToolCalls, ToolFailures int
+	Compactions, Subagents                    int
+	Tokens                                    Tokens
 }
 
 // RunID identifies a telemetry_runs row. Zero means none.
