@@ -687,7 +687,7 @@ flowchart TB
 | 自报内容的核对和质量 | 已实现 | `internal/reconcile/rules`、`internal/reconcile/judge_content.go`、`internal/reconcile/quality.go`、`internal/reconcile/content_position.go`、`internal/reconcile/list.go`、`internal/reconcile/service.go` |
 | 读不到外部系统时的冻结和恢复 | 已实现 | `internal/reconcile/judge_shared.go`、`internal/reconcile/freeze.go` |
 | 等待记录的核对 | 已实现 | `internal/reconcile/judge_waits.go`、`internal/reconcile/gather.go`、`internal/reconcile/judge_flow.go`、`internal/reconcile/service.go`、`internal/reconcile/list.go`、`internal/reconcile/current.go`、`internal/reconcile/check.go` |
-| `History` 和 `Gaps` | 未实现 | — |
+| `History` 和 `Gaps` | 已实现 | `internal/reconcile/history.go` |
 | 缺陷来源的核对和 `OriginConflicts` | 已实现 | `internal/reconcile/judge_origins.go`、`internal/reconcile/gather_origins.go`、`internal/reconcile/origin_conflicts.go`、`internal/reconcile/list.go`、`internal/reconcile/dismiss.go`、`internal/reconcile/migrations/sqlite/0002_anomaly_records.sql` |
 | 规模上限的核对 | 已实现 | `internal/reconcile/judge_limits.go`、`internal/reconcile/limit_position.go`、`internal/reconcile/gather.go`、`internal/reconcile/check.go`、`internal/reconcile/runner.go` |
 | 异常的提出、合并、消失和说明原因 | 已实现 | `internal/reconcile/list.go`、`internal/reconcile/notice.go`、`internal/reconcile/dismiss.go` |

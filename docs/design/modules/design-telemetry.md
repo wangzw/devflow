@@ -377,4 +377,4 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
 | token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql` |
-| 回放和统计的读取 | 未实现 | — |
+| 回放和统计的读取 | 已实现 | `internal/telemetry/replay.go`、`internal/telemetry/watermark.go`、`internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/telemetry/module.go` |
