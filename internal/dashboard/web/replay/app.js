@@ -199,14 +199,20 @@ async function load() {
   if (result.model.now instanceof Date) {
     lastNow = result.model.now;
   }
-  updateProjects(model.projects, requested.project, "ok");
+  const match = canonicalProjectName(model.projects, requested.project);
+  const currentProject = match !== "" ? match : requested.project;
+  if (match !== "" && match !== requested.project) {
+    query = { project: match, from: requested.from, to: requested.to };
+    writeURL(query);
+  }
+  updateProjects(model.projects, currentProject, "ok");
   if (fromInput !== null) {
     fromInput.value = isoTime(model.from);
   }
   if (toInput !== null) {
     toInput.value = isoTime(model.to);
   }
-  applyBackLink(requested.project);
+  applyBackLink(currentProject);
   setStatus("ok", FIXED_TEXT.ok);
   setupSessionFilter(model);
   startPlayback(model);
@@ -251,7 +257,20 @@ function updateProjects(projects, selected, state) {
     options.push(option);
   }
   projectSelect.replaceChildren(...options);
-  projectSelect.value = names.includes(selected) ? selected : "";
+  projectSelect.value = canonicalProjectName(names, selected);
+}
+
+function canonicalProjectName(projects, selected) {
+  const wanted = typeof selected === "string" ? selected.toLowerCase() : "";
+  if (wanted === "") {
+    return "";
+  }
+  for (const name of Array.isArray(projects) ? projects : []) {
+    if (typeof name === "string" && name !== "" && name.toLowerCase() === wanted) {
+      return name;
+    }
+  }
+  return "";
 }
 
 function isoTime(value) {

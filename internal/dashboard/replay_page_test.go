@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+
+	"github.com/wangzw/devflow/internal/testkit/browser"
 )
 
 type replayPageView struct {
@@ -44,6 +47,7 @@ type replayPageEntryView struct {
 	Action     string `json:"action"`
 	Part       string `json:"part"`
 	Text       string `json:"text"`
+	Causes     string `json:"causes"`
 	Backfilled bool   `json:"backfilled"`
 }
 
@@ -125,6 +129,7 @@ const replayPageEntriesScript = `Array.from(document.querySelectorAll("#replay-e
     action: fields.action || "",
     part: part ? part.dataset.part || "" : "",
     text: article.textContent || "",
+    causes: fields.causes || "",
     backfilled: Boolean(article.querySelector('[data-backfilled="true"]')),
   };
 })`
@@ -582,6 +587,66 @@ func TestReplayPageSelectionAndRefresh(t *testing.T) {
 	}
 	replayPageReplyJSON(t, manualReq, http.StatusOK, replayPageEchoRange(t, baseSample, manualReq))
 	waitAppState(t, ctx, "ok")
+}
+
+// TestReplayPageProjectNameCaseInsensitive checks that the project selector
+// matches registered names case-insensitively and uses the canonical name for
+// the address, back link and later selections.
+func TestReplayPageProjectNameCaseInsensitive(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		location   string
+		registered string
+	}{
+		{"uppercase request canonical lower", "/replay/?project=EXAMPLE%2FAPP", "example/app"},
+		{"lowercase request canonical mixed", "/replay/?project=example%2fapp", "Example/App"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api := newScriptedAPI()
+			sample := replayPageSample(t, "timeline-playback")
+			sample["projects"] = []any{tc.registered}
+			ctx, _ := replayPageOpen(t, api, tc.location)
+			first := replayPageNextRequest(t, api, "/api/v1/replay")
+			replayPageReplyJSON(t, first, http.StatusOK, sample)
+			waitAppState(t, ctx, "ok")
+
+			view := replayPageInspect(t, ctx)
+			if view.Project != tc.registered {
+				t.Errorf("project selection = %q, want canonical %q", view.Project, tc.registered)
+			}
+			wantOptions := []string{"", tc.registered}
+			if !slices.Equal(view.ProjectOptions, wantOptions) {
+				t.Errorf("project options = %v, want %v", view.ProjectOptions, wantOptions)
+			}
+			wantBack := "/?project=" + url.QueryEscape(tc.registered)
+			if view.BackHref != wantBack {
+				t.Errorf("back link = %q, want %q", view.BackHref, wantBack)
+			}
+			search := replayPageSearchValue(t, "http://example.invalid"+view.Search)
+			if search.Get("project") != tc.registered {
+				t.Errorf("address project = %q, want canonical %q (search %q)", search.Get("project"), tc.registered, view.Search)
+			}
+
+			replayPageClick(t, ctx, `[data-range="7d"]`)
+			rangeReq := replayPageNextRequest(t, api, "/api/v1/replay")
+			if rangeReq.query.Get("project") != tc.registered {
+				t.Errorf("quick range request project = %q, want canonical %q", rangeReq.query.Get("project"), tc.registered)
+			}
+			rangeSearch := replayPageSearchValue(t, "http://example.invalid"+replayPageInspect(t, ctx).Search)
+			if rangeSearch.Get("project") != tc.registered {
+				t.Errorf("address project after quick range = %q, want canonical %q", rangeSearch.Get("project"), tc.registered)
+			}
+			replayPageReplyJSON(t, rangeReq, http.StatusOK, replayPageEchoRange(t, sample, rangeReq))
+			waitAppState(t, ctx, "ok")
+			if got := replayPageInspect(t, ctx).Project; got != tc.registered {
+				t.Errorf("project selection after quick range = %q, want canonical %q", got, tc.registered)
+			}
+		})
+	}
 }
 
 func replayPageNavigate(t *testing.T, ctx context.Context, target string) {
@@ -1099,4 +1164,728 @@ func TestReplayPageFailureKeepsSelection(t *testing.T) {
 			t.Errorf("play state = %q, want paused", view.PlayState)
 		}
 	})
+}
+
+const replayPageDetailsCountExpr = `document.querySelectorAll("#replay-details [data-record-name]").length`
+
+func replayPageCompleteBusyDetails(t *testing.T, ctx context.Context, api *scriptedAPI) {
+	t.Helper()
+	replayPageClick(t, ctx, `#replay-sessions article.replay-session[data-session="engineer-1"] [data-kind="busy"]`)
+	for _, name := range []string{"sessions-details-1", "sessions-details-2", "sessions-details-3"} {
+		req := replayPageNextRequest(t, api, "/api/v1/replay/telemetry")
+		replayPageReplyJSON(t, req, http.StatusOK, replayPageSample(t, name))
+	}
+	replayPageWait(t, ctx, replayPageDetailsCountExpr+" === 5")
+}
+
+// TestReplayPageDetailsClearedOnSelectionChange checks that changing the time,
+// project or session filter clears loaded telemetry details and that a late
+// telemetry response for the previous selection does not render.
+func TestReplayPageDetailsClearedOnSelectionChange(t *testing.T) {
+	t.Parallel()
+
+	t.Run("time project and filter changes", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		sample := replayPageSample(t, "sessions-details")
+		sample["projects"] = []any{"example/app", "example/lib"}
+		ctx, _ := replayPageOpen(t, api, "/replay/?project=example%2Fapp&from=2026-09-18T00%3A00%3A00%2B08%3A00&to=2026-09-19T18%3A00%3A00%2B08%3A00")
+		first := replayPageNextRequest(t, api, "/api/v1/replay")
+		replayPageReplyJSON(t, first, http.StatusOK, sample)
+		waitAppState(t, ctx, "ok")
+
+		replayPageCompleteBusyDetails(t, ctx, api)
+		if got := len(replayPageDetails(t, ctx)); got != 5 {
+			t.Fatalf("details before selection change = %d, want 5", got)
+		}
+
+		newFrom := "2026-09-19T00:00:00+08:00"
+		replayPageSetValue(t, ctx, "#replay-from", newFrom)
+		rangeReq := replayPageNextRequest(t, api, "/api/v1/replay")
+		if rangeReq.query.Get("from") != newFrom {
+			t.Errorf("time change request from = %q, want %q", rangeReq.query.Get("from"), newFrom)
+		}
+		replayPageReplyJSON(t, rangeReq, http.StatusOK, replayPageEchoRange(t, sample, rangeReq))
+		waitAppState(t, ctx, "ok")
+		replayPageWait(t, ctx, replayPageDetailsCountExpr+" === 0")
+
+		replayPageCompleteBusyDetails(t, ctx, api)
+		replayPageSetValue(t, ctx, "#replay-project", "example/lib")
+		projectReq := replayPageNextRequest(t, api, "/api/v1/replay")
+		if projectReq.query.Get("project") != "example/lib" {
+			t.Errorf("project change request project = %q, want example/lib", projectReq.query.Get("project"))
+		}
+		replayPageReplyJSON(t, projectReq, http.StatusOK, replayPageEchoRange(t, sample, projectReq))
+		waitAppState(t, ctx, "ok")
+		replayPageWait(t, ctx, replayPageDetailsCountExpr+" === 0")
+
+		replayPageCompleteBusyDetails(t, ctx, api)
+		replayPageSetValue(t, ctx, "#replay-session-filter", "engineer-1")
+		if got := len(replayPageDetails(t, ctx)); got != 0 {
+			t.Errorf("details after session filter change = %d, want 0", got)
+		}
+	})
+
+	t.Run("late telemetry response ignored", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		sample := replayPageSample(t, "sessions-details")
+		sample["projects"] = []any{"example/app", "example/lib"}
+		ctx, _ := replayPageOpen(t, api, "/replay/?project=example%2Fapp&from=2026-09-18T00%3A00%3A00%2B08%3A00&to=2026-09-19T18%3A00%3A00%2B08%3A00")
+		first := replayPageNextRequest(t, api, "/api/v1/replay")
+		replayPageReplyJSON(t, first, http.StatusOK, sample)
+		waitAppState(t, ctx, "ok")
+
+		replayPageClick(t, ctx, `#replay-sessions article.replay-session[data-session="engineer-1"] [data-kind="busy"]`)
+		telemetry := replayPageNextRequest(t, api, "/api/v1/replay/telemetry")
+
+		replayPageSetValue(t, ctx, "#replay-project", "example/lib")
+		projectReq := replayPageNextRequest(t, api, "/api/v1/replay")
+		replayPageReplyJSON(t, projectReq, http.StatusOK, replayPageEchoRange(t, sample, projectReq))
+		waitAppState(t, ctx, "ok")
+
+		before := appFetch(t, ctx).Settled
+		replayPageReplyJSON(t, telemetry, http.StatusOK, replayPageSample(t, "sessions-details-3"))
+		waitAppRequestSettled(t, ctx, before)
+		settleAppFrames(t, ctx)
+		if got := len(replayPageDetails(t, ctx)); got != 0 {
+			t.Errorf("late telemetry response rendered %d details, want 0", got)
+		}
+	})
+}
+
+// TestReplayPageEventCauses checks that the events list renders registered
+// ledger cause text and says No registered cause when a cause is not
+// registered.
+func TestReplayPageEventCauses(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	sample := replayPageSample(t, "events-model")
+	ctx, _ := replayPageOpen(t, api, "/replay/?project=example%2Fapp&from=2026-12-17T10%3A00%3A00%2B08%3A00&to=2026-12-17T18%3A00%3A00%2B08%3A00")
+	first := replayPageNextRequest(t, api, "/api/v1/replay")
+	replayPageReplyJSON(t, first, http.StatusOK, sample)
+	waitAppState(t, ctx, "ok")
+	replayPageSeek(t, ctx, int64(8*time.Hour/time.Millisecond))
+
+	entries := replayPageEntries(t, ctx)
+	findEvent := func(id string) replayPageEntryView {
+		t.Helper()
+		for _, entry := range entries {
+			if entry.Kind == "event" && entry.ID == id {
+				return entry
+			}
+		}
+		t.Fatalf("event %s not found in entries: %+v", id, entries)
+		return replayPageEntryView{}
+	}
+	if got := findEvent("2").Causes; got != "Train 3 (example/app): landed unit 17" {
+		t.Errorf("event 2 causes = %q, want registered cause text", got)
+	}
+	if got := findEvent("1").Causes; got != "No registered cause" {
+		t.Errorf("event 1 causes = %q, want No registered cause", got)
+	}
+	if got := findEvent("8").Causes; got != "Decision 31 (example/app): Ship the replay page?; Unit 7 (example/app#7) Submitted (deleted)" {
+		t.Errorf("event 8 causes = %q, want both registered causes with deleted marker", got)
+	}
+}
+
+// TestReplayPageHistoryReplaceState checks that selections use
+// history.replaceState rather than adding history entries.
+func TestReplayPageHistoryReplaceState(t *testing.T) {
+	t.Parallel()
+	sentinel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!doctype html><title>sentinel</title>"))
+	}))
+	t.Cleanup(sentinel.Close)
+	api := newScriptedAPI()
+	baseSample := replayPageSample(t, "timeline-playback")
+	baseSample["projects"] = []any{"example/app", "example/lib"}
+	base := servePage(t, api)
+	ctx := browser.New(t, browser.WithManualTimers())
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(sentinel.URL+"/")); err != nil {
+		t.Fatalf("navigate to sentinel: %v", err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/replay/?project=example%2Fapp")); err != nil {
+		t.Fatalf("navigate to replay: %v", err)
+	}
+	first := replayPageNextRequest(t, api, "/api/v1/replay")
+	replayPageReplyJSON(t, first, http.StatusOK, baseSample)
+	waitAppState(t, ctx, "ok")
+
+	historyLen := func() int {
+		return evalValue[int](t, ctx, `window.history.length`)
+	}
+	baseline := historyLen()
+	if baseline < 2 {
+		t.Fatalf("initial history.length = %d, want at least 2", baseline)
+	}
+	checkLength := func(label string) {
+		t.Helper()
+		if got := historyLen(); got != baseline {
+			t.Errorf("%s: history.length = %d, want unchanged %d", label, got, baseline)
+		}
+	}
+
+	replayPageSetValue(t, ctx, "#replay-project", "example/lib")
+	projectReq := replayPageNextRequest(t, api, "/api/v1/replay")
+	replayPageReplyJSON(t, projectReq, http.StatusOK, baseSample)
+	waitAppState(t, ctx, "ok")
+	checkLength("project change")
+
+	replayPageClick(t, ctx, `[data-range="7d"]`)
+	rangeReq := replayPageNextRequest(t, api, "/api/v1/replay")
+	replayPageReplyJSON(t, rangeReq, http.StatusOK, replayPageEchoRange(t, baseSample, rangeReq))
+	waitAppState(t, ctx, "ok")
+	checkLength("quick range")
+
+	replayPageSetRange(t, ctx, "2026-12-17T03:00:00Z", "2026-12-17T04:00:00Z")
+	manualReq := replayPageNextRequest(t, api, "/api/v1/replay")
+	replayPageReplyJSON(t, manualReq, http.StatusOK, replayPageEchoRange(t, baseSample, manualReq))
+	waitAppState(t, ctx, "ok")
+	checkLength("manual range")
+
+	currentHref := evalValue[string](t, ctx, `window.location.href`)
+	if !strings.Contains(currentHref, "from=2026-12-17T03%3A00%3A00Z") {
+		t.Errorf("current replay URL = %q, want manual range in address", currentHref)
+	}
+	evalValue[bool](t, ctx, `(() => { window.history.back(); return true; })()`)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
+		return chromedp.Run(ctx, chromedp.Evaluate[bool](
+			fmt.Sprintf(`window.location.href !== %s`, jsLiteral(currentHref)),
+			chromedp.EvalAwaitPromise,
+		))
+	})
+	cancel()
+	if err != nil {
+		t.Fatalf("waiting for history.back navigation: %v", err)
+	}
+	afterBack := evalValue[string](t, ctx, `window.location.href`)
+	if !strings.HasPrefix(afterBack, sentinel.URL) {
+		t.Errorf("history.back() returned to %q, want sentinel %q instead of a previous replay selection", afterBack, sentinel.URL)
+	}
+}
+
+func replayPageRangeSample(t *testing.T, name string, projects []any, from, to, now string) map[string]any {
+	t.Helper()
+	sample := replayPageSample(t, name)
+	sample["projects"] = projects
+	sample["from"] = from
+	sample["to"] = to
+	sample["now"] = now
+	return sample
+}
+
+// TestReplayPageStaleLoadSequenceIgnored checks that a slow response from an
+// earlier selection does not overwrite the state, inputs, model, playback or
+// address of a later selection, for both successful and failed later replies.
+func TestReplayPageStaleLoadSequenceIgnored(t *testing.T) {
+	t.Parallel()
+
+	t.Run("second reply succeeds", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		projects := []any{"example/app", "example/lib"}
+		initial := replayPageRangeSample(t, "timeline-playback", projects, "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00", "2026-12-17T18:00:00+08:00")
+		ctx, _ := replayPageOpen(t, api, "/replay/?project=example%2Fapp")
+		first := replayPageNextRequest(t, api, "/api/v1/replay")
+		replayPageReplyJSON(t, first, http.StatusOK, initial)
+		waitAppState(t, ctx, "ok")
+
+		replayPageSetValue(t, ctx, "#replay-project", "example/lib")
+		stale := replayPageNextRequest(t, api, "/api/v1/replay")
+		if stale.query.Get("project") != "example/lib" {
+			t.Errorf("first selection request project = %q, want example/lib", stale.query.Get("project"))
+		}
+		replayPageSetValue(t, ctx, "#replay-project", "example/app")
+		second := replayPageNextRequest(t, api, "/api/v1/replay")
+		if second.query.Get("project") != "example/app" {
+			t.Errorf("second selection request project = %q, want example/app", second.query.Get("project"))
+		}
+		secondSample := replayPageRangeSample(t, "timeline-playback", projects, "2026-12-18T10:00:00+08:00", "2026-12-18T12:00:00+08:00", "2026-12-18T12:00:00+08:00")
+		replayPageReplyJSON(t, second, http.StatusOK, secondSample)
+		waitAppState(t, ctx, "ok")
+
+		replayPageSetValue(t, ctx, "#replay-speed", "3")
+		replayPageClick(t, ctx, "#replay-play")
+		waitAppCondition(t, ctx, `document.getElementById("replay-play").dataset.state === "playing"`)
+		advanceApp(t, ctx, 10*time.Second)
+		wantTime := "2026-12-18T02:30:00.000Z"
+		assertSecond := func(label string) {
+			t.Helper()
+			view := replayPageInspect(t, ctx)
+			if view.StatusState != "ok" {
+				t.Errorf("%s: status = %q, want ok", label, view.StatusState)
+			}
+			if view.Project != "example/app" {
+				t.Errorf("%s: project = %q, want example/app", label, view.Project)
+			}
+			if view.From != "2026-12-18T02:00:00.000Z" || view.To != "2026-12-18T04:00:00.000Z" {
+				t.Errorf("%s: inputs = %q, %q, want second model times", label, view.From, view.To)
+			}
+			if view.Search != "?project=example%2Fapp" {
+				t.Errorf("%s: search = %q, want ?project=example%%2Fapp", label, view.Search)
+			}
+			if view.BackHref != "/?project=example%2Fapp" {
+				t.Errorf("%s: back link = %q, want /?project=example%%2Fapp", label, view.BackHref)
+			}
+			if view.TimelineMax != "7200000" {
+				t.Errorf("%s: timeline max = %q, want 7200000", label, view.TimelineMax)
+			}
+			if view.PlayState != "playing" {
+				t.Errorf("%s: play state = %q, want playing", label, view.PlayState)
+			}
+			if got := replayPageCurrentTime(t, ctx); got != wantTime {
+				t.Errorf("%s: current time = %q, want %q", label, got, wantTime)
+			}
+		}
+		assertSecond("after second reply")
+
+		before := appFetch(t, ctx).Settled
+		staleSample := replayPageRangeSample(t, "timeline-playback", projects, "2026-12-17T10:00:00+08:00", "2026-12-17T18:00:00+08:00", "2026-12-17T18:00:00+08:00")
+		replayPageReplyJSON(t, stale, http.StatusOK, staleSample)
+		waitAppRequestSettled(t, ctx, before)
+		settleAppFrames(t, ctx)
+		assertSecond("after stale reply")
+		advanceApp(t, ctx, time.Second)
+		if got := replayPageCurrentTime(t, ctx); got != "2026-12-18T02:33:00.000Z" {
+			t.Errorf("current time after stale reply and advance = %q, want second playback to continue", got)
+		}
+	})
+
+	t.Run("second reply fails", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		projects := []any{"example/app", "example/lib"}
+		initial := replayPageRangeSample(t, "timeline-playback", projects, "2026-12-16T10:00:00+08:00", "2026-12-16T18:00:00+08:00", "2026-12-16T18:00:00+08:00")
+		ctx, _ := replayPageOpen(t, api, "/replay/?project=example%2Fapp")
+		first := replayPageNextRequest(t, api, "/api/v1/replay")
+		replayPageReplyJSON(t, first, http.StatusOK, initial)
+		waitAppState(t, ctx, "ok")
+
+		replayPageSetValue(t, ctx, "#replay-project", "example/lib")
+		stale := replayPageNextRequest(t, api, "/api/v1/replay")
+		replayPageSetValue(t, ctx, "#replay-project", "example/app")
+		second := replayPageNextRequest(t, api, "/api/v1/replay")
+		if second.query.Get("project") != "example/app" {
+			t.Errorf("second selection request project = %q, want example/app", second.query.Get("project"))
+		}
+		replayPageReplyJSON(t, second, http.StatusBadRequest, replayPageSample(t, "state-invalid-range"))
+		waitAppState(t, ctx, "invalid")
+
+		wantTime := replayPageCurrentTime(t, ctx)
+		assertSecond := func(label string) {
+			t.Helper()
+			view := replayPageInspect(t, ctx)
+			if view.StatusState != "invalid" {
+				t.Errorf("%s: status = %q, want invalid", label, view.StatusState)
+			}
+			if view.StatusText != "from and to must be at most 31 days apart" {
+				t.Errorf("%s: status text = %q, want invalid range detail", label, view.StatusText)
+			}
+			if view.Project != "example/app" {
+				t.Errorf("%s: project = %q, want example/app", label, view.Project)
+			}
+			if view.From != "2026-12-16T02:00:00.000Z" || view.To != "2026-12-16T10:00:00.000Z" {
+				t.Errorf("%s: inputs = %q, %q, want unchanged initial times", label, view.From, view.To)
+			}
+			if view.Search != "?project=example%2Fapp" {
+				t.Errorf("%s: search = %q, want ?project=example%%2Fapp", label, view.Search)
+			}
+			if view.BackHref != "/?project=example%2Fapp" {
+				t.Errorf("%s: back link = %q, want /?project=example%%2Fapp", label, view.BackHref)
+			}
+			if view.PlayState != "paused" {
+				t.Errorf("%s: play state = %q, want paused", label, view.PlayState)
+			}
+			if got := replayPageCurrentTime(t, ctx); got != wantTime {
+				t.Errorf("%s: current time = %q, want unchanged %q", label, got, wantTime)
+			}
+		}
+		assertSecond("after error reply")
+
+		before := appFetch(t, ctx).Settled
+		staleSample := replayPageRangeSample(t, "timeline-playback", projects, "2026-12-18T10:00:00+08:00", "2026-12-18T12:00:00+08:00", "2026-12-18T12:00:00+08:00")
+		replayPageReplyJSON(t, stale, http.StatusOK, staleSample)
+		waitAppRequestSettled(t, ctx, before)
+		settleAppFrames(t, ctx)
+		assertSecond("after stale reply")
+		replayPageClick(t, ctx, "#replay-play")
+		advanceApp(t, ctx, 5*time.Second)
+		if got := replayPageCurrentTime(t, ctx); got != wantTime {
+			t.Errorf("current time changed after clicking play in invalid state: %q -> %q", wantTime, got)
+		}
+	})
+}
+
+// TestReplayPageToInputChange checks that changing only the to input updates
+// the address and sends the new to with the current from input.
+func TestReplayPageToInputChange(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	sample := replayPageSample(t, "timeline-playback")
+	sample["projects"] = []any{"example/app"}
+	from := "2026-12-17T10:00:00+08:00"
+	to := "2026-12-17T18:00:00+08:00"
+	location := "/replay/?project=example%2Fapp&from=" + url.QueryEscape(from) + "&to=" + url.QueryEscape(to)
+	ctx, _ := replayPageOpen(t, api, location)
+	first := replayPageNextRequest(t, api, "/api/v1/replay")
+	replayPageReplyJSON(t, first, http.StatusOK, sample)
+	waitAppState(t, ctx, "ok")
+
+	view := replayPageInspect(t, ctx)
+	currentFrom := view.From
+	if currentFrom == "" {
+		t.Fatal("from input is empty after load")
+	}
+	newTo := "2026-12-17T17:30:00Z"
+	replayPageSetValue(t, ctx, "#replay-to", newTo)
+	req := replayPageNextRequest(t, api, "/api/v1/replay")
+	if req.query.Get("project") != "example/app" {
+		t.Errorf("request project = %q, want example/app", req.query.Get("project"))
+	}
+	if req.query.Get("from") != currentFrom {
+		t.Errorf("request from = %q, want current from %q", req.query.Get("from"), currentFrom)
+	}
+	if req.query.Get("to") != newTo {
+		t.Errorf("request to = %q, want new to %q", req.query.Get("to"), newTo)
+	}
+	view = replayPageInspect(t, ctx)
+	if view.From != currentFrom {
+		t.Errorf("from input after to change = %q, want unchanged %q", view.From, currentFrom)
+	}
+	if view.To != newTo {
+		t.Errorf("to input after to change = %q, want %q", view.To, newTo)
+	}
+	search := replayPageSearchValue(t, "http://example.invalid"+view.Search)
+	if search.Get("project") != "example/app" || search.Get("from") != currentFrom || search.Get("to") != newTo {
+		t.Errorf("address after to change = %q, want project/from/to updated", view.Search)
+	}
+
+	replayPageReplyJSON(t, req, http.StatusOK, replayPageEchoRange(t, sample, req))
+	waitAppState(t, ctx, "ok")
+	view = replayPageInspect(t, ctx)
+	if view.From != currentFrom {
+		t.Errorf("from input after reload = %q, want %q", view.From, currentFrom)
+	}
+	if view.To != "2026-12-17T17:30:00.000Z" {
+		t.Errorf("to input after reload = %q, want 2026-12-17T17:30:00.000Z", view.To)
+	}
+}
+
+type replayPageOptionView struct {
+	Value    string `json:"value"`
+	Text     string `json:"text"`
+	Children int    `json:"children"`
+}
+
+type replayPageFieldView struct {
+	Field    string `json:"field"`
+	Text     string `json:"text"`
+	Children int    `json:"children"`
+}
+
+type replayPageNodeTextView struct {
+	Text     string `json:"text"`
+	Children int    `json:"children"`
+}
+
+type replayPageEventNodeView struct {
+	Kind                  string                `json:"kind"`
+	Fields                []replayPageFieldView `json:"fields"`
+	DirectElementChildren []string              `json:"directElementChildren"`
+}
+
+type replayPageDetailNodeView struct {
+	Name          string                   `json:"name"`
+	Text          string                   `json:"text"`
+	FieldChildren []replayPageNodeTextView `json:"fieldChildren"`
+	ChildTags     []string                 `json:"childTags"`
+}
+
+type replayPageXSSView struct {
+	XSS            string                     `json:"xss"`
+	Forbidden      int                        `json:"forbidden"`
+	ProjectOptions []replayPageOptionView     `json:"projectOptions"`
+	SessionOptions []replayPageOptionView     `json:"sessionOptions"`
+	AllFields      []replayPageFieldView      `json:"allFields"`
+	SessionNames   []replayPageNodeTextView   `json:"sessionNames"`
+	WaitSegments   []replayPageNodeTextView   `json:"waitSegments"`
+	UnitTitles     []replayPageNodeTextView   `json:"unitTitles"`
+	EventNodes     []replayPageEventNodeView  `json:"eventNodes"`
+	DetailNodes    []replayPageDetailNodeView `json:"detailNodes"`
+}
+
+const replayPageXSSScript = `(() => {
+  const options = (selector) => Array.from(document.querySelectorAll(selector + " option")).map((option) => ({
+    value: option.value,
+    text: option.textContent || "",
+    children: option.children.length,
+  }));
+  const leaf = (node) => ({ text: node.textContent || "", children: node.children.length });
+  const events = Array.from(document.querySelectorAll("#replay-events article.replay-entry")).map((article) => ({
+    kind: article.dataset.kind || "",
+    fields: Array.from(article.querySelectorAll("[data-field]")).map((node) => ({
+      field: node.dataset.field || "",
+      text: node.textContent || "",
+      children: node.children.length,
+    })),
+    directElementChildren: Array.from(article.children)
+      .filter((child) => child.tagName !== "SPAN")
+      .map((child) => child.tagName),
+  }));
+  return {
+    xss: typeof window.__xss,
+    forbidden: document.querySelectorAll("main img, main script, main iframe, main object, main embed, header img, header script, header iframe, header object, header embed, #replay-events img, #replay-events script, #replay-sessions img, #replay-sessions script, #replay-units img, #replay-units script, #replay-details img, #replay-details script, #replay-project img, #replay-project script, #replay-session-filter img, #replay-session-filter script").length,
+    projectOptions: options("#replay-project"),
+    sessionOptions: options("#replay-session-filter"),
+    allFields: Array.from(document.querySelectorAll("#replay-events [data-field], #replay-details [data-field]")).map((node) => ({
+      field: node.dataset.field || "",
+      text: node.textContent || "",
+      children: node.children.length,
+    })),
+    sessionNames: Array.from(document.querySelectorAll("#replay-sessions .session-name")).map(leaf),
+    waitSegments: Array.from(document.querySelectorAll('#replay-sessions [data-kind="wait"]')).map(leaf),
+    unitTitles: Array.from(document.querySelectorAll("#replay-units .replay-unit-title")).map(leaf),
+    eventNodes: events,
+    detailNodes: Array.from(document.querySelectorAll("#replay-details [data-record-name]")).map((node) => ({
+      name: node.dataset.recordName || "",
+      text: node.textContent || "",
+      fieldChildren: Array.from(node.querySelectorAll("[data-field]")).map(leaf),
+      childTags: Array.from(node.children).map((child) => child.tagName),
+    })),
+  };
+})()`
+
+// TestReplayPageEscapesInjectedContent checks that project names, entries,
+// event reasons and notes, session names, wait and anomaly text and telemetry
+// attributes are rendered as literal text without creating elements or
+// executing scripts.
+func TestReplayPageEscapesInjectedContent(t *testing.T) {
+	t.Parallel()
+	const (
+		xssProject  = "Proj\"<img src=x onerror=\"window.__xss='project'\">\nline & <b>two</b>"
+		xssItem     = "Item <script>window.__xss='item'</script> \"quoted\"\nsecond line"
+		xssReason   = "Reason <img src=x onerror=\"window.__xss='reason'\"> 'single'\nline2"
+		xssNote     = "Note </span><script>window.__xss='note'</script>\nline3"
+		xssCause    = "Cause <img src=x onerror=\"window.__xss='cause'\">\nline4"
+		xssSession  = "Session <img src=x onerror=\"window.__xss='session'\"> \"quoted\"\nline5"
+		xssWait     = "Wait <script>window.__xss='wait'</script> 'x'\nline6"
+		xssTarget   = "Target <img src=x onerror=\"window.__xss='target'\">\nline7"
+		xssAnomaly  = "Anomaly <img src=x onerror=\"window.__xss='anomaly'\">\nline8"
+		xssModel    = "Model <img src=x onerror=\"window.__xss='model'\">\nline9"
+		xssTool     = "Tool <script>window.__xss='tool'</script>\nline10"
+		xssError    = "Error <img src=x onerror=\"window.__xss='error'\">\nline11"
+		fromText    = "2026-12-17T02:00:00Z"
+		toText      = "2026-12-17T04:00:00Z"
+		rawSince    = "2026-09-19T07:00:00Z"
+		eventStart  = "2026-12-17T02:05:00Z"
+		eventReturn = "2026-12-17T02:20:00Z"
+		waitStart   = "2026-12-17T02:06:00Z"
+		waitEnd     = "2026-12-17T02:16:00Z"
+		anomalyAt   = "2026-12-17T02:25:00Z"
+	)
+	item := map[string]any{
+		"id": 12, "kind": "unit", "title": xssItem, "issue": nil, "status": "Submitted", "parent": nil,
+	}
+	itemEvent := map[string]any{
+		"id": 12, "kind": "unit", "title": xssItem, "issue": nil, "status": "Submitted",
+	}
+	tokens := map[string]any{"input": 1, "output": 1, "cache_read": 0, "cache_creation": 0, "sum": 2}
+	sample := map[string]any{
+		"now":            toText,
+		"from":           fromText,
+		"to":             toText,
+		"projects":       []any{xssProject, "example/app"},
+		"bucket_seconds": 60,
+		"raw_since":      rawSince,
+		"items":          []any{item},
+		"initial":        []any{},
+		"events": []any{
+			map[string]any{
+				"id": 1, "at": eventStart, "occurred_at": eventStart, "display_at": eventStart,
+				"by": xssSession, "item": itemEvent, "event": "started", "commit": "", "note": "",
+				"reason": xssReason, "causes": []any{map[string]any{
+					"kind": "decision", "id": 5, "text": xssCause, "deleted": false,
+				}}, "corrected_at": nil, "backfilled": false,
+			},
+			map[string]any{
+				"id": 2, "at": eventReturn, "occurred_at": nil, "display_at": eventReturn,
+				"by": xssSession, "item": itemEvent, "event": "returned", "commit": "",
+				"note": xssNote, "reason": "", "causes": []any{}, "corrected_at": nil, "backfilled": false,
+			},
+		},
+		"waits": []any{map[string]any{
+			"id": 71, "item": itemEvent, "kind": "answer", "waited_session": xssTarget,
+			"waited_item": nil, "reason": xssWait,
+			"started_at": waitStart, "started_by": xssSession, "start_occurred_at": nil,
+			"ended_at": waitEnd, "ended_by": xssSession, "ended_how": "self", "end_occurred_at": nil,
+		}},
+		"pendings":  []any{},
+		"decisions": []any{},
+		"anomalies": []any{map[string]any{
+			"id": 41, "kind": "issue-unrecorded", "item": itemEvent, "text": xssAnomaly,
+			"recipients": []any{xssSession}, "raised_at": anomalyAt,
+			"dismissed_at": nil, "dismiss_reason": nil, "dismiss_decision": nil, "cleared_at": nil,
+		}},
+		"gaps": []any{},
+		"sessions": []any{map[string]any{
+			"session": xssSession,
+			"buckets": []any{map[string]any{
+				"start": fromText, "active_seconds": 60, "requests": 1, "errors": 0,
+				"tool_calls": 1, "tool_failures": 0, "compactions": 0, "subagents": 0, "tokens": tokens,
+			}},
+			"days": []any{},
+		}},
+		"sessions_next": nil,
+		"next":          nil,
+		"drops":         []any{},
+	}
+	location := "/replay/?" + (url.Values{
+		"project": {"example/app"},
+		"from":    {fromText},
+		"to":      {toText},
+	}).Encode()
+	api := newScriptedAPI()
+	ctx, _ := replayPageOpen(t, api, location)
+	first := replayPageNextRequest(t, api, "/api/v1/replay")
+	replayPageReplyJSON(t, first, http.StatusOK, sample)
+	waitAppState(t, ctx, "ok")
+
+	replayPageSeek(t, ctx, int64(2*time.Hour/time.Millisecond))
+	replayPageClick(t, ctx, `#replay-sessions article.replay-session [data-kind="busy"]`)
+	telemetry := replayPageNextRequest(t, api, "/api/v1/replay/telemetry")
+	replayPageReplyJSON(t, telemetry, http.StatusOK, map[string]any{
+		"records": []any{
+			map[string]any{"id": 1, "name": "api_request", "at": eventStart, "attrs": map[string]any{
+				"model": xssModel, "input_tokens": 1, "output_tokens": 2, "duration_ms": 10, "success": true,
+			}},
+			map[string]any{"id": 2, "name": "tool_result", "at": eventStart, "attrs": map[string]any{
+				"tool_name": xssTool, "success": true, "duration_ms": 20,
+			}},
+			map[string]any{"id": 3, "name": "api_error", "at": eventStart, "attrs": map[string]any{
+				"model": xssModel, "duration_ms": 30, "status_code": 500, "error": xssError,
+			}},
+		},
+		"next": nil,
+	})
+	replayPageWait(t, ctx, `document.querySelectorAll("#replay-details [data-record-name]").length === 3`)
+
+	view := evalValue[replayPageXSSView](t, ctx, replayPageXSSScript)
+	if view.XSS != "undefined" {
+		t.Errorf("window.__xss was set to %q", view.XSS)
+	}
+	if view.Forbidden != 0 {
+		t.Errorf("injected elements found in page containers: %d", view.Forbidden)
+	}
+	projectOptionFound := false
+	for _, option := range view.ProjectOptions {
+		if option.Value == xssProject {
+			projectOptionFound = true
+			if option.Text != xssProject || option.Children != 0 {
+				t.Errorf("malicious project option text=%q children=%d, want literal text and no children", option.Text, option.Children)
+			}
+		}
+	}
+	if !projectOptionFound {
+		t.Errorf("malicious project %q missing from project options %+v", xssProject, view.ProjectOptions)
+	}
+	sessionOptionFound := false
+	for _, option := range view.SessionOptions {
+		if option.Value == xssSession {
+			sessionOptionFound = true
+			if option.Text != xssSession || option.Children != 0 {
+				t.Errorf("malicious session option text=%q children=%d, want literal text and no children", option.Text, option.Children)
+			}
+		}
+	}
+	if !sessionOptionFound {
+		t.Errorf("malicious session %q missing from session options %+v", xssSession, view.SessionOptions)
+	}
+
+	fieldsBy := map[string][]string{}
+	for _, field := range view.AllFields {
+		if field.Children != 0 {
+			t.Errorf("field %s has %d element children, want none", field.Field, field.Children)
+		}
+		fieldsBy[field.Field] = append(fieldsBy[field.Field], field.Text)
+	}
+	expectField := func(name, want string) {
+		t.Helper()
+		if !slices.Contains(fieldsBy[name], want) {
+			t.Errorf("field %s texts = %q, want literal %q", name, fieldsBy[name], want)
+		}
+	}
+	expectField("reason", xssReason)
+	expectField("reason", xssNote)
+	expectField("causes", xssCause)
+	expectField("reason", xssWait)
+	expectField("text", xssAnomaly)
+	expectField("session", xssSession)
+	for _, text := range fieldsBy["item"] {
+		if !strings.Contains(text, xssItem) {
+			continue
+		}
+		goto itemFound
+	}
+	t.Errorf("no item field contains literal item title %q: %q", xssItem, fieldsBy["item"])
+itemFound:
+	for _, text := range fieldsBy["wait-kind"] {
+		if !strings.Contains(text, xssTarget) {
+			continue
+		}
+		goto targetFound
+	}
+	t.Errorf("no wait-kind field contains literal target %q: %q", xssTarget, fieldsBy["wait-kind"])
+targetFound:
+	for _, event := range view.EventNodes {
+		if len(event.DirectElementChildren) != 0 {
+			t.Errorf("event %s has non-span child elements %v", event.Kind, event.DirectElementChildren)
+		}
+	}
+	if len(view.SessionNames) != 1 || view.SessionNames[0].Text != xssSession || view.SessionNames[0].Children != 0 {
+		t.Errorf("session names = %+v, want literal %q without children", view.SessionNames, xssSession)
+	}
+	if len(view.WaitSegments) != 1 || view.WaitSegments[0].Children != 0 ||
+		!strings.Contains(view.WaitSegments[0].Text, xssWait) ||
+		!strings.Contains(view.WaitSegments[0].Text, xssTarget) ||
+		!strings.Contains(view.WaitSegments[0].Text, xssItem) {
+		t.Errorf("wait segments = %+v, want literal wait, target and item text without children", view.WaitSegments)
+	}
+	if len(view.UnitTitles) != 1 || view.UnitTitles[0].Text != xssItem || view.UnitTitles[0].Children != 0 {
+		t.Errorf("unit titles = %+v, want literal %q without children", view.UnitTitles, xssItem)
+	}
+	if len(view.DetailNodes) != 3 {
+		t.Fatalf("detail nodes = %d, want 3: %+v", len(view.DetailNodes), view.DetailNodes)
+	}
+	for _, detail := range view.DetailNodes {
+		for _, tag := range detail.ChildTags {
+			if tag != "SPAN" {
+				t.Errorf("detail %s has child tag %s, want only field spans", detail.Name, tag)
+			}
+		}
+		for _, field := range detail.FieldChildren {
+			if field.Children != 0 {
+				t.Errorf("detail %s field has %d element children, want none", detail.Name, field.Children)
+			}
+		}
+	}
+	detailContains := func(name, part string) bool {
+		for _, detail := range view.DetailNodes {
+			if detail.Name == name && strings.Contains(detail.Text, part) {
+				return true
+			}
+		}
+		return false
+	}
+	if !detailContains("api_request", xssModel) {
+		t.Errorf("api_request detail does not show literal model %q: %+v", xssModel, view.DetailNodes)
+	}
+	if !detailContains("tool_result", xssTool) {
+		t.Errorf("tool_result detail does not show literal tool %q: %+v", xssTool, view.DetailNodes)
+	}
+	if !detailContains("api_error", xssError) {
+		t.Errorf("api_error detail does not show literal error %q: %+v", xssError, view.DetailNodes)
+	}
 }
