@@ -29,6 +29,29 @@ type runnerWaiter struct {
 	deadline time.Time
 	ch       chan time.Time
 	ready    bool
+	origin   string
+}
+
+// waiterOrigin names the first reconcile wait function above runnerClock.After,
+// so a test can wait for its own timer when a re-armed wait leaves an
+// abandoned timer at the same deadline.
+func waiterOrigin(pcs []uintptr) string {
+	frames := runtime.CallersFrames(pcs)
+	for {
+		frame, more := frames.Next()
+		name := frame.Function
+		if dot := strings.LastIndex(name, "."); dot >= 0 {
+			name = name[dot+1:]
+		}
+		switch name {
+		case "", "runtime.Callers", "After", "clockAfter", "waiterOrigin":
+		default:
+			return name
+		}
+		if !more {
+			return ""
+		}
+	}
 }
 
 // runnerClock is a manual clock that can also hold due deliveries so tests can
@@ -58,7 +81,9 @@ func (c *runnerClock) After(d time.Duration) <-chan time.Time {
 		ch <- c.now
 		return ch
 	}
-	c.waiters = append(c.waiters, runnerWaiter{deadline: c.now.Add(d), ch: ch})
+	pcs := make([]uintptr, 16)
+	origin := waiterOrigin(pcs[:runtime.Callers(1, pcs)])
+	c.waiters = append(c.waiters, runnerWaiter{deadline: c.now.Add(d), ch: ch, origin: origin})
 	return ch
 }
 
@@ -118,6 +143,19 @@ func (c *runnerClock) hasWaiterAt(deadline time.Time) bool {
 	defer c.mu.Unlock()
 	for _, waiter := range c.waiters {
 		if waiter.deadline.Equal(deadline) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasWaiterAtFrom reports whether a waiter registered by origin is still
+// registered at deadline.
+func (c *runnerClock) hasWaiterAtFrom(deadline time.Time, origin string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, waiter := range c.waiters {
+		if waiter.deadline.Equal(deadline) && waiter.origin == origin {
 			return true
 		}
 	}

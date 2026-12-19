@@ -827,7 +827,7 @@ func TestImmediateRefreshTimeoutClockRollback(t *testing.T) {
 	waitChannel(t, "stuck Refresh call", entered)
 	deadline := checkBase.Add(immediateWait + immediateRefreshTimeout)
 	waitForRunner(t, "one-minute timeout registration", func() bool {
-		return f.clk.hasWaiterAt(deadline)
+		return f.clk.hasWaiterAtFrom(deadline, "waitForClockDeadline")
 	})
 	rollback := checkBase.Add(immediateWait).Add(-24 * time.Hour)
 	f.clk.Set(rollback)
