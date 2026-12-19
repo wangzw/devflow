@@ -20,6 +20,7 @@ const modulePath = "github.com/wangzw/devflow"
 
 const (
 	testkitImportPath        = modulePath + "/internal/testkit"
+	statsImportPath          = modulePath + "/internal/stats"
 	telemetryImportPath      = modulePath + "/internal/telemetry"
 	externalImportPath       = modulePath + "/internal/external"
 	externalGitHubImportPath = modulePath + "/internal/external/github"
@@ -27,13 +28,14 @@ const (
 )
 
 // businessPackages lists the business packages from highest to lowest in the dependency order.
-var businessPackages = []string{"host", "dashboard", "telemetry", "reconcile", "notify", "ledger", "session", "external"}
+var businessPackages = []string{"host", "dashboard", "stats", "telemetry", "reconcile", "notify", "ledger", "session", "external"}
 
 var commonPackages = []string{"clock", "apperr", "dbtx", "worker"}
 
 const (
 	ruleTestkitTestOnly        = "testkit-test-only"
 	ruleBusinessOrder          = "business-dependency-order"
+	ruleStatsDependencies      = "stats-dependencies"
 	ruleTelemetryDependencies  = "telemetry-dependencies"
 	ruleCommonNoBusiness       = "common-no-business"
 	ruleExternalInternal       = "external-internal-access"
@@ -159,6 +161,25 @@ func checkBusinessOrder(pairs []importPair) []violation {
 	return out
 }
 
+// statsForbiddenDependencies lists the business packages stats does not import: the layers above it and the modules it does not call.
+var statsForbiddenDependencies = []string{"host", "dashboard", "notify"}
+
+func checkStatsDependencies(pairs []importPair) []violation {
+	var out []violation
+	for _, p := range pairs {
+		if !isPackageOrSubpackage(p.importer, statsImportPath) {
+			continue
+		}
+		for _, dependency := range statsForbiddenDependencies {
+			if isPackageOrSubpackage(p.imported, internalImport(dependency)) {
+				out = append(out, violation{ruleStatsDependencies, p.importer, p.imported})
+				break
+			}
+		}
+	}
+	return out
+}
+
 // telemetryForbiddenDependencies lists the business packages telemetry does not import: the layers above it and the modules it does not call.
 var telemetryForbiddenDependencies = []string{"host", "dashboard", "reconcile", "notify", "external"}
 
@@ -277,6 +298,7 @@ func isDeriveOrJudgeFile(file string) bool {
 var packageRules = []importRule{
 	{ruleTestkitTestOnly, checkTestkitTestOnly},
 	{ruleBusinessOrder, checkBusinessOrder},
+	{ruleStatsDependencies, checkStatsDependencies},
 	{ruleTelemetryDependencies, checkTelemetryDependencies},
 	{ruleCommonNoBusiness, checkCommonNoBusiness},
 	{ruleExternalInternal, checkExternalInternalAccess},
@@ -491,11 +513,51 @@ func TestBusinessOrderRule(t *testing.T) {
 		{"dashboard imports host", importPair{internalImport("dashboard"), internalImport("host")}, true},
 		{"external subpackage imports ledger", importPair{internalImport("external", "git"), internalImport("ledger")}, true},
 		{"notify imports reconcile", importPair{internalImport("notify"), internalImport("reconcile")}, true},
+		{"dashboard imports stats", importPair{internalImport("dashboard"), internalImport("stats")}, false},
+		{"stats imports telemetry", importPair{internalImport("stats"), internalImport("telemetry")}, false},
+		{"stats imports notify", importPair{internalImport("stats"), internalImport("notify")}, false},
 		{"dashboard imports telemetry", importPair{internalImport("dashboard"), internalImport("telemetry")}, false},
 		{"telemetry imports session", importPair{internalImport("telemetry"), internalImport("session")}, false},
 		{"telemetry imports external", importPair{internalImport("telemetry"), internalImport("external")}, false},
+		{"telemetry imports stats", importPair{internalImport("telemetry"), internalImport("stats")}, true},
 		{"reconcile imports telemetry", importPair{internalImport("reconcile"), internalImport("telemetry")}, true},
 	})
+}
+
+// TestStatsDependenciesRule checks that stats does not import higher layers or the business modules it does not call.
+func TestStatsDependenciesRule(t *testing.T) {
+	runRuleCases(t, ruleStatsDependencies, checkStatsDependencies, []ruleCase{
+		{"stats imports ledger", importPair{internalImport("stats"), internalImport("ledger")}, false},
+		{"stats imports external", importPair{internalImport("stats"), internalImport("external")}, false},
+		{"stats imports reconcile", importPair{internalImport("stats"), internalImport("reconcile")}, false},
+		{"stats imports telemetry", importPair{internalImport("stats"), internalImport("telemetry")}, false},
+		{"stats imports session", importPair{internalImport("stats"), internalImport("session")}, false},
+		{"stats imports clock", importPair{internalImport("stats"), internalImport("clock")}, false},
+		{"stats imports dbtx", importPair{internalImport("stats"), internalImport("dbtx")}, false},
+		{"stats imports standard library", importPair{internalImport("stats"), "time"}, false},
+		{"stats imports own subpackage", importPair{internalImport("stats"), internalImport("stats", "store")}, false},
+		{"stats imports ledger subpackage", importPair{internalImport("stats"), internalImport("ledger", "derive")}, false},
+		{"dashboard imports stats", importPair{internalImport("dashboard"), internalImport("stats")}, false},
+		{"telemetry imports ledger", importPair{internalImport("telemetry"), internalImport("ledger")}, false},
+		{"command imports ledger", importPair{modulePath + "/cmd/devflow", internalImport("ledger")}, false},
+		{"stats imports host", importPair{internalImport("stats"), internalImport("host")}, true},
+		{"stats imports dashboard", importPair{internalImport("stats"), internalImport("dashboard")}, true},
+		{"stats imports notify", importPair{internalImport("stats"), internalImport("notify")}, true},
+		{"stats subpackage imports notify", importPair{internalImport("stats", "store"), internalImport("notify")}, true},
+	})
+}
+
+// TestStatsImportViolation checks that the combined package check reports stats importing notify.
+func TestStatsImportViolation(t *testing.T) {
+	pairs := []importPair{{internalImport("stats"), internalImport("notify")}}
+	got := checkPackageImports(pairs, []string{statsImportPath, internalImport("notify")})
+	if len(got) != 1 {
+		t.Fatalf("checkPackageImports = %v, want one stats-dependencies violation", got)
+	}
+	v := got[0]
+	if v.rule != ruleStatsDependencies || v.importer != internalImport("stats") || v.imported != internalImport("notify") {
+		t.Fatalf("violation = %+v, want stats-dependencies for stats importing notify", v)
+	}
 }
 
 // TestTelemetryDependenciesRule checks that telemetry does not import higher layers or the business modules it does not call.
@@ -643,6 +705,7 @@ func TestClassifyInternalPackage(t *testing.T) {
 		wantOwner  string
 	}{
 		{internalImport("host"), packageBusiness, "host"},
+		{internalImport("stats"), packageBusiness, "stats"},
 		{internalImport("telemetry"), packageBusiness, "telemetry"},
 		{internalImport("external", "github"), packageBusiness, "external"},
 		{internalImport("clock"), packageCommon, "clock"},
@@ -689,6 +752,7 @@ func TestCheckPackageImportsReportsEveryRule(t *testing.T) {
 	pairs := []importPair{
 		{internalImport("host"), internalImport("testkit")},
 		{internalImport("external"), internalImport("ledger")},
+		{internalImport("stats"), internalImport("notify")},
 		{internalImport("telemetry"), internalImport("ledger")},
 		{internalImport("telemetry"), internalImport("external")},
 		{internalImport("clock"), internalImport("ledger")},
