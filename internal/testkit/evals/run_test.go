@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -249,6 +250,154 @@ func TestNormalizeRecord(t *testing.T) {
 
 func evalsBefore(a, b Action) bool { return Before(a, b) }
 
+// TestNormalizeRecordDecisionQuestionUnknownPrefixUnchanged checks that a
+// decision question keeps its prefix when the prefix is not an anomaly ID
+// observed in the same run, even if another anomaly has the same text.
+func TestNormalizeRecordDecisionQuestionUnknownPrefixUnchanged(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	text := "Unit 2 (acme/demo#2 Unit B excused), branch task/2-excused is still on remote"
+	reconcile := `{"anomalies":[{"id":7,"since":"` + base.Format(time.RFC3339Nano) + `","kind":"ref-left-behind","text":"` + text + `"}]}`
+	ledger := `{"acme/demo":{"item_shows":{"#2":{"decisions":[{"id":1,"question":"99 ` + text + `"}]}}}}`
+	rec := Record{
+		Actions: []Action{{
+			Seq: 0, Start: base, End: base.Add(time.Second),
+			Kind: KindTool, Name: "reconcile.list",
+			Result: json.RawMessage(strconv.Quote(reconcile)), OK: true,
+		}},
+		Ledger: json.RawMessage(ledger),
+	}
+	got := normalizeRecord(rec, NormalizeInfo{})
+	var decoded struct {
+		Project struct {
+			ItemShows map[string]struct {
+				Decisions []struct {
+					Question string `json:"question"`
+				} `json:"decisions"`
+			} `json:"item_shows"`
+		} `json:"acme/demo"`
+	}
+	if err := json.Unmarshal(got.Ledger, &decoded); err != nil {
+		t.Fatalf("decoding normalized ledger: %v", err)
+	}
+	if got := decoded.Project.ItemShows["#2"].Decisions[0].Question; got != "99 "+text {
+		t.Errorf("decision question = %q, want prefix 99 kept", got)
+	}
+}
+
+func collectRecordQuestions(t *testing.T, rec Record) []string {
+	t.Helper()
+	var out []string
+	walk := func(raw json.RawMessage) {
+		if len(raw) == 0 {
+			return
+		}
+		var value any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&value); err != nil {
+			return
+		}
+		collectQuestionStrings(value, &out)
+	}
+	for _, a := range rec.Actions {
+		walk(a.Result)
+	}
+	walk(rec.Ledger)
+	sort.Strings(out)
+	return out
+}
+
+func collectQuestionStrings(value any, out *[]string) {
+	switch t := value.(type) {
+	case map[string]any:
+		if question, ok := t["question"].(string); ok {
+			*out = append(*out, question)
+		}
+		keys := make([]string, 0, len(t))
+		for key := range t {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			collectQuestionStrings(t[key], out)
+		}
+	case []any:
+		for _, item := range t {
+			collectQuestionStrings(item, out)
+		}
+	case string:
+		trimmed := bytes.TrimSpace([]byte(t))
+		if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+			return
+		}
+		var inner any
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&inner); err == nil {
+			collectQuestionStrings(inner, out)
+		}
+	}
+}
+
+// TestNormalizeRecordExistingGoldensUnchanged checks that the volatile record
+// normalization keeps every existing golden's decision questions and action
+// times unchanged, and that full normalization leaves the stored records whose
+// questions carry an older prefix byte-identical.
+func TestNormalizeRecordExistingGoldensUnchanged(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("scenarios", "testdata", "records", "*.json"))
+	if err != nil {
+		t.Fatalf("listing golden records: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no golden records found")
+	}
+	fullCheck := map[string]bool{
+		"real-and-excused":    true,
+		"unanswered-question": true,
+	}
+	for _, path := range paths {
+		name := strings.TrimSuffix(filepath.Base(path), ".json")
+		t.Run(name, func(t *testing.T) {
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("reading %s: %v", path, err)
+			}
+			var rec Record
+			if unmarshalErr := json.Unmarshal(before, &rec); unmarshalErr != nil {
+				t.Fatalf("decoding %s: %v", path, unmarshalErr)
+			}
+			volatile := rec.Clone()
+			canonicalizeVolatileRecords(&volatile)
+			clampActionEventTimes(volatile.Actions)
+			wantQuestions := collectRecordQuestions(t, rec)
+			gotQuestions := collectRecordQuestions(t, volatile)
+			if strings.Join(wantQuestions, "\x00") != strings.Join(gotQuestions, "\x00") {
+				t.Errorf("volatile normalization changed decision questions of %s:\nbefore: %q\nafter:  %q",
+					path, wantQuestions, gotQuestions)
+			}
+			for i := range rec.Actions {
+				if !rec.Actions[i].Start.Equal(volatile.Actions[i].Start) ||
+					!rec.Actions[i].End.Equal(volatile.Actions[i].End) {
+					t.Errorf("volatile normalization changed action %d times of %s: [%s, %s] -> [%s, %s]",
+						i, path, rec.Actions[i].Start, rec.Actions[i].End,
+						volatile.Actions[i].Start, volatile.Actions[i].End)
+				}
+			}
+			if !fullCheck[name] {
+				return
+			}
+			after, err := json.MarshalIndent(normalizeRecord(rec, NormalizeInfo{}), "", "  ")
+			if err != nil {
+				t.Fatalf("encoding %s: %v", path, err)
+			}
+			after = append(after, '\n')
+			if !bytes.Equal(before, after) {
+				t.Errorf("normalizing %s changed the golden record", path)
+			}
+		})
+	}
+}
+
 // TestNormalizeRecordDismissBodyWrapper checks that dismiss arguments and
 // results are renumbered under body-wrapped and flat MCP arguments.
 func TestNormalizeRecordDismissBodyWrapper(t *testing.T) {
@@ -484,6 +633,278 @@ func TestNormalizeRecordActionEventCausality(t *testing.T) {
 			}
 			if !bytes.Equal(firstJSON, thirdJSON) {
 				t.Errorf("renormalizing the normalized record differs:\n%s\n%s", firstJSON, thirdJSON)
+			}
+		})
+	}
+}
+
+// TestRewriteActionResultDecisionQuestions checks quoted JSON string and raw
+// JSON object results on both rewritten and unchanged paths.
+func TestRewriteActionResultDecisionQuestions(t *testing.T) {
+	text := "Unit 10 (acme/demo#2 Export migration): plan estimates 4200 lines of code; limit 3000 (dispatched, event 24)"
+	signatures := map[int64]string{9: stableRecordText(text)}
+	idMap := map[int64]int64{9: 1}
+	rewritten := "1 " + text
+	questionResult := func(prefix string, quoted bool) json.RawMessage {
+		inner := `{ "z": 1, "decisions": [{"question": "` + prefix + ` ` + text + `"}] }`
+		if quoted {
+			return json.RawMessage(strconv.Quote(inner))
+		}
+		return json.RawMessage(`{"z":1,"decisions":[{"question":"` + prefix + ` ` + text + `"}]}`)
+	}
+	t.Run("quoted changed", func(t *testing.T) {
+		action := Action{Kind: KindTool, Name: "ledger.show", Result: questionResult("9", true)}
+		rewriteActionResultDecisionQuestions(&action, signatures, idMap)
+		page, ok := decodeResultObject(action.Result)
+		if !ok {
+			t.Fatalf("rewritten result is not a quoted JSON object: %s", action.Result)
+		}
+		decisions, _ := page["decisions"].([]any)
+		first, _ := decisions[0].(map[string]any)
+		if got := jsonStringValue(first["question"]); got != rewritten {
+			t.Errorf("quoted question = %q, want %q", got, rewritten)
+		}
+	})
+	t.Run("raw changed", func(t *testing.T) {
+		action := Action{Kind: KindTool, Name: "ledger.show", Result: questionResult("9", false)}
+		rewriteActionResultDecisionQuestions(&action, signatures, idMap)
+		if len(action.Result) == 0 || action.Result[0] != '{' {
+			t.Fatalf("rewritten result is not a raw JSON object: %s", action.Result)
+		}
+		page, ok := decodeRawResultObject(action.Result)
+		if !ok {
+			t.Fatalf("rewritten result does not decode: %s", action.Result)
+		}
+		decisions, _ := page["decisions"].([]any)
+		first, _ := decisions[0].(map[string]any)
+		if got := jsonStringValue(first["question"]); got != rewritten {
+			t.Errorf("raw question = %q, want %q", got, rewritten)
+		}
+	})
+	unchanged := []struct {
+		name   string
+		result json.RawMessage
+	}{
+		{"quoted unknown prefix", questionResult("77", true)},
+		{"quoted signature mismatch", json.RawMessage(strconv.Quote(`{ "decisions": [{"question": "9 Unit 1 is open"}] }`))},
+		{"quoted no question", json.RawMessage(strconv.Quote(`{ "z": 1, "decisions": [] }`))},
+		{"raw unknown prefix", questionResult("77", false)},
+		{"raw signature mismatch", json.RawMessage(`{"z":1,"decisions":[{"question":"9 Unit 1 is open"}]}`)},
+		{"raw no question", json.RawMessage(`{"z":1,"decisions":[]}`)},
+		{"empty result", nil},
+		{"malformed result", json.RawMessage(`{not-json`)},
+	}
+	for _, tc := range unchanged {
+		t.Run(tc.name, func(t *testing.T) {
+			action := Action{Kind: KindTool, Name: "ledger.show", Result: append(json.RawMessage(nil), tc.result...)}
+			before := string(action.Result)
+			rewriteActionResultDecisionQuestions(&action, signatures, idMap)
+			if string(action.Result) != before {
+				t.Errorf("unchanged result was rewritten:\nbefore: %s\nafter:  %s", before, action.Result)
+			}
+		})
+	}
+}
+
+// TestNormalizeRecordActionResultDecisionQuestions checks that canonicalizing
+// a record rewrites decision questions in tool action results.
+func TestNormalizeRecordActionResultDecisionQuestions(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	text := "Unit 10 (acme/demo#2 Export migration): plan estimates 4200 lines of code; limit 3000 (dispatched, event 24)"
+	reconcile := `{"anomalies":[{"id":9,"since":"` + base.Format(time.RFC3339Nano) +
+		`","kind":"over-limit","text":"` + text + `","item":{"id":10}}]}`
+	record := func(questionPrefix string, quoted bool) Record {
+		inner := `{"decisions":[{"question":"` + questionPrefix + ` ` + text + `"}]}`
+		var result json.RawMessage
+		if quoted {
+			result = json.RawMessage(strconv.Quote(inner))
+		} else {
+			result = json.RawMessage(inner)
+		}
+		return Record{Actions: []Action{
+			{
+				Seq: 0, Start: base, End: base, Kind: KindTool, Name: "reconcile.list",
+				Result: json.RawMessage(strconv.Quote(reconcile)), OK: true,
+			},
+			{
+				Seq: 1, Start: base, End: base, Kind: KindTool, Name: "ledger.show",
+				Result: result, OK: true,
+			},
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		prefix string
+		quoted bool
+		want   string
+	}{
+		{"quoted changed", "9", true, "1 " + text},
+		{"raw changed", "9", false, "1 " + text},
+		{"quoted unknown", "77", true, "77 " + text},
+		{"raw unknown", "77", false, "77 " + text},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeRecord(record(tc.prefix, tc.quoted), NormalizeInfo{})
+			var page map[string]any
+			var ok bool
+			if tc.quoted {
+				page, ok = decodeResultObject(got.Actions[1].Result)
+			} else {
+				page, ok = decodeRawResultObject(got.Actions[1].Result)
+			}
+			if !ok {
+				t.Fatalf("normalized result does not decode: %s", got.Actions[1].Result)
+			}
+			decisions, _ := page["decisions"].([]any)
+			first, _ := decisions[0].(map[string]any)
+			if question := jsonStringValue(first["question"]); question != tc.want {
+				t.Errorf("normalized question = %q, want %q", question, tc.want)
+			}
+		})
+	}
+}
+
+// TestClampActionEventTimes checks event-time clamping across multiple events,
+// reversed intervals and actions without produced events or results.
+func TestClampActionEventTimes(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	recordResult := func(events ...time.Time) json.RawMessage {
+		records := make([]any, len(events))
+		for i, at := range events {
+			records[i] = map[string]any{"event": "dispatched", "at": at.Format(time.RFC3339Nano), "duplicate": false}
+		}
+		data, err := json.Marshal(map[string]any{"records": records})
+		if err != nil {
+			t.Fatalf("encoding result: %v", err)
+		}
+		return json.RawMessage(data)
+	}
+	t.Run("multiple produced events", func(t *testing.T) {
+		first, last := base.Add(time.Second), base.Add(3*time.Second)
+		actions := []Action{{
+			Kind:   KindTool,
+			Name:   "ledger.record",
+			Start:  base.Add(2 * time.Second),
+			End:    base.Add(2 * time.Second),
+			Result: recordResult(first, last),
+		}}
+		clampActionEventTimes(actions)
+		action := actions[0]
+		if !action.Start.Equal(first) || !action.End.Equal(last) {
+			t.Errorf("times = [%s, %s], want [%s, %s]", action.Start, action.End, first, last)
+		}
+	})
+	t.Run("reversed interval clamps both directions", func(t *testing.T) {
+		at := base.Add(5 * time.Second)
+		actions := []Action{{
+			Kind:   KindTool,
+			Name:   "ledger.record",
+			Start:  base.Add(10 * time.Second),
+			End:    base.Add(-10 * time.Second),
+			Result: recordResult(at),
+		}}
+		clampActionEventTimes(actions)
+		action := actions[0]
+		if !action.Start.Equal(at) || !action.End.Equal(at) {
+			t.Errorf("times = [%s, %s], want both %s", action.Start, action.End, at)
+		}
+	})
+	t.Run("multiple create items", func(t *testing.T) {
+		first, last := base.Add(time.Second), base.Add(3*time.Second)
+		raw, err := json.Marshal(map[string]any{"items": []any{
+			map[string]any{"id": 1, "status_at": first.Format(time.RFC3339Nano), "duplicate": false},
+			map[string]any{"id": 2, "status_at": last.Format(time.RFC3339Nano), "duplicate": false},
+		}})
+		if err != nil {
+			t.Fatalf("encoding result: %v", err)
+		}
+		actions := []Action{{
+			Kind:   KindTool,
+			Name:   "ledger.create",
+			Start:  base.Add(2 * time.Second),
+			End:    base.Add(2 * time.Second),
+			Result: raw,
+		}}
+		clampActionEventTimes(actions)
+		action := actions[0]
+		if !action.Start.Equal(first) || !action.End.Equal(last) {
+			t.Errorf("times = [%s, %s], want [%s, %s]", action.Start, action.End, first, last)
+		}
+	})
+	unchanged := []struct {
+		name   string
+		action Action
+	}{
+		{
+			name: "empty records",
+			action: Action{
+				Kind:   KindTool,
+				Name:   "ledger.record",
+				Start:  base,
+				End:    base.Add(time.Second),
+				Result: json.RawMessage(`{"records":[]}`),
+			},
+		},
+		{
+			name: "duplicate event",
+			action: Action{
+				Kind:   KindTool,
+				Name:   "ledger.record",
+				Start:  base,
+				End:    base.Add(time.Second),
+				Result: json.RawMessage(`{"records":[{"event":"dispatched","at":"` + base.Add(10*time.Second).Format(time.RFC3339Nano) + `","duplicate":true}]}`),
+			},
+		},
+		{
+			name: "no result",
+			action: Action{
+				Kind:  KindTool,
+				Name:  "ledger.record",
+				Start: base,
+				End:   base.Add(time.Second),
+			},
+		},
+		{
+			name: "zero times",
+			action: Action{
+				Kind:   KindTool,
+				Name:   "ledger.record",
+				Result: recordResult(base),
+			},
+		},
+		{
+			name: "non-tool action",
+			action: Action{
+				Kind:   KindMessageSent,
+				Name:   "ledger.record",
+				Start:  base,
+				End:    base.Add(time.Second),
+				Result: recordResult(base.Add(10 * time.Second)),
+			},
+		},
+		{
+			name: "unparsable event time",
+			action: Action{
+				Kind:   KindTool,
+				Name:   "ledger.record",
+				Start:  base,
+				End:    base.Add(time.Second),
+				Result: json.RawMessage(`{"records":[{"at":"not-a-time","duplicate":false}]}`),
+			},
+		},
+	}
+	for _, tc := range unchanged {
+		t.Run(tc.name, func(t *testing.T) {
+			actions := []Action{tc.action}
+			if len(actions[0].Result) > 0 {
+				actions[0].Result = append(json.RawMessage(nil), actions[0].Result...)
+			}
+			beforeStart, beforeEnd := actions[0].Start, actions[0].End
+			clampActionEventTimes(actions)
+			action := actions[0]
+			if !action.Start.Equal(beforeStart) || !action.End.Equal(beforeEnd) {
+				t.Errorf("times = [%s, %s], want unchanged [%s, %s]",
+					action.Start, action.End, beforeStart, beforeEnd)
 			}
 		})
 	}

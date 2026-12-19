@@ -1550,22 +1550,8 @@ func canonicalAnomalyQuestion(text string, signatures map[int64]string, idMap ma
 		if err != nil {
 			continue
 		}
-		sig := stableRecordText(match[3])
 		canonical, found := idMap[raw]
-		if !found || signatures[raw] != sig {
-			var matches []int64
-			for id, value := range signatures {
-				if value == sig {
-					matches = append(matches, id)
-				}
-			}
-			if len(matches) != 1 {
-				continue
-			}
-			raw = matches[0]
-			canonical, found = idMap[raw]
-		}
-		if !found || canonical == raw {
+		if !found || signatures[raw] != stableRecordText(match[3]) || canonical == raw {
 			continue
 		}
 		lines[i] = strconv.FormatInt(canonical, 10) + match[2] + match[3]
