@@ -270,6 +270,9 @@ func TestAgentLinksRoundTrip(t *testing.T) {
 	if LinkWorkflow != "workflow" || LinkAgent != "agent" {
 		t.Fatalf("link kinds = %q, %q, want workflow, agent", LinkWorkflow, LinkAgent)
 	}
+	if ChangeAgentLinked != "agent-linked" || ChangeAgentUnlinked != "agent-unlinked" {
+		t.Fatalf("agent link change kinds = %q, %q, want agent-linked, agent-unlinked", ChangeAgentLinked, ChangeAgentUnlinked)
+	}
 	f := newFixture(t)
 	project := f.external.addProject("example/app")
 	item := queryAddItem(t, f, itemRow{ProjectID: project, Kind: KindUnit, Title: "unit"})
@@ -426,7 +429,6 @@ func TestAgentLinksFiltersOrderAndEmpty(t *testing.T) {
 	s2 := f.sessions.add("architect-a", p2)
 	base := f.clock.Now()
 
-	inserted := make(map[LinkID]AgentLink, 6)
 	add := func(id LinkID, project external.ProjectID, item ItemID, kind, ref string, at time.Time, by session.SessionID, removedAt time.Time, removedBy session.SessionID, reason string) {
 		t.Helper()
 		link := AgentLink{
@@ -437,7 +439,6 @@ func TestAgentLinksFiltersOrderAndEmpty(t *testing.T) {
 		if got.ID != id {
 			t.Fatalf("inserted link ID = %d, want %d", got.ID, id)
 		}
-		inserted[id] = got
 	}
 	add(10, p1, itemA, LinkWorkflow, "wf_1", base.Add(10*time.Minute), s1, time.Time{}, 0, "")
 	add(20, p1, itemB, LinkAgent, "a1", base.Add(20*time.Minute), s1, base.Add(25*time.Minute), s1, "linked to wrong item")
@@ -446,8 +447,38 @@ func TestAgentLinksFiltersOrderAndEmpty(t *testing.T) {
 	add(30, p1, itemA, LinkWorkflow, "wf_3", base.Add(30*time.Minute), s2, base.Add(35*time.Minute), s2, "duplicate")
 	add(40, p2, itemD, LinkAgent, "a1", base.Add(40*time.Minute), s1, time.Time{}, 0, "")
 
+	wantByID := map[LinkID]AgentLink{
+		5: {
+			ID: 5, Project: p1, Item: itemA, Kind: LinkAgent, Ref: "a2",
+			At: base.Add(5 * time.Minute).UTC(), By: s2,
+		},
+		10: {
+			ID: 10, Project: p1, Item: itemA, Kind: LinkWorkflow, Ref: "wf_1",
+			At: base.Add(10 * time.Minute).UTC(), By: s1,
+		},
+		20: {
+			ID: 20, Project: p1, Item: itemB, Kind: LinkAgent, Ref: "a1",
+			At: base.Add(20 * time.Minute).UTC(), By: s1,
+			RemovedAt: base.Add(25 * time.Minute).UTC(), RemovedBy: s1,
+			RemoveReason: "linked to wrong item",
+		},
+		25: {
+			ID: 25, Project: p2, Item: itemD, Kind: LinkWorkflow, Ref: "wf_2",
+			At: base.Add(25 * time.Minute).UTC(), By: s1,
+		},
+		30: {
+			ID: 30, Project: p1, Item: itemA, Kind: LinkWorkflow, Ref: "wf_3",
+			At: base.Add(30 * time.Minute).UTC(), By: s2,
+			RemovedAt: base.Add(35 * time.Minute).UTC(), RemovedBy: s2,
+			RemoveReason: "duplicate",
+		},
+		40: {
+			ID: 40, Project: p2, Item: itemD, Kind: LinkAgent, Ref: "a1",
+			At: base.Add(40 * time.Minute).UTC(), By: s1,
+		},
+	}
 	wantAll := []AgentLink{
-		inserted[5], inserted[10], inserted[20], inserted[25], inserted[30], inserted[40],
+		wantByID[5], wantByID[10], wantByID[20], wantByID[25], wantByID[30], wantByID[40],
 	}
 	if got := agentLinksQuery(t, f, LinkFilter{}); !reflect.DeepEqual(got, wantAll) {
 		t.Fatalf("all links = %+v, want %+v", got, wantAll)
@@ -496,8 +527,8 @@ func TestAgentLinksFiltersOrderAndEmpty(t *testing.T) {
 	}
 
 	removedLinks := agentLinksQuery(t, f, LinkFilter{ID: 20})
-	if len(removedLinks) != 1 || !reflect.DeepEqual(removedLinks[0], inserted[20]) {
-		t.Fatalf("removed link = %+v, want %+v", removedLinks, inserted[20])
+	if len(removedLinks) != 1 || !reflect.DeepEqual(removedLinks[0], wantByID[20]) {
+		t.Fatalf("removed link = %+v, want %+v", removedLinks, wantByID[20])
 	}
 	if removedLinks[0].RemovedAt.IsZero() || removedLinks[0].RemovedBy != s1 ||
 		removedLinks[0].RemoveReason != "linked to wrong item" {

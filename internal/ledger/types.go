@@ -324,7 +324,7 @@ type Change struct {
 	Project external.ProjectID // project the change belongs to.
 	Item    ItemID             // item the change belongs to.
 	Kind    string             // one of the Change* constants.
-	Ref     int64              // event, decision, or pending item ID; zero for other kinds.
+	Ref     int64              // event ID for event, event-corrected, event-sized, and event-deleted; decision ID for decision-corrected; pending item ID for pending-raised and pending-resolved; agent link ID for agent-linked and agent-unlinked; zero for other kinds.
 	At      time.Time          // when the change was recorded.
 	By      session.SessionID  // zero means the service.
 	Data    json.RawMessage    // data for Kind; empty when Kind carries none.

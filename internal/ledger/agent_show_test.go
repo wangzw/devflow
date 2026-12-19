@@ -186,7 +186,6 @@ func TestShowItemAgents(t *testing.T) {
 		t.Errorf("project response has agents: %s", projectRaw)
 	}
 
-	// All three item reference forms return the same agents.
 	forms := []map[string]string{
 		{"item": fmt.Sprint(unit)},
 		{"item": "#15"},
