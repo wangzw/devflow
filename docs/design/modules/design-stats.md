@@ -251,6 +251,6 @@ type OriginsReport struct {
 
 | 能力 | 状态 | 代码 |
 |---|---|---|
-| 统计接口 | 未实现 | — |
-| 缺陷来源接口 | 未实现 | — |
-| 渲染 | 未实现 | — |
+| 统计接口 | 已实现 | `internal/stats/report.go`、`internal/stats/http.go`、`internal/stats/module.go` |
+| 缺陷来源接口 | 已实现 | `internal/stats/origins.go`、`internal/stats/http.go`、`internal/stats/module.go` |
+| 渲染 | 已实现 | `internal/stats/render.go` |
