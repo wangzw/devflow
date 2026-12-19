@@ -137,6 +137,20 @@ var expectedToolSchemas = map[string]objectExpect{
 			"body": {Properties: []string{"occurred_at", "wait"}, Required: []string{"wait"}},
 		},
 	},
+	"ledger.link_agent": {
+		Properties: []string{"body"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"item", "kind", "ref"}, Required: []string{"item", "kind", "ref"}},
+		},
+	},
+	"ledger.unlink_agent": {
+		Properties: []string{"body"},
+		Required:   []string{"body"},
+		Children: map[string]*objectExpect{
+			"body": {Properties: []string{"link", "reason"}, Required: []string{"link", "reason"}},
+		},
+	},
 	"ledger.show": {
 		Properties: []string{"item", "project"},
 	},

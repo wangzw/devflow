@@ -181,6 +181,23 @@ type waitWriteResponse struct {
 	Duplicate bool     `json:"duplicate"`
 }
 
+type agentWire struct {
+	ID           int64      `json:"id"`
+	Item         itemWire   `json:"item"`
+	Kind         string     `json:"kind"`
+	Ref          string     `json:"ref"`
+	At           time.Time  `json:"at"`
+	By           string     `json:"by"`
+	RemovedAt    *time.Time `json:"removed_at"`
+	RemovedBy    *string    `json:"removed_by"`
+	RemoveReason *string    `json:"remove_reason"`
+}
+
+type agentWriteResponse struct {
+	Link      agentWire `json:"link"`
+	Duplicate bool      `json:"duplicate"`
+}
+
 type showProjectResponse struct {
 	Project       string             `json:"project"`
 	Items         []listItemWire     `json:"items"`
@@ -204,6 +221,7 @@ type showItemResponse struct {
 	Pendings     []pendingWire    `json:"pendings"`
 	Metrics      []metricWire     `json:"metrics"`
 	Waits        []waitWire       `json:"waits"`
+	Agents       []agentWire      `json:"agents"`
 }
 
 type createItemWire struct {
