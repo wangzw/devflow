@@ -3,6 +3,7 @@ package telemetry
 import (
 	"time"
 
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -16,17 +17,30 @@ type runRow struct {
 func (runRow) TableName() string { return "telemetry_runs" }
 
 type eventRow struct {
-	ID         int64             `gorm:"column:id;primaryKey;autoIncrement"`
-	RunID      RunID             `gorm:"column:run_id"`
-	SessionID  session.SessionID `gorm:"column:session_id"`
-	Name       string            `gorm:"column:name"`
-	Sequence   int64             `gorm:"column:sequence"`
-	At         time.Time         `gorm:"column:at"`
-	ReceivedAt time.Time         `gorm:"column:received_at"`
-	Attrs      string            `gorm:"column:attrs"`
+	ID            int64             `gorm:"column:id;primaryKey;autoIncrement"`
+	RunID         RunID             `gorm:"column:run_id"`
+	SessionID     session.SessionID `gorm:"column:session_id"`
+	Name          string            `gorm:"column:name"`
+	Sequence      int64             `gorm:"column:sequence"`
+	At            time.Time         `gorm:"column:at"`
+	ReceivedAt    time.Time         `gorm:"column:received_at"`
+	Attrs         string            `gorm:"column:attrs"`
+	AgentID       string            `gorm:"column:agent_id"`
+	WorkflowRunID string            `gorm:"column:workflow_run_id"`
+	Attributed    string            `gorm:"column:attributed"`
+	LinkID        ledger.LinkID     `gorm:"column:link_id"`
 }
 
 func (eventRow) TableName() string { return "telemetry_events" }
+
+type agentRow struct {
+	RunID         RunID  `gorm:"column:run_id;primaryKey"`
+	AgentID       string `gorm:"column:agent_id;primaryKey"`
+	ParentAgentID string `gorm:"column:parent_agent_id"`
+	WorkflowRunID string `gorm:"column:workflow_run_id"`
+}
+
+func (agentRow) TableName() string { return "telemetry_agents" }
 
 type pointRow struct {
 	ID        int64             `gorm:"column:id;primaryKey;autoIncrement"`
@@ -109,10 +123,34 @@ type dropRow struct {
 
 func (dropRow) TableName() string { return "telemetry_drops" }
 
+type linkTokenRow struct {
+	LinkID    ledger.LinkID     `gorm:"column:link_id;primaryKey"`
+	SessionID session.SessionID `gorm:"column:session_id;primaryKey"`
+	Day       string            `gorm:"column:day;primaryKey"`
+	Type      string            `gorm:"column:type;primaryKey"`
+	Tokens    int64             `gorm:"column:tokens"`
+	Requests  int64             `gorm:"column:requests"`
+}
+
+func (linkTokenRow) TableName() string { return "telemetry_link_tokens" }
+
+type dailySplitRow struct {
+	SessionID  session.SessionID `gorm:"column:session_id;primaryKey"`
+	Day        string            `gorm:"column:day;primaryKey"`
+	Attributed string            `gorm:"column:attributed;primaryKey"`
+	Type       string            `gorm:"column:type;primaryKey"`
+	Tokens     int64             `gorm:"column:tokens"`
+	Requests   int64             `gorm:"column:requests"`
+}
+
+func (dailySplitRow) TableName() string { return "telemetry_daily_split" }
+
 type stateRow struct {
 	LastCleanupAt time.Time `gorm:"column:last_cleanup_at"`
 	// LastRetention is the retention period in seconds.
-	LastRetention int64 `gorm:"column:last_retention"`
+	LastRetention int64      `gorm:"column:last_retention"`
+	CleanedUntil  *time.Time `gorm:"column:cleaned_until"`
+	LedgerSeq     *int64     `gorm:"column:ledger_seq"`
 }
 
 func (stateRow) TableName() string { return "telemetry_state" }
