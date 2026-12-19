@@ -730,3 +730,95 @@ func TestReplayReadsEmptyInputsAndCallerTransaction(t *testing.T) {
 		t.Fatalf("drops after rollback = %d, want 0", got)
 	}
 }
+
+// TestBucketsFractionalBoundariesAndWholeSecondWidths checks the SQL bucket
+// expression against replayBucketIndex around fractional from times, exact
+// bucket edges, widths not dividing a day, sub-second widths, and cached
+// attribute values shared by different event names.
+func TestBucketsFractionalBoundariesAndWholeSecondWidths(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		width time.Duration
+	}{
+		{name: "minute", width: time.Minute},
+		{name: "five minutes", width: 5 * time.Minute},
+		{name: "hour", width: time.Hour},
+		{name: "seven seconds", width: 7 * time.Second},
+		{name: "half second", width: 500 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handle := openTelemetryTestDB(t)
+			from := time.Date(2026, 12, 17, 10, 0, 30, 500_000_000, time.UTC)
+			to := from.Add(3 * tc.width)
+			svc := newReplayTestService(handle, to.Add(time.Hour), 24*time.Hour)
+			runID := insertRunRow(t, handle, 1, from)
+			type sample struct {
+				offset time.Duration
+				attrs  string
+			}
+			attrs := `{"input_tokens":"10","output_tokens":true,"cache_read_tokens":2.5,"cache_creation_tokens":3.5,"success":false}`
+			samples := []sample{
+				{0, attrs},
+				{time.Nanosecond, attrs},
+				{tc.width - time.Nanosecond, attrs},
+				{tc.width, `{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_creation_tokens":4}`},
+				{2*tc.width + tc.width/4, attrs},
+				{2*tc.width + tc.width/2 - time.Nanosecond, attrs},
+			}
+			for i, s := range samples {
+				name := "api_request"
+				if i == 1 || i == 5 {
+					name = "tool_result"
+				}
+				insertReplayEvent(t, handle, runID, 1, int64(i+1), name, from.Add(s.offset), from, s.attrs)
+			}
+			got := queryBuckets(t, handle, svc, []session.SessionID{1}, from, to, tc.width)
+			buckets := make(map[int64]Bucket)
+			for _, bucket := range got[1] {
+				index := replayBucketIndex(bucket.Start, from, tc.width)
+				buckets[index] = bucket
+			}
+			for i, s := range samples {
+				at := from.Add(s.offset)
+				index := replayBucketIndex(at, from, tc.width)
+				bucket, ok := buckets[index]
+				if !ok {
+					t.Errorf("sample %d at %s missing bucket %d in %+v", i, at, index, got[1])
+					continue
+				}
+				wantStart := from.Add(time.Duration(index) * tc.width)
+				if !bucket.Start.Equal(wantStart) {
+					t.Errorf("sample %d bucket start = %s, want %s", i, bucket.Start, wantStart)
+				}
+			}
+			totalRequests := 0
+			totalTools := 0
+			totalFailures := 0
+			var totalTokens Tokens
+			for _, bucket := range got[1] {
+				totalRequests += bucket.Requests
+				totalTools += bucket.ToolCalls
+				totalFailures += bucket.ToolFailures
+				totalTokens.Input += bucket.Tokens.Input
+				totalTokens.Output += bucket.Tokens.Output
+				totalTokens.CacheRead += bucket.Tokens.CacheRead
+				totalTokens.CacheCreation += bucket.Tokens.CacheCreation
+			}
+			if totalRequests != 4 || totalTools != 2 || totalFailures != 2 {
+				t.Fatalf("counts = requests %d tools %d failures %d, want 4/2/2", totalRequests, totalTools, totalFailures)
+			}
+			wantTokens := Tokens{Input: 1, Output: 2, CacheRead: 3*3 + 3, CacheCreation: 4*3 + 4}
+			if totalTokens != wantTokens {
+				t.Fatalf("tokens = %+v, want %+v", totalTokens, wantTokens)
+			}
+			for _, bucket := range got[1] {
+				if !bucket.Start.Before(to) || bucket.Start.Before(from) {
+					t.Errorf("bucket start %s outside [%s, %s)", bucket.Start, from, to)
+				}
+			}
+		})
+	}
+}

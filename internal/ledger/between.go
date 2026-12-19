@@ -76,36 +76,57 @@ func loadDisplayEventStatus(tx *gorm.DB, selected []eventRow) (map[EventID]bool,
 	selectedSet := make(map[EventID]bool, len(selected))
 	itemSet := make(map[ItemID]bool)
 	itemIDs := make([]ItemID, 0)
+	status := make(map[EventID]bool, len(selected))
 	for _, row := range selected {
 		selectedSet[row.ID] = true
+		status[row.ID] = row.Event != EventReplanned && row.Event != EventDispatched
 		if !itemSet[row.ItemID] {
 			itemSet[row.ItemID] = true
 			itemIDs = append(itemIDs, row.ItemID)
 		}
 	}
-	status := make(map[EventID]bool, len(selectedSet))
 	if len(itemIDs) == 0 {
 		return status, nil
 	}
-	var rows []eventRow
-	err := tx.Where("deleted_at IS NULL AND item_id IN ?", loadInt64Items(itemIDs)).
-		Order("item_id ASC, COALESCE(occurred_at, at) ASC, id ASC").
-		Find(&rows).Error
+	sqlQuery := "SELECT id, item_id, event FROM events " +
+		"WHERE deleted_at IS NULL AND item_id IN (" + loadPlaceholders(len(itemIDs)) + ") " +
+		"AND event IN (?, ?, ?) ORDER BY item_id ASC, " + eventDisplayTimeExpr + " ASC, id ASC"
+	args := append(loadAnyIDs(itemIDs), string(EventCreated), string(EventReopened), string(EventDispatched))
+	rows, err := tx.Raw(sqlQuery, args...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("ledger: loading item events: %w", err)
 	}
-	for start := 0; start < len(rows); {
-		end := start + 1
-		for end < len(rows) && rows[end].ItemID == rows[start].ItemID {
-			end++
+	defer func() { _ = rows.Close() }()
+	var (
+		current    ItemID
+		dispatched bool
+	)
+	for rows.Next() {
+		var (
+			id     int64
+			itemID int64
+			event  Event
+		)
+		if err := rows.Scan(&id, &itemID, &event); err != nil {
+			return nil, fmt.Errorf("ledger: loading item events: %w", err)
 		}
-		flags := queryEventStatus(rows[start:end])
-		for i := start; i < end; i++ {
-			if selectedSet[rows[i].ID] {
-				status[rows[i].ID] = flags[i-start]
+		if ItemID(itemID) != current {
+			current = ItemID(itemID)
+			dispatched = false
+		}
+		switch event {
+		case EventCreated, EventReopened:
+			dispatched = false
+		case EventDispatched:
+			changed := !dispatched
+			dispatched = true
+			if selectedSet[EventID(id)] {
+				status[EventID(id)] = changed
 			}
 		}
-		start = end
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: loading item events: %w", err)
 	}
 	return status, nil
 }
@@ -137,7 +158,6 @@ type statusAtItem struct {
 	haveStatus    bool
 	status        Event
 	statusID      EventID
-	since         time.Time
 	sentForReview bool
 }
 
@@ -150,53 +170,12 @@ type statusAtEntry struct {
 // their status and rework state derived from events whose display time is
 // strictly before t.
 func (s *service) StatusAt(tx *gorm.DB, project external.ProjectID, t time.Time) ([]ItemState, error) {
-	var rows []eventRow
-	err := tx.Table("events").
-		Select("events.*").
-		Joins("JOIN items ON items.id = events.item_id").
-		Where("items.project_id = ? AND events.deleted_at IS NULL", project).
-		Where(eventDisplayTimeExpr+" < ?", t.UTC()).
-		Order(eventDisplayTimeExpr + " ASC, events.id ASC").
-		Find(&rows).Error
+	states, err := loadStatusAtStates(tx, project, t)
 	if err != nil {
-		return nil, fmt.Errorf("ledger: loading events before time: %w", err)
-	}
-	states := make(map[ItemID]*statusAtItem)
-	for _, row := range rows {
-		state := states[row.ItemID]
-		if state == nil {
-			state = &statusAtItem{}
-			states[row.ItemID] = state
-		}
-		changed := false
-		switch row.Event {
-		case EventReplanned:
-		case EventDispatched:
-			changed = !state.dispatched
-			state.dispatched = true
-		case EventCreated, EventReopened:
-			changed = true
-			state.dispatched = false
-		default:
-			changed = true
-		}
-		if row.Event == EventCreated {
-			state.haveCreated = true
-		}
-		if row.Event == EventCreated || row.Event == EventReopened {
-			state.sentForReview = false
-		}
-		if row.Event == EventSubmitted || row.Event == EventApproved {
-			state.sentForReview = true
-		}
-		if changed {
-			state.haveStatus = true
-			state.status = row.Event
-			state.statusID = row.ID
-			state.since = eventDisplayTime(row)
-		}
+		return nil, err
 	}
 	entries := make([]statusAtEntry, 0, len(states))
+	statusIDs := make([]EventID, 0, len(states))
 	for itemID, state := range states {
 		if !state.haveCreated || !state.haveStatus || deriveStatusEnded(state.status) {
 			continue
@@ -207,11 +186,25 @@ func (s *service) StatusAt(tx *gorm.DB, project external.ProjectID, t time.Time)
 			state: ItemState{
 				Item:   itemID,
 				Status: state.status,
-				Since:  state.since,
 				Rework: rework,
 			},
 			statusID: state.statusID,
 		})
+		statusIDs = append(statusIDs, state.statusID)
+	}
+	if len(entries) == 0 {
+		return []ItemState{}, nil
+	}
+	since, err := loadEventDisplayTimes(tx, statusIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		at, ok := since[entries[i].statusID]
+		if !ok {
+			return nil, fmt.Errorf("ledger: loading events before time: event %d not found", entries[i].statusID)
+		}
+		entries[i].state.Since = at
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		if !entries[i].state.Since.Equal(entries[j].state.Since) {
@@ -224,4 +217,134 @@ func (s *service) StatusAt(tx *gorm.DB, project external.ProjectID, t time.Time)
 		out[i] = entry.state
 	}
 	return out, nil
+}
+
+func loadStatusAtStates(tx *gorm.DB, project external.ProjectID, t time.Time) (map[ItemID]*statusAtItem, error) {
+	sqlQuery := "SELECT events.id, events.item_id, events.event FROM events " +
+		"JOIN items ON items.id = events.item_id " +
+		"WHERE items.project_id = ? AND events.deleted_at IS NULL " +
+		"AND " + eventDisplayTimeExpr + " < ? AND events.event <> ? " +
+		"ORDER BY " + eventDisplayTimeExpr + " ASC, events.id ASC"
+	rows, err := tx.Raw(sqlQuery, project, t.UTC(), string(EventReplanned)).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading events before time: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	states := make(map[ItemID]*statusAtItem)
+	for rows.Next() {
+		var (
+			id     int64
+			itemID int64
+			event  Event
+		)
+		if scanErr := rows.Scan(&id, &itemID, &event); scanErr != nil {
+			return nil, fmt.Errorf("ledger: loading events before time: %w", scanErr)
+		}
+		state := states[ItemID(itemID)]
+		if state == nil {
+			state = &statusAtItem{}
+			states[ItemID(itemID)] = state
+		}
+		changed := false
+		switch event {
+		case EventDispatched:
+			changed = !state.dispatched
+			state.dispatched = true
+		case EventCreated, EventReopened:
+			changed = true
+			state.dispatched = false
+		default:
+			changed = true
+		}
+		if event == EventCreated {
+			state.haveCreated = true
+		}
+		if event == EventCreated || event == EventReopened {
+			state.sentForReview = false
+		}
+		if event == EventSubmitted || event == EventApproved {
+			state.sentForReview = true
+		}
+		if changed {
+			state.haveStatus = true
+			state.status = event
+			state.statusID = EventID(id)
+		}
+	}
+	if rowErr := rows.Err(); rowErr != nil {
+		return nil, fmt.Errorf("ledger: loading events before time: %w", rowErr)
+	}
+	return states, nil
+}
+
+func loadEventDisplayTimes(tx *gorm.DB, ids []EventID) (map[EventID]time.Time, error) {
+	out := make(map[EventID]time.Time, len(ids))
+	seen := make(map[EventID]bool, len(ids))
+	unique := make([]any, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, int64(id))
+	}
+	for start := 0; start < len(unique); start += eventExtrasChunkSize {
+		end := start + eventExtrasChunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunkTimes, err := loadEventDisplayTimeChunk(tx, unique[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for id, at := range chunkTimes {
+			out[id] = at
+		}
+	}
+	return out, nil
+}
+
+func loadEventDisplayTimeChunk(tx *gorm.DB, chunk []any) (map[EventID]time.Time, error) {
+	out := make(map[EventID]time.Time, len(chunk))
+	sqlQuery := "SELECT id, " + eventDisplayTimeExpr + " FROM events WHERE id IN (" + loadPlaceholders(len(chunk)) + ")"
+	rows, err := tx.Raw(sqlQuery, chunk...).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("ledger: loading event display times: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			id      int64
+			display string
+		)
+		if scanErr := rows.Scan(&id, &display); scanErr != nil {
+			return nil, fmt.Errorf("ledger: loading event display times: %w", scanErr)
+		}
+		at, parseErr := parseEventDisplayText(display)
+		if parseErr != nil {
+			return nil, fmt.Errorf("ledger: parsing event display time: %w", parseErr)
+		}
+		out[EventID(id)] = at
+	}
+	if rowErr := rows.Err(); rowErr != nil {
+		return nil, fmt.Errorf("ledger: loading event display times: %w", rowErr)
+	}
+	return out, nil
+}
+
+func parseEventDisplayText(raw string) (time.Time, error) {
+	layouts := []string{
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05-07:00",
+		time.RFC3339Nano,
+	}
+	var lastErr error
+	for _, layout := range layouts {
+		if at, err := time.Parse(layout, raw); err == nil {
+			return at.UTC(), nil
+		} else {
+			lastErr = err
+		}
+	}
+	return time.Time{}, lastErr
 }

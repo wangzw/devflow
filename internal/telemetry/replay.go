@@ -3,6 +3,7 @@ package telemetry
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -15,6 +16,126 @@ var detailEventNames = []string{"api_request", "api_error", "tool_result"}
 
 func replayBucketIndex(at, from time.Time, width time.Duration) int64 {
 	return int64(at.Sub(from) / width)
+}
+
+// replayEventAttrCacheLimit bounds the per-call map from raw attributes to
+// decoded replay values so repeated attributes avoid repeated JSON decoding.
+const replayEventAttrCacheLimit = 4096
+
+type replayEventAttrs struct {
+	tokens       Tokens
+	toolFailures int
+}
+
+// replayBucketSQLExpr returns the SQL expression and arguments computing the
+// bucket index of the UTC stored timestamp column at, matching
+// replayBucketIndex for a positive whole-second width.
+func replayBucketSQLExpr(from time.Time, width time.Duration) (string, []any) {
+	const fracExpr = `CASE WHEN substr(at,20,1)='.' THEN substr(substr(substr(at,21),1,` +
+		`CASE WHEN instr(substr(at,21),'Z')>0 THEN instr(substr(at,21),'Z')-1 ` +
+		`WHEN instr(substr(at,21),'+')>0 THEN instr(substr(at,21),'+')-1 ` +
+		`WHEN instr(substr(at,21),'-')>0 THEN instr(substr(at,21),'-')-1 ELSE 9 END)` +
+		`||'000000000',1,9) ELSE '000000000' END`
+	expr := `((unixepoch(at) - ?) / ?) - CASE WHEN ((unixepoch(at) - ?) % ?) = 0 AND (` + fracExpr + `) < ? THEN 1 ELSE 0 END`
+	from = normalizeTime(from)
+	seconds := int64(width / time.Second)
+	return expr, []any{
+		from.Unix(), seconds,
+		from.Unix(), seconds,
+		fmt.Sprintf("%09d", from.Nanosecond()),
+	}
+}
+
+func replayEventPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+func replayDecodeEventAttrs(raw string) (replayEventAttrs, error) {
+	attrs, err := decodeAttrs(raw)
+	if err != nil {
+		return replayEventAttrs{}, err
+	}
+	var out replayEventAttrs
+	out.tokens = requestTokens(attrs)
+	if success, ok := attrBool(attrs, "success"); ok && !success {
+		out.toolFailures = 1
+	}
+	return out, nil
+}
+
+// loadReplayEventBuckets streams raw events and accumulates them directly into
+// buckets, returning one row per matching event instead of materializing every
+// event as a GORM model.
+func loadReplayEventBuckets(
+	tx *gorm.DB,
+	rawIDs []int64,
+	from, lower, to time.Time,
+	width time.Duration,
+	getBucket func(session.SessionID, int64) *Bucket,
+) error {
+	bucketExpr, bucketArgs := replayBucketSQLExpr(from, width)
+	args := make([]any, 0, len(bucketArgs)+len(rawIDs)+2)
+	args = append(args, bucketArgs...)
+	for _, id := range rawIDs {
+		args = append(args, id)
+	}
+	args = append(args, lower.UTC(), to.UTC())
+	query := "SELECT id, session_id, name, " + bucketExpr + " AS bucket, attrs FROM telemetry_events " +
+		"WHERE session_id IN (" + replayEventPlaceholders(len(rawIDs)) + ") AND at >= ? AND at < ?"
+	rows, err := tx.Raw(query, args...).Rows()
+	if err != nil {
+		return fmt.Errorf("telemetry: loading replay events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	cache := make(map[string]replayEventAttrs)
+	for rows.Next() {
+		var (
+			id      int64
+			sid     int64
+			name    string
+			bucket  int64
+			rawAttr string
+		)
+		if err := rows.Scan(&id, &sid, &name, &bucket, &rawAttr); err != nil {
+			return fmt.Errorf("telemetry: loading replay events: %w", err)
+		}
+		parsed, ok := cache[rawAttr]
+		if !ok {
+			var decodeErr error
+			parsed, decodeErr = replayDecodeEventAttrs(rawAttr)
+			if decodeErr != nil {
+				return fmt.Errorf("telemetry: decoding replay event %d attrs: %w", id, decodeErr)
+			}
+			if len(cache) < replayEventAttrCacheLimit {
+				cache[rawAttr] = parsed
+			}
+		}
+		b := getBucket(session.SessionID(sid), bucket)
+		switch name {
+		case "api_request":
+			b.Requests++
+			b.Tokens.Input += parsed.tokens.Input
+			b.Tokens.Output += parsed.tokens.Output
+			b.Tokens.CacheRead += parsed.tokens.CacheRead
+			b.Tokens.CacheCreation += parsed.tokens.CacheCreation
+		case "api_error":
+			b.Errors++
+		case "tool_result":
+			b.ToolCalls++
+			b.ToolFailures += parsed.toolFailures
+		case "compaction":
+			b.Compactions++
+		case "subagent_completed":
+			b.Subagents++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("telemetry: loading replay events: %w", err)
+	}
+	return nil
 }
 
 func (s service) Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error) {
@@ -43,24 +164,8 @@ func (s service) Buckets(tx *gorm.DB, sessions []session.SessionID, from, to tim
 		return result, nil
 	}
 
-	events := make([]eventRow, 0)
-	if err := tx.Table("telemetry_events").
-		Select("id, session_id, name, at, attrs").
-		Where("session_id IN ? AND at >= ? AND at < ?", rawIDs, lower, to).
-		Find(&events).Error; err != nil {
-		return nil, fmt.Errorf("telemetry: loading replay events: %w", err)
-	}
-	points := make([]pointRow, 0)
-	if err := tx.Table("telemetry_points").
-		Select("id, session_id, metric, at, value, attrs").
-		Where("session_id IN ? AND at >= ? AND at < ?", rawIDs, lower, to).
-		Find(&points).Error; err != nil {
-		return nil, fmt.Errorf("telemetry: loading replay points: %w", err)
-	}
-
 	buckets := make(map[session.SessionID]map[int64]*Bucket)
-	getBucket := func(sid session.SessionID, at time.Time) *Bucket {
-		index := replayBucketIndex(at, from, width)
+	getBucket := func(sid session.SessionID, index int64) *Bucket {
 		byIndex, ok := buckets[sid]
 		if !ok {
 			byIndex = make(map[int64]*Bucket)
@@ -73,39 +178,59 @@ func (s service) Buckets(tx *gorm.DB, sessions []session.SessionID, from, to tim
 		}
 		return bucket
 	}
+	getBucketAt := func(sid session.SessionID, at time.Time) *Bucket {
+		return getBucket(sid, replayBucketIndex(at, from, width))
+	}
 
-	for _, event := range events {
-		attrs, decodeErr := decodeAttrs(event.Attrs)
-		if decodeErr != nil {
-			return nil, fmt.Errorf("telemetry: decoding replay event %d attrs: %w", event.ID, decodeErr)
+	if width%time.Second == 0 {
+		if err := loadReplayEventBuckets(tx, rawIDs, from, lower, to, width, getBucket); err != nil {
+			return nil, err
 		}
-		bucket := getBucket(event.SessionID, normalizeTime(event.At))
-		switch event.Name {
-		case "api_request":
-			bucket.Requests++
-			tokens := requestTokens(attrs)
-			bucket.Tokens.Input += tokens.Input
-			bucket.Tokens.Output += tokens.Output
-			bucket.Tokens.CacheRead += tokens.CacheRead
-			bucket.Tokens.CacheCreation += tokens.CacheCreation
-		case "api_error":
-			bucket.Errors++
-		case "tool_result":
-			bucket.ToolCalls++
-			if success, ok := attrBool(attrs, "success"); ok && !success {
-				bucket.ToolFailures++
+	} else {
+		events := make([]eventRow, 0)
+		if err := tx.Table("telemetry_events").
+			Select("id, session_id, name, at, attrs").
+			Where("session_id IN ? AND at >= ? AND at < ?", rawIDs, lower, to).
+			Find(&events).Error; err != nil {
+			return nil, fmt.Errorf("telemetry: loading replay events: %w", err)
+		}
+		for _, event := range events {
+			parsed, decodeErr := replayDecodeEventAttrs(event.Attrs)
+			if decodeErr != nil {
+				return nil, fmt.Errorf("telemetry: decoding replay event %d attrs: %w", event.ID, decodeErr)
 			}
-		case "compaction":
-			bucket.Compactions++
-		case "subagent_completed":
-			bucket.Subagents++
+			bucket := getBucketAt(event.SessionID, normalizeTime(event.At))
+			switch event.Name {
+			case "api_request":
+				bucket.Requests++
+				bucket.Tokens.Input += parsed.tokens.Input
+				bucket.Tokens.Output += parsed.tokens.Output
+				bucket.Tokens.CacheRead += parsed.tokens.CacheRead
+				bucket.Tokens.CacheCreation += parsed.tokens.CacheCreation
+			case "api_error":
+				bucket.Errors++
+			case "tool_result":
+				bucket.ToolCalls++
+				bucket.ToolFailures += parsed.toolFailures
+			case "compaction":
+				bucket.Compactions++
+			case "subagent_completed":
+				bucket.Subagents++
+			}
 		}
+	}
+	points := make([]pointRow, 0)
+	if err := tx.Table("telemetry_points").
+		Select("id, session_id, metric, at, value, attrs").
+		Where("session_id IN ? AND at >= ? AND at < ?", rawIDs, lower, to).
+		Find(&points).Error; err != nil {
+		return nil, fmt.Errorf("telemetry: loading replay points: %w", err)
 	}
 	for _, point := range points {
 		if _, decodeErr := decodeAttrs(point.Attrs); decodeErr != nil {
 			return nil, fmt.Errorf("telemetry: decoding replay point %d attrs: %w", point.ID, decodeErr)
 		}
-		bucket := getBucket(point.SessionID, normalizeTime(point.At))
+		bucket := getBucketAt(point.SessionID, normalizeTime(point.At))
 		if point.Metric == "claude_code.active_time.total" {
 			bucket.ActiveSeconds += point.Value
 		}

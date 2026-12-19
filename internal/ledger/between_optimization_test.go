@@ -1,0 +1,231 @@
+package ledger
+
+import (
+	"sort"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/external"
+)
+
+type referenceStatusAtItem struct {
+	dispatched    bool
+	haveCreated   bool
+	haveStatus    bool
+	status        Event
+	statusID      EventID
+	since         time.Time
+	sentForReview bool
+}
+
+func referenceStatusAt(t *testing.T, tx *gorm.DB, project external.ProjectID, at time.Time) []ItemState {
+	t.Helper()
+	var rows []eventRow
+	err := tx.Table("events").
+		Select("events.*").
+		Joins("JOIN items ON items.id = events.item_id").
+		Where("items.project_id = ? AND events.deleted_at IS NULL", project).
+		Where(eventDisplayTimeExpr+" < ?", at.UTC()).
+		Order(eventDisplayTimeExpr + " ASC, events.id ASC").
+		Find(&rows).Error
+	if err != nil {
+		t.Fatalf("reference StatusAt load: %v", err)
+	}
+	states := make(map[ItemID]*referenceStatusAtItem)
+	for _, row := range rows {
+		state := states[row.ItemID]
+		if state == nil {
+			state = &referenceStatusAtItem{}
+			states[row.ItemID] = state
+		}
+		changed := false
+		switch row.Event {
+		case EventReplanned:
+		case EventDispatched:
+			changed = !state.dispatched
+			state.dispatched = true
+		case EventCreated, EventReopened:
+			changed = true
+			state.dispatched = false
+		default:
+			changed = true
+		}
+		if row.Event == EventCreated {
+			state.haveCreated = true
+		}
+		if row.Event == EventCreated || row.Event == EventReopened {
+			state.sentForReview = false
+		}
+		if row.Event == EventSubmitted || row.Event == EventApproved {
+			state.sentForReview = true
+		}
+		if changed {
+			state.haveStatus = true
+			state.status = row.Event
+			state.statusID = row.ID
+			state.since = eventDisplayTime(row)
+		}
+	}
+	entries := make([]statusAtEntry, 0, len(states))
+	for itemID, state := range states {
+		if !state.haveCreated || !state.haveStatus || deriveStatusEnded(state.status) {
+			continue
+		}
+		rework := state.status == EventReturned ||
+			(state.status == EventStarted && state.sentForReview)
+		entries = append(entries, statusAtEntry{
+			state: ItemState{
+				Item:   itemID,
+				Status: state.status,
+				Since:  state.since,
+				Rework: rework,
+			},
+			statusID: state.statusID,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].state.Since.Equal(entries[j].state.Since) {
+			return entries[i].state.Since.Before(entries[j].state.Since)
+		}
+		return entries[i].statusID < entries[j].statusID
+	})
+	out := make([]ItemState, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.state
+	}
+	return out
+}
+
+// TestStatusAtMatchesReferenceOnMixedEvents compares the streaming StatusAt
+// derivation with the full event scan on replanned, repeated dispatched,
+// deleted, reopened, ended, occurrence-ordered and other-project events.
+func TestStatusAtMatchesReferenceOnMixedEvents(t *testing.T) {
+	e := newShowEnv(t)
+	start := e.f.clock.Now()
+
+	addItem := func(name string) ItemID {
+		id := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: name})
+		return id
+	}
+	// item with a redundant dispatch after submission and a replanned event.
+	redundant := addItem("redundant")
+	e.event("architect", newEvent{Item: redundant, Event: EventCreated})
+	e.event("architect", newEvent{Item: redundant, Event: EventDispatched, Assignee: e.engineer1})
+	e.event("architect", newEvent{Item: redundant, Event: EventDispatched, Assignee: e.engineer1})
+	e.event("engineer-1", newEvent{Item: redundant, Event: EventSubmitted})
+	e.event("architect", newEvent{Item: redundant, Event: EventDispatched, Assignee: e.engineer1})
+	e.event("engineer-1", newEvent{Item: redundant, Event: EventReplanned})
+
+	// item reopened after landing, then dispatched again.
+	reopened := addItem("reopened")
+	e.event("architect", newEvent{Item: reopened, Event: EventCreated})
+	e.event("engineer-1", newEvent{Item: reopened, Event: EventSubmitted})
+	e.event("architect", newEvent{Item: reopened, Event: EventLanded, Commit: "abc"})
+	e.event("architect", newEvent{Item: reopened, Event: EventReopened})
+	e.event("architect", newEvent{Item: reopened, Event: EventDispatched, Assignee: e.engineer1})
+	e.event("architect", newEvent{Item: reopened, Event: EventDispatched, Assignee: e.engineer1})
+
+	// item whose dispatch was deleted and whose started event was backdated.
+	deletedDispatch := addItem("deleted dispatch")
+	e.event("architect", newEvent{Item: deletedDispatch, Event: EventCreated})
+	removed := e.event("architect", newEvent{Item: deletedDispatch, Event: EventDispatched, Assignee: e.engineer1})
+	e.deleteEvent(removed, "architect", "mistake")
+	e.event("engineer-1", newEvent{
+		Item: deletedDispatch, Event: EventStarted, OccurredAt: start.Add(5 * time.Minute),
+	})
+
+	// item with only a deleted creation, and a landed item.
+	deletedCreated := addItem("deleted created")
+	created := e.event("architect", newEvent{Item: deletedCreated, Event: EventCreated})
+	e.deleteEvent(created, "architect", "mistake")
+	ended := addItem("ended")
+	e.event("architect", newEvent{Item: ended, Event: EventCreated})
+	e.event("architect", newEvent{Item: ended, Event: EventCompleted})
+
+	// item in another project must not leak into the app result.
+	other := queryAddItem(t, e.f, itemRow{ProjectID: e.web, Kind: KindUnit, Title: "other"})
+	e.event("web-architect", newEvent{Item: other, Event: EventCreated})
+
+	// item established only after the cutoff.
+	future := addItem("future")
+	futureAt := start.Add(2 * time.Hour)
+	e.event("architect", newEvent{Item: future, Event: EventCreated, OccurredAt: futureAt})
+
+	at := start.Add(30 * time.Minute)
+	got, err := e.f.svc.StatusAt(e.f.db, e.app, at)
+	if err != nil {
+		t.Fatalf("StatusAt: %v", err)
+	}
+	want := referenceStatusAt(t, e.f.db, e.app, at)
+	if len(got) != len(want) {
+		t.Fatalf("StatusAt returned %d states, reference returned %d: got %+v want %+v", len(got), len(want), got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("state[%d] = %+v, reference %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// TestEventsBetweenChangesStatusForDispatchAndReplanned checks the optimized
+// ChangesStatus flags for repeated dispatches, replanned events, reopening and
+// deleted events against the event history.
+func TestEventsBetweenChangesStatusForDispatchAndReplanned(t *testing.T) {
+	e := newShowEnv(t)
+	unit := queryAddItem(t, e.f, itemRow{ProjectID: e.app, Kind: KindUnit, Title: "flags"})
+	t0 := e.f.clock.Now()
+	created := e.event("architect", newEvent{Item: unit, Event: EventCreated})
+	removed := e.event("architect", newEvent{Item: unit, Event: EventDispatched, Assignee: e.engineer1})
+	e.deleteEvent(removed, "architect", "mistake")
+	betweenAdvance(e, time.Minute)
+	replanned := e.event("engineer-1", newEvent{Item: unit, Event: EventReplanned})
+	betweenAdvance(e, time.Minute)
+	firstDispatch := e.event("architect", newEvent{Item: unit, Event: EventDispatched, Assignee: e.engineer1})
+	betweenAdvance(e, time.Minute)
+	secondDispatch := e.event("architect", newEvent{Item: unit, Event: EventDispatched, Assignee: e.engineer1})
+	betweenAdvance(e, time.Minute)
+	reopened := e.event("architect", newEvent{Item: unit, Event: EventReopened})
+	betweenAdvance(e, time.Minute)
+	thirdDispatch := e.event("architect", newEvent{Item: unit, Event: EventDispatched, Assignee: e.engineer1})
+	betweenAdvance(e, time.Minute)
+	submitted := e.event("engineer-1", newEvent{Item: unit, Event: EventSubmitted})
+	betweenAdvance(e, time.Minute)
+	fourthDispatch := e.event("architect", newEvent{Item: unit, Event: EventDispatched, Assignee: e.engineer1})
+
+	records, next, err := e.f.svc.EventsBetween(e.f.db, e.app, t0, e.f.clock.Now().Add(time.Minute), nil, 100)
+	if err != nil {
+		t.Fatalf("EventsBetween: %v", err)
+	}
+	if next != nil {
+		t.Fatalf("next = %+v, want nil", next)
+	}
+	changed := make(map[EventID]bool, len(records))
+	for _, record := range records {
+		changed[record.ID] = record.ChangesStatus
+	}
+	want := map[EventID]bool{
+		created:        true,
+		replanned:      false,
+		firstDispatch:  true,
+		secondDispatch: false,
+		reopened:       true,
+		thirdDispatch:  true,
+		submitted:      true,
+		fourthDispatch: false,
+	}
+	for id, wantChanged := range want {
+		gotChanged, ok := changed[id]
+		if !ok {
+			t.Errorf("event %d missing from EventsBetween", id)
+			continue
+		}
+		if gotChanged != wantChanged {
+			t.Errorf("event %d ChangesStatus = %v, want %v", id, gotChanged, wantChanged)
+		}
+	}
+	if _, ok := changed[removed]; ok {
+		t.Errorf("deleted event %d appeared in EventsBetween", removed)
+	}
+}

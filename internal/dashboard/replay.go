@@ -964,38 +964,48 @@ func (r *replayReadState) buildSessionsPage(candidates []replayCandidate, afterN
 		end = len(candidates)
 	}
 	window := candidates[start:end]
-	ids := make([]session.SessionID, len(window))
-	for i, candidate := range window {
-		ids[i] = candidate.id
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-
-	var bucketsBySession map[session.SessionID][]telemetry.Bucket
-	if !rawSince.IsZero() {
-		bucketFrom := r.from
-		if rawSince.After(bucketFrom) {
-			bucketFrom = rawSince
-		}
-		if bucketFrom.Before(r.to) {
-			var err error
-			bucketsBySession, err = r.reader.telemetry.Buckets(r.tx, ids, bucketFrom, r.to, time.Duration(bucketSeconds)*time.Second)
-			if err != nil {
-				return nil, nil, err
-			}
-		}
-	}
 	allowedDays, dailyFrom, dailyTo, haveDays := r.sessionDays(rawSince)
 	var dailyBySession map[session.SessionID][]telemetry.DaySummary
 	if haveDays {
+		dailyIDs := make([]session.SessionID, len(window))
+		for i, candidate := range window {
+			dailyIDs[i] = candidate.id
+		}
+		sort.Slice(dailyIDs, func(i, j int) bool { return dailyIDs[i] < dailyIDs[j] })
 		var err error
-		dailyBySession, err = r.reader.telemetry.Daily(r.tx, ids, dailyFrom, dailyTo)
+		dailyBySession, err = r.reader.telemetry.Daily(r.tx, dailyIDs, dailyFrom, dailyTo)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
+	bucketFrom := r.from
+	if rawSince.After(bucketFrom) {
+		bucketFrom = rawSince
+	}
+	bucketActive := !rawSince.IsZero() && bucketFrom.Before(r.to)
 
-	views := make([]replaySession, 0, len(window))
+	included := make(wireSlice[replaySession], 0, len(window))
+	size := 2
 	for _, candidate := range window {
+		// Fetch each session's telemetry as it is considered so sessions after
+		// the page byte limit are not read.
+		if len(included) > 0 && (len(included) >= replayMaxSessions || size >= replayMaxPageBytes) {
+			break
+		}
+		var bucketsBySession map[session.SessionID][]telemetry.Bucket
+		if bucketActive {
+			var err error
+			bucketsBySession, err = r.reader.telemetry.Buckets(
+				r.tx,
+				[]session.SessionID{candidate.id},
+				bucketFrom,
+				r.to,
+				time.Duration(bucketSeconds)*time.Second,
+			)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		buckets := make(wireSlice[replayBucket], 0)
 		for _, bucket := range bucketsBySession[candidate.id] {
 			buckets = append(buckets, replayBucket{
@@ -1034,27 +1044,21 @@ func (r *replayReadState) buildSessionsPage(candidates []replayCandidate, afterN
 				})
 			}
 		}
-		views = append(views, replaySession{Session: candidate.name, Buckets: buckets, Days: days})
-	}
-
-	included := make(wireSlice[replaySession], 0, len(views))
-	size := 2
-	for i, view := range views {
+		view := replaySession{Session: candidate.name, Buckets: buckets, Days: days}
 		raw, err := json.Marshal(view)
 		if err != nil {
 			return nil, nil, err
 		}
-		if i == 0 {
+		if len(included) == 0 {
 			included = append(included, view)
 			size += len(raw)
 			continue
 		}
-		add := 1 + len(raw)
-		if len(included) >= replayMaxSessions || size+add > replayMaxPageBytes {
+		if len(included) >= replayMaxSessions || size+1+len(raw) > replayMaxPageBytes {
 			break
 		}
 		included = append(included, view)
-		size += add
+		size += 1 + len(raw)
 	}
 	var next *string
 	if start+len(included) < len(candidates) {
