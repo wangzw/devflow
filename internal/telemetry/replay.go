@@ -18,8 +18,6 @@ func replayBucketIndex(at, from time.Time, width time.Duration) int64 {
 	return int64(at.Sub(from) / width)
 }
 
-// replayEventAttrCacheLimit bounds the per-call map from raw attributes to
-// decoded replay values so repeated attributes avoid repeated JSON decoding.
 const replayEventAttrCacheLimit = 4096
 
 type replayEventAttrs struct {
@@ -31,14 +29,17 @@ type replayEventAttrs struct {
 // bucket index of the UTC stored timestamp column at, matching
 // replayBucketIndex for a positive whole-second width.
 func replayBucketSQLExpr(from time.Time, width time.Duration) (string, []any) {
+	from = normalizeTime(from)
+	seconds := int64(width / time.Second)
+	if from.Nanosecond() == 0 {
+		return "((unixepoch(at) - ?) / ?)", []any{from.Unix(), seconds}
+	}
 	const fracExpr = `CASE WHEN substr(at,20,1)='.' THEN substr(substr(substr(at,21),1,` +
 		`CASE WHEN instr(substr(at,21),'Z')>0 THEN instr(substr(at,21),'Z')-1 ` +
 		`WHEN instr(substr(at,21),'+')>0 THEN instr(substr(at,21),'+')-1 ` +
 		`WHEN instr(substr(at,21),'-')>0 THEN instr(substr(at,21),'-')-1 ELSE 9 END)` +
 		`||'000000000',1,9) ELSE '000000000' END`
 	expr := `((unixepoch(at) - ?) / ?) - CASE WHEN ((unixepoch(at) - ?) % ?) = 0 AND (` + fracExpr + `) < ? THEN 1 ELSE 0 END`
-	from = normalizeTime(from)
-	seconds := int64(width / time.Second)
 	return expr, []any{
 		from.Unix(), seconds,
 		from.Unix(), seconds,
@@ -66,9 +67,9 @@ func replayDecodeEventAttrs(raw string) (replayEventAttrs, error) {
 	return out, nil
 }
 
-// loadReplayEventBuckets streams raw events and accumulates them directly into
-// buckets, returning one row per matching event instead of materializing every
-// event as a GORM model.
+// loadReplayEventBuckets accumulates raw events for rawIDs in [lower, to) into
+// buckets selected by getBucket, indexing each event relative to from and
+// width, and returns an error if reading or decoding fails.
 func loadReplayEventBuckets(
 	tx *gorm.DB,
 	rawIDs []int64,
@@ -139,6 +140,18 @@ func loadReplayEventBuckets(
 }
 
 func (s service) Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error) {
+	return s.buckets(tx, sessions, from, to, width, func() (time.Time, error) {
+		return s.rawSinceWithin(tx)
+	})
+}
+
+func (s service) BucketsWithRawSince(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration, rawSince time.Time) (map[session.SessionID][]Bucket, error) {
+	return s.buckets(tx, sessions, from, to, width, func() (time.Time, error) {
+		return rawSince, nil
+	})
+}
+
+func (s service) buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration, rawSinceAt func() (time.Time, error)) (map[session.SessionID][]Bucket, error) {
 	result := make(map[session.SessionID][]Bucket)
 	if width <= 0 {
 		return nil, apperr.New(apperr.InvalidArgument, "telemetry buckets: width must be positive")
@@ -152,7 +165,7 @@ func (s service) Buckets(tx *gorm.DB, sessions []session.SessionID, from, to tim
 	if !to.After(from) {
 		return result, nil
 	}
-	rawSince, err := s.rawSinceWithin(tx)
+	rawSince, err := rawSinceAt()
 	if err != nil {
 		return nil, err
 	}

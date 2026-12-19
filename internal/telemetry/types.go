@@ -25,6 +25,11 @@ type Service interface {
 	// from raw telemetry, omitting segments with no raw records. Segments start
 	// at from and advance by width; rows before RawSince are excluded.
 	Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error)
+	// BucketsWithRawSince returns each session's aligned activity segments in
+	// [from, to) like Buckets, using rawSince as the raw-row cutoff instead of
+	// recomputing RawSince. Segments start at from and advance by width; rows
+	// before rawSince are excluded.
+	BucketsWithRawSince(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration, rawSince time.Time) (map[session.SessionID][]Bucket, error)
 	// Daily returns each session's daily summaries from telemetry_daily and
 	// telemetry_daily_tokens over the inclusive day range from through to.
 	Daily(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID][]DaySummary, error)

@@ -279,6 +279,45 @@ func TestBucketsRawSinceAndEdgeCases(t *testing.T) {
 	}
 }
 
+// TestBucketsWithRawSinceUsesExplicitCutoff checks that BucketsWithRawSince
+// applies the supplied cutoff instead of the stored cleanup watermark.
+func TestBucketsWithRawSinceUsesExplicitCutoff(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	from := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	to := from.Add(5 * time.Minute)
+	now := from.Add(2 * time.Hour)
+	seedWatermarkRow(t, handle, from.Add(80*time.Second))
+	svc := newReplayTestService(handle, now, 24*time.Hour)
+	runID := insertRunRow(t, handle, 1, from)
+	insertReplayEvent(t, handle, runID, 1, 1, "api_request", from.Add(60*time.Second), from, `{}`)
+	insertReplayEvent(t, handle, runID, 1, 2, "api_request", from.Add(85*time.Second), from, `{"input_tokens":5}`)
+	insertReplayEvent(t, handle, runID, 1, 3, "api_request", from.Add(150*time.Second), from, `{"input_tokens":7}`)
+
+	got, err := svc.BucketsWithRawSince(handle, []session.SessionID{1}, from, to, time.Minute, from)
+	if err != nil {
+		t.Fatalf("BucketsWithRawSince: %v", err)
+	}
+	want := []Bucket{
+		{Start: from.Add(time.Minute), Requests: 2, Tokens: Tokens{Input: 5}},
+		{Start: from.Add(2 * time.Minute), Requests: 1, Tokens: Tokens{Input: 7}},
+	}
+	if !reflect.DeepEqual(got[1], want) {
+		t.Fatalf("buckets with cutoff from = %+v, want %+v", got[1], want)
+	}
+
+	got, err = svc.BucketsWithRawSince(handle, []session.SessionID{1}, from, to, time.Minute, from.Add(90*time.Second))
+	if err != nil {
+		t.Fatalf("BucketsWithRawSince later cutoff: %v", err)
+	}
+	wantLater := []Bucket{
+		{Start: from.Add(2 * time.Minute), Requests: 1, Tokens: Tokens{Input: 7}},
+	}
+	if !reflect.DeepEqual(got[1], wantLater) {
+		t.Fatalf("buckets with later cutoff = %+v, want %+v", got[1], wantLater)
+	}
+}
+
 // TestBucketsDecodeErrors checks that undecodable event or point attributes
 // return an error naming the offending record.
 func TestBucketsDecodeErrors(t *testing.T) {
@@ -731,10 +770,10 @@ func TestReplayReadsEmptyInputsAndCallerTransaction(t *testing.T) {
 	}
 }
 
-// TestBucketsFractionalBoundariesAndWholeSecondWidths checks the SQL bucket
-// expression against replayBucketIndex around fractional from times, exact
-// bucket edges, widths not dividing a day, sub-second widths, and cached
-// attribute values shared by different event names.
+// TestBucketsFractionalBoundariesAndWholeSecondWidths checks exact per-bucket
+// counts and tokens around fractional from times, including width-1ns in
+// bucket 0 and width in bucket 1, widths not dividing a day, sub-second widths,
+// and cached attribute values shared by different event names.
 func TestBucketsFractionalBoundariesAndWholeSecondWidths(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -756,69 +795,107 @@ func TestBucketsFractionalBoundariesAndWholeSecondWidths(t *testing.T) {
 			svc := newReplayTestService(handle, to.Add(time.Hour), 24*time.Hour)
 			runID := insertRunRow(t, handle, 1, from)
 			type sample struct {
-				offset time.Duration
-				attrs  string
+				offset     time.Duration
+				name       string
+				attrs      string
+				wantBucket int64
 			}
 			attrs := `{"input_tokens":"10","output_tokens":true,"cache_read_tokens":2.5,"cache_creation_tokens":3.5,"success":false}`
 			samples := []sample{
-				{0, attrs},
-				{time.Nanosecond, attrs},
-				{tc.width - time.Nanosecond, attrs},
-				{tc.width, `{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_creation_tokens":4}`},
-				{2*tc.width + tc.width/4, attrs},
-				{2*tc.width + tc.width/2 - time.Nanosecond, attrs},
+				{offset: 0, name: "api_request", attrs: attrs, wantBucket: 0},
+				{offset: time.Nanosecond, name: "tool_result", attrs: attrs, wantBucket: 0},
+				{offset: tc.width - time.Nanosecond, name: "api_request", attrs: attrs, wantBucket: 0},
+				{offset: tc.width, name: "api_request", attrs: `{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_creation_tokens":4}`, wantBucket: 1},
+				{offset: 2*tc.width + tc.width/4, name: "api_request", attrs: attrs, wantBucket: 2},
+				{offset: 2*tc.width + tc.width/2 - time.Nanosecond, name: "tool_result", attrs: attrs, wantBucket: 2},
+			}
+			if samples[2].offset != tc.width-time.Nanosecond || samples[2].wantBucket != 0 ||
+				samples[3].offset != tc.width || samples[3].wantBucket != 1 {
+				t.Fatalf("boundary samples = %+v, want width-1ns in bucket 0 and width in bucket 1", samples[2:4])
 			}
 			for i, s := range samples {
-				name := "api_request"
-				if i == 1 || i == 5 {
-					name = "tool_result"
+				insertReplayEvent(t, handle, runID, 1, int64(i+1), s.name, from.Add(s.offset), from, s.attrs)
+				if index := replayBucketIndex(from.Add(s.offset), from, tc.width); index != s.wantBucket {
+					t.Errorf("sample %d offset %s index = %d, want %d", i, s.offset, index, s.wantBucket)
 				}
-				insertReplayEvent(t, handle, runID, 1, int64(i+1), name, from.Add(s.offset), from, s.attrs)
 			}
 			got := queryBuckets(t, handle, svc, []session.SessionID{1}, from, to, tc.width)
-			buckets := make(map[int64]Bucket)
-			for _, bucket := range got[1] {
-				index := replayBucketIndex(bucket.Start, from, tc.width)
-				buckets[index] = bucket
+			want := []Bucket{
+				{
+					Start: from, Requests: 2, ToolCalls: 1, ToolFailures: 1,
+					Tokens: Tokens{CacheRead: 6, CacheCreation: 8},
+				},
+				{
+					Start: from.Add(tc.width), Requests: 1,
+					Tokens: Tokens{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4},
+				},
+				{
+					Start: from.Add(2 * tc.width), Requests: 1, ToolCalls: 1, ToolFailures: 1,
+					Tokens: Tokens{CacheRead: 3, CacheCreation: 4},
+				},
 			}
-			for i, s := range samples {
-				at := from.Add(s.offset)
-				index := replayBucketIndex(at, from, tc.width)
-				bucket, ok := buckets[index]
-				if !ok {
-					t.Errorf("sample %d at %s missing bucket %d in %+v", i, at, index, got[1])
-					continue
-				}
-				wantStart := from.Add(time.Duration(index) * tc.width)
-				if !bucket.Start.Equal(wantStart) {
-					t.Errorf("sample %d bucket start = %s, want %s", i, bucket.Start, wantStart)
-				}
-			}
-			totalRequests := 0
-			totalTools := 0
-			totalFailures := 0
-			var totalTokens Tokens
-			for _, bucket := range got[1] {
-				totalRequests += bucket.Requests
-				totalTools += bucket.ToolCalls
-				totalFailures += bucket.ToolFailures
-				totalTokens.Input += bucket.Tokens.Input
-				totalTokens.Output += bucket.Tokens.Output
-				totalTokens.CacheRead += bucket.Tokens.CacheRead
-				totalTokens.CacheCreation += bucket.Tokens.CacheCreation
-			}
-			if totalRequests != 4 || totalTools != 2 || totalFailures != 2 {
-				t.Fatalf("counts = requests %d tools %d failures %d, want 4/2/2", totalRequests, totalTools, totalFailures)
-			}
-			wantTokens := Tokens{Input: 1, Output: 2, CacheRead: 3*3 + 3, CacheCreation: 4*3 + 4}
-			if totalTokens != wantTokens {
-				t.Fatalf("tokens = %+v, want %+v", totalTokens, wantTokens)
-			}
-			for _, bucket := range got[1] {
-				if !bucket.Start.Before(to) || bucket.Start.Before(from) {
-					t.Errorf("bucket start %s outside [%s, %s)", bucket.Start, from, to)
-				}
+			if !reflect.DeepEqual(got[1], want) {
+				t.Fatalf("buckets = %+v, want %+v", got[1], want)
 			}
 		})
+	}
+}
+
+// TestBucketsWholeSecondFromBoundaries checks the simplified bucket
+// expression for whole-second starts against replayBucketIndex at exact and
+// fractional bucket boundaries.
+func TestBucketsWholeSecondFromBoundaries(t *testing.T) {
+	t.Parallel()
+	handle := openTelemetryTestDB(t)
+	from := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	width := time.Minute
+	to := from.Add(3 * width)
+	svc := newReplayTestService(handle, to.Add(time.Hour), 24*time.Hour)
+	runID := insertRunRow(t, handle, 1, from)
+	offsets := []time.Duration{
+		0,
+		time.Nanosecond,
+		width - time.Nanosecond,
+		width,
+		width + time.Nanosecond,
+		2*width - time.Nanosecond,
+		2 * width,
+	}
+	attrs := `{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_creation_tokens":4}`
+	for i, offset := range offsets {
+		insertReplayEvent(t, handle, runID, 1, int64(i+1), "api_request", from.Add(offset), from, attrs)
+	}
+	got := queryBuckets(t, handle, svc, []session.SessionID{1}, from, to, width)
+	wantCounts := make(map[int64]int)
+	for _, offset := range offsets {
+		wantCounts[replayBucketIndex(from.Add(offset), from, width)]++
+	}
+	byIndex := make(map[int64]Bucket)
+	for _, bucket := range got[1] {
+		index := replayBucketIndex(bucket.Start, from, width)
+		if byIndex[index].Requests != 0 {
+			t.Fatalf("bucket index %d appears twice in %+v", index, got[1])
+		}
+		byIndex[index] = bucket
+		if wantStart := from.Add(time.Duration(index) * width); !bucket.Start.Equal(wantStart) {
+			t.Errorf("bucket index %d start = %s, want %s", index, bucket.Start, wantStart)
+		}
+	}
+	if len(byIndex) != len(wantCounts) {
+		t.Fatalf("buckets = %+v, want %d buckets", got[1], len(wantCounts))
+	}
+	for index, count := range wantCounts {
+		bucket, ok := byIndex[index]
+		if !ok {
+			t.Errorf("missing bucket %d in %+v", index, got[1])
+			continue
+		}
+		if bucket.Requests != count {
+			t.Errorf("bucket %d requests = %d, want %d", index, bucket.Requests, count)
+		}
+		if bucket.Tokens.Input != int64(count) || bucket.Tokens.Output != int64(2*count) ||
+			bucket.Tokens.CacheRead != int64(3*count) || bucket.Tokens.CacheCreation != int64(4*count) {
+			t.Errorf("bucket %d tokens = %+v, want %d requests worth", index, bucket.Tokens, count)
+		}
 	}
 }

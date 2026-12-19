@@ -519,6 +519,7 @@ type replayBucketsCall struct {
 	from     time.Time
 	to       time.Time
 	width    time.Duration
+	rawSince time.Time
 }
 
 type replayDailyCall struct {
@@ -534,19 +535,21 @@ type replayDropsCall struct {
 
 type replayFakeTelemetry struct {
 	telemetry.Service
-	log           *replayLog
-	rawSince      time.Time
-	buckets       map[session.SessionID][]telemetry.Bucket
-	daily         map[session.SessionID][]telemetry.DaySummary
-	drops         []telemetry.DayDrops
-	errRawSince   error
-	errBuckets    error
-	errDaily      error
-	errDrops      error
-	rawSinceCalls int
-	bucketsCalls  []replayBucketsCall
-	dailyCalls    []replayDailyCall
-	dropsCalls    []replayDropsCall
+	log                  *replayLog
+	rawSince             time.Time
+	rawSinceAfterBuckets time.Time
+	buckets              map[session.SessionID][]telemetry.Bucket
+	bucketsFor           func(session.SessionID, time.Time) []telemetry.Bucket
+	daily                map[session.SessionID][]telemetry.DaySummary
+	drops                []telemetry.DayDrops
+	errRawSince          error
+	errBuckets           error
+	errDaily             error
+	errDrops             error
+	rawSinceCalls        int
+	bucketsCalls         []replayBucketsCall
+	dailyCalls           []replayDailyCall
+	dropsCalls           []replayDropsCall
 }
 
 func (f *replayFakeTelemetry) RawSince() time.Time {
@@ -566,22 +569,56 @@ func (f *replayFakeTelemetry) RawSinceTx(tx *gorm.DB) (time.Time, error) {
 
 func (f *replayFakeTelemetry) Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]telemetry.Bucket, error) {
 	f.log.add("telemetry.Buckets", tx)
+	cutoff := from
+	if f.rawSince.After(cutoff) {
+		cutoff = f.rawSince
+	}
+	out, err := f.serveBuckets(sessions, from, to, width, cutoff)
+	f.advanceRawSince()
+	return out, err
+}
+
+func (f *replayFakeTelemetry) BucketsWithRawSince(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration, rawSince time.Time) (map[session.SessionID][]telemetry.Bucket, error) {
+	f.log.add("telemetry.BucketsWithRawSince", tx)
+	cutoff := from
+	if rawSince.After(cutoff) {
+		cutoff = rawSince
+	}
+	out, err := f.serveBuckets(sessions, from, to, width, cutoff)
+	f.advanceRawSince()
+	return out, err
+}
+
+func (f *replayFakeTelemetry) serveBuckets(sessions []session.SessionID, from, to time.Time, width time.Duration, cutoff time.Time) (map[session.SessionID][]telemetry.Bucket, error) {
 	f.bucketsCalls = append(f.bucketsCalls, replayBucketsCall{
 		sessions: append([]session.SessionID(nil), sessions...),
 		from:     from,
 		to:       to,
 		width:    width,
+		rawSince: cutoff,
 	})
 	if f.errBuckets != nil {
 		return nil, f.errBuckets
 	}
 	out := make(map[session.SessionID][]telemetry.Bucket, len(sessions))
 	for _, id := range sessions {
+		if f.bucketsFor != nil {
+			if list := f.bucketsFor(id, cutoff); list != nil {
+				out[id] = append([]telemetry.Bucket(nil), list...)
+			}
+			continue
+		}
 		if list, ok := f.buckets[id]; ok {
 			out[id] = append([]telemetry.Bucket(nil), list...)
 		}
 	}
 	return out, nil
+}
+
+func (f *replayFakeTelemetry) advanceRawSince() {
+	if !f.rawSinceAfterBuckets.IsZero() {
+		f.rawSince = f.rawSinceAfterBuckets
+	}
 }
 
 func (f *replayFakeTelemetry) Daily(tx *gorm.DB, sessions []session.SessionID, from, to telemetry.Day) (map[session.SessionID][]telemetry.DaySummary, error) {
@@ -2530,7 +2567,7 @@ func TestReplayContinuationFieldsAndCalls(t *testing.T) {
 		t.Fatalf("first events len = %d, want 3", len(first.Events))
 	}
 	firstCounts := f.log.counts()
-	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "ledger.DecisionCorrections", "reconcile.History", "reconcile.Gaps", "ledger.GetMany", "session.Names", "telemetry.RawSinceTx", "telemetry.Buckets", "telemetry.Drops"} {
+	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "ledger.DecisionCorrections", "reconcile.History", "reconcile.Gaps", "ledger.GetMany", "session.Names", "telemetry.RawSinceTx", "telemetry.BucketsWithRawSince", "telemetry.Drops"} {
 		if firstCounts[method] == 0 {
 			t.Errorf("first page did not call %s: %v", method, firstCounts)
 		}
@@ -2574,7 +2611,7 @@ func TestReplayContinuationFieldsAndCalls(t *testing.T) {
 	if len(eventsPage.Events) != 0 || eventsPage.Next != nil {
 		t.Errorf("empty continuation events = %+v", eventsPage)
 	}
-	for _, method := range []string{"ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "ledger.DecisionCorrections", "reconcile.History", "reconcile.Gaps", "telemetry.RawSince", "telemetry.RawSinceTx", "telemetry.Buckets", "telemetry.Daily", "telemetry.Drops"} {
+	for _, method := range []string{"ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "ledger.DecisionCorrections", "reconcile.History", "reconcile.Gaps", "telemetry.RawSince", "telemetry.RawSinceTx", "telemetry.Buckets", "telemetry.BucketsWithRawSince", "telemetry.Daily", "telemetry.Drops"} {
 		if f.log.count(method) != 0 {
 			t.Errorf("events continuation called %s: %v", method, f.log.order())
 		}
@@ -2592,7 +2629,7 @@ func TestReplayContinuationFieldsAndCalls(t *testing.T) {
 	}
 	replayAssertObjectKeys(t, replayDecodeRaw(t, rec.Body.Bytes()), "now", "from", "to", "sessions", "sessions_next")
 	sessionsCounts := f.log.counts()
-	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "reconcile.History", "ledger.GetMany", "session.Names", "telemetry.RawSinceTx", "telemetry.Buckets"} {
+	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "reconcile.History", "ledger.GetMany", "session.Names", "telemetry.RawSinceTx", "telemetry.BucketsWithRawSince"} {
 		if sessionsCounts[method] == 0 {
 			t.Errorf("sessions continuation did not call %s: %v", method, sessionsCounts)
 		}

@@ -3,7 +3,6 @@ package dashboard
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"time"
 
@@ -95,7 +94,7 @@ func (m *module) handleReplay(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, resp)
+	writeReplayJSON(c, resp)
 }
 
 func (m *module) readReplay(c *gin.Context, tx *gorm.DB, now time.Time) (any, []string, error) {
@@ -364,12 +363,31 @@ func (r *replayReadState) fetchEvents(after *ledger.Cursor) ([]ledger.EventRecor
 	return rows, next != nil, nil
 }
 
-func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*replayPrepared, error) {
+type replayCombinedLedger interface {
+	StatusAndEventsBetween(tx *gorm.DB, project external.ProjectID, from, to time.Time, limit int) ([]ledger.ItemState, []ledger.EventRecord, *ledger.Cursor, error)
+}
+
+func (r *replayReadState) fetchEventsAndStatus() ([]ledger.EventRecord, bool, []ledger.ItemState, error) {
+	if combined, ok := r.reader.ledger.(replayCombinedLedger); ok {
+		states, records, next, err := combined.StatusAndEventsBetween(r.tx, r.project.ID, r.from, r.to, replayMaxEvents)
+		if err != nil {
+			return nil, false, nil, err
+		}
+		return records, next != nil, states, nil
+	}
 	rows, more, err := r.fetchEvents(nil)
 	if err != nil {
-		return nil, err
+		return nil, false, nil, err
 	}
 	states, err := r.reader.ledger.StatusAt(r.tx, r.project.ID, r.from)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	return rows, more, states, nil
+}
+
+func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*replayPrepared, error) {
+	rows, more, states, err := r.fetchEventsAndStatus()
 	if err != nil {
 		return nil, err
 	}
@@ -987,20 +1005,22 @@ func (r *replayReadState) buildSessionsPage(candidates []replayCandidate, afterN
 	included := make(wireSlice[replaySession], 0, len(window))
 	size := 2
 	for _, candidate := range window {
-		// Fetch each session's telemetry as it is considered so sessions after
-		// the page byte limit are not read.
+		// Read telemetry for each candidate before checking whether it fits, so
+		// the candidate that hits the page limit is encoded as a boundary probe
+		// and candidates after it are not read.
 		if len(included) > 0 && (len(included) >= replayMaxSessions || size >= replayMaxPageBytes) {
 			break
 		}
 		var bucketsBySession map[session.SessionID][]telemetry.Bucket
 		if bucketActive {
 			var err error
-			bucketsBySession, err = r.reader.telemetry.Buckets(
+			bucketsBySession, err = r.reader.telemetry.BucketsWithRawSince(
 				r.tx,
 				[]session.SessionID{candidate.id},
 				bucketFrom,
 				r.to,
 				time.Duration(bucketSeconds)*time.Second,
+				rawSince,
 			)
 			if err != nil {
 				return nil, nil, err
@@ -1045,10 +1065,11 @@ func (r *replayReadState) buildSessionsPage(candidates []replayCandidate, afterN
 			}
 		}
 		view := replaySession{Session: candidate.name, Buckets: buckets, Days: days}
-		raw, err := json.Marshal(view)
+		raw, err := encodeReplaySession(view)
 		if err != nil {
 			return nil, nil, err
 		}
+		view.raw = raw
 		if len(included) == 0 {
 			included = append(included, view)
 			size += len(raw)

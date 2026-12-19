@@ -165,6 +165,7 @@ type replaySession struct {
 	Session string                  `json:"session"`
 	Buckets wireSlice[replayBucket] `json:"buckets"`
 	Days    wireSlice[replayDay]    `json:"days"`
+	raw     []byte
 }
 
 type replayBucket struct {

@@ -80,7 +80,9 @@ func loadDisplayEventStatus(tx *gorm.DB, selected []eventRow) (map[EventID]bool,
 	for _, row := range selected {
 		selectedSet[row.ID] = true
 		status[row.ID] = row.Event != EventReplanned && row.Event != EventDispatched
-		if !itemSet[row.ItemID] {
+		// Only dispatched events need their item's dispatch history to decide
+		// whether the dispatch changed status.
+		if row.Event == EventDispatched && !itemSet[row.ItemID] {
 			itemSet[row.ItemID] = true
 			itemIDs = append(itemIDs, row.ItemID)
 		}
@@ -90,8 +92,8 @@ func loadDisplayEventStatus(tx *gorm.DB, selected []eventRow) (map[EventID]bool,
 	}
 	sqlQuery := "SELECT id, item_id, event FROM events " +
 		"WHERE deleted_at IS NULL AND item_id IN (" + loadPlaceholders(len(itemIDs)) + ") " +
-		"AND event IN (?, ?, ?) ORDER BY item_id ASC, " + eventDisplayTimeExpr + " ASC, id ASC"
-	args := append(loadAnyIDs(itemIDs), string(EventCreated), string(EventReopened), string(EventDispatched))
+		"ORDER BY item_id ASC, " + eventDisplayTimeExpr + " ASC, id ASC"
+	args := loadAnyIDs(itemIDs)
 	rows, err := tx.Raw(sqlQuery, args...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("ledger: loading item events: %w", err)
@@ -123,6 +125,8 @@ func loadDisplayEventStatus(tx *gorm.DB, selected []eventRow) (map[EventID]bool,
 			if selectedSet[EventID(id)] {
 				status[EventID(id)] = changed
 			}
+		default:
+			continue
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -166,14 +170,37 @@ type statusAtEntry struct {
 	statusID EventID
 }
 
-// StatusAt returns the project items established and not ended at t, with
-// their status and rework state derived from events whose display time is
-// strictly before t.
-func (s *service) StatusAt(tx *gorm.DB, project external.ProjectID, t time.Time) ([]ItemState, error) {
-	states, err := loadStatusAtStates(tx, project, t)
-	if err != nil {
-		return nil, err
+func (state *statusAtItem) observe(id EventID, event Event) {
+	changed := false
+	switch event {
+	case EventReplanned:
+		return
+	case EventDispatched:
+		changed = !state.dispatched
+		state.dispatched = true
+	case EventCreated, EventReopened:
+		changed = true
+		state.dispatched = false
+	default:
+		changed = true
 	}
+	if event == EventCreated {
+		state.haveCreated = true
+	}
+	if event == EventCreated || event == EventReopened {
+		state.sentForReview = false
+	}
+	if event == EventSubmitted || event == EventApproved {
+		state.sentForReview = true
+	}
+	if changed {
+		state.haveStatus = true
+		state.status = event
+		state.statusID = id
+	}
+}
+
+func statusEntriesAt(tx *gorm.DB, states map[ItemID]*statusAtItem) ([]ItemState, error) {
 	entries := make([]statusAtEntry, 0, len(states))
 	statusIDs := make([]EventID, 0, len(states))
 	for itemID, state := range states {
@@ -219,6 +246,136 @@ func (s *service) StatusAt(tx *gorm.DB, project external.ProjectID, t time.Time)
 	return out, nil
 }
 
+// StatusAt returns the project items established and not ended at t, with
+// their status and rework state derived from events whose display time is
+// strictly before t.
+func (s *service) StatusAt(tx *gorm.DB, project external.ProjectID, t time.Time) ([]ItemState, error) {
+	states, err := loadStatusAtStates(tx, project, t)
+	if err != nil {
+		return nil, err
+	}
+	return statusEntriesAt(tx, states)
+}
+
+// StatusAndEventsBetween returns the status states at from and the first page
+// of events in [from, to). It is equivalent to calling StatusAt(tx, project,
+// from) and EventsBetween(tx, project, from, to, nil, limit). Events are
+// ordered by display time and ID; the returned cursor is the last returned
+// event's display time and ID for resuming with EventsBetween, and is nil when
+// no further event in the window remains. It returns an InvalidArgument error
+// when limit is zero or negative.
+func (s *service) StatusAndEventsBetween(
+	tx *gorm.DB,
+	project external.ProjectID,
+	from, to time.Time,
+	limit int,
+) ([]ItemState, []EventRecord, *Cursor, error) {
+	if limit <= 0 {
+		return nil, nil, nil, apperr.New(apperr.InvalidArgument, "limit must be greater than zero")
+	}
+	bound := to
+	window := to.After(from)
+	if !window {
+		bound = from
+	}
+	sqlQuery := "SELECT events.id, events.item_id, events.event, CASE WHEN " +
+		eventDisplayTimeExpr + " < ? THEN 0 ELSE 1 END FROM events " +
+		"JOIN items ON items.id = events.item_id " +
+		"WHERE items.project_id = ? AND events.deleted_at IS NULL " +
+		"AND " + eventDisplayTimeExpr + " < ? " +
+		"AND (events.event <> ? OR " + eventDisplayTimeExpr + " >= ?) " +
+		"ORDER BY " + eventDisplayTimeExpr + " ASC, events.id ASC"
+	rows, err := tx.Raw(sqlQuery, from.UTC(), project, bound.UTC(), string(EventReplanned), from.UTC()).Rows()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("ledger: loading events before time: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	states := make(map[ItemID]*statusAtItem)
+	windowIDs := make([]EventID, 0, min(limit, 64))
+	hasMore := false
+	for rows.Next() {
+		var (
+			id     int64
+			itemID int64
+			event  Event
+			inWin  int
+		)
+		if scanErr := rows.Scan(&id, &itemID, &event, &inWin); scanErr != nil {
+			return nil, nil, nil, fmt.Errorf("ledger: loading events before time: %w", scanErr)
+		}
+		if inWin == 0 {
+			state := states[ItemID(itemID)]
+			if state == nil {
+				state = &statusAtItem{}
+				states[ItemID(itemID)] = state
+			}
+			state.observe(EventID(id), event)
+			continue
+		}
+		if len(windowIDs) < limit {
+			windowIDs = append(windowIDs, EventID(id))
+			continue
+		}
+		hasMore = true
+		break
+	}
+	if rowErr := rows.Err(); rowErr != nil {
+		return nil, nil, nil, fmt.Errorf("ledger: loading events before time: %w", rowErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return nil, nil, nil, fmt.Errorf("ledger: loading events before time: %w", closeErr)
+	}
+	statesOut, err := statusEntriesAt(tx, states)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(windowIDs) == 0 {
+		return statesOut, []EventRecord{}, nil, nil
+	}
+	eventIDs := make([]int64, len(windowIDs))
+	for i, id := range windowIDs {
+		eventIDs[i] = int64(id)
+	}
+	var loaded []eventRow
+	for start := 0; start < len(eventIDs); start += eventExtrasChunkSize {
+		end := min(start+eventExtrasChunkSize, len(eventIDs))
+		var chunk []eventRow
+		if loadErr := tx.Table("events").Select("events.*").Where("events.id IN ?", eventIDs[start:end]).Find(&chunk).Error; loadErr != nil {
+			return nil, nil, nil, fmt.Errorf("ledger: loading events between: %w", loadErr)
+		}
+		loaded = append(loaded, chunk...)
+	}
+	byID := make(map[EventID]eventRow, len(loaded))
+	for _, row := range loaded {
+		byID[row.ID] = row
+	}
+	eventRows := make([]eventRow, 0, len(windowIDs))
+	for _, id := range windowIDs {
+		row, ok := byID[id]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("ledger: loading events between: event %d not found", id)
+		}
+		eventRows = append(eventRows, row)
+	}
+	var next *Cursor
+	if hasMore {
+		last := eventRows[len(eventRows)-1]
+		next = &Cursor{At: eventDisplayTime(last), ID: last.ID}
+	}
+	status, err := loadDisplayEventStatus(tx, eventRows)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	records, err := queryEventRecords(tx, eventRows, status)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := s.fillEventCauseTexts(tx, records); err != nil {
+		return nil, nil, nil, err
+	}
+	return statesOut, records, next, nil
+}
+
 func loadStatusAtStates(tx *gorm.DB, project external.ProjectID, t time.Time) (map[ItemID]*statusAtItem, error) {
 	sqlQuery := "SELECT events.id, events.item_id, events.event FROM events " +
 		"JOIN items ON items.id = events.item_id " +
@@ -245,31 +402,7 @@ func loadStatusAtStates(tx *gorm.DB, project external.ProjectID, t time.Time) (m
 			state = &statusAtItem{}
 			states[ItemID(itemID)] = state
 		}
-		changed := false
-		switch event {
-		case EventDispatched:
-			changed = !state.dispatched
-			state.dispatched = true
-		case EventCreated, EventReopened:
-			changed = true
-			state.dispatched = false
-		default:
-			changed = true
-		}
-		if event == EventCreated {
-			state.haveCreated = true
-		}
-		if event == EventCreated || event == EventReopened {
-			state.sentForReview = false
-		}
-		if event == EventSubmitted || event == EventApproved {
-			state.sentForReview = true
-		}
-		if changed {
-			state.haveStatus = true
-			state.status = event
-			state.statusID = EventID(id)
-		}
+		state.observe(EventID(id), event)
 	}
 	if rowErr := rows.Err(); rowErr != nil {
 		return nil, fmt.Errorf("ledger: loading events before time: %w", rowErr)
