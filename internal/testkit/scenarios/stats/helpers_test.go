@@ -139,7 +139,7 @@ func startStatsHarness(t *testing.T, start time.Time, configure func(*host.Confi
 		Load:    func() (host.Config, error) { return cfg, nil },
 		Clock:   clk,
 		Modules: func(c host.Config) []core.Module {
-			return append(host.DefaultModules(c, clk), statsapi.Module(statsapi.Options{Clock: clk}), capture)
+			return append(host.DefaultModules(c, clk), capture)
 		},
 		Stderr: h.stderr,
 	})
