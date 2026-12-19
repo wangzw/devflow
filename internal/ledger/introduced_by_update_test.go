@@ -611,8 +611,8 @@ func TestIntroducedByUpdateConcurrent(t *testing.T) {
 	})
 }
 
-// TestIntroducedByUpdateFailEachWrite checks failing any read or write in an
-// update with introduced_by rolls back and a retry stores the origin and change.
+// TestIntroducedByUpdateFailEachWrite checks failing each write statement in
+// an update with introduced_by rolls back and a retry stores the origin and change.
 func TestIntroducedByUpdateFailEachWrite(t *testing.T) {
 	t.Parallel()
 	e := newUTEnv(t)
@@ -712,5 +712,215 @@ func TestIntroducedByUpdateMultipleReplacements(t *testing.T) {
 	}
 	if !reflect.DeepEqual(history, wantHistory) {
 		t.Errorf("history = %+v, want %+v", history, wantHistory)
+	}
+}
+
+// TestIntroducedByUpdateReplacesUnitList checks replacing a unit list directly
+// rewrites both origin tables and records history, while reordering the same
+// units is not a modification.
+func TestIntroducedByUpdateReplacesUnitList(t *testing.T) {
+	t.Parallel()
+	e := newUTEnv(t)
+	sidA := e.session("architect-a")
+	sidB := e.session("architect-b")
+	unit := e.item(KindUnit, 0, "Target unit", 70)
+	originA := e.item(KindUnit, 0, "Origin A", 15)
+	originB := e.item(KindUnit, 0, "Origin B", 16)
+	originC := e.item(KindUnit, 0, "Origin C", 17)
+	seedAt := e.f.clock.Now()
+	ibuSeedOrigin(t, e, unit, introducedByValue{items: []ItemID{originA, originB}}, seedAt, sidA)
+	baseline := e.lastSeq()
+	dumpBeforeReorder := dbtest.Dump(t, e.f.db)
+	e.f.clock.Advance(time.Hour)
+
+	utDecodeItem(t, e.update("architect-b", map[string]any{
+		"item":          strconv.Itoa(int(unit)),
+		"introduced_by": map[string]any{"items": []string{"#16", "#15"}},
+	}))
+	if seq := e.lastSeq(); seq != baseline {
+		t.Errorf("reordered unit list changed sequence to %d, want %d", seq, baseline)
+	}
+	if after := dbtest.Dump(t, e.f.db); after != dumpBeforeReorder {
+		t.Errorf("reordered unit list changed the database")
+	}
+	ibTestRequireOrigin(t, e.f, unit, DefectOrigin{
+		Items: []ItemID{originA, originB}, Unknown: "", At: seedAt, By: sidA,
+	})
+
+	e.f.clock.Advance(time.Hour)
+	at := e.f.clock.Now()
+	utDecodeItem(t, e.update("architect-b", map[string]any{
+		"item":          strconv.Itoa(int(unit)),
+		"introduced_by": map[string]any{"items": []string{"#16", "#17"}},
+	}))
+	changes := e.changes(baseline)
+	if len(changes) != 1 {
+		t.Fatalf("changes after unit list replacement = %d, want 1: %+v", len(changes), changes)
+	}
+	huRequireChangeMeta(t, changes[0], e.project, unit, sidB, at)
+	data := huRequireUpdated(t, changes[0], []string{"introduced_by"})
+	ibuRequireIntroSnapshots(t, data,
+		&ibTestSnapshot{Items: []ItemID{originA, originB}, Unknown: "", At: seedAt, By: sidA},
+		&ibTestSnapshot{Items: []ItemID{originB, originC}, Unknown: "", At: at, By: sidB},
+	)
+	ibTestRequireOrigin(t, e.f, unit, DefectOrigin{
+		Items: []ItemID{originB, originC}, Unknown: "", At: at, By: sidB,
+	})
+	var origins []defectOriginRow
+	if err := e.f.db.Where("item_id = ?", unit).Find(&origins).Error; err != nil {
+		t.Fatalf("reading defect_origins: %v", err)
+	}
+	if len(origins) != 1 || origins[0].ItemID != unit || origins[0].Unknown != "" ||
+		!origins[0].At.UTC().Equal(at) || origins[0].By == nil || *origins[0].By != sidB {
+		t.Errorf("defect_origins rows = %+v, want one row with empty unknown at %v by %d", origins, at, sidB)
+	}
+	var originUnits []defectOriginUnitRow
+	if err := e.f.db.Where("item_id = ?", unit).Order("origin_item_id ASC").Find(&originUnits).Error; err != nil {
+		t.Fatalf("reading defect_origin_units: %v", err)
+	}
+	wantOriginUnits := []defectOriginUnitRow{
+		{ItemID: unit, OriginItemID: originB},
+		{ItemID: unit, OriginItemID: originC},
+	}
+	if !reflect.DeepEqual(originUnits, wantOriginUnits) {
+		t.Errorf("defect_origin_units rows = %+v, want %+v", originUnits, wantOriginUnits)
+	}
+	wantHistory := []ibTestSnapshot{
+		{Items: []ItemID{originA, originB}, Unknown: "", At: seedAt, By: sidA},
+	}
+	if history := ibuHistory(t, e, unit); !reflect.DeepEqual(history, wantHistory) {
+		t.Errorf("history = %+v, want %+v", history, wantHistory)
+	}
+	shown := huShow(t, e, "architect-a", unit)
+	if shown.IntroducedBy == nil {
+		t.Fatalf("show response has no introduced_by")
+	}
+	gotCurrent := make([]ItemID, len(shown.IntroducedBy.Items))
+	for i, item := range shown.IntroducedBy.Items {
+		gotCurrent[i] = ItemID(item.ID)
+	}
+	if !slices.Equal(gotCurrent, []ItemID{originB, originC}) || shown.IntroducedBy.Unknown != "" ||
+		!shown.IntroducedBy.At.Equal(at) || shown.IntroducedBy.By != "architect-b" {
+		t.Errorf("show introduced_by = %+v, want items %v by architect-b at %v", shown.IntroducedBy, []ItemID{originB, originC}, at)
+	}
+	if len(shown.IntroducedBy.History) != 1 {
+		t.Fatalf("show history = %+v, want 1 entry", shown.IntroducedBy.History)
+	}
+	gotHistory := make([]ItemID, len(shown.IntroducedBy.History[0].Items))
+	for i, item := range shown.IntroducedBy.History[0].Items {
+		gotHistory[i] = ItemID(item.ID)
+	}
+	if !slices.Equal(gotHistory, []ItemID{originA, originB}) || shown.IntroducedBy.History[0].Unknown != "" ||
+		!shown.IntroducedBy.History[0].At.Equal(seedAt) || shown.IntroducedBy.History[0].By != "architect-a" {
+		t.Errorf("show history[0] = %+v, want items %v by architect-a at %v", shown.IntroducedBy.History[0], []ItemID{originA, originB}, seedAt)
+	}
+}
+
+type ibuRollbackClock struct {
+	now time.Time
+}
+
+func (c *ibuRollbackClock) Now() time.Time {
+	return c.now
+}
+
+func (c *ibuRollbackClock) After(d time.Duration) <-chan time.Time {
+	return time.After(d)
+}
+
+// TestIntroducedByHistoryOrdersBySequence checks history follows change sequence
+// when recorded times run opposite to it in both changes and snapshots.
+func TestIntroducedByHistoryOrdersBySequence(t *testing.T) {
+	t.Parallel()
+	e := newUTEnv(t)
+	sidA := e.session("architect-a")
+	sidB := e.session("architect-b")
+	originA := e.item(KindUnit, 0, "Origin A", 15)
+	originB := e.item(KindUnit, 0, "Origin B", 16)
+	originC := e.item(KindUnit, 0, "Origin C", 17)
+	base := e.f.clock.Now()
+	initialAt := base.Add(4 * time.Hour)
+	firstUpdateAt := base.Add(3 * time.Hour)
+	secondUpdateAt := base.Add(time.Hour)
+	clk := &ibuRollbackClock{now: initialAt}
+	e.f.svc.clock = clk
+
+	res := e.f.call(t, "architect-a", "create", ibTestCreateBody(ibTestCreateItem("unit", "Target unit", map[string]any{
+		"issue":         70,
+		"introduced_by": map[string]any{"items": []string{"#15"}},
+	})))
+	if res.Status != http.StatusOK {
+		t.Fatalf("create status = %d code = %q body = %s", res.Status, res.Code, res.Body)
+	}
+	var created createWireOutput
+	if err := json.Unmarshal(res.Body, &created); err != nil {
+		t.Fatalf("decoding create: %v", err)
+	}
+	unit := ItemID(created.Items[0].ID)
+	baseline := e.lastSeq()
+
+	clk.now = firstUpdateAt
+	utDecodeItem(t, e.update("architect-b", map[string]any{
+		"item":          strconv.Itoa(int(unit)),
+		"introduced_by": map[string]any{"items": []string{"#16"}},
+	}))
+	clk.now = secondUpdateAt
+	utDecodeItem(t, e.update("architect-a", map[string]any{
+		"item":          strconv.Itoa(int(unit)),
+		"introduced_by": map[string]any{"items": []string{"#17"}},
+	}))
+
+	changes := e.changes(baseline)
+	if len(changes) != 2 {
+		t.Fatalf("changes after updates = %d, want 2: %+v", len(changes), changes)
+	}
+	huRequireChangeMeta(t, changes[0], e.project, unit, sidB, firstUpdateAt)
+	huRequireChangeMeta(t, changes[1], e.project, unit, sidA, secondUpdateAt)
+	first := huRequireUpdated(t, changes[0], []string{"introduced_by"})
+	ibuRequireIntroSnapshots(t, first,
+		&ibTestSnapshot{Items: []ItemID{originA}, Unknown: "", At: initialAt, By: sidA},
+		&ibTestSnapshot{Items: []ItemID{originB}, Unknown: "", At: firstUpdateAt, By: sidB},
+	)
+	second := huRequireUpdated(t, changes[1], []string{"introduced_by"})
+	ibuRequireIntroSnapshots(t, second,
+		&ibTestSnapshot{Items: []ItemID{originB}, Unknown: "", At: firstUpdateAt, By: sidB},
+		&ibTestSnapshot{Items: []ItemID{originC}, Unknown: "", At: secondUpdateAt, By: sidA},
+	)
+
+	wantHistory := []ibTestSnapshot{
+		{Items: []ItemID{originA}, Unknown: "", At: initialAt, By: sidA},
+		{Items: []ItemID{originB}, Unknown: "", At: firstUpdateAt, By: sidB},
+	}
+	if history := ibuHistory(t, e, unit); !reflect.DeepEqual(history, wantHistory) {
+		t.Errorf("introducedByHistory = %+v, want %+v", history, wantHistory)
+	}
+	shown := huShow(t, e, "architect-a", unit)
+	if shown.IntroducedBy == nil {
+		t.Fatalf("show response has no introduced_by")
+	}
+	if len(shown.IntroducedBy.History) != 2 {
+		t.Fatalf("show history = %+v, want 2 entries", shown.IntroducedBy.History)
+	}
+	wantNames := []string{"architect-a", "architect-b"}
+	for i, want := range wantHistory {
+		entry := shown.IntroducedBy.History[i]
+		gotItems := make([]ItemID, len(entry.Items))
+		for j, item := range entry.Items {
+			gotItems[j] = ItemID(item.ID)
+		}
+		if !slices.Equal(gotItems, want.Items) || entry.Unknown != want.Unknown ||
+			!entry.At.Equal(want.At) || entry.By != wantNames[i] {
+			t.Errorf("show history[%d] = %+v, want items %v unknown %q at %v by %q",
+				i, entry, want.Items, want.Unknown, want.At, wantNames[i])
+		}
+	}
+	gotCurrent := make([]ItemID, len(shown.IntroducedBy.Items))
+	for i, item := range shown.IntroducedBy.Items {
+		gotCurrent[i] = ItemID(item.ID)
+	}
+	if !slices.Equal(gotCurrent, []ItemID{originC}) || shown.IntroducedBy.Unknown != "" ||
+		!shown.IntroducedBy.At.Equal(secondUpdateAt) || shown.IntroducedBy.By != "architect-a" {
+		t.Errorf("show introduced_by = %+v, want items %v by architect-a at %v",
+			shown.IntroducedBy, []ItemID{originC}, secondUpdateAt)
 	}
 }

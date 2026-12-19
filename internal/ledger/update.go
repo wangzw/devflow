@@ -57,7 +57,7 @@ func updateTool() tool {
 		http.MethodPost,
 		"/ledger/update",
 		"Modify an item in the ledger",
-		"Modify an item's title, issue, parent, owner and dependencies without creating events.",
+		"Modify an item's title, issue, parent, owner, dependencies and introduced_by without creating events.",
 		&speedhttp.RequestBody{
 			MediaType:   "application/json",
 			Description: "Item to modify and the changes.",

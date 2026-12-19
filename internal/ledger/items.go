@@ -52,7 +52,7 @@ type ledgerCreateItem struct {
 	Branch    *string        `json:"branch" nullable:"true" description:"Work branch; null when none"`
 	StatusAt  time.Time      `json:"status_at" description:"Time of the current status"`
 	Blocked   *ledgerBlocked `json:"blocked" nullable:"true" description:"Step blocked by dependencies; null when none"`
-	Duplicate bool           `json:"duplicate" description:"True when the original item was returned, nothing was created and the dependencies in this request were not registered"`
+	Duplicate bool           `json:"duplicate" description:"True when the original item was returned, nothing was created and the dependencies and introduced_by in this request were not registered"`
 }
 
 func rejectUnknownJSONFields(data []byte, allowed ...string) error {
@@ -96,7 +96,7 @@ var createOperation = speedhttp.NewOperation[ledgerCreateInput, ledgerCreateOutp
 	http.MethodPost,
 	"/ledger/create",
 	"Register a batch of items and dependencies",
-	"Register tasks, units and work items together with their dependencies. Repeated registration returns the original items without creating new ones or registering the dependencies in this request.",
+	"Register tasks, units and work items together with their dependencies and introduced_by. Repeated registration returns the original items without creating new ones or registering the dependencies and introduced_by in this request.",
 	&speedhttp.RequestBody{
 		MediaType:   "application/json",
 		Description: "Items and dependencies to register.",

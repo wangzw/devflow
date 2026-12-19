@@ -225,7 +225,7 @@
   "paths": {
     "/ledger/update": {
       "post": {
-        "description": "Modify an item's title, issue, parent, owner and dependencies without creating events.",
+        "description": "Modify an item's title, issue, parent, owner, dependencies and introduced_by without creating events.",
         "operationId": "ledger.update",
         "requestBody": {
           "content": {
