@@ -13,25 +13,28 @@ type itemUpdateContent struct {
 	parent       ItemID
 	owner        session.SessionID
 	dependencies map[updateDepKey]string
+	introducedBy *DefectOriginSnapshot
 }
 
-func collectItemUpdateBefore(item Item, deps map[updateDepKey]string) itemUpdateContent {
+func collectItemUpdateBefore(item Item, deps map[updateDepKey]string, introducedBy *DefectOriginSnapshot) itemUpdateContent {
 	return itemUpdateContent{
 		title:        item.Title,
 		issue:        item.Issue,
 		parent:       item.Parent,
 		owner:        item.Owner,
 		dependencies: copyUpdateDependencies(deps),
+		introducedBy: introducedBy,
 	}
 }
 
-func itemUpdateAfter(title string, issue int, parent ItemID, owner session.SessionID, deps map[updateDepKey]string) itemUpdateContent {
+func itemUpdateAfter(title string, issue int, parent ItemID, owner session.SessionID, deps map[updateDepKey]string, introducedBy *DefectOriginSnapshot) itemUpdateContent {
 	return itemUpdateContent{
 		title:        title,
 		issue:        issue,
 		parent:       parent,
 		owner:        owner,
 		dependencies: copyUpdateDependencies(deps),
+		introducedBy: introducedBy,
 	}
 }
 
@@ -90,6 +93,11 @@ func itemUpdateFieldValue(content itemUpdateContent, field string) (any, error) 
 		return content.owner, nil
 	case "dependencies":
 		return itemUpdateDependencySnapshots(content.dependencies), nil
+	case "introduced_by":
+		if content.introducedBy == nil {
+			return nil, nil
+		}
+		return content.introducedBy, nil
 	default:
 		return nil, fmt.Errorf("ledger: unknown item-updated field %q", field)
 	}

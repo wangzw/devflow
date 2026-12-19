@@ -373,11 +373,12 @@ type DependencyData struct {
 // ItemUpdatedData is the data of item-updated changes.
 //
 // Before and After values encode by field name: title as a JSON string, issue
-// and parent as integers or null, owner as a session ID integer or null, and
+// and parent as integers or null, owner as a session ID integer or null,
 // dependencies as a DependencySnapshot array ordered by on, until and blocks,
-// or [] when there are none.
+// or [] when there are none, and introduced_by as a DefectOriginSnapshot
+// object or null when no origin was registered.
 type ItemUpdatedData struct {
-	Fields []string                   `json:"fields"` // changed field names in title, issue, parent, owner, dependencies order.
+	Fields []string                   `json:"fields"` // changed field names in title, issue, parent, owner, dependencies, introduced_by order.
 	Before map[string]json.RawMessage `json:"before"` // previous values of changed fields.
 	After  map[string]json.RawMessage `json:"after"`  // new values of changed fields.
 }

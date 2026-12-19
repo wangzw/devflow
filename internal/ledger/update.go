@@ -29,6 +29,7 @@ type ledgerUpdateInput struct {
 	Owner              *string                        `json:"owner" description:"New owner, written as a session name"`
 	AddDependencies    []ledgerDependencyInput        `json:"add_dependencies" description:"Dependencies to add"`
 	RemoveDependencies []ledgerUpdateRemoveDependency `json:"remove_dependencies" description:"Dependencies to remove"`
+	IntroducedBy       *ledgerIntroducedByInput       `json:"introduced_by" description:"New introduced by, written as {items[], unknown}, replacing the current value; only units can write it, and it cannot be removed"`
 }
 
 type ledgerUpdateRemoveDependency struct {
@@ -323,7 +324,37 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 		}
 	}
 
-	fields := make([]string, 0, 5)
+	introducedByChanged := false
+	var newOrigin introducedByValue
+	var beforeIntroducedBy, afterIntroducedBy *DefectOriginSnapshot
+	if in.IntroducedBy != nil {
+		value, err := parseIntroducedBy(item, in.IntroducedBy, s.updateIntroducedByResolver(ctx, w.tx))
+		if err != nil {
+			return Item{}, err
+		}
+		origins, err := loadDefectOrigins(w.tx, []ItemID{item.ID})
+		if err != nil {
+			return Item{}, err
+		}
+		current, hasCurrent := origins[item.ID]
+		if hasCurrent {
+			beforeIntroducedBy = defectOriginSnapshot(current)
+		}
+		if !hasCurrent || !introducedByMatches(value, current) {
+			introducedByChanged = true
+			newOrigin = value
+			items := make([]ItemID, len(value.items))
+			copy(items, value.items)
+			afterIntroducedBy = &DefectOriginSnapshot{
+				Items:   items,
+				Unknown: value.unknown,
+				At:      w.at.UTC(),
+				By:      w.by,
+			}
+		}
+	}
+
+	fields := make([]string, 0, 6)
 	if titleChanged {
 		fields = append(fields, "title")
 	}
@@ -338,6 +369,9 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 	}
 	if dependenciesChanged {
 		fields = append(fields, "dependencies")
+	}
+	if introducedByChanged {
+		fields = append(fields, "introduced_by")
 	}
 	if len(fields) == 0 {
 		return item, nil
@@ -380,6 +414,12 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 
 	if parentChanged && item.Kind == KindWorkItem && newParentEnded {
 		if err := w.endServiceWaits([]ItemID{item.ID}, nil); err != nil {
+			return Item{}, err
+		}
+	}
+
+	if introducedByChanged {
+		if err := replaceIntroducedBy(w.tx, item.ID, newOrigin, w.at, w.by); err != nil {
 			return Item{}, err
 		}
 	}
@@ -434,8 +474,8 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 		}
 	}
 
-	before := collectItemUpdateBefore(item, originalDeps)
-	after := itemUpdateAfter(newTitle, newIssue, newParent, newOwner, finalDeps)
+	before := collectItemUpdateBefore(item, originalDeps, beforeIntroducedBy)
+	after := itemUpdateAfter(newTitle, newIssue, newParent, newOwner, finalDeps, afterIntroducedBy)
 	data, err := encodeItemUpdatedChange(before, after, fields)
 	if err != nil {
 		return Item{}, err
@@ -453,6 +493,18 @@ func (s *service) applyUpdate(ctx context.Context, w *writer, in ledgerUpdateInp
 
 func updateAddDependencyPrefix(index int) string {
 	return fmt.Sprintf("item %d (add_dependencies[%d])", index+1, index)
+}
+
+func introducedByMatches(value introducedByValue, origin DefectOrigin) bool {
+	if value.unknown != origin.Unknown || len(value.items) != len(origin.Items) {
+		return false
+	}
+	for i := range value.items {
+		if value.items[i] != origin.Items[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func updateRemoveDependencyPrefix(index int) string {
