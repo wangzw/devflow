@@ -39,6 +39,10 @@ func validToolArgs(tool string) map[string]any {
 		return map[string]any{"item": "1", "kind": "external", "reason": "header probe"}
 	case "ledger.end_wait":
 		return map[string]any{"wait": 1}
+	case "ledger.link_agent":
+		return map[string]any{"item": "1", "kind": "workflow", "ref": "wf_header"}
+	case "ledger.unlink_agent":
+		return map[string]any{"link": 1, "reason": "header probe"}
 	case "ledger.show", "notify.list", "reconcile.list":
 		return nil
 	case "reconcile.dismiss":
