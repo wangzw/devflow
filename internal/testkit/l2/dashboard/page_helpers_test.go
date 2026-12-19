@@ -334,6 +334,10 @@ func pageWaitAfterClick(t *testing.T, ctx context.Context, timeout time.Duration
 	expr := fmt.Sprintf(`(() => {
 		if (window.__pageClickToken !== undefined) return false;
 		if (document.readyState !== "complete") return false;
+		const path = window.location.pathname;
+		if (path === "/replay" || path === "/replay/") {
+			return Boolean(document.getElementById("replay-selection") && document.getElementById("back-link"));
+		}
 		const status = document.getElementById("status");
 		return Boolean(status && status.dataset.state === %s);
 	})()`, pageJS(state))
