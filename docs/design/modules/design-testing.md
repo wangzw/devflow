@@ -388,7 +388,7 @@ flowchart TB
 | 随机组合与故障注入 | 已实现 | `internal/ledger`、`internal/notify/recipients`、`internal/reconcile`、`internal/testkit/scenarios`、`internal/testkit/l2`、`internal/host/l3` |
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
-| 评测 | 部分实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
+| 评测 | 已实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
 | 验收 | 未实现 | — |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
 | 回放的测试 | 未实现 | — |
