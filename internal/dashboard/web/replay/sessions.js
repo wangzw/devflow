@@ -3,6 +3,7 @@
 
 import { fetchTelemetry } from "./state.js";
 
+const DAY_MS = 86400000;
 const LEVEL_EPSILON = 1e-9;
 const ITEM_KIND_NAMES = {
   task: "Task",
@@ -11,6 +12,7 @@ const ITEM_KIND_NAMES = {
 };
 
 let detailRequestSeq = 0;
+const renderSelections = new WeakMap();
 
 /**
  * renderSessions renders a row for each session in model into the replay
@@ -18,7 +20,8 @@ let detailRequestSeq = 0;
  * no-activity explanations, day summaries, raw-deleted spans and telemetry
  * drops. It restricts rows to sessionFilter when it is non-empty, ignores
  * timeMs, and loads telemetry details into the details element when a busy
- * segment is activated.
+ * segment is activated. Rendering a different model or sessionFilter clears
+ * the details element and discards responses of earlier detail requests.
  */
 export function renderSessions(root, model, timeMs, sessionFilter) {
   const doc = rootDocument(root);
@@ -27,8 +30,26 @@ export function renderSessions(root, model, timeMs, sessionFilter) {
     return;
   }
   const data = normalizeModel(model);
+  startRenderSelection(root, model, sessionFilter, doc);
   renderDrops(resolveElement(root, "#replay-drops", doc), data.drops, doc);
   renderRows(sessionsRoot, root, data, sessionFilter, doc);
+}
+
+function startRenderSelection(root, model, sessionFilter, doc) {
+  if (!root || typeof root !== "object") {
+    return;
+  }
+  const filter = textOf(sessionFilter);
+  const previous = renderSelections.get(root);
+  if (previous && previous.model === model && previous.filter === filter) {
+    return;
+  }
+  detailRequestSeq += 1;
+  renderSelections.set(root, { model, filter });
+  const detailsRoot = resolveElement(root, "#replay-details", doc);
+  if (detailsRoot) {
+    detailsRoot.replaceChildren();
+  }
 }
 
 function renderRows(sessionsRoot, root, model, sessionFilter, doc) {
@@ -39,6 +60,7 @@ function renderRows(sessionsRoot, root, model, sessionFilter, doc) {
   const toMs = timeValue(to);
   const nowMs = timeValue(now);
   const rawSinceMs = timeValue(model.rawSince);
+  const offsetMs = model.offsetMs;
   const filter = textOf(sessionFilter);
   const maxima = busyMaxima(model.sessions);
   const gapIntervals = model.gaps
@@ -95,9 +117,9 @@ function renderRows(sessionsRoot, root, model, sessionFilter, doc) {
 
     const segments = [];
     if (rawSince === null) {
-      segments.push(...zeroRawSinceSegments(days));
+      segments.push(...zeroRawSinceSegments(days, offsetMs));
     } else {
-      segments.push(...preRawSegments(dailyByDay, fromMs, toMs, rawSince));
+      segments.push(...preRawSegments(dailyByDay, fromMs, toMs, rawSince, offsetMs));
       segments.push(
         ...rawSegments(
           bucketByStart,
@@ -164,7 +186,7 @@ function renderDrops(root, drops, doc) {
   }
 }
 
-function zeroRawSinceSegments(days) {
+function zeroRawSinceSegments(days, offsetMs) {
   const segments = [];
   for (const entry of days) {
     if (!entry || typeof entry !== "object") {
@@ -174,36 +196,31 @@ function zeroRawSinceSegments(days) {
     if (key === "") {
       continue;
     }
-    const start = parseDayKey(key);
-    const startMs = start ? timeValue(start) : null;
-    const end = start ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1) : null;
-    const endMs = end ? timeValue(end) : null;
-    if (startMs === null || endMs === null) {
+    const startMs = serviceDayStartForDayKey(key, offsetMs);
+    if (startMs === null) {
       continue;
     }
-    segments.push(daySummarySegment(key, startMs, endMs, entry));
+    segments.push(daySummarySegment(key, startMs, startMs + DAY_MS, entry));
   }
   return segments;
 }
 
-function preRawSegments(dailyByDay, fromMs, toMs, rawSinceMs) {
+function preRawSegments(dailyByDay, fromMs, toMs, rawSinceMs, offsetMs) {
   const segments = [];
   const preEndMs = Math.min(toMs, Math.max(fromMs, rawSinceMs));
   if (preEndMs <= fromMs) {
     return segments;
   }
-  let cursor = startOfLocalDay(new Date(fromMs));
-  while (cursor.getTime() < preEndMs) {
-    const dayStartMs = cursor.getTime();
-    const next = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
-    const dayEndMs = next.getTime();
+  let dayStartMs = startOfServiceDay(fromMs, offsetMs);
+  while (dayStartMs < preEndMs) {
+    const dayEndMs = dayStartMs + DAY_MS;
     const overlapStart = Math.max(fromMs, dayStartMs);
     const overlapEnd = Math.min(toMs, dayEndMs, preEndMs);
     if (overlapEnd > overlapStart) {
       const wholeBeforeRaw =
         dayStartMs >= fromMs && dayEndMs <= toMs && dayEndMs <= rawSinceMs;
       if (wholeBeforeRaw) {
-        const key = localDayKey(cursor);
+        const key = serviceDayKey(dayStartMs, offsetMs);
         const daily = dailyByDay.get(key) || {};
         segments.push(daySummarySegment(key, dayStartMs, dayEndMs, daily));
       } else {
@@ -215,7 +232,7 @@ function preRawSegments(dailyByDay, fromMs, toMs, rawSinceMs) {
         }
       }
     }
-    cursor = next;
+    dayStartMs = dayEndMs;
   }
   return segments;
 }
@@ -280,6 +297,8 @@ function renderBaseSegment(doc, segment, sessionName, root) {
     const el = doc.createElement("span");
     el.dataset.kind = "day-summary";
     el.dataset.day = segment.day;
+    el.dataset.start = isoTime(segment.startMs);
+    el.dataset.end = isoTime(segment.endMs);
     el.dataset.requests = String(segment.requests);
     el.dataset.tokens = String(segment.tokens);
     el.dataset.toolCalls = String(segment.toolCalls);
@@ -732,6 +751,7 @@ function normalizeModel(model) {
     from: parseDate(source.from),
     to: parseDate(source.to),
     rawSince: parseDate(source.rawSince),
+    offsetMs: serviceOffsetMinutes(source) * 60000,
     bucketSeconds: positiveNumber(source.bucketSeconds, 60),
     sessions: arrayOf(source.sessions),
     waits: arrayOf(source.waits),
@@ -790,26 +810,77 @@ function isoTime(ms) {
 
 function isZeroTime(value) {
   const date = parseDate(value);
-  return !date || date.getFullYear() <= 1;
+  return !date || date.getUTCFullYear() <= 1;
 }
 
-function startOfLocalDay(date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+function serviceOffsetMinutes(model) {
+  const offset = findTimestampOffset(model, 0);
+  return offset === null ? 0 : offset;
 }
 
-function localDayKey(date) {
-  const year = String(date.getFullYear()).padStart(4, "0");
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
+function findTimestampOffset(value, depth) {
+  if (depth > 6 || value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "string") {
+    return offsetFromTimestamp(value);
+  }
+  if (typeof value !== "object" || value instanceof Date) {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findTimestampOffset(item, depth + 1);
+      if (found !== null) {
+        return found;
+      }
+    }
+    return null;
+  }
+  if (value instanceof Map || value instanceof Set) {
+    return null;
+  }
+  for (const key of Object.keys(value)) {
+    const found = findTimestampOffset(value[key], depth + 1);
+    if (found !== null) {
+      return found;
+    }
+  }
+  return null;
+}
+
+function offsetFromTimestamp(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})$/.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  const zone = match[8];
+  if (zone === "Z" || zone === "z") {
+    return 0;
+  }
+  const sign = zone[0] === "-" ? -1 : 1;
+  const digits = zone.slice(1).replace(":", "");
+  return sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4)));
+}
+
+function startOfServiceDay(ms, offsetMs) {
+  return Math.floor((ms + offsetMs) / DAY_MS) * DAY_MS - offsetMs;
+}
+
+function serviceDayKey(ms, offsetMs) {
+  const local = new Date(ms + offsetMs);
+  const year = String(local.getUTCFullYear()).padStart(4, "0");
+  const month = String(local.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(local.getUTCDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
 
-function parseDayKey(key) {
+function serviceDayStartForDayKey(key, offsetMs) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
   if (!match) {
     return null;
   }
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) - offsetMs;
 }
 
 function attrNumber(attrs, key) {

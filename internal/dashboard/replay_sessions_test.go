@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 
 	"github.com/wangzw/devflow/internal/testkit/browser"
@@ -76,7 +78,12 @@ type replaySessionsLoadResult struct {
 }
 
 const replaySessionsHarnessScript = `(() => {
-  const state = { steps: [], nextStep: 0, requests: [] };
+  const state = { steps: [], nextStep: 0, requests: [], gates: new Map() };
+  const waitGate = (name) => new Promise((resolve) => {
+    const list = state.gates.get(name) || [];
+    list.push(resolve);
+    state.gates.set(name, list);
+  });
   const fetchFn = async (url, init) => {
     const index = state.nextStep++;
     state.requests.push({
@@ -88,10 +95,22 @@ const replaySessionsHarnessScript = `(() => {
     if (!step) {
       throw new Error("unexpected request " + String(url));
     }
+    if (step.gate) {
+      await waitGate(step.gate);
+    }
     if (step.networkError) {
       throw new TypeError("Failed to fetch");
     }
-    const bodyText = step.rawBody !== undefined ? step.rawBody : JSON.stringify(step.body);
+    const body = step.body !== undefined
+      ? step.body
+      : step.detail !== undefined
+        ? { detail: step.detail }
+        : undefined;
+    const bodyText = step.rawBody !== undefined
+      ? step.rawBody
+      : body === undefined
+        ? ""
+        : JSON.stringify(body);
     return new Response(bodyText, {
       status: step.status === undefined ? 200 : step.status,
       headers: { "Content-Type": "application/json" },
@@ -103,6 +122,20 @@ const replaySessionsHarnessScript = `(() => {
       state.steps = steps || [];
       state.nextStep = 0;
       state.requests = [];
+    },
+    releaseGate(name) {
+      const list = state.gates.get(name);
+      if (!list || list.length === 0) {
+        return false;
+      }
+      state.gates.delete(name);
+      for (const resolve of list) {
+        resolve();
+      }
+      return true;
+    },
+    requestCount() {
+      return state.requests.length;
     },
     fetchFn: fetchFn,
   };
@@ -159,11 +192,16 @@ const replaySessionsHarnessScript = `(() => {
 })()`
 
 func openReplaySessionsPage(t *testing.T) context.Context {
+	return openReplaySessionsPageInTimezone(t, "UTC")
+}
+
+func openReplaySessionsPageInTimezone(t *testing.T, timezone string) context.Context {
 	t.Helper()
 	base := servePage(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusInternalServerError)
 	}))
 	ctx := browser.New(t)
+	setReplayBrowserTimezone(t, ctx, timezone)
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/replay/")); err != nil {
 		t.Fatalf("failed to open replay page: %v", err)
 	}
@@ -179,6 +217,22 @@ func openReplaySessionsPage(t *testing.T) context.Context {
 		t.Fatal("failed to install replay sessions test harness")
 	}
 	return ctx
+}
+
+func setReplayBrowserTimezone(t *testing.T, ctx context.Context, timezone string) {
+	t.Helper()
+	action := chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		_, err := cdp.Call(
+			ctx,
+			target,
+			emulation.SetTimezoneOverride,
+			emulation.SetTimezoneOverrideParams{TimezoneID: timezone},
+		)
+		return err
+	})
+	if _, err := chromedp.Run(ctx, action); err != nil {
+		t.Fatalf("set browser timezone %s: %v", timezone, err)
+	}
 }
 
 func replaySessionsSample(t *testing.T, name string) map[string]any {
@@ -333,6 +387,202 @@ func replaySessionsWaitDetails(t *testing.T, ctx context.Context, count int) {
 	}
 }
 
+func replaySessionsSetStepSpecs(t *testing.T, ctx context.Context, steps ...map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(steps)
+	if err != nil {
+		t.Fatalf("encode steps: %v", err)
+	}
+	expr := fmt.Sprintf(`(() => {
+    window.__replaySessionsHarness.setSteps(%s);
+    return true;
+  })()`, string(encoded))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatal("failed to set replay sessions step specs")
+	}
+}
+
+func replaySessionsWaitRequests(t *testing.T, ctx context.Context, count int) {
+	t.Helper()
+	expr := fmt.Sprintf(`(async () => {
+    for (let i = 0; i < 200; i++) {
+      if (window.__replaySessionsHarness.requestCount() >= %d) {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return false;
+  })()`, count)
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("requests did not reach %d", count)
+	}
+}
+
+func replaySessionsReleaseGate(t *testing.T, ctx context.Context, name string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => window.__replaySessionsHarness.releaseGate(%s))()`, jsLiteral(name))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("gate %s has no waiters", name)
+	}
+}
+
+func replaySessionsWaitDetailID(t *testing.T, ctx context.Context, id string) {
+	t.Helper()
+	expr := fmt.Sprintf(`(async () => {
+    for (let i = 0; i < 200; i++) {
+      const found = Array.from(
+        document.querySelectorAll("#replay-details [data-record-id]"),
+      ).some((el) => el.dataset.recordId === %s);
+      if (found) {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return false;
+  })()`, jsLiteral(id))
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("details did not show record %s", id)
+	}
+}
+
+func replaySessionsWaitDetailError(t *testing.T, ctx context.Context) {
+	t.Helper()
+	expr := `(async () => {
+    for (let i = 0; i < 200; i++) {
+      if (document.querySelector("#replay-details .replay-detail-error")) {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return false;
+  })()`
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatal("details did not show an error")
+	}
+}
+
+func replaySessionsClickBusy(t *testing.T, ctx context.Context, session string, index int) {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+    const rows = document.querySelectorAll("#replay-sessions article.replay-session");
+    for (const row of rows) {
+      if (row.dataset.session !== %s) {
+        continue;
+      }
+      const nodes = row.querySelectorAll('[data-kind="busy"]');
+      if (nodes.length <= %d) {
+        return false;
+      }
+      nodes[%d].click();
+      return true;
+    }
+    return false;
+  })()`, jsLiteral(session), index, index)
+	if !evalValue[bool](t, ctx, expr) {
+		t.Fatalf("busy segment %d of session %s not found", index, session)
+	}
+}
+
+func replaySessionsDetailRecord(id int, model, at string) map[string]any {
+	return map[string]any{
+		"id":   id,
+		"name": "api_request",
+		"at":   at,
+		"attrs": map[string]any{
+			"model":         model,
+			"input_tokens":  10,
+			"output_tokens": 5,
+			"duration_ms":   100,
+		},
+	}
+}
+
+func replaySessionsDetailPage(records ...map[string]any) map[string]any {
+	list := make([]any, 0, len(records))
+	for _, record := range records {
+		list = append(list, record)
+	}
+	return map[string]any{"records": list, "next": nil}
+}
+
+func replaySessionsGrid(t *testing.T, row replaySessionsRow, base time.Time) map[int]replaySessionsElement {
+	t.Helper()
+	got := map[int]replaySessionsElement{}
+	for _, element := range row.Elements {
+		if element.Kind == "wait" {
+			continue
+		}
+		start := replaySessionsParseTime(t, element.Start)
+		delta := start.Sub(base)
+		if delta%time.Minute != 0 {
+			t.Errorf("grid element start %v is not a whole minute from %v", start, base)
+			continue
+		}
+		index := int(delta / time.Minute)
+		if _, exists := got[index]; exists {
+			t.Errorf("duplicate grid cell at minute %d", index)
+		}
+		got[index] = element
+	}
+	return got
+}
+
+func replaySessionsAssertGridEnds(t *testing.T, row replaySessionsRow, to time.Time) {
+	t.Helper()
+	type cell struct {
+		start time.Time
+		end   time.Time
+	}
+	cells := make([]cell, 0)
+	for _, element := range row.Elements {
+		if element.Kind == "wait" {
+			continue
+		}
+		cells = append(cells, cell{
+			start: replaySessionsParseTime(t, element.Start),
+			end:   replaySessionsParseTime(t, element.End),
+		})
+	}
+	slices.SortFunc(cells, func(a, b cell) int { return a.start.Compare(b.start) })
+	for i := range cells {
+		if !cells[i].end.After(cells[i].start) {
+			t.Errorf("%s grid element %d end = %v, want after start %v", row.Session, i, cells[i].end, cells[i].start)
+		}
+		if i+1 < len(cells) && !cells[i].end.Equal(cells[i+1].start) {
+			t.Errorf("%s grid element %d end = %v, want next start %v", row.Session, i, cells[i].end, cells[i+1].start)
+		}
+	}
+	if len(cells) > 0 && !cells[len(cells)-1].end.Equal(to) {
+		t.Errorf("%s last grid element end = %v, want to %v", row.Session, cells[len(cells)-1].end, to)
+	}
+}
+
+func replaySessionsCheckTelemetryRequest(t *testing.T, call replaySessionsRequest, session string, from, to time.Time) {
+	t.Helper()
+	parsed, err := url.Parse(call.URL)
+	if err != nil {
+		t.Fatalf("parse telemetry request URL %q: %v", call.URL, err)
+	}
+	if parsed.Path != "/api/v1/replay/telemetry" {
+		t.Errorf("telemetry path = %q, want /api/v1/replay/telemetry", parsed.Path)
+	}
+	if call.Method != http.MethodGet || call.Cache != "no-store" {
+		t.Errorf("telemetry request = %+v, want GET no-store", call)
+	}
+	query := parsed.Query()
+	if query.Get("session") != session {
+		t.Errorf("telemetry session = %q, want %q", query.Get("session"), session)
+	}
+	gotFrom, err := time.Parse(time.RFC3339Nano, query.Get("from"))
+	if err != nil || !gotFrom.Equal(from) {
+		t.Errorf("telemetry from = %q (%v), want %v", query.Get("from"), err, from)
+	}
+	gotTo, err := time.Parse(time.RFC3339Nano, query.Get("to"))
+	if err != nil || !gotTo.Equal(to) {
+		t.Errorf("telemetry to = %q (%v), want %v", query.Get("to"), err, to)
+	}
+}
+
 // TestReplayBusyLevels checks the five busy levels, the fixed three-tier
 // sample and that zero buckets with a record are level one.
 func TestReplayBusyLevels(t *testing.T) {
@@ -453,12 +703,15 @@ func TestReplaySessionsWaitOverlay(t *testing.T) {
 	}
 }
 
-// TestReplaySessionsPriority checks the no-activity explanation order and
-// that open intervals end at now.
+// TestReplaySessionsPriority checks the no-activity explanation order, grid
+// cell ends, cross-session ownership and that open intervals end at now.
 func TestReplaySessionsPriority(t *testing.T) {
 	ctx := openReplaySessionsPage(t)
 	replaySessionsLoad(t, ctx, "sessions-priority")
 	snapshot := replaySessionsRender(t, ctx, "")
+	if len(snapshot.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(snapshot.Rows))
+	}
 	row := replaySessionsRowOf(t, snapshot, "alice")
 
 	expected := map[int]string{
@@ -468,18 +721,8 @@ func TestReplaySessionsPriority(t *testing.T) {
 		10: "no-telemetry", 11: "no-telemetry",
 	}
 	base := time.Date(2026, 12, 17, 10, 0, 0, 0, replayTestLoc)
-	got := map[int]replaySessionsElement{}
-	for _, element := range row.Elements {
-		if element.Kind == "wait" {
-			continue
-		}
-		start := replaySessionsParseTime(t, element.Start)
-		index := int(start.Sub(base) / time.Minute)
-		if _, exists := got[index]; exists {
-			t.Errorf("duplicate grid cell at minute %d", index)
-		}
-		got[index] = element
-	}
+	to := time.Date(2026, 12, 17, 10, 12, 0, 0, replayTestLoc)
+	got := replaySessionsGrid(t, row, base)
 	if len(got) != len(expected) {
 		t.Fatalf("grid cells = %d, want %d", len(got), len(expected))
 	}
@@ -517,6 +760,158 @@ func TestReplaySessionsPriority(t *testing.T) {
 	}
 	if got, want := replaySessionsParseTime(t, waits["22"].End), time.Date(2026, 12, 17, 10, 9, 30, 0, replayTestLoc); !got.Equal(want) {
 		t.Errorf("wait 22 end = %v, want %v", got, want)
+	}
+
+	bob := replaySessionsRowOf(t, snapshot, "bob")
+	bobExpected := map[int]string{
+		0: "no-telemetry", 1: "no-telemetry", 2: "unknown", 3: "no-telemetry",
+		4: "no-telemetry", 5: "unknown", 6: "no-telemetry", 7: "no-telemetry",
+		8: "no-telemetry", 9: "no-telemetry", 10: "no-telemetry", 11: "no-telemetry",
+	}
+	bobGot := replaySessionsGrid(t, bob, base)
+	if len(bobGot) != len(bobExpected) {
+		t.Fatalf("bob grid cells = %d, want %d", len(bobGot), len(bobExpected))
+	}
+	for index, want := range bobExpected {
+		element, ok := bobGot[index]
+		if !ok {
+			t.Errorf("bob minute %d missing", index)
+			continue
+		}
+		if element.Kind != want {
+			t.Errorf("bob minute %d kind = %q, want %q", index, element.Kind, want)
+		}
+	}
+	for _, index := range []int{1, 4, 7} {
+		if bobGot[index].Kind != "no-telemetry" {
+			t.Errorf("bob minute %d kind = %q, want no-telemetry", index, bobGot[index].Kind)
+		}
+	}
+	for _, r := range snapshot.Rows {
+		replaySessionsAssertGridEnds(t, r, to)
+		if r.Session != "alice" && len(replaySessionsKind(r, "wait")) != 0 {
+			t.Errorf("%s has wait elements: %+v", r.Session, replaySessionsKind(r, "wait"))
+		}
+	}
+}
+
+// TestReplaySessionsIntervals checks that wait segments use occurrence times
+// clipped to the window and that resolved pendings stop explaining cells.
+func TestReplaySessionsIntervals(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-intervals")
+	snapshot := replaySessionsRender(t, ctx, "")
+	base := time.Date(2026, 12, 17, 10, 0, 0, 0, replayTestLoc)
+	to := time.Date(2026, 12, 17, 10, 10, 0, 0, replayTestLoc)
+
+	alice := replaySessionsRowOf(t, snapshot, "alice")
+	aliceExpected := map[int]string{
+		0: "waiting", 1: "waiting", 2: "waiting", 3: "waiting", 4: "no-telemetry",
+		5: "waiting", 6: "waiting", 7: "waiting", 8: "waiting", 9: "waiting",
+	}
+	aliceGot := replaySessionsGrid(t, alice, base)
+	if len(aliceGot) != len(aliceExpected) {
+		t.Fatalf("alice grid cells = %d, want %d", len(aliceGot), len(aliceExpected))
+	}
+	for index, want := range aliceExpected {
+		if aliceGot[index].Kind != want {
+			t.Errorf("alice minute %d kind = %q, want %q", index, aliceGot[index].Kind, want)
+		}
+	}
+	waits := map[string]replaySessionsElement{}
+	for _, element := range replaySessionsKind(alice, "wait") {
+		waits[element.WaitID] = element
+	}
+	if len(waits) != 2 {
+		t.Fatalf("alice waits = %d, want 2", len(waits))
+	}
+	if got, want := replaySessionsParseTime(t, waits["41"].Start), time.Date(2026, 12, 17, 10, 0, 0, 0, replayTestLoc); !got.Equal(want) {
+		t.Errorf("wait 41 start = %v, want clipped occurrence start %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, waits["41"].End), time.Date(2026, 12, 17, 10, 4, 0, 0, replayTestLoc); !got.Equal(want) {
+		t.Errorf("wait 41 end = %v, want occurrence end %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, waits["42"].Start), time.Date(2026, 12, 17, 10, 5, 0, 0, replayTestLoc); !got.Equal(want) {
+		t.Errorf("wait 42 start = %v, want occurrence start %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, waits["42"].End), time.Date(2026, 12, 17, 10, 10, 0, 0, replayTestLoc); !got.Equal(want) {
+		t.Errorf("wait 42 end = %v, want clipped end at to %v", got, want)
+	}
+
+	bob := replaySessionsRowOf(t, snapshot, "bob")
+	if bobWaits := replaySessionsKind(bob, "wait"); len(bobWaits) != 0 {
+		t.Errorf("bob waits = %+v, want none", bobWaits)
+	}
+	bobExpected := map[int]string{
+		0: "no-telemetry", 1: "waiting-decision", 2: "waiting-decision",
+		3: "waiting-decision", 4: "no-telemetry", 5: "no-telemetry",
+		6: "no-telemetry", 7: "no-telemetry", 8: "no-telemetry", 9: "no-telemetry",
+	}
+	bobGot := replaySessionsGrid(t, bob, base)
+	if len(bobGot) != len(bobExpected) {
+		t.Fatalf("bob grid cells = %d, want %d", len(bobGot), len(bobExpected))
+	}
+	for index, want := range bobExpected {
+		if bobGot[index].Kind != want {
+			t.Errorf("bob minute %d kind = %q, want %q", index, bobGot[index].Kind, want)
+		}
+	}
+	replaySessionsAssertGridEnds(t, alice, to)
+	replaySessionsAssertGridEnds(t, bob, to)
+}
+
+func replaySessionsCheckRawDays(t *testing.T, snapshot replaySessionsSnapshot) {
+	t.Helper()
+	row := replaySessionsRowOf(t, snapshot, "engineer-1")
+	days := replaySessionsKind(row, "day-summary")
+	if len(days) != 1 || days[0].Day != "2026-09-18" {
+		t.Fatalf("day summaries = %+v, want only 2026-09-18", days)
+	}
+	if days[0].Requests != "6" || days[0].Tokens != "160" || days[0].ToolCalls != "4" {
+		t.Errorf("day summary values = %+v, want requests 6 tokens 160 tool calls 4", days[0])
+	}
+	wantDayText := "2026-09-18: requests 6, tokens 160, tool calls 4"
+	if days[0].Text != wantDayText {
+		t.Errorf("day summary text = %q, want %q", days[0].Text, wantDayText)
+	}
+	if days[0].Start == "" || days[0].End == "" {
+		t.Errorf("day summary missing start/end: %+v", days[0])
+	} else {
+		if got, want := replaySessionsParseTime(t, days[0].Start), time.Date(2026, 9, 17, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("day summary start = %v, want service day start %v", got, want)
+		}
+		if got, want := replaySessionsParseTime(t, days[0].End), time.Date(2026, 9, 18, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("day summary end = %v, want service day end %v", got, want)
+		}
+	}
+	deleted := replaySessionsKind(row, "raw-deleted")
+	if len(deleted) != 1 {
+		t.Fatalf("raw-deleted segments = %d, want 1", len(deleted))
+	}
+	if got, want := replaySessionsParseTime(t, deleted[0].Start), time.Date(2026, 9, 18, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("raw-deleted start = %v, want %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, deleted[0].End), time.Date(2026, 9, 19, 7, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("raw-deleted end = %v, want %v", got, want)
+	}
+	busy := replaySessionsKind(row, "busy")
+	if len(busy) != 1 {
+		t.Fatalf("busy segments = %d, want 1", len(busy))
+	}
+	if busy[0].Level != "5" {
+		t.Errorf("busy level = %q, want 5 from raw buckets only", busy[0].Level)
+	}
+	if got, want := replaySessionsParseTime(t, busy[0].Start), time.Date(2026, 9, 19, 8, 30, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("busy start = %v, want %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, busy[0].End), time.Date(2026, 9, 19, 8, 35, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("busy end = %v, want %v", got, want)
+	}
+	if noTelemetry := replaySessionsKind(row, "no-telemetry"); len(noTelemetry) != 35 {
+		t.Errorf("no-telemetry segments = %d, want 35", len(noTelemetry))
+	}
+	if len(row.Elements) != 38 {
+		t.Errorf("engineer-1 elements = %d, want 38", len(row.Elements))
 	}
 }
 
@@ -576,8 +971,22 @@ func TestReplayRawSincePeriods(t *testing.T) {
 		if busy := replaySessionsKind(row, "busy"); len(busy) != 1 {
 			t.Errorf("busy segments = %d, want 1", len(busy))
 		}
-		if noTelemetry := replaySessionsKind(row, "no-telemetry"); len(noTelemetry) != 179 {
-			t.Errorf("no-telemetry segments = %d, want 179", len(noTelemetry))
+		noTelemetry := replaySessionsKind(row, "no-telemetry")
+		if len(noTelemetry) != 179 {
+			t.Fatalf("no-telemetry segments = %d, want 179", len(noTelemetry))
+		}
+		if got, want := replaySessionsParseTime(t, noTelemetry[0].Start), time.Date(2026, 9, 19, 7, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("first no-telemetry start = %v, want %v", got, want)
+		}
+		if got, want := replaySessionsParseTime(t, noTelemetry[0].End), time.Date(2026, 9, 19, 7, 1, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("first no-telemetry end = %v, want %v", got, want)
+		}
+		last := noTelemetry[len(noTelemetry)-1]
+		if got, want := replaySessionsParseTime(t, last.Start), time.Date(2026, 9, 19, 9, 59, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("last no-telemetry start = %v, want %v", got, want)
+		}
+		if got, want := replaySessionsParseTime(t, last.End), time.Date(2026, 9, 19, 10, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("last no-telemetry end = %v, want to %v", got, want)
 		}
 		if len(row.Elements) != 181 {
 			t.Errorf("engineer-1 elements = %d, want 181", len(row.Elements))
@@ -586,46 +995,35 @@ func TestReplayRawSincePeriods(t *testing.T) {
 
 	t.Run("whole day before raw_since and raw_since day deleted", func(t *testing.T) {
 		replaySessionsLoad(t, ctx, "sessions-raw-days")
-		snapshot := replaySessionsRender(t, ctx, "")
-		row := replaySessionsRowOf(t, snapshot, "engineer-1")
-		days := replaySessionsKind(row, "day-summary")
-		if len(days) != 1 || days[0].Day != "2026-09-18" {
-			t.Fatalf("day summaries = %+v, want only 2026-09-18", days)
-		}
-		if days[0].Requests != "6" || days[0].Tokens != "160" || days[0].ToolCalls != "4" {
-			t.Errorf("day summary values = %+v, want requests 6 tokens 160 tool calls 4", days[0])
-		}
-		wantDayText := "2026-09-18: requests 6, tokens 160, tool calls 4"
-		if days[0].Text != wantDayText {
-			t.Errorf("day summary text = %q, want %q", days[0].Text, wantDayText)
-		}
-		deleted := replaySessionsKind(row, "raw-deleted")
-		if len(deleted) != 1 {
-			t.Fatalf("raw-deleted segments = %d, want 1", len(deleted))
-		}
-		if got, want := replaySessionsParseTime(t, deleted[0].Start), time.Date(2026, 9, 19, 0, 0, 0, 0, replayTestLoc); !got.Equal(want) {
-			t.Errorf("raw-deleted start = %v, want %v", got, want)
-		}
-		if got, want := replaySessionsParseTime(t, deleted[0].End), time.Date(2026, 9, 19, 15, 0, 0, 0, replayTestLoc); !got.Equal(want) {
-			t.Errorf("raw-deleted end = %v, want %v", got, want)
-		}
-		busy := replaySessionsKind(row, "busy")
-		if len(busy) != 1 {
-			t.Fatalf("busy segments = %d, want 1", len(busy))
-		}
-		if got, want := replaySessionsParseTime(t, busy[0].Start), time.Date(2026, 9, 19, 16, 30, 0, 0, replayTestLoc); !got.Equal(want) {
-			t.Errorf("busy start = %v, want %v", got, want)
-		}
-		if got, want := replaySessionsParseTime(t, busy[0].End), time.Date(2026, 9, 19, 16, 35, 0, 0, replayTestLoc); !got.Equal(want) {
-			t.Errorf("busy end = %v, want %v", got, want)
-		}
-		if noTelemetry := replaySessionsKind(row, "no-telemetry"); len(noTelemetry) != 35 {
-			t.Errorf("no-telemetry segments = %d, want 35", len(noTelemetry))
-		}
-		if len(row.Elements) != 38 {
-			t.Errorf("engineer-1 elements = %d, want 38", len(row.Elements))
-		}
+		replaySessionsCheckRawDays(t, replaySessionsRender(t, ctx, ""))
 	})
+}
+
+// TestReplayRawSinceForeignBrowserTimezones checks that day summaries and
+// raw-deleted spans follow the service day boundaries in other browser zones.
+func TestReplayRawSinceForeignBrowserTimezones(t *testing.T) {
+	cases := []struct {
+		name        string
+		timezone    string
+		eastMinutes int
+	}{
+		{name: "UTC+14", timezone: "Pacific/Kiritimati", eastMinutes: 840},
+		{name: "UTC-7", timezone: "America/Los_Angeles", eastMinutes: -420},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := openReplaySessionsPageInTimezone(t, tc.timezone)
+			gotEast := evalValue[int](t, ctx, `-new Date("2026-09-19T12:00:00Z").getTimezoneOffset()`)
+			if gotEast != tc.eastMinutes {
+				t.Fatalf("browser UTC offset = %d minutes, want %d for %s", gotEast, tc.eastMinutes, tc.timezone)
+			}
+			if gotEast == 480 {
+				t.Fatalf("browser timezone must differ from service UTC+8")
+			}
+			replaySessionsLoad(t, ctx, "sessions-raw-days")
+			replaySessionsCheckRawDays(t, replaySessionsRender(t, ctx, ""))
+		})
+	}
 }
 
 // TestReplayRawDrops checks that dropped telemetry is listed per day above the
@@ -807,5 +1205,332 @@ func TestReplayDetailsNonBusyClicks(t *testing.T) {
 		if len(snapshot.Details) != 0 {
 			t.Errorf("clicking %s rendered %d details", selector, len(snapshot.Details))
 		}
+	}
+}
+
+// TestReplayDetailsFailures checks that detail read failures show the service
+// detail or the network fallback and remove previously shown records.
+func TestReplayDetailsFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		step map[string]any
+		want string
+	}{
+		{
+			name: "server error with detail",
+			step: map[string]any{"status": http.StatusInternalServerError, "detail": "telemetry detail unavailable"},
+			want: "telemetry detail unavailable",
+		},
+		{
+			name: "unknown session",
+			step: map[string]any{"status": http.StatusNotFound, "detail": "unknown session engineer-1"},
+			want: "unknown session engineer-1",
+		},
+		{
+			name: "network error",
+			step: map[string]any{"networkError": true},
+			want: "Cannot reach the service",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := openReplaySessionsPage(t)
+			replaySessionsLoad(t, ctx, "sessions-details")
+			replaySessionsSetStepSpecs(t, ctx, map[string]any{
+				"status": http.StatusOK,
+				"body": replaySessionsDetailPage(
+					replaySessionsDetailRecord(701, "model-one", "2026-09-19T16:30:10+08:00"),
+				),
+			})
+			replaySessionsRender(t, ctx, "")
+			replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+			replaySessionsWaitDetailID(t, ctx, "701")
+			before := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+			if len(before.Details) != 1 {
+				t.Fatalf("details before failure = %d, want 1", len(before.Details))
+			}
+
+			replaySessionsSetStepSpecs(t, ctx, tc.step)
+			replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+			replaySessionsWaitDetailError(t, ctx)
+			after := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+			if after.DetailError != tc.want {
+				t.Errorf("detail error = %q, want %q", after.DetailError, tc.want)
+			}
+			if len(after.Details) != 0 {
+				t.Errorf("details after failure = %+v, want none", after.Details)
+			}
+			if strings.Contains(after.DetailText, "model-one") {
+				t.Errorf("details after failure kept old record: %q", after.DetailText)
+			}
+		})
+	}
+}
+
+// TestReplayDetailsModelChange checks that rendering a new model clears shown
+// details and ignores delayed responses started for the previous model.
+func TestReplayDetailsModelChange(t *testing.T) {
+	t.Run("shown details are cleared", func(t *testing.T) {
+		ctx := openReplaySessionsPage(t)
+		replaySessionsLoad(t, ctx, "sessions-details")
+		replaySessionsSetStepSpecs(t, ctx, map[string]any{
+			"status": http.StatusOK,
+			"body": replaySessionsDetailPage(
+				replaySessionsDetailRecord(701, "model-one", "2026-09-19T16:30:10+08:00"),
+			),
+		})
+		replaySessionsRender(t, ctx, "")
+		replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+		replaySessionsWaitDetailID(t, ctx, "701")
+
+		replaySessionsLoad(t, ctx, "sessions-waits")
+		after := replaySessionsRender(t, ctx, "")
+		if len(after.Details) != 0 || after.DetailText != "" || after.DetailError != "" {
+			t.Errorf(
+				"details after model change = %+v text %q error %q, want empty",
+				after.Details,
+				after.DetailText,
+				after.DetailError,
+			)
+		}
+	})
+
+	t.Run("filter selection clears shown details", func(t *testing.T) {
+		ctx := openReplaySessionsPage(t)
+		replaySessionsLoad(t, ctx, "sessions-details")
+		replaySessionsSetStepSpecs(t, ctx, map[string]any{
+			"status": http.StatusOK,
+			"body": replaySessionsDetailPage(
+				replaySessionsDetailRecord(701, "model-one", "2026-09-19T16:30:10+08:00"),
+			),
+		})
+		replaySessionsRender(t, ctx, "")
+		replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+		replaySessionsWaitDetailID(t, ctx, "701")
+
+		after := replaySessionsRender(t, ctx, "engineer-2")
+		if len(after.Details) != 0 || after.DetailText != "" || after.DetailError != "" {
+			t.Errorf(
+				"details after filter change = %+v text %q error %q, want empty",
+				after.Details,
+				after.DetailText,
+				after.DetailError,
+			)
+		}
+	})
+
+	t.Run("delayed success from previous model is ignored", func(t *testing.T) {
+		ctx := openReplaySessionsPage(t)
+		replaySessionsLoad(t, ctx, "sessions-details")
+		replaySessionsSetStepSpecs(t, ctx, map[string]any{
+			"gate":   "stale-success",
+			"status": http.StatusOK,
+			"body": replaySessionsDetailPage(
+				replaySessionsDetailRecord(701, "model-one", "2026-09-19T16:30:10+08:00"),
+			),
+		})
+		replaySessionsRender(t, ctx, "")
+		replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+		replaySessionsWaitRequests(t, ctx, 1)
+
+		replaySessionsLoad(t, ctx, "sessions-waits")
+		before := replaySessionsRender(t, ctx, "")
+		if len(before.Details) != 0 || before.DetailText != "" || before.DetailError != "" {
+			t.Fatalf(
+				"details before stale response = %+v text %q error %q, want empty",
+				before.Details,
+				before.DetailText,
+				before.DetailError,
+			)
+		}
+		replaySessionsReleaseGate(t, ctx, "stale-success")
+		replaySessionsWait(t, ctx, 100)
+		after := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+		if len(after.Details) != 0 || after.DetailText != "" || after.DetailError != "" {
+			t.Errorf(
+				"details after stale response = %+v text %q error %q, want empty",
+				after.Details,
+				after.DetailText,
+				after.DetailError,
+			)
+		}
+	})
+
+	t.Run("delayed error from previous model is ignored", func(t *testing.T) {
+		ctx := openReplaySessionsPage(t)
+		replaySessionsLoad(t, ctx, "sessions-details")
+		replaySessionsSetStepSpecs(t, ctx, map[string]any{
+			"gate":   "stale-error",
+			"status": http.StatusInternalServerError,
+			"detail": "stale failure",
+		})
+		replaySessionsRender(t, ctx, "")
+		replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+		replaySessionsWaitRequests(t, ctx, 1)
+
+		replaySessionsLoad(t, ctx, "sessions-waits")
+		replaySessionsRender(t, ctx, "")
+		replaySessionsReleaseGate(t, ctx, "stale-error")
+		replaySessionsWait(t, ctx, 100)
+		after := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+		if len(after.Details) != 0 || after.DetailText != "" || after.DetailError != "" {
+			t.Errorf(
+				"details after stale error = %+v text %q error %q, want empty",
+				after.Details,
+				after.DetailText,
+				after.DetailError,
+			)
+		}
+	})
+}
+
+// TestReplayDetailsRepeatClick checks that clicking another busy segment
+// clears the first list before fetching and keeps only the second list.
+func TestReplayDetailsRepeatClick(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-waits")
+	replaySessionsSetStepSpecs(t, ctx,
+		map[string]any{
+			"status": http.StatusOK,
+			"body": replaySessionsDetailPage(
+				replaySessionsDetailRecord(701, "model-one", "2026-12-17T11:00:10+08:00"),
+			),
+		},
+		map[string]any{
+			"gate":   "second",
+			"status": http.StatusOK,
+			"body": replaySessionsDetailPage(
+				replaySessionsDetailRecord(702, "model-two", "2026-12-17T11:10:10+08:00"),
+			),
+		},
+	)
+	replaySessionsRender(t, ctx, "")
+
+	replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+	replaySessionsWaitDetailID(t, ctx, "701")
+	first := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if len(first.Details) != 1 || first.Details[0].ID != "701" {
+		t.Fatalf("first details = %+v, want only record 701", first.Details)
+	}
+	if first.RequestCount != 1 {
+		t.Fatalf("first request count = %d, want 1", first.RequestCount)
+	}
+	replaySessionsCheckTelemetryRequest(
+		t,
+		first.Requests[0],
+		"engineer-1",
+		time.Date(2026, 12, 17, 11, 0, 0, 0, replayTestLoc),
+		time.Date(2026, 12, 17, 11, 1, 0, 0, replayTestLoc),
+	)
+
+	replaySessionsClickBusy(t, ctx, "engineer-1", 1)
+	replaySessionsWaitRequests(t, ctx, 2)
+	during := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if len(during.Details) != 0 || during.DetailText != "" || during.DetailError != "" {
+		t.Errorf(
+			"details while second read is pending = %+v text %q error %q, want empty",
+			during.Details,
+			during.DetailText,
+			during.DetailError,
+		)
+	}
+
+	replaySessionsReleaseGate(t, ctx, "second")
+	replaySessionsWaitDetailID(t, ctx, "702")
+	after := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if len(after.Details) != 1 || after.Details[0].ID != "702" {
+		t.Fatalf("second details = %+v, want only record 702", after.Details)
+	}
+	if after.Details[0].Fields["model"] != "model-two" {
+		t.Errorf("second detail model = %q, want model-two", after.Details[0].Fields["model"])
+	}
+	if strings.Contains(after.DetailText, "model-one") {
+		t.Errorf("second details kept the first record: %q", after.DetailText)
+	}
+	if after.RequestCount != 2 {
+		t.Fatalf("request count = %d, want 2", after.RequestCount)
+	}
+	replaySessionsCheckTelemetryRequest(
+		t,
+		after.Requests[1],
+		"engineer-1",
+		time.Date(2026, 12, 17, 11, 10, 0, 0, replayTestLoc),
+		time.Date(2026, 12, 17, 11, 11, 0, 0, replayTestLoc),
+	)
+}
+
+// TestReplayDetailsResponseClear checks that a detail response replaces
+// anything present in the details element when it arrives.
+func TestReplayDetailsResponseClear(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-waits")
+	replaySessionsSetStepSpecs(t, ctx, map[string]any{
+		"gate":   "replace",
+		"status": http.StatusOK,
+		"body": replaySessionsDetailPage(
+			replaySessionsDetailRecord(702, "model-two", "2026-12-17T11:00:10+08:00"),
+		),
+	})
+	replaySessionsRender(t, ctx, "")
+	replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+	replaySessionsWaitRequests(t, ctx, 1)
+	if !evalValue[bool](t, ctx, `(() => {
+    const root = document.getElementById("replay-details");
+    const node = document.createElement("p");
+    node.dataset.recordName = "stale";
+    node.dataset.recordId = "999";
+    node.textContent = "stale";
+    root.append(node);
+    return true;
+  })()`) {
+		t.Fatal("failed to inject a stale detail node")
+	}
+	replaySessionsReleaseGate(t, ctx, "replace")
+	replaySessionsWaitDetailID(t, ctx, "702")
+	after := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if len(after.Details) != 1 || after.Details[0].ID != "702" {
+		t.Fatalf("details after response = %+v, want only record 702", after.Details)
+	}
+}
+
+// TestReplayDetailsOutOfOrder checks that a later click keeps its details when
+// an earlier click's response arrives afterwards.
+func TestReplayDetailsOutOfOrder(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-waits")
+	replaySessionsSetStepSpecs(t, ctx,
+		map[string]any{
+			"gate":   "first",
+			"status": http.StatusOK,
+			"body": replaySessionsDetailPage(
+				replaySessionsDetailRecord(701, "model-one", "2026-12-17T11:00:10+08:00"),
+			),
+		},
+		map[string]any{
+			"status": http.StatusOK,
+			"body": replaySessionsDetailPage(
+				replaySessionsDetailRecord(702, "model-two", "2026-12-17T11:10:10+08:00"),
+			),
+		},
+	)
+	replaySessionsRender(t, ctx, "")
+
+	replaySessionsClickBusy(t, ctx, "engineer-1", 0)
+	replaySessionsWaitRequests(t, ctx, 1)
+	replaySessionsClickBusy(t, ctx, "engineer-1", 1)
+	replaySessionsWaitDetailID(t, ctx, "702")
+	before := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if len(before.Details) != 1 || before.Details[0].ID != "702" {
+		t.Fatalf("details before late response = %+v, want only record 702", before.Details)
+	}
+
+	replaySessionsReleaseGate(t, ctx, "first")
+	replaySessionsWait(t, ctx, 100)
+	after := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if len(after.Details) != 1 || after.Details[0].ID != "702" {
+		t.Fatalf("details after late response = %+v, want only record 702", after.Details)
+	}
+	if after.DetailError != "" || strings.Contains(after.DetailText, "model-one") {
+		t.Errorf("late first response changed details: text %q error %q", after.DetailText, after.DetailError)
 	}
 }
