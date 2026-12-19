@@ -255,7 +255,10 @@ func cliCommandWords(args []string) []string {
 		arg := args[i]
 		switch {
 		case arg == "--":
-			words = append(words, args[i+1:]...)
+			// Cobra stops subcommand lookup at --, but help takes its target arguments after it.
+			if len(words) > 0 && words[0] == "help" {
+				words = append(words, args[i+1:]...)
+			}
 			return words
 		case cliFlagTakesValue(arg):
 			i++

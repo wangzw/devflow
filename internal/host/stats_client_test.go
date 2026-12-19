@@ -18,7 +18,7 @@ import (
 	"github.com/wangzw/devflow/internal/apperr"
 )
 
-const statsClientSuccessBody = "{\n  \"z\": 1,\n  \"project\": \"acme/repo\",\n  \"note\": \"<raw>&\",\n  \"a\": [3, 2, 1]\n}\n"
+const statsClientSuccessBody = "{\n  \"z\": 1,\n  \"project\": \"acme/repo\",\n  \"from\": \"2026-12-01\",\n  \"to\": \"2026-12-07\",\n  \"note\": \"<raw>&\",\n  \"a\": [3, 2, 1]\n}\n"
 
 type statsClientCapturedRequest struct {
 	Method        string
@@ -393,6 +393,34 @@ func TestStatsClientFailureReplies(t *testing.T) {
 			status:      http.StatusOK,
 			contentType: "application/json",
 			body:        `[1,2,3]`,
+			wants:       []string{"is not the devflow service"},
+		},
+		{
+			name:        "empty json object success response",
+			status:      http.StatusOK,
+			contentType: "application/json",
+			body:        `{}`,
+			wants:       []string{"is not the devflow service"},
+		},
+		{
+			name:        "success response missing project",
+			status:      http.StatusOK,
+			contentType: "application/json",
+			body:        `{"from":"2026-12-01","to":"2026-12-07"}`,
+			wants:       []string{"is not the devflow service"},
+		},
+		{
+			name:        "success response missing from date",
+			status:      http.StatusOK,
+			contentType: "application/json",
+			body:        `{"project":"acme/repo","to":"2026-12-07"}`,
+			wants:       []string{"is not the devflow service"},
+		},
+		{
+			name:        "success response missing to date",
+			status:      http.StatusOK,
+			contentType: "application/json",
+			body:        `{"project":"acme/repo","from":"2026-12-01"}`,
 			wants:       []string{"is not the devflow service"},
 		},
 		{

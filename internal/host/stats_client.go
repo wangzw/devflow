@@ -90,9 +90,24 @@ func statsAddressLabel(address, dialAddr string) string {
 	return fmt.Sprintf("%s (dialing %s)", address, dialAddr)
 }
 
+type statsResponseHeader struct {
+	Project *string `json:"project"`
+	From    *string `json:"from"`
+	To      *string `json:"to"`
+}
+
 func statsResponseBody(body []byte) bool {
 	trimmed := bytes.TrimSpace(body)
-	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return false
+	}
+	var header statsResponseHeader
+	if err := json.Unmarshal(trimmed, &header); err != nil {
+		return false
+	}
+	return header.Project != nil && *header.Project != "" &&
+		header.From != nil && *header.From != "" &&
+		header.To != nil && *header.To != ""
 }
 
 func statsTransportError(ctx context.Context, label string, requestTimeout time.Duration, err error) error {
