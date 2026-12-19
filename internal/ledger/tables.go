@@ -36,6 +36,22 @@ type dependencyRow struct {
 
 func (dependencyRow) TableName() string { return "dependencies" }
 
+type defectOriginRow struct {
+	ItemID  ItemID             `gorm:"column:item_id;primaryKey"`
+	Unknown string             `gorm:"column:unknown"`
+	At      time.Time          `gorm:"column:at"`
+	By      *session.SessionID `gorm:"column:by"`
+}
+
+func (defectOriginRow) TableName() string { return "defect_origins" }
+
+type defectOriginUnitRow struct {
+	ItemID       ItemID `gorm:"column:item_id"`
+	OriginItemID ItemID `gorm:"column:origin_item_id"`
+}
+
+func (defectOriginUnitRow) TableName() string { return "defect_origin_units" }
+
 type eventRow struct {
 	ID            EventID            `gorm:"column:id;primaryKey;autoIncrement"`
 	ItemID        ItemID             `gorm:"column:item_id"`

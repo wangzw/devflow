@@ -214,6 +214,16 @@ type Wait struct {
 	EndOccurredAt   time.Time          // when the wait ended; zero when not recorded.
 }
 
+// DefectOrigin is the recorded origin of a defect: the units that introduced
+// it, or the reason the origin is unknown.
+type DefectOrigin struct {
+	Item    ItemID            // unit whose defect origin is recorded.
+	Items   []ItemID          // units that introduced the defect, sorted by ID; empty when Unknown is set.
+	Unknown string            // reason the origin is unknown; empty when Items is set.
+	At      time.Time         // when the origin was recorded; UTC.
+	By      session.SessionID // session that recorded it; zero means the service.
+}
+
 // WaitFilter selects waits. Zero-value fields do not filter; a zero Project
 // selects all projects.
 type WaitFilter struct {
@@ -485,6 +495,11 @@ type Service interface {
 	// UnitOf returns the unit that a target branch commit belongs to, and false
 	// when none does.
 	UnitOf(tx *gorm.DB, project external.ProjectID, commit string) (ItemID, bool, error)
+	// Origins returns the recorded defect origins of the given units keyed by
+	// item ID. Units without a recorded origin and IDs that do not exist have no
+	// entry, duplicate IDs are merged, and an empty IDs slice returns an empty
+	// map. It joins the caller's transaction and never commits.
+	Origins(tx *gorm.DB, ids []ItemID) (map[ItemID]DefectOrigin, error)
 	// SizeOf returns the recorded change size of a submitted or landed event. A
 	// missing row, another event kind or a query failure gives the zero Size; a
 	// query failure is logged.

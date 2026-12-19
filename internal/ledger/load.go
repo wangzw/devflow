@@ -43,6 +43,12 @@ func (s *service) GetMany(tx *gorm.DB, ids []ItemID) (map[ItemID]Item, error) {
 	return out, nil
 }
 
+// Origins returns the recorded defect origins of the given units keyed by item
+// ID. It joins the caller's transaction and never commits.
+func (s *service) Origins(tx *gorm.DB, ids []ItemID) (map[ItemID]DefectOrigin, error) {
+	return loadDefectOrigins(tx, loadUniqueIDs(ids))
+}
+
 // ByIssue returns the item recorded for the issue number in the project. It
 // returns not-recorded when no item has that issue.
 func (s *service) ByIssue(tx *gorm.DB, project external.ProjectID, number int) (Item, error) {
