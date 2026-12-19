@@ -346,6 +346,13 @@ func (s *service) pendingAlreadyResolvedError(tx *gorm.DB, row pendingRow) error
 }
 
 func (s *service) Pendings(tx *gorm.DB, f Filter) ([]Pending, error) {
+	empty, err := validateTimeRange(f.From, f.To)
+	if err != nil {
+		return nil, err
+	}
+	if empty {
+		return []Pending{}, nil
+	}
 	query := tx.Model(&pendingRow{})
 	if f.Pending != 0 {
 		query = query.Where("id = ?", f.Pending)
@@ -358,6 +365,10 @@ func (s *service) Pendings(tx *gorm.DB, f Filter) ([]Pending, error) {
 	}
 	if f.Unresolved {
 		query = query.Where("resolved_at IS NULL")
+	}
+	if !f.From.IsZero() {
+		const endExpr = "CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_at END"
+		query = query.Where("raised_at < ? AND "+endExpr+" >= ?", f.To.UTC(), s.clock.Now().UTC(), f.From.UTC())
 	}
 	var rows []pendingRow
 	if err := query.Order("id ASC").Find(&rows).Error; err != nil {

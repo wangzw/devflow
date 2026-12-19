@@ -81,6 +81,12 @@ func listQuery(tx *gorm.DB, f Filter) *gorm.DB {
 			[]string{string(EventLanded), string(EventCompleted), string(EventWithdrawn)}, f.EndedSince.UTC(),
 		)
 	}
+	if !f.EndedUntil.IsZero() {
+		query = query.Where(
+			"EXISTS (SELECT 1 FROM events e WHERE e.item_id = items.id AND e.deleted_at IS NULL AND e.event IN ? AND e.at < ?)",
+			[]string{string(EventLanded), string(EventCompleted), string(EventWithdrawn)}, f.EndedUntil.UTC(),
+		)
+	}
 	if f.Ended != nil {
 		if !*f.Ended {
 			condition, args := listOpenPrefilter()
@@ -175,8 +181,16 @@ func listMatches(item Item, f Filter) bool {
 	if f.Ended != nil && item.Ended != *f.Ended {
 		return false
 	}
-	if !f.EndedSince.IsZero() && (!item.Ended || item.EndedAt.Before(f.EndedSince)) {
-		return false
+	if !f.EndedSince.IsZero() || !f.EndedUntil.IsZero() {
+		if !item.Ended {
+			return false
+		}
+		if !f.EndedSince.IsZero() && item.EndedAt.Before(f.EndedSince) {
+			return false
+		}
+		if !f.EndedUntil.IsZero() && !item.EndedAt.Before(f.EndedUntil) {
+			return false
+		}
 	}
 	if f.Owner != 0 && item.Owner != f.Owner {
 		return false

@@ -8,7 +8,14 @@ import (
 
 // Waits returns the waits matching f ordered by ID.
 func (s *service) Waits(tx *gorm.DB, f WaitFilter) ([]Wait, error) {
-	rows, err := loadWaitRows(tx, f)
+	empty, err := validateTimeRange(f.From, f.To)
+	if err != nil {
+		return nil, err
+	}
+	if empty {
+		return []Wait{}, nil
+	}
+	rows, err := loadWaitRows(tx, f, s.clock.Now().UTC())
 	if err != nil {
 		return nil, err
 	}

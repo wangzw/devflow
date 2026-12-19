@@ -156,9 +156,12 @@ type Filter struct {
 	Parent     ItemID             // parent item to match.
 	Item       ItemID             // used by metrics, pendings, and decisions.
 	Ended      *bool              // whether the item has ended.
-	EndedSince time.Time          // inclusive; when non-zero, only ended items match.
+	EndedSince time.Time          // inclusive lower bound on the latest end time; when non-zero, only ended items match.
+	EndedUntil time.Time          // exclusive upper bound on the latest end time; when non-zero, only ended items match.
 	Pending    PendingID          // selects one pending item; used by Pendings.
 	Since      time.Time          // inclusive lower bound on decision and metric write times and pending raise times.
+	From       time.Time          // start of [From, To); must be set together with To.
+	To         time.Time          // end of [From, To); must be set together with From.
 	Owner      session.SessionID  // owner to match.
 	Assignee   session.SessionID  // assignee to match.
 	Unresolved bool               // only pendings without a resolution.
@@ -283,6 +286,8 @@ type WaitFilter struct {
 	Kind      string             // wait kind; empty does not filter.
 	StartedBy session.SessionID  // session that recorded the wait; zero does not filter.
 	Open      *bool              // nil selects all, true only open, false only ended.
+	From      time.Time          // start of [From, To); must be set together with To.
+	To        time.Time          // end of [From, To); must be set together with From.
 }
 
 // Agent link kinds.

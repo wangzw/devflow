@@ -207,6 +207,13 @@ func sameDecisionContent(a, b Decision) bool {
 }
 
 func (s *service) Decisions(tx *gorm.DB, f Filter) ([]Decision, error) {
+	empty, rangeErr := validateTimeRange(f.From, f.To)
+	if rangeErr != nil {
+		return nil, rangeErr
+	}
+	if empty {
+		return []Decision{}, nil
+	}
 	query := tx.Model(&decisionRow{})
 	if f.Project != 0 {
 		query = query.Where("project_id = ?", f.Project)
@@ -216,6 +223,9 @@ func (s *service) Decisions(tx *gorm.DB, f Filter) ([]Decision, error) {
 	}
 	if !f.Since.IsZero() {
 		query = query.Where("at >= ?", f.Since.UTC())
+	}
+	if !f.From.IsZero() {
+		query = query.Where("at >= ? AND at < ?", f.From.UTC(), f.To.UTC())
 	}
 	var rows []decisionRow
 	if err := query.Order("id ASC").Find(&rows).Error; err != nil {

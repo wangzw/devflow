@@ -16,6 +16,13 @@ import (
 // Metrics returns the metrics matching f ordered by At and then insertion
 // order.
 func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
+	empty, err := validateTimeRange(f.From, f.To)
+	if err != nil {
+		return nil, err
+	}
+	if empty {
+		return []Metric{}, nil
+	}
 	query := tx.Table("metrics").
 		Select("metrics.item_id, metrics.event_id, metrics.name, metrics.value, metrics.at, COALESCE(items.kind, '') AS kind").
 		Joins("LEFT JOIN items ON items.id = metrics.item_id")
@@ -34,6 +41,9 @@ func (s *service) Metrics(tx *gorm.DB, f Filter) ([]Metric, error) {
 	}
 	if !f.Since.IsZero() {
 		query = query.Where("metrics.at >= ?", f.Since.UTC())
+	}
+	if !f.From.IsZero() {
+		query = query.Where("metrics.at >= ? AND metrics.at < ?", f.From.UTC(), f.To.UTC())
 	}
 	if f.MetricName != "" {
 		if strings.HasSuffix(f.MetricName, "..") {
