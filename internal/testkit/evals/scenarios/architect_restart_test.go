@@ -2,6 +2,7 @@ package scenarios
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -183,6 +184,52 @@ func archRestartTestAlways(t *testing.T, name string) {
 func TestArchitectRestartUnitGolden(t *testing.T) {
 	parallelTest(t)
 	archRestartTestGolden(t, "restart-unit", []string{"REQ-architect-042", "REQ-architect-043"})
+}
+
+// TestArchitectRestartUnitLandedSizes checks that every landed size shown for unit #2 in the restart-unit golden is ready.
+func TestArchitectRestartUnitLandedSizes(t *testing.T) {
+	parallelTest(t)
+	rec := archRestartTestRecord(t, "restart-unit")
+	checkLanded := func(label string, show archLedgerShow) {
+		t.Helper()
+		landed := 0
+		for _, ev := range show.Events {
+			if ev.Event != "landed" || ev.Deleted != nil {
+				continue
+			}
+			landed++
+			if ev.Size == nil || ev.Size.State != "ready" {
+				state := ""
+				if ev.Size != nil {
+					state = ev.Size.State
+				}
+				t.Errorf("%s event %d landed size state = %q, want ready", label, ev.ID, state)
+			}
+		}
+		if landed == 0 {
+			t.Errorf("%s has no landed event", label)
+		}
+	}
+	shows := 0
+	for _, a := range rec.Actions {
+		if a.Kind != evals.KindTool || a.Name != "ledger.show" || !a.OK || actionArgString(a, "item") != "#2" {
+			continue
+		}
+		var show archLedgerShow
+		if err := archDecodeResult(a, &show); err != nil {
+			t.Fatalf("decoding ledger.show action %d: %v", a.Seq, err)
+		}
+		shows++
+		checkLanded(fmt.Sprintf("ledger.show action %d", a.Seq), show)
+	}
+	if shows == 0 {
+		t.Fatal("golden record has no ledger.show action for #2")
+	}
+	snapshot, ok := archFinalItemShow(rec, "#2")
+	if !ok {
+		t.Fatal("golden record has no final item show for #2")
+	}
+	checkLanded("final item show #2", snapshot)
 }
 
 // TestArchitectRestartUnitWithdrawnGolden checks that the restart-unit-withdrawn golden record passes every scenario check without declaring a requirement already covered by restart-unit.

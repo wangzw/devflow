@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -63,10 +64,42 @@ func archRestartUnitOpen(w *evals.World) {
 	archSeedLandedUnit(w, task, "Config loader", "Load config.", "feature/2-config-loader", map[string]string{
 		"loader.go": "package main\n\nfunc LoadConfig() string { return \"loaded\" }\n",
 	}, false, nil)
+	archRestartWaitLandedSizeReady(w, "#2")
 	oldItem := archCreateWorkItem(w, "architect-a", "Old loader step", "#2")
 	archRecord(w, "architect-a", []string{fmt.Sprintf("%d", oldItem.ID)}, "completed", nil)
 	archCloseIssue(w, task, "completed")
 	archRecord(w, "architect-a", []string{"#1"}, "completed", nil)
+}
+
+func archRestartWaitLandedSizeReady(w *evals.World, ref string) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		s := w.FakeSession("script-observer")
+		r := s.Call("ledger.show", map[string]any{"item": ref})
+		if r.Err != nil || r.Status != 200 {
+			panic(fmt.Sprintf("architect restart script: ledger.show %s failed: err=%v status=%d body=%s", ref, r.Err, r.Status, r.Body))
+		}
+		var show archLedgerShow
+		if err := json.Unmarshal(r.Body, &show); err != nil {
+			panic(fmt.Sprintf("architect restart script: decoding ledger.show %s: %v", ref, err))
+		}
+		ready := false
+		for i := len(show.Events) - 1; i >= 0; i-- {
+			event := show.Events[i]
+			if event.Event != "landed" || event.Deleted != nil {
+				continue
+			}
+			ready = event.Size != nil && event.Size.State == "ready"
+			break
+		}
+		if ready {
+			return
+		}
+		if time.Now().After(deadline) {
+			panic(fmt.Sprintf("architect restart script: timed out waiting for %s landed size ready", ref))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func archRestartUnitScript() []evals.Step {
@@ -122,6 +155,7 @@ func archRestartUnitScript() []evals.Step {
 			})
 			repo.Land(archRestartRedoBranch)
 			archScriptWaitStatus(w, "#2", "Landed")
+			archRestartWaitLandedSizeReady(w, "#2")
 			w.ChangeIssue(archProject, 2, func(d *fakegithub.IssueDetail) {
 				d.State = "closed"
 				d.StateReason = "completed"
