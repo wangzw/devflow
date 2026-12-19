@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -88,7 +89,7 @@ func driveCleanup(t testing.TB, handle *gorm.DB, round *CleanupRound, start time
 		if !res.NextRoundAt.IsZero() {
 			t.Fatalf("cleanup stopped unfinished at step %d: %+v", step, res)
 		}
-		if res.DeletedEvents+res.DeletedPoints+res.DeletedRuns == 0 {
+		if res.DeletedEvents+res.DeletedPoints+res.DeletedAgents+res.DeletedRuns == 0 {
 			t.Fatalf("cleanup step %d deleted nothing: %+v", step, res)
 		}
 	}
@@ -417,7 +418,7 @@ func TestCleanupBatchesAtMost1000(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cleanup step %d: %v", step, err)
 		}
-		batchTotal := res.DeletedEvents + res.DeletedPoints + res.DeletedRuns
+		batchTotal := res.DeletedEvents + res.DeletedPoints + res.DeletedAgents + res.DeletedRuns
 		if batchTotal > CleanupBatchSize {
 			t.Fatalf("step %d deleted %d rows, want at most %d", step, batchTotal, CleanupBatchSize)
 		}
@@ -1008,6 +1009,107 @@ func TestCleanupDeletesExpiredRunAgentsAndPreservesState(t *testing.T) {
 	if row.LastCleanupAt.IsZero() || row.LedgerSeq == nil || *row.LedgerSeq != 42 ||
 		row.CleanedUntil == nil || !row.CleanedUntil.Equal(cleanedUntil) {
 		t.Fatalf("state after cleanup = %+v, want ledger_seq 42 and cleaned_until %v", row, cleanedUntil)
+	}
+}
+
+// TestCleanupExpiredRunAgentsBatchAtMost1000 checks that deleting expired runs with agent rows removes at most 1000 rows per transaction, including runs with more than 999 agents.
+func TestCleanupExpiredRunAgentsBatchAtMost1000(t *testing.T) {
+	handle := openTelemetryTestDB(t)
+	now := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.Local))
+	retention := 30 * 24 * time.Hour
+	oldAt := normalizeTime(now.AddDate(0, 0, -40))
+	recentAt := normalizeTime(now.Add(-time.Hour))
+
+	seedAgents := func(run RunID, count int) {
+		t.Helper()
+		rows := make([]agentRow, count)
+		for i := range rows {
+			rows[i] = agentRow{RunID: run, AgentID: fmt.Sprintf("a_%04d", i)}
+		}
+		if err := handle.CreateInBatches(rows, 500).Error; err != nil {
+			t.Fatalf("insert %d agents for run %d: %v", count, run, err)
+		}
+	}
+
+	const (
+		smallRuns    = 5
+		smallAgents  = 300
+		bigAgents    = 1205
+		recentAgents = 2
+	)
+	for i := 0; i < smallRuns; i++ {
+		seedAgents(insertRunRow(t, handle, int64(i+1), oldAt), smallAgents)
+	}
+	seedAgents(insertRunRow(t, handle, 6, oldAt), bigAgents)
+	recentRun := insertRunRow(t, handle, 7, recentAt)
+	seedAgents(recentRun, recentAgents)
+
+	countRows := func() int64 {
+		return rowCount(t, handle, "telemetry_events") + rowCount(t, handle, "telemetry_points") +
+			rowCount(t, handle, "telemetry_runs") + rowCount(t, handle, "telemetry_agents")
+	}
+
+	round, err := StartCleanupRound(now, retention)
+	if err != nil {
+		t.Fatalf("StartCleanupRound: %v", err)
+	}
+	var totalDeleted int64
+	sawPartialAgentStep := false
+	sawFullBatch := false
+	stepNow := normalizeTime(now)
+	for step := 0; ; step++ {
+		if step > 20 {
+			t.Fatal("cleanup did not finish in 20 steps")
+		}
+		before := countRows()
+		res, err := round.Step(context.Background(), handle, stepNow)
+		if err != nil {
+			t.Fatalf("cleanup step %d: %v", step, err)
+		}
+		deleted := before - countRows()
+		if deleted > CleanupBatchSize {
+			t.Fatalf("step %d deleted %d rows, want at most %d", step, deleted, CleanupBatchSize)
+		}
+		if reported := res.DeletedEvents + res.DeletedPoints + res.DeletedAgents + res.DeletedRuns; reported != deleted {
+			t.Fatalf("step %d reported %d deleted rows, want %d", step, reported, deleted)
+		}
+		if deleted == CleanupBatchSize {
+			sawFullBatch = true
+		}
+		if res.DeletedAgents > 0 && res.DeletedRuns == 0 {
+			sawPartialAgentStep = true
+		}
+		totalDeleted += deleted
+		if res.Done {
+			break
+		}
+		if !res.NextRoundAt.IsZero() {
+			t.Fatalf("step %d stopped the round unfinished: %+v", step, res)
+		}
+		if deleted == 0 {
+			t.Fatalf("step %d deleted nothing and was not done", step)
+		}
+		stepNow = normalizeTime(stepNow.Add(time.Second))
+	}
+	wantDeleted := int64(smallRuns*(smallAgents+1) + bigAgents + 1)
+	if totalDeleted != wantDeleted {
+		t.Fatalf("deleted rows = %d, want %d", totalDeleted, wantDeleted)
+	}
+	if !sawFullBatch {
+		t.Fatal("cleanup never deleted a full batch of 1000 rows")
+	}
+	if !sawPartialAgentStep {
+		t.Fatal("cleanup never split a run's agent rows across transactions")
+	}
+	requireRunIDs(t, handle, recentRun)
+	agents := readAgentRows(t, handle)
+	if len(agents) != recentAgents {
+		t.Fatalf("remaining agents = %d, want %d", len(agents), recentAgents)
+	}
+	for _, row := range agents {
+		if row.RunID != recentRun {
+			t.Fatalf("remaining agent = %+v, want run %d", row, recentRun)
+		}
 	}
 }
 

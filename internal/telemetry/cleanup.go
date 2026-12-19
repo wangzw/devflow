@@ -97,6 +97,7 @@ func NextCleanupAt(state CleanupState, retention time.Duration, now time.Time) t
 type CleanupStepResult struct {
 	DeletedEvents int64
 	DeletedPoints int64
+	DeletedAgents int64
 	DeletedRuns   int64
 	Done          bool
 	NextRoundAt   time.Time
@@ -185,7 +186,7 @@ func (r *CleanupRound) Step(ctx context.Context, db *gorm.DB, now time.Time) (Cl
 		result.Done = true
 		return result, nil
 	}
-	if result.DeletedEvents+result.DeletedPoints+result.DeletedRuns == 0 {
+	if result.DeletedEvents+result.DeletedPoints+result.DeletedAgents+result.DeletedRuns == 0 {
 		return CleanupStepResult{}, errCleanupNoProgress
 	}
 	return result, nil
@@ -247,25 +248,57 @@ const expiredRunsCheckSQL = `SELECT EXISTS(
 	  AND NOT EXISTS (SELECT 1 FROM telemetry_points AS p WHERE p.run_id = r.id)
 )`
 
-const expiredRunsSelectSQL = `SELECT r.id FROM telemetry_runs AS r
+const expiredRunsSelectSQL = `SELECT r.id, COUNT(a.agent_id) AS agents
+	FROM telemetry_runs AS r
+	LEFT JOIN telemetry_agents AS a ON a.run_id = r.id
 	WHERE r.last_received_at < ?
 	  AND NOT EXISTS (SELECT 1 FROM telemetry_events AS e WHERE e.run_id = r.id)
 	  AND NOT EXISTS (SELECT 1 FROM telemetry_points AS p WHERE p.run_id = r.id)
+	GROUP BY r.id
 	ORDER BY r.id
 	LIMIT ?`
 
+const expiredRunAgentsDeleteSQL = `DELETE FROM telemetry_agents
+	WHERE run_id = ? AND agent_id IN (
+		SELECT agent_id FROM telemetry_agents WHERE run_id = ? LIMIT ?)`
+
 func (r *CleanupRound) deleteExpiredRuns(tx *gorm.DB, result *CleanupStepResult) (bool, error) {
-	runIDs := make([]int64, 0, CleanupBatchSize)
-	if err := tx.Raw(expiredRunsSelectSQL, r.cutoff, CleanupBatchSize).Scan(&runIDs).Error; err != nil {
+	var candidates []struct {
+		ID     int64
+		Agents int64
+	}
+	if err := tx.Raw(expiredRunsSelectSQL, r.cutoff, CleanupBatchSize).Scan(&candidates).Error; err != nil {
 		return false, fmt.Errorf("telemetry: selecting expired runs: %w", err)
 	}
-	if len(runIDs) == 0 {
+	if len(candidates) == 0 {
 		return false, nil
 	}
-	if err := tx.Exec(`DELETE FROM telemetry_agents WHERE run_id IN ?`, runIDs).Error; err != nil {
-		return false, fmt.Errorf("telemetry: deleting expired run agents: %w", err)
+	runIDs := make([]int64, 0, len(candidates))
+	var agentRows int64
+	for _, candidate := range candidates {
+		if int64(len(runIDs)+1)+agentRows+candidate.Agents > CleanupBatchSize {
+			break
+		}
+		runIDs = append(runIDs, candidate.ID)
+		agentRows += candidate.Agents
 	}
-	res := tx.Exec(`DELETE FROM telemetry_runs WHERE id IN ?`, runIDs)
+	if len(runIDs) == 0 {
+		res := tx.Exec(expiredRunAgentsDeleteSQL, candidates[0].ID, candidates[0].ID, CleanupBatchSize)
+		if res.Error != nil {
+			return false, fmt.Errorf("telemetry: deleting expired run agents: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return false, nil
+		}
+		result.DeletedAgents = res.RowsAffected
+		return true, nil
+	}
+	res := tx.Exec(`DELETE FROM telemetry_agents WHERE run_id IN ?`, runIDs)
+	if res.Error != nil {
+		return false, fmt.Errorf("telemetry: deleting expired run agents: %w", res.Error)
+	}
+	result.DeletedAgents = res.RowsAffected
+	res = tx.Exec(`DELETE FROM telemetry_runs WHERE id IN ?`, runIDs)
 	if res.Error != nil {
 		return false, fmt.Errorf("telemetry: deleting expired runs: %w", res.Error)
 	}
