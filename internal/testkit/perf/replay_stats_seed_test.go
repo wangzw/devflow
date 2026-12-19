@@ -56,8 +56,6 @@ var (
 	}
 )
 
-// replayStatsSeedConfig gives the number of sessions, telemetry days and raw
-// events per day, and traced Bug fix units to add to an existing ledger.
 type replayStatsSeedConfig struct {
 	Sessions        int
 	TelemetryDays   int
@@ -108,8 +106,6 @@ type replayStatsSeedBug struct {
 	LandingEventID int64
 }
 
-// replayStatsSeedResult records the deterministic dataset added by
-// seedReplayStats, with the clock time and local days used for its windows.
 type replayStatsSeedResult struct {
 	Config        replayStatsSeedConfig
 	Project       string
@@ -130,13 +126,6 @@ func (r *replayStatsSeedResult) DateRange() (from, to string) {
 		return "", ""
 	}
 	return r.Days[0].Day, r.Days[len(r.Days)-1].Day
-}
-
-// seedFullReplayStats adds the thirty-session, thirty-day telemetry dataset
-// and two hundred traced Bug fix units to a Full Book.
-func seedFullReplayStats(t *testing.T, book *Book) *replayStatsSeedResult {
-	t.Helper()
-	return seedReplayStats(t, book, fullReplayStatsSeedConfig)
 }
 
 // seedReplayStats computes deterministic telemetry and traced Bug fix fixture
@@ -165,7 +154,11 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 	}
 	projectID, startIssue, startItemID := seedProjectAndItemStart(t, h.DB(), project)
 
-	plans := seedBuildBugPlans(t, startIssue, startItemID, cfg.BugUnits, sessions, days, now)
+	bugDays := replayStatsBugDays(days, now, cfg.TelemetryDays)
+	if len(bugDays) == 0 {
+		t.Fatal("perf: replay stats seed has no bug landing days")
+	}
+	plans := seedBuildBugPlans(t, startIssue, startItemID, cfg.BugUnits, sessions, bugDays, now)
 	for _, plan := range plans {
 		h.GitHub().SetIssue(project, fakegithub.Issue{
 			Number:    plan.Issue,
@@ -310,7 +303,7 @@ func replayStatsSeedDays(now time.Time, count int) []replayStatsSeedDay {
 	local := now.In(time.Local)
 	year, month, day := local.Date()
 	out := make([]replayStatsSeedDay, 0, count)
-	for offset := count - 1; offset >= 0; offset-- {
+	for offset := 0; len(out) < count; offset++ {
 		startLocal := time.Date(year, month, day-offset, 0, 0, 0, 0, time.Local)
 		endLocal := time.Date(year, month, day-offset+1, 0, 0, 0, 0, time.Local)
 		end := endLocal
@@ -318,7 +311,7 @@ func replayStatsSeedDays(now time.Time, count int) []replayStatsSeedDay {
 			end = now
 		}
 		if !end.After(startLocal) {
-			end = startLocal.Add(time.Second)
+			continue
 		}
 		active := 0
 		for h := 0; h < 24; h++ {
@@ -334,6 +327,22 @@ func replayStatsSeedDays(now time.Time, count int) []replayStatsSeedDay {
 			End:          end.UTC(),
 			ActivePoints: active,
 		})
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+func replayStatsBugDays(days []replayStatsSeedDay, now time.Time, span int) []replayStatsSeedDay {
+	local := now.In(time.Local)
+	year, month, day := local.Date()
+	windowStart := time.Date(year, month, day-(span-1), 0, 0, 0, 0, time.Local).Format("2006-01-02")
+	out := make([]replayStatsSeedDay, 0, len(days))
+	for _, day := range days {
+		if day.Day >= windowStart {
+			out = append(out, day)
+		}
 	}
 	return out
 }
@@ -379,10 +388,7 @@ func seedBuildBugPlans(
 		created := landed.Add(-4 * time.Hour)
 		issueCreated := landed.Add(-24 * time.Hour).UTC().Truncate(time.Second)
 		traceAt := landed.Add(time.Minute)
-		if traceAt.After(now) {
-			traceAt = now
-		}
-		if traceAt.Before(landed) {
+		if !traceAt.Before(now) {
 			traceAt = landed
 		}
 		originIdx := (i + 1) % count
@@ -410,6 +416,7 @@ func seedBuildBugPlans(
 }
 
 func seedBugLandingTimes(days []replayStatsSeedDay, count int) []time.Time {
+	const landingLead = 4 * time.Hour
 	landings := make([]time.Time, count)
 	for dayIdx := range days {
 		indices := make([]int, 0)
@@ -422,9 +429,14 @@ func seedBugLandingTimes(days []replayStatsSeedDay, count int) []time.Time {
 			continue
 		}
 		day := days[dayIdx]
+		start := day.Start
 		span := day.End.Sub(day.Start)
+		if span > landingLead {
+			start = start.Add(landingLead)
+			span -= landingLead
+		}
 		for slot, bugIdx := range indices {
-			at := day.Start.Add(span * time.Duration(slot+1) / time.Duration(len(indices)+1))
+			at := start.Add(span * time.Duration(slot+1) / time.Duration(len(indices)+1))
 			landings[bugIdx] = at.UTC().Truncate(time.Second)
 		}
 	}

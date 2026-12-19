@@ -185,6 +185,33 @@ func TestReplayStatsSeedSmall(t *testing.T) {
 	}
 }
 
+// TestReplayStatsSeedLocalMidnight checks that a seed starting at local
+// midnight keeps every seeded time before now, replays every seeded Bug event
+// and preserves positive active-time coverage for complete days.
+func TestReplayStatsSeedLocalMidnight(t *testing.T) {
+	originalLocal := time.Local
+	t.Cleanup(func() {
+		time.Local = originalLocal
+	})
+	time.Local = time.FixedZone("UTC-1", -60*60)
+
+	book := newReplayStatsSmallBook(t)
+	res := seedReplayStats(t, book, smallReplayStatsSeedConfig)
+	localNow := res.Now.In(time.Local)
+	if localNow.Hour() != 0 || localNow.Minute() != 0 || localNow.Second() != 0 || localNow.Nanosecond() != 0 {
+		t.Fatalf("seed clock local time = %s, want local midnight", localNow)
+	}
+	run := validateReplayStatsSmall(t, book, res, smallReplayStatsSeedConfig)
+	var replay replayStatsSmallFirst
+	if err := json.Unmarshal(run.replay, &replay); err != nil {
+		t.Fatalf("decoding midnight replay response: %v", err)
+	}
+	wantEvents := smallReplayStatsSeedConfig.BugUnits * replayStatsBugEventCount
+	if len(replay.Events) != wantEvents {
+		t.Fatalf("midnight replay events = %d, want %d", len(replay.Events), wantEvents)
+	}
+}
+
 func newReplayStatsSmallBook(t *testing.T) *Book {
 	t.Helper()
 	h := testkit.NewHarness(t,
@@ -361,9 +388,35 @@ func validateReplayStatsSeedTables(t *testing.T, db *gorm.DB, res *replayStatsSe
 	if err := db.Raw(`SELECT seq FROM ledger_positions WHERE name = 'origins-from'`).Scan(&originsFrom).Error; err != nil {
 		t.Fatalf("reading origins-from: %v", err)
 	}
+	bugIDs := make([]int64, 0, len(res.BugUnits))
 	for _, bug := range res.BugUnits {
 		if bug.ID <= originsFrom {
 			t.Errorf("bug unit %d is not above origins-from %d", bug.ID, originsFrom)
+		}
+		if !bug.LandedAt.Before(res.Now) {
+			t.Errorf("bug unit %d landed_at %s is not before seed now %s", bug.ID, bug.LandedAt, res.Now)
+		}
+		if !bug.IssueCreatedAt.Before(res.Now) {
+			t.Errorf("bug unit %d issue created_at %s is not before seed now %s", bug.ID, bug.IssueCreatedAt, res.Now)
+		}
+		if !bug.TraceAt.Before(res.Now) {
+			t.Errorf("bug unit %d traced_at %s is not before seed now %s", bug.ID, bug.TraceAt, res.Now)
+		}
+		bugIDs = append(bugIDs, bug.ID)
+	}
+	var bugEvents []struct {
+		ItemID int64     `gorm:"column:item_id"`
+		At     time.Time `gorm:"column:at"`
+	}
+	if err := db.Raw(`SELECT item_id, at FROM events WHERE item_id IN ?`, bugIDs).Scan(&bugEvents).Error; err != nil {
+		t.Fatalf("loading seeded bug event times: %v", err)
+	}
+	if len(bugEvents) != cfg.BugUnits*replayStatsBugEventCount {
+		t.Errorf("seeded bug events = %d, want %d", len(bugEvents), cfg.BugUnits*replayStatsBugEventCount)
+	}
+	for _, event := range bugEvents {
+		if !event.At.Before(res.Now) {
+			t.Errorf("seeded bug event for item %d at %s is not before seed now %s", event.ItemID, event.At, res.Now)
 		}
 	}
 }
@@ -674,6 +727,7 @@ func analyzeReplayStatsRawTelemetry(t *testing.T, db *gorm.DB, res *replayStatsS
 	rangeEnd := res.Now.UTC()
 	bucketWidth := time.Duration(replayStatsSmallBucketSeconds) * time.Second
 	nextSequence := make(map[int64]int64, len(res.SessionIDs))
+	activeAttrs := make(map[string]bool)
 
 	for _, event := range events {
 		if runSession[event.RunID] != event.SessionID || sessionRun[event.SessionID] != event.RunID {
@@ -681,6 +735,9 @@ func analyzeReplayStatsRawTelemetry(t *testing.T, db *gorm.DB, res *replayStatsS
 		}
 		if !event.ReceivedAt.Equal(event.At) {
 			t.Fatalf("telemetry event %d received_at %s differs from at %s", event.ID, event.ReceivedAt, event.At)
+		}
+		if !event.At.Before(res.Now) {
+			t.Errorf("telemetry event %d at %s is not before seed now %s", event.ID, event.At, res.Now)
 		}
 		nextSequence[event.SessionID]++
 		if event.Sequence != nextSequence[event.SessionID] {
@@ -801,6 +858,9 @@ func analyzeReplayStatsRawTelemetry(t *testing.T, db *gorm.DB, res *replayStatsS
 		if runSession[point.RunID] != point.SessionID || sessionRun[point.SessionID] != point.RunID {
 			t.Fatalf("telemetry point %d run %d does not belong to session %d", point.ID, point.RunID, point.SessionID)
 		}
+		if !point.At.Before(res.Now) {
+			t.Errorf("telemetry point %d at %s is not before seed now %s", point.ID, point.At, res.Now)
+		}
 		if point.AttrsHash != seedAttrsHash(point.Attrs) {
 			t.Fatalf("telemetry point %d attrs_hash = %q, want %q", point.ID, point.AttrsHash, seedAttrsHash(point.Attrs))
 		}
@@ -828,8 +888,10 @@ func analyzeReplayStatsRawTelemetry(t *testing.T, db *gorm.DB, res *replayStatsS
 			switch attrs.Type {
 			case "user":
 				day.ActiveUserSeconds += point.Value
+				activeAttrs["user"] = true
 			case "cli":
 				day.ActiveCLISeconds += point.Value
+				activeAttrs["cli"] = true
 			default:
 				t.Fatalf("active_time point %d attrs = %s, want type user or cli", point.ID, point.Attrs)
 			}
@@ -868,6 +930,23 @@ func analyzeReplayStatsRawTelemetry(t *testing.T, db *gorm.DB, res *replayStatsS
 	for _, day := range res.Days {
 		activeByDay[day.Day] = day.ActivePoints
 	}
+	for _, kind := range []string{"user", "cli"} {
+		if !activeAttrs[kind] {
+			t.Errorf("telemetry_points has no claude_code.active_time.total rows with type %q", kind)
+		}
+	}
+	nowLocalDay := res.Now.In(time.Local).Format("2006-01-02")
+	for _, day := range res.Days {
+		if day.Day >= nowLocalDay {
+			continue
+		}
+		if activeByDay[day.Day] <= 0 {
+			t.Errorf("expected active points for full day %s = %d, want positive", day.Day, activeByDay[day.Day])
+		}
+		if day.End.Sub(day.Start) == 24*time.Hour && activeByDay[day.Day] != 24 {
+			t.Errorf("expected active points for full 24h day %s = %d, want 24", day.Day, activeByDay[day.Day])
+		}
+	}
 	baseEvents := cfg.TelemetryPerDay / len(res.SessionIDs)
 	remEvents := cfg.TelemetryPerDay % len(res.SessionIDs)
 	for _, sessionID := range res.SessionIDs {
@@ -897,6 +976,10 @@ func analyzeReplayStatsRawTelemetry(t *testing.T, db *gorm.DB, res *replayStatsS
 			if entry.ActivePoints != activeByDay[day.Day] {
 				t.Errorf("active points for session %d on %s = %d, want %d",
 					sessionID, day.Day, entry.ActivePoints, activeByDay[day.Day])
+			}
+			if day.Day < nowLocalDay && entry.ActiveSeconds <= 0 {
+				t.Errorf("active seconds for session %d on full day %s = %v, want positive",
+					sessionID, day.Day, entry.ActiveSeconds)
 			}
 			if entry.Tokens != entry.PointTokens {
 				t.Errorf("token points for session %d on %s = %+v, want event tokens %+v",
@@ -968,6 +1051,7 @@ func validateReplayStatsDailyTables(t *testing.T, db *gorm.DB, res *replayStatsS
 	if len(dailyRows) != len(res.SessionIDs)*len(res.Days) {
 		t.Fatalf("telemetry_daily rows = %d, want %d", len(dailyRows), len(res.SessionIDs)*len(res.Days))
 	}
+	nowLocalDay := res.Now.In(time.Local).Format("2006-01-02")
 	for _, row := range dailyRows {
 		want := raw.days[row.SessionID][row.Day]
 		if want == nil {
@@ -983,6 +1067,10 @@ func validateReplayStatsDailyTables(t *testing.T, db *gorm.DB, res *replayStatsS
 			t.Errorf("telemetry_daily session %d %s active = %v+%v, want %v+%v",
 				row.SessionID, row.Day, row.ActiveUserSeconds, row.ActiveCLISeconds,
 				want.ActiveUserSeconds, want.ActiveCLISeconds)
+		}
+		if row.Day < nowLocalDay && row.ActiveUserSeconds+row.ActiveCLISeconds <= 0 {
+			t.Errorf("telemetry_daily session %d on full day %s active seconds = %v, want positive",
+				row.SessionID, row.Day, row.ActiveUserSeconds+row.ActiveCLISeconds)
 		}
 		if row.APIRequests != want.Requests || row.APIErrors != want.Errors ||
 			row.ToolCalls != want.ToolCalls || row.ToolFailures != want.ToolFailures ||
@@ -1349,9 +1437,22 @@ func validateReplayStatsReplay(t *testing.T, replay replayStatsSmallFirst, raw *
 		sort.Slice(indexes, func(i, j int) bool { return indexes[i] < indexes[j] })
 		bucketStarts[sessionID] = indexes
 	}
-	dayWindows := make(map[string]replayStatsSeedDay, len(res.Days))
+	firstDay := replay.From.In(time.Local).Format("2006-01-02")
+	lastDay := replay.To.Add(-time.Nanosecond).In(time.Local).Format("2006-01-02")
+	if !replay.RawSince.IsZero() {
+		capDay := replay.RawSince.In(time.Local).AddDate(0, 0, -1).Format("2006-01-02")
+		if capDay < lastDay {
+			lastDay = capDay
+		}
+	}
+	wantDays := make([]replayStatsSeedDay, 0, len(res.Days))
 	for _, day := range res.Days {
-		dayWindows[day.Day] = day
+		if day.Day >= firstDay && day.Day <= lastDay {
+			wantDays = append(wantDays, day)
+		}
+	}
+	if len(wantDays) == 0 {
+		t.Fatalf("no expected replay daily summaries in [%s, %s]", firstDay, lastDay)
 	}
 	sortedNames := append([]string(nil), res.Sessions...)
 	sort.Strings(sortedNames)
@@ -1388,23 +1489,27 @@ func validateReplayStatsReplay(t *testing.T, replay replayStatsSmallFirst, raw *
 				t.Errorf("replay session %q bucket %d = %+v, want %+v", view.Session, j, bucket, want)
 			}
 		}
-		if len(view.Days) != 1 {
-			t.Fatalf("replay session %q days = %d, want 1 (the day before raw_since)", view.Session, len(view.Days))
+		if len(view.Days) != len(wantDays) {
+			t.Fatalf("replay session %q days = %d, want %d", view.Session, len(view.Days), len(wantDays))
 		}
-		firstDay := res.Days[0]
-		if view.Days[0].Day != firstDay.Day {
-			t.Errorf("replay session %q day[0] = %q, want %q", view.Session, view.Days[0].Day, firstDay.Day)
-		}
-		wantDay := raw.days[sessionID][firstDay.Day]
-		if wantDay == nil {
-			t.Fatalf("no raw expectation for %s session %d", firstDay.Day, sessionID)
-		}
-		gotDay := view.Days[0]
-		if gotDay.ActiveSeconds != wantDay.ActiveSeconds || int64(gotDay.Requests) != wantDay.Requests ||
-			int64(gotDay.Errors) != wantDay.Errors || int64(gotDay.ToolCalls) != wantDay.ToolCalls ||
-			int64(gotDay.ToolFailures) != wantDay.ToolFailures || int64(gotDay.Compactions) != wantDay.Compactions ||
-			int64(gotDay.Subagents) != wantDay.Subagents || gotDay.Tokens != wantDay.Tokens.view() {
-			t.Errorf("replay session %q day %s = %+v, want %+v", view.Session, firstDay.Day, gotDay, wantDay)
+		for j, expectedDay := range wantDays {
+			gotDay := view.Days[j]
+			if gotDay.Day != expectedDay.Day {
+				t.Errorf("replay session %q day[%d] = %q, want %q", view.Session, j, gotDay.Day, expectedDay.Day)
+			}
+			wantDay := raw.days[sessionID][expectedDay.Day]
+			if wantDay == nil {
+				t.Fatalf("no raw expectation for %s session %d", expectedDay.Day, sessionID)
+			}
+			if gotDay.ActiveSeconds <= 0 {
+				t.Errorf("replay session %q day %s active seconds = %v, want positive", view.Session, expectedDay.Day, gotDay.ActiveSeconds)
+			}
+			if gotDay.ActiveSeconds != wantDay.ActiveSeconds || int64(gotDay.Requests) != wantDay.Requests ||
+				int64(gotDay.Errors) != wantDay.Errors || int64(gotDay.ToolCalls) != wantDay.ToolCalls ||
+				int64(gotDay.ToolFailures) != wantDay.ToolFailures || int64(gotDay.Compactions) != wantDay.Compactions ||
+				int64(gotDay.Subagents) != wantDay.Subagents || gotDay.Tokens != wantDay.Tokens.view() {
+				t.Errorf("replay session %q day %s = %+v, want %+v", view.Session, expectedDay.Day, gotDay, wantDay)
+			}
 		}
 	}
 
