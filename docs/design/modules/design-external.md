@@ -232,6 +232,7 @@ func Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
 | 情况 | 返回 |
 |---|---|
 | `commit` 有几个父提交 | `invalid-argument`，`detail` 是“merge commit” |
+| `commit` 是简写而对应多个提交 | `invalid-argument`，`detail` 是“ambiguous commit id” |
 | `commit` 确定已不在：登记的克隆有目标分支的全部历史，全部克隆都读得到，都没有这个提交 | `invalid-argument`，`detail` 是“commit no longer exists” |
 | 登记的克隆历史不完整（浅克隆），有克隆打不开或读不到，git 失败 | `external-unavailable`，调用方以后重试 |
 | 30 秒之内没有完成 | 超时的错误，写“timed out (30 seconds)”，调用方能与上一行区分 |
