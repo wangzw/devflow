@@ -863,7 +863,7 @@ func TestCLIUsageAndHelp(t *testing.T) {
 		if !strings.HasPrefix(result.stderr, "No subcommand was given") {
 			t.Errorf("stderr = %q, want an error message about the missing subcommand", result.stderr)
 		}
-		for _, want := range []string{"Usage:", "serve", "project", "version"} {
+		for _, want := range []string{"Usage:", "serve", "project", "stats", "version"} {
 			if !strings.Contains(result.stderr, want) {
 				t.Errorf("stderr %q does not print usage containing %q", result.stderr, want)
 			}
@@ -891,9 +891,9 @@ func TestCLIUsageAndHelp(t *testing.T) {
 			args  []string
 			wants []string
 		}{
-			{[]string{"--help"}, []string{"Usage:", "serve", "project", "version"}},
+			{[]string{"--help"}, []string{"Usage:", "serve", "project", "stats", "version"}},
 			{[]string{"-h"}, []string{"Usage:", "serve"}},
-			{[]string{"help"}, []string{"Usage:", "serve", "project", "version"}},
+			{[]string{"help"}, []string{"Usage:", "serve", "project", "stats", "version"}},
 			{[]string{"project", "--help"}, []string{"Usage:", "add"}},
 			{[]string{"help", "project"}, []string{"Usage:", "add"}},
 			{[]string{"project", "add", "--help"}, []string{"Usage:", "--target", "--config", "PATH"}},

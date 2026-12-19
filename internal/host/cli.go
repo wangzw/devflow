@@ -43,10 +43,11 @@ type cliProjectAddParams struct {
 
 type cliVersionParams struct{}
 
-func addCommands(root *config.Command, state *cliState, stdout, stderr io.Writer, args []string) {
+func addCommands(root *config.Command, state *cliState, stdout, stderr io.Writer, args []string, statsOrigins bool) {
 	root.Describe("The devflow service on this machine", "The local service that records, notifies and reconciles for Claude Code sessions.")
 	addServeCommand(root, state, stderr)
 	addProjectCommand(root, state, stdout, args)
+	addStatsCommands(root, state, stdout, args, statsOrigins)
 	addVersionCommand(root, state, stdout)
 }
 
@@ -176,6 +177,10 @@ func cliFailure(err error) (int, string) {
 }
 
 func projectAddFailure(err error) error {
+	return serviceFailure(err)
+}
+
+func serviceFailure(err error) error {
 	code := cliExitRuntime
 	if errorCode, ok := apperr.CodeOf(err); ok && errorCode == apperr.InvalidArgument {
 		code = cliExitUsage
@@ -235,7 +240,7 @@ func helpRequested(args []string) bool {
 			}
 		case arg == "help":
 			return true
-		case arg == "--config" || arg == "--target":
+		case cliFlagTakesValue(arg):
 			i++
 		case arg == "--":
 			return false
@@ -252,7 +257,7 @@ func cliCommandWords(args []string) []string {
 		case arg == "--":
 			words = append(words, args[i+1:]...)
 			return words
-		case arg == "--config" || arg == "--target":
+		case cliFlagTakesValue(arg):
 			i++
 		case strings.HasPrefix(arg, "-"):
 		default:
@@ -269,8 +274,19 @@ func cliHelpTargetError(args []string) (string, bool) {
 	}
 	target := words[1:]
 	switch strings.Join(target, " ") {
-	case "", "help", "serve", "project", "project add", "version":
+	case "", "help", "serve", "project", "project add", "stats", "stats origins", "version":
 		return "", false
 	}
 	return fmt.Sprintf("invalid command-line arguments: unknown command %q after help", strings.Join(target, " ")), true
+}
+
+func cliFlagTakesValue(arg string) bool {
+	if strings.Contains(arg, "=") {
+		return false
+	}
+	switch arg {
+	case "--config", "--target", "--project", "--from", "--to", "--format", "--table":
+		return true
+	}
+	return false
 }
