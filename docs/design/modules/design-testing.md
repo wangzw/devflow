@@ -392,7 +392,7 @@ flowchart TB
 | 验收 | 未实现 | — |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
 | 回放的测试 | 未实现 | — |
-| 统计的测试 | 未实现 | — |
+| 统计的测试 | 已实现 | `internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/host/l3` |
 | 引入于、代码追溯和缺陷来源的测试 | 已实现 | `internal/ledger`、`internal/reconcile`、`internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 | 回放、统计和缺陷来源的性能测试 | 未实现 | — |
 | 规模上限的测试 | 已实现 | `internal/reconcile`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |

@@ -393,9 +393,9 @@ flowchart LR
 
 | 模块 | 状态 |
 |---|---|
-| [host](modules/design-host.md) | 部分实现 |
+| [host](modules/design-host.md) | 已实现 |
 | [dashboard](modules/design-dashboard.md) | 部分实现 |
-| [stats](modules/design-stats.md) | 未实现 |
+| [stats](modules/design-stats.md) | 已实现 |
 | [reconcile](modules/design-reconcile.md) | 部分实现 |
 | [notify](modules/design-notify.md) | 已实现 |
 | [telemetry](modules/design-telemetry.md) | 已实现 |
