@@ -136,6 +136,77 @@ func TestDashboardWriteMethods(t *testing.T) {
 	}
 }
 
+// TestReplayPage checks that GET and HEAD on /replay and /replay/ serve the
+// embedded replay page with the page headers and no-cache caching, that the
+// replay assets are served, and that other methods return 405.
+func TestReplayPage(t *testing.T) {
+	h, client := dashboardStart(t)
+	wantPage := dashboardAsset(t, "replay/index.html")
+
+	for _, path := range []string{"/replay/", "/replay"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			url := h.URL() + path
+			response := dashboardSend(t, client, method, url, nil)
+			if response.status != http.StatusOK {
+				t.Fatalf("%s %s answered %d, want 200; body %s", method, path, response.status, response.body)
+			}
+			if got, want := response.header.Get("Content-Security-Policy"), "default-src 'self'; frame-ancestors 'none'"; got != want {
+				t.Errorf("%s %s Content-Security-Policy = %q, want %q", method, path, got, want)
+			}
+			if got, want := response.header.Get("X-Content-Type-Options"), "nosniff"; got != want {
+				t.Errorf("%s %s X-Content-Type-Options = %q, want %q", method, path, got, want)
+			}
+			if got, want := response.header.Get("Cache-Control"), "no-cache"; got != want {
+				t.Errorf("%s %s Cache-Control = %q, want %q", method, path, got, want)
+			}
+			if got := dashboardMediaType(t, method+" "+path, response); got != "text/html" {
+				t.Errorf("%s %s media type = %q, want text/html", method, path, got)
+			}
+			if method == http.MethodGet {
+				if string(response.body) != string(wantPage) {
+					t.Errorf("GET %s body does not match embedded replay/index.html\nbody: %s", path, response.body)
+				}
+			} else if len(response.body) != 0 {
+				t.Errorf("HEAD %s returned body %q, want empty", path, response.body)
+			}
+		}
+	}
+
+	assets := []struct {
+		path      string
+		mediaType string
+	}{
+		{"/replay/app.js", "text/javascript"},
+		{"/replay/style.css", "text/css"},
+	}
+	for _, asset := range assets {
+		url := h.URL() + asset.path
+		response := dashboardSend(t, client, http.MethodGet, url, nil)
+		if response.status != http.StatusOK {
+			t.Fatalf("GET %s answered %d, want 200; body %s", asset.path, response.status, response.body)
+		}
+		if got, want := response.header.Get("Cache-Control"), "no-cache"; got != want {
+			t.Errorf("GET %s Cache-Control = %q, want %q", asset.path, got, want)
+		}
+		if got := dashboardMediaType(t, "GET "+asset.path, response); got != asset.mediaType {
+			t.Errorf("GET %s media type = %q, want %q", asset.path, got, asset.mediaType)
+		}
+		if want := dashboardAsset(t, strings.TrimPrefix(asset.path, "/")); string(response.body) != string(want) {
+			t.Errorf("GET %s body does not match the embedded asset", asset.path)
+		}
+	}
+
+	methods := []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	for _, path := range []string{"/replay/", "/replay"} {
+		for _, method := range methods {
+			response := dashboardSend(t, client, method, h.URL()+path, nil)
+			if response.status != http.StatusMethodNotAllowed {
+				t.Errorf("%s %s answered %d, want 405; body %s", method, path, response.status, response.body)
+			}
+		}
+	}
+}
+
 // TestDashboardUnknownAPIPath checks that an unknown API path returns a 404
 // problem document instead of the web page.
 func TestDashboardUnknownAPIPath(t *testing.T) {
@@ -167,7 +238,7 @@ func TestDashboardUnknownAPIPath(t *testing.T) {
 func TestDashboardForeignHost(t *testing.T) {
 	h, client := dashboardStart(t)
 
-	for _, path := range []string{"/", "/app.js", "/api/v1/dashboard"} {
+	for _, path := range []string{"/", "/app.js", "/replay/", "/replay", "/api/v1/dashboard"} {
 		response := dashboardSend(t, client, http.MethodGet, h.URL()+path, func(request *http.Request) {
 			request.Host = "evil.example"
 		})
@@ -286,6 +357,10 @@ func TestDashboardModuleSubsets(t *testing.T) {
 			}
 			if got := root.header.Get("X-Content-Type-Options"); got != "" {
 				t.Errorf("GET / X-Content-Type-Options = %q, want no header", got)
+			}
+			replay := dashboardSend(t, client, http.MethodGet, h.URL()+"/replay/", nil)
+			if replay.status != http.StatusNotFound {
+				t.Fatalf("GET /replay/ answered %d, want 404; body %s", replay.status, replay.body)
 			}
 		})
 	}

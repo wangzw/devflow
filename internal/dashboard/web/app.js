@@ -18,6 +18,7 @@ const project = new URLSearchParams(window.location.search).get("project") || ""
 
 const statusNode = document.getElementById("status");
 const projectsNode = document.getElementById("projects");
+const replayLinkNode = document.getElementById("replay-link");
 const sections = Array.from(document.querySelectorAll("main > section"));
 
 let activeRequest = null;
@@ -34,6 +35,7 @@ let statusLiveLink = null;
 
 prepareStatus();
 setStatus("loading", "Loading...", "");
+updateReplayLink();
 renderProjects([]);
 
 // The interval is created before the first request's timeout so that when both
@@ -99,6 +101,20 @@ function dashboardURL() {
     return DASHBOARD_URL;
   }
   return `${DASHBOARD_URL}?project=${encodeURIComponent(project)}`;
+}
+
+function updateReplayLink() {
+  if (replayLinkNode === null) {
+    return;
+  }
+  const href = project === "" ? "/replay/" : `/replay/?project=${encodeURIComponent(project)}`;
+  if (replayLinkNode.getAttribute("href") !== href) {
+    replayLinkNode.setAttribute("href", href);
+  }
+}
+
+function replayProjectHref(name) {
+  return `/replay/?project=${encodeURIComponent(name)}`;
 }
 
 async function readResponse(response, request) {
@@ -361,13 +377,20 @@ function renderProjects(projects) {
       ? document.activeElement.getAttribute("href")
       : null;
 
-  const desired = [{ href: "/", label: "All projects", current: project === "" }];
+  const desired = [{ href: "/", label: "All projects", current: project === "", replayProject: null }];
   const currentKey = project.toLowerCase();
   for (const name of projects) {
     desired.push({
       href: `/?project=${encodeURIComponent(name)}`,
       label: name,
       current: currentKey !== "" && name.toLowerCase() === currentKey,
+      replayProject: null,
+    });
+    desired.push({
+      href: replayProjectHref(name),
+      label: "Replay",
+      current: false,
+      replayProject: name,
     });
   }
 
@@ -402,6 +425,17 @@ function renderProjects(projects) {
       }
     } else if (link.hasAttribute("aria-current")) {
       link.removeAttribute("aria-current");
+    }
+    if (item.replayProject !== null) {
+      if (link.getAttribute("class") !== "replay-link") {
+        link.setAttribute("class", "replay-link");
+      }
+      if (link.getAttribute("data-project") !== item.replayProject) {
+        link.setAttribute("data-project", item.replayProject);
+      }
+    } else if (link.getAttribute("class") === "replay-link") {
+      link.removeAttribute("class");
+      link.removeAttribute("data-project");
     }
     nodes.push(link);
   });

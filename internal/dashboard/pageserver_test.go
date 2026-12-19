@@ -1,11 +1,14 @@
 package dashboard
 
 import (
+	"bytes"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -21,6 +24,9 @@ func servePage(t *testing.T, api http.Handler) string {
 	engine.Use(PageHeaders)
 	engine.HandleMethodNotAllowed = true
 	engine.GET("/*path", func(c *gin.Context) {
+		if serveReplayPage(c.Writer, c.Request) {
+			return
+		}
 		if c.Request.URL.Path == "/api/v1/dashboard" {
 			api.ServeHTTP(c.Writer, c.Request)
 			return
@@ -30,6 +36,20 @@ func servePage(t *testing.T, api http.Handler) string {
 	server := httptest.NewServer(engine)
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+func serveReplayPage(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path != "/replay" && r.URL.Path != "/replay/" {
+		return false
+	}
+	page, err := fs.ReadFile(WebFS(), "replay/index.html")
+	if err != nil {
+		http.Error(w, "replay page unavailable", http.StatusInternalServerError)
+		return true
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(page))
+	return true
 }
 
 func sample(t *testing.T, name string) []byte {

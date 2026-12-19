@@ -642,6 +642,36 @@ func navLinks(t *testing.T, ctx context.Context) []appLink {
 		`Array.from(document.querySelectorAll("nav#projects a")).map((a) => ({ href: a.getAttribute("href"), text: a.textContent, current: a.getAttribute("aria-current") || "" }))`)
 }
 
+type appTopReplayLink struct {
+	Href    string `json:"href"`
+	Current string `json:"current"`
+}
+
+func topReplayLink(t *testing.T, ctx context.Context) appTopReplayLink {
+	t.Helper()
+	return evalValue[appTopReplayLink](t, ctx, `(() => {
+		const link = document.getElementById("replay-link");
+		if (!link) return { href: "", current: "missing" };
+		return { href: link.getAttribute("href") || "", current: link.getAttribute("aria-current") || "" };
+	})()`)
+}
+
+type appReplayNavLink struct {
+	Href    string `json:"href"`
+	Project string `json:"project"`
+	Current string `json:"current"`
+}
+
+func replayNavLinks(t *testing.T, ctx context.Context) []appReplayNavLink {
+	t.Helper()
+	return evalValue[[]appReplayNavLink](t, ctx,
+		`Array.from(document.querySelectorAll("nav#projects a.replay-link[data-project]")).map((a) => ({
+			href: a.getAttribute("href") || "",
+			project: a.getAttribute("data-project") || "",
+			current: a.getAttribute("aria-current") || "",
+		}))`)
+}
+
 func sectionHiddenStates(t *testing.T, ctx context.Context) []bool {
 	t.Helper()
 	return evalValue[[]bool](t, ctx, `Array.from(document.querySelectorAll("main > section")).map((s) => s.hidden)`)
@@ -1016,6 +1046,12 @@ func TestAppNoProjects(t *testing.T) {
 	if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
 		t.Errorf("project nav = %+v, want %+v", got, wantNav)
 	}
+	if got := topReplayLink(t, ctx); got != (appTopReplayLink{Href: "/replay/"}) {
+		t.Errorf("top replay link = %+v, want href /replay/ without aria-current", got)
+	}
+	if got := replayNavLinks(t, ctx); len(got) != 0 {
+		t.Errorf("project replay nav links = %+v, want none", got)
+	}
 	for _, id := range []string{"waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"} {
 		empties := attrTexts(t, ctx, fmt.Sprintf("#%s [data-empty]", id))
 		if !slices.Equal(empties, []string{"None"}) {
@@ -1043,9 +1079,19 @@ func TestAppProjectParameterAndLinks(t *testing.T) {
 	wantProjectNav := []appLink{
 		{Href: "/", Text: "All projects", Current: ""},
 		{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
+		{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
 	}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantProjectNav) {
 		t.Errorf("project nav = %+v, want %+v", got, wantProjectNav)
+	}
+	wantReplayNav := []appReplayNavLink{
+		{Href: "/replay/?project=example%2Fapp", Project: "example/app"},
+	}
+	if got := replayNavLinks(t, ctx); !slices.Equal(got, wantReplayNav) {
+		t.Errorf("project replay nav links = %+v, want %+v", got, wantReplayNav)
+	}
+	if got := topReplayLink(t, ctx); got != (appTopReplayLink{Href: "/replay/?project=example%2Fapp"}) {
+		t.Errorf("top replay link = %+v, want href /replay/?project=example%%2Fapp without aria-current", got)
 	}
 
 	if _, err := chromedp.Run(ctx, chromedp.Navigate(base+"/?project=EXAMPLE%2FAPP")); err != nil {
@@ -1060,6 +1106,9 @@ func TestAppProjectParameterAndLinks(t *testing.T) {
 	waitAppState(t, ctx, "ok")
 	if got := navLinks(t, ctx); !slices.Equal(got, wantProjectNav) {
 		t.Errorf("project nav with different case = %+v, want %+v", got, wantProjectNav)
+	}
+	if got := topReplayLink(t, ctx); got != (appTopReplayLink{Href: "/replay/?project=EXAMPLE%2FAPP"}) {
+		t.Errorf("top replay link with different case = %+v, want href /replay/?project=EXAMPLE%%2FAPP", got)
 	}
 
 	switched := evalValue[bool](t, ctx, `(() => {
@@ -1082,10 +1131,118 @@ func TestAppProjectParameterAndLinks(t *testing.T) {
 	wantAllNav := []appLink{
 		{Href: "/", Text: "All projects", Current: "page"},
 		{Href: "/?project=example%2Fapp", Text: "example/app", Current: ""},
+		{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
 	}
 	if got := navLinks(t, ctx); !slices.Equal(got, wantAllNav) {
 		t.Errorf("nav after switching to All projects = %+v, want %+v", got, wantAllNav)
 	}
+	if got := topReplayLink(t, ctx); got != (appTopReplayLink{Href: "/replay/"}) {
+		t.Errorf("top replay link after switching to All projects = %+v, want href /replay/", got)
+	}
+}
+
+// TestAppProjectReplayLinks checks the project replay links and top replay
+// link with and without a selected project, including aria-current rules.
+func TestAppProjectReplayLinks(t *testing.T) {
+	t.Parallel()
+	replyWalkthroughWithProjects := func(t *testing.T, req appRequest, projects []string) {
+		t.Helper()
+		doc := sampleDocument(t, "walkthrough")
+		doc["projects"] = projects
+		replyApp(t, req, http.StatusOK, "application/json", marshalDocument(t, doc))
+	}
+
+	t.Run("no project", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		ctx, _ := openAppPage(t, api, "/")
+		first := waitAppRequest(t, api)
+		assertDashboardRequest(t, first, "")
+		replyWalkthroughWithProjects(t, first, []string{"example/app", "example/lib"})
+		waitAppState(t, ctx, "ok")
+
+		if got := topReplayLink(t, ctx); got != (appTopReplayLink{Href: "/replay/"}) {
+			t.Errorf("top replay link = %+v, want href /replay/", got)
+		}
+		wantNav := []appLink{
+			{Href: "/", Text: "All projects", Current: "page"},
+			{Href: "/?project=example%2Fapp", Text: "example/app", Current: ""},
+			{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
+			{Href: "/?project=example%2Flib", Text: "example/lib", Current: ""},
+			{Href: "/replay/?project=example%2Flib", Text: "Replay", Current: ""},
+		}
+		if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
+			t.Errorf("project nav = %+v, want %+v", got, wantNav)
+		}
+		wantReplayNav := []appReplayNavLink{
+			{Href: "/replay/?project=example%2Fapp", Project: "example/app"},
+			{Href: "/replay/?project=example%2Flib", Project: "example/lib"},
+		}
+		if got := replayNavLinks(t, ctx); !slices.Equal(got, wantReplayNav) {
+			t.Errorf("project replay nav links = %+v, want %+v", got, wantReplayNav)
+		}
+	})
+
+	t.Run("selected project", func(t *testing.T) {
+		t.Parallel()
+		api := newScriptedAPI()
+		ctx, _ := openAppPage(t, api, "/?project=example%2Fapp")
+		first := waitAppRequest(t, api)
+		assertDashboardRequest(t, first, "project=example%2Fapp")
+		replyWalkthroughWithProjects(t, first, []string{"example/app", "example/lib"})
+		waitAppState(t, ctx, "ok")
+
+		if got := topReplayLink(t, ctx); got != (appTopReplayLink{Href: "/replay/?project=example%2Fapp"}) {
+			t.Errorf("top replay link = %+v, want href /replay/?project=example%%2Fapp", got)
+		}
+		wantNav := []appLink{
+			{Href: "/", Text: "All projects", Current: ""},
+			{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
+			{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
+			{Href: "/?project=example%2Flib", Text: "example/lib", Current: ""},
+			{Href: "/replay/?project=example%2Flib", Text: "Replay", Current: ""},
+		}
+		if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
+			t.Errorf("project nav = %+v, want %+v", got, wantNav)
+		}
+		wantReplayNav := []appReplayNavLink{
+			{Href: "/replay/?project=example%2Fapp", Project: "example/app"},
+			{Href: "/replay/?project=example%2Flib", Project: "example/lib"},
+		}
+		if got := replayNavLinks(t, ctx); !slices.Equal(got, wantReplayNav) {
+			t.Errorf("project replay nav links = %+v, want %+v", got, wantReplayNav)
+		}
+	})
+}
+
+// TestReplayShellBackLink checks that the replay page keeps the selected
+// project in the back link and links to the dashboard root without one.
+func TestReplayShellBackLink(t *testing.T) {
+	t.Parallel()
+	api := newScriptedAPI()
+	base := servePage(t, api)
+
+	t.Run("with project", func(t *testing.T) {
+		ctx, _ := openAppPageAt(t, base, "/replay/?project=example%2Fapp")
+		waitAppCondition(t, ctx, `(() => {
+			const link = document.getElementById("back-link");
+			return document.readyState === "complete" && Boolean(link && link.getAttribute("href") === "/?project=example%2Fapp");
+		})()`)
+		if got := evalValue[string](t, ctx, `document.getElementById("back-link").textContent`); got != "Back to dashboard" {
+			t.Errorf("back link text = %q, want Back to dashboard", got)
+		}
+		if got := evalValue[string](t, ctx, `document.getElementById("back-link").getAttribute("aria-current") || ""`); got != "" {
+			t.Errorf("back link aria-current = %q, want empty", got)
+		}
+	})
+
+	t.Run("without project", func(t *testing.T) {
+		ctx, _ := openAppPageAt(t, base, "/replay/")
+		waitAppCondition(t, ctx, `document.readyState === "complete" && Boolean(document.getElementById("back-link"))`)
+		if got := evalValue[string](t, ctx, `document.getElementById("back-link").getAttribute("href")`); got != "/" {
+			t.Errorf("back link href = %q, want /", got)
+		}
+	})
 }
 
 // TestAppPageUnderCSP opens the full walkthrough page through PageHeaders
@@ -1175,7 +1332,7 @@ func serveRecordedPage(t *testing.T, api http.Handler) (string, *methodLog) {
 
 func waitAppClickNavigation(t *testing.T, ctx context.Context) {
 	t.Helper()
-	const ready = `(() => window.__appClickToken === undefined && document.readyState === "complete" && document.getElementById("status")?.dataset.state === "ok")()`
+	const ready = `(() => window.__appClickToken === undefined && document.readyState === "complete" && (document.getElementById("status")?.dataset.state === "ok" || Boolean(document.getElementById("back-link"))))()`
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := browser.WaitFor(waitCtx, func(ctx context.Context) (bool, error) {
@@ -2111,6 +2268,7 @@ func TestAppModuleLoadFailureRetriesAfterNextRead(t *testing.T) {
 			wantNav := []appLink{
 				{Href: "/", Text: "All projects", Current: ""},
 				{Href: "/?project=example%2Fapp", Text: "example/app", Current: "page"},
+				{Href: "/replay/?project=example%2Fapp", Text: "Replay", Current: ""},
 			}
 			if got := navLinks(t, ctx); !slices.Equal(got, wantNav) {
 				t.Errorf("project nav after recovery = %+v, want %+v", got, wantNav)

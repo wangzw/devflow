@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net/http"
@@ -37,6 +38,15 @@ func readIndex(t *testing.T) []byte {
 	data, err := fs.ReadFile(WebFS(), "index.html")
 	if err != nil {
 		t.Fatalf("read index.html from WebFS: %v", err)
+	}
+	return data
+}
+
+func readReplayIndex(t *testing.T) []byte {
+	t.Helper()
+	data, err := fs.ReadFile(WebFS(), "replay/index.html")
+	if err != nil {
+		t.Fatalf("read replay/index.html from WebFS: %v", err)
 	}
 	return data
 }
@@ -227,12 +237,13 @@ func TestWebFSIndexSectionHeadings(t *testing.T) {
 	}
 }
 
-// TestWebFSIndexReferences checks that index.html references only app.js and
-// style.css at the WebFS root and points to no other address.
+// TestWebFSIndexReferences checks that index.html references only app.js,
+// the replay page and style.css at the WebFS root and points to no other
+// address.
 func TestWebFSIndexReferences(t *testing.T) {
 	index := readIndex(t)
 	refs := pageReferences(index)
-	want := []string{"/app.js", "/style.css"}
+	want := []string{"/app.js", "/replay/", "/style.css"}
 	if !slices.Equal(refs, want) {
 		t.Errorf("index.html references = %v, want %v", refs, want)
 	}
@@ -252,6 +263,9 @@ func TestWebFSIndexReferencedFilesExist(t *testing.T) {
 	fsys := WebFS()
 	for _, ref := range pageReferences(readIndex(t)) {
 		path := strings.TrimPrefix(ref, "/")
+		if strings.HasSuffix(path, "/") {
+			path += "index.html"
+		}
 		info, err := fs.Stat(fsys, path)
 		if err != nil {
 			t.Errorf("index.html references %s, not in WebFS: %v", ref, err)
@@ -263,22 +277,239 @@ func TestWebFSIndexReferencedFilesExist(t *testing.T) {
 	}
 }
 
+// TestWebFSIndexReplayLink checks that index.html has one top replay link
+// before the project navigation and main sections.
+func TestWebFSIndexReplayLink(t *testing.T) {
+	index := string(readIndex(t))
+	linkRE := regexp.MustCompile(`(?is)<a\b[^>]*\bid="replay-link"[^>]*>(.*?)</a\s*>`)
+	match := linkRE.FindStringSubmatch(index)
+	if match == nil {
+		t.Fatal("index.html has no a[#replay-link]")
+	}
+	opening := tagRE.FindString(match[0])
+	attrs := tagAttrs(opening)
+	if href, _ := attrValue(attrs, "href"); href != "/replay/" {
+		t.Errorf("#replay-link href = %q, want /replay/", href)
+	}
+	if _, ok := attrValue(attrs, "aria-current"); ok {
+		t.Errorf("#replay-link has aria-current on the dashboard page: %s", opening)
+	}
+	if text := strings.TrimSpace(match[1]); text != "Replay" {
+		t.Errorf("#replay-link text = %q, want Replay", text)
+	}
+	linkAt := strings.Index(index, match[0])
+	navAt := strings.Index(index, `<nav id="projects"`)
+	mainAt := strings.Index(index, "<main")
+	if navAt < 0 || mainAt < 0 || linkAt < 0 || linkAt > navAt || linkAt > mainAt {
+		t.Errorf("#replay-link position = %d, want before nav at %d and main at %d", linkAt, navAt, mainAt)
+	}
+}
+
+// TestReplayShell checks that the embedded replay page has the shell elements,
+// selectors and fixed text from the page interface, references only
+// root-relative local files and contains no inline code or handlers.
+func TestReplayShell(t *testing.T) {
+	page := readReplayIndex(t)
+
+	htmlTag := regexp.MustCompile(`(?is)<html\b[^>]*>`).Find(page)
+	if htmlTag == nil {
+		t.Fatal("replay/index.html has no html element")
+	}
+	if lang, _ := attrValue(tagAttrs(string(htmlTag)), "lang"); lang != "en" {
+		t.Errorf("replay html lang = %q, want en", lang)
+	}
+	title := titleRE.FindSubmatch(page)
+	if title == nil || strings.TrimSpace(string(title[1])) == "" {
+		t.Error("replay/index.html has no non-empty title")
+	}
+
+	refs := pageReferences(page)
+	wantRefs := []string{"/", "/replay/app.js", "/replay/style.css"}
+	if !slices.Equal(refs, wantRefs) {
+		t.Errorf("replay/index.html references = %v, want %v", refs, wantRefs)
+	}
+	fsys := WebFS()
+	for _, ref := range refs {
+		if !strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "//") {
+			t.Errorf("reference %q is not a root-relative local path", ref)
+		}
+		if strings.Contains(ref, "..") {
+			t.Errorf("reference %q escapes the web root", ref)
+		}
+		if ref == "/" {
+			continue
+		}
+		path := strings.TrimPrefix(ref, "/")
+		info, err := fs.Stat(fsys, path)
+		if err != nil {
+			t.Errorf("replay/index.html references %s, not in WebFS: %v", ref, err)
+			continue
+		}
+		if info.IsDir() || info.Size() == 0 {
+			t.Errorf("replay/index.html references %s, which is %s", ref, describeFile(info))
+		}
+	}
+
+	for _, violation := range inlineViolationsNamed("replay/index.html", page) {
+		t.Error(violation)
+	}
+
+	text := html.UnescapeString(string(page))
+	required := []string{
+		`id="back-link"`,
+		`href="/"`,
+		`id="status"`,
+		`data-state="loading"`,
+		`id="replay-project"`,
+		`id="replay-from"`,
+		`id="replay-to"`,
+		`data-range="1d"`,
+		`data-range="7d"`,
+		`data-range="31d"`,
+		`id="replay-play"`,
+		`data-state="paused"`,
+		`id="replay-speed"`,
+		`value="1"`,
+		`value="3"`,
+		`value="10"`,
+		`value="60"`,
+		`id="replay-timeline"`,
+		`id="replay-prev"`,
+		`id="replay-next"`,
+		`id="replay-current-time"`,
+		`data-time=""`,
+		`id="replay-counts"`,
+		`data-count="in-progress"`,
+		`data-count="review"`,
+		`data-count="approved"`,
+		`id="replay-units"`,
+		`class="replay-unit"`,
+		`data-item=""`,
+		`data-phase="in-progress"`,
+		`data-phase="rework"`,
+		`data-phase="review"`,
+		`data-phase="approved"`,
+		`data-start=""`,
+		`data-end=""`,
+		`data-marker="landed"`,
+		`data-marker="completed"`,
+		`data-marker="withdrawn"`,
+		`data-at=""`,
+		`id="replay-session-filter"`,
+		`id="replay-events"`,
+		`class="replay-entry"`,
+		`data-kind="event"`,
+		`data-kind="wait"`,
+		`data-kind="pending"`,
+		`data-kind="decision"`,
+		`data-kind="anomaly"`,
+		`data-id=""`,
+		`data-field="time"`,
+		`data-field="session"`,
+		`data-field="action"`,
+		`data-field="item"`,
+		`data-field="reason"`,
+		`data-field="causes"`,
+		`data-field="wait-kind"`,
+		`data-field="wait-target"`,
+		`data-field="text"`,
+		`data-part="start"`,
+		`data-part="end"`,
+		`data-part="raise"`,
+		`data-part="resolve"`,
+		`data-part="raised"`,
+		`data-part="dismissed"`,
+		`data-part="cleared"`,
+		`data-backfilled="true"`,
+		`id="replay-sessions"`,
+		`class="replay-session"`,
+		`data-session=""`,
+		`data-kind="busy"`,
+		`data-level="1"`,
+		`data-level="2"`,
+		`data-level="3"`,
+		`data-level="4"`,
+		`data-level="5"`,
+		`data-wait-id=""`,
+		`data-kind="unknown"`,
+		`data-kind="waiting"`,
+		`data-kind="waiting-decision"`,
+		`data-kind="no-telemetry"`,
+		`data-kind="day-summary"`,
+		`data-kind="raw-deleted"`,
+		`data-day=""`,
+		`id="replay-drops"`,
+		`data-drops-day=""`,
+		`id="replay-details"`,
+		`data-record-name="api_request"`,
+		`data-record-name="api_error"`,
+		`data-record-name="tool_result"`,
+		`Choose a project`,
+		`Project <name> is not registered`,
+		`No projects registered`,
+		`Raw telemetry deleted`,
+		`Cannot reach the service`,
+		`No telemetry received`,
+		`In progress`,
+		`Rework`,
+		`Waiting for review`,
+		`Approved, waiting to land`,
+		`Landed`,
+		`Completed`,
+		`Withdrawn`,
+		`Unknown`,
+		`Waiting`,
+		`Waiting for user decision`,
+		`No registered cause`,
+		`None`,
+		`Last day`,
+		`Last 7 days`,
+		`Last 31 days`,
+		`Back to dashboard`,
+		`Replay`,
+		`Dropped telemetry on <day>: <count> (<reason>)`,
+		`Waiting for an answer from <session>`,
+		`Waiting for machine load`,
+		`Waiting because of a conflict with <item>`,
+		`Waiting for an external condition`,
+	}
+	for _, want := range required {
+		if !strings.Contains(text, want) {
+			t.Errorf("replay/index.html does not contain %q", want)
+		}
+	}
+}
+
+func describeFile(info fs.FileInfo) string {
+	if info.IsDir() {
+		return "a directory"
+	}
+	if info.Size() == 0 {
+		return "empty"
+	}
+	return "a non-empty file"
+}
+
 func inlineViolations(index []byte) []string {
+	return inlineViolationsNamed("index.html", index)
+}
+
+func inlineViolationsNamed(name string, index []byte) []string {
 	var violations []string
 	for _, tag := range tagRE.FindAllString(string(index), -1) {
 		if isClosingTag(tag) {
 			continue
 		}
-		name := tagName(tag)
-		if name == "style" {
-			violations = append(violations, fmt.Sprintf("index.html has a style element: %s", tag))
+		element := tagName(tag)
+		if element == "style" {
+			violations = append(violations, fmt.Sprintf("%s has a style element: %s", name, tag))
 		}
 		for _, attr := range tagAttrs(tag) {
 			if attr.name == "style" {
-				violations = append(violations, fmt.Sprintf("index.html has an inline style attribute: %s", tag))
+				violations = append(violations, fmt.Sprintf("%s has an inline style attribute: %s", name, tag))
 			}
 			if strings.HasPrefix(attr.name, "on") {
-				violations = append(violations, fmt.Sprintf("index.html has an event handler attribute %q: %s", attr.name, tag))
+				violations = append(violations, fmt.Sprintf("%s has an event handler attribute %q: %s", name, attr.name, tag))
 			}
 		}
 	}
@@ -286,18 +517,18 @@ func inlineViolations(index []byte) []string {
 	opens := openScript.FindAllString(string(index), -1)
 	scripts := scriptRE.FindAllSubmatch(index, -1)
 	if len(opens) != len(scripts) {
-		violations = append(violations, fmt.Sprintf("index.html has %d script start tags and %d closed script elements", len(opens), len(scripts)))
+		violations = append(violations, fmt.Sprintf("%s has %d script start tags and %d closed script elements", name, len(opens), len(scripts)))
 	}
 	for _, script := range scripts {
 		openingAttrs := tagAttrs("<script" + string(script[1]) + ">")
 		if _, ok := attrValue(openingAttrs, "src"); !ok {
-			violations = append(violations, fmt.Sprintf("inline script element has no src: %s", script[0]))
+			violations = append(violations, fmt.Sprintf("%s has an inline script element with no src: %s", name, script[0]))
 		}
 		if strings.TrimSpace(string(script[2])) != "" {
-			violations = append(violations, fmt.Sprintf("inline script element has content: %s", script[0]))
+			violations = append(violations, fmt.Sprintf("%s has an inline script element with content: %s", name, script[0]))
 		}
 		if scriptType, _ := attrValue(openingAttrs, "type"); scriptType != "module" {
-			violations = append(violations, fmt.Sprintf("script type = %q, want module", scriptType))
+			violations = append(violations, fmt.Sprintf("%s script type = %q, want module", name, scriptType))
 		}
 	}
 	return violations
@@ -381,6 +612,27 @@ func TestWebFSServePage(t *testing.T) {
 		t.Errorf("GET /api/v1/dashboard = %d %q, want 200 API response", resp.StatusCode, body)
 	}
 
+	replayPage := string(readReplayIndex(t))
+	for _, path := range []string{"/replay/", "/replay"} {
+		resp, body = get(t, http.MethodGet, path)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", path, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Errorf("GET %s Cache-Control = %q, want no-cache", path, got)
+		}
+		if body != replayPage {
+			t.Errorf("GET %s body is not the replay page: %q", path, body)
+		}
+	}
+
+	for _, asset := range []string{"/replay/app.js", "/replay/style.css"} {
+		resp, _ = get(t, http.MethodGet, asset)
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", asset, resp.StatusCode)
+		}
+	}
+
 	resp, _ = get(t, http.MethodGet, "/missing.js")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET /missing.js status = %d, want 404", resp.StatusCode)
@@ -389,6 +641,13 @@ func TestWebFSServePage(t *testing.T) {
 	resp, _ = get(t, http.MethodPost, "/")
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("POST / status = %d, want 405", resp.StatusCode)
+	}
+
+	for _, path := range []string{"/replay/", "/replay"} {
+		resp, _ = get(t, http.MethodPost, path)
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s status = %d, want 405", path, resp.StatusCode)
+		}
 	}
 }
 
