@@ -244,7 +244,7 @@ func (s *service) apply(tx *gorm.DB, c checked) ([]Anomaly, error) {
 	}
 
 	var outages []external.Outage
-	if since, ok := watchingSince(rows); ok {
+	if since, ok := outageSince(rows, c.Result.Found); ok {
 		var err error
 		outages, err = s.external.Outages(tx, c.Project, since)
 		if err != nil {
@@ -369,6 +369,22 @@ func encodeCandidateFields(cand candidate) (string, string, error) {
 		return "", "", err
 	}
 	return tell, basis, nil
+}
+
+// outageSince returns the earliest time the outage lookup must cover: the
+// earliest watching row's since and any candidate's grace start.
+func outageSince(rows []anomalyRow, candidates []candidate) (time.Time, bool) {
+	earliest, found := watchingSince(rows)
+	for _, cand := range candidates {
+		if cand.GraceFrom.IsZero() {
+			continue
+		}
+		if !found || cand.GraceFrom.Before(earliest) {
+			earliest = cand.GraceFrom
+			found = true
+		}
+	}
+	return earliest, found
 }
 
 func watchingSince(rows []anomalyRow) (time.Time, bool) {

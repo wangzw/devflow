@@ -94,6 +94,15 @@ func originCheckRaisedTo(t *testing.T, row anomalyRow) []session.SessionID {
 	return ids
 }
 
+func originCheckOutageSince(calls []outageCall, project external.ProjectID, since time.Time) bool {
+	for _, call := range calls {
+		if call.Project == project && call.Since.Equal(since) {
+			return true
+		}
+	}
+	return false
+}
+
 func originCheckNoticeForID(t *testing.T, notices []standInNoticeRow, id AnomalyID) (standInNoticeRow, bool) {
 	t.Helper()
 	for _, notice := range notices {
@@ -1109,6 +1118,152 @@ func TestOriginScenarioUnknownReasonChange(t *testing.T) {
 	}
 	if notice, ok := originCheckNoticeForID(t, notices, watching.ID); !ok || notice.ItemID != 71 {
 		t.Errorf("new reason notice = %+v (found=%v), want item 71", notice, ok)
+	}
+}
+
+// TestOriginGraceFirstObservationAfterOutage checks an origin-unknown unit
+// first observed after a GitHub outage starts its grace at the outage recovery
+// time, not at the original submission.
+func TestOriginGraceFirstObservationAfterOutage(t *testing.T) {
+	t.Parallel()
+
+	t0 := checkBase
+	grace := 10 * time.Minute
+	f := newCheckFixture(t, t0, Options{Interval: time.Minute, Grace: grace})
+	f.addProject(1, "example/app")
+	f.led.putOriginsFrom(60)
+	f.led.putItem(originCheckUnit(71, 61, "Fix date parsing", 101, ledger.EventSubmitted))
+	originCheckHelperUnits(f, t0)
+	created := t0.Add(-20 * time.Minute)
+	f.led.putEvents(71,
+		ledger.EventRecord{ID: 710, Item: 71, Event: ledger.EventCreated, ChangesStatus: true, At: created},
+		ledger.EventRecord{ID: 711, Item: 71, Event: ledger.EventSubmitted, ChangesStatus: true, At: t0},
+	)
+	f.led.putOrigin(71, ledger.DefectOrigin{Item: 71, Unknown: "logs incomplete", At: created.Add(time.Minute)})
+	f.ext.putOutages(1, external.Outage{Source: external.SourceGitHub, From: t0.Add(6 * time.Minute), To: t0.Add(12 * time.Minute), Detail: "github unavailable"})
+	f.ext.putFacts(1, originCheckFacts(t0.Add(-time.Minute), originCheckIssue(61, "Bug", "Fix date parsing")))
+	rules := checkEmptyRules(t)
+
+	frozenAt := t0.Add(10 * time.Minute)
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: frozenAt, Rules: rules}); err != nil {
+		t.Fatalf("frozen check: %v", err)
+	}
+	if rows := loadCheckAnomalies(t, f.db); len(rows) != 0 {
+		t.Fatalf("rows during outage = %+v, want none", rows)
+	}
+
+	f.ext.putFacts(1, originCheckFacts(t0.Add(15*time.Minute), originCheckIssue(61, "Bug", "Fix date parsing")))
+	recoveredAt := t0.Add(16 * time.Minute)
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: recoveredAt, Rules: rules}); err != nil {
+		t.Fatalf("first recovered check: %v", err)
+	}
+	rows := loadCheckAnomalies(t, f.db)
+	row := originCheckMustRow(t, rows, KindOriginUnknown, "item/71")
+	if row.RaisedAt != nil || row.NotifiedAt != nil || !row.Since.Equal(t0) {
+		t.Fatalf("row after recovery = %+v, want watching since %v", row, t0)
+	}
+	if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+		t.Fatalf("notices after recovery = %+v, want none", notices)
+	}
+	if !originCheckOutageSince(f.ext.outageCalls, 1, t0) {
+		t.Errorf("outage calls = %+v, want a lookup from %v", f.ext.outageCalls, t0)
+	}
+
+	beforeDue := t0.Add(21 * time.Minute)
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: beforeDue, Rules: rules}); err != nil {
+		t.Fatalf("before recovered grace check: %v", err)
+	}
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 || rows[0].ID != row.ID || rows[0].RaisedAt != nil {
+		t.Fatalf("row before recovered grace = %+v, want still watching", rows)
+	}
+
+	dueAt := t0.Add(22 * time.Minute)
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: dueAt, Rules: rules}); err != nil {
+		t.Fatalf("recovered due check: %v", err)
+	}
+	rows = loadCheckAnomalies(t, f.db)
+	if len(rows) != 1 || rows[0].ID != row.ID || rows[0].RaisedAt == nil || !rows[0].RaisedAt.Equal(dueAt) ||
+		rows[0].NotifiedAt == nil || !rows[0].NotifiedAt.Equal(dueAt) {
+		t.Fatalf("row at recovered grace = %+v, want raised and notified at %v", rows, dueAt)
+	}
+	notices := loadStandInNotices(t, f.db)
+	if len(notices) != 1 || notices[0].ItemID != 71 {
+		t.Fatalf("notices at recovered grace = %+v, want one for item 71", notices)
+	}
+}
+
+// TestOriginGraceLaterWatchingRowOutage checks an outage ending before an
+// existing watching row's since still resets the grace of a new origin-unknown
+// candidate whose grace started earlier.
+func TestOriginGraceLaterWatchingRowOutage(t *testing.T) {
+	t.Parallel()
+
+	t0 := checkBase
+	grace := 10 * time.Minute
+	f := newCheckFixture(t, t0, Options{Interval: time.Minute, Grace: grace})
+	f.addProject(1, "example/app")
+	f.led.putOriginsFrom(60)
+	f.led.putItem(originCheckUnit(71, 61, "Fix date parsing", 101, ledger.EventSubmitted))
+	f.led.putItem(originCheckUnit(72, 62, "Fix import encoding", 101, ledger.EventCreated))
+	originCheckHelperUnits(f, t0)
+	created := t0.Add(-20 * time.Minute)
+	f.led.putEvents(71,
+		ledger.EventRecord{ID: 710, Item: 71, Event: ledger.EventCreated, ChangesStatus: true, At: created},
+		ledger.EventRecord{ID: 711, Item: 71, Event: ledger.EventSubmitted, ChangesStatus: true, At: t0},
+	)
+	f.led.putOrigin(71, ledger.DefectOrigin{Item: 71, Unknown: "logs incomplete", At: created.Add(time.Minute)})
+	existingSince := t0.Add(14 * time.Minute)
+	existing := listTestRow(t, KindOriginUnrecorded, "item/72", existingSince)
+	existing.ItemID = itemIDPointer(72)
+	existing = listTestInsert(t, f.db, existing)
+	f.ext.putOutages(1, external.Outage{Source: external.SourceGitHub, From: t0.Add(6 * time.Minute), To: t0.Add(12 * time.Minute), Detail: "github unavailable"})
+	f.ext.putFacts(1, originCheckFacts(t0.Add(15*time.Minute),
+		originCheckIssue(61, "Bug", "Fix date parsing"),
+		originCheckIssue(62, "Bug", "Fix import encoding"),
+	))
+	rules := checkEmptyRules(t)
+
+	recoveredAt := t0.Add(16 * time.Minute)
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: recoveredAt, Rules: rules}); err != nil {
+		t.Fatalf("first recovered check: %v", err)
+	}
+	rows := loadCheckAnomalies(t, f.db)
+	if len(rows) != 2 {
+		t.Fatalf("rows after recovery = %d, want existing and new watching rows: %+v", len(rows), rows)
+	}
+	first := originCheckMustRow(t, rows, KindOriginUnknown, "item/71")
+	if first.RaisedAt != nil || first.NotifiedAt != nil || !first.Since.Equal(t0) {
+		t.Fatalf("origin-unknown row = %+v, want watching since %v", first, t0)
+	}
+	kept := originCheckMustRow(t, rows, KindOriginUnrecorded, "item/72")
+	if kept.ID != existing.ID || kept.RaisedAt != nil || !kept.Since.Equal(existingSince) {
+		t.Errorf("existing row = %+v, want row %d watching since %v", kept, existing.ID, existingSince)
+	}
+	if notices := loadStandInNotices(t, f.db); len(notices) != 0 {
+		t.Fatalf("notices after recovery = %+v, want none", notices)
+	}
+	if !originCheckOutageSince(f.ext.outageCalls, 1, t0) {
+		t.Errorf("outage calls = %+v, want a lookup from candidate grace start %v", f.ext.outageCalls, t0)
+	}
+
+	dueAt := t0.Add(22 * time.Minute)
+	if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: dueAt, Rules: rules}); err != nil {
+		t.Fatalf("recovered due check: %v", err)
+	}
+	rows = loadCheckAnomalies(t, f.db)
+	raised := originCheckMustRow(t, rows, KindOriginUnknown, "item/71")
+	if raised.ID != first.ID || raised.RaisedAt == nil || !raised.RaisedAt.Equal(dueAt) ||
+		raised.NotifiedAt == nil || !raised.NotifiedAt.Equal(dueAt) {
+		t.Fatalf("origin-unknown row at recovered grace = %+v, want raised and notified at %v", raised, dueAt)
+	}
+	kept = originCheckMustRow(t, rows, KindOriginUnrecorded, "item/72")
+	if kept.ID != existing.ID || kept.RaisedAt != nil {
+		t.Errorf("existing row at recovered grace = %+v, want still watching", kept)
+	}
+	notices := loadStandInNotices(t, f.db)
+	if len(notices) != 1 || notices[0].ItemID != 71 {
+		t.Fatalf("notices at recovered grace = %+v, want one for item 71", notices)
 	}
 }
 

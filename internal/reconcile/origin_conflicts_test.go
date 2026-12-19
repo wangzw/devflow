@@ -65,6 +65,11 @@ func TestOriginConflictsReturnsLiveRaisedRows(t *testing.T) {
 	otherProject.RaisedAt = &raised
 	otherProject = listTestInsert(t, db, otherProject)
 
+	unrequested := listTestRow(t, KindOriginConflict, "item/16", base)
+	unrequested.ItemID = itemIDPointer(16)
+	unrequested.RaisedAt = &raised
+	unrequested = listTestInsert(t, db, unrequested)
+
 	items := []ledger.ItemID{15, 10, 11, 10, 0, 12, 13, 14, 15}
 	got, err := svc.OriginConflicts(db, items)
 	if err != nil {
@@ -89,10 +94,13 @@ func TestOriginConflictsReturnsLiveRaisedRows(t *testing.T) {
 	if !ok || conflict.Anomaly != otherProject.ID || !conflict.DismissedAt.IsZero() || conflict.Reason != "" || conflict.DismissedBasis != "" {
 		t.Errorf("item 15 conflict = %+v (ok=%v), want other-project anomaly %d only", conflict, ok, otherProject.ID)
 	}
-	for _, absent := range []ledger.ItemID{0, 12, 13, 14} {
+	for _, absent := range []ledger.ItemID{0, 12, 13, 14, 16} {
 		if _, exists := got[absent]; exists {
 			t.Errorf("OriginConflicts returned excluded item %d", absent)
 		}
+	}
+	if unrequested.ID == 0 {
+		t.Fatal("unrequested origin-conflict row was not inserted")
 	}
 
 	empty, err := svc.OriginConflicts(db, nil)

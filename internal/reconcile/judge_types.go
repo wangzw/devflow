@@ -22,7 +22,7 @@ type candidate struct {
 	Tips      []string          // only commits-after-submit: tips added after submission, deduplicated and sorted
 	Text      string            // facts only; no session names
 	Sources   []external.Source // external sources the check relies on; grace time restarts from their latest recovery to readable
-	Grace     bool              // wait for the full grace time during scheduled checks only; true for the eleven external mismatches, false otherwise
+	Grace     bool              // wait for the full grace time during scheduled checks only; true for kinds with a grace time, false otherwise
 	GraceFrom time.Time         // start of the grace time for a new observation row; zero means the check time
 }
 

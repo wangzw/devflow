@@ -141,7 +141,10 @@ func TestGatherFields(t *testing.T) {
 		external.SourceClone:  now.Add(-time.Minute),
 	}
 	facts := external.Facts{
-		Issues:       []external.Issue{{Number: 7, Title: "issue seven", Open: true}},
+		Issues: []external.Issue{
+			{Number: 7, Title: "issue seven", Open: true},
+			{Number: 41, Title: "issue forty-one", Open: true, Type: "Bug"},
+		},
 		Branches:     []external.Branch{{Name: "feature/app"}},
 		Worktrees:    []external.Worktree{{Path: "/tmp/wt"}},
 		PullRequests: []external.PullRequest{{Number: 9, Title: "pull nine"}},
@@ -176,6 +179,14 @@ func TestGatherFields(t *testing.T) {
 	}
 	led.putBranches(project.ID, branches...)
 	led.putBranches(otherProject.ID, ledger.RegisteredBranch{Item: 21, Event: 1, Branch: "feature/other", Use: ledger.UseWork})
+	led.putOriginsFrom(10)
+	origin11 := ledger.DefectOrigin{Item: 11, Items: []ledger.ItemID{12}, At: now.Add(-time.Hour)}
+	trace11 := ledger.OriginTrace{
+		Event: 55, Item: 11, Current: true, State: ledger.TraceReady, TracedAt: now.Add(-time.Minute),
+		Lines: []ledger.TraceLine{{Fix: "aaaa1111", Commit: "bbbb2222", Unit: 13, Lines: 2}},
+	}
+	led.putOrigin(11, origin11)
+	led.putTraces(11, trace11)
 
 	localItems := []ledger.Item{
 		{ID: 10, Project: 1, Kind: ledger.KindTask, Title: "task ten", Status: ledger.EventDispatched, StepStartedAt: now.Add(-10 * time.Minute), Owner: 101},
@@ -402,6 +413,15 @@ func TestGatherFields(t *testing.T) {
 	if !slices.Equal(in.Branches, branches) {
 		t.Errorf("Branches = %+v, want %+v", in.Branches, branches)
 	}
+	if in.OriginsFrom != 10 {
+		t.Errorf("OriginsFrom = %d, want 10", in.OriginsFrom)
+	}
+	if want := map[ledger.ItemID]ledger.DefectOrigin{11: origin11}; !reflect.DeepEqual(in.Origins, want) {
+		t.Errorf("Origins = %+v, want %+v", in.Origins, want)
+	}
+	if want := map[ledger.ItemID][]ledger.OriginTrace{11: {trace11}}; !reflect.DeepEqual(in.Traces, want) {
+		t.Errorf("Traces = %+v, want %+v", in.Traces, want)
+	}
 	wantPendings := map[ledger.ItemID][]ledger.Span{10: pending10, 11: pending11}
 	if !reflect.DeepEqual(in.Pendings, wantPendings) {
 		t.Errorf("Pendings = %v, want %v", in.Pendings, wantPendings)
@@ -499,6 +519,15 @@ func TestGatherFields(t *testing.T) {
 	}
 	if calls := gatherCallsByMethod(led.calls, "UsualCI"); len(calls) != 0 {
 		t.Errorf("UsualCI calls = %+v, want none", calls)
+	}
+	if calls := gatherCallsByMethod(led.calls, "OriginsFrom"); len(calls) != 1 {
+		t.Errorf("OriginsFrom calls = %+v, want one", calls)
+	}
+	if calls := gatherCallsByMethod(led.calls, "Origins"); len(calls) != 1 || !slices.Equal(calls[0].Items, []ledger.ItemID{11}) {
+		t.Errorf("Origins calls = %+v, want one for [11]", calls)
+	}
+	if calls := gatherCallsByMethod(led.calls, "Traces"); len(calls) != 1 || !slices.Equal(calls[0].Items, []ledger.ItemID{11}) {
+		t.Errorf("Traces calls = %+v, want one for [11]", calls)
 	}
 
 	extFacts := 0
