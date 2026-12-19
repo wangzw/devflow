@@ -11,8 +11,13 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
+	speedhttp "github.com/vislake/speed/pkg/http"
+
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
@@ -395,11 +400,11 @@ func TestTraceMigrationOriginsFrom(t *testing.T) {
 		if itemCount != 2 || eventCount != 1 {
 			t.Fatalf("upgraded rows = %d items, %d events, want 2 and 1", itemCount, eventCount)
 		}
-		svc := newService(db, nil, nil, clk)
+		upgradedSvc := newService(db, nil, nil, clk)
 		var originsFrom ItemID
 		if err := dbtx.Read(t.Context(), db, func(tx *gorm.DB) error {
 			var err error
-			originsFrom, err = svc.OriginsFrom(tx)
+			originsFrom, err = upgradedSvc.OriginsFrom(tx)
 			return err
 		}); err != nil {
 			t.Fatalf("OriginsFrom after upgrade: %v", err)
@@ -424,18 +429,68 @@ func TestTraceMigrationOriginsFrom(t *testing.T) {
 		}
 		closeDB()
 		db2, _ := openMigrationsAt(t, path, Module(Options{Clock: clk}))
-		svc2 := newService(db2, nil, nil, clk)
-		var reopened ItemID
-		if err := dbtx.Read(t.Context(), db2, func(tx *gorm.DB) error {
-			var err error
-			reopened, err = svc2.OriginsFrom(tx)
-			return err
-		}); err != nil {
-			t.Fatalf("OriginsFrom after reopening: %v", err)
+		ext := newFakeExternal(t, db2)
+		sessions := newFakeSessions(ext)
+
+		startModule := func(label string) (*service, func()) {
+			t.Helper()
+			m := Module(Options{Clock: clk})
+			reg := core.New()
+			supply(t, reg, "test-db", (*speeddb.Database)(nil), testDatabase{handle: db2})
+			supply(t, reg, "test-router", (*speedhttp.Router)(nil), newCapturingRouter(apiEndpoint))
+			supply(t, reg, "test-external", (*external.Service)(nil), ext)
+			supply(t, reg, "test-session", (*session.Service)(nil), sessions)
+			instance, err := m.New(t.Context(), reg)
+			if err != nil {
+				t.Fatalf("%s module New: %v", label, err)
+			}
+			svc, ok := instance.(*service)
+			if !ok || svc == nil {
+				t.Fatalf("%s module New returned %T, want *service", label, instance)
+			}
+			if err := m.Init(t.Context(), reg, instance); err != nil {
+				t.Fatalf("%s module Init: %v", label, err)
+			}
+			if err := m.Start(t.Context(), reg, instance); err != nil {
+				t.Fatalf("%s module Start: %v", label, err)
+			}
+			traceWaitFor(t, label+" module idle", svc.Idle)
+			return svc, func() {
+				if err := m.Stop(t.Context(), reg, instance); err != nil {
+					t.Errorf("%s module Stop: %v", label, err)
+				}
+			}
 		}
-		if reopened != 9 {
-			t.Fatalf("OriginsFrom after reopening = %d, want 9", reopened)
+		readOriginsFrom := func(svc *service) ItemID {
+			t.Helper()
+			var got ItemID
+			if err := dbtx.Read(t.Context(), db2, func(tx *gorm.DB) error {
+				var err error
+				got, err = svc.OriginsFrom(tx)
+				return err
+			}); err != nil {
+				t.Fatalf("OriginsFrom after module start: %v", err)
+			}
+			return got
 		}
+
+		svc, stop := startModule("first")
+		if got := readOriginsFrom(svc); got != 9 {
+			stop()
+			t.Fatalf("OriginsFrom after first module start = %d, want 9", got)
+		}
+		if err := db2.Exec(`INSERT INTO items (id, project_id, kind, title, branch) VALUES (15, 7, 'unit', 'fifteen', '')`).Error; err != nil {
+			stop()
+			t.Fatalf("seeding item after module start: %v", err)
+		}
+		stop()
+
+		restarted, stopRestarted := startModule("restarted")
+		if got := readOriginsFrom(restarted); got != 9 {
+			stopRestarted()
+			t.Fatalf("OriginsFrom after restart = %d, want 9", got)
+		}
+		stopRestarted()
 	})
 
 	t.Run("empty 0008 upgrade", func(t *testing.T) {
@@ -657,6 +712,53 @@ func TestTracesReadOrderCurrentAndLines(t *testing.T) {
 	}
 }
 
+// TestTraceReadIgnoresOriginsFrom checks Traces returns stored traces even when
+// origins-from is at or beyond the traced item.
+func TestTraceReadIgnoresOriginsFrom(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	project := f.external.addProject("example/app")
+	item := traceTestItem(t, f, project, KindUnit, 31)
+	traceTestEvent(t, f, newEvent{Item: item, Event: EventCreated})
+	landed := traceTestEvent(t, f, newEvent{Item: item, Event: EventLanded, Commit: "c1"})
+	at := f.clock.Now()
+	traceTestTraceRow(t, f, landed, item, TraceReady, "", &at)
+	traceTestFixRow(t, f, landed, "c1", TraceReady, "", 0, &at)
+
+	readTraces := func() []OriginTrace {
+		t.Helper()
+		var got map[ItemID][]OriginTrace
+		if err := dbtx.Read(t.Context(), f.db, func(tx *gorm.DB) error {
+			var err error
+			got, err = f.svc.Traces(tx, []ItemID{item})
+			return err
+		}); err != nil {
+			t.Fatalf("Traces: %v", err)
+		}
+		return got[item]
+	}
+	for _, position := range []ItemID{item, item + 100} {
+		if err := traceTestExec(t, f.db, `UPDATE ledger_positions SET seq = ? WHERE name = ?`, int64(position), originsFromPosition); err != nil {
+			t.Fatalf("setting origins-from to %d: %v", position, err)
+		}
+		var originsFrom ItemID
+		if err := dbtx.Read(t.Context(), f.db, func(tx *gorm.DB) error {
+			var err error
+			originsFrom, err = f.svc.OriginsFrom(tx)
+			return err
+		}); err != nil {
+			t.Fatalf("OriginsFrom at %d: %v", position, err)
+		}
+		if originsFrom != position {
+			t.Fatalf("OriginsFrom = %d, want %d", originsFrom, position)
+		}
+		traces := readTraces()
+		if len(traces) != 1 || traces[0].Event != landed || traces[0].State != "ready" {
+			t.Fatalf("Traces with origins-from %d = %+v, want stored ready trace for event %d", position, traces, landed)
+		}
+	}
+}
+
 // TestTracesSoftDeleteLaterLanding checks Traces hides a soft-deleted later
 // landing and makes the earlier landing current.
 func TestTracesSoftDeleteLaterLanding(t *testing.T) {
@@ -856,14 +958,14 @@ func TestInsertOriginTraceAndAddFixes(t *testing.T) {
 	}
 
 	noFixes := readTrace(noFixesEvent)
-	if noFixes.State != TracePending || noFixes.Detail != traceDetailFixUnknown || noFixes.TracedAt != nil {
+	if noFixes.State != "pending" || noFixes.Detail != "fix commits not known yet" || noFixes.TracedAt != nil {
 		t.Errorf("trace without commits = %+v, want pending with fix commits not known yet", noFixes)
 	}
 	if fixes := readFixes(noFixesEvent); len(fixes) != 0 {
 		t.Errorf("fixes without commits = %+v, want none", fixes)
 	}
 	withFixes := readTrace(withFixesEvent)
-	if withFixes.State != TracePending || withFixes.Detail != traceDetailNotTraced || withFixes.TracedAt != nil {
+	if withFixes.State != "pending" || withFixes.Detail != "not traced yet" || withFixes.TracedAt != nil {
 		t.Errorf("trace with commits = %+v, want pending with not traced yet", withFixes)
 	}
 	fixes := readFixes(withFixesEvent)
@@ -871,7 +973,7 @@ func TestInsertOriginTraceAndAddFixes(t *testing.T) {
 		t.Fatalf("fixes with commits = %+v, want sorted aaa, bbb", fixes)
 	}
 	for _, fix := range fixes {
-		if fix.State != TraceFixUntried || fix.Detail != "" || fix.Timeouts != 0 || fix.TracedAt != nil {
+		if fix.State != "untried" || fix.Detail != "" || fix.Timeouts != 0 || fix.TracedAt != nil {
 			t.Errorf("initial fix = %+v, want untried with empty details", fix)
 		}
 	}
@@ -888,7 +990,7 @@ func TestInsertOriginTraceAndAddFixes(t *testing.T) {
 		t.Fatal("addOriginTraceFixes returned false, want true")
 	}
 	afterAdd := readTrace(noFixesEvent)
-	if afterAdd.State != TracePending || afterAdd.Detail != traceDetailNotTraced || afterAdd.TracedAt != nil {
+	if afterAdd.State != "pending" || afterAdd.Detail != "not traced yet" || afterAdd.TracedAt != nil {
 		t.Errorf("trace after adding fixes = %+v, want pending with not traced yet", afterAdd)
 	}
 	addedFixes := readFixes(noFixesEvent)

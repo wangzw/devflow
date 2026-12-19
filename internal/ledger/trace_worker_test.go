@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,6 +241,60 @@ func startTraceWorker(t *testing.T, svc *service) {
 	traceWaitFor(t, "trace worker idle", svc.Idle)
 }
 
+type traceNoWakeBlame struct {
+	calls   atomic.Int32
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *traceNoWakeBlame) fn(ctx context.Context, _ external.ProjectID, _ string) ([]external.Blamed, error) {
+	b.calls.Add(1)
+	select {
+	case <-b.release:
+		return []external.Blamed{}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (b *traceNoWakeBlame) unblock() {
+	b.once.Do(func() { close(b.release) })
+}
+
+func traceStartNoWakeWorker(t *testing.T, e *traceWorkerEnv) (EventID, *traceNoWakeBlame) {
+	t.Helper()
+	unit, landed := e.unit("unit", "landing")
+	blame := &traceNoWakeBlame{release: make(chan struct{})}
+	e.f.external.BlameFn = blame.fn
+	startTraceWorker(t, e.f.svc)
+	e.addTrace(landed, unit, "fix1")
+	if !e.f.svc.traces.idle() {
+		t.Fatal("trace worker is not idle before the non-waking write")
+	}
+	t.Cleanup(func() {
+		e.f.svc.traces.stop()
+		blame.unblock()
+	})
+	return landed, blame
+}
+
+func traceAssertNotWoken(t *testing.T, e *traceWorkerEnv, landed EventID, blame *traceNoWakeBlame, label string) {
+	t.Helper()
+	if !e.f.svc.traces.idle() {
+		t.Errorf("trace worker woken by %s", label)
+	}
+	e.f.clock.Advance(30 * time.Second)
+	if !e.f.svc.traces.idle() {
+		t.Errorf("trace worker not idle after advancing clock following %s", label)
+	}
+	if got := blame.calls.Load(); got != 0 {
+		t.Errorf("Blame calls after %s = %d, want 0", label, got)
+	}
+	if trace := traceWorkerTraceRow(t, e.f, landed); trace.State != "pending" || trace.Detail != "not traced yet" {
+		t.Errorf("trace after %s = %+v, want pending not traced yet", label, trace)
+	}
+}
+
 // TestTraceWorkerStateMapping checks mapping of each Blame outcome to a fix
 // and whole landing state, including timeout precedence and invalid-argument
 // rejections.
@@ -255,44 +310,44 @@ func TestTraceWorkerStateMapping(t *testing.T) {
 		{
 			name:       "merge commit",
 			err:        apperr.New(apperr.InvalidArgument, "merge commit"),
-			wantState:  TraceUnavailable,
+			wantState:  "unavailable",
 			wantDetail: "merge commit",
 		},
 		{
 			name:       "commit no longer exists",
 			err:        apperr.New(apperr.InvalidArgument, "commit no longer exists"),
-			wantState:  TraceUnavailable,
+			wantState:  "unavailable",
 			wantDetail: "commit no longer exists",
 		},
 		{
 			name:       "ambiguous commit id",
 			err:        apperr.New(apperr.InvalidArgument, "ambiguous commit id"),
-			wantState:  TraceUnavailable,
+			wantState:  "unavailable",
 			wantDetail: "ambiguous commit id",
 		},
 		{
 			name:       "other invalid argument",
 			err:        apperr.New(apperr.InvalidArgument, "invalid revision"),
-			wantState:  TraceUnavailable,
+			wantState:  "unavailable",
 			wantDetail: "invalid revision",
 		},
 		{
 			name:       "external unavailable",
 			err:        apperr.New(apperr.ExternalUnavailable, "clone history is incomplete"),
-			wantState:  TracePending,
+			wantState:  "pending",
 			wantDetail: "clone history is incomplete",
 		},
 		{
 			name:       "plain git failure",
 			err:        errors.New("git blame failed"),
-			wantState:  TracePending,
+			wantState:  "pending",
 			wantDetail: "git blame failed",
 		},
 		{
 			name:         "timeout before error code",
 			err:          apperr.Wrap(apperr.InvalidArgument, external.ErrBlameTimeout, "merge commit"),
-			wantState:    TracePending,
-			wantDetail:   traceDetailTimeout,
+			wantState:    "pending",
+			wantDetail:   "timed out (30 seconds)",
 			wantTimeouts: 1,
 		},
 	}
@@ -314,12 +369,8 @@ func TestTraceWorkerStateMapping(t *testing.T) {
 			}
 			traceWorkerAssertPtrTime(t, "fix TracedAt", fix.TracedAt, at)
 			trace := traceWorkerTraceRow(t, e.f, landed)
-			wantTraceState := TracePending
-			if tc.wantState == TraceUnavailable {
-				wantTraceState = TraceUnavailable
-			}
-			if trace.State != wantTraceState || trace.Detail != tc.wantDetail {
-				t.Errorf("trace = %+v, want state %s detail %q", trace, wantTraceState, tc.wantDetail)
+			if trace.State != tc.wantState || trace.Detail != tc.wantDetail {
+				t.Errorf("trace = %+v, want state %s detail %q", trace, tc.wantState, tc.wantDetail)
 			}
 			traceWorkerAssertPtrTime(t, "trace TracedAt", trace.TracedAt, at)
 			if lines := traceWorkerLineRows(t, e.f, landed); len(lines) != 0 {
@@ -361,19 +412,19 @@ func TestTraceWorkerTimeoutSequence(t *testing.T) {
 
 	t1 := round("first timeout")
 	fix := traceWorkerFixRow(t, e.f, landed, "fix1")
-	if fix.State != TracePending || fix.Detail != traceDetailTimeout || fix.Timeouts != 1 {
+	if fix.State != "pending" || fix.Detail != "timed out (30 seconds)" || fix.Timeouts != 1 {
 		t.Fatalf("after first timeout fix = %+v, want pending timeout with timeouts 1", fix)
 	}
 	traceWorkerAssertPtrTime(t, "round 1 fix TracedAt", fix.TracedAt, t1)
 	trace := traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TracePending || trace.Detail != traceDetailTimeout {
+	if trace.State != "pending" || trace.Detail != "timed out (30 seconds)" {
 		t.Fatalf("after first timeout trace = %+v, want pending timeout", trace)
 	}
 	traceWorkerAssertPtrTime(t, "round 1 trace TracedAt", trace.TracedAt, t1)
 
 	t2 := round("second timeout")
 	fix = traceWorkerFixRow(t, e.f, landed, "fix1")
-	if fix.State != TracePending || fix.Detail != traceDetailTimeout || fix.Timeouts != 2 {
+	if fix.State != "pending" || fix.Detail != "timed out (30 seconds)" || fix.Timeouts != 2 {
 		t.Fatalf("after second timeout fix = %+v, want pending timeout with timeouts 2", fix)
 	}
 	traceWorkerAssertPtrTime(t, "round 2 fix TracedAt", fix.TracedAt, t2)
@@ -391,12 +442,12 @@ func TestTraceWorkerTimeoutSequence(t *testing.T) {
 
 	t4 := round("third timeout")
 	fix = traceWorkerFixRow(t, e.f, landed, "fix1")
-	if fix.State != TraceUnavailable || fix.Detail != traceDetailTimeoutThrice || fix.Timeouts != 3 {
+	if fix.State != "unavailable" || fix.Detail != "timed out 3 times" || fix.Timeouts != 3 {
 		t.Fatalf("after third timeout fix = %+v, want unavailable with timed out 3 times", fix)
 	}
 	traceWorkerAssertPtrTime(t, "round 4 fix TracedAt", fix.TracedAt, t4)
 	trace = traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TraceUnavailable || trace.Detail != traceDetailTimeoutThrice {
+	if trace.State != "unavailable" || trace.Detail != "timed out 3 times" {
 		t.Fatalf("after third timeout trace = %+v, want unavailable with timed out 3 times", trace)
 	}
 	traceWorkerAssertPtrTime(t, "round 4 trace TracedAt", trace.TracedAt, t4)
@@ -406,7 +457,7 @@ func TestTraceWorkerTimeoutSequence(t *testing.T) {
 		t.Errorf("Blame calls after terminal = %d, want 4", calls)
 	}
 	trace = traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TraceUnavailable || trace.Detail != traceDetailTimeoutThrice {
+	if trace.State != "unavailable" || trace.Detail != "timed out 3 times" {
 		t.Errorf("terminal trace changed = %+v", trace)
 	}
 	traceWorkerAssertPtrTime(t, "terminal trace TracedAt", trace.TracedAt, t4)
@@ -435,7 +486,7 @@ func TestTraceWorkerTimeoutClearedOnSuccess(t *testing.T) {
 	e.f.clock.Advance(time.Minute)
 	e.run()
 	fix := traceWorkerFixRow(t, e.f, landed, "fix1")
-	if fix.State != TracePending || fix.Timeouts != 2 {
+	if fix.State != "pending" || fix.Timeouts != 2 {
 		t.Fatalf("before success fix = %+v, want pending with timeouts 2", fix)
 	}
 
@@ -443,12 +494,12 @@ func TestTraceWorkerTimeoutClearedOnSuccess(t *testing.T) {
 	at := e.f.clock.Now()
 	e.run()
 	fix = traceWorkerFixRow(t, e.f, landed, "fix1")
-	if fix.State != TraceReady || fix.Detail != "" || fix.Timeouts != 0 {
+	if fix.State != "ready" || fix.Detail != "" || fix.Timeouts != 0 {
 		t.Fatalf("after success fix = %+v, want ready with timeouts cleared", fix)
 	}
 	traceWorkerAssertPtrTime(t, "success fix TracedAt", fix.TracedAt, at)
 	trace := traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TraceReady || trace.Detail != "" {
+	if trace.State != "ready" || trace.Detail != "" {
 		t.Fatalf("trace after success = %+v, want ready", trace)
 	}
 	traceWorkerAssertPtrTime(t, "success trace TracedAt", trace.TracedAt, at)
@@ -477,16 +528,16 @@ func TestTraceWorkerMixedUnavailableReady(t *testing.T) {
 	e.run()
 
 	trace := traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TraceReady || trace.Detail != "" {
+	if trace.State != "ready" || trace.Detail != "" {
 		t.Fatalf("trace = %+v, want ready", trace)
 	}
 	traceWorkerAssertPtrTime(t, "trace TracedAt", trace.TracedAt, at)
 	merge := traceWorkerFixRow(t, e.f, landed, "a-merge")
-	if merge.State != TraceUnavailable || merge.Detail != "merge commit" {
+	if merge.State != "unavailable" || merge.Detail != "merge commit" {
 		t.Errorf("merge fix = %+v, want unavailable merge commit", merge)
 	}
 	good := traceWorkerFixRow(t, e.f, landed, "b-good")
-	if good.State != TraceReady || good.Detail != "" || good.Timeouts != 0 {
+	if good.State != "ready" || good.Detail != "" || good.Timeouts != 0 {
 		t.Errorf("good fix = %+v, want ready", good)
 	}
 	gotTraces := traceWorkerTraces(t, e.f, unit)
@@ -494,8 +545,8 @@ func TestTraceWorkerMixedUnavailableReady(t *testing.T) {
 		t.Fatalf("Traces = %+v, want one trace", gotTraces)
 	}
 	wantFixes := []TraceFix{
-		{Commit: "a-merge", State: TraceUnavailable, Detail: "merge commit", TracedAt: merge.TracedAt.UTC()},
-		{Commit: "b-good", State: TraceReady, TracedAt: good.TracedAt.UTC()},
+		{Commit: "a-merge", State: "unavailable", Detail: "merge commit", TracedAt: merge.TracedAt.UTC()},
+		{Commit: "b-good", State: "ready", TracedAt: good.TracedAt.UTC()},
 	}
 	if !reflect.DeepEqual(gotTraces[0].Fixes, wantFixes) {
 		t.Errorf("Traces Fixes = %+v, want %+v", gotTraces[0].Fixes, wantFixes)
@@ -644,7 +695,7 @@ func TestTraceWorkerNoLinesAndSelfLines(t *testing.T) {
 			t.Errorf("fix = %+v, want ready", fix)
 		}
 		trace := traceWorkerTraceRow(t, e.f, landed)
-		if trace.State != TraceUnavailable || trace.Detail != traceDetailNoLines {
+		if trace.State != "unavailable" || trace.Detail != "no changed or deleted lines" {
 			t.Errorf("trace = %+v, want unavailable with no changed or deleted lines", trace)
 		}
 		traceWorkerAssertPtrTime(t, "trace TracedAt", trace.TracedAt, at)
@@ -668,7 +719,7 @@ func TestTraceWorkerNoLinesAndSelfLines(t *testing.T) {
 			t.Errorf("fix = %+v, want ready", fix)
 		}
 		trace := traceWorkerTraceRow(t, e.f, landed)
-		if trace.State != TraceUnavailable || trace.Detail != traceDetailAllSelf {
+		if trace.State != "unavailable" || trace.Detail != "all changed lines were written by this unit" {
 			t.Errorf("trace = %+v, want unavailable with all changed lines self", trace)
 		}
 		if lines := traceWorkerLineRows(t, e.f, landed); len(lines) != 0 {
@@ -757,12 +808,12 @@ func TestTraceWorkerBudget(t *testing.T) {
 	}
 	for i := 4; i < 8; i++ {
 		fix := traceWorkerFixRow(t, e.f, landed, commits[i])
-		if fix.State != TraceFixUntried || fix.Timeouts != 0 || fix.TracedAt != nil {
+		if fix.State != "untried" || fix.Timeouts != 0 || fix.TracedAt != nil {
 			t.Fatalf("round 1 fix %s = %+v, want untried", commits[i], fix)
 		}
 	}
 	trace := traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TracePending || trace.Detail != traceDetailTimeout {
+	if trace.State != "pending" || trace.Detail != "timed out (30 seconds)" {
 		t.Fatalf("round 1 trace = %+v, want pending timeout", trace)
 	}
 	traceWorkerAssertPtrTime(t, "round 1 trace TracedAt", trace.TracedAt, e.f.clock.Now())
@@ -792,19 +843,19 @@ func TestTraceWorkerBudget(t *testing.T) {
 	round(commits[0:4])
 	for i := 0; i < 4; i++ {
 		fix := traceWorkerFixRow(t, e.f, landed, commits[i])
-		if fix.State != TraceUnavailable || fix.Detail != traceDetailTimeoutThrice || fix.Timeouts != 3 {
+		if fix.State != "unavailable" || fix.Detail != "timed out 3 times" || fix.Timeouts != 3 {
 			t.Fatalf("round 5 fix %s = %+v, want unavailable after third timeout", commits[i], fix)
 		}
 	}
 	trace = traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TracePending {
+	if trace.State != "pending" {
 		t.Fatalf("round 5 trace = %+v, want still pending", trace)
 	}
 
 	round(commits[4:8])
 	for i := 4; i < 7; i++ {
 		fix := traceWorkerFixRow(t, e.f, landed, commits[i])
-		if fix.State != TraceUnavailable || fix.Detail != traceDetailTimeoutThrice || fix.Timeouts != 3 {
+		if fix.State != "unavailable" || fix.Detail != "timed out 3 times" || fix.Timeouts != 3 {
 			t.Fatalf("round 6 fix %s = %+v, want unavailable after third timeout", commits[i], fix)
 		}
 	}
@@ -1561,27 +1612,24 @@ func TestTraceWorkerWakesOnWrites(t *testing.T) {
 			Item: other, Event: EventSubmitted, Commit: "1234567", Base: "1111111",
 		})
 		eventID := traceWorkerSubmittedEvent(t, e.f, other)
-		unit, landed := e.unit("unit", "landing")
-		startTraceWorker(t, e.f.svc)
-		e.addTrace(landed, unit, "fix1")
-		calls := 0
-		e.f.external.BlameFn = func(context.Context, external.ProjectID, string) ([]external.Blamed, error) {
-			calls++
-			return []external.Blamed{}, nil
-		}
+		landed, blame := traceStartNoWakeWorker(t, e)
 		newReason := "corrected reason"
 		if _, err := e.f.svc.correct(withSession(t.Context(), "eng"), ledgerCorrectInput{
 			Event: &eventID, Why: "reason was wrong", Reason: &newReason,
 		}); err != nil {
 			t.Fatalf("correcting reason: %v", err)
 		}
-		e.f.clock.Advance(30 * time.Second)
-		if calls != 0 {
-			t.Errorf("Blame calls after non-base correction = %d, want 0", calls)
-		}
-		if trace := traceWorkerTraceRow(t, e.f, landed); trace.State != TracePending {
-			t.Errorf("trace after non-base correction = %+v, want pending", trace)
-		}
+		traceAssertNotWoken(t, e, landed, blame, "non-base correction")
+	})
+
+	t.Run("non-landed event does not wake", func(t *testing.T) {
+		t.Parallel()
+		e := newTraceWorkerEnv(t)
+		e.f.sessions.add("eng", e.project)
+		other := queryAddItem(t, e.f, itemRow{ProjectID: e.project, Kind: KindUnit, Title: "trigger"})
+		landed, blame := traceStartNoWakeWorker(t, e)
+		e.f.event(t, "eng", newEvent{Item: other, Event: EventReplanned, Note: "plan"})
+		traceAssertNotWoken(t, e, landed, blame, "non-landed event registration")
 	})
 }
 
@@ -1625,10 +1673,10 @@ func TestTraceWorkerStopRestartIdle(t *testing.T) {
 	if !e.f.svc.Idle() {
 		t.Fatal("Idle = false after stopping trace worker")
 	}
-	if fix := traceWorkerFixRow(t, e.f, landed, "fix1"); fix.State != TraceFixUntried || fix.TracedAt != nil {
+	if fix := traceWorkerFixRow(t, e.f, landed, "fix1"); fix.State != "untried" || fix.TracedAt != nil {
 		t.Fatalf("fix after stopped worker = %+v, want untried", fix)
 	}
-	if trace := traceWorkerTraceRow(t, e.f, landed); trace.State != TracePending || trace.Detail != traceDetailNotTraced {
+	if trace := traceWorkerTraceRow(t, e.f, landed); trace.State != "pending" || trace.Detail != "not traced yet" {
 		t.Fatalf("trace after stopped worker = %+v, want pending", trace)
 	}
 
@@ -1644,7 +1692,7 @@ func TestTraceWorkerStopRestartIdle(t *testing.T) {
 		return traceWorkerTraceRow(t, e.f, landed).State != TracePending
 	})
 	traceWaitFor(t, "restarted service idle", restarted.Idle)
-	if trace := traceWorkerTraceRow(t, e.f, landed); trace.State != TraceUnavailable || trace.Detail != traceDetailNoLines {
+	if trace := traceWorkerTraceRow(t, e.f, landed); trace.State != "unavailable" || trace.Detail != "no changed or deleted lines" {
 		t.Errorf("trace after restart = %+v, want unavailable no lines", trace)
 	}
 }
@@ -1668,6 +1716,28 @@ func TestTraceWorkerModuleLifecycle(t *testing.T) {
 	e := newTraceWorkerEnv(t)
 	unit, landed := e.unit("unit", "landing")
 	e.addTrace(landed, unit, "fix1")
+
+	var blameCalls atomic.Int32
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	blameDone := make(chan struct{})
+	var blameDoneOnce sync.Once
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() {
+		releaseOnce.Do(func() { close(release) })
+	}
+	e.f.external.BlameFn = func(ctx context.Context, _ external.ProjectID, _ string) ([]external.Blamed, error) {
+		blameCalls.Add(1)
+		enteredOnce.Do(func() { close(entered) })
+		defer blameDoneOnce.Do(func() { close(blameDone) })
+		select {
+		case <-release:
+			return []external.Blamed{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 
 	wrapped := &traceModuleExternal{fakeExternal: e.f.external}
 	var svc *service
@@ -1697,18 +1767,35 @@ func TestTraceWorkerModuleLifecycle(t *testing.T) {
 	if !ok || svc == nil {
 		t.Fatalf("module New returned %T, want *service", instance)
 	}
+	t.Cleanup(func() {
+		svc.traces.stop()
+		unblock()
+	})
 	if err := m.Start(t.Context(), reg, instance); err != nil {
 		t.Fatalf("module Start: %v", err)
 	}
-	traceWaitFor(t, "module trace processed", func() bool {
-		return traceWorkerTraceRow(t, e.f, landed).State != TracePending
-	})
-	traceWaitFor(t, "module idle", svc.Idle)
+	traceWaitSignal(t, "trace worker Blame to block", entered)
+	if svc.Idle() {
+		t.Error("module instance idle while trace worker is blocked in Blame")
+	}
 	if err := m.Stop(t.Context(), reg, instance); err != nil {
 		t.Fatalf("module Stop: %v", err)
 	}
+	select {
+	case <-blameDone:
+	default:
+		t.Error("module Stop returned before the trace worker Blame call was cancelled")
+	}
 	if !svc.Idle() {
 		t.Error("module instance not idle after Stop")
+	}
+	e.f.clock.Advance(2 * time.Minute)
+	svc.traces.wake()
+	if got := blameCalls.Load(); got != 1 {
+		t.Errorf("Blame calls after module Stop and clock advance = %d, want 1", got)
+	}
+	if !svc.traces.idle() {
+		t.Error("trace worker became active after module Stop")
 	}
 }
 
@@ -1729,7 +1816,7 @@ func TestTraceWorkerSkipsNoFixTrace(t *testing.T) {
 		t.Errorf("Blame calls for trace without fixes = %d, want 0", calls)
 	}
 	trace := traceWorkerTraceRow(t, e.f, landed)
-	if trace.State != TracePending || trace.Detail != traceDetailFixUnknown {
+	if trace.State != "pending" || trace.Detail != "fix commits not known yet" {
 		t.Errorf("trace without fixes = %+v, want unchanged", trace)
 	}
 }

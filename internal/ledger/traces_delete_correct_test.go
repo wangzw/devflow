@@ -324,10 +324,9 @@ func TestTraceDeleteBoardedUnknownMarksUnavailable(t *testing.T) {
 	tdcDeleteEvent(t, e, "engineer-1", boarded, "boarding recorded by mistake")
 
 	trace := tlRequireTrace(t, e.f, landed)
-	if trace.State != TraceUnavailable || trace.Detail != traceDetailBoardingDeleted ||
+	if trace.State != "unavailable" || trace.Detail != "fix commits unknown: boarding deleted" ||
 		trace.TracedAt == nil || !trace.TracedAt.Equal(at) || trace.TracedAt.Location() != time.UTC {
-		t.Errorf("trace after delete = %+v, want unavailable with detail %q and traced_at %v UTC",
-			trace, traceDetailBoardingDeleted, at)
+		t.Errorf("trace after delete = %+v, want unavailable with detail fix commits unknown: boarding deleted and traced_at %v UTC", trace, at)
 	}
 	if fixes := tlFixRows(t, e.f, landed); len(fixes) != 0 {
 		t.Errorf("trace fixes after delete = %+v, want none", fixes)
@@ -336,10 +335,78 @@ func TestTraceDeleteBoardedUnknownMarksUnavailable(t *testing.T) {
 		t.Errorf("trace lines after delete = %+v, want none", lines)
 	}
 	traces := tlReadTraces(t, e.f, unit)
-	if len(traces) != 1 || traces[0].State != TraceUnavailable || traces[0].Detail != traceDetailBoardingDeleted ||
+	if len(traces) != 1 || traces[0].State != "unavailable" || traces[0].Detail != "fix commits unknown: boarding deleted" ||
 		len(traces[0].Lines) != 0 {
 		t.Errorf("traces after delete = %+v, want unavailable with no lines", traces)
 	}
+}
+
+func tdcResetPendingWithoutFixes(t *testing.T, f *fixture, event EventID) {
+	t.Helper()
+	if err := dbtx.Write(t.Context(), f.db, func(tx *gorm.DB) error {
+		if err := tx.Where("event_id = ?", event).Delete(&originTraceFixRow{}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&originTraceRow{}).Where("event_id = ?", event).
+			Updates(map[string]any{"state": TracePending, "detail": traceDetailFixUnknown, "traced_at": nil}).Error
+	}); err != nil {
+		t.Fatalf("resetting trace for event %d to pending without fixes: %v", event, err)
+	}
+}
+
+// TestTraceDeleteBoardedSkipsSessionLanding checks boarded deletion and segment
+// backfill only touch service landings, leaving a session landing with a
+// boarded cause unchanged.
+func TestTraceDeleteBoardedSkipsSessionLanding(t *testing.T) {
+	t.Parallel()
+
+	t.Run("delete boarded", func(t *testing.T) {
+		t.Parallel()
+		e := newTraceLandingEnv(t)
+		unit := e.unitWithIssue("bug unit", 42)
+		boarded := e.boarded(unit, tdcTip1, tdcBase, nil)
+		sessionLanded := e.f.event(t, "engineer-1", newEvent{
+			Item: unit, Event: EventLanded, Commit: tdcTip2,
+			Causes: []Cause{{Kind: causeKindEvent, ID: int64(boarded)}},
+		})
+		tdcResetPendingWithoutFixes(t, e.f, sessionLanded)
+		serviceLanded := e.serviceLanded(unit, tdcTip1, boarded)
+		before := tdcSnapshot(t, e.f, sessionLanded)
+		if row := tdcEventRow(t, e.f, sessionLanded); row.By == nil {
+			t.Fatalf("session landing event %d has nil by", sessionLanded)
+		}
+
+		tdcDeleteEvent(t, e, "engineer-1", boarded, "boarding recorded by mistake")
+
+		tdcRequireSnapshotUnchanged(t, "session landing trace", before, tdcSnapshot(t, e.f, sessionLanded))
+		serviceTrace := tlRequireTrace(t, e.f, serviceLanded)
+		if serviceTrace.State != "unavailable" || serviceTrace.Detail != "fix commits unknown: boarding deleted" {
+			t.Errorf("service landing trace after delete = %+v, want unavailable with boarding deleted detail", serviceTrace)
+		}
+	})
+
+	t.Run("segment backfill", func(t *testing.T) {
+		t.Parallel()
+		e := newTraceLandingEnv(t)
+		unit := e.unitWithIssue("bug unit", 42)
+		boarded := e.boarded(unit, tdcTip1, tdcBase, nil)
+		sessionLanded := e.f.event(t, "engineer-1", newEvent{
+			Item: unit, Event: EventLanded, Commit: tdcTip2,
+			Causes: []Cause{{Kind: causeKindEvent, ID: int64(boarded)}},
+		})
+		tdcResetPendingWithoutFixes(t, e.f, sessionLanded)
+		before := tdcSnapshot(t, e.f, sessionLanded)
+		e.segmentCommitsBackfill([]string{tdcCommit2, tdcCommit1})
+
+		if err := e.f.svc.landing.fillSegments(t.Context()); err != nil {
+			t.Fatalf("fillSegments: %v", err)
+		}
+
+		if got := tlSegmentCommits(t, e.f, boarded); !reflect.DeepEqual(got, []string{tdcCommit1, tdcCommit2}) {
+			t.Fatalf("boarded segment commits = %v, want [%s %s]", got, tdcCommit1, tdcCommit2)
+		}
+		tdcRequireSnapshotUnchanged(t, "session landing trace", before, tdcSnapshot(t, e.f, sessionLanded))
+	})
 }
 
 // TestTraceDeleteCorrectFixedCase runs the fixed scenario of two manual
@@ -779,10 +846,9 @@ func TestTraceDeleteFailEachWrite(t *testing.T) {
 			t.Fatalf("boarded event after FailEachWrite = %+v, want deleted", row)
 		}
 		trace := tlRequireTrace(t, e.f, landed)
-		if trace.State != TraceUnavailable || trace.Detail != traceDetailBoardingDeleted ||
+		if trace.State != "unavailable" || trace.Detail != "fix commits unknown: boarding deleted" ||
 			trace.TracedAt == nil || !trace.TracedAt.Equal(at) {
-			t.Errorf("trace after FailEachWrite = %+v, want unavailable with detail %q and traced_at %v",
-				trace, traceDetailBoardingDeleted, at)
+			t.Errorf("trace after FailEachWrite = %+v, want unavailable with detail fix commits unknown: boarding deleted and traced_at %v", trace, at)
 		}
 		if changes := tdcChanges(t, e.f, baseline); len(changes) != 1 || changes[0].Kind != ChangeEventDeleted {
 			t.Errorf("changes after FailEachWrite = %+v, want one event-deleted", changes)

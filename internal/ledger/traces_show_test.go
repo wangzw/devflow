@@ -311,8 +311,8 @@ func TestTraceShowAcceptanceExample(t *testing.T) {
 	if traces[0].Current || !traces[1].Current {
 		t.Errorf("origin_traces current = %v/%v, want false/true", traces[0].Current, traces[1].Current)
 	}
-	if traces[0].State != TracePending || traces[0].Detail != traceDetailNotTraced {
-		t.Errorf("first trace state/detail = %q/%q, want pending/%q", traces[0].State, traces[0].Detail, traceDetailNotTraced)
+	if traces[0].State != "pending" || traces[0].Detail != "not traced yet" {
+		t.Errorf("first trace state/detail = %q/%q, want pending/not traced yet", traces[0].State, traces[0].Detail)
 	}
 	if traces[0].TracedAt != nil {
 		t.Errorf("first trace traced_at = %v, want null", traces[0].TracedAt)
@@ -326,13 +326,13 @@ func TestTraceShowAcceptanceExample(t *testing.T) {
 	}
 	firstFix := traceShowAssertObject(t, "first fix", firstFixes[0], "commit", "state", "detail", "traced_at")
 	showAssertNull(t, "first fix traced_at", firstFix["traced_at"])
-	if traces[0].Fixes[0].Commit != "fix1" || traces[0].Fixes[0].State != TraceFixUntried ||
+	if traces[0].Fixes[0].Commit != "fix1" || traces[0].Fixes[0].State != "untried" ||
 		traces[0].Fixes[0].Detail != "" || traces[0].Fixes[0].TracedAt != nil {
 		t.Errorf("first trace fix = %+v, want untried fix1", traces[0].Fixes[0])
 	}
 
 	secondRaw := rawTraces[1]
-	if traces[1].State != TraceReady || traces[1].Detail != "" || traces[1].Event != int64(landing2) {
+	if traces[1].State != "ready" || traces[1].Detail != "" || traces[1].Event != int64(landing2) {
 		t.Errorf("second trace = %+v, want ready state without detail", traces[1])
 	}
 	traceShowAssertLocalTime(t, "second trace traced_at", traces[1].TracedAt, &landing2At)
@@ -341,9 +341,9 @@ func TestTraceShowAcceptanceExample(t *testing.T) {
 	}
 	rawFixes := showArray(t, showObject(t, secondRaw)["fixes"])
 	wantFixes := []traceShowFixWire{
-		{Commit: "fix1", State: TraceReady, TracedAt: &landing1At},
-		{Commit: "fix2", State: TraceReady, TracedAt: &landing2At},
-		{Commit: "fix3", State: TraceUnavailable, Detail: "merge commit", TracedAt: &landing2At},
+		{Commit: "fix1", State: "ready", TracedAt: &landing1At},
+		{Commit: "fix2", State: "ready", TracedAt: &landing2At},
+		{Commit: "fix3", State: "unavailable", Detail: "merge commit", TracedAt: &landing2At},
 	}
 	for i, want := range wantFixes {
 		traceShowAssertObject(t, "second fix", rawFixes[i], "commit", "state", "detail", "traced_at")
