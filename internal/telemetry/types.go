@@ -5,6 +5,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -14,6 +15,20 @@ type Service interface {
 	// telemetry, read from telemetry_sessions. Sessions without telemetry are
 	// absent from the result.
 	LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
+	// LinkTokens returns the total tokens attributed to each link ID across all
+	// sessions and days, read from telemetry_link_tokens. Links without requests
+	// have the zero value, and empty input returns an empty map.
+	LinkTokens(tx *gorm.DB, links []ledger.LinkID) (map[ledger.LinkID]Tokens, error)
+	// LinkTokensByDay returns the token totals per local day for the given links
+	// in the inclusive range from through to. An empty bound is unbounded, an
+	// inverted range or empty input returns an empty map, and days without
+	// request rows are absent.
+	LinkTokensByDay(tx *gorm.DB, links []ledger.LinkID, from, to Day) (map[Day]Tokens, error)
+	// SessionUsage returns token attribution, request count and tool uses for
+	// each session over the inclusive day range from through to. Empty bounds
+	// are unbounded, an inverted range or empty input returns an empty map, and
+	// sessions without data have the zero value and a non-nil empty Tools slice.
+	SessionUsage(tx *gorm.DB, sessions []session.SessionID, from, to Day) (map[session.SessionID]Usage, error)
 }
 
 // Tokens holds token counts for the four token classes.
