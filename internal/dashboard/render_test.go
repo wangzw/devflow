@@ -2037,6 +2037,40 @@ func TestRenderContentIncorrectAnomaly(t *testing.T) {
 	assertNotContains(t, label, "content-incorrect", "content-incorrect anomaly")
 }
 
+// TestRenderOverLimitAnomaly checks that over-limit anomalies show a readable
+// label instead of the raw kind name.
+func TestRenderOverLimitAnomaly(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	data := map[string]any{
+		"now":      "2026-12-17T10:00:00+08:00",
+		"projects": []any{"example/app"},
+		"waiting":  []any{},
+		"active":   map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{map[string]any{
+			"project":    "example/app",
+			"id":         9,
+			"kind":       "over-limit",
+			"item":       15,
+			"text":       "Unit 15 (example/app#44 Export to CSV): plan has 10 work items; limit 7 (dispatched, event 312)",
+			"since":      "2026-12-17T09:00:00+08:00",
+			"recipients": []any{"owner"},
+		}},
+		"stats":     []any{},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+	renderValue(t, ctx, data, "example/app")
+	label := queryText(t, ctx, `#anomalies [data-id="9"] .kind-tag`)
+	if label != "Anomaly: unit over the size limit" {
+		t.Errorf("over-limit label = %q, want Anomaly: unit over the size limit", label)
+	}
+	if label == "Anomaly: over-limit" {
+		t.Errorf("over-limit label = %q, want readable label instead of raw kind name", label)
+	}
+}
+
 // TestRenderWaitAnomalyLabels checks that the three wait anomaly kinds show
 // readable labels rather than their raw kind names, and unknown kinds fall back.
 func TestRenderWaitAnomalyLabels(t *testing.T) {

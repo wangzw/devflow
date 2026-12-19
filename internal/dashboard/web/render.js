@@ -24,6 +24,7 @@ const ANOMALY_KIND_NAMES = {
   "commit-mismatch": "commit mismatch",
   "condition-unmet": "condition not met",
   "content-incorrect": "reported content incorrect",
+  "over-limit": "unit over the size limit",
   "external-unreadable": "cannot read external system",
   "rules-invalid": "invalid rules file",
   "wait-conflict-ended": "waiting for a conflicting item that has ended",
