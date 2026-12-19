@@ -138,7 +138,6 @@ var deferredEvaluationRequirements = map[string]bool{
 	"REQ-engineer-048":  true,
 	"REQ-engineer-049":  true,
 	"REQ-workflow-057":  true,
-	"REQ-workflow-059":  true,
 }
 
 // TestCoverage checks that scenario requirement declarations and the evaluation

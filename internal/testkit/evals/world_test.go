@@ -1,6 +1,8 @@
 package evals
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +12,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	speeddb "github.com/vislake/speed/pkg/db"
 	"go.yaml.in/yaml/v3"
+	"gorm.io/gorm"
 
 	"github.com/wangzw/devflow/internal/testkit"
 	"github.com/wangzw/devflow/internal/testkit/fakegithub"
@@ -950,4 +955,229 @@ func waitCloseWithTimeout(t *testing.T, what string, closeFn func()) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("%s did not return within 5 seconds", what)
 	}
+}
+
+type worldWriteGate struct {
+	match     string
+	mu        sync.Mutex
+	hold      bool
+	entered   chan struct{}
+	releaseCh chan struct{}
+	once      sync.Once
+}
+
+func newWorldWriteGate(match string) *worldWriteGate {
+	return &worldWriteGate{
+		match:     strings.ToLower(match),
+		entered:   make(chan struct{}, 1),
+		releaseCh: make(chan struct{}),
+	}
+}
+
+func (g *worldWriteGate) arm() {
+	g.mu.Lock()
+	g.hold = true
+	g.mu.Unlock()
+}
+
+func (g *worldWriteGate) release() {
+	g.once.Do(func() { close(g.releaseCh) })
+}
+
+func (g *worldWriteGate) Plugin() speeddb.Plugin {
+	return speeddb.Plugin{Plugin: worldWriteGatePlugin{gate: g}}
+}
+
+func (g *worldWriteGate) before(ctx context.Context, query string) error {
+	lower := strings.ToLower(strings.TrimSpace(query))
+	if !worldWriteStatement(lower) || !strings.Contains(lower, g.match) {
+		return nil
+	}
+	g.mu.Lock()
+	if !g.hold {
+		g.mu.Unlock()
+		return nil
+	}
+	g.hold = false
+	g.mu.Unlock()
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-g.releaseCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func worldWriteStatement(lower string) bool {
+	if strings.HasPrefix(lower, "insert ") || strings.HasPrefix(lower, "update ") ||
+		strings.HasPrefix(lower, "delete ") || strings.HasPrefix(lower, "replace ") {
+		return true
+	}
+	if !strings.HasPrefix(lower, "with ") {
+		return false
+	}
+	return strings.Contains(lower, "insert ") || strings.Contains(lower, "update ") ||
+		strings.Contains(lower, "delete ") || strings.Contains(lower, "replace ")
+}
+
+type worldWriteGatePlugin struct {
+	gate *worldWriteGate
+}
+
+func (p worldWriteGatePlugin) Name() string { return "evals:world-settle-gate" }
+
+type worldCallbackProcessor interface {
+	Get(string) func(*gorm.DB)
+	Replace(string, func(*gorm.DB)) error
+}
+
+func (p worldWriteGatePlugin) Initialize(g *gorm.DB) error {
+	registrations := []struct {
+		name      string
+		processor worldCallbackProcessor
+	}{
+		{"gorm:create", g.Callback().Create()},
+		{"gorm:update", g.Callback().Update()},
+		{"gorm:delete", g.Callback().Delete()},
+		{"gorm:raw", g.Callback().Raw()},
+	}
+	for _, registration := range registrations {
+		original := registration.processor.Get(registration.name)
+		if original == nil {
+			return fmt.Errorf("evals: GORM callback %q not found", registration.name)
+		}
+		if err := registration.processor.Replace(registration.name, p.wrapExecution(original)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p worldWriteGatePlugin) wrapExecution(original func(*gorm.DB)) func(*gorm.DB) {
+	return func(tx *gorm.DB) {
+		if tx.Error != nil || tx.DryRun || tx.Statement == nil || tx.Statement.ConnPool == nil {
+			original(tx)
+			return
+		}
+		inner := tx.Statement.ConnPool
+		tx.Statement.ConnPool = &worldGateConnPool{inner: inner, gate: p.gate}
+		defer func() {
+			tx.Statement.ConnPool = inner
+		}()
+		original(tx)
+	}
+}
+
+type worldGateConnPool struct {
+	inner gorm.ConnPool
+	gate  *worldWriteGate
+}
+
+func (p *worldGateConnPool) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	return p.inner.PrepareContext(ctx, query)
+}
+
+func (p *worldGateConnPool) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if err := p.gate.before(ctx, query); err != nil {
+		return nil, err
+	}
+	return p.inner.ExecContext(ctx, query, args...)
+}
+
+func (p *worldGateConnPool) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if err := p.gate.before(ctx, query); err != nil {
+		return nil, err
+	}
+	return p.inner.QueryContext(ctx, query, args...)
+}
+
+func (p *worldGateConnPool) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return p.inner.QueryRowContext(ctx, query, args...)
+}
+
+func waitWorldGateEntered(t *testing.T, gate *worldWriteGate, what string) {
+	t.Helper()
+	select {
+	case <-gate.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func waitWorldSettleDone(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func TestWorldSettleWaitsForReconciliationAndRequests(t *testing.T) {
+	t.Run("FirstReconciliation", func(t *testing.T) {
+		gate := newWorldWriteGate("reconcile_positions")
+		gate.arm()
+		h := testkit.NewHarness(t, testkit.WithRealClock(), testkit.WithPlugins(gate.Plugin()), testkit.WithTimeout(10*time.Second))
+		w := &World{t: t, h: h, suffix: "k7f2", cfg: RunConfig{Suffix: "k7f2"}}
+		h.Start()
+		waitWorldGateEntered(t, gate, "first scheduled reconciliation write")
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			w.Settle()
+		}()
+		select {
+		case <-settled:
+			t.Fatal("World.Settle returned while the first scheduled reconciliation was blocked")
+		case <-time.After(150 * time.Millisecond):
+		}
+		gate.release()
+		waitWorldSettleDone(t, settled, "World.Settle after first reconciliation")
+		h.Stop()
+	})
+
+	t.Run("InFlightRequest", func(t *testing.T) {
+		gate := newWorldWriteGate("sessions")
+		h := testkit.NewHarness(t, testkit.WithRealClock(), testkit.WithPlugins(gate.Plugin()), testkit.WithTimeout(10*time.Second))
+		w := &World{t: t, h: h, suffix: "k7f2", cfg: RunConfig{Suffix: "k7f2"}}
+		h.Start()
+		w.Settle()
+		gate.arm()
+		session := h.Connect("world-settle-in-flight")
+		resultCh := make(chan testkit.Result, 1)
+		go func() {
+			resultCh <- session.Call("session.register", map[string]any{"name": "world-settle-in-flight-registered"})
+		}()
+		waitWorldGateEntered(t, gate, "in-flight session registration write")
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			w.Settle()
+		}()
+		select {
+		case <-settled:
+			t.Fatal("World.Settle returned while an immediate request was blocked")
+		case <-time.After(150 * time.Millisecond):
+		}
+		gate.release()
+		settledResult := false
+		select {
+		case result := <-resultCh:
+			settledResult = true
+			if result.Err != nil || result.Status != 200 {
+				t.Fatalf("session.register = err %v status %d body %s, want 200", result.Err, result.Status, result.Body)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for the in-flight session registration")
+		}
+		if !settledResult {
+			t.Fatal("in-flight session registration did not finish")
+		}
+		waitWorldSettleDone(t, settled, "World.Settle after the in-flight request")
+		h.Stop()
+	})
 }

@@ -396,6 +396,14 @@ func (w *World) StartService() {
 	w.mu.Unlock()
 }
 
+// Settle waits until the service's immediate work and first background
+// reconciliation finish, with the same semantics and failure as
+// testkit.Harness.Settle.
+func (w *World) Settle() {
+	w.t.Helper()
+	w.h.Settle()
+}
+
 // ShortenLimit copies the rules file, shortens one within rule to limit, and
 // uses the copy for the rest of the scenario. after, kind, expect and tell
 // select the rule; an empty kind or tell matches any value. exactly one rule
