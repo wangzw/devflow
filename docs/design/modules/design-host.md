@@ -287,4 +287,4 @@ sequenceDiagram
 | 单例锁、启动与停止 | 已实现 | `internal/host` |
 | 监听、时限与登记项目的接口 | 已实现 | `internal/host` |
 | 数据库的检查与升级 | 已实现 | `internal/host` |
-| 统计命令 | 未实现 | — |
+| 统计命令 | 已实现 | `internal/host` |
