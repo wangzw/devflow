@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	statsapi "github.com/wangzw/devflow/internal/stats"
@@ -27,10 +29,6 @@ const (
 	replayPerfOriginsLimit = 500 * time.Millisecond
 
 	replayPerfStatsDays     = 30
-	replayPerfMaxEvents     = 2000
-	replayPerfMaxSessions   = 20
-	replayPerfMaxPageBytes  = 1 << 20
-	replayPerfMaxPages      = 10_000
 	replayPerfClientTimeout = 30 * time.Second
 )
 
@@ -43,29 +41,6 @@ var (
 	replayPerfEventPageKeys   = []string{"now", "from", "to", "events", "next"}
 	replayPerfSessionPageKeys = []string{"now", "from", "to", "sessions", "sessions_next"}
 )
-
-type replayPerfEvent struct {
-	ID        int64     `json:"id"`
-	DisplayAt time.Time `json:"display_at"`
-}
-
-type replayPerfCursor struct {
-	DisplayAt time.Time `json:"display_at"`
-	ID        int64     `json:"id"`
-}
-
-type replayPerfSession struct {
-	Session string `json:"session"`
-}
-
-type replayPerfPage struct {
-	raw          map[string]json.RawMessage
-	bodyBytes    int
-	events       []replayPerfEvent
-	next         *replayPerfCursor
-	sessions     []replayPerfSession
-	sessionsNext *string
-}
 
 // TestReplayStats measures replay paging, statistics and defect-origin
 // responses on the full ledger with seeded telemetry and Bug fix units.
@@ -80,6 +55,9 @@ func TestReplayStats(t *testing.T) {
 		len(res.BugUnits), res.Now.UTC().Format(time.RFC3339), time.Since(seedStart))
 	if book.Projects[0] != res.Project {
 		t.Fatalf("perf: seeded project = %q, want largest Full project %q", res.Project, book.Projects[0])
+	}
+	if len(res.Sessions) != replayStatsFullSessions {
+		t.Fatalf("perf: seeded sessions = %d, want %d", len(res.Sessions), replayStatsFullSessions)
 	}
 
 	client := &http.Client{Timeout: replayPerfClientTimeout}
@@ -96,7 +74,10 @@ func TestReplayStats(t *testing.T) {
 		{label: "31d", span: 31 * 24 * time.Hour, limit: replayPerfMonthLimit},
 	} {
 		t.Run("replay "+tc.label, func(t *testing.T) {
-			measureReplayWindow(t, client, baseURL, project, now.Add(-tc.span), now, tc.label, tc.limit)
+			measureReplayWindow(
+				t, client, baseURL, project, res.ProjectID, book.H.DB(), res.Sessions,
+				now.Add(-tc.span), now, tc.label, tc.limit,
+			)
 		})
 	}
 
@@ -169,7 +150,7 @@ func TestReplayStats(t *testing.T) {
 	t.Logf("perf: replay stats total wall time: %s", time.Since(totalStart))
 }
 
-func measureReplayWindow(t *testing.T, client *http.Client, baseURL, project string, from, to time.Time, label string, limit time.Duration) {
+func measureReplayWindow(t *testing.T, client *http.Client, baseURL, project string, projectID int64, db *gorm.DB, expectedSessions []string, from, to time.Time, label string, limit time.Duration) {
 	t.Helper()
 	params := url.Values{}
 	params.Set("project", project)
@@ -190,138 +171,105 @@ func measureReplayWindow(t *testing.T, client *http.Client, baseURL, project str
 		label, project, len(first.events), len(first.sessions), len(body))
 	t.Logf("perf: replay %s target: P95 <= %s", label, limit)
 
-	walkReplayPerfEvents(t, client, baseURL, params, first, label)
-	walkReplayPerfSessions(t, client, baseURL, params, first, label)
+	expectedEvents := replayPerfExpectedEvents(t, db, projectID, from, to)
+	walkReplayPerfEvents(t, client, baseURL, params, first, label, expectedEvents)
+	replayPerfCheckEventTieBoundary(t, client, baseURL, params, expectedEvents, label)
+	walkReplayPerfSessions(t, client, baseURL, params, first, label, expectedSessions)
 
 	Measure(t, "replay "+label+" first page", limit, func() error {
 		return replayPerfRequest(client, target)
 	})
 }
 
-func walkReplayPerfEvents(t *testing.T, client *http.Client, baseURL string, params url.Values, first replayPerfPage, label string) {
+func replayPerfExpectedEvents(t *testing.T, db *gorm.DB, projectID int64, from, to time.Time) []replayExpectedEvent {
 	t.Helper()
-	page := first
-	pageNo := 1
-	continuations := 0
-	seen := make(map[int64]bool)
-	var (
-		lastAt          time.Time
-		lastID          int64
-		maxEventsBytes  int
-		maxResponseSize int
-	)
-	for {
-		if len(page.events) == 0 {
-			t.Fatalf("perf: replay %s events page %d is empty", label, pageNo)
-		}
-		if len(page.events) > replayPerfMaxEvents {
-			t.Fatalf("perf: replay %s events page %d has %d events, limit %d",
-				label, pageNo, len(page.events), replayPerfMaxEvents)
-		}
-		eventsBytes := len(page.raw["events"])
-		if eventsBytes > replayPerfMaxPageBytes {
-			t.Fatalf("perf: replay %s events page %d serialized events = %d bytes, limit %d",
-				label, pageNo, eventsBytes, replayPerfMaxPageBytes)
-		}
-		if eventsBytes > maxEventsBytes {
-			maxEventsBytes = eventsBytes
-		}
-		if page.bodyBytes > maxResponseSize {
-			maxResponseSize = page.bodyBytes
-		}
-		for _, event := range page.events {
-			if seen[event.ID] {
-				t.Fatalf("perf: replay %s events page %d repeats event %d", label, pageNo, event.ID)
-			}
-			seen[event.ID] = true
-			at := event.DisplayAt.UTC()
-			if !lastAt.IsZero() && (at.Before(lastAt) || (at.Equal(lastAt) && event.ID <= lastID)) {
-				t.Fatalf("perf: replay %s events are not strictly ordered at page %d event %d", label, pageNo, event.ID)
-			}
-			lastAt = at
-			lastID = event.ID
-		}
-		t.Logf("perf: replay %s events page %d: events=%d events_bytes=%d response_bytes=%d next=%t",
-			label, pageNo, len(page.events), eventsBytes, page.bodyBytes, page.next != nil)
-		if page.next == nil {
-			break
-		}
-		if page.next.ID != lastID || !page.next.DisplayAt.Equal(lastAt) {
-			t.Fatalf("perf: replay %s events page %d next cursor = %+v, want display_at %s id %d",
-				label, pageNo, *page.next, lastAt, lastID)
-		}
-		if pageNo >= replayPerfMaxPages {
-			t.Fatalf("perf: replay %s events pagination exceeded %d pages", label, replayPerfMaxPages)
-		}
-		continuations++
-		page = replayPerfNextEventPage(t, client, baseURL, params, string(page.raw["next"]), label, pageNo+1)
-		pageNo++
+	var rows []struct {
+		ID         int64      `gorm:"column:id"`
+		At         time.Time  `gorm:"column:at"`
+		OccurredAt *time.Time `gorm:"column:occurred_at"`
 	}
-	t.Logf("perf: replay %s events summary: pages=%d continuation_pages=%d total_events=%d max_events_bytes=%d max_response_bytes=%d limits=events<=%d bytes<=%d",
-		label, pageNo, continuations, len(seen), maxEventsBytes, maxResponseSize,
-		replayPerfMaxEvents, replayPerfMaxPageBytes)
+	err := db.Raw(
+		`SELECT events.id, events.at, events.occurred_at
+		 FROM events
+		 JOIN items ON items.id = events.item_id
+		 WHERE items.project_id = ?
+		   AND events.deleted_at IS NULL
+		   AND COALESCE(events.occurred_at, events.at) >= ?
+		   AND COALESCE(events.occurred_at, events.at) < ?`,
+		projectID, from.UTC(), to.UTC(),
+	).Scan(&rows).Error
+	if err != nil {
+		t.Fatalf("perf: loading expected events for window %s..%s: %v", from, to, err)
+	}
+	expected := make([]replayExpectedEvent, 0, len(rows))
+	for _, row := range rows {
+		displayAt := row.At.UTC()
+		if row.OccurredAt != nil && !row.OccurredAt.IsZero() {
+			displayAt = row.OccurredAt.UTC()
+		}
+		expected = append(expected, replayExpectedEvent{ID: row.ID, DisplayAt: displayAt})
+	}
+	sort.Slice(expected, func(i, j int) bool {
+		if !expected[i].DisplayAt.Equal(expected[j].DisplayAt) {
+			return expected[i].DisplayAt.Before(expected[j].DisplayAt)
+		}
+		return expected[i].ID < expected[j].ID
+	})
+	return expected
 }
 
-func walkReplayPerfSessions(t *testing.T, client *http.Client, baseURL string, params url.Values, first replayPerfPage, label string) {
+func walkReplayPerfEvents(t *testing.T, client *http.Client, baseURL string, params url.Values, first replayPerfPage, label string, expected []replayExpectedEvent) replayEventWalkResult {
 	t.Helper()
-	page := first
-	pageNo := 1
-	continuations := 0
-	seen := make(map[string]bool)
-	var (
-		lastName         string
-		maxSessionsBytes int
-		maxResponseSize  int
-	)
-	for {
-		if len(page.sessions) == 0 {
-			t.Fatalf("perf: replay %s sessions page %d is empty", label, pageNo)
-		}
-		if len(page.sessions) > replayPerfMaxSessions {
-			t.Fatalf("perf: replay %s sessions page %d has %d sessions, limit %d",
-				label, pageNo, len(page.sessions), replayPerfMaxSessions)
-		}
-		sessionsBytes := len(page.raw["sessions"])
-		if sessionsBytes > replayPerfMaxPageBytes {
-			t.Fatalf("perf: replay %s sessions page %d serialized sessions = %d bytes, limit %d",
-				label, pageNo, sessionsBytes, replayPerfMaxPageBytes)
-		}
-		if sessionsBytes > maxSessionsBytes {
-			maxSessionsBytes = sessionsBytes
-		}
-		if page.bodyBytes > maxResponseSize {
-			maxResponseSize = page.bodyBytes
-		}
-		for _, session := range page.sessions {
-			if seen[session.Session] {
-				t.Fatalf("perf: replay %s sessions page %d repeats session %q", label, pageNo, session.Session)
-			}
-			seen[session.Session] = true
-			if lastName != "" && session.Session <= lastName {
-				t.Fatalf("perf: replay %s sessions are not strictly ordered at page %d session %q after %q",
-					label, pageNo, session.Session, lastName)
-			}
-			lastName = session.Session
-		}
-		t.Logf("perf: replay %s sessions page %d: sessions=%d sessions_bytes=%d response_bytes=%d sessions_next=%t",
-			label, pageNo, len(page.sessions), sessionsBytes, page.bodyBytes, page.sessionsNext != nil)
-		if page.sessionsNext == nil {
-			break
-		}
-		if *page.sessionsNext <= lastName {
-			t.Fatalf("perf: replay %s sessions page %d sessions_next = %q, want after %q",
-				label, pageNo, *page.sessionsNext, lastName)
-		}
-		if pageNo >= replayPerfMaxPages {
-			t.Fatalf("perf: replay %s sessions pagination exceeded %d pages", label, replayPerfMaxPages)
-		}
-		continuations++
-		page = replayPerfNextSessionPage(t, client, baseURL, params, *page.sessionsNext, label, pageNo+1)
-		pageNo++
+	fetch := func(rawCursor string, pageNo int) (replayPerfPage, error) {
+		return replayPerfNextEventPage(t, client, baseURL, params, rawCursor, label, pageNo), nil
 	}
-	t.Logf("perf: replay %s sessions summary: pages=%d continuation_pages=%d total_sessions=%d max_sessions_bytes=%d max_response_bytes=%d limits=sessions<=%d bytes<=%d",
-		label, pageNo, continuations, len(seen), maxSessionsBytes, maxResponseSize,
-		replayPerfMaxSessions, replayPerfMaxPageBytes)
+	res, err := walkReplayEventPages(first, expected, label, t.Logf, fetch)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return res
+}
+
+func walkReplayPerfSessions(t *testing.T, client *http.Client, baseURL string, params url.Values, first replayPerfPage, label string, expected []string) replaySessionWalkResult {
+	t.Helper()
+	fetch := func(after string, pageNo int) (replayPerfPage, error) {
+		return replayPerfNextSessionPage(t, client, baseURL, params, after, label, pageNo), nil
+	}
+	res, err := walkReplaySessionPages(first, expected, label, t.Logf, fetch)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return res
+}
+
+func replayPerfCheckEventTieBoundary(t *testing.T, client *http.Client, baseURL string, params url.Values, expected []replayExpectedEvent, label string) {
+	t.Helper()
+	ties := replayEventTies(expected)
+	if len(ties) == 0 {
+		t.Fatalf("perf: replay %s expected events have no same-display_at groups", label)
+	}
+	tie := ties[len(ties)-1]
+	cursor := replayPerfCursor{DisplayAt: expected[tie.Start].DisplayAt, ID: expected[tie.Start].ID}
+	cursorRaw, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatalf("perf: replay %s encoding tie cursor: %v", label, err)
+	}
+	suffix := expected[tie.Start+1:]
+	if len(suffix) == 0 {
+		t.Fatalf("perf: replay %s tie group at event %d has no events after the cursor", label, expected[tie.Start].ID)
+	}
+	tieLabel := label + " tie"
+	first := replayPerfNextEventPage(t, client, baseURL, params, string(cursorRaw), tieLabel, 1)
+	fetch := func(rawCursor string, pageNo int) (replayPerfPage, error) {
+		return replayPerfNextEventPage(t, client, baseURL, params, rawCursor, tieLabel, pageNo), nil
+	}
+	res, walkErr := walkReplayEventPages(first, suffix, tieLabel, nil, fetch)
+	if walkErr != nil {
+		t.Fatalf("%v", walkErr)
+	}
+	t.Logf("perf: replay %s tie boundary: cursor display_at=%s id=%d group_events=%d suffix_events=%d pages=%d",
+		label, expected[tie.Start].DisplayAt.UTC().Format(time.RFC3339Nano), expected[tie.Start].ID,
+		tie.Length, len(suffix), res.Pages)
 }
 
 func replayPerfNextEventPage(t *testing.T, client *http.Client, baseURL string, params url.Values, cursor, label string, pageNo int) replayPerfPage {
