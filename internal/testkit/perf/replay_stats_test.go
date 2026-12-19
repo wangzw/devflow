@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
 	statsapi "github.com/wangzw/devflow/internal/stats"
+	"github.com/wangzw/devflow/internal/testkit"
 )
 
 const (
@@ -98,6 +101,7 @@ func TestReplayStats(t *testing.T) {
 	}
 
 	fromDay, toDay := replayPerfStatsWindow(now)
+	statsWant := replayPerfStatsExpectation(t, book, res, fromDay, toDay)
 	t.Run("stats 30d", func(t *testing.T) {
 		params := url.Values{}
 		params.Set("project", project)
@@ -113,17 +117,22 @@ func TestReplayStats(t *testing.T) {
 			t.Fatalf("perf: stats header = %q %s..%s, want %q %s..%s",
 				report.Project, report.From, report.To, project, fromDay, toDay)
 		}
-		if len(report.Units) != len(res.BugUnits) {
-			t.Fatalf("perf: stats units = %d, want %d", len(report.Units), len(res.BugUnits))
+		if len(report.Units) != statsWant.units {
+			t.Fatalf("perf: stats units = %d, want %d (%d seeded bug units and %d existing in window)",
+				len(report.Units), statsWant.units, len(res.BugUnits), statsWant.units-len(res.BugUnits))
 		}
 		if len(report.Sessions) != len(res.Sessions) {
 			t.Fatalf("perf: stats sessions = %d, want %d", len(report.Sessions), len(res.Sessions))
 		}
-		if report.Summary.Counts.Landed != len(res.BugUnits) {
-			t.Fatalf("perf: stats landed count = %d, want %d", report.Summary.Counts.Landed, len(res.BugUnits))
+		if counts := report.Summary.Counts; counts.Landed != statsWant.landed ||
+			counts.Completed != statsWant.completed || counts.Withdrawn != statsWant.withdrawn {
+			t.Fatalf("perf: stats counts = %+v, want landed=%d completed=%d withdrawn=%d",
+				counts, statsWant.landed, statsWant.completed, statsWant.withdrawn)
 		}
-		t.Logf("perf: stats %d-day project=%s window=%s..%s response: %d bytes, sessions=%d, units=%d",
-			replayPerfStatsDays, project, fromDay, toDay, len(body), len(report.Sessions), len(report.Units))
+		replayPerfCheckStatsBugUnits(t, report, res)
+		t.Logf("perf: stats %d-day project=%s window=%s..%s response: %d bytes, sessions=%d, units=%d (seeded=%d existing=%d)",
+			replayPerfStatsDays, project, fromDay, toDay, len(body), len(report.Sessions), len(report.Units),
+			len(res.BugUnits), statsWant.units-len(res.BugUnits))
 		t.Logf("perf: stats %d-day target: P95 <= %s", replayPerfStatsDays, replayPerfStatsLimit)
 		Measure(t, "stats 30d", replayPerfStatsLimit, func() error {
 			return replayPerfRequest(client, target)
@@ -148,18 +157,7 @@ func TestReplayStats(t *testing.T) {
 		if len(report.Units) != len(res.BugUnits) {
 			t.Fatalf("perf: origins units = %d, want %d", len(report.Units), len(res.BugUnits))
 		}
-		ready := 0
-		for _, row := range report.Units {
-			if row.Trace.State != "ready" {
-				t.Errorf("perf: origin unit %d trace state = %q, want ready", row.Item.ID, row.Trace.State)
-			}
-			if row.Trace.State == "ready" {
-				ready++
-			}
-		}
-		if ready != len(res.BugUnits) {
-			t.Fatalf("perf: origins ready traces = %d, want %d", ready, len(res.BugUnits))
-		}
+		ready := replayPerfCheckOriginsBugUnits(t, report, res)
 		t.Logf("perf: origins %d-day project=%s window=%s..%s response: %d bytes, units=%d, ready=%d",
 			replayPerfStatsDays, project, fromDay, toDay, len(body), len(report.Units), ready)
 		t.Logf("perf: origins %d-day target: P95 <= %s", replayPerfStatsDays, replayPerfOriginsLimit)
@@ -470,6 +468,122 @@ func replayPerfRequest(client *http.Client, target string) error {
 		return fmt.Errorf("empty response")
 	}
 	return nil
+}
+
+type replayPerfStatsWindowExpectation struct {
+	units     int
+	landed    int
+	completed int
+	withdrawn int
+}
+
+func replayPerfStatsExpectation(t *testing.T, book *Book, res *replayStatsSeedResult, fromDay, toDay string) replayPerfStatsWindowExpectation {
+	t.Helper()
+	from, err := time.ParseInLocation("2006-01-02", fromDay, time.Local)
+	if err != nil {
+		t.Fatalf("perf: parsing stats from day %q: %v", fromDay, err)
+	}
+	to, err := time.ParseInLocation("2006-01-02", toDay, time.Local)
+	if err != nil {
+		t.Fatalf("perf: parsing stats to day %q: %v", toDay, err)
+	}
+	ended := true
+	led := testkit.Resolve[ledger.Service](book.H)
+	items, err := led.List(book.H.DB(), ledger.Filter{
+		Project:    external.ProjectID(res.ProjectID),
+		Kinds:      []ledger.Kind{ledger.KindUnit},
+		Ended:      &ended,
+		EndedSince: from,
+		EndedUntil: to.AddDate(0, 0, 1),
+	})
+	if err != nil {
+		t.Fatalf("perf: listing ended units in stats window: %v", err)
+	}
+	seeded := make(map[ledger.ItemID]bool, len(res.BugUnits))
+	for _, bug := range res.BugUnits {
+		seeded[ledger.ItemID(bug.ID)] = true
+	}
+	want := replayPerfStatsWindowExpectation{units: len(res.BugUnits), landed: len(res.BugUnits)}
+	for _, item := range items {
+		if seeded[item.ID] {
+			continue
+		}
+		want.units++
+		switch item.Status {
+		case ledger.EventLanded:
+			want.landed++
+		case ledger.EventCompleted:
+			want.completed++
+		case ledger.EventWithdrawn:
+			want.withdrawn++
+		}
+	}
+	return want
+}
+
+func replayPerfCheckStatsBugUnits(t *testing.T, report statsapi.Report, res *replayStatsSeedResult) {
+	t.Helper()
+	bugs := make(map[ledger.ItemID]replayStatsSeedBug, len(res.BugUnits))
+	for _, bug := range res.BugUnits {
+		bugs[ledger.ItemID(bug.ID)] = bug
+	}
+	seen := make(map[ledger.ItemID]bool, len(res.BugUnits))
+	for _, row := range report.Units {
+		bug, ok := bugs[row.Item.ID]
+		if !ok {
+			continue
+		}
+		if seen[row.Item.ID] {
+			t.Errorf("perf: stats bug unit %d is listed twice", row.Item.ID)
+			continue
+		}
+		seen[row.Item.ID] = true
+		if row.Ended != "landed" || !row.EndedAt.Equal(bug.LandedAt) {
+			t.Errorf("perf: stats bug unit %d ended = %q at %s, want landed at %s",
+				row.Item.ID, row.Ended, row.EndedAt, bug.LandedAt)
+		}
+		if row.Submitted == nil || row.Submitted.State != ledger.SizeReady ||
+			row.Landed == nil || row.Landed.State != ledger.SizeReady {
+			t.Errorf("perf: stats bug unit %d submitted/landed sizes = %+v / %+v, want ready sizes",
+				row.Item.ID, row.Submitted, row.Landed)
+		}
+	}
+	if len(seen) != len(res.BugUnits) {
+		t.Fatalf("perf: stats seeded bug units = %d, want %d", len(seen), len(res.BugUnits))
+	}
+}
+
+func replayPerfCheckOriginsBugUnits(t *testing.T, report statsapi.OriginsReport, res *replayStatsSeedResult) int {
+	t.Helper()
+	bugs := make(map[ledger.ItemID]bool, len(res.BugUnits))
+	for _, bug := range res.BugUnits {
+		bugs[ledger.ItemID(bug.ID)] = true
+	}
+	seen := make(map[ledger.ItemID]bool, len(res.BugUnits))
+	ready := 0
+	for _, row := range report.Units {
+		if !bugs[row.Item.ID] {
+			t.Errorf("perf: origin unit %d is not a seeded bug unit", row.Item.ID)
+		} else {
+			if seen[row.Item.ID] {
+				t.Errorf("perf: origin unit %d is listed twice", row.Item.ID)
+			}
+			seen[row.Item.ID] = true
+		}
+		if row.Trace.State != "ready" {
+			t.Errorf("perf: origin unit %d trace state = %q, want ready", row.Item.ID, row.Trace.State)
+		}
+		if row.Trace.State == "ready" {
+			ready++
+		}
+	}
+	if len(seen) != len(res.BugUnits) {
+		t.Fatalf("perf: origins seeded bug units = %d, want %d", len(seen), len(res.BugUnits))
+	}
+	if ready != len(res.BugUnits) {
+		t.Fatalf("perf: origins ready traces = %d, want %d", ready, len(res.BugUnits))
+	}
+	return ready
 }
 
 func replayPerfStatsWindow(now time.Time) (from, to string) {
