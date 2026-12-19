@@ -2256,7 +2256,7 @@ func jetFrozenSignature(j judgement) []string {
 }
 
 // TestJudgeExternalCombine checks sorting, de-duplication, determinism and that
-// judgeExternal returns exactly the union of the three component judgements.
+// judgeExternal returns exactly the union of the four component judgements.
 func TestJudgeExternalCombine(t *testing.T) {
 	t.Parallel()
 	scene := jetBuildScene(1000)
@@ -2282,6 +2282,7 @@ func TestJudgeExternalCombine(t *testing.T) {
 		judgeIssues(mixed, x),
 		judgeRefs(mixed, x),
 		judgeCommits(mixed, x),
+		judgeOrigins(mixed, x),
 	}
 	var union judgement
 	for _, p := range parts {
@@ -2315,8 +2316,8 @@ func TestJudgeExternalCombine(t *testing.T) {
 	if len(found) != 3 {
 		t.Errorf("Found = %v, want three candidates", found)
 	}
-	if len(frozen) != 12 {
-		t.Errorf("Frozen = %v, want twelve keys", frozen)
+	if len(frozen) != 15 {
+		t.Errorf("Frozen = %v, want fifteen keys", frozen)
 	}
 	if len(found) == 3 &&
 		(!strings.HasPrefix(found[0], "branch-missing:") || !strings.HasPrefix(found[1], "branch-missing:") || !strings.HasPrefix(found[2], "target-commit-unrecorded:")) {

@@ -83,6 +83,14 @@ const (
 	KindExternalUnreadable Kind = "external-unreadable"
 	// KindRulesInvalid is a project with an invalid rules file.
 	KindRulesInvalid Kind = "rules-invalid"
+	// KindOriginConflict is a bug-fix unit whose recorded introduced-by units
+	// conflict with the units of its current code trace.
+	KindOriginConflict Kind = "origin-conflict"
+	// KindOriginUnrecorded is a bug-fix unit with no recorded introduced-by.
+	KindOriginUnrecorded Kind = "origin-unrecorded"
+	// KindOriginUnknown is a bug-fix unit submitted while its introduced-by is
+	// unknown.
+	KindOriginUnknown Kind = "origin-unknown"
 )
 
 // Anomaly is an anomaly found by a reconciliation check.

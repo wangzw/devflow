@@ -41,6 +41,8 @@ func newJudgeFixture(now time.Time) *judgeFixture {
 			Reach:     map[reachKey]bool{},
 			Dismissed: map[candidateKey]time.Time{},
 			Recheck:   map[ledger.ItemID]bool{},
+			Origins:   map[ledger.ItemID]ledger.DefectOrigin{},
+			Traces:    map[ledger.ItemID][]ledger.OriginTrace{},
 		},
 	}
 }
