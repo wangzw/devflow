@@ -1,0 +1,35 @@
+{
+  "now": "2026-11-02T03:00:00-08:00",
+  "from": "2026-10-31T00:00:00-07:00",
+  "to": "2026-11-02T03:00:00-08:00",
+  "projects": ["example/app"],
+  "bucket_seconds": 300,
+  "raw_since": "2026-11-02T01:00:00-08:00",
+  "items": [],
+  "initial": [],
+  "events": [],
+  "next": null,
+  "waits": [],
+  "pendings": [],
+  "decisions": [],
+  "anomalies": [],
+  "gaps": [
+    {"from": "2026-10-31T10:00:00-07:00", "to": "2026-10-31T10:30:00-07:00"},
+    {"from": "2026-11-01T10:00:00-08:00", "to": "2026-11-01T10:30:00-08:00"}
+  ],
+  "sessions": [
+    {
+      "session": "engineer-1",
+      "buckets": [
+        {"start": "2026-11-02T01:30:00-08:00", "active_seconds": 60, "requests": 2, "errors": 0, "tool_calls": 1, "tool_failures": 0, "compactions": 0, "subagents": 0, "tokens": {"input": 5, "output": 5, "cache_read": 0, "cache_creation": 0, "sum": 10}}
+      ],
+      "days": [
+        {"day": "2026-10-31", "active_seconds": 120, "requests": 11, "errors": 1, "tool_calls": 2, "tool_failures": 1, "compactions": 1, "subagents": 0, "tokens": {"input": 70, "output": 20, "cache_read": 15, "cache_creation": 5, "sum": 110}},
+        {"day": "2026-11-01", "active_seconds": 180, "requests": 22, "errors": 2, "tool_calls": 3, "tool_failures": 2, "compactions": 2, "subagents": 0, "tokens": {"input": 140, "output": 40, "cache_read": 30, "cache_creation": 10, "sum": 220}},
+        {"day": "2026-11-02", "active_seconds": 999, "requests": 99, "errors": 0, "tool_calls": 99, "tool_failures": 0, "compactions": 0, "subagents": 0, "tokens": {"input": 999, "output": 0, "cache_read": 0, "cache_creation": 0, "sum": 999}}
+      ]
+    }
+  ],
+  "sessions_next": null,
+  "drops": []
+}

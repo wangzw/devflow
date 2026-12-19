@@ -409,6 +409,7 @@ button {
 
 #replay-sessions [data-kind="wait"] {
   z-index: 2;
+  pointer-events: none;
   background: color-mix(in srgb, var(--wait-bg) 62%, transparent);
   border: 1px solid var(--wait-border);
   color: var(--warn-fg);

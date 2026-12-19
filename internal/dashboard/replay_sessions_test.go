@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,13 +89,21 @@ type replaySessionsRect struct {
 }
 
 type replaySessionsGeometryElement struct {
-	Kind      string             `json:"kind"`
-	WaitID    string             `json:"waitId"`
-	Start     string             `json:"start"`
-	End       string             `json:"end"`
-	Rect      replaySessionsRect `json:"rect"`
-	HitKind   string             `json:"hitKind"`
-	HitWaitID string             `json:"hitWaitId"`
+	Kind            string             `json:"kind"`
+	WaitID          string             `json:"waitId"`
+	Start           string             `json:"start"`
+	End             string             `json:"end"`
+	Rect            replaySessionsRect `json:"rect"`
+	ZIndex          string             `json:"zIndex"`
+	PointerEvents   string             `json:"pointerEvents"`
+	Visibility      string             `json:"visibility"`
+	Display         string             `json:"display"`
+	Opacity         string             `json:"opacity"`
+	Position        string             `json:"position"`
+	BackgroundColor string             `json:"backgroundColor"`
+	BorderTopWidth  string             `json:"borderTopWidth"`
+	HitKind         string             `json:"hitKind"`
+	HitWaitID       string             `json:"hitWaitId"`
 }
 
 type replaySessionsGeometry struct {
@@ -239,6 +248,7 @@ const replaySessionsHarnessScript = `(() => {
     const trackRect = rectOf(track);
     const elements = Array.from(track.querySelectorAll("[data-kind]")).map((el) => {
       const rect = rectOf(el);
+      const style = getComputedStyle(el);
       const hit = document.elementFromPoint(
         rect.left + rect.width / 2,
         rect.top + rect.height / 2,
@@ -250,6 +260,14 @@ const replaySessionsHarnessScript = `(() => {
         start: el.dataset.start || "",
         end: el.dataset.end || "",
         rect,
+        zIndex: style.zIndex,
+        pointerEvents: style.pointerEvents,
+        visibility: style.visibility,
+        display: style.display,
+        opacity: style.opacity,
+        position: style.position,
+        backgroundColor: style.backgroundColor,
+        borderTopWidth: style.borderTopWidth,
         hitKind: hitSegment ? hitSegment.dataset.kind || "" : "",
         hitWaitId: hitSegment ? hitSegment.dataset.waitId || "" : "",
       };
@@ -479,6 +497,47 @@ func replaySessionsAssertProportional(
 	}
 }
 
+func replaySessionsParseInt(t *testing.T, value, label string) int {
+	t.Helper()
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		t.Errorf("%s = %q, want an integer", label, value)
+		return 0
+	}
+	return parsed
+}
+
+func replaySessionsAssertWaitOverlayStyle(t *testing.T, element replaySessionsGeometryElement) {
+	t.Helper()
+	label := replaySessionsElementName(element)
+	if element.Position != "absolute" {
+		t.Errorf("%s position = %q, want absolute", label, element.Position)
+	}
+	if element.PointerEvents != "none" {
+		t.Errorf("%s pointer-events = %q, want none", label, element.PointerEvents)
+	}
+	if element.Visibility != "visible" {
+		t.Errorf("%s visibility = %q, want visible", label, element.Visibility)
+	}
+	if element.Display == "none" || element.Display == "" {
+		t.Errorf("%s display = %q, want a visible box", label, element.Display)
+	}
+	if opacity, err := strconv.ParseFloat(element.Opacity, 64); err != nil || opacity <= 0 {
+		t.Errorf("%s opacity = %q, want a visible overlay", label, element.Opacity)
+	}
+	if element.BackgroundColor == "" || element.BackgroundColor == "transparent" ||
+		element.BackgroundColor == "rgba(0, 0, 0, 0)" {
+		t.Errorf("%s background = %q, want a visible overlay fill", label, element.BackgroundColor)
+	}
+	borderWidth, err := strconv.ParseFloat(strings.TrimSuffix(element.BorderTopWidth, "px"), 64)
+	if err != nil || borderWidth <= 0 {
+		t.Errorf("%s border width = %q, want a visible overlay border", label, element.BorderTopWidth)
+	}
+	if element.Rect.Width <= 0 || element.Rect.Height <= 0 {
+		t.Errorf("%s rect = %+v, want positive width and height", label, element.Rect)
+	}
+}
+
 func replaySessionsClick(t *testing.T, ctx context.Context, selector string) {
 	t.Helper()
 	expr := fmt.Sprintf(`(() => {
@@ -615,6 +674,41 @@ func replaySessionsClickBusy(t *testing.T, ctx context.Context, session string, 
 	if !evalValue[bool](t, ctx, expr) {
 		t.Fatalf("busy segment %d of session %s not found", index, session)
 	}
+}
+
+type replaySessionsPoint struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+func replaySessionsBusyPoint(t *testing.T, ctx context.Context, session string, index int) replaySessionsPoint {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => {
+    const rows = document.querySelectorAll("#replay-sessions article.replay-session");
+    for (const row of rows) {
+      if (row.dataset.session !== %s) {
+        continue;
+      }
+      row.scrollIntoView({ block: "center", inline: "nearest" });
+      const nodes = row.querySelectorAll('[data-kind="busy"]');
+      if (nodes.length <= %d) {
+        return null;
+      }
+      const rect = nodes[%d].getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      if (x <= 0 || y <= 0 || x >= window.innerWidth || y >= window.innerHeight) {
+        return null;
+      }
+      return { x, y };
+    }
+    return null;
+  })()`, jsLiteral(session), index, index)
+	point := evalValue[*replaySessionsPoint](t, ctx, expr)
+	if point == nil {
+		t.Fatalf("busy segment %d of session %s is not visible", index, session)
+	}
+	return *point
 }
 
 func replaySessionsDetailRecord(id int, model, at string) map[string]any {
@@ -866,6 +960,15 @@ func TestReplaySessionsWaitOverlay(t *testing.T) {
 			firstGeometry.Track.Width,
 		)
 	}
+	replaySessionsAssertWaitOverlayStyle(t, *geometryWait)
+	if geometryWait.HitKind == "wait" || geometryWait.HitWaitID != "" {
+		t.Errorf(
+			"elementFromPoint at wait 11 center = kind %q wait id %q, want click-through",
+			geometryWait.HitKind,
+			geometryWait.HitWaitID,
+		)
+	}
+	waitZIndex := replaySessionsParseInt(t, geometryWait.ZIndex, "wait 11 z-index")
 	for _, busy := range geometryBusy {
 		if math.Abs(busy.Rect.Width-wantMinuteWidth) > tolerance {
 			t.Errorf(
@@ -895,21 +998,18 @@ func TestReplaySessionsWaitOverlay(t *testing.T) {
 				busy.Rect.Bottom,
 			)
 		}
-		if busy.HitKind != "wait" || busy.HitWaitID != "11" {
+		busyZIndex := replaySessionsParseInt(t, busy.ZIndex, "busy z-index")
+		if waitZIndex <= busyZIndex {
+			t.Errorf("wait 11 z-index %d is not above busy %s z-index %d", waitZIndex, busy.Start, busyZIndex)
+		}
+		if busy.HitKind != "busy" || busy.HitWaitID != "" {
 			t.Errorf(
-				"elementFromPoint at busy %s center = kind %q wait id %q, want wait 11",
+				"elementFromPoint at busy %s center = kind %q wait id %q, want busy under wait 11",
 				busy.Start,
 				busy.HitKind,
 				busy.HitWaitID,
 			)
 		}
-	}
-	if geometryWait.HitKind != "wait" || geometryWait.HitWaitID != "11" {
-		t.Errorf(
-			"elementFromPoint at wait 11 center = kind %q wait id %q, want wait 11",
-			geometryWait.HitKind,
-			geometryWait.HitWaitID,
-		)
 	}
 
 	secondGeometry := replaySessionsGeometryOf(t, ctx, "engineer-2")
@@ -925,15 +1025,66 @@ func TestReplaySessionsWaitOverlay(t *testing.T) {
 		if !ok {
 			t.Fatalf("engineer-2 wait %s geometry not found: %+v", id, secondGeometry.Elements)
 		}
-		if waitGeometry.HitKind != "wait" || waitGeometry.HitWaitID != id {
+		replaySessionsAssertWaitOverlayStyle(t, waitGeometry)
+		if waitGeometry.HitKind == "wait" || waitGeometry.HitWaitID != "" {
 			t.Errorf(
-				"elementFromPoint at wait %s center = kind %q wait id %q, want wait %s",
+				"elementFromPoint at wait %s center = kind %q wait id %q, want click-through",
 				id,
 				waitGeometry.HitKind,
 				waitGeometry.HitWaitID,
-				id,
 			)
 		}
+	}
+}
+
+// TestReplayDetailsWaitCoveredBusyMouseClick checks that a real mouse click on
+// a busy segment covered by a wait overlay requests telemetry and shows details.
+func TestReplayDetailsWaitCoveredBusyMouseClick(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-waits")
+	replaySessionsSetStepSpecs(t, ctx, map[string]any{
+		"status": http.StatusOK,
+		"body": replaySessionsDetailPage(
+			replaySessionsDetailRecord(701, "wait-covered", "2026-12-17T11:00:10+08:00"),
+		),
+	})
+	replaySessionsRender(t, ctx, "")
+
+	point := replaySessionsBusyPoint(t, ctx, "engineer-1", 0)
+	if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(point.X, point.Y)); err != nil {
+		t.Fatalf("mouse click at (%.1f, %.1f): %v", point.X, point.Y, err)
+	}
+	hit := evalValue[map[string]string](t, ctx, fmt.Sprintf(`(() => {
+    const el = document.elementFromPoint(%f, %f);
+    const segment = el && el.closest ? el.closest("[data-kind]") : null;
+    return {
+      kind: segment ? segment.dataset.kind || "" : "",
+      waitId: segment ? segment.dataset.waitId || "" : "",
+    };
+  })()`, point.X, point.Y))
+	if hit["kind"] == "wait" || hit["waitId"] != "" {
+		t.Fatalf(
+			"real mouse click at busy segment center hit wait segment %s#%s",
+			hit["kind"],
+			hit["waitId"],
+		)
+	}
+	replaySessionsWaitRequests(t, ctx, 1)
+	replaySessionsWaitDetailID(t, ctx, "701")
+	after := evalValue[replaySessionsSnapshot](t, ctx, `window.__inspectReplaySessions()`)
+	if after.RequestCount != 1 {
+		t.Fatalf("detail requests = %d, want 1: %+v", after.RequestCount, after.Requests)
+	}
+	replaySessionsCheckTelemetryRequest(
+		t,
+		after.Requests[0],
+		"engineer-1",
+		time.Date(2026, 12, 17, 11, 0, 0, 0, replayTestLoc),
+		time.Date(2026, 12, 17, 11, 1, 0, 0, replayTestLoc),
+	)
+	if len(after.Details) != 1 || after.Details[0].ID != "701" ||
+		after.Details[0].Fields["model"] != "wait-covered" {
+		t.Fatalf("details = %+v, want only record 701 from model wait-covered", after.Details)
 	}
 }
 
@@ -1135,6 +1286,24 @@ func TestReplaySessionsIntervals(t *testing.T) {
 
 func replaySessionsCheckRawDays(t *testing.T, snapshot replaySessionsSnapshot) {
 	t.Helper()
+	replaySessionsCheckRawDayBounds(
+		t,
+		snapshot,
+		time.Date(2026, 9, 17, 16, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 18, 16, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 18, 16, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 7, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 8, 30, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 8, 35, 0, 0, time.UTC),
+	)
+}
+
+func replaySessionsCheckRawDayBounds(
+	t *testing.T,
+	snapshot replaySessionsSnapshot,
+	dayStart, dayEnd, deletedStart, deletedEnd, busyStart, busyEnd time.Time,
+) {
+	t.Helper()
 	row := replaySessionsRowOf(t, snapshot, "engineer-1")
 	days := replaySessionsKind(row, "day-summary")
 	if len(days) != 1 || days[0].Day != "2026-09-18" {
@@ -1150,22 +1319,22 @@ func replaySessionsCheckRawDays(t *testing.T, snapshot replaySessionsSnapshot) {
 	if days[0].Start == "" || days[0].End == "" {
 		t.Errorf("day summary missing start/end: %+v", days[0])
 	} else {
-		if got, want := replaySessionsParseTime(t, days[0].Start), time.Date(2026, 9, 17, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
-			t.Errorf("day summary start = %v, want service day start %v", got, want)
+		if got := replaySessionsParseTime(t, days[0].Start); !got.Equal(dayStart) {
+			t.Errorf("day summary start = %v, want service day start %v", got, dayStart)
 		}
-		if got, want := replaySessionsParseTime(t, days[0].End), time.Date(2026, 9, 18, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
-			t.Errorf("day summary end = %v, want service day end %v", got, want)
+		if got := replaySessionsParseTime(t, days[0].End); !got.Equal(dayEnd) {
+			t.Errorf("day summary end = %v, want service day end %v", got, dayEnd)
 		}
 	}
 	deleted := replaySessionsKind(row, "raw-deleted")
 	if len(deleted) != 1 {
 		t.Fatalf("raw-deleted segments = %d, want 1", len(deleted))
 	}
-	if got, want := replaySessionsParseTime(t, deleted[0].Start), time.Date(2026, 9, 18, 16, 0, 0, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("raw-deleted start = %v, want %v", got, want)
+	if got := replaySessionsParseTime(t, deleted[0].Start); !got.Equal(deletedStart) {
+		t.Errorf("raw-deleted start = %v, want %v", got, deletedStart)
 	}
-	if got, want := replaySessionsParseTime(t, deleted[0].End), time.Date(2026, 9, 19, 7, 0, 0, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("raw-deleted end = %v, want %v", got, want)
+	if got := replaySessionsParseTime(t, deleted[0].End); !got.Equal(deletedEnd) {
+		t.Errorf("raw-deleted end = %v, want %v", got, deletedEnd)
 	}
 	busy := replaySessionsKind(row, "busy")
 	if len(busy) != 1 {
@@ -1174,11 +1343,11 @@ func replaySessionsCheckRawDays(t *testing.T, snapshot replaySessionsSnapshot) {
 	if busy[0].Level != "5" {
 		t.Errorf("busy level = %q, want 5 from raw buckets only", busy[0].Level)
 	}
-	if got, want := replaySessionsParseTime(t, busy[0].Start), time.Date(2026, 9, 19, 8, 30, 0, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("busy start = %v, want %v", got, want)
+	if got := replaySessionsParseTime(t, busy[0].Start); !got.Equal(busyStart) {
+		t.Errorf("busy start = %v, want %v", got, busyStart)
 	}
-	if got, want := replaySessionsParseTime(t, busy[0].End), time.Date(2026, 9, 19, 8, 35, 0, 0, time.UTC); !got.Equal(want) {
-		t.Errorf("busy end = %v, want %v", got, want)
+	if got := replaySessionsParseTime(t, busy[0].End); !got.Equal(busyEnd) {
+		t.Errorf("busy end = %v, want %v", got, busyEnd)
 	}
 	if noTelemetry := replaySessionsKind(row, "no-telemetry"); len(noTelemetry) != 35 {
 		t.Errorf("no-telemetry segments = %d, want 35", len(noTelemetry))
@@ -1296,6 +1465,135 @@ func TestReplayRawSinceForeignBrowserTimezones(t *testing.T) {
 			replaySessionsLoad(t, ctx, "sessions-raw-days")
 			replaySessionsCheckRawDays(t, replaySessionsRender(t, ctx, ""))
 		})
+	}
+}
+
+// TestReplayRawSinceFixedServiceOffset checks that day summaries and
+// raw-deleted spans use a non-default fixed service offset.
+func TestReplayRawSinceFixedServiceOffset(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-raw-offset")
+	snapshot := replaySessionsRender(t, ctx, "")
+	replaySessionsCheckRawDayBounds(
+		t,
+		snapshot,
+		time.Date(2026, 9, 18, 5, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 5, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 5, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 20, 0, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 21, 30, 0, 0, time.UTC),
+		time.Date(2026, 9, 19, 21, 35, 0, 0, time.UTC),
+	)
+}
+
+// TestReplayRawSinceDSTServiceOffset checks that day boundaries follow each
+// day's service offset across a daylight-saving transition.
+func TestReplayRawSinceDSTServiceOffset(t *testing.T) {
+	ctx := openReplaySessionsPage(t)
+	replaySessionsLoad(t, ctx, "sessions-raw-dst")
+	snapshot := replaySessionsRender(t, ctx, "")
+	row := replaySessionsRowOf(t, snapshot, "engineer-1")
+
+	type wantDay struct {
+		day        string
+		start, end time.Time
+		requests   string
+		tokens     string
+		toolCalls  string
+		text       string
+	}
+	wantDays := []wantDay{
+		{
+			day:       "2026-10-31",
+			start:     time.Date(2026, 10, 31, 7, 0, 0, 0, time.UTC),
+			end:       time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+			requests:  "11",
+			tokens:    "110",
+			toolCalls: "2",
+			text:      "2026-10-31: requests 11, tokens 110, tool calls 2",
+		},
+		{
+			day:       "2026-11-01",
+			start:     time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+			end:       time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC),
+			requests:  "22",
+			tokens:    "220",
+			toolCalls: "3",
+			text:      "2026-11-01: requests 22, tokens 220, tool calls 3",
+		},
+	}
+	days := replaySessionsKind(row, "day-summary")
+	if len(days) != len(wantDays) {
+		t.Fatalf("day summaries = %+v, want %d entries", days, len(wantDays))
+	}
+	for i, want := range wantDays {
+		got := days[i]
+		if got.Day != want.day || got.Requests != want.requests ||
+			got.Tokens != want.tokens || got.ToolCalls != want.toolCalls {
+			t.Errorf("day summary %d = %+v, want %+v", i, got, want)
+		}
+		if got.Text != want.text {
+			t.Errorf("day summary %s text = %q, want %q", want.day, got.Text, want.text)
+		}
+		if start := replaySessionsParseTime(t, got.Start); !start.Equal(want.start) {
+			t.Errorf("day summary %s start = %v, want %v", want.day, start, want.start)
+		}
+		if end := replaySessionsParseTime(t, got.End); !end.Equal(want.end) {
+			t.Errorf("day summary %s end = %v, want %v", want.day, end, want.end)
+		}
+	}
+
+	deleted := replaySessionsKind(row, "raw-deleted")
+	if len(deleted) != 1 {
+		t.Fatalf("raw-deleted segments = %d, want 1", len(deleted))
+	}
+	if got, want := replaySessionsParseTime(t, deleted[0].Start), time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("raw-deleted start = %v, want %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, deleted[0].End), time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("raw-deleted end = %v, want %v", got, want)
+	}
+
+	busy := replaySessionsKind(row, "busy")
+	if len(busy) != 1 {
+		t.Fatalf("busy segments = %d, want 1", len(busy))
+	}
+	if busy[0].Level != "5" {
+		t.Errorf("busy level = %q, want 5", busy[0].Level)
+	}
+	if got, want := replaySessionsParseTime(t, busy[0].Start), time.Date(2026, 11, 2, 9, 30, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("busy start = %v, want %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, busy[0].End), time.Date(2026, 11, 2, 9, 35, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("busy end = %v, want %v", got, want)
+	}
+
+	noTelemetry := replaySessionsKind(row, "no-telemetry")
+	if len(noTelemetry) != 23 {
+		t.Fatalf("no-telemetry segments = %d, want 23", len(noTelemetry))
+	}
+	if got, want := replaySessionsParseTime(t, noTelemetry[0].Start), time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("first no-telemetry start = %v, want %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, noTelemetry[0].End), time.Date(2026, 11, 2, 9, 5, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("first no-telemetry end = %v, want %v", got, want)
+	}
+	last := noTelemetry[len(noTelemetry)-1]
+	if got, want := replaySessionsParseTime(t, last.Start), time.Date(2026, 11, 2, 10, 55, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("last no-telemetry start = %v, want %v", got, want)
+	}
+	if got, want := replaySessionsParseTime(t, last.End), time.Date(2026, 11, 2, 11, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("last no-telemetry end = %v, want %v", got, want)
+	}
+	if len(row.Elements) != 27 {
+		t.Errorf("engineer-1 elements = %d, want 27", len(row.Elements))
+	}
+	for _, element := range row.Elements {
+		switch element.Kind {
+		case "day-summary", "raw-deleted", "busy", "no-telemetry":
+		default:
+			t.Errorf("unexpected element kind %q at [%s,%s)", element.Kind, element.Start, element.End)
+		}
 	}
 }
 

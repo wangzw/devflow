@@ -60,7 +60,7 @@ function renderRows(sessionsRoot, root, model, sessionFilter, doc) {
   const toMs = timeValue(to);
   const nowMs = timeValue(now);
   const rawSinceMs = timeValue(model.rawSince);
-  const offsetMs = model.offsetMs;
+  const serviceDays = model.serviceDays;
   const filter = textOf(sessionFilter);
   const maxima = busyMaxima(model.sessions);
   const gapIntervals = model.gaps
@@ -117,9 +117,9 @@ function renderRows(sessionsRoot, root, model, sessionFilter, doc) {
 
     const segments = [];
     if (rawSince === null) {
-      segments.push(...zeroRawSinceSegments(days, offsetMs));
+      segments.push(...zeroRawSinceSegments(days, serviceDays));
     } else {
-      segments.push(...preRawSegments(dailyByDay, fromMs, toMs, rawSince, offsetMs));
+      segments.push(...preRawSegments(dailyByDay, fromMs, toMs, rawSince, serviceDays));
       segments.push(
         ...rawSegments(
           bucketByStart,
@@ -190,7 +190,7 @@ function renderDrops(root, drops, doc) {
   }
 }
 
-function zeroRawSinceSegments(days, offsetMs) {
+function zeroRawSinceSegments(days, serviceDays) {
   const segments = [];
   for (const entry of days) {
     if (!entry || typeof entry !== "object") {
@@ -200,33 +200,41 @@ function zeroRawSinceSegments(days, offsetMs) {
     if (key === "") {
       continue;
     }
-    const startMs = serviceDayStartForDayKey(key, offsetMs);
-    if (startMs === null) {
+    const startMs = serviceDayStartMs(key, serviceDays);
+    const endMs = serviceDayEndMs(key, serviceDays);
+    if (startMs === null || endMs === null || endMs <= startMs) {
       continue;
     }
-    segments.push(daySummarySegment(key, startMs, startMs + DAY_MS, entry));
+    segments.push(daySummarySegment(key, startMs, endMs, entry));
   }
   return segments;
 }
 
-function preRawSegments(dailyByDay, fromMs, toMs, rawSinceMs, offsetMs) {
+function preRawSegments(dailyByDay, fromMs, toMs, rawSinceMs, serviceDays) {
   const segments = [];
   const preEndMs = Math.min(toMs, Math.max(fromMs, rawSinceMs));
   if (preEndMs <= fromMs) {
     return segments;
   }
-  let dayStartMs = startOfServiceDay(fromMs, offsetMs);
-  while (dayStartMs < preEndMs) {
-    const dayEndMs = dayStartMs + DAY_MS;
+  let dayKey = localDateKeyOf(fromMs, serviceDays);
+  let guard = 0;
+  while (dayKey !== null && guard < 64) {
+    const dayStartMs = serviceDayStartMs(dayKey, serviceDays);
+    const dayEndMs = serviceDayEndMs(dayKey, serviceDays);
+    if (dayStartMs === null || dayEndMs === null || dayEndMs <= dayStartMs) {
+      break;
+    }
+    if (dayStartMs >= preEndMs) {
+      break;
+    }
     const overlapStart = Math.max(fromMs, dayStartMs);
     const overlapEnd = Math.min(toMs, dayEndMs, preEndMs);
     if (overlapEnd > overlapStart) {
       const wholeBeforeRaw =
         dayStartMs >= fromMs && dayEndMs <= toMs && dayEndMs <= rawSinceMs;
       if (wholeBeforeRaw) {
-        const key = serviceDayKey(dayStartMs, offsetMs);
-        const daily = dailyByDay.get(key) || {};
-        segments.push(daySummarySegment(key, dayStartMs, dayEndMs, daily));
+        const daily = dailyByDay.get(dayKey) || {};
+        segments.push(daySummarySegment(dayKey, dayStartMs, dayEndMs, daily));
       } else {
         const last = segments[segments.length - 1];
         if (last && last.kind === "raw-deleted" && last.endMs === overlapStart) {
@@ -236,7 +244,12 @@ function preRawSegments(dailyByDay, fromMs, toMs, rawSinceMs, offsetMs) {
         }
       }
     }
-    dayStartMs = dayEndMs;
+    const nextKey = nextDayKey(dayKey);
+    if (nextKey === null || nextKey === dayKey) {
+      break;
+    }
+    dayKey = nextKey;
+    guard += 1;
   }
   return segments;
 }
@@ -767,7 +780,7 @@ function normalizeModel(model) {
     from: parseDate(source.from),
     to: parseDate(source.to),
     rawSince: parseDate(source.rawSince),
-    offsetMs: serviceOffsetMinutes(source) * 60000,
+    serviceDays: buildServiceDays(source),
     bucketSeconds: positiveNumber(source.bucketSeconds, 60),
     sessions: arrayOf(source.sessions),
     waits: arrayOf(source.waits),
@@ -829,48 +842,80 @@ function isZeroTime(value) {
   return !date || date.getUTCFullYear() <= 1;
 }
 
-function serviceOffsetMinutes(model) {
-  const offset = findTimestampOffset(model, 0);
-  return offset === null ? 0 : offset;
+// Service days use the offsets carried by model timestamps: a local day starts
+// with the offset in effect at its midnight, which is the preceding day's last
+// sample when adjacent days carry different offsets.
+function buildServiceDays(model) {
+  const samples = [];
+  collectOffsetSamples(model, 0, samples);
+  samples.sort((a, b) => a.ms - b.ms);
+  const byDate = new Map();
+  const offsets = [];
+  for (const sample of samples) {
+    const list = byDate.get(sample.date);
+    if (list) {
+      list.push(sample);
+    } else {
+      byDate.set(sample.date, [sample]);
+    }
+    if (!offsets.includes(sample.offsetMinutes)) {
+      offsets.push(sample.offsetMinutes);
+    }
+  }
+  return { samples, byDate, offsets, dates: Array.from(byDate.keys()).sort() };
 }
 
-function findTimestampOffset(value, depth) {
-  if (depth > 6 || value === null || value === undefined) {
-    return null;
+function collectOffsetSamples(value, depth, samples) {
+  if (depth > 8 || value === null || value === undefined) {
+    return;
   }
   if (typeof value === "string") {
-    return offsetFromTimestamp(value);
+    const sample = timestampSample(value);
+    if (sample) {
+      samples.push(sample);
+    }
+    return;
   }
   if (typeof value !== "object" || value instanceof Date) {
-    return null;
+    return;
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = findTimestampOffset(item, depth + 1);
-      if (found !== null) {
-        return found;
-      }
+      collectOffsetSamples(item, depth + 1, samples);
     }
-    return null;
+    return;
   }
   if (value instanceof Map || value instanceof Set) {
-    return null;
+    return;
   }
   for (const key of Object.keys(value)) {
-    const found = findTimestampOffset(value[key], depth + 1);
-    if (found !== null) {
-      return found;
-    }
+    collectOffsetSamples(value[key], depth + 1, samples);
   }
-  return null;
 }
 
-function offsetFromTimestamp(value) {
+function timestampSample(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})$/.exec(value.trim());
   if (!match) {
     return null;
   }
-  const zone = match[8];
+  const offsetMinutes = offsetFromZone(match[8]);
+  const ms = Date.parse(value.trim());
+  if (!Number.isFinite(ms)) {
+    return null;
+  }
+  const hours = Number(match[4]);
+  const minutes = Number(match[5]);
+  const seconds = match[6] === undefined ? 0 : Number(match[6]);
+  const fraction = match[7] === undefined ? 0 : Number(`0.${match[7]}`);
+  return {
+    ms,
+    offsetMinutes,
+    date: `${match[1]}-${match[2]}-${match[3]}`,
+    localMinutes: hours * 60 + minutes + (seconds + fraction) / 60,
+  };
+}
+
+function offsetFromZone(zone) {
   if (zone === "Z" || zone === "z") {
     return 0;
   }
@@ -879,24 +924,194 @@ function offsetFromTimestamp(value) {
   return sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4)));
 }
 
-function startOfServiceDay(ms, offsetMs) {
-  return Math.floor((ms + offsetMs) / DAY_MS) * DAY_MS - offsetMs;
+function earliestLocalSample(samples) {
+  let best = samples[0];
+  for (const sample of samples) {
+    if (
+      sample.localMinutes < best.localMinutes ||
+      (sample.localMinutes === best.localMinutes && sample.ms < best.ms)
+    ) {
+      best = sample;
+    }
+  }
+  return best;
 }
 
-function serviceDayKey(ms, offsetMs) {
-  const local = new Date(ms + offsetMs);
-  const year = String(local.getUTCFullYear()).padStart(4, "0");
-  const month = String(local.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(local.getUTCDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function latestLocalSample(samples) {
+  let best = samples[0];
+  for (const sample of samples) {
+    if (
+      sample.localMinutes > best.localMinutes ||
+      (sample.localMinutes === best.localMinutes && sample.ms > best.ms)
+    ) {
+      best = sample;
+    }
+  }
+  return best;
 }
 
-function serviceDayStartForDayKey(key, offsetMs) {
+function parseDayKey(key) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
   if (!match) {
     return null;
   }
-  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) - offsetMs;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dayMs = Date.UTC(year, month - 1, day);
+  if (!Number.isFinite(dayMs)) {
+    return null;
+  }
+  return { year, month, day, dayMs };
+}
+
+function formatUTCDayKey(date) {
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function nextDayKey(key) {
+  const parsed = parseDayKey(key);
+  if (!parsed) {
+    return null;
+  }
+  return formatUTCDayKey(new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day + 1)));
+}
+
+function dayKeyForOffset(ms, offsetMinutes) {
+  return formatUTCDayKey(new Date(ms + offsetMinutes * 60000));
+}
+
+function dayDifference(aKey, bKey) {
+  const a = parseDayKey(aKey);
+  const b = parseDayKey(bKey);
+  if (!a || !b) {
+    return Infinity;
+  }
+  return Math.round((a.dayMs - b.dayMs) / DAY_MS);
+}
+
+function offsetForDateStart(dateKey, serviceDays) {
+  const samples = serviceDays.byDate.get(dateKey);
+  if (samples && samples.length > 0) {
+    const first = earliestLocalSample(samples);
+    const previousDate = previousSampledDate(dateKey, serviceDays);
+    if (previousDate !== null) {
+      const previousLast = latestLocalSample(serviceDays.byDate.get(previousDate));
+      if (
+        previousLast.offsetMinutes !== first.offsetMinutes &&
+        dayDifference(previousDate, dateKey) <= 1
+      ) {
+        return previousLast.offsetMinutes;
+      }
+    }
+    return first.offsetMinutes;
+  }
+  return offsetForUnsampledDate(dateKey, serviceDays);
+}
+
+function previousSampledDate(dateKey, serviceDays) {
+  let best = null;
+  for (const sampledDate of serviceDays.dates) {
+    if (sampledDate < dateKey && (best === null || sampledDate > best)) {
+      best = sampledDate;
+    }
+  }
+  return best;
+}
+
+function offsetForUnsampledDate(dateKey, serviceDays) {
+  if (serviceDays.dates.length === 0) {
+    return 0;
+  }
+  let bestOffset = null;
+  let bestDistance = Infinity;
+  let bestPreferPrevious = false;
+  for (const sampledDate of serviceDays.dates) {
+    const samples = serviceDays.byDate.get(sampledDate);
+    const offset =
+      sampledDate < dateKey
+        ? latestLocalSample(samples).offsetMinutes
+        : earliestLocalSample(samples).offsetMinutes;
+    const distance = Math.abs(dayDifference(dateKey, sampledDate));
+    const preferPrevious = sampledDate < dateKey;
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && preferPrevious && !bestPreferPrevious)
+    ) {
+      bestDistance = distance;
+      bestOffset = offset;
+      bestPreferPrevious = preferPrevious;
+    }
+  }
+  return bestOffset === null ? 0 : bestOffset;
+}
+
+function serviceDayStartMs(dateKey, serviceDays) {
+  const parsed = parseDayKey(dateKey);
+  if (!parsed) {
+    return null;
+  }
+  return parsed.dayMs - offsetForDateStart(dateKey, serviceDays) * 60000;
+}
+
+function serviceDayEndMs(dateKey, serviceDays) {
+  const nextKey = nextDayKey(dateKey);
+  if (nextKey === null) {
+    return null;
+  }
+  return serviceDayStartMs(nextKey, serviceDays);
+}
+
+function localDateKeyOf(ms, serviceDays) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const offsetMinutes of serviceDays.offsets) {
+    const key = dayKeyForOffset(ms, offsetMinutes);
+    const startMs = serviceDayStartMs(key, serviceDays);
+    const endMs = serviceDayEndMs(key, serviceDays);
+    if (startMs === null || endMs === null || ms < startMs || ms >= endMs) {
+      continue;
+    }
+    const distance = offsetSampleDistance(ms, offsetMinutes, serviceDays);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = key;
+    }
+  }
+  if (best !== null) {
+    return best;
+  }
+  return dayKeyForNearestSample(ms, serviceDays);
+}
+
+function offsetSampleDistance(ms, offsetMinutes, serviceDays) {
+  let best = Infinity;
+  for (const sample of serviceDays.samples) {
+    if (sample.offsetMinutes !== offsetMinutes) {
+      continue;
+    }
+    const distance = Math.abs(ms - sample.ms);
+    if (distance < best) {
+      best = distance;
+    }
+  }
+  return best;
+}
+
+function dayKeyForNearestSample(ms, serviceDays) {
+  let nearest = null;
+  let nearestDistance = Infinity;
+  for (const sample of serviceDays.samples) {
+    const distance = Math.abs(ms - sample.ms);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearest = sample;
+    }
+  }
+  return dayKeyForOffset(ms, nearest ? nearest.offsetMinutes : 0);
 }
 
 function attrNumber(attrs, key) {
