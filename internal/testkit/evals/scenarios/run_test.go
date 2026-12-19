@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
@@ -279,34 +280,17 @@ func TestRecords(t *testing.T) {
 	}
 }
 
-func recordPlanReported(events []archLedgerEvent, idx int, name string) bool {
-	for i := idx - 1; i >= 0; i-- {
-		ev := events[i]
-		if ev.Deleted != nil {
-			continue
-		}
-		if ev.Event == "created" || ev.Event == "reopened" {
-			return false
-		}
-		if ev.Event != "dispatched" && ev.Event != "replanned" {
-			continue
-		}
-		if _, ok := ev.Metrics[name]; ok {
-			return true
-		}
-	}
-	return false
-}
-
 // TestRecordPlanReportedSkipsDeleted checks that a deleted dispatch or plan change carrying plan metrics is not treated as the latest reported plan.
 func TestRecordPlanReportedSkipsDeleted(t *testing.T) {
 	parallelTest(t)
-	events := []archLedgerEvent{
+	events := recordActiveEvents([]archLedgerEvent{
 		{Event: "dispatched", Metrics: map[string]float64{"plan-declared-items": 2}, Deleted: &archLedgerDeleted{}},
 		{Event: "dispatched"},
-	}
-	if recordPlanReported(events, 1, "plan-declared-items") {
-		t.Error("recordPlanReported treated a deleted dispatch as reporting the plan")
+	})
+	records := recordLedgerEventRecords(events)
+	idx := len(records) - 1
+	if reconcile.ContentRequirementExempt(records[idx], records, idx, "plan-declared-items") {
+		t.Error("ContentRequirementExempt treated a deleted dispatch as reporting the plan")
 	}
 }
 
@@ -367,8 +351,7 @@ type recordContentItem struct {
 }
 
 type recordContentScope struct {
-	since                      time.Time
-	replannedWithWorkItemsOnly bool
+	since time.Time
 }
 
 func firstRecordActionStart(rec evals.Record) time.Time {
@@ -384,58 +367,6 @@ func recordEventInScope(ev archLedgerEvent, scope recordContentScope) bool {
 	return scope.since.IsZero() || !ev.At.Before(scope.since)
 }
 
-func recordContentRequirements(ev archLedgerEvent, kind ledger.Kind, content []rules.Content) []string {
-	event := ledger.Event(ev.Event)
-	if !event.AppliesTo(kind) {
-		return nil
-	}
-	var out []string
-	seen := map[string]bool{}
-	for _, rule := range content {
-		if rule.Event != event || (rule.Kind != "" && rule.Kind != kind) {
-			continue
-		}
-		for _, name := range rule.Require {
-			if !seen[name] {
-				seen[name] = true
-				out = append(out, name)
-			}
-		}
-	}
-	return out
-}
-
-func recordContentRequirementExempt(ev archLedgerEvent, events []archLedgerEvent, idx int, name string) bool {
-	if name == "base" && ev.Commit == "" {
-		return true
-	}
-	if ev.Event == string(ledger.EventDispatched) && strings.HasPrefix(name, "plan-") {
-		return recordPlanReported(events, idx, name)
-	}
-	return false
-}
-
-func recordContentRequirementMet(ev archLedgerEvent, name string) bool {
-	switch name {
-	case "reason":
-		if strings.TrimSpace(ev.Reason) != "" {
-			return true
-		}
-		switch ledger.Event(ev.Event) {
-		case ledger.EventReturned, ledger.EventUnboarded, ledger.EventWithdrawn, ledger.EventReopened:
-			return strings.TrimSpace(ev.Note) != ""
-		}
-		return false
-	case "causes":
-		return len(ev.Causes) > 0
-	case "base":
-		return strings.TrimSpace(ev.Base) != ""
-	default:
-		_, ok := ev.Metrics[name]
-		return ok
-	}
-}
-
 func recordActiveEvents(events []archLedgerEvent) []archLedgerEvent {
 	out := make([]archLedgerEvent, 0, len(events))
 	for _, ev := range events {
@@ -447,18 +378,48 @@ func recordActiveEvents(events []archLedgerEvent) []archLedgerEvent {
 	return out
 }
 
+func recordLedgerEventRecord(ev archLedgerEvent) ledger.EventRecord {
+	causes := make([]ledger.Cause, len(ev.Causes))
+	for i, cause := range ev.Causes {
+		causes[i] = ledger.Cause{Kind: cause.Kind, ID: cause.ID}
+	}
+	return ledger.EventRecord{
+		ID:         ledger.EventID(ev.ID),
+		At:         ev.At,
+		Event:      ledger.Event(ev.Event),
+		Commit:     ev.Commit,
+		Base:       ev.Base,
+		Branch:     ev.Branch,
+		Note:       ev.Note,
+		Reason:     ev.Reason,
+		Causes:     causes,
+		Metrics:    ev.Metrics,
+		Backfilled: ev.Backfilled,
+	}
+}
+
+func recordLedgerEventRecords(events []archLedgerEvent) []ledger.EventRecord {
+	out := make([]ledger.EventRecord, len(events))
+	for i, ev := range events {
+		out[i] = recordLedgerEventRecord(ev)
+	}
+	return out
+}
+
 func recordContentMissingViolations(item recordContentItem, events []archLedgerEvent, content []rules.Content) []string {
+	records := recordLedgerEventRecords(events)
 	var out []string
 	for idx, ev := range events {
 		if ev.By == "" || ev.By == "service" {
 			continue
 		}
-		for _, name := range recordContentRequirements(ev, item.kind, content) {
-			if recordContentRequirementExempt(ev, events, idx, name) {
+		record := records[idx]
+		for _, req := range reconcile.ContentRequirements(record.Event, item.kind, content) {
+			if reconcile.ContentRequirementExempt(record, records, idx, req.Name) {
 				continue
 			}
-			if !recordContentRequirementMet(ev, name) {
-				out = append(out, fmt.Sprintf("%s %s event %d %s is missing %s", item.project, item.ref, ev.ID, ev.Event, name))
+			if !reconcile.ContentRequirementMet(record, req.Name) {
+				out = append(out, fmt.Sprintf("%s %s event %d %s is missing %s", item.project, item.ref, ev.ID, ev.Event, req.Name))
 			}
 		}
 	}
@@ -515,6 +476,9 @@ func recordWorkItemCountViolations(item recordContentItem, events []archLedgerEv
 	}
 	idx := -1
 	for i, ev := range events {
+		if ev.Event != string(ledger.EventDispatched) && ev.Event != string(ledger.EventReplanned) {
+			continue
+		}
 		if _, ok := ev.Metrics["plan-declared-items"]; ok {
 			idx = i
 		}
@@ -531,9 +495,6 @@ func recordWorkItemCountViolations(item recordContentItem, events []archLedgerEv
 		if child.Kind == string(ledger.KindWorkItem) && child.Status != string(ledger.EventWithdrawn.Label()) {
 			current++
 		}
-	}
-	if scope.replannedWithWorkItemsOnly && (ev.Event != string(ledger.EventReplanned) || current == 0) {
-		return nil
 	}
 	declared := ev.Metrics["plan-declared-items"]
 	if declared == float64(current) {
@@ -803,7 +764,7 @@ func TestRecordsContentRules(t *testing.T) {
 		sc := sc
 		t.Run(sc.Name, func(t *testing.T) {
 			rec := readGoldenRecord(t, sc.Name)
-			scope := recordContentScope{since: firstRecordActionStart(rec), replannedWithWorkItemsOnly: true}
+			scope := recordContentScope{since: firstRecordActionStart(rec)}
 			violations, err := recordContentViolations(rec, rs, scope)
 			if err != nil {
 				t.Fatalf("%s: checking content rules: %v", sc.Name, err)
@@ -963,14 +924,36 @@ func TestRecordsContentRulesRejectsViolations(t *testing.T) {
 	})
 
 	t.Run("dispatched plan work item mismatch", func(t *testing.T) {
+		since := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 		rec := recordSyntheticUnit(t, "acme/demo", "#1", []archLedgerEvent{
-			{ID: 1, Event: "created", By: "architect-a", Reason: "Create the unit"},
-			{ID: 2, Event: "dispatched", By: "architect-a", Metrics: map[string]float64{
+			{ID: 1, Event: "created", By: "architect-a", Reason: "Create the unit", At: since},
+			{ID: 2, Event: "dispatched", By: "architect-a", At: since.Add(time.Minute), Metrics: map[string]float64{
 				"plan-declared-items": 2, "plan-code-lines": 10, "plan-files": 1,
 			}},
 		}, []archLedgerItem{{ID: 2, Kind: string(ledger.KindWorkItem), Title: "Work", Status: "Created"}})
-		if got := recordContentTestViolations(t, rec, rs); !recordContentHas(got, "plan-declared-items=2", "1 work items") {
+		got, err := recordContentViolations(rec, rs, recordContentScope{since: since})
+		if err != nil {
+			t.Fatalf("recordContentViolations returned error: %v", err)
+		}
+		if !recordContentHas(got, "plan-declared-items=2", "1 work items") {
 			t.Errorf("violations = %v, want dispatch work-item count mismatch", got)
+		}
+	})
+
+	t.Run("replanned plan work item mismatch with no work items", func(t *testing.T) {
+		since := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		rec := recordSyntheticUnit(t, "acme/demo", "#1", []archLedgerEvent{
+			{ID: 1, Event: "created", By: "architect-a", Reason: "Create the unit", At: since},
+			{ID: 2, Event: "replanned", By: "architect-a", Reason: "Adjust the plan", At: since.Add(time.Minute), Metrics: map[string]float64{
+				"plan-declared-items": 1, "plan-code-lines": 10, "plan-files": 1,
+			}},
+		}, nil)
+		got, err := recordContentViolations(rec, rs, recordContentScope{since: since})
+		if err != nil {
+			t.Fatalf("recordContentViolations returned error: %v", err)
+		}
+		if !recordContentHas(got, "plan-declared-items=1", "0 work items") {
+			t.Errorf("violations = %v, want work-item count mismatch with no work items", got)
 		}
 	})
 

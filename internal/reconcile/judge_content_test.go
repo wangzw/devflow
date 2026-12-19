@@ -361,12 +361,12 @@ func TestContentMissing(t *testing.T) {
 				Tell:    []rules.Role{rules.RoleAssignee},
 			},
 		}
-		wantReqs := []contentRequirement{
-			{name: "reason", tell: []rules.Role{rules.RoleOwner}},
-			{name: "causes", tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
-			{name: "tokens", tell: []rules.Role{rules.RoleAssignee}},
+		wantReqs := []ContentRequirement{
+			{Name: "reason", Tell: []rules.Role{rules.RoleOwner}},
+			{Name: "causes", Tell: []rules.Role{rules.RoleOwner, rules.RoleAssignee}},
+			{Name: "tokens", Tell: []rules.Role{rules.RoleAssignee}},
 		}
-		if got := contentRequirements(ledger.EventApproved, ledger.KindUnit, rs); !reflect.DeepEqual(got, wantReqs) {
+		if got := ContentRequirements(ledger.EventApproved, ledger.KindUnit, rs); !reflect.DeepEqual(got, wantReqs) {
 			t.Errorf("requirements = %+v, want %+v", got, wantReqs)
 		}
 

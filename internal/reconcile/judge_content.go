@@ -132,8 +132,8 @@ func contentMissingFindings(it ledger.Item, evs []ledger.EventRecord, contentRul
 		if !check(it.ID, e.ID) {
 			continue
 		}
-		for _, req := range contentRequirements(e.Event, it.Kind, contentRules) {
-			if contentRequirementExempt(e, evs, idx, req.name) {
+		for _, req := range ContentRequirements(e.Event, it.Kind, contentRules) {
+			if ContentRequirementExempt(e, evs, idx, req.Name) {
 				continue
 			}
 			f := contentFinding{
@@ -142,11 +142,11 @@ func contentMissingFindings(it ledger.Item, evs []ledger.EventRecord, contentRul
 				EventAt: e.At,
 				Status:  contentSatisfied,
 			}
-			if !contentRequirementMet(e, req.name) {
+			if !ContentRequirementMet(e, req.Name) {
 				f.Status = contentMissing
-				f.Basis = []string{"missing:" + req.name}
-				f.Tell = req.tell
-				f.Text = fmt.Sprintf("%s %d is missing %s", contentEventNoun(e.Event), e.ID, req.name)
+				f.Basis = []string{"missing:" + req.Name}
+				f.Tell = req.Tell
+				f.Text = fmt.Sprintf("%s %d is missing %s", contentEventNoun(e.Event), e.ID, req.Name)
 			}
 			out = append(out, f)
 		}
@@ -154,13 +154,15 @@ func contentMissingFindings(it ledger.Item, evs []ledger.EventRecord, contentRul
 	return out
 }
 
-type contentRequirement struct {
-	name string
-	tell []rules.Role
+// ContentRequirement names a required content field and the roles to tell when it is missing.
+type ContentRequirement struct {
+	Name string
+	Tell []rules.Role
 }
 
-func contentRequirements(event ledger.Event, kind ledger.Kind, rs []rules.Content) []contentRequirement {
-	var out []contentRequirement
+// ContentRequirements returns the content requirements for an event and item kind in rule order, merging roles for repeated requirement names.
+func ContentRequirements(event ledger.Event, kind ledger.Kind, rs []rules.Content) []ContentRequirement {
+	var out []ContentRequirement
 	index := make(map[string]int)
 	for _, r := range rs {
 		if r.Event != event || (r.Kind != "" && r.Kind != kind) || !event.AppliesTo(kind) {
@@ -168,17 +170,18 @@ func contentRequirements(event ledger.Event, kind ledger.Kind, rs []rules.Conten
 		}
 		for _, name := range r.Require {
 			if i, ok := index[name]; ok {
-				out[i].tell = contentAddRoles(out[i].tell, r.Tell)
+				out[i].Tell = contentAddRoles(out[i].Tell, r.Tell)
 				continue
 			}
 			index[name] = len(out)
-			out = append(out, contentRequirement{name: name, tell: contentAddRoles(nil, r.Tell)})
+			out = append(out, ContentRequirement{Name: name, Tell: contentAddRoles(nil, r.Tell)})
 		}
 	}
 	return out
 }
 
-func contentRequirementExempt(e ledger.EventRecord, evs []ledger.EventRecord, idx int, name string) bool {
+// ContentRequirementExempt reports whether the event at events[idx] is exempt from reporting requirement name; events is the item's active events in order.
+func ContentRequirementExempt(e ledger.EventRecord, evs []ledger.EventRecord, idx int, name string) bool {
 	if name == "base" && e.Commit == "" {
 		return true
 	}
@@ -204,7 +207,8 @@ func contentPlanReported(evs []ledger.EventRecord, idx int, name string) bool {
 	return false
 }
 
-func contentRequirementMet(e ledger.EventRecord, name string) bool {
+// ContentRequirementMet reports whether an event reports requirement name.
+func ContentRequirementMet(e ledger.EventRecord, name string) bool {
 	switch name {
 	case "reason":
 		if e.Reason != "" {
