@@ -1,5 +1,5 @@
 # Workflow expectations, read and checked by the devflow service. Changes take effect at the next reconciliation without restarting the service.
-# Limits can be adjusted directly; when changing event order or issue states, update SKILL.md and the role files together.
+# Time limits can be adjusted directly; size limits are fixed by the requirements. When changing event order or issue states, update SKILL.md and the role files together.
 #
 # limit: 3x means 3 times the project's usual duration; use at-least when fewer than 5 records exist.
 # tell and by name owner (architect) or assignee (engineer).
@@ -109,3 +109,9 @@ waits:
   - {wait: load, limit: 6h}
   - {wait: conflict, limit: 24h}
   - {wait: external, limit: 168h}
+
+# Size limits for a unit: over-limit only notifies the owner, who splits it or explains why.
+limits:
+  - {limit: plan-work-items, max: 7}
+  - {limit: plan-code-lines, max: 3000}
+  - {limit: submitted-code-lines, max: 3000}

@@ -141,6 +141,18 @@ var waitsTable = []waitWant{
 	{ledger.WaitExternal, 168 * time.Hour},
 }
 
+type limitWant struct {
+	limit string
+	max   int
+}
+
+// limitsTable holds the size limits in docs/design/modules/design-skill.md and REQ-workflow-058.
+var limitsTable = []limitWant{
+	{"plan-work-items", 7},
+	{"plan-code-lines", 3000},
+	{"submitted-code-lines", 3000},
+}
+
 type rulesCheck struct {
 	name string
 	run  func(*rules.Rules) []string
@@ -155,10 +167,11 @@ var rulesFileChecks = []rulesCheck{
 	{"issue state table", checkIssueStateTable},
 	{"content table", checkContentTable},
 	{"waits table", checkWaitsTable},
+	{"limits table", checkLimitsTable},
 	{"unaccounted rules", checkNoUnaccountedRules},
 }
 
-// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051 and REQ-workflow-056.
+// TestRulesFileContent checks that the shipped rules file matches REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051, REQ-workflow-056 and REQ-workflow-058.
 func TestRulesFileContent(t *testing.T) {
 	t.Parallel()
 	r := loadRulesFile(t)
@@ -175,6 +188,17 @@ func checkRulesFile(r *rules.Rules) []string {
 		}
 	}
 	return problems
+}
+
+// TestRulesFileContentChecksLimits checks that checkRulesFile rejects a rules file missing a required size limit.
+func TestRulesFileContentChecksLimits(t *testing.T) {
+	t.Parallel()
+	r := cloneRules(loadRulesFile(t))
+	idx := mustFindLimit(t, r, rules.LimitPlanWorkItems)
+	r.Limits = slices.Delete(r.Limits, idx, idx+1)
+	if problems := checkRulesFile(r); len(problems) == 0 {
+		t.Error("checkRulesFile accepted missing limits")
+	}
 }
 
 // TestRulesFileContentDetectsChanges checks that each comparison rejects modified rules.
@@ -532,6 +556,51 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 			},
 			checkNoUnaccountedRules,
 		},
+		{
+			"remove limits rule",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindLimit(t, r, rules.LimitPlanCodeLines)
+				r.Limits = slices.Delete(r.Limits, idx, idx+1)
+			},
+			checkLimitsTable,
+		},
+		{
+			"change limits max",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindLimit(t, r, rules.LimitPlanWorkItems)
+				r.Limits[idx].Max = 8
+			},
+			checkLimitsTable,
+		},
+		{
+			"duplicate limits name",
+			func(t *testing.T, r *rules.Rules) {
+				idx := mustFindLimit(t, r, rules.LimitSubmittedCodeLines)
+				r.Limits[idx].Limit = rules.LimitPlanCodeLines
+			},
+			checkLimitsTable,
+		},
+		{
+			"extra limits rule",
+			func(t *testing.T, r *rules.Rules) {
+				r.Limits = append(r.Limits, rules.SizeLimit{Limit: "plan-files", Max: 1000})
+			},
+			checkNoUnaccountedRules,
+		},
+		{
+			"extra limits rule with matching max",
+			func(t *testing.T, r *rules.Rules) {
+				r.Limits = append(r.Limits, rules.SizeLimit{Limit: "plan-files", Max: 3000})
+			},
+			checkNoUnaccountedRules,
+		},
+		{
+			"extra limits rule with matching name",
+			func(t *testing.T, r *rules.Rules) {
+				r.Limits = append(r.Limits, rules.SizeLimit{Limit: rules.LimitPlanWorkItems, Max: 8})
+			},
+			checkNoUnaccountedRules,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -542,6 +611,21 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 				t.Errorf("check accepted modified rules")
 			}
 		})
+	}
+}
+
+// TestLimitsTableReportsDuplicateName checks that checkLimitsTable rejects a duplicated limit name even when every expected limit is present.
+func TestLimitsTableReportsDuplicateName(t *testing.T) {
+	t.Parallel()
+	r := cloneRules(loadRulesFile(t))
+	r.Limits = append(r.Limits, rules.SizeLimit{Limit: rules.LimitPlanWorkItems, Max: 7})
+	problems := checkLimitsTable(r)
+	if len(problems) == 0 {
+		t.Fatal("checkLimitsTable accepted a duplicated limit name")
+	}
+	want := fmt.Sprintf("REQ-workflow-058 rule limit=%s appears 2 times, want 1", rules.LimitPlanWorkItems)
+	if !slices.Contains(problems, want) {
+		t.Errorf("problems = %v, want one %q", problems, want)
 	}
 }
 
@@ -901,7 +985,27 @@ func checkWaitsTable(r *rules.Rules) []string {
 	return problems
 }
 
-// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051 and REQ-workflow-056.
+func checkLimitsTable(r *rules.Rules) []string {
+	var problems []string
+	for _, want := range limitsTable {
+		var matches []int
+		for i, l := range r.Limits {
+			if l.Limit == want.limit {
+				matches = append(matches, i)
+			}
+		}
+		if len(matches) != 1 {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-058 rule limit=%s appears %d times, want 1", want.limit, len(matches)))
+			continue
+		}
+		if got := r.Limits[matches[0]].Max; got != want.max {
+			problems = append(problems, fmt.Sprintf("REQ-workflow-058 rule limit=%s has max %d, want %d", want.limit, got, want.max))
+		}
+	}
+	return problems
+}
+
+// checkNoUnaccountedRules checks that every rule is among those required by REQ-workflow-033 through REQ-workflow-037, REQ-workflow-051, REQ-workflow-056 and REQ-workflow-058.
 func checkNoUnaccountedRules(r *rules.Rules) []string {
 	var problems []string
 	for _, w := range r.Within {
@@ -927,6 +1031,11 @@ func checkNoUnaccountedRules(r *rules.Rules) []string {
 	for _, w := range r.Waits {
 		if !accountedWait(w) {
 			problems = append(problems, fmt.Sprintf("waits rule wait=%s limit=%s is not required", w.Kind, w.Limit))
+		}
+	}
+	for _, l := range r.Limits {
+		if !accountedLimit(l) {
+			problems = append(problems, fmt.Sprintf("limits rule limit=%s max=%d is not required", l.Limit, l.Max))
 		}
 	}
 	return problems
@@ -991,6 +1100,15 @@ func accountedWait(w rules.Wait) bool {
 	return false
 }
 
+func accountedLimit(l rules.SizeLimit) bool {
+	for _, want := range limitsTable {
+		if l.Limit == want.limit && l.Max == want.max {
+			return true
+		}
+	}
+	return false
+}
+
 func matchingContent(list []rules.Content, want contentWant) []int {
 	var matches []int
 	for i, c := range list {
@@ -1020,6 +1138,20 @@ func mustFindWait(t *testing.T, r *rules.Rules, kind string) int {
 	}
 	if len(matches) != 1 {
 		t.Fatalf("waits rule wait=%s matched %d rules", kind, len(matches))
+	}
+	return matches[0]
+}
+
+func mustFindLimit(t *testing.T, r *rules.Rules, limit string) int {
+	t.Helper()
+	var matches []int
+	for i, l := range r.Limits {
+		if l.Limit == limit {
+			matches = append(matches, i)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("limits rule limit=%s matched %d rules", limit, len(matches))
 	}
 	return matches[0]
 }
@@ -1117,6 +1249,7 @@ func cloneRules(r *rules.Rules) *rules.Rules {
 		out.Content = append(out.Content, c)
 	}
 	out.Waits = slices.Clone(r.Waits)
+	out.Limits = slices.Clone(r.Limits)
 	return out
 }
 

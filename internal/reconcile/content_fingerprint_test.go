@@ -352,6 +352,81 @@ func TestContentQualityRulesVersion(t *testing.T) {
 	}
 }
 
+// TestContentQualityFingerprintLimits checks that adding, changing or removing Limits changes the content quality fingerprint while Limits without Content leaves the rules version none.
+func TestContentQualityFingerprintLimits(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-2 * time.Hour)
+	projects := []external.ProjectID{1}
+	f := newFingerprintFixture(t, now)
+	fingerprintSetBaseline(t, f.db, 0)
+	fingerprintInsertEvent(t, f.db, 10, now.Add(-3*time.Hour), false)
+	f.led.putChanges(ledger.Change{Seq: 1})
+
+	measure := func(r *rules.Rules) (string, string) {
+		f.setRules(r)
+		return f.svc.ContentQualityRulesVersion(), fingerprintGet(t, f, projects, since)
+	}
+
+	content := []rules.Content{{Event: ledger.EventSubmitted, Require: []string{"reason"}}}
+	contentOnly := &rules.Rules{Content: content}
+	oneLimit := &rules.Rules{
+		Content: content,
+		Limits:  []rules.SizeLimit{{Limit: rules.LimitPlanWorkItems, Max: 7}},
+	}
+	twoLimits := &rules.Rules{
+		Content: content,
+		Limits: []rules.SizeLimit{
+			{Limit: rules.LimitPlanWorkItems, Max: 7},
+			{Limit: rules.LimitSubmittedCodeLines, Max: 3000},
+		},
+	}
+	changedMax := &rules.Rules{
+		Content: content,
+		Limits: []rules.SizeLimit{
+			{Limit: rules.LimitPlanWorkItems, Max: 8},
+			{Limit: rules.LimitSubmittedCodeLines, Max: 3000},
+		},
+	}
+
+	version, fp := measure(contentOnly)
+	addedVersion, addedFP := measure(oneLimit)
+	if addedVersion == version {
+		t.Errorf("added Limits left rules version unchanged: %q", addedVersion)
+	}
+	fingerprintAssertChanged(t, "added Limits", fp, addedFP)
+
+	extraVersion, extraFP := measure(twoLimits)
+	if extraVersion == addedVersion {
+		t.Errorf("extra Limits rule left rules version unchanged: %q", extraVersion)
+	}
+	fingerprintAssertChanged(t, "extra Limits rule", addedFP, extraFP)
+
+	changedVersion, changedFP := measure(changedMax)
+	if changedVersion == extraVersion {
+		t.Errorf("changed Limits max left rules version unchanged: %q", changedVersion)
+	}
+	fingerprintAssertChanged(t, "changed Limits max", extraFP, changedFP)
+
+	removedVersion, removedFP := measure(contentOnly)
+	if removedVersion != version {
+		t.Errorf("removed Limits rules version = %q, want %q", removedVersion, version)
+	}
+	fingerprintAssertSame(t, "removed Limits restore", fp, removedFP)
+	if removedVersion == changedVersion {
+		t.Errorf("removing Limits left rules version unchanged: %q", removedVersion)
+	}
+	fingerprintAssertChanged(t, "removed Limits", changedFP, removedFP)
+
+	emptyVersion, emptyFP := measure(&rules.Rules{})
+	limitsOnly := &rules.Rules{Limits: []rules.SizeLimit{{Limit: rules.LimitPlanWorkItems, Max: 7}}}
+	limitsVersion, limitsFP := measure(limitsOnly)
+	if emptyVersion != "none" || limitsVersion != "none" {
+		t.Errorf("rules versions without Content = %q and %q, want none", emptyVersion, limitsVersion)
+	}
+	fingerprintAssertSame(t, "Limits without Content", emptyFP, limitsFP)
+}
+
 // TestContentQualityFingerprintConcurrent checks concurrent fingerprint reads
 // and window boundary refreshes stay race-free and consistent.
 func TestContentQualityFingerprintConcurrent(t *testing.T) {
