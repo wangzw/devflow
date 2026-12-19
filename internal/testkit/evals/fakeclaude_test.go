@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,12 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func init() {
+	RegisterFakeDemo("fake-agent", fakeClaudeTestAgentDemo)
+}
+
+var _ Demo = (*fakeClaudeRuntime)(nil)
 
 type fakeClaudeTestMCPCall struct {
 	Name string
@@ -153,6 +160,34 @@ func fakeClaudeTestBashCronDemo(d Demo) {
 		"created":   string(createdRaw),
 		"deleted":   string(deletedRaw),
 		"listAfter": string(listAfter),
+	}
+	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	for {
+		from, text = d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+		launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	}
+}
+
+func fakeClaudeTestAgentDemo(d Demo) {
+	info := currentFakeLaunch()
+	capture := launchTestCaptureFromInfo(info)
+	from, text := d.Recv()
+	capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+	agent, ok := d.(interface {
+		Agent(description, prompt, result string) string
+	})
+	if !ok {
+		capture.Extra = map[string]any{"error": "runtime lacks Agent"}
+		launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+		return
+	}
+	capture.Extra = map[string]any{
+		"first":  agent.Agent("review first item", "Review item #1 and report findings.", "findings: 1"),
+		"second": agent.Agent("review second item", "Review item #2 and report findings.", "findings: 2"),
 	}
 	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
 	for {
@@ -675,6 +710,99 @@ func TestFakeClaudeBashCronAndStream(t *testing.T) {
 	}
 	if !strings.Contains(launchTestLinesText(lines), "完成") {
 		t.Errorf("output stream lacks Say text:\n%s", launchTestLinesText(lines))
+	}
+	if reader.stderr.String() != "" {
+		t.Errorf("fake claude stderr = %q", reader.stderr.String())
+	}
+}
+
+// TestFakeClaudeAgent checks Agent emits two ordered Agent tool calls whose inputs and results match.
+func TestFakeClaudeAgent(t *testing.T) {
+	t.Parallel()
+	if _, hasAgent := reflect.TypeOf((*Demo)(nil)).Elem().MethodByName("Agent"); hasAgent {
+		t.Error("Demo interface defines Agent; existing demos must not implement it")
+	}
+	fixture := launchTestNewFixture(t, "fake-agent")
+	session, err := LaunchSession(fixture.opts, RoleArchitect, "architect-a")
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	reader := launchTestReadSession(t, session)
+	t.Cleanup(func() { _ = session.Close() })
+
+	capture := launchTestWaitCapture(t, fixture.tempDir, "fake-agent", 10*time.Second, func(c launchTestCapture) bool {
+		return c.Extra != nil
+	})
+	if msg, failed := capture.Extra["error"]; failed {
+		t.Fatalf("Agent demo failed: %v", msg)
+	}
+	if got := fmt.Sprint(capture.Extra["first"]); got != "findings: 1" {
+		t.Errorf("first Agent return = %q, want findings: 1", got)
+	}
+	if got := fmt.Sprint(capture.Extra["second"]); got != "findings: 2" {
+		t.Errorf("second Agent return = %q, want findings: 2", got)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reader.waitDone(t, 5*time.Second)
+
+	tr := NewTranscript()
+	for _, line := range reader.snapshot() {
+		tr.Feed(line.Text, line.At)
+	}
+	if unrecognized := tr.Unrecognized(); len(unrecognized) != 0 {
+		t.Errorf("unrecognized output lines = %q", unrecognized)
+	}
+	type wantAgent struct {
+		description string
+		prompt      string
+		result      string
+	}
+	wants := []wantAgent{
+		{description: "review first item", prompt: "Review item #1 and report findings.", result: "findings: 1"},
+		{description: "review second item", prompt: "Review item #2 and report findings.", result: "findings: 2"},
+	}
+	var calls []Action
+	for _, action := range tr.Actions() {
+		if action.Kind == KindTool && action.Name == "Agent" {
+			calls = append(calls, action)
+		}
+	}
+	if len(calls) != len(wants) {
+		t.Fatalf("Agent actions = %d, want %d: %+v", len(calls), len(wants), tr.Actions())
+	}
+	for i, want := range wants {
+		call := calls[i]
+		if !call.OK {
+			t.Errorf("Agent call %d OK = false, want true: %+v", i, call)
+		}
+		if call.Agent != "" {
+			t.Errorf("Agent call %d parent = %q, want main session", i, call.Agent)
+		}
+		var args struct {
+			Description  string `json:"description"`
+			Prompt       string `json:"prompt"`
+			SubagentType string `json:"subagent_type"`
+		}
+		if err := json.Unmarshal(call.Args, &args); err != nil {
+			t.Fatalf("decoding Agent call %d args %s: %v", i, call.Args, err)
+		}
+		if args.Description != want.description || args.Prompt != want.prompt {
+			t.Errorf("Agent call %d args = %+v, want description %q prompt %q", i, args, want.description, want.prompt)
+		}
+		if args.SubagentType != "general-purpose" {
+			t.Errorf("Agent call %d subagent_type = %q, want general-purpose", i, args.SubagentType)
+		}
+		if got := jsonString(t, call.Result); got != want.result {
+			t.Errorf("Agent call %d result = %q, want %q", i, got, want.result)
+		}
+		if call.End.IsZero() || call.End.Before(call.Start) {
+			t.Errorf("Agent call %d times = %v..%v", i, call.Start, call.End)
+		}
+	}
+	if !Before(calls[0], calls[1]) {
+		t.Errorf("Agent call 0 (%v..%v) is not before call 1 (%v..%v)", calls[0].Start, calls[0].End, calls[1].Start, calls[1].End)
 	}
 	if reader.stderr.String() != "" {
 		t.Errorf("fake claude stderr = %q", reader.stderr.String())

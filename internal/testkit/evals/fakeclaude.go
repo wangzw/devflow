@@ -1096,6 +1096,26 @@ func (r *fakeClaudeRuntime) Say(text string) {
 // SessionName returns the full session name of this fake session.
 func (r *fakeClaudeRuntime) SessionName() string { return r.fullName }
 
+// Agent emits a foreground Agent tool call with the given description and
+// prompt, reports result as its tool result text and returns it.
+func (r *fakeClaudeRuntime) Agent(description, prompt, result string) string {
+	raw, err := json.Marshal(struct {
+		Description  string `json:"description"`
+		Prompt       string `json:"prompt"`
+		SubagentType string `json:"subagent_type"`
+	}{
+		Description:  description,
+		Prompt:       prompt,
+		SubagentType: "general-purpose",
+	})
+	if err != nil {
+		panic(fmt.Sprintf("evals fake claude: encoding Agent input: %v", err))
+	}
+	toolID := r.emitToolUse("Agent", raw)
+	r.emitToolResult(toolID, result, false)
+	return result
+}
+
 // BackgroundAgent emits an Agent tool call that moves to the background and
 // completes when a task notification arrives on the input queue.
 func (r *fakeClaudeRuntime) BackgroundAgent(prompt string) {
