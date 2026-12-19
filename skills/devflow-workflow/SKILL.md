@@ -249,7 +249,7 @@ issue 的状态、标签和关闭原因由 develop-convention 规定，Agent 在
 
 ## 查询通知
 
-`notify.list` 查一次就返回，没有新通知时返回空列表，不会等。只由主会话查询，子 agent 不查，因为收到了哪个编号只有主会话记得。
+`notify.list` 查一次就返回，没有新通知时返回空列表，不会等。只由主会话查询，subagent 不查，因为收到了哪个编号只有主会话记得。
 
 | 什么时候 | 怎样查 |
 |---|---|
@@ -289,6 +289,8 @@ issue 的状态、标签和关闭原因由 develop-convention 规定，Agent 在
 
 收到 `content-incorrect` 的，填写这件事的一方用 `ledger.correct` 更正自己写错或漏写的内容，写明 `why`，不删除重新登记。问题数对不上的，双方先对照退回和送审的消息；确实漏改的改完重新送审，写得没有错的说明原因。
 
+`origin-unrecorded`、`origin-unknown`、`origin-conflict` 这三种缺陷来源异常发给 owner，由 owner 照角色文件查清、补登或改正引入于并同步 Bug issue 的 Introduced by 一节，或者说明原因。
+
 服务读不到外部系统和规则文件无效这两种异常不能说明原因，恢复之后自动消失，由 architect 告诉用户。
 
 异常的种类写在 `reconcile.list` 返回的 `kind` 里，处理办法见角色文件；收到异常通知时，用通知里 `anomalies` 的编号到 `reconcile.list` 里对应。名单上有几个会话的，按角色文件里的分工处理；分不清由谁处理时，先发消息商量。已经提出的异常不会重新通知后来接手的会话，接手的一方自己查询。
@@ -313,6 +315,16 @@ issue 的状态、标签和关闭原因由 develop-convention 规定，Agent 在
 
 engineer 遇到要决定的事，先问条目的 `owner`。architect 能定的自己定，定不了的由 architect 提出待定事项。
 
+## agent 归属
+
+会话启动 Workflow 运行或派出 subagent 之后，随即调用 `ledger.link_agent`，把它服务的条目写进 `item`，`kind` 写 `workflow` 或 `agent`，`ref` 写 Claude Code 返回的编号。`workflow` 的编号以 `wf_` 开头，`agent` 的编号以 `a` 开头，其余只有字母、数字、`_` 和 `-`，最长 64 个字符。
+
+Workflow 运行登记到它服务的单元；subagent 登记到它实施的工作项，或者它只为一个单元工作时登记到那个单元。每个 Workflow 运行和每个 subagent 各登记一条，包括 Workflow 中再派出的 subagent。主会话自己的请求不登记归属。
+
+登记错的用 `ledger.unlink_agent` 撤销，`link` 写归属编号，`reason` 写明原因；任何登记过名字的会话都可以撤销。编号和已撤销的记录从 `ledger.show` 写 `item` 时的 `agents[]` 看。撤销之后再用 `ledger.link_agent` 登记到正确的条目。
+
+重复登记到同一条目返回原记录，`duplicate` 为真；条目已经结束的照样可以补登。不要为 subagent 另登记会话名，它使用主会话的请求头。
+
 ## 查找单元的合并段
 
 查找一个单元的合并段，按这个次序：
@@ -320,7 +332,7 @@ engineer 遇到要决定的事，先问条目的 `owner`。architect 能定的�
 1. 还在车上的合并段用 `train.status` 查。`segments` 里 `tag` 等于该单元 issue 号（`#41` 这种格式）的就是，按提交给 `train.submit` 的原字符串逐字相等比较，不截断也不转换；`branch`、`base`、`head` 和状态都在这里。
 2. 那里没有的，用 `train.report` 查。不写 `since`，用缺省的 30 天窗口；先用 `ledger.show` 查这个单元，在 `events[]` 里（跳过已删除的）取最近一次 `reopened` 的 `at`。在返回的 `landed` 和 `voided` 里，取 `tag` 与提交时的字符串逐字相等的项；`tag` 是提交时的原值，未提供或记录已清理的为空字符串，不会与 issue 号相等；单元重新开始过的，排除 `landed_at` 或 `voided_at` 不晚于最近一次 `reopened` 的项。剩下的项里按 `landed_at` 或 `voided_at` 取最晚的一条：在 `landed` 里就是已经落地，在 `voided` 里照它的 `reason` 处理。判为已经落地的，补登 `boarded` 时缺的 `branch` 用 `train.events` 按这一项的 `segment_id` 找 `segment_accepted` 取，读法见第 4 步。`has_more.landed` 或 `has_more.voided` 为真的，先增大 `limit`（最大 1000）重查；仍被截断的，不得按没有提交过处理。
 3. 两处都没有的，才算这一轮没有提交过。单元重新开始过的，最近一次 `reopened` 之后两处都没有的，按这一轮没有提交过处理。
-4. 只有区分作废的 `timeout` 是自己失败还是受连累、读它的失败证据，以及补登已经落地的 `boarded` 时取 `branch`，才用 `train.events` 按 `segment_id` 从头读；事件多时交给后台 agent 查。读法是 `since` 写 0，返回 `cursor-expired` 的改用它给出的 `oldest_supported_cursor`，`has_more` 为真时用 `next_cursor` 接着读。区分 `timeout` 看同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是不是 `segment_failed`；读失败证据取同一 `segment_id` 的 `segment_failed` 的 `failure`；`branch` 取同一 `segment_id` 的 `segment_accepted` 的 `branch`。
+4. 只有区分作废的 `timeout` 是自己失败还是受连累、读它的失败证据，以及补登已经落地的 `boarded` 时取 `branch`，才用 `train.events` 按 `segment_id` 从头读；事件多时交给后台 subagent 查。读法是 `since` 写 0，返回 `cursor-expired` 的改用它给出的 `oldest_supported_cursor`，`has_more` 为真时用 `next_cursor` 接着读。区分 `timeout` 看同一 `segment_id` 的 `segment_failed`、`segment_retry_requested`、`segment_passed` 里最近的一件是不是 `segment_failed`；读失败证据取同一 `segment_id` 的 `segment_failed` 的 `failure`；`branch` 取同一 `segment_id` 的 `segment_accepted` 的 `branch`。
 
 `train.status`、`train.report` 或第 4 步的 `train.events` 返回 `not-found` 的，是目标分支不存在或没有登记，不按“没有提交过”处理。
 
