@@ -27,7 +27,8 @@ func servePage(t *testing.T, api http.Handler) string {
 		if serveReplayPage(c.Writer, c.Request) {
 			return
 		}
-		if c.Request.URL.Path == "/api/v1/dashboard" {
+		switch c.Request.URL.Path {
+		case "/api/v1/dashboard", "/api/v1/replay", "/api/v1/replay/telemetry":
 			api.ServeHTTP(c.Writer, c.Request)
 			return
 		}
