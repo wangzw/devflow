@@ -989,13 +989,14 @@ func TestReplayPageWaitOverlay(t *testing.T) {
 	}
 	for index, minute := range []int{5, 15, 25} {
 		start := waitStartAt.Add(time.Duration(minute) * time.Minute)
-		if index == 0 {
+		switch index {
+		case 0:
 			addRequests(start.Add(10*time.Second), 2)
 			addTools(start.Add(20*time.Second), 1)
-		} else if index == 1 {
+		case 1:
 			addRequests(start.Add(10*time.Second), 1)
 			addTools(start.Add(20*time.Second), 2)
-		} else {
+		default:
 			addRequests(start.Add(10*time.Second), 1)
 			addTools(start.Add(20*time.Second), 1)
 		}
@@ -1049,7 +1050,7 @@ func TestReplayPageWaitOverlay(t *testing.T) {
 		}
 	}
 
-	duration := int64((to.Sub(from)) / time.Millisecond)
+	duration := int64(to.Sub(from) / time.Millisecond)
 	replayPageSeek(t, ctx, duration)
 	entries := replayPageEntries(t, ctx)
 	startEntry := replayPageEntryOf(t, entries, "wait", strconv.FormatInt(waitID, 10), "start")
