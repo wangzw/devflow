@@ -223,6 +223,7 @@ type showItemResponse struct {
 	Waits        []waitWire       `json:"waits"`
 	Agents       []agentWire      `json:"agents"`
 	IntroducedBy json.RawMessage  `json:"introduced_by"`
+	OriginTraces json.RawMessage  `json:"origin_traces"`
 }
 
 type createItemWire struct {

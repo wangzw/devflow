@@ -181,6 +181,7 @@ type showResponse struct {
 	Metrics       []metricWire       `json:"metrics"`
 	Agents        []json.RawMessage  `json:"agents"`
 	IntroducedBy  json.RawMessage    `json:"introduced_by"`
+	OriginTraces  json.RawMessage    `json:"origin_traces"`
 }
 
 type createResponse struct {

@@ -575,8 +575,9 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		raw := unitRaw
 		root := assertKeys(t, "ledger.show unit response", raw,
 			"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-			"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
+			"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by", "origin_traces")
 		assertNull(t, "unit introduced_by", root["introduced_by"])
+		assertEmptyArray(t, "unit origin_traces", root["origin_traces"])
 		itemRaw := assertKeys(t, "ledgerListItem", root["item"],
 			"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
 		assertEmptyArray(t, "unit waits", root["waits"])
@@ -817,6 +818,9 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		assertAbsentOrNull(t, "task parent", root, "parent")
 		assertAbsentOrNull(t, "task start_met", root, "start_met")
 		assertAbsentOrNull(t, "task board_met", root, "board_met")
+		if _, ok := root["origin_traces"]; ok {
+			t.Fatalf("task response includes origin_traces: %s", taskRaw)
+		}
 		if show.Item.ID != task || show.Item.Kind != "task" || show.Item.Title != "Task for show" || show.Item.Status != "Created" {
 			t.Fatalf("task by issue = %+v, want task %d", show.Item, task)
 		}
@@ -865,6 +869,9 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		assertAbsentOrNull(t, "work item children", workRoot, "children")
 		assertAbsentOrNull(t, "work item summary", workRoot, "summary")
 		assertAbsentOrNull(t, "work item board_met", workRoot, "board_met")
+		if _, ok := workRoot["origin_traces"]; ok {
+			t.Fatalf("work item response includes origin_traces: %s", workRaw)
+		}
 		if workShow.Parent == nil || workShow.Parent.ID != unit || workShow.Parent.Kind != "unit" ||
 			workShow.Parent.Title != "Main unit" || workShow.Parent.Status != "In progress" {
 			t.Fatalf("work item parent = %+v, want unit %d", workShow.Parent, unit)
@@ -923,7 +930,8 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 
 		standaloneRoot := rawObject(t, standaloneRaw)
 		assertRequiredKeys(t, "standalone response", standaloneRoot, "item", "children", "summary",
-			"dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics", "waits", "agents")
+			"dependencies", "start_met", "board_met", "dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "origin_traces")
+		assertEmptyArray(t, "standalone origin_traces", standaloneRoot["origin_traces"])
 		assertAbsentOrNull(t, "standalone parent", standaloneRoot, "parent")
 		standaloneItemObj := assertKeys(t, "standalone item", rawObject(t, standaloneRaw)["item"],
 			"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
