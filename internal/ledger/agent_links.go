@@ -319,14 +319,14 @@ func (s *service) linkAgent(ctx context.Context, in ledgerLinkAgentInput) (ledge
 			At:      at,
 			By:      w.by,
 		})
-		if err := w.tx.Create(&row).Error; err != nil {
+		if err = w.tx.Create(&row).Error; err != nil {
 			return fmt.Errorf("ledger: creating agent link: %w", err)
 		}
 		data, err := json.Marshal(AgentLinkData{Kind: kind, Ref: ref})
 		if err != nil {
 			return fmt.Errorf("ledger: encoding agent-linked change data: %w", err)
 		}
-		if err := w.note(Change{
+		if err = w.note(Change{
 			Project: item.Project,
 			Item:    item.ID,
 			Kind:    ChangeAgentLinked,
@@ -405,7 +405,7 @@ func (s *service) unlinkAgent(ctx context.Context, in ledgerUnlinkAgentInput) (l
 		if err != nil {
 			return fmt.Errorf("ledger: encoding agent-unlinked change data: %w", err)
 		}
-		if err := w.note(Change{
+		if err = w.note(Change{
 			Project: row.ProjectID,
 			Item:    row.ItemID,
 			Kind:    ChangeAgentUnlinked,
