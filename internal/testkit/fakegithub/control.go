@@ -15,7 +15,10 @@ type IssueDetail struct {
 	Issue
 	// ID is the numeric issue id used when adding a sub-issue through the API.
 	ID int64
-	// Body and Type are the issue body and type name.
+	// Body and Type are the issue body and type name. Type shadows Issue.Type:
+	// CreateIssue prefers a non-empty Type and otherwise keeps Issue.Type, while
+	// ChangeIssue takes the outer Type unless it equals the old type and
+	// Issue.Type changed.
 	Body, Type string
 	// StateReason is completed, not_planned or duplicate; empty when none.
 	StateReason string

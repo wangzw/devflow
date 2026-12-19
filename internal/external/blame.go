@@ -6,23 +6,22 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external/git"
 )
 
 const blameLimit = 30 * time.Second
 
-// Blame returns the commits that wrote the lines of commit's parent that commit
-// changed or deleted, summed per writer commit and ordered by line count
-// descending, then commit ID ascending. A root commit returns an empty list.
-// A merge commit returns invalid-argument with detail "merge commit"; a commit
-// missing from every readable clone while the registered clone has complete
-// history returns invalid-argument with detail "commit no longer exists";
-// malformed commit IDs return invalid-argument. Shallow or unreadable clones,
-// a commit only in a shallow clone and git failures return external-unavailable.
-// When the 30-second limit expires the error wraps ErrBlameTimeout, keeps code
-// external-unavailable and has detail "timed out (30 seconds)". Caller
-// cancellation returns context.Cause(ctx) unchanged.
+// Blame returns the commits that wrote the parent lines commit changed or
+// deleted, summed per writer and ordered by line count descending, then commit
+// ID ascending; a root commit returns an empty list. Definite rejections return
+// invalid-argument, and a shallow registered clone, a commit only in a shallow
+// clone, unreadable clones or git failures return external-unavailable. Timeouts
+// wrap ErrBlameTimeout, caller cancellation returns context.Cause(ctx) unchanged
+// and an unregistered project returns unknown-project.
 func (m *module) Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, context.Cause(ctx)
@@ -30,12 +29,18 @@ func (m *module) Blame(ctx context.Context, id ProjectID, commit string) ([]Blam
 	limited, cancel := withLimit(ctx, m.clock, blameLimit)
 	defer cancel()
 
+	if err := dbtx.Read(limited, m.db, func(tx *gorm.DB) error {
+		_, readErr := m.Get(tx, id)
+		return readErr
+	}); err != nil {
+		return nil, blameError(ctx, limited, err, "read project")
+	}
+	if err := validateCommitID("commit", commit); err != nil {
+		return nil, err
+	}
 	set, err := m.openClones(limited, id)
 	if err != nil {
-		return nil, blameError(ctx, limited, err, "read project and clones")
-	}
-	if err = validateCommitID("commit", commit); err != nil {
-		return nil, err
+		return nil, blameError(ctx, limited, err, "read clones")
 	}
 	if err = requireRegisteredClone(set); err != nil {
 		return nil, err

@@ -28,13 +28,13 @@ func insertOldIssueRow(t *testing.T, m *module, id ProjectID, number int, title 
 	}
 }
 
-func seedIssuePositions(t *testing.T, m *module, id ProjectID, since, fullAt time.Time) {
+func seedIssuePositions(t *testing.T, m *module, id ProjectID, since, fullAt string) {
 	t.Helper()
 	snapshotWrite(t, m, id, func(w *snapshotWriter) error {
-		if err := w.SetPosition(issueSinceKey, formatIssueSince(since)); err != nil {
+		if err := w.SetPosition(issueSinceKey, since); err != nil {
 			return err
 		}
-		return w.SetPosition(issueFullKey, formatIssueFullAt(fullAt))
+		return w.SetPosition(issueFullKey, fullAt)
 	})
 }
 
@@ -206,8 +206,9 @@ func TestIssueMetadataSnapshotRoundTrip(t *testing.T) {
 	).Row().Scan(&typeText, &createdText); err != nil {
 		t.Fatalf("read raw typed issue: %v", err)
 	}
-	if typeText != "Bug" || createdText != timeText(created) {
-		t.Errorf("raw typed issue = %q/%q, want Bug/%q", typeText, createdText, timeText(created))
+	const createdStored = "2026-03-05T07:08:09.000000000Z"
+	if typeText != "Bug" || createdText != createdStored {
+		t.Errorf("raw typed issue = %q/%q, want Bug/%q", typeText, createdText, createdStored)
 	}
 	var createdIsNull int
 	if err := m.db.Raw(
@@ -339,8 +340,13 @@ func TestIssueMetadataBackfillUpgrade(t *testing.T) {
 
 	f := newIssueFixture(t)
 	t0 := issueStart
+	createdThree := t0.Add(-3 * time.Hour)
 	createdOne := t0.Add(-2 * time.Hour)
 	createdTwo := t0.Add(-110 * time.Minute)
+	f.setIssue(fakegithub.Issue{
+		Number: 3, Title: "old bug three", State: "open", Type: "Bug",
+		CreatedAt: createdThree, UpdatedAt: t0.Add(-2 * time.Hour),
+	})
 	f.setIssue(fakegithub.Issue{
 		Number: 1, Title: "bug one", State: "open", Type: "Bug",
 		CreatedAt: createdOne, UpdatedAt: t0.Add(-10 * time.Minute),
@@ -349,10 +355,12 @@ func TestIssueMetadataBackfillUpgrade(t *testing.T) {
 		Number: 2, Title: "plain two", State: "open",
 		CreatedAt: createdTwo, UpdatedAt: t0.Add(-9 * time.Minute),
 	})
+	insertOldIssueRow(t, f.m, f.id, 3, "old bug three", true)
 	insertOldIssueRow(t, f.m, f.id, 1, "bug one", true)
 	insertOldIssueRow(t, f.m, f.id, 99, "gone from list", true)
-	oldSince := t0.Add(-time.Hour)
-	seedIssuePositions(t, f.m, f.id, oldSince, t0)
+	const oldSinceText = "2026-05-06T06:08:09Z"
+	const fullAtText = "2026-05-06T07:08:09Z"
+	seedIssuePositions(t, f.m, f.id, oldSinceText, fullAtText)
 	if got := f.positions(t).Get("issues.metadata"); got != "" {
 		t.Fatalf("simulated upgrade already has metadata marker %q", got)
 	}
@@ -372,8 +380,12 @@ func TestIssueMetadataBackfillUpgrade(t *testing.T) {
 		t.Errorf("backfill query = %q, want full created read without since", requests[0].Query)
 	}
 	facts := f.facts(t)
-	if nums := issueNumbers(facts); !reflect.DeepEqual(nums, []int{1, 2, 99}) {
-		t.Fatalf("issues after backfill = %v, want [1 2 99] keeping row 99", nums)
+	if nums := issueNumbers(facts); !reflect.DeepEqual(nums, []int{1, 2, 3, 99}) {
+		t.Fatalf("issues after backfill = %v, want [1 2 3 99] keeping row 99", nums)
+	}
+	three, _ := issueByNumber(facts, 3)
+	if three.Type != "Bug" || !three.CreatedAt.Equal(createdThree) || three.CreatedAt.Location() != time.UTC {
+		t.Errorf("issue 3 after backfill = %+v, want Bug at %v UTC", three, createdThree)
 	}
 	one, _ := issueByNumber(facts, 1)
 	if one.Type != "Bug" || !one.CreatedAt.Equal(createdOne) || one.CreatedAt.Location() != time.UTC {
@@ -391,11 +403,11 @@ func TestIssueMetadataBackfillUpgrade(t *testing.T) {
 	if got := after.Get("issues.metadata"); got != "1" {
 		t.Errorf("metadata marker = %q, want %q", got, "1")
 	}
-	if got := after.Get(issueSinceKey); got != formatIssueSince(oldSince) {
-		t.Errorf("since after backfill = %q, want unchanged %q", got, formatIssueSince(oldSince))
+	if got := after.Get(issueSinceKey); got != oldSinceText {
+		t.Errorf("since after backfill = %q, want unchanged %q", got, oldSinceText)
 	}
-	if got := after.Get(issueFullKey); got != formatIssueFullAt(t0) {
-		t.Errorf("full_at after backfill = %q, want unchanged %q", got, formatIssueFullAt(t0))
+	if got := after.Get(issueFullKey); got != fullAtText {
+		t.Errorf("full_at after backfill = %q, want unchanged %q", got, fullAtText)
 	}
 
 	if err := f.run(t); err != nil {
@@ -407,8 +419,12 @@ func TestIssueMetadataBackfillUpgrade(t *testing.T) {
 	}
 	q = requestQuery(t, requests[1])
 	if requests[1].Path != issueListPath || q.Get("sort") != "updated" || q.Get("state") != "all" ||
-		q.Get("direction") != "asc" || q.Get("since") != formatIssueSince(oldSince) {
-		t.Errorf("second round request = %s?%s, want incremental from %s", requests[1].Path, requests[1].Query, formatIssueSince(oldSince))
+		q.Get("direction") != "asc" || q.Get("since") != oldSinceText {
+		t.Errorf("second round request = %s?%s, want incremental from %s", requests[1].Path, requests[1].Query, oldSinceText)
+	}
+	const nextSinceText = "2026-05-06T06:54:09Z"
+	if got := f.positions(t).Get(issueSinceKey); got != nextSinceText {
+		t.Errorf("since after incremental read = %q, want %q", got, nextSinceText)
 	}
 }
 
@@ -430,12 +446,12 @@ func TestIssueMetadataBackfillKeepsDailyCompare(t *testing.T) {
 	if err := f.run(t); err != nil {
 		t.Fatalf("first read: %v", err)
 	}
-	due := t0.Add(-25 * time.Hour)
+	const fullAtText = "2026-05-06T07:08:09Z"
 	snapshotWrite(t, f.m, f.id, func(w *snapshotWriter) error {
 		if err := w.SetPosition("issues.metadata", ""); err != nil {
 			return err
 		}
-		return w.SetPosition(issueFullKey, formatIssueFullAt(due))
+		return w.SetPosition(issueFullKey, "2026-05-05T06:08:09Z")
 	})
 	f.setIssue(fakegithub.Issue{
 		Number: 2, Title: "delete", State: "open", Deleted: true,
@@ -451,8 +467,8 @@ func TestIssueMetadataBackfillKeepsDailyCompare(t *testing.T) {
 	if got := pos.Get("issues.metadata"); got != "1" {
 		t.Errorf("metadata marker = %q, want 1", got)
 	}
-	if got := pos.Get(issueFullKey); got != formatIssueFullAt(t0) {
-		t.Errorf("full_at = %q, want updated to %q by daily compare", got, formatIssueFullAt(t0))
+	if got := pos.Get(issueFullKey); got != fullAtText {
+		t.Errorf("full_at = %q, want updated to %q by daily compare", got, fullAtText)
 	}
 }
 
@@ -470,7 +486,7 @@ func TestIssueMetadataBackfillFailEachWrite(t *testing.T) {
 		CreatedAt: created, UpdatedAt: t0.Add(-10 * time.Minute),
 	})
 	insertOldIssueRow(t, f.m, f.id, 1, "bug one", true)
-	seedIssuePositions(t, f.m, f.id, t0.Add(-time.Hour), t0)
+	seedIssuePositions(t, f.m, f.id, "2026-05-06T06:08:09Z", "2026-05-06T07:08:09Z")
 	p := f.part(t)
 	dbtest.FailEachWrite(t, f.m.db, fault, func() error {
 		return runPart(t, f.m, f.id, p)

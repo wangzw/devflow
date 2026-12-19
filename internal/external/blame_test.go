@@ -363,10 +363,27 @@ func TestBlameRejectionsAndRoot(t *testing.T) {
 		}
 	})
 
+	t.Run("missing commit with readable shallow clone", func(t *testing.T) {
+		const name = "example/blame-missing-shallow"
+		_, project := blameProject(t, f, name)
+		shallow := registerShallowClone(t, f, name)
+		if err := f.M.AddClone(f.DB, project.ID, shallow); err != nil {
+			t.Fatalf("AddClone shallow: %v", err)
+		}
+		missing := strings.Repeat("deadbeef", 5)
+		_, err := f.M.Blame(t.Context(), project.ID, missing)
+		appErr := originRequireCode(t, err, apperr.InvalidArgument)
+		if appErr.Detail != "commit no longer exists" {
+			t.Errorf("detail = %q, want %q", appErr.Detail, "commit no longer exists")
+		}
+	})
+
 	t.Run("unknown project", func(t *testing.T) {
 		repo, _ := blameProject(t, f, "example/blame-unknown")
 		root := repo.RemoteHeads()["main"]
 		_, err := f.M.Blame(t.Context(), ProjectID(999999), root)
+		originRequireCode(t, err, apperr.UnknownProject)
+		_, err = f.M.Blame(t.Context(), ProjectID(999999), "zzzzzzz")
 		originRequireCode(t, err, apperr.UnknownProject)
 	})
 
@@ -390,6 +407,21 @@ func TestBlameRejectionsAndRoot(t *testing.T) {
 					t.Errorf("detail = %q, want %q", appErr.Detail, tc.detail)
 				}
 			})
+		}
+	})
+
+	t.Run("invalid spelling skips clone checks", func(t *testing.T) {
+		_, project := blameProject(t, f, "example/blame-invalid-no-git")
+		logPath := filepath.Join(t.TempDir(), "git.log")
+		blameInstallLoggingGit(t, f, logPath)
+		_, err := f.M.Blame(t.Context(), project.ID, "zzzzzzz")
+		appErr := originRequireCode(t, err, apperr.InvalidArgument)
+		want := `parameter commit is not a hexadecimal commit ID: "zzzzzzz"`
+		if appErr.Detail != want {
+			t.Errorf("detail = %q, want %q", appErr.Detail, want)
+		}
+		if calls := blameReadLog(t, logPath); len(calls) != 0 {
+			t.Errorf("git calls for malformed commit = %v, want none", calls)
 		}
 	})
 
@@ -708,6 +740,41 @@ exec %s "$@"
 		blameRequireTimeout(t, err)
 		if fetchAlive(latePid) {
 			t.Errorf("hanging git process %d is still running after the limit", latePid)
+		}
+	})
+
+	t.Run("timeout during clone check", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "started")
+		pidfile := filepath.Join(t.TempDir(), "pid")
+		body := blameHangGitBody(blameRealGit(t), marker, pidfile, "--is-shallow-repository")
+		blameInstallGit(t, f, body)
+		drainClockWaiters(t, f)
+		result := make(chan error, 1)
+		go func() {
+			_, err := f.M.Blame(context.Background(), project.ID, target)
+			result <- err
+		}()
+		pid := blameWaitStarted(t, marker, pidfile)
+		originWaitFor(t, "deadline waiter", func() bool { return f.Clock.Waiters() > 0 })
+		if got := f.Clock.Waiters(); got != 1 {
+			t.Fatalf("registered %d deadline waiters, want 1", got)
+		}
+		f.Clock.Advance(29 * time.Second)
+		select {
+		case err := <-result:
+			t.Fatalf("call returned one second before the limit: %v", err)
+		default:
+		}
+		f.Clock.Advance(time.Second)
+		var err error
+		select {
+		case err = <-result:
+		case <-time.After(5 * time.Second):
+			t.Fatal("call did not return after the 30-second limit")
+		}
+		blameRequireTimeout(t, err)
+		if fetchAlive(pid) {
+			t.Errorf("hanging git process %d is still running after the limit", pid)
 		}
 	})
 

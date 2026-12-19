@@ -75,12 +75,11 @@ func (r *Runner) parentsOf(ctx context.Context, dir string, env []string, full s
 	return parents, nil
 }
 
-// Blame returns the commits that wrote the lines of commit's parent that commit
-// changed or deleted, summed per writer commit and ordered by line count
-// descending, then commit ID ascending. A root commit returns an empty slice;
-// a merge commit returns ErrMergeCommit. Binary and submodule changes are
-// skipped, and renames use the parent path. Missing commits return ErrMissing
-// and an unusable dir or alternate returns ErrNotRepo.
+// Blame returns the writer commits of the parent lines commit changed or
+// deleted, summed per writer and ordered by line count descending, then commit
+// ID ascending. Root commits return an empty slice, merge commits
+// ErrMergeCommit, missing commits ErrMissing and an unusable repository
+// ErrNotRepo; binary and submodule changes are skipped.
 func (r *Runner) Blame(ctx context.Context, dir string, alternates []string, commit string) ([]Blamed, error) {
 	if err := validateCommitIDs([]string{commit}); err != nil {
 		return nil, err
@@ -117,7 +116,7 @@ func (r *Runner) Blame(ctx context.Context, dir string, alternates []string, com
 		return nil, err
 	}
 	defer cleanup()
-	env = append(env, "GIT_EXTERNAL_DIFF=")
+	env = append(env, "GIT_EXTERNAL_DIFF=", "GIT_DIFF_OPTS=")
 	env = append(env, sizeAttrEnv(full)...)
 	env = append(env, isolatedEnv...)
 
@@ -174,13 +173,17 @@ func (r *Runner) Blame(ctx context.Context, dir string, alternates []string, com
 			result = append(result, Blamed{Commit: writer, Lines: lines})
 		}
 	}
+	sortBlamed(result)
+	return result, nil
+}
+
+func sortBlamed(result []Blamed) {
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].Lines != result[j].Lines {
 			return result[i].Lines > result[j].Lines
 		}
 		return result[i].Commit < result[j].Commit
 	})
-	return result, nil
 }
 
 type blameLineRange struct {

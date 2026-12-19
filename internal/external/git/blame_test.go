@@ -134,6 +134,34 @@ func blamePlainCommit(t *testing.T, dir, message string, files map[string]string
 	return strings.TrimSpace(commitsGitEdge(t, dir, nil, "rev-parse", "HEAD"))
 }
 
+// TestBlameSortOrder checks that blame orders writers by line count descending
+// and commit ID ascending on ties.
+func TestBlameSortOrder(t *testing.T) {
+	zero := strings.Repeat("0", 40)
+	aaaa := strings.Repeat("a", 40)
+	bbbb := strings.Repeat("b", 40)
+	cccc := strings.Repeat("c", 40)
+	ffff := strings.Repeat("f", 40)
+	got := []Blamed{
+		{Commit: ffff, Lines: 3},
+		{Commit: cccc, Lines: 3},
+		{Commit: aaaa, Lines: 3},
+		{Commit: zero, Lines: 7},
+		{Commit: bbbb, Lines: 1},
+	}
+	sortBlamed(got)
+	want := []Blamed{
+		{Commit: zero, Lines: 7},
+		{Commit: aaaa, Lines: 3},
+		{Commit: cccc, Lines: 3},
+		{Commit: ffff, Lines: 3},
+		{Commit: bbbb, Lines: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("sortBlamed = %+v, want %+v", got, want)
+	}
+}
+
 // TestBlameParentsRootAndMerge checks parent lookup and blame results for a
 // root commit, a linear commit and a merge commit.
 func TestBlameParentsRootAndMerge(t *testing.T) {
@@ -814,6 +842,7 @@ func TestBlameHostileConfigReadOnly(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
 	t.Setenv("GIT_ATTR_NOSYSTEM", "0")
 	t.Setenv("GIT_EXTERNAL_DIFF", extScript)
+	t.Setenv("GIT_DIFF_OPTS", "--unified=5")
 
 	xdgAttrs := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "git", "attributes")
 	originalXDG, err := os.ReadFile(xdgAttrs)
@@ -849,6 +878,7 @@ func TestBlameHostileConfigReadOnly(t *testing.T) {
 	if !reflect.DeepEqual(hostile, clean) {
 		t.Errorf("hostile Blame = %+v, want clean %+v", hostile, clean)
 	}
+	blameCheckResult(t, "hostile Blame", hostile, want)
 	if pathExists(marker) {
 		t.Errorf("external diff or textconv program ran; marker %s exists", marker)
 	}

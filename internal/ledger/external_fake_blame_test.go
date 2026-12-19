@@ -89,12 +89,19 @@ func TestFakeExternalBlameReportsInsideWrite(t *testing.T) {
 		return nil, nil
 	}
 
+	var got []external.Blamed
 	err := f.svc.write(t.Context(), f.clock.Now(), func(w *writer) error {
-		_, callErr := f.external.Blame(t.Context(), project, "2222222")
+		var callErr error
+		got, callErr = f.external.Blame(t.Context(), project, "2222222")
 		return callErr
 	})
 	if err != nil {
 		t.Fatalf("write calling external service: %v", err)
+	}
+	if got == nil {
+		t.Error("Blame inside a write transaction = nil, want non-nil empty slice")
+	} else if len(got) != 0 {
+		t.Errorf("Blame inside a write transaction = %+v, want empty", got)
 	}
 	if called {
 		t.Fatal("BlameFn was called inside a write transaction")
@@ -121,7 +128,9 @@ func TestFakeExternalBlameDefaultEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Blame: %v", err)
 	}
-	if len(got) != 0 {
+	if got == nil {
+		t.Error("Blame = nil, want non-nil empty slice")
+	} else if len(got) != 0 {
 		t.Errorf("Blame = %+v, want empty", got)
 	}
 	if n := f.external.callCount("Blame"); n != 1 {
