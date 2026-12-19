@@ -13,15 +13,6 @@ import (
 
 var detailEventNames = []string{"api_request", "api_error", "tool_result"}
 
-func (s service) rawSinceWithin(tx *gorm.DB) (time.Time, error) {
-	base := s.now().Add(-s.retentionPeriod())
-	watermark, found, err := loadCleanedUntil(tx)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("telemetry: reading cleanup watermark: %w", err)
-	}
-	return effectiveRawSince(base, watermark, found), nil
-}
-
 func replayBucketIndex(at, from time.Time, width time.Duration) int64 {
 	return int64(at.Sub(from) / width)
 }

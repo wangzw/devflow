@@ -68,11 +68,6 @@ type replayCandidate struct {
 	name string
 }
 
-type replayEventRecordView struct {
-	record ledger.EventRecord
-	view   replayEvent
-}
-
 func (m *module) handleReplay(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	now := m.clock.Now()
@@ -209,7 +204,7 @@ func replayBucketSeconds(from, to time.Time) int {
 }
 
 func (r *replayReadState) readFirstPage() (any, error) {
-	prepared, err := r.preparePage(true, true)
+	prepared, err := r.preparePage(true, true, true)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +237,10 @@ func (r *replayReadState) readFirstPage() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rawSince := r.reader.telemetry.RawSince()
+	rawSince, err := r.reader.telemetry.RawSinceTx(r.tx)
+	if err != nil {
+		return nil, err
+	}
 	bucketSeconds := replayBucketSeconds(r.from, r.to)
 	sessions, sessionsNext, err := r.buildSessionsPage(candidates, "", bucketSeconds, rawSince)
 	if err != nil {
@@ -277,7 +275,7 @@ func (r *replayReadState) readFirstPage() (any, error) {
 }
 
 func (r *replayReadState) readSessionsPage(afterName string) (any, error) {
-	prepared, err := r.preparePage(false, false)
+	prepared, err := r.preparePage(false, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +283,10 @@ func (r *replayReadState) readSessionsPage(afterName string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rawSince := r.reader.telemetry.RawSince()
+	rawSince, err := r.reader.telemetry.RawSinceTx(r.tx)
+	if err != nil {
+		return nil, err
+	}
 	bucketSeconds := replayBucketSeconds(r.from, r.to)
 	sessions, sessionsNext, err := r.buildSessionsPage(candidates, afterName, bucketSeconds, rawSince)
 	if err != nil {
@@ -305,23 +306,43 @@ func (r *replayReadState) readEventPage(after *ledger.Cursor) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, err := r.loadItems(replayEventItemIDs(rows))
+	skeletonRows, err := replaySizePrefix(rows, func(row ledger.EventRecord) (int, error) {
+		return replayEventJSONSize(replayEventView(row, itemView{}, ""))
+	})
+	if err != nil {
+		return nil, err
+	}
+	itemIDs := make([]ledger.ItemID, 0, len(skeletonRows))
+	for _, row := range skeletonRows {
+		itemIDs = append(itemIDs, row.Item)
+	}
+	items, err := r.loadItemsAvailable(itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	prefixRows, err := replaySizePrefix(skeletonRows, func(row ledger.EventRecord) (int, error) {
+		view := itemView{}
+		if item, ok := items[row.Item]; ok {
+			itemWire, itemErr := r.itemView(item)
+			if itemErr != nil {
+				return 0, itemErr
+			}
+			view = itemWire
+		}
+		return replayEventJSONSize(replayEventView(row, view, ""))
+	})
 	if err != nil {
 		return nil, err
 	}
 	refs := make(map[session.SessionID]struct{})
-	for _, row := range rows {
+	for _, row := range prefixRows {
 		replayAddSession(refs, row.By)
 	}
-	names, err := r.resolveSessionNames(replaySessionIDs(refs))
+	names, err := r.resolveSessionNamesAvailable(replaySessionIDs(refs))
 	if err != nil {
 		return nil, err
 	}
-	entries, err := r.buildEventEntries(rows, items, names)
-	if err != nil {
-		return nil, err
-	}
-	views, _, next, err := paginateReplayEvents(entries, more)
+	views, _, next, err := r.paginateResolvedEvents(prefixRows, len(rows), more, items, names)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +363,7 @@ func (r *replayReadState) fetchEvents(after *ledger.Cursor) ([]ledger.EventRecor
 	return rows, next != nil, nil
 }
 
-func (r *replayReadState) preparePage(loadGaps, loadParents bool) (*replayPrepared, error) {
+func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*replayPrepared, error) {
 	rows, more, err := r.fetchEvents(nil)
 	if err != nil {
 		return nil, err
@@ -382,23 +403,51 @@ func (r *replayReadState) preparePage(loadGaps, loadParents bool) (*replayPrepar
 		anomalies: anomalies,
 		gaps:      gaps,
 	}
-	baseIDs := replayItemIDs(rows, states, waits, pendings, decisions, anomalies)
-	items, err := r.loadItems(baseIDs)
+	baseIDs := replayItemIDs(nil, states, waits, pendings, decisions, anomalies)
+
+	skeletonRows, err := replaySizePrefix(rows, func(row ledger.EventRecord) (int, error) {
+		return replayEventJSONSize(replayEventView(row, itemView{}, ""))
+	})
+	if err != nil {
+		return nil, err
+	}
+	itemIDs := make([]ledger.ItemID, 0, len(baseIDs)+len(skeletonRows))
+	itemIDs = append(itemIDs, baseIDs...)
+	for _, row := range skeletonRows {
+		itemIDs = append(itemIDs, row.Item)
+	}
+	items, err := r.loadItemsAvailable(itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	prefixRows, err := replaySizePrefix(skeletonRows, func(row ledger.EventRecord) (int, error) {
+		view := itemView{}
+		if item, ok := items[row.Item]; ok {
+			itemWire, itemErr := r.itemView(item)
+			if itemErr != nil {
+				return 0, itemErr
+			}
+			view = itemWire
+		}
+		return replayEventJSONSize(replayEventView(row, view, ""))
+	})
 	if err != nil {
 		return nil, err
 	}
 	refs := make(map[session.SessionID]struct{})
-	for _, row := range rows {
+	for _, row := range prefixRows {
 		replayAddSession(refs, row.By)
 	}
-	for _, item := range items {
-		replayAddSession(refs, item.Owner)
-		replayAddSession(refs, item.Assignee)
-	}
 	for _, wait := range waits {
-		replayAddSession(refs, wait.StartedBy)
-		replayAddSession(refs, wait.WaitedSession)
-		replayAddSession(refs, wait.EndedBy)
+		if fullOutput {
+			replayAddSession(refs, wait.StartedBy)
+			replayAddSession(refs, wait.WaitedSession)
+			replayAddSession(refs, wait.EndedBy)
+			continue
+		}
+		for _, id := range replayWaitCandidateIDs(wait) {
+			replayAddSession(refs, id)
+		}
 	}
 	for _, pending := range pendings {
 		replayAddSession(refs, pending.RaisedBy)
@@ -412,15 +461,26 @@ func (r *replayReadState) preparePage(loadGaps, loadParents bool) (*replayPrepar
 			replayAddSession(refs, id)
 		}
 	}
-	names, err := r.resolveSessionNames(replaySessionIDs(refs))
+	candidateItemIDs := make(map[ledger.ItemID]struct{}, len(baseIDs)+len(prefixRows))
+	for _, id := range baseIDs {
+		candidateItemIDs[id] = struct{}{}
+	}
+	for _, row := range prefixRows {
+		if row.Item != 0 {
+			candidateItemIDs[row.Item] = struct{}{}
+		}
+	}
+	for id := range candidateItemIDs {
+		if item, ok := items[id]; ok {
+			replayAddSession(refs, item.Owner)
+			replayAddSession(refs, item.Assignee)
+		}
+	}
+	names, err := r.resolveSessionNamesAvailable(replaySessionIDs(refs))
 	if err != nil {
 		return nil, err
 	}
-	entries, err := r.buildEventEntries(rows, items, names)
-	if err != nil {
-		return nil, err
-	}
-	views, included, next, err := paginateReplayEvents(entries, more)
+	views, included, next, err := r.paginateResolvedEvents(prefixRows, len(rows), more, items, names)
 	if err != nil {
 		return nil, err
 	}
@@ -448,65 +508,112 @@ func replayParseEventDisplay(record ledger.EventRecord) time.Time {
 	return record.At
 }
 
-func (r *replayReadState) buildEventEntries(rows []ledger.EventRecord, items map[ledger.ItemID]ledger.Item, names map[session.SessionID]string) ([]replayEventRecordView, error) {
-	entries := make([]replayEventRecordView, 0, len(rows))
-	for _, row := range rows {
-		item, ok := items[row.Item]
-		if !ok {
-			return nil, fmt.Errorf("dashboard: item %d is missing", row.Item)
-		}
-		viewItem, err := r.itemView(item)
-		if err != nil {
-			return nil, err
-		}
-		by, err := replayRecorderName(names, row.By)
-		if err != nil {
-			return nil, err
-		}
-		causes := make(wireSlice[replayCause], 0, len(row.Causes))
-		for _, cause := range row.Causes {
-			causes = append(causes, replayCause{
-				Kind:    cause.Kind,
-				ID:      cause.ID,
-				Text:    cause.Text,
-				Deleted: cause.Deleted,
-			})
-		}
-		view := replayEvent{
-			ID:          row.ID,
-			At:          clock.Local(row.At),
-			OccurredAt:  replayOptionalTime(row.OccurredAt),
-			DisplayAt:   clock.Local(replayParseEventDisplay(row)),
-			By:          by,
-			Item:        viewItem,
-			Event:       row.Event,
-			Commit:      row.Commit,
-			Note:        row.Note,
-			Reason:      row.Reason,
-			Causes:      causes,
-			CorrectedAt: replayOptionalTime(row.CorrectedAt),
-			Backfilled:  row.Backfilled,
-		}
-		entries = append(entries, replayEventRecordView{record: row, view: view})
+func replayEventView(record ledger.EventRecord, item itemView, by string) replayEvent {
+	causes := make(wireSlice[replayCause], 0, len(record.Causes))
+	for _, cause := range record.Causes {
+		causes = append(causes, replayCause{
+			Kind:    cause.Kind,
+			ID:      cause.ID,
+			Text:    cause.Text,
+			Deleted: cause.Deleted,
+		})
 	}
-	return entries, nil
+	return replayEvent{
+		ID:          record.ID,
+		At:          clock.Local(record.At),
+		OccurredAt:  replayOptionalTime(record.OccurredAt),
+		DisplayAt:   clock.Local(replayParseEventDisplay(record)),
+		By:          by,
+		Item:        item,
+		Event:       record.Event,
+		Commit:      record.Commit,
+		Note:        record.Note,
+		Reason:      record.Reason,
+		Causes:      causes,
+		CorrectedAt: replayOptionalTime(record.CorrectedAt),
+		Backfilled:  record.Backfilled,
+	}
 }
 
-func paginateReplayEvents(entries []replayEventRecordView, moreAfterFetch bool) (wireSlice[replayEvent], []ledger.EventRecord, *replayEventCursor, error) {
-	views := make(wireSlice[replayEvent], 0, len(entries))
-	included := make([]ledger.EventRecord, 0, len(entries))
-	if len(entries) == 0 {
+func replayEventJSONSize(view replayEvent) (int, error) {
+	raw, err := json.Marshal(view)
+	if err != nil {
+		return 0, err
+	}
+	return len(raw), nil
+}
+
+func replaySizePrefix(rows []ledger.EventRecord, size func(ledger.EventRecord) (int, error)) ([]ledger.EventRecord, error) {
+	out := make([]ledger.EventRecord, 0, len(rows))
+	total := 2
+	for i, row := range rows {
+		n, err := size(row)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			out = append(out, row)
+			total += n
+			if total > replayMaxPageBytes {
+				break
+			}
+			continue
+		}
+		if len(out) >= replayMaxEvents || total+1+n > replayMaxPageBytes {
+			break
+		}
+		out = append(out, row)
+		total += 1 + n
+	}
+	return out, nil
+}
+
+func (r *replayReadState) paginateResolvedEvents(
+	rows []ledger.EventRecord,
+	fetched int,
+	moreAfterFetch bool,
+	items map[ledger.ItemID]ledger.Item,
+	names map[session.SessionID]string,
+) (wireSlice[replayEvent], []ledger.EventRecord, *replayEventCursor, error) {
+	views := make(wireSlice[replayEvent], 0, len(rows))
+	included := make([]ledger.EventRecord, 0, len(rows))
+	if len(rows) == 0 {
 		return views, included, nil, nil
 	}
 	size := 2
-	for i, entry := range entries {
-		raw, err := json.Marshal(entry.view)
+	for i, row := range rows {
+		item, itemOK := items[row.Item]
+		var itemWire itemView
+		if itemOK {
+			view, itemErr := r.itemView(item)
+			if itemErr != nil {
+				return nil, nil, nil, itemErr
+			}
+			itemWire = view
+		}
+		by := ""
+		byOK := false
+		if row.By == 0 {
+			by = dataServiceName
+			byOK = true
+		} else if name, ok := names[row.By]; ok {
+			by = name
+			byOK = true
+		}
+		view := replayEventView(row, itemWire, by)
+		raw, err := json.Marshal(view)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		if i == 0 {
-			views = append(views, entry.view)
-			included = append(included, entry.record)
+			if !itemOK {
+				return nil, nil, nil, fmt.Errorf("dashboard: item %d is missing", row.Item)
+			}
+			if !byOK {
+				return nil, nil, nil, fmt.Errorf("dashboard: session %d has no name", row.By)
+			}
+			views = append(views, view)
+			included = append(included, row)
 			size += len(raw)
 			if size > replayMaxPageBytes {
 				break
@@ -517,11 +624,17 @@ func paginateReplayEvents(entries []replayEventRecordView, moreAfterFetch bool) 
 		if len(views) >= replayMaxEvents || size+add > replayMaxPageBytes {
 			break
 		}
-		views = append(views, entry.view)
-		included = append(included, entry.record)
+		if !itemOK {
+			return nil, nil, nil, fmt.Errorf("dashboard: item %d is missing", row.Item)
+		}
+		if !byOK {
+			return nil, nil, nil, fmt.Errorf("dashboard: session %d has no name", row.By)
+		}
+		views = append(views, view)
+		included = append(included, row)
 		size += add
 	}
-	hasMore := len(included) < len(entries) || (len(included) == len(entries) && moreAfterFetch)
+	hasMore := len(included) < fetched || (len(included) == fetched && moreAfterFetch)
 	var next *replayEventCursor
 	if hasMore && len(included) > 0 {
 		last := included[len(included)-1]
@@ -580,7 +693,7 @@ func (r *replayReadState) buildInitial(states []ledger.ItemState, items map[ledg
 		}
 		out = append(out, replayState{
 			Item:   view,
-			Status: state.Status.Label(),
+			Status: string(state.Status),
 			Since:  clock.Local(state.Since),
 			Rework: state.Rework,
 		})
@@ -922,10 +1035,10 @@ func (r *replayReadState) buildSessionsPage(candidates []replayCandidate, afterN
 }
 
 func (r *replayReadState) sessionDays(rawSince time.Time) (map[telemetry.Day]struct{}, telemetry.Day, telemetry.Day, bool) {
-	first := replayLocalDay(r.from)
-	last := replayLocalDay(r.to.Add(-time.Nanosecond))
+	first := r.localDay(r.from)
+	last := r.localDay(r.to.Add(-time.Nanosecond))
 	if !rawSince.IsZero() {
-		beforeRaw := replayLocalDay(rawSince).AddDate(0, 0, -1)
+		beforeRaw := r.localDay(rawSince).AddDate(0, 0, -1)
 		if beforeRaw.Before(last) {
 			last = beforeRaw
 		}
@@ -944,8 +1057,8 @@ func (r *replayReadState) sessionDays(rawSince time.Time) (map[telemetry.Day]str
 }
 
 func (r *replayReadState) readDrops() (wireSlice[replayDrop], error) {
-	first := replayLocalDay(r.from)
-	last := replayLocalDay(r.to.Add(-time.Nanosecond))
+	first := r.localDay(r.from)
+	last := r.localDay(r.to.Add(-time.Nanosecond))
 	drops, err := r.reader.telemetry.Drops(r.tx, replayDayString(first), replayDayString(last))
 	if err != nil {
 		return nil, err
@@ -991,7 +1104,7 @@ func (r *replayReadState) itemPointer(items map[ledger.ItemID]ledger.Item, id le
 	return &view, nil
 }
 
-func (r *replayReadState) loadItems(ids []ledger.ItemID) (map[ledger.ItemID]ledger.Item, error) {
+func (r *replayReadState) loadItemsAvailable(ids []ledger.ItemID) (map[ledger.ItemID]ledger.Item, error) {
 	set := make(map[ledger.ItemID]struct{}, len(ids))
 	for _, id := range ids {
 		if id != 0 {
@@ -1008,15 +1121,28 @@ func (r *replayReadState) loadItems(ids []ledger.ItemID) (map[ledger.ItemID]ledg
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
 	loaded, err := r.reader.ledger.GetMany(r.tx, list)
-	if err != nil {
+	if err == nil {
+		for _, id := range list {
+			if item, ok := loaded[id]; ok {
+				out[id] = item
+			}
+		}
+		return out, nil
+	}
+	if code, ok := apperr.CodeOf(err); !ok || code != apperr.NotFound {
 		return nil, err
 	}
 	for _, id := range list {
-		item, ok := loaded[id]
-		if !ok {
-			return nil, fmt.Errorf("dashboard: item %d is missing", id)
+		single, singleErr := r.reader.ledger.GetMany(r.tx, []ledger.ItemID{id})
+		if singleErr != nil {
+			if code, ok := apperr.CodeOf(singleErr); ok && code == apperr.NotFound {
+				continue
+			}
+			return nil, singleErr
 		}
-		out[id] = item
+		if item, ok := single[id]; ok {
+			out[id] = item
+		}
 	}
 	return out, nil
 }
@@ -1056,7 +1182,7 @@ func (r *replayReadState) loadMissingParents(unionIDs []ledger.ItemID, items map
 	return nil
 }
 
-func (r *replayReadState) resolveSessionNames(ids []session.SessionID) (map[session.SessionID]string, error) {
+func (r *replayReadState) resolveSessionNamesAvailable(ids []session.SessionID) (map[session.SessionID]string, error) {
 	out := make(map[session.SessionID]string, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -1069,11 +1195,9 @@ func (r *replayReadState) resolveSessionNames(ids []session.SessionID) (map[sess
 		if id == 0 {
 			continue
 		}
-		name, ok := names[id]
-		if !ok {
-			return nil, fmt.Errorf("dashboard: session %d has no name", id)
+		if name, ok := names[id]; ok {
+			out[id] = name
 		}
-		out[id] = name
 	}
 	return out, nil
 }
@@ -1112,14 +1236,6 @@ func replayItemIDs(events []ledger.EventRecord, states []ledger.ItemState, waits
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
-}
-
-func replayEventItemIDs(rows []ledger.EventRecord) []ledger.ItemID {
-	ids := make([]ledger.ItemID, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.Item)
-	}
-	return ids
 }
 
 func replayAddSession(set map[session.SessionID]struct{}, id session.SessionID) {
@@ -1186,9 +1302,16 @@ func replayGapViews(spans []ledger.Span) wireSlice[replayGap] {
 	return out
 }
 
-func replayLocalDay(t time.Time) time.Time {
-	y, m, d := t.In(time.Local).Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+func (r *replayReadState) localDay(t time.Time) time.Time {
+	return replayLocalDay(t, r.reader.loc)
+}
+
+func replayLocalDay(t time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.Local
+	}
+	y, m, d := t.In(loc).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, loc)
 }
 
 func replayDayString(t time.Time) telemetry.Day {

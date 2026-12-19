@@ -16,8 +16,11 @@ type Service interface {
 	// absent from the result.
 	LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
 	// RawSince returns the later of now minus retention and the stored cleanup
-	// watermark.
+	// watermark, reading the watermark in its own read-only transaction.
 	RawSince() time.Time
+	// RawSinceTx returns the later of now minus retention and the stored cleanup
+	// watermark, reading the watermark in tx. A read failure returns an error.
+	RawSinceTx(tx *gorm.DB) (time.Time, error)
 	// Buckets returns each session's aligned activity segments in [from, to)
 	// from raw telemetry, omitting segments with no raw records. Segments start
 	// at from and advance by width; rows before RawSince are excluded.

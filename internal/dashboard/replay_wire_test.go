@@ -3,6 +3,7 @@ package dashboard
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -122,16 +123,24 @@ func TestReplayWireEventJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode event: %v", err)
 	}
-	if decoded["corrected_at"] != nil {
-		t.Errorf("corrected_at = %v, want null", decoded["corrected_at"])
+	value, ok := decoded["corrected_at"]
+	if !ok {
+		t.Errorf("event JSON is missing corrected_at key")
+	} else if value != nil {
+		t.Errorf("corrected_at = %v, want null", value)
 	}
-	if _, ok := decoded["causes"].([]any); !ok {
+	if _, causesOK := decoded["causes"].([]any); !causesOK {
 		t.Errorf("causes = %v, want array", decoded["causes"])
 	}
-	if decoded["issue"] != nil {
-		if item := decoded["item"].(map[string]any); item["issue"] != nil {
-			t.Errorf("item issue = %v, want null", item["issue"])
-		}
+	item, ok := decoded["item"].(map[string]any)
+	if !ok {
+		t.Fatalf("item = %v, want object", decoded["item"])
+	}
+	value, ok = item["issue"]
+	if !ok {
+		t.Errorf("item JSON is missing issue key")
+	} else if value != nil {
+		t.Errorf("item issue = %v, want null", value)
 	}
 
 	event.OccurredAt = nil
@@ -145,8 +154,27 @@ func TestReplayWireEventJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode event without occurrence: %v", err)
 	}
-	if decoded["occurred_at"] != nil {
-		t.Errorf("occurred_at = %v, want null", decoded["occurred_at"])
+	value, ok = decoded["occurred_at"]
+	if !ok {
+		t.Errorf("event JSON is missing occurred_at key")
+	} else if value != nil {
+		t.Errorf("occurred_at = %v, want null", value)
+	}
+	value, ok = decoded["corrected_at"]
+	if !ok {
+		t.Errorf("event JSON is missing corrected_at key")
+	} else if value != nil {
+		t.Errorf("corrected_at = %v, want null", value)
+	}
+	item, ok = decoded["item"].(map[string]any)
+	if !ok {
+		t.Fatalf("item = %v, want object", decoded["item"])
+	}
+	value, ok = item["issue"]
+	if !ok {
+		t.Errorf("item JSON is missing issue key")
+	} else if value != nil {
+		t.Errorf("item issue = %v, want null", value)
 	}
 	causes := decoded["causes"].([]any)
 	if len(causes) != 1 {
@@ -155,6 +183,76 @@ func TestReplayWireEventJSON(t *testing.T) {
 	cause := causes[0].(map[string]any)
 	if cause["kind"] != "event" || cause["deleted"] != true || cause["text"] != "cause" {
 		t.Errorf("cause = %v", cause)
+	}
+}
+
+// TestReplayWireEmptyJSONShapes checks that empty first and continuation pages
+// serialize arrays as [] and absent cursors as null.
+func TestReplayWireEmptyJSONShapes(t *testing.T) {
+	f := newReplayFixture(t, replayOneProject())
+	_, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+	for _, key := range []string{"items", "initial", "events", "waits", "pendings", "decisions", "anomalies", "gaps", "sessions", "drops"} {
+		value, ok := raw[key]
+		if !ok {
+			t.Errorf("empty first page is missing key %q", key)
+			continue
+		}
+		array, ok := value.([]any)
+		if !ok {
+			t.Errorf("%s = %T %v, want empty JSON array", key, value, value)
+			continue
+		}
+		if len(array) != 0 {
+			t.Errorf("%s = %v, want empty array", key, array)
+		}
+	}
+	for _, key := range []string{"next", "sessions_next"} {
+		value, ok := raw[key]
+		if !ok {
+			t.Errorf("empty first page is missing key %q", key)
+		} else if value != nil {
+			t.Errorf("%s = %v, want null", key, value)
+		}
+	}
+
+	cursor := `{"display_at":"2026-12-17T09:00:00Z","id":1}`
+	rec := f.get(t, replayProjectQuery("example/app", "after", cursor))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty events continuation status = %d: %s", rec.Code, rec.Body.String())
+	}
+	eventRaw := replayDecodeRaw(t, rec.Body.Bytes())
+	replayAssertObjectKeys(t, eventRaw, "now", "from", "to", "events", "next")
+	if events, ok := eventRaw["events"].([]any); !ok || len(events) != 0 {
+		t.Errorf("empty events continuation events = %v, want []", eventRaw["events"])
+	}
+	if value, ok := eventRaw["next"]; !ok || value != nil {
+		t.Errorf("empty events continuation next = %v (present %t), want null", eventRaw["next"], ok)
+	}
+
+	rec = f.get(t, replayProjectQuery("example/app", "sessions_after", "alice"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty sessions continuation status = %d: %s", rec.Code, rec.Body.String())
+	}
+	sessionRaw := replayDecodeRaw(t, rec.Body.Bytes())
+	replayAssertObjectKeys(t, sessionRaw, "now", "from", "to", "sessions", "sessions_next")
+	if sessions, ok := sessionRaw["sessions"].([]any); !ok || len(sessions) != 0 {
+		t.Errorf("empty sessions continuation sessions = %v, want []", sessionRaw["sessions"])
+	}
+	if value, ok := sessionRaw["sessions_next"]; !ok || value != nil {
+		t.Errorf("empty sessions continuation sessions_next = %v (present %t), want null", sessionRaw["sessions_next"], ok)
+	}
+
+	withSession := replayValidFixture(t)
+	_, sessionPage, _ := replayGetFirstPage(t, withSession, replayProjectQuery("example/app"))
+	sessionsRaw := replayArray(t, sessionPage["sessions"])
+	if len(sessionsRaw) != 1 {
+		t.Fatalf("sessions = %v, want one session", sessionsRaw)
+	}
+	entry := replayObject(t, sessionsRaw[0])
+	for _, key := range []string{"buckets", "days"} {
+		if values, ok := entry[key].([]any); !ok || len(values) != 0 {
+			t.Errorf("session %s = %v, want empty JSON array", key, entry[key])
+		}
 	}
 }
 

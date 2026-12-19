@@ -136,3 +136,12 @@ func effectiveRawSince(base, watermark time.Time, found bool) time.Time {
 	}
 	return base
 }
+
+func (s service) rawSinceWithin(tx *gorm.DB) (time.Time, error) {
+	base := s.now().Add(-s.retentionPeriod())
+	watermark, found, err := loadCleanedUntil(tx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("telemetry: reading cleanup watermark: %w", err)
+	}
+	return effectiveRawSince(base, watermark, found), nil
+}

@@ -48,23 +48,27 @@ func (s service) log() *slog.Logger {
 }
 
 // RawSince returns the later of now minus retention and the stored cleanup
-// watermark. Reading the watermark fails soft to now minus retention.
+// watermark, reading the watermark in its own read-only transaction. Reading
+// fails soft to now minus retention.
 func (s service) RawSince() time.Time {
 	base := s.now().Add(-s.retentionPeriod())
-	var (
-		watermark time.Time
-		found     bool
-	)
+	var rawSince time.Time
 	err := dbtx.Read(context.Background(), s.db, func(tx *gorm.DB) error {
-		var loadErr error
-		watermark, found, loadErr = loadCleanedUntil(tx)
-		return loadErr
+		var readErr error
+		rawSince, readErr = s.RawSinceTx(tx)
+		return readErr
 	})
 	if err != nil {
 		s.log().Warn("telemetry cleanup watermark read failed", "error", err)
 		return base
 	}
-	return effectiveRawSince(base, watermark, found)
+	return rawSince
+}
+
+// RawSinceTx returns the later of now minus retention and the stored cleanup
+// watermark, reading the watermark in tx.
+func (s service) RawSinceTx(tx *gorm.DB) (time.Time, error) {
+	return s.rawSinceWithin(tx)
 }
 
 func uniqueSessionIDs(sessions []session.SessionID) []int64 {

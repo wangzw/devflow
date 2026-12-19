@@ -64,8 +64,12 @@ func (m *module) handleReplayTelemetry(c *gin.Context) {
 		if lookupErr != nil {
 			return lookupErr
 		}
+		rawSince, rawErr := m.reader.telemetry.RawSinceTx(tx)
+		if rawErr != nil {
+			return rawErr
+		}
 		effectiveFrom := params.from
-		if rawSince := m.reader.telemetry.RawSince(); rawSince.After(effectiveFrom) {
+		if rawSince.After(effectiveFrom) {
 			effectiveFrom = rawSince
 		}
 		if !params.to.After(effectiveFrom) {

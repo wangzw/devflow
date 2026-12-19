@@ -12,6 +12,7 @@ import (
 	speeddb "github.com/vislake/speed/pkg/db"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
@@ -122,6 +123,74 @@ func TestRawSinceRetentionAndWatermark(t *testing.T) {
 		}
 		if !strings.Contains(logs.String(), "telemetry cleanup watermark read failed") {
 			t.Fatalf("RawSince log = %q, want watermark read failure", logs.String())
+		}
+	})
+}
+
+// TestRawSinceTx checks that RawSinceTx reads the cleanup watermark in the
+// caller's transaction, applies retention and the configured clock, and
+// returns read failures as errors.
+func TestRawSinceTx(t *testing.T) {
+	now := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	retention := 48 * time.Hour
+
+	t.Run("reads uncommitted watermark in caller transaction", func(t *testing.T) {
+		handle := openTelemetryTestDB(t)
+		svc := service{db: handle, clk: testclock.New(now), retention: retention}
+		watermark := now.Add(-12 * time.Hour)
+		var got time.Time
+		var readErr error
+		err := dbtx.Write(context.Background(), handle, func(tx *gorm.DB) error {
+			if err := tx.Exec(
+				`INSERT INTO telemetry_state (last_cleanup_at, last_retention, cleaned_until) VALUES (?, ?, ?)`,
+				watermark.Add(-24*time.Hour), int64(24*time.Hour/time.Second), normalizeTime(watermark),
+			).Error; err != nil {
+				return err
+			}
+			got, readErr = svc.RawSinceTx(tx)
+			return readErr
+		})
+		if err != nil {
+			t.Fatalf("RawSinceTx in caller transaction: %v", err)
+		}
+		if readErr != nil {
+			t.Fatalf("RawSinceTx error = %v, want nil", readErr)
+		}
+		if !got.Equal(watermark) {
+			t.Fatalf("RawSinceTx = %v, want uncommitted caller-transaction watermark %v", got, watermark)
+		}
+	})
+
+	t.Run("no watermark uses configured clock and retention", func(t *testing.T) {
+		handle := openTelemetryTestDB(t)
+		svc := service{db: handle, clk: testclock.New(now), retention: 6 * time.Hour}
+		var got time.Time
+		var readErr error
+		err := dbtx.Read(context.Background(), handle, func(tx *gorm.DB) error {
+			got, readErr = svc.RawSinceTx(tx)
+			return readErr
+		})
+		if err != nil || readErr != nil {
+			t.Fatalf("RawSinceTx errors = (%v, %v), want nil", err, readErr)
+		}
+		if !got.Equal(now.Add(-6*time.Hour)) || got.Location() != time.UTC {
+			t.Fatalf("RawSinceTx = %v, want %v UTC", got, now.Add(-6*time.Hour))
+		}
+	})
+
+	t.Run("read failure returns error", func(t *testing.T) {
+		handle := dbtest.Open(t)
+		svc := service{db: handle, clk: testclock.New(now), retention: retention}
+		var readErr error
+		err := dbtx.Read(context.Background(), handle, func(tx *gorm.DB) error {
+			_, readErr = svc.RawSinceTx(tx)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read transaction: %v", err)
+		}
+		if readErr == nil || !strings.Contains(readErr.Error(), "cleanup watermark") {
+			t.Fatalf("RawSinceTx error = %v, want cleanup watermark read error", readErr)
 		}
 	})
 }

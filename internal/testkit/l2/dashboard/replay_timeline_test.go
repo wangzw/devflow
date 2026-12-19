@@ -729,9 +729,9 @@ func TestReplayTimelineReworkInitial(t *testing.T) {
 	}
 	for i, want := range wantOrder {
 		got := resp.Initial[i]
-		if got.Item.ID != want.id || got.Status != "In progress" || got.Item.Status != "In progress" ||
+		if got.Item.ID != want.id || got.Status != "started" || got.Item.Status != "In progress" ||
 			got.Rework != want.rework || !got.Since.Equal(want.since) {
-			t.Errorf("initial[%d] = %+v, want item %d status In progress rework %t since %s",
+			t.Errorf("initial[%d] = %+v, want item %d event status started rework %t since %s",
 				i, got, want.id, want.rework, want.since)
 		}
 		entry := replayFindItem(t, resp.Items, want.id)
@@ -1138,9 +1138,9 @@ func TestReplayTimelineDataSide(t *testing.T) {
 	if !foundEarly {
 		t.Fatalf("replay initial = %+v, want unit %d", resp.Initial, unitEarly)
 	}
-	if initialEarly.Status != "In progress" || initialEarly.Item.Status != "In progress" ||
+	if initialEarly.Status != "started" || initialEarly.Item.Status != "In progress" ||
 		initialEarly.Rework || !initialEarly.Since.Equal(earlyStarted.At) {
-		t.Errorf("unit %d initial = %+v, want In progress not rework since %s", unitEarly, initialEarly, earlyStarted.At)
+		t.Errorf("unit %d initial = %+v, want event status started, current In progress, not rework since %s", unitEarly, initialEarly, earlyStarted.At)
 	}
 
 	taskEntry := replayFindItem(t, resp.Items, task)
@@ -1264,5 +1264,183 @@ func TestReplayTimelineDataSide(t *testing.T) {
 	if got := showEvents[backfilled.EventID]; got.Event != "started" || !got.Backfilled ||
 		got.OccurredAt == nil || !got.OccurredAt.Equal(backfillOccurredAt) {
 		t.Errorf("ledger.show backfilled started = %+v, want backfilled at %s", got, backfillOccurredAt)
+	}
+}
+
+// TestReplayTimelineExplicitRange checks that an explicit [from, to) range
+// drives StatusAt at from and that waits, pendings, decisions, anomalies, gaps
+// and events outside the period are excluded from the replay response.
+func TestReplayTimelineExplicitRange(t *testing.T) {
+	h := testkit.NewHarness(t, testkit.WithConfig(func(c *host.Config) {
+		c.External.PollInterval = 24 * time.Hour
+		c.Reconcile.Interval = 24 * time.Hour
+	}))
+	h.Start()
+	h.Register(dataApp)
+	h.Settle()
+
+	architect := h.Session(dataApp, "architect-a")
+	engineer := h.Session(dataApp, "engineer-1")
+	h.Settle()
+
+	var projectID int64
+	if err := h.DB().Raw(`SELECT id FROM projects WHERE name = ?`, dataApp).Scan(&projectID).Error; err != nil || projectID == 0 {
+		t.Fatalf("reading project id = %d, err %v", projectID, err)
+	}
+	insertAnomaly := func(key string, raisedAt time.Time, clearedAt *time.Time) {
+		t.Helper()
+		var cleared any
+		if clearedAt != nil {
+			cleared = clearedAt.UTC()
+		}
+		if err := h.DB().Exec(
+			`INSERT INTO anomalies (project_id, kind, "key", since, "text", tell, basis, raised_at, raised_to, cleared_at)
+			 VALUES (?, 'issue-unrecorded', ?, ?, ?, '["owner"]', '{"basis":"","tips":[]}', ?, ?, ?)`,
+			projectID, key, raisedAt.UTC(), "explicit range anomaly "+key, raisedAt.UTC(), "[]", cleared,
+		).Error; err != nil {
+			t.Fatalf("inserting anomaly %s: %v", key, err)
+		}
+	}
+	insertGap := func(from, to time.Time) {
+		t.Helper()
+		if err := h.DB().Exec(`INSERT INTO reconcile_gaps ("from", "to") VALUES (?, ?)`, from.UTC(), to.UTC()).Error; err != nil {
+			t.Fatalf("inserting gap %s..%s: %v", from, to, err)
+		}
+	}
+
+	t0 := h.Clock().Now()
+	unit := replayCreateItem(t, architect, dataApp, "explicit range unit", map[string]any{"kind": "unit", "title": "Explicit range unit"})
+	replayRecordOne(t, architect, "dispatched", unit, map[string]any{"assignee": "engineer-1"})
+	earlyStarted := replayRecordOne(t, engineer, "started", unit, nil)
+	waitBeforeID, _ := replayStartWait(t, engineer, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "answer", "waited_session": "architect-a",
+		"reason": "wait before explicit range",
+	})
+	replayEndWait(t, architect, waitBeforeID)
+	pendingBeforeID := dataRaise(t, architect, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "decision",
+		"question": "Pending before explicit range?", "context": "before", "options": []string{"Yes", "No"},
+	})
+	dataResolve(t, architect, pendingBeforeID, "Yes")
+	decisionBeforeID := dataDecide(t, engineer, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "question": "Decision before explicit range?",
+		"options": []string{"A", "B"}, "choice": "A", "reason": "before", "undo": "undo before",
+	})
+	beforeCleared := t0.Add(time.Second)
+	beforeAnomalyKey := "replay-explicit-range/before"
+	insertAnomaly(beforeAnomalyKey, t0, &beforeCleared)
+	insertGap(t0.Add(-time.Hour), beforeCleared)
+
+	from := t0.Add(5 * time.Minute)
+	replayAdvanceTo(t, h, from)
+	submitted := replayRecordOne(t, engineer, "submitted", unit, map[string]any{"note": "submitted inside explicit range"})
+	waitInsideID, waitInsideAt := replayStartWait(t, engineer, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "answer", "waited_session": "architect-a",
+		"reason": "wait inside explicit range",
+	})
+	pendingInsideID := dataRaise(t, architect, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "decision",
+		"question": "Pending inside explicit range?", "context": "inside", "options": []string{"Yes", "No"},
+	})
+	decisionInsideID := dataDecide(t, engineer, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "question": "Decision inside explicit range?",
+		"options": []string{"A", "B"}, "choice": "B", "reason": "inside", "undo": "undo inside",
+	})
+	replayAdvanceTo(t, h, from.Add(time.Minute))
+	waitInsideEndAt := replayEndWait(t, architect, waitInsideID)
+	pendingInsideResolvedAt := dataResolve(t, architect, pendingInsideID, "Yes")
+	insideRaisedAt := h.Clock().Now()
+	insideAnomalyKey := "replay-explicit-range/inside"
+	insertAnomaly(insideAnomalyKey, insideRaisedAt, nil)
+	insideGapFrom := from.Add(time.Minute)
+	insideGapTo := from.Add(2 * time.Minute)
+	insertGap(insideGapFrom, insideGapTo)
+
+	to := from.Add(10 * time.Minute)
+	replayAdvanceTo(t, h, to)
+	afterAt := to.Add(time.Minute)
+	replayAdvanceTo(t, h, afterAt)
+	afterEvent := replayRecordOne(t, engineer, "replanned", unit, map[string]any{"note": "after explicit range"})
+	waitAfterID, _ := replayStartWait(t, engineer, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "answer", "waited_session": "architect-a",
+		"reason": "wait after explicit range",
+	})
+	pendingAfterID := dataRaise(t, architect, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "kind": "decision",
+		"question": "Pending after explicit range?", "context": "after", "options": []string{"Yes", "No"},
+	})
+	decisionAfterID := dataDecide(t, engineer, map[string]any{
+		"item": strconv.FormatInt(unit, 10), "question": "Decision after explicit range?",
+		"options": []string{"A", "B"}, "choice": "A", "reason": "after", "undo": "undo after",
+	})
+	afterAnomalyKey := "replay-explicit-range/after"
+	insertAnomaly(afterAnomalyKey, afterAt, nil)
+	insertGap(to.Add(time.Minute), to.Add(2*time.Minute))
+	replayAdvanceTo(t, h, to.Add(2*time.Minute))
+
+	resp := replayGet(t, h.URL(), dataApp, from, to)
+	var initial replayStateWire
+	foundInitial := false
+	for _, state := range resp.Initial {
+		if state.Item.ID == unit {
+			initial = state
+			foundInitial = true
+			break
+		}
+	}
+	if !foundInitial {
+		t.Fatalf("initial = %+v, want unit %d", resp.Initial, unit)
+	}
+	if initial.Status != "started" || initial.Item.Status != "Submitted" ||
+		!initial.Since.Equal(earlyStarted.At) || initial.Rework {
+		t.Errorf("initial = %+v, want event status started at from, current Submitted, since %s", initial, earlyStarted.At)
+	}
+	if len(resp.Events) != 1 || resp.Events[0].ID != submitted.EventID {
+		t.Errorf("events = %+v, want only submitted event %d inside [%s, %s)", resp.Events, submitted.EventID, from, to)
+	}
+	if len(resp.Waits) != 1 || resp.Waits[0].ID != waitInsideID ||
+		!resp.Waits[0].StartedAt.Equal(waitInsideAt) || resp.Waits[0].EndedAt == nil || !resp.Waits[0].EndedAt.Equal(waitInsideEndAt) {
+		t.Errorf("waits = %+v, want only wait %d inside [%s, %s)", resp.Waits, waitInsideID, from, to)
+	}
+	if len(resp.Pendings) != 1 || resp.Pendings[0].ID != pendingInsideID ||
+		resp.Pendings[0].ResolvedAt == nil || !resp.Pendings[0].ResolvedAt.Equal(pendingInsideResolvedAt) {
+		t.Errorf("pendings = %+v, want only pending %d inside [%s, %s)", resp.Pendings, pendingInsideID, from, to)
+	}
+	if len(resp.Decisions) != 1 || resp.Decisions[0].ID != decisionInsideID {
+		t.Errorf("decisions = %+v, want only decision %d inside [%s, %s)", resp.Decisions, decisionInsideID, from, to)
+	}
+	if len(resp.Anomalies) != 1 || resp.Anomalies[0].Text != "explicit range anomaly "+insideAnomalyKey ||
+		!resp.Anomalies[0].RaisedAt.Equal(insideRaisedAt) {
+		t.Errorf("anomalies = %+v, want only inside anomaly %s raised %s", resp.Anomalies, insideAnomalyKey, insideRaisedAt)
+	}
+	if len(resp.Gaps) != 1 || !resp.Gaps[0].From.Equal(insideGapFrom) || !resp.Gaps[0].To.Equal(insideGapTo) {
+		t.Errorf("gaps = %+v, want only inside gap %s..%s", resp.Gaps, insideGapFrom, insideGapTo)
+	}
+	for _, wait := range resp.Waits {
+		if wait.ID == waitBeforeID || wait.ID == waitAfterID {
+			t.Errorf("out-of-range wait %d returned in %+v", wait.ID, resp.Waits)
+		}
+	}
+	for _, pending := range resp.Pendings {
+		if pending.ID == pendingBeforeID || pending.ID == pendingAfterID {
+			t.Errorf("out-of-range pending %d returned in %+v", pending.ID, resp.Pendings)
+		}
+	}
+	for _, decision := range resp.Decisions {
+		if decision.ID == decisionBeforeID || decision.ID == decisionAfterID {
+			t.Errorf("out-of-range decision %d returned in %+v", decision.ID, resp.Decisions)
+		}
+	}
+	for _, event := range resp.Events {
+		if event.ID == afterEvent.EventID {
+			t.Errorf("out-of-range event %d returned in %+v", event.ID, resp.Events)
+		}
+	}
+	for _, key := range []string{beforeAnomalyKey, afterAnomalyKey} {
+		for _, anomaly := range resp.Anomalies {
+			if strings.Contains(anomaly.Text, key) {
+				t.Errorf("out-of-range anomaly %s returned in %+v", key, resp.Anomalies)
+			}
+		}
 	}
 }

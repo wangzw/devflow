@@ -151,13 +151,14 @@ type replayPagingProblem struct {
 }
 
 type replayPagingEventInsert struct {
-	ItemID   int64     `gorm:"column:item_id"`
-	Position int       `gorm:"column:position"`
-	At       time.Time `gorm:"column:at"`
-	By       int64     `gorm:"column:by"`
-	Event    string    `gorm:"column:event"`
-	Note     string    `gorm:"column:note"`
-	Reason   string    `gorm:"column:reason"`
+	ItemID     int64      `gorm:"column:item_id"`
+	Position   int        `gorm:"column:position"`
+	At         time.Time  `gorm:"column:at"`
+	OccurredAt *time.Time `gorm:"column:occurred_at"`
+	By         int64      `gorm:"column:by"`
+	Event      string     `gorm:"column:event"`
+	Note       string     `gorm:"column:note"`
+	Reason     string     `gorm:"column:reason"`
 }
 
 type replayPagingTelemetryRun struct {
@@ -357,14 +358,17 @@ func replayPagingSeedEvents(t *testing.T, h *testkit.Harness, itemID, sessionID 
 	}
 	rows := make([]replayPagingEventInsert, len(reasons))
 	for i, reason := range reasons {
+		at := firstAt.Add(time.Duration(i) * step)
+		occurred := at.Add(-500 * time.Millisecond)
 		rows[i] = replayPagingEventInsert{
-			ItemID:   itemID,
-			Position: maxPosition + 1 + i,
-			At:       firstAt.Add(time.Duration(i) * step),
-			By:       sessionID,
-			Event:    "started",
-			Note:     "",
-			Reason:   reason,
+			ItemID:     itemID,
+			Position:   maxPosition + 1 + i,
+			At:         at,
+			OccurredAt: &occurred,
+			By:         sessionID,
+			Event:      "started",
+			Note:       "",
+			Reason:     reason,
 		}
 	}
 	if err := h.DB().Table("events").CreateInBatches(&rows, 200).Error; err != nil {
@@ -437,6 +441,12 @@ func TestReplayPagingEventLimits(t *testing.T) {
 		}
 		if !first.Next.DisplayAt.Equal(last.DisplayAt) {
 			t.Errorf("next display_at = %s, want %s", first.Next.DisplayAt, last.DisplayAt)
+		}
+		if last.OccurredAt == nil || !last.DisplayAt.Equal(*last.OccurredAt) || last.DisplayAt.Equal(last.At) {
+			t.Errorf("last event occurred_at=%v display_at=%s at=%s, want display_at from occurred_at", last.OccurredAt, last.DisplayAt, last.At)
+		}
+		if !first.Next.DisplayAt.Equal(*last.OccurredAt) {
+			t.Errorf("next display_at = %s, want occurred_at %s", first.Next.DisplayAt, *last.OccurredAt)
 		}
 		eventRaw := replayPagingRawArray(t, rawFirst, "events")
 		if bytes := replayPagingRawBytes(t, rawFirst, "events"); bytes > replayPagingPageBytes {
@@ -743,6 +753,92 @@ func TestReplayPagingSessionLimits(t *testing.T) {
 		if name != names[i] {
 			t.Fatalf("session %d = %q, want %q (collection %v)", i, name, names[i], ordered)
 		}
+	}
+
+	exactTwentyParams := replayPagingReplayParams(dataApp, from, to, url.Values{"sessions_after": {names[5]}})
+	var exactTwenty replayPagingSessionPage
+	replayPagingGetJSON(t, replayPagingURL(h.URL(), replayPagingReplayPath, exactTwentyParams), &exactTwenty)
+	if len(exactTwenty.Sessions) != replayPagingSessionCap {
+		t.Fatalf("sessions_after %s returned %d sessions, want %d", names[5], len(exactTwenty.Sessions), replayPagingSessionCap)
+	}
+	if exactTwenty.Sessions[0].Session != names[5] || exactTwenty.Sessions[len(exactTwenty.Sessions)-1].Session != names[len(names)-1] {
+		t.Errorf("exact-20 sessions span %s..%s, want %s..%s",
+			exactTwenty.Sessions[0].Session, exactTwenty.Sessions[len(exactTwenty.Sessions)-1].Session,
+			names[5], names[len(names)-1])
+	}
+	if exactTwenty.SessionsNext != nil {
+		t.Errorf("exact-20 sessions_next = %v, want nil", *exactTwenty.SessionsNext)
+	}
+
+	middleParams := replayPagingReplayParams(dataApp, from, to, url.Values{"sessions_after": {"session-13x"}})
+	var middle replayPagingSessionPage
+	replayPagingGetJSON(t, replayPagingURL(h.URL(), replayPagingReplayPath, middleParams), &middle)
+	wantMiddle := names[13:]
+	if len(middle.Sessions) != len(wantMiddle) {
+		t.Fatalf("sessions_after session-13x returned %d sessions, want %d", len(middle.Sessions), len(wantMiddle))
+	}
+	for i, name := range wantMiddle {
+		if middle.Sessions[i].Session != name {
+			t.Errorf("middle sessions[%d] = %q, want %q", i, middle.Sessions[i].Session, name)
+		}
+	}
+	if middle.SessionsNext != nil {
+		t.Errorf("middle sessions_next = %v, want nil", *middle.SessionsNext)
+	}
+
+	beyondParams := replayPagingReplayParams(dataApp, from, to, url.Values{"sessions_after": {"zzz"}})
+	var beyond replayPagingSessionPage
+	rawBeyond := replayPagingGetJSON(t, replayPagingURL(h.URL(), replayPagingReplayPath, beyondParams), &beyond)
+	if len(beyond.Sessions) != 0 || beyond.SessionsNext != nil {
+		t.Errorf("sessions_after zzz = %+v, want empty sessions and nil next", beyond)
+	}
+	if sessions := replayPagingRawArray(t, rawBeyond, "sessions"); len(sessions) != 0 {
+		t.Errorf("sessions_after zzz raw sessions = %d entries, want 0", len(sessions))
+	}
+}
+
+// TestReplayPagingSessionContinuationSkipsExcludedWaitSession checks that a
+// session continuation page does not resolve waits.WaitedSession, which is
+// neither output nor a candidate source.
+func TestReplayPagingSessionContinuationSkipsExcludedWaitSession(t *testing.T) {
+	h := replayPagingHarness(t, dataApp)
+	base := h.Clock().Now()
+	alice := h.Session(dataApp, "alice")
+	bob := h.Session(dataApp, "bob")
+	h.Settle()
+	replayPagingCreateUnit(t, alice, "alice session continuation unit")
+	replayPagingCreateUnit(t, bob, "bob session continuation unit")
+	h.Settle()
+	var projectID int64
+	if err := h.DB().Raw(`SELECT id FROM projects WHERE name = ?`, dataApp).Scan(&projectID).Error; err != nil || projectID == 0 {
+		t.Fatalf("reading project id = %d, err %v", projectID, err)
+	}
+	aliceID := replayPagingSessionID(t, h, "alice")
+	if err := h.DB().Exec(
+		`INSERT INTO waits (project_id, item_id, kind, waited_session_id, reason, started_at, started_by)
+		 VALUES (?, NULL, 'answer', 999999, 'missing waited session', ?, ?)`,
+		projectID, base.UTC(), aliceID,
+	).Error; err != nil {
+		t.Fatalf("inserting wait with missing waited session: %v", err)
+	}
+	from := base.Add(-time.Hour)
+	to := base.Add(time.Hour)
+	firstParams := replayPagingReplayParams(dataApp, from, to, nil)
+	firstStatus, _, firstBody := replayPagingGet(t, replayPagingURL(h.URL(), replayPagingReplayPath, firstParams))
+	if firstStatus != http.StatusInternalServerError {
+		t.Fatalf("first page status = %d, want 500 for missing waited session in waits[]: %s", firstStatus, firstBody)
+	}
+	continuationParams := replayPagingReplayParams(dataApp, from, to, url.Values{"sessions_after": {"alice"}})
+	status, _, body := replayPagingGet(t, replayPagingURL(h.URL(), replayPagingReplayPath, continuationParams))
+	if status != http.StatusOK {
+		t.Fatalf("session continuation status = %d, want 200: %s", status, body)
+	}
+	var page replayPagingSessionPage
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decoding session continuation %s: %v", body, err)
+	}
+	if len(page.Sessions) != 2 || page.Sessions[0].Session != "alice" || page.Sessions[1].Session != "bob" || page.SessionsNext != nil {
+		t.Errorf("session continuation = %+v, want alice and bob with no next", page)
 	}
 }
 

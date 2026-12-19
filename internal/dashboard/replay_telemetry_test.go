@@ -98,16 +98,25 @@ func (f *replayTelemetryFakeSession) ByName(tx *gorm.DB, name string) (session.S
 
 type replayTelemetryFake struct {
 	telemetry.Service
-	log        *replayTelemetryLog
-	rawSince   time.Time
-	errDetails error
-	records    map[session.SessionID][]telemetry.Record
-	details    func(tx *gorm.DB, sid session.SessionID, from, to time.Time, after *telemetry.Cursor, limit int) ([]telemetry.Record, *telemetry.Cursor, error)
+	log         *replayTelemetryLog
+	rawSince    time.Time
+	errRawSince error
+	errDetails  error
+	records     map[session.SessionID][]telemetry.Record
+	details     func(tx *gorm.DB, sid session.SessionID, from, to time.Time, after *telemetry.Cursor, limit int) ([]telemetry.Record, *telemetry.Cursor, error)
 }
 
 func (f *replayTelemetryFake) RawSince() time.Time {
 	f.log.add(replayTelemetryCall{method: "telemetry.RawSince"})
 	return f.rawSince
+}
+
+func (f *replayTelemetryFake) RawSinceTx(tx *gorm.DB) (time.Time, error) {
+	f.log.add(replayTelemetryCall{method: "telemetry.RawSinceTx", tx: tx})
+	if f.errRawSince != nil {
+		return time.Time{}, f.errRawSince
+	}
+	return f.rawSince, nil
 }
 
 func (f *replayTelemetryFake) Details(tx *gorm.DB, sid session.SessionID, from, to time.Time, after *telemetry.Cursor, limit int) ([]telemetry.Record, *telemetry.Cursor, error) {
@@ -540,7 +549,7 @@ func TestReplayTelemetryRangeBoundaries(t *testing.T) {
 		to := from.Add(24 * time.Hour)
 		rec := f.get(replayTelemetryTestRangeValues("engineer-1", from, to))
 		replayTelemetryAssertSuccess(t, rec)
-		if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSince", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
+		if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSinceTx", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("methods = %v, want %v", got, want)
 		}
 		calls := f.log.detailsCalls()
@@ -650,7 +659,7 @@ func TestReplayTelemetryResponseAndAttrs(t *testing.T) {
 		!calls[0].from.Equal(from) || !calls[0].to.Equal(to) || calls[0].limit != 500 || calls[0].after != nil {
 		t.Errorf("Details calls = %+v, want session 7, [%v, %v), nil after, limit 500", calls, from, to)
 	}
-	if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSince", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
+	if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSinceTx", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("methods = %v, want %v", got, want)
 	}
 
@@ -862,7 +871,7 @@ func TestReplayTelemetryRawSinceTruncation(t *testing.T) {
 			if string(raw["records"]) != "[]" || string(raw["next"]) != "null" {
 				t.Errorf("raw_since %v: body = %s, want empty records and null next", rawSince, rec.Body.String())
 			}
-			if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSince"}; !reflect.DeepEqual(got, want) {
+			if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSinceTx"}; !reflect.DeepEqual(got, want) {
 				t.Errorf("raw_since %v: methods = %v, want %v", rawSince, got, want)
 			}
 		}
@@ -937,6 +946,17 @@ func TestReplayTelemetryErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("RawSinceTx internal error", func(t *testing.T) {
+		f := newReplayTelemetryFixture(t)
+		f.addSession("engineer-1", 7)
+		f.telemetry.errRawSince = apperr.Wrap(apperr.Internal, errors.New("disk io"), "watermark read failed")
+		rec := f.get(values)
+		replayTelemetryAssertProblem(t, rec, http.StatusInternalServerError, "urn:devflow:internal", "watermark read failed")
+		if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSinceTx"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("methods = %v, want %v", got, want)
+		}
+	})
+
 	t.Run("Details internal error", func(t *testing.T) {
 		f := newReplayTelemetryFixture(t)
 		f.addSession("engineer-1", 7)
@@ -944,7 +964,7 @@ func TestReplayTelemetryErrors(t *testing.T) {
 		f.telemetry.errDetails = apperr.Wrap(apperr.Internal, errors.New("disk io"), "details read failed")
 		rec := f.get(values)
 		replayTelemetryAssertProblem(t, rec, http.StatusInternalServerError, "urn:devflow:internal", "details read failed")
-		if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSince", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
+		if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSinceTx", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("methods = %v, want %v", got, want)
 		}
 	})
@@ -975,13 +995,17 @@ func TestReplayTelemetrySingleTransaction(t *testing.T) {
 	rec := f.get(replayTelemetryTestRangeValues("engineer-1", from, to))
 	replayTelemetryAssertSuccess(t, rec)
 	calls := f.log.snapshot()
-	if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSince", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
+	if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSinceTx", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("methods = %v, want %v", got, want)
 	}
 	byName := calls[0]
+	rawSince := calls[1]
 	details := calls[2]
 	if byName.tx == nil || byName.tx == f.db {
 		t.Fatalf("ByName tx = %p, want a transaction handle distinct from db %p", byName.tx, f.db)
+	}
+	if rawSince.tx != byName.tx {
+		t.Errorf("RawSinceTx tx = %p, want ByName tx %p", rawSince.tx, byName.tx)
 	}
 	if details.tx != byName.tx {
 		t.Errorf("Details tx = %p, want ByName tx %p", details.tx, byName.tx)
@@ -1021,7 +1045,7 @@ func TestReplayTelemetryNoCache(t *testing.T) {
 	if len(second.Records) != 1 || second.Records[0].ID != 2 || second.Records[0].Name != "tool_result" {
 		t.Fatalf("second response records = %+v, want ID 2 tool_result", second.Records)
 	}
-	if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSince", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
+	if got, want := f.log.methods(), []string{"session.ByName", "telemetry.RawSinceTx", "telemetry.Details"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("second request methods = %v, want %v", got, want)
 	}
 	secondCalls := f.log.snapshot()
