@@ -104,6 +104,20 @@ type Anomaly struct {
 	Recipients []session.SessionID // derived at read time from the affected item's current owner and assignee, or all item owners in the project for project-wide kinds.
 }
 
+// AnomalyRecord is a raised anomaly recorded in history.
+type AnomalyRecord struct {
+	ID              AnomalyID           // anomaly ID.
+	Kind            Kind                // anomaly kind.
+	Item            *ledger.ItemID      // nil when the anomaly is not about an item.
+	Text            string              // facts only; no session names.
+	Recipients      []session.SessionID // recipients when the anomaly was raised.
+	RaisedAt        time.Time           // when the anomaly was raised.
+	DismissedAt     time.Time           // zero when not dismissed.
+	ClearedAt       time.Time           // zero when not cleared.
+	DismissReason   string              // dismissal reason; empty when not dismissed.
+	DismissDecision ledger.DecisionID   // decision that dismissed the anomaly; zero when none.
+}
+
 // OriginConflict is a raised, uncleared origin-conflict anomaly of a unit.
 type OriginConflict struct {
 	Anomaly        AnomalyID // anomaly ID.
@@ -136,6 +150,12 @@ type Service interface {
 	Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
 	// ContentQuality returns the quality figures for events recorded at or after since and after the content baseline.
 	ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error)
+	// History returns anomalies raised or still present in [from, to), ordered
+	// by RaisedAt then ID.
+	History(tx *gorm.DB, project external.ProjectID, from, to time.Time) ([]AnomalyRecord, error)
+	// Gaps returns stored service outages overlapping [from, to), ordered by
+	// start then ID.
+	Gaps(tx *gorm.DB, from, to time.Time) ([]ledger.Span, error)
 	// OriginConflicts returns the raised origin-conflict anomalies of items that
 	// have not cleared, indexed by item, including dismissed ones. Duplicate and
 	// zero item IDs are ignored; items without such an anomaly are absent.
