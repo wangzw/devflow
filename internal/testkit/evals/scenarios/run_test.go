@@ -127,7 +127,6 @@ var deferredEvaluationRequirements = map[string]bool{
 	"REQ-architect-051": true,
 	"REQ-architect-052": true,
 	"REQ-architect-053": true,
-	"REQ-architect-059": true,
 	"REQ-engineer-046":  true,
 	"REQ-engineer-047":  true,
 	"REQ-engineer-048":  true,
