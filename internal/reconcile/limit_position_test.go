@@ -251,6 +251,74 @@ func TestLimitBaselineCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("registered empty project records zero baseline before first event", func(t *testing.T) {
+		t.Parallel()
+		now := checkBase
+		f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: 0})
+		f.addProject(1, "example/app")
+		f.ext.putFacts(1, external.Facts{ReadAt: checkReadAt(now.Add(-time.Minute))})
+		f.led.putOwners(1, 1)
+		r := lpParseRules(t, lpPlanRulesYAML)
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: now, Rules: r}); err != nil {
+			t.Fatalf("first check: %v", err)
+		}
+		pos, ok := lpBaselinePosition(t, f.db)
+		if !ok || pos.Seq != 0 || pos.ProjectID != 0 || pos.At != nil {
+			t.Fatalf("limits baseline after empty first check = %+v (present=%v), want seq 0 with zero project and no time", pos, ok)
+		}
+
+		f.led.putItem(ledger.Item{
+			ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "unit ten", Issue: 10, Owner: 1, Status: ledger.EventDispatched,
+		})
+		f.led.putEvents(10,
+			ledger.EventRecord{ID: 9, Item: 10, Event: ledger.EventCreated, By: 1, At: now.Add(-2 * time.Minute)},
+			ledger.EventRecord{
+				ID: 10, Item: 10, Event: ledger.EventDispatched, By: 1, At: now.Add(-time.Minute),
+				Metrics: map[string]float64{rules.LimitPlanWorkItems: 10},
+			},
+		)
+		later := now.Add(time.Minute)
+		if err := f.svc.check(t.Context(), checkRequest{Project: 1, Now: later, Rules: r}); err != nil {
+			t.Fatalf("second check: %v", err)
+		}
+		if pos, ok := lpBaselinePosition(t, f.db); !ok || pos.Seq != 0 {
+			t.Errorf("limits baseline after second check = %+v (present=%v), want seq 0", pos, ok)
+		}
+		var overLimit int
+		for _, row := range loadCheckAnomalies(t, f.db) {
+			if row.Kind == KindOverLimit && row.Key == "item/10/limit/plan-work-items" {
+				overLimit++
+				if row.ItemID == nil || ledger.ItemID(*row.ItemID) != 10 {
+					t.Errorf("anomaly item = %v, want 10", row.ItemID)
+				}
+			}
+		}
+		if overLimit != 1 {
+			t.Errorf("over-limit anomalies for unit 10 = %d, want 1", overLimit)
+		}
+	})
+
+	t.Run("empty project rollback writes no limits baseline", func(t *testing.T) {
+		t.Parallel()
+		now := checkBase
+		f := newCheckFixture(t, now, Options{Interval: time.Minute, Grace: 0})
+		earlier := now.Add(-time.Minute)
+		if err := f.db.Create(&positionRow{Name: positionNameAlive, ProjectID: 0, At: &earlier}).Error; err != nil {
+			t.Fatalf("insert alive position: %v", err)
+		}
+		rolledBack, err := checkRolledBack(f.db, now)
+		if err != nil || !rolledBack {
+			t.Fatalf("checkRolledBack = (%v, %v), want (true, nil)", rolledBack, err)
+		}
+		r := lpParseRules(t, lpPlanRulesYAML)
+		if err := f.svc.recordEmptyLimitsBaseline(t.Context(), now, r); err != nil {
+			t.Fatalf("recordEmptyLimitsBaseline: %v", err)
+		}
+		if pos, ok := lpBaselinePosition(t, f.db); ok {
+			t.Errorf("limits baseline on rollback = %+v, want absent", pos)
+		}
+	})
+
 	t.Run("immediate check records baseline without flow position", func(t *testing.T) {
 		t.Parallel()
 		now := checkBase

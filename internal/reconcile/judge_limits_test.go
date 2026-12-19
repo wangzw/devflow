@@ -362,6 +362,30 @@ func TestJudgeLimitsPlanSources(t *testing.T) {
 				}
 			})
 
+			t.Run("later non-plan event with a higher number is ignored", func(t *testing.T) {
+				t.Parallel()
+				f := newJudgeFixture(judgeSharedNow())
+				f.in.Rules = ljRules(limitRule)
+				unit := f.item(ledger.KindUnit, 0, 40, "Unit")
+				dispatched := f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched, Metrics: ljMetrics(tc.limit, 9)})
+				f.record(unit, ledger.EventRecord{Event: ledger.EventStarted, Metrics: ljMetrics(tc.limit, 12)})
+				f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted, Metrics: ljMetrics(tc.limit, 15)})
+
+				j := judgeLimits(f.in, newJudgeIndex(f.in))
+				c := ljCandidate(t, j, ljLimitKey(unit, tc.limit))
+				desc := fmt.Sprintf("Unit %d (example/app#40 Unit)", unit)
+				noun := "work items"
+				verb := "plan has"
+				if tc.limit == rules.LimitPlanCodeLines {
+					noun = "lines of code"
+					verb = "plan estimates"
+				}
+				want := fmt.Sprintf("%s: %s 9 %s; limit 7 (dispatched, event %d)", desc, verb, noun, dispatched)
+				if c.Text != want {
+					t.Errorf("Text = %q, want %q", c.Text, want)
+				}
+			})
+
 			t.Run("deleted event does not participate", func(t *testing.T) {
 				t.Parallel()
 				f := newJudgeFixture(judgeSharedNow())
@@ -506,7 +530,7 @@ func TestJudgeLimitsSubmitted(t *testing.T) {
 				f.in.Rules = ljRules(ljSubmittedCodeLines(3000))
 				unit := f.item(ledger.KindUnit, 0, 52, "Unit")
 				submitted := f.record(unit, ledger.EventRecord{Event: ledger.EventSubmitted})
-				ljPutSize(f, submitted, ledger.Size{State: state})
+				ljPutSize(f, submitted, ledger.Size{State: state, Code: external.Lines{Added: 3500, Deleted: 200}})
 
 				jfWantNone(t, judgeLimits(f.in, newJudgeIndex(f.in)))
 			})
@@ -660,6 +684,53 @@ func TestJudgeLimitsBaseline(t *testing.T) {
 		if c.Text != want {
 			t.Errorf("Text = %q, want %q", c.Text, want)
 		}
+	})
+
+	t.Run("submitted backfill follows ledger order", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("ready event at ledger end is used", func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(judgeSharedNow())
+			f.in.Rules = ljRules(ljSubmittedCodeLines(3000))
+			f.in.LimitsBaseline = 100
+			unit := f.item(ledger.KindUnit, 0, 63, "Unit")
+			backfilled := f.record(unit, ledger.EventRecord{ID: 500, Event: ledger.EventSubmitted})
+			ljPutSize(f, backfilled, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 5000, Deleted: 0}})
+			last := f.record(unit, ledger.EventRecord{ID: 300, Event: ledger.EventSubmitted})
+			ljPutSize(f, last, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 1000, Deleted: 0}})
+
+			jfWantNone(t, judgeLimits(f.in, newJudgeIndex(f.in)))
+
+			f.in.LimitsBaseline = 400
+			j := judgeLimits(f.in, newJudgeIndex(f.in))
+			c := ljCandidate(t, j, ljLimitKey(unit, rules.LimitSubmittedCodeLines))
+			want := fmt.Sprintf("Unit %d (example/app#63 Unit): submission changed 5000 lines of code; limit 3000 (submitted, event %d)", unit, backfilled)
+			if c.Text != want {
+				t.Errorf("Text = %q, want %q", c.Text, want)
+			}
+		})
+
+		t.Run("pending event at ledger end freezes", func(t *testing.T) {
+			t.Parallel()
+			f := newJudgeFixture(judgeSharedNow())
+			f.in.Rules = ljRules(ljSubmittedCodeLines(3000))
+			f.in.LimitsBaseline = 100
+			unit := f.item(ledger.KindUnit, 0, 64, "Pending unit")
+			backfilled := f.record(unit, ledger.EventRecord{ID: 500, Event: ledger.EventSubmitted})
+			ljPutSize(f, backfilled, ledger.Size{State: ledger.SizeReady, Code: external.Lines{Added: 5000, Deleted: 0}})
+			last := f.record(unit, ledger.EventRecord{ID: 300, Event: ledger.EventSubmitted})
+			ljPutSize(f, last, ledger.Size{State: ledger.SizePending})
+
+			j := judgeLimits(f.in, newJudgeIndex(f.in))
+			if len(j.Found) != 0 {
+				t.Fatalf("Found = %+v, want none", j.Found)
+			}
+			want := []candidateKey{{Kind: KindOverLimit, Key: ljLimitKey(unit, rules.LimitSubmittedCodeLines)}}
+			if !reflect.DeepEqual(j.Frozen, want) {
+				t.Errorf("Frozen = %+v, want %+v", j.Frozen, want)
+			}
+		})
 	})
 }
 

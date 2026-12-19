@@ -9,10 +9,24 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
 )
+
+type partialSizeLedger struct {
+	*fakeLedger
+	sizes map[ledger.EventID]ledger.Size
+	err   error
+}
+
+func (l *partialSizeLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) (map[ledger.EventID]ledger.Size, error) {
+	l.mu.Lock()
+	l.calls = append(l.calls, ledgerStandInCall{Method: "SizeOfMany", Tx: tx, EventIDs: slices.Clone(events)})
+	l.mu.Unlock()
+	return l.sizes, l.err
+}
 
 // TestLimitBaselineGather checks limits baseline lookups and their errors during gather.
 func TestLimitBaselineGather(t *testing.T) {
@@ -275,21 +289,48 @@ func TestGatherLimitSizes(t *testing.T) {
 		}
 	})
 
-	t.Run("size error fails gather without partial sizes", func(t *testing.T) {
+	t.Run("size error fails gatherLimitSizes without partial sizes", func(t *testing.T) {
 		t.Parallel()
 		sentinel := errors.New("size failure")
-		db, led, _, svc := newFixture(t, 10)
-		led.putItem(ledger.Item{ID: 10, Project: 1, Kind: ledger.KindUnit, Status: ledger.EventStarted})
-		led.putEvents(10, ledger.EventRecord{ID: 20, Item: 10, Event: ledger.EventSubmitted})
-		led.putSize(20, ready(3500, 0))
-		led.failOn("SizeOfMany", sentinel)
-
-		in, _, err := gatherTry(t, db, svc, gatherRequest{Project: project, Now: now, Rules: rSubmitted})
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("gather error = %v, want %v", err, sentinel)
+		db, led, _, svc := newGatherService(t, now)
+		svc.ledger = &partialSizeLedger{
+			fakeLedger: led,
+			sizes: map[ledger.EventID]ledger.Size{
+				20: ready(3500, 0),
+				99: ready(100, 0),
+			},
+			err: sentinel,
+		}
+		in := judgeInput{
+			Rules:          rSubmitted,
+			LimitsBaseline: 10,
+			Items:          []ledger.Item{{ID: 10, Project: 1, Kind: ledger.KindUnit}},
+			Events: map[ledger.ItemID][]ledger.EventRecord{
+				10: {{ID: 20, Item: 10, Event: ledger.EventSubmitted}},
+			},
+			Sizes: map[ledger.EventID]ledger.Size{},
+		}
+		var txUsed *gorm.DB
+		err := dbtx.Read(t.Context(), db, func(tx *gorm.DB) error {
+			txUsed = tx
+			gotErr := svc.gatherLimitSizes(tx, &in)
+			if !errors.Is(gotErr, sentinel) || errors.Unwrap(gotErr) != nil {
+				t.Errorf("gatherLimitSizes error = %v, want unchanged %v", gotErr, sentinel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read transaction: %v", err)
 		}
 		if len(in.Sizes) != 0 {
 			t.Errorf("Sizes on error = %+v, want empty", in.Sizes)
+		}
+		calls := gatherCallsByMethod(led.calls, "SizeOfMany")
+		if len(calls) != 1 || !slices.Equal(calls[0].EventIDs, []ledger.EventID{20}) {
+			t.Errorf("SizeOfMany calls = %+v, want one for event 20", calls)
+		}
+		if len(calls) == 1 && calls[0].Tx != txUsed {
+			t.Errorf("SizeOfMany tx = %v, want gather transaction %v", calls[0].Tx, txUsed)
 		}
 	})
 
