@@ -489,7 +489,7 @@ architect 和 engineer 是各自独立的会话，靠[账](../../glossary.md)、
 会话为一个单元或工作项启动 Workflow 或派出 subagent 之后，必须把 Claude Code 给出的编号登记为这个条目的 [agent 归属](../../glossary.md)；登记错了的，撤销之后再登记正确的。
 
 - **验收**：engineer-1 启动 Workflow 运行实施单元 15，账上随即有这次运行到单元 15 的归属；architect-a 派出 subagent 评审单元 15，账上有这个 subagent 到单元 15 的归属；engineer-1 把一个 subagent 登记错了工作项，撤销之后登记到正确的工作项。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
 
 ### REQ-workflow-058
