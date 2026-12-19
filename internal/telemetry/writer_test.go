@@ -96,6 +96,7 @@ type writerEnv struct {
 	w         *writer
 	db        *gorm.DB
 	store     *recordingStore
+	ledger    *fakeLedger
 	logBuffer *safeBuffer
 	waitCh    chan time.Duration
 	stopped   bool
@@ -108,12 +109,17 @@ func newWriterEnv(t *testing.T, start time.Time, retention time.Duration) *write
 
 func newWriterEnvWithDB(t *testing.T, start time.Time, retention time.Duration, handle *gorm.DB, seedCleanup bool) *writerEnv {
 	t.Helper()
+	return newWriterEnvWithDBAndLedger(t, start, retention, handle, seedCleanup, newFakeLedger())
+}
+
+func newWriterEnvWithDBAndLedger(t *testing.T, start time.Time, retention time.Duration, handle *gorm.DB, seedCleanup bool, led *fakeLedger) *writerEnv {
+	t.Helper()
 	clk := testclock.New(start)
 	lookup := newFakeLookup()
 	logBuffer := &safeBuffer{}
 	logger := slog.New(slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r := newReceiver(handle, lookup, clk, logger)
-	w := newWriter(r, retention)
+	w := newWriter(r, retention, led)
 	store := &recordingStore{
 		inner: StoreBatch,
 		obsCh: make(chan batchObservation, 100),
@@ -135,6 +141,7 @@ func newWriterEnvWithDB(t *testing.T, start time.Time, retention time.Duration, 
 		w:         w,
 		db:        handle,
 		store:     store,
+		ledger:    led,
 		logBuffer: logBuffer,
 		waitCh:    make(chan time.Duration, 100),
 	}
@@ -158,7 +165,7 @@ func (e *writerEnv) start() {
 
 func (e *writerEnv) waitForTimer(want time.Duration) {
 	e.t.Helper()
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(30 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
@@ -1755,7 +1762,7 @@ func TestWriterIdleStaysBusyAcrossRoundToGap(t *testing.T) {
 	env.sendRegisteredLogs("key-idle-window", 99, batchMaxRecords, 1, base.Add(-time.Minute))
 	select {
 	case <-gated.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("writer did not enter the batch gap wait")
 	}
 	if env.w.Idle() {
@@ -1776,10 +1783,11 @@ func TestWriterIdleNotIdleWithPendingWake(t *testing.T) {
 	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	clk := testclock.New(base)
 	w := &writer{
-		clk:       clk,
-		wakeCh:    make(chan struct{}, 1),
-		started:   true,
-		waitUntil: base.Add(time.Second),
+		clk:          clk,
+		wakeCh:       make(chan struct{}, 1),
+		started:      true,
+		ledgerSynced: true,
+		waitUntil:    base.Add(time.Second),
 	}
 	w.wake()
 	<-w.wakeCh

@@ -10,6 +10,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 )
 
@@ -73,9 +74,19 @@ type writer struct {
 	nextCleanupAt time.Time
 	cleanupRound  *CleanupRound
 	cleanupWait   time.Time
+
+	ledger             ledger.Service
+	links              linkTable
+	ledgerSeq          int64
+	ledgerRetryAt      time.Time
+	pendingLedger      *ledgerRecompute
+	ledgerBlocked      bool
+	ledgerSynced       bool
+	ledgerPending      bool
+	ledgerCheckPending bool
 }
 
-func newWriter(r *receiver, retention time.Duration) *writer {
+func newWriter(r *receiver, retention time.Duration, led ledger.Service) *writer {
 	if retention <= 0 {
 		retention = DefaultRetention
 	}
@@ -89,6 +100,8 @@ func newWriter(r *receiver, retention time.Duration) *writer {
 		retention:       retention,
 		store:           StoreBatch,
 		runCache:        newLRUCache[RunID](runCacheMax),
+		ledger:          led,
+		links:           make(linkTable),
 		wakeCh:          make(chan struct{}, 1),
 		stopCh:          make(chan struct{}),
 		done:            make(chan struct{}),
@@ -100,6 +113,24 @@ func newWriter(r *receiver, retention time.Duration) *writer {
 	}
 	r.attachWriter(w)
 	return w
+}
+
+func (w *writer) setLedgerSynced(synced bool) {
+	w.stateMu.Lock()
+	w.ledgerSynced = synced
+	w.stateMu.Unlock()
+}
+
+func (w *writer) setLedgerPending(pending bool) {
+	w.stateMu.Lock()
+	w.ledgerPending = pending
+	w.stateMu.Unlock()
+}
+
+func (w *writer) setLedgerCheckPending(pending bool) {
+	w.stateMu.Lock()
+	w.ledgerCheckPending = pending
+	w.stateMu.Unlock()
 }
 
 // Start begins the writer loop. It does not wait for the first round.
@@ -286,6 +317,7 @@ func (w *writer) Idle() bool {
 	}
 	w.stateMu.Lock()
 	started, stopped, exited, running := w.started, w.stopped, w.exited, w.running
+	ledgerSynced, ledgerPending, ledgerCheckPending := w.ledgerSynced, w.ledgerPending, w.ledgerCheckPending
 	wakePending := w.wakePending
 	channelPending := len(w.wakeCh) > 0
 	waitUntil, waitingGap := w.waitUntil, w.waitingGap
@@ -294,6 +326,9 @@ func (w *writer) Idle() bool {
 		return true
 	}
 	if running || stopped {
+		return false
+	}
+	if !ledgerSynced || ledgerPending || ledgerCheckPending {
 		return false
 	}
 	if waitUntil.IsZero() || !waitUntil.After(w.clk.Now()) {
@@ -407,7 +442,18 @@ func (w *writer) cleanupDue(now time.Time) bool {
 }
 
 func (w *writer) hasImmediateWork() bool {
-	if w.cleanupDue(w.clk.Now()) {
+	now := w.clk.Now()
+	w.stateMu.Lock()
+	synced, pending, checkPending := w.ledgerSynced, w.ledgerPending, w.ledgerCheckPending
+	w.stateMu.Unlock()
+	retryDue := w.ledgerRetryAt.IsZero() || !now.Before(w.ledgerRetryAt)
+	if !synced || pending || (checkPending && w.ledgerBlocked) {
+		return retryDue
+	}
+	if checkPending && retryDue {
+		return true
+	}
+	if w.cleanupDue(now) {
 		return true
 	}
 	w.receiver.mu.Lock()
@@ -419,6 +465,13 @@ func (w *writer) runRound(drain bool) bool {
 	if !drain {
 		w.ensureCleanupLoaded(w.clk.Now())
 		w.recheckStaging()
+		wrote, proceed := w.syncLedgerChanges(w.stopWriteCtx)
+		if wrote {
+			return true
+		}
+		if !proceed {
+			return false
+		}
 		// Run at most one cleanup batch between telemetry batches so a steady
 		// stream of records cannot starve cleanup.
 		if w.cleanupDue(w.clk.Now()) && w.cleanupTurn {
@@ -497,6 +550,7 @@ func (w *writer) writeWork(ctx context.Context, records []queuedRecord, drops []
 		if prepErr != nil {
 			return prepErr
 		}
+		batch.Links = w.links
 		lookupOK = true
 		var storeErr error
 		result, storeErr = w.store(tx, batch, cached)
@@ -830,7 +884,7 @@ func (w *writer) finishStopped() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	batch := Batch{Drops: drops}
+	batch := Batch{Drops: drops, Links: w.links}
 	cached := w.runCache.snapshot()
 	start := w.clk.Now()
 	err := dbtx.WriteWithLockWait(ctx, w.db, 0, func(tx *gorm.DB) error {

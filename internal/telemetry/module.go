@@ -14,6 +14,7 @@ import (
 	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/worker"
 )
@@ -62,6 +63,7 @@ func Module(o Options) core.Module {
 			{Token: (*db.Database)(nil)},
 			{Token: (*speedhttp.Router)(nil)},
 			{Token: (*session.Service)(nil)},
+			{Token: (*ledger.Service)(nil)},
 			{Token: (*speedlog.Logger)(nil), Optional: true},
 		},
 		Provides: []core.Provision{
@@ -80,6 +82,10 @@ func Module(o Options) core.Module {
 			if err != nil {
 				return nil, err
 			}
+			ledgerService, err := core.Resolve[ledger.Service](reg)
+			if err != nil {
+				return nil, err
+			}
 			logger, err := speedlog.NamedFor(reg, ModuleName)
 			if err != nil {
 				if !errors.Is(err, core.ErrMissingProvider) {
@@ -88,7 +94,7 @@ func Module(o Options) core.Module {
 				logger = slog.Default().With("module", ModuleName)
 			}
 			receiver := newReceiver(database.DB(), sessions, clk, logger)
-			writer := newWriter(receiver, retention)
+			writer := newWriter(receiver, retention, ledgerService)
 			return &module{receiver: receiver, writer: writer}, nil
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {

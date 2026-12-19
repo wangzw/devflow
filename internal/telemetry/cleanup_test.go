@@ -957,3 +957,110 @@ func TestStartCleanupRoundRejectsShortRetention(t *testing.T) {
 		t.Fatalf("1s retention cutoff = %v, want %v", round.Cutoff(), want)
 	}
 }
+
+// TestCleanupDeletesExpiredRunAgentsAndPreservesState checks that expired runs delete their agent rows and cleanup state keeps ledger columns.
+func TestCleanupDeletesExpiredRunAgentsAndPreservesState(t *testing.T) {
+	handle := openTelemetryTestDB(t)
+	now := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.Local))
+	retention := 30 * 24 * time.Hour
+	oldAt := normalizeTime(now.AddDate(0, 0, -40))
+	recentAt := normalizeTime(now.Add(-time.Hour))
+	cleanedUntil := normalizeTime(now.Add(-72 * time.Hour))
+	if err := handle.Exec(
+		`INSERT INTO telemetry_state (last_cleanup_at, last_retention, cleaned_until, ledger_seq) VALUES (?, ?, ?, ?)`,
+		normalizeTime(now.Add(-48*time.Hour)), int64(DefaultRetention/time.Second), cleanedUntil, 42,
+	).Error; err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	oldRun := insertRunRow(t, handle, 1, oldAt)
+	recentRun := insertRunRow(t, handle, 2, recentAt)
+	for _, row := range []struct {
+		run   RunID
+		agent string
+	}{
+		{oldRun, "a_old"},
+		{oldRun, "a_old_child"},
+		{recentRun, "a_recent"},
+	} {
+		if err := handle.Exec(
+			`INSERT INTO telemetry_agents (run_id, agent_id) VALUES (?, ?)`,
+			int64(row.run), row.agent,
+		).Error; err != nil {
+			t.Fatalf("insert agent %s: %v", row.agent, err)
+		}
+	}
+
+	round, err := StartCleanupRound(now, retention)
+	if err != nil {
+		t.Fatalf("StartCleanupRound: %v", err)
+	}
+	_, _ = driveCleanup(t, handle, round, now)
+
+	requireRunIDs(t, handle, recentRun)
+	agents := readAgentRows(t, handle)
+	if len(agents) != 1 || agents[0].RunID != recentRun || agents[0].AgentID != "a_recent" {
+		t.Fatalf("remaining agents = %+v, want only a_recent for run %d", agents, recentRun)
+	}
+	row, found := readStateRow(t, handle)
+	if !found || row.LastRetention != int64(retention/time.Second) {
+		t.Fatalf("state after cleanup = %+v (found %v), want retention %s", row, found, retention)
+	}
+	if row.LastCleanupAt.IsZero() || row.LedgerSeq == nil || *row.LedgerSeq != 42 ||
+		row.CleanedUntil == nil || !row.CleanedUntil.Equal(cleanedUntil) {
+		t.Fatalf("state after cleanup = %+v, want ledger_seq 42 and cleaned_until %v", row, cleanedUntil)
+	}
+}
+
+// TestLoadCleanupStateZeroTimeAndLedgerSequencePreservation checks zero cleanup time is absent and each state writer keeps other columns.
+func TestLoadCleanupStateZeroTimeAndLedgerSequencePreservation(t *testing.T) {
+	handle := openTelemetryTestDB(t)
+	now := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	retention := 30 * 24 * time.Hour
+	cleanedUntil := normalizeTime(now.Add(-2 * time.Hour))
+
+	if err := dbtx.Write(context.Background(), handle, func(tx *gorm.DB) error {
+		return saveLedgerSeq(tx, 42)
+	}); err != nil {
+		t.Fatalf("saveLedgerSeq: %v", err)
+	}
+	if state := readCleanupState(t, handle); state.Found {
+		t.Fatalf("cleanup state after ledger-only write = %+v, want not found", state)
+	}
+	row, found := readStateRow(t, handle)
+	if !found || !row.LastCleanupAt.IsZero() || row.LastRetention != 0 || row.LedgerSeq == nil || *row.LedgerSeq != 42 {
+		t.Fatalf("ledger-only state row = %+v (found %v), want zero cleanup time, retention 0, seq 42", row, found)
+	}
+
+	if err := handle.Exec(`UPDATE telemetry_state SET cleaned_until = ?`, cleanedUntil).Error; err != nil {
+		t.Fatalf("seed cleaned_until: %v", err)
+	}
+	round, err := StartCleanupRound(now, retention)
+	if err != nil {
+		t.Fatalf("StartCleanupRound: %v", err)
+	}
+	res, err := round.Step(context.Background(), handle, now)
+	if err != nil || !res.Done {
+		t.Fatalf("cleanup step = (%+v, %v), want Done", res, err)
+	}
+	state := readCleanupState(t, handle)
+	if !state.Found || !state.LastCleanupAt.Equal(now) || state.Retention != retention {
+		t.Fatalf("cleanup state = %+v, want found with last %v retention %s", state, now, retention)
+	}
+	row, found = readStateRow(t, handle)
+	if !found || row.LedgerSeq == nil || *row.LedgerSeq != 42 ||
+		row.CleanedUntil == nil || !row.CleanedUntil.Equal(cleanedUntil) {
+		t.Fatalf("state after cleanup = %+v (found %v), want ledger_seq 42 and cleaned_until %v", row, found, cleanedUntil)
+	}
+
+	if err := dbtx.Write(context.Background(), handle, func(tx *gorm.DB) error {
+		return saveLedgerSeq(tx, 77)
+	}); err != nil {
+		t.Fatalf("saveLedgerSeq update: %v", err)
+	}
+	row, found = readStateRow(t, handle)
+	if !found || row.LedgerSeq == nil || *row.LedgerSeq != 77 ||
+		!row.LastCleanupAt.Equal(now) || row.LastRetention != int64(retention/time.Second) ||
+		row.CleanedUntil == nil || !row.CleanedUntil.Equal(cleanedUntil) {
+		t.Fatalf("state after ledger_seq update = %+v (found %v), want cleanup fields and cleaned_until preserved", row, found)
+	}
+}

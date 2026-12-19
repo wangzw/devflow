@@ -42,13 +42,14 @@ type CleanupState struct {
 	Found         bool
 }
 
-// LoadCleanupState reads telemetry_state through tx.
+// LoadCleanupState reads telemetry_state through tx. A row whose
+// last_cleanup_at is zero has never run cleanup and is reported as not found.
 func LoadCleanupState(tx *gorm.DB) (CleanupState, error) {
 	row, found, err := loadState(tx)
 	if err != nil {
 		return CleanupState{}, err
 	}
-	if !found {
+	if !found || row.LastCleanupAt.IsZero() {
 		return CleanupState{}, nil
 	}
 	return CleanupState{
@@ -230,12 +231,11 @@ func (r *CleanupRound) deleteBatch(tx *gorm.DB, result *CleanupStepResult) (bool
 		return false, fmt.Errorf("telemetry: checking expired runs: %w", err)
 	}
 	if exists {
-		res := tx.Exec(expiredRunsDeleteSQL, r.cutoff, CleanupBatchSize)
-		if res.Error != nil {
-			return false, fmt.Errorf("telemetry: deleting expired runs: %w", res.Error)
+		deleted, deleteErr := r.deleteExpiredRuns(tx, result)
+		if deleteErr != nil {
+			return false, deleteErr
 		}
-		result.DeletedRuns = res.RowsAffected
-		return true, nil
+		return deleted, nil
 	}
 	return false, nil
 }
@@ -247,14 +247,31 @@ const expiredRunsCheckSQL = `SELECT EXISTS(
 	  AND NOT EXISTS (SELECT 1 FROM telemetry_points AS p WHERE p.run_id = r.id)
 )`
 
-const expiredRunsDeleteSQL = `DELETE FROM telemetry_runs WHERE id IN (
-	SELECT r.id FROM telemetry_runs AS r
+const expiredRunsSelectSQL = `SELECT r.id FROM telemetry_runs AS r
 	WHERE r.last_received_at < ?
 	  AND NOT EXISTS (SELECT 1 FROM telemetry_events AS e WHERE e.run_id = r.id)
 	  AND NOT EXISTS (SELECT 1 FROM telemetry_points AS p WHERE p.run_id = r.id)
 	ORDER BY r.id
-	LIMIT ?
-)`
+	LIMIT ?`
+
+func (r *CleanupRound) deleteExpiredRuns(tx *gorm.DB, result *CleanupStepResult) (bool, error) {
+	runIDs := make([]int64, 0, CleanupBatchSize)
+	if err := tx.Raw(expiredRunsSelectSQL, r.cutoff, CleanupBatchSize).Scan(&runIDs).Error; err != nil {
+		return false, fmt.Errorf("telemetry: selecting expired runs: %w", err)
+	}
+	if len(runIDs) == 0 {
+		return false, nil
+	}
+	if err := tx.Exec(`DELETE FROM telemetry_agents WHERE run_id IN ?`, runIDs).Error; err != nil {
+		return false, fmt.Errorf("telemetry: deleting expired run agents: %w", err)
+	}
+	res := tx.Exec(`DELETE FROM telemetry_runs WHERE id IN ?`, runIDs)
+	if res.Error != nil {
+		return false, fmt.Errorf("telemetry: deleting expired runs: %w", res.Error)
+	}
+	result.DeletedRuns = res.RowsAffected
+	return true, nil
+}
 
 func existsRows(tx *gorm.DB, query string, arg any) (bool, error) {
 	var exists bool

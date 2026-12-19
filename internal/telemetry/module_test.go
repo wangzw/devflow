@@ -16,6 +16,7 @@ import (
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 	"github.com/wangzw/devflow/internal/worker"
@@ -65,9 +66,14 @@ func TestModuleInitRegistersRoutesThroughRegistry(t *testing.T) {
 		Name:     "test-telemetry-router",
 		Provides: []core.Provision{{Token: (*speedhttp.Router)(nil)}},
 	})
+	reg.Register(core.Module{
+		Name:     "test-telemetry-ledger",
+		Provides: []core.Provision{{Token: (*ledger.Service)(nil)}},
+	})
 	reg.Supply(moduleTestDatabase{handle: handle}, "test-telemetry-db")
 	reg.Supply(moduleTestSession{lookup: lookup}, "test-telemetry-session")
 	reg.Supply(fakeRouteRouter{endpoint: endpoint}, "test-telemetry-router")
+	reg.Supply(newFakeLedger(), "test-telemetry-ledger")
 
 	mod := Module(Options{Clock: clk, Retention: time.Hour})
 	instance, err := mod.New(context.Background(), reg)
@@ -158,4 +164,52 @@ func TestReceiveReturns503WhileDraining(t *testing.T) {
 			t.Fatalf("status with open drain signal = %d, want 415; body %s", recorder.Code, recorder.Body.String())
 		}
 	})
+}
+
+// TestModuleRequiresLedgerServiceAndPassesItToWriter checks the ledger dependency and service injection.
+func TestModuleRequiresLedgerServiceAndPassesItToWriter(t *testing.T) {
+	handle := openTelemetryTestDB(t)
+	lookup := newFakeLookup()
+	clk := testclock.New(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	led := newFakeLedger()
+	mod := Module(Options{Clock: clk})
+
+	foundRequirement := false
+	for _, req := range mod.Requires {
+		if req.Token == (*ledger.Service)(nil) {
+			foundRequirement = true
+		}
+	}
+	if !foundRequirement {
+		t.Fatalf("Module.Requires = %+v, want ledger.Service requirement", mod.Requires)
+	}
+
+	reg := core.New()
+	reg.Register(core.Module{Name: "test-db", Provides: []core.Provision{{Token: (*speeddb.Database)(nil)}}})
+	reg.Register(core.Module{Name: "test-session", Provides: []core.Provision{{Token: (*session.Service)(nil)}}})
+	reg.Register(core.Module{Name: "test-ledger", Provides: []core.Provision{{Token: (*ledger.Service)(nil)}}})
+	reg.Supply(moduleTestDatabase{handle: handle}, "test-db")
+	reg.Supply(moduleTestSession{lookup: lookup}, "test-session")
+	reg.Supply(led, "test-ledger")
+
+	instance, err := mod.New(context.Background(), reg)
+	if err != nil {
+		t.Fatalf("Module.New: %v", err)
+	}
+	m, ok := instance.(*module)
+	if !ok || m == nil || m.writer == nil {
+		t.Fatalf("Module.New instance = %T, want *module with writer", instance)
+	}
+	if m.writer.ledger != led {
+		t.Errorf("writer ledger service was not the registered service")
+	}
+
+	missing := core.New()
+	missing.Register(core.Module{Name: "test-db", Provides: []core.Provision{{Token: (*speeddb.Database)(nil)}}})
+	missing.Register(core.Module{Name: "test-session", Provides: []core.Provision{{Token: (*session.Service)(nil)}}})
+	missing.Supply(moduleTestDatabase{handle: handle}, "test-db")
+	missing.Supply(moduleTestSession{lookup: lookup}, "test-session")
+	if _, err := mod.New(context.Background(), missing); err == nil {
+		t.Fatal("Module.New succeeded without a ledger service")
+	}
 }

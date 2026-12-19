@@ -2,8 +2,11 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/vislake/speed/pkg/core"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 )
@@ -121,4 +125,137 @@ func makeBatchPoint(t testing.TB, key string, sid session.SessionID, receivedAt 
 			Attrs:   attrs,
 		}),
 	}
+}
+
+type fakeChangeCall struct {
+	After int64
+	Limit int
+}
+
+type fakeLedger struct {
+	ledger.Service
+	mu                sync.Mutex
+	links             []ledger.AgentLink
+	changes           []ledger.Change
+	agentLinkFilters  []ledger.LinkFilter
+	changeCalls       []fakeChangeCall
+	agentLinkFailures []error
+	changeFailures    []error
+}
+
+func newFakeLedger() *fakeLedger { return &fakeLedger{} }
+
+func (f *fakeLedger) setLinks(links []ledger.AgentLink) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.links = append([]ledger.AgentLink(nil), links...)
+}
+
+func (f *fakeLedger) setChanges(changes []ledger.Change) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changes = append([]ledger.Change(nil), changes...)
+	sort.Slice(f.changes, func(i, j int) bool { return f.changes[i].Seq < f.changes[j].Seq })
+}
+
+func (f *fakeLedger) failNextAgentLinks(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.agentLinkFailures = append(f.agentLinkFailures, err)
+}
+
+func (f *fakeLedger) failNextChanges(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changeFailures = append(f.changeFailures, err)
+}
+
+func (f *fakeLedger) agentLinkFilterSnapshot() []ledger.LinkFilter {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ledger.LinkFilter(nil), f.agentLinkFilters...)
+}
+
+func (f *fakeLedger) changeCallSnapshot() []fakeChangeCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeChangeCall(nil), f.changeCalls...)
+}
+
+func (f *fakeLedger) AgentLinks(_ *gorm.DB, filter ledger.LinkFilter) ([]ledger.AgentLink, error) {
+	f.mu.Lock()
+	f.agentLinkFilters = append(f.agentLinkFilters, filter)
+	var fail error
+	if len(f.agentLinkFailures) > 0 {
+		fail = f.agentLinkFailures[0]
+		f.agentLinkFailures = f.agentLinkFailures[1:]
+	}
+	links := append([]ledger.AgentLink(nil), f.links...)
+	f.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
+	out := make([]ledger.AgentLink, 0, len(links))
+	for _, link := range links {
+		if filter.Active && !link.RemovedAt.IsZero() {
+			continue
+		}
+		if filter.Project != 0 && link.Project != filter.Project {
+			continue
+		}
+		if filter.Kind != "" && link.Kind != filter.Kind {
+			continue
+		}
+		if filter.Ref != "" && link.Ref != filter.Ref {
+			continue
+		}
+		if filter.ID != 0 && link.ID != filter.ID {
+			continue
+		}
+		if len(filter.Items) > 0 {
+			found := false
+			for _, item := range filter.Items {
+				if item == link.Item {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		out = append(out, link)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (f *fakeLedger) Changes(_ *gorm.DB, after int64, limit int) ([]ledger.Change, error) {
+	f.mu.Lock()
+	f.changeCalls = append(f.changeCalls, fakeChangeCall{After: after, Limit: limit})
+	var fail error
+	if len(f.changeFailures) > 0 {
+		fail = f.changeFailures[0]
+		f.changeFailures = f.changeFailures[1:]
+	}
+	changes := append([]ledger.Change(nil), f.changes...)
+	f.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("telemetry test: Changes limit %d must be positive", limit)
+	}
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Seq < changes[j].Seq })
+	out := make([]ledger.Change, 0, limit)
+	for _, change := range changes {
+		if change.Seq <= after {
+			continue
+		}
+		out = append(out, change)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }

@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -43,4 +44,28 @@ func loadState(tx *gorm.DB) (stateRow, bool, error) {
 	row := rows[0]
 	row.LastCleanupAt = row.LastCleanupAt.UTC()
 	return row, true, nil
+}
+
+// loadLedgerSeq returns the saved ledger change sequence, or zero when none is stored.
+func loadLedgerSeq(tx *gorm.DB) (int64, error) {
+	row, found, err := loadState(tx)
+	if err != nil {
+		return 0, err
+	}
+	if !found || row.LedgerSeq == nil {
+		return 0, nil
+	}
+	return *row.LedgerSeq, nil
+}
+
+// saveLedgerSeq stores the last processed ledger change sequence without changing other state columns.
+func saveLedgerSeq(tx *gorm.DB, seq int64) error {
+	if err := tx.Exec(
+		`INSERT INTO telemetry_state (last_cleanup_at, last_retention, ledger_seq) VALUES (?, ?, ?)
+		 ON CONFLICT DO UPDATE SET ledger_seq = excluded.ledger_seq`,
+		time.Time{}, 0, seq,
+	).Error; err != nil {
+		return fmt.Errorf("telemetry: saving ledger sequence: %w", err)
+	}
+	return nil
 }
