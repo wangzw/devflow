@@ -1043,6 +1043,43 @@ func waitFilterQuery(tx *gorm.DB, f WaitFilter) *gorm.DB {
 	return query
 }
 
+// loadAgentLinks returns the agent links matching f ordered by ID.
+func loadAgentLinks(tx *gorm.DB, f LinkFilter) ([]AgentLink, error) {
+	query := agentLinkFilterQuery(tx, f)
+	var rows []agentLinkRow
+	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading agent links: %w", err)
+	}
+	out := make([]AgentLink, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.agentLink())
+	}
+	return out, nil
+}
+
+func agentLinkFilterQuery(tx *gorm.DB, f LinkFilter) *gorm.DB {
+	query := tx.Model(&agentLinkRow{})
+	if f.Project != 0 {
+		query = query.Where("project_id = ?", f.Project)
+	}
+	if len(f.Items) > 0 {
+		query = query.Where("item_id IN ?", loadInt64Items(f.Items))
+	}
+	if f.Kind != "" {
+		query = query.Where("kind = ?", f.Kind)
+	}
+	if f.Ref != "" {
+		query = query.Where("ref = ?", f.Ref)
+	}
+	if f.ID != 0 {
+		query = query.Where("id = ?", f.ID)
+	}
+	if f.Active {
+		query = query.Where("removed_at IS NULL")
+	}
+	return query
+}
+
 // loadOpenWait returns the earliest open wait matching w's identity: the same
 // starter, project, item, kind, waited session, and waited item. Reason and
 // occurrence times do not take part in the match.

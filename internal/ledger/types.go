@@ -26,6 +26,9 @@ type PendingID int64
 // WaitID identifies a wait. The zero value means no wait.
 type WaitID int64
 
+// LinkID identifies an agent link. The zero value means no link.
+type LinkID int64
+
 // Kind identifies the kind of an item.
 type Kind string
 
@@ -221,6 +224,37 @@ type WaitFilter struct {
 	Open      *bool              // nil selects all, true only open, false only ended.
 }
 
+// Agent link kinds.
+const (
+	LinkWorkflow = "workflow"
+	LinkAgent    = "agent"
+)
+
+// AgentLink records a Workflow run or subagent working on an item.
+type AgentLink struct {
+	ID           LinkID             // link ID.
+	Project      external.ProjectID // project the link belongs to.
+	Item         ItemID             // item the link belongs to.
+	Kind         string             // LinkWorkflow or LinkAgent.
+	Ref          string             // identifier given by Claude Code.
+	At           time.Time          // when the link was recorded; UTC.
+	By           session.SessionID  // session that recorded the link.
+	RemovedAt    time.Time          // when the link was removed; zero while active.
+	RemovedBy    session.SessionID  // session that removed the link; zero while active.
+	RemoveReason string             // why the link was removed; empty while active.
+}
+
+// LinkFilter selects agent links. Zero-value fields do not filter; a zero
+// Project selects all projects.
+type LinkFilter struct {
+	Project external.ProjectID // project to match; zero selects all projects.
+	Items   []ItemID           // items to match; empty does not filter.
+	Kind    string             // link kind; empty does not filter.
+	Ref     string             // identifier given by Claude Code; empty does not filter.
+	ID      LinkID             // link ID; zero does not filter.
+	Active  bool               // only links that have not been removed.
+}
+
 // Metric is a recorded numeric measurement.
 type Metric struct {
 	Item  ItemID    // item the metric belongs to; zero when none.
@@ -280,6 +314,8 @@ const (
 	ChangePendingRaised     = "pending-raised"
 	ChangePendingResolved   = "pending-resolved"
 	ChangeItemUpdated       = "item-updated"
+	ChangeAgentLinked       = "agent-linked"
+	ChangeAgentUnlinked     = "agent-unlinked"
 )
 
 // Change is one entry in the ledger change stream.
@@ -334,6 +370,12 @@ type ItemUpdatedData struct {
 	Fields []string                   `json:"fields"` // changed field names in title, issue, parent, owner, dependencies order.
 	Before map[string]json.RawMessage `json:"before"` // previous values of changed fields.
 	After  map[string]json.RawMessage `json:"after"`  // new values of changed fields.
+}
+
+// AgentLinkData is the data of agent-linked and agent-unlinked changes.
+type AgentLinkData struct {
+	Kind string `json:"kind"` // link kind.
+	Ref  string `json:"ref"`  // identifier given by Claude Code.
 }
 
 // Service is the ledger's in-process interface. Methods that take a tx join the
@@ -409,6 +451,9 @@ type Service interface {
 	// Waits returns the waits matching f ordered by ID. It returns an empty
 	// slice rather than nil when none match.
 	Waits(tx *gorm.DB, f WaitFilter) ([]Wait, error)
+	// AgentLinks returns the agent links matching f ordered by ID. It returns
+	// an empty slice rather than nil when none match.
+	AgentLinks(tx *gorm.DB, f LinkFilter) ([]AgentLink, error)
 	// InProgress reports whether any unit or work item across all projects is
 	// currently in progress and not ended. A work item whose unit has ended
 	// does not count.

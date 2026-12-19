@@ -98,7 +98,7 @@ func TestMetricsProjectAtIndexMigration(t *testing.T) {
 	t.Parallel()
 	wantMigrations := []string{
 		"0001_create.sql", "0002_events_commit_at.sql", "0003_reported_content.sql",
-		"0004_event_sizes.sql", "0005_waits.sql", "0006_metrics_project_at.sql",
+		"0004_event_sizes.sql", "0005_waits.sql", "0006_metrics_project_at.sql", "0007_agent_links.sql",
 	}
 	wantColumns := []string{"project_id", "at"}
 
