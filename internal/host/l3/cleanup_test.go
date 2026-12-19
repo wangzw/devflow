@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	cleanupProbeEnv         = "DEVFLOW_L3_CLEANUP_PROBE"
-	cleanupProbeCase        = "DEVFLOW_L3_CLEANUP_PROBE_CASE"
-	cleanupProbeErrorPrefix = "cleanup probe: "
+	cleanupProbeEnv              = "DEVFLOW_L3_CLEANUP_PROBE"
+	cleanupProbeCase             = "DEVFLOW_L3_CLEANUP_PROBE_CASE"
+	cleanupProbeErrorPrefix      = "cleanup probe: "
+	cleanupListenerCloseTimeout  = 200 * time.Millisecond
+	cleanupListenerRetryInterval = 10 * time.Millisecond
 )
 
 func cleanupProbeError(t testing.TB, format string, args ...any) {
@@ -153,10 +155,18 @@ func cleanupListenerInodes(address string) (map[string]struct{}, error) {
 }
 
 type cleanupListenerProbe struct {
-	address  string
-	linux    bool
-	inodes   map[string]struct{}
-	captured bool
+	address    string
+	linux      bool
+	inodes     map[string]struct{}
+	captured   bool
+	readInodes func(address string) (map[string]struct{}, error)
+}
+
+func (p *cleanupListenerProbe) readListenerInodes() (map[string]struct{}, error) {
+	if p.readInodes != nil {
+		return p.readInodes(p.address)
+	}
+	return cleanupListenerInodes(p.address)
 }
 
 func captureCleanupListener(t testing.TB, address string) *cleanupListenerProbe {
@@ -201,20 +211,31 @@ func (p *cleanupListenerProbe) checkClosed(t testing.TB) {
 			cleanupProbeError(t, "probe found no listening socket for %s", p.address)
 			return
 		}
-		current, err := cleanupListenerInodes(p.address)
-		if err != nil {
-			cleanupProbeError(t, "could not re-inspect listening sockets for %s: %v", p.address, err)
-			return
-		}
-		for inode := range p.inodes {
-			if _, still := current[inode]; still {
+		deadline := time.Now().Add(cleanupListenerCloseTimeout)
+		for {
+			current, err := p.readListenerInodes()
+			if err != nil {
+				cleanupProbeError(t, "could not re-inspect listening sockets for %s: %v", p.address, err)
+				return
+			}
+			stillOpen := false
+			for inode := range p.inodes {
+				if _, still := current[inode]; still {
+					stillOpen = true
+					break
+				}
+			}
+			if !stillOpen {
+				return
+			}
+			if !time.Now().Before(deadline) {
 				cleanupProbeError(t, "listener still open after instance cleanup")
 				return
 			}
+			time.Sleep(cleanupListenerRetryInterval)
 		}
-		return
 	}
-	deadline := time.Now().Add(200 * time.Millisecond)
+	deadline := time.Now().Add(cleanupListenerCloseTimeout)
 	for {
 		ln, err := net.Listen("tcp", p.address)
 		if err == nil {
@@ -229,7 +250,7 @@ func (p *cleanupListenerProbe) checkClosed(t testing.TB) {
 			cleanupProbeError(t, "listener still open after instance cleanup")
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(cleanupListenerRetryInterval)
 	}
 }
 
@@ -274,6 +295,59 @@ func TestCleanupListenerProbeRejectsEmptyInodeSet(t *testing.T) {
 	probe.checkClosed(rec)
 	if !rec.didFail() {
 		t.Fatalf("empty inode set probe passed without an error")
+	}
+}
+
+// TestCleanupListenerProbeLinuxRetriesUntilClosed checks that the Linux probe retries a listener inode that disappears after the first read.
+func TestCleanupListenerProbeLinuxRetriesUntilClosed(t *testing.T) {
+	t.Parallel()
+
+	rec := newL3TB(t)
+	reads := 0
+	probe := &cleanupListenerProbe{
+		address:  "127.0.0.1:12345",
+		linux:    true,
+		captured: true,
+		inodes:   map[string]struct{}{"111": {}},
+		readInodes: func(string) (map[string]struct{}, error) {
+			reads++
+			if reads == 1 {
+				return map[string]struct{}{"111": {}}, nil
+			}
+			return map[string]struct{}{}, nil
+		},
+	}
+	probe.checkClosed(rec)
+	if rec.didFail() {
+		t.Fatalf("Linux probe rejected a listener that disappeared on retry: %v", rec.failureMessages())
+	}
+	if reads < 2 {
+		t.Fatalf("Linux probe read inodes %d times, want at least 2", reads)
+	}
+}
+
+// TestCleanupListenerProbeLinuxRejectsInodeReadError checks that the Linux probe fails the closed check when re-inspecting listening sockets errors.
+func TestCleanupListenerProbeLinuxRejectsInodeReadError(t *testing.T) {
+	t.Parallel()
+
+	rec := newL3TB(t)
+	reads := 0
+	probe := &cleanupListenerProbe{
+		address:  "127.0.0.1:12345",
+		linux:    true,
+		captured: true,
+		inodes:   map[string]struct{}{"111": {}},
+		readInodes: func(string) (map[string]struct{}, error) {
+			reads++
+			return nil, errors.New("proc read failed")
+		},
+	}
+	probe.checkClosed(rec)
+	if !rec.didFail() {
+		t.Fatalf("Linux probe passed although re-inspecting listening sockets failed")
+	}
+	if reads != 1 {
+		t.Fatalf("Linux probe read inodes %d times after a read error, want 1", reads)
 	}
 }
 
