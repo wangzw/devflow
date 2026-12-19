@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/stats"
 	"github.com/wangzw/devflow/internal/telemetry"
 )
 
@@ -23,6 +24,7 @@ type moduleConstructors struct {
 	ledger    func(ledger.Options) core.Module
 	notify    func(notify.Options) core.Module
 	reconcile func(reconcile.Options) core.Module
+	stats     func(stats.Options) core.Module
 	dashboard func(dashboard.Options) core.Module
 	webui     func(fs.FS) core.Module
 }
@@ -34,14 +36,15 @@ var defaultModuleConstructors = moduleConstructors{
 	ledger:    ledger.Module,
 	notify:    notify.Module,
 	reconcile: reconcile.Module,
+	stats:     stats.Module,
 	dashboard: dashboard.Module,
 	webui:     webui.New,
 }
 
 // DefaultModules returns the production modules. The business modules follow
-// the dependency order external, session, ledger, notify, reconcile, telemetry
-// and dashboard; speed derives the actual startup and stop order from each
-// module's Requires.
+// the dependency order external, session, ledger, notify, reconcile, telemetry,
+// stats and dashboard; speed derives the actual startup and stop order from
+// each module's Requires.
 func DefaultModules(c Config, clk clock.Clock) []core.Module {
 	return buildDefaultModules(c, clk, defaultModuleConstructors)
 }
@@ -72,6 +75,9 @@ func buildDefaultModules(c Config, clk clock.Clock, ctors moduleConstructors) []
 		ctors.telemetry(telemetry.Options{
 			Clock:     clk,
 			Retention: c.Telemetry.Retention,
+		}),
+		ctors.stats(stats.Options{
+			Clock: clk,
 		}),
 		ctors.dashboard(dashboard.Options{
 			Clock: clk,
