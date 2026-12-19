@@ -644,7 +644,7 @@ architect 派发单元时，以及每次改计划之后，把计划原样复制�
 | 等待记录的登记和规则文件的等待时限 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml` |
 | engineer 主会话的分工和 agent 归属的登记 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/engineer.md` |
 | 引入于的登记和三种异常的处理 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md` |
-| 规则文件的规模上限和超限异常的处理 | 未实现 | — |
+| 规则文件的规模上限和超限异常的处理 | 已实现 | `skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md` |
 | 自报内容的填写、更正和计划的留存 | 已实现 | `skills/devflow-workflow/SKILL.md`、`skills/devflow-workflow/references/architect.md`、`skills/devflow-workflow/references/engineer.md`、`skills/devflow-workflow/rules.yaml`、`skills/devflow-workflow/scripts/plan-history.sh` |
 | 启动脚本和 MCP 配置 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/assets/mcp.json` |
 | 启动脚本打开遥测，安装说明里的遥测出口 | 已实现 | `skills/devflow-workflow/scripts/cr.sh`、`skills/devflow-workflow/references/setup.md` |

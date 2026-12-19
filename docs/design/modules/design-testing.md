@@ -395,6 +395,6 @@ flowchart TB
 | 统计的测试 | 未实现 | — |
 | 引入于、代码追溯和缺陷来源的测试 | 未实现 | — |
 | 回放、统计和缺陷来源的性能测试 | 未实现 | — |
-| 规模上限的测试 | 未实现 | — |
+| 规模上限的测试 | 已实现 | `internal/reconcile`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 
 REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。
