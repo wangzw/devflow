@@ -145,12 +145,20 @@ func moduleStart(ctx context.Context, reg *core.Registry, instance any) error {
 	default:
 		return err
 	}
-	return svc.landing.start(ctx)
+	if err := svc.traces.start(ctx); err != nil {
+		return err
+	}
+	if err := svc.landing.start(ctx); err != nil {
+		svc.traces.stop()
+		return err
+	}
+	return nil
 }
 
 func moduleStop(_ context.Context, _ *core.Registry, instance any) error {
 	if svc := serviceOf(instance); svc != nil {
 		svc.landing.stop()
+		svc.traces.stop()
 	}
 	return nil
 }

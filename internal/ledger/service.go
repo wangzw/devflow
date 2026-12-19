@@ -21,6 +21,7 @@ type service struct {
 	external       external.Service
 	sessions       session.Service
 	landing        *landing
+	traces         *traceWorker
 	logger         *slog.Logger
 	sizeCalculator sizeCalculator
 
@@ -50,11 +51,12 @@ func newService(db *gorm.DB, ext external.Service, sessions session.Service, c c
 		s.sizeCalculator = ext.ChangeSize
 	}
 	s.landing = newLanding(s)
+	s.traces = newTraceWorker(s)
 	return s
 }
 
 func (s *service) Idle() bool {
-	return s.landing.idle()
+	return s.landing.idle() && s.traces.idle()
 }
 
 type newEvent struct {

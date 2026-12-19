@@ -20,6 +20,7 @@ type writeState struct {
 	changed      map[ItemID]cause
 	changedAny   bool
 	wakeLanding  bool
+	wakeTraces   bool
 	afterChanges func(tx *gorm.DB) error
 }
 
@@ -59,10 +60,15 @@ func (s *service) write(ctx context.Context, at time.Time, fn func(w *writer) er
 	if err != nil {
 		return err
 	}
-	if ws != nil && ws.changedAny {
-		s.wakeSubscribers()
-		if ws.wakeLanding && s.landing != nil {
-			s.landing.wake()
+	if ws != nil {
+		if ws.changedAny {
+			s.wakeSubscribers()
+			if ws.wakeLanding && s.landing != nil {
+				s.landing.wake()
+			}
+		}
+		if ws.wakeTraces {
+			s.wakeTraces()
 		}
 	}
 	return nil
@@ -622,6 +628,9 @@ func (w *writer) note(c Change) error {
 		case EventBoarded, EventSubmitted, EventLanded:
 			ws.wakeLanding = true
 		}
+		if data.Event == EventLanded {
+			ws.wakeTraces = true
+		}
 	case ChangeEventDeleted:
 		var data EventDeletedData
 		if len(c.Data) > 0 {
@@ -631,6 +640,17 @@ func (w *writer) note(c Change) error {
 		}
 		ws.changed[c.Item] = cause{Event: data.Event, Deleted: true}
 		ws.wakeLanding = true
+		ws.wakeTraces = true
+	case ChangeEventCorrected:
+		if len(c.Data) > 0 {
+			var data EventCorrectedData
+			if err := json.Unmarshal(c.Data, &data); err != nil {
+				return fmt.Errorf("ledger: decoding event-corrected change data: %w", err)
+			}
+			if containsString(data.Fields, "base") {
+				ws.wakeTraces = true
+			}
+		}
 	case ChangeItemUpdated:
 		ws.changed[c.Item] = cause{}
 	case ChangeAgentLinked, ChangeAgentUnlinked:
