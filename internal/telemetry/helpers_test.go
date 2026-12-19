@@ -141,6 +141,10 @@ type fakeLedger struct {
 	changeCalls       []fakeChangeCall
 	agentLinkFailures []error
 	changeFailures    []error
+
+	agentLinksEnter   chan struct{}
+	agentLinksRelease chan struct{}
+	agentLinksHookErr error
 }
 
 func newFakeLedger() *fakeLedger { return &fakeLedger{} }
@@ -162,6 +166,14 @@ func (f *fakeLedger) failNextAgentLinks(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.agentLinkFailures = append(f.agentLinkFailures, err)
+}
+
+func (f *fakeLedger) blockNextAgentLinks(entered, release chan struct{}, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.agentLinksEnter = entered
+	f.agentLinksRelease = release
+	f.agentLinksHookErr = err
 }
 
 func (f *fakeLedger) failNextChanges(err error) {
@@ -190,8 +202,15 @@ func (f *fakeLedger) AgentLinks(_ *gorm.DB, filter ledger.LinkFilter) ([]ledger.
 		fail = f.agentLinkFailures[0]
 		f.agentLinkFailures = f.agentLinkFailures[1:]
 	}
+	enter, release, hookErr := f.agentLinksEnter, f.agentLinksRelease, f.agentLinksHookErr
+	f.agentLinksEnter, f.agentLinksRelease, f.agentLinksHookErr = nil, nil, nil
 	links := append([]ledger.AgentLink(nil), f.links...)
 	f.mu.Unlock()
+	if enter != nil {
+		close(enter)
+		<-release
+		return nil, hookErr
+	}
 	if fail != nil {
 		return nil, fail
 	}

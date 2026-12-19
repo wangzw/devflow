@@ -461,6 +461,10 @@ func (w *writer) hasImmediateWork() bool {
 	return w.receiver.state.queueThresholdReachedLocked()
 }
 
+func (w *writer) attributionReady() bool {
+	return w.ledgerSynced && !w.ledgerBlocked && w.pendingLedger == nil
+}
+
 func (w *writer) runRound(drain bool) bool {
 	if !drain {
 		w.ensureCleanupLoaded(w.clk.Now())
@@ -478,6 +482,8 @@ func (w *writer) runRound(drain bool) bool {
 			w.cleanupTurn = false
 			return w.runCleanupStep()
 		}
+	} else if !w.attributionReady() {
+		return false
 	}
 	records, drops := w.takeWork()
 	if len(records) > 0 || len(drops) > 0 {
@@ -830,7 +836,7 @@ func (w *writer) drain() {
 		if !now.Before(deadline) || w.drainCtx.Err() != nil {
 			break
 		}
-		if !w.hasQueuedRecords() {
+		if !w.attributionReady() || !w.hasQueuedRecords() {
 			break
 		}
 		records, drops := w.takeWork()
@@ -884,7 +890,7 @@ func (w *writer) finishStopped() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	batch := Batch{Drops: drops, Links: w.links}
+	batch := Batch{Drops: drops}
 	cached := w.runCache.snapshot()
 	start := w.clk.Now()
 	err := dbtx.WriteWithLockWait(ctx, w.db, 0, func(tx *gorm.DB) error {

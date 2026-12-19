@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
@@ -643,6 +645,128 @@ func TestWriterStopDrainsQueuedRecords(t *testing.T) {
 	if drops := dropsByReason(t, env.db); len(drops) != 0 {
 		t.Fatalf("unexpected drops after clean drain: %+v", drops)
 	}
+}
+
+func stopWriterNow(t *testing.T, env *writerEnv) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- env.w.Stop(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return without advancing the clock")
+	}
+	env.stopped = true
+}
+
+func requireStoppedWithoutTelemetry(t *testing.T, env *writerEnv, wantStopped int64) {
+	t.Helper()
+	if events := readEvents(t, env.db); len(events) != 0 {
+		t.Fatalf("stopped drain wrote events: %+v", events)
+	}
+	if runs := readRuns(t, env.db); len(runs) != 0 {
+		t.Fatalf("stopped drain wrote runs: %+v", runs)
+	}
+	if daily := readDaily(t, env.db); len(daily) != 0 {
+		t.Fatalf("stopped drain wrote daily rows: %+v", daily)
+	}
+	if rows := readLinkTokenRows(t, env.db); len(rows) != 0 {
+		t.Fatalf("stopped drain wrote link token rows: %+v", rows)
+	}
+	if rows := readDailySplitRows(t, env.db); len(rows) != 0 {
+		t.Fatalf("stopped drain wrote daily split rows: %+v", rows)
+	}
+	drops := dropsByReason(t, env.db)
+	if len(drops) != 1 || drops[dropStopped] != wantStopped {
+		t.Fatalf("drops after blocked drain = %+v, want stopped %d only", drops, wantStopped)
+	}
+	queue, staging, _ := stateCounts(env.r)
+	if queue != 0 || staging != 0 {
+		t.Fatalf("queue/staging after stop = %d/%d, want 0/0", queue, staging)
+	}
+}
+
+// TestWriterStopDrainHonorsAttributionGate checks that stop drops queued requests as stopped instead of writing a drain batch while initial attribution sync is incomplete or ledger changes are blocked.
+func TestWriterStopDrainHonorsAttributionGate(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	at := base.Add(-time.Minute)
+
+	t.Run("first sync still in flight during stop", func(t *testing.T) {
+		env := newWriterEnv(t, base, DefaultRetention)
+		env.ledger.setLinks([]ledger.AgentLink{{ID: 7, Kind: ledger.LinkWorkflow, Ref: "wf_live"}})
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		env.ledger.blockNextAgentLinks(entered, release, errors.New("links unavailable"))
+		env.enqueueAPIRequest("key-sync-in-flight", 1, 1, at,
+			attributionRequestAttrs("ok", "", "", "wf_live", Tokens{Input: 10}))
+		env.start()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("initial AgentLinks sync did not start")
+		}
+		stopDone := make(chan error, 1)
+		go func() { stopDone <- env.w.Stop(context.Background()) }()
+		waitForCondition(t, "writer stop deadline", func() bool {
+			return !env.w.deadline().IsZero()
+		})
+		close(release)
+		select {
+		case err := <-stopDone:
+			if err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Stop did not return after initial sync failed")
+		}
+		env.stopped = true
+		if env.w.ledgerSynced {
+			t.Fatal("initial sync unexpectedly succeeded")
+		}
+		requireStoppedWithoutTelemetry(t, env, 1)
+	})
+
+	t.Run("first sync failure then stop", func(t *testing.T) {
+		env := newWriterEnv(t, base, DefaultRetention)
+		env.ledger.setLinks([]ledger.AgentLink{{ID: 7, Kind: ledger.LinkWorkflow, Ref: "wf_live"}})
+		env.ledger.failNextAgentLinks(errors.New("links unavailable"))
+		env.enqueueAPIRequest("key-sync-failed", 1, 1, at,
+			attributionRequestAttrs("ok", "", "", "wf_live", Tokens{Input: 10}))
+		env.start()
+		env.waitForTimer(writerInterval)
+		if logs := env.logBuffer.String(); !strings.Contains(logs, "telemetry ledger links read failed") {
+			t.Fatalf("logs missing initial sync warning: %s", logs)
+		}
+		stopWriterNow(t, env)
+		if env.w.ledgerSynced {
+			t.Fatal("initial sync unexpectedly succeeded")
+		}
+		requireStoppedWithoutTelemetry(t, env, 1)
+	})
+
+	t.Run("ledger changes blocked then stop", func(t *testing.T) {
+		env := newWriterEnv(t, base, DefaultRetention)
+		env.ledger.setLinks([]ledger.AgentLink{{ID: 7, Kind: ledger.LinkWorkflow, Ref: "wf_live"}})
+		env.ledger.setChanges([]ledger.Change{
+			{Seq: 1, Kind: ledger.ChangeAgentLinked, Ref: 7, Data: json.RawMessage("{")},
+		})
+		env.start()
+		env.waitForTimer(writerInterval)
+		if logs := env.logBuffer.String(); !strings.Contains(logs, "telemetry ledger changes invalid") {
+			t.Fatalf("logs missing invalid change warning: %s", logs)
+		}
+		env.enqueueAPIRequest("key-ledger-blocked", 1, 1, at,
+			attributionRequestAttrs("ok", "", "", "wf_live", Tokens{Input: 10}))
+		stopWriterNow(t, env)
+		if !env.w.ledgerBlocked {
+			t.Fatal("malformed ledger change did not block the round")
+		}
+		requireStoppedWithoutTelemetry(t, env, 1)
+	})
 }
 
 func TestWriterStopTimeoutCountsStopped(t *testing.T) {
