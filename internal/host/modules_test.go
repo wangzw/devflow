@@ -19,13 +19,14 @@ import (
 	"github.com/wangzw/devflow/internal/notify"
 	"github.com/wangzw/devflow/internal/reconcile"
 	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/stats"
 	"github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
 // TestDefaultModulesOrder checks that the production module list follows the
 // business dependency order external, session, ledger, notify, reconcile,
-// telemetry and dashboard, followed by webui.
+// telemetry, stats and dashboard, followed by webui.
 func TestDefaultModulesOrder(t *testing.T) {
 	clk := testclock.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	modules := DefaultModules(Config{}, clk)
@@ -36,6 +37,7 @@ func TestDefaultModulesOrder(t *testing.T) {
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
+		stats.ModuleName,
 		dashboard.ModuleName,
 		speedwebui.ModuleName,
 	}
@@ -79,6 +81,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 	var gotLedger ledger.Options
 	var gotNotify notify.Options
 	var gotReconcile reconcile.Options
+	var gotStats stats.Options
 	var gotDashboard dashboard.Options
 	var gotWebUIFS fs.FS
 	calls := map[string]int{}
@@ -113,6 +116,11 @@ func TestDefaultModulesOptions(t *testing.T) {
 			gotReconcile = o
 			return core.Module{Name: reconcile.ModuleName}
 		},
+		stats: func(o stats.Options) core.Module {
+			calls["stats"]++
+			gotStats = o
+			return core.Module{Name: stats.ModuleName}
+		},
 		dashboard: func(o dashboard.Options) core.Module {
 			calls["dashboard"]++
 			gotDashboard = o
@@ -137,6 +145,7 @@ func TestDefaultModulesOptions(t *testing.T) {
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
+		stats.ModuleName,
 		dashboard.ModuleName,
 		speedwebui.ModuleName,
 	}
@@ -195,6 +204,9 @@ func TestDefaultModulesOptions(t *testing.T) {
 	if gotReconcile.Grace != wantGrace {
 		t.Errorf("reconcile.Grace = %s, want %s", gotReconcile.Grace, wantGrace)
 	}
+	if gotStats.Clock != clock.Clock(clk) {
+		t.Errorf("stats.Clock is not the supplied clock")
+	}
 	if gotDashboard.Clock != clock.Clock(clk) {
 		t.Errorf("dashboard.Clock is not the supplied clock")
 	}
@@ -222,6 +234,7 @@ func businessLifecycleEvents(events []string, stage string) []string {
 		notify.ModuleName,
 		reconcile.ModuleName,
 		telemetry.ModuleName,
+		stats.ModuleName,
 		dashboard.ModuleName,
 	}
 	out := make([]string, 0, len(business))
@@ -290,6 +303,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 		"start " + reconcile.ModuleName,
 		"start " + telemetry.ModuleName,
 		"start " + dashboard.ModuleName,
+		"start " + stats.ModuleName,
 	}
 	if got := businessLifecycleEvents(recorder.snapshot(), "start"); !slices.Equal(got, wantStart) {
 		t.Fatalf("module start order = %v, want %v", got, wantStart)
@@ -301,6 +315,7 @@ func TestDefaultModulesStartAndStopOrder(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 	wantStop := []string{
+		"stop " + stats.ModuleName,
 		"stop " + dashboard.ModuleName,
 		"stop " + telemetry.ModuleName,
 		"stop " + reconcile.ModuleName,
