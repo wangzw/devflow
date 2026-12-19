@@ -31,7 +31,7 @@ func toolCallError(tool string, res toolResult) error {
 
 func withSettledFailEach(t *testing.T, h *testkit.Harness, fault *dbtest.WriteFault, do func() error) {
 	t.Helper()
-	h.Settle()
+	drainTelemetryLedger(t, h)
 	dbtest.FailEachWrite(t, h.DB(), fault, do)
 }
 

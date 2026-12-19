@@ -133,6 +133,7 @@ func TestBackgroundObservationWriteFault(t *testing.T) {
 			CreatedAt: faultClock,
 			UpdatedAt: faultClock.Add(time.Minute),
 		})
+		drainTelemetryLedger(t, h)
 		fault.Arm(n)
 		_ = ext.Refresh(context.Background(), pid)
 		h.Settle()
@@ -422,6 +423,7 @@ func TestBackgroundLandingRegistrationWriteFault(t *testing.T) {
 		})
 		h.Settle()
 		repo.Land(targetCommit)
+		drainTelemetryLedger(t, h)
 		fault.Arm(n)
 		refreshErr := ext.Refresh(context.Background(), pid)
 		h.Settle()
@@ -541,6 +543,7 @@ func TestBackgroundNotifyChangeWriteFault(t *testing.T) {
 		h.Settle()
 		afterSeq := lastChangeSeq(t, h, pid)
 		h.GitHub().AddComment(project, 1, "please check this")
+		drainTelemetryLedger(t, h)
 		fault.Arm(n)
 		refreshErr := ext.Refresh(context.Background(), pid)
 		h.Settle()
@@ -634,6 +637,7 @@ func TestBackgroundCheckApplicationWriteFault(t *testing.T) {
 		if got := listAnomaliesREST(t, owner, projectName); len(got) != 0 {
 			t.Fatalf("after watching check anomalies = %+v, want none visible", got)
 		}
+		drainTelemetryLedger(t, h)
 		fault.Arm(n)
 		advanceAndSettle(t, h, time.Minute) // grace elapsed, check raises and notifies
 		fired := fault.Fired()
