@@ -166,13 +166,21 @@ type ciTrendPoint struct {
 }
 
 type tokenStats struct {
-	Sum   int64                      `json:"sum"`
-	Trend wireSlice[tokenTrendPoint] `json:"trend"`
+	Sum           int64                      `json:"sum"`
+	Input         int64                      `json:"input"`
+	Output        int64                      `json:"output"`
+	CacheRead     int64                      `json:"cache_read"`
+	CacheCreation int64                      `json:"cache_creation"`
+	Trend         wireSlice[tokenTrendPoint] `json:"trend"`
 }
 
 type tokenTrendPoint struct {
-	Date string `json:"date"`
-	Sum  int64  `json:"sum"`
+	Date          string `json:"date"`
+	Sum           int64  `json:"sum"`
+	Input         int64  `json:"input"`
+	Output        int64  `json:"output"`
+	CacheRead     int64  `json:"cache_read"`
+	CacheCreation int64  `json:"cache_creation"`
 }
 
 type finishedEntry struct {

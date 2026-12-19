@@ -134,13 +134,21 @@ type dataCIStats struct {
 }
 
 type dataTokenTrendPoint struct {
-	Date string `json:"date"`
-	Sum  int64  `json:"sum"`
+	Date          string `json:"date"`
+	Sum           int64  `json:"sum"`
+	Input         int64  `json:"input"`
+	Output        int64  `json:"output"`
+	CacheRead     int64  `json:"cache_read"`
+	CacheCreation int64  `json:"cache_creation"`
 }
 
 type dataTokenStats struct {
-	Sum   int64                 `json:"sum"`
-	Trend []dataTokenTrendPoint `json:"trend"`
+	Sum           int64                 `json:"sum"`
+	Input         int64                 `json:"input"`
+	Output        int64                 `json:"output"`
+	CacheRead     int64                 `json:"cache_read"`
+	CacheCreation int64                 `json:"cache_creation"`
+	Trend         []dataTokenTrendPoint `json:"trend"`
 }
 
 type dataReportedContentStats struct {
@@ -313,6 +321,42 @@ func dataCreateItems(t *testing.T, s *testkit.FakeSession, items []map[string]an
 func dataCreateItem(t *testing.T, s *testkit.FakeSession, item map[string]any) int64 {
 	t.Helper()
 	return dataCreateItems(t, s, []map[string]any{item})[0]
+}
+
+func dataLinkAgent(t *testing.T, s *testkit.FakeSession, item int64, kind, ref string) int64 {
+	t.Helper()
+	var out struct {
+		Link struct {
+			ID int64 `json:"id"`
+		} `json:"link"`
+	}
+	dataDoJSON(t, s, "ledger.link_agent", map[string]any{
+		"item": strconv.FormatInt(item, 10), "kind": kind, "ref": ref,
+	}, &out)
+	if out.Link.ID == 0 {
+		t.Fatalf("ledger.link_agent returned link %+v, want nonzero ID", out.Link)
+	}
+	return out.Link.ID
+}
+
+func dataSeedLinkTokens(t *testing.T, h *testkit.Harness, linkID int64, day string, tokens [4]int64) {
+	t.Helper()
+	for i, row := range []struct {
+		kind  string
+		count int64
+	}{
+		{"input", tokens[0]},
+		{"output", tokens[1]},
+		{"cache_read", tokens[2]},
+		{"cache_creation", tokens[3]},
+	} {
+		if err := h.DB().Exec(
+			`INSERT INTO telemetry_link_tokens (link_id, session_id, day, "type", tokens, requests) VALUES (?, ?, ?, ?, ?, ?)`,
+			linkID, i+1, day, row.kind, row.count, 1,
+		).Error; err != nil {
+			t.Fatalf("inserting telemetry_link_tokens %s: %v", row.kind, err)
+		}
+	}
 }
 
 func dataRecord(t *testing.T, s *testkit.FakeSession, event string, ids []int64, extra map[string]any) {
@@ -1392,7 +1436,7 @@ func TestDataStats(t *testing.T) {
 	dataAdvance(t, h, time.Minute)
 	dataRecord(t, architect, "submitted", []int64{unitA}, map[string]any{
 		"note":    "recent A",
-		"metrics": []map[string]any{{"name": "tokens", "value": 1000}},
+		"metrics": []map[string]any{{"name": "tokens", "value": 800000}},
 	})
 	dataRecord(t, architect, "returned", []int64{unitA}, map[string]any{"note": "returned A"})
 	dataRecord(t, architect, "withdrawn", []int64{unitA}, map[string]any{"note": "withdrawn A"})
@@ -1438,6 +1482,18 @@ func TestDataStats(t *testing.T) {
 	if !h.Clock().Now().Equal(finalNow) {
 		t.Fatalf("clock = %s, want %s", h.Clock().Now(), finalNow)
 	}
+
+	oldLink := dataLinkAgent(t, architect, oldUnit, "workflow", "wf_stats_old")
+	linkA := dataLinkAgent(t, architect, unitA, "workflow", "wf_stats_a")
+	linkB := dataLinkAgent(t, architect, unitB, "workflow", "wf_stats_b")
+	revoked := dataLinkAgent(t, architect, unitB, "agent", "a_stats_revoked")
+	dataDoJSON(t, architect, "ledger.unlink_agent", map[string]any{
+		"link": revoked, "reason": "revoked stats attribution",
+	}, nil)
+	dataSeedLinkTokens(t, h, oldLink, dataLocalDay(oldMetricAt), [4]int64{900, 0, 0, 0})
+	dataSeedLinkTokens(t, h, linkA, dataLocalDay(metricAtA), [4]int64{400000, 200000, 250000, 150000})
+	dataSeedLinkTokens(t, h, linkB, dataLocalDay(metricAtB), [4]int64{200000, 100000, 80000, 20000})
+	dataSeedLinkTokens(t, h, revoked, dataLocalDay(metricAtB), [4]int64{50000, 0, 0, 0})
 
 	resp := dataGetDashboard(t, h.URL(), dataApp)
 	dataRequireTime(t, "stats now", resp.Now, finalNow)
@@ -1522,25 +1578,38 @@ func TestDataStats(t *testing.T) {
 		}
 	}
 
-	if stats.Tokens.Sum != 4000 {
-		t.Fatalf("token sum = %d, want 4000 excluding 31-day-old tokens", stats.Tokens.Sum)
+	if stats.Tokens.Sum != 1450000 || stats.Tokens.Input != 650000 || stats.Tokens.Output != 300000 ||
+		stats.Tokens.CacheRead != 330000 || stats.Tokens.CacheCreation != 170000 {
+		t.Fatalf("token stats = %+v, want attributed sum 1450000 with categories 650000/300000/330000/170000 ignoring ledger tokens",
+			stats.Tokens)
 	}
 	if len(stats.Tokens.Trend) != len(windowDates) {
 		t.Fatalf("token trend has %d dates, want %d", len(stats.Tokens.Trend), len(windowDates))
 	}
-	tokensByDate := map[string]int64{}
+	tokensByDate := map[string]dataTokenTrendPoint{}
 	for i, point := range stats.Tokens.Trend {
 		if point.Date != windowDates[i] {
 			t.Fatalf("token trend[%d] date = %q, want %q", i, point.Date, windowDates[i])
 		}
-		tokensByDate[point.Date] = point.Sum
+		if point.Sum != point.Input+point.Output+point.CacheRead+point.CacheCreation {
+			t.Fatalf("token trend point %s = %+v, sum does not equal categories", point.Date, point)
+		}
+		tokensByDate[point.Date] = point
 	}
-	if tokensByDate[dataLocalDay(metricAtA)] != 1000 || tokensByDate[dataLocalDay(metricAtB)] != 3000 {
-		t.Fatalf("token trend = %+v, want 1000 on %s and 3000 on %s",
-			stats.Tokens.Trend, dataLocalDay(metricAtA), dataLocalDay(metricAtB))
+	pointA := tokensByDate[dataLocalDay(metricAtA)]
+	if pointA.Sum != 1000000 || pointA.Input != 400000 || pointA.Output != 200000 ||
+		pointA.CacheRead != 250000 || pointA.CacheCreation != 150000 {
+		t.Fatalf("token trend on %s = %+v, want 1000000 with categories 400000/200000/250000/150000",
+			dataLocalDay(metricAtA), pointA)
 	}
-	if tokensByDate[dataLocalDay(oldMetricAt)] != 0 {
-		t.Fatalf("token trend for 31-day-old date %s = %d, want 0",
+	pointB := tokensByDate[dataLocalDay(metricAtB)]
+	if pointB.Sum != 450000 || pointB.Input != 250000 || pointB.Output != 100000 ||
+		pointB.CacheRead != 80000 || pointB.CacheCreation != 20000 {
+		t.Fatalf("token trend on %s = %+v, want 450000 including revoked link with categories 250000/100000/80000/20000",
+			dataLocalDay(metricAtB), pointB)
+	}
+	if tokensByDate[dataLocalDay(oldMetricAt)].Sum != 0 {
+		t.Fatalf("token trend for 31-day-old date %s = %+v, want 0",
 			dataLocalDay(oldMetricAt), tokensByDate[dataLocalDay(oldMetricAt)])
 	}
 }

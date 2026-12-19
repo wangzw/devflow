@@ -216,12 +216,27 @@ func (f *dataFakeReconcile) ContentQualityFingerprint(tx *gorm.DB, projects []ex
 	return b.String(), nil
 }
 
+type dataLinkTokenRow struct {
+	link   ledger.LinkID
+	day    telemetry.Day
+	tokens telemetry.Tokens
+}
+
+type dataLinkTokensCall struct {
+	links []ledger.LinkID
+	from  telemetry.Day
+	to    telemetry.Day
+}
+
 type dataFakeTelemetry struct {
 	telemetry.Service
 	log               *dataCallLog
 	lastReceived      map[session.SessionID]time.Time
 	errLastReceived   error
 	lastReceivedCalls [][]session.SessionID
+	linkTokens        []dataLinkTokenRow
+	errLinkTokens     error
+	linkTokensCalls   []dataLinkTokensCall
 }
 
 func (f *dataFakeTelemetry) LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error) {
@@ -235,6 +250,48 @@ func (f *dataFakeTelemetry) LastReceived(tx *gorm.DB, sessions []session.Session
 		if at, ok := f.lastReceived[id]; ok {
 			out[id] = at
 		}
+	}
+	return out, nil
+}
+
+func dataAddTokens(a, b telemetry.Tokens) telemetry.Tokens {
+	return telemetry.Tokens{
+		Input:         a.Input + b.Input,
+		Output:        a.Output + b.Output,
+		CacheRead:     a.CacheRead + b.CacheRead,
+		CacheCreation: a.CacheCreation + b.CacheCreation,
+	}
+}
+
+func (f *dataFakeTelemetry) LinkTokensByDay(tx *gorm.DB, links []ledger.LinkID, from, to telemetry.Day) (map[telemetry.Day]telemetry.Tokens, error) {
+	f.log.add("telemetry.LinkTokensByDay", tx)
+	f.linkTokensCalls = append(f.linkTokensCalls, dataLinkTokensCall{
+		links: append([]ledger.LinkID(nil), links...),
+		from:  from,
+		to:    to,
+	})
+	if f.errLinkTokens != nil {
+		return nil, f.errLinkTokens
+	}
+	out := make(map[telemetry.Day]telemetry.Tokens)
+	if from != "" && to != "" && from > to {
+		return out, nil
+	}
+	wanted := make(map[ledger.LinkID]bool, len(links))
+	for _, id := range links {
+		wanted[id] = true
+	}
+	for _, row := range f.linkTokens {
+		if !wanted[row.link] {
+			continue
+		}
+		if from != "" && row.day < from {
+			continue
+		}
+		if to != "" && row.day > to {
+			continue
+		}
+		out[row.day] = dataAddTokens(out[row.day], row.tokens)
 	}
 	return out, nil
 }
@@ -273,6 +330,7 @@ type dataFakeLedger struct {
 	decisions      []ledger.Decision
 	waits          []ledger.Wait
 	metrics        []dataFakeMetric
+	agentLinks     []ledger.AgentLink
 	usual          map[dataUsualKey]dataUsualResult
 	lastRecorded   map[session.SessionID]time.Time
 	lastSeq        int64
@@ -285,6 +343,7 @@ type dataFakeLedger struct {
 	errDecisions   error
 	errWaits       error
 	errMetrics     error
+	errAgentLinks  error
 	errUsual       error
 	errLastRecord  error
 	errLastSeq     error
@@ -294,6 +353,7 @@ type dataFakeLedger struct {
 	decisionFilters   []ledger.Filter
 	waitFilters       []ledger.WaitFilter
 	metricFilters     []ledger.Filter
+	agentLinkFilters  []ledger.LinkFilter
 	eventsSinceCalls  []dataEventsSinceCall
 	usualCalls        []dataUsualCall
 	summaryCalls      []ledger.ItemID
@@ -558,6 +618,47 @@ func (f *dataFakeLedger) Metrics(tx *gorm.DB, filter ledger.Filter) ([]ledger.Me
 		out = append(out, metric)
 	}
 	return out, nil
+}
+
+func (f *dataFakeLedger) AgentLinks(tx *gorm.DB, filter ledger.LinkFilter) ([]ledger.AgentLink, error) {
+	f.log.add("ledger.AgentLinks", tx)
+	f.agentLinkFilters = append(f.agentLinkFilters, filter)
+	if f.errAgentLinks != nil {
+		return nil, f.errAgentLinks
+	}
+	var out []ledger.AgentLink
+	for _, link := range f.agentLinks {
+		if filter.Project != 0 && link.Project != filter.Project {
+			continue
+		}
+		if len(filter.Items) > 0 && !dataHasItem(filter.Items, link.Item) {
+			continue
+		}
+		if filter.Kind != "" && link.Kind != filter.Kind {
+			continue
+		}
+		if filter.Ref != "" && link.Ref != filter.Ref {
+			continue
+		}
+		if filter.ID != 0 && link.ID != filter.ID {
+			continue
+		}
+		if filter.Active && !link.RemovedAt.IsZero() {
+			continue
+		}
+		out = append(out, link)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func dataHasItem(items []ledger.ItemID, id ledger.ItemID) bool {
+	for _, item := range items {
+		if item == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *dataFakeLedger) Usual(tx *gorm.DB, project external.ProjectID, kind ledger.Kind, from ledger.Event, to []ledger.Event) (time.Duration, int, error) {
@@ -1172,6 +1273,15 @@ func newScopeFixture(t *testing.T) *dataFixture {
 			project: other.ID,
 			metric:  ledger.Metric{Name: "tokens", Value: 200, At: dataNow.Add(-time.Hour)},
 		},
+	}
+	f.led.agentLinks = []ledger.AgentLink{
+		{ID: 1, Project: app.ID, Item: 101, Kind: ledger.LinkWorkflow, Ref: "wf_app", At: dataNow.Add(-2 * time.Hour)},
+		{ID: 2, Project: other.ID, Item: 201, Kind: ledger.LinkWorkflow, Ref: "wf_other", At: dataNow.Add(-2 * time.Hour)},
+	}
+	day := telemetry.Day(dataNow.In(time.Local).Format("2006-01-02"))
+	f.tel.linkTokens = []dataLinkTokenRow{
+		{link: 1, day: day, tokens: telemetry.Tokens{Input: 60, Output: 40}},
+		{link: 2, day: day, tokens: telemetry.Tokens{CacheRead: 120, CacheCreation: 80}},
 	}
 	return f
 }
@@ -2838,7 +2948,7 @@ func TestDataEndedItemlessWaitDropsSession(t *testing.T) {
 }
 
 // TestDataStats checks that stats queries carry the thirty-day cutoff and
-// pass metrics and returned events to buildStats.
+// pass metrics, attributed token totals and returned events to buildStats.
 func TestDataStats(t *testing.T) {
 	t.Parallel()
 
@@ -2872,6 +2982,16 @@ func TestDataStats(t *testing.T) {
 			metric:  ledger.Metric{Name: "tokens", Value: 5000, At: dataNow.Add(-time.Hour)},
 		},
 	}
+	day := telemetry.Day(dataNow.In(time.Local).Format("2006-01-02"))
+	oldDay := telemetry.Day(dataNow.Add(-31 * 24 * time.Hour).In(time.Local).Format("2006-01-02"))
+	f.led.agentLinks = []ledger.AgentLink{
+		{ID: 10, Project: app.ID, Item: 1, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: dataNow.Add(-2 * time.Hour)},
+		{ID: 11, Project: app.ID, Item: 2, Kind: ledger.LinkAgent, Ref: "sub_15", At: dataNow.Add(-2 * time.Hour), RemovedAt: dataNow.Add(-time.Hour)},
+	}
+	f.tel.linkTokens = []dataLinkTokenRow{
+		{link: 10, day: day, tokens: telemetry.Tokens{Input: 400000, Output: 200000, CacheRead: 250000, CacheCreation: 150000}},
+		{link: 11, day: oldDay, tokens: telemetry.Tokens{Input: 1000}},
+	}
 	f.led.events = []dataFakeEvent{
 		{
 			project: app.ID,
@@ -2888,8 +3008,18 @@ func TestDataStats(t *testing.T) {
 		t.Fatalf("stats = %+v", resp.Stats)
 	}
 	stats := resp.Stats[0]
-	if stats.Project != "example/app" || stats.Returned.Count != 1 || stats.Tokens.Sum != 6000 {
-		t.Errorf("stats = %+v", stats)
+	if stats.Project != "example/app" || stats.Returned.Count != 1 || stats.Tokens.Sum != 1000000 ||
+		stats.Tokens.Input != 400000 || stats.Tokens.Output != 200000 ||
+		stats.Tokens.CacheRead != 250000 || stats.Tokens.CacheCreation != 150000 {
+		t.Errorf("stats = %+v, want attributed token total 1000000 ignoring ledger tokens", stats)
+	}
+	if len(f.led.agentLinkFilters) != 1 || f.led.agentLinkFilters[0].Project != app.ID ||
+		f.led.agentLinkFilters[0].Active {
+		t.Errorf("AgentLinks filters = %+v, want project %d including removed links", f.led.agentLinkFilters, app.ID)
+	}
+	if len(f.tel.linkTokensCalls) != 1 ||
+		!reflect.DeepEqual(f.tel.linkTokensCalls[0].links, []ledger.LinkID{10, 11}) {
+		t.Errorf("LinkTokensByDay calls = %+v, want links [10 11]", f.tel.linkTokensCalls)
 	}
 	if stats.CI.MedianSeconds == nil || *stats.CI.MedianSeconds != 600 || stats.CI.Count != 1 {
 		t.Errorf("stats ci = %+v", stats.CI)
@@ -3081,8 +3211,8 @@ func TestDataReportedContent(t *testing.T) {
 			t.Errorf("ContentQuality calls after fingerprint change = %d, want %d", len(f.rec.qualityCalls), qualitiesBefore+1)
 		}
 		want := reportedContentStats{Required: 41, Missing: 2, Mismatched: 1, Corrected: 6}
-		if len(third.Stats) != 1 || third.Stats[0].ReportedContent != want || third.Stats[0].Tokens.Sum != 100 {
-			t.Errorf("stats after quality change = %+v, want reported_content %+v", third.Stats, want)
+		if len(third.Stats) != 1 || third.Stats[0].ReportedContent != want || third.Stats[0].Tokens.Sum != 0 {
+			t.Errorf("stats after quality change = %+v, want reported_content %+v and no metrics tokens", third.Stats, want)
 		}
 	})
 
@@ -3230,9 +3360,11 @@ func TestDataStatsReaderLocation(t *testing.T) {
 	f := dataNewFixture(t, []external.Project{app})
 	f.reader.loc = time.FixedZone("UTC+8", 8*60*60)
 	at := time.Date(2026, 12, 16, 20, 0, 0, 0, time.UTC)
-	f.led.metrics = []dataFakeMetric{{
-		project: app.ID,
-		metric:  ledger.Metric{Name: "tokens", Value: 500, At: at},
+	f.led.agentLinks = []ledger.AgentLink{{
+		ID: 10, Project: app.ID, Item: 1, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: at,
+	}}
+	f.tel.linkTokens = []dataLinkTokenRow{{
+		link: 10, day: "2026-12-17", tokens: telemetry.Tokens{Input: 500},
 	}}
 	f.led.events = []dataFakeEvent{{
 		project: app.ID,
@@ -3529,6 +3661,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
 		{"ledger.Waits", func(f *dataFixture, err error) { f.led.errWaits = err }},
 		{"ledger.Metrics", func(f *dataFixture, err error) { f.led.errMetrics = err }},
+		{"ledger.AgentLinks", func(f *dataFixture, err error) { f.led.errAgentLinks = err }},
 		{"ledger.Usual", func(f *dataFixture, err error) { f.led.errUsual = err }},
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
 		{"ledger.LastSeq", func(f *dataFixture, err error) { f.led.errLastSeq = err }},
@@ -3536,6 +3669,7 @@ func TestDataErrorPropagation(t *testing.T) {
 		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
+		{"telemetry.LinkTokensByDay", func(f *dataFixture, err error) { f.tel.errLinkTokens = err }},
 	}
 
 	base := dataErrorFixture(t)
@@ -3657,6 +3791,15 @@ func dataCacheFixture(t *testing.T, now time.Time) (*dataFixture, external.Proje
 	f.led.metrics = []dataFakeMetric{
 		{project: app.ID, metric: ledger.Metric{Item: 101, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: now.Add(-time.Hour)}},
 		{project: other.ID, metric: ledger.Metric{Item: 201, Kind: ledger.KindUnit, Name: "tokens", Value: 200, At: now.Add(-2 * time.Hour)}},
+	}
+	f.led.agentLinks = []ledger.AgentLink{
+		{ID: 1, Project: app.ID, Item: 101, Kind: ledger.LinkWorkflow, Ref: "wf_app", At: now.Add(-2 * time.Hour)},
+		{ID: 2, Project: other.ID, Item: 201, Kind: ledger.LinkWorkflow, Ref: "wf_other", At: now.Add(-2 * time.Hour)},
+	}
+	day := telemetry.Day(now.In(time.Local).Format("2006-01-02"))
+	f.tel.linkTokens = []dataLinkTokenRow{
+		{link: 1, day: day, tokens: telemetry.Tokens{Input: 60, Output: 40}},
+		{link: 2, day: day, tokens: telemetry.Tokens{CacheRead: 120, CacheCreation: 80}},
 	}
 	f.led.events = []dataFakeEvent{
 		{project: app.ID, record: ledger.EventRecord{Item: 101, Event: ledger.EventReturned, At: now.Add(-time.Hour)}},
@@ -4289,6 +4432,13 @@ func TestDataCacheInvalidation(t *testing.T) {
 			project: app.ID,
 			metric:  ledger.Metric{Item: 103, Kind: ledger.KindUnit, Name: "tokens", Value: 500, At: now.Add(-time.Minute)},
 		})
+		f.led.agentLinks = append(f.led.agentLinks, ledger.AgentLink{
+			ID: 3, Project: app.ID, Item: 103, Kind: ledger.LinkWorkflow, Ref: "wf_new", At: now.Add(-time.Minute),
+		})
+		f.tel.linkTokens = append(f.tel.linkTokens, dataLinkTokenRow{
+			link: 3, day: telemetry.Day(now.In(time.Local).Format("2006-01-02")),
+			tokens: telemetry.Tokens{Input: 300, Output: 200},
+		})
 		f.led.events = append(f.led.events, dataFakeEvent{
 			project: app.ID,
 			record:  ledger.EventRecord{Item: 103, Event: ledger.EventReturned, At: now.Add(-time.Minute)},
@@ -4339,20 +4489,20 @@ func TestDataCacheInvalidation(t *testing.T) {
 		metricAt := now.Add(-30*24*time.Hour + 30*time.Second)
 		f.led.metrics = []dataFakeMetric{{
 			project: app.ID,
-			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: metricAt},
+			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "target-ci", Value: 100, At: metricAt},
 		}}
 
 		first := f.readOK(t, "")
-		if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 100 {
-			t.Fatalf("initial stats=%+v, want tokens 100", first.Stats)
+		if len(first.Stats) != 1 || first.Stats[0].CI.Count != 1 {
+			t.Fatalf("initial stats=%+v, want CI count 1", first.Stats)
 		}
 
 		f.now = now.Add(31 * time.Second)
 		eventsBefore := len(f.led.eventsSinceCalls)
 		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
-		if len(second.Stats) != 1 || second.Stats[0].Tokens.Sum != 0 {
-			t.Fatalf("after metric expiry stats=%+v, want tokens excluded", second.Stats)
+		if len(second.Stats) != 1 || second.Stats[0].CI.Count != 0 {
+			t.Fatalf("after metric expiry stats=%+v, want CI excluded", second.Stats)
 		}
 		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
 			t.Errorf("metric expiry did not recompute: EventsSince %d->%d Metrics %d->%d",
@@ -4401,11 +4551,11 @@ func TestDataCacheInvalidation(t *testing.T) {
 		futureAt := now.Add(30 * time.Second)
 		f.led.metrics = []dataFakeMetric{{
 			project: app.ID,
-			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "tokens", Value: 100, At: futureAt},
+			metric:  ledger.Metric{Item: 301, Kind: ledger.KindUnit, Name: "target-ci", Value: 100, At: futureAt},
 		}}
 
 		first := f.readOK(t, "")
-		if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 0 {
+		if len(first.Stats) != 1 || first.Stats[0].CI.Count != 0 {
 			t.Fatalf("initial stats=%+v, want future metric excluded", first.Stats)
 		}
 
@@ -4413,8 +4563,8 @@ func TestDataCacheInvalidation(t *testing.T) {
 		eventsBefore := len(f.led.eventsSinceCalls)
 		metricsBefore := len(f.led.metricFilters)
 		second := f.readOK(t, "")
-		if len(second.Stats) != 1 || second.Stats[0].Tokens.Sum != 100 {
-			t.Fatalf("after future metric time stats=%+v, want tokens 100", second.Stats)
+		if len(second.Stats) != 1 || second.Stats[0].CI.Count != 1 {
+			t.Fatalf("after future metric time stats=%+v, want CI count 1", second.Stats)
 		}
 		if len(f.led.eventsSinceCalls) != eventsBefore+1 || len(f.led.metricFilters) != metricsBefore+1 {
 			t.Errorf("future metric did not recompute: EventsSince %d->%d Metrics %d->%d",
@@ -4467,10 +4617,15 @@ func TestDataCacheInvalidation(t *testing.T) {
 		f.now = firstNow
 		f.led.lastSeq = 23
 		at := time.Date(2026, 4, 1, 12, 0, 0, 0, loc)
-		metric := ledger.Metric{Item: 1, Kind: ledger.KindUnit, Name: "tokens", Value: 50, At: at}
+		metric := ledger.Metric{Item: 1, Kind: ledger.KindUnit, Name: "target-ci", Value: 50, At: at}
 		record := ledger.EventRecord{Item: 1, Event: ledger.EventReturned, At: at}
 		f.led.metrics = []dataFakeMetric{{project: app.ID, metric: metric}}
 		f.led.events = []dataFakeEvent{{project: app.ID, record: record}}
+		f.led.agentLinks = []ledger.AgentLink{{
+			ID: 1, Project: app.ID, Item: 1, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: at,
+		}}
+		tokenDays := map[telemetry.Day]telemetry.Tokens{"2026-04-01": {Input: 50}}
+		f.tel.linkTokens = []dataLinkTokenRow{{link: 1, day: "2026-04-01", tokens: tokenDays["2026-04-01"]}}
 
 		first := f.readOK(t, "")
 		if len(first.Stats) != 1 || len(first.Stats[0].Tokens.Trend) != 32 {
@@ -4490,7 +4645,7 @@ func TestDataCacheInvalidation(t *testing.T) {
 		if got := second.Stats[0].Tokens.Trend[0].Date; got != "2026-03-08" {
 			t.Fatalf("second first trend date = %q, want 2026-03-08", got)
 		}
-		want := buildStats(app.Name, []ledger.Metric{metric}, []ledger.EventRecord{record}, reconcile.Quality{}, secondNow, loc)
+		want := buildStats(app.Name, []ledger.Metric{metric}, tokenDays, []ledger.EventRecord{record}, reconcile.Quality{}, secondNow, loc)
 		if !reflect.DeepEqual(second.Stats[0], want) {
 			t.Errorf("second stats = %+v, want uncached buildStats %+v", second.Stats[0], want)
 		}

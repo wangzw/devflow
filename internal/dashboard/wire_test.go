@@ -217,9 +217,13 @@ func TestWireFilledResponse(t *testing.T) {
 				},
 			},
 			Tokens: tokenStats{
-				Sum: 120000,
+				Sum:           120000,
+				Input:         60000,
+				Output:        20000,
+				CacheRead:     30000,
+				CacheCreation: 10000,
 				Trend: wireSlice[tokenTrendPoint]{
-					{Date: "2026-12-16", Sum: 5000},
+					{Date: "2026-12-16", Sum: 5000, Input: 2500, Output: 800, CacheRead: 1200, CacheCreation: 500},
 				},
 			},
 			ReportedContent: reportedContentStats{
@@ -349,7 +353,8 @@ func TestWireFilledResponse(t *testing.T) {
                 "trend": [{"date": "2026-12-16", "median_seconds": 3300, "count": 2}]}],
     "returned": {"count": 3, "trend": [{"date": "2026-12-16", "count": 1}]},
     "ci": {"median_seconds": 600, "count": 20, "trend": [{"date": "2026-12-15", "median_seconds": 600, "count": 3}]},
-    "tokens": {"sum": 120000, "trend": [{"date": "2026-12-16", "sum": 5000}]},
+    "tokens": {"sum": 120000, "input": 60000, "output": 20000, "cache_read": 30000, "cache_creation": 10000,
+               "trend": [{"date": "2026-12-16", "sum": 5000, "input": 2500, "output": 800, "cache_read": 1200, "cache_creation": 500}]},
     "reported_content": {"required": 40, "missing": 3, "mismatched": 1, "corrected": 5}
   }],
   "finished": [{
@@ -478,7 +483,7 @@ func TestWireZeroValues(t *testing.T) {
   "project": "", "phases": [],
   "returned": {"count": 0, "trend": []},
   "ci": {"median_seconds": null, "count": 0, "trend": []},
-  "tokens": {"sum": 0, "trend": []},
+  "tokens": {"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []},
   "reported_content": {"required": 0, "missing": 0, "mismatched": 0, "corrected": 0}
 }`,
 		},
@@ -522,12 +527,12 @@ func TestWireZeroValues(t *testing.T) {
 		{
 			name:  "tokenStats",
 			value: tokenStats{},
-			want:  `{"sum": 0, "trend": []}`,
+			want:  `{"sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "trend": []}`,
 		},
 		{
 			name:  "tokenTrendPoint",
 			value: tokenTrendPoint{},
-			want:  `{"date": "", "sum": 0}`,
+			want:  `{"date": "", "sum": 0, "input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}`,
 		},
 		{
 			name:  "finishedEntry",

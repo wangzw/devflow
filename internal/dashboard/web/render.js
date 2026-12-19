@@ -660,6 +660,21 @@ function renderStats(body, entries) {
     tokensGroup.append(makeElement("h4", "", "Token usage"));
     const tokenSum = numericOrNull(tokens.sum);
     tokensGroup.append(makeElement("p", "stat-value", tokenSum === null ? "None" : String(tokenSum)));
+    const tokenFields = makeElement("dl", "fields token-values");
+    for (const [label, field, raw] of [
+      ["Input", "input", tokens.input],
+      ["Output", "output", tokens.output],
+      ["Cache read", "cache_read", tokens.cache_read],
+      ["Cache creation", "cache_creation", tokens.cache_creation],
+    ]) {
+      const row = makeElement("div", "field");
+      const value = numericOrNull(raw);
+      const dd = makeElement("dd", "token-value", String(value === null ? 0 : value));
+      dd.dataset.field = field;
+      row.append(makeElement("dt", "", label), dd);
+      tokenFields.append(row);
+    }
+    tokensGroup.append(tokenFields);
     addChart(
       tokensGroup,
       mapTrend(tokens.trend, "sum"),

@@ -220,7 +220,9 @@ func TestRenderWalkthrough(t *testing.T) {
 	for _, want := range []string{
 		"example/app", "Time per phase", "Unit (In progress)", "median 1 hour, 12 times",
 		"Returns", "3 times", "CI duration", "median 10 minutes, 20 times",
-		"Token usage", "120000", "Reported content", "Required", "Missing",
+		"Token usage", "120000", "Input", "60000", "Output", "20000",
+		"Cache read", "30000", "Cache creation", "10000",
+		"Reported content", "Required", "Missing",
 		"Mismatched", "Corrected",
 	} {
 		assertContains(t, stats, want, "Statistics")
@@ -2002,6 +2004,97 @@ func TestRenderReportedContent(t *testing.T) {
 		t.Errorf("stats projects after switch = %v, want [a/proj]", got)
 	}
 	assertGroup("a/proj", labels, []string{"9", "0", "1", "2"}, "switched project")
+	assertNoNullish(t, ctx)
+}
+
+// TestRenderTokenUsageCategories checks that Token usage shows the total and
+// the four token categories under their labels and updates on refresh.
+func TestRenderTokenUsageCategories(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+
+	assertTokenGroup := func(project string, wantSum string, labels, values []string, context string) {
+		t.Helper()
+		prefix := fmt.Sprintf(`#stats [data-project=%s] .stat-group`, jsLiteral(project))
+		group := evalValue[string](t, ctx, fmt.Sprintf(`(() => {
+			const group = Array.from(document.querySelectorAll(%s))
+				.find((el) => el.querySelector('h4')?.textContent === 'Token usage');
+			return group ? group.textContent : '';
+		})()`, jsLiteral(prefix)))
+		if group == "" {
+			t.Fatalf("%s has no Token usage group", context)
+		}
+		gotLabels := evalValue[[]string](t, ctx, fmt.Sprintf(`(() => {
+			const group = Array.from(document.querySelectorAll(%s))
+				.find((el) => el.querySelector('h4')?.textContent === 'Token usage');
+			return Array.from(group.querySelectorAll('.token-values dt')).map((el) => el.textContent);
+		})()`, jsLiteral(prefix)))
+		if !slices.Equal(gotLabels, labels) {
+			t.Errorf("%s token labels = %v, want %v", context, gotLabels, labels)
+		}
+		fields := []string{"input", "output", "cache_read", "cache_creation"}
+		var gotValues []string
+		for _, field := range fields {
+			gotValues = append(gotValues, queryText(t, ctx, fmt.Sprintf(
+				`#stats [data-project=%s] .token-values dd[data-field=%s]`, jsLiteral(project), jsLiteral(field))))
+		}
+		if !slices.Equal(gotValues, values) {
+			t.Errorf("%s token values = %v, want %v", context, gotValues, values)
+		}
+		sum := evalValue[string](t, ctx, fmt.Sprintf(`(() => {
+			const group = Array.from(document.querySelectorAll(%s))
+				.find((el) => el.querySelector('h4')?.textContent === 'Token usage');
+			const value = group ? group.querySelector('.stat-value') : null;
+			return value ? value.textContent : '';
+		})()`, jsLiteral(prefix)))
+		if sum != wantSum {
+			t.Errorf("%s token sum = %q, want %q", context, sum, wantSum)
+		}
+	}
+	labels := []string{"Input", "Output", "Cache read", "Cache creation"}
+
+	renderSample(t, ctx, "walkthrough", "example/app")
+	assertTokenGroup("example/app", "120000", labels, []string{"60000", "20000", "30000", "10000"}, "walkthrough")
+
+	tokenStatsData := func(project string, sum, input, output, cacheRead, cacheCreation int64) map[string]any {
+		return map[string]any{
+			"project":          project,
+			"phases":           []any{},
+			"returned":         map[string]any{"count": 0, "trend": []any{}},
+			"ci":               map[string]any{"median_seconds": nil, "count": 0, "trend": []any{}},
+			"tokens":           map[string]any{"sum": sum, "input": input, "output": output, "cache_read": cacheRead, "cache_creation": cacheCreation, "trend": []any{}},
+			"reported_content": map[string]any{"required": 0, "missing": 0, "mismatched": 0, "corrected": 0},
+		}
+	}
+	data := map[string]any{
+		"now":       "2026-12-17T10:00:00+08:00",
+		"projects":  []any{"z/proj", "a/proj"},
+		"waiting":   []any{},
+		"active":    map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": []any{},
+		"stats": []any{
+			tokenStatsData("z/proj", 0, 0, 0, 0, 0),
+			tokenStatsData("a/proj", 100, 10, 20, 30, 40),
+		},
+		"finished":  []any{},
+		"decisions": []any{},
+		"sessions":  []any{},
+	}
+	renderValue(t, ctx, data, "")
+	assertTokenGroup("z/proj", "0", labels, []string{"0", "0", "0", "0"}, "zero values")
+	assertTokenGroup("a/proj", "100", labels, []string{"10", "20", "30", "40"}, "second project")
+
+	data["stats"] = []any{
+		tokenStatsData("z/proj", 7, 1, 2, 3, 1),
+		tokenStatsData("a/proj", 250, 100, 50, 60, 40),
+	}
+	renderValue(t, ctx, data, "")
+	assertTokenGroup("z/proj", "7", labels, []string{"1", "2", "3", "1"}, "refreshed project")
+	assertTokenGroup("a/proj", "250", labels, []string{"100", "50", "60", "40"}, "refreshed second project")
+
+	data["stats"] = []any{tokenStatsData("a/proj", 5, 5, 0, 0, 0)}
+	renderValue(t, ctx, data, "a/proj")
+	assertTokenGroup("a/proj", "5", labels, []string{"5", "0", "0", "0"}, "switched project")
 	assertNoNullish(t, ctx)
 }
 

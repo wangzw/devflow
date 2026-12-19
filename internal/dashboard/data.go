@@ -966,9 +966,23 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	if err != nil {
 		return nil, err
 	}
+	tokenDaysByProject := make(map[string]map[telemetry.Day]telemetry.Tokens, len(d.scope))
+	for _, p := range d.scope {
+		days, tokenErr := d.readProjectTokenDays(p.ID)
+		if tokenErr != nil {
+			return nil, tokenErr
+		}
+		tokenDaysByProject[p.Name] = days
+	}
 	if entries, ok := d.r.statsCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope,
 		statsStartDay, metricsVersion, qualityVersion, d.now); ok {
-		return entries, nil
+		result := make(wireSlice[projectStats], len(entries))
+		copy(result, entries)
+		dates := statsTrendDates(d.statsStart, d.now, d.loc)
+		for i := range result {
+			result[i].Tokens = statsTokenUsage(tokenDaysByProject[result[i].Project], dates)
+		}
+		return result, nil
 	}
 	qualities := make(map[external.ProjectID]reconcile.Quality, len(d.scope))
 	for _, p := range d.scope {
@@ -1002,7 +1016,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 				validUntil = horizon
 			}
 		}
-		entries = append(entries, buildStats(p.Name, metrics, returned, qualities[p.ID], d.now, d.loc))
+		entries = append(entries, buildStats(p.Name, metrics, tokenDaysByProject[p.Name], returned, qualities[p.ID], d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
 	unchanged := false
@@ -1016,10 +1030,33 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		unchanged = qualityAfter == qualityVersion
 	}
 	if unchanged {
+		cached := make(wireSlice[projectStats], len(entries))
+		copy(cached, entries)
+		for i := range cached {
+			cached[i].Tokens = tokenStats{}
+		}
 		d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, statsStartDay, metricsVersion,
-			qualityVersion, d.now, validUntil, entries)
+			qualityVersion, d.now, validUntil, cached)
 	}
 	return entries, nil
+}
+
+func (d *dataRead) readProjectTokenDays(project external.ProjectID) (map[telemetry.Day]telemetry.Tokens, error) {
+	links, err := d.r.ledger.AgentLinks(d.tx, ledger.LinkFilter{Project: project})
+	if err != nil {
+		return nil, err
+	}
+	linkIDs := make([]ledger.LinkID, 0, len(links))
+	for _, link := range links {
+		linkIDs = append(linkIDs, link.ID)
+	}
+	dates := statsTrendDates(d.statsStart, d.now, d.loc)
+	var from, to telemetry.Day
+	if len(dates) > 0 {
+		from = telemetry.Day(dates[0])
+		to = telemetry.Day(dates[len(dates)-1])
+	}
+	return d.r.telemetry.LinkTokensByDay(d.tx, linkIDs, from, to)
 }
 
 // statsMetricsVersion fingerprints target CI metrics, which are written without new ledger changes.

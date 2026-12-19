@@ -593,16 +593,17 @@ func TestModuleRequestAllProjects(t *testing.T) {
 			t.Errorf("returned trend has no point for %s", wantDate)
 		}
 	}
-	if appStats.Tokens.Sum != 100 || len(appStats.Tokens.Trend) != 31 {
-		t.Errorf("app tokens = sum %d, trend len %d, want 100 and 31", appStats.Tokens.Sum, len(appStats.Tokens.Trend))
+	if appStats.Tokens.Sum != 100 || appStats.Tokens.Input != 60 || appStats.Tokens.Output != 40 ||
+		appStats.Tokens.CacheRead != 0 || appStats.Tokens.CacheCreation != 0 || len(appStats.Tokens.Trend) != 31 {
+		t.Errorf("app tokens = %+v, want sum 100 with 60/40, trend len %d", appStats.Tokens, 31)
 	} else {
 		wantDate := moduleDate(dataNow.Add(-time.Hour))
 		found := false
 		for _, point := range appStats.Tokens.Trend {
 			if point.Date == wantDate {
 				found = true
-				if point.Sum != 100 {
-					t.Errorf("tokens trend point on %s = %d, want 100", wantDate, point.Sum)
+				if point.Sum != 100 || point.Input != 60 || point.Output != 40 {
+					t.Errorf("tokens trend point on %s = %+v, want sum 100 with 60/40", wantDate, point)
 				}
 			}
 		}
@@ -613,7 +614,8 @@ func TestModuleRequestAllProjects(t *testing.T) {
 	otherStats := resp.Stats[1]
 	if otherStats.Project != "owner/other" || len(otherStats.Phases) != 0 ||
 		otherStats.CI.MedianSeconds != nil || otherStats.CI.Count != 0 || otherStats.CI.Trend == nil ||
-		otherStats.Tokens.Sum != 200 || otherStats.Returned.Count != 0 {
+		otherStats.Tokens.Sum != 200 || otherStats.Tokens.CacheRead != 120 || otherStats.Tokens.CacheCreation != 80 ||
+		otherStats.Tokens.Input != 0 || otherStats.Tokens.Output != 0 || otherStats.Returned.Count != 0 {
 		t.Errorf("other stats = %+v", otherStats)
 	}
 
@@ -795,12 +797,14 @@ func TestModuleLowerErrors(t *testing.T) {
 		{"ledger.Pendings", func(f *dataFixture, err error) { f.led.errPendings = err }},
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},
 		{"ledger.Metrics", func(f *dataFixture, err error) { f.led.errMetrics = err }},
+		{"ledger.AgentLinks", func(f *dataFixture, err error) { f.led.errAgentLinks = err }},
 		{"ledger.Usual", func(f *dataFixture, err error) { f.led.errUsual = err }},
 		{"ledger.LastRecorded", func(f *dataFixture, err error) { f.led.errLastRecord = err }},
 		{"reconcile.Current", func(f *dataFixture, err error) { f.rec.errCurrent = err }},
 		{"reconcile.ContentQuality", func(f *dataFixture, err error) { f.rec.errQuality = err }},
 		{"reconcile.ContentQualityFingerprint", func(f *dataFixture, err error) { f.rec.errFingerprint = err }},
 		{"telemetry.LastReceived", func(f *dataFixture, err error) { f.tel.errLastReceived = err }},
+		{"telemetry.LinkTokensByDay", func(f *dataFixture, err error) { f.tel.errLinkTokens = err }},
 	}
 
 	for _, tc := range cases {

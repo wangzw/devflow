@@ -10,8 +10,10 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
+	"github.com/wangzw/devflow/internal/telemetry"
 )
 
 func statsMetric(name string, value float64, at time.Time) ledger.Metric {
@@ -78,6 +80,174 @@ func statsReturnedTrendTotal(trend wireSlice[returnedTrendPoint]) int {
 	return total
 }
 
+// TestStatsTokenUsageFromAgentLinks checks REQ-dashboard-023: token usage
+// comes from attributed telemetry link totals, ignores reported ledger tokens,
+// and refreshes without rebuilding the statistics cache.
+func TestStatsTokenUsageFromAgentLinks(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.now = dataNow
+	f.led.lastSeq = 23
+	f.led.items = []ledger.Item{{
+		ID: 15, Project: app.ID, Kind: ledger.KindUnit, Title: "unit 15",
+		Owner: 1, Status: ledger.EventStarted, StatusAt: dataNow.Add(-time.Hour),
+	}}
+	f.led.metrics = []dataFakeMetric{{
+		project: app.ID,
+		metric:  ledger.Metric{Item: 15, Kind: ledger.KindUnit, Name: "tokens", Value: 800000, At: dataNow.Add(-time.Hour)},
+	}}
+	f.led.agentLinks = []ledger.AgentLink{{
+		ID: 10, Project: app.ID, Item: 15, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: dataNow.Add(-2 * time.Hour),
+	}}
+	today := telemetry.Day(dataNow.In(time.Local).Format("2006-01-02"))
+	f.tel.linkTokens = []dataLinkTokenRow{{
+		link: 10, day: today,
+		tokens: telemetry.Tokens{Input: 400000, Output: 200000, CacheRead: 250000, CacheCreation: 150000},
+	}}
+
+	first := f.readOK(t, app.Name)
+	if len(first.Stats) != 1 || first.Stats[0].Tokens.Sum != 1000000 {
+		t.Fatalf("stats = %+v, want attributed token sum 1000000", first.Stats)
+	}
+	if len(f.led.agentLinkFilters) != 1 || f.led.agentLinkFilters[0].Project != app.ID ||
+		f.led.agentLinkFilters[0].Active {
+		t.Errorf("AgentLinks filters = %+v, want project %d without Active", f.led.agentLinkFilters, app.ID)
+	}
+	if len(f.tel.linkTokensCalls) != 1 || !reflect.DeepEqual(f.tel.linkTokensCalls[0].links, []ledger.LinkID{10}) ||
+		f.tel.linkTokensCalls[0].from != "2026-11-17" || f.tel.linkTokensCalls[0].to != today {
+		t.Errorf("LinkTokensByDay calls = %+v, want links [10] from 2026-11-17 to %s", f.tel.linkTokensCalls, today)
+	}
+
+	metricsBefore := len(f.led.metricFilters)
+	f.tel.linkTokens = append(f.tel.linkTokens, dataLinkTokenRow{
+		link: 10, day: today, tokens: telemetry.Tokens{Input: 500},
+	})
+	second := f.readOK(t, app.Name)
+	if len(second.Stats) != 1 || second.Stats[0].Tokens.Sum != 1000500 {
+		t.Fatalf("stats after telemetry update = %+v, want token sum 1000500", second.Stats)
+	}
+	if len(f.led.metricFilters) != metricsBefore {
+		t.Errorf("Metrics calls after telemetry update = %d, want %d from the stats cache", len(f.led.metricFilters), metricsBefore)
+	}
+	if len(f.tel.linkTokensCalls) != 2 {
+		t.Errorf("LinkTokensByDay calls = %d, want 2 fresh reads", len(f.tel.linkTokensCalls))
+	}
+}
+
+// TestStatsTokenAttributionSelection checks that all project links, including
+// removed links and work-item links, are summed while other projects are not,
+// and that the four categories add up to the total.
+func TestStatsTokenAttributionSelection(t *testing.T) {
+	t.Parallel()
+
+	app := external.Project{ID: 1, Name: "example/app"}
+	other := external.Project{ID: 2, Name: "owner/other"}
+	f := dataNewFixture(t, []external.Project{other, app})
+	f.now = dataNow
+	f.led.metrics = []dataFakeMetric{{
+		project: app.ID,
+		metric:  ledger.Metric{Name: "tokens", Value: 800000, At: dataNow.Add(-time.Hour)},
+	}}
+	f.led.agentLinks = []ledger.AgentLink{
+		{ID: 20, Project: app.ID, Item: 15, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: dataNow.Add(-3 * time.Hour)},
+		{ID: 21, Project: app.ID, Item: 16, Kind: ledger.LinkAgent, Ref: "sub_16", At: dataNow.Add(-3 * time.Hour)},
+		{ID: 22, Project: app.ID, Item: 15, Kind: ledger.LinkAgent, Ref: "sub_15", At: dataNow.Add(-3 * time.Hour), RemovedAt: dataNow.Add(-time.Hour)},
+		{ID: 23, Project: app.ID, Item: 15, Kind: ledger.LinkWorkflow, Ref: "wf_old", At: dataNow.Add(-3 * time.Hour), RemovedAt: dataNow.Add(-time.Hour)},
+		{ID: 30, Project: other.ID, Item: 21, Kind: ledger.LinkWorkflow, Ref: "wf_other", At: dataNow.Add(-3 * time.Hour)},
+	}
+	nowDay := telemetry.Day(dataNow.In(time.Local).Format("2006-01-02"))
+	otherDay := telemetry.Day(dataNow.Add(-24 * time.Hour).In(time.Local).Format("2006-01-02"))
+	oldDay := telemetry.Day(dataNow.Add(-31 * 24 * time.Hour).In(time.Local).Format("2006-01-02"))
+	f.tel.linkTokens = []dataLinkTokenRow{
+		{link: 20, day: nowDay, tokens: telemetry.Tokens{Input: 100, Output: 50, CacheRead: 25, CacheCreation: 25}},
+		{link: 21, day: nowDay, tokens: telemetry.Tokens{Input: 80, Output: 20}},
+		{link: 22, day: otherDay, tokens: telemetry.Tokens{Input: 300}},
+		{link: 23, day: oldDay, tokens: telemetry.Tokens{Input: 999}},
+		{link: 30, day: nowDay, tokens: telemetry.Tokens{Input: 5000}},
+	}
+
+	resp := f.readOK(t, "")
+	byProject := make(map[string]projectStats, len(resp.Stats))
+	for _, entry := range resp.Stats {
+		byProject[entry.Project] = entry
+	}
+	got := byProject[app.Name]
+	if got.Tokens.Sum != 600 || got.Tokens.Input != 480 || got.Tokens.Output != 70 ||
+		got.Tokens.CacheRead != 25 || got.Tokens.CacheCreation != 25 {
+		t.Fatalf("app tokens = %+v, want sum 600 with categories 480/70/25/25", got.Tokens)
+	}
+	if got.Tokens.Sum != got.Tokens.Input+got.Tokens.Output+got.Tokens.CacheRead+got.Tokens.CacheCreation {
+		t.Errorf("token sum %d does not equal category totals", got.Tokens.Sum)
+	}
+	otherStats := byProject[other.Name]
+	if otherStats.Tokens.Sum != 5000 || otherStats.Tokens.Input != 5000 {
+		t.Errorf("other tokens = %+v, want only its own 5000", otherStats.Tokens)
+	}
+	if len(f.led.agentLinkFilters) != 2 {
+		t.Fatalf("AgentLinks calls = %d, want 2", len(f.led.agentLinkFilters))
+	}
+	for _, filter := range f.led.agentLinkFilters {
+		if filter.Active || filter.Kind != "" || filter.Items != nil || filter.Ref != "" || filter.ID != 0 {
+			t.Errorf("AgentLinks filter = %+v, want project-only including removed links", filter)
+		}
+	}
+	if len(f.tel.linkTokensCalls) != 2 {
+		t.Fatalf("LinkTokensByDay calls = %d, want 2", len(f.tel.linkTokensCalls))
+	}
+	found := false
+	for _, call := range f.tel.linkTokensCalls {
+		if reflect.DeepEqual(call.links, []ledger.LinkID{20, 21, 22, 23}) {
+			found = true
+			if call.from != "2026-11-17" || call.to != nowDay {
+				t.Errorf("app LinkTokensByDay range = %s..%s, want 2026-11-17..%s", call.from, call.to, nowDay)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("LinkTokensByDay calls = %+v, want app links [20 21 22 23]", f.tel.linkTokensCalls)
+	}
+}
+
+// TestStatsTokenUsageLocalDayRange checks that the telemetry day range follows
+// the reader's local time zone at both window ends.
+func TestStatsTokenUsageLocalDayRange(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC-5", -5*60*60)
+	app := external.Project{ID: 1, Name: "example/app"}
+	f := dataNewFixture(t, []external.Project{app})
+	f.reader.loc = loc
+	f.now = time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+	f.led.agentLinks = []ledger.AgentLink{{
+		ID: 7, Project: app.ID, Item: 15, Kind: ledger.LinkWorkflow, Ref: "wf_15", At: f.now.Add(-time.Hour),
+	}}
+	f.tel.linkTokens = []dataLinkTokenRow{
+		{link: 7, day: "2026-11-16", tokens: telemetry.Tokens{Input: 100}},
+		{link: 7, day: "2026-11-17", tokens: telemetry.Tokens{Input: 200}},
+		{link: 7, day: "2026-12-16", tokens: telemetry.Tokens{Output: 300}},
+		{link: 7, day: "2026-12-17", tokens: telemetry.Tokens{Input: 900}},
+	}
+
+	resp := f.readOK(t, app.Name)
+	if len(resp.Stats) != 1 || resp.Stats[0].Tokens.Sum != 600 {
+		t.Fatalf("stats = %+v, want 600 from local days 2026-11-16..2026-12-16", resp.Stats)
+	}
+	if len(f.tel.linkTokensCalls) != 1 ||
+		f.tel.linkTokensCalls[0].from != "2026-11-16" || f.tel.linkTokensCalls[0].to != "2026-12-16" {
+		t.Errorf("LinkTokensByDay calls = %+v, want range 2026-11-16..2026-12-16", f.tel.linkTokensCalls)
+	}
+	points := make(map[string]tokenTrendPoint, len(resp.Stats[0].Tokens.Trend))
+	for _, point := range resp.Stats[0].Tokens.Trend {
+		points[point.Date] = point
+	}
+	if points["2026-11-16"].Input != 100 || points["2026-11-17"].Input != 200 ||
+		points["2026-12-16"].Output != 300 || points["2026-12-17"].Sum != 0 {
+		t.Errorf("token trend = %+v, want local days at window ends only", resp.Stats[0].Tokens.Trend)
+	}
+}
+
 // TestStatsEmpty checks the output for a project with no records.
 func TestStatsEmpty(t *testing.T) {
 	t.Parallel()
@@ -85,7 +255,7 @@ func TestStatsEmpty(t *testing.T) {
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
 
-	got := buildStats("example/app", nil, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, nil, reconcile.Quality{}, now, loc)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -109,13 +279,19 @@ func TestStatsEmpty(t *testing.T) {
 	if got.CI.Trend == nil || len(got.CI.Trend) != 0 {
 		t.Errorf("ci trend = %#v, want empty non-nil slice", got.CI.Trend)
 	}
-	if got.Tokens.Sum != 0 {
-		t.Errorf("tokens sum = %d, want 0", got.Tokens.Sum)
+	if got.Tokens.Sum != 0 || got.Tokens.Input != 0 || got.Tokens.Output != 0 ||
+		got.Tokens.CacheRead != 0 || got.Tokens.CacheCreation != 0 {
+		t.Errorf("tokens = %+v, want zero totals", got.Tokens)
 	}
 	statsAssertDailyDates(t, statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date }),
 		"2026-11-17", "2026-12-17", 31)
 	if len(statsTokenSums(got.Tokens.Trend)) != 0 {
 		t.Errorf("token trend has nonzero points: %v", got.Tokens.Trend)
+	}
+	for _, point := range got.Tokens.Trend {
+		if point.Input != 0 || point.Output != 0 || point.CacheRead != 0 || point.CacheCreation != 0 {
+			t.Errorf("empty token trend point = %+v, want zero categories", point)
+		}
 	}
 	if got.ReportedContent != (reportedContentStats{}) {
 		t.Errorf("reported content = %+v, want zeros", got.ReportedContent)
@@ -131,7 +307,7 @@ func TestStatsReportedContent(t *testing.T) {
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
 	quality := reconcile.Quality{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
 
-	got := buildStats("example/app", nil, nil, quality, now, loc)
+	got := buildStats("example/app", nil, nil, nil, quality, now, loc)
 	want := reportedContentStats{Required: 40, Missing: 3, Mismatched: 1, Corrected: 5}
 	if got.ReportedContent != want {
 		t.Errorf("reported content = %+v, want %+v", got.ReportedContent, want)
@@ -163,13 +339,17 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		statsMetric("tokens", 50, dec15),
 		statsPhaseMetric(ledger.KindUnit, "deploys", 99, dec16a),
 	}
+	tokenDays := map[telemetry.Day]telemetry.Tokens{
+		"2026-12-15": {Input: 20, Output: 10, CacheRead: 15, CacheCreation: 5},
+		"2026-12-16": {Input: 150, Output: 80, CacheRead: 70, CacheCreation: 50},
+	}
 	returned := []ledger.EventRecord{
 		{Event: ledger.EventReturned, At: dec16a, Backfilled: true},
 		{Event: ledger.EventReturned, At: dec16b},
 		{Event: ledger.EventReturned, At: dec12},
 	}
 
-	got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, tokenDays, returned, reconcile.Quality{}, now, loc)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -218,17 +398,33 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		t.Errorf("ci trend = %#v, want %#v", got.CI.Trend, wantCITrend)
 	}
 
-	if got.Tokens.Sum != 400 {
-		t.Errorf("tokens sum = %d, want 400", got.Tokens.Sum)
+	if got.Tokens.Sum != 400 || got.Tokens.Input != 170 || got.Tokens.Output != 90 ||
+		got.Tokens.CacheRead != 85 || got.Tokens.CacheCreation != 55 {
+		t.Errorf("token totals = %+v, want sum 400 with categories 170/90/85/55", got.Tokens)
 	}
 	statsAssertDailyDates(t, statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date }),
 		"2026-11-17", "2026-12-17", 31)
 	if gotSums, want := statsTokenSums(got.Tokens.Trend), map[string]int64{"2026-12-15": 50, "2026-12-16": 350}; !reflect.DeepEqual(gotSums, want) {
 		t.Errorf("token trend sums = %v, want %v", gotSums, want)
 	}
+	wantTokenPoints := map[string]tokenTrendPoint{
+		"2026-12-15": {Date: "2026-12-15", Sum: 50, Input: 20, Output: 10, CacheRead: 15, CacheCreation: 5},
+		"2026-12-16": {Date: "2026-12-16", Sum: 350, Input: 150, Output: 80, CacheRead: 70, CacheCreation: 50},
+	}
 	var trendTotal int64
 	for _, point := range got.Tokens.Trend {
 		trendTotal += point.Sum
+		if want, ok := wantTokenPoints[point.Date]; ok {
+			if point != want {
+				t.Errorf("token trend point %s = %+v, want %+v", point.Date, point, want)
+			}
+		} else if point.Sum != 0 || point.Input != 0 || point.Output != 0 ||
+			point.CacheRead != 0 || point.CacheCreation != 0 {
+			t.Errorf("token trend point %s = %+v, want zeros", point.Date, point)
+		}
+		if point.Sum != point.Input+point.Output+point.CacheRead+point.CacheCreation {
+			t.Errorf("token trend point %s sum %d != categories", point.Date, point.Sum)
+		}
 	}
 	if trendTotal != 400 {
 		t.Errorf("token trend total = %d, want 400", trendTotal)
@@ -259,6 +455,12 @@ func TestStatsWindowBoundary(t *testing.T) {
 		statsMetric("tokens", 25, now),
 		statsMetric("tokens", 888, after),
 	}
+	tokenDays := map[telemetry.Day]telemetry.Tokens{
+		"2026-11-17": {Input: 30, Output: 20},
+		"2026-11-16": {Input: 999},
+		"2026-12-17": {CacheRead: 25},
+		"2026-12-18": {Input: 888},
+	}
 	returned := []ledger.EventRecord{
 		{Event: ledger.EventReturned, At: start},
 		{Event: ledger.EventReturned, At: early},
@@ -266,7 +468,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 		{Event: ledger.EventReturned, At: after},
 	}
 
-	got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, tokenDays, returned, reconcile.Quality{}, now, loc)
 
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
@@ -304,8 +506,8 @@ func TestStatsWindowBoundary(t *testing.T) {
 		t.Errorf("ci trend = %#v, want %#v", got.CI.Trend, wantCITrend)
 	}
 
-	if got.Tokens.Sum != 75 {
-		t.Errorf("tokens sum = %d, want 75", got.Tokens.Sum)
+	if got.Tokens.Sum != 75 || got.Tokens.Input != 30 || got.Tokens.Output != 20 || got.Tokens.CacheRead != 25 {
+		t.Errorf("token totals = %+v, want sum 75 with 30/20/25", got.Tokens)
 	}
 	if gotSums, want := statsTokenSums(got.Tokens.Trend), map[string]int64{"2026-11-17": 50, "2026-12-17": 25}; !reflect.DeepEqual(gotSums, want) {
 		t.Errorf("token trend sums = %v, want %v", gotSums, want)
@@ -337,7 +539,7 @@ func TestStatsExclusions(t *testing.T) {
 		statsPhaseMetric(ledger.KindTask, "created..completed", 20, at),
 	}
 
-	got := buildStats("example/app", metrics, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, nil, nil, reconcile.Quality{}, now, loc)
 	want := wireSlice[phaseStats]{
 		{
 			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "In progress",
@@ -389,7 +591,7 @@ func TestStatsPhaseGroupingOrder(t *testing.T) {
 		statsPhaseMetric(ledger.KindUnit, "started..approved", 177, at),
 	}
 
-	got := buildStats("example/app", metrics, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, nil, nil, reconcile.Quality{}, now, loc)
 	want := []struct {
 		kind   ledger.Kind
 		from   ledger.Event
@@ -463,7 +665,7 @@ func TestStatsMedianRounding(t *testing.T) {
 		statsMetric("target-ci", 4, at),
 	}
 
-	got := buildStats("example/app", metrics, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, nil, nil, reconcile.Quality{}, now, loc)
 	wantMedians := map[ledger.Event]int64{
 		ledger.EventCreated:    2,
 		ledger.EventDispatched: 3,
@@ -521,9 +723,15 @@ func TestStatsTimezones(t *testing.T) {
 			{"west", time.FixedZone("UTC-5", -5*60*60), "2026-12-16"},
 		}
 		for _, tc := range cases {
-			got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, tc.loc)
+			tokenDays := map[telemetry.Day]telemetry.Tokens{
+				telemetry.Day(tc.date): {Input: 40, Output: 30},
+			}
+			got := buildStats("example/app", metrics, tokenDays, returned, reconcile.Quality{}, now, tc.loc)
 			if sums := statsTokenSums(got.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{tc.date: 70}) {
 				t.Errorf("%s token trend sums = %v, want {%s: 70}", tc.name, sums, tc.date)
+			}
+			if got.Tokens.Sum != 70 || got.Tokens.Input != 40 || got.Tokens.Output != 30 {
+				t.Errorf("%s token totals = %+v, want sum 70 with 40/30", tc.name, got.Tokens)
 			}
 			if counts := statsReturnedCounts(got.Returned.Trend); !reflect.DeepEqual(counts, map[string]int{tc.date: 1}) {
 				t.Errorf("%s returned trend counts = %v, want {%s: 1}", tc.name, counts, tc.date)
@@ -579,15 +787,14 @@ func TestStatsTimezones(t *testing.T) {
 		if other := tc.records[1].In(loc).Format("2006-01-02"); other != day {
 			t.Fatalf("%s test records fall on different days %q and %q", tc.name, day, other)
 		}
-		metrics := []ledger.Metric{
-			statsMetric("tokens", 10, tc.records[0]),
-			statsMetric("tokens", 20, tc.records[1]),
+		tokenDays := map[telemetry.Day]telemetry.Tokens{
+			telemetry.Day(day): {Input: 10, Output: 20},
 		}
 		returned := []ledger.EventRecord{
 			{Event: ledger.EventReturned, At: tc.records[0]},
 			{Event: ledger.EventReturned, At: tc.records[1]},
 		}
-		got := buildStats("example/app", metrics, returned, reconcile.Quality{}, tc.now, loc)
+		got := buildStats("example/app", nil, tokenDays, returned, reconcile.Quality{}, tc.now, loc)
 
 		tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 		statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)
@@ -690,9 +897,11 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 				t.Fatalf("test record lands on %s, want switch day %s", got, tc.switchDay)
 			}
 
-			metrics := []ledger.Metric{statsMetric("tokens", 123, at)}
+			tokenDays := map[telemetry.Day]telemetry.Tokens{
+				telemetry.Day(tc.switchDay): {Input: 123},
+			}
 			returned := []ledger.EventRecord{{Event: ledger.EventReturned, At: at}}
-			got := buildStats("example/app", metrics, returned, reconcile.Quality{}, now, loc)
+			got := buildStats("example/app", nil, tokenDays, returned, reconcile.Quality{}, now, loc)
 
 			tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 			statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)

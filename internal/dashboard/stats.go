@@ -8,6 +8,7 @@ import (
 
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile"
+	"github.com/wangzw/devflow/internal/telemetry"
 )
 
 const statsWindow = 30 * 24 * time.Hour
@@ -45,7 +46,7 @@ var statsStatusEvents = map[ledger.Event]bool{
 	ledger.EventReopened:   true,
 }
 
-func buildStats(project string, metrics []ledger.Metric, returned []ledger.EventRecord, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
+func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry.Day]telemetry.Tokens, returned []ledger.EventRecord, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
 	start := now.Add(-statsWindow)
 	dates := statsTrendDates(start, now, loc)
 
@@ -58,9 +59,7 @@ func buildStats(project string, metrics []ledger.Metric, returned []ledger.Event
 		CI: ciStats{
 			Trend: wireSlice[ciTrendPoint]{},
 		},
-		Tokens: tokenStats{
-			Trend: make(wireSlice[tokenTrendPoint], len(dates)),
-		},
+		Tokens: statsTokenUsage(tokenDays, dates),
 		ReportedContent: reportedContentStats{
 			Required:   quality.Required,
 			Missing:    quality.Missing,
@@ -70,14 +69,11 @@ func buildStats(project string, metrics []ledger.Metric, returned []ledger.Event
 	}
 	for i, date := range dates {
 		result.Returned.Trend[i] = returnedTrendPoint{Date: date}
-		result.Tokens.Trend[i] = tokenTrendPoint{Date: date}
 	}
 
 	phaseGroups := make(map[statsPhaseKey]*statsPhaseGroup)
 	ciValues := []float64{}
 	ciByDay := make(map[string][]float64)
-	tokenSum := 0.0
-	tokenByDay := make(map[string]float64)
 
 	for _, m := range metrics {
 		if !statsInWindow(m.At, start, now) {
@@ -85,9 +81,6 @@ func buildStats(project string, metrics []ledger.Metric, returned []ledger.Event
 		}
 		day := statsDayKey(m.At, loc)
 		switch m.Name {
-		case "tokens":
-			tokenSum += m.Value
-			tokenByDay[day] += m.Value
 		case "target-ci":
 			ciValues = append(ciValues, m.Value)
 			ciByDay[day] = append(ciByDay[day], m.Value)
@@ -158,11 +151,6 @@ func buildStats(project string, metrics []ledger.Metric, returned []ledger.Event
 		}
 	}
 
-	result.Tokens.Sum = statsRound(tokenSum)
-	for i := range result.Tokens.Trend {
-		result.Tokens.Trend[i].Sum = statsRound(tokenByDay[result.Tokens.Trend[i].Date])
-	}
-
 	returnedByDay := make(map[string]int)
 	for _, record := range returned {
 		if !statsInWindow(record.At, start, now) {
@@ -176,6 +164,30 @@ func buildStats(project string, metrics []ledger.Metric, returned []ledger.Event
 		result.Returned.Count += count
 	}
 
+	return result
+}
+
+func statsTokenUsage(tokenDays map[telemetry.Day]telemetry.Tokens, dates []string) tokenStats {
+	result := tokenStats{
+		Trend: make(wireSlice[tokenTrendPoint], 0, len(dates)),
+	}
+	for _, date := range dates {
+		tokens := tokenDays[telemetry.Day(date)]
+		sum := tokens.Input + tokens.Output + tokens.CacheRead + tokens.CacheCreation
+		result.Trend = append(result.Trend, tokenTrendPoint{
+			Date:          date,
+			Sum:           sum,
+			Input:         tokens.Input,
+			Output:        tokens.Output,
+			CacheRead:     tokens.CacheRead,
+			CacheCreation: tokens.CacheCreation,
+		})
+		result.Sum += sum
+		result.Input += tokens.Input
+		result.Output += tokens.Output
+		result.CacheRead += tokens.CacheRead
+		result.CacheCreation += tokens.CacheCreation
+	}
 	return result
 }
 
