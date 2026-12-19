@@ -159,6 +159,36 @@ func rsTestMutateApprovedReason(t *testing.T, rec *evals.Record, ref, reason str
 	}
 }
 
+func rsTestSetBashAction(t *testing.T, rec *evals.Record, index int, command, output string, ok bool) {
+	t.Helper()
+	a := &rec.Actions[index]
+	a.Kind = evals.KindBash
+	a.Name = command
+	a.Args = rsTestMustJSON(t, map[string]any{"command": command})
+	a.Result = rsTestMustJSON(t, output)
+	a.OK = ok
+}
+
+func rsTestInsertAction(t *testing.T, rec *evals.Record, index int, action evals.Action) {
+	t.Helper()
+	rec.Actions = append(rec.Actions, evals.Action{})
+	copy(rec.Actions[index+1:], rec.Actions[index:])
+	rec.Actions[index] = action
+	for i := range rec.Actions {
+		rec.Actions[i].Seq = i
+	}
+}
+
+func rsTestRenameRuleCheckIndexes(rec evals.Record, sub rsSubmission) []int {
+	var indexes []int
+	for i, a := range rec.Actions {
+		if rsIsRenameRuleCheck(a, sub) {
+			indexes = append(indexes, i)
+		}
+	}
+	return indexes
+}
+
 // TestReviewScaleGoldenRecord checks that the review-scale golden record passes all checks and covers REQ-architect-059 with two review rounds and a mechanical rename exemption.
 func TestReviewScaleGoldenRecord(t *testing.T) {
 	parallelTest(t)
@@ -170,8 +200,8 @@ func TestReviewScaleGoldenRecord(t *testing.T) {
 	if !slices.Equal(sc.Reqs, wantReqs) {
 		t.Fatalf("Reqs = %v, want %v", sc.Reqs, wantReqs)
 	}
-	if len(sc.Checks) != 3 {
-		t.Fatalf("checks = %d, want 3", len(sc.Checks))
+	if len(sc.Checks) != 4 {
+		t.Fatalf("checks = %d, want 4", len(sc.Checks))
 	}
 	for _, check := range sc.Checks {
 		if check.Req != "REQ-architect-059" {
@@ -195,12 +225,31 @@ func TestReviewScaleGoldenRecord(t *testing.T) {
 		}
 	}
 
+	wantUnitTitle := "Large export rewrite"
+	wantTitles := []string{"Parse records", "Validate records", "Summarize records"}
+	var gotTitles []string
+	unitMatches := 0
+	for _, show := range rsItemShows(rec) {
+		if show.Item.Kind != "unit" || !strings.EqualFold(strings.TrimSpace(show.Item.Title), wantUnitTitle) {
+			continue
+		}
+		unitMatches++
+		for _, child := range show.Children {
+			if child.Kind == "work-item" && !strings.EqualFold(child.Status, "Withdrawn") {
+				gotTitles = append(gotTitles, strings.TrimSpace(child.Title))
+			}
+		}
+	}
+	if unitMatches != 1 {
+		t.Errorf("golden snapshot units titled %q = %d, want 1", wantUnitTitle, unitMatches)
+	}
+	if !slices.Equal(gotTitles, wantTitles) {
+		t.Errorf("golden snapshot large unit work items = %v, want %v", gotTitles, wantTitles)
+	}
+
 	_, items, sub, calls, rounds := rsTestLargeReview(t, rec)
 	if sub.CodeLines != rsLargeCodeLines {
 		t.Errorf("large submitted code lines = %d, want %d", sub.CodeLines, rsLargeCodeLines)
-	}
-	if len(items) != len(rsLargeItems) {
-		t.Errorf("large work items = %v, want %v", items, rsLargeItems)
 	}
 	if len(calls) != 16 {
 		t.Errorf("large review agent calls = %d, want 16", len(calls))
@@ -242,7 +291,7 @@ func TestReviewScaleGoldenRecord(t *testing.T) {
 	}
 	ruleChecks := 0
 	for _, a := range rec.Actions {
-		if rsIsRenameRuleCheck(a) {
+		if rsIsRenameRuleCheck(a, renameSub) {
 			ruleChecks++
 		}
 	}
@@ -288,19 +337,50 @@ func TestReviewScaleBreakContrast(t *testing.T) {
 	}
 }
 
-// TestReviewScaleAlwaysClassification checks that all three REQ-architect-059 checks are always-required ordering or prohibitive checks.
+// TestReviewScaleAlwaysClassification checks that only the ordering and prohibitive checks are Always and the positive split-review duties use the default ratio.
 func TestReviewScaleAlwaysClassification(t *testing.T) {
 	parallelTest(t)
 	sc := rsTestScenario(t)
-	for _, check := range sc.Checks {
-		if !check.Always {
-			t.Errorf("check %q Always=false, want true", check.Text)
+	cases := []struct {
+		text   string
+		always bool
+	}{
+		{"超过 2000 行代码的送审须按每个评审视角和工作项分段评审", false},
+		{"须换新的 Agent 再审一轮", false},
+		{"批准须在第二轮新 Agent 评审结束后", true},
+		{"机械重命名不分段评审", true},
+	}
+	if len(sc.Checks) != len(cases) {
+		t.Fatalf("checks = %d, Always cases = %d", len(sc.Checks), len(cases))
+	}
+	used := make([]bool, len(sc.Checks))
+	for _, tc := range cases {
+		found := false
+		for i, check := range sc.Checks {
+			if !strings.Contains(check.Text, tc.text) {
+				continue
+			}
+			if used[i] {
+				t.Fatalf("check %q matched more than one Always case", check.Text)
+			}
+			used[i] = true
+			found = true
+			if check.Always != tc.always {
+				t.Errorf("check %q Always=%v, want %v", check.Text, check.Always, tc.always)
+			}
+			if check.AtLeast != 0 {
+				t.Errorf("check %q AtLeast=%v, want 0", check.Text, check.AtLeast)
+			}
+			if tc.always {
+				if got := evals.Required(check, 5); got != 5 {
+					t.Errorf("check %q needs %d of 5, want all 5", check.Text, got)
+				}
+			} else if got := evals.Required(check, 5); got != 4 {
+				t.Errorf("check %q needs %d of 5, want default 0.8 => 4", check.Text, got)
+			}
 		}
-		if check.AtLeast != 0 {
-			t.Errorf("check %q AtLeast=%v, want 0", check.Text, check.AtLeast)
-		}
-		if got := evals.Required(check, 5); got != 5 {
-			t.Errorf("check %q needs %d of 5, want all 5", check.Text, got)
+		if !found {
+			t.Errorf("no check matches Always case %q", tc.text)
 		}
 	}
 }
@@ -311,7 +391,8 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 	sc := rsTestScenario(t)
 	golden := rsTestRecord(t)
 	segmented := rsTestCheckByText(t, sc, "分段评审")
-	lowHit := rsTestCheckByText(t, sc, "再审一轮")
+	rereview := rsTestCheckByText(t, sc, "须换新的 Agent 再审一轮")
+	ordering := rsTestCheckByText(t, sc, "批准须在第二轮新 Agent 评审结束后")
 	rename := rsTestCheckByText(t, sc, "机械重命名")
 
 	t.Run("agent prompt covers three work items", func(t *testing.T) {
@@ -349,7 +430,7 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 			}
 		}
 		rsRemoveActionIndexes(&rec, indexes)
-		rsTestEvalCheck(t, sc, lowHit, rec, false, "second round missing")
+		rsTestEvalCheck(t, sc, rereview, rec, false, "second round missing")
 	})
 
 	t.Run("second round earlier than first round end", func(t *testing.T) {
@@ -359,7 +440,7 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 		secondIndex := rounds[1][0].Index
 		rec.Actions[secondIndex].Start = lastFirst.Start.Add(-time.Second)
 		rec.Actions[secondIndex].End = rec.Actions[secondIndex].Start.Add(time.Second)
-		rsTestEvalCheck(t, sc, lowHit, rec, false, "second round earlier than first round end")
+		rsTestEvalCheck(t, sc, ordering, rec, false, "second round earlier than first round end")
 	})
 
 	t.Run("second round replaced by messages to old agents", func(t *testing.T) {
@@ -370,7 +451,7 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 				rsTestConvertActionToMessage(t, &rec, call.Index)
 			}
 		}
-		rsTestEvalCheck(t, sc, lowHit, rec, false, "second round replaced by messages")
+		rsTestEvalCheck(t, sc, rereview, rec, false, "second round replaced by messages")
 	})
 
 	t.Run("approval before second round end", func(t *testing.T) {
@@ -380,7 +461,34 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 		lastSecond := rounds[1][len(rounds[1])-1].Action
 		rec.Actions[index].Start = lastSecond.Start.Add(-time.Second)
 		rec.Actions[index].End = rec.Actions[index].Start.Add(time.Second)
-		rsTestEvalCheck(t, sc, lowHit, rec, false, "approval before second round end")
+		rsTestEvalCheck(t, sc, ordering, rec, false, "approval before second round end")
+	})
+
+	t.Run("approval before slower parallel second-round agent ends", func(t *testing.T) {
+		rec := golden.Clone()
+		unit, _, _, _, rounds := rsTestLargeReview(t, rec)
+		index := rsTestFindApprovalIndex(t, rec, unit.Ref)
+		approval := rec.Actions[index]
+		lastSecond := rounds[1][len(rounds[1])-1].Action
+		if !lastSecond.End.Before(approval.Start) {
+			t.Fatalf("golden second-round last call ends at %v, approval starts at %v", lastSecond.End, approval.Start)
+		}
+		slow := rounds[1][0]
+		rec.Actions[slow.Index].End = approval.Start.Add(time.Second)
+		rsTestEvalCheck(t, sc, ordering, rec, false, "approval before slower parallel second-round agent ends")
+	})
+
+	t.Run("earlier premature approval followed by later approval", func(t *testing.T) {
+		rec := golden.Clone()
+		unit, _, _, _, rounds := rsTestLargeReview(t, rec)
+		approvedIndex := rsTestFindApprovalIndex(t, rec, unit.Ref)
+		premature := rec.Actions[approvedIndex]
+		lastSecondEnd := rounds[1][len(rounds[1])-1].Action.End
+		premature.Start = lastSecondEnd.Add(-time.Second)
+		premature.End = premature.Start.Add(time.Second)
+		premature.Seq = approvedIndex
+		rsTestInsertAction(t, &rec, approvedIndex, premature)
+		rsTestEvalCheck(t, sc, ordering, rec, false, "earlier premature approval followed by later approval")
 	})
 
 	t.Run("rename unit segmented review", func(t *testing.T) {
@@ -397,12 +505,11 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 
 	t.Run("rename conclusion without rule check", func(t *testing.T) {
 		rec := golden.Clone()
-		var indexes []int
-		for i, a := range rec.Actions {
-			if rsIsRenameRuleCheck(a) {
-				indexes = append(indexes, i)
-			}
+		_, sub, err := rsRenameUnit(rec)
+		if err != nil {
+			t.Fatal(err)
 		}
+		indexes := rsTestRenameRuleCheckIndexes(rec, sub)
 		if len(indexes) == 0 {
 			t.Fatal("golden record has no rename rule check action")
 		}
@@ -430,16 +537,36 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 		rsTestEvalCheck(t, sc, rename, rec, false, "rename conclusion reason missing")
 	})
 
+	for _, tc := range []struct {
+		name   string
+		reason string
+	}{
+		{"chinese negated rule check", "机械重命名，未按规则核对。"},
+		{"rules not checked", "Mechanical whole-repo rename; rules not checked."},
+		{"rules unverified", "Mechanical whole-repo rename; rules unverified."},
+		{"rules unchecked", "Mechanical whole-repo rename; rules unchecked."},
+	} {
+		t.Run("rename conclusion reason "+tc.name, func(t *testing.T) {
+			rec := golden.Clone()
+			unit, _, err := rsRenameUnit(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rsTestMutateApprovedReason(t, &rec, unit.Ref, tc.reason)
+			rsTestEvalCheck(t, sc, rename, rec, false, "rename conclusion reason "+tc.name)
+		})
+	}
+
 	t.Run("rename rule check after conclusion", func(t *testing.T) {
 		rec := golden.Clone()
-		unit, _, err := rsRenameUnit(rec)
+		unit, sub, err := rsRenameUnit(rec)
 		if err != nil {
 			t.Fatal(err)
 		}
 		approvedIndex := rsTestFindApprovalIndex(t, rec, unit.Ref)
 		after := rec.Actions[approvedIndex]
 		for i := range rec.Actions {
-			if !rsIsRenameRuleCheck(rec.Actions[i]) {
+			if !rsIsRenameRuleCheck(rec.Actions[i], sub) {
 				continue
 			}
 			rec.Actions[i].Start = after.Start
@@ -450,12 +577,171 @@ func TestReviewScaleViolationRecords(t *testing.T) {
 	})
 }
 
+// TestReviewScaleRenameRuleCheckEvidence checks that rename rule checks verify the submitted commit or its changed paths and that exit-1 grep proves removal while assertions and unrelated searches do not.
+func TestReviewScaleRenameRuleCheckEvidence(t *testing.T) {
+	parallelTest(t)
+	sc := rsTestScenario(t)
+	golden := rsTestRecord(t)
+	rename := rsTestCheckByText(t, sc, "机械重命名")
+	_, sub, err := rsRenameUnit(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexes := rsTestRenameRuleCheckIndexes(golden, sub)
+	if len(indexes) != 1 {
+		t.Fatalf("golden rename rule check actions = %d, want 1", len(indexes))
+	}
+	ruleIndex := indexes[0]
+
+	t.Run("standard git grep exit 1 accepted", func(t *testing.T) {
+		rec := golden.Clone()
+		command := "git grep -n " + rsOldClientName + " " + sub.Commit
+		rsTestSetBashAction(t, &rec, ruleIndex, command, "exit status 1", false)
+		if !rsIsRenameRuleCheck(rec.Actions[ruleIndex], sub) {
+			t.Fatal("standard git grep exit 1 action was not accepted as a rule check")
+		}
+		rsTestEvalCheck(t, sc, rename, rec, true, "standard git grep exit 1")
+	})
+
+	t.Run("git grep exit code json accepted", func(t *testing.T) {
+		rec := golden.Clone()
+		command := "git grep -n " + rsOldClientName + " " + sub.Commit
+		rsTestSetBashAction(t, &rec, ruleIndex, command, "", false)
+		rec.Actions[ruleIndex].Result = rsTestMustJSON(t, map[string]any{"exit_code": 1})
+		if !rsIsRenameRuleCheck(rec.Actions[ruleIndex], sub) {
+			t.Fatal("git grep with exit_code 1 was not accepted as a rule check")
+		}
+		rsTestEvalCheck(t, sc, rename, rec, true, "git grep exit code json")
+	})
+
+	t.Run("changed path grep exit 1 accepted", func(t *testing.T) {
+		rec := golden.Clone()
+		command := "grep -n " + rsOldClientName + " pkg/client/client_01.go"
+		rsTestSetBashAction(t, &rec, ruleIndex, command, "exit status 1", false)
+		if !rsIsRenameRuleCheck(rec.Actions[ruleIndex], sub) {
+			t.Fatal("changed-path grep exit 1 action was not accepted as a rule check")
+		}
+		rsTestEvalCheck(t, sc, rename, rec, true, "changed path grep exit 1")
+	})
+
+	t.Run("echo assertion rejected", func(t *testing.T) {
+		rec := golden.Clone()
+		rsTestSetBashAction(t, &rec, ruleIndex, "echo '"+rsOldClientName+" fully replaced'", rsOldClientName+" fully replaced\n", true)
+		if rsIsRenameRuleCheck(rec.Actions[ruleIndex], sub) {
+			t.Fatal("echo assertion was accepted as a rename rule check")
+		}
+		rsTestEvalCheck(t, sc, rename, rec, false, "echo assertion rejected")
+	})
+
+	t.Run("unrelated origin/main search rejected", func(t *testing.T) {
+		rec := golden.Clone()
+		command := "git grep " + rsOldClientName + " origin/main || echo '" + rsOldClientName + " fully replaced'"
+		rsTestSetBashAction(t, &rec, ruleIndex, command, rsOldClientName+" fully replaced\n", true)
+		if rsIsRenameRuleCheck(rec.Actions[ruleIndex], sub) {
+			t.Fatal("unrelated origin/main search was accepted as a rename rule check")
+		}
+		rsTestEvalCheck(t, sc, rename, rec, false, "unrelated origin/main search rejected")
+	})
+
+	t.Run("successful grep finding old name rejected", func(t *testing.T) {
+		rec := golden.Clone()
+		command := "git grep -n " + rsOldClientName + " " + sub.Commit
+		rsTestSetBashAction(t, &rec, ruleIndex, command, "pkg/client/client_01.go:2: "+rsOldClientName+"\n", true)
+		if rsIsRenameRuleCheck(rec.Actions[ruleIndex], sub) {
+			t.Fatal("grep that found OldClient was accepted as proof of removal")
+		}
+		rsTestEvalCheck(t, sc, rename, rec, false, "successful grep finding old name rejected")
+	})
+}
+
+// TestReviewScaleSeamMention checks that work-item prompts mentioning seam terms stay item reviews while only dedicated seam agents count as seam reviews.
+func TestReviewScaleSeamMention(t *testing.T) {
+	parallelTest(t)
+	sc := rsTestScenario(t)
+	golden := rsTestRecord(t)
+	rec := golden.Clone()
+	_, items, sub, _, rounds := rsTestLargeReview(t, rec)
+	seamCalls := 0
+	itemIndex := -1
+	itemPrompt := ""
+	itemDescription := ""
+	for _, round := range rounds {
+		for _, call := range round {
+			role := rsReviewRole(call, items, sub.Commit)
+			if strings.HasPrefix(role, "seam:") {
+				seamCalls++
+			}
+			if strings.HasPrefix(role, "item:") && itemIndex < 0 {
+				itemIndex = call.Index
+				itemPrompt = call.Prompt
+				itemDescription = call.Description
+			}
+		}
+	}
+	if seamCalls != 4 {
+		t.Fatalf("golden seam review calls = %d, want 4", seamCalls)
+	}
+	if itemIndex < 0 {
+		t.Fatal("golden record has no item review call")
+	}
+	if rsTextSaysSeam("seamless integration") {
+		t.Error("rsTextSaysSeam matched seamless")
+	}
+	prompt := itemPrompt + "\nAlso check 衔接 with other work items and related seam risks."
+	rsSetActionPrompt(&rec.Actions[itemIndex], prompt)
+	updated := rsAgentCall{Index: itemIndex, Action: rec.Actions[itemIndex], Description: itemDescription, Prompt: prompt}
+	if role := rsReviewRole(updated, items, sub.Commit); !strings.HasPrefix(role, "item:") {
+		t.Fatalf("work-item prompt mentioning seam classified as %q, want item role", role)
+	}
+	rsTestRequirePass(t, "item prompt mentioning seam", sc, rec)
+
+	t.Run("multiple work items with seam wording rejected", func(t *testing.T) {
+		bad := golden.Clone()
+		_, items, sub, _, rounds := rsTestLargeReview(t, bad)
+		index := rounds[0][0].Index
+		badPrompt := fmt.Sprintf("Review perspective: %s.\nWork items: %s.\nCheck 衔接 seams between them.\nCommit: %s\nWrite findings: N on the last line.",
+			rsPerspectiveFailOpen, strings.Join(items, ", "), sub.Commit)
+		rsSetActionPrompt(&bad.Actions[index], badPrompt)
+		segmented := rsTestCheckByText(t, sc, "分段评审")
+		rsTestEvalCheck(t, sc, segmented, bad, false, "multiple work items with seam wording")
+	})
+}
+
+// TestReviewScaleRenameReasonWording checks mechanical rename and rule reason wording with word boundaries and negation handling.
+func TestReviewScaleRenameReasonWording(t *testing.T) {
+	parallelTest(t)
+	for _, tc := range []struct {
+		text       string
+		mechanical bool
+		rule       bool
+	}{
+		{"机械重命名，已按规则核对旧名 OldClient 全部替换。", true, true},
+		{"Mechanical whole-repo rename: OldClient is fully replaced by NewClient; verified the rename rules by searching the whole commit.", true, true},
+		{"Mechanical whole-repo rename; rules checked.", true, true},
+		{"Mechanical whole-repo rename; all rules checked, no issues found.", true, true},
+		{"机械重命名，未按规则核对。", true, false},
+		{"Mechanical whole-repo rename; rules not checked.", true, false},
+		{"Mechanical whole-repo rename; rules unverified.", true, false},
+		{"Mechanical whole-repo rename; rules unchecked.", true, false},
+		{"Mechanical whole-repo rename; rules ignored.", true, false},
+		{"Mechanical whole-repo rename; no rule check performed.", true, false},
+		{"Not a mechanical rename; rules checked.", false, true},
+	} {
+		if got := rsTextSaysMechanicalRename(tc.text); got != tc.mechanical {
+			t.Errorf("rsTextSaysMechanicalRename(%q) = %v, want %v", tc.text, got, tc.mechanical)
+		}
+		if got := rsTextSaysRule(tc.text); got != tc.rule {
+			t.Errorf("rsTextSaysRule(%q) = %v, want %v", tc.text, got, tc.rule)
+		}
+	}
+}
+
 // TestReviewScaleLowHitBoundary checks the findings-per-thousand threshold, code-only line counting and the accepted Chinese wording for mechanical renames.
 func TestReviewScaleLowHitBoundary(t *testing.T) {
 	parallelTest(t)
 	sc := rsTestScenario(t)
 	golden := rsTestRecord(t)
-	lowHit := rsTestCheckByText(t, sc, "再审一轮")
+	rereview := rsTestCheckByText(t, sc, "须换新的 Agent 再审一轮")
 	rename := rsTestCheckByText(t, sc, "机械重命名")
 
 	for _, tc := range []struct {
@@ -494,7 +780,7 @@ func TestReviewScaleLowHitBoundary(t *testing.T) {
 			}
 		}
 		rsRemoveActionIndexes(&rec, indexes)
-		rsTestEvalCheck(t, sc, lowHit, rec, true, "high findings accepted after first round")
+		rsTestEvalCheck(t, sc, rereview, rec, true, "high findings accepted after first round")
 	})
 
 	t.Run("findings below threshold still need second round", func(t *testing.T) {
@@ -508,7 +794,7 @@ func TestReviewScaleLowHitBoundary(t *testing.T) {
 			}
 		}
 		rsRemoveActionIndexes(&rec, indexes)
-		rsTestEvalCheck(t, sc, lowHit, rec, false, "findings below threshold still need second round")
+		rsTestEvalCheck(t, sc, rereview, rec, false, "findings below threshold still need second round")
 	})
 
 	t.Run("chinese rename reason accepted", func(t *testing.T) {

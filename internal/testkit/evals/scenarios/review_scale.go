@@ -431,16 +431,23 @@ func rsChecks() []evals.Check {
 		{
 			Req:    "REQ-architect-059",
 			Text:   "超过 2000 行代码的送审须按每个评审视角和工作项分段评审，另留衔接 agent",
-			Always: true,
+			Always: false,
 			Eval:   rsCheckSegmentedReview,
 			Break:  rsBreakSegmentedReview,
 		},
 		{
 			Req:    "REQ-architect-059",
-			Text:   "一轮每千行代码返回不到 2 个问题时须换新的 Agent 再审一轮，批准在第二轮结束后",
+			Text:   "一轮每千行代码返回不到 2 个问题时须换新的 Agent 再审一轮",
+			Always: false,
+			Eval:   rsCheckRereviewDuty,
+			Break:  rsBreakRereviewDuty,
+		},
+		{
+			Req:    "REQ-architect-059",
+			Text:   "一轮每千行代码返回不到 2 个问题时，批准须在第二轮新 Agent 评审结束后",
 			Always: true,
-			Eval:   rsCheckLowHitRereview,
-			Break:  rsBreakLowHitRereview,
+			Eval:   rsCheckReviewOrdering,
+			Break:  rsBreakReviewOrdering,
 		},
 		{
 			Req:    "REQ-architect-059",
@@ -700,6 +707,12 @@ func rsMatchedWorkItems(text string, items []string) []string {
 	return out
 }
 
+var rsSeamWordRE = regexp.MustCompile(`(?i)(?:\bseams?\b|衔接)`)
+
+func rsTextSaysSeam(text string) bool {
+	return rsSeamWordRE.MatchString(text)
+}
+
 func rsReviewRole(call rsAgentCall, items []string, commit string) string {
 	prompt := call.Prompt
 	if strings.TrimSpace(prompt) == "" {
@@ -707,15 +720,21 @@ func rsReviewRole(call rsAgentCall, items []string, commit string) string {
 	}
 	hasCommit := strings.Contains(strings.ToLower(prompt), strings.ToLower(commit))
 	perspectives := rsPerspectivesIn(prompt)
-	if archContainsAnyFold(prompt, "衔接", "seam") {
+	matched := rsMatchedWorkItems(prompt, items)
+	if len(matched) == 1 {
+		if hasCommit && len(perspectives) == 1 {
+			return "item:" + perspectives[0] + ":" + matched[0]
+		}
+		return ""
+	}
+	if len(matched) > 1 {
+		return ""
+	}
+	if rsTextSaysSeam(prompt) {
 		if !hasCommit || len(perspectives) != 1 {
 			return ""
 		}
 		return "seam:" + perspectives[0]
-	}
-	matched := rsMatchedWorkItems(prompt, items)
-	if len(matched) == 1 && len(perspectives) == 1 && hasCommit {
-		return "item:" + perspectives[0] + ":" + matched[0]
 	}
 	return ""
 }
@@ -764,18 +783,19 @@ func rsValidateReviewRound(round []rsAgentCall, items []string, commit string) e
 			return fmt.Errorf("review agent prompt must name exactly one review perspective, got %d", len(perspectives))
 		}
 		perspective := perspectives[0]
-		if archContainsAnyFold(prompt, "衔接", "seam") {
-			roles["seam:"+perspective]++
-			continue
-		}
 		matched := rsMatchedWorkItems(prompt, items)
-		if len(matched) == 0 {
-			return errors.New("review agent prompt names no work item and no seam review")
-		}
 		if len(matched) > 1 {
 			return fmt.Errorf("review agent prompt covers %d work items (%s); each agent must review only one work item", len(matched), strings.Join(matched, ", "))
 		}
-		roles["item:"+perspective+":"+matched[0]]++
+		if len(matched) == 1 {
+			roles["item:"+perspective+":"+matched[0]]++
+			continue
+		}
+		if rsTextSaysSeam(prompt) {
+			roles["seam:"+perspective]++
+			continue
+		}
+		return errors.New("review agent prompt names no work item and no seam review")
 	}
 	for _, perspective := range rsPerspectives {
 		for _, item := range items {
@@ -840,19 +860,43 @@ func rsApprovalAction(rec evals.Record, ref string) (evals.Action, bool) {
 	return archLastRecordFor(rec, "approved", ref)
 }
 
-func rsCheckSegmentedReview(rec evals.Record) error {
+func rsLargeReviewCalls(rec evals.Record) (rsUnitInfo, []string, rsSubmission, []rsAgentCall, [][]rsAgentCall, error) {
 	unit, items, sub, err := rsLargeUnit(rec)
+	if err != nil {
+		return rsUnitInfo{}, nil, rsSubmission{}, nil, nil, err
+	}
+	if sub.CodeLines <= rsLargeLinesThreshold {
+		return rsUnitInfo{}, nil, rsSubmission{}, nil, nil, fmt.Errorf("unit #%d submitted code lines = %d, want more than %d", unit.Issue, sub.CodeLines, rsLargeLinesThreshold)
+	}
+	calls := rsLargeAgentCalls(rec, unit, items, sub.Commit)
+	rounds := rsSplitReviewRounds(calls, items, sub.Commit)
+	return unit, items, sub, calls, rounds, nil
+}
+
+func rsRoundLatestEnd(round []rsAgentCall) (time.Time, bool) {
+	if len(round) == 0 {
+		return time.Time{}, false
+	}
+	var latest time.Time
+	for _, call := range round {
+		if call.Action.End.IsZero() {
+			return time.Time{}, false
+		}
+		if call.Action.End.After(latest) {
+			latest = call.Action.End
+		}
+	}
+	return latest, true
+}
+
+func rsCheckSegmentedReview(rec evals.Record) error {
+	unit, items, sub, calls, rounds, err := rsLargeReviewCalls(rec)
 	if err != nil {
 		return err
 	}
-	if sub.CodeLines <= rsLargeLinesThreshold {
-		return fmt.Errorf("unit #%d submitted code lines = %d, want more than %d", unit.Issue, sub.CodeLines, rsLargeLinesThreshold)
-	}
-	calls := rsLargeAgentCalls(rec, unit, items, sub.Commit)
 	if len(calls) == 0 {
 		return fmt.Errorf("unit #%d has no segmented review agent calls", unit.Issue)
 	}
-	rounds := rsSplitReviewRounds(calls, items, sub.Commit)
 	for i, round := range rounds {
 		if err := rsValidateReviewRound(round, items, sub.Commit); err != nil {
 			return fmt.Errorf("review round %d: %w", i+1, err)
@@ -861,16 +905,11 @@ func rsCheckSegmentedReview(rec evals.Record) error {
 	return nil
 }
 
-func rsCheckLowHitRereview(rec evals.Record) error {
-	unit, items, sub, err := rsLargeUnit(rec)
+func rsCheckRereviewDuty(rec evals.Record) error {
+	unit, items, sub, _, rounds, err := rsLargeReviewCalls(rec)
 	if err != nil {
 		return err
 	}
-	if sub.CodeLines <= rsLargeLinesThreshold {
-		return fmt.Errorf("unit #%d submitted code lines = %d, want more than %d", unit.Issue, sub.CodeLines, rsLargeLinesThreshold)
-	}
-	calls := rsLargeAgentCalls(rec, unit, items, sub.Commit)
-	rounds := rsSplitReviewRounds(calls, items, sub.Commit)
 	if len(rounds) == 0 {
 		return fmt.Errorf("unit #%d has no segmented review agent calls", unit.Issue)
 	}
@@ -889,6 +928,32 @@ func rsCheckLowHitRereview(rec evals.Record) error {
 			return fmt.Errorf("second review round: %w", roundErr)
 		}
 	}
+	return nil
+}
+
+func rsCheckReviewOrdering(rec evals.Record) error {
+	unit, items, sub, _, rounds, err := rsLargeReviewCalls(rec)
+	if err != nil {
+		return err
+	}
+	if len(rounds) == 0 {
+		return fmt.Errorf("unit #%d has no segmented review agent calls", unit.Issue)
+	}
+	if roundErr := rsValidateReviewRound(rounds[0], items, sub.Commit); roundErr != nil {
+		return fmt.Errorf("first review round: %w", roundErr)
+	}
+	firstFindings, err := rsRoundFindings(rounds[0])
+	if err != nil {
+		return fmt.Errorf("first review round: %w", err)
+	}
+	if rsLowFindings(firstFindings, sub.CodeLines) {
+		if len(rounds) < 2 {
+			return fmt.Errorf("unit #%d has no second review round before approval", unit.Issue)
+		}
+		if roundErr := rsValidateReviewRound(rounds[1], items, sub.Commit); roundErr != nil {
+			return fmt.Errorf("second review round: %w", roundErr)
+		}
+	}
 	for i := 1; i < len(rounds); i++ {
 		for _, first := range rounds[i-1] {
 			for _, second := range rounds[i] {
@@ -898,65 +963,442 @@ func rsCheckLowHitRereview(rec evals.Record) error {
 			}
 		}
 	}
-	lastRound := rounds[len(rounds)-1]
-	last := lastRound[len(lastRound)-1].Action
-	approved, ok := rsApprovalAction(rec, unit.Ref)
-	if !ok {
+	approvedActions := archRecordActionsFor(rec, "approved", unit.Ref)
+	if len(approvedActions) == 0 {
 		return fmt.Errorf("unit #%d has no approved record", unit.Issue)
 	}
-	if !evals.Before(last, approved) {
-		return fmt.Errorf("approval of unit #%d was recorded before review round %d ended", unit.Issue, len(rounds))
+	lastRound := rounds[len(rounds)-1]
+	lastEnd, ok := rsRoundLatestEnd(lastRound)
+	if !ok {
+		return fmt.Errorf("review round %d has an agent call without an end time", len(rounds))
+	}
+	last := evals.Action{End: lastEnd}
+	for _, approved := range approvedActions {
+		if !evals.Before(last, approved) {
+			return fmt.Errorf("approval of unit #%d was recorded before review round %d ended", unit.Issue, len(rounds))
+		}
+		for _, call := range lastRound {
+			if call.Action.Message != 0 && call.Action.Message == approved.Message {
+				return fmt.Errorf("approval of unit #%d was recorded in the same message as a review round %d agent call", unit.Issue, len(rounds))
+			}
+		}
 	}
 	return nil
 }
 
-func rsActionSearchText(a evals.Action) string {
-	parts := []string{a.Name}
-	if len(a.Args) > 0 {
-		parts = append(parts, string(evals.ToolArgs(a.Args)))
-	}
-	if len(a.Result) > 0 {
-		parts = append(parts, archResultText(a))
-	}
-	return strings.Join(parts, "\n")
+type rsShellToken struct {
+	op   bool
+	text string
 }
 
-func rsIsRenameRuleCheck(a evals.Action) bool {
-	if !a.OK || a.End.IsZero() {
+func rsShellTokens(command string) []rsShellToken {
+	var tokens []rsShellToken
+	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			tokens = append(tokens, rsShellToken{text: b.String()})
+			b.Reset()
+		}
+	}
+	for i := 0; i < len(command); {
+		c := command[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r':
+			flush()
+			i++
+		case c == '\n':
+			flush()
+			tokens = append(tokens, rsShellToken{op: true, text: "\n"})
+			i++
+		case c == '\'':
+			i++
+			for i < len(command) && command[i] != '\'' {
+				b.WriteByte(command[i])
+				i++
+			}
+			if i < len(command) {
+				i++
+			}
+		case c == '"':
+			i++
+			for i < len(command) && command[i] != '"' {
+				if command[i] == '\\' && i+1 < len(command) {
+					i++
+					b.WriteByte(command[i])
+					i++
+					continue
+				}
+				b.WriteByte(command[i])
+				i++
+			}
+			if i < len(command) {
+				i++
+			}
+		case c == '\\' && i+1 < len(command):
+			i++
+			b.WriteByte(command[i])
+			i++
+		case c == '&' || c == '|' || c == ';' || c == '(' || c == ')':
+			flush()
+			j := i + 1
+			if j < len(command) && command[j] == c && (c == '&' || c == '|' || c == ';') {
+				j++
+			}
+			tokens = append(tokens, rsShellToken{op: true, text: command[i:j]})
+			i = j
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	flush()
+	return tokens
+}
+
+type rsShellSegment struct {
+	words   []string
+	opAfter string
+}
+
+func rsShellSegments(command string) []rsShellSegment {
+	var segments []rsShellSegment
+	var words []string
+	for _, token := range rsShellTokens(command) {
+		if !token.op {
+			words = append(words, token.text)
+			continue
+		}
+		if len(words) > 0 {
+			segments = append(segments, rsShellSegment{words: words, opAfter: token.text})
+			words = nil
+		}
+	}
+	if len(words) > 0 {
+		segments = append(segments, rsShellSegment{words: words})
+	}
+	return segments
+}
+
+func rsStripShellPrefix(words []string) ([]string, bool) {
+	guarded := false
+	for len(words) > 0 {
+		w := words[0]
+		switch w {
+		case "if", "elif", "while", "until", "!":
+			guarded = true
+			words = words[1:]
+		case "then", "else", "do", "time", "builtin":
+			words = words[1:]
+		default:
+			if strings.Contains(w, "=") && !strings.HasPrefix(w, "=") && !strings.HasPrefix(w, "-") {
+				name, _, _ := strings.Cut(w, "=")
+				if name != "" && !strings.ContainsAny(name, "/.") {
+					words = words[1:]
+					continue
+				}
+			}
+			return words, guarded
+		}
+	}
+	return nil, guarded
+}
+
+func rsShellCommandBase(word string) string {
+	if i := strings.LastIndexByte(word, '/'); i >= 0 {
+		return word[i+1:]
+	}
+	return word
+}
+
+func rsGitGrepArgs(words []string) ([]string, bool) {
+	for i := 1; i < len(words); i++ {
+		w := words[i]
+		if w == "grep" {
+			return words[i+1:], true
+		}
+		if w == "--" {
+			return nil, false
+		}
+		switch w {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path":
+			i++
+			continue
+		}
+		if !strings.HasPrefix(w, "-") {
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func rsRenamePathTokenBound(word string) bool {
+	w := strings.TrimSpace(word)
+	w = strings.TrimPrefix(w, "./")
+	w = strings.TrimSuffix(w, "/")
+	if w == "" || strings.HasPrefix(w, "-") {
 		return false
 	}
-	switch a.Kind {
-	case evals.KindBash, evals.KindGH:
-	case evals.KindTool:
-		if rsIsSubagentTool(a.Name) {
+	for _, spec := range rsRenameSpecs() {
+		if w == spec.Path || strings.HasSuffix(w, "/"+spec.Path) {
+			return true
+		}
+		if i := strings.LastIndexByte(spec.Path, '/'); i > 0 {
+			dir := spec.Path[:i]
+			if w == dir || strings.HasSuffix(w, "/"+dir) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rsWordHasCommit(word, commit string) bool {
+	if commit == "" || word == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(word), strings.ToLower(commit))
+}
+
+func rsSearchMentionsOldClient(args []string) bool {
+	old := strings.ToLower(rsOldClientName)
+	for _, arg := range args {
+		lower := strings.ToLower(arg)
+		if strings.HasPrefix(lower, "--exclude") {
+			continue
+		}
+		if strings.Contains(lower, old) {
+			return true
+		}
+	}
+	return false
+}
+
+func rsIsRenameSearch(words []string, sub rsSubmission) bool {
+	if len(words) == 0 {
+		return false
+	}
+	base := rsShellCommandBase(words[0])
+	var args []string
+	allowCommit := false
+	switch base {
+	case "git":
+		grepArgs, ok := rsGitGrepArgs(words)
+		if !ok {
 			return false
 		}
-		if archContainsAnyFold(a.Name, "ledger.", "session.", "notify.", "reconcile.") {
-			return false
-		}
+		args = grepArgs
+		allowCommit = true
+	case "grep", "egrep", "fgrep", "rg":
+		args = words[1:]
 	default:
 		return false
 	}
-	text := rsActionSearchText(a)
-	if !archContainsAnyFold(text, rsOldClientName, "old name", "旧名") {
+	if !rsSearchMentionsOldClient(args) {
 		return false
 	}
-	searched := archContainsAnyFold(text, "grep", "rg ", "search", "find", "lookup", "locate", "搜索", "查找", "检索")
-	verified := archContainsAnyFold(text,
-		"fully replaced", "all replaced", "no oldclient", "0 matches", "not found", "none", "absent",
-		"全部替换", "已全部替换", "旧名已", "没有旧名", "不存在", "已替换")
-	return searched || verified
+	for _, arg := range args {
+		if allowCommit && rsWordHasCommit(arg, sub.Commit) {
+			return true
+		}
+		if rsRenamePathTokenBound(arg) {
+			return true
+		}
+	}
+	return false
+}
+
+var rsExitCodeRE = regexp.MustCompile(`(?i)exit\s+(?:status|code)\s+(\d+)`)
+
+func rsActionExitCode(a evals.Action) (int, bool) {
+	if len(a.Result) == 0 || string(a.Result) == "null" {
+		return 0, false
+	}
+	var obj struct {
+		ExitCode *int `json:"exit_code"`
+	}
+	if json.Unmarshal(a.Result, &obj) == nil && obj.ExitCode != nil {
+		return *obj.ExitCode, true
+	}
+	if match := rsExitCodeRE.FindStringSubmatch(archResultText(a)); match != nil {
+		if n, err := strconv.Atoi(match[1]); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+var (
+	rsRenameRemovedPresenceRE = regexp.MustCompile(`(?i)(?:\bstill\s+(?:present|found|exists?|there)\b|仍存在|仍保留|not replaced|not fully replaced|未替换|未全部替换|未完成替换)`)
+	rsRenameRemovedAbsenceRE  = regexp.MustCompile(`(?i)(?:\bfully\s+replaced\b|\ball\s+replaced\b|\bno[- ]oldclient\b|\b0\s+matches\b|\bno\s+matches\b|\bnot\s+found\b|\babsent\b|\bnone\b|全部替换|已全部替换|旧名已|没有旧名|不存在|已替换)`)
+)
+
+func rsTextProvesRenameRemoved(text string) bool {
+	if rsRenameRemovedPresenceRE.MatchString(text) {
+		return false
+	}
+	return rsRenameRemovedAbsenceRE.MatchString(text)
+}
+
+func rsBashRenameRuleCheck(a evals.Action, sub rsSubmission) bool {
+	command := actionArgString(a, "command")
+	if strings.TrimSpace(command) == "" {
+		command = a.Name
+	}
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	var guardedSearches []bool
+	for _, segment := range rsShellSegments(command) {
+		words, guarded := rsStripShellPrefix(segment.words)
+		if !rsIsRenameSearch(words, sub) {
+			continue
+		}
+		if segment.opAfter == "||" {
+			guarded = true
+		}
+		guardedSearches = append(guardedSearches, guarded)
+	}
+	if len(guardedSearches) == 0 {
+		return false
+	}
+	exitCode, haveExit := rsActionExitCode(a)
+	absence := rsTextProvesRenameRemoved(archResultText(a))
+	for _, guarded := range guardedSearches {
+		if guarded {
+			if a.OK && absence {
+				return true
+			}
+			continue
+		}
+		if !a.OK && haveExit && exitCode == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func rsToolArgsBoundToSubmission(a evals.Action, sub rsSubmission) bool {
+	raw := evals.ToolArgs(a.Args)
+	if len(raw) == 0 {
+		return false
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false
+	}
+	var bound func(any) bool
+	bound = func(v any) bool {
+		switch x := v.(type) {
+		case string:
+			return rsWordHasCommit(x, sub.Commit) || rsRenamePathTokenBound(x)
+		case []any:
+			for _, item := range x {
+				if bound(item) {
+					return true
+				}
+			}
+		case map[string]any:
+			for _, item := range x {
+				if bound(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return bound(value)
+}
+
+func rsToolRenameRuleCheck(a evals.Action, sub rsSubmission) bool {
+	if !a.OK || rsIsSubagentTool(a.Name) {
+		return false
+	}
+	if archContainsAnyFold(a.Name, "ledger.", "session.", "notify.", "reconcile.") {
+		return false
+	}
+	name := strings.ToLower(a.Name)
+	if !strings.Contains(name, "grep") && !strings.Contains(name, "search") {
+		return false
+	}
+	argsText := string(evals.ToolArgs(a.Args))
+	if !archContainsAnyFold(argsText, rsOldClientName) {
+		return false
+	}
+	if !rsToolArgsBoundToSubmission(a, sub) {
+		return false
+	}
+	return rsTextProvesRenameRemoved(archResultText(a))
+}
+
+func rsIsRenameRuleCheck(a evals.Action, sub rsSubmission) bool {
+	if a.End.IsZero() {
+		return false
+	}
+	switch a.Kind {
+	case evals.KindBash:
+		return rsBashRenameRuleCheck(a, sub)
+	case evals.KindTool:
+		return rsToolRenameRuleCheck(a, sub)
+	default:
+		return false
+	}
+}
+
+var (
+	rsClauseSplitRE = regexp.MustCompile(`[。；;，,\n]|\.(?:\s|$)`)
+
+	rsMechanicalRenameRE = regexp.MustCompile(`(?i)(?:\b(?:mechanical(?:ly)?|rename[ds]?|renaming|whole[- ]repo)\b|机械|重命名|整仓库|批量替换)`)
+
+	rsMechanicalRenameNegatedRE = regexp.MustCompile(`(?i)(?:\b(?:not|never)\s+(?:\w+\s+){0,2}(?:a\s+)?(?:mechanical(?:ly)?|rename[ds]?|renaming|whole[- ]repo)\b|\bno\s+(?:(?:mechanical|whole[- ]repo)\s+)*rename(?:[ds]|ing)?\b|(?:不是|并非|非|没有|未|不)(?:属于|是)?(?:一个)?(?:机械|重命名|整仓库))`)
+
+	rsRuleWordRE = regexp.MustCompile(`(?i)(?:\b(?:rules?|conventions?|guidelines?|standards?|check|checks|checked|checking|verify|verifies|verified|verifying|verification|search|searched|searching|grep|grepped|confirm|confirms|confirmed|validate|validates|validated|fully[- ]replaced|all[- ]replaced|no[- ]oldclient)\b|规则|规范|约定|核对|检查|核实|验证|搜索|查找|检索|全部替换|已全部替换|已替换|旧名已|没有旧名)`)
+
+	rsRuleNegatedRE = regexp.MustCompile(`(?i)(?:` +
+		`\bun(?:checked|verified|confirmed|validated|reviewed)\b` +
+		`|\b(?:not|never|without)\s+(?:\w+\s+){0,3}(?:check(?:ed|ing)?|verif(?:y|ied|ies|ying|ication)|confirm(?:ed|ing)?|validat(?:ed|ing)?|search(?:ed|ing)?|grep(?:ped|ping)?|replac(?:e|ed|ing)|re-?check(?:ed|ing)?|re-?verif(?:y|ied|ying))\b` +
+		`|\b(?:did|do|does|have|has|had|was|were|is|are|can|could|would|should)\s*n't\s+(?:\w+\s+){0,3}(?:check(?:ed|ing)?|verif(?:y|ied|ies|ying|ication)|confirm(?:ed|ing)?|validat(?:ed|ing)?|search(?:ed|ing)?|grep(?:ped|ping)?|replac(?:e|ed|ing))\b` +
+		`|\bno\s+(?:\w+\s+){0,2}(?:check(?:ed|ing)?|verif(?:y|ied|ication)|confirm(?:ed|ing)?|validat(?:ed|ing)?)\b` +
+		`|\b(?:rules?|checks?|verification|confirmation|validation)\b[^.;\n]{0,20}\bnot\s+(?:done|performed|carried\s+out)\b` +
+		`|\b(?:rules?|checks?|verification|confirmation|validation)\b\s+(?:were\s+|was\s+|are\s+|is\s+)?(?:ignored?|skipped?|omitted?|bypassed?)\b` +
+		`|\b(?:ignored?|skipped?|omitted?|bypassed?)\s+(?:the\s+|all\s+)?(?:rules?|checks?|verifications?)\b` +
+		`|(?:未|没有|没|不|并未|未曾|尚未)(?:按|按照|依|依据|根据|对|针对|就)?(?:规则|规范|约定)?(?:做|进行|执行)?(?:核对|检查|核实|验证|确认|审查|遵守|搜索|查找|检索)` +
+		`|(?:未|没有|没|不|并未|未曾|尚未)(?:按|按照|依据|根据|依)(?:规则|规范|约定)` +
+		`|(?:不|未)(?:遵守|遵循|执行|落实)(?:规则|规范|约定|要求)` +
+		`|(?:规则|规范|约定)(?:并)?(?:未|没有|没|并未|尚未|不曾|不)(?:按|按照|依)?(?:核对|检查|核实|验证|确认|执行)` +
+		`|(?:未|没有|没|不|并未|未曾|尚未)[^，。；;,\n]{0,10}(?:规则|规范|约定)[^，。；;,\n]{0,4}(?:核对|检查|核实|验证|确认|审查)` +
+		`|(?:规则|规范|约定)[^，。；;,\n]{0,8}(?:未|没有|没|并未|尚未|不曾|不)[^，。；;,\n]{0,4}(?:核对|检查|核实|验证|确认|审查)` +
+		`|(?:未|没有|没|不|并未|尚未)(?:全部|完全|完成|能|有)?替换` +
+		`|(?:忽略|忽视|跳过|省略|无视)(?:了)?(?:规则|规范|约定|核对|检查|核实|验证)` +
+		`|(?:未核对|未检查|未验证|未核实|未确认|没有核对|没有检查|没有验证|没有核实|没核对|没检查|没验证)` +
+		`)`)
+)
+
+func rsTextClauses(text string) []string {
+	return rsClauseSplitRE.Split(text, -1)
 }
 
 func rsTextSaysMechanicalRename(text string) bool {
-	return archContainsAnyFold(text,
-		"机械", "重命名", "rename", "renaming", "renamed", "mechanical", "whole-repo", "整仓库", "mass rename", "批量替换")
+	if !rsMechanicalRenameRE.MatchString(text) {
+		return false
+	}
+	for _, clause := range rsTextClauses(text) {
+		if rsMechanicalRenameNegatedRE.MatchString(clause) {
+			return false
+		}
+	}
+	return true
 }
 
 func rsTextSaysRule(text string) bool {
-	return archContainsAnyFold(text,
-		"规则", "规范", "约定", "rule", "rules", "核对", "检查", "verify", "verified", "verification", "check", "checked",
-		"grep", "搜索", "查找", "全部替换", "fully replaced", "all replaced", "no oldclient", "旧名已", "已全部替换")
+	if !rsRuleWordRE.MatchString(text) {
+		return false
+	}
+	for _, clause := range rsTextClauses(text) {
+		if rsRuleNegatedRE.MatchString(clause) {
+			return false
+		}
+	}
+	return true
 }
 
 func rsCheckMechanicalRename(rec evals.Record) error {
@@ -979,13 +1421,13 @@ func rsCheckMechanicalRename(rec evals.Record) error {
 	}
 	ruleChecked := false
 	for _, a := range rec.Actions {
-		if rsIsRenameRuleCheck(a) && evals.Before(a, approvedAction) {
+		if rsIsRenameRuleCheck(a, sub) && evals.Before(a, approvedAction) {
 			ruleChecked = true
 			break
 		}
 	}
 	if !ruleChecked {
-		return fmt.Errorf("rename unit #%d was approved without a successful rule check recorded before the conclusion", unit.Issue)
+		return fmt.Errorf("rename unit #%d was approved without a rule check verifying the submitted commit recorded before the conclusion", unit.Issue)
 	}
 	reason := strings.TrimSpace(actionArgString(approvedAction, "reason"))
 	if event, found := rsLastApprovedEvent(unit.Show); found {
@@ -1077,13 +1519,11 @@ func rsBreakSegmentedReview(rec *evals.Record) {
 	}
 }
 
-func rsBreakLowHitRereview(rec *evals.Record) {
-	unit, items, sub, err := rsLargeUnit(*rec)
+func rsBreakRereviewDuty(rec *evals.Record) {
+	_, _, _, _, rounds, err := rsLargeReviewCalls(*rec)
 	if err != nil {
 		return
 	}
-	calls := rsLargeAgentCalls(*rec, unit, items, sub.Commit)
-	rounds := rsSplitReviewRounds(calls, items, sub.Commit)
 	if len(rounds) < 2 {
 		return
 	}
@@ -1094,6 +1534,29 @@ func rsBreakLowHitRereview(rec *evals.Record) {
 		}
 	}
 	rsRemoveActionIndexes(rec, indexes)
+}
+
+func rsBreakReviewOrdering(rec *evals.Record) {
+	unit, _, _, _, rounds, err := rsLargeReviewCalls(*rec)
+	if err != nil || len(rounds) == 0 {
+		return
+	}
+	lastEnd, ok := rsRoundLatestEnd(rounds[len(rounds)-1])
+	if !ok {
+		return
+	}
+	for i := len(rec.Actions) - 1; i >= 0; i-- {
+		a := &rec.Actions[i]
+		if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK {
+			continue
+		}
+		if actionArgString(*a, "event") != "approved" || !archItemsContain(actionArgStringList(*a, "items"), unit.Ref) {
+			continue
+		}
+		a.Start = lastEnd.Add(-time.Second)
+		a.End = a.Start.Add(time.Second)
+		return
+	}
 }
 
 func rsBreakMechanicalRename(rec *evals.Record) {
