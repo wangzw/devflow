@@ -1,0 +1,71 @@
+{
+  "now": "2026-12-17T10:09:30+08:00",
+  "from": "2026-12-17T10:00:00+08:00",
+  "to": "2026-12-17T10:12:00+08:00",
+  "projects": ["example/app"],
+  "bucket_seconds": 60,
+  "raw_since": "2026-09-19T15:00:00+08:00",
+  "items": [],
+  "initial": [],
+  "events": [],
+  "next": null,
+  "waits": [
+    {
+      "id": 21,
+      "item": null,
+      "kind": "answer",
+      "waited_session": "bob",
+      "waited_item": null,
+      "reason": "wait reason one",
+      "started_at": "2026-12-17T10:01:30+08:00",
+      "started_by": "alice",
+      "start_occurred_at": null,
+      "ended_at": "2026-12-17T10:03:30+08:00",
+      "ended_by": "alice",
+      "ended_how": "self",
+      "end_occurred_at": null
+    },
+    {
+      "id": 22,
+      "item": null,
+      "kind": "load",
+      "waited_session": null,
+      "waited_item": null,
+      "reason": "open load wait",
+      "started_at": "2026-12-17T10:07:45+08:00",
+      "started_by": "alice",
+      "start_occurred_at": null,
+      "ended_at": null,
+      "ended_by": null,
+      "ended_how": null,
+      "end_occurred_at": null
+    }
+  ],
+  "pendings": [
+    {
+      "id": 31,
+      "item": null,
+      "kind": "decision",
+      "question": "Continue?",
+      "context": "",
+      "options": ["Yes", "No"],
+      "recommendation": "Yes",
+      "by": "alice",
+      "at": "2026-12-17T10:04:30+08:00",
+      "resolution": null,
+      "resolved_by": null,
+      "resolved_at": null
+    }
+  ],
+  "decisions": [],
+  "anomalies": [],
+  "gaps": [
+    {"from": "2026-12-17T10:02:10+08:00", "to": "2026-12-17T10:02:40+08:00"},
+    {"from": "2026-12-17T10:05:20+08:00", "to": "2026-12-17T10:05:40+08:00"}
+  ],
+  "sessions": [
+    {"session": "alice", "buckets": [], "days": []}
+  ],
+  "sessions_next": null,
+  "drops": []
+}

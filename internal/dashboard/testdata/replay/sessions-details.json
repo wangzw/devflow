@@ -1,0 +1,48 @@
+{
+  "now": "2026-09-19T18:00:00+08:00",
+  "from": "2026-09-18T00:00:00+08:00",
+  "to": "2026-09-19T18:00:00+08:00",
+  "projects": ["example/app"],
+  "bucket_seconds": 300,
+  "raw_since": "2026-09-19T15:00:00+08:00",
+  "items": [],
+  "initial": [],
+  "events": [],
+  "next": null,
+  "waits": [
+    {
+      "id": 71,
+      "item": null,
+      "kind": "answer",
+      "waited_session": "architect-a",
+      "waited_item": null,
+      "reason": "Which deployment window?",
+      "started_at": "2026-09-19T16:30:00+08:00",
+      "started_by": "engineer-1",
+      "start_occurred_at": null,
+      "ended_at": "2026-09-19T16:32:00+08:00",
+      "ended_by": "architect-a",
+      "ended_how": "self",
+      "end_occurred_at": null
+    }
+  ],
+  "pendings": [],
+  "decisions": [],
+  "anomalies": [],
+  "gaps": [
+    {"from": "2026-09-19T16:40:00+08:00", "to": "2026-09-19T16:41:00+08:00"}
+  ],
+  "sessions": [
+    {
+      "session": "engineer-1",
+      "buckets": [
+        {"start": "2026-09-19T16:30:00+08:00", "active_seconds": 60, "requests": 6, "errors": 0, "tool_calls": 3, "tool_failures": 0, "compactions": 0, "subagents": 0, "tokens": {"input": 10, "output": 5, "cache_read": 0, "cache_creation": 0, "sum": 15}}
+      ],
+      "days": [
+        {"day": "2026-09-18", "active_seconds": 120, "requests": 4, "errors": 0, "tool_calls": 2, "tool_failures": 0, "compactions": 0, "subagents": 0, "tokens": {"input": 30, "output": 20, "cache_read": 0, "cache_creation": 0, "sum": 50}}
+      ]
+    }
+  ],
+  "sessions_next": null,
+  "drops": []
+}

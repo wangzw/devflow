@@ -1,0 +1,33 @@
+{
+  "records": [
+    {
+      "id": 601,
+      "name": "api_request",
+      "at": "2026-09-19T16:30:10+08:00",
+      "attrs": {
+        "model": "claude-sonnet-4-5",
+        "input_tokens": 100,
+        "output_tokens": 20,
+        "cache_read_tokens": 30,
+        "cache_creation_tokens": 40,
+        "duration_ms": 1200,
+        "request_status": "ok",
+        "prompt": "DO NOT SHOW PROMPT",
+        "command": "rm -rf /hidden"
+      }
+    },
+    {
+      "id": 602,
+      "name": "tool_result",
+      "at": "2026-09-19T16:30:20+08:00",
+      "attrs": {
+        "tool_name": "Bash",
+        "success": true,
+        "duration_ms": 350,
+        "prompt": "SECRET_PROMPT",
+        "command": "SECRET_COMMAND"
+      }
+    }
+  ],
+  "next": {"at": "2026-09-19T16:30:20+08:00", "id": 602}
+}
