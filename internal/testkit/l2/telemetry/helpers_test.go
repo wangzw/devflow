@@ -2,9 +2,11 @@ package telemetry
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,7 +19,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/host"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/session"
+	telemetrysvc "github.com/wangzw/devflow/internal/telemetry"
 	"github.com/wangzw/devflow/internal/testkit"
 )
 
@@ -169,6 +175,223 @@ func userPromptRecords(count int, startSequence int64, at time.Time) []*logsv1.L
 func userPromptLogs(t *testing.T, count int, startSequence int64, at time.Time) []byte {
 	t.Helper()
 	return logsBody(t, resourceLogs(nil, userPromptRecords(count, startSequence, at)...))
+}
+
+func apiRequestRecord(sequence int64, at time.Time, tokens telemetrysvc.Tokens, agentID, parentAgentID, workflowRunID string) *logsv1.LogRecord {
+	attrs := map[string]*commonv1.AnyValue{
+		"model":                 anyString("claude-test-model"),
+		"duration_ms":           anyDouble(100),
+		"request_status":        anyString("ok"),
+		"input_tokens":          anyInt(tokens.Input),
+		"output_tokens":         anyInt(tokens.Output),
+		"cache_read_tokens":     anyInt(tokens.CacheRead),
+		"cache_creation_tokens": anyInt(tokens.CacheCreation),
+	}
+	if agentID != "" {
+		attrs["agent_id"] = anyString(agentID)
+	}
+	if parentAgentID != "" {
+		attrs["parent_agent_id"] = anyString(parentAgentID)
+	}
+	if workflowRunID != "" {
+		attrs["workflow.run_id"] = anyString(workflowRunID)
+	}
+	return logRecord("api_request", sequence, at, attrs)
+}
+
+func apiRequestRecords(startSequence int64, count int, at time.Time, tokens telemetrysvc.Tokens, agentID, parentAgentID, workflowRunID string) []*logsv1.LogRecord {
+	records := make([]*logsv1.LogRecord, count)
+	for i := range records {
+		records[i] = apiRequestRecord(startSequence+int64(i), at, tokens, agentID, parentAgentID, workflowRunID)
+	}
+	return records
+}
+
+func exportLogRecords(t *testing.T, s *testkit.FakeSession, records ...*logsv1.LogRecord) {
+	t.Helper()
+	result := s.Export("logs", logsBody(t, resourceLogs(nil, records...)), false)
+	if result.Err != nil || result.Status != http.StatusOK || result.PartialSuccess != nil {
+		t.Fatalf("logs export = %+v, want 200 without partial success", result)
+	}
+}
+
+type ledgerCreateOutput struct {
+	Items []struct {
+		ID int64 `json:"id"`
+	} `json:"items"`
+}
+
+func ledgerCreateItems(t *testing.T, s *testkit.FakeSession, items []map[string]any) []int64 {
+	t.Helper()
+	var out ledgerCreateOutput
+	s.Do(t, "ledger.create", map[string]any{"items": items}, &out)
+	if len(out.Items) != len(items) {
+		t.Fatalf("ledger.create returned %d items, want %d", len(out.Items), len(items))
+	}
+	ids := make([]int64, len(out.Items))
+	for i, item := range out.Items {
+		if item.ID == 0 {
+			t.Fatalf("ledger.create item %d has zero ID", i)
+		}
+		ids[i] = item.ID
+	}
+	return ids
+}
+
+func ledgerLinkAgent(t *testing.T, s *testkit.FakeSession, item int64, kind, ref string) ledger.LinkID {
+	t.Helper()
+	var out struct {
+		Link struct {
+			ID ledger.LinkID `json:"id"`
+		} `json:"link"`
+	}
+	s.Do(t, "ledger.link_agent", map[string]any{
+		"item": strconv.FormatInt(item, 10), "kind": kind, "ref": ref,
+	}, &out)
+	if out.Link.ID == 0 {
+		t.Fatalf("ledger.link_agent returned link %+v, want nonzero ID", out.Link)
+	}
+	return out.Link.ID
+}
+
+func ledgerUnlinkAgent(t *testing.T, s *testkit.FakeSession, linkID ledger.LinkID, reason string) {
+	t.Helper()
+	var out struct {
+		Link struct {
+			ID ledger.LinkID `json:"id"`
+		} `json:"link"`
+	}
+	s.Do(t, "ledger.unlink_agent", map[string]any{"link": linkID, "reason": reason}, &out)
+	if out.Link.ID != linkID {
+		t.Fatalf("ledger.unlink_agent returned link %d, want %d", out.Link.ID, linkID)
+	}
+}
+
+func queryLinkTokens(t testing.TB, h *testkit.Harness, links []ledger.LinkID) map[ledger.LinkID]telemetrysvc.Tokens {
+	t.Helper()
+	svc := testkit.Resolve[telemetrysvc.Service](h)
+	var got map[ledger.LinkID]telemetrysvc.Tokens
+	err := dbtx.Read(context.Background(), h.DB(), func(tx *gorm.DB) error {
+		var readErr error
+		got, readErr = svc.LinkTokens(tx, links)
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("LinkTokens: %v", err)
+	}
+	return got
+}
+
+func queryLinkTokensByDay(t testing.TB, h *testkit.Harness, links []ledger.LinkID, from, to telemetrysvc.Day) map[telemetrysvc.Day]telemetrysvc.Tokens {
+	t.Helper()
+	svc := testkit.Resolve[telemetrysvc.Service](h)
+	var got map[telemetrysvc.Day]telemetrysvc.Tokens
+	err := dbtx.Read(context.Background(), h.DB(), func(tx *gorm.DB) error {
+		var readErr error
+		got, readErr = svc.LinkTokensByDay(tx, links, from, to)
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("LinkTokensByDay: %v", err)
+	}
+	return got
+}
+
+func querySessionUsage(t testing.TB, h *testkit.Harness, sessions []session.SessionID, from, to telemetrysvc.Day) map[session.SessionID]telemetrysvc.Usage {
+	t.Helper()
+	svc := testkit.Resolve[telemetrysvc.Service](h)
+	var got map[session.SessionID]telemetrysvc.Usage
+	err := dbtx.Read(context.Background(), h.DB(), func(tx *gorm.DB) error {
+		var readErr error
+		got, readErr = svc.SessionUsage(tx, sessions, from, to)
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("SessionUsage: %v", err)
+	}
+	return got
+}
+
+func telemetryLocalDay(at time.Time) telemetrysvc.Day {
+	return telemetrysvc.Day(at.In(time.Local).Format("2006-01-02"))
+}
+
+type telemetryAttributionRow struct {
+	Sequence   int64         `gorm:"column:sequence"`
+	Name       string        `gorm:"column:name"`
+	Attributed string        `gorm:"column:attributed"`
+	LinkID     ledger.LinkID `gorm:"column:link_id"`
+}
+
+func telemetryAttributionRows(t testing.TB, h *testkit.Harness, sessionID int64) []telemetryAttributionRow {
+	t.Helper()
+	var rows []telemetryAttributionRow
+	query := h.DB().Raw(`SELECT sequence, name, attributed, link_id FROM telemetry_events`)
+	if sessionID != 0 {
+		query = h.DB().Raw(`SELECT sequence, name, attributed, link_id FROM telemetry_events WHERE session_id = ? ORDER BY sequence`, sessionID)
+	}
+	if err := query.Scan(&rows).Error; err != nil {
+		t.Fatalf("read event attribution: %v", err)
+	}
+	return rows
+}
+
+func telemetryAttributedCount(t testing.TB, h *testkit.Harness, attributed string, linkID ledger.LinkID) int64 {
+	t.Helper()
+	var count int64
+	if err := h.DB().Table("telemetry_events").
+		Where("attributed = ? AND link_id = ?", attributed, int64(linkID)).
+		Count(&count).Error; err != nil {
+		t.Fatalf("count attributed events: %v", err)
+	}
+	return count
+}
+
+func telemetryStateLedgerSeq(t testing.TB, h *testkit.Harness) int64 {
+	t.Helper()
+	var seq int64
+	if err := h.DB().Raw(`SELECT COALESCE(ledger_seq, 0) FROM telemetry_state LIMIT 1`).Scan(&seq).Error; err != nil {
+		t.Fatalf("read telemetry ledger_seq: %v", err)
+	}
+	return seq
+}
+
+func ledgerLatestChangeSeq(t testing.TB, h *testkit.Harness) int64 {
+	t.Helper()
+	var seq int64
+	if err := h.DB().Raw(`SELECT COALESCE(MAX(seq), 0) FROM ledger_changes`).Scan(&seq).Error; err != nil {
+		t.Fatalf("read latest ledger change seq: %v", err)
+	}
+	return seq
+}
+
+func telemetryCleanupLastAt(t testing.TB, db *gorm.DB) time.Time {
+	t.Helper()
+	var rows []struct {
+		LastCleanupAt time.Time `gorm:"column:last_cleanup_at"`
+	}
+	if err := db.Raw(`SELECT last_cleanup_at FROM telemetry_state LIMIT 1`).Scan(&rows).Error; err != nil {
+		t.Fatalf("read cleanup time: %v", err)
+	}
+	if len(rows) == 0 {
+		return time.Time{}
+	}
+	return rows[0].LastCleanupAt
+}
+
+func advanceUntil(t *testing.T, h *testkit.Harness, step time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		h.Clock().Advance(step)
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func resourceMetrics(attrs map[string]*commonv1.AnyValue, metrics ...*metricsv1.Metric) *metricsv1.ResourceMetrics {

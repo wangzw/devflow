@@ -168,7 +168,14 @@ func mergeAttrs(parts ...map[string]*commonv1.AnyValue) map[string]*commonv1.Any
 func TestTelemetrySavedContentExcludesSensitiveValues(t *testing.T) {
 	h := newTelemetryHarness(t)
 	defer stopHarnessWithClock(t, h)
-	session := h.Session("", "engineer-sensitive-scan")
+	h.Register("example/sensitive")
+	h.Settle()
+	session := h.Session("example/sensitive", "engineer-sensitive-scan")
+	unit := ledgerCreateItems(t, session, []map[string]any{
+		{"kind": "unit", "title": "Sensitive scan unit"},
+	})[0]
+	ledgerLinkAgent(t, session, unit, "agent", "agent-safe")
+	flushTelemetry(t, h)
 	key := session.Key()
 	base := h.Clock().Now()
 	at := base.Add(-time.Minute)
@@ -400,13 +407,17 @@ func TestTelemetrySavedContentExcludesSensitiveValues(t *testing.T) {
 			telemetryRowCount(t, h.DB(), "telemetry_daily_tokens") > 0 &&
 			telemetryRowCount(t, h.DB(), "telemetry_daily_tools") > 0 &&
 			telemetryRowCount(t, h.DB(), "telemetry_sessions") > 0 &&
-			telemetryRowCount(t, h.DB(), "telemetry_drops") > 0
+			telemetryRowCount(t, h.DB(), "telemetry_drops") > 0 &&
+			telemetryRowCount(t, h.DB(), "telemetry_agents") > 0 &&
+			telemetryRowCount(t, h.DB(), "telemetry_link_tokens") > 0 &&
+			telemetryRowCount(t, h.DB(), "telemetry_daily_split") > 0
 	})
 
 	tables := telemetryTableNames(t, h.DB())
 	required := []string{
 		"telemetry_events", "telemetry_points", "telemetry_daily", "telemetry_daily_tokens",
 		"telemetry_daily_tools", "telemetry_sessions", "telemetry_drops", "telemetry_runs", "telemetry_state",
+		"telemetry_agents", "telemetry_link_tokens", "telemetry_daily_split",
 	}
 	for _, table := range required {
 		found := false
@@ -505,18 +516,19 @@ func TestTelemetryRetentionChangeCleansOnRestart(t *testing.T) {
 
 	var records []*logsv1.LogRecord
 	sequence := int64(0)
-	addEvents := func(count int, at time.Time) {
+	addEvents := func(count int, at time.Time, agentID string) {
 		for i := 0; i < count; i++ {
 			sequence++
 			records = append(records, logRecord("user_prompt", sequence, at, map[string]*commonv1.AnyValue{
 				"prompt_length": anyInt(10),
+				"agent_id":      anyString(agentID),
 			}))
 		}
 	}
-	addEvents(oldEvents, oldAt)
-	addEvents(expiredEvents, expiredAt)
-	addEvents(keptEvents, keptAt)
-	addEvents(recentEvents, recentAt)
+	addEvents(oldEvents, oldAt, "agent-old")
+	addEvents(expiredEvents, expiredAt, "agent-expired")
+	addEvents(keptEvents, keptAt, "agent-kept")
+	addEvents(recentEvents, recentAt, "agent-recent")
 
 	var points []*metricsv1.NumberDataPoint
 	pointAt := func(at time.Time, index int) *metricsv1.NumberDataPoint {
@@ -551,7 +563,11 @@ func TestTelemetryRetentionChangeCleansOnRestart(t *testing.T) {
 			telemetryRowCount(t, h.DB(), "telemetry_daily") > 0
 	})
 
-	summaryTables := []string{"telemetry_daily", "telemetry_daily_tokens", "telemetry_daily_tools", "telemetry_sessions", "telemetry_drops"}
+	summaryTables := []string{
+		"telemetry_daily", "telemetry_daily_tokens", "telemetry_daily_tools",
+		"telemetry_sessions", "telemetry_drops", "telemetry_agents",
+		"telemetry_link_tokens", "telemetry_daily_split",
+	}
 	before := make(map[string][]string, len(summaryTables))
 	for _, table := range summaryTables {
 		before[table] = telemetryTableSnapshot(t, h.DB(), table)
