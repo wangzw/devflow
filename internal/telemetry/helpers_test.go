@@ -1,20 +1,29 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
+	speedhttp "github.com/vislake/speed/pkg/http"
 
 	"github.com/wangzw/devflow/internal/dbtx"
+	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/session"
 	"github.com/wangzw/devflow/internal/testkit/dbtest"
@@ -56,6 +65,183 @@ func openTelemetryTestDBWithFault(t *testing.T) (*gorm.DB, *dbtest.WriteFault) {
 		Resources: []any{fault.Plugin()},
 	}
 	return dbtest.Open(t, dbtest.Migrations(t, loadMigrationFiles(t)), module), fault
+}
+
+func openTelemetryLedgerTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	return dbtest.Open(t, dbtest.Migrations(t, loadMigrationFiles(t)), ledger.Module(ledger.Options{}))
+}
+
+type ledgerTestDB struct {
+	handle *gorm.DB
+}
+
+func (d ledgerTestDB) DB() *gorm.DB           { return d.handle }
+func (ledgerTestDB) Dialect() speeddb.Dialect { return speeddb.SQLite }
+func (ledgerTestDB) BlindIndex(string) string { return "" }
+func (ledgerTestDB) Open(context.Context, string) (*gorm.DB, error) {
+	return nil, fmt.Errorf("ledger test: Open is not used")
+}
+
+type ledgerTestExternal struct {
+	external.Service
+}
+
+func (ledgerTestExternal) Get(_ *gorm.DB, id external.ProjectID) (external.Project, error) {
+	return external.Project{ID: id, Name: "example/app"}, nil
+}
+
+func (ledgerTestExternal) Find(_ *gorm.DB, name string) (external.Project, error) {
+	return external.Project{ID: 1, Name: name}, nil
+}
+
+func (ledgerTestExternal) ChangeSize(context.Context, external.ProjectID, string, string) (external.Size, error) {
+	return external.Size{}, nil
+}
+
+type ledgerTestSessions struct {
+	session.Service
+}
+
+func (ledgerTestSessions) Require(context.Context, *gorm.DB) (session.Caller, error) {
+	return session.Caller{
+		Session: session.Session{ID: 1, Name: "engineer-ledger", Project: 1},
+		Key:     "ledger-test-key",
+	}, nil
+}
+
+func (ledgerTestSessions) ProjectOf(context.Context, *gorm.DB, string) (external.Project, error) {
+	return external.Project{ID: 1, Name: "example/app"}, nil
+}
+
+func (ledgerTestSessions) Names(_ *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
+	out := make(map[session.SessionID]string, len(ids))
+	for _, id := range ids {
+		if id == 1 {
+			out[id] = "engineer-ledger"
+		}
+	}
+	return out, nil
+}
+
+type ledgerTestEndpoint struct {
+	routes map[string]gin.HandlerFunc
+}
+
+func (e *ledgerTestEndpoint) Route(method, path string, handlers ...gin.HandlerFunc) {
+	if e.routes == nil {
+		e.routes = make(map[string]gin.HandlerFunc)
+	}
+	e.routes[method+" "+path] = handlers[len(handlers)-1]
+}
+
+func (*ledgerTestEndpoint) Use(speedhttp.Middleware) {}
+func (*ledgerTestEndpoint) Accepting() bool          { return true }
+
+type ledgerTestRouter struct {
+	endpoint *ledgerTestEndpoint
+}
+
+func (r *ledgerTestRouter) Endpoint(name string) (speedhttp.Endpoint, error) {
+	if name != "api" {
+		return nil, fmt.Errorf("ledger test: unknown endpoint %q", name)
+	}
+	if r.endpoint == nil {
+		r.endpoint = &ledgerTestEndpoint{}
+	}
+	return r.endpoint, nil
+}
+
+func (*ledgerTestRouter) Endpoints() []string { return []string{"api"} }
+
+func supplyLedgerTest(reg *core.Registry, name string, token, instance any) {
+	reg.Register(core.Module{
+		Name:     name,
+		Provides: []core.Provision{{Token: token}},
+	})
+	reg.Supply(instance, name)
+}
+
+func newLedgerTestRoutes(t *testing.T, handle *gorm.DB) map[string]gin.HandlerFunc {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	router := &ledgerTestRouter{}
+	reg := core.New()
+	supplyLedgerTest(reg, "ledger-test-db", (*speeddb.Database)(nil), ledgerTestDB{handle: handle})
+	supplyLedgerTest(reg, "ledger-test-router", (*speedhttp.Router)(nil), router)
+	supplyLedgerTest(reg, "ledger-test-external", (*external.Service)(nil), ledgerTestExternal{})
+	supplyLedgerTest(reg, "ledger-test-session", (*session.Service)(nil), ledgerTestSessions{})
+	mod := ledger.Module(ledger.Options{})
+	instance, err := mod.New(context.Background(), reg)
+	if err != nil {
+		t.Fatalf("ledger module New: %v", err)
+	}
+	if err := mod.Init(context.Background(), reg, instance); err != nil {
+		t.Fatalf("ledger module Init: %v", err)
+	}
+	if router.endpoint == nil {
+		t.Fatal("ledger module Init registered no routes")
+	}
+	return router.endpoint.routes
+}
+
+func callLedgerTestRoute(t *testing.T, routes map[string]gin.HandlerFunc, suffix string, body any) (int, []byte) {
+	t.Helper()
+	var handler gin.HandlerFunc
+	for key, candidate := range routes {
+		if strings.HasSuffix(key, suffix) {
+			handler = candidate
+			break
+		}
+	}
+	if handler == nil {
+		t.Fatalf("ledger route %q not found in %v", suffix, routes)
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode ledger request %q: %v", suffix, err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1"+suffix, bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = request
+	handler(ctx)
+	return recorder.Code, recorder.Body.Bytes()
+}
+
+func installTelemetryWriteFailure(t *testing.T, handle *gorm.DB) func() {
+	t.Helper()
+	var tables []string
+	if err := handle.Raw(
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'telemetry_%' ORDER BY name`,
+	).Scan(&tables).Error; err != nil {
+		t.Fatalf("list telemetry tables: %v", err)
+	}
+	triggers := make([]string, 0, len(tables)*2)
+	for i, table := range tables {
+		for j, operation := range []string{"INSERT", "UPDATE"} {
+			name := fmt.Sprintf("test_fail_telemetry_%d_%d", i, j)
+			query := fmt.Sprintf(
+				`CREATE TRIGGER %s BEFORE %s ON "%s" BEGIN SELECT RAISE(ABORT, 'injected telemetry write failure'); END`,
+				name, operation, table,
+			)
+			if err := handle.Exec(query).Error; err != nil {
+				t.Fatalf("create telemetry failure trigger %s: %v", name, err)
+			}
+			triggers = append(triggers, name)
+		}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for _, name := range triggers {
+				if err := handle.Exec("DROP TRIGGER " + name).Error; err != nil {
+					t.Fatalf("drop telemetry failure trigger %s: %v", name, err)
+				}
+			}
+		})
+	}
 }
 
 func storeBatch(t testing.TB, db *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {

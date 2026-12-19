@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -448,6 +449,24 @@ func TestRecomputeWorkflowLinkDescendants(t *testing.T) {
 	}
 	day := localDay(base.Add(-time.Minute))
 	requireLinkTokenRows(t, env.db, linkTokenRowsFor(9, 1, day, 4, Tokens{Input: 670}))
+	wantSplit := dailySplitRowsFor(1, day, link, 4, Tokens{Input: 670})
+	wantSplit = append(wantSplit, dailySplitRowsFor(1, day, unattributed, 1, Tokens{Input: 400})...)
+	wantSplit = append(wantSplit, dailySplitRowsFor(2, day, unattributed, 2, Tokens{Input: 1100})...)
+	requireDailySplitRows(t, env.db, wantSplit)
+
+	var usage map[session.SessionID]Usage
+	err := dbtx.Read(context.Background(), env.db, func(tx *gorm.DB) error {
+		var readErr error
+		usage, readErr = newService().SessionUsage(tx, []session.SessionID{1}, Day(day), Day(day))
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("SessionUsage: %v", err)
+	}
+	if got := usage[1]; got.Overhead != (Tokens{}) || got.Attributed != (Tokens{Input: 670}) ||
+		got.Unattributed != (Tokens{Input: 400}) || got.Requests != 5 {
+		t.Errorf("SessionUsage = %+v, want overhead cleared, attributed 670, unattributed 400, requests 5", got)
+	}
 	env.stop()
 }
 
@@ -732,20 +751,35 @@ func TestWriterLedgerFailureRetriesAndAllowsLaterBatches(t *testing.T) {
 
 	t.Run("later Changes failure still writes the batch", func(t *testing.T) {
 		env := newWriterEnv(t, base, DefaultRetention)
+		tokens := Tokens{Input: 10, Output: 2}
+		env.ledger.setLinks([]ledger.AgentLink{{ID: 7, Kind: ledger.LinkAgent, Ref: "a1"}})
+		env.ledger.setChanges([]ledger.Change{linkedChange(1, 8, ledger.LinkAgent, "a1")})
 		env.ledger.failNextChanges(errors.New("changes unavailable"))
-		env.enqueueUserPrompt("key-later", 2, 1, at)
+		env.enqueueAPIRequest("key-later", 2, 1, at, attributionRequestAttrs("ok", "a1", "", "", tokens))
 		env.start()
 		if obs := env.store.next(t); obs.err != nil || len(obs.batch.Events) != 1 {
 			t.Fatalf("batch after changes failure = %+v, err %v", obs.batch, obs.err)
 		}
 		env.waitForTimer(batchGap)
-		if events := readEvents(t, env.db); len(events) != 1 {
-			t.Fatalf("events after changes failure = %+v, want 1", events)
+		if event := eventBySequence(t, env.db, 1); event.Attributed != link || event.LinkID != 7 {
+			t.Fatalf("event during changes failure = (%q, %d), want (link, 7)", event.Attributed, event.LinkID)
 		}
+		day := localDay(at)
+		requireLinkTokenRows(t, env.db, linkTokenRowsFor(7, 2, day, 1, tokens))
+		requireDailySplitRows(t, env.db, dailySplitRowsFor(2, day, link, 1, tokens))
 		requireNoLedgerSeq(t, env.db)
 		if logs := env.logBuffer.String(); !strings.Contains(logs, "telemetry ledger changes read failed") {
 			t.Errorf("logs missing changes read warning: %s", logs)
 		}
+
+		env.clk.Advance(writerInterval)
+		env.waitForTimer(batchGap)
+		if event := eventBySequence(t, env.db, 1); event.Attributed != link || event.LinkID != 8 {
+			t.Fatalf("event after retry = (%q, %d), want (link, 8)", event.Attributed, event.LinkID)
+		}
+		requireLedgerSeq(t, env.db, 1)
+		requireLinkTokenRows(t, env.db, linkTokenRowsFor(8, 2, day, 1, tokens))
+		requireDailySplitRows(t, env.db, dailySplitRowsFor(2, day, link, 1, tokens))
 		env.stop()
 	})
 }
@@ -789,5 +823,79 @@ func TestWriterWriteFailureCountsAndKeepsLedgerState(t *testing.T) {
 	if !found || row.LedgerSeq == nil || *row.LedgerSeq != 5 || row.CleanedUntil == nil || !row.CleanedUntil.Equal(cleanedUntil) {
 		t.Fatalf("state after drop write = %+v (found %v), want ledger_seq 5 and cleaned_until %v", row, found, cleanedUntil)
 	}
+	env.stop()
+}
+
+// TestWriterTelemetryWriteFailureLeavesLedgerRegistrationWorking checks that ledger event recording and agent link registration still succeed while telemetry writes keep failing.
+func TestWriterTelemetryWriteFailureLeavesLedgerRegistrationWorking(t *testing.T) {
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	handle := openTelemetryLedgerTestDB(t)
+	if err := handle.Exec(
+		`INSERT INTO items (id, project_id, kind, title) VALUES (1, 1, 'unit', 'Ledger registration unit')`,
+	).Error; err != nil {
+		t.Fatalf("seed ledger item: %v", err)
+	}
+	routes := newLedgerTestRoutes(t, handle)
+	env := newWriterEnvWithDB(t, base, DefaultRetention, handle, true)
+	removeFailure := installTelemetryWriteFailure(t, handle)
+	t.Cleanup(removeFailure)
+
+	at := base.Add(-time.Minute)
+	env.enqueueUserPrompt("key-telemetry-fail-1", 2, 1, at)
+	env.start()
+	if obs := env.store.next(t); obs.err == nil {
+		t.Fatal("telemetry batch write succeeded while telemetry writes were failing")
+	}
+	env.waitForTimer(batchGap)
+	if events := readEvents(t, handle); len(events) != 0 {
+		t.Fatalf("events after failed telemetry write = %+v, want none", events)
+	}
+
+	status, body := callLedgerTestRoute(t, routes, "/ledger/record", map[string]any{
+		"items": []string{"1"},
+		"event": ledger.EventStarted,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("ledger.record status = %d body = %s, want %d", status, body, http.StatusOK)
+	}
+	status, body = callLedgerTestRoute(t, routes, "/ledger/link_agent", map[string]any{
+		"item": "1",
+		"kind": ledger.LinkAgent,
+		"ref":  "a_live",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("ledger.link_agent status = %d body = %s, want %d", status, body, http.StatusOK)
+	}
+	if got := rowCount(t, handle, "events"); got != 1 {
+		t.Fatalf("ledger events = %d, want 1", got)
+	}
+	if got := rowCount(t, handle, "agent_links"); got != 1 {
+		t.Fatalf("ledger agent_links = %d, want 1", got)
+	}
+	if got := rowCount(t, handle, "ledger_changes"); got < 2 {
+		t.Fatalf("ledger_changes = %d, want at least 2", got)
+	}
+
+	env.enqueueUserPrompt("key-telemetry-fail-2", 2, 2, at)
+	env.clk.Advance(batchGap)
+	env.waitForTimer(writerInterval)
+	env.clk.Advance(writerInterval)
+	if obs := env.store.next(t); obs.err == nil {
+		t.Fatal("second telemetry batch write succeeded while telemetry writes were failing")
+	}
+	env.waitForTimer(batchGap)
+	if events := readEvents(t, handle); len(events) != 0 {
+		t.Fatalf("events after second failed telemetry write = %+v, want none", events)
+	}
+	if runs := readRuns(t, handle); len(runs) != 0 {
+		t.Fatalf("runs after failed telemetry writes = %+v, want none", runs)
+	}
+	if got := rowCount(t, handle, "events"); got != 1 {
+		t.Fatalf("ledger events after failed telemetry writes = %d, want 1", got)
+	}
+	if got := rowCount(t, handle, "agent_links"); got != 1 {
+		t.Fatalf("ledger agent_links after failed telemetry writes = %d, want 1", got)
+	}
+	removeFailure()
 	env.stop()
 }

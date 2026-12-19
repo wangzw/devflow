@@ -475,6 +475,12 @@ func TestStoreAttributionNonRequestEventsAndAgentRows(t *testing.T) {
 	retained = append(retained, makeBatchEvent(t, "key-1", 1, base, "user_prompt", 4, base.Add(3*time.Minute), linkedAttrs))
 	plainAttrs := map[string]AttributeValue{"tool_name": StringValue("Bash"), "success": BoolValue(false), "duration_ms": DoubleValue(5)}
 	retained = append(retained, makeBatchEvent(t, "key-1", 1, base, "tool_result", 5, base.Add(4*time.Minute), plainAttrs))
+	workflowAttrs := agentEventAttrs("a1", "", "wf_later")
+	workflowAttrs["prompt_length"] = IntValue(6)
+	retained = append(retained, makeBatchEvent(t, "key-1", 1, base, "user_prompt", 6, base.Add(5*time.Minute), workflowAttrs))
+	emptyAttrs := agentEventAttrs("a1", "", "")
+	emptyAttrs["prompt_length"] = IntValue(7)
+	retained = append(retained, makeBatchEvent(t, "key-1", 1, base, "user_prompt", 7, base.Add(6*time.Minute), emptyAttrs))
 
 	links := linkTable{
 		{kind: ledger.LinkAgent, ref: "a_linked"}:     7,
@@ -498,6 +504,8 @@ func TestStoreAttributionNonRequestEventsAndAgentRows(t *testing.T) {
 		{"a1", ""},
 		{"a_linked", "wf_linked"},
 		{"", ""},
+		{"a1", "wf_later"},
+		{"a1", ""},
 	}
 	for i, want := range wantColumns {
 		row := events[i]
@@ -509,7 +517,7 @@ func TestStoreAttributionNonRequestEventsAndAgentRows(t *testing.T) {
 
 	runID := result.NewRuns["key-1"]
 	requireAgentRows(t, handle, []agentRow{
-		{RunID: runID, AgentID: "a1", ParentAgentID: "a_new", WorkflowRunID: "wf_first"},
+		{RunID: runID, AgentID: "a1", ParentAgentID: "a_new", WorkflowRunID: "wf_later"},
 		{RunID: runID, AgentID: "a_linked", WorkflowRunID: "wf_linked"},
 	})
 	requireLinkTokenRows(t, handle, nil)
@@ -530,7 +538,7 @@ func TestStoreAttributionNonRequestEventsAndAgentRows(t *testing.T) {
 		t.Fatalf("second run ID = %d, first run ID = %d, want distinct nonzero IDs", runID2, runID)
 	}
 	requireAgentRows(t, handle, []agentRow{
-		{RunID: runID, AgentID: "a1", ParentAgentID: "a_new", WorkflowRunID: "wf_first"},
+		{RunID: runID, AgentID: "a1", ParentAgentID: "a_new", WorkflowRunID: "wf_later"},
 		{RunID: runID, AgentID: "a_linked", WorkflowRunID: "wf_linked"},
 		{RunID: runID2, AgentID: "a1", ParentAgentID: "p_other", WorkflowRunID: "wf_other"},
 	})
@@ -546,7 +554,7 @@ func TestStoreAttributionNonRequestEventsAndAgentRows(t *testing.T) {
 		t.Fatalf("duplicate InsertedEvents = %d, want 0", dup.InsertedEvents)
 	}
 	requireAgentRows(t, handle, []agentRow{
-		{RunID: runID, AgentID: "a1", ParentAgentID: "a_new", WorkflowRunID: "wf_first"},
+		{RunID: runID, AgentID: "a1", ParentAgentID: "a_new", WorkflowRunID: "wf_later"},
 		{RunID: runID, AgentID: "a_linked", WorkflowRunID: "wf_linked"},
 		{RunID: runID2, AgentID: "a1", ParentAgentID: "p_other", WorkflowRunID: "wf_other"},
 	})

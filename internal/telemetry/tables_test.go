@@ -803,9 +803,10 @@ func TestMigrationUpgradeFrom0001(t *testing.T) {
 	).Scan(&runID).Error; err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
+	oldAttrs := `{"agent_id":"a_old","cache_creation_tokens":4,"cache_read_tokens":3,"input_tokens":10,"output_tokens":2,"parent_agent_id":"a_parent","workflow.run_id":"wf_old"}`
 	if err := old.Exec(
 		`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		runID, 41, "api_request", 5, at, at, `{"input_tokens":10}`,
+		runID, 41, "api_request", 5, at, at, oldAttrs,
 	).Error; err != nil {
 		t.Fatalf("seed event: %v", err)
 	}
@@ -854,10 +855,15 @@ func TestMigrationUpgradeFrom0001(t *testing.T) {
 	events := readEvents(t, handle)
 	if len(events) != 1 || events[0].RunID != RunID(runID) || events[0].SessionID != 41 ||
 		events[0].Name != "api_request" || events[0].Sequence != 5 || !events[0].At.Equal(at) ||
-		events[0].Attrs != `{"input_tokens":10}` || events[0].AgentID != "" ||
+		events[0].Attrs != oldAttrs || events[0].AgentID != "" ||
 		events[0].WorkflowRunID != "" || events[0].Attributed != "" || events[0].LinkID != 0 {
 		t.Errorf("upgraded events = %+v, want preserved api_request with default attribution columns", events)
 	}
+	if agents := readAgentRows(t, handle); len(agents) != 0 {
+		t.Errorf("upgraded telemetry_agents = %+v, want none", agents)
+	}
+	requireLinkTokenRows(t, handle, nil)
+	requireDailySplitRows(t, handle, nil)
 	var eventNew struct {
 		AgentID       string `gorm:"column:agent_id"`
 		WorkflowRunID string `gorm:"column:workflow_run_id"`
