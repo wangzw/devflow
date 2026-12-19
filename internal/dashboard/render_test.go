@@ -2164,6 +2164,47 @@ func TestRenderOverLimitAnomaly(t *testing.T) {
 	}
 }
 
+// TestRenderOriginAnomaly checks that the three origin anomaly kinds show
+// readable labels instead of their raw kind names.
+func TestRenderOriginAnomaly(t *testing.T) {
+	t.Parallel()
+	ctx := openRenderPage(t)
+	kinds := []string{"origin-conflict", "origin-unrecorded", "origin-unknown"}
+	labels := []string{
+		"introduced-by conflicts with code trace",
+		"bug-fix unit has no introduced-by record",
+		"bug-fix unit submitted with unknown introduced-by",
+	}
+	anomalies := make([]any, 0, len(kinds))
+	for i, kind := range kinds {
+		anomalies = append(anomalies, map[string]any{
+			"project": "example/app", "id": i + 1, "kind": kind, "item": 75,
+			"text":       "origin anomaly " + kind,
+			"since":      "2026-12-17T09:00:00+08:00",
+			"recipients": []any{"owner"},
+		})
+	}
+	renderValue(t, ctx, map[string]any{
+		"now": "2026-12-17T10:00:00+08:00", "projects": []any{"example/app"},
+		"waiting": []any{}, "active": map[string]any{"tasks": []any{}, "units": []any{}},
+		"anomalies": anomalies, "stats": []any{}, "finished": []any{},
+		"decisions": []any{}, "sessions": []any{},
+	}, "example/app")
+
+	for i, kind := range kinds {
+		want := "Anomaly: " + labels[i]
+		selector := fmt.Sprintf(`#anomalies [data-id="%d"] .kind-tag`, i+1)
+		got := queryText(t, ctx, selector)
+		if got != want {
+			t.Errorf("anomaly %s label = %q, want %q", kind, got, want)
+		}
+		if got == "Anomaly: "+kind {
+			t.Errorf("anomaly %s label = %q, want readable label instead of raw kind name", kind, got)
+		}
+	}
+	assertNoNullish(t, ctx)
+}
+
 // TestRenderWaitAnomalyLabels checks that the three wait anomaly kinds show
 // readable labels rather than their raw kind names, and unknown kinds fall back.
 func TestRenderWaitAnomalyLabels(t *testing.T) {
