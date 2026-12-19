@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -253,6 +254,8 @@ func TestStatsCLIParameterValidation(t *testing.T) {
 		{"stats default config path", []string{"stats", "--project", "example/app"}, []string{"--config", defaultCfg}},
 		{"stats extra positional", []string{"stats", "--project", "example/app", "extra", "--config", cfg}, []string{"devflow stats", "positional", "extra"}},
 		{"origins extra positional", []string{"stats", "origins", "--project", "example/app", "extra", "--config", cfg}, []string{"devflow stats origins", "positional", "extra"}},
+		{"stats extra positional after double dash", []string{"stats", "--project", "example/app", "--config", cfg, "--", "origins"}, []string{"devflow stats", "positional", `"origins"`}},
+		{"origins extra positional after double dash", []string{"stats", "origins", "--project", "example/app", "--config", cfg, "--", "extra"}, []string{"devflow stats origins", "positional", `"extra"`}},
 		{"stats unknown flag", []string{"stats", "--project", "example/app", "--nonesuch", "--config", cfg}, []string{"invalid command-line arguments", "--nonesuch"}},
 		{"stats unknown flag equals", []string{"stats", "--project", "example/app", "--nonesuch=1", "--config", cfg}, []string{"invalid command-line arguments", "--nonesuch"}},
 		{"origins unknown flag", []string{"stats", "origins", "--project", "example/app", "--nonesuch", "--config", cfg}, []string{"invalid command-line arguments", "--nonesuch"}},
@@ -265,6 +268,87 @@ func TestStatsCLIParameterValidation(t *testing.T) {
 			cliTestAssertError(t, result, 2, tc.wants...)
 			if got := hits.Load(); got != before {
 				t.Errorf("stub service received %d request(s), want none", got-before)
+			}
+		})
+	}
+}
+
+// TestStatsCLIEnvironmentVariablesAreIgnored checks that defaults and omitted
+// dates come only from flags when DEVFLOW_* variables are set.
+func TestStatsCLIEnvironmentVariablesAreIgnored(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DEVFLOW_PROJECT", "env/project")
+	t.Setenv("DEVFLOW_FORMAT", "json")
+	t.Setenv("DEVFLOW_TABLE", "summary")
+	t.Setenv("DEVFLOW_FROM", "2020-01-01")
+	t.Setenv("DEVFLOW_TO", "2020-01-02")
+	t.Setenv("DEVFLOW_CONFIG", filepath.Join(t.TempDir(), "env-config.yaml"))
+
+	render := func(t *testing.T, fn func(io.Writer) error) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := fn(&buf); err != nil {
+			t.Fatalf("direct render: %v", err)
+		}
+		return buf.String()
+	}
+	reportJSON := cliStatsTestJSON(t, cliStatsTestReport())
+	originsJSON := cliStatsTestJSON(t, cliStatsTestOriginsReport())
+	cases := []struct {
+		name  string
+		args  []string
+		reply []byte
+		want  string
+	}{
+		{
+			name:  "stats default format and dates",
+			args:  []string{"stats", "--project", "example/app"},
+			reply: reportJSON,
+			want: render(t, func(w io.Writer) error {
+				return stats.RenderTable(w, cliStatsTestDecodeReport(t, reportJSON))
+			}),
+		},
+		{
+			name:  "stats csv default table",
+			args:  []string{"stats", "--project", "example/app", "--format", "csv"},
+			reply: reportJSON,
+			want: render(t, func(w io.Writer) error {
+				return stats.RenderCSV(w, cliStatsTestDecodeReport(t, reportJSON), "units")
+			}),
+		},
+		{
+			name:  "origins default format and dates",
+			args:  []string{"stats", "origins", "--project", "example/app"},
+			reply: originsJSON,
+			want: render(t, func(w io.Writer) error {
+				return stats.RenderOriginsTable(w, cliStatsTestDecodeOriginsReport(t, originsJSON))
+			}),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan cliStatsTestRequest, 1)
+			address := cliStatsTestServer(t, http.StatusOK, "application/json", tc.reply, requests, nil)
+			cfg := cliTestConfigForAddress(t, address)
+			args := append(append([]string{}, tc.args...), "--config", cfg)
+			result := cliRun(args...)
+			if result.code != 0 {
+				t.Fatalf("exit code = %d, want 0; stdout %q; stderr %q", result.code, result.stdout, result.stderr)
+			}
+			if result.stderr != "" {
+				t.Errorf("stderr = %q, want empty", result.stderr)
+			}
+			if result.stdout != tc.want {
+				t.Errorf("stdout = %q, want %q", result.stdout, tc.want)
+			}
+			select {
+			case req := <-requests:
+				want := url.Values{"project": {"example/app"}}.Encode()
+				if req.RawQuery != want {
+					t.Errorf("raw query = %q, want %q without environment dates", req.RawQuery, want)
+				}
+			default:
+				t.Fatal("stub service received no request")
 			}
 		})
 	}
@@ -597,15 +681,28 @@ func TestStatsCLIExitCodeMapping(t *testing.T) {
 		cliTestAssertError(t, result, 1, "is not the devflow service")
 	})
 
+	t.Run("non-devflow json object is runtime failure", func(t *testing.T) {
+		address := cliStatsTestServer(t, http.StatusOK, "application/json", []byte(`{}`), nil, nil)
+		cfg := cliTestConfigForAddress(t, address)
+		for _, args := range [][]string{
+			{"stats", "--project", "example/app", "--format", "json", "--config", cfg},
+			{"stats", "--project", "example/app", "--format", "table", "--config", cfg},
+			{"stats", "origins", "--project", "example/app", "--format", "csv", "--config", cfg},
+		} {
+			result := cliRun(args...)
+			cliTestAssertError(t, result, 1, address, "is not the devflow service")
+		}
+	})
+
 	t.Run("undecodable stats report is runtime failure", func(t *testing.T) {
-		address := cliStatsTestServer(t, http.StatusOK, "application/json", []byte(`{"units":"bad"}`), nil, nil)
+		address := cliStatsTestServer(t, http.StatusOK, "application/json", []byte(`{"project":"example/app","from":"2026-12-01","to":"2026-12-07","units":"bad"}`), nil, nil)
 		cfg := cliTestConfigForAddress(t, address)
 		result := cliRun("stats", "--project", "example/app", "--format", "table", "--config", cfg)
 		cliTestAssertError(t, result, 1, "cannot decode stats response")
 	})
 
 	t.Run("undecodable origins report is runtime failure", func(t *testing.T) {
-		address := cliStatsTestServer(t, http.StatusOK, "application/json", []byte(`{"units":"bad"}`), nil, nil)
+		address := cliStatsTestServer(t, http.StatusOK, "application/json", []byte(`{"project":"example/app","from":"2026-12-01","to":"2026-12-07","units":"bad"}`), nil, nil)
 		cfg := cliTestConfigForAddress(t, address)
 		result := cliRun("stats", "origins", "--project", "example/app", "--format", "csv", "--config", cfg)
 		cliTestAssertError(t, result, 1, "cannot decode defect origins response")
@@ -719,17 +816,81 @@ func TestStatsCLIHelpAndTargets(t *testing.T) {
 	})
 }
 
-// TestStatsCLINoDatabaseAccess checks that a stats command neither creates the data directory nor opens the ledger.
+// TestStatsCLINoDatabaseAccess checks that both stats commands neither create
+// the data directory or database nor take the single-instance lock.
 func TestStatsCLINoDatabaseAccess(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	reply := cliStatsTestJSON(t, cliStatsTestReport())
-	address := cliStatsTestServer(t, http.StatusOK, "application/json", reply, nil, nil)
-	cfg, dataDir := cliStatsTestConfigWithDataDir(t, address)
-	result := cliRun("stats", "--project", "example/app", "--config", cfg)
-	if result.code != 0 {
-		t.Fatalf("exit code = %d, want 0; stdout %q; stderr %q", result.code, result.stdout, result.stderr)
+	reportJSON := cliStatsTestJSON(t, cliStatsTestReport())
+	originsJSON := cliStatsTestJSON(t, cliStatsTestOriginsReport())
+	cases := []struct {
+		name  string
+		args  []string
+		reply []byte
+	}{
+		{"stats", []string{"stats", "--project", "example/app"}, reportJSON},
+		{"origins", []string{"stats", "origins", "--project", "example/app"}, originsJSON},
 	}
-	if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("data directory %s stat error = %v, want not exist", dataDir, err)
-	}
+
+	t.Run("does not create data directory", func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				address := cliStatsTestServer(t, http.StatusOK, "application/json", tc.reply, nil, nil)
+				cfg, dataDir := cliStatsTestConfigWithDataDir(t, address)
+				result := cliRun(append(append([]string{}, tc.args...), "--config", cfg)...)
+				if result.code != 0 {
+					t.Fatalf("exit code = %d, want 0; stdout %q; stderr %q", result.code, result.stdout, result.stderr)
+				}
+				if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("data directory %s stat error = %v, want not exist", dataDir, err)
+				}
+			})
+		}
+	})
+
+	t.Run("does not take lock or open database", func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				address := cliStatsTestServer(t, http.StatusOK, "application/json", tc.reply, nil, nil)
+				cfg, dataDir := cliStatsTestConfigWithDataDir(t, address)
+				if err := os.MkdirAll(dataDir, 0o700); err != nil {
+					t.Fatalf("create data directory: %v", err)
+				}
+				lockPath := filepath.Join(dataDir, "devflow.lock")
+				lockFile, openErr := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+				if openErr != nil {
+					t.Fatalf("create lock file: %v", openErr)
+				}
+				if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					_ = lockFile.Close()
+					t.Fatalf("flock lock file: %v", err)
+				}
+				t.Cleanup(func() {
+					if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN); err != nil {
+						t.Errorf("unlock lock file: %v", err)
+					}
+					if err := lockFile.Close(); err != nil {
+						t.Errorf("close lock file: %v", err)
+					}
+				})
+				sentinel := []byte(`{"pid":1,"started_at":"2026-12-01T00:00:00Z"}`)
+				if _, err := lockFile.WriteAt(sentinel, 0); err != nil {
+					t.Fatalf("write lock file: %v", err)
+				}
+				result := cliRun(append(append([]string{}, tc.args...), "--config", cfg)...)
+				if result.code != 0 {
+					t.Fatalf("exit code = %d, want 0; stdout %q; stderr %q", result.code, result.stdout, result.stderr)
+				}
+				if _, err := os.Stat(filepath.Join(dataDir, "state.db")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("database file stat error = %v, want not exist", err)
+				}
+				got, err := os.ReadFile(lockPath)
+				if err != nil {
+					t.Fatalf("read lock file: %v", err)
+				}
+				if !bytes.Equal(got, sentinel) {
+					t.Errorf("lock file = %q, want unchanged %q", got, sentinel)
+				}
+			})
+		}
+	})
 }

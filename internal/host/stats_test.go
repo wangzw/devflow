@@ -92,6 +92,21 @@ func TestStatsHostTools(t *testing.T) {
 	}
 }
 
+// TestStatsHostOpenAPI checks that the stats routes and operations stay out of /openapi.json.
+func TestStatsHostOpenAPI(t *testing.T) {
+	h, client := statsHostHarness(t)
+	response := dashboardSend(t, client, http.MethodGet, h.URL()+"/openapi.json", nil)
+	if response.status != http.StatusOK {
+		t.Fatalf("GET /openapi.json answered %d, want 200; body %s", response.status, response.body)
+	}
+	openAPI := strings.ToLower(string(response.body))
+	for _, forbidden := range []string{"/api/v1/stats", "/api/v1/stats/origins", "stats", "origins"} {
+		if strings.Contains(openAPI, forbidden) {
+			t.Errorf("GET /openapi.json mentions %q: %s", forbidden, response.body)
+		}
+	}
+}
+
 // TestStatsHostUpToReconcile checks that a service assembled only up to
 // reconcile still starts without the stats module.
 func TestStatsHostUpToReconcile(t *testing.T) {

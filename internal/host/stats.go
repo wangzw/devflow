@@ -381,7 +381,35 @@ func cliStatsArgumentError(args []string, err error) (string, bool) {
 	if !strings.Contains(err.Error(), "positional argument(s)") {
 		return "", false
 	}
-	words := cliCommandWords(args)
+	path, extras, ok := cliStatsPositionalExtras(args)
+	if !ok {
+		return "", false
+	}
+	quoted := make([]string, len(extras))
+	for i, extra := range extras {
+		quoted[i] = fmt.Sprintf("%q", extra)
+	}
+	return fmt.Sprintf("invalid command-line arguments: %s takes no positional arguments (current value %s)",
+		path, strings.Join(quoted, ", ")), true
+}
+
+func cliStatsPositionalExtras(args []string) (string, []string, bool) {
+	words := make([]string, 0, len(args))
+	var afterDash []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			afterDash = args[i+1:]
+			break
+		}
+		switch {
+		case cliFlagTakesValue(arg):
+			i++
+		case strings.HasPrefix(arg, "-"):
+		default:
+			words = append(words, arg)
+		}
+	}
 	var path string
 	var extras []string
 	switch {
@@ -392,15 +420,11 @@ func cliStatsArgumentError(args []string, err error) (string, bool) {
 		path = "devflow stats"
 		extras = words[1:]
 	default:
-		return "", false
+		return "", nil, false
 	}
+	extras = append(extras, afterDash...)
 	if len(extras) == 0 {
-		return "", false
+		return "", nil, false
 	}
-	quoted := make([]string, len(extras))
-	for i, extra := range extras {
-		quoted[i] = fmt.Sprintf("%q", extra)
-	}
-	return fmt.Sprintf("invalid command-line arguments: %s takes no positional arguments (current value %s)",
-		path, strings.Join(quoted, ", ")), true
+	return path, extras, true
 }
