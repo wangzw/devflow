@@ -31,6 +31,59 @@
         ],
         "type": "object"
       },
+      "ledgerAgent": {
+        "properties": {
+          "at": {
+            "description": "Time the link was recorded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "description": "Session name that recorded the link",
+            "type": "string"
+          },
+          "id": {
+            "description": "Agent link ID",
+            "format": "int64",
+            "type": "integer"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ledgerItem",
+            "description": "Item the link belongs to"
+          },
+          "kind": {
+            "description": "Agent link kind: workflow or agent",
+            "type": "string"
+          },
+          "ref": {
+            "description": "Identifier given by Claude Code",
+            "type": "string"
+          },
+          "remove_reason": {
+            "description": "Why the link was removed; null while active",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "removed_at": {
+            "description": "Time the link was removed; null while active",
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "removed_by": {
+            "description": "Session name that removed the link; null while active",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ledgerBlocked": {
         "properties": {
           "since": {
@@ -518,6 +571,13 @@
       },
       "ledgerShowOutput": {
         "properties": {
+          "agents": {
+            "description": "Agent links registered on the item, including removed ones, ordered by ID",
+            "items": {
+              "$ref": "#/components/schemas/ledgerAgent"
+            },
+            "type": "array"
+          },
           "board_met": {
             "description": "Whether all dependencies blocking boarding are met",
             "type": "boolean"
