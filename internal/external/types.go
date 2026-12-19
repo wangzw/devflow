@@ -3,6 +3,7 @@ package external
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -154,6 +155,15 @@ type Size struct {
 	Rules       int      // version of the built-in classification rules.
 }
 
+// Blamed is a commit that wrote lines a commit changed or deleted and how many.
+type Blamed struct {
+	Commit string // full lowercase commit ID of the writer.
+	Lines  int    // number of lines attributed to Commit.
+}
+
+// ErrBlameTimeout marks a Blame call that exceeded its 30-second limit.
+var ErrBlameTimeout = errors.New("timed out (30 seconds)")
+
 // Change is an external change recorded for other modules.
 type Change struct {
 	Seq       int64           // ascending sequence number.
@@ -255,6 +265,8 @@ type Service interface {
 	SegmentCommits(ctx context.Context, id ProjectID, tip, base string) ([]string, error)
 	// ChangeSize returns the net change between base and tip, deriving base from the target branch when base is empty. An invalid-argument error is a definite rejection: tip or base is malformed; tip or a non-empty base is missing from all clones, including shallow clones; base is tip or is not an ancestor of tip; or, when deriving base, tip has no common ancestor with the target branch tip or the common ancestor is tip. Other errors mean the result could not be computed.
 	ChangeSize(ctx context.Context, id ProjectID, tip, base string) (Size, error)
+	// Blame returns the commits that wrote the lines of commit's parent that commit changed or deleted, summed per writer commit and ordered by line count descending, then commit ID ascending. A root commit returns an empty list. A merge commit returns invalid-argument with detail "merge commit"; a commit missing from every readable clone while the registered clone has complete history returns invalid-argument with detail "commit no longer exists"; malformed commit IDs return invalid-argument. Shallow or unreadable clones, a commit only in a shallow clone and git failures return external-unavailable. When the 30-second limit expires the error wraps ErrBlameTimeout, keeps code external-unavailable and has detail "timed out (30 seconds)". Caller cancellation returns context.Cause(ctx) unchanged.
+	Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
 	// Refresh performs an observation round now and returns after results are written. Any failed source returns an error while successful sources are written.
 	Refresh(ctx context.Context, id ProjectID) error
 

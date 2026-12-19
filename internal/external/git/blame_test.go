@@ -760,11 +760,11 @@ func TestBlameHostileConfigReadOnly(t *testing.T) {
 	textconvScript := writeScript(t, hostileDir, "textconv.sh", script)
 	hostileAttrText := "*.txt binary\n*.bin binary\n*.txt diff=evil\n"
 	hostileAttrs := filepath.Join(hostileDir, "attributes")
-	if err := os.WriteFile(hostileAttrs, []byte(hostileAttrText), 0o600); err != nil {
+	if err = os.WriteFile(hostileAttrs, []byte(hostileAttrText), 0o600); err != nil {
 		t.Fatalf("write hostile attributes: %v", err)
 	}
 	ignoreRevs := filepath.Join(hostileDir, "ignore-revs")
-	if err := os.WriteFile(ignoreRevs, []byte(writerB+"\n"), 0o600); err != nil {
+	if err = os.WriteFile(ignoreRevs, []byte(writerB+"\n"), 0o600); err != nil {
 		t.Fatalf("write ignore-revs: %v", err)
 	}
 	missingOrder := filepath.Join(hostileDir, "missing-order-file")
@@ -786,7 +786,7 @@ func TestBlameHostileConfigReadOnly(t *testing.T) {
 		{"color.ui", "always"},
 		{"user.name", "Hostile User"},
 	} {
-		if _, err := repo.Git(clone, "config", config[0], config[1]); err != nil {
+		if _, err = repo.Git(clone, "config", config[0], config[1]); err != nil {
 			t.Fatalf("config %s: %v", config[0], err)
 		}
 	}
@@ -802,11 +802,11 @@ func TestBlameHostileConfigReadOnly(t *testing.T) {
 	fmt.Fprintf(&globalConfig, "[diff]\n\texternal = %s\n\trenames = false\n\tnoprefix = true\n\tmnemonicPrefix = true\n\talgorithm = histogram\n\trenameLimit = 1\n\torderFile = %s\n", stringQuote(extScript), stringQuote(missingOrder))
 	fmt.Fprintf(&globalConfig, "[diff \"evil\"]\n\tcommand = %s\n\ttextconv = %s\n\tbinary = true\n", stringQuote(extScript), stringQuote(textconvScript))
 	fmt.Fprintf(&globalConfig, "[blame]\n\tignoreRevsFile = %s\n\tdate = iso\n", stringQuote(ignoreRevs))
-	if err := os.WriteFile(hostileGlobal, []byte(globalConfig.String()), 0o600); err != nil {
+	if err = os.WriteFile(hostileGlobal, []byte(globalConfig.String()), 0o600); err != nil {
 		t.Fatalf("write hostile global git config: %v", err)
 	}
 	hostileSystem := filepath.Join(hostileDir, "system-config")
-	if err := os.WriteFile(hostileSystem, []byte(fmt.Sprintf("[core]\n\tattributesFile = %s\n\tbigFileThreshold = 1\n", stringQuote(hostileAttrs))), 0o600); err != nil {
+	if err = os.WriteFile(hostileSystem, []byte(fmt.Sprintf("[core]\n\tattributesFile = %s\n\tbigFileThreshold = 1\n", stringQuote(hostileAttrs))), 0o600); err != nil {
 		t.Fatalf("write hostile system config: %v", err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", hostileGlobal)
@@ -825,18 +825,18 @@ func TestBlameHostileConfigReadOnly(t *testing.T) {
 			t.Errorf("restore global attributes: %v", restoreErr)
 		}
 	})
-	if err := os.WriteFile(xdgAttrs, []byte(hostileAttrText), 0o600); err != nil {
+	if err = os.WriteFile(xdgAttrs, []byte(hostileAttrText), 0o600); err != nil {
 		t.Fatalf("write hostile global attributes: %v", err)
 	}
 	repo.Edit(clone, func() {
-		if err := os.WriteFile(filepath.Join(clone, ".gitattributes"), []byte("* binary\n"), 0o600); err != nil {
+		if err = os.WriteFile(filepath.Join(clone, ".gitattributes"), []byte("* binary\n"), 0o600); err != nil {
 			t.Fatalf("modify worktree .gitattributes: %v", err)
 		}
 		infoDir := filepath.Join(clone, ".git", "info")
-		if err := os.MkdirAll(infoDir, 0o700); err != nil {
+		if err = os.MkdirAll(infoDir, 0o700); err != nil {
 			t.Fatalf("create info dir: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(infoDir, "attributes"), []byte("*.txt binary\n"), 0o600); err != nil {
+		if err = os.WriteFile(filepath.Join(infoDir, "attributes"), []byte("*.txt binary\n"), 0o600); err != nil {
 			t.Fatalf("write info attributes: %v", err)
 		}
 	})
