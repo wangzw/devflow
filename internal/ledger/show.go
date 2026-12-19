@@ -45,6 +45,7 @@ type ledgerShowOutput struct {
 	Dependents   []ledgerDependent  `json:"dependents,omitzero" description:"Items waiting on this item"`
 	Events       []ledgerEvent      `json:"events,omitzero" description:"Events in order, including deleted events"`
 	Metrics      []ledgerMetric     `json:"metrics,omitzero" description:"Metrics for this item"`
+	Agents       []ledgerAgent      `json:"agents,omitzero" description:"Agent links registered on the item, including removed ones, ordered by ID"`
 }
 
 type ledgerOtherProject struct {
@@ -521,6 +522,16 @@ func (s *service) showItem(ctx context.Context, tx *gorm.DB, in ledgerShowInput)
 		return ledgerShowOutput{}, err
 	}
 	out.Waits = waits
+
+	linkRows, err := s.AgentLinks(tx, LinkFilter{Items: []ItemID{item.ID}})
+	if err != nil {
+		return ledgerShowOutput{}, err
+	}
+	agents, err := s.wireAgentLinks(tx, linkRows)
+	if err != nil {
+		return ledgerShowOutput{}, err
+	}
+	out.Agents = agents
 	return out, nil
 }
 
