@@ -107,12 +107,13 @@ type CleanupStepResult struct {
 // goroutine, sleeps on no call, and executes at most one batch transaction per
 // Step call. It is not safe for concurrent use.
 type CleanupRound struct {
-	retention time.Duration
-	cutoff    time.Time
-	deadline  time.Time
-	done      bool
-	stopped   bool
-	nextRound time.Time
+	retention        time.Duration
+	cutoff           time.Time
+	deadline         time.Time
+	done             bool
+	stopped          bool
+	watermarkWritten bool
+	nextRound        time.Time
 }
 
 // StartCleanupRound starts a round at now with the given retention, deleting
@@ -162,6 +163,11 @@ func (r *CleanupRound) Step(ctx context.Context, db *gorm.DB, now time.Time) (Cl
 	var result CleanupStepResult
 	wroteState := false
 	err := dbtx.WriteWithLockWait(ctx, db, 0, func(tx *gorm.DB) error {
+		if !r.watermarkWritten {
+			if err := advanceCleanupWatermark(tx, r.cutoff); err != nil {
+				return err
+			}
+		}
 		deleted, err := r.deleteBatch(tx, &result)
 		if err != nil {
 			return err
@@ -181,6 +187,7 @@ func (r *CleanupRound) Step(ctx context.Context, db *gorm.DB, now time.Time) (Cl
 	if err != nil {
 		return CleanupStepResult{}, err
 	}
+	r.watermarkWritten = true
 	if wroteState {
 		r.done = true
 		result.Done = true

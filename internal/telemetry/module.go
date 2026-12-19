@@ -95,7 +95,8 @@ func Module(o Options) core.Module {
 			}
 			receiver := newReceiver(database.DB(), sessions, clk, logger)
 			writer := newWriter(receiver, retention, ledgerService)
-			return &module{receiver: receiver, writer: writer}, nil
+			svc := service{db: database.DB(), clk: clk, retention: retention, logger: logger}
+			return &module{service: svc, receiver: receiver, writer: writer}, nil
 		},
 		Init: func(_ context.Context, reg *core.Registry, instance any) error {
 			m, ok := instance.(*module)

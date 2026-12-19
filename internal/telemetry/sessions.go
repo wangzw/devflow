@@ -1,20 +1,70 @@
 package telemetry
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/session"
 )
 
-type service struct{}
+type service struct {
+	db        *gorm.DB
+	clk       clock.Clock
+	retention time.Duration
+	logger    *slog.Logger
+}
 
 var _ Service = service{}
 
 func newService() Service {
 	return service{}
+}
+
+func (s service) now() time.Time {
+	if s.clk != nil {
+		return normalizeTime(s.clk.Now())
+	}
+	return normalizeTime(clock.Real().Now())
+}
+
+func (s service) retentionPeriod() time.Duration {
+	if s.retention <= 0 {
+		return DefaultRetention
+	}
+	return s.retention
+}
+
+func (s service) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
+}
+
+// RawSince returns the later of now minus retention and the stored cleanup
+// watermark. Reading the watermark fails soft to now minus retention.
+func (s service) RawSince() time.Time {
+	base := s.now().Add(-s.retentionPeriod())
+	var (
+		watermark time.Time
+		found     bool
+	)
+	err := dbtx.Read(context.Background(), s.db, func(tx *gorm.DB) error {
+		var loadErr error
+		watermark, found, loadErr = loadCleanedUntil(tx)
+		return loadErr
+	})
+	if err != nil {
+		s.log().Warn("telemetry cleanup watermark read failed", "error", err)
+		return base
+	}
+	return effectiveRawSince(base, watermark, found)
 }
 
 // LastReceived returns the last time written telemetry was received for each

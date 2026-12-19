@@ -869,20 +869,15 @@ func TestWriterCleanupRunsBetweenBatches(t *testing.T) {
 	}
 
 	env.clk.Advance(batchGap) // telemetry batch gap ends; cleanup is due and starts
-	for step := 0; step < 10; step++ {
+	for step := 0; step < 20; step++ {
 		env.waitForTimer(batchGap)
-		var count int64
-		if err := env.db.Table("telemetry_state").Count(&count).Error; err != nil {
-			t.Fatalf("count cleanup state: %v", err)
-		}
-		if count == 1 {
+		if readCleanupState(t, env.db).Found {
 			break
 		}
 		env.clk.Advance(batchGap)
 	}
-	var stateCount int64
-	if err := env.db.Table("telemetry_state").Count(&stateCount).Error; err != nil || stateCount != 1 {
-		t.Fatalf("cleanup state rows = %d, err %v; want 1", stateCount, err)
+	if state := readCleanupState(t, env.db); !state.Found {
+		t.Fatalf("cleanup state after loop = %+v, want found", state)
 	}
 	events := readEvents(t, env.db)
 	if len(events) != 1 || events[0].SessionID != 2 {
@@ -913,6 +908,290 @@ func TestWriterCleanupRunsBetweenBatches(t *testing.T) {
 		t.Fatalf("cleanup state = %+v, err %v", state, err)
 	}
 	env.stop()
+}
+
+// TestWriterInitializesWatermarkBeforeCleanupAndBatches checks that the writer
+// initializes the cleanup watermark before storing telemetry batches or running
+// cleanup.
+func TestWriterInitializesWatermarkBeforeCleanupAndBatches(t *testing.T) {
+	t.Parallel()
+	base := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	handle := openTelemetryTestDB(t)
+	existingAt := base.Add(-10 * time.Hour)
+	mustStoreBatch(t, handle, Batch{
+		Events: []BatchEvent{makeBatchEvent(t, "existing", 1, existingAt, "user_prompt", 1, existingAt, nil)},
+	}, nil)
+	if err := handle.Exec(
+		`CREATE TRIGGER test_watermark_before_batch BEFORE INSERT ON telemetry_runs
+		 WHEN (SELECT cleaned_until FROM telemetry_state LIMIT 1) IS NULL
+		 BEGIN SELECT RAISE(ABORT, 'batch ran before watermark initialization'); END`,
+	).Error; err != nil {
+		t.Fatalf("create batch guard trigger: %v", err)
+	}
+
+	env := newWriterEnvWithDB(t, base, 24*time.Hour, handle, false)
+	env.lookup.set("new-key", 2)
+	env.sendLogs("new-key", 1, 1, base)
+	env.start()
+	first := env.store.next(t)
+	if first.err != nil || len(first.batch.Events) != 1 {
+		t.Fatalf("first batch = %+v, err %v", first.batch, first.err)
+	}
+	requireWatermark(t, handle, existingAt)
+
+	realDeadline := time.Now().Add(5 * time.Second)
+	for !readCleanupState(t, handle).Found {
+		if time.Now().After(realDeadline) {
+			t.Fatal("cleanup did not finish after initialization")
+		}
+		select {
+		case wait := <-env.waitCh:
+			env.clk.Advance(wait)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	requireWatermark(t, handle, existingAt)
+	env.stop()
+}
+
+// TestWriterWatermarkInitializationFailureDoesNotBlockWrites checks that a failed
+// cleanup watermark initialization still stores telemetry batches while the
+// watermark stays unset.
+func TestWriterWatermarkInitializationFailureDoesNotBlockWrites(t *testing.T) {
+	t.Parallel()
+	base := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	handle, fault := openTelemetryTestDBWithFault(t)
+	env := newWriterEnvWithDB(t, base, 24*time.Hour, handle, true)
+	env.lookup.set("init-fail-key", 3)
+	env.sendLogs("init-fail-key", 1, 1, base.Add(-time.Minute))
+
+	fault.Arm(1)
+	env.start()
+	obs := env.store.next(t)
+	if obs.err != nil {
+		t.Fatalf("telemetry batch after failed watermark initialization: %v", obs.err)
+	}
+	if !fault.Fired() {
+		t.Fatal("write fault did not fire on watermark initialization")
+	}
+	if events := readEvents(t, handle); len(events) != 1 {
+		t.Fatalf("stored events = %d, want 1", len(events))
+	}
+	if _, ok, err := loadCleanedUntil(handle); err != nil || ok {
+		t.Fatalf("cleaned_until = (%v, %v), want unset after failed initialization", ok, err)
+	}
+	if logs := env.logBuffer.String(); !strings.Contains(logs, "telemetry cleanup watermark initialization failed") {
+		t.Fatalf("writer logs missing initialization failure: %s", logs)
+	}
+	env.stop()
+}
+
+// TestWriterWatermarkInitializationRetryUsesUpgradeCandidate checks that a retry
+// after a failed cleanup watermark initialization still uses the candidate
+// captured from the upgrade-time tables before new batches were written.
+func TestWriterWatermarkInitializationRetryUsesUpgradeCandidate(t *testing.T) {
+	t.Parallel()
+	base := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+
+	t.Run("existing raw rows", func(t *testing.T) {
+		handle, fault := openTelemetryTestDBWithFault(t)
+		first := base.Add(-10 * time.Hour)
+		newest := base.Add(-time.Hour)
+		mustStoreBatch(t, handle, Batch{
+			Events: []BatchEvent{
+				makeBatchEvent(t, "existing", 1, first, "user_prompt", 1, first, nil),
+				makeBatchEvent(t, "existing", 1, newest, "user_prompt", 2, newest, nil),
+			},
+		}, nil)
+		env := newWriterEnvWithDB(t, base, 24*time.Hour, handle, false)
+		env.lookup.set("new-key", 2)
+		env.sendLogs("new-key", 1, 1, base)
+
+		fault.Arm(1)
+		if !env.w.runRound(false) {
+			t.Fatal("runRound after failed watermark initialization wrote no batch")
+		}
+		obs := env.store.next(t)
+		if obs.err != nil || len(obs.batch.Events) != 1 {
+			t.Fatalf("batch after failed watermark initialization = (%+v, %v), want one event", obs.batch, obs.err)
+		}
+		if !fault.Fired() {
+			t.Fatal("write fault did not fire on watermark initialization")
+		}
+		if events := readEvents(t, handle); len(events) != 3 {
+			t.Fatalf("stored events = %d, want 3", len(events))
+		}
+		if _, ok, err := loadCleanedUntil(handle); err != nil || ok {
+			t.Fatalf("cleaned_until = (%v, %v), want unset after failed initialization", ok, err)
+		}
+
+		env.w.ensureWatermarkInitialized(base.Add(cleanupStateReadWait))
+		requireWatermark(t, handle, newest)
+	})
+
+	t.Run("empty tables with cleanup history", func(t *testing.T) {
+		handle, fault := openTelemetryTestDBWithFault(t)
+		lastCleanup := base.Add(-time.Hour)
+		if err := writeCleanupState(handle, stateRow{
+			LastCleanupAt: lastCleanup,
+			LastRetention: int64(48 * time.Hour / time.Second),
+		}); err != nil {
+			t.Fatalf("seed cleanup state: %v", err)
+		}
+		env := newWriterEnvWithDB(t, base, 48*time.Hour, handle, false)
+		env.lookup.set("new-key", 2)
+		env.sendLogs("new-key", 1, 1, base)
+
+		fault.Arm(1)
+		if !env.w.runRound(false) {
+			t.Fatal("runRound after failed watermark initialization wrote no batch")
+		}
+		obs := env.store.next(t)
+		if obs.err != nil || len(obs.batch.Events) != 1 {
+			t.Fatalf("batch after failed watermark initialization = (%+v, %v), want one event", obs.batch, obs.err)
+		}
+		if !fault.Fired() {
+			t.Fatal("write fault did not fire on watermark initialization")
+		}
+		if _, ok, err := loadCleanedUntil(handle); err != nil || ok {
+			t.Fatalf("cleaned_until = (%v, %v), want unset after failed initialization", ok, err)
+		}
+
+		env.w.ensureWatermarkInitialized(base.Add(cleanupStateReadWait))
+		requireWatermark(t, handle, lastCleanup.Add(-48*time.Hour))
+	})
+}
+
+func openWatermarkReadFailureEnv(t *testing.T, base time.Time) (*writerEnv, *atomic.Bool, *atomic.Int64, <-chan struct{}) {
+	t.Helper()
+	handle := openTelemetryTestDB(t)
+	var failReads atomic.Bool
+	failReads.Store(true)
+	if err := handle.Callback().Query().Before("gorm:query").Register(
+		"telemetry_test:fail_watermark_state_read",
+		func(tx *gorm.DB) {
+			if !failReads.Load() || tx.Statement == nil || tx.Statement.Table != "telemetry_state" {
+				return
+			}
+			_ = tx.AddError(errors.New("injected telemetry state read failure"))
+		},
+	); err != nil {
+		t.Fatalf("register telemetry state read failure: %v", err)
+	}
+	env := newWriterEnvWithDB(t, base, 24*time.Hour, handle, true)
+	var rounds atomic.Int64
+	extraRound := make(chan struct{}, 1)
+	env.w.onRound = func(drain bool) {
+		if !drain && rounds.Add(1) > 1 {
+			select {
+			case extraRound <- struct{}{}:
+			default:
+			}
+		}
+	}
+	return env, &failReads, &rounds, extraRound
+}
+
+// TestWriterWatermarkInitFailureWaitsForRetry checks that without a captured
+// watermark candidate a failed initialization does not re-enter runRound before
+// the retry deadline, writes no batch before the retry succeeds, and stops
+// promptly while waiting.
+func TestWriterWatermarkInitFailureWaitsForRetry(t *testing.T) {
+	t.Parallel()
+	base := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+
+	t.Run("waits until retry deadline", func(t *testing.T) {
+		env, failReads, rounds, extraRound := openWatermarkReadFailureEnv(t, base)
+		wakeIgnored := make(chan struct{}, 1)
+		env.w.onWakeIgnored = func() { wakeIgnored <- struct{}{} }
+		env.lookup.set("retry-key", 2)
+		env.sendLogs("retry-key", 1, 1, base.Add(-time.Minute))
+		env.start()
+		waitTimer := time.NewTimer(5 * time.Second)
+		defer waitTimer.Stop()
+		select {
+		case got := <-env.waitCh:
+			if got != writerInterval {
+				t.Fatalf("writer wait after failed initialization = %s, want %s", got, writerInterval)
+			}
+		case <-extraRound:
+			t.Fatalf("runRound calls before retry deadline = %d, want 1", rounds.Load())
+		case <-waitTimer.C:
+			t.Fatal("writer did not wait after failed watermark initialization")
+		}
+		if logs := env.logBuffer.String(); !strings.Contains(logs, "telemetry cleanup watermark initialization failed") {
+			t.Fatalf("writer logs missing initialization failure: %s", logs)
+		}
+		if got := rounds.Load(); got != 1 {
+			t.Fatalf("runRound calls before retry deadline = %d, want 1", got)
+		}
+		if env.store.hasPending() {
+			t.Fatal("writer stored a batch before watermark initialization succeeded")
+		}
+		if events := readEvents(t, env.db); len(events) != 0 {
+			t.Fatalf("stored events before watermark initialization succeeded = %d, want 0", len(events))
+		}
+		env.lookup.set("wake-key", 4)
+		env.sendLogs("wake-key", batchMaxRecords-1, 1, base.Add(-time.Minute))
+		wakeTimer := time.NewTimer(2 * time.Second)
+		defer wakeTimer.Stop()
+		select {
+		case <-wakeIgnored:
+		case <-env.waitCh:
+			t.Fatalf("runRound calls after queue wake before retry deadline = %d, want 1", rounds.Load())
+		case <-extraRound:
+			t.Fatalf("runRound calls after queue wake before retry deadline = %d, want 1", rounds.Load())
+		case <-wakeTimer.C:
+			t.Fatal("writer did not ignore queue wake before retry deadline")
+		}
+		if got := rounds.Load(); got != 1 {
+			t.Fatalf("runRound calls after queue wake before retry deadline = %d, want 1", got)
+		}
+		if events := readEvents(t, env.db); len(events) != 0 {
+			t.Fatalf("stored events after queue wake before initialization succeeded = %d, want 0", len(events))
+		}
+
+		failReads.Store(false)
+		env.clk.Advance(cleanupStateReadWait)
+		obs := env.store.next(t)
+		if obs.err != nil || len(obs.batch.Events) != batchMaxRecords {
+			t.Fatalf("batch after watermark initialization retry = (%+v, %v), want %d events", obs.batch, obs.err, batchMaxRecords)
+		}
+		requireWatermark(t, env.db, base.Add(-24*time.Hour))
+		env.stop()
+	})
+
+	t.Run("stop wakes writer before retry deadline", func(t *testing.T) {
+		env, _, rounds, extraRound := openWatermarkReadFailureEnv(t, base)
+		env.start()
+		waitTimer := time.NewTimer(5 * time.Second)
+		defer waitTimer.Stop()
+		select {
+		case got := <-env.waitCh:
+			if got != writerInterval {
+				t.Fatalf("writer wait after failed initialization = %s, want %s", got, writerInterval)
+			}
+		case <-extraRound:
+			t.Fatalf("runRound calls before retry deadline = %d, want 1", rounds.Load())
+		case <-waitTimer.C:
+			t.Fatal("writer did not wait after failed watermark initialization")
+		}
+		if logs := env.logBuffer.String(); !strings.Contains(logs, "telemetry cleanup watermark initialization failed") {
+			t.Fatalf("writer logs missing initialization failure: %s", logs)
+		}
+		if got := rounds.Load(); got != 1 {
+			t.Fatalf("runRound calls before retry deadline = %d, want 1", got)
+		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := env.w.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop while writer waited for watermark initialization retry: %v", err)
+		}
+		if got := rounds.Load(); got != 1 {
+			t.Fatalf("runRound calls after stop = %d, want 1", got)
+		}
+		env.stop()
+	})
 }
 
 func TestWriterDoesNotCacheRunsFromFailedTransaction(t *testing.T) {
@@ -1039,14 +1318,7 @@ func TestWriterCleanupRunsWhileBatchesKeepArriving(t *testing.T) {
 	env.start()
 
 	realDeadline := time.Now().Add(5 * time.Second)
-	for {
-		var rows int64
-		if err := env.db.Table("telemetry_state").Count(&rows).Error; err != nil {
-			t.Fatalf("count cleanup state: %v", err)
-		}
-		if rows == 1 {
-			break
-		}
+	for !readCleanupState(t, env.db).Found {
 		if time.Now().After(realDeadline) {
 			t.Fatal("cleanup did not run while telemetry batches kept arriving")
 		}
@@ -1202,6 +1474,7 @@ func TestWriterCleanupReschedulesAfterRoundTimeout(t *testing.T) {
 		t.Fatalf("insert expired events: %v", err)
 	}
 
+	env.w.ensureWatermarkInitialized(base)
 	env.w.ensureCleanupLoaded(base)
 	if !env.w.cleanupLoaded || !env.w.nextCleanupAt.Equal(base) {
 		t.Fatalf("cleanup loaded = %v, next = %v; want loaded with next %v", env.w.cleanupLoaded, env.w.nextCleanupAt, base)

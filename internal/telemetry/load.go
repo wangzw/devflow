@@ -46,6 +46,18 @@ func loadState(tx *gorm.DB) (stateRow, bool, error) {
 	return row, true, nil
 }
 
+// loadCleanedUntil returns the stored cleanup watermark when one exists.
+func loadCleanedUntil(tx *gorm.DB) (time.Time, bool, error) {
+	row, found, err := loadState(tx)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if !found || row.CleanedUntil == nil {
+		return time.Time{}, false, nil
+	}
+	return normalizeTime(*row.CleanedUntil), true, nil
+}
+
 // loadLedgerSeq returns the saved ledger change sequence, or zero when none is stored.
 func loadLedgerSeq(tx *gorm.DB) (int64, error) {
 	row, found, err := loadState(tx)

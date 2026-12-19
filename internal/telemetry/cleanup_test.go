@@ -907,6 +907,34 @@ func TestCleanupRunAndStateWriteFailureKeepCommittedDeletes(t *testing.T) {
 	}
 }
 
+// TestCleanupStateWritePreservesWatermarkAndLedgerSeq checks that saving completion state keeps cleaned_until and ledger_seq.
+func TestCleanupStateWritePreservesWatermarkAndLedgerSeq(t *testing.T) {
+	handle := openTelemetryTestDB(t)
+	now := normalizeTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))
+	retention := 24 * time.Hour
+	cleanedUntil := now.Add(-2 * time.Hour)
+	if err := handle.Exec(
+		`INSERT INTO telemetry_state (last_cleanup_at, last_retention, cleaned_until, ledger_seq) VALUES (?, ?, ?, ?)`,
+		now.Add(-48*time.Hour), int64(DefaultRetention/time.Second), cleanedUntil, 42,
+	).Error; err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	round, err := StartCleanupRound(now, retention)
+	if err != nil {
+		t.Fatalf("StartCleanupRound: %v", err)
+	}
+	res, err := round.Step(context.Background(), handle, now)
+	if err != nil || !res.Done {
+		t.Fatalf("cleanup step = (%+v, %v), want Done", res, err)
+	}
+	row, found := readStateRow(t, handle)
+	if !found || !row.LastCleanupAt.Equal(now) || row.LastRetention != int64(retention/time.Second) ||
+		row.CleanedUntil == nil || !row.CleanedUntil.Equal(cleanedUntil) ||
+		row.LedgerSeq == nil || *row.LedgerSeq != 42 {
+		t.Fatalf("state after cleanup = %+v (found %v), want watermark %v, ledger_seq 42 and new cleanup time", row, found, cleanedUntil)
+	}
+}
+
 // TestCleanupEmptyAndRepeatedStep checks that an empty round saves state and repeated steps do nothing.
 func TestCleanupEmptyAndRepeatedStep(t *testing.T) {
 	t.Parallel()

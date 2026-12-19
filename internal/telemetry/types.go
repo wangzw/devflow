@@ -15,6 +15,9 @@ type Service interface {
 	// telemetry, read from telemetry_sessions. Sessions without telemetry are
 	// absent from the result.
 	LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
+	// RawSince returns the later of now minus retention and the stored cleanup
+	// watermark.
+	RawSince() time.Time
 	// LinkTokens returns the total tokens attributed to each link ID across all
 	// sessions and days, read from telemetry_link_tokens. Links without requests
 	// have the zero value, and empty input returns an empty map.
