@@ -1,0 +1,141 @@
+{
+  "now": "2026-12-17T18:00:00+08:00",
+  "from": "2026-12-17T10:00:00+08:00",
+  "to": "2026-12-17T18:00:00+08:00",
+  "projects": ["example/app", "example/lib"],
+  "bucket_seconds": 60,
+  "raw_since": "2026-09-19T15:00:00+08:00",
+  "items": [
+    {"id": 1, "kind": "unit", "title": "Unit one", "issue": "example/app#12", "status": "submitted", "parent": null},
+    {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "started", "parent": null}
+  ],
+  "initial": [
+    {
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": "example/app#12", "status": "submitted"},
+      "status": "submitted",
+      "since": "2026-12-17T09:30:00+08:00",
+      "rework": true
+    }
+  ],
+  "events": [
+    {
+      "id": 101,
+      "at": "2026-12-17T10:05:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T10:05:00+08:00",
+      "by": "architect-a",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": "example/app#12", "status": "submitted"},
+      "event": "submitted",
+      "commit": "abc1234",
+      "note": "",
+      "reason": "",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 102,
+      "at": "2026-12-17T10:30:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T10:30:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "started"},
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    }
+  ],
+  "next": {"display_at": "2026-12-17T10:30:00+08:00", "id": 102},
+  "waits": [
+    {
+      "id": 11,
+      "item": {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "started"},
+      "kind": "load",
+      "waited_session": null,
+      "waited_item": null,
+      "reason": "waiting for a load slot",
+      "started_at": "2026-12-17T11:00:00+08:00",
+      "started_by": "engineer-1",
+      "start_occurred_at": null,
+      "ended_at": "2026-12-17T11:25:00+08:00",
+      "ended_by": "engineer-1",
+      "ended_how": "self",
+      "end_occurred_at": null
+    }
+  ],
+  "pendings": [
+    {
+      "id": 21,
+      "item": {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "started"},
+      "kind": "decision",
+      "question": "Deploy to the test environment?",
+      "context": "",
+      "options": ["Deploy", "Wait"],
+      "recommendation": "Deploy",
+      "by": "architect-a",
+      "at": "2026-12-17T12:00:00+08:00",
+      "resolution": null,
+      "resolved_by": null,
+      "resolved_at": null
+    }
+  ],
+  "decisions": [
+    {
+      "id": 31,
+      "source": "user",
+      "question": "Deploy to the test environment?",
+      "options": ["Deploy", "Wait"],
+      "choice": "Deploy",
+      "reason": "test environment is free",
+      "undo": "stop deployment",
+      "by": "architect-a",
+      "at": "2026-12-17T12:10:00+08:00",
+      "corrections": []
+    }
+  ],
+  "anomalies": [
+    {
+      "id": 41,
+      "kind": "issue-unrecorded",
+      "item": {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "started"},
+      "text": "issue 5 is missing",
+      "recipients": ["engineer-1"],
+      "raised_at": "2026-12-17T13:00:00+08:00",
+      "dismissed_at": null,
+      "dismiss_reason": null,
+      "dismiss_decision": null,
+      "cleared_at": null
+    }
+  ],
+  "gaps": [
+    {"from": "2026-12-17T15:49:00+08:00", "to": "2026-12-17T16:52:00+08:00"}
+  ],
+  "sessions": [
+    {"session": "architect-a", "buckets": [], "days": []},
+    {
+      "session": "engineer-1",
+      "buckets": [
+        {
+          "start": "2026-12-17T14:10:00+08:00",
+          "active_seconds": 30,
+          "requests": 6,
+          "errors": 0,
+          "tool_calls": 3,
+          "tool_failures": 0,
+          "compactions": 1,
+          "subagents": 0,
+          "tokens": {"input": 10, "output": 5, "cache_read": 2, "cache_creation": 1, "sum": 18}
+        }
+      ],
+      "days": []
+    }
+  ],
+  "sessions_next": "engineer-2",
+  "drops": [
+    {"day": "2026-12-17", "reason": "malformed", "count": 3}
+  ]
+}

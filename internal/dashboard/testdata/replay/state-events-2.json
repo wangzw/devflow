@@ -1,0 +1,38 @@
+{
+  "now": "2026-12-17T18:00:05+08:00",
+  "from": "2026-12-17T10:00:00+08:00",
+  "to": "2026-12-17T18:00:00+08:00",
+  "events": [
+    {
+      "id": 103,
+      "at": "2026-12-17T11:25:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T11:25:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 2, "kind": "unit", "title": "Unit two", "issue": null, "status": "started"},
+      "event": "started",
+      "commit": "",
+      "note": "",
+      "reason": "",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
+      "id": 104,
+      "at": "2026-12-17T14:40:00+08:00",
+      "occurred_at": "2026-12-17T14:30:00+08:00",
+      "display_at": "2026-12-17T14:30:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": "example/app#12", "status": "submitted"},
+      "event": "submitted",
+      "commit": "def5678",
+      "note": "",
+      "reason": "",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": true
+    }
+  ],
+  "next": {"display_at": "2026-12-17T14:30:00+08:00", "id": 104}
+}

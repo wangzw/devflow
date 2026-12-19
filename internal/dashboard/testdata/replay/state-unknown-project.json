@@ -1,0 +1,7 @@
+{
+  "type": "urn:devflow:unknown-project",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "project example/missing is not registered",
+  "projects": ["example/app", "example/lib"]
+}

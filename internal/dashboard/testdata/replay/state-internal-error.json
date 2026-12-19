@@ -1,0 +1,6 @@
+{
+  "type": "urn:devflow:internal",
+  "title": "Internal Server Error",
+  "status": 500,
+  "detail": "Internal service error; the ledger was not changed"
+}

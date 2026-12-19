@@ -1,0 +1,10 @@
+{
+  "now": "2026-12-17T18:00:15+08:00",
+  "from": "2026-12-17T10:00:00+08:00",
+  "to": "2026-12-17T18:00:00+08:00",
+  "sessions": [
+    {"session": "engineer-2", "buckets": [], "days": []},
+    {"session": "engineer-3", "buckets": [], "days": []}
+  ],
+  "sessions_next": "engineer-4"
+}

@@ -1,0 +1,23 @@
+{
+  "now": "2026-12-17T18:00:10+08:00",
+  "from": "2026-12-17T10:00:00+08:00",
+  "to": "2026-12-17T18:00:00+08:00",
+  "events": [
+    {
+      "id": 105,
+      "at": "2026-12-17T17:50:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T17:50:00+08:00",
+      "by": "architect-a",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": "example/app#12", "status": "approved"},
+      "event": "approved",
+      "commit": "",
+      "note": "",
+      "reason": "",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    }
+  ],
+  "next": null
+}

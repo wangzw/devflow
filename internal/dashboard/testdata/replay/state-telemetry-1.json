@@ -1,0 +1,17 @@
+{
+  "records": [
+    {
+      "id": 501,
+      "name": "api_request",
+      "at": "2026-12-17T14:10:01+08:00",
+      "attrs": {"model": "claude-sonnet", "input_tokens": 100, "output_tokens": 20, "duration_ms": 1200, "ok": true}
+    },
+    {
+      "id": 502,
+      "name": "tool_result",
+      "at": "2026-12-17T14:10:05+08:00",
+      "attrs": {"tool": "Bash", "duration_ms": 350, "ok": true}
+    }
+  ],
+  "next": {"at": "2026-12-17T14:10:05+08:00", "id": 502}
+}

@@ -1,0 +1,11 @@
+{
+  "records": [
+    {
+      "id": 505,
+      "name": "api_request",
+      "at": "2026-12-17T14:10:45+08:00",
+      "attrs": {"model": "claude-opus", "input_tokens": 50, "output_tokens": 10, "duration_ms": 900, "ok": true}
+    }
+  ],
+  "next": null
+}
