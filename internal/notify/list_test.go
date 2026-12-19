@@ -557,7 +557,7 @@ func commitSecondNotificationAndDeleteFirst(
 		t.Fatalf("open second connection: %v", err)
 	}
 	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
+		if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, sql.ErrConnDone) {
 			t.Errorf("close second connection: %v", closeErr)
 		}
 	}()
@@ -648,7 +648,7 @@ func TestListUnaffectedByUncommittedWriter(t *testing.T) {
 		if rollbackErr := otherTx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
 			t.Errorf("rollback other write transaction: %v", rollbackErr)
 		}
-		if closeErr := conn.Close(); closeErr != nil {
+		if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, sql.ErrConnDone) {
 			t.Errorf("close second connection: %v", closeErr)
 		}
 	})
