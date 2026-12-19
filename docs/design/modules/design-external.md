@@ -236,6 +236,8 @@ func Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
 | 登记的克隆历史不完整（浅克隆），有克隆打不开或读不到，git 失败 | `external-unavailable`，调用方以后重试 |
 | 30 秒之内没有完成 | 超时的错误，写“timed out (30 seconds)”，调用方能与上一行区分 |
 
+`Blamed` 按 `Lines` 从多到少排列，行数相同的按 `Commit` 升序，`Commit` 是小写完整编号。提交没有父提交时返回空列表。未登记的项目返回 `unknown-project`，提交不是 7 至 64 位十六进制数时返回 `invalid-argument`，`detail` 沿用其他查提交方法的写法。超时对应的错误包住 `external.ErrBlameTimeout`，调用方用 `errors.Is(err, external.ErrBlameTimeout)` 辨认，错误码仍是 `external-unavailable`。
+
 ### 外部变化
 
 ```go
@@ -551,7 +553,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 | 目标分支的 CI | 已实现 | `internal/external/ci.go`、`internal/external/ci_rounds.go` |
 | 查提交和合并段 | 已实现 | `internal/external/resolve.go`、`internal/external/commits.go`、`internal/external/fetch.go` |
 | 改动规模 | 已实现 | `internal/external/size.go`、`internal/external/size_rules.go`、`internal/external/git/size.go` |
-| issue 的类型和提出时间 | 未实现 | — |
-| 写入的提交（`Blame`） | 未实现 | — |
+| issue 的类型和提出时间 | 已实现 | `internal/external/issues.go`、`internal/external/part.go`、`internal/external/migrations/sqlite/0003_issue_metadata.sql` |
+| 写入的提交（`Blame`） | 已实现 | `internal/external/blame.go`、`internal/external/git/blame.go` |
 | 外部变化 | 已实现 | `internal/external/changes.go` |
 | 读不到的记录 | 已实现 | `internal/external/outages.go`、`internal/external/round.go` |
