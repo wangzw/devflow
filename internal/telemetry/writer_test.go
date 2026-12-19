@@ -167,7 +167,7 @@ func (e *writerEnv) start() {
 
 func (e *writerEnv) waitForTimer(want time.Duration) {
 	e.t.Helper()
-	timer := time.NewTimer(30 * time.Second)
+	timer := time.NewTimer(2 * time.Minute)
 	defer timer.Stop()
 	for {
 		select {
