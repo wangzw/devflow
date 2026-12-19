@@ -143,7 +143,7 @@ func TestReportedContentMigrationUpgrade(t *testing.T) {
 	for _, row := range applied {
 		files = append(files, row.File)
 	}
-	wantFiles := []string{"0001_create.sql", "0002_events_commit_at.sql", "0003_reported_content.sql", "0004_event_sizes.sql", "0005_waits.sql", "0006_metrics_project_at.sql"}
+	wantFiles := []string{"0001_create.sql", "0002_events_commit_at.sql", "0003_reported_content.sql", "0004_event_sizes.sql", "0005_waits.sql", "0006_metrics_project_at.sql", "0007_agent_links.sql"}
 	if !reflect.DeepEqual(files, wantFiles) {
 		t.Fatalf("applied migrations = %v, want %v", files, wantFiles)
 	}

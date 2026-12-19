@@ -161,6 +161,21 @@ type waitRow struct {
 
 func (waitRow) TableName() string { return "waits" }
 
+type agentLinkRow struct {
+	ID           LinkID             `gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID    external.ProjectID `gorm:"column:project_id"`
+	ItemID       ItemID             `gorm:"column:item_id"`
+	Kind         string             `gorm:"column:kind"`
+	Ref          string             `gorm:"column:ref"`
+	At           time.Time          `gorm:"column:at"`
+	By           session.SessionID  `gorm:"column:by"`
+	RemovedAt    *time.Time         `gorm:"column:removed_at"`
+	RemovedBy    *session.SessionID `gorm:"column:removed_by"`
+	RemoveReason string             `gorm:"column:remove_reason"`
+}
+
+func (agentLinkRow) TableName() string { return "agent_links" }
+
 type metricRow struct {
 	ProjectID external.ProjectID `gorm:"column:project_id"`
 	ItemID    *ItemID            `gorm:"column:item_id"`
@@ -361,6 +376,48 @@ func waitRowFromWait(w Wait) waitRow {
 	if !w.StartOccurredAt.IsZero() {
 		value := w.StartOccurredAt.UTC()
 		row.StartOccurredAt = &value
+	}
+	return row
+}
+
+func (r agentLinkRow) agentLink() AgentLink {
+	link := AgentLink{
+		ID:           r.ID,
+		Project:      r.ProjectID,
+		Item:         r.ItemID,
+		Kind:         r.Kind,
+		Ref:          r.Ref,
+		At:           r.At.UTC(),
+		By:           r.By,
+		RemoveReason: r.RemoveReason,
+	}
+	if r.RemovedAt != nil {
+		link.RemovedAt = r.RemovedAt.UTC()
+	}
+	if r.RemovedBy != nil {
+		link.RemovedBy = *r.RemovedBy
+	}
+	return link
+}
+
+func agentLinkRowFromAgentLink(link AgentLink) agentLinkRow {
+	row := agentLinkRow{
+		ID:           link.ID,
+		ProjectID:    link.Project,
+		ItemID:       link.Item,
+		Kind:         link.Kind,
+		Ref:          link.Ref,
+		At:           link.At.UTC(),
+		By:           link.By,
+		RemoveReason: link.RemoveReason,
+	}
+	if !link.RemovedAt.IsZero() {
+		value := link.RemovedAt.UTC()
+		row.RemovedAt = &value
+	}
+	if link.RemovedBy != 0 {
+		value := link.RemovedBy
+		row.RemovedBy = &value
 	}
 	return row
 }
