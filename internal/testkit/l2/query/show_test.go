@@ -575,7 +575,8 @@ func runShowItemDetails(t *testing.T, h *testkit.Harness) {
 		raw := unitRaw
 		root := assertKeys(t, "ledger.show unit response", raw,
 			"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-			"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents")
+			"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
+		assertNull(t, "unit introduced_by", root["introduced_by"])
 		itemRaw := assertKeys(t, "ledgerListItem", root["item"],
 			"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
 		assertEmptyArray(t, "unit waits", root["waits"])

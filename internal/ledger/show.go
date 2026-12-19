@@ -47,7 +47,17 @@ type ledgerShowOutput struct {
 	Metrics      []ledgerMetric     `json:"metrics,omitzero" description:"Metrics for this item"`
 	Agents       []ledgerAgent      `json:"agents,omitzero" description:"Agent links registered on the item, including removed ones, ordered by ID"`
 
-	IntroducedBy *ledgerIntroducedBy `json:"introduced_by,omitzero" description:"Introduced by of a unit; null when the unit has no introduced_by recorded, and absent for tasks and work items"`
+	IntroducedBy *ledgerIntroducedBy `json:"introduced_by" nullable:"true" description:"Introduced by of a unit; null when the unit has no introduced_by recorded, and absent for tasks and work items"`
+}
+
+// MarshalJSON omits introduced_by for items that do not carry it while still
+// writing null for an unregistered unit.
+func (o ledgerShowOutput) MarshalJSON() ([]byte, error) {
+	type plain ledgerShowOutput
+	return json.Marshal(struct {
+		plain
+		IntroducedBy *ledgerIntroducedBy `json:"introduced_by,omitempty"`
+	}{plain: plain(o), IntroducedBy: o.IntroducedBy})
 }
 
 type ledgerOtherProject struct {

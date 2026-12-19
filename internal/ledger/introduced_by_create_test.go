@@ -442,6 +442,53 @@ func TestIntroducedByCreateDuplicates(t *testing.T) {
 	ibTestRequireOrigin(t, e.f, id70, DefectOrigin{Items: []ItemID{unit15}, At: atFirst, By: e.architect})
 }
 
+// TestIntroducedByCreateDuplicateWithoutOrigin checks a duplicate create with
+// introduced_by validates but writes nothing when the original unit has no origin.
+func TestIntroducedByCreateDuplicateWithoutOrigin(t *testing.T) {
+	t.Parallel()
+	e := newCreateEnv(t)
+	unit15 := createSeedItem(t, e.f, itemRow{ProjectID: e.project, Kind: KindUnit, Title: "Unit 15", Issue: createInt(15)})
+	original, _ := e.ok("architect", ibTestCreateBody(ibTestCreateItem("unit", "Unit 70", map[string]any{"issue": 70})))
+	id70 := original.Items[0].ID
+	countOrigins := func() (int64, int64) {
+		t.Helper()
+		var origins, units int64
+		if err := e.f.db.Model(&defectOriginRow{}).Count(&origins).Error; err != nil {
+			t.Fatalf("counting origin rows: %v", err)
+		}
+		if err := e.f.db.Model(&defectOriginUnitRow{}).Count(&units).Error; err != nil {
+			t.Fatalf("counting origin unit rows: %v", err)
+		}
+		return origins, units
+	}
+	if origins, units := countOrigins(); origins != 0 || units != 0 {
+		t.Fatalf("original unit has %d origin rows and %d origin unit rows, want none", origins, units)
+	}
+	seqBefore := e.lastSeq()
+	changesBefore := len(e.changes())
+	dumpBefore := dbtest.Dump(t, e.f.db)
+
+	e.f.clock.Advance(time.Hour)
+	duplicate, _ := e.ok("architect", ibTestCreateBody(ibTestCreateItem("unit", "Unit 70", map[string]any{
+		"issue": 70, "introduced_by": map[string]any{"items": []string{strconv.Itoa(int(unit15))}},
+	})))
+	if !duplicate.Items[0].Duplicate || duplicate.Items[0].ID != id70 {
+		t.Fatalf("duplicate response = %+v, want duplicate of %d", duplicate.Items[0], id70)
+	}
+	if got := e.lastSeq(); got != seqBefore {
+		t.Errorf("duplicate create last sequence = %d, want %d", got, seqBefore)
+	}
+	if got := len(e.changes()); got != changesBefore {
+		t.Errorf("duplicate create changes = %d, want %d", got, changesBefore)
+	}
+	if got := dbtest.Dump(t, e.f.db); got != dumpBefore {
+		t.Errorf("duplicate create changed the database")
+	}
+	if origins, units := countOrigins(); origins != 0 || units != 0 {
+		t.Errorf("duplicate create wrote %d origin rows and %d origin unit rows, want none", origins, units)
+	}
+}
+
 // TestIntroducedByCreateRollback checks an invalid later item or a later cycle
 // leaves no item, origin, event or change rows from the batch.
 func TestIntroducedByCreateRollback(t *testing.T) {

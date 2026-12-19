@@ -665,19 +665,21 @@ func allLedgerChanges(tx *gorm.DB, svc ledger.Service) ([]ledger.Change, error) 
 func ledgerTablesDump(t *testing.T, h *testkit.Harness) string {
 	t.Helper()
 	ledgerTables := map[string]bool{
-		"items":            true,
-		"dependencies":     true,
-		"events":           true,
-		"event_causes":     true,
-		"event_sizes":      true,
-		"decisions":        true,
-		"pending":          true,
-		"waits":            true,
-		"metrics":          true,
-		"segment_commits":  true,
-		"corrections":      true,
-		"ledger_changes":   true,
-		"ledger_positions": true,
+		"items":               true,
+		"dependencies":        true,
+		"events":              true,
+		"event_causes":        true,
+		"event_sizes":         true,
+		"decisions":           true,
+		"pending":             true,
+		"waits":               true,
+		"metrics":             true,
+		"segment_commits":     true,
+		"corrections":         true,
+		"defect_origins":      true,
+		"defect_origin_units": true,
+		"ledger_changes":      true,
+		"ledger_positions":    true,
 	}
 	dump := dbtest.Dump(t, h.DB())
 	var out strings.Builder

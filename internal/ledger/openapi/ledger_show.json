@@ -675,7 +675,14 @@
             "type": "array"
           },
           "introduced_by": {
-            "$ref": "#/components/schemas/ledgerIntroducedBy",
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ledgerIntroducedBy"
+              }
+            ],
             "description": "Introduced by of a unit; null when the unit has no introduced_by recorded, and absent for tasks and work items"
           },
           "item": {

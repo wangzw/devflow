@@ -291,7 +291,7 @@ func TestIntroducedByContractShowKeySets(t *testing.T) {
 	unitRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(unit))})
 	showAssertKeys(t, "unit response", unitRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "introduced_by")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
 	unitMap := showObject(t, unitRaw)
 	introMap := showObject(t, unitMap["introduced_by"])
 	showAssertKeys(t, "introduced_by", unitMap["introduced_by"], "items", "unknown", "at", "by", "history")
@@ -312,19 +312,19 @@ func TestIntroducedByContractShowKeySets(t *testing.T) {
 	plainRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(unregistered))})
 	showAssertKeys(t, "plain unit response", plainRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "introduced_by")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
 	showAssertNull(t, "plain unit introduced_by", showObject(t, plainRaw)["introduced_by"])
 
 	taskRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(task))})
 	showAssertKeys(t, "task response", taskRaw,
-		"item", "children", "summary", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits")
+		"item", "children", "summary", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits", "agents")
 	if _, ok := showObject(t, taskRaw)["introduced_by"]; ok {
 		t.Errorf("task response includes introduced_by: %s", taskRaw)
 	}
 
 	workRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.Itoa(int(work))})
 	showAssertKeys(t, "work response", workRaw,
-		"item", "parent", "start_met", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits")
+		"item", "parent", "start_met", "dependencies", "dependents", "events", "decisions", "pendings", "metrics", "waits", "agents")
 	if _, ok := showObject(t, workRaw)["introduced_by"]; ok {
 		t.Errorf("work item response includes introduced_by: %s", workRaw)
 	}
@@ -367,6 +367,61 @@ func ibcRequireProperty(t *testing.T, schemas map[string]map[string]json.RawMess
 	}
 }
 
+func ibcRequireNullableRefProperty(t *testing.T, schemas map[string]map[string]json.RawMessage, schemaName, property, wantRef string) {
+	t.Helper()
+	schema, ok := schemas[schemaName]
+	if !ok {
+		t.Fatalf("missing schema %s", schemaName)
+	}
+	var properties map[string]json.RawMessage
+	if err := json.Unmarshal(schema["properties"], &properties); err != nil {
+		t.Fatalf("decoding properties of %s: %v", schemaName, err)
+	}
+	raw, ok := properties[property]
+	if !ok {
+		t.Fatalf("schema %s is missing property %s", schemaName, property)
+	}
+	var shown struct {
+		Ref   string `json:"$ref"`
+		AnyOf []struct {
+			Type string `json:"type"`
+			Ref  string `json:"$ref"`
+		} `json:"anyOf"`
+	}
+	if err := json.Unmarshal(raw, &shown); err != nil {
+		t.Fatalf("decoding %s.%s schema: %v", schemaName, property, err)
+	}
+	if shown.Ref != "" {
+		t.Errorf("%s.%s = %s, want a nullable anyOf instead of a bare $ref", schemaName, property, raw)
+	}
+	nullAllowed := false
+	refFound := false
+	for _, alternative := range shown.AnyOf {
+		switch {
+		case alternative.Type == "null":
+			nullAllowed = true
+		case alternative.Ref == wantRef:
+			refFound = true
+		default:
+			t.Errorf("%s.%s has unexpected anyOf alternative %+v", schemaName, property, alternative)
+		}
+	}
+	if !nullAllowed {
+		t.Errorf("%s.%s = %s, want anyOf to allow null", schemaName, property, raw)
+	}
+	if !refFound {
+		t.Errorf("%s.%s = %s, want anyOf to reference %s", schemaName, property, raw, wantRef)
+	}
+	var required []string
+	if err := json.Unmarshal(schema["required"], &required); err == nil {
+		for _, name := range required {
+			if name == property {
+				t.Errorf("schema %s requires %s, but tasks and work items omit it", schemaName, property)
+			}
+		}
+	}
+}
+
 // TestIntroducedByContractFragments checks the generated OpenAPI fragments
 // publish the introduced_by input and output schemas.
 func TestIntroducedByContractFragments(t *testing.T) {
@@ -398,5 +453,5 @@ func TestIntroducedByContractFragments(t *testing.T) {
 	ibcRequireProperty(t, show, "ledgerIntroducedByHistory", "at", "")
 	ibcRequireProperty(t, show, "ledgerIntroducedByHistory", "by", "")
 	ibcRequireProperty(t, show, "ledgerIntroducedBy", "history", "ledgerIntroducedByHistory")
-	ibcRequireProperty(t, show, "ledgerShowOutput", "introduced_by", "ledgerIntroducedBy")
+	ibcRequireNullableRefProperty(t, show, "ledgerShowOutput", "introduced_by", "#/components/schemas/ledgerIntroducedBy")
 }

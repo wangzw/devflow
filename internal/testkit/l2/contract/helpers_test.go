@@ -180,6 +180,7 @@ type showResponse struct {
 	Events        []eventWire        `json:"events"`
 	Metrics       []metricWire       `json:"metrics"`
 	Agents        []json.RawMessage  `json:"agents"`
+	IntroducedBy  json.RawMessage    `json:"introduced_by"`
 }
 
 type createResponse struct {

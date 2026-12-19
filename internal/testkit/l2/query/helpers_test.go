@@ -222,6 +222,7 @@ type showItemResponse struct {
 	Metrics      []metricWire     `json:"metrics"`
 	Waits        []waitWire       `json:"waits"`
 	Agents       []agentWire      `json:"agents"`
+	IntroducedBy json.RawMessage  `json:"introduced_by"`
 }
 
 type createItemWire struct {

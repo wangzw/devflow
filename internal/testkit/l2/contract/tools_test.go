@@ -40,10 +40,11 @@ var expectedToolSchemas = map[string]objectExpect{
 				Children: map[string]*objectExpect{
 					"causes": {Properties: []string{"id", "kind"}, Required: []string{"kind", "id"}},
 					"items": {
-						Properties: []string{"depends_on", "issue", "kind", "parent", "title"},
+						Properties: []string{"depends_on", "introduced_by", "issue", "kind", "parent", "title"},
 						Required:   []string{"kind", "title"},
 						Children: map[string]*objectExpect{
-							"depends_on": {Properties: []string{"blocks", "on", "reason", "until"}, Required: []string{"on", "until", "blocks", "reason"}},
+							"depends_on":    {Properties: []string{"blocks", "on", "reason", "until"}, Required: []string{"on", "until", "blocks", "reason"}},
+							"introduced_by": {Properties: []string{"items", "unknown"}},
 						},
 					},
 				},
@@ -55,10 +56,11 @@ var expectedToolSchemas = map[string]objectExpect{
 		Required:   []string{"body"},
 		Children: map[string]*objectExpect{
 			"body": {
-				Properties: []string{"add_dependencies", "issue", "item", "owner", "parent", "remove_dependencies", "title"},
+				Properties: []string{"add_dependencies", "introduced_by", "issue", "item", "owner", "parent", "remove_dependencies", "title"},
 				Required:   []string{"item"},
 				Children: map[string]*objectExpect{
 					"add_dependencies":    {Properties: []string{"blocks", "on", "reason", "until"}, Required: []string{"on", "until", "blocks", "reason"}},
+					"introduced_by":       {Properties: []string{"items", "unknown"}},
 					"remove_dependencies": {Properties: []string{"blocks", "on", "until"}, Required: []string{"on"}},
 				},
 			},
