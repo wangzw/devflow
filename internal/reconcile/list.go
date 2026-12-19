@@ -100,7 +100,7 @@ func compareList(in listInput) ([]listAction, error) {
 		switch {
 		case row.DismissedAt != nil:
 			if !found {
-				if row.Kind == KindBranchMissing || row.Kind == KindContentIncorrect {
+				if dismissedClearsWhenGone(row.Kind) {
 					actions = append(actions, listAction{Action: listClear, Row: row})
 				} else {
 					actions = append(actions, listAction{Action: listKeep, Row: row})
@@ -146,8 +146,21 @@ func compareList(in listInput) ([]listAction, error) {
 	return actions, nil
 }
 
+func dismissedClearsWhenGone(kind Kind) bool {
+	switch kind {
+	case KindBranchMissing, KindContentIncorrect, KindOriginConflict, KindOriginUnrecorded, KindOriginUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 func newRowAction(cand candidate, in listInput) listAction {
-	if raiseDue(cand, in.Now, in) {
+	since := in.Now
+	if !cand.GraceFrom.IsZero() {
+		since = cand.GraceFrom
+	}
+	if raiseDue(cand, since, in) {
 		return listAction{Action: listCreateRaise, Candidate: cand, RaisedAt: in.Now}
 	}
 	return listAction{Action: listCreateWatch, Candidate: cand}
@@ -310,6 +323,9 @@ func (s *service) apply(tx *gorm.DB, c checked) ([]Anomaly, error) {
 			Tell:      tell,
 			Basis:     basis,
 		}
+		if !action.Candidate.GraceFrom.IsZero() {
+			row.Since = action.Candidate.GraceFrom
+		}
 		if action.Action == listCreateRaise {
 			raised := c.Now
 			row.RaisedAt = &raised
@@ -319,7 +335,28 @@ func (s *service) apply(tx *gorm.DB, c checked) ([]Anomaly, error) {
 		}
 	}
 
-	return s.currentToNotify(tx, c)
+	return s.pendingNotices(tx, c)
+}
+
+func (s *service) pendingNotices(tx *gorm.DB, c checked) ([]Anomaly, error) {
+	out, err := s.currentToNotify(tx, c)
+	if err != nil {
+		return nil, err
+	}
+	for _, anomaly := range out {
+		recipients := canonicalRecipients(anomaly.Recipients)
+		if len(recipients) == 0 {
+			continue
+		}
+		raisedTo, encodeErr := encodeRaisedTo(recipients)
+		if encodeErr != nil {
+			return nil, encodeErr
+		}
+		if updateErr := tx.Model(&anomalyRow{}).Where("id = ?", anomaly.ID).Update("raised_to", raisedTo).Error; updateErr != nil {
+			return nil, updateErr
+		}
+	}
+	return out, nil
 }
 
 func encodeCandidateFields(cand candidate) (string, string, error) {

@@ -104,6 +104,14 @@ type Anomaly struct {
 	Recipients []session.SessionID // derived at read time from the affected item's current owner and assignee, or all item owners in the project for project-wide kinds.
 }
 
+// OriginConflict is a raised, uncleared origin-conflict anomaly of a unit.
+type OriginConflict struct {
+	Anomaly        AnomalyID // anomaly ID.
+	DismissedAt    time.Time // zero when not dismissed with a reason.
+	Reason         string    // dismissal reason; empty when not dismissed.
+	DismissedBasis string    // basis at dismissal with dismissed_basis decoded; empty when not dismissed.
+}
+
 // Quality summarizes reported-content quality recorded at or after a time.
 type Quality struct {
 	Required   int // checks that should have passed.
@@ -128,6 +136,10 @@ type Service interface {
 	Current(tx *gorm.DB, projects []external.ProjectID, item *ledger.ItemID) ([]Anomaly, error)
 	// ContentQuality returns the quality figures for events recorded at or after since and after the content baseline.
 	ContentQuality(tx *gorm.DB, project external.ProjectID, since time.Time) (Quality, error)
+	// OriginConflicts returns the raised origin-conflict anomalies of items that
+	// have not cleared, indexed by item, including dismissed ones. Duplicate and
+	// zero item IDs are ignored; items without such an anomaly are absent.
+	OriginConflicts(tx *gorm.DB, items []ledger.ItemID) (map[ledger.ItemID]OriginConflict, error)
 	// ContentQualityFingerprint returns a value that changes whenever the
 	// ContentQuality results for the given projects and since can change. It
 	// covers the ledger sequence, content baseline, active rules snapshot, the

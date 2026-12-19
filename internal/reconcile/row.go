@@ -7,6 +7,7 @@ import (
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/ledger"
 	"github.com/wangzw/devflow/internal/reconcile/rules"
+	"github.com/wangzw/devflow/internal/session"
 )
 
 const (
@@ -15,20 +16,23 @@ const (
 )
 
 type anomalyRow struct {
-	ID             AnomalyID
-	ProjectID      external.ProjectID
-	Kind           Kind
-	Key            string
-	ItemID         *int64
-	Since          time.Time
-	Text           string
-	Tell           string
-	Basis          string
-	RaisedAt       *time.Time
-	NotifiedAt     *time.Time
-	DismissedAt    *time.Time
-	DismissedBasis *string
-	ClearedAt      *time.Time
+	ID              AnomalyID
+	ProjectID       external.ProjectID
+	Kind            Kind
+	Key             string
+	ItemID          *int64
+	Since           time.Time
+	Text            string
+	Tell            string
+	Basis           string
+	RaisedAt        *time.Time
+	RaisedTo        *string
+	NotifiedAt      *time.Time
+	DismissedAt     *time.Time
+	DismissedBasis  *string
+	DismissReason   *string
+	DismissDecision *ledger.DecisionID
+	ClearedAt       *time.Time
 }
 
 func (anomalyRow) TableName() string {
@@ -107,6 +111,25 @@ func decodeBasis(raw string) (storedBasis, error) {
 		basis.Tips = []string{}
 	}
 	return basis, nil
+}
+
+func encodeRaisedTo(ids []session.SessionID) (string, error) {
+	raw, err := json.Marshal(canonicalRecipients(ids))
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func decodeRaisedTo(raw string) ([]session.SessionID, error) {
+	var ids []session.SessionID
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil, err
+	}
+	if ids == nil {
+		ids = []session.SessionID{}
+	}
+	return ids, nil
 }
 
 func itemIDPointer(id ledger.ItemID) *int64 {

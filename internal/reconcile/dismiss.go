@@ -110,6 +110,7 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 		}
 		return cmp.Compare(a.item, b.item)
 	})
+	decisionIDs := make(map[dismissGroupKey]ledger.DecisionID, len(keys))
 	for _, key := range keys {
 		groupRows := groups[key]
 		slices.SortFunc(groupRows, func(a, b anomalyRow) int {
@@ -130,17 +131,22 @@ func (s *service) dismiss(tx *gorm.DB, by session.SessionID, ids []AnomalyID, re
 			By:       by,
 			At:       now,
 		}
-		if _, err := s.ledger.AddDecision(tx, decision); err != nil {
+		decisionID, err := s.ledger.AddDecision(tx, decision)
+		if err != nil {
 			return nil, nil, err
 		}
+		decisionIDs[key] = decisionID
 	}
 
 	for _, row := range live {
+		key := dismissGroupKey{project: row.ProjectID, item: row.itemID()}
 		result := tx.Model(&anomalyRow{}).
 			Where("id = ?", row.ID).
 			Updates(map[string]any{
-				"dismissed_at":    now,
-				"dismissed_basis": row.Basis,
+				"dismissed_at":     now,
+				"dismissed_basis":  row.Basis,
+				"dismiss_reason":   reason,
+				"dismiss_decision": int64(decisionIDs[key]),
 			})
 		if result.Error != nil {
 			return nil, nil, result.Error

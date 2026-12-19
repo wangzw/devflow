@@ -197,7 +197,8 @@ func TestModuleTables(t *testing.T) {
 		"anomalies": {
 			"id", "project_id", "kind", "key", "item_id", "since", "text",
 			"tell", "basis", "raised_at", "notified_at", "dismissed_at",
-			"dismissed_basis", "cleared_at",
+			"dismissed_basis", "cleared_at", "raised_to", "dismiss_reason",
+			"dismiss_decision",
 		},
 		"reconcile_gaps":      {"id", "from", "to"},
 		"reconcile_positions": {"name", "project_id", "seq", "at"},
