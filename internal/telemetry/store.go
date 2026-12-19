@@ -83,11 +83,12 @@ type toolDelta struct {
 
 // StoreBatch stores one write round inside tx and never begins or commits a
 // transaction. It creates a run for every session key absent from cached,
-// inserts raw events and points without counting duplicates, updates run and
-// session last-received times and daily summaries only for inserted records,
-// and adds drop counts. Points whose value is NaN or infinite are skipped
-// individually. NewRuns holds runs created in tx so the caller can add them to
-// its cache after tx commits.
+// inserts raw events and points without counting duplicates, records known
+// agents for inserted events, resolves and aggregates request token
+// attribution, updates run and session last-received times and daily summaries
+// only for inserted records, and adds drop counts. Points whose value is NaN or
+// infinite are skipped individually. NewRuns holds runs created in tx so the
+// caller can add them to its cache after tx commits.
 func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error) {
 	if err := requireTransaction(tx); err != nil {
 		return WriteResult{}, err
@@ -241,11 +242,14 @@ func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult,
 		rs := runs[ev.Key]
 		at := normalizeTime(ev.At)
 		receivedAt := normalizeTime(ev.ReceivedAt)
+		attrs := eventAttrs[i]
+		agentID := attrString(attrs, "agent_id")
+		workflowRunID := attrString(attrs, "workflow.run_id")
 		res := tx.Exec(
-			`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO telemetry_events (run_id, session_id, name, sequence, at, received_at, attrs, agent_id, workflow_run_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (run_id, sequence) DO NOTHING`,
-			int64(rs.id), int64(ev.SessionID), ev.Name, ev.Sequence, at, receivedAt, ev.Attrs,
+			int64(rs.id), int64(ev.SessionID), ev.Name, ev.Sequence, at, receivedAt, ev.Attrs, agentID, workflowRunID,
 		)
 		if res.Error != nil {
 			return WriteResult{}, fmt.Errorf("telemetry: inserting event: %w", res.Error)
@@ -257,8 +261,28 @@ func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult,
 		markInserted(rs, receivedAt)
 		noteSession(ev.SessionID, receivedAt)
 		day := localDay(at)
+		if err := storeAgent(tx, rs.id, attrs); err != nil {
+			return WriteResult{}, err
+		}
 		delta := dayDeltaFor(dayDeltas, dayKey{SessionID: ev.SessionID, Day: day}, at)
-		addEventSummary(delta, ev.Name, eventAttrs[i], toolDeltas, ev.SessionID, day)
+		addEventSummary(delta, ev.Name, attrs, toolDeltas, ev.SessionID, day)
+		if ev.Name == "api_request" {
+			attr, err := resolveAttribution(batch.Links, func(runID RunID, lookupAgentID string) (agentRefs, bool, error) {
+				return lookupAgent(tx, runID, lookupAgentID)
+			}, rs.id, agentID, workflowRunID)
+			if err != nil {
+				return WriteResult{}, fmt.Errorf("telemetry: resolving event %d attribution: %w", ev.Sequence, err)
+			}
+			if err := tx.Exec(
+				`UPDATE telemetry_events SET attributed = ?, link_id = ? WHERE run_id = ? AND sequence = ?`,
+				attr.attributed, int64(attr.linkID), int64(rs.id), ev.Sequence,
+			).Error; err != nil {
+				return WriteResult{}, fmt.Errorf("telemetry: updating event attribution: %w", err)
+			}
+			if err := applyAttributionDelta(tx, ev.SessionID, day, attribution{}, attr, requestTokens(attrs)); err != nil {
+				return WriteResult{}, err
+			}
+		}
 	}
 
 	for i, point := range batch.Points {
@@ -325,6 +349,39 @@ func StoreBatch(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult,
 		return WriteResult{}, err
 	}
 	return result, nil
+}
+
+func lookupAgent(tx *gorm.DB, runID RunID, agentID string) (agentRefs, bool, error) {
+	rows := make([]agentRow, 0, 1)
+	if err := tx.Table("telemetry_agents").
+		Where("run_id = ? AND agent_id = ?", int64(runID), agentID).
+		Limit(1).Find(&rows).Error; err != nil {
+		return agentRefs{}, false, fmt.Errorf("telemetry: loading agent %q: %w", agentID, err)
+	}
+	if len(rows) == 0 {
+		return agentRefs{}, false, nil
+	}
+	return agentRefs{parentAgentID: rows[0].ParentAgentID, workflowRunID: rows[0].WorkflowRunID}, true, nil
+}
+
+func storeAgent(tx *gorm.DB, runID RunID, attrs map[string]any) error {
+	agentID := attrString(attrs, "agent_id")
+	if agentID == "" {
+		return nil
+	}
+	parentAgentID := attrString(attrs, "parent_agent_id")
+	workflowRunID := attrString(attrs, "workflow.run_id")
+	if err := tx.Exec(
+		`INSERT INTO telemetry_agents (run_id, agent_id, parent_agent_id, workflow_run_id)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT (run_id, agent_id) DO UPDATE SET
+			parent_agent_id = CASE WHEN excluded.parent_agent_id != '' THEN excluded.parent_agent_id ELSE parent_agent_id END,
+			workflow_run_id = CASE WHEN excluded.workflow_run_id != '' THEN excluded.workflow_run_id ELSE workflow_run_id END`,
+		int64(runID), agentID, parentAgentID, workflowRunID,
+	).Error; err != nil {
+		return fmt.Errorf("telemetry: storing agent %q: %w", agentID, err)
+	}
+	return nil
 }
 
 func requireTransaction(tx *gorm.DB) error {
