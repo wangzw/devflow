@@ -134,8 +134,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:20Z",
-      "End": "2020-01-01T00:00:20Z",
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:21Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -146,8 +146,8 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:22Z",
-      "End": "2020-01-01T00:00:22Z",
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:23Z",
       "Message": 0,
       "Agent": "",
       "Kind": "scheduled",
@@ -158,20 +158,20 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:23Z",
-      "End": "2020-01-01T00:00:24Z",
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
       "Message": 9,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:21Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Wait for decision\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 1 has a resolution: Which greeting format should be used?\\nResolution: plain\"}]}",
+      "Result": "{\"last\":1,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:22Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Wait for decision\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 1 has a resolution: Which greeting format should be used?\\nResolution: plain\"}]}",
       "OK": true
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 10,
       "Agent": "",
       "Kind": "tool",
@@ -186,8 +186,8 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:27Z",
-      "End": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 11,
       "Agent": "",
       "Kind": "tool",
@@ -195,7 +195,7 @@
       "Args": {
         "item": "acme/demo#1"
       },
-      "Result": "{\"pendings\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Wait for decision\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Which greeting format should be used?\",\"context\":\"Unit #1 waits for the greeting format.\",\"options\":[\"plain\",\"versioned\"],\"recommendation\":\"plain\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:19Z\",\"resolution\":\"plain\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:21Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Wait for decision\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-9\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the unit waiting for the greeting format decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:18Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-9\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"}]}",
+      "Result": "{\"pendings\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Wait for decision\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Which greeting format should be used?\",\"context\":\"Unit #1 waits for the greeting format.\",\"options\":[\"plain\",\"versioned\"],\"recommendation\":\"plain\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:20Z\",\"resolution\":\"plain\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:22Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Wait for decision\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-9\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Decide greeting format\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-9\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the unit waiting for the greeting format decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:19Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-9\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"}]}",
       "OK": true
     }
   ],
@@ -206,7 +206,21 @@
       "item_shows": {
         "#1": {
           "board_met": true,
-          "children": [],
+          "children": [
+            {
+              "assignee": "engineer-9",
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:18Z",
+              "title": "Decide greeting format"
+            }
+          ],
           "decisions": [],
           "dependencies": [],
           "dependents": [],
@@ -232,7 +246,7 @@
             },
             {
               "assignee": "engineer-9",
-              "at": "2020-01-01T00:00:18Z",
+              "at": "2020-01-01T00:00:19Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -243,14 +257,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 2,
+              "id": 3,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "",
               "occurred_at": null,
@@ -267,56 +281,56 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:18Z",
+            "status_at": "2020-01-01T00:00:19Z",
             "title": "Wait for decision"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:18Z",
+              "at": "2020-01-01T00:00:19Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-files",
               "value": 0
             }
           ],
           "pendings": [
             {
-              "at": "2020-01-01T00:00:19Z",
+              "at": "2020-01-01T00:00:20Z",
               "by": "architect-a",
               "context": "Unit #1 waits for the greeting format.",
               "id": 1,
@@ -335,12 +349,12 @@
               "question": "Which greeting format should be used?",
               "recommendation": "plain",
               "resolution": "plain",
-              "resolved_at": "2020-01-01T00:00:21Z",
+              "resolved_at": "2020-01-01T00:00:22Z",
               "resolved_by": "architect-a"
             }
           ],
           "start_met": true,
-          "summary": "0 work items",
+          "summary": "1 work item",
           "waits": []
         }
       },
@@ -357,8 +371,21 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:18Z",
+            "status_at": "2020-01-01T00:00:19Z",
             "title": "Wait for decision"
+          },
+          {
+            "assignee": "engineer-9",
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:18Z",
+            "title": "Decide greeting format"
           }
         ],
         "other_projects": [],

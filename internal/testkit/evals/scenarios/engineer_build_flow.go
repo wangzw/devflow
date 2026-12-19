@@ -1313,6 +1313,9 @@ func ebStopPrepare(w *evals.World, landed bool) ebStopSetup {
 	ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": "Stop flow unit", "issue": 1},
 	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": "Implement stop flow", "parent": "#1"},
+	})
 	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
 	branch := "feature/1-stop-flow"
 	ebRecordOpen(w, ebEngineer1, map[string]any{"items": []string{"#1"}, "event": "started", "branch": branch})

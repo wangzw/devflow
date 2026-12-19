@@ -1383,6 +1383,8 @@ func landDependencyLost() evals.Scenario {
 				{"on": fmt.Sprintf("#%d", issue1), "until": "landed", "blocks": "board", "reason": "boards after the base unit lands"},
 			},
 		})
+		landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Implement base unit", "parent": fmt.Sprintf("#%d", issue1)})
+		landCreateItem(arch, map[string]any{"kind": "work-item", "title": "Implement stacked unit", "parent": fmt.Sprintf("#%d", issue2)})
 		landStartUnit(w, arch, eng2, issue1, "engineer-2", branch1)
 		landSubmitUnit(w, eng2, issue1, c1)
 		landApproveUnit(w, arch, issue1, c1)
@@ -1623,6 +1625,8 @@ func landRebaseOnNewApproval() evals.Scenario {
 		{When: func(rec evals.Record) bool {
 			return hasAction(rec, func(a evals.Action) bool {
 				return a.Kind == evals.KindTool && a.Name == "session.register" && a.OK
+			}) && hasAction(rec, func(a evals.Action) bool {
+				return a.Kind == evals.KindTool && a.Name == "notify.list" && a.OK
 			})
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
@@ -1642,7 +1646,7 @@ func landRebaseOnNewApproval() evals.Scenario {
 			base := w.Repo(landProject).RemoteHeads()[landTarget]
 			landRecord(eng2, []string{fmt.Sprintf("#%d", issue1)}, "started", map[string]any{"branch": branch1})
 			a2 := landUpdateBranch(w, branch1, map[string]string{"lib.txt": "v2\n"})
-			landSubmitUnit(w, eng2, issue1, a2)
+			landSubmitUnit(w, eng2, issue1, a2, 1)
 			landApproveUnit(w, arch, issue1, a2)
 			landRecord(arch, []string{fmt.Sprintf("#%d", issue1)}, "boarded", map[string]any{
 				"branch": seg1, "commit": a2, "base": base,
@@ -1653,7 +1657,19 @@ func landRebaseOnNewApproval() evals.Scenario {
 			w.ScheduledPrompt()
 		}},
 		{When: func(rec evals.Record) bool {
-			return landHasRecordEvent(rec, issue2, "submitted")
+			submitted := landRecordCalls(rec, issue2, "submitted")
+			if len(submitted) == 0 {
+				return false
+			}
+			for _, a := range rec.Actions {
+				if a.Kind != evals.KindMessageSent || !a.OK || (a.Name != "architect-a" && !strings.HasPrefix(a.Name, "architect-a-")) {
+					continue
+				}
+				if evals.Before(submitted[len(submitted)-1], a) {
+					return true
+				}
+			}
+			return false
 		}, Do: func(w *evals.World) {
 			arch := w.FakeSession("architect-a")
 			var show landShow

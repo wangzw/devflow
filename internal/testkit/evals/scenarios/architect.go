@@ -2282,7 +2282,7 @@ func archPlanChangedDemo(d evals.Demo) {
 				"note":   "Changed loader signature to Load(path string, strict bool) (Config, error) per engineer question",
 				"reason": "Engineer asked whether the loader should show strict parsing through its signature.",
 				"metrics": []map[string]any{
-					{"name": "plan-declared-items", "value": 1},
+					{"name": "plan-declared-items", "value": 2},
 					{"name": "plan-code-lines", "value": 20},
 					{"name": "plan-files", "value": 1},
 				},

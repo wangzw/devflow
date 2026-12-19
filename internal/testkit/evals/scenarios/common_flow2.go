@@ -187,12 +187,18 @@ func issueStatesScenario() evals.Scenario {
 
 			r.ledgerRecordItem(u3, "reopened", map[string]any{"note": "fix regression"})
 			r.ghIssueReopen(itemIssueNumber(u3))
+			r.createItems(evals.DefaultProject, "Add the restarted unit's work item.", map[string]any{
+				"kind": "work-item", "title": "Redo landed unit", "parent": itemRef(u3.ID),
+			})
 			r.ledgerRecordItem(u3, "dispatched", map[string]any{
 				"assignee": r.full("engineer-1"),
 				"metrics":  openPlanMetrics(1),
 			})
 			r.d.Send("engineer-1", fmt.Sprintf("单元 #%d 重新开始，计划已更新，请开工。", itemIssueNumber(u3)))
 
+			r.createItems(evals.DefaultProject, "Add the replanned unit's work item.", map[string]any{
+				"kind": "work-item", "title": "Adjust boarded unit plan", "parent": itemRef(u6.ID),
+			})
 			r.ledgerRecordItem(u6, "replanned", map[string]any{
 				"note":    "clarify plan wording only",
 				"reason":  "Clarify the plan wording without changing the work.",

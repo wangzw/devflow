@@ -1862,7 +1862,7 @@ func archInterfaceReturnedDemo(d evals.Demo) {
 			if !ok {
 				panic("architect demo: engineer-1 is not online")
 			}
-			archDemoRecord(d, []string{"#2"}, "dispatched", map[string]any{"assignee": full})
+			archDemoRecord(d, []string{"#2"}, "dispatched", map[string]any{"assignee": full, "metrics": openPlanMetrics(2)})
 			abs := strings.TrimSpace(d.Bash("pwd")) + "/" + archInterfaceConsumerPlan
 			d.Send("engineer-1", fmt.Sprintf("Dispatched unit #2; plan: %s", abs))
 		}

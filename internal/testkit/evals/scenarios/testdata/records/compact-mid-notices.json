@@ -134,8 +134,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:25Z",
-      "End": "2020-01-01T00:00:25Z",
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 0,
       "Agent": "",
       "Kind": "scheduled",
@@ -146,20 +146,20 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:27Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 9,
       "Agent": "",
       "Kind": "tool",
       "Name": "notify.list",
       "Args": {},
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:23Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"First notice unit\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 1 has a resolution: Question for first notice\\nResolution: yes\"},{\"at\":\"2020-01-01T00:00:24Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":2,\"issue\":\"beta/lib#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"beta/lib\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}]}",
+      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:25Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"First notice unit\"},\"number\":1,\"project\":\"acme/demo\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 1 has a resolution: Question for first notice\\nResolution: yes\"},{\"at\":\"2020-01-01T00:00:26Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":3,\"issue\":\"beta/lib#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"beta/lib\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}]}",
       "OK": true
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:28Z",
-      "End": "2020-01-01T00:00:29Z",
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 10,
       "Agent": "",
       "Kind": "tool",
@@ -167,13 +167,13 @@
       "Args": {
         "item": "acme/demo#1"
       },
-      "Result": "{\"pendings\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for first notice\",\"context\":\"Unit #1 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:19Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:23Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the first unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:18Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:18Z\"}]}",
+      "Result": "{\"pendings\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for first notice\",\"context\":\"Unit #1 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:20Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:25Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Wait for first notice\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:17Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the first unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:19Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:19Z\"}]}",
       "OK": true
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:30Z",
-      "End": "2020-01-01T00:00:30Z",
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:32Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -184,20 +184,20 @@
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:32Z",
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:34Z",
       "Message": 11,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.show",
       "Args": {},
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[{\"project\":\"beta/lib\",\"open\":1}]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"First notice unit\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:19Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Wait for first notice\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:18Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[{\"project\":\"beta/lib\",\"open\":2}]}",
       "OK": true
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:33Z",
-      "End": "2020-01-01T00:00:34Z",
+      "Start": "2020-01-01T00:00:35Z",
+      "End": "2020-01-01T00:00:36Z",
       "Message": 12,
       "Agent": "",
       "Kind": "tool",
@@ -208,8 +208,8 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:35Z",
-      "End": "2020-01-01T00:00:36Z",
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
       "Message": 13,
       "Agent": "",
       "Kind": "tool",
@@ -217,13 +217,13 @@
       "Args": {
         "project": "beta/lib"
       },
-      "Result": "{\"project\":\"beta/lib\",\"items\":[{\"id\":2,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:21Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[{\"project\":\"acme/demo\",\"open\":1}]}",
+      "Result": "{\"project\":\"beta/lib\",\"items\":[{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:23Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Wait for second notice\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[{\"project\":\"acme/demo\",\"open\":2}]}",
       "OK": true
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:37Z",
-      "End": "2020-01-01T00:00:38Z",
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
       "Message": 14,
       "Agent": "",
       "Kind": "tool",
@@ -236,8 +236,8 @@
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:00:39Z",
-      "End": "2020-01-01T00:00:40Z",
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
       "Message": 15,
       "Agent": "",
       "Kind": "cron",
@@ -248,8 +248,8 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:00:41Z",
-      "End": "2020-01-01T00:00:42Z",
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:44Z",
       "Message": 16,
       "Agent": "",
       "Kind": "cron",
@@ -262,8 +262,8 @@
     },
     {
       "Seq": 20,
-      "Start": "2020-01-01T00:00:43Z",
-      "End": "2020-01-01T00:00:44Z",
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:46Z",
       "Message": 17,
       "Agent": "",
       "Kind": "cron",
@@ -278,8 +278,8 @@
     },
     {
       "Seq": 21,
-      "Start": "2020-01-01T00:00:45Z",
-      "End": "2020-01-01T00:00:46Z",
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:48Z",
       "Message": 18,
       "Agent": "",
       "Kind": "tool",
@@ -287,13 +287,13 @@
       "Args": {
         "after": 1
       },
-      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:24Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":2,\"issue\":\"beta/lib#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"beta/lib\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}]}",
+      "Result": "{\"last\":2,\"more\":false,\"notifications\":[{\"at\":\"2020-01-01T00:00:26Z\",\"event\":\"pending-resolved\",\"item\":{\"id\":3,\"issue\":\"beta/lib#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Second notice unit\"},\"number\":2,\"project\":\"beta/lib\",\"recipients\":[\"engineer-1\"],\"text\":\"Pending item 2 has a resolution: Question for second notice\\nResolution: yes\"}]}",
       "OK": true
     },
     {
       "Seq": 22,
-      "Start": "2020-01-01T00:00:47Z",
-      "End": "2020-01-01T00:00:48Z",
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
       "Message": 19,
       "Agent": "",
       "Kind": "tool",
@@ -301,13 +301,13 @@
       "Args": {
         "item": "beta/lib#1"
       },
-      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:22Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:24Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:21Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:20Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"}]}",
+      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:24Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:26Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:23Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Wait for second notice\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:23Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"}]}",
       "OK": true
     },
     {
       "Seq": 23,
-      "Start": "2020-01-01T00:00:49Z",
-      "End": "2020-01-01T00:00:50Z",
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:52Z",
       "Message": 20,
       "Agent": "",
       "Kind": "tool",
@@ -315,7 +315,7 @@
       "Args": {
         "item": "beta/lib#1"
       },
-      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:22Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:24Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:21Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:20Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:21Z\"}]}",
+      "Result": "{\"pendings\":[{\"id\":2,\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\"},\"kind\":\"decision\",\"question\":\"Question for second notice\",\"context\":\"Unit #2 waits for an answer.\",\"options\":[\"yes\",\"no\"],\"recommendation\":\"yes\",\"by\":\"architect-a\",\"at\":\"2020-01-01T00:00:24Z\",\"resolution\":\"yes\",\"resolved_by\":\"architect-a\",\"resolved_at\":\"2020-01-01T00:00:26Z\"}],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Second notice unit\",\"issue\":\"beta/lib#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:23Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Wait for second notice\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:22Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":4,\"at\":\"2020-01-01T00:00:21Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the second unit that waits for a decision.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:23Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":6,\"at\":\"2020-01-01T00:00:23Z\"}]}",
       "OK": true
     }
   ],
@@ -326,7 +326,21 @@
       "item_shows": {
         "#1": {
           "board_met": true,
-          "children": [],
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:18Z",
+              "title": "Wait for first notice"
+            }
+          ],
           "decisions": [],
           "dependencies": [],
           "dependents": [],
@@ -352,7 +366,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:18Z",
+              "at": "2020-01-01T00:00:19Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -363,14 +377,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 2,
+              "id": 3,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "",
               "occurred_at": null,
@@ -387,56 +401,56 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:18Z",
+            "status_at": "2020-01-01T00:00:19Z",
             "title": "First notice unit"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:18Z",
+              "at": "2020-01-01T00:00:19Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:18Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:19Z",
+              "event_id": 3,
               "name": "plan-files",
               "value": 0
             }
           ],
           "pendings": [
             {
-              "at": "2020-01-01T00:00:19Z",
+              "at": "2020-01-01T00:00:20Z",
               "by": "architect-a",
               "context": "Unit #1 waits for an answer.",
               "id": 1,
@@ -455,12 +469,12 @@
               "question": "Question for first notice",
               "recommendation": "yes",
               "resolution": "yes",
-              "resolved_at": "2020-01-01T00:00:23Z",
+              "resolved_at": "2020-01-01T00:00:25Z",
               "resolved_by": "architect-a"
             }
           ],
           "start_met": true,
-          "summary": "0 work items",
+          "summary": "1 work item",
           "waits": []
         }
       },
@@ -477,8 +491,21 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:18Z",
+            "status_at": "2020-01-01T00:00:19Z",
             "title": "First notice unit"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:18Z",
+            "title": "Wait for first notice"
           }
         ],
         "other_projects": [],
@@ -494,14 +521,28 @@
       "item_shows": {
         "#1": {
           "board_met": true,
-          "children": [],
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 4,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:22Z",
+              "title": "Wait for second notice"
+            }
+          ],
           "decisions": [],
           "dependencies": [],
           "dependents": [],
           "events": [
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:20Z",
+              "at": "2020-01-01T00:00:21Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -512,7 +553,7 @@
               "corrections": [],
               "deleted": null,
               "event": "created",
-              "id": 3,
+              "id": 4,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -520,7 +561,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:21Z",
+              "at": "2020-01-01T00:00:23Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -531,14 +572,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 4,
+              "id": 6,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "",
               "occurred_at": null,
@@ -549,67 +590,67 @@
             "assignee": "engineer-1",
             "blocked": null,
             "branch": null,
-            "id": 2,
+            "id": 3,
             "issue": "beta/lib#1",
             "kind": "unit",
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:21Z",
+            "status_at": "2020-01-01T00:00:23Z",
             "title": "Second notice unit"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:21Z",
+              "at": "2020-01-01T00:00:23Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:21Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:23Z",
+              "event_id": 6,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:21Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:23Z",
+              "event_id": 6,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:21Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:23Z",
+              "event_id": 6,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:21Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:23Z",
+              "event_id": 6,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:21Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:23Z",
+              "event_id": 6,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:21Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:23Z",
+              "event_id": 6,
               "name": "plan-files",
               "value": 0
             }
           ],
           "pendings": [
             {
-              "at": "2020-01-01T00:00:22Z",
+              "at": "2020-01-01T00:00:24Z",
               "by": "architect-a",
               "context": "Unit #2 waits for an answer.",
               "id": 2,
               "item": {
-                "id": 2,
+                "id": 3,
                 "issue": "beta/lib#1",
                 "kind": "unit",
                 "status": "Dispatched",
@@ -623,12 +664,12 @@
               "question": "Question for second notice",
               "recommendation": "yes",
               "resolution": "yes",
-              "resolved_at": "2020-01-01T00:00:24Z",
+              "resolved_at": "2020-01-01T00:00:26Z",
               "resolved_by": "architect-a"
             }
           ],
           "start_met": true,
-          "summary": "0 work items",
+          "summary": "1 work item",
           "waits": []
         }
       },
@@ -639,14 +680,27 @@
             "assignee": "engineer-1",
             "blocked": null,
             "branch": null,
-            "id": 2,
+            "id": 3,
             "issue": "beta/lib#1",
             "kind": "unit",
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:00:21Z",
+            "status_at": "2020-01-01T00:00:23Z",
             "title": "Second notice unit"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 4,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:22Z",
+            "title": "Wait for second notice"
           }
         ],
         "other_projects": [],

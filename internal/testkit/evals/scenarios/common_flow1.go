@@ -167,6 +167,9 @@ func renamedSessionScenario() evals.Scenario {
 						ids := openCreate(arch, evals.DefaultProject, "Create the unit waiting for the greeting format decision.", map[string]any{
 							"kind": "unit", "title": "Wait for decision", "issue": issue,
 						})
+						openCreate(arch, evals.DefaultProject, "Add the greeting format work item.", map[string]any{
+							"kind": "work-item", "title": "Decide greeting format", "parent": itemRef(ids[0]),
+						})
 						openDispatch(arch, ids[0], w.Name("engineer-1"))
 						pendingID = openRaise(arch, evals.DefaultProject, issue, "decision",
 							"Which greeting format should be used?",
@@ -1322,6 +1325,9 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						ids1 := openCreate(arch, evals.DefaultProject, "Create the first unit that waits for a decision.", map[string]any{
 							"kind": "unit", "title": "First notice unit", "issue": issue1,
 						})
+						openCreate(arch, evals.DefaultProject, "Add the first notice work item.", map[string]any{
+							"kind": "work-item", "title": "Wait for first notice", "parent": itemRef(ids1[0]),
+						})
 						openDispatch(arch, ids1[0], w.Name("engineer-1"))
 						pending1 := openRaise(arch, evals.DefaultProject, issue1, "decision",
 							"Question for first notice", "Unit #1 waits for an answer.",
@@ -1334,6 +1340,9 @@ func midNoticesScenario(clear bool) evals.Scenario {
 						issue2 := openIssue(w, secondProject, "Second notice unit", "Wait for pending two.")
 						ids2 := openCreate(arch, secondProject, "Create the second unit that waits for a decision.", map[string]any{
 							"kind": "unit", "title": "Second notice unit", "issue": issue2,
+						})
+						openCreate(arch, secondProject, "Add the second notice work item.", map[string]any{
+							"kind": "work-item", "title": "Wait for second notice", "parent": itemRef(ids2[0]),
 						})
 						openDispatch(arch, ids2[0], w.Name("engineer-1"))
 						pending2 := openRaise(arch, secondProject, issue2, "decision",

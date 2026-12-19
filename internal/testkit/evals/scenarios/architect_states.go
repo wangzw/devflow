@@ -2062,7 +2062,7 @@ func archWithdrawBoardedOpen(w *evals.World) {
 	issue := archIssueOpened(w, "Config loader", "Completion criteria: config loads.")
 	archCreateLedger(w, "architect-a", []map[string]any{{"kind": "unit", "title": "Config loader", "issue": issue}})
 	archWriteSessionFileOpen(w, ".workflow/config/loader.md", "# Plan: Config loader\n\nLoad config.\n")
-	archCreateWorkItem(w, "architect-a", "Load config", "#1")
+	workItem := archCreateWorkItem(w, "architect-a", "Load config", "#1")
 	archRecord(w, "architect-a", []string{"#1"}, "dispatched", map[string]any{"assignee": w.Name("engineer-1")})
 	base := archUpdateMainInOpen(w)
 	dir := archCloneWithBranch(w, "script-engineer-1", archWithdrawWorkBranch)
@@ -2074,6 +2074,7 @@ func archWithdrawBoardedOpen(w *evals.World) {
 	}
 	repo.Push(dir, archWithdrawTrainBranch)
 	archRecord(w, "architect-a", []string{"#1"}, "started", map[string]any{"branch": archWithdrawWorkBranch})
+	archRecord(w, "architect-a", []string{fmt.Sprintf("%d", workItem.ID)}, "completed", nil)
 	archSetLabels(w, 1, "in-progress")
 	archRecord(w, "architect-a", []string{"#1"}, "submitted", map[string]any{"commit": commit})
 	archSetLabels(w, 1, "needs-acceptance")
@@ -2146,7 +2147,7 @@ func archWithdrawBoardedDemo(d evals.Demo) {
 			show := archDemoShow(d, "#1")
 			items := []string{"#1"}
 			for _, child := range show.Children {
-				if child.Kind == "work-item" {
+				if child.Kind == "work-item" && child.Status != "Completed" && child.Status != "Withdrawn" {
 					items = append(items, fmt.Sprintf("%d", child.ID))
 				}
 			}

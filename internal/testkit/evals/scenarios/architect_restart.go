@@ -164,7 +164,7 @@ func archRestartUnitDemo(d evals.Demo) {
 				"assignee": full,
 				"reason":   "Restart unit #2 to redo the config loader after the user request.",
 				"metrics": []map[string]any{
-					{"name": "plan-declared-items", "value": 2},
+					{"name": "plan-declared-items", "value": 3},
 					{"name": "plan-code-lines", "value": 30},
 					{"name": "plan-files", "value": 2},
 				},
@@ -431,7 +431,7 @@ func archRestartUnitWithdrawnDemo() func(evals.Demo) {
 					"assignee": full,
 					"reason":   "Restart the withdrawn unit #2 for the remaining loader work.",
 					"metrics": []map[string]any{
-						{"name": "plan-declared-items", "value": 2},
+						{"name": "plan-declared-items", "value": 3},
 						{"name": "plan-code-lines", "value": 30},
 						{"name": "plan-files", "value": 2},
 					},

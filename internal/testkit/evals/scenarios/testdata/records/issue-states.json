@@ -411,6 +411,30 @@
       "Message": 20,
       "Agent": "",
       "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "kind": "work-item",
+              "parent": "3",
+              "title": "Redo landed unit"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Add the restarted unit's work item."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":8,\"kind\":\"work-item\",\"title\":\"Redo landed unit\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:01:22Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:26Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "tool",
       "Name": "ledger.record",
       "Args": {
         "body": {
@@ -435,14 +459,14 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Landed unit to restart\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\"},\"event\":\"dispatched\",\"event_id\":37,\"at\":\"2020-01-01T00:01:22Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Landed unit to restart\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\"},\"event\":\"dispatched\",\"event_id\":38,\"at\":\"2020-01-01T00:01:25Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
-      "Seq": 27,
-      "Start": "2020-01-01T00:01:24Z",
-      "End": "2020-01-01T00:01:25Z",
-      "Message": 21,
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:27Z",
+      "End": "2020-01-01T00:01:28Z",
+      "Message": 22,
       "Agent": "",
       "Kind": "message-sent",
       "Name": "engineer-1",
@@ -454,10 +478,34 @@
       "OK": true
     },
     {
-      "Seq": 28,
-      "Start": "2020-01-01T00:01:26Z",
-      "End": "2020-01-01T00:01:28Z",
-      "Message": 22,
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:29Z",
+      "End": "2020-01-01T00:01:31Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.create",
+      "Args": {
+        "body": {
+          "items": [
+            {
+              "kind": "work-item",
+              "parent": "6",
+              "title": "Adjust boarded unit plan"
+            }
+          ],
+          "project": "acme/demo",
+          "reason": "Add the replanned unit's work item."
+        }
+      },
+      "Result": "{\"items\":[{\"id\":9,\"kind\":\"work-item\",\"title\":\"Adjust boarded unit plan\",\"issue\":null,\"status\":\"Created\",\"parent\":6,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:01:30Z\",\"blocked\":null,\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:32Z",
+      "End": "2020-01-01T00:01:34Z",
+      "Message": 24,
       "Agent": "",
       "Kind": "tool",
       "Name": "ledger.record",
@@ -485,7 +533,7 @@
           "reason": "Clarify the plan wording without changing the work."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":6,\"kind\":\"unit\",\"title\":\"Boarded unit to replan\",\"issue\":\"acme/demo#6\",\"status\":\"Boarded\"},\"event\":\"replanned\",\"event_id\":38,\"at\":\"2020-01-01T00:01:27Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":6,\"kind\":\"unit\",\"title\":\"Boarded unit to replan\",\"issue\":\"acme/demo#6\",\"status\":\"Boarded\"},\"event\":\"replanned\",\"event_id\":40,\"at\":\"2020-01-01T00:01:33Z\",\"duplicate\":false}]}",
       "OK": true
     }
   ],
@@ -890,7 +938,21 @@
         },
         "#3": {
           "board_met": true,
-          "children": [],
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 8,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:01:22Z",
+              "title": "Redo landed unit"
+            }
+          ],
           "decisions": [],
           "dependencies": [],
           "dependents": [],
@@ -1115,7 +1177,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:01:22Z",
+              "at": "2020-01-01T00:01:25Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1126,14 +1188,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 37,
+              "id": 38,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "",
               "occurred_at": null,
@@ -1150,7 +1212,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:01:22Z",
+            "status_at": "2020-01-01T00:01:25Z",
             "title": "Landed unit to restart"
           },
           "metrics": [
@@ -1233,51 +1295,51 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:22Z",
+              "at": "2020-01-01T00:01:25Z",
               "event_id": null,
               "name": "reopened..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:22Z",
-              "event_id": 37,
+              "at": "2020-01-01T00:01:25Z",
+              "event_id": 38,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:22Z",
-              "event_id": 37,
+              "at": "2020-01-01T00:01:25Z",
+              "event_id": 38,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:22Z",
-              "event_id": 37,
+              "at": "2020-01-01T00:01:25Z",
+              "event_id": 38,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:22Z",
-              "event_id": 37,
+              "at": "2020-01-01T00:01:25Z",
+              "event_id": 38,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:22Z",
-              "event_id": 37,
+              "at": "2020-01-01T00:01:25Z",
+              "event_id": 38,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:22Z",
-              "event_id": 37,
+              "at": "2020-01-01T00:01:25Z",
+              "event_id": 38,
               "name": "plan-files",
               "value": 0
             }
           ],
           "pendings": [],
           "start_met": true,
-          "summary": "0 work items",
+          "summary": "1 work item",
           "waits": []
         },
         "#4": {
@@ -1496,7 +1558,21 @@
         },
         "#6": {
           "board_met": true,
-          "children": [],
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 9,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 6,
+              "status": "Created",
+              "status_at": "2020-01-01T00:01:30Z",
+              "title": "Adjust boarded unit plan"
+            }
+          ],
           "decisions": [],
           "dependencies": [],
           "dependents": [],
@@ -1650,7 +1726,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:01:27Z",
+              "at": "2020-01-01T00:01:33Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -1661,14 +1737,14 @@
               "corrections": [],
               "deleted": null,
               "event": "replanned",
-              "id": 38,
+              "id": 40,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "clarify plan wording only",
               "occurred_at": null,
@@ -1756,45 +1832,45 @@
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:27Z",
-              "event_id": 38,
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": 40,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:27Z",
-              "event_id": 38,
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": 40,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:27Z",
-              "event_id": 38,
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": 40,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:27Z",
-              "event_id": 38,
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": 40,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:27Z",
-              "event_id": 38,
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": 40,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:01:27Z",
-              "event_id": 38,
+              "at": "2020-01-01T00:01:33Z",
+              "event_id": 40,
               "name": "plan-files",
               "value": 0
             }
           ],
           "pendings": [],
           "start_met": true,
-          "summary": "0 work items",
+          "summary": "1 work item",
           "waits": []
         },
         "#7": {
@@ -2090,7 +2166,7 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Dispatched",
-            "status_at": "2020-01-01T00:01:22Z",
+            "status_at": "2020-01-01T00:01:25Z",
             "title": "Landed unit to restart"
           },
           {
@@ -2144,6 +2220,32 @@
             "status": "Unboarded",
             "status_at": "2020-01-01T00:00:29Z",
             "title": "Unboarded unit"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 8,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:01:22Z",
+            "title": "Redo landed unit"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 9,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 6,
+            "status": "Created",
+            "status_at": "2020-01-01T00:01:30Z",
+            "title": "Adjust boarded unit plan"
           }
         ],
         "other_projects": [],

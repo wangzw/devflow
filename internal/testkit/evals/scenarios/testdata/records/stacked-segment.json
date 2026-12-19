@@ -558,7 +558,9 @@
               "deleted": null,
               "event": "submitted",
               "id": 13,
-              "metrics": {},
+              "metrics": {
+                "handled-items": 1
+              },
               "note": "",
               "occurred_at": null,
               "reason": "Unit #1 is implemented and ready for review.",
@@ -776,6 +778,12 @@
               "at": "2020-01-01T00:00:16Z",
               "event_id": null,
               "name": "started..submitted",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 13,
+              "name": "handled-items",
               "value": 0
             },
             {

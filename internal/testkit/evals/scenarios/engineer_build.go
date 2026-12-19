@@ -1675,6 +1675,9 @@ func unseenReplanOpen(w *evals.World) {
 	ebCreateItems(w, ebArchitectOwner, []map[string]any{
 		{"kind": "unit", "title": "Version output", "issue": 1},
 	})
+	ebCreateItems(w, ebArchitectOwner, []map[string]any{
+		{"kind": "work-item", "title": "Implement version output", "parent": "#1"},
+	})
 	ebRecordOpen(w, ebArchitectOwner, map[string]any{"items": []string{"#1"}, "event": "dispatched", "assignee": w.Name(ebEngineer1)})
 	ebWritePlan(w, "unit-1.md", "# Unit 1: Version output\n\nAdd Version() returning \"v1\" in version.go and a test for it.\nRun: go test ./...\n")
 }

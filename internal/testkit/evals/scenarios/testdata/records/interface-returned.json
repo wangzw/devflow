@@ -262,7 +262,7 @@
           "metrics": [
             {
               "name": "plan-declared-items",
-              "value": 1
+              "value": 2
             },
             {
               "name": "plan-code-lines",
@@ -783,7 +783,7 @@
               "id": 14,
               "metrics": {
                 "plan-code-lines": 10,
-                "plan-declared-items": 1,
+                "plan-declared-items": 2,
                 "plan-files": 1,
                 "plan-first-batch": 2,
                 "plan-longest-chain": 1,

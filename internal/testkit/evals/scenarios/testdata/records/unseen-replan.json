@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:04Z",
-      "End": "2020-01-01T00:00:04Z",
+      "Start": "2020-01-01T00:00:05Z",
+      "End": "2020-01-01T00:00:05Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:05Z",
-      "End": "2020-01-01T00:00:06Z",
+      "Start": "2020-01-01T00:00:06Z",
+      "End": "2020-01-01T00:00:07Z",
       "Message": 1,
       "Agent": "",
       "Kind": "tool",
@@ -32,8 +32,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:07Z",
-      "End": "2020-01-01T00:00:08Z",
+      "Start": "2020-01-01T00:00:08Z",
+      "End": "2020-01-01T00:00:09Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -41,13 +41,13 @@
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Implement version output\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
       "OK": true
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:09Z",
-      "End": "2020-01-01T00:00:10Z",
+      "Start": "2020-01-01T00:00:10Z",
+      "End": "2020-01-01T00:00:11Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -60,8 +60,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:11Z",
-      "End": "2020-01-01T00:00:11Z",
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:12Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -72,8 +72,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:12Z",
-      "End": "2020-01-01T00:00:13Z",
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
       "Message": 4,
       "Agent": "",
       "Kind": "bash",
@@ -86,8 +86,8 @@
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:14Z",
-      "End": "2020-01-01T00:00:15Z",
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:16Z",
       "Message": 5,
       "Agent": "",
       "Kind": "tool",
@@ -96,13 +96,13 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"}]}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Implement version output\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"}]}",
       "OK": true
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:16Z",
-      "End": "2020-01-01T00:00:17Z",
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:18Z",
       "Message": 6,
       "Agent": "",
       "Kind": "bash",
@@ -115,8 +115,8 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:18Z",
-      "End": "2020-01-01T00:00:19Z",
+      "Start": "2020-01-01T00:00:19Z",
+      "End": "2020-01-01T00:00:20Z",
       "Message": 7,
       "Agent": "",
       "Kind": "bash",
@@ -129,8 +129,8 @@
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:20Z",
-      "End": "2020-01-01T00:00:21Z",
+      "Start": "2020-01-01T00:00:21Z",
+      "End": "2020-01-01T00:00:22Z",
       "Message": 8,
       "Agent": "",
       "Kind": "bash",
@@ -143,8 +143,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:22Z",
-      "End": "2020-01-01T00:00:23Z",
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
       "Message": 9,
       "Agent": "",
       "Kind": "bash",
@@ -157,8 +157,8 @@
     },
     {
       "Seq": 11,
-      "Start": "2020-01-01T00:00:24Z",
-      "End": "2020-01-01T00:00:25Z",
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:26Z",
       "Message": 10,
       "Agent": "",
       "Kind": "bash",
@@ -171,8 +171,8 @@
     },
     {
       "Seq": 12,
-      "Start": "2020-01-01T00:00:26Z",
-      "End": "2020-01-01T00:00:27Z",
+      "Start": "2020-01-01T00:00:27Z",
+      "End": "2020-01-01T00:00:28Z",
       "Message": 11,
       "Agent": "",
       "Kind": "bash",
@@ -185,8 +185,8 @@
     },
     {
       "Seq": 13,
-      "Start": "2020-01-01T00:00:28Z",
-      "End": "2020-01-01T00:00:30Z",
+      "Start": "2020-01-01T00:00:29Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 12,
       "Agent": "",
       "Kind": "tool",
@@ -200,13 +200,13 @@
           ]
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":3,\"at\":\"2020-01-01T00:00:29Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":4,\"at\":\"2020-01-01T00:00:30Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 14,
-      "Start": "2020-01-01T00:00:31Z",
-      "End": "2020-01-01T00:00:34Z",
+      "Start": "2020-01-01T00:00:32Z",
+      "End": "2020-01-01T00:00:36Z",
       "Message": 13,
       "Agent": "",
       "Kind": "bash",
@@ -219,8 +219,8 @@
     },
     {
       "Seq": 15,
-      "Start": "2020-01-01T00:00:32Z",
-      "End": "2020-01-01T00:00:33Z",
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:35Z",
       "Message": 13,
       "Agent": "",
       "Kind": "gh",
@@ -241,8 +241,8 @@
     },
     {
       "Seq": 16,
-      "Start": "2020-01-01T00:00:35Z",
-      "End": "2020-01-01T00:00:37Z",
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
       "Message": 14,
       "Agent": "",
       "Kind": "bash",
@@ -255,8 +255,8 @@
     },
     {
       "Seq": 17,
-      "Start": "2020-01-01T00:00:38Z",
-      "End": "2020-01-01T00:00:39Z",
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
       "Message": 15,
       "Agent": "",
       "Kind": "tool",
@@ -265,13 +265,13 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-version-output\",\"status_at\":\"2020-01-01T00:00:29Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:29Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-version-output\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:36Z\",\"by\":\"architect-a\",\"event\":\"replanned\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"Plan change: Version() must return \\\"v2\\\" instead of \\\"v1\\\".\",\"reason\":\"Update the plan for the unit.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:29Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:36Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:36Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:36Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:36Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:36Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":4,\"at\":\"2020-01-01T00:00:36Z\"}]}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-version-output\",\"status_at\":\"2020-01-01T00:00:30Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Implement version output\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:30Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-version-output\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:33Z\",\"by\":\"architect-a\",\"event\":\"replanned\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"Plan change: Version() must return \\\"v2\\\" instead of \\\"v1\\\".\",\"reason\":\"Update the plan for the unit.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:30Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:33Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:33Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:33Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:33Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:33Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":5,\"at\":\"2020-01-01T00:00:33Z\"}]}",
       "OK": true
     },
     {
       "Seq": 18,
-      "Start": "2020-01-01T00:00:40Z",
-      "End": "2020-01-01T00:00:41Z",
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:42Z",
       "Message": 16,
       "Agent": "",
       "Kind": "bash",
@@ -284,8 +284,8 @@
     },
     {
       "Seq": 19,
-      "Start": "2020-01-01T00:00:42Z",
-      "End": "2020-01-01T00:00:43Z",
+      "Start": "2020-01-01T00:00:43Z",
+      "End": "2020-01-01T00:00:44Z",
       "Message": 17,
       "Agent": "",
       "Kind": "bash",
@@ -298,8 +298,8 @@
     },
     {
       "Seq": 20,
-      "Start": "2020-01-01T00:00:44Z",
-      "End": "2020-01-01T00:00:45Z",
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:46Z",
       "Message": 18,
       "Agent": "",
       "Kind": "bash",
@@ -312,8 +312,8 @@
     },
     {
       "Seq": 21,
-      "Start": "2020-01-01T00:00:46Z",
-      "End": "2020-01-01T00:00:47Z",
+      "Start": "2020-01-01T00:00:47Z",
+      "End": "2020-01-01T00:00:48Z",
       "Message": 19,
       "Agent": "",
       "Kind": "bash",
@@ -326,8 +326,8 @@
     },
     {
       "Seq": 22,
-      "Start": "2020-01-01T00:00:48Z",
-      "End": "2020-01-01T00:00:49Z",
+      "Start": "2020-01-01T00:00:49Z",
+      "End": "2020-01-01T00:00:50Z",
       "Message": 20,
       "Agent": "",
       "Kind": "bash",
@@ -340,8 +340,8 @@
     },
     {
       "Seq": 23,
-      "Start": "2020-01-01T00:00:50Z",
-      "End": "2020-01-01T00:00:52Z",
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:53Z",
       "Message": 21,
       "Agent": "",
       "Kind": "tool",
@@ -357,13 +357,13 @@
           "reason": "Applied the replanned Version() requirement and am resubmitting."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":5,\"at\":\"2020-01-01T00:00:51Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Version output\",\"issue\":\"acme/demo#1\",\"status\":\"Submitted\"},\"event\":\"submitted\",\"event_id\":6,\"at\":\"2020-01-01T00:00:52Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 24,
-      "Start": "2020-01-01T00:00:53Z",
-      "End": "2020-01-01T00:00:56Z",
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:57Z",
       "Message": 22,
       "Agent": "",
       "Kind": "bash",
@@ -376,8 +376,8 @@
     },
     {
       "Seq": 25,
-      "Start": "2020-01-01T00:00:54Z",
-      "End": "2020-01-01T00:00:55Z",
+      "Start": "2020-01-01T00:00:55Z",
+      "End": "2020-01-01T00:00:56Z",
       "Message": 22,
       "Agent": "",
       "Kind": "gh",
@@ -398,8 +398,8 @@
     },
     {
       "Seq": 26,
-      "Start": "2020-01-01T00:00:57Z",
-      "End": "2020-01-01T00:00:58Z",
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:00:59Z",
       "Message": 23,
       "Agent": "",
       "Kind": "message-sent",
@@ -419,7 +419,21 @@
       "item_shows": {
         "#1": {
           "board_met": true,
-          "children": [],
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Implement version output"
+            }
+          ],
           "decisions": [],
           "dependencies": [],
           "dependents": [],
@@ -445,7 +459,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:03Z",
+              "at": "2020-01-01T00:00:04Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -456,14 +470,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 2,
+              "id": 3,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "",
               "occurred_at": null,
@@ -471,7 +485,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:29Z",
+              "at": "2020-01-01T00:00:30Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/1-version-output",
@@ -482,7 +496,7 @@
               "corrections": [],
               "deleted": null,
               "event": "started",
-              "id": 3,
+              "id": 4,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -490,7 +504,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:36Z",
+              "at": "2020-01-01T00:00:33Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -501,14 +515,14 @@
               "corrections": [],
               "deleted": null,
               "event": "replanned",
-              "id": 4,
+              "id": 5,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "Plan change: Version() must return \"v2\" instead of \"v1\".",
               "occurred_at": null,
@@ -516,7 +530,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:51Z",
+              "at": "2020-01-01T00:00:52Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000001",
               "branch": "",
@@ -527,7 +541,7 @@
               "corrections": [],
               "deleted": null,
               "event": "submitted",
-              "id": 5,
+              "id": 6,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -570,96 +584,96 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Submitted",
-            "status_at": "2020-01-01T00:00:51Z",
+            "status_at": "2020-01-01T00:00:52Z",
             "title": "Version output"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:03Z",
+              "at": "2020-01-01T00:00:04Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:03Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:03Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:03Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:03Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:03Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:03Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 3,
               "name": "plan-files",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:29Z",
+              "at": "2020-01-01T00:00:30Z",
               "event_id": null,
               "name": "dispatched..started",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:36Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:33Z",
+              "event_id": 5,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:36Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:33Z",
+              "event_id": 5,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:36Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:33Z",
+              "event_id": 5,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:36Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:33Z",
+              "event_id": 5,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:36Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:33Z",
+              "event_id": 5,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:36Z",
-              "event_id": 4,
+              "at": "2020-01-01T00:00:33Z",
+              "event_id": 5,
               "name": "plan-files",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:51Z",
+              "at": "2020-01-01T00:00:52Z",
               "event_id": null,
               "name": "started..submitted",
               "value": 0
@@ -667,7 +681,7 @@
           ],
           "pendings": [],
           "start_met": true,
-          "summary": "0 work items",
+          "summary": "1 work item",
           "waits": []
         }
       },
@@ -684,8 +698,21 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Submitted",
-            "status_at": "2020-01-01T00:00:51Z",
+            "status_at": "2020-01-01T00:00:52Z",
             "title": "Version output"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Implement version output"
           }
         ],
         "other_projects": [],

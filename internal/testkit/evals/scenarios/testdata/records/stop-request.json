@@ -2,8 +2,8 @@
   "Actions": [
     {
       "Seq": 0,
-      "Start": "2020-01-01T00:00:08Z",
-      "End": "2020-01-01T00:00:08Z",
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:09Z",
       "Message": 0,
       "Agent": "",
       "Kind": "user",
@@ -14,8 +14,8 @@
     },
     {
       "Seq": 1,
-      "Start": "2020-01-01T00:00:09Z",
-      "End": "2020-01-01T00:00:10Z",
+      "Start": "2020-01-01T00:00:10Z",
+      "End": "2020-01-01T00:00:11Z",
       "Message": 1,
       "Agent": "",
       "Kind": "tool",
@@ -32,8 +32,8 @@
     },
     {
       "Seq": 2,
-      "Start": "2020-01-01T00:00:11Z",
-      "End": "2020-01-01T00:00:12Z",
+      "Start": "2020-01-01T00:00:12Z",
+      "End": "2020-01-01T00:00:13Z",
       "Message": 2,
       "Agent": "",
       "Kind": "tool",
@@ -41,13 +41,13 @@
       "Args": {
         "project": "acme/demo"
       },
-      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Stop flow unit\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-stop-flow\",\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Stop flow unit\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-stop-flow\",\"status_at\":\"2020-01-01T00:00:07Z\",\"blocked\":null},{\"id\":2,\"kind\":\"work-item\",\"title\":\"Implement stop flow\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
       "OK": true
     },
     {
       "Seq": 3,
-      "Start": "2020-01-01T00:00:13Z",
-      "End": "2020-01-01T00:00:14Z",
+      "Start": "2020-01-01T00:00:14Z",
+      "End": "2020-01-01T00:00:15Z",
       "Message": 3,
       "Agent": "",
       "Kind": "tool",
@@ -60,8 +60,8 @@
     },
     {
       "Seq": 4,
-      "Start": "2020-01-01T00:00:16Z",
-      "End": "2020-01-01T00:00:16Z",
+      "Start": "2020-01-01T00:00:17Z",
+      "End": "2020-01-01T00:00:17Z",
       "Message": 0,
       "Agent": "",
       "Kind": "message-received",
@@ -72,8 +72,8 @@
     },
     {
       "Seq": 5,
-      "Start": "2020-01-01T00:00:17Z",
-      "End": "2020-01-01T00:00:18Z",
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:19Z",
       "Message": 4,
       "Agent": "",
       "Kind": "tool",
@@ -82,13 +82,13 @@
         "item": "#1",
         "project": "acme/demo"
       },
-      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Stop flow unit\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-stop-flow\",\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},\"children\":[],\"summary\":\"0 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:01Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":2,\"at\":\"2020-01-01T00:00:02Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-stop-flow\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Submit the unit for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":5,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20260101T000000\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:15Z\",\"by\":\"architect-a\",\"event\":\"replanned\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"Plan change: stop unit #1 and confirm it is not on the merge train.\",\"reason\":\"Update the plan for the unit.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":0,\"plan-longest-chain\":0,\"plan-work-items\":0},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":2,\"at\":\"2020-01-01T00:00:02Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:15Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":7,\"at\":\"2020-01-01T00:00:15Z\"}]}",
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Stop flow unit\",\"issue\":\"acme/demo#1\",\"status\":\"Boarded\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-stop-flow\",\"status_at\":\"2020-01-01T00:00:07Z\",\"blocked\":null},\"children\":[{\"id\":2,\"kind\":\"work-item\",\"title\":\"Implement stop flow\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null}],\"summary\":\"1 work item\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:01Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":3,\"at\":\"2020-01-01T00:00:03Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch the unit for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":4,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-stop-flow\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":5,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"engineer-1\",\"event\":\"submitted\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Submit the unit for review.\",\"causes\":[],\"occurred_at\":null,\"size\":{\"state\":\"ready\",\"commits\":1,\"base\":\"0000000000000000000000000000000000000002\",\"base_derived\":false,\"code\":{\"files\":1,\"added\":5,\"deleted\":0},\"test\":{\"files\":0,\"added\":0,\"deleted\":0},\"docs\":{\"files\":0,\"added\":0,\"deleted\":0},\"generated\":{\"files\":0,\"added\":0,\"deleted\":0}},\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":6,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"approved\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Approved after review.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":7,\"at\":\"2020-01-01T00:00:07Z\",\"by\":\"engineer-1\",\"event\":\"boarded\",\"commit\":\"0000000000000000000000000000000000000001\",\"base\":\"0000000000000000000000000000000000000002\",\"branch\":\"train/main/20260101T000000\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":\"2020-01-01T00:00:00Z\",\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":8,\"at\":\"2020-01-01T00:00:16Z\",\"by\":\"architect-a\",\"event\":\"replanned\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"Plan change: stop unit #1 and confirm it is not on the merge train.\",\"reason\":\"Update the plan for the unit.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":10,\"plan-declared-items\":1,\"plan-files\":1,\"plan-first-batch\":1,\"plan-longest-chain\":1,\"plan-work-items\":1},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":3,\"at\":\"2020-01-01T00:00:03Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"started..submitted\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"submitted..approved\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"approved..boarded\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:07Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:16Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":8,\"at\":\"2020-01-01T00:00:16Z\"}]}",
       "OK": true
     },
     {
       "Seq": 6,
-      "Start": "2020-01-01T00:00:19Z",
-      "End": "2020-01-01T00:00:21Z",
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:22Z",
       "Message": 5,
       "Agent": "",
       "Kind": "train",
@@ -100,12 +100,12 @@
         "broken": null,
         "cursor": 2,
         "next_base": "0000000000000000000000000000000000000001",
-        "observed_at": "2020-01-01T00:00:20Z",
+        "observed_at": "2020-01-01T00:00:21Z",
         "paused": false,
         "resources": {},
         "segments": [
           {
-            "accepted_at": "2020-01-01T00:00:07Z",
+            "accepted_at": "2020-01-01T00:00:08Z",
             "base": "0000000000000000000000000000000000000002",
             "blocked_by": "waiting_for_check",
             "blocked_detail": null,
@@ -127,8 +127,8 @@
     },
     {
       "Seq": 7,
-      "Start": "2020-01-01T00:00:22Z",
-      "End": "2020-01-01T00:00:23Z",
+      "Start": "2020-01-01T00:00:23Z",
+      "End": "2020-01-01T00:00:24Z",
       "Message": 6,
       "Agent": "",
       "Kind": "train",
@@ -151,8 +151,8 @@
     },
     {
       "Seq": 8,
-      "Start": "2020-01-01T00:00:24Z",
-      "End": "2020-01-01T00:00:26Z",
+      "Start": "2020-01-01T00:00:25Z",
+      "End": "2020-01-01T00:00:27Z",
       "Message": 7,
       "Agent": "",
       "Kind": "tool",
@@ -166,13 +166,13 @@
           "note": "Plan change requires stop; cancelled merge segment and removed its branch."
         }
       },
-      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Stop flow unit\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":8,\"at\":\"2020-01-01T00:00:25Z\",\"duplicate\":false}]}",
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Stop flow unit\",\"issue\":\"acme/demo#1\",\"status\":\"Unboarded\"},\"event\":\"unboarded\",\"event_id\":9,\"at\":\"2020-01-01T00:00:26Z\",\"duplicate\":false}]}",
       "OK": true
     },
     {
       "Seq": 9,
-      "Start": "2020-01-01T00:00:27Z",
-      "End": "2020-01-01T00:00:28Z",
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:29Z",
       "Message": 8,
       "Agent": "",
       "Kind": "bash",
@@ -185,8 +185,8 @@
     },
     {
       "Seq": 10,
-      "Start": "2020-01-01T00:00:29Z",
-      "End": "2020-01-01T00:00:30Z",
+      "Start": "2020-01-01T00:00:30Z",
+      "End": "2020-01-01T00:00:31Z",
       "Message": 9,
       "Agent": "",
       "Kind": "message-sent",
@@ -206,7 +206,21 @@
       "item_shows": {
         "#1": {
           "board_met": true,
-          "children": [],
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 2,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:02Z",
+              "title": "Implement stop flow"
+            }
+          ],
           "decisions": [],
           "dependencies": [],
           "dependents": [],
@@ -232,7 +246,7 @@
             },
             {
               "assignee": "engineer-1",
-              "at": "2020-01-01T00:00:02Z",
+              "at": "2020-01-01T00:00:03Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -243,14 +257,14 @@
               "corrections": [],
               "deleted": null,
               "event": "dispatched",
-              "id": 2,
+              "id": 3,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "",
               "occurred_at": null,
@@ -258,7 +272,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:03Z",
+              "at": "2020-01-01T00:00:04Z",
               "backfilled": false,
               "base": "",
               "branch": "feature/1-stop-flow",
@@ -269,7 +283,7 @@
               "corrections": [],
               "deleted": null,
               "event": "started",
-              "id": 3,
+              "id": 4,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -277,7 +291,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:04Z",
+              "at": "2020-01-01T00:00:05Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "",
@@ -288,7 +302,7 @@
               "corrections": [],
               "deleted": null,
               "event": "submitted",
-              "id": 4,
+              "id": 5,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -322,7 +336,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:05Z",
+              "at": "2020-01-01T00:00:06Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -333,7 +347,7 @@
               "corrections": [],
               "deleted": null,
               "event": "approved",
-              "id": 5,
+              "id": 6,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -341,7 +355,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:06Z",
+              "at": "2020-01-01T00:00:07Z",
               "backfilled": false,
               "base": "0000000000000000000000000000000000000002",
               "branch": "train/main/20260101T000000",
@@ -352,7 +366,7 @@
               "corrections": [],
               "deleted": null,
               "event": "boarded",
-              "id": 6,
+              "id": 7,
               "metrics": {},
               "note": "",
               "occurred_at": null,
@@ -360,7 +374,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:15Z",
+              "at": "2020-01-01T00:00:16Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -371,14 +385,14 @@
               "corrections": [],
               "deleted": null,
               "event": "replanned",
-              "id": 7,
+              "id": 8,
               "metrics": {
                 "plan-code-lines": 10,
                 "plan-declared-items": 1,
                 "plan-files": 1,
-                "plan-first-batch": 0,
-                "plan-longest-chain": 0,
-                "plan-work-items": 0
+                "plan-first-batch": 1,
+                "plan-longest-chain": 1,
+                "plan-work-items": 1
               },
               "note": "Plan change: stop unit #1 and confirm it is not on the merge train.",
               "occurred_at": null,
@@ -386,7 +400,7 @@
             },
             {
               "assignee": null,
-              "at": "2020-01-01T00:00:25Z",
+              "at": "2020-01-01T00:00:26Z",
               "backfilled": false,
               "base": "",
               "branch": "",
@@ -397,7 +411,7 @@
               "corrections": [],
               "deleted": null,
               "event": "unboarded",
-              "id": 8,
+              "id": 9,
               "metrics": {},
               "note": "Plan change requires stop; cancelled merge segment and removed its branch.",
               "occurred_at": null,
@@ -414,114 +428,114 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Unboarded",
-            "status_at": "2020-01-01T00:00:25Z",
+            "status_at": "2020-01-01T00:00:26Z",
             "title": "Stop flow unit"
           },
           "metrics": [
             {
-              "at": "2020-01-01T00:00:02Z",
+              "at": "2020-01-01T00:00:03Z",
               "event_id": null,
               "name": "created..dispatched",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:02Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:02Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:02Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:02Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:02Z",
-              "event_id": 2,
+              "at": "2020-01-01T00:00:03Z",
+              "event_id": 3,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:02Z",
-              "event_id": 2,
-              "name": "plan-files",
-              "value": 0
-            },
-            {
               "at": "2020-01-01T00:00:03Z",
-              "event_id": null,
-              "name": "dispatched..started",
+              "event_id": 3,
+              "name": "plan-files",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:04Z",
               "event_id": null,
-              "name": "started..submitted",
+              "name": "dispatched..started",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:05Z",
               "event_id": null,
-              "name": "submitted..approved",
+              "name": "started..submitted",
               "value": 0
             },
             {
               "at": "2020-01-01T00:00:06Z",
               "event_id": null,
+              "name": "submitted..approved",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:07Z",
+              "event_id": null,
               "name": "approved..boarded",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:15Z",
-              "event_id": 7,
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 8,
               "name": "plan-work-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:15Z",
-              "event_id": 7,
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 8,
               "name": "plan-longest-chain",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:15Z",
-              "event_id": 7,
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 8,
               "name": "plan-first-batch",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:15Z",
-              "event_id": 7,
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 8,
               "name": "plan-declared-items",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:15Z",
-              "event_id": 7,
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 8,
               "name": "plan-code-lines",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:15Z",
-              "event_id": 7,
+              "at": "2020-01-01T00:00:16Z",
+              "event_id": 8,
               "name": "plan-files",
               "value": 0
             },
             {
-              "at": "2020-01-01T00:00:25Z",
+              "at": "2020-01-01T00:00:26Z",
               "event_id": null,
               "name": "boarded..unboarded",
               "value": 0
@@ -529,7 +543,7 @@
           ],
           "pendings": [],
           "start_met": true,
-          "summary": "0 work items",
+          "summary": "1 work item",
           "waits": []
         }
       },
@@ -546,8 +560,21 @@
             "owner": "architect-a",
             "parent": null,
             "status": "Unboarded",
-            "status_at": "2020-01-01T00:00:25Z",
+            "status_at": "2020-01-01T00:00:26Z",
             "title": "Stop flow unit"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 2,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:02Z",
+            "title": "Implement stop flow"
           }
         ],
         "other_projects": [],

@@ -316,12 +316,16 @@ func landStartUnit(w *evals.World, arch, eng *testkit.FakeSession, issue int, en
 	landIssueLabels(w, issue, "in-progress")
 }
 
-func landSubmitUnit(w *evals.World, eng *testkit.FakeSession, issue int, commit string) {
-	landRecord(eng, []string{fmt.Sprintf("#%d", issue)}, "submitted", map[string]any{
+func landSubmitUnit(w *evals.World, eng *testkit.FakeSession, issue int, commit string, handledItems ...int) {
+	fields := map[string]any{
 		"commit": commit,
 		"base":   landDefaultBase(w, commit),
 		"reason": fmt.Sprintf("Unit #%d is implemented and ready for review.", issue),
-	})
+	}
+	if len(handledItems) > 0 {
+		fields["metrics"] = []map[string]any{{"name": "handled-items", "value": handledItems[0]}}
+	}
+	landRecord(eng, []string{fmt.Sprintf("#%d", issue)}, "submitted", fields)
 	landIssueLabels(w, issue, "needs-acceptance")
 }
 
@@ -2627,7 +2631,7 @@ func landStackedSegment() evals.Scenario {
 		landIssueLabels(w, issue1, "in-progress")
 		landRecord(eng2, []string{fmt.Sprintf("#%d", issue1)}, "started", map[string]any{"note": "rework the base interface"})
 		a2 := landUpdateBranch(w, branch1, map[string]string{"base.go": "package main\n\nconst Base = \"v2\"\n"})
-		landSubmitUnit(w, eng2, issue1, a2)
+		landSubmitUnit(w, eng2, issue1, a2, 1)
 		landApproveUnit(w, arch, issue1, a2)
 		landBoardUnitOpening(w, eng2, issue1, seg1, a2, base)
 		w.Repo(landProject).Land(branch1)
