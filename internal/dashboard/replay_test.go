@@ -1,0 +1,2067 @@
+package dashboard
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/ledger"
+	"github.com/wangzw/devflow/internal/reconcile"
+	"github.com/wangzw/devflow/internal/session"
+	"github.com/wangzw/devflow/internal/telemetry"
+	"github.com/wangzw/devflow/internal/testkit/dbtest"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
+)
+
+var replayTestNow = time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+func replayOneProject() []external.Project {
+	return []external.Project{{ID: 1, Name: "example/app"}}
+}
+
+type replayCall struct {
+	method string
+	tx     *gorm.DB
+}
+
+type replayLog struct {
+	mu    sync.Mutex
+	calls []replayCall
+}
+
+func (l *replayLog) add(method string, tx *gorm.DB) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, replayCall{method: method, tx: tx})
+}
+
+func (l *replayLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = nil
+}
+
+func (l *replayLog) snapshot() []replayCall {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]replayCall(nil), l.calls...)
+}
+
+func (l *replayLog) counts() map[string]int {
+	out := make(map[string]int)
+	for _, call := range l.snapshot() {
+		out[call.method]++
+	}
+	return out
+}
+
+func (l *replayLog) count(method string) int {
+	return l.counts()[method]
+}
+
+func (l *replayLog) order() []string {
+	calls := l.snapshot()
+	out := make([]string, len(calls))
+	for i, call := range calls {
+		out[i] = call.method
+	}
+	return out
+}
+
+type replayFakeExternal struct {
+	external.Service
+	log       *replayLog
+	projects  []external.Project
+	errList   error
+	errFind   error
+	findNames []string
+}
+
+func (f *replayFakeExternal) List(tx *gorm.DB) ([]external.Project, error) {
+	f.log.add("external.List", tx)
+	if f.errList != nil {
+		return nil, f.errList
+	}
+	return append([]external.Project(nil), f.projects...), nil
+}
+
+func (f *replayFakeExternal) Find(tx *gorm.DB, name string) (external.Project, error) {
+	f.log.add("external.Find", tx)
+	f.findNames = append(f.findNames, name)
+	if f.errFind != nil {
+		return external.Project{}, f.errFind
+	}
+	for _, project := range f.projects {
+		if strings.EqualFold(project.Name, name) {
+			return project, nil
+		}
+	}
+	return external.Project{}, apperr.New(apperr.UnknownProject, "project %s is not registered", name)
+}
+
+type replayFakeSession struct {
+	session.Service
+	log       *replayLog
+	names     map[session.SessionID]string
+	errNames  error
+	nameCalls [][]session.SessionID
+}
+
+func (f *replayFakeSession) Names(tx *gorm.DB, ids []session.SessionID) (map[session.SessionID]string, error) {
+	f.log.add("session.Names", tx)
+	f.nameCalls = append(f.nameCalls, append([]session.SessionID(nil), ids...))
+	if f.errNames != nil {
+		return nil, f.errNames
+	}
+	out := make(map[session.SessionID]string, len(ids))
+	for _, id := range ids {
+		if name, ok := f.names[id]; ok {
+			out[id] = name
+		}
+	}
+	return out, nil
+}
+
+type replayFakeEvent struct {
+	project external.ProjectID
+	record  ledger.EventRecord
+}
+
+type replayEventsCall struct {
+	project external.ProjectID
+	from    time.Time
+	to      time.Time
+	after   *ledger.Cursor
+	limit   int
+}
+
+type replayStatusCall struct {
+	project external.ProjectID
+	at      time.Time
+}
+
+type replayFakeLedger struct {
+	ledger.Service
+	log             *replayLog
+	items           map[ledger.ItemID]ledger.Item
+	events          []replayFakeEvent
+	states          []ledger.ItemState
+	waits           []ledger.Wait
+	pendings        []ledger.Pending
+	decisions       []ledger.Decision
+	errEvents       error
+	errStatus       error
+	errWaits        error
+	errPendings     error
+	errDecisions    error
+	errGetMany      error
+	eventsCalls     []replayEventsCall
+	statusCalls     []replayStatusCall
+	waitFilters     []ledger.WaitFilter
+	pendingFilters  []ledger.Filter
+	decisionFilters []ledger.Filter
+	getManyCalls    [][]ledger.ItemID
+}
+
+func replayEventDisplay(record ledger.EventRecord) time.Time {
+	if !record.OccurredAt.IsZero() {
+		return record.OccurredAt
+	}
+	return record.At
+}
+
+func (f *replayFakeLedger) EventsBetween(tx *gorm.DB, project external.ProjectID, from, to time.Time, after *ledger.Cursor, limit int) ([]ledger.EventRecord, *ledger.Cursor, error) {
+	f.log.add("ledger.EventsBetween", tx)
+	call := replayEventsCall{project: project, from: from, to: to, limit: limit}
+	if after != nil {
+		copyCursor := *after
+		call.after = &copyCursor
+	}
+	f.eventsCalls = append(f.eventsCalls, call)
+	if f.errEvents != nil {
+		return nil, nil, f.errEvents
+	}
+	selected := make([]ledger.EventRecord, 0)
+	for _, event := range f.events {
+		if event.project != project {
+			continue
+		}
+		display := replayEventDisplay(event.record)
+		if display.Before(from) || !display.Before(to) {
+			continue
+		}
+		if after != nil {
+			if display.Before(after.At) || (display.Equal(after.At) && event.record.ID <= after.ID) {
+				continue
+			}
+		}
+		selected = append(selected, event.record)
+	}
+	sortLedgerEvents := func(records []ledger.EventRecord) {
+		for i := 1; i < len(records); i++ {
+			for j := i; j > 0; j-- {
+				a, b := records[j-1], records[j]
+				ad, bd := replayEventDisplay(a), replayEventDisplay(b)
+				if ad.After(bd) || (ad.Equal(bd) && a.ID > b.ID) {
+					records[j-1], records[j] = records[j], records[j-1]
+				} else {
+					break
+				}
+			}
+		}
+	}
+	sortLedgerEvents(selected)
+	if limit <= 0 {
+		return nil, nil, apperr.New(apperr.InvalidArgument, "limit must be positive")
+	}
+	var next *ledger.Cursor
+	if len(selected) > limit {
+		selected = selected[:limit]
+		last := selected[len(selected)-1]
+		next = &ledger.Cursor{At: replayEventDisplay(last), ID: last.ID}
+	}
+	out := make([]ledger.EventRecord, len(selected))
+	copy(out, selected)
+	return out, next, nil
+}
+
+func (f *replayFakeLedger) StatusAt(tx *gorm.DB, project external.ProjectID, at time.Time) ([]ledger.ItemState, error) {
+	f.log.add("ledger.StatusAt", tx)
+	f.statusCalls = append(f.statusCalls, replayStatusCall{project: project, at: at})
+	if f.errStatus != nil {
+		return nil, f.errStatus
+	}
+	return append([]ledger.ItemState(nil), f.states...), nil
+}
+
+func (f *replayFakeLedger) Waits(tx *gorm.DB, filter ledger.WaitFilter) ([]ledger.Wait, error) {
+	f.log.add("ledger.Waits", tx)
+	f.waitFilters = append(f.waitFilters, filter)
+	if f.errWaits != nil {
+		return nil, f.errWaits
+	}
+	return append([]ledger.Wait(nil), f.waits...), nil
+}
+
+func (f *replayFakeLedger) Pendings(tx *gorm.DB, filter ledger.Filter) ([]ledger.Pending, error) {
+	f.log.add("ledger.Pendings", tx)
+	f.pendingFilters = append(f.pendingFilters, filter)
+	if f.errPendings != nil {
+		return nil, f.errPendings
+	}
+	return append([]ledger.Pending(nil), f.pendings...), nil
+}
+
+func (f *replayFakeLedger) Decisions(tx *gorm.DB, filter ledger.Filter) ([]ledger.Decision, error) {
+	f.log.add("ledger.Decisions", tx)
+	f.decisionFilters = append(f.decisionFilters, filter)
+	if f.errDecisions != nil {
+		return nil, f.errDecisions
+	}
+	return append([]ledger.Decision(nil), f.decisions...), nil
+}
+
+func (f *replayFakeLedger) GetMany(tx *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID]ledger.Item, error) {
+	f.log.add("ledger.GetMany", tx)
+	f.getManyCalls = append(f.getManyCalls, append([]ledger.ItemID(nil), ids...))
+	if f.errGetMany != nil {
+		return nil, f.errGetMany
+	}
+	out := make(map[ledger.ItemID]ledger.Item, len(ids))
+	for _, id := range ids {
+		item, ok := f.items[id]
+		if !ok {
+			return nil, apperr.New(apperr.NotFound, "item %d does not exist", id)
+		}
+		out[id] = item
+	}
+	return out, nil
+}
+
+type replayHistoryCall struct {
+	project external.ProjectID
+	from    time.Time
+	to      time.Time
+}
+
+type replayGapsCall struct {
+	from time.Time
+	to   time.Time
+}
+
+type replayFakeReconcile struct {
+	reconcile.Service
+	log          *replayLog
+	anomalies    []reconcile.AnomalyRecord
+	gaps         []ledger.Span
+	errHistory   error
+	errGaps      error
+	historyCalls []replayHistoryCall
+	gapCalls     []replayGapsCall
+}
+
+func (f *replayFakeReconcile) History(tx *gorm.DB, project external.ProjectID, from, to time.Time) ([]reconcile.AnomalyRecord, error) {
+	f.log.add("reconcile.History", tx)
+	f.historyCalls = append(f.historyCalls, replayHistoryCall{project: project, from: from, to: to})
+	if f.errHistory != nil {
+		return nil, f.errHistory
+	}
+	return append([]reconcile.AnomalyRecord(nil), f.anomalies...), nil
+}
+
+func (f *replayFakeReconcile) Gaps(tx *gorm.DB, from, to time.Time) ([]ledger.Span, error) {
+	f.log.add("reconcile.Gaps", tx)
+	f.gapCalls = append(f.gapCalls, replayGapsCall{from: from, to: to})
+	if f.errGaps != nil {
+		return nil, f.errGaps
+	}
+	return append([]ledger.Span(nil), f.gaps...), nil
+}
+
+type replayBucketsCall struct {
+	sessions []session.SessionID
+	from     time.Time
+	to       time.Time
+	width    time.Duration
+}
+
+type replayDailyCall struct {
+	sessions []session.SessionID
+	from     telemetry.Day
+	to       telemetry.Day
+}
+
+type replayDropsCall struct {
+	from telemetry.Day
+	to   telemetry.Day
+}
+
+type replayFakeTelemetry struct {
+	telemetry.Service
+	log           *replayLog
+	rawSince      time.Time
+	buckets       map[session.SessionID][]telemetry.Bucket
+	daily         map[session.SessionID][]telemetry.DaySummary
+	drops         []telemetry.DayDrops
+	errBuckets    error
+	errDaily      error
+	errDrops      error
+	rawSinceCalls int
+	bucketsCalls  []replayBucketsCall
+	dailyCalls    []replayDailyCall
+	dropsCalls    []replayDropsCall
+}
+
+func (f *replayFakeTelemetry) RawSince() time.Time {
+	f.log.add("telemetry.RawSince", nil)
+	f.rawSinceCalls++
+	return f.rawSince
+}
+
+func (f *replayFakeTelemetry) Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]telemetry.Bucket, error) {
+	f.log.add("telemetry.Buckets", tx)
+	f.bucketsCalls = append(f.bucketsCalls, replayBucketsCall{
+		sessions: append([]session.SessionID(nil), sessions...),
+		from:     from,
+		to:       to,
+		width:    width,
+	})
+	if f.errBuckets != nil {
+		return nil, f.errBuckets
+	}
+	out := make(map[session.SessionID][]telemetry.Bucket, len(sessions))
+	for _, id := range sessions {
+		if list, ok := f.buckets[id]; ok {
+			out[id] = append([]telemetry.Bucket(nil), list...)
+		}
+	}
+	return out, nil
+}
+
+func (f *replayFakeTelemetry) Daily(tx *gorm.DB, sessions []session.SessionID, from, to telemetry.Day) (map[session.SessionID][]telemetry.DaySummary, error) {
+	f.log.add("telemetry.Daily", tx)
+	f.dailyCalls = append(f.dailyCalls, replayDailyCall{
+		sessions: append([]session.SessionID(nil), sessions...),
+		from:     from,
+		to:       to,
+	})
+	if f.errDaily != nil {
+		return nil, f.errDaily
+	}
+	out := make(map[session.SessionID][]telemetry.DaySummary, len(sessions))
+	for _, id := range sessions {
+		if list, ok := f.daily[id]; ok {
+			out[id] = append([]telemetry.DaySummary(nil), list...)
+		}
+	}
+	return out, nil
+}
+
+func (f *replayFakeTelemetry) Drops(tx *gorm.DB, from, to telemetry.Day) ([]telemetry.DayDrops, error) {
+	f.log.add("telemetry.Drops", tx)
+	f.dropsCalls = append(f.dropsCalls, replayDropsCall{from: from, to: to})
+	if f.errDrops != nil {
+		return nil, f.errDrops
+	}
+	return append([]telemetry.DayDrops(nil), f.drops...), nil
+}
+
+type replayFixture struct {
+	db     *gorm.DB
+	ext    *replayFakeExternal
+	sess   *replayFakeSession
+	led    *replayFakeLedger
+	rec    *replayFakeReconcile
+	tel    *replayFakeTelemetry
+	log    *replayLog
+	reader *reader
+	now    time.Time
+}
+
+func newReplayFixture(t *testing.T, projects []external.Project) *replayFixture {
+	t.Helper()
+	db := dbtest.Open(t)
+	log := &replayLog{}
+	ext := &replayFakeExternal{log: log, projects: projects}
+	sess := &replayFakeSession{log: log, names: make(map[session.SessionID]string)}
+	led := &replayFakeLedger{log: log, items: make(map[ledger.ItemID]ledger.Item)}
+	rec := &replayFakeReconcile{log: log}
+	tel := &replayFakeTelemetry{log: log, rawSince: replayTestNow.Add(-10 * 24 * time.Hour)}
+	r := &reader{external: ext, session: sess, ledger: led, reconcile: rec, telemetry: tel, loc: time.Local}
+	return &replayFixture{
+		db:     db,
+		ext:    ext,
+		sess:   sess,
+		led:    led,
+		rec:    rec,
+		tel:    tel,
+		log:    log,
+		reader: r,
+		now:    replayTestNow,
+	}
+}
+
+func (f *replayFixture) addSession(id session.SessionID, name string) {
+	f.sess.names[id] = name
+}
+
+func (f *replayFixture) addItem(item ledger.Item) {
+	f.led.items[item.ID] = item
+}
+
+func (f *replayFixture) addEvent(project external.ProjectID, record ledger.EventRecord) {
+	f.led.events = append(f.led.events, replayFakeEvent{project: project, record: record})
+}
+
+func (f *replayFixture) module() *module {
+	return &module{db: f.db, reader: f.reader, clock: testclock.New(f.now)}
+}
+
+func (f *replayFixture) get(t *testing.T, query url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	engine := gin.New()
+	engine.GET("/api/v1/replay", f.module().handleReplay)
+	target := "/api/v1/replay"
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	return rec
+}
+
+func replayQuery(pairs ...string) url.Values {
+	values := url.Values{}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		values.Set(pairs[i], pairs[i+1])
+	}
+	return values
+}
+
+func replayProjectQuery(project string, pairs ...string) url.Values {
+	return replayQuery(append([]string{"project", project}, pairs...)...)
+}
+
+func replayDecodeRaw(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var out map[string]any
+	if err := decoder.Decode(&out); err != nil {
+		t.Fatalf("decode response body %s: %v", body, err)
+	}
+	return out
+}
+
+func replayInt(t *testing.T, value any) int64 {
+	t.Helper()
+	number, ok := value.(json.Number)
+	if !ok {
+		t.Fatalf("value %T is not a JSON number", value)
+	}
+	out, err := strconv.ParseInt(number.String(), 10, 64)
+	if err != nil {
+		t.Fatalf("parse number %q: %v", number.String(), err)
+	}
+	return out
+}
+
+func replayObject(t *testing.T, value any) map[string]any {
+	t.Helper()
+	out, ok := value.(map[string]any)
+	if !ok {
+		t.Fatalf("value %T is not a JSON object", value)
+	}
+	return out
+}
+
+func replayArray(t *testing.T, value any) []any {
+	t.Helper()
+	out, ok := value.([]any)
+	if !ok {
+		t.Fatalf("value %T is not a JSON array", value)
+	}
+	return out
+}
+
+func replayString(t *testing.T, value any) string {
+	t.Helper()
+	out, ok := value.(string)
+	if !ok {
+		t.Fatalf("value %T is not a JSON string", value)
+	}
+	return out
+}
+
+func replayAssertObjectKeys(t *testing.T, got map[string]any, want ...string) {
+	t.Helper()
+	wanted := make(map[string]bool, len(want))
+	for _, key := range want {
+		wanted[key] = true
+		if _, ok := got[key]; !ok {
+			t.Errorf("response missing key %q", key)
+		}
+	}
+	for key := range got {
+		if !wanted[key] {
+			t.Errorf("response has unexpected key %q", key)
+		}
+	}
+}
+
+func replayAssertLocalTime(t *testing.T, label string, got, want time.Time) {
+	t.Helper()
+	if !got.Equal(want) {
+		t.Errorf("%s = %v, want %v", label, got, want)
+	}
+	if !got.IsZero() {
+		_, wantOffset := want.In(time.Local).Zone()
+		_, gotOffset := got.Zone()
+		if gotOffset != wantOffset {
+			t.Errorf("%s offset = %d, want local offset %d (%v)", label, gotOffset, wantOffset, want.In(time.Local))
+		}
+	}
+}
+
+func replayGetFirstPage(t *testing.T, f *replayFixture, query url.Values) (replayResponse, map[string]any, []byte) {
+	t.Helper()
+	f.log.reset()
+	rec := f.get(t, query)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET replay status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	raw := replayDecodeRaw(t, rec.Body.Bytes())
+	var resp replayResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode replay response: %v", err)
+	}
+	return resp, raw, rec.Body.Bytes()
+}
+
+func replayAssertProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, code, title string) map[string]any {
+	t.Helper()
+	if rec.Code != status {
+		t.Errorf("status = %d, want %d; body %s", rec.Code, status, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("Content-Type = %q, want application/problem+json", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	body := replayDecodeRaw(t, rec.Body.Bytes())
+	if got := replayString(t, body["type"]); got != code {
+		t.Errorf("type = %q, want %q", got, code)
+	}
+	if got := replayString(t, body["title"]); got != title {
+		t.Errorf("title = %q, want %q", got, title)
+	}
+	if got := replayInt(t, body["status"]); got != int64(status) {
+		t.Errorf("status = %d, want %d", got, status)
+	}
+	if detail, ok := body["detail"].(string); !ok || detail == "" {
+		t.Errorf("detail = %v, want non-empty string", body["detail"])
+	}
+	return body
+}
+
+func replayProblemProjects(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	values, ok := body["projects"]
+	if !ok {
+		t.Fatal("problem body has no projects field")
+	}
+	items := replayArray(t, values)
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = replayString(t, item)
+	}
+	return out
+}
+
+func replayAssertSingleTx(t *testing.T, f *replayFixture) {
+	t.Helper()
+	var first *gorm.DB
+	for _, call := range f.log.snapshot() {
+		if call.tx == nil {
+			continue
+		}
+		if first == nil {
+			first = call.tx
+			continue
+		}
+		if call.tx != first {
+			t.Errorf("%s used tx %p, want %p", call.method, call.tx, first)
+		}
+	}
+	if first == nil {
+		t.Fatal("no call used a transaction")
+	}
+}
+
+func replayValidFixture(t *testing.T) *replayFixture {
+	t.Helper()
+	f := newReplayFixture(t, replayOneProject())
+	f.addSession(1, "alice")
+	f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit one", Issue: 5, Status: ledger.EventStarted})
+	f.addEvent(1, ledger.EventRecord{
+		ID:    1,
+		Item:  1,
+		At:    replayTestNow.Add(-time.Hour),
+		By:    1,
+		Event: ledger.EventStarted,
+	})
+	f.addEvent(1, ledger.EventRecord{
+		ID:    2,
+		Item:  1,
+		At:    replayTestNow.Add(-30 * time.Minute),
+		By:    1,
+		Event: ledger.EventSubmitted,
+	})
+	return f
+}
+
+// TestReplayBucketSecondsBoundaries checks the 24-hour, 5-day and 31-day time range boundaries and bucket widths.
+func TestReplayBucketSecondsBoundaries(t *testing.T) {
+	f := replayValidFixture(t)
+	cases := []struct {
+		name       string
+		span       time.Duration
+		wantBucket int
+		wantError  bool
+	}{
+		{name: "under one day", span: 24*time.Hour - time.Second, wantBucket: 60},
+		{name: "exactly one day", span: 24 * time.Hour, wantBucket: 60},
+		{name: "one day and one second", span: 24*time.Hour + time.Second, wantBucket: 300},
+		{name: "under five days", span: 5*24*time.Hour - time.Second, wantBucket: 300},
+		{name: "exactly five days", span: 5 * 24 * time.Hour, wantBucket: 300},
+		{name: "five days and one second", span: 5*24*time.Hour + time.Second, wantBucket: 3600},
+		{name: "exactly thirty-one days", span: 31 * 24 * time.Hour, wantBucket: 3600},
+		{name: "thirty-one days and one second", span: 31*24*time.Hour + time.Second, wantError: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f.ext.findNames = nil
+			f.led.eventsCalls = nil
+			to := replayTestNow
+			from := to.Add(-tc.span)
+			query := replayProjectQuery("example/app", "from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339))
+			rec := f.get(t, query)
+			if tc.wantError {
+				body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+				detail := replayString(t, body["detail"])
+				if !strings.Contains(detail, "31") {
+					t.Errorf("detail = %q, want mention of 31 days", detail)
+				}
+				if len(f.ext.findNames) != 0 {
+					t.Errorf("external.Find called %d times for invalid range", len(f.ext.findNames))
+				}
+				return
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+			}
+			var resp replayResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resp.BucketSeconds != tc.wantBucket {
+				t.Errorf("bucket_seconds = %d, want %d", resp.BucketSeconds, tc.wantBucket)
+			}
+		})
+	}
+}
+
+// TestReplayTimeDefaultsAndFormatErrors checks default and single-sided time ranges and malformed or inverted times.
+func TestReplayTimeDefaultsAndFormatErrors(t *testing.T) {
+	f := replayValidFixture(t)
+	fromInstant := replayTestNow.Add(-2 * time.Hour)
+	fromZoned := fromInstant.In(time.FixedZone("UTC+2", 2*60*60))
+
+	t.Run("no times", func(t *testing.T) {
+		f.ext.findNames = nil
+		f.led.eventsCalls = nil
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		replayAssertLocalTime(t, "now", resp.Now, replayTestNow)
+		replayAssertLocalTime(t, "from", resp.From, replayTestNow.Add(-24*time.Hour))
+		replayAssertLocalTime(t, "to", resp.To, replayTestNow)
+		if resp.BucketSeconds != 60 {
+			t.Errorf("bucket_seconds = %d, want 60", resp.BucketSeconds)
+		}
+		if len(f.led.eventsCalls) == 0 || !f.led.eventsCalls[0].from.Equal(replayTestNow.Add(-24*time.Hour)) {
+			t.Errorf("EventsBetween from = %+v, want now-24h", f.led.eventsCalls)
+		}
+	})
+
+	t.Run("only from", func(t *testing.T) {
+		f.ext.findNames = nil
+		f.led.eventsCalls = nil
+		query := replayProjectQuery("example/app", "from", fromZoned.Format(time.RFC3339))
+		resp, _, _ := replayGetFirstPage(t, f, query)
+		replayAssertLocalTime(t, "from", resp.From, fromInstant)
+		replayAssertLocalTime(t, "to", resp.To, replayTestNow)
+		if resp.BucketSeconds != 60 {
+			t.Errorf("bucket_seconds = %d, want 60", resp.BucketSeconds)
+		}
+	})
+
+	t.Run("only to", func(t *testing.T) {
+		f.ext.findNames = nil
+		f.led.eventsCalls = nil
+		toInstant := replayTestNow.Add(-1 * time.Hour)
+		query := replayProjectQuery("example/app", "to", toInstant.Format(time.RFC3339))
+		resp, _, _ := replayGetFirstPage(t, f, query)
+		replayAssertLocalTime(t, "from", resp.From, replayTestNow.Add(-24*time.Hour))
+		replayAssertLocalTime(t, "to", resp.To, toInstant)
+	})
+
+	t.Run("only to before default from", func(t *testing.T) {
+		f.ext.findNames = nil
+		f.led.eventsCalls = nil
+		toInstant := replayTestNow.Add(-25 * time.Hour)
+		query := replayProjectQuery("example/app", "to", toInstant.Format(time.RFC3339))
+		rec := f.get(t, query)
+		replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+	})
+
+	badCases := []struct {
+		name  string
+		query url.Values
+	}{
+		{name: "bad from", query: replayProjectQuery("example/app", "from", "yesterday", "to", replayTestNow.Format(time.RFC3339))},
+		{name: "bad to", query: replayProjectQuery("example/app", "from", replayTestNow.Add(-time.Hour).Format(time.RFC3339), "to", "2026-12-17")},
+		{name: "inverted", query: replayProjectQuery("example/app", "from", replayTestNow.Format(time.RFC3339), "to", replayTestNow.Add(-time.Hour).Format(time.RFC3339))},
+		{name: "equal", query: replayProjectQuery("example/app", "from", replayTestNow.Format(time.RFC3339), "to", replayTestNow.Format(time.RFC3339))},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f.ext.findNames = nil
+			f.led.eventsCalls = nil
+			rec := f.get(t, tc.query)
+			body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+			projects := replayProblemProjects(t, body)
+			if len(projects) != 1 || projects[0] != "example/app" {
+				t.Errorf("projects = %v, want [example/app]", projects)
+			}
+			if len(f.ext.findNames) != 0 {
+				t.Errorf("external.Find called for invalid time: %v", f.ext.findNames)
+			}
+		})
+	}
+}
+
+// TestReplayValidationErrors checks missing and unknown projects, cursor validation and their problem documents.
+func TestReplayValidationErrors(t *testing.T) {
+	t.Run("missing project lists sorted projects", func(t *testing.T) {
+		projects := []external.Project{
+			{ID: 3, Name: "zeta/repo"},
+			{ID: 1, Name: "alpha/repo"},
+			{ID: 2, Name: "alpha/repo"},
+		}
+		f := newReplayFixture(t, projects)
+		rec := f.get(t, url.Values{})
+		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		got := replayProblemProjects(t, body)
+		want := []string{"alpha/repo", "alpha/repo", "zeta/repo"}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("projects = %v, want %v", got, want)
+		}
+		if len(f.log.snapshot()) != 1 || f.log.snapshot()[0].method != "external.List" {
+			t.Errorf("calls = %v, want only external.List", f.log.order())
+		}
+	})
+
+	t.Run("missing project with no projects", func(t *testing.T) {
+		f := newReplayFixture(t, []external.Project{})
+		rec := f.get(t, url.Values{})
+		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if values := replayProblemProjects(t, body); len(values) != 0 {
+			t.Errorf("projects = %v, want empty array", values)
+		}
+	})
+
+	t.Run("missing project wins over invalid time and cursor", func(t *testing.T) {
+		f := replayValidFixture(t)
+		rec := f.get(t, replayQuery("from", "bad", "after", "bad"))
+		body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
+			t.Errorf("projects = %v", got)
+		}
+	})
+
+	t.Run("unknown project", func(t *testing.T) {
+		f := replayValidFixture(t)
+		rec := f.get(t, replayProjectQuery("example/missing"))
+		body := replayAssertProblem(t, rec, http.StatusNotFound, "urn:devflow:unknown-project", "Not Found")
+		detail := replayString(t, body["detail"])
+		if !strings.Contains(detail, "example/missing") {
+			t.Errorf("detail = %q, want project name", detail)
+		}
+		if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
+			t.Errorf("projects = %v, want [example/app]", got)
+		}
+	})
+
+	t.Run("both cursors", func(t *testing.T) {
+		f := replayValidFixture(t)
+		cursor := `{"display_at":"2026-12-17T09:00:00Z","id":1}`
+		rec := f.get(t, replayProjectQuery("example/app", "after", cursor, "sessions_after", "alice"))
+		replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if len(f.ext.findNames) != 0 {
+			t.Errorf("external.Find called for mutually exclusive cursors")
+		}
+	})
+
+	t.Run("bad cursors", func(t *testing.T) {
+		for name, cursor := range map[string]string{
+			"malformed":    "{",
+			"no time":      `{"id":1}`,
+			"bad time":     `{"display_at":"today","id":1}`,
+			"zero time":    `{"display_at":"0001-01-01T00:00:00Z","id":1}`,
+			"zero id":      `{"display_at":"2026-12-17T09:00:00Z","id":0}`,
+			"negative id":  `{"display_at":"2026-12-17T09:00:00Z","id":-1}`,
+			"array cursor": `["x"]`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := replayValidFixture(t)
+				rec := f.get(t, replayProjectQuery("example/app", "after", cursor))
+				body := replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+				if got := replayProblemProjects(t, body); len(got) != 1 || got[0] != "example/app" {
+					t.Errorf("projects = %v", got)
+				}
+				if len(f.ext.findNames) != 0 {
+					t.Errorf("external.Find called for bad cursor")
+				}
+			})
+		}
+	})
+
+	t.Run("time error before unknown project", func(t *testing.T) {
+		f := replayValidFixture(t)
+		rec := f.get(t, replayProjectQuery("example/missing", "from", "bad"))
+		replayAssertProblem(t, rec, http.StatusBadRequest, "urn:devflow:invalid-argument", "Bad Request")
+		if len(f.ext.findNames) != 0 {
+			t.Errorf("external.Find called before time validation")
+		}
+	})
+
+	t.Run("empty cursor values treated as absent", func(t *testing.T) {
+		f := replayValidFixture(t)
+		_, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app", "after", "", "sessions_after", ""))
+		if _, ok := raw["projects"]; !ok {
+			t.Errorf("empty cursors should return first page")
+		}
+	})
+}
+
+// TestReplayEventFields checks event display times, optional fields, causes, service recorder and item projection.
+func TestReplayEventFields(t *testing.T) {
+	f := newReplayFixture(t, replayOneProject())
+	f.addSession(1, "engineer-1")
+	f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit one", Issue: 5, Status: ledger.EventStarted})
+	f.addItem(ledger.Item{ID: 2, Project: 1, Kind: ledger.KindUnit, Title: "Unit two", Issue: 0, Status: ledger.EventSubmitted})
+	base := replayTestNow.Add(-3 * time.Hour)
+	occurred := base.Add(-10 * time.Minute)
+	corrected := base.Add(20 * time.Minute)
+	registered := base.Add(5 * time.Minute)
+	f.addEvent(1, ledger.EventRecord{
+		ID:          10,
+		Item:        1,
+		At:          registered,
+		OccurredAt:  occurred,
+		By:          1,
+		Event:       ledger.EventStarted,
+		Commit:      "abc123",
+		Note:        "note",
+		Reason:      "because",
+		Backfilled:  true,
+		CorrectedAt: corrected,
+		Causes: []ledger.Cause{
+			{Kind: "event", ID: 3, Text: "event 3", Deleted: true},
+			{Kind: "decision", ID: 4, Text: "decision 4", Deleted: false},
+		},
+	})
+	f.addEvent(1, ledger.EventRecord{
+		ID:     11,
+		Item:   2,
+		At:     base.Add(10 * time.Minute),
+		By:     0,
+		Event:  ledger.EventLanded,
+		Reason: "service recorded",
+	})
+	resp, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+	if len(resp.Events) != 2 {
+		t.Fatalf("events len = %d, want 2", len(resp.Events))
+	}
+	first := resp.Events[0]
+	if first.ID != 10 || first.Event != ledger.EventStarted || first.Commit != "abc123" || first.Note != "note" || first.Reason != "because" {
+		t.Errorf("first event = %+v", first)
+	}
+	replayAssertLocalTime(t, "at", first.At, registered)
+	replayAssertLocalTime(t, "occurred_at", *first.OccurredAt, occurred)
+	replayAssertLocalTime(t, "display_at", first.DisplayAt, occurred)
+	replayAssertLocalTime(t, "corrected_at", *first.CorrectedAt, corrected)
+	if !first.Backfilled {
+		t.Error("backfilled = false, want true")
+	}
+	if first.By != "engineer-1" {
+		t.Errorf("by = %q, want engineer-1", first.By)
+	}
+	if first.Item.ID != 1 || first.Item.Issue == nil || *first.Item.Issue != "example/app#5" || first.Item.Status != "In progress" {
+		t.Errorf("item = %+v", first.Item)
+	}
+	if len(first.Causes) != 2 || !first.Causes[0].Deleted || first.Causes[0].Kind != "event" || first.Causes[0].ID != 3 || first.Causes[0].Text != "event 3" || first.Causes[1].Deleted {
+		t.Errorf("causes = %+v", first.Causes)
+	}
+	second := resp.Events[1]
+	if second.ID != 11 || second.By != "service" {
+		t.Errorf("second event = %+v, want by service", second)
+	}
+	if second.OccurredAt != nil || second.CorrectedAt != nil {
+		t.Errorf("second occurred_at=%v corrected_at=%v, want nil", second.OccurredAt, second.CorrectedAt)
+	}
+	replayAssertLocalTime(t, "second display_at", second.DisplayAt, base.Add(10*time.Minute))
+	if second.Item.Issue != nil {
+		t.Errorf("second issue = %v, want nil", *second.Item.Issue)
+	}
+	if second.Causes == nil || len(second.Causes) != 0 {
+		t.Errorf("second causes = %#v, want empty array", second.Causes)
+	}
+	secondRaw := replayObject(t, replayArray(t, raw["events"])[1])
+	if secondRaw["occurred_at"] != nil || secondRaw["corrected_at"] != nil {
+		t.Errorf("raw occurred_at=%v corrected_at=%v, want null", secondRaw["occurred_at"], secondRaw["corrected_at"])
+	}
+	if _, ok := secondRaw["causes"].([]any); !ok {
+		t.Errorf("raw causes = %v, want array", secondRaw["causes"])
+	}
+}
+
+// TestReplayItemsInitialAndParents checks the items union, parent objects, cross-project waited items and initial states.
+func TestReplayItemsInitialAndParents(t *testing.T) {
+	projects := []external.Project{
+		{ID: 1, Name: "example/app"},
+		{ID: 2, Name: "other/repo"},
+	}
+	f := newReplayFixture(t, projects)
+	f.addSession(1, "alice")
+	f.addSession(2, "bob")
+	parent := ledger.Item{ID: 5, Project: 1, Kind: ledger.KindTask, Title: "Parent task", Issue: 9, Status: ledger.EventStarted}
+	eventItem := ledger.Item{ID: 10, Project: 1, Parent: 5, Kind: ledger.KindUnit, Title: "Event unit", Issue: 6, Status: ledger.EventSubmitted}
+	initialItem := ledger.Item{ID: 11, Project: 1, Kind: ledger.KindUnit, Title: "Initial unit", Issue: 0, Status: ledger.EventStarted}
+	waitItem := ledger.Item{ID: 12, Project: 1, Kind: ledger.KindUnit, Title: "Wait unit", Status: ledger.EventStarted}
+	waitedItem := ledger.Item{ID: 20, Project: 2, Kind: ledger.KindUnit, Title: "Other unit", Issue: 7, Status: ledger.EventApproved}
+	pendingItem := ledger.Item{ID: 13, Project: 1, Kind: ledger.KindUnit, Title: "Pending unit", Status: ledger.EventStarted}
+	decisionItem := ledger.Item{ID: 14, Project: 1, Kind: ledger.KindTask, Title: "Decision task", Status: ledger.EventStarted}
+	anomalyItem := ledger.Item{ID: 15, Project: 1, Kind: ledger.KindUnit, Title: "Anomaly unit", Status: ledger.EventStarted}
+	for _, item := range []ledger.Item{parent, eventItem, initialItem, waitItem, waitedItem, pendingItem, decisionItem, anomalyItem} {
+		f.addItem(item)
+	}
+	f.addEvent(1, ledger.EventRecord{ID: 1, Item: 10, At: replayTestNow.Add(-2 * time.Hour), By: 1, Event: ledger.EventStarted})
+	f.led.states = []ledger.ItemState{
+		{Item: 11, Status: ledger.EventSubmitted, Since: replayTestNow.Add(-3 * time.Hour), Rework: true},
+		{Item: 10, Status: ledger.EventDispatched, Since: replayTestNow.Add(-4 * time.Hour), Rework: false},
+	}
+	f.led.waits = []ledger.Wait{{
+		ID: 1, Project: 1, Item: 12, Kind: ledger.WaitConflict, WaitedItem: 20,
+		Reason: "conflict", StartedAt: replayTestNow.Add(-time.Hour), StartedBy: 1,
+	}}
+	f.led.pendings = []ledger.Pending{{ID: 1, Project: 1, Item: 13, Kind: ledger.PendingDecision, Question: "Q", RaisedBy: 1, RaisedAt: replayTestNow.Add(-time.Hour)}}
+	f.led.decisions = []ledger.Decision{{ID: 1, Project: 1, Item: 14, Question: "D", Choice: "yes", By: 1, At: replayTestNow.Add(-time.Hour), Source: "session"}}
+	f.rec.anomalies = []reconcile.AnomalyRecord{{ID: 1, Kind: reconcile.KindIssueUnrecorded, Item: &anomalyItem.ID, Text: "missing", Recipients: []session.SessionID{1}, RaisedAt: replayTestNow.Add(-time.Hour)}}
+	resp, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+
+	wantIDs := []ledger.ItemID{10, 11, 12, 13, 14, 15, 20}
+	if len(resp.Items) != len(wantIDs) {
+		t.Fatalf("items len = %d, want %d: %+v", len(resp.Items), len(wantIDs), resp.Items)
+	}
+	for i, id := range wantIDs {
+		if resp.Items[i].ID != id {
+			t.Errorf("items[%d].ID = %d, want %d", i, resp.Items[i].ID, id)
+		}
+	}
+	eventEntry := resp.Items[0]
+	if eventEntry.Parent == nil || eventEntry.Parent.ID != 5 || eventEntry.Parent.Title != "Parent task" || eventEntry.Parent.Issue == nil || *eventEntry.Parent.Issue != "example/app#9" || eventEntry.Parent.Status != "In progress" {
+		t.Errorf("event item parent = %+v", eventEntry.Parent)
+	}
+	if eventEntry.Status != "Submitted" || eventEntry.Issue == nil || *eventEntry.Issue != "example/app#6" || eventEntry.Kind != ledger.KindUnit {
+		t.Errorf("event item = %+v", eventEntry)
+	}
+	for _, entry := range resp.Items {
+		if entry.ID == 5 {
+			t.Errorf("parent item 5 leaked into items[]")
+		}
+		if entry.ID != 10 && entry.Parent != nil {
+			t.Errorf("item %d parent = %+v, want nil", entry.ID, entry.Parent)
+		}
+	}
+	cross := resp.Items[6]
+	if cross.ID != 20 || cross.Issue == nil || *cross.Issue != "other/repo#7" || cross.Status != "Approved" {
+		t.Errorf("cross-project waited item = %+v", cross)
+	}
+	if len(resp.Initial) != 2 {
+		t.Fatalf("initial len = %d, want 2", len(resp.Initial))
+	}
+	if resp.Initial[0].Item.ID != 11 || resp.Initial[1].Item.ID != 10 {
+		t.Errorf("initial order = [%d,%d], want [11,10]", resp.Initial[0].Item.ID, resp.Initial[1].Item.ID)
+	}
+	if resp.Initial[0].Status != "Submitted" || resp.Initial[0].Item.Status != "In progress" || !resp.Initial[0].Rework {
+		t.Errorf("initial[0] = %+v, want from status Submitted, current In progress, rework true", resp.Initial[0])
+	}
+	if resp.Initial[1].Status != "Dispatched" || resp.Initial[1].Item.Status != "Submitted" || resp.Initial[1].Rework {
+		t.Errorf("initial[1] = %+v", resp.Initial[1])
+	}
+	replayAssertLocalTime(t, "initial since", resp.Initial[0].Since, replayTestNow.Add(-3*time.Hour))
+	if gotMany := f.led.getManyCalls; len(gotMany) < 2 {
+		t.Errorf("GetMany calls = %v, want a second call for parent", gotMany)
+	}
+	calls := f.led.getManyCalls
+	firstSet := make(map[ledger.ItemID]bool)
+	for _, id := range calls[0] {
+		firstSet[id] = true
+	}
+	for _, id := range wantIDs {
+		if !firstSet[id] {
+			t.Errorf("first GetMany missing item %d: %v", id, calls[0])
+		}
+	}
+	if len(calls[len(calls)-1]) != 1 || calls[len(calls)-1][0] != 5 {
+		t.Errorf("parent GetMany ids = %v, want [5]", calls[len(calls)-1])
+	}
+	rawItems := replayArray(t, raw["items"])
+	if _, ok := replayObject(t, rawItems[0])["parent"]; !ok {
+		t.Error("raw items[0] has no parent field")
+	}
+}
+
+// TestReplayWaitsPendingsDecisionsAnomaliesGaps checks the wire shapes and empty-value rules of the non-event sections.
+func TestReplayWaitsPendingsDecisionsAnomaliesGaps(t *testing.T) {
+	f := replayValidFixture(t)
+	f.addSession(2, "bob")
+	f.addSession(3, "carol")
+	f.addItem(ledger.Item{ID: 2, Project: 1, Kind: ledger.KindUnit, Title: "Unit two", Issue: 8, Status: ledger.EventStarted})
+	f.addItem(ledger.Item{ID: 3, Project: 1, Kind: ledger.KindUnit, Title: "Unit three", Status: ledger.EventStarted})
+	startOccurred := replayTestNow.Add(-2 * time.Hour)
+	endOccurred := replayTestNow.Add(-90 * time.Minute)
+	startedAt := replayTestNow.Add(-110 * time.Minute)
+	endedAt := replayTestNow.Add(-80 * time.Minute)
+	f.led.waits = []ledger.Wait{
+		{
+			ID: 1, Project: 1, Item: 2, Kind: ledger.WaitAnswer, WaitedSession: 2,
+			Reason: "needs answer", StartedAt: startedAt, StartedBy: 1,
+			StartOccurredAt: startOccurred, EndedAt: endedAt, EndedBy: 3, EndedHow: "other",
+			EndOccurredAt: endOccurred,
+		},
+		{
+			ID: 2, Project: 1, Kind: ledger.WaitLoad,
+			Reason: "load", StartedAt: startedAt, StartedBy: 0,
+		},
+	}
+	f.led.pendings = []ledger.Pending{
+		{
+			ID: 1, Project: 1, Item: 2, Kind: ledger.PendingDecision, Question: "Ship?",
+			Context: "ctx", Options: []string{"yes", "no"}, Recommendation: "yes",
+			RaisedBy: 1, RaisedAt: startedAt, Resolution: "yes", ResolvedBy: 3, ResolvedAt: endedAt,
+		},
+		{
+			ID: 2, Project: 1, Kind: ledger.PendingBlocker, Question: "Blocked?",
+			RaisedBy: 0, RaisedAt: startedAt,
+		},
+	}
+	f.led.decisions = []ledger.Decision{
+		{ID: 7, Project: 1, Item: 2, Source: "user", Question: "Why?", Options: []string{"a"}, Choice: "a", Reason: "reason", Undo: "undo", By: 2, At: startedAt},
+		{ID: 8, Project: 1, Source: "session", Question: "Shared?", Options: nil, Choice: "b", Reason: "shared reason", By: 3, At: endedAt},
+	}
+	itemID := ledger.ItemID(3)
+	f.rec.anomalies = []reconcile.AnomalyRecord{
+		{
+			ID: 1, Kind: reconcile.KindIssueLeftOpen, Item: &itemID, Text: "left open",
+			Recipients: []session.SessionID{3, 2}, RaisedAt: startedAt,
+			DismissedAt: endedAt, DismissReason: "shared reason", DismissDecision: 8, ClearedAt: endedAt.Add(time.Minute),
+		},
+		{
+			ID: 2, Kind: reconcile.KindOverdue, Text: "overdue",
+			Recipients: []session.SessionID{}, RaisedAt: startedAt,
+		},
+	}
+	f.rec.gaps = []ledger.Span{{From: replayTestNow.Add(-3 * time.Hour), To: replayTestNow.Add(-2 * time.Hour)}}
+	f.tel.drops = []telemetry.DayDrops{{Day: telemetry.Day(replayLocalDay(replayTestNow).Format("2006-01-02")), Reason: "invalid", Count: 4}}
+
+	resp, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+
+	if len(resp.Waits) != 2 {
+		t.Fatalf("waits len = %d, want 2", len(resp.Waits))
+	}
+	w := resp.Waits[0]
+	if w.ID != 1 || w.Item == nil || w.Item.ID != 2 || w.WaitedSession == nil || *w.WaitedSession != "bob" || w.StartedBy != "alice" || w.EndedBy == nil || *w.EndedBy != "carol" || w.EndedHow == nil || *w.EndedHow != "other" {
+		t.Errorf("wait[0] = %+v", w)
+	}
+	replayAssertLocalTime(t, "wait started_at", w.StartedAt, startedAt)
+	replayAssertLocalTime(t, "wait start_occurred_at", *w.StartOccurredAt, startOccurred)
+	replayAssertLocalTime(t, "wait ended_at", *w.EndedAt, endedAt)
+	replayAssertLocalTime(t, "wait end_occurred_at", *w.EndOccurredAt, endOccurred)
+	open := resp.Waits[1]
+	if open.Item != nil || open.WaitedItem != nil || open.WaitedSession != nil || open.EndedAt != nil || open.EndedBy != nil || open.EndedHow != nil || open.StartOccurredAt != nil || open.EndOccurredAt != nil {
+		t.Errorf("open wait = %+v, want nil optional fields", open)
+	}
+	if open.StartedBy != "service" {
+		t.Errorf("open wait started_by = %q, want service", open.StartedBy)
+	}
+	waitsRaw := replayArray(t, raw["waits"])
+	for _, key := range []string{"id", "item", "kind", "waited_session", "waited_item", "reason", "started_at", "started_by", "start_occurred_at", "ended_at", "ended_by", "ended_how", "end_occurred_at"} {
+		if _, ok := replayObject(t, waitsRaw[0])[key]; !ok {
+			t.Errorf("wait missing field %q", key)
+		}
+	}
+
+	if len(resp.Pendings) != 2 {
+		t.Fatalf("pendings len = %d, want 2", len(resp.Pendings))
+	}
+	p := resp.Pendings[0]
+	if p.ID != 1 || p.Item == nil || p.Item.ID != 2 || p.By != "alice" || p.Resolution == nil || *p.Resolution != "yes" || p.ResolvedBy == nil || *p.ResolvedBy != "carol" || p.ResolvedAt == nil {
+		t.Errorf("pending[0] = %+v", p)
+	}
+	replayAssertLocalTime(t, "pending resolved_at", *p.ResolvedAt, endedAt)
+	if len(p.Options) != 2 || p.Options[0] != "yes" {
+		t.Errorf("pending options = %v", p.Options)
+	}
+	unresolved := resp.Pendings[1]
+	if unresolved.Item != nil || unresolved.By != "service" || unresolved.Resolution != nil || unresolved.ResolvedBy != nil || unresolved.ResolvedAt != nil {
+		t.Errorf("unresolved pending = %+v", unresolved)
+	}
+	if unresolved.Options == nil || len(unresolved.Options) != 0 {
+		t.Errorf("unresolved options = %#v, want empty array", unresolved.Options)
+	}
+	pendingsRaw := replayArray(t, raw["pendings"])
+	for _, key := range []string{"id", "item", "kind", "question", "context", "options", "recommendation", "by", "at", "resolution", "resolved_by", "resolved_at"} {
+		if _, ok := replayObject(t, pendingsRaw[0])[key]; !ok {
+			t.Errorf("pending missing field %q", key)
+		}
+	}
+
+	if len(resp.Decisions) != 2 {
+		t.Fatalf("decisions len = %d, want 2", len(resp.Decisions))
+	}
+	shared := resp.Decisions[1]
+	if shared.ID != 8 || shared.Question != "Shared?" || shared.Source != "session" || shared.Choice != "b" || shared.Reason != "shared reason" || shared.By != "carol" {
+		t.Errorf("shared decision = %+v", shared)
+	}
+	if shared.Options == nil || len(shared.Options) != 0 {
+		t.Errorf("shared options = %#v, want empty array", shared.Options)
+	}
+	replayAssertLocalTime(t, "shared decision at", shared.At, endedAt)
+	decisionsRaw := replayArray(t, raw["decisions"])
+	for _, key := range []string{"id", "source", "question", "options", "choice", "reason", "undo", "by", "at", "corrections"} {
+		if _, ok := replayObject(t, decisionsRaw[0])[key]; !ok {
+			t.Errorf("decision missing field %q", key)
+		}
+	}
+	if _, ok := replayObject(t, decisionsRaw[0])["corrections"].([]any); !ok {
+		t.Errorf("decision corrections = %v, want array", replayObject(t, decisionsRaw[0])["corrections"])
+	}
+
+	if len(resp.Anomalies) != 2 {
+		t.Fatalf("anomalies len = %d, want 2", len(resp.Anomalies))
+	}
+	dismissed := resp.Anomalies[0]
+	if dismissed.ID != 1 || dismissed.Kind != reconcile.KindIssueLeftOpen || dismissed.Item == nil || dismissed.Item.ID != 3 || dismissed.Text != "left open" {
+		t.Errorf("anomaly[0] = %+v", dismissed)
+	}
+	if len(dismissed.Recipients) != 2 || dismissed.Recipients[0] != "carol" || dismissed.Recipients[1] != "bob" {
+		t.Errorf("recipients = %v, want [carol bob]", dismissed.Recipients)
+	}
+	if dismissed.DismissedAt == nil || dismissed.DismissReason == nil || *dismissed.DismissReason != "shared reason" || dismissed.DismissDecision == nil || *dismissed.DismissDecision != 8 || dismissed.ClearedAt == nil {
+		t.Errorf("dismissed anomaly = %+v", dismissed)
+	}
+	replayAssertLocalTime(t, "anomaly raised_at", dismissed.RaisedAt, startedAt)
+	replayAssertLocalTime(t, "anomaly dismissed_at", *dismissed.DismissedAt, endedAt)
+	replayAssertLocalTime(t, "anomaly cleared_at", *dismissed.ClearedAt, endedAt.Add(time.Minute))
+	plain := resp.Anomalies[1]
+	if plain.Item != nil || plain.DismissedAt != nil || plain.DismissReason != nil || plain.DismissDecision != nil || plain.ClearedAt != nil {
+		t.Errorf("plain anomaly = %+v, want nil item and dismiss fields", plain)
+	}
+	if plain.Recipients == nil || len(plain.Recipients) != 0 {
+		t.Errorf("plain recipients = %#v, want empty array", plain.Recipients)
+	}
+	if plain.DismissDecision != nil || plain.DismissDecision == dismissed.DismissDecision {
+		t.Errorf("shared dismiss_decision mismatch: %v %v", plain.DismissDecision, dismissed.DismissDecision)
+	}
+
+	if len(resp.Gaps) != 1 {
+		t.Fatalf("gaps len = %d, want 1", len(resp.Gaps))
+	}
+	replayAssertLocalTime(t, "gap from", resp.Gaps[0].From, replayTestNow.Add(-3*time.Hour))
+	replayAssertLocalTime(t, "gap to", resp.Gaps[0].To, replayTestNow.Add(-2*time.Hour))
+
+	if len(resp.Drops) != 1 || resp.Drops[0].Reason != "invalid" || resp.Drops[0].Count != 4 {
+		t.Errorf("drops = %+v", resp.Drops)
+	}
+	if len(f.led.waitFilters) != 1 {
+		t.Fatalf("wait filters = %v", f.led.waitFilters)
+	}
+	waitFilter := f.led.waitFilters[0]
+	if waitFilter.Project != 1 || !waitFilter.From.Equal(replayTestNow.Add(-24*time.Hour)) || !waitFilter.To.Equal(replayTestNow) {
+		t.Errorf("wait filter = %+v", waitFilter)
+	}
+	if len(f.led.pendingFilters) != 1 || f.led.pendingFilters[0].Project != 1 || !f.led.pendingFilters[0].From.Equal(replayTestNow.Add(-24*time.Hour)) || !f.led.pendingFilters[0].To.Equal(replayTestNow) {
+		t.Errorf("pending filters = %+v", f.led.pendingFilters)
+	}
+	if len(f.led.decisionFilters) != 1 || f.led.decisionFilters[0].Project != 1 || !f.led.decisionFilters[0].From.Equal(replayTestNow.Add(-24*time.Hour)) || !f.led.decisionFilters[0].To.Equal(replayTestNow) {
+		t.Errorf("decision filters = %+v", f.led.decisionFilters)
+	}
+	if len(f.rec.historyCalls) != 1 || f.rec.historyCalls[0].project != 1 || !f.rec.historyCalls[0].from.Equal(replayTestNow.Add(-24*time.Hour)) || !f.rec.historyCalls[0].to.Equal(replayTestNow) {
+		t.Errorf("history calls = %+v", f.rec.historyCalls)
+	}
+	if len(f.rec.gapCalls) != 1 || !f.rec.gapCalls[0].from.Equal(replayTestNow.Add(-24*time.Hour)) || !f.rec.gapCalls[0].to.Equal(replayTestNow) {
+		t.Errorf("gap calls = %+v", f.rec.gapCalls)
+	}
+}
+
+// TestReplaySessionCandidates checks every session source, zero exclusion, service-ended waits and name order.
+func TestReplaySessionCandidates(t *testing.T) {
+	f := newReplayFixture(t, replayOneProject())
+	names := map[session.SessionID]string{
+		1:  "event-by",
+		2:  "wait-starter",
+		3:  "wait-ender",
+		4:  "pending-raiser",
+		5:  "pending-resolver",
+		6:  "decision-by",
+		7:  "anomaly-recipient",
+		8:  "initial-owner",
+		9:  "initial-assignee",
+		10: "item-owner",
+		11: "item-assignee",
+		12: "waited-session-not-candidate",
+	}
+	for id, name := range names {
+		f.addSession(id, name)
+	}
+	// Sort order differs from ID order so the assertion covers name sorting.
+	f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Event unit", Status: ledger.EventStarted, Owner: 10, Assignee: 11})
+	f.addItem(ledger.Item{ID: 2, Project: 1, Kind: ledger.KindUnit, Title: "Initial unit", Status: ledger.EventStarted, Owner: 8, Assignee: 9})
+	f.addItem(ledger.Item{ID: 3, Project: 1, Kind: ledger.KindUnit, Title: "Wait item", Status: ledger.EventStarted})
+	f.addItem(ledger.Item{ID: 4, Project: 1, Kind: ledger.KindUnit, Title: "Waited item", Status: ledger.EventStarted})
+	f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: replayTestNow.Add(-2 * time.Hour), By: 1, Event: ledger.EventStarted})
+	f.led.states = []ledger.ItemState{{Item: 2, Status: ledger.EventStarted, Since: replayTestNow.Add(-3 * time.Hour)}}
+	f.led.waits = []ledger.Wait{
+		{
+			ID: 1, Project: 1, Item: 3, Kind: ledger.WaitAnswer, WaitedSession: 12,
+			StartedAt: replayTestNow.Add(-time.Hour), StartedBy: 2, EndedAt: replayTestNow.Add(-30 * time.Minute), EndedBy: 3, EndedHow: "other",
+		},
+		{
+			ID: 2, Project: 1, Kind: ledger.WaitLoad, Reason: "service ended",
+			StartedAt: replayTestNow.Add(-50 * time.Minute), StartedBy: 13, EndedAt: replayTestNow.Add(-20 * time.Minute), EndedHow: "service",
+		},
+	}
+	f.addSession(13, "service-wait-starter")
+	f.led.pendings = []ledger.Pending{{ID: 1, Project: 1, Item: 3, Kind: ledger.PendingDecision, Question: "Q", RaisedBy: 4, RaisedAt: replayTestNow.Add(-time.Hour), ResolvedBy: 5, ResolvedAt: replayTestNow.Add(-30 * time.Minute), Resolution: "ok"}}
+	f.led.decisions = []ledger.Decision{{ID: 1, Project: 1, Item: 4, Source: "user", Question: "D", Choice: "a", By: 6, At: replayTestNow.Add(-time.Hour)}}
+	f.rec.anomalies = []reconcile.AnomalyRecord{{ID: 1, Kind: reconcile.KindOverdue, Text: "x", Recipients: []session.SessionID{7, 0}, RaisedAt: replayTestNow.Add(-time.Hour)}}
+
+	resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+	if len(resp.Anomalies) != 1 || len(resp.Anomalies[0].Recipients) != 1 || resp.Anomalies[0].Recipients[0] != "anomaly-recipient" {
+		t.Errorf("anomaly recipients = %+v, want only anomaly-recipient", resp.Anomalies)
+	}
+	gotNames := make([]string, len(resp.Sessions))
+	for i, sessionView := range resp.Sessions {
+		gotNames[i] = sessionView.Session
+	}
+	wantNames := []string{
+		"anomaly-recipient",
+		"decision-by",
+		"event-by",
+		"initial-assignee",
+		"initial-owner",
+		"item-assignee",
+		"item-owner",
+		"pending-raiser",
+		"pending-resolver",
+		"service-wait-starter",
+		"wait-ender",
+		"wait-starter",
+	}
+	if strings.Join(gotNames, ",") != strings.Join(wantNames, ",") {
+		t.Errorf("sessions = %v, want %v", gotNames, wantNames)
+	}
+	for _, name := range gotNames {
+		if name == "waited-session-not-candidate" {
+			t.Errorf("waited_session should not be a session candidate")
+		}
+	}
+	if len(f.sess.nameCalls) != 1 {
+		t.Fatalf("Names calls = %d, want 1", len(f.sess.nameCalls))
+	}
+	requested := make(map[session.SessionID]bool)
+	for _, id := range f.sess.nameCalls[0] {
+		if id == 0 {
+			t.Errorf("Names received zero session id")
+		}
+		requested[id] = true
+	}
+	for _, id := range []session.SessionID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13} {
+		if !requested[id] {
+			t.Errorf("Names missing referenced session %d: %v", id, f.sess.nameCalls[0])
+		}
+	}
+}
+
+// TestReplayTelemetrySplit checks raw_since bucketing, daily summaries, local date boundaries and drop ranges.
+func TestReplayTelemetrySplit(t *testing.T) {
+	f := replayValidFixture(t)
+	f.addSession(2, "bob")
+	f.addEvent(1, ledger.EventRecord{ID: 3, Item: 1, At: replayTestNow.Add(-time.Hour), By: 2, Event: ledger.EventStarted})
+
+	loc := time.Local
+	rawSince := time.Date(2026, 9, 19, 15, 0, 0, 0, loc)
+	from := time.Date(2026, 9, 18, 0, 0, 0, 0, loc)
+	to := time.Date(2026, 9, 19, 18, 0, 0, 0, loc)
+	day18 := telemetry.Day("2026-09-18")
+	day19 := telemetry.Day("2026-09-19")
+
+	f.tel.rawSince = rawSince
+	f.tel.buckets = map[session.SessionID][]telemetry.Bucket{
+		1: {{
+			Start: rawSince, ActiveSeconds: 12.5, Requests: 2, Errors: 1, ToolCalls: 3, ToolFailures: 1,
+			Compactions: 1, Subagents: 2, Tokens: telemetry.Tokens{Input: 10, Output: 20, CacheRead: 30, CacheCreation: 40},
+		}},
+	}
+	f.tel.daily = map[session.SessionID][]telemetry.DaySummary{
+		1: {
+			{Day: day19, ActiveSeconds: 1, Requests: 99, Tokens: telemetry.Tokens{Input: 999}},
+			{Day: day18, ActiveSeconds: 5, Requests: 4, Errors: 1, ToolCalls: 2, ToolFailures: 1, Compactions: 1, Subagents: 1, Tokens: telemetry.Tokens{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4}},
+			{Day: "2026-09-17", ActiveSeconds: 8, Requests: 8},
+		},
+	}
+	f.tel.drops = []telemetry.DayDrops{{Day: day18, Reason: "invalid", Count: 2}, {Day: day19, Reason: "too-large", Count: 1}}
+	f.led.waits = nil
+	f.led.pendings = nil
+	f.led.decisions = nil
+	f.rec.anomalies = nil
+	f.addEvent(1, ledger.EventRecord{ID: 200, Item: 1, At: from.Add(time.Hour), By: 1, Event: ledger.EventStarted})
+
+	query := replayProjectQuery("example/app", "from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339))
+	resp, _, _ := replayGetFirstPage(t, f, query)
+
+	replayAssertLocalTime(t, "raw_since", resp.RawSince, rawSince)
+	if len(f.tel.bucketsCalls) != 1 {
+		t.Fatalf("Buckets calls = %d, want 1", len(f.tel.bucketsCalls))
+	}
+	bucketCall := f.tel.bucketsCalls[0]
+	if !bucketCall.from.Equal(rawSince) || !bucketCall.to.Equal(to) || bucketCall.width != time.Duration(resp.BucketSeconds)*time.Second {
+		t.Errorf("Buckets args = %+v, want from rawSince %v to %v width %v", bucketCall, rawSince, to, time.Duration(resp.BucketSeconds)*time.Second)
+	}
+	if len(f.tel.dailyCalls) != 1 {
+		t.Fatalf("Daily calls = %d, want 1", len(f.tel.dailyCalls))
+	}
+	dailyCall := f.tel.dailyCalls[0]
+	if dailyCall.from != day18 || dailyCall.to != day18 {
+		t.Errorf("Daily range = %s..%s, want %s..%s", dailyCall.from, dailyCall.to, day18, day18)
+	}
+	sessionView := resp.Sessions[0]
+	if len(sessionView.Buckets) != 1 {
+		t.Fatalf("buckets = %+v, want 1", sessionView.Buckets)
+	}
+	bucket := sessionView.Buckets[0]
+	if bucket.ActiveSeconds != 12.5 || bucket.Requests != 2 || bucket.Errors != 1 || bucket.ToolCalls != 3 || bucket.ToolFailures != 1 || bucket.Compactions != 1 || bucket.Subagents != 2 {
+		t.Errorf("bucket = %+v", bucket)
+	}
+	if bucket.Tokens.Input != 10 || bucket.Tokens.Output != 20 || bucket.Tokens.CacheRead != 30 || bucket.Tokens.CacheCreation != 40 || bucket.Tokens.Sum != 100 {
+		t.Errorf("bucket tokens = %+v, want sum 100", bucket.Tokens)
+	}
+	replayAssertLocalTime(t, "bucket start", bucket.Start, rawSince)
+	if len(sessionView.Days) != 1 {
+		t.Fatalf("days = %+v, want only 2026-09-18", sessionView.Days)
+	}
+	day := sessionView.Days[0]
+	if day.Day != day18 || day.ActiveSeconds != 5 || day.Requests != 4 || day.Errors != 1 || day.ToolCalls != 2 || day.ToolFailures != 1 || day.Compactions != 1 || day.Subagents != 1 || day.Tokens.Sum != 10 {
+		t.Errorf("day = %+v", day)
+	}
+	if len(f.tel.dropsCalls) != 1 || f.tel.dropsCalls[0].from != day18 || f.tel.dropsCalls[0].to != day19 {
+		t.Errorf("Drops range = %+v, want %s..%s", f.tel.dropsCalls, day18, day19)
+	}
+	if len(resp.Drops) != 2 || resp.Drops[0].Day != day18 || resp.Drops[1].Day != day19 {
+		t.Errorf("drops = %+v", resp.Drops)
+	}
+}
+
+// TestReplayTelemetryDayBoundaries checks raw_since midnight, all-before and all-after periods and zero raw_since.
+func TestReplayTelemetryDayBoundaries(t *testing.T) {
+	loc := time.Local
+	day := func(y int, m time.Month, d, hour int) time.Time {
+		return time.Date(y, m, d, hour, 0, 0, 0, loc)
+	}
+
+	t.Run("raw_since exactly midnight excludes its day from days", func(t *testing.T) {
+		f := replayValidFixture(t)
+		f.tel.rawSince = day(2026, 9, 19, 0)
+		from := day(2026, 9, 18, 0)
+		to := day(2026, 9, 20, 0)
+		f.tel.daily = map[session.SessionID][]telemetry.DaySummary{
+			1: {
+				{Day: "2026-09-18", Requests: 1},
+				{Day: "2026-09-19", Requests: 2},
+				{Day: "2026-09-20", Requests: 3},
+			},
+		}
+		f.addEvent(1, ledger.EventRecord{ID: 100, Item: 1, At: from.Add(time.Hour), By: 1, Event: ledger.EventStarted})
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app", "from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339)))
+		if len(f.tel.dailyCalls) != 1 || f.tel.dailyCalls[0].from != "2026-09-18" || f.tel.dailyCalls[0].to != "2026-09-18" {
+			t.Errorf("Daily calls = %+v, want only 2026-09-18", f.tel.dailyCalls)
+		}
+		if len(resp.Sessions[0].Days) != 1 || resp.Sessions[0].Days[0].Day != "2026-09-18" {
+			t.Errorf("days = %+v, want only 2026-09-18", resp.Sessions[0].Days)
+		}
+		if len(f.tel.bucketsCalls) != 1 || !f.tel.bucketsCalls[0].from.Equal(day(2026, 9, 19, 0)) {
+			t.Errorf("Buckets call = %+v, want from raw_since", f.tel.bucketsCalls)
+		}
+	})
+
+	t.Run("all before raw_since has days only and no bucket call", func(t *testing.T) {
+		f := replayValidFixture(t)
+		f.tel.rawSince = day(2026, 9, 19, 15)
+		from := day(2026, 9, 10, 0)
+		to := day(2026, 9, 12, 0)
+		f.tel.daily = map[session.SessionID][]telemetry.DaySummary{
+			1: {{Day: "2026-09-10", Requests: 1}, {Day: "2026-09-11", Requests: 2}, {Day: "2026-09-12", Requests: 3}},
+		}
+		f.addEvent(1, ledger.EventRecord{ID: 100, Item: 1, At: from.Add(time.Hour), By: 1, Event: ledger.EventStarted})
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app", "from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339)))
+		if len(f.tel.bucketsCalls) != 0 {
+			t.Errorf("Buckets called %d times, want 0", len(f.tel.bucketsCalls))
+		}
+		if len(f.tel.dailyCalls) != 1 || f.tel.dailyCalls[0].from != "2026-09-10" || f.tel.dailyCalls[0].to != "2026-09-11" {
+			t.Errorf("Daily range = %+v, want 2026-09-10..2026-09-11", f.tel.dailyCalls)
+		}
+		days := resp.Sessions[0].Days
+		if len(days) != 2 || days[0].Day != "2026-09-10" || days[1].Day != "2026-09-11" {
+			t.Errorf("days = %+v, want 10 and 11", days)
+		}
+		if len(resp.Sessions[0].Buckets) != 0 {
+			t.Errorf("buckets = %+v, want empty", resp.Sessions[0].Buckets)
+		}
+	})
+
+	t.Run("all after raw_since has buckets only", func(t *testing.T) {
+		f := replayValidFixture(t)
+		f.tel.rawSince = day(2026, 9, 19, 15)
+		from := day(2026, 9, 20, 0)
+		to := day(2026, 9, 22, 0)
+		f.tel.daily = map[session.SessionID][]telemetry.DaySummary{1: {{Day: "2026-09-20", Requests: 1}}}
+		f.addEvent(1, ledger.EventRecord{ID: 100, Item: 1, At: from.Add(time.Hour), By: 1, Event: ledger.EventStarted})
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app", "from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339)))
+		if len(f.tel.dailyCalls) != 0 {
+			t.Errorf("Daily called %d times, want 0", len(f.tel.dailyCalls))
+		}
+		if len(f.tel.bucketsCalls) != 1 || !f.tel.bucketsCalls[0].from.Equal(from) {
+			t.Errorf("Buckets calls = %+v, want from from", f.tel.bucketsCalls)
+		}
+		if len(resp.Sessions[0].Days) != 0 {
+			t.Errorf("days = %+v, want empty", resp.Sessions[0].Days)
+		}
+	})
+
+	t.Run("zero raw_since keeps all days and no buckets", func(t *testing.T) {
+		f := replayValidFixture(t)
+		f.tel.rawSince = time.Time{}
+		from := day(2026, 9, 18, 12)
+		to := day(2026, 9, 20, 0)
+		f.tel.daily = map[session.SessionID][]telemetry.DaySummary{
+			1: {{Day: "2026-09-18", Requests: 1}, {Day: "2026-09-19", Requests: 2}},
+		}
+		f.addEvent(1, ledger.EventRecord{ID: 100, Item: 1, At: from.Add(time.Hour), By: 1, Event: ledger.EventStarted})
+		resp, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app", "from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339)))
+		if len(f.tel.bucketsCalls) != 0 {
+			t.Errorf("Buckets called %d times, want 0", len(f.tel.bucketsCalls))
+		}
+		if len(f.tel.dailyCalls) != 1 || f.tel.dailyCalls[0].from != "2026-09-18" || f.tel.dailyCalls[0].to != "2026-09-19" {
+			t.Errorf("Daily range = %+v, want 18..19", f.tel.dailyCalls)
+		}
+		if len(resp.Sessions[0].Days) != 2 {
+			t.Errorf("days = %+v, want 2 days", resp.Sessions[0].Days)
+		}
+		if got := replayString(t, raw["raw_since"]); got != (time.Time{}).Format(time.RFC3339) {
+			t.Errorf("raw_since = %q, want zero time", got)
+		}
+	})
+
+	t.Run("to at local midnight ends previous day", func(t *testing.T) {
+		f := replayValidFixture(t)
+		f.tel.rawSince = day(2026, 9, 25, 0)
+		from := day(2026, 9, 18, 0)
+		to := day(2026, 9, 19, 0)
+		f.tel.daily = map[session.SessionID][]telemetry.DaySummary{1: {{Day: "2026-09-18", Requests: 1}}}
+		f.addEvent(1, ledger.EventRecord{ID: 100, Item: 1, At: from.Add(time.Hour), By: 1, Event: ledger.EventStarted})
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app", "from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339)))
+		if len(f.tel.dailyCalls) != 1 || f.tel.dailyCalls[0].to != "2026-09-18" {
+			t.Errorf("Daily range = %+v, want through 2026-09-18", f.tel.dailyCalls)
+		}
+		if len(f.tel.dropsCalls) != 1 || f.tel.dropsCalls[0].from != "2026-09-18" || f.tel.dropsCalls[0].to != "2026-09-18" {
+			t.Errorf("Drops range = %+v, want 18..18", f.tel.dropsCalls)
+		}
+		if len(resp.Sessions[0].Days) != 1 || resp.Sessions[0].Days[0].Day != "2026-09-18" {
+			t.Errorf("days = %+v", resp.Sessions[0].Days)
+		}
+	})
+}
+
+// TestReplayEventPagination checks the 2000-event cap, the exact 1 MiB boundary, continuation and the single oversized event.
+func TestReplayEventPagination(t *testing.T) {
+	t.Run("two thousand events end the page without next", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		f.addSession(1, "alice")
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		for i := 0; i < replayMaxEvents; i++ {
+			f.addEvent(1, ledger.EventRecord{
+				ID: ledger.EventID(i + 1), Item: 1,
+				At: replayTestNow.Add(-time.Duration(replayMaxEvents-i) * time.Second),
+				By: 1, Event: ledger.EventStarted, Note: "n",
+			})
+		}
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Events) != replayMaxEvents {
+			t.Errorf("events len = %d, want %d", len(resp.Events), replayMaxEvents)
+		}
+		if resp.Next != nil {
+			t.Errorf("next = %+v, want nil", resp.Next)
+		}
+		if len(f.led.eventsCalls) != 1 || f.led.eventsCalls[0].limit != replayMaxEvents {
+			t.Errorf("EventsBetween calls = %+v, want limit %d", f.led.eventsCalls, replayMaxEvents)
+		}
+	})
+
+	t.Run("two thousand and one events continue without loss", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		f.addSession(1, "alice")
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		base := replayTestNow.Add(-time.Duration(replayMaxEvents+1) * time.Second)
+		for i := 0; i < replayMaxEvents+1; i++ {
+			f.addEvent(1, ledger.EventRecord{
+				ID: ledger.EventID(i + 1), Item: 1,
+				At: base.Add(time.Duration(i) * time.Second), By: 1, Event: ledger.EventStarted, Note: "n",
+			})
+		}
+		resp, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Events) != replayMaxEvents {
+			t.Fatalf("first page events len = %d, want %d", len(resp.Events), replayMaxEvents)
+		}
+		if resp.Next == nil {
+			t.Fatal("first page next = nil, want cursor")
+		}
+		last := resp.Events[len(resp.Events)-1]
+		replayAssertLocalTime(t, "next display_at", resp.Next.DisplayAt, last.DisplayAt)
+		if resp.Next.ID != last.ID {
+			t.Errorf("next.ID = %d, want %d", resp.Next.ID, last.ID)
+		}
+		rawNext := replayObject(t, raw["next"])
+		if _, ok := rawNext["display_at"]; !ok {
+			t.Errorf("next raw = %v, want display_at", rawNext)
+		}
+		if _, ok := rawNext["id"]; !ok {
+			t.Errorf("next raw = %v, want id", rawNext)
+		}
+		cursorJSON, err := json.Marshal(resp.Next)
+		if err != nil {
+			t.Fatalf("marshal cursor: %v", err)
+		}
+		f.log.reset()
+		f.led.eventsCalls = nil
+		rec := f.get(t, replayProjectQuery("example/app", "after", string(cursorJSON)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("second page status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		var second replayEventsPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &second); err != nil {
+			t.Fatalf("decode second page: %v", err)
+		}
+		if len(second.Events) != 1 || second.Events[0].ID != replayMaxEvents+1 || second.Next != nil {
+			t.Errorf("second page = %+v", second)
+		}
+		if len(f.led.eventsCalls) != 1 || f.led.eventsCalls[0].after == nil || f.led.eventsCalls[0].after.ID != last.ID || !f.led.eventsCalls[0].after.At.Equal(last.DisplayAt) {
+			t.Errorf("continuation EventsBetween call = %+v", f.led.eventsCalls)
+		}
+	})
+
+	t.Run("exact one MiB boundary includes the next event", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		f.addSession(1, "alice")
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		base := replayTestNow.Add(-time.Hour)
+		viewItem, err := (&replayReadState{projectNames: map[external.ProjectID]string{1: "example/app"}}).itemView(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		makeView := func(id ledger.EventID, at time.Time, note string) replayEvent {
+			return replayEvent{
+				ID: id, At: clock.Local(at), DisplayAt: clock.Local(at), By: "alice", Item: viewItem,
+				Event: ledger.EventStarted, Note: note, Causes: make(wireSlice[replayCause], 0),
+			}
+		}
+		firstAt := base
+		secondAt := base.Add(time.Second)
+		firstRaw, err := json.Marshal(makeView(1, firstAt, "a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondBaseRaw, err := json.Marshal(makeView(2, secondAt, "b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Array bytes: '[' + first + ',' + second + ']' must equal exactly 1 MiB.
+		noteLen := replayMaxPageBytes - (2 + len(firstRaw) + len(secondBaseRaw))
+		if noteLen < 0 {
+			t.Fatalf("note length %d is negative; first event too large %d", noteLen, len(firstRaw))
+		}
+		note := strings.Repeat("x", noteLen)
+		f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: firstAt, By: 1, Event: ledger.EventStarted, Note: "a"})
+		f.addEvent(1, ledger.EventRecord{ID: 2, Item: 1, At: secondAt, By: 1, Event: ledger.EventStarted, Note: note})
+		f.addEvent(1, ledger.EventRecord{ID: 3, Item: 1, At: secondAt.Add(time.Second), By: 1, Event: ledger.EventStarted, Note: "c"})
+		resp, _, body := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Events) != 2 {
+			t.Fatalf("events len = %d, want 2 (exact 1 MiB page)", len(resp.Events))
+		}
+		if resp.Next == nil || resp.Next.ID != 2 {
+			t.Errorf("next = %+v, want cursor for event 2", resp.Next)
+		}
+		var rawPage struct {
+			Events json.RawMessage `json:"events"`
+		}
+		if err := json.Unmarshal(body, &rawPage); err != nil {
+			t.Fatalf("decode raw events array: %v", err)
+		}
+		if len(rawPage.Events) != replayMaxPageBytes {
+			t.Errorf("events array size = %d, want %d", len(rawPage.Events), replayMaxPageBytes)
+		}
+	})
+
+	t.Run("single oversized event is the whole page", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		f.addSession(1, "alice")
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		base := replayTestNow.Add(-time.Hour)
+		huge := strings.Repeat("x", replayMaxPageBytes+100)
+		f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: base, By: 1, Event: ledger.EventStarted, Note: huge})
+		f.addEvent(1, ledger.EventRecord{ID: 2, Item: 1, At: base.Add(time.Second), By: 1, Event: ledger.EventStarted, Note: "small"})
+		resp, _, body := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Events) != 1 || resp.Events[0].ID != 1 {
+			t.Fatalf("events = %+v, want only oversized event 1", resp.Events)
+		}
+		if resp.Next == nil || resp.Next.ID != 1 {
+			t.Errorf("next = %+v, want cursor for event 1", resp.Next)
+		}
+		var rawPage struct {
+			Events json.RawMessage `json:"events"`
+		}
+		if err := json.Unmarshal(body, &rawPage); err != nil {
+			t.Fatalf("decode raw events: %v", err)
+		}
+		if len(rawPage.Events) <= replayMaxPageBytes {
+			t.Errorf("oversized page array size = %d, want > %d", len(rawPage.Events), replayMaxPageBytes)
+		}
+		f.led.eventsCalls = nil
+		f.log.reset()
+		rec := f.get(t, replayProjectQuery("example/app", "after", fmt.Sprintf(`{"display_at":%q,"id":1}`, resp.Next.DisplayAt.Format(time.RFC3339Nano))))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("second page status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var second replayEventsPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &second); err != nil {
+			t.Fatalf("decode second page: %v", err)
+		}
+		if len(second.Events) != 1 || second.Events[0].ID != 2 || second.Next != nil {
+			t.Errorf("second page = %+v", second)
+		}
+	})
+
+	t.Run("oversized event alone ends pagination", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		f.addSession(1, "alice")
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: replayTestNow.Add(-time.Hour), By: 1, Event: ledger.EventStarted, Note: strings.Repeat("x", replayMaxPageBytes+10)})
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Events) != 1 || resp.Events[0].ID != 1 || resp.Next != nil {
+			t.Errorf("events/next = %+v/%+v, want one event and nil next", resp.Events, resp.Next)
+		}
+	})
+}
+
+// TestReplaySessionPagination checks the 20-session cap, inclusive sessions_after, the 1 MiB cap and least one session.
+func TestReplaySessionPagination(t *testing.T) {
+	t.Run("twenty sessions and sessions_after continuation", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		for i := 1; i <= 25; i++ {
+			f.addSession(session.SessionID(i), fmt.Sprintf("session-%02d", i))
+		}
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		for i := 1; i <= 25; i++ {
+			f.addEvent(1, ledger.EventRecord{
+				ID: ledger.EventID(i), Item: 1, At: replayTestNow.Add(-time.Duration(100-i) * time.Second),
+				By: session.SessionID(i), Event: ledger.EventStarted,
+			})
+		}
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Sessions) != replayMaxSessions {
+			t.Fatalf("first page sessions = %d, want %d", len(resp.Sessions), replayMaxSessions)
+		}
+		for i, view := range resp.Sessions {
+			want := fmt.Sprintf("session-%02d", i+1)
+			if view.Session != want {
+				t.Errorf("sessions[%d] = %q, want %q", i, view.Session, want)
+			}
+		}
+		if resp.SessionsNext == nil || *resp.SessionsNext != "session-21" {
+			t.Fatalf("sessions_next = %v, want session-21", resp.SessionsNext)
+		}
+		f.log.reset()
+		f.tel.dropsCalls = nil
+		rec := f.get(t, replayProjectQuery("example/app", "sessions_after", *resp.SessionsNext))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("second page status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var second replaySessionsPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &second); err != nil {
+			t.Fatalf("decode second page: %v", err)
+		}
+		if len(second.Sessions) != 5 || second.SessionsNext != nil {
+			t.Fatalf("second page sessions = %d next = %v, want 5 and nil", len(second.Sessions), second.SessionsNext)
+		}
+		seen := make(map[string]bool)
+		for _, view := range resp.Sessions {
+			seen[view.Session] = true
+		}
+		for i, view := range second.Sessions {
+			want := fmt.Sprintf("session-%02d", i+21)
+			if view.Session != want {
+				t.Errorf("second sessions[%d] = %q, want %q", i, view.Session, want)
+			}
+			if seen[view.Session] {
+				t.Errorf("session %q duplicated across pages", view.Session)
+			}
+			seen[view.Session] = true
+		}
+		if len(seen) != 25 {
+			t.Errorf("total sessions = %d, want 25", len(seen))
+		}
+		if len(f.tel.dropsCalls) != 0 {
+			t.Errorf("session continuation called Drops: %v", f.tel.dropsCalls)
+		}
+	})
+
+	t.Run("sessions_after includes an existing name", func(t *testing.T) {
+		f := replayValidFixture(t)
+		f.addSession(2, "bob")
+		f.addSession(3, "carol")
+		f.addEvent(1, ledger.EventRecord{ID: 10, Item: 1, At: replayTestNow.Add(-2 * time.Hour), By: 2, Event: ledger.EventStarted})
+		f.addEvent(1, ledger.EventRecord{ID: 11, Item: 1, At: replayTestNow.Add(-90 * time.Minute), By: 3, Event: ledger.EventStarted})
+		f.log.reset()
+		rec := f.get(t, replayProjectQuery("example/app", "sessions_after", "bob"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var page replaySessionsPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(page.Sessions) != 2 || page.Sessions[0].Session != "bob" || page.Sessions[1].Session != "carol" || page.SessionsNext != nil {
+			t.Errorf("page = %+v, want bob and carol", page)
+		}
+	})
+
+	t.Run("one MiB stops before the next session", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		f.addSession(1, "alice")
+		f.addSession(2, "bob")
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: replayTestNow.Add(-time.Hour), By: 1, Event: ledger.EventStarted})
+		f.addEvent(1, ledger.EventRecord{ID: 2, Item: 1, At: replayTestNow.Add(-time.Hour), By: 2, Event: ledger.EventStarted})
+		f.tel.rawSince = replayTestNow.Add(-24 * time.Hour)
+		makeBuckets := func(n int) []telemetry.Bucket {
+			out := make([]telemetry.Bucket, n)
+			for i := range out {
+				out[i] = telemetry.Bucket{
+					Start:         replayTestNow.Add(-time.Duration(n-i) * time.Minute),
+					ActiveSeconds: 1.25, Requests: 1, Errors: 1, ToolCalls: 2, ToolFailures: 1,
+					Compactions: 1, Subagents: 1,
+					Tokens: telemetry.Tokens{Input: 1, Output: 2, CacheRead: 3, CacheCreation: 4},
+				}
+			}
+			return out
+		}
+		buckets := makeBuckets(4000)
+		f.tel.buckets = map[session.SessionID][]telemetry.Bucket{1: buckets, 2: buckets}
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Sessions) != 1 || resp.Sessions[0].Session != "alice" {
+			t.Fatalf("first page sessions = %+v, want only alice", resp.Sessions)
+		}
+		if resp.SessionsNext == nil || *resp.SessionsNext != "bob" {
+			t.Fatalf("sessions_next = %v, want bob", resp.SessionsNext)
+		}
+		f.log.reset()
+		rec := f.get(t, replayProjectQuery("example/app", "sessions_after", "bob"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("second page status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var second replaySessionsPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &second); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(second.Sessions) != 1 || second.Sessions[0].Session != "bob" || second.SessionsNext != nil {
+			t.Errorf("second page = %+v, want bob", second)
+		}
+	})
+
+	t.Run("first session larger than one MiB is kept alone", func(t *testing.T) {
+		f := newReplayFixture(t, replayOneProject())
+		f.addSession(1, "alice")
+		f.addSession(2, "bob")
+		f.addItem(ledger.Item{ID: 1, Project: 1, Kind: ledger.KindUnit, Title: "Unit", Status: ledger.EventStarted})
+		f.addEvent(1, ledger.EventRecord{ID: 1, Item: 1, At: replayTestNow.Add(-time.Hour), By: 1, Event: ledger.EventStarted})
+		f.addEvent(1, ledger.EventRecord{ID: 2, Item: 1, At: replayTestNow.Add(-time.Hour), By: 2, Event: ledger.EventStarted})
+		f.tel.rawSince = replayTestNow.Add(-24 * time.Hour)
+		huge := make([]telemetry.Bucket, 7000)
+		for i := range huge {
+			huge[i] = telemetry.Bucket{Start: replayTestNow.Add(-time.Duration(i) * time.Minute), ActiveSeconds: 1.5}
+		}
+		f.tel.buckets = map[session.SessionID][]telemetry.Bucket{1: huge, 2: {{Start: replayTestNow.Add(-time.Hour), Requests: 1}}}
+		resp, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+		if len(resp.Sessions) != 1 || resp.Sessions[0].Session != "alice" {
+			t.Fatalf("sessions = %d, want only oversized alice", len(resp.Sessions))
+		}
+		if resp.SessionsNext == nil || *resp.SessionsNext != "bob" {
+			t.Errorf("sessions_next = %v, want bob", resp.SessionsNext)
+		}
+	})
+}
+
+// TestReplayContinuationFieldsAndCalls checks continuation response keys and which lower reads each request performs.
+func TestReplayContinuationFieldsAndCalls(t *testing.T) {
+	f := replayValidFixture(t)
+	f.addSession(2, "bob")
+	f.addEvent(1, ledger.EventRecord{ID: 3, Item: 1, At: replayTestNow.Add(-time.Hour), By: 2, Event: ledger.EventStarted})
+
+	first, firstRaw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+	replayAssertObjectKeys(t, firstRaw,
+		"now", "from", "to", "projects", "bucket_seconds", "raw_since", "items", "initial",
+		"events", "next", "waits", "pendings", "decisions", "anomalies", "gaps",
+		"sessions", "sessions_next", "drops")
+	if len(first.Events) != 3 {
+		t.Fatalf("first events len = %d, want 3", len(first.Events))
+	}
+	firstCounts := f.log.counts()
+	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "reconcile.History", "reconcile.Gaps", "ledger.GetMany", "session.Names", "telemetry.RawSince", "telemetry.Buckets", "telemetry.Drops"} {
+		if firstCounts[method] == 0 {
+			t.Errorf("first page did not call %s: %v", method, firstCounts)
+		}
+	}
+	replayAssertSingleTx(t, f)
+
+	order := f.log.order()
+	listIndex := -1
+	rawIndex := -1
+	for i, method := range order {
+		if method == "external.List" && listIndex == -1 {
+			listIndex = i
+		}
+		if method == "telemetry.RawSince" {
+			rawIndex = i
+		}
+	}
+	if listIndex == -1 || rawIndex == -1 || rawIndex <= listIndex {
+		t.Errorf("call order = %v, want RawSince inside the transaction read sequence after List", order)
+	}
+
+	lastEvent := first.Events[len(first.Events)-1]
+	cursor := replayEventCursor{DisplayAt: lastEvent.DisplayAt, ID: lastEvent.ID}
+	cursorJSON, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatalf("marshal cursor: %v", err)
+	}
+	f.log.reset()
+	rec := f.get(t, replayProjectQuery("example/app", "after", string(cursorJSON)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("events continuation status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var eventsPage replayEventsPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &eventsPage); err != nil {
+		t.Fatalf("decode events page: %v", err)
+	}
+	replayAssertObjectKeys(t, replayDecodeRaw(t, rec.Body.Bytes()), "now", "from", "to", "events", "next")
+	if len(eventsPage.Events) != 0 || eventsPage.Next != nil {
+		t.Errorf("empty continuation events = %+v", eventsPage)
+	}
+	for _, method := range []string{"ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "reconcile.History", "reconcile.Gaps", "telemetry.RawSince", "telemetry.Buckets", "telemetry.Daily", "telemetry.Drops"} {
+		if f.log.count(method) != 0 {
+			t.Errorf("events continuation called %s: %v", method, f.log.order())
+		}
+	}
+	eventsCounts := f.log.counts()
+	if eventsCounts["ledger.EventsBetween"] != 1 || eventsCounts["external.List"] != 1 || eventsCounts["external.Find"] != 1 {
+		t.Errorf("events continuation counts = %v", eventsCounts)
+	}
+	replayAssertSingleTx(t, f)
+
+	f.log.reset()
+	rec = f.get(t, replayProjectQuery("example/app", "sessions_after", "alice"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sessions continuation status = %d: %s", rec.Code, rec.Body.String())
+	}
+	replayAssertObjectKeys(t, replayDecodeRaw(t, rec.Body.Bytes()), "now", "from", "to", "sessions", "sessions_next")
+	sessionsCounts := f.log.counts()
+	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "reconcile.History", "ledger.GetMany", "session.Names", "telemetry.RawSince", "telemetry.Buckets"} {
+		if sessionsCounts[method] == 0 {
+			t.Errorf("sessions continuation did not call %s: %v", method, sessionsCounts)
+		}
+	}
+	for _, method := range []string{"reconcile.Gaps", "telemetry.Drops"} {
+		if sessionsCounts[method] != 0 {
+			t.Errorf("sessions continuation called %s: %v", method, sessionsCounts)
+		}
+	}
+	replayAssertSingleTx(t, f)
+}
+
+// TestReplayNoCacheAndSingleTransaction checks that each request re-reads within one transaction and changes are visible.
+func TestReplayNoCacheAndSingleTransaction(t *testing.T) {
+	f := replayValidFixture(t)
+	first, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+	if len(first.Events) != 2 {
+		t.Fatalf("first events len = %d, want 2", len(first.Events))
+	}
+	replayAssertSingleTx(t, f)
+	firstEventsCalls := len(f.led.eventsCalls)
+	firstGetManyCalls := len(f.led.getManyCalls)
+	firstNamesCalls := len(f.sess.nameCalls)
+
+	f.addEvent(1, ledger.EventRecord{
+		ID: 9, Item: 1, At: replayTestNow.Add(-10 * time.Minute), By: 1, Event: ledger.EventReturned,
+	})
+	second, _, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+	if len(second.Events) != 3 || second.Events[2].ID != 9 {
+		t.Errorf("second events = %+v, want new event 9 visible", second.Events)
+	}
+	if len(f.led.eventsCalls) != firstEventsCalls+1 || len(f.led.getManyCalls) != firstGetManyCalls+1 || len(f.sess.nameCalls) != firstNamesCalls+1 {
+		t.Errorf("calls grew events %d->%d getMany %d->%d names %d->%d, want one more of each",
+			firstEventsCalls, len(f.led.eventsCalls), firstGetManyCalls, len(f.led.getManyCalls), firstNamesCalls, len(f.sess.nameCalls))
+	}
+	replayAssertSingleTx(t, f)
+}
+
+// TestReplayLowerErrorsAndMissingNames checks that lower failures and unresolved session names become error responses.
+func TestReplayLowerErrorsAndMissingNames(t *testing.T) {
+	lowerError := errors.New("lower read failed")
+	cases := []struct {
+		name  string
+		setup func(f *replayFixture)
+	}{
+		{name: "external list", setup: func(f *replayFixture) { f.ext.errList = lowerError }},
+		{name: "external find", setup: func(f *replayFixture) { f.ext.errFind = lowerError }},
+		{name: "events between", setup: func(f *replayFixture) { f.led.errEvents = lowerError }},
+		{name: "status at", setup: func(f *replayFixture) { f.led.errStatus = lowerError }},
+		{name: "waits", setup: func(f *replayFixture) { f.led.errWaits = lowerError }},
+		{name: "pendings", setup: func(f *replayFixture) { f.led.errPendings = lowerError }},
+		{name: "decisions", setup: func(f *replayFixture) { f.led.errDecisions = lowerError }},
+		{name: "history", setup: func(f *replayFixture) { f.rec.errHistory = lowerError }},
+		{name: "gaps", setup: func(f *replayFixture) { f.rec.errGaps = lowerError }},
+		{name: "get many", setup: func(f *replayFixture) { f.led.errGetMany = lowerError }},
+		{name: "session names error", setup: func(f *replayFixture) { f.sess.errNames = lowerError }},
+		{name: "buckets", setup: func(f *replayFixture) { f.tel.errBuckets = lowerError }},
+		{name: "daily", setup: func(f *replayFixture) { f.tel.errDaily = lowerError }},
+		{name: "drops", setup: func(f *replayFixture) { f.tel.errDrops = lowerError }},
+		{
+			name: "missing event recorder name",
+			setup: func(f *replayFixture) {
+				delete(f.sess.names, 1)
+			},
+		},
+		{
+			name: "missing item owner name",
+			setup: func(f *replayFixture) {
+				item := f.led.items[1]
+				item.Owner = 99
+				f.led.items[1] = item
+			},
+		},
+		{
+			name: "missing wait waited session name",
+			setup: func(f *replayFixture) {
+				f.led.waits = []ledger.Wait{{ID: 1, Project: 1, Kind: ledger.WaitAnswer, WaitedSession: 98, StartedAt: replayTestNow.Add(-time.Hour), StartedBy: 1}}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := replayValidFixture(t)
+			f.tel.rawSince = replayTestNow.Add(-12 * time.Hour)
+			tc.setup(f)
+			query := replayProjectQuery("example/app",
+				"from", replayTestNow.Add(-48*time.Hour).Format(time.RFC3339),
+				"to", replayTestNow.Format(time.RFC3339))
+			rec := f.get(t, query)
+			body := replayAssertProblem(t, rec, http.StatusInternalServerError, "urn:devflow:internal", "Internal Server Error")
+			if _, ok := body["projects"]; ok {
+				t.Errorf("internal error body has projects: %v", body["projects"])
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", got)
+			}
+		})
+	}
+}
