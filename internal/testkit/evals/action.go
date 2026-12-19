@@ -56,8 +56,9 @@ type Action struct {
 	// action; zero for actions not issued by an assistant. Actions with the
 	// same non-zero Message are not ordered.
 	Message int
-	// Agent is the parent_tool_use_id of a subagent action; empty for the
-	// main session.
+	// Agent is the nearest launching Workflow run or subagent ref of the
+	// action, resolved from the parent tool call; when it cannot be resolved
+	// it keeps the raw parent_tool_use_id. Empty for the main session.
 	Agent string
 	// Kind identifies where the action came from and what kind of step it is.
 	Kind Kind

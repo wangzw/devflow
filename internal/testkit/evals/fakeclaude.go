@@ -146,6 +146,10 @@ type fakeClaudeRuntime struct {
 	idMu    sync.Mutex
 	msgSeq  int
 	toolSeq int
+
+	refMu       sync.Mutex
+	workflowSeq int
+	subagentSeq int
 }
 
 type fakeToolSchema struct {
@@ -591,35 +595,47 @@ func (r *fakeClaudeRuntime) emitInit(model string, tools []string) {
 }
 
 func (r *fakeClaudeRuntime) emitToolUse(name string, input json.RawMessage) string {
+	return r.emitToolUseFor("", name, input)
+}
+
+func (r *fakeClaudeRuntime) emitToolUseFor(parent, name string, input json.RawMessage) string {
 	r.idMu.Lock()
 	r.msgSeq++
 	r.toolSeq++
 	messageID := fmt.Sprintf("msg_%d", r.msgSeq)
 	toolID := fmt.Sprintf("toolu_%d", r.toolSeq)
 	r.idMu.Unlock()
-	r.emit(streamAssistantToolUseEvent(r.sessionID, messageID, toolID, name, input))
+	r.emit(streamAssistantToolUseEventFor(r.sessionID, messageID, toolID, name, input, parent))
 	return toolID
 }
 
 func (r *fakeClaudeRuntime) emitToolResult(toolID, text string, isError bool) {
-	r.emit(streamToolResultEvent(r.sessionID, toolID, text, isError))
+	r.emitToolResultFor("", toolID, text, isError)
+}
+
+func (r *fakeClaudeRuntime) emitToolResultFor(parent, toolID, text string, isError bool) {
+	r.emit(streamToolResultEventFor(r.sessionID, toolID, text, isError, parent))
 }
 
 func (r *fakeClaudeRuntime) emitText(text string) {
+	r.emitTextFor("", text)
+}
+
+func (r *fakeClaudeRuntime) emitTextFor(parent, text string) {
 	r.idMu.Lock()
 	r.msgSeq++
 	messageID := fmt.Sprintf("msg_%d", r.msgSeq)
 	r.idMu.Unlock()
-	r.emit(streamAssistantTextEvent(r.sessionID, messageID, text))
+	r.emit(streamAssistantTextEventFor(r.sessionID, messageID, text, parent))
 }
 
 func (r *fakeClaudeRuntime) emitResult(result string) {
 	r.emit(streamResultEvent(r.sessionID, result, 1, fakeResultDuration, fakeResultCostUSD))
 }
 
-func (r *fakeClaudeRuntime) emitCrossSession(fullFrom, body string) {
+func (r *fakeClaudeRuntime) emitCrossSessionFor(parent, fullFrom, body string) {
 	content := fmt.Sprintf("<cross-session-message from=\"%s\" from-name=\"%s\">\n%s\n</cross-session-message>", fullFrom, fullFrom, body)
-	r.emit(streamCrossSessionUserEvent(r.sessionID, content))
+	r.emit(streamCrossSessionUserEventFor(r.sessionID, content, parent))
 }
 
 func newFakeInputQueue() *fakeInputQueue {
@@ -938,6 +954,10 @@ func (r *fakeClaudeRuntime) closeMCPSessions() {
 }
 
 func (r *fakeClaudeRuntime) Tool(name string, args any) json.RawMessage {
+	return r.toolForParent("", name, args)
+}
+
+func (r *fakeClaudeRuntime) toolForParent(parent, name string, args any) json.RawMessage {
 	if name == "" {
 		panic("evals fake claude: Tool called with an empty name")
 	}
@@ -953,22 +973,26 @@ func (r *fakeClaudeRuntime) Tool(name string, args any) json.RawMessage {
 				emitted = arguments
 			}
 		}
-		toolID := r.emitToolUse(displayFakeToolName(name), emitted)
-		r.emitToolResult(toolID, err.Error(), true)
+		toolID := r.emitToolUseFor(parent, displayFakeToolName(name), emitted)
+		r.emitToolResultFor(parent, toolID, err.Error(), true)
 		panic(fmt.Sprintf("evals fake claude: tool %s failed: %v", name, err))
 	}
 	defer prepared.cancel()
-	toolID := r.emitToolUse(displayFakeToolName(name), prepared.arguments)
+	toolID := r.emitToolUseFor(parent, displayFakeToolName(name), prepared.arguments)
 	response, err := invokeFakeToolCall(prepared, name)
 	if err != nil {
-		r.emitToolResult(toolID, err.Error(), true)
+		r.emitToolResultFor(parent, toolID, err.Error(), true)
 		panic(fmt.Sprintf("evals fake claude: tool %s failed: %v", name, err))
 	}
-	r.emitToolResult(toolID, string(response), false)
+	r.emitToolResultFor(parent, toolID, string(response), false)
 	return response
 }
 
 func (r *fakeClaudeRuntime) Bash(command string) string {
+	return r.bashForParent("", command)
+}
+
+func (r *fakeClaudeRuntime) bashForParent(parent, command string) string {
 	if command == "" {
 		panic("evals fake claude: Bash called with an empty command")
 	}
@@ -976,7 +1000,7 @@ func (r *fakeClaudeRuntime) Bash(command string) string {
 	if err != nil {
 		panic(fmt.Sprintf("evals fake claude: encoding Bash input: %v", err))
 	}
-	toolID := r.emitToolUse("Bash", raw)
+	toolID := r.emitToolUseFor(parent, "Bash", raw)
 	cmd := sessionExecCmd("bash", "-c", command)
 	cmd.Dir = r.cloneDir
 	cmd.Env = os.Environ()
@@ -988,15 +1012,19 @@ func (r *fakeClaudeRuntime) Bash(command string) string {
 		if message == "" {
 			message = err.Error()
 		}
-		r.emitToolResult(toolID, message, true)
+		r.emitToolResultFor(parent, toolID, message, true)
 		panic(fmt.Sprintf("evals fake claude: bash %q failed: %s", command, message))
 	}
 	output := stdout.String()
-	r.emitToolResult(toolID, output, false)
+	r.emitToolResultFor(parent, toolID, output, false)
 	return output
 }
 
 func (r *fakeClaudeRuntime) Cron(name string, args any) json.RawMessage {
+	return r.cronForParent("", name, args)
+}
+
+func (r *fakeClaudeRuntime) cronForParent(parent, name string, args any) json.RawMessage {
 	if name != "CronCreate" && name != "CronList" && name != "CronDelete" {
 		panic(fmt.Sprintf("evals fake claude: unsupported cron tool %q", name))
 	}
@@ -1004,13 +1032,13 @@ func (r *fakeClaudeRuntime) Cron(name string, args any) json.RawMessage {
 	if err != nil {
 		panic(fmt.Sprintf("evals fake claude: encoding arguments for %s: %v", name, err))
 	}
-	toolID := r.emitToolUse(name, raw)
+	toolID := r.emitToolUseFor(parent, name, raw)
 	response, err := r.cronCall(name, raw)
 	if err != nil {
-		r.emitToolResult(toolID, err.Error(), true)
+		r.emitToolResultFor(parent, toolID, err.Error(), true)
 		panic(fmt.Sprintf("evals fake claude: %s failed: %v", name, err))
 	}
-	r.emitToolResult(toolID, string(response), false)
+	r.emitToolResultFor(parent, toolID, string(response), false)
 	return response
 }
 
@@ -1050,47 +1078,59 @@ func (r *fakeClaudeRuntime) cronCall(name string, raw json.RawMessage) (json.Raw
 }
 
 func (r *fakeClaudeRuntime) Send(to, text string) {
+	r.sendForParent("", to, text)
+}
+
+func (r *fakeClaudeRuntime) sendForParent(parent, to, text string) {
 	fullTo := SessionNameWithSuffix(to, r.suffix)
 	raw, err := sendMessageToolInput(fullTo, text)
 	if err != nil {
 		panic(fmt.Sprintf("evals fake claude: encoding SendMessage input: %v", err))
 	}
-	toolID := r.emitToolUse("SendMessage", raw)
+	toolID := r.emitToolUseFor(parent, "SendMessage", raw)
 	if err := r.mailbox.send(r.fullName, fullTo, text); err != nil {
-		r.emitToolResult(toolID, err.Error(), true)
+		r.emitToolResultFor(parent, toolID, err.Error(), true)
 		panic(fmt.Sprintf("evals fake claude: sending message to %s: %v", fullTo, err))
 	}
-	r.emitToolResult(toolID, "sent", false)
+	r.emitToolResultFor(parent, toolID, "sent", false)
 }
 
 func (r *fakeClaudeRuntime) Recv() (string, string) {
+	return r.recvForParent("")
+}
+
+func (r *fakeClaudeRuntime) recvForParent(parent string) (string, string) {
 	item, ok := r.queue.popBlocking()
 	if ok {
-		return r.deliverInput(item)
+		return r.deliverInput(parent, item)
 	}
 	r.pollMailboxInto(r.queue)
 	if item, ok := r.queue.tryPop(); ok {
-		return r.deliverInput(item)
+		return r.deliverInput(parent, item)
 	}
 	return "", ""
 }
 
-func (r *fakeClaudeRuntime) deliverInput(item fakeInput) (string, string) {
+func (r *fakeClaudeRuntime) deliverInput(parent string, item fakeInput) (string, string) {
 	if item.peer {
-		r.emitCrossSession(item.fullFrom, item.text)
+		r.emitCrossSessionFor(parent, item.fullFrom, item.text)
 		return SessionBaseName(item.fullFrom, r.suffix), item.text
 	}
 	if r.args.ReplayUserMessages {
-		r.emit(streamUserTextEvent(r.sessionID, item.text))
+		r.emit(streamUserTextEventFor(r.sessionID, item.text, parent))
 	}
 	return "user", item.text
 }
 
 func (r *fakeClaudeRuntime) Say(text string) {
+	r.sayForParent("", text)
+}
+
+func (r *fakeClaudeRuntime) sayForParent(parent, text string) {
 	if text == "" {
 		return
 	}
-	r.emitText(text)
+	r.emitTextFor(parent, text)
 }
 
 // SessionName returns the full session name of this fake session.

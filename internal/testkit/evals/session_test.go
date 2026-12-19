@@ -1,6 +1,7 @@
 package evals
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ func init() {
 	RegisterFakeDemo("fake-tool-wrap", fakeClaudeTestToolWrappingDemo)
 	RegisterFakeDemo("fake-tool-failure", fakeClaudeTestToolFailureDemo)
 	RegisterFakeDemo("fake-bash-cron", fakeClaudeTestBashCronDemo)
+	RegisterFakeDemo("fake-agent-runtime", fakeClaudeTestAgentRuntimeDemo)
 	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
 	case sessionFakeClaudeProgram:
 		os.Exit(runFakeClaudeProgram())
@@ -381,6 +383,37 @@ func TestSessionCloseUnblocksLargeInputWrite(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("blocked SendUser did not return after Close")
+	}
+}
+
+// TestSessionSettingsAllowWorkflow checks that the session settings file allows
+// the Workflow tool.
+func TestSessionSettingsAllowWorkflow(t *testing.T) {
+	dir := t.TempDir()
+	if err := sessionWriteSettings(&LaunchOptions{ConfigDir: dir}); err != nil {
+		t.Fatalf("sessionWriteSettings: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, sessionSettingsFile))
+	if err != nil {
+		t.Fatalf("reading session settings: %v", err)
+	}
+	var settings struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatalf("decoding session settings: %v\n%s", err, data)
+	}
+	found := false
+	for _, tool := range settings.Permissions.Allow {
+		if tool == "Workflow" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("session settings allow list lacks Workflow: %q", settings.Permissions.Allow)
 	}
 }
 

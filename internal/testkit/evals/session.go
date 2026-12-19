@@ -54,6 +54,7 @@ var sessionSettingsAllow = []string{
 	"Glob",
 	"Grep",
 	"Agent",
+	"Workflow",
 	"Skill",
 	"SendMessage",
 	"ListAgents",

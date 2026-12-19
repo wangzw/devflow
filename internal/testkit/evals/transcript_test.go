@@ -1637,3 +1637,192 @@ func TestLaunchParsePrimingOutput(t *testing.T) {
 		t.Errorf("sessionless error = %q", err)
 	}
 }
+
+func transcriptTestEventLine(t *testing.T, event map[string]any) []byte {
+	t.Helper()
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("encoding stream event: %v", err)
+	}
+	return data
+}
+
+func transcriptTestParentValue(parent string) any {
+	if parent == "" {
+		return nil
+	}
+	return parent
+}
+
+func transcriptTestAssistantToolLine(t *testing.T, parent, messageID, toolID, name string, input json.RawMessage) []byte {
+	t.Helper()
+	return transcriptTestEventLine(t, map[string]any{
+		"type":               "assistant",
+		"parent_tool_use_id": transcriptTestParentValue(parent),
+		"message": map[string]any{
+			"id":   messageID,
+			"role": "assistant",
+			"content": []any{map[string]any{
+				"type":  "tool_use",
+				"id":    toolID,
+				"name":  name,
+				"input": input,
+			}},
+		},
+	})
+}
+
+func transcriptTestAssistantTextLine(t *testing.T, parent, messageID, text string) []byte {
+	t.Helper()
+	return transcriptTestEventLine(t, map[string]any{
+		"type":               "assistant",
+		"parent_tool_use_id": transcriptTestParentValue(parent),
+		"message": map[string]any{
+			"id":   messageID,
+			"role": "assistant",
+			"content": []any{map[string]any{
+				"type": "text",
+				"text": text,
+			}},
+		},
+	})
+}
+
+func transcriptTestToolResultLine(t *testing.T, parent, toolID, content string) []byte {
+	t.Helper()
+	return transcriptTestEventLine(t, map[string]any{
+		"type":               "user",
+		"parent_tool_use_id": transcriptTestParentValue(parent),
+		"message": map[string]any{
+			"role": "user",
+			"content": []any{map[string]any{
+				"type":        "tool_result",
+				"tool_use_id": toolID,
+				"content":     content,
+				"is_error":    false,
+			}},
+		},
+	})
+}
+
+func transcriptTestAgents(actions []Action) []string {
+	out := make([]string, len(actions))
+	for i, action := range actions {
+		out[i] = action.Agent
+	}
+	return out
+}
+
+func transcriptTestAssertAgents(t *testing.T, label string, actions []Action, want []string) {
+	t.Helper()
+	got := transcriptTestAgents(actions)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: action agents = %v, want %v", label, got, want)
+	}
+}
+
+func transcriptTestAssertActions(t *testing.T, actions []Action, wantKinds []Kind, wantNames, wantAgents []string) {
+	t.Helper()
+	var kinds []Kind
+	var names []string
+	for _, action := range actions {
+		kinds = append(kinds, action.Kind)
+		names = append(names, action.Name)
+	}
+	if !reflect.DeepEqual(kinds, wantKinds) {
+		t.Errorf("action kinds = %v, want %v", kinds, wantKinds)
+	}
+	if !reflect.DeepEqual(names, wantNames) {
+		t.Errorf("action names = %v, want %v", names, wantNames)
+	}
+	transcriptTestAssertAgents(t, "actions", actions, wantAgents)
+}
+
+// TestActionParentResolution checks that parent tool call IDs resolve to the
+// nearest launch ref in both event orders and stay raw when no launch ref can
+// be resolved.
+func TestActionParentResolution(t *testing.T) {
+	t.Run("result before action", func(t *testing.T) {
+		lines := []Line{
+			{Text: transcriptTestAssistantToolLine(t, "", "msg_wf", "toolu_wf", "Workflow", json.RawMessage(`{"prompt":"unit 15"}`)), At: testBaseTime},
+			{Text: transcriptTestToolResultLine(t, "", "toolu_wf", "Workflow ID: wf_engineer-1-1"), At: testBaseTime.Add(time.Second)},
+			{Text: transcriptTestAssistantToolLine(t, "toolu_wf", "msg_sub", "toolu_sub", "Agent", json.RawMessage(`{"prompt":"work item 41"}`)), At: testBaseTime.Add(2 * time.Second)},
+			{Text: transcriptTestToolResultLine(t, "toolu_wf", "toolu_sub", "Agent ID: a_engineer-1-1"), At: testBaseTime.Add(3 * time.Second)},
+			{Text: transcriptTestAssistantToolLine(t, "toolu_wf", "msg_show", "toolu_show", "mcp__devflow__ledger_show", json.RawMessage(`{}`)), At: testBaseTime.Add(4 * time.Second)},
+			{Text: transcriptTestToolResultLine(t, "toolu_wf", "toolu_show", "{}"), At: testBaseTime.Add(5 * time.Second)},
+			{Text: transcriptTestAssistantToolLine(t, "toolu_sub", "msg_nested", "toolu_nested", "Agent", json.RawMessage(`{"prompt":"review"}`)), At: testBaseTime.Add(6 * time.Second)},
+			{Text: transcriptTestToolResultLine(t, "toolu_sub", "toolu_nested", "Agent ID: a_engineer-1-2"), At: testBaseTime.Add(7 * time.Second)},
+			{Text: transcriptTestAssistantTextLine(t, "toolu_nested", "msg_nested_text", "nested text"), At: testBaseTime.Add(8 * time.Second)},
+			{Text: transcriptTestAssistantTextLine(t, "", "msg_main_text", "main text"), At: testBaseTime.Add(9 * time.Second)},
+		}
+		tr := NewTranscript()
+		for _, line := range lines {
+			tr.Feed(line.Text, line.At)
+		}
+		actions := tr.Actions()
+		transcriptTestAssertActions(t, actions,
+			[]Kind{KindTool, KindTool, KindTool, KindTool, KindText, KindText},
+			[]string{"Workflow", "Agent", "ledger.show", "Agent", "assistant", "assistant"},
+			[]string{"", "wf_engineer-1-1", "wf_engineer-1-1", "a_engineer-1-1", "a_engineer-1-2", ""},
+		)
+		if got := jsonString(t, actions[0].Result); got != "Workflow ID: wf_engineer-1-1" {
+			t.Errorf("Workflow result = %q", got)
+		}
+		if got := jsonString(t, actions[1].Result); got != "Agent ID: a_engineer-1-1" {
+			t.Errorf("subagent result = %q", got)
+		}
+	})
+
+	t.Run("action before result", func(t *testing.T) {
+		tr := NewTranscript()
+		var lines []Line
+		feed := func(text []byte, offset time.Duration) {
+			line := Line{Text: text, At: testBaseTime.Add(offset)}
+			lines = append(lines, line)
+			tr.Feed(line.Text, line.At)
+		}
+		feed(transcriptTestAssistantToolLine(t, "", "msg_wf", "toolu_wf", "Workflow", json.RawMessage(`{"prompt":"unit 15"}`)), 0)
+		feed(transcriptTestAssistantToolLine(t, "toolu_wf", "msg_sub", "toolu_sub", "Agent", json.RawMessage(`{"prompt":"work item 41"}`)), time.Second)
+		feed(transcriptTestAssistantToolLine(t, "toolu_sub", "msg_nested", "toolu_nested", "Agent", json.RawMessage(`{"prompt":"review"}`)), 2*time.Second)
+		feed(transcriptTestAssistantToolLine(t, "toolu_nested", "msg_bash", "toolu_bash", "Bash", json.RawMessage(`{"command":"go test ./..."}`)), 3*time.Second)
+		transcriptTestAssertAgents(t, "before results", tr.Actions(), []string{"", "toolu_wf", "toolu_sub", "toolu_nested"})
+
+		feed(transcriptTestToolResultLine(t, "toolu_sub", "toolu_nested", "Agent ID: a_engineer-1-2"), 4*time.Second)
+		transcriptTestAssertAgents(t, "after child result", tr.Actions(), []string{"", "toolu_wf", "toolu_sub", "a_engineer-1-2"})
+		feed(transcriptTestToolResultLine(t, "toolu_wf", "toolu_sub", "Agent ID: a_engineer-1-1"), 5*time.Second)
+		transcriptTestAssertAgents(t, "after middle result", tr.Actions(), []string{"", "toolu_wf", "a_engineer-1-1", "a_engineer-1-2"})
+		feed(transcriptTestToolResultLine(t, "", "toolu_wf", "Workflow ID: wf_engineer-1-1"), 6*time.Second)
+		feed(transcriptTestToolResultLine(t, "toolu_nested", "toolu_bash", "ok"), 7*time.Second)
+
+		wantKinds := []Kind{KindTool, KindTool, KindTool, KindBash}
+		wantNames := []string{"Workflow", "Agent", "Agent", "go test ./..."}
+		wantAgents := []string{"", "wf_engineer-1-1", "a_engineer-1-1", "a_engineer-1-2"}
+		transcriptTestAssertActions(t, tr.Actions(), wantKinds, wantNames, wantAgents)
+
+		extracted, unrecognized := Extract(lines)
+		if len(unrecognized) != 0 {
+			t.Errorf("Extract unrecognized lines = %q", unrecognized)
+		}
+		transcriptTestAssertActions(t, extracted, wantKinds, wantNames, wantAgents)
+	})
+
+	t.Run("unresolved parent stays raw", func(t *testing.T) {
+		lines := []Line{
+			{Text: transcriptTestAssistantToolLine(t, "", "msg_bash", "toolu_plain", "Bash", json.RawMessage(`{"command":"go test ./..."}`)), At: testBaseTime},
+			{Text: transcriptTestToolResultLine(t, "", "toolu_plain", "ok"), At: testBaseTime.Add(time.Second)},
+			{Text: transcriptTestAssistantTextLine(t, "toolu_plain", "msg_plain_child", "plain child"), At: testBaseTime.Add(2 * time.Second)},
+			{Text: transcriptTestAssistantToolLine(t, "", "msg_bad_launch", "toolu_bad", "Agent", json.RawMessage(`{"prompt":"bad"}`)), At: testBaseTime.Add(3 * time.Second)},
+			{Text: transcriptTestToolResultLine(t, "", "toolu_bad", "launched without an identifier"), At: testBaseTime.Add(4 * time.Second)},
+			{Text: transcriptTestAssistantTextLine(t, "toolu_bad", "msg_bad_child", "bad child"), At: testBaseTime.Add(5 * time.Second)},
+		}
+		tr := NewTranscript()
+		for _, line := range lines {
+			tr.Feed(line.Text, line.At)
+		}
+		transcriptTestAssertActions(t, tr.Actions(),
+			[]Kind{KindBash, KindText, KindTool, KindText},
+			[]string{"go test ./...", "assistant", "Agent", "assistant"},
+			[]string{"", "toolu_plain", "", "toolu_bad"},
+		)
+	})
+}

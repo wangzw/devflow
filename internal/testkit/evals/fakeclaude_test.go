@@ -200,6 +200,40 @@ func fakeClaudeTestAgentDemo(d Demo) {
 	}
 }
 
+func fakeClaudeTestAgentRuntimeDemo(d Demo) {
+	info := currentFakeLaunch()
+	capture := launchTestCaptureFromInfo(info)
+	from, text := d.Recv()
+	capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+	rt, ok := d.(AgentRuntime)
+	if !ok {
+		panic("evals fake claude: demo runtime does not implement AgentRuntime")
+	}
+	workflow := rt.StartWorkflow("implement unit 15")
+	sub := workflow.StartSubagent("work item 41")
+	sub.Cron("CronList", nil)
+	nested := sub.StartSubagent("review work item 41")
+	nested.Say("review done")
+	direct := rt.StartSubagent("inspect repository")
+	direct.Say("inspection done")
+	d.Say("scheduling done")
+	capture.Extra = map[string]any{
+		"workflow": workflow.Ref(),
+		"sub":      sub.Ref(),
+		"nested":   nested.Ref(),
+		"direct":   direct.Ref(),
+	}
+	launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	for {
+		from, text = d.Recv()
+		if from == "" && text == "" {
+			return
+		}
+		capture.Inputs = append(capture.Inputs, launchTestInput{From: from, Text: text})
+		launchTestWriteJSON(launchTestCaptureFile(info.Scenario), capture)
+	}
+}
+
 type fakeClaudeTestTool struct {
 	Name        string
 	InputSchema json.RawMessage
@@ -803,6 +837,102 @@ func TestFakeClaudeAgent(t *testing.T) {
 	}
 	if !Before(calls[0], calls[1]) {
 		t.Errorf("Agent call 0 (%v..%v) is not before call 1 (%v..%v)", calls[0].Start, calls[0].End, calls[1].Start, calls[1].End)
+	}
+	if reader.stderr.String() != "" {
+		t.Errorf("fake claude stderr = %q", reader.stderr.String())
+	}
+}
+
+// TestWorkflowDouble checks the fake claude Workflow and subagent doubles
+// emit numbered results and attribute nested actions to their nearest launch.
+func TestWorkflowDouble(t *testing.T) {
+	t.Parallel()
+	fixture := launchTestNewFixture(t, "fake-agent-runtime")
+	session, err := LaunchSession(fixture.opts, RoleEngineer, "engineer-1")
+	if err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	reader := launchTestReadSession(t, session)
+	t.Cleanup(func() { _ = session.Close() })
+
+	capture := launchTestWaitCapture(t, fixture.tempDir, "fake-agent-runtime", 10*time.Second, func(c launchTestCapture) bool {
+		return c.Extra != nil
+	})
+	wfRef := fmt.Sprint(capture.Extra["workflow"])
+	subRef := fmt.Sprint(capture.Extra["sub"])
+	nestedRef := fmt.Sprint(capture.Extra["nested"])
+	directRef := fmt.Sprint(capture.Extra["direct"])
+	for _, item := range []struct {
+		label, ref, prefix string
+	}{
+		{"workflow", wfRef, "wf_"},
+		{"subagent", subRef, "a"},
+		{"nested subagent", nestedRef, "a"},
+		{"direct subagent", directRef, "a"},
+	} {
+		checkAgentRefFormat(t, item.label, item.ref, item.prefix)
+		if !strings.Contains(item.ref, "engineer-1") {
+			t.Errorf("%s ref = %q, want the session base name engineer-1", item.label, item.ref)
+		}
+		if strings.Contains(item.ref, "k7f2") {
+			t.Errorf("%s ref = %q contains the run suffix", item.label, item.ref)
+		}
+	}
+
+	reader.waitForLine(t, 5*time.Second, func(lines []Line) bool {
+		return strings.Contains(launchTestLinesText(lines), "scheduling done")
+	})
+	if err := session.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reader.waitDone(t, 5*time.Second)
+	lines := reader.snapshot()
+	actions, unrecognized := Extract(lines)
+	if len(unrecognized) != 0 {
+		t.Errorf("unrecognized output lines = %q", unrecognized)
+	}
+	type wantAction struct {
+		kind       Kind
+		name       string
+		agent      string
+		result     string
+		argsPrompt string
+	}
+	wants := []wantAction{
+		{kind: KindTool, name: "Workflow", agent: "", result: "Workflow ID: " + wfRef, argsPrompt: "implement unit 15"},
+		{kind: KindTool, name: "Agent", agent: wfRef, result: "Agent ID: " + subRef, argsPrompt: "work item 41"},
+		{kind: KindCron, name: "CronList", agent: subRef, result: `{"tasks":[]}`},
+		{kind: KindTool, name: "Agent", agent: subRef, result: "Agent ID: " + nestedRef, argsPrompt: "review work item 41"},
+		{kind: KindText, name: "assistant", agent: nestedRef, result: "review done"},
+		{kind: KindTool, name: "Agent", agent: "", result: "Agent ID: " + directRef, argsPrompt: "inspect repository"},
+		{kind: KindText, name: "assistant", agent: directRef, result: "inspection done"},
+		{kind: KindText, name: "assistant", agent: "", result: "scheduling done"},
+	}
+	if len(actions) != len(wants) {
+		t.Fatalf("got %d actions, want %d: %+v", len(actions), len(wants), actions)
+	}
+	for i, want := range wants {
+		got := actions[i]
+		if got.Kind != want.kind || got.Name != want.name || got.Agent != want.agent {
+			t.Errorf("action %d = kind %q name %q agent %q, want kind %q name %q agent %q",
+				i, got.Kind, got.Name, got.Agent, want.kind, want.name, want.agent)
+		}
+		if !got.OK || got.Start.IsZero() || got.End.IsZero() {
+			t.Errorf("action %d = %+v, want a completed action", i, got)
+		}
+		if gotResult := jsonString(t, got.Result); gotResult != want.result {
+			t.Errorf("action %d result = %q, want %q", i, gotResult, want.result)
+		}
+		if want.argsPrompt != "" {
+			var input struct {
+				Prompt string `json:"prompt"`
+			}
+			if err := json.Unmarshal(got.Args, &input); err != nil {
+				t.Errorf("action %d args = %s: %v", i, got.Args, err)
+			} else if input.Prompt != want.argsPrompt {
+				t.Errorf("action %d prompt = %q, want %q", i, input.Prompt, want.argsPrompt)
+			}
+		}
 	}
 	if reader.stderr.String() != "" {
 		t.Errorf("fake claude stderr = %q", reader.stderr.String())

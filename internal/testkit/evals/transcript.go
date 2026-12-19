@@ -189,6 +189,10 @@ func streamAssistantTextEvent(sessionID, messageID, text string) map[string]any 
 	}
 }
 
+func streamAssistantTextEventFor(sessionID, messageID, text, parent string) map[string]any {
+	return withParentToolUse(streamAssistantTextEvent(sessionID, messageID, text), parent)
+}
+
 func streamAssistantToolUseEvent(sessionID, messageID, toolID, name string, input json.RawMessage) map[string]any {
 	return map[string]any{
 		"type":               streamTypeAssistant,
@@ -207,6 +211,10 @@ func streamAssistantToolUseEvent(sessionID, messageID, toolID, name string, inpu
 	}
 }
 
+func streamAssistantToolUseEventFor(sessionID, messageID, toolID, name string, input json.RawMessage, parent string) map[string]any {
+	return withParentToolUse(streamAssistantToolUseEvent(sessionID, messageID, toolID, name, input), parent)
+}
+
 func streamToolResultEvent(sessionID, toolID, text string, isError bool) map[string]any {
 	return map[string]any{
 		"type":               streamTypeUser,
@@ -222,6 +230,17 @@ func streamToolResultEvent(sessionID, toolID, text string, isError bool) map[str
 			}},
 		},
 	}
+}
+
+func streamToolResultEventFor(sessionID, toolID, text string, isError bool, parent string) map[string]any {
+	return withParentToolUse(streamToolResultEvent(sessionID, toolID, text, isError), parent)
+}
+
+func withParentToolUse(event map[string]any, parent string) map[string]any {
+	if parent != "" {
+		event["parent_tool_use_id"] = parent
+	}
+	return event
 }
 
 func streamResultEvent(sessionID, result string, numTurns int, durationMS int64, totalCostUSD float64) map[string]any {
@@ -249,6 +268,10 @@ func streamCrossSessionUserEvent(sessionID, content string) map[string]any {
 	}
 }
 
+func streamCrossSessionUserEventFor(sessionID, content, parent string) map[string]any {
+	return withParentToolUse(streamCrossSessionUserEvent(sessionID, content), parent)
+}
+
 func streamUserTextEvent(sessionID, text string) map[string]any {
 	return map[string]any{
 		"type":               streamTypeUser,
@@ -259,6 +282,10 @@ func streamUserTextEvent(sessionID, text string) map[string]any {
 			"content": text,
 		},
 	}
+}
+
+func streamUserTextEventFor(sessionID, text, parent string) map[string]any {
+	return withParentToolUse(streamUserTextEvent(sessionID, text), parent)
 }
 
 func bashToolInput(command string) (json.RawMessage, error) {
@@ -297,6 +324,18 @@ func agentToolInput(description, prompt string, background bool) (json.RawMessag
 		Prompt:          prompt,
 		RunInBackground: background,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+type workflowInput struct {
+	Prompt string `json:"prompt"`
+}
+
+func workflowToolInput(prompt string) (json.RawMessage, error) {
+	data, err := json.Marshal(workflowInput{Prompt: prompt})
 	if err != nil {
 		return nil, err
 	}
@@ -401,6 +440,7 @@ type Transcript struct {
 	unrecognized [][]byte
 	nextMessage  int
 	messageByID  map[string]int
+	agentRefs    map[string]string
 	trainCalls   []trainCall
 	meta         StreamMeta
 }
@@ -410,6 +450,7 @@ func NewTranscript() *Transcript {
 	return &Transcript{
 		pending:     make(map[string]int),
 		messageByID: make(map[string]int),
+		agentRefs:   make(map[string]string),
 	}
 }
 
@@ -442,7 +483,11 @@ func (t *Transcript) Feed(line []byte, at time.Time) {
 func (t *Transcript) Actions() []Action {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return cloneActions(t.actions)
+	out := cloneActions(t.actions)
+	for i := range out {
+		out[i].Agent = t.resolveAgentLocked(out[i].Agent)
+	}
+	return out
 }
 
 // Unrecognized returns copies of the lines that were not recognised so far.
@@ -718,8 +763,12 @@ func (t *Transcript) handleToolResult(block contentBlock, at time.Time) {
 	if !ok {
 		return
 	}
-	if !block.IsError && isBackgroundNotice(resultText(block.Content)) {
-		return
+	if !block.IsError {
+		text := resultText(block.Content)
+		t.recordAgentLaunch(idx, block.ToolUseID, text)
+		if isBackgroundNotice(text) {
+			return
+		}
 	}
 	delete(t.pending, block.ToolUseID)
 	if idx < 0 || idx >= len(t.actions) {
@@ -729,6 +778,66 @@ func (t *Transcript) handleToolResult(block contentBlock, at time.Time) {
 	a.End = at
 	a.Result = cloneRaw(block.Content)
 	a.OK = !block.IsError
+}
+
+func (t *Transcript) recordAgentLaunch(idx int, toolID, text string) {
+	if idx < 0 || idx >= len(t.actions) {
+		return
+	}
+	var marker, prefix string
+	switch t.actions[idx].Name {
+	case "Agent", "Task":
+		marker, prefix = "Agent ID:", "a"
+	case "Workflow":
+		marker, prefix = "Workflow ID:", "wf_"
+	default:
+		return
+	}
+	ref, ok := extractAgentRef(text, marker)
+	if !ok || len(ref) > 64 || !strings.HasPrefix(ref, prefix) || !agentRefCharactersValid(ref) {
+		return
+	}
+	if t.agentRefs == nil {
+		t.agentRefs = make(map[string]string)
+	}
+	if _, exists := t.agentRefs[toolID]; !exists {
+		t.agentRefs[toolID] = ref
+	}
+}
+
+func extractAgentRef(text, marker string) (string, bool) {
+	pos := strings.Index(text, marker)
+	if pos < 0 {
+		return "", false
+	}
+	rest := strings.TrimLeft(text[pos+len(marker):], " \t\r\n")
+	end := 0
+	for end < len(rest) && isAgentRefRune(rune(rest[end])) {
+		end++
+	}
+	if end == 0 {
+		return "", false
+	}
+	return rest[:end], true
+}
+
+func agentRefCharactersValid(ref string) bool {
+	for _, r := range ref {
+		if !isAgentRefRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *Transcript) resolveAgentLocked(agent string) string {
+	if agent == "" || len(t.agentRefs) == 0 {
+		return agent
+	}
+	if ref, ok := t.agentRefs[agent]; ok {
+		return ref
+	}
+	return agent
 }
 
 func (t *Transcript) handleUserText(text, agent string, at time.Time) {
@@ -920,7 +1029,7 @@ func (t *Transcript) AnnotateTrainActions(actions []Action) []Action {
 		calls[i] = trainCall{
 			name:    call.name,
 			args:    cloneRaw(call.args),
-			agent:   call.agent,
+			agent:   t.resolveAgentLocked(call.agent),
 			message: call.message,
 		}
 	}
