@@ -75,8 +75,10 @@ func (k Kind) Label() string {
 
 // Cause names an event, decision, pending item, or wait that caused an event.
 type Cause struct {
-	Kind string // event, decision, pending, or wait.
-	ID   int64  // ID of the event, decision, pending item, or wait selected by Kind.
+	Kind    string // event, decision, pending, or wait.
+	ID      int64  // ID of the event, decision, pending item, or wait selected by Kind.
+	Text    string // display text matching ledger.show's causes; filled only by EventsBetween.
+	Deleted bool   // whether the causing event has been deleted; filled only by EventsBetween.
 }
 
 // SameCommit reports whether a and b name the same commit, allowing one to be

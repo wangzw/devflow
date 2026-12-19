@@ -346,7 +346,7 @@ func (s *service) ContentSnapshot(tx *gorm.DB, project external.ProjectID, after
 		}
 	}
 	facts := acc.result()
-	records, err := queryEventRecords(tx, eventRows, status)
+	records, err := queryEventRecordsWithoutCorrectedAt(tx, eventRows, status)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -584,6 +584,16 @@ func queryBookEvent(row eventRow) bookEvent {
 }
 
 func queryEventRecords(tx *gorm.DB, rows []eventRow, changesStatus map[EventID]bool) ([]EventRecord, error) {
+	return queryEventRecordsWithCorrectedAt(tx, rows, changesStatus, true)
+}
+
+// queryEventRecordsWithoutCorrectedAt returns event records without querying
+// corrections; ContentSnapshot callers count their queries and do not read CorrectedAt.
+func queryEventRecordsWithoutCorrectedAt(tx *gorm.DB, rows []eventRow, changesStatus map[EventID]bool) ([]EventRecord, error) {
+	return queryEventRecordsWithCorrectedAt(tx, rows, changesStatus, false)
+}
+
+func queryEventRecordsWithCorrectedAt(tx *gorm.DB, rows []eventRow, changesStatus map[EventID]bool, loadCorrectedAt bool) ([]EventRecord, error) {
 	out := make([]EventRecord, 0, len(rows))
 	if len(rows) == 0 {
 		return out, nil
@@ -596,13 +606,20 @@ func queryEventRecords(tx *gorm.DB, rows []eventRow, changesStatus map[EventID]b
 	if err != nil {
 		return nil, err
 	}
+	var correctedAt map[EventID]time.Time
+	if loadCorrectedAt {
+		correctedAt, err = loadEventCorrectedAt(tx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, row := range rows {
-		out = append(out, queryEventRecord(row, changesStatus[row.ID], causes[row.ID], metrics[row.ID]))
+		out = append(out, queryEventRecord(row, changesStatus[row.ID], causes[row.ID], metrics[row.ID], correctedAt[row.ID]))
 	}
 	return out, nil
 }
 
-func queryEventRecord(row eventRow, changesStatus bool, causes []Cause, metrics map[string]float64) EventRecord {
+func queryEventRecord(row eventRow, changesStatus bool, causes []Cause, metrics map[string]float64, correctedAt time.Time) EventRecord {
 	if causes == nil {
 		causes = []Cause{}
 	}
@@ -612,11 +629,13 @@ func queryEventRecord(row eventRow, changesStatus bool, causes []Cause, metrics 
 	return EventRecord{
 		ID:            row.ID,
 		Item:          row.ItemID,
+		Position:      row.Position,
 		At:            row.At.UTC(),
 		By:            loadSessionIDValue(row.By),
 		Event:         row.Event,
 		Commit:        row.Commit,
 		CommitAt:      queryTimeValue(row.CommitAt),
+		CorrectedAt:   correctedAt,
 		Base:          row.Base,
 		Branch:        row.Branch,
 		Note:          row.Note,

@@ -57,7 +57,7 @@ func validateReportedCauses(tx *gorm.DB, raw []ledgerCauseInput, placement cause
 			return nil, apperr.New(apperr.InvalidArgument,
 				"cause %d: kind must be event, decision, pending or wait, got %q", i+1, input.Kind)
 		}
-		cause := Cause(input)
+		cause := Cause{Kind: input.Kind, ID: input.ID}
 		if seen[cause] {
 			continue
 		}

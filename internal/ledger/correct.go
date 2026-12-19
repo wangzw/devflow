@@ -742,7 +742,7 @@ type causeJSON struct {
 func causesJSON(causes []Cause) []causeJSON {
 	out := make([]causeJSON, 0, len(causes))
 	for _, cause := range causes {
-		out = append(out, causeJSON(cause))
+		out = append(out, causeJSON{Kind: cause.Kind, ID: cause.ID})
 	}
 	return out
 }
