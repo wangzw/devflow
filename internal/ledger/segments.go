@@ -126,7 +126,8 @@ func (l *landing) writeBackfilledSegments(ctx context.Context, ev segmentBackfil
 		return nil
 	}
 
-	return dbtx.Write(ctx, l.s.db, func(tx *gorm.DB) error {
+	wrote := false
+	err := dbtx.Write(ctx, l.s.db, func(tx *gorm.DB) error {
 		var rows []eventRow
 		if err := tx.Where("id = ?", ev.ID).Limit(1).Find(&rows).Error; err != nil {
 			return err
@@ -154,8 +155,22 @@ func (l *landing) writeBackfilledSegments(ctx context.Context, ev segmentBackfil
 		}
 
 		w := &writer{s: l.s, tx: tx}
-		return w.writeSegmentCommits(ev.ID, deduped)
+		if err := w.writeSegmentCommits(ev.ID, deduped); err != nil {
+			return err
+		}
+		if _, err := backfillLandedTraceFixes(tx, ev, deduped); err != nil {
+			return err
+		}
+		wrote = true
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if wrote {
+		l.s.wakeTraces()
+	}
+	return nil
 }
 
 type unitOfLandedRow struct {

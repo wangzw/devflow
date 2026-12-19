@@ -450,6 +450,11 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 	if err := w.writeSegmentCommits(row.ID, e.Commits); err != nil {
 		return 0, err
 	}
+	if e.Event == EventLanded {
+		if err := createLandedTrace(w, item, row.ID, e); err != nil {
+			return 0, err
+		}
+	}
 
 	eventData := EventData{Event: e.Event, Backfilled: backfilled}
 	if e.Event == EventCreated {
