@@ -394,7 +394,7 @@ flowchart TB
 | 回放的测试 | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard` |
 | 统计的测试 | 已实现 | `internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/host/l3` |
 | 引入于、代码追溯和缺陷来源的测试 | 已实现 | `internal/ledger`、`internal/reconcile`、`internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
-| 回放、统计和缺陷来源的性能测试 | 未实现 | — |
+| 回放、统计和缺陷来源的性能测试 | 已实现 | `internal/testkit/perf` |
 | 规模上限的测试 | 已实现 | `internal/reconcile`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 
 REQ-reconcile-040 和 REQ-operations-021 的验收包含 Dashboard 显示，这部分由 Dashboard 数据接口的测试覆盖。
