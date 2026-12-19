@@ -29,14 +29,16 @@ const (
 type batchStoreFunc func(tx *gorm.DB, batch Batch, cached map[string]RunID) (WriteResult, error)
 
 type writer struct {
-	receiver  *receiver
-	db        *gorm.DB
-	clk       clock.Clock
-	logger    *slog.Logger
-	retention time.Duration
-	store     batchStoreFunc
-	runCache  *lruCache[RunID]
-	onWait    func(time.Duration)
+	receiver      *receiver
+	db            *gorm.DB
+	clk           clock.Clock
+	logger        *slog.Logger
+	retention     time.Duration
+	store         batchStoreFunc
+	runCache      *lruCache[RunID]
+	onWait        func(time.Duration)
+	onRound       func(bool)
+	onWakeIgnored func()
 
 	wakeCh chan struct{}
 	stopCh chan struct{}
@@ -74,6 +76,10 @@ type writer struct {
 	nextCleanupAt time.Time
 	cleanupRound  *CleanupRound
 	cleanupWait   time.Time
+
+	watermarkInitDone  bool
+	watermarkInitWait  time.Time
+	watermarkCandidate cleanupWatermarkCandidate
 
 	ledger             ledger.Service
 	links              linkTable
@@ -422,27 +428,62 @@ func (w *writer) waitGap() bool {
 
 func (w *writer) waitForWork() bool {
 	now := w.clk.Now()
-	timer := w.clk.After(writerInterval)
-	w.setWaiting(now.Add(writerInterval), false)
-	w.noteWait(writerInterval)
-	select {
-	case <-w.stopCh:
-		return false
-	case <-w.wakeCh:
-		w.wakeRunning()
-		return true
-	case <-timer:
-		w.setRunning(true)
-		return true
+	wait := writerInterval
+	if w.watermarkInitWaiting(now) {
+		if remaining := w.watermarkInitWait.Sub(now); remaining < wait {
+			wait = remaining
+		}
+	}
+	timer := w.clk.After(wait)
+	w.setWaiting(now.Add(wait), false)
+	w.noteWait(wait)
+	ignoredWake := false
+	for {
+		if ignoredWake {
+			ignoredWake = false
+			if w.onWakeIgnored != nil {
+				w.onWakeIgnored()
+			}
+		}
+		select {
+		case <-w.stopCh:
+			return false
+		case <-w.wakeCh:
+			if w.stopping() {
+				return false
+			}
+			if w.watermarkInitWaiting(w.clk.Now()) {
+				w.stateMu.Lock()
+				w.wakePending = false
+				w.stateMu.Unlock()
+				ignoredWake = true
+				continue
+			}
+			w.wakeRunning()
+			return true
+		case <-timer:
+			w.setRunning(true)
+			return true
+		}
 	}
 }
 
+func (w *writer) watermarkInitWaiting(now time.Time) bool {
+	return !w.watermarkInitDone && !w.watermarkCandidate.known && !w.watermarkInitWait.IsZero() && now.Before(w.watermarkInitWait)
+}
+
 func (w *writer) cleanupDue(now time.Time) bool {
+	if !w.watermarkInitDone {
+		return false
+	}
 	return w.cleanupRound != nil || (w.cleanupLoaded && !now.Before(w.nextCleanupAt))
 }
 
 func (w *writer) hasImmediateWork() bool {
 	now := w.clk.Now()
+	if !w.watermarkInitDone && !w.watermarkCandidate.known {
+		return !w.watermarkInitWaiting(now)
+	}
 	w.stateMu.Lock()
 	synced, pending, checkPending := w.ledgerSynced, w.ledgerPending, w.ledgerCheckPending
 	w.stateMu.Unlock()
@@ -466,7 +507,13 @@ func (w *writer) attributionReady() bool {
 }
 
 func (w *writer) runRound(drain bool) bool {
+	if w.onRound != nil {
+		w.onRound(drain)
+	}
 	if !drain {
+		if !w.ensureWatermarkInitialized(w.clk.Now()) {
+			return false
+		}
 		w.ensureCleanupLoaded(w.clk.Now())
 		w.recheckStaging()
 		wrote, proceed := w.syncLedgerChanges(w.stopWriteCtx)
@@ -757,6 +804,30 @@ func dropSummary(drops []DropCount) map[string]int {
 	return summary
 }
 
+// ensureWatermarkInitialized initializes cleaned_until before the first batch.
+// It reports whether the round may write telemetry: once the upgrade-time
+// candidate is captured, retries reuse it and writes may continue.
+func (w *writer) ensureWatermarkInitialized(now time.Time) bool {
+	if w.watermarkInitDone {
+		return true
+	}
+	if !w.watermarkInitWait.IsZero() && now.Before(w.watermarkInitWait) {
+		return w.watermarkCandidate.known
+	}
+	err := dbtx.WriteWithLockWait(w.stopWriteCtx, w.db, 0, func(tx *gorm.DB) error {
+		candidate, _, initErr := initializeCleanupWatermarkCandidate(tx, w.watermarkCandidate)
+		w.watermarkCandidate = candidate
+		return initErr
+	})
+	if err != nil {
+		w.logger.Warn("telemetry cleanup watermark initialization failed", "error", err)
+		w.watermarkInitWait = now.Add(cleanupStateReadWait)
+		return w.watermarkCandidate.known
+	}
+	w.watermarkInitDone = true
+	return true
+}
+
 func (w *writer) ensureCleanupLoaded(now time.Time) {
 	if w.cleanupLoaded {
 		return
@@ -781,7 +852,7 @@ func (w *writer) ensureCleanupLoaded(now time.Time) {
 }
 
 func (w *writer) runCleanupStep() bool {
-	if !w.cleanupLoaded {
+	if !w.watermarkInitDone || !w.cleanupLoaded {
 		return false
 	}
 	now := w.clk.Now()
