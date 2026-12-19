@@ -42,7 +42,7 @@ add_error() {
 # docs/design/modules/design-host.md.
 allowed_tools=(
   session.register session.rename
-  ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.correct ledger.raise ledger.resolve ledger.start_wait ledger.end_wait ledger.show
+  ledger.create ledger.update ledger.record ledger.delete ledger.decide ledger.correct ledger.raise ledger.resolve ledger.start_wait ledger.end_wait ledger.link_agent ledger.unlink_agent ledger.show
   notify.list
   reconcile.list reconcile.dismiss
 )

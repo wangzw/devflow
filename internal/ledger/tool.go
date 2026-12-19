@@ -27,6 +27,8 @@ func tools() []tool {
 		resolveTool(),
 		startWaitTool(),
 		endWaitTool(),
+		linkAgentTool(),
+		unlinkAgentTool(),
 		showTool(),
 	}
 }

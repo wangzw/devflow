@@ -633,6 +633,8 @@ func (w *writer) note(c Change) error {
 		ws.wakeLanding = true
 	case ChangeItemUpdated:
 		ws.changed[c.Item] = cause{}
+	case ChangeAgentLinked, ChangeAgentUnlinked:
+		// Agent link changes affect no derived state in the ledger.
 	}
 	if _, err := w.appendChange(c); err != nil {
 		return err
