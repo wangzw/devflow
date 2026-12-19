@@ -508,40 +508,38 @@ func TestWorldAnomalyGraceRestart(t *testing.T) {
 	if issue.Number != 1 {
 		t.Fatalf("created issue number = %d", issue.Number)
 	}
+	anomaliesOfKind := func() (int, []Anomaly) {
+		anomalies := w.Anomalies(DefaultProject)
+		count := 0
+		for _, anomaly := range anomalies {
+			if anomaly.Kind == "issue-unrecorded" {
+				count++
+			}
+		}
+		return count, anomalies
+	}
 	w.WaitAnomaly(DefaultProject, "issue-unrecorded")
 	w.Restart()
 	if got := w.currentGrace(); got != 200*time.Millisecond {
 		t.Fatalf("grace after Restart = %s, want preserved 200ms", got)
 	}
-	found := false
-	for _, anomaly := range w.Anomalies(DefaultProject) {
-		if anomaly.Kind == "issue-unrecorded" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("raised anomaly disappeared after Restart: %+v", w.Anomalies(DefaultProject))
+	count, anomalies := anomaliesOfKind()
+	if count == 0 {
+		t.Fatalf("raised anomaly disappeared after Restart: %+v", anomalies)
 	}
 	_ = w.CreateIssue(DefaultProject, fakegithub.IssueDetail{
 		Issue: fakegithub.Issue{Title: "another unrecorded issue"},
 	})
-	deadline := time.Now().Add(2 * time.Second)
-	raised := false
-	for time.Now().Before(deadline) {
-		count := 0
-		for _, anomaly := range w.Anomalies(DefaultProject) {
-			if anomaly.Kind == "issue-unrecorded" {
-				count++
-			}
-		}
+	deadline := time.Now().Add(worldWaitTimeout)
+	for {
+		count, anomalies = anomaliesOfKind()
 		if count >= 2 {
-			raised = true
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if !raised {
-		t.Fatalf("anomaly after Restart not raised with preserved short grace: %+v", w.Anomalies(DefaultProject))
+		if !time.Now().Before(deadline) {
+			t.Fatalf("anomaly after Restart not raised with preserved short grace after %s: %+v", worldWaitTimeout, anomalies)
+		}
+		time.Sleep(worldPollStep)
 	}
 }
 
