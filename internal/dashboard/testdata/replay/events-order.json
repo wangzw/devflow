@@ -57,6 +57,21 @@
       "backfilled": false
     },
     {
+      "id": 9,
+      "at": "2026-12-17T12:00:00+08:00",
+      "occurred_at": null,
+      "display_at": "2026-12-17T12:00:00+08:00",
+      "by": "engineer-1",
+      "item": {"id": 1, "kind": "unit", "title": "Unit one", "issue": null, "status": "In progress"},
+      "event": "created",
+      "commit": "",
+      "note": "",
+      "reason": "Same-time event 9",
+      "causes": [],
+      "corrected_at": null,
+      "backfilled": false
+    },
+    {
       "id": 52,
       "at": "2026-12-17T09:59:59+08:00",
       "occurred_at": null,

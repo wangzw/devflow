@@ -433,6 +433,7 @@ func TestReplayOrderSameTimeAndBounds(t *testing.T) {
 
 	allKeys := []string{
 		"event:50:",
+		"event:9:",
 		"event:10:",
 		"event:20:",
 		"wait:3:start",
@@ -461,17 +462,17 @@ func TestReplayOrderSameTimeAndBounds(t *testing.T) {
 		{
 			name:    "current time includes entry at current",
 			timeMs:  replayEventsMillis(t, "2026-12-17T12:30:00+08:00"),
-			wantKey: allKeys[:13],
+			wantKey: allKeys[:14],
 		},
 		{
 			name:    "current time excludes later entries",
 			timeMs:  replayMillisBefore(t, "2026-12-17T12:30:00+08:00"),
-			wantKey: allKeys[:12],
+			wantKey: allKeys[:13],
 		},
 		{
 			name:    "current time at tie",
 			timeMs:  replayEventsMillis(t, "2026-12-17T12:00:00+08:00"),
-			wantKey: allKeys[:12],
+			wantKey: allKeys[:13],
 		},
 		{
 			name:    "before playback current is from",
@@ -494,6 +495,116 @@ func replayMillisBefore(t *testing.T, value string) int64 {
 	return replayEventsMillis(t, value) - 1
 }
 
+// TestReplayOrderEntryKindBounds checks the from, to and current-time bounds
+// for every entry kind, waits filtered by display time and anomaly dismissal
+// filtering independent of the anomaly's other parts.
+func TestReplayOrderEntryKindBounds(t *testing.T) {
+	ctx := openReplayEventsPage(t)
+	doc := replayEventsSample(t, "events-boundaries")
+
+	allKeys := []string{
+		"event:102:",
+		"wait:201:end",
+		"wait:202:start",
+		"pending:301:resolve",
+		"pending:302:raise",
+		"decision:402:",
+		"anomaly:502:raised",
+		"anomaly:502:dismissed",
+		"anomaly:502:cleared",
+		"anomaly:507:dismissed",
+		"wait:208:start",
+		"anomaly:508:raised",
+		"anomaly:509:dismissed",
+		"anomaly:508:cleared",
+		"wait:211:start",
+		"pending:308:raise",
+		"wait:210:start",
+		"event:103:",
+		"wait:205:start",
+		"wait:211:end",
+		"pending:305:raise",
+		"pending:308:resolve",
+		"decision:403:",
+		"anomaly:505:raised",
+		"anomaly:505:dismissed",
+		"anomaly:505:cleared",
+		"anomaly:510:raised",
+		"event:104:",
+		"wait:205:end",
+		"wait:206:start",
+		"pending:305:resolve",
+		"pending:306:raise",
+		"decision:404:",
+		"anomaly:506:raised",
+		"anomaly:506:dismissed",
+		"anomaly:506:cleared",
+		"anomaly:510:dismissed",
+		"anomaly:510:cleared",
+		"wait:208:end",
+	}
+
+	cases := []struct {
+		name    string
+		timeMs  any
+		wantKey []string
+	}{
+		{
+			name:    "range end and current after to",
+			timeMs:  replayEventsMillis(t, "2026-12-17T19:00:00+08:00"),
+			wantKey: allKeys,
+		},
+		{
+			name:    "current at 14 excludes later entries",
+			timeMs:  replayEventsMillis(t, "2026-12-17T14:00:00+08:00"),
+			wantKey: allKeys[:27],
+		},
+		{
+			name:    "current before 14 excludes entries at 14",
+			timeMs:  replayMillisBefore(t, "2026-12-17T14:00:00+08:00"),
+			wantKey: allKeys[:17],
+		},
+		{
+			name:    "current defaults to from",
+			timeMs:  nil,
+			wantKey: allKeys[:10],
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := runReplayEventsBuild(t, ctx, doc, tc.timeMs, nil)
+			if got := replayEventsKeys(entries); !slices.Equal(got, tc.wantKey) {
+				t.Fatalf("entry keys = %v, want %v", got, tc.wantKey)
+			}
+		})
+	}
+
+	atRangeEnd := runReplayEventsBuild(t, ctx, doc, replayEventsMillis(t, "2026-12-17T19:00:00+08:00"), nil)
+	replayEventsMust(t, atRangeEnd, "wait", 208, "start")
+	replayEventsMust(t, atRangeEnd, "wait", 208, "end")
+	replayEventsMust(t, atRangeEnd, "wait", 210, "start")
+	for _, rejected := range []struct {
+		kind string
+		id   int64
+		part string
+	}{
+		{"wait", 209, "start"},
+		{"wait", 209, "end"},
+		{"anomaly", 508, "dismissed"},
+		{"anomaly", 509, "raised"},
+		{"anomaly", 509, "cleared"},
+	} {
+		if _, ok := replayEventsLookup(atRangeEnd, rejected.kind, rejected.id, rejected.part); ok {
+			t.Errorf("%s id %d part %q appeared in results", rejected.kind, rejected.id, rejected.part)
+		}
+	}
+	atCurrent := runReplayEventsBuild(t, ctx, doc, replayEventsMillis(t, "2026-12-17T14:00:00+08:00"), nil)
+	replayEventsMust(t, atCurrent, "wait", 210, "start")
+	if _, ok := replayEventsLookup(atCurrent, "wait", 208, "end"); ok {
+		t.Error("wait 208 end after current appeared in results")
+	}
+}
+
 // TestReplayEventsSessionAttribution checks that each entry is attributed to
 // the sessions in the attribution table.
 func TestReplayEventsSessionAttribution(t *testing.T) {
@@ -511,14 +622,31 @@ func TestReplayEventsSessionAttribution(t *testing.T) {
 	}{
 		{"event", 1, "", "engineer-1", []string{"engineer-1"}},
 		{"event", 2, "", "service", []string{}},
+		{"event", 12, "", "engineer-1", []string{"engineer-1"}},
+		{"event", 15, "", "engineer-1", []string{"engineer-1"}},
+		{"event", 16, "", "engineer-1", []string{"engineer-1"}},
+		{"event", 3, "", "engineer-1", []string{"engineer-1"}},
+		{"event", 4, "", "engineer-2", []string{"engineer-2"}},
+		{"event", 5, "", "architect-a", []string{"architect-a"}},
+		{"event", 6, "", "architect-a", []string{"architect-a"}},
+		{"event", 7, "", "engineer-2", []string{"engineer-2"}},
+		{"event", 17, "", "engineer-1", []string{"engineer-1"}},
+		{"event", 8, "", "engineer-1", []string{"engineer-1"}},
+		{"event", 9, "", "architect-a", []string{"architect-a"}},
+		{"event", 14, "", "engineer-1", []string{"engineer-1"}},
+		{"event", 13, "", "engineer-2", []string{"engineer-2"}},
 		{"wait", 11, "start", "engineer-1", []string{"engineer-1"}},
 		{"wait", 11, "end", "engineer-1", []string{"engineer-1"}},
 		{"wait", 12, "start", "engineer-2", []string{"engineer-2"}},
 		{"wait", 12, "end", "engineer-2", []string{"engineer-2"}},
 		{"wait", 13, "start", "engineer-2", []string{"engineer-2"}},
 		{"wait", 13, "end", "architect-a", []string{"architect-a"}},
+		{"wait", 14, "start", "engineer-1", []string{"engineer-1"}},
+		{"wait", 15, "start", "engineer-2", []string{"engineer-2"}},
+		{"wait", 15, "end", "engineer-2", []string{"engineer-2"}},
 		{"pending", 21, "raise", "architect-a", []string{"architect-a"}},
 		{"pending", 21, "resolve", "engineer-1", []string{"engineer-1"}},
+		{"pending", 22, "raise", "architect-a", []string{"architect-a"}},
 		{"decision", 31, "", "architect-a", []string{"architect-a"}},
 		{"anomaly", 41, "raised", "engineer-1", []string{"engineer-1"}},
 		{"anomaly", 41, "dismissed", "engineer-1", []string{"engineer-1"}},
@@ -550,127 +678,73 @@ func TestReplayFilterSessionsAndAll(t *testing.T) {
 		t.Fatalf("len(all) = %d, want 35", len(all))
 	}
 
-	has := func(entries []replayEventsEntry, kind string, id int64, part string) bool {
-		_, ok := replayEventsLookup(entries, kind, id, part)
-		return ok
-	}
-
-	engineer1 := runReplayEventsBuild(t, ctx, doc, timeMs, "engineer-1")
-	for _, want := range []struct {
-		kind string
-		id   int64
-		part string
+	sessionCases := []struct {
+		session string
+		want    []string
 	}{
-		{"event", 1, ""},
-		{"event", 3, ""},
-		{"event", 8, ""},
-		{"wait", 11, "start"},
-		{"wait", 11, "end"},
-		{"wait", 14, "start"},
-		{"pending", 21, "resolve"},
-		{"anomaly", 41, "raised"},
-		{"anomaly", 41, "dismissed"},
-		{"anomaly", 41, "cleared"},
-	} {
-		if !has(engineer1, want.kind, want.id, want.part) {
-			t.Errorf("engineer-1 filter missing %s id %d part %q", want.kind, want.id, want.part)
-		}
+		{
+			session: "engineer-1",
+			want: []string{
+				"event:1:",
+				"event:12:",
+				"event:15:",
+				"event:16:",
+				"wait:11:start",
+				"wait:11:end",
+				"event:3:",
+				"pending:21:resolve",
+				"event:17:",
+				"anomaly:41:raised",
+				"anomaly:41:dismissed",
+				"anomaly:41:cleared",
+				"event:8:",
+				"wait:14:start",
+				"event:14:",
+			},
+		},
+		{
+			session: "engineer-2",
+			want: []string{
+				"event:4:",
+				"event:7:",
+				"wait:12:start",
+				"wait:12:end",
+				"wait:13:start",
+				"anomaly:42:raised",
+				"wait:15:start",
+				"anomaly:43:raised",
+				"wait:15:end",
+				"anomaly:43:dismissed",
+				"anomaly:43:cleared",
+				"event:13:",
+			},
+		},
+		{
+			session: "architect-a",
+			want: []string{
+				"event:5:",
+				"event:6:",
+				"pending:21:raise",
+				"decision:31:",
+				"wait:13:end",
+				"event:9:",
+				"pending:22:raise",
+				"anomaly:42:raised",
+			},
+		},
 	}
-	for _, reject := range []struct {
-		kind string
-		id   int64
-		part string
-	}{
-		{"event", 2, ""},
-		{"wait", 12, "start"},
-		{"wait", 12, "end"},
-		{"wait", 13, "start"},
-		{"wait", 13, "end"},
-		{"pending", 21, "raise"},
-		{"decision", 31, ""},
-		{"anomaly", 42, "raised"},
-		{"anomaly", 43, "raised"},
-	} {
-		if has(engineer1, reject.kind, reject.id, reject.part) {
-			t.Errorf("engineer-1 filter contains %s id %d part %q", reject.kind, reject.id, reject.part)
-		}
-	}
-	for _, entry := range engineer1 {
-		if !slices.Contains(entry.Sessions, "engineer-1") {
-			t.Errorf("engineer-1 filter returned entry with sessions %v", entry.Sessions)
-		}
-	}
-
-	engineer2 := runReplayEventsBuild(t, ctx, doc, timeMs, "engineer-2")
-	for _, want := range []struct {
-		kind string
-		id   int64
-		part string
-	}{
-		{"wait", 12, "start"},
-		{"wait", 12, "end"},
-		{"wait", 13, "start"},
-		{"event", 4, ""},
-		{"event", 7, ""},
-		{"anomaly", 42, "raised"},
-		{"anomaly", 43, "raised"},
-		{"anomaly", 43, "dismissed"},
-		{"anomaly", 43, "cleared"},
-	} {
-		if !has(engineer2, want.kind, want.id, want.part) {
-			t.Errorf("engineer-2 filter missing %s id %d part %q", want.kind, want.id, want.part)
-		}
-	}
-	for _, reject := range []struct {
-		kind string
-		id   int64
-		part string
-	}{
-		{"event", 1, ""},
-		{"event", 2, ""},
-		{"wait", 13, "end"},
-		{"wait", 11, "start"},
-		{"pending", 21, "resolve"},
-		{"decision", 31, ""},
-		{"anomaly", 41, "raised"},
-	} {
-		if has(engineer2, reject.kind, reject.id, reject.part) {
-			t.Errorf("engineer-2 filter contains %s id %d part %q", reject.kind, reject.id, reject.part)
-		}
-	}
-
-	architectA := runReplayEventsBuild(t, ctx, doc, timeMs, "architect-a")
-	for _, want := range []struct {
-		kind string
-		id   int64
-		part string
-	}{
-		{"wait", 13, "end"},
-		{"pending", 21, "raise"},
-		{"decision", 31, ""},
-		{"anomaly", 42, "raised"},
-		{"event", 5, ""},
-		{"event", 6, ""},
-		{"event", 9, ""},
-	} {
-		if !has(architectA, want.kind, want.id, want.part) {
-			t.Errorf("architect-a filter missing %s id %d part %q", want.kind, want.id, want.part)
-		}
-	}
-	for _, reject := range []struct {
-		kind string
-		id   int64
-		part string
-	}{
-		{"event", 2, ""},
-		{"wait", 12, "start"},
-		{"wait", 12, "end"},
-		{"pending", 21, "resolve"},
-		{"anomaly", 41, "raised"},
-	} {
-		if has(architectA, reject.kind, reject.id, reject.part) {
-			t.Errorf("architect-a filter contains %s id %d part %q", reject.kind, reject.id, reject.part)
-		}
+	for _, tc := range sessionCases {
+		t.Run(tc.session, func(t *testing.T) {
+			entries := runReplayEventsBuild(t, ctx, doc, timeMs, tc.session)
+			if got := replayEventsKeys(entries); !slices.Equal(got, tc.want) {
+				t.Errorf("%s filter keys = %v, want %v", tc.session, got, tc.want)
+			}
+			for _, entry := range entries {
+				if !slices.Contains(entry.Sessions, tc.session) {
+					t.Errorf("%s filter returned entry with sessions %v", tc.session, entry.Sessions)
+				}
+			}
+		})
 	}
 
 	if serviceEntries := runReplayEventsBuild(t, ctx, doc, timeMs, "service"); len(serviceEntries) != 0 {
@@ -843,6 +917,77 @@ func replayEventsInlineDoc(events []map[string]any) map[string]any {
 	}
 }
 
+// TestReplayEventsSubMillisecondPrecision checks that sub-millisecond
+// timestamps order entries and drive the backfill comparison.
+func TestReplayEventsSubMillisecondPrecision(t *testing.T) {
+	ctx := openReplayEventsPage(t)
+	doc := replayEventsInlineDoc([]map[string]any{
+		{
+			"id": 301, "at": "2026-12-17T03:00:01.000900Z",
+			"occurred_at": "2026-12-17T03:00:01.000100Z",
+			"display_at":  "2026-12-17T03:00:01.000100Z", "by": "engineer-1",
+			"item":  map[string]any{"id": 1, "kind": "unit", "title": "Unit one", "issue": nil, "status": "Submitted"},
+			"event": "submitted", "commit": "", "note": "", "reason": "Sub-millisecond backfill",
+			"causes": []any{}, "corrected_at": nil, "backfilled": false,
+		},
+		{
+			"id": 302, "at": "2026-12-17T03:00:00.000900Z", "occurred_at": nil,
+			"display_at": "2026-12-17T03:00:00.000900Z", "by": "engineer-1",
+			"item":  map[string]any{"id": 1, "kind": "unit", "title": "Unit one", "issue": nil, "status": "In progress"},
+			"event": "started", "commit": "", "note": "", "reason": "Later in the same millisecond",
+			"causes": []any{}, "corrected_at": nil, "backfilled": false,
+		},
+	})
+	doc["waits"] = []any{
+		map[string]any{
+			"id": 303, "item": map[string]any{"id": 1, "kind": "unit", "title": "Unit one", "issue": nil, "status": "In progress"},
+			"kind": "load", "waited_session": nil, "waited_item": nil, "reason": "Earlier in the same millisecond",
+			"started_at": "2026-12-17T03:00:00.000100Z", "started_by": "engineer-1",
+			"start_occurred_at": nil, "ended_at": nil, "ended_by": nil, "ended_how": nil, "end_occurred_at": nil,
+		},
+	}
+	timeMs := replayEventsMillis(t, "2026-12-17T18:00:00+08:00")
+	entries := runReplayEventsBuild(t, ctx, doc, timeMs, nil)
+	wantKeys := []string{"wait:303:start", "event:302:", "event:301:"}
+	if got := replayEventsKeys(entries); !slices.Equal(got, wantKeys) {
+		t.Errorf("entry keys = %v, want %v", got, wantKeys)
+	}
+	event301 := replayEventsMust(t, entries, "event", 301, "")
+	if !event301.Backfilled {
+		t.Error("event 301 backfilled = false, want true for sub-millisecond occurred_at before at")
+	}
+	if event301.At != "2026-12-17T03:00:01.000100Z" {
+		t.Errorf("event 301 at = %q, want display time", event301.At)
+	}
+}
+
+// TestReplayEventsRFC3339SmallYear checks that RFC 3339 years below 100 keep
+// their year instead of shifting into the 1900s.
+func TestReplayEventsRFC3339SmallYear(t *testing.T) {
+	ctx := openReplayEventsPage(t)
+	doc := replayEventsInlineDoc([]map[string]any{
+		{
+			"id": 601, "at": "0026-12-17T10:30:00+08:00", "occurred_at": nil,
+			"display_at": "0026-12-17T10:30:00+08:00", "by": "engineer-1",
+			"item":  map[string]any{"id": 1, "kind": "unit", "title": "Unit one", "issue": nil, "status": "In progress"},
+			"event": "started", "commit": "", "note": "", "reason": "Small year",
+			"causes": []any{}, "corrected_at": nil, "backfilled": false,
+		},
+	})
+	doc["now"] = "0026-12-17T18:00:00+08:00"
+	doc["from"] = "0026-12-17T10:00:00+08:00"
+	doc["to"] = "0026-12-17T18:00:00+08:00"
+	doc["raw_since"] = "0026-09-19T15:00:00+08:00"
+	timeMs := replayEventsMillis(t, "0026-12-17T18:00:00+08:00")
+	entries := runReplayEventsBuild(t, ctx, doc, timeMs, nil)
+	wantKeys := []string{"event:601:"}
+	if got := replayEventsKeys(entries); !slices.Equal(got, wantKeys) {
+		t.Fatalf("entry keys = %v, want %v", got, wantKeys)
+	}
+	event601 := replayEventsMust(t, entries, "event", 601, "")
+	assertReplayEventsAt(t, event601, "0026-12-17T10:30:00+08:00", replayEventsMillis(t, "0026-12-17T10:30:00+08:00"))
+}
+
 // TestReplayEventsSharedDismissal checks that a shared dismissal decision is
 // omitted and its anomalies merge into one dismissal entry.
 func TestReplayEventsSharedDismissal(t *testing.T) {
@@ -908,6 +1053,92 @@ func TestReplayEventsSharedDismissal(t *testing.T) {
 	if single43.Action != "issue-closed-early" || single43.Text != "Separate anomaly" ||
 		single43.Reason != "Not reproducible" || single43.Item != "No item" {
 		t.Errorf("single dismissal 43 = %+v", single43)
+	}
+}
+
+// TestReplaySharedDismissalBounds checks range and current-time bounds for
+// shared dismissal groups and that out-of-bounds anomalies do not join them.
+func TestReplaySharedDismissalBounds(t *testing.T) {
+	ctx := openReplayEventsPage(t)
+	doc := replayEventsSample(t, "events-shared-boundaries")
+
+	allKeys := []string{
+		"anomaly:711:dismissed",
+		"anomaly:724:dismissed",
+		"anomaly:723:dismissed",
+		"anomaly:717:dismissed",
+	}
+	cases := []struct {
+		name    string
+		timeMs  any
+		wantKey []string
+	}{
+		{
+			name:    "current after to",
+			timeMs:  replayEventsMillis(t, "2026-12-17T19:00:00+08:00"),
+			wantKey: allKeys,
+		},
+		{
+			name:    "current at shared decision",
+			timeMs:  replayEventsMillis(t, "2026-12-17T14:00:00+08:00"),
+			wantKey: allKeys,
+		},
+		{
+			name:    "current after future member dismissal",
+			timeMs:  replayEventsMillis(t, "2026-12-17T14:05:00+08:00"),
+			wantKey: allKeys,
+		},
+		{
+			name:    "current before shared decision",
+			timeMs:  replayEventsMillis(t, "2026-12-17T13:59:00+08:00"),
+			wantKey: allKeys[:3],
+		},
+		{
+			name:    "current defaults to from",
+			timeMs:  nil,
+			wantKey: allKeys[:1],
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := runReplayEventsBuild(t, ctx, doc, tc.timeMs, nil)
+			if got := replayEventsKeys(entries); !slices.Equal(got, tc.wantKey) {
+				t.Fatalf("entry keys = %v, want %v", got, tc.wantKey)
+			}
+		})
+	}
+
+	atRangeEnd := runReplayEventsBuild(t, ctx, doc, replayEventsMillis(t, "2026-12-17T19:00:00+08:00"), nil)
+	merged701 := replayEventsMust(t, atRangeEnd, "anomaly", 711, "dismissed")
+	assertReplayEventsAt(t, merged701, "2026-12-17T10:00:00+08:00", replayEventsMillis(t, "2026-12-17T10:00:00+08:00"))
+	if merged701.Text != "Anomaly 711; Anomaly 712" || merged701.Reason != "At from" {
+		t.Errorf("merged dismissal 701 = %+v", merged701)
+	}
+	merged706 := replayEventsMust(t, atRangeEnd, "anomaly", 724, "dismissed")
+	assertReplayEventsAt(t, merged706, "2026-12-17T12:00:00+08:00", replayEventsMillis(t, "2026-12-17T12:00:00+08:00"))
+	if merged706.Text != "Anomaly 724; Anomaly 725" || merged706.Reason != "Mixed members" {
+		t.Errorf("merged dismissal 706 = %+v", merged706)
+	}
+	single723 := replayEventsMust(t, atRangeEnd, "anomaly", 723, "dismissed")
+	assertReplayEventsAt(t, single723, "2026-12-17T13:10:00+08:00", replayEventsMillis(t, "2026-12-17T13:10:00+08:00"))
+	if single723.Text != "Anomaly 723" || single723.Reason != "Outside members" {
+		t.Errorf("single dismissal 723 = %+v", single723)
+	}
+	merged704End := replayEventsMust(t, atRangeEnd, "anomaly", 717, "dismissed")
+	assertReplayEventsAt(t, merged704End, "2026-12-17T14:00:00+08:00", replayEventsMillis(t, "2026-12-17T14:00:00+08:00"))
+	if merged704End.Text != "Anomaly 717; Anomaly 718; Anomaly 720" || merged704End.Reason != "Current shared" {
+		t.Errorf("merged dismissal 704 at range end = %+v", merged704End)
+	}
+	for _, id := range []int64{721, 722, 726} {
+		if _, ok := replayEventsLookup(atRangeEnd, "anomaly", id, "dismissed"); ok {
+			t.Errorf("out-of-range anomaly %d was merged into a dismissal entry", id)
+		}
+	}
+
+	atCurrent := runReplayEventsBuild(t, ctx, doc, replayEventsMillis(t, "2026-12-17T14:00:00+08:00"), nil)
+	merged704Current := replayEventsMust(t, atCurrent, "anomaly", 717, "dismissed")
+	if merged704Current.Text != "Anomaly 717; Anomaly 720" {
+		t.Errorf("merged dismissal 704 at current = %+v", merged704Current)
 	}
 }
 
@@ -1014,6 +1245,9 @@ func TestReplayEventsRenderDOM(t *testing.T) {
 		t.Errorf("decision 31 parts = %v, want none", domDecision31.Parts)
 	}
 
+	domAnomalyRaised := replayEventsDOMFind(t, run.Entries, "anomaly", "41", "raised")
+	assertReplayEventsMap(t, "anomaly 41 raised parts", domAnomalyRaised.Parts, map[string]string{"raised": "Raised"})
+
 	domAnomalyDismissed := replayEventsDOMFind(t, run.Entries, "anomaly", "41", "dismissed")
 	wantAnomalyFields := map[string]string{
 		"time":    "2026-12-17 13:05:00",
@@ -1025,6 +1259,9 @@ func TestReplayEventsRenderDOM(t *testing.T) {
 	}
 	assertReplayEventsMap(t, "anomaly 41 dismissed fields", domAnomalyDismissed.Fields, wantAnomalyFields)
 	assertReplayEventsMap(t, "anomaly 41 dismissed parts", domAnomalyDismissed.Parts, map[string]string{"dismissed": "Dismissed"})
+
+	domAnomalyCleared := replayEventsDOMFind(t, run.Entries, "anomaly", "41", "cleared")
+	assertReplayEventsMap(t, "anomaly 41 cleared parts", domAnomalyCleared.Parts, map[string]string{"cleared": "Cleared"})
 
 	filteredEntries := runReplayEventsBuild(t, ctx, doc, timeMs, "engineer-2")
 	filteredRun := runReplayEventsRender(t, ctx, doc, timeMs, "engineer-2")

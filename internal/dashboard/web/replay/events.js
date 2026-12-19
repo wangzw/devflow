@@ -57,6 +57,8 @@ const PART_LABELS = {
   cleared: "Cleared",
 };
 
+const ENTRY_NS = Symbol("entryNs");
+
 const RFC3339_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})$/;
 
@@ -70,22 +72,29 @@ const RFC3339_PATTERN =
  */
 export function buildEntries(model, timeMs, session) {
   const value = isObject(model) ? model : {};
-  const fromMs = timestampMillis(value.from);
-  const toMs = timestampMillis(value.to);
-  if (fromMs === null || toMs === null || toMs <= fromMs) {
+  const fromMoment = parseMoment(value.from);
+  const toMoment = parseMoment(value.to);
+  if (!fromMoment || !toMoment || toMoment.ns <= fromMoment.ns) {
     return [];
   }
-  const currentMs = resolveCurrentMs(timeMs, fromMs);
+  const currentMoment = resolveCurrentMoment(timeMs, fromMoment);
   const entries = [
     ...collectEvents(value.events),
     ...collectWaits(value.waits),
     ...collectPendings(value.pendings),
-    ...collectDecisionsAndAnomalies(value.decisions, value.anomalies, fromMs, toMs),
+    ...collectDecisionsAndAnomalies(
+      value.decisions,
+      value.anomalies,
+      fromMoment,
+      toMoment,
+      currentMoment,
+    ),
   ];
 
   const filterSession = textOf(session);
   const filtered = entries.filter((entry) => {
-    if (entry.atMs < fromMs || entry.atMs >= toMs || entry.atMs > currentMs) {
+    const ns = entry[ENTRY_NS];
+    if (ns < fromMoment.ns || ns >= toMoment.ns || ns > currentMoment.ns) {
       return false;
     }
     if (filterSession !== "") {
@@ -127,7 +136,7 @@ function collectEvents(rawEvents) {
     const occurredMoment = parseMoment(event.occurred_at);
     const backfilled =
       Boolean(event.backfilled) ||
-      (occurredMoment !== null && atMoment !== null && occurredMoment.ms < atMoment.ms);
+      (occurredMoment !== null && atMoment !== null && occurredMoment.ns < atMoment.ns);
     const who = singleSession(event.by);
     out.push(
       makeEntry({
@@ -249,7 +258,13 @@ function collectPendings(rawPendings) {
   return out;
 }
 
-function collectDecisionsAndAnomalies(rawDecisions, rawAnomalies, fromMs, toMs) {
+function collectDecisionsAndAnomalies(
+  rawDecisions,
+  rawAnomalies,
+  fromMoment,
+  toMoment,
+  currentMoment,
+) {
   const out = [];
   const anomalies = (Array.isArray(rawAnomalies) ? rawAnomalies : []).filter(isObject);
   const decisions = (Array.isArray(rawDecisions) ? rawDecisions : []).filter(isObject);
@@ -338,7 +353,12 @@ function collectDecisionsAndAnomalies(rawDecisions, rawAnomalies, fromMs, toMs) 
       continue;
     }
     const dismissedMoment = firstMoment(anomaly.dismissed_at);
-    if (!dismissedMoment || dismissedMoment.ms < fromMs || dismissedMoment.ms >= toMs) {
+    if (
+      !dismissedMoment ||
+      dismissedMoment.ns < fromMoment.ns ||
+      dismissedMoment.ns >= toMoment.ns ||
+      dismissedMoment.ns > currentMoment.ns
+    ) {
       continue;
     }
     const key = idKey(anomaly.dismiss_decision);
@@ -383,7 +403,7 @@ function collectDecisionsAndAnomalies(rawDecisions, rawAnomalies, fromMs, toMs) 
       moment = firstMoment(sorted[0].dismissed_at);
       for (const anomaly of sorted.slice(1)) {
         const candidate = firstMoment(anomaly.dismissed_at);
-        if (candidate && candidate.ms < moment.ms) {
+        if (candidate && candidate.ns < moment.ns) {
           moment = candidate;
         }
       }
@@ -435,7 +455,7 @@ function collectDecisionsAndAnomalies(rawDecisions, rawAnomalies, fromMs, toMs) 
 }
 
 function makeEntry(fields) {
-  return {
+  const entry = {
     kind: fields.kind,
     id: fields.id,
     at: fields.time.raw,
@@ -452,11 +472,15 @@ function makeEntry(fields) {
     part: fields.part ?? "",
     backfilled: Boolean(fields.backfilled),
   };
+  entry[ENTRY_NS] = fields.time.ns;
+  return entry;
 }
 
 function compareEntries(left, right) {
-  if (left.atMs !== right.atMs) {
-    return left.atMs - right.atMs;
+  const leftNs = left[ENTRY_NS];
+  const rightNs = right[ENTRY_NS];
+  if (leftNs !== rightNs) {
+    return leftNs < rightNs ? -1 : 1;
   }
   const category =
     (CATEGORY_ORDER[left.kind] ?? 99) - (CATEGORY_ORDER[right.kind] ?? 99);
@@ -675,13 +699,26 @@ function parseMoment(value) {
     if (!Number.isFinite(ms)) {
       return null;
     }
-    return { ms, raw: value.toISOString(), display: formatLocalTime(ms) };
+    return {
+      ms,
+      ns: BigInt(ms) * 1_000_000n,
+      raw: value.toISOString(),
+      display: formatLocalTime(ms),
+    };
   }
   if (typeof value === "number") {
     if (!Number.isFinite(value)) {
       return null;
     }
-    return { ms: value, raw: new Date(value).toISOString(), display: formatLocalTime(value) };
+    const whole = Math.trunc(value);
+    const ns = BigInt(whole) * 1_000_000n +
+      BigInt(Math.round((value - whole) * 1_000_000));
+    return {
+      ms: value,
+      ns,
+      raw: new Date(value).toISOString(),
+      display: formatLocalTime(value),
+    };
   }
   if (typeof value !== "string") {
     return null;
@@ -698,7 +735,9 @@ function parseMoment(value) {
     const hour = Number(match[4]);
     const minute = Number(match[5]);
     const second = match[6] === undefined ? 0 : Number(match[6]);
-    const fraction = match[7] === undefined ? 0 : Number(`0.${match[7]}`);
+    const fractionDigits = match[7] ?? "";
+    const fractionNs =
+      fractionDigits === "" ? 0n : BigInt((fractionDigits + "000000000").slice(0, 9));
     const zone = match[8];
     let offsetMinutes = 0;
     if (zone !== "Z" && zone !== "z") {
@@ -706,13 +745,15 @@ function parseMoment(value) {
       const digits = zone.slice(1).replace(":", "");
       offsetMinutes = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4)));
     }
-    const ms =
-      Date.UTC(year, month - 1, day, hour, minute, second) -
-      offsetMinutes * 60000 +
-      Math.floor(fraction * 1000);
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1, day);
+    date.setUTCHours(hour, minute, second, 0);
+    const baseMs = date.getTime() - offsetMinutes * 60000;
+    const ms = baseMs + Number(fractionNs / 1_000_000n);
     const seconds = match[6] === undefined ? "00" : match[6];
     return {
       ms,
+      ns: BigInt(baseMs) * 1_000_000n + fractionNs,
       raw: trimmed,
       display: `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}:${seconds}`,
     };
@@ -721,7 +762,13 @@ function parseMoment(value) {
   if (Number.isNaN(parsed.getTime())) {
     return null;
   }
-  return { ms: parsed.getTime(), raw: trimmed, display: formatLocalTime(parsed.getTime()) };
+  const ms = parsed.getTime();
+  return {
+    ms,
+    ns: BigInt(ms) * 1_000_000n,
+    raw: trimmed,
+    display: formatLocalTime(ms),
+  };
 }
 
 function firstMoment(...values) {
@@ -734,29 +781,20 @@ function firstMoment(...values) {
   return null;
 }
 
-function timestampMillis(value) {
-  const parsed = parseMoment(value);
-  return parsed ? parsed.ms : null;
-}
-
-function resolveCurrentMs(timeMs, fromMs) {
+function resolveCurrentMoment(timeMs, fromMoment) {
   if (timeMs instanceof Date) {
-    const ms = timeMs.getTime();
-    return Number.isFinite(ms) ? ms : fromMs;
+    return parseMoment(timeMs) || fromMoment;
   }
   if (typeof timeMs === "number") {
-    if (!Number.isFinite(timeMs) || (timeMs <= 0 && fromMs > 0)) {
-      return fromMs;
+    if (!Number.isFinite(timeMs) || (timeMs <= 0 && fromMoment.ms > 0)) {
+      return fromMoment;
     }
-    return timeMs;
+    return parseMoment(timeMs) || fromMoment;
   }
   if (typeof timeMs === "string" && timeMs.trim() !== "") {
-    const parsed = parseMoment(timeMs);
-    if (parsed) {
-      return parsed.ms;
-    }
+    return parseMoment(timeMs) || fromMoment;
   }
-  return fromMs;
+  return fromMoment;
 }
 
 function formatLocalTime(ms) {
