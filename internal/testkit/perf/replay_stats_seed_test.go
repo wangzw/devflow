@@ -4,7 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,12 +31,14 @@ const (
 
 	replayStatsSmallSessions        = 3
 	replayStatsSmallTelemetryDays   = 3
-	replayStatsSmallTelemetryPerDay = 6
+	replayStatsSmallTelemetryPerDay = 30
 	replayStatsSmallBugUnits        = 6
 
 	replayStatsBugEventCount    = 6
 	replayStatsTraceLineCount   = 3
 	replayStatsActivePointValue = 60.0
+
+	replayStatsReplayWindow = 31 * 24 * time.Hour
 
 	replayStatsModel = "claude-sonnet-4"
 
@@ -93,6 +100,7 @@ type replayStatsSeedBug struct {
 	ID             int64
 	Issue          int
 	Title          string
+	CreatedAt      time.Time
 	IssueCreatedAt time.Time
 	LandedAt       time.Time
 	FixCommit      string
@@ -106,19 +114,38 @@ type replayStatsSeedBug struct {
 	LandingEventID int64
 }
 
+type replayStatsSeedVisibility struct {
+	ID        int64
+	SessionID int64
+	Session   string
+	Title     string
+	CreatedAt time.Time
+}
+
+type replayStatsSeedOrigin struct {
+	ID        int64
+	Commit    string
+	CreatedAt time.Time
+	LandedAt  time.Time
+	ByID      int64
+}
+
 type replayStatsSeedResult struct {
-	Config        replayStatsSeedConfig
-	Project       string
-	ProjectID     int64
-	Now           time.Time
-	WindowStart   time.Time
-	WindowEnd     time.Time
-	Sessions      []string
-	SessionIDs    []int64
-	Days          []replayStatsSeedDay
-	BugUnits      []replayStatsSeedBug
-	TelemetryRows int
-	PointRows     int
+	Config              replayStatsSeedConfig
+	Project             string
+	ProjectID           int64
+	Now                 time.Time
+	WindowStart         time.Time
+	WindowEnd           time.Time
+	Sessions            []string
+	SessionIDs          []int64
+	SessionRegisteredAt []time.Time
+	Days                []replayStatsSeedDay
+	Origin              replayStatsSeedOrigin
+	VisibilityItems     []replayStatsSeedVisibility
+	BugUnits            []replayStatsSeedBug
+	TelemetryRows       int
+	PointRows           int
 }
 
 func (r *replayStatsSeedResult) DateRange() (from, to string) {
@@ -146,19 +173,30 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 	project := book.Projects[0]
 	h.Settle()
 
-	sessions := seedEnsureSessions(t, h, project, cfg.Sessions)
 	now := h.Clock().Now().UTC()
 	days := replayStatsSeedDays(now, cfg.TelemetryDays)
 	if len(days) == 0 {
 		t.Fatal("perf: replay stats seed has no telemetry days")
 	}
+	originCreated, originLanded, visibilityCreated, sessionRegistered := replayStatsSeedTimes(now, days)
+	sessions := seedEnsureSessions(t, h, project, cfg.Sessions, sessionRegistered)
 	projectID, startIssue, startItemID := seedProjectAndItemStart(t, h.DB(), project)
 
+	originPlan := replayStatsSeedOrigin{
+		ID:        startItemID,
+		Commit:    seedCommit(0x300000),
+		CreatedAt: originCreated,
+		LandedAt:  originLanded,
+		ByID:      sessions[0].ID,
+	}
+	visibilityPlans := seedBuildVisibilityPlans(t, startItemID+1, sessions, visibilityCreated)
+	bugStartID := startItemID + 1 + int64(len(visibilityPlans))
 	bugDays := replayStatsBugDays(days, now, cfg.TelemetryDays)
 	if len(bugDays) == 0 {
 		t.Fatal("perf: replay stats seed has no bug landing days")
 	}
-	plans := seedBuildBugPlans(t, startIssue, startItemID, cfg.BugUnits, sessions, bugDays, now)
+	plans := seedBuildBugPlans(t, startIssue, bugStartID, cfg.BugUnits, sessions, bugDays, now,
+		replayStatsSeedOrigin{ID: originPlan.ID, Commit: originPlan.Commit})
 	for _, plan := range plans {
 		h.GitHub().SetIssue(project, fakegithub.Issue{
 			Number:    plan.Issue,
@@ -178,14 +216,27 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 	}
 	h.Settle()
 
+	seedInsertReplayBaseUnits(t, h.DB(), projectID, originPlan, visibilityPlans)
 	seedInsertBugLedger(t, h.DB(), projectID, plans)
 	seedInsertTelemetry(t, h.DB(), now, days, sessions, plans, cfg)
 
 	sessionNames := make([]string, len(sessions))
 	sessionIDs := make([]int64, len(sessions))
+	sessionRegisteredAt := make([]time.Time, len(sessions))
 	for i, s := range sessions {
 		sessionNames[i] = s.Name
 		sessionIDs[i] = s.ID
+		sessionRegisteredAt[i] = s.RegisteredAt
+	}
+	visibilities := make([]replayStatsSeedVisibility, len(visibilityPlans))
+	for i, v := range visibilityPlans {
+		visibilities[i] = replayStatsSeedVisibility{
+			ID:        v.ID,
+			SessionID: v.SessionID,
+			Session:   v.SessionName,
+			Title:     v.Title,
+			CreatedAt: v.CreatedAt,
+		}
 	}
 	bugs := make([]replayStatsSeedBug, len(plans))
 	for i, p := range plans {
@@ -193,6 +244,7 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 			ID:             p.ID,
 			Issue:          p.Issue,
 			Title:          p.Title,
+			CreatedAt:      p.CreatedAt,
 			IssueCreatedAt: p.IssueCreatedAt,
 			LandedAt:       p.LandedAt,
 			FixCommit:      p.FixCommit,
@@ -207,27 +259,43 @@ func seedReplayStats(t *testing.T, book *Book, cfg replayStatsSeedConfig) *repla
 		}
 	}
 	return &replayStatsSeedResult{
-		Config:        cfg,
-		Project:       project,
-		ProjectID:     projectID,
-		Now:           now,
-		WindowStart:   days[0].Start,
-		WindowEnd:     now,
-		Sessions:      sessionNames,
-		SessionIDs:    sessionIDs,
-		Days:          days,
-		BugUnits:      bugs,
-		TelemetryRows: cfg.TelemetryDays * cfg.TelemetryPerDay,
-		PointRows:     seedPointRowCount(days, sessions, cfg),
+		Config:              cfg,
+		Project:             project,
+		ProjectID:           projectID,
+		Now:                 now,
+		WindowStart:         days[0].Start,
+		WindowEnd:           now,
+		Sessions:            sessionNames,
+		SessionIDs:          sessionIDs,
+		SessionRegisteredAt: sessionRegisteredAt,
+		Days:                days,
+		Origin:              originPlan,
+		VisibilityItems:     visibilities,
+		BugUnits:            bugs,
+		TelemetryRows:       cfg.TelemetryDays * cfg.TelemetryPerDay,
+		PointRows:           seedPointRowCount(days, sessions, cfg),
 	}
 }
 
-type seedSession struct {
-	ID   int64
-	Name string
+func replayStatsSeedTimes(now time.Time, days []replayStatsSeedDay) (originCreated, originLanded, visibilityCreated, sessionRegistered time.Time) {
+	earliest := now.Add(-replayStatsReplayWindow)
+	if len(days) > 0 && days[0].Start.Before(earliest) {
+		earliest = days[0].Start
+	}
+	visibilityCreated = earliest.Add(-time.Hour).UTC()
+	originLanded = earliest.Add(-2 * time.Hour).UTC()
+	originCreated = earliest.Add(-3 * time.Hour).UTC()
+	sessionRegistered = originCreated.Add(-time.Hour).UTC()
+	return originCreated, originLanded, visibilityCreated, sessionRegistered
 }
 
-func seedEnsureSessions(t *testing.T, h *testkit.Harness, project string, want int) []seedSession {
+type seedSession struct {
+	ID           int64
+	Name         string
+	RegisteredAt time.Time `gorm:"column:registered_at"`
+}
+
+func seedEnsureSessions(t *testing.T, h *testkit.Harness, project string, want int, newRegisteredAt time.Time) []seedSession {
 	t.Helper()
 	rows := seedLoadSessions(t, h.DB())
 	if len(rows) > want {
@@ -237,6 +305,7 @@ func seedEnsureSessions(t *testing.T, h *testkit.Harness, project string, want i
 	for _, row := range rows {
 		names[row.Name] = true
 	}
+	addedNames := make(map[string]bool)
 	added := 0
 	for next := 1; len(rows)+added < want; next++ {
 		name := fmt.Sprintf("replay-session-%02d", next)
@@ -244,11 +313,20 @@ func seedEnsureSessions(t *testing.T, h *testkit.Harness, project string, want i
 			continue
 		}
 		names[name] = true
+		addedNames[name] = true
 		h.Session(project, name)
 		added++
 	}
 	if added > 0 {
 		h.Settle()
+		for _, row := range seedLoadSessions(t, h.DB()) {
+			if !addedNames[row.Name] {
+				continue
+			}
+			if err := h.DB().Exec(`UPDATE sessions SET registered_at = ? WHERE id = ?`, newRegisteredAt, row.ID).Error; err != nil {
+				t.Fatalf("perf: backdating session %q registration: %v", row.Name, err)
+			}
+		}
 	}
 	rows = seedLoadSessions(t, h.DB())
 	if len(rows) != want {
@@ -260,7 +338,7 @@ func seedEnsureSessions(t *testing.T, h *testkit.Harness, project string, want i
 func seedLoadSessions(t *testing.T, db *gorm.DB) []seedSession {
 	t.Helper()
 	var rows []seedSession
-	if err := db.Raw(`SELECT id, name FROM sessions ORDER BY id ASC`).Scan(&rows).Error; err != nil {
+	if err := db.Raw(`SELECT id, name, registered_at FROM sessions ORDER BY id ASC`).Scan(&rows).Error; err != nil {
 		t.Fatalf("perf: listing sessions: %v", err)
 	}
 	return rows
@@ -347,6 +425,85 @@ func replayStatsBugDays(days []replayStatsSeedDay, now time.Time, span int) []re
 	return out
 }
 
+type replayStatsSeedVisibilityPlan struct {
+	ID          int64
+	SessionIdx  int
+	SessionID   int64
+	SessionName string
+	Title       string
+	CreatedAt   time.Time
+}
+
+func seedBuildVisibilityPlans(t *testing.T, startID int64, sessions []seedSession, createdAt time.Time) []replayStatsSeedVisibilityPlan {
+	t.Helper()
+	plans := make([]replayStatsSeedVisibilityPlan, len(sessions))
+	for i, session := range sessions {
+		plans[i] = replayStatsSeedVisibilityPlan{
+			ID:          startID + int64(i),
+			SessionIdx:  i,
+			SessionID:   session.ID,
+			SessionName: session.Name,
+			Title:       fmt.Sprintf("replay visibility %02d", i+1),
+			CreatedAt:   createdAt,
+		}
+	}
+	return plans
+}
+
+func seedInsertReplayBaseUnits(t *testing.T, db *gorm.DB, projectID int64, origin replayStatsSeedOrigin, visibilities []replayStatsSeedVisibilityPlan) {
+	t.Helper()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(
+			`INSERT INTO items (id, project_id, kind, title, issue, branch, owner, assignee)
+			 VALUES (?, ?, 'unit', ?, NULL, ?, ?, ?)`,
+			origin.ID, projectID, "replay origin baseline", "feature/replay-origin", origin.ByID, origin.ByID,
+		).Error; err != nil {
+			return fmt.Errorf("inserting replay origin baseline: %w", err)
+		}
+		events := make([]seedBugEventRow, 0, 2+len(visibilities))
+		events = append(events,
+			seedBugEventRow{
+				ItemID: origin.ID, Position: 1, At: origin.CreatedAt, By: origin.ByID,
+				Event: "created", Reason: "seeded replay origin baseline",
+			},
+			seedBugEventRow{
+				ItemID: origin.ID, Position: 2, At: origin.LandedAt, By: origin.ByID,
+				Event: "landed", Commit: origin.Commit, Branch: "feature/replay-origin",
+			},
+		)
+		lastID := origin.ID
+		for _, visibility := range visibilities {
+			if err := tx.Exec(
+				`INSERT INTO items (id, project_id, kind, title, issue, branch, owner, assignee)
+				 VALUES (?, ?, 'unit', ?, NULL, '', ?, ?)`,
+				visibility.ID, projectID, visibility.Title, visibility.SessionID, visibility.SessionID,
+			).Error; err != nil {
+				return fmt.Errorf("inserting replay visibility item %d: %w", visibility.ID, err)
+			}
+			events = append(events, seedBugEventRow{
+				ItemID: visibility.ID, Position: 1, At: visibility.CreatedAt, By: visibility.SessionID,
+				Event: "created", Reason: "seeded replay session visibility",
+			})
+			if visibility.ID > lastID {
+				lastID = visibility.ID
+			}
+		}
+		if err := seedInsertBugEvents(tx, events); err != nil {
+			return err
+		}
+		if err := tx.Exec(
+			`UPDATE sqlite_sequence SET seq = CASE WHEN seq < ? THEN ? ELSE seq END WHERE name = 'items'`,
+			lastID, lastID,
+		).Error; err != nil {
+			return fmt.Errorf("updating item sequence for replay base units: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("perf: seeding replay base units: %v", err)
+	}
+}
+
 type replayStatsSeedBugPlan struct {
 	ID             int64
 	Issue          int
@@ -377,6 +534,7 @@ func seedBuildBugPlans(
 	sessions []seedSession,
 	days []replayStatsSeedDay,
 	now time.Time,
+	baseOrigin replayStatsSeedOrigin,
 ) []replayStatsSeedBugPlan {
 	t.Helper()
 	landings := seedBugLandingTimes(days, count)
@@ -391,7 +549,14 @@ func seedBuildBugPlans(
 		if !traceAt.Before(now) {
 			traceAt = landed
 		}
-		originIdx := (i + 1) % count
+		originID, originCommit := baseOrigin.ID, baseOrigin.Commit
+		for j := i - 1; j >= 0; j-- {
+			if !plans[j].LandedAt.After(created) {
+				originID = plans[j].ID
+				originCommit = plans[j].FixCommit
+				break
+			}
+		}
 		plans[i] = replayStatsSeedBugPlan{
 			ID:             startItemID + int64(i),
 			Issue:          startIssue + i,
@@ -407,9 +572,9 @@ func seedBuildBugPlans(
 			TraceAt:        traceAt,
 			FixCommit:      seedCommit(0x100000 + i),
 			BaseCommit:     seedCommit(0x200000 + i),
-			OriginUnitID:   startItemID + int64(originIdx),
-			OriginCommit:   seedCommit(0x100000 + originIdx),
-			LinkRef:        fmt.Sprintf("replay-agent-%03d", i+1),
+			OriginUnitID:   originID,
+			OriginCommit:   originCommit,
+			LinkRef:        fmt.Sprintf("areplay-%03d", i+1),
 		}
 	}
 	return plans
@@ -561,15 +726,28 @@ func seedInsertBugLedger(t *testing.T, db *gorm.DB, projectID int64, plans []rep
 				return fmt.Errorf("bug unit %d missing submitted (%d) or landed (%d) event", p.ID, submittedID, landedID)
 			}
 			p.LandingEventID = landedID
-			origin, ok := bugByID[p.OriginUnitID]
-			if !ok {
-				return fmt.Errorf("bug unit %d origin %d is not a seeded bug unit", p.ID, p.OriginUnitID)
+			if p.OriginUnitID <= 0 || p.OriginUnitID >= p.ID {
+				return fmt.Errorf("bug unit %d origin %d is not earlier than it", p.ID, p.OriginUnitID)
 			}
-			if origin.ID == p.ID {
-				return fmt.Errorf("bug unit %d names itself as origin", p.ID)
-			}
-			if origin.ID != p.OriginUnitID || origin.FixCommit != p.OriginCommit {
-				return fmt.Errorf("bug unit %d origin metadata mismatch", p.ID)
+			if origin, ok := bugByID[p.OriginUnitID]; ok {
+				if origin.LandedAt.After(p.CreatedAt) {
+					return fmt.Errorf("bug unit %d origin unit %d landed at %s after bug creation at %s",
+						p.ID, origin.ID, origin.LandedAt, p.CreatedAt)
+				}
+				if origin.ID != p.OriginUnitID || origin.FixCommit != p.OriginCommit {
+					return fmt.Errorf("bug unit %d origin metadata mismatch", p.ID)
+				}
+			} else {
+				var exists int64
+				if err := tx.Raw(`SELECT COUNT(*) FROM items WHERE id = ?`, p.OriginUnitID).Scan(&exists).Error; err != nil {
+					return fmt.Errorf("checking origin unit %d for %d: %w", p.OriginUnitID, p.ID, err)
+				}
+				if exists != 1 {
+					return fmt.Errorf("bug unit %d origin %d does not exist", p.ID, p.OriginUnitID)
+				}
+				if p.OriginCommit == "" {
+					return fmt.Errorf("bug unit %d has base origin %d without a commit", p.ID, p.OriginUnitID)
+				}
 			}
 			if err := tx.Exec(
 				`INSERT INTO defect_origins (item_id, unknown, at, "by") VALUES (?, '', ?, ?)`,
@@ -579,7 +757,7 @@ func seedInsertBugLedger(t *testing.T, db *gorm.DB, projectID int64, plans []rep
 			}
 			if err := tx.Exec(
 				`INSERT INTO defect_origin_units (item_id, origin_item_id) VALUES (?, ?)`,
-				p.ID, origin.ID,
+				p.ID, p.OriginUnitID,
 			).Error; err != nil {
 				return fmt.Errorf("inserting defect origin unit for %d: %w", p.ID, err)
 			}
@@ -600,7 +778,7 @@ func seedInsertBugLedger(t *testing.T, db *gorm.DB, projectID int64, plans []rep
 			if err := tx.Exec(
 				`INSERT INTO origin_trace_lines (event_id, fix_commit, "commit", origin_item_id, lines)
 				 VALUES (?, ?, ?, ?, ?)`,
-				landedID, p.FixCommit, origin.FixCommit, origin.ID, replayStatsTraceLineCount,
+				landedID, p.FixCommit, p.OriginCommit, p.OriginUnitID, replayStatsTraceLineCount,
 			).Error; err != nil {
 				return fmt.Errorf("inserting origin trace line for %d: %w", p.ID, err)
 			}
@@ -905,7 +1083,7 @@ func seedInsertTelemetry(
 					linkID = sessionLinks[s][dayIdx%len(sessionLinks[s])]
 				}
 				linkRef := linkRefs[linkID]
-				unlinkedRef := fmt.Sprintf("replay-unlinked-%02d", s+1)
+				unlinkedRef := fmt.Sprintf("aunlinked-%02d", s+1)
 				for j := 0; j < k; j++ {
 					at := day.Start.Add(span * time.Duration(j+1) / time.Duration(k+1)).UTC()
 					acc.note(at)
@@ -947,7 +1125,7 @@ func seedInsertTelemetry(
 						}
 						requestOrdinals[s]++
 					case 1:
-						success := toolOrdinals[s]%3 != 2
+						success := toolOrdinals[s]%2 == 0
 						toolOrdinals[s]++
 						event.Name = "tool_result"
 						if success {
@@ -1049,6 +1227,10 @@ func seedInsertTelemetry(
 			}
 		}
 
+		if err := seedAdvanceReplayRawSince(tx, days); err != nil {
+			return err
+		}
+
 		for s, session := range sessions {
 			first, last := runFirst[s], runLast[s]
 			if first.IsZero() {
@@ -1090,6 +1272,24 @@ func seedInsertTelemetry(
 	if err != nil {
 		t.Fatalf("perf: seeding replay stats telemetry: %v", err)
 	}
+}
+
+func seedAdvanceReplayRawSince(tx *gorm.DB, days []replayStatsSeedDay) error {
+	if len(days) < 2 {
+		return nil
+	}
+	rawSince := days[1].Start.UTC()
+	if err := tx.Exec(
+		`INSERT INTO telemetry_state (last_cleanup_at, last_retention, cleaned_until)
+		 VALUES (?, 0, ?)
+		 ON CONFLICT DO UPDATE SET cleaned_until = CASE
+		   WHEN telemetry_state.cleaned_until IS NULL OR telemetry_state.cleaned_until < excluded.cleaned_until
+		   THEN excluded.cleaned_until ELSE telemetry_state.cleaned_until END`,
+		time.Time{}, rawSince,
+	).Error; err != nil {
+		return fmt.Errorf("advancing replay raw-since watermark to %s: %w", rawSince, err)
+	}
+	return nil
 }
 
 func seedInsertTelemetryEvents(tx *gorm.DB, rows []seedTelemetryEvent) error {
@@ -1283,6 +1483,127 @@ func seedInsertTokenRows(tx *gorm.DB, table, attributed string, sessionID int64,
 		}
 	}
 	return nil
+}
+
+func replayStatsSeedGet(t *testing.T, rawURL string) (int, http.Header, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		t.Fatalf("building GET %s: %v", rawURL, err)
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s: %v", rawURL, err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	closeErr := response.Body.Close()
+	if readErr != nil {
+		t.Fatalf("reading GET %s: %v", rawURL, readErr)
+	}
+	if closeErr != nil {
+		t.Errorf("closing GET %s: %v", rawURL, closeErr)
+	}
+	return response.StatusCode, response.Header.Clone(), body
+}
+
+func assertReplayStatsSessionsVisible(t *testing.T, book *Book, res *replayStatsSeedResult, from, to time.Time, label string) {
+	t.Helper()
+	expected := append([]string(nil), res.Sessions...)
+	sort.Strings(expected)
+	seen := make(map[string]bool, len(expected))
+	lastName := ""
+	pages := 0
+	sessionsAfter := ""
+	for {
+		pages++
+		if pages > 1000 {
+			t.Fatalf("perf: replay %s session paging exceeded 1000 pages", label)
+		}
+		params := url.Values{}
+		params.Set("project", res.Project)
+		params.Set("from", from.UTC().Format(time.RFC3339Nano))
+		params.Set("to", to.UTC().Format(time.RFC3339Nano))
+		if sessionsAfter != "" {
+			params.Set("sessions_after", sessionsAfter)
+		}
+		rawURL := book.H.URL() + "/api/v1/replay?" + params.Encode()
+		status, _, body := replayStatsSeedGet(t, rawURL)
+		if status != http.StatusOK {
+			t.Fatalf("perf: GET %s status = %d, want 200: %s", rawURL, status, body)
+		}
+		var page struct {
+			Sessions []struct {
+				Session string            `json:"session"`
+				Buckets []json.RawMessage `json:"buckets"`
+				Days    []json.RawMessage `json:"days"`
+			} `json:"sessions"`
+			SessionsNext *string `json:"sessions_next"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatalf("perf: decoding replay %s session page %d: %v", label, pages, err)
+		}
+		if len(page.Sessions) == 0 {
+			t.Fatalf("perf: replay %s session page %d is empty", label, pages)
+		}
+		for _, view := range page.Sessions {
+			if seen[view.Session] {
+				t.Errorf("perf: replay %s repeats session %q", label, view.Session)
+			}
+			if lastName != "" && view.Session <= lastName {
+				t.Errorf("perf: replay %s sessions are not strictly ordered: %q after %q", label, view.Session, lastName)
+			}
+			if len(view.Buckets) == 0 || len(view.Days) == 0 {
+				t.Errorf("perf: replay %s session %q has %d buckets and %d days, want both non-empty",
+					label, view.Session, len(view.Buckets), len(view.Days))
+			}
+			seen[view.Session] = true
+			lastName = view.Session
+		}
+		if page.SessionsNext == nil {
+			break
+		}
+		if *page.SessionsNext <= lastName {
+			t.Fatalf("perf: replay %s sessions_next = %q, want after %q", label, *page.SessionsNext, lastName)
+		}
+		sessionsAfter = *page.SessionsNext
+	}
+	got := make([]string, 0, len(seen))
+	for name := range seen {
+		got = append(got, name)
+	}
+	sort.Strings(got)
+	if !slices.Equal(got, expected) {
+		t.Errorf("perf: replay %s sessions = %v, want all %d seeded sessions %v", label, got, len(expected), expected)
+	}
+}
+
+func replayStatsValidAgentRef(kind, ref string) bool {
+	var prefix string
+	switch kind {
+	case "workflow":
+		prefix = "wf_"
+	case "agent":
+		prefix = "a"
+	default:
+		return false
+	}
+	if len(ref) > 64 || !strings.HasPrefix(ref, prefix) {
+		return false
+	}
+	rest := ref[len(prefix):]
+	if rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func seedPointRowCount(days []replayStatsSeedDay, sessions []seedSession, cfg replayStatsSeedConfig) int {
