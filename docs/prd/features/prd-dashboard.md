@@ -194,5 +194,5 @@ Dashboard 必须把等人处理的事排在工作进展之前。
 “Statistics”的 token 用量必须是按 [agent 归属](../../glossary.md)算到这个项目各条目上的 token，不得取会话登记事件时上报的 token 数。
 
 - **验收**：近 30 天单元 15 的 agent 归属算得 100 万 token，engineer-1 送审单元 15 时另报了 80 万；Statistics 的 token 用量是 100 万，送审上报的 80 万仍留在账上，不计入。
-- **状态**：未实现
+- **状态**：已实现
 - **端到端测试**：未实现
