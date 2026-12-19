@@ -89,6 +89,9 @@ type fakeLedger struct {
 	usualCI      usual
 	unitOf       map[external.ProjectID]map[string]ledger.ItemID
 	sizes        map[ledger.EventID]ledger.Size
+	originsFrom  ledger.ItemID
+	origins      map[ledger.ItemID]ledger.DefectOrigin
+	traces       map[ledger.ItemID][]ledger.OriginTrace
 	changes      []ledger.Change
 	waits        []ledger.Wait
 	inProgress   bool
@@ -304,6 +307,30 @@ func (f *fakeLedger) removeSize(event ledger.EventID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.sizes, event)
+}
+
+func (f *fakeLedger) putOriginsFrom(value ledger.ItemID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.originsFrom = value
+}
+
+func (f *fakeLedger) putOrigin(id ledger.ItemID, origin ledger.DefectOrigin) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.origins == nil {
+		f.origins = make(map[ledger.ItemID]ledger.DefectOrigin)
+	}
+	f.origins[id] = origin
+}
+
+func (f *fakeLedger) putTraces(id ledger.ItemID, traces ...ledger.OriginTrace) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.traces == nil {
+		f.traces = make(map[ledger.ItemID][]ledger.OriginTrace)
+	}
+	f.traces[id] = append([]ledger.OriginTrace(nil), traces...)
 }
 
 func (f *fakeLedger) putChanges(changes ...ledger.Change) {
@@ -669,6 +696,56 @@ func (f *fakeLedger) UnitOf(tx *gorm.DB, project external.ProjectID, commit stri
 	}
 	unit, ok := f.unitOf[project][commit]
 	return unit, ok, nil
+}
+
+func (f *fakeLedger) OriginsFrom(tx *gorm.DB) (ledger.ItemID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "OriginsFrom", Tx: tx})
+	if err := f.failure("OriginsFrom"); err != nil {
+		return 0, err
+	}
+	return f.originsFrom, nil
+}
+
+func (f *fakeLedger) Origins(tx *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID]ledger.DefectOrigin, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "Origins", Tx: tx, Items: slices.Clone(ids)})
+	if err := f.failure("Origins"); err != nil {
+		return nil, err
+	}
+	wanted := make(map[ledger.ItemID]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	out := make(map[ledger.ItemID]ledger.DefectOrigin)
+	for id, origin := range f.origins {
+		if wanted[id] {
+			out[id] = origin
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) Traces(tx *gorm.DB, ids []ledger.ItemID) (map[ledger.ItemID][]ledger.OriginTrace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "Traces", Tx: tx, Items: slices.Clone(ids)})
+	if err := f.failure("Traces"); err != nil {
+		return nil, err
+	}
+	wanted := make(map[ledger.ItemID]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	out := make(map[ledger.ItemID][]ledger.OriginTrace)
+	for id, traces := range f.traces {
+		if wanted[id] {
+			out[id] = slices.Clone(traces)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeLedger) Changes(tx *gorm.DB, after int64, limit int) ([]ledger.Change, error) {

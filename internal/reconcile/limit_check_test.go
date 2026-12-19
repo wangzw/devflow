@@ -65,6 +65,7 @@ var limitReadLedgerMethods = map[string]bool{
 	"Changes":            true,
 	"LastSeq":            true,
 	"Owners":             true,
+	"OriginsFrom":        true,
 }
 
 type limitLedgerSnapshot struct {

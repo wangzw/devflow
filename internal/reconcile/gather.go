@@ -3,6 +3,7 @@ package reconcile
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +47,8 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		Blocked:  make(map[ledger.ItemID]map[ledger.Step][]ledger.Span),
 		Usual:    make(map[usualKey]usual),
 		Sizes:    make(map[ledger.EventID]ledger.Size),
+		Origins:  make(map[ledger.ItemID]ledger.DefectOrigin),
+		Traces:   make(map[ledger.ItemID][]ledger.OriginTrace),
 	}
 
 	facts, err := s.external.Facts(tx, g.Project.ID)
@@ -178,6 +181,9 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 
 	if err := s.gatherDependencies(tx, &in); err != nil {
 		return gatherFail("dependencies", err)
+	}
+	if err := s.gatherOrigins(tx, &in); err != nil {
+		return gatherFail("defect origins", err)
 	}
 	if err := s.gatherOthers(tx, &in); err != nil {
 		return gatherFail("other project items", err)
@@ -524,6 +530,30 @@ func (s *service) gatherOthers(tx *gorm.DB, in *judgeInput) error {
 			if err := addOther(dep.On); err != nil {
 				return err
 			}
+		}
+	}
+
+	var originRefs []ledger.ItemID
+	for _, origin := range in.Origins {
+		for _, id := range origin.Items {
+			if id != 0 {
+				originRefs = append(originRefs, id)
+			}
+		}
+	}
+	for _, traces := range in.Traces {
+		for _, trace := range traces {
+			for _, line := range trace.Lines {
+				if line.Unit != 0 {
+					originRefs = append(originRefs, line.Unit)
+				}
+			}
+		}
+	}
+	slices.Sort(originRefs)
+	for _, id := range originRefs {
+		if err := addOther(id); err != nil {
+			return err
 		}
 	}
 
