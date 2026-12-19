@@ -46,6 +46,8 @@ type ledgerShowOutput struct {
 	Events       []ledgerEvent      `json:"events,omitzero" description:"Events in order, including deleted events"`
 	Metrics      []ledgerMetric     `json:"metrics,omitzero" description:"Metrics for this item"`
 	Agents       []ledgerAgent      `json:"agents,omitzero" description:"Agent links registered on the item, including removed ones, ordered by ID"`
+
+	IntroducedBy *ledgerIntroducedBy `json:"introduced_by,omitzero" description:"Introduced by of a unit; null when the unit has no introduced_by recorded, and absent for tasks and work items"`
 }
 
 type ledgerOtherProject struct {
@@ -512,6 +514,14 @@ func (s *service) showItem(ctx context.Context, tx *gorm.DB, in ledgerShowInput)
 		metrics = append(metrics, metric)
 	}
 	out.Metrics = metrics
+
+	if item.Kind == KindUnit {
+		introducedBy, introErr := s.showIntroducedBy(tx, item.ID)
+		if introErr != nil {
+			return ledgerShowOutput{}, introErr
+		}
+		out.IntroducedBy = introducedBy
+	}
 
 	waitRows, err := s.Waits(tx, WaitFilter{Item: item.ID})
 	if err != nil {

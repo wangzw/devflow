@@ -1314,8 +1314,9 @@ func TestShowJSONShapes(t *testing.T) {
 	unitRaw := e.rawOK("engineer-1", map[string]string{"item": strconv.FormatInt(int64(unit), 10)})
 	showAssertKeys(t, "item response", unitRaw,
 		"item", "parent", "children", "summary", "dependencies", "start_met", "board_met",
-		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents")
+		"dependents", "events", "decisions", "pendings", "metrics", "waits", "agents", "introduced_by")
 	unitMap := showObject(t, unitRaw)
+	showAssertNull(t, "item introduced_by", unitMap["introduced_by"])
 	showAssertKeys(t, "item.item", unitMap["item"],
 		"id", "kind", "title", "issue", "status", "parent", "owner", "assignee", "branch", "status_at", "blocked")
 	showAssertKeys(t, "item.parent", unitMap["parent"], "id", "kind", "title", "issue", "status")
