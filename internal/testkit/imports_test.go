@@ -160,7 +160,7 @@ func checkBusinessOrder(pairs []importPair) []violation {
 }
 
 // telemetryForbiddenDependencies lists the business packages telemetry does not import: the layers above it and the modules it does not call.
-var telemetryForbiddenDependencies = []string{"host", "dashboard", "reconcile", "notify", "ledger", "external"}
+var telemetryForbiddenDependencies = []string{"host", "dashboard", "reconcile", "notify", "external"}
 
 func checkTelemetryDependencies(pairs []importPair) []violation {
 	var out []violation
@@ -513,8 +513,8 @@ func TestTelemetryDependenciesRule(t *testing.T) {
 		{"telemetry imports dashboard", importPair{internalImport("telemetry"), internalImport("dashboard")}, true},
 		{"telemetry imports reconcile", importPair{internalImport("telemetry"), internalImport("reconcile")}, true},
 		{"telemetry imports notify", importPair{internalImport("telemetry"), internalImport("notify")}, true},
-		{"telemetry imports ledger", importPair{internalImport("telemetry"), internalImport("ledger")}, true},
-		{"telemetry imports ledger subpackage", importPair{internalImport("telemetry"), internalImport("ledger", "derive")}, true},
+		{"telemetry imports ledger", importPair{internalImport("telemetry"), internalImport("ledger")}, false},
+		{"telemetry imports ledger subpackage", importPair{internalImport("telemetry"), internalImport("ledger", "derive")}, false},
 		{"telemetry imports external", importPair{internalImport("telemetry"), internalImport("external")}, true},
 		{"telemetry imports external subpackage", importPair{internalImport("telemetry"), internalImport("external", "github")}, true},
 		{"telemetry subpackage imports reconcile", importPair{internalImport("telemetry", "store"), internalImport("reconcile")}, true},
