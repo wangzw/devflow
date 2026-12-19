@@ -418,6 +418,7 @@ check_table_names "$architect_md" "${text_data[section_anomaly]}" "anomaly table
   commits-after-submit landed-commit-missing dependency-never-met \
   wait-conflict-ended wait-load-idle wait-overdue overdue \
   previous-mismatch commit-mismatch condition-unmet content-incorrect \
+  origin-unrecorded origin-unknown origin-conflict \
   external-unreadable rules-invalid
 
 check_table_names "$engineer_md" "${text_data[section_anomaly]}" "anomaly table" \

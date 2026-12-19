@@ -125,6 +125,18 @@ new_case architect-anomaly-row
 sed -i "/^|[[:space:]]*${tick}external-unreadable${tick}${colon}/d" "$case_dir/references/architect.md"
 expect_failure "deleted anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing external-unreadable"
 
+new_case architect-origin-unrecorded-anomaly-row
+sed -i "/^|[[:space:]]*${tick}origin-unrecorded${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted origin-unrecorded anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing origin-unrecorded"
+
+new_case architect-origin-unknown-anomaly-row
+sed -i "/^|[[:space:]]*${tick}origin-unknown${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted origin-unknown anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing origin-unknown"
+
+new_case architect-origin-conflict-anomaly-row
+sed -i "/^|[[:space:]]*${tick}origin-conflict${tick}${colon}/d" "$case_dir/references/architect.md"
+expect_failure "deleted origin-conflict anomaly row in architect file" "$case_dir/references/architect.md" "anomaly table is missing origin-conflict"
+
 new_case engineer-content-anomaly-row
 sed -i "/^|[[:space:]]*${tick}content-incorrect${tick}${colon}/d" "$case_dir/references/engineer.md"
 expect_failure "deleted content anomaly row in engineer file" "$case_dir/references/engineer.md" "anomaly table is missing content-incorrect"

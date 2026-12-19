@@ -106,6 +106,10 @@ flowchart TB
 
 后来新增的单元也按这两步做。一个单元要等另一个仓库发布的，写明是哪个仓库、哪个版本，以及用什么命令确认已经发布。
 
+为 Bug issue 建立修复单元时，在 `ledger.create` 的 `items[].introduced_by` 里一并登记引入于：字段写 `{items[], unknown}`，两者恰好写一项。查到引入缺陷的单元时，把这些单元写进 `items[]`，可以属于其他项目；条目的写法与依赖相同，写条目编号、本项目的 `#` 加 issue 号，或者其他项目带项目的 issue，例如 `example/lib#8`。查不清的写 `unknown` 和原因。只有单元能写，任务、工作项和这个单元自己都不能写。
+
+以后用 `ledger.update` 的 `introduced_by` 整份替换，不能去掉，单元结束之后也可以改。照 develop-convention 的 Introduced by 一节，在 Bug issue 上写下与账上相同的内容：单元写对应的 issue，未查明写原因，两处不同时以账上的为准；修改账上的引入于时，同一次修改该节。登记为未查明的，尽快查清，最迟在评审时补上。
+
 ## 写计划
 
 计划放在 `.workflow/<主题>/` 下，一个单元一份。写到接口为止，不写代码骨架，不复述设计文档，只写出处。私有函数、内部数据结构、内部命名和测试用例由实施的 agent 定。一个工作项通常几行到十几行，出现成块的代码就是写过头了。
@@ -173,6 +177,8 @@ engineer 说工作项还要再拆、一个 agent 做不完或要作跨工作项�
 ## 评审
 
 收到送审，按消息里的提交评审，只对这个提交下结论。
+
+评审时先用 `ledger.show` 看单元的 `introduced_by`。仍是未查明的，查清后用 `ledger.update` 改成引入缺陷的单元；确实查不出的，等收到 `origin-unknown` 后用 `reconcile.dismiss` 说明原因。发现引入于写错的，用 `ledger.update` 改正，并同步 issue 的 Introduced by 一节。
 
 | 结论 | 登记 | issue | 发消息给 engineer |
 |---|---|---|---|
@@ -263,6 +269,9 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `overdue`：目标分支的 CI 失败之后很久没有恢复 | 问负责的 architect 进展；没有人在处理的，自己接手 |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 engineer 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
 | `content-incorrect`：自报内容漏写或写错 | 先核对自己填写的内容，写错的用 `ledger.correct` 更正并写明 `why`，不删除重新登记。问题数对不上的，先和 engineer 对照退回和送审的消息，确实漏改的由 engineer 改完重新送审；写得没有错的说明原因 |
+| `origin-unrecorded`：Bug 修复单元没有登记引入于 | 查清后用 `ledger.update` 登记引入于，查不清的登记未查明和原因，同时改 issue 的 Introduced by 一节 |
+| `origin-unknown`：Bug 修复单元送审时引入于仍为未查明 | 查清后改用 `ledger.update` 登记并同步 issue 的 Introduced by 一节；确实查不出的用 `reconcile.dismiss` 说明原因 |
+| `origin-conflict`：登记的引入于与最近一次落地的代码追溯没有共同的单元 | 对照两边和证据查清：引入于写错的用 `ledger.update` 改正并同步 issue 的 Introduced by 一节；追溯指向的提交只改了格式、移动了代码这类，或者确实查不出的，用 `reconcile.dismiss` 说明原因，引入于不变 |
 
 对象是工作项的等待异常，`owner` 指所属单元的 `owner`，由它和 engineer 一起处理；尚未交出的，engineer 在等待结束后再交给 agent。换 architect 或换 engineer 之后接手的会话，用 `reconcile.list` 查这个条目已有的等待异常并处理，已经提出的不会重新通知。
 
