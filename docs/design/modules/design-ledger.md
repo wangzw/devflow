@@ -1228,5 +1228,5 @@ sequenceDiagram
 | 用时和统计信息 | 已实现 | `internal/ledger/timing.go`、`internal/ledger/derive_diff.go`、`internal/ledger/write.go`、`internal/ledger/stats.go`、`internal/ledger/landing_changes.go` |
 | 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |
 | agent 归属 | 已实现 | `internal/ledger/agent_links.go`、`internal/ledger/migrations/sqlite/0007_agent_links.sql` |
-| 引入于和代码追溯 | 未实现 | — |
+| 引入于和代码追溯 | 已实现 | `internal/ledger/introduced_by.go`、`internal/ledger/introduced_by_show.go`、`internal/ledger/migrations/sqlite/0008_introduced_by.sql`、`internal/ledger/traces.go`、`internal/ledger/trace_worker.go`、`internal/ledger/traces_show.go`、`internal/ledger/traces_landing.go`、`internal/ledger/traces_delete_correct.go`、`internal/ledger/migrations/sqlite/0009_origin_traces.sql`、`internal/ledger/show.go` |
 | 回放和统计用的读取：`EventsBetween`、`StatusAt`，`Waits` 和 `Pendings` 的时间段，按结束时刻筛选的 `List`，事件的更正时刻 | 未实现 | — |
