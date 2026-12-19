@@ -67,15 +67,7 @@ func (s service) RawSince() time.Time {
 	return effectiveRawSince(base, watermark, found)
 }
 
-// LastReceived returns the last time written telemetry was received for each
-// session in sessions, read only from telemetry_sessions. Sessions without a
-// row are absent, an empty input returns an empty map, and a query failure
-// returns an error.
-func (service) LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error) {
-	received := make(map[session.SessionID]time.Time, len(sessions))
-	if len(sessions) == 0 {
-		return received, nil
-	}
+func uniqueSessionIDs(sessions []session.SessionID) []int64 {
 	rawIDs := make([]int64, 0, len(sessions))
 	seen := make(map[session.SessionID]struct{}, len(sessions))
 	for _, id := range sessions {
@@ -85,6 +77,19 @@ func (service) LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[sess
 		seen[id] = struct{}{}
 		rawIDs = append(rawIDs, int64(id))
 	}
+	return rawIDs
+}
+
+// LastReceived returns the last time written telemetry was received for each
+// session in sessions, read only from telemetry_sessions. Sessions without a
+// row are absent, an empty input returns an empty map, and a query failure
+// returns an error.
+func (service) LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error) {
+	received := make(map[session.SessionID]time.Time, len(sessions))
+	if len(sessions) == 0 {
+		return received, nil
+	}
+	rawIDs := uniqueSessionIDs(sessions)
 	rows := make([]telemetrySessionRow, 0, len(rawIDs))
 	if err := tx.Table("telemetry_sessions").Where("session_id IN ?", rawIDs).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("telemetry: loading last received times: %w", err)
