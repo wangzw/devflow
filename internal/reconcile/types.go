@@ -69,6 +69,9 @@ const (
 	// KindContentIncorrect is an event whose reported content is missing or
 	// contradicts the ledger or git.
 	KindContentIncorrect Kind = "content-incorrect"
+	// KindOverLimit is an unfinished unit whose planned or submitted size
+	// exceeds a configured limit.
+	KindOverLimit Kind = "over-limit"
 	// KindWaitConflictEnded is a conflict wait whose waited item has ended.
 	KindWaitConflictEnded Kind = "wait-conflict-ended"
 	// KindWaitLoadIdle is a load wait open while no unit or work item is in

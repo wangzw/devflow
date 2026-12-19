@@ -122,6 +122,9 @@ func (s *service) runScheduled(ctx context.Context) (err error) {
 		if baselineErr := s.recordEmptyContentBaseline(ctx, now, rules); baselineErr != nil {
 			return baselineErr
 		}
+		if baselineErr := s.recordEmptyLimitsBaseline(ctx, now, rules); baselineErr != nil {
+			return baselineErr
+		}
 	}
 	var errs []error
 	for _, project := range projects {

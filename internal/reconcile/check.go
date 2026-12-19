@@ -25,6 +25,7 @@ type checkRequest struct {
 	Task            ledger.ItemID
 	NotBefore       time.Time
 	contentBaseline *ledger.EventID
+	limitsBaseline  *ledger.EventID
 }
 
 type checkInputs struct {
@@ -83,6 +84,10 @@ func (s *service) check(ctx context.Context, r checkRequest) error {
 		baseline := first.input.ContentBaseline
 		secondReq.contentBaseline = &baseline
 	}
+	if first.input.Rules != nil && first.input.Rules.Limits != nil {
+		baseline := first.input.LimitsBaseline
+		secondReq.limitsBaseline = &baseline
+	}
 	second, proceed, err := s.prepareCheck(ctx, secondReq, false)
 	if err != nil {
 		return err
@@ -139,6 +144,11 @@ func (s *service) saveCheck(ctx context.Context, r checkRequest, second gatherOu
 				return baselineErr
 			}
 		}
+		if r.Rules != nil && r.Rules.Limits != nil {
+			if baselineErr := writeLimitsBaseline(tx, second.input.LimitsBaseline); baselineErr != nil {
+				return baselineErr
+			}
+		}
 		if r.Task == 0 && r.Rules != nil {
 			if positionErr := advanceFlowPosition(tx, r.Project, second.seq); positionErr != nil {
 				return positionErr
@@ -171,6 +181,7 @@ func (s *service) prepareCheck(ctx context.Context, r checkRequest, skipTarget b
 			NotBefore:       r.NotBefore,
 			SkipTarget:      skipTarget,
 			ContentBaseline: r.contentBaseline,
+			LimitsBaseline:  r.limitsBaseline,
 		})
 		if err != nil {
 			return err

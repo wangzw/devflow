@@ -24,6 +24,7 @@ type gatherRequest struct {
 	NotBefore       time.Time
 	SkipTarget      bool
 	ContentBaseline *ledger.EventID
+	LimitsBaseline  *ledger.EventID
 }
 
 func gatherFail(what string, err error) (judgeInput, int64, error) {
@@ -121,6 +122,20 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		in.ContentBaseline = baseline
 	}
 
+	if g.LimitsBaseline != nil {
+		in.LimitsBaseline = *g.LimitsBaseline
+	} else {
+		baseline, baselineErr := s.limitsBaseline(tx, g.Project.ID, projectEvents, g.Rules)
+		if baselineErr != nil {
+			return gatherFail("limits baseline", baselineErr)
+		}
+		in.LimitsBaseline = baseline
+	}
+
+	if sizeErr := s.gatherLimitSizes(tx, &in); sizeErr != nil {
+		return gatherFail("limit sizes", sizeErr)
+	}
+
 	dismissed, err := s.dismissedAt(tx, g.Project.ID)
 	if err != nil {
 		return gatherFail("dismissed anomalies", err)
@@ -171,6 +186,49 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		return gatherFail("per-item state", err)
 	}
 	return in, seq, nil
+}
+
+func (s *service) gatherLimitSizes(tx *gorm.DB, in *judgeInput) error {
+	if in.Rules == nil {
+		return nil
+	}
+	wantSubmitted := false
+	for _, limit := range in.Rules.Limits {
+		if limit.Limit == rules.LimitSubmittedCodeLines {
+			wantSubmitted = true
+			break
+		}
+	}
+	if !wantSubmitted {
+		return nil
+	}
+	var eventIDs []ledger.EventID
+	for _, item := range in.Items {
+		if item.Kind != ledger.KindUnit || item.Ended {
+			continue
+		}
+		var latest ledger.EventID
+		for _, event := range in.Events[item.ID] {
+			if event.Event == ledger.EventSubmitted && event.ID > in.LimitsBaseline {
+				latest = event.ID
+			}
+		}
+		if latest != 0 {
+			eventIDs = append(eventIDs, latest)
+		}
+	}
+	if len(eventIDs) == 0 {
+		return nil
+	}
+	sort.Slice(eventIDs, func(i, j int) bool { return eventIDs[i] < eventIDs[j] })
+	sizes, err := s.ledger.SizeOfMany(tx, eventIDs)
+	if err != nil {
+		return err
+	}
+	for id, size := range sizes {
+		in.Sizes[id] = size
+	}
+	return nil
 }
 
 func (s *service) gatherContentSizes(tx *gorm.DB, in *judgeInput) {
