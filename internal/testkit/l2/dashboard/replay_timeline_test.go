@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -99,17 +100,24 @@ type replayPendingWire struct {
 	ResolvedAt     *time.Time          `json:"resolved_at"`
 }
 
+type replayCorrectionWire struct {
+	At     time.Time                  `json:"at"`
+	By     string                     `json:"by"`
+	Why    string                     `json:"why"`
+	Before map[string]json.RawMessage `json:"before"`
+}
+
 type replayDecisionWire struct {
-	ID          int64     `json:"id"`
-	Source      string    `json:"source"`
-	Question    string    `json:"question"`
-	Options     []string  `json:"options"`
-	Choice      string    `json:"choice"`
-	Reason      string    `json:"reason"`
-	Undo        string    `json:"undo"`
-	By          string    `json:"by"`
-	At          time.Time `json:"at"`
-	Corrections []any     `json:"corrections"`
+	ID          int64                  `json:"id"`
+	Source      string                 `json:"source"`
+	Question    string                 `json:"question"`
+	Options     []string               `json:"options"`
+	Choice      string                 `json:"choice"`
+	Reason      string                 `json:"reason"`
+	Undo        string                 `json:"undo"`
+	By          string                 `json:"by"`
+	At          time.Time              `json:"at"`
+	Corrections []replayCorrectionWire `json:"corrections"`
 }
 
 type replayAnomalyWire struct {
@@ -209,7 +217,13 @@ type replayShowEventWire struct {
 }
 
 type replayShowWire struct {
-	Events []replayShowEventWire `json:"events"`
+	Events    []replayShowEventWire    `json:"events"`
+	Decisions []replayShowDecisionWire `json:"decisions"`
+}
+
+type replayShowDecisionWire struct {
+	ID          int64                  `json:"id"`
+	Corrections []replayCorrectionWire `json:"corrections"`
 }
 
 type replayRecordResultWire struct {
@@ -1264,6 +1278,110 @@ func TestReplayTimelineDataSide(t *testing.T) {
 	if got := showEvents[backfilled.EventID]; got.Event != "started" || !got.Backfilled ||
 		got.OccurredAt == nil || !got.OccurredAt.Equal(backfillOccurredAt) {
 		t.Errorf("ledger.show backfilled started = %+v, want backfilled at %s", got, backfillOccurredAt)
+	}
+}
+
+// TestReplayTimelineDecisionCorrections checks replay decisions expose
+// corrections recorded through ledger.correct matching ledger.show, while an
+// uncorrected decision exposes an empty array.
+func TestReplayTimelineDecisionCorrections(t *testing.T) {
+	h := testkit.NewHarness(t, testkit.WithConfig(func(c *host.Config) {
+		c.External.PollInterval = 24 * time.Hour
+		c.Reconcile.Interval = 24 * time.Hour
+	}))
+	h.Start()
+	h.Register(dataApp)
+	h.Settle()
+
+	architect := h.Session(dataApp, "architect-a")
+	engineer := h.Session(dataApp, "engineer-1")
+	h.Settle()
+
+	from := h.Clock().Now()
+	replayAdvance(t, h, time.Minute)
+	correctedID := dataDecide(t, architect, map[string]any{
+		"project": dataApp, "source": "user",
+		"question": "Ship with corrections?", "choice": "yes",
+	})
+	replayAdvance(t, h, time.Minute)
+	firstCorrectionAt := h.Clock().Now()
+	dataDoJSON(t, architect, "ledger.correct", map[string]any{
+		"decision": correctedID, "question": "Ship corrected?", "why": "user worded it differently",
+	}, nil)
+	replayAdvance(t, h, time.Minute)
+	secondCorrectionAt := h.Clock().Now()
+	dataDoJSON(t, engineer, "ledger.correct", map[string]any{
+		"decision": correctedID, "choice": "yes, corrected", "why": "clarified the choice",
+	}, nil)
+	replayAdvance(t, h, time.Minute)
+	uncorrectedID := dataDecide(t, engineer, map[string]any{
+		"project": dataApp, "source": "user",
+		"question": "Leave uncorrected?", "choice": "no",
+	})
+	to := h.Clock().Now().Add(time.Minute)
+	replayAdvanceTo(t, h, to)
+
+	resp := replayGet(t, h.URL(), dataApp, from, to)
+	corrected := replayFindDecision(t, resp.Decisions, correctedID)
+	if len(corrected.Corrections) != 2 {
+		t.Fatalf("corrected decision corrections = %+v, want 2", corrected.Corrections)
+	}
+	first, second := corrected.Corrections[0], corrected.Corrections[1]
+	if !first.At.Equal(firstCorrectionAt) || first.By != "architect-a" ||
+		first.Why != "user worded it differently" || len(first.Before) != 1 ||
+		string(first.Before["question"]) != `"Ship with corrections?"` {
+		t.Errorf("first correction = %+v, want question correction by architect-a at %s", first, firstCorrectionAt)
+	}
+	if !second.At.Equal(secondCorrectionAt) || second.By != "engineer-1" ||
+		second.Why != "clarified the choice" || len(second.Before) != 1 ||
+		string(second.Before["choice"]) != `"yes"` {
+		t.Errorf("second correction = %+v, want choice correction by engineer-1 at %s", second, secondCorrectionAt)
+	}
+	uncorrected := replayFindDecision(t, resp.Decisions, uncorrectedID)
+	if uncorrected.Corrections == nil || len(uncorrected.Corrections) != 0 {
+		t.Errorf("uncorrected decision corrections = %#v, want empty array", uncorrected.Corrections)
+	}
+
+	var show replayShowWire
+	dataDoJSON(t, architect, "ledger.show", map[string]any{"project": dataApp}, &show)
+	findShowDecision := func(id int64) replayShowDecisionWire {
+		t.Helper()
+		for _, decision := range show.Decisions {
+			if decision.ID == id {
+				return decision
+			}
+		}
+		t.Fatalf("ledger.show decisions = %+v, want decision %d", show.Decisions, id)
+		return replayShowDecisionWire{}
+	}
+	compareCorrections := func(what string, got, want []replayCorrectionWire) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s corrections = %+v, ledger.show = %+v", what, got, want)
+		}
+		for i := range got {
+			if !got[i].At.Equal(want[i].At) || got[i].By != want[i].By ||
+				got[i].Why != want[i].Why || len(got[i].Before) != len(want[i].Before) {
+				t.Errorf("%s correction[%d] = %+v, ledger.show = %+v", what, i, got[i], want[i])
+				continue
+			}
+			for field, raw := range want[i].Before {
+				gotRaw, ok := got[i].Before[field]
+				if !ok || string(gotRaw) != string(raw) {
+					t.Errorf("%s correction[%d] before %s = %s, ledger.show = %s", what, i, field, gotRaw, raw)
+				}
+			}
+		}
+	}
+	showCorrected := findShowDecision(correctedID)
+	showUncorrected := findShowDecision(uncorrectedID)
+	compareCorrections("corrected decision", corrected.Corrections, showCorrected.Corrections)
+	compareCorrections("uncorrected decision", uncorrected.Corrections, showUncorrected.Corrections)
+	if len(showCorrected.Corrections) != 2 {
+		t.Errorf("ledger.show corrected corrections = %+v, want 2", showCorrected.Corrections)
+	}
+	if showUncorrected.Corrections == nil || len(showUncorrected.Corrections) != 0 {
+		t.Errorf("ledger.show uncorrected corrections = %#v, want empty array", showUncorrected.Corrections)
 	}
 }
 

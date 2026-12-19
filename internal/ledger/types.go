@@ -184,6 +184,14 @@ type Decision struct {
 	CorrectedAt time.Time          // latest correction time; zero when never corrected.
 }
 
+// DecisionCorrection is one recorded correction of a user decision.
+type DecisionCorrection struct {
+	At     time.Time                  // when the correction was recorded.
+	By     string                     // session name that recorded the correction; "service" when none.
+	Why    string                     // why the correction was recorded.
+	Before map[string]json.RawMessage // previous values of the corrected fields.
+}
+
 // Kinds of pending items.
 const (
 	PendingDecision = "decision"
@@ -539,6 +547,13 @@ type Service interface {
 	InProgress(tx *gorm.DB) (bool, error)
 	// Decisions returns the decisions matching f.
 	Decisions(tx *gorm.DB, f Filter) ([]Decision, error)
+	// DecisionCorrections returns the corrections of the given project
+	// decisions keyed by decision ID, ordered by correction time and correction
+	// ID. A requested decision with no corrections has an empty slice, and IDs
+	// absent from the map have no corrections. Malformed before content and
+	// correction session names that cannot be resolved return an error. It joins
+	// the caller's transaction and never commits.
+	DecisionCorrections(tx *gorm.DB, project external.ProjectID, ids []DecisionID) (map[DecisionID][]DecisionCorrection, error)
 	// Metrics returns the metrics matching f.
 	Metrics(tx *gorm.DB, f Filter) ([]Metric, error)
 	// AddDecision records a decision and returns its ID. It ignores d.ID and

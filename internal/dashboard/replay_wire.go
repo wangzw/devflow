@@ -124,16 +124,23 @@ type replayPending struct {
 }
 
 type replayDecision struct {
-	ID          ledger.DecisionID `json:"id"`
-	Source      string            `json:"source"`
-	Question    string            `json:"question"`
-	Options     wireSlice[string] `json:"options"`
-	Choice      string            `json:"choice"`
-	Reason      string            `json:"reason"`
-	Undo        string            `json:"undo"`
-	By          string            `json:"by"`
-	At          time.Time         `json:"at"`
-	Corrections wireSlice[any]    `json:"corrections"`
+	ID          ledger.DecisionID           `json:"id"`
+	Source      string                      `json:"source"`
+	Question    string                      `json:"question"`
+	Options     wireSlice[string]           `json:"options"`
+	Choice      string                      `json:"choice"`
+	Reason      string                      `json:"reason"`
+	Undo        string                      `json:"undo"`
+	By          string                      `json:"by"`
+	At          time.Time                   `json:"at"`
+	Corrections wireSlice[replayCorrection] `json:"corrections"`
+}
+
+type replayCorrection struct {
+	At     time.Time                  `json:"at"`
+	By     string                     `json:"by"`
+	Why    string                     `json:"why"`
+	Before map[string]json.RawMessage `json:"before"`
 }
 
 type replayAnomaly struct {

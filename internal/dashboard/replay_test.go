@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,29 +159,48 @@ type replayStatusCall struct {
 	at      time.Time
 }
 
+type replayFakeCorrection struct {
+	ID         int64
+	Project    external.ProjectID
+	DecisionID ledger.DecisionID
+	At         time.Time
+	By         session.SessionID
+	Why        string
+	Before     map[string]json.RawMessage
+}
+
+type replayDecisionCorrectionsCall struct {
+	project external.ProjectID
+	ids     []ledger.DecisionID
+}
+
 type replayFakeLedger struct {
 	ledger.Service
-	log             *replayLog
-	now             time.Time
-	items           map[ledger.ItemID]ledger.Item
-	events          []replayFakeEvent
-	states          []ledger.ItemState
-	waits           []ledger.Wait
-	pendings        []ledger.Pending
-	decisions       []ledger.Decision
-	errEvents       error
-	errStatus       error
-	errWaits        error
-	errPendings     error
-	errDecisions    error
-	errGetMany      error
-	onStatusAt      func()
-	eventsCalls     []replayEventsCall
-	statusCalls     []replayStatusCall
-	waitFilters     []ledger.WaitFilter
-	pendingFilters  []ledger.Filter
-	decisionFilters []ledger.Filter
-	getManyCalls    [][]ledger.ItemID
+	log                     *replayLog
+	sessions                *replayFakeSession
+	now                     time.Time
+	items                   map[ledger.ItemID]ledger.Item
+	events                  []replayFakeEvent
+	states                  []ledger.ItemState
+	waits                   []ledger.Wait
+	pendings                []ledger.Pending
+	decisions               []ledger.Decision
+	corrections             []replayFakeCorrection
+	errEvents               error
+	errStatus               error
+	errWaits                error
+	errPendings             error
+	errDecisions            error
+	errCorrections          error
+	errGetMany              error
+	onStatusAt              func()
+	eventsCalls             []replayEventsCall
+	statusCalls             []replayStatusCall
+	waitFilters             []ledger.WaitFilter
+	pendingFilters          []ledger.Filter
+	decisionFilters         []ledger.Filter
+	decisionCorrectionCalls []replayDecisionCorrectionsCall
+	getManyCalls            [][]ledger.ItemID
 }
 
 func replayEventDisplay(record ledger.EventRecord) time.Time {
@@ -331,6 +351,91 @@ func (f *replayFakeLedger) Decisions(tx *gorm.DB, filter ledger.Filter) ([]ledge
 			continue
 		}
 		out = append(out, decision)
+	}
+	return out, nil
+}
+
+func (f *replayFakeLedger) DecisionCorrections(tx *gorm.DB, project external.ProjectID, ids []ledger.DecisionID) (map[ledger.DecisionID][]ledger.DecisionCorrection, error) {
+	f.log.add("ledger.DecisionCorrections", tx)
+	f.decisionCorrectionCalls = append(f.decisionCorrectionCalls, replayDecisionCorrectionsCall{
+		project: project,
+		ids:     append([]ledger.DecisionID(nil), ids...),
+	})
+	if f.errCorrections != nil {
+		return nil, f.errCorrections
+	}
+	requested := make(map[ledger.DecisionID]bool, len(ids))
+	for _, id := range ids {
+		requested[id] = true
+	}
+	out := make(map[ledger.DecisionID][]ledger.DecisionCorrection)
+	for _, decision := range f.decisions {
+		if !requested[decision.ID] || (project != 0 && decision.Project != project) {
+			continue
+		}
+		out[decision.ID] = []ledger.DecisionCorrection{}
+	}
+	selected := make([]replayFakeCorrection, 0, len(f.corrections))
+	for _, correction := range f.corrections {
+		if !requested[correction.DecisionID] {
+			continue
+		}
+		if project != 0 && correction.Project != 0 && correction.Project != project {
+			continue
+		}
+		selected = append(selected, correction)
+	}
+	sort.SliceStable(selected, func(i, j int) bool {
+		a, b := selected[i], selected[j]
+		if a.DecisionID != b.DecisionID {
+			return a.DecisionID < b.DecisionID
+		}
+		if !a.At.Equal(b.At) {
+			return a.At.Before(b.At)
+		}
+		return a.ID < b.ID
+	})
+	bySet := make(map[session.SessionID]bool)
+	for _, correction := range selected {
+		if correction.By != 0 {
+			bySet[correction.By] = true
+		}
+	}
+	byIDs := make([]session.SessionID, 0, len(bySet))
+	for id := range bySet {
+		byIDs = append(byIDs, id)
+	}
+	sort.Slice(byIDs, func(i, j int) bool { return byIDs[i] < byIDs[j] })
+	names := make(map[session.SessionID]string, len(byIDs))
+	if len(byIDs) > 0 {
+		if f.sessions == nil {
+			return nil, fmt.Errorf("replay fake ledger has no session resolver")
+		}
+		var err error
+		names, err = f.sessions.Names(tx, byIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, correction := range selected {
+		by := "service"
+		if correction.By != 0 {
+			name, ok := names[correction.By]
+			if !ok {
+				return nil, fmt.Errorf("ledger: session %d has no name", correction.By)
+			}
+			by = name
+		}
+		before := correction.Before
+		if before == nil {
+			before = map[string]json.RawMessage{}
+		}
+		out[correction.DecisionID] = append(out[correction.DecisionID], ledger.DecisionCorrection{
+			At:     clock.Local(correction.At),
+			By:     by,
+			Why:    correction.Why,
+			Before: before,
+		})
 	}
 	return out, nil
 }
@@ -525,7 +630,7 @@ func newReplayFixture(t *testing.T, projects []external.Project) *replayFixture 
 	log := &replayLog{}
 	ext := &replayFakeExternal{log: log, projects: projects}
 	sess := &replayFakeSession{log: log, names: make(map[session.SessionID]string)}
-	led := &replayFakeLedger{log: log, now: replayTestNow, items: make(map[ledger.ItemID]ledger.Item)}
+	led := &replayFakeLedger{log: log, sessions: sess, now: replayTestNow, items: make(map[ledger.ItemID]ledger.Item)}
 	rec := &replayFakeReconcile{log: log}
 	tel := &replayFakeTelemetry{log: log, rawSince: replayTestNow.Add(-10 * 24 * time.Hour)}
 	r := &reader{external: ext, session: sess, ledger: led, reconcile: rec, telemetry: tel, loc: time.Local}
@@ -1370,6 +1475,97 @@ func TestReplayWaitsPendingsDecisionsAnomaliesGaps(t *testing.T) {
 	if len(f.rec.gapCalls) != 1 || !f.rec.gapCalls[0].from.Equal(replayTestNow.Add(-24*time.Hour)) || !f.rec.gapCalls[0].to.Equal(replayTestNow) {
 		t.Errorf("gap calls = %+v", f.rec.gapCalls)
 	}
+}
+
+// TestReplayDecisionCorrections checks corrected decisions expose their
+// correction history, uncorrected decisions expose an empty array, correction
+// recorder names resolve, and one batched read uses the request transaction.
+func TestReplayDecisionCorrections(t *testing.T) {
+	f := replayValidFixture(t)
+	f.addSession(2, "bob")
+	f.addSession(3, "carol")
+	decisionAt := replayTestNow.Add(-time.Hour)
+	firstAt := replayTestNow.Add(-50 * time.Minute)
+	secondAt := replayTestNow.Add(-40 * time.Minute)
+	f.led.decisions = []ledger.Decision{
+		{ID: 21, Project: 1, Source: "user", Question: "Corrected?", Choice: "yes", By: 1, At: decisionAt},
+		{ID: 22, Project: 1, Source: "session", Question: "Uncorrected?", Choice: "no", By: 2, At: decisionAt},
+	}
+	f.led.corrections = []replayFakeCorrection{
+		{
+			ID: 2, Project: 1, DecisionID: 21, At: secondAt, By: 3, Why: "clarified the choice",
+			Before: map[string]json.RawMessage{"choice": json.RawMessage(`"yes"`)},
+		},
+		{
+			ID: 1, Project: 1, DecisionID: 21, At: firstAt, By: 2, Why: "user worded it differently",
+			Before: map[string]json.RawMessage{"question": json.RawMessage(`"Ship it?"`)},
+		},
+	}
+
+	resp, raw, _ := replayGetFirstPage(t, f, replayProjectQuery("example/app"))
+	if len(resp.Decisions) != 2 {
+		t.Fatalf("decisions = %+v, want 2", resp.Decisions)
+	}
+	corrected := resp.Decisions[0]
+	if corrected.ID != 21 || corrected.Corrections == nil || len(corrected.Corrections) != 2 {
+		t.Fatalf("corrected decision = %+v, want two corrections", corrected)
+	}
+	first, second := corrected.Corrections[0], corrected.Corrections[1]
+	if first.Why != "user worded it differently" || first.By != "bob" ||
+		string(first.Before["question"]) != `"Ship it?"` || !first.At.Equal(firstAt) {
+		t.Errorf("first correction = %+v, want reworded question by bob", first)
+	}
+	if second.Why != "clarified the choice" || second.By != "carol" ||
+		string(second.Before["choice"]) != `"yes"` || !second.At.Equal(secondAt) {
+		t.Errorf("second correction = %+v, want clarified choice by carol", second)
+	}
+	replayAssertLocalTime(t, "first correction at", first.At, firstAt)
+	replayAssertLocalTime(t, "second correction at", second.At, secondAt)
+	uncorrected := resp.Decisions[1]
+	if uncorrected.ID != 22 || uncorrected.Corrections == nil || len(uncorrected.Corrections) != 0 {
+		t.Errorf("uncorrected decision = %+v, want empty non-nil corrections", uncorrected)
+	}
+
+	decisionsRaw := replayArray(t, raw["decisions"])
+	correctionsRaw := replayArray(t, replayObject(t, decisionsRaw[0])["corrections"])
+	if len(correctionsRaw) != 2 {
+		t.Fatalf("raw corrections = %v, want 2", correctionsRaw)
+	}
+	for i, value := range correctionsRaw {
+		replayAssertObjectKeys(t, replayObject(t, value), "at", "by", "why", "before")
+		if i == 0 {
+			before := replayObject(t, replayObject(t, value)["before"])
+			if before["question"] != "Ship it?" {
+				t.Errorf("raw before = %v, want original question", before)
+			}
+		}
+	}
+	if uncorrectedRaw := replayArray(t, replayObject(t, decisionsRaw[1])["corrections"]); len(uncorrectedRaw) != 0 {
+		t.Errorf("raw uncorrected corrections = %v, want []", uncorrectedRaw)
+	}
+
+	if len(f.led.decisionCorrectionCalls) != 1 {
+		t.Fatalf("DecisionCorrections calls = %+v, want exactly one", f.led.decisionCorrectionCalls)
+	}
+	call := f.led.decisionCorrectionCalls[0]
+	if call.project != 1 || len(call.ids) != 2 || call.ids[0] != 21 || call.ids[1] != 22 {
+		t.Errorf("DecisionCorrections call = %+v, want project 1 ids [21 22]", call)
+	}
+	foundCorrectionName := false
+	for _, ids := range f.sess.nameCalls {
+		for _, id := range ids {
+			if id == 3 {
+				foundCorrectionName = true
+			}
+		}
+	}
+	if !foundCorrectionName {
+		t.Errorf("session Names calls = %v, want correction recorder session 3", f.sess.nameCalls)
+	}
+	if f.log.count("ledger.DecisionCorrections") != 1 {
+		t.Errorf("DecisionCorrections log calls = %v, want one", f.log.order())
+	}
+	replayAssertSingleTx(t, f)
 }
 
 // TestReplayExplicitRangeArgumentsAndFiltering checks that an explicit from/to
@@ -2334,7 +2530,7 @@ func TestReplayContinuationFieldsAndCalls(t *testing.T) {
 		t.Fatalf("first events len = %d, want 3", len(first.Events))
 	}
 	firstCounts := f.log.counts()
-	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "reconcile.History", "reconcile.Gaps", "ledger.GetMany", "session.Names", "telemetry.RawSinceTx", "telemetry.Buckets", "telemetry.Drops"} {
+	for _, method := range []string{"external.List", "external.Find", "ledger.EventsBetween", "ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "ledger.DecisionCorrections", "reconcile.History", "reconcile.Gaps", "ledger.GetMany", "session.Names", "telemetry.RawSinceTx", "telemetry.Buckets", "telemetry.Drops"} {
 		if firstCounts[method] == 0 {
 			t.Errorf("first page did not call %s: %v", method, firstCounts)
 		}
@@ -2378,7 +2574,7 @@ func TestReplayContinuationFieldsAndCalls(t *testing.T) {
 	if len(eventsPage.Events) != 0 || eventsPage.Next != nil {
 		t.Errorf("empty continuation events = %+v", eventsPage)
 	}
-	for _, method := range []string{"ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "reconcile.History", "reconcile.Gaps", "telemetry.RawSince", "telemetry.RawSinceTx", "telemetry.Buckets", "telemetry.Daily", "telemetry.Drops"} {
+	for _, method := range []string{"ledger.StatusAt", "ledger.Waits", "ledger.Pendings", "ledger.Decisions", "ledger.DecisionCorrections", "reconcile.History", "reconcile.Gaps", "telemetry.RawSince", "telemetry.RawSinceTx", "telemetry.Buckets", "telemetry.Daily", "telemetry.Drops"} {
 		if f.log.count(method) != 0 {
 			t.Errorf("events continuation called %s: %v", method, f.log.order())
 		}
@@ -2639,6 +2835,7 @@ func TestReplayLowerErrorsAndMissingNames(t *testing.T) {
 		{name: "waits", setup: func(f *replayFixture) { f.led.errWaits = lowerError }},
 		{name: "pendings", setup: func(f *replayFixture) { f.led.errPendings = lowerError }},
 		{name: "decisions", setup: func(f *replayFixture) { f.led.errDecisions = lowerError }},
+		{name: "decision corrections", setup: func(f *replayFixture) { f.led.errCorrections = lowerError }},
 		{name: "history", setup: func(f *replayFixture) { f.rec.errHistory = lowerError }},
 		{name: "gaps", setup: func(f *replayFixture) { f.rec.errGaps = lowerError }},
 		{name: "get many", setup: func(f *replayFixture) { f.led.errGetMany = lowerError }},
@@ -2665,6 +2862,19 @@ func TestReplayLowerErrorsAndMissingNames(t *testing.T) {
 			name: "missing wait waited session name",
 			setup: func(f *replayFixture) {
 				f.led.waits = []ledger.Wait{{ID: 1, Project: 1, Kind: ledger.WaitAnswer, WaitedSession: 98, StartedAt: replayTestNow.Add(-time.Hour), StartedBy: 1}}
+			},
+		},
+		{
+			name: "missing decision correction recorder name",
+			setup: func(f *replayFixture) {
+				f.led.decisions = []ledger.Decision{{
+					ID: 77, Project: 1, Source: "user", Question: "Corrected?", Choice: "yes",
+					By: 1, At: replayTestNow.Add(-time.Hour),
+				}}
+				f.led.corrections = []replayFakeCorrection{{
+					ID: 1, Project: 1, DecisionID: 77, At: replayTestNow.Add(-30 * time.Minute),
+					By: 98, Why: "corrected", Before: map[string]json.RawMessage{"question": json.RawMessage(`"Old?"`)},
+				}}
 			},
 		},
 	}

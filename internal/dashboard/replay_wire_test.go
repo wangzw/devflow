@@ -186,6 +186,58 @@ func TestReplayWireEventJSON(t *testing.T) {
 	}
 }
 
+// TestReplayWireDecisionCorrectionsJSON checks decision corrections serialize
+// their at, by, why and before fields and empty corrections serialize as [].
+func TestReplayWireDecisionCorrectionsJSON(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 30, 0, 0, time.Local)
+	empty := replayDecision{
+		ID: 5, Source: "user", Question: "Q", Options: make(wireSlice[string], 0),
+		Choice: "A", By: "alice", At: at, Corrections: make(wireSlice[replayCorrection], 0),
+	}
+	raw, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal empty decision: %v", err)
+	}
+	if !strings.Contains(string(raw), `"corrections":[]`) {
+		t.Errorf("empty decision JSON = %s, want empty corrections array", raw)
+	}
+
+	populated := empty
+	populated.Corrections = wireSlice[replayCorrection]{
+		{
+			At: at, By: "bob", Why: "original wording",
+			Before: map[string]json.RawMessage{
+				"question": json.RawMessage(`"Old?"`),
+				"extra":    json.RawMessage(`{"a":1}`),
+			},
+		},
+	}
+	raw, err = json.Marshal(populated)
+	if err != nil {
+		t.Fatalf("marshal populated decision: %v", err)
+	}
+	decoded := replayDecodeRaw(t, raw)
+	corrections := replayArray(t, decoded["corrections"])
+	if len(corrections) != 1 {
+		t.Fatalf("corrections = %v, want one", corrections)
+	}
+	correction := replayObject(t, corrections[0])
+	replayAssertObjectKeys(t, correction, "at", "by", "why", "before")
+	if replayString(t, correction["at"]) == "" ||
+		replayString(t, correction["by"]) != "bob" ||
+		replayString(t, correction["why"]) != "original wording" {
+		t.Errorf("correction = %v", correction)
+	}
+	before := replayObject(t, correction["before"])
+	if before["question"] != "Old?" {
+		t.Errorf("before question = %v, want Old?", before["question"])
+	}
+	extra, ok := before["extra"].(map[string]any)
+	if !ok || replayInt(t, extra["a"]) != 1 {
+		t.Errorf("before extra = %v, want object with a 1", before["extra"])
+	}
+}
+
 // TestReplayWireEmptyJSONShapes checks that empty first and continuation pages
 // serialize arrays as [] and absent cursors as null.
 func TestReplayWireEmptyJSONShapes(t *testing.T) {

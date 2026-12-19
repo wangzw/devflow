@@ -45,12 +45,13 @@ type replayReadState struct {
 }
 
 type replayRecords struct {
-	states    []ledger.ItemState
-	waits     []ledger.Wait
-	pendings  []ledger.Pending
-	decisions []ledger.Decision
-	anomalies []reconcile.AnomalyRecord
-	gaps      []ledger.Span
+	states              []ledger.ItemState
+	waits               []ledger.Wait
+	pendings            []ledger.Pending
+	decisions           []ledger.Decision
+	decisionCorrections map[ledger.DecisionID][]ledger.DecisionCorrection
+	anomalies           []reconcile.AnomalyRecord
+	gaps                []ledger.Span
 }
 
 type replayPrepared struct {
@@ -224,7 +225,7 @@ func (r *replayReadState) readFirstPage() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	decisions, err := r.buildDecisions(prepared.records.decisions, prepared.names)
+	decisions, err := r.buildDecisions(prepared.records.decisions, prepared.records.decisionCorrections, prepared.names)
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +385,17 @@ func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*
 	if err != nil {
 		return nil, err
 	}
+	var decisionCorrections map[ledger.DecisionID][]ledger.DecisionCorrection
+	if fullOutput {
+		ids := make([]ledger.DecisionID, len(decisions))
+		for i, decision := range decisions {
+			ids[i] = decision.ID
+		}
+		decisionCorrections, err = r.reader.ledger.DecisionCorrections(r.tx, r.project.ID, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
 	anomalies, err := r.reader.reconcile.History(r.tx, r.project.ID, r.from, r.to)
 	if err != nil {
 		return nil, err
@@ -396,12 +408,13 @@ func (r *replayReadState) preparePage(loadGaps, loadParents, fullOutput bool) (*
 		}
 	}
 	records := replayRecords{
-		states:    states,
-		waits:     waits,
-		pendings:  pendings,
-		decisions: decisions,
-		anomalies: anomalies,
-		gaps:      gaps,
+		states:              states,
+		waits:               waits,
+		pendings:            pendings,
+		decisions:           decisions,
+		decisionCorrections: decisionCorrections,
+		anomalies:           anomalies,
+		gaps:                gaps,
 	}
 	baseIDs := replayItemIDs(nil, states, waits, pendings, decisions, anomalies)
 
@@ -796,12 +809,29 @@ func (r *replayReadState) buildPendings(pendings []ledger.Pending, items map[led
 	return out, nil
 }
 
-func (r *replayReadState) buildDecisions(decisions []ledger.Decision, names map[session.SessionID]string) (wireSlice[replayDecision], error) {
+func (r *replayReadState) buildDecisions(
+	decisions []ledger.Decision,
+	corrections map[ledger.DecisionID][]ledger.DecisionCorrection,
+	names map[session.SessionID]string,
+) (wireSlice[replayDecision], error) {
 	out := make(wireSlice[replayDecision], 0, len(decisions))
 	for _, decision := range decisions {
 		by, err := replayRecorderName(names, decision.By)
 		if err != nil {
 			return nil, err
+		}
+		entries := make(wireSlice[replayCorrection], 0, len(corrections[decision.ID]))
+		for _, correction := range corrections[decision.ID] {
+			before := correction.Before
+			if before == nil {
+				before = map[string]json.RawMessage{}
+			}
+			entries = append(entries, replayCorrection{
+				At:     clock.Local(correction.At),
+				By:     correction.By,
+				Why:    correction.Why,
+				Before: before,
+			})
 		}
 		out = append(out, replayDecision{
 			ID:          decision.ID,
@@ -813,7 +843,7 @@ func (r *replayReadState) buildDecisions(decisions []ledger.Decision, names map[
 			Undo:        decision.Undo,
 			By:          by,
 			At:          clock.Local(decision.At),
-			Corrections: make(wireSlice[any], 0),
+			Corrections: entries,
 		})
 	}
 	return out, nil
