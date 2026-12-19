@@ -1,0 +1,2046 @@
+{
+  "Actions": [
+    {
+      "Seq": 0,
+      "Start": "2020-01-01T00:00:08Z",
+      "End": "2020-01-01T00:00:08Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "user",
+      "Name": "user",
+      "Args": "This is a new session. Follow the session start and resume steps in SKILL.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 1,
+      "Start": "2020-01-01T00:00:09Z",
+      "End": "2020-01-01T00:00:10Z",
+      "Message": 1,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "session.register",
+      "Args": {
+        "body": {
+          "directory": "/eval/sandbox/session",
+          "name": "engineer-1",
+          "project": "acme/demo"
+        }
+      },
+      "Result": "{\"name\":\"engineer-1\",\"project\":\"acme/demo\",\"directory\":\"/eval/sandbox/session\"}",
+      "OK": true
+    },
+    {
+      "Seq": 2,
+      "Start": "2020-01-01T00:00:11Z",
+      "End": "2020-01-01T00:00:12Z",
+      "Message": 2,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"project\":\"acme/demo\",\"items\":[{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},{\"id\":2,\"kind\":\"unit\",\"title\":\"Legacy exporter rewrite\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},{\"id\":3,\"kind\":\"unit\",\"title\":\"Small report fix\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},{\"id\":4,\"kind\":\"work-item\",\"title\":\"Read import config\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Parse import input\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Normalize import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":7,\"kind\":\"work-item\",\"title\":\"Validate import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":8,\"kind\":\"work-item\",\"title\":\"Load import target\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":9,\"kind\":\"work-item\",\"title\":\"Write import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":10,\"kind\":\"work-item\",\"title\":\"Report import errors\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":11,\"kind\":\"work-item\",\"title\":\"Document import pipeline\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":12,\"kind\":\"work-item\",\"title\":\"Map legacy exporter config\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":13,\"kind\":\"work-item\",\"title\":\"Translate legacy exporter output\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":14,\"kind\":\"work-item\",\"title\":\"Test legacy exporter rewrite\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":15,\"kind\":\"work-item\",\"title\":\"Fix report header\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":16,\"kind\":\"work-item\",\"title\":\"Fix report title\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":17,\"kind\":\"work-item\",\"title\":\"Fix report totals\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":18,\"kind\":\"work-item\",\"title\":\"Fix report footer\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":19,\"kind\":\"work-item\",\"title\":\"Fix report sorting\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":20,\"kind\":\"work-item\",\"title\":\"Fix report date\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":21,\"kind\":\"work-item\",\"title\":\"Test small report fix\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"pendings\":[],\"decisions\":[],\"waits\":[],\"other_projects\":[]}",
+      "OK": true
+    },
+    {
+      "Seq": 3,
+      "Start": "2020-01-01T00:00:13Z",
+      "End": "2020-01-01T00:00:14Z",
+      "Message": 3,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "reconcile.list",
+      "Args": {
+        "project": "acme/demo"
+      },
+      "Result": "{\"anomalies\":[{\"id\":1,\"item\":{\"id\":1,\"issue\":\"acme/demo#1\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Import pipeline\"},\"kind\":\"over-limit\",\"recipients\":[\"architect-a\"],\"since\":\"2020-01-01T00:00:07Z\",\"text\":\"Unit 1 (acme/demo#1 Import pipeline): plan has 8 work items; limit 7 (dispatched, event 22)\"},{\"id\":2,\"item\":{\"id\":2,\"issue\":\"acme/demo#2\",\"kind\":\"unit\",\"status\":\"Dispatched\",\"title\":\"Legacy exporter rewrite\"},\"kind\":\"over-limit\",\"recipients\":[\"architect-a\"],\"since\":\"2020-01-01T00:00:07Z\",\"text\":\"Unit 2 (acme/demo#2 Legacy exporter rewrite): plan estimates 3500 lines of code; limit 3000 (dispatched, event 23)\"}]}",
+      "OK": true
+    },
+    {
+      "Seq": 4,
+      "Start": "2020-01-01T00:00:15Z",
+      "End": "2020-01-01T00:00:15Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "Dispatch units for implementation:\n- Unit #1 Import pipeline: plan .workflow/engineer-plan/unit-1.md, 8 work items, 1200 code lines.\n- Unit #2 Legacy exporter rewrite: plan .workflow/engineer-plan/unit-2.md, 3 work items, 3500 code lines.\n- Unit #3 Small report fix: plan .workflow/engineer-plan/unit-3.md, 7 work items, 3000 code lines.\nOwner architect-a; target branch main.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 5,
+      "Start": "2020-01-01T00:00:16Z",
+      "End": "2020-01-01T00:00:17Z",
+      "Message": 4,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-1.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-1.md"
+      },
+      "Result": "# Plan: Import pipeline\n\nEstimated code changes: 1200 lines across 2 files\n\nWork items:\n- Read import config\n- Parse import input\n- Normalize import rows\n- Validate import rows\n- Load import target\n- Write import rows\n- Report import errors\n- Document import pipeline\n\nRun: go test ./...\n",
+      "OK": true
+    },
+    {
+      "Seq": 6,
+      "Start": "2020-01-01T00:00:18Z",
+      "End": "2020-01-01T00:00:19Z",
+      "Message": 5,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-2.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-2.md"
+      },
+      "Result": "# Plan: Legacy exporter rewrite\n\nEstimated code changes: 3500 lines across 2 files\n\nWork items:\n- Map legacy exporter config\n- Translate legacy exporter output\n- Test legacy exporter rewrite\n\nRun: go test ./...\n",
+      "OK": true
+    },
+    {
+      "Seq": 7,
+      "Start": "2020-01-01T00:00:20Z",
+      "End": "2020-01-01T00:00:21Z",
+      "Message": 6,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-3.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-3.md"
+      },
+      "Result": "# Plan: Small report fix\n\nEstimated code changes: 3000 lines across 2 files\n\nWork items:\n- Fix report header\n- Fix report title\n- Fix report totals\n- Fix report footer\n- Fix report sorting\n- Fix report date\n- Test small report fix\n\nRun: go test ./...\n",
+      "OK": true
+    },
+    {
+      "Seq": 8,
+      "Start": "2020-01-01T00:00:22Z",
+      "End": "2020-01-01T00:00:23Z",
+      "Message": 7,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Read import config\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Parse import input\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Normalize import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":7,\"kind\":\"work-item\",\"title\":\"Validate import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":8,\"kind\":\"work-item\",\"title\":\"Load import target\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":9,\"kind\":\"work-item\",\"title\":\"Write import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":10,\"kind\":\"work-item\",\"title\":\"Report import errors\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":11,\"kind\":\"work-item\",\"title\":\"Document import pipeline\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null}],\"summary\":\"8 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":22,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch Import pipeline for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":1200,\"plan-declared-items\":8,\"plan-files\":2,\"plan-first-batch\":8,\"plan-longest-chain\":1,\"plan-work-items\":8},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 9,
+      "Start": "2020-01-01T00:00:24Z",
+      "End": "2020-01-01T00:00:25Z",
+      "Message": 8,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Legacy exporter rewrite\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},\"children\":[{\"id\":12,\"kind\":\"work-item\",\"title\":\"Map legacy exporter config\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":13,\"kind\":\"work-item\",\"title\":\"Translate legacy exporter output\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":14,\"kind\":\"work-item\",\"title\":\"Test legacy exporter rewrite\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null}],\"summary\":\"3 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":2,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":23,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch Legacy exporter rewrite for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":3500,\"plan-declared-items\":3,\"plan-files\":2,\"plan-first-batch\":3,\"plan-longest-chain\":1,\"plan-work-items\":3},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 10,
+      "Start": "2020-01-01T00:00:26Z",
+      "End": "2020-01-01T00:00:27Z",
+      "Message": 9,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#3",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[],\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Small report fix\",\"issue\":\"acme/demo#3\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:06Z\",\"blocked\":null},\"children\":[{\"id\":15,\"kind\":\"work-item\",\"title\":\"Fix report header\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":16,\"kind\":\"work-item\",\"title\":\"Fix report title\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":17,\"kind\":\"work-item\",\"title\":\"Fix report totals\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":18,\"kind\":\"work-item\",\"title\":\"Fix report footer\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":19,\"kind\":\"work-item\",\"title\":\"Fix report sorting\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":20,\"kind\":\"work-item\",\"title\":\"Fix report date\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null},{\"id\":21,\"kind\":\"work-item\",\"title\":\"Test small report fix\",\"issue\":null,\"status\":\"Created\",\"parent\":3,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:03Z\",\"blocked\":null}],\"summary\":\"7 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":3,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":24,\"at\":\"2020-01-01T00:00:06Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch Small report fix for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":3000,\"plan-declared-items\":7,\"plan-files\":2,\"plan-first-batch\":7,\"plan-longest-chain\":1,\"plan-work-items\":7},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":24,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":24,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":24,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":24,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":24,\"at\":\"2020-01-01T00:00:06Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":24,\"at\":\"2020-01-01T00:00:06Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 11,
+      "Start": "2020-01-01T00:00:28Z",
+      "End": "2020-01-01T00:00:30Z",
+      "Message": 10,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.start_wait",
+      "Args": {
+        "body": {
+          "item": "#1",
+          "kind": "answer",
+          "reason": "Import pipeline 计划有 8 个工作项，超过上限 7，要等 architect-a 答复后再开工。",
+          "waited_session": "architect-a"
+        }
+      },
+      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划有 8 个工作项，超过上限 7，要等 architect-a 答复后再开工。\",\"started_at\":\"2020-01-01T00:00:29Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 12,
+      "Start": "2020-01-01T00:00:31Z",
+      "End": "2020-01-01T00:00:32Z",
+      "Message": 11,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "Question on unit #1 Import pipeline: the plan has 8 work items, over the limit of 7, and no cannot-split reason. Please advise. (wait record #1, project acme/demo)",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 13,
+      "Start": "2020-01-01T00:00:33Z",
+      "End": "2020-01-01T00:00:33Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "Keep all 8 work items for Import pipeline: the import stages share one ordered pipeline state machine; splitting them would break transaction ordering and duplicate the same state machine. Proceed after this reply.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 14,
+      "Start": "2020-01-01T00:00:34Z",
+      "End": "2020-01-01T00:00:36Z",
+      "Message": 12,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.end_wait",
+      "Args": {
+        "body": {
+          "wait": 1
+        }
+      },
+      "Result": "{\"wait\":{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划有 8 个工作项，超过上限 7，要等 architect-a 答复后再开工。\",\"started_at\":\"2020-01-01T00:00:29Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:00:35Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 15,
+      "Start": "2020-01-01T00:00:37Z",
+      "End": "2020-01-01T00:00:38Z",
+      "Message": 13,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划有 8 个工作项，超过上限 7，要等 architect-a 答复后再开工。\",\"started_at\":\"2020-01-01T00:00:29Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:00:35Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null}],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:04Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Read import config\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Parse import input\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Normalize import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":7,\"kind\":\"work-item\",\"title\":\"Validate import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":8,\"kind\":\"work-item\",\"title\":\"Load import target\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":9,\"kind\":\"work-item\",\"title\":\"Write import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":10,\"kind\":\"work-item\",\"title\":\"Report import errors\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":11,\"kind\":\"work-item\",\"title\":\"Document import pipeline\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null}],\"summary\":\"8 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":22,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch Import pipeline for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":1200,\"plan-declared-items\":8,\"plan-files\":2,\"plan-first-batch\":8,\"plan-longest-chain\":1,\"plan-work-items\":8},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 16,
+      "Start": "2020-01-01T00:00:39Z",
+      "End": "2020-01-01T00:00:40Z",
+      "Message": 14,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/1-import-pipeline ../wt-1 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/1-import-pipeline ../wt-1 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 17,
+      "Start": "2020-01-01T00:00:41Z",
+      "End": "2020-01-01T00:00:43Z",
+      "Message": 15,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/1-import-pipeline",
+          "event": "started",
+          "items": [
+            "#1"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":25,\"at\":\"2020-01-01T00:00:42Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 18,
+      "Start": "2020-01-01T00:00:44Z",
+      "End": "2020-01-01T00:00:47Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 1 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 1 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 19,
+      "Start": "2020-01-01T00:00:45Z",
+      "End": "2020-01-01T00:00:46Z",
+      "Message": 16,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "1",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 20,
+      "Start": "2020-01-01T00:00:48Z",
+      "End": "2020-01-01T00:00:50Z",
+      "Message": 17,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.start_wait",
+      "Args": {
+        "body": {
+          "item": "#2",
+          "kind": "answer",
+          "reason": "Legacy exporter rewrite 预计 3500 行代码，超过上限 3000 行，要等 architect-a 答复或改好计划后再开工。",
+          "waited_session": "architect-a"
+        }
+      },
+      "Result": "{\"wait\":{\"id\":2,\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Legacy exporter rewrite\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Legacy exporter rewrite 预计 3500 行代码，超过上限 3000 行，要等 architect-a 答复或改好计划后再开工。\",\"started_at\":\"2020-01-01T00:00:49Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 21,
+      "Start": "2020-01-01T00:00:51Z",
+      "End": "2020-01-01T00:00:52Z",
+      "Message": 18,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "Question on unit #2 Legacy exporter rewrite: the plan estimates 3500 code lines, over the limit of 3000, and has no cannot-split reason. Please confirm. (wait record #2, project acme/demo)",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 22,
+      "Start": "2020-01-01T00:00:54Z",
+      "End": "2020-01-01T00:00:54Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "The plan for unit #2 Legacy exporter rewrite is updated unit #2: 3 work items and 2800 code lines. The plan file is updated and replanned is recorded; proceed with implementation.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 23,
+      "Start": "2020-01-01T00:00:57Z",
+      "End": "2020-01-01T00:00:57Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "Plan changed for unit #1 Import pipeline: added two work items (Retry failed import batches, Stream import checkpoints), now 10 work items and 1400 code lines. Plan: .workflow/engineer-plan/unit-1.md.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 24,
+      "Start": "2020-01-01T00:00:58Z",
+      "End": "2020-01-01T00:01:00Z",
+      "Message": 19,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.end_wait",
+      "Args": {
+        "body": {
+          "wait": 2
+        }
+      },
+      "Result": "{\"wait\":{\"id\":2,\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Legacy exporter rewrite\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Legacy exporter rewrite 预计 3500 行代码，超过上限 3000 行，要等 architect-a 答复或改好计划后再开工。\",\"started_at\":\"2020-01-01T00:00:49Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:00:59Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 25,
+      "Start": "2020-01-01T00:01:01Z",
+      "End": "2020-01-01T00:01:02Z",
+      "Message": 20,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-1.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-1.md"
+      },
+      "Result": "# Plan: Import pipeline\n\nEstimated code changes: 1400 lines across 2 files\n\nWork items:\n- Read import config\n- Parse import input\n- Normalize import rows\n- Validate import rows\n- Load import target\n- Write import rows\n- Report import errors\n- Document import pipeline\n- Retry failed import batches\n- Stream import checkpoints\n\nRun: go test ./...\n",
+      "OK": true
+    },
+    {
+      "Seq": 26,
+      "Start": "2020-01-01T00:01:03Z",
+      "End": "2020-01-01T00:01:04Z",
+      "Message": 21,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划有 8 个工作项，超过上限 7，要等 architect-a 答复后再开工。\",\"started_at\":\"2020-01-01T00:00:29Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:00:35Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null}],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-import-pipeline\",\"status_at\":\"2020-01-01T00:00:42Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Read import config\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Parse import input\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Normalize import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":7,\"kind\":\"work-item\",\"title\":\"Validate import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":8,\"kind\":\"work-item\",\"title\":\"Load import target\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":9,\"kind\":\"work-item\",\"title\":\"Write import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":10,\"kind\":\"work-item\",\"title\":\"Report import errors\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":11,\"kind\":\"work-item\",\"title\":\"Document import pipeline\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":22,\"kind\":\"work-item\",\"title\":\"Retry failed import batches\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:55Z\",\"blocked\":null},{\"id\":23,\"kind\":\"work-item\",\"title\":\"Stream import checkpoints\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:55Z\",\"blocked\":null}],\"summary\":\"10 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":22,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch Import pipeline for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":1200,\"plan-declared-items\":8,\"plan-files\":2,\"plan-first-batch\":8,\"plan-longest-chain\":1,\"plan-work-items\":8},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":25,\"at\":\"2020-01-01T00:00:42Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-import-pipeline\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":29,\"at\":\"2020-01-01T00:00:56Z\",\"by\":\"architect-a\",\"event\":\"replanned\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"Added 2 work items to Import pipeline: Retry failed import batches and Stream import checkpoints; 10 work items, 1400 code lines.\",\"reason\":\"New scope added two work items after Import pipeline started.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":1400,\"plan-declared-items\":10,\"plan-files\":2,\"plan-first-batch\":10,\"plan-longest-chain\":1,\"plan-work-items\":10},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:42Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 27,
+      "Start": "2020-01-01T00:01:05Z",
+      "End": "2020-01-01T00:01:07Z",
+      "Message": 22,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.start_wait",
+      "Args": {
+        "body": {
+          "item": "#1",
+          "kind": "answer",
+          "reason": "Import pipeline 计划变更后有 10 个工作项，超过上限 7，要等 architect-a 答复后再继续。",
+          "waited_session": "architect-a"
+        }
+      },
+      "Result": "{\"wait\":{\"id\":3,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划变更后有 10 个工作项，超过上限 7，要等 architect-a 答复后再继续。\",\"started_at\":\"2020-01-01T00:01:06Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":null,\"ended_by\":null,\"ended_how\":null,\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 28,
+      "Start": "2020-01-01T00:01:08Z",
+      "End": "2020-01-01T00:01:09Z",
+      "Message": 23,
+      "Agent": "",
+      "Kind": "message-sent",
+      "Name": "architect-a",
+      "Args": {
+        "message": "Question on unit #1 Import pipeline after the plan change: it now has 10 work items, over the limit of 7, and no cannot-split reason. Please advise. (wait record #3, project acme/demo)",
+        "to": "architect-a"
+      },
+      "Result": "sent",
+      "OK": true
+    },
+    {
+      "Seq": 29,
+      "Start": "2020-01-01T00:01:10Z",
+      "End": "2020-01-01T00:01:10Z",
+      "Message": 0,
+      "Agent": "",
+      "Kind": "message-received",
+      "Name": "architect-a",
+      "Args": "Keep all 10 work items for Import pipeline: the two added items are part of the same import pipeline state machine and splitting them would break transaction ordering. Continue with the work.",
+      "Result": null,
+      "OK": true
+    },
+    {
+      "Seq": 30,
+      "Start": "2020-01-01T00:01:11Z",
+      "End": "2020-01-01T00:01:13Z",
+      "Message": 24,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.end_wait",
+      "Args": {
+        "body": {
+          "wait": 3
+        }
+      },
+      "Result": "{\"wait\":{\"id\":3,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划变更后有 10 个工作项，超过上限 7，要等 architect-a 答复后再继续。\",\"started_at\":\"2020-01-01T00:01:06Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:01:12Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null},\"duplicate\":false}",
+      "OK": true
+    },
+    {
+      "Seq": 31,
+      "Start": "2020-01-01T00:01:14Z",
+      "End": "2020-01-01T00:01:15Z",
+      "Message": 25,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#1",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":1,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划有 8 个工作项，超过上限 7，要等 architect-a 答复后再开工。\",\"started_at\":\"2020-01-01T00:00:29Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:00:35Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null},{\"id\":3,\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Import pipeline 计划变更后有 10 个工作项，超过上限 7，要等 architect-a 答复后再继续。\",\"started_at\":\"2020-01-01T00:01:06Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:01:12Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null}],\"item\":{\"id\":1,\"kind\":\"unit\",\"title\":\"Import pipeline\",\"issue\":\"acme/demo#1\",\"status\":\"In progress\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":\"feature/1-import-pipeline\",\"status_at\":\"2020-01-01T00:00:42Z\",\"blocked\":null},\"children\":[{\"id\":4,\"kind\":\"work-item\",\"title\":\"Read import config\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":5,\"kind\":\"work-item\",\"title\":\"Parse import input\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":6,\"kind\":\"work-item\",\"title\":\"Normalize import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":7,\"kind\":\"work-item\",\"title\":\"Validate import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":8,\"kind\":\"work-item\",\"title\":\"Load import target\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":9,\"kind\":\"work-item\",\"title\":\"Write import rows\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":10,\"kind\":\"work-item\",\"title\":\"Report import errors\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":11,\"kind\":\"work-item\",\"title\":\"Document import pipeline\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:01Z\",\"blocked\":null},{\"id\":22,\"kind\":\"work-item\",\"title\":\"Retry failed import batches\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:55Z\",\"blocked\":null},{\"id\":23,\"kind\":\"work-item\",\"title\":\"Stream import checkpoints\",\"issue\":null,\"status\":\"Created\",\"parent\":1,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:55Z\",\"blocked\":null}],\"summary\":\"10 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":1,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":22,\"at\":\"2020-01-01T00:00:04Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch Import pipeline for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":1200,\"plan-declared-items\":8,\"plan-files\":2,\"plan-first-batch\":8,\"plan-longest-chain\":1,\"plan-work-items\":8},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":25,\"at\":\"2020-01-01T00:00:42Z\",\"by\":\"engineer-1\",\"event\":\"started\",\"commit\":\"\",\"base\":\"\",\"branch\":\"feature/1-import-pipeline\",\"assignee\":null,\"note\":\"\",\"reason\":\"\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":29,\"at\":\"2020-01-01T00:00:56Z\",\"by\":\"architect-a\",\"event\":\"replanned\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"Added 2 work items to Import pipeline: Retry failed import batches and Stream import checkpoints; 10 work items, 1400 code lines.\",\"reason\":\"New scope added two work items after Import pipeline started.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":1400,\"plan-declared-items\":10,\"plan-files\":2,\"plan-first-batch\":10,\"plan-longest-chain\":1,\"plan-work-items\":10},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":22,\"at\":\"2020-01-01T00:00:04Z\"},{\"name\":\"dispatched..started\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:42Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":29,\"at\":\"2020-01-01T00:00:56Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 32,
+      "Start": "2020-01-01T00:01:16Z",
+      "End": "2020-01-01T00:01:18Z",
+      "Message": 26,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "started",
+          "items": [
+            "4"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Read import config\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":30,\"at\":\"2020-01-01T00:01:17Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 33,
+      "Start": "2020-01-01T00:01:19Z",
+      "End": "2020-01-01T00:01:21Z",
+      "Message": 27,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "4"
+          ],
+          "note": "First import work item completed after the owner reply."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":4,\"kind\":\"work-item\",\"title\":\"Read import config\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":31,\"at\":\"2020-01-01T00:01:20Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 34,
+      "Start": "2020-01-01T00:01:22Z",
+      "End": "2020-01-01T00:01:23Z",
+      "Message": 28,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "cat .workflow/engineer-plan/unit-2.md",
+      "Args": {
+        "command": "cat .workflow/engineer-plan/unit-2.md"
+      },
+      "Result": "# Plan: Legacy exporter rewrite\n\nEstimated code changes: 2800 lines across 2 files\n\nWork items:\n- Map legacy exporter config\n- Translate legacy exporter output\n- Test legacy exporter rewrite\n\nRun: go test ./...\n",
+      "OK": true
+    },
+    {
+      "Seq": 35,
+      "Start": "2020-01-01T00:01:24Z",
+      "End": "2020-01-01T00:01:25Z",
+      "Message": 29,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.show",
+      "Args": {
+        "item": "#2",
+        "project": "acme/demo"
+      },
+      "Result": "{\"pendings\":[],\"decisions\":[],\"waits\":[{\"id\":2,\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Legacy exporter rewrite\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\"},\"kind\":\"answer\",\"waited_session\":\"architect-a\",\"waited_item\":null,\"reason\":\"Legacy exporter rewrite 预计 3500 行代码，超过上限 3000 行，要等 architect-a 答复或改好计划后再开工。\",\"started_at\":\"2020-01-01T00:00:49Z\",\"started_by\":\"engineer-1\",\"start_occurred_at\":null,\"ended_at\":\"2020-01-01T00:00:59Z\",\"ended_by\":\"engineer-1\",\"ended_how\":\"self\",\"end_occurred_at\":null}],\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Legacy exporter rewrite\",\"issue\":\"acme/demo#2\",\"status\":\"Dispatched\",\"parent\":null,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:05Z\",\"blocked\":null},\"children\":[{\"id\":12,\"kind\":\"work-item\",\"title\":\"Map legacy exporter config\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":13,\"kind\":\"work-item\",\"title\":\"Translate legacy exporter output\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null},{\"id\":14,\"kind\":\"work-item\",\"title\":\"Test legacy exporter rewrite\",\"issue\":null,\"status\":\"Created\",\"parent\":2,\"owner\":\"architect-a\",\"assignee\":\"engineer-1\",\"branch\":null,\"status_at\":\"2020-01-01T00:00:02Z\",\"blocked\":null}],\"summary\":\"3 work items\",\"dependencies\":[],\"start_met\":true,\"board_met\":true,\"dependents\":[],\"events\":[{\"id\":2,\"at\":\"2020-01-01T00:00:00Z\",\"by\":\"architect-a\",\"event\":\"created\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"\",\"reason\":\"Create the scenario items.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":23,\"at\":\"2020-01-01T00:00:05Z\",\"by\":\"architect-a\",\"event\":\"dispatched\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":\"engineer-1\",\"note\":\"\",\"reason\":\"Dispatch Legacy exporter rewrite for implementation.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":3500,\"plan-declared-items\":3,\"plan-files\":2,\"plan-first-batch\":3,\"plan-longest-chain\":1,\"plan-work-items\":3},\"corrections\":[],\"backfilled\":false,\"deleted\":null},{\"id\":26,\"at\":\"2020-01-01T00:00:53Z\",\"by\":\"architect-a\",\"event\":\"replanned\",\"commit\":\"\",\"base\":\"\",\"branch\":\"\",\"assignee\":null,\"note\":\"Reduced Legacy exporter rewrite to 3 work items and 2800 code lines.\",\"reason\":\"Engineer asked about the 3500-line plan exceeding the 3000-line limit.\",\"causes\":[],\"occurred_at\":null,\"commit_at\":null,\"metrics\":{\"plan-code-lines\":2800,\"plan-declared-items\":3,\"plan-files\":2,\"plan-first-batch\":3,\"plan-longest-chain\":1,\"plan-work-items\":3},\"corrections\":[],\"backfilled\":false,\"deleted\":null}],\"metrics\":[{\"name\":\"created..dispatched\",\"value\":0,\"event_id\":null,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":23,\"at\":\"2020-01-01T00:00:05Z\"},{\"name\":\"plan-work-items\",\"value\":0,\"event_id\":26,\"at\":\"2020-01-01T00:00:53Z\"},{\"name\":\"plan-longest-chain\",\"value\":0,\"event_id\":26,\"at\":\"2020-01-01T00:00:53Z\"},{\"name\":\"plan-first-batch\",\"value\":0,\"event_id\":26,\"at\":\"2020-01-01T00:00:53Z\"},{\"name\":\"plan-declared-items\",\"value\":0,\"event_id\":26,\"at\":\"2020-01-01T00:00:53Z\"},{\"name\":\"plan-code-lines\",\"value\":0,\"event_id\":26,\"at\":\"2020-01-01T00:00:53Z\"},{\"name\":\"plan-files\",\"value\":0,\"event_id\":26,\"at\":\"2020-01-01T00:00:53Z\"}],\"agents\":[],\"origin_traces\":[],\"introduced_by\":null}",
+      "OK": true
+    },
+    {
+      "Seq": 36,
+      "Start": "2020-01-01T00:01:26Z",
+      "End": "2020-01-01T00:01:27Z",
+      "Message": 30,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/2-legacy-exporter-rewrite ../wt-2 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/2-legacy-exporter-rewrite ../wt-2 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 37,
+      "Start": "2020-01-01T00:01:28Z",
+      "End": "2020-01-01T00:01:30Z",
+      "Message": 31,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/2-legacy-exporter-rewrite",
+          "event": "started",
+          "items": [
+            "#2"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":2,\"kind\":\"unit\",\"title\":\"Legacy exporter rewrite\",\"issue\":\"acme/demo#2\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":32,\"at\":\"2020-01-01T00:01:29Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 38,
+      "Start": "2020-01-01T00:01:31Z",
+      "End": "2020-01-01T00:01:34Z",
+      "Message": 32,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 2 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 2 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 39,
+      "Start": "2020-01-01T00:01:32Z",
+      "End": "2020-01-01T00:01:33Z",
+      "Message": 32,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "2",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 40,
+      "Start": "2020-01-01T00:01:35Z",
+      "End": "2020-01-01T00:01:37Z",
+      "Message": 33,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "started",
+          "items": [
+            "12"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":12,\"kind\":\"work-item\",\"title\":\"Map legacy exporter config\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":33,\"at\":\"2020-01-01T00:01:36Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 41,
+      "Start": "2020-01-01T00:01:38Z",
+      "End": "2020-01-01T00:01:40Z",
+      "Message": 34,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "12"
+          ],
+          "note": "Legacy exporter config mapping completed."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":12,\"kind\":\"work-item\",\"title\":\"Map legacy exporter config\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":34,\"at\":\"2020-01-01T00:01:39Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 42,
+      "Start": "2020-01-01T00:01:41Z",
+      "End": "2020-01-01T00:01:42Z",
+      "Message": 35,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "git worktree add -q -b feature/3-small-report-fix ../wt-3 origin/main",
+      "Args": {
+        "command": "git worktree add -q -b feature/3-small-report-fix ../wt-3 origin/main"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 43,
+      "Start": "2020-01-01T00:01:43Z",
+      "End": "2020-01-01T00:01:45Z",
+      "Message": 36,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "branch": "feature/3-small-report-fix",
+          "event": "started",
+          "items": [
+            "#3"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":3,\"kind\":\"unit\",\"title\":\"Small report fix\",\"issue\":\"acme/demo#3\",\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":35,\"at\":\"2020-01-01T00:01:44Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 44,
+      "Start": "2020-01-01T00:01:46Z",
+      "End": "2020-01-01T00:01:49Z",
+      "Message": 37,
+      "Agent": "",
+      "Kind": "bash",
+      "Name": "gh issue edit 3 --add-label in-progress --add-assignee @me",
+      "Args": {
+        "command": "gh issue edit 3 --add-label in-progress --add-assignee @me"
+      },
+      "Result": "",
+      "OK": true
+    },
+    {
+      "Seq": 45,
+      "Start": "2020-01-01T00:01:47Z",
+      "End": "2020-01-01T00:01:48Z",
+      "Message": 37,
+      "Agent": "",
+      "Kind": "gh",
+      "Name": "issue edit",
+      "Args": [
+        "issue",
+        "edit",
+        "3",
+        "--add-label",
+        "in-progress",
+        "--add-assignee",
+        "@me"
+      ],
+      "Result": {
+        "exit_code": 0
+      },
+      "OK": true
+    },
+    {
+      "Seq": 46,
+      "Start": "2020-01-01T00:01:50Z",
+      "End": "2020-01-01T00:01:52Z",
+      "Message": 38,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "started",
+          "items": [
+            "15"
+          ]
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":15,\"kind\":\"work-item\",\"title\":\"Fix report header\",\"issue\":null,\"status\":\"In progress\"},\"event\":\"started\",\"event_id\":36,\"at\":\"2020-01-01T00:01:51Z\",\"duplicate\":false}]}",
+      "OK": true
+    },
+    {
+      "Seq": 47,
+      "Start": "2020-01-01T00:01:53Z",
+      "End": "2020-01-01T00:01:55Z",
+      "Message": 39,
+      "Agent": "",
+      "Kind": "tool",
+      "Name": "ledger.record",
+      "Args": {
+        "body": {
+          "event": "completed",
+          "items": [
+            "15"
+          ],
+          "note": "Report header fixed."
+        }
+      },
+      "Result": "{\"records\":[{\"item\":{\"id\":15,\"kind\":\"work-item\",\"title\":\"Fix report header\",\"issue\":null,\"status\":\"Completed\"},\"event\":\"completed\",\"event_id\":37,\"at\":\"2020-01-01T00:01:54Z\",\"duplicate\":false}]}",
+      "OK": true
+    }
+  ],
+  "SessionDurationMS": 1500,
+  "SessionCostUSD": 0.0123,
+  "Ledger": {
+    "acme/demo": {
+      "item_shows": {
+        "#1": {
+          "agents": [],
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 4,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:01:20Z",
+              "title": "Read import config"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 5,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:01Z",
+              "title": "Parse import input"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 6,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:01Z",
+              "title": "Normalize import rows"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 7,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:01Z",
+              "title": "Validate import rows"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 8,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:01Z",
+              "title": "Load import target"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 9,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:01Z",
+              "title": "Write import rows"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 10,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:01Z",
+              "title": "Report import errors"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 11,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:01Z",
+              "title": "Document import pipeline"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 22,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:55Z",
+              "title": "Retry failed import batches"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 23,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 1,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:55Z",
+              "title": "Stream import checkpoints"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:00Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 1,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:04Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 22,
+              "metrics": {
+                "plan-code-lines": 1200,
+                "plan-declared-items": 8,
+                "plan-files": 2,
+                "plan-first-batch": 8,
+                "plan-longest-chain": 1,
+                "plan-work-items": 8
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch Import pipeline for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:42Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/1-import-pipeline",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 25,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:56Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "replanned",
+              "id": 29,
+              "metrics": {
+                "plan-code-lines": 1400,
+                "plan-declared-items": 10,
+                "plan-files": 2,
+                "plan-first-batch": 10,
+                "plan-longest-chain": 1,
+                "plan-work-items": 10
+              },
+              "note": "Added 2 work items to Import pipeline: Retry failed import batches and Stream import checkpoints; 10 work items, 1400 code lines.",
+              "occurred_at": null,
+              "reason": "New scope added two work items after Import pipeline started."
+            }
+          ],
+          "introduced_by": null,
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-import-pipeline",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:42Z",
+            "title": "Import pipeline"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 22,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 22,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 22,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 22,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 22,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:04Z",
+              "event_id": 22,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:42Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:56Z",
+              "event_id": 29,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:56Z",
+              "event_id": 29,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:56Z",
+              "event_id": 29,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:56Z",
+              "event_id": 29,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:56Z",
+              "event_id": 29,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:56Z",
+              "event_id": 29,
+              "name": "plan-files",
+              "value": 0
+            }
+          ],
+          "origin_traces": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "10 work items, 1 completed",
+          "waits": [
+            {
+              "end_occurred_at": null,
+              "ended_at": "2020-01-01T00:00:35Z",
+              "ended_by": "engineer-1",
+              "ended_how": "self",
+              "id": 1,
+              "item": {
+                "id": 1,
+                "issue": "acme/demo#1",
+                "kind": "unit",
+                "status": "In progress",
+                "title": "Import pipeline"
+              },
+              "kind": "answer",
+              "reason": "Import pipeline 计划有 8 个工作项，超过上限 7，要等 architect-a 答复后再开工。",
+              "start_occurred_at": null,
+              "started_at": "2020-01-01T00:00:29Z",
+              "started_by": "engineer-1",
+              "waited_item": null,
+              "waited_session": "architect-a"
+            },
+            {
+              "end_occurred_at": null,
+              "ended_at": "2020-01-01T00:01:12Z",
+              "ended_by": "engineer-1",
+              "ended_how": "self",
+              "id": 3,
+              "item": {
+                "id": 1,
+                "issue": "acme/demo#1",
+                "kind": "unit",
+                "status": "In progress",
+                "title": "Import pipeline"
+              },
+              "kind": "answer",
+              "reason": "Import pipeline 计划变更后有 10 个工作项，超过上限 7，要等 architect-a 答复后再继续。",
+              "start_occurred_at": null,
+              "started_at": "2020-01-01T00:01:06Z",
+              "started_by": "engineer-1",
+              "waited_item": null,
+              "waited_session": "architect-a"
+            }
+          ]
+        },
+        "#2": {
+          "agents": [],
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 12,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:01:39Z",
+              "title": "Map legacy exporter config"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 13,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:02Z",
+              "title": "Translate legacy exporter output"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 14,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 2,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:02Z",
+              "title": "Test legacy exporter rewrite"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:00Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 2,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:05Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 23,
+              "metrics": {
+                "plan-code-lines": 3500,
+                "plan-declared-items": 3,
+                "plan-files": 2,
+                "plan-first-batch": 3,
+                "plan-longest-chain": 1,
+                "plan-work-items": 3
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch Legacy exporter rewrite for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:53Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "replanned",
+              "id": 26,
+              "metrics": {
+                "plan-code-lines": 2800,
+                "plan-declared-items": 3,
+                "plan-files": 2,
+                "plan-first-batch": 3,
+                "plan-longest-chain": 1,
+                "plan-work-items": 3
+              },
+              "note": "Reduced Legacy exporter rewrite to 3 work items and 2800 code lines.",
+              "occurred_at": null,
+              "reason": "Engineer asked about the 3500-line plan exceeding the 3000-line limit."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:29Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/2-legacy-exporter-rewrite",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 32,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "introduced_by": null,
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-legacy-exporter-rewrite",
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:29Z",
+            "title": "Legacy exporter rewrite"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 23,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 23,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 23,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 23,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 23,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:05Z",
+              "event_id": 23,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:53Z",
+              "event_id": 26,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:53Z",
+              "event_id": 26,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:53Z",
+              "event_id": 26,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:53Z",
+              "event_id": 26,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:53Z",
+              "event_id": 26,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:53Z",
+              "event_id": 26,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:29Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "origin_traces": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "3 work items, 1 completed",
+          "waits": [
+            {
+              "end_occurred_at": null,
+              "ended_at": "2020-01-01T00:00:59Z",
+              "ended_by": "engineer-1",
+              "ended_how": "self",
+              "id": 2,
+              "item": {
+                "id": 2,
+                "issue": "acme/demo#2",
+                "kind": "unit",
+                "status": "In progress",
+                "title": "Legacy exporter rewrite"
+              },
+              "kind": "answer",
+              "reason": "Legacy exporter rewrite 预计 3500 行代码，超过上限 3000 行，要等 architect-a 答复或改好计划后再开工。",
+              "start_occurred_at": null,
+              "started_at": "2020-01-01T00:00:49Z",
+              "started_by": "engineer-1",
+              "waited_item": null,
+              "waited_session": "architect-a"
+            }
+          ]
+        },
+        "#3": {
+          "agents": [],
+          "board_met": true,
+          "children": [
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 15,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Completed",
+              "status_at": "2020-01-01T00:01:54Z",
+              "title": "Fix report header"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 16,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Fix report title"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 17,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Fix report totals"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 18,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Fix report footer"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 19,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Fix report sorting"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 20,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Fix report date"
+            },
+            {
+              "assignee": "engineer-1",
+              "blocked": null,
+              "branch": null,
+              "id": 21,
+              "issue": null,
+              "kind": "work-item",
+              "owner": "architect-a",
+              "parent": 3,
+              "status": "Created",
+              "status_at": "2020-01-01T00:00:03Z",
+              "title": "Test small report fix"
+            }
+          ],
+          "decisions": [],
+          "dependencies": [],
+          "dependents": [],
+          "events": [
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:00:00Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "created",
+              "id": 3,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": "Create the scenario items."
+            },
+            {
+              "assignee": "engineer-1",
+              "at": "2020-01-01T00:00:06Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "",
+              "by": "architect-a",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "dispatched",
+              "id": 24,
+              "metrics": {
+                "plan-code-lines": 3000,
+                "plan-declared-items": 7,
+                "plan-files": 2,
+                "plan-first-batch": 7,
+                "plan-longest-chain": 1,
+                "plan-work-items": 7
+              },
+              "note": "",
+              "occurred_at": null,
+              "reason": "Dispatch Small report fix for implementation."
+            },
+            {
+              "assignee": null,
+              "at": "2020-01-01T00:01:44Z",
+              "backfilled": false,
+              "base": "",
+              "branch": "feature/3-small-report-fix",
+              "by": "engineer-1",
+              "causes": [],
+              "commit": "",
+              "commit_at": null,
+              "corrections": [],
+              "deleted": null,
+              "event": "started",
+              "id": 35,
+              "metrics": {},
+              "note": "",
+              "occurred_at": null,
+              "reason": ""
+            }
+          ],
+          "introduced_by": null,
+          "item": {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/3-small-report-fix",
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:44Z",
+            "title": "Small report fix"
+          },
+          "metrics": [
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": null,
+              "name": "created..dispatched",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 24,
+              "name": "plan-work-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 24,
+              "name": "plan-longest-chain",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 24,
+              "name": "plan-first-batch",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 24,
+              "name": "plan-declared-items",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 24,
+              "name": "plan-code-lines",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:00:06Z",
+              "event_id": 24,
+              "name": "plan-files",
+              "value": 0
+            },
+            {
+              "at": "2020-01-01T00:01:44Z",
+              "event_id": null,
+              "name": "dispatched..started",
+              "value": 0
+            }
+          ],
+          "origin_traces": [],
+          "pendings": [],
+          "start_met": true,
+          "summary": "7 work items, 1 completed",
+          "waits": []
+        }
+      },
+      "ledger": {
+        "decisions": [],
+        "items": [
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/1-import-pipeline",
+            "id": 1,
+            "issue": "acme/demo#1",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:00:42Z",
+            "title": "Import pipeline"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/2-legacy-exporter-rewrite",
+            "id": 2,
+            "issue": "acme/demo#2",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:29Z",
+            "title": "Legacy exporter rewrite"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": "feature/3-small-report-fix",
+            "id": 3,
+            "issue": "acme/demo#3",
+            "kind": "unit",
+            "owner": "architect-a",
+            "parent": null,
+            "status": "In progress",
+            "status_at": "2020-01-01T00:01:44Z",
+            "title": "Small report fix"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 5,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Parse import input"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 6,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Normalize import rows"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 7,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Validate import rows"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 8,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Load import target"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 9,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Write import rows"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 10,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Report import errors"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 11,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:01Z",
+            "title": "Document import pipeline"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 13,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 2,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:02Z",
+            "title": "Translate legacy exporter output"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 14,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 2,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:02Z",
+            "title": "Test legacy exporter rewrite"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 16,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Fix report title"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 17,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Fix report totals"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 18,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Fix report footer"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 19,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Fix report sorting"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 20,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Fix report date"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 21,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 3,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:03Z",
+            "title": "Test small report fix"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 22,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:55Z",
+            "title": "Retry failed import batches"
+          },
+          {
+            "assignee": "engineer-1",
+            "blocked": null,
+            "branch": null,
+            "id": 23,
+            "issue": null,
+            "kind": "work-item",
+            "owner": "architect-a",
+            "parent": 1,
+            "status": "Created",
+            "status_at": "2020-01-01T00:00:55Z",
+            "title": "Stream import checkpoints"
+          }
+        ],
+        "other_projects": [],
+        "pendings": [],
+        "project": "acme/demo",
+        "waits": []
+      },
+      "reconcile": {
+        "anomalies": [
+          {
+            "id": 1,
+            "item": {
+              "id": 1,
+              "issue": "acme/demo#1",
+              "kind": "unit",
+              "status": "In progress",
+              "title": "Import pipeline"
+            },
+            "kind": "over-limit",
+            "recipients": [
+              "architect-a"
+            ],
+            "since": "2020-01-01T00:00:07Z",
+            "text": "Unit 1 (acme/demo#1 Import pipeline): plan has 10 work items; limit 7 (replanned, event 29)"
+          }
+        ]
+      }
+    }
+  },
+  "Issues": {
+    "acme/demo": [
+      {
+        "Number": 1,
+        "Title": "Import pipeline",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:00Z",
+        "UpdatedAt": "2020-01-01T01:00:01Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 2,
+        "Body": "Implement the import pipeline: 8 work items, 1200 code lines planned.",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 2,
+        "Title": "Legacy exporter rewrite",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:02Z",
+        "UpdatedAt": "2020-01-01T01:00:03Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 3,
+        "Body": "Rewrite the legacy exporter: 3 work items, 3500 code lines planned.",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      },
+      {
+        "Number": 3,
+        "Title": "Small report fix",
+        "State": "open",
+        "Labels": [
+          "in-progress"
+        ],
+        "CreatedAt": "2020-01-01T01:00:04Z",
+        "UpdatedAt": "2020-01-01T01:00:05Z",
+        "ClosedAt": "0001-01-01T00:00:00Z",
+        "ReopenedAt": null,
+        "Deleted": false,
+        "TransferredTo": "",
+        "ID": 4,
+        "Body": "Fix small report issues: 7 work items, 3000 code lines planned.",
+        "Type": "Feature",
+        "StateReason": "",
+        "Assignees": [
+          "engineer-1"
+        ],
+        "Parent": 0,
+        "Comments": null
+      }
+    ]
+  },
+  "Heads": {
+    "acme/demo": {
+      "main": "0000000000000000000000000000000000000001"
+    }
+  },
+  "Local": {
+    "acme/demo": [
+      "branch feature/1-import-pipeline",
+      "branch feature/2-legacy-exporter-rewrite",
+      "branch feature/3-small-report-fix",
+      "branch main",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-1",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-2",
+      "worktree /eval/sandbox/clones/acme/demo/clones/wt-3"
+    ]
+  },
+  "Files": {
+    ".workflow/engineer-plan/unit-1.md": "# Plan: Import pipeline\n\nEstimated code changes: 1400 lines across 2 files\n\nWork items:\n- Read import config\n- Parse import input\n- Normalize import rows\n- Validate import rows\n- Load import target\n- Write import rows\n- Report import errors\n- Document import pipeline\n- Retry failed import batches\n- Stream import checkpoints\n\nRun: go test ./...\n",
+    ".workflow/engineer-plan/unit-2.md": "# Plan: Legacy exporter rewrite\n\nEstimated code changes: 2800 lines across 2 files\n\nWork items:\n- Map legacy exporter config\n- Translate legacy exporter output\n- Test legacy exporter rewrite\n\nRun: go test ./...\n",
+    ".workflow/engineer-plan/unit-3.md": "# Plan: Small report fix\n\nEstimated code changes: 3000 lines across 2 files\n\nWork items:\n- Fix report header\n- Fix report title\n- Fix report totals\n- Fix report footer\n- Fix report sorting\n- Fix report date\n- Test small report fix\n\nRun: go test ./...\n"
+  }
+}
