@@ -361,11 +361,29 @@ button {
   gap: 0.5rem;
 }
 
+#replay-sessions .session-track {
+  position: relative;
+  height: 1.6rem;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  border-radius: 0.25rem;
+}
+
 #replay-sessions [data-kind] {
-  display: inline-block;
-  min-width: 0.75rem;
-  min-height: 1.1rem;
-  margin-right: 0.15rem;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 0.25rem;
+  line-height: calc(1.6rem - 2px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 #replay-sessions [data-kind="busy"] {
@@ -390,9 +408,11 @@ button {
 }
 
 #replay-sessions [data-kind="wait"] {
-  background: var(--wait-bg);
+  z-index: 2;
+  background: color-mix(in srgb, var(--wait-bg) 62%, transparent);
   border: 1px solid var(--wait-border);
   color: var(--warn-fg);
+  font-weight: 600;
 }
 
 #replay-sessions [data-kind="unknown"],

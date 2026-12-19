@@ -147,7 +147,9 @@ function renderRows(sessionsRoot, root, model, sessionFilter, doc) {
     track.className = "session-track";
 
     for (const segment of segments) {
-      track.append(renderBaseSegment(doc, segment, sessionName, root));
+      const node = renderBaseSegment(doc, segment, sessionName, root);
+      positionSegment(node, segment.startMs, segment.endMs, fromMs, toMs);
+      track.append(node);
     }
     for (const wait of sessionWaits) {
       const interval = waitInterval(wait, nowMs);
@@ -158,7 +160,9 @@ function renderRows(sessionsRoot, root, model, sessionFilter, doc) {
       if (!clipped) {
         continue;
       }
-      track.append(renderWaitSegment(doc, wait, clipped.startMs, clipped.endMs));
+      const node = renderWaitSegment(doc, wait, clipped.startMs, clipped.endMs);
+      positionSegment(node, clipped.startMs, clipped.endMs, fromMs, toMs);
+      track.append(node);
     }
 
     article.append(label, track);
@@ -509,6 +513,18 @@ function clipInterval(startMs, endMs, fromMs, toMs) {
   const clippedStart = Math.max(startMs, fromMs);
   const clippedEnd = Math.min(endMs, toMs);
   return clippedEnd > clippedStart ? { startMs: clippedStart, endMs: clippedEnd } : null;
+}
+
+function positionSegment(el, startMs, endMs, fromMs, toMs) {
+  const span = toMs - fromMs;
+  const start = Math.max(startMs, fromMs);
+  const end = Math.min(endMs, toMs);
+  if (span <= 0 || end <= start) {
+    el.style.display = "none";
+    return;
+  }
+  el.style.left = `${((start - fromMs) / span) * 100}%`;
+  el.style.width = `${((end - start) / span) * 100}%`;
 }
 
 async function loadDetails(root, sessionName, startMs, endMs, doc) {

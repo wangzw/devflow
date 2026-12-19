@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -75,6 +76,30 @@ type replaySessionsLoadResult struct {
 	OK     bool   `json:"ok"`
 	State  string `json:"state"`
 	Detail string `json:"detail"`
+}
+
+type replaySessionsRect struct {
+	Left   float64 `json:"left"`
+	Top    float64 `json:"top"`
+	Right  float64 `json:"right"`
+	Bottom float64 `json:"bottom"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+type replaySessionsGeometryElement struct {
+	Kind      string             `json:"kind"`
+	WaitID    string             `json:"waitId"`
+	Start     string             `json:"start"`
+	End       string             `json:"end"`
+	Rect      replaySessionsRect `json:"rect"`
+	HitKind   string             `json:"hitKind"`
+	HitWaitID string             `json:"hitWaitId"`
+}
+
+type replaySessionsGeometry struct {
+	Track    replaySessionsRect              `json:"track"`
+	Elements []replaySessionsGeometryElement `json:"elements"`
 }
 
 const replaySessionsHarnessScript = `(() => {
@@ -187,6 +212,49 @@ const replaySessionsHarnessScript = `(() => {
       requestCount: state.requests.length,
       requests: state.requests,
     };
+  };
+  const rectOf = (el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+    };
+  };
+  window.__inspectReplayTrackGeometry = (session) => {
+    const row = Array.from(
+      document.querySelectorAll("#replay-sessions article.replay-session"),
+    ).find((element) => element.dataset.session === session);
+    if (!row) {
+      return null;
+    }
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    const track = row.querySelector(".session-track");
+    if (!track) {
+      return null;
+    }
+    const trackRect = rectOf(track);
+    const elements = Array.from(track.querySelectorAll("[data-kind]")).map((el) => {
+      const rect = rectOf(el);
+      const hit = document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      );
+      const hitSegment = hit && hit.closest ? hit.closest("[data-kind]") : null;
+      return {
+        kind: el.dataset.kind || "",
+        waitId: el.dataset.waitId || "",
+        start: el.dataset.start || "",
+        end: el.dataset.end || "",
+        rect,
+        hitKind: hitSegment ? hitSegment.dataset.kind || "" : "",
+        hitWaitId: hitSegment ? hitSegment.dataset.waitId || "" : "",
+      };
+    });
+    return { track: trackRect, elements };
   };
   return true;
 })()`
@@ -343,6 +411,72 @@ func replaySessionsParseTime(t *testing.T, value string) time.Time {
 		t.Fatalf("parse time %q: %v", value, err)
 	}
 	return parsed
+}
+
+func replaySessionsGeometryOf(t *testing.T, ctx context.Context, session string) replaySessionsGeometry {
+	t.Helper()
+	expr := fmt.Sprintf(`(() => window.__inspectReplayTrackGeometry(%s))()`, jsLiteral(session))
+	geometry := evalValue[replaySessionsGeometry](t, ctx, expr)
+	if geometry.Track.Width <= 0 || len(geometry.Elements) == 0 {
+		t.Fatalf("track geometry for session %q is empty: %+v", session, geometry)
+	}
+	return geometry
+}
+
+func replaySessionsElementName(element replaySessionsGeometryElement) string {
+	if element.WaitID != "" {
+		return element.Kind + "#" + element.WaitID
+	}
+	return element.Kind
+}
+
+func replaySessionsAssertProportional(
+	t *testing.T,
+	session string,
+	geometry replaySessionsGeometry,
+	from, to time.Time,
+) {
+	t.Helper()
+	span := to.Sub(from)
+	if span <= 0 {
+		t.Fatalf("proportional window %v..%v is empty", from, to)
+	}
+	tolerance := math.Max(1.5, geometry.Track.Width*0.005)
+	for _, element := range geometry.Elements {
+		start := replaySessionsParseTime(t, element.Start)
+		end := replaySessionsParseTime(t, element.End)
+		wantLeft := geometry.Track.Left + geometry.Track.Width*float64(start.Sub(from))/float64(span)
+		wantRight := geometry.Track.Left + geometry.Track.Width*float64(end.Sub(from))/float64(span)
+		if math.Abs(element.Rect.Left-wantLeft) > tolerance ||
+			math.Abs(element.Rect.Right-wantRight) > tolerance {
+			t.Errorf(
+				"%s %s [%s,%s) rect = [%.1f, %.1f], want proportional [%.1f, %.1f] in track [%.1f, %.1f]",
+				session,
+				replaySessionsElementName(element),
+				element.Start,
+				element.End,
+				element.Rect.Left,
+				element.Rect.Right,
+				wantLeft,
+				wantRight,
+				geometry.Track.Left,
+				geometry.Track.Right,
+			)
+		}
+		if element.Rect.Top < geometry.Track.Top-1 || element.Rect.Bottom > geometry.Track.Bottom+1 {
+			t.Errorf(
+				"%s %s [%s,%s) vertical rect = [%.1f, %.1f], want within track [%.1f, %.1f]",
+				session,
+				replaySessionsElementName(element),
+				element.Start,
+				element.End,
+				element.Rect.Top,
+				element.Rect.Bottom,
+				geometry.Track.Top,
+				geometry.Track.Bottom,
+			)
+		}
+	}
 }
 
 func replaySessionsClick(t *testing.T, ctx context.Context, selector string) {
@@ -700,6 +834,106 @@ func TestReplaySessionsWaitOverlay(t *testing.T) {
 	}
 	if got, want := thirdWaits[0].Text, "Release notes: Waiting for an external condition: Waiting for the CI window"; got != want {
 		t.Errorf("external wait text = %q, want %q", got, want)
+	}
+
+	from := time.Date(2026, 12, 17, 11, 0, 0, 0, replayTestLoc)
+	to := time.Date(2026, 12, 17, 11, 30, 0, 0, replayTestLoc)
+	firstGeometry := replaySessionsGeometryOf(t, ctx, "engineer-1")
+	replaySessionsAssertProportional(t, "engineer-1", firstGeometry, from, to)
+	tolerance := math.Max(1.5, firstGeometry.Track.Width*0.005)
+	wantMinuteWidth := firstGeometry.Track.Width / 30
+	var geometryWait *replaySessionsGeometryElement
+	var geometryBusy []replaySessionsGeometryElement
+	for i := range firstGeometry.Elements {
+		element := &firstGeometry.Elements[i]
+		switch {
+		case element.Kind == "wait" && element.WaitID == "11":
+			geometryWait = element
+		case element.Kind == "busy":
+			geometryBusy = append(geometryBusy, *element)
+		}
+	}
+	if geometryWait == nil {
+		t.Fatalf("engineer-1 wait 11 geometry not found: %+v", firstGeometry.Elements)
+	}
+	if len(geometryBusy) != 3 {
+		t.Fatalf("engineer-1 busy geometry = %d, want 3", len(geometryBusy))
+	}
+	if math.Abs(geometryWait.Rect.Width-firstGeometry.Track.Width) > tolerance {
+		t.Errorf(
+			"wait 11 width = %.1f, want full track width %.1f",
+			geometryWait.Rect.Width,
+			firstGeometry.Track.Width,
+		)
+	}
+	for _, busy := range geometryBusy {
+		if math.Abs(busy.Rect.Width-wantMinuteWidth) > tolerance {
+			t.Errorf(
+				"busy %s width = %.1f, want one minute %.1f",
+				busy.Start,
+				busy.Rect.Width,
+				wantMinuteWidth,
+			)
+		}
+		if geometryWait.Rect.Left >= busy.Rect.Right || geometryWait.Rect.Right <= busy.Rect.Left {
+			t.Errorf(
+				"wait 11 horizontal interval [%.1f, %.1f] does not intersect busy %s [%.1f, %.1f]",
+				geometryWait.Rect.Left,
+				geometryWait.Rect.Right,
+				busy.Start,
+				busy.Rect.Left,
+				busy.Rect.Right,
+			)
+		}
+		if geometryWait.Rect.Top >= busy.Rect.Bottom || geometryWait.Rect.Bottom <= busy.Rect.Top {
+			t.Errorf(
+				"wait 11 vertical interval [%.1f, %.1f] does not overlap busy %s [%.1f, %.1f]",
+				geometryWait.Rect.Top,
+				geometryWait.Rect.Bottom,
+				busy.Start,
+				busy.Rect.Top,
+				busy.Rect.Bottom,
+			)
+		}
+		if busy.HitKind != "wait" || busy.HitWaitID != "11" {
+			t.Errorf(
+				"elementFromPoint at busy %s center = kind %q wait id %q, want wait 11",
+				busy.Start,
+				busy.HitKind,
+				busy.HitWaitID,
+			)
+		}
+	}
+	if geometryWait.HitKind != "wait" || geometryWait.HitWaitID != "11" {
+		t.Errorf(
+			"elementFromPoint at wait 11 center = kind %q wait id %q, want wait 11",
+			geometryWait.HitKind,
+			geometryWait.HitWaitID,
+		)
+	}
+
+	secondGeometry := replaySessionsGeometryOf(t, ctx, "engineer-2")
+	replaySessionsAssertProportional(t, "engineer-2", secondGeometry, from, to)
+	geometrySecondWaits := map[string]replaySessionsGeometryElement{}
+	for _, element := range secondGeometry.Elements {
+		if element.Kind == "wait" {
+			geometrySecondWaits[element.WaitID] = element
+		}
+	}
+	for _, id := range []string{"12", "13"} {
+		waitGeometry, ok := geometrySecondWaits[id]
+		if !ok {
+			t.Fatalf("engineer-2 wait %s geometry not found: %+v", id, secondGeometry.Elements)
+		}
+		if waitGeometry.HitKind != "wait" || waitGeometry.HitWaitID != id {
+			t.Errorf(
+				"elementFromPoint at wait %s center = kind %q wait id %q, want wait %s",
+				id,
+				waitGeometry.HitKind,
+				waitGeometry.HitWaitID,
+				id,
+			)
+		}
 	}
 }
 
