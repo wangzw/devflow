@@ -1046,9 +1046,19 @@ func loadDecisionCorrectedAt(tx *gorm.DB, ids []DecisionID) (map[DecisionID]time
 	return out, nil
 }
 
+func validateTimeRange(from, to time.Time) (empty bool, err error) {
+	if from.IsZero() != to.IsZero() {
+		return false, apperr.New(apperr.InvalidArgument, "from and to must both be set or both be zero")
+	}
+	if from.IsZero() {
+		return false, nil
+	}
+	return !to.After(from), nil
+}
+
 // loadWaitRows returns the waits matching f ordered by ID.
-func loadWaitRows(tx *gorm.DB, f WaitFilter) ([]waitRow, error) {
-	query := waitFilterQuery(tx, f)
+func loadWaitRows(tx *gorm.DB, f WaitFilter, now time.Time) ([]waitRow, error) {
+	query := waitFilterQuery(tx, f, now)
 	var rows []waitRow
 	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading waits: %w", err)
@@ -1056,7 +1066,7 @@ func loadWaitRows(tx *gorm.DB, f WaitFilter) ([]waitRow, error) {
 	return rows, nil
 }
 
-func waitFilterQuery(tx *gorm.DB, f WaitFilter) *gorm.DB {
+func waitFilterQuery(tx *gorm.DB, f WaitFilter, now time.Time) *gorm.DB {
 	query := tx.Model(&waitRow{})
 	if f.Project != 0 {
 		query = query.Where("project_id = ?", f.Project)
@@ -1076,6 +1086,11 @@ func waitFilterQuery(tx *gorm.DB, f WaitFilter) *gorm.DB {
 		} else {
 			query = query.Where("ended_at IS NOT NULL")
 		}
+	}
+	if !f.From.IsZero() {
+		const startExpr = "CASE WHEN start_occurred_at IS NULL THEN started_at ELSE start_occurred_at END"
+		const endExpr = "CASE WHEN ended_at IS NULL THEN ? WHEN end_occurred_at IS NULL THEN ended_at ELSE end_occurred_at END"
+		query = query.Where(startExpr+" < ? AND "+endExpr+" >= ?", f.To.UTC(), now, f.From.UTC())
 	}
 	return query
 }
