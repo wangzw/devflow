@@ -490,6 +490,7 @@ func normalizeRecord(rec Record, info NormalizeInfo) Record {
 		}
 	}
 	canonicalizeVolatileRecords(&out)
+	clampActionEventTimes(out.Actions)
 	repls := append([][2]string(nil), info.Replacements...)
 	sort.SliceStable(repls, func(i, j int) bool { return len(repls[i][0]) > len(repls[j][0]) })
 
@@ -884,7 +885,10 @@ func mergeTrainEventPolls(polls []Action) (Action, bool) {
 	return merged, true
 }
 
-var anomalyTextLineRE = regexp.MustCompile(`^(\d+)(  )(.*)$`)
+var (
+	anomalyTextLineRE = regexp.MustCompile(`^(\d+)(  )(.*)$`)
+	anomalyQuestionRE = regexp.MustCompile(`^(\d+)( )(.*)$`)
+)
 
 type canonicalPage struct {
 	index int
@@ -963,8 +967,13 @@ func canonicalizeVolatileRecords(rec *Record) {
 		var ledger any
 		if dec.Decode(&ledger) == nil {
 			changed := false
-			if len(idMap) > 0 && rewriteAnomalyIDs(ledger, idMap) {
-				changed = true
+			if len(idMap) > 0 {
+				if rewriteAnomalyIDs(ledger, idMap) {
+					changed = true
+				}
+				if rewriteDecisionQuestionTexts(ledger, anomalySignatures, idMap) {
+					changed = true
+				}
 			}
 			if sortAnomalyArrays(ledger) {
 				changed = true
@@ -973,6 +982,14 @@ func canonicalizeVolatileRecords(rec *Record) {
 				if data, err := json.Marshal(ledger); err == nil {
 					rec.Ledger = json.RawMessage(data)
 				}
+			}
+		}
+	}
+	if len(idMap) > 0 {
+		for i := range rec.Actions {
+			a := &rec.Actions[i]
+			if a.Kind == KindTool && len(a.Result) > 0 {
+				rewriteActionResultDecisionQuestions(a, anomalySignatures, idMap)
 			}
 		}
 	}
@@ -993,6 +1010,73 @@ func canonicalizeVolatileRecords(rec *Record) {
 		}
 	}
 	canonicalizeNotifyPages(rec, notifyPages)
+}
+
+func clampActionEventTimes(actions []Action) {
+	for i := range actions {
+		a := &actions[i]
+		if a.Kind != KindTool || a.Start.IsZero() || a.End.IsZero() || len(a.Result) == 0 {
+			continue
+		}
+		times := actionProducedEventTimes(*a)
+		if len(times) == 0 {
+			continue
+		}
+		earliest, latest := times[0], times[0]
+		for _, at := range times[1:] {
+			if at.Before(earliest) {
+				earliest = at
+			}
+			if at.After(latest) {
+				latest = at
+			}
+		}
+		if earliest.Before(a.Start) {
+			a.Start = earliest
+		}
+		if latest.After(a.End) {
+			a.End = latest
+		}
+	}
+}
+
+func actionProducedEventTimes(a Action) []time.Time {
+	page, ok := decodeRawResultObject(a.Result)
+	if !ok {
+		return nil
+	}
+	var out []time.Time
+	switch a.Name {
+	case "ledger.record":
+		records, _ := page["records"].([]any)
+		for _, item := range records {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if duplicate, _ := obj["duplicate"].(bool); duplicate {
+				continue
+			}
+			if at, ok := parseTimeString(jsonStringValue(obj["at"])); ok {
+				out = append(out, at)
+			}
+		}
+	case "ledger.create":
+		items, _ := page["items"].([]any)
+		for _, item := range items {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if duplicate, _ := obj["duplicate"].(bool); duplicate {
+				continue
+			}
+			if at, ok := parseTimeString(jsonStringValue(obj["status_at"])); ok {
+				out = append(out, at)
+			}
+		}
+	}
+	return out
 }
 
 func canonicalAnomalyMeta(meta map[int64]map[string]any, idMap map[int64]int64) map[int64]map[string]any {
@@ -1452,6 +1536,94 @@ func rewriteAnomalyTextPrefixes(text string, idMap map[int64]int64) string {
 		return text
 	}
 	return strings.Join(lines, "\n")
+}
+
+func canonicalAnomalyQuestion(text string, signatures map[int64]string, idMap map[int64]int64) string {
+	lines := strings.Split(text, "\n")
+	changed := false
+	for i, line := range lines {
+		match := anomalyQuestionRE.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		raw, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		sig := stableRecordText(match[3])
+		canonical, found := idMap[raw]
+		if !found || signatures[raw] != sig {
+			var matches []int64
+			for id, value := range signatures {
+				if value == sig {
+					matches = append(matches, id)
+				}
+			}
+			if len(matches) != 1 {
+				continue
+			}
+			raw = matches[0]
+			canonical, found = idMap[raw]
+		}
+		if !found || canonical == raw {
+			continue
+		}
+		lines[i] = strconv.FormatInt(canonical, 10) + match[2] + match[3]
+		changed = true
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(lines, "\n")
+}
+
+func rewriteDecisionQuestionTexts(value any, signatures map[int64]string, idMap map[int64]int64) bool {
+	changed := false
+	switch t := value.(type) {
+	case map[string]any:
+		if question, ok := t["question"].(string); ok {
+			if rewritten := canonicalAnomalyQuestion(question, signatures, idMap); rewritten != question {
+				t["question"] = rewritten
+				changed = true
+			}
+		}
+		for _, item := range t {
+			if rewriteDecisionQuestionTexts(item, signatures, idMap) {
+				changed = true
+			}
+		}
+	case []any:
+		for _, item := range t {
+			if rewriteDecisionQuestionTexts(item, signatures, idMap) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func rewriteActionResultDecisionQuestions(a *Action, signatures map[int64]string, idMap map[int64]int64) {
+	trimmed := bytes.TrimSpace(a.Result)
+	if len(trimmed) == 0 {
+		return
+	}
+	if trimmed[0] == '"' {
+		page, ok := decodeResultObject(a.Result)
+		if !ok || !rewriteDecisionQuestionTexts(page, signatures, idMap) {
+			return
+		}
+		if encoded := encodeResultObject(page); encoded != nil {
+			a.Result = encoded
+		}
+		return
+	}
+	page, ok := decodeRawResultObject(a.Result)
+	if !ok || !rewriteDecisionQuestionTexts(page, signatures, idMap) {
+		return
+	}
+	if encoded := encodeRawResultObject(page); encoded != nil {
+		a.Result = encoded
+	}
 }
 
 func rewriteNotifyAnomalyIDs(page map[string]any, idMap map[int64]int64, meta map[int64]map[string]any) {

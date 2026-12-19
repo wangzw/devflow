@@ -52,6 +52,7 @@ type streamEvent struct {
 	NumTurns          int             `json:"num_turns"`
 	DurationMS        int64           `json:"duration_ms"`
 	Errors            []string        `json:"errors"`
+	EmittedAt         string          `json:"evals_emitted_at"`
 }
 
 // StreamMeta summarizes the metadata events of a stream-json output stream.
@@ -111,6 +112,7 @@ const (
 	streamSubtypeInit             = "init"
 	streamSubtypeSuccess          = "success"
 	streamSubtypePermissionDenied = "permission_denied"
+	streamEmittedAtField          = "evals_emitted_at"
 	contentTypeText               = "text"
 	contentTypeToolUse            = "tool_use"
 	contentTypeToolResult         = "tool_result"
@@ -427,6 +429,9 @@ func (t *Transcript) Feed(line []byte, at time.Time) {
 	if err := json.Unmarshal(raw, &ev); err != nil || ev.Type == "" {
 		t.unrecognized = append(t.unrecognized, raw)
 		return
+	}
+	if emittedAt, ok := parseTimeString(ev.EmittedAt); ok {
+		at = emittedAt
 	}
 	if !t.handle(&ev, at) {
 		t.unrecognized = append(t.unrecognized, raw)

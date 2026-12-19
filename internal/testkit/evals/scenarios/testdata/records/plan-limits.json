@@ -2207,6 +2207,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 4,
             "issue": "acme/demo#6",
@@ -2459,6 +2460,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "5 work items",
@@ -2642,6 +2644,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 22,
             "issue": "acme/demo#1",
@@ -2819,6 +2822,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 22,
             "issue": "acme/demo#1",
@@ -2983,6 +2987,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 1,
             "issue": "acme/demo#3",
@@ -3139,6 +3144,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 1,
             "issue": "acme/demo#3",
@@ -3290,6 +3296,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "2 work items",
@@ -3447,6 +3454,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "3 work items",
@@ -3520,7 +3528,7 @@
                 "Handle",
                 "Do not handle"
               ],
-              "question": "3 Unit 10 (acme/demo#2 Export migration): plan estimates 4200 lines of code; limit 3000 (dispatched, event 24)",
+              "question": "1 Unit 10 (acme/demo#2 Export migration): plan estimates 4200 lines of code; limit 3000 (dispatched, event 24)",
               "reason": "Unit #2 Export migration keeps its 4200-line single-transaction plan: the plan states the cannot-split reason, and splitting would break transaction atomicity.",
               "source": "session",
               "undo": "No undo is needed after correcting it"
@@ -3633,6 +3641,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "pendings": [],
           "start_met": true,
           "summary": "4 work items",
@@ -3878,6 +3887,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 1,
             "issue": "acme/demo#3",
@@ -4192,6 +4202,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 3,
             "issue": "acme/demo#5",
@@ -4374,6 +4385,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 3,
             "issue": "acme/demo#5",
@@ -4543,6 +4555,7 @@
               "value": 0
             }
           ],
+          "origin_traces": [],
           "parent": {
             "id": 4,
             "issue": "acme/demo#6",

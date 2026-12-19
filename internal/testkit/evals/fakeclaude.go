@@ -571,6 +571,9 @@ func newFakeStreamOutput(w io.Writer) *fakeStreamOutput {
 func (o *fakeStreamOutput) emit(event any) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if object, ok := event.(map[string]any); ok {
+		object[streamEmittedAtField] = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 	if err := o.enc.Encode(event); err != nil {
 		return err
 	}

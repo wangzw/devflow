@@ -76,6 +76,28 @@ func TestExtractMainAndSubagent(t *testing.T) {
 	}
 }
 
+// TestTranscriptUsesEmittedTimestamps checks that action times come from the
+// stream line's emission timestamp instead of when the line was read.
+func TestTranscriptUsesEmittedTimestamps(t *testing.T) {
+	emittedStart := testBaseTime.Add(2 * time.Second)
+	emittedEnd := testBaseTime.Add(3 * time.Second)
+	readAt := testBaseTime.Add(10 * time.Second)
+	tr := NewTranscript()
+	tr.Feed([]byte(`{"type":"assistant","parent_tool_use_id":null,"evals_emitted_at":"`+
+		emittedStart.Format(time.RFC3339Nano)+`","message":{"id":"msg_emit","role":"assistant","content":[{"type":"tool_use","id":"toolu_emit","name":"mcp__devflow__ledger_record","input":{"body":{"kind":"unit"}}}]}}`), readAt)
+	tr.Feed([]byte(`{"type":"user","parent_tool_use_id":null,"evals_emitted_at":"`+
+		emittedEnd.Format(time.RFC3339Nano)+`","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_emit","content":"{}","is_error":false}]}}`), readAt.Add(time.Second))
+
+	actions := tr.Actions()
+	if len(actions) != 1 {
+		t.Fatalf("got %d actions, want 1: %+v", len(actions), actions)
+	}
+	got := actions[0]
+	if !got.Start.Equal(emittedStart) || !got.End.Equal(emittedEnd) {
+		t.Errorf("times = %v, %v; want emitted times %v, %v", got.Start, got.End, emittedStart, emittedEnd)
+	}
+}
+
 // TestExtractBackgroundNotification checks that a background notice leaves a
 // call pending until its task notification arrives.
 func TestExtractBackgroundNotification(t *testing.T) {

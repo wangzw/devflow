@@ -305,6 +305,190 @@ func TestNormalizeRecordDismissBodyWrapper(t *testing.T) {
 	}
 }
 
+// TestNormalizeRecordDecisionQuestionAnomalyPrefix checks that a decision
+// question's leading raw anomaly ID is rewritten to the canonical anomaly ID.
+func TestNormalizeRecordDecisionQuestionAnomalyPrefix(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	questionText := "Unit 10 (acme/demo#2 Export migration): plan estimates 4200 lines of code; limit 3000 (dispatched, event 24)"
+	makeRec := func(anomalyID int64) Record {
+		anomaly, err := json.Marshal(map[string]any{
+			"id":    anomalyID,
+			"since": base.Format(time.RFC3339Nano),
+			"kind":  "over-limit",
+			"text":  questionText,
+			"item":  map[string]any{"id": 10},
+		})
+		if err != nil {
+			t.Fatalf("encoding anomaly: %v", err)
+		}
+		reconcile := `{"anomalies":[` + string(anomaly) + `]}`
+		ledger, err := json.Marshal(map[string]any{
+			"acme/demo": map[string]any{
+				"item_shows": map[string]any{
+					"#2": map[string]any{
+						"decisions": []any{map[string]any{
+							"id":       1,
+							"at":       base.Add(time.Second).Format(time.RFC3339Nano),
+							"question": fmt.Sprintf("%d %s", anomalyID, questionText),
+						}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("encoding ledger: %v", err)
+		}
+		return Record{
+			Actions: []Action{{
+				Seq: 0, Start: base, End: base.Add(time.Second),
+				Kind: KindTool, Name: "reconcile.list",
+				Result: json.RawMessage(strconv.Quote(reconcile)), OK: true,
+			}},
+			Ledger: ledger,
+		}
+	}
+	gotA := normalizeRecord(makeRec(12), NormalizeInfo{})
+	gotB := normalizeRecord(makeRec(13), NormalizeInfo{})
+	firstJSON, _ := json.Marshal(gotA)
+	secondJSON, _ := json.Marshal(gotB)
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("normalized decision questions differ:\n%s\n%s", firstJSON, secondJSON)
+	}
+	var decoded struct {
+		Project struct {
+			ItemShows map[string]struct {
+				Decisions []struct {
+					Question string `json:"question"`
+				} `json:"decisions"`
+			} `json:"item_shows"`
+		} `json:"acme/demo"`
+	}
+	if err := json.Unmarshal(gotA.Ledger, &decoded); err != nil {
+		t.Fatalf("decoding normalized ledger: %v", err)
+	}
+	decisions := decoded.Project.ItemShows["#2"].Decisions
+	if len(decisions) != 1 {
+		t.Fatalf("normalized decisions = %+v", decisions)
+	}
+	want := "1 " + questionText
+	if decisions[0].Question != want {
+		t.Errorf("decision question = %q, want %q", decisions[0].Question, want)
+	}
+}
+
+// TestNormalizeRecordActionEventCausality checks that a tool action's start and
+// end enclose the time of the ledger event it produced.
+func TestNormalizeRecordActionEventCausality(t *testing.T) {
+	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	eventAt := base.Add(2 * time.Second)
+	makeRec := func(actionName string, result map[string]any, start, end time.Time) Record {
+		raw, err := json.Marshal(result)
+		if err != nil {
+			t.Fatalf("encoding result: %v", err)
+		}
+		return Record{Actions: []Action{{
+			Start: start, End: end, Kind: KindTool, Name: actionName,
+			Result: json.RawMessage(strconv.Quote(string(raw))), OK: true,
+		}}}
+	}
+	recordResult := map[string]any{
+		"records": []any{map[string]any{
+			"event": "dispatched", "event_id": 7,
+			"at": eventAt.Format(time.RFC3339Nano), "duplicate": false,
+		}},
+	}
+	createResult := map[string]any{
+		"items": []any{map[string]any{
+			"id": 1, "status_at": eventAt.Format(time.RFC3339Nano), "duplicate": false,
+		}},
+	}
+	cases := []struct {
+		name       string
+		actionName string
+		result     map[string]any
+		start, end time.Time
+	}{
+		{
+			name:       "record start after event",
+			actionName: "ledger.record",
+			result:     recordResult,
+			start:      eventAt.Add(time.Second),
+			end:        eventAt.Add(2 * time.Second),
+		},
+		{
+			name:       "record end before event",
+			actionName: "ledger.record",
+			result:     recordResult,
+			start:      eventAt.Add(-2 * time.Second),
+			end:        eventAt.Add(-time.Second),
+		},
+		{
+			name:       "create start after event",
+			actionName: "ledger.create",
+			result:     createResult,
+			start:      eventAt.Add(time.Second),
+			end:        eventAt.Add(2 * time.Second),
+		},
+		{
+			name:       "create end before event",
+			actionName: "ledger.create",
+			result:     createResult,
+			start:      eventAt.Add(-2 * time.Second),
+			end:        eventAt.Add(-time.Second),
+		},
+	}
+	eventTime := func(t *testing.T, action Action) time.Time {
+		t.Helper()
+		page, ok := decodeRawResultObject(action.Result)
+		if !ok {
+			t.Fatalf("decoding normalized result: %s", action.Result)
+		}
+		var raw string
+		switch action.Name {
+		case "ledger.record":
+			records, _ := page["records"].([]any)
+			if len(records) == 0 {
+				t.Fatalf("normalized records missing: %s", action.Result)
+			}
+			raw = jsonStringValue(records[0].(map[string]any)["at"])
+		case "ledger.create":
+			items, _ := page["items"].([]any)
+			if len(items) == 0 {
+				t.Fatalf("normalized items missing: %s", action.Result)
+			}
+			raw = jsonStringValue(items[0].(map[string]any)["status_at"])
+		}
+		parsed, ok := parseTimeString(raw)
+		if !ok {
+			t.Fatalf("parsing normalized event time %q", raw)
+		}
+		return parsed
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := makeRec(tc.actionName, tc.result, tc.start, tc.end)
+			got := normalizeRecord(rec, NormalizeInfo{})
+			action := got.Actions[0]
+			at := eventTime(t, action)
+			if action.Start.After(at) || at.After(action.End) {
+				t.Errorf("action times [%s, %s] do not enclose event at %s",
+					action.Start.Format(time.RFC3339Nano), action.End.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+			}
+			again := normalizeRecord(rec, NormalizeInfo{})
+			renormalized := normalizeRecord(got, NormalizeInfo{})
+			firstJSON, _ := json.Marshal(got)
+			secondJSON, _ := json.Marshal(again)
+			thirdJSON, _ := json.Marshal(renormalized)
+			if !bytes.Equal(firstJSON, secondJSON) {
+				t.Errorf("repeated normalization differs:\n%s\n%s", firstJSON, secondJSON)
+			}
+			if !bytes.Equal(firstJSON, thirdJSON) {
+				t.Errorf("renormalizing the normalized record differs:\n%s\n%s", firstJSON, thirdJSON)
+			}
+		})
+	}
+}
+
 // TestNormalizeRecordCanonicalLiteralOrder checks that a literal canonical
 // timestamp keeps its position between surrounding actions.
 func TestNormalizeRecordCanonicalLiteralOrder(t *testing.T) {

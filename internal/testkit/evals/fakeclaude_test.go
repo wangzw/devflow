@@ -281,6 +281,25 @@ func fakeClaudeTestWaitInit(t *testing.T, reader *launchTestReader, timeout time
 	return fakeClaudeTestInitEvent{}
 }
 
+// TestFakeStreamOutputEmitsTimestamp checks that stream lines carry their
+// emission time.
+func TestFakeStreamOutputEmitsTimestamp(t *testing.T) {
+	var buf bytes.Buffer
+	out := newFakeStreamOutput(&buf)
+	if err := out.emit(map[string]any{"type": "assistant"}); err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &event); err != nil {
+		t.Fatalf("decoding emitted line: %v", err)
+	}
+	emitted, _ := event[streamEmittedAtField].(string)
+	parsed, ok := parseTimeString(emitted)
+	if !ok || parsed.IsZero() {
+		t.Errorf("emitted timestamp = %q, want RFC 3339 time", emitted)
+	}
+}
+
 // TestFakeClaudeToolCalls checks fake claude uses the received MCP config, headers and stream-json names.
 func TestFakeClaudeToolCalls(t *testing.T) {
 	t.Parallel()
