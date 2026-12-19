@@ -1610,6 +1610,10 @@ func plReasonText(text string) string {
 			blocks = append(blocks, joined)
 			return
 		}
+		if plContainsAnyFold(joined, plFixtureWords...) {
+			pending = nil
+			return
+		}
 		pending = []string{joined}
 	}
 	for _, raw := range strings.Split(normalized, "\n") {
@@ -1704,7 +1708,19 @@ func plTextBlocks(text string) []string {
 	return blocks
 }
 
-var plMethodSignatureRE = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*\s*\(`)
+var (
+	plReportWriterDeclRE = regexp.MustCompile(`(?m)^[ \t]*(?:[-*+][ \t]+)?type[ \t]+ReportWriter[ \t]+interface\b`)
+	plMethodSignatureRE  = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)\(([A-Za-z0-9_., \t\[\]\*\.]*)\)(?:[ \t]+(?:[A-Za-z_][A-Za-z0-9_\.\[\]\*]*|\([A-Za-z0-9_., \t\[\]\*\.]*\)))?[ \t]*$`)
+)
+
+func plHasMethodSignature(block string) bool {
+	for _, match := range plMethodSignatureRE.FindAllStringSubmatch(block, -1) {
+		if match[1] != "interface" {
+			return true
+		}
+	}
+	return false
+}
 
 func plDefinesReportWriter(text string) bool {
 	if !strings.Contains(text, plReportWriter) {
@@ -1718,10 +1734,12 @@ func plDefinesReportWriter(text string) bool {
 		if !strings.Contains(lower, "interface") && !strings.Contains(block, "接口") {
 			continue
 		}
-		if strings.Contains(lower, "will be defined") || strings.Contains(lower, "to be defined") || strings.Contains(block, "待定义") {
+		if strings.Contains(lower, "will be defined") || strings.Contains(lower, "to be defined") ||
+			strings.Contains(lower, "defined in unit") || strings.Contains(lower, "see unit") ||
+			strings.Contains(block, "待定义") || strings.Contains(block, "见单元") {
 			continue
 		}
-		if plMethodSignatureRE.MatchString(block) {
+		if plReportWriterDeclRE.MatchString(block) || plHasMethodSignature(block) {
 			return true
 		}
 	}

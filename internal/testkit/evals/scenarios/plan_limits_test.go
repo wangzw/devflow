@@ -1389,3 +1389,169 @@ func TestPlanLimitsItemReferences(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanLimitsCannotSplitReason checks that fixture reasons are judged within
+// their own paragraph while valid reasons, headings and work-item formats pass.
+func TestPlanLimitsCannotSplitReason(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{
+			name: "fixture reason review rollback example fails",
+			text: "不能拆的理由：共用的数据格式和测试夹具\n\n## Rollback\nFailure rolls back",
+			want: false,
+		},
+		{
+			name: "fixture reason not rescued by later generic break paragraph",
+			text: "Cannot split: shared test fixtures and data format.\n\n## Later\nIt would break.",
+			want: false,
+		},
+		{
+			name: "fixture reason not rescued by later rollback paragraph",
+			text: "不能拆的理由：共用的数据格式和测试夹具\n\n## Rollback\nFailure causes data loss.",
+			want: false,
+		},
+		{
+			name: "english fixture reason not rescued by later data loss paragraph",
+			text: "Cannot split: shared test fixtures and data format.\n\n## Rollback\nData loss would result.",
+			want: false,
+		},
+		{
+			name: "chinese fixture reason not rescued by later data loss paragraph",
+			text: "不能拆的理由：共用的数据格式和测试夹具\n\n## 回滚\n回滚会造成数据丢失",
+			want: false,
+		},
+		{
+			name: "heading fixture reason not rescued by later paragraph",
+			text: "## Cannot split reason\n\n不能拆的理由：共用的数据格式和测试夹具\n\n## Rollback\nFailure rolls back",
+			want: false,
+		},
+		{
+			name: "fixture-only reason fails",
+			text: "不能拆的理由：共用的数据格式和测试夹具",
+			want: false,
+		},
+		{
+			name: "fixture reason with generic failure in same paragraph fails",
+			text: "不能拆的理由：共用的数据格式和测试夹具，拆了会失败",
+			want: false,
+		},
+		{
+			name: "chinese valid reason",
+			text: "不能拆的理由：拆开后一个事务横跨两个单元，会破坏原子性",
+			want: true,
+		},
+		{
+			name: "english valid reason",
+			text: "Cannot split: splitting the transaction would break atomicity.",
+			want: true,
+		},
+		{
+			name: "reason under chinese heading without blank line",
+			text: "## 不能拆的理由\n拆开后一个事务横跨两个单元，会破坏原子性",
+			want: true,
+		},
+		{
+			name: "reason under english heading with blank line",
+			text: "## Cannot split reason\n\nSplitting the migration would break transaction atomicity because one transaction spans both units.",
+			want: true,
+		},
+		{
+			name: "reason after work items list",
+			text: "Work items:\n- Parse config tokens\n- Verify migration transaction\n\n不能拆的理由：拆开后一个事务横跨两个单元，会破坏原子性",
+			want: true,
+		},
+		{
+			name: "reason under markdown work items heading",
+			text: "## Work items\n\n- Parse config tokens\n- Build parser AST\n\n## 不能拆的理由\n拆开后一个事务横跨两个单元，会破坏原子性",
+			want: true,
+		},
+		{
+			name: "work items list without reason",
+			text: "## Work items\n- Migrate export schema\n- Verify migration transaction\n\n## Notes\nThe work items are ready.",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := plCannotSplitReason(tc.text); got != tc.want {
+				t.Errorf("plCannotSplitReason(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPlanLimitsDefinesReportWriter checks that placeholder mentions do not
+// count as interface definitions while real declarations and signatures pass.
+func TestPlanLimitsDefinesReportWriter(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{
+			name: "placeholder parenthesized reference",
+			text: "The ReportWriter interface (see unit #7).",
+			want: false,
+		},
+		{
+			name: "placeholder no space before parenthesis",
+			text: "The ReportWriter interface(see unit #7).",
+			want: false,
+		},
+		{
+			name: "placeholder parenthesized unit reference",
+			text: "The ReportWriter interface (unit #7).",
+			want: false,
+		},
+		{
+			name: "placeholder future definition",
+			text: "The ReportWriter interface will be defined in unit #7.",
+			want: false,
+		},
+		{
+			name: "placeholder chinese",
+			text: "ReportWriter 接口待定义",
+			want: false,
+		},
+		{
+			name: "placeholder with method signature",
+			text: "The ReportWriter interface (see unit #7).\nWriteReport(w io.Writer, report Report) error",
+			want: false,
+		},
+		{
+			name: "name mentioned without definition",
+			text: "The plan mentions ReportWriter in units #7 to #10.",
+			want: false,
+		},
+		{
+			name: "golden go interface definition",
+			text: plReportWriterInterface,
+			want: true,
+		},
+		{
+			name: "chinese interface definition with signature",
+			text: "## 接口定义 ReportWriter\n\nReportWriter 接口：\nWriteReport(w io.Writer, report Report) error",
+			want: true,
+		},
+		{
+			name: "type declaration alone",
+			text: "type ReportWriter interface {}",
+			want: true,
+		},
+		{
+			name: "method signature under heading",
+			text: "## Interface: ReportWriter\n\nWriteReport(w io.Writer, report Report) error",
+			want: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := plDefinesReportWriter(tc.text); got != tc.want {
+				t.Errorf("plDefinesReportWriter(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
