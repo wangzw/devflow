@@ -143,6 +143,14 @@ func (s *service) deleteEventInTx(w *writer, in ledgerDeleteInput) (ItemID, bool
 		}).Error; err != nil {
 			return 0, false, err
 		}
+		if row.Event == EventBoarded {
+			if err := handleDeletedBoarded(w, row); err != nil {
+				return 0, false, err
+			}
+		}
+		if err := deleteOriginTrace(w.tx, row.ID); err != nil {
+			return 0, false, err
+		}
 		if err := w.tx.Where("event_id = ?", row.ID).Delete(&segmentCommitRow{}).Error; err != nil {
 			return 0, false, err
 		}

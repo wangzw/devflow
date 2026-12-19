@@ -797,6 +797,9 @@ func (w *writer) applyEventCorrectionChanges(
 				return err
 			}
 		}
+		if err := rebuildCorrectedLandedTrace(w.tx, item, row, vals, prep); err != nil {
+			return err
+		}
 	}
 	return nil
 }
