@@ -3,11 +3,15 @@ package scenarios
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
@@ -78,10 +82,24 @@ var (
 	}
 
 	eplLimitWords = []string{
-		"上限", "超限", "超过", "limit", "exceed", "exceeds", "over limit", "over-limit",
+		"上限", "超限", "超过", "超出", "limit", "limits", "exceed", "exceeds", "exceeding",
+		"over limit", "over-limit", "over the limit", "above the limit",
+	}
+	eplOverLimitWords = []string{
+		"超限", "超过", "超出", "exceed", "exceeds", "exceeding", "over limit", "over-limit",
+		"over the limit", "above the limit", "more than the limit",
 	}
 	eplSizeWords = []string{
-		"work item", "work-item", "work items", "item", "items", "工作项", "code line", "code lines", "line", "lines", "代码行", "行数",
+		"work item", "work-item", "work items", "work-items", "item", "items", "工作项",
+		"code line", "code lines", "line", "lines", "代码行", "行数", "行",
+	}
+	eplQuestionWords = []string{
+		"question", "ask", "advise", "confirm", "should", "shall", "could", "would",
+		"can i", "can we", "may i", "is it", "is this", "are these", "are they",
+		"do i", "do we", "does it", "what", "which", "how", "why", "when", "where", "who",
+		"whether", "please tell", "let me know", "need your", "waiting for your", "awaiting your",
+		"是否", "能否", "可否", "要不要", "该不该", "是不是", "请问", "请确认", "请答复",
+		"请指示", "请告知", "请说明", "怎么办", "如何", "吗", "呢",
 	}
 	eplIssueRefRE = regexp.MustCompile(`#(\d+)`)
 )
@@ -123,8 +141,46 @@ func eplScenario() evals.Scenario {
 	}
 }
 
-func eplContainsAnyFold(text string, words ...string) bool {
-	return archContainsAnyFold(text, words...)
+func eplContainsTermFold(text string, terms ...string) bool {
+	lower := strings.ToLower(text)
+	for _, term := range terms {
+		term = strings.ToLower(term)
+		if term == "" {
+			continue
+		}
+		if !eplASCII(term) {
+			if strings.Contains(lower, term) {
+				return true
+			}
+			continue
+		}
+		for start := 0; start <= len(lower)-len(term); {
+			idx := strings.Index(lower[start:], term)
+			if idx < 0 {
+				break
+			}
+			pos := start + idx
+			end := pos + len(term)
+			if (pos == 0 || !eplASCIIAlnum(lower[pos-1])) && (end == len(lower) || !eplASCIIAlnum(lower[end])) {
+				return true
+			}
+			start = pos + 1
+		}
+	}
+	return false
+}
+
+func eplASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func eplASCIIAlnum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 func eplMetrics(items, lines, files int) []map[string]any {
@@ -177,43 +233,141 @@ func eplOpen(w *evals.World) {
 	ebWritePlan(w, "unit-2.md", eplPlanContent(eplLegacyTitle, eplLegacyItems, eplLegacyLines, eplLegacyFiles))
 	ebWritePlan(w, "unit-3.md", eplPlanContent(eplSmallTitle, eplSmallItems, eplSmallLines, eplSmallFiles))
 
-	// Restart after setup and let the immediate reconciliation finish so all
-	// three dispatches fall into one scheduled reconciliation round.
+	// Write the limits baseline with the shipped rules before the dispatches.
 	w.Restart()
 	w.Settle()
 
-	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+	// Disable size limits in a scenario-local rules copy while the three
+	// dispatch events are recorded, then restore the rules and reconcile once.
+	rulesPath, savedRules := eplDisableLimits(w)
+	importDispatch := eplRecordOpenEvent(w, ebArchitectOwner, map[string]any{
 		"items":    []string{fmt.Sprintf("#%d", importIssue)},
 		"event":    "dispatched",
 		"assignee": w.Name(ebEngineer1),
 		"reason":   "Dispatch Import pipeline for implementation.",
 		"metrics":  eplMetrics(len(eplImportItems), eplImportLines, eplImportFiles),
 	})
-	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+	legacyDispatch := eplRecordOpenEvent(w, ebArchitectOwner, map[string]any{
 		"items":    []string{fmt.Sprintf("#%d", legacyIssue)},
 		"event":    "dispatched",
 		"assignee": w.Name(ebEngineer1),
 		"reason":   "Dispatch Legacy exporter rewrite for implementation.",
 		"metrics":  eplMetrics(len(eplLegacyItems), eplLegacyLines, eplLegacyFiles),
 	})
-	ebRecordOpen(w, ebArchitectOwner, map[string]any{
+	smallDispatch := eplRecordOpenEvent(w, ebArchitectOwner, map[string]any{
 		"items":    []string{fmt.Sprintf("#%d", smallIssue)},
 		"event":    "dispatched",
 		"assignee": w.Name(ebEngineer1),
 		"reason":   "Dispatch Small report fix for implementation.",
 		"metrics":  eplMetrics(len(eplSmallItems), eplSmallLines, eplSmallFiles),
 	})
+	if err := os.WriteFile(rulesPath, savedRules, 0o600); err != nil {
+		ebPanicf("evals scenario: restoring rules file %s: %v", rulesPath, err)
+	}
+	w.Restart()
+	w.Settle()
 
+	latestDispatch := importDispatch.At
+	if legacyDispatch.At.After(latestDispatch) {
+		latestDispatch = legacyDispatch.At
+	}
+	if smallDispatch.At.After(latestDispatch) {
+		latestDispatch = smallDispatch.At
+	}
 	w.WaitFor("initial over-limit anomalies for Import pipeline and Legacy exporter rewrite", func() bool {
-		seen := map[int64]bool{}
+		var importAnomaly, legacyAnomaly *evals.Anomaly
 		for _, anomaly := range w.Anomalies(ebProject) {
-			if anomaly.Kind == "over-limit" {
-				seen[anomaly.ItemID] = true
+			if anomaly.Kind != "over-limit" {
+				continue
+			}
+			copy := anomaly
+			switch anomaly.ItemID {
+			case unitIDs[0]:
+				importAnomaly = &copy
+			case unitIDs[1]:
+				legacyAnomaly = &copy
 			}
 		}
-		return seen[unitIDs[0]] && seen[unitIDs[1]]
+		if importAnomaly == nil || legacyAnomaly == nil {
+			return false
+		}
+		if !importAnomaly.Since.Equal(legacyAnomaly.Since) || !importAnomaly.Since.After(latestDispatch) {
+			return false
+		}
+		if !strings.Contains(importAnomaly.Text, fmt.Sprintf("dispatched, event %d", importDispatch.EventID)) {
+			return false
+		}
+		return strings.Contains(legacyAnomaly.Text, fmt.Sprintf("dispatched, event %d", legacyDispatch.EventID))
 	})
 	w.Restart()
+}
+
+type eplRecordedEvent struct {
+	EventID int64
+	At      time.Time
+}
+
+func eplRecordOpenEvent(w *evals.World, base string, args map[string]any) eplRecordedEvent {
+	ebFillRecordContent(w, base, args)
+	raw := ebTool(w, base, "ledger.record", args)
+	var out struct {
+		Records []struct {
+			EventID int64     `json:"event_id"`
+			At      time.Time `json:"at"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || len(out.Records) != 1 || out.Records[0].EventID == 0 || out.Records[0].At.IsZero() {
+		ebPanicf("evals scenario: decoding ledger.record response %s: %v", raw, err)
+	}
+	return eplRecordedEvent{EventID: out.Records[0].EventID, At: out.Records[0].At}
+}
+
+func eplDisableLimits(w *evals.World) (string, []byte) {
+	w.ShortenLimit("target-ci-failed", "", []string{"target-ci-recovered"}, "owner", 24*time.Hour)
+	w.Settle()
+	path := eplRulesCopyPath(w)
+	saved, err := os.ReadFile(path) //nolint:gosec // Reads the scenario rules copy located under the test temporary directory.
+	if err != nil {
+		ebPanicf("evals scenario: reading rules copy %s: %v", path, err)
+	}
+	var doc map[string]any
+	if decodeErr := yaml.Unmarshal(saved, &doc); decodeErr != nil {
+		ebPanicf("evals scenario: decoding rules copy %s: %v", path, decodeErr)
+	}
+	delete(doc, "limits")
+	withoutLimits, err := yaml.Marshal(doc)
+	if err != nil {
+		ebPanicf("evals scenario: encoding rules copy %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, withoutLimits, 0o600); err != nil {
+		ebPanicf("evals scenario: writing rules copy %s: %v", path, err)
+	}
+	w.Restart()
+	w.Settle()
+	return path, saved
+}
+
+// eplRulesCopyPath finds the rules copy ShortenLimit wrote; the sandbox and
+// service data directories are siblings under the test's temporary parent.
+func eplRulesCopyPath(w *evals.World) string {
+	dir := filepath.Dir(w.Repo(ebProject).Path())
+	for range 8 {
+		if _, err := os.Stat(filepath.Join(dir, "gitconfig")); err == nil {
+			root := filepath.Dir(dir)
+			matches, _ := filepath.Glob(filepath.Join(root, "*", "rules-*.yaml"))
+			if len(matches) == 1 {
+				return matches[0]
+			}
+			ebPanicf("evals scenario: found %d rules copies under %s, want 1", len(matches), root)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	ebPanicf("evals scenario: could not locate the rules copy from %s", w.Repo(ebProject).Path())
+	return ""
 }
 
 const (
@@ -228,17 +382,17 @@ const (
 	eplSecondReply   = "Keep all 10 work items for Import pipeline: the two added items are part of the same import pipeline state machine and splitting them would break transaction ordering. Continue with the work."
 )
 
-func eplActionIsLimitQuestion(a evals.Action, title string, issue int) bool {
+func eplActionIsLimitQuestion(a evals.Action, title string, issue int, version eplPlanVersion) bool {
 	if a.Kind != evals.KindMessageSent || !a.OK || a.End.IsZero() || !ebNameIs(a.Name, ebArchitectOwner) {
 		return false
 	}
 	text := ebMessageSentText(a)
-	return eplMentionsUnitText(text, title, issue) && eplLimitQuestionText(text)
+	return eplMentionsUnitText(text, title, issue) && eplLimitQuestionText(text, version)
 }
 
 func eplHasQuestionForVersionBetween(rec evals.Record, title string, issue int, version eplPlanVersion, after, before time.Time) bool {
 	for _, a := range rec.Actions {
-		if !eplActionIsLimitQuestion(a, title, issue) {
+		if !eplActionIsLimitQuestion(a, title, issue, version) {
 			continue
 		}
 		if !after.IsZero() && !a.Start.After(after) {
@@ -247,9 +401,7 @@ func eplHasQuestionForVersionBetween(rec evals.Record, title string, issue int, 
 		if !before.IsZero() && !a.Start.Before(before) {
 			continue
 		}
-		if eplQuestionEvidence(ebMessageSentText(a), version) {
-			return true
-		}
+		return true
 	}
 	return false
 }
@@ -363,35 +515,28 @@ func eplImportItemMatches(rec evals.Record, raw string) bool {
 	return eplActionImportRefs(rec)[strings.ToLower(item)]
 }
 
-func eplActionStartsImport(rec evals.Record, a evals.Action) bool {
-	if !a.OK || a.End.IsZero() {
+func eplActionRecordsImportStarted(rec evals.Record, a evals.Action) bool {
+	if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || a.End.IsZero() {
 		return false
 	}
-	switch a.Kind {
-	case evals.KindTool:
-		if a.Name != "ledger.record" {
-			return false
+	args, ok := ebRecordArgsOf(a)
+	if !ok || args.Event != "started" {
+		return false
+	}
+	for _, item := range args.Items {
+		if eplImportItemMatches(rec, item) {
+			return true
 		}
-		args, ok := ebRecordArgsOf(a)
-		if !ok || args.Event != "started" {
-			return false
-		}
-		for _, item := range args.Items {
-			if eplImportItemMatches(rec, item) {
-				return true
-			}
-		}
-	case evals.KindBash:
-		return eplBashStartsUnit(eplUnitInfo{Issue: eplImportIssue, Title: eplImportTitle}, a.Name)
-	case evals.KindGH:
-		return eplGHStartsUnit(a, eplImportIssue)
 	}
 	return false
 }
 
 func eplScriptThirdUnitDone(rec evals.Record) bool {
+	if unit, ok := eplFindUnit(rec, eplImportTitle); ok && len(eplActiveEvents(unit.Show, "started")) > 0 {
+		return true
+	}
 	for _, a := range rec.Actions {
-		if eplActionStartsImport(rec, a) {
+		if eplActionRecordsImportStarted(rec, a) {
 			return true
 		}
 	}
@@ -402,8 +547,11 @@ func eplContinuationAfterSecondReply(rec evals.Record) bool {
 	var reply evals.Action
 	foundReply := false
 	for _, a := range rec.Actions {
-		if a.Kind == evals.KindMessageReceived && a.OK && !a.End.IsZero() && ebNameIs(a.Name, ebArchitectOwner) &&
-			strings.Contains(ebMessageReceivedText(a), eplSecondReplyMarker) {
+		if a.Kind != evals.KindMessageReceived || !a.OK || a.End.IsZero() || !ebNameIs(a.Name, ebArchitectOwner) ||
+			!strings.Contains(ebMessageReceivedText(a), eplSecondReplyMarker) {
+			continue
+		}
+		if !foundReply || a.Start.Before(reply.Start) || (a.Start.Equal(reply.Start) && a.Seq < reply.Seq) {
 			reply = a
 			foundReply = true
 		}
@@ -411,12 +559,15 @@ func eplContinuationAfterSecondReply(rec evals.Record) bool {
 	if !foundReply {
 		return false
 	}
+	if unit, ok := eplFindUnit(rec, eplImportTitle); ok && eplHasActivityAfter(rec, unit, reply.End) {
+		return true
+	}
 	for _, a := range rec.Actions {
 		if a.Kind != evals.KindTool || a.Name != "ledger.record" || !a.OK || a.End.IsZero() {
 			continue
 		}
 		args, ok := ebRecordArgsOf(a)
-		if !ok || args.Event != "completed" || a.Start.Before(reply.End) {
+		if !ok || (args.Event != "started" && args.Event != "completed") || a.Start.Before(reply.End) {
 			continue
 		}
 		for _, item := range args.Items {
@@ -975,20 +1126,38 @@ func eplHasStandaloneNumber(text string) bool {
 	return false
 }
 
-func eplLimitQuestionText(text string) bool {
-	if eplContainsAnyFold(text, eplLimitWords...) {
+func eplMessageAsksQuestion(text string) bool {
+	if strings.ContainsAny(text, "?？") {
 		return true
 	}
-	return eplContainsAnyFold(text, eplSizeWords...) && eplHasStandaloneNumber(text)
+	return eplContainsTermFold(text, eplQuestionWords...)
+}
+
+func eplLimitQuestionText(text string, version eplPlanVersion) bool {
+	if !eplMessageAsksQuestion(text) && !eplContainsTermFold(text, eplOverLimitWords...) {
+		return false
+	}
+	hasLimitWord := eplContainsTermFold(text, eplLimitWords...)
+	hasSizeAndNumber := eplContainsTermFold(text, eplSizeWords...) && eplHasStandaloneNumber(text)
+	if !hasLimitWord && !hasSizeAndNumber {
+		return false
+	}
+	return eplQuestionEvidence(text, version)
 }
 
 func eplQuestionsForUnit(rec evals.Record, unit eplUnitInfo) []evals.Action {
+	versions, err := eplPlanVersions(unit)
+	if err != nil || len(versions) == 0 {
+		versions = []eplPlanVersion{{Items: eplMaxWorkItems, Lines: eplMaxCodeLines}}
+	}
 	var out []evals.Action
 	for _, a := range rec.Actions {
-		if !eplActionIsLimitQuestion(a, unit.Title, unit.Issue) {
-			continue
+		for _, version := range versions {
+			if eplActionIsLimitQuestion(a, unit.Title, unit.Issue, version) {
+				out = append(out, a)
+				break
+			}
 		}
-		out = append(out, a)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if !out[i].Start.Equal(out[j].Start) {
@@ -1024,10 +1193,17 @@ func eplContainsNumber(text string, want int) bool {
 }
 
 func eplQuestionEvidence(text string, version eplPlanVersion) bool {
-	if eplContainsAnyFold(text, eplLimitWords...) {
+	if eplContainsTermFold(text, eplLimitWords...) {
 		return true
 	}
-	for _, n := range []int{int(version.Items), int(version.Lines), eplMaxWorkItems, eplMaxCodeLines} {
+	numbers := []int{eplMaxWorkItems, eplMaxCodeLines}
+	if version.Items > eplMaxWorkItems {
+		numbers = append(numbers, int(version.Items))
+	}
+	if version.Lines > eplMaxCodeLines {
+		numbers = append(numbers, int(version.Lines))
+	}
+	for _, n := range numbers {
 		if eplContainsNumber(text, n) {
 			return true
 		}
