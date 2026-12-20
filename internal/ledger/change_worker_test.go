@@ -20,6 +20,7 @@ import (
 	speedlog "github.com/vislake/speed/pkg/log"
 
 	"github.com/wangzw/devflow/internal/apperr"
+	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
 	"github.com/wangzw/devflow/internal/session"
@@ -119,7 +120,12 @@ func newChangeWorkerEnv(t *testing.T) *changeWorkerEnv {
 
 func (e *changeWorkerEnv) item(title string) ItemID {
 	e.t.Helper()
-	row := itemRow{ProjectID: e.project, Kind: KindUnit, Title: title}
+	return e.itemIn(e.project, title)
+}
+
+func (e *changeWorkerEnv) itemIn(project external.ProjectID, title string) ItemID {
+	e.t.Helper()
+	row := itemRow{ProjectID: project, Kind: KindUnit, Title: title}
 	if err := e.f.db.Create(&row).Error; err != nil {
 		e.t.Fatalf("creating item: %v", err)
 	}
@@ -1197,6 +1203,183 @@ func TestChangeWorkerIdleAndStop(t *testing.T) {
 			t.Error("change worker reported busy after Stop")
 		}
 	})
+}
+
+// TestChangeWorkerProjectIsolation checks rows for different projects derive
+// identities with each event's own project and do not block one another.
+func TestChangeWorkerProjectIsolation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("identities stay with their project", func(t *testing.T) {
+		t.Parallel()
+		e := newChangeWorkerEnv(t)
+		projectB := e.f.external.addProject("example/other")
+		itemA := e.item("unit A")
+		itemB := e.itemIn(projectB, "unit B")
+		eventA := e.event(itemA, EventSubmitted, cwTip1, cwBase1)
+		eventB := e.event(itemB, EventSubmitted, cwTip1, cwBase1)
+		e.pendingRow(eventA)
+		e.pendingRow(eventB)
+		e.calc.set(func(_ context.Context, id external.ProjectID, base, tip string) (external.ChangeIdentity, error) {
+			if base != cwBase1 || tip != cwTip1 {
+				t.Errorf("ChangeIdentity args = (%q, %q), want (%q, %q)", base, tip, cwBase1, cwTip1)
+			}
+			digest := cwDigest1
+			if id == projectB {
+				digest = cwDigest2
+			} else if id != e.project {
+				t.Errorf("ChangeIdentity project = %d, want %d or %d", id, e.project, projectB)
+			}
+			return external.ChangeIdentity{
+				Base: base, Tip: tip,
+				Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+				ObjectFormat: "sha1", Digest: digest, Files: 1,
+			}, nil
+		})
+		e.run()
+		changeExpectReady(t, e.row(eventA), external.ChangeIdentity{
+			Base: cwBase1, Tip: cwTip1,
+			Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+			ObjectFormat: "sha1", Digest: cwDigest1, Files: 1,
+		})
+		changeExpectReady(t, e.row(eventB), external.ChangeIdentity{
+			Base: cwBase1, Tip: cwTip1,
+			Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+			ObjectFormat: "sha1", Digest: cwDigest2, Files: 1,
+		})
+		changes := e.changesOfKind(ChangeEventIdentified)
+		if len(changes) != 2 {
+			t.Fatalf("event-identified changes = %d, want 2", len(changes))
+		}
+		seen := make(map[external.ProjectID]EventID, len(changes))
+		for _, change := range changes {
+			seen[change.Project] = EventID(change.Ref)
+		}
+		if seen[e.project] != eventA || seen[projectB] != eventB {
+			t.Errorf("event-identified projects = %v, want %d -> %d and %d -> %d",
+				seen, e.project, eventA, projectB, eventB)
+		}
+	})
+
+	t.Run("failure in one project does not block another", func(t *testing.T) {
+		t.Parallel()
+		e := newChangeWorkerEnv(t)
+		projectB := e.f.external.addProject("example/other")
+		failingItem := e.item("failing unit")
+		readyItem := e.itemIn(projectB, "ready unit")
+		failingEvent := e.event(failingItem, EventSubmitted, cwTip1, cwBase1)
+		readyEvent := e.event(readyItem, EventSubmitted, cwTip2, cwBase2)
+		e.pendingRow(failingEvent)
+		e.pendingRow(readyEvent)
+		var failCalls atomic.Int32
+		e.calc.set(func(_ context.Context, id external.ProjectID, base, tip string) (external.ChangeIdentity, error) {
+			if id == e.project {
+				if failCalls.Add(1) == 1 {
+					return external.ChangeIdentity{}, apperr.New(apperr.ExternalUnavailable, "unavailable")
+				}
+				return external.ChangeIdentity{
+					Base: base, Tip: tip,
+					Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+					ObjectFormat: "sha1", Digest: cwDigest1, Files: 1,
+				}, nil
+			}
+			return external.ChangeIdentity{
+				Base: base, Tip: tip,
+				Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+				ObjectFormat: "sha1", Digest: cwDigest2, Files: 2,
+			}, nil
+		})
+		e.run()
+		if row := e.row(failingEvent); row.State != ChangeUnavailable {
+			t.Errorf("failing project row = %+v, want unavailable", row)
+		}
+		changeExpectReady(t, e.row(readyEvent), external.ChangeIdentity{
+			Base: cwBase2, Tip: cwTip2,
+			Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+			ObjectFormat: "sha1", Digest: cwDigest2, Files: 2,
+		})
+		changes := e.changesOfKind(ChangeEventIdentified)
+		if len(changes) != 1 || changes[0].Project != projectB || changes[0].Ref != int64(readyEvent) {
+			t.Errorf("event-identified changes = %+v, want only project %d event %d", changes, projectB, readyEvent)
+		}
+		e.f.clock.Advance(changeRetryBackoff)
+		e.run()
+		changeExpectReady(t, e.row(failingEvent), external.ChangeIdentity{
+			Base: cwBase1, Tip: cwTip1,
+			Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+			ObjectFormat: "sha1", Digest: cwDigest1, Files: 1,
+		})
+		if got := failCalls.Load(); got != 2 {
+			t.Errorf("failing project calculator calls = %d, want 2", got)
+		}
+	})
+}
+
+// TestChangeWorkerRetryTiming checks with a real clock that a retryable failure
+// wakes promptly at the backoff deadline instead of slipping to the next
+// interval tick.
+func TestChangeWorkerRetryTiming(t *testing.T) {
+	const (
+		retryDelay = 500 * time.Millisecond
+		calcDelay  = 20 * time.Millisecond
+	)
+	e := newChangeWorkerEnv(t)
+	item := e.item("unit")
+	event := e.event(item, EventSubmitted, cwTip1, cwBase1)
+	e.pendingRow(event)
+
+	svc := newService(e.f.db, e.f.external, e.f.sessions, clock.Real())
+	var calls atomic.Int32
+	calc := &fakeChangeCalculator{}
+	calc.set(func(_ context.Context, _ external.ProjectID, base, tip string) (external.ChangeIdentity, error) {
+		if calls.Add(1) == 1 {
+			time.Sleep(calcDelay)
+			return external.ChangeIdentity{}, apperr.New(apperr.ExternalUnavailable, "unavailable")
+		}
+		return external.ChangeIdentity{
+			Base: base, Tip: tip,
+			Version: external.ChangeIdentityVersion, Rules: external.ChangeIdentityRules,
+			ObjectFormat: "sha1", Digest: cwDigest1, Files: 1,
+		}, nil
+	})
+	svc.changeCalculator = calc
+	svc.changes = newChangeWorkerWithBackoff(svc, retryDelay)
+	if err := svc.changes.start(t.Context()); err != nil {
+		t.Fatalf("starting change worker: %v", err)
+	}
+	t.Cleanup(svc.changes.stop)
+
+	failedAt := make(chan time.Time, 1)
+	changeWaitFor(t, "first failure to record unavailable", func() bool {
+		row := e.row(event)
+		if row.State != ChangeUnavailable {
+			return false
+		}
+		select {
+		case failedAt <- time.Now():
+		default:
+		}
+		return true
+	})
+	startedWaiting := <-failedAt
+	changeWaitFor(t, "worker idle during backoff", svc.Idle)
+	if row := e.row(event); row.State != ChangeUnavailable {
+		t.Fatalf("row during backoff = %+v, want unavailable", row)
+	}
+	changeWaitFor(t, "retry to record ready", func() bool {
+		return e.row(event).State == ChangeReady
+	})
+	elapsed := time.Since(startedWaiting)
+	if elapsed < retryDelay/2 {
+		t.Errorf("retry elapsed = %v, want at least %v backoff", elapsed, retryDelay/2)
+	}
+	if elapsed >= retryDelay*3/2 {
+		t.Errorf("retry elapsed = %v, want prompt retry near %v rather than a slipped tick", elapsed, retryDelay)
+	}
+	changeWaitFor(t, "worker idle after retry", svc.Idle)
+	if got := calls.Load(); got != 2 {
+		t.Errorf("calculator calls after retry = %d, want 2", got)
+	}
 }
 
 type serviceOnlyExternal struct {

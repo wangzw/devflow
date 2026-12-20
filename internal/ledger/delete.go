@@ -136,10 +136,19 @@ func (s *service) deleteEventInTx(w *writer, in ledgerDeleteInput) (ItemID, bool
 		if err := w.touch(row.ItemID); err != nil {
 			return 0, false, err
 		}
-		if changed, changeErr := deleteEventChangeIdentity(w.tx, row, w.at); changeErr != nil {
+		// Deletion of a submitted or reopened event can change the anchor of
+		// later approved events; snapshot before the soft delete hides the row.
+		var anchorStates map[EventID]changeAnchorState
+		if row.Event == EventSubmitted || row.Event == EventReopened {
+			var anchorErr error
+			anchorStates, anchorErr = approvedChangeAnchorStates(w.tx, row.ItemID)
+			if anchorErr != nil {
+				return 0, false, anchorErr
+			}
+		}
+		deletedRow, changeErr := deleteEventChangeRow(w.tx, row.ID)
+		if changeErr != nil {
 			return 0, false, changeErr
-		} else if changed {
-			w.st().wakeChanges = true
 		}
 		if err := w.tx.Model(&eventRow{}).Where("id = ?", row.ID).Updates(map[string]any{
 			"deleted_at":    w.at,
@@ -147,6 +156,17 @@ func (s *service) deleteEventInTx(w *writer, in ledgerDeleteInput) (ItemID, bool
 			"delete_reason": in.Reason,
 		}).Error; err != nil {
 			return 0, false, err
+		}
+		anchorsChanged := false
+		if anchorStates != nil {
+			var anchorErr error
+			anchorsChanged, anchorErr = resetChangeRowsForAnchorChanges(w.tx, row.ItemID, anchorStates, w.at)
+			if anchorErr != nil {
+				return 0, false, anchorErr
+			}
+		}
+		if deletedRow || anchorsChanged {
+			w.st().wakeChanges = true
 		}
 		if row.Event == EventBoarded {
 			if err := handleDeletedBoarded(w, row); err != nil {

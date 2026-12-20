@@ -23,6 +23,8 @@ const (
 	lcTip1   = "2222222222222222222222222222222222222222"
 	lcBase2  = "3333333333333333333333333333333333333333"
 	lcTip2   = "4444444444444444444444444444444444444444"
+	lcBase3  = "5555555555555555555555555555555555555555"
+	lcTip3   = "6666666666666666666666666666666666666666"
 	lcDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
@@ -571,6 +573,187 @@ func TestChangeLifecycleDeletion(t *testing.T) {
 		}
 		if got := e.mustRow(submitted); !reflect.DeepEqual(got, beforeSubmitted) {
 			t.Errorf("submitted row after deleting boarded = %+v, want %+v", got, beforeSubmitted)
+		}
+	})
+
+	t.Run("delete reopened reanchors approved and wakes", func(t *testing.T) {
+		t.Parallel()
+		e := newLifecycleEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		submitted := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: lcTip1, Base: lcBase1})
+		reopened := e.event("architect-a", newEvent{Item: unit, Event: EventReopened, Note: "reopen"})
+		approved := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
+		e.runWorker()
+		lcExpectReady(t, e.mustRow(submitted), "initial submitted", lcBase1, lcTip1)
+		lcExpectNoCommits(t, e.mustRow(approved), "initial approved after reopen")
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		e.calc.set(func(_ context.Context, _ external.ProjectID, base, tip string) (external.ChangeIdentity, error) {
+			once.Do(func() { close(entered) })
+			<-release
+			return lcIdentity(base, tip), nil
+		})
+		if err := e.f.svc.changes.start(t.Context()); err != nil {
+			t.Fatalf("starting change worker: %v", err)
+		}
+		t.Cleanup(e.f.svc.changes.stop)
+		changeWaitFor(t, "worker idle before delete", e.f.svc.Idle)
+		e.f.clock.Advance(time.Minute)
+		at := e.f.clock.Now()
+		out := e.deleteEvent(reopened, "reopened by mistake")
+		if out.Duplicate {
+			t.Fatal("first delete returned duplicate = true")
+		}
+		if got := e.rowCount(reopened); got != 0 {
+			t.Errorf("change rows for deleted reopened = %d, want 0", got)
+		}
+		lcSignal(t, entered)
+		lcExpectPendingAt(t, e.mustRow(approved), "reset approved", at)
+		lcExpectReady(t, e.mustRow(submitted), "submitted remains ready", lcBase1, lcTip1)
+		close(release)
+		changeWaitFor(t, "approved recomputed from earlier anchor", func() bool {
+			row, ok := e.row(approved)
+			return ok && row.State == ChangeReady && row.Base == lcBase1 && row.Tip == lcTip1
+		})
+		changeWaitFor(t, "worker idle after delete", e.f.svc.Idle)
+		lcExpectReady(t, e.mustRow(approved), "recomputed approved", lcBase1, lcTip1)
+	})
+
+	t.Run("delete reopened keeps approved when anchor unchanged", func(t *testing.T) {
+		t.Parallel()
+		e := newLifecycleEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		reopened := e.event("architect-a", newEvent{Item: unit, Event: EventReopened, Note: "reopen"})
+		e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: lcTip1, Base: lcBase1})
+		e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: lcTip2, Base: lcBase2})
+		approved := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
+		e.runWorker()
+		beforeApproved := e.mustRow(approved)
+		lcExpectReady(t, beforeApproved, "initial approved", lcBase2, lcTip2)
+
+		e.f.clock.Advance(time.Minute)
+		e.deleteEvent(reopened, "reopened by mistake")
+		if got := e.mustRow(approved); !reflect.DeepEqual(got, beforeApproved) {
+			t.Errorf("approved row after deleting reopened = %+v, want unchanged %+v", got, beforeApproved)
+		}
+		e.runWorker()
+		if got := e.mustRow(approved); !reflect.DeepEqual(got, beforeApproved) {
+			t.Errorf("approved row after worker run = %+v, want unchanged %+v", got, beforeApproved)
+		}
+	})
+}
+
+// TestChangeLifecycleBackfill checks backfilled events that change lifecycle
+// anchors reset only the approved rows whose anchor changed and wake the worker.
+func TestChangeLifecycleBackfill(t *testing.T) {
+	t.Parallel()
+
+	t.Run("backfill submitted before approved reanchors", func(t *testing.T) {
+		t.Parallel()
+		e := newLifecycleEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		earlier := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: lcTip1, Base: lcBase1})
+		approved := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
+		e.runWorker()
+		lcExpectReady(t, e.mustRow(earlier), "initial earlier submitted", lcBase1, lcTip1)
+		lcExpectReady(t, e.mustRow(approved), "initial approved", lcBase1, lcTip1)
+
+		e.resolveCommits(map[string]string{
+			lcBase1: lcBase1, lcTip1: lcTip1, lcBase2: lcBase2, lcTip2: lcTip2,
+		})
+		e.f.clock.Advance(time.Minute)
+		at := e.f.clock.Now()
+		out := recDecode(t, e.record("architect-a", ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted,
+			Commit: lcTip2, Base: lcBase2, Before: recBefore(approved),
+		}))
+		if len(out.Records) != 1 || out.Records[0].Duplicate {
+			t.Fatalf("backfill records = %+v, want one new record", out.Records)
+		}
+		backfilled := EventID(out.Records[0].EventID)
+		lcExpectPendingAt(t, e.mustRow(backfilled), "backfilled submitted", at)
+		lcExpectPendingAt(t, e.mustRow(approved), "reset approved", at)
+		lcExpectReady(t, e.mustRow(earlier), "earlier submitted remains ready", lcBase1, lcTip1)
+
+		e.runWorker()
+		lcExpectReady(t, e.mustRow(backfilled), "recomputed backfilled submitted", lcBase2, lcTip2)
+		lcExpectReady(t, e.mustRow(approved), "recomputed approved", lcBase2, lcTip2)
+	})
+
+	t.Run("backfill reopened before approved resets and wakes", func(t *testing.T) {
+		t.Parallel()
+		e := newLifecycleEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		submitted := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: lcTip1, Base: lcBase1})
+		approved := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
+		if err := e.f.svc.changes.start(t.Context()); err != nil {
+			t.Fatalf("starting change worker: %v", err)
+		}
+		t.Cleanup(e.f.svc.changes.stop)
+		changeWaitFor(t, "initial identities ready", func() bool {
+			submittedRow, ok1 := e.row(submitted)
+			approvedRow, ok2 := e.row(approved)
+			return ok1 && ok2 && submittedRow.State == ChangeReady && approvedRow.State == ChangeReady
+		})
+		changeWaitFor(t, "worker idle before backfill", e.f.svc.Idle)
+
+		e.f.clock.Advance(time.Minute)
+		out := recDecode(t, e.record("architect-a", ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventReopened,
+			Note: "reopen", Before: recBefore(approved),
+		}))
+		if len(out.Records) != 1 || out.Records[0].Duplicate {
+			t.Fatalf("backfill records = %+v, want one new record", out.Records)
+		}
+		reopened := EventID(out.Records[0].EventID)
+		if got := e.rowCount(reopened); got != 0 {
+			t.Errorf("change rows for backfilled reopened = %d, want 0", got)
+		}
+		changeWaitFor(t, "approved reset to no-commits after backfill", func() bool {
+			row, ok := e.row(approved)
+			return ok && row.State == ChangeNoCommits
+		})
+		changeWaitFor(t, "worker idle after backfill", e.f.svc.Idle)
+		lcExpectNoCommits(t, e.mustRow(approved), "approved after backfilled reopen")
+		lcExpectReady(t, e.mustRow(submitted), "submitted remains ready", lcBase1, lcTip1)
+	})
+
+	t.Run("backfill before earlier submitted keeps approved", func(t *testing.T) {
+		t.Parallel()
+		e := newLifecycleEnv(t)
+		unit := e.item(KindUnit, 0, "unit", 0)
+		first := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: lcTip1, Base: lcBase1})
+		second := e.event("architect-a", newEvent{Item: unit, Event: EventSubmitted, Commit: lcTip2, Base: lcBase2})
+		approved := e.event("architect-a", newEvent{Item: unit, Event: EventApproved})
+		e.runWorker()
+		beforeApproved := e.mustRow(approved)
+		lcExpectReady(t, beforeApproved, "initial approved", lcBase2, lcTip2)
+
+		e.resolveCommits(map[string]string{
+			lcBase1: lcBase1, lcTip1: lcTip1, lcBase2: lcBase2, lcTip2: lcTip2,
+			lcBase3: lcBase3, lcTip3: lcTip3,
+		})
+		e.f.clock.Advance(time.Minute)
+		out := recDecode(t, e.record("architect-a", ledgerRecordInput{
+			Items: []string{fmt.Sprint(unit)}, Event: EventSubmitted,
+			Commit: lcTip3, Base: lcBase3, Before: recBefore(first),
+		}))
+		if len(out.Records) != 1 || out.Records[0].Duplicate {
+			t.Fatalf("backfill records = %+v, want one new record", out.Records)
+		}
+		backfilled := EventID(out.Records[0].EventID)
+		if got := e.mustRow(approved); !reflect.DeepEqual(got, beforeApproved) {
+			t.Errorf("approved row after unaffected backfill = %+v, want unchanged %+v", got, beforeApproved)
+		}
+		lcExpectReady(t, e.mustRow(first), "first submitted remains ready", lcBase1, lcTip1)
+		lcExpectReady(t, e.mustRow(second), "second submitted remains ready", lcBase2, lcTip2)
+
+		e.runWorker()
+		lcExpectReady(t, e.mustRow(backfilled), "backfilled submitted ready", lcBase3, lcTip3)
+		if got := e.mustRow(approved); !reflect.DeepEqual(got, beforeApproved) {
+			t.Errorf("approved row after worker run = %+v, want unchanged %+v", got, beforeApproved)
 		}
 	})
 }

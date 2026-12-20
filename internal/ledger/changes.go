@@ -222,9 +222,17 @@ func eventChangeFieldsAffectIdentity(kind Event, fields []string) bool {
 	return false
 }
 
-// approvedEventsAnchoredTo must use findApprovedChangeAnchor so lifecycle
-// resets follow deriveChangeInput's rule.
-func approvedEventsAnchoredTo(tx *gorm.DB, itemID ItemID, submittedID EventID) ([]EventID, error) {
+// changeAnchorState is the anchor facts an approved event derives its identity
+// input from. It is comparable so lifecycle mutations reset only approved rows
+// whose anchor actually changed.
+type changeAnchorState struct {
+	Found  bool
+	ID     EventID
+	Base   string
+	Commit string
+}
+
+func approvedChangeAnchorStates(tx *gorm.DB, itemID ItemID) (map[EventID]changeAnchorState, error) {
 	var rows []struct {
 		ID       EventID `gorm:"column:id"`
 		Position int     `gorm:"column:position"`
@@ -237,14 +245,63 @@ func approvedEventsAnchoredTo(tx *gorm.DB, itemID ItemID, submittedID EventID) (
 	`, itemID, EventApproved).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("ledger: loading approved events of item %d: %w", itemID, err)
 	}
-	var anchored []EventID
+	states := make(map[EventID]changeAnchorState, len(rows))
 	for _, row := range rows {
 		anchor, found, err := findApprovedChangeAnchor(tx, itemID, row.Position)
 		if err != nil {
 			return nil, err
 		}
-		if found && anchor.ID == submittedID {
-			anchored = append(anchored, row.ID)
+		state := changeAnchorState{Found: found}
+		if found {
+			state.ID = anchor.ID
+			state.Base = anchor.Base
+			state.Commit = anchor.Commit
+		}
+		states[row.ID] = state
+	}
+	return states, nil
+}
+
+// resetChangeRowsForAnchorChanges compares the anchors of the approved events
+// present in before with the anchors after a position or lifecycle mutation and
+// resets the rows whose anchor changed. It uses findApprovedChangeAnchor through
+// approvedChangeAnchorStates so invalidation follows deriveChangeInput's rule.
+func resetChangeRowsForAnchorChanges(tx *gorm.DB, itemID ItemID, before map[EventID]changeAnchorState, at time.Time) (bool, error) {
+	if len(before) == 0 {
+		return false, nil
+	}
+	after, err := approvedChangeAnchorStates(tx, itemID)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	for eventID, beforeState := range before {
+		afterState, ok := after[eventID]
+		if !ok || beforeState == afterState {
+			continue
+		}
+		reset, err := resetChangeRowPending(tx, eventID, at)
+		if err != nil {
+			return false, err
+		}
+		if reset {
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+// approvedEventsAnchoredTo must use findApprovedChangeAnchor so lifecycle
+// resets follow deriveChangeInput's rule.
+func approvedEventsAnchoredTo(tx *gorm.DB, itemID ItemID, submittedID EventID) ([]EventID, error) {
+	states, err := approvedChangeAnchorStates(tx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	var anchored []EventID
+	for eventID, state := range states {
+		if state.Found && state.ID == submittedID {
+			anchored = append(anchored, eventID)
 		}
 	}
 	return anchored, nil
@@ -272,32 +329,14 @@ func resetChangeRowsForCorrection(tx *gorm.DB, row eventRow, fields []string, at
 	return true, nil
 }
 
-// deleteEventChangeIdentity must run before the event row is soft-deleted so
-// findApprovedChangeAnchor still sees the deleted submitted event.
-func deleteEventChangeIdentity(tx *gorm.DB, row eventRow, at time.Time) (bool, error) {
-	var anchored []EventID
-	if row.Event == EventSubmitted {
-		var err error
-		anchored, err = approvedEventsAnchoredTo(tx, row.ItemID, row.ID)
-		if err != nil {
-			return false, err
-		}
-	}
-	result := tx.Where("event_id = ?", row.ID).Delete(&eventChangeRow{})
+// deleteEventChangeRow removes the change identity row of a deleted event and
+// reports whether a row existed.
+func deleteEventChangeRow(tx *gorm.DB, eventID EventID) (bool, error) {
+	result := tx.Where("event_id = ?", eventID).Delete(&eventChangeRow{})
 	if result.Error != nil {
-		return false, fmt.Errorf("ledger: deleting change identity row for event %d: %w", row.ID, result.Error)
+		return false, fmt.Errorf("ledger: deleting change identity row for event %d: %w", eventID, result.Error)
 	}
-	changed := result.RowsAffected > 0
-	for _, eventID := range anchored {
-		reset, err := resetChangeRowPending(tx, eventID, at)
-		if err != nil {
-			return false, err
-		}
-		if reset {
-			changed = true
-		}
-	}
-	return changed, nil
+	return result.RowsAffected > 0, nil
 }
 
 func (s *service) changeOf(tx *gorm.DB, id EventID) (Change, error) {
