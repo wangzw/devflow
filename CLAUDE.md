@@ -16,6 +16,8 @@
 
 Supplements the `commit-convention` skill.
 
+Never add Co-Authored-By trailers to commit messages.
+
 ### Scopes
 
 - `host`: `cmd/devflow`, `internal/host`
