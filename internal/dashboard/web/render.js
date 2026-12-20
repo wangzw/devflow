@@ -721,7 +721,9 @@ function endedTimingText(entry, nowParsed) {
 }
 
 function taskBadge(taskItem, project) {
-  const label = taskItem === null ? "task" : `task ${issueLabel(taskItem, "Task")}`;
+  const label = taskItem === null
+    ? "task"
+    : `task ${issueLabel(taskItem, "Task").replace(/^task\s+/i, "")}`;
   const href = taskItem === null ? null : issueHref(project, taskItem);
   const badge = makeElement(href === null ? "span" : "a", "badge task-badge", label);
   if (href !== null) {

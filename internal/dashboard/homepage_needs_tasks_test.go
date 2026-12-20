@@ -499,16 +499,21 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 	}
 
 	type progressRect struct {
-		Left  float64 `json:"left"`
-		Right float64 `json:"right"`
-		Width float64 `json:"width"`
+		Left   float64 `json:"left"`
+		Right  float64 `json:"right"`
+		Top    float64 `json:"top"`
+		Bottom float64 `json:"bottom"`
+		Width  float64 `json:"width"`
 	}
 	type progressMetrics struct {
-		ScrollWidth     int            `json:"scrollWidth"`
-		BodyScrollWidth int            `json:"bodyScrollWidth"`
-		InnerWidth      int            `json:"innerWidth"`
-		Bar             progressRect   `json:"bar"`
-		Segments        []progressRect `json:"segments"`
+		ScrollWidth     int                     `json:"scrollWidth"`
+		BodyScrollWidth int                     `json:"bodyScrollWidth"`
+		InnerWidth      int                     `json:"innerWidth"`
+		Bar             progressRect            `json:"bar"`
+		Summary         progressRect            `json:"summary"`
+		Row             progressRect            `json:"row"`
+		Controls        map[string]progressRect `json:"controls"`
+		Segments        []progressRect          `json:"segments"`
 	}
 	for _, tc := range []struct {
 		name  string
@@ -524,15 +529,31 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 			evalValue[bool](t, ctx, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
 			metrics := evalValue[progressMetrics](t, ctx, fmt.Sprintf(`(() => {
 				const bar = document.querySelector(%s);
+				const summary = bar.closest("summary");
+				const row = bar.closest("details");
 				const rect = (el) => {
 					const r = el.getBoundingClientRect();
-					return { left: r.left, right: r.right, width: r.width };
+					return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
 				};
+				const controls = {};
+				for (const [name, selector] of [
+					["title", ".task-title-wrap"],
+					["owner", ".owner"],
+					["landed", ".task-landed"],
+				]) {
+					const el = summary ? summary.querySelector(selector) : null;
+					if (el) {
+						controls[name] = rect(el);
+					}
+				}
 				return {
 					scrollWidth: document.documentElement.scrollWidth,
 					bodyScrollWidth: document.body.scrollWidth,
 					innerWidth: window.innerWidth,
 					bar: rect(bar),
+					summary: rect(summary),
+					row: rect(row),
+					controls: controls,
 					segments: Array.from(bar.querySelectorAll(".progress-segment")).map(rect),
 				};
 			})()`, jsLiteral(rowSel+" > summary .progress-bar")))
@@ -544,6 +565,31 @@ func TestHomepageTasksProgressBarFitsManyUnits(t *testing.T) {
 			}
 			if metrics.Bar.Width <= 0 || metrics.Bar.Left < -0.5 || metrics.Bar.Right > float64(metrics.InnerWidth)+0.5 {
 				t.Errorf("progress bar rect = %+v, want within viewport %d", metrics.Bar, metrics.InnerWidth)
+			}
+			within := func(inner, outer progressRect) bool {
+				return inner.Left >= outer.Left-0.5 && inner.Right <= outer.Right+0.5 &&
+					inner.Top >= outer.Top-0.5 && inner.Bottom <= outer.Bottom+0.5
+			}
+			if !within(metrics.Bar, metrics.Summary) {
+				t.Errorf("progress bar rect = %+v, not contained within summary %+v", metrics.Bar, metrics.Summary)
+			}
+			if !within(metrics.Bar, metrics.Row) {
+				t.Errorf("progress bar rect = %+v, not contained within row %+v", metrics.Bar, metrics.Row)
+			}
+			if len(metrics.Controls) == 0 {
+				t.Error("task summary has no adjacent controls to check")
+			}
+			overlaps := func(a, b progressRect) bool {
+				return a.Left < b.Right-0.5 && b.Left < a.Right-0.5 &&
+					a.Top < b.Bottom-0.5 && b.Top < a.Bottom-0.5
+			}
+			for name, control := range metrics.Controls {
+				if !within(control, metrics.Summary) {
+					t.Errorf("control %s rect = %+v, not contained within summary %+v", name, control, metrics.Summary)
+				}
+				if overlaps(metrics.Bar, control) {
+					t.Errorf("progress bar rect = %+v overlaps %s control %+v", metrics.Bar, name, control)
+				}
 			}
 			if len(metrics.Segments) != unitCount {
 				t.Fatalf("measured segment count = %d, want %d", len(metrics.Segments), unitCount)

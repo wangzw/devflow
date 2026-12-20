@@ -550,7 +550,9 @@ func TestHomepageUnitsFinishedTaskBadgesAndDoneCards(t *testing.T) {
 		"ended_at": "2026-12-17T09:00:00+08:00",
 		"task":     nil,
 	}
-	renderValue(t, ctx, homepageUnitsData(nil, nil, []any{withTask, withoutTask, finishedTask}), "example/app")
+	noIssue := homepageUnitsFinished("example/app", 44, "Landed", "2026-12-17T07:30:00+08:00")
+	noIssue["task"] = homepageUnitsItem(10, "task", "Task without issue", "", "In progress")
+	renderValue(t, ctx, homepageUnitsData(nil, nil, []any{withTask, withoutTask, finishedTask, noIssue}), "example/app")
 
 	cardSel := `#units .unit-card[data-id="41"]`
 	badge := evalValue[homepageUnitsLink](t, ctx, fmt.Sprintf(`(() => {
@@ -590,6 +592,14 @@ func TestHomepageUnitsFinishedTaskBadgesAndDoneCards(t *testing.T) {
 	}
 	if !strings.Contains(evalValue[string](t, ctx, `document.querySelector('#units .unit-card[data-id="43"]').className`), "withdrawn") {
 		t.Error("withdrawn finished card missing withdrawn class")
+	}
+
+	noIssueBadge := `#units .unit-card[data-id="44"] .task-badge`
+	if got := queryText(t, ctx, noIssueBadge); got != "task 10" {
+		t.Errorf("task badge without issue text = %q, want task 10", got)
+	}
+	if got := countNodes(t, ctx, noIssueBadge+"[href]"); got != 0 {
+		t.Errorf("task badge without issue anchors = %d, want 0", got)
 	}
 }
 

@@ -526,6 +526,13 @@ func TestTrendMaxLabelClearOfPoints(t *testing.T) {
 	t.Parallel()
 	ctx := openRenderPage(t)
 	renderSample(t, ctx, "walkthrough", "example/app")
+	evalValue[bool](t, ctx, `(async () => {
+		for (const details of document.querySelectorAll('#stats details.trends')) {
+			details.open = true;
+		}
+		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
+		return true;
+	})()`)
 	charts := evalValue[[]chartLabelLayout](t, ctx, `Array.from(document.querySelectorAll('#stats svg')).map((svg) => {
 		const label = svg.querySelector('.trend-max-label');
 		const boxOf = (node) => {
