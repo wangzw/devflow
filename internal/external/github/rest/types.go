@@ -30,8 +30,23 @@ type Client interface {
 	// Runners returns the runner summary filtered by labels.
 	Runners(ctx context.Context, labels []string) (RunnerStatus, error)
 
+	// EnsureCheckRequest finds or creates the pull request for req and verifies its head and base.
+	EnsureCheckRequest(ctx context.Context, req CheckRequest) (CheckRequestRef, error)
+	// CloseCheckRequest closes the pull request number; a missing pull request succeeds.
+	CloseCheckRequest(ctx context.Context, number int) error
+	// DeleteBranch deletes the remote branch; a missing branch succeeds.
+	DeleteBranch(ctx context.Context, branch string) error
 	// CompareCommits returns how head relates to base.
 	CompareCommits(ctx context.Context, base, head string) (CommitRelation, error)
+	// UpdateRef fast-forwards branch to sha without force; a non-fast-forward
+	// fails with Conflict. Errors after an unknown attempt carry
+	// MayHaveSucceeded; context errors are returned as-is and must be treated as
+	// an unknown outcome.
+	UpdateRef(ctx context.Context, branch, sha string) error
+	// RerunFailedJobs reruns the failed jobs of runID.
+	RerunFailedJobs(ctx context.Context, runID int64) (Rerun, error)
+	// CancelRun cancels the workflow run runID; a missing or finished run succeeds.
+	CancelRun(ctx context.Context, runID int64) error
 }
 
 // Factory shares one HTTP client, ETag cache, rate-limit gate and global
