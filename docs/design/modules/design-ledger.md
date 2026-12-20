@@ -27,6 +27,7 @@
 - 观察到登记过的合并段进入目标分支时登记落地，写入 CI 的耗时（[ADR-landing-from-target](../../adr/adr-landing-from-target.md)）。
 - 在登记事件时写入各段用时，计算平时用时。
 - 送审和落地之后得出改动规模，派发和计划变更时得出计划规模，都记在这件事上。
+- 异步保存 `submitted`、`approved` 和 `boarded` 事件的改动身份，供对账按规则比较（REQ-ledger-098）。
 - 把条目编号和 issue 的写法换成条目。
 - 追加账的变化，供 `notify` 和 `reconcile` 按次序读取。
 
@@ -39,6 +40,7 @@
 - 提示会话下一步该做什么（REQ-ledger-041）。
 - 推断缘由和起因（REQ-ledger-050）。服务只写自己确知的一种：它登记的落地由哪次上车引起（REQ-ledger-051）。
 - 判断自报内容有没有漏写、前后是否一致，由 [reconcile](design-reconcile.md#自报内容) 负责。
+- 判断两个事件的改动内容是否相同、是否沿用批准，由 [reconcile](design-reconcile.md) 按规则文件核对。
 - 判断开着的等待记录是否还成立、开得是否太久，由 [reconcile](design-reconcile.md#等待记录) 负责。
 - 判断引入于是否登记、是否与代码追溯一致，由 [reconcile](design-reconcile.md#缺陷来源) 负责；按日期列出缺陷来源，由 [stats](design-stats.md#缺陷来源) 负责。
 - 记录会话之间提问和答复的内容、issue 的打开和关闭、分支和 worktree 的清理、CI 的结果。要等答复的提问只有一条等待记录，写明谁在等谁、为什么。
@@ -408,7 +410,7 @@
 | `dependencies[]` | `{on, until, blocks, reason, met, never_met}`，`on` 是条目（REQ-ledger-024） |
 | `start_met`、`board_met` | 限制开工、限制上车的依赖是否全部满足 |
 | `dependents[]` | 在等这个条目的条目，`{item, until, blocks, met}` |
-| `events[]` | 按次序排列，`{id, at, by, event, commit, commit_at, base, branch, assignee, note, reason, causes, occurred_at, size, metrics, corrections, backfilled, deleted}`。`deleted` 在删除过的事件上是 `{at, by, reason}`，其余为空 |
+| `events[]` | 按次序排列，`{id, at, by, event, commit, commit_at, base, branch, assignee, note, reason, causes, occurred_at, size, change, metrics, corrections, backfilled, deleted}`。`change` 只在事件有改动身份行时出现，形状见下；`deleted` 在删除过的事件上是 `{at, by, reason}`，其余为空 |
 | `decisions[]`、`pendings[]`、`metrics[]` | 这个条目的决策、待定事项和统计信息 |
 | `waits[]` | 这个条目的全部等待记录，包括已结束的，不含它下一层条目的（REQ-ledger-079） |
 | `agents[]` | 登记在这个条目上的全部 agent 归属，包括撤销了的，不含它下一层条目的（REQ-ledger-087） |
@@ -436,6 +438,23 @@ agent 归属写成 `{id, item, kind, ref, at, by, removed_at, removed_by, remove
 
 - `causes` 的每一项是 `{kind, id, text, deleted}`，`text` 是它指向的事件、决策、待定事项或等待记录的一句话说明，例如“Unit 19 (example/app#44) Landed”“Wait 7: load, two end-to-end test runs use all cores”。
 - `size` 只在送审和落地上有，是 `{state, commits, base, base_derived, code, test, docs, generated}`，后四项各是 `{files, added, deleted}`。`state` 取 `ready`、`pending`、`no-commits` 或 `unavailable`，后三种没有数值，不写成零（REQ-ledger-057）。
+- `change` 只在 `submitted`、`approved` 和 `boarded` 事件有 `event_changes` 行时出现。
+
+  ```json
+  {
+    "state": "ready",
+    "base": "…",
+    "tip": "…",
+    "version": 1,
+    "rules": "strict-tree-delta-v1",
+    "object_format": "sha1",
+    "digest": "…",
+    "files": 3
+  }
+  ```
+
+  `state` 总是存在；其余字段只在 `ready` 时出现且命名如上。没有行的既有事件不显示该字段；`pending`、`unavailable`、`no-commits` 只显示 `state`。`internal/ledger/openapi/ledger_show.json` 和工具契约测试同步更新（REQ-ledger-098）。
+
 - `metrics` 是随这件事上报的和服务记在它上面的数值，包括计划规模。
 - `corrections` 按写入次序排列，每一项是 `{at, by, why, before}`，`before` 只含这次改掉的字段原来的内容（REQ-ledger-064）。决策的同名字段相同。
 
@@ -559,6 +578,29 @@ type Size struct {
     Code, Test, Docs, Generated external.Lines
     ForeignItem                 ItemID // 改动里含有它登记过的提交，没有时为零
 }
+
+type ChangeState string
+
+const (
+    ChangePending     ChangeState = "pending"
+    ChangeReady       ChangeState = "ready"
+    ChangeUnavailable ChangeState = "unavailable"
+    ChangeNoCommits   ChangeState = "no-commits"
+)
+
+// Change is the recorded change identity of a submitted, approved or boarded event.
+type Change struct {
+    State        ChangeState // identity state
+    Base         string      // base commit; empty unless ready
+    Tip          string      // tip commit; empty unless ready
+    Version      int         // algorithm version; zero unless ready
+    Rules        string      // rule-set identifier; empty unless ready
+    ObjectFormat string      // "sha1" or "sha256"; empty unless ready
+    Digest       string      // lowercase hex SHA-256; empty unless ready
+    Files        int         // changed tree entries; zero unless ready
+}
+
+const ChangeEventIdentified = "event-identified"
 
 type Decision struct {
     ID               DecisionID
@@ -689,6 +731,8 @@ type Blocking struct {
 | `RegisteredBranches(tx, ProjectID)` | 登记过的分支 `{Item, Event, Branch, Use}`，`Use` 取 `work` 或 `segment`，前者来自开工，后者来自上车 |
 | `UnitOf(tx, ProjectID, commit) (ItemID, bool)` | 目标分支上的提交属于哪个单元 |
 | `SizeOf(tx, EventID) Size` | 一件送审或落地的改动规模 |
+| `ChangeOf(tx, EventID) Change` | 一件 `submitted`、`approved` 或 `boarded` 事件的改动身份；查询错误时记录日志并返回零值，与 `SizeOf` 一致；其他事件种类不返回身份 |
+| `ChangeOfMany(tx, []EventID) (map[EventID]Change, error)` | 一次读多个事件的改动身份；去重、按 250 个 ID 分块查询，缺失行和其他事件种类不进入结果；查询失败记录日志并返回错误且不返回部分结果 |
 | `Origins(tx, []ItemID) map[ItemID]DefectOrigin` | 一次读多个单元的引入于，没有登记的不在结果里 |
 | `Traces(tx, []ItemID) map[ItemID][]OriginTrace` | 一次读多个单元已经写入的代码追溯，按落地的次序 |
 | `OriginsFrom(tx) ItemID` | 缺陷来源从哪个条目编号之后算起，见[代码追溯](#代码追溯) |
@@ -717,6 +761,7 @@ type Blocking struct {
 | `event` | 登记一件事，包括 `created` 和补登的 | 这个条目 | 事件编号 | `{event, backfilled}`，`created` 另有 `item`，是建立时的标题、种类、上级、issue、owner、依赖和引入于 |
 | `event-corrected` | 更正一件事 | 这个条目 | 事件编号 | `{fields}` |
 | `event-sized` | 得出一件送审或落地的改动规模，包括更正基点之后重新得出 | 这个条目 | 事件编号 | — |
+| `event-identified` | 身份行从 `pending` 或 `unavailable` 变为 `ready` 或 `no-commits`，或变为 `unavailable` 终态 | 这个条目 | 事件编号 | `{"event_id":<id>}`，至少含该字段 |
 | `decision-corrected` | 更正用户的一个决定 | 所属的条目，可以为空 | 决策编号 | `{fields}` |
 | `event-deleted` | 删除一件事 | 这个条目 | 事件编号 | `{event}` |
 | `dependency-met`、`dependency-unmet` | 条目某一步的依赖变为全部满足，或者不再全部满足 | 等待的条目 | — | `{step, caused_by_item, caused_by_event, deleted}` |
@@ -725,7 +770,7 @@ type Blocking struct {
 | `item-updated` | 修改了条目 | 这个条目 | — | `{fields, before, after}`，改了依赖时 `fields` 含 `dependencies`，改了引入于时含 `introduced_by`。`before` 和 `after` 只含改了的字段，依赖写修改之前和之后的整份列表（REQ-ledger-062） |
 | `agent-linked`、`agent-unlinked` | 登记和撤销一条 agent 归属 | 登记到的条目 | agent 归属的编号 | `{kind, ref}` |
 
-`event-corrected`、`event-sized` 和 `decision-corrected` 供 `reconcile` 使用，`notify` 不为它们产生通知。
+`event-corrected`、`event-sized` 和 `decision-corrected` 供 `reconcile` 使用，`notify` 不为它们产生通知。`ChangeEventIdentified` 是 `event-identified`，只在行从 `pending` 或 `unavailable` 变为 `ready` 或 `no-commits`，或者变为 `unavailable` 终态时发出；重复写相同结果不重复发。
 
 等待记录的登记和结束不追加变化：它们不改变推导的结果，不产生通知，`reconcile` 每次核对都直接读取开着的等待记录。服务结束等待记录时，引起它的那件事已经追加了自己的变化。
 
@@ -738,7 +783,7 @@ type Blocking struct {
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [session](design-session.md) | 识别调用者，得出项目，编号与名字互换 | 只依赖下层，符合[架构不变量](../architecture.md#架构不变量) |
-| [external](design-external.md) | 查找项目，查提交，计算改动规模，读外部变化；快照里 issue 的类型，代码追溯的 `Blame` | 访问 git 的方法在事务之外调用 |
+| [external](design-external.md) | 查找项目，查提交，计算改动规模，计算改动身份，读外部变化；快照里 issue 的类型，代码追溯的 `Blame` | 访问 git 的方法在事务之外调用 |
 | `internal/clock` | 登记的时刻 | 测试时换成可控的时钟 |
 | speed（[REF-speed](../../references.md)） | 声明工具，访问数据库，后台任务的启动和停止 | 写事务开始时就取得写锁 |
 | merge-train（[REF-merge-train](../../references.md)） | 合并段由它落地 | 运行时不调用它，只依靠它用快进方式更新目标分支、提交编号不变 |
@@ -758,6 +803,7 @@ erDiagram
     items |o--o{ waits : "冲突的条目"
     events ||--o{ segment_commits : "合并段或落地的提交"
     events ||--o| event_sizes : "改动规模"
+    events ||--o| event_changes : "改动身份"
     events ||--o{ event_causes : "起因"
     event_causes }o--o| waits : "可以指向等待记录"
     events |o--o{ corrections : "更正"
@@ -838,6 +884,7 @@ sequenceDiagram
 | `events` | `id`、`item_id`、`position`、`at`、`by`、`event`、`commit`、`base`、`branch`、`assignee`、`note`、`reason`、`occurred_at`、`commit_at`、`backfilled`、`start_met`、`board_met`、`children_ended`、`deleted_at`、`deleted_by`、`delete_reason` | `(item_id, position)` 唯一 |
 | `event_causes` | `event_id`、`position`、`kind`、`ref` | `(event_id, kind, ref)` 唯一 |
 | `event_sizes` | `event_id`、`state`、`base`、`base_derived`、`commits`、四类文件各自的 `files`、`added` 和 `deleted`、`rules`、`foreign_item` | 每件送审和落地一行 |
+| `event_changes` | `event_id`、`state`、`base`、`tip`、`version`、`rules`、`object_format`、`digest`、`files`、`updated_at` | 每件新登记的 `submitted`、`approved` 或 `boarded` 事件一行；`event_id` 是主键并随事件级联删除；索引 `idx_event_changes_state (state, updated_at)`；`updated_at` 是最近状态变化时间，用于 `unavailable` 重试退避；不回溯既有事件 |
 | `corrections` | `id`、`project_id`、`event_id`、`decision_id`、`at`、`by`、`why`、`before` | `event_id` 和 `decision_id` 恰好有一个 |
 | `decisions` | `id`、`project_id`、`item_id`、`at`、`by`、`source`、`question`、`options`、`choice`、`reason`、`undo` | — |
 | `pending` | `id`、`project_id`、`item_id`、`kind`、`question`、`context`、`options`、`recommendation`、`raised_at`、`raised_by`、`resolution`、`resolved_at`、`resolved_by` | — |
@@ -857,7 +904,7 @@ sequenceDiagram
 - 事件登记之后，除自报内容可以更正，其余不变。更正之前的内容写进 `corrections`，`events` 里总是现在的。删除只写上时刻、会话和原因，不抹掉这一行，也不改变其他事件的 `position`。除了 `ledger.show` 的 `events[]`，全部推导和读取都跳过删除的事件，本文其余各处说的事件也不含它们。条目没有删除的接口。补登时只有 `position` 会改变。
 - `start_met` 只写在 `started` 上，`board_met` 只写在 `boarded` 上，`children_ended` 只写在任务的 `completed` 上，是登记那一刻的推导结果，供对账核对条件，工具不返回。补登的为空，因为登记时的条件不是事情发生时的条件。
 - `items` 的 `ended_start_met`、`ended_board_met` 和 `ended_children_ended` 记条目由没有结束变为已结束时，写入之前的开工依赖、上车依赖和任务单元是否全部结束；条目恢复为没有结束时清空，只供比较变化使用。
-- `decisions`、`pending`、`waits`、`event_causes`、`event_sizes` 和 `corrections` 同条目一样长期保留，供事后审计和还原经过。
+- `decisions`、`pending`、`waits`、`event_causes`、`event_sizes` 和 `corrections` 同条目一样长期保留，供事后审计和还原经过。`event_changes` 随 `submitted`、`approved` 和 `boarded` 事件长期保留，删除事件时一起删除。
 - `waits` 的 `started_at` 和 `ended_at` 是登记的时刻，计时都用它们；`start_occurred_at` 和 `end_occurred_at` 是会话写明的发生时间，只用来还原经过，与事件的 `at` 和 `occurred_at` 相同。等待记录不存消息的内容，结束之后除了不能再结束，没有别的修改。
 - 计划规模不另建表，作为服务写入的三个统计信息记在派发或计划变更上。
 - 引入于和代码追溯的五张表同条目一样长期保留。引入于的修改不另建表，修改之前和之后的内容在 `item-updated` 里，`ledger.show` 的 `history[]` 由它得出。
@@ -925,9 +972,9 @@ sequenceDiagram
 2. 在事务之外调用 `external.ResolveCommit` 补全 `commit` 和 `base`，同时得到提交时间。结果是 `missing` 的拒绝，是 `unknown` 的照写。登记 `boarded` 的，或者登记 `landed` 而且写了 `base` 的，再算出它包含的提交。
 3. 开写事务，重新读取条目和事件。是重复登记的，返回原来那条，附带的统计信息也不再写入。
 4. 记下受影响的依赖和任务现在的推导结果。
-5. 插入事件、起因和登记时的条件，更新 `items` 的 `branch`、`assignee`，写入用时和会话上报的统计信息。派发和计划变更另外写入[计划规模](#计划规模)，送审和落地写入一行还没有得出的改动规模，落地另外写入[代码追溯](#代码追溯)的行。
+5. 插入事件、起因和登记时的条件，更新 `items` 的 `branch`、`assignee`，写入用时和会话上报的统计信息。派发和计划变更另外写入[计划规模](#计划规模)，送审和落地写入一行还没有得出的改动规模，登记 `submitted`、`approved` 或 `boarded` 的写入一行 `pending` 的 `event_changes`，落地另外写入[代码追溯](#代码追溯)的行。
 6. 重新推导，与第 4 步比较，追加变化。按[等待记录](#等待记录)的规则结束不再成立的等待记录。
-7. 提交之后唤醒订阅者。登记了 `boarded`、`submitted` 或 `landed` 的，另外唤醒后台的执行者；登记了 `landed` 的，还唤醒[代码追溯](#代码追溯)的执行者。
+7. 提交之后唤醒订阅者。登记了 `boarded`、`submitted` 或 `landed` 的，另外唤醒后台的执行者；登记了 `submitted`、`approved` 或 `boarded` 的，唤醒改动身份的后台任务；登记了 `landed` 的，还唤醒[代码追溯](#代码追溯)的执行者。
 
 `at` 取服务收到调用的时刻，登记人取自请求头（REQ-ledger-012）。几个条目一起登记时，第 4 步和第 6 步对整次调用只做一次，所以任务和它的单元一起撤回时，任务已经结束，不追加 `children-ended`（REQ-notice-005）。
 
@@ -943,10 +990,10 @@ sequenceDiagram
 
 1. 检查参数和事件。已经删除的，直接返回。
 2. 开写事务，记下受影响的依赖和任务现在的推导结果，与登记时相同。
-3. 写上删除的时刻、会话和原因。删去它的 `segment_commits`、改动规模和代码追溯，以及记在它上面的统计信息。删除的是 `boarded`，而有落地由它引起、这件落地的追溯还没有修复提交的，先在同一个写事务里处理：这次 `boarded` 的 `segment_commits` 已经算出的，把它写进那件落地的 `origin_trace_fixes`，都是未尝试，`origin_traces.detail` 改为“not traced yet”，再删去；还没有算出的，那件落地的追溯记为 `unavailable`，原因是“fix commits unknown: boarding deleted”，因为基点随这次 `boarded` 一起删去，以后再也定不出修复提交。缘由、起因和更正的记录保留，用来查看误登记的经过。
+3. 写上删除的时刻、会话和原因。删去它的 `segment_commits`、改动规模和代码追溯，以及记在它上面的统计信息。删去它的 `event_changes` 行；删除的是作为 `approved` 锚点的送审事件时，把以它为锚点的 `approved` 行重置为 `pending`。删除的是 `boarded`，而有落地由它引起、这件落地的追溯还没有修复提交的，先在同一个写事务里处理：这次 `boarded` 的 `segment_commits` 已经算出的，把它写进那件落地的 `origin_trace_fixes`，都是未尝试，`origin_traces.detail` 改为“not traced yet”，再删去；还没有算出的，那件落地的追溯记为 `unavailable`，原因是“fix commits unknown: boarding deleted”，因为基点随这次 `boarded` 一起删去，以后再也定不出修复提交。缘由、起因和更正的记录保留，用来查看误登记的经过。
 4. 按剩下的事件重新得出 `items` 的 `branch` 和 `assignee`，重新计算这个条目的全部[用时](#用时)。
 5. 重新推导，追加变化。删除之后条目已结束的，按[等待记录](#等待记录)的规则结束它上面开着的等待记录；删除之后单元已结束的，同样结束它下面没有结束的工作项上的全部等待记录，与登记时的规则一致。已经结束的等待记录不重新打开。删除使条目由已结束变为没有结束时，这个条目的“之前”用条目结束那一刻记下的开工依赖、上车依赖和任务单元是否全部结束，而不用第 2 步记下的结果；“之后”是删除之后的账。不一致的补上对应的依赖变化或 `children-ended`，一致的不补；补的变化记在恢复的那一刻，`blocked.since` 因此从这一刻算起，不往回推。其他条目仍与第 2 步记下的结果比较。
-6. 提交之后唤醒订阅者和落地登记。
+6. 提交之后唤醒订阅者和落地登记，并唤醒改动身份的后台任务。
 
 例如单元 13 已送审，误登记了批准，单元 14 等它批准才能开工。删除这件批准之后，单元 13 回到“Submitted”，单元 14 的依赖变为不满足，追加 `dependency-unmet`，负责单元 14 的会话收到通知。已经发出的通知不收回。
 
@@ -1076,6 +1123,35 @@ sequenceDiagram
 
 叠加的单元没有写基点时，推算的基点在上游单元的提交之前，规模因此含有上游的改动，`foreign_item` 同样指出来。
 
+### 改动身份
+
+`event_changes` 保存 `submitted`、`approved` 和 `boarded` 事件的改动身份（REQ-ledger-098）。它异步计算，不阻塞事件登记、`event_sizes` 和场景核对；旧事件不回溯补算，没有行的既有事件在查询时不显示身份。
+
+输入这样选择：
+
+| 事件 | 基点 `base` | 末端 `tip` |
+|---|---|---|
+| `submitted` | `event.base` | `event.commit` |
+| `boarded` | `event.base` | `event.commit` |
+| `approved` | `approved.base`（非空时），否则取当前生命周期内最近送审的 `base` | `approved.commit`（非空时），否则取该送审的 `commit` |
+
+`approved` 的锚点送审是同一事项在最近一次 `created` 或 `reopened` 之后、该 `approved` 之前的最新未删除 `submitted` 事件。没有锚点送审，或者最终 `base`/`tip` 任一为空时，状态是 `no-commits`。
+
+状态和离开方式：
+
+| 状态 | 含义 | 离开方式 |
+|---|---|---|
+| `pending` | 等待计算，或事件、锚点、`base`/`commit` 更正之后被重置 | 后台计算后写为 `ready`、`no-commits` 或 `unavailable` |
+| `ready` | 已算出完整身份，`base`、`tip`、`version`、`rules`、`object_format`、`digest`、`files` 都有值 | 输入更正、锚点送审更正或删除、算法版本或规则集变化时重算或重置 |
+| `unavailable` | 外部暂时算不出、超时、`invalid-argument` 或 `unknown-project` | `external-unavailable`、超时和 `unknown-project` 按 30 秒退避重试；`invalid-argument` 在输入变更前不再重试 |
+| `no-commits` | 没有锚点送审，或者没有可比较的基点或提交 | 输入更正后重置为 `pending` |
+
+后台任务复用现有 worker/模块的启动停止和空闲判断模式，单独唤醒。它在事务之外调用 `external.ChangeIdentity`，结果返回后在写事务里重新核对事件行未被删除、锚点未变且 `base`/`tip` 未变，只更新仍为 `pending` 且输入相同的行；成功写为 `ready` 并写入完整字段，否则丢弃结果，等待新任务。外部返回 `external-unavailable`、超时或 `unknown-project` 时保留或写为 `unavailable`，30 秒后重试，退避可用测试时钟推进；事件更正或重启后立即可重试。`invalid-argument` 写为 `unavailable`，在输入变更前不再重试，可以记内部原因但不通过 API 暴露细节。调用方取消不写终态。行内 `version` 或 `rules` 与当前常量不同的，后台任务重新计算；重算完成前 `reconcile` 不得把旧身份当作相等。计算失败不使服务启动失败。重启之后 `pending` 和到期可重试的 `unavailable` 行继续执行。
+
+事件 `base` 或 `commit` 更正时，把该事件行重置为 `pending` 并清空 ready 字段；若被更正或删除的是送审事件，还要把以它为锚点的 `approved` 行重置为 `pending`。删除事件时删除其行。其他事件字段的更正不改变身份。重复更正或删除幂等。
+
+每写完一次终态，向 ledger 订阅者发一个 `event-identified` 变更：只在行从 `pending`/`unavailable` 变为 `ready`/`no-commits` 或变为 `unavailable` 终态时发出；重复写相同结果不重复发。
+
 ### 计划规模
 
 登记 `dispatched` 和 `replanned` 时，包括换 engineer 时的再次派发，在同一个事务里由单元名下当前状态不是已撤回的工作项得出三个数，作为统计信息记在这件事上（REQ-ledger-060）：
@@ -1092,9 +1168,9 @@ sequenceDiagram
 
 1. 检查参数。改了 `base` 的，在事务之外用 `external.ResolveCommit` 补全，落地的另外算出它包含的提交。
 2. 开写事务，重新读取事件或决策，校验新的内容。与现在的完全相同的，直接返回。
-3. 把要改的字段原来的内容写进 `corrections`，再改成新的。改了 `base` 的，把改动规模恢复为 `pending`。改了会话登记的 `landed` 的 `base` 的，用第 1 步算出的提交在同一个写事务里替换这件事的 `segment_commits`，不保留旧的提交；算不出新提交时先清空，由后台的执行者补上。同一个写事务里删去这件落地在 `origin_traces`、`origin_trace_fixes` 和 `origin_trace_lines` 里的全部行，再按登记落地时的做法重新建行，修复提交取新的 `segment_commits`，都是未尝试，由追溯的执行者重新处理。
+3. 把要改的字段原来的内容写进 `corrections`，再改成新的。改了 `base` 的，把改动规模恢复为 `pending`。更正事件的 `base` 或 `commit` 的，把该事件的 `event_changes` 行重置为 `pending` 并清空 ready 字段；更正的是送审事件的，把以它为锚点的 `approved` 行也重置为 `pending`。其他事件字段的更正不改变身份，重复更正和删除幂等。改了会话登记的 `landed` 的 `base` 的，用第 1 步算出的提交在同一个写事务里替换这件事的 `segment_commits`，不保留旧的提交；算不出新提交时先清空，由后台的执行者补上。同一个写事务里删去这件落地在 `origin_traces`、`origin_trace_fixes` 和 `origin_trace_lines` 里的全部行，再按登记落地时的做法重新建行，修复提交取新的 `segment_commits`，都是未尝试，由追溯的执行者重新处理。
 4. 事件追加 `event-corrected`，决策追加 `decision-corrected`。不比较推导的结果，因为自报内容不参与推导。
-5. 提交之后唤醒订阅者，改了 `base` 的另外唤醒后台的执行者。
+5. 提交之后唤醒订阅者，改了 `base` 或导致事件身份重置的另外唤醒后台的执行者。
 
 ### 引入于
 
@@ -1218,6 +1294,7 @@ sequenceDiagram
 - 同一个条目的两次登记先后执行，次序由取得写锁的先后决定，不比较 `at`。`at` 早于前一件事时，用时记为零。
 - 查询在只读事务里执行，一次返回的内容是同一时刻的。
 - 落地登记和改动规模由同一个执行者处理，不与自己并发。计算规模期间这件事删除或者又更正了基点的，结果作废，按现在的内容重算。它与会话的登记并发时，以事务里重新检查的结果为准。
+- 改动身份由单独的后台任务计算，不阻塞事件登记、改动规模和场景核对，也不与已有执行者共用。外部计算在事务之外调用；写入前在写事务里重新检查事件未删除、锚点未变、`base`/`tip` 未变且行仍为 `pending`，与更正、删除或锚点变化并发时以写事务里看到的为准，作废的结果丢弃后等待新任务。
 - 代码追溯由自己的执行者逐件落地处理，不与自己并发。`Blame` 在事务之外调用，写入之前在写事务里重新检查落地和修复提交，所以与删除、更正同时发生时，以写事务里看到的为准。
 - `AddDecision` 和全部读取方法加入调用方的事务，不自行提交。`AddDecision` 不追加变化。
 

@@ -28,6 +28,7 @@
 - 判断目标分支 CI 的开始、结束、失败和恢复（REQ-ledger-031、REQ-notice-010）。
 - 回答关于提交的问题：是否存在，是否在目标分支上，一个合并段含哪些提交（REQ-ledger-013、REQ-ledger-033、REQ-reconcile-015）。
 - 计算一段改动有多大，分代码、测试、文档和生成的文件（REQ-ledger-055、REQ-ledger-059）。
+- 计算两个提交之间完整的严格树变化，得到与克隆无关的改动身份（REQ-workflow-060、REQ-ledger-098）。
 - 找出一个提交改掉和删掉的行由哪些提交写入，供代码追溯使用（REQ-ledger-092）。
 - 记录每个来源读不到的时段和原因（REQ-operations-018、REQ-operations-020）。
 
@@ -247,6 +248,47 @@ func Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
 
 `Blamed` 按 `Lines` 从多到少排列，行数相同的按 `Commit` 升序，`Commit` 是小写完整编号。提交没有父提交时返回空列表。未登记的项目返回 `unknown-project`，提交不是 7 至 64 位十六进制数时返回 `invalid-argument`，`detail` 沿用其他查提交方法的写法。超时对应的错误包住 `external.ErrBlameTimeout`，调用方用 `errors.Is(err, external.ErrBlameTimeout)` 辨认，错误码仍是 `external-unavailable`。
 
+### 改动身份
+
+`ChangeIdentityService` 是 `external` 提供的只读能力，由 `ledger` 异步计算并保存 `submitted`、`approved` 和 `boarded` 事件的改动身份。它不修改 `external.Service`：正式模块始终实现该接口，只用到项目、会话方法的调用方和既有测试替身不必实现；任务装配和测试装配用类型断言或窄接口取得该能力，正式模块缺少它时装配报错，不静默跳过。它也不依赖 #345 的合并段接口（`ValidateSegmentLinear`、`SegmentDiffFiles`、`LocalCommitRelation`）或 #345 新增的 git 段原语，两者互不调用；merge-train 不感知批准沿用，devflow 也不在 merge-train 中强制批准。
+
+```go
+const (
+    ChangeIdentityVersion = 1
+    ChangeIdentityRules   = "strict-tree-delta-v1"
+)
+
+type ChangeIdentity struct {
+    Base         string // full lowercase base commit ID
+    Tip          string // full lowercase tip commit ID
+    Version      int    // ChangeIdentityVersion
+    Rules        string // ChangeIdentityRules
+    ObjectFormat string // "sha1" or "sha256"
+    Digest       string // lowercase hex SHA-256, 64 characters
+    Files        int    // number of tree delta records; zero for an empty delta
+}
+
+type ChangeIdentityService interface {
+    ChangeIdentity(ctx context.Context, id ProjectID, base, tip string) (ChangeIdentity, error)
+}
+```
+
+调用方传入 `base`、`tip` 的完整或缩写提交号，两个都必须非空；不根据目标分支推导 `base`。服务只使用项目已有的本地克隆和对象，不 fetch、不访问网络、不写引用、不改工作区，也不更新任何 git 索引或 `FETCH_HEAD`。选择克隆时复用现有的克隆集合和隔离 git 环境，要求存在一个可读、非浅的克隆同时含两个提交；其他可读克隆可作为 alternates，但对象格式必须以选中的克隆为准。克隆缺失、不可读、是浅克隆，或者提交只在浅克隆或任何克隆都没有，返回 `external-unavailable`。查找多个克隆不改变结果：摘要与克隆的路径和仓库名无关。
+
+`Version` 是算法版本整数，`Rules` 是算法规则集标识（当前是 `strict-tree-delta-v1`）；两者都参与比较，任一不同时不比较摘要内容。“内容相同”严格定义为完整的树变化：包含每个变化项的状态、旧/新文件模式和旧/新对象 ID，以及路径的原始字节；不比较提交号、提交数、提交信息、作者、时间、父提交、reflog 或补丁文本，不做重命名或复制检测、textconv、外部 diff、空白归一化或语言级归一化。模式包含普通文件、可执行文件、符号链接和 gitlink（子模块），gitlink 的对象 ID 按原样比较。
+
+对象格式取所选非浅克隆的 `git rev-parse --show-object-format` 结果，只接受 `sha1` 和 `sha256`；对象格式参与规范化字节，也参与比较。摘要为规范化字节的 SHA-256，小写十六进制、64 个字符；摘要不输入 `base`/`tip` 的提交号、树对象 ID、所选克隆路径或仓库名，所以同一净改动放到不同基线上得到相同摘要。算法见[改动身份](#改动身份-1)。外部接口没有 `pending` 状态：未算完由 `ledger` 表达，缺失的提交不得当作空差异或内容不同。
+
+时间限制沿用既有改动规模计算的 30 秒上限。调用方上下文取消时返回 `context.Cause(ctx)`，不改写成 `external-unavailable`。成功时 `Base`/`Tip` 是完整小写提交 ID，`Version` 是 `1`，`Rules` 是 `strict-tree-delta-v1`，`ObjectFormat` 是 `sha1` 或 `sha256`，`Digest` 是 64 位小写十六进制，`Files` 不小于零。
+
+| 情况 | 结果 |
+|---|---|
+| 项目不存在 | 现有 `unknown-project` 错误 |
+| `base` 或 `tip` 不是 7–64 位十六进制，或解析后 `base == tip` | `invalid-argument`（确定拒绝） |
+| `base` 不是 `tip` 的祖先（本地历史可判定） | `invalid-argument`（确定拒绝） |
+| 克隆不存在、不可读或浅克隆；提交不在任何可用克隆；对象格式不受支持；git 版本或命令失败；输出不可解析；计算超时 | `external-unavailable`（可能之后重试成功） |
+| 调用方上下文取消 | 保留 `context.Cause(ctx)`，不包装成 `external-unavailable` |
+
 ### 外部变化
 
 ```go
@@ -284,7 +326,7 @@ func Subscribe() <-chan struct{}
 |---|---|---|
 | GitHub REST API（[REF-github-rest](../../references.md)） | 仓库、issue、评论、PR、workflow run 和 job | 只发 GET；`external.github-api` 只接受 `https://api.github.com` 和本机回环地址（`127.0.0.0/8`、`::1`、`localhost`）的 http 或 https 地址，不支持企业版 GitHub |
 | GitHub CLI（[REF-github-cli](../../references.md)） | 每一轮观察用 `gh auth token --hostname github.com` 取得凭据 | 凭据只在内存和子进程的环境变量里，不出现在命令行、日志和数据库里；执行时去掉 `GH_TOKEN` 和 `GITHUB_TOKEN`，只用已保存的登录 |
-| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系和改动规模 | 2.41 或更新的版本，从这个版本起 `diff` 和 `check-attr` 都能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
+| 本机的 `git` 命令 | 查询和抓取远端，读取克隆，计算提交关系、改动规模和改动身份 | 2.41 或更新的版本，从这个版本起 `diff` 和 `check-attr` 都能按提交读取 `.gitattributes`，更早的版本上 `ChangeSize` 返回 `external-unavailable`，`detail` 写明需要的版本，其余功能照常；不等待输入，输出使用固定的语言环境；连接远端用克隆自己的 `origin` 和用户的 git 登录方式，用户没有为 HTTPS 地址配置凭据程序的，由 `gh` 提供；抓取的限制见[读取远端](#读取远端) |
 | speed 的数据库模块（[REF-speed](../../references.md)） | 保存登记、快照、变化和读取位置 | 只写本模块的表 |
 | `internal/clock` | 观察的间隔和时间 | 测试时替换 |
 
@@ -483,6 +525,50 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 `NotReachable` 先用 `git cat-file --batch-check` 找出不存在的提交，它们直接算不可达，因为 `git rev-list` 遇到不存在的提交会整个失败。`git rev-list` 按提交时间决定遍历次序，把待查提交和 `^from` 放进同一次执行时，`from` 一侧有提交时间较早的历史会提前停止标记，把仍可达的提交算成不可达。所以分别用 `git rev-list --stdin` 列出从待查提交可达的提交和从 `from` 可达的提交，再从前者去掉后者，新的在前的次序照旧。`git rev-list` 最多执行三次（没有 `from` 时两次），git 的总次数不随提交的个数增加，随克隆的个数增加，代价与历史的长度成正比。
 
+### 改动身份
+
+改动身份是 `base..tip` 的严格树变化（REQ-workflow-060）。它只由两棵完整文件树的差异决定：包含每个变化项的状态、旧/新文件模式、旧/新对象 ID 和路径的原始字节；不比较提交号、提交数、提交信息、作者、时间、父提交、reflog 或补丁文本，不做重命名或复制检测、textconv、外部 diff、空白归一化或语言级归一化。模式包含普通文件、可执行文件、符号链接和 gitlink（子模块），gitlink 的对象 ID 按原样比较。
+
+只使用项目已有的本地克隆和对象，不 fetch、不访问网络、不写引用、不改工作区，也不更新 git 索引或 `FETCH_HEAD`。在克隆集合里选择一个可读、非浅、同时含两个提交的克隆；其他可读克隆可作为 alternates，但对象格式以选中的克隆为准。找不到这样的克隆时返回 `external-unavailable`，不把缺失的提交当作空差异或内容不同。摘要与克隆无关，查找多个克隆不改变结果。时间限制沿用 30 秒上限；调用方取消时返回 `context.Cause(ctx)`，不改写成 `external-unavailable`。
+
+对选中的非浅克隆和解析后的完整提交 ID 执行等价的只读命令：
+
+```text
+git -C <clone> \
+  -c core.attributesFile=/dev/null -c diff.external= -c diff.renames=false \
+  -c diff.noprefix=false -c diff.relative=false -c diff.ignoreSubmodules=none \
+  -c color.ui=false \
+  diff-tree -r --raw -z --no-renames --no-abbrev --no-commit-id --no-textconv --no-ext-diff <base> <tip>
+```
+
+同时在隔离环境中禁用外部 diff、textconv、系统属性和用户配置，不得让 `.gitattributes`、`diff.*` 用户配置、submodule 配置或工作区内容影响结果。命令先确认 `base` 是 `tip` 的祖先且 `base != tip`；检查祖先失败或读取差异失败都归为 `external-unavailable`，不能误判为内容不同。
+
+解析 `--raw -z` 记录，每个记录包含：
+
+- 状态字节：`A`（新增）、`D`（删除）、`M`（修改）、`T`（类型变化）。`--no-renames` 下不允许出现 `R`/`C`；出现 `U`、`X` 或无法解析的记录视为 git 读取失败。
+- 旧模式、新模式：git 输出的 6 位八进制字符串，例如 `100644`、`100755`、`120000`、`160000`。
+- 旧对象 ID、新对象 ID：完整小写十六进制；缺失一侧为对应对象格式长度的全零 ID。
+- 路径：git `-z` 输出中的原始字节，不带结尾 NUL；不得做 Unicode 归一化、转义或清理。路径重复视为解析失败。
+
+将记录按路径原始字节的字典序（`bytes.Compare`，无符号字节）升序排列，然后按以下字节序列直接送入 SHA-256（`\0` 表示一个 NUL 字节，不要写成字符 `\0`）：
+
+```text
+"devflow.change-identity\0"
+"version=" + 十进制 Version + "\0"
+"rules=" + Rules + "\0"
+"object-format=" + ObjectFormat + "\0"
+"count=" + 十进制记录数 + "\0"
+对每条记录按排序后的顺序：
+  "record\0" + 状态字节 + "\0"
+  "old-mode=" + 旧模式 + "\0"
+  "new-mode=" + 新模式 + "\0"
+  "old-oid=" + 旧对象 ID + "\0"
+  "new-oid=" + 新对象 ID + "\0"
+  "path-len=" + 十进制路径字节数 + "\0" + 路径原始字节 + "\0"
+```
+
+字段长度用十进制且带分隔符，避免路径或模式拼接歧义。空树差异也计算摘要（`count=0`），得到固定摘要；它不包含提交信息或提交数，符合严格树变化口径。`Files` 等于记录数。算法版本或规则集标识参与比较；行内版本与当前常量不同的，由 `ledger` 重新计算，重算完成前不得把旧身份当作相等。
+
 ### 改动规模
 
 改动规模是 `base` 和 `tip` 两棵文件树的差别，不逐个提交相加，所以同一行先改后改回的不计入。在上车之前整理过提交的单元上，两种算法的结果几乎相同。历史不完整的克隆不用于计算：`tip` 或 `base` 只在这样的克隆里时不当作不存在；只存在于浅克隆的提交、历史不完整和提交列表为空返回计算错误，既不是 `invalid-argument` 也不是 `external-unavailable`。推算基点时 `tip` 与目标分支末端没有共同祖先，历史完整时结论确定，返回 `invalid-argument`；目标分支末端不在任何克隆里，返回 `external-unavailable`。
@@ -541,7 +627,7 @@ issue 的最近一次重开时间不在列表里。列表返回的 issue 开着�
 
 `Outages` 的 `detail` 是最近一次失败的原因，用英文写明读不到什么，不出现内部错误码和只供日志的底层原因，由 `reconcile` 原样放进异常（REQ-operations-018、REQ-operations-019）。恢复之后写下结束的时刻，异常随即消失，随后的核对用的是新的快照（REQ-operations-021）。
 
-后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable`、`SegmentCommits`、`ChangeSize` 和 `Blame` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“timed out (30 seconds)”或“timed out (2 minutes)”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
+后台的抓取最长 2 分钟，因为只下载目标分支上新的提交；由 `ResolveCommit` 引起的最长 30 秒，包括等待正在进行的抓取。`OnTarget`、`NotReachable`、`SegmentCommits`、`ChangeSize`、`ChangeIdentity` 和 `Blame` 各最长 30 秒，到期返回错误。读取 GitHub 的单个请求最长 20 秒。查询远端的分支最长 30 秒；远端确认目标分支的末端是否在克隆里和计算目标分支的移动合起来最长 30 秒；读取每个克隆最长 30 秒。时限到期的说明写“timed out (30 seconds)”或“timed out (2 minutes)”，带克隆的路径或目标分支，不出现 `context deadline exceeded` 和内部错误码。这些时限都用注入的时钟计时。
 
 全部读取都可以重复。
 
