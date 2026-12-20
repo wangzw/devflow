@@ -128,6 +128,7 @@ func managerResolveRequireBaseProblem(t *testing.T, err error, detail string) *p
 }
 
 func TestManagerResolveDefaultAndExplicitProjects(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
 	sess := &managerResolveSessions{}
 	sess.setProjectFactory(func(explicit string) external.Project {
@@ -462,6 +463,7 @@ func TestManagerResolveConfigError(t *testing.T) {
 	})
 
 	t.Run("existing runtime remains when config becomes invalid", func(t *testing.T) {
+		managerTestUseBaselineSeams(t)
 		ext := &managerTestExternal{}
 		project := managerResolveProject(404, "acme/keep", "main")
 		ext.setProjects(project)
@@ -514,6 +516,7 @@ func managerResolveLogErrorContains(value any, fragment string) bool {
 
 func TestManagerResolveStartsRuntimeOnDemandAndReuses(t *testing.T) {
 	t.Run("starts before first scan", func(t *testing.T) {
+		managerTestUseBaselineSeams(t)
 		ext := &managerTestExternal{}
 		project := managerResolveProject(501, "acme/ondemand", "main")
 		sess := &managerResolveSessions{project: project}
@@ -690,6 +693,7 @@ func (*managerResolveTestBackground) WaitIdle(context.Context) error { return ni
 
 func managerResolveInstallBackground(t *testing.T, log *managerTestEventLog, fail func() bool) {
 	t.Helper()
+	managerTestUseBaselineSeams(t)
 	saved := runtimeSeams
 	seams := saved
 	seams.newCleanupLoop = func(s *Service) backgroundService {
@@ -941,6 +945,285 @@ func TestManagerResolveConcurrentSingleRuntime(t *testing.T) {
 	}
 	if _, tokenCalls := ext.counts(); tokenCalls != 0 {
 		t.Errorf("token accessed %d times, want 0", tokenCalls)
+	}
+	managerTestStop(t, m)
+}
+
+func managerResolveWorkContext(svc *Service) context.Context {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	return svc.workCtx
+}
+
+func TestManagerResolveRuntimeLifetimeIndependentOfRequestContext(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	saved := runtimeSeams
+	t.Cleanup(func() { runtimeSeams = saved })
+	var ticks atomic.Int64
+	runtimeSeams.tryTick = func(*targetActor, context.Context) (bool, error) {
+		ticks.Add(1)
+		return false, nil
+	}
+	ext := &managerTestExternal{}
+	project := managerResolveProject(1101, "acme/request-ctx", "main")
+	sess := &managerResolveSessions{project: project}
+	clk := newManagerTestClock()
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	opts := managerTestOptions(t, ext, clk)
+	opts.Sessions = sess
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), managerTestHang)
+		defer cancel()
+		_ = m.Stop(ctx)
+	})
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	svc, err := m.Resolve(reqCtx, project.Name)
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if svc == nil || !svc.started {
+		t.Fatal("Resolve() did not start runtime")
+	}
+	workCtx := managerResolveWorkContext(svc)
+	if workCtx == nil || workCtx.Err() != nil {
+		t.Fatalf("workCtx after Resolve = %v, want active", workCtx)
+	}
+
+	cancelReq()
+	if err := workCtx.Err(); err != nil {
+		t.Fatalf("workCtx canceled with request context: %v", err)
+	}
+	if !clk.fireLast() {
+		t.Fatal("no service ticker to fire")
+	}
+	managerTestWaitFor(t, "first service tick after request cancellation", func() bool {
+		return ticks.Load() >= 1
+	})
+	managerTestWaitFor(t, "second service ticker timer", func() bool {
+		return clk.timerCount() >= 2
+	})
+	if !clk.fireLast() {
+		t.Fatal("no second service ticker to fire")
+	}
+	managerTestWaitFor(t, "second service tick after request cancellation", func() bool {
+		return ticks.Load() >= 2
+	})
+	if err := workCtx.Err(); err != nil {
+		t.Fatalf("workCtx canceled during ticking: %v", err)
+	}
+	if got := managerTestRuntimeSnapshot(m)[project.ID]; got == nil || got.svc != svc {
+		t.Fatalf("runtime = %v, want resolved service %p", got, svc)
+	}
+	managerTestStop(t, m)
+}
+
+func TestManagerStartContextCancellationKeepsRuntimeAlive(t *testing.T) {
+	managerTestUseBaselineSeams(t)
+	ext := &managerTestExternal{}
+	project := managerTestProject(1102, "acme/start-ctx")
+	ext.setProjects(project)
+	clk := newManagerTestClock()
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	opts := managerTestOptions(t, ext, clk)
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	managerTestStart(t, m, ctx)
+	rt := managerTestRuntimeSnapshot(m)[project.ID]
+	if rt == nil || !rt.svc.started {
+		t.Fatal("project runtime not started")
+	}
+	workCtx := managerResolveWorkContext(rt.svc)
+	m.mu.Lock()
+	done := m.syncDone
+	m.mu.Unlock()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(managerTestHang):
+		t.Fatal("sync loop did not exit after Start context cancellation")
+	}
+	if workCtx == nil || workCtx.Err() != nil {
+		t.Fatalf("service workCtx = %v, want independent of Start context", workCtx)
+	}
+	if !rt.svc.started {
+		t.Error("service stopped when Start context was canceled")
+	}
+	managerTestStop(t, m)
+}
+
+func TestManagerResolveReplacementUsesManagerStopContext(t *testing.T) {
+	stopEntered := make(chan struct{})
+	stopRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	var blockOnce sync.Once
+	stopErrCh := make(chan error, 1)
+	managerTestInstallBackgroundHooks(t, func(*Service) backgroundService {
+		return &managerTestHookBackground{
+			stop: func(ctx context.Context) error {
+				blockOnce.Do(func() {
+					close(stopEntered)
+					<-stopRelease
+					stopErrCh <- ctx.Err()
+				})
+				return nil
+			},
+		}
+	})
+	ext := &managerTestExternal{}
+	project := managerResolveProject(1103, "acme/replace", "main")
+	sess := &managerResolveSessions{project: project}
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	opts.Sessions = sess
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), managerTestHang)
+		defer cancel()
+		_ = m.Stop(ctx)
+	})
+	t.Cleanup(func() { releaseOnce.Do(func() { close(stopRelease) }) })
+
+	first, err := m.Resolve(context.Background(), project.Name)
+	if err != nil {
+		t.Fatalf("initial Resolve() error = %v", err)
+	}
+	updated := project
+	updated.Clone = "/tmp/acme/replaced"
+	sess.setProject(updated)
+
+	type resolveOutcome struct {
+		svc *Service
+		err error
+	}
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	outcomeCh := make(chan resolveOutcome, 1)
+	go func() {
+		svc, resolveErr := m.Resolve(reqCtx, project.Name)
+		outcomeCh <- resolveOutcome{svc: svc, err: resolveErr}
+	}()
+	select {
+	case <-stopEntered:
+	case <-time.After(managerTestHang):
+		t.Fatal("replacement did not reach old service Stop")
+	}
+	cancelReq()
+	releaseOnce.Do(func() { close(stopRelease) })
+	var outcome resolveOutcome
+	select {
+	case outcome = <-outcomeCh:
+	case <-time.After(managerTestHang):
+		t.Fatal("Resolve did not finish replacement")
+	}
+	if outcome.err != nil {
+		t.Fatalf("Resolve replacement error = %v", outcome.err)
+	}
+	if outcome.svc == nil || outcome.svc == first || !outcome.svc.started {
+		t.Fatalf("replacement service = %+v, want new started service", outcome.svc)
+	}
+	if outcome.svc.project.Clone != updated.Clone {
+		t.Errorf("replacement clone = %q, want %q", outcome.svc.project.Clone, updated.Clone)
+	}
+	select {
+	case stopCtxErr := <-stopErrCh:
+		if stopCtxErr != nil {
+			t.Fatalf("old service Stop context err = %v, want manager-owned context", stopCtxErr)
+		}
+	case <-time.After(managerTestHang):
+		t.Fatal("old service Stop context was not observed")
+	}
+	if oldWork := managerResolveWorkContext(first); oldWork == nil || oldWork.Err() == nil {
+		t.Errorf("old service workCtx = %v, want canceled", oldWork)
+	}
+	if newWork := managerResolveWorkContext(outcome.svc); newWork == nil || newWork.Err() != nil {
+		t.Errorf("new service workCtx = %v, want active after request cancellation", newWork)
+	}
+	if got := managerTestRuntimeSnapshot(m)[project.ID]; got == nil || got.svc != outcome.svc {
+		t.Errorf("runtime = %v, want replacement service %p", got, outcome.svc)
+	}
+	managerTestStop(t, m)
+}
+
+func TestManagerSyncRemovalUsesManagerStopContext(t *testing.T) {
+	stopEntered := make(chan struct{})
+	stopRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	var blockOnce sync.Once
+	stopErrCh := make(chan error, 1)
+	managerTestInstallBackgroundHooks(t, func(*Service) backgroundService {
+		return &managerTestHookBackground{
+			stop: func(ctx context.Context) error {
+				blockOnce.Do(func() {
+					close(stopEntered)
+					<-stopRelease
+					stopErrCh <- ctx.Err()
+				})
+				return nil
+			},
+		}
+	})
+	ext := &managerTestExternal{}
+	project := managerTestProject(1104, "acme/remove")
+	ext.setProjects(project)
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	managerTestStart(t, m, nil)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(stopRelease) }) })
+	rt := managerTestRuntimeSnapshot(m)[project.ID]
+	if rt == nil || !rt.svc.started {
+		t.Fatal("project runtime not started")
+	}
+
+	ext.setProjects()
+	syncCtx, cancelSync := context.WithCancel(context.Background())
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		m.syncRegisteredProjects(syncCtx)
+	}()
+	select {
+	case <-stopEntered:
+	case <-time.After(managerTestHang):
+		t.Fatal("removal did not reach service Stop")
+	}
+	cancelSync()
+	releaseOnce.Do(func() { close(stopRelease) })
+	select {
+	case <-syncDone:
+	case <-time.After(managerTestHang):
+		t.Fatal("sync did not finish removal")
+	}
+	select {
+	case stopCtxErr := <-stopErrCh:
+		if stopCtxErr != nil {
+			t.Fatalf("removed service Stop context err = %v, want manager-owned context", stopCtxErr)
+		}
+	case <-time.After(managerTestHang):
+		t.Fatal("removed service Stop context was not observed")
+	}
+	if got := managerTestRuntimeSnapshot(m)[project.ID]; got != nil {
+		t.Errorf("removed runtime still present: %+v", got)
+	}
+	if work := managerResolveWorkContext(rt.svc); work == nil || work.Err() == nil {
+		t.Errorf("removed service workCtx = %v, want canceled", work)
 	}
 	managerTestStop(t, m)
 }

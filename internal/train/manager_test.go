@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -249,8 +250,36 @@ func (b *managerTestBackground) Stop(context.Context) error {
 
 func (*managerTestBackground) WaitIdle(context.Context) error { return nil }
 
+// managerTestUseBaselineSeams resets runtimeSeams to the skeleton defaults
+// while keeping the status source hook owned by this unit. It isolates manager
+// tests from sibling units' init registrations and restores the prior hooks on
+// cleanup.
+func managerTestUseBaselineSeams(t *testing.T) {
+	t.Helper()
+	statusSource := runtimeSeams.newStatusSource
+	runtimeTestUseSkeletonSeams(t)
+	if statusSource != nil {
+		runtimeSeams.newStatusSource = statusSource
+	}
+	managerTestAssertSiblingSeamsAbsent(t)
+}
+
+func managerTestAssertSiblingSeamsAbsent(t *testing.T) {
+	t.Helper()
+	if runtimeSeams.newArbiter != nil ||
+		runtimeSeams.newActionExecutor != nil ||
+		runtimeSeams.registerCheckActions != nil ||
+		runtimeSeams.newCleanupLoop != nil ||
+		runtimeSeams.newCapacityPoller != nil ||
+		runtimeSeams.newRunFollower != nil ||
+		runtimeSeams.newPostCommitHooks != nil {
+		t.Fatal("manager baseline still has sibling runtime seams installed")
+	}
+}
+
 func managerTestInstallBackground(t *testing.T, log *managerTestEventLog, failFor external.ProjectID) {
 	t.Helper()
+	managerTestUseBaselineSeams(t)
 	saved := runtimeSeams
 	seams := saved
 	seams.newCleanupLoop = func(s *Service) backgroundService {
@@ -262,6 +291,112 @@ func managerTestInstallBackground(t *testing.T, log *managerTestEventLog, failFo
 	}
 	runtimeSeams = seams
 	t.Cleanup(func() { runtimeSeams = saved })
+}
+
+type managerTestHookBackground struct {
+	start func(context.Context) error
+	stop  func(context.Context) error
+}
+
+func (b *managerTestHookBackground) Start(ctx context.Context) error {
+	if b.start != nil {
+		return b.start(ctx)
+	}
+	return nil
+}
+
+func (b *managerTestHookBackground) Stop(ctx context.Context) error {
+	if b.stop != nil {
+		return b.stop(ctx)
+	}
+	return nil
+}
+
+func (*managerTestHookBackground) WaitIdle(context.Context) error { return nil }
+
+func managerTestInstallBackgroundHooks(t *testing.T, newLoop func(*Service) backgroundService) {
+	t.Helper()
+	managerTestUseBaselineSeams(t)
+	saved := runtimeSeams
+	seams := saved
+	seams.newCleanupLoop = newLoop
+	runtimeSeams = seams
+	t.Cleanup(func() { runtimeSeams = saved })
+}
+
+// TestManagerBaselineSeamsIgnoreSiblingHooks simulates sibling units' init
+// hooks being present and checks the baseline clears them before a runtime is
+// created.
+func TestManagerBaselineSeamsIgnoreSiblingHooks(t *testing.T) {
+	saved := runtimeSeams
+	t.Cleanup(func() { runtimeSeams = saved })
+	var calls atomic.Int64
+	log := newManagerTestEventLog()
+	runtimeSeams = runtimeHooks{
+		newArbiter: func(*Service) failureArbiterRuntime {
+			calls.Add(1)
+			return &seamTestArbiter{}
+		},
+		newActionExecutor: func(*Service) actionRuntime {
+			calls.Add(1)
+			return &seamTestAction{}
+		},
+		registerCheckActions: func(*Service, failureArbiterRuntime, actionRuntime) { calls.Add(1) },
+		newTickExtension: func(*Service, failureArbiterRuntime, actionRuntime) tickExtension {
+			calls.Add(1)
+			return noopTickExtension{}
+		},
+		newCleanupLoop: func(*Service) backgroundService {
+			calls.Add(1)
+			return &managerTestBackground{log: log, id: 1}
+		},
+		newCapacityPoller: func(*Service, failureArbiterRuntime) backgroundService {
+			calls.Add(1)
+			return &managerTestBackground{log: log, id: 2}
+		},
+		newRunFollower: func(*Service) backgroundService {
+			calls.Add(1)
+			return &managerTestBackground{log: log, id: 3}
+		},
+		newStatusSource: newDefaultStatusSource,
+		newPostCommitHooks: func(*Service, failureArbiterRuntime, actionRuntime) runtimePostCommitHooks {
+			calls.Add(1)
+			return runtimePostCommitHooks{}
+		},
+		stages:           seamTestStages{},
+		runTick:          func(*targetActor, context.Context) error { calls.Add(1); return nil },
+		tryTick:          func(*targetActor, context.Context) (bool, error) { calls.Add(1); return false, nil },
+		bootstrapRuntime: func(*Service, context.Context) { calls.Add(1) },
+	}
+	managerTestUseBaselineSeams(t)
+	if runtimeSeams.newArbiter != nil || runtimeSeams.newActionExecutor != nil ||
+		runtimeSeams.registerCheckActions != nil || runtimeSeams.newCleanupLoop != nil ||
+		runtimeSeams.newCapacityPoller != nil || runtimeSeams.newRunFollower != nil ||
+		runtimeSeams.newPostCommitHooks != nil {
+		t.Fatal("baseline left sibling hooks set")
+	}
+	if runtimeSeams.newStatusSource == nil {
+		t.Fatal("baseline dropped the status source hook")
+	}
+
+	ext := &managerTestExternal{}
+	ext.setProjects(managerTestProject(121, "acme/baseline"))
+	hook := &managerTestFactoryHook{factory: &managerTestFactory{}}
+	hook.install(t)
+	opts := managerTestOptions(t, ext, newManagerTestClock())
+	m, err := NewManager(opts)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	managerTestStart(t, m, nil)
+	rt := managerTestRuntimeSnapshot(m)[121]
+	if rt == nil || !rt.svc.started {
+		t.Fatal("runtime not started under baseline seams")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("sibling hooks called %d times, want 0", calls.Load())
+	}
+	managerTestStop(t, m)
 }
 
 func managerTestProject(id external.ProjectID, name string) external.Project {
@@ -462,6 +597,7 @@ func TestManagerStartZeroProjectsIdempotentAndStopsCleanly(t *testing.T) {
 }
 
 func TestManagerStartTwoProjectsStableKeys(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
 	ext.setProjects(
 		managerTestProject(11, "acme/one"),
@@ -529,6 +665,7 @@ func TestManagerStartTwoProjectsStableKeys(t *testing.T) {
 }
 
 func TestManagerFactoryBuildsSharedRestConfig(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
 	ext.setProjects(
 		managerTestProject(21, "acme/app"),
@@ -634,6 +771,7 @@ func TestManagerFactoryBuildsSharedRestConfig(t *testing.T) {
 
 func TestManagerFactoryDefaultAPIAndFailureCleanup(t *testing.T) {
 	t.Run("default api uses rest.New", func(t *testing.T) {
+		managerTestUseBaselineSeams(t)
 		ext := &managerTestExternal{}
 		ext.setProjects(managerTestProject(31, "acme/default"))
 		opts := managerTestOptions(t, ext, newManagerTestClock())
@@ -1280,6 +1418,7 @@ func TestManagerProjectSyncLoopIntervalAndCancellation(t *testing.T) {
 }
 
 func TestManagerRuntimeSyncLoopPeriodicScan(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
 	clk := newManagerTestClock()
 	opts := managerTestOptions(t, ext, clk)
@@ -1328,6 +1467,7 @@ func TestManagerRuntimeSyncLoopPeriodicScan(t *testing.T) {
 }
 
 func TestManagerProjectSyncDirectNoopAndCollapseState(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	// syncRegisteredProjectsForTest exercises the same reconciles without holding a timer.
 	ext := &managerTestExternal{}
 	ext.setProjects(managerTestProject(111, "acme/direct"))

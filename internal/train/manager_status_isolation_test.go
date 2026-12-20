@@ -100,6 +100,7 @@ func isolationSeedLandAction(t *testing.T, db *gorm.DB, repo, target string, seg
 
 func isolationNewService(t *testing.T, db *gorm.DB, project external.Project, cfg Config, clk *statusTestClock) *Service {
 	t.Helper()
+	managerTestUseBaselineSeams(t)
 	if clk == nil {
 		clk = &statusTestClock{now: statusTestNow}
 	}
@@ -382,6 +383,7 @@ func TestStatusIsolationReadOnlyAndScoped(t *testing.T) {
 // TestManagerIsolation checks two Manager runtimes with the same target name
 // and distinct project IDs keep state, status and resources isolated.
 func TestManagerIsolation(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	db := newStoreTestDB(t)
 	ext := &managerTestExternal{}
 	projectOne := external.Project{ID: 201, Name: "acme/one", Target: "main", Clone: "/tmp/one"}
@@ -652,6 +654,7 @@ func TestManagerIsolationRenameRestartAndRemoval(t *testing.T) {
 // TestManagerShutdownRefusesResolveAndNoLeak checks Stop during an in-flight
 // Resolve refuses the result, later Resolves are refused, and goroutines exit.
 func TestManagerShutdownRefusesResolveAndNoLeak(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
 	project := external.Project{ID: 501, Name: "acme/shutdown", Target: "main", Clone: "/tmp/shutdown"}
 	ext.setProjects(project)
@@ -751,6 +754,7 @@ func TestManagerShutdownRefusesResolveAndNoLeak(t *testing.T) {
 // TestManagerRaceConcurrentResolveSyncStop races Resolve, project sync and
 // Stop to exercise state transitions under the race detector.
 func TestManagerRaceConcurrentResolveSyncStop(t *testing.T) {
+	managerTestUseBaselineSeams(t)
 	ext := &managerTestExternal{}
 	projectOne := external.Project{ID: 601, Name: "acme/race-one", Target: "main", Clone: "/tmp/race-one"}
 	projectTwo := external.Project{ID: 602, Name: "acme/race-two", Target: "main", Clone: "/tmp/race-two"}
