@@ -62,17 +62,6 @@ if ! [[ "${tag#v}" =~ $version_pattern ]]; then
   fail "标签名必须是 v 加上符合要求的版本号：$tag"
 fi
 
-notes_file="docs/releases/$tag.md"
-if [ -L "$notes_file" ] || [ ! -f "$notes_file" ]; then
-  fail "发布说明不存在或不是普通文件：$notes_file"
-fi
-if [ ! -r "$notes_file" ]; then
-  fail "发布说明无法读取：$notes_file"
-fi
-if ! grep -q '[^[:space:]]' "$notes_file"; then
-  fail "发布说明为空或只有空白：$notes_file"
-fi
-
 if ! tag_ref=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" \
   --jq '.object.type + " " + .object.sha'); then
   fail "无法读取远端标签：$tag"
@@ -133,16 +122,18 @@ if [ "$release_exists" = true ]; then
 
   gh release upload "$tag" "${files[@]}" --clobber
 
-  edit_args=(--notes-file "$notes_file")
+  edit_args=()
   if [ "$is_draft" = true ]; then
     edit_args+=(--draft=false)
   fi
   if [ "$prerelease" = true ]; then
     edit_args+=(--prerelease)
   fi
-  gh release edit "$tag" "${edit_args[@]}"
+  if [ "${#edit_args[@]}" -gt 0 ]; then
+    gh release edit "$tag" "${edit_args[@]}"
+  fi
 else
-  create_args=(--title "$tag" --verify-tag --notes-file "$notes_file")
+  create_args=(--title "$tag" --verify-tag --notes "")
   if [ "$prerelease" = true ]; then
     create_args+=(--prerelease)
   fi

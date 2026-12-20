@@ -122,6 +122,10 @@ for arg in "$@"; do
     printf 'unexpected option: --generate-notes\n' >&2
     exit 93
   fi
+  if [ "$arg" = "--notes-file" ]; then
+    printf 'unexpected option: --notes-file\n' >&2
+    exit 91
+  fi
 done
 
 if [ "${1:-}" = api ]; then
@@ -206,12 +210,12 @@ if [ "${1:-}" = release ]; then
             fi
             shift
             ;;
-          --notes-file)
+          --notes)
             if [ "$#" -eq 0 ]; then
-              printf 'missing value for --notes-file\n' >&2
+              printf 'missing value for --notes\n' >&2
               exit 92
             fi
-            cp -- "$1" "$FAKE_GH_STATE_DIR/notes"
+            printf '%s' "$1" > "$FAKE_GH_STATE_DIR/notes"
             shift
             ;;
           --prerelease) prerelease=true ;;
@@ -250,18 +254,13 @@ if [ "${1:-}" = release ]; then
       ;;
     edit)
       shift
-      : > "$FAKE_GH_STATE_DIR/notes"
       while [ "$#" -gt 0 ]; do
         arg=$1
         shift
         case "$arg" in
-          --notes-file)
-            if [ "$#" -eq 0 ]; then
-              printf 'missing value for --notes-file\n' >&2
-              exit 92
-            fi
-            cp -- "$1" "$FAKE_GH_STATE_DIR/notes"
-            shift
+          --notes)
+            printf 'unexpected option for release edit: --notes\n' >&2
+            exit 91
             ;;
           --draft=false)
             if [ "${FAKE_GH_IGNORE_EDIT_DRAFT:-0}" != 1 ]; then
@@ -306,27 +305,7 @@ commit_b=fedcba9876543210fedcba9876543210fedcba98
 tag_object=1111111111111111111111111111111111111111
 
 release_repo="$work/release-repo"
-mkdir -p -- "$release_repo/docs/releases"
-cat > "$release_repo/docs/releases/v0.1.0.md" <<'NOTES_010'
-# devflow 0.1.0
-
-发布说明第一行：“中文双引号”与 'single'，以及 "double"。
-
-第二行含反引号 `devflow release` 与路径 `docs/releases/v0.1.0.md`。
-
-```sh
-gh release edit v0.1.0 --notes-file "docs/releases/v0.1.0.md"
-```
-NOTES_010
-notes_010="$release_repo/docs/releases/v0.1.0.md"
-cat > "$release_repo/docs/releases/v0.2.0-rc.1.md" <<'NOTES_RC'
-# devflow 0.2.0-rc.1
-
-候选版本发布说明，使用 `docs/releases/v0.2.0-rc.1.md` 作为正文。
-
-第二行：“引号”与 'single'。
-NOTES_RC
-notes_rc="$release_repo/docs/releases/v0.2.0-rc.1.md"
+mkdir -p -- "$release_repo"
 
 case_index=0
 new_state() {
@@ -421,10 +400,16 @@ state_file_equals() {
   fi
 }
 
-expect_notes_file() {
-  local label=$1 expected=$2
-  if ! cmp -s -- "$state_dir/notes" "$expected"; then
-    printf '用例 %s 记录的发布说明与 %s 不一致。\n' "$label" "$expected" >&2
+seed_notes_body() {
+  local body=$1
+  printf '%s' "$body" > "$case_dir/seeded-notes"
+  cp -- "$case_dir/seeded-notes" "$state_dir/notes"
+}
+
+expect_notes_unchanged() {
+  local label=$1
+  if ! cmp -s -- "$state_dir/notes" "$case_dir/seeded-notes"; then
+    printf '用例 %s 的已有发布说明正文被改动。\n' "$label" >&2
     failures=$((failures + 1))
   fi
 }
@@ -479,78 +464,73 @@ if [ "$case_status" -eq 0 ]; then
   log_contains "没有发布" "release create v0.1.0"
   log_contains "没有发布" "--title v0.1.0"
   log_contains "没有发布" "--verify-tag"
-  log_contains "没有发布" "--notes-file docs/releases/v0.1.0.md"
+  log_contains "没有发布" "--notes"
+  log_absent "没有发布" "--notes-file"
   log_absent "没有发布" "--generate-notes"
   log_absent "没有发布" "--prerelease"
   log_absent "没有发布" "release edit"
   log_before "没有发布" "git/ref/tags/v0.1.0" "release create v0.1.0"
   state_file_equals "没有发布" draft false
-  expect_notes_file "没有发布" "$notes_010"
+  expect_notes_empty "没有发布"
   expect_assets_complete "没有发布" 0.1.0
-fi
-
-new_state "notes-multiline"
-seed_release 0 false
-run_publish v0.1.0 "$dist_010" "$commit_a" 1
-expect_status "多行中文发布说明" 0
-if [ "$case_status" -eq 0 ]; then
-  log_contains "多行中文发布说明" "--notes-file docs/releases/v0.1.0.md"
-  log_absent "多行中文发布说明" "--generate-notes"
-  expect_notes_file "多行中文发布说明" "$notes_010"
 fi
 
 new_state "leftover-draft"
 seed_release 1 true
 seed_assets 0.1.0
 printf 'devflow-0.1.0-linux-amd64\n' > "$state_dir/assets"
+seed_notes_body $'已有发布说明\n\n保留正文。\n'
 run_publish v0.1.0 "$dist_010" "$commit_a" 1
 expect_status "遗留草稿" 0
 if [ "$case_status" -eq 0 ]; then
   log_contains "遗留草稿" "release upload v0.1.0"
   log_contains "遗留草稿" "--clobber"
-  log_contains "遗留草稿" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md --draft=false"
+  log_contains "遗留草稿" "release edit v0.1.0 --draft=false"
+  log_absent "遗留草稿" "--notes"
   log_absent "遗留草稿" "release create"
   log_absent "遗留草稿" "--prerelease"
   log_absent "遗留草稿" "--generate-notes"
-  log_before "遗留草稿" "release upload v0.1.0" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md --draft=false"
+  log_before "遗留草稿" "release upload v0.1.0" "release edit v0.1.0 --draft=false"
   state_file_equals "遗留草稿" draft false
-  expect_notes_file "遗留草稿" "$notes_010"
+  expect_notes_unchanged "遗留草稿"
   expect_assets_complete "遗留草稿" 0.1.0
 fi
 
 new_state "published-rerun"
 seed_release 1 false
 seed_assets 0.1.0
+seed_notes_body $'已公开的发布说明\n'
 run_publish v0.1.0 "$dist_010" "$commit_a" 2
 expect_status "已公开的重新运行" 0
 if [ "$case_status" -eq 0 ]; then
   log_contains "已公开的重新运行" "release upload v0.1.0"
   log_contains "已公开的重新运行" "--clobber"
-  log_contains "已公开的重新运行" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md"
+  log_absent "已公开的重新运行" "release edit"
   log_absent "已公开的重新运行" "release create"
+  log_absent "已公开的重新运行" "--notes"
   log_absent "已公开的重新运行" "--draft=false"
   log_absent "已公开的重新运行" "--prerelease"
   log_absent "已公开的重新运行" "--generate-notes"
-  log_before "已公开的重新运行" "release upload v0.1.0" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md"
   state_file_equals "已公开的重新运行" draft false
-  expect_notes_file "已公开的重新运行" "$notes_010"
+  expect_notes_unchanged "已公开的重新运行"
   expect_assets_complete "已公开的重新运行" 0.1.0
 fi
 
 new_state "published-no-assets"
 seed_release 1 false
+seed_notes_body $'已公开但没有文件时的说明\n'
 run_publish v0.1.0 "$dist_010" "$commit_a" 1
 expect_status "已公开但没有文件" 0
 if [ "$case_status" -eq 0 ]; then
   log_contains "已公开但没有文件" "release upload v0.1.0"
-  log_contains "已公开但没有文件" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md"
+  log_absent "已公开但没有文件" "release edit"
   log_absent "已公开但没有文件" "release create"
+  log_absent "已公开但没有文件" "--notes"
   log_absent "已公开但没有文件" "--draft=false"
   log_absent "已公开但没有文件" "--prerelease"
   log_absent "已公开但没有文件" "--generate-notes"
-  log_before "已公开但没有文件" "release upload v0.1.0" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md"
   state_file_equals "已公开但没有文件" draft false
-  expect_notes_file "已公开但没有文件" "$notes_010"
+  expect_notes_unchanged "已公开但没有文件"
   expect_assets_complete "已公开但没有文件" 0.1.0
 fi
 
@@ -600,124 +580,83 @@ run_publish v0.2.0-rc.1 "$dist_rc" "$commit_a" 1
 expect_status "候选版本新建" 0
 if [ "$case_status" -eq 0 ]; then
   log_contains "候选版本新建" "release create v0.2.0-rc.1"
-  log_contains "候选版本新建" "--notes-file docs/releases/v0.2.0-rc.1.md"
-  log_absent "候选版本新建" "--notes-file docs/releases/v0.2.0.md"
+  log_contains "候选版本新建" "--title v0.2.0-rc.1"
+  log_contains "候选版本新建" "--verify-tag"
+  log_contains "候选版本新建" "--notes"
+  log_absent "候选版本新建" "--notes-file"
   log_absent "候选版本新建" "--generate-notes"
   log_contains "候选版本新建" "--prerelease"
   log_contains "候选版本新建" "git/tags/$tag_object"
   state_file_equals "候选版本新建" draft false
   state_file_equals "候选版本新建" prerelease true
-  expect_notes_file "候选版本新建" "$notes_rc"
+  expect_notes_empty "候选版本新建"
   expect_assets_complete "候选版本新建" 0.2.0-rc.1
 fi
 
 new_state "prerelease-draft"
 seed_release 1 true
+seed_notes_body $'候选版本的已有发布说明\n'
 run_publish v0.2.0-rc.1 "$dist_rc" "$commit_a" 1
 expect_status "候选版本遗留草稿" 0
 if [ "$case_status" -eq 0 ]; then
   log_contains "候选版本遗留草稿" "release upload v0.2.0-rc.1"
   log_contains "候选版本遗留草稿" "--clobber"
-  log_contains "候选版本遗留草稿" "release edit v0.2.0-rc.1 --notes-file docs/releases/v0.2.0-rc.1.md --draft=false --prerelease"
+  log_contains "候选版本遗留草稿" "release edit v0.2.0-rc.1 --draft=false --prerelease"
+  log_absent "候选版本遗留草稿" "--notes"
   log_absent "候选版本遗留草稿" "--generate-notes"
-  log_before "候选版本遗留草稿" "release upload v0.2.0-rc.1" "release edit v0.2.0-rc.1 --notes-file docs/releases/v0.2.0-rc.1.md --draft=false --prerelease"
+  log_before "候选版本遗留草稿" "release upload v0.2.0-rc.1" "release edit v0.2.0-rc.1 --draft=false --prerelease"
   state_file_equals "候选版本遗留草稿" draft false
   state_file_equals "候选版本遗留草稿" prerelease true
-  expect_notes_file "候选版本遗留草稿" "$notes_rc"
+  expect_notes_unchanged "候选版本遗留草稿"
   expect_assets_complete "候选版本遗留草稿" 0.2.0-rc.1
 fi
 
 new_state "prerelease-rerun"
 seed_release 1 false
 seed_assets 0.2.0-rc.1
+seed_notes_body $'候选版本已公开的发布说明\n'
 run_publish v0.2.0-rc.1 "$dist_rc" "$commit_a" 2
 expect_status "候选版本重新运行" 0
 if [ "$case_status" -eq 0 ]; then
   log_contains "候选版本重新运行" "release upload v0.2.0-rc.1"
   log_contains "候选版本重新运行" "--clobber"
-  log_contains "候选版本重新运行" "release edit v0.2.0-rc.1 --notes-file docs/releases/v0.2.0-rc.1.md --prerelease"
+  log_contains "候选版本重新运行" "release edit v0.2.0-rc.1 --prerelease"
+  log_absent "候选版本重新运行" "--notes"
   log_absent "候选版本重新运行" "--draft=false"
   log_absent "候选版本重新运行" "--generate-notes"
-  log_before "候选版本重新运行" "release upload v0.2.0-rc.1" "release edit v0.2.0-rc.1 --notes-file docs/releases/v0.2.0-rc.1.md --prerelease"
+  log_before "候选版本重新运行" "release upload v0.2.0-rc.1" "release edit v0.2.0-rc.1 --prerelease"
   state_file_equals "候选版本重新运行" prerelease true
-  expect_notes_file "候选版本重新运行" "$notes_rc"
+  expect_notes_unchanged "候选版本重新运行"
   expect_assets_complete "候选版本重新运行" 0.2.0-rc.1
 fi
 
 new_state "final-still-draft"
 seed_release 1 true
+seed_notes_body $'最终草稿的已有发布说明\n'
 ignore_edit_draft=1
 run_publish v0.1.0 "$dist_010" "$commit_a" 1
 expect_status "最终核对仍是草稿" 1
 expect_output_contains "最终核对仍是草稿" "仍是草稿"
-log_contains "最终核对仍是草稿" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md --draft=false"
+log_contains "最终核对仍是草稿" "release edit v0.1.0 --draft=false"
+log_absent "最终核对仍是草稿" "--notes"
 log_absent "最终核对仍是草稿" "--generate-notes"
-expect_notes_file "最终核对仍是草稿" "$notes_010"
+expect_notes_unchanged "最终核对仍是草稿"
 
 new_state "final-missing-asset"
 seed_release 1 true
+seed_notes_body $'最终缺少文件时的已有发布说明\n'
 drop_asset=checksums.txt
 run_publish v0.1.0 "$dist_010" "$commit_a" 1
 expect_status "最终核对缺少文件" 1
 expect_output_contains "最终核对缺少文件" "缺少文件"
 expect_output_contains "最终核对缺少文件" "checksums.txt"
-log_contains "最终核对缺少文件" "release edit v0.1.0 --notes-file docs/releases/v0.1.0.md --draft=false"
+log_contains "最终核对缺少文件" "release edit v0.1.0 --draft=false"
+log_absent "最终核对缺少文件" "--notes"
 log_absent "最终核对缺少文件" "--generate-notes"
-expect_notes_file "最终核对缺少文件" "$notes_010"
-
-new_state "notes-missing"
-publish_dir="$work/repo-notes-missing"
-mkdir -p -- "$publish_dir/docs/releases"
-run_publish v0.1.0 "$dist_010" "$commit_a" 1
-expect_status "缺少发布说明" 1
-expect_output_contains "缺少发布说明" "发布说明不存在或不是普通文件：docs/releases/v0.1.0.md"
-expect_no_release_writes "缺少发布说明"
-expect_notes_empty "缺少发布说明"
-
-new_state "notes-empty"
-publish_dir="$work/repo-notes-empty"
-mkdir -p -- "$publish_dir/docs/releases"
-: > "$publish_dir/docs/releases/v0.1.0.md"
-run_publish v0.1.0 "$dist_010" "$commit_a" 1
-expect_status "空发布说明" 1
-expect_output_contains "空发布说明" "发布说明为空或只有空白：docs/releases/v0.1.0.md"
-expect_no_release_writes "空发布说明"
-expect_notes_empty "空发布说明"
-
-new_state "notes-whitespace"
-publish_dir="$work/repo-notes-whitespace"
-mkdir -p -- "$publish_dir/docs/releases"
-printf '  \n\t\n' > "$publish_dir/docs/releases/v0.1.0.md"
-run_publish v0.1.0 "$dist_010" "$commit_a" 1
-expect_status "空白发布说明" 1
-expect_output_contains "空白发布说明" "发布说明为空或只有空白：docs/releases/v0.1.0.md"
-expect_no_release_writes "空白发布说明"
-expect_notes_empty "空白发布说明"
-
-new_state "notes-directory"
-publish_dir="$work/repo-notes-directory"
-mkdir -p -- "$publish_dir/docs/releases/v0.1.0.md"
-run_publish v0.1.0 "$dist_010" "$commit_a" 1
-expect_status "发布说明是目录" 1
-expect_output_contains "发布说明是目录" "发布说明不存在或不是普通文件：docs/releases/v0.1.0.md"
-expect_no_release_writes "发布说明是目录"
-expect_notes_empty "发布说明是目录"
-
-new_state "notes-symlink"
-publish_dir="$work/repo-notes-symlink"
-mkdir -p -- "$publish_dir/docs/releases"
-printf '# devflow 0.1.0\n\n链接目标内容\n' > "$publish_dir/docs/releases/notes-target.md"
-ln -s notes-target.md "$publish_dir/docs/releases/v0.1.0.md"
-run_publish v0.1.0 "$dist_010" "$commit_a" 1
-expect_status "发布说明是符号链接" 1
-expect_output_contains "发布说明是符号链接" "发布说明不存在或不是普通文件：docs/releases/v0.1.0.md"
-expect_no_gh_calls "发布说明是符号链接"
-expect_no_release_writes "发布说明是符号链接"
-expect_notes_empty "发布说明是符号链接"
+expect_notes_unchanged "最终核对缺少文件"
 
 path_repo="$work/repo-tag-path"
-mkdir -p -- "$path_repo/docs/releases"
-printf '  \n\t\n' > "$path_repo/docs/releases/v0.1.0-rc..1.md"
+mkdir -p -- "$path_repo"
 
 new_state "tag-slash"
 publish_dir="$path_repo"
@@ -752,27 +691,13 @@ expect_no_gh_calls "发布标签版本写法不合法"
 expect_notes_empty "发布标签版本写法不合法"
 
 tag_repo="$work/tag-repo"
-mkdir -p -- "$tag_repo/docs/releases/v0.3.2.md"
+mkdir -p -- "$tag_repo"
 git -C "$tag_repo" init -q
 git -C "$tag_repo" config user.name devflow-test
 git -C "$tag_repo" config user.email devflow-test@example.com
 git -C "$tag_repo" config commit.gpgsign false
 printf 'base\n' > "$tag_repo/file.txt"
-cat > "$tag_repo/docs/releases/v0.1.0.md" <<'TAG_NOTES_010'
-# devflow 0.1.0
-
-标签检查使用的发布说明。
-TAG_NOTES_010
-cat > "$tag_repo/docs/releases/v0.2.0-rc.1.md" <<'TAG_NOTES_RC'
-# devflow 0.2.0-rc.1
-
-候选版本的发布说明。
-TAG_NOTES_RC
-printf '   \n\t\n' > "$tag_repo/docs/releases/v0.3.1.md"
-printf '不是发布说明\n' > "$tag_repo/docs/releases/v0.3.2.md/placeholder.txt"
-printf '没有 v 前缀的发布说明\n' > "$tag_repo/docs/releases/0.3.3.md"
-ln -s v0.1.0.md "$tag_repo/docs/releases/v0.3.5.md"
-git -C "$tag_repo" add file.txt docs/releases/v0.1.0.md docs/releases/v0.2.0-rc.1.md docs/releases/v0.3.1.md docs/releases/v0.3.2.md/placeholder.txt docs/releases/0.3.3.md docs/releases/v0.3.5.md
+git -C "$tag_repo" add file.txt
 git -C "$tag_repo" commit -q -m base
 base_sha=$(git -C "$tag_repo" rev-parse HEAD)
 git -C "$tag_repo" checkout -q -b side
@@ -854,66 +779,6 @@ expect_stdout_empty "标签版本写法不合法"
 expect_stderr_contains "标签版本写法不合法" "标签名必须是 v 加上符合要求的版本号"
 if [ -s "$tag_log" ]; then
   printf '用例 标签版本写法不合法 不应调用 gh：\n%s\n' "$(cat "$tag_log")" >&2
-  failures=$((failures + 1))
-fi
-
-: > "$tag_log"
-run_check_tag v0.3.0 1
-expect_status "缺少发布说明的标签" 1
-expect_stdout_empty "缺少发布说明的标签"
-expect_stderr_contains "缺少发布说明的标签" "docs/releases/v0.3.0.md"
-expect_stderr_contains "缺少发布说明的标签" "没有发布说明文件"
-expect_no_check_runs "缺少发布说明的标签"
-
-: > "$tag_log"
-run_check_tag v0.3.1 1
-expect_status "空白发布说明的标签" 1
-expect_stdout_empty "空白发布说明的标签"
-expect_stderr_contains "空白发布说明的标签" "docs/releases/v0.3.1.md"
-expect_stderr_contains "空白发布说明的标签" "空白"
-expect_no_check_runs "空白发布说明的标签"
-
-: > "$tag_log"
-run_check_tag v0.3.2 1
-expect_status "发布说明是目录的标签" 1
-expect_stdout_empty "发布说明是目录的标签"
-expect_stderr_contains "发布说明是目录的标签" "docs/releases/v0.3.2.md"
-expect_stderr_contains "发布说明是目录的标签" "不是普通文件"
-expect_no_check_runs "发布说明是目录的标签"
-
-: > "$tag_log"
-run_check_tag v0.3.3 1
-expect_status "缺少带 v 前缀的发布说明" 1
-expect_stdout_empty "缺少带 v 前缀的发布说明"
-expect_stderr_contains "缺少带 v 前缀的发布说明" "docs/releases/v0.3.3.md"
-expect_stderr_contains "缺少带 v 前缀的发布说明" "没有发布说明文件"
-expect_no_check_runs "缺少带 v 前缀的发布说明"
-
-: > "$tag_log"
-run_check_tag v0.3.5 1
-expect_status "发布说明是符号链接的标签" 1
-expect_stdout_empty "发布说明是符号链接的标签"
-expect_stderr_contains "发布说明是符号链接的标签" "docs/releases/v0.3.5.md"
-expect_stderr_contains "发布说明是符号链接的标签" "不是普通文件"
-expect_no_check_runs "发布说明是符号链接的标签"
-
-printf '# devflow 0.3.4\n\n工作区里的未跟踪说明。\n' > "$tag_repo/docs/releases/v0.3.4.md"
-: > "$tag_log"
-run_check_tag v0.3.4 1
-expect_status "工作区有未跟踪说明但提交没有" 1
-expect_stdout_empty "工作区有未跟踪说明但提交没有"
-expect_stderr_contains "工作区有未跟踪说明但提交没有" "docs/releases/v0.3.4.md"
-expect_stderr_contains "工作区有未跟踪说明但提交没有" "没有发布说明文件"
-expect_no_check_runs "工作区有未跟踪说明但提交没有"
-
-mv -- "$tag_repo/docs/releases/v0.2.0-rc.1.md" "$work/workspace-deleted-v0.2.0-rc.1.md"
-: > "$tag_log"
-run_check_tag v0.2.0-rc.1 1
-expect_status "工作区删除了发布说明的标签" 0
-expect_stdout_equals "工作区删除了发布说明的标签" "0.2.0-rc.1"
-expect_stderr_empty "工作区删除了发布说明的标签"
-if ! grep -Fq -- "commits/$base_sha/check-runs" "$tag_log"; then
-  printf '用例 工作区删除了发布说明的标签 没有查询提交 %s 的检查记录：\n%s\n' "$base_sha" "$(cat "$tag_log")" >&2
   failures=$((failures + 1))
 fi
 
