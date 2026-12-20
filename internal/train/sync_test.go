@@ -1026,6 +1026,40 @@ func TestSyncValidationAndUnregisteredTarget(t *testing.T) {
 	}
 }
 
+// TestSyncSiblingInitHookIsolation simulates sibling units' init hooks being
+// present in runtimeSeams and verifies sync test envs strip them so sibling
+// providers and post-commit hooks are not wired into the service.
+func TestSyncSiblingInitHookIsolation(t *testing.T) {
+	calls := installSiblingInitHookSpy(t)
+	env := newWi2SyncEnv(t, nil)
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times during newWi2SyncEnv, want 0", *calls)
+	}
+	if env.svc.pendingActionHook != nil || env.svc.voidSegmentHook != nil ||
+		env.svc.targetMissingHook != nil || env.svc.landedHook != nil {
+		t.Fatalf("service wired sibling post-commit hooks: void=%T pending=%T missing=%T landed=%T",
+			env.svc.voidSegmentHook, env.svc.pendingActionHook, env.svc.targetMissingHook, env.svc.landedHook)
+	}
+	if env.svc.arb != nil || env.svc.act != nil || env.svc.statusSource != nil {
+		t.Fatalf("service wired sibling providers: arb=%T act=%T status=%T", env.svc.arb, env.svc.act, env.svc.statusSource)
+	}
+	if _, ok := env.svc.tickExtension.(noopTickExtension); !ok {
+		t.Fatalf("service tick extension = %T, want noopTickExtension", env.svc.tickExtension)
+	}
+	if len(env.svc.extensions) != 0 {
+		t.Fatalf("service extensions = %#v, want none under skeleton isolation", env.svc.extensions)
+	}
+	if wi5FuncPointer(runtimeSeams.runTick) != wi5FuncPointer(wi2SyncTestRunTick) {
+		t.Fatalf("runtimeSeams.runTick = %x, want sync test runTick %x", wi5FuncPointer(runtimeSeams.runTick), wi5FuncPointer(wi2SyncTestRunTick))
+	}
+	if runtimeSeams.newPostCommitHooks != nil || runtimeSeams.newArbiter != nil || runtimeSeams.newActionExecutor != nil {
+		t.Fatal("sync test env kept sibling init hooks installed during the test")
+	}
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times, want 0", *calls)
+	}
+}
+
 // TestSyncProjectIsolation checks sync state, invalid targets and events are scoped to one project for shared targets and branches.
 func TestSyncProjectIsolation(t *testing.T) {
 	db := newStoreTestDB(t)
