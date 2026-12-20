@@ -220,8 +220,8 @@ func TestClientTokenRetriesAfterFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := c.Token(ctx); !errors.Is(err, ErrAuth) {
-		t.Fatalf("first Token error = %v, want ErrAuth", err)
+	if _, tokenErr := c.Token(ctx); !errors.Is(tokenErr, ErrAuth) {
+		t.Fatalf("first Token error = %v, want ErrAuth", tokenErr)
 	}
 	writeCredentialsFile(t, f.tokenFile, credentialsFirstToken+"\n")
 	writeCredentialsFile(t, f.control, "ok")
@@ -255,8 +255,8 @@ func TestClientTokenCancellation(t *testing.T) {
 	}
 	result := make(chan tokenResult, 1)
 	go func() {
-		tok, err := c.Token(cancelCtx)
-		result <- tokenResult{tok: tok, err: err}
+		tok, tokenErr := c.Token(cancelCtx)
+		result <- tokenResult{tok: tok, err: tokenErr}
 	}()
 	credentialsWaitFile(t, f.markerFile)
 	childPID := credentialsReadPID(t, f.childFile)
@@ -327,8 +327,8 @@ func TestClientTokenTimeout(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := c.Token(ctx)
-		result <- err
+		_, tokenErr := c.Token(ctx)
+		result <- tokenErr
 	}()
 	credentialsWaitFile(t, f.markerFile)
 	childPID := credentialsReadPID(t, f.childFile)
