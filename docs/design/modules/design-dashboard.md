@@ -77,13 +77,13 @@
 | `now`、`from`、`to` | 读取的时刻和这次的时间段 |
 | `projects[]` | 全部已登记项目的名字，供页面选择 |
 | `bucket_seconds` | 会话活动按多长切段，见[回放](#回放) |
-| `raw_since` | 原始遥测从什么时刻起还在，取自 `telemetry.RawSince` |
+| `raw_since` | 原始遥测从什么时刻起还在，取自 `telemetry.RawSinceTx`，在请求的只读事务里读取 |
 | `items[]` | 时间段里有经过的条目，以及 `from` 时已经建立、还没有结束的条目，写法同上，另带上级 |
 | `initial[]` | `from` 时还没有结束的条目各自的状态，`{item, status, since, rework}`，取自 `ledger.StatusAt` |
 | `events[]` | 显示时刻在时间段里的事，`{id, at, occurred_at, display_at, by, item, event, commit, note, reason, causes, corrected_at, backfilled}`；`at` 是登记的时刻，`occurred_at` 是写明的发生时间，`display_at` 是显示时刻，排序、续取和画在哪里都用它；`causes` 是账上登记的起因，每一项是 `{kind, id, text, deleted}`，与 `ledger.show` 的写法相同，由 `EventsBetween` 一并给出，不要求它指向的条目在 `items[]` 里；没有登记起因的为空，页面写明没有起因（REQ-replay-009） |
 | `next` | 事件超过一页的上限时，是下一页的游标，写明这一页最后一件事的显示时刻和事件编号，下一次带 `after` 续取；取完时为空 |
 | `waits[]` | 显示的起止区间与时间段有重叠的等待记录，写法同 `ledger.show` |
-| `pendings[]`、`decisions[]` | 从提出到有结果的区间与时间段有重叠的待定事项，时间段里登记的决策 |
+| `pendings[]`、`decisions[]` | 从提出到有结果的区间与时间段有重叠的待定事项；时间段里登记的决策，每条带 `corrections[]`，是这项决策的更正，每项 `{at, by, why, before}`，写法同 `ledger.show` 的 `corrections`，没有更正时为空数组 |
 | `anomalies[]` | `reconcile.History` 给出的异常，`{id, kind, item, text, recipients, raised_at, dismissed_at, dismiss_reason, dismiss_decision, cleared_at}`；`recipients` 是提出时的接收者，`dismiss_decision` 是说明原因时记入账的那条决策 |
 | `gaps[]` | 服务没有运行的时段，`{from, to}` |
 | `sessions[]` | 这一页的会话，每个 `{session, buckets[], days[]}`：`buckets[]` 是时间段里不早于 `raw_since` 的部分的各段，`{start, active_seconds, requests, errors, tool_calls, tool_failures, compactions, subagents, tokens}`，没有记录的段不列出；`days[]` 是时间段里整天早于 `raw_since` 的日子的每日汇总，每天一份，`raw_since` 所在的那一天不在里面 |
@@ -100,9 +100,9 @@
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
-| [ledger](design-ledger.md) | 条目和当前状态、依赖、待定事项、决策、开着的等待记录、统计信息、平时用时、agent 归属；回放另用 `EventsBetween`、`StatusAt`，带时间段的 `Waits` 和 `Pendings`，`Decisions`、`GetMany` | 不重新推导 |
+| [ledger](design-ledger.md) | 条目和当前状态、依赖、待定事项、决策、开着的等待记录、统计信息、平时用时、agent 归属；回放另用 `EventsBetween`、`StatusAt`，带时间段的 `Waits` 和 `Pendings`，`Decisions`、`DecisionCorrections`、`GetMany` | 不重新推导 |
 | [reconcile](design-reconcile.md) | `Current`，当前的异常；`ContentQuality`，自报内容的质量；回放另用 `History` 和 `Gaps` | — |
-| [telemetry](design-telemetry.md) | `LastReceived`，每个会话最近一次收到遥测的时刻；`LinkTokensByDay`，统计的 Token usage；回放另用 `RawSince`、`Buckets`、`Daily`、`Details` 和 `Drops` | 主页面只用前两个 |
+| [telemetry](design-telemetry.md) | `LastReceived`，每个会话最近一次收到遥测的时刻；`LinkTokensByDay`，统计的 Token usage；回放另用 `RawSinceTx`、`Buckets`、`Daily`、`Details` 和 `Drops` | 主页面只用前两个；回放用的读取在请求的只读事务里调用 |
 | [session](design-session.md) | 会话的名字和登记名字的时刻 | — |
 | [external](design-external.md) | `List`，已登记的项目 | 只读数据库里的内容，不引起对 GitHub 和 git 的读取 |
 | speed | 声明数据接口，提供静态网页，开只读事务 | webui 独占网页的端点，所以数据接口放在 `api` 端点上 |
@@ -225,7 +225,7 @@ Time per phase 与“平时要多久”的数据来源相同，范围不同：�
 
 1. 检查参数。没有 `project`，`to` 不晚于 `from`，或者跨度超过 31 天，返回 `invalid-argument`，最后一种写明最长 31 天（REQ-replay-003）。
 2. 按跨度定 `bucket_seconds`：一天以内 60 秒（REQ-replay-012），五天以内 300 秒，再长 3600 秒。每个会话因此最多约 1500 段。
-3. 在一个只读事务里读：`EventsBetween` 按显示时刻取事件，到上限为止，取不完的给 `next`；`StatusAt` 取 `from` 时还没有结束的条目的状态，放进 `initial`，它的次序与 `EventsBetween` 相同，所以页面从 `initial` 往后推出的状态与事件的先后一致；`Waits` 和 `Pendings` 按时间段取起止区间与它重叠的等待记录和待定事项，等待记录的区间用显示时刻，没有结束的区间算到现在；`Decisions` 取时间段里的决策；`reconcile.History` 和 `Gaps`；用到的条目用 `GetMany`。事件的起因由 `EventsBetween` 连同说明文字一并给出，不另外读取。
+3. 在一个只读事务里读：`EventsBetween` 按显示时刻取事件，到上限为止，取不完的给 `next`；`StatusAt` 取 `from` 时还没有结束的条目的状态，放进 `initial`，它的次序与 `EventsBetween` 相同，所以页面从 `initial` 往后推出的状态与事件的先后一致；`Waits` 和 `Pendings` 按时间段取起止区间与它重叠的等待记录和待定事项，等待记录的区间用显示时刻，没有结束的区间算到现在；`Decisions` 取时间段里的决策，`DecisionCorrections` 取这些决策的更正；`reconcile.History` 和 `Gaps`；用到的条目用 `GetMany`。事件的起因由 `EventsBetween` 连同说明文字一并给出，不另外读取。
 4. 会话取第 3 步返回的记录里出现的全部会话：`events[]` 的 `by`；`waits[]` 的 `started_by` 和 `ended_by`，服务结束的取 `started_by`；`pendings[]` 的 `raised_by` 和 `resolved_by`；`decisions[]` 的 `by`；`anomalies[]` 的提出时接收者 `recipients`；再加上有经过的条目和 `initial` 里的条目的 owner 和 assignee。去掉重复的，按名字排列，到上限为止，多的给 `sessions_next`。经过按会话筛选时每一条都归到其中一个会话，所以这些会话即使在时间段里没有登记过别的事也要列出，例如只结束过别人的、不属于任何条目的等待记录，只答复过待定事项，或者只收到过异常的会话。
 5. 会话的遥测按 `raw_since` 分开（REQ-replay-017）：时间段里不早于 `raw_since` 的部分用 `telemetry.Buckets`，按段画；整天早于 `raw_since` 的日子用 `Daily` 取这一天的汇总，整天只显示汇总。`raw_since` 所在的那一天只取一侧：晚于它的部分按段画；早于它的部分标“Raw telemetry deleted”，不画数，也不在时间线上用那天的每日汇总，因为那天的汇总含有晚于 `raw_since` 的请求，再加上按段的数会重复计算。例如 `raw_since` 是 9 月 19 日 15:00：时间段是当天 16:00 到 18:00 的，全部按段画；是当天 9:00 到 18:00 的，9:00 到 15:00 标原始遥测已删除，15:00 到 18:00 按段画，`days[]` 为空；是 9 月 18 日 0:00 到 19 日 18:00 的，18 日显示当天的汇总，19 日照前一种。
 
@@ -287,7 +287,7 @@ Time per phase 与“平时要多久”的数据来源相同，范围不同：�
 |---|---|---|
 | 数据接口 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/module.go` |
 | 统计 | 已实现 | `internal/dashboard/stats.go` |
-| 自报内容的质量 | 已实现 | `internal/reconcile/quality.go`、`internal/dashboard/data.go`、`internal/dashboard/stats.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js` |
+| 自报内容的质量 | 已实现 | `internal/reconcile/quality.go`、`internal/dashboard/data.go`、`internal/dashboard/stats.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/reconcile/content_fingerprint.go` |
 | 决定的来源和更正 | 已实现 | `internal/dashboard/wire.go`、`internal/dashboard/data.go`、`internal/dashboard/web/render.js` |
 | 没有收到遥测的会话 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js` |
 | 开着的等待记录 | 已实现 | `internal/dashboard/data.go`、`internal/dashboard/wire.go`、`internal/dashboard/web/render.js`、`internal/dashboard/web/style.css` |

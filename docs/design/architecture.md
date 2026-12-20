@@ -158,10 +158,10 @@ graph TD
 | `telemetry` | 回放的活动和明细 | `dashboard` | 会话按时间段的活动、每日汇总、原始的明细、每天丢弃的条数，以及原始遥测从什么时候起还在 |
 | `telemetry` | token 和会话的用量 | `dashboard`、`stats` | 每条 agent 归属的 token，以及按天的合计；会话按天的调度开销、算到归属上的和没有归属的 token、请求次数和按工具名的调用 |
 | `telemetry` | 接收地址 | `host` | 挂在 `otel` 端点上的处理函数 |
-| `ledger` | 查询账 | `notify`、`reconcile`、`dashboard`、`stats` | 条目和推导出来的当前状态、事件和它们的自报内容、改动规模、依赖是否满足、待定事项、决策、等待记录、agent 归属、引入于和代码追溯的结果、统计信息，以及本机有没有进行中的工作 |
+| `ledger` | 查询账 | `notify`、`reconcile`、`dashboard`、`stats`、`telemetry` | 条目和推导出来的当前状态、事件和它们的自报内容、改动规模、依赖是否满足、待定事项、决策、等待记录、agent 归属、引入于和代码追溯的结果、统计信息，以及本机有没有进行中的工作 |
 | `ledger` | 一段时间的经过 | `dashboard`、`stats` | 时间段里的事件和它们登记的起因，某一时刻各条目的状态，按结束的时刻选出的条目 |
 | `ledger` | 账的变化 | `notify`、`reconcile`、`telemetry` | 登记和更正的事件、得出的改动规模、依赖变为满足或不满足、任务的单元全部结束、待定事项有结果、agent 归属的登记和撤销，按次序读取 |
-| `ledger` | 提交属于哪个单元 | `notify`、`reconcile`、`stats` | 由登记过的合并段和落地提交得出 |
+| `ledger` | 提交属于哪个单元 | `notify`、`reconcile` | 由登记过的合并段和落地提交得出 |
 | `ledger` | 条目的写法 | `reconcile` | 把条目编号和 issue 的写法换成条目 |
 | `ledger` | 登记决策 | `reconcile` | 说明异常的原因时，在同一个事务里记入账 |
 | `notify` | 发出通知 | `reconcile` | 在同一个事务里，把一组同类异常作为一条通知保存下来 |
@@ -394,13 +394,13 @@ flowchart LR
 | 模块 | 状态 |
 |---|---|
 | [host](modules/design-host.md) | 已实现 |
-| [dashboard](modules/design-dashboard.md) | 部分实现 |
+| [dashboard](modules/design-dashboard.md) | 已实现 |
 | [stats](modules/design-stats.md) | 已实现 |
-| [reconcile](modules/design-reconcile.md) | 部分实现 |
+| [reconcile](modules/design-reconcile.md) | 已实现 |
 | [notify](modules/design-notify.md) | 已实现 |
 | [telemetry](modules/design-telemetry.md) | 已实现 |
-| [ledger](modules/design-ledger.md) | 部分实现 |
+| [ledger](modules/design-ledger.md) | 已实现 |
 | [session](modules/design-session.md) | 已实现 |
-| [external](modules/design-external.md) | 部分实现 |
-| [skill](modules/design-skill.md) | 部分实现 |
+| [external](modules/design-external.md) | 已实现 |
+| [skill](modules/design-skill.md) | 已实现 |
 | [testing](modules/design-testing.md) | 部分实现 |

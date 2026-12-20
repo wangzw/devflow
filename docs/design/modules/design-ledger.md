@@ -573,6 +573,13 @@ type Decision struct {
     CorrectedAt      time.Time // 最近一次更正的时刻，没有更正过时为空
 }
 
+type DecisionCorrection struct {
+    At     time.Time
+    By     string // 登记更正的会话名，服务登记时为 service
+    Why    string
+    Before map[string]json.RawMessage // 只含这次改掉的字段原来的内容
+}
+
 type Dependency struct {
     On            ItemID
     Until         Event
@@ -672,6 +679,7 @@ type Blocking struct {
 | `BlockedMany(tx, []ItemID) map[ItemID]*Blocking` | 一次求多个条目当前被什么挡住，按编号索引；每个存在的编号都有值，没有被挡住时值为空；加入调用方的只读事务，不写库；空列表返回空 map；重复编号合并；有不存在的编号时返回 `not-found`，不返回部分结果 |
 | `BlockedSpans(tx, ItemID, Step, since) []Span`、`PendingSpans(tx, ItemID, since) []Span` | 从 `since` 起，这一步被依赖挡住、条目有待定事项没有结果的时段，`Span` 是 `{From, To}`，`To` 为空表示还没有结束；按时间排列，互不重叠 |
 | `Pendings(tx, Filter)`、`Decisions(tx, Filter) []Decision`、`Metrics(tx, Filter)` | 待定事项、决策和统计信息，按编号排列 |
+| `DecisionCorrections(tx *gorm.DB, project external.ProjectID, ids []DecisionID) (map[DecisionID][]DecisionCorrection, error)` | 项目里这些编号中存在的决策各给出一份按更正时刻和编号排列的更正列表，按决策编号索引；没有更正的决策给空列表；不属于这个项目或不存在的编号不在结果里；`before` 内容不合法或更正的会话名找不到时返回错误 |
 | `AddDecision(tx, Decision) (DecisionID, error)` | 登记决策，供 `reconcile` 在自己的事务里记入说明的原因，不判断重复 |
 | `Waits(tx, WaitFilter) []Wait` | 等待记录，按编号排列。时间段按显示时刻筛选，供回放使用；[reconcile](design-reconcile.md#等待记录) 计时仍用登记的时刻 |
 | `InProgress(tx) bool` | 本机全部项目里，有没有当前状态是“In progress”、没有结束的单元或工作项。所属单元已结束的工作项不算 |
@@ -695,6 +703,7 @@ type Blocking struct {
 | `EventsBetween(tx, ProjectID, from, to, after *Cursor, limit) ([]EventRecord, *Cursor)` | 项目里显示时刻在 `[from, to)` 的事件，按显示时刻和编号排列，从游标 `after` 之后取最多 `limit` 件；还有没取完的，返回下一页的游标，否则为空。显示时刻是写了发生时间的用发生时间，没有写的用登记时刻；游标是 `{显示时刻, 编号}`。返回的事件的起因带着 `Text` 和 `Deleted`，写法与 `ledger.show` 的 `causes` 相同，指向的事件在时间段之外的也写出 |
 | `StatusAt(tx, ProjectID, t) []ItemState` | 项目里在时刻 `t` 已经建立、还没有结束的条目，各自那时的当前状态和进入它的显示时刻。每个条目只取显示时刻早于 `t` 的事件，按 `{显示时刻, 编号}` 排列之后推导，与 `EventsBetween` 的次序相同，推导规则与 `Events` 相同；`ItemState` 另写明那时是不是返工：当前状态是 Returned，或者是 In progress 而最近一次建立或重新开始之后登记过 `submitted` 或 `approved`。发生时间写得与账上的次序不一致时，`t` 之后的状态可能与按次序推导的当前状态不同，回放以显示时刻为准，账以次序为准 |
 | `SameCommit(a, b string) bool` | 两个提交是否相同，允许其中一个是缩写 |
+| `LastSeq(tx *gorm.DB) (int64, error)` | 账里最大的变化序号，没有变化时为零 |
 | `Changes(tx, after, limit)`、`Subscribe()` | 账的变化，见下一节 |
 
 记录次数够不够由调用方判断。`Usual` 和 `UsualCI` 用项目的全部记录，不限时间。
@@ -1229,4 +1238,4 @@ sequenceDiagram
 | 等待记录 | 已实现 | `internal/ledger/migrations/sqlite/0005_waits.sql`、`internal/ledger/waits.go`、`internal/ledger/wait_tools.go`、`internal/ledger/types.go`、`internal/ledger/tables.go`、`internal/ledger/load.go`、`internal/ledger/stats.go`、`internal/ledger/tool.go`、`internal/ledger/wire.go`、`internal/ledger/show.go`、`internal/ledger/record.go`、`internal/ledger/reported.go`、`internal/ledger/events.go`、`internal/ledger/correct.go`、`internal/ledger/items.go`、`internal/ledger/update.go`、`internal/ledger/write.go` |
 | agent 归属 | 已实现 | `internal/ledger/agent_links.go`、`internal/ledger/migrations/sqlite/0007_agent_links.sql` |
 | 引入于和代码追溯 | 已实现 | `internal/ledger/introduced_by.go`、`internal/ledger/introduced_by_show.go`、`internal/ledger/migrations/sqlite/0008_introduced_by.sql`、`internal/ledger/traces.go`、`internal/ledger/trace_worker.go`、`internal/ledger/traces_show.go`、`internal/ledger/traces_landing.go`、`internal/ledger/traces_delete_correct.go`、`internal/ledger/migrations/sqlite/0009_origin_traces.sql`、`internal/ledger/show.go` |
-| 回放和统计用的读取：`EventsBetween`、`StatusAt`，`Waits` 和 `Pendings` 的时间段，按结束时刻筛选的 `List`，事件的更正时刻 | 已实现 | `internal/ledger/between.go`、`internal/ledger/queries.go`、`internal/ledger/waits.go`、`internal/ledger/pendings.go`、`internal/ledger/decisions.go`、`internal/ledger/stats.go` |
+| 回放和统计用的读取：`EventsBetween`、`StatusAt`，`Waits` 和 `Pendings` 的时间段，按结束时刻筛选的 `List`，事件的更正时刻 | 已实现 | `internal/ledger/between.go`、`internal/ledger/queries.go`、`internal/ledger/waits.go`、`internal/ledger/pendings.go`、`internal/ledger/decisions.go`、`internal/ledger/decision_corrections.go`、`internal/ledger/stats.go` |

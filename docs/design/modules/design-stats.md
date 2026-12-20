@@ -102,10 +102,10 @@ JSON 就是接口的应答原样输出。表格输出整份结果：统计依次
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [reconcile](design-reconcile.md) | `OriginConflicts`，冲突的异常是否说明过原因和说明时的依据；`OriginBasis`，由现在的引入于和追溯算出依据 | 只读事务 |
-| [ledger](design-ledger.md) | `List`（按结束的时刻）、`Events`、`Metrics`、`SizeOf`、`Waits`、`BlockedSpans`、`PendingSpans`、`AgentLinks`、`GetMany`；`EventsSince`、`OriginsFrom`、`Origins`、`Traces` | 只读事务，不重新推导 |
+| [ledger](design-ledger.md) | `List`（按结束的时刻）、`Events`、`Metrics`、`SizeOfMany`（一次取最近送审和落地两件事件的规模）、`Waits`、`BlockedSpans`、`PendingSpans`、`AgentLinks`、`GetMany`；`EventsSince`、`OriginsFrom`、`Origins`、`Traces` | 只读事务，不重新推导 |
 | [telemetry](design-telemetry.md) | `LinkTokens`，每条 agent 归属的 token；`SessionUsage`，会话按天的用量 | 只读事务 |
 | [session](design-session.md) | 会话编号换成名字 | — |
-| [external](design-external.md) | `Find`；`Facts`，快照里 issue 的类型、标题和提出时间 | 只读快照，不访问 GitHub 和 git |
+| [external](design-external.md) | `Find`；`Get`，按项目编号读项目名，只读本地库；`Facts`，快照里 issue 的类型、标题和提出时间 | 只读快照，不访问 GitHub 和 git |
 
 依赖都指向下层，符合[架构不变量](../architecture.md#架构不变量)。
 
@@ -194,11 +194,11 @@ type OriginsReport struct {
 | 字段 | 怎样得出 |
 |---|---|
 | `plan` | 按次序最近一件 `dispatched` 或 `replanned` 的统计信息：`plan-work-items`、`plan-longest-chain`、`plan-first-batch` 由服务写入，`plan-declared-items`、`plan-code-lines`、`plan-files` 由会话上报 |
-| `submitted`、`landed` | 按次序最近一件 `submitted` 和 `landed` 的 `SizeOf`。状态不是 `ready` 的照写状态，不写数 |
+| `submitted`、`landed` | 按次序最近一件 `submitted` 和 `landed`，用 `SizeOfMany` 一次取这两件事件的规模。状态不是 `ready` 的照写状态，不写数 |
 | `review` | `returned` 的件数，全部 `returned` 上 `returned-items` 的和，全部 `submitted` 上 `handled-items` 的和 |
 | `phases` | 单元自己的事件上名字是 `<前一件事>..<这件事>` 的统计信息，按名字求和、计数，包括重新开始之前的 |
 | `waits` | `Waits` 取单元和它的工作项上的等待记录，每条的时长是结束减开始，用登记的时刻 |
-| `blocked` | `BlockedSpans` 分别取开工和上车两步，`PendingSpans` 取待定事项，都从单元建立算起；没有结束的段算到单元结束 |
+| `blocked` | `BlockedSpans` 分别取开工和上车两步，`PendingSpans` 取待定事项，都从单元最近一次建立或重新开始算起；没有结束的段算到单元结束 |
 | `tokens` | `AgentLinks` 取单元和它的工作项上的全部 agent 归属，包括撤销了的，`telemetry.LinkTokens` 给出每条的 token，相加。撤销了的归属只剩过了保留期、没有改算走的那部分（[telemetry](design-telemetry.md#token-的归属)），所以这样相加与会话的 `attributed` 一致 |
 
 `summary` 的中位数和合计只算落地和完成的单元，撤回的单元在 `counts` 里计数：撤回的单元只做了一部分，放进中位数会把它拉低。一个字段在某个单元上为 `null` 时，这个单元不参加这个字段的中位数和合计；一个字段在全部单元上都为 `null` 的，中位数和合计也为 `null`。

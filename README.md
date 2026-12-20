@@ -7,7 +7,7 @@ devflow 让几个 Claude Code 会话在同一台机器上分工完成开发工�
 ## 需要什么
 
 - Linux 或 macOS，amd64 或 arm64。
-- git、curl，以及已经登录的 GitHub CLI（`gh auth login`）。启动脚本 `cr.sh` 用 curl 检查服务是否应答。
+- git 2.41 或更新的版本、curl，以及已经登录的 GitHub CLI（`gh auth login`）。改动规模按提交读 `.gitattributes`，更早的版本上算不出来，服务的其他功能照常。启动脚本 `cr.sh` 用 curl 检查服务是否应答。
 - Claude Code 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。
 
 ## 安装

@@ -6,16 +6,17 @@
 
 都由用户做：
 
-1. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。
-2. 在服务的配置 `~/.config/devflow/config.yaml` 里，把 `reconcile.rules` 指向安装之后的规则文件，例如：
+1. 用 `git --version` 检查。需要 git 2.41 或更新的版本：改动规模按提交读 `.gitattributes`，更早的版本上算不出来，服务的其他功能照常。没有 git 或版本低于 2.41 的，先安装或升级到 2.41 或更新的版本，再继续后面的步骤。
+2. 安装 devflow 服务和这个 skill，步骤见 https://github.com/wangzw/devflow 的说明。两者用同一个版本：skill 是 `~/.claude/skills/devflow-workflow` 这个目录，规则文件在它里面，随它一起安装和更新。更新时先升级服务，再换掉整个目录，然后让会话重读 skill。Claude Code 用 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。
+3. 在服务的配置 `~/.config/devflow/config.yaml` 里，把 `reconcile.rules` 指向安装之后的规则文件，例如：
 
    ```yaml
    reconcile:
      rules: ~/.claude/skills/devflow-workflow/rules.yaml
    ```
 
-3. 运行 `devflow serve`，让它开机之后一直在运行。
-4. 把这个 skill 的 `scripts/cr.sh` 和 `scripts/plan-history.sh` 放到 PATH 上方便执行的地方，例如 `~/.local/bin`，建符号链接就行。两个脚本在安装目录里已经有执行权限，符号链接沿用这个权限；复制而不建符号链接时，用 `install -m 0755` 保留执行权限。`~/.local/bin` 不在 PATH 里时，先把它加进去，architect 在项目根目录运行 `plan-history.sh` 时靠它找到脚本。服务换过监听地址的，执行 `cr.sh` 之前设定 `DEVFLOW_URL`，例如 `http://127.0.0.1:40800`。
+4. 运行 `devflow serve`，让它开机之后一直在运行。
+5. 把这个 skill 的 `scripts/cr.sh` 和 `scripts/plan-history.sh` 放到 PATH 上方便执行的地方，例如 `~/.local/bin`，建符号链接就行。两个脚本在安装目录里已经有执行权限，符号链接沿用这个权限；复制而不建符号链接时，用 `install -m 0755` 保留执行权限。`~/.local/bin` 不在 PATH 里时，先把它加进去，architect 在项目根目录运行 `plan-history.sh` 时靠它找到脚本。服务换过监听地址的，执行 `cr.sh` 之前设定 `DEVFLOW_URL`，例如 `http://127.0.0.1:40800`。
 
    ```sh
    mkdir -p ~/.local/bin

@@ -175,7 +175,7 @@ sequenceDiagram
     H->>H: 校验全部配置
     H->>D: 检查数据库是否完好，迁移记录是否认识
     H->>D: 打开数据库，执行新的迁移
-    H->>B: 依次启动 external、session、ledger、telemetry、notify、reconcile、stats、dashboard
+    H->>B: 依次启动 external、session、ledger、notify、reconcile、telemetry、dashboard、stats
     H->>W: 打开监听
     Note over H,W: 运行中
     M->>H: 停止信号

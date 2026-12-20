@@ -264,7 +264,7 @@ flowchart TB
 
 ### 规则文件
 
-随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，四种等待记录各有时限，以及三种规模上限的值。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
+随 skill 交付的 `rules.yaml` 用服务自己的解析代码读取，再与需求里的表逐行比对：每一步的时限和接收者，另一方加倍的时限，每件事的前一件事，三个条件，issue 的状态和由谁改，每件事要求写明的自报内容和缺少时通知谁（REQ-workflow-051），四种等待记录各有时限，以及三种规模上限的值。再用 L0 的核对函数走一遍从建立到收尾的正常经过，包括退回、下车、换 engineer、撤回和重新开始，全过程不得出现异常。
 
 ### 性能
 
@@ -282,7 +282,7 @@ flowchart TB
 
 同一个开局运行几次，次序和禁止性的要求每次都要满足，其余按场景写明的比例判断。skill 修改之后和更换模型时重新运行。
 
-评测用 `make evals` 运行，不在必需检查里。缺省用一个假的 claude 程序照场景给出的示范执行，只检查装置和判定本身；`make check` 另外检查每个场景的正确记录都能通过，违反任何一条要求的记录都通不过。用真实的会话运行要写明 `-real` 和金额上限，并在容器或专用的系统用户里进行，因为会话能执行任意命令，也能看到同一个系统用户的其他会话。第一次先运行 `smoke`，它核对装置所依据的 Claude Code 行为，不对应需求。
+评测用 `make evals` 运行，不在必需检查里。缺省用一个假的 claude 程序照场景给出的示范执行，只检查装置和判定本身；`make check` 另外检查每个场景的正确记录都能通过，违反任何一条要求的记录都通不过。用真实的会话运行要加 `-real`，用 `-budget` 写明每个会话的美元金额上限，用 `-develop-convention` 给出 develop-convention skill 目录，加 `-isolated` 确认在容器或专用的系统用户里进行，因为会话能执行任意命令，也能看到同一个系统用户的其他会话；`-j` 大于 1 并行运行时还要用 `-wrap` 给出包裹每次运行的命令前缀，例如 `make evals EVALS_ARGS='smoke -real -budget 1 -develop-convention /path/to/develop-convention -isolated'`。环境里要设置 `ANTHROPIC_API_KEY` 或 `CLAUDE_CODE_OAUTH_TOKEN`，`claude --version` 要是 2.1.330 或更新的版本。缺少其中任何一项时，`evals run` 以退出码 2 结束并列出缺少的条件。第一次先运行 `smoke`，它核对装置所依据的 Claude Code 行为，不对应需求。
 
 被测会话用启动脚本启动，以无头方式运行（[REF-claude-code-headless](../../references.md)），用户的答复和定时查询通知的提示由脚本送入。对方会话是另一个无头会话，只照脚本把给定的文字原样发出，收到的消息不处理。判定只看动作、账、issue 和仓库，消息的内容只做确定性的检查：必须出现的编号、提交、路径和名字或关键词，以及归属是否写明这样的简单判断（含否定句），不用模型评分。
 
@@ -391,7 +391,7 @@ flowchart TB
 | 评测 | 已实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
 | 验收 | 未实现 | — |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
-| 回放的测试 | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard` |
+| 回放的测试 | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard`、`internal/testkit/scenarios/replayreads` |
 | 统计的测试 | 已实现 | `internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/host/l3` |
 | 引入于、代码追溯和缺陷来源的测试 | 已实现 | `internal/ledger`、`internal/reconcile`、`internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/testkit/scenarios/anomalies`、`internal/testkit/evals/scenarios` |
 | 回放、统计和缺陷来源的性能测试 | 已实现 | `internal/testkit/perf` |

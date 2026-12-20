@@ -114,6 +114,8 @@ type Service interface {
     LastReceived(tx *gorm.DB, sessions []session.SessionID) (map[session.SessionID]time.Time, error)
     // 原始遥测从这个时刻起还在：“现在减保留期”和清理水位中较晚的一个
     RawSince() time.Time
+    // 与 RawSince 相同，在调用方的只读事务 tx 里读清理水位；读失败返回错误
+    RawSinceTx(tx *gorm.DB) (time.Time, error)
     // 会话在 [from, to) 里按 width 切分的各段；没有任何记录的段不在结果里
     Buckets(tx *gorm.DB, sessions []session.SessionID, from, to time.Time, width time.Duration) (map[session.SessionID][]Bucket, error)
     // 会话在这几天的每日汇总，即 telemetry_daily 和按天的 token
@@ -131,9 +133,9 @@ type Service interface {
 }
 ```
 
-接收时刻是请求到达服务的时刻，取自服务的时钟，先暂存、后归属的遥测也用它到达的时刻。`dashboard` 用 `LastReceived` 判断会话登记之后有没有收到遥测，用 `LinkTokensByDay` 得出统计里的 Token usage，用 `RawSince`、`Buckets`、`Daily`、`Details` 和 `Drops` 回放；`stats` 用 `LinkTokens` 和 `SessionUsage` 统计。原始遥测和汇总的表只由本模块读写。
+接收时刻是请求到达服务的时刻，取自服务的时钟，先暂存、后归属的遥测也用它到达的时刻。`dashboard` 用 `LastReceived` 判断会话登记之后有没有收到遥测，用 `LinkTokensByDay` 得出统计里的 Token usage，用 `RawSinceTx`、`Buckets`、`Daily`、`Details` 和 `Drops` 回放；`stats` 用 `LinkTokens` 和 `SessionUsage` 统计。原始遥测和汇总的表只由本模块读写。
 
-`RawSince` 取“现在减保留期”和清理水位 `cleaned_until` 中较晚的一个。保留期改长之后，“现在减保留期”变早，而那段时间的原始遥测已经删掉，水位使它不被当成还在：例如保留期从 90 天改成 180 天并重启，100 天之前的日子仍只有每日汇总。`Buckets` 与 `Details` 只读原始遥测，所以 `from` 早于 `RawSince` 的部分没有结果，调用方改用 `Daily`。`Details` 只查 `api_request`、`api_error` 和 `tool_result` 三种事件，也就是模型请求和工具调用，其他事件和指标的数据点都不返回。`Record` 是一条事件的名字、时刻和[保存的内容](#保存的内容)里的属性，不含任何不保存的内容（REQ-replay-018）。
+`RawSince` 和 `RawSinceTx` 取“现在减保留期”和清理水位 `cleaned_until` 中较晚的一个：`RawSinceTx` 在调用方的只读事务里读水位，读失败返回错误；`RawSince` 自己开只读事务读取，读失败时退回“现在减保留期”，只作为独立辅助。保留期改长之后，“现在减保留期”变早，而那段时间的原始遥测已经删掉，水位使它不被当成还在：例如保留期从 90 天改成 180 天并重启，100 天之前的日子仍只有每日汇总。`Buckets` 与 `Details` 只读原始遥测，所以 `from` 早于这个时刻的部分没有结果，调用方改用 `Daily`。`Details` 只查 `api_request`、`api_error` 和 `tool_result` 三种事件，也就是模型请求和工具调用，其他事件和指标的数据点都不返回。`Record` 是一条事件的名字、时刻和[保存的内容](#保存的内容)里的属性，不含任何不保存的内容（REQ-replay-018）。
 
 ## 依赖
 
@@ -377,4 +379,4 @@ engineer-1 用启动脚本启动，标识是 `7f3a`。初始状态：遥测的�
 | 清理 | 已实现 | `internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/host/config.go` |
 | `LastReceived` | 已实现 | `internal/telemetry/sessions.go`、`internal/telemetry/module.go` |
 | token 的归属和重新计算 | 已实现 | `internal/telemetry/attribution.go`、`internal/telemetry/recompute.go`、`internal/telemetry/store.go`、`internal/telemetry/writer.go`、`internal/telemetry/migrations/sqlite/0002_agent_attribution.sql` |
-| 回放和统计的读取 | 已实现 | `internal/telemetry/replay.go`、`internal/telemetry/watermark.go`、`internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/telemetry/module.go` |
+| 回放和统计的读取 | 已实现 | `internal/telemetry/replay.go`、`internal/telemetry/watermark.go`、`internal/telemetry/cleanup.go`、`internal/telemetry/writer.go`、`internal/telemetry/module.go`、`internal/telemetry/reads.go`、`internal/telemetry/sessions.go` |
