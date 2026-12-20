@@ -604,20 +604,90 @@ func TestContentWorkItemRecheckParent(t *testing.T) {
 	}
 }
 
+// TestContentWorkItemCountWithdrawnUnit reproduces a unit that matched its plan
+// report before the unit and all its work items were withdrawn. The later
+// recheck and ContentQuality must not produce work-items findings for it.
+func TestContentWorkItemCountWithdrawnUnit(t *testing.T) {
+	t.Parallel()
+
+	now := checkBase
+	f := cpCheckFixture(t, now, 5)
+	f.svc.ledger = &qualityLedger{fakeLedger: f.led, deleted: make(map[ledger.EventID]bool)}
+	if err := f.db.Create(&positionRow{Name: positionNameFlow, ProjectID: 1, Seq: 5}).Error; err != nil {
+		t.Fatalf("insert flow position: %v", err)
+	}
+	f.led.putItem(ledger.Item{
+		ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "withdrawn unit",
+		Status: ledger.EventDispatched, Owner: 1,
+	})
+	f.led.putEvents(10,
+		ledger.EventRecord{ID: 10, Item: 10, Event: ledger.EventCreated, By: 1, At: now.Add(-4 * time.Hour)},
+		ledger.EventRecord{ID: 20, Item: 10, Event: ledger.EventDispatched, By: 1, Metrics: map[string]float64{"plan-declared-items": 2}, At: now.Add(-3 * time.Hour)},
+	)
+	started := func(id ledger.ItemID) ledger.Item {
+		return ledger.Item{ID: id, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Status: ledger.EventStarted}
+	}
+	f.led.putItem(started(21))
+	f.led.putItem(started(22))
+	f.led.putEvents(21, ledger.EventRecord{ID: 30, Item: 21, Event: ledger.EventCreated, By: 1, At: now.Add(-3 * time.Hour)})
+	f.led.putEvents(22, ledger.EventRecord{ID: 31, Item: 22, Event: ledger.EventCreated, By: 1, At: now.Add(-3 * time.Hour)})
+
+	r := cpRuleSet()
+	f.svc.setActiveRules(r)
+	req := checkRequest{Project: 1, Now: now, Rules: r}
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("first check: %v", err)
+	}
+	if rows := cpContentRows(loadCheckAnomalies(t, f.db)); len(rows) != 0 {
+		t.Fatalf("content anomalies before withdrawal = %+v, want none", rows)
+	}
+
+	f.led.putItem(ledger.Item{
+		ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "withdrawn unit",
+		Status: ledger.EventWithdrawn, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 1,
+	})
+	f.led.putItem(ledger.Item{ID: 21, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Status: ledger.EventWithdrawn})
+	f.led.putItem(ledger.Item{ID: 22, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Status: ledger.EventWithdrawn})
+	cpAppendEvents(f.led, 10, ledger.EventRecord{ID: 50, Item: 10, Event: ledger.EventWithdrawn, By: 1, Note: "drop unit", At: now.Add(-time.Hour)})
+	cpAppendEvents(f.led, 21, ledger.EventRecord{ID: 51, Item: 21, Event: ledger.EventWithdrawn, By: 1, Note: "drop one", At: now.Add(-time.Hour)})
+	cpAppendEvents(f.led, 22, ledger.EventRecord{ID: 52, Item: 22, Event: ledger.EventWithdrawn, By: 1, Note: "drop two", At: now.Add(-time.Hour)})
+	f.led.putChanges(
+		ledger.Change{Seq: 6, Project: 1, Item: 10, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 7, Project: 1, Item: 21, Kind: ledger.ChangeEvent},
+		ledger.Change{Seq: 8, Project: 1, Item: 22, Kind: ledger.ChangeEvent},
+	)
+	req.Now = now.Add(time.Minute)
+	if err := f.svc.check(t.Context(), req); err != nil {
+		t.Fatalf("second check: %v", err)
+	}
+	if rows := cpContentRows(loadCheckAnomalies(t, f.db)); len(rows) != 0 {
+		t.Fatalf("content anomalies after withdrawal = %+v, want none", rows)
+	}
+	quality, err := f.svc.ContentQuality(f.db, 1, now.Add(-10*time.Hour))
+	if err != nil {
+		t.Fatalf("ContentQuality: %v", err)
+	}
+	if quality.Required != 0 || quality.Mismatched != 0 {
+		t.Errorf("ContentQuality = %+v, want no Required or Mismatched from the withdrawn unit", quality)
+	}
+}
+
 // TestContentWorkItemCountEndedUnitRecheck checks work item changes recheck an
-// ended unit, raising content-incorrect and keeping ContentQuality consistent.
+// ended unit without raising a work-items finding, while active unit rechecks
+// still raise it and other content checks on rechecked ended units remain.
 func TestContentWorkItemCountEndedUnitRecheck(t *testing.T) {
 	t.Parallel()
 
 	started := func(id ledger.ItemID) ledger.Item {
 		return ledger.Item{ID: id, Parent: 10, Project: 1, Kind: ledger.KindWorkItem, Status: ledger.EventStarted}
 	}
-	cases := []struct {
+	type workItemChange struct {
 		name     string
 		declared float64
 		initial  func(f *checkFixture)
 		after    func(t *testing.T, f *checkFixture) ledger.Change
-	}{
+	}
+	cases := []workItemChange{
 		{
 			name:     "created work item",
 			declared: 2,
@@ -676,64 +746,184 @@ func TestContentWorkItemCountEndedUnitRecheck(t *testing.T) {
 			},
 		},
 	}
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			now := checkBase
-			f := cpCheckFixture(t, now, 5)
-			f.svc.ledger = &qualityLedger{fakeLedger: f.led, deleted: make(map[ledger.EventID]bool)}
-			f.led.putItem(ledger.Item{
-				ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "ended unit",
-				Status: ledger.EventLanded, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 1,
-			})
-			f.led.putEvents(10,
-				ledger.EventRecord{ID: 10, Item: 10, Event: ledger.EventCreated, By: 1, At: now.Add(-4 * time.Hour)},
-				ledger.EventRecord{ID: 20, Item: 10, Event: ledger.EventDispatched, By: 1, Metrics: map[string]float64{"plan-declared-items": tc.declared}, At: now.Add(-3 * time.Hour)},
+	newFixture := func(t *testing.T, status ledger.Event, ended bool, tc workItemChange) (*checkFixture, checkRequest) {
+		t.Helper()
+		now := checkBase
+		f := cpCheckFixture(t, now, 5)
+		f.svc.ledger = &qualityLedger{fakeLedger: f.led, deleted: make(map[ledger.EventID]bool)}
+		if err := f.db.Create(&positionRow{Name: positionNameFlow, ProjectID: 1, Seq: 5}).Error; err != nil {
+			t.Fatalf("insert flow position: %v", err)
+		}
+		events := []ledger.EventRecord{
+			{ID: 10, Item: 10, Event: ledger.EventCreated, By: 1, At: now.Add(-4 * time.Hour)},
+			{ID: 20, Item: 10, Event: ledger.EventDispatched, By: 1, Metrics: map[string]float64{"plan-declared-items": tc.declared}, At: now.Add(-3 * time.Hour)},
+		}
+		if ended {
+			end := ledger.EventRecord{ID: 50, Item: 10, Event: status, At: now.Add(-time.Hour)}
+			switch status {
+			case ledger.EventLanded:
+				end.Base = "base"
+			case ledger.EventCompleted:
+				end.Note = "done"
+			case ledger.EventWithdrawn:
+				end.Note = "withdrawn"
+			}
+			events = append(events,
 				ledger.EventRecord{ID: 30, Item: 10, Event: ledger.EventSubmitted, By: 1, Commit: "sub", Base: "base", At: now.Add(-2 * time.Hour)},
 				ledger.EventRecord{ID: 40, Item: 10, Event: ledger.EventApproved, By: 1, Reason: "ok", At: now.Add(-90 * time.Minute)},
-				ledger.EventRecord{ID: 50, Item: 10, Event: ledger.EventLanded, Base: "base", At: now.Add(-time.Hour)},
+				end,
 			)
-			tc.initial(f)
-
-			r := cpRuleSet()
-			f.svc.setActiveRules(r)
-			req := checkRequest{Project: 1, Now: now, Rules: r}
-			if err := f.svc.check(t.Context(), req); err != nil {
-				t.Fatalf("first check: %v", err)
-			}
-			if rows := cpContentRows(loadCheckAnomalies(t, f.db)); len(rows) != 0 {
-				t.Fatalf("content anomalies before work item change = %+v, want none", rows)
-			}
-
-			f.led.putChanges(tc.after(t, f))
-			req.Now = now.Add(time.Minute)
-			if err := f.svc.check(t.Context(), req); err != nil {
-				t.Fatalf("second check: %v", err)
-			}
-			rows := cpContentRows(loadCheckAnomalies(t, f.db))
-			if len(rows) != 1 {
-				t.Fatalf("content anomalies after work item change = %+v, want one", rows)
-			}
-			row := rows[0]
-			if row.Key != "event/20" || row.ItemID == nil || *row.ItemID != 10 || row.RaisedAt == nil || row.ClearedAt != nil {
-				t.Errorf("content anomaly = %+v, want raised live event/20 for unit 10", row)
-			}
-			if !strings.Contains(row.Basis, "work-items") {
-				t.Errorf("Basis = %q, want work-items", row.Basis)
-			}
-			quality, err := f.svc.ContentQuality(f.db, 1, now.Add(-10*time.Hour))
-			if err != nil {
-				t.Fatalf("ContentQuality: %v", err)
-			}
-			if quality != (Quality{Required: 1, Mismatched: 1}) {
-				t.Errorf("ContentQuality = %+v, want Required 1 Mismatched 1", quality)
-			}
-			if len(rows) != quality.Missing+quality.Mismatched {
-				t.Errorf("live content anomalies = %d, want Missing+Mismatched = %d", len(rows), quality.Missing+quality.Mismatched)
-			}
-		})
+			f.led.putItem(ledger.Item{
+				ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "ended unit",
+				Status: status, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 1,
+			})
+		} else {
+			events = append(events, ledger.EventRecord{ID: 30, Item: 10, Event: ledger.EventStarted, By: 1, At: now.Add(-time.Hour)})
+			f.led.putItem(ledger.Item{
+				ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "active unit",
+				Status: ledger.EventStarted, Owner: 1,
+			})
+		}
+		f.led.putEvents(10, events...)
+		tc.initial(f)
+		r := cpRuleSet()
+		f.svc.setActiveRules(r)
+		return f, checkRequest{Project: 1, Now: now, Rules: r}
 	}
+
+	for _, status := range []ledger.Event{ledger.EventLanded, ledger.EventCompleted, ledger.EventWithdrawn} {
+		status := status
+		for _, tc := range cases {
+			tc := tc
+			t.Run("ended "+string(status)+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				f, req := newFixture(t, status, true, tc)
+				if err := f.svc.check(t.Context(), req); err != nil {
+					t.Fatalf("first check: %v", err)
+				}
+				if rows := cpContentRows(loadCheckAnomalies(t, f.db)); len(rows) != 0 {
+					t.Fatalf("content anomalies before work item change = %+v, want none", rows)
+				}
+
+				f.led.putChanges(tc.after(t, f))
+				req.Now = checkBase.Add(time.Minute)
+				if err := f.svc.check(t.Context(), req); err != nil {
+					t.Fatalf("second check: %v", err)
+				}
+				if rows := cpContentRows(loadCheckAnomalies(t, f.db)); len(rows) != 0 {
+					t.Fatalf("content anomalies after work item change = %+v, want none", rows)
+				}
+				quality, err := f.svc.ContentQuality(f.db, 1, checkBase.Add(-10*time.Hour))
+				if err != nil {
+					t.Fatalf("ContentQuality: %v", err)
+				}
+				if quality != (Quality{}) {
+					t.Errorf("ContentQuality = %+v, want zero for ended unit", quality)
+				}
+			})
+		}
+	}
+
+	t.Run("active unit rechecks raise work-items finding", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range cases {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f, req := newFixture(t, ledger.EventStarted, false, tc)
+				if err := f.svc.check(t.Context(), req); err != nil {
+					t.Fatalf("first check: %v", err)
+				}
+				if rows := cpContentRows(loadCheckAnomalies(t, f.db)); len(rows) != 0 {
+					t.Fatalf("content anomalies before work item change = %+v, want none", rows)
+				}
+
+				f.led.putChanges(tc.after(t, f))
+				req.Now = checkBase.Add(time.Minute)
+				if err := f.svc.check(t.Context(), req); err != nil {
+					t.Fatalf("second check: %v", err)
+				}
+				rows := cpContentRows(loadCheckAnomalies(t, f.db))
+				if len(rows) != 1 {
+					t.Fatalf("content anomalies after work item change = %+v, want one", rows)
+				}
+				row := rows[0]
+				if row.Key != "event/20" || row.ItemID == nil || *row.ItemID != 10 || row.RaisedAt == nil || row.ClearedAt != nil {
+					t.Errorf("content anomaly = %+v, want raised live event/20 for unit 10", row)
+				}
+				if !strings.Contains(row.Basis, "work-items") {
+					t.Errorf("Basis = %q, want work-items", row.Basis)
+				}
+				quality, err := f.svc.ContentQuality(f.db, 1, checkBase.Add(-10*time.Hour))
+				if err != nil {
+					t.Fatalf("ContentQuality: %v", err)
+				}
+				if quality != (Quality{Required: 1, Mismatched: 1}) {
+					t.Errorf("ContentQuality = %+v, want Required 1 Mismatched 1", quality)
+				}
+				if len(rows) != quality.Missing+quality.Mismatched {
+					t.Errorf("live content anomalies = %d, want Missing+Mismatched = %d", len(rows), quality.Missing+quality.Mismatched)
+				}
+			})
+		}
+	})
+
+	t.Run("other content finding on rechecked ended unit remains", func(t *testing.T) {
+		t.Parallel()
+		now := checkBase
+		f := cpCheckFixture(t, now, 5)
+		f.svc.ledger = &qualityLedger{fakeLedger: f.led, deleted: make(map[ledger.EventID]bool)}
+		if err := f.db.Create(&positionRow{Name: positionNameFlow, ProjectID: 1, Seq: 5}).Error; err != nil {
+			t.Fatalf("insert flow position: %v", err)
+		}
+		f.led.putItem(ledger.Item{
+			ID: 10, Project: 1, Kind: ledger.KindUnit, Title: "ended unit",
+			Status: ledger.EventCompleted, Ended: true, EndedAt: now.Add(-time.Hour), Owner: 1,
+		})
+		f.led.putEvents(10,
+			ledger.EventRecord{ID: 10, Item: 10, Event: ledger.EventCreated, By: 1, At: now.Add(-4 * time.Hour)},
+			ledger.EventRecord{ID: 20, Item: 10, Event: ledger.EventDispatched, By: 1, Metrics: map[string]float64{"plan-declared-items": 3}, At: now.Add(-3 * time.Hour)},
+			ledger.EventRecord{ID: 30, Item: 10, Event: ledger.EventSubmitted, By: 1, Commit: "sub", Base: "base", At: now.Add(-2 * time.Hour)},
+			ledger.EventRecord{ID: 40, Item: 10, Event: ledger.EventApproved, By: 1, At: now.Add(-90 * time.Minute)},
+			ledger.EventRecord{ID: 50, Item: 10, Event: ledger.EventCompleted, Note: "done", At: now.Add(-time.Hour)},
+		)
+		f.led.putItem(started(21))
+		f.led.putItem(started(22))
+		r := cpRuleSet(rules.Content{Event: ledger.EventApproved, Require: []string{"reason"}, Tell: []rules.Role{rules.RoleOwner}})
+		f.svc.setActiveRules(r)
+		req := checkRequest{Project: 1, Now: now, Rules: r}
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("first check: %v", err)
+		}
+		if rows := cpContentRows(loadCheckAnomalies(t, f.db)); len(rows) != 0 {
+			t.Fatalf("content anomalies before work item change = %+v, want none", rows)
+		}
+
+		f.led.putItem(started(23))
+		f.led.putChanges(ledger.Change{Seq: 6, Project: 1, Item: 23, Kind: ledger.ChangeEvent})
+		req.Now = now.Add(time.Minute)
+		if err := f.svc.check(t.Context(), req); err != nil {
+			t.Fatalf("second check: %v", err)
+		}
+		rows := cpContentRows(loadCheckAnomalies(t, f.db))
+		if len(rows) != 1 {
+			t.Fatalf("content anomalies after work item change = %+v, want only the missing reason", rows)
+		}
+		row := rows[0]
+		if row.Key != "event/40" || row.ItemID == nil || *row.ItemID != 10 {
+			t.Errorf("content anomaly = %+v, want event/40 for unit 10", row)
+		}
+		if !strings.Contains(row.Basis, "missing:reason") || strings.Contains(row.Basis, "work-items") {
+			t.Errorf("Basis = %q, want missing:reason without work-items", row.Basis)
+		}
+		quality, err := f.svc.ContentQuality(f.db, 1, now.Add(-10*time.Hour))
+		if err != nil {
+			t.Fatalf("ContentQuality: %v", err)
+		}
+		if quality != (Quality{Required: 1, Missing: 1}) {
+			t.Errorf("ContentQuality = %+v, want Required 1 Missing 1", quality)
+		}
+	})
 }
 
 func cpReadySize(added, deleted int, foreign ledger.ItemID) ledger.Size {
