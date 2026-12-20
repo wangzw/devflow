@@ -307,16 +307,13 @@ func (s *store) insertRun(db *gorm.DB, row *runRow) error {
 	var parent segmentRow
 	err := s.handle(db).Table("train_segments").
 		Select("repo").
-		Where("id = ?", row.SegmentID).
+		Where("id = ? AND repo = ?", row.SegmentID, row.Repo).
 		Take(&parent).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("insert run: segment %d: %w", row.SegmentID, gorm.ErrRecordNotFound)
+		return fmt.Errorf("insert run: segment %d of repo %q: %w", row.SegmentID, row.Repo, gorm.ErrRecordNotFound)
 	}
 	if err != nil {
 		return err
-	}
-	if parent.Repo != row.Repo {
-		return fmt.Errorf("insert run: segment %d belongs to repo %q, not %q", row.SegmentID, parent.Repo, row.Repo)
 	}
 	*row = canonicalRun(*row)
 	return s.handle(db).Table("train_runs").Create(row).Error

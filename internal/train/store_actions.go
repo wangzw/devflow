@@ -103,7 +103,7 @@ func finishPendingLandIntentsForSegmentTx(st *store, tx *gorm.DB, repo string, s
 	if err = requireRepo(repo); err != nil {
 		return err
 	}
-	if seg.Repo != "" && seg.Repo != repo {
+	if seg.Repo != repo {
 		return fmt.Errorf("finish pending land intents for segment %d: segment repo %q does not match %q", seg.ID, seg.Repo, repo)
 	}
 	var rows []actionRow
