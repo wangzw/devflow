@@ -1,0 +1,397 @@
+package train
+
+import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestEventHelpers(t *testing.T) {
+	for _, eventType := range []string{
+		"segment_accepted", "segment_retry_requested", "run_started", "run_finished",
+		"segment_failed", "segment_passed", "segment_voided", "segment_landed",
+		"target_breakage_opened", "target_breakage_closed", "target_paused",
+		"target_resumed", "target_changed_externally", "target_missing",
+	} {
+		if !documentedEventType(eventType) {
+			t.Errorf("documentedEventType(%q) = false, want true", eventType)
+		}
+	}
+	for _, eventType := range []string{"", "unknown", "SEGMENT_ACCEPTED", "target_missing "} {
+		if documentedEventType(eventType) {
+			t.Errorf("documentedEventType(%q) = true, want false", eventType)
+		}
+	}
+
+	if got := eventInt64Array(nil); got == nil || len(got) != 0 {
+		t.Errorf("eventInt64Array(nil) = %#v, want non-nil empty slice", got)
+	}
+	originalInts := []int64{1, 2}
+	if got := eventInt64Array(originalInts); !slices.Equal(got, originalInts) {
+		t.Errorf("eventInt64Array = %v, want %v", got, originalInts)
+	}
+	if got := eventStringArray(nil); got == nil || len(got) != 0 {
+		t.Errorf("eventStringArray(nil) = %#v, want non-nil empty slice", got)
+	}
+	originalStrings := []string{"a", "b"}
+	if got := eventStringArray(originalStrings); !slices.Equal(got, originalStrings) {
+		t.Errorf("eventStringArray = %v, want %v", got, originalStrings)
+	}
+
+	if got := eventFailureChecks(nil); got == nil || len(got) != 0 {
+		t.Errorf("eventFailureChecks(nil) = %#v, want non-nil empty slice", got)
+	}
+	inputChecks := []FailureCheck{{Check: "unit", Tests: nil, RunID: wi1Int64Ptr(9)}}
+	normalizedChecks := eventFailureChecks(inputChecks)
+	if len(normalizedChecks) != 1 || normalizedChecks[0].Tests == nil || len(normalizedChecks[0].Tests) != 0 {
+		t.Errorf("eventFailureChecks = %#v, want empty non-nil tests", normalizedChecks)
+	}
+	if normalizedChecks[0].Check != "unit" || normalizedChecks[0].RunID == nil || *normalizedChecks[0].RunID != 9 {
+		t.Errorf("eventFailureChecks lost values: %#v", normalizedChecks)
+	}
+	if inputChecks[0].Tests != nil {
+		t.Error("eventFailureChecks mutated its input")
+	}
+
+	evidence := eventFailureEvidence(FailureEvidence{DiffFileCount: 2, Attempts: 3})
+	if evidence.Checks == nil || len(evidence.Checks) != 0 {
+		t.Errorf("eventFailureEvidence checks = %#v, want non-nil empty slice", evidence.Checks)
+	}
+	if evidence.DiffFiles == nil || len(evidence.DiffFiles) != 0 {
+		t.Errorf("eventFailureEvidence diff_files = %#v, want non-nil empty slice", evidence.DiffFiles)
+	}
+	if evidence.DiffFileCount != 2 || evidence.Attempts != 3 {
+		t.Errorf("eventFailureEvidence = %#v", evidence)
+	}
+	full := eventFailureEvidence(FailureEvidence{
+		Checks:        []FailureCheck{{Check: "unit", Tests: []string{"TestA"}}},
+		DiffFiles:     []string{"file.go"},
+		DiffFileCount: 2,
+		Attempts:      1,
+	})
+	if len(full.Checks) != 1 || full.Checks[0].Check != "unit" || len(full.Checks[0].Tests) != 1 || full.DiffFiles[0] != "file.go" {
+		t.Errorf("eventFailureEvidence full = %#v", full)
+	}
+}
+
+func TestEventWireFormatFlattening(t *testing.T) {
+	at := time.Date(2026, 12, 14, 9, 42, 10, 0, time.UTC)
+	event := Event{
+		ID:            1843,
+		Type:          "segment_failed",
+		At:            at,
+		Target:        "main",
+		SchemaVersion: 1,
+		SegmentID:     42,
+		Branch:        "train/main/20261214-093500",
+		Head:          "f3a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7",
+		RunURL:        "https://github.com/example/project/actions/runs/902",
+		Failure: &FailureEvidence{
+			Checks: []FailureCheck{{
+				Check:      "unit",
+				AppID:      15368,
+				Source:     "check_run",
+				RunID:      wi1Int64Ptr(902),
+				Job:        wi1StringPtr("unit"),
+				Tests:      []string{"TestCacheEviction"},
+				Conclusion: wi1StringPtr("failure"),
+			}},
+			DiffFiles:     []string{"internal/cache/eviction.go"},
+			DiffFileCount: 1,
+			Attempts:      1,
+		},
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshalling Event: %v", err)
+	}
+	flat := wi1Decode(t, encoded)
+	for _, field := range []string{"id", "type", "at", "target", "schema_version", "segment_id", "branch", "head", "run_url", "failure"} {
+		if _, ok := flat[field]; !ok {
+			t.Errorf("Event JSON lacks %q: %s", field, encoded)
+		}
+	}
+	for _, absent := range []string{"kind", "base", "reason", "next_base", "started_at", "ended_at", "closed_at", "last_head", "voided_segments"} {
+		if _, ok := flat[absent]; ok {
+			t.Errorf("Event JSON includes empty field %q: %s", absent, encoded)
+		}
+	}
+	if runIDs, ok := flat["run_ids"].([]any); !ok || len(runIDs) != 0 {
+		t.Errorf("Event JSON run_ids = %#v, want empty array: %s", flat["run_ids"], encoded)
+	}
+	failure := flat["failure"].(map[string]any)
+	checks := failure["checks"].([]any)
+	check := checks[0].(map[string]any)
+	if check["state"] != nil || check["target_url"] != nil || check["log_url"] != nil {
+		t.Errorf("FailureCheck null fields = %v, want null", check)
+	}
+	if check["run_id"] != float64(902) {
+		t.Errorf("FailureCheck run_id = %v, want 902", check["run_id"])
+	}
+
+	minimal, err := json.Marshal(Event{ID: 1, Type: "target_missing", At: at, Target: "main", SchemaVersion: 1})
+	if err != nil {
+		t.Fatalf("marshalling minimal Event: %v", err)
+	}
+	minimalFields := wi1Decode(t, minimal)
+	if len(minimalFields) != 7 {
+		t.Errorf("minimal Event has fields %v, want the five envelope fields plus last_head and voided_segments", wi1MapKeys(minimalFields))
+	}
+	if lastHead, ok := minimalFields["last_head"].(string); !ok || lastHead != "" {
+		t.Errorf("minimal Event last_head = %#v, want empty string", minimalFields["last_head"])
+	}
+	if voided, ok := minimalFields["voided_segments"].([]any); !ok || len(voided) != 0 {
+		t.Errorf("minimal Event voided_segments = %#v, want empty array", minimalFields["voided_segments"])
+	}
+
+	var decoded Event
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshalling Event: %v", err)
+	}
+	if decoded.ID != event.ID || decoded.Type != event.Type || !decoded.At.Equal(at) || decoded.Target != "main" || decoded.SchemaVersion != 1 {
+		t.Errorf("Event decoded as %+v", decoded)
+	}
+	if decoded.Failure == nil || len(decoded.Failure.Checks) != 1 || decoded.Failure.Checks[0].Check != "unit" {
+		t.Errorf("Event failure decoded as %+v", decoded.Failure)
+	}
+	if decoded.Failure.Checks[0].Tests == nil || decoded.Failure.Checks[0].Tests[0] != "TestCacheEviction" {
+		t.Errorf("Event failure tests decoded as %+v", decoded.Failure.Checks[0].Tests)
+	}
+}
+
+func TestEventDocumentedZeroValues(t *testing.T) {
+	at := time.Date(2026, 12, 14, 9, 42, 10, 0, time.UTC)
+	envelopeKeys := []string{"id", "type", "at", "target", "schema_version"}
+	cases := []struct {
+		name        string
+		event       Event
+		payloadKeys []string
+		zeroValues  map[string]any
+	}{
+		{
+			name:        "segment_accepted normal",
+			event:       Event{ID: 1, Type: "segment_accepted", At: at, Target: "main", SchemaVersion: 1, SegmentID: 11},
+			payloadKeys: []string{"segment_id", "kind", "branch", "base", "head", "tag", "requested_by"},
+			zeroValues:  map[string]any{"kind": "", "branch": "", "base": "", "head": "", "tag": "", "requested_by": ""},
+		},
+		{
+			name:        "segment_accepted urgent",
+			event:       Event{ID: 2, Type: "segment_accepted", At: at, Target: "main", SchemaVersion: 1, SegmentID: 12, Kind: "urgent"},
+			payloadKeys: []string{"segment_id", "kind", "branch", "base", "head", "tag", "requested_by", "reason", "voided_segments"},
+			zeroValues:  map[string]any{"branch": "", "base": "", "head": "", "tag": "", "requested_by": "", "reason": "", "voided_segments": []any{}},
+		},
+		{
+			name:        "segment_retry_requested",
+			event:       Event{ID: 3, Type: "segment_retry_requested", At: at, Target: "main", SchemaVersion: 1, SegmentID: 13},
+			payloadKeys: []string{"segment_id", "requested_by", "run_ids"},
+			zeroValues:  map[string]any{"requested_by": "", "run_ids": []any{}},
+		},
+		{
+			name:        "run_started",
+			event:       Event{ID: 4, Type: "run_started", At: at, Target: "main", SchemaVersion: 1, SegmentID: 14},
+			payloadKeys: []string{"segment_id", "run_id", "run_url", "trigger", "started_at"},
+			zeroValues:  map[string]any{"run_id": float64(0), "run_url": "", "trigger": ""},
+		},
+		{
+			name:        "run_finished",
+			event:       Event{ID: 5, Type: "run_finished", At: at, Target: "main", SchemaVersion: 1, SegmentID: 15},
+			payloadKeys: []string{"segment_id", "run_id", "run_url", "verdict", "conclusion", "started_at", "ended_at", "failed_jobs", "failed_tests"},
+			zeroValues: map[string]any{
+				"run_id": float64(0), "run_url": "", "verdict": "", "conclusion": "",
+				"failed_jobs": []any{}, "failed_tests": []any{},
+			},
+		},
+		{
+			name:        "segment_failed",
+			event:       Event{ID: 6, Type: "segment_failed", At: at, Target: "main", SchemaVersion: 1, SegmentID: 16},
+			payloadKeys: []string{"segment_id", "run_ids", "failure"},
+			zeroValues: map[string]any{
+				"run_ids": []any{},
+				"failure": map[string]any{
+					"checks": []any{}, "diff_files": []any{}, "diff_file_count": float64(0), "attempts": float64(0),
+				},
+			},
+		},
+		{
+			name:        "segment_passed",
+			event:       Event{ID: 7, Type: "segment_passed", At: at, Target: "main", SchemaVersion: 1, SegmentID: 17},
+			payloadKeys: []string{"segment_id", "run_ids", "accepted_failure", "reason"},
+			zeroValues:  map[string]any{"run_ids": []any{}, "accepted_failure": false, "reason": ""},
+		},
+		{
+			name:        "segment_voided",
+			event:       Event{ID: 8, Type: "segment_voided", At: at, Target: "main", SchemaVersion: 1, SegmentID: 18},
+			payloadKeys: []string{"segment_id", "branch", "head", "reason", "reason_detail", "by", "next_base"},
+			zeroValues:  map[string]any{"branch": "", "head": "", "reason": "", "reason_detail": "", "by": "", "next_base": ""},
+		},
+		{
+			name:        "segment_landed",
+			event:       Event{ID: 9, Type: "segment_landed", At: at, Target: "main", SchemaVersion: 1, SegmentID: 19},
+			payloadKeys: []string{"segment_id", "base", "head", "landed_at", "duration_seconds"},
+			zeroValues:  map[string]any{"base": "", "head": "", "duration_seconds": float64(0)},
+		},
+		{
+			name:        "target_breakage_opened",
+			event:       Event{ID: 10, Type: "target_breakage_opened", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"since", "failing", "last_passed"},
+			zeroValues:  map[string]any{"failing": []any{}, "last_passed": ""},
+		},
+		{
+			name:        "target_breakage_closed",
+			event:       Event{ID: 11, Type: "target_breakage_closed", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"since", "closed_at", "fixed_by"},
+			zeroValues:  map[string]any{"fixed_by": map[string]any{"segment_id": float64(0), "head": ""}},
+		},
+		{
+			name:        "target_paused",
+			event:       Event{ID: 12, Type: "target_paused", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"since", "reason", "requested_by"},
+			zeroValues:  map[string]any{"reason": "", "requested_by": ""},
+		},
+		{
+			name:        "target_resumed",
+			event:       Event{ID: 13, Type: "target_resumed", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"since", "reason", "requested_by"},
+			zeroValues:  map[string]any{"reason": "", "requested_by": ""},
+		},
+		{
+			name:        "target_changed_externally",
+			event:       Event{ID: 14, Type: "target_changed_externally", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"previous_head", "new_head", "voided_segments"},
+			zeroValues:  map[string]any{"previous_head": "", "new_head": "", "voided_segments": []any{}},
+		},
+		{
+			name:        "target_missing",
+			event:       Event{ID: 15, Type: "target_missing", At: at, Target: "main", SchemaVersion: 1},
+			payloadKeys: []string{"last_head", "voided_segments"},
+			zeroValues:  map[string]any{"last_head": "", "voided_segments": []any{}},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			encoded, err := json.Marshal(testCase.event)
+			if err != nil {
+				t.Fatalf("marshalling Event: %v", err)
+			}
+			flat := wi1Decode(t, encoded)
+			wantKeys := append(append([]string(nil), envelopeKeys...), testCase.payloadKeys...)
+			slices.Sort(wantKeys)
+			if gotKeys := wi1MapKeys(flat); !slices.Equal(gotKeys, wantKeys) {
+				t.Errorf("Event JSON keys = %v, want %v: %s", gotKeys, wantKeys, encoded)
+			}
+			for field, want := range testCase.zeroValues {
+				got, ok := flat[field]
+				if !ok {
+					t.Errorf("Event JSON lacks %q: %s", field, encoded)
+					continue
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("Event JSON %s = %#v, want %#v: %s", field, got, want, encoded)
+				}
+			}
+		})
+	}
+}
+
+func TestEventUnknownTypeAndUnmarshal(t *testing.T) {
+	at := time.Date(2026, 12, 14, 9, 42, 10, 0, time.UTC)
+	event := Event{
+		ID:            99,
+		Type:          "custom_event",
+		At:            at,
+		Target:        "main",
+		SchemaVersion: 1,
+		SegmentID:     42,
+		Branch:        "train/main/custom",
+		Reason:        "for fun",
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshalling unknown Event: %v", err)
+	}
+	flat := wi1Decode(t, encoded)
+	if _, ok := flat["kind"]; ok {
+		t.Errorf("unknown Event JSON includes zero kind: %s", encoded)
+	}
+	if flat["branch"] != "train/main/custom" || flat["reason"] != "for fun" {
+		t.Errorf("unknown Event JSON = %s", encoded)
+	}
+	aliasEncoded, err := json.Marshal(eventWireAlias(event))
+	if err != nil {
+		t.Fatalf("marshalling eventWireAlias: %v", err)
+	}
+	if !bytes.Equal(encoded, aliasEncoded) {
+		t.Errorf("unknown Event JSON = %s, eventWireAlias = %s", encoded, aliasEncoded)
+	}
+
+	started := at.Add(time.Second)
+	finished := at.Add(2 * time.Minute)
+	raw := []byte(`{
+		"id":12,"type":"run_finished","at":"2026-12-14T09:42:10Z","target":"main","schema_version":1,
+		"segment_id":42,"run_id":902,"run_url":"https://example.test/run","verdict":"failed",
+		"conclusion":"failure","started_at":"2026-12-14T09:42:11Z","ended_at":"2026-12-14T09:44:10Z",
+		"failed_jobs":["unit"],"failed_tests":["TestA"]
+	}`)
+	var decoded Event
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshalling run_finished Event: %v", err)
+	}
+	if decoded.ID != 12 || decoded.Type != "run_finished" || !decoded.At.Equal(at) || decoded.Target != "main" || decoded.SchemaVersion != 1 {
+		t.Errorf("Event envelope decoded as %+v", decoded)
+	}
+	if decoded.SegmentID != 42 || decoded.RunID != 902 || decoded.RunURL != "https://example.test/run" ||
+		decoded.Verdict != "failed" || decoded.Conclusion != "failure" {
+		t.Errorf("Event payload decoded as %+v", decoded)
+	}
+	if !decoded.StartedAt.Equal(started) || !decoded.EndedAt.Equal(finished) {
+		t.Errorf("Event times decoded as started %v ended %v", decoded.StartedAt, decoded.EndedAt)
+	}
+	if !slices.Equal(decoded.FailedJobs, []string{"unit"}) || !slices.Equal(decoded.FailedTests, []string{"TestA"}) {
+		t.Errorf("Event failed lists decoded as jobs %v tests %v", decoded.FailedJobs, decoded.FailedTests)
+	}
+}
+
+func TestEventPayloadStructs(t *testing.T) {
+	since := time.Date(2026, 12, 14, 9, 50, 0, 0, time.UTC)
+	payloads := []struct {
+		name   string
+		value  any
+		fields []string
+	}{
+		{"SegmentAcceptedPayload", SegmentAcceptedPayload{}, []string{"target", "schema_version", "segment_id", "kind", "branch", "base", "head", "tag", "requested_by", "reason", "voided_segments"}},
+		{"SegmentRetryRequestedPayload", SegmentRetryRequestedPayload{}, []string{"target", "schema_version", "segment_id", "requested_by", "run_ids"}},
+		{"RunStartedPayload", RunStartedPayload{}, []string{"target", "schema_version", "segment_id", "run_id", "run_url", "trigger", "started_at"}},
+		{"RunFinishedPayload", RunFinishedPayload{}, []string{"target", "schema_version", "segment_id", "run_id", "run_url", "verdict", "conclusion", "started_at", "ended_at", "failed_jobs", "failed_tests"}},
+		{"SegmentFailedPayload", SegmentFailedPayload{}, []string{"target", "schema_version", "segment_id", "run_ids", "failure"}},
+		{"SegmentPassedPayload", SegmentPassedPayload{}, []string{"target", "schema_version", "segment_id", "run_ids", "accepted_failure", "reason"}},
+		{"SegmentVoidedPayload", SegmentVoidedPayload{}, []string{"target", "schema_version", "segment_id", "branch", "head", "reason", "reason_detail", "by", "next_base"}},
+		{"SegmentLandedPayload", SegmentLandedPayload{}, []string{"target", "schema_version", "segment_id", "base", "head", "landed_at", "duration_seconds"}},
+		{"TargetBreakageOpenedPayload", TargetBreakageOpenedPayload{}, []string{"target", "schema_version", "since", "failing", "last_passed"}},
+		{"TargetBreakageClosedPayload", TargetBreakageClosedPayload{}, []string{"target", "schema_version", "since", "closed_at", "fixed_by"}},
+		{"TargetPausedPayload", TargetPausedPayload{}, []string{"target", "schema_version", "since", "reason", "requested_by"}},
+		{"TargetResumedPayload", TargetResumedPayload{}, []string{"target", "schema_version", "since", "reason", "requested_by"}},
+		{"TargetChangedExternallyPayload", TargetChangedExternallyPayload{}, []string{"target", "schema_version", "previous_head", "new_head", "voided_segments"}},
+		{"TargetMissingPayload", TargetMissingPayload{}, []string{"target", "schema_version", "last_head", "voided_segments"}},
+	}
+	for _, payload := range payloads {
+		got := wi1JSONFields(reflect.TypeOf(payload.value))
+		want := append([]string(nil), payload.fields...)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s JSON fields = %v, want %v", payload.name, got, want)
+		}
+	}
+	paused := TargetPausedPayload{Target: "main", SchemaVersion: 1, Since: since, Reason: "incident", RequestedBy: "op"}
+	encoded, err := json.Marshal(paused)
+	if err != nil {
+		t.Fatalf("marshalling TargetPausedPayload: %v", err)
+	}
+	for _, field := range []string{"target", "schema_version", "since", "reason", "requested_by"} {
+		if !bytes.Contains(encoded, []byte(`"`+field+`"`)) {
+			t.Errorf("TargetPausedPayload JSON %s lacks %q", encoded, field)
+		}
+	}
+}
