@@ -1008,7 +1008,7 @@ func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
 						f, unit, start := setup(t, status)
 						span := ledger.Span{From: start}
 						if closed {
-							span.To = start.Add(2 * time.Hour)
+							span.To = start.Add(20 * time.Minute)
 						}
 						f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepStart: {span}}
 						var rule rules.Within
@@ -1080,7 +1080,7 @@ func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
 					f, unit, start := setup(t, status)
 					span := ledger.Span{From: start}
 					if closed {
-						span.To = start.Add(2 * time.Hour)
+						span.To = start.Add(20 * time.Minute)
 					}
 					f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepBoard: {span}}
 					rule := timingTestFixed(status, ledger.KindUnit, timingTestNames(ledger.EventDispatched), 30*time.Minute, rules.RoleAssignee)

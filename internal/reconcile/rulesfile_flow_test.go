@@ -1666,11 +1666,6 @@ func rfRequireOverdue(t *testing.T, f *judgeFixture, label string, expected []rf
 
 func rfVerifyOverdue(t *testing.T, r *rules.Rules, want withinWant, setup func(*judgeFixture) ledger.ItemID) {
 	t.Helper()
-	rfVerifyOverdueWith(t, r, want, setup, nil)
-}
-
-func rfVerifyOverdueWith(t *testing.T, r *rules.Rules, want withinWant, setup func(*judgeFixture) ledger.ItemID, extra func(*rules.Rules, ledger.ItemID) []rfOverdueWant) {
-	t.Helper()
 	baseRule := r.Within[mustFindWithin(t, r, want)]
 	limit := rfEffectiveLimit(baseRule)
 	if limit <= 0 {
@@ -1681,12 +1676,6 @@ func rfVerifyOverdueWith(t *testing.T, r *rules.Rules, want withinWant, setup fu
 		f.in.Rules = r
 		return f, setup(f)
 	}
-	withExtra := func(item ledger.ItemID, expected ...rfOverdueWant) []rfOverdueWant {
-		if extra != nil {
-			expected = append(expected, extra(r, item)...)
-		}
-		return expected
-	}
 
 	fExact, _ := newCase()
 	fExact.advance(limit)
@@ -1694,7 +1683,7 @@ func rfVerifyOverdueWith(t *testing.T, r *rules.Rules, want withinWant, setup fu
 
 	fOver, item := newCase()
 	fOver.advance(limit + time.Minute)
-	rfRequireOverdue(t, fOver, want.after+" limit+1m", withExtra(item, rfOverdueWant{rule: baseRule, item: item}))
+	rfRequireOverdue(t, fOver, want.after+" limit+1m", []rfOverdueWant{{rule: baseRule, item: item}})
 
 	if !needsDoubleWithinWant(want) {
 		return
@@ -1709,14 +1698,14 @@ func rfVerifyOverdueWith(t *testing.T, r *rules.Rules, want withinWant, setup fu
 
 	fTwice, item := newCase()
 	fTwice.advance(twice)
-	rfRequireOverdue(t, fTwice, want.after+" at twice limit", withExtra(item, rfOverdueWant{rule: baseRule, item: item}))
+	rfRequireOverdue(t, fTwice, want.after+" at twice limit", []rfOverdueWant{{rule: baseRule, item: item}})
 
 	fOverTwice, item := newCase()
 	fOverTwice.advance(twice + time.Minute)
-	rfRequireOverdue(t, fOverTwice, want.after+" twice limit+1m", withExtra(item,
-		rfOverdueWant{rule: baseRule, item: item},
-		rfOverdueWant{rule: doubleRule, item: item},
-	))
+	rfRequireOverdue(t, fOverTwice, want.after+" twice limit+1m", []rfOverdueWant{
+		{rule: baseRule, item: item},
+		{rule: doubleRule, item: item},
+	})
 }
 
 func rfSetupOverdue(t *testing.T, f *judgeFixture, want withinWant) ledger.ItemID {
@@ -1848,6 +1837,76 @@ func rfSetupDependencyBoard(f *judgeFixture) ledger.ItemID {
 	return u
 }
 
+func rfDependencyStartRules(t *testing.T, r *rules.Rules) (owner, assignee, dependency rules.Within) {
+	t.Helper()
+	owner = r.Within[mustFindWithin(t, r, withinWant{
+		after:  string(ledger.EventCreated),
+		kinds:  []ledger.Kind{ledger.KindUnit},
+		expect: []string{string(ledger.EventDispatched)},
+		tell:   []rules.Role{rules.RoleOwner},
+	})]
+	assignee = r.Within[mustFindWithin(t, r, withinWant{
+		after:  string(ledger.EventCreated),
+		kinds:  []ledger.Kind{ledger.KindUnit},
+		expect: []string{string(ledger.EventDispatched)},
+		tell:   []rules.Role{rules.RoleAssignee},
+	})]
+	dependency = r.Within[mustFindWithin(t, r, withinTable[11])]
+	return owner, assignee, dependency
+}
+
+func rfDependencyStartLimits(t *testing.T, r *rules.Rules) []time.Duration {
+	t.Helper()
+	owner, assignee, dependency := rfDependencyStartRules(t, r)
+	var limits []time.Duration
+	for _, rule := range []rules.Within{owner, assignee, dependency} {
+		limit := rfEffectiveLimit(rule)
+		if limit <= 0 {
+			t.Fatalf("%s/%v effective limit = %v, want positive", rule.After, rule.Tell, limit)
+		}
+		if !slices.Contains(limits, limit) {
+			limits = append(limits, limit)
+		}
+	}
+	return limits
+}
+
+func rfDependencyStartWants(t *testing.T, r *rules.Rules, item ledger.ItemID, elapsed time.Duration) []rfOverdueWant {
+	t.Helper()
+	owner, assignee, dependency := rfDependencyStartRules(t, r)
+	var out []rfOverdueWant
+	for _, rule := range []rules.Within{owner, assignee, dependency} {
+		if elapsed > rfEffectiveLimit(rule) {
+			out = append(out, rfOverdueWant{rule: rule, item: item})
+		}
+	}
+	return out
+}
+
+func rfVerifyDependencyStartOverdue(t *testing.T, r *rules.Rules, want withinWant) {
+	t.Helper()
+	baseRule := r.Within[mustFindWithin(t, r, want)]
+	if limit := rfEffectiveLimit(baseRule); limit <= 0 {
+		t.Fatalf("rule after=%s effective limit = %v, want positive", want.after, limit)
+	}
+	for _, limit := range rfDependencyStartLimits(t, r) {
+		for _, elapsed := range []time.Duration{limit, limit + time.Minute} {
+			f := newJudgeFixture(rfNow())
+			f.in.Rules = r
+			item := rfSetupDependencyStart(f)
+			f.advance(elapsed)
+			label := fmt.Sprintf("dependency-waiting start at %s", timingFormatDuration(elapsed))
+			expected := rfDependencyStartWants(t, r, item, elapsed)
+			if len(expected) == 0 {
+				rfRequireClean(t, label, rfJudgeAtCurrent(f, nil))
+				continue
+			}
+			rfRequireOverdue(t, f, label, expected)
+			rfRequireStartDependencyOpen(t, f, item, label)
+		}
+	}
+}
+
 func rfWithinName(w withinWant) string {
 	name := w.after
 	if len(w.kinds) > 0 {
@@ -1872,15 +1931,7 @@ func TestRulesFileFlowOverdue(t *testing.T) {
 				t.Parallel()
 				t.Run("start", func(t *testing.T) {
 					t.Parallel()
-					rfVerifyOverdueWith(t, r, want, rfSetupDependencyStart, func(r *rules.Rules, item ledger.ItemID) []rfOverdueWant {
-						created := r.Within[mustFindWithin(t, r, withinWant{
-							after:  string(ledger.EventCreated),
-							kinds:  []ledger.Kind{ledger.KindUnit},
-							expect: []string{string(ledger.EventDispatched)},
-							tell:   []rules.Role{rules.RoleOwner},
-						})]
-						return []rfOverdueWant{{rule: created, item: item}}
-					})
+					rfVerifyDependencyStartOverdue(t, r, want)
 				})
 				t.Run("board", func(t *testing.T) {
 					t.Parallel()
@@ -1903,55 +1954,26 @@ func TestRulesFileFlowOverdue(t *testing.T) {
 func TestRulesFileFlowDependencyBlockedDispatch(t *testing.T) {
 	t.Parallel()
 	r := loadRulesFile(t)
-	ownerWant := withinWant{
-		after:  string(ledger.EventCreated),
-		kinds:  []ledger.Kind{ledger.KindUnit},
-		expect: []string{string(ledger.EventDispatched)},
-		tell:   []rules.Role{rules.RoleOwner},
-	}
-	assigneeWant := ownerWant
-	assigneeWant.tell = []rules.Role{rules.RoleAssignee}
-	ownerRule := r.Within[mustFindWithin(t, r, ownerWant)]
-	assigneeRule := r.Within[mustFindWithin(t, r, assigneeWant)]
-	dependencyRule := r.Within[mustFindWithin(t, r, withinTable[11])]
-	limit := rfEffectiveLimit(ownerRule)
-	if limit <= 0 {
-		t.Fatalf("created->dispatched owner effective limit = %v, want positive", limit)
-	}
 	newCase := func() (*judgeFixture, ledger.ItemID) {
 		f := newJudgeFixture(rfNow())
 		f.in.Rules = r
 		return f, rfSetupDependencyStart(f)
 	}
 
-	fExact, _ := newCase()
-	fExact.advance(limit)
-	rfRequireClean(t, "dependency-blocked created at limit", rfJudgeAtCurrent(fExact, nil))
-
-	fOver, item := newCase()
-	fOver.advance(limit + time.Minute)
-	rfRequireOverdue(t, fOver, "dependency-blocked created limit+1m", []rfOverdueWant{
-		{rule: ownerRule, item: item},
-		{rule: dependencyRule, item: item},
-	})
-	rfRequireStartDependencyOpen(t, fOver, item, "dependency-blocked created limit+1m")
-
-	twice := 2 * limit
-	fTwice, item := newCase()
-	fTwice.advance(twice)
-	rfRequireOverdue(t, fTwice, "dependency-blocked created twice limit", []rfOverdueWant{
-		{rule: ownerRule, item: item},
-		{rule: dependencyRule, item: item},
-	})
-
-	fOverTwice, item := newCase()
-	fOverTwice.advance(twice + time.Minute)
-	rfRequireOverdue(t, fOverTwice, "dependency-blocked created twice limit+1m", []rfOverdueWant{
-		{rule: ownerRule, item: item},
-		{rule: assigneeRule, item: item},
-		{rule: dependencyRule, item: item},
-	})
-	rfRequireStartDependencyOpen(t, fOverTwice, item, "dependency-blocked created twice limit+1m")
+	for _, limit := range rfDependencyStartLimits(t, r) {
+		for _, elapsed := range []time.Duration{limit, limit + time.Minute} {
+			f, item := newCase()
+			f.advance(elapsed)
+			label := fmt.Sprintf("dependency-blocked created at %s", timingFormatDuration(elapsed))
+			expected := rfDependencyStartWants(t, r, item, elapsed)
+			if len(expected) == 0 {
+				rfRequireClean(t, label, rfJudgeAtCurrent(f, nil))
+				continue
+			}
+			rfRequireOverdue(t, f, label, expected)
+			rfRequireStartDependencyOpen(t, f, item, label)
+		}
+	}
 }
 
 func rfRequireStartDependencyOpen(t *testing.T, f *judgeFixture, item ledger.ItemID, label string) {
