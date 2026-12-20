@@ -3,8 +3,10 @@ package train
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -1372,6 +1374,53 @@ func TestActorForValidationAndRegistrationTransitions(t *testing.T) {
 	}
 }
 
+// TestActorForStoppingContext checks actorFor maps a stopping context or
+// stopping service to the base 500 problem before touching GitHub or rows.
+func TestActorForStoppingContext(t *testing.T) {
+	db := newStoreTestDB(t)
+	gh := newEngineTestGitHub(map[string]string{
+		"main":       "head-main",
+		"integ/same": "head-same",
+	})
+	svc := engineTestNewServiceWithSeams(t, engineTestProject(), engineTestConfig(), db, nil, gh, newEngineTestClock(), engineTestDefaultSeams())
+	engineTestStart(t, svc)
+
+	stopCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errServiceStopping)
+	wrappedCtx, cancelWrapped := context.WithCancelCause(context.Background())
+	cancelWrapped(fmt.Errorf("stop requested: %w", errServiceStopping))
+
+	cases := []struct {
+		name   string
+		ctx    context.Context
+		mode   targetEntryMode
+		target string
+	}{
+		{name: "auto register new target", ctx: stopCtx, mode: targetAutoRegister, target: "integ/same"},
+		{name: "existing only", ctx: stopCtx, mode: targetExistingOnly, target: "main"},
+		{name: "missing target", ctx: stopCtx, mode: targetAutoRegister, target: "integ/missing"},
+		{name: "wrapped service stopping cause", ctx: wrappedCtx, mode: targetAutoRegister, target: "integ/same"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actor, perr := svc.actorFor(tc.ctx, tc.target, tc.mode)
+			if actor != nil {
+				t.Errorf("actorFor returned actor %p, want nil", actor)
+			}
+			engineTestRequireProblem(t, perr, 500, "")
+			if perr != nil && (perr.Detail != "internal server error" || perr.Title != http.StatusText(http.StatusInternalServerError)) {
+				t.Errorf("problem = title=%q detail=%q, want base server problem", perr.Title, perr.Detail)
+			}
+		})
+	}
+	if calls := gh.totalCalls(); calls != 0 {
+		t.Errorf("BranchHead calls with stopping context = %d, want 0", calls)
+	}
+	if _, found, err := svc.store.targetByKey(db, svc.repoKey(), "integ/same"); err != nil || found {
+		t.Errorf("stopping context created target row: found=%v err=%v", found, err)
+	}
+}
+
 // TestRegistrationLockAndSlotReservation checks per-target registration lock
 // exclusivity/cancellation and max-target slot reservation and counting.
 func TestRegistrationLockAndSlotReservation(t *testing.T) {
@@ -1556,6 +1605,57 @@ func TestRegistrationConcurrentMaxTargets(t *testing.T) {
 	svc.regMu.Unlock()
 	if reserved != 0 {
 		t.Errorf("reservedTargets = %d, want 0", reserved)
+	}
+}
+
+// TestRegistrationConcurrentSameTarget checks concurrent auto-registration of
+// one target invokes BranchHead once and returns the same actor to all callers.
+func TestRegistrationConcurrentSameTarget(t *testing.T) {
+	const workers = 8
+	cfg := engineTestConfig()
+	cfg.MaxTargets = 4
+	gh := newEngineTestGitHub(map[string]string{
+		"main":       "head-main",
+		"integ/same": "head-same",
+	})
+	db := newStoreTestDB(t)
+	svc := engineTestNewService(t, cfg, db, gh)
+	engineTestStart(t, svc)
+
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	actors := make([]*targetActor, workers)
+	results := make([]*problem.Error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-begin
+			actors[i], results[i] = svc.actorFor(context.Background(), "integ/same", targetAutoRegister)
+		}(i)
+	}
+	close(begin)
+	wg.Wait()
+
+	for i, perr := range results {
+		if perr != nil {
+			t.Fatalf("worker %d actorFor: %v", i, perr)
+		}
+		if actors[i] == nil {
+			t.Fatalf("worker %d actor = nil", i)
+		}
+		if actors[i] != actors[0] {
+			t.Errorf("worker %d got a different actor", i)
+		}
+	}
+	if calls := gh.callCount("integ/same"); calls != 1 {
+		t.Errorf("BranchHead calls for same target = %d, want 1", calls)
+	}
+	if calls := gh.totalCalls(); calls != 1 {
+		t.Errorf("total BranchHead calls = %d, want 1", calls)
+	}
+	if count, err := svc.countTargets(); err != nil || count != 2 {
+		t.Errorf("countTargets = %d err=%v, want 2", count, err)
 	}
 }
 

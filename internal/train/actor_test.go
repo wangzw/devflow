@@ -29,6 +29,7 @@ func actorTestProject(id external.ProjectID, name string) external.Project {
 
 func actorTestNewService(t *testing.T, db *gorm.DB, project external.Project) *Service {
 	t.Helper()
+	runtimeTestUseSkeletonSeams(t)
 	svc, err := New(Options{
 		Project: project,
 		Config:  actorTestValidConfig(),
@@ -82,6 +83,7 @@ func actorTestNewEnv(t *testing.T) (*Service, *gorm.DB, *targetActor) {
 
 func actorTestBareActor(t *testing.T) (*Service, *targetActor) {
 	t.Helper()
+	runtimeTestUseSkeletonSeams(t)
 	svc, err := New(Options{
 		Project: actorTestProject(7, "acme/app"),
 		Config:  actorTestValidConfig(),
@@ -1293,7 +1295,7 @@ func TestActorTickSeamDispatchDefaults(t *testing.T) {
 	ctx := context.WithValue(context.Background(), actorTestCtxKey{}, "dispatch")
 	actor := &targetActor{s: &Service{}, target: "main", repo: "project:7"}
 
-	runtimeSeams = saved
+	runtimeSeams = runtimeTestSkeletonSeams()
 	if runtimeSeams.runTick == nil || runtimeSeams.tryTick == nil || runtimeSeams.bootstrapRuntime == nil {
 		t.Fatal("default runtimeSeams dispatch functions are nil")
 	}

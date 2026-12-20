@@ -2,6 +2,7 @@ package train
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1112,11 +1113,81 @@ func TestSeamContractHooksInjectFakeProviders(t *testing.T) {
 	}
 }
 
+// TestSeamContractSkeletonDefaultsIsolatedFromDownstreamHooks simulates a
+// downstream split unit registering hooks in init() and verifies skeleton test
+// helpers and services built under them stay isolated from the global mutation.
+func TestSeamContractSkeletonDefaultsIsolatedFromDownstreamHooks(t *testing.T) {
+	saved := runtimeSeams
+	t.Cleanup(func() { runtimeSeams = saved })
+
+	downstreamCalls := 0
+	runtimeSeams = runtimeHooks{
+		stages: seamTestStages{},
+		newTickExtension: func(*Service, failureArbiterRuntime, actionRuntime) tickExtension {
+			downstreamCalls++
+			return seamTestExtension{}
+		},
+		newArbiter: func(*Service) failureArbiterRuntime {
+			downstreamCalls++
+			return &seamTestArbiter{}
+		},
+		runTick: func(*targetActor, context.Context) error {
+			downstreamCalls++
+			return errors.New("downstream runTick called")
+		},
+		tryTick: func(*targetActor, context.Context) (bool, error) {
+			downstreamCalls++
+			return true, errors.New("downstream tryTick called")
+		},
+		bootstrapRuntime: func(*Service, context.Context) { downstreamCalls++ },
+	}
+
+	db := newStoreTestDB(t)
+	svc := actorTestNewService(t, db, actorTestProject(11, "acme/isolated"))
+	if downstreamCalls != 0 {
+		t.Errorf("New under skeleton seams called downstream hooks %d times", downstreamCalls)
+	}
+	if _, ok := svc.arb.(*seamTestArbiter); ok {
+		t.Error("service captured downstream arbiter during skeleton test")
+	}
+	if _, ok := svc.tickExtension.(noopTickExtension); !ok {
+		t.Errorf("service tickExtension = %T, want noopTickExtension", svc.tickExtension)
+	}
+	if _, ok := svc.stagesHook.(noopTickStages); !ok {
+		t.Errorf("service stagesHook = %T, want noopTickStages", svc.stagesHook)
+	}
+	if _, ok := runtimeSeams.stages.(noopTickStages); !ok {
+		t.Errorf("test seam stages = %T, want noopTickStages", runtimeSeams.stages)
+	}
+	if runtimeSeams.newTickExtension == nil {
+		t.Fatal("test seam newTickExtension = nil")
+	}
+	if _, ok := runtimeSeams.newTickExtension(nil, nil, nil).(noopTickExtension); !ok {
+		t.Errorf("test seam newTickExtension = %T, want noopTickExtension", runtimeSeams.newTickExtension(nil, nil, nil))
+	}
+	actor := &targetActor{s: svc, target: "main", repo: svc.repoKey()}
+	ctx := context.Background()
+	if err := actor.runTick(ctx); err != nil {
+		t.Errorf("skeleton runTick error = %v, want nil", err)
+	}
+	if ran, err := actor.tryTick(ctx); ran || err != nil {
+		t.Errorf("skeleton tryTick = (%v, %v), want (false, nil)", ran, err)
+	}
+	svc.bootstrapRuntime(ctx)
+	if _, ok := svc.stages().(noopTickStages); !ok {
+		t.Errorf("skeleton service stages() = %T, want noopTickStages", svc.stages())
+	}
+	if downstreamCalls != 0 {
+		t.Errorf("skeleton test invoked downstream hooks %d times", downstreamCalls)
+	}
+}
+
 // TestSeamContractDefaultAndNilHooksAreNoop checks default and nil hook values
 // are safe no-ops and partially wired hooks fall back without panicking.
 func TestSeamContractDefaultAndNilHooksAreNoop(t *testing.T) {
 	saved := runtimeSeams
 	t.Cleanup(func() { runtimeSeams = saved })
+	runtimeSeams = runtimeTestSkeletonSeams()
 	ctx := context.Background()
 
 	if runtimeSeams.stages == nil {

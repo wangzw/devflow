@@ -56,6 +56,66 @@ func TestWI5RuntimeHelpersSyncDeadline(t *testing.T) {
 	}
 }
 
+func TestWI5RuntimeHelpersSyncContextClassification(t *testing.T) {
+	if errSyncAbandoned == nil || errSyncAbandoned.Error() != "train: sync request abandoned" {
+		t.Errorf("errSyncAbandoned = %v", errSyncAbandoned)
+	}
+	if errSyncTimeout == nil || errSyncTimeout.Error() != "train: sync request timed out" {
+		t.Errorf("errSyncTimeout = %v", errSyncTimeout)
+	}
+	if errors.Is(errSyncAbandoned, errSyncTimeout) || errors.Is(errSyncTimeout, errSyncAbandoned) {
+		t.Error("errSyncAbandoned and errSyncTimeout must be distinct")
+	}
+
+	withCause := func(cause error) context.Context {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(cause)
+		return ctx
+	}
+	wrappedAbandoned := fmt.Errorf("request gone: %w", errSyncAbandoned)
+	wrappedTimeout := fmt.Errorf("request late: %w", errSyncTimeout)
+	wrappedStopping := fmt.Errorf("service stopping: %w", errServiceStopping)
+
+	cases := []struct {
+		name          string
+		ctx           context.Context
+		wantAbandoned bool
+		wantStopping  bool
+	}{
+		{name: "nil context", ctx: nil},
+		{name: "background", ctx: context.Background()},
+		{name: "canceled no cause", ctx: func() context.Context {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx
+		}()},
+		{name: "deadline exceeded", ctx: func() context.Context {
+			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			defer cancel()
+			return ctx
+		}()},
+		{name: "sync abandoned cause", ctx: withCause(errSyncAbandoned), wantAbandoned: true},
+		{name: "wrapped sync abandoned cause", ctx: withCause(wrappedAbandoned), wantAbandoned: true},
+		{name: "sync timeout cause", ctx: withCause(errSyncTimeout), wantAbandoned: true},
+		{name: "wrapped sync timeout cause", ctx: withCause(wrappedTimeout), wantAbandoned: true},
+		{name: "service stopping cause", ctx: withCause(errServiceStopping), wantStopping: true},
+		{name: "wrapped service stopping cause", ctx: withCause(wrappedStopping), wantStopping: true},
+		{name: "unrelated cause", ctx: withCause(errors.New("other cause"))},
+		{name: "canceled cause", ctx: withCause(context.Canceled)},
+		{name: "deadline cause", ctx: withCause(context.DeadlineExceeded)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := syncAbandoned(tc.ctx); got != tc.wantAbandoned {
+				t.Errorf("syncAbandoned() = %v, want %v", got, tc.wantAbandoned)
+			}
+			if got := serviceStoppingContext(tc.ctx); got != tc.wantStopping {
+				t.Errorf("serviceStoppingContext() = %v, want %v", got, tc.wantStopping)
+			}
+		})
+	}
+}
+
 func TestWI5RuntimeHelpersCancelPreviousOpenHead(t *testing.T) {
 	target := targetRow{TargetHead: "T0", LastLandedHead: "L1"}
 	cases := []struct {

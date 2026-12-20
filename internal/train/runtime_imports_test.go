@@ -18,10 +18,34 @@ import (
 )
 
 var (
-	runtimeImportLegacySQL  = regexp.MustCompile(`(?is)\b(?:FROM|INTO|UPDATE|JOIN|TABLE|IN|EXISTS|REFERENCES)\b\s*(?:\(\s*)?(?:OR\s+[A-Za-z_]+\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:main\s*\.\s*)?["\x60\[]?(?:workflow_runs|check_runs|failures|segments|actions|targets|events|runs)\b`)
-	runtimeImportLegacyName = regexp.MustCompile(`(?i)^(?:workflow_runs|check_runs|failures|segments|actions|targets|events|runs)$`)
-	runtimeImportEnvIdent   = regexp.MustCompile(`(?i)(token|secret)`)
+	runtimeImportLegacySQL    = regexp.MustCompile(`(?is)\b(?:FROM|INTO|UPDATE|JOIN|TABLE|IN|EXISTS|REFERENCES|ON)\b\s*(?:\(\s*)?(?:OR\s+[A-Za-z_]+\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:main\s*\.\s*)?["\x60\[]?(?:workflow_runs|check_runs|failures|segments|actions|targets|events|runs)\b`)
+	runtimeImportSQLStatement = regexp.MustCompile(`(?is)^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|REPLACE|WITH|REFERENCES|TRUNCATE)\b`)
+	runtimeImportLegacyName   = regexp.MustCompile(`(?i)^(?:workflow_runs|check_runs|failures|segments|actions|targets|events|runs)$`)
+	runtimeImportEnvIdent     = regexp.MustCompile(`(?i)(token|secret)`)
 )
+
+func runtimeImportLooksLikeSQL(value string) bool {
+	return runtimeImportSQLStatement.MatchString(value)
+}
+
+// runtimeImportLegacySQLInLiteral only treats SQL-shaped literals as
+// statements so ordinary prose containing words like "update targets" is not
+// reported.
+func runtimeImportLegacySQLInLiteral(value string) string {
+	if !runtimeImportLooksLikeSQL(value) {
+		return ""
+	}
+	return runtimeImportLegacySQL.FindString(value)
+}
+
+func runtimeImportIsEnvDumpGetter(name string) bool {
+	switch name {
+	case "Environ", "Environment":
+		return true
+	default:
+		return false
+	}
+}
 
 func runtimeImportIsTokenEnvName(name string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(name))
@@ -40,7 +64,7 @@ func runtimeImportIsTokenEnvName(name string) bool {
 
 func runtimeImportIsEnvGetter(name string) bool {
 	switch name {
-	case "Getenv", "LookupEnv", "Environ":
+	case "Getenv", "LookupEnv", "Environ", "Environment":
 		return true
 	default:
 		return false
@@ -139,42 +163,11 @@ func TestRuntimeImportGuard(t *testing.T) {
 		if relErr != nil {
 			rel = p
 		}
-		scanned := &runtimeImportScannedFile{
-			rel:        filepath.ToSlash(rel),
-			fset:       fset,
-			file:       file,
-			imports:    make(map[string]string),
-			dotImports: make(map[string]bool),
+		found, scanErr := runtimeImportCollect(root, filepath.ToSlash(rel), fset, file)
+		if scanErr != nil {
+			t.Fatalf("scanning production file %s: %v", p, scanErr)
 		}
-		for _, spec := range file.Imports {
-			importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
-			if unquoteErr != nil {
-				t.Fatalf("unquoting import %s in %s: %v", spec.Path.Value, p, unquoteErr)
-			}
-			local := path.Base(importPath)
-			if spec.Name != nil {
-				local = spec.Name.Name
-			}
-			if local == "_" {
-				continue
-			}
-			if local == "." {
-				scanned.dotImports[importPath] = true
-			} else {
-				scanned.imports[local] = importPath
-			}
-			if importPath == "os/exec" {
-				violations = append(violations, runtimeImportViolation{
-					kind: "exec",
-					pos:  runtimeImportPosition(root, fset, spec.Pos()),
-					msg:  "imports os/exec; train production code must not spawn processes",
-				})
-			}
-		}
-		add := func(kind, pos, msg string) {
-			violations = append(violations, runtimeImportViolation{kind: kind, pos: pos, msg: msg})
-		}
-		runtimeImportScanFile(root, scanned, add)
+		violations = append(violations, found...)
 	}
 	for _, p := range sqlFiles {
 		content, readErr := os.ReadFile(p)
@@ -227,6 +220,56 @@ func TestRuntimeImportGuard(t *testing.T) {
 	}
 }
 
+func runtimeImportCollect(root, rel string, fset *token.FileSet, file *ast.File) ([]runtimeImportViolation, error) {
+	scanned := &runtimeImportScannedFile{
+		rel:        rel,
+		fset:       fset,
+		file:       file,
+		imports:    make(map[string]string),
+		dotImports: make(map[string]bool),
+	}
+	var violations []runtimeImportViolation
+	add := func(kind, pos, msg string) {
+		violations = append(violations, runtimeImportViolation{kind: kind, pos: pos, msg: msg})
+	}
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, fmt.Errorf("unquoting import %s: %w", spec.Path.Value, err)
+		}
+		if importPath == "os/exec" {
+			violations = append(violations, runtimeImportViolation{
+				kind: "exec",
+				pos:  runtimeImportPosition(root, fset, spec.Pos()),
+				msg:  "imports os/exec; train production code must not spawn processes",
+			})
+		}
+		local := path.Base(importPath)
+		if spec.Name != nil {
+			local = spec.Name.Name
+		}
+		if local == "_" {
+			continue
+		}
+		if local == "." {
+			scanned.dotImports[importPath] = true
+		} else {
+			scanned.imports[local] = importPath
+		}
+	}
+	runtimeImportScanFile(root, scanned, add)
+	return violations, nil
+}
+
+func runtimeImportScanSource(rel, src string) ([]runtimeImportViolation, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	return runtimeImportCollect(".", rel, fset, file)
+}
+
 func runtimeImportScanFile(root string, scanned *runtimeImportScannedFile, add func(kind, pos, msg string)) {
 	fset := scanned.fset
 	ast.Inspect(scanned.file, func(node ast.Node) bool {
@@ -240,7 +283,7 @@ func runtimeImportScanFile(root string, scanned *runtimeImportScannedFile, add f
 			if runtimeImportIsTokenEnvName(value) {
 				add("token", pos, fmt.Sprintf("string literal %q names a GitHub token environment variable", value))
 			}
-			if matched := runtimeImportLegacySQL.FindString(value); matched != "" {
+			if matched := runtimeImportLegacySQLInLiteral(value); matched != "" {
 				add("sql", pos, fmt.Sprintf("legacy un-prefixed table in SQL literal %q (matched %q); use train_* tables", runtimeImportTruncate(value), matched))
 			}
 		case *ast.FuncDecl:
@@ -336,6 +379,12 @@ func runtimeImportScanCall(root string, scanned *runtimeImportScannedFile, call 
 			value := strings.TrimSpace(runtimeImportUnquote(lit))
 			if runtimeImportLegacyName.MatchString(value) {
 				add("sql", runtimeImportPosition(root, fset, lit.Pos()), fmt.Sprintf("%s argument %q uses a legacy table name; use train_* tables", callee, value))
+				continue
+			}
+			if !runtimeImportLooksLikeSQL(value) {
+				if matched := runtimeImportLegacySQL.FindString(value); matched != "" {
+					add("sql", runtimeImportPosition(root, fset, lit.Pos()), fmt.Sprintf("%s SQL argument uses a legacy un-prefixed table (matched %q); use train_* tables", callee, matched))
+				}
 			}
 		}
 	}
@@ -343,6 +392,10 @@ func runtimeImportScanCall(root string, scanned *runtimeImportScannedFile, call 
 
 func runtimeImportCheckEnvCall(root string, fset *token.FileSet, pos token.Pos, callee string, args []ast.Expr, add func(kind, pos, msg string)) {
 	position := runtimeImportPosition(root, fset, pos)
+	if runtimeImportIsEnvDumpGetter(callee) {
+		add("token", position, fmt.Sprintf("%s reads the whole process environment, including GitHub token variables", callee))
+		return
+	}
 	for _, arg := range args {
 		switch a := arg.(type) {
 		case *ast.BasicLit:
@@ -392,10 +445,18 @@ func TestRuntimeImportGuardPatterns(t *testing.T) {
 		"SELECT * FROM workflow_runs WHERE id IN (SELECT id FROM runs)",
 		"SELECT EXISTS(SELECT 1 FROM events WHERE id = ?)",
 		"REFERENCES actions (id)",
+		"CREATE INDEX idx_segments_target ON segments (target)",
+		"CREATE UNIQUE INDEX IF NOT EXISTS idx_actions ON main.actions (id)",
+		"CREATE TRIGGER trg_events AFTER INSERT ON events BEGIN SELECT 1; END",
+		"CREATE TRIGGER trg_actions BEFORE DELETE ON `actions` BEGIN SELECT 1; END",
+		"SELECT * FROM train_segments JOIN segments ON segments.id = train_segments.id",
 	}
 	for _, sql := range legacySQL {
 		if !runtimeImportLegacySQL.MatchString(sql) {
 			t.Errorf("legacy SQL guard did not match %q", sql)
+		}
+		if runtimeImportLegacySQLInLiteral(sql) == "" {
+			t.Errorf("legacy SQL literal guard did not match %q", sql)
 		}
 	}
 	trainSQL := []string{
@@ -405,10 +466,28 @@ func TestRuntimeImportGuardPatterns(t *testing.T) {
 		"CREATE TABLE train_check_runs (id integer)",
 		"SELECT * FROM train_failures",
 		"REFERENCES train_segments (id)",
+		"CREATE INDEX idx_train_segments ON train_segments (target)",
+		"CREATE TRIGGER trg_train_events AFTER INSERT ON train_events BEGIN SELECT 1; END",
+		"SELECT * FROM train_targets JOIN train_segments ON train_segments.id = train_targets.id",
 	}
 	for _, sql := range trainSQL {
 		if match := runtimeImportLegacySQL.FindString(sql); match != "" {
 			t.Errorf("legacy SQL guard matched train_* SQL %q via %q", sql, match)
+		}
+		if match := runtimeImportLegacySQLInLiteral(sql); match != "" {
+			t.Errorf("legacy SQL literal guard matched train_* SQL %q via %q", sql, match)
+		}
+	}
+	prose := []string{
+		"failed to update targets",
+		"failed to delete from events",
+		"cannot insert into actions",
+		"could not join segments",
+		"error updating runs table",
+	}
+	for _, text := range prose {
+		if match := runtimeImportLegacySQLInLiteral(text); match != "" {
+			t.Errorf("legacy SQL literal guard matched prose %q via %q", text, match)
 		}
 	}
 	for _, name := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "MERGE_TRAIN_GITHUB_TOKEN", "GITHUB_PAT"} {
@@ -420,5 +499,95 @@ func TestRuntimeImportGuardPatterns(t *testing.T) {
 		if runtimeImportIsTokenEnvName(name) {
 			t.Errorf("token environment pattern unexpectedly matched %q", name)
 		}
+	}
+}
+
+func TestRuntimeImportGuardBypassPatterns(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		kind    string
+		wantHit bool
+	}{
+		{
+			name:    "blank os/exec import",
+			src:     "package train\n\nimport _ \"os/exec\"\n",
+			kind:    "exec",
+			wantHit: true,
+		},
+		{
+			name:    "aliased os/exec import",
+			src:     "package train\n\nimport e \"os/exec\"\n\nvar _ = e.Command\n",
+			kind:    "exec",
+			wantHit: true,
+		},
+		{
+			name:    "os.Environ without token arguments",
+			src:     "package train\n\nimport \"os\"\n\nfunc f() { _ = os.Environ() }\n",
+			kind:    "token",
+			wantHit: true,
+		},
+		{
+			name:    "syscall.Environ without token arguments",
+			src:     "package train\n\nimport \"syscall\"\n\nfunc f() { _ = syscall.Environ() }\n",
+			kind:    "token",
+			wantHit: true,
+		},
+		{
+			name:    "dot-imported Environ without token arguments",
+			src:     "package train\n\nimport . \"os\"\n\nfunc f() { _ = Environ() }\n",
+			kind:    "token",
+			wantHit: true,
+		},
+		{
+			name:    "prose string literal is not SQL",
+			src:     "package train\n\nconst msg = \"failed to update targets\"\n",
+			kind:    "sql",
+			wantHit: false,
+		},
+		{
+			name:    "SQL-shaped index literal is reported",
+			src:     "package train\n\nconst q = \"CREATE INDEX idx ON segments (target)\"\n",
+			kind:    "sql",
+			wantHit: true,
+		},
+		{
+			name:    "SQL-shaped trigger literal is reported",
+			src:     "package train\n\nconst q = \"CREATE TRIGGER trg AFTER INSERT ON events BEGIN SELECT 1; END\"\n",
+			kind:    "sql",
+			wantHit: true,
+		},
+		{
+			name:    "raw SQL fragment argument is reported",
+			src:     "package train\n\nimport \"database/sql\"\n\nfunc f(db *sql.DB) { _, _ = db.Exec(\"JOIN segments ON segments.id = 1\") }\n",
+			kind:    "sql",
+			wantHit: true,
+		},
+		{
+			name:    "normal env getter with safe argument is allowed",
+			src:     "package train\n\nimport \"os\"\n\nfunc f() string { return os.Getenv(\"HOME\") }\n",
+			kind:    "token",
+			wantHit: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			violations, err := runtimeImportScanSource("bypass.go", tc.src)
+			if err != nil {
+				t.Fatalf("scanning source: %v", err)
+			}
+			var hits int
+			for _, v := range violations {
+				if v.kind == tc.kind {
+					hits++
+				}
+			}
+			if tc.wantHit && hits == 0 {
+				t.Errorf("expected %s violation, got %+v", tc.kind, violations)
+			}
+			if !tc.wantHit && hits != 0 {
+				t.Errorf("unexpected %s violation: %+v", tc.kind, violations)
+			}
+		})
 	}
 }

@@ -134,6 +134,23 @@ var (
 	_ func(*targetActor, context.Context) (bool, error) = (*targetActor).tryTick
 )
 
+func runtimeTestSkeletonSeams() runtimeHooks {
+	return runtimeHooks{
+		stages:           noopTickStages{},
+		newTickExtension: func(*Service, failureArbiterRuntime, actionRuntime) tickExtension { return noopTickExtension{} },
+		runTick:          func(*targetActor, context.Context) error { return nil },
+		tryTick:          func(*targetActor, context.Context) (bool, error) { return false, nil },
+		bootstrapRuntime: func(*Service, context.Context) {},
+	}
+}
+
+func runtimeTestUseSkeletonSeams(t *testing.T) {
+	t.Helper()
+	saved := runtimeSeams
+	runtimeSeams = runtimeTestSkeletonSeams()
+	t.Cleanup(func() { runtimeSeams = saved })
+}
+
 func TestSeamTypesFrozenSurface(t *testing.T) {
 	if actorMailboxCapacity != 64 {
 		t.Errorf("actorMailboxCapacity = %d, want 64", actorMailboxCapacity)
