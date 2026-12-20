@@ -147,8 +147,11 @@ func scrubTokens(err *Error, tokens ...string) *Error {
 	if err == nil {
 		return nil
 	}
-	for _, token := range tokens {
-		err = scrubError(err, token)
+	if err.Message != "" {
+		err.Message = github.Redact(err.Message, tokens...)
+	}
+	if err.CurrentHead != "" {
+		err.CurrentHead = github.Redact(err.CurrentHead, tokens...)
 	}
 	return err
 }

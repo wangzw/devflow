@@ -237,6 +237,18 @@ func TestScrubTokensMasksMessageAndCurrentHead(t *testing.T) {
 	if scrubTokens(nil, "token-a") != nil {
 		t.Fatal("scrubTokens(nil) = non-nil, want nil")
 	}
+
+	overlap := scrubTokens(&Error{
+		Kind:        Conflict,
+		Message:     "ghp_abcdef123456",
+		CurrentHead: "head ghp_abcdef123456",
+	}, "ghp_abcdef", "ghp_abcdef123456")
+	if overlap.Message != "[masked]" {
+		t.Fatalf("overlapping Message = %q, want [masked]", overlap.Message)
+	}
+	if overlap.CurrentHead != "head [masked]" {
+		t.Fatalf("overlapping CurrentHead = %q, want head [masked]", overlap.CurrentHead)
+	}
 }
 
 // TestParentClientTokenSource checks the parent github.Client satisfies

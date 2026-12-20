@@ -71,6 +71,13 @@ func (a *integrationAfter) After(d time.Duration) <-chan time.Time {
 	return ch
 }
 
+// Helpers used only by the integration test are deferred to #340 with
+// integration_test.go and will use the local Labels type when restored:
+// (*integrationAfter).nextCall, releaseNext, recorded;
+// (*integrationServer).snapshotPath; integrationSample, integrationRecorder
+// (RecordHistogram, snapshot), integrationAssertSample;
+// integrationGateState, integrationGateSnapshot.
+
 type integrationRequest struct {
 	method string
 	path   string
