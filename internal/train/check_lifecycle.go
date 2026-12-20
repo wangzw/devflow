@@ -477,8 +477,37 @@ func finalizeCheckFailed(ctx context.Context, s *Service, arb failureArbiterRunt
 			attempts = run.RunAttempt
 		}
 	}
-	failure, rows := checkFailureEvidence(eval.Failures, internalRunIDs, attempts)
-	diffJSON := "[]"
+	inputs := failedCheckInputs(eval.Failures, internalRunIDs)
+	gh := s.githubFor(target)
+	failure, rows, buildErr := buildSegmentFailure(ctx, s, gh, segmentFailureRef{
+		SegmentID: int(seg.ID),
+		Target:    seg.Target,
+		Base:      seg.Base,
+		Head:      seg.Head,
+		Branch:    seg.Branch,
+	}, inputs, attempts)
+	if buildErr != nil {
+		if isContextError(buildErr) || ctxErr(ctx) != nil {
+			return contextProblem(s, buildErr)
+		}
+		return newInternalProblem(s, buildErr)
+	}
+	fullDiff := failure.DiffFiles
+	if fullDiff == nil {
+		fullDiff = []string{}
+	}
+	if failure.DiffFileCount > len(fullDiff) {
+		if files, diffErr := diffNameOnly(ctx, s, seg.Base, seg.Head); diffErr == nil && len(files) > len(fullDiff) {
+			fullDiff = files
+		} else if diffErr != nil && (isContextError(diffErr) || ctxErr(ctx) != nil) {
+			return contextProblem(s, diffErr)
+		}
+	}
+	diffRaw, err := json.Marshal(fullDiff)
+	if err != nil {
+		return newInternalProblem(s, err)
+	}
+	diffJSON := string(diffRaw)
 	applied := false
 	var failedAt time.Time
 	post := releaseReservationPostHook(arb, target, seg.ID, func() bool { return applied })
@@ -533,75 +562,6 @@ func finalizeCheckFailed(ctx context.Context, s *Service, arb failureArbiterRunt
 	return nil
 }
 
-func checkFailureEvidence(failures []failedCheck, internalRunIDs map[int64]int64, attempts int) (FailureEvidence, []failureRow) {
-	if attempts < 1 {
-		attempts = 1
-	}
-	failure := FailureEvidence{
-		Checks:        make([]FailureCheck, 0, len(failures)),
-		DiffFiles:     []string{},
-		DiffFileCount: 0,
-		Attempts:      attempts,
-	}
-	rows := make([]failureRow, 0, len(failures))
-	for _, fc := range failures {
-		check := FailureCheck{
-			Check:  fc.CheckName,
-			AppID:  fc.AppID,
-			Source: fc.Source,
-			Tests:  []string{},
-		}
-		row := failureRow{
-			Source:    fc.Source,
-			CheckName: fc.CheckName,
-			AppID:     fc.AppID,
-			Context:   fc.CommitContext,
-		}
-		if fc.Source == "commit_status" {
-			if fc.State != "" {
-				state := fc.State
-				check.State = &state
-				row.State = fc.State
-			}
-			if fc.TargetURL != "" {
-				targetURL := fc.TargetURL
-				check.TargetURL = &targetURL
-				row.TargetURL = fc.TargetURL
-			}
-		} else {
-			if fc.WorkflowRunID != 0 {
-				runID := fc.WorkflowRunID
-				check.RunID = &runID
-				if id, ok := internalRunIDs[fc.WorkflowRunID]; ok && id > 0 {
-					internal := id
-					row.RunID = &internal
-				}
-			}
-			if fc.JobName != "" {
-				job := fc.JobName
-				check.Job = &job
-				row.Job = fc.JobName
-			}
-			if fc.Conclusion != "" {
-				conclusion := fc.Conclusion
-				check.Conclusion = &conclusion
-				row.Conclusion = fc.Conclusion
-			}
-			if fc.URL != "" {
-				logURL := fc.URL
-				check.LogURL = &logURL
-				row.LogURL = fc.URL
-			}
-		}
-		if raw, err := json.Marshal(check); err == nil {
-			row.Evidence = string(raw)
-		}
-		failure.Checks = append(failure.Checks, check)
-		rows = append(rows, row)
-	}
-	return failure, rows
-}
-
 func curSegmentState(state string, failedAt *time.Time, diffFiles string) func(*segmentRow) {
 	return func(row *segmentRow) {
 		row.State = state
@@ -651,6 +611,7 @@ func failedRunIDs(failures []failedCheck) []int64 {
 func collectRunFailureDetails(ctx context.Context, s *Service, gh github.Client, obs runObservation, requiredJobs map[string]bool) ([]string, []string) {
 	failedJobs := make([]string, 0)
 	failedTests := make([]string, 0)
+	seenTests := make(map[string]bool)
 	for _, job := range obs.Jobs {
 		if !requiredJobs[job.Name] {
 			continue
@@ -659,6 +620,24 @@ func collectRunFailureDetails(ctx context.Context, s *Service, gh github.Client,
 			continue
 		}
 		failedJobs = append(failedJobs, job.Name)
+		if gh == nil || job.ID <= 0 || len(failedTests) >= evidenceMaxTests {
+			continue
+		}
+		logText, err := gh.JobLog(ctx, job.ID, evidenceLogTailBytes)
+		if err != nil {
+			logCheckLifecycleFailure(s, "reading failed job log", job.Name, err)
+			continue
+		}
+		for _, test := range extractFailedTests(logText) {
+			if seenTests[test] {
+				continue
+			}
+			seenTests[test] = true
+			failedTests = append(failedTests, test)
+			if len(failedTests) >= evidenceMaxTests {
+				break
+			}
+		}
 	}
 	return failedJobs, failedTests
 }
