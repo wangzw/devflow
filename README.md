@@ -1,19 +1,19 @@
 # devflow
 
-devflow 让几个 Claude Code 会话在同一台机器上分工完成开发工作。它由两部分组成：一个在本机常驻的服务，为会话记账、通知和对账，并给人提供只读的 Dashboard；一个名为 devflow-workflow 的 skill，规定 architect 和 engineer 两种会话怎样一起开发。
+devflow lets several Claude Code sessions on the same machine divide the development work among them. It has two parts: a service that stays running on the local machine, keeping records for the sessions, sending notifications and reconciling them, and providing a read-only Dashboard for people; and a skill called devflow-workflow that defines how architect and engineer sessions work together.
 
-合并段的检查和落地由 [merge-train](https://github.com/wangzw/merge-train) 负责，每个使用这套流程的项目都要另外安装它。
+Checking and landing merge segments is handled by [merge-train](https://github.com/wangzw/merge-train), which every project using this workflow must install separately.
 
-## 需要什么
+## Requirements
 
-- Linux 或 macOS，amd64 或 arm64。
-- git 2.41 或更新的版本、curl，以及已经登录的 GitHub CLI（`gh auth login`）。改动规模按提交读 `.gitattributes`，更早的版本上算不出来，服务的其他功能照常。启动脚本 `cr.sh` 用 curl 检查服务是否应答。
-- Claude Code 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。
-- develop-convention skill。devflow 的发布包只有 devflow-workflow 这个 skill，develop-convention 要按下面“安装”一节手动安装。
+- Linux or macOS, amd64 or arm64.
+- git 2.41 or newer, curl, and a logged-in GitHub CLI (`gh auth login`). Change size is read from `.gitattributes` per commit; earlier versions cannot compute it, and the rest of the service works as usual. The launcher script `cr.sh` uses curl to check whether the service responds.
+- Claude Code 2.1.330 or newer; on earlier versions the scheduled task that queries notifications expires after 7 days.
+- The develop-convention skill. The devflow release package contains only the devflow-workflow skill, so develop-convention must be installed manually as described in "Installation" below.
 
-## 安装
+## Installation
 
-从 [Releases](https://github.com/wangzw/devflow/releases) 取得同一个版本的程序、skill 和校验和。`platform` 取 `linux-amd64`、`linux-arm64`、`darwin-amd64`、`darwin-arm64` 之一：用 `uname -sm` 查看系统，`Linux` 加 `x86_64` 是 `linux-amd64`，`Linux` 加 `aarch64` 是 `linux-arm64`，`Darwin` 加 `x86_64` 是 `darwin-amd64`，`Darwin` 加 `arm64` 是 `darwin-arm64`。下面以 Linux amd64 的 0.1.0 版为例：
+Get the program, skill and checksums for the same version from [Releases](https://github.com/wangzw/devflow/releases). `platform` is one of `linux-amd64`, `linux-arm64`, `darwin-amd64`, `darwin-arm64`: check the system with `uname -sm`; `Linux` with `x86_64` is `linux-amd64`, `Linux` with `aarch64` is `linux-arm64`, `Darwin` with `x86_64` is `darwin-amd64`, and `Darwin` with `arm64` is `darwin-arm64`. The example below uses version 0.1.0 on Linux amd64:
 
 ```sh
 version=0.1.0
@@ -26,9 +26,9 @@ gh release download "v$version" --repo wangzw/devflow --dir "$dir" \
 (cd "$dir" && grep -F -e "devflow-$version-$platform" -e "devflow-workflow-$version.tar.gz" checksums.txt | sha256sum --check)
 ```
 
-macOS 上把最后一行的 `sha256sum` 换成 `shasum -a 256`。
+On macOS, replace `sha256sum` on the last line with `shasum -a 256`.
 
-安装程序和 skill：
+Install the program and skill:
 
 ```sh
 mkdir -p ~/.local/bin ~/.claude/skills
@@ -37,16 +37,16 @@ tar -xzf "$dir/devflow-workflow-$version.tar.gz" -C ~/.claude/skills
 ~/.local/bin/devflow version
 ```
 
-devflow 的发布包只有 devflow-workflow 这个 skill。develop-convention 是另一个 skill，要手动安装：从 https://github.com/wangzw/develop-convention 克隆仓库，运行其中的 `scripts/install.sh develop-convention`，默认装到 `~/.claude/skills/develop-convention`：
+The devflow release package contains only the devflow-workflow skill. develop-convention is a separate skill and must be installed manually: clone the repository from https://github.com/wangzw/develop-convention and run its `scripts/install.sh develop-convention`, which installs to `~/.claude/skills/develop-convention` by default:
 
 ```sh
 git clone https://github.com/wangzw/develop-convention.git "$dir/develop-convention"
 (cd "$dir/develop-convention" && scripts/install.sh develop-convention)
 ```
 
-用 `CLAUDE_SKILLS_DIR` 或安装脚本的 `--dest` 指定 skills 目录时，两个 skill 要装到同一个目录。
+When you specify the skills directory with `CLAUDE_SKILLS_DIR` or the install script's `--dest`, both skills must be installed to the same directory.
 
-写配置 `~/.config/devflow/config.yaml`。规则文件随 skill 安装，必须写明它的位置：
+Write the configuration `~/.config/devflow/config.yaml`. The rules file is installed with the skill, and its location must be specified:
 
 ```sh
 mkdir -p ~/.config/devflow
@@ -56,13 +56,13 @@ reconcile:
 EOF
 ```
 
-其余配置都有缺省值，见 [host 模块的设计](docs/design/modules/design-host.md#配置)。
+All other configuration has defaults; see the [host module design](docs/design/modules/design-host.md#配置).
 
-## 让服务一直运行
+## Keeping the service running
 
-先在前台试一次 `~/.local/bin/devflow serve`。没有报错就按 Ctrl-C 停掉，再交给系统托管；`serve` 成功时不会自己返回。
+First try `~/.local/bin/devflow serve` in the foreground. If there are no errors, stop it with Ctrl-C and hand it over to the system; on success `serve` does not return on its own.
 
-Linux 用 systemd。先建立目录，再把下面的内容写进 `~/.config/systemd/user/devflow.service`，`PATH` 要含有 `git` 和 `gh` 所在的目录：
+Linux uses systemd. Create the directories first, then write the following into `~/.config/systemd/user/devflow.service`; `PATH` must include the directories containing `git` and `gh`:
 
 ```sh
 mkdir -p ~/.config/systemd/user ~/.local/state/devflow
@@ -86,9 +86,9 @@ systemctl --user enable --now devflow
 loginctl enable-linger
 ```
 
-最后一行使服务在退出登录之后继续运行。
+The last line keeps the service running after you log out.
 
-macOS 用 launchd。先建立目录，再把下面的内容写进 `~/Library/LaunchAgents/io.github.wangzw.devflow.plist`，其中的 `/Users/me` 换成自己的主目录：
+macOS uses launchd. Create the directories first, then write the following into `~/Library/LaunchAgents/io.github.wangzw.devflow.plist`, replacing `/Users/me` with your own home directory:
 
 ```sh
 mkdir -p ~/Library/LaunchAgents
@@ -124,35 +124,35 @@ EOF
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.wangzw.devflow.plist
 ```
 
-启动失败的原因写在上面的标准错误文件里，运行日志在 `~/.local/share/devflow/logs/devflow.log`。Dashboard 的地址是 <http://127.0.0.1:40700/>。
+Startup failures are written to the standard error file above, and the runtime log is at `~/.local/share/devflow/logs/devflow.log`. The Dashboard is at <http://127.0.0.1:40700/>.
 
-服务不做身份认证，缺省只监听本机。改成其他机器能连上的地址之前，先看[安全边界](docs/design/architecture.md#安全边界)。
+The service does not authenticate, and by default listens only on the local machine. Before changing it to an address other machines can reach, read the [security boundary](docs/design/architecture.md#安全边界).
 
-## 开始使用
+## Getting started
 
-登记项目，目标分支不是 GitHub 的默认分支时加上 `--target <分支>`：
+Register a project; if the target branch is not GitHub's default branch, add `--target <branch>`:
 
 ```sh
 ~/.local/bin/devflow project add /path/to/project
 ```
 
-然后在项目的目录里用启动脚本启动会话。会话必须用它启动，否则看不到 devflow 的工具：
+Then start sessions with the launcher script from the project directory. Sessions must be started with it, otherwise they cannot see devflow's tools:
 
 ```sh
 ~/.claude/skills/devflow-workflow/scripts/cr.sh architect --name architect-a
 ~/.claude/skills/devflow-workflow/scripts/cr.sh engineer --name engineer-1
 ```
 
-项目第一次使用时，architect 会照 skill 里的[项目的准备](skills/devflow-workflow/references/setup.md)逐项检查。
+The first time a project is used, the architect goes through the skill's [project setup](skills/devflow-workflow/references/setup.md) item by item.
 
-## 升级
+## Upgrading
 
-先升级服务，再更新 skill，因为新的规则文件可能用到旧的服务不认识的写法。升级之后不能退回旧版本，旧的程序不认识新的数据库。
+Upgrade the service first, then update the skill, because the new rules file may use syntax the old service does not understand. You cannot go back to an older version after upgrading, because the old program does not understand the new database.
 
-1. 照“安装”的第一步取得新版本，设好 `version`、`platform` 和 `dir`。
-2. 停止服务，换上新程序，再启动。
+1. Follow the first step of "Installation" to get the new version, setting `version`, `platform` and `dir`.
+2. Stop the service, replace the program, and start it again.
 
-   Linux 用 systemd：
+   Linux with systemd:
 
    ```sh
    systemctl --user stop devflow
@@ -160,39 +160,39 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.wangzw.devfl
    systemctl --user start devflow
    ```
 
-   macOS 用 launchd。`launchctl bootout` 可能在旧进程退出之前返回，等旧进程退出之后再执行 `bootstrap`：
+   macOS with launchd. `launchctl bootout` may return before the old process exits; wait for the old process to exit before running `bootstrap`:
 
    ```sh
    launchctl bootout "gui/$(id -u)/io.github.wangzw.devflow"
    install -m 0755 "$dir/devflow-$version-$platform" ~/.local/bin/devflow
-   # 等旧进程退出之后再执行下一行
+   # Wait for the old process to exit before running the next line
    launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.wangzw.devflow.plist
    ```
 
-3. 把原来的 skill 目录移到别处，再解开新的。移走整个目录，旧版本里已经删掉的文件才不会留下。
+3. Move the old skill directory elsewhere, then extract the new one. Move the whole directory so that files removed in the old version are not left behind.
 
    ```sh
    mv ~/.claude/skills/devflow-workflow "$dir/devflow-workflow-old"
    tar -xzf "$dir/devflow-workflow-$version.tar.gz" -C ~/.claude/skills
    ```
 
-4. 让正在运行的会话重读 skill。`scripts/cr.sh` 和 `assets/mcp.json` 都没有改动时，重读 skill 就够了：会话不用重启，服务恢复之后会自己接着使用。改动过其中之一时，重读 skill 不会更新启动时传入的参数、环境变量和 MCP 配置，要退出正在运行的会话，再用 `cr.sh <角色> --resume` 恢复（脚本完整路径是 `~/.claude/skills/devflow-workflow/scripts/cr.sh`）。可以用下面的命令和移走的旧目录比较这两个文件：
+4. Have running sessions reload the skill. When neither `scripts/cr.sh` nor `assets/mcp.json` has changed, reloading the skill is enough: sessions do not need to restart, and they resume on their own after the service comes back. When either has changed, reloading the skill does not update the arguments, environment variables and MCP configuration passed at startup, so exit the running sessions and resume them with `cr.sh <role> --resume` (the full script path is `~/.claude/skills/devflow-workflow/scripts/cr.sh`). You can compare these two files with the moved old directory using the commands below:
 
    ```sh
    diff -u "$dir/devflow-workflow-old/scripts/cr.sh" ~/.claude/skills/devflow-workflow/scripts/cr.sh
    diff -u "$dir/devflow-workflow-old/assets/mcp.json" ~/.claude/skills/devflow-workflow/assets/mcp.json
    ```
 
-## 从源码构建
+## Building from source
 
-需要 Go，版本见 `go.mod`。
+Requires Go; see `go.mod` for the version.
 
 ```sh
 go build ./cmd/devflow
 ```
 
-## 文档
+## Documentation
 
-- [需求](docs/prd/README.md)
-- [设计](docs/design/README.md)
-- [术语表](docs/glossary.md)
+- [Requirements](docs/prd/README.md)
+- [Design](docs/design/README.md)
+- [Glossary](docs/glossary.md)
