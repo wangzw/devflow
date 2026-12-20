@@ -24,9 +24,10 @@ func TestProjectsFind(t *testing.T) {
 			Name:         name,
 			Target:       "main",
 			Baseline:     "baseline-" + name,
+			Clone:        "/clones/" + name,
 			RegisteredAt: at,
 		}
-		p.ID = insertTestProject(t, m.db, p, int64(10+i), "/clones/"+name)
+		p.ID = insertTestProject(t, m.db, p, int64(10+i), p.Clone)
 		projects[name] = p
 	}
 
@@ -78,9 +79,10 @@ func TestProjectsFindLegacyName(t *testing.T) {
 		Name:         "Example/App@41",
 		Target:       "main",
 		Baseline:     "base",
+		Clone:        "/clones/Example/App",
 		RegisteredAt: testModuleNow,
 	}
-	p.ID = insertTestProject(t, m.db, p, 41, "/clones/Example/App")
+	p.ID = insertTestProject(t, m.db, p, 41, p.Clone)
 
 	for _, query := range []string{"Example/App@41", "example/app@41", "EXAMPLE/APP@41", "eXaMpLe/ApP@41"} {
 		got, err := m.Find(m.db, query)
@@ -162,9 +164,10 @@ func TestProjectsList(t *testing.T) {
 			Name:         name,
 			Target:       "main",
 			Baseline:     "base-" + name,
+			Clone:        "/clones/" + name,
 			RegisteredAt: testModuleNow.Add(time.Duration(i) * time.Minute),
 		}
-		p.ID = insertTestProject(t, m.db, p, int64(20+i), "/clones/"+name)
+		p.ID = insertTestProject(t, m.db, p, int64(20+i), p.Clone)
 		want = append(want, p)
 	}
 	want[0], want[1] = want[1], want[0]
@@ -188,9 +191,10 @@ func TestProjectsGet(t *testing.T) {
 		Name:         "Example/App",
 		Target:       "develop",
 		Baseline:     "abc123",
+		Clone:        "/clones/Example/App",
 		RegisteredAt: testModuleNow,
 	}
-	want.ID = insertTestProject(t, m.db, want, 77, "/clones/Example/App")
+	want.ID = insertTestProject(t, m.db, want, 77, want.Clone)
 
 	got, err := m.Get(m.db, want.ID)
 	if err != nil {
@@ -211,6 +215,62 @@ func TestProjectsGet(t *testing.T) {
 	}
 	if appErr.Detail != "registered projects: Example/App" {
 		t.Errorf("Get(missing) detail = %q, want %q", appErr.Detail, "registered projects: Example/App")
+	}
+}
+
+// TestProjectsCloneField checks that project reads return the registered clone
+// and that taking the clone for another project clears it.
+func TestProjectsCloneField(t *testing.T) {
+	t.Parallel()
+
+	m := newTestModule(t)
+	first := Project{Name: "Example/First", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+	first.ID = insertTestProject(t, m.db, first, 101, "/clones/first")
+	first.Clone = "/clones/first"
+	second := Project{Name: "Example/Second", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+	second.ID = insertTestProject(t, m.db, second, 102, "/clones/second")
+	second.Clone = "/clones/second"
+	uncloned := Project{Name: "Example/Uncloned", Target: "main", Baseline: "base", RegisteredAt: testModuleNow}
+	uncloned.ID = insertTestProject(t, m.db, uncloned, 103, "")
+
+	if got, err := m.Get(m.db, first.ID); err != nil || !reflect.DeepEqual(got, first) {
+		t.Errorf("Get(first) = %+v, %v; want %+v", got, err, first)
+	}
+	if got, err := m.Find(m.db, "example/first"); err != nil || got.Clone != first.Clone {
+		t.Errorf("Find(first).Clone = %q, %v; want %q", got.Clone, err, first.Clone)
+	}
+	if got, err := m.Get(m.db, uncloned.ID); err != nil || got.Clone != "" {
+		t.Errorf("Get(uncloned).Clone = %q, %v; want empty", got.Clone, err)
+	}
+
+	if err := m.AddClone(m.db, second.ID, first.Clone); err != nil {
+		t.Fatalf("AddClone taking first clone: %v", err)
+	}
+	gotFirst, err := m.Get(m.db, first.ID)
+	if err != nil {
+		t.Fatalf("Get(first) after takeover: %v", err)
+	}
+	if gotFirst.Clone != "" {
+		t.Errorf("Get(first).Clone after takeover = %q, want empty", gotFirst.Clone)
+	}
+	gotSecond, err := m.Get(m.db, second.ID)
+	if err != nil {
+		t.Fatalf("Get(second) after takeover: %v", err)
+	}
+	if gotSecond.Clone != second.Clone {
+		t.Errorf("Get(second).Clone after takeover = %q, want %q", gotSecond.Clone, second.Clone)
+	}
+	projects, err := m.List(m.db)
+	if err != nil {
+		t.Fatalf("List after takeover: %v", err)
+	}
+	byID := make(map[ProjectID]Project, len(projects))
+	for _, p := range projects {
+		byID[p.ID] = p
+	}
+	if byID[first.ID].Clone != "" || byID[second.ID].Clone != second.Clone || byID[uncloned.ID].Clone != "" {
+		t.Errorf("List clones = first %q, second %q, uncloned %q; want empty, %q, empty",
+			byID[first.ID].Clone, byID[second.ID].Clone, byID[uncloned.ID].Clone, second.Clone)
 	}
 }
 
