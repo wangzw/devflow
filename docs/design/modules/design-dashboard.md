@@ -1,6 +1,6 @@
 # dashboard 模块
 
-`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。首页从上到下是 Needs you、Tasks、Units、Sessions、Decisions 和 Statistics 六个区块。它没有自己的表，也没有任何修改的接口。心智模型是：近 30 天统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
+`dashboard` 给用户看三件事：有什么在等人处理，工作进展到哪里，大概还要多久。它是最上层的业务模块，从 [ledger](design-ledger.md)、[reconcile](design-reconcile.md)、[telemetry](design-telemetry.md)、[session](design-session.md) 和 [external](design-external.md) 读取数据，拼成一份 JSON，再由一个静态网页显示。首页从上到下是 Needs you、Tasks、Units、Sessions、Decisions 和 Statistics 六个区块。它没有自己的表，也没有任何修改的接口。心智模型是：近 30 天统计按查询范围、最大变化序号、本机日期、窗口边界、窗口起点本机日期、按结束时刻选取条目的统计周期起止时刻、各项目 target-ci 指标中位数、次数指纹和各项目自报内容的指纹缓存，最近完成按查询范围、最大变化序号、本机日期和窗口边界缓存，未结束条目和挡住它们的依赖按查询范围、最大变化序号、本机日期和窗口边界缓存，平时用时按项目、条目种类、离开的状态和最大变化序号缓存，其余内容每次刷新都重新拍一张全景照片。
 
 另有一个[回放](../../glossary.md)页面，按时间播放一个项目一段时间里的经过。它的数据取自同样几个模块，外加 `telemetry` 按时间段的活动和明细、`reconcile` 的异常历史和停机时段；单元的阶段和会话没有活动时的说明由本模块算出，起因只显示账上登记的，播放在浏览器里进行。
 
@@ -62,6 +62,7 @@
 | `active.tasks[].all_units` | 任务的全部单元，每项写法与 `active.tasks[].units[]` 的单元项相同，按项目名和条目编号排列；已结束的单元 `blocked` 和 `waits` 为空，其他字段照常给出。`active.tasks[].units` 仍只含未结束的单元 |
 | `finished[].task` | 已完成单元所属的任务，任务已经结束也能给出；条目本身不是单元或没有上级时为 `null` |
 | `active.tasks[].units[].blocked[].item`、`active.units[].blocked[].item` | `kind` 是 `dependency` 时是未满足依赖的目标条目；`kind` 是 `pending` 时是 `null`。原来的 `kind` 和 `text` 不变 |
+| `stats[].phases[]` | 原有 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend` 保留并语义不变，另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 仍是出发状态 |
 
 原有字段不重命名、不删除，旧页面忽略新增字段也能照常显示。任务计数、进度条、已完成条目的任务标记和依赖目标的 issue 链接都取自这些字段，不从 `summary` 或 `blocked[].text` 里解析（REQ-dashboard-031）。
 
@@ -235,21 +236,23 @@ Decisions 每条是一行可展开的行，收起时写问题、选择、来源�
 
 ### 统计
 
-时间范围是从现在往回 30 天，按记录写入的时刻判断（REQ-dashboard-013）。每个项目分开计算，不同项目的中位数合在一起没有意义。
+各统计的时间范围按用途分开（REQ-dashboard-013）。Time per phase 和 Returns 取配置的本机时区里最近 30 个日历日，即从今天往前数第 29 天 00:00 到明天 00:00（`[今天-29 天 00:00, 明天 00:00)`），按条目的结束时刻 `EndedAt` 选择在这个周期内结束的条目，不看指标或事件写入的时刻。周期内的单元只取 `Landed` 和 `Completed`，不含 `Withdrawn` 和没有结束的；工作项和任务只取 `Completed`，不含 `Withdrawn` 和没有结束的。只有单元与 [stats](design-stats.md) 的 `/api/v1/stats` 对齐比较；工作项和任务只在 Dashboard 里统计。CI duration 仍按 `target-ci` 指标的写入时刻取从现在往回 30 天且不晚于查询时刻的记录；Token usage 仍按遥测归属的本机日期取 30 天走势范围内的每日用量；Reported content 仍用 `reconcile.ContentQuality` 按窗口起点计算。每个项目分开计算，不同项目的中位数合在一起没有意义。
 
-Statistics 按项目显示数值块：每个项目一组，显示下表各项的数值；下面放一个默认收起的“Trends by day”，展开后显示每项有走势的统计的图，用 `trend.js` 画成（REQ-dashboard-013）。没有走势的 Reported content 只在数值块里显示。Trends by day 和每张走势图下面的数据明细都用稳定的键在刷新之后保留展开状态（REQ-dashboard-028）；展开和重新绘制之后图照常显示。
+Statistics 按项目显示数值块：每个项目一组，显示下表各项的数值；下面放一个默认收起的“Trends by day”，展开后显示每项有走势的统计的图，用 `trend.js` 画成（REQ-dashboard-013）。没有走势的 Reported content 只在数值块里显示。Trends by day 和每张走势图下面的数据明细都用稳定的键在刷新之后保留展开状态（REQ-dashboard-028）；展开和重新绘制之后图照常显示。`stats[].phases[]` 保留 `kind`、`from`、`from_label`、`median_seconds`、`count` 和 `trend`，另加 `name`（完整的 `from..to` 转移名，例如 `started..submitted`）、`to`（目的状态）和 `to_label`（目的状态的显示名）；`from` 和 `from_label` 仍给出出发状态。数值块写成条目种类，后面括号里依次是出发状态和目的状态，中间是向右的箭头，例如单元从 `In progress` 到 `Submitted` 时显示为条目种类加括号里的出发状态、右箭头和目的状态；没有新字段的旧数据只在括号里写 `from_label`，例如 `Unit (Approved)` 这种只有出发状态的写法。每张阶段用时走势图的键使用 `chart:<项目>:phase:<kind>:<name>`；旧数据缺少 `name` 时依次退回 `from..to`、`from` 加序号或序号，所以同一个出发状态到不同去向的转移各有自己的数值块、走势图和明细折叠键。
 
 | 统计 | 数值 | 数据 |
 |---|---|---|
-| Time per phase | 中位数和次数 | `ledger.Metrics` 里名字是 `<前一件事>..<这件事>` 的，按条目种类和前一件事分组，所以“In progress”的单元和工作项分开。去掉到 `withdrawn` 的，以及从结束的状态开始的 |
-| Returns | 次数 | `ledger.EventsSince` 给出的 `returned` 事件，包括补登的 |
-| CI duration | 中位数和次数 | 名字是 `target-ci` 的 |
+| Time per phase | 中位数和次数 | 对周期内选中的每个条目，读取它全部的事件历史（`ledger.Events`）和这个条目的指标（`ledger.Metrics`），把事件携带的指标和不挂在事件上的条目级指标中名字是 `<前一件事>..<这件事>` 的数值按完整转移名累加，同一条目内同一转移出现多次时相加；不同去向不合并，例如 `approved..boarded` 和 `approved..started` 分开。中位数是各贡献条目求和结果的中位数，次数是所有贡献条目上的总次数；按条目种类分开，所以单元、工作项和任务分开 |
+| Returns | 次数 | 周期内选中的单元（`Landed` 和 `Completed`）的全部事件里的 `returned` 事件，包括写入时刻在窗口之前或补登的事件；按单元的 `EndedAt` 本机日期归入当天。没有结束或 `Withdrawn` 的单元和工作项的退回不计入 |
+| CI duration | 中位数和次数 | 名字是 `target-ci` 的，按写入时刻取 30 天内且不晚于查询时刻的 |
 | Token usage | 总和，另按四类分开 | `ledger.AgentLinks` 取这个项目各条目上的全部 agent 归属，包括撤销了的，`telemetry.LinkTokensByDay` 按天相加（REQ-dashboard-023）。撤销了的归属只剩过了保留期、没有改算走的那部分。会话登记事件时上报的 `tokens` 不用 |
 | Reported content | 应当写的、漏写的、不一致的处数和更正的次数（REQ-dashboard-018） | `reconcile.ContentQuality` |
 
-走势按本机时区的日期分成每天一个点，用同样的算法得出当天的数值。没有记录的日子没有点，Returns 和 Token usage 写零。Reported content 只有数值，没有走势，因为漏写和不一致说的是现在的情况，过去某一天还差几处没有保存。
+走势按本机时区的日期分成每天一个点，用同样的算法得出当天的数值。Time per phase 和 Returns 按条目 `EndedAt` 在本机时区的日期分天，用周期内的条目按同样的逐条目求和、中位数和计数算法算出当天的数值；CI duration 按指标写入时刻的本机日期分天；Token usage 按遥测归属的本机日期分天。没有记录的日子没有点，Returns 和 Token usage 写零。Reported content 只有数值，没有走势，因为漏写和不一致说的是现在的情况，过去某一天还差几处没有保存。
 
-Time per phase 与“平时要多久”的数据来源相同，范围不同：前者只看 30 天，用来看变化；后者用全部记录，用来判断这一次是快是慢。
+读取 Time per phase 和 Returns 的数据时，用 `ledger.List` 的 `Ended`、`EndedSince` 和 `EndedUntil` 取出周期内结束的任务、单元和工作项，对选中的条目逐个读取完整的事件历史和条目级指标。CI duration 用的项目级指标从统计窗口起点起读取；Token usage 仍每次从遥测读取。
+
+Time per phase 与“平时要多久”都取自阶段用时，但范围不同：前者只统计周期内结束的条目、按完整转移分开，用来看变化；后者用全部记录、只按离开的状态，用来判断这一次是快是慢。
 
 ### 刷新
 
@@ -334,7 +337,7 @@ Time per phase 与“平时要多久”的数据来源相同，范围不同：�
 
 ## 并发与事务边界
 
-全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在 Units 的 In progress 列又在 Done, last 7 days 列。任务的全部单元、已完成条目的上级任务和被挡单元的依赖目标也在同一个事务里读，任务计数、进度条、已完成条目的任务标记和展开内容因此一致。只读事务不取写锁，不挡住会话的登记。近 30 天统计、最近完成、未结束条目、挡住未结束单元的依赖和平时用时缓存在内存里。最近完成的缓存键包括查询范围、账的最大变化序号、本机日期和窗口边界；近 30 天统计的缓存键在它们之外，还包括窗口起点的本机日期、各项目 target-ci 指标中位数、次数的指纹和各项目自报内容的指纹，指纹由 `reconcile.ContentQualityFingerprint` 给出；查缓存前只算指纹，命中时跳过 `ContentQuality`，指纹变化或缓存过期时才重新计算自报内容的质量；未命中时先算指纹再计算统计，写缓存前用 reconcile 服务的 `ContentQualityRulesVersion` 重检内存里的规则快照，查询失败不写缓存；未结束条目和挡住它们的依赖使用同样的查询范围、最大变化序号、本机日期和窗口边界；平时用时的缓存键是项目、条目种类、离开的状态和账的最大变化序号。键一致、当前时刻仍在有效期内的，直接使用上次的结果，平时用时只看最大变化序号；其余区块每次请求都重新读取。Token usage 取自遥测，遥测写入时账的变化序号不变，所以它不进这份缓存，每次重新读取。几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
+全部区块在同一个只读事务里读取，内容是同一时刻的：同一个单元不会既在 Units 的 In progress 列又在 Done, last 7 days 列。任务的全部单元、已完成条目的上级任务和被挡单元的依赖目标也在同一个事务里读，任务计数、进度条、已完成条目的任务标记和展开内容因此一致。只读事务不取写锁，不挡住会话的登记。近 30 天统计、最近完成、未结束条目、挡住未结束单元的依赖和平时用时缓存在内存里。最近完成的缓存键包括查询范围、账的最大变化序号、本机日期和窗口边界；近 30 天统计的缓存键在它们之外，还包括窗口起点的本机日期、按 `EndedAt` 选取条目的周期起止时刻、各项目 target-ci 指标中位数、次数的指纹和各项目自报内容的指纹，指纹由 `reconcile.ContentQualityFingerprint` 给出；查缓存前只算指纹，命中时跳过 `ContentQuality`，指纹变化或缓存过期时才重新计算自报内容的质量；未命中时先算指纹再计算统计，写缓存前用 reconcile 服务的 `ContentQualityRulesVersion` 重检内存里的规则快照，查询失败不写缓存；统计缓存的有效期取下一个本机午夜、这个周期的结束时刻和各项目 `target-ci` 指标离开或进入统计窗口的最早时刻中的最早者；未结束条目和挡住它们的依赖使用同样的查询范围、最大变化序号、本机日期和窗口边界；平时用时的缓存键是项目、条目种类、离开的状态和账的最大变化序号。键一致、当前时刻仍在有效期内的，直接使用上次的结果，平时用时只看最大变化序号；其余区块每次请求都重新读取。Token usage 取自遥测，遥测写入时账的变化序号不变，所以它不进这份缓存，每次重新读取。几个页面同时打开互不影响。用时的目标见[性能与容量目标](../architecture.md#性能与容量目标)。
 
 回放的每次读取也在一个只读事务里，不缓存。续取的几页各在自己的事务里，时间段的结束晚于读取时刻的，后几页可能多出之后登记的事。
 
