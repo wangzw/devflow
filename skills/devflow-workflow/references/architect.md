@@ -191,6 +191,8 @@ engineer 说工作项还要再拆、一个 subagent 做不完或要作跨工作�
 
 只有小问题的也按退回处理，在消息里写明都是小问题。engineer 修完重新送审，只评审改动的部分。批准的总是最后要落地的内容。没有提交的单元，两种结论都不写提交，对照它写明的做法和结果。
 
+批准绑定批准时的改动内容：送审提交的 `base..tip` 完整树变化，包括每个变化项的路径、状态、文件模式和对象 ID；提交号、提交数、提交信息、作者或父提交不同不算内容变化。目标分支前进或依赖落地后，engineer 只在合并段上机械重建、合并段的改动内容与最近一次批准相同时，可以直接上车，不需要再次送审或批准。冲突解决等改变了改动内容时，engineer 要重新送审，评审新的内容和改动的部分。沿用批准只省去重复评审，不跳过 merge-train 对新合并段的必需检查。
+
 `approved` 的 `reason` 写清凭什么通过。`returned` 在 `metrics` 里写 `returned-items`，值是这次指出的问题个数，与消息里列的一致。没有经过合并列车、由会话登记的 `landed`，写明合并之前目标分支的末端 `base`；用户手工合并一个单元的，登记 `landed`，写目标分支上的提交和这个 `base`。
 
 ### 怎样评审
@@ -275,7 +277,7 @@ engineer 一直没有答复的，先换 engineer，由接手的确认单元在�
 | `overdue`：目标分支的 CI 失败之后很久没有恢复 | 问负责的 architect 进展；没有人在处理的，自己接手 |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 engineer 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
 | `content-incorrect`：自报内容漏写或写错 | 先核对自己填写的内容，写错的用 `ledger.correct` 更正并写明 `why`，不删除重新登记。问题数对不上的，先和 engineer 对照退回和送审的消息，确实漏改的由 engineer 改完重新送审；写得没有错的说明原因 |
-| `approval-content-changed`：上车的内容与最近一次批准的不同 | 核对差异，确属变化的要求 engineer 重新送审、重新评审；内容已纠正或实际相同的按正常顺序处理，异常会消失；有原因不需处理的用 `reconcile.dismiss` 说明 |
+| `approval-content-changed`：上车的内容与最近一次批准的不同 | 核对 boarded 合并段与最近一次批准的 `base..tip` 改动内容。确属真实变化的要求 engineer 下车、重新送审，并评审新的内容；内容相同、属于误报或已经纠正的按常规处理，异常会自动消失，不重复提出，也不为相同内容再次批准；有合理原因不需处理的用 `reconcile.dismiss` 说明，之后不再为同一个上车事件提出这一种异常 |
 | `origin-unrecorded`：Bug 修复单元没有登记引入于 | 查清后用 `ledger.update` 登记引入于，查不清的登记未查明和原因，同时改 issue 的 Introduced by 一节 |
 | `origin-unknown`：Bug 修复单元送审时引入于仍为未查明 | 查清后改用 `ledger.update` 登记并同步 issue 的 Introduced by 一节；确实查不出的用 `reconcile.dismiss` 说明原因 |
 | `origin-conflict`：登记的引入于与最近一次落地的代码追溯没有共同的单元 | 对照两边和证据查清：引入于写错的用 `ledger.update` 改正并同步 issue 的 Introduced by 一节；追溯指向的提交只改了格式、移动了代码这类，或者确实查不出的，用 `reconcile.dismiss` 说明原因，引入于不变 |
