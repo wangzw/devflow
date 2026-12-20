@@ -18,7 +18,7 @@
 // offline under the same data directory lock as serve, without opening an HTTP
 // listener or reading GitHub credentials. Before schema changes, both serve and
 // migrate take a safety snapshot in <data-dir>/backups/state-<UTC>.db when the
-// existing database's schema fingerprint differs, and record the migrations'
-// fingerprint in <data-dir>/schema.fingerprint after success. The backup is a
-// migration safety snapshot, not a general ledger backup.
+// existing database's schema fingerprint is missing or differs, and record the
+// migrations' fingerprint in <data-dir>/schema.fingerprint after success. The
+// backup is a migration safety snapshot, not a general ledger backup.
 package host

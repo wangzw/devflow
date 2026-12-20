@@ -174,7 +174,7 @@ func prepareBackupDirectory(path string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("backup directory %s is not a directory", path)
 	}
-	if info.Mode().Perm()&0o200 == 0 {
+	if info.Mode().Perm() == 0o700 {
 		return nil
 	}
 	//nolint:gosec // G302: backups contain a full copy of the ledger and must stay 0700.

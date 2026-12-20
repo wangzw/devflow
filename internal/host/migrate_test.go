@@ -15,11 +15,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/vislake/speed/pkg/core"
 	speeddb "github.com/vislake/speed/pkg/db"
 
 	"github.com/wangzw/devflow/internal/clock"
+	"github.com/wangzw/devflow/internal/testkit/testclock"
 )
 
 func migrateTestWriteConfig(t *testing.T, dir, extra string) (configPath, dataDir string) {
@@ -77,6 +79,13 @@ func migrateTestOverrideModules(t *testing.T, modules migrateModulesFunc) {
 	original := migrateModuleList
 	migrateModuleList = modules
 	t.Cleanup(func() { migrateModuleList = original })
+}
+
+func migrateTestOverrideClock(t *testing.T, clk clock.Clock) {
+	t.Helper()
+	original := migrateClock
+	migrateClock = func() clock.Clock { return clk }
+	t.Cleanup(func() { migrateClock = original })
 }
 
 func migrateTestBackupNames(t *testing.T, backupDir string) []string {
@@ -583,6 +592,78 @@ func TestMigrateLockHeldAndReleased(t *testing.T) {
 		}
 		startTestAssertLockFree(t, dataDir)
 	})
+}
+
+// TestMigrateExistingSameSecondSnapshotUsesNextSecond checks that migrate with
+// a fixed clock creates the backup at the next second when a valid snapshot
+// already exists at the current second and leaves the original untouched.
+func TestMigrateExistingSameSecondSnapshotUsesNextSecond(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	paths := pathsOf(dataDir)
+	now := startTestFixedTime
+	migrateTestOverrideClock(t, testclock.New(now))
+	initSQL := "CREATE TABLE migrate_items (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO migrate_items (id, note) VALUES (1, 'one');"
+	v1 := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-same-second", v1, nil)); err != nil {
+		t.Fatalf("first migrate: %v", err)
+	}
+	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+
+	if err := os.MkdirAll(paths.Backups, 0o700); err != nil {
+		t.Fatalf("creating backup directory: %v", err)
+	}
+	existingPath := backupPathForTime(paths.Backups, now)
+	backupTestSeed(t, existingPath)
+	if err := os.Chmod(existingPath, 0o600); err != nil {
+		t.Fatalf("chmod existing backup: %v", err)
+	}
+	existingBefore := backupTestReadFile(t, existingPath)
+
+	v2 := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
+		"sqlite/0002_more.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE migrate_more (id INTEGER PRIMARY KEY); INSERT INTO migrate_more (id) VALUES (7);",
+		)},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-same-second", v2, nil)); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+
+	nextPath := backupPathForTime(paths.Backups, now.Add(time.Second))
+	info, err := os.Stat(nextPath)
+	if err != nil {
+		t.Fatalf("stat next-second backup: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("next-second backup permissions = %04o, want 0600", info.Mode().Perm())
+	}
+	if got := startTestQueryInt(t, nextPath, "SELECT count(*) FROM migrate_items"); got != 1 {
+		t.Errorf("next-second backup migrate_items count = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, nextPath, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'migrate_more'"); got != 0 {
+		t.Errorf("next-second backup migrate_more table count = %d, want 0 before migration", got)
+	}
+	if after := backupTestReadFile(t, existingPath); !slices.Equal(after, existingBefore) {
+		t.Error("existing same-second snapshot was modified")
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_more WHERE id = 7"); got != 1 {
+		t.Errorf("current migrate_more rows = %d, want 1", got)
+	}
+	newFingerprint := migrateTestFingerprint(t, migrateTestModules("fake-same-second", v2, nil))
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, newFingerprint+"\n")
+	if newFingerprint+"\n" == string(oldFingerprint) {
+		t.Errorf("fingerprint was not updated from %q", oldFingerprint)
+	}
+	names := migrateTestBackupNames(t, paths.Backups)
+	wantNames := []string{filepath.Base(existingPath), filepath.Base(nextPath)}
+	sort.Strings(wantNames)
+	if !slices.Equal(names, wantNames) {
+		t.Errorf("backups = %v, want %v", names, wantNames)
+	}
+	startTestAssertLockFree(t, dataDir)
 }
 
 // TestMigrateDeclaredModulesMatchStart checks the modules registered for

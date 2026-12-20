@@ -94,6 +94,46 @@ func TestDataDirPrepareFilesTightensPermissions(t *testing.T) {
 	check()
 }
 
+// TestDataDirPrepareFilesNormalizesBackupsPermissions checks that an existing
+// backups directory is set to 0700 from loose or read-only modes and its files
+// are set to 0600 without changing their contents.
+func TestDataDirPrepareFilesNormalizesBackupsPermissions(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		dirMode  os.FileMode
+		fileMode os.FileMode
+	}{
+		{name: "world-writable 0577 with 0600 file", dirMode: 0o577, fileMode: 0o600},
+		{name: "read-only 0555 with 0666 file", dirMode: 0o555, fileMode: 0o666},
+		{name: "loose 0755 with 0644 file", dirMode: 0o755, fileMode: 0o644},
+		{name: "private 0700 with 0400 file", dirMode: 0o700, fileMode: 0o400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			p := pathsOf(dir)
+			if err := os.MkdirAll(p.Backups, 0o700); err != nil {
+				t.Fatalf("mkdir backups dir: %v", err)
+			}
+			oldBackup := filepath.Join(p.Backups, "state-20261217T040506Z.db")
+			dataDirTestWriteFile(t, oldBackup, tc.fileMode, "backup bytes")
+			if err := os.Chmod(p.Backups, tc.dirMode); err != nil {
+				t.Fatalf("chmod backups dir %04o: %v", tc.dirMode, err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(p.Backups, 0o700) })
+
+			if err := prepareFiles(p); err != nil {
+				t.Fatalf("prepareFiles: %v", err)
+			}
+			dataDirTestCheckDir(t, p.Backups, 0o700)
+			dataDirTestCheckFile(t, oldBackup, 0o600, "backup bytes")
+		})
+	}
+}
+
 // TestDataDirPrepareFilesCreatesLogsAndDatabase checks that prepareFiles creates the logs directory and an empty database file with the required modes.
 func TestDataDirPrepareFilesCreatesLogsAndDatabase(t *testing.T) {
 	t.Parallel()

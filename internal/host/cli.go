@@ -88,7 +88,7 @@ func addMigrateCommand(root *config.Command, state *cliState, stderr io.Writer) 
 	command.Client(config.ClientSpec{
 		Short: "Apply database migrations offline",
 		Long: "Apply all declared database migrations offline using the same data directory and lock as serve. " +
-			"Before schema changes it takes a safety backup when the existing database's schema fingerprint differs; " +
+			"Before schema changes it takes a safety backup when the existing database's schema fingerprint is missing or differs; " +
 			"the backup is a migration safety snapshot, not a general ledger backup. " +
 			"No HTTP listener is opened and no GitHub credentials are read.",
 		Params: &cliMigrateParams{Config: cliDefaultConfigPath},

@@ -80,7 +80,7 @@ func prepareExistingBackups(path string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("backup directory %s is not a directory", path)
 	}
-	if info.Mode().Perm()&0o200 != 0 {
+	if info.Mode().Perm() != 0o700 {
 		if prepErr := prepareDir(path, "backup directory"); prepErr != nil {
 			return prepErr
 		}

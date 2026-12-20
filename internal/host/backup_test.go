@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/vislake/speed/pkg/core"
 	"github.com/vislake/speed/pkg/db"
 )
 
@@ -571,22 +573,23 @@ func TestBackupVacuumFailureLeavesDatabaseAndCleansTemp(t *testing.T) {
 // TestBackupFailures checks backup-failed errors for unwritable directories,
 // corrupt sources and failed renames.
 func TestBackupFailures(t *testing.T) {
-	t.Run("unwritable backup directory", func(t *testing.T) {
+	t.Run("unwritable backup parent directory", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("running as root; permission bits are not enforced")
 		}
 		dir := t.TempDir()
 		dbPath := filepath.Join(dir, "state.db")
 		fingerprintPath := filepath.Join(dir, "schema.fingerprint")
-		backupDir := filepath.Join(dir, "backups")
 		backupTestSeed(t, dbPath)
-		if err := os.MkdirAll(backupDir, 0o700); err != nil {
-			t.Fatalf("creating backup directory: %v", err)
+		parent := filepath.Join(dir, "parent")
+		if err := os.Mkdir(parent, 0o700); err != nil {
+			t.Fatalf("creating backup parent directory: %v", err)
 		}
-		if err := os.Chmod(backupDir, 0o500); err != nil {
-			t.Fatalf("making backup directory read-only: %v", err)
+		if err := os.Chmod(parent, 0o500); err != nil {
+			t.Fatalf("making backup parent directory read-only: %v", err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(backupDir, 0o700) })
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+		backupDir := filepath.Join(parent, "backups")
 
 		got, err := maybeBackupDatabase(dbPath, fingerprintPath, backupDir, 5, time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC), "sha256:current")
 		if got != "" {
@@ -596,12 +599,8 @@ func TestBackupFailures(t *testing.T) {
 		if !errors.Is(err, os.ErrPermission) {
 			t.Errorf("errors.Is(err, os.ErrPermission) = false: %v", err)
 		}
-		entries, readErr := os.ReadDir(backupDir)
-		if readErr != nil {
-			t.Fatalf("reading backup directory: %v", readErr)
-		}
-		if len(entries) != 0 {
-			t.Errorf("backup directory entries = %v, want empty", entries)
+		if _, statErr := os.Stat(backupDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("backup directory stat = %v, want not exist", statErr)
 		}
 	})
 
@@ -727,6 +726,209 @@ func TestBackupFailures(t *testing.T) {
 		}
 		backupTestAssertFailure(t, err, "backup-failed")
 	})
+}
+
+// TestBackupNormalizesBackupDirectoryPermissions checks that a pre-existing
+// backup directory is normalized to 0700 regardless of loose or read-only bits.
+func TestBackupNormalizesBackupDirectoryPermissions(t *testing.T) {
+	for _, mode := range []os.FileMode{0o577, 0o555, 0o500, 0o755, 0o700} {
+		t.Run(fmt.Sprintf("%04o", mode), func(t *testing.T) {
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, "state.db")
+			fingerprintPath := filepath.Join(dir, "schema.fingerprint")
+			backupDir := filepath.Join(dir, "backups")
+			backupTestSeed(t, dbPath)
+			if err := os.MkdirAll(backupDir, 0o700); err != nil {
+				t.Fatalf("creating backup directory: %v", err)
+			}
+			if err := os.Chmod(backupDir, mode); err != nil {
+				t.Fatalf("setting backup directory mode %04o: %v", mode, err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(backupDir, 0o700) })
+
+			got, err := maybeBackupDatabase(dbPath, fingerprintPath, backupDir, 5, time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC), "sha256:current")
+			if err != nil {
+				t.Fatalf("maybeBackupDatabase() error = %v", err)
+			}
+			dataDirTestCheckDir(t, backupDir, 0o700)
+			info, err := os.Stat(got)
+			if err != nil {
+				t.Fatalf("stat backup: %v", err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Errorf("backup permissions = %04o, want 0600", info.Mode().Perm())
+			}
+			names, err := backupTestQueryNames(got)
+			if err != nil {
+				t.Fatalf("reading backup database: %v", err)
+			}
+			if !slices.Equal(names, []string{"alpha"}) {
+				t.Errorf("backup rows = %v, want [alpha]", names)
+			}
+		})
+	}
+}
+
+// TestStartupBackupTime checks the fixed-clock choice of the next free backup
+// second for missing targets, valid SQLite snapshots, and non-snapshot targets.
+func TestStartupBackupTime(t *testing.T) {
+	const stamp = "state-20261217T100000Z.db"
+	base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 17, 18, 0, 0, 250_000_000, time.FixedZone("CST", 8*60*60))
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, backupDir string)
+		want  time.Time
+	}{
+		{
+			name: "no existing backups",
+			want: base,
+		},
+		{
+			name: "valid SQLite snapshot at now",
+			setup: func(t *testing.T, backupDir string) {
+				backupTestSeed(t, filepath.Join(backupDir, stamp))
+			},
+			want: base.Add(time.Second),
+		},
+		{
+			name: "consecutive valid SQLite snapshots",
+			setup: func(t *testing.T, backupDir string) {
+				backupTestSeed(t, filepath.Join(backupDir, stamp))
+				backupTestSeed(t, filepath.Join(backupDir, "state-20261217T100001Z.db"))
+			},
+			want: base.Add(2 * time.Second),
+		},
+		{
+			name: "gap after valid SQLite snapshot",
+			setup: func(t *testing.T, backupDir string) {
+				backupTestSeed(t, filepath.Join(backupDir, stamp))
+				backupTestSeed(t, filepath.Join(backupDir, "state-20261217T100002Z.db"))
+			},
+			want: base.Add(time.Second),
+		},
+		{
+			name: "non-SQLite file at now",
+			setup: func(t *testing.T, backupDir string) {
+				if err := os.WriteFile(filepath.Join(backupDir, stamp), []byte("not a snapshot"), 0o600); err != nil {
+					t.Fatalf("writing non-SQLite backup: %v", err)
+				}
+			},
+			want: base,
+		},
+		{
+			name: "truncated SQLite header at now",
+			setup: func(t *testing.T, backupDir string) {
+				if err := os.WriteFile(filepath.Join(backupDir, stamp), []byte("SQLite format"), 0o600); err != nil {
+					t.Fatalf("writing truncated backup: %v", err)
+				}
+			},
+			want: base,
+		},
+		{
+			name: "directory at now",
+			setup: func(t *testing.T, backupDir string) {
+				if err := os.Mkdir(filepath.Join(backupDir, stamp), 0o700); err != nil {
+					t.Fatalf("creating blocking backup directory: %v", err)
+				}
+			},
+			want: base,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backupDir := filepath.Join(t.TempDir(), "backups")
+			if err := os.MkdirAll(backupDir, 0o700); err != nil {
+				t.Fatalf("creating backup directory: %v", err)
+			}
+			if tc.setup != nil {
+				tc.setup(t, backupDir)
+			}
+			got := startupBackupTime(backupDir, now)
+			if !got.Equal(tc.want) {
+				t.Errorf("startupBackupTime() = %v, want %v", got, tc.want)
+			}
+			if got.Location() != time.UTC {
+				t.Errorf("startupBackupTime() location = %v, want UTC", got.Location())
+			}
+		})
+	}
+}
+
+// TestPrepareMigrationsChoosesNextSecondForExistingSnapshot checks that a
+// fixed-clock migration preparation keeps an existing same-second valid
+// snapshot untouched and creates the backup at the next second.
+func TestPrepareMigrationsChoosesNextSecondForExistingSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	paths := pathsOf(dir)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	dbCheckTestCreateDB(t, paths.Database, false, nil, 3)
+	if err := os.MkdirAll(paths.Backups, 0o700); err != nil {
+		t.Fatalf("creating backup directory: %v", err)
+	}
+	existingPath := backupPathForTime(paths.Backups, now)
+	backupTestSeed(t, existingPath)
+	if err := os.Chmod(existingPath, 0o600); err != nil {
+		t.Fatalf("chmod existing backup: %v", err)
+	}
+	existingBefore := backupTestReadFile(t, existingPath)
+
+	files := fstest.MapFS{
+		"sqlite/0001_extra.sql": &fstest.MapFile{Data: []byte("CREATE TABLE extra (id INTEGER PRIMARY KEY);")},
+	}
+	modules := []core.Module{{
+		Name:      "prepare-backup-test",
+		Resources: []any{db.Migrations{FS: files}},
+	}}
+	cfg := startTestConfig(dir)
+	cfg.BackupKeep = 5
+
+	fingerprint, backupPath, err := prepareMigrations(context.Background(), paths, cfg, modules, now)
+	if err != nil {
+		t.Fatalf("prepareMigrations() error = %v", err)
+	}
+	wantFingerprint, err := computeFingerprintModules(modules)
+	if err != nil {
+		t.Fatalf("computeFingerprintModules: %v", err)
+	}
+	if fingerprint != wantFingerprint {
+		t.Errorf("fingerprint = %q, want %q", fingerprint, wantFingerprint)
+	}
+	wantBackup := backupPathForTime(paths.Backups, now.Add(time.Second))
+	if backupPath != wantBackup {
+		t.Fatalf("backupPath = %q, want %q", backupPath, wantBackup)
+	}
+	dataDirTestCheckDir(t, paths.Backups, 0o700)
+	info, err := os.Stat(wantBackup)
+	if err != nil {
+		t.Fatalf("stat backup: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("backup permissions = %04o, want 0600", info.Mode().Perm())
+	}
+	if got := startTestQueryInt(t, wantBackup, "SELECT count(*) FROM notes"); got != 3 {
+		t.Errorf("backup notes count = %d, want 3", got)
+	}
+	if got := startTestQueryInt(t, wantBackup, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'extra'"); got != 0 {
+		t.Errorf("backup extra table count = %d, want 0 before migration", got)
+	}
+	if after := backupTestReadFile(t, existingPath); !slices.Equal(after, existingBefore) {
+		t.Error("existing same-second snapshot was modified")
+	}
+	names, err := backupTestQueryNames(existingPath)
+	if err != nil {
+		t.Fatalf("reading existing snapshot: %v", err)
+	}
+	if !slices.Equal(names, []string{"alpha"}) {
+		t.Errorf("existing snapshot rows = %v, want [alpha]", names)
+	}
+	entries, err := os.ReadDir(paths.Backups)
+	if err != nil {
+		t.Fatalf("reading backup directory: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Errorf("backup directory entries = %v, want existing and next-second snapshots", entries)
+	}
 }
 
 // TestMigrationErrorWrapping checks migration-failed wrapping of speed

@@ -28,6 +28,10 @@ type migrateModulesFunc func(c Config, clk clock.Clock) []core.Module
 // the train module there.
 var migrateModuleList migrateModulesFunc = DefaultModules
 
+// migrateClock supplies the clock for offline migration. Tests replace it with
+// a fixed clock to cover backup timestamp selection.
+var migrateClock = clock.Real
+
 func runMigrate(ctx context.Context, configPath string, stderr io.Writer) error {
 	if err := runMigrateWithModules(ctx, configPath, migrateModuleList); err != nil {
 		writeFailure(stderr, err.Error())
@@ -57,7 +61,7 @@ func runMigrateWithModules(ctx context.Context, configPath string, modules migra
 	if err != nil {
 		return &StartError{Kind: StartConfig, Detail: err.Error(), Err: err}
 	}
-	clk := clock.Real()
+	clk := migrateClock()
 	paths := pathsOf(dataDir)
 	lock, err := acquireLock(paths, clk.Now())
 	if err != nil {

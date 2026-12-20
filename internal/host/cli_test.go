@@ -447,7 +447,10 @@ func TestCLIMigrate(t *testing.T) {
 
 	t.Run("help", func(t *testing.T) {
 		result := cliRun("migrate", "--help")
-		cliTestAssertHelp(t, result, "Usage:", "--config", "FILE", "offline", "backup", "migration")
+		cliTestAssertHelp(t, result, "Usage:", "--config", "FILE", "offline", "backup", "migration", "fingerprint is missing or differs")
+		if strings.Contains(result.stdout, "fingerprint differs") {
+			t.Errorf("help %q still says backup only happens when fingerprint differs", result.stdout)
+		}
 	})
 
 	t.Run("success", func(t *testing.T) {
@@ -966,8 +969,8 @@ func TestCLIUsageAndHelp(t *testing.T) {
 			{[]string{"--help"}, []string{"Usage:", "serve", "migrate", "project", "stats", "version"}},
 			{[]string{"-h"}, []string{"Usage:", "serve"}},
 			{[]string{"help"}, []string{"Usage:", "serve", "migrate", "project", "stats", "version"}},
-			{[]string{"migrate", "--help"}, []string{"Usage:", "--config", "FILE", "offline", "backup"}},
-			{[]string{"help", "migrate"}, []string{"Usage:", "--config", "FILE", "offline", "backup"}},
+			{[]string{"migrate", "--help"}, []string{"Usage:", "--config", "FILE", "offline", "backup", "fingerprint is missing or differs"}},
+			{[]string{"help", "migrate"}, []string{"Usage:", "--config", "FILE", "offline", "backup", "fingerprint is missing or differs"}},
 			{[]string{"project", "--help"}, []string{"Usage:", "add"}},
 			{[]string{"help", "project"}, []string{"Usage:", "add"}},
 			{[]string{"project", "add", "--help"}, []string{"Usage:", "--target", "--config", "PATH"}},

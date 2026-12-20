@@ -2326,6 +2326,57 @@ func TestStartBackupAndFingerprint(t *testing.T) {
 		}
 	})
 
+	t.Run("existing same-second snapshot uses next second", func(t *testing.T) {
+		dir := t.TempDir()
+		paths := pathsOf(dir)
+		dbCheckTestCreateDB(t, paths.Database, false, nil, 4)
+		if err := os.MkdirAll(paths.Backups, 0o700); err != nil {
+			t.Fatalf("creating backup directory: %v", err)
+		}
+		existingPath := filepath.Join(paths.Backups, fixedBackupName)
+		backupTestSeed(t, existingPath)
+		if err := os.Chmod(existingPath, 0o600); err != nil {
+			t.Fatalf("chmod existing backup: %v", err)
+		}
+		existingBefore := backupTestReadFile(t, existingPath)
+		migrations := fstest.MapFS{
+			"sqlite/0001_extra.sql": &fstest.MapFile{Data: []byte("CREATE TABLE extra (id INTEGER PRIMARY KEY);")},
+		}
+		modules := migrationModule("start-backup-next-second", migrations, nil)
+		cfg := startTestConfig(dir)
+		cfg.BackupKeep = 5
+		inst := startTestStart(t, context.Background(), startTestOptions(dir, cfg, modules))
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := inst.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+
+		nextName := "state-20261217T100001Z.db"
+		nextPath := filepath.Join(paths.Backups, nextName)
+		if got := startTestQueryInt(t, nextPath, "SELECT count(*) FROM notes"); got != 4 {
+			t.Errorf("next-second backup notes count = %d, want 4", got)
+		}
+		if got := startTestQueryInt(t, nextPath, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'extra'"); got != 0 {
+			t.Errorf("next-second backup extra table count = %d, want 0 before migration", got)
+		}
+		if after := backupTestReadFile(t, existingPath); !slices.Equal(after, existingBefore) {
+			t.Error("existing same-second snapshot was modified")
+		}
+		names := migrateTestBackupNames(t, paths.Backups)
+		if !slices.Equal(names, []string{fixedBackupName, nextName}) {
+			t.Errorf("backup entries = %v, want [%s %s]", names, fixedBackupName, nextName)
+		}
+		fingerprint, err := computeFingerprintModules(modules(startTestConfig(dir)))
+		if err != nil {
+			t.Fatalf("computeFingerprintModules: %v", err)
+		}
+		dataDirTestCheckFile(t, paths.Fingerprint, 0o600, fingerprint+"\n")
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'extra'"); got != 1 {
+			t.Errorf("extra table count after startup = %d, want 1", got)
+		}
+	})
+
 	t.Run("existing database skips backup when fingerprint matches", func(t *testing.T) {
 		dir := t.TempDir()
 		paths := pathsOf(dir)
