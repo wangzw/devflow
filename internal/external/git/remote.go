@@ -93,11 +93,19 @@ func (r *Runner) FetchTarget(ctx context.Context, dir, target string) error {
 	if err := r.rejectSymbolicTarget(ctx, dir, target); err != nil {
 		return err
 	}
-	hookEnv, err := r.hookDisableEnv(ctx, dir)
+	err := r.runFetch(ctx, dir, []string{"+refs/heads/" + target + ":refs/remotes/origin/" + target})
 	if err != nil {
+		var exitErr *ExitError
+		if errors.As(err, &exitErr) && strings.Contains(exitErr.Stderr, "couldn't find remote ref") {
+			return fmt.Errorf("%w: %w", ErrMissing, exitErr)
+		}
 		return err
 	}
-	fetchArgs := []string{
+	return nil
+}
+
+func fetchArgs(refspecs []string) []string {
+	args := []string{
 		"-c", "remote.origin.followRemoteHEAD=never",
 		"-c", "fetch.bundleURI=",
 		"-c", "fetch.unpackLimit=" + fetchUnpackLimit,
@@ -110,19 +118,130 @@ func (r *Runner) FetchTarget(ctx context.Context, dir, target string) error {
 		"--no-prune",
 		"--refmap=",
 		"origin",
-		"+refs/heads/" + target + ":refs/remotes/origin/" + target,
 	}
-	args, err := r.withCredential(ctx, dir, fetchArgs)
+	return append(args, refspecs...)
+}
+
+func (r *Runner) runFetch(ctx context.Context, dir string, refspecs []string) error {
+	hookEnv, err := r.hookDisableEnv(ctx, dir)
+	if err != nil {
+		return err
+	}
+	args, err := r.withCredential(ctx, dir, fetchArgs(refspecs))
 	if err != nil {
 		return err
 	}
 	_, err = r.run(ctx, call{dir: dir, args: args, env: hookEnv, allowLazyFetch: true})
-	if err != nil {
-		var exitErr *ExitError
-		if errors.As(err, &exitErr) && strings.Contains(exitErr.Stderr, "couldn't find remote ref") {
-			return fmt.Errorf("%w: %w", ErrMissing, exitErr)
-		}
+	return err
+}
+
+// FetchCommits ensures the commits named by shas exist locally in dir,
+// without tags, submodules, pruning, FETCH_HEAD, commit graphs, bundle URIs,
+// configured hooks or automatic maintenance. It returns without fetching when
+// all commits are already local. Otherwise it fetches shas from origin, and if
+// that fails or the commits are still missing it falls back to
+// +refs/heads/*:refs/remotes/origin/*. Fetches may add objects and, on the
+// fallback, create or update refs/remotes/origin/* only. dir must be the root
+// of a repository or worktree. Invalid commit IDs are rejected before git
+// runs. A symbolic remote-tracking ref under refs/remotes/origin/ that points
+// outside refs/remotes/origin/ is rejected before the fallback fetch. Commits
+// still missing after the fallback return ErrMissing, and git failures return
+// *ExitError.
+func (r *Runner) FetchCommits(ctx context.Context, dir string, shas ...string) error {
+	if err := validateCommitIDs(shas); err != nil {
 		return err
+	}
+	if len(shas) == 0 {
+		return nil
+	}
+	if err := r.requireRoot(ctx, dir); err != nil {
+		return err
+	}
+	unique := uniqueCommitIDs(shas)
+	missing, err := r.missingCommits(ctx, dir, unique)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := r.requireOrigin(ctx, dir); err != nil {
+		return err
+	}
+	firstErr := r.runFetch(ctx, dir, unique)
+	if firstErr == nil {
+		if missing, err = r.missingCommits(ctx, dir, unique); err != nil {
+			return err
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+	} else if ctx.Err() != nil {
+		return fmt.Errorf("fetching commits: %w", firstErr)
+	}
+	if err := r.rejectSymbolicRemoteRefs(ctx, dir); err != nil {
+		return err
+	}
+	if err := r.runFetch(ctx, dir, []string{"+refs/heads/*:refs/remotes/origin/*"}); err != nil {
+		return fmt.Errorf("fetching commits: %w", err)
+	}
+	if missing, err = r.missingCommits(ctx, dir, unique); err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if firstErr != nil {
+		return fmt.Errorf("%w: fetching commits: %w", ErrMissing, firstErr)
+	}
+	return fmt.Errorf("%w: %s", ErrMissing, strings.Join(missing, ", "))
+}
+
+func uniqueCommitIDs(shas []string) []string {
+	unique := make([]string, 0, len(shas))
+	seen := make(map[string]struct{}, len(shas))
+	for _, sha := range shas {
+		if _, ok := seen[sha]; ok {
+			continue
+		}
+		seen[sha] = struct{}{}
+		unique = append(unique, sha)
+	}
+	return unique
+}
+
+func (r *Runner) missingCommits(ctx context.Context, dir string, shas []string) ([]string, error) {
+	missing := make([]string, 0)
+	for _, sha := range shas {
+		exists, err := r.commitExists(ctx, dir, sha)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			missing = append(missing, sha)
+		}
+	}
+	return missing, nil
+}
+
+func (r *Runner) rejectSymbolicRemoteRefs(ctx context.Context, dir string) error {
+	out, err := r.run(ctx, call{
+		dir:  dir,
+		args: []string{"for-each-ref", "--format=%(refname)%09%(symref)", "refs/remotes/origin/"},
+	})
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		ref, link, ok := strings.Cut(line, "\t")
+		if !ok || link == "" || strings.HasPrefix(link, "refs/remotes/origin/") {
+			continue
+		}
+		return fmt.Errorf("remote tracking ref %s is a symbolic ref (pointing to %s); not fetching", ref, link)
 	}
 	return nil
 }
