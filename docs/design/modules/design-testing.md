@@ -389,7 +389,7 @@ flowchart TB
 | 规则文件的测试 | 已实现 | `internal/reconcile/rulesfile_test.go`、`internal/reconcile/rulesfile_flow_test.go` |
 | 脚本测试 | 已实现 | `skills/devflow-workflow/scripts/tests/run.sh` |
 | 评测 | 已实现 | `internal/testkit/evals`、`internal/testkit/evals/scenarios` |
-| 验收 | 未实现 | — |
+| 验收 | 部分实现 | `tools/acceptance/records/2026-12-20.md`（跳过长时间等待和外部故障类检查，部分旅程和检查项未验证） |
 | 遥测的测试 | 已实现 | `internal/telemetry`、`internal/testkit/l2/telemetry`、`internal/host/l3`、`internal/testkit/perf` |
 | 回放的测试 | 已实现 | `internal/dashboard`、`internal/testkit/l2/dashboard`、`internal/testkit/scenarios/replayreads` |
 | 统计的测试 | 已实现 | `internal/stats`、`internal/testkit/l2/stats`、`internal/testkit/scenarios/stats`、`internal/host/l3` |
