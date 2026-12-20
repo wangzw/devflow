@@ -9,6 +9,7 @@ devflow 让几个 Claude Code 会话在同一台机器上分工完成开发工�
 - Linux 或 macOS，amd64 或 arm64。
 - git 2.41 或更新的版本、curl，以及已经登录的 GitHub CLI（`gh auth login`）。改动规模按提交读 `.gitattributes`，更早的版本上算不出来，服务的其他功能照常。启动脚本 `cr.sh` 用 curl 检查服务是否应答。
 - Claude Code 2.1.330 或更新的版本，更早的版本里查询通知的定时任务 7 天就到期。
+- develop-convention skill。devflow 的发布包只有 devflow-workflow 这个 skill，develop-convention 要按下面“安装”一节手动安装。
 
 ## 安装
 
@@ -35,6 +36,15 @@ install -m 0755 "$dir/devflow-$version-$platform" ~/.local/bin/devflow
 tar -xzf "$dir/devflow-workflow-$version.tar.gz" -C ~/.claude/skills
 ~/.local/bin/devflow version
 ```
+
+devflow 的发布包只有 devflow-workflow 这个 skill。develop-convention 是另一个 skill，要手动安装：从 https://github.com/wangzw/develop-convention 克隆仓库，运行其中的 `scripts/install.sh develop-convention`，默认装到 `~/.claude/skills/develop-convention`：
+
+```sh
+git clone https://github.com/wangzw/develop-convention.git "$dir/develop-convention"
+(cd "$dir/develop-convention" && scripts/install.sh develop-convention)
+```
+
+用 `CLAUDE_SKILLS_DIR` 或安装脚本的 `--dest` 指定 skills 目录时，两个 skill 要装到同一个目录。
 
 写配置 `~/.config/devflow/config.yaml`。规则文件随 skill 安装，必须写明它的位置：
 
