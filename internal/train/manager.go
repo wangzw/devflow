@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/wangzw/devflow/internal/apperr"
 	"github.com/wangzw/devflow/internal/clock"
 	"github.com/wangzw/devflow/internal/dbtx"
 	"github.com/wangzw/devflow/internal/external"
@@ -31,6 +33,14 @@ const (
 // errManagerStopping is returned when a runtime would be created while the
 // manager is stopping or has stopped.
 var errManagerStopping = errors.New("train is stopping")
+
+// managerProjectError marks invalid resolved project metadata; Resolve maps it
+// to an invalid-request problem.
+type managerProjectError struct {
+	detail string
+}
+
+func (e *managerProjectError) Error() string { return e.detail }
 
 // newManagerGitHubFactory builds a per-project shared GitHub REST factory.
 // Tests replace it to inspect the configuration without network access.
@@ -359,13 +369,79 @@ func (m *Manager) ensureProjectRuntime(ctx context.Context, project external.Pro
 	return m.reconcileProject(ctx, project)
 }
 
+// Resolve resolves project in one read-only transaction using Sessions.ProjectOf
+// and returns the project's synchronized Service. An empty project uses the
+// caller's default project. It starts or replaces the runtime on demand, maps
+// session and configuration failures to merge-train problems, and refuses new
+// work while the manager is stopping.
+func (m *Manager) Resolve(ctx context.Context, project string) (*Service, error) {
+	if m == nil {
+		return nil, newInternalProblem(nil, errors.New("train: manager is nil"))
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m.managerStopping() {
+		return nil, m.stoppingProblem()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, contextProblem(m.problemService(), err)
+	}
+
+	var resolved external.Project
+	readErr := dbtx.Read(ctx, m.db, func(tx *gorm.DB) error {
+		found, err := m.sessions.ProjectOf(ctx, tx, project)
+		if err != nil {
+			return err
+		}
+		resolved = found
+		return nil
+	})
+	if readErr != nil {
+		return nil, m.resolveReadProblem(readErr)
+	}
+	if m.managerStopping() {
+		return nil, m.stoppingProblem()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, contextProblem(m.problemService(), err)
+	}
+
+	svc, err := m.reconcileProjectRuntime(ctx, resolved)
+	if err != nil {
+		return nil, m.resolveRuntimeProblem(resolved, err)
+	}
+	if m.managerStopping() {
+		return nil, m.stoppingProblem()
+	}
+	return svc, nil
+}
+
 func (m *Manager) reconcileProject(ctx context.Context, project external.Project) error {
-	return m.runProjectOp(ctx, project.ID, project.Name, func() error {
+	_, err := m.reconcileProjectRuntime(ctx, project)
+	return err
+}
+
+func (m *Manager) reconcileProjectRuntime(ctx context.Context, project external.Project) (*Service, error) {
+	var svc *Service
+	err := m.runProjectOp(ctx, project.ID, project.Name, func() error {
 		if m.managerStopping() {
 			return errManagerStopping
 		}
-		return m.reconcileProjectInner(ctx, project)
+		found, err := m.reconcileProjectInner(ctx, project)
+		if err != nil {
+			return err
+		}
+		svc = found
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	if svc == nil {
+		return nil, fmt.Errorf("train: project %s: runtime is not available", project.Name)
+	}
+	return svc, nil
 }
 
 func (m *Manager) removeProjectRuntime(ctx context.Context, rt *managerRuntime) error {
@@ -426,9 +502,9 @@ func (m *Manager) runProjectOp(ctx context.Context, id external.ProjectID, proje
 	}
 }
 
-func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Project) error {
+func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Project) (*Service, error) {
 	if err := validateManagerProject(project); err != nil {
-		return err
+		return nil, err
 	}
 	m.mu.Lock()
 	existing := m.runtimes[project.ID]
@@ -436,26 +512,29 @@ func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Pr
 
 	cfg, err := m.effectiveConfig(project)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if existing != nil && managerRuntimeMatches(existing, project, cfg) {
-		return nil
+		if m.managerStopping() {
+			return nil, errManagerStopping
+		}
+		return existing.svc, nil
 	}
 	if m.managerStopping() {
-		return errManagerStopping
+		return nil, errManagerStopping
 	}
 	factory, err := m.buildGitHubFactory(project, cfg)
 	if err != nil {
-		return fmt.Errorf("configuring GitHub client: %w", err)
+		return nil, fmt.Errorf("configuring GitHub client: %w", err)
 	}
 	if existing != nil {
 		if stopErr := existing.svc.Stop(ctx); stopErr != nil {
-			return fmt.Errorf("stopping replaced runtime: %w", stopErr)
+			return nil, fmt.Errorf("stopping replaced runtime: %w", stopErr)
 		}
 		m.removeRuntime(project.ID, existing)
 	}
 	if m.managerStopping() {
-		return errManagerStopping
+		return nil, errManagerStopping
 	}
 	svc, err := New(Options{
 		Project:       project,
@@ -468,21 +547,21 @@ func (m *Manager) reconcileProjectInner(ctx context.Context, project external.Pr
 		GitHubFactory: factory,
 	})
 	if err != nil {
-		return fmt.Errorf("creating service: %w", err)
+		return nil, fmt.Errorf("creating service: %w", err)
 	}
 	if err := svc.Start(ctx); err != nil {
 		m.stopFailedRuntime(svc)
-		return fmt.Errorf("starting service: %w", err)
+		return nil, fmt.Errorf("starting service: %w", err)
 	}
 	m.mu.Lock()
 	if m.managerStoppingLocked() {
 		m.mu.Unlock()
 		m.stopFailedRuntime(svc)
-		return errManagerStopping
+		return nil, errManagerStopping
 	}
 	m.runtimes[project.ID] = &managerRuntime{project: project, cfg: cfg, svc: svc}
 	m.mu.Unlock()
-	return nil
+	return svc, nil
 }
 
 func (m *Manager) effectiveConfig(project external.Project) (Config, error) {
@@ -503,13 +582,13 @@ func (m *Manager) effectiveConfig(project external.Project) (Config, error) {
 
 func validateManagerProject(project external.Project) error {
 	if project.ID <= 0 {
-		return errors.New("project ID must be positive")
+		return &managerProjectError{detail: "project ID must be positive"}
 	}
 	if strings.TrimSpace(project.Name) == "" {
-		return errors.New("project name is required")
+		return &managerProjectError{detail: "project name is required"}
 	}
 	if strings.TrimSpace(project.Target) == "" {
-		return errors.New("project target is required")
+		return &managerProjectError{detail: "project target is required"}
 	}
 	return nil
 }
@@ -572,7 +651,7 @@ func (m *Manager) buildGitHubFactory(project external.Project, cfg Config) (gith
 func splitManagerProjectName(name string) (owner, repo string, err error) {
 	owner, repo, ok := strings.Cut(name, "/")
 	if !ok || strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || strings.Contains(repo, "/") {
-		return "", "", fmt.Errorf("invalid project name %q", name)
+		return "", "", &managerProjectError{detail: fmt.Sprintf("invalid project name %q", name)}
 	}
 	return owner, repo, nil
 }
@@ -693,4 +772,79 @@ func (m *Manager) logWarn(msg string, args ...any) {
 	if m != nil && m.logger != nil {
 		m.logger.Warn(msg, args...)
 	}
+}
+
+func (m *Manager) logError(msg string, args ...any) {
+	if m != nil && m.logger != nil {
+		m.logger.Error(msg, args...)
+	}
+}
+
+// problemService adapts the manager logger to the skeleton error helpers that
+// expect a Service for logging.
+func (m *Manager) problemService() *Service {
+	if m == nil {
+		return nil
+	}
+	return &Service{logger: m.logger}
+}
+
+func (m *Manager) stoppingProblem() *problem.Error {
+	p := baseServerProblem()
+	p.Detail = errManagerStopping.Error()
+	return p
+}
+
+func (m *Manager) resolveReadProblem(err error) *problem.Error {
+	if isContextError(err) {
+		return contextProblem(m.problemService(), err)
+	}
+	if code, ok := apperr.CodeOf(err); ok {
+		detail := apperrMessage(err)
+		switch code {
+		case apperr.UnknownProject:
+			return newNotFoundProblem("project not found", detail)
+		case apperr.InvalidArgument, apperr.NoSessionKey, apperr.NotRegistered, apperr.TakenOver:
+			return newInvalidRequestProblem(detail, nil)
+		}
+	}
+	return newInternalProblem(m.problemService(), err)
+}
+
+func (m *Manager) resolveRuntimeProblem(project external.Project, err error) *problem.Error {
+	if errors.Is(err, errManagerStopping) {
+		return m.stoppingProblem()
+	}
+	if isContextError(err) {
+		return contextProblem(m.problemService(), err)
+	}
+	var problemErr *problem.Error
+	if errors.As(err, &problemErr) && problemErr != nil {
+		return problemErr
+	}
+	var configErr *problem.ConfigError
+	if errors.As(err, &configErr) && configErr != nil {
+		m.logError("train project configuration error", "project", project.Name, "project_id", project.ID, "error", err)
+		return newProblemError(
+			http.StatusInternalServerError,
+			errorCodeConfigError,
+			"configuration error",
+			configErr.Error(),
+			nil,
+			nil,
+		)
+	}
+	var projectErr *managerProjectError
+	if errors.As(err, &projectErr) && projectErr != nil {
+		return newInvalidRequestProblem(projectErr.Error(), nil)
+	}
+	return newInternalProblem(m.problemService(), err)
+}
+
+func apperrMessage(err error) string {
+	var appErr *apperr.Error
+	if errors.As(err, &appErr) && appErr != nil && appErr.Detail != "" {
+		return appErr.Detail
+	}
+	return err.Error()
 }
