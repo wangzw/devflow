@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func (c *metaTestClock) Advance(d time.Duration) {
 type metaTestRequest struct {
 	method      string
 	path        string
+	escapedPath string
 	query       string
 	ifNoneMatch string
 }
@@ -50,6 +52,7 @@ func newMetaTestHarness(t *testing.T, handler http.HandlerFunc, mutate func(*Con
 		record := metaTestRequest{
 			method:      r.Method,
 			path:        r.URL.Path,
+			escapedPath: r.URL.EscapedPath(),
 			query:       r.URL.RawQuery,
 			ifNoneMatch: r.Header.Get("If-None-Match"),
 		}
@@ -112,6 +115,15 @@ func metaTestProtectionPath(branch string) string {
 
 func metaTestRulesetPath(branch string) string {
 	return "/repos/owner/repo/rules/branches/" + branch
+}
+
+func metaTestEscapedBranch(branch string) string {
+	replacer := strings.NewReplacer("%", "%25", "#", "%23", " ", "%20")
+	segments := strings.Split(branch, "/")
+	for i, segment := range segments {
+		segments[i] = replacer.Replace(segment)
+	}
+	return strings.Join(segments, "/")
 }
 
 // TestRequiredChecksMergeAndSources checks protection and ruleset merging, app identity mapping, All, and Sources ordering.
@@ -316,11 +328,26 @@ func TestRequiredChecksMergeAndSources(t *testing.T) {
 				Sources: []string{"branch_protection"},
 			},
 		},
+		{
+			name:             "branch with escapable segments",
+			branch:           "release/with space#hash%percent",
+			protectionStatus: http.StatusNotFound,
+			protectionBody:   `{"message":"Branch not protected"}`,
+			rulesetStatus:    http.StatusOK,
+			rulesetBody:      `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"unit","integration_id":0}]}}]`,
+			want: RequiredChecks{
+				Checks:  []RequiredCheck{{Context: "unit"}},
+				Sources: []string{"ruleset"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			protectionPath := metaTestProtectionPath(tt.branch)
 			rulesetPath := metaTestRulesetPath(tt.branch)
+			escapedBranch := metaTestEscapedBranch(tt.branch)
+			wantEscapedProtection := "/repos/owner/repo/branches/" + escapedBranch + "/protection"
+			wantEscapedRuleset := "/repos/owner/repo/rules/branches/" + escapedBranch
 			h := newMetaTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case protectionPath:
@@ -347,8 +374,14 @@ func TestRequiredChecksMergeAndSources(t *testing.T) {
 			if reqs[0].method != http.MethodGet || reqs[0].path != protectionPath || reqs[0].query != "" {
 				t.Fatalf("request[0] = %+v; want GET %s with empty query", reqs[0], protectionPath)
 			}
+			if reqs[0].escapedPath != wantEscapedProtection {
+				t.Fatalf("request[0].escapedPath = %q; want %q", reqs[0].escapedPath, wantEscapedProtection)
+			}
 			if reqs[1].method != http.MethodGet || reqs[1].path != rulesetPath || reqs[1].query != "" {
 				t.Fatalf("request[1] = %+v; want GET %s with empty query", reqs[1], rulesetPath)
+			}
+			if reqs[1].escapedPath != wantEscapedRuleset {
+				t.Fatalf("request[1].escapedPath = %q; want %q", reqs[1].escapedPath, wantEscapedRuleset)
 			}
 		})
 	}
