@@ -20,6 +20,7 @@
 - 核对开着的等待记录：等的冲突条目是否已经结束，等负载时本机是否还有进行中的工作，开着是否超过规则文件的时限。
 - 核对 Bug 修复单元的引入于：是否登记，送审时是否还是未查明，是否与代码追溯一致；告诉 `stats` 冲突的异常是否说明过原因（REQ-reconcile-057 至 REQ-reconcile-062、REQ-stats-020）。
 - 核对单元的规模：最近一次派发或计划变更时计划的工作项数、计划预计的代码行数，以及最近一次送审的代码行数，是否超过规则文件的上限（REQ-reconcile-063 至 REQ-reconcile-069）。只提示，不拒绝登记，再拆还是保留由 owner 决定。
+- 按规则文件的 `same-change` 核对上车合并段与锚点事件（当前为最近一次批准）的改动身份，不同时提出 `approval-content-changed`（REQ-reconcile-070、REQ-reconcile-071）。
 - 任务登记完成时，立即核对这个任务和它的单元。
 - 把读不到外部系统和规则文件无效作为异常提出，期间暂停依赖它们的核对。
 - 保管异常从发现到消失的全过程，新出现的只通知一次；给回放提供异常的历史和服务没有运行的时段（REQ-replay-014、REQ-replay-016）。
@@ -40,6 +41,7 @@
 | 术语 | English | 适用范围 | 定义 |
 |---|---|---|---|
 | 依据 | basis | 本模块 | 判定一条异常时的关键事实，说明原因之后用来判断情况是否变了。 |
+| 锚点事件 | anchor event | 本模块 | `same-change` 规则指定的 previous 事件；在被核对的 `boarded` 事件之前、当前生命周期内最近的未删除同类事件。 |
 | 冻结 | freeze | 本模块 | 一种核对暂时没有答案时的处理：不新增、不消失；来源恢复或服务恢复时宽限时间重新起算，其他原因的冻结不影响宽限。 |
 
 ## 外部接口契约
@@ -194,6 +196,12 @@ previous:
     same-commit: true          # 与前一件事是同一个提交
     tell: [owner, assignee]
 
+  - event: boarded
+    previous: [approved, unboarded]
+    same-change: approved      # 与锚点事件的改动身份相同
+    require: board-dependencies-met
+    tell: [owner, assignee]
+
   - event: completed
     kind: task
     require: children-ended
@@ -255,6 +263,7 @@ limits:
 | `previous` | `event` | 是 | 受核对的事。不能是 `created` 和 `replanned` |
 | `previous` | `previous` | 与 `require` 至少有一个 | 允许的前一件事 |
 | `previous` | `same-commit` | 否 | 为真时，要求与前一件事的提交相同，两件都没有写提交也算相同。写了它就必须有 `previous` |
+| `previous` | `same-change` | 否 | 值为一个规范事件名，作为锚点事件；该事件必须出现在同一规则的 `previous` 列表中。同一规则不能同时写 `same-commit` 和 `same-change`，`same-change` 只能出现一次且值非空；未知事件名、空值、未在 `previous` 中列出、与 `same-commit` 并存都使规则文件无效（`rules-invalid`），不静默忽略。规则键本身不写死 `boarded` 或 `approved`，服务按配置的锚点事件执行；仓库在本任务中只在 `boarded` 规则上启用 `same-change: approved` |
 | `previous` | `require` | 与 `previous` 至少有一个 | 登记这件事时应当成立的条件 |
 | `issue-state` | `event` | 是 | 条目最近的一件事，或 `unit-dispatched` |
 | `issue-state` | `state` | 是 | 允许的状态标签，取自 `status-labels`；`none` 表示没有状态标签 |
@@ -280,19 +289,22 @@ limits:
 
 `target-ci-*` 不属于任何条目，`tell` 只能写 `owner`，指本项目所有条目的 owner，规则里也不能写 `kind`。
 
+`same-change` 是可选键。只有规则文件写了它，服务才核对合并段与锚点的改动身份；没有写时不执行这项核对。服务不认识流程，不内置 `boarded` 应该沿用哪件事的批准，只按规则配置的锚点事件执行（REQ-reconcile-070、REQ-reconcile-071）。
+
 以下情况使整份文件无效，其中任何一条规则都不采用：
 
 - 不是合法的 YAML，缺少顶层键，或者有不认识的键、名字和取值。
 - `expect` 里的事不用于这条规则的条目种类。例如 `after: started` 不写 `kind` 而 `expect` 是 `submitted`，因为开工也用于工作项。
 - 时限没有平时用时可比而写成倍数。有平时用时的是事件和 `target-ci-started`。
-- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事。`content` 的重复以 `event` 和 `kind` 为单位，`kind` 不同（包括一条不写）不算重复。`waits` 里有两条的 `wait` 相同，`limits` 里有两条的 `limit` 相同，也算重复。
+- `previous` 的 `same-change` 写了未知事件名、空值，或者写的事件不在本规则的 `previous` 中；`same-change` 在同一规则里出现多次，或者与 `same-commit` 并存。
+- 两条规则重复：`within` 的 `after`、`kind`、`expect` 和 `tell` 都相同，或者 `previous`、`issue-state` 里有两条用于同一种条目的同一件事；`previous` 里同一种条目的同一件事如果 `same-change` 锚点不同，同样算冲突的重复规则。`content` 的重复以 `event` 和 `kind` 为单位，`kind` 不同（包括一条不写）不算重复。`waits` 里有两条的 `wait` 相同，`limits` 里有两条的 `limit` 相同，也算重复。
 
 ## 依赖
 
 | 依赖 | 用途 | 约束 |
 |---|---|---|
 | [notify](design-notify.md) | `Publish`，在同一个事务里把新异常保存为通知 | 名单为空时不产生通知 |
-| [ledger](design-ledger.md) | 条目、事件和它们的自报内容、统计信息（含计划规模）、改动规模、依赖、暂停的时段、平时用时、登记过的分支和提交，开着的等待记录，本机有没有进行中的工作，引入于、代码追溯的结果和缺陷来源的起点，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
+| [ledger](design-ledger.md) | 条目、事件和它们的自报内容、统计信息（含计划规模）、改动规模、改动身份、依赖、暂停的时段、平时用时、登记过的分支和提交，开着的等待记录，本机有没有进行中的工作，引入于、代码追溯的结果和缺陷来源的起点，账的变化，登记决策 | 不从事件重新推导当前状态和依赖是否满足 |
 | [session](design-session.md) | 识别调用者，把会话编号换成名字 | 两个工具都先调用 `Require` |
 | [external](design-external.md) | 外部情况、读不到的时段、提交之间的关系、立即观察 | 查询提交和立即观察不在事务里调用 |
 | `internal/clock` | 当前时间、核对的间隔和立即核对之前的等待 | 测试时替换 |
@@ -392,7 +404,7 @@ flowchart TB
 
 ### 异常的种类
 
-下表是外部系统与账不一致的核对，第一列的编号只在本文使用。“分支”都按名字认，同一个名字在远端和几个克隆里算一个分支（REQ-operations-011）。
+下表是外部系统与账不一致和批准内容的核对，第一列的编号只在本文使用。“分支”都按名字认，同一个名字在远端和几个克隆里算一个分支（REQ-operations-011）。
 
 | | 种类 | 什么时候成立 | 接收者 |
 |---|---|---|---|
@@ -401,18 +413,19 @@ flowchart TB
 | 3 | `issue-left-open` | 条目已结束，issue 开着，而且不属于第 10 种（REQ-reconcile-007） | 落地或完成的单元是 assignee，任务和撤回的单元是 owner |
 | 4 | `ref-unrecorded` | 有分支、worktree 或 PR，它的分支不是目标分支，也没有登记在任何 `started` 或 `boarded` 里（REQ-reconcile-008） | 本项目所有条目的 owner |
 | 5 | `ref-left-behind` | 单元已结束，它或它的工作项登记过的分支还在；或者单元没有结束，离开合并列车的合并段的分支还在，或者当前状态是已送审、已批准、已上车或已下车时，旧的工作分支和已经结束的工作项的分支还在。分支还在指远端或克隆里有这个分支、有检出这个分支的 worktree，或者有用它的开着的 PR（REQ-reconcile-009、REQ-reconcile-042） | assignee |
-| 6 | `commits-after-submit` | 单元的当前状态是已送审或已批准，工作分支上有送审或批准的提交之后的新提交（REQ-reconcile-010） | owner、assignee |
+| 6 | `commits-after-submit` | 单元的当前状态是已送审或已批准，工作分支上有送审或批准的提交之后的新提交（REQ-reconcile-010）；只看工作分支，合并段在 merge-train 中机械重建不改变这一种（REQ-reconcile-071） | owner、assignee |
 | 7 | `branch-missing` | 条目没有结束，最近一次写了分支的开工之后，它和所属单元都没有结束过，而这个分支在远端和全部克隆里都没有（REQ-reconcile-011） | assignee |
 | 8 | `landed-commit-missing` | 单元的当前状态是已落地，登记的提交不在目标分支上（REQ-reconcile-012） | owner、assignee |
 | 9 | `issue-state-mismatch` | 条目没有结束，issue 也开着，状态标签与规则文件不符（REQ-reconcile-013） | 规则的 `by` |
 | 10 | `issue-reopened` | 条目已结束，issue 开着，而且最近一次重开晚于条目结束；落地和完成的单元、完成的任务改用更早的时刻比较，见下文（REQ-reconcile-014） | owner |
 | 11 | `target-commit-unrecorded` | 项目登记之后进入目标分支的提交，不属于任何登记过的合并段，也不属于会话登记过的落地（REQ-reconcile-015） | 本项目所有条目的 owner |
+| 12 | `approval-content-changed` | 匹配 `same-change` 规则的 `boarded` 事件与锚点事件均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同（REQ-reconcile-070）；详见[批准内容](#批准内容) | 规则的 `tell`：owner、assignee |
 
 容易判断错的地方：
 
 - 第 4 种按分支名合并，一个分支和它的 worktree、PR 是一条。没有检出分支的 worktree 按路径单独算，PR 的分支不在本仓库里的按 PR 单独算。
 - 第 5 种每个分支一条，单元结束前后用同一个标识。单元已结束的，核对它或它的工作项登记过的分支，登记在另一个没有结束的单元上的不算。单元没有结束的，核对两种：已经离开合并列车的合并段分支，以及当前状态是已送审、已批准、已上车或已下车时，旧的工作分支和已经结束的工作项的分支。离开指单元现在不是已上车，或者已上车而最近一次上车写的是另一个分支，单元返工期间也算。正在使用的不算：单元的当前工作分支，不论工作项是否也登记过同一个分支；已上车时最近一次上车写的分支；另一个没有结束的条目当前正在用的分支，也就是那个单元的当前工作分支（最近一次登记的工作分支），或者它已上车时最近一次登记的合并段分支，或者另一个没有结束的工作项自己当前的工作分支，历史上登记过、已经不再用的不算；目标分支。两个没有结束的单元都登记过同一分支、又都换走了的，两个都报。单元在实施或返工（已派发、进行中、已退回、已重新开始）时，不核对工作项和旧的工作分支，skill 规定工作项汇合之后、送审之前清理。
-- 第 6 种不能只比较末端是否相同：没有推送时，远端的末端比送审的提交旧，这不是新提交。末端从送审的提交不可达，从目标分支的末端也不可达，才算有新提交，都用 `external.NotReachable` 判断。每一处的末端各判断一次。已批准的单元用批准的提交代替送审的提交，批准时没有写提交的仍用送审的；没有提交的单元不核对。
+- 第 6 种不能只比较末端是否相同：没有推送时，远端的末端比送审的提交旧，这不是新提交。末端从送审的提交不可达，从目标分支的末端也不可达，才算有新提交，都用 `external.NotReachable` 判断。每一处的末端各判断一次。已批准的单元用批准的提交代替送审的提交，批准时没有写提交的仍用送审的；没有提交的单元不核对。这一种仍只看工作分支上的新提交，不因合并段在 merge-train 中机械重建、内容相同时沿用批准而改变或跳过；批准之后工作分支又有新提交的照常提出。
 - 工作分支改写过历史、重新送审时又没有推送的，远端和别的克隆里还留着改写之前的末端，它也不是新提交。因此第 6 种另外要求，这一处的末端变为现在的提交的时刻（`Place.ChangedAt`）晚于单元最近一次送审的登记时刻。已批准的单元也与送审的时刻比较，否则送审与批准之间的新提交会漏掉。最近一次送审是补登的，登记的时刻不可靠，不加这个条件。改写之前的推送与重新送审落在同一个观察间隔里的，仍会提出，由会话说明原因。
 - 工作项的所属单元已结束的，工作项按已结束处理，第 7 种和[时限](#时限)都不核对它，`dependency-never-met` 不把它作为等待的一方核对，已经提出的随之消失；它留下的分支由第 5 种在单元上核对。单元重新开始之后，工作项自己还没有登记过新的改变状态的事的，同样处理，因为它停在单元上一次结束之前的状态。
 - 第 8 种把核对范围内当前状态是已落地的单元登记的提交，一次交给 `external.NotReachable`，`from` 取快照里的 `TargetHead`。每次核对都重新判断，所以误强推之后把目标分支推回原处，异常随即消失。
@@ -436,6 +449,7 @@ flowchart TB
 | `dependency-never-met` | 等待方和依赖 | 等待方或被等的一方最近的事件，被等的是工作项时还有它所属单元最近的事件 | — |
 | `overdue` | 规则，加上条目或项目 | 从说明的时刻起又满一个时限（REQ-reconcile-038） | 见[时限](#时限) |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet` | 受核对的那件事 | 不再提出（REQ-reconcile-039） | — |
+| `approval-content-changed` | `boarded` 事件（键 `event/<boarded event ID>`） | 不再提出 | `ledger`（改动身份） |
 | `content-incorrect` | 受核对的那件事 | 这件事多出一处说明时没有的不对；只是少了几处的不算 | — |
 | `wait-conflict-ended`、`wait-load-idle` | 等待记录 | 不再为这条等待记录提出（REQ-reconcile-056） | — |
 | `wait-overdue` | 等待记录 | 从说明的时刻起又满一个时限（REQ-reconcile-038） | — |
@@ -520,10 +534,45 @@ flowchart TB
 | `previous-mismatch` | 前一件事不在规则的 `previous` 里（REQ-reconcile-027） |
 | `commit-mismatch` | 规则写了 `same-commit`，前一件事在 `previous` 里，而 `ledger.SameCommit` 认为两件事的提交不同，或者只有一件写了提交（REQ-reconcile-029）。两件都没有写的算相同。说明文字写明两个提交，缺少的写明是哪一件事没有写 |
 | `condition-unmet` | 条件在登记这件事时不成立，现在仍不成立（REQ-reconcile-030） |
+| `approval-content-changed` | 匹配 `same-change` 规则的 `boarded` 事件与锚点的改动身份均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同（REQ-reconcile-070）。锚点选取、冻结和无宽限时间见[批准内容](#批准内容) |
 
 条件只看条目最近一次这种事，登记时是否成立取事件里保存的结果。补登的事没有这个结果，不核对条件，只核对次序。上车之后又登记了下车的，任务完成之后又重新开始的，算已经改正，不再核对那一次的条件。
 
 核对的范围是没有结束的条目、上次核对之后有新变化的条目，以及清单里还有这三种异常的条目。结束之前漏掉的一步因此能在结束之后提出，而规则文件改动之后，不会用新规则重新追究早已结束的条目。核对的用时也不随已结束的条目增长。
+
+### 批准内容
+
+`previous` 规则可以写 `same-change: <anchor-event>`，指定一个 ledger 事件名作为锚点事件（REQ-reconcile-070）。只有规则文件配置了这个键才执行这项核对；服务不认识流程，不内置 `boarded` 应该沿用哪件事的批准，只按配置的锚点事件执行。仓库在本任务中只在 `boarded` 规则上配置 `same-change: approved`。
+
+对每个匹配 `same-change` 规则的 `boarded` 事件 B（所属事项 I）：
+
+1. 锚点事件类型为规则中的 A（当前为 `approved`）。在事项 I 的事件序列中，找到 B 之前最近一次未删除的生命周期起点（`created` 或 `reopened`），再找它之后、B 之前最新的未删除 A 类事件。生命周期起点之前的事件不参与。没有锚点事件时不提出该异常，次序问题由现有 `previous` 检查负责。
+2. 读取 B 和锚点事件的身份行。B 或锚点任一为 `no-commits` 时，没有可比较的提交或基点，不做内容断言，也不冻结。存在事件但没有身份行（旧事件或尚未初始化）时，冻结该检查。
+3. 任一身份为 `pending` 或 `unavailable` 时，冻结 `approval-content-changed` 的候选键，等待 ledger 后台结果；不得提出异常，也不得当作相等放行后清掉原有异常。
+4. 两者均为 `ready` 时，先比较 `Version`、`Rules`、`ObjectFormat`。任一不同表示身份不可比较或算法已过期：冻结候选键，不提出异常，等待 ledger 重算或修复；不得直接判为相等。三者相同后比较 `Digest` 与 `Files`：两者都相同则不产生候选；任一不同则提出 `approval-content-changed`。`Base`、`Tip` 不同本身不构成异常。
+5. 没有规则、规则关闭或规则文件无效时不执行此项检查；规则文件无效或缺失时纳入现有的规则冻结集合。现有 `commits-after-submit`、`commit-mismatch`、`previous-mismatch` 等行为不变；工作分支批准后的新提交仍由 `commits-after-submit` 处理。
+
+| 异常种类 | 什么时候成立 | 宽限时间 | 接收者 |
+|---|---|---|---|
+| `approval-content-changed` | 上述两者身份均为 `ready`，`Version`、`Rules`、`ObjectFormat` 相同，而 `Digest` 或 `Files` 任一不同 | 没有 | 规则 `tell` 指定的接收者（当前 `owner`、`assignee`），与现有 `previous` 异常一致 |
+
+- 候选键固定为 `event/<boarded event ID>`，同一 `boarded` 事件始终同一身份；关联事项为单元条目。
+- 说明文字只写事实：`boarded` 事件编号、锚点事件编号、两个提交或基点，以及两个摘要或状态；不写会话名，不泄露凭据。
+- 不设宽限期，内容不同立即提出。异常消失和恢复由现有的比较循环按候选键处理；已存在且内容仍不同时保持同一异常，不重复通知。
+- `reconcile.dismiss` 针对该键说明原因后，同一 `boarded` 事件的该异常不再提出；之后内容改为相同再变不同，也不针对同一事件重复提出（现有按种类和键的抑制语义）。
+- 规则文件缺失或无效时，该种类加入现有按规则冻结的种类集合；任务和非 `boarded` 事项不受影响。
+
+| 情况 | 处理 |
+|---|---|
+| B 或锚点为 `no-commits` | 不做内容断言，也不冻结 |
+| 存在事件但没有身份行（旧事件或尚未初始化） | 冻结该检查 |
+| B 或锚点为 `pending` 或 `unavailable` | 冻结候选键，不提出，不判为相等，不清掉原有异常 |
+| 两者为 `ready`，`Version`、`Rules`、`ObjectFormat` 任一不同 | 冻结候选键，不提出，不判为相等，等待 ledger 重算或修复 |
+| 两者为 `ready`，三个元数据相同，`Digest` 和 `Files` 都相同 | 不产生候选 |
+| 两者为 `ready`，三个元数据相同，`Digest` 或 `Files` 任一不同 | 提出 `approval-content-changed` |
+| `Base` 或 `Tip` 不同 | 本身不构成异常 |
+| 规则缺失、关闭或无效 | 不执行；规则缺失或无效时按规则冻结 |
+| 已说明原因 | 同一 `boarded` 事件的该异常不再提出，内容变化也不重复提出 |
 
 ### 自报内容
 
@@ -643,7 +692,7 @@ flowchart TB
 |---|---|
 | 新内容有效 | 从这次核对起使用 |
 | 新内容无效，或者文件读不到 | 继续用上一份有效的内容。连续两次核对都是这样，才提出 `rules-invalid`，避开文件正在更新的瞬间 |
-| 启动时就无效 | 依赖规则文件的核对冻结：`overdue`、`issue-state-mismatch`、`previous-mismatch`、`commit-mismatch`、`condition-unmet`、`content-incorrect`、`wait-overdue` 和 `over-limit`。`rules-invalid` 照上一行提出 |
+| 启动时就无效 | 依赖规则文件的核对冻结：`overdue`、`issue-state-mismatch`、`previous-mismatch`、`commit-mismatch`、`condition-unmet`、`approval-content-changed`、`content-incorrect`、`wait-overdue` 和 `over-limit`。`rules-invalid` 照上一行提出 |
 
 规则冻结期间，次序和条件的核对不前移自己的处理位置，恢复之后补上期间登记的事。删掉一条规则，由它得出的异常在下一次核对时消失。
 
