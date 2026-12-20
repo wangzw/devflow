@@ -190,6 +190,43 @@ func (c *Client) Authenticate(ctx context.Context) error {
 	return err
 }
 
+// Token returns the cached GitHub credential, obtaining it lazily with
+// `gh auth token --hostname github.com` when none is cached. Failures wrap
+// ErrAuth and are redacted. Safe for concurrent use.
+func (c *Client) Token(ctx context.Context) (string, error) {
+	if tok := c.creds.token(); tok != "" {
+		return tok, nil
+	}
+	flight, cached, leader := c.creds.startLoad()
+	if cached != "" {
+		return cached, nil
+	}
+	if leader {
+		_, err := c.creds.refreshWith(ctx, c.clearAuthState)
+		tok := ""
+		if err == nil {
+			tok = c.creds.token()
+		}
+		c.creds.finishLoad(flight, tok, err)
+		return tok, err
+	}
+	select {
+	case <-flight.done:
+		return flight.tok, flight.err
+	case <-ctx.Done():
+		select {
+		case <-flight.done:
+			return flight.tok, flight.err
+		default:
+		}
+		cause := context.Cause(ctx)
+		if cause == nil {
+			cause = ctx.Err()
+		}
+		return "", fmt.Errorf("caller ended before GitHub login credentials were obtained: %w", cause)
+	}
+}
+
 func (c *Client) clearAuthState() {
 	c.endMu.Lock()
 	c.quota.reset()
@@ -732,8 +769,5 @@ func linkRelIsNext(params string) bool {
 }
 
 func sanitizeText(text, token string) string {
-	if token == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, token, redactedPlaceholder)
+	return Redact(text, token)
 }

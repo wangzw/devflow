@@ -30,6 +30,12 @@ const (
 	redactedPlaceholder = "[masked]"
 )
 
+type tokenLoad struct {
+	done chan struct{}
+	tok  string
+	err  error
+}
+
 type credentials struct {
 	gh          string
 	clk         clock.Clock
@@ -38,6 +44,9 @@ type credentials struct {
 
 	mu  sync.RWMutex
 	tok string
+
+	loadMu  sync.Mutex
+	loading *tokenLoad
 }
 
 func newCredentials(gh string, clk clock.Clock) *credentials {
@@ -130,6 +139,33 @@ func (c *credentials) token() string {
 	return c.tok
 }
 
+// startLoad joins the in-flight credential load, or starts one when no
+// credential is cached. It returns the cached credential when one is present.
+func (c *credentials) startLoad() (flight *tokenLoad, cached string, leader bool) {
+	c.loadMu.Lock()
+	defer c.loadMu.Unlock()
+	if tok := c.token(); tok != "" {
+		return nil, tok, false
+	}
+	if c.loading != nil {
+		return c.loading, "", false
+	}
+	flight = &tokenLoad{done: make(chan struct{})}
+	c.loading = flight
+	return flight, "", true
+}
+
+func (c *credentials) finishLoad(flight *tokenLoad, tok string, err error) {
+	flight.tok = tok
+	flight.err = err
+	c.loadMu.Lock()
+	if c.loading == flight {
+		c.loading = nil
+	}
+	close(flight.done)
+	c.loadMu.Unlock()
+}
+
 func (c *credentials) failure(stdout, stderr, format string, args ...any) error {
 	secrets := outputSecrets(stdout)
 	reason := c.scrub(fmt.Sprintf(format, args...), secrets...)
@@ -154,18 +190,52 @@ func (c *credentials) scrub(text string, extra ...string) string {
 	if tok := c.token(); tok != "" {
 		secrets = append(secrets, tok)
 	}
-	for _, secret := range extra {
+	secrets = append(secrets, extra...)
+	return Redact(text, secrets...)
+}
+
+// Redact replaces every occurrence of secrets in text with "[masked]",
+// longest secret first. Empty secrets are ignored.
+func Redact(text string, secrets ...string) string {
+	ordered := make([]string, 0, len(secrets))
+	for _, secret := range secrets {
 		if secret != "" {
-			secrets = append(secrets, secret)
+			ordered = append(ordered, secret)
 		}
 	}
-	sort.Slice(secrets, func(i, j int) bool {
-		return len(secrets[i]) > len(secrets[j])
-	})
-	for _, secret := range secrets {
-		text = strings.ReplaceAll(text, secret, redactedPlaceholder)
+	if len(ordered) == 0 || text == "" {
+		return text
 	}
-	return text
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return len(ordered[i]) > len(ordered[j])
+	})
+
+	var out strings.Builder
+	start := 0
+	changed := false
+	for i := 0; i < len(text); {
+		matched := ""
+		for _, secret := range ordered {
+			if strings.HasPrefix(text[i:], secret) {
+				matched = secret
+				break
+			}
+		}
+		if matched == "" {
+			i++
+			continue
+		}
+		changed = true
+		out.WriteString(text[start:i])
+		out.WriteString(redactedPlaceholder)
+		i += len(matched)
+		start = i
+	}
+	if !changed {
+		return text
+	}
+	out.WriteString(text[start:])
+	return out.String()
 }
 
 func ghAuthTokenCommand(gh string) *exec.Cmd {
