@@ -2,17 +2,11 @@ package train
 
 import (
 	"context"
-	"errors"
 	"strings"
 )
 
 func decodeTargetPath(raw string) string {
 	return strings.ReplaceAll(raw, "~", "/")
-}
-
-// submitService is the submit operation seam provided by *Service.
-type submitService interface {
-	Submit(ctx context.Context, in SubmitRequest) (SubmitResponse, error)
 }
 
 type httpOperations struct {
@@ -36,11 +30,7 @@ func (o httpOperations) submit(ctx context.Context, in SubmitRequest) (SubmitRes
 	project := in.Project
 	in.Project = ""
 	return withResolvedService(ctx, o.handler, project, func(svc *Service) (SubmitResponse, error) {
-		submitter, ok := any(svc).(submitService)
-		if !ok {
-			return SubmitResponse{}, newInternalProblem(svc, errors.New("train: submit operation is not available"))
-		}
-		return submitter.Submit(ctx, in)
+		return svc.Submit(ctx, in)
 	})
 }
 
