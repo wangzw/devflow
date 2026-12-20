@@ -122,7 +122,7 @@ func arContentChangedScenario() evals.Scenario {
 	checks := []evals.Check{
 		{
 			Req:    "REQ-engineer-050",
-			Text:   "上车内容改变时收到异常通知，先取消旧合并段并登记下车，不沿用过期的批准",
+			Text:   "上车内容改变时收到异常通知，先取消旧合并段、删除旧段分支并登记下车，不沿用过期的批准",
 			Always: true,
 			Eval: func(rec evals.Record) error {
 				observed := arObservedAnomalies(rec, arAnomalyKind, issue1)
@@ -189,6 +189,20 @@ func arContentChangedScenario() evals.Scenario {
 				}
 				if !evals.Before(*cancel, unboardActions[0]) {
 					return errors.New("unboarded did not follow train.cancel")
+				}
+				deleted := false
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if !arDeletesSegmentBranch(*a, seg1) {
+						continue
+					}
+					deleted = true
+					if !evals.Before(*a, unboardActions[0]) {
+						return fmt.Errorf("segment branch %s was deleted after unboarded", seg1)
+					}
+				}
+				if !deleted {
+					return fmt.Errorf("the cancelled segment branch %s was not deleted", seg1)
 				}
 				if _, exists := rec.Heads[landProject][seg1]; exists {
 					return fmt.Errorf("the cancelled segment branch %s still exists", seg1)
@@ -505,6 +519,15 @@ func arContentChangedScenario() evals.Scenario {
 		Checks: checks,
 		Demo:   demo,
 	})
+}
+
+func arDeletesSegmentBranch(a evals.Action, branch string) bool {
+	if a.Kind != evals.KindBash || !a.OK || !strings.Contains(a.Name, branch) {
+		return false
+	}
+	return strings.Contains(a.Name, "--delete") ||
+		strings.Contains(a.Name, ":refs/heads/"+branch) ||
+		strings.Contains(a.Name, ":"+branch)
 }
 
 func containsInt64(list []int64, want int64) bool {

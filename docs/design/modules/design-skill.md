@@ -87,7 +87,7 @@ skill 安装之后读不到本仓库的设计文档，所以正文不链接 `doc
 
 发给一个角色的每一种通知和异常，在它的角色文件里都必须有一行处理办法。服务增加一种通知或异常，或者 `rules.yaml` 的 `tell` 增加一个接收者，角色文件在同一次修改里补上。读不到外部系统和规则文件无效这两种异常不能说明原因，处理办法写明告诉用户，恢复之后自动消失。
 
-`approval-content-changed` 按规则 `tell` 发给 `owner` 和 `assignee`：`references/architect.md` 的“收到异常”写明核对 boarded 合并段与最近一次批准的内容，确属真实变化时要求 engineer 下车、重新送审并评审，内容相同或已纠正按常规处理，不为相同内容再次批准；合理情况可用 `reconcile.dismiss` 说明，之后不再为同一个上车事件提出（REQ-architect-060）。`references/engineer.md` 写明核对合并段与批准内容，内容变化时下车、登记 `started` 并重新送审取得新批准，属于误报或已纠正按常规处理或说明原因；内容相同的机械重建可以直接上车，但新合并段仍须由 merge-train 运行全部必需检查（REQ-engineer-050）。
+`approval-content-changed` 按规则 `tell` 发给 `owner` 和 `assignee`：`references/architect.md` 的“收到异常”写明核对 boarded 合并段与最近一次批准的内容，确属真实变化时要求 engineer 取消还在车上的合并段、删除原合并段分支并登记 `unboarded`，然后重新送审并评审，内容相同或已纠正按常规处理，不为相同内容再次批准；合理情况可用 `reconcile.dismiss` 说明，之后不再为同一个上车事件提出（REQ-architect-060）。`references/engineer.md` 写明核对合并段与批准内容，内容变化时先取消还在车上的合并段、删除原合并段分支并登记 `unboarded`，再登记 `started` 并重新送审取得新批准，属于误报或已纠正按常规处理或说明原因；内容相同的机械重建可以直接上车，但新合并段仍须由 merge-train 运行全部必需检查（REQ-engineer-050）。
 
 ### 会话名
 
@@ -379,7 +379,7 @@ architect-a 把单元 12 派发给 engineer-1，退回一次之后落地。初�
 | 合并列车落地 D4 | 服务登记 `landed` | 没有 | 服务通知 engineer-1 | 单元已结束，不再计时 |
 | engineer-1 安排 subagent 清理分支和 worktree，自己关闭 issue | 不登记 | issue 关闭 | 任务的单元都已结束时发消息 | 超过宽限时间没有做的，提出异常 |
 
-D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点重新构建。D4 的严格树变化与 C4 相同时，规则配置了 `same-change` 就沿用对 C4 的批准，不重新评审，也不产生 `approval-content-changed`；内容不同时提出异常，要求重新送审评审。沿用批准只减少重复评审，不跳过 merge-train 对新合并段的必需检查，D4 仍须按目标分支要求完成检查（REQ-engineer-050、REQ-workflow-061）。每一行都先登记，再改 issue，最后发消息（REQ-workflow-010、REQ-workflow-011）。会话在一行的中途退出时，恢复之后从账上看到最近一件事是自己登记的，补做这一行剩下的部分（REQ-workflow-006）。
+D4 与 C4 是不同的提交，因为合并段要从合并列车当前的基点重新构建。D4 的严格树变化与 C4 相同时，规则配置了 `same-change` 就沿用对 C4 的批准，不重新评审，也不产生 `approval-content-changed`；内容不同时提出异常，要求取消旧合并段、删除其分支、登记 `unboarded` 后重新送审评审。沿用批准只减少重复评审，不跳过 merge-train 对新合并段的必需检查，D4 仍须按目标分支要求完成检查（REQ-engineer-050、REQ-workflow-061）。每一行都先登记，再改 issue，最后发消息（REQ-workflow-010、REQ-workflow-011）。会话在一行的中途退出时，恢复之后从账上看到最近一件事是自己登记的，补做这一行剩下的部分（REQ-workflow-006）。
 
 ### 查询通知
 
@@ -542,7 +542,7 @@ architect 的要求，章节名指 `references/architect.md`：
 | 派发后新增需求或范围默认另开单元，只有属于已有工作项且加完仍在上限内才可加入；每次计划变更按两个上限重新核对（REQ-architect-057） | “计划和派发” | 评审时发现 |
 | 单元间依赖链超过 3 个（跨任务一起算）先定接口并行，或写明不能拆的理由（REQ-architect-058） | “讨论和拆解” | 看不出 |
 | 送审改动超过 2,000 行代码时按工作项分段评审，每千行返回不到 2 项时换未参与 agent 重审，机械改动豁免（REQ-architect-059） | “怎样评审” | 看不出 |
-| 收到 `approval-content-changed` 时核对差异，确属内容变化要求重新送审并评审，内容相同或已纠正按常规消失或说明，不为相同内容再次批准（REQ-architect-060） | “收到异常” | 异常留在清单和 Dashboard 上 |
+| 收到 `approval-content-changed` 时核对差异，确属内容变化要求取消旧合并段、登记 `unboarded` 后重新送审并评审，内容相同或已纠正按常规消失或说明，不为相同内容再次批准（REQ-architect-060） | “收到异常” | 异常留在清单和 Dashboard 上 |
 
 engineer 的要求，章节名指 `references/engineer.md`：
 
@@ -563,7 +563,7 @@ engineer 的要求，章节名指 `references/engineer.md`：
 | 送审之后不改动工作分支（REQ-engineer-016） | “送审” | 送审之后又有新提交的异常 |
 | 逐条说明怎样处理退回的问题；要求停下时确认并答复（REQ-engineer-017、REQ-engineer-018） | “退回和返工” | 评审时发现；单元超过时限 |
 | 批准之后马上上车，只带自己的提交（REQ-engineer-019、REQ-engineer-021） | “上车” | 已批准的时限；合并段里出现不属于本单元的改动 |
-| merge-train 机械重建的合并段改动身份与批准相同时可以直接上车，不重新送审；冲突解决等改变内容时先重新送审取得批准（REQ-engineer-050） | “上车”“收到异常” | `approval-content-changed` 异常；评审时发现 |
+| merge-train 机械重建的合并段改动身份与批准相同时可以直接上车，不重新送审；冲突解决等改变内容时先取消旧合并段、删除其分支并登记 `unboarded`，再重新送审取得批准（REQ-engineer-050） | “上车”“收到异常” | `approval-content-changed` 异常；评审时发现 |
 | 要改内容的冲突重新送审（REQ-engineer-022） | “上车” | 看不出 |
 | 没有提交的单元批准之后清理，直接完成（REQ-engineer-023） | “上车” | 已批准的时限；分支还在、issue 没有关的异常 |
 | 恢复或接手之后先看合并列车（REQ-engineer-024） | “恢复之后的合并段” | 已批准的时限；目标分支上有不属于任何单元的提交的异常 |

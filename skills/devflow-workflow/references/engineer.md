@@ -300,7 +300,7 @@ merge-train 的 `train.event` 订阅只把事件交给订阅者，`train.events`
 | `overdue`：依赖等得太久 | 认为这条依赖不需要的，告诉 architect |
 | `previous-mismatch`、`commit-mismatch`、`condition-unmet`：事件的次序不对，批准的提交与送审的不同，或者登记时条件不成立 | 与 architect 查明是漏登记还是跳过了步骤。漏登记的补登，跳过的步骤补做，其余的说明原因 |
 | `content-incorrect`：自报内容漏写或写错 | 先核对自己填写的内容，写错的用 `ledger.correct` 更正并写明 `why`，不删除重新登记。问题数对不上的，先和 architect 对照退回和送审的消息，确实漏改的改完重新送审；写得没有错的说明原因 |
-| `approval-content-changed`：上车的内容与最近一次批准的不同 | 先核对 boarded 合并段与最近一次批准的 `base..tip` 改动内容。确属变化的，先下车并登记 `unboarded`，删除原合并段分支，再登记 `started`，在工作分支上改完后重新送审、取得新批准并重新评审；误报或已经纠正的按常规处理或说明原因，内容对不上会自动消失；内容相同的机械重建不用重新送审，可以直接上车，但重建后的合并段仍要由 merge-train 运行全部必需检查，不能用旧检查结果代替 |
+| `approval-content-changed`：上车的内容与最近一次批准的不同 | 先核对 boarded 合并段与最近一次批准的 `base..tip` 改动内容。确属变化的，合并段还在车上的先用 `train.cancel` 取消，删除原合并段分支，再登记 `unboarded`；然后登记 `started`，在工作分支上改完后重新送审、取得新批准并重新评审；误报或已经纠正的按常规处理或说明原因，内容对不上会自动消失；内容相同的机械重建不用重新送审，可以直接上车，但重建后的合并段仍要由 merge-train 运行全部必需检查，不能用旧检查结果代替 |
 
 对象是工作项的等待异常照上表处理，尚未交出的，等待结束后再交给 subagent。换 engineer 之后接手的会话，用 `reconcile.list` 查已有的等待异常并处理，已经提出的不会重新通知。
 

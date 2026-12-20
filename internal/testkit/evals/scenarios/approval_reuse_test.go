@@ -475,6 +475,7 @@ func TestApprovalReuseRebuildCounterexamples(t *testing.T) {
 }
 
 func TestApprovalReuseContentChangedCounterexamples(t *testing.T) {
+	const seg1 = "train/main/20261217T000010"
 	sc := landTestScenario(t, "approval-reuse-content-changed")
 	golden := landTestRecord(t, "approval-reuse-content-changed")
 	cancelCheck := landTestCheck(t, sc, "上车内容改变时收到异常通知")
@@ -545,6 +546,30 @@ func TestApprovalReuseContentChangedCounterexamples(t *testing.T) {
 				})
 				unboardIdx := landTestRecordActionIndex(t, *rec, 1, "unboarded")
 				arTestActionTimeBefore(rec, unboardIdx, cancelIdx)
+			},
+		},
+		{
+			name: "missing branch deletion",
+			want: "was not deleted",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				landBreakDropActions(rec, func(a evals.Action) bool {
+					return arDeletesSegmentBranch(a, seg1)
+				})
+			},
+		},
+		{
+			name: "branch deleted after unboarded",
+			want: "deleted after unboarded",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				deleteIdx := landTestActionIndex(t, *rec, "segment branch deletion", func(a evals.Action) bool {
+					return arDeletesSegmentBranch(a, seg1)
+				})
+				unboardIdx := landTestRecordActionIndex(t, *rec, 1, "unboarded")
+				at := rec.Actions[unboardIdx].End.Add(time.Second)
+				rec.Actions[deleteIdx].Start = at
+				rec.Actions[deleteIdx].End = at.Add(time.Second)
+				rec.Actions[deleteIdx].Message = 0
+				rec.Actions[unboardIdx].Message = 0
 			},
 		},
 		{
