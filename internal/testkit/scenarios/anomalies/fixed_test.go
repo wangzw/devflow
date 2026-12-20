@@ -310,7 +310,7 @@ exec ` + shellQuote(absGit) + ` "$@"
 // TestFixedTimeJumpDuringGitQuery covers the fixed L1 case "a scheduled check
 // querying git while the clock advances 8 hours": the query may time out on the injected clock, but
 // the elapsed sleep is not counted and only an overdue anomaly is raised after
-// 21 further minutes.
+// 3 further minutes past the 5-minute limit.
 func TestFixedTimeJumpDuringGitQuery(t *testing.T) {
 	stopPath, arrivedPath := installGitHoldShim(t)
 	h := newStartedHarness(t, testkit.WithConfig(func(c *host.Config) {
@@ -332,7 +332,7 @@ func TestFixedTimeJumpDuringGitQuery(t *testing.T) {
 		Until: ledger.EventDispatched,
 	})
 	refreshProject(t, h, projectA)
-	advanceChunks(t, h, 9*time.Minute+30*time.Second, 80*time.Second)
+	advanceChunks(t, h, time.Minute+30*time.Second, 80*time.Second)
 	if got := listAnomalies(t, owner, projectA); len(got) != 0 {
 		t.Fatalf("anomalies before the paused check = %+v, want none", got)
 	}
@@ -355,17 +355,17 @@ func TestFixedTimeJumpDuringGitQuery(t *testing.T) {
 	}
 	requireNoAnomalyNotices(t, h, ownerMail, engMail)
 
-	advanceChunks(t, h, 20*time.Minute, 80*time.Second)
+	advanceChunks(t, h, 3*time.Minute, 80*time.Second)
 	if got := listAnomalies(t, owner, projectA); len(got) != 0 {
-		t.Fatalf("anomalies 20 minutes after waking = %+v, want none", got)
+		t.Fatalf("anomalies 3 further minutes after waking = %+v, want none", got)
 	}
 	advanceChunks(t, h, time.Minute, 80*time.Second)
 	got := listAnomalies(t, owner, projectA)
 	if len(got) != 1 || got[0].Kind != "overdue" || got[0].Item != dispatched.ID {
-		t.Fatalf("anomalies 21 minutes after waking = %+v, want one overdue for %s", got, dispatched.ID)
+		t.Fatalf("anomalies past the 5 minute limit = %+v, want one overdue for %s", got, dispatched.ID)
 	}
-	if !strings.Contains(got[0].Text, "30 minutes") {
-		t.Fatalf("overdue text = %q, want the 30 minute limit", got[0].Text)
+	if !strings.Contains(got[0].Text, "5 minutes") {
+		t.Fatalf("overdue text = %q, want the 5 minute limit", got[0].Text)
 	}
 	requireRecipients(t, got[0].Recipients, ownerName, assigneeName)
 	ownerNotes := ownerMail.anomalies(t, h)

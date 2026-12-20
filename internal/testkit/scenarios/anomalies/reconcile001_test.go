@@ -48,9 +48,10 @@ func TestReqReconcile001NeverCorrects(t *testing.T) {
 		record(item, map[string]any{"event": "completed"})
 	}
 
+	advanceChunks(t, h, 20*time.Minute, 14*time.Minute)
+
 	overdueUnit := newUnit("Overdue unit", 0)
 	record(overdueUnit, map[string]any{"event": "dispatched", "assignee": "engineer-r1"})
-	advanceChunks(t, h, 20*time.Minute, 14*time.Minute)
 
 	strayCommit := createWorkBranch(t, h, repo, "feature/stray", "stray.txt")
 	_ = createWorkBranch(t, h, repo, "feature/left-behind", "left-behind.txt")
@@ -179,7 +180,7 @@ func TestReqReconcile001NeverCorrects(t *testing.T) {
 			t.Fatalf("anomalies missing kind %q; got kinds %v", kind, anomalyKinds(final))
 		}
 	}
-	requireAnomaly(t, final, "overdue", overdueUnit, "30 minutes")
+	requireAnomaly(t, final, "overdue", overdueUnit, "5 minutes")
 
 	t.Run("landed commit missing", func(t *testing.T) {
 		const cp = "req001/landed"

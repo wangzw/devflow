@@ -307,12 +307,12 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		})
 		refreshProject(t, h, "req018/a")
 		refreshProject(t, h, "req018/b")
-		advanceChunks(t, h, 30*time.Minute, 5*time.Minute)
+		advanceChunks(t, h, 5*time.Minute, 5*time.Minute)
 		if got := listAnomalies(t, ownerA, "req018/a"); len(got) != 0 {
-			t.Fatalf("project A anomalies at exactly 30m = %+v, want none", got)
+			t.Fatalf("project A anomalies at exactly 5m = %+v, want none", got)
 		}
 		if got := listAnomalies(t, ownerB, "req018/b"); len(got) != 0 {
-			t.Fatalf("project B anomalies at exactly 30m = %+v, want none", got)
+			t.Fatalf("project B anomalies at exactly 5m = %+v, want none", got)
 		}
 		advanceChunks(t, h, 5*time.Minute, 14*time.Minute)
 		gotA := listAnomalies(t, ownerA, "req018/a")
@@ -323,8 +323,8 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		if len(gotB) != 1 || gotB[0].Kind != "overdue" || gotB[0].Item != uB.ID {
 			t.Fatalf("project B anomalies = %+v, want one overdue for %s", gotB, uB.ID)
 		}
-		if !strings.Contains(gotA[0].Text, "30 minutes") || !strings.Contains(gotB[0].Text, "30 minutes") {
-			t.Fatalf("overdue texts = %q / %q, want the shared 30 minute limit", gotA[0].Text, gotB[0].Text)
+		if !strings.Contains(gotA[0].Text, "5 minutes") || !strings.Contains(gotB[0].Text, "5 minutes") {
+			t.Fatalf("overdue texts = %q / %q, want the shared 5 minute limit", gotA[0].Text, gotB[0].Text)
 		}
 		requireAnomalyNotice(t, mailA.anomalies(t, h), gotA[0].ID, []string{"architect-018a", "engineer-018a"})
 		requireAnomalyNotice(t, mailB.anomalies(t, h), gotB[0].ID, []string{"architect-018b", "engineer-018b"})
@@ -387,9 +387,9 @@ func TestRequirementsSharedHarness(t *testing.T) {
 		})
 		advanceChunks(t, h, 5*time.Minute, 14*time.Minute)
 		if got := listAnomalies(t, owner, p); len(got) != 0 {
-			t.Fatalf("anomalies under original 30m limit = %+v, want none", got)
+			t.Fatalf("anomalies under original 5m limit = %+v, want none", got)
 		}
-		updated := strings.Replace(string(rulesOriginal), "after: dispatched, expect: [started], limit: 30m", "after: dispatched, expect: [started], limit: 1m", 1)
+		updated := strings.Replace(string(rulesOriginal), "after: dispatched, expect: [started], limit: 3x, at-least: 5m", "after: dispatched, expect: [started], limit: 1m", 1)
 		if updated == string(rulesOriginal) {
 			t.Fatalf("rules file does not contain the dispatched rule to change")
 		}
