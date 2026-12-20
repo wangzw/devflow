@@ -20,8 +20,30 @@ func statsMetric(name string, value float64, at time.Time) ledger.Metric {
 	return ledger.Metric{Name: name, Value: value, At: at}
 }
 
-func statsPhaseMetric(kind ledger.Kind, name string, value float64, at time.Time) ledger.Metric {
-	return ledger.Metric{Kind: kind, Name: name, Value: value, At: at}
+func statsItem(id ledger.ItemID, kind ledger.Kind, status ledger.Event, endedAt time.Time, events []ledger.EventRecord, metrics []ledger.Metric) statsItemData {
+	item := ledger.Item{ID: id, Kind: kind, Status: status}
+	if !endedAt.IsZero() {
+		item.Ended = true
+		item.EndedAt = endedAt
+	}
+	for i := range metrics {
+		if metrics[i].Item == 0 {
+			metrics[i].Item = id
+		}
+		if metrics[i].Kind == "" {
+			metrics[i].Kind = kind
+		}
+	}
+	for i := range events {
+		if events[i].Item == 0 {
+			events[i].Item = id
+		}
+	}
+	return statsItemData{Item: item, Events: events, Metrics: metrics}
+}
+
+func statsReturned(itemID ledger.ItemID, at time.Time) ledger.EventRecord {
+	return ledger.EventRecord{Item: itemID, Event: ledger.EventReturned, At: at}
 }
 
 func statsDatesOf[T any](items []T, dateOf func(T) string) []string {
@@ -314,6 +336,166 @@ func TestStatsReportedContent(t *testing.T) {
 	}
 }
 
+// TestStatsPerItemFullTransitions reproduces the reported discrepancy: phases
+// are summed per ended item and grouped by exact from..to transition, while
+// withdrawn and open items are excluded.
+func TestStatsPerItemFullTransitions(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	ended := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, ended,
+			[]ledger.EventRecord{{
+				Item: 1, Event: ledger.EventSubmitted, At: ended,
+				Metrics: map[string]float64{"started..submitted": 3},
+			}},
+			[]ledger.Metric{{Item: 1, Kind: ledger.KindUnit, Name: "started..submitted", Value: 840, At: ended}},
+		),
+		statsItem(2, ledger.KindUnit, ledger.EventCompleted, ended.Add(time.Hour), nil,
+			[]ledger.Metric{{Item: 2, Kind: ledger.KindUnit, Name: "started..submitted", Value: 1000, At: ended}},
+		),
+		statsItem(3, ledger.KindUnit, ledger.EventLanded, ended, nil,
+			[]ledger.Metric{{Item: 3, Kind: ledger.KindUnit, Name: "approved..boarded", Value: 3600, At: ended}},
+		),
+		statsItem(4, ledger.KindUnit, ledger.EventLanded, ended, nil,
+			[]ledger.Metric{{Item: 4, Kind: ledger.KindUnit, Name: "approved..started", Value: 6, At: ended}},
+		),
+		statsItem(5, ledger.KindUnit, ledger.EventWithdrawn, ended, nil,
+			[]ledger.Metric{{Item: 5, Kind: ledger.KindUnit, Name: "started..submitted", Value: 1, At: ended}},
+		),
+		statsItem(6, ledger.KindUnit, ledger.EventStarted, time.Time{}, nil,
+			[]ledger.Metric{{Item: 6, Kind: ledger.KindUnit, Name: "started..submitted", Value: 5000, At: ended}},
+		),
+		statsItem(7, ledger.KindUnit, ledger.EventLanded, now.AddDate(0, 0, -31), nil,
+			[]ledger.Metric{{Item: 7, Kind: ledger.KindUnit, Name: "started..submitted", Value: 9999, At: ended}},
+		),
+	}
+
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	if len(got.Phases) != 3 {
+		t.Fatalf("phases = %+v, want 3 transition groups", got.Phases)
+	}
+	want := []struct {
+		kind   ledger.Kind
+		from   ledger.Event
+		median int64
+		count  int
+	}{
+		{ledger.KindUnit, ledger.EventStarted, 922, 3},
+		{ledger.KindUnit, ledger.EventApproved, 3600, 1},
+		{ledger.KindUnit, ledger.EventApproved, 6, 1},
+	}
+	for i, expected := range want {
+		phase := got.Phases[i]
+		if phase.Kind != expected.kind || phase.From != expected.from ||
+			phase.MedianSeconds != expected.median || phase.Count != expected.count {
+			t.Errorf("phase %d = (%q, %q, %d, %d), want (%q, %q, %d, %d)",
+				i, phase.Kind, phase.From, phase.MedianSeconds, phase.Count,
+				expected.kind, expected.from, expected.median, expected.count)
+		}
+		if len(phase.Trend) != 1 || phase.Trend[0].Date != "2026-12-16" ||
+			phase.Trend[0].MedianSeconds != expected.median || phase.Trend[0].Count != expected.count {
+			t.Errorf("phase %d trend = %+v, want one 2026-12-16 point median %d count %d",
+				i, phase.Trend, expected.median, expected.count)
+		}
+	}
+	if got.Phases[1].FromLabel != "Approved" || got.Phases[2].FromLabel != "Approved" {
+		t.Errorf("approved transitions labels = %q, %q, want Approved",
+			got.Phases[1].FromLabel, got.Phases[2].FromLabel)
+	}
+}
+
+// TestStatsEndedPeriodSelection checks that phases and returns select ended
+// items by EndedAt over thirty local calendar days, regardless of when the
+// phase metric or returned event was written, including DST boundaries.
+func TestStatsEndedPeriodSelection(t *testing.T) {
+	t.Parallel()
+
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("load America/New_York: %v", err)
+	}
+	now := time.Date(2026, 3, 10, 12, 0, 0, 0, loc)
+	periodStart, periodEnd := statsPeriod(now, loc)
+
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, periodStart,
+			nil,
+			[]ledger.Metric{{Item: 1, Name: "started..submitted", Value: 10, At: now.AddDate(0, 0, -40)}},
+		),
+		statsItem(2, ledger.KindUnit, ledger.EventLanded, periodStart.Add(-time.Nanosecond),
+			nil,
+			[]ledger.Metric{{Item: 2, Name: "started..submitted", Value: 20, At: periodStart}},
+		),
+		statsItem(3, ledger.KindUnit, ledger.EventLanded, periodEnd,
+			nil,
+			[]ledger.Metric{{Item: 3, Name: "started..submitted", Value: 30, At: periodEnd}},
+		),
+		statsItem(4, ledger.KindUnit, ledger.EventCompleted, periodEnd.Add(-time.Second),
+			nil,
+			[]ledger.Metric{{Item: 4, Name: "started..submitted", Value: 40, At: periodEnd.Add(-time.Second)}},
+		),
+		statsItem(5, ledger.KindUnit, ledger.EventLanded, time.Date(2026, 3, 8, 3, 30, 0, 0, loc),
+			nil,
+			[]ledger.Metric{{Item: 5, Name: "started..submitted", Value: 50, At: now}},
+		),
+		statsItem(6, ledger.KindUnit, ledger.EventStarted, time.Time{},
+			nil,
+			[]ledger.Metric{{Item: 6, Name: "started..submitted", Value: 60, At: now.Add(-time.Hour)}},
+		),
+	}
+
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	if len(got.Phases) != 1 {
+		t.Fatalf("phases = %+v, want one phase group", got.Phases)
+	}
+	phase := got.Phases[0]
+	if phase.MedianSeconds != 40 || phase.Count != 3 {
+		t.Errorf("phase = %+v, want median 40 count 3 over units ended at period start, DST day and last second", phase)
+	}
+	wantTrend := wireSlice[phaseTrendPoint]{
+		{Date: "2026-02-09", MedianSeconds: 10, Count: 1},
+		{Date: "2026-03-08", MedianSeconds: 50, Count: 1},
+		{Date: "2026-03-10", MedianSeconds: 40, Count: 1},
+	}
+	if !reflect.DeepEqual(phase.Trend, wantTrend) {
+		t.Errorf("phase trend = %#v, want %#v", phase.Trend, wantTrend)
+	}
+
+	santiago, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatalf("load America/Santiago: %v", err)
+	}
+	skipNow := time.Date(2026, 9, 5, 12, 0, 0, 0, santiago)
+	skipStart, skipEnd := statsPeriod(skipNow, santiago)
+	wantStart := time.Date(2026, 8, 7, 0, 0, 0, 0, santiago)
+	wantEnd := time.Date(2026, 9, 6, 1, 0, 0, 0, santiago)
+	if !skipStart.Equal(wantStart) || !skipEnd.Equal(wantEnd) {
+		t.Errorf("Santiago period = %s..%s, want %s..%s", skipStart, skipEnd, wantStart, wantEnd)
+	}
+	skipItems := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, skipEnd.Add(-time.Second), nil,
+			[]ledger.Metric{{Item: 1, Name: "started..submitted", Value: 10, At: skipNow}},
+		),
+		statsItem(2, ledger.KindUnit, ledger.EventLanded, skipEnd, nil,
+			[]ledger.Metric{{Item: 2, Name: "started..submitted", Value: 20, At: skipNow}},
+		),
+	}
+	skipStats := buildStats("example/app", nil, nil, skipItems, reconcile.Quality{}, skipNow, santiago)
+	if len(skipStats.Phases) != 1 || skipStats.Phases[0].MedianSeconds != 10 || skipStats.Phases[0].Count != 1 {
+		t.Errorf("Santiago skipped-midnight phases = %+v, want only unit ended before period end", skipStats.Phases)
+	}
+	if len(skipStats.Phases) == 1 {
+		wantPoint := wireSlice[phaseTrendPoint]{{Date: "2026-09-05", MedianSeconds: 10, Count: 1}}
+		if !reflect.DeepEqual(skipStats.Phases[0].Trend, wantPoint) {
+			t.Errorf("Santiago trend = %#v, want %#v", skipStats.Phases[0].Trend, wantPoint)
+		}
+	}
+}
+
 // TestStatsCategoriesAndTrends checks all four statistics with values and daily trends.
 func TestStatsCategoriesAndTrends(t *testing.T) {
 	t.Parallel()
@@ -327,29 +509,37 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 	dec16a := time.Date(2026, 12, 16, 9, 0, 0, 0, loc)
 	dec16b := time.Date(2026, 12, 16, 10, 0, 0, 0, loc)
 
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, dec16a,
+			[]ledger.EventRecord{
+				{Item: 1, Event: ledger.EventSubmitted, At: dec16a, Metrics: map[string]float64{"started..submitted": 200}},
+				{Item: 1, Event: ledger.EventReturned, At: dec16a, Backfilled: true},
+				{Item: 1, Event: ledger.EventReturned, At: dec16b},
+			},
+			[]ledger.Metric{
+				{Item: 1, Kind: ledger.KindUnit, Name: "started..submitted", Value: 100, At: dec16a},
+				{Item: 1, Kind: ledger.KindUnit, Name: "deploys", Value: 99, At: dec16a},
+			},
+		),
+		statsItem(2, ledger.KindUnit, ledger.EventLanded, dec12,
+			[]ledger.EventRecord{{Item: 2, Event: ledger.EventReturned, At: dec10}},
+			[]ledger.Metric{{Item: 2, Kind: ledger.KindUnit, Name: "started..submitted", Value: 50, At: dec10}},
+		),
+	}
 	metrics := []ledger.Metric{
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 100, dec16a),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 200, dec16b),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 50, dec10),
 		statsMetric("target-ci", 600, dec15),
 		statsMetric("target-ci", 900, dec15),
 		statsMetric("target-ci", 300, dec14),
 		statsMetric("tokens", 100, dec16a),
 		statsMetric("tokens", 250, dec16b),
 		statsMetric("tokens", 50, dec15),
-		statsPhaseMetric(ledger.KindUnit, "deploys", 99, dec16a),
 	}
 	tokenDays := map[telemetry.Day]telemetry.Tokens{
 		"2026-12-15": {Input: 20, Output: 10, CacheRead: 15, CacheCreation: 5},
 		"2026-12-16": {Input: 150, Output: 80, CacheRead: 70, CacheCreation: 50},
 	}
-	returned := []ledger.EventRecord{
-		{Event: ledger.EventReturned, At: dec16a, Backfilled: true},
-		{Event: ledger.EventReturned, At: dec16b},
-		{Event: ledger.EventReturned, At: dec12},
-	}
 
-	got := buildStats("example/app", metrics, tokenDays, returned, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, tokenDays, items, reconcile.Quality{}, now, loc)
 	if got.Project != "example/app" {
 		t.Errorf("project = %q, want %q", got.Project, "example/app")
 	}
@@ -358,11 +548,11 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 		Kind:          ledger.KindUnit,
 		From:          ledger.EventStarted,
 		FromLabel:     "In progress",
-		MedianSeconds: 100,
+		MedianSeconds: 175,
 		Count:         3,
 		Trend: wireSlice[phaseTrendPoint]{
-			{Date: "2026-12-10", MedianSeconds: 50, Count: 1},
-			{Date: "2026-12-16", MedianSeconds: 150, Count: 2},
+			{Date: "2026-12-12", MedianSeconds: 50, Count: 1},
+			{Date: "2026-12-16", MedianSeconds: 300, Count: 2},
 		},
 	}}
 	if !reflect.DeepEqual(got.Phases, wantPhases) {
@@ -431,29 +621,48 @@ func TestStatsCategoriesAndTrends(t *testing.T) {
 	}
 }
 
-// TestStatsWindowBoundary checks that the window includes the start and now instants and excludes one second outside.
+// TestStatsWindowBoundary checks the rolling window for CI and tokens while
+// phase and return selection follows the aligned local-day ended period.
 func TestStatsWindowBoundary(t *testing.T) {
 	t.Parallel()
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
-	start := now.Add(-30 * 24 * time.Hour)
-	early := start.Add(-time.Second)
-	after := now.Add(time.Second)
+	start := now.Add(-statsWindow)
+	periodStart, periodEnd := statsPeriod(now, loc)
+	early := periodStart.Add(-time.Second)
 
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, periodStart,
+			[]ledger.EventRecord{statsReturned(1, periodStart)},
+			[]ledger.Metric{{Item: 1, Name: "started..submitted", Value: 100, At: periodStart}},
+		),
+		statsItem(2, ledger.KindUnit, ledger.EventLanded, early,
+			[]ledger.EventRecord{statsReturned(2, early)},
+			[]ledger.Metric{{Item: 2, Name: "started..submitted", Value: 999, At: early}},
+		),
+		statsItem(3, ledger.KindUnit, ledger.EventLanded, now,
+			[]ledger.EventRecord{statsReturned(3, now)},
+			[]ledger.Metric{{Item: 3, Name: "started..submitted", Value: 200, At: now}},
+		),
+		statsItem(4, ledger.KindUnit, ledger.EventLanded, periodEnd,
+			[]ledger.EventRecord{statsReturned(4, periodEnd)},
+			[]ledger.Metric{{Item: 4, Name: "started..submitted", Value: 888, At: periodEnd}},
+		),
+		statsItem(5, ledger.KindUnit, ledger.EventLanded, periodEnd.Add(-time.Second),
+			nil,
+			[]ledger.Metric{{Item: 5, Name: "started..submitted", Value: 300, At: periodEnd.Add(-time.Second)}},
+		),
+	}
 	metrics := []ledger.Metric{
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 100, start),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 999, early),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 200, now),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 888, after),
 		statsMetric("target-ci", 600, start),
-		statsMetric("target-ci", 999, early),
+		statsMetric("target-ci", 999, start.Add(-time.Second)),
 		statsMetric("target-ci", 400, now),
-		statsMetric("target-ci", 888, after),
+		statsMetric("target-ci", 888, now.Add(time.Second)),
 		statsMetric("tokens", 50, start),
-		statsMetric("tokens", 999, early),
+		statsMetric("tokens", 999, start.Add(-time.Second)),
 		statsMetric("tokens", 25, now),
-		statsMetric("tokens", 888, after),
+		statsMetric("tokens", 888, now.Add(time.Second)),
 	}
 	tokenDays := map[telemetry.Day]telemetry.Tokens{
 		"2026-11-17": {Input: 30, Output: 20},
@@ -461,24 +670,18 @@ func TestStatsWindowBoundary(t *testing.T) {
 		"2026-12-17": {CacheRead: 25},
 		"2026-12-18": {Input: 888},
 	}
-	returned := []ledger.EventRecord{
-		{Event: ledger.EventReturned, At: start},
-		{Event: ledger.EventReturned, At: early},
-		{Event: ledger.EventReturned, At: now},
-		{Event: ledger.EventReturned, At: after},
-	}
 
-	got := buildStats("example/app", metrics, tokenDays, returned, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, tokenDays, items, reconcile.Quality{}, now, loc)
 
 	wantPhases := wireSlice[phaseStats]{{
 		Kind:          ledger.KindUnit,
 		From:          ledger.EventStarted,
 		FromLabel:     "In progress",
-		MedianSeconds: 150,
-		Count:         2,
+		MedianSeconds: 200,
+		Count:         3,
 		Trend: wireSlice[phaseTrendPoint]{
-			{Date: "2026-11-17", MedianSeconds: 100, Count: 1},
-			{Date: "2026-12-17", MedianSeconds: 200, Count: 1},
+			{Date: "2026-11-18", MedianSeconds: 100, Count: 1},
+			{Date: "2026-12-17", MedianSeconds: 250, Count: 2},
 		},
 	}}
 	if !reflect.DeepEqual(got.Phases, wantPhases) {
@@ -488,7 +691,7 @@ func TestStatsWindowBoundary(t *testing.T) {
 	if got.Returned.Count != 2 {
 		t.Errorf("returned count = %d, want 2", got.Returned.Count)
 	}
-	if gotCounts, want := statsReturnedCounts(got.Returned.Trend), map[string]int{"2026-11-17": 1, "2026-12-17": 1}; !reflect.DeepEqual(gotCounts, want) {
+	if gotCounts, want := statsReturnedCounts(got.Returned.Trend), map[string]int{"2026-11-18": 1, "2026-12-17": 1}; !reflect.DeepEqual(gotCounts, want) {
 		t.Errorf("returned trend counts = %v, want %v", gotCounts, want)
 	}
 
@@ -514,52 +717,122 @@ func TestStatsWindowBoundary(t *testing.T) {
 	}
 }
 
-// TestStatsExclusions checks that withdrawals, durations starting from ended states, and non-duration names are left out.
-func TestStatsExclusions(t *testing.T) {
+// TestStatsTransitionNames checks full transition names stay separate and all
+// .. metric names on selected items are accepted like /api/v1/stats.
+func TestStatsTransitionNames(t *testing.T) {
 	t.Parallel()
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
-	at := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+	ended := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+	item := statsItem(1, ledger.KindUnit, ledger.EventLanded, ended, nil, []ledger.Metric{
+		{Item: 1, Name: "approved..boarded", Value: 3600, At: ended},
+		{Item: 1, Name: "approved..started", Value: 6, At: ended},
+		{Item: 1, Name: "replanned..started", Value: 12, At: ended},
+		{Item: 1, Name: "started..bogus", Value: 13, At: ended},
+		{Item: 1, Name: "started..submitted..approved", Value: 14, At: ended},
+		{Item: 1, Name: "deploys", Value: 99, At: ended},
+		{Item: 1, Name: "started.submitted", Value: 98, At: ended},
+	})
 
-	metrics := []ledger.Metric{
-		statsPhaseMetric(ledger.KindUnit, "started..withdrawn", 100, at),
-		statsPhaseMetric(ledger.KindUnit, "landed..reopened", 200, at),
-		statsPhaseMetric(ledger.KindUnit, "completed..reopened", 300, at),
-		statsPhaseMetric(ledger.KindUnit, "withdrawn..reopened", 400, at),
-		statsPhaseMetric(ledger.KindUnit, "started..landed", 500, at),
-		statsPhaseMetric(ledger.KindUnit, "boarded..landed", 600, at),
-		statsPhaseMetric(ledger.KindUnit, "replanned..started", 700, at),
-		statsPhaseMetric(ledger.KindUnit, "started..replanned", 800, at),
-		statsPhaseMetric(ledger.KindUnit, "started..bogus", 900, at),
-		statsPhaseMetric(ledger.KindUnit, "bogus..started", 1000, at),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted..approved", 1100, at),
-		statsPhaseMetric(ledger.KindUnit, "started.submitted", 1200, at),
-		statsPhaseMetric(ledger.KindWorkItem, "started..approved", 10, at),
-		statsPhaseMetric(ledger.KindTask, "created..completed", 20, at),
+	got := buildStats("example/app", nil, nil, []statsItemData{item}, reconcile.Quality{}, now, loc)
+	gotByMedian := make(map[int64]phaseStats, len(got.Phases))
+	for _, phase := range got.Phases {
+		gotByMedian[phase.MedianSeconds] = phase
+	}
+	want := map[int64]ledger.Event{
+		3600: ledger.EventApproved,
+		6:    ledger.EventApproved,
+		12:   ledger.EventReplanned,
+		13:   ledger.EventStarted,
+		14:   ledger.EventStarted,
+	}
+	if len(got.Phases) != len(want) {
+		t.Fatalf("phases = %+v, want %d groups", got.Phases, len(want))
+	}
+	for median, from := range want {
+		phase, ok := gotByMedian[median]
+		if !ok {
+			t.Errorf("missing phase with median %d in %+v", median, got.Phases)
+			continue
+		}
+		if phase.Kind != ledger.KindUnit || phase.From != from || phase.Count != 1 {
+			t.Errorf("phase median %d = %+v, want kind unit from %q count 1", median, phase, from)
+		}
+	}
+}
+
+// TestStatsExclusionsAndKinds checks kind groups, withdrawn and open exclusion,
+// and per-item medians for work items and tasks.
+func TestStatsExclusionsAndKinds(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	ended := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+	outside := time.Date(2026, 11, 17, 23, 0, 0, 0, loc)
+
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, ended, nil, []ledger.Metric{
+			{Item: 1, Name: "started..submitted", Value: 10, At: ended},
+			{Item: 1, Name: "started..withdrawn", Value: 7, At: ended},
+			{Item: 1, Name: "deploys", Value: 99, At: ended},
+			{Item: 1, Name: "started.submitted", Value: 98, At: ended},
+		}),
+		statsItem(2, ledger.KindUnit, ledger.EventCompleted, ended, nil,
+			[]ledger.Metric{{Item: 2, Name: "started..submitted", Value: 20, At: ended}},
+		),
+		statsItem(3, ledger.KindUnit, ledger.EventWithdrawn, ended, nil,
+			[]ledger.Metric{{Item: 3, Name: "started..submitted", Value: 30, At: ended}},
+		),
+		statsItem(4, ledger.KindUnit, ledger.EventStarted, time.Time{}, nil,
+			[]ledger.Metric{{Item: 4, Name: "started..submitted", Value: 40, At: ended}},
+		),
+		statsItem(5, ledger.KindUnit, ledger.EventLanded, outside, nil,
+			[]ledger.Metric{{Item: 5, Name: "started..submitted", Value: 50, At: ended}},
+		),
+		statsItem(10, ledger.KindWorkItem, ledger.EventCompleted, ended, []ledger.EventRecord{{
+			Item: 10, Event: ledger.EventStarted, At: ended,
+			Metrics: map[string]float64{"started..submitted": 50},
+		}}, nil),
+		statsItem(11, ledger.KindWorkItem, ledger.EventWithdrawn, ended, nil,
+			[]ledger.Metric{{Item: 11, Name: "started..submitted", Value: 60, At: ended}},
+		),
+		statsItem(12, ledger.KindWorkItem, ledger.EventStarted, time.Time{}, nil,
+			[]ledger.Metric{{Item: 12, Name: "started..submitted", Value: 70, At: ended}},
+		),
+		statsItem(20, ledger.KindTask, ledger.EventCompleted, ended, nil,
+			[]ledger.Metric{{Item: 20, Name: "created..completed", Value: 80, At: ended}},
+		),
+		statsItem(21, ledger.KindTask, ledger.EventWithdrawn, ended, nil,
+			[]ledger.Metric{{Item: 21, Name: "created..completed", Value: 90, At: ended}},
+		),
+		statsItem(22, ledger.KindTask, ledger.EventCreated, time.Time{}, nil,
+			[]ledger.Metric{{Item: 22, Name: "created..completed", Value: 100, At: ended}},
+		),
 	}
 
-	got := buildStats("example/app", metrics, nil, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
 	want := wireSlice[phaseStats]{
 		{
 			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "In progress",
-			MedianSeconds: 500, Count: 1,
-			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 500, Count: 1}},
+			MedianSeconds: 15, Count: 2,
+			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 15, Count: 2}},
 		},
 		{
-			Kind: ledger.KindUnit, From: ledger.EventBoarded, FromLabel: "Boarded",
-			MedianSeconds: 600, Count: 1,
-			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 600, Count: 1}},
+			Kind: ledger.KindUnit, From: ledger.EventStarted, FromLabel: "In progress",
+			MedianSeconds: 7, Count: 1,
+			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 7, Count: 1}},
 		},
 		{
 			Kind: ledger.KindWorkItem, From: ledger.EventStarted, FromLabel: "In progress",
-			MedianSeconds: 10, Count: 1,
-			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 10, Count: 1}},
+			MedianSeconds: 50, Count: 1,
+			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 50, Count: 1}},
 		},
 		{
 			Kind: ledger.KindTask, From: ledger.EventCreated, FromLabel: "Created",
-			MedianSeconds: 20, Count: 1,
-			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 20, Count: 1}},
+			MedianSeconds: 80, Count: 1,
+			Trend: wireSlice[phaseTrendPoint]{{Date: "2026-12-16", MedianSeconds: 80, Count: 1}},
 		},
 	}
 	if !reflect.DeepEqual(got.Phases, want) {
@@ -567,31 +840,40 @@ func TestStatsExclusions(t *testing.T) {
 	}
 }
 
-// TestStatsPhaseGroupingOrder checks grouping by kind and from event, their order, and the omission of empty groups.
+// TestStatsPhaseGroupingOrder checks grouping by kind, source event and full
+// transition name, their order, and the omission of empty groups.
 func TestStatsPhaseGroupingOrder(t *testing.T) {
 	t.Parallel()
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
-	at := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+	ended := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
 
-	metrics := []ledger.Metric{
-		statsPhaseMetric(ledger.KindTask, "created..completed", 11, at),
-		statsPhaseMetric(ledger.KindWorkItem, "submitted..approved", 22, at),
-		statsPhaseMetric(ledger.KindWorkItem, "started..submitted", 33, at),
-		statsPhaseMetric(ledger.KindUnit, "reopened..dispatched", 44, at),
-		statsPhaseMetric(ledger.KindUnit, "created..dispatched", 55, at),
-		statsPhaseMetric(ledger.KindUnit, "dispatched..started", 66, at),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 77, at),
-		statsPhaseMetric(ledger.KindUnit, "submitted..approved", 88, at),
-		statsPhaseMetric(ledger.KindUnit, "returned..started", 99, at),
-		statsPhaseMetric(ledger.KindUnit, "approved..boarded", 111, at),
-		statsPhaseMetric(ledger.KindUnit, "boarded..landed", 122, at),
-		statsPhaseMetric(ledger.KindUnit, "unboarded..started", 133, at),
-		statsPhaseMetric(ledger.KindUnit, "started..approved", 177, at),
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, ended, nil, []ledger.Metric{
+			{Item: 1, Name: "created..dispatched", Value: 55, At: ended},
+			{Item: 1, Name: "reopened..dispatched", Value: 44, At: ended},
+			{Item: 1, Name: "dispatched..started", Value: 66, At: ended},
+			{Item: 1, Name: "started..submitted", Value: 77, At: ended},
+			{Item: 1, Name: "submitted..approved", Value: 88, At: ended},
+			{Item: 1, Name: "returned..started", Value: 99, At: ended},
+			{Item: 1, Name: "approved..boarded", Value: 111, At: ended},
+			{Item: 1, Name: "approved..started", Value: 222, At: ended},
+			{Item: 1, Name: "boarded..landed", Value: 122, At: ended},
+			{Item: 1, Name: "unboarded..started", Value: 133, At: ended},
+			{Item: 1, Name: "replanned..started", Value: 144, At: ended},
+			{Item: 1, Name: "started..approved", Value: 177, At: ended},
+		}),
+		statsItem(2, ledger.KindWorkItem, ledger.EventCompleted, ended, nil, []ledger.Metric{
+			{Item: 2, Name: "submitted..approved", Value: 22, At: ended},
+			{Item: 2, Name: "started..submitted", Value: 33, At: ended},
+		}),
+		statsItem(3, ledger.KindTask, ledger.EventCompleted, ended, nil,
+			[]ledger.Metric{{Item: 3, Name: "created..completed", Value: 11, At: ended}},
+		),
 	}
 
-	got := buildStats("example/app", metrics, nil, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
 	want := []struct {
 		kind   ledger.Kind
 		from   ledger.Event
@@ -601,10 +883,13 @@ func TestStatsPhaseGroupingOrder(t *testing.T) {
 	}{
 		{ledger.KindUnit, ledger.EventCreated, "Created", 55, 1},
 		{ledger.KindUnit, ledger.EventDispatched, "Dispatched", 66, 1},
-		{ledger.KindUnit, ledger.EventStarted, "In progress", 127, 2},
+		{ledger.KindUnit, ledger.EventReplanned, "Replanned", 144, 1},
+		{ledger.KindUnit, ledger.EventStarted, "In progress", 177, 1},
+		{ledger.KindUnit, ledger.EventStarted, "In progress", 77, 1},
 		{ledger.KindUnit, ledger.EventSubmitted, "Submitted", 88, 1},
 		{ledger.KindUnit, ledger.EventReturned, "Returned", 99, 1},
 		{ledger.KindUnit, ledger.EventApproved, "Approved", 111, 1},
+		{ledger.KindUnit, ledger.EventApproved, "Approved", 222, 1},
 		{ledger.KindUnit, ledger.EventBoarded, "Boarded", 122, 1},
 		{ledger.KindUnit, ledger.EventUnboarded, "Unboarded", 133, 1},
 		{ledger.KindUnit, ledger.EventReopened, "Reopened", 44, 1},
@@ -642,30 +927,38 @@ func TestStatsMedianRounding(t *testing.T) {
 
 	loc := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
-	at := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+	ended := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+
+	var items []statsItemData
+	var nextID ledger.ItemID
+	add := func(name string, value float64) {
+		nextID++
+		items = append(items, statsItem(nextID, ledger.KindUnit, ledger.EventLanded, ended, nil, []ledger.Metric{
+			{Item: nextID, Kind: ledger.KindUnit, Name: name, Value: value, At: ended},
+		}))
+	}
+	add("created..dispatched", 1)
+	add("created..dispatched", 2)
+	add("dispatched..started", 1)
+	add("dispatched..started", 2)
+	add("dispatched..started", 3)
+	add("dispatched..started", 4)
+	add("started..submitted", 0.25)
+	add("submitted..approved", 0.5)
+	add("returned..started", 1.25)
+	add("returned..started", 1.75)
+	add("approved..boarded", 2.25)
+	add("approved..boarded", 2.75)
+	add("boarded..landed", 10)
+	add("boarded..landed", 20)
+	add("boarded..landed", 30)
+	add("unboarded..started", 5)
 
 	metrics := []ledger.Metric{
-		statsPhaseMetric(ledger.KindUnit, "created..dispatched", 1, at),
-		statsPhaseMetric(ledger.KindUnit, "created..dispatched", 2, at),
-		statsPhaseMetric(ledger.KindUnit, "dispatched..started", 1, at),
-		statsPhaseMetric(ledger.KindUnit, "dispatched..started", 2, at),
-		statsPhaseMetric(ledger.KindUnit, "dispatched..started", 3, at),
-		statsPhaseMetric(ledger.KindUnit, "dispatched..started", 4, at),
-		statsPhaseMetric(ledger.KindUnit, "started..submitted", 0.25, at),
-		statsPhaseMetric(ledger.KindUnit, "submitted..approved", 0.5, at),
-		statsPhaseMetric(ledger.KindUnit, "returned..started", 1.25, at),
-		statsPhaseMetric(ledger.KindUnit, "returned..started", 1.75, at),
-		statsPhaseMetric(ledger.KindUnit, "approved..boarded", 2.25, at),
-		statsPhaseMetric(ledger.KindUnit, "approved..boarded", 2.75, at),
-		statsPhaseMetric(ledger.KindUnit, "boarded..landed", 10, at),
-		statsPhaseMetric(ledger.KindUnit, "boarded..landed", 20, at),
-		statsPhaseMetric(ledger.KindUnit, "boarded..landed", 30, at),
-		statsPhaseMetric(ledger.KindUnit, "unboarded..started", 5, at),
-		statsMetric("target-ci", 3, at),
-		statsMetric("target-ci", 4, at),
+		statsMetric("target-ci", 3, ended),
+		statsMetric("target-ci", 4, ended),
 	}
-
-	got := buildStats("example/app", metrics, nil, nil, reconcile.Quality{}, now, loc)
+	got := buildStats("example/app", metrics, nil, items, reconcile.Quality{}, now, loc)
 	wantMedians := map[ledger.Event]int64{
 		ledger.EventCreated:    2,
 		ledger.EventDispatched: 3,
@@ -682,7 +975,7 @@ func TestStatsMedianRounding(t *testing.T) {
 	for _, phase := range got.Phases {
 		wantMedian, ok := wantMedians[phase.From]
 		if !ok {
-			t.Fatalf("unexpected phase group %q", phase.From)
+			t.Fatalf("unexpected phase from %q", phase.From)
 		}
 		if phase.MedianSeconds != wantMedian {
 			t.Errorf("phase %q median = %d, want %d", phase.From, phase.MedianSeconds, wantMedian)
@@ -700,6 +993,50 @@ func TestStatsMedianRounding(t *testing.T) {
 	}
 }
 
+// TestStatsReturnsAligned checks that returns count returned events on selected
+// landed/completed units, including backfilled events, bucketed by EndedAt date.
+func TestStatsReturnsAligned(t *testing.T) {
+	t.Parallel()
+
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	dec10 := time.Date(2026, 12, 10, 12, 0, 0, 0, loc)
+	dec12 := time.Date(2026, 12, 12, 12, 0, 0, 0, loc)
+	dec15 := time.Date(2026, 12, 15, 12, 0, 0, 0, loc)
+
+	items := []statsItemData{
+		statsItem(1, ledger.KindUnit, ledger.EventLanded, dec10, []ledger.EventRecord{
+			{Item: 1, Event: ledger.EventReturned, At: now.Add(-60 * 24 * time.Hour), Backfilled: true},
+			{Item: 1, Event: ledger.EventReturned, At: dec10},
+		}, nil),
+		statsItem(2, ledger.KindUnit, ledger.EventCompleted, dec12, []ledger.EventRecord{
+			{Item: 2, Event: ledger.EventReturned, At: dec12},
+		}, nil),
+		statsItem(3, ledger.KindUnit, ledger.EventWithdrawn, dec15, []ledger.EventRecord{
+			{Item: 3, Event: ledger.EventReturned, At: dec15},
+		}, nil),
+		statsItem(4, ledger.KindUnit, ledger.EventStarted, time.Time{}, []ledger.EventRecord{
+			{Item: 4, Event: ledger.EventReturned, At: dec15},
+		}, nil),
+		statsItem(5, ledger.KindWorkItem, ledger.EventCompleted, dec10, []ledger.EventRecord{
+			{Item: 5, Event: ledger.EventReturned, At: dec10},
+		}, nil),
+		statsItem(6, ledger.KindUnit, ledger.EventLanded, dec15, nil, nil),
+	}
+
+	got := buildStats("example/app", nil, nil, items, reconcile.Quality{}, now, loc)
+	if got.Returned.Count != 3 {
+		t.Errorf("returned count = %d, want 3", got.Returned.Count)
+	}
+	want := map[string]int{"2026-12-10": 2, "2026-12-12": 1}
+	if gotCounts := statsReturnedCounts(got.Returned.Trend); !reflect.DeepEqual(gotCounts, want) {
+		t.Errorf("returned trend counts = %v, want %v", gotCounts, want)
+	}
+	if total := statsReturnedTrendTotal(got.Returned.Trend); total != got.Returned.Count {
+		t.Errorf("returned trend total = %d, want %d", total, got.Returned.Count)
+	}
+}
+
 // TestStatsTimezones checks date assignment in different time zones and across daylight saving transitions.
 func TestStatsTimezones(t *testing.T) {
 	t.Parallel()
@@ -707,12 +1044,16 @@ func TestStatsTimezones(t *testing.T) {
 	t.Run("two zones place one record on different dates", func(t *testing.T) {
 		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 		at := time.Date(2026, 12, 16, 23, 30, 0, 0, time.UTC)
+		items := []statsItemData{
+			statsItem(1, ledger.KindUnit, ledger.EventLanded, at,
+				[]ledger.EventRecord{statsReturned(1, at)},
+				[]ledger.Metric{{Item: 1, Name: "started..submitted", Value: 30, At: at}},
+			),
+		}
 		metrics := []ledger.Metric{
-			statsPhaseMetric(ledger.KindUnit, "started..submitted", 30, at),
 			statsMetric("target-ci", 60, at),
 			statsMetric("tokens", 70, at),
 		}
-		returned := []ledger.EventRecord{{Event: ledger.EventReturned, At: at}}
 
 		cases := []struct {
 			name string
@@ -726,7 +1067,7 @@ func TestStatsTimezones(t *testing.T) {
 			tokenDays := map[telemetry.Day]telemetry.Tokens{
 				telemetry.Day(tc.date): {Input: 40, Output: 30},
 			}
-			got := buildStats("example/app", metrics, tokenDays, returned, reconcile.Quality{}, now, tc.loc)
+			got := buildStats("example/app", metrics, tokenDays, items, reconcile.Quality{}, now, tc.loc)
 			if sums := statsTokenSums(got.Tokens.Trend); !reflect.DeepEqual(sums, map[string]int64{tc.date: 70}) {
 				t.Errorf("%s token trend sums = %v, want {%s: 70}", tc.name, sums, tc.date)
 			}
@@ -790,11 +1131,14 @@ func TestStatsTimezones(t *testing.T) {
 		tokenDays := map[telemetry.Day]telemetry.Tokens{
 			telemetry.Day(day): {Input: 10, Output: 20},
 		}
-		returned := []ledger.EventRecord{
-			{Event: ledger.EventReturned, At: tc.records[0]},
-			{Event: ledger.EventReturned, At: tc.records[1]},
-		}
-		got := buildStats("example/app", nil, tokenDays, returned, reconcile.Quality{}, tc.now, loc)
+		items := []statsItemData{{
+			Item: ledger.Item{ID: 1, Kind: ledger.KindUnit, Status: ledger.EventLanded, Ended: true, EndedAt: tc.records[0]},
+			Events: []ledger.EventRecord{
+				{Item: 1, Event: ledger.EventReturned, At: tc.records[0]},
+				{Item: 1, Event: ledger.EventReturned, At: tc.records[1]},
+			},
+		}}
+		got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, tc.now, loc)
 
 		tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 		statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)
@@ -900,8 +1244,11 @@ func statsAssertDstMidnightSwitch(t *testing.T) {
 			tokenDays := map[telemetry.Day]telemetry.Tokens{
 				telemetry.Day(tc.switchDay): {Input: 123},
 			}
-			returned := []ledger.EventRecord{{Event: ledger.EventReturned, At: at}}
-			got := buildStats("example/app", nil, tokenDays, returned, reconcile.Quality{}, now, loc)
+			items := []statsItemData{{
+				Item:   ledger.Item{ID: 1, Kind: ledger.KindUnit, Status: ledger.EventLanded, Ended: true, EndedAt: at},
+				Events: []ledger.EventRecord{statsReturned(1, at)},
+			}}
+			got := buildStats("example/app", nil, tokenDays, items, reconcile.Quality{}, now, loc)
 
 			tokenDates := statsDatesOf(got.Tokens.Trend, func(p tokenTrendPoint) string { return p.Date })
 			statsAssertDailyDates(t, tokenDates, tc.wantFirst, tc.wantLast, 31)

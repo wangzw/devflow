@@ -22,33 +22,29 @@ var statsKindRank = map[ledger.Kind]int{
 var statsFromRank = map[ledger.Event]int{
 	ledger.EventCreated:    0,
 	ledger.EventDispatched: 1,
-	ledger.EventStarted:    2,
-	ledger.EventSubmitted:  3,
-	ledger.EventReturned:   4,
-	ledger.EventApproved:   5,
-	ledger.EventBoarded:    6,
-	ledger.EventUnboarded:  7,
-	ledger.EventReopened:   8,
+	ledger.EventReplanned:  2,
+	ledger.EventStarted:    3,
+	ledger.EventSubmitted:  4,
+	ledger.EventReturned:   5,
+	ledger.EventApproved:   6,
+	ledger.EventBoarded:    7,
+	ledger.EventUnboarded:  8,
+	ledger.EventLanded:     9,
+	ledger.EventCompleted:  10,
+	ledger.EventWithdrawn:  11,
+	ledger.EventReopened:   12,
 }
 
-var statsStatusEvents = map[ledger.Event]bool{
-	ledger.EventCreated:    true,
-	ledger.EventDispatched: true,
-	ledger.EventStarted:    true,
-	ledger.EventSubmitted:  true,
-	ledger.EventReturned:   true,
-	ledger.EventApproved:   true,
-	ledger.EventBoarded:    true,
-	ledger.EventUnboarded:  true,
-	ledger.EventLanded:     true,
-	ledger.EventCompleted:  true,
-	ledger.EventWithdrawn:  true,
-	ledger.EventReopened:   true,
+type statsItemData struct {
+	Item    ledger.Item
+	Events  []ledger.EventRecord
+	Metrics []ledger.Metric
 }
 
-func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry.Day]telemetry.Tokens, returned []ledger.EventRecord, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
+func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry.Day]telemetry.Tokens, items []statsItemData, quality reconcile.Quality, now time.Time, loc *time.Location) projectStats {
 	start := now.Add(-statsWindow)
 	dates := statsTrendDates(start, now, loc)
+	periodStart, periodEnd := statsPeriod(now, loc)
 
 	result := projectStats{
 		Project: project,
@@ -72,31 +68,34 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 	}
 
 	phaseGroups := make(map[statsPhaseKey]*statsPhaseGroup)
-	ciValues := []float64{}
-	ciByDay := make(map[string][]float64)
-
-	for _, m := range metrics {
-		if !statsInWindow(m.At, start, now) {
+	returnedByDay := make(map[string]int)
+	for _, source := range items {
+		if !statsSelectedItem(source.Item, periodStart, periodEnd) {
 			continue
 		}
-		day := statsDayKey(m.At, loc)
-		switch m.Name {
-		case "target-ci":
-			ciValues = append(ciValues, m.Value)
-			ciByDay[day] = append(ciByDay[day], m.Value)
-		default:
-			from, ok := statsPhaseFrom(m.Name, m.Kind)
-			if !ok {
-				continue
-			}
-			key := statsPhaseKey{kind: m.Kind, from: from}
+		day := statsDayKey(source.Item.EndedAt, loc)
+		sums, counts := statsItemPhases(source)
+		for name, sum := range sums {
+			key := statsPhaseKey{kind: source.Item.Kind, name: name}
 			group := phaseGroups[key]
 			if group == nil {
-				group = &statsPhaseGroup{byDay: make(map[string][]float64)}
+				group = &statsPhaseGroup{
+					byDay:      make(map[string][]float64),
+					byDayCount: make(map[string]int),
+				}
 				phaseGroups[key] = group
 			}
-			group.values = append(group.values, m.Value)
-			group.byDay[day] = append(group.byDay[day], m.Value)
+			group.values = append(group.values, sum)
+			group.byDay[day] = append(group.byDay[day], sum)
+			group.count += counts[name]
+			group.byDayCount[day] += counts[name]
+		}
+		if source.Item.Kind == ledger.KindUnit {
+			for _, event := range source.Events {
+				if event.Event == ledger.EventReturned {
+					returnedByDay[day]++
+				}
+			}
 		}
 	}
 
@@ -105,10 +104,17 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 		keys = append(keys, key)
 	}
 	sort.Slice(keys, func(i, j int) bool {
-		if statsKindRank[keys[i].kind] != statsKindRank[keys[j].kind] {
-			return statsKindRank[keys[i].kind] < statsKindRank[keys[j].kind]
+		if statsKindOrder(keys[i].kind) != statsKindOrder(keys[j].kind) {
+			return statsKindOrder(keys[i].kind) < statsKindOrder(keys[j].kind)
 		}
-		return statsFromRank[keys[i].from] < statsFromRank[keys[j].from]
+		fromI, fromJ := statsPhaseFromName(keys[i].name), statsPhaseFromName(keys[j].name)
+		if statsFromOrder(fromI) != statsFromOrder(fromJ) {
+			return statsFromOrder(fromI) < statsFromOrder(fromJ)
+		}
+		if fromI != fromJ {
+			return fromI < fromJ
+		}
+		return keys[i].name < keys[j].name
 	})
 	for _, key := range keys {
 		group := phaseGroups[key]
@@ -121,19 +127,30 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 			trend = append(trend, phaseTrendPoint{
 				Date:          date,
 				MedianSeconds: statsMedianSeconds(values),
-				Count:         len(values),
+				Count:         group.byDayCount[date],
 			})
 		}
+		from := statsPhaseFromName(key.name)
 		result.Phases = append(result.Phases, phaseStats{
 			Kind:          key.kind,
-			From:          key.from,
-			FromLabel:     key.from.Label(),
+			From:          from,
+			FromLabel:     from.Label(),
 			MedianSeconds: statsMedianSeconds(group.values),
-			Count:         len(group.values),
+			Count:         group.count,
 			Trend:         trend,
 		})
 	}
 
+	ciValues := []float64{}
+	ciByDay := make(map[string][]float64)
+	for _, m := range metrics {
+		if m.Name != "target-ci" || !statsInWindow(m.At, start, now) {
+			continue
+		}
+		day := statsDayKey(m.At, loc)
+		ciValues = append(ciValues, m.Value)
+		ciByDay[day] = append(ciByDay[day], m.Value)
+	}
 	if len(ciValues) > 0 {
 		median := statsMedianSeconds(ciValues)
 		result.CI.MedianSeconds = &median
@@ -151,20 +168,53 @@ func buildStats(project string, metrics []ledger.Metric, tokenDays map[telemetry
 		}
 	}
 
-	returnedByDay := make(map[string]int)
-	for _, record := range returned {
-		if !statsInWindow(record.At, start, now) {
-			continue
-		}
-		returnedByDay[statsDayKey(record.At, loc)]++
-	}
 	for i := range result.Returned.Trend {
 		count := returnedByDay[result.Returned.Trend[i].Date]
 		result.Returned.Trend[i].Count = count
+	}
+	for _, count := range returnedByDay {
 		result.Returned.Count += count
 	}
 
 	return result
+}
+
+func statsSelectedItem(item ledger.Item, start, end time.Time) bool {
+	if !item.Ended || item.EndedAt.IsZero() || item.EndedAt.Before(start) || !item.EndedAt.Before(end) {
+		return false
+	}
+	switch item.Kind {
+	case ledger.KindUnit:
+		return item.Status == ledger.EventLanded || item.Status == ledger.EventCompleted
+	case ledger.KindWorkItem, ledger.KindTask:
+		return item.Status == ledger.EventCompleted
+	default:
+		return false
+	}
+}
+
+func statsItemPhases(source statsItemData) (map[string]float64, map[string]int) {
+	sums := make(map[string]float64)
+	counts := make(map[string]int)
+	add := func(name string, value float64) {
+		if !strings.Contains(name, "..") {
+			return
+		}
+		sums[name] += value
+		counts[name]++
+	}
+	for _, event := range source.Events {
+		for name, value := range event.Metrics {
+			add(name, value)
+		}
+	}
+	for _, metric := range source.Metrics {
+		if metric.Event != 0 {
+			continue
+		}
+		add(metric.Name, metric.Value)
+	}
+	return sums, counts
 }
 
 func statsTokenUsage(tokenDays map[telemetry.Day]telemetry.Tokens, dates []string) tokenStats {
@@ -193,38 +243,93 @@ func statsTokenUsage(tokenDays map[telemetry.Day]telemetry.Tokens, dates []strin
 
 type statsPhaseKey struct {
 	kind ledger.Kind
-	from ledger.Event
+	name string
 }
 
 type statsPhaseGroup struct {
-	values []float64
-	byDay  map[string][]float64
+	values     []float64
+	byDay      map[string][]float64
+	count      int
+	byDayCount map[string]int
 }
 
-func statsPhaseFrom(name string, kind ledger.Kind) (ledger.Event, bool) {
-	if _, ok := statsKindRank[kind]; !ok {
-		return "", false
-	}
-	prev, next, found := strings.Cut(name, "..")
-	if !found || prev == "" || next == "" || strings.Contains(next, "..") {
-		return "", false
-	}
-	from, to := ledger.Event(prev), ledger.Event(next)
-	if !statsStatusEvents[from] || !statsStatusEvents[to] {
-		return "", false
-	}
-	if statsEndedEvent(from) || to == ledger.EventWithdrawn {
-		return "", false
-	}
-	return from, true
+func statsPhaseFromName(name string) ledger.Event {
+	from, _, _ := strings.Cut(name, "..")
+	return ledger.Event(from)
 }
 
-func statsEndedEvent(event ledger.Event) bool {
-	return event == ledger.EventLanded || event == ledger.EventCompleted || event == ledger.EventWithdrawn
+func statsKindOrder(kind ledger.Kind) int {
+	if rank, ok := statsKindRank[kind]; ok {
+		return rank
+	}
+	return len(statsKindRank)
+}
+
+func statsFromOrder(event ledger.Event) int {
+	if rank, ok := statsFromRank[event]; ok {
+		return rank
+	}
+	return len(statsFromRank)
 }
 
 func statsInWindow(at, start, now time.Time) bool {
 	return !at.Before(start) && !at.After(now)
+}
+
+func statsPeriod(now time.Time, loc *time.Location) (time.Time, time.Time) {
+	local := now.In(loc)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+	return statsLocalDateStart(today.AddDate(0, 0, -29), loc),
+		statsLocalDateStart(today.AddDate(0, 0, 1), loc)
+}
+
+func statsLocalDateStart(day time.Time, loc *time.Location) time.Time {
+	year, month, date := day.Date()
+	naive := time.Date(year, month, date, 0, 0, 0, 0, loc)
+	order := statsLocalDateOrder(naive, loc, year, month, date)
+	if order >= 0 {
+		return naive
+	}
+	lo := naive
+	hi := naive.Add(24 * time.Hour)
+	for i := 0; i < 2 && statsLocalDateOrder(hi, loc, year, month, date) < 0; i++ {
+		hi = hi.Add(24 * time.Hour)
+	}
+	if statsLocalDateOrder(hi, loc, year, month, date) < 0 {
+		return hi
+	}
+	for hi.Sub(lo) > time.Nanosecond {
+		mid := lo.Add(hi.Sub(lo) / 2)
+		if statsLocalDateOrder(mid, loc, year, month, date) < 0 {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return hi
+}
+
+func statsLocalDateOrder(at time.Time, loc *time.Location, year int, month time.Month, day int) int {
+	gotYear, gotMonth, gotDay := at.In(loc).Date()
+	switch {
+	case gotYear != year:
+		if gotYear < year {
+			return -1
+		}
+		return 1
+	case gotMonth != month:
+		if gotMonth < month {
+			return -1
+		}
+		return 1
+	case gotDay != day:
+		if gotDay < day {
+			return -1
+		}
+		return 1
+	default:
+		return 0
+	}
 }
 
 func statsTrendDates(start, now time.Time, loc *time.Location) []string {

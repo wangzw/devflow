@@ -460,8 +460,8 @@ func TestModuleRequestAllProjects(t *testing.T) {
 		dataFakeMetric{
 			project: appID(1),
 			metric: ledger.Metric{
-				Item: 101, Kind: ledger.KindUnit, Name: "started..submitted",
-				Value: 3600, At: dataNow.Add(-72 * time.Hour),
+				Item: 102, Kind: ledger.KindUnit, Name: "started..submitted",
+				Value: 3600, At: dataNow.Add(-24 * time.Hour),
 			},
 		},
 		dataFakeMetric{
@@ -473,7 +473,7 @@ func TestModuleRequestAllProjects(t *testing.T) {
 	)
 	f.led.events = append(f.led.events, dataFakeEvent{
 		project: appID(1),
-		record:  ledger.EventRecord{ID: 1, Item: 101, Event: ledger.EventReturned, At: dataNow.Add(-5 * time.Hour)},
+		record:  ledger.EventRecord{ID: 1, Item: 102, Event: ledger.EventReturned, At: dataNow.Add(-24 * time.Hour)},
 	})
 
 	clk := &moduleCountingClock{inner: testclock.New(dataNow)}
@@ -583,7 +583,7 @@ func TestModuleRequestAllProjects(t *testing.T) {
 		phase.MedianSeconds != 3600 || phase.Count != 1 {
 		t.Errorf("app phase = %+v", phase)
 	}
-	if len(phase.Trend) != 1 || phase.Trend[0].Date != moduleDate(dataNow.Add(-72*time.Hour)) ||
+	if len(phase.Trend) != 1 || phase.Trend[0].Date != moduleDate(dataNow.Add(-24*time.Hour)) ||
 		phase.Trend[0].MedianSeconds != 3600 || phase.Trend[0].Count != 1 {
 		t.Errorf("app phase trend = %+v", phase.Trend)
 	}
@@ -597,7 +597,7 @@ func TestModuleRequestAllProjects(t *testing.T) {
 	if appStats.Returned.Count != 1 || len(appStats.Returned.Trend) != 31 {
 		t.Errorf("app returned = count %d, trend len %d, want 1 and 31", appStats.Returned.Count, len(appStats.Returned.Trend))
 	} else {
-		wantDate := moduleDate(dataNow.Add(-5 * time.Hour))
+		wantDate := moduleDate(dataNow.Add(-24 * time.Hour))
 		found := false
 		for _, point := range appStats.Returned.Trend {
 			if point.Date == wantDate {
@@ -810,7 +810,7 @@ func TestModuleLowerErrors(t *testing.T) {
 		{"ledger.List", func(f *dataFixture, err error) { f.led.errList = err }},
 		{"ledger.GetMany", func(f *dataFixture, err error) { f.led.errGetMany = err }},
 		{"ledger.Summary", func(f *dataFixture, err error) { f.led.errSummary = err }},
-		{"ledger.EventsSince", func(f *dataFixture, err error) { f.led.errEventsFrom = err }},
+		{"ledger.Events", func(f *dataFixture, err error) { f.led.errEvents = err }},
 		{"ledger.BlockedMany", func(f *dataFixture, err error) { f.led.errBlockedMany = err }},
 		{"ledger.Pendings", func(f *dataFixture, err error) { f.led.errPendings = err }},
 		{"ledger.Decisions", func(f *dataFixture, err error) { f.led.errDecisions = err }},

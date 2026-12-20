@@ -1104,6 +1104,8 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	}
 	// Keep the stats window-start local date in the key: DST can change it within one local day.
 	statsStartDay := d.statsStart.In(d.loc).Format("2006-01-02")
+	periodStart, periodEnd := statsPeriod(d.now, d.loc)
+	windowKey := statsStartDay + "|" + periodStart.Format(time.RFC3339Nano) + "|" + periodEnd.Format(time.RFC3339Nano)
 	metricsVersion, err := d.statsMetricsVersion()
 	if err != nil {
 		return nil, err
@@ -1117,7 +1119,7 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		tokenDaysByProject[p.Name] = days
 	}
 	if entries, ok := d.r.statsCache.get(d.cacheProject, d.seq, d.cacheDay, d.cacheScope,
-		statsStartDay, metricsVersion, qualityVersion, d.now); ok {
+		windowKey, metricsVersion, qualityVersion, d.now); ok {
 		result := make(wireSlice[projectStats], len(entries))
 		copy(result, entries)
 		dates := statsTrendDates(d.statsStart, d.now, d.loc)
@@ -1137,28 +1139,28 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 	}
 	entries := make(wireSlice[projectStats], 0, len(d.scope))
 	validUntil := d.nextDay
+	if periodEnd.Before(validUntil) {
+		validUntil = periodEnd
+	}
 	for _, p := range d.scope {
 		var metrics []ledger.Metric
 		metrics, err = d.r.ledger.Metrics(d.tx, ledger.Filter{Project: p.ID, Since: d.statsStart})
 		if err != nil {
 			return nil, err
 		}
-		var returned []ledger.EventRecord
-		returned, err = d.r.ledger.EventsSince(d.tx, p.ID, []ledger.Event{ledger.EventReturned}, d.statsStart)
-		if err != nil {
-			return nil, err
-		}
 		for _, metric := range metrics {
+			if metric.Name != "target-ci" {
+				continue
+			}
 			if horizon, ok := dataStatsHorizon(metric.At, d.statsStart, d.now); ok && horizon.Before(validUntil) {
 				validUntil = horizon
 			}
 		}
-		for _, record := range returned {
-			if horizon, ok := dataStatsHorizon(record.At, d.statsStart, d.now); ok && horizon.Before(validUntil) {
-				validUntil = horizon
-			}
+		items, itemErr := d.readStatsItems(p.ID, periodStart, periodEnd)
+		if itemErr != nil {
+			return nil, itemErr
 		}
-		entries = append(entries, buildStats(p.Name, metrics, tokenDaysByProject[p.Name], returned, qualities[p.ID], d.now, d.loc))
+		entries = append(entries, buildStats(p.Name, metrics, tokenDaysByProject[p.Name], items, qualities[p.ID], d.now, d.loc))
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Project < entries[j].Project })
 	unchanged := false
@@ -1177,10 +1179,44 @@ func (d *dataRead) readStats() (wireSlice[projectStats], error) {
 		for i := range cached {
 			cached[i].Tokens = tokenStats{}
 		}
-		d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, statsStartDay, metricsVersion,
+		d.r.statsCache.put(d.cacheProject, d.seq, d.cacheDay, d.cacheScope, windowKey, metricsVersion,
 			qualityVersion, d.now, validUntil, cached)
 	}
 	return entries, nil
+}
+
+func (d *dataRead) readStatsItems(project external.ProjectID, start, end time.Time) ([]statsItemData, error) {
+	ended := true
+	items, err := d.r.ledger.List(d.tx, ledger.Filter{
+		Project:    project,
+		Kinds:      []ledger.Kind{ledger.KindTask, ledger.KindUnit, ledger.KindWorkItem},
+		Ended:      &ended,
+		EndedSince: start,
+		EndedUntil: end,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]statsItemData, 0, len(items))
+	for _, item := range items {
+		if !statsSelectedItem(item, start, end) {
+			continue
+		}
+		events, eventErr := d.r.ledger.Events(d.tx, item.ID)
+		if eventErr != nil {
+			return nil, eventErr
+		}
+		metrics, metricErr := d.r.ledger.Metrics(d.tx, ledger.Filter{Project: project, Item: item.ID})
+		if metricErr != nil {
+			return nil, metricErr
+		}
+		sources = append(sources, statsItemData{
+			Item:    item,
+			Events:  events,
+			Metrics: metrics,
+		})
+	}
+	return sources, nil
 }
 
 func (d *dataRead) readProjectTokenDays(project external.ProjectID) (map[telemetry.Day]telemetry.Tokens, error) {
