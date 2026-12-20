@@ -308,7 +308,7 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 			}
 		}
 		if timingIsEventName(r.After) {
-			if step, ok := timingBlockedStep(it.Status); ok {
+			if step, ok := timingBlockedStep(r, it.Status); ok {
 				for _, s := range in.Blocked[it.ID][step] {
 					add(s.From, s.To, false)
 				}
@@ -333,12 +333,19 @@ func timingCollectUntimed(in judgeInput, r rules.Within, it *ledger.Item, start,
 	return spans
 }
 
-func timingBlockedStep(status ledger.Event) (ledger.Step, bool) {
+func timingBlockedStep(r rules.Within, status ledger.Event) (ledger.Step, bool) {
 	switch status {
-	case ledger.EventCreated, ledger.EventDispatched, ledger.EventReturned, ledger.EventReopened:
-		return ledger.StepStart, true
 	case ledger.EventApproved, ledger.EventUnboarded:
 		return ledger.StepBoard, true
+	case ledger.EventCreated, ledger.EventDispatched, ledger.EventReturned, ledger.EventReopened:
+		switch {
+		case timingContains(r.Expect, string(ledger.EventStarted)):
+			return ledger.StepStart, true
+		case timingContains(r.Expect, string(ledger.EventBoarded)):
+			return ledger.StepBoard, true
+		default:
+			return "", false
+		}
 	default:
 		return "", false
 	}

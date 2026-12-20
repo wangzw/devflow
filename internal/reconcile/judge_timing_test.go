@@ -865,7 +865,8 @@ func TestJudgeTimingUntimedPending(t *testing.T) {
 }
 
 // TestJudgeTimingUntimedBlocked checks blocked spans for every current status
-// in the design table, including the submitted status ignoring board blocks.
+// in the design table, including dispatch ignoring dependency blocks and the
+// submitted status ignoring board blocks.
 func TestJudgeTimingUntimedBlocked(t *testing.T) {
 	t.Parallel()
 	type blockedCase struct {
@@ -885,10 +886,10 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 	longWin := ledger.Span{From: now.Add(time.Minute), To: now.Add(50 * time.Minute)}
 	approvedStart := ledger.Span{From: minus10, To: now.Add(40 * time.Minute)}
 	cases := []blockedCase{
-		{"created uses start", ledger.EventCreated, timingTestName(ledger.EventDispatched), "created/unit/dispatched/assignee/item/1", startWin, boardWin, false},
+		{"created ignores dependency", ledger.EventCreated, timingTestName(ledger.EventDispatched), "created/unit/dispatched/assignee/item/1", startWin, boardWin, true},
 		{"dispatched uses start", ledger.EventDispatched, timingTestName(ledger.EventStarted), "dispatched/unit/started/assignee/item/1", startWin, boardWin, false},
 		{"returned uses start", ledger.EventReturned, timingTestName(ledger.EventStarted), "returned/unit/started/assignee/item/1", startWin, boardWin, false},
-		{"reopened uses start", ledger.EventReopened, timingTestName(ledger.EventDispatched), "reopened/unit/dispatched/assignee/item/1", startWin, boardWin, false},
+		{"reopened ignores dependency", ledger.EventReopened, timingTestName(ledger.EventDispatched), "reopened/unit/dispatched/assignee/item/1", startWin, boardWin, true},
 		{"approved uses board", ledger.EventApproved, timingTestName(ledger.EventBoarded), "approved/unit/boarded/assignee/item/1", approvedStart, startWin, false},
 		{"unboarded uses board", ledger.EventUnboarded, timingTestName(ledger.EventStarted), "unboarded/unit/started/assignee/item/1", approvedStart, startWin, false},
 		{"started ignores", ledger.EventStarted, timingTestName(ledger.EventSubmitted), "started/unit/submitted/assignee/item/1", longWin, longWin, true},
@@ -958,6 +959,259 @@ func TestJudgeTimingUntimedBlocked(t *testing.T) {
 		}
 		f3.advance(30 * time.Minute)
 		timingTestSingle(t, timingTestRun(f3, rule))
+	})
+}
+
+// TestJudgeTimingDispatchIgnoresDependencyBlock checks that created and reopened
+// dispatch timers ignore dependency blocks while pending subtraction and the
+// start/board guards for later statuses remain intact.
+func TestJudgeTimingDispatchIgnoresDependencyBlock(t *testing.T) {
+	t.Parallel()
+	now := timingTestNow()
+
+	setup := func(t *testing.T, status ledger.Event) (*judgeFixture, ledger.ItemID, time.Time) {
+		t.Helper()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		if status == ledger.EventReopened {
+			f.advance(5 * time.Minute)
+			f.record(unit, ledger.EventRecord{Event: ledger.EventWithdrawn})
+			f.advance(5 * time.Minute)
+			f.record(unit, ledger.EventRecord{Event: ledger.EventReopened})
+		}
+		return f, unit, f.in.Now
+	}
+
+	t.Run("start span ignored at effective limit", func(t *testing.T) {
+		t.Parallel()
+		limits := []struct {
+			name      string
+			times     float64
+			median    time.Duration
+			count     int
+			wantLimit time.Duration
+			role      rules.Role
+		}{
+			{name: "fixed 30m", wantLimit: 30 * time.Minute, role: rules.RoleAssignee},
+			{name: "3x at least 30m floor", times: 3, wantLimit: 30 * time.Minute, role: rules.RoleOwner},
+			{name: "3x usual 20m gives 60m", times: 3, median: 20 * time.Minute, count: 5, wantLimit: time.Hour, role: rules.RoleOwner},
+		}
+		for _, status := range []ledger.Event{ledger.EventCreated, ledger.EventReopened} {
+			for _, closed := range []bool{false, true} {
+				spanKind := "open"
+				if closed {
+					spanKind = "closed"
+				}
+				for _, lc := range limits {
+					t.Run(string(status)+"/"+spanKind+"/"+lc.name, func(t *testing.T) {
+						t.Parallel()
+						f, unit, start := setup(t, status)
+						span := ledger.Span{From: start}
+						if closed {
+							span.To = start.Add(2 * time.Hour)
+						}
+						f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepStart: {span}}
+						var rule rules.Within
+						if lc.times == 0 {
+							rule = timingTestFixed(status, ledger.KindUnit, timingTestNames(ledger.EventDispatched), lc.wantLimit, lc.role)
+						} else {
+							if lc.count > 0 {
+								f.in.Usual[usualKey{Kind: ledger.KindUnit, From: status, To: timingTestName(ledger.EventDispatched)}] = usual{Median: lc.median, Count: lc.count}
+							}
+							rule = timingTestTimes(status, ledger.KindUnit, timingTestNames(ledger.EventDispatched), lc.times, 30*time.Minute, lc.role)
+						}
+						f.advance(lc.wantLimit)
+						if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
+							t.Fatalf("at effective limit %v: got %+v, want none", lc.wantLimit, got)
+						}
+						f.advance(time.Minute)
+						c := timingTestSingle(t, timingTestRun(f, rule))
+						wantKey := string(status) + "/unit/dispatched/" + string(lc.role) + "/item/1"
+						if c.Key != wantKey {
+							t.Errorf("Key = %q, want %q", c.Key, wantKey)
+						}
+						if c.Basis != "from:"+start.UTC().Format(time.RFC3339Nano) {
+							t.Errorf("Basis = %q, want start %v", c.Basis, start)
+						}
+						if want := "limit " + timingFormatDuration(lc.wantLimit); !strings.Contains(c.Text, want) {
+							t.Errorf("Text = %q, want substring %q", c.Text, want)
+						}
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("pending span still subtracted", func(t *testing.T) {
+		t.Parallel()
+		for _, status := range []ledger.Event{ledger.EventCreated, ledger.EventReopened} {
+			t.Run(string(status), func(t *testing.T) {
+				t.Parallel()
+				f, unit, start := setup(t, status)
+				f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: start}}}
+				f.in.Pendings[unit] = []ledger.Span{{From: start.Add(10 * time.Minute), To: start.Add(20 * time.Minute)}}
+				rule := timingTestFixed(status, ledger.KindUnit, timingTestNames(ledger.EventDispatched), 30*time.Minute, rules.RoleAssignee)
+				f.advance(40 * time.Minute)
+				if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
+					t.Fatalf("40m minus 10m pending = 30m exact: got %+v", got)
+				}
+				f.advance(time.Minute)
+				c := timingTestSingle(t, timingTestRun(f, rule))
+				if c.Basis != "from:"+start.UTC().Format(time.RFC3339Nano) {
+					t.Errorf("Basis = %q, want start %v", c.Basis, start)
+				}
+				if !strings.Contains(c.Text, "31 minutes passed") {
+					t.Errorf("Text = %q, want elapsed 31 minutes", c.Text)
+				}
+			})
+		}
+	})
+
+	t.Run("board span ignored", func(t *testing.T) {
+		t.Parallel()
+		for _, status := range []ledger.Event{ledger.EventCreated, ledger.EventReopened} {
+			for _, closed := range []bool{false, true} {
+				spanKind := "open"
+				if closed {
+					spanKind = "closed"
+				}
+				t.Run(string(status)+"/"+spanKind, func(t *testing.T) {
+					t.Parallel()
+					f, unit, start := setup(t, status)
+					span := ledger.Span{From: start}
+					if closed {
+						span.To = start.Add(2 * time.Hour)
+					}
+					f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepBoard: {span}}
+					rule := timingTestFixed(status, ledger.KindUnit, timingTestNames(ledger.EventDispatched), 30*time.Minute, rules.RoleAssignee)
+					f.advance(30 * time.Minute)
+					if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
+						t.Fatalf("exactly 30m: got %+v, want none", got)
+					}
+					f.advance(time.Minute)
+					c := timingTestSingle(t, timingTestRun(f, rule))
+					wantKey := string(status) + "/unit/dispatched/assignee/item/1"
+					if c.Key != wantKey {
+						t.Errorf("Key = %q, want %q", c.Key, wantKey)
+					}
+					if c.Basis != "from:"+start.UTC().Format(time.RFC3339Nano) {
+						t.Errorf("Basis = %q, want start %v", c.Basis, start)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("dispatched keeps start block", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		f.advance(time.Minute)
+		dispatchAt := f.in.Now
+		f.record(unit, ledger.EventRecord{Event: ledger.EventDispatched})
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: dispatchAt}}}
+		rule := timingTestFixed(ledger.EventDispatched, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(3 * time.Hour)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
+			t.Fatalf("open start block at 3h: got %+v, want none", got)
+		}
+		f.in.Blocked[unit][ledger.StepStart][0].To = f.in.Now
+		f.advance(30 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("30m after block = exact limit: got %+v, want none", got)
+		}
+		f.advance(time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Key != "dispatched/unit/started/assignee/item/1" {
+			t.Errorf("Key = %q", c.Key)
+		}
+		if c.Basis != "from:"+dispatchAt.UTC().Format(time.RFC3339Nano) {
+			t.Errorf("Basis = %q, want dispatch %v", c.Basis, dispatchAt)
+		}
+	})
+
+	t.Run("returned keeps start block", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		returnedAt := f.in.Now
+		f.record(unit, ledger.EventRecord{Event: ledger.EventReturned})
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepStart: {{From: returnedAt}}}
+		rule := timingTestFixed(ledger.EventReturned, ledger.KindUnit, timingTestNames(ledger.EventStarted), 30*time.Minute, rules.RoleAssignee)
+		f.advance(2 * time.Hour)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
+			t.Fatalf("open start block at 2h: got %+v, want none", got)
+		}
+		f.in.Blocked[unit][ledger.StepStart][0].To = f.in.Now
+		f.advance(30 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("30m after block = exact limit: got %+v, want none", got)
+		}
+		f.advance(time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Key != "returned/unit/started/assignee/item/1" {
+			t.Errorf("Key = %q", c.Key)
+		}
+		if c.Basis != "from:"+returnedAt.UTC().Format(time.RFC3339Nano) {
+			t.Errorf("Basis = %q, want return %v", c.Basis, returnedAt)
+		}
+	})
+
+	t.Run("approved keeps board block", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		approvedAt := f.in.Now
+		f.record(unit, ledger.EventRecord{Event: ledger.EventApproved})
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{ledger.StepBoard: {{From: approvedAt}}}
+		rule := timingTestFixed(ledger.EventApproved, ledger.KindUnit, timingTestNames(ledger.EventBoarded), 30*time.Minute, rules.RoleAssignee)
+		f.advance(2 * time.Hour)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
+			t.Fatalf("open board block at 2h: got %+v, want none", got)
+		}
+		f.in.Blocked[unit][ledger.StepBoard][0].To = f.in.Now
+		f.advance(30 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("30m after block = exact limit: got %+v, want none", got)
+		}
+		f.advance(time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Key != "approved/unit/boarded/assignee/item/1" {
+			t.Errorf("Key = %q", c.Key)
+		}
+		if c.Basis != "from:"+approvedAt.UTC().Format(time.RFC3339Nano) {
+			t.Errorf("Basis = %q, want approval %v", c.Basis, approvedAt)
+		}
+	})
+
+	t.Run("unboarded keeps board block", func(t *testing.T) {
+		t.Parallel()
+		f := newJudgeFixture(now)
+		unit := f.item(ledger.KindUnit, 0, 7, "Unit")
+		unboardedAt := f.in.Now
+		f.record(unit, ledger.EventRecord{Event: ledger.EventUnboarded})
+		f.in.Blocked[unit] = map[ledger.Step][]ledger.Span{
+			ledger.StepStart: {{From: unboardedAt}},
+			ledger.StepBoard: {{From: unboardedAt}},
+		}
+		rule := timingTestFixed(ledger.EventUnboarded, ledger.KindUnit, timingTestNames(ledger.EventStarted, ledger.EventBoarded), 30*time.Minute, rules.RoleAssignee)
+		f.advance(2 * time.Hour)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 || len(got.Frozen) != 0 {
+			t.Fatalf("open board block at 2h: got %+v, want none", got)
+		}
+		f.in.Blocked[unit][ledger.StepBoard][0].To = f.in.Now
+		f.advance(30 * time.Minute)
+		if got := timingTestRun(f, rule); len(got.Found) != 0 {
+			t.Fatalf("30m after board block = exact limit: got %+v, want none", got)
+		}
+		f.advance(time.Minute)
+		c := timingTestSingle(t, timingTestRun(f, rule))
+		if c.Key != "unboarded/unit/boarded,started/assignee/item/1" {
+			t.Errorf("Key = %q", c.Key)
+		}
+		if c.Basis != "from:"+unboardedAt.UTC().Format(time.RFC3339Nano) {
+			t.Errorf("Basis = %q, want unboard %v", c.Basis, unboardedAt)
+		}
 	})
 }
 
