@@ -632,6 +632,51 @@ func TestRetryThenPollWritesRetryRunStartedAndUpdatedFailure(t *testing.T) {
 	}
 }
 
+// TestRetrySiblingInitHookIsolation simulates sibling units' init hooks being
+// present in runtimeSeams and verifies failure action test envs strip them so
+// post-commit hooks stay nil and retry still kicks the fake action runtime.
+func TestRetrySiblingInitHookIsolation(t *testing.T) {
+	calls := installSiblingInitHookSpy(t)
+	simulated := runtimeSeams
+
+	env := newLCEnv(t, nil)
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times during newLCEnv, want 0", *calls)
+	}
+	if env.svc.pendingActionHook != nil || env.svc.voidSegmentHook != nil ||
+		env.svc.targetMissingHook != nil || env.svc.landedHook != nil {
+		t.Fatalf("service wired sibling post-commit hooks: void=%T pending=%T missing=%T landed=%T",
+			env.svc.voidSegmentHook, env.svc.pendingActionHook, env.svc.targetMissingHook, env.svc.landedHook)
+	}
+	if env.svc.statusSource != nil {
+		t.Fatalf("service wired sibling status source %T, want nil", env.svc.statusSource)
+	}
+	if _, ok := env.svc.tickExtension.(noopTickExtension); !ok {
+		t.Fatalf("service tick extension = %T, want noopTickExtension", env.svc.tickExtension)
+	}
+	if len(env.svc.extensions) != 0 {
+		t.Fatalf("service extensions = %#v, want none under baseline isolation", env.svc.extensions)
+	}
+	rfRequireHooksUnchanged(t, simulated, runtimeSeams)
+
+	env.seedTarget(nil)
+	seg := wi2FailedSegment(t, env, "train/main/sibling-isolation", "head-sibling-isolation", nil)
+	wi2SeedRunFailure(t, env, seg.ID, 412, 1, `{"hosted":1}`)
+	if _, err := env.svc.Retry(context.Background(), RetryRequest{ID: seg.ID, RequestedBy: "ops"}); err != nil {
+		t.Fatalf("Retry under sibling hooks: %v", err)
+	}
+	if kicks := env.act.kickCount(); kicks != 1 {
+		t.Fatalf("kicks after retry under sibling hooks = %d, want 1", kicks)
+	}
+	if enqueued := env.act.enqueuedSnapshot(); len(enqueued) != 1 || enqueued[0].intent.RunID != 412 {
+		t.Fatalf("enqueued actions under sibling hooks = %+v, want one for run 412", enqueued)
+	}
+	if *calls != 0 {
+		t.Fatalf("sibling init hooks called %d times after retry, want 0", *calls)
+	}
+	rfRequireHooksUnchanged(t, simulated, runtimeSeams)
+}
+
 // TestRetryProjectIsolation checks retry state, events and actions are scoped to one project for shared targets, branches and run ids.
 func TestRetryProjectIsolation(t *testing.T) {
 	db := newStoreTestDB(t)

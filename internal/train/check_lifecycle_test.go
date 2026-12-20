@@ -395,17 +395,21 @@ func newLCEnvWith(t *testing.T, projectID external.ProjectID, mutate func(*Confi
 		mutate(&cfg, gh)
 	}
 	clk := &lcClock{now: lcBaseTime}
-	svc, err := New(Options{
-		Project: external.Project{ID: projectID, Name: "acme/app", Target: "main"},
-		Config:  cfg,
-		DB:      db,
-		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Clock:   clk,
-		GitHub:  gh,
+	var svc *Service
+	withIsolatedRuntimeSeams(t, func() {
+		var err error
+		svc, err = New(Options{
+			Project: external.Project{ID: projectID, Name: "acme/app", Target: "main"},
+			Config:  cfg,
+			DB:      db,
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Clock:   clk,
+			GitHub:  gh,
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
 	arb := newLCArbiter()
 	act := newLCActionRuntime(svc.store)
 	svc.arb = arb
