@@ -13,7 +13,7 @@ import (
 
 func startFixedLimitsPlanHarness(t *testing.T) *testkit.Harness {
 	t.Helper()
-	h := newStartedHarness(t, longPollConfig(10*time.Minute), testkit.WithRules(copyRulesFile(t)))
+	h := newStartedHarness(t, longPollConfig(10*time.Minute), testkit.WithRules(relaxedDispatchRulesFile(t)))
 	h.Settle()
 	return h
 }

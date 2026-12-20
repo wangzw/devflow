@@ -543,16 +543,41 @@ func hostRulesPath(t *testing.T) string {
 }
 
 func copyRulesFile(t *testing.T) string {
+	return copyRulesFileEdited(t, nil)
+}
+
+func copyRulesFileEdited(t *testing.T, edit func(string) string) string {
 	t.Helper()
 	data, err := os.ReadFile(hostRulesPath(t))
 	if err != nil {
 		t.Fatalf("reading shipped rules: %v", err)
 	}
+	text := string(data)
+	if edit != nil {
+		text = edit(text)
+	}
 	path := filepath.Join(t.TempDir(), "rules.yaml")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatalf("writing temporary rules file: %v", err)
 	}
 	return path
+}
+
+// relaxedDispatchRulesFile copies the shipped rules and relaxes only the
+// dispatched -> started rule so scenarios that advance the clock in 5-minute
+// steps do not raise dispatch-overdue anomalies.
+func relaxedDispatchRulesFile(t *testing.T) string {
+	t.Helper()
+	const (
+		shipped = "{after: dispatched, expect: [started], limit: 3x, at-least: 5m, tell: [owner, assignee]}"
+		relaxed = "{after: dispatched, expect: [started], limit: 24h, tell: [owner, assignee]}"
+	)
+	return copyRulesFileEdited(t, func(text string) string {
+		if !strings.Contains(text, shipped) {
+			t.Fatalf("shipped rules do not contain the expected dispatched rule %q", shipped)
+		}
+		return strings.Replace(text, shipped, relaxed, 1)
+	})
 }
 
 func snapshotWorld(t *testing.T, h *testkit.Harness, project string) string {

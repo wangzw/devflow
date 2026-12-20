@@ -284,7 +284,7 @@ exec ` + shellQuote(absGit) + ` "$@"
 
 func limitsStateRulesWithoutLimits(t *testing.T) string {
 	t.Helper()
-	path := copyRulesFile(t)
+	path := relaxedDispatchRulesFile(t)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading copied rules: %v", err)
@@ -581,7 +581,7 @@ func TestFixedLimitsState(t *testing.T) {
 	})
 
 	t.Run("first limits check after upgrade skips old plans until a replan", func(t *testing.T) {
-		limitsPath := copyRulesFile(t)
+		limitsPath := relaxedDispatchRulesFile(t)
 		h := startFixedLimitsStateHarness(t, limitsStateRulesWithoutLimits(t), 5*time.Minute)
 		const p = "limits206/app"
 		const title = "Plan from before limits"
