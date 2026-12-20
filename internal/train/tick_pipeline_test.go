@@ -207,6 +207,22 @@ func (g *pipelineTestGitHub) CompareCommits(context.Context, string, string) (gi
 	return github.CommitDiverged, nil
 }
 
+func (g *pipelineTestGitHub) RequiredChecks(context.Context, string) (github.RequiredChecks, error) {
+	return github.RequiredChecks{}, nil
+}
+
+func (g *pipelineTestGitHub) CheckRuns(context.Context, string, github.CheckFilter) ([]github.CheckRun, error) {
+	return nil, nil
+}
+
+func (g *pipelineTestGitHub) CommitStatuses(context.Context, string, []string) ([]github.CommitStatus, error) {
+	return nil, nil
+}
+
+func (g *pipelineTestGitHub) WorkflowRuns(context.Context, string, github.RunFilter) ([]github.WorkflowRun, error) {
+	return nil, nil
+}
+
 func (g *pipelineTestGitHub) Runners(_ context.Context, labels []string) (github.RunnerStatus, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

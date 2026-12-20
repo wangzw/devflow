@@ -36,21 +36,15 @@ func (d *pipelineDeps) ExtendTick(ctx context.Context, a *targetActor, st *tickS
 			return err
 		}
 	}
-	landErr := stageLanding(ctx, d.svc, d.arb, d.act, a, st)
+	if _, err := stageFailureTimeout(ctx, d.svc, d.arb, d.act, a, st, now, d.failureTimeout); err != nil {
+		return err
+	}
+	landErr := stageLandAndBreakage(ctx, d.svc, d.arb, d.act, a, st)
 	var scheduleErr error
 	if stages != nil {
 		scheduleErr = stages.schedule(ctx, d.svc, d.arb, d.act, a, st, now)
 	}
-	if landErr != nil || scheduleErr != nil {
-		if landErr != nil && scheduleErr != nil {
-			return errors.Join(landErr, scheduleErr)
-		}
-		if landErr != nil {
-			return landErr
-		}
-		return scheduleErr
-	}
-	return nil
+	return joinStageErrors(landErr, scheduleErr)
 }
 
 type capacityPoller struct {
