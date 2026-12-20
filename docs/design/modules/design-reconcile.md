@@ -59,7 +59,7 @@
 
 ```text
 31  16:20  issue example/app#51 (Export loses time zone) is open and has no recorded item
-35  16:45  Unit 15 (example/app#44 Validate new config item): 42 minutes passed since Dispatched without reaching start; limit 30 minutes
+35  16:45  Unit 15 (example/app#44 Validate new config item): 9 minutes passed since Dispatched without reaching start; limit 5 minutes
 ```
 
 ### `reconcile.dismiss`

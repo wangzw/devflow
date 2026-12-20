@@ -100,12 +100,12 @@ status-labels: [in-progress, needs-info, needs-acceptance]
 
 # 一件事之后，多久之内应当有另一件事
 within:
-  - {after: created, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
-  - {after: created, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
-  - {after: reopened, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
-  - {after: reopened, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
+  - {after: created, kind: unit, expect: [dispatched], limit: 3x, at-least: 30m, tell: [owner]}
+  - {after: created, kind: unit, expect: [dispatched], limit: 6x, at-least: 1h, tell: [assignee]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 3x, at-least: 30m, tell: [owner]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 6x, at-least: 1h, tell: [assignee]}
 
-  - {after: dispatched, expect: [started], limit: 30m, tell: [owner, assignee]}
+  - {after: dispatched, expect: [started], limit: 3x, at-least: 5m, tell: [owner, assignee]}
 
   - {after: started, kind: unit, expect: [submitted], limit: 3x, at-least: 2h, tell: [assignee]}
   - {after: started, kind: unit, expect: [submitted], limit: 6x, at-least: 4h, tell: [owner]}
@@ -362,7 +362,7 @@ architect-a 把单元 12 派发给 engineer-1，退回一次之后落地。初�
 
 | 步骤 | 账上登记 | `#41` 的状态标签 | 怎样告诉对方 | 接着核对的时限 |
 |---|---|---|---|---|
-| architect-a 派发 | `dispatched`，assignee 为 engineer-1，计划的工作项数、预计的行数和文件数 | 没有 | 消息：`#41` 和计划的路径 | 30 分钟之内开工 |
+| architect-a 派发 | `dispatched`，assignee 为 engineer-1，计划的工作项数、预计的行数和文件数 | 没有 | 消息：`#41` 和计划的路径 | 平时的 3 倍、至少 5 分钟之内开工 |
 | engineer-1 开工 | `started`，工作分支 | `in-progress` | 不用 | 平时的 3 倍、至少 2 小时之内送审 |
 | engineer-1 送审 | `submitted`，提交 C2、基点和缘由 | `needs-acceptance` | 消息：C2 和检查结果 | 30 分钟之内有结论 |
 | architect-a 退回 | `returned`，提交 C2、原因和问题数 | `in-progress` | 消息：要改的问题 | 30 分钟之内开工 |

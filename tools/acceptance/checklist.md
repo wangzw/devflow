@@ -18,15 +18,15 @@
 | 2 | 交付一个多单元任务 | 接在准备之后，加 architect-a、engineer-1、engineer-2；建立任务 9 和三个单元，四个 issue 全部关闭，结果作为第 3 项的开局。 | 无固定等待；合并列车检查和落地按测试仓库 CI 的实际时间。 |
 | 3 | 用户重开已完成的 issue | 接在交付任务完成之后，用任务 9 和单元 12。 | 重开 issue 后等满 20 分钟宽限时间，再等下一次 1 分钟核对。 |
 | 4 | 退回之后返工 | 新任务或独立单元，有一个已送审的提交 C2 和 Needs acceptance 的 issue。可与后面的旅程共用已登记的项目和会话，不共用单元。 | 无固定等待；看 Dashboard 刷新最多 5 秒。 |
-| 5 | 在未落地的单元上叠加单元 | 新单元 12 进行中，新单元 15 的开工等单元 12 批准，上车等单元 12 落地。 | 为确认依赖挡住时没有派发后未开工的异常，等过 30 分钟时限再看一次。 |
+| 5 | 在未落地的单元上叠加单元 | 新单元 12 进行中，新单元 15 的开工等单元 12 批准，上车等单元 12 落地。 | 为确认依赖挡住时没有派发后未开工的异常，等过 5 分钟时限再看一次。 |
 | 6 | 撤回一个已批准的单元 | 新任务 9，单元 12 已批准并上车，单元 15 等单元 12 落地才能上车。 | 撤回后等 20 分钟宽限看分支未清理的异常；依赖永远不会满足的异常在下一次核对出现。 |
 | 7 | 合并段失败之后重新上车 | 新单元已批准上车，合并段在 merge-train 检查失败。四种备选原因各准备一个合并段或一次操作。 | 等 merge-train 的检查结果和再一次落地；失败或作废时间取决于测试仓库的 CI。 |
 | 8 | 中途换 engineer | 新单元 12 已派发并开工，engineer-1 有工作分支，engineer-2 已登记且空闲。 | 等规则时限：开工到送审的 assignee 时限至少 2 小时，owner 加倍时限至少 4 小时；journey 第 1 步的 architect-a 异常要等后者。 |
-| 9 | 等用户决定 | 新单元 19 已派发，计划里有一件要不要部署到测试环境的事。 | 为确认等待期间不计时，等过 30 分钟时限再看一次；用户答复后立即继续。 |
+| 9 | 等用户决定 | 新单元 19 已派发，计划里有一件要不要部署到测试环境的事。 | 为确认等待期间不计时，等过 5 分钟时限再看一次；用户答复后立即继续。 |
 | 10 | 修复目标分支 | 需要 architect-b 会话；项目条目分属 architect-a 和 architect-b，单元 12 落地后目标分支 CI 失败。 | 备选路径“失败之后很久没有恢复”等满 2 小时。 |
 | 11 | 纠正漏掉的步骤 | 故意留下漏登记：architect-a 开了 #51 没登记，用户开了 #52；engineer-1 的单元 12 没登记开工就送审；单元 11 已落地、issue 没关。 | 等满 20 分钟宽限时间；关闭再重开 #52 后再等一轮宽限。 |
 | 12 | 会话退出后恢复 | engineer-1 负责单元 12 已送审、单元 13 的合并段已提交但没登记上车、单元 14 进行中，然后退出。 | 无需长等；若测“刚退出就恢复”，在 30 分钟在线窗口内恢复。 |
-| 13 | 服务中断和 GitHub 登录失效 | engineer-1 正在实施单元 12，单元 13 已上车；先停服务让单元 13 落地，再让 GitHub 读不到。 | 等 3 轮观察失败（缺省约 3 分钟）出现读不到 GitHub 的异常；若要验证服务停机时间不计入时限，停机超过一个时限（至少 30 分钟）后再恢复。 |
+| 13 | 服务中断和 GitHub 登录失效 | engineer-1 正在实施单元 12，单元 13 已上车；先停服务让单元 13 落地，再让 GitHub 读不到。 | 等 3 轮观察失败（缺省约 3 分钟）出现读不到 GitHub 的异常；若要验证服务停机时间不计入时限，停机超过一个时限（至少 5 分钟）后再恢复。 |
 
 - 空闲会话的定时查询每 10 分钟一次，会话在线判定窗口是 30 分钟，核对和观察间隔缺省各 1 分钟，宽限时间缺省 20 分钟，通知保留期缺省 720 小时。规则文件里的时限以 `skills/devflow-workflow/rules.yaml` 为准；上面列出的长等待只列了验收中必须真等超过一次时限的情形。
 - 会话启动、恢复、`/clear` 和压缩上下文之后查一次定时任务；这一步在“只有真实会话才看得出来的事”一节展开。
@@ -113,7 +113,7 @@
 |---|---|---|---|---|---|---|
 | S-1 | 步骤 1 之后 | `ledger.show` 单元 15 的 `dependencies[]` 的 `on`、`until`、`blocks`、`reason`、`met`；`start_met`、`board_met`；两个单元 issue 的 GitHub 依赖栏。 | 单元 15 有两条依赖：等单元 12 的 `approved`、限制 `start`；等单元 12 的 `landed`、限制 `board`，两条都写理由；`start_met` 和 `board_met` 都为 false；GitHub issue 之间没有依赖。 | `REQ-architect-004`、`REQ-ledger-023`、`REQ-ledger-024` | | |
 | S-2 | 步骤 2 之后 | `ledger.show` 单元 15 的 `dispatched` 事件、`assignee`、`blocked` 字段；单元 15 下的工作项；派发消息里的计划路径。 | 派发事件的 assignee 是 engineer-1，工作项已登记，消息写明 issue 和计划路径；`blocked` 的步骤是 `start`，从派发时刻起算。 | `REQ-architect-004`、`REQ-ledger-007`、`REQ-dashboard-011` | | |
-| S-3 | 步骤 3 之后 | `ledger.show` 单元 15 的 `status`、`start_met`、`started` 事件；等过 30 分钟后 `reconcile.list` 的 `kind`；Dashboard 的单元 15 行。 | 单元 15 仍是“Dispatched”，没有 `started` 事件，`start_met` 为 false；超过派发时限后 `reconcile.list` 没有它的 `overdue`；Dashboard 写“waiting for Unit 12 to be approved”代替用时。 | `REQ-engineer-004`、`REQ-reconcile-023`、`REQ-dashboard-011` | | |
+| S-3 | 步骤 3 之后 | `ledger.show` 单元 15 的 `status`、`start_met`、`started` 事件；等过 5 分钟后 `reconcile.list` 的 `kind`；Dashboard 的单元 15 行。 | 单元 15 仍是“Dispatched”，没有 `started` 事件，`start_met` 为 false；超过派发时限后 `reconcile.list` 没有它的 `overdue`；Dashboard 写“waiting for Unit 12 to be approved”代替用时。 | `REQ-engineer-004`、`REQ-reconcile-023`、`REQ-dashboard-011` | | |
 | S-4 | 步骤 4 之后 | `notify.list` engineer-1 的 `dependency-met`；`ledger.show` 单元 12 的批准时间、单元 15 的 `start_met` 和 `started` 事件；`git merge-base --is-ancestor <单元 12 批准提交> <单元 15 分支>`。 | 单元 12 批准后 engineer-1 收到单元 15 开工依赖满足的通知；单元 15 `start_met` 变为 true，登记了 `started` 和工作分支，分支包含单元 12 批准的提交。 | `REQ-notice-002`、`REQ-notice-016`、`REQ-ledger-024`、`REQ-engineer-004` | | |
 | S-5 | 步骤 5 之后 | `ledger.show` 单元 15 的 `status`、`boarded` 事件、`board_met`、`blocked`；超过批准时限后 `reconcile.list`；Dashboard 的单元 15 行。 | 单元 15 已送审并批准，但单元 12 还未落地时没有 `boarded` 事件，`board_met` 为 false，`blocked` 的步骤是 `board`；超过批准到上车的时限后没有它的 `overdue`；Dashboard 显示“waiting for Unit 12 to land”。 | `REQ-dashboard-011`、`REQ-reconcile-023`、`REQ-ledger-024` | | |
 | S-6 | 步骤 6 之后 | `notify.list` engineer-1 在单元 12 落地后的返回：两个 `notifications[]` 的 `number`、`event`、`item`、`text`、`recipients`。 | engineer-1 收到两条编号不同的通知：单元 12 的 `unit-landed` 和单元 15 的 `dependency-met`，后者的起因写明单元 12 已落地；两条的接收者都正确，编号递增。 | `REQ-notice-002`、`REQ-notice-003`、`REQ-notice-023` | | |
