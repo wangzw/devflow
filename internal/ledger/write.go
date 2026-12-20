@@ -21,6 +21,7 @@ type writeState struct {
 	changedAny   bool
 	wakeLanding  bool
 	wakeTraces   bool
+	wakeChanges  bool
 	afterChanges func(tx *gorm.DB) error
 }
 
@@ -69,6 +70,9 @@ func (s *service) write(ctx context.Context, at time.Time, fn func(w *writer) er
 		}
 		if ws.wakeTraces {
 			s.wakeTraces()
+		}
+		if ws.wakeChanges {
+			s.wakeChanges()
 		}
 	}
 	return nil
@@ -424,6 +428,12 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 	}
 	if err := w.tx.Create(&row).Error; err != nil {
 		return 0, err
+	}
+	if changeEventKind(e.Event) {
+		if err := createEventChangeRow(w.tx, row.ID, row.At); err != nil {
+			return 0, err
+		}
+		ws.wakeChanges = true
 	}
 	if e.Event == EventSubmitted || e.Event == EventLanded {
 		if err := w.initEventSize(row.ID); err != nil {

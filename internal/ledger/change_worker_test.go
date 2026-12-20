@@ -126,9 +126,37 @@ func (e *changeWorkerEnv) item(title string) ItemID {
 	return row.ID
 }
 
+// event inserts an event directly so worker tests control event_changes rows
+// explicitly instead of using the event lifecycle write path.
 func (e *changeWorkerEnv) event(item ItemID, event Event, commit, base string) EventID {
 	e.t.Helper()
-	return e.f.event(e.t, "", newEvent{Item: item, Event: event, Commit: commit, Base: base})
+	var id EventID
+	err := dbtx.Write(e.t.Context(), e.f.db, func(tx *gorm.DB) error {
+		var positions []struct {
+			Position int `gorm:"column:position"`
+		}
+		if err := tx.Raw(`SELECT COALESCE(MAX(position), 0) AS position FROM events WHERE item_id = ?`, item).
+			Scan(&positions).Error; err != nil {
+			return err
+		}
+		row := eventRow{
+			ItemID:   item,
+			Position: positions[0].Position + 1,
+			At:       e.f.clock.Now(),
+			Event:    event,
+			Commit:   commit,
+			Base:     base,
+		}
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		id = row.ID
+		return nil
+	})
+	if err != nil {
+		e.t.Fatalf("creating test event: %v", err)
+	}
+	return id
 }
 
 func (e *changeWorkerEnv) seedRow(event EventID, row eventChangeRow) {

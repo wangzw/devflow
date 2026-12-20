@@ -772,6 +772,11 @@ func (w *writer) applyEventCorrectionChanges(
 			return err
 		}
 	}
+	if affected, err := resetChangeRowsForCorrection(w.tx, row, changes.fields, w.at); err != nil {
+		return err
+	} else if affected {
+		w.st().wakeChanges = true
+	}
 	if changes.changeBase {
 		if err := w.s.resetSizeForBaseChange(w.tx, row.ID); err != nil {
 			return err
