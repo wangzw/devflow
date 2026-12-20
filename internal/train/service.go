@@ -16,13 +16,6 @@ import (
 	github "github.com/wangzw/devflow/internal/external/github/rest"
 )
 
-const (
-	defaultLandingPushTimeout     = 30 * time.Second
-	defaultLandingJudgmentTimeout = 15 * time.Second
-	defaultLandingUnknownWait     = 45 * time.Second
-	defaultSubmitTimeout          = 60 * time.Second
-)
-
 // Options configures a train Service.
 type Options struct {
 	// Project is the registered project served by the Service.
@@ -62,6 +55,7 @@ type Service struct {
 	extensions        []backgroundService
 	startedExtensions []backgroundService
 	tickExtension     tickExtension
+	stagesHook        tickStages
 	statusSource      statusSource
 	voidSegmentHook   voidedSegmentHook
 	pendingActionHook pendingActionHook
@@ -190,6 +184,11 @@ func (s *Service) wireRuntime() {
 	if s.tickExtension == nil {
 		s.tickExtension = noopTickExtension{}
 	}
+	if seams.stages != nil {
+		s.stagesHook = seams.stages
+	} else {
+		s.stagesHook = noopTickStages{}
+	}
 	if seams.newPostCommitHooks != nil {
 		hooks := seams.newPostCommitHooks(s, s.arb, s.act)
 		s.voidSegmentHook = hooks.Voided
@@ -269,6 +268,11 @@ func (s *Service) repoKey() string {
 }
 
 func (s *Service) stages() tickStages {
+	if s != nil && s.stagesHook != nil {
+		if _, noop := s.stagesHook.(noopTickStages); !noop || runtimeSeams.stages == nil {
+			return s.stagesHook
+		}
+	}
 	if runtimeSeams.stages != nil {
 		return runtimeSeams.stages
 	}
