@@ -53,28 +53,43 @@ type changeWorker struct {
 	s    *service
 	loop *worker.Loop
 
-	mu      sync.Mutex
-	started bool
-	stopped bool
+	mu           sync.Mutex
+	started      bool
+	stopped      bool
+	retryBackoff time.Duration
+	scheduleCh   chan struct{}
+	stopCh       chan struct{}
+	stopOnce     sync.Once
 }
 
 func newChangeWorker(s *service) *changeWorker {
-	w := &changeWorker{s: s}
+	return newChangeWorkerWithBackoff(s, changeRetryBackoff)
+}
+
+func newChangeWorkerWithBackoff(s *service, backoff time.Duration) *changeWorker {
+	w := &changeWorker{
+		s:            s,
+		retryBackoff: backoff,
+		scheduleCh:   make(chan struct{}, 1),
+		stopCh:       make(chan struct{}),
+	}
 	w.loop = worker.New(s.clock, worker.Options{
 		Name:  changeWorkerName,
-		Every: changeRetryBackoff,
+		Every: backoff,
 	}, w.run)
 	return w
 }
 
 func (w *changeWorker) start(ctx context.Context) error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.started || w.stopped {
+		w.mu.Unlock()
 		return nil
 	}
 	w.started = true
 	w.loop.Start(ctx)
+	go w.scheduleLoop(ctx)
+	w.mu.Unlock()
 	return nil
 }
 
@@ -82,7 +97,91 @@ func (w *changeWorker) stop() {
 	w.mu.Lock()
 	w.stopped = true
 	w.mu.Unlock()
+	w.stopOnce.Do(func() { close(w.stopCh) })
 	w.loop.Stop()
+}
+
+// scheduleNextRetry asks the scheduler to arm a wake at the earliest retry
+// deadline. The loop's Every timer is measured from run start, so a failure
+// recorded at completion time would otherwise miss the next tick and slip by a
+// full interval.
+func (w *changeWorker) scheduleNextRetry() {
+	select {
+	case w.scheduleCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *changeWorker) scheduleLoop(ctx context.Context) {
+	var timer <-chan time.Time
+	var timerAt time.Time
+	for {
+		select {
+		case <-w.stopCh:
+			return
+		case <-ctx.Done():
+			return
+		case <-w.scheduleCh:
+			dueAt, found, err := w.nextRetryDue(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				continue
+			}
+			if !found {
+				timer = nil
+				timerAt = time.Time{}
+				continue
+			}
+			now := w.s.clock.Now().UTC()
+			if !dueAt.After(now) {
+				timer = nil
+				timerAt = time.Time{}
+				w.loop.Wake()
+				continue
+			}
+			if !timerAt.IsZero() && !timerAt.After(dueAt) {
+				continue
+			}
+			timerAt = dueAt
+			timer = w.s.clock.After(dueAt.Sub(now))
+		case <-timer:
+			timer = nil
+			timerAt = time.Time{}
+			w.loop.Wake()
+		}
+	}
+}
+
+func (w *changeWorker) nextRetryDue(ctx context.Context) (time.Time, bool, error) {
+	var due time.Time
+	found := false
+	err := dbtx.Read(ctx, w.s.db, func(tx *gorm.DB) error {
+		rows, rowsErr := loadChangeCandidateRows(tx)
+		if rowsErr != nil {
+			return rowsErr
+		}
+		now := w.s.clock.Now().UTC()
+		for _, row := range rows {
+			if row.State != ChangeUnavailable || isInvalidArgumentDigest(row.Digest) {
+				continue
+			}
+			at := now
+			if parsed, ok := parseChangeUpdatedAt(row.UpdatedAt); ok {
+				at = parsed.Add(w.retryBackoff)
+			}
+			if !found || at.Before(due) {
+				due = at
+				found = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("ledger: finding next change identity retry: %w", err)
+	}
+	return due, found, nil
 }
 
 func (w *changeWorker) wake() {
@@ -170,6 +269,7 @@ func (w *changeWorker) run(ctx context.Context) error {
 			return err
 		}
 	}
+	w.scheduleNextRetry()
 	return nil
 }
 
@@ -225,7 +325,7 @@ func (w *changeWorker) loadJobs(ctx context.Context) ([]changeJob, error) {
 					jobs = append(jobs, changeJob{input: input})
 					continue
 				}
-				if !changeRetryDue(row.UpdatedAt, now) {
+				if !w.retryDue(row.UpdatedAt, now) {
 					continue
 				}
 				input, found, inputErr := deriveChangeInput(tx, row.EventID)
@@ -273,7 +373,7 @@ func (w *changeWorker) hasRunnableWork(now time.Time) bool {
 						runnable = true
 						return nil
 					}
-				} else if changeRetryDue(row.UpdatedAt, now) {
+				} else if w.retryDue(row.UpdatedAt, now) {
 					runnable = true
 					return nil
 				}
@@ -550,12 +650,12 @@ func changeInvalidArgumentMarker(input changeInput) string {
 	return changeInvalidArgumentPrefix + string(raw)
 }
 
-func changeRetryDue(updatedAt string, now time.Time) bool {
+func (w *changeWorker) retryDue(updatedAt string, now time.Time) bool {
 	parsed, ok := parseChangeUpdatedAt(updatedAt)
 	if !ok {
 		return true
 	}
-	return !parsed.After(now.Add(-changeRetryBackoff))
+	return !parsed.After(now.Add(-w.retryBackoff))
 }
 
 func parseChangeUpdatedAt(text string) (time.Time, bool) {

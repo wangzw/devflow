@@ -383,8 +383,14 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 	}
 
 	position := 1
+	var anchorStates map[EventID]changeAnchorState
 	if backfilled {
 		position = beforeRow.Position
+		var anchorErr error
+		anchorStates, anchorErr = approvedChangeAnchorStates(w.tx, e.Item)
+		if anchorErr != nil {
+			return 0, anchorErr
+		}
 		// SQLite checks the (item_id, position) unique constraint row by row,
 		// so shifting positions up goes through negative values first.
 		if err := w.tx.Model(&eventRow{}).
@@ -428,6 +434,15 @@ func (w *writer) addEvent(e newEvent) (EventID, error) {
 	}
 	if err := w.tx.Create(&row).Error; err != nil {
 		return 0, err
+	}
+	if backfilled {
+		anchorsChanged, anchorErr := resetChangeRowsForAnchorChanges(w.tx, e.Item, anchorStates, w.at)
+		if anchorErr != nil {
+			return 0, anchorErr
+		}
+		if anchorsChanged {
+			ws.wakeChanges = true
+		}
 	}
 	if changeEventKind(e.Event) {
 		if err := createEventChangeRow(w.tx, row.ID, row.At); err != nil {
