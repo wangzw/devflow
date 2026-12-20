@@ -43,7 +43,7 @@
 
 ### 共享 GitHub 客户端边界
 
-`external` 仍是服务访问 GitHub 和 git、读取 GitHub 凭据的唯一模块实现，其他业务模块不得绕过它直接使用内部的 GitHub 或 git 客户端。
+`external` 仍是服务访问 GitHub 和 git、读取 GitHub 凭据的唯一模块实现；除合并列车模块使用共享客户端 `internal/external/github/rest` 外，其他业务模块不得直接使用 `internal/external/github` 或 `internal/external/git`，凭据和脱敏统一由 `external` 提供。
 
 供合并列车（merge-train）使用的共享读写客户端位于子包 `internal/external/github/rest`，不通过 `external` 模块的对外接口暴露。它复用 `gh auth token --hostname github.com` 取得的凭据，凭据和错误文字中的秘密统一用 `[masked]` 脱敏；现有的 `external` 只读客户端的行为和对外接口不变。
 
