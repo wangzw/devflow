@@ -31,6 +31,7 @@ func (r projectRecord) project() Project {
 		Name:         r.Name,
 		Target:       r.Target,
 		Baseline:     r.Baseline,
+		Clone:        r.Clone,
 		RegisteredAt: r.RegisteredAt.UTC(),
 	}
 }

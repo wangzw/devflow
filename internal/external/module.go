@@ -3,6 +3,7 @@ package external
 import (
 	"context"
 	"embed"
+	"fmt"
 	"io/fs"
 	"sync"
 	"time"
@@ -57,6 +58,8 @@ type module struct {
 	fetches      map[ProjectID]*fetchState
 	fetchStopped bool
 	fetchWG      sync.WaitGroup
+
+	segmentFetches sync.Map // ProjectID -> chan struct{} serializing segment fetches.
 }
 
 func newModule(o Options, handle *gorm.DB) *module {
@@ -81,6 +84,16 @@ func newModule(o Options, handle *gorm.DB) *module {
 		slots:        defaultObservationSlots,
 		sched:        newScheduler(),
 	}
+}
+
+// Token returns the cached GitHub credential, obtaining it lazily with
+// gh auth token when none is cached. Failures wrap github.ErrAuth and are
+// redacted. It satisfies rest.TokenSource.
+func (m *module) Token(ctx context.Context) (string, error) {
+	if m.gh == nil {
+		return "", fmt.Errorf("%w: cannot get GitHub login credentials: shared GitHub client is unavailable", github.ErrAuth)
+	}
+	return m.gh.Token(ctx)
 }
 
 // Module returns the external module declaration.

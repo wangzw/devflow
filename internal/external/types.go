@@ -18,6 +18,7 @@ type Project struct {
 	Name         string    // owner/repo, with the case GitHub uses.
 	Target       string    // target branch.
 	Baseline     string    // tip of the target branch at registration, or a later tip after its history was rewritten.
+	Clone        string    // registered main clone path; empty when none is registered or another project took it.
 	RegisteredAt time.Time // time of first registration.
 }
 
@@ -134,6 +135,32 @@ const (
 	CommitMissing CommitState = "missing"
 	// CommitUnknown means existence could not be determined.
 	CommitUnknown CommitState = "unknown"
+)
+
+// LinearState is the result of validating a merge segment's history.
+type LinearState string
+
+const (
+	// LinearOK means head is a linear descendant of base.
+	LinearOK LinearState = "linear"
+	// LinearNotDescendant means base is not an ancestor of head.
+	LinearNotDescendant LinearState = "not-descendant"
+	// LinearMergeCommit means base..head contains a merge commit.
+	LinearMergeCommit LinearState = "merge-commit"
+)
+
+// CommitRelation describes where head sits relative to base.
+type CommitRelation string
+
+const (
+	// CommitIdentical reports that base and head name the same commit.
+	CommitIdentical CommitRelation = "identical"
+	// CommitAhead reports that head contains base.
+	CommitAhead CommitRelation = "ahead"
+	// CommitBehind reports that base contains head.
+	CommitBehind CommitRelation = "behind"
+	// CommitDiverged reports that neither commit contains the other.
+	CommitDiverged CommitRelation = "diverged"
 )
 
 // Lines counts files and changed lines in one category.
@@ -267,6 +294,14 @@ type Service interface {
 	ChangeSize(ctx context.Context, id ProjectID, tip, base string) (Size, error)
 	// Blame returns the commits that wrote the parent lines commit changed or deleted, summed per writer and ordered by line count descending, then commit ID ascending. A root commit returns an empty list; definite rejections return invalid-argument, and a shallow registered clone, a commit only in a shallow clone, unreadable clones or git failures return external-unavailable. Timeouts wrap ErrBlameTimeout and caller cancellation returns context.Cause(ctx) unchanged.
 	Blame(ctx context.Context, id ProjectID, commit string) ([]Blamed, error)
+	// Token returns the cached GitHub credential, obtaining it lazily when none is cached. Failures wrap github.ErrAuth and are redacted. Safe for concurrent use.
+	Token(ctx context.Context) (string, error)
+	// ValidateSegmentLinear reports whether base..head is a linear history in the project's registered clone, fetching missing commits safely when necessary. It returns invalid-argument for a malformed base or head, unknown-project when id does not exist, and external-unavailable when the registered clone is missing, unreadable or shallow, the commits remain missing after fetching, or git fails. Caller cancellation returns context.Cause(ctx) unchanged.
+	ValidateSegmentLinear(ctx context.Context, id ProjectID, base, head string) (LinearState, error)
+	// SegmentDiffFiles returns the changed file paths between base and head in the project's registered clone without fetching. It returns invalid-argument for a malformed base or head, unknown-project when id does not exist, and external-unavailable for a missing, unreadable or shallow clone, missing commits, or git failures. Caller cancellation returns context.Cause(ctx) unchanged.
+	SegmentDiffFiles(ctx context.Context, id ProjectID, base, head string) ([]string, error)
+	// LocalCommitRelation reports where head sits relative to base using only commits already present in the project's registered clone, without fetching. It returns invalid-argument for a malformed base or head, unknown-project when id does not exist, and external-unavailable for a missing, unreadable or shallow clone, missing commits, or git failures. Caller cancellation returns context.Cause(ctx) unchanged.
+	LocalCommitRelation(ctx context.Context, id ProjectID, base, head string) (CommitRelation, error)
 	// Refresh performs an observation round now and returns after results are written. Any failed source returns an error while successful sources are written.
 	Refresh(ctx context.Context, id ProjectID) error
 

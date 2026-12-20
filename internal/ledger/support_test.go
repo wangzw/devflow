@@ -511,6 +511,26 @@ func (f *fakeExternal) Blame(ctx context.Context, id external.ProjectID, commit 
 	return []external.Blamed{}, nil
 }
 
+func (f *fakeExternal) Token(ctx context.Context) (string, error) {
+	f.recordCall("Token")
+	return "", nil
+}
+
+func (f *fakeExternal) ValidateSegmentLinear(ctx context.Context, id external.ProjectID, base, head string) (external.LinearState, error) {
+	f.recordCall("ValidateSegmentLinear")
+	return "", nil
+}
+
+func (f *fakeExternal) SegmentDiffFiles(ctx context.Context, id external.ProjectID, base, head string) ([]string, error) {
+	f.recordCall("SegmentDiffFiles")
+	return nil, nil
+}
+
+func (f *fakeExternal) LocalCommitRelation(ctx context.Context, id external.ProjectID, base, head string) (external.CommitRelation, error) {
+	f.recordCall("LocalCommitRelation")
+	return "", nil
+}
+
 func (f *fakeExternal) Refresh(ctx context.Context, id external.ProjectID) error {
 	f.recordCall("Refresh")
 	if !f.checkOutsideTransaction("Refresh") {
