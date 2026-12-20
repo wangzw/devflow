@@ -355,12 +355,9 @@ func TestBudgetPerTickThroughHTTPRetriesAndPagination(t *testing.T) {
 	})
 }
 
-// TestPublicMethodReserveBoundaries checks public reads reject at the reserve,
-// and discovery skips ticks. The reference write-method reserve cases
-// (public UpdateRef and RerunFailedJobs proceeding at the reserve) are deferred
-// to #340 with the write methods and their public wrappers.
+// TestPublicMethodReserveBoundaries checks public reads reject at the reserve while writes proceed, and discovery skips ticks.
 func TestPublicMethodReserveBoundaries(t *testing.T) {
-	t.Run("reserve rejects judgment and discovery", func(t *testing.T) {
+	t.Run("reserve rejects judgment and discovery but allows emergency and write", func(t *testing.T) {
 		var (
 			mu       sync.Mutex
 			requests []string
@@ -375,6 +372,10 @@ func TestPublicMethodReserveBoundaries(t *testing.T) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/actions/runners":
 				pipeTestWriteJSON(w, http.StatusOK, `{"total_count":0,"runners":[]}`)
+			case r.Method == http.MethodPatch:
+				w.WriteHeader(http.StatusOK)
+			case r.Method == http.MethodPost:
+				w.WriteHeader(http.StatusAccepted)
 			default:
 				pipeTestWriteJSON(w, http.StatusOK, `{"object":{"sha":"unexpected"}}`)
 			}
@@ -405,13 +406,29 @@ func TestPublicMethodReserveBoundaries(t *testing.T) {
 			t.Fatalf("WorkflowRunAttempt at reserve error = %v, want rate-limited", err)
 		}
 		mu.Lock()
+		count := len(requests)
+		mu.Unlock()
+		if count != 0 {
+			t.Fatalf("requests after optional rejections = %d, want 0", count)
+		}
+		if err := h.view.UpdateRef(context.Background(), "main", "abc"); err != nil {
+			t.Fatalf("UpdateRef at reserve error = %v, want nil", err)
+		}
+		if _, err := h.view.RerunFailedJobs(context.Background(), 1); err != nil {
+			t.Fatalf("RerunFailedJobs at reserve error = %v, want nil", err)
+		}
+		mu.Lock()
 		got := append([]string(nil), requests...)
 		mu.Unlock()
-		if len(got) != 0 {
-			t.Fatalf("requests after optional rejections = %v, want none", got)
+		want := []string{
+			"PATCH /repos/owner/repo/git/refs/heads/main",
+			"POST /repos/owner/repo/actions/runs/1/rerun-failed-jobs",
 		}
-		if got := h.view.tick.count(); got != 0 {
-			t.Fatalf("tick count = %d, want 0", got)
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("requests = %v, want %v", got, want)
+		}
+		if got := h.view.tick.count(); got != 2 {
+			t.Fatalf("tick count = %d, want 2", got)
 		}
 	})
 

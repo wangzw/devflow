@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -71,12 +72,37 @@ func (a *integrationAfter) After(d time.Duration) <-chan time.Time {
 	return ch
 }
 
-// Helpers used only by the integration test are deferred to #340 with
-// integration_test.go and will use the local Labels type when restored:
-// (*integrationAfter).nextCall, releaseNext, recorded;
-// (*integrationServer).snapshotPath; integrationSample, integrationRecorder
-// (RecordHistogram, snapshot), integrationAssertSample;
-// integrationGateState, integrationGateSnapshot.
+func (a *integrationAfter) nextCall(t *testing.T) time.Duration {
+	t.Helper()
+	select {
+	case d := <-a.called:
+		return d
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for gate wait call")
+		return 0
+	}
+}
+
+func (a *integrationAfter) releaseNext(t *testing.T) {
+	t.Helper()
+	a.mu.Lock()
+	if len(a.pending) == 0 {
+		a.mu.Unlock()
+		t.Fatal("no pending gate wait to release")
+		return
+	}
+	wait := a.pending[0]
+	a.pending = a.pending[1:]
+	a.mu.Unlock()
+	a.clock.Advance(wait.d)
+	wait.ch <- a.clock.Now()
+}
+
+func (a *integrationAfter) recorded() []time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]time.Duration(nil), a.calls...)
+}
 
 type integrationRequest struct {
 	method string
@@ -232,6 +258,17 @@ func integrationTokenDigest(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (s *integrationServer) snapshotPath(path string) []integrationRequest {
+	all := s.snapshot()
+	var out []integrationRequest
+	for _, req := range all {
+		if req.path == path {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
 func newIntegrationFactory(t *testing.T, srv *integrationServer, clock *integrationClock, after *integrationAfter, mutate func(*Config)) Factory {
 	t.Helper()
 	cfg := Config{
@@ -250,6 +287,97 @@ func newIntegrationFactory(t *testing.T, srv *integrationServer, clock *integrat
 		t.Fatalf("New() error = %v, want nil", err)
 	}
 	return f
+}
+
+type integrationSample struct {
+	name    string
+	labels  Labels
+	seconds float64
+}
+
+type integrationRecorder struct {
+	mu      sync.Mutex
+	samples []integrationSample
+}
+
+func (r *integrationRecorder) RecordHistogram(name string, labels Labels, seconds float64) {
+	copied := make(Labels, len(labels))
+	for k, v := range labels {
+		copied[k] = v
+	}
+	r.mu.Lock()
+	r.samples = append(r.samples, integrationSample{name: name, labels: copied, seconds: seconds})
+	r.mu.Unlock()
+}
+
+func (r *integrationRecorder) snapshot() []integrationSample {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]integrationSample, len(r.samples))
+	for i, sample := range r.samples {
+		labels := make(Labels, len(sample.labels))
+		for k, v := range sample.labels {
+			labels[k] = v
+		}
+		out[i] = integrationSample{name: sample.name, labels: labels, seconds: sample.seconds}
+	}
+	return out
+}
+
+func integrationAssertSample(t *testing.T, sample integrationSample, method, outcome string, seconds float64) {
+	t.Helper()
+	if sample.name != githubRequestDurationMetric {
+		t.Fatalf("metric name = %q, want %q", sample.name, githubRequestDurationMetric)
+	}
+	if sample.labels["method"] != method {
+		t.Fatalf("method label = %q, want %q", sample.labels["method"], method)
+	}
+	if sample.labels["outcome"] != outcome {
+		t.Fatalf("outcome label = %q, want %q", sample.labels["outcome"], outcome)
+	}
+	if len(sample.labels) != 2 {
+		t.Fatalf("labels = %v, want method and outcome only", sample.labels)
+	}
+	if math.Abs(sample.seconds-seconds) > 1e-9 {
+		t.Fatalf("duration = %v, want %v", sample.seconds, seconds)
+	}
+}
+
+type integrationGateState struct {
+	remaining      int64
+	limit          int64
+	reserve        int64
+	tokens         float64
+	resetAt        time.Time
+	resetPending   bool
+	resource       string
+	secondaryUntil time.Time
+	backoffAttempt int
+	backoff        time.Duration
+	backoffUntil   time.Time
+	probeInFlight  bool
+	lastRefill     time.Time
+}
+
+func integrationGateSnapshot(f Factory) integrationGateState {
+	g := f.(*factory).gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return integrationGateState{
+		remaining:      g.remaining,
+		limit:          g.limit,
+		reserve:        g.reserve,
+		tokens:         g.tokens,
+		resetAt:        g.resetAt,
+		resetPending:   g.resetPending,
+		resource:       g.resource,
+		secondaryUntil: g.secondaryUntil,
+		backoffAttempt: g.backoffAttempt,
+		backoff:        g.backoff,
+		backoffUntil:   g.backoffUntil,
+		probeInFlight:  g.probeInFlight,
+		lastRefill:     g.lastRefill,
+	}
 }
 
 func integrationCacheKeys(f Factory) []string {
