@@ -1618,6 +1618,7 @@ func TestListFlowItems(t *testing.T) {
 		{ProjectID: 1, Kind: KindPreviousMismatch, Key: "p1", ItemID: itemIDPointer(1), Since: base, Text: "p1", RaisedAt: raised},
 		{ProjectID: 1, Kind: KindCommitMismatch, Key: "c2", ItemID: itemIDPointer(2), Since: base, Text: "c2", RaisedAt: raised},
 		{ProjectID: 1, Kind: KindConditionUnmet, Key: "u1", ItemID: itemIDPointer(1), Since: base, Text: "u1", RaisedAt: raised},
+		{ProjectID: 1, Kind: KindApprovalContentChanged, Key: "event/8", ItemID: itemIDPointer(8), Since: base, Text: "changed", RaisedAt: raised},
 		{ProjectID: 1, Kind: KindPreviousMismatch, Key: "watch", ItemID: itemIDPointer(3), Since: base, Text: "watch"},
 		{ProjectID: 1, Kind: KindCommitMismatch, Key: "dismissed", ItemID: itemIDPointer(4), Since: base, Text: "dismissed", RaisedAt: raised, DismissedAt: dismissed, DismissedBasis: listTestStringPtr(listTestBasis(t, ""))},
 		{ProjectID: 1, Kind: KindConditionUnmet, Key: "cleared", ItemID: itemIDPointer(5), Since: base, Text: "cleared", RaisedAt: raised, ClearedAt: cleared},
@@ -1641,8 +1642,8 @@ func TestListFlowItems(t *testing.T) {
 	if err != nil {
 		t.Fatalf("flowItems: %v", err)
 	}
-	want := map[ledger.ItemID]bool{1: true, 2: true}
-	if len(got) != len(want) || !got[1] || !got[2] {
+	want := map[ledger.ItemID]bool{1: true, 2: true, 8: true}
+	if len(got) != len(want) || !got[1] || !got[2] || !got[8] {
 		t.Errorf("flowItems = %v, want %v", got, want)
 	}
 }

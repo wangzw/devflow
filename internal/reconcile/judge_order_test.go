@@ -889,6 +889,7 @@ func TestJudgeOrderRulesNilFreezes(t *testing.T) {
 		{Kind: KindPreviousMismatch},
 		{Kind: KindCommitMismatch},
 		{Kind: KindConditionUnmet},
+		{Kind: KindApprovalContentChanged},
 	}
 	if !slices.Equal(j.Frozen, wantFrozen) {
 		t.Fatalf("Frozen = %+v, want %+v", j.Frozen, wantFrozen)

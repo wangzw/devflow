@@ -484,7 +484,7 @@ func (s *service) dismissedAt(tx *gorm.DB, id external.ProjectID) (map[candidate
 }
 
 func (s *service) flowItems(tx *gorm.DB, id external.ProjectID) (map[ledger.ItemID]bool, error) {
-	kinds := []Kind{KindPreviousMismatch, KindCommitMismatch, KindConditionUnmet}
+	kinds := []Kind{KindPreviousMismatch, KindCommitMismatch, KindApprovalContentChanged, KindConditionUnmet}
 	var rows []anomalyRow
 	if err := tx.Model(&anomalyRow{}).
 		Select("item_id").

@@ -89,6 +89,7 @@ type fakeLedger struct {
 	usualCI      usual
 	unitOf       map[external.ProjectID]map[string]ledger.ItemID
 	sizes        map[ledger.EventID]ledger.Size
+	eventChanges map[ledger.EventID]ledger.Change
 	originsFrom  ledger.ItemID
 	origins      map[ledger.ItemID]ledger.DefectOrigin
 	traces       map[ledger.ItemID][]ledger.OriginTrace
@@ -339,6 +340,15 @@ func (f *fakeLedger) putChanges(changes ...ledger.Change) {
 	f.changes = append([]ledger.Change(nil), changes...)
 }
 
+func (f *fakeLedger) putEventChange(event ledger.EventID, change ledger.Change) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.eventChanges == nil {
+		f.eventChanges = make(map[ledger.EventID]ledger.Change)
+	}
+	f.eventChanges[event] = change
+}
+
 func (f *fakeLedger) putWaits(waits ...ledger.Wait) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -532,6 +542,25 @@ func (f *fakeLedger) SizeOfMany(tx *gorm.DB, events []ledger.EventID) (map[ledge
 		}
 		if size := f.sizes[id]; size.State != "" {
 			out[id] = size
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) ChangeOfMany(tx *gorm.DB, events []ledger.EventID) (map[ledger.EventID]ledger.Change, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, ledgerStandInCall{Method: "ChangeOfMany", Tx: tx, EventIDs: slices.Clone(events)})
+	if err := f.failure("ChangeOfMany"); err != nil {
+		return nil, err
+	}
+	out := make(map[ledger.EventID]ledger.Change)
+	for _, id := range events {
+		if _, seen := out[id]; seen {
+			continue
+		}
+		if change, ok := f.eventChanges[id]; ok && change.State != "" {
+			out[id] = change
 		}
 	}
 	return out, nil

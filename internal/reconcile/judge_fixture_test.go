@@ -38,6 +38,7 @@ func newJudgeFixture(now time.Time) *judgeFixture {
 			Blocking:  map[ledger.ItemID]*ledger.Blocking{},
 			Blocked:   map[ledger.ItemID]map[ledger.Step][]ledger.Span{},
 			Usual:     map[usualKey]usual{},
+			Changes:   map[ledger.EventID]ledger.Change{},
 			Reach:     map[reachKey]bool{},
 			Dismissed: map[candidateKey]time.Time{},
 			Recheck:   map[ledger.ItemID]bool{},

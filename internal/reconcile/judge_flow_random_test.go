@@ -646,6 +646,10 @@ func jfCloneInput(in judgeInput) judgeInput {
 	for k, v := range in.Recheck {
 		out.Recheck[k] = v
 	}
+	out.Changes = make(map[ledger.EventID]ledger.Change, len(in.Changes))
+	for k, v := range in.Changes {
+		out.Changes[k] = v
+	}
 	if in.Rules != nil {
 		rs := *in.Rules
 		rs.Within = append([]rules.Within(nil), in.Rules.Within...)

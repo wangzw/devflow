@@ -23,6 +23,9 @@ func judgeFlow(in judgeInput) judgement {
 	content := judgeContent(in)
 	found = append(found, content.Found...)
 
+	change := judgeSameChange(in, x)
+	found = append(found, change.Found...)
+
 	waits := judgeWaits(in, x)
 	found = append(found, waits.Found...)
 
@@ -35,9 +38,10 @@ func judgeFlow(in judgeInput) judgement {
 	frozen = append(frozen, content.Frozen...)
 	frozen = append(frozen, waits.Frozen...)
 	frozen = append(frozen, limits.Frozen...)
+	frozen = append(frozen, change.Frozen...)
 
 	flowSortCandidates(found)
-	flowSortKeys(frozen)
+	frozen = flowSortKeys(frozen)
 	return judgement{Found: found, Frozen: frozen}
 }
 
@@ -193,11 +197,21 @@ func flowSortCandidates(cs []candidate) {
 	})
 }
 
-func flowSortKeys(ks []candidateKey) {
+func flowSortKeys(ks []candidateKey) []candidateKey {
 	sort.SliceStable(ks, func(i, j int) bool {
 		if ks[i].Kind != ks[j].Kind {
 			return ks[i].Kind < ks[j].Kind
 		}
 		return ks[i].Key < ks[j].Key
 	})
+	if len(ks) < 2 {
+		return ks
+	}
+	out := ks[:1]
+	for _, k := range ks[1:] {
+		if k != out[len(out)-1] {
+			out = append(out, k)
+		}
+	}
+	return out
 }

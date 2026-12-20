@@ -56,6 +56,7 @@ var limitReadLedgerMethods = map[string]bool{
 	"InProgress":         true,
 	"SizeOf":             true,
 	"SizeOfMany":         true,
+	"ChangeOfMany":       true,
 	"SizeFingerprint":    true,
 	"SizeFingerprints":   true,
 	"Usual":              true,

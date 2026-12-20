@@ -72,8 +72,9 @@ type judgeInput struct {
 	Reach           map[reachKey]bool                      // true when Commit is reachable from From; absent means unknown and freezes checks that need it
 	Dismissed       map[candidateKey]time.Time             // most recent dismissal time, for restarting time limits
 	Rules           *rules.Rules                           // nil when there is no valid rules file
-	Recheck         map[ledger.ItemID]bool                 // items to check for order and conditions in addition to unfinished items: those changed since the last check and those with previous-mismatch, commit-mismatch or condition-unmet on the list
+	Recheck         map[ledger.ItemID]bool                 // items to check for order and conditions in addition to unfinished items: those changed since the last check and those with previous-mismatch, commit-mismatch, approval-content-changed or condition-unmet on the list
 	Sizes           map[ledger.EventID]ledger.Size         // change sizes of checked events; a missing key or a state other than ready means not available
+	Changes         map[ledger.EventID]ledger.Change       // change identities of events needed by same-change rules; an absent key means the event has no identity row
 	ContentBaseline ledger.EventID                         // content baseline; only events with a larger ID are checked, zero means no baseline yet
 	LimitsBaseline  ledger.EventID                         // size limit baseline; only events with a larger ID are checked, zero means no baseline yet
 	OriginsFrom     ledger.ItemID                          // bug-fix units with larger IDs are checked for defect origins

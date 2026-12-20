@@ -15,6 +15,7 @@ func judgeOrder(in judgeInput, x *judgeIndex) judgement {
 			{Kind: KindPreviousMismatch},
 			{Kind: KindCommitMismatch},
 			{Kind: KindConditionUnmet},
+			{Kind: KindApprovalContentChanged},
 		}}
 	}
 

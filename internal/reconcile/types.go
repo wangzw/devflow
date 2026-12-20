@@ -63,6 +63,9 @@ const (
 	// KindCommitMismatch is an event whose commit does not match its previous
 	// event's commit under a same-commit rule, including a missing commit.
 	KindCommitMismatch Kind = "commit-mismatch"
+	// KindApprovalContentChanged is a boarded unit whose merge segment has different
+	// tree-delta content from its latest anchor event under a same-change rule.
+	KindApprovalContentChanged Kind = "approval-content-changed"
 	// KindConditionUnmet is an event whose required condition did not hold when
 	// it was recorded and still does not hold now.
 	KindConditionUnmet Kind = "condition-unmet"

@@ -22,6 +22,7 @@ const ANOMALY_KIND_NAMES = {
   overdue: "overdue",
   "previous-mismatch": "previous event mismatch",
   "commit-mismatch": "commit mismatch",
+  "approval-content-changed": "approval content changed",
   "condition-unmet": "condition not met",
   "content-incorrect": "reported content incorrect",
   "over-limit": "unit over the size limit",

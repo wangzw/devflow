@@ -47,6 +47,7 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		Blocked:  make(map[ledger.ItemID]map[ledger.Step][]ledger.Span),
 		Usual:    make(map[usualKey]usual),
 		Sizes:    make(map[ledger.EventID]ledger.Size),
+		Changes:  make(map[ledger.EventID]ledger.Change),
 		Origins:  make(map[ledger.ItemID]ledger.DefectOrigin),
 		Traces:   make(map[ledger.ItemID][]ledger.OriginTrace),
 	}
@@ -167,6 +168,10 @@ func (s *service) gather(tx *gorm.DB, g gatherRequest) (in judgeInput, seq int64
 		}
 		in.Recheck = recheck
 		seq = maxSeq
+	}
+
+	if err := s.gatherSameChangeChanges(tx, &in); err != nil {
+		return gatherFail("change identities", err)
 	}
 
 	if in.Rules != nil && in.Rules.Content != nil {
@@ -647,4 +652,19 @@ func gatherBlockedStep(status ledger.Event) (ledger.Step, bool) {
 	default:
 		return "", false
 	}
+}
+
+func (s *service) gatherSameChangeChanges(tx *gorm.DB, in *judgeInput) error {
+	ids := judgeSameChangeNeededEvents(*in)
+	if len(ids) == 0 {
+		return nil
+	}
+	changes, err := s.ledger.ChangeOfMany(tx, ids)
+	if err != nil {
+		return err
+	}
+	for id, change := range changes {
+		in.Changes[id] = change
+	}
+	return nil
 }
