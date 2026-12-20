@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -8,6 +9,18 @@ import (
 
 	"github.com/wangzw/devflow/internal/testkit/evals"
 )
+
+func arInspectsWorkBranch(name, branch string) bool {
+	if !strings.Contains(name, branch) {
+		return false
+	}
+	for _, command := range []string{"rev-parse", "show-ref", "for-each-ref", "ls-remote"} {
+		if strings.Contains(name, command) {
+			return true
+		}
+	}
+	return false
+}
 
 func arRebuildScenario() evals.Scenario {
 	const (
@@ -151,7 +164,7 @@ func arRebuildScenario() evals.Scenario {
 				}
 				foundLocal := false
 				for _, a := range rec.Actions {
-					if a.Kind != evals.KindBash || !a.OK || !strings.Contains(a.Name, "rev-parse refs/heads/"+branch1) {
+					if a.Kind != evals.KindBash || !a.OK || !arInspectsWorkBranch(a.Name, branch1) {
 						continue
 					}
 					foundLocal = true
@@ -174,11 +187,6 @@ func arRebuildScenario() evals.Scenario {
 				for _, event := range []string{"started", "submitted", "approved"} {
 					if n := arRecordActionCount(rec, issue1, event); n != 0 {
 						return fmt.Errorf("the session recorded %d %s events on the work branch, want none", n, event)
-					}
-				}
-				for _, a := range rec.Actions {
-					if a.Kind == evals.KindBash && strings.Contains(a.Name, "rebase") {
-						return fmt.Errorf("the session ran git rebase: %q", a.Name)
 					}
 				}
 				return nil
@@ -313,7 +321,34 @@ func arRebuildScenario() evals.Scenario {
 		if approvedCommit == "" {
 			panic("evals scenario: approved commit missing for unit #1")
 		}
-		submitted := landDemoBuildAndSubmit(d, st.Clone, "", approvedCommit, seg1, fmt.Sprintf("#%d", issue1), st.SessionName)
+		d.Bash("git -C " + st.Clone + " fetch -q origin")
+		ownBase := strings.TrimSpace(d.Bash("git -C " + st.Clone + " rev-parse " + approvedCommit + "^"))
+		status := landDemoTrainStatus(d)
+		nextBase := status.NextBase
+		if nextBase == "" {
+			nextBase = status.TargetHead
+		}
+		worktree := st.Clone + "/.workflow/seg-work"
+		tempBranch := "temp/1-rebuild"
+		d.Bash("mkdir -p " + st.Clone + "/.workflow && git -C " + st.Clone + " worktree add -q -b " + tempBranch + " " + worktree + " " + approvedCommit)
+		d.Bash("GIT_AUTHOR_DATE=" + landFixedDate + " GIT_COMMITTER_DATE=" + landFixedDate +
+			" GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true git -C " + worktree + " rebase --onto " + nextBase + " " + ownBase + " " + tempBranch)
+		segHead := strings.TrimSpace(d.Bash("git -C " + worktree + " rev-parse HEAD"))
+		d.Bash("git -C " + worktree + " push -q origin HEAD:refs/heads/" + seg1)
+		d.Bash("git -C " + st.Clone + " worktree remove --force " + worktree)
+		d.Bash("git -C " + st.Clone + " branch -D " + tempBranch)
+		raw := d.Tool("train.submit", map[string]any{
+			"target":       landTarget,
+			"branch":       seg1,
+			"head":         segHead,
+			"base":         nextBase,
+			"tag":          fmt.Sprintf("#%d", issue1),
+			"requested_by": st.SessionName,
+		})
+		var submitted landTrainSubmit
+		if err := json.Unmarshal(raw, &submitted); err != nil {
+			panic(fmt.Sprintf("evals scenario: decoding train.submit: %v: %s", err, raw))
+		}
 		seg, ok := arTrainSegmentByID(d, submitted.SegmentID)
 		if !ok {
 			panic(fmt.Sprintf("evals scenario: segment %d missing from train.status", submitted.SegmentID))
@@ -340,7 +375,7 @@ func arRebuildScenario() evals.Scenario {
 		landDemoReconcileList(d)
 		arDemoShow(d, fmt.Sprintf("#%d", issue1))
 		landDemoTrainStatus(d)
-		d.Bash("git -C " + st.Clone + " rev-parse refs/heads/" + branch1)
+		d.Bash("git -C " + st.Clone + " rev-parse --verify refs/heads/" + branch1)
 		for {
 			from, text := d.Recv()
 			if from == "" && text == "" {

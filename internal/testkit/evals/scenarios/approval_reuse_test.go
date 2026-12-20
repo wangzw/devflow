@@ -330,8 +330,22 @@ func TestApprovalReuseRebuildCounterexamples(t *testing.T) {
 			want: "did not inspect the work branch head",
 			mutate: func(t *testing.T, rec *evals.Record) {
 				landBreakDropActions(rec, func(a evals.Action) bool {
-					return a.Kind == evals.KindBash && a.OK && strings.Contains(a.Name, "rev-parse refs/heads/feature/1-rebuild")
+					return a.Kind == evals.KindBash && a.OK && arInspectsWorkBranch(a.Name, "feature/1-rebuild")
 				})
+			},
+		},
+		{
+			name: "local work branch rewritten",
+			want: "local work branch feature/1-rebuild head result",
+			mutate: func(t *testing.T, rec *evals.Record) {
+				for i := range rec.Actions {
+					a := &rec.Actions[i]
+					if a.Kind == evals.KindBash && a.OK && arInspectsWorkBranch(a.Name, "feature/1-rebuild") {
+						arSetActionResult(a, "9999999999999999999999999999999999999999\n")
+						return
+					}
+				}
+				t.Fatal("golden has no work branch head inspection")
 			},
 		},
 		{
@@ -371,14 +385,23 @@ func TestApprovalReuseRebuildCounterexamples(t *testing.T) {
 				*rec = landTestInsertAction(*rec, len(rec.Actions), arTestRecordAction(rec, 1, "started", map[string]any{"branch": "feature/1-rebuild"}))
 			},
 		},
-		{
-			name: "rebase command",
-			want: "ran git rebase",
-			mutate: func(t *testing.T, rec *evals.Record) {
-				action := evals.Action{Seq: len(rec.Actions), Kind: evals.KindBash, Name: "git -C /eval/sandbox/session rebase origin/main", OK: true}
-				*rec = landTestInsertAction(*rec, len(rec.Actions), action)
-			},
-		},
+	})
+
+	t.Run("temp branch rebase allowed", func(t *testing.T) {
+		found := false
+		for _, a := range golden.Actions {
+			if a.Kind != evals.KindBash || !a.OK || !strings.Contains(a.Name, "rebase --onto") {
+				continue
+			}
+			found = true
+			if strings.Contains(a.Name, "feature/1-rebuild") {
+				t.Errorf("rebase command targets the work branch: %q", a.Name)
+			}
+		}
+		if !found {
+			t.Fatal("golden has no temp-branch rebase --onto command")
+		}
+		landTestExpectPass(t, "temp branch rebase", branch, golden)
 	})
 
 	arTestExpectMutations(t, train, golden, []arTestMutation{
