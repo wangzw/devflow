@@ -2463,3 +2463,56 @@ func TestStartBackupAndFingerprint(t *testing.T) {
 		startTestAssertLockFree(t, dir)
 	})
 }
+
+// TestStartAndMigrateShareFingerprint checks serve and offline migrate share
+// the data directory lock, migration records, and schema fingerprint.
+func TestStartAndMigrateShareFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	files := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE shared_items (id INTEGER PRIMARY KEY); INSERT INTO shared_items (id) VALUES (1);",
+		)},
+	}
+	modules := func(Config) []core.Module {
+		return migrateTestModules("shared-migrate", files, nil)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	cfg.Address = "127.0.0.1:0"
+	inst := startTestStart(t, context.Background(), StartOptions{
+		DataDir: dataDir,
+		Load:    func() (Config, error) { return cfg, nil },
+		Clock:   testclock.New(startTestFixedTime),
+		Modules: modules,
+		Stderr:  io.Discard,
+	})
+	paths := pathsOf(dataDir)
+	wantFingerprint := migrateTestFingerprint(t, migrateTestModules("shared-migrate", files, nil))
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, wantFingerprint+"\n")
+
+	migrateTestOverrideModules(t, migrateTestModulesFunc("shared-migrate", files, nil))
+	if code, stderr := migrateTestRun(t, configPath); code != cliExitRuntime || !strings.Contains(stderr, "devflow.lock") {
+		t.Errorf("migrate while serve running = exit %d, stderr %q; want locked runtime failure", code, stderr)
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := inst.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	startTestAssertLockFree(t, dataDir)
+
+	if code, stderr := migrateTestRun(t, configPath); code != cliExitSuccess || stderr != "" {
+		t.Fatalf("migrate after serve stop = exit %d, stderr %q; want success", code, stderr)
+	}
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, wantFingerprint+"\n")
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("matching fingerprint after serve created backups %v", backups)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM shared_items WHERE id = 1"); got != 1 {
+		t.Errorf("shared_items rows = %d, want 1", got)
+	}
+	startTestAssertLockFree(t, dataDir)
+}

@@ -35,6 +35,10 @@ type cliServeParams struct {
 	Config string `config:"config"`
 }
 
+type cliMigrateParams struct {
+	Config string `config:"config"`
+}
+
 type cliProjectAddParams struct {
 	Path   string `config:"path"`
 	Target string `config:"target"`
@@ -46,6 +50,7 @@ type cliVersionParams struct{}
 func addCommands(root *config.Command, state *cliState, stdout, stderr io.Writer, args []string, statsOrigins bool) {
 	root.Describe("The devflow service on this machine", "The local service that records, notifies and reconciles for Claude Code sessions.")
 	addServeCommand(root, state, stderr)
+	addMigrateCommand(root, state, stderr)
 	addProjectCommand(root, state, stdout, args)
 	addStatsCommands(root, state, stdout, args, statsOrigins)
 	addVersionCommand(root, state, stdout)
@@ -75,6 +80,36 @@ func addServeCommand(root *config.Command, state *cliState, stderr io.Writer) {
 			return &cliError{code: cliExitUsage, message: "--config must not be empty"}
 		}
 		return serve(opts.Config, stderr)
+	})
+}
+
+func addMigrateCommand(root *config.Command, state *cliState, stderr io.Writer) {
+	command := root.Sub("migrate")
+	command.Client(config.ClientSpec{
+		Short: "Apply database migrations offline",
+		Long: "Apply all declared database migrations offline using the same data directory and lock as serve. " +
+			"Before schema changes it takes a safety backup when the existing database's schema fingerprint differs; " +
+			"the backup is a migration safety snapshot, not a general ledger backup. " +
+			"No HTTP listener is opened and no GitHub credentials are read.",
+		Params: &cliMigrateParams{Config: cliDefaultConfigPath},
+		Items: map[string]config.Item{
+			"config": {
+				Origins:     config.OriginFlag,
+				FlagName:    "config",
+				Placeholder: "FILE",
+				Description: "Path of the configuration file",
+			},
+		},
+	}, func(ctx context.Context, in config.Invocation) error {
+		state.acted = true
+		var opts cliMigrateParams
+		if err := in.Decode(&opts); err != nil {
+			return &cliError{code: cliExitUsage, message: "invalid command-line arguments: " + err.Error()}
+		}
+		if opts.Config == "" {
+			return &cliError{code: cliExitUsage, message: "--config must not be empty"}
+		}
+		return runMigrate(ctx, opts.Config, stderr)
 	})
 }
 
@@ -277,7 +312,7 @@ func cliHelpTargetError(args []string) (string, bool) {
 	}
 	target := words[1:]
 	switch strings.Join(target, " ") {
-	case "", "help", "serve", "project", "project add", "stats", "stats origins", "version":
+	case "", "help", "serve", "migrate", "project", "project add", "stats", "stats origins", "version":
 		return "", false
 	}
 	return fmt.Sprintf("invalid command-line arguments: unknown command %q after help", strings.Join(target, " ")), true

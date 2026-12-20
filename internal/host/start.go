@@ -158,47 +158,9 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 		return nil, startContextError(ctxErr)
 	}
 
-	declared, err := declaredMigrations(modules)
+	fingerprint, backupPath, err := prepareMigrations(ctx, paths, c, modules, clk.Now())
 	if err != nil {
-		return nil, &StartError{Kind: StartModule, Detail: err.Error(), Err: err}
-	}
-	if checkErr := checkDatabase(ctx, paths.Database, declared); checkErr != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, startContextError(ctxErr)
-		}
-		return nil, classifyDatabaseCheckError(checkErr)
-	}
-	_, statErr := os.Stat(paths.Database)
-	databaseExisted := statErr == nil
-	if prepareErr := prepareFiles(paths); prepareErr != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, startContextError(ctxErr)
-		}
-		return nil, &StartError{Kind: StartDataDir, Detail: prepareErr.Error(), Err: prepareErr}
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, startContextError(ctxErr)
-	}
-	fingerprint, err := computeFingerprintModules(modules)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, startContextError(ctxErr)
-		}
-		return nil, &StartError{Kind: StartModule, Detail: "compute schema fingerprint: " + err.Error(), Err: err}
-	}
-	var backupPath string
-	if databaseExisted {
-		backupAt := startupBackupTime(paths.Backups, clk.Now())
-		backupPath, err = maybeBackupDatabase(paths.Database, paths.Fingerprint, paths.Backups, c.BackupKeep, backupAt, fingerprint)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, startContextError(ctxErr)
-			}
-			return nil, &StartError{Kind: StartBackup, Detail: err.Error(), Err: err}
-		}
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, startContextError(ctxErr)
+		return nil, err
 	}
 
 	inst, err := startRegistry(ctx, lock, paths, c, modules, stderr, backupPath, fingerprint)
@@ -211,6 +173,56 @@ func Start(ctx context.Context, o StartOptions) (*Instance, error) {
 		return nil, &StartError{Kind: StartDataDir, Detail: err.Error(), Err: err}
 	}
 	return inst, nil
+}
+
+// prepareMigrations checks the declared migrations and database integrity,
+// prepares the data directory, computes the schema fingerprint, and takes a
+// safety backup when the database exists and its fingerprint changed. Start and
+// the offline migrate command share this path so they back up and migrate the
+// same database the same way.
+func prepareMigrations(ctx context.Context, paths dataPaths, c Config, modules []core.Module, now time.Time) (fingerprint, backupPath string, err error) {
+	declared, err := declaredMigrations(modules)
+	if err != nil {
+		return "", "", &StartError{Kind: StartModule, Detail: err.Error(), Err: err}
+	}
+	if checkErr := checkDatabase(ctx, paths.Database, declared); checkErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", "", startContextError(ctxErr)
+		}
+		return "", "", classifyDatabaseCheckError(checkErr)
+	}
+	_, statErr := os.Stat(paths.Database)
+	databaseExisted := statErr == nil
+	if prepareErr := prepareFiles(paths); prepareErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", "", startContextError(ctxErr)
+		}
+		return "", "", &StartError{Kind: StartDataDir, Detail: prepareErr.Error(), Err: prepareErr}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", "", startContextError(ctxErr)
+	}
+	fingerprint, err = computeFingerprintModules(modules)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", "", startContextError(ctxErr)
+		}
+		return "", "", &StartError{Kind: StartModule, Detail: "compute schema fingerprint: " + err.Error(), Err: err}
+	}
+	if databaseExisted {
+		backupAt := startupBackupTime(paths.Backups, now)
+		backupPath, err = maybeBackupDatabase(paths.Database, paths.Fingerprint, paths.Backups, c.BackupKeep, backupAt, fingerprint)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", "", startContextError(ctxErr)
+			}
+			return "", "", &StartError{Kind: StartBackup, Detail: err.Error(), Err: err}
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", "", startContextError(ctxErr)
+	}
+	return fingerprint, backupPath, nil
 }
 
 // Addr returns the address the main HTTP listener actually bound.

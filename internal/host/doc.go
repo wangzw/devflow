@@ -13,4 +13,12 @@
 // section does not accept default-target, github.* or observe.*: the effective
 // default target is always the registered project target branch, and
 // Config.EffectiveTrainConfig resolves the per-project configuration.
+//
+// `devflow migrate --config FILE` applies all declared module migrations
+// offline under the same data directory lock as serve, without opening an HTTP
+// listener or reading GitHub credentials. Before schema changes, both serve and
+// migrate take a safety snapshot in <data-dir>/backups/state-<UTC>.db when the
+// existing database's schema fingerprint differs, and record the migrations'
+// fingerprint in <data-dir>/schema.fingerprint after success. The backup is a
+// migration safety snapshot, not a general ledger backup.
 package host

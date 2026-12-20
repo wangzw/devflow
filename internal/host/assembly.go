@@ -50,22 +50,33 @@ func speedConfigDocument(c Config, paths dataPaths, modules []core.Module) ([]by
 			"endpoint": endpointDashboardName,
 		}
 	}
-	document["log"] = map[string]any{
-		"level": c.LogLevel,
-		"outputs": []any{
-			map[string]any{
-				"to":     "file",
-				"format": "json",
-				"path":   paths.Log,
+	for section, value := range runtimeDataSections(c, paths) {
+		document[section] = value
+	}
+	return json.Marshal(document)
+}
+
+// runtimeDataSections builds the configuration sections the log and database
+// modules read. Serve adds the HTTP and webui sections around them; offline
+// migrate supplies only these sections.
+func runtimeDataSections(c Config, paths dataPaths) map[string]any {
+	return map[string]any{
+		"log": map[string]any{
+			"level": c.LogLevel,
+			"outputs": []any{
+				map[string]any{
+					"to":     "file",
+					"format": "json",
+					"path":   paths.Log,
+				},
+			},
+		},
+		"db": map[string]any{
+			"sqlite": map[string]any{
+				"dsn": dbtx.DSN(paths.Database),
 			},
 		},
 	}
-	document["db"] = map[string]any{
-		"sqlite": map[string]any{
-			"dsn": dbtx.DSN(paths.Database),
-		},
-	}
-	return json.Marshal(document)
 }
 
 var startWriteFingerprint = writeFingerprint

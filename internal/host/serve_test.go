@@ -9,8 +9,57 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
+
+	"github.com/vislake/speed/pkg/core"
+
+	"github.com/wangzw/devflow/internal/clock"
 )
+
+// TestServeStartupMigratesAndWritesFingerprint checks serve still applies the
+// declared migrations and writes the schema fingerprint after startup.
+func TestServeStartupMigratesAndWritesFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	files := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE serve_items (id INTEGER PRIMARY KEY); INSERT INTO serve_items (id) VALUES (1);",
+		)},
+	}
+	modules := func(Config) []core.Module {
+		return migrateTestModules("serve-migration", files, nil)
+	}
+	o := StartOptions{
+		DataDir: dataDir,
+		Load:    func() (Config, error) { return LoadConfig(configPath) },
+		Clock:   clock.Real(),
+		Modules: modules,
+	}
+	signals := make(chan os.Signal, 1)
+	result := make(chan int, 1)
+	go func() {
+		result <- runUntilStopped(serveStart, o, signals, func(int) {})
+	}()
+	addr := signalsWaitForLockAddress(t, dataDir)
+	signalsWaitForHealthy(t, addr)
+
+	paths := pathsOf(dataDir)
+	wantFingerprint := migrateTestFingerprint(t, modules(Config{}))
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, wantFingerprint+"\n")
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM serve_items WHERE id = 1"); got != 1 {
+		t.Errorf("serve_items rows = %d, want 1", got)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("fresh serve startup backups = %v, want none", backups)
+	}
+
+	signals <- syscall.SIGTERM
+	if code := startTestWait(t, result, "serve startup returns"); code != 0 {
+		t.Errorf("serve exit code = %d, want 0", code)
+	}
+	startTestAssertLockFree(t, dataDir)
+}
 
 // TestServeInvalidDataDir checks that a data directory DataDirOf rejects exits 2 and an unusable one exits 1.
 func TestServeInvalidDataDir(t *testing.T) {

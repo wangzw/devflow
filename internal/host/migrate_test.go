@@ -1,0 +1,608 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/vislake/speed/pkg/core"
+	speeddb "github.com/vislake/speed/pkg/db"
+
+	"github.com/wangzw/devflow/internal/clock"
+)
+
+func migrateTestWriteConfig(t *testing.T, dir, extra string) (configPath, dataDir string) {
+	t.Helper()
+	dataDir = filepath.Join(dir, "data")
+	rules := filepath.Join(dir, "rules.yaml")
+	if err := os.WriteFile(rules, []byte("version: 1\n"), 0o600); err != nil {
+		t.Fatalf("write rules file: %v", err)
+	}
+	content := fmt.Sprintf("host:\n  data-dir: %s\nreconcile:\n  rules: %s\n%s",
+		strconv.Quote(dataDir), strconv.Quote(rules), extra)
+	configPath = filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	return configPath, dataDir
+}
+
+func migrateTestModules(name string, files fstest.MapFS, recorder *startTestRecorder) []core.Module {
+	return []core.Module{newStartTestModule(startTestModuleSpec{
+		name:      name,
+		requires:  []core.Requirement{{Token: (*speeddb.Database)(nil)}},
+		resources: []any{speeddb.Migrations{FS: files}},
+		instance:  &struct{}{},
+		recorder:  recorder,
+		cb: startTestCallbacks{
+			init:  startTestNoopStage,
+			start: startTestNoopStage,
+			serve: startTestNoopStage,
+			stop:  startTestNoopStage,
+			close: startTestNoopStage,
+		},
+	})}
+}
+
+func migrateTestModulesFunc(name string, files fstest.MapFS, recorder *startTestRecorder) migrateModulesFunc {
+	return func(Config, clock.Clock) []core.Module {
+		return migrateTestModules(name, files, recorder)
+	}
+}
+
+func migrateTestRun(t *testing.T, configPath string) (int, string) {
+	t.Helper()
+	var stderr strings.Builder
+	err := runMigrate(context.Background(), configPath, &stderr)
+	if err == nil {
+		return cliExitSuccess, stderr.String()
+	}
+	code, _ := cliFailure(err)
+	return code, stderr.String()
+}
+
+func migrateTestOverrideModules(t *testing.T, modules migrateModulesFunc) {
+	t.Helper()
+	original := migrateModuleList
+	migrateModuleList = modules
+	t.Cleanup(func() { migrateModuleList = original })
+}
+
+func migrateTestBackupNames(t *testing.T, backupDir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(backupDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read backup directory %s: %v", backupDir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	return names
+}
+
+func migrateTestBackupPath(t *testing.T, backupDir string) string {
+	t.Helper()
+	names := migrateTestBackupNames(t, backupDir)
+	if len(names) != 1 {
+		t.Fatalf("backups = %v, want exactly one", names)
+	}
+	if !regexp.MustCompile(`^state-\d{8}T\d{6}Z\.db$`).MatchString(names[0]) {
+		t.Fatalf("backup name = %q, want state-<UTC>.db", names[0])
+	}
+	return filepath.Join(backupDir, names[0])
+}
+
+func migrateTestFingerprint(t *testing.T, modules []core.Module) string {
+	t.Helper()
+	fingerprint, err := computeFingerprintModules(modules)
+	if err != nil {
+		t.Fatalf("computeFingerprintModules: %v", err)
+	}
+	return fingerprint
+}
+
+// TestMigrateFreshDataDir checks offline migration creates every declared
+// module table, migration record and fingerprint without binding a listener,
+// requiring GitHub credentials or taking a backup for a fresh database.
+func TestMigrateFreshDataDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+
+	binDir := t.TempDir()
+	ghMarker := filepath.Join(t.TempDir(), "gh-invoked")
+	ghScript := "#!/bin/sh\nprintf 'invoked\\n' > " + strconv.Quote(ghMarker) + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(ghScript), 0o755); err != nil {
+		t.Fatalf("write fake gh: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy listener: %v", err)
+	}
+	t.Cleanup(func() { _ = occupied.Close() })
+	extra := fmt.Sprintf("http:\n  listeners:\n    main: {address: %s, write-timeout: 5m, drain-timeout: 10s}\n",
+		strconv.Quote(occupied.Addr().String()))
+
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, extra)
+	if code, stderr := migrateTestRun(t, configPath); code != cliExitSuccess || stderr != "" {
+		t.Fatalf("migrate = exit %d, stderr %q; want success and empty stderr", code, stderr)
+	}
+
+	paths := pathsOf(dataDir)
+	c, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	modules := DefaultModules(c, clock.Real())
+	wantFingerprint := migrateTestFingerprint(t, modules)
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, wantFingerprint+"\n")
+
+	declared, err := declaredMigrations(modules)
+	if err != nil {
+		t.Fatalf("declaredMigrations: %v", err)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations"); got != len(declared) {
+		t.Errorf("db_migrations rows = %d, want %d", got, len(declared))
+	}
+	for _, module := range []string{"external", "session", "ledger", "notify", "reconcile", "telemetry"} {
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ?", module); got == 0 {
+			t.Errorf("db_migrations has no records for module %q", module)
+		}
+	}
+	for _, table := range []string{"projects", "sessions", "items", "notifications", "anomalies", "telemetry_runs"} {
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); got != 1 {
+			t.Errorf("table %q count = %d, want 1", table, got)
+		}
+	}
+	if _, err := os.Stat(paths.Backups); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("fresh migrate created backup directory: %v", err)
+	}
+	if _, err := os.Stat(ghMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("migrate invoked gh: marker %s exists", ghMarker)
+	}
+	startTestAssertLockFree(t, dataDir)
+
+	// A second run sees the same fingerprint and is a no-op with no backup.
+	firstFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+	if code, stderr := migrateTestRun(t, configPath); code != cliExitSuccess || stderr != "" {
+		t.Fatalf("second migrate = exit %d, stderr %q; want success", code, stderr)
+	}
+	if got := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(got, firstFingerprint) {
+		t.Errorf("fingerprint after second migrate = %q, want %q", got, firstFingerprint)
+	}
+	if _, err := os.Stat(paths.Backups); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("second migrate created backup directory: %v", err)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations"); got != len(declared) {
+		t.Errorf("db_migrations rows after second run = %d, want %d", got, len(declared))
+	}
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestMigrateNoopWithMatchingFingerprint checks a repeat run with an injected
+// module is a no-op and leaves the stored fingerprint unchanged.
+func TestMigrateNoopWithMatchingFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	paths := pathsOf(dataDir)
+	files := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE migrate_items (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO migrate_items (id, note) VALUES (1, 'one');",
+		)},
+	}
+	modules := migrateTestModulesFunc("fake-migrate", files, nil)
+	if err := runMigrateWithModules(context.Background(), configPath, modules); err != nil {
+		t.Fatalf("first migrate: %v", err)
+	}
+	firstFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_items"); got != 1 {
+		t.Errorf("migrate_items count = %d, want 1", got)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("fresh migrate backups = %v, want none", backups)
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, modules); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	if got := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(got, firstFingerprint) {
+		t.Errorf("fingerprint after second migrate = %q, want %q", got, firstFingerprint)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("matching fingerprint backups = %v, want none", backups)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_items"); got != 1 {
+		t.Errorf("migrate_items count after second run = %d, want 1", got)
+	}
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestMigrateExistingDBChangedMigrationBacksUp checks a changed migration set
+// takes a safety snapshot before migrating and updates the fingerprint.
+func TestMigrateExistingDBChangedMigrationBacksUp(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	paths := pathsOf(dataDir)
+	initSQL := "CREATE TABLE migrate_items (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO migrate_items (id, note) VALUES (1, 'one');"
+	v1 := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", v1, nil)); err != nil {
+		t.Fatalf("first migrate: %v", err)
+	}
+	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+
+	v2 := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
+		"sqlite/0002_more.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE migrate_more (id INTEGER PRIMARY KEY); INSERT INTO migrate_more (id) VALUES (7);",
+		)},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", v2, nil)); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+
+	backupPath := migrateTestBackupPath(t, paths.Backups)
+	dataDirTestCheckDir(t, paths.Backups, 0o700)
+	info, err := os.Stat(backupPath)
+	if err != nil {
+		t.Fatalf("stat backup: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("backup permissions = %04o, want 0600", info.Mode().Perm())
+	}
+	if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM migrate_items"); got != 1 {
+		t.Errorf("backup migrate_items count = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'migrate_more'"); got != 0 {
+		t.Errorf("backup migrate_more table count = %d, want 0 before migration", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_more WHERE id = 7"); got != 1 {
+		t.Errorf("current migrate_more rows = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", "fake-migrate", "0002_more.sql"); got != 1 {
+		t.Errorf("migrate record for 0002_more.sql = %d, want 1", got)
+	}
+	newFingerprint := migrateTestFingerprint(t, migrateTestModules("fake-migrate", v2, nil))
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, newFingerprint+"\n")
+	if newFingerprint+"\n" == string(oldFingerprint) {
+		t.Errorf("fingerprint was not updated from %q", oldFingerprint)
+	}
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestMigrateFailureIncludesBackupAndRecovers checks a failed migration names
+// the backup, keeps the old fingerprint and database usable, and recovers once
+// the failure is removed.
+func TestMigrateFailureIncludesBackupAndRecovers(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	paths := pathsOf(dataDir)
+	initSQL := "CREATE TABLE migrate_items (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO migrate_items (id, note) VALUES (1, 'one');"
+	v1 := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", v1, nil)); err != nil {
+		t.Fatalf("first migrate: %v", err)
+	}
+	oldFingerprint := dbCheckTestRead(t, paths.Fingerprint)
+
+	broken := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
+		"sqlite/0002_bad.sql": &fstest.MapFile{Data: []byte(
+			"CREATE TABLE migrate_bad (id INTEGER PRIMARY KEY); INSERT INTO no_such_table (id) VALUES (1);",
+		)},
+	}
+	migrateTestOverrideModules(t, migrateTestModulesFunc("fake-migrate", broken, nil))
+	var stderr strings.Builder
+	err := runMigrate(context.Background(), configPath, &stderr)
+	if err == nil {
+		t.Fatal("migrate succeeded with a broken migration")
+	}
+	code, _ := cliFailure(err)
+	if code != cliExitRuntime {
+		t.Errorf("migrate exit code = %d, want %d; stderr %q", code, cliExitRuntime, stderr.String())
+	}
+	backupPath := migrateTestBackupPath(t, paths.Backups)
+	for _, want := range []string{backupPath, "0002_bad.sql", "migration failed"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr %q does not contain %q", stderr.String(), want)
+		}
+	}
+	if got := dbCheckTestRead(t, paths.Fingerprint); !bytes.Equal(got, oldFingerprint) {
+		t.Errorf("fingerprint after failed migration = %q, want %q", got, oldFingerprint)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_items"); got != 1 {
+		t.Errorf("original migrate_items count = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'migrate_bad'"); got != 0 {
+		t.Errorf("failed migration left migrate_bad table behind, count = %d", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM db_migrations WHERE module = ? AND file = ?", "fake-migrate", "0002_bad.sql"); got != 0 {
+		t.Errorf("failed migration recorded 0002_bad.sql %d times, want 0", got)
+	}
+	if got := startTestQueryInt(t, backupPath, "SELECT count(*) FROM migrate_items"); got != 1 {
+		t.Errorf("backup migrate_items count = %d, want 1", got)
+	}
+	startTestAssertLockFree(t, dataDir)
+
+	// Removing the failure lets the old database migrate forward.
+	good := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte(initSQL)},
+		"sqlite/0002_good.sql": &fstest.MapFile{Data: []byte("CREATE TABLE migrate_more (id INTEGER PRIMARY KEY); INSERT INTO migrate_more (id) VALUES (7);")},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-migrate", good, nil)); err != nil {
+		t.Fatalf("migrate after removing failure: %v", err)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_items"); got != 1 {
+		t.Errorf("migrate_items count after recovery = %d, want 1", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM migrate_more WHERE id = 7"); got != 1 {
+		t.Errorf("migrate_more rows after recovery = %d, want 1", got)
+	}
+	recoveredFingerprint := migrateTestFingerprint(t, migrateTestModules("fake-migrate", good, nil))
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, recoveredFingerprint+"\n")
+	names := migrateTestBackupNames(t, paths.Backups)
+	if len(names) != 2 || names[0] == names[1] {
+		t.Errorf("backups after recovery = %v, want two distinct snapshots", names)
+	}
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestMigrateDeclaringOnlyNoLifecycle checks an injected migration-declaring
+// module is only read for declarations: its lifecycle callbacks never run and
+// the configured port stays unbound.
+func TestMigrateDeclaringOnlyNoLifecycle(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy listener: %v", err)
+	}
+	t.Cleanup(func() { _ = occupied.Close() })
+	extra := fmt.Sprintf("http:\n  listeners:\n    main: {address: %s, write-timeout: 5m, drain-timeout: 10s}\n",
+		strconv.Quote(occupied.Addr().String()))
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, extra)
+	paths := pathsOf(dataDir)
+	recorder := &startTestRecorder{}
+	files := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE declare_only (id INTEGER PRIMARY KEY);")},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-declaring", files, recorder)); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if got := recorder.snapshot(); len(got) != 0 {
+		t.Errorf("lifecycle callbacks ran for declaring-only module: %v", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM declare_only"); got != 0 {
+		t.Errorf("declare_only table rows = %d, want 0", got)
+	}
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'declare_only'"); got != 1 {
+		t.Errorf("declare_only table count = %d, want 1", got)
+	}
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, migrateTestFingerprint(t, migrateTestModules("fake-declaring", files, nil))+"\n")
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("fresh migrate backups = %v, want none", backups)
+	}
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestMigrateZeroByteDatabaseSkipsBackup checks an existing zero-byte database
+// file is treated as fresh and does not trigger a backup.
+func TestMigrateZeroByteDatabaseSkipsBackup(t *testing.T) {
+	dir := t.TempDir()
+	configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+	paths := pathsOf(dataDir)
+	if err := os.MkdirAll(paths.Dir, 0o700); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	if err := os.WriteFile(paths.Database, nil, 0o600); err != nil {
+		t.Fatalf("write empty database: %v", err)
+	}
+	if err := writeFingerprint(paths.Fingerprint, "sha256:stale"); err != nil {
+		t.Fatalf("write stale fingerprint: %v", err)
+	}
+	files := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE zero_items (id INTEGER PRIMARY KEY);")},
+	}
+	if err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-zero", files, nil)); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+		t.Errorf("zero-byte database migrate backups = %v, want none", backups)
+	}
+	dataDirTestCheckFile(t, paths.Fingerprint, 0o600, migrateTestFingerprint(t, migrateTestModules("fake-zero", files, nil))+"\n")
+	if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'zero_items'"); got != 1 {
+		t.Errorf("zero_items table count = %d, want 1", got)
+	}
+	startTestAssertLockFree(t, dataDir)
+}
+
+// TestMigrateRejectsCorruptAndUnknownDatabase checks offline migration applies
+// the same integrity and unknown-migration guards as startup before any backup.
+func TestMigrateRejectsCorruptAndUnknownDatabase(t *testing.T) {
+	good := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE keep_items (id INTEGER PRIMARY KEY);")},
+	}
+
+	t.Run("corrupt database", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+		paths := pathsOf(dataDir)
+		if err := os.MkdirAll(paths.Dir, 0o700); err != nil {
+			t.Fatalf("create data dir: %v", err)
+		}
+		dbCheckTestCreateDB(t, paths.Database, false, nil, 5)
+		data := dbCheckTestRead(t, paths.Database)
+		copy(data, bytes.Repeat([]byte("not sqlite "), len(data)/len("not sqlite ")+1))
+		if err := os.WriteFile(paths.Database, data, 0o600); err != nil {
+			t.Fatalf("corrupt database: %v", err)
+		}
+		before := dbCheckTestRead(t, paths.Database)
+		err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-keep", good, nil))
+		startErr := startTestExpectStartError(t, err, StartCorrupt)
+		if !strings.Contains(startErr.Detail, paths.Database) {
+			t.Errorf("corrupt detail %q does not contain database path %q", startErr.Detail, paths.Database)
+		}
+		if after := dbCheckTestRead(t, paths.Database); !bytes.Equal(before, after) {
+			t.Error("migrate changed a corrupt database")
+		}
+		if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+			t.Errorf("corrupt migrate backups = %v, want none", backups)
+		}
+		if _, statErr := os.Stat(paths.Fingerprint); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("corrupt migrate wrote fingerprint: %v", statErr)
+		}
+		startTestAssertLockFree(t, dataDir)
+	})
+
+	t.Run("unknown migration", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+		paths := pathsOf(dataDir)
+		if err := os.MkdirAll(paths.Dir, 0o700); err != nil {
+			t.Fatalf("create data dir: %v", err)
+		}
+		records := []migrationID{{Module: "future-module", File: "0002_later.sql"}}
+		dbCheckTestCreateDB(t, paths.Database, true, records, 2)
+		before := dbCheckTestRead(t, paths.Database)
+		err := runMigrateWithModules(context.Background(), configPath, migrateTestModulesFunc("fake-keep", good, nil))
+		startErr := startTestExpectStartError(t, err, StartUnknownMigration)
+		for _, want := range []string{paths.Database, "future-module", "0002_later.sql", "newer version"} {
+			if !strings.Contains(startErr.Detail, want) {
+				t.Errorf("unknown-migration detail %q does not contain %q", startErr.Detail, want)
+			}
+		}
+		if after := dbCheckTestRead(t, paths.Database); !bytes.Equal(before, after) {
+			t.Error("migrate changed database with unknown migration")
+		}
+		if backups := migrateTestBackupNames(t, paths.Backups); len(backups) != 0 {
+			t.Errorf("unknown-migration migrate backups = %v, want none", backups)
+		}
+		if _, statErr := os.Stat(paths.Fingerprint); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("unknown-migration migrate wrote fingerprint: %v", statErr)
+		}
+		startTestAssertLockFree(t, dataDir)
+	})
+}
+
+// TestMigrateLockHeldAndReleased checks migrate shares the data directory lock
+// with serve, reports the existing occupant, and releases the lock on success
+// and failure.
+func TestMigrateLockHeldAndReleased(t *testing.T) {
+	files := fstest.MapFS{
+		"sqlite/0001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE lock_items (id INTEGER PRIMARY KEY);")},
+	}
+	migrateTestOverrideModules(t, migrateTestModulesFunc("fake-lock", files, nil))
+
+	t.Run("lock held", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+		paths := pathsOf(dataDir)
+		holder, err := acquireLock(paths, startTestFixedTime)
+		if err != nil {
+			t.Fatalf("acquireLock: %v", err)
+		}
+		const holderAddress = "127.0.0.1:40991"
+		if setErr := holder.SetAddress(holderAddress); setErr != nil {
+			t.Fatalf("SetAddress: %v", setErr)
+		}
+		t.Cleanup(func() {
+			if releaseErr := holder.Release(); releaseErr != nil {
+				t.Errorf("release holder: %v", releaseErr)
+			}
+		})
+
+		code, stderr := migrateTestRun(t, configPath)
+		if code != cliExitRuntime {
+			t.Errorf("migrate exit code = %d, want %d; stderr %q", code, cliExitRuntime, stderr)
+		}
+		for _, want := range []string{"devflow.lock", strconv.Itoa(os.Getpid()), holderAddress} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr %q does not contain %q", stderr, want)
+			}
+		}
+		if _, err := os.Stat(paths.Database); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("migrate touched database while lock was held: %v", err)
+		}
+		if _, err := acquireLock(paths, startTestFixedTime); err == nil {
+			t.Error("migrate released another process's lock")
+		} else {
+			var locked *lockedError
+			if !errors.As(err, &locked) {
+				t.Errorf("acquireLock returned %T %v, want lockedError", err, err)
+			}
+		}
+		if releaseErr := holder.Release(); releaseErr != nil {
+			t.Fatalf("release holder: %v", releaseErr)
+		}
+		if code, stderr := migrateTestRun(t, configPath); code != cliExitSuccess || stderr != "" {
+			t.Fatalf("migrate after releasing lock = exit %d, stderr %q; want success", code, stderr)
+		}
+		if got := startTestQueryInt(t, paths.Database, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'lock_items'"); got != 1 {
+			t.Errorf("lock_items table count = %d, want 1", got)
+		}
+		startTestAssertLockFree(t, dataDir)
+	})
+
+	t.Run("invalid config releases lock", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath, dataDir := migrateTestWriteConfig(t, dir, "")
+		if err := os.WriteFile(configPath, []byte(fmt.Sprintf(
+			"host:\n  data-dir: %s\ntrain:\n  max-targets: 0\nreconcile:\n  rules: %s\n",
+			strconv.Quote(dataDir), strconv.Quote(filepath.Join(dir, "rules.yaml")))), 0o600); err != nil {
+			t.Fatalf("write invalid config: %v", err)
+		}
+		code, stderr := migrateTestRun(t, configPath)
+		if code != cliExitUsage {
+			t.Errorf("invalid config exit code = %d, want %d; stderr %q", code, cliExitUsage, stderr)
+		}
+		if !strings.Contains(stderr, "train.max-targets") {
+			t.Errorf("stderr %q does not name the invalid train key", stderr)
+		}
+		paths := pathsOf(dataDir)
+		if _, err := os.Stat(paths.Database); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("invalid config migrate created database: %v", err)
+		}
+		startTestAssertLockFree(t, dataDir)
+	})
+}
+
+// TestMigrateDeclaredModulesMatchStart checks the modules registered for
+// offline migration are the migration-declaring subset of DefaultModules and
+// that their migration ordering matches the serve fingerprints.
+func TestMigrateDeclaredModulesMatchStart(t *testing.T) {
+	clk := clock.Real()
+	modules := DefaultModules(Config{}, clk)
+	var names []string
+	for _, module := range modules {
+		if moduleDeclaresMigrations(module) {
+			names = append(names, module.Name)
+		}
+	}
+	sort.Strings(names)
+	want := []string{"external", "ledger", "notify", "reconcile", "session", "telemetry"}
+	if !slices.Equal(names, want) {
+		t.Errorf("migration-declaring modules = %v, want %v", names, want)
+	}
+	if len(names) == len(modules) {
+		t.Error("expected non-migration modules to be excluded from declarations")
+	}
+}

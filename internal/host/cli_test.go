@@ -386,6 +386,78 @@ func cliTestProjectServer(t *testing.T, status int, contentType, reply string, r
 	return srv.Listener.Addr().String()
 }
 
+// TestCLIMigrate checks the migrate command's help, usage validation, exit
+// codes, and offline success path.
+func TestCLIMigrate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	valid := cliTestValidConfig(t)
+
+	t.Run("invalid train configuration", func(t *testing.T) {
+		dir := t.TempDir()
+		rules := cliTestRules(t, dir)
+		dataDir := filepath.Join(dir, "data")
+		configPath := cliTestWriteFile(t, filepath.Join(dir, "config.yaml"),
+			fmt.Sprintf("host:\n  data-dir: %s\ntrain:\n  max-targets: 0\nreconcile:\n  rules: %s\n",
+				strconv.Quote(dataDir), strconv.Quote(rules)))
+		result := cliRun("migrate", "--config", configPath)
+		cliTestAssertError(t, result, 2, "train.max-targets", "configuration file")
+		if got := strings.Count(result.stderr, "train.max-targets"); got != 1 {
+			t.Errorf("train.max-targets appears %d times in stderr %q, want once", got, result.stderr)
+		}
+	})
+
+	t.Run("missing configuration file", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.yaml")
+		result := cliRun("migrate", "--config", missing)
+		cliTestAssertError(t, result, 2, "configuration file", missing, "does not exist")
+	})
+
+	t.Run("empty config flag", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"migrate", "--config="},
+			{"migrate", "--config", ""},
+		} {
+			result := cliRun(args...)
+			cliTestAssertError(t, result, 2, "--config", "must not be empty")
+		}
+	})
+
+	t.Run("default config path uses HOME", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		result := cliRun("migrate")
+		cliTestAssertError(t, result, 2, filepath.Join(home, ".config", "devflow", "config.yaml"))
+	})
+
+	t.Run("extra positional argument", func(t *testing.T) {
+		result := cliRun("migrate", "--config", valid, "extra")
+		cliTestAssertError(t, result, 2, "invalid command-line arguments")
+		if strings.Contains(result.stderr, "Usage:") {
+			t.Errorf("stderr %q prints full usage for a command-line error", result.stderr)
+		}
+	})
+
+	t.Run("unknown flag", func(t *testing.T) {
+		result := cliRun("migrate", "--nonesuch")
+		cliTestAssertError(t, result, 2, "invalid command-line arguments", "--nonesuch")
+		if strings.Contains(result.stderr, "Usage:") {
+			t.Errorf("stderr %q prints full usage for a command-line error", result.stderr)
+		}
+	})
+
+	t.Run("help", func(t *testing.T) {
+		result := cliRun("migrate", "--help")
+		cliTestAssertHelp(t, result, "Usage:", "--config", "FILE", "offline", "backup", "migration")
+	})
+
+	t.Run("success", func(t *testing.T) {
+		result := cliRun("migrate", "--config", valid)
+		if result.code != 0 || result.stdout != "" || result.stderr != "" {
+			t.Fatalf("migrate = code %d, stdout %q, stderr %q; want success with no output", result.code, result.stdout, result.stderr)
+		}
+	})
+}
+
 // TestCLIProjectAddSuccess checks a successful registration, the output line,
 // the absolute path, the target omission, and a relative config path.
 func TestCLIProjectAddSuccess(t *testing.T) {
@@ -863,7 +935,7 @@ func TestCLIUsageAndHelp(t *testing.T) {
 		if !strings.HasPrefix(result.stderr, "No subcommand was given") {
 			t.Errorf("stderr = %q, want an error message about the missing subcommand", result.stderr)
 		}
-		for _, want := range []string{"Usage:", "serve", "project", "stats", "version"} {
+		for _, want := range []string{"Usage:", "serve", "migrate", "project", "stats", "version"} {
 			if !strings.Contains(result.stderr, want) {
 				t.Errorf("stderr %q does not print usage containing %q", result.stderr, want)
 			}
@@ -891,9 +963,11 @@ func TestCLIUsageAndHelp(t *testing.T) {
 			args  []string
 			wants []string
 		}{
-			{[]string{"--help"}, []string{"Usage:", "serve", "project", "stats", "version"}},
+			{[]string{"--help"}, []string{"Usage:", "serve", "migrate", "project", "stats", "version"}},
 			{[]string{"-h"}, []string{"Usage:", "serve"}},
-			{[]string{"help"}, []string{"Usage:", "serve", "project", "stats", "version"}},
+			{[]string{"help"}, []string{"Usage:", "serve", "migrate", "project", "stats", "version"}},
+			{[]string{"migrate", "--help"}, []string{"Usage:", "--config", "FILE", "offline", "backup"}},
+			{[]string{"help", "migrate"}, []string{"Usage:", "--config", "FILE", "offline", "backup"}},
 			{[]string{"project", "--help"}, []string{"Usage:", "add"}},
 			{[]string{"help", "project"}, []string{"Usage:", "add"}},
 			{[]string{"project", "add", "--help"}, []string{"Usage:", "--target", "--config", "PATH"}},
