@@ -18,6 +18,10 @@ import (
 	"github.com/vislake/speed/pkg/config"
 	configyaml "github.com/vislake/speed/pkg/config/format/yaml"
 	"github.com/vislake/speed/pkg/core"
+
+	"github.com/wangzw/devflow/internal/external"
+	"github.com/wangzw/devflow/internal/problem"
+	"github.com/wangzw/devflow/internal/train"
 )
 
 const (
@@ -34,6 +38,7 @@ const (
 	configDefaultWriteTimeout = 5 * time.Minute
 	configDefaultDrain        = 10 * time.Second
 	configDefaultLogLevel     = "info"
+	configDefaultBackupKeep   = 5
 )
 
 const (
@@ -58,6 +63,7 @@ type Config struct {
 	Address      string        // http.listeners.main.address
 	WriteTimeout time.Duration // http.listeners.main.write-timeout
 	Drain        time.Duration // http.listeners.main.drain-timeout
+	BackupKeep   int           // host.backup-keep, default 5, minimum 1
 	External     struct {
 		PollInterval time.Duration // external.poll-interval
 		GitHubAPI    string        // external.github-api
@@ -73,13 +79,20 @@ type Config struct {
 	Telemetry struct {
 		Retention time.Duration // telemetry.retention
 	}
+	// train holds the raw global and per-project train settings with their
+	// presence flags. It is a pointer so Config stays comparable.
+	train *configTrainSettings
 }
 
 // LoadConfig reads and validates the configuration file at path, filling
-// defaults and resolving paths to absolute form. Errors are in English and
-// name the file; validation errors of host keys list each offending key on its
-// own line with its value and the requirement. LoadConfig writes no files and
-// creates no directories.
+// defaults and resolving paths to absolute form. host.backup-keep defaults to
+// 5 and must be at least 1. The optional train section accepts global train
+// settings and train.projects.<owner/repo> overrides; its keys are validated at
+// the train.ValidateValues level only, without reading the database or
+// requiring a default target. Errors are in English and name the file;
+// validation errors of host keys list each offending key on its own line with
+// its value and the requirement. LoadConfig writes no files and creates no
+// directories.
 func LoadConfig(path string) (Config, error) {
 	filePath, err := configAbsolutePath(path)
 	if err != nil {
@@ -178,8 +191,12 @@ type configListener struct {
 
 type configCarrier struct {
 	Host struct {
-		DataDir string `config:"data-dir"`
+		DataDir    string `config:"data-dir"`
+		BackupKeep int    `config:"backup-keep"`
 	} `config:"host"`
+	// Train is a container leaf: its keys are parsed from the raw tree so
+	// train.projects.<owner/repo> can be validated here.
+	Train    map[string]any `config:"train"`
 	External struct {
 		PollInterval time.Duration `config:"poll-interval"`
 		GitHubAPI    string        `config:"github-api"`
@@ -206,6 +223,7 @@ type configCarrier struct {
 func defaultConfigCarrier() configCarrier {
 	var c configCarrier
 	c.Host.DataDir = configDefaultDataDir
+	c.Host.BackupKeep = configDefaultBackupKeep
 	c.External.PollInterval = configDefaultPollInterval
 	c.External.GitHubAPI = configDefaultGitHubAPI
 	c.Reconcile.Interval = configDefaultInterval
@@ -220,6 +238,8 @@ func configSchema() config.Schema {
 	proto := defaultConfigCarrier()
 	paths := []string{
 		"host.data-dir",
+		"host.backup-keep",
+		"train",
 		"external.poll-interval",
 		"external.github-api",
 		"reconcile.rules",
@@ -306,7 +326,7 @@ func configInvalidError(filePath, line string) error {
 	return fmt.Errorf("invalid configuration file %s:\n%s", filePath, line)
 }
 
-var configSections = []string{"host", "external", "reconcile", "notify", "telemetry", "http", "log"}
+var configSections = []string{"host", "train", "external", "reconcile", "notify", "telemetry", "http", "log"}
 
 var configListenerDottedKeys = []string{
 	"http.listeners.main",
@@ -529,12 +549,14 @@ func configTypeMismatchDetail(tree map[string]any) string {
 	const (
 		expectString expectedKind = iota
 		expectDuration
+		expectInt
 	)
 	ordered := []struct {
 		path string
 		kind expectedKind
 	}{
 		{"host.data-dir", expectString},
+		{"host.backup-keep", expectInt},
 		{"external.poll-interval", expectDuration},
 		{"external.github-api", expectString},
 		{"reconcile.rules", expectString},
@@ -556,6 +578,10 @@ func configTypeMismatchDetail(tree map[string]any) string {
 		case expectDuration:
 			if detail := configDurationMismatchDetail(item.path, value); detail != "" {
 				return detail
+			}
+		case expectInt:
+			if _, isInt := configIntegerValue(value); !isInt {
+				return fmt.Sprintf("key %q: value %s has the wrong type; must be an integer at least 1", item.path, configValueText(value))
 			}
 		}
 	}
@@ -708,7 +734,7 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 
-	out := Config{Path: filePath, LogLevel: c.Log.Level}
+	out := Config{Path: filePath, LogLevel: c.Log.Level, BackupKeep: configDefaultBackupKeep}
 	out.External.PollInterval = c.External.PollInterval
 	out.External.GitHubAPI = c.External.GitHubAPI
 	out.Reconcile.Interval = c.Reconcile.Interval
@@ -721,6 +747,22 @@ func validateLoadedConfig(filePath string, c configCarrier, normalized configNor
 			add("host.data-dir: invalid value %q: %v", c.Host.DataDir, err)
 		} else {
 			out.DataDir = resolved
+		}
+		if raw, found := configLookupRaw(tree, "host.backup-keep"); found && raw != nil {
+			if value, isInt := configIntegerValue(raw); !isInt {
+				add("host.backup-keep: invalid value %s, has the wrong type; must be an integer at least 1", configValueText(raw))
+			} else if value < 1 {
+				add("host.backup-keep: invalid value %s, must be at least 1", configValueText(raw))
+			} else {
+				out.BackupKeep = value
+			}
+		}
+	}
+	if !normalized.invalid["train"] {
+		settings, trainProblems := parseConfigTrain(tree)
+		out.train = settings
+		for _, problem := range trainProblems {
+			problems = append(problems, problem.line)
 		}
 	}
 
@@ -1011,4 +1053,507 @@ func configAllASCIIDigits(text string) bool {
 		}
 	}
 	return true
+}
+
+// EffectiveTrainConfig returns the effective train configuration for project.
+// It starts from train.DefaultConfig, sets DefaultTarget to project.Target,
+// applies the global train settings and then the train.projects override whose
+// key matches project.Name case-insensitively, normalizes, and validates the
+// result. Unmatched project overrides have no effect. Returned slices and
+// pointers are copies, so changing the result cannot change c. Validation
+// errors are *problem.ConfigError values with train.<field> keys.
+func (c Config) EffectiveTrainConfig(project external.Project) (train.Config, error) {
+	cfg := train.DefaultConfig()
+	cfg.DefaultTarget = project.Target
+	if c.train != nil {
+		applyConfigTrainOverride(&cfg, c.train.global)
+		for _, override := range c.train.projects {
+			if strings.EqualFold(override.name, project.Name) {
+				applyConfigTrainOverride(&cfg, override.override)
+				break
+			}
+		}
+	}
+	normalized := cfg.Normalize()
+	if err := normalized.Validate(); err != nil {
+		return train.Config{}, err
+	}
+	return normalized, nil
+}
+
+type configTrainOverride struct {
+	allowedTargetsSet    bool
+	allowedTargets       []string
+	maxTargetsSet        bool
+	maxTargets           int
+	trainCapacitySet     bool
+	trainCapacity        int
+	pollIntervalSet      bool
+	pollInterval         time.Duration
+	failureTimeoutSet    bool
+	failureTimeout       time.Duration
+	maxConcurrentJobsSet bool
+	maxConcurrentJobs    *int
+	selfHostedLabelsSet  bool
+	selfHostedLabels     []string
+	historyRetentionSet  bool
+	historyRetention     time.Duration
+	eventRetentionSet    bool
+	eventRetention       time.Duration
+	cleanupIntervalSet   bool
+	cleanupInterval      time.Duration
+}
+
+func (o configTrainOverride) empty() bool {
+	return !o.allowedTargetsSet && !o.maxTargetsSet && !o.trainCapacitySet &&
+		!o.pollIntervalSet && !o.failureTimeoutSet && !o.maxConcurrentJobsSet &&
+		!o.selfHostedLabelsSet && !o.historyRetentionSet && !o.eventRetentionSet &&
+		!o.cleanupIntervalSet
+}
+
+type configTrainProject struct {
+	name     string
+	override configTrainOverride
+}
+
+type configTrainSettings struct {
+	global   configTrainOverride
+	projects []configTrainProject
+}
+
+type configTrainProblem struct {
+	key  string
+	line string
+}
+
+var configTrainGlobalKeys = []string{
+	"allowed-targets",
+	"cleanup-interval",
+	"event-retention",
+	"failure-timeout",
+	"history-retention",
+	"max-concurrent-jobs",
+	"max-targets",
+	"poll-interval",
+	"projects",
+	"self-hosted-labels",
+	"train-capacity",
+}
+
+var configTrainProjectKeys = []string{
+	"allowed-targets",
+	"cleanup-interval",
+	"event-retention",
+	"failure-timeout",
+	"history-retention",
+	"max-concurrent-jobs",
+	"max-targets",
+	"poll-interval",
+	"self-hosted-labels",
+	"train-capacity",
+}
+
+func parseConfigTrain(tree map[string]any) (*configTrainSettings, []configTrainProblem) {
+	raw, found := configLookupRaw(tree, "train")
+	if !found || raw == nil {
+		return nil, nil
+	}
+	section, ok := raw.(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	var problems []configTrainProblem
+	global, projects := parseConfigTrainSection("train", section, true, &problems)
+	settings := &configTrainSettings{global: global, projects: projects}
+	if global.empty() && len(projects) == 0 {
+		settings = nil
+	}
+	return settings, sortConfigTrainProblems(problems)
+}
+
+func parseConfigTrainSection(prefix string, section map[string]any, allowProjects bool, problems *[]configTrainProblem) (configTrainOverride, []configTrainProject) {
+	var override configTrainOverride
+	var projects []configTrainProject
+	keys := make([]string, 0, len(section))
+	for key := range section {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		raw := section[key]
+		fullKey := prefix + "." + key
+		switch key {
+		case "allowed-targets":
+			if raw == nil {
+				continue
+			}
+			list, ok := parseConfigTrainStringList(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.allowedTargetsSet = true
+			override.allowedTargets = list
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.AllowedTargets = configCloneStrings(list)
+			}, problems)
+		case "max-targets":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainInt(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.maxTargetsSet = true
+			override.maxTargets = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.MaxTargets = value
+			}, problems)
+		case "train-capacity":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainInt(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.trainCapacitySet = true
+			override.trainCapacity = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.TrainCapacity = value
+			}, problems)
+		case "poll-interval":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainDuration(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.pollIntervalSet = true
+			override.pollInterval = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.PollInterval = value
+			}, problems)
+		case "failure-timeout":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainDuration(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.failureTimeoutSet = true
+			override.failureTimeout = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.FailureTimeout = value
+			}, problems)
+		case "max-concurrent-jobs":
+			if raw == nil {
+				override.maxConcurrentJobsSet = true
+				override.maxConcurrentJobs = nil
+				continue
+			}
+			value, ok := parseConfigTrainInt(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.maxConcurrentJobsSet = true
+			override.maxConcurrentJobs = &value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				copied := value
+				c.MaxConcurrentJobs = &copied
+			}, problems)
+		case "self-hosted-labels":
+			if raw == nil {
+				continue
+			}
+			list, ok := parseConfigTrainStringList(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.selfHostedLabelsSet = true
+			override.selfHostedLabels = list
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.SelfHostedLabels = configCloneStrings(list)
+			}, problems)
+		case "history-retention":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainDuration(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.historyRetentionSet = true
+			override.historyRetention = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.HistoryRetention = value
+			}, problems)
+		case "event-retention":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainDuration(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.eventRetentionSet = true
+			override.eventRetention = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.EventRetention = value
+			}, problems)
+		case "cleanup-interval":
+			if raw == nil {
+				continue
+			}
+			value, ok := parseConfigTrainDuration(fullKey, raw, problems)
+			if !ok {
+				continue
+			}
+			override.cleanupIntervalSet = true
+			override.cleanupInterval = value
+			configTrainValidate(prefix, key, raw, func(c *train.Config) {
+				c.CleanupInterval = value
+			}, problems)
+		case "projects":
+			if !allowProjects {
+				configTrainAddProblem(problems, fullKey, "invalid value %s, unknown key; nested projects are not supported", configValueText(raw))
+				continue
+			}
+			if raw == nil {
+				continue
+			}
+			mapping, ok := raw.(map[string]any)
+			if !ok {
+				configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be a mapping of owner/repo to train settings", configValueText(raw))
+				continue
+			}
+			projects = parseConfigTrainProjects(mapping, problems)
+		default:
+			allowed := configTrainProjectKeys
+			if allowProjects {
+				allowed = configTrainGlobalKeys
+			}
+			detail := fmt.Sprintf("unknown key; only %s are accepted", strings.Join(allowed, ", "))
+			if key == "default-target" {
+				detail = "unknown key; default-target is not supported and the effective default target is the project target branch"
+			}
+			configTrainAddProblem(problems, fullKey, "invalid value %s, %s", configValueText(raw), detail)
+		}
+	}
+	return override, projects
+}
+
+func parseConfigTrainProjects(section map[string]any, problems *[]configTrainProblem) []configTrainProject {
+	names := make([]string, 0, len(section))
+	for name := range section {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	seen := make(map[string]string, len(names))
+	projects := make([]configTrainProject, 0, len(names))
+	for _, name := range names {
+		raw := section[name]
+		fullKey := "train.projects." + name
+		if !validConfigProjectName(name) {
+			configTrainAddProblem(problems, fullKey, "invalid value %s, project key must be a valid owner/repo name", configValueText(name))
+			continue
+		}
+		lower := strings.ToLower(name)
+		if first, duplicate := seen[lower]; duplicate {
+			configTrainAddProblem(problems, "train.projects", "duplicate project key %s conflicts with %s; project keys are case-insensitive", configValueText(name), configValueText(first))
+			continue
+		}
+		seen[lower] = name
+		if raw == nil {
+			projects = append(projects, configTrainProject{name: name})
+			continue
+		}
+		mapping, ok := raw.(map[string]any)
+		if !ok {
+			configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be a mapping of train settings", configValueText(raw))
+			continue
+		}
+		override, _ := parseConfigTrainSection(fullKey, mapping, false, problems)
+		projects = append(projects, configTrainProject{name: name, override: override})
+	}
+	return projects
+}
+
+func validConfigProjectName(name string) bool {
+	owner, repo, ok := strings.Cut(name, "/")
+	return ok && validConfigProjectSegment(owner) && validConfigProjectSegment(repo)
+}
+
+func validConfigProjectSegment(segment string) bool {
+	if segment == "" || segment == "." || segment == ".." {
+		return false
+	}
+	for i := 0; i < len(segment); i++ {
+		c := segment[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func parseConfigTrainStringList(fullKey string, raw any, problems *[]configTrainProblem) ([]string, bool) {
+	switch values := raw.(type) {
+	case []any:
+		list := make([]string, 0, len(values))
+		for _, item := range values {
+			text, ok := item.(string)
+			if !ok {
+				configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be a list of strings", configValueText(raw))
+				return nil, false
+			}
+			list = append(list, text)
+		}
+		return list, true
+	case []string:
+		return configCloneStrings(values), true
+	default:
+		configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be a list of strings", configValueText(raw))
+		return nil, false
+	}
+}
+
+func parseConfigTrainInt(fullKey string, raw any, problems *[]configTrainProblem) (int, bool) {
+	value, ok := configIntegerValue(raw)
+	if !ok {
+		configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be an integer", configValueText(raw))
+		return 0, false
+	}
+	return value, true
+}
+
+func parseConfigTrainDuration(fullKey string, raw any, problems *[]configTrainProblem) (time.Duration, bool) {
+	text, ok := raw.(string)
+	if !ok {
+		configTrainAddProblem(problems, fullKey, "invalid value %s, has the wrong type; must be a Go duration such as 20s", configValueText(raw))
+		return 0, false
+	}
+	value, err := time.ParseDuration(text)
+	if err != nil {
+		configTrainAddProblem(problems, fullKey, "invalid value %s, %s", configValueText(raw), configDurationRequirement)
+		return 0, false
+	}
+	return value, true
+}
+
+func configTrainValidate(prefix, field string, raw any, set func(*train.Config), problems *[]configTrainProblem) {
+	cfg := train.DefaultConfig()
+	set(&cfg)
+	err := cfg.ValidateValues()
+	if err == nil {
+		return
+	}
+	fullKey := prefix + "." + field
+	var configErr *problem.ConfigError
+	if errors.As(err, &configErr) {
+		configTrainAddProblem(problems, fullKey, "invalid value %s, %s", configValueText(raw), configErr.Detail)
+		return
+	}
+	configTrainAddProblem(problems, fullKey, "invalid value %s, %v", configValueText(raw), err)
+}
+
+func configTrainAddProblem(problems *[]configTrainProblem, key, format string, args ...any) {
+	*problems = append(*problems, configTrainProblem{key: key, line: fmt.Sprintf("%s: %s", key, fmt.Sprintf(format, args...))})
+}
+
+func sortConfigTrainProblems(problems []configTrainProblem) []configTrainProblem {
+	sort.SliceStable(problems, func(i, j int) bool {
+		if problems[i].key != problems[j].key {
+			return problems[i].key < problems[j].key
+		}
+		return problems[i].line < problems[j].line
+	})
+	return problems
+}
+
+func configIntegerValue(value any) (int, bool) {
+	const maxInt = int64(^uint(0) >> 1)
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int8:
+		return int(v), true
+	case int16:
+		return int(v), true
+	case int32:
+		return int(v), true
+	case int64:
+		if v < -maxInt-1 || v > maxInt {
+			return 0, false
+		}
+		return int(v), true
+	case uint:
+		if uint64(v) > uint64(maxInt) {
+			return 0, false
+		}
+		return int(v), true
+	case uint8:
+		return int(v), true
+	case uint16:
+		return int(v), true
+	case uint32:
+		return int(v), true
+	case uint64:
+		if v > uint64(maxInt) {
+			return 0, false
+		}
+		return int(v), true
+	}
+	return 0, false
+}
+
+func configCloneStrings(values []string) []string {
+	if values == nil {
+		return nil
+	}
+	copied := make([]string, len(values))
+	copy(copied, values)
+	return copied
+}
+
+func applyConfigTrainOverride(cfg *train.Config, o configTrainOverride) {
+	if o.allowedTargetsSet {
+		cfg.AllowedTargets = configCloneStrings(o.allowedTargets)
+	}
+	if o.maxTargetsSet {
+		cfg.MaxTargets = o.maxTargets
+	}
+	if o.trainCapacitySet {
+		cfg.TrainCapacity = o.trainCapacity
+	}
+	if o.pollIntervalSet {
+		cfg.PollInterval = o.pollInterval
+	}
+	if o.failureTimeoutSet {
+		cfg.FailureTimeout = o.failureTimeout
+	}
+	if o.maxConcurrentJobsSet {
+		if o.maxConcurrentJobs == nil {
+			cfg.MaxConcurrentJobs = nil
+		} else {
+			copied := *o.maxConcurrentJobs
+			cfg.MaxConcurrentJobs = &copied
+		}
+	}
+	if o.selfHostedLabelsSet {
+		cfg.SelfHostedLabels = configCloneStrings(o.selfHostedLabels)
+	}
+	if o.historyRetentionSet {
+		cfg.HistoryRetention = o.historyRetention
+	}
+	if o.eventRetentionSet {
+		cfg.EventRetention = o.eventRetention
+	}
+	if o.cleanupIntervalSet {
+		cfg.CleanupInterval = o.cleanupInterval
+	}
 }

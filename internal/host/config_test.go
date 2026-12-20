@@ -92,6 +92,7 @@ func TestConfigDefaultsOnlyRules(t *testing.T) {
 		Address:      "127.0.0.1:40700",
 		WriteTimeout: 5 * time.Minute,
 		Drain:        10 * time.Second,
+		BackupKeep:   5,
 	}
 	want.External.PollInterval = time.Minute
 	want.External.GitHubAPI = "https://api.github.com"
@@ -150,6 +151,7 @@ func TestConfigEveryKeyTakesEffect(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "data")
 	configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"), fmt.Sprintf(`host:
   data-dir: %s
+  backup-keep: 7
 external:
   poll-interval: 5m
   github-api: http://127.0.0.1:9000
@@ -182,6 +184,7 @@ log:
 		Address:      "127.0.0.1:40800",
 		WriteTimeout: 30 * time.Second,
 		Drain:        15 * time.Second,
+		BackupKeep:   7,
 	}
 	want.External.PollInterval = 5 * time.Minute
 	want.External.GitHubAPI = "http://127.0.0.1:9000"
@@ -251,6 +254,7 @@ func TestConfigNullValues(t *testing.T) {
 	rules := configTestRules(t, dir)
 	configPath := configTestWriteFile(t, filepath.Join(dir, "config.yaml"), fmt.Sprintf(`host:
   data-dir: null
+  backup-keep: null
 external:
   poll-interval: null
   github-api: null
@@ -279,6 +283,7 @@ log:
 		Address:      "127.0.0.1:40700",
 		WriteTimeout: 5 * time.Minute,
 		Drain:        10 * time.Second,
+		BackupKeep:   5,
 	}
 	want.External.PollInterval = time.Minute
 	want.External.GitHubAPI = "https://api.github.com"
@@ -1022,7 +1027,7 @@ func TestConfigNullSections(t *testing.T) {
 	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	rules := configTestRules(t, dir)
-	for _, section := range []string{"host", "external", "notify", "telemetry", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "notify", "telemetry", "http", "log"} {
 		t.Run(section, func(t *testing.T) {
 			configPath := configTestWriteFile(t, filepath.Join(dir, "null-"+section+".yaml"),
 				fmt.Sprintf("%s: null\nreconcile:\n  rules: %s\n", section, configTestQuote(rules)))
@@ -1037,6 +1042,7 @@ func TestConfigNullSections(t *testing.T) {
 				Address:      "127.0.0.1:40700",
 				WriteTimeout: 5 * time.Minute,
 				Drain:        10 * time.Second,
+				BackupKeep:   5,
 			}
 			want.External.PollInterval = time.Minute
 			want.External.GitHubAPI = "https://api.github.com"
@@ -1059,7 +1065,7 @@ func TestConfigNullSections(t *testing.T) {
 
 // TestConfigSectionMappings checks that a scalar or list at a section is reported as a mapping error.
 func TestConfigSectionMappings(t *testing.T) {
-	for _, section := range []string{"host", "external", "reconcile", "notify", "telemetry", "http", "log"} {
+	for _, section := range []string{"host", "train", "external", "reconcile", "notify", "telemetry", "http", "log"} {
 		for _, form := range []struct {
 			name  string
 			value string
@@ -1445,6 +1451,71 @@ func TestConfigLoadFileErrors(t *testing.T) {
 			t.Errorf("error %q says the directory does not exist", err)
 		}
 	})
+}
+
+// TestConfigBackupKeep checks host.backup-keep accepts positive integers,
+// defaults to 5, and rejects values below 1 and wrong types.
+func TestConfigBackupKeep(t *testing.T) {
+	dir := t.TempDir()
+	rules := configTestRules(t, dir)
+	for _, value := range []string{"1", "5", "17"} {
+		t.Run("valid/"+value, func(t *testing.T) {
+			configPath := configTestWriteFile(t, filepath.Join(dir, "backup-keep-"+value+".yaml"),
+				fmt.Sprintf("host:\n  backup-keep: %s\nreconcile:\n  rules: %s\n", value, configTestQuote(rules)))
+			got, err := host.LoadConfig(configPath)
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			want, _ := strconv.Atoi(value)
+			if got.BackupKeep != want {
+				t.Errorf("BackupKeep = %d, want %d", got.BackupKeep, want)
+			}
+		})
+	}
+	cases := []struct {
+		name  string
+		value string
+		wants []string
+	}{
+		{
+			name:  "zero",
+			value: "0",
+			wants: []string{"host.backup-keep", "0", "at least 1"},
+		},
+		{
+			name:  "negative",
+			value: "-3",
+			wants: []string{"host.backup-keep", "-3", "at least 1"},
+		},
+		{
+			name:  "numeric string",
+			value: `"5"`,
+			wants: []string{"host.backup-keep", `"5"`, "wrong type", "integer"},
+		},
+		{
+			name:  "fraction",
+			value: "2.5",
+			wants: []string{"host.backup-keep", "2.5", "wrong type", "integer"},
+		},
+		{
+			name:  "boolean",
+			value: "true",
+			wants: []string{"host.backup-keep", "true", "wrong type", "integer"},
+		},
+		{
+			name:  "list",
+			value: "[5]",
+			wants: []string{"host.backup-keep", "[5]", "wrong type", "integer"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			configPath := configTestWriteFile(t, filepath.Join(dir, "backup-keep-invalid-"+strings.ReplaceAll(tc.name, " ", "-")+".yaml"),
+				fmt.Sprintf("host:\n  backup-keep: %s\nreconcile:\n  rules: %s\n", tc.value, configTestQuote(rules)))
+			_, err := host.LoadConfig(configPath)
+			configTestAssertError(t, err, configPath, tc.wants...)
+		})
+	}
 }
 
 // TestConfigDoesNotWriteFiles checks that LoadConfig and DataDirOf leave the
