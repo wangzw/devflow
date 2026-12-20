@@ -142,6 +142,33 @@ func TestDuplicates(t *testing.T) {
 			want:  nil,
 		},
 		{
+			name: "previous with the same same-change anchor",
+			rules: &Rules{Previous: []Previous{
+				{Event: ledger.EventBoarded, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventApproved}, SameChange: ledger.EventApproved, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventBoarded, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventApproved, ledger.EventUnboarded}, SameChange: ledger.EventApproved, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Previous: []int{5, 9}},
+			want:  []duplicate{{Line: 9, Earlier: 5, Message: previousMessage}},
+		},
+		{
+			name: "previous with different same-change anchors",
+			rules: &Rules{Previous: []Previous{
+				{Event: ledger.EventBoarded, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventApproved, ledger.EventUnboarded}, SameChange: ledger.EventApproved, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventBoarded, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventApproved, ledger.EventUnboarded}, SameChange: ledger.EventUnboarded, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Previous: []int{5, 9}},
+			want:  []duplicate{{Line: 9, Earlier: 5, Message: previousMessage + ", but their same-change anchors conflict (approved and unboarded)"}},
+		},
+		{
+			name: "previous with and without same-change anchor",
+			rules: &Rules{Previous: []Previous{
+				{Event: ledger.EventBoarded, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventApproved}, Tell: []Role{RoleOwner}},
+				{Event: ledger.EventBoarded, Kind: ledger.KindUnit, Previous: []ledger.Event{ledger.EventApproved}, SameChange: ledger.EventApproved, Tell: []Role{RoleAssignee}},
+			}},
+			lines: ruleLines{Previous: []int{5, 9}},
+			want:  []duplicate{{Line: 9, Earlier: 5, Message: previousMessage + ", but their same-change anchors conflict (none and approved)"}},
+		},
+		{
 			name: "issue-state duplicates after kind expansion",
 			rules: &Rules{IssueState: []IssueState{
 				{Event: string(ledger.EventStarted), States: []string{"in-progress"}, By: RoleOwner},

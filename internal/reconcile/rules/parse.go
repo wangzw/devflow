@@ -32,7 +32,7 @@ var (
 	requiredTopLevelKeys = []string{statusLabelsKey, withinKey, previousKey, issueStateKey}
 	topLevelKeys         = []string{statusLabelsKey, withinKey, previousKey, issueStateKey, contentKey, waitsKey, limitsKey}
 	withinKeys           = []string{"after", "kind", "expect", "limit", "at-least", "tell"}
-	previousKeys         = []string{"event", "kind", "previous", "same-commit", "require", "tell"}
+	previousKeys         = []string{"event", "kind", "previous", "same-commit", "same-change", "require", "tell"}
 	issueStateKeys       = []string{"event", "kind", "state", "by"}
 	contentKeys          = []string{"event", "kind", "require", "tell"}
 	waitKeys             = []string{"wait", "limit"}
@@ -1145,7 +1145,9 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 		}
 	}
 
+	sameCommitPresent := false
 	if f, ok := fields["same-commit"]; ok {
+		sameCommitPresent = true
 		if !isAliasNode(f.value) {
 			r := f.value
 			if r == nil || r.Kind != yaml.ScalarNode || r.Tag != "!!bool" {
@@ -1161,6 +1163,47 @@ func (p *parser) parsePreviousRule(m *yaml.Node) (Previous, bool) {
 			if !prevPresent && !hasMerge {
 				p.add(nodeLine(f.value), "key 'same-commit' cannot be set without previous, but the current value is %s", describeValue(f.value))
 			}
+		}
+	}
+
+	sameChangeSet := false
+	var sameChangeValue ledger.Event
+	sameChangeLine := 0
+	if f, ok := fields["same-change"]; ok {
+		if isAliasNode(f.value) {
+			compareOK = false
+		} else if s, ok := p.stringScalar(f.value, "same-change"); ok {
+			sameChangeLine = nodeLine(f.value)
+			if s == "" {
+				p.add(sameChangeLine, "key 'same-change' cannot be empty; it must be an event name")
+				compareOK = false
+			} else if e, ok := eventSet[s]; ok {
+				sameChangeSet = true
+				sameChangeValue = e
+				pr.SameChange = e
+			} else if _, derived := derivedSet[s]; derived {
+				p.add(sameChangeLine, "key 'same-change' value '%s' is a derived name, not an event name; it must be an event", s)
+				compareOK = false
+			} else {
+				p.add(sameChangeLine, "key 'same-change' value '%s' is unknown; it must be an event name", s)
+				compareOK = false
+			}
+		} else {
+			compareOK = false
+		}
+	}
+	if sameChangeSet && !hasMerge {
+		switch {
+		case !prevPresent:
+			p.add(sameChangeLine, "key 'same-change' cannot be set without previous")
+			compareOK = false
+		case len(pr.Previous) > 0 && !slices.Contains(pr.Previous, sameChangeValue):
+			p.add(sameChangeLine, "key 'same-change' value '%s' is not in previous; it must be one of the previous events", sameChangeValue)
+			compareOK = false
+		}
+		if sameCommitPresent {
+			p.add(sameChangeLine, "key 'same-change' cannot be combined with same-commit; set only one of them")
+			compareOK = false
 		}
 	}
 

@@ -60,6 +60,7 @@ type Previous struct {
 	Kind       ledger.Kind    // empty applies to all kinds the event applies to
 	Previous   []ledger.Event // allowed previous events; empty skips checking the previous event
 	SameCommit bool           // require the same commit as the previous event; two events with no commit count as the same
+	SameChange ledger.Event   // anchor event whose change identity must match Event; empty means unset
 	Require    string         // required condition when Event was recorded; empty means no condition
 	Tell       []Role         // recipient roles
 }

@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/wangzw/devflow/internal/ledger"
@@ -80,16 +81,27 @@ func findPreviousDuplicates(rs []Previous, lines []int) []duplicate {
 	for i := range rs {
 		for j := 0; j < i; j++ {
 			if rs[i].Event == rs[j].Event && kindsOverlap(kinds[i], kinds[j]) {
+				message := "duplicate previous rule: both rules apply to the same event for the same kind of item"
+				if rs[i].SameChange != rs[j].SameChange {
+					message = fmt.Sprintf("%s, but their same-change anchors conflict (%s and %s)", message, sameChangeLabel(rs[j].SameChange), sameChangeLabel(rs[i].SameChange))
+				}
 				duplicates = append(duplicates, duplicate{
 					Line:    lines[i],
 					Earlier: lines[j],
-					Message: "duplicate previous rule: both rules apply to the same event for the same kind of item",
+					Message: message,
 				})
 				break
 			}
 		}
 	}
 	return duplicates
+}
+
+func sameChangeLabel(e ledger.Event) string {
+	if e == "" {
+		return "none"
+	}
+	return string(e)
 }
 
 func findIssueStateDuplicates(rs []IssueState, lines []int) []duplicate {

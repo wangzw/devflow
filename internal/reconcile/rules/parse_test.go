@@ -146,6 +146,17 @@ previous:
 issue-state: []
 `
 
+const basePreviousSameChange = `status-labels: [in-progress, needs-info, needs-acceptance]
+within: []
+previous:
+  - event: boarded
+    previous: [approved, unboarded]
+    same-change: approved
+    require: board-dependencies-met
+    tell: [owner, assignee]
+issue-state: []
+`
+
 const basePreviousChildrenEnded = `status-labels: [in-progress, needs-info, needs-acceptance]
 within: []
 previous:
@@ -1103,7 +1114,7 @@ func TestParseInvalid(t *testing.T) {
 		old:            "tell: [owner, assignee]}",
 		new:            "tell: [owner, assignee], bogus: 1}",
 		wantLineMarker: "bogus: 1",
-		want:           []string{"unknown key 'bogus'", "event, kind, previous, same-commit, require, tell"},
+		want:           []string{"unknown key 'bogus'", "event, kind, previous, same-commit, same-change, require, tell"},
 	})
 	add(invalidCase{
 		name:           "previous missing both previous and require",
@@ -1230,6 +1241,79 @@ func TestParseInvalid(t *testing.T) {
 		new:            "    require: dependencies-met\n    same-commit: false\n",
 		wantLineMarker: "same-commit: false",
 		want:           []string{"key 'same-commit'", "cannot be set without previous", "'false'"},
+	})
+
+	// Previous same-change.
+	for _, tc := range []struct {
+		name string
+		old  string
+		new  string
+		want []string
+	}{
+		{"empty string", "same-change: approved", `same-change: ""`, []string{"key 'same-change'", "cannot be empty", "it must be an event name"}},
+		{"null value", "same-change: approved", "same-change:", []string{"key 'same-change' must be a string", "null value"}},
+		{"integer", "same-change: approved", "same-change: 123", []string{"key 'same-change' must be a string", "'123'"}},
+		{"list", "same-change: approved", "same-change: [approved]", []string{"key 'same-change' must be a string", "list"}},
+		{"unknown event", "same-change: approved", "same-change: foo", []string{"key 'same-change'", "'foo' is unknown", "it must be an event name"}},
+		{"derived name", "same-change: approved", "same-change: dependencies-met", []string{"key 'same-change'", "'dependencies-met' is a derived name", "it must be an event"}},
+	} {
+		add(invalidCase{
+			name:           "same-change " + tc.name,
+			base:           basePreviousSameChange,
+			old:            tc.old,
+			new:            tc.new,
+			wantLineMarker: tc.new,
+			want:           tc.want,
+		})
+	}
+	add(invalidCase{
+		name:           "same-change not in previous",
+		base:           basePreviousSameChange,
+		old:            "previous: [approved, unboarded]",
+		new:            "previous: [unboarded]",
+		wantLineMarker: "same-change: approved",
+		want:           []string{"key 'same-change' value 'approved' is not in previous", "it must be one of the previous events"},
+	})
+	add(invalidCase{
+		name:           "same-change with empty previous",
+		base:           basePreviousSameChange,
+		old:            "previous: [approved, unboarded]",
+		new:            "previous: []",
+		wantLineMarker: "previous: []",
+		want:           []string{"key 'previous' cannot be an empty list"},
+	})
+	add(invalidCase{
+		name:           "same-change without previous",
+		base:           basePreviousSameChange,
+		old:            "    previous: [approved, unboarded]\n",
+		new:            "",
+		wantLineMarker: "same-change: approved",
+		want:           []string{"key 'same-change' cannot be set without previous"},
+	})
+	add(invalidCase{
+		name:           "same-change combined with same-commit",
+		base:           basePreviousSameChange,
+		old:            "    same-change: approved\n",
+		new:            "    same-change: approved\n    same-commit: true\n",
+		wantLineMarker: "same-change: approved",
+		want:           []string{"key 'same-change' cannot be combined with same-commit", "set only one of them"},
+	})
+	add(invalidCase{
+		name:           "same-change combined with same-commit false",
+		base:           basePreviousSameChange,
+		old:            "    same-change: approved\n",
+		new:            "    same-change: approved\n    same-commit: false\n",
+		wantLineMarker: "same-change: approved",
+		want:           []string{"key 'same-change' cannot be combined with same-commit", "set only one of them"},
+	})
+	add(invalidCase{
+		name:           "same-change repeated key",
+		base:           basePreviousSameChange,
+		old:            "    same-change: approved\n",
+		new:            "    same-change: approved\n    same-change: approved\n",
+		wantLineMarker: "same-change: approved",
+		wantLineOcc:    2,
+		want:           []string{"key 'same-change' is duplicated", "the previous one is on line 6"},
 	})
 
 	// Previous require positions.
@@ -1483,6 +1567,24 @@ func TestParseInvalid(t *testing.T) {
 		want:           []string{"duplicate previous rule", "the previous one is on line 4"},
 	})
 	add(invalidCase{
+		name:           "previous duplicate with same anchor through parse",
+		base:           baseAllEmpty,
+		old:            "previous: []\n",
+		new:            "previous:\n  - event: boarded\n    previous: [approved]\n    same-change: approved\n    tell: [owner]\n  - event: boarded\n    kind: unit\n    previous: [approved, unboarded]\n    same-change: approved\n    tell: [assignee]\n",
+		wantLineMarker: "- event: boarded",
+		wantLineOcc:    2,
+		want:           []string{"duplicate previous rule", "the previous one is on line 4"},
+	})
+	add(invalidCase{
+		name:           "previous duplicate with different anchor through parse",
+		base:           baseAllEmpty,
+		old:            "previous: []\n",
+		new:            "previous:\n  - event: boarded\n    previous: [approved]\n    same-change: approved\n    tell: [owner]\n  - event: boarded\n    kind: unit\n    previous: [approved, unboarded]\n    same-change: unboarded\n    tell: [assignee]\n",
+		wantLineMarker: "- event: boarded",
+		wantLineOcc:    2,
+		want:           []string{"duplicate previous rule", "same-change anchors conflict (approved and unboarded)", "the previous one is on line 4"},
+	})
+	add(invalidCase{
 		name:           "issue-state duplicate through parse",
 		base:           baseAllEmpty,
 		old:            "issue-state: []\n",
@@ -1509,6 +1611,10 @@ func TestParseValidEdgeCases(t *testing.T) {
 		{
 			name: "same-commit false",
 			data: strings.Replace(basePreviousSameCommit, "same-commit: true", "same-commit: false", 1),
+		},
+		{
+			name: "same-change without same-commit",
+			data: basePreviousSameChange,
 		},
 		{
 			name: "dependency-waiting without kind",
@@ -1625,6 +1731,13 @@ issue-state: []
 	}
 	if len(sc.Previous) != 1 || sc.Previous[0].SameCommit {
 		t.Fatalf("same-commit false parsed as %+v", sc.Previous)
+	}
+	sck, err := Parse([]byte(basePreviousSameChange))
+	if err != nil {
+		t.Fatalf("same-change rejected: %v", err)
+	}
+	if len(sck.Previous) != 1 || sck.Previous[0].SameChange != ledger.EventApproved {
+		t.Fatalf("same-change parsed as %+v", sck.Previous)
 	}
 }
 
