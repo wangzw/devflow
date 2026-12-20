@@ -127,7 +127,7 @@ func TestWebFSRootHasIndex(t *testing.T) {
 }
 
 // TestWebFSIndexStructure checks the page language, title, status element,
-// project navigation and the seven sections in display order.
+// project navigation and the six homepage sections in display order.
 func TestWebFSIndexStructure(t *testing.T) {
 	index := readIndex(t)
 
@@ -170,7 +170,7 @@ func TestWebFSIndexStructure(t *testing.T) {
 			}
 		}
 	}
-	wantSections := []string{"waiting", "active", "anomalies", "stats", "finished", "decisions", "sessions"}
+	wantSections := []string{"needs", "tasks", "units", "sessions", "decisions", "stats"}
 	if !slices.Equal(sections, wantSections) {
 		t.Errorf("section ids = %v, want %v", sections, wantSections)
 	}
@@ -186,8 +186,16 @@ func TestWebFSIndexStructure(t *testing.T) {
 func TestWebFSIndexSectionHeadings(t *testing.T) {
 	index := readIndex(t)
 	sections := sectionRE.FindAllSubmatch(index, -1)
-	if len(sections) != 7 {
-		t.Fatalf("found %d sections, want 7", len(sections))
+	if len(sections) != 6 {
+		t.Fatalf("found %d sections, want 6", len(sections))
+	}
+	wantHeadings := map[string]string{
+		"needs":     "Needs you",
+		"tasks":     "Tasks",
+		"units":     "Units",
+		"sessions":  "Sessions",
+		"decisions": "Decisions",
+		"stats":     "Statistics",
 	}
 	headingIDs := map[string]bool{}
 	for _, section := range sections {
@@ -214,8 +222,13 @@ func TestWebFSIndexSectionHeadings(t *testing.T) {
 			t.Errorf("heading id %q is used more than once", headingID)
 		}
 		headingIDs[headingID] = true
-		if strings.TrimSpace(string(headings[0][2])) == "" {
+		if got := strings.TrimSpace(string(headings[0][2])); got == "" {
 			t.Errorf("section %q h2 heading is empty", id)
+		} else if want, ok := wantHeadings[id]; ok && got != want {
+			t.Errorf("section %q h2 heading = %q, want %q", id, got, want)
+		}
+		if !strings.Contains(string(section[2]), "data-section-body") {
+			t.Errorf("section %q has no [data-section-body]", id)
 		}
 	}
 
@@ -238,12 +251,12 @@ func TestWebFSIndexSectionHeadings(t *testing.T) {
 }
 
 // TestWebFSIndexReferences checks that index.html references only app.js,
-// the replay page and style.css at the WebFS root and points to no other
-// address.
+// the favicon, the replay page and style.css at the WebFS root and points to
+// no other address.
 func TestWebFSIndexReferences(t *testing.T) {
 	index := readIndex(t)
 	refs := pageReferences(index)
-	want := []string{"/app.js", "/replay/", "/style.css"}
+	want := []string{"/app.js", "/favicon.ico", "/replay/", "/style.css"}
 	if !slices.Equal(refs, want) {
 		t.Errorf("index.html references = %v, want %v", refs, want)
 	}
@@ -975,8 +988,16 @@ func TestWebFSServePage(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET / status = %d, want 200", resp.StatusCode)
 	}
-	if !strings.Contains(body, `<html lang="en">`) || !strings.Contains(body, `<section id="waiting"`) {
+	if !strings.Contains(body, `<html lang="en">`) || !strings.Contains(body, `<section id="needs"`) {
 		t.Errorf("GET / body is not the dashboard page: %q", body)
+	}
+
+	resp, body = get(t, http.MethodGet, "/favicon.ico")
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /favicon.ico status = %d, want 200", resp.StatusCode)
+	}
+	if body == "" {
+		t.Error("GET /favicon.ico returned an empty body")
 	}
 
 	resp, body = get(t, http.MethodGet, "/api/v1/dashboard")

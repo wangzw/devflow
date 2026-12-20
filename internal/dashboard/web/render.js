@@ -37,45 +37,139 @@ const ANOMALY_KIND_NAMES = {
 
 const SECTOR_QUERY = "main section";
 
+const STATUS_COLUMNS = {
+  Dispatched: { key: "queued", label: "Queued", rank: 0 },
+  Reopened: { key: "queued", label: "Queued", rank: 1 },
+  Created: { key: "queued", label: "Queued", rank: 2 },
+  Returned: { key: "in-progress", label: "In progress", rank: 3 },
+  "In progress": { key: "in-progress", label: "In progress", rank: 4 },
+  Submitted: { key: "in-review", label: "In review", rank: 5 },
+  Boarded: { key: "ready-to-land", label: "Ready to land", rank: 6 },
+  Unboarded: { key: "ready-to-land", label: "Ready to land", rank: 7 },
+  Approved: { key: "ready-to-land", label: "Ready to land", rank: 8 },
+  Landed: { key: "done", label: "Done, last 7 days", rank: 9 },
+  Completed: { key: "done", label: "Done, last 7 days", rank: 10 },
+  Withdrawn: { key: "done", label: "Done, last 7 days", rank: 11 },
+};
+
+const OTHER_COLUMN = { key: "other", label: "Other", rank: 100 };
+
+const REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ISSUE_REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*)$/;
+
 /**
- * Renders the dashboard data into the seven sections, keeping open details,
- * keyboard focus and scroll position. Chart SVGs are built synchronously before
- * the scroll position is restored. Returns a promise for callers that await it.
+ * Renders the dashboard data into the six homepage sections, keeping open
+ * details, keyboard focus and scroll position. Returns a promise for callers
+ * that await it.
  */
 export function render(data, project) {
-  const root = data && typeof data === "object" ? data : {};
+  const root = data !== null && typeof data === "object" && !Array.isArray(data) ? data : {};
   const nowParsed = parseRfc3339(root.now);
   const openDetails = collectOpenDetails();
   const focusKey = captureFocusKey();
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
 
-  updateSection("waiting", (body) => {
-    renderWaiting(body, asArray(root.waiting), nowParsed);
+  updateSection("needs", (body) => {
+    renderNeeds(body, root, nowParsed, project);
   });
-  updateSection("active", (body) => {
-    renderActive(body, root.active, nowParsed, project);
+  updateSection("tasks", (body) => {
+    renderTasks(body, root, nowParsed, project);
   });
-  updateSection("anomalies", (body) => {
-    renderAnomalies(body, asArray(root.anomalies), nowParsed);
-  });
-  updateSection("stats", (body) => {
-    renderStats(body, asArray(root.stats));
-  });
-  updateSection("finished", (body) => {
-    renderFinished(body, asArray(root.finished), nowParsed);
-  });
-  updateSection("decisions", (body) => {
-    renderDecisions(body, asArray(root.decisions), nowParsed);
+  updateSection("units", (body) => {
+    renderUnits(body, root, nowParsed, project);
   });
   updateSection("sessions", (body) => {
-    renderSessions(body, asArray(root.sessions), nowParsed, project);
+    renderSessions(body, root, nowParsed, project);
+  });
+  updateSection("decisions", (body) => {
+    renderDecisions(body, root, nowParsed, project);
+  });
+  updateSection("stats", (body) => {
+    renderStats(body, root, nowParsed, project);
   });
 
   restoreOpenDetails(openDetails);
   restoreFocus(focusKey);
   restoreScroll(scrollX, scrollY);
   return Promise.resolve();
+}
+
+/**
+ * Formats an RFC 3339 timestamp in the browser's local time zone with an
+ * explicit UTC offset label, or returns fallback when the value is invalid.
+ */
+export function formatLocalTime(value, fallback = "Time unknown") {
+  const parsed = parseRfc3339(value);
+  if (parsed === null) {
+    return fallback;
+  }
+  const date = new Date(parsed.ms);
+  if (Number.isNaN(date.getTime())) {
+    return fallback;
+  }
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const absolute = Math.abs(offsetMinutes);
+  const zone = `UTC${sign}${pad2(Math.floor(absolute / 60))}:${pad2(absolute % 60)}`;
+  return `${String(date.getFullYear()).padStart(4, "0")}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ` +
+    `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())} ${zone}`;
+}
+
+/**
+ * Maps an item status to its home board column with a canonical key, visible
+ * label and display rank. Unknown statuses map to Other rather than Queued.
+ */
+export function boardColumn(status) {
+  if (typeof status === "string" && Object.prototype.hasOwnProperty.call(STATUS_COLUMNS, status)) {
+    const column = STATUS_COLUMNS[status];
+    return { key: column.key, label: column.label, rank: column.rank };
+  }
+  return { key: OTHER_COLUMN.key, label: OTHER_COLUMN.label, rank: OTHER_COLUMN.rank };
+}
+
+/**
+ * Returns the GitHub issue URL for an item with a repo#number issue
+ * reference, or null when the item or project is missing or malformed.
+ */
+export function issueHref(project, item) {
+  const projectName = typeof project === "string" ? project.trim() : "";
+  if (!REPO_NAME_RE.test(projectName)) {
+    return null;
+  }
+  if (item === null || typeof item !== "object" || Array.isArray(item)) {
+    return null;
+  }
+  const issue = typeof item.issue === "string" ? item.issue.trim() : "";
+  const match = ISSUE_REF_RE.exec(issue);
+  if (match === null) {
+    return null;
+  }
+  return `https://github.com/${match[1]}/issues/${match[2]}`;
+}
+
+function renderNeeds(body, data, nowParsed, project) {
+  appendEmpty(body);
+}
+
+function renderTasks(body, data, nowParsed, project) {
+  appendEmpty(body);
+}
+
+function renderUnits(body, data, nowParsed, project) {
+  appendEmpty(body);
+}
+
+function renderSessions(body, data, nowParsed, project) {
+  appendEmpty(body);
+}
+
+function renderDecisions(body, data, nowParsed, project) {
+  appendEmpty(body);
+}
+
+function renderStats(body, data, nowParsed, project) {
+  appendEmpty(body);
 }
 
 function asArray(value) {
@@ -130,6 +224,22 @@ function setData(node, key, value) {
   if (text !== "") {
     node.dataset[key] = text;
   }
+}
+
+function keyedDetails(className, key) {
+  const details = makeElement("details", className);
+  if (key) {
+    details.dataset.key = key;
+  }
+  return details;
+}
+
+function keyedSummary(key, text, className) {
+  const summary = makeElement("summary", className, text);
+  if (key) {
+    summary.dataset.focusKey = key;
+  }
+  return summary;
 }
 
 function projectSpan(project) {
@@ -281,7 +391,7 @@ function parseRfc3339(value) {
   if (typeof value !== "string") {
     return null;
   }
-  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})$/.exec(
+  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})$/.exec(
     value.trim(),
   );
   if (!match) {
@@ -294,26 +404,46 @@ function parseRfc3339(value) {
   const minute = Number(match[5]);
   const second = match[6] === undefined ? 0 : Number(match[6]);
   const fraction = match[7] === undefined ? 0 : Number(`0.${match[7]}`);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  if (day < 1 || day > daysInMonth(year, month)) {
+    return null;
+  }
   const zone = match[8];
   let offsetMinutes = 0;
   if (zone !== "Z" && zone !== "z") {
     const sign = zone[0] === "-" ? -1 : 1;
     const digits = zone.slice(1).replace(":", "");
-    offsetMinutes = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4)));
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetMins = Number(digits.slice(2, 4));
+    if (offsetHours > 23 || offsetMins > 59) {
+      return null;
+    }
+    offsetMinutes = sign * (offsetHours * 60 + offsetMins);
   }
-  const ms =
-    Date.UTC(year, month - 1, day, hour, minute, second) -
-    offsetMinutes * 60000 +
-    Math.floor(fraction * 1000);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, Math.floor(fraction * 1000));
+  const ms = date.getTime() - offsetMinutes * 60000;
+  if (!Number.isFinite(ms)) {
+    return null;
+  }
   return {
     ms,
-    literal: `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}:${match[6] ?? "00"}`,
+    literal: `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}:${pad2(second)}`,
   };
 }
 
-function formatTime(value, fallback = "Time unknown") {
-  const parsed = parseRfc3339(value);
-  return parsed ? parsed.literal : fallback;
+function daysInMonth(year, month) {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month, 0);
+  date.setUTCHours(0, 0, 0, 0);
+  return date.getUTCDate();
+}
+
+function pad2(value) {
+  return String(value).padStart(2, "0");
 }
 
 function elapsedSeconds(nowParsed, value) {
@@ -435,453 +565,4 @@ function sessionWaiting(session, nowParsed, contextProject) {
     group.append(node);
   }
   return group;
-}
-
-function renderWaiting(body, entries, nowParsed) {
-  const items = validItems(entries);
-  if (items.length === 0) {
-    appendEmpty(body);
-    return;
-  }
-  for (const entry of items) {
-    const article = makeElement("article", "item waiting-item");
-    setData(article, "id", entry.id);
-    setData(article, "project", entry.project);
-    const meta = makeElement("div", "meta");
-    meta.append(projectSpan(entry.project));
-    const kindLabel =
-      entry.kind === "decision"
-        ? "Decision needed"
-        : entry.kind === "blocker"
-          ? "Resolution needed"
-          : fallbackText(entry.kind, "Pending item");
-    meta.append(makeElement("span", "kind-tag multiline", kindLabel));
-    article.append(meta);
-    article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "Not specified")));
-    const fields = makeElement("dl", "fields");
-    appendFieldText(fields, "Context", entry.context, "context multiline", "None");
-    appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
-    appendFieldText(fields, "Recommendation", entry.recommendation, "recommendation multiline", "None");
-    appendFieldText(fields, "Raised by", entry.raised_by, "raised-by multiline", "No session");
-    appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
-    const elapsed = elapsedSeconds(nowParsed, entry.raised_at);
-    const waited = elapsed === null ? "None" : formatDuration(elapsed);
-    appendFieldText(fields, "Waiting", waited, "waited", "None");
-    article.append(fields);
-    body.append(article);
-  }
-}
-
-function renderActive(body, active, nowParsed, contextProject) {
-  const tasks = validItems(active && active.tasks);
-  const units = validItems(active && active.units);
-  if (tasks.length === 0 && units.length === 0) {
-    appendEmpty(body);
-    return;
-  }
-  for (const task of tasks) {
-    body.append(renderTask(task, nowParsed, contextProject));
-  }
-  for (const unit of units) {
-    body.append(renderUnit(unit, unit.project, nowParsed, contextProject));
-  }
-}
-
-function renderTask(task, nowParsed, contextProject) {
-  const article = makeElement("article", "item task");
-  setData(article, "id", task.item && task.item.id);
-  setData(article, "project", task.project);
-  const meta = makeElement("div", "meta");
-  meta.append(projectSpan(task.project));
-  appendItem(meta, task.item);
-  article.append(meta);
-  article.append(makeElement("p", "owner multiline", `owner: ${fallbackText(task.owner, "Unspecified")}`));
-  article.append(makeElement("p", "summary multiline", fallbackText(task.summary, "None")));
-  appendWaits(article, task.waits, nowParsed, contextProject);
-  const units = validItems(task.units);
-  if (units.length > 0) {
-    const box = makeElement("div", "units");
-    for (const unit of units) {
-      box.append(renderUnit(unit, task.project, nowParsed, contextProject));
-    }
-    article.append(box);
-  }
-  return article;
-}
-
-function renderUnit(unit, fallbackProject, nowParsed, contextProject) {
-  const project = unit.project !== null && unit.project !== undefined ? unit.project : fallbackProject;
-  const article = makeElement("article", "item unit");
-  setData(article, "id", unit.item && unit.item.id);
-  setData(article, "project", project);
-  const meta = makeElement("div", "meta");
-  meta.append(projectSpan(project));
-  appendItem(meta, unit.item);
-  article.append(meta);
-  article.append(makeElement("p", "line multiline", unitLine(unit, nowParsed)));
-  appendWaits(article, unit.waits, nowParsed, contextProject);
-  return article;
-}
-
-function unitLine(unit, nowParsed) {
-  const status = fallbackText(unit.item && unit.item.status, "Status unknown");
-  const session = fallbackText(unit.session, "No session");
-  const parts = [status, session];
-  const blocked = validItems(unit.blocked)
-    .map((item) => textOf(item.text))
-    .filter((text) => text !== "");
-  if (blocked.length > 0) {
-    parts.push(...blocked);
-    return parts.join(", ");
-  }
-  const elapsed = elapsedSeconds(nowParsed, unit.status_at);
-  parts.push(elapsed === null ? "None" : formatDuration(elapsed));
-  const usualSeconds = numericOrNull(unit.usual_seconds);
-  parts.push(usualSeconds === null ? "no usual duration" : `usual ${formatDuration(usualSeconds)}`);
-  return parts.join(", ");
-}
-
-function renderAnomalies(body, entries, nowParsed) {
-  const items = validItems(entries);
-  if (items.length === 0) {
-    appendEmpty(body);
-    return;
-  }
-  for (const entry of items) {
-    const article = makeElement("article", "item anomaly");
-    setData(article, "id", entry.id);
-    setData(article, "project", entry.project);
-    const meta = makeElement("div", "meta");
-    meta.append(projectSpan(entry.project));
-    const kind = ANOMALY_KIND_NAMES[entry.kind] || fallbackText(entry.kind, "Anomaly");
-    meta.append(makeElement("span", "kind-tag anomaly-tag multiline", `Anomaly: ${kind}`));
-    article.append(meta);
-    article.append(makeElement("p", "text multiline", fallbackText(entry.text, "No description")));
-    const fields = makeElement("dl", "fields");
-    appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
-    const recipients = asArray(entry.recipients)
-      .map((recipient) => textOf(recipient))
-      .filter((text) => text !== "")
-      .join(", ");
-    appendFieldText(fields, "Recipients", recipients, "recipients multiline", "None");
-    const elapsed = elapsedSeconds(nowParsed, entry.since);
-    const since = elapsed === null ? "Discovery time unknown" : `discovered ${formatDuration(elapsed)} ago`;
-    appendFieldText(fields, "Discovered", since, "since", since);
-    article.append(fields);
-    body.append(article);
-  }
-}
-
-function renderStats(body, entries) {
-  const items = validItems(entries);
-  if (items.length === 0) {
-    appendEmpty(body);
-    return;
-  }
-  for (const entry of items) {
-    const projectKey = attrValue(entry.project, "");
-    const article = makeElement("article", "item stats");
-    setData(article, "project", entry.project);
-    article.append(makeElement("h3", "stats-project multiline", fallbackText(entry.project, "No project")));
-
-    const phasesGroup = makeElement("div", "stat-group");
-    phasesGroup.append(makeElement("h4", "", "Time per phase"));
-    const phases = validItems(entry.phases);
-    if (phases.length === 0) {
-      phasesGroup.append(makeElement("p", "stat-none", "None"));
-    } else {
-      const list = makeElement("div", "phases");
-      phases.forEach((phase, index) => {
-        const row = makeElement("div", "phase");
-        const label = phaseLabel(phase);
-        row.append(makeElement("span", "phase-label multiline", label));
-        const median = numericOrNull(phase.median_seconds);
-        const count = numericOrNull(phase.count);
-        const value =
-          median === null || count === null || count === 0
-            ? "None"
-            : `median ${formatDuration(median)}, ${count} ${plural(count, "time")}`;
-        row.append(makeElement("span", "phase-value", value));
-        addChart(
-          row,
-          mapTrend(phase.trend, "median_seconds"),
-          `Time for ${label}`,
-          formatDuration,
-          `chart:${projectKey}:phase:${phase.kind}:${phase.from}:${index}`,
-        );
-        list.append(row);
-      });
-      phasesGroup.append(list);
-    }
-    article.append(phasesGroup);
-
-    const returned = entry.returned && typeof entry.returned === "object" ? entry.returned : {};
-    const returnedGroup = makeElement("div", "stat-group");
-    returnedGroup.append(makeElement("h4", "", "Returns"));
-    const returnedCount = numericOrNull(returned.count);
-    returnedGroup.append(
-      makeElement(
-        "p",
-        "stat-value",
-        returnedCount === null ? "None" : `${returnedCount} ${plural(returnedCount, "time")}`,
-      ),
-    );
-    addChart(
-      returnedGroup,
-      mapTrend(returned.trend, "count"),
-      "Returns",
-      undefined,
-      `chart:${projectKey}:returned`,
-    );
-    article.append(returnedGroup);
-
-    const ci = entry.ci && typeof entry.ci === "object" ? entry.ci : {};
-    const ciGroup = makeElement("div", "stat-group");
-    ciGroup.append(makeElement("h4", "", "CI duration"));
-    const ciMedian = numericOrNull(ci.median_seconds);
-    const ciCount = numericOrNull(ci.count);
-    ciGroup.append(
-      makeElement(
-        "p",
-        "stat-value",
-        ciMedian === null || ciCount === null || ciCount === 0
-          ? "None"
-          : `median ${formatDuration(ciMedian)}, ${ciCount} ${plural(ciCount, "time")}`,
-      ),
-    );
-    addChart(
-      ciGroup,
-      mapTrend(ci.trend, "median_seconds"),
-      "CI duration",
-      formatDuration,
-      `chart:${projectKey}:ci`,
-    );
-    article.append(ciGroup);
-
-    const tokens = entry.tokens && typeof entry.tokens === "object" ? entry.tokens : {};
-    const tokensGroup = makeElement("div", "stat-group");
-    tokensGroup.append(makeElement("h4", "", "Token usage"));
-    const tokenSum = numericOrNull(tokens.sum);
-    tokensGroup.append(makeElement("p", "stat-value", tokenSum === null ? "None" : String(tokenSum)));
-    const tokenFields = makeElement("dl", "fields token-values");
-    for (const [label, field, raw] of [
-      ["Input", "input", tokens.input],
-      ["Output", "output", tokens.output],
-      ["Cache read", "cache_read", tokens.cache_read],
-      ["Cache creation", "cache_creation", tokens.cache_creation],
-    ]) {
-      const row = makeElement("div", "field");
-      const value = numericOrNull(raw);
-      const dd = makeElement("dd", "token-value", String(value === null ? 0 : value));
-      dd.dataset.field = field;
-      row.append(makeElement("dt", "", label), dd);
-      tokenFields.append(row);
-    }
-    tokensGroup.append(tokenFields);
-    addChart(
-      tokensGroup,
-      mapTrend(tokens.trend, "sum"),
-      "Token usage",
-      undefined,
-      `chart:${projectKey}:tokens`,
-    );
-    article.append(tokensGroup);
-
-    const reported =
-      entry.reported_content && typeof entry.reported_content === "object" ? entry.reported_content : {};
-    const reportedGroup = makeElement("div", "stat-group reported-content");
-    reportedGroup.append(makeElement("h4", "", "Reported content"));
-    const reportedFields = makeElement("dl", "fields reported-content-values");
-    for (const [label, field, raw] of [
-      ["Required", "required", reported.required],
-      ["Missing", "missing", reported.missing],
-      ["Mismatched", "mismatched", reported.mismatched],
-      ["Corrected", "corrected", reported.corrected],
-    ]) {
-      const row = makeElement("div", "field");
-      const value = numericOrNull(raw);
-      const dd = makeElement("dd", "reported-content-value", String(value === null ? 0 : value));
-      dd.dataset.field = field;
-      row.append(makeElement("dt", "", label), dd);
-      reportedFields.append(row);
-    }
-    reportedGroup.append(reportedFields);
-    article.append(reportedGroup);
-
-    body.append(article);
-  }
-}
-
-function phaseLabel(phase) {
-  const kind = KIND_NAMES[phase.kind] || fallbackText(phase.kind, "Phase");
-  const from = fallbackText(phase.from_label, textOf(phase.from));
-  return from === "" ? kind : `${kind} (${from})`;
-}
-
-function mapTrend(list, field) {
-  const points = [];
-  for (const item of validItems(list)) {
-    const date = textOf(item.date);
-    if (date === "") {
-      continue;
-    }
-    const value = numericOrNull(item[field]);
-    points.push({ date, value: value === null ? 0 : value });
-  }
-  return points;
-}
-
-function addChart(container, points, label, formatValue, key) {
-  const chart = makeElement("div", "chart");
-  container.append(chart);
-  const svg = trend(points, label, formatValue);
-  if (svg !== null && svg !== undefined) {
-    chart.append(svg);
-  }
-  const details = trendDetails(points, label, formatValue, key);
-  if (details !== null && details !== undefined) {
-    chart.append(details);
-  }
-}
-
-function renderFinished(body, entries, nowParsed) {
-  const items = validItems(entries);
-  if (items.length === 0) {
-    appendEmpty(body);
-    return;
-  }
-  for (const entry of items) {
-    const item = entry.item;
-    const article = makeElement("article", "item finished-item");
-    setData(article, "id", item && item.id);
-    setData(article, "project", entry.project);
-    const meta = makeElement("div", "meta");
-    meta.append(projectSpan(entry.project));
-    appendItem(meta, item);
-    if (item && item.status !== null && item.status !== undefined && item.status !== "") {
-      meta.append(makeElement("span", "status-tag multiline", String(item.status)));
-    }
-    article.append(meta);
-    const line = makeElement("p", "ended");
-    line.append(
-      document.createTextNode("Ended at "),
-      makeElement("span", "time", formatTime(entry.ended_at, "Time unknown")),
-    );
-    const elapsed = elapsedSeconds(nowParsed, entry.ended_at);
-    if (elapsed !== null) {
-      line.append(
-        document.createTextNode(" ("),
-        makeElement("span", "elapsed", `${formatDuration(elapsed)} ago`),
-        document.createTextNode(")"),
-      );
-    }
-    article.append(line);
-    body.append(article);
-  }
-}
-
-function renderDecisions(body, entries, nowParsed) {
-  const items = validItems(entries);
-  if (items.length === 0) {
-    appendEmpty(body);
-    return;
-  }
-  for (const entry of items) {
-    const article = makeElement("article", "item decision-item");
-    setData(article, "id", entry.id);
-    setData(article, "project", entry.project);
-    const meta = makeElement("div", "meta");
-    meta.append(projectSpan(entry.project));
-    article.append(meta);
-    article.append(makeElement("h3", "question multiline", fallbackText(entry.question, "Not specified")));
-    const fields = makeElement("dl", "fields");
-    const userDecision = entry.source === "user";
-    appendFieldText(fields, "Decided by", userDecision ? "User" : "Agent", "decided-by");
-    if (!userDecision || asArray(entry.options).length > 0) {
-      appendFieldNode(fields, "Options", optionsNode(entry.options), "options-wrap");
-    }
-    appendFieldText(fields, "Choice", entry.choice, "choice multiline", "None");
-    if (!userDecision || textOf(entry.reason) !== "") {
-      appendFieldText(fields, "Reason", entry.reason, "reason multiline", "None");
-    }
-    if (!userDecision || textOf(entry.undo) !== "") {
-      appendFieldText(fields, "How to undo", entry.undo, "undo multiline", "None");
-    }
-    appendFieldText(fields, "Recorded by", entry.by, "by multiline", "No session");
-    appendFieldText(fields, "Time", formatTime(entry.at, "Time unknown"), "at", "Time unknown");
-    if (textOf(entry.corrected_at) !== "") {
-      appendFieldText(
-        fields,
-        "Corrected",
-        formatTime(entry.corrected_at, "Time unknown"),
-        "corrected-at",
-        "Time unknown",
-      );
-    }
-    appendFieldNode(fields, "Item", itemNode(entry.item), "item-field");
-    article.append(fields);
-    body.append(article);
-  }
-}
-
-function renderSessions(body, entries, nowParsed, contextProject) {
-  const items = validItems(entries);
-  if (items.length === 0) {
-    appendEmpty(body);
-    return;
-  }
-  for (const session of items) {
-    const article = makeElement("article", "item session");
-    setData(article, "name", session.name);
-    article.append(makeElement("h3", "session-name multiline", fallbackText(session.name, "Unnamed session")));
-    const fields = makeElement("dl", "fields");
-    const lastRecorded =
-      session.last_recorded === null || session.last_recorded === undefined || session.last_recorded === ""
-        ? "Never"
-        : formatTime(session.last_recorded, "Never");
-    appendFieldText(fields, "Last recorded", lastRecorded, "last-recorded", "Never");
-    appendFieldText(
-      fields,
-      "Name registered",
-      formatTime(session.registered_at, "Time unknown"),
-      "registered",
-      "Time unknown",
-    );
-    article.append(fields);
-    if (session.no_telemetry_received === true) {
-      article.append(makeElement("p", "no-telemetry", "No telemetry received"));
-    }
-    article.append(
-      unitGroup("owner", "Units as owner", session.owner_units, session.name),
-    );
-    article.append(
-      unitGroup("assignee", "Units as assignee", session.assignee_units, session.name),
-    );
-    article.append(sessionWaiting(session, nowParsed, contextProject));
-    body.append(article);
-  }
-}
-
-function unitGroup(role, title, unitsValue, sessionName) {
-  const units = validItems(unitsValue);
-  const key = `session:${attrValue(sessionName, "")}:${role}`;
-  const details = makeElement("details", "unit-group");
-  details.dataset.key = key;
-  const summary = makeElement("summary", "multiline", `${title} (${units.length})`);
-  summary.dataset.focusKey = key;
-  details.append(summary);
-  if (units.length === 0) {
-    details.append(makeElement("p", "units-none", "None"));
-    return details;
-  }
-  const list = makeElement("ul", "units");
-  for (const entry of units) {
-    const li = makeElement("li", "unit-ref");
-    setData(li, "project", entry.project);
-    li.append(projectSpan(entry.project), document.createTextNode(" "));
-    appendItem(li, entry.item);
-    list.append(li);
-  }
-  details.append(list);
-  return details;
 }

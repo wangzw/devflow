@@ -170,9 +170,9 @@ async function parseJSON(response) {
 
 async function displayData(data, request) {
   const snapshot = takeSnapshot();
-  let render;
+  let renderer;
   try {
-    render = await loadRender();
+    renderer = await loadRender();
   } catch (error) {
     console.error(error);
     if (activeRequest === request) {
@@ -186,10 +186,10 @@ async function displayData(data, request) {
   }
 
   const previous = { contentTime, hasContent };
-  contentTime = formatContentTime(data.now);
+  contentTime = formatContentTime(data.now, renderer.formatLocalTime);
   hasContent = true;
   try {
-    await render(data, project);
+    await renderer.render(data, project);
   } catch (error) {
     console.error(error);
     if (activeRequest === request) {
@@ -224,7 +224,10 @@ function loadRender() {
         if (typeof module.render !== "function") {
           throw new Error("render.js does not export render");
         }
-        return module.render;
+        if (typeof module.formatLocalTime !== "function") {
+          throw new Error("render.js does not export formatLocalTime");
+        }
+        return { render: module.render, formatLocalTime: module.formatLocalTime };
       })
       .catch((error) => {
         renderModulePromise = null;
@@ -456,17 +459,16 @@ function renderProjects(projects) {
   }
 }
 
-function formatContentTime(value) {
+function formatContentTime(value, formatLocalTime) {
   if (typeof value !== "string") {
     return "";
   }
   const text = value.trim();
-  const match = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(text);
-  if (!match) {
-    return text;
+  if (text === "") {
+    return "";
   }
-  const seconds = match[4] === undefined ? "00" : match[4];
-  return `${match[1]} ${match[2]}:${match[3]}:${seconds}`;
+  const formatted = formatLocalTime(text, "");
+  return typeof formatted === "string" ? formatted : "";
 }
 
 function takeSnapshot() {
