@@ -2,11 +2,15 @@ package telemetry
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"gorm.io/gorm"
 
@@ -607,15 +611,37 @@ func TestStoreAttributionDuplicateBatchNoDoubleCount(t *testing.T) {
 	requireDailySplitRows(t, handle, dailySplitRowsFor(1, day, link, 1, tokens))
 }
 
+const (
+	attributionLocalDayChildEnv = "TELEMETRY_STORE_ATTRIBUTION_LOCAL_DAY_CHILD"
+	attributionLocalDayTZ       = "Asia/Shanghai"
+)
+
 // TestStoreAttributionLocalDay checks that aggregates use the local date of the event time.
 func TestStoreAttributionLocalDay(t *testing.T) {
-	originalLocal := time.Local
-	t.Cleanup(func() {
-		time.Local = originalLocal
-	})
-	plus8 := time.FixedZone("UTC+8", 8*60*60)
-	time.Local = plus8
+	if os.Getenv(attributionLocalDayChildEnv) == "1" {
+		assertStoreAttributionLocalDay(t)
+		return
+	}
 
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "TZ=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "TZ="+attributionLocalDayTZ, attributionLocalDayChildEnv+"=1")
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1", "-test.v")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("local-day attribution check in TZ=%s failed: %v\n%s", attributionLocalDayTZ, err, out)
+	}
+}
+
+func assertStoreAttributionLocalDay(t *testing.T) {
+	t.Helper()
 	handle := openTelemetryTestDB(t)
 	beforeBoundary := time.Date(2026, 12, 17, 15, 30, 0, 0, time.UTC)
 	afterBoundary := time.Date(2026, 12, 17, 16, 30, 0, 0, time.UTC)
