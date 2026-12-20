@@ -183,7 +183,7 @@ func TestFailureActionProblemHelpers(t *testing.T) {
 	}
 }
 
-func TestFailedRunsForSegmentFiltersAndOrders(t *testing.T) {
+func TestRerunFailedRunsForSegmentFiltersAndOrders(t *testing.T) {
 	env := newLCEnv(t, nil)
 	env.seedTarget(nil)
 	seg := env.seedSegment("train/main/fa-runs", "head-fa-runs", "segment", "failed", nil, nil)

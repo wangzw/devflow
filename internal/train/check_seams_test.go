@@ -2,27 +2,72 @@ package train
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/wangzw/devflow/internal/external"
 )
 
+// checkSeamsBaselineSeams returns the skeleton default seams with only the
+// check seam hooks owned by this unit installed.
+func checkSeamsBaselineSeams() runtimeHooks {
+	seams := runtimeTestSkeletonSeams()
+	seams.registerCheckActions = registerCheckActions
+	seams.stages = checkLifecycleStages{}
+	return seams
+}
+
+// checkSeamsUseBaseline resets runtimeSeams to the skeleton baseline with this
+// unit's check seams installed and restores the prior hooks on cleanup.
+func checkSeamsUseBaseline(t *testing.T) runtimeHooks {
+	t.Helper()
+	saved := runtimeSeams
+	seams := checkSeamsBaselineSeams()
+	runtimeSeams = seams
+	t.Cleanup(func() { runtimeSeams = saved })
+	return seams
+}
+
+func checkSeamsFuncPointer(fn any) uintptr {
+	if fn == nil {
+		return 0
+	}
+	value := reflect.ValueOf(fn)
+	if value.Kind() != reflect.Func || value.IsNil() {
+		return 0
+	}
+	return value.Pointer()
+}
+
 func TestCheckSeamsRegisterRuntimeHooks(t *testing.T) {
-	if runtimeSeams.registerCheckActions == nil {
+	saved := runtimeSeams
+	t.Cleanup(func() { runtimeSeams = saved })
+	if saved.registerCheckActions == nil {
 		t.Fatal("runtimeSeams.registerCheckActions = nil")
 	}
-	if _, ok := runtimeSeams.stages.(checkLifecycleStages); !ok {
-		t.Fatalf("runtimeSeams.stages = %T, want checkLifecycleStages", runtimeSeams.stages)
+	if checkSeamsFuncPointer(saved.registerCheckActions) != checkSeamsFuncPointer(registerCheckActions) {
+		t.Fatal("runtimeSeams.registerCheckActions is not this unit's registerCheckActions")
 	}
-	if runtimeSeams.newArbiter != nil || runtimeSeams.newActionExecutor != nil ||
-		runtimeSeams.newCleanupLoop != nil || runtimeSeams.newCapacityPoller != nil ||
-		runtimeSeams.newRunFollower != nil || runtimeSeams.newStatusSource != nil ||
-		runtimeSeams.newPostCommitHooks != nil {
-		t.Error("check seams init populated hooks owned by other units")
+	if _, ok := saved.stages.(checkLifecycleStages); !ok {
+		t.Fatalf("runtimeSeams.stages = %T, want checkLifecycleStages", saved.stages)
 	}
-	if runtimeSeams.newTickExtension == nil || runtimeSeams.runTick == nil ||
-		runtimeSeams.tryTick == nil || runtimeSeams.bootstrapRuntime == nil {
+	if saved.newTickExtension == nil || saved.runTick == nil ||
+		saved.tryTick == nil || saved.bootstrapRuntime == nil {
 		t.Error("skeleton default hooks missing after check seams init")
+	}
+
+	baseline := checkSeamsUseBaseline(t)
+	if baseline.registerCheckActions == nil {
+		t.Fatal("baseline registerCheckActions = nil")
+	}
+	if _, ok := baseline.stages.(checkLifecycleStages); !ok {
+		t.Fatalf("baseline stages = %T, want checkLifecycleStages", baseline.stages)
+	}
+	if baseline.newArbiter != nil || baseline.newActionExecutor != nil ||
+		baseline.newCleanupLoop != nil || baseline.newCapacityPoller != nil ||
+		baseline.newRunFollower != nil || baseline.newStatusSource != nil ||
+		baseline.newPostCommitHooks != nil {
+		t.Error("check baseline populated hooks owned by other units")
 	}
 
 	act := newLCActionRuntime(nil)
@@ -53,9 +98,147 @@ func TestCheckSeamsRegisterRuntimeHooks(t *testing.T) {
 	}
 }
 
+// TestCheckSeamsBaselineIgnoresSiblingInitHooks simulates sibling units'
+// init() hooks being present, verifies check seam ownership does not overwrite
+// them, then verifies the check baseline clears them before Service.New.
+func TestCheckSeamsBaselineIgnoresSiblingInitHooks(t *testing.T) {
+	saved := runtimeSeams
+	t.Cleanup(func() { runtimeSeams = saved })
+
+	siblingCalls := 0
+	arb := &seamTestArbiter{}
+	act := &seamTestAction{}
+	cleanup := &seamContractFakeBackground{name: "cleanup"}
+	capacity := &seamContractFakeBackground{name: "capacity"}
+	follower := &seamContractFakeBackground{name: "follower"}
+	status := &seamContractFakeStatus{}
+	postHooks := runtimePostCommitHooks{
+		Voided:        seamTestVoidedHook{},
+		Pending:       seamTestPendingHook{},
+		TargetMissing: seamTestTargetMissingHook{},
+		Landed:        seamTestLandedHook{},
+	}
+	newArbiter := func(*Service) failureArbiterRuntime {
+		siblingCalls++
+		return arb
+	}
+	newActionExecutor := func(*Service) actionRuntime {
+		siblingCalls++
+		return act
+	}
+	newCleanupLoop := func(*Service) backgroundService {
+		siblingCalls++
+		return cleanup
+	}
+	newCapacityPoller := func(*Service, failureArbiterRuntime) backgroundService {
+		siblingCalls++
+		return capacity
+	}
+	newRunFollower := func(*Service) backgroundService {
+		siblingCalls++
+		return follower
+	}
+	newStatusSource := func(*Service) statusSource {
+		siblingCalls++
+		return status
+	}
+	newPostCommitHooks := func(*Service, failureArbiterRuntime, actionRuntime) runtimePostCommitHooks {
+		siblingCalls++
+		return postHooks
+	}
+
+	simulated := runtimeTestSkeletonSeams()
+	simulated.newArbiter = newArbiter
+	simulated.newActionExecutor = newActionExecutor
+	simulated.newCleanupLoop = newCleanupLoop
+	simulated.newCapacityPoller = newCapacityPoller
+	simulated.newRunFollower = newRunFollower
+	simulated.newStatusSource = newStatusSource
+	simulated.newPostCommitHooks = newPostCommitHooks
+	simulated.registerCheckActions = saved.registerCheckActions
+	simulated.stages = saved.stages
+	runtimeSeams = simulated
+
+	if checkSeamsFuncPointer(runtimeSeams.registerCheckActions) != checkSeamsFuncPointer(saved.registerCheckActions) {
+		t.Error("check seams init did not install this unit's registerCheckActions")
+	}
+	if _, ok := runtimeSeams.stages.(checkLifecycleStages); !ok {
+		t.Errorf("check seams init stages = %T, want checkLifecycleStages", runtimeSeams.stages)
+	}
+	sentinels := []struct {
+		name      string
+		got, want any
+	}{
+		{"newArbiter", runtimeSeams.newArbiter, newArbiter},
+		{"newActionExecutor", runtimeSeams.newActionExecutor, newActionExecutor},
+		{"newCleanupLoop", runtimeSeams.newCleanupLoop, newCleanupLoop},
+		{"newCapacityPoller", runtimeSeams.newCapacityPoller, newCapacityPoller},
+		{"newRunFollower", runtimeSeams.newRunFollower, newRunFollower},
+		{"newStatusSource", runtimeSeams.newStatusSource, newStatusSource},
+		{"newPostCommitHooks", runtimeSeams.newPostCommitHooks, newPostCommitHooks},
+	}
+	for _, check := range sentinels {
+		if checkSeamsFuncPointer(check.got) != checkSeamsFuncPointer(check.want) {
+			t.Errorf("check seams init overwrote sibling hook %s", check.name)
+		}
+	}
+	if runtimeSeams.newTickExtension == nil || runtimeSeams.runTick == nil ||
+		runtimeSeams.tryTick == nil || runtimeSeams.bootstrapRuntime == nil {
+		t.Error("check seams init cleared skeleton default hooks")
+	}
+
+	checkSeamsUseBaseline(t)
+	if runtimeSeams.registerCheckActions == nil {
+		t.Fatal("check baseline registerCheckActions = nil")
+	}
+	if _, ok := runtimeSeams.stages.(checkLifecycleStages); !ok {
+		t.Fatalf("check baseline stages = %T, want checkLifecycleStages", runtimeSeams.stages)
+	}
+	if runtimeSeams.newArbiter != nil || runtimeSeams.newActionExecutor != nil ||
+		runtimeSeams.newCleanupLoop != nil || runtimeSeams.newCapacityPoller != nil ||
+		runtimeSeams.newRunFollower != nil || runtimeSeams.newStatusSource != nil ||
+		runtimeSeams.newPostCommitHooks != nil {
+		t.Fatal("check baseline retained sibling hooks")
+	}
+	if runtimeSeams.newTickExtension == nil || runtimeSeams.runTick == nil ||
+		runtimeSeams.tryTick == nil || runtimeSeams.bootstrapRuntime == nil {
+		t.Error("check baseline missing skeleton default hooks")
+	}
+
+	db := newStoreTestDB(t)
+	cfg := DefaultConfig()
+	cfg.DefaultTarget = "main"
+	svc, err := New(Options{
+		Project: external.Project{ID: 62, Name: "acme/baseline", Target: "main"},
+		Config:  cfg,
+		DB:      db,
+	})
+	if err != nil {
+		t.Fatalf("New under check baseline: %v", err)
+	}
+	t.Cleanup(svc.workCancel)
+	if siblingCalls != 0 {
+		t.Fatalf("check baseline called sibling hooks %d times, want 0", siblingCalls)
+	}
+	if svc.arb != nil || svc.act != nil || svc.statusSource != nil ||
+		svc.voidSegmentHook != nil || svc.pendingActionHook != nil ||
+		svc.targetMissingHook != nil || svc.landedHook != nil {
+		t.Errorf("check baseline service wired sibling hooks: arb=%v act=%v status=%v",
+			svc.arb, svc.act, svc.statusSource)
+	}
+	if len(svc.extensions) != 0 {
+		t.Fatalf("check baseline service extensions = %d, want 0", len(svc.extensions))
+	}
+	if _, ok := svc.stages().(checkLifecycleStages); !ok {
+		t.Fatalf("check baseline service stages() = %T, want checkLifecycleStages", svc.stages())
+	}
+}
+
 func TestCheckSeamsWireRuntimeRegistersActions(t *testing.T) {
 	saved := runtimeSeams
 	t.Cleanup(func() { runtimeSeams = saved })
+	baseline := checkSeamsBaselineSeams()
+	runtimeSeams = baseline
 
 	db := newStoreTestDB(t)
 	cfg := DefaultConfig()
@@ -67,19 +250,31 @@ func TestCheckSeamsWireRuntimeRegistersActions(t *testing.T) {
 	}
 	svc, err := New(opts)
 	if err != nil {
-		t.Fatalf("New with default seams: %v", err)
+		t.Fatalf("New with baseline seams: %v", err)
 	}
 	if _, ok := svc.stages().(checkLifecycleStages); !ok {
-		t.Fatalf("default svc.stages() = %T, want checkLifecycleStages", svc.stages())
+		t.Fatalf("baseline svc.stages() = %T, want checkLifecycleStages", svc.stages())
 	}
-	if svc.act != nil {
-		t.Fatalf("default svc.act = %T, want nil", svc.act)
+	if svc.arb != nil || svc.act != nil {
+		t.Fatalf("baseline svc arb=%T act=%T, want nil", svc.arb, svc.act)
+	}
+	if len(svc.extensions) != 0 {
+		t.Fatalf("baseline svc.extensions = %d, want 0", len(svc.extensions))
 	}
 
+	arb := newLCArbiter()
 	act := newLCActionRuntime(nil)
+	arbiterCalls := 0
 	actionCalls := 0
 	checkCalls := 0
-	seams := saved
+	seams := baseline
+	seams.newArbiter = func(s *Service) failureArbiterRuntime {
+		arbiterCalls++
+		if s == nil {
+			t.Fatal("newArbiter received nil service")
+		}
+		return arb
+	}
 	seams.newActionExecutor = func(s *Service) actionRuntime {
 		actionCalls++
 		if s == nil {
@@ -87,12 +282,12 @@ func TestCheckSeamsWireRuntimeRegistersActions(t *testing.T) {
 		}
 		return act
 	}
-	seams.registerCheckActions = func(s *Service, arb failureArbiterRuntime, a actionRuntime) {
+	seams.registerCheckActions = func(s *Service, gotArb failureArbiterRuntime, a actionRuntime) {
 		checkCalls++
-		if s == nil || arb != nil || a != act {
-			t.Errorf("registerCheckActions args = svc:%v arb:%T act:%T, want service/nil/act", s != nil, arb, a)
+		if s == nil || gotArb != failureArbiterRuntime(arb) || a != actionRuntime(act) {
+			t.Errorf("registerCheckActions args = svc:%v arb:%T act:%T, want service/sentinel arb/act", s != nil, gotArb, a)
 		}
-		saved.registerCheckActions(s, arb, a)
+		baseline.registerCheckActions(s, gotArb, a)
 	}
 	runtimeSeams = seams
 
@@ -100,11 +295,14 @@ func TestCheckSeamsWireRuntimeRegistersActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New with wired hooks: %v", err)
 	}
-	if actionCalls != 1 || checkCalls != 1 {
-		t.Fatalf("hook calls action=%d checks=%d, want 1 and 1", actionCalls, checkCalls)
+	if arbiterCalls != 1 || actionCalls != 1 || checkCalls != 1 {
+		t.Fatalf("hook calls arbiter=%d action=%d checks=%d, want 1 each", arbiterCalls, actionCalls, checkCalls)
 	}
-	if svc2.act != act {
-		t.Fatalf("svc.act = %T, want wired action runtime", svc2.act)
+	if svc2.arb != failureArbiterRuntime(arb) || svc2.act != actionRuntime(act) {
+		t.Fatalf("svc arb/act = %T/%T, want wired arbiter/action runtime", svc2.arb, svc2.act)
+	}
+	if len(svc2.extensions) != 1 || svc2.extensions[0] != backgroundService(act) {
+		t.Fatalf("svc extensions = %#v, want only wired action runtime", svc2.extensions)
 	}
 	if _, ok := svc2.stages().(checkLifecycleStages); !ok {
 		t.Fatalf("svc.stages() = %T, want checkLifecycleStages", svc2.stages())

@@ -593,6 +593,10 @@ func TestCheckSeamContractRegistrationAndCleanup(t *testing.T) {
 		t.Fatalf("runtimeSeams.stages = %T, want checkLifecycleStages", saved.stages)
 	}
 
+	// Warm one Service under skeleton-only check seams so Start/Stop exercises
+	// the actor lifecycle without starting sibling units' background extensions.
+	runtimeSeams = checkSeamsBaselineSeams()
+
 	db := newStoreTestDB(t)
 	warmCfg := DefaultConfig()
 	warmCfg.DefaultTarget = "main"
@@ -641,7 +645,8 @@ func TestCheckSeamContractRegistrationAndCleanup(t *testing.T) {
 	missingHook := &seamContractFakeMissingHook{}
 	landedHook := &seamContractFakeLandedHook{}
 
-	seams := saved
+	seams := runtimeTestSkeletonSeams()
+	seams.stages = saved.stages
 	var (
 		registerCalls int
 		registerSvc   *Service
