@@ -18,11 +18,6 @@ import (
 
 const tickDurationMetricName = "merge_train_tick_duration_seconds"
 
-func init() {
-	runtimeSeams.runTick = (*targetActor).runActorTick
-	runtimeSeams.tryTick = (*targetActor).tryActorTick
-}
-
 func (a *targetActor) runActorTick(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()

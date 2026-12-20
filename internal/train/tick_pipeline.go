@@ -461,14 +461,4 @@ func newPipelineDeps(s *Service, arb failureArbiterRuntime, act actionRuntime) t
 	}
 }
 
-func registerTickPipelineSeams() {
-	runtimeSeams.newTickExtension = newPipelineDeps
-	runtimeSeams.newCapacityPoller = newCapacityPollerSeam
-	runtimeSeams.bootstrapRuntime = bootstrapRuntimeService
-}
-
-func init() {
-	registerTickPipelineSeams()
-}
-
 var _ backgroundService = (*capacityPoller)(nil)

@@ -84,14 +84,6 @@ func buildPostCommitHooks(s *Service, arb failureArbiterRuntime, act actionRunti
 	}
 }
 
-func registerPostCommitHooks() {
-	runtimeSeams.newPostCommitHooks = buildPostCommitHooks
-}
-
-func init() {
-	registerPostCommitHooks()
-}
-
 func voidTargetAfterCommit(ctx context.Context, s *Service, target string, outcome voidOutcome) error {
 	if s == nil {
 		return nil
