@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -700,32 +701,42 @@ func TestStoreBatchCrossSessionDaysAndRunCache(t *testing.T) {
 	}
 }
 
+const (
+	storeLocalDayChildEnv    = "TELEMETRY_STORE_LOCAL_DAY_CHILD"
+	storeLocalDayChildPlus8  = "utc+8"
+	storeLocalDayChildMinus5 = "utc-5"
+)
+
 // TestStoreBatchLocalDayAcrossTimezones checks that localDay and daily, drop and session summaries use the local day of each timestamp in non-UTC timezones.
 func TestStoreBatchLocalDayAcrossTimezones(t *testing.T) {
-	originalLocal := time.Local
-	t.Cleanup(func() {
-		time.Local = originalLocal
-	})
+	if child := os.Getenv(storeLocalDayChildEnv); child != "" {
+		switch child {
+		case storeLocalDayChildPlus8:
+			assertStoreBatchLocalDayUTCPlus8(t)
+		case storeLocalDayChildMinus5:
+			assertStoreBatchLocalDayUTCMinus5(t)
+		default:
+			t.Fatalf("unknown %s value %q", storeLocalDayChildEnv, child)
+		}
+		return
+	}
+	runTimezoneChild(t, storeLocalDayChildEnv, storeLocalDayChildPlus8, testTimezoneUTCPlus8)
+	runTimezoneChild(t, storeLocalDayChildEnv, storeLocalDayChildMinus5, testTimezoneUTCMinus5)
+}
 
-	plus8 := time.FixedZone("UTC+8", 8*60*60)
-	minus5 := time.FixedZone("UTC-5", -5*60*60)
+func assertStoreBatchLocalDayUTCPlus8(t *testing.T) {
+	t.Helper()
 	before := time.Date(2026, 12, 17, 15, 30, 0, 0, time.UTC)
 	boundary := time.Date(2026, 12, 17, 16, 30, 0, 0, time.UTC)
 	late := boundary.Add(20 * time.Minute)
 
-	time.Local = plus8
 	if day := localDay(boundary); day != "2026-12-18" {
 		t.Fatalf("localDay(%v) in UTC+8 = %q, want 2026-12-18", boundary, day)
 	}
 	if day := localDay(before); day != "2026-12-17" {
 		t.Fatalf("localDay(%v) in UTC+8 = %q, want 2026-12-17", before, day)
 	}
-	time.Local = minus5
-	if day := localDay(boundary); day != "2026-12-17" {
-		t.Fatalf("localDay(%v) in UTC-5 = %q, want 2026-12-17", boundary, day)
-	}
 
-	time.Local = plus8
 	handle := openTelemetryTestDB(t)
 	events := []BatchEvent{
 		makeBatchEvent(t, "key-1", 1, boundary, "user_prompt", 1, before, map[string]AttributeValue{
@@ -813,8 +824,15 @@ func TestStoreBatchLocalDayAcrossTimezones(t *testing.T) {
 	if len(sessions) != 1 || sessions[0].SessionID != 1 || !sessions[0].LastReceivedAt.Equal(late) {
 		t.Fatalf("sessions = %+v, want session 1 last received %v", sessions, late)
 	}
+}
 
-	time.Local = minus5
+func assertStoreBatchLocalDayUTCMinus5(t *testing.T) {
+	t.Helper()
+	boundary := time.Date(2026, 12, 17, 16, 30, 0, 0, time.UTC)
+	if day := localDay(boundary); day != "2026-12-17" {
+		t.Fatalf("localDay(%v) in UTC-5 = %q, want 2026-12-17", boundary, day)
+	}
+
 	otherHandle := openTelemetryTestDB(t)
 	mustStoreBatch(t, otherHandle, Batch{
 		Events: []BatchEvent{

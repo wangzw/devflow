@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -570,18 +571,34 @@ func TestCleanupSchedule(t *testing.T) {
 	}
 }
 
+const (
+	cleanupNextLocalTimeChildEnv    = "TELEMETRY_CLEANUP_NEXT_LOCAL_TIME_CHILD"
+	cleanupNextLocalTimeChildPlus8  = "utc+8"
+	cleanupNextLocalTimeChildMinus5 = "utc-5"
+)
+
 // TestCleanupNextLocalTimeAcrossTimezones checks that the next daily cleanup uses the machine timezone's 04:00 instead of UTC 04:00.
 func TestCleanupNextLocalTimeAcrossTimezones(t *testing.T) {
-	originalLocal := time.Local
-	t.Cleanup(func() {
-		time.Local = originalLocal
-	})
+	if child := os.Getenv(cleanupNextLocalTimeChildEnv); child != "" {
+		switch child {
+		case cleanupNextLocalTimeChildPlus8:
+			assertCleanupNextLocalTimeUTCPlus8(t)
+		case cleanupNextLocalTimeChildMinus5:
+			assertCleanupNextLocalTimeUTCMinus5(t)
+		default:
+			t.Fatalf("unknown %s value %q", cleanupNextLocalTimeChildEnv, child)
+		}
+		return
+	}
+	runTimezoneChild(t, cleanupNextLocalTimeChildEnv, cleanupNextLocalTimeChildPlus8, testTimezoneUTCPlus8)
+	runTimezoneChild(t, cleanupNextLocalTimeChildEnv, cleanupNextLocalTimeChildMinus5, testTimezoneUTCMinus5)
+}
 
+func assertCleanupNextLocalTimeUTCPlus8(t *testing.T) {
+	t.Helper()
 	plus8 := time.FixedZone("UTC+8", 8*60*60)
-	minus5 := time.FixedZone("UTC-5", -5*60*60)
 	retention := DefaultRetention
 
-	time.Local = plus8
 	lastPlus8 := time.Date(2026, 12, 18, 4, 5, 0, 0, plus8)
 	statePlus8 := CleanupState{Found: true, LastCleanupAt: normalizeTime(lastPlus8), Retention: retention}
 	nowPlus8 := time.Date(2026, 12, 18, 3, 0, 0, 0, time.UTC)
@@ -596,8 +613,13 @@ func TestCleanupNextLocalTimeAcrossTimezones(t *testing.T) {
 	if got := NextCleanupAt(statePrevDay, retention, duePlus8); !got.Equal(duePlus8) {
 		t.Fatalf("NextCleanupAt at local 04:00 in UTC+8 = %v, want now %v", got, duePlus8)
 	}
+}
 
-	time.Local = minus5
+func assertCleanupNextLocalTimeUTCMinus5(t *testing.T) {
+	t.Helper()
+	minus5 := time.FixedZone("UTC-5", -5*60*60)
+	retention := DefaultRetention
+
 	lastMinus5 := time.Date(2026, 12, 17, 4, 5, 0, 0, minus5)
 	stateMinus5 := CleanupState{Found: true, LastCleanupAt: normalizeTime(lastMinus5), Retention: retention}
 	nowMinus5 := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
