@@ -494,6 +494,7 @@ func changeTestEvents(t *testing.T, f *fixture) struct {
 	changeTestRow(t, f.db, out.emptyState, noisy(ChangeState("")))
 
 	out.missing = newEvent(EventBoarded)
+	changeTestMust(t, f.db.Where("event_id = ?", out.missing).Delete(&eventChangeRow{}).Error, "clearing missing event change row")
 	out.created = newEvent(EventCreated)
 	changeTestRow(t, f.db, out.created, readyFields("created"))
 	out.returned = newEvent(EventReturned)

@@ -197,7 +197,7 @@ func (w *changeWorker) loadJobs(ctx context.Context) ([]changeJob, error) {
 				if !found {
 					continue
 				}
-				if resetErr := resetChangeRowPending(tx, row.EventID, now); resetErr != nil {
+				if _, resetErr := resetChangeRowPending(tx, row.EventID, now); resetErr != nil {
 					return resetErr
 				}
 				jobs = append(jobs, changeJob{input: input})
@@ -219,7 +219,7 @@ func (w *changeWorker) loadJobs(ctx context.Context) ([]changeJob, error) {
 					if !found || row.Digest == changeInvalidArgumentMarker(input) {
 						continue
 					}
-					if resetErr := resetChangeRowPending(tx, row.EventID, now); resetErr != nil {
+					if _, resetErr := resetChangeRowPending(tx, row.EventID, now); resetErr != nil {
 						return resetErr
 					}
 					jobs = append(jobs, changeJob{input: input})
@@ -301,23 +301,6 @@ func loadChangeCandidateRows(tx *gorm.DB) ([]changeCandidateRow, error) {
 		return nil, fmt.Errorf("ledger: loading change identity rows: %w", err)
 	}
 	return rows, nil
-}
-
-func resetChangeRowPending(tx *gorm.DB, eventID EventID, now time.Time) error {
-	if err := tx.Model(&eventChangeRow{}).Where("event_id = ?", eventID).Updates(map[string]any{
-		"state":         string(ChangePending),
-		"base":          "",
-		"tip":           "",
-		"version":       0,
-		"rules":         "",
-		"object_format": "",
-		"digest":        "",
-		"files":         0,
-		"updated_at":    formatChangeUpdatedAt(now),
-	}).Error; err != nil {
-		return fmt.Errorf("ledger: resetting change identity row for event %d: %w", eventID, err)
-	}
-	return nil
 }
 
 func currentChangeRow(tx *gorm.DB, eventID EventID) (eventChangeRow, bool, error) {

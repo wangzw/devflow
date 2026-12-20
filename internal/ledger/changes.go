@@ -3,6 +3,7 @@ package ledger
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -168,6 +169,135 @@ func findApprovedChangeAnchor(tx *gorm.DB, itemID ItemID, approvedPosition int) 
 		return changeAnchorRow{}, false, nil
 	}
 	return anchors[0], true, nil
+}
+
+func createEventChangeRow(tx *gorm.DB, eventID EventID, at time.Time) error {
+	row := eventChangeRow{
+		EventID:   eventID,
+		State:     ChangePending,
+		UpdatedAt: formatChangeUpdatedAt(at),
+	}
+	if err := tx.Create(&row).Error; err != nil {
+		return fmt.Errorf("ledger: creating change identity row for event %d: %w", eventID, err)
+	}
+	return nil
+}
+
+func resetChangeRowPending(tx *gorm.DB, eventID EventID, at time.Time) (bool, error) {
+	result := tx.Model(&eventChangeRow{}).Where("event_id = ?", eventID).Updates(map[string]any{
+		"state":         string(ChangePending),
+		"base":          "",
+		"tip":           "",
+		"version":       0,
+		"rules":         "",
+		"object_format": "",
+		"digest":        "",
+		"files":         0,
+		"updated_at":    formatChangeUpdatedAt(at),
+	})
+	if result.Error != nil {
+		return false, fmt.Errorf("ledger: resetting change identity row for event %d: %w", eventID, result.Error)
+	}
+	return result.RowsAffected > 0, nil
+}
+
+func eventChangeFieldAffectsIdentity(kind Event, field string) bool {
+	if !changeEventKind(kind) {
+		return false
+	}
+	switch field {
+	case "base", "commit":
+		return true
+	default:
+		return false
+	}
+}
+
+func eventChangeFieldsAffectIdentity(kind Event, fields []string) bool {
+	for _, field := range fields {
+		if eventChangeFieldAffectsIdentity(kind, field) {
+			return true
+		}
+	}
+	return false
+}
+
+// approvedEventsAnchoredTo must use findApprovedChangeAnchor so lifecycle
+// resets follow deriveChangeInput's rule.
+func approvedEventsAnchoredTo(tx *gorm.DB, itemID ItemID, submittedID EventID) ([]EventID, error) {
+	var rows []struct {
+		ID       EventID `gorm:"column:id"`
+		Position int     `gorm:"column:position"`
+	}
+	if err := tx.Raw(`
+		SELECT id, position
+		FROM events
+		WHERE item_id = ? AND event = ? AND deleted_at IS NULL
+		ORDER BY position ASC
+	`, itemID, EventApproved).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("ledger: loading approved events of item %d: %w", itemID, err)
+	}
+	var anchored []EventID
+	for _, row := range rows {
+		anchor, found, err := findApprovedChangeAnchor(tx, itemID, row.Position)
+		if err != nil {
+			return nil, err
+		}
+		if found && anchor.ID == submittedID {
+			anchored = append(anchored, row.ID)
+		}
+	}
+	return anchored, nil
+}
+
+func resetChangeRowsForCorrection(tx *gorm.DB, row eventRow, fields []string, at time.Time) (bool, error) {
+	if !eventChangeFieldsAffectIdentity(row.Event, fields) {
+		return false, nil
+	}
+	if _, err := resetChangeRowPending(tx, row.ID, at); err != nil {
+		return false, err
+	}
+	if row.Event != EventSubmitted {
+		return true, nil
+	}
+	anchored, err := approvedEventsAnchoredTo(tx, row.ItemID, row.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, eventID := range anchored {
+		if _, err := resetChangeRowPending(tx, eventID, at); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// deleteEventChangeIdentity must run before the event row is soft-deleted so
+// findApprovedChangeAnchor still sees the deleted submitted event.
+func deleteEventChangeIdentity(tx *gorm.DB, row eventRow, at time.Time) (bool, error) {
+	var anchored []EventID
+	if row.Event == EventSubmitted {
+		var err error
+		anchored, err = approvedEventsAnchoredTo(tx, row.ItemID, row.ID)
+		if err != nil {
+			return false, err
+		}
+	}
+	result := tx.Where("event_id = ?", row.ID).Delete(&eventChangeRow{})
+	if result.Error != nil {
+		return false, fmt.Errorf("ledger: deleting change identity row for event %d: %w", row.ID, result.Error)
+	}
+	changed := result.RowsAffected > 0
+	for _, eventID := range anchored {
+		reset, err := resetChangeRowPending(tx, eventID, at)
+		if err != nil {
+			return false, err
+		}
+		if reset {
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 func (s *service) changeOf(tx *gorm.DB, id EventID) (Change, error) {

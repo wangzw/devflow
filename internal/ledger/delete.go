@@ -136,6 +136,11 @@ func (s *service) deleteEventInTx(w *writer, in ledgerDeleteInput) (ItemID, bool
 		if err := w.touch(row.ItemID); err != nil {
 			return 0, false, err
 		}
+		if changed, changeErr := deleteEventChangeIdentity(w.tx, row, w.at); changeErr != nil {
+			return 0, false, changeErr
+		} else if changed {
+			w.st().wakeChanges = true
+		}
 		if err := w.tx.Model(&eventRow{}).Where("id = ?", row.ID).Updates(map[string]any{
 			"deleted_at":    w.at,
 			"deleted_by":    w.by,
