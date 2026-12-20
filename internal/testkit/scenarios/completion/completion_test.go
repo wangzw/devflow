@@ -582,7 +582,7 @@ func shortDispatchedRules(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("reading rules file %s: %v", rulesPath, err)
 	}
-	old := "- {after: dispatched, expect: [started], limit: 30m, tell: [owner, assignee]}"
+	old := "- {after: dispatched, expect: [started], limit: 3x, at-least: 5m, tell: [owner, assignee]}"
 	replacement := "- {after: dispatched, expect: [started], limit: 7s, tell: [owner, assignee]}"
 	if !strings.Contains(string(data), old) {
 		t.Fatalf("rules file %s does not contain the dispatched rule to shorten", rulesPath)
