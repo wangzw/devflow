@@ -12,9 +12,9 @@
 
 1. engineer-1 遇到这个问题，先问 architect-a，同时继续做不受影响的工作项。
 2. architect-a 定不了，登记待定事项，写明背景、选项和建议，告诉 engineer-1 这一部分先停下。
-3. 用户打开 Dashboard，在最上面的“Waiting for someone”里看到这件事、建议、单元 19 在等和已经等了多久。
+3. 用户打开 Dashboard，在最上面的 Needs you 里看到这件事、建议、单元 19 在等和已经等了多久。
 4. 用户在 engineer-1 的会话里答复“部署”。
-5. engineer-1 登记结果，继续原来停下的部分。这件事从“Waiting for someone”里消失。
+5. engineer-1 登记结果，继续原来停下的部分。这件事从 Needs you 里消失。
 6. architect-a 收到待定事项有了结果的通知，查看结果；计划受影响的，修改计划。
 7. 单元 19 继续送审和完成。
 
@@ -25,7 +25,7 @@
 ## 备选路径
 
 - 没等用户答复，问题已经解决：提出待定事项的会话登记已解决。
-- architect-a 自己能定：登记决策，写明理由和怎样撤销，用户之后在“Recent decisions”里看到。
+- architect-a 自己能定：登记决策，写明理由和怎样撤销，用户之后在 Decisions 里看到。
 
 ## 覆盖的需求
 

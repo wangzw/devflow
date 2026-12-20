@@ -461,7 +461,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 登记了 `replanned` | engineer 安排 Workflow 或 subagent 按新计划修改，或确认不在合并列车上并答复 | 消息没有送到的，engineer 在送审和上车之前查看账时发现（REQ-engineer-012） |
 | 换了 engineer | 接手的 engineer 按账上的状态接着做 | 当前这一步重新计时 |
 | 提问没有答复 | 条目的 owner | 当前这一步超过时限之后，提问的一方重发（REQ-workflow-026） |
-| 待定事项没有结果 | 用户 | 显示在 Dashboard 的“Waiting for someone”里，不计时 |
+| 待定事项没有结果 | 用户 | 显示在 Dashboard 的 Needs you 里，不计时 |
 | 依赖没有满足 | 被等的条目的负责一方 | 等得太久的异常，发给等待方的 owner 和 assignee |
 | 依赖永远不会满足 | 等待方的 owner | 下一次核对时提出的异常，不等宽限时间 |
 | 目标分支的 CI 失败 | 出问题的单元的 owner | 时限，本项目所有条目的 owner |
@@ -484,7 +484,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 不在 issue 上设依赖；提问和答复的内容不登记（REQ-workflow-018、REQ-workflow-019） | “事件与 issue 状态”“等待记录” | 看不出 |
 | 提出要等答复的问题时登记等待记录，收到答复之后结束（REQ-workflow-052） | “等待记录” | 漏登记的看不出；登记了没有结束的，开得太久的异常 |
 | 因负载、冲突或外部条件暂不开工时登记等待记录；开工的起因写这次开工结束的等待记录，答复引起开工的等答复记录也可以写（REQ-workflow-053、REQ-workflow-054） | “等待记录”“动作的次序” | 漏登记的看不出，派发之后的时限照样提出；等负载时本机空着、等的冲突条目已结束的异常 |
-| 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在“Waiting for someone”里看不到这件事 |
+| 等用户的事用待定事项，不登记等待记录（REQ-workflow-055） | “待定事项和决策”“等待记录” | 用户在 Dashboard 的 Needs you 里看不到这件事 |
 | 规则文件为四种等待记录写明最长时限（REQ-workflow-056） | `rules.yaml` 的 `waits` 段 | 规则文件没有这种等待的时限时，不提出 `wait-overdue` |
 | 规则文件写明三种规模上限（REQ-workflow-058） | `rules.yaml` 的 `limits` 段 | 规则文件没有写的那一种不核对 |
 | 规则配置 `same-change` 时，`boarded` 与锚点批准的改动身份相同则沿用批准，不同则提出异常要求重新评审；沿用批准不跳过新合并段的必需检查（REQ-workflow-060、REQ-workflow-061） | `rules.yaml` 的 `previous` 段；“收到异常”；“上车” | 内容不同时提出 `approval-content-changed`；新段检查仍由 merge-train 执行 |
@@ -495,7 +495,7 @@ claude --mcp-config <skill 目录>/assets/mcp.json
 | 处理通知之前核对自己的名字（REQ-session-018） | “收到通知” | 名单上显示旧名字，按它发的消息送不到 |
 | 告诉名单之外需要知道的会话；名单上必须知道的，发消息确认（REQ-workflow-023、REQ-workflow-039） | “收到通知” | 受影响的条目超过时限 |
 | 先查清，再改正、补登或说明原因（REQ-workflow-024、REQ-workflow-025） | “收到异常” | 异常留在清单和 Dashboard 上 |
-| 提出待定事项，登记它的结果（REQ-workflow-027、REQ-workflow-028、REQ-workflow-029） | “待定事项和决策” | 没有结果的一直列在“Waiting for someone”里 |
+| 提出待定事项，登记它的结果（REQ-workflow-027、REQ-workflow-028、REQ-workflow-029） | “待定事项和决策” | 没有结果的一直列在 Needs you 里 |
 | 自己选的做法登记为决策（REQ-workflow-030） | “待定事项和决策” | 看不出 |
 | 用户直接给的决定先登记，再按它行动（REQ-workflow-047） | “待定事项和决策” | 后面的事没有起因；用户在 Dashboard 上看不到自己的决定 |
 | 写明缘由、起因和发生时间（REQ-workflow-045、REQ-workflow-046、REQ-workflow-048） | “动作的次序” | 漏写缘由的异常；起因和发生时间漏写看不出 |
