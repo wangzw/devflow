@@ -9,12 +9,12 @@ status-labels: [in-progress, needs-info, needs-acceptance]
 # How soon another event should happen after an event.
 # For a limit sent to only one party, there is another limit at double the duration sent to the other party.
 within:
-  - {after: created, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
-  - {after: created, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
-  - {after: reopened, kind: unit, expect: [dispatched], limit: 24h, tell: [owner]}
-  - {after: reopened, kind: unit, expect: [dispatched], limit: 48h, tell: [assignee]}
+  - {after: created, kind: unit, expect: [dispatched], limit: 3x, at-least: 30m, tell: [owner]}
+  - {after: created, kind: unit, expect: [dispatched], limit: 6x, at-least: 1h, tell: [assignee]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 3x, at-least: 30m, tell: [owner]}
+  - {after: reopened, kind: unit, expect: [dispatched], limit: 6x, at-least: 1h, tell: [assignee]}
 
-  - {after: dispatched, expect: [started], limit: 30m, tell: [owner, assignee]}
+  - {after: dispatched, expect: [started], limit: 3x, at-least: 5m, tell: [owner, assignee]}
 
   - {after: started, kind: unit, expect: [submitted], limit: 3x, at-least: 2h, tell: [assignee]}
   - {after: started, kind: unit, expect: [submitted], limit: 6x, at-least: 4h, tell: [owner]}

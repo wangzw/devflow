@@ -1743,6 +1743,7 @@ func rfSetupOverdue(t *testing.T, f *judgeFixture, want withinWant) ledger.ItemI
 		rfSyncUnitIssue(f, u)
 		return u
 	case "started/work-item":
+		f.in.Usual[usualKey{Kind: ledger.KindUnit, From: ledger.EventCreated, To: string(ledger.EventDispatched)}] = usual{Median: time.Hour, Count: 5}
 		u := rfNewUnit(f, 105, "Owning unit")
 		wi := f.item(ledger.KindWorkItem, u, 0, "Work item")
 		rfRecord(f, wi, ledger.EventRecord{Event: ledger.EventStarted, StartMet: rfBool(true)})

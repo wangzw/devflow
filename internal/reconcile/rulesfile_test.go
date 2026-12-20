@@ -283,11 +283,11 @@ func TestRulesFileContentDetectsChanges(t *testing.T) {
 			checkDoubledUnitLimits,
 		},
 		{
-			"fixed doubled duration wrong",
+			"created doubled times wrong",
 			func(t *testing.T, r *rules.Rules) {
 				baseIdx := mustFindWithin(t, r, withinTable[0])
 				idx := mustFindWithin(t, r, withinWant{string(ledger.EventCreated), []ledger.Kind{ledger.KindUnit}, []string{string(ledger.EventDispatched)}, []rules.Role{rules.RoleAssignee}})
-				r.Within[idx].Limit.Fixed = r.Within[baseIdx].Limit.Fixed
+				r.Within[idx].Limit.Times = r.Within[baseIdx].Limit.Times
 			},
 			checkDoubledUnitLimits,
 		},
